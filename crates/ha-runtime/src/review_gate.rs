@@ -57,7 +57,16 @@ impl KernelRuntime {
 
     pub(crate) fn resolve_registered_explicit_hub(&self, snap: &TaskSnapshot) -> String {
         let registered_agents = self.collect_registered_agent_keys();
-        let origin = self.resolve_origin_initiator(snap);
+        let origin = match self.try_resolve_origin_initiator(snap) {
+            Ok(origin) => origin,
+            Err(err) => {
+                eprintln!(
+                    "[ha-runtime][review] failed to resolve origin initiator for explicit hub projection of {}: {err}",
+                    snap.task_id
+                );
+                String::new()
+            }
+        };
         ha_operators::status_projection_op::resolve_project_scoped_explicit_hub(
             snap.project_id.as_deref(),
             &origin,
@@ -110,7 +119,16 @@ impl KernelRuntime {
             return;
         };
         let registered_agents = self.collect_registered_agent_keys();
-        let origin = self.resolve_origin_initiator(&snap);
+        let origin = match self.try_resolve_origin_initiator(&snap) {
+            Ok(origin) => origin,
+            Err(err) => {
+                eprintln!(
+                    "[ha-runtime][review] failed to resolve origin initiator for explicit session conclusion of {}: {err}",
+                    snap.task_id
+                );
+                String::new()
+            }
+        };
         let plan = {
             let st = self.read_state();
             let has_live_parent = is_parent_live_for_conclusion(&snap, &st.tasks);
@@ -897,7 +915,7 @@ impl KernelRuntime {
             .as_deref()
             .filter(|s| !s.trim().is_empty())
             .and_then(|tkt_id| self.get_structured_ticket(tkt_id).map(|rec| rec.from_agent_key));
-        let origin = self.resolve_origin_initiator(effective_snap);
+        let origin = self.try_resolve_origin_initiator(effective_snap)?;
         let parent_already_sources = parent_tid
             .and_then(|pid| {
                 self.store

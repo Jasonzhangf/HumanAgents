@@ -41,7 +41,12 @@ impl KernelRuntime {
             }
         };
         let path = self.config.data_root.join(WATCHDOG_WOKEN_STATE_FILE);
-        let _ = ha_store::write_json_document(&path, &snapshot);
+        if let Err(err) = ha_store::write_json_document(&path, &snapshot) {
+            eprintln!(
+                "[ha-runtime][watchdog] failed to persist watchdog woken state {}: {err}",
+                path.display()
+            );
+        }
     }
 
     /// Computes the 4-step Manager Scope Diagnosis for a project (or global scope when `project_id` is None).

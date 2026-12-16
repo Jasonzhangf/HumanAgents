@@ -68,17 +68,17 @@ declare_ontology_transitions!(
 impl MemoryReconcileRunState {
     pub fn parse_str(raw: &str) -> Self {
         let needle = raw.trim();
-        RUN_STATE_STR_TABLE
-            .iter()
-            .find(|(_, label)| label.eq_ignore_ascii_case(needle))
-            .map(|(st, _)| *st)
-            .unwrap_or(Self::Unknown)
+        appsdk_table_engine::find_rule(RUN_STATE_STR_TABLE, |(_, label)| {
+            label.eq_ignore_ascii_case(needle)
+        })
+        .expect("RUN_STATE_STR_TABLE must have unique labels")
+        .map(|(st, _)| *st)
+        .unwrap_or(Self::Unknown)
     }
 
     pub fn as_str(self) -> &'static str {
-        RUN_STATE_STR_TABLE
-            .iter()
-            .find(|(st, _)| *st == self)
+        appsdk_table_engine::find_rule(RUN_STATE_STR_TABLE, |(st, _)| *st == self)
+            .expect("RUN_STATE_STR_TABLE must have unique states")
             .map(|(_, label)| *label)
             .unwrap_or("unknown")
     }
@@ -182,17 +182,17 @@ declare_ontology_transitions!(
 impl MemoryConflictState {
     pub fn parse_str(raw: &str) -> Self {
         let needle = raw.trim();
-        CONFLICT_STATE_STR_TABLE
-            .iter()
-            .find(|(_, label)| label.eq_ignore_ascii_case(needle))
-            .map(|(st, _)| *st)
-            .unwrap_or(Self::Unknown)
+        appsdk_table_engine::find_rule(CONFLICT_STATE_STR_TABLE, |(_, label)| {
+            label.eq_ignore_ascii_case(needle)
+        })
+        .expect("CONFLICT_STATE_STR_TABLE must have unique labels")
+        .map(|(st, _)| *st)
+        .unwrap_or(Self::Unknown)
     }
 
     pub fn as_str(self) -> &'static str {
-        CONFLICT_STATE_STR_TABLE
-            .iter()
-            .find(|(st, _)| *st == self)
+        appsdk_table_engine::find_rule(CONFLICT_STATE_STR_TABLE, |(st, _)| *st == self)
+            .expect("CONFLICT_STATE_STR_TABLE must have unique states")
             .map(|(_, label)| *label)
             .unwrap_or("unknown")
     }
@@ -200,9 +200,8 @@ impl MemoryConflictState {
 
 pub fn parse_memory_conflict_op(action: &str) -> Result<MemoryConflictOp, String> {
     let clean = action.trim();
-    CONFLICT_ACTION_OP_TABLE
-        .iter()
-        .find(|(label, _)| *label == clean)
+    appsdk_table_engine::find_rule(CONFLICT_ACTION_OP_TABLE, |(label, _)| *label == clean)
+        .map_err(|code| format!("CONFLICT_ACTION_OP_TABLE error: {code}"))?
         .map(|(_, op)| *op)
         .ok_or_else(|| {
             format!(

@@ -403,23 +403,28 @@ pub const WAITING_SEMANTIC_STAGE_TABLE: &[WaitingSemanticRule] = &[
 ];
 
 pub fn resolve_waiting_semantic_stage(facts: WaitingSemanticFacts) -> Option<&'static str> {
-    WAITING_SEMANTIC_STAGE_TABLE
-        .iter()
-        .find(|rule| {
-            Some(rule.status) == facts.status
-                && rule.has_live_reviewer
+    ordered(WAITING_SEMANTIC_STAGE_TABLE, |rule| {
+        Some(rule.status) == facts.status
+            && rule
+                .has_live_reviewer
                 .is_none_or(|value| value == facts.has_live_reviewer)
-                && rule.has_live_child.is_none_or(|value| value == facts.has_live_child)
-                && rule.has_user_question.is_none_or(|value| value == facts.has_user_question)
-                && rule
-                    .has_human_permission_request
-                    .is_none_or(|value| value == facts.has_human_permission_request)
-                && rule
-                    .awaits_manager_acceptance
-                    .is_none_or(|value| value == facts.awaits_manager_acceptance)
-                && rule.awaits_review.is_none_or(|value| value == facts.awaits_review)
-        })
-        .map(|rule| rule.semantic_stage_zh)
+            && rule
+                .has_live_child
+                .is_none_or(|value| value == facts.has_live_child)
+            && rule
+                .has_user_question
+                .is_none_or(|value| value == facts.has_user_question)
+            && rule
+                .has_human_permission_request
+                .is_none_or(|value| value == facts.has_human_permission_request)
+            && rule
+                .awaits_manager_acceptance
+                .is_none_or(|value| value == facts.awaits_manager_acceptance)
+            && rule
+                .awaits_review
+                .is_none_or(|value| value == facts.awaits_review)
+    })
+    .map(|rule| rule.semantic_stage_zh)
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

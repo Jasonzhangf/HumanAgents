@@ -278,9 +278,10 @@ impl TaskSnapshotAcc {
             d.get("lastBoardSeq").and_then(Value::as_u64),
             d.get("wakeOnBoard").and_then(Value::as_str),
         );
-        if let Some(row) = TASK_JOURNAL_REDUCER_TABLE
-            .iter()
-            .find(|r| r.kind == entry.kind.as_str())
+        if let Some(row) = appsdk_table_engine::find_rule(TASK_JOURNAL_REDUCER_TABLE, |r| {
+            r.kind == entry.kind.as_str()
+        })
+        .expect("TASK_JOURNAL_REDUCER_TABLE must be conflict-free")
         {
             (row.apply)(self, entry);
         }
@@ -1276,9 +1277,11 @@ impl JsonlStore {
         let mut acc = TaskSnapshotAcc::new(task_id);
         self.replay_jsonl_lines(&self.journal_path(task_id), |trimmed| {
             let light = serde_json::from_str::<LightJournalLine<'_>>(trimmed)?;
-            if TASK_JOURNAL_REDUCER_TABLE
-                .iter()
-                .any(|r| r.kind == light.kind.as_ref())
+            if appsdk_table_engine::find_rule(TASK_JOURNAL_REDUCER_TABLE, |r| {
+                r.kind == light.kind.as_ref()
+            })
+            .expect("TASK_JOURNAL_REDUCER_TABLE must be conflict-free")
+            .is_some()
             {
                 let entry = serde_json::from_str::<JournalEntry>(trimmed)?;
                 acc.apply_entry_owned(entry);

@@ -136,9 +136,10 @@ static DESIGN_TURN_JOURNAL_REDUCER_TABLE: &[DesignJournalReducerRow] = &[
 pub fn fold_design_turn_journal(entries: &[JournalEntry]) -> (String, Option<String>) {
     let mut acc = DesignTurnFoldAcc::default();
     for e in entries {
-        if let Some(row) = DESIGN_TURN_JOURNAL_REDUCER_TABLE
-            .iter()
-            .find(|r| r.kind == e.kind.as_str())
+        if let Some(row) = appsdk_table_engine::find_rule(DESIGN_TURN_JOURNAL_REDUCER_TABLE, |r| {
+            r.kind == e.kind.as_str()
+        })
+        .expect("DESIGN_TURN_JOURNAL_REDUCER_TABLE must have unique kinds")
         {
             (row.apply)(&mut acc, e);
         }

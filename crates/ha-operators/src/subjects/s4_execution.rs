@@ -1101,9 +1101,11 @@ fn validate_close_turn_ownership(
 
         match req.mode {
             CloseTurnMode::TaskClose => {
-                if !TASK_OUTCOME_CLASSIFICATION_TABLE
-                    .iter()
-                    .any(|row| row.outcome == outcome)
+                if appsdk_table_engine::find_rule(TASK_OUTCOME_CLASSIFICATION_TABLE, |row| {
+                    row.outcome == outcome
+                })
+                .map_err(|code| KernelError::Invalid(format!("TASK_OUTCOME_CLASSIFICATION_TABLE error: {code}")))?
+                .is_none()
                 {
                     return Err(KernelError::Invalid(format_agent_error(
                         AgentErrorCode::InvalidInput,

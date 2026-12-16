@@ -256,7 +256,7 @@ fn update_bug_with_existing_and_ref(
     if plan.closes_record {
         data.insert("discarded".into(), json!(plan.discard));
     }
-    rt.append_bug_event_and_broadcast(&admitted.bug, existing, "bug.updated", data, updated_by)
+    rt.append_bug_event_and_broadcast(&admitted.bug, "bug.updated", data, updated_by)
 }
 
 /// Adjudicates one Bug/Feature dispatch via `S2_BUG_DISPATCH` under `dispatch.lock`

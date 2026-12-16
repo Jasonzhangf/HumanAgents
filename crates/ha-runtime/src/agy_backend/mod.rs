@@ -108,9 +108,12 @@ impl KernelRuntime {
         pending_model_timing: &mut Option<Value>,
     ) {
         if let Some(entry) = take_flushed_agy_text(buf, pending_model_timing) {
-            let _ = self
+            if let Err(err) = self
                 .store
-                .append(&self.store.journal_path(task_id), "model.text", entry);
+                .append(&self.store.journal_path(task_id), "model.text", entry)
+            {
+                eprintln!("[ha-runtime][agy] failed to append model.text for {task_id}: {err}");
+            }
             self.broadcast_update("model.text", json!({ "taskId": task_id }));
         }
     }
@@ -324,11 +327,16 @@ impl KernelRuntime {
                                                 cm.insert("name".into(), Value::String(tool_ev.tool_name.clone()));
                                                 cm.insert("arguments".into(), tool_ev.parameters.clone());
                                                 cm.insert("backend".into(), Value::String("agy".into()));
-                                                let _ = self.store.append(
+                                                if let Err(err) = self.store.append(
                                                     &self.store.journal_path(task_id),
                                                     "tool.call",
                                                     cm,
-                                                );
+                                                ) {
+                                                    eprintln!(
+                                                        "[ha-runtime][agy] failed to append tool.call ({}) for {task_id}: {err}",
+                                                        tool_ev.tool_name
+                                                    );
+                                                }
                                                 self.broadcast_update(
                                                     "tool.started",
                                                     json!({ "taskId": task_id, "name": tool_ev.tool_name }),
@@ -361,11 +369,16 @@ impl KernelRuntime {
                                                 if let Some(mt) = pending_model_timing.take() {
                                                     rm.insert("modelTiming".into(), mt);
                                                 }
-                                                let _ = self.store.append(
+                                                if let Err(err) = self.store.append(
                                                     &self.store.journal_path(task_id),
                                                     "tool.result",
                                                     rm,
-                                                );
+                                                ) {
+                                                    eprintln!(
+                                                        "[ha-runtime][agy] failed to append tool.result ({}) for {task_id}: {err}",
+                                                        tool_ev.tool_name
+                                                    );
+                                                }
                                                 self.broadcast_update(
                                                     "tool.completed",
                                                     json!({ "taskId": task_id, "name": tool_ev.tool_name }),

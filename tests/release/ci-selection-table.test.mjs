@@ -39,6 +39,8 @@ test('Rust consumers and CI installation use the single pinned workspace depende
     'crates/ha-runtime/Cargo.toml',
   ].map((p) => execFileSync('cat', [p], { encoding: 'utf8' }));
   const installer = execFileSync('cat', ['scripts/install-appsdk-table-engine.py'], { encoding: 'utf8' });
+  const releaseWorkflow = execFileSync('cat', ['.github/workflows/release-ci.yml'], { encoding: 'utf8' });
+  const ciToolsScript = execFileSync('cat', ['scripts/install-ci-tools.sh'], { encoding: 'utf8' });
 
   assert.equal((rootManifest.match(/^appsdk-table-engine\s*=/gm) || []).length, 1);
   assert.doesNotMatch(rootManifest, /^appsdk_table_engine\s*=/m);
@@ -48,6 +50,10 @@ test('Rust consumers and CI installation use the single pinned workspace depende
     assert.doesNotMatch(manifest, /routecodex-v3-fsm/);
   }
   assert.match(installer, /\["dependencies"\]\["appsdk-table-engine"\]/);
+  assert.match(releaseWorkflow, /python3 scripts\/install-appsdk-table-engine\.py/);
+  assert.doesNotMatch(releaseWorkflow, /install-table-engine\.sh/);
+  assert.match(ciToolsScript, /python3 scripts\/install-appsdk-table-engine\.py/);
+  assert.doesNotMatch(ciToolsScript, /install-table-engine\.sh/);
 });
 
 test('a conflicting CI rule declaration rejects without returning a plan', () => {
@@ -113,6 +119,11 @@ test('the public CI selector never skips UI tests, table-engine scripts, or UI v
   assert.match(uiOperatorOut, /test:gates/);
   assert.match(uiOperatorOut, /test:ui:syntax/);
   assert.match(uiOperatorOut, /test:ui:behavior/);
+
+  const appsdkConfigOut = runDry('.appsdk/project.json');
+  assert.doesNotMatch(appsdkConfigOut, /skipping\./);
+  assert.match(appsdkConfigOut, /test:gates/);
+  assert.match(appsdkConfigOut, /appsdk:(verify|skip)/);
 
   const docsOnlyOut = runDry('README.md');
   assert.match(docsOnlyOut, /no affected CI modules detected; skipping\./);

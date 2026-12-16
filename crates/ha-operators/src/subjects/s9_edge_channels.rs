@@ -528,14 +528,9 @@ fn adjudicate_cluster_dispatch(
     validated: ValidatedClusterTarget,
 ) -> Result<AdmittedClusterRoute, String> {
     let topic = validated.route.topic();
-    let is_known_topic = policy
-        .topic_endpoints
-        .iter()
-        .any(|r| r.topic == Some(topic));
-    let topic_spec = appsdk_table_engine::find_rule(policy.topic_endpoints, |r| {
-        r.topic.is_some_and(|t| t == topic) || (r.topic.is_none() && !is_known_topic)
+    let topic_spec = crate::table_rows::ordered(policy.topic_endpoints, |r| {
+        r.topic.is_none_or(|t| t == topic)
     })
-    .map_err(str::to_string)?
     .ok_or_else(|| "CLUSTER_TOPIC_ENDPOINT_TABLE missing rule".to_string())?;
 
     let http_url = validated

@@ -67,10 +67,12 @@ pub fn upsert_provider_in_config_toml(
 ) -> Result<ProviderPoolEntry, String> {
     let clean_id = sanitize_provider_id(&entry.id)?;
     let raw_kind = entry.kind.trim().to_ascii_lowercase();
-    let kind = PROVIDER_KIND_CANONICAL_TABLE
-        .iter()
-        .find_map(|(aliases, canon)| aliases.contains(&raw_kind.as_str()).then(|| (*canon).to_string()))
-        .ok_or_else(|| {
+    let kind = appsdk_table_engine::find_rule(PROVIDER_KIND_CANONICAL_TABLE, |(aliases, _)| {
+        aliases.contains(&raw_kind.as_str())
+    })
+    .expect("PROVIDER_KIND_CANONICAL_TABLE must be conflict-free")
+    .map(|(_, canon)| (*canon).to_string())
+    .ok_or_else(|| {
             format!(
                 "unsupported provider kind: {raw_kind} (expected http|codex-oauth|agy)"
             )

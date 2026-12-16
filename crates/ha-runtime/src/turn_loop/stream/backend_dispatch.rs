@@ -102,7 +102,11 @@ impl KernelRuntime {
             }),
         );
         if !self.defer_requeue_if_active(id) {
-            let _ = self.enqueue(id);
+            if let Err(err) = self.enqueue(id) {
+                eprintln!(
+                    "[ha-runtime][turn] failed to re-enqueue task {id} for self-repair retry: {err}"
+                );
+            }
         }
         true
     }

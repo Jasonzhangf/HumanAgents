@@ -87,9 +87,10 @@ fn valid_field(text: &str) -> bool {
         && !LEGACY_MARKERS.iter().any(|pattern| lower.contains(pattern))
         && !lower.match_indices('(').any(|(index, _)| {
             let prefix = &lower[..index];
-            ha_config::OPERATION_CONTRACT_TABLE
-                .iter()
-                .any(|op| prefix.ends_with(op.name) || op.aliases.iter().any(|alias| prefix.ends_with(alias)))
+            crate::table_rows::ordered(ha_config::OPERATION_CONTRACT_TABLE, |op| {
+                prefix.ends_with(op.name) || op.aliases.iter().any(|alias| prefix.ends_with(alias))
+            })
+            .is_some()
         })
 }
 

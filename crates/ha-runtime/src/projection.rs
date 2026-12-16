@@ -763,9 +763,14 @@ impl KernelRuntime {
         if let Some(tid) = task_id {
             m.insert("taskId".into(), Value::String(tid.to_string()));
         }
-        let _ = self
+        if let Err(err) = self
             .store
-            .append(&self.chat_path(Some(agent_key)), "chat.message", m);
+            .append(&self.chat_path(Some(agent_key)), "chat.message", m)
+        {
+            eprintln!(
+                "[ha-runtime][projection] failed to append human event chat.message for {agent_key} ({task_id:?}): {err}"
+            );
+        }
         self.broadcast_update(
             "chat.message",
             json!({
@@ -790,9 +795,14 @@ impl KernelRuntime {
         else {
             return;
         };
-        let _ = self
+        if let Err(err) = self
             .store
-            .append(&self.chat_path(Some(agent_key)), "chat.message", record);
+            .append(&self.chat_path(Some(agent_key)), "chat.message", record)
+        {
+            eprintln!(
+                "[ha-runtime][projection] failed to append task conclusion chat.message for {agent_key}/{task_id}: {err}"
+            );
+        }
         self.broadcast_update("chat.message", broadcast_payload);
     }
 
@@ -1052,7 +1062,7 @@ impl KernelRuntime {
                         "reason".into(),
                         Value::String("session-rerun-rollback-settle".into()),
                     );
-                    let _ = self.store.append(&jpath, "task.stopped", stop_data);
+                    self.store.append(&jpath, "task.stopped", stop_data)?;
                     if let Some(settled) = self.store.rebuild_task_snapshot(&tid) {
                         rebuilt = settled;
                     }

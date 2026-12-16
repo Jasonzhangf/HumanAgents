@@ -278,7 +278,7 @@ impl KernelRuntime {
         data.insert("to".into(), serde_json::Value::String(to_key.to_string()));
         data.insert("subject".into(), serde_json::Value::String(subject.to_string()));
         data.insert("body".into(), serde_json::Value::String(body.to_string()));
-        let _ = self.store.append(&inbox_path, "comm.message", data)?;
+        self.store.append(&inbox_path, "comm.message", data)?;
         self.broadcast_update("comm.message", serde_json::json!({ "from": from_key, "to": to_key }));
         Ok(())
     }

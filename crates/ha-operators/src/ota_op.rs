@@ -49,7 +49,7 @@ pub fn is_openwrt_os_release(
         return false;
     };
     let lower = raw.to_ascii_lowercase();
-    OPENWRT_OS_MARKER_TABLE.iter().any(|m| lower.contains(m))
+    crate::table_rows::ordered(OPENWRT_OS_MARKER_TABLE, |m| lower.contains(m)).is_some()
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -175,7 +175,7 @@ pub fn resolve_platform_update_policy(
 ) -> PlatformUpdatePolicy {
     let norm = os.trim().to_ascii_lowercase();
     let m = |opt: Option<bool>, actual: bool| opt.map_or(true, |v| v == actual);
-    if let Some(row) = PLATFORM_OTA_POLICY_TABLE.iter().find(|r| {
+    if let Some(row) = crate::table_rows::ordered(PLATFORM_OTA_POLICY_TABLE, |r| {
         r.os_aliases.contains(&norm.as_str())
             && m(r.is_openwrt, is_openwrt)
             && m(r.has_systemd, has_systemd)
@@ -252,15 +252,13 @@ pub fn evaluate_ota_decision(
         .filter(|s| !s.is_empty())
         .is_some_and(|av| av == cur);
     let m = |opt: Option<bool>, actual: bool| opt.map_or(true, |v| v == actual);
-    OTA_DECISION_TABLE
-        .iter()
-        .find(|r| {
-            m(r.force, force)
-                && m(r.is_same_version, is_same_version)
-                && m(r.supports_silent_update, policy.supports_silent_update)
-        })
-        .map(|r| r.decision)
-        .unwrap_or(OtaDecision::RequiresManualConsent)
+    crate::table_rows::ordered(OTA_DECISION_TABLE, |r| {
+        m(r.force, force)
+            && m(r.is_same_version, is_same_version)
+            && m(r.supports_silent_update, policy.supports_silent_update)
+    })
+    .map(|r| r.decision)
+    .unwrap_or(OtaDecision::RequiresManualConsent)
 }
 
 /// Renders an OpenWrt `procd` init script (`/etc/init.d/humanagent`) with automatic crash respawn.
@@ -413,19 +411,17 @@ pub fn evaluate_lkg_promotion(
     let meets_uptime = uptime_secs >= LKG_MIN_UPTIME_SECS;
     let meets_reqs = ok_requests >= LKG_MIN_OK_REQUESTS;
     let m = |opt: Option<bool>, actual: bool| opt.map_or(true, |v| v == actual);
-    LKG_PROMOTION_TABLE
-        .iter()
-        .find(|r| {
-            m(r.has_release_id, has_release_id)
-                && m(r.is_already_latest_lkg, is_already_latest_lkg)
-                && m(r.meets_uptime_threshold, meets_uptime)
-                && m(r.meets_request_threshold, meets_reqs)
-        })
-        .map(|r| r.eligibility)
-        .unwrap_or(LkgEligibility {
-            eligible: false,
-            reason: None,
-        })
+    crate::table_rows::ordered(LKG_PROMOTION_TABLE, |r| {
+        m(r.has_release_id, has_release_id)
+            && m(r.is_already_latest_lkg, is_already_latest_lkg)
+            && m(r.meets_uptime_threshold, meets_uptime)
+            && m(r.meets_request_threshold, meets_reqs)
+    })
+    .map(|r| r.eligibility)
+    .unwrap_or(LkgEligibility {
+        eligible: false,
+        reason: None,
+    })
 }
 
 /// Inserts a verified LKG backup at the front (newest first), deduplicates by `release_id`,
@@ -562,10 +558,11 @@ pub fn parse_version_rank(raw: &str) -> (u64, u64, u64) {
 /// on unmetered WiFi / wired networks and ONLY when a strictly newer candidate exists.
 pub fn should_auto_download_ota(network: NetworkTransportKind, has_newer_candidate: bool) -> bool {
     has_newer_candidate
-        && OTA_AUTO_DOWNLOAD_GATE_TABLE
-            .iter()
-            .find(|r| r.transport == network)
-            .is_some_and(|r| r.allow_auto_download)
+        && appsdk_table_engine::find_rule(OTA_AUTO_DOWNLOAD_GATE_TABLE, |r| {
+            r.transport == network
+        })
+        .expect("OTA_AUTO_DOWNLOAD_GATE_TABLE must have unique transports")
+        .is_some_and(|r| r.allow_auto_download)
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

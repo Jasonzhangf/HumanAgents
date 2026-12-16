@@ -219,7 +219,9 @@ const KERNEL_SCALAR_CONFIG_TABLE: &[ScalarConfigSpec] = &[
         |s, v, _| if let Some(n) = val_as_usize(v).filter(|&n| n >= 1) { s.default_project_max_concurrency = n.min(s.max_concurrent_tasks); }, NO_OV),
     cfg_row(&[], &["sandbox"], &["mode"],
         |s, v, _| if let Some(m) = val_as_str(v) {
-            if let Some(&(_, mode)) = SANDBOX_MODE_TABLE.iter().find(|&&(k, _)| k == m) { s.sandbox.mode = mode; }
+            if let Some(&(_, mode)) = appsdk_table_engine::find_rule(SANDBOX_MODE_TABLE, |&(k, _)| k == m)
+                .expect("SANDBOX_MODE_TABLE must be conflict-free")
+            { s.sandbox.mode = mode; }
         }, NO_OV),
     cfg_row(&[], &["sandbox"], &["network"],
         |s, v, _| if let Some(b) = val_as_bool(v, false) { s.sandbox.network = b; }, NO_OV),

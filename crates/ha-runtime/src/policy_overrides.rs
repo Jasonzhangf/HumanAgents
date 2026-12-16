@@ -61,9 +61,14 @@ impl KernelRuntime {
         data.insert("ephemeralUntilRestart".into(), Value::Bool(true));
         data.insert("before".into(), before.clone());
         data.insert("after".into(), after.clone());
-        let _ = self
+        if let Err(err) = self
             .store
-            .append(&self.policy_audit_log_path(), "policy.runtime_override", data);
+            .append(&self.policy_audit_log_path(), "policy.runtime_override", data)
+        {
+            eprintln!(
+                "[ha-runtime][policy] failed to append policy.runtime_override ({scope}/{actor}): {err}"
+            );
+        }
 
         let target_project = project_id
             .map(str::trim)
@@ -71,8 +76,8 @@ impl KernelRuntime {
             .unwrap_or(ha_types::DEFAULT_GLOBAL_PROJECT_ID);
         let memory_agent_key =
             ha_types::agent_key_for_project(target_project, ha_types::ConsoleAgentRole::Memory);
-        let _ = self.enqueue_inbox_item(crate::inbox::InboxEnqueueInput {
-            target_agent_key: memory_agent_key,
+        if let Err(err) = self.enqueue_inbox_item(crate::inbox::InboxEnqueueInput {
+            target_agent_key: memory_agent_key.clone(),
             project_id: Some(target_project.to_string()),
             category: ha_types::InboxCategory::Memory,
             priority: ha_types::InboxPriority::P2,
@@ -84,7 +89,11 @@ impl KernelRuntime {
             dedupe_key: Some(format!("policy_audit:{scope}:{target_project}")),
             ref_task_id: None,
             ref_ticket_id: None,
-        });
+        }) {
+            eprintln!(
+                "[ha-runtime][policy] failed to enqueue policy override audit inbox for {memory_agent_key} ({scope}): {err}"
+            );
+        }
     }
 
     pub fn list_policy_mutation_audits(&self, limit: usize) -> Vec<Value> {

@@ -444,9 +444,11 @@ fn unwrap_shell_tokens(mut tokens: Vec<String>, depth: usize) -> Vec<String> {
             return tokens;
         };
         let base = tool_basename(first);
-        let Some(rule) = SHELL_UNWRAP_RULE_TABLE
-            .iter()
-            .find(|r| r.tools.contains(&base.as_str()))
+        let Some(rule) =
+            appsdk_table_engine::find_rule(SHELL_UNWRAP_RULE_TABLE, |r| {
+                r.tools.contains(&base.as_str())
+            })
+            .expect("SHELL_UNWRAP_RULE_TABLE must have unique tools")
         else {
             return tokens;
         };
@@ -557,9 +559,9 @@ pub(super) fn parse_segment_into_shell_tool(tokens: &[String]) -> Option<ParsedS
     let mut args: Vec<String> = Vec::new();
     let mut preview_parts: Vec<String> = Vec::new();
 
-    if let Some(spec) = SHELL_SUBCOMMAND_CLI_TABLE
-        .iter()
-        .find(|s| s.cli == tool.as_str())
+    if let Some(spec) =
+        appsdk_table_engine::find_rule(SHELL_SUBCOMMAND_CLI_TABLE, |s| s.cli == tool.as_str())
+            .expect("SHELL_SUBCOMMAND_CLI_TABLE must have unique clis")
     {
         let mut i = 0;
         while i < rest.len() {

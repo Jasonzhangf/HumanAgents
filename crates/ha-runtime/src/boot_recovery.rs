@@ -154,20 +154,30 @@ impl KernelRuntime {
             {
                 let mut reopen_data = BTreeMap::new();
                 reopen_data.insert("reason".into(), Value::String(reason.to_string()));
-                let _ = self.store.append(
+                if let Err(err) = self.store.append(
                     &self.store.journal_path(&mtid),
                     "task.reopened",
                     reopen_data,
-                );
+                ) {
+                    eprintln!(
+                        "[ha-runtime][boot] failed to append task.reopened for {mtid} ({reason}): {err}"
+                    );
+                    return false;
+                }
             }
-            let _ = self.record_task_input(
+            if let Err(err) = self.record_task_input(
                 &mtid,
                 wakeup_msg,
                 "ticket_wakeup",
                 None,
                 &[],
                 false,
-            );
+            ) {
+                eprintln!(
+                    "[ha-runtime][boot] failed to record task input for {mtid} ({reason}): {err}"
+                );
+                return false;
+            }
             if let Some(rebuilt) = self.store.rebuild_task_snapshot(&mtid) {
                 self.write_state().tasks.insert(mtid.clone(), rebuilt);
             }
@@ -316,9 +326,14 @@ impl KernelRuntime {
                     "reason".into(),
                     Value::String("server_restart_interrupted".into()),
                 );
-                let _ = self
+                if let Err(err) = self
                     .store
-                    .append(&self.store.journal_path(&tid), "task.startup_self_check", sm);
+                    .append(&self.store.journal_path(&tid), "task.startup_self_check", sm)
+                {
+                    eprintln!(
+                        "[ha-runtime][boot] failed to append task.startup_self_check for {tid}: {err}"
+                    );
+                }
                 // Memory truth on daemon restart: the old process is gone, so no task is
                 // running or holding a live lease until explicitly re-enqueued below.
                 Self::normalize_boot_interrupted_task_snapshot(&mut snap);
@@ -510,7 +525,7 @@ impl KernelRuntime {
                     wh.items.len()
                 ));
                 for (idx, item) in wh.items.iter().enumerate() {
-                    let _ = self.enqueue_inbox_item(crate::inbox::InboxEnqueueInput {
+                    if let Err(err) = self.enqueue_inbox_item(crate::inbox::InboxEnqueueInput {
                         target_agent_key: wh.holder.clone(),
                         project_id: item.project_id.clone().or_else(|| wh.project_id.clone()),
                         category: item.category,
@@ -521,7 +536,12 @@ impl KernelRuntime {
                         dedupe_key: Some(item.dedupe_key.clone()),
                         ref_task_id: None,
                         ref_ticket_id: None,
-                    });
+                    }) {
+                        eprintln!(
+                            "[ha-runtime][boot] failed to enqueue boot recovery inbox item for {} ({}): {err}",
+                            wh.holder, item.dedupe_key
+                        );
+                    }
                     lines.push(format!("{}. {} — {}", idx + 1, item.inbox_title, item.summary));
                 }
                 lines.push("请基于当前持久化状态逐项核查后自主决定：继续执行（task.resume）、正式关闭（task.close）或向用户询问（ask.user）。".to_string());
@@ -596,14 +616,22 @@ impl KernelRuntime {
             if let Ok(handle) = tokio::runtime::Handle::try_current() {
                 handle.spawn(async move {
                     for tid in pending_ids {
-                        let _ = rt.enqueue_without_drain(&tid);
+                        if let Err(err) = rt.enqueue_without_drain(&tid) {
+                            eprintln!(
+                                "[ha-runtime][boot] failed to enqueue pending task {tid} after startup gate release: {err}"
+                            );
+                        }
                     }
                     rt.drain_queue();
                     rt.check_boot_projects().await;
                 });
             } else {
                 for tid in pending_ids {
-                    let _ = self.enqueue_without_drain(&tid);
+                    if let Err(err) = self.enqueue_without_drain(&tid) {
+                        eprintln!(
+                            "[ha-runtime][boot] failed to enqueue pending task {tid} after startup gate release: {err}"
+                        );
+                    }
                 }
                 self.drain_queue();
             }

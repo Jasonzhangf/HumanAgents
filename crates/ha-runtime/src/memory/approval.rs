@@ -230,7 +230,9 @@ impl KernelRuntime {
         &self,
         inbox: ha_operators::subjects::s8_memory_approval_plan::MemoryAuditInboxPlan,
     ) {
-        let _ = self.enqueue_inbox_item(crate::inbox::InboxEnqueueInput {
+        let target = inbox.target_agent_key.clone();
+        let dedupe_key = inbox.dedupe_key.clone();
+        if let Err(err) = self.enqueue_inbox_item(crate::inbox::InboxEnqueueInput {
             target_agent_key: inbox.target_agent_key,
             project_id: Some(inbox.project_id),
             category: ha_types::InboxCategory::Memory,
@@ -241,7 +243,11 @@ impl KernelRuntime {
             dedupe_key: Some(inbox.dedupe_key),
             ref_task_id: Some(inbox.ref_task_id),
             ref_ticket_id: inbox.ref_ticket_id,
-        });
+        }) {
+            eprintln!(
+                "[ha-runtime][memory] failed to enqueue memory audit inbox for {target} ({dedupe_key}): {err}"
+            );
+        }
     }
 
     pub fn global_memory_index_path(&self) -> PathBuf {
@@ -546,11 +552,16 @@ impl KernelRuntime {
             chrono::Utc::now().to_rfc3339(),
         );
         self.record_memory_review_advice(&plan.memory_id, advice);
-        let _ = self.store.append(
+        if let Err(err) = self.store.append(
             &self.store.journal_path(&snap.task_id),
             "task.closed",
             plan.close_journal_data,
-        );
+        ) {
+            eprintln!(
+                "[ha-runtime][memory] failed to append task.closed for memory review {} ({}): {err}",
+                snap.task_id, plan.memory_id
+            );
+        }
         true
     }
 

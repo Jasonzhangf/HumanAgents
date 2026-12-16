@@ -92,9 +92,9 @@ const SERVER_CLI_COMMAND_TABLE: &[(&[&str], ServerCliAction)] = &[
 ];
 
 fn resolve_server_cli_action(cmd: &str) -> ServerCliAction {
-    SERVER_CLI_COMMAND_TABLE
-        .iter()
-        .find_map(|(names, action)| names.contains(&cmd).then_some(*action))
+    appsdk_table_engine::find_rule(SERVER_CLI_COMMAND_TABLE, |(names, _)| names.contains(&cmd))
+        .expect("SERVER_CLI_COMMAND_TABLE must be conflict-free")
+        .map(|(_, action)| *action)
         .unwrap_or(ServerCliAction::Serve)
 }
 
@@ -119,9 +119,9 @@ const DAEMON_CLI_SUBCOMMAND_TABLE: &[(&str, DaemonCliAction)] = &[
 ];
 
 fn resolve_daemon_cli_action(sub: &str) -> DaemonCliAction {
-    DAEMON_CLI_SUBCOMMAND_TABLE
-        .iter()
-        .find_map(|&(name, action)| (name == sub).then_some(action))
+    appsdk_table_engine::find_rule(DAEMON_CLI_SUBCOMMAND_TABLE, |(name, _)| *name == sub)
+        .expect("DAEMON_CLI_SUBCOMMAND_TABLE must be conflict-free")
+        .map(|&(_, action)| action)
         .unwrap_or(DaemonCliAction::ServiceLifecycle)
 }
 

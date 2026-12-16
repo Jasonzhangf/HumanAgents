@@ -211,14 +211,14 @@ impl KernelRuntime {
                     "task.approval_resolved",
                     rm,
                 )?;
-                let _ = self.record_task_input(
+                self.record_task_input(
                     task_id,
                     &deny_note,
                     "approval_rejected",
                     None,
                     &[],
                     true,
-                );
+                )?;
                 if let Some(exec_key) = snap.agent_key.as_deref() {
                     let cur_owner = snap.current_owner.as_deref().unwrap_or("");
                     if !exec_key.trim().is_empty() && cur_owner != exec_key {
@@ -252,7 +252,7 @@ impl KernelRuntime {
                     "task.updated",
                     json!({ "taskId": task_id, "decision": "permission_rejected_continue" }),
                 );
-                let _ = self.enqueue(task_id);
+                self.enqueue(task_id)?;
                 return Ok(ApprovalResolution {
                     task: self.get_task(task_id).unwrap(),
                     outcome: ApprovalOutcome::Rejected,
@@ -319,11 +319,10 @@ impl KernelRuntime {
                 Some(&reject_reason),
             )?;
             self.cache_task_snapshot(task_id, closed);
-            let origin = snap
-                .pending_approval
-                .as_ref()
-                .map(|a| a.origin_initiator.clone())
-                .unwrap_or_else(|| self.resolve_origin_initiator(&snap));
+            let origin = match snap.pending_approval.as_ref() {
+                Some(a) => a.origin_initiator.clone(),
+                None => self.try_resolve_origin_initiator(&snap)?,
+            };
             self.append_chat(
                 "system",
                 &format!("任务「{}」({task_id}) 已关闭：{reject_reason}", snap.title),
@@ -458,7 +457,11 @@ impl KernelRuntime {
                 {
                     am.insert("grantedPaths".into(), json!([granted_path]));
                     if let Some(pid) = snap.project_id.as_deref() {
-                        let _ = self.register_project_worktree_path(pid, &granted_path);
+                        if let Err(err) = self.register_project_worktree_path(pid, &granted_path) {
+                            eprintln!(
+                                "[ha-runtime][approval] failed to register granted worktree path {granted_path} for {pid} ({task_id}): {err}"
+                            );
+                        }
                     }
                 }
             }
@@ -467,7 +470,7 @@ impl KernelRuntime {
             } else {
                 "approval_approved"
             };
-            let _ = self.record_task_input_with_event_id(
+            self.record_task_input_with_event_id(
                 task_id,
                 &approve_note,
                 approve_source,

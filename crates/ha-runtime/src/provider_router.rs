@@ -247,9 +247,14 @@ impl KernelRuntime {
         if let Some(ref sp) = sample_path {
             m.insert("errorSamplePath".into(), Value::String(sp.clone()));
         }
-        let _ = self
+        if let Err(err) = self
             .store
-            .append(&self.store.journal_path(task_id), "task.error", m);
+            .append(&self.store.journal_path(task_id), "task.error", m)
+        {
+            eprintln!(
+                "[ha-runtime][provider] failed to append task.error for {task_id}: {err}"
+            );
+        }
         self.record_task_error_backoff(task_id);
 
         let parent_is_live = snap
@@ -320,16 +325,29 @@ impl KernelRuntime {
                 .data_root
                 .join("memory")
                 .join("deferred-failures.jsonl");
-            let _ = self.store.append(&deferred_path, "memory.provider_failed", deferred);
+            if let Err(err) =
+                self.store
+                    .append(&deferred_path, "memory.provider_failed", deferred)
+            {
+                eprintln!(
+                    "[ha-runtime][provider] failed to append memory.provider_failed to {} for {task_id}: {err}",
+                    deferred_path.display()
+                );
+            }
 
             let mut cm = BTreeMap::new();
             cm.insert("closedBy".into(), Value::String("framework-memory-auditor".into()));
             cm.insert("outcome".into(), Value::String("failed".into()));
             cm.insert("deferredRetry".into(), Value::Bool(true));
             cm.insert("reason".into(), Value::String(err_summary.to_string()));
-            let _ = self
+            if let Err(err) = self
                 .store
-                .append(&self.store.journal_path(task_id), "task.closed", cm);
+                .append(&self.store.journal_path(task_id), "task.closed", cm)
+            {
+                eprintln!(
+                    "[ha-runtime][provider] failed to append task.closed for deferred memory failure {task_id}: {err}"
+                );
+            }
             self.record_dispatch_event(
                 task_id,
                 snap.parent_task_id.as_deref(),
@@ -378,9 +396,14 @@ impl KernelRuntime {
                 if let Some(ref sp) = sample_path {
                     pinp.insert("errorSamplePath".into(), Value::String(sp.clone()));
                 }
-                let _ = self
+                if let Err(err) = self
                     .store
-                    .append(&self.store.journal_path(parent_tid), "provider.escalation", pinp);
+                    .append(&self.store.journal_path(parent_tid), "provider.escalation", pinp)
+                {
+                    eprintln!(
+                        "[ha-runtime][provider] failed to append provider.escalation to parent {parent_tid} from {task_id}: {err}"
+                    );
+                }
                 if let Some(rebuilt_p) = self.store.rebuild_task_snapshot(parent_tid) {
                     self.write_state().tasks.insert(parent_tid.clone(), rebuilt_p);
                 }
@@ -394,7 +417,11 @@ impl KernelRuntime {
                     }
                 };
                 if !parent_active {
-                    let _ = self.enqueue(parent_tid);
+                    if let Err(err) = self.enqueue(parent_tid) {
+                        eprintln!(
+                            "[ha-runtime][provider] failed to enqueue parent {parent_tid} after provider escalation from {task_id}: {err}"
+                        );
+                    }
                 }
             }
         }

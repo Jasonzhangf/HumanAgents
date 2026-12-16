@@ -27,8 +27,7 @@ impl KernelRuntime {
         if let Some(d) = detail {
             m.insert("detail".into(), Value::String(d.to_string()));
         }
-        let _ = self
-            .store
+        self.store
             .append(&self.store.journal_path(task_id), "checkpoint.edited", m)?;
         if let Some(rebuilt) = self.store.rebuild_task_snapshot(task_id) {
             self.write_state().tasks.insert(task_id.to_string(), rebuilt);
@@ -51,8 +50,7 @@ impl KernelRuntime {
         }
         let mut m = BTreeMap::new();
         m.insert("checkpointId".into(), Value::String(checkpoint_id.to_string()));
-        let _ = self
-            .store
+        self.store
             .append(&self.store.journal_path(task_id), "checkpoint.removed", m)?;
         if let Some(rebuilt) = self.store.rebuild_task_snapshot(task_id) {
             self.write_state().tasks.insert(task_id.to_string(), rebuilt);
@@ -217,11 +215,15 @@ impl KernelRuntime {
         m.insert("checkpointId".into(), Value::String(checkpoint_id.to_string()));
         m.insert("title".into(), Value::String(title.chars().take(80).collect()));
         m.insert("branch".into(), Value::String("error".into()));
-        let _ = self.store.append(
+        if let Err(err) = self.store.append(
             &self.session_error_slot_path(agent_key),
             "checkpoint.error_slot",
             m,
-        );
+        ) {
+            eprintln!(
+                "[ha-runtime][checkpoint] failed to append checkpoint.error_slot for {agent_key}/{task_id}/{checkpoint_id}: {err}"
+            );
+        }
     }
 
     /// Read all title-only error-branch checkpoint entries recorded in a session's error slot.

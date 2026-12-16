@@ -86,7 +86,7 @@ impl KernelRuntime {
             )
             .map_err(ha_types::KernelError::Invalid)?
         };
-        let _ = self.store.append(
+        self.store.append(
             &self.store.journal_path(task_id),
             plan.event_kind,
             BTreeMap::new(),
@@ -146,8 +146,7 @@ impl KernelRuntime {
         if let Ok(v) = serde_json::to_value(&merged) {
             data.insert("steps".into(), v);
         }
-        let _ = self
-            .store
+        self.store
             .append(&self.store.journal_path(task_id), "task.plan_updated", data)?;
         if let Some(rebuilt) = self.store.rebuild_task_snapshot(task_id) {
             self.write_state().tasks.insert(task_id.to_string(), rebuilt);

@@ -36,9 +36,8 @@ pub const QQ_WS_FRAME_OPCODE_TABLE: &[(u8, QqWsFrameKind)] = &[
 ];
 
 pub fn classify_ws_frame_opcode(opcode: u8) -> Option<QqWsFrameKind> {
-    QQ_WS_FRAME_OPCODE_TABLE
-        .iter()
-        .find(|(code, _)| *code == opcode)
+    appsdk_table_engine::find_rule(QQ_WS_FRAME_OPCODE_TABLE, |(code, _)| *code == opcode)
+        .expect("QQ_WS_FRAME_OPCODE_TABLE must have unique opcodes")
         .map(|(_, kind)| *kind)
 }
 
@@ -78,9 +77,8 @@ pub const QQ_WS_CLOSE_RECOVERY_TABLE: &[QqWsCloseRecoveryRule] = &[
 ];
 
 pub fn decide_ws_close_recovery(close_code: u16) -> (bool, bool) {
-    QQ_WS_CLOSE_RECOVERY_TABLE
-        .iter()
-        .find(|r| r.close_code == close_code)
+    appsdk_table_engine::find_rule(QQ_WS_CLOSE_RECOVERY_TABLE, |r| r.close_code == close_code)
+        .expect("QQ_WS_CLOSE_RECOVERY_TABLE must have unique close codes")
         .map(|r| (r.clear_session, r.force_refresh_token))
         .unwrap_or((false, false))
 }
@@ -123,9 +121,8 @@ pub const QQ_GATEWAY_OPCODE_TABLE: &[(u64, QqGatewayOpcodeKind)] = &[
 ];
 
 pub fn classify_qq_gateway_opcode(op: u64) -> Option<QqGatewayOpcodeKind> {
-    QQ_GATEWAY_OPCODE_TABLE
-        .iter()
-        .find(|(code, _)| *code == op)
+    appsdk_table_engine::find_rule(QQ_GATEWAY_OPCODE_TABLE, |(code, _)| *code == op)
+        .expect("QQ_GATEWAY_OPCODE_TABLE must have unique opcodes")
         .map(|(_, kind)| *kind)
 }
 
@@ -148,9 +145,8 @@ pub const QQ_DISPATCH_EVENT_TABLE: &[(&str, QqDispatchEventKind)] = &[
 ];
 
 pub fn classify_qq_dispatch_event(t: &str) -> Option<QqDispatchEventKind> {
-    QQ_DISPATCH_EVENT_TABLE
-        .iter()
-        .find(|(name, _)| *name == t)
+    appsdk_table_engine::find_rule(QQ_DISPATCH_EVENT_TABLE, |(name, _)| *name == t)
+        .expect("QQ_DISPATCH_EVENT_TABLE must have unique event names")
         .map(|(_, kind)| *kind)
 }
 
@@ -264,16 +260,14 @@ pub fn evaluate_qq_pairing_bind_decision(
     let has_code = active_pair_code.is_some();
     let code_matches = active_pair_code.is_some_and(|c| c == content);
     let m = |opt: Option<bool>, actual: bool| opt.map_or(true, |v| v == actual);
-    QQ_PAIRING_BIND_DECISION_TABLE
-        .iter()
-        .find(|r| {
-            m(r.has_bound_target, has_bound_target)
-                && m(r.has_active_pair_code, has_code)
-                && m(r.content_matches_pair_code, code_matches)
-                && m(r.sender_matches_bound, sender_matches_bound)
-        })
-        .map(|r| r.action)
-        .unwrap_or(QqPairingBindAction::DropUnauthorizedOrUnpaired)
+    crate::table_rows::ordered(QQ_PAIRING_BIND_DECISION_TABLE, |r| {
+        m(r.has_bound_target, has_bound_target)
+            && m(r.has_active_pair_code, has_code)
+            && m(r.content_matches_pair_code, code_matches)
+            && m(r.sender_matches_bound, sender_matches_bound)
+    })
+    .map(|r| r.action)
+    .unwrap_or(QqPairingBindAction::DropUnauthorizedOrUnpaired)
 }
 
 // ---------------------------------------------------------------------------
@@ -312,10 +306,11 @@ pub fn parse_qq_slash_command(content: &str) -> Option<QqSlashCommandKind> {
         .next()
         .unwrap_or("")
         .to_ascii_lowercase();
-    QQ_SLASH_COMMAND_SPEC_TABLE
-        .iter()
-        .find(|(aliases, _)| aliases.contains(&cmd.as_str()))
-        .map(|(_, kind)| *kind)
+    appsdk_table_engine::find_rule(QQ_SLASH_COMMAND_SPEC_TABLE, |(aliases, _)| {
+        aliases.contains(&cmd.as_str())
+    })
+    .expect("QQ_SLASH_COMMAND_SPEC_TABLE must have unique aliases")
+    .map(|(_, kind)| *kind)
 }
 
 pub fn format_qq_targets_reply(data: &Value) -> String {
@@ -370,9 +365,9 @@ pub const QQ_ATTACHMENT_MIME_EXT_TABLE: &[(&str, &str)] = &[
 pub fn resolve_qq_attachment_ext(content_type: &str, filename: &str) -> &'static str {
     let ct = content_type.to_ascii_lowercase();
     let base_ct = ct.split(';').next().unwrap_or("").trim();
-    if let Some((_, ext)) = QQ_ATTACHMENT_MIME_EXT_TABLE
-        .iter()
-        .find(|(m, _)| *m == base_ct)
+    if let Some((_, ext)) =
+        appsdk_table_engine::find_rule(QQ_ATTACHMENT_MIME_EXT_TABLE, |(m, _)| *m == base_ct)
+            .expect("QQ_ATTACHMENT_MIME_EXT_TABLE must have unique MIME types")
     {
         return ext;
     }
@@ -429,9 +424,8 @@ pub const QQ_SCOPE_ENDPOINT_SPEC_TABLE: &[QqScopeBucketRow] = &[
 ];
 
 pub fn build_qq_scope_endpoint(scope: &str, target_id: &str, resource: &str) -> String {
-    let bucket = QQ_SCOPE_ENDPOINT_SPEC_TABLE
-        .iter()
-        .find(|r| r.scope == scope)
+    let bucket = appsdk_table_engine::find_rule(QQ_SCOPE_ENDPOINT_SPEC_TABLE, |r| r.scope == scope)
+        .expect("QQ_SCOPE_ENDPOINT_SPEC_TABLE must have unique scopes")
         .map(|r| r.rest_bucket)
         .unwrap_or("users");
     format!("/v2/{bucket}/{target_id}/{resource}")
@@ -459,9 +453,8 @@ pub const QQ_MEDIA_UPLOAD_KIND_TABLE: &[QqMediaUploadKindRow] = &[
 ];
 
 pub fn lookup_qq_media_upload_kind(kind: &str) -> &'static QqMediaUploadKindRow {
-    QQ_MEDIA_UPLOAD_KIND_TABLE
-        .iter()
-        .find(|r| r.kind == kind)
+    appsdk_table_engine::find_rule(QQ_MEDIA_UPLOAD_KIND_TABLE, |r| r.kind == kind)
+        .expect("QQ_MEDIA_UPLOAD_KIND_TABLE must have unique kinds")
         .unwrap_or(&QQ_MEDIA_UPLOAD_KIND_TABLE[1])
 }
 
@@ -496,9 +489,8 @@ pub const QQ_QR_SESSION_TERMINAL_TABLE: &[QqQrSessionPollRule] = &[
 ];
 
 pub fn evaluate_qq_qr_session_status(status: &str) -> Option<(bool, bool)> {
-    QQ_QR_SESSION_TERMINAL_TABLE
-        .iter()
-        .find(|r| r.status == status)
+    appsdk_table_engine::find_rule(QQ_QR_SESSION_TERMINAL_TABLE, |r| r.status == status)
+        .expect("QQ_QR_SESSION_TERMINAL_TABLE must have unique statuses")
         .map(|r| (r.is_ready_to_return, r.is_ok))
 }
 
@@ -568,16 +560,14 @@ pub fn decide_qq_outbound_delivery_plan(
     has_file_path: bool,
 ) -> QqOutboundDeliveryPlan {
     let m = |opt: Option<bool>, actual: bool| opt.map_or(true, |v| v == actual);
-    QQ_OUTBOUND_DELIVERY_DECISION_TABLE
-        .iter()
-        .find(|r| {
-            m(r.has_local_creds, has_local_creds)
-                && m(r.is_active_ceo_node, is_active_ceo_node)
-                && m(r.has_image_path, has_image_path)
-                && m(r.has_file_path, has_file_path)
-        })
-        .map(|r| r.plan)
-        .unwrap_or(QqOutboundDeliveryPlan::LocalSendText)
+    crate::table_rows::ordered(QQ_OUTBOUND_DELIVERY_DECISION_TABLE, |r| {
+        m(r.has_local_creds, has_local_creds)
+            && m(r.is_active_ceo_node, is_active_ceo_node)
+            && m(r.has_image_path, has_image_path)
+            && m(r.has_file_path, has_file_path)
+    })
+    .map(|r| r.plan)
+    .unwrap_or(QqOutboundDeliveryPlan::LocalSendText)
 }
 
 // ---------------------------------------------------------------------------
@@ -784,15 +774,13 @@ pub fn resolve_qqbot_route_pure(
 
     // 3. Fallback via `QQ_TARGET_ROUTE_DECISION_TABLE`
     let m = |opt: Option<bool>, actual: bool| opt.map_or(true, |v| v == actual);
-    let outcome = QQ_TARGET_ROUTE_DECISION_TABLE
-        .iter()
-        .find(|r| {
-            m(r.has_candidate_addr, true)
-                && m(r.is_ceo_keyword, false)
-                && m(r.is_explicit_header, is_explicit)
-        })
-        .map(|r| r.outcome)
-        .unwrap_or(QqTargetFallbackOutcome::DefaultCeo);
+    let outcome = crate::table_rows::ordered(QQ_TARGET_ROUTE_DECISION_TABLE, |r| {
+        m(r.has_candidate_addr, true)
+            && m(r.is_ceo_keyword, false)
+            && m(r.is_explicit_header, is_explicit)
+    })
+    .map(|r| r.outcome)
+    .unwrap_or(QqTargetFallbackOutcome::DefaultCeo);
 
     match outcome {
         QqTargetFallbackOutcome::ExplicitNotFound => QqResolvedRoute::NotFound { requested: addr },

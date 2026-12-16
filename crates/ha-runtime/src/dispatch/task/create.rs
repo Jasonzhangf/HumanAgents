@@ -141,13 +141,15 @@ async fn execute_single_swarm_spawn(ctx: KernelToolCtx<'_>) -> Result<Value, Str
         }
         AdmittedSwarmSpawnPlan::CoalesceIntoLiveLeader(plan) => {
             for bid in &plan.auto_reopen_bug_ids {
-                let _ = ctx.rt.reopen_bug(
-                    bid,
-                    "关联新任务自动重开历史档案",
-                    None,
-                    None,
-                    ctx.holder,
-                );
+                ctx.rt
+                    .reopen_bug(
+                        bid,
+                        "关联新任务自动重开历史档案",
+                        None,
+                        None,
+                        ctx.holder,
+                    )
+                    .map_err(|e| e.to_string())?;
             }
             let ev_id = ha_operators::fsm::build_collab_delivery_event_id(
                 "swarm_spawn_reuse",
@@ -173,7 +175,9 @@ async fn execute_single_swarm_spawn(ctx: KernelToolCtx<'_>) -> Result<Value, Str
                 let s = &live_proj.snapshot;
                 if s.status == ha_types::TaskStatus::Running {
                     if !ctx.rt.defer_requeue_if_active(&plan.live_task_id) {
-                        let _ = ctx.rt.ensure_delivery_queued(&plan.live_task_id);
+                        ctx.rt
+                            .ensure_delivery_queued(&plan.live_task_id)
+                            .map_err(|e| e.to_string())?;
                     }
                 } else if s.status == ha_types::TaskStatus::Created {
                     ctx.rt
@@ -203,13 +207,15 @@ async fn execute_single_swarm_spawn(ctx: KernelToolCtx<'_>) -> Result<Value, Str
         }
         AdmittedSwarmSpawnPlan::CreateTask(mut plan) => {
             for bid in &plan.auto_reopen_bug_ids {
-                let _ = ctx.rt.reopen_bug(
-                    bid,
-                    "关联新任务自动重开历史档案",
-                    None,
-                    None,
-                    ctx.holder,
-                );
+                ctx.rt
+                    .reopen_bug(
+                        bid,
+                        "关联新任务自动重开历史档案",
+                        None,
+                        None,
+                        ctx.holder,
+                    )
+                    .map_err(|e| e.to_string())?;
             }
             let (bound_ticket_id, newly_minted_cross_ticket, mut created_task) =
                 if plan.mint_cross_project_ticket {

@@ -310,7 +310,10 @@ pub async fn dispatch_acp_request(
     req: JsonRpcRequest,
 ) -> JsonRpcResponse {
     let id = req.id.clone();
-    let Some(row) = ACP_METHOD_TABLE.iter().find(|r| r.method == req.method.as_str()) else {
+    let Some(row) =
+        appsdk_table_engine::find_rule(ACP_METHOD_TABLE, |r| r.method == req.method.as_str())
+            .expect("ACP_METHOD_TABLE must be conflict-free")
+    else {
         return jsonrpc_err(id, -32601, format!("Method not found: {}", req.method), None);
     };
     if let Err(msg) = ha_config::validate_acp_op_args(&req.method, &req.params) {

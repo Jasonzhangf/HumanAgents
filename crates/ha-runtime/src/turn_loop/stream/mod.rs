@@ -283,9 +283,14 @@ impl KernelRuntime {
                 "error".into(),
                 Value::String("consecutive_error_backoff".into()),
             );
-            let _ = self
+            if let Err(err) = self
                 .store
-                .append(&self.store.journal_path(task_id), "task.retry", bm);
+                .append(&self.store.journal_path(task_id), "task.retry", bm)
+            {
+                eprintln!(
+                    "[ha-runtime][turn] failed to append task.retry backoff event for {task_id}: {err}"
+                );
+            }
             let aborted_during_backoff = tokio::select! {
                 biased;
                 _ = abort_rx.changed() => *abort_rx.borrow(),
@@ -347,11 +352,15 @@ impl KernelRuntime {
                         "fallbackModel".into(),
                         Value::String(fb_meta.0.model.clone()),
                     );
-                    let _ = self.store.append(
+                    if let Err(err) = self.store.append(
                         &self.store.journal_path(task_id),
                         "provider.failover",
                         fm,
-                    );
+                    ) {
+                        eprintln!(
+                            "[ha-runtime][turn] failed to append provider.failover for {task_id}: {err}"
+                        );
+                    }
                     Some(fb_meta)
                 } else {
                     used_failover = false;

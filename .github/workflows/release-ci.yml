@@ -43,7 +43,7 @@ jobs:
       - uses: actions/setup-node@v4
         with:
           node-version: 22
-      - name: Install the workspace AppSDK Table Engine
-        run: bash scripts/install-table-engine.sh
+      - name: Install the pinned AppSDK Table Engine v1 CLI
+        run: python3 scripts/install-appsdk-table-engine.py
       - name: Run the macOS release plan
         run: node scripts/run-ci.mjs --full --platform macos

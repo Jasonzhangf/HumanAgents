@@ -75,7 +75,12 @@ impl ActiveIntakeGuard {
         } else {
             "intake.stage"
         };
-        let _ = self.rt.store.append(&self.rt.intake_log_path(), kind, entry);
+        if let Err(err) = self.rt.store.append(&self.rt.intake_log_path(), kind, entry) {
+            eprintln!(
+                "[ha-runtime][intake] failed to append intake stage event for {} ({stage}): {err}",
+                self.request_id
+            );
+        }
         self.rt.bump_tasks_version();
         self.rt.broadcast_update(
             "intake.updated",
@@ -115,10 +120,16 @@ impl ActiveIntakeGuard {
         if let Some(tid) = task_id {
             entry.insert("taskId".into(), Value::String(tid.to_string()));
         }
-        let _ = self
+        if let Err(err) = self
             .rt
             .store
-            .append(&self.rt.intake_log_path(), "intake.completed", entry);
+            .append(&self.rt.intake_log_path(), "intake.completed", entry)
+        {
+            eprintln!(
+                "[ha-runtime][intake] failed to append intake.completed for {}: {err}",
+                self.request_id
+            );
+        }
         self.rt.bump_tasks_version();
         self.rt.broadcast_update(
             "intake.updated",
@@ -155,10 +166,16 @@ impl ActiveIntakeGuard {
         entry.insert("projectId".into(), Value::String(self.project_id.clone()));
         entry.insert("stage".into(), Value::String("failed".into()));
         entry.insert("error".into(), Value::String(err_msg.to_string()));
-        let _ = self
+        if let Err(err) = self
             .rt
             .store
-            .append(&self.rt.intake_log_path(), "intake.failed", entry);
+            .append(&self.rt.intake_log_path(), "intake.failed", entry)
+        {
+            eprintln!(
+                "[ha-runtime][intake] failed to append intake.failed for {}: {err}",
+                self.request_id
+            );
+        }
         self.rt.bump_tasks_version();
         self.rt.broadcast_update(
             "intake.updated",
@@ -190,10 +207,16 @@ impl Drop for ActiveIntakeGuard {
         entry.insert("projectId".into(), Value::String(self.project_id.clone()));
         entry.insert("stage".into(), Value::String("failed".into()));
         entry.insert("error".into(), Value::String("aborted".into()));
-        let _ = self
+        if let Err(err) = self
             .rt
             .store
-            .append(&self.rt.intake_log_path(), "intake.failed", entry);
+            .append(&self.rt.intake_log_path(), "intake.failed", entry)
+        {
+            eprintln!(
+                "[ha-runtime][intake] failed to append intake.failed on guard drop for {}: {err}",
+                self.request_id
+            );
+        }
         self.rt.bump_tasks_version();
         self.rt.broadcast_update(
             "intake.updated",
@@ -443,9 +466,14 @@ impl KernelRuntime {
             "textPreview".into(),
             Value::String(text.chars().take(200).collect()),
         );
-        let _ = self
+        if let Err(err) = self
             .store
-            .append(&self.intake_log_path(), "intake.accepted", entry);
+            .append(&self.intake_log_path(), "intake.accepted", entry)
+        {
+            eprintln!(
+                "[ha-runtime][intake] failed to append intake.accepted for {request_id}: {err}"
+            );
+        }
         self.bump_tasks_version();
         self.broadcast_update(
             "intake.updated",
@@ -948,11 +976,11 @@ impl KernelRuntime {
                 self.store.append(&chat_path, "chat.compact", chat_entry_data)?;
                 for write_spec in shared_task_writes {
                     self.clear_live_turn_context(&write_spec.task_id);
-                    let _ = self.store.append(
+                    self.store.append(
                         &self.store.journal_path(&write_spec.task_id),
                         "turn.compacted",
                         write_spec.entry_data,
-                    );
+                    )?;
                 }
                 self.bump_tasks_version();
                 self.broadcast_update("chat.message", chat_broadcast);

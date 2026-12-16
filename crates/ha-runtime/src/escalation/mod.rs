@@ -254,9 +254,19 @@ impl KernelRuntime {
                 .map(|a| a.requested_by.clone())
                 .or_else(|| s.agent_key.clone())
                 .unwrap_or_else(|| DEFAULT_CEO_AGENT_KEY.to_string());
-            let origin_initiator = ap
-                .map(|a| a.origin_initiator.clone())
-                .unwrap_or_else(|| self.resolve_origin_initiator(s));
+            let origin_initiator = match ap {
+                Some(a) => a.origin_initiator.clone(),
+                None => match self.try_resolve_origin_initiator(s) {
+                    Ok(origin) => origin,
+                    Err(err) => {
+                        eprintln!(
+                            "[ha-runtime][escalation] failed to resolve origin initiator for approval inbox projection of {}: {err}",
+                            s.task_id
+                        );
+                        String::new()
+                    }
+                },
+            };
             let issued_by = canonical_tkt
                 .map(|r| r.from_agent_key.clone())
                 .filter(|k| !k.trim().is_empty())
@@ -584,7 +594,15 @@ impl KernelRuntime {
         close_map.insert("outcome".into(), Value::String(outcome.to_string()));
         close_map.insert("summary".into(), Value::String(summary_note.to_string()));
         close_map.insert("closedBy".into(), Value::String("framework-approval-reviewer".into()));
-        let _ = self.store.append(&self.store.journal_path(&snap.task_id), "task.closed", close_map);
+        if let Err(err) =
+            self.store
+                .append(&self.store.journal_path(&snap.task_id), "task.closed", close_map)
+        {
+            eprintln!(
+                "[ha-runtime][escalation] failed to append task.closed for approval audit {} (target {target_tid}): {err}",
+                snap.task_id
+            );
+        }
         if let Some(rebuilt) = self.store.rebuild_task_snapshot(&snap.task_id) {
             self.write_state().tasks.insert(snap.task_id.clone(), rebuilt);
         }

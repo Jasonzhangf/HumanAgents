@@ -217,7 +217,12 @@ impl KernelRuntime {
             }
             self.bump_tasks_version();
         }
-        let _ = ha_types::append_jsonl_line(&self.usage_ledger_path(), rec);
+        if let Err(err) = ha_types::append_jsonl_line(&self.usage_ledger_path(), rec) {
+            eprintln!(
+                "[ha-runtime][stats] failed to append usage ledger record to {}: {err}",
+                self.usage_ledger_path().display()
+            );
+        }
     }
 
     fn load_historical_debug_records(&self, cutoff_ms: i64) -> Vec<UsageLedgerRecord> {

@@ -59,9 +59,8 @@ pub const ROLE_USAGE_PROFILE_TABLE: &[RoleUsageProfileRow] = &[
 
 /// Single authoritative table-driven lookup for whether a role is user-facing (`Ceo` or `Explicit`).
 pub fn is_user_facing_role(role: ConsoleAgentRole) -> bool {
-    ROLE_USAGE_PROFILE_TABLE
-        .iter()
-        .find(|row| row.role == role)
+    appsdk_table_engine::find_rule(ROLE_USAGE_PROFILE_TABLE, |row| row.role == role)
+        .expect("ROLE_USAGE_PROFILE_TABLE must have unique roles")
         .expect("ROLE_USAGE_PROFILE_TABLE must cover every ConsoleAgentRole")
         .is_user_facing
 }
@@ -94,9 +93,8 @@ pub fn classify_usage_role(
     subagent_role: Option<SubagentRole>,
     has_parent_task: bool,
 ) -> (&'static str, &'static str) {
-    let profile = ROLE_USAGE_PROFILE_TABLE
-        .iter()
-        .find(|row| row.role == role)
+    let profile = appsdk_table_engine::find_rule(ROLE_USAGE_PROFILE_TABLE, |row| row.role == role)
+        .expect("ROLE_USAGE_PROFILE_TABLE must have unique roles")
         .expect("ROLE_USAGE_PROFILE_TABLE must cover every ConsoleAgentRole");
     let agent_category =
         if profile.allow_subagent_override && (subagent_role.is_some() || has_parent_task) {
@@ -106,10 +104,11 @@ pub fn classify_usage_role(
         };
     let work_role = subagent_role
         .and_then(|sr| {
-            SUBAGENT_WORK_ROLE_TABLE
-                .iter()
-                .find(|row| row.subagent_role == sr)
-                .map(|row| row.work_role)
+            appsdk_table_engine::find_rule(SUBAGENT_WORK_ROLE_TABLE, |row| {
+                row.subagent_role == sr
+            })
+            .expect("SUBAGENT_WORK_ROLE_TABLE must have unique subagent roles")
+            .map(|row| row.work_role)
         })
         .unwrap_or(profile.default_work_role);
     (agent_category, work_role)
@@ -438,16 +437,14 @@ pub fn redact_key_identifier(
     let key = api_key.map(str::trim).filter(|s| !s.is_empty());
     let key_chars: Vec<char> = key.map(|s| s.chars().collect()).unwrap_or_default();
     let m = |opt: Option<bool>, actual: bool| opt.map_or(true, |v| v == actual);
-    let strategy = KEY_REDACTION_RULE_TABLE
-        .iter()
-        .find(|r| {
-            m(r.is_oauth_kind, is_oauth)
-                && m(r.has_account_id, acct.is_some())
-                && m(r.has_api_key, key.is_some())
-                && m(r.api_key_at_least_10_chars, key_chars.len() >= 10)
-        })
-        .map(|r| r.strategy)
-        .unwrap_or(KeyRedactionStrategy::NoKey);
+    let strategy = crate::table_rows::ordered(KEY_REDACTION_RULE_TABLE, |r| {
+        m(r.is_oauth_kind, is_oauth)
+            && m(r.has_account_id, acct.is_some())
+            && m(r.has_api_key, key.is_some())
+            && m(r.api_key_at_least_10_chars, key_chars.len() >= 10)
+    })
+    .map(|r| r.strategy)
+    .unwrap_or(KeyRedactionStrategy::NoKey);
 
     match strategy {
         KeyRedactionStrategy::OauthAccountPrefix8 => {
@@ -470,17 +467,15 @@ pub fn redact_key_identifier(
 }
 
 pub fn agent_category_label(cat: &str) -> &'static str {
-    AGENT_CATEGORY_LABEL_TABLE
-        .iter()
-        .find(|(k, _)| *k == cat)
+    appsdk_table_engine::find_rule(AGENT_CATEGORY_LABEL_TABLE, |(k, _)| *k == cat)
+        .expect("AGENT_CATEGORY_LABEL_TABLE must have unique keys")
         .map(|(_, label)| *label)
         .unwrap_or("其他 Agent")
 }
 
 pub fn work_role_label(role: &str) -> &'static str {
-    WORK_ROLE_LABEL_TABLE
-        .iter()
-        .find(|(k, _)| *k == role)
+    appsdk_table_engine::find_rule(WORK_ROLE_LABEL_TABLE, |(k, _)| *k == role)
+        .expect("WORK_ROLE_LABEL_TABLE must have unique keys")
         .map(|(_, label)| *label)
         .unwrap_or("其他工作")
 }
@@ -647,17 +642,15 @@ pub const CACHE_DROP_CAUSE_SPEC_TABLE: &[CacheDropCauseSpecRow] = &[
 
 pub fn evaluate_cache_drop_cause_row(facts: CacheDropStepFacts) -> &'static CacheDropCauseSpecRow {
     let m = |opt: Option<bool>, actual: bool| opt.map_or(true, |v| v == actual);
-    CACHE_DROP_CAUSE_SPEC_TABLE
-        .iter()
-        .find(|r| {
-            m(r.is_first_step, facts.is_first_step)
-                && m(r.provider_or_model_changed, facts.provider_or_model_changed)
-                && m(r.is_compaction, facts.is_compaction)
-                && m(r.is_idle_ttl_expiry, facts.is_idle_ttl_expiry)
-                && m(r.is_route_bounce, facts.is_route_bounce)
-                && m(r.is_prefix_floor_stuck, facts.is_prefix_floor_stuck)
-        })
-        .expect("CACHE_DROP_CAUSE_SPEC_TABLE must end with catch-all fallback row")
+    crate::table_rows::ordered(CACHE_DROP_CAUSE_SPEC_TABLE, |r| {
+        m(r.is_first_step, facts.is_first_step)
+            && m(r.provider_or_model_changed, facts.provider_or_model_changed)
+            && m(r.is_compaction, facts.is_compaction)
+            && m(r.is_idle_ttl_expiry, facts.is_idle_ttl_expiry)
+            && m(r.is_route_bounce, facts.is_route_bounce)
+            && m(r.is_prefix_floor_stuck, facts.is_prefix_floor_stuck)
+    })
+    .expect("CACHE_DROP_CAUSE_SPEC_TABLE must end with catch-all fallback row")
 }
 
 /// Pure table-driven root-cause classifier (`CACHE_DROP_CAUSE_SPEC_TABLE`) for prompt-cache hit-rate drops.

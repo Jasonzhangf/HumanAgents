@@ -380,9 +380,8 @@ pub fn attribute_cache_drop_causes_with_policy(
     }
 
     let meta_for = |code: &str| -> (&'static str, &'static str) {
-        CACHE_DROP_CAUSE_SPEC_TABLE
-            .iter()
-            .find(|r| r.code == code)
+        appsdk_table_engine::find_rule(CACHE_DROP_CAUSE_SPEC_TABLE, |r| r.code == code)
+            .expect("CACHE_DROP_CAUSE_SPEC_TABLE must have unique codes")
             .map(|r| (r.label, r.detail))
             .unwrap_or((
                 "新增上下文 / 其他前缀未命中",
@@ -805,17 +804,19 @@ fn populate_and_sort_cache_anomalies(
 
     for item in active_alerts.iter_mut() {
         let range_opt = bucket_ranges.get(item.target_key.as_str()).copied();
-        let matched: Vec<&UsageLedgerRecord> = CACHE_ALERT_SCOPE_MATCH_TABLE
-            .iter()
-            .find(|(scope, _)| *scope == item.scope.as_str())
-            .map(|(_, pred)| {
-                cur_indices
-                    .iter()
-                    .map(|&idx| &records[idx])
-                    .filter(|r| pred(r, &item.target_key, range_opt))
-                    .collect()
-            })
-            .unwrap_or_default();
+        let matched: Vec<&UsageLedgerRecord> = appsdk_table_engine::find_rule(
+            CACHE_ALERT_SCOPE_MATCH_TABLE,
+            |(scope, _)| *scope == item.scope.as_str(),
+        )
+        .expect("CACHE_ALERT_SCOPE_MATCH_TABLE must have unique scopes")
+        .map(|(_, pred)| {
+            cur_indices
+                .iter()
+                .map(|&idx| &records[idx])
+                .filter(|r| pred(r, &item.target_key, range_opt))
+                .collect()
+        })
+        .unwrap_or_default();
         item.attributions = attribute_cache_drop_causes_with_policy(policy, &matched);
     }
 

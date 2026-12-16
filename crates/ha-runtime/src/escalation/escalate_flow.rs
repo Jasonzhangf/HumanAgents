@@ -68,7 +68,7 @@ impl KernelRuntime {
 
     /// Resolve the sole legal target for an Implicit Agent's `ask.agent` call via
     /// `ha_operators::escalation_op::resolve_ticket_issuer_target`.
-    pub fn resolve_ticket_issuer(&self, snap: &TaskSnapshot) -> String {
+    pub fn resolve_ticket_issuer(&self, snap: &TaskSnapshot) -> Result<String, KernelError> {
         let ticket_from = snap
             .ticket_id
             .as_deref()
@@ -95,9 +95,9 @@ impl KernelRuntime {
             "",
         );
         if !fast.is_empty() {
-            fast
+            Ok(fast)
         } else {
-            self.resolve_origin_initiator(snap)
+            self.try_resolve_origin_initiator(snap)
         }
     }
 
@@ -162,13 +162,6 @@ impl KernelRuntime {
         )
         .map(|(_, agent)| agent)
         .map_err(KernelError::Invalid)
-    }
-
-    /// Backwards-compatible projection wrapper over `try_resolve_origin_initiator`.
-    /// Callers performing authoritative escalation MUST call `try_resolve_origin_initiator` /
-    /// `try_build_escalation_chain` directly so missing responsibility facts fail explicitly.
-    pub fn resolve_origin_initiator(&self, snap: &TaskSnapshot) -> String {
-        self.try_resolve_origin_initiator(snap).unwrap_or_default()
     }
 
     /// Build layered upward escalation chain strictly from persisted responsibility facts.

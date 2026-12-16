@@ -1366,8 +1366,8 @@ impl KernelRuntime {
                     {
                         reconciled_tickets.push(t.ticket_id.clone());
                         let target_explicit = default_explicit_agent_for_project(&t.project_id);
-                        let _ = self.enqueue_inbox_item(crate::inbox::InboxEnqueueInput {
-                            target_agent_key: target_explicit,
+                        if let Err(err) = self.enqueue_inbox_item(crate::inbox::InboxEnqueueInput {
+                            target_agent_key: target_explicit.clone(),
                             project_id: Some(t.project_id.clone()),
                             category: ha_types::InboxCategory::Task,
                             priority: ha_types::InboxPriority::P1,
@@ -1380,7 +1380,12 @@ impl KernelRuntime {
                             dedupe_key: Some(format!("legacy-orphan-ticket:{}", t.ticket_id)),
                             ref_task_id: None,
                             ref_ticket_id: Some(t.ticket_id.clone()),
-                        });
+                        }) {
+                            eprintln!(
+                                "[ha-runtime][tickets] failed to enqueue reconcile triage inbox for {} -> {target_explicit}: {err}",
+                                t.ticket_id
+                            );
+                        }
                     }
                 }
                 ha_operators::fsm::TicketReconcileAction::ResolveWithExistingOrDefault {
@@ -1412,8 +1417,8 @@ impl KernelRuntime {
                 }
                 ha_operators::fsm::TicketReconcileAction::EnqueueExplicitTriageInbox => {
                     let target_explicit = default_explicit_agent_for_project(&t.project_id);
-                    let _ = self.enqueue_inbox_item(crate::inbox::InboxEnqueueInput {
-                        target_agent_key: target_explicit,
+                    if let Err(err) = self.enqueue_inbox_item(crate::inbox::InboxEnqueueInput {
+                        target_agent_key: target_explicit.clone(),
                         project_id: Some(t.project_id.clone()),
                         category: ha_types::InboxCategory::Task,
                         priority: ha_types::InboxPriority::P2,
@@ -1426,7 +1431,12 @@ impl KernelRuntime {
                         dedupe_key: Some(format!("legacy-orphan-ticket:{}", t.ticket_id)),
                         ref_task_id: None,
                         ref_ticket_id: Some(t.ticket_id.clone()),
-                    });
+                    }) {
+                        eprintln!(
+                            "[ha-runtime][tickets] failed to enqueue orphan ticket triage inbox for {} -> {target_explicit}: {err}",
+                            t.ticket_id
+                        );
+                    }
                 }
             }
         }

@@ -88,9 +88,14 @@ impl KernelRuntime {
         m.insert("title".into(), Value::String(title.to_string()));
         m.insert("summary".into(), Value::String(summary.chars().take(600).collect()));
         m.insert("approved".into(), Value::Bool(false));
-        let _ = self
+        if let Err(err) = self
             .store
-            .append(&self.stream_memory_path(project_id), "memory.stream", m);
+            .append(&self.stream_memory_path(project_id), "memory.stream", m)
+        {
+            eprintln!(
+                "[ha-runtime][memory] failed to append memory.stream for {project_id}/{task_id}/{checkpoint_id}: {err}"
+            );
+        }
     }
 
     /// Resolve the authoritative `(scope, project_id)` for a memory approval proposal
@@ -313,9 +318,14 @@ impl KernelRuntime {
             let mut m = BTreeMap::new();
             m.insert("agentKey".into(), Value::String(agent_key.to_string()));
             m.insert("evictedTaskIds".into(), json!(evicted_ids));
-            let _ = self
+            if let Err(err) = self
                 .store
-                .append(&self.chat_path(Some(agent_key)), "session.checkpoints_evicted", m);
+                .append(&self.chat_path(Some(agent_key)), "session.checkpoints_evicted", m)
+            {
+                eprintln!(
+                    "[ha-runtime][memory] failed to append session.checkpoints_evicted for {agent_key}: {err}"
+                );
+            }
         }
         evicted_ids
     }

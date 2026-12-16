@@ -222,9 +222,8 @@ impl KernelRuntime {
         };
         if let Value::Object(map) = json!(run) {
             let bmap: BTreeMap<String, Value> = map.into_iter().collect();
-            let _ = self
-                .store
-                .append(&self.reconcile_journal_path(), "reconcile.started", bmap);
+            self.store
+                .append(&self.reconcile_journal_path(), "reconcile.started", bmap)?;
         }
         self.broadcast_update(
             "memory.reconcile.started",
@@ -372,9 +371,14 @@ impl KernelRuntime {
         m.insert("conflictCount".into(), json!(conflicts.len()));
         m.insert("conflicts".into(), json!(conflicts));
         m.insert("finishedAt".into(), Value::String(now));
-        let _ = self
+        if let Err(err) = self
             .store
-            .append(&self.reconcile_journal_path(), "reconcile.completed", m);
+            .append(&self.reconcile_journal_path(), "reconcile.completed", m)
+        {
+            eprintln!(
+                "[ha-runtime][memory] failed to append reconcile.completed for {run_id}: {err}"
+            );
+        }
 
         let mut close_map = BTreeMap::new();
         close_map.insert("outcome".into(), Value::String(outcome.to_string()));
@@ -383,9 +387,15 @@ impl KernelRuntime {
             "closedBy".into(),
             Value::String("framework-memory-reconciler".into()),
         );
-        let _ = self
+        if let Err(err) = self
             .store
-            .append(&self.store.journal_path(&snap.task_id), "task.closed", close_map);
+            .append(&self.store.journal_path(&snap.task_id), "task.closed", close_map)
+        {
+            eprintln!(
+                "[ha-runtime][memory] failed to append task.closed for reconcile {} ({run_id}): {err}",
+                snap.task_id
+            );
+        }
         self.broadcast_update(
             "memory.reconcile.completed",
             json!({
@@ -517,9 +527,8 @@ impl KernelRuntime {
             m.insert("linkedTaskId".into(), Value::String(tid.clone()));
         }
         m.insert("resolvedAt".into(), Value::String(now.clone()));
-        let _ = self
-            .store
-            .append(&self.reconcile_journal_path(), "reconcile.resolved", m);
+        self.store
+            .append(&self.reconcile_journal_path(), "reconcile.resolved", m)?;
         self.broadcast_update(
             "memory.reconcile.resolved",
             json!({

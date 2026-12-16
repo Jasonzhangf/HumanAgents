@@ -61,7 +61,13 @@ impl KernelRuntime {
         let batch_ids: Vec<String> = batch.iter().map(|e| e.id.clone()).collect();
         let mut wm = BTreeMap::new();
         wm.insert("ids".into(), json!(batch_ids));
-        let _ = self.store.append(&path, "memory.rejection_reflected", wm);
+        if let Err(err) = self.store.append(&path, "memory.rejection_reflected", wm) {
+            eprintln!(
+                "[ha-runtime][memory] failed to append memory.rejection_reflected to {}: {err}",
+                path.display()
+            );
+            return None;
+        }
 
         let rejected_samples = batch
             .iter()
@@ -116,7 +122,7 @@ impl KernelRuntime {
         );
 
         let title = format!("[记忆偏好复盘] 复盘 {} 条被拒提案并抽象用户习惯", batch.len());
-        let _ = self.enqueue_inbox_item(crate::inbox::InboxEnqueueInput {
+        if let Err(err) = self.enqueue_inbox_item(crate::inbox::InboxEnqueueInput {
             target_agent_key: memory_agent_key.clone(),
             project_id: Some(DEFAULT_GLOBAL_PROJECT_ID.to_string()),
             category: ha_types::InboxCategory::Memory,
@@ -127,7 +133,11 @@ impl KernelRuntime {
             dedupe_key: Some("memory_rejection_reflection".into()),
             ref_task_id: None,
             ref_ticket_id: None,
-        });
+        }) {
+            eprintln!(
+                "[ha-runtime][memory] failed to enqueue rejection reflection inbox for {memory_agent_key}: {err}"
+            );
+        }
         let memory_busy = {
             let st = self.read_state();
             st.tasks.values().any(|t| {

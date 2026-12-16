@@ -78,20 +78,22 @@ impl PatrolEventState {
         let Some(clean) = raw.map(|s| s.trim()).filter(|s| !s.is_empty()) else {
             return Self::Alert;
         };
-        PATROL_EVENT_PARSE_TABLE
-            .iter()
-            .find(|(alias, _)| alias.eq_ignore_ascii_case(clean))
-            .map(|(_, st)| *st)
-            .unwrap_or(Self::Alert)
+        appsdk_table_engine::find_rule(PATROL_EVENT_PARSE_TABLE, |(alias, _)| {
+            alias.eq_ignore_ascii_case(clean)
+        })
+        .expect("PATROL_EVENT_PARSE_TABLE must have unique aliases")
+        .map(|(_, st)| *st)
+        .unwrap_or(Self::Alert)
     }
 
     pub fn parse_persisted(raw: &str) -> Self {
         let clean = raw.trim();
-        PATROL_EVENT_PARSE_TABLE
-            .iter()
-            .find(|(alias, _)| alias.eq_ignore_ascii_case(clean))
-            .map(|(_, st)| *st)
-            .unwrap_or(Self::Unknown)
+        appsdk_table_engine::find_rule(PATROL_EVENT_PARSE_TABLE, |(alias, _)| {
+            alias.eq_ignore_ascii_case(clean)
+        })
+        .expect("PATROL_EVENT_PARSE_TABLE must have unique aliases")
+        .map(|(_, st)| *st)
+        .unwrap_or(Self::Unknown)
     }
 
     pub fn as_str(self) -> &'static str {
@@ -346,9 +348,8 @@ impl BrowserArbitratorState {
     }
 
     pub fn control_mode(self) -> BrowserControlMode {
-        BROWSER_STATE_MODE_TABLE
-            .iter()
-            .find(|(st, _)| *st == self)
+        appsdk_table_engine::find_rule(BROWSER_STATE_MODE_TABLE, |(st, _)| *st == self)
+            .expect("BROWSER_STATE_MODE_TABLE must have unique states")
             .map(|(_, mode)| *mode)
             .unwrap_or(BrowserControlMode::AgentActive)
     }
@@ -393,11 +394,12 @@ pub fn evaluate_browser_arbitrator_transition(
         &(),
         browser_arbitrator_deny_reason,
     )?;
-    let gate = BROWSER_GATE_ACTION_TABLE
-        .iter()
-        .find(|(s, o, _)| *s == state && *o == op)
-        .map(|(_, _, g)| *g)
-        .unwrap_or(GateAction::None);
+    let gate = appsdk_table_engine::find_rule(BROWSER_GATE_ACTION_TABLE, |(s, o, _)| {
+        *s == state && *o == op
+    })
+    .expect("BROWSER_GATE_ACTION_TABLE must have unique (state, op) keys")
+    .map(|(_, _, g)| *g)
+    .unwrap_or(GateAction::None);
     Ok((next, gate))
 }
 
@@ -550,17 +552,15 @@ declare_ontology_transitions!(
 
 impl GatewayLifecycleState {
     pub fn as_str(self) -> &'static str {
-        GATEWAY_STATE_STR_TABLE
-            .iter()
-            .find(|(st, _, _)| *st == self)
+        appsdk_table_engine::find_rule(GATEWAY_STATE_STR_TABLE, |(st, _, _)| *st == self)
+            .expect("GATEWAY_STATE_STR_TABLE must have unique states")
             .map(|(_, label, _)| *label)
             .unwrap_or("unknown")
     }
 
     pub fn is_connected(self) -> bool {
-        GATEWAY_STATE_STR_TABLE
-            .iter()
-            .find(|(st, _, _)| *st == self)
+        appsdk_table_engine::find_rule(GATEWAY_STATE_STR_TABLE, |(st, _, _)| *st == self)
+            .expect("GATEWAY_STATE_STR_TABLE must have unique states")
             .map(|(_, _, conn)| *conn)
             .unwrap_or(false)
     }

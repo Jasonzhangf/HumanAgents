@@ -610,9 +610,10 @@ pub static CLI_BUG_OP_ROUTE_TABLE: &[CliBugOpRouteRow] = &[
 ];
 
 pub fn lookup_cli_bug_route(sub: &str) -> Option<&'static CliBugOpRouteRow> {
-    CLI_BUG_OP_ROUTE_TABLE
-        .iter()
-        .find(|r| r.subcommand == sub || r.aliases.contains(&sub))
+    appsdk_table_engine::find_rule(CLI_BUG_OP_ROUTE_TABLE, |r| {
+        r.subcommand == sub || r.aliases.contains(&sub)
+    })
+    .expect("CLI_BUG_OP_ROUTE_TABLE must be conflict-free")
 }
 
 fn cli_projects_handler(ctx: CliExecCtx<'_>) -> CliFuture<'_> {
@@ -827,9 +828,10 @@ pub static CLI_CLIENT_COMMAND_TABLE: &[CliCommandRouteRow] = &[
 ];
 
 pub fn lookup_cli_command_route(cmd: &str) -> Option<&'static CliCommandRouteRow> {
-    CLI_CLIENT_COMMAND_TABLE
-        .iter()
-        .find(|r| r.command == cmd || r.aliases.contains(&cmd))
+    appsdk_table_engine::find_rule(CLI_CLIENT_COMMAND_TABLE, |r| {
+        r.command == cmd || r.aliases.contains(&cmd)
+    })
+    .expect("CLI_CLIENT_COMMAND_TABLE must be conflict-free")
 }
 
 pub async fn run_cli_subcommand(cmd: &str, args: &[String]) -> Result<(), String> {

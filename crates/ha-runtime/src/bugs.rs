@@ -244,7 +244,6 @@ impl KernelRuntime {
     pub(crate) fn append_bug_event_and_broadcast(
         &self,
         bug: &BugArchiveRef,
-        fallback: BugRecord,
         event_type: &str,
         mut data: BTreeMap<String, Value>,
         updated_by: &str,
@@ -252,7 +251,11 @@ impl KernelRuntime {
         data.insert("bugId".into(), json!(bug));
         data.insert("updatedBy".into(), Value::String(updated_by.to_string()));
         self.store.append(&self.bugs_journal_path(), event_type, data)?;
-        let updated = self.get_bug_by_ref(bug).unwrap_or(fallback);
+        let updated = self.get_bug_by_ref(bug).ok_or_else(|| {
+            KernelError::Invalid(format!(
+                "bug record missing after appending {event_type} for {bug}"
+            ))
+        })?;
         self.broadcast_update(event_type, json!({ "bug": updated }));
         Ok(updated)
     }
@@ -288,7 +291,7 @@ impl KernelRuntime {
         data.insert("reason".into(), Value::String(reason.trim().to_string()));
         Self::insert_non_empty(&mut data, "evidence", evidence);
         Self::insert_non_empty(&mut data, "source", source);
-        self.append_bug_event_and_broadcast(&bug_ref, existing, "bug.reopened", data, updated_by)
+        self.append_bug_event_and_broadcast(&bug_ref, "bug.reopened", data, updated_by)
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -452,7 +455,7 @@ impl KernelRuntime {
             linked_ticket.map(TicketCommitmentRef::as_str),
         );
         let updated =
-            self.append_bug_event_and_broadcast(bug, existing, "bug.updated", data, actor)?;
+            self.append_bug_event_and_broadcast(bug, "bug.updated", data, actor)?;
         Ok(Some(updated))
     }
 
@@ -465,15 +468,15 @@ impl KernelRuntime {
         evidence: Option<&str>,
         updated_by: &str,
     ) -> Result<BugRecord, KernelError> {
-        let Some(existing) = self.get_bug_by_ref(bug) else {
+        if self.get_bug_by_ref(bug).is_none() {
             return Err(KernelError::Invalid(format!("bug not found: {bug}")));
-        };
+        }
         let mut data = BTreeMap::new();
         Self::insert_non_empty(&mut data, "title", title);
         Self::insert_non_empty(&mut data, "description", description);
         Self::insert_non_empty(&mut data, "note", note);
         Self::insert_non_empty(&mut data, "evidence", evidence);
-        self.append_bug_event_and_broadcast(bug, existing, "bug.updated", data, updated_by)
+        self.append_bug_event_and_broadcast(bug, "bug.updated", data, updated_by)
     }
 
     /// Build a compact structured truth block from typed `BugArchiveRef`s to inject into a
@@ -884,13 +887,13 @@ impl KernelRuntime {
             res
         };
         for bid in &plan.bug_ids_to_reopen {
-            let _ = self.reopen_bug(
+            self.reopen_bug(
                 bid,
                 &format!("深度审计任务 {audit_task_id} 打回整改"),
                 None,
                 Some("auditor"),
                 "user",
-            );
+            )?;
         }
         self.execute_admitted_audit_plan(plan)
     }
@@ -910,10 +913,15 @@ impl KernelRuntime {
         &self,
         f: impl FnOnce(&mut BTreeMap<String, AutoDispatchProjectState>) -> bool,
     ) {
-        let _ = ha_store::mutate_json_document(
+        if let Err(err) = ha_store::mutate_json_document(
             &self.auto_dispatch_state_path(),
             |map: &mut BTreeMap<String, AutoDispatchProjectState>| (f(map), ()),
-        );
+        ) {
+            eprintln!(
+                "[ha-runtime][bugs] failed to persist auto-dispatch state {}: {err}",
+                self.auto_dispatch_state_path().display()
+            );
+        }
     }
 
     fn record_auto_dispatch_state(

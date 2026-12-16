@@ -760,7 +760,10 @@ pub(super) fn op_ask_agent(ctx: &KernelToolCtx<'_>) -> Result<String, String> {
         .trimmed("question")
         .ok_or("ask.agent 缺少必填参数 question：框架不自动填充默认提问内容。")?;
     let options = ctx.args.option_labels("options");
-    let issuer = ctx.rt.resolve_ticket_issuer(ctx.snap);
+    let issuer = ctx
+        .rt
+        .resolve_ticket_issuer(ctx.snap)
+        .map_err(|e| e.to_string())?;
     let projected = ctx
         .rt
         .escalate_task_agent_ask(ctx.task_id, q, &options, ctx.holder)

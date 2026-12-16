@@ -148,9 +148,14 @@ impl KernelRuntime {
         let clipped: String = trimmed.chars().take(120).collect();
         let mut upd = BTreeMap::new();
         upd.insert("progressNote".into(), Value::String(clipped.clone()));
-        let _ = self
+        if let Err(err) = self
             .store
-            .append(&self.store.journal_path(task_id), "task.updated", upd);
+            .append(&self.store.journal_path(task_id), "task.updated", upd)
+        {
+            eprintln!(
+                "[ha-runtime][task] failed to append task.updated progressNote for {task_id}: {err}"
+            );
+        }
         {
             let mut st = self.state.write().unwrap_or_else(|e| e.into_inner());
             if let Some(t) = st.tasks.get_mut(task_id) {
@@ -432,7 +437,7 @@ impl KernelRuntime {
         if let Some(ref note) = admitted.progress_note {
             let mut upd = BTreeMap::new();
             upd.insert("progressNote".into(), Value::String(note.clone()));
-            let _ = self.store.append(&jpath, "task.updated", upd);
+            self.store.append(&jpath, "task.updated", upd)?;
         }
         if let Some(rebuilt) = self.store.rebuild_task_snapshot(task_id) {
             self.write_state().tasks.insert(task_id.to_string(), rebuilt);
@@ -751,7 +756,12 @@ impl KernelRuntime {
         };
         if !stopped.is_empty() {
             let p = self.paused_tasks_path();
-            let _ = ha_store::write_json_document(&p, &stopped);
+            if let Err(err) = ha_store::write_json_document(&p, &stopped) {
+                eprintln!(
+                    "[ha-runtime][task] failed to persist emergency-stopped task IDs to {}: {err}",
+                    p.display()
+                );
+            }
         }
         self.broadcast_update(
             "runtime.emergency_stop",
@@ -830,7 +840,12 @@ impl KernelRuntime {
             messages: &messages[..end],
         };
         if let Ok(raw) = serde_json::to_string(&payload) {
-            let _ = ha_store::write_file_atomic(&path, &raw);
+            if let Err(err) = ha_store::write_file_atomic(&path, &raw) {
+                eprintln!(
+                    "[ha-runtime][task] failed to persist running live-turn-context snapshot {} for {task_id}: {err}",
+                    path.display()
+                );
+            }
         }
         // Evict any stale in-RAM copy since disk is now authoritative for this running turn.
         self.live_turn_contexts
@@ -856,7 +871,12 @@ impl KernelRuntime {
         }
         let path = self.live_turn_context_path(task_id);
         if let Ok(raw) = serde_json::to_string(&ctx) {
-            let _ = ha_store::write_file_atomic(&path, &raw);
+            if let Err(err) = ha_store::write_file_atomic(&path, &raw) {
+                eprintln!(
+                    "[ha-runtime][task] failed to persist live-turn-context snapshot {} for {task_id}: {err}",
+                    path.display()
+                );
+            }
         }
         let cap = self.live_turn_cache_cap.max(1);
         let mut map = self.live_turn_contexts.lock().unwrap_or_else(|e| e.into_inner());

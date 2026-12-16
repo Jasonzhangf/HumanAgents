@@ -367,7 +367,10 @@ impl KernelRuntime {
         sender_dev: &str,
         body: &Value,
     ) -> Result<bool, KernelError> {
-        let Some(row) = ZTERM_TOPIC_ROUTE_TABLE.iter().find(|r| r.topic == topic) else {
+        let Some(row) =
+            appsdk_table_engine::find_rule(ZTERM_TOPIC_ROUTE_TABLE, |r| r.topic == topic)
+                .expect("ZTERM_TOPIC_ROUTE_TABLE must be conflict-free")
+        else {
             return Ok(false);
         };
         if row.guard.is_empty() {

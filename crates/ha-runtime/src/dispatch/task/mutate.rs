@@ -408,17 +408,24 @@ pub(super) fn op_task_handoff(ctx: &KernelToolCtx<'_>) -> Result<String, String>
         json!({ "taskId": tid, "handedTo": to, "stage": stage }),
     );
     if let Some(ref adv) = manager_advisory {
-        let mgr = ctx.rt.resolve_origin_initiator(&s);
-        let _ = ctx.rt.send_agent_comm(
+        let mgr = ctx
+            .rt
+            .try_resolve_origin_initiator(&s)
+            .map_err(|e| e.to_string())?;
+        if let Err(err) = ctx.rt.send_agent_comm(
             "framework-manager-advisory",
             &mgr,
             &format!("无进展往返提醒（{}）", s.title),
             adv,
-        );
+        ) {
+            eprintln!(
+                "[ha-runtime][task.handoff] failed to send manager advisory for {tid} to {mgr}: {err}"
+            );
+        }
     }
     if matches!(stage, TaskStage::Executing | TaskStage::Dispatching) {
         if !ctx.rt.defer_requeue_if_active(tid) {
-            let _ = ctx.rt.enqueue(tid);
+            ctx.rt.enqueue(tid).map_err(|e| e.to_string())?;
         }
     } else if stage == TaskStage::ReadyForReview {
         let _ = ctx.rt.inspect_task_anomalies();

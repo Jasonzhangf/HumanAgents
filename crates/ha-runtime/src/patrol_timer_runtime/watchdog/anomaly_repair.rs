@@ -467,8 +467,15 @@ impl KernelRuntime {
                 }
             };
             if finished_while_writing {
-                let _ = self.enqueue(&req_wave.parent_task_id);
-                woken_parents.push(req_wave.parent_task_id.clone());
+                match self.enqueue(&req_wave.parent_task_id) {
+                    Ok(_) => woken_parents.push(req_wave.parent_task_id.clone()),
+                    Err(err) => {
+                        eprintln!(
+                            "[ha-runtime][watchdog] failed to enqueue parent task {} after active wave finished: {err}",
+                            req_wave.parent_task_id
+                        );
+                    }
+                }
             }
         }
 
@@ -484,11 +491,17 @@ impl KernelRuntime {
                     Value::from(w.succeeded_count as u64),
                 ),
             ]);
-            let _ = self.store.append(
+            if let Err(err) = self.store.append(
                 &self.store.journal_path(&w.parent_task_id),
                 "task.patrol_wakeup",
                 wm,
-            );
+            ) {
+                eprintln!(
+                    "[ha-runtime][watchdog] failed to append task.patrol_wakeup for {}: {err}",
+                    w.parent_task_id
+                );
+                continue;
+            }
             let inp = BTreeMap::from([
                 (
                     "text".into(),
@@ -496,20 +509,32 @@ impl KernelRuntime {
                 ),
                 ("source".into(), Value::String("framework-monitor".into())),
             ]);
-            let _ = self.store.append(
+            if let Err(err) = self.store.append(
                 &self.store.journal_path(&w.parent_task_id),
                 "task.input",
                 inp,
-            );
+            ) {
+                eprintln!(
+                    "[ha-runtime][watchdog] failed to append task.input for {}: {err}",
+                    w.parent_task_id
+                );
+                continue;
+            }
             let upd = BTreeMap::from([
                 ("stage".into(), Value::String("executing".into())),
                 ("progressNote".into(), Value::String(w.progress_note.clone())),
             ]);
-            let _ = self.store.append(
+            if let Err(err) = self.store.append(
                 &self.store.journal_path(&w.parent_task_id),
                 "task.updated",
                 upd,
-            );
+            ) {
+                eprintln!(
+                    "[ha-runtime][watchdog] failed to append task.updated for {}: {err}",
+                    w.parent_task_id
+                );
+                continue;
+            }
             if let Some(rebuilt) = self.store.rebuild_task_snapshot(&w.parent_task_id) {
                 self.write_state()
                     .tasks
@@ -543,8 +568,15 @@ impl KernelRuntime {
                     "failedCount": w.failed_count,
                 }),
             );
-            let _ = self.enqueue(&w.parent_task_id);
-            woken_parents.push(w.parent_task_id.clone());
+            match self.enqueue(&w.parent_task_id) {
+                Ok(_) => woken_parents.push(w.parent_task_id.clone()),
+                Err(err) => {
+                    eprintln!(
+                        "[ha-runtime][watchdog] failed to enqueue parent task {} during full wave wakeup: {err}",
+                        w.parent_task_id
+                    );
+                }
+            }
         }
     }
 
@@ -632,16 +664,28 @@ impl KernelRuntime {
                 ("attempt".into(), Value::from(r.next_attempt)),
                 ("deliveryEventId".into(), Value::String(r.delivery_event_id.clone())),
             ]);
-            let _ = self
+            if let Err(err) = self
                 .store
-                .append(&self.store.journal_path(&r.task_id), "task.review_wakeup", wm);
+                .append(&self.store.journal_path(&r.task_id), "task.review_wakeup", wm)
+            {
+                eprintln!(
+                    "[ha-runtime][watchdog] failed to append task.review_wakeup for {}: {err}",
+                    r.task_id
+                );
+            }
             let upd = BTreeMap::from([(
                 "progressNote".into(),
                 Value::String("已唤醒发起人向用户汇报并验收收口".into()),
             )]);
-            let _ = self
+            if let Err(err) = self
                 .store
-                .append(&self.store.journal_path(&r.task_id), "task.updated", upd);
+                .append(&self.store.journal_path(&r.task_id), "task.updated", upd)
+            {
+                eprintln!(
+                    "[ha-runtime][watchdog] failed to append task.updated after review wakeup for {}: {err}",
+                    r.task_id
+                );
+            }
             if let Some(rebuilt) = self.store.rebuild_task_snapshot(&r.task_id) {
                 self.write_state().tasks.insert(r.task_id.clone(), rebuilt);
             }
@@ -672,7 +716,7 @@ impl KernelRuntime {
 
         let mut enqueued_holder_wake = false;
         for batch in &plan.holder_wake_batches {
-            let _ = self.enqueue_inbox_item(crate::inbox::InboxEnqueueInput {
+            if let Err(err) = self.enqueue_inbox_item(crate::inbox::InboxEnqueueInput {
                 target_agent_key: batch.inbox_target.clone(),
                 project_id: Some(batch.project_id.clone()),
                 category: ha_types::InboxCategory::Watchdog,
@@ -683,7 +727,12 @@ impl KernelRuntime {
                 dedupe_key: Some(batch.dedupe_key.clone()),
                 ref_task_id: None,
                 ref_ticket_id: batch.first_ticket_id.clone(),
-            });
+            }) {
+                eprintln!(
+                    "[ha-runtime][watchdog] failed to enqueue holder wake inbox for {} ({}): {err}",
+                    batch.inbox_target, batch.dedupe_key
+                );
+            }
             if self.wake_idle_ticket_holder(
                 &batch.holder,
                 Some(&batch.project_id),

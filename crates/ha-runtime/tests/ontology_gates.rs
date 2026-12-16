@@ -2872,7 +2872,8 @@ async fn gate_hierarchical_ticket_chain_mandatory_summary_and_issuer_only_displa
         .expect("cross-project CEO ticket must wake project explicit")
         .snapshot;
     assert_eq!(
-        rt.resolve_origin_initiator(&ceo_wakeup_snap),
+        rt.try_resolve_origin_initiator(&ceo_wakeup_snap)
+            .expect("CEO-originated ticket must resolve origin initiator"),
         ha_types::DEFAULT_CEO_AGENT_KEY,
         "CEO-originated ticket must route user interaction & approval strictly back to CEO"
     );
@@ -6630,7 +6631,6 @@ fn gate_phase2_sealed_wasm_chips_single_source() {
         .expect("inference-hygiene-chip must load pure with ABI v1");
 }
 
-
 #[test]
 fn gate_phase2_chip_spec_zero_owned_clones_and_zero_empty_cold_slots() {
     let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
@@ -6668,4 +6668,130 @@ fn gate_phase2_chip_spec_zero_owned_clones_and_zero_empty_cold_slots() {
             path.display()
         );
     }
+}
+
+#[test]
+fn gate_no_table_engine_bypass_via_iter_find_or_any() {
+    fn collect_rs_files(dir: &std::path::Path, out: &mut Vec<std::path::PathBuf>) {
+        let Ok(entries) = std::fs::read_dir(dir) else {
+            return;
+        };
+        let mut paths: Vec<std::path::PathBuf> = entries
+            .flatten()
+            .map(|e| e.path())
+            .collect();
+        paths.sort();
+        for path in paths {
+            if path.is_dir() {
+                collect_rs_files(&path, out);
+            } else if path.extension().and_then(|e| e.to_str()) == Some("rs") {
+                out.push(path);
+            }
+        }
+    }
+
+    fn skip_ws_and_line_comments(s: &str, mut idx: usize) -> usize {
+        let bytes = s.as_bytes();
+        while idx < bytes.len() {
+            if bytes[idx].is_ascii_whitespace() {
+                idx += 1;
+            } else if bytes[idx..].starts_with(b"//") {
+                while idx < bytes.len() && bytes[idx] != b'\n' {
+                    idx += 1;
+                }
+            } else {
+                break;
+            }
+        }
+        idx
+    }
+
+    fn consume_dot_method(s: &str, idx: usize, method: &str) -> Option<usize> {
+        let idx = skip_ws_and_line_comments(s, idx);
+        if !s[idx..].starts_with('.') {
+            return None;
+        }
+        let idx = skip_ws_and_line_comments(s, idx + 1);
+        if !s[idx..].starts_with(method) {
+            return None;
+        }
+        Some(idx + method.len())
+    }
+
+    let manifest_dir = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"));
+    let root = manifest_dir
+        .parent()
+        .and_then(|p| p.parent())
+        .expect("workspace root");
+    let crates_dir = root.join("crates");
+
+    let mut crate_dirs: Vec<std::path::PathBuf> = std::fs::read_dir(&crates_dir)
+        .expect("read crates/")
+        .flatten()
+        .map(|e| e.path())
+        .filter(|p| p.is_dir())
+        .collect();
+    crate_dirs.sort();
+
+    let mut rs_files = Vec::new();
+    for crate_dir in crate_dirs {
+        let src_dir = crate_dir.join("src");
+        if src_dir.is_dir() {
+            collect_rs_files(&src_dir, &mut rs_files);
+        }
+    }
+
+    let mut violations = Vec::new();
+    for file_path in rs_files {
+        let content = std::fs::read_to_string(&file_path)
+            .unwrap_or_else(|e| panic!("failed to read {}: {e}", file_path.display()));
+        let prod = content.split("#[cfg(test)]").next().unwrap_or(&content);
+        let lines: Vec<&str> = prod.lines().collect();
+
+        let mut search_from = 0;
+        while let Some(rel_pos) = prod[search_from..].find("_TABLE") {
+            let pos = search_from + rel_pos;
+            let after_table = pos + "_TABLE".len();
+            search_from = after_table;
+
+            // Ensure `_TABLE` is at the end of an identifier, not a prefix like `_TABLE_FOO`.
+            if prod[after_table..]
+                .chars()
+                .next()
+                .is_some_and(|c| c.is_ascii_alphanumeric() || c == '_')
+            {
+                continue;
+            }
+            // Skip occurrences inside a `//` line comment.
+            let line_start = prod[..pos].rfind('\n').map(|i| i + 1).unwrap_or(0);
+            if prod[line_start..pos].contains("//") {
+                continue;
+            }
+
+            let Some(after_iter) = consume_dot_method(prod, after_table, "iter()") else {
+                continue;
+            };
+            let is_bypass = consume_dot_method(prod, after_iter, "find(").is_some()
+                || consume_dot_method(prod, after_iter, "find_map(").is_some()
+                || consume_dot_method(prod, after_iter, "any(").is_some();
+
+            if is_bypass {
+                let line_no = prod[..pos].bytes().filter(|&b| b == b'\n').count() + 1;
+                let source_line = lines.get(line_no.saturating_sub(1)).copied().unwrap_or("").trim();
+                let rel = file_path
+                    .strip_prefix(root)
+                    .unwrap_or(&file_path)
+                    .display();
+                violations.push(format!("{rel}:{line_no}: {source_line}"));
+            }
+        }
+    }
+
+    assert!(
+        violations.is_empty(),
+        "Found {} table-engine bypass(es) via `*_TABLE.iter().find/find_map/any(...)`; \
+         use `appsdk_table_engine::find_rule` / `decide` instead:\n{}",
+        violations.len(),
+        violations.join("\n")
+    );
 }

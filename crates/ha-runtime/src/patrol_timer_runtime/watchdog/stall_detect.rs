@@ -79,11 +79,11 @@ impl KernelRuntime {
         );
 
         let _ = self.send_agent_comm("stall-inspector", &plan.target_agent, &plan.subject, &plan.body);
-        let _ = self.store.append(
+        self.store.append(
             &self.store.journal_path(task_id),
             "task.stall_inspection_dispatched",
             plan.journal_event_data,
-        );
+        )?;
         self.broadcast_update(
             "task.updated",
             json!({
@@ -215,7 +215,12 @@ impl KernelRuntime {
                 let _ = tx.send(true);
             }
             if !was_active {
-                let _ = self.enqueue(&plan.task_id);
+                if let Err(err) = self.enqueue(&plan.task_id) {
+                    eprintln!(
+                        "[ha-runtime][watchdog] failed to re-enqueue stalled active task {}: {err}",
+                        plan.task_id
+                    );
+                }
             }
             self.broadcast_update(
                 "task.stalled",
@@ -250,7 +255,7 @@ impl KernelRuntime {
                 &DEFAULT_ZOMBIE_DEADLOCK_POLICY_TABLE,
             )
         };
-        let _ = self.enqueue_inbox_item(crate::inbox::InboxEnqueueInput {
+        if let Err(err) = self.enqueue_inbox_item(crate::inbox::InboxEnqueueInput {
             target_agent_key: wake_plan.canonical_hub.clone(),
             project_id: project_id.map(ToString::to_string),
             category: ha_types::InboxCategory::Watchdog,
@@ -261,33 +266,56 @@ impl KernelRuntime {
             dedupe_key: Some(wake_plan.inbox_dedupe_key),
             ref_task_id: None,
             ref_ticket_id: None,
-        });
+        }) {
+            eprintln!(
+                "[ha-runtime][watchdog] failed to enqueue lifecycle watchdog inbox for {}: {err}",
+                wake_plan.canonical_hub
+            );
+        }
         let Some(idle_main) = wake_plan.idle_main_wake else {
             return;
         };
         if idle_main.needs_reopen {
-            let _ = self.store.append(
+            if let Err(err) = self.store.append(
                 &self.store.journal_path(&idle_main.task_id),
                 "task.reopened",
                 BTreeMap::from([("reason".into(), Value::String("framework_watchdog".into()))]),
-            );
+            ) {
+                eprintln!(
+                    "[ha-runtime][watchdog] failed to append task.reopened for {} during lifecycle wake: {err}",
+                    idle_main.task_id
+                );
+                return;
+            }
         }
-        let _ = self.record_task_input(
+        if let Err(err) = self.record_task_input(
             &idle_main.task_id,
             &idle_main.input_text,
             "framework_watchdog",
             None,
             &[],
             false,
-        );
-        let _ = self.store.append(
+        ) {
+            eprintln!(
+                "[ha-runtime][watchdog] failed to record task input for {} during lifecycle wake: {err}",
+                idle_main.task_id
+            );
+            return;
+        }
+        if let Err(err) = self.store.append(
             &self.store.journal_path(&idle_main.task_id),
             "task.updated",
             BTreeMap::from([
                 ("stage".into(), Value::String("executing".into())),
                 ("progressNote".into(), Value::String("框架生命周期守护唤醒责任人".into())),
             ]),
-        );
+        ) {
+            eprintln!(
+                "[ha-runtime][watchdog] failed to append task.updated for {} during lifecycle wake: {err}",
+                idle_main.task_id
+            );
+            return;
+        }
         if let Some(rebuilt) = self.store.rebuild_task_snapshot(&idle_main.task_id) {
             self.state
                 .write()
@@ -295,7 +323,12 @@ impl KernelRuntime {
                 .tasks
                 .insert(idle_main.task_id.clone(), rebuilt);
         }
-        let _ = self.enqueue(&idle_main.task_id);
+        if let Err(err) = self.enqueue(&idle_main.task_id) {
+            eprintln!(
+                "[ha-runtime][watchdog] failed to enqueue idle main task {} during lifecycle wake: {err}",
+                idle_main.task_id
+            );
+        }
     }
 
     pub fn detect_zombie_lifecycle_tasks(self: &Arc<Self>, threshold_secs: u64) -> Vec<String> {
@@ -348,9 +381,16 @@ impl KernelRuntime {
                 ("message".into(), Value::String(cf.reason.clone())),
                 ("reason".into(), Value::String(cf.reason.clone())),
             ]);
-            let _ = self
+            if let Err(err) = self
                 .store
-                .append(&self.store.journal_path(&cf.task_id), "task.failed", fail_data);
+                .append(&self.store.journal_path(&cf.task_id), "task.failed", fail_data)
+            {
+                eprintln!(
+                    "[ha-runtime][watchdog] failed to append task.failed for {} during zombie convergence: {err}",
+                    cf.task_id
+                );
+                continue;
+            }
             let rebuilt = self.store.rebuild_task_snapshot(&cf.task_id);
             {
                 let mut st = self.state.write().unwrap_or_else(|e| e.into_inner());
@@ -453,8 +493,14 @@ impl KernelRuntime {
         }
 
         for tid in plan_out.re_enqueue_task_ids {
-            let _ = self.enqueue(&tid);
-            recovered.push(tid);
+            match self.enqueue(&tid) {
+                Ok(_) => recovered.push(tid),
+                Err(err) => {
+                    eprintln!(
+                        "[ha-runtime][watchdog] failed to re-enqueue task {tid} during zombie lifecycle recovery: {err}"
+                    );
+                }
+            }
         }
 
         for (hub, (proj_id, notices)) in coalesced_hub_notices {

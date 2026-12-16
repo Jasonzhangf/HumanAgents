@@ -729,9 +729,8 @@ fn build_admitted_readonly_git_argv(tokens: &[String], cwd: &Path) -> Option<Vec
     if rest.iter().any(|a| git_reexec_flag(a)) {
         return None;
     }
-    let spec = GIT_READONLY_SUBCOMMAND_TABLE
-        .iter()
-        .find(|row| row.sub == sub)?;
+    let spec = appsdk_table_engine::find_rule(GIT_READONLY_SUBCOMMAND_TABLE, |row| row.sub == sub)
+        .expect("GIT_READONLY_SUBCOMMAND_TABLE must have unique subcommands")?;
     let admitted = match spec.rule {
         GitArgvRule::Unconditional => true,
         GitArgvRule::ExactFlagsOnly { allow_empty, flags } => {
@@ -790,9 +789,10 @@ fn is_readonly_forbidden_wrapper(base: &str) -> bool {
 
 fn is_readonly_forbidden_tool_flag(base: &str, tok: &str) -> bool {
     let flag = tok.split('=').next().unwrap_or(tok);
-    TOOL_FORBIDDEN_FLAG_TABLE
-        .iter()
-        .any(|(tools, flags)| tools.contains(&base) && flags.contains(&flag))
+    crate::table_rows::ordered(TOOL_FORBIDDEN_FLAG_TABLE, |(tools, flags)| {
+        tools.contains(&base) && flags.contains(&flag)
+    })
+    .is_some()
 }
 
 fn readonly_segment_argv(tokens: &[String], repo_root: &Path) -> Option<Vec<String>> {

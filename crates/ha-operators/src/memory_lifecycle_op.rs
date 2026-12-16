@@ -73,14 +73,14 @@ pub const MEMORY_SCOPE_SPEC_TABLE: &[MemoryScopeSpecRow] = &[
 ];
 
 pub fn lookup_memory_scope_spec(scope: MemoryTargetScope) -> &'static MemoryScopeSpecRow {
-    MEMORY_SCOPE_SPEC_TABLE
-        .iter()
-        .find(|r| r.scope == scope)
+    appsdk_table_engine::find_rule(MEMORY_SCOPE_SPEC_TABLE, |r| r.scope == scope)
+        .expect("MEMORY_SCOPE_SPEC_TABLE must have unique scopes")
         .expect("MEMORY_SCOPE_SPEC_TABLE covers every MemoryTargetScope variant")
 }
 
 pub fn lookup_memory_scope_by_wire(wire: &str) -> Option<&'static MemoryScopeSpecRow> {
-    MEMORY_SCOPE_SPEC_TABLE.iter().find(|r| r.wire_code == wire)
+    appsdk_table_engine::find_rule(MEMORY_SCOPE_SPEC_TABLE, |r| r.wire_code == wire)
+        .expect("MEMORY_SCOPE_SPEC_TABLE must have unique wire codes")
 }
 
 pub fn sanitize_project_memory_stem(project_id: &str) -> String {
@@ -121,9 +121,10 @@ pub const META_REFLECTION_TITLE_PREFIX_TABLE: &[&str] =
 
 pub fn has_meta_reflection_title_prefix(title: &str) -> bool {
     let trimmed = title.trim();
-    META_REFLECTION_TITLE_PREFIX_TABLE
-        .iter()
-        .any(|prefix| trimmed.starts_with(prefix))
+    crate::table_rows::ordered(META_REFLECTION_TITLE_PREFIX_TABLE, |prefix| {
+        trimmed.starts_with(prefix)
+    })
+    .is_some()
 }
 
 pub fn is_meta_reflection_proposal(
@@ -231,17 +232,15 @@ pub fn decide_memory_scope_and_project(
     let has_content = single_content_project.is_some();
 
     let m = |opt: Option<bool>, actual: bool| opt.map_or(true, |v| v == actual);
-    let action = MEMORY_SCOPE_RESOLUTION_TABLE
-        .iter()
-        .find(|r| {
-            m(r.is_user_preference, is_user_pref)
-                && m(r.is_erp_skill, is_erp)
-                && m(r.has_valid_explicit_project, has_valid_explicit)
-                && m(r.has_single_lineage_project, has_lineage)
-                && m(r.has_single_content_project, has_content)
-        })
-        .map(|r| r.action)
-        .unwrap_or(MemoryScopeResolutionAction::KeepRequestedWithFallbackProject);
+    let action = crate::table_rows::ordered(MEMORY_SCOPE_RESOLUTION_TABLE, |r| {
+        m(r.is_user_preference, is_user_pref)
+            && m(r.is_erp_skill, is_erp)
+            && m(r.has_valid_explicit_project, has_valid_explicit)
+            && m(r.has_single_lineage_project, has_lineage)
+            && m(r.has_single_content_project, has_content)
+    })
+    .map(|r| r.action)
+    .unwrap_or(MemoryScopeResolutionAction::KeepRequestedWithFallbackProject);
 
     match action {
         MemoryScopeResolutionAction::KeepUserPreference => {
@@ -318,9 +317,8 @@ pub const MEMORY_PERSONA_ROLE_POLICY_TABLE: &[MemoryPersonaRolePolicyRow] = &[
 pub fn lookup_memory_persona_role_policy(
     role: ConsoleAgentRole,
 ) -> &'static MemoryPersonaRolePolicyRow {
-    MEMORY_PERSONA_ROLE_POLICY_TABLE
-        .iter()
-        .find(|r| r.role == role)
+    appsdk_table_engine::find_rule(MEMORY_PERSONA_ROLE_POLICY_TABLE, |r| r.role == role)
+        .expect("MEMORY_PERSONA_ROLE_POLICY_TABLE must have unique roles")
         .expect("MEMORY_PERSONA_ROLE_POLICY_TABLE covers every ConsoleAgentRole variant")
 }
 
@@ -442,9 +440,11 @@ pub fn fold_pending_memory_journal(entries: Vec<JournalEntry>) -> PendingMemoryL
     let mut seen_tracked_removed = HashSet::new();
 
     for e in entries {
-        let Some((_, kind)) = PENDING_MEMORY_JOURNAL_EVENT_TABLE
-            .iter()
-            .find(|(k, _)| *k == e.kind.as_str())
+        let Some((_, kind)) =
+            appsdk_table_engine::find_rule(PENDING_MEMORY_JOURNAL_EVENT_TABLE, |(k, _)| {
+                *k == e.kind.as_str()
+            })
+            .expect("PENDING_MEMORY_JOURNAL_EVENT_TABLE must have unique kinds")
         else {
             continue;
         };
@@ -522,9 +522,10 @@ pub fn extract_erp_friction_signal_from_entry(
     task_id: &str,
     entry: &JournalEntry,
 ) -> Option<(String, String)> {
-    let (_, kind) = ERP_FRICTION_JOURNAL_RULE_TABLE
-        .iter()
-        .find(|(k, _)| *k == entry.kind.as_str())?;
+    let (_, kind) = appsdk_table_engine::find_rule(ERP_FRICTION_JOURNAL_RULE_TABLE, |(k, _)| {
+        *k == entry.kind.as_str()
+    })
+    .expect("ERP_FRICTION_JOURNAL_RULE_TABLE must have unique kinds")?;
     match kind {
         ErpFrictionExtractorKind::FailedToolResult => {
             let ok_flag = entry
@@ -701,15 +702,13 @@ pub fn evaluate_memory_review_verdict(
 ) -> (&'static MemoryReviewVerdictRule, String) {
     let outcome_failed = outcome.eq_ignore_ascii_case("failed");
     let token = parse_memory_review_token(summary_note);
-    let rule = MEMORY_REVIEW_VERDICT_DECISION_TABLE
-        .iter()
-        .find(|r| {
-            r.outcome_failed.map_or(true, |v| v == outcome_failed)
-                && r.parsed_token.map_or(true, |v| v == token)
-                && r.auto_reject_enabled
-                    .map_or(true, |v| v == auto_reject_enabled)
-        })
-        .expect("MEMORY_REVIEW_VERDICT_DECISION_TABLE is exhaustive");
+    let rule = crate::table_rows::ordered(MEMORY_REVIEW_VERDICT_DECISION_TABLE, |r| {
+        r.outcome_failed.map_or(true, |v| v == outcome_failed)
+            && r.parsed_token.map_or(true, |v| v == token)
+            && r.auto_reject_enabled
+                .map_or(true, |v| v == auto_reject_enabled)
+    })
+    .expect("MEMORY_REVIEW_VERDICT_DECISION_TABLE is exhaustive");
     let trimmed = summary_note.trim();
     let reason = if trimmed.is_empty() {
         rule.empty_fallback_reason.to_string()
@@ -746,9 +745,11 @@ pub fn fold_reconcile_journal(
     let mut conflict_order: Vec<String> = Vec::new();
 
     for e in entries {
-        let Some((_, kind)) = RECONCILE_JOURNAL_EVENT_TABLE
-            .iter()
-            .find(|(k, _)| *k == e.kind.as_str())
+        let Some((_, kind)) =
+            appsdk_table_engine::find_rule(RECONCILE_JOURNAL_EVENT_TABLE, |(k, _)| {
+                *k == e.kind.as_str()
+            })
+            .expect("RECONCILE_JOURNAL_EVENT_TABLE must have unique kinds")
         else {
             continue;
         };
@@ -869,10 +870,11 @@ pub const RECONCILE_SEVERITY_MAP_TABLE: &[ReconcileSeveritySpecRow] = &[
 
 pub fn normalize_reconcile_severity(raw: &str) -> &'static ReconcileSeveritySpecRow {
     let lower = raw.trim().to_ascii_lowercase();
-    RECONCILE_SEVERITY_MAP_TABLE
-        .iter()
-        .find(|r| r.aliases.contains(&lower.as_str()))
-        .unwrap_or(&RECONCILE_SEVERITY_MAP_TABLE[2])
+    appsdk_table_engine::find_rule(RECONCILE_SEVERITY_MAP_TABLE, |r| {
+        r.aliases.contains(&lower.as_str())
+    })
+    .expect("RECONCILE_SEVERITY_MAP_TABLE must have unique aliases")
+    .unwrap_or(&RECONCILE_SEVERITY_MAP_TABLE[2])
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -895,11 +897,12 @@ pub const RECONCILE_SUGGESTION_ALIAS_TABLE: &[ReconcileSuggestionAliasRow] = &[
 
 pub fn normalize_reconcile_suggestion(raw: &str) -> &'static str {
     let lower = raw.trim().to_ascii_lowercase();
-    RECONCILE_SUGGESTION_ALIAS_TABLE
-        .iter()
-        .find(|r| r.aliases.contains(&lower.as_str()))
-        .map(|r| r.canonical_suggestion)
-        .unwrap_or("uncertain")
+    appsdk_table_engine::find_rule(RECONCILE_SUGGESTION_ALIAS_TABLE, |r| {
+        r.aliases.contains(&lower.as_str())
+    })
+    .expect("RECONCILE_SUGGESTION_ALIAS_TABLE must have unique aliases")
+    .map(|r| r.canonical_suggestion)
+    .unwrap_or("uncertain")
 }
 
 pub const ONTOLOGY_RULE_FILE_EXT_TABLE: &[&str] = &["md", "json", "yaml", "yml"];

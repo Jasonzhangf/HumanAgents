@@ -560,24 +560,22 @@ const WORKSPACE_BOUNDARY_DECISION_TABLE: &[WorkspaceBoundaryRule] = &[
 
 fn evaluate_workspace_boundary_table(facts: WorkspaceBoundaryFacts) -> WorkspaceBoundaryVerdict {
     let m = |opt: Option<bool>, actual: bool| opt.map_or(true, |v| v == actual);
-    WORKSPACE_BOUNDARY_DECISION_TABLE
-        .iter()
-        .find(|r| {
-            m(r.is_unrestricted_mode, facts.is_unrestricted_mode)
-                && m(r.is_sensitive_credential, facts.is_sensitive_credential)
-                && m(r.is_write, facts.is_write)
-                && m(r.in_readonly_protected_dir, facts.in_readonly_protected_dir)
-                && m(r.has_restricted_write_dirs, facts.has_restricted_write_dirs)
-                && m(r.in_restricted_write_dirs, facts.in_restricted_write_dirs)
-                && m(r.is_readonly_mode, facts.is_readonly_mode)
-                && m(
-                    r.non_critical_writable_or_exempt,
-                    facts.non_critical_writable_or_exempt,
-                )
-                && m(r.in_writable_roots, facts.in_writable_roots)
-        })
-        .map(|r| r.verdict)
-        .unwrap_or(WorkspaceBoundaryVerdict::DenySensitiveOrOutside)
+    crate::table_rows::ordered(WORKSPACE_BOUNDARY_DECISION_TABLE, |r| {
+        m(r.is_unrestricted_mode, facts.is_unrestricted_mode)
+            && m(r.is_sensitive_credential, facts.is_sensitive_credential)
+            && m(r.is_write, facts.is_write)
+            && m(r.in_readonly_protected_dir, facts.in_readonly_protected_dir)
+            && m(r.has_restricted_write_dirs, facts.has_restricted_write_dirs)
+            && m(r.in_restricted_write_dirs, facts.in_restricted_write_dirs)
+            && m(r.is_readonly_mode, facts.is_readonly_mode)
+            && m(
+                r.non_critical_writable_or_exempt,
+                facts.non_critical_writable_or_exempt,
+            )
+            && m(r.in_writable_roots, facts.in_writable_roots)
+    })
+    .map(|r| r.verdict)
+    .unwrap_or(WorkspaceBoundaryVerdict::DenySensitiveOrOutside)
 }
 
 // ---------------------------------------------------------------------------
@@ -672,20 +670,19 @@ fn has_parent_traversal_token(s: &str) -> bool {
 }
 
 fn is_bare_home_token(s: &str) -> bool {
-    HOME_TOKEN_RULE_TABLE
-        .iter()
-        .filter(|r| r.trailing_sep.is_none())
-        .any(|r| {
-            if r.case_insensitive {
+    crate::table_rows::ordered(HOME_TOKEN_RULE_TABLE, |r| {
+        r.trailing_sep.is_none()
+            && if r.case_insensitive {
                 s.eq_ignore_ascii_case(r.token)
             } else {
                 s == r.token
             }
-        })
+    })
+    .is_some()
 }
 
 fn is_home_expression(s: &str) -> bool {
-    HOME_TOKEN_RULE_TABLE.iter().any(|r| match r.trailing_sep {
+    crate::table_rows::ordered(HOME_TOKEN_RULE_TABLE, |r| match r.trailing_sep {
         None => {
             if r.case_insensitive {
                 s.eq_ignore_ascii_case(r.token)
@@ -701,6 +698,7 @@ fn is_home_expression(s: &str) -> bool {
             }
         }),
     })
+    .is_some()
 }
 
 fn expand_home_token(raw: &str) -> String {
@@ -815,7 +813,7 @@ fn lookup_destructive_signature(
     bin: &str,
     args: &[&str],
 ) -> Option<&'static DestructiveShellSignatureRow> {
-    DESTRUCTIVE_SHELL_SIGNATURE_TABLE.iter().find(|row| {
+    crate::table_rows::ordered(DESTRUCTIVE_SHELL_SIGNATURE_TABLE, |row| {
         if !row.binaries.contains(&bin) {
             return false;
         }
@@ -1276,10 +1274,10 @@ pub(crate) fn check_workspace_boundary(
 }
 
 fn is_system_toolchain_or_device_path(p: &str) -> bool {
-    FILESYSTEM_PATH_ZONE_TABLE
-        .iter()
-        .filter(|row| row.safe_toolchain_or_device_prefix)
-        .any(|row| p.starts_with(row.subtree_prefix))
+    crate::table_rows::ordered(FILESYSTEM_PATH_ZONE_TABLE, |row| {
+        row.safe_toolchain_or_device_prefix && p.starts_with(row.subtree_prefix)
+    })
+    .is_some()
 }
 
 fn shell_command_may_write(cmd: &str) -> bool {
@@ -1296,12 +1294,13 @@ fn shell_command_may_write(cmd: &str) -> bool {
         let Some((bin, _)) = strip_shell_command_wrappers(&tokens) else {
             continue;
         };
-        let is_write = SHELL_WRITE_BINARY_TABLE.iter().any(|row| {
+        let is_write = crate::table_rows::ordered(SHELL_WRITE_BINARY_TABLE, |row| {
             row.binaries.contains(&bin.as_str())
                 && row
                     .required_flag_substr
                     .map_or(true, |flag| seg.contains(flag))
-        });
+        })
+        .is_some();
         if is_write {
             return true;
         }
@@ -1440,10 +1439,11 @@ fn is_critical_filesystem_path(raw: &str, workspace_root: &Path, sandbox: &Sandb
         }
     }
     let s = canon.to_string_lossy();
-    FILESYSTEM_PATH_ZONE_TABLE.iter().any(|row| {
+    crate::table_rows::ordered(FILESYSTEM_PATH_ZONE_TABLE, |row| {
         (row.critical_exact && s.as_ref() == row.path)
             || (row.critical_subtree && s.starts_with(row.subtree_prefix))
     })
+    .is_some()
 }
 
 fn bulk_delete_targets_critical_path(

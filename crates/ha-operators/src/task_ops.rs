@@ -7,6 +7,94 @@ use serde_json::Value;
 use std::collections::BTreeMap;
 use uuid::Uuid;
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct TaskCloseAuthorityRule {
+    pub caller_non_empty: Option<bool>,
+    pub is_creator: Option<bool>,
+    pub is_manager: Option<bool>,
+    pub is_privileged_actor: Option<bool>,
+    pub has_caller_authority_role: Option<bool>,
+    pub has_participant_authority_role: Option<bool>,
+    pub allowed: bool,
+}
+
+// @table:decisions object=TaskCloseAuthority module=task-ops
+pub const TASK_CLOSE_AUTHORITY_TABLE: &[TaskCloseAuthorityRule] = &[
+    TaskCloseAuthorityRule {
+        caller_non_empty: Some(false),
+        is_creator: None,
+        is_manager: None,
+        is_privileged_actor: None,
+        has_caller_authority_role: None,
+        has_participant_authority_role: None,
+        allowed: false,
+    },
+    TaskCloseAuthorityRule {
+        caller_non_empty: Some(true),
+        is_creator: Some(true),
+        is_manager: None,
+        is_privileged_actor: None,
+        has_caller_authority_role: None,
+        has_participant_authority_role: None,
+        allowed: true,
+    },
+    TaskCloseAuthorityRule {
+        caller_non_empty: Some(true),
+        is_creator: None,
+        is_manager: Some(true),
+        is_privileged_actor: None,
+        has_caller_authority_role: None,
+        has_participant_authority_role: None,
+        allowed: true,
+    },
+    TaskCloseAuthorityRule {
+        caller_non_empty: Some(true),
+        is_creator: None,
+        is_manager: None,
+        is_privileged_actor: Some(true),
+        has_caller_authority_role: None,
+        has_participant_authority_role: None,
+        allowed: true,
+    },
+    TaskCloseAuthorityRule {
+        caller_non_empty: Some(true),
+        is_creator: None,
+        is_manager: None,
+        is_privileged_actor: None,
+        has_caller_authority_role: Some(true),
+        has_participant_authority_role: None,
+        allowed: true,
+    },
+    TaskCloseAuthorityRule {
+        caller_non_empty: Some(true),
+        is_creator: None,
+        is_manager: None,
+        is_privileged_actor: None,
+        has_caller_authority_role: None,
+        has_participant_authority_role: Some(true),
+        allowed: true,
+    },
+    TaskCloseAuthorityRule {
+        caller_non_empty: Some(true),
+        is_creator: Some(false),
+        is_manager: Some(false),
+        is_privileged_actor: Some(false),
+        has_caller_authority_role: Some(false),
+        has_participant_authority_role: Some(false),
+        allowed: false,
+    },
+];
+
+fn is_close_authority_role(role: TaskAuthorityRole) -> bool {
+    matches!(
+        role,
+        TaskAuthorityRole::Creator
+            | TaskAuthorityRole::ProjectCreator
+            | TaskAuthorityRole::Manager
+            | TaskAuthorityRole::Admin
+    )
+}
+
 /// Three-tier closure authority check:
 /// - Task creator, project manager, or admin/CEO may close a task.
 /// - Pure executors/workers can NEVER self-close a parent task they did not create.
@@ -15,39 +103,33 @@ pub fn can_actor_close_task(
     caller_id: &str,
     caller_roles: &[TaskAuthorityRole],
 ) -> bool {
-    if caller_id.is_empty() {
-        return false;
-    }
-    if snap.creator_id.as_deref() == Some(caller_id) {
-        return true;
-    }
-    if snap.manager_id.as_deref() == Some(caller_id) {
-        return true;
-    }
-    if matches!(caller_id, "admin" | "project_creator" | "manager") || is_ceo_agent(caller_id) {
-        return true;
-    }
-    if caller_roles.iter().any(|r| {
-        matches!(
-            r,
-            TaskAuthorityRole::Creator
-                | TaskAuthorityRole::ProjectCreator
-                | TaskAuthorityRole::Manager
-                | TaskAuthorityRole::Admin
-        )
-    }) {
-        return true;
-    }
-    snap.participants.iter().any(|p| {
-        p.actor_id == caller_id
-            && matches!(
-                p.role,
-                TaskAuthorityRole::Creator
-                    | TaskAuthorityRole::ProjectCreator
-                    | TaskAuthorityRole::Manager
-                    | TaskAuthorityRole::Admin
-            )
+    let caller_non_empty = !caller_id.is_empty();
+    let is_creator = snap.creator_id.as_deref() == Some(caller_id);
+    let is_manager = snap.manager_id.as_deref() == Some(caller_id);
+    let is_privileged_actor =
+        matches!(caller_id, "admin" | "project_creator" | "manager") || is_ceo_agent(caller_id);
+    let has_caller_authority_role = caller_roles.iter().copied().any(is_close_authority_role);
+    let has_participant_authority_role = snap
+        .participants
+        .iter()
+        .any(|p| p.actor_id == caller_id && is_close_authority_role(p.role));
+
+    crate::table_rows::ordered(TASK_CLOSE_AUTHORITY_TABLE, |rule| {
+        rule.caller_non_empty.is_none_or(|v| v == caller_non_empty)
+            && rule.is_creator.is_none_or(|v| v == is_creator)
+            && rule.is_manager.is_none_or(|v| v == is_manager)
+            && rule
+                .is_privileged_actor
+                .is_none_or(|v| v == is_privileged_actor)
+            && rule
+                .has_caller_authority_role
+                .is_none_or(|v| v == has_caller_authority_role)
+            && rule
+                .has_participant_authority_role
+                .is_none_or(|v| v == has_participant_authority_role)
     })
+    .map(|rule| rule.allowed)
+    .expect("TASK_CLOSE_AUTHORITY_TABLE must be exhaustive")
 }
 
 #[derive(Debug, Default, Clone)]
@@ -505,6 +587,67 @@ mod tests {
         )
         .unwrap();
         assert!(agent_delegated.requires_creator_close);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn can_actor_close_task_table_covers_all_authority_branches() {
+        let dir = std::env::temp_dir().join(format!(
+            "ha-close-auth-{}",
+            uuid::Uuid::new_v4().simple()
+        ));
+        let store = ha_store::JsonlStore::new(&dir);
+        let mut snap = task_create_op(
+            &store,
+            TaskCreateInput {
+                title: "Close auth test".into(),
+                directive: "test".into(),
+                project_id: Some("p1".into()),
+                creator_id: Some("p1:explicit".into()),
+                manager_id: Some("p1:manager".into()),
+                initial_owner: Some("p1:implicit".into()),
+                task_kind: Some(ha_types::TaskKind::Simple),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+        snap.participants.push(ha_types::TaskParticipant {
+            actor_id: "p1:participant_mgr".into(),
+            role: TaskAuthorityRole::Manager,
+            joined_at: String::new(),
+        });
+        snap.participants.push(ha_types::TaskParticipant {
+            actor_id: "p1:worker".into(),
+            role: TaskAuthorityRole::Executor,
+            joined_at: String::new(),
+        });
+
+        // Empty caller_id is always rejected even with privileged caller_roles.
+        assert!(!can_actor_close_task(&snap, "", &[TaskAuthorityRole::Admin]));
+        // Creator and manager may close.
+        assert!(can_actor_close_task(&snap, "p1:explicit", &[]));
+        assert!(can_actor_close_task(&snap, "p1:manager", &[]));
+        // Privileged static actors and CEO may close.
+        assert!(can_actor_close_task(&snap, "admin", &[]));
+        assert!(can_actor_close_task(&snap, "project_creator", &[]));
+        assert!(can_actor_close_task(&snap, "manager", &[]));
+        assert!(can_actor_close_task(&snap, "global:ceo", &[]));
+        // Caller authority roles allow close; executor role does not.
+        assert!(can_actor_close_task(
+            &snap,
+            "p1:someone",
+            &[TaskAuthorityRole::ProjectCreator]
+        ));
+        assert!(!can_actor_close_task(
+            &snap,
+            "p1:someone",
+            &[TaskAuthorityRole::Executor]
+        ));
+        // Participant with authority role may close; executor participant may not.
+        assert!(can_actor_close_task(&snap, "p1:participant_mgr", &[]));
+        assert!(!can_actor_close_task(&snap, "p1:worker", &[]));
+        // Unrelated caller is rejected.
+        assert!(!can_actor_close_task(&snap, "p1:implicit", &[]));
         let _ = std::fs::remove_dir_all(&dir);
     }
 }

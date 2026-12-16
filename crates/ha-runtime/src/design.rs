@@ -119,7 +119,8 @@ fn write_prepared_design_deliverable_by_ref(
     final_doc: &str,
 ) -> Result<String, KernelError> {
     let cl_path = design_changelog_path_by_ref(data_root, session_ref);
-    let _ = write_file_atomic(&cl_path, changelog);
+    write_file_atomic(&cl_path, changelog)
+        .map_err(|e| KernelError::Invalid(format!("write design changelog: {e}")))?;
     let path = design_final_doc_path_by_ref(data_root, session_ref);
     write_file_atomic(&path, final_doc)
         .map_err(|e| KernelError::Invalid(format!("write final design doc: {e}")))?;
@@ -502,13 +503,17 @@ impl KernelRuntime {
                 }
             }
         }
-        let _ = crate::subjects::s8_knowledge_design::apply_design_transition(
+        if let Err(err) = crate::subjects::s8_knowledge_design::apply_design_transition(
             self,
             &mut session,
             ha_operators::fsm::DesignOp::Stop,
             false,
             "已由用户手动停止，当前无任何 Agent 在推理。".to_string(),
-        );
+        ) {
+            eprintln!(
+                "[ha-runtime][design] failed to apply Stop transition for {design_id}: {err}"
+            );
+        }
         Ok(session)
     }
 
@@ -849,7 +854,8 @@ impl KernelRuntime {
                      ## 修订记录 (Revision Log)\n- v{round} ({}): 完成第 {round} 轮更新。\n",
                     participant.name, participant.model, participant.name
                 );
-                let _ = write_file_atomic(Path::new(&doc_path), &body);
+                write_file_atomic(Path::new(&doc_path), &body)
+                    .map_err(|e| format!("write fake design doc: {e}"))?;
                 format!("已完成第 {round} 轮设计文档更新（v{round}）。")
             } else if round < 2 {
                 "## 正面意见\n结构清晰。\n\n## 反面意见与风险\n第 1 轮缺少容错与重试策略。\n\n## 我的设计建议\n请在 design.md 第 5 节补充边界校验与回退方案。\n\n## 审批结论\nVERDICT: REVISE".to_string()
@@ -969,13 +975,17 @@ impl KernelRuntime {
                     "已完成 {} 轮讨论，尚未全票通过；可补充意见后继续讨论，或直接定稿。",
                     session.rounds.len()
                 );
-                let _ = crate::subjects::s8_knowledge_design::apply_design_transition(
+                if let Err(err) = crate::subjects::s8_knowledge_design::apply_design_transition(
                     self,
                     &mut session,
                     ha_operators::fsm::DesignOp::Pause,
                     false,
                     msg,
-                );
+                ) {
+                    eprintln!(
+                        "[ha-runtime][design] failed to apply Pause transition for {design_id} when round budget exhausted: {err}"
+                    );
+                }
                 return;
             }
 
@@ -1002,7 +1012,12 @@ impl KernelRuntime {
                     if let Some(parent) = doc_path.parent() {
                         let _ = std::fs::create_dir_all(parent.join("revisions"));
                     }
-                    let _ = write_file_atomic(&doc_path, &legacy_draft);
+                    if let Err(err) = write_file_atomic(&doc_path, &legacy_draft) {
+                        eprintln!(
+                            "[ha-runtime][design] failed to materialize legacy draft into {} for {design_id}: {err}",
+                            doc_path.display()
+                        );
+                    }
                 }
             }
 
@@ -1115,7 +1130,12 @@ impl KernelRuntime {
                         // Fail-safe: if Round 1 author output the spec directly in text without calling write_file,
                         // persist it into the shared `design.md` so reviewers always have a real shared file!
                         if doc_after.trim().is_empty() && !author_reply.trim().is_empty() {
-                            let _ = write_file_atomic(&doc_path, author_reply.trim());
+                            if let Err(err) = write_file_atomic(&doc_path, author_reply.trim()) {
+                                eprintln!(
+                                    "[ha-runtime][design] failed to persist author draft into {} for {design_id}: {err}",
+                                    doc_path.display()
+                                );
+                            }
                             doc_after = author_reply.trim().to_string();
                         }
 
@@ -1178,16 +1198,22 @@ impl KernelRuntime {
                             r.error = Some(err_msg.clone());
                             r.finished_at = Some(chrono::Utc::now().to_rfc3339());
                         }
-                        let _ = crate::subjects::s8_knowledge_design::apply_design_transition(
-                            self,
-                            &mut sess_after_author,
-                            ha_operators::fsm::DesignOp::Fail,
-                            false,
-                            format!(
-                                "第 {} 轮主笔在连续重试后仍失败（已自动停机）：{}",
-                                round_num, err_msg
-                            ),
-                        );
+                        if let Err(err) =
+                            crate::subjects::s8_knowledge_design::apply_design_transition(
+                                self,
+                                &mut sess_after_author,
+                                ha_operators::fsm::DesignOp::Fail,
+                                false,
+                                format!(
+                                    "第 {} 轮主笔在连续重试后仍失败（已自动停机）：{}",
+                                    round_num, err_msg
+                                ),
+                            )
+                        {
+                            eprintln!(
+                                "[ha-runtime][design] failed to apply Fail transition for {design_id} round {round_num} after author failure: {err}"
+                            );
+                        }
                         return;
                     }
                 }
@@ -1379,13 +1405,17 @@ impl KernelRuntime {
                         r.error = Some(err_summary);
                         r.finished_at = Some(now_done);
                     }
-                    let _ = crate::subjects::s8_knowledge_design::apply_design_transition(
+                    if let Err(err) = crate::subjects::s8_knowledge_design::apply_design_transition(
                         self,
                         &mut session,
                         ha_operators::fsm::DesignOp::Fail,
                         false,
                         session_fail_message,
-                    );
+                    ) {
+                        eprintln!(
+                            "[ha-runtime][design] failed to apply Fail transition for {design_id} round {round_num} after review failure: {err}"
+                        );
+                    }
                     return;
                 }
                 AdmittedDesignRoundOutcome::UnanimousApproved {
@@ -1410,13 +1440,17 @@ impl KernelRuntime {
                     });
                     session.final_design_markdown = Some(final_doc_body);
                     session.final_design_path = final_path;
-                    let _ = crate::subjects::s8_knowledge_design::apply_design_transition(
+                    if let Err(err) = crate::subjects::s8_knowledge_design::apply_design_transition(
                         self,
                         &mut session,
                         ha_operators::fsm::DesignOp::Approve,
                         true,
                         session_approve_message,
-                    );
+                    ) {
+                        eprintln!(
+                            "[ha-runtime][design] failed to apply Approve transition for {design_id} round {round_num}: {err}"
+                        );
+                    }
                     if session.delivered_bug_id.is_some() {
                         let sync_kind = session
                             .delivered_bug_kind
@@ -1439,13 +1473,17 @@ impl KernelRuntime {
                     }
                     session.current_round = next_round;
                     session.active_task_id = None;
-                    let _ = crate::subjects::s8_knowledge_design::apply_design_transition(
+                    if let Err(err) = crate::subjects::s8_knowledge_design::apply_design_transition(
                         self,
                         &mut session,
                         ha_operators::fsm::DesignOp::Pause,
                         true,
                         session_pause_message,
-                    );
+                    ) {
+                        eprintln!(
+                            "[ha-runtime][design] failed to apply Pause transition for {design_id} round {round_num} when budget exhausted: {err}"
+                        );
+                    }
                     return;
                 }
                 AdmittedDesignRoundOutcome::AdvanceToNextRound {

@@ -6,7 +6,7 @@ All HumanAgent clients share a single semantic source of truth and never duplica
 - `docs/ui/`: Responsive UI served by `humanagent-rs` for Web, macOS, Android and HarmonyOS.
 - `docs/ui/api/bridge.js`: Shared adapter for macOS, Android and HarmonyOS. The existing `clients/shared-bridge/bridge.js` entry point re-exports it.
 - `clients/macos/`: Native macOS Swift app (`SwiftPM` + `WKWebView` + native menu bar + local `humanagent-rs` daemon health/restart + remote endpoint switcher). Sign & install globally via `clients/macos/scripts/install-mac.sh` -> `/Applications/HumanAgent.app`.
-- `clients/android/`: Pure remote-UI Android Kotlin app (`Gradle` + `WebView` + remote endpoint manager + image/file chooser + back navigation + native notifications + zterm-style in-app OTA via `/updates/latest.json`). Never runs a local daemon (`remoteUiOnly: true`). Build & publish OTA to `~/.humanagent/updates/` via `clients/android/scripts/publish-ota.sh`.
+- `clients/android/`: Pure remote-UI Android Kotlin app (`Gradle` + `WebView` + remote endpoint manager + image/file chooser + back navigation + native notifications + zterm-style in-app OTA via `/updates/latest.json`). Never runs a local daemon (`remoteUiOnly: true`). Build & publish OTA to `~/.humanagent/updates/` via `scripts/build-android-ota.sh`.
 - `clients/harmony/`: HarmonyOS Stage app with ArkWeb. It loads the selected HumanAgent node directly and exposes the native node picker through the shared UI. System Back follows Web history and opens the picker at the root, including on older nodes.
 
 ## Build the unsigned HarmonyOS app on macOS

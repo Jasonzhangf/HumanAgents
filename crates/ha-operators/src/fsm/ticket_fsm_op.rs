@@ -484,11 +484,12 @@ pub fn resolve_ticket_binding_policy(
         && task_kind
             .map(|k| k.requires_plan_and_review())
             .unwrap_or(false);
-    TICKET_BINDING_POLICY_TABLE
-        .iter()
-        .find(|r| r.engineering_task == engineering_task && r.source == source)
-        .map(|r| r.action)
-        .unwrap_or(TicketBindingAction::RejectFailClosed)
+    appsdk_table_engine::find_rule(TICKET_BINDING_POLICY_TABLE, |r| {
+        r.engineering_task == engineering_task && r.source == source
+    })
+    .expect("TICKET_BINDING_POLICY_TABLE must have unique keys")
+    .map(|r| r.action)
+    .unwrap_or(TicketBindingAction::RejectFailClosed)
 }
 
 pub fn ticket_binding_reject_reason(
@@ -1377,31 +1378,29 @@ pub const TICKET_RECONCILE_TABLE: &[TicketReconcileRule] = &[
 
 /// Pure zero-IO table evaluator for global Ticket state convergence.
 pub fn evaluate_ticket_reconcile(facts: &TicketReconcileFacts) -> TicketReconcileAction {
-    TICKET_RECONCILE_TABLE
-        .iter()
-        .find(|r| {
-            r.is_active_ticket
-                .map_or(true, |v| v == facts.is_active_ticket)
-                && r.linked_task.map_or(true, |v| v == facts.linked_task)
-                && r.passes_delivery_acceptance
-                    .map_or(true, |v| v == facts.passes_delivery_acceptance)
-                && r.is_reconcilable_active
-                    .map_or(true, |v| v == facts.is_reconcilable_active)
-                && r.has_existing_resolution
-                    .map_or(true, |v| v == facts.has_existing_resolution)
-                && r.has_children.map_or(true, |v| v == facts.has_children)
-                && r.has_live_child.map_or(true, |v| v == facts.has_live_child)
-                && r.all_children_terminal_or_dead
-                    .map_or(true, |v| v == facts.all_children_terminal_or_dead)
-                && r.any_child_resolved
-                    .map_or(true, |v| v == facts.any_child_resolved)
-                && r.parent_is_terminal
-                    .map_or(true, |v| v == facts.parent_is_terminal)
-                && r.all_bugs_closed_like
-                    .map_or(true, |v| v == facts.all_bugs_closed_like)
-        })
-        .map(|r| r.action)
-        .unwrap_or(TicketReconcileAction::NoOp)
+    crate::table_rows::ordered(TICKET_RECONCILE_TABLE, |r| {
+        r.is_active_ticket
+            .map_or(true, |v| v == facts.is_active_ticket)
+            && r.linked_task.map_or(true, |v| v == facts.linked_task)
+            && r.passes_delivery_acceptance
+                .map_or(true, |v| v == facts.passes_delivery_acceptance)
+            && r.is_reconcilable_active
+                .map_or(true, |v| v == facts.is_reconcilable_active)
+            && r.has_existing_resolution
+                .map_or(true, |v| v == facts.has_existing_resolution)
+            && r.has_children.map_or(true, |v| v == facts.has_children)
+            && r.has_live_child.map_or(true, |v| v == facts.has_live_child)
+            && r.all_children_terminal_or_dead
+                .map_or(true, |v| v == facts.all_children_terminal_or_dead)
+            && r.any_child_resolved
+                .map_or(true, |v| v == facts.any_child_resolved)
+            && r.parent_is_terminal
+                .map_or(true, |v| v == facts.parent_is_terminal)
+            && r.all_bugs_closed_like
+                .map_or(true, |v| v == facts.all_bugs_closed_like)
+    })
+    .map(|r| r.action)
+    .unwrap_or(TicketReconcileAction::NoOp)
 }
 
 #[cfg(test)]
