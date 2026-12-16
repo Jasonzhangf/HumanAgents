@@ -1410,3 +1410,5 @@ mod tests {
         assert!(bad_agent.contains("角色入口红线"), "{bad_agent}");
     }
 }
+
+pub use super::s6_intake_settlement::*;

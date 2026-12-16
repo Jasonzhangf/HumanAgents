@@ -1,0 +1,1565 @@
+//! S4 Swarm Task Spawn Planning (`S4_SWARM_TASK_SPAWN`):
+//! pure, zero-IO 4-stage `#[appsdk_chip_compiler::compile_chips(typed)]` `CompositeChip` circuit.
+//!
+//! Pipeline stages:
+//!   `ResolveSwarmRouteAndReplay`
+//!     -> `AdjudicateSwarmClassificationAndArchive`
+//!     -> `EnforceBreakerLineageAndDirective`
+//!     -> `BuildAdmittedSwarmSpawnPlan`
+//!
+//! Extracts ~430 lines of role/target routing, idempotent replay detection, ticket/archive
+//! conservation, single-implicit-leader guard, review circuit-breaker gate, reviewer evidence
+//! formatting, wait-graph dead-edge validation, and `TaskCreateInput` construction out of
+//! `ha-runtime/src/dispatch/task/create.rs`.
+
+use crate::dag_sched_op::validate_dependency_edges_not_dead;
+use crate::fsm::dispatch_policy_op::{
+    dispatch_next_action_hint, evaluate_dispatch_kind_admission_with_source,
+    evaluate_swarm_role_and_target_admission, evaluate_swarm_send_task_admission,
+    evaluate_task_create_dispatch_plan, lookup_subagent_role_dispatch,
+    parse_dispatch_delivery_mode, validate_dispatch_archive_facts, ArchiveSource,
+    DependencyPolicy, SwarmDispatchAdmissionRow, DispatchBugFact, DispatchDeliveryMode,
+    TaskCreateDispatchPlan, DispatchScopeKind, DispatchTicketBindingPolicy, ParentBindingPolicy,
+    ProviderSource, StartConditionPolicy, SwarmTopologyRoute, TaskCreateDispatchFacts,
+    WorkspaceSource, WriteScopePolicy,
+};
+use crate::fsm::{
+    format_agent_error, validate_task_ticket_kind_coupling, AgentErrorCode,
+};
+use crate::review_op::{
+    evaluate_review_circuit_breaker, format_review_circuit_breaker_error,
+    has_valid_review_escalation_recipient, summarize_valid_review_round,
+    ReviewCircuitBreakerAction, ReviewCircuitBreakerFacts, ReviewCircuitBreakerSurface,
+};
+use crate::task_ops::TaskCreateInput;
+use appsdk_chip_compiler::compile_chips;
+use ha_types::{
+    canonical_project_id, is_global_project, BugRecord, ConsoleAgentRole, DependencyRequirement,
+    JsonOpArgs, SubagentRole, TaskCategory, TaskSnapshot, TaskStage, TaskStatus, TicketRecord,
+    TicketStatus, ToolCall, DEFAULT_GLOBAL_PROJECT_ID,
+};
+use pipeline_runtime::ontology::{Chip, CompositeChip, Effect, StaticChain};
+use serde_json::Value;
+use std::collections::{BTreeMap, HashMap};
+
+fn is_active_ticket_status(status: TicketStatus) -> bool {
+    matches!(
+        status,
+        TicketStatus::Open | TicketStatus::Triaged | TicketStatus::InProgress
+    )
+}
+
+pub fn swarm_role_label_for(subagent_role: Option<SubagentRole>) -> &'static str {
+    match subagent_role {
+        Some(SubagentRole::Worker) => "worker",
+        Some(SubagentRole::Reviewer) => "reviewer",
+        Some(SubagentRole::Auditor) => "auditor",
+        None => "lead",
+    }
+}
+
+/// Pure shard expander for `task.create` / `swarm.spawn` (`shards` batch fan-out, capped at 16).
+pub fn expand_swarm_spawn_shards(call: &ToolCall) -> Result<Option<Vec<ToolCall>>, String> {
+    let Some(shards) = call.arguments.get("shards").and_then(Value::as_array) else {
+        return Ok(None);
+    };
+    if shards.is_empty() {
+        return Ok(None);
+    }
+    if shards.len() > 16 {
+        return Err(format_agent_error(
+            AgentErrorCode::InvalidInput,
+            &format!(
+                "shards 批量派发最多支持 16 个分片（当前 {} 个）。",
+                shards.len()
+            ),
+        ));
+    }
+    let args_helper = JsonOpArgs(&call.arguments);
+    let base_title = args_helper.trimmed_or("title", "子任务");
+    let mut expanded = Vec::with_capacity(shards.len());
+    for (idx, shard) in shards.iter().enumerate() {
+        let shard_obj = shard.as_object().ok_or_else(|| {
+            format_agent_error(
+                AgentErrorCode::InvalidInput,
+                &format!("shards[{idx}] 必须是 JSON 对象。"),
+            )
+        })?;
+        let mut shard_args = call.arguments.clone();
+        shard_args.remove("shards");
+        for (k, v) in shard_obj {
+            shard_args.insert(k.clone(), v.clone());
+        }
+        if !shard_obj.contains_key("title") {
+            shard_args.insert(
+                "title".into(),
+                Value::String(format!("{base_title} #{}", idx + 1)),
+            );
+        }
+        let mut shard_call = call.clone();
+        shard_call.call_id = format!("{}:shard:{idx}", call.call_id);
+        shard_call.arguments = shard_args;
+        expanded.push(shard_call);
+    }
+    Ok(Some(expanded))
+}
+
+/// Pure formatter for Reviewer evidence directives referencing only assigned `Worker` checkpoints.
+pub fn format_reviewer_worker_evidence_from_tasks<'a>(
+    parent_task_id: &str,
+    reviewed_delivery_version: u64,
+    depends_on: &[String],
+    snapshots: impl IntoIterator<Item = &'a TaskSnapshot>,
+) -> String {
+    let mut references = Vec::new();
+    for task in snapshots {
+        if task.archived
+            || task.parent_task_id.as_deref() != Some(parent_task_id)
+            || task.subagent_role != Some(SubagentRole::Worker)
+            || (!depends_on.is_empty() && !depends_on.contains(&task.task_id))
+            || !matches!(task.status, TaskStatus::Succeeded | TaskStatus::ReadyForReview)
+        {
+            continue;
+        }
+        if let Some(checkpoint) = task.checkpoints.last().or(task.checkpoint.as_ref()) {
+            references.push(format!(
+                "Worker deliveryVersion={}: swarm.read(taskId=\"{}\", checkpointId=\"{}\", includeTranscript=false)",
+                task.delivery_version, task.task_id, checkpoint.checkpoint_id
+            ));
+        }
+    }
+    references.sort();
+    references.insert(
+        0,
+        format!("Reviewed task `{parent_task_id}` is at deliveryVersion={reviewed_delivery_version}."),
+    );
+    references.join("\n")
+}
+
+/// Pure formatter for the Swarm Board `[brief]` message posted upon spawning a subagent or implicit leader.
+pub fn format_swarm_spawn_board_brief(
+    swarm_role_label: &str,
+    created_snap: &TaskSnapshot,
+    effective_directive: &str,
+) -> String {
+    let brief_excerpt: String = effective_directive.chars().take(420).collect();
+    let scope_note = if created_snap.write_scope.is_empty() {
+        String::new()
+    } else {
+        format!(" | scope=[{}]", created_snap.write_scope.join(", "))
+    };
+    let dep_note = if created_snap.depends_on.is_empty() {
+        String::new()
+    } else {
+        format!(" | dependsOn=[{}]", created_snap.depends_on.join(", "))
+    };
+    format!(
+        "[brief] 派发 {swarm_role_label} target={} ({}{scope_note}{dep_note})\n{}",
+        created_snap.task_id, created_snap.title, brief_excerpt
+    )
+}
+
+/// Read-only context supplied to `S4SwarmTaskSpawn`.
+pub struct SwarmSpawnContext<'a> {
+    pub tasks: &'a HashMap<String, TaskSnapshot>,
+    pub caller_snap: &'a TaskSnapshot,
+    pub caller_task_id: &'a str,
+    pub holder: &'a str,
+    pub caller_is_shared_main_session: bool,
+    pub project_exists: &'a dyn Fn(&str) -> bool,
+    pub find_project_cwd: &'a dyn Fn(&str) -> Option<String>,
+    pub lookup_ticket: &'a dyn Fn(&str) -> Option<TicketRecord>,
+    pub lookup_bug: &'a dyn Fn(&str) -> Option<BugRecord>,
+    pub resolve_task_bug_ids: &'a dyn Fn(&str) -> Vec<String>,
+    pub format_bugs_context: &'a dyn Fn(&[String]) -> String,
+    pub subagent_role_has_provider: &'a dyn Fn(&str) -> bool,
+    pub is_shared_main_session: &'a dyn Fn(&TaskSnapshot) -> bool,
+    pub is_task_effectively_terminal: &'a dyn Fn(&TaskSnapshot) -> bool,
+    pub list_agent_tasks: &'a dyn Fn(&str) -> Vec<TaskSnapshot>,
+    pub check_caller_requires_engineering_review: &'a dyn Fn() -> Result<bool, String>,
+    pub load_caller_origin_reference: &'a dyn Fn() -> Option<String>,
+    pub load_reviewer_parent_delivery_version: &'a dyn Fn() -> Option<u64>,
+}
+
+#[derive(Debug, Clone)]
+pub struct SwarmTaskSpawnRequestBody {
+    pub arguments: BTreeMap<String, Value>,
+    pub candidate_task_id: String,
+}
+
+/// Compact hot-port request (`8B <= 64B`) entering `S4SwarmTaskSpawn`.
+#[derive(Debug, Clone)]
+pub struct SwarmTaskSpawnRequest(pub Box<SwarmTaskSpawnRequestBody>);
+
+#[derive(Debug, Clone)]
+pub enum ResolvedSwarmRouteBody {
+    ReplayExisting {
+        existing_task_id: String,
+        swarm_role_label: &'static str,
+        next_action_hint: Option<&'static str>,
+    },
+    Proceed {
+        arguments: BTreeMap<String, Value>,
+        candidate_task_id: String,
+        title: String,
+        effective_directive: String,
+        route: SwarmTopologyRoute,
+        is_cross_project: bool,
+        dispatch_proj: String,
+        assignee_agent_key: String,
+        parsed_subagent_role: Option<SubagentRole>,
+        target_proj_id: Option<String>,
+        explicit_delivery_id: Option<String>,
+    },
+}
+
+/// Stage 1 -> Stage 2 port (`8B`).
+#[derive(Debug, Clone)]
+pub struct ResolvedSwarmRoutePort(pub Box<ResolvedSwarmRouteBody>);
+
+#[derive(Debug, Clone)]
+pub enum AdjudicatedSwarmArchiveBody {
+    ReplayExisting {
+        existing_task_id: String,
+        swarm_role_label: &'static str,
+        next_action_hint: Option<&'static str>,
+    },
+    Proceed {
+        arguments: BTreeMap<String, Value>,
+        candidate_task_id: String,
+        title: String,
+        effective_directive: String,
+        route: SwarmTopologyRoute,
+        dispatch_proj: String,
+        assignee_agent_key: String,
+        parsed_subagent_role: Option<SubagentRole>,
+        target_proj_id: Option<String>,
+        explicit_delivery_id: Option<String>,
+        admission: &'static SwarmDispatchAdmissionRow,
+        dispatch_plan: TaskCreateDispatchPlan,
+        explicit_ticket: Option<TicketRecord>,
+        inheritable_parent_ticket: Option<TicketRecord>,
+        bug_ids: Vec<String>,
+        depends_on: Vec<String>,
+        dependency_requirements: BTreeMap<String, DependencyRequirement>,
+        requires_manager_acceptance: bool,
+        write_scope: Vec<String>,
+        explicit_worktree_cwd: Option<String>,
+        explicit_provider_arg: Option<String>,
+        resolved_steer_target: Option<String>,
+        queue_order_predecessor: Option<String>,
+        deferred: bool,
+    },
+}
+
+/// Stage 2 -> Stage 3 port (`8B`).
+#[derive(Debug, Clone)]
+pub struct AdjudicatedSwarmArchivePort(pub Box<AdjudicatedSwarmArchiveBody>);
+
+#[derive(Debug, Clone)]
+pub enum EnrichedSwarmDirectiveBody {
+    ReplayExisting {
+        existing_task_id: String,
+        swarm_role_label: &'static str,
+        next_action_hint: Option<&'static str>,
+    },
+    Proceed {
+        arguments: BTreeMap<String, Value>,
+        candidate_task_id: String,
+        title: String,
+        effective_directive: String,
+        route: SwarmTopologyRoute,
+        dispatch_proj: String,
+        assignee_agent_key: String,
+        parsed_subagent_role: Option<SubagentRole>,
+        target_proj_id: Option<String>,
+        explicit_delivery_id: Option<String>,
+        admission: &'static SwarmDispatchAdmissionRow,
+        dispatch_plan: TaskCreateDispatchPlan,
+        explicit_ticket: Option<TicketRecord>,
+        inheritable_parent_ticket: Option<TicketRecord>,
+        bug_ids: Vec<String>,
+        depends_on: Vec<String>,
+        dependency_requirements: BTreeMap<String, DependencyRequirement>,
+        requires_manager_acceptance: bool,
+        write_scope: Vec<String>,
+        write_scope_stripped_for_readonly: bool,
+        explicit_worktree_cwd: Option<String>,
+        explicit_provider_arg: Option<String>,
+        resolved_steer_target: Option<String>,
+        deferred: bool,
+    },
+}
+
+/// Stage 3 -> Stage 4 port (`8B`).
+#[derive(Debug, Clone)]
+pub struct EnrichedSwarmDirectivePort(pub Box<EnrichedSwarmDirectiveBody>);
+
+/// Full host execution specification for creating & binding a new Swarm task.
+#[derive(Debug, Clone)]
+pub struct SwarmCreateExecutionPlan {
+    pub candidate_new_tid: String,
+    pub dispatch_proj: String,
+    pub assignee_agent_key: String,
+    pub title: String,
+    pub effective_directive: String,
+    pub task_input: TaskCreateInput,
+    pub admission: &'static SwarmDispatchAdmissionRow,
+    pub mint_cross_project_ticket: bool,
+    pub pre_existing_ticket_id: Option<String>,
+    pub requires_inbound_ticket_bind: bool,
+    pub hold_enqueue_until_ticket_bound: bool,
+    pub auto_dispatch_on_create: bool,
+    pub deferred: bool,
+    pub bug_ids: Vec<String>,
+    pub write_scope_stripped_for_readonly: bool,
+    pub swarm_role_label: &'static str,
+    pub post_swarm_board_brief: bool,
+    pub caller_board_author_role: &'static str,
+    pub next_action_hint: Option<&'static str>,
+}
+
+/// Admitted execution plan emitted by `S4SwarmTaskSpawn`.
+#[derive(Debug, Clone)]
+pub enum AdmittedSwarmSpawnPlan {
+    ReplayExisting {
+        existing_task_id: String,
+        swarm_role_label: &'static str,
+        next_action_hint: Option<&'static str>,
+    },
+    SteerExisting {
+        target_task_id: String,
+        directive: String,
+    },
+    CreateTask(Box<SwarmCreateExecutionPlan>),
+}
+
+/// Step 1 (`s4_swarm_task_spawn`): resolves swarm role/target topology, cross-project registration,
+/// and `deliveryEventId` idempotent replay short-circuit.
+fn resolve_swarm_route_and_replay(
+    ctx: &SwarmSpawnContext<'_>,
+    req_box: SwarmTaskSpawnRequest,
+) -> Result<ResolvedSwarmRoutePort, String> {
+    let req = *req_box.0;
+    let args = JsonOpArgs(&req.arguments);
+    let title = args.trimmed_or("title", "子任务").to_string();
+    let effective_directive = args.str_or("directive", "").to_string();
+
+    let explicit_to_agent = args.trimmed("toAgentKey");
+    let raw_requested_role = args.alias_trimmed(&["role", "subagentRole", "subagent_role"]);
+    let route = evaluate_swarm_role_and_target_admission(
+        ctx.holder,
+        ctx.caller_snap.subagent_role,
+        ctx.caller_snap.is_design_member(),
+        ctx.caller_snap.project_id.as_deref(),
+        explicit_to_agent,
+        raw_requested_role,
+    )?;
+
+    let (is_cross_project, dispatch_proj, assignee_agent_key, parsed_subagent_role) = match &route {
+        SwarmTopologyRoute::CrossProjectToTargetExplicit {
+            target_project_id,
+            target_explicit_key,
+        } => {
+            if !is_global_project(target_project_id) && !(ctx.project_exists)(target_project_id) {
+                return Err(format_agent_error(
+                    AgentErrorCode::ResourceNotFound,
+                    &format!(
+                        "目标项目不存在：{target_project_id}，拒绝跨项目派发（请先通过 swarm.list 核对已注册项目）。"
+                    ),
+                ));
+            }
+            (
+                true,
+                target_project_id.clone(),
+                target_explicit_key.clone(),
+                None,
+            )
+        }
+        SwarmTopologyRoute::SameProjectHandoffToImplicitLeader {
+            project_id,
+            implicit_leader_key,
+        } => (false, project_id.clone(), implicit_leader_key.clone(), None),
+        SwarmTopologyRoute::SameProjectSpawnSubagent {
+            project_id,
+            assignee_agent_key,
+            subagent_role,
+        } => (
+            false,
+            project_id.clone(),
+            assignee_agent_key.clone(),
+            Some(*subagent_role),
+        ),
+    };
+
+    let target_proj_id = if is_global_project(&dispatch_proj) {
+        ctx.caller_snap
+            .project_id
+            .clone()
+            .filter(|p| !is_cross_project && !p.trim().is_empty())
+            .or_else(|| Some(DEFAULT_GLOBAL_PROJECT_ID.to_string()))
+    } else {
+        Some(dispatch_proj.clone())
+    };
+
+    let explicit_delivery_id = args
+        .alias_trimmed(&["deliveryEventId", "deliveryId", "eventId"])
+        .filter(|s| !s.is_empty())
+        .map(ToString::to_string);
+
+    if let Some(ref eid) = explicit_delivery_id {
+        let expected_subagent_parent = parsed_subagent_role.map(|_| {
+            args.alias_trimmed(&["parentTaskId", "parent_task_id"])
+                .unwrap_or(ctx.caller_task_id)
+        });
+        let replay = ctx
+            .tasks
+            .values()
+            .filter(|t| {
+                !t.archived
+                    && t.subagent_role == parsed_subagent_role
+                    && t.agent_key.as_deref() == Some(assignee_agent_key.as_str())
+                    && target_proj_id
+                        .as_deref()
+                        .map(|p| t.project_id.as_deref() == Some(p))
+                        .unwrap_or(true)
+                    && expected_subagent_parent
+                        .map(|pid| t.parent_task_id.as_deref() == Some(pid))
+                        .unwrap_or(true)
+                    && t.consumed_delivery_ids.iter().any(|x| x == eid)
+            })
+            .max_by(|a, b| a.updated_at.cmp(&b.updated_at));
+        if let Some(existing) = replay {
+            return Ok(ResolvedSwarmRoutePort(Box::new(
+                ResolvedSwarmRouteBody::ReplayExisting {
+                    existing_task_id: existing.task_id.clone(),
+                    swarm_role_label: swarm_role_label_for(existing.subagent_role),
+                    next_action_hint: dispatch_next_action_hint(ConsoleAgentRole::from_agent_key(
+                        ctx.holder,
+                    )),
+                },
+            )));
+        }
+    }
+
+    Ok(ResolvedSwarmRoutePort(Box::new(
+        ResolvedSwarmRouteBody::Proceed {
+            arguments: req.arguments,
+            candidate_task_id: req.candidate_task_id,
+            title,
+            effective_directive,
+            route,
+            is_cross_project,
+            dispatch_proj,
+            assignee_agent_key,
+            parsed_subagent_role,
+            target_proj_id,
+            explicit_delivery_id,
+        },
+    )))
+}
+
+/// Step 2 (`s4_swarm_task_spawn`): validates explicit/inherited Tickets, classifies `TaskKind` via
+/// `SWARM_DISPATCH_ADMISSION_TABLE`, evaluates `evaluate_task_create_dispatch_plan`, validates
+/// Bug/Feature archive coupling, and enforces Contract 2 (Single Implicit Swarm Leader Guard).
+fn adjudicate_swarm_classification_and_archive(
+    ctx: &SwarmSpawnContext<'_>,
+    resolved_box: ResolvedSwarmRoutePort,
+) -> Result<AdjudicatedSwarmArchivePort, String> {
+    let (
+        arguments,
+        candidate_task_id,
+        title,
+        effective_directive,
+        route,
+        is_cross_project,
+        dispatch_proj,
+        assignee_agent_key,
+        parsed_subagent_role,
+        target_proj_id,
+        explicit_delivery_id,
+    ) = match *resolved_box.0 {
+        ResolvedSwarmRouteBody::ReplayExisting {
+            existing_task_id,
+            swarm_role_label,
+            next_action_hint,
+        } => {
+            return Ok(AdjudicatedSwarmArchivePort(Box::new(
+                AdjudicatedSwarmArchiveBody::ReplayExisting {
+                    existing_task_id,
+                    swarm_role_label,
+                    next_action_hint,
+                },
+            )));
+        }
+        ResolvedSwarmRouteBody::Proceed {
+            arguments,
+            candidate_task_id,
+            title,
+            effective_directive,
+            route,
+            is_cross_project,
+            dispatch_proj,
+            assignee_agent_key,
+            parsed_subagent_role,
+            target_proj_id,
+            explicit_delivery_id,
+        } => (
+            arguments,
+            candidate_task_id,
+            title,
+            effective_directive,
+            route,
+            is_cross_project,
+            dispatch_proj,
+            assignee_agent_key,
+            parsed_subagent_role,
+            target_proj_id,
+            explicit_delivery_id,
+        ),
+    };
+
+    let args = JsonOpArgs(&arguments);
+
+    // Explicit Ticket validation
+    let explicit_ticket_arg = args
+        .alias_trimmed(&["ticketId", "ticket_id"])
+        .filter(|s| !s.is_empty());
+    let explicit_ticket = if let Some(req_tid) = explicit_ticket_arg {
+        let t = (ctx.lookup_ticket)(req_tid).ok_or_else(|| {
+            format_agent_error(
+                AgentErrorCode::ResourceNotFound,
+                &format!("派发契约拒绝：指定的 ticketId `{req_tid}` 不存在。"),
+            )
+        })?;
+        if canonical_project_id(&t.project_id) != canonical_project_id(&dispatch_proj) {
+            return Err(format_agent_error(
+                AgentErrorCode::InvalidInput,
+                &format!(
+                    "派发契约拒绝：ticketId `{req_tid}` 归属项目 `{}`，与目标项目 `{dispatch_proj}` 不一致。",
+                    t.project_id
+                ),
+            ));
+        }
+        if !is_active_ticket_status(t.status) {
+            return Err(format_agent_error(
+                AgentErrorCode::InvalidInput,
+                &format!(
+                    "派发契约拒绝：ticketId `{req_tid}` 已处于终态（{:?}），禁止继续绑定新派发任务。",
+                    t.status
+                ),
+            ));
+        }
+        Some(t)
+    } else {
+        None
+    };
+
+    let scope = DispatchScopeKind::from_route(&route)?;
+    let raw_task_kind = args.alias_trimmed(&["taskKind", "kind"]);
+    let raw_gate_tier = args.alias_trimmed(&["gateTier", "taskTier", "complexity"]);
+    let inherited_parent_kind = if parsed_subagent_role.is_some() {
+        ctx.caller_snap.task_kind
+    } else {
+        None
+    };
+    let resolved_kind = evaluate_dispatch_kind_admission_with_source(
+        raw_task_kind,
+        raw_gate_tier,
+        parsed_subagent_role,
+        inherited_parent_kind,
+        explicit_ticket.as_ref().map(|t| t.kind.as_str()),
+    )?;
+    let admission = resolved_kind.admission;
+
+    let raw_bug_ids: Vec<String> = args
+        .str_vec("bugIds")
+        .into_iter()
+        .map(|s| s.trim().to_string())
+        .filter(|s| !s.is_empty())
+        .collect();
+    let explicit_caller_has_bugs = !raw_bug_ids.is_empty();
+    let inheritable_parent_ticket = if !is_cross_project && !explicit_caller_has_bugs {
+        ctx.caller_snap.ticket_id.as_deref().and_then(|ptid| {
+            (ctx.lookup_ticket)(ptid).filter(|t| {
+                is_active_ticket_status(t.status)
+                    && canonical_project_id(&t.project_id) == canonical_project_id(&dispatch_proj)
+            })
+        })
+    } else {
+        None
+    };
+
+    let depends_on = args.str_vec("dependsOn");
+    let mut dependency_requirements = BTreeMap::new();
+    if let Some(requirements) = arguments
+        .get("dependencyRequirements")
+        .and_then(Value::as_object)
+    {
+        for (dependency_id, raw_requirement) in requirements {
+            let requirement = match raw_requirement.as_str() {
+                Some("submitted") => DependencyRequirement::Submitted,
+                Some("accepted") => DependencyRequirement::Accepted,
+                Some("verified") => DependencyRequirement::Verified,
+                _ => {
+                    return Err(format_agent_error(
+                        AgentErrorCode::InvalidInput,
+                        &format!(
+                            "dependencyRequirements[{dependency_id}] must be submitted, accepted, or verified"
+                        ),
+                    ))
+                }
+            };
+            if !depends_on.iter().any(|id| id == dependency_id) {
+                return Err(format_agent_error(
+                    AgentErrorCode::InvalidInput,
+                    &format!("dependencyRequirements references `{dependency_id}` outside dependsOn"),
+                ));
+            }
+            dependency_requirements.insert(dependency_id.clone(), requirement);
+        }
+    }
+
+    let requires_manager_acceptance = args.bool_or("requiresManagerAcceptance", false);
+    let write_scope = args.str_vec("writeScope");
+    let explicit_worktree_cwd = args
+        .alias_trimmed(&["workspaceCwd", "workspace_cwd"])
+        .map(ToString::to_string);
+    let explicit_provider_arg = args.trimmed("providerId").map(String::from);
+    let delivery_mode =
+        parse_dispatch_delivery_mode(args.alias_trimmed(&["deliveryMode", "delivery_mode"]))?;
+    let steer_target_tid = args.alias_trimmed(&["targetTaskId", "target_task_id"]);
+    let after_task_id = args.alias_trimmed(&["afterTaskId", "after_task_id"]);
+    let deferred = args.bool_or("deferred", false);
+
+    let resolved_steer_target = if delivery_mode == DispatchDeliveryMode::Steer {
+        steer_target_tid.map(String::from).or_else(|| {
+            (ctx.list_agent_tasks)(&assignee_agent_key)
+                .into_iter()
+                .find(|t| matches!(t.status, TaskStatus::Running | TaskStatus::Waiting))
+                .map(|t| t.task_id)
+        })
+    } else {
+        None
+    };
+    let queue_order_predecessor = if delivery_mode == DispatchDeliveryMode::Queue {
+        after_task_id.map(String::from).or_else(|| {
+            (ctx.list_agent_tasks)(&assignee_agent_key)
+                .into_iter()
+                .find(|t| {
+                    t.task_id != ctx.caller_task_id
+                        && matches!(
+                            t.status,
+                            TaskStatus::Running | TaskStatus::Queued | TaskStatus::Created
+                        )
+                })
+                .map(|t| t.task_id)
+        })
+    } else {
+        None
+    };
+    let role_has_configured_provider = parsed_subagent_role
+        .and_then(lookup_subagent_role_dispatch)
+        .is_some_and(|row| (ctx.subagent_role_has_provider)(row.provider_role_key));
+
+    let candidate_inbound_ticket_id = explicit_ticket
+        .as_ref()
+        .map(|t| t.ticket_id.as_str())
+        .or_else(|| inheritable_parent_ticket.as_ref().map(|t| t.ticket_id.as_str()));
+    let has_reusable_implicit_for_ticket = !is_cross_project
+        && parsed_subagent_role.is_none()
+        && candidate_inbound_ticket_id.is_some_and(|tkt| {
+            ctx.tasks.values().any(|t| {
+                !t.archived
+                    && t.subagent_role.is_none()
+                    && t.agent_key.as_deref() == Some(assignee_agent_key.as_str())
+                    && t.stage != Some(TaskStage::Closed)
+                    && !matches!(t.status, TaskStatus::Waiting | TaskStatus::Blocked)
+                    && t.ticket_id.as_deref() == Some(tkt)
+            })
+        });
+    let will_have_dependencies = !depends_on.is_empty()
+        || (delivery_mode == DispatchDeliveryMode::Queue && queue_order_predecessor.is_some());
+
+    let dispatch_plan = evaluate_task_create_dispatch_plan(TaskCreateDispatchFacts {
+        scope,
+        caller_is_shared_main_session: ctx.caller_is_shared_main_session,
+        task_kind_source: resolved_kind.source,
+        delivery_mode,
+        has_explicit_bug_ids: explicit_caller_has_bugs,
+        has_explicit_ticket: explicit_ticket.is_some(),
+        has_inheritable_parent_ticket: inheritable_parent_ticket.is_some(),
+        has_explicit_worktree_cwd: explicit_worktree_cwd.is_some(),
+        has_parent_worktree_cwd: ctx
+            .caller_snap
+            .workspace_cwd
+            .as_deref()
+            .map(str::trim)
+            .is_some_and(|s| !s.is_empty()),
+        has_requested_write_scope: !write_scope.is_empty(),
+        role_has_configured_provider,
+        has_explicit_provider_id: explicit_provider_arg.is_some(),
+        has_live_steer_target: resolved_steer_target.is_some(),
+        deferred,
+        has_reusable_implicit_for_ticket,
+        has_dependencies: will_have_dependencies,
+    })?;
+
+    let candidate_bug_ids: Vec<String> = match dispatch_plan.archive_source {
+        ArchiveSource::ExplicitBugIds => raw_bug_ids,
+        ArchiveSource::ExplicitTicketBugs => explicit_ticket
+            .as_ref()
+            .map(|t| t.bug_ids.clone())
+            .unwrap_or_default(),
+        ArchiveSource::ParentTaskLineage => (ctx.resolve_task_bug_ids)(ctx.caller_task_id),
+        ArchiveSource::NoneRequiredOrEmpty => Vec::new(),
+    };
+
+    let coupled_ticket_for_kind = explicit_ticket
+        .clone()
+        .or_else(|| inheritable_parent_ticket.clone());
+    if let Some(ref coupled_tkt) = coupled_ticket_for_kind {
+        validate_task_ticket_kind_coupling(
+            TaskCategory::Standard,
+            Some(admission.task_kind),
+            Some(coupled_tkt.kind.as_str()),
+            !candidate_bug_ids.is_empty(),
+        )?;
+    }
+
+    let mut resolved_bug_facts = Vec::new();
+    let mut missing_bug_ids = Vec::new();
+    for bid in &candidate_bug_ids {
+        match (ctx.lookup_bug)(bid) {
+            Some(b) => resolved_bug_facts.push(DispatchBugFact {
+                bug_id: b.bug_id,
+                project_id: b.project_id,
+                kind: b.kind,
+                is_closed_like: b.status.is_closed_like(),
+            }),
+            None => {
+                if explicit_caller_has_bugs {
+                    missing_bug_ids.push(bid.clone());
+                }
+            }
+        }
+    }
+    let bug_ids = validate_dispatch_archive_facts(
+        &dispatch_proj,
+        admission,
+        &resolved_bug_facts,
+        &missing_bug_ids,
+    )?;
+
+    // Contract 2: Single Implicit Swarm Leader Guard
+    if matches!(
+        route,
+        SwarmTopologyRoute::SameProjectHandoffToImplicitLeader { .. }
+    ) && ((!bug_ids.is_empty() && admission.archive_requirement.requires_archive())
+        || explicit_ticket.is_some())
+    {
+        for t in ctx.tasks.values() {
+            if t.archived
+                || t.subagent_role.is_some()
+                || t.agent_key.as_deref() != Some(assignee_agent_key.as_str())
+                || t.stage == Some(TaskStage::Closed)
+                || (ctx.is_task_effectively_terminal)(t)
+            {
+                continue;
+            }
+            if let Some(ref req_tkt) = explicit_ticket {
+                if t.ticket_id.as_deref() == Some(req_tkt.ticket_id.as_str()) {
+                    continue;
+                }
+            }
+            if !bug_ids.is_empty() {
+                let live_bugs = (ctx.resolve_task_bug_ids)(&t.task_id);
+                if let Some(conflict_bid) = bug_ids
+                    .iter()
+                    .find(|bid| live_bugs.iter().any(|lb| lb.eq_ignore_ascii_case(bid.as_str())))
+                {
+                    return Err(format_agent_error(
+                        AgentErrorCode::LiveChildrenBlockClose,
+                        &format!(
+                            "唯一执行负责人红线：业务档案 `{conflict_bid}` 已由活跃 Implicit Swarm Leader（{}）唯一负责编排，严禁将同一工程任务并行拆给多个 Implicit Leader；请使用 swarm.send(taskId=\"{}\", ...) 协作或等待其收口。",
+                            t.task_id, t.task_id
+                        ),
+                    ));
+                }
+            }
+        }
+    }
+
+    Ok(AdjudicatedSwarmArchivePort(Box::new(
+        AdjudicatedSwarmArchiveBody::Proceed {
+            arguments,
+            candidate_task_id,
+            title,
+            effective_directive,
+            route,
+            dispatch_proj,
+            assignee_agent_key,
+            parsed_subagent_role,
+            target_proj_id,
+            explicit_delivery_id,
+            admission,
+            dispatch_plan,
+            explicit_ticket,
+            inheritable_parent_ticket,
+            bug_ids,
+            depends_on,
+            dependency_requirements,
+            requires_manager_acceptance,
+            write_scope,
+            explicit_worktree_cwd,
+            explicit_provider_arg,
+            resolved_steer_target,
+            queue_order_predecessor,
+            deferred,
+        },
+    )))
+}
+
+/// Step 3 (`s4_swarm_task_spawn`): applies write-scope & dependency policies, enforces the
+/// subtask review circuit breaker, and enriches `effective_directive` with origin anchor,
+/// Reviewer worker evidence, Bug context, and `forkFromTaskId` lineage.
+fn enforce_breaker_lineage_and_directive(
+    ctx: &SwarmSpawnContext<'_>,
+    adj_box: AdjudicatedSwarmArchivePort,
+) -> Result<EnrichedSwarmDirectivePort, String> {
+    let (
+        arguments,
+        candidate_task_id,
+        title,
+        mut effective_directive,
+        route,
+        dispatch_proj,
+        assignee_agent_key,
+        parsed_subagent_role,
+        target_proj_id,
+        explicit_delivery_id,
+        admission,
+        dispatch_plan,
+        explicit_ticket,
+        inheritable_parent_ticket,
+        bug_ids,
+        mut depends_on,
+        dependency_requirements,
+        requires_manager_acceptance,
+        mut write_scope,
+        explicit_worktree_cwd,
+        explicit_provider_arg,
+        resolved_steer_target,
+        queue_order_predecessor,
+        deferred,
+    ) = match *adj_box.0 {
+        AdjudicatedSwarmArchiveBody::ReplayExisting {
+            existing_task_id,
+            swarm_role_label,
+            next_action_hint,
+        } => {
+            return Ok(EnrichedSwarmDirectivePort(Box::new(
+                EnrichedSwarmDirectiveBody::ReplayExisting {
+                    existing_task_id,
+                    swarm_role_label,
+                    next_action_hint,
+                },
+            )));
+        }
+        AdjudicatedSwarmArchiveBody::Proceed {
+            arguments,
+            candidate_task_id,
+            title,
+            effective_directive,
+            route,
+            dispatch_proj,
+            assignee_agent_key,
+            parsed_subagent_role,
+            target_proj_id,
+            explicit_delivery_id,
+            admission,
+            dispatch_plan,
+            explicit_ticket,
+            inheritable_parent_ticket,
+            bug_ids,
+            depends_on,
+            dependency_requirements,
+            requires_manager_acceptance,
+            write_scope,
+            explicit_worktree_cwd,
+            explicit_provider_arg,
+            resolved_steer_target,
+            queue_order_predecessor,
+            deferred,
+        } => (
+            arguments,
+            candidate_task_id,
+            title,
+            effective_directive,
+            route,
+            dispatch_proj,
+            assignee_agent_key,
+            parsed_subagent_role,
+            target_proj_id,
+            explicit_delivery_id,
+            admission,
+            dispatch_plan,
+            explicit_ticket,
+            inheritable_parent_ticket,
+            bug_ids,
+            depends_on,
+            dependency_requirements,
+            requires_manager_acceptance,
+            write_scope,
+            explicit_worktree_cwd,
+            explicit_provider_arg,
+            resolved_steer_target,
+            queue_order_predecessor,
+            deferred,
+        ),
+    };
+
+    let write_scope_stripped_for_readonly = match dispatch_plan.write_scope_policy {
+        WriteScopePolicy::KeepSoftHint => false,
+        WriteScopePolicy::ClearForControlPlaneHandoff | WriteScopePolicy::KeepEmpty => {
+            write_scope.clear();
+            false
+        }
+        WriteScopePolicy::StripForReadonlyRoleAndFlag => {
+            write_scope.clear();
+            true
+        }
+    };
+
+    match dispatch_plan.dependency_policy {
+        DependencyPolicy::PreserveExplicit => {}
+        DependencyPolicy::PreserveAndAppendQueueOrder => {
+            if let Some(prev_tid) = queue_order_predecessor {
+                if !depends_on.iter().any(|d| d == &prev_tid) {
+                    depends_on.push(prev_tid);
+                }
+            }
+        }
+    }
+
+    if let Some(sub_role) = parsed_subagent_role {
+        let summary =
+            summarize_valid_review_round(&ctx.caller_snap.review_receipts, Some(ctx.caller_task_id));
+        let requires_engineering_review = (ctx.check_caller_requires_engineering_review)()?;
+        let subject_to_breaker = matches!(sub_role, SubagentRole::Worker | SubagentRole::Reviewer);
+        let ticket_issuer = ctx
+            .caller_snap
+            .ticket_id
+            .as_deref()
+            .and_then(|tid| (ctx.lookup_ticket)(tid))
+            .map(|t| t.from_agent_key);
+        let parent_agent = ctx
+            .caller_snap
+            .parent_task_id
+            .as_deref()
+            .and_then(|pid| ctx.tasks.get(pid))
+            .and_then(|p| p.agent_key.clone().or_else(|| p.current_owner.clone()));
+        let has_valid_escalation_recipient = has_valid_review_escalation_recipient(
+            ctx.caller_snap,
+            ctx.holder,
+            ticket_issuer.as_deref(),
+            parent_agent.as_deref(),
+        );
+        let action = evaluate_review_circuit_breaker(ReviewCircuitBreakerFacts {
+            surface: ReviewCircuitBreakerSurface::TaskCreateSubtask,
+            current_delivery_version: ctx.caller_snap.delivery_version,
+            latest_reviewed_delivery_version: summary.latest_reviewed_delivery_version,
+            latest_valid_verdict: summary.latest_valid_verdict,
+            valid_rejection_count: summary.valid_rejection_count,
+            requires_engineering_review,
+            subject_to_breaker,
+            has_valid_escalation_recipient,
+        })?;
+        if action != ReviewCircuitBreakerAction::Allow {
+            return Err(format_review_circuit_breaker_error(
+                action,
+                summary.valid_rejection_count,
+            ));
+        }
+    }
+
+    if let Some(sub_role) = parsed_subagent_role {
+        if let Some(reference) = (ctx.load_caller_origin_reference)() {
+            effective_directive.push_str(&format!("\n\n{reference}"));
+        }
+        if !bug_ids.is_empty() {
+            effective_directive.push_str(&format!("\nBug/Feature IDs: {}", bug_ids.join(", ")));
+        }
+        if sub_role == SubagentRole::Reviewer {
+            let reviewed_version = (ctx.load_reviewer_parent_delivery_version)().ok_or_else(|| {
+                format_agent_error(
+                    AgentErrorCode::OperationFailed,
+                    "Reviewer 派发无法从 Organ Journal 读取被审任务当前交付版本。",
+                )
+            })?;
+            let evidence = format_reviewer_worker_evidence_from_tasks(
+                ctx.caller_task_id,
+                reviewed_version,
+                &depends_on,
+                ctx.tasks.values(),
+            );
+            effective_directive.push_str(&format!("\n{evidence}"));
+        }
+    } else if !bug_ids.is_empty() {
+        let bug_ctx = (ctx.format_bugs_context)(&bug_ids);
+        if !bug_ctx.is_empty() {
+            effective_directive = format!("{effective_directive}{bug_ctx}");
+        }
+    }
+
+    let args = JsonOpArgs(&arguments);
+    let fork_from_task_id = args.alias_trimmed(&["forkFromTaskId", "fork_from_task_id"]);
+    if let Some(fork_id) = fork_from_task_id {
+        let src_task = ctx.tasks.get(fork_id).ok_or_else(|| {
+            format_agent_error(
+                AgentErrorCode::ResourceNotFound,
+                &format!("forkFromTaskId 源任务不存在：{fork_id}"),
+            )
+        })?;
+        if canonical_project_id(src_task.project_id.as_deref().unwrap_or(""))
+            != canonical_project_id(&dispatch_proj)
+        {
+            return Err(format_agent_error(
+                AgentErrorCode::InvalidInput,
+                &format!(
+                    "forkFromTaskId 拒绝跨项目继承上下文：源任务 `{fork_id}` 属于项目 `{}`，目标项目为 `{dispatch_proj}`。",
+                    src_task.project_id.as_deref().unwrap_or("global")
+                ),
+            ));
+        }
+        effective_directive.push_str(&format!(
+            "\n\nSource: swarm.read(taskId=\"{fork_id}\", includeTranscript=false)"
+        ));
+    }
+
+    Ok(EnrichedSwarmDirectivePort(Box::new(
+        EnrichedSwarmDirectiveBody::Proceed {
+            arguments,
+            candidate_task_id,
+            title,
+            effective_directive,
+            route,
+            dispatch_proj,
+            assignee_agent_key,
+            parsed_subagent_role,
+            target_proj_id,
+            explicit_delivery_id,
+            admission,
+            dispatch_plan,
+            explicit_ticket,
+            inheritable_parent_ticket,
+            bug_ids,
+            depends_on,
+            dependency_requirements,
+            requires_manager_acceptance,
+            write_scope,
+            write_scope_stripped_for_readonly,
+            explicit_worktree_cwd,
+            explicit_provider_arg,
+            resolved_steer_target,
+            deferred,
+        },
+    )))
+}
+
+/// Step 4 (`s4_swarm_task_spawn`): adjudicates `SteerExistingLiveTask`, parent lineage binding,
+/// dead dependency-edge validation, workspace/provider/ticket resolution, and constructs the
+/// complete `AdmittedSwarmSpawnPlan`.
+fn build_admitted_swarm_spawn_plan(
+    ctx: &SwarmSpawnContext<'_>,
+    enriched_box: EnrichedSwarmDirectivePort,
+) -> Result<AdmittedSwarmSpawnPlan, String> {
+    let (
+        arguments,
+        candidate_task_id,
+        title,
+        effective_directive,
+        route,
+        dispatch_proj,
+        assignee_agent_key,
+        parsed_subagent_role,
+        target_proj_id,
+        explicit_delivery_id,
+        admission,
+        dispatch_plan,
+        explicit_ticket,
+        inheritable_parent_ticket,
+        bug_ids,
+        depends_on,
+        dependency_requirements,
+        requires_manager_acceptance,
+        write_scope,
+        write_scope_stripped_for_readonly,
+        explicit_worktree_cwd,
+        explicit_provider_arg,
+        resolved_steer_target,
+        deferred,
+    ) = match *enriched_box.0 {
+        EnrichedSwarmDirectiveBody::ReplayExisting {
+            existing_task_id,
+            swarm_role_label,
+            next_action_hint,
+        } => {
+            return Ok(AdmittedSwarmSpawnPlan::ReplayExisting {
+                existing_task_id,
+                swarm_role_label,
+                next_action_hint,
+            });
+        }
+        EnrichedSwarmDirectiveBody::Proceed {
+            arguments,
+            candidate_task_id,
+            title,
+            effective_directive,
+            route,
+            dispatch_proj,
+            assignee_agent_key,
+            parsed_subagent_role,
+            target_proj_id,
+            explicit_delivery_id,
+            admission,
+            dispatch_plan,
+            explicit_ticket,
+            inheritable_parent_ticket,
+            bug_ids,
+            depends_on,
+            dependency_requirements,
+            requires_manager_acceptance,
+            write_scope,
+            write_scope_stripped_for_readonly,
+            explicit_worktree_cwd,
+            explicit_provider_arg,
+            resolved_steer_target,
+            deferred,
+        } => (
+            arguments,
+            candidate_task_id,
+            title,
+            effective_directive,
+            route,
+            dispatch_proj,
+            assignee_agent_key,
+            parsed_subagent_role,
+            target_proj_id,
+            explicit_delivery_id,
+            admission,
+            dispatch_plan,
+            explicit_ticket,
+            inheritable_parent_ticket,
+            bug_ids,
+            depends_on,
+            dependency_requirements,
+            requires_manager_acceptance,
+            write_scope,
+            write_scope_stripped_for_readonly,
+            explicit_worktree_cwd,
+            explicit_provider_arg,
+            resolved_steer_target,
+            deferred,
+        ),
+    };
+
+    if dispatch_plan.start_condition == StartConditionPolicy::SteerExistingLiveTask {
+        let target_tid = resolved_steer_target.expect("SteerExistingLiveTask requires target");
+        let target_snap = ctx.tasks.get(&target_tid).ok_or_else(|| {
+            format_agent_error(
+                AgentErrorCode::ResourceNotFound,
+                &format!("steer 目标任务不存在：{target_tid}"),
+            )
+        })?;
+        evaluate_swarm_send_task_admission(
+            ctx.holder,
+            ctx.caller_task_id,
+            target_snap,
+            Some("steer"),
+            !effective_directive.trim().is_empty(),
+            true,
+        )?;
+        return Ok(AdmittedSwarmSpawnPlan::SteerExisting {
+            target_task_id: target_tid,
+            directive: effective_directive,
+        });
+    }
+
+    let args = JsonOpArgs(&arguments);
+    let effective_parent_task_id: Option<String> = match dispatch_plan.parent_binding {
+        ParentBindingPolicy::ForbiddenOnCrossProject => {
+            if args
+                .alias_trimmed(&["parentTaskId", "parent_task_id"])
+                .is_some()
+            {
+                return Err(format_agent_error(
+                    AgentErrorCode::CrossProjectAccessDenied,
+                    "跨项目封装红线：跨项目协作严禁绑定跨项目 `parentTaskId`；跨项目边界统一通过 Ticket 回执跟踪。",
+                ));
+            }
+            None
+        }
+        ParentBindingPolicy::DetachedPeerFromSharedSession => {
+            if let Some(explicit_pid) = args
+                .alias_trimmed(&["parentTaskId", "parent_task_id"])
+                .filter(|pid| *pid != ctx.caller_task_id)
+            {
+                let (parent_proj, parent_is_shared) = match ctx.tasks.get(explicit_pid) {
+                    Some(p) => (p.project_id.clone(), (ctx.is_shared_main_session)(p)),
+                    None => (None, false),
+                };
+                if parent_is_shared {
+                    None
+                } else {
+                    if let Some(parent_proj) = parent_proj {
+                        if !is_global_project(&dispatch_proj)
+                            && !is_global_project(&parent_proj)
+                            && canonical_project_id(&parent_proj)
+                                != canonical_project_id(&dispatch_proj)
+                        {
+                            return Err(format_agent_error(
+                                AgentErrorCode::CrossProjectAccessDenied,
+                                &format!(
+                                    "跨项目封装红线：禁止将项目 `{dispatch_proj}` 的任务挂载到其他项目父任务 `{explicit_pid}`（{parent_proj}）之下。"
+                                ),
+                            ));
+                        }
+                    }
+                    Some(explicit_pid.to_string())
+                }
+            } else {
+                None
+            }
+        }
+        ParentBindingPolicy::BindSameProjectParent => {
+            let pid = args
+                .alias_trimmed(&["parentTaskId", "parent_task_id"])
+                .unwrap_or(ctx.caller_task_id);
+            if let Some(parent_proj) = ctx.tasks.get(pid).and_then(|p| p.project_id.clone()) {
+                if !is_global_project(&dispatch_proj)
+                    && !is_global_project(&parent_proj)
+                    && canonical_project_id(&parent_proj) != canonical_project_id(&dispatch_proj)
+                {
+                    return Err(format_agent_error(
+                        AgentErrorCode::CrossProjectAccessDenied,
+                        &format!(
+                            "跨项目封装红线：禁止将项目 `{dispatch_proj}` 的任务挂载到其他项目父任务 `{pid}`（{parent_proj}）之下。"
+                        ),
+                    ));
+                }
+            }
+            Some(pid.to_string())
+        }
+    };
+
+    validate_dependency_edges_not_dead(&depends_on, &dependency_requirements, ctx.tasks)
+        .map_err(|msg| format_agent_error(AgentErrorCode::InvalidInput, &msg))?;
+
+    let target_cwd = match dispatch_plan.workspace_source {
+        WorkspaceSource::TargetProjectDefault => (ctx.find_project_cwd)(&dispatch_proj),
+        WorkspaceSource::ExplicitWorktreeCwd => explicit_worktree_cwd,
+        WorkspaceSource::InheritParentWorktree => ctx.caller_snap.workspace_cwd.clone(),
+        WorkspaceSource::FallbackProjectCwd => target_proj_id
+            .as_deref()
+            .and_then(|pid| (ctx.find_project_cwd)(pid)),
+    };
+    let effective_provider_id = match dispatch_plan.provider_source {
+        ProviderSource::SubagentRoleConfiguredDefault | ProviderSource::RuntimeRoleDefault => None,
+        ProviderSource::ExplicitProviderArg => explicit_provider_arg,
+    };
+    let persisted_bug_ids = if dispatch_plan.persist_bug_ids_on_task {
+        bug_ids.clone()
+    } else {
+        Vec::new()
+    };
+
+    let pre_existing_ticket_id = match dispatch_plan.ticket_binding {
+        DispatchTicketBindingPolicy::ReuseExplicitCrossTicket
+        | DispatchTicketBindingPolicy::BindExistingInboundTicket => {
+            explicit_ticket.map(|t| t.ticket_id)
+        }
+        DispatchTicketBindingPolicy::InheritActiveParentTicket => {
+            inheritable_parent_ticket.map(|t| t.ticket_id)
+        }
+        DispatchTicketBindingPolicy::MintCrossProjectTicket
+        | DispatchTicketBindingPolicy::NoTicket => None,
+    };
+
+    let requires_inbound_ticket_bind = matches!(
+        dispatch_plan.ticket_binding,
+        DispatchTicketBindingPolicy::BindExistingInboundTicket
+            | DispatchTicketBindingPolicy::InheritActiveParentTicket
+    ) && pre_existing_ticket_id.is_some();
+    let hold_enqueue_until_ticket_bound =
+        dispatch_plan.start_condition == StartConditionPolicy::HoldEnqueueUntilInboundTicketBound;
+    let auto_dispatch_on_create = matches!(
+        dispatch_plan.start_condition,
+        StartConditionPolicy::EnqueueImmediate | StartConditionPolicy::EnqueueWaitingDependencies
+    );
+    let mint_cross_project_ticket =
+        dispatch_plan.ticket_binding == DispatchTicketBindingPolicy::MintCrossProjectTicket;
+
+    let explicit_leader_agent_key = args
+        .alias_trimmed(&["leaderAgentKey", "leader_agent_key"])
+        .map(ToString::to_string)
+        .or_else(|| {
+            if parsed_subagent_role.is_some() {
+                ctx.caller_snap.leader_agent_key.clone()
+            } else if matches!(
+                route,
+                SwarmTopologyRoute::SameProjectHandoffToImplicitLeader { .. }
+            ) {
+                Some(assignee_agent_key.clone())
+            } else {
+                None
+            }
+        });
+    let explicit_model_override = args
+        .alias_trimmed(&["modelOverride", "model_override"])
+        .map(ToString::to_string);
+
+    let task_input = TaskCreateInput {
+        task_id: Some(candidate_task_id.clone()),
+        title: title.clone(),
+        directive: effective_directive.clone(),
+        project_id: target_proj_id,
+        parent_task_id: effective_parent_task_id,
+        ticket_id: pre_existing_ticket_id.clone(),
+        creator_id: Some(ctx.holder.to_string()),
+        manager_id: Some(ctx.holder.to_string()),
+        leader_agent_key: explicit_leader_agent_key,
+        initial_owner: Some(assignee_agent_key.clone()),
+        agent_key: Some(assignee_agent_key.clone()),
+        workspace_cwd: target_cwd,
+        subagent_role: parsed_subagent_role,
+        task_kind: Some(admission.task_kind),
+        provider_id: effective_provider_id,
+        model_override: explicit_model_override,
+        depends_on,
+        dependency_requirements,
+        requires_manager_acceptance,
+        write_scope,
+        bug_ids: persisted_bug_ids,
+        canonical_dispatch_kind: Some(admission.wire_name.to_string()),
+        delivery_event_id: explicit_delivery_id,
+        ..Default::default()
+    };
+
+    let post_swarm_board_brief = parsed_subagent_role.is_some()
+        || matches!(
+            route,
+            SwarmTopologyRoute::SameProjectHandoffToImplicitLeader { .. }
+        );
+    let caller_board_author_role = if ctx.caller_snap.subagent_role.is_none() {
+        "leader"
+    } else {
+        "member"
+    };
+
+    Ok(AdmittedSwarmSpawnPlan::CreateTask(Box::new(
+        SwarmCreateExecutionPlan {
+            candidate_new_tid: candidate_task_id,
+            dispatch_proj,
+            assignee_agent_key,
+            title,
+            effective_directive,
+            task_input,
+            admission,
+            mint_cross_project_ticket,
+            pre_existing_ticket_id,
+            requires_inbound_ticket_bind,
+            hold_enqueue_until_ticket_bound,
+            auto_dispatch_on_create,
+            deferred,
+            bug_ids,
+            write_scope_stripped_for_readonly,
+            swarm_role_label: swarm_role_label_for(parsed_subagent_role),
+            post_swarm_board_brief,
+            caller_board_author_role,
+            next_action_hint: dispatch_next_action_hint(ConsoleAgentRole::from_agent_key(
+                ctx.holder,
+            )),
+        },
+    )))
+}
+
+/// Compile-time wired 4-stage S4 Swarm Task Spawn planner (`S4SwarmTaskSpawn`).
+#[compile_chips(typed)]
+pub fn s4_swarm_task_spawn<'a>(
+) -> impl CompositeChip<SwarmSpawnContext<'a>, SwarmTaskSpawnRequest, AdmittedSwarmSpawnPlan> + 'a {
+    StaticChain::bind_chips(
+        "S4SwarmTaskSpawn",
+        "swarm_task_spawn_request",
+        "admitted_swarm_spawn_plan",
+        [
+            Chip::new(
+                "ResolveSwarmRouteAndReplay",
+                "swarm_task_spawn_request",
+                "resolved_swarm_route",
+                Effect::Pure,
+                resolve_swarm_route_and_replay,
+            ),
+            Chip::new(
+                "AdjudicateSwarmClassificationAndArchive",
+                "resolved_swarm_route",
+                "adjudicated_swarm_archive",
+                Effect::Pure,
+                adjudicate_swarm_classification_and_archive,
+            ),
+            Chip::new(
+                "EnforceBreakerLineageAndDirective",
+                "adjudicated_swarm_archive",
+                "enriched_swarm_directive",
+                Effect::Pure,
+                enforce_breaker_lineage_and_directive,
+            ),
+            Chip::new(
+                "BuildAdmittedSwarmSpawnPlan",
+                "enriched_swarm_directive",
+                "admitted_swarm_spawn_plan",
+                Effect::Pure,
+                build_admitted_swarm_spawn_plan,
+            ),
+        ],
+    )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use ha_types::{default_explicit_agent_for_project, default_implicit_agent_for_project, TaskKind};
+    use serde_json::json;
+
+    fn sample_snap(task_id: &str, proj: &str, agent: &str) -> TaskSnapshot {
+        serde_json::from_value(json!({
+            "taskId": task_id,
+            "title": format!("Task {task_id}"),
+            "directive": "execute",
+            "projectId": proj,
+            "agentKey": agent,
+            "currentOwner": agent,
+            "taskKind": TaskKind::Debug,
+            "ownerEpoch": 1,
+            "status": TaskStatus::Running,
+            "stage": TaskStage::Executing,
+            "createdAt": "2026-12-15T00:00:00Z",
+            "updatedAt": "2026-12-15T00:01:00Z"
+        }))
+        .unwrap()
+    }
+
+    #[test]
+    fn inspect_and_port_wiring_match_for_s4_swarm_task_spawn() {
+        let insp = s4_swarm_task_spawn().inspect();
+        assert_eq!(insp.graph.id, "S4SwarmTaskSpawn");
+        assert_eq!(
+            insp.execution
+                .iter()
+                .map(|s| s.chip.as_str())
+                .collect::<Vec<_>>(),
+            [
+                "ResolveSwarmRouteAndReplay",
+                "AdjudicateSwarmClassificationAndArchive",
+                "EnforceBreakerLineageAndDirective",
+                "BuildAdmittedSwarmSpawnPlan",
+            ]
+        );
+        pipeline_runtime::graph_topology(&insp.graph).unwrap();
+        assert!(std::mem::size_of::<SwarmTaskSpawnRequest>() <= 64);
+        assert!(std::mem::size_of::<ResolvedSwarmRoutePort>() <= 64);
+        assert!(std::mem::size_of::<AdjudicatedSwarmArchivePort>() <= 64);
+        assert!(std::mem::size_of::<EnrichedSwarmDirectivePort>() <= 64);
+    }
+
+    #[test]
+    fn expand_swarm_spawn_shards_caps_at_16_and_fills_numbered_titles() {
+        let call = ToolCall {
+            call_id: "c-1".into(),
+            name: "swarm.spawn".into(),
+            arguments: BTreeMap::from([
+                ("title".into(), json!("模块审计")),
+                (
+                    "shards".into(),
+                    json!([{"directive": "part A"}, {"title": "自定义 B", "directive": "part B"}]),
+                ),
+            ]),
+        };
+        let expanded = expand_swarm_spawn_shards(&call).unwrap().unwrap();
+        assert_eq!(expanded.len(), 2);
+        assert_eq!(expanded[0].call_id, "c-1:shard:0");
+        assert_eq!(expanded[0].arguments["title"], json!("模块审计 #1"));
+        assert_eq!(expanded[1].arguments["title"], json!("自定义 B"));
+
+        let too_many = ToolCall {
+            call_id: "c-big".into(),
+            name: "swarm.spawn".into(),
+            arguments: BTreeMap::from([(
+                "shards".into(),
+                Value::Array(vec![json!({"directive": "x"}); 17]),
+            )]),
+        };
+        assert!(expand_swarm_spawn_shards(&too_many).is_err());
+    }
+
+    #[test]
+    fn s4_swarm_task_spawn_plans_worker_spawn_and_strips_readonly_write_scope() {
+        let imp = default_implicit_agent_for_project("p1");
+        let exp = default_explicit_agent_for_project("p1");
+        let mut caller = sample_snap("lead-1", "p1", &imp);
+        caller.creator_id = Some(exp);
+        caller.workspace_cwd = Some("/tmp/p1".into());
+        caller.delivery_version = 4;
+
+        let mut tasks = HashMap::new();
+        tasks.insert("lead-1".into(), caller.clone());
+
+        let ctx = SwarmSpawnContext {
+            tasks: &tasks,
+            caller_snap: &caller,
+            caller_task_id: "lead-1",
+            holder: &imp,
+            caller_is_shared_main_session: false,
+            project_exists: &|p| p == "p1",
+            find_project_cwd: &|_| Some("/tmp/p1".into()),
+            lookup_ticket: &|_| None,
+            lookup_bug: &|_| None,
+            resolve_task_bug_ids: &|_| Vec::new(),
+            format_bugs_context: &|_| String::new(),
+            subagent_role_has_provider: &|_| false,
+            is_shared_main_session: &|_| false,
+            is_task_effectively_terminal: &|t| t.status.is_terminal(),
+            list_agent_tasks: &|_| Vec::new(),
+            check_caller_requires_engineering_review: &|| Ok(true),
+            load_caller_origin_reference: &|| Some("[Origin Anchor]".into()),
+            load_reviewer_parent_delivery_version: &|| Some(4),
+        };
+
+        // Reviewer with requested writeScope -> stripped & flagged + parent deliveryVersion evidence
+        let rev_plan = s4_swarm_task_spawn()
+            .run(
+                &ctx,
+                SwarmTaskSpawnRequest(Box::new(SwarmTaskSpawnRequestBody {
+                    arguments: BTreeMap::from([
+                        ("title".into(), json!("审查改动")),
+                        ("directive".into(), json!("执行独立代码审查")),
+                        ("role".into(), json!("reviewer")),
+                        ("taskKind".into(), json!("search")),
+                        ("writeScope".into(), json!(["src/lib.rs"])),
+                    ]),
+                    candidate_task_id: "task-rev-9".into(),
+                })),
+            )
+            .unwrap();
+        match rev_plan {
+            AdmittedSwarmSpawnPlan::CreateTask(p) => {
+                assert_eq!(p.swarm_role_label, "reviewer");
+                assert!(p.write_scope_stripped_for_readonly);
+                assert!(p.task_input.write_scope.is_empty());
+                assert!(p.effective_directive.contains("deliveryVersion=4"));
+                assert!(p.effective_directive.contains("[Origin Anchor]"));
+            }
+            other => panic!("expected CreateTask, got {other:?}"),
+        }
+    }
+}

@@ -3229,3 +3229,5 @@ mod tests {
         ));
     }
 }
+
+pub use super::s4_swarm_spawn::*;

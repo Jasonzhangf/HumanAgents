@@ -1,138 +1,36 @@
 use super::{ok_json, BoxToolFuture, KernelToolCtx};
 use crate::CreateTrustLevel;
-use ha_operators::fsm::dispatch_policy_op::{
-    dispatch_next_action_hint, evaluate_dispatch_kind_admission_with_source,
-    evaluate_swarm_role_and_target_admission, evaluate_swarm_send_task_admission,
-    evaluate_task_create_dispatch_plan, lookup_subagent_role_dispatch,
-    parse_dispatch_delivery_mode, validate_dispatch_archive_facts, ArchiveSource,
-    DependencyPolicy, DispatchBugFact, DispatchDeliveryMode, DispatchScopeKind,
-    DispatchTicketBindingPolicy, ParentBindingPolicy, ProviderSource, StartConditionPolicy,
-    SwarmTopologyRoute, TaskCreateDispatchFacts, WorkspaceSource, WriteScopePolicy,
-};
 use ha_operators::fsm::{format_agent_error, AgentErrorCode};
-use ha_operators::task_ops::TaskCreateInput;
-use ha_types::{ConsoleAgentRole, SubagentRole, TaskStage, TaskStatus, TicketStatus};
+use ha_operators::subjects::s4_swarm_spawn::{
+    expand_swarm_spawn_shards, format_swarm_spawn_board_brief, s4_swarm_task_spawn,
+    AdmittedSwarmSpawnPlan, SwarmSpawnContext, SwarmTaskSpawnRequest, SwarmTaskSpawnRequestBody,
+};
+use ha_types::TicketStatus;
+use pipeline_runtime::ontology::CompositeChip;
 use serde_json::{json, Value};
-
-// Authoritative archive lineage is folded directly into `TaskSnapshot.bug_ids` from `task.created`
-// and resolved via `KernelRuntime::resolve_bug_ids_for_task` without any bounded journal tail scan.
-
-fn is_active_ticket_status(status: TicketStatus) -> bool {
-    matches!(
-        status,
-        TicketStatus::Open | TicketStatus::Triaged | TicketStatus::InProgress
-    )
-}
-
-fn check_subtask_review_circuit_breaker(
-    ctx: &KernelToolCtx<'_>,
-    sub_role: SubagentRole,
-) -> Result<(), String> {
-    use ha_operators::review_op::{
-        evaluate_review_circuit_breaker, format_review_circuit_breaker_error,
-        has_valid_review_escalation_recipient, summarize_valid_review_round,
-        ReviewCircuitBreakerAction, ReviewCircuitBreakerFacts, ReviewCircuitBreakerSurface,
-    };
-
-    let summary = summarize_valid_review_round(&ctx.snap.review_receipts, Some(ctx.task_id));
-    let requires_engineering_review = ctx
-        .rt
-        .task_requires_plan_and_review(ctx.task_id)
-        .map_err(|e| e.to_string())?;
-    let subject_to_breaker = matches!(
-        sub_role,
-        SubagentRole::Worker | SubagentRole::Reviewer
-    );
-    let ticket_issuer = ctx
-        .snap
-        .ticket_id
-        .as_deref()
-        .and_then(|tid| ctx.rt.get_structured_ticket(tid))
-        .map(|t| t.from_agent_key);
-    let parent_agent = ctx
-        .snap
-        .parent_task_id
-        .as_deref()
-        .and_then(|pid| ctx.rt.get_task(pid))
-        .and_then(|p| p.snapshot.agent_key.or(p.snapshot.current_owner));
-    let has_valid_escalation_recipient = has_valid_review_escalation_recipient(
-        ctx.snap,
-        ctx.holder,
-        ticket_issuer.as_deref(),
-        parent_agent.as_deref(),
-    );
-
-    let action = evaluate_review_circuit_breaker(ReviewCircuitBreakerFacts {
-        surface: ReviewCircuitBreakerSurface::TaskCreateSubtask,
-        current_delivery_version: ctx.snap.delivery_version,
-        latest_reviewed_delivery_version: summary.latest_reviewed_delivery_version,
-        latest_valid_verdict: summary.latest_valid_verdict,
-        valid_rejection_count: summary.valid_rejection_count,
-        requires_engineering_review,
-        subject_to_breaker,
-        has_valid_escalation_recipient,
-    })?;
-
-    match action {
-        ReviewCircuitBreakerAction::Allow => Ok(()),
-        other => Err(format_review_circuit_breaker_error(
-            other,
-            summary.valid_rejection_count,
-        )),
-    }
-}
 
 pub(super) fn op_task_create(ctx: KernelToolCtx<'_>) -> BoxToolFuture<'_> {
     Box::pin(async move {
-        if let Some(shards) = ctx.call.arguments.get("shards").and_then(Value::as_array) {
-            if !shards.is_empty() {
-                if shards.len() > 16 {
-                    return Err(format_agent_error(
-                        AgentErrorCode::InvalidInput,
-                        &format!("shards 批量派发最多支持 16 个分片（当前 {} 个）。", shards.len()),
-                    ));
-                }
-                let base_title = ctx.args.trimmed_or("title", "子任务");
-                let mut results = Vec::with_capacity(shards.len());
-                for (idx, shard) in shards.iter().enumerate() {
-                    let shard_obj = shard.as_object().ok_or_else(|| {
-                        format_agent_error(
-                            AgentErrorCode::InvalidInput,
-                            &format!("shards[{idx}] 必须是 JSON 对象。"),
-                        )
-                    })?;
-                    let mut shard_args = ctx.call.arguments.clone();
-                    shard_args.remove("shards");
-                    for (k, v) in shard_obj {
-                        shard_args.insert(k.clone(), v.clone());
-                    }
-                    if !shard_obj.contains_key("title") {
-                        shard_args.insert(
-                            "title".into(),
-                            Value::String(format!("{base_title} #{}", idx + 1)),
-                        );
-                    }
-                    let mut shard_call = ctx.call.clone();
-                    shard_call.call_id = format!("{}:shard:{idx}", ctx.call.call_id);
-                    shard_call.arguments = shard_args;
-                    let shard_ctx = KernelToolCtx {
-                        rt: ctx.rt,
-                        task_id: ctx.task_id,
-                        snap: ctx.snap,
-                        holder: ctx.holder,
-                        call: &shard_call,
-                        args: ha_types::JsonOpArgs(&shard_call.arguments),
-                        turn_file_changes: ctx.turn_file_changes,
-                    };
-                    results.push(execute_single_swarm_spawn(shard_ctx).await?);
-                }
-                return ok_json(json!({
-                    "ok": true,
-                    "sharded": true,
-                    "count": results.len(),
-                    "tasks": results,
-                }));
+        if let Some(shard_calls) = expand_swarm_spawn_shards(ctx.call)? {
+            let mut results = Vec::with_capacity(shard_calls.len());
+            for shard_call in &shard_calls {
+                let shard_ctx = KernelToolCtx {
+                    rt: ctx.rt,
+                    task_id: ctx.task_id,
+                    snap: ctx.snap,
+                    holder: ctx.holder,
+                    call: shard_call,
+                    args: ha_types::JsonOpArgs(&shard_call.arguments),
+                    turn_file_changes: ctx.turn_file_changes,
+                };
+                results.push(execute_single_swarm_spawn(shard_ctx).await?);
             }
+            return ok_json(json!({
+                "ok": true,
+                "sharded": true,
+                "count": results.len(),
+                "tasks": results,
+            }));
         }
         let val = execute_single_swarm_spawn(ctx).await?;
         ok_json(val)
@@ -140,1052 +38,369 @@ pub(super) fn op_task_create(ctx: KernelToolCtx<'_>) -> BoxToolFuture<'_> {
 }
 
 async fn execute_single_swarm_spawn(ctx: KernelToolCtx<'_>) -> Result<Value, String> {
-        let title = ctx.args.trimmed_or("title", "子任务").to_string();
-        let mut effective_directive = ctx.args.str_or("directive", "").to_string();
-
-        // 1. Authoritative Role, Single-Swarm-Leader & Cross-Project Encapsulation Verdict
-        let explicit_to_agent = ctx.args.trimmed("toAgentKey");
-        let raw_requested_role = ctx
-            .args
-            .alias_trimmed(&["role", "subagentRole", "subagent_role"]);
-        let route = evaluate_swarm_role_and_target_admission(
-            ctx.holder,
-            ctx.snap.subagent_role,
-            ctx.snap.is_design_member(),
-            ctx.snap.project_id.as_deref(),
-            explicit_to_agent,
-            raw_requested_role,
-        )?;
-
-        let (is_cross_project, dispatch_proj, assignee_agent_key, parsed_subagent_role) =
-            match &route {
-                SwarmTopologyRoute::CrossProjectToTargetExplicit {
-                    target_project_id,
-                    target_explicit_key,
-                } => {
-                    if !ha_types::is_global_project(target_project_id)
-                        && !ctx.rt.project_exists(target_project_id)
-                    {
-                        return Err(format_agent_error(
-                            AgentErrorCode::ResourceNotFound,
-                            &format!(
-                                "目标项目不存在：{target_project_id}，拒绝跨项目派发（请先通过 swarm.list 核对已注册项目）。"
-                            ),
-                        ));
-                    }
-                    (
-                        true,
-                        target_project_id.clone(),
-                        target_explicit_key.clone(),
-                        None,
-                    )
-                }
-                SwarmTopologyRoute::SameProjectHandoffToImplicitLeader {
-                    project_id,
-                    implicit_leader_key,
-                } => (false, project_id.clone(), implicit_leader_key.clone(), None),
-                SwarmTopologyRoute::SameProjectSpawnSubagent {
-                    project_id,
-                    assignee_agent_key,
-                    subagent_role,
-                } => (
-                    false,
-                    project_id.clone(),
-                    assignee_agent_key.clone(),
-                    Some(*subagent_role),
-                ),
-            };
-
-        let target_proj_id = if ha_types::is_global_project(&dispatch_proj) {
-            ctx.snap
-                .project_id
-                .clone()
-                .filter(|p| !is_cross_project && !p.trim().is_empty())
-                .or_else(|| Some(ha_types::DEFAULT_GLOBAL_PROJECT_ID.to_string()))
-        } else {
-            Some(dispatch_proj.clone())
+    let candidate_new_tid = format!("task-{}", &uuid::Uuid::new_v4().simple().to_string()[..8]);
+    let admitted_plan = {
+        let tasks_snap = ctx.rt.read_state().tasks.clone();
+        let project_exists = |pid: &str| ctx.rt.project_exists(pid);
+        let find_project_cwd = |pid: &str| ctx.rt.find_project_cwd(pid);
+        let lookup_ticket = |tid: &str| ctx.rt.get_structured_ticket(tid);
+        let lookup_bug = |bid: &str| ctx.rt.get_bug(bid);
+        let resolve_task_bug_ids = |tid: &str| ctx.rt.resolve_bug_ids_for_task(tid);
+        let format_bugs_context = |bids: &[String]| ctx.rt.format_bugs_context_for_ticket(bids);
+        let subagent_role_has_provider = |rk: &str| ctx.rt.subagent_role_has_provider(rk);
+        let is_task_effectively_terminal = |t: &ha_types::TaskSnapshot| {
+            let st = ctx.rt.read_state();
+            crate::KernelRuntime::effective_task_status_in_state(&st, t).is_terminal()
+        };
+        let list_agent_tasks = |ak: &str| {
+            ctx.rt
+                .list_tasks_for_agent(Some(ak))
+                .into_iter()
+                .map(|t| t.snapshot)
+                .collect()
+        };
+        let check_requires_review = || ctx.rt.task_requires_plan_and_review(ctx.task_id);
+        let load_origin_ref = || ctx.rt.origin_reference(ctx.task_id);
+        let load_rev_parent_ver = || {
+            ctx.rt
+                .store
+                .rebuild_task_snapshot(ctx.task_id)
+                .map(|p| p.delivery_version)
         };
 
-        let explicit_delivery_id = ctx
-            .args
-            .alias_trimmed(&["deliveryEventId", "deliveryId", "eventId"])
-            .filter(|s| !s.is_empty())
-            .map(ToString::to_string);
-        if let Some(ref eid) = explicit_delivery_id {
-            let expected_subagent_parent = parsed_subagent_role.map(|_| {
-                ctx.args
-                    .alias_trimmed(&["parentTaskId", "parent_task_id"])
-                    .unwrap_or(ctx.task_id)
-            });
-            let replay_tid = {
-                let st = ctx.rt.read_state();
-                st.tasks
-                    .values()
-                    .filter(|t| {
-                        !t.archived
-                            && t.subagent_role == parsed_subagent_role
-                            && t.agent_key.as_deref() == Some(assignee_agent_key.as_str())
-                            && target_proj_id
-                                .as_deref()
-                                .map(|p| t.project_id.as_deref() == Some(p))
-                                .unwrap_or(true)
-                            && expected_subagent_parent
-                                .map(|pid| t.parent_task_id.as_deref() == Some(pid))
-                                .unwrap_or(true)
-                            && t.consumed_delivery_ids.iter().any(|x| x == eid)
-                    })
-                    .max_by(|a, b| a.updated_at.cmp(&b.updated_at))
-                    .map(|t| t.task_id.clone())
-            };
-            if let Some(existing_tid) = replay_tid {
-                if let Some(existing_task) = ctx.rt.get_task(&existing_tid) {
-                    let swarm_role_label = match existing_task.snapshot.subagent_role {
-                        Some(SubagentRole::Worker) => "worker",
-                        Some(SubagentRole::Reviewer) => "reviewer",
-                        Some(SubagentRole::Auditor) => "auditor",
-                        None => "lead",
-                    };
-                    let mut out_val = json!(existing_task);
-                    if let Some(obj) = out_val.as_object_mut() {
-                        obj.insert("snapshot".into(), json!(existing_task.snapshot));
-                        obj.insert("swarmRole".into(), Value::String(swarm_role_label.into()));
-                        obj.insert("reused".into(), Value::Bool(true));
-                        if let Some(hint) =
-                            dispatch_next_action_hint(ConsoleAgentRole::from_agent_key(ctx.holder))
-                        {
-                            obj.insert("nextActionHint".into(), Value::String(hint.into()));
-                        }
-                    }
-                    return Ok(out_val);
-                }
-            }
-        }
+        let spawn_ctx = SwarmSpawnContext {
+            tasks: &tasks_snap,
+            caller_snap: ctx.snap,
+            caller_task_id: ctx.task_id,
+            holder: ctx.holder,
+            caller_is_shared_main_session: crate::KernelRuntime::is_shared_main_session_task(
+                ctx.snap,
+            ),
+            project_exists: &project_exists,
+            find_project_cwd: &find_project_cwd,
+            lookup_ticket: &lookup_ticket,
+            lookup_bug: &lookup_bug,
+            resolve_task_bug_ids: &resolve_task_bug_ids,
+            format_bugs_context: &format_bugs_context,
+            subagent_role_has_provider: &subagent_role_has_provider,
+            is_shared_main_session: &crate::KernelRuntime::is_shared_main_session_task,
+            is_task_effectively_terminal: &is_task_effectively_terminal,
+            list_agent_tasks: &list_agent_tasks,
+            check_caller_requires_engineering_review: &check_requires_review,
+            load_caller_origin_reference: &load_origin_ref,
+            load_reviewer_parent_delivery_version: &load_rev_parent_ver,
+        };
+        let plan = s4_swarm_task_spawn().run(
+            &spawn_ctx,
+            SwarmTaskSpawnRequest(Box::new(SwarmTaskSpawnRequestBody {
+                arguments: ctx.call.arguments.clone(),
+                candidate_task_id: candidate_new_tid,
+            })),
+        )?;
+        plan
+    };
 
-        // 2. Explicit Ticket Validation (Never auto-mint synthetic tickets on same-project execution!)
-        let explicit_ticket_arg = ctx
-            .args
-            .alias_trimmed(&["ticketId", "ticket_id"])
-            .filter(|s| !s.is_empty());
-        let explicit_ticket = if let Some(req_tid) = explicit_ticket_arg {
-            let t = ctx.rt.get_structured_ticket(req_tid).ok_or_else(|| {
+    match admitted_plan {
+        AdmittedSwarmSpawnPlan::ReplayExisting {
+            existing_task_id,
+            swarm_role_label,
+            next_action_hint,
+        } => {
+            let existing_task = ctx.rt.get_task(&existing_task_id).ok_or_else(|| {
                 format_agent_error(
                     AgentErrorCode::ResourceNotFound,
-                    &format!("派发契约拒绝：指定的 ticketId `{req_tid}` 不存在。"),
+                    &format!("重放目标任务不存在：{existing_task_id}"),
                 )
             })?;
-            if ha_types::canonical_project_id(&t.project_id)
-                != ha_types::canonical_project_id(&dispatch_proj)
-            {
-                return Err(format_agent_error(
-                    AgentErrorCode::InvalidInput,
-                    &format!(
-                        "派发契约拒绝：ticketId `{req_tid}` 归属项目 `{}`，与目标项目 `{dispatch_proj}` 不一致。",
-                        t.project_id
-                    ),
-                ));
-            }
-            if !is_active_ticket_status(t.status) {
-                return Err(format_agent_error(
-                    AgentErrorCode::InvalidInput,
-                    &format!(
-                        "派发契约拒绝：ticketId `{req_tid}` 已处于终态（{:?}），禁止继续绑定新派发任务。",
-                        t.status
-                    ),
-                ));
-            }
-            Some(t)
-        } else {
-            None
-        };
-
-        let scope = DispatchScopeKind::from_route(&route)?;
-
-        // 3. Authoritative Task Classification Admission (`TASK_KIND_SOURCE_TABLE` + `SWARM_DISPATCH_ADMISSION_TABLE`)
-        let raw_task_kind = ctx.args.alias_trimmed(&["taskKind", "kind"]);
-        let raw_gate_tier = ctx
-            .args
-            .alias_trimmed(&["gateTier", "taskTier", "complexity"]);
-        let inherited_parent_kind = if parsed_subagent_role.is_some() {
-            ctx.snap.task_kind
-        } else {
-            None
-        };
-        let resolved_kind = evaluate_dispatch_kind_admission_with_source(
-            raw_task_kind,
-            raw_gate_tier,
-            parsed_subagent_role,
-            inherited_parent_kind,
-            explicit_ticket.as_ref().map(|t| t.kind.as_str()),
-        )?;
-        let admission = resolved_kind.admission;
-
-        // 4. Collect pure dispatch facts and evaluate the unified static Dispatch Plan via `appsdk_table_engine`
-        let raw_bug_ids: Vec<String> = ctx
-            .args
-            .str_vec("bugIds")
-            .into_iter()
-            .map(|s| s.trim().to_string())
-            .filter(|s| !s.is_empty())
-            .collect();
-        let explicit_caller_has_bugs = !raw_bug_ids.is_empty();
-        let inheritable_parent_ticket = if !is_cross_project && !explicit_caller_has_bugs {
-            ctx.snap.ticket_id.as_deref().and_then(|ptid| {
-                ctx.rt.get_structured_ticket(ptid).filter(|t| {
-                    is_active_ticket_status(t.status)
-                        && ha_types::canonical_project_id(&t.project_id)
-                            == ha_types::canonical_project_id(&dispatch_proj)
-                })
-            })
-        } else {
-            None
-        };
-
-        let mut depends_on = ctx.args.str_vec("dependsOn");
-        let mut dependency_requirements = std::collections::BTreeMap::new();
-        if let Some(requirements) = ctx
-            .call
-            .arguments
-            .get("dependencyRequirements")
-            .and_then(Value::as_object)
-        {
-            for (dependency_id, raw_requirement) in requirements {
-                let requirement = match raw_requirement.as_str() {
-                    Some("submitted") => ha_types::DependencyRequirement::Submitted,
-                    Some("accepted") => ha_types::DependencyRequirement::Accepted,
-                    Some("verified") => ha_types::DependencyRequirement::Verified,
-                    _ => {
-                        return Err(format_agent_error(
-                            AgentErrorCode::InvalidInput,
-                            &format!(
-                                "dependencyRequirements[{dependency_id}] must be submitted, accepted, or verified"
-                            ),
-                        ))
-                    }
-                };
-                if !depends_on.iter().any(|id| id == dependency_id) {
-                    return Err(format_agent_error(
-                        AgentErrorCode::InvalidInput,
-                        &format!(
-                            "dependencyRequirements references `{dependency_id}` outside dependsOn"
-                        ),
-                    ));
-                }
-                dependency_requirements.insert(dependency_id.clone(), requirement);
-            }
-        }
-        let requires_manager_acceptance = ctx.args.bool_or("requiresManagerAcceptance", false);
-        let mut write_scope = ctx.args.str_vec("writeScope");
-        let explicit_worktree_cwd = ctx
-            .args
-            .alias_trimmed(&["workspaceCwd", "workspace_cwd"])
-            .map(ToString::to_string);
-        let explicit_provider_arg = ctx.args.trimmed("providerId").map(String::from);
-        let delivery_mode = parse_dispatch_delivery_mode(
-            ctx.args.alias_trimmed(&["deliveryMode", "delivery_mode"]),
-        )?;
-        let steer_target_tid = ctx.args.alias_trimmed(&["targetTaskId", "target_task_id"]);
-        let after_task_id = ctx.args.alias_trimmed(&["afterTaskId", "after_task_id"]);
-        let deferred = ctx.args.bool_or("deferred", false);
-
-        let resolved_steer_target = if delivery_mode == DispatchDeliveryMode::Steer {
-            steer_target_tid.map(String::from).or_else(|| {
-                ctx.rt
-                    .list_tasks_for_agent(Some(&assignee_agent_key))
-                    .into_iter()
-                    .find(|t| {
-                        matches!(t.snapshot.status, TaskStatus::Running | TaskStatus::Waiting)
-                    })
-                    .map(|t| t.snapshot.task_id)
-            })
-        } else {
-            None
-        };
-        let queue_order_predecessor = if delivery_mode == DispatchDeliveryMode::Queue {
-            after_task_id.map(String::from).or_else(|| {
-                ctx.rt
-                    .list_tasks_for_agent(Some(&assignee_agent_key))
-                    .into_iter()
-                    .find(|t| {
-                        t.snapshot.task_id != ctx.task_id
-                            && matches!(
-                                t.snapshot.status,
-                                TaskStatus::Running | TaskStatus::Queued | TaskStatus::Created
-                            )
-                    })
-                    .map(|t| t.snapshot.task_id)
-            })
-        } else {
-            None
-        };
-        let role_has_configured_provider = parsed_subagent_role
-            .and_then(lookup_subagent_role_dispatch)
-            .is_some_and(|row| ctx.rt.subagent_role_has_provider(row.provider_role_key));
-        let candidate_inbound_ticket_id = explicit_ticket
-            .as_ref()
-            .map(|t| t.ticket_id.as_str())
-            .or_else(|| inheritable_parent_ticket.as_ref().map(|t| t.ticket_id.as_str()));
-        let has_reusable_implicit_for_ticket = !is_cross_project
-            && parsed_subagent_role.is_none()
-            && candidate_inbound_ticket_id.is_some_and(|tkt| {
-                let st = ctx.rt.read_state();
-                st.tasks.values().any(|t| {
-                    !t.archived
-                        && t.subagent_role.is_none()
-                        && t.agent_key.as_deref() == Some(assignee_agent_key.as_str())
-                        && t.stage != Some(TaskStage::Closed)
-                        && !matches!(t.status, TaskStatus::Waiting | TaskStatus::Blocked)
-                        && t.ticket_id.as_deref() == Some(tkt)
-                })
-            });
-        let will_have_dependencies = !depends_on.is_empty()
-            || (delivery_mode == DispatchDeliveryMode::Queue && queue_order_predecessor.is_some());
-
-        let dispatch_plan = evaluate_task_create_dispatch_plan(TaskCreateDispatchFacts {
-            scope,
-            caller_is_shared_main_session: crate::KernelRuntime::is_shared_main_session_task(ctx.snap),
-            task_kind_source: resolved_kind.source,
-            delivery_mode,
-            has_explicit_bug_ids: explicit_caller_has_bugs,
-            has_explicit_ticket: explicit_ticket.is_some(),
-            has_inheritable_parent_ticket: inheritable_parent_ticket.is_some(),
-            has_explicit_worktree_cwd: explicit_worktree_cwd.is_some(),
-            has_parent_worktree_cwd: ctx
-                .snap
-                .workspace_cwd
-                .as_deref()
-                .map(str::trim)
-                .is_some_and(|s| !s.is_empty()),
-            has_requested_write_scope: !write_scope.is_empty(),
-            role_has_configured_provider,
-            has_explicit_provider_id: explicit_provider_arg.is_some(),
-            has_live_steer_target: resolved_steer_target.is_some(),
-            deferred,
-            has_reusable_implicit_for_ticket,
-            has_dependencies: will_have_dependencies,
-        })?;
-
-        // Execute archive source verdict from `dispatch_plan`
-        let candidate_bug_ids: Vec<String> = match dispatch_plan.archive_source {
-            ArchiveSource::ExplicitBugIds => raw_bug_ids,
-            ArchiveSource::ExplicitTicketBugs => explicit_ticket
-                .as_ref()
-                .map(|t| t.bug_ids.clone())
-                .unwrap_or_default(),
-            ArchiveSource::ParentTaskLineage => ctx.rt.resolve_bug_ids_for_task(ctx.task_id),
-            ArchiveSource::NoneRequiredOrEmpty => Vec::new(),
-        };
-
-        let coupled_ticket_for_kind = explicit_ticket
-            .clone()
-            .or_else(|| inheritable_parent_ticket.clone());
-        if let Some(ref coupled_tkt) = coupled_ticket_for_kind {
-            ha_operators::fsm::validate_task_ticket_kind_coupling(
-                ha_types::TaskCategory::Standard,
-                Some(admission.task_kind),
-                Some(coupled_tkt.kind.as_str()),
-                !candidate_bug_ids.is_empty(),
-            )?;
-        }
-
-        let mut resolved_bug_facts = Vec::new();
-        let mut missing_bug_ids = Vec::new();
-        for bid in &candidate_bug_ids {
-            match ctx.rt.get_bug(bid) {
-                Some(b) => resolved_bug_facts.push(DispatchBugFact {
-                    bug_id: b.bug_id.clone(),
-                    project_id: b.project_id.clone(),
-                    kind: b.kind,
-                    is_closed_like: b.status.is_closed_like(),
-                }),
-                None => {
-                    if explicit_caller_has_bugs {
-                        missing_bug_ids.push(bid.clone());
-                    }
+            let mut out_val = json!(existing_task);
+            if let Some(obj) = out_val.as_object_mut() {
+                obj.insert("snapshot".into(), json!(existing_task.snapshot));
+                obj.insert("swarmRole".into(), Value::String(swarm_role_label.into()));
+                obj.insert("reused".into(), Value::Bool(true));
+                if let Some(hint) = next_action_hint {
+                    obj.insert("nextActionHint".into(), Value::String(hint.into()));
                 }
             }
+            Ok(out_val)
         }
-        let bug_ids = validate_dispatch_archive_facts(
-            &dispatch_proj,
-            admission,
-            &resolved_bug_facts,
-            &missing_bug_ids,
-        )?;
-
-        // 5. Contract 2: Single Implicit Swarm Leader Guard
-        if matches!(
-            route,
-            SwarmTopologyRoute::SameProjectHandoffToImplicitLeader { .. }
-        ) && ((!bug_ids.is_empty() && admission.archive_requirement.requires_archive())
-            || explicit_ticket.is_some())
-        {
-            let live_implicit_ids: Vec<(String, Option<String>)> = {
-                let st = ctx.rt.read_state();
-                st.tasks
-                    .values()
-                    .filter(|t| {
-                        !t.archived
-                            && t.subagent_role.is_none()
-                            && t.agent_key.as_deref() == Some(assignee_agent_key.as_str())
-                            && t.stage != Some(TaskStage::Closed)
-                            && !crate::KernelRuntime::effective_task_status_in_state(&st, t)
-                                .is_terminal()
-                    })
-                    .map(|t| (t.task_id.clone(), t.ticket_id.clone()))
-                    .collect()
-            };
-            for (live_tid, live_tkt) in live_implicit_ids {
-                if let Some(ref req_tkt) = explicit_ticket {
-                    if live_tkt.as_deref() == Some(req_tkt.ticket_id.as_str()) {
-                        continue;
-                    }
-                }
-                if !bug_ids.is_empty() {
-                    let live_bugs = ctx.rt.resolve_bug_ids_for_task(&live_tid);
-                    if let Some(conflict_bid) = bug_ids.iter().find(|bid| {
-                        live_bugs
-                            .iter()
-                            .any(|lb| lb.eq_ignore_ascii_case(bid.as_str()))
-                    }) {
-                        return Err(format_agent_error(
-                            AgentErrorCode::LiveChildrenBlockClose,
-                            &format!(
-                                "唯一执行负责人红线：业务档案 `{conflict_bid}` 已由活跃 Implicit Swarm Leader（{live_tid}）唯一负责编排，严禁将同一工程任务并行拆给多个 Implicit Leader；请使用 swarm.send(taskId=\"{live_tid}\", ...) 协作或等待其收口。"
-                            ),
-                        ));
-                    }
-                }
-            }
-        }
-
-        // 6. Execute writeScope policy, dependency policy & subagent circuit breaker from `dispatch_plan`
-        let write_scope_stripped_for_readonly = match dispatch_plan.write_scope_policy {
-            WriteScopePolicy::KeepSoftHint => false,
-            WriteScopePolicy::ClearForControlPlaneHandoff | WriteScopePolicy::KeepEmpty => {
-                write_scope.clear();
-                false
-            }
-            WriteScopePolicy::StripForReadonlyRoleAndFlag => {
-                write_scope.clear();
-                true
-            }
-        };
-
-        match dispatch_plan.dependency_policy {
-            DependencyPolicy::PreserveExplicit => {}
-            DependencyPolicy::PreserveAndAppendQueueOrder => {
-                if let Some(prev_tid) = queue_order_predecessor {
-                    if !depends_on.iter().any(|d| d == &prev_tid) {
-                        depends_on.push(prev_tid);
-                    }
-                }
-            }
-        }
-
-        if let Some(sub_role) = parsed_subagent_role {
-            check_subtask_review_circuit_breaker(&ctx, sub_role)?;
-        }
-
-        // Preserve the assignment and lineage. The child reads source evidence on demand.
-        if let Some(sub_role) = parsed_subagent_role {
-            if let Some(reference) = ctx.rt.origin_reference(ctx.task_id) {
-                effective_directive.push_str(&format!("\n\n{reference}"));
-            }
-            if !bug_ids.is_empty() {
-                effective_directive.push_str(&format!("\nBug/Feature IDs: {}", bug_ids.join(", ")));
-            }
-            if sub_role == SubagentRole::Reviewer {
-                let reviewed_version = ctx.rt.store.rebuild_task_snapshot(ctx.task_id)
-                    .map(|parent| parent.delivery_version)
-                    .ok_or_else(|| format_agent_error(
-                        AgentErrorCode::OperationFailed,
-                        "Reviewer 派发无法从 Organ Journal 读取被审任务当前交付版本。",
-                    ))?;
-                let evidence = format_reviewer_worker_evidence(
-                    ctx.rt, ctx.task_id, reviewed_version, &depends_on,
-                );
-                effective_directive.push_str(&format!("\n{evidence}"));
-            }
-        } else if !bug_ids.is_empty() {
-            let bug_ctx = ctx.rt.format_bugs_context_for_ticket(&bug_ids);
-            if !bug_ctx.is_empty() {
-                effective_directive = format!("{effective_directive}{bug_ctx}");
-            }
-        }
-        let fork_from_task_id = ctx
-            .args
-            .alias_trimmed(&["forkFromTaskId", "fork_from_task_id"])
-            .map(ToString::to_string);
-        if let Some(ref fork_id) = fork_from_task_id {
-            let src_task = ctx.rt.get_task(fork_id).ok_or_else(|| {
-                format_agent_error(
-                    AgentErrorCode::ResourceNotFound,
-                    &format!("forkFromTaskId 源任务不存在：{fork_id}"),
-                )
-            })?;
-            if ha_types::canonical_project_id(src_task.snapshot.project_id.as_deref().unwrap_or(""))
-                != ha_types::canonical_project_id(&dispatch_proj)
-            {
-                return Err(format_agent_error(
-                    AgentErrorCode::InvalidInput,
-                    &format!(
-                        "forkFromTaskId 拒绝跨项目继承上下文：源任务 `{fork_id}` 属于项目 `{}`，目标项目为 `{dispatch_proj}`。",
-                        src_task.snapshot.project_id.as_deref().unwrap_or("global")
-                    ),
-                ));
-            }
-            effective_directive.push_str(&format!(
-                "\n\nSource: swarm.read(taskId=\"{fork_id}\", includeTranscript=false)"
-            ));
-        }
-
-        // 7. Execute StartCondition (`SteerExistingLiveTask`) & Pre-Write Unified Wait-Graph Validation
-        if dispatch_plan.start_condition == StartConditionPolicy::SteerExistingLiveTask {
-            let target_tid = resolved_steer_target.expect("SteerExistingLiveTask requires target");
-            let target_snap = ctx
-                .rt
-                .get_task(&target_tid)
-                .ok_or_else(|| {
-                    format_agent_error(
-                        AgentErrorCode::ResourceNotFound,
-                        &format!("steer 目标任务不存在：{target_tid}"),
-                    )
-                })?
-                .snapshot;
-            evaluate_swarm_send_task_admission(
-                ctx.holder,
-                ctx.task_id,
-                &target_snap,
-                Some("steer"),
-                !effective_directive.trim().is_empty(),
-                true,
-            )?;
+        AdmittedSwarmSpawnPlan::SteerExisting {
+            target_task_id,
+            directive,
+        } => {
             let steered = ctx
                 .rt
-                .steer_task(&target_tid, &effective_directive, Vec::new())
+                .steer_task(&target_task_id, &directive, Vec::new())
                 .await
                 .map_err(|e| e.to_string())?;
-            return Ok(json!({
+            Ok(json!({
                 "steered": true,
                 "deliveryMode": "steer",
-                "taskId": target_tid,
+                "taskId": target_task_id,
                 "task": steered,
-            }));
+            }))
         }
-
-        // Execute parent binding verdict from `dispatch_plan`
-        let effective_parent_task_id: Option<String> = match dispatch_plan.parent_binding {
-            ParentBindingPolicy::ForbiddenOnCrossProject => {
-                if ctx
-                    .args
-                    .alias_trimmed(&["parentTaskId", "parent_task_id"])
-                    .is_some()
-                {
-                    return Err(format_agent_error(
-                        AgentErrorCode::CrossProjectAccessDenied,
-                        "跨项目封装红线：跨项目协作严禁绑定跨项目 `parentTaskId`；跨项目边界统一通过 Ticket 回执跟踪。",
-                    ));
-                }
-                None
-            }
-            ParentBindingPolicy::DetachedPeerFromSharedSession => {
-                if let Some(explicit_pid) = ctx
-                    .args
-                    .alias_trimmed(&["parentTaskId", "parent_task_id"])
-                    .filter(|pid| *pid != ctx.task_id)
-                {
-                    let (parent_proj, parent_is_shared) = {
-                        let st = ctx.rt.read_state();
-                        match st.tasks.get(explicit_pid) {
-                            Some(p) => (
-                                p.project_id.clone(),
-                                crate::KernelRuntime::is_shared_main_session_task(p),
-                            ),
-                            None => (None, false),
-                        }
-                    };
-                    if parent_is_shared {
-                        None
-                    } else {
-                        if let Some(parent_proj) = parent_proj {
-                            if !ha_types::is_global_project(&dispatch_proj)
-                                && !ha_types::is_global_project(&parent_proj)
-                                && ha_types::canonical_project_id(&parent_proj)
-                                    != ha_types::canonical_project_id(&dispatch_proj)
-                            {
-                                return Err(format_agent_error(
-                                    AgentErrorCode::CrossProjectAccessDenied,
-                                    &format!(
-                                        "跨项目封装红线：禁止将项目 `{dispatch_proj}` 的任务挂载到其他项目父任务 `{explicit_pid}`（{parent_proj}）之下。"
-                                    ),
-                                ));
-                            }
-                        }
-                        Some(explicit_pid.to_string())
-                    }
-                } else {
-                    None
-                }
-            }
-            ParentBindingPolicy::BindSameProjectParent => {
-                let pid = ctx
-                    .args
-                    .alias_trimmed(&["parentTaskId", "parent_task_id"])
-                    .unwrap_or(ctx.task_id);
-                if let Some(parent_proj) = ctx
-                    .rt
-                    .read_state()
-                    .tasks
-                    .get(pid)
-                    .and_then(|p| p.project_id.clone())
-                {
-                    if !ha_types::is_global_project(&dispatch_proj)
-                        && !ha_types::is_global_project(&parent_proj)
-                        && ha_types::canonical_project_id(&parent_proj)
-                            != ha_types::canonical_project_id(&dispatch_proj)
-                    {
-                        return Err(format_agent_error(
-                            AgentErrorCode::CrossProjectAccessDenied,
-                            &format!(
-                                "跨项目封装红线：禁止将项目 `{dispatch_proj}` 的任务挂载到其他项目父任务 `{pid}`（{parent_proj}）之下。"
-                            ),
-                        ));
-                    }
-                }
-                Some(pid.to_string())
-            }
-        };
-
-        let candidate_new_tid = format!("task-{}", &uuid::Uuid::new_v4().simple().to_string()[..8]);
-        {
-            let st = ctx.rt.read_state();
-            ha_operators::dag_sched_op::validate_dependency_edges_not_dead(
-                &depends_on,
-                &dependency_requirements,
-                &st.tasks,
-            )
-            .map_err(|msg| format_agent_error(AgentErrorCode::InvalidInput, &msg))?;
-        }
-
-        // Execute workspace & provider source verdicts from `dispatch_plan`
-        let target_cwd = match dispatch_plan.workspace_source {
-            WorkspaceSource::TargetProjectDefault => ctx.rt.find_project_cwd(&dispatch_proj),
-            WorkspaceSource::ExplicitWorktreeCwd => explicit_worktree_cwd,
-            WorkspaceSource::InheritParentWorktree => ctx.snap.workspace_cwd.clone(),
-            WorkspaceSource::FallbackProjectCwd => target_proj_id
-                .as_deref()
-                .and_then(|pid| ctx.rt.find_project_cwd(pid)),
-        };
-        let effective_provider_id = match dispatch_plan.provider_source {
-            ProviderSource::SubagentRoleConfiguredDefault | ProviderSource::RuntimeRoleDefault => {
-                None
-            }
-            ProviderSource::ExplicitProviderArg => explicit_provider_arg,
-        };
-
-        let persisted_bug_ids = if dispatch_plan.persist_bug_ids_on_task {
-            bug_ids.clone()
-        } else {
-            Vec::new()
-        };
-
-        let pre_existing_ticket_id = match dispatch_plan.ticket_binding {
-            DispatchTicketBindingPolicy::ReuseExplicitCrossTicket
-            | DispatchTicketBindingPolicy::BindExistingInboundTicket => {
-                explicit_ticket.map(|t| t.ticket_id)
-            }
-            DispatchTicketBindingPolicy::InheritActiveParentTicket => {
-                inheritable_parent_ticket.map(|t| t.ticket_id)
-            }
-            DispatchTicketBindingPolicy::MintCrossProjectTicket
-            | DispatchTicketBindingPolicy::NoTicket => None,
-        };
-
-        let requires_inbound_ticket_bind = matches!(
-            dispatch_plan.ticket_binding,
-            DispatchTicketBindingPolicy::BindExistingInboundTicket
-                | DispatchTicketBindingPolicy::InheritActiveParentTicket
-        ) && pre_existing_ticket_id.is_some();
-        let hold_enqueue_until_ticket_bound = dispatch_plan.start_condition
-            == StartConditionPolicy::HoldEnqueueUntilInboundTicketBound;
-        let auto_dispatch_on_create = matches!(
-            dispatch_plan.start_condition,
-            StartConditionPolicy::EnqueueImmediate
-                | StartConditionPolicy::EnqueueWaitingDependencies
-        );
-
-        let explicit_leader_agent_key = ctx
-            .args
-            .alias_trimmed(&["leaderAgentKey", "leader_agent_key"])
-            .map(ToString::to_string)
-            .or_else(|| {
-                if parsed_subagent_role.is_some() {
-                    ctx.snap.leader_agent_key.clone()
-                } else if matches!(
-                    route,
-                    SwarmTopologyRoute::SameProjectHandoffToImplicitLeader { .. }
-                ) {
-                    Some(assignee_agent_key.clone())
-                } else {
-                    None
-                }
-            });
-        let explicit_model_override = ctx
-            .args
-            .alias_trimmed(&["modelOverride", "model_override"])
-            .map(ToString::to_string);
-
-        let mut task_input = TaskCreateInput {
-            task_id: Some(candidate_new_tid.clone()),
-            title: title.clone(),
-            directive: effective_directive.clone(),
-            project_id: target_proj_id,
-            parent_task_id: effective_parent_task_id,
-            ticket_id: pre_existing_ticket_id.clone(),
-            creator_id: Some(ctx.holder.to_string()),
-            manager_id: Some(ctx.holder.to_string()),
-            leader_agent_key: explicit_leader_agent_key,
-            initial_owner: Some(assignee_agent_key.clone()),
-            agent_key: Some(assignee_agent_key.clone()),
-            workspace_cwd: target_cwd,
-            subagent_role: parsed_subagent_role,
-            task_kind: Some(admission.task_kind),
-            provider_id: effective_provider_id,
-            model_override: explicit_model_override,
-            depends_on,
-            dependency_requirements,
-            requires_manager_acceptance,
-            write_scope,
-            bug_ids: persisted_bug_ids,
-            canonical_dispatch_kind: Some(admission.wire_name.to_string()),
-            delivery_event_id: explicit_delivery_id,
-            ..Default::default()
-        };
-
-        // 8. Execute S4 Admission (single wait-graph & lineage check BEFORE cross-project ticket
-        //    minting), Ticket Binding & Task Persistence with Truthful Error Propagation.
-        let (bound_ticket_id, newly_minted_cross_ticket, mut created_task) =
-            if dispatch_plan.ticket_binding == DispatchTicketBindingPolicy::MintCrossProjectTicket
-            {
-                let admitted = crate::subjects::s4_execution::admit_task_create_via_chip(
-                    ctx.rt,
-                    &task_input,
-                    auto_dispatch_on_create,
-                    CreateTrustLevel::Internal,
-                    true,
-                )
-                .map_err(|e| e.to_string())?;
-                let (created_tkt, newly_created) = ctx
-                    .rt
-                    .create_structured_ticket_with_wakeup_status_admitted(
-                        &dispatch_proj,
-                        admission.wire_name,
-                        &title,
-                        &effective_directive,
-                        Some(&assignee_agent_key),
-                        ctx.holder,
-                        Some(ctx.task_id),
-                        &bug_ids,
-                        None,
+        AdmittedSwarmSpawnPlan::CreateTask(mut plan) => {
+            let (bound_ticket_id, newly_minted_cross_ticket, mut created_task) =
+                if plan.mint_cross_project_ticket {
+                    let admitted = crate::subjects::s4_execution::admit_task_create_via_chip(
+                        ctx.rt,
+                        &plan.task_input,
+                        plan.auto_dispatch_on_create,
+                        CreateTrustLevel::Internal,
                         true,
-                        Some((admission, bug_ids.clone())),
                     )
                     .map_err(|e| e.to_string())?;
-                let minted_tid = created_tkt.ticket_id;
-                task_input.ticket_id = Some(minted_tid.clone());
-                match ctx.rt.persist_admitted_task_create(task_input, &admitted) {
-                    Ok(c) => (Some(minted_tid), newly_created, c),
-                    Err(e) => {
-                        if newly_created {
-                            if let Err(comp_err) = ctx.rt.close_sub_ticket(
-                                &minted_tid,
-                                ctx.holder,
-                                true,
-                                &format!("跨项目任务投递失败，自动回滚新建工单：{e}"),
-                            ) {
-                                return Err(format_agent_error(
-                                    AgentErrorCode::OperationFailed,
-                                    &format!(
-                                        "跨项目任务投递失败（{e}），且新建工单 `{minted_tid}` 回滚补偿失败（{comp_err}）；工单 `{minted_tid}` 仍未回滚关闭，保留恢复责任，严禁视为已回滚。"
-                                    ),
-                                ));
+                    let (created_tkt, newly_created) = ctx
+                        .rt
+                        .create_structured_ticket_with_wakeup_status_admitted(
+                            &plan.dispatch_proj,
+                            plan.admission.wire_name,
+                            &plan.title,
+                            &plan.effective_directive,
+                            Some(&plan.assignee_agent_key),
+                            ctx.holder,
+                            Some(ctx.task_id),
+                            &plan.bug_ids,
+                            None,
+                            true,
+                            Some((plan.admission, plan.bug_ids.clone())),
+                        )
+                        .map_err(|e| e.to_string())?;
+                    let minted_tid = created_tkt.ticket_id;
+                    plan.task_input.ticket_id = Some(minted_tid.clone());
+                    match ctx.rt.persist_admitted_task_create(plan.task_input, &admitted) {
+                        Ok(c) => (Some(minted_tid), newly_created, c),
+                        Err(e) => {
+                            if newly_created {
+                                if let Err(comp_err) = ctx.rt.close_sub_ticket(
+                                    &minted_tid,
+                                    ctx.holder,
+                                    true,
+                                    &format!("跨项目任务投递失败，自动回滚新建工单：{e}"),
+                                ) {
+                                    return Err(format_agent_error(
+                                        AgentErrorCode::OperationFailed,
+                                        &format!(
+                                            "跨项目任务投递失败（{e}），且新建工单 `{minted_tid}` 回滚补偿失败（{comp_err}）；工单 `{minted_tid}` 仍未回滚关闭，保留恢复责任，严禁视为已回滚。"
+                                        ),
+                                    ));
+                                }
                             }
+                            return Err(e.to_string());
                         }
-                        return Err(e.to_string());
+                    }
+                } else {
+                    let created = ctx
+                        .rt
+                        .create_task(
+                            plan.task_input,
+                            plan.auto_dispatch_on_create,
+                            CreateTrustLevel::Internal,
+                        )
+                        .map_err(|e| e.to_string())?;
+                    (plan.pre_existing_ticket_id.clone(), false, created)
+                };
+
+            if plan.requires_inbound_ticket_bind {
+                if let Some(ref tid_str) = bound_ticket_id {
+                    if !crate::KernelRuntime::is_shared_main_session_task(&created_task.snapshot) {
+                        if let Err(bind_err) = ctx.rt.update_structured_ticket(
+                            tid_str,
+                            ctx.holder,
+                            Some(TicketStatus::InProgress),
+                            Some(created_task.snapshot.task_id.as_str()),
+                            None,
+                        ) {
+                            if plan.hold_enqueue_until_ticket_bound
+                                && created_task.snapshot.task_id == plan.candidate_new_tid
+                            {
+                                let reason = format!(
+                                    "绑定入站工单 `{tid_str}` 失败，终止未入队任务：{bind_err}"
+                                );
+                                if let Err(abort_err) = ctx.rt.abort_persisted_created_task(
+                                    &plan.candidate_new_tid,
+                                    ctx.holder,
+                                    "dispatch_ticket_bind_failed",
+                                    &reason,
+                                ) {
+                                    return Err(format_agent_error(
+                                        AgentErrorCode::OperationFailed,
+                                        &format!(
+                                            "入站工单 `{tid_str}` 绑定失败（{bind_err}），且任务 `{}` 终态失败落盘亦失败（{abort_err}）；任务 `{}` 仍以 Created 保留在磁盘与内存快照中待恢复，严禁视为已回滚。",
+                                            plan.candidate_new_tid, plan.candidate_new_tid
+                                        ),
+                                    ));
+                                }
+                            }
+                            return Err(bind_err.to_string());
+                        }
                     }
                 }
-            } else {
-                let created = ctx
-                    .rt
-                    .create_task(task_input, auto_dispatch_on_create, CreateTrustLevel::Internal)
-                    .map_err(|e| e.to_string())?;
-                (pre_existing_ticket_id, false, created)
-            };
+            }
 
-        // Only bind `linked_task_id` for a dedicated same-project Implicit Leader handling an
-        // already-existing inbound Ticket; NEVER bind a shared Explicit Main Session or leaf subagent!
-        if requires_inbound_ticket_bind {
-            if let Some(ref tid_str) = bound_ticket_id {
-                if !crate::KernelRuntime::is_shared_main_session_task(&created_task.snapshot) {
-                    if let Err(bind_err) = ctx.rt.update_structured_ticket(
-                        tid_str,
-                        ctx.holder,
-                        Some(TicketStatus::InProgress),
-                        Some(created_task.snapshot.task_id.as_str()),
-                        None,
-                    ) {
-                        if hold_enqueue_until_ticket_bound
-                            && created_task.snapshot.task_id == candidate_new_tid
-                        {
-                            let reason = format!(
-                                "绑定入站工单 `{tid_str}` 失败，终止未入队任务：{bind_err}"
-                            );
+            if plan.hold_enqueue_until_ticket_bound {
+                if let Err(enq_err) = ctx
+                    .rt
+                    .enqueue_created_task_verified(&created_task.snapshot.task_id, ctx.holder)
+                {
+                    if let Some(ref tid_str) = bound_ticket_id {
+                        if let Err(rb_err) = ctx.rt.update_structured_ticket(
+                            tid_str,
+                            ctx.holder,
+                            Some(TicketStatus::Open),
+                            None,
+                            Some(&format!(
+                                "任务 `{}` 入队失败，回退入站工单状态：{enq_err}",
+                                created_task.snapshot.task_id
+                            )),
+                        ) {
+                            return Err(format_agent_error(
+                                AgentErrorCode::OperationFailed,
+                                &format!(
+                                    "{enq_err}；且入站工单 `{tid_str}` 状态回退失败（{rb_err}），保留恢复责任。"
+                                ),
+                            ));
+                        }
+                    }
+                    return Err(enq_err.to_string());
+                }
+                if let Some(refreshed) = ctx.rt.get_task(&created_task.snapshot.task_id) {
+                    created_task = refreshed;
+                }
+            }
+
+            if plan.deferred {
+                if let Some(ref target_ak) = created_task.snapshot.agent_key {
+                    if let Err(ibx_err) =
+                        ctx.rt.enqueue_inbox_item(crate::inbox::InboxEnqueueInput {
+                            target_agent_key: target_ak.clone(),
+                            project_id: created_task.snapshot.project_id.clone(),
+                            category: ha_types::InboxCategory::Task,
+                            priority: ha_types::InboxPriority::P1,
+                            title: created_task.snapshot.title.clone(),
+                            summary: created_task.snapshot.directive.chars().take(240).collect(),
+                            source: ctx.holder.to_string(),
+                            dedupe_key: Some(format!("task:{}", created_task.snapshot.task_id)),
+                            ref_task_id: Some(created_task.snapshot.task_id.clone()),
+                            ref_ticket_id: bound_ticket_id.clone(),
+                        })
+                    {
+                        let reason = format!("延迟排队任务写入优先级任务栏失败：{ibx_err}");
+                        let mut extra_err = String::new();
+                        if created_task.snapshot.task_id == plan.candidate_new_tid {
                             if let Err(abort_err) = ctx.rt.abort_persisted_created_task(
-                                &candidate_new_tid,
+                                &plan.candidate_new_tid,
                                 ctx.holder,
-                                "dispatch_ticket_bind_failed",
+                                "dispatch_deferred_inbox_failed",
                                 &reason,
                             ) {
-                                return Err(format_agent_error(
-                                    AgentErrorCode::OperationFailed,
-                                    &format!(
-                                        "入站工单 `{tid_str}` 绑定失败（{bind_err}），且任务 `{candidate_new_tid}` 终态失败落盘亦失败（{abort_err}）；任务 `{candidate_new_tid}` 仍以 Created 保留在磁盘与内存快照中待恢复，严禁视为已回滚。"
-                                    ),
+                                extra_err.push_str(&format!(
+                                    "；且任务 `{}` 终态失败落盘亦失败（{abort_err}），保留 Created 待恢复",
+                                    plan.candidate_new_tid
                                 ));
                             }
                         }
-                        return Err(bind_err.to_string());
-                    }
-                }
-            }
-        }
-
-        if hold_enqueue_until_ticket_bound {
-            if let Err(enq_err) = ctx
-                .rt
-                .enqueue_created_task_verified(&created_task.snapshot.task_id, ctx.holder)
-            {
-                if let Some(ref tid_str) = bound_ticket_id {
-                    if let Err(rb_err) = ctx.rt.update_structured_ticket(
-                        tid_str,
-                        ctx.holder,
-                        Some(TicketStatus::Open),
-                        None,
-                        Some(&format!(
-                            "任务 `{}` 入队失败，回退入站工单状态：{enq_err}",
-                            created_task.snapshot.task_id
-                        )),
-                    ) {
+                        if newly_minted_cross_ticket {
+                            if let Some(ref tkt_id) = bound_ticket_id {
+                                if let Err(comp_err) = ctx.rt.close_sub_ticket(
+                                    tkt_id,
+                                    ctx.holder,
+                                    true,
+                                    &format!("延迟投递任务栏失败，回滚新建工单：{ibx_err}"),
+                                ) {
+                                    extra_err.push_str(&format!(
+                                        "；且新建工单 `{tkt_id}` 回滚失败（{comp_err}），保留恢复责任"
+                                    ));
+                                }
+                            }
+                        } else if plan.requires_inbound_ticket_bind {
+                            if let Some(ref tid_str) = bound_ticket_id {
+                                if let Err(rb_err) = ctx.rt.update_structured_ticket(
+                                    tid_str,
+                                    ctx.holder,
+                                    Some(TicketStatus::Open),
+                                    None,
+                                    Some(&reason),
+                                ) {
+                                    extra_err.push_str(&format!(
+                                        "；且入站工单 `{tid_str}` 状态回退失败（{rb_err}），保留恢复责任"
+                                    ));
+                                }
+                            }
+                        }
                         return Err(format_agent_error(
                             AgentErrorCode::OperationFailed,
-                            &format!(
-                                "{enq_err}；且入站工单 `{tid_str}` 状态回退失败（{rb_err}），保留恢复责任。"
-                            ),
+                            &format!("{reason}{extra_err}"),
                         ));
                     }
                 }
-                return Err(enq_err.to_string());
             }
-            if let Some(refreshed) = ctx.rt.get_task(&created_task.snapshot.task_id) {
-                created_task = refreshed;
-            }
-        }
 
-        if deferred {
-            if let Some(ref target_ak) = created_task.snapshot.agent_key {
-                if let Err(ibx_err) = ctx.rt.enqueue_inbox_item(crate::inbox::InboxEnqueueInput {
-                    target_agent_key: target_ak.clone(),
-                    project_id: created_task.snapshot.project_id.clone(),
-                    category: ha_types::InboxCategory::Task,
-                    priority: ha_types::InboxPriority::P1,
-                    title: created_task.snapshot.title.clone(),
-                    summary: created_task.snapshot.directive.chars().take(240).collect(),
-                    source: ctx.holder.to_string(),
-                    dedupe_key: Some(format!("task:{}", created_task.snapshot.task_id)),
-                    ref_task_id: Some(created_task.snapshot.task_id.clone()),
-                    ref_ticket_id: bound_ticket_id.clone(),
-                }) {
-                    let reason = format!("延迟排队任务写入优先级任务栏失败：{ibx_err}");
-                    let mut extra_err = String::new();
-                    if created_task.snapshot.task_id == candidate_new_tid {
-                        if let Err(abort_err) = ctx.rt.abort_persisted_created_task(
-                            &candidate_new_tid,
-                            ctx.holder,
-                            "dispatch_deferred_inbox_failed",
-                            &reason,
-                        ) {
-                            extra_err.push_str(&format!("；且任务 `{candidate_new_tid}` 终态失败落盘亦失败（{abort_err}），保留 Created 待恢复"));
-                        }
-                    }
-                    if newly_minted_cross_ticket {
-                        if let Some(ref tkt_id) = bound_ticket_id {
-                            if let Err(comp_err) = ctx.rt.close_sub_ticket(
-                                tkt_id,
-                                ctx.holder,
-                                true,
-                                &format!("延迟投递任务栏失败，回滚新建工单：{ibx_err}"),
-                            ) {
-                                extra_err.push_str(&format!(
-                                    "；且新建工单 `{tkt_id}` 回滚失败（{comp_err}），保留恢复责任"
-                                ));
-                            }
-                        }
-                    } else if requires_inbound_ticket_bind {
-                        if let Some(ref tid_str) = bound_ticket_id {
-                            if let Err(rb_err) = ctx.rt.update_structured_ticket(
-                                tid_str,
-                                ctx.holder,
-                                Some(TicketStatus::Open),
-                                None,
-                                Some(&reason),
-                            ) {
-                                extra_err.push_str(&format!("；且入站工单 `{tid_str}` 状态回退失败（{rb_err}），保留恢复责任"));
-                            }
-                        }
-                    }
-                    return Err(format_agent_error(
-                        AgentErrorCode::OperationFailed,
-                        &format!("{reason}{extra_err}"),
-                    ));
-                }
-            }
-        }
-
-        ctx.rt.record_dispatch_event(
-            &created_task.snapshot.task_id,
-            created_task.snapshot.parent_task_id.as_deref(),
-            bound_ticket_id.as_deref(),
-            ctx.holder,
-            created_task.snapshot.agent_key.as_deref(),
-            created_task.snapshot.subagent_role,
-            created_task.snapshot.task_kind,
-            "swarm.spawn",
-            "queued",
-            None,
-            Some(&created_task.snapshot.title),
-        );
-
-        let swarm_role_label = match created_task.snapshot.subagent_role {
-            Some(SubagentRole::Worker) => "worker",
-            Some(SubagentRole::Reviewer) => "reviewer",
-            Some(SubagentRole::Auditor) => "auditor",
-            None => "lead",
-        };
-        let mut out_val = json!(created_task);
-        if let Some(obj) = out_val.as_object_mut() {
-            obj.insert("snapshot".into(), json!(created_task.snapshot));
-            obj.insert("swarmRole".into(), Value::String(swarm_role_label.into()));
-            obj.insert(
-                "canonicalDispatchKind".into(),
-                Value::String(admission.wire_name.into()),
+            ctx.rt.record_dispatch_event(
+                &created_task.snapshot.task_id,
+                created_task.snapshot.parent_task_id.as_deref(),
+                bound_ticket_id.as_deref(),
+                ctx.holder,
+                created_task.snapshot.agent_key.as_deref(),
+                created_task.snapshot.subagent_role,
+                created_task.snapshot.task_kind,
+                "swarm.spawn",
+                "queued",
+                None,
+                Some(&created_task.snapshot.title),
             );
-            if parsed_subagent_role.is_some()
-                || matches!(
-                    route,
-                    SwarmTopologyRoute::SameProjectHandoffToImplicitLeader { .. }
-                )
-            {
-                let swarm_root = ctx
-                    .rt
-                    .resolve_swarm_root_task_id(&created_task.snapshot.task_id);
-                let brief_excerpt: String = effective_directive.chars().take(420).collect();
-                let scope_note = if created_task.snapshot.write_scope.is_empty() {
-                    String::new()
-                } else {
-                    format!(" | scope=[{}]", created_task.snapshot.write_scope.join(", "))
-                };
-                let dep_note = if created_task.snapshot.depends_on.is_empty() {
-                    String::new()
-                } else {
-                    format!(
-                        " | dependsOn=[{}]",
-                        created_task.snapshot.depends_on.join(", ")
-                    )
-                };
-                let mirror_text = format!(
-                    "[brief] 派发 {swarm_role_label} target={} ({}{scope_note}{dep_note})\n{}",
-                    created_task.snapshot.task_id, created_task.snapshot.title, brief_excerpt
+
+            let mut out_val = json!(created_task);
+            if let Some(obj) = out_val.as_object_mut() {
+                obj.insert("snapshot".into(), json!(created_task.snapshot));
+                obj.insert(
+                    "swarmRole".into(),
+                    Value::String(plan.swarm_role_label.into()),
                 );
-                // Leave explicit_mentions empty so the newly spawned task isn't double-injected with `task.input`.
-                if let Err(err) = ctx.rt.post_swarm_board_message(
-                    &swarm_root,
-                    Some(ctx.task_id),
-                    &ctx.snap.title,
-                    if ctx.snap.subagent_role.is_none() {
-                        "leader"
-                    } else {
-                        "member"
-                    },
-                    "brief",
-                    &mirror_text,
-                    &[],
-                ) {
-                    eprintln!("[swarm-board] post spawn brief {swarm_root}: {err}");
+                obj.insert(
+                    "canonicalDispatchKind".into(),
+                    Value::String(plan.admission.wire_name.into()),
+                );
+                if plan.post_swarm_board_brief {
+                    let swarm_root = ctx
+                        .rt
+                        .resolve_swarm_root_task_id(&created_task.snapshot.task_id);
+                    let mirror_text = format_swarm_spawn_board_brief(
+                        plan.swarm_role_label,
+                        &created_task.snapshot,
+                        &plan.effective_directive,
+                    );
+                    if let Err(err) = ctx.rt.post_swarm_board_message(
+                        &swarm_root,
+                        Some(ctx.task_id),
+                        &ctx.snap.title,
+                        plan.caller_board_author_role,
+                        "brief",
+                        &mirror_text,
+                        &[],
+                    ) {
+                        eprintln!("[swarm-board] post spawn brief {swarm_root}: {err}");
+                    }
+                }
+                obj.insert("inheritedBugIds".into(), json!(plan.bug_ids));
+                if plan.write_scope_stripped_for_readonly {
+                    obj.insert(
+                        "writeScopeStrippedForReadonlyRole".into(),
+                        Value::Bool(true),
+                    );
+                }
+                if let Some(hint) = plan.next_action_hint {
+                    obj.insert("nextActionHint".into(), Value::String(hint.into()));
                 }
             }
-            obj.insert("inheritedBugIds".into(), json!(bug_ids));
-            if write_scope_stripped_for_readonly {
-                obj.insert(
-                    "writeScopeStrippedForReadonlyRole".into(),
-                    Value::Bool(true),
-                );
-            }
-            if let Some(hint) =
-                dispatch_next_action_hint(ConsoleAgentRole::from_agent_key(ctx.holder))
-            {
-                obj.insert("nextActionHint".into(), Value::String(hint.into()));
-            }
-        }
-        Ok(out_val)
-}
-
-fn format_reviewer_worker_evidence(
-    rt: &crate::KernelRuntime,
-    parent_task_id: &str,
-    reviewed_delivery_version: u64,
-    depends_on: &[String],
-) -> String {
-    let state = rt.read_state();
-    format_reviewer_worker_evidence_from_tasks(
-        parent_task_id,
-        reviewed_delivery_version,
-        depends_on,
-        state.tasks.values(),
-    )
-}
-
-fn format_reviewer_worker_evidence_from_tasks<'a>(
-    parent_task_id: &str,
-    reviewed_delivery_version: u64,
-    depends_on: &[String],
-    snapshots: impl IntoIterator<Item = &'a ha_types::TaskSnapshot>,
-) -> String {
-    let mut references = Vec::new();
-    for task in snapshots {
-        if task.archived
-            || task.parent_task_id.as_deref() != Some(parent_task_id)
-            || task.subagent_role != Some(SubagentRole::Worker)
-            || (!depends_on.is_empty() && !depends_on.contains(&task.task_id))
-            || !matches!(task.status, TaskStatus::Succeeded | TaskStatus::ReadyForReview)
-        {
-            continue;
-        }
-        if let Some(checkpoint) = task.checkpoints.last().or(task.checkpoint.as_ref()) {
-            references.push(format!(
-                "Worker deliveryVersion={}: swarm.read(taskId=\"{}\", checkpointId=\"{}\", includeTranscript=false)",
-                task.delivery_version, task.task_id, checkpoint.checkpoint_id
-            ));
+            Ok(out_val)
         }
     }
-    references.sort();
-    references.insert(0, format!(
-        "Reviewed task `{parent_task_id}` is at deliveryVersion={reviewed_delivery_version}."
-    ));
-    references.join("\n")
 }
 
 #[cfg(test)]
 mod reviewer_context_tests {
-    use super::format_reviewer_worker_evidence_from_tasks;
+    use ha_operators::subjects::s4_swarm_spawn::format_reviewer_worker_evidence_from_tasks;
 
     #[test]
     fn reviewer_context_references_only_assigned_worker_evidence() {
@@ -1218,9 +433,17 @@ mod reviewer_context_tests {
         let mut other = worker.clone();
         other.task_id = "other-worker".into();
         let context = format_reviewer_worker_evidence_from_tasks(
-            "manager-1", 7, &[worker.task_id.clone()], [&worker, &other],
+            "manager-1",
+            7,
+            &[worker.task_id.clone()],
+            [&worker, &other],
         );
-        for private in ["other-worker", "Created and ran", "preflight.log", "./preflight.sh"] {
+        for private in [
+            "other-worker",
+            "Created and ran",
+            "preflight.log",
+            "./preflight.sh",
+        ] {
             assert!(!context.contains(private));
         }
         for evidence in [

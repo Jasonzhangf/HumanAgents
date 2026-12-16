@@ -1,0 +1,1312 @@
+//! S6 Intake Settlement & Session Slash Command Planning (`S6_INTAKE_SETTLEMENT`, `S6_SESSION_SLASH_PLAN`):
+//! pure, zero-IO `#[appsdk_chip_compiler::compile_chips(typed)]` `CompositeChip` circuits.
+//!
+//! Covers the second half of the S6 chat intake pipeline:
+//! - `S6SessionSlashPlan`: `ValidateSessionSlashPreconditions -> BuildSessionSlashMutationPlan`
+//!   -> `AdmittedSessionSlashPlan`
+//! - `S6IntakeSettlement`: `AuthorizeIntakeSettlement -> BuildIntakeSettlementPlan`
+//!   -> `AdmittedIntakeSettlement`
+//! - Pure intake prompt assembly, context-reference folding, fake-provider classification,
+//!   1-round JSON repair trigger table, and timeout backoff calculation.
+
+use crate::context_op::layers::{INTAKE_CHARS, INTAKE_RECENT, INTAKE_TASKS};
+use crate::escalation_op::HUMAN_APPROVAL_BRIEF_FIELDS_TABLE;
+use crate::fsm::lookup_scope_visibility;
+use crate::intake_op::{
+    allow_project_route, authorize_intake, can_steer, chat_agent, derive_auto_project_name,
+    ExplicitIntakeDecision, IntakeFailure, IntakeParseResult,
+};
+use crate::task_ops::TaskCreateInput;
+use appsdk_chip_compiler::compile_chips;
+use ha_types::{
+    agent_key_for_project, default_implicit_agent_for_project, display_name_for_agent_key,
+    project_id_from_agent_key, CanonicalAgentKey, ChatSlashCommandKind, ConsoleAgentRole,
+    ImageAttachment, JournalEntry, KernelError, TaskSnapshot, DEFAULT_CEO_AGENT_KEY,
+    DEFAULT_GLOBAL_PROJECT_ID,
+};
+use pipeline_runtime::ontology::{Chip, CompositeChip, Effect, StaticChain};
+use serde_json::{json, Value};
+use std::collections::{BTreeMap, HashMap};
+
+// ---------------------------------------------------------------------------
+// 1. S6SessionSlashPlan:
+//    ValidateSessionSlashPreconditions -> BuildSessionSlashMutationPlan
+// ---------------------------------------------------------------------------
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SlashPlanDisposition {
+    RejectBusyCompact,
+    NoopEmptyCompact,
+    ExecuteCompact,
+    ExecuteClear,
+    ExecuteNewSession,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct SessionSlashPlanRule {
+    kind: ChatSlashCommandKind,
+    agent_is_busy: Option<bool>,
+    has_effective_entries: Option<bool>,
+    disposition: SlashPlanDisposition,
+}
+
+// @table:decisions module=s6_intake_settlement object=SessionSlashPlan
+const SESSION_SLASH_PLAN_TABLE: &[SessionSlashPlanRule] = &[
+    SessionSlashPlanRule {
+        kind: ChatSlashCommandKind::Compact,
+        agent_is_busy: Some(true),
+        has_effective_entries: None,
+        disposition: SlashPlanDisposition::RejectBusyCompact,
+    },
+    SessionSlashPlanRule {
+        kind: ChatSlashCommandKind::Compact,
+        agent_is_busy: Some(false),
+        has_effective_entries: Some(false),
+        disposition: SlashPlanDisposition::NoopEmptyCompact,
+    },
+    SessionSlashPlanRule {
+        kind: ChatSlashCommandKind::Compact,
+        agent_is_busy: Some(false),
+        has_effective_entries: Some(true),
+        disposition: SlashPlanDisposition::ExecuteCompact,
+    },
+    SessionSlashPlanRule {
+        kind: ChatSlashCommandKind::Clear,
+        agent_is_busy: None,
+        has_effective_entries: None,
+        disposition: SlashPlanDisposition::ExecuteClear,
+    },
+    SessionSlashPlanRule {
+        kind: ChatSlashCommandKind::New,
+        agent_is_busy: None,
+        has_effective_entries: None,
+        disposition: SlashPlanDisposition::ExecuteNewSession,
+    },
+];
+
+/// Read-only context supplied to `S6SessionSlashPlan`.
+pub struct SessionSlashContext<'a> {
+    pub chat_history: &'a [JournalEntry],
+    pub all_tasks: &'a [TaskSnapshot],
+    pub shared_main_tasks: &'a [(String, Option<String>)],
+    pub agent_is_busy: bool,
+}
+
+/// Compact hot-port request (`<= 96B`) entering `S6SessionSlashPlan`.
+#[derive(Debug, Clone)]
+pub struct SessionSlashPlanRequest {
+    pub agent_key: String,
+    pub kind: ChatSlashCommandKind,
+    pub args: String,
+    pub candidate_session_id: String,
+}
+
+#[derive(Debug, Clone)]
+pub struct ValidatedSessionSlashBody {
+    pub agent_key: String,
+    pub args: String,
+    pub candidate_session_id: String,
+    pub disposition: SlashPlanDisposition,
+}
+
+/// Boxed intermediate port (`8B`) between `ValidateSessionSlashPreconditions` and `BuildSessionSlashMutationPlan`.
+#[derive(Debug, Clone)]
+pub struct ValidatedSessionSlash(pub Box<ValidatedSessionSlashBody>);
+
+/// Per-task `turn.compacted` journal append specification produced by `/compact`.
+#[derive(Debug, Clone, PartialEq)]
+pub struct SharedTaskCompactionWrite {
+    pub task_id: String,
+    pub entry_data: BTreeMap<String, Value>,
+}
+
+/// Planned host mutations emitted by `S6SessionSlashPlan`.
+#[derive(Debug, Clone, PartialEq)]
+pub enum SessionSlashMutationKind {
+    Noop,
+    Compact {
+        chat_entry_data: BTreeMap<String, Value>,
+        shared_task_writes: Vec<SharedTaskCompactionWrite>,
+        chat_broadcast: Value,
+        task_broadcast: Value,
+    },
+    ResetSession {
+        stop_reason: &'static str,
+        shared_task_ids_to_archive: Vec<String>,
+        chat_entry_kind: &'static str,
+        chat_entry_data: BTreeMap<String, Value>,
+        chat_broadcast: Value,
+        task_broadcast: Value,
+    },
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct AdmittedSessionSlashPlanBody {
+    pub mutation: SessionSlashMutationKind,
+    pub response_json: Value,
+}
+
+/// Output port (`8B`) of `S6SessionSlashPlan`.
+#[derive(Debug, Clone, PartialEq)]
+pub struct AdmittedSessionSlashPlan(pub Box<AdmittedSessionSlashPlanBody>);
+
+fn is_effective_non_boundary_chat_entry(entry: &JournalEntry) -> bool {
+    entry.kind != "chat.session_new"
+        && entry.data.get("isSessionBoundary").and_then(Value::as_bool) != Some(true)
+}
+
+fn validate_session_slash_preconditions(
+    ctx: &SessionSlashContext<'_>,
+    req: SessionSlashPlanRequest,
+) -> Result<ValidatedSessionSlash, String> {
+    let agent_key = req.agent_key.trim().to_string();
+    if agent_key.is_empty() {
+        return Err("agentKey must not be empty".to_string());
+    }
+    let has_effective = ctx
+        .chat_history
+        .iter()
+        .any(is_effective_non_boundary_chat_entry);
+    let m_opt = |opt: Option<bool>, actual: bool| opt.is_none_or(|v| v == actual);
+
+    let rule = appsdk_table_engine::find_rule(SESSION_SLASH_PLAN_TABLE, |r| {
+        r.kind == req.kind
+            && m_opt(r.agent_is_busy, ctx.agent_is_busy)
+            && m_opt(r.has_effective_entries, has_effective)
+    })
+    .map_err(str::to_string)?
+    .ok_or_else(|| "SESSION_SLASH_PLAN_TABLE missing rule".to_string())?;
+
+    if rule.disposition == SlashPlanDisposition::RejectBusyCompact {
+        return Err("当前会话仍有运行中任务，请等待完成或先停止后再执行 /compact。".to_string());
+    }
+
+    Ok(ValidatedSessionSlash(Box::new(ValidatedSessionSlashBody {
+        agent_key,
+        args: req.args,
+        candidate_session_id: req.candidate_session_id,
+        disposition: rule.disposition,
+    })))
+}
+
+fn build_session_slash_mutation_plan(
+    ctx: &SessionSlashContext<'_>,
+    validated: ValidatedSessionSlash,
+) -> Result<AdmittedSessionSlashPlan, String> {
+    let v = *validated.0;
+    match v.disposition {
+        SlashPlanDisposition::RejectBusyCompact => {
+            Err("当前会话仍有运行中任务，请等待完成或先停止后再执行 /compact。".to_string())
+        }
+        SlashPlanDisposition::NoopEmptyCompact => {
+            Ok(AdmittedSessionSlashPlan(Box::new(AdmittedSessionSlashPlanBody {
+                mutation: SessionSlashMutationKind::Noop,
+                response_json: json!({
+                    "ok": true,
+                    "decision": {
+                        "kind": "slash_command",
+                        "command": "compact",
+                        "compactedCount": 0,
+                        "message": "当前会话暂无可压缩的上下文。",
+                    }
+                }),
+            })))
+        }
+        SlashPlanDisposition::ExecuteCompact => {
+            let effective: Vec<&JournalEntry> = ctx
+                .chat_history
+                .iter()
+                .filter(|e| is_effective_non_boundary_chat_entry(e))
+                .collect();
+            let compacted_count = effective.len();
+            let focus_note = v.args.trim().to_string();
+            let transcript: Vec<String> = effective
+                .iter()
+                .map(|e| {
+                    let role = e.data.get("role").and_then(Value::as_str).unwrap_or("system");
+                    let text = e
+                        .data
+                        .get("content")
+                        .or_else(|| e.data.get("text"))
+                        .and_then(Value::as_str)
+                        .unwrap_or("")
+                        .trim();
+                    let clipped: String = text.chars().take(1_200).collect();
+                    format!("[{role}] {clipped}")
+                })
+                .filter(|line| !line.trim().ends_with(']'))
+                .collect();
+            let focus_line = if focus_note.is_empty() {
+                String::new()
+            } else {
+                format!("\n压缩聚焦：{focus_note}")
+            };
+            let recent_checkpoints: Vec<String> = ctx
+                .all_tasks
+                .iter()
+                .filter(|t| t.agent_key.as_deref() == Some(v.agent_key.as_str()))
+                .flat_map(|t| t.checkpoints.iter())
+                .rev()
+                .take(5)
+                .map(|c| format!("- [{}] {} — {}", c.checkpoint_id, c.title, c.summary))
+                .collect();
+            let tail_excerpts: Vec<String> = transcript
+                .iter()
+                .rev()
+                .take(8)
+                .rev()
+                .map(|s| format!("- {}", s.chars().take(240).collect::<String>()))
+                .collect();
+            let mut parts = vec![format!(
+                "### 会话记忆本地压缩摘要（共合并 {compacted_count} 条记录）{focus_line}"
+            )];
+            if !recent_checkpoints.is_empty() {
+                parts.push(format!(
+                    "#### 最近任务 Checkpoint\n{}",
+                    recent_checkpoints.join("\n")
+                ));
+            }
+            if !tail_excerpts.is_empty() {
+                parts.push(format!("#### 最近会话摘要\n{}", tail_excerpts.join("\n")));
+            }
+            let summary = parts.join("\n\n");
+
+            let mut chat_entry_data = BTreeMap::new();
+            chat_entry_data.insert("role".into(), Value::String("assistant".into()));
+            chat_entry_data.insert("content".into(), Value::String(summary.clone()));
+            chat_entry_data.insert("isCompactionSummary".into(), Value::Bool(true));
+            chat_entry_data.insert("compactedCount".into(), Value::from(compacted_count as u64));
+            if !focus_note.is_empty() {
+                chat_entry_data.insert("focus".into(), Value::String(focus_note));
+            }
+
+            let clipped_summary: String = summary.chars().take(240).collect();
+            let shared_task_writes = ctx
+                .shared_main_tasks
+                .iter()
+                .map(|(tid, ckpt_id)| {
+                    let mut fold_data = BTreeMap::new();
+                    fold_data.insert("manualCompact".into(), Value::Bool(true));
+                    fold_data.insert("summary".into(), Value::String(clipped_summary.clone()));
+                    if let Some(cid) = ckpt_id {
+                        fold_data.insert("historyThroughId".into(), Value::String(cid.clone()));
+                    }
+                    SharedTaskCompactionWrite {
+                        task_id: tid.clone(),
+                        entry_data: fold_data,
+                    }
+                })
+                .collect();
+
+            let chat_broadcast = json!({
+                "agentKey": v.agent_key,
+                "isCompactionSummary": true,
+                "compactedCount": compacted_count,
+            });
+            let task_broadcast = json!({ "agentKey": v.agent_key, "compacted": true });
+            let response_json = json!({
+                "ok": true,
+                "decision": {
+                    "kind": "slash_command",
+                    "command": "compact",
+                    "compactedCount": compacted_count,
+                    "summary": summary,
+                    "message": format!("已压缩 {compacted_count} 条会话记录。"),
+                }
+            });
+            Ok(AdmittedSessionSlashPlan(Box::new(AdmittedSessionSlashPlanBody {
+                mutation: SessionSlashMutationKind::Compact {
+                    chat_entry_data,
+                    shared_task_writes,
+                    chat_broadcast,
+                    task_broadcast,
+                },
+                response_json,
+            })))
+        }
+        SlashPlanDisposition::ExecuteClear => {
+            let shared_ids: Vec<String> = ctx
+                .shared_main_tasks
+                .iter()
+                .map(|(tid, _)| tid.clone())
+                .collect();
+            let mut chat_entry_data = BTreeMap::new();
+            chat_entry_data.insert("clearedBy".into(), Value::String("slash_clear".into()));
+            Ok(AdmittedSessionSlashPlan(Box::new(AdmittedSessionSlashPlanBody {
+                mutation: SessionSlashMutationKind::ResetSession {
+                    stop_reason: "slash-clear",
+                    shared_task_ids_to_archive: shared_ids,
+                    chat_entry_kind: "chat.clear",
+                    chat_entry_data,
+                    chat_broadcast: json!({ "agentKey": v.agent_key, "cleared": true }),
+                    task_broadcast: json!({ "agentKey": v.agent_key, "cleared": true }),
+                },
+                response_json: json!({
+                    "ok": true,
+                    "decision": {
+                        "kind": "slash_command",
+                        "command": "clear",
+                        "message": "已清空当前会话上下文。",
+                    }
+                }),
+            })))
+        }
+        SlashPlanDisposition::ExecuteNewSession => {
+            let session_id = v.candidate_session_id.trim().to_string();
+            if session_id.is_empty() {
+                return Err("candidateSessionId must not be empty".to_string());
+            }
+            let shared_ids: Vec<String> = ctx
+                .shared_main_tasks
+                .iter()
+                .map(|(tid, _)| tid.clone())
+                .collect();
+            let title = v.args.trim().to_string();
+            let content = if title.is_empty() {
+                format!("新会话已开启（{session_id}）")
+            } else {
+                format!("新会话已开启：{title}（{session_id}）")
+            };
+            let mut chat_entry_data = BTreeMap::new();
+            chat_entry_data.insert("role".into(), Value::String("system".into()));
+            chat_entry_data.insert("isSessionBoundary".into(), Value::Bool(true));
+            chat_entry_data.insert("sessionId".into(), Value::String(session_id.clone()));
+            if !title.is_empty() {
+                chat_entry_data.insert("sessionTitle".into(), Value::String(title.clone()));
+            }
+            chat_entry_data.insert("content".into(), Value::String(content.clone()));
+            Ok(AdmittedSessionSlashPlan(Box::new(AdmittedSessionSlashPlanBody {
+                mutation: SessionSlashMutationKind::ResetSession {
+                    stop_reason: "slash-new-session",
+                    shared_task_ids_to_archive: shared_ids,
+                    chat_entry_kind: "chat.session_new",
+                    chat_entry_data,
+                    chat_broadcast: json!({
+                        "agentKey": v.agent_key,
+                        "sessionId": session_id,
+                        "newSession": true,
+                    }),
+                    task_broadcast: json!({ "agentKey": v.agent_key, "newSession": true }),
+                },
+                response_json: json!({
+                    "ok": true,
+                    "decision": {
+                        "kind": "slash_command",
+                        "command": "new",
+                        "sessionId": session_id,
+                        "sessionTitle": (!title.is_empty()).then_some(title),
+                        "message": content,
+                    }
+                }),
+            })))
+        }
+    }
+}
+
+/// Compile-time wired S6 session slash command planner (`S6SessionSlashPlan`).
+#[compile_chips(typed)]
+pub fn s6_session_slash_plan<'a>(
+) -> impl CompositeChip<SessionSlashContext<'a>, SessionSlashPlanRequest, AdmittedSessionSlashPlan> + 'a
+{
+    StaticChain::bind_chips(
+        "S6SessionSlashPlan",
+        "session_slash_plan_request",
+        "admitted_session_slash_plan",
+        [
+            Chip::new(
+                "ValidateSessionSlashPreconditions",
+                "session_slash_plan_request",
+                "validated_session_slash",
+                Effect::Pure,
+                validate_session_slash_preconditions,
+            ),
+            Chip::new(
+                "BuildSessionSlashMutationPlan",
+                "validated_session_slash",
+                "admitted_session_slash_plan",
+                Effect::Pure,
+                build_session_slash_mutation_plan,
+            ),
+        ],
+    )
+}
+
+// ---------------------------------------------------------------------------
+// 2. S6IntakeSettlement:
+//    AuthorizeIntakeSettlement -> BuildIntakeSettlementPlan
+// ---------------------------------------------------------------------------
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct IntakeFakeClassifyRule {
+    has_question_mark: bool,
+    has_special_tag: Option<bool>,
+    answer_directly: bool,
+}
+
+// @table:decisions module=s6_intake_settlement object=IntakeFakeClassify
+const INTAKE_FAKE_CLASSIFY_TABLE: &[IntakeFakeClassifyRule] = &[
+    IntakeFakeClassifyRule {
+        has_question_mark: false,
+        has_special_tag: None,
+        answer_directly: false,
+    },
+    IntakeFakeClassifyRule {
+        has_question_mark: true,
+        has_special_tag: Some(true),
+        answer_directly: false,
+    },
+    IntakeFakeClassifyRule {
+        has_question_mark: true,
+        has_special_tag: Some(false),
+        answer_directly: true,
+    },
+];
+
+/// Pure table-driven fake-provider intake classification (`INTAKE_FAKE_CLASSIFY_TABLE`).
+pub fn evaluate_fake_intake_parse_result(text: &str) -> IntakeParseResult {
+    let has_q = text.contains(['?', '？']);
+    let has_tag = text.contains("[retry]") || text.contains("[ask]");
+    let answer_directly = appsdk_table_engine::find_rule(INTAKE_FAKE_CLASSIFY_TABLE, |r| {
+        r.has_question_mark == has_q && r.has_special_tag.is_none_or(|v| v == has_tag)
+    })
+    .ok()
+    .flatten()
+    .is_some_and(|r| r.answer_directly);
+
+    IntakeParseResult {
+        decision: if answer_directly {
+            ExplicitIntakeDecision::Answer {
+                answer: format!("已直接回答：{text}"),
+            }
+        } else {
+            ExplicitIntakeDecision::Dispatch {
+                title: text.chars().take(60).collect(),
+                directive: text.to_string(),
+                target_agent_key: None,
+            }
+        },
+        session_title: None,
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct IntakeRepairTriggerRule {
+    is_invalid_decision: bool,
+    is_unsteerable_route_task: Option<bool>,
+    reason: Option<&'static str>,
+}
+
+// @table:decisions module=s6_intake_settlement object=IntakeRepairTrigger
+const INTAKE_REPAIR_TRIGGER_TABLE: &[IntakeRepairTriggerRule] = &[
+    IntakeRepairTriggerRule {
+        is_invalid_decision: true,
+        is_unsteerable_route_task: None,
+        reason: Some("上一轮输出不符合 JSON 路由协议：不得输出自然语言前后缀、解释或 <tool_call>，必须仅输出唯一合法 JSON 决策对象。"),
+    },
+    IntakeRepairTriggerRule {
+        is_invalid_decision: false,
+        is_unsteerable_route_task: Some(true),
+        reason: Some("上一轮 route_task 选择了不存在或 steerable=no（非当前入口拥有）的任务 ID。严禁转向隐式编排或子任务；若需变更进行中的 Swarm 需求或约束，请直接输出 `dispatch`（由显式入口或全局协调员立即接单并转达）或仅选择 `steerable=yes` 的本入口任务。"),
+    },
+    IntakeRepairTriggerRule {
+        is_invalid_decision: false,
+        is_unsteerable_route_task: Some(false),
+        reason: None,
+    },
+];
+
+/// Evaluates whether a raw intake parse result requires a 1-round JSON repair prompt.
+pub fn evaluate_intake_repair_need(
+    agent: Option<&CanonicalAgentKey>,
+    parsed: &IntakeParseResult,
+    tasks: &HashMap<String, TaskSnapshot>,
+) -> Option<&'static str> {
+    let is_invalid = matches!(
+        parsed.decision,
+        ExplicitIntakeDecision::Rejected(IntakeFailure::InvalidDecision)
+    );
+    let is_unsteerable = match (&parsed.decision, agent) {
+        (ExplicitIntakeDecision::RouteTask { task_id, .. }, Some(a)) => tasks
+            .get(task_id)
+            .is_none_or(|t| !can_steer(a, t)),
+        _ => false,
+    };
+    appsdk_table_engine::find_rule(INTAKE_REPAIR_TRIGGER_TABLE, |r| {
+        r.is_invalid_decision == is_invalid
+            && r.is_unsteerable_route_task.is_none_or(|v| v == is_unsteerable)
+    })
+    .ok()
+    .flatten()
+    .and_then(|r| r.reason)
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct IntakeSettlementMetaRule {
+    has_matched_task: bool,
+    is_fake_provider: Option<bool>,
+    is_global_agent: Option<bool>,
+    evict_unrelated_checkpoints: bool,
+    derive_auto_name: bool,
+    rename_unlocked_project: bool,
+}
+
+// @table:decisions module=s6_intake_settlement object=IntakeSettlementRoute
+const INTAKE_SETTLEMENT_META_TABLE: &[IntakeSettlementMetaRule] = &[
+    IntakeSettlementMetaRule {
+        has_matched_task: true,
+        is_fake_provider: None,
+        is_global_agent: None,
+        evict_unrelated_checkpoints: false,
+        derive_auto_name: false,
+        rename_unlocked_project: false,
+    },
+    IntakeSettlementMetaRule {
+        has_matched_task: false,
+        is_fake_provider: Some(true),
+        is_global_agent: Some(true),
+        evict_unrelated_checkpoints: false,
+        derive_auto_name: true,
+        rename_unlocked_project: false,
+    },
+    IntakeSettlementMetaRule {
+        has_matched_task: false,
+        is_fake_provider: Some(true),
+        is_global_agent: Some(false),
+        evict_unrelated_checkpoints: false,
+        derive_auto_name: true,
+        rename_unlocked_project: true,
+    },
+    IntakeSettlementMetaRule {
+        has_matched_task: false,
+        is_fake_provider: Some(false),
+        is_global_agent: Some(true),
+        evict_unrelated_checkpoints: true,
+        derive_auto_name: true,
+        rename_unlocked_project: false,
+    },
+    IntakeSettlementMetaRule {
+        has_matched_task: false,
+        is_fake_provider: Some(false),
+        is_global_agent: Some(false),
+        evict_unrelated_checkpoints: true,
+        derive_auto_name: true,
+        rename_unlocked_project: true,
+    },
+];
+
+/// Read-only context supplied to `S6IntakeSettlement`.
+pub struct IntakeSettlementContext<'a> {
+    pub tasks: &'a HashMap<String, TaskSnapshot>,
+    pub project_cwds: &'a HashMap<String, String>,
+    pub is_active_ceo_node: bool,
+    pub is_fake_provider: bool,
+}
+
+#[derive(Debug, Clone)]
+pub struct IntakeSettlementRequestBody {
+    pub agent: CanonicalAgentKey,
+    pub user_text: String,
+    pub images: Vec<ImageAttachment>,
+    pub chosen_provider: Option<String>,
+    pub delivery_event_id: Option<String>,
+    pub parsed: IntakeParseResult,
+}
+
+/// Compact hot-port request (`8B`) entering `S6IntakeSettlement`.
+#[derive(Debug, Clone)]
+pub struct IntakeSettlementRequest(pub Box<IntakeSettlementRequestBody>);
+
+#[derive(Debug, Clone)]
+pub struct AuthorizedIntakeSettlementBody {
+    pub req: IntakeSettlementRequestBody,
+    pub matched_task_id: Option<String>,
+    pub target_project_cwd: Option<String>,
+    pub own_project_cwd: Option<String>,
+}
+
+/// Boxed intermediate port (`8B`) emitted by `AuthorizeIntakeSettlement`.
+#[derive(Debug, Clone)]
+pub struct AuthorizedIntakeSettlement(pub Box<AuthorizedIntakeSettlementBody>);
+
+/// Typed host side-effect action emitted by `S6IntakeSettlement`.
+#[derive(Debug, Clone)]
+pub enum IntakeSettlementAction {
+    Answer {
+        answer: String,
+        auto_project_name: Option<String>,
+    },
+    RouteProject {
+        target_project_id: String,
+        target_explicit_agent: String,
+        forwarded_user_chat: String,
+        system_ack_chat: &'static str,
+        task_input: TaskCreateInput,
+    },
+    RelayAskUser {
+        task_input: TaskCreateInput,
+        ask_user_args: BTreeMap<String, Value>,
+    },
+    DispatchLocal {
+        task_input: TaskCreateInput,
+    },
+    SteerExistingTask {
+        task_id: String,
+        directive: String,
+    },
+}
+
+#[derive(Debug, Clone)]
+pub struct AdmittedIntakeSettlementBody {
+    pub eff_agent_key: String,
+    pub own_project_id: String,
+    pub user_chat_task_id: Option<String>,
+    pub evict_unrelated_checkpoints: bool,
+    pub auto_project_name: Option<String>,
+    pub rename_own_project_to: Option<String>,
+    pub action: IntakeSettlementAction,
+}
+
+/// Output port (`8B`) emitted by `S6IntakeSettlement`.
+#[derive(Debug, Clone)]
+pub struct AdmittedIntakeSettlement(pub Box<AdmittedIntakeSettlementBody>);
+
+/// Pure planner for direct `route_to_project_explicit` calls sharing the exact same cross-project
+/// encapsulation contract as `S6IntakeSettlement`.
+pub fn plan_cross_project_explicit_dispatch(
+    eff_agent: &str,
+    target_project_id: &str,
+    target_project_cwd: Option<String>,
+    directive: &str,
+    images: Vec<ImageAttachment>,
+    provider_id: Option<String>,
+) -> Result<(String, String, &'static str, TaskCreateInput), KernelError> {
+    let agent = chat_agent(eff_agent)?;
+    allow_project_route(&agent, target_project_id, target_project_cwd.is_some())?;
+    let target_explicit = agent_key_for_project(target_project_id, ConsoleAgentRole::Explicit);
+    let caller_label = display_name_for_agent_key(&agent.canonical);
+    let forwarded_user_chat = format!("[来自 {caller_label} 路由] {directive}");
+    let task_input = TaskCreateInput {
+        title: directive.chars().take(60).collect(),
+        directive: directive.to_string(),
+        project_id: Some(target_project_id.to_string()),
+        creator_id: Some(agent.canonical.clone()),
+        initial_owner: Some(target_explicit.clone()),
+        agent_key: Some(target_explicit.clone()),
+        workspace_cwd: target_project_cwd,
+        provider_id,
+        images,
+        ..Default::default()
+    };
+    Ok((
+        target_explicit,
+        forwarded_user_chat,
+        "已交给目标项目的显式助手处理。",
+        task_input,
+    ))
+}
+
+fn authorize_intake_settlement(
+    ctx: &IntakeSettlementContext<'_>,
+    req_box: IntakeSettlementRequest,
+) -> Result<AuthorizedIntakeSettlement, String> {
+    let req = *req_box.0;
+    let matched_task = match &req.parsed.decision {
+        ExplicitIntakeDecision::RouteTask { task_id, .. } => ctx.tasks.get(task_id),
+        _ => None,
+    };
+    let target_project_cwd = match &req.parsed.decision {
+        ExplicitIntakeDecision::RouteProject { project_id, .. } => {
+            ctx.project_cwds.get(project_id).cloned()
+        }
+        _ => None,
+    };
+    authorize_intake(
+        &req.agent,
+        &req.parsed.decision,
+        matched_task,
+        target_project_cwd.is_some(),
+        ctx.is_active_ceo_node,
+    )
+    .map_err(|e| KernelError::from(e).to_string())?;
+
+    let own_project_cwd = ctx.project_cwds.get(&req.agent.project_id).cloned();
+    let matched_task_id = matched_task.map(|t| t.task_id.clone());
+
+    Ok(AuthorizedIntakeSettlement(Box::new(
+        AuthorizedIntakeSettlementBody {
+            req,
+            matched_task_id,
+            target_project_cwd,
+            own_project_cwd,
+        },
+    )))
+}
+
+fn build_intake_settlement_plan(
+    ctx: &IntakeSettlementContext<'_>,
+    auth_box: AuthorizedIntakeSettlement,
+) -> Result<AdmittedIntakeSettlement, String> {
+    let auth = *auth_box.0;
+    let req = auth.req;
+    let has_matched_task = auth.matched_task_id.is_some();
+    let m_opt = |opt: Option<bool>, actual: bool| opt.is_none_or(|v| v == actual);
+
+    let meta_rule = appsdk_table_engine::find_rule(INTAKE_SETTLEMENT_META_TABLE, |r| {
+        r.has_matched_task == has_matched_task
+            && m_opt(r.is_fake_provider, ctx.is_fake_provider)
+            && m_opt(r.is_global_agent, req.agent.is_global)
+    })
+    .map_err(str::to_string)?
+    .ok_or_else(|| "INTAKE_SETTLEMENT_META_TABLE missing rule".to_string())?;
+
+    let auto_project_name = if meta_rule.derive_auto_name {
+        derive_auto_project_name(
+            req.parsed.session_title.as_deref(),
+            None,
+            &req.user_text,
+        )
+    } else {
+        None
+    };
+    let rename_own_project_to = if meta_rule.rename_unlocked_project {
+        auto_project_name.clone()
+    } else {
+        None
+    };
+
+    let eff_agent_key = req.agent.canonical.clone();
+    let own_project_id = req.agent.project_id.clone();
+
+    let action = match req.parsed.decision {
+        ExplicitIntakeDecision::Answer { answer } => IntakeSettlementAction::Answer {
+            answer,
+            auto_project_name: auto_project_name.clone(),
+        },
+        ExplicitIntakeDecision::RouteProject { project_id, .. } => {
+            let (target_explicit, forwarded_user_chat, system_ack_chat, task_input) =
+                plan_cross_project_explicit_dispatch(
+                    &eff_agent_key,
+                    &project_id,
+                    auth.target_project_cwd,
+                    &req.user_text,
+                    req.images,
+                    req.chosen_provider,
+                )
+                .map_err(|e| e.to_string())?;
+            IntakeSettlementAction::RouteProject {
+                target_project_id: project_id,
+                target_explicit_agent: target_explicit,
+                forwarded_user_chat,
+                system_ack_chat,
+                task_input,
+            }
+        }
+        ExplicitIntakeDecision::Relay { args } => {
+            let task_input = TaskCreateInput {
+                title: req.user_text.chars().take(60).collect(),
+                directive: req.user_text,
+                project_id: Some(own_project_id.clone()),
+                agent_key: Some(eff_agent_key.clone()),
+                initial_owner: Some(eff_agent_key.clone()),
+                provider_id: req.chosen_provider,
+                images: req.images,
+                ..Default::default()
+            };
+            IntakeSettlementAction::RelayAskUser {
+                task_input,
+                ask_user_args: args,
+            }
+        }
+        ExplicitIntakeDecision::Dispatch { title, .. } => {
+            let task_input = TaskCreateInput {
+                title,
+                directive: req.user_text,
+                workspace_cwd: auth.own_project_cwd,
+                project_id: Some(own_project_id.clone()),
+                creator_id: Some("user".to_string()),
+                initial_owner: Some(eff_agent_key.clone()),
+                agent_key: Some(eff_agent_key.clone()),
+                provider_id: req.chosen_provider,
+                images: req.images,
+                delivery_event_id: req.delivery_event_id,
+                ..Default::default()
+            };
+            IntakeSettlementAction::DispatchLocal { task_input }
+        }
+        ExplicitIntakeDecision::RouteTask { task_id, .. } => {
+            IntakeSettlementAction::SteerExistingTask {
+                task_id,
+                directive: req.user_text,
+            }
+        }
+        ExplicitIntakeDecision::Rejected(reason) => {
+            return Err(KernelError::from(reason).to_string());
+        }
+    };
+
+    Ok(AdmittedIntakeSettlement(Box::new(
+        AdmittedIntakeSettlementBody {
+            eff_agent_key,
+            own_project_id,
+            user_chat_task_id: auth.matched_task_id,
+            evict_unrelated_checkpoints: meta_rule.evict_unrelated_checkpoints,
+            auto_project_name,
+            rename_own_project_to,
+            action,
+        },
+    )))
+}
+
+/// Compile-time wired S6 intake classification settlement chip (`S6IntakeSettlement`).
+#[compile_chips(typed)]
+pub fn s6_intake_settlement<'a>(
+) -> impl CompositeChip<IntakeSettlementContext<'a>, IntakeSettlementRequest, AdmittedIntakeSettlement> + 'a
+{
+    StaticChain::bind_chips(
+        "S6IntakeSettlement",
+        "intake_settlement_request",
+        "admitted_intake_settlement",
+        [
+            Chip::new(
+                "AuthorizeIntakeSettlement",
+                "intake_settlement_request",
+                "authorized_intake_settlement",
+                Effect::Pure,
+                authorize_intake_settlement,
+            ),
+            Chip::new(
+                "BuildIntakeSettlementPlan",
+                "authorized_intake_settlement",
+                "admitted_intake_settlement",
+                Effect::Pure,
+                build_intake_settlement_plan,
+            ),
+        ],
+    )
+}
+
+// ---------------------------------------------------------------------------
+// 3. Pure Intake Prompt, Context-Reference & Timeout Backoff Operators
+// ---------------------------------------------------------------------------
+
+/// Compact workspace project descriptor passed into `build_intake_context_reference_pure`.
+#[derive(Debug, Clone, Copy)]
+pub struct IntakeWorkspaceProjectFact<'a> {
+    pub workspace_name: &'a str,
+    pub project_id: &'a str,
+    pub project_name: &'a str,
+    pub cwd: &'a str,
+    pub machine_id: Option<&'a str>,
+}
+
+/// Pure timeout step expansion for consecutive first-response timeouts during intake classification.
+pub fn effective_intake_first_response_timeout_ms(
+    base_timeout_ms: u64,
+    timeout_streak: usize,
+) -> u64 {
+    if base_timeout_ms == 0 || timeout_streak == 0 {
+        return base_timeout_ms;
+    }
+    let step = (base_timeout_ms / 2).max(1);
+    let max_cap = base_timeout_ms
+        .saturating_mul(2)
+        .min(120_000)
+        .max(base_timeout_ms);
+    base_timeout_ms
+        .saturating_add(step.saturating_mul(timeout_streak as u64))
+        .min(max_cap)
+}
+
+/// Pure Two-Tier Intake Router system prompt builder scoped by `lookup_scope_visibility`.
+pub fn build_intake_system_prompt(agent_key: &str) -> String {
+    let vis = lookup_scope_visibility(ConsoleAgentRole::from_agent_key(agent_key));
+    let own_proj = project_id_from_agent_key(agent_key);
+    let global_implicit = default_implicit_agent_for_project(DEFAULT_GLOBAL_PROJECT_ID);
+    let role_routing_rule = if vis.can_route_cross_project {
+        format!(
+            "- CEO ROUTING DISCIPLINE: You are the Global Control Center Node CEO (`{DEFAULT_CEO_AGENT_KEY}`, a central coordination hub, NOT a concrete code project). Your job is to route project-scoped work to that project's Explicit Agent via `route_project`, NOT to execute project work on `{global_implicit}`. Check Available Projects, Recent Conversation, and Historical Tasks (especially their `projectId`). If the user's request targets, continues, reviews, commits, or follows up on work belonging to ANY registered project -> return {{\"kind\":\"route_project\",\"projectId\":\"<id>\",\"directive\":\"...\",\"sessionTitle\":\"...\"}}. Only use `dispatch` (which runs on `{global_implicit}`) for genuinely global or multi-project coordination that does not belong to a single registered project."
+        )
+    } else {
+        format!(
+            "- PROJECT EXPLICIT ISOLATION: You are strictly scoped to project '{own_proj}'. NEVER emit `route_project` or redirect user requests to any other project; ALWAYS handle or dispatch strictly within your own project."
+        )
+    };
+    let approval_fields = HUMAN_APPROVAL_BRIEF_FIELDS_TABLE
+        .iter()
+        .map(|spec| format!(r#""{}":"...""#, spec.arg_key))
+        .collect::<Vec<_>>()
+        .join(",");
+
+    format!(
+        "You are the Two-Tier Intake Router of HumanAgent ({agent_key}). Output ONLY a single valid raw JSON object (no surrounding prose, no markdown fences, NEVER emit <tool_call>). ALWAYS include \"sessionTitle\": \"<4-14字简短中文会话/项目名>\" summarizing the current conversation/checkpoint topic.\n\
+         PRIORITY RULE: The user's latest message is ALWAYS the top-priority command. Explicit/CEO agents support CONCURRENT multi-request dispatch: whenever the user sends a new or independent request (even while another task is running in the same project, or even if the message starts with \"继续...\"), default to `dispatch` so Explicit handles and dispatches it independently without hijacking unrelated running tasks.\n\
+         MID-FLIGHT SWARM / REQUIREMENT CHANGES: If the user adds a constraint, changes a requirement, or corrects ongoing execution (e.g., headless test mode, forbidding focus stealing, scope changes), NEVER emit `route_task` with a `steerable=no` taskId (such as internal implicit orchestrator, `worker`, `planner`, or `reviewer`). Either emit `route_task(action=\"steer\")` targeting THIS agent's own `steerable=yes` task, OR emit `dispatch` to THIS agent so Explicit/CEO immediately wakes up, replies to the user first, and propagates the updated constraint to the Swarm.\n\
+         {role_routing_rule}\n\
+         - If request needs execution or routing/dispatch within this agent's own scope (DEFAULT for all actionable user requests) -> {{\"kind\":\"dispatch\",\"title\":\"...\",\"directive\":\"...\",\"sessionTitle\":\"...\"}}\n\
+         - Only if user explicitly asks to cancel/correct a specific running task with `steerable=yes` -> {{\"kind\":\"route_task\",\"taskId\":\"<id>\",\"action\":\"steer\",\"directive\":\"...\",\"sessionTitle\":\"...\"}}\n\
+         - If pure general Q&A with NO tool/file needed -> {{\"kind\":\"answer\",\"answer\":\"...\",\"sessionTitle\":\"...\"}}\n\
+         - Only when human input is required, explicitly request ask.user: {{\"kind\":\"relay\",\"ask.user\":{{\"question\":\"...\",\"options\":[\"...\",\"...\"],{approval_fields}}},\"sessionTitle\":\"...\"}}. Fill every field yourself with 2-4 actionable options."
+    )
+}
+
+/// Pure `<intake-context-reference>` builder enforcing project isolation, session boundaries,
+/// cutoff timestamps, and `steerable=yes|no` ownership tags without any runtime IO.
+pub fn build_intake_context_reference_pure(
+    agent_key: &str,
+    workspace_projects: &[IntakeWorkspaceProjectFact<'_>],
+    chat_entries: &[JournalEntry],
+    tasks: &[TaskSnapshot],
+    cutoff_ts: Option<&str>,
+    session_boundary_ts: Option<&str>,
+) -> String {
+    let vis = lookup_scope_visibility(ConsoleAgentRole::from_agent_key(agent_key));
+    let own_proj = project_id_from_agent_key(agent_key);
+
+    let proj_lines: Vec<String> = workspace_projects
+        .iter()
+        .filter(|p| vis.can_see_foreign_projects || p.project_id == own_proj)
+        .map(|p| {
+            let machine_tag = p
+                .machine_id
+                .filter(|m| !m.trim().is_empty())
+                .map(|m| format!(" machine={m}"))
+                .unwrap_or_default();
+            format!(
+                "- workspace={} projectId={} name={} cwd={}{}",
+                p.workspace_name, p.project_id, p.project_name, p.cwd, machine_tag
+            )
+        })
+        .collect();
+
+    let recent_chat_lines: Vec<String> = chat_entries
+        .iter()
+        .filter(|e| is_effective_non_boundary_chat_entry(e))
+        .rev()
+        .take(INTAKE_RECENT)
+        .collect::<Vec<_>>()
+        .into_iter()
+        .rev()
+        .filter_map(|e| {
+            let role = e.data.get("role").and_then(Value::as_str).unwrap_or("user");
+            let text = e
+                .data
+                .get("content")
+                .or_else(|| e.data.get("text"))
+                .and_then(Value::as_str)?
+                .trim();
+            if text.is_empty() {
+                return None;
+            }
+            let clipped: String = text.chars().take(INTAKE_CHARS).collect();
+            let tid = e
+                .data
+                .get("taskId")
+                .and_then(Value::as_str)
+                .map(|id| format!(" taskId={id}"))
+                .unwrap_or_default();
+            Some(format!("> - [{role}{tid}] {clipped}"))
+        })
+        .collect();
+
+    let cutoff_dt = cutoff_ts.and_then(|ts| chrono::DateTime::parse_from_rfc3339(ts).ok());
+    let boundary_dt =
+        session_boundary_ts.and_then(|ts| chrono::DateTime::parse_from_rfc3339(ts).ok());
+
+    let filtered_tasks = tasks.iter().filter(|snap| {
+        if let Some(c_ts) = cutoff_ts {
+            if let (Some(c_dt), Ok(t_dt)) =
+                (cutoff_dt, chrono::DateTime::parse_from_rfc3339(&snap.created_at))
+            {
+                t_dt < c_dt
+            } else {
+                snap.created_at.as_str() < c_ts
+            }
+        } else if let Some(b_ts) = session_boundary_ts {
+            if let (Some(b_dt), Ok(t_dt)) =
+                (boundary_dt, chrono::DateTime::parse_from_rfc3339(&snap.updated_at))
+            {
+                t_dt >= b_dt
+            } else {
+                snap.updated_at.as_str() >= b_ts
+            }
+        } else {
+            true
+        }
+    });
+
+    let parsed_agent = chat_agent(agent_key).ok();
+    let task_lines: Vec<String> = filtered_tasks
+        .take(INTAKE_TASKS)
+        .enumerate()
+        .map(|(idx, snap)| {
+            let ts = if snap.updated_at.len() >= 16 {
+                snap.updated_at[..16].replace('T', " ")
+            } else {
+                snap.updated_at.clone()
+            };
+            let weight = if idx == 0 {
+                "最近·高权重"
+            } else if idx <= 2 {
+                "较近·中权重"
+            } else {
+                "更早·低权重"
+            };
+            let t_proj = snap
+                .project_id
+                .as_deref()
+                .unwrap_or(DEFAULT_GLOBAL_PROJECT_ID);
+            let owner = snap.agent_key.as_deref().unwrap_or("-");
+            let steerable = if parsed_agent.as_ref().is_some_and(|a| can_steer(a, snap)) {
+                "yes"
+            } else {
+                "no"
+            };
+            format!(
+                "> - [{} | {} | projectId={} | owner={} | steerable={} | {} | {:?}] {}",
+                weight, ts, t_proj, owner, steerable, snap.task_id, snap.status, snap.title
+            )
+        })
+        .collect();
+
+    format!(
+        "<intake-context-reference>\nAvailable Projects:\n{}\n\nRecent Conversation (for resolving references like \"刚才的任务\" / \"继续\"):\n{}\n\nHistorical Tasks (Reference Only, sorted newest first):\n{}\n</intake-context-reference>",
+        if proj_lines.is_empty() {
+            "(none)".into()
+        } else {
+            proj_lines.join("\n")
+        },
+        if recent_chat_lines.is_empty() {
+            "(none)".into()
+        } else {
+            recent_chat_lines.join("\n")
+        },
+        if task_lines.is_empty() {
+            "(none)".into()
+        } else {
+            task_lines.join("\n")
+        },
+    )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use ha_types::{default_explicit_agent_for_project, TaskStage, TaskStatus};
+
+    fn sample_task(task_id: &str, project_id: &str, agent_key: &str, status: TaskStatus) -> TaskSnapshot {
+        serde_json::from_value(json!({
+            "taskId": task_id,
+            "title": format!("Task {task_id}"),
+            "directive": "run",
+            "projectId": project_id,
+            "creatorId": "user",
+            "agentKey": agent_key,
+            "currentOwner": agent_key,
+            "ownerEpoch": 1,
+            "status": status,
+            "stage": TaskStage::Executing,
+            "createdAt": "2026-12-15T00:00:00Z",
+            "updatedAt": "2026-12-15T00:05:00Z"
+        }))
+        .unwrap()
+    }
+
+    #[test]
+    fn inspect_and_wiring_for_s6_slash_and_settlement_chips() {
+        let slash_insp = s6_session_slash_plan().inspect();
+        assert_eq!(slash_insp.graph.id, "S6SessionSlashPlan");
+        assert_eq!(
+            slash_insp
+                .execution
+                .iter()
+                .map(|s| s.chip.as_str())
+                .collect::<Vec<_>>(),
+            [
+                "ValidateSessionSlashPreconditions",
+                "BuildSessionSlashMutationPlan",
+            ]
+        );
+        pipeline_runtime::graph_topology(&slash_insp.graph).unwrap();
+
+        let settle_insp = s6_intake_settlement().inspect();
+        assert_eq!(settle_insp.graph.id, "S6IntakeSettlement");
+        assert_eq!(
+            settle_insp
+                .execution
+                .iter()
+                .map(|s| s.chip.as_str())
+                .collect::<Vec<_>>(),
+            ["AuthorizeIntakeSettlement", "BuildIntakeSettlementPlan"]
+        );
+        pipeline_runtime::graph_topology(&settle_insp.graph).unwrap();
+    }
+
+    #[test]
+    fn s6_session_slash_plan_covers_busy_noop_compact_clear_and_new() {
+        let exp = default_explicit_agent_for_project("proj-s6");
+        let entry = JournalEntry {
+            seq: 1,
+            ts: "2026-12-15T00:00:00Z".into(),
+            kind: "chat.message".into(),
+            data: BTreeMap::from([
+                ("role".into(), json!("user")),
+                ("content".into(), json!("请审计状态机")),
+            ]),
+        };
+
+        // 1. Busy /compact fails closed
+        let busy_ctx = SessionSlashContext {
+            chat_history: std::slice::from_ref(&entry),
+            all_tasks: &[],
+            shared_main_tasks: &[],
+            agent_is_busy: true,
+        };
+        let err = s6_session_slash_plan()
+            .run(
+                &busy_ctx,
+                SessionSlashPlanRequest {
+                    agent_key: exp.clone(),
+                    kind: ChatSlashCommandKind::Compact,
+                    args: String::new(),
+                    candidate_session_id: "sess-1".into(),
+                },
+            )
+            .unwrap_err();
+        assert!(err.contains("/compact"), "{err}");
+
+        // 2. Idle /compact builds summary & shared main task fold plans
+        let shared = vec![("task-main-1".to_string(), Some("ckpt-9".to_string()))];
+        let idle_ctx = SessionSlashContext {
+            chat_history: std::slice::from_ref(&entry),
+            all_tasks: &[],
+            shared_main_tasks: &shared,
+            agent_is_busy: false,
+        };
+        let compacted = s6_session_slash_plan()
+            .run(
+                &idle_ctx,
+                SessionSlashPlanRequest {
+                    agent_key: exp.clone(),
+                    kind: ChatSlashCommandKind::Compact,
+                    args: "聚焦本体收敛".into(),
+                    candidate_session_id: "sess-1".into(),
+                },
+            )
+            .unwrap();
+        assert_eq!(compacted.0.response_json["decision"]["compactedCount"], 1);
+        match &compacted.0.mutation {
+            SessionSlashMutationKind::Compact {
+                shared_task_writes, ..
+            } => {
+                assert_eq!(shared_task_writes.len(), 1);
+                assert_eq!(shared_task_writes[0].task_id, "task-main-1");
+            }
+            other => panic!("expected Compact, got {other:?}"),
+        }
+
+        // 3. /new builds session boundary entry with title
+        let new_plan = s6_session_slash_plan()
+            .run(
+                &idle_ctx,
+                SessionSlashPlanRequest {
+                    agent_key: exp,
+                    kind: ChatSlashCommandKind::New,
+                    args: "Wave2 推进".into(),
+                    candidate_session_id: "sess-abcd1234".into(),
+                },
+            )
+            .unwrap();
+        assert_eq!(new_plan.0.response_json["decision"]["sessionId"], "sess-abcd1234");
+        assert_eq!(new_plan.0.response_json["decision"]["sessionTitle"], "Wave2 推进");
+    }
+
+    #[test]
+    fn s6_intake_settlement_authorizes_and_plans_dispatch_route_project_and_repair() {
+        let ceo = chat_agent(DEFAULT_CEO_AGENT_KEY).unwrap();
+        let exp = chat_agent(&default_explicit_agent_for_project("proj-a")).unwrap();
+        let imp_key = default_implicit_agent_for_project("proj-a");
+
+        let mut tasks = HashMap::new();
+        tasks.insert(
+            "t-imp".into(),
+            sample_task("t-imp", "proj-a", &imp_key, TaskStatus::Running),
+        );
+        let mut cwds = HashMap::new();
+        cwds.insert("proj-a".into(), "/tmp/proj-a".into());
+
+        // Repair trigger detects unsteerable :implicit target on RouteTask
+        let bad_parse = IntakeParseResult {
+            decision: ExplicitIntakeDecision::RouteTask {
+                task_id: "t-imp".into(),
+                action: "steer".into(),
+                directive: "hijack".into(),
+            },
+            session_title: None,
+        };
+        assert!(evaluate_intake_repair_need(Some(&exp), &bad_parse, &tasks).is_some());
+
+        // CEO cross-project route_project lands on target `<proj>:explicit`
+        let ctx = IntakeSettlementContext {
+            tasks: &tasks,
+            project_cwds: &cwds,
+            is_active_ceo_node: true,
+            is_fake_provider: false,
+        };
+        let route_proj = s6_intake_settlement()
+            .run(
+                &ctx,
+                IntakeSettlementRequest(Box::new(IntakeSettlementRequestBody {
+                    agent: ceo,
+                    user_text: "修复 proj-a 缓存".into(),
+                    images: Vec::new(),
+                    chosen_provider: Some("prov-1".into()),
+                    delivery_event_id: Some("ev-99".into()),
+                    parsed: IntakeParseResult {
+                        decision: ExplicitIntakeDecision::RouteProject {
+                            project_id: "proj-a".into(),
+                            directive: "修复 proj-a 缓存".into(),
+                            reason: None,
+                        },
+                        session_title: Some("缓存修复".into()),
+                    },
+                })),
+            )
+            .unwrap();
+        assert!(route_proj.0.evict_unrelated_checkpoints);
+        assert!(route_proj.0.rename_own_project_to.is_none());
+        match &route_proj.0.action {
+            IntakeSettlementAction::RouteProject {
+                target_project_id,
+                target_explicit_agent,
+                task_input,
+                ..
+            } => {
+                assert_eq!(target_project_id, "proj-a");
+                assert_eq!(target_explicit_agent, &exp.canonical);
+                assert_eq!(task_input.workspace_cwd.as_deref(), Some("/tmp/proj-a"));
+            }
+            other => panic!("expected RouteProject, got {other:?}"),
+        }
+
+        // Project Explicit CANNOT emit route_project (fails closed in AuthorizeIntakeSettlement)
+        let forbidden = s6_intake_settlement().run(
+            &ctx,
+            IntakeSettlementRequest(Box::new(IntakeSettlementRequestBody {
+                agent: exp,
+                user_text: "跨项目越权".into(),
+                images: Vec::new(),
+                chosen_provider: None,
+                delivery_event_id: None,
+                parsed: IntakeParseResult {
+                    decision: ExplicitIntakeDecision::RouteProject {
+                        project_id: "proj-a".into(),
+                        directive: "x".into(),
+                        reason: None,
+                    },
+                    session_title: None,
+                },
+            })),
+        );
+        assert!(forbidden.is_err());
+    }
+}
