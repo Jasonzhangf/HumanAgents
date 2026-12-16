@@ -460,6 +460,7 @@ impl KernelRuntime {
             "startupGate": self.get_startup_inference_gate(),
             "pauseState": self.get_inference_pause_state(),
             "topology": self.get_runtime_topology(),
+            "patrolJobs": self.project_patrol_jobs_for_overview(None),
         })
     }
 

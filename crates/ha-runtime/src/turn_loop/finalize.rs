@@ -209,12 +209,18 @@ impl KernelRuntime {
                 self.save_live_turn_context(task_id, ctx);
             }
         }
-        // Memory Agent post-task scan: record Layer 1 stream memory + queue pending approval candidate
-        let _ = self.scan_completed_task_for_memory(task_id);
         {
             let mut st = self.write_state();
             st.active.remove(task_id);
             st.abort_txs.remove(task_id);
+        }
+        let is_patrol_job_task = final_snap_for_notify
+            .as_ref()
+            .is_some_and(|snap| self.on_patrol_task_turn_finalized(snap));
+        if !is_patrol_job_task {
+            // Memory Agent post-task scan: record Layer 1 stream memory for normal tasks
+            // (patrol job tasks commit memory strictly on delta/change via on_patrol_task_turn_finalized).
+            let _ = self.scan_completed_task_for_memory(task_id);
         }
         if let Some(snap) = final_snap_for_notify {
             self.maybe_handoff_dead_upstream_audit_cleanup(&snap);

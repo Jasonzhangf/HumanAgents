@@ -194,6 +194,23 @@ pub struct PatrolActionItem {
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
+pub struct PatrolDeltaEntry {
+    pub checked_at: String,
+    pub changed: bool,
+    /// `ok | changed | degraded | failed | stopped`
+    pub outcome: String,
+    #[serde(default)]
+    pub delta_summary: String,
+    #[serde(default)]
+    pub memory_written: bool,
+    #[serde(default)]
+    pub action_item_count: usize,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub task_id: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
 pub struct PatrolJob {
     pub id: String,
     pub project_id: String,
@@ -225,11 +242,21 @@ pub struct PatrolJob {
     pub last_summary: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub last_task_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub last_changed_at: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub last_delta: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub playbook_path: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub ephemeral_last_task_id: Option<String>,
     #[serde(default)]
     pub run_count: u64,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub check_state: Option<PatrolCheckState>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub action_items: Vec<PatrolActionItem>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub delta_log: Vec<PatrolDeltaEntry>,
 }
 

@@ -21,6 +21,16 @@ import {
 
 let lastDashboardTasksVersion = null;
 let lastDashboardTasks = null;
+let lastDashboardPatrolJobs = null;
+
+// @table:ui object=DashboardPatrolTone kind=dashboard_patrol_tones module=global_dashboard
+const DASH_PATROL_TONE_PILL_TABLE = Object.freeze({
+  live: 'busy',
+  danger: 'warn',
+  warn: 'warn',
+  ok: 'ok',
+  muted: 'muted',
+});
 
 export async function renderGlobalDashboardView(containerEl) {
   const alreadyMounted = Boolean(containerEl.querySelector('.global-dashboard-root'));
@@ -45,12 +55,18 @@ export async function renderGlobalDashboardView(containerEl) {
   if (Array.isArray(dashRes?.tasks)) {
     lastDashboardTasks = dashRes.tasks;
   }
+  if (Array.isArray(dashRes?.patrolJobs)) {
+    lastDashboardPatrolJobs = dashRes.patrolJobs;
+  }
   if (Number.isFinite(Number(dashRes?.tasksVersion))) {
     lastDashboardTasksVersion = Number(dashRes.tasksVersion);
   }
   const allTasks = Array.isArray(dashRes?.tasks)
     ? dashRes.tasks
     : (Array.isArray(lastDashboardTasks) ? lastDashboardTasks : state.allTasks);
+  const patrolJobs = Array.isArray(dashRes?.patrolJobs)
+    ? dashRes.patrolJobs
+    : (Array.isArray(lastDashboardPatrolJobs) ? lastDashboardPatrolJobs : []);
 
   // Single authoritative status projection (100% consistent with sidebar and backend)
   const snap = computeStatusSnapshot(
@@ -150,6 +166,29 @@ export async function renderGlobalDashboardView(containerEl) {
       }).join('')
     : '<div class="dash-empty">当前无在线运行任务</div>';
 
+  // Block 4: Cross-project Patrol Sentinel Overview
+  const patrolAlertOrLive = patrolJobs.filter((j) => j.highlightInGlobal).length;
+  const patrolRows = patrolJobs.length > 0
+    ? patrolJobs.slice(0, 8).map((j) => {
+        const pid = String(j.projectId || 'global');
+        const scope = pid === 'global' ? 'global' : 'workspace';
+        const targetAgent = j.deliverToAgentKey || (pid === 'global' ? 'global:ceo' : `${pid}:explicit`);
+        const pillCls = DASH_PATROL_TONE_PILL_TABLE[String(j.tone || '').trim()] || 'muted';
+        const stateText = j.runtimeLabel || (j.enabled ? '空闲待下次' : '已暂停');
+        const pulseHtml = j.isLiveRunning ? '<span class="pulse-dot"></span>' : '';
+        const deltaText = j.lastDelta || j.checkState?.lastDelta || j.lastSummary || '暂无变更';
+        const schedText = j.scheduleHuman || '';
+        const projLabel = j.projectName || pid;
+        return `<button type="button" class="dash-row dash-row-link" data-select-agent="${esc(targetAgent)}" data-proj-id="${esc(pid)}" data-scope-type="${esc(scope)}">
+          <div class="dash-row-main">
+            <span class="dash-row-title">${esc(j.title || j.id)}</span>
+            <span class="dash-row-sub">${esc(projLabel)}${schedText ? ` · ${esc(schedText)}` : ''} · 增量：${esc(deltaText)}</span>
+          </div>
+          <span class="dash-pill ${esc(pillCls)}">${pulseHtml}${esc(stateText)}</span>
+        </button>`;
+      }).join('')
+    : '<div class="dash-empty">当前暂无周期巡检任务</div>';
+
   // Project Blocks: 1 uniform block per project in the same responsive grid (width > phone)
   const allProjects = [
     ...state.globalProjects.map((p) => ({ scope: 'global', wsName: 'CEO 全局', p })),
@@ -246,6 +285,17 @@ export async function renderGlobalDashboardView(containerEl) {
           <span class="dash-pill ok">${1 + peerList.length} 节点</span>
         </div>
         <div class="dash-block-body">${nodeRows}</div>
+      </section>
+
+      <section class="dash-block">
+        <div class="dash-block-head">
+          <div class="dash-block-title-wrap">
+            <span class="dash-block-kicker">增量监控</span>
+            <h4 class="dash-block-title">全局巡检</h4>
+          </div>
+          <span class="dash-pill ${patrolAlertOrLive > 0 ? 'warn' : 'ok'}">${patrolAlertOrLive > 0 ? `关注 ${patrolAlertOrLive} / ${patrolJobs.length}` : `${patrolJobs.length} 项正常`}</span>
+        </div>
+        <div class="dash-block-body">${patrolRows}</div>
       </section>
 
       ${projectBlocks}

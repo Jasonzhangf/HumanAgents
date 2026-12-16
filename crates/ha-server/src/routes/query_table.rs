@@ -474,25 +474,9 @@ fn q_chat_queue((st, q): ResourceQueryCall) -> QueryFuture {
 
 fn q_patrol_jobs((st, q): ResourceQueryCall) -> QueryFuture {
     sync_json(|| {
-        let now_epoch = std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
-            .map(|d| d.as_secs() as i64)
-            .unwrap_or(0);
-        let jobs: Vec<Value> = st
+        let jobs = st
             .runtime
-            .list_patrol_jobs(opt_q(&q, "projectId"))
-            .into_iter()
-            .map(|job| {
-                let ops = ha_operators::fsm::enabled_patrol_operations(
-                    &ha_operators::fsm::PatrolStateView {
-                        enabled: job.enabled,
-                        silenced_until_epoch: None,
-                    },
-                    now_epoch,
-                );
-                super::attach_available_ops(json!(job), ops)
-            })
-            .collect();
+            .project_patrol_jobs_for_overview(opt_q(&q, "projectId"));
         json!({ "ok": true, "jobs": jobs })
     })
 }

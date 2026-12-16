@@ -205,6 +205,7 @@ source_paths:
 | human | http_ui | runtime.stop_all | allow | human_ui_only | crates/ha-server/src/routes/resource_op.rs:1 |
 | human | http_ui | runtime.resume_all | allow | human_ui_only | crates/ha-server/src/routes/resource_op.rs:1 |
 | human | http_ui | runtime.stop_agent | allow | human_ui_only | crates/ha-server/src/routes/resource_op.rs:1 |
+| human | http_ui | runtime.stop_intake | allow | human_ui_only | crates/ha-server/src/routes/resource_op.rs:1 |
 | human | http_ui | config.set_playground | allow | human_ui_only | crates/ha-server/src/routes/resource_op.rs:1 |
 | human | http_ui | fs.open | allow | human_ui_only | crates/ha-server/src/routes/resource_op.rs:1 |
 | human | http_ui | zterm.login | allow | human_ui_only | crates/ha-server/src/routes/resource_op.rs:1 |

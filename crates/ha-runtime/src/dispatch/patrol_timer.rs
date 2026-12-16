@@ -154,11 +154,15 @@ pub(super) fn op_patrol_update(ctx: &KernelToolCtx<'_>) -> Result<String, String
     let existing_pid = existing_job
         .map(|j| j.project_id)
         .unwrap_or_else(|| caller_pid.to_string());
-    let runner_agent_key = crate::patrol_jobs::resolve_patrol_runner_from_args(
-        &existing_pid,
-        ctx.args.str("runnerAgentKey"),
-        ctx.args.bool("independentPatrolAgent"),
-    );
+    let runner_agent_key = if ctx.args.has_any(&["runnerAgentKey", "independentPatrolAgent"]) {
+        crate::patrol_jobs::resolve_patrol_runner_from_args(
+            &existing_pid,
+            ctx.args.str("runnerAgentKey"),
+            ctx.args.bool("independentPatrolAgent"),
+        )
+    } else {
+        None
+    };
     let job = ctx
         .rt
         .update_patrol_job(
@@ -173,6 +177,9 @@ pub(super) fn op_patrol_update(ctx: &KernelToolCtx<'_>) -> Result<String, String
                 enabled: ctx.args.bool("enabled"),
                 check_state: ctx.args.parse("checkState"),
                 action_items: ctx.args.parse("actionItems"),
+                changed: ctx.args.bool("changed"),
+                delta_summary: ctx.args.str("deltaSummary").map(String::from),
+                playbook_content: ctx.args.str("playbookContent").map(String::from),
             },
         )
         .map_err(|e| e.to_string())?;
