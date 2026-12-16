@@ -1,0 +1,8 @@
+{
+  "modelVersion": "6.0.0",
+  "name": "humanagent-harmony",
+  "version": "0.1.0",
+  "description": "HumanAgent Harmony remote UI client",
+  "dependencies": {},
+  "devDependencies": {}
+}
