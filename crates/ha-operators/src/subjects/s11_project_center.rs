@@ -20,8 +20,8 @@ use crate::project_center_op::{
     evaluate_graph_tree_global_status, evaluate_member_business_status,
     evaluate_member_runtime_status, evaluate_overview_priority_tier, evaluate_project_goal_stage,
     evaluate_task_needs_attention, evaluate_task_upstream_deps_shared,
-    evaluate_urgent_action_guidance, resolve_graph_semantic_role, task_has_ever_run,
-    GraphCriticalEdgeInput, GraphCriticalNodeInput, GraphEdgeVisualFacts,
+    evaluate_urgent_action_guidance, has_terminated_ancestor, resolve_graph_semantic_role,
+    task_has_ever_run, GraphCriticalEdgeInput, GraphCriticalNodeInput, GraphEdgeVisualFacts,
     GraphLocalDepStatusFacts, GraphSocketStateFacts, GraphTreeGlobalStatusFacts,
     MemberBusinessStatus, MemberBusinessStatusFacts, MemberRuntimeStatus,
     MemberRuntimeStatusFacts, OverviewPriorityTier, OverviewPriorityTierFacts,
@@ -1545,10 +1545,13 @@ fn adjudicate_overview_and_deliverables(
                         })
                     })
                 });
-            let is_pending_review =
-                cf.board_col == ProjectCenterBoardColumn::PendingReview && !has_live_children;
+            let has_dead_ancestor = has_terminated_ancestor(s, &ctx.snaps_by_id);
+            let is_pending_review = cf.board_col == ProjectCenterBoardColumn::PendingReview
+                && !has_live_children
+                && !has_dead_ancestor;
             let is_failed_unclosed = matches!(s.status, TaskStatus::Failed | TaskStatus::Stopped)
-                && s.stage != Some(TaskStage::Closed);
+                && s.stage != Some(TaskStage::Closed)
+                && !has_dead_ancestor;
             let is_completed = cf.board_col == ProjectCenterBoardColumn::Done
                 && !matches!(s.status, TaskStatus::Failed | TaskStatus::Stopped);
             let tier = evaluate_overview_priority_tier(OverviewPriorityTierFacts {

@@ -241,6 +241,7 @@ impl KernelRuntime {
             anomaly_ids.push(cid);
         }
         self.manage_dead_nodes_tiered(anomaly_ids);
+        self.reap_orphan_terminal_nodes(anomaly_ids);
     }
 
     /// Tiered dead-node management driven by `DEAD_NODE_DISPOSITION_TABLE`:
@@ -451,6 +452,182 @@ impl KernelRuntime {
                             );
                         }
                     }
+                }
+            }
+        }
+    }
+
+    /// Orphan terminal node cleanup driven by `ORPHAN_TERMINAL_CLEANUP_TABLE`:
+    /// - Failed/stopped or unreviewed child whose parent/ancestor is missing or terminated, and
+    ///   that has no live children or downstream dependents -> close cleanly so stale alerts never pile up.
+    /// - Stale failed/stopped root past grace period (`ORPHAN_ROOT_TERMINAL_GRACE_SECS`) with no live
+    ///   children or downstream dependents -> close cleanly.
+    fn reap_orphan_terminal_nodes(self: &Arc<Self>, anomaly_ids: &mut Vec<String>) {
+        use ha_operators::checkpoint_op::{commit_checkpoint, CommitCheckpointInput};
+        use ha_operators::dag_sched_op::{
+            evaluate_orphan_terminal_cleanup, OrphanTerminalCleanupAction,
+            OrphanTerminalCleanupFacts, ORPHAN_ROOT_TERMINAL_GRACE_SECS,
+        };
+        use ha_operators::project_center_op::has_terminated_ancestor;
+        use std::collections::HashSet;
+
+        let now = chrono::Utc::now();
+        let is_past_grace = |ts_str: &str| {
+            chrono::DateTime::parse_from_rfc3339(ts_str)
+                .ok()
+                .is_some_and(|ts| {
+                    (now - ts.with_timezone(&chrono::Utc)).num_seconds()
+                        >= ORPHAN_ROOT_TERMINAL_GRACE_SECS
+                })
+        };
+
+        let candidates: Vec<TaskSnapshot> = {
+            let st = self.read_state();
+            let mut live_parents_with_live_children: HashSet<String> = HashSet::new();
+            let mut live_downstream_targets: HashSet<String> = HashSet::new();
+            for t in st.tasks.values() {
+                if t.archived || t.stage == Some(TaskStage::Closed) {
+                    continue;
+                }
+                if matches!(
+                    t.status,
+                    TaskStatus::Created
+                        | TaskStatus::Queued
+                        | TaskStatus::Running
+                        | TaskStatus::Waiting
+                        | TaskStatus::Blocked
+                ) {
+                    if let Some(pid) = t
+                        .parent_task_id
+                        .as_deref()
+                        .map(str::trim)
+                        .filter(|s| !s.is_empty())
+                    {
+                        live_parents_with_live_children.insert(pid.to_string());
+                    }
+                }
+                if !matches!(t.status, TaskStatus::Failed | TaskStatus::Stopped)
+                    && !has_terminated_ancestor(t, &st.tasks)
+                {
+                    for dep_id in &t.depends_on {
+                        live_downstream_targets.insert(dep_id.clone());
+                    }
+                }
+            }
+
+            st.tasks
+                .values()
+                .filter(|t| !t.archived && t.stage != Some(TaskStage::Closed))
+                .filter(|t| {
+                    let parent_id = t
+                        .parent_task_id
+                        .as_deref()
+                        .map(str::trim)
+                        .filter(|s| !s.is_empty());
+                    let has_parent_id = parent_id.is_some();
+                    let has_live_parent = parent_id
+                        .and_then(|pid| st.tasks.get(pid))
+                        .is_some_and(|p| {
+                            !p.archived
+                                && p.stage != Some(TaskStage::Closed)
+                                && !matches!(p.status, TaskStatus::Failed | TaskStatus::Stopped)
+                                && !has_terminated_ancestor(p, &st.tasks)
+                                && (p.status != TaskStatus::Succeeded
+                                    || live_parents_with_live_children.contains(&p.task_id)
+                                    || !is_past_grace(&p.updated_at))
+                        });
+                    let facts = OrphanTerminalCleanupFacts {
+                        is_unclosed_failed_or_stopped: matches!(
+                            t.status,
+                            TaskStatus::Failed | TaskStatus::Stopped
+                        ),
+                        is_unclosed_ready_for_review_child: has_parent_id
+                            && matches!(t.status, TaskStatus::ReadyForReview | TaskStatus::Succeeded),
+                        has_parent_id,
+                        has_live_parent,
+                        has_live_downstream_dependent: live_downstream_targets.contains(&t.task_id),
+                        has_live_children: live_parents_with_live_children.contains(&t.task_id),
+                        is_stale_past_grace: is_past_grace(&t.updated_at),
+                        has_pending_human_gate: t.pending_ask.is_some()
+                            || t.pending_approval.as_ref().is_some_and(|ap| ap.requires_human),
+                        is_shared_main_session: Self::is_shared_main_session_task(t),
+                    };
+                    evaluate_orphan_terminal_cleanup(facts)
+                        .is_ok_and(|act| act == OrphanTerminalCleanupAction::AutoCloseOrphan)
+                })
+                .cloned()
+                .collect()
+        };
+
+        for snap in candidates {
+            let tid = snap.task_id.clone();
+            let close_outcome = match snap.status {
+                TaskStatus::Failed => "failed",
+                _ => "stopped",
+            };
+            let summary = "无存活父任务且无下游依赖的孤儿终态任务，看门狗自动收口";
+            if !snap.status.is_terminal() {
+                if let Err(err) = commit_checkpoint(
+                    &self.store,
+                    &tid,
+                    CommitCheckpointInput {
+                        outcome: "stopped".into(),
+                        summary: summary.to_string(),
+                        turn_count: snap.turn_count,
+                        compressed: Some(ha_types::CompressedCheckpoint {
+                            summary: summary.to_string(),
+                            purpose: Some(snap.title.clone()),
+                            process: Some("孤儿终态任务自动收口".into()),
+                            result: Some(summary.to_string()),
+                            key_facts: Vec::new(),
+                            artifacts: Vec::new(),
+                            file_changes: Vec::new(),
+                        }),
+                        recovery_state: None,
+                    },
+                ) {
+                    eprintln!(
+                        "ERROR: could not persist orphan-terminal checkpoint for task {tid}; skipping auto-close: {err}"
+                    );
+                    continue;
+                }
+            }
+            match ha_operators::task_ops::task_close_op(
+                &self.store,
+                &tid,
+                "admin",
+                &[],
+                close_outcome,
+                Some(summary),
+            ) {
+                Ok(closed) => {
+                    let abort_tx = {
+                        let mut st = self.write_state();
+                        st.tasks.insert(tid.clone(), closed);
+                        st.queue.retain(|id| id != &tid);
+                        st.pending_requeue.remove(&tid);
+                        Self::cancel_coalesced_notification_wake_in_state(&mut st, &tid);
+                        st.active.remove(&tid);
+                        st.abort_txs.remove(&tid)
+                    };
+                    if let Some(tx) = abort_tx {
+                        let _ = tx.send(true);
+                    }
+                    self.broadcast_update(
+                        "task.updated",
+                        json!({
+                            "taskId": tid,
+                            "closed": true,
+                            "outcome": close_outcome,
+                            "orphanTerminalAutoClosed": true,
+                        }),
+                    );
+                    anomaly_ids.push(tid);
+                }
+                Err(err) => {
+                    eprintln!(
+                        "ERROR: could not persist orphan-terminal auto-close for task {tid}: {err}"
+                    );
                 }
             }
         }

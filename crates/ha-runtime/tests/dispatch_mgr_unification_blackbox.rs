@@ -2182,3 +2182,294 @@ async fn stop_task_on_parent_transitively_closes_failed_children() {
     assert_eq!(d_after.stage, Some(TaskStage::Closed));
     assert_eq!(d_after.status, TaskStatus::Failed);
 }
+
+#[tokio::test]
+async fn watchdog_auto_closes_orphan_failed_children_and_stale_roots_while_preserving_live_dependents() {
+    let dir = std::env::temp_dir().join(format!(
+        "ha-dispatch-mgr-reap-orphan-{}",
+        uuid::Uuid::new_v4().simple()
+    ));
+    std::fs::create_dir_all(&dir).unwrap();
+    let cfg = resolve_kernel_config(Some(ConfigOverrides {
+        data_root: Some(dir.clone()),
+        provider: Some("fake".into()),
+        ..Default::default()
+    }));
+    let rt = KernelRuntime::new(cfg.clone(), false);
+    let _guard = TempDirGuard(dir.clone());
+    let ws_dir = dir.join("ws");
+    std::fs::create_dir_all(&ws_dir).unwrap();
+    let ws = rt.create_workspace("ReapOrphanWS", &ws_dir.to_string_lossy());
+    let proj_id = ws.projects[0].id.clone();
+    let imp_key = default_implicit_agent_for_project(&proj_id);
+    let explicit_key = default_explicit_agent_for_project(&proj_id);
+
+    let fail_via_journal = |rt_ref: &KernelRuntime, tid: &str, code: &str, msg: &str| {
+        let mut data = BTreeMap::new();
+        data.insert("code".into(), serde_json::json!(code));
+        data.insert("message".into(), serde_json::json!(msg));
+        data.insert("retryable".into(), serde_json::json!(false));
+        rt_ref
+            .store
+            .append(&rt_ref.store.journal_path(tid), "task.failed", data)
+            .unwrap();
+    };
+
+    // 1. Live parent with live child keep + failed child -> failed child under live parent stays open
+    let live_parent = rt
+        .create_task(
+            TaskCreateInput {
+                title: "Live Parent".into(),
+                directive: "monitor".into(),
+                project_id: Some(proj_id.clone()),
+                agent_key: Some(explicit_key.clone()),
+                initial_owner: Some(explicit_key.clone()),
+                creator_id: Some("user".into()),
+                task_kind: Some(TaskKind::Fast),
+                ..Default::default()
+            },
+            false,
+            CreateTrustLevel::Internal,
+        )
+        .unwrap()
+        .snapshot;
+    let failed_under_live = rt
+        .create_task(
+            TaskCreateInput {
+                title: "Failed Under Live Parent".into(),
+                directive: "must stay open for live parent".into(),
+                project_id: Some(proj_id.clone()),
+                parent_task_id: Some(live_parent.task_id.clone()),
+                agent_key: Some(imp_key.clone()),
+                initial_owner: Some(imp_key.clone()),
+                creator_id: Some(explicit_key.clone()),
+                subagent_role: Some(SubagentRole::Worker),
+                task_kind: Some(TaskKind::Fast),
+                ..Default::default()
+            },
+            false,
+            CreateTrustLevel::Internal,
+        )
+        .unwrap()
+        .snapshot;
+    fail_via_journal(&rt, &failed_under_live.task_id, "worker_err", "boom live");
+
+    // 2. Closed parent with failed child & no downstream -> excluded from Overview AND auto-closed
+    let closed_parent = rt
+        .create_task(
+            TaskCreateInput {
+                title: "Closed Parent".into(),
+                directive: "already settled".into(),
+                project_id: Some(proj_id.clone()),
+                agent_key: Some(explicit_key.clone()),
+                initial_owner: Some(explicit_key.clone()),
+                creator_id: Some("user".into()),
+                task_kind: Some(TaskKind::Simple),
+                ..Default::default()
+            },
+            false,
+            CreateTrustLevel::Internal,
+        )
+        .unwrap()
+        .snapshot;
+    let orphan_failed_child = rt
+        .create_task(
+            TaskCreateInput {
+                title: "Orphan Failed Child".into(),
+                directive: "no live parent, no dependents".into(),
+                project_id: Some(proj_id.clone()),
+                parent_task_id: Some(closed_parent.task_id.clone()),
+                agent_key: Some(imp_key.clone()),
+                initial_owner: Some(imp_key.clone()),
+                creator_id: Some(explicit_key.clone()),
+                subagent_role: Some(SubagentRole::Worker),
+                task_kind: Some(TaskKind::Fast),
+                ..Default::default()
+            },
+            false,
+            CreateTrustLevel::Internal,
+        )
+        .unwrap()
+        .snapshot;
+    fail_via_journal(&rt, &orphan_failed_child.task_id, "worker_err", "orphan boom");
+    // Close closed_parent cleanly in its journal (without cascading to orphan_failed_child)
+    // to reproduce an unclosed failed child orphaned beneath a terminated parent.
+    let mut stop_data = BTreeMap::new();
+    stop_data.insert("reason".into(), serde_json::json!("parent_done"));
+    rt.store
+        .append(&rt.store.journal_path(&closed_parent.task_id), "task.stopped", stop_data)
+        .unwrap();
+    ha_operators::task_ops::task_close_op(
+        &rt.store,
+        &closed_parent.task_id,
+        "user",
+        &[],
+        "stopped",
+        Some("parent closed"),
+    )
+    .unwrap();
+
+    // 3. Stale failed root referenced by a live downstream dependent -> stays open
+    let orphan_with_live_dep = rt
+        .create_task(
+            TaskCreateInput {
+                title: "Failed Root With Live Dependent".into(),
+                directive: "still awaited by live waiter".into(),
+                project_id: Some(proj_id.clone()),
+                agent_key: Some(imp_key.clone()),
+                initial_owner: Some(imp_key.clone()),
+                creator_id: Some("user".into()),
+                task_kind: Some(TaskKind::Fast),
+                ..Default::default()
+            },
+            false,
+            CreateTrustLevel::Internal,
+        )
+        .unwrap()
+        .snapshot;
+    fail_via_journal(&rt, &orphan_with_live_dep.task_id, "err_dep", "failed root");
+    let _live_waiter = rt
+        .create_task(
+            TaskCreateInput {
+                title: "Live Downstream Waiter".into(),
+                directive: "awaits orphan_with_live_dep".into(),
+                project_id: Some(proj_id.clone()),
+                parent_task_id: Some(live_parent.task_id.clone()),
+                agent_key: Some(imp_key.clone()),
+                initial_owner: Some(imp_key.clone()),
+                creator_id: Some(explicit_key.clone()),
+                task_kind: Some(TaskKind::Fast),
+                depends_on: vec![orphan_with_live_dep.task_id.clone()],
+                ..Default::default()
+            },
+            false,
+            CreateTrustLevel::Internal,
+        )
+        .unwrap()
+        .snapshot;
+
+    // 4. Fresh failed root (< 2h) vs Stale failed root (> 2h) with no dependents
+    let fresh_failed_root = rt
+        .create_task(
+            TaskCreateInput {
+                title: "Fresh Failed Root".into(),
+                directive: "recent failure inside 2h grace".into(),
+                project_id: Some(proj_id.clone()),
+                agent_key: Some(imp_key.clone()),
+                initial_owner: Some(imp_key.clone()),
+                creator_id: Some("user".into()),
+                task_kind: Some(TaskKind::Fast),
+                ..Default::default()
+            },
+            false,
+            CreateTrustLevel::Internal,
+        )
+        .unwrap()
+        .snapshot;
+    fail_via_journal(&rt, &fresh_failed_root.task_id, "err_fresh", "fresh root");
+
+    let stale_failed_root = rt
+        .create_task(
+            TaskCreateInput {
+                title: "Stale Failed Root".into(),
+                directive: "old failure past 2h grace".into(),
+                project_id: Some(proj_id.clone()),
+                agent_key: Some(imp_key.clone()),
+                initial_owner: Some(imp_key.clone()),
+                creator_id: Some("user".into()),
+                task_kind: Some(TaskKind::Fast),
+                ..Default::default()
+            },
+            false,
+            CreateTrustLevel::Internal,
+        )
+        .unwrap()
+        .snapshot;
+    fail_via_journal(&rt, &stale_failed_root.task_id, "err_stale", "stale root");
+
+    // Backdate timestamps in journals for orphan_with_live_dep and stale_failed_root (> 2h ago)
+    let old_ts = (chrono::Utc::now() - chrono::Duration::hours(4)).to_rfc3339();
+    for tid in [&orphan_with_live_dep.task_id, &stale_failed_root.task_id] {
+        let jpath = rt.store.journal_path(tid);
+        let raw = std::fs::read_to_string(&jpath).unwrap();
+        let rewritten = raw
+            .lines()
+            .map(|line| {
+                let mut v: Value = serde_json::from_str(line).unwrap();
+                if let Some(obj) = v.as_object_mut() {
+                    obj.insert("ts".into(), serde_json::json!(old_ts));
+                }
+                serde_json::to_string(&v).unwrap()
+            })
+            .collect::<Vec<_>>()
+            .join("\n")
+            + "\n";
+        std::fs::write(&jpath, rewritten).unwrap();
+    }
+    drop(rt);
+
+    // Reload runtime from disk so all journal statuses and backdated timestamps are active
+    let rt2 = KernelRuntime::new(cfg, false);
+
+    // 5. Before watchdog ticks, Overview must already exclude failed child under closed parent
+    let center = rt2.project_center_projection(&proj_id, None, Some(&explicit_key));
+    let urgent_before = center["overview"]["tieredOverview"]["urgent"]
+        .as_array()
+        .unwrap();
+    fn urgent_item_id(it: &Value) -> Option<&str> {
+        it["id"].as_str().or_else(|| it["sourceTaskId"].as_str())
+    }
+    assert!(
+        !urgent_before
+            .iter()
+            .any(|it| urgent_item_id(it) == Some(orphan_failed_child.task_id.as_str())),
+        "failed child under closed parent must not surface in Overview urgent items: {urgent_before:?}"
+    );
+    assert!(
+        urgent_before
+            .iter()
+            .any(|it| urgent_item_id(it) == Some(failed_under_live.task_id.as_str())),
+        "failed child under live parent should remain observable in Overview"
+    );
+
+    // Run watchdog sweep
+    let sweep = rt2.inspect_task_anomalies();
+    let reaped_ids = sweep["anomalyIds"].as_array().unwrap();
+    assert!(
+        reaped_ids
+            .iter()
+            .any(|v| v.as_str() == Some(orphan_failed_child.task_id.as_str())),
+        "orphan failed child should be in sweep anomalyIds: {sweep:?}"
+    );
+    assert!(
+        reaped_ids
+            .iter()
+            .any(|v| v.as_str() == Some(stale_failed_root.task_id.as_str())),
+        "stale failed root should be in sweep anomalyIds: {sweep:?}"
+    );
+
+    assert_eq!(
+        rt2.get_task(&orphan_failed_child.task_id).unwrap().snapshot.stage,
+        Some(TaskStage::Closed)
+    );
+    assert_eq!(
+        rt2.get_task(&orphan_failed_child.task_id).unwrap().snapshot.status,
+        TaskStatus::Failed
+    );
+    assert_eq!(
+        rt2.get_task(&stale_failed_root.task_id).unwrap().snapshot.stage,
+        Some(TaskStage::Closed)
+    );
+    assert_ne!(
+        rt2.get_task(&failed_under_live.task_id).unwrap().snapshot.stage,
+        Some(TaskStage::Closed)
+    );
+    assert_ne!(
+        rt2.get_task(&orphan_with_live_dep.task_id).unwrap().snapshot.stage,
+        Some(TaskStage::Closed)
+    );
+    assert_ne!(
+        rt2.get_task(&fresh_failed_root.task_id).unwrap().snapshot.stage,
+        Some(TaskStage::Closed)
+    );
+}
