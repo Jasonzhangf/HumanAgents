@@ -5,6 +5,7 @@ use serde_json::Value;
 use std::collections::BTreeMap;
 use uuid::Uuid;
 
+#[derive(Debug, Clone)]
 pub struct CommitCheckpointInput {
     pub outcome: String,
     pub summary: String,

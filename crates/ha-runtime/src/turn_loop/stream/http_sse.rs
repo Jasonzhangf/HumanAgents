@@ -115,7 +115,7 @@ impl KernelRuntime {
                                 agy_prompt_mode, agy_effort, abort_rx,
                             ).await {
                                 ControlFlow::Break(()) => {
-                                    layout.confirm_resume(self, task_id)?;
+                                    self.confirm_turn_resume(task_id, layout)?;
                                     self.confirm_inbox_notices(task_id, holder, &mut layout.inbox)
                                         .map_err(|err| err.to_string())?;
                                     turn.transition(TurnOp::Finish)?;
@@ -449,7 +449,7 @@ impl KernelRuntime {
 
         if out_plan.has_valid_response {
             if out_plan.confirm_resume_and_inbox {
-                layout.confirm_resume(self, task_id)?;
+                self.confirm_turn_resume(task_id, layout)?;
                 self.confirm_inbox_notices(task_id, holder, &mut layout.inbox)
                     .map_err(|err| err.to_string())?;
             }

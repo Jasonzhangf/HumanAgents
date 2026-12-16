@@ -1,6 +1,6 @@
 //! First-class Subject operators composed as typed `CompositeChip`s.
 //!
-//! All 57 Subject chips are validated at compile time by
+//! All 65 Subject chips are validated at compile time by
 //! `#[appsdk_chip_compiler::compile_chips(typed)]` and `pipeline_runtime::ontology::StaticChain`.
 //!
 //! A disconnected or mismatched port name fails to compile:
@@ -56,9 +56,11 @@ pub mod s3_commitment;
 pub mod s4_archive_dag_settlement;
 pub mod s4_execution;
 pub mod s4_swarm_spawn;
+pub mod s5_close_turn_execution_plan;
 pub mod s5_stream_step_adjudicator;
 pub mod s5_terminal_review_plan;
 pub mod s5_tool_sandbox;
+pub mod s5_turn_context_plan;
 pub mod s5_turn_settlement;
 pub mod s5_turn_verification;
 pub mod s6_escalation_intake;
@@ -116,6 +118,14 @@ mod tests {
             ("CascadeCloseRequest", size_of::<super::s5_terminal_review_plan::CascadeCloseRequest>(), 64),
             ("StreamStepOutputRequest", size_of::<super::s5_stream_step_adjudicator::StreamStepOutputRequest>(), 64),
             ("StreamStepErrorRequest", size_of::<super::s5_stream_step_adjudicator::StreamStepErrorRequest>(), 64),
+            ("TurnContextPrefixRequest", size_of::<super::s5_turn_context_plan::TurnContextPrefixRequest>(), 64),
+            ("TurnContextTailRequest", size_of::<super::s5_turn_context_plan::TurnContextTailRequest>(), 64),
+            ("StepContextBudgetRequest", size_of::<super::s5_turn_context_plan::StepContextBudgetRequest>(), 64),
+            ("AgyContextPrepRequest", size_of::<super::s5_turn_context_plan::AgyContextPrepRequest>(), 64),
+            ("CheckpointRotationCommitRequest", size_of::<super::s5_turn_context_plan::CheckpointRotationCommitRequest>(), 64),
+            ("DelegatedTurnFinishRequest", size_of::<super::s5_close_turn_execution_plan::DelegatedTurnFinishRequest>(), 64),
+            ("TurnEndJournalMutationRequest", size_of::<super::s5_close_turn_execution_plan::TurnEndJournalMutationRequest>(), 64),
+            ("TurnEndPostCommitRequest", size_of::<super::s5_close_turn_execution_plan::TurnEndPostCommitRequest>(), 64),
             ("WatchdogRepairPlanRequest", size_of::<super::s7_watchdog_repair_plan::WatchdogRepairPlanRequest>(), 64),
             ("ActiveStallSweepRequest", size_of::<super::s7_stall_deadlock_plan::ActiveStallSweepRequest>(), 64),
             ("ZombieDeadlockPlanRequest", size_of::<super::s7_stall_deadlock_plan::ZombieDeadlockPlanRequest>(), 64),

@@ -7,111 +7,13 @@
 use crate::KernelRuntime;
 use ha_types::{AgentInboxItem, InboxCategory, InboxItemStatus, InboxPriority, KernelError};
 use serde_json::json;
-use std::collections::{BTreeSet, HashSet};
+use std::collections::HashSet;
 use std::path::Path;
 
 const AGENT_INBOX_FILE: &str = "agent-inbox.json";
 const MAX_STORED_INBOX_ITEMS: usize = 500;
 
-const INBOX_PRESENTED: &str = "task.inbox_presented";
-
-pub(crate) fn committed_input_seq(entries: &[ha_types::JournalEntry]) -> u64 {
-    entries.iter().rev().find(|entry| entry.kind == INBOX_PRESENTED)
-        .and_then(|entry| entry.data.get("taskInputSeq")?.as_u64())
-        .unwrap_or_default()
-}
-
-pub(crate) fn committed_notice_seq(entries: &[ha_types::JournalEntry]) -> u64 {
-    entries.iter().rev().find(|entry| entry.kind == INBOX_PRESENTED)
-        .and_then(|entry| entry.data.get("noticeSeq")?.as_u64())
-        .unwrap_or_default()
-}
-
-/// Live keeps the prepared delta until a successful model round confirms its
-/// presentation. No presentation receipt changes the inbox read/claim cursors.
-#[derive(Clone, Debug, Default, serde::Serialize, serde::Deserialize)]
-pub(crate) struct InboxNotices {
-    #[serde(default)]
-    pub(crate) pending: bool,
-    #[serde(default)]
-    pub(crate) task_input_seq: u64,
-    #[serde(default)]
-    pub(crate) notice_seq: u64,
-    #[serde(default)]
-    pub(crate) pending_task_inputs: bool,
-    /// Rebuilt from this task's Journal, including tentative identities while
-    /// composing a request. Live serializes only its uncommitted additions.
-    #[serde(skip)]
-    pub(crate) board_seen: BTreeSet<(String, u64)>,
-    #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
-    pending_board: BTreeSet<(String, u64)>,
-    comm_seq: u64,
-    queued: std::collections::BTreeMap<String, String>,
-    /// Generated notices preceding the first assistant message belong to the
-    /// live suffix too, even if a refreshed prompt changes the prefix length.
-    #[serde(default)]
-    pub(crate) leading: Vec<usize>,
-    /// Live message indices for directed instructions, distinct from notices.
-    #[serde(default)]
-    pub(crate) directed_positions: Vec<usize>,
-    /// Live-only positions reconstructed from Journal/snapshot on prefix refresh.
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub(crate) rebuilt_positions: Vec<usize>,
-}
-
-impl InboxNotices {
-    pub(crate) fn prepare_board(&mut self, root: &str, seq: u64) -> bool {
-        let key = (root.to_owned(), seq);
-        if !self.board_seen.insert(key.clone()) {
-            return false;
-        }
-        self.pending_board.insert(key);
-        self.pending = true;
-        self.pending_task_inputs = true;
-        true
-    }
-
-    pub(crate) fn from_journal(entries: &[ha_types::JournalEntry], holder: &str) -> Result<Self, KernelError> {
-        let mut seen = Self {
-            task_input_seq: committed_input_seq(entries),
-            notice_seq: committed_notice_seq(entries),
-            ..Self::default()
-        };
-        for delta in entries.iter().filter(|entry| entry.kind == INBOX_PRESENTED)
-            .filter_map(|entry| entry.data.get("boardPresented"))
-        {
-            seen.board_seen.extend(serde_json::from_value::<Vec<(String, u64)>>(delta.clone())?);
-        }
-        if let Some(entry) = entries.iter().rev().find(|entry| {
-            entry.kind == INBOX_PRESENTED
-                && entry.data.get("holder").and_then(|v| v.as_str()) == Some(holder)
-        }) {
-            seen.comm_seq = serde_json::from_value(entry.data.get("commSeq").cloned().unwrap_or_default())?;
-            seen.queued = serde_json::from_value(entry.data.get("queued").cloned().unwrap_or_default())?;
-        }
-        Ok(seen)
-    }
-
-    pub(crate) fn merge_live(&mut self, live: Self) {
-        self.leading = live.leading;
-        self.directed_positions = live.directed_positions;
-        self.rebuilt_positions = live.rebuilt_positions;
-        self.pending = live.pending;
-        self.pending_task_inputs = live.pending_task_inputs;
-        self.task_input_seq = self.task_input_seq.max(live.task_input_seq);
-        self.notice_seq = self.notice_seq.max(live.notice_seq);
-        self.comm_seq = self.comm_seq.max(live.comm_seq);
-        for (root, seq) in live.pending_board {
-            self.prepare_board(&root, seq);
-        }
-        for (id, updated) in live.queued {
-            let newest = self.queued.entry(id).or_default();
-            if updated > *newest {
-                *newest = updated;
-            }
-        }
-    }
-}
+pub use ha_types::{committed_input_seq, committed_notice_seq, InboxNotices, INBOX_PRESENTED};
 
 #[derive(Debug, Clone)]
 pub struct InboxEnqueueInput {
@@ -662,21 +564,8 @@ impl KernelRuntime {
     pub(crate) fn confirm_inbox_notices(
         &self, task_id: &str, holder: &str, seen: &mut InboxNotices,
     ) -> Result<(), KernelError> {
-        if seen.pending {
-            let mut receipt = std::collections::BTreeMap::from([
-                ("holder".into(), json!(holder)),
-                ("commSeq".into(), json!(seen.comm_seq)),
-                ("queued".into(), json!(seen.queued)),
-                ("taskInputSeq".into(), json!(seen.task_input_seq)),
-                ("noticeSeq".into(), json!(seen.notice_seq)),
-            ]);
-            if !seen.pending_board.is_empty() {
-                receipt.insert("boardPresented".into(), json!(seen.pending_board));
-            }
+        if let Some(receipt) = seen.take_confirm_receipt(holder) {
             self.store.append(&self.store.journal_path(task_id), INBOX_PRESENTED, receipt)?;
-            seen.pending_board.clear();
-            seen.pending = false;
-            seen.pending_task_inputs = false;
         }
         Ok(())
     }
