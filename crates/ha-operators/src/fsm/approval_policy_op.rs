@@ -17,7 +17,6 @@ pub enum RoleProfileId {
     Explicit,
     Implicit,
     Worker,
-    Planner,
     Reviewer,
     AuditorRole,
     AuditorSubagent,
@@ -36,6 +35,23 @@ pub enum ExecutionScopeKind {
     MemoryRootOnly,
     DesignDocOnly,
     ReadOnly,
+}
+
+const EXECUTION_SCOPE_WRITE_AUTHORITY: &[(ExecutionScopeKind, bool)] = &[
+    (ExecutionScopeKind::Global, true),
+    (ExecutionScopeKind::ProjectWorkspace, true),
+    (ExecutionScopeKind::WriteScopeOrWorkspace, true),
+    (ExecutionScopeKind::DesignDocOnly, true),
+    (ExecutionScopeKind::MemoryRootOnly, false),
+    (ExecutionScopeKind::ReadOnly, false),
+];
+
+impl ExecutionScopeKind {
+    pub fn allows_write_authority(self) -> bool {
+        crate::table_rows::select(EXECUTION_SCOPE_WRITE_AUTHORITY, |r| r.0 == self)
+            .expect("EXECUTION_SCOPE_WRITE_AUTHORITY covers every ExecutionScopeKind")
+            .1
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize)]
@@ -171,7 +187,6 @@ pub struct RoleScopeAndToolRule {
     pub execution_scope: ExecutionScopeKind,
     pub external_inbound_allowed: bool,
     pub write_scope_extends_sandbox: bool,
-    pub can_hold_write_scope_lease: bool,
     pub can_ask_user: bool,
     pub can_approve_internal: bool,
     pub can_approve_human: bool,
@@ -330,7 +345,6 @@ pub const SWARM_ROLE_POLICY_TABLE: &[SwarmRolePolicyRow] = &[
             execution_scope: ExecutionScopeKind::Global,
             external_inbound_allowed: true,
             write_scope_extends_sandbox: true,
-            can_hold_write_scope_lease: false,
             can_ask_user: true,
             can_approve_internal: true,
             can_approve_human: false,
@@ -370,7 +384,6 @@ pub const SWARM_ROLE_POLICY_TABLE: &[SwarmRolePolicyRow] = &[
             execution_scope: ExecutionScopeKind::ProjectWorkspace,
             external_inbound_allowed: true,
             write_scope_extends_sandbox: true,
-            can_hold_write_scope_lease: false,
             can_ask_user: true,
             can_approve_internal: true,
             can_approve_human: false,
@@ -410,7 +423,6 @@ pub const SWARM_ROLE_POLICY_TABLE: &[SwarmRolePolicyRow] = &[
             execution_scope: ExecutionScopeKind::WriteScopeOrWorkspace,
             external_inbound_allowed: false,
             write_scope_extends_sandbox: true,
-            can_hold_write_scope_lease: true,
             can_ask_user: false,
             can_approve_internal: false,
             can_approve_human: false,
@@ -450,7 +462,6 @@ pub const SWARM_ROLE_POLICY_TABLE: &[SwarmRolePolicyRow] = &[
             execution_scope: ExecutionScopeKind::ProjectWorkspace,
             external_inbound_allowed: false,
             write_scope_extends_sandbox: false,
-            can_hold_write_scope_lease: true,
             can_ask_user: false,
             can_approve_internal: false,
             can_approve_human: false,
@@ -471,36 +482,6 @@ pub const SWARM_ROLE_POLICY_TABLE: &[SwarmRolePolicyRow] = &[
         approval_routes: ROUTES_IMPLICIT,
     },
     SwarmRolePolicyRow {
-        id: "planner",
-        profile: RoleProfileId::Planner,
-        scope: RoleScopeAndToolRule {
-            profile: RoleProfileId::Planner,
-            base_role: ConsoleAgentRole::Implicit,
-            subagent_role: Some(SubagentRole::Planner),
-            execution_scope: ExecutionScopeKind::ReadOnly,
-            external_inbound_allowed: false,
-            write_scope_extends_sandbox: false,
-            can_hold_write_scope_lease: false,
-            can_ask_user: false,
-            can_approve_internal: false,
-            can_approve_human: false,
-            can_force_reopen_or_resume: false,
-            can_emit_user_chat: false,
-            can_use_human_takeover_or_vault: false,
-            can_manage_global_workspace: false,
-            self_closes_on_turn_end: false,
-            requires_review_receipt_on_turn_end: false,
-            is_control_plane_slot: false,
-            allows_concurrent_runtime: true,
-            close_authority_scope: TaskCloseAuthorityScope::SelfOrCreatorOnly,
-            tool_config_authority: ToolConfigAuthority::ReadOnlyFixed,
-            rationale: "规划子 Agent：只读探索与方案拆解，无写工具",
-        },
-        dispatch: leaf_no_dispatch(RoleProfileId::Planner, true),
-        visibility: vis_isolated(ConsoleAgentRole::Implicit),
-        approval_routes: ROUTES_IMPLICIT,
-    },
-    SwarmRolePolicyRow {
         id: "reviewer",
         profile: RoleProfileId::Reviewer,
         scope: RoleScopeAndToolRule {
@@ -510,7 +491,6 @@ pub const SWARM_ROLE_POLICY_TABLE: &[SwarmRolePolicyRow] = &[
             execution_scope: ExecutionScopeKind::ReadOnly,
             external_inbound_allowed: false,
             write_scope_extends_sandbox: false,
-            can_hold_write_scope_lease: false,
             can_ask_user: false,
             can_approve_internal: false,
             can_approve_human: false,
@@ -540,7 +520,6 @@ pub const SWARM_ROLE_POLICY_TABLE: &[SwarmRolePolicyRow] = &[
             execution_scope: ExecutionScopeKind::ReadOnly,
             external_inbound_allowed: false,
             write_scope_extends_sandbox: false,
-            can_hold_write_scope_lease: false,
             can_ask_user: true,
             can_approve_internal: false,
             can_approve_human: false,
@@ -570,7 +549,6 @@ pub const SWARM_ROLE_POLICY_TABLE: &[SwarmRolePolicyRow] = &[
             execution_scope: ExecutionScopeKind::ReadOnly,
             external_inbound_allowed: false,
             write_scope_extends_sandbox: false,
-            can_hold_write_scope_lease: false,
             can_ask_user: false,
             can_approve_internal: false,
             can_approve_human: false,
@@ -600,7 +578,6 @@ pub const SWARM_ROLE_POLICY_TABLE: &[SwarmRolePolicyRow] = &[
             execution_scope: ExecutionScopeKind::MemoryRootOnly,
             external_inbound_allowed: false,
             write_scope_extends_sandbox: false,
-            can_hold_write_scope_lease: false,
             can_ask_user: false,
             can_approve_internal: false,
             can_approve_human: false,
@@ -630,7 +607,6 @@ pub const SWARM_ROLE_POLICY_TABLE: &[SwarmRolePolicyRow] = &[
             execution_scope: ExecutionScopeKind::ProjectWorkspace,
             external_inbound_allowed: false,
             write_scope_extends_sandbox: true,
-            can_hold_write_scope_lease: true,
             can_ask_user: false,
             can_approve_internal: false,
             can_approve_human: false,
@@ -670,7 +646,6 @@ pub const SWARM_ROLE_POLICY_TABLE: &[SwarmRolePolicyRow] = &[
             execution_scope: ExecutionScopeKind::DesignDocOnly,
             external_inbound_allowed: false,
             write_scope_extends_sandbox: false,
-            can_hold_write_scope_lease: true,
             can_ask_user: false,
             can_approve_internal: false,
             can_approve_human: false,
@@ -700,7 +675,6 @@ pub const SWARM_ROLE_POLICY_TABLE: &[SwarmRolePolicyRow] = &[
             execution_scope: ExecutionScopeKind::ReadOnly,
             external_inbound_allowed: false,
             write_scope_extends_sandbox: false,
-            can_hold_write_scope_lease: false,
             can_ask_user: false,
             can_approve_internal: false,
             can_approve_human: false,
@@ -1179,7 +1153,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn swarm_role_policy_table_covers_all_12_profiles_without_duplicates() {
+    fn swarm_role_policy_table_covers_all_11_profiles_without_duplicates() {
         let mut seen = Vec::new();
         for row in SWARM_ROLE_POLICY_TABLE {
             assert!(!seen.contains(&row.profile), "duplicate profile {:?}", row.profile);
@@ -1189,7 +1163,7 @@ mod tests {
             assert!(!row.scope.requires_review_receipt_on_turn_end);
             seen.push(row.profile);
         }
-        assert_eq!(SWARM_ROLE_POLICY_TABLE.len(), 12);
+        assert_eq!(SWARM_ROLE_POLICY_TABLE.len(), 11);
         assert_eq!(projected_approval_authority_rules().len(), 36);
     }
 
@@ -1269,7 +1243,7 @@ mod tests {
         ));
         assert!(!should_extend_sandbox_with_write_scope(
             ConsoleAgentRole::Implicit,
-            Some(SubagentRole::Planner),
+            Some(SubagentRole::Reviewer),
             false
         ));
         assert!(is_external_inbound_role_allowed(ConsoleAgentRole::Ceo));
@@ -1280,7 +1254,7 @@ mod tests {
         assert!(md.contains("SWARM_ROLE_POLICY_TABLE"));
         assert!(md.contains("APPROVAL_RESOLUTION_TABLE"));
         let js = export_approval_authority_matrix_json();
-        assert_eq!(js["swarmRolePolicies"].as_array().unwrap().len(), 12);
+        assert_eq!(js["swarmRolePolicies"].as_array().unwrap().len(), 11);
         assert_eq!(js["authorityRules"].as_array().unwrap().len(), 36);
     }
 }

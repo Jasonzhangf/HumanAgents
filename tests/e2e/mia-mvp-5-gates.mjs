@@ -4,6 +4,8 @@ import { execFileSync, spawn } from 'node:child_process';
 import { mkdirSync, mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { checkWorkspaceActivity } from './workspace-activity.mjs';
+import { checkWorkspaceRuntime } from './workspace-runtime.mjs';
 
 const globalModules = execFileSync('npm', ['root', '-g'], { encoding: 'utf8' }).trim();
 const { chromium } = await import(join(globalModules, 'playwright', 'index.mjs'));
@@ -308,6 +310,8 @@ try {
   const traceWriteButtons = await page.locator('#panel-content button').count();
   assert.equal(traceWriteButtons, 0, 'read-only trace drawer must not contain write action buttons');
 
+  await checkWorkspaceActivity(page);
+  await checkWorkspaceRuntime(browser, customBin ? [customBin] : [spawnCmd, cliPath], isolatedEnv, extraWorkspaceRoot);
   console.log(JSON.stringify({ ok: true, gatesPassed: 5, baseUrl, isolatedDataRoot: dataRoot }, null, 2));
 } finally {
   await browser.close();

@@ -139,7 +139,7 @@ impl KernelRuntime {
                 p.auto_dispatch_idle_threshold = v.clamp(1, 50);
             }
             if let Some(v) = auto_dispatch_cooldown_secs {
-                p.auto_dispatch_cooldown_secs = v.clamp(30, 3600);
+                p.auto_dispatch_cooldown_secs = v.min(3600);
             }
         };
         for p in &mut st.workspaces.global_projects {
@@ -285,24 +285,57 @@ impl KernelRuntime {
 
     pub fn list_agent_inbox(&self, agent_key: &str) -> Vec<serde_json::Value> {
         let inbox_path = self.agent_safe_dir(agent_key).join("inbox.jsonl");
-        self.store
-            .replay(&inbox_path)
+        let mut inbox_items: Vec<serde_json::Value> = self
+            .store
+            .replay_tail(&inbox_path, 120, 512 * 1024)
             .into_iter()
             .filter_map(|e| serde_json::to_value(e).ok())
+            .collect();
+        if inbox_items.len() > 120 {
+            let drain_end = inbox_items.len() - 120;
+            inbox_items.drain(..drain_end);
+        }
+        inbox_items
+    }
+
+    fn comm_inbox_cursor(path: &std::path::Path) -> u64 {
+        std::fs::read_to_string(path)
+            .ok()
+            .and_then(|s| serde_json::from_str::<serde_json::Value>(&s).ok())
+            .and_then(|v| v.get("lastSeq").and_then(|x| x.as_u64()))
+            .unwrap_or(0)
+    }
+
+    pub(crate) fn comm_inbox_history(&self, agent_key: &str) -> Vec<ha_types::JournalEntry> {
+        self.store.replay(&self.agent_safe_dir(agent_key).join("inbox.jsonl"))
+    }
+
+    /// Peek at the next unread subjects without acknowledging any messages.
+    pub(crate) fn new_comm_titles(&self, agent_key: &str, seen: &mut u64) -> Vec<String> {
+        let dir = self.agent_safe_dir(agent_key);
+        let after = (*seen).max(Self::comm_inbox_cursor(&dir.join("inbox-cursor.json")));
+        let path = dir.join("inbox.jsonl");
+        let limit = ha_operators::context_op::layers::INBOX_LIMIT;
+        let tail = self.store.replay_tail(&path, limit, 512 * 1024);
+        // Only scan older mail when the requested page starts before the tail.
+        let earlier = tail.first().map_or_else(
+            || path.metadata().is_ok_and(|m| m.len() > 512 * 1024),
+            |e| e.seq > after.saturating_add(1),
+        );
+        let entries = if earlier { self.comm_inbox_history(agent_key) } else { tail };
+        entries.into_iter().filter(|e| e.seq > after)
+            .filter_map(|e| Some((e.seq, e.data.get("subject")?.as_str()?.to_owned())))
+            .take(limit)
+            .map(|(seq, title)| { *seen = seq; title })
             .collect()
     }
 
     /// Reads unread inbox messages for `agent_key` and advances the persistent read cursor.
     pub fn read_agent_inbox_unread(&self, agent_key: &str, include_read: bool) -> Vec<serde_json::Value> {
         let dir = self.agent_safe_dir(agent_key);
-        let inbox_path = dir.join("inbox.jsonl");
         let cursor_path = dir.join("inbox-cursor.json");
-        let last_read: u64 = std::fs::read_to_string(&cursor_path)
-            .ok()
-            .and_then(|s| serde_json::from_str::<serde_json::Value>(&s).ok())
-            .and_then(|v| v.get("lastSeq").and_then(|x| x.as_u64()))
-            .unwrap_or(0);
-        let entries = self.store.replay(&inbox_path);
+        let last_read = Self::comm_inbox_cursor(&cursor_path);
+        let entries = self.comm_inbox_history(agent_key);
         let max_seq = entries.last().map(|e| e.seq).unwrap_or(last_read);
         if max_seq > last_read {
             if let Err(e) = ha_store::write_json_document(
@@ -361,7 +394,7 @@ impl KernelRuntime {
 
     /// Single authoritative Read/Enforce permission resolver backed by `ROLE_SCOPE_AND_TOOL_TABLE`,
     /// `APPROVAL_AUTHORITY_TABLE`, ephemeral `RuntimePolicyTableOverride`, and live `sandbox_mode`.
-    /// Consumed identically by `TOOL_EXEC_GATE_DAG`, `policy.manage(inspect)`,
+    /// Consumed identically by `S5_TOOL_EXEC_GATE`, `policy.manage(inspect)`,
     /// `GET /api/agents/{key}/paths`, and `GET /api/agents/{key}/console`.
     pub fn resolve_effective_permission_view(
         &self,

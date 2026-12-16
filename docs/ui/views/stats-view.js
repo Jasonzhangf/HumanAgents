@@ -574,7 +574,6 @@ export async function renderUsageStatsView(containerEl) {
         </select>
         <select id="stats-filter-role" class="ws-modal-input" style="width:auto;padding:4px 8px;font-size:12px;">
           <option value="">全部工作角色</option>
-          <option value="planner" ${uiState.workRole === 'planner' ? 'selected' : ''}>Planner（规划）</option>
           <option value="worker" ${uiState.workRole === 'worker' ? 'selected' : ''}>Worker（执行）</option>
           <option value="task_review" ${uiState.workRole === 'task_review' ? 'selected' : ''}>Task Review（任务审查）</option>
           <option value="memory_review" ${uiState.workRole === 'memory_review' ? 'selected' : ''}>Memory Review（记忆审查）</option>

@@ -6,13 +6,11 @@ use crate::{KernelRuntime, ProjectedTask};
 use ha_operators::checkpoint_op::{commit_checkpoint, CommitCheckpointInput};
 use ha_operators::escalation_op::{
     build_escalation_chain_for_origin, clean_ticket_display_title, extract_ticket_id_from_text,
-    normalize_approval_options,
 };
 use ha_operators::task_ops::task_close_op;
 use ha_types::{
-    default_explicit_agent_for_project, ApprovalKind, ApprovalOutcome,
-    CompressedCheckpoint, ImageAttachment, KernelError, PendingApproval, TaskSnapshot, TaskStatus,
-    DEFAULT_CEO_AGENT_KEY,
+    ApprovalKind, ApprovalOutcome, CompressedCheckpoint, ImageAttachment, KernelError, TaskSnapshot,
+    TaskStatus, DEFAULT_CEO_AGENT_KEY,
 };
 use serde_json::{json, Value};
 use std::collections::{BTreeMap, HashSet};
@@ -291,7 +289,6 @@ impl KernelRuntime {
                 "信息补充 / 确认"
             };
             let role_label = match s.subagent_role {
-                Some(ha_types::SubagentRole::Planner) => Some("Planner（规划）"),
                 Some(ha_types::SubagentRole::Worker) => Some("Worker（执行）"),
                 Some(ha_types::SubagentRole::Reviewer) => Some("Reviewer（审查）"),
                 Some(ha_types::SubagentRole::Auditor) => Some("Auditor（深度审计）"),
@@ -491,6 +488,7 @@ impl KernelRuntime {
                     kind: ha_types::DispatchPurposeKind::ApprovalReview,
                     source_task_id: Some(task_id.to_string()),
                     target_id: Some(task_id.to_string()),
+                    scope_ids: Vec::new(),
                 }),
                 subagent_role: Some(ha_types::SubagentRole::Reviewer),
                 task_kind: Some(ha_types::TaskKind::Search),

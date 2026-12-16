@@ -6,9 +6,40 @@
 use serde_json::{json, Value};
 use routecodex_v3_fsm::{select, try_select};
 
+/// Vertical ontology layer: base governance, durable ledgers, execution, and peripheral channels.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+pub enum OntologyLayer {
+    L0Base,
+    L1Ledger,
+    L2Execution,
+    L3Peripheral,
+}
+
+impl OntologyLayer {
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::L0Base => "L0Base",
+            Self::L1Ledger => "L1Ledger",
+            Self::L2Execution => "L2Execution",
+            Self::L3Peripheral => "L3Peripheral",
+        }
+    }
+}
+
+/// One first-class Subject: a horizontal responsibility domain with one runtime owner module.
+#[derive(Debug, Clone, Copy)]
+pub struct OntologySubjectRow {
+    pub id: &'static str,
+    pub layer: OntologyLayer,
+    pub owner_module: &'static str,
+    pub responsibility: &'static str,
+}
+
 #[derive(Debug, Clone, Copy)]
 pub struct OntologyObjectRow {
     pub object: &'static str,
+    pub subject_id: &'static str,
+    pub layer: &'static str,
     pub id_field: &'static str,
     pub authority_store: &'static str,
     pub derived_views: &'static str,
@@ -63,8 +94,10 @@ pub struct RuntimeConfigKeyRow {
     pub source: &'static str,
 }
 
+/// Object rows take their Subject row by value so `subject_id` and `layer` cannot drift apart.
 const fn obj(
     object: &'static str,
+    subject: OntologySubjectRow,
     id_field: &'static str,
     authority_store: &'static str,
     derived_views: &'static str,
@@ -73,6 +106,8 @@ const fn obj(
 ) -> OntologyObjectRow {
     OntologyObjectRow {
         object,
+        subject_id: subject.id,
+        layer: subject.layer.as_str(),
         id_field,
         authority_store,
         derived_views,
@@ -128,36 +163,60 @@ const fn ev(
     }
 }
 
+const fn subject(
+    id: &'static str,
+    layer: OntologyLayer,
+    owner_module: &'static str,
+    responsibility: &'static str,
+) -> OntologySubjectRow {
+    OntologySubjectRow { id, layer, owner_module, responsibility }
+}
+
+const S1: OntologySubjectRow = subject("S1_WORKSPACE_GOVERNANCE", OntologyLayer::L0Base, "crates/ha-runtime/src/subjects/s1_governance.rs", "workspace scope, sandbox grants, kernel config and runtime policy authority");
+const S2: OntologySubjectRow = subject("S2_ARCHIVE", OntologyLayer::L1Ledger, "crates/ha-runtime/src/subjects/s2_archive.rs", "Bug/Feature business archive and final resolution");
+const S3: OntologySubjectRow = subject("S3_COMMITMENT", OntologyLayer::L1Ledger, "crates/ha-runtime/src/subjects/s3_commitment.rs", "cross-principal Ticket commitments and settlement");
+const S4: OntologySubjectRow = subject("S4_EXECUTION", OntologyLayer::L2Execution, "crates/ha-runtime/src/subjects/s4_execution.rs", "Task execution goal, owner, admission and lifecycle");
+const S5: OntologySubjectRow = subject("S5_TURN_VERIFICATION", OntologyLayer::L2Execution, "crates/ha-runtime/src/subjects/s5_turn_verification.rs", "inference turns, tool steps and delivery review evidence");
+const S6: OntologySubjectRow = subject("S6_ESCALATION_INTAKE", OntologyLayer::L2Execution, "crates/ha-runtime/src/subjects/s6_escalation_intake.rs", "approvals, inbox intake and queued human/agent input");
+const S7: OntologySubjectRow = subject("S7_PATROL_TELEMETRY", OntologyLayer::L3Peripheral, "crates/ha-runtime/src/subjects/s7_patrol_telemetry.rs", "patrol jobs, timers, watchdogs and system telemetry");
+const S8: OntologySubjectRow = subject("S8_KNOWLEDGE_DESIGN", OntologyLayer::L3Peripheral, "crates/ha-runtime/src/subjects/s8_knowledge_design.rs", "memory, design sessions and code/error knowledge");
+const S9: OntologySubjectRow = subject("S9_EDGE_CHANNELS", OntologyLayer::L3Peripheral, "crates/ha-runtime/src/subjects/s9_edge_channels.rs", "cluster nodes, gateways, browser and remote edge channels");
+const S10: OntologySubjectRow = subject("S10_PROVIDER_ROUTING", OntologyLayer::L0Base, "crates/ha-runtime/src/subjects/s10_provider_routing.rs", "provider pool selection, wire protocol routing, circuit-breaker and failover probe policy");
+const S11: OntologySubjectRow = subject("S11_PROJECTION", OntologyLayer::L3Peripheral, "crates/ha-runtime/src/subjects/s11_projection.rs", "read-model projection for board lanes, project center summaries and bug views");
+
+// @table:decisions module=objects object=OntologySubject
+pub static ONTOLOGY_SUBJECTS_TABLE: &[OntologySubjectRow] = &[S1, S2, S3, S4, S5, S6, S7, S8, S9, S10, S11];
+
 // @table:decisions module=objects object=OntologyObject
 pub static ONTOLOGY_OBJECTS_TABLE: &[OntologyObjectRow] = &[
-    obj("Bug", "bugId", "~/.humanagent/bugs.jsonl", "ProjectedBug, Board, API /api/bugs (invalidate on bug.*)", "crates/ha-runtime/src/bugs.rs", true),
-    obj("Ticket", "ticketId", "~/.humanagent/tickets.jsonl", "AgentState.tickets, Board (invalidate on ticket.*)", "crates/ha-runtime/src/tickets.rs", true),
-    obj("Task", "taskId", "~/.humanagent/tasks/<id>/journal.jsonl", "RuntimeState.tasks, st.queue, st.active, tasks_version (invalidate on task.*)", "crates/ha-runtime/src/task_lifecycle", true),
-    obj("Turn", "turnId", "~/.humanagent/tasks/<id>/trace.jsonl & live-turn-context.json", "LiveTurnContext, agy-session.json, active_lease (finalize_turn releases st.active)", "crates/ha-runtime/src/turn_loop", true),
-    obj("ReviewReceipt", "receiptId", "~/.humanagent/tasks/<id>/journal.jsonl & ~/.humanagent/reviews/*.md", "TaskSnapshot.review_receipts, TicketRecord.review_receipts", "crates/ha-runtime/src/review_gate.rs", false),
-    obj("Approval", "approvalId", "task journal pendingApproval", "/api/approvals/inbox, TaskSnapshot.pending_approval", "crates/ha-runtime/src/escalation", true),
-    obj("InboxItem", "itemId", "~/.humanagent/agent-inbox.json", "RuntimeState.agent_inbox (invalidate on inbox.*)", "crates/ha-runtime/src/inbox.rs", true),
-    obj("DesignSession", "designId", "~/.humanagent/designs/<id>.json & <id>/design.md", "GET /api/query/design/list, DesignRound view & revisions/v*.diff", "crates/ha-runtime/src/design.rs", true),
-    obj("MemoryEntry", "id", "~/.humanagent/memory/pending.jsonl, memory-approvals.jsonl & MEMORY.md", "/api/memory/pending, GET /api/query/memory/reconcile & search-routes.json", "crates/ha-runtime/src/memory", true),
-    obj("PatrolEvent", "key", "~/.humanagent/patrol-event-pool.json & patrol-silence.json", "PatrolComparator diff gate, Priority Inbox", "crates/ha-runtime/src/patrol_pool.rs", true),
-    obj("PatrolJob", "jobId", "~/.humanagent/patrol-jobs.json & patrol-subscriptions.json", "RuntimeState.patrol_jobs, GET /api/query/patrol/jobs", "crates/ha-runtime/src/patrol_jobs.rs", true),
-    obj("PendingTimer", "timerId", "~/.humanagent/pending-timers.json", "RuntimeState.pending_timers (fires timer.fired)", "crates/ha-runtime/src/patrol_timer_runtime/timers.rs", true),
-    obj("WatchdogWokenState", "taskOrReviewKey", "~/.humanagent/watchdog-woken-state.json", "RuntimeState.patrol_woken_parents dedupe gate", "crates/ha-runtime/src/patrol_timer_runtime/watchdog", true),
-    obj("AutoDispatchState", "projectId", "~/.humanagent/auto-dispatch-state.json", "GET /api/query/bug/auto-dispatch-status cooldown gate", "crates/ha-runtime/src/bugs.rs", true),
-    obj("ClusterNodeState", "nodeId", "~/.humanagent/cluster-state.json & node.json", "RuntimeState.cluster, GET /api/query/cluster/status", "crates/ha-runtime/src/cluster", true),
-    obj("PauseAndGateState", "scopeKey", "~/.humanagent/inference-pause.json, paused-tasks.json & startup-history.json", "RuntimeState.inference_pause & startup_inference_gate", "crates/ha-runtime/src/pause_control.rs", true),
-    obj("QueuedPrompt", "id", "~/.humanagent/queued-prompts.json", "RuntimeState.queued_prompts, GET /api/query/chat/queue", "crates/ha-runtime/src/workspace", true),
-    obj("RuntimeGovernanceState", "scopeKey", "~/.humanagent/runtime-settings.json, safety-guard.json, permissions-setup.json & memory-audit/policy-mutations.jsonl", "RuntimeState.{sandbox_mode,safety_guard,policy_overrides}", "crates/ha-runtime/src/lib.rs", true),
-    obj("PowerAndMetricsState", "epochMs", "~/.humanagent/power-mode.json & stats/", "RuntimeState.{power_mode,latest_system_metrics}", "crates/ha-runtime/src/system_metrics.rs", true),
-    obj("MachineVault", "deviceKey", "~/.humanagent/security/machine-vault.json", "RedactedMachineVaultEntry, GET /api/query/vault/list", "crates/ha-operators/src/vault_op.rs", false),
-    obj("Gateway", "instanceId", "~/.humanagent/qqbot/state/{gateway-status,credentials,active-bot,bot-profiles,target,pairing,qr-session,ref-index}.json & {inbox,send-receipts}.jsonl", "GET /api/query/qqbot/status & native WebSocket channel state", "crates/ha-runtime/src/qqbot_native.rs", true),
-    obj("BrowserArbitrator", "sessionId", "RuntimeState.browser_bridge.sessions", "zterm input gate, /api/browser/nodes", "crates/ha-runtime/src/browser_bridge", true),
-    obj("Workspace", "projectId", "~/.humanagent/workspaces.json", "RuntimeState.workspaces, Agent project scope", "crates/ha-runtime/src/workspace", false),
-    obj("MemoryReconcileLedger", "conflictId", "~/.humanagent/memory/reconcile.jsonl & memory-audit/deferred-failures.jsonl", "GET /api/query/memory/reconcile conflict adjudication & deferred retries", "crates/ha-runtime/src/memory/reconcile.rs", true),
-    obj("DaemonReleaseManifest", "releaseId", "~/.humanagent/releases/manifest.json & releases/artifacts/", "GET /api/daemon/update/status, pendingRelease & LKG rollback chain", "crates/ha-server/src/daemon/ota_upgrade.rs", true),
-    obj("KernelTomlConfig", "sectionKey", "~/.humanagent/config.toml & internal.toml", "RuntimeState.{provider_pool,subagent_defaults,default_provider_id}", "crates/ha-config/src/loader", false),
-    obj("CodeIntelAndErrorSamples", "sampleId", "~/.humanagent/index/code-intel.jsonl & error-samples/index.jsonl", "In-process code.query symbol index & redacted terminal error samples", "crates/ha-operators/src/error_sample_op.rs", false),
-    obj("AgentAllowedPathsAndNicknames", "agentOrNodeKey", "~/.humanagent/agents/<key>/allowed-paths.json & node-nicknames.json", "/api/agents/{key}/paths sandbox grants & cluster node labels", "crates/ha-runtime/src/workspace/sync.rs", false),
+    obj("Bug", S2, "bugId", "~/.humanagent/bugs.jsonl", "ProjectedBug, Board, API /api/bugs (invalidate on bug.*)", "crates/ha-runtime/src/bugs.rs", true),
+    obj("Ticket", S3, "ticketId", "~/.humanagent/tickets.jsonl", "AgentState.tickets, Board (invalidate on ticket.*)", "crates/ha-runtime/src/tickets.rs", true),
+    obj("Task", S4, "taskId", "~/.humanagent/tasks/<id>/journal.jsonl", "RuntimeState.tasks, st.queue, st.active, tasks_version (invalidate on task.*)", "crates/ha-runtime/src/task_lifecycle", true),
+    obj("Turn", S5, "turnId", "~/.humanagent/tasks/<id>/trace.jsonl & live-turn-context.json", "LiveTurnContext, agy-session.json (finalize_turn releases st.active)", "crates/ha-runtime/src/turn_loop", true),
+    obj("ReviewReceipt", S5, "receiptId", "~/.humanagent/tasks/<id>/journal.jsonl & ~/.humanagent/reviews/*.md", "TaskSnapshot.review_receipts, TicketRecord.review_receipts", "crates/ha-runtime/src/review_gate.rs", false),
+    obj("Approval", S6, "approvalId", "task journal pendingApproval", "/api/approvals/inbox, TaskSnapshot.pending_approval", "crates/ha-runtime/src/escalation", true),
+    obj("InboxItem", S6, "itemId", "~/.humanagent/agent-inbox.json", "RuntimeState.agent_inbox (invalidate on inbox.*)", "crates/ha-runtime/src/inbox.rs", true),
+    obj("DesignSession", S8, "designId", "~/.humanagent/designs/<id>.json & <id>/design.md", "GET /api/query/design/list, DesignRound view & revisions/v*.diff", "crates/ha-runtime/src/design.rs", true),
+    obj("MemoryEntry", S8, "id", "~/.humanagent/memory/pending.jsonl, memory-approvals.jsonl & MEMORY.md", "/api/memory/pending, GET /api/query/memory/reconcile & search-routes.json", "crates/ha-runtime/src/memory", true),
+    obj("PatrolEvent", S7, "key", "~/.humanagent/patrol-event-pool.json & patrol-silence.json", "PatrolComparator diff gate, Priority Inbox", "crates/ha-runtime/src/patrol_pool.rs", true),
+    obj("PatrolJob", S7, "jobId", "~/.humanagent/patrol-jobs.json & patrol-subscriptions.json", "RuntimeState.patrol_jobs, GET /api/query/patrol/jobs", "crates/ha-runtime/src/patrol_jobs.rs", true),
+    obj("PendingTimer", S7, "timerId", "~/.humanagent/pending-timers.json", "RuntimeState.pending_timers (fires timer.fired)", "crates/ha-runtime/src/patrol_timer_runtime/timers.rs", true),
+    obj("WatchdogWokenState", S7, "taskOrReviewKey", "~/.humanagent/watchdog-woken-state.json", "RuntimeState.patrol_woken_parents dedupe gate", "crates/ha-runtime/src/patrol_timer_runtime/watchdog", true),
+    obj("AutoDispatchState", S2, "projectId", "~/.humanagent/auto-dispatch-state.json", "GET /api/query/bug/auto-dispatch-status cooldown gate", "crates/ha-runtime/src/bugs.rs", true),
+    obj("ClusterNodeState", S9, "nodeId", "~/.humanagent/cluster-state.json & node.json", "RuntimeState.cluster, GET /api/query/cluster/status", "crates/ha-runtime/src/cluster", true),
+    obj("PauseAndGateState", S4, "scopeKey", "~/.humanagent/inference-pause.json, paused-tasks.json & startup-history.json", "RuntimeState.inference_pause & startup_inference_gate", "crates/ha-runtime/src/pause_control.rs", true),
+    obj("QueuedPrompt", S6, "id", "~/.humanagent/queued-prompts.json", "RuntimeState.queued_prompts, GET /api/query/chat/queue", "crates/ha-runtime/src/workspace", true),
+    obj("RuntimeGovernanceState", S1, "scopeKey", "~/.humanagent/runtime-settings.json, safety-guard.json, permissions-setup.json & memory-audit/policy-mutations.jsonl", "RuntimeState.{sandbox_mode,safety_guard,policy_overrides}", "crates/ha-runtime/src/lib.rs", true),
+    obj("PowerAndMetricsState", S7, "epochMs", "~/.humanagent/power-mode.json & stats/", "RuntimeState.{power_mode,latest_system_metrics}", "crates/ha-runtime/src/system_metrics.rs", true),
+    obj("MachineVault", S9, "deviceKey", "~/.humanagent/security/machine-vault.json", "RedactedMachineVaultEntry, GET /api/query/vault/list", "crates/ha-operators/src/vault_op.rs", false),
+    obj("Gateway", S9, "instanceId", "~/.humanagent/qqbot/state/{gateway-status,credentials,active-bot,bot-profiles,target,pairing,qr-session,ref-index}.json & {inbox,send-receipts}.jsonl", "GET /api/query/qqbot/status & native WebSocket channel state", "crates/ha-runtime/src/qqbot_native.rs", true),
+    obj("BrowserArbitrator", S9, "sessionId", "RuntimeState.browser_bridge.sessions", "zterm input gate, /api/browser/nodes", "crates/ha-runtime/src/browser_bridge", true),
+    obj("Workspace", S1, "projectId", "~/.humanagent/workspaces.json", "RuntimeState.workspaces, Agent project scope", "crates/ha-runtime/src/workspace", false),
+    obj("MemoryReconcileLedger", S8, "conflictId", "~/.humanagent/memory/reconcile.jsonl & memory-audit/deferred-failures.jsonl", "GET /api/query/memory/reconcile conflict adjudication & deferred retries", "crates/ha-runtime/src/memory/reconcile.rs", true),
+    obj("DaemonReleaseManifest", S9, "releaseId", "~/.humanagent/releases/manifest.json & releases/artifacts/", "GET /api/daemon/update/status, pendingRelease & LKG rollback chain", "crates/ha-server/src/daemon/ota_upgrade.rs", true),
+    obj("KernelTomlConfig", S1, "sectionKey", "~/.humanagent/config.toml & internal.toml", "RuntimeState.{provider_pool,subagent_defaults,default_provider_id}", "crates/ha-config/src/loader", false),
+    obj("CodeIntelAndErrorSamples", S8, "sampleId", "~/.humanagent/index/code-intel.jsonl & error-samples/index.jsonl", "In-process code.query symbol index & redacted terminal error samples", "crates/ha-operators/src/error_sample_op.rs", false),
+    obj("AgentAllowedPathsAndNicknames", S1, "agentOrNodeKey", "~/.humanagent/agents/<key>/allowed-paths.json & node-nicknames.json", "/api/agents/{key}/paths sandbox grants & cluster node labels", "crates/ha-runtime/src/workspace/sync.rs", false),
 ];
 
 // @table:relations module=relations object=OntologyRelation
@@ -331,6 +390,33 @@ pub static RUNTIME_CONFIG_KEYS_TABLE: &[RuntimeConfigKeyRow] = &[
         source: "crates/ha-config/src/schema.rs",
     },
     RuntimeConfigKeyRow {
+        key: "compact_threshold_percent",
+        value_type: "usize",
+        source_priority: "config.toml > default",
+        default_val: "90",
+        hot_reload: true,
+        sensitive: "no",
+        source: "crates/ha-config/src/schema.rs",
+    },
+    RuntimeConfigKeyRow {
+        key: "checkpoint_interval_steps",
+        value_type: "usize",
+        source_priority: "config.toml > default",
+        default_val: "100",
+        hot_reload: true,
+        sensitive: "no",
+        source: "crates/ha-config/src/schema.rs",
+    },
+    RuntimeConfigKeyRow {
+        key: "compact_keep_recent_steps",
+        value_type: "usize",
+        source_priority: "config.toml > default",
+        default_val: "20",
+        hot_reload: false,
+        sensitive: "no",
+        source: "crates/ha-config/src/schema.rs",
+    },
+    RuntimeConfigKeyRow {
         key: "provider_pool",
         value_type: "BTreeMap<String, ProviderPoolEntry>",
         source_priority: "config.toml + oauth_store",
@@ -374,6 +460,49 @@ pub static RUNTIME_WINDOW_EVENTS_TABLE: &[(&str, &str)] = &[
 pub fn lookup_runtime_window_event(wire_name: &str) -> Option<&'static str> {
     select(RUNTIME_WINDOW_EVENTS_TABLE, |(ev_name, _)| *ev_name == wire_name)
         .map(|(_, win_ev)| *win_ev)
+}
+
+/// Exports the 4-layer x 9-Subject ontology baseline plus every object's layer and Subject
+/// for `GET /api/system/ui-schema`.
+pub fn export_ontology_schema_json() -> Value {
+    json!({
+        "layers": [
+            OntologyLayer::L0Base.as_str(),
+            OntologyLayer::L1Ledger.as_str(),
+            OntologyLayer::L2Execution.as_str(),
+            OntologyLayer::L3Peripheral.as_str(),
+        ],
+        "subjects": ONTOLOGY_SUBJECTS_TABLE
+            .iter()
+            .map(|s| json!({
+                "id": s.id,
+                "layer": s.layer.as_str(),
+                "ownerModule": s.owner_module,
+                "responsibility": s.responsibility,
+            }))
+            .collect::<Vec<_>>(),
+        "objects": ONTOLOGY_OBJECTS_TABLE
+            .iter()
+            .map(|o| json!({
+                "object": o.object,
+                "subjectId": o.subject_id,
+                "layer": o.layer,
+                "idField": o.id_field,
+                "owner": o.owner,
+                "stateful": o.stateful,
+            }))
+            .collect::<Vec<_>>(),
+        "relations": ONTOLOGY_RELATIONS_TABLE
+            .iter()
+            .map(|r| json!({
+                "id": r.id,
+                "from": r.from,
+                "relation": r.relation,
+                "to": r.to,
+                "cardinality": r.cardinality,
+            }))
+            .collect::<Vec<_>>(),
+    })
 }
 
 pub fn export_runtime_events_json() -> Value {
@@ -423,14 +552,30 @@ mod tests {
              \x20 - crates/ha-config/src/ontology_table.rs\n\
              ---\n\
              # Global Objects & Authority Stores\n\n\
-             ## Objects\n\n\
-             | Object | IdField | AuthorityStore | DerivedViews | Owner | Stateful |\n\
-             | --- | --- | --- | --- | --- | --- |\n",
+             ## Subjects\n\n\
+             | Subject | Layer | OwnerModule | Responsibility |\n\
+             | --- | --- | --- | --- |\n",
+        );
+        for s in ONTOLOGY_SUBJECTS_TABLE {
+            out.push_str(&format!(
+                "| {} | {} | {} | {} |\n",
+                s.id,
+                s.layer.as_str(),
+                s.owner_module,
+                s.responsibility
+            ));
+        }
+        out.push_str(
+            "\n## Objects\n\n\
+             | Object | Layer | Subject | IdField | AuthorityStore | DerivedViews | Owner | Stateful |\n\
+             | --- | --- | --- | --- | --- | --- | --- | --- |\n",
         );
         for r in ONTOLOGY_OBJECTS_TABLE {
             out.push_str(&format!(
-                "| {} | {} | {} | {} | {} | {} |\n",
+                "| {} | {} | {} | {} | {} | {} | {} | {} |\n",
                 r.object,
+                r.layer,
+                r.subject_id,
                 r.id_field,
                 r.authority_store,
                 r.derived_views,
@@ -576,9 +721,26 @@ mod tests {
             .expect("workspace root")
             .to_path_buf();
 
+        let mut subject_ids = BTreeSet::new();
+        for s in ONTOLOGY_SUBJECTS_TABLE {
+            assert!(subject_ids.insert(s.id), "duplicate ontology subject `{}`", s.id);
+            assert!(
+                repo_root.join(s.owner_module).exists(),
+                "ONTOLOGY_SUBJECTS_TABLE `{}` owner module missing: {}",
+                s.id,
+                s.owner_module
+            );
+        }
+        assert_eq!(subject_ids.len(), 11, "ontology baseline must declare all 11 Subjects");
+
         let mut obj_names = BTreeSet::new();
         for r in ONTOLOGY_OBJECTS_TABLE {
             assert!(obj_names.insert(r.object), "duplicate ontology object `{}`", r.object);
+            let subject = ONTOLOGY_SUBJECTS_TABLE
+                .iter()
+                .find(|s| s.id == r.subject_id)
+                .unwrap_or_else(|| panic!("object `{}` references unknown subject `{}`", r.object, r.subject_id));
+            assert_eq!(r.layer, subject.layer.as_str(), "object `{}` layer drifted from its subject", r.object);
             assert!(
                 repo_root.join(r.owner).exists(),
                 "ONTOLOGY_OBJECTS_TABLE `{}` owner path missing: {}",

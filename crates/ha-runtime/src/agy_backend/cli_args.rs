@@ -1,11 +1,10 @@
-use super::stream_parse::AgyUsage;
 #[allow(unused_imports)]
 pub use ha_operators::stream_fold_op::{
     agy_model_has_embedded_effort, build_agy_probe_args, build_agy_prompt_payload,
     build_agy_turn_args, should_use_agent_agy_session_scope, AgyToolStepEvent, AgyToolStepState,
     AGY_READONLY_SETTINGS_JSON,
 };
-use ha_types::{ConsoleAgentRole, FileChangeRecord, SubagentRole};
+use ha_types::{ConsoleAgentRole, SubagentRole};
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
 use tokio::process::Command;
@@ -140,15 +139,14 @@ pub fn clear_agy_session(data_root: &std::path::Path, scope: AgySessionScope<'_>
     let _ = std::fs::remove_file(path);
 }
 
-#[allow(dead_code)]
 #[derive(Debug, Clone)]
 pub struct AgyTurnOutput {
     pub response_text: String,
     pub conversation_id: Option<String>,
     pub effective_model: String,
-    pub usage: AgyUsage,
-    pub latency_ms: u64,
-    pub file_changes: Vec<FileChangeRecord>,
+    /// Workspace differences settled by this turn. Handed over by the caller only on
+    /// the success exit, so a failed or cancelled turn never registers a delivery source.
+    pub file_changes: Vec<ha_types::FileChangeRecord>,
 }
 
 pub fn resolve_agy_binary() -> Result<PathBuf, String> {

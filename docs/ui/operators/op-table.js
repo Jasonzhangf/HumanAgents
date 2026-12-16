@@ -165,6 +165,7 @@ export const TASK_STATUS_META = Object.freeze({
     debugCls: 'waiting',
     shortLabel: '待审',
     sidebarLabel: '待审批',
+    sidebarInternalLabel: '待命中',
     trackCls: 'track-waiting',
     trackText: '⏳ 等待输入',
     internalTrackCls: 'track-muted',
@@ -716,7 +717,18 @@ export function resolveDebugStatusLabel(taskOrStatus) {
 }
 
 export function resolveSidebarChildStatusLabel(taskOrStatus) {
-  return resolveTaskStatusMeta(taskOrStatus)?.sidebarLabel || '待审';
+  const meta = resolveTaskStatusMeta(taskOrStatus);
+  if (
+    taskOrStatus
+    && typeof taskOrStatus === 'object'
+    && meta?.sidebarInternalLabel
+    && !taskOrStatus.pendingApproval?.requiresHuman
+    && !taskOrStatus.pendingAsk
+  ) {
+    const stage = String(taskOrStatus.semanticStage || '').trim();
+    return stage && stage !== meta.sidebarLabel ? stage : meta.sidebarInternalLabel;
+  }
+  return meta?.sidebarLabel || '待审';
 }
 
 export function resolveTaskPriorityHint(taskOrStatus) {
@@ -745,6 +757,133 @@ export function isAgentRuntimeBusy(agentOrStatus) {
     ? agentOrStatus.toLowerCase()
     : String(agentOrStatus?.runtimeStatus || '').toLowerCase();
   return Boolean(AGENT_RUNTIME_STATUS_META[st]?.isBusy);
+}
+
+// @table:ui object=TaskRuntimeExecution kind=task_runtime_execution_meta module=ui
+export const TASK_RUNTIME_EXECUTION_META = Object.freeze({
+  busy:        Object.freeze({ isExecuting: true }),
+  running:     Object.freeze({ isExecuting: true }),
+  live:        Object.freeze({ isExecuting: true }),
+  idle:        Object.freeze({ isExecuting: false }),
+  released:    Object.freeze({ isExecuting: false }),
+  not_started: Object.freeze({ isExecuting: false }),
+  offline:     Object.freeze({ isExecuting: false }),
+});
+
+/**
+ * Single authoritative predicate for whether a task currently holds an active executing runtime.
+ * Consumes backend `runtimeStatus` (`busy`/`idle`/`offline`) when present; falls back to
+ * `isTaskRunning` (`status === 'running'`) only when `runtimeStatus` is omitted.
+ */
+export function isTaskRuntimeBusy(taskOrStatus) {
+  if (!taskOrStatus) return false;
+  if (typeof taskOrStatus === 'object') {
+    const rt = String(taskOrStatus.runtimeStatus || '').trim().toLowerCase();
+    if (rt && Object.prototype.hasOwnProperty.call(TASK_RUNTIME_EXECUTION_META, rt)) {
+      return TASK_RUNTIME_EXECUTION_META[rt].isExecuting;
+    }
+    return isTaskRunning(taskOrStatus);
+  }
+  const key = String(taskOrStatus).trim().toLowerCase();
+  if (Object.prototype.hasOwnProperty.call(TASK_RUNTIME_EXECUTION_META, key)) {
+    return TASK_RUNTIME_EXECUTION_META[key].isExecuting;
+  }
+  return isTaskRunning(key);
+}
+
+// @table:ui object=JournalStreamState kind=journal_stream_state_meta module=ui
+export const JOURNAL_STREAM_STATE_TABLE = Object.freeze({
+  executing: Object.freeze({
+    key: 'executing',
+    isStreaming: true,
+    showPulse: true,
+    activityMode: 'live',
+    sessionTitle: '执行过程（实时）',
+    traceTitle: '执行过程（实时）',
+    traceZoneLabel: 'Live 区 · 正在推理',
+  }),
+  queued: Object.freeze({
+    key: 'queued',
+    isStreaming: false,
+    showPulse: false,
+    activityMode: 'static',
+    sessionTitle: '执行过程（排队待执行）',
+    traceTitle: '执行过程（排队待执行）',
+    traceZoneLabel: '排队区 · 等待执行槽位',
+  }),
+  released: Object.freeze({
+    key: 'released',
+    isStreaming: false,
+    showPulse: false,
+    activityMode: 'static',
+    sessionTitle: '执行过程（已停止 · 运行时已释放）',
+    traceTitle: '执行过程（已停止 · 运行时已释放）',
+    traceZoneLabel: '空闲区 · 运行时已释放（任务未完成）',
+  }),
+  closed: Object.freeze({
+    key: 'closed',
+    isStreaming: false,
+    showPulse: false,
+    activityMode: 'static',
+    sessionTitle: '执行过程（已收拢回流）',
+    traceTitle: '执行过程（已收拢）',
+    traceZoneLabel: 'Stable 区 · 已收拢',
+  }),
+});
+
+export function resolveJournalStreamState(task) {
+  if (isTaskRuntimeBusy(task)) {
+    return JOURNAL_STREAM_STATE_TABLE.executing;
+  }
+  if (isTaskQueued(task) || isTaskCreated(task)) {
+    return JOURNAL_STREAM_STATE_TABLE.queued;
+  }
+  if (isTaskWaitingOrBlocked(task) || isTaskReadyForReview(task)) {
+    return JOURNAL_STREAM_STATE_TABLE.released;
+  }
+  return JOURNAL_STREAM_STATE_TABLE.closed;
+}
+
+// @table:ui object=TaskTimelineBanner kind=task_timeline_banner_meta module=ui
+export const TASK_TIMELINE_BANNER_TABLE = Object.freeze({
+  executing: Object.freeze({
+    key: 'executing',
+    dotHtml: '<span class="pulse-dot"></span>',
+    label: '执行中',
+  }),
+  waiting_human: Object.freeze({
+    key: 'waiting_human',
+    dotHtml: '<span class="step-dot fail"></span>',
+    label: '待审批',
+  }),
+  queued: Object.freeze({
+    key: 'queued',
+    dotHtml: '<span class="step-dot"></span>',
+    label: '排队待执行',
+  }),
+  released: Object.freeze({
+    key: 'released',
+    dotHtml: '<span class="step-dot"></span>',
+    label: '运行时已释放（任务待续）',
+  }),
+});
+
+export function resolveTaskTimelineBannerMeta(task, requiresHuman = false) {
+  if (isTaskRuntimeBusy(task)) {
+    return TASK_TIMELINE_BANNER_TABLE.executing;
+  }
+  if (requiresHuman) {
+    return TASK_TIMELINE_BANNER_TABLE.waiting_human;
+  }
+  if (isTaskQueued(task) || isTaskCreated(task)) {
+    return TASK_TIMELINE_BANNER_TABLE.queued;
+  }
+  const stage = String(task?.semanticStage || '').trim();
+  const base = TASK_TIMELINE_BANNER_TABLE.released;
+  return {
+    ...base,
+    label: stage ? `${stage} · 运行时已释放` : base.label,
+  };
 }
 
 // @table:ui object=AgentRuntimeLabel kind=agent_runtime_label_table module=ui
@@ -840,35 +979,6 @@ export function isBoardLanePending(task) {
   if (!row) return false;
   if (row.waitCheck === 'waiting') return isTaskQueued(task) || isTaskCreated(task);
   return row.pending;
-}
-
-// @table:ui object=TaskInput kind=input_source_meta module=ui
-export const TASK_INPUT_SOURCE_UI_META = Object.freeze({
-  user:                    Object.freeze({ label: '用户输入 / 补充', isHumanOrigin: true,  isInternal: false }),
-  human:                   Object.freeze({ label: '用户输入 / 补充', isHumanOrigin: true,  isInternal: false }),
-  steer:                   Object.freeze({ label: '用户 Steer 转向', isHumanOrigin: true,  isInternal: false }),
-  answer:                  Object.freeze({ label: '用户选择 / 回答', isHumanOrigin: true,  isInternal: false }),
-  chat_reuse:              Object.freeze({ label: '用户输入 / 补充', isHumanOrigin: true,  isInternal: false }),
-  timer:                   Object.freeze({ label: '定时器到期唤醒',  isHumanOrigin: false, isInternal: true }),
-  comm_send:               Object.freeze({ label: 'Agent 协作消息',  isHumanOrigin: false, isInternal: true }),
-  approval_approved:       Object.freeze({ label: '审批放行通知',    isHumanOrigin: false, isInternal: true }),
-  approval_rejected:       Object.freeze({ label: '审批拒绝通知',    isHumanOrigin: false, isInternal: true }),
-  framework_watchdog:      Object.freeze({ label: '系统守护唤醒',    isHumanOrigin: false, isInternal: true }),
-  'framework-monitor':     Object.freeze({ label: '系统守护唤醒',    isHumanOrigin: false, isInternal: true }),
-  framework_review_wakeup: Object.freeze({ label: 'Review 唤醒',     isHumanOrigin: false, isInternal: true }),
-  ticket_wakeup:           Object.freeze({ label: '持票唤醒',        isHumanOrigin: false, isInternal: true }),
-  legacy_untagged:         Object.freeze({ label: '任务输入 / 唤醒', isHumanOrigin: false, isInternal: true }),
-});
-
-export function resolveTaskInputMeta(data) {
-  const src = String(data?.source || '').trim();
-  if (src && Object.prototype.hasOwnProperty.call(TASK_INPUT_SOURCE_UI_META, src)) {
-    return TASK_INPUT_SOURCE_UI_META[src];
-  }
-  if (data?.isSteer) return TASK_INPUT_SOURCE_UI_META.steer;
-  if (data?.isAnswer) return TASK_INPUT_SOURCE_UI_META.answer;
-  if (data?.isHumanOrigin === true) return TASK_INPUT_SOURCE_UI_META.user;
-  return TASK_INPUT_SOURCE_UI_META.legacy_untagged;
 }
 
 // @table:ui object=SessionTimeline kind=item_order_meta module=ui

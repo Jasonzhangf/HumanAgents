@@ -157,117 +157,6 @@ pub struct TaskOpContext {
     pub engineering_delivery_blocked_reason: Option<String>,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum TaskOperationCondition {
-    EngineeringDeliveryBlocked,
-    CallerIsManager,
-    AgentIssuedToNonManager,
-    HasLiveSubtasks,
-    WaitingOnTimer,
-    AuditorSubtask,
-    Paused,
-    WaitingForHumanApproval,
-    AskUserForbidden,
-    AskUserSystemDiagnostic,
-    ApprovalResolutionForbidden,
-    MissingPendingApproval,
-    NotWaitingForHumanReply,
-}
-
-#[derive(Debug, Clone, Copy)]
-enum TaskOperationOutcome {
-    Allow,
-    Deny(&'static str),
-    DenySystemDiagnostic,
-    DenyEngineeringDelivery,
-    DenyApprovalResolution,
-}
-
-struct TaskOperationGuardRow {
-    op: TaskOp,
-    condition: TaskOperationCondition,
-    outcome: TaskOperationOutcome,
-}
-
-// @table:decisions object=TaskOperationContext module=task-lifecycle
-const TASK_OPERATION_GUARDS: &[TaskOperationGuardRow] = &[
-    TaskOperationGuardRow {
-        op: TaskOp::Close,
-        condition: TaskOperationCondition::EngineeringDeliveryBlocked,
-        outcome: TaskOperationOutcome::DenyEngineeringDelivery,
-    },
-    TaskOperationGuardRow {
-        op: TaskOp::Close,
-        condition: TaskOperationCondition::CallerIsManager,
-        outcome: TaskOperationOutcome::Allow,
-    },
-    TaskOperationGuardRow {
-        op: TaskOp::Close,
-        condition: TaskOperationCondition::AgentIssuedToNonManager,
-        outcome: TaskOperationOutcome::Deny("由上级 Agent 派发的任务应交回派发者验收关闭"),
-    },
-    TaskOperationGuardRow {
-        op: TaskOp::Close,
-        condition: TaskOperationCondition::HasLiveSubtasks,
-        outcome: TaskOperationOutcome::Deny("仍有运行中的子任务尚未收口"),
-    },
-    TaskOperationGuardRow {
-        op: TaskOp::InspectStall,
-        condition: TaskOperationCondition::WaitingOnTimer,
-        outcome: TaskOperationOutcome::Deny("任务正在等待定时唤醒，非卡滞"),
-    },
-    TaskOperationGuardRow {
-        op: TaskOp::Audit,
-        condition: TaskOperationCondition::AuditorSubtask,
-        outcome: TaskOperationOutcome::Deny("审计子任务自身不重复发起独立 Review"),
-    },
-    TaskOperationGuardRow {
-        op: TaskOp::Enqueue,
-        condition: TaskOperationCondition::Paused,
-        outcome: TaskOperationOutcome::Deny("所属项目或 Agent 已暂停推理，禁止入队"),
-    },
-    TaskOperationGuardRow {
-        op: TaskOp::Enqueue,
-        condition: TaskOperationCondition::WaitingForHumanApproval,
-        outcome: TaskOperationOutcome::Deny("任务正在等待人类确认，禁止自动入队"),
-    },
-    TaskOperationGuardRow {
-        op: TaskOp::StartExecution,
-        condition: TaskOperationCondition::Paused,
-        outcome: TaskOperationOutcome::Deny("所属项目或 Agent 已暂停推理，禁止启动执行"),
-    },
-    TaskOperationGuardRow {
-        op: TaskOp::AskUser,
-        condition: TaskOperationCondition::AskUserForbidden,
-        outcome: TaskOperationOutcome::Deny("角色边界红线：非显式 Agent（隐式/记忆/审计 Agent）禁止调用 ask.user 直接向用户提问；请调用 ask.agent(question, options) 向派发 Ticket 的上游 Agent 提问或申请审批。"),
-    },
-    TaskOperationGuardRow {
-        op: TaskOp::AskUser,
-        condition: TaskOperationCondition::AskUserSystemDiagnostic,
-        outcome: TaskOperationOutcome::DenySystemDiagnostic,
-    },
-    TaskOperationGuardRow {
-        op: TaskOp::ApproveApproval,
-        condition: TaskOperationCondition::ApprovalResolutionForbidden,
-        outcome: TaskOperationOutcome::DenyApprovalResolution,
-    },
-    TaskOperationGuardRow {
-        op: TaskOp::RejectApproval,
-        condition: TaskOperationCondition::ApprovalResolutionForbidden,
-        outcome: TaskOperationOutcome::DenyApprovalResolution,
-    },
-    TaskOperationGuardRow {
-        op: TaskOp::EscalateApproval,
-        condition: TaskOperationCondition::MissingPendingApproval,
-        outcome: TaskOperationOutcome::Deny("当前任务不存在待处理的审批请求，框架拒绝凭空补造审批"),
-    },
-    TaskOperationGuardRow {
-        op: TaskOp::AcceptHumanReply,
-        condition: TaskOperationCondition::NotWaitingForHumanReply,
-        outcome: TaskOperationOutcome::Deny("当前任务未在等待人类回复"),
-    },
-];
-
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct TaskTransitionPlan {
     pub op: TaskOp,
@@ -280,8 +169,9 @@ pub struct TaskTransitionPlan {
 /// a ticket cannot bypass the shared-session unfinished-input requirement.
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub enum AutomaticWake {
-    Pending { shared: bool, unread: bool },
-    Boot { linked: bool, has_lease: bool },
+    Timer { awaits_reply: bool },
+    Pending { shared: bool, unread: bool, awaits_reply: bool },
+    Boot,
 }
 
 type TaskEdge = TransitionRule<TaskLifecycleState, TaskOp>;
@@ -297,15 +187,30 @@ const fn wake_rule(from: TaskLifecycleState, accepts: fn(AutomaticWake) -> bool,
     WakeRule { from, accepts, op, transitions: TASK_TRANSITIONS }
 }
 
-const PENDING: fn(AutomaticWake) -> bool = |w| matches!(w, AutomaticWake::Pending { .. });
-const BOOT: fn(AutomaticWake) -> bool = |w| matches!(w, AutomaticWake::Boot { .. });
+const PENDING: fn(AutomaticWake) -> bool = |w| matches!(w, AutomaticWake::Pending { .. } | AutomaticWake::Timer { .. });
+const BOOT: fn(AutomaticWake) -> bool = |w| matches!(w, AutomaticWake::Boot);
 
 // @table:decisions module=task-lifecycle object=AutomaticWake
 const AUTOMATIC_WAKE: &[WakeRule] = &[
     wake_rule(TaskLifecycleState::Created, PENDING, TaskOp::Enqueue),
     wake_rule(TaskLifecycleState::Queued, PENDING, TaskOp::Enqueue),
     wake_rule(TaskLifecycleState::Running, PENDING, TaskOp::Enqueue),
-    wake_rule(TaskLifecycleState::Stopped, PENDING, TaskOp::Enqueue),
+    wake_rule(TaskLifecycleState::Stopped, |w| matches!(w, AutomaticWake::Pending { .. }), TaskOp::Enqueue),
+    wake_rule(
+        TaskLifecycleState::Waiting,
+        |w| {
+            matches!(
+                w,
+                AutomaticWake::Timer { awaits_reply: false }
+                    | AutomaticWake::Pending {
+                        unread: true,
+                        awaits_reply: false,
+                        ..
+                    }
+            )
+        },
+        TaskOp::Enqueue,
+    ),
     wake_rule(TaskLifecycleState::IdleYielded, PENDING, TaskOp::Reopen),
     // This edge is private to a pending wake with evidence, never to manual Reopen.
     WakeRule {
@@ -314,10 +219,7 @@ const AUTOMATIC_WAKE: &[WakeRule] = &[
         op: TaskOp::Reopen,
         transitions: &[TransitionRule::new(TaskLifecycleState::ClosedSucceeded, TaskOp::Reopen, TaskLifecycleState::Queued)],
     },
-    wake_rule(TaskLifecycleState::Created, |w| matches!(w, AutomaticWake::Boot { has_lease: true, .. }), TaskOp::Enqueue),
-    wake_rule(TaskLifecycleState::Queued, BOOT, TaskOp::Enqueue),
     wake_rule(TaskLifecycleState::Running, BOOT, TaskOp::Enqueue),
-    wake_rule(TaskLifecycleState::Stopped, |w| matches!(w, AutomaticWake::Boot { linked: true, .. }), TaskOp::Enqueue),
 ];
 
 pub(super) fn automatic_wake_plan(
@@ -335,13 +237,19 @@ pub fn automatic_wake_op(snap: &TaskSnapshot, wake: AutomaticWake, paused: bool)
     automatic_wake_plan(snap, wake, paused).ok().flatten().map(|plan| plan.op)
 }
 
+pub fn timer_wake_plan(snap: &TaskSnapshot) -> Result<Option<TaskTransitionPlan>, String> {
+    let awaits_reply = task_waits_for_approval(snap) || snap.stage == Some(TaskStage::WaitingUser);
+    automatic_wake_plan(snap, AutomaticWake::Timer { awaits_reply }, false)
+}
+
 pub fn pending_wake_plan(
     snap: &TaskSnapshot,
     shared: bool,
     unread: bool,
     paused: bool,
 ) -> Result<Option<TaskTransitionPlan>, String> {
-    automatic_wake_plan(snap, AutomaticWake::Pending { shared, unread }, paused)
+    let awaits_reply = task_waits_for_approval(snap) || snap.stage == Some(TaskStage::WaitingUser);
+    automatic_wake_plan(snap, AutomaticWake::Pending { shared, unread, awaits_reply }, paused)
 }
 
 const ALL_TASK_OPS: &[TaskOp] = &[
@@ -660,7 +568,7 @@ pub fn effective_runtime_slot(snap: &TaskSnapshot) -> &str {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub struct LeaseAuthorization<'a> {
+pub struct ExecutionHolderAuthority<'a> {
     pub holder: &'a str,
     pub holder_role: ConsoleAgentRole,
     pub profile: super::approval_policy_op::RoleProfileId,
@@ -673,18 +581,16 @@ pub enum StartFailure {
     Admission,
     Authority,
     Spin,
-    Lease,
     Started,
     Requeue,
 }
 
 // @table:decisions module=task-lifecycle object=StartFailure
 const START_FAILURES: &[(StartFailure, &str, bool)] = &[
-    (StartFailure::Conflict, "runtime.lease_conflict", false),
+    (StartFailure::Conflict, "runtime.start_conflict", false),
     (StartFailure::Admission, "runtime.start_denied", false),
-    (StartFailure::Authority, "runtime.lease_write_authority_denied", true),
+    (StartFailure::Authority, "runtime.write_authority_denied", true),
     (StartFailure::Spin, "runtime.anti_spin_breaker", true),
-    (StartFailure::Lease, "runtime.lease_commit_failed", false),
     (StartFailure::Started, "runtime.start_commit_failed", false),
     (StartFailure::Requeue, "runtime.requeue_failed", false),
 ];
@@ -697,14 +603,14 @@ impl StartFailure {
     }
 }
 
-const LEASE_WRITE: &[(bool, bool, Result<(), super::error_catalog::AgentErrorCode>)] = &[
+const WRITE_SCOPE_AUTHORITY: &[(bool, bool, Result<(), super::error_catalog::AgentErrorCode>)] = &[
     (false, false, Ok(())),
     (false, true, Ok(())),
     (true, false, Err(super::error_catalog::AgentErrorCode::WriteScopeLeaseDenied)),
     (true, true, Ok(())),
 ];
 
-pub fn validate_lease_write_authority(
+pub fn validate_write_scope_authority(
     holder: &str,
     subagent_role: Option<SubagentRole>,
     is_design_agent: bool,
@@ -719,28 +625,28 @@ pub fn validate_lease_write_authority(
         has_write_scope,
     );
     let rule = super::approval_policy_op::lookup_role_scope_and_tool(profile);
-    select(LEASE_WRITE, |row| row.0 == has_write_scope && row.1 == rule.can_hold_write_scope_lease)
-        .ok_or("missing or ambiguous lease authority policy")?
+    select(WRITE_SCOPE_AUTHORITY, |row| row.0 == has_write_scope && row.1 == rule.execution_scope.allows_write_authority())
+        .ok_or("missing or ambiguous write authority policy")?
         .2.map_err(|code| super::error_catalog::format_agent_error(
             code,
             &format!(
-                "[租约写域一致性拒绝] 角色 {holder_role:?} (holder=`{holder}`, profile={profile:?}, subagent={subagent_role:?}) 不具备写域（writeScope={write_scope:?}）的写权限，拒绝授予执行租约。"
+                "[写域一致性拒绝] 角色 {holder_role:?} (holder=`{holder}`, profile={profile:?}, subagent={subagent_role:?}) 为只读或非代码写域角色，不具备写域（writeScope={write_scope:?}）的写权限，拒绝启动执行。"
             ),
         ))?;
     Ok((holder_role, profile))
 }
 
-pub fn resolve_and_validate_execution_lease<'a>(
+pub fn resolve_execution_holder_authority<'a>(
     snap: &'a TaskSnapshot,
-) -> Result<LeaseAuthorization<'a>, String> {
+) -> Result<ExecutionHolderAuthority<'a>, String> {
     let holder = effective_execution_holder(snap);
-    let (holder_role, profile) = validate_lease_write_authority(
+    let (holder_role, profile) = validate_write_scope_authority(
         holder,
         snap.subagent_role,
         snap.is_design_member(),
         &snap.write_scope,
     )?;
-    Ok(LeaseAuthorization {
+    Ok(ExecutionHolderAuthority {
         holder,
         holder_role,
         profile,
@@ -1331,6 +1237,20 @@ mod tests {
             .expect("IdleYielded keeps its existing pending-wake reopen behavior");
         assert_eq!(yielded_wake.op, TaskOp::Reopen);
         assert_eq!(yielded_wake.next_status, TaskStatus::Queued);
+
+        let mut waiting = mk_snap(TaskStatus::Waiting, Some(TaskStage::Executing));
+        assert!(pending_wake_plan(&waiting, false, false, false).unwrap().is_none());
+        let waiting_wake = pending_wake_plan(&waiting, false, true, false)
+            .unwrap()
+            .expect("Waiting standby with unread mid-turn input must wake via Enqueue");
+        assert_eq!(waiting_wake.op, TaskOp::Enqueue);
+        assert_eq!(waiting_wake.next_status, TaskStatus::Queued);
+
+        waiting.stage = Some(TaskStage::WaitingUser);
+        assert!(
+            pending_wake_plan(&waiting, false, true, false).unwrap().is_none(),
+            "WaitingUser must never auto-wake without explicit user reply"
+        );
     }
 
     #[test]
@@ -1388,12 +1308,12 @@ mod tests {
     }
 
     #[test]
-    fn execution_lease_uses_agent_key_and_enforces_write_domain_authority_table() {
+    fn execution_holder_uses_agent_key_and_enforces_write_domain_authority_table() {
         let mut s = mk_snap(TaskStatus::Queued, Some(TaskStage::Executing));
         s.agent_key = Some("proj-a:implicit".into());
         s.current_owner = Some("proj-a:explicit".into());
         s.write_scope = vec!["src/lib.rs".into()];
-        let auth = resolve_and_validate_execution_lease(&s).unwrap();
+        let auth = resolve_execution_holder_authority(&s).unwrap();
         assert_eq!(auth.holder, "proj-a:implicit");
         assert_eq!(auth.holder_role, ConsoleAgentRole::Implicit);
         assert!(auth.requires_write_domain);
@@ -1401,15 +1321,26 @@ mod tests {
         let mut worker = mk_snap(TaskStatus::Queued, Some(TaskStage::Executing));
         worker.agent_key = Some("proj-a:implicit".into());
         worker.subagent_role = Some(SubagentRole::Worker);
+        assert!(resolve_execution_holder_authority(&worker).is_ok());
         worker.write_scope = vec!["crates/ha-runtime/src/lib.rs".into()];
-        assert!(resolve_and_validate_execution_lease(&worker).is_ok());
+        assert!(resolve_execution_holder_authority(&worker).is_ok());
 
         for (agent_key, sub_role) in [
             ("proj-a:explicit", None),
             ("global:ceo", None),
+        ] {
+            let mut writable = mk_snap(TaskStatus::Queued, Some(TaskStage::Executing));
+            writable.agent_key = Some(agent_key.into());
+            writable.current_owner = Some(agent_key.into());
+            writable.subagent_role = sub_role;
+            assert!(resolve_execution_holder_authority(&writable).is_ok());
+            writable.write_scope = vec!["src/main.rs".into()];
+            assert!(resolve_execution_holder_authority(&writable).is_ok());
+        }
+
+        for (agent_key, sub_role) in [
             ("proj-a:memory", None),
             ("proj-a:auditor", None),
-            ("proj-a:implicit", Some(SubagentRole::Planner)),
             ("proj-a:implicit", Some(SubagentRole::Reviewer)),
             ("proj-a:implicit", Some(SubagentRole::Auditor)),
         ] {
@@ -1418,8 +1349,8 @@ mod tests {
             denied.current_owner = Some(agent_key.into());
             denied.subagent_role = sub_role;
             denied.write_scope = vec!["src/main.rs".into()];
-            let err = resolve_and_validate_execution_lease(&denied).unwrap_err();
-            assert!(err.contains("租约写域一致性拒绝"), "unexpected error: {err}");
+            let err = resolve_execution_holder_authority(&denied).unwrap_err();
+            assert!(err.contains("写域一致性拒绝"), "unexpected error: {err}");
         }
     }
 

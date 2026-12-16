@@ -932,47 +932,95 @@ pub fn writable_roots(workspace_root: &Path, sandbox: &SandboxConfig) -> Vec<Pat
     roots
 }
 
+pub(super) struct ResolvedWriteScope {
+    pub restricted: Vec<PathBuf>,
+    pub protected: Vec<PathBuf>,
+}
+
+pub(super) fn resolve_write_scope(workspace_root: &Path, sandbox: &SandboxConfig) -> Result<ResolvedWriteScope, String> {
+    fn resolve(root: &Path, raw: &str, protected: bool, aliases: &[PathBuf]) -> Result<PathBuf, String> {
+        use std::path::Component;
+        let root = fs::canonicalize(root).map_err(|e| format!("scope root {}: {e}", root.display()))?;
+        let expanded = expand_home_token(raw.trim());
+        let input = Path::new(&expanded);
+        let mut current = if input.is_absolute() { PathBuf::new() } else { root.clone() };
+        let mut missing = false;
+        for part in input.components() {
+            match part {
+                Component::Prefix(prefix) => current.push(prefix.as_os_str()),
+                Component::RootDir => current.push(part.as_os_str()),
+                Component::CurDir => (),
+                Component::ParentDir => {
+                    if missing || !current.pop() { return Err(format!("scope traversal cannot be verified: {raw}")); }
+                }
+                Component::Normal(name) => {
+                    current.push(name);
+                    if missing { continue; }
+                    match fs::symlink_metadata(&current) {
+                        Ok(meta) if meta.file_type().is_symlink() => {
+                            let resolved = fs::canonicalize(&current).map_err(|e| format!("scope {}: {e}", current.display()))?;
+                            let is_root = resolved == root;
+                            let is_root_ancestor = root.starts_with(&resolved) && resolved != root;
+                            if !(is_root && !(protected && input.is_relative()) || is_root_ancestor || !protected && aliases.contains(&resolved)) {
+                                return Err(format!("unverified scope symlink: {}", current.display()));
+                            }
+                            current = resolved;
+                        }
+                        Ok(_) => (),
+                        Err(e) if e.kind() == std::io::ErrorKind::NotFound => missing = true,
+                        Err(e) => return Err(format!("scope {}: {e}", current.display())),
+                    }
+                }
+            }
+        }
+        Ok(current)
+    }
+    let mut restricted = Vec::new();
+    let mut unresolved = Vec::new();
+    for raw in sandbox.restricted_write_dirs.iter().filter(|s| !s.trim().is_empty()) {
+        match resolve(workspace_root, raw, false, &[]) {
+            Ok(path) => { if !restricted.contains(&path) { restricted.push(path); } },
+            Err(_) => unresolved.push(raw),
+        }
+    }
+    for raw in unresolved {
+        let path = resolve(workspace_root, raw, false, &restricted)?;
+        if !restricted.contains(&path) { restricted.push(path); }
+    }
+    let protected = sandbox.readonly_protected_dirs.iter().filter(|s| !s.trim().is_empty())
+        .map(|s| resolve(workspace_root, s, true, &[])).collect::<Result<Vec<_>, _>>()?;
+    Ok(ResolvedWriteScope { restricted, protected })
+}
+
 /// Builds a macOS Seatbelt (`sandbox-exec -p`) profile that enforces kernel-level write isolation
 /// for `restricted_write_dirs` and `readonly_protected_dirs` across the shell and all child processes
 /// (including python3, node, git, curl, cd, etc.).
-pub(super) fn build_macos_write_scope_seatbelt_profile(
+pub(crate) fn build_macos_write_scope_seatbelt_profile(
     workspace_root: &Path,
     sandbox: &SandboxConfig,
-) -> String {
+) -> Result<String, String> {
+    let scope = resolve_write_scope(workspace_root, sandbox)?;
     let escape_sb = |p: &Path| -> String {
         p.to_string_lossy()
             .replace('\\', "\\\\")
             .replace('"', "\\\"")
     };
-    let resolve_dir =
-        |raw: &str| -> PathBuf { canonicalize_or_normalize(&resolve_relative_to_workspace(workspace_root, raw)) };
     let mut rules = String::from("(version 1)\n(allow default)\n");
     if !sandbox.restricted_write_dirs.is_empty() {
         rules.push_str("(deny file-write*)\n");
         rules.push_str("(allow file-write* (literal \"/dev/null\"))\n");
-        for dir in &sandbox.restricted_write_dirs {
-            if dir.trim().is_empty() {
-                continue;
-            }
-            let canon = resolve_dir(dir);
+        for canon in &scope.restricted {
             rules.push_str(&format!(
                 "(allow file-write* (subpath \"{}\"))\n",
-                escape_sb(&canon)
+                escape_sb(canon)
             ));
         }
     }
     // Emit protected read-only rules LAST so Seatbelt last-match-wins guarantees denial.
-    for prot in &sandbox.readonly_protected_dirs {
-        if prot.trim().is_empty() {
-            continue;
-        }
-        let canon = resolve_dir(prot);
-        rules.push_str(&format!(
-            "(deny file-write* (subpath \"{}\"))\n",
-            escape_sb(&canon)
-        ));
+    for canon in &scope.protected {
+        rules.push_str(&format!("(deny file-write* (subpath \"{}\"))\n", escape_sb(canon)));
     }
-    rules
+    Ok(rules)
 }
 
 /// Returns `true` when `cleaned` is a prefixed wildcard target strictly inside a system temp root
@@ -1119,7 +1167,7 @@ pub fn detect_bulk_delete_shell_command(cmd: &str) -> Option<String> {
 
 /// Enforces project workspace boundary for both file tools and shell commands,
 /// driven strictly by `WORKSPACE_BOUNDARY_DECISION_TABLE`.
-pub(super) fn check_workspace_boundary(
+pub(crate) fn check_workspace_boundary(
     workspace_root: &Path,
     raw: &str,
     sandbox: &SandboxConfig,
@@ -1138,27 +1186,11 @@ pub(super) fn check_workspace_boundary(
     let target_canon = canonicalize_or_normalize(&joined);
     let is_sensitive = is_sensitive_credential_path(&target_canon);
 
-    let mut matched_protected_root: Option<PathBuf> = None;
-    if is_write && !is_sensitive {
-        for protected in &sandbox.readonly_protected_dirs {
-            if protected.trim().is_empty() {
-                continue;
-            }
-            let prot_canon =
-                canonicalize_or_normalize(&resolve_relative_to_workspace(workspace_root, protected));
-            if path_starts_with_root(&target_canon, &prot_canon) {
-                matched_protected_root = Some(prot_canon);
-                break;
-            }
-        }
-    }
-
-    let allowed_restricted_dirs: Vec<PathBuf> = sandbox
-        .restricted_write_dirs
-        .iter()
-        .filter(|d| !d.trim().is_empty())
-        .map(|d| canonicalize_or_normalize(&resolve_relative_to_workspace(workspace_root, d)))
-        .collect();
+    let scope = resolve_write_scope(workspace_root, sandbox)?;
+    let matched_protected_root = if is_write && !is_sensitive {
+        scope.protected.iter().find(|root| path_starts_with_root(&target_canon, root)).cloned()
+    } else { None };
+    let allowed_restricted_dirs = scope.restricted;
     let has_restricted_write_dirs = !sandbox.restricted_write_dirs.is_empty();
     let in_restricted_write_dirs = has_restricted_write_dirs
         && allowed_restricted_dirs
@@ -1440,7 +1472,7 @@ fn bulk_delete_targets_critical_path(
 /// Checks whether a shell command references paths outside `workspace_root` / allowed paths
 /// without prior approval. Driven strictly by `SANDBOX_MODE_POLICY_TABLE` + `FILESYSTEM_PATH_ZONE_TABLE`
 /// + `DESTRUCTIVE_SHELL_SIGNATURE_TABLE`.
-pub(super) fn check_shell_command_workspace_paths(
+pub(crate) fn check_shell_command_workspace_paths(
     cmd: &str,
     workspace_root: &Path,
     sandbox: &SandboxConfig,
@@ -1647,6 +1679,10 @@ pub fn discover_linked_git_worktree_roots(ws_root: &Path) -> Vec<String> {
 
 /// Builds a concise line-level diff (`+line` / `-line`) trimming common prefix and suffix lines.
 pub fn build_line_diff(path: &str, before: &str, after: &str) -> FileChangeRecord {
+    super::shell_snapshot::byte_record(path, Some(before.as_bytes()), Some(after.as_bytes()))
+}
+
+pub(super) fn text_diff(path: &str, before: &str, after: &str) -> FileChangeRecord {
     let old_lines: Vec<&str> = if before.is_empty() {
         Vec::new()
     } else {
@@ -1706,6 +1742,7 @@ pub fn build_line_diff(path: &str, before: &str, after: &str) -> FileChangeRecor
         added,
         removed,
         diff: Some(diff_lines.join("\n")),
+        byte_evidence: None,
     }
 }
 

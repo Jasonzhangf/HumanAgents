@@ -1,0 +1,96 @@
+{
+  "edges": [
+    {
+      "arc_id": "validated_policy_scope",
+      "from": "validate_scope",
+      "to": "adjudicate_policy_authority"
+    },
+    {
+      "arc_id": "authorized_policy_scope",
+      "from": "adjudicate_policy_authority",
+      "to": "build_policy_action"
+    }
+  ],
+  "id": "s1-policy-governance",
+  "inputs": [
+    {
+      "id": "policy_mutation_request",
+      "schema": "Object"
+    }
+  ],
+  "nodes": [
+    {
+      "id": "validate_scope",
+      "input_selector": {
+        "exclude": [],
+        "include": [],
+        "predicate": null
+      },
+      "inputs": [
+        "policy_mutation_request"
+      ],
+      "iterator": "Whole",
+      "operator": "humanagent-s1-validate-scope",
+      "operator_version": "1",
+      "output": {
+        "id": "validated_policy_scope",
+        "schema": "Object"
+      },
+      "output_selector": {
+        "exclude": [],
+        "include": [],
+        "predicate": null
+      }
+    },
+    {
+      "id": "adjudicate_policy_authority",
+      "input_selector": {
+        "exclude": [],
+        "include": [],
+        "predicate": null
+      },
+      "inputs": [
+        "validated_policy_scope"
+      ],
+      "iterator": "Whole",
+      "operator": "humanagent-s1-adjudicate-policy-authority",
+      "operator_version": "1",
+      "output": {
+        "id": "authorized_policy_scope",
+        "schema": "Object"
+      },
+      "output_selector": {
+        "exclude": [],
+        "include": [],
+        "predicate": null
+      }
+    },
+    {
+      "id": "build_policy_action",
+      "input_selector": {
+        "exclude": [],
+        "include": [],
+        "predicate": null
+      },
+      "inputs": [
+        "authorized_policy_scope"
+      ],
+      "iterator": "Whole",
+      "operator": "humanagent-s1-build-policy-action",
+      "operator_version": "1",
+      "output": {
+        "id": "authorized_policy_plan",
+        "schema": "Object"
+      },
+      "output_selector": {
+        "exclude": [],
+        "include": [],
+        "predicate": null
+      }
+    }
+  ],
+  "outputs": [
+    "authorized_policy_plan"
+  ],
+  "version": "1"
+}

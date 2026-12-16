@@ -11,6 +11,7 @@ import {
   isPlanStepInProgress,
   isTaskActiveRun,
   isTaskQueued,
+  isTaskRuntimeBusy,
   isTaskTerminal,
   resolveBoardLane,
 } from './op-table.js';
@@ -89,9 +90,12 @@ function inferStuckStep(task) {
   return String(task.semanticStage || task.status || '执行中');
 }
 
+export function resolveOwnTaskLastActivityAt(task) {
+  return ownActivityIso(task);
+}
+
 export function resolveTaskLastActivityAt(task, allTasks = []) {
   if (!task) return '';
-  if (task.lastActivityAt) return String(task.lastActivityAt);
   let bestIso = ownActivityIso(task);
   let bestMs = parseTsMs(bestIso);
   if (Array.isArray(allTasks) && allTasks.length > 0 && task.taskId) {
@@ -114,6 +118,50 @@ export function resolveTaskLastActivityAt(task, allTasks = []) {
     }
   }
   return bestIso;
+}
+
+export function patchTaskLiveActivityInState(stateObj, taskId, lastActivityAt, liveStats = null) {
+  if (!stateObj || !taskId) return false;
+  const incomingMs = parseTsMs(lastActivityAt);
+  let changed = false;
+  const patchList = (list) => {
+    if (!Array.isArray(list)) return;
+    for (const t of list) {
+      if (!t || t.taskId !== taskId) continue;
+      if (liveStats && typeof liveStats === 'object') {
+        t.liveStats = { ...(t.liveStats || {}), ...liveStats };
+        changed = true;
+      }
+      if (lastActivityAt && Number.isFinite(incomingMs)) {
+        const curMs = parseTsMs(t.lastActivityAt);
+        if (!Number.isFinite(curMs) || incomingMs > curMs) {
+          t.lastActivityAt = String(lastActivityAt);
+          if (t.liveStats && typeof t.liveStats === 'object') {
+            t.liveStats.lastActivityAt = String(lastActivityAt);
+          }
+          changed = true;
+        }
+        const idleSecs = Math.max(0, Math.floor((Date.now() - incomingMs) / 1000));
+        if (idleSecs < STALL_SUSPECT_SECS && t.stallDiagnosis) {
+          t.stallDiagnosis = null;
+          changed = true;
+        }
+      }
+    }
+  };
+  patchList(stateObj.tasks);
+  patchList(stateObj.allTasks);
+
+  if (typeof document !== 'undefined' && lastActivityAt && Number.isFinite(incomingMs)) {
+    for (const el of document.querySelectorAll(`.live-activity-timer[data-activity-task-id="${CSS?.escape ? CSS.escape(taskId) : taskId}"]`)) {
+      const curMs = parseTsMs(el.getAttribute('data-last-activity-at'));
+      if (!Number.isFinite(curMs) || incomingMs > curMs) {
+        el.setAttribute('data-last-activity-at', String(lastActivityAt));
+      }
+    }
+    tickLiveActivityTimers(document);
+  }
+  return changed;
 }
 
 export function resolveCallChainStall(task, allTasks = [], thresholdSecs = STALL_SUSPECT_SECS) {
@@ -174,21 +222,31 @@ export function resolveCallChainStall(task, allTasks = [], thresholdSecs = STALL
   };
 }
 
-export function renderLastActivitySpanHtml(task, allTasks = [], opts = {}) {
-  if (!task || !isTaskActiveRun(task)) return '';
-  const iso = resolveTaskLastActivityAt(task, allTasks);
-  if (!iso) return '';
+export function renderLastActivityIsoSpanHtml(iso, opts = {}) {
+  const ms = parseTsMs(iso);
+  if (!iso || !Number.isFinite(ms)) return '';
   const prefix = opts.prefix ?? '最近执行 ';
   const showClock = Boolean(opts.showClock);
   const thresholdSecs = Number(opts.thresholdSecs || STALL_SUSPECT_SECS);
-  const ms = parseTsMs(iso);
-  const idleSecs = Number.isFinite(ms) ? Math.max(0, Math.floor((Date.now() - ms) / 1000)) : 0;
-  const stalled = !task.waitingOnTimer && idleSecs >= thresholdSecs;
+  const waitingOnTimer = Boolean(opts.waitingOnTimer);
+  const idleSecs = Math.max(0, Math.floor((Date.now() - ms) / 1000));
+  const stalled = !waitingOnTimer && idleSecs >= thresholdSecs;
   const text = formatLastActivityText(iso, { prefix, showClock });
   const clockHint = formatClockHHMM(iso);
   const titleText = `最近一次有效执行时间：${clockHint || iso}${stalled ? `（已静默 ${formatIdleDuration(idleSecs)}，疑似卡滞）` : ''}`;
   const cls = `live-activity-timer${opts.compact ? ' is-compact' : ''}${stalled ? ' is-stalled' : ''}`;
-  return `<span class="${cls}" data-last-activity-at="${esc(iso)}" data-activity-prefix="${esc(prefix)}" data-show-clock="${showClock ? '1' : '0'}" data-stall-threshold="${thresholdSecs}" data-waiting-timer="${task.waitingOnTimer ? '1' : '0'}" title="${esc(titleText)}">${esc(text)}</span>`;
+  return `<span class="${cls}" data-activity-task-id="${esc(opts.taskId || '')}" data-last-activity-at="${esc(iso)}" data-activity-prefix="${esc(prefix)}" data-show-clock="${showClock ? '1' : '0'}" data-stall-threshold="${thresholdSecs}" data-waiting-timer="${waitingOnTimer ? '1' : '0'}" title="${esc(titleText)}">${esc(text)}</span>`;
+}
+
+export function renderLastActivitySpanHtml(task, allTasks = [], opts = {}) {
+  if (!task || !isTaskRuntimeBusy(task)) return '';
+  const iso = resolveTaskLastActivityAt(task, allTasks);
+  if (!iso) return '';
+  return renderLastActivityIsoSpanHtml(iso, {
+    ...opts,
+    taskId: task.taskId || '',
+    waitingOnTimer: Boolean(task.waitingOnTimer),
+  });
 }
 
 export function renderStallBadgeHtml(task, allTasks = []) {

@@ -6,7 +6,7 @@ use ha_operators::codex_oauth_op::{
     CODEX_DEFAULT_BASE_URL, CODEX_OAUTH_CALLBACK_PORT, CODEX_OAUTH_REDIRECT_URI,
 };
 use ha_types::{
-    MessageRole, ModelEndpointConfig, ModelEvent, ModelMessage, ModelRequest, ProviderProtocol,
+    MessageRole, ModelEndpointConfig, ModelMessage, ModelRequest, ProviderProtocol,
 };
 use serde::Deserialize;
 use serde_json::{json, Value};
@@ -700,37 +700,40 @@ impl KernelRuntime {
             session_id: None,
         };
 
-        let mut reply = String::new();
-        let mut err_msg: Option<String> = None;
-        ha_operators::invoke_model_codec(&self.client, &probe_req, |ev| match ev {
-            ModelEvent::TextDelta { delta } => reply.push_str(&delta),
-            ModelEvent::Completed { text, .. } => {
-                if reply.is_empty() {
-                    reply = text;
-                }
-            }
-            ModelEvent::Error { code, message, .. } => {
-                err_msg = Some(format!("[{code}] {message}"));
-            }
-            _ => {}
-        })
-        .await;
+        let probe_provider_id = req
+            .id
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .unwrap_or(&kind);
+        let probe_res = self
+            .invoke_model_single_turn_with_options(
+                &probe_req,
+                probe_provider_id,
+                "provider_probe",
+                true,
+                None,
+                false,
+                None,
+                &mut |_| {},
+            )
+            .await;
 
         let latency_ms = started.elapsed().as_millis() as u64;
-        if let Some(err) = err_msg {
-            return Ok(json!({
+        match probe_res {
+            Err(err) => Ok(json!({
                 "ok": false,
                 "model": model_name,
                 "latencyMs": latency_ms,
-                "error": err,
-            }));
+                "error": format!("[{}] {}", err.code, err.message),
+            })),
+            Ok((reply, _)) => Ok(json!({
+                "ok": true,
+                "model": model_name,
+                "latencyMs": latency_ms,
+                "replyPreview": reply.trim().chars().take(80).collect::<String>(),
+            })),
         }
-        Ok(json!({
-            "ok": true,
-            "model": model_name,
-            "latencyMs": latency_ms,
-            "replyPreview": reply.trim().chars().take(80).collect::<String>(),
-        }))
     }
 
 }

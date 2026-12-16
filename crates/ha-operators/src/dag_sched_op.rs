@@ -759,6 +759,32 @@ pub fn validate_dag_dependencies(
     )
 }
 
+/// Rejects spawning a new downstream task whose `dependsOn` already points to a dead,
+/// archived, failed, or terminal-without-producer upstream so we never mint dead-on-arrival nodes.
+pub fn validate_dependency_edges_not_dead(
+    depends_on: &[String],
+    dependency_requirements: &std::collections::BTreeMap<String, ha_types::DependencyRequirement>,
+    existing: &HashMap<String, TaskSnapshot>,
+) -> Result<(), String> {
+    for dep_id in depends_on {
+        let req = dependency_requirements
+            .get(dep_id)
+            .copied()
+            .unwrap_or_default();
+        let dep_opt = existing.get(dep_id);
+        let plan = evaluate_dependency_wait_edge_in_scope(dep_opt, req, existing)?;
+        if plan.readiness == DependencyReadiness::Failed {
+            let status_desc = dep_opt
+                .map(|d| format!("{:?} / stage={:?} / archived={}", d.status, d.stage, d.archived))
+                .unwrap_or_else(|| "missing".to_string());
+            return Err(format!(
+                "死上游依赖拒绝：前置任务 `{dep_id}` 已处于不可恢复/已终止状态（{status_desc}），拒绝创建注定卡死的下游任务；请先恢复或重派前置任务后再挂接依赖。"
+            ));
+        }
+    }
+    Ok(())
+}
+
 /// Computes direct + transitive downstream dependent count for `task_id` (bottleneck priority weight).
 pub fn bottleneck_score(task_id: &str, tasks: &HashMap<String, TaskSnapshot>) -> usize {
     let mut rev: HashMap<&str, Vec<&str>> = HashMap::new();
@@ -1597,5 +1623,20 @@ mod tests {
             err.contains("TABLE_RULE_AMBIGUOUS"),
             "conflicting wait-edge table must return explicit ambiguity error: {err}"
         );
+    }
+
+    #[test]
+    fn validate_dependency_edges_not_dead_rejects_failed_or_stopped_upstream() {
+        let failed = make_task("t-dead", TaskStatus::Failed, Some(TaskStage::Closed));
+        let live = make_task("t-live", TaskStatus::Running, Some(TaskStage::Executing));
+        let tasks = HashMap::from([
+            (failed.task_id.clone(), failed),
+            (live.task_id.clone(), live),
+        ]);
+        let reqs = std::collections::BTreeMap::new();
+        assert!(validate_dependency_edges_not_dead(&["t-live".into()], &reqs, &tasks).is_ok());
+        let err = validate_dependency_edges_not_dead(&["t-dead".into()], &reqs, &tasks)
+            .expect_err("dead upstream must be rejected pre-write");
+        assert!(err.contains("死上游依赖拒绝"));
     }
 }

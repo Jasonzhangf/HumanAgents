@@ -34,91 +34,143 @@ impl KernelRuntime {
         Ok(())
     }
 
-    /// Standalone calls (e.g. intake) have no live task to charge.
+    /// Standalone single-turn gateway (e.g. `boot_graph`) with startup gate,
+    /// auxiliary context budget check, default transient retries, and health recording.
     pub async fn invoke_model_single_turn(
         &self,
         req: &ModelRequest,
         provider_id: &str,
         purpose: &str,
     ) -> Result<(String, Option<ModelUsage>), RetryError> {
-        self.invoke_auxiliary_model(req, provider_id, purpose, None, &mut RetryBudget::default()).await
+        let mut retries = RetryBudget::default();
+        self.invoke_model_single_turn_with_options(
+            req,
+            provider_id,
+            purpose,
+            purpose == "intake",
+            Some(ha_operators::context_op::budget::Stage::Auxiliary),
+            true,
+            Some(&mut retries),
+            &mut |_| {},
+        )
+        .await
     }
 
-    pub(super) async fn invoke_auxiliary_model(
+    async fn invoke_model_codec_once(
+        client: &reqwest::Client,
+        req: &ModelRequest,
+        on_text_delta: &mut (dyn FnMut(&str) + Send),
+    ) -> Result<(String, Option<ModelUsage>), RetryError> {
+        let mut raw_text = String::new();
+        let mut streamed_text = String::new();
+        let mut usage: Option<ModelUsage> = None;
+        let mut err_opt: Option<RetryError> = None;
+        invoke_model_codec(client, req, |evt| match evt {
+            ModelEvent::TextDelta { delta } => {
+                streamed_text.push_str(&delta);
+                on_text_delta(&delta);
+            }
+            ModelEvent::Completed { text: t, usage: u, .. } => {
+                raw_text = t;
+                usage = u;
+            }
+            ModelEvent::Error { code, message, retryable } => {
+                err_opt = Some(RetryError {
+                    code,
+                    message,
+                    retryable,
+                });
+            }
+            _ => {}
+        })
+        .await;
+        if let Some(e) = err_opt {
+            Err(e)
+        } else {
+            let final_text = if !raw_text.trim().is_empty() {
+                raw_text
+            } else {
+                streamed_text
+            };
+            Ok((final_text, usage))
+        }
+    }
+
+    /// Unified non-loop model gateway on `KernelRuntime`.
+    /// All standalone/single-turn model calls (`boot_graph`, `intake`, `codex_oauth` probe)
+    /// route here so startup gate, budget enforcement, SSE/delta accumulation, retry budget,
+    /// and `provider_health` recording share one authoritative implementation.
+    #[allow(clippy::too_many_arguments)]
+    pub async fn invoke_model_single_turn_with_options(
         &self,
         req: &ModelRequest,
         provider_id: &str,
         purpose: &str,
-        task_id: Option<&str>,
-        retries: &mut RetryBudget,
+        bypass_startup_gate: bool,
+        budget_stage: Option<ha_operators::context_op::budget::Stage>,
+        record_health: bool,
+        retry_budget: Option<&mut RetryBudget>,
+        on_text_delta: &mut (dyn FnMut(&str) + Send),
     ) -> Result<(String, Option<ModelUsage>), RetryError> {
-        if purpose != "intake" && self.get_startup_inference_gate().paused {
+        if !bypass_startup_gate && self.get_startup_inference_gate().paused {
             return Err(RetryError {
                 code: "startup_gate_paused".into(),
                 message: "启动风暴保护门禁已暂停推理".into(),
                 retryable: false,
             });
         }
-        use ha_operators::context_op::budget::{Action, Budget, Stage};
-        let budget = Budget::new(self.config.context_window_tokens, &req.endpoint, &req.tools);
-        let cost = budget.tokens(&req.messages);
-        if budget.decide(Stage::Auxiliary, cost) == Action::Reject {
-            return Err(RetryError {
-                code: "context.budget".into(),
-                message: format!("{purpose} 预计输入 {cost} tokens，超过可用预算 {}", budget.limit),
-                retryable: false,
-            });
+        if let Some(stage) = budget_stage {
+            use ha_operators::context_op::budget::{Action, Budget};
+            let budget = Budget::new(self.config.context_window_tokens, &req.endpoint, &req.tools);
+            let cost = budget.tokens(&req.messages);
+            if budget.decide(stage, cost) == Action::Reject {
+                return Err(RetryError {
+                    code: "context.budget".into(),
+                    message: format!("{purpose} 预计输入 {cost} tokens，超过可用预算 {}", budget.limit),
+                    retryable: false,
+                });
+            }
         }
-        let client = self.client.clone();
         let t0 = std::time::Instant::now();
-        let res = run_with_retry_budget(
-            retries,
-            2_000,
-            None,
-            |_| {
-                let c = client.clone();
-                let r = req.clone();
-                async move {
-                    let mut raw_text = String::new();
-                    let mut usage: Option<ModelUsage> = None;
-                    let mut err_opt: Option<RetryError> = None;
-                    invoke_model_codec(&c, &r, |evt| match evt {
-                        ModelEvent::Completed { text: t, usage: u, .. } => {
-                            raw_text = t;
-                            usage = u;
+        let res = match retry_budget {
+            Some(retries) => {
+                let client = self.client.clone();
+                let delta_sink = std::sync::Mutex::new(on_text_delta);
+                let sink_ref = &delta_sink;
+                run_with_retry_budget(
+                    retries,
+                    2_000,
+                    None,
+                    |_| {
+                        let c = client.clone();
+                        let r = req.clone();
+                        async move {
+                            Self::invoke_model_codec_once(&c, &r, &mut |delta| {
+                                if let Ok(mut cb) = sink_ref.lock() {
+                                    cb(delta);
+                                }
+                            })
+                            .await
                         }
-                        ModelEvent::Error { code, message, retryable } => {
-                            err_opt = Some(RetryError {
-                                code,
-                                message,
-                                retryable,
-                            });
-                        }
-                        _ => {}
-                    })
-                    .await;
-                    if let Some(e) = err_opt {
-                        Err(e)
-                    } else {
-                        Ok((raw_text, usage))
-                    }
-                }
-            },
-            |attempt, delay, err| task_id.map_or(Ok(()), |id| {
-                self.record_turn_retry(id, attempt, delay, err)
-            }),
-        )
-        .await;
+                    },
+                    |_, _, _| Ok(()),
+                )
+                .await
+            }
+            None => Self::invoke_model_codec_once(&self.client, req, on_text_delta).await,
+        };
         let elapsed_ms = t0.elapsed().as_millis() as u64;
-        let error = res.as_ref().err();
-        if !error.is_some_and(|err| err.code == "task.aborted") {
-            self.record_provider_outcome(
-                provider_id,
-                res.is_ok(),
-                elapsed_ms,
-                Some(&req.endpoint.model),
-                error.map(|err| err.message.as_str()),
-            );
+        if record_health {
+            let error = res.as_ref().err();
+            if !error.is_some_and(|err| err.code == "task.aborted") {
+                self.record_provider_outcome(
+                    provider_id,
+                    res.is_ok(),
+                    elapsed_ms,
+                    Some(&req.endpoint.model),
+                    error.map(|err| err.message.as_str()),
+                );
+            }
         }
         res
     }
@@ -136,14 +188,13 @@ impl KernelRuntime {
         // to upstream LLMs stays byte-stable across steps (preserving Prompt KV Cache!).
         let tool_policy = self.turn_tool_policy(role, Some(snap));
 
-        let (mut messages, layout) = match self.assemble_turn_context(task_id, snap, holder, role) {
+        let (mut messages, mut layout) = match self.assemble_turn_context(task_id, snap, holder, role) {
             Ok(context) => context,
             Err(err) => {
                 self.report_turn_failure(task_id, "context.input_source", &err.to_string());
                 return None;
             }
         };
-        let journal_len_at_start = layout.journal_len;
 
         // Honor task-level exponential error backoff before hitting providers again
         // (prevents back-to-back retry storms when child escalations or patrol wakeups re-enqueue a failing task).
@@ -288,6 +339,7 @@ impl KernelRuntime {
         };
 
         self.note_task_live_endpoint(task_id, &resolved_provider_id, &endpoint.model);
+        self.append_inbox_notices(holder, &tool_policy.tools, &mut layout.inbox, &mut messages);
         self.broadcast_update("task.updated", json!({ "taskId": task_id }));
 
         // Stateless read-only subagents (Planner / Reviewer / Auditor) share a project+role
@@ -324,15 +376,16 @@ impl KernelRuntime {
                 session_id,
                 debug_path,
                 role,
-                layout,
+                &mut layout,
             )
             .await;
         Some(crate::LiveTurnContext {
+            inbox: Some(layout.inbox),
             holder: holder.clone(),
             role,
             workspace_cwd: snap.workspace_cwd.clone(),
-            checkpoint_count: snap.checkpoints.len(),
-            seen_journal_len: journal_len_at_start,
+            checkpoint_count: layout.checkpoint_count,
+            seen_journal_len: layout.journal_len,
             messages,
         })
     }
@@ -383,5 +436,329 @@ impl KernelRuntime {
             .data_root
             .join("debug")
             .join(format!("{safe}.trace.jsonl"))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use ha_config::{resolve_kernel_config, ConfigOverrides, ProviderPoolEntry};
+    use ha_types::{MessageRole, ModelEndpointConfig, ModelMessage, ProviderProtocol};
+    use std::collections::VecDeque;
+    use std::sync::Mutex;
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    use tokio::net::TcpListener;
+
+    async fn spawn_fake_sse_server(
+        responses: Vec<(u16, &'static str, String)>,
+    ) -> (String, tokio::task::JoinHandle<()>) {
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let queue = Arc::new(Mutex::new(VecDeque::from(responses)));
+        let handle = tokio::spawn(async move {
+            loop {
+                let Ok((mut socket, _)) = listener.accept().await else {
+                    break;
+                };
+                let mut buf = vec![0u8; 65536];
+                let mut read_len = 0usize;
+                loop {
+                    let Ok(n) = socket.read(&mut buf[read_len..]).await else {
+                        break;
+                    };
+                    if n == 0 {
+                        break;
+                    }
+                    read_len += n;
+                    if buf[..read_len].windows(4).any(|w| w == b"\r\n\r\n") {
+                        break;
+                    }
+                }
+                let next = queue.lock().unwrap().pop_front();
+                let Some((status, content_type, body)) = next else {
+                    break;
+                };
+                let status_line = match status {
+                    200 => "200 OK",
+                    500 => "500 Internal Server Error",
+                    _ => "400 Bad Request",
+                };
+                let resp = format!(
+                    "HTTP/1.1 {status_line}\r\ncontent-type: {content_type}\r\ncontent-length: {}\r\nconnection: close\r\n\r\n{}",
+                    body.len(),
+                    body
+                );
+                let _ = socket.write_all(resp.as_bytes()).await;
+                let _ = socket.shutdown().await;
+            }
+        });
+        (format!("http://127.0.0.1:{}", addr.port()), handle)
+    }
+
+    fn make_test_runtime(data_root: PathBuf) -> Arc<KernelRuntime> {
+        let cfg = resolve_kernel_config(Some(ConfigOverrides {
+            data_root: Some(data_root),
+            provider: Some("fake".into()),
+            ..Default::default()
+        }));
+        KernelRuntime::new(cfg, false)
+    }
+
+    fn make_responses_request(base_url: String, model: &str) -> ModelRequest {
+        ModelRequest {
+            endpoint: ModelEndpointConfig {
+                protocol: ProviderProtocol::Responses,
+                base_url,
+                api_key: None,
+                model: model.to_string(),
+                timeout_ms: Some(10_000),
+                first_response_timeout_ms: 10_000,
+                extra_headers: BTreeMap::new(),
+                reasoning_effort: None,
+            },
+            messages: vec![ModelMessage {
+                role: MessageRole::User,
+                content: "ping".into(),
+                images: vec![],
+                tool_calls: vec![],
+                tool_call_id: None,
+            }],
+            tools: vec![],
+            stream: true,
+            cache_key: None,
+            session_id: None,
+        }
+    }
+
+    #[tokio::test]
+    async fn single_turn_gateway_streams_deltas_and_returns_completed_text_and_usage() {
+        let dir = std::env::temp_dir().join(format!(
+            "ha-gateway-stream-test-{}",
+            uuid::Uuid::new_v4().simple()
+        ));
+        std::fs::create_dir_all(&dir).unwrap();
+
+        let sse_with_completed = concat!(
+            "data: {\"type\":\"response.output_text.delta\",\"delta\":\"Hello, \"}\n\n",
+            "data: {\"type\":\"response.output_text.delta\",\"delta\":\"world!\"}\n\n",
+            "data: {\"type\":\"response.completed\",\"response\":{\"status\":\"completed\",\"output\":[{\"type\":\"message\",\"content\":[{\"type\":\"output_text\",\"text\":\"Hello, world!\"}]}],\"usage\":{\"input_tokens\":15,\"output_tokens\":4,\"total_tokens\":19}}}\n\n",
+        );
+        let sse_delta_fallback = concat!(
+            "data: {\"type\":\"response.output_text.delta\",\"delta\":\"{\\\"kind\\\":\"}\n\n",
+            "data: {\"type\":\"response.output_text.delta\",\"delta\":\"\\\"answer\\\"}\"}\n\n",
+            "data: {\"type\":\"response.completed\",\"response\":{\"status\":\"completed\",\"output\":[],\"usage\":{\"input_tokens\":10,\"output_tokens\":6,\"total_tokens\":16}}}\n\n",
+        );
+        let (base_url, server_handle) = spawn_fake_sse_server(vec![
+            (200, "text/event-stream", sse_with_completed.to_string()),
+            (200, "text/event-stream", sse_delta_fallback.to_string()),
+        ])
+        .await;
+
+        let rt = make_test_runtime(dir.clone());
+        let req = make_responses_request(base_url, "gpt-5.4");
+
+        let mut chunks_1 = Vec::new();
+        let (text_1, usage_1) = rt
+            .invoke_model_single_turn_with_options(
+                &req,
+                "live-sse",
+                "intake",
+                true,
+                None,
+                false,
+                None,
+                &mut |delta| chunks_1.push(delta.to_string()),
+            )
+            .await
+            .expect("first SSE call should succeed");
+        assert_eq!(chunks_1, vec!["Hello, ", "world!"]);
+        assert_eq!(text_1, "Hello, world!");
+        let u1 = usage_1.expect("usage should be decoded");
+        assert_eq!(u1.input_tokens, Some(15));
+        assert_eq!(u1.output_tokens, Some(4));
+        assert_eq!(u1.total_tokens, Some(19));
+
+        let mut chunks_2 = Vec::new();
+        let (text_2, usage_2) = rt
+            .invoke_model_single_turn_with_options(
+                &req,
+                "live-sse",
+                "intake",
+                true,
+                None,
+                false,
+                None,
+                &mut |delta| chunks_2.push(delta.to_string()),
+            )
+            .await
+            .expect("second SSE call should fall back to streamed deltas");
+        assert_eq!(chunks_2, vec!["{\"kind\":", "\"answer\"}"]);
+        assert_eq!(text_2, "{\"kind\":\"answer\"}");
+        let u2 = usage_2.expect("usage should be decoded on fallback");
+        assert_eq!(u2.total_tokens, Some(16));
+
+        server_handle.abort();
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[tokio::test]
+    async fn single_turn_gateway_records_health_under_resolved_provider_and_respects_flag() {
+        let dir = std::env::temp_dir().join(format!(
+            "ha-gateway-health-test-{}",
+            uuid::Uuid::new_v4().simple()
+        ));
+        std::fs::create_dir_all(&dir).unwrap();
+
+        let sse_ok = concat!(
+            "data: {\"type\":\"response.output_text.delta\",\"delta\":\"ok\"}\n\n",
+            "data: {\"type\":\"response.completed\",\"response\":{\"status\":\"completed\",\"output\":[{\"type\":\"message\",\"content\":[{\"type\":\"output_text\",\"text\":\"ok\"}]}]}}\n\n",
+        );
+        let err_body = "{\"error\":{\"message\":\"upstream overloaded\"}}";
+        let (base_url, server_handle) = spawn_fake_sse_server(vec![
+            (200, "text/event-stream", sse_ok.to_string()),
+            (200, "text/event-stream", sse_ok.to_string()),
+            (500, "application/json", err_body.to_string()),
+            (500, "application/json", err_body.to_string()),
+        ])
+        .await;
+
+        let rt = make_test_runtime(dir.clone());
+        {
+            let mut st = rt.write_state();
+            st.provider_pool.insert(
+                "unrelated-provider".into(),
+                ProviderPoolEntry {
+                    id: "unrelated-provider".into(),
+                    kind: "http".into(),
+                    label: None,
+                    enabled: true,
+                    protocol: Some("responses".into()),
+                    base_url: Some("http://127.0.0.1:4444".into()),
+                    api_key: None,
+                    profile: None,
+                    model: Some("gpt-5.4".into()),
+                    models: vec!["gpt-5.4".into()],
+                    headers: BTreeMap::new(),
+                    effort: None,
+                    prompt_mode: None,
+                    custom_system_prompt: None,
+                    timeout_ms: None,
+                    first_response_timeout_ms: ha_config::DEFAULT_FIRST_RESPONSE_TIMEOUT_MS,
+                },
+            );
+        }
+        let req = make_responses_request(base_url, "gpt-5.4-live");
+
+        // 1. record_health = false on success skips provider_health mutation.
+        let ok_no_health = rt
+            .invoke_model_single_turn_with_options(
+                &req,
+                "resolved-live-provider",
+                "provider_probe",
+                true,
+                None,
+                false,
+                None,
+                &mut |_| {},
+            )
+            .await
+            .expect("probe success");
+        assert_eq!(ok_no_health.0, "ok");
+        {
+            let st = rt.state.read().unwrap();
+            assert!(!st.provider_health.contains_key("resolved-live-provider"));
+            assert!(!st.provider_health.contains_key("unrelated-provider"));
+        }
+
+        // 2. record_health = true on success records under actual resolved provider_id + model.
+        let ok_with_health = rt
+            .invoke_model_single_turn_with_options(
+                &req,
+                "resolved-live-provider",
+                "intake_repair",
+                true,
+                None,
+                true,
+                None,
+                &mut |_| {},
+            )
+            .await
+            .expect("recorded success");
+        assert_eq!(ok_with_health.0, "ok");
+        {
+            let st = rt.state.read().unwrap();
+            let h = st
+                .provider_health
+                .get("resolved-live-provider")
+                .expect("resolved provider health should exist");
+            assert_eq!(h.total_probes, 1);
+            assert_eq!(h.total_failures, 0);
+            assert_eq!(h.consecutive_failures, 0);
+            assert_eq!(h.last_model.as_deref(), Some("gpt-5.4-live"));
+            assert!(h.last_success_at_ms.is_some());
+            assert!(!st.provider_health.contains_key("unrelated-provider"));
+        }
+
+        // 3. record_health = true on failure records failure under actual resolved provider_id + model.
+        let err_with_health = rt
+            .invoke_model_single_turn_with_options(
+                &req,
+                "resolved-live-provider",
+                "intake_repair",
+                true,
+                None,
+                true,
+                None,
+                &mut |_| {},
+            )
+            .await
+            .expect_err("500 response should fail");
+        assert_eq!(err_with_health.code, "provider.500");
+        {
+            let st = rt.state.read().unwrap();
+            let h = st
+                .provider_health
+                .get("resolved-live-provider")
+                .expect("resolved provider health should exist");
+            assert_eq!(h.total_probes, 2);
+            assert_eq!(h.total_failures, 1);
+            assert_eq!(h.consecutive_failures, 1);
+            assert_eq!(h.last_model.as_deref(), Some("gpt-5.4-live"));
+            assert!(h
+                .last_error
+                .as_deref()
+                .is_some_and(|m| m.contains("upstream overloaded")));
+            assert!(!st.provider_health.contains_key("unrelated-provider"));
+        }
+
+        // 4. record_health = false on failure leaves provider_health completely untouched.
+        let err_no_health = rt
+            .invoke_model_single_turn_with_options(
+                &req,
+                "resolved-live-provider",
+                "provider_probe",
+                true,
+                None,
+                false,
+                None,
+                &mut |_| {},
+            )
+            .await
+            .expect_err("500 probe should fail");
+        assert_eq!(err_no_health.code, "provider.500");
+        {
+            let st = rt.state.read().unwrap();
+            let h = st
+                .provider_health
+                .get("resolved-live-provider")
+                .expect("resolved provider health should still exist");
+            assert_eq!(h.total_probes, 2);
+            assert_eq!(h.total_failures, 1);
+            assert_eq!(h.consecutive_failures, 1);
+            assert!(!st.provider_health.contains_key("unrelated-provider"));
+        }
+
+        server_handle.abort();
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

@@ -1,7 +1,7 @@
 //! Focused blackbox tests for Hybrid Swarm Board peer handoff (`HYBRID_BOARD_HANDOFF_TABLE`):
 //! - `Worker (executed_pending_review)` -> wakes bound `Reviewer` directly (`wokeLeader=false`)
-//! - `Reviewer (verdict="rejected")` under 2-round breaker -> wakes original `Worker` directly (`wokeLeader=false`)
-//! - `Reviewer (verdict="ok")` OR 2-round breaker tripped OR failure/no-peer -> wakes `Leader` (`wokeLeader=true`)
+//! - `Reviewer (verdict="rejected")` under 10-round breaker -> wakes original `Worker` directly (`wokeLeader=false`)
+//! - `Reviewer (verdict="ok")` OR 10-round breaker tripped OR failure/no-peer -> wakes `Leader` (`wokeLeader=true`)
 
 use ha_config::{resolve_kernel_config, ConfigOverrides};
 use ha_operators::task_ops::TaskCreateInput;
@@ -48,7 +48,7 @@ async fn worker_reviewer_peer_handoff_loop_skips_leader_until_ok_and_respects_tw
             Some(&project_id),
             BugKind::Feature,
             "Hybrid Swarm Board 协作",
-            "验证 Worker <-> Reviewer 直接交接与 2 轮熔断",
+            "验证 Worker <-> Reviewer 直接交接与 10 轮熔断",
             Some("P1"),
             Some("user"),
             vec![],
@@ -190,7 +190,7 @@ async fn worker_reviewer_peer_handoff_loop_skips_leader_until_ok_and_respects_tw
         leader_inputs_before
     );
 
-    // 2. Reviewer round 1 rejects -> wakes Worker directly (under 2-round breaker, wokeLeader=false)
+    // 2. Reviewer round 1 rejects -> wakes Worker directly (under 10-round breaker, wokeLeader=false)
     let rev_snap_1 = rt.store.rebuild_task_snapshot(&reviewer.task_id).unwrap();
     let report_1 = rt
         .handle_kernel_tool(
@@ -366,7 +366,7 @@ async fn reviewer_second_rejection_trips_two_round_breaker_and_wakes_leader() {
         .create_task(
             TaskCreateInput {
                 title: "Leader 熔断测试".into(),
-                directive: "验证 2 轮打回唤醒 Leader".into(),
+                directive: "验证 10 轮打回唤醒 Leader".into(),
                 project_id: Some(project_id.clone()),
                 creator_id: Some(explicit),
                 agent_key: Some(implicit.clone()),
@@ -422,117 +422,83 @@ async fn reviewer_second_rejection_trips_two_round_breaker_and_wakes_leader() {
         .unwrap()
         .snapshot;
 
-    // Round 1 rejection -> wakes Worker directly
-    let rep1 = rt
-        .handle_kernel_tool(
-            &reviewer.task_id,
-            &reviewer,
-            &implicit,
-            &ToolCall {
-                call_id: "b-rep-1".into(),
-                name: "review.write_report".into(),
-                arguments: args(json!({
-                    "content": "# Round 1\nGate 1: defect A persists. Gate 2: mismatch. Verdict: rejected."
-                })),
-            },
-            &[],
-        )
-        .await
-        .unwrap();
-    let rp1 = serde_json::from_str::<Value>(&rep1.output).unwrap()["reportPath"]
-        .as_str()
-        .unwrap()
-        .to_string();
-    let end1 = rt
-        .handle_kernel_tool(
-            &reviewer.task_id,
-            &reviewer,
-            &implicit,
-            &ToolCall {
-                call_id: "b-end-1".into(),
-                name: "turn.end".into(),
-                arguments: args(json!({
-                    "outcome": "succeeded",
-                    "verdict": "rejected",
-                    "reportPath": rp1,
-                    "summary": "第 1 轮打回：缺陷 A"
-                })),
-            },
-            &[],
-        )
-        .await
-        .unwrap();
-    let e1: Value = serde_json::from_str(&end1.output).unwrap();
-    assert_eq!(e1["peerHandoff"]["action"], "wake_worker");
-    assert_eq!(e1["peerHandoff"]["wokeLeader"], false);
-    assert_eq!(e1["peerHandoff"]["targetTaskId"], worker.task_id);
+    // Rounds 1..9 (specifically >= 2 rejections!) -> wake Worker directly without waking Leader.
+    // Round MAX_REVIEW_REJECT_ROUNDS (10) -> trips 10-round breaker -> wakes Leader!
+    for round in 1..=ha_types::MAX_REVIEW_REJECT_ROUNDS {
+        let rev_snap = rt.store.rebuild_task_snapshot(&reviewer.task_id).unwrap();
+        let rep = rt
+            .handle_kernel_tool(
+                &reviewer.task_id,
+                &rev_snap,
+                &implicit,
+                &ToolCall {
+                    call_id: format!("b-rep-{round}"),
+                    name: "review.write_report".into(),
+                    arguments: args(json!({
+                        "content": format!("# Round {round}\nGate 1: defect A persists after rework. Gate 2: failed. Verdict: rejected.")
+                    })),
+                },
+                &[],
+            )
+            .await
+            .unwrap();
+        assert!(rep.ok, "round {round} review.write_report failed: {}", rep.output);
+        let rp = serde_json::from_str::<Value>(&rep.output).unwrap()["reportPath"]
+            .as_str()
+            .unwrap()
+            .to_string();
+        let end = rt
+            .handle_kernel_tool(
+                &reviewer.task_id,
+                &rev_snap,
+                &implicit,
+                &ToolCall {
+                    call_id: format!("b-end-{round}"),
+                    name: "turn.end".into(),
+                    arguments: args(json!({
+                        "outcome": "succeeded",
+                        "verdict": "rejected",
+                        "reportPath": rp,
+                        "summary": format!("第 {round} 轮打回：缺陷 A")
+                    })),
+                },
+                &[],
+            )
+            .await
+            .unwrap();
+        assert!(end.ok, "round {round} turn.end failed: {}", end.output);
+        let ev: Value = serde_json::from_str(&end.output).unwrap();
+        if round < ha_types::MAX_REVIEW_REJECT_ROUNDS {
+            assert_eq!(ev["peerHandoff"]["action"], "wake_worker", "round {round} should wake worker");
+            assert_eq!(ev["peerHandoff"]["wokeLeader"], false, "round {round} must not wake leader");
+            assert_eq!(ev["peerHandoff"]["targetTaskId"], worker.task_id);
 
-    // Round 2 rejection (same reviewer reopened via second worker submission) -> trips 2-round breaker -> wakes Leader!
-    let worker_reworked = rt.store.rebuild_task_snapshot(&worker.task_id).unwrap();
-    let _ = rt
-        .handle_kernel_tool(
-            &worker.task_id,
-            &worker_reworked,
-            &implicit,
-            &ToolCall {
-                call_id: "b-worker-2".into(),
-                name: "turn.end".into(),
-                arguments: args(json!({
-                    "outcome": "succeeded",
-                    "deliveryOutcome": "executed_pending_review",
-                    "summary": "二轮提交"
-                })),
-            },
-            &[],
-        )
-        .await
-        .unwrap();
-
-    let rev2 = rt.store.rebuild_task_snapshot(&reviewer.task_id).unwrap();
-    let rep2 = rt
-        .handle_kernel_tool(
-            &reviewer.task_id,
-            &rev2,
-            &implicit,
-            &ToolCall {
-                call_id: "b-rep-2".into(),
-                name: "review.write_report".into(),
-                arguments: args(json!({
-                    "content": "# Round 2\nGate 1: defect A STILL unresolved after rework. Gate 2: failed. Verdict: rejected."
-                })),
-            },
-            &[],
-        )
-        .await
-        .unwrap();
-    let rp2 = serde_json::from_str::<Value>(&rep2.output).unwrap()["reportPath"]
-        .as_str()
-        .unwrap()
-        .to_string();
-    let end2 = rt
-        .handle_kernel_tool(
-            &reviewer.task_id,
-            &rev2,
-            &implicit,
-            &ToolCall {
-                call_id: "b-end-2".into(),
-                name: "turn.end".into(),
-                arguments: args(json!({
-                    "outcome": "succeeded",
-                    "verdict": "rejected",
-                    "reportPath": rp2,
-                    "summary": "第 2 轮打回：缺陷 A 仍未修复，触发 2 轮熔断"
-                })),
-            },
-            &[],
-        )
-        .await
-        .unwrap();
-    assert!(end2.ok, "{}", end2.output);
-    let e2: Value = serde_json::from_str(&end2.output).unwrap();
-    assert_eq!(e2["peerHandoff"]["action"], "wake_leader");
-    assert_eq!(e2["peerHandoff"]["wokeLeader"], true);
-    assert_eq!(e2["peerHandoff"]["rejectionBreakerTripped"], true);
+            let worker_reworked = rt.store.rebuild_task_snapshot(&worker.task_id).unwrap();
+            let wr = rt
+                .handle_kernel_tool(
+                    &worker.task_id,
+                    &worker_reworked,
+                    &implicit,
+                    &ToolCall {
+                        call_id: format!("b-worker-{}", round + 1),
+                        name: "turn.end".into(),
+                        arguments: args(json!({
+                            "outcome": "succeeded",
+                            "deliveryOutcome": "executed_pending_review",
+                            "summary": format!("第 {} 轮整改提交", round + 1)
+                        })),
+                    },
+                    &[],
+                )
+                .await
+                .unwrap();
+            assert!(wr.ok, "worker round {} resubmit failed: {}", round + 1, wr.output);
+        } else {
+            assert_eq!(ev["peerHandoff"]["action"], "wake_leader");
+            assert_eq!(ev["peerHandoff"]["wokeLeader"], true);
+            assert_eq!(ev["peerHandoff"]["rejectionBreakerTripped"], true);
+        }
+    }
 }
 
 #[tokio::test]
@@ -674,11 +640,26 @@ async fn parallel_disjoint_reviewers_shards_fork_context_and_lost_wakeup_guard_w
         )
         .unwrap();
 
+    let request = rt
+        .create_task(
+            TaskCreateInput {
+                title: "Original user request".into(),
+                directive: format!("{} ORIGINAL REQUEST END", "Original user text. ".repeat(42)),
+                project_id: Some(proj1.clone()),
+                agent_key: Some(format!("{proj1}:explicit")),
+                ..Default::default()
+            },
+            false,
+            CreateTrustLevel::Internal,
+        )
+        .unwrap()
+        .snapshot;
     let leader = rt
         .create_task(
             TaskCreateInput {
                 title: "Swarm Leader".into(),
                 directive: "coordinate sharded workers and parallel reviewers".into(),
+                parent_task_id: Some(request.task_id.clone()),
                 project_id: Some(proj1.clone()),
                 bug_ids: vec![bug.bug_id.clone()],
                 canonical_dispatch_kind: Some("feature".into()),
@@ -722,6 +703,12 @@ async fn parallel_disjoint_reviewers_shards_fork_context_and_lost_wakeup_guard_w
     assert_eq!(sj["count"], 2);
     let worker_a_id = sj["tasks"][0]["snapshot"]["taskId"].as_str().unwrap().to_string();
     let worker_b_id = sj["tasks"][1]["snapshot"]["taskId"].as_str().unwrap().to_string();
+    assert_eq!(sj["tasks"][0]["snapshot"]["bugIds"], json!([bug.bug_id]));
+    let brief = sj["tasks"][0]["snapshot"]["directive"].as_str().unwrap();
+    assert!(brief.contains("build part A"));
+    assert!(!brief.contains("test shards & parallel reviewers"));
+    assert!(!brief.contains(&leader.directive));
+    assert!(!brief.contains("Original user text"));
 
     let board = rt.read_swarm_board(&leader.task_id, None, None, 20, true);
     assert!(board["messages"].as_array().unwrap().len() >= 2);
@@ -733,7 +720,7 @@ async fn parallel_disjoint_reviewers_shards_fork_context_and_lost_wakeup_guard_w
         .count();
     assert_eq!(wa_inputs, 0, "brief mirror must NOT inject duplicate task.input");
 
-    // 2. Parallel Reviewers with disjoint dependsOn succeed; overlapping/empty dependsOn still blocked
+    // 2. Parallel Reviewers (disjoint, overlapping, or empty dependsOn) all succeed cleanly
     let rev_a = rt
         .handle_kernel_tool(
             &leader.task_id,
@@ -754,6 +741,33 @@ async fn parallel_disjoint_reviewers_shards_fork_context_and_lost_wakeup_guard_w
         .await
         .unwrap();
     assert!(rev_a.ok, "Reviewer A failed: {}", rev_a.output);
+    let rev_a_id = serde_json::from_str::<Value>(&rev_a.output).unwrap()["taskId"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    let reviewer = rt.get_task(&rev_a_id).unwrap().snapshot;
+    assert!(reviewer.directive.contains(&request.task_id));
+    assert!(!reviewer.directive.contains("Original user text"));
+    assert!(!reviewer.directive.contains(&leader.directive));
+    assert!(!reviewer.directive.contains("test shards & parallel reviewers"));
+    let read = rt
+        .handle_kernel_tool(
+            &rev_a_id,
+            &reviewer,
+            reviewer.agent_key.as_deref().unwrap(),
+            &ToolCall {
+                call_id: "review-original".into(),
+                name: "swarm.read".into(),
+                arguments: args(json!({"taskId": request.task_id, "includeTranscript": false})),
+            },
+            &[],
+        )
+        .await
+        .unwrap();
+    assert!(read.ok, "{}", read.output);
+    let original: Value = serde_json::from_str(&read.output).unwrap();
+    assert_eq!(original["directive"], request.directive);
+    assert!(original.get("recentTranscript").is_none());
 
     let rev_b = rt
         .handle_kernel_tool(
@@ -787,7 +801,7 @@ async fn parallel_disjoint_reviewers_shards_fork_context_and_lost_wakeup_guard_w
                 arguments: args(json!({
                     "role": "reviewer",
                     "title": "Reviewer Overlap",
-                    "directive": "conflicting reviewer",
+                    "directive": "second reviewer on worker A",
                     "dependsOn": [worker_a_id]
                 })),
             },
@@ -795,8 +809,16 @@ async fn parallel_disjoint_reviewers_shards_fork_context_and_lost_wakeup_guard_w
         )
         .await
         .unwrap();
-    assert!(!rev_overlap.ok, "Overlapping parallel Reviewer must still be blocked");
-    assert!(rev_overlap.output.contains("审查去重熔断"));
+    assert!(
+        rev_overlap.ok,
+        "Parallel Reviewer on the same target must succeed after overlap breaker ablation: {}",
+        rev_overlap.output
+    );
+    let rev_overlap_id = serde_json::from_str::<Value>(&rev_overlap.output).unwrap()["taskId"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    assert_ne!(rev_overlap_id, rev_a_id);
 
     let rev_empty = rt
         .handle_kernel_tool(
@@ -816,9 +838,24 @@ async fn parallel_disjoint_reviewers_shards_fork_context_and_lost_wakeup_guard_w
         )
         .await
         .unwrap();
-    assert!(!rev_empty.ok, "Empty dependsOn second Reviewer must be blocked");
+    assert!(
+        rev_empty.ok,
+        "Second Reviewer with empty dependsOn must succeed after overlap breaker ablation: {}",
+        rev_empty.output
+    );
+    let rev_empty_id = serde_json::from_str::<Value>(&rev_empty.output).unwrap()["taskId"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    assert_ne!(rev_empty_id, rev_a_id);
+    assert_ne!(rev_empty_id, rev_overlap_id);
 
-    // 3. forkFromTaskId injects <inherited-context> on same-project spawn and rejects cross-project
+    // 3. Same-project forks expose a source reference only. Foreign sources are rejected.
+    rt.store.append(
+        &rt.store.journal_path(&worker_a_id),
+        "chat.message",
+        [("role".into(), json!("user")), ("content".into(), json!("PRIVATE SOURCE CHAT"))].into(),
+    ).unwrap();
     let forked = rt
         .handle_kernel_tool(
             &leader.task_id,
@@ -841,8 +878,12 @@ async fn parallel_disjoint_reviewers_shards_fork_context_and_lost_wakeup_guard_w
     assert!(forked.ok, "{}", forked.output);
     let fj: Value = serde_json::from_str(&forked.output).unwrap();
     let forked_directive = fj["snapshot"]["directive"].as_str().unwrap();
-    assert!(forked_directive.contains("<inherited-context"));
-    assert!(forked_directive.contains("Shard Worker A"));
+    assert!(forked_directive.contains("continue work cleanly"));
+    assert!(forked_directive.contains(&worker_a_id));
+    assert!(!forked_directive.contains("Shard Worker A"));
+    assert!(!forked_directive.contains("build part A"));
+    assert!(!forked_directive.contains("PRIVATE SOURCE CHAT"));
+    assert!(!forked_directive.contains("test shards & parallel reviewers"));
 
     let foreign_task = rt
         .create_task(
@@ -934,7 +975,7 @@ async fn parallel_disjoint_reviewers_shards_fork_context_and_lost_wakeup_guard_w
         json!("@leader urgent update posted right before turn.end"),
     );
     let board_path = rt.config.data_root.join("swarm-boards").join(format!("{}.jsonl", leader2.task_id));
-    rt.store
+    let unseen = rt.store
         .append(&board_path, "swarm.board_message", unseen_board_data)
         .unwrap();
 
@@ -961,17 +1002,23 @@ async fn parallel_disjoint_reviewers_shards_fork_context_and_lost_wakeup_guard_w
     assert!(leader_end.ok, "{}", leader_end.output);
     let leader_end_json: Value = serde_json::from_str(&leader_end.output).unwrap();
     assert_eq!(leader_end_json["standbyWaitingChildren"], true);
+    let expected_id = format!("swarm-board-catchup:{}:{}", leader2.task_id, unseen.seq);
     let catchup_found = rt
         .store
         .replay(&rt.store.journal_path(&leader2.task_id))
         .into_iter()
         .any(|e| {
             e.kind == "task.input"
+                && e.data.get("deliveryEventId").and_then(Value::as_str) == Some(expected_id.as_str())
                 && e.data
                     .get("text")
                     .or_else(|| e.data.get("content"))
                     .and_then(Value::as_str)
-                    .is_some_and(|c| c.contains("Swarm Board Lost-Wakeup Guard"))
+                    .is_some_and(|c| {
+                        c.contains("Child Worker")
+                            && c.contains(&format!("swarm.board(seqs=[{}])", unseen.seq))
+                            && !c.contains("urgent update posted")
+                    })
         });
     assert!(catchup_found, "leader turn.end with stale waitSinceBoardSeq must immediately trigger lost-wakeup guard");
 }

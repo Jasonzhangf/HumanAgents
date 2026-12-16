@@ -1,0 +1,29 @@
+{
+  "graph": "s10-provider-routing",
+  "operator": {
+    "operator": "humanagent-s10-provider-routing",
+    "operator_version": "1"
+  },
+  "nodes": {
+    "validate_provider_select_input": {
+      "ownerPath": "crates/ha-operators/src/subjects/s10_provider_routing.rs",
+      "ownerRel": "crates/ha-operators/src/subjects/s10_provider_routing.rs"
+    },
+    "resolve_provider_endpoint_plan": {
+      "ownerPath": "crates/ha-operators/src/subjects/s10_provider_routing.rs",
+      "ownerRel": "crates/ha-operators/src/subjects/s10_provider_routing.rs"
+    },
+    "execute_request_and_detect_failure": {
+      "ownerPath": "crates/ha-runtime/src/subjects/s10_provider_routing.rs",
+      "ownerRel": "crates/ha-runtime/src/subjects/s10_provider_routing.rs"
+    },
+    "validate_provider_failover_scope": {
+      "ownerPath": "crates/ha-operators/src/subjects/s10_provider_routing.rs",
+      "ownerRel": "crates/ha-operators/src/subjects/s10_provider_routing.rs"
+    },
+    "adjudicate_provider_failover_plan": {
+      "ownerPath": "crates/ha-operators/src/subjects/s10_provider_routing.rs",
+      "ownerRel": "crates/ha-operators/src/subjects/s10_provider_routing.rs"
+    }
+  }
+}

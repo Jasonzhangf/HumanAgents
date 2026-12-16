@@ -121,7 +121,6 @@ const PROMPT_PROFILES: &[PromptProfile] = &[
     PromptProfile { id: "memory", prompt: COMPILED_PROMPT_MEMORY, role: Some(ConsoleAgentRole::Memory), subagent: None, shared_subagent_cache: false, manager_diagnosis: false },
     PromptProfile { id: "patrol", prompt: COMPILED_PROMPT_PATROL, role: Some(ConsoleAgentRole::Patrol), subagent: None, shared_subagent_cache: false, manager_diagnosis: false },
     PromptProfile { id: "auditor", prompt: COMPILED_PROMPT_AUDITOR, role: Some(ConsoleAgentRole::Auditor), subagent: Some(SubagentRole::Auditor), shared_subagent_cache: true, manager_diagnosis: false },
-    PromptProfile { id: "planner", prompt: COMPILED_PROMPT_PLANNER, role: None, subagent: Some(SubagentRole::Planner), shared_subagent_cache: true, manager_diagnosis: false },
     PromptProfile { id: "worker", prompt: COMPILED_PROMPT_WORKER, role: None, subagent: Some(SubagentRole::Worker), shared_subagent_cache: false, manager_diagnosis: false },
     PromptProfile { id: "reviewer", prompt: COMPILED_PROMPT_REVIEWER, role: None, subagent: Some(SubagentRole::Reviewer), shared_subagent_cache: true, manager_diagnosis: false },
 ];
@@ -140,6 +139,17 @@ pub fn routed_skills_for_agent(
     crate::prompt_table::routed_skills_for_role(prompt_profile(role, subagent_role).id)
 }
 
+/// Separate one-shot inspection, never composed into ordinary role contexts.
+pub const BOOT_GRAPH_CHECK_PROMPT: &str = include_str!("../prompts/boot_graph_check.md");
+
+/// Cold prompt template for dead-upstream read-only Auditor dispatches.
+pub const DEAD_UPSTREAM_AUDIT_PROMPT_TEMPLATE: &str =
+    include_str!("../prompts/dead_upstream_audit.md");
+
+/// Cold prompt template for Stage-2 Explicit/CEO dead-upstream cleanup handoffs.
+pub const DEAD_UPSTREAM_CLEANUP_PROMPT_TEMPLATE: &str =
+    include_str!("../prompts/dead_upstream_cleanup.md");
+
 const COMPILED_PROMPT_CEO: &str =
     include_str!(concat!(env!("OUT_DIR"), "/compiled_prompts/ceo.md"));
 const COMPILED_PROMPT_EXPLICIT: &str =
@@ -152,8 +162,6 @@ const COMPILED_PROMPT_PATROL: &str =
     include_str!(concat!(env!("OUT_DIR"), "/compiled_prompts/patrol.md"));
 const COMPILED_PROMPT_AUDITOR: &str =
     include_str!(concat!(env!("OUT_DIR"), "/compiled_prompts/auditor.md"));
-const COMPILED_PROMPT_PLANNER: &str =
-    include_str!(concat!(env!("OUT_DIR"), "/compiled_prompts/planner.md"));
 const COMPILED_PROMPT_WORKER: &str =
     include_str!(concat!(env!("OUT_DIR"), "/compiled_prompts/worker.md"));
 const COMPILED_PROMPT_REVIEWER: &str =
@@ -193,10 +201,6 @@ pub fn role_system_prompt(role: ConsoleAgentRole) -> String {
 
 pub fn auditor_system_prompt() -> String {
     COMPILED_PROMPT_AUDITOR.trim().to_string()
-}
-
-pub fn planner_system_prompt() -> String {
-    COMPILED_PROMPT_PLANNER.trim().to_string()
 }
 
 pub fn worker_system_prompt() -> String {

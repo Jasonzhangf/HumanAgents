@@ -1,109 +1,53 @@
 use super::{ok_json, KernelToolCtx};
 use ha_operators::{
     checkpoint_op::{commit_checkpoint_with_task_status, CommitCheckpointInput},
-    fsm::object_coupling_table::TurnEndEffect,
-    task_ops::task_close_with_delivery_op,
+    task_ops::task_close_at_snapshot_op,
 };
-use ha_types::{CompressedCheckpoint, TaskStage};
+use ha_types::{
+    CloseTurnEffectKind, CloseTurnHybridHandoffAction, CompressedCheckpoint, KernelError,
+    TaskStage,
+};
 use serde_json::{json, Value};
 use std::collections::BTreeMap;
+
+fn format_close_turn_kernel_error(err: KernelError) -> String {
+    match err {
+        KernelError::TaskCloseForbidden { .. } => ha_operators::fsm::format_agent_error(
+            ha_operators::fsm::AgentErrorCode::TaskCloseForbidden,
+            &err.to_string(),
+        ),
+        KernelError::CasConflict { .. } | KernelError::UnknownTask(_) => {
+            ha_operators::fsm::format_agent_error(
+                ha_operators::fsm::AgentErrorCode::OperationFailed,
+                &err.to_string(),
+            )
+        }
+        other => other.to_string(),
+    }
+}
 
 pub(super) fn op_task_close(ctx: &KernelToolCtx<'_>) -> Result<String, String> {
     let tid = ctx.args.trimmed_or("taskId", ctx.task_id);
     let outcome = ctx.args.trimmed_or("outcome", "succeeded");
-    if !ha_operators::status_projection_op::TASK_OUTCOME_CLASSIFICATION_TABLE
-        .iter().any(|row| row.outcome == outcome)
-    {
-        return Err(ha_operators::fsm::format_agent_error(
-            ha_operators::fsm::AgentErrorCode::InvalidInput,
-            &format!("非法 task.close outcome: {outcome}"),
-        ));
-    }
-    let raw_summary = ctx.args.trimmed("summary").ok_or_else(|| {
-        ha_operators::fsm::format_agent_error(
-            ha_operators::fsm::AgentErrorCode::MissingRequiredSummary,
-            "没有 summary 不可以停止/关闭任务：调用 task.close 必须提供非空 summary（说明目标、过程与结果），以写入最终 checkpoint 并推进显式会话总结。",
-        )
-    })?;
-    let user_reply = ctx
-        .args
-        .alias_trimmed(&["userReply", "user_reply", "report"]);
-    let current = ctx.rt.store.rebuild_task_snapshot(tid).ok_or_else(|| {
-        ha_operators::fsm::format_agent_error(
-            ha_operators::fsm::AgentErrorCode::ResourceNotFound,
-            &format!("unknown task: {tid}"),
-        )
-    })?;
-    // A standalone task.close has its own actor authority. A close from a
-    // leased turn must also belong to that turn, including after release.
-    if tid == ctx.task_id && (ctx.snap.active_lease.is_some()
-        || current.active_lease.is_some() || ctx.snap.owner_epoch != current.owner_epoch)
-    {
-        crate::KernelRuntime::validate_turn_authority(&current, ctx.snap, ctx.holder)
-            .map_err(|e| e.to_string())?;
-    }
-    let target_snap = &current;
-    let parsed_delivery_outcome = parse_delivery_outcome(ctx.args.trimmed("deliveryOutcome"))?;
-    let effective_delivery_outcome = if outcome == "succeeded" {
-        parsed_delivery_outcome.or(target_snap.delivery_outcome)
-    } else {
-        Some(ha_types::DeliveryOutcome::Rejected)
-    };
-    let is_internal_ticket_task = target_snap.ticket_id.is_some()
-        || target_snap.title.starts_with("Ticket [")
-        || target_snap.title.starts_with("[记忆审计:");
-    let has_parent = target_snap
-        .parent_task_id
-        .as_deref()
-        .map(str::trim)
-        .is_some_and(|s| !s.is_empty());
-    let holder_role = ha_types::ConsoleAgentRole::from_agent_key(ctx.holder);
-    let chat_source = ha_operators::fsm::classify_task_conclusion_chat_source(
-        holder_role,
-        target_snap.subagent_role.is_some(),
-        has_parent,
-        is_internal_ticket_task,
-    );
-    let is_user_facing_top_level = tid == ctx.task_id
-        && !target_snap.is_design_member()
-        && !target_snap.is_memory_background()
-        && !target_snap.is_system_diagnostic()
-        && chat_source == ha_operators::fsm::SessionChatSource::ExplicitUserFacingConclusion;
-    if ha_operators::fsm::evaluate_user_facing_task_close_delivery(
-        ha_operators::fsm::UserFacingTaskCloseDeliveryFacts {
-            is_user_facing_top_level,
-            outcome_is_succeeded: outcome == "succeeded",
-            has_user_reply: user_reply.is_some(),
-        },
-    ) == ha_operators::fsm::UserFacingTaskCloseDeliveryVerdict::RejectMissingUserReply
-    {
-        return Err(ha_operators::fsm::format_agent_error(
-            ha_operators::fsm::AgentErrorCode::MissingRequiredSummary,
-            "显式 Agent / CEO 正式结案（task.close succeeded）必须提供完整 userReply：按固定结案格式向用户交代【结论摘要】【执行来龙去脉（含委派/协作情况）】【核心结果与证据】【遗留问题与下一步】，严禁仅传简短 summary 静默结束。",
-        ));
-    }
-    let verified_review_receipt_id = ctx.rt.admit_task_close(
-        target_snap, tid == ctx.task_id, outcome, effective_delivery_outcome,
-        tid == ctx.task_id && !ctx.turn_file_changes.is_empty(),
-    )?;
-    close_task(
-        ctx,
-        target_snap,
+    let raw_summary = ctx.args.trimmed("summary");
+    let user_reply = ctx.args.alias_trimmed(&["userReply", "user_reply", "report"]);
+    let raw_delivery_outcome = ctx.args.trimmed("deliveryOutcome");
+    let pending_edits = tid == ctx.task_id && !ctx.turn_file_changes.is_empty();
+
+    let (target_snap, admitted) = crate::subjects::s4_execution::admit_task_close_tool_via_chip(
+        ctx.rt,
+        tid,
+        ctx.task_id,
+        ctx.holder,
         outcome,
         raw_summary,
         user_reply,
-        effective_delivery_outcome,
-        verified_review_receipt_id,
+        raw_delivery_outcome,
+        pending_edits,
     )
-}
+    .map_err(format_close_turn_kernel_error)?;
 
-fn parse_delivery_outcome(raw: Option<&str>) -> Result<Option<ha_types::DeliveryOutcome>, String> {
-    raw.map(|value| ha_types::DeliveryOutcome::parse_loose(value).ok_or_else(|| {
-        ha_operators::fsm::format_agent_error(
-            ha_operators::fsm::AgentErrorCode::InvalidInput,
-            &format!("非法 deliveryOutcome `{value}`：仅允许 investigated_only | plan_proposed | executed_pending_review | verified_delivered | rejected | handed_off。"),
-        )
-    })).transpose()
+    close_task(ctx, &target_snap, &admitted)
 }
 
 impl crate::KernelRuntime {
@@ -147,79 +91,16 @@ impl crate::KernelRuntime {
         delivery: Option<ha_types::DeliveryOutcome>,
         pending_edits: bool,
     ) -> Result<Option<String>, String> {
-    let tid = target_snap.task_id.as_str();
-    let is_self_shared_main_session = closing_self && Self::is_shared_main_session_task(target_snap);
-    let unsettled_inbound_tkt_id: Option<String> = if is_self_shared_main_session {
-        target_snap
-            .ticket_id
-            .as_deref()
-            .map(str::trim)
-            .filter(|s| !s.is_empty())
-            .and_then(|btid| self.get_structured_ticket(btid))
-            .filter(|t| {
-                !t.status.is_terminal()
-                    && t.linked_task_id
-                        .as_deref()
-                        .map(|s| s.trim().is_empty() || s.trim() == tid)
-                        .unwrap_or(true)
-            })
-            .map(|t| t.ticket_id)
-    } else {
-        None
-    };
-    ha_operators::fsm::evaluate_task_close_ticket_conservation_table(
-        ha_operators::fsm::TaskCloseTicketConservationFacts {
-            outcome_is_succeeded: outcome == "succeeded",
-            is_self_shared_main_session,
-            has_unsettled_unlinked_inbound_ticket: unsettled_inbound_tkt_id.is_some(),
-            active_ticket_id: unsettled_inbound_tkt_id.as_deref(),
-        },
-    )?;
-        if outcome != "succeeded" {
-            return Ok(None);
-        }
-        let live_kids = self.live_child_ids(tid);
-        let live_tickets = self.live_outgoing_ticket_ids(tid);
-        if !live_kids.is_empty() || !live_tickets.is_empty() {
-            let mut parts = Vec::new();
-            if !live_kids.is_empty() {
-                parts.push(format!(
-                    "{} 个在途子任务（{}）",
-                    live_kids.len(),
-                    live_kids.join(", ")
-                ));
-            }
-            if !live_tickets.is_empty() {
-                parts.push(format!(
-                    "{} 个未结案跨项目 Ticket（{}）",
-                    live_tickets.len(),
-                    live_tickets.join(", ")
-                ));
-            }
-            return Err(ha_operators::fsm::format_agent_error(
-                ha_operators::fsm::AgentErrorCode::LiveChildrenBlockClose,
-                &format!(
-                    "拒绝过早关闭任务 {tid}：仍有 {} 尚未完成或收口。严禁在子任务（含独立 review）或跨项目 Ticket 尚在途时将父任务标为 succeeded 关闭；请等待所有回执返回后再验收关闭，或先显式停止/退回不再需要的在途项。",
-                    parts.join("、")
-                ),
-            ));
-        }
-        self.evaluate_snapshot_delivery(
-            target_snap, ha_operators::review_op::AcceptanceConsumer::TaskCloseSucceeded, delivery, pending_edits,
-        ).into_result().map(|receipt| receipt.map(|r| r.receipt_id))
-    }
-
-
-
-    fn close_turn_at_epoch(
-        &self,
-        snap: &ha_types::TaskSnapshot,
-        actor: &str,
-        outcome: &str,
-        summary: &str,
-    ) -> Result<(), String> {
-        self.admit_task_close(snap, true, outcome, snap.delivery_outcome, false)?;
-        self.commit_admitted_close(snap, actor, outcome, summary)
+        crate::subjects::s4_execution::admit_task_close_via_chip(
+            self,
+            target_snap,
+            closing_self,
+            outcome,
+            delivery,
+            pending_edits,
+        )
+        .map(|admitted| admitted.verified_review_receipt_id)
+        .map_err(|e| e.to_string())
     }
 
     pub(crate) fn commit_admitted_close(
@@ -231,7 +112,6 @@ impl crate::KernelRuntime {
     ) -> Result<(), String> {
         let tid = &snap.task_id;
         self.commit_turn_transition(tid, |journal| {
-            Self::require_admitted_snapshot(journal, snap)?;
             ha_operators::task_ops::task_close_at_snapshot_op(
                 journal, snap, actor, &[], outcome, Some(summary), snap.delivery_outcome,
             )
@@ -248,62 +128,38 @@ impl crate::KernelRuntime {
 fn close_task(
     ctx: &KernelToolCtx<'_>,
     target_snap: &ha_types::TaskSnapshot,
-    outcome: &str,
-    raw_summary: &str,
-    user_reply: Option<&str>,
-    effective_delivery_outcome: Option<ha_types::DeliveryOutcome>,
-    verified_review_receipt_id: Option<String>,
+    admitted: &ha_types::AdmittedCloseTurn,
 ) -> Result<String, String> {
-    let tid = target_snap.task_id.as_str();
-    let holder_policy = ha_operators::fsm::lookup_role_policy_for_key(ctx.holder, None, false);
-    let has_manager_authority = match holder_policy.close_authority_scope {
-        ha_operators::fsm::TaskCloseAuthorityScope::GlobalAdmin => true,
-        ha_operators::fsm::TaskCloseAuthorityScope::ProjectAdmin => {
-            let holder_proj = ha_types::project_id_from_agent_key(ctx.holder);
-            !holder_proj.is_empty()
-                && ctx
-                    .rt
-                    .get_task(tid)
-                    .is_some_and(|t| ctx.rt.task_belongs_to_project(&t.snapshot, holder_proj))
-        }
-        ha_operators::fsm::TaskCloseAuthorityScope::SelfOrCreatorOnly => false,
-    };
-    let close_roles: &[ha_types::TaskAuthorityRole] = if has_manager_authority {
-        &[ha_types::TaskAuthorityRole::Admin]
-    } else {
-        &[]
-    };
-    if !ha_operators::task_ops::can_actor_close_task(target_snap, ctx.holder, close_roles) {
-        return Err(ha_operators::fsm::format_agent_error(
-            ha_operators::fsm::AgentErrorCode::TaskCloseForbidden,
-            &ha_types::KernelError::TaskCloseForbidden {
-                task_id: tid.into(), caller_id: ctx.holder.into(),
-            }.to_string(),
-        ));
-    }
+    let tid = admitted.task.task_id();
+    let outcome = admitted.outcome.as_str();
+    let raw_summary = admitted.summary.as_str();
+    let effective_user_delivery = admitted.effective_user_delivery.as_str();
+    let close_roles = admitted.close_roles.as_slice();
     let fc = if tid == ctx.task_id { ctx.turn_file_changes } else { &[] };
-    let effective_user_delivery = user_reply
-        .map(str::trim)
-        .filter(|s| !s.is_empty())
-        .unwrap_or(raw_summary);
     let closed = ctx.rt.store.with_task_journal(tid, |journal| {
-        crate::KernelRuntime::require_admitted_snapshot(journal, target_snap)?;
-        let checkpoint = crate::KernelRuntime::commit_terminal_summary_with_detail(
+        let expected = if tid == ctx.task_id { ctx.snap } else { target_snap };
+        let locked = ctx.rt.turn_return_snapshot(tid, expected)?;
+        let _checkpoint = crate::KernelRuntime::commit_terminal_summary_with_detail(
             journal,
-            target_snap,
+            &locked,
             outcome,
             raw_summary,
             effective_user_delivery,
             "完成本轮收口校验并执行 task.close 交付关闭",
             fc,
         )?;
-        let closed = task_close_with_delivery_op(
-            journal, tid, ctx.holder, close_roles, outcome, Some(raw_summary), effective_delivery_outcome,
-        )?;
-        Ok((closed, checkpoint.summary))
+        task_close_at_snapshot_op(
+            journal,
+            &locked,
+            ctx.holder,
+            close_roles,
+            outcome,
+            Some(raw_summary),
+            admitted.effective_delivery_outcome,
+        )
     }).flatten();
     match closed {
-        Ok((s, _summary)) => {
+        Ok(s) => {
             ctx.rt.apply_closed_task(tid, s.clone(), tid != ctx.task_id);
             ctx.rt.emit_explicit_session_conclusion_if_top_level(
                 tid,
@@ -313,8 +169,17 @@ fn close_task(
             );
             ctx.rt.reconcile_plan_steps_on_terminal(tid, outcome);
             ctx.rt.record_dispatch_event(
-                tid, None, None, ctx.holder, None, None, None, "task.close", outcome,
-                verified_review_receipt_id.as_deref(), Some(raw_summary),
+                tid,
+                None,
+                None,
+                ctx.holder,
+                None,
+                None,
+                None,
+                "task.close",
+                outcome,
+                admitted.verified_review_receipt_id.as_deref(),
+                Some(raw_summary),
             );
             ctx.rt.cascade_close_reviewed_children(tid, outcome);
             let _ = ctx.rt.activate_memory_agent_for_closed_task(&s, outcome);
@@ -327,13 +192,7 @@ fn close_task(
             ctx.rt.drain_queue();
             ok_json(s)
         }
-        Err(e @ ha_types::KernelError::TaskCloseForbidden { .. }) => {
-            Err(ha_operators::fsm::format_agent_error(
-                ha_operators::fsm::AgentErrorCode::TaskCloseForbidden,
-                &e.to_string(),
-            ))
-        }
-        Err(e) => Err(e.to_string()),
+        Err(e) => Err(format_close_turn_kernel_error(e)),
     }
 }
 
@@ -472,266 +331,75 @@ pub(super) fn op_review_write_report(ctx: &KernelToolCtx<'_>) -> Result<String, 
 }
 
 pub(super) fn op_turn_end(ctx: &KernelToolCtx<'_>) -> Result<String, String> {
-    let mut outcome = ctx.args.trimmed_or("outcome", "succeeded").to_string();
+    let raw_outcome = ctx.args.trimmed_or("outcome", "succeeded");
     let explicit_verdict = ctx.args.trimmed("verdict").map(str::to_ascii_lowercase);
-    let raw_report_path = ctx
-        .args
-        .alias_trimmed(&["reportPath", "reviewReportPath"])
-        .map(String::from);
-    let is_reviewer_turn = ctx.snap.subagent_role == Some(ha_types::SubagentRole::Reviewer);
-    let requires_review_report = ctx
-        .snap
-        .dispatch_purpose
-        .as_ref()
-        .map(|dp| ha_operators::fsm::lookup_dispatch_purpose_policy(dp.kind).requires_review_report)
-        .unwrap_or(true);
-    let mut verified_review_report_path: Option<String> = None;
-    let mut reviewed_delivery_version: Option<u64> = None;
-    if is_reviewer_turn && requires_review_report && outcome == "succeeded" {
-        let has_explicit_verdict =
-            ha_operators::review_op::resolve_review_verdict(explicit_verdict.as_deref(), &outcome)?
-                .is_some();
-        if !has_explicit_verdict {
-            return Err(ha_operators::fsm::format_agent_error(
-                ha_operators::fsm::AgentErrorCode::InvalidInput,
-                "独立 Review 契约拒绝：Reviewer 调用 turn.end 必须显式传入 verdict=\"ok\" 或 verdict=\"rejected\"。",
-            ));
-        }
-        let report_event = ctx
-            .rt
-            .store
-            .replay(&ctx.rt.store.journal_path(ctx.task_id))
-            .into_iter()
-            .rev()
-            .find(|e| e.kind == "review.report_written")
-            .ok_or_else(|| {
-                ha_operators::fsm::format_agent_error(
-                    ha_operators::fsm::AgentErrorCode::ErpReviewReceiptMissing,
-                    "独立 Review 契约拒绝：严禁内联文本或引用无关文档代替审查报告！请先调用 review.write_report(content=\"...\") 生成独立 .md 审查报告文件，再在 turn.end 中传入 reportPath。",
-                )
-            })?;
-        let rp = report_event
-            .data
-            .get("reportPath")
-            .and_then(Value::as_str)
-            .map(String::from)
-            .ok_or_else(|| {
-                ha_operators::fsm::format_agent_error(
-                    ha_operators::fsm::AgentErrorCode::ErpReviewReceiptMissing,
-                    "review.report_written 缺少报告路径。",
-                )
-            })?;
-        let reported_task_id = report_event
-            .data
-            .get("reviewedTaskId")
-            .and_then(Value::as_str);
-        reviewed_delivery_version = report_event
-            .data
-            .get("reviewedDeliveryVersion")
-            .and_then(Value::as_u64);
-        if reported_task_id != ctx.snap.parent_task_id.as_deref()
-            || reviewed_delivery_version.is_none()
-        {
-            return Err(ha_operators::fsm::format_agent_error(
-                ha_operators::fsm::AgentErrorCode::ErpReviewReceiptMissing,
-                "review.report_written 缺少与 Reviewer 父任务匹配的交付版本绑定。",
-            ));
-        }
-        let passed = raw_report_path.as_deref().ok_or_else(|| {
-            ha_operators::fsm::format_agent_error(
-                ha_operators::fsm::AgentErrorCode::ErpReviewReceiptMissing,
-                "独立 Review 契约拒绝：Reviewer 调用 turn.end 必须传入 review.write_report 返回的 reportPath。",
-            )
-        })?;
-        if passed.trim() != rp.trim() {
-            return Err(ha_operators::fsm::format_agent_error(
-                ha_operators::fsm::AgentErrorCode::ErpReviewReceiptMissing,
-                &format!(
-                    "独立 Review 契约拒绝：turn.end 传入的 reportPath（`{passed}`）与 review.write_report 实际生成的独立报告路径（`{rp}`）不一致。"
-                ),
-            ));
-        }
-        verified_review_report_path = Some(
-            ha_operators::review_op::validate_review_report_file(&rp).map_err(|e| {
-                ha_operators::fsm::format_agent_error(
-                    ha_operators::fsm::AgentErrorCode::ErpReviewReceiptMissing,
-                    &e,
-                )
-            })?,
-        );
-    }
-    let mut summary = ctx
-        .args
-        .trimmed("summary")
-        .ok_or_else(|| {
-            ha_operators::fsm::format_agent_error(
-                ha_operators::fsm::AgentErrorCode::MissingRequiredSummary,
-                "交还 Ticket/任务时必须携带非空 summary 字段（包含目标、结果与证据），严禁空摘要交回。",
-            )
-        })?
-        .to_string();
-    let mut user_summary = ctx.args.trimmed("userSummary").unwrap_or(&summary).to_string();
+    let raw_report_path = ctx.args.alias_trimmed(&["reportPath", "reviewReportPath"]);
+    let raw_summary = ctx.args.trimmed("summary");
+    let raw_user_summary = ctx.args.trimmed("userSummary");
     let should_rollback = ctx.args.bool_or("shouldRollback", false);
     let wait_since_board_seq = ctx
         .args
         .alias_u64(&["waitSinceBoardSeq", "wait_since_board_seq"]);
-    let wake_on_board = match ctx.args.alias_trimmed(&["wakeOn", "wake_on"]) {
-        Some(v) => {
-            let low = v.to_ascii_lowercase();
-            match low.as_str() {
-                "mentions" | "mentions_only" => Some("mentions".to_string()),
-                "any" | "all" => Some("any".to_string()),
-                _ => {
-                    return Err(ha_operators::fsm::format_agent_error(
-                        ha_operators::fsm::AgentErrorCode::InvalidInput,
-                        &format!("wakeOn 仅支持 mentions 或 any，收到 `{v}`。"),
-                    ));
-                }
-            }
-        }
-        None => None,
-    };
-    let is_design_agent = ctx.snap.is_design_member();
-    let holder_turn_policy = ha_operators::fsm::lookup_role_policy_for_key(
+    let raw_wake_on = ctx.args.alias_trimmed(&["wakeOn", "wake_on"]);
+    let raw_delivery_outcome = ctx.args.trimmed("deliveryOutcome");
+    let ckpt_title = ctx.args.trimmed("title");
+
+    let admitted = crate::subjects::s4_execution::admit_turn_end_via_chip(
+        ctx.rt,
+        ctx.snap,
+        ctx.task_id,
         ctx.holder,
-        ctx.snap.subagent_role,
-        is_design_agent,
-    );
-    let mut review_breaker_escalated = false;
+        raw_outcome,
+        raw_summary,
+        raw_user_summary,
+        raw_delivery_outcome,
+        ckpt_title,
+        should_rollback,
+        explicit_verdict.as_deref(),
+        raw_report_path,
+        wait_since_board_seq,
+        raw_wake_on,
+    )
+    .map_err(format_close_turn_kernel_error)?;
+
+    let effect = admitted.effect;
+    let outcome = admitted.outcome.as_str();
+    let summary = admitted.summary.as_str();
+    let user_summary = admitted.user_summary.as_str();
     let mut actual_returned_to: Option<String> = None;
     let mut peer_handoff_receipt: Option<Value> = None;
-    let parsed_turn_delivery_outcome = parse_delivery_outcome(ctx.args.trimmed("deliveryOutcome"))?;
-    let has_inflight = ctx.rt.has_inflight_delegations(ctx.task_id);
-    let effect = TurnEndEffect::resolve(
-        should_rollback, has_inflight, holder_turn_policy.self_closes_on_turn_end,
-        crate::KernelRuntime::is_shared_main_session_task(ctx.snap),
-    );
-    let review_round = ha_operators::review_op::summarize_valid_review_round(
-        &ctx.snap.review_receipts,
-        Some(ctx.task_id),
-    );
-    let subject_to_breaker = !should_rollback && outcome == "succeeded" && !has_inflight;
-    let requires_engineering_review = if subject_to_breaker {
-        ctx.rt.task_requires_plan_and_review(ctx.task_id)?
-    } else {
-        false
+
+    let operation_error = |e: KernelError| {
+        ha_operators::fsm::format_agent_error(
+            ha_operators::fsm::AgentErrorCode::OperationFailed,
+            &e.to_string(),
+        )
     };
-    let ticket_issuer = ctx
-        .snap
-        .ticket_id
-        .as_deref()
-        .and_then(|id| ctx.rt.get_structured_ticket(id))
-        .map(|t| t.from_agent_key);
-    let parent_agent = ctx.snap.parent_task_id.as_deref().and_then(|pid| {
-        let st = ctx.rt.read_state();
-        st.tasks
-            .get(pid)
-            .and_then(|p| p.agent_key.clone().or_else(|| p.current_owner.clone()))
-    });
-    let has_valid_escalation_recipient =
-        ha_operators::review_op::has_valid_review_escalation_recipient(
-            ctx.snap,
-            ctx.holder,
-            ticket_issuer.as_deref(),
-            parent_agent.as_deref(),
-        );
-    match ha_operators::review_op::evaluate_review_circuit_breaker(
-        ha_operators::review_op::ReviewCircuitBreakerFacts {
-            surface: ha_operators::review_op::ReviewCircuitBreakerSurface::TurnEnd,
-            current_delivery_version: ctx.snap.delivery_version,
-            latest_reviewed_delivery_version: review_round.latest_reviewed_delivery_version,
-            latest_valid_verdict: review_round.latest_valid_verdict,
-            valid_rejection_count: review_round.valid_rejection_count,
-            requires_engineering_review,
-            subject_to_breaker,
-            has_valid_escalation_recipient,
-        },
-    )? {
-        ha_operators::review_op::ReviewCircuitBreakerAction::Allow => {}
-        ha_operators::review_op::ReviewCircuitBreakerAction::EscalateTurnEndAsFailed => {
-            // Break Catch-22 deadlock: once the 2-round review rejection breaker has tripped,
-            // task.create(worker/planner/reviewer) is forbidden, so turn.end cleanly escalates
-            // back to the valid upstream recipient as `failed` (never falsely resolving the Ticket).
-            review_breaker_escalated = true;
-            outcome = "failed".to_string();
-            let tag = format!(
-                "[审查满 {} 轮熔断上交裁决] ",
-                review_round.valid_rejection_count
-            );
-            if !summary.contains("熔断") {
-                summary = format!("{tag}{summary}");
-            }
-            if !user_summary.contains("熔断") {
-                user_summary = format!("{tag}{user_summary}");
-            }
-        }
-        action @ ha_operators::review_op::ReviewCircuitBreakerAction::DenyTurnEndNoRecipient => {
-            return Err(ha_operators::review_op::format_review_circuit_breaker_error(
-                action,
-                review_round.valid_rejection_count,
-            ));
-        }
-        unexpected => {
-            return Err(ha_operators::fsm::format_agent_error(
-                ha_operators::fsm::AgentErrorCode::OperationFailed,
-                &format!("unexpected review circuit-breaker action on turn.end: {unexpected:?}"),
-            ));
-        }
-    }
-
-    let is_memory_background = ctx.snap.dispatch_purpose.as_ref().is_some_and(|dp| {
-        ha_operators::fsm::lookup_dispatch_purpose_policy(dp.kind).is_memory_background
-    }) || holder_turn_policy.self_closes_on_turn_end;
-    let has_agent_creator = ctx
-        .snap
-        .creator_id
-        .as_deref()
-        .is_some_and(|c| !c.trim().is_empty() && c != ctx.holder && c != "user")
-        || is_memory_background;
-    let has_parent_task = ctx
-        .snap
-        .parent_task_id
-        .as_deref()
-        .is_some_and(|p| !p.trim().is_empty())
-        || ctx.snap.subagent_role.is_some();
-    let turn_end_task_status = ha_operators::fsm::task_fsm_op::evaluate_turn_end_standby(
-        &outcome,
-        has_inflight,
-        ctx.snap.requires_manager_acceptance,
-    );
-    ha_operators::fsm::evaluate_turn_end_conservation_table(
-        ha_operators::fsm::TurnEndConservationFacts {
-            should_rollback,
-            is_design_agent,
-            is_closed: ctx.snap.stage == Some(TaskStage::Closed),
-            has_parent_or_subagent: has_parent_task,
-            has_agent_creator,
-            has_inflight_delegations: has_inflight,
-        },
-    )?;
-
-    let operation_error = |e: ha_types::KernelError| ha_operators::fsm::format_agent_error(
-        ha_operators::fsm::AgentErrorCode::OperationFailed, &e.to_string(),
-    );
-    if effect == TurnEndEffect::Return && ctx.task_id == ctx.snap.task_id {
-        if let Some(target) = ctx.rt.resume_review_return(
-            ctx.snap, ctx.holder, &outcome, explicit_verdict.as_deref(),
-            verified_review_report_path.as_deref(), reviewed_delivery_version,
-        ).map_err(operation_error)? {
+    if effect == CloseTurnEffectKind::Return && admitted.closing_self {
+        if let Some(target) = ctx
+            .rt
+            .resume_review_return(
+                ctx.snap,
+                ctx.holder,
+                outcome,
+                admitted.explicit_verdict.as_deref(),
+                admitted.verified_review_report_path.as_deref(),
+                admitted.reviewed_delivery_version,
+            )
+            .map_err(operation_error)?
+        {
             return ok_json(json!({
                 "committed": true, "outcome": outcome, "idleYielded": false,
-                "reviewCircuitBreakerEscalated": review_breaker_escalated,
+                "reviewCircuitBreakerEscalated": admitted.review_breaker_escalated,
                 "standbyWaitingChildren": false, "returnedToCreator": target,
             }));
         }
     }
-    // Use the same lock order as queue/start admission. A checkpoint may
-    // release the lease, so carry this locked epoch into any following CAS.
     let mut st = ctx.rt.write_state();
     let committed = ctx.rt.store.with_task_journal(ctx.task_id, |journal| {
-        let authorized = ctx.rt.turn_return_snapshot(ctx.task_id, ctx.snap, ctx.holder)
+        let authorized = ctx.rt.turn_return_snapshot(ctx.task_id, ctx.snap)
             .map_err(operation_error)?;
-        if effect == TurnEndEffect::Rollback {
+        if effect == CloseTurnEffectKind::Rollback {
             let mut rb = BTreeMap::from([
                 ("checkpointId".into(), json!(format!("rb-{}", &uuid::Uuid::new_v4().simple().to_string()[..8]))),
                 ("reason".into(), json!(ctx.args.str_or("rollbackReason", "探索回退"))),
@@ -752,7 +420,7 @@ pub(super) fn op_turn_end(ctx: &KernelToolCtx<'_>) -> Result<String, String> {
                 ))?;
             return Ok::<_, String>(authorized);
         }
-        if let Some(parsed) = parsed_turn_delivery_outcome {
+        if let Some(parsed) = admitted.parsed_delivery_outcome {
             let mut upd = BTreeMap::new();
             upd.insert("deliveryOutcome".into(), Value::String(parsed.as_str().to_string()));
             journal.append(&journal.journal_path(ctx.task_id), "task.updated", upd)
@@ -763,12 +431,12 @@ pub(super) fn op_turn_end(ctx: &KernelToolCtx<'_>) -> Result<String, String> {
                     )
                 })?;
         }
-        if wait_since_board_seq.is_some() || wake_on_board.is_some() {
+        if admitted.wait_since_board_seq.is_some() || admitted.wake_on_board.is_some() {
             let mut upd = BTreeMap::new();
-            if let Some(seq) = wait_since_board_seq {
+            if let Some(seq) = admitted.wait_since_board_seq {
                 upd.insert("lastBoardSeq".into(), Value::from(seq));
             }
-            if let Some(ref mode) = wake_on_board {
+            if let Some(ref mode) = admitted.wake_on_board {
                 upd.insert("wakeOnBoard".into(), Value::String(mode.clone()));
             }
             journal.append(&journal.journal_path(ctx.task_id), "task.updated", upd)
@@ -783,11 +451,11 @@ pub(super) fn op_turn_end(ctx: &KernelToolCtx<'_>) -> Result<String, String> {
             journal,
             ctx.task_id,
             CommitCheckpointInput {
-                outcome: outcome.clone(),
-                summary: summary.clone(),
+                outcome: outcome.to_string(),
+                summary: summary.to_string(),
                 turn_count: ctx.snap.turn_count,
                 compressed: Some(CompressedCheckpoint {
-                    summary: summary.clone(),
+                    summary: summary.to_string(),
                     purpose: ctx.args.str("purpose").map(String::from),
                     process: ctx.args.str("process").map(String::from),
                     result: ctx.args.str("result").map(String::from),
@@ -797,7 +465,7 @@ pub(super) fn op_turn_end(ctx: &KernelToolCtx<'_>) -> Result<String, String> {
                 }),
                 recovery_state: None,
             },
-            turn_end_task_status,
+            admitted.turn_end_task_status,
         )
         .map_err(|e| {
             ha_operators::fsm::format_agent_error(
@@ -805,21 +473,18 @@ pub(super) fn op_turn_end(ctx: &KernelToolCtx<'_>) -> Result<String, String> {
                 &format!("checkpoint 落盘失败：{e}"),
             )
         })?;
-        if effect == TurnEndEffect::Idle {
+        if admitted.retain_from_queue {
             st.queue.retain(|id| id != ctx.task_id);
         }
         let committed = journal.rebuild_task_snapshot(ctx.task_id)
-            .ok_or_else(|| operation_error(ha_types::KernelError::UnknownTask(ctx.task_id.into())))?;
-        if matches!(
-            effect,
-            TurnEndEffect::Close | TurnEndEffect::Wait | TurnEndEffect::Idle
-        ) {
+            .ok_or_else(|| operation_error(KernelError::UnknownTask(ctx.task_id.into())))?;
+        if admitted.update_in_memory_task {
             st.tasks.insert(ctx.task_id.into(), committed.clone());
         }
         Ok(committed)
     }).map_err(operation_error)??;
     drop(st);
-    if effect != TurnEndEffect::Rollback {
+    if effect != CloseTurnEffectKind::Rollback {
         if let Err(err) = ctx.rt.store.ensure_hierarchical_checkpoint_index(
             ctx.task_id,
             0,
@@ -827,10 +492,10 @@ pub(super) fn op_turn_end(ctx: &KernelToolCtx<'_>) -> Result<String, String> {
         ) {
             eprintln!("checkpoint index {}: {err}", ctx.task_id);
         }
-        if effect == TurnEndEffect::Close {
-            ctx.rt.close_turn_at_epoch(&committed, "admin", &outcome, &user_summary)?;
-        } else if effect == TurnEndEffect::Wait || effect == TurnEndEffect::Idle {
-            if effect == TurnEndEffect::Wait {
+        if effect == CloseTurnEffectKind::Close {
+            ctx.rt.commit_admitted_close(&committed, "admin", outcome, user_summary)?;
+        } else if admitted.check_board_lost_wakeup {
+            if effect == CloseTurnEffectKind::Wait {
                 ctx.rt.broadcast_update(
                     "task.updated",
                     json!({ "taskId": ctx.task_id, "standbyWaitingChildren": true }),
@@ -841,7 +506,7 @@ pub(super) fn op_turn_end(ctx: &KernelToolCtx<'_>) -> Result<String, String> {
                     json!({ "taskId": ctx.task_id, "idleYielded": true }),
                 );
             }
-            if let Some(since_seq) = wait_since_board_seq.or(committed.last_board_seq) {
+            if let Some(since_seq) = admitted.wait_since_board_seq.or(committed.last_board_seq) {
                 let swarm_root = ctx.rt.resolve_swarm_root_task_id(ctx.task_id);
                 let unseen = ctx.rt.unseen_matching_board_messages(
                     &swarm_root,
@@ -851,34 +516,31 @@ pub(super) fn op_turn_end(ctx: &KernelToolCtx<'_>) -> Result<String, String> {
                 if !unseen.is_empty() {
                     let max_seq = unseen.iter().map(|e| e.seq).max().unwrap_or(since_seq);
                     let digest = crate::KernelRuntime::format_board_entries_digest(&unseen);
-                    let wakeup_msg = format!(
-                        "[Swarm Board Lost-Wakeup Guard]\n你在等待前到现在的 Swarm Board（root={swarm_root}, since={since_seq}..={max_seq}）已有匹配你的新消息，立即唤醒继续处理：\n\n{digest}"
-                    );
                     if let Err(err) = ctx.rt.record_task_board_cursor(ctx.task_id, max_seq) {
                         eprintln!("[swarm-board] record cursor {}: {err}", ctx.task_id);
                     }
                     if let Err(err) = ctx.rt.wake_task_with_correlated_input(
                         ctx.task_id,
-                        &wakeup_msg,
+                        &digest,
                         "swarm_board_lost_wakeup",
                         Some("Swarm Board 补充唤醒"),
-                        "comm_send",
+                        "swarm_board",
                         Some(&format!("swarm-board-catchup:{}:{max_seq}", ctx.task_id)),
                     ) {
                         eprintln!("[swarm-board] lost-wakeup {} seq {max_seq}: {err}", ctx.task_id);
                     }
                 }
             }
-        } else if effect == TurnEndEffect::Return {
+        } else if effect == CloseTurnEffectKind::Return {
             let returned_to = ctx.rt
                 .return_authorized_turn(
                     &committed,
                     ctx.holder,
-                    &outcome,
-                    explicit_verdict.as_deref(),
-                    &user_summary,
-                    verified_review_report_path.as_deref(),
-                    reviewed_delivery_version,
+                    outcome,
+                    admitted.explicit_verdict.as_deref(),
+                    user_summary,
+                    admitted.verified_review_report_path.as_deref(),
+                    admitted.reviewed_delivery_version,
                 )
                 .map_err(|e| {
                     ha_operators::fsm::format_agent_error(
@@ -893,20 +555,12 @@ pub(super) fn op_turn_end(ctx: &KernelToolCtx<'_>) -> Result<String, String> {
                     )
                 })?;
             actual_returned_to = Some(returned_to);
-            ctx.rt.reconcile_plan_steps_on_terminal(ctx.task_id, &outcome);
+            ctx.rt.reconcile_plan_steps_on_terminal(ctx.task_id, outcome);
             ctx.rt
                 .wake_dependency_dependents(ctx.task_id)
                 .map_err(operation_error)?;
-            peer_handoff_receipt = execute_hybrid_board_peer_handoff(
-                ctx,
-                &committed,
-                &outcome,
-                parsed_turn_delivery_outcome.or(committed.delivery_outcome),
-                explicit_verdict.as_deref(),
-                verified_review_report_path.as_deref(),
-                &user_summary,
-            )?;
-            if explicit_verdict.as_deref() == Some("ok") {
+            peer_handoff_receipt = execute_hybrid_board_peer_handoff(ctx, &committed, &admitted)?;
+            if admitted.post_review_ok_board_message {
                 let swarm_root = ctx.rt.resolve_swarm_root_task_id(ctx.task_id);
                 if let Err(err) = ctx.rt.post_swarm_board_message(
                     &swarm_root,
@@ -918,7 +572,7 @@ pub(super) fn op_turn_end(ctx: &KernelToolCtx<'_>) -> Result<String, String> {
                         "[review ok] Reviewer `{}`（{}）验收通过（reviewedVersion={:?}）：{}",
                         committed.task_id,
                         committed.title,
-                        reviewed_delivery_version,
+                        admitted.reviewed_delivery_version,
                         user_summary
                     ),
                     &[],
@@ -930,17 +584,16 @@ pub(super) fn op_turn_end(ctx: &KernelToolCtx<'_>) -> Result<String, String> {
             // to the ticket lifecycle and is independent of this turn's outcome.
         }
     }
-    let ckpt_title = ctx.args.trimmed("title").or(Some(summary.as_str()));
     if let (Some(pid), Some(auto_name)) = (
         ctx.snap.project_id.as_deref(),
-        ha_operators::intake_op::derive_auto_project_name(ckpt_title, None, &ctx.snap.title),
+        admitted.auto_project_name.as_deref(),
     ) {
-        ctx.rt.auto_rename_project_if_unlocked(pid, &auto_name);
+        ctx.rt.auto_rename_project_if_unlocked(pid, auto_name);
     }
-    if !user_summary.trim().is_empty() && holder_turn_policy.can_emit_user_chat {
+    if admitted.emit_user_chat {
         ctx.rt.append_chat(
             "assistant",
-            &user_summary,
+            user_summary,
             Some(ctx.holder),
             Some(ctx.task_id),
             &[],
@@ -956,9 +609,9 @@ pub(super) fn op_turn_end(ctx: &KernelToolCtx<'_>) -> Result<String, String> {
     ok_json(json!({
         "committed": true,
         "outcome": outcome,
-        "idleYielded": effect == TurnEndEffect::Idle,
-        "reviewCircuitBreakerEscalated": review_breaker_escalated,
-        "standbyWaitingChildren": effect == TurnEndEffect::Wait,
+        "idleYielded": effect == CloseTurnEffectKind::Idle,
+        "reviewCircuitBreakerEscalated": admitted.review_breaker_escalated,
+        "standbyWaitingChildren": effect == CloseTurnEffectKind::Wait,
         "returnedToCreator": returned_to,
         "deliveryEventId": delivery_event_id,
         "deliveryVersion": delivery_version,
@@ -966,114 +619,19 @@ pub(super) fn op_turn_end(ctx: &KernelToolCtx<'_>) -> Result<String, String> {
     }))
 }
 
-/// Evaluates `HYBRID_BOARD_HANDOFF_TABLE` (`appsdk_table_engine::find_rule`) on subagent `turn.end`
-/// to route `Worker -> Reviewer` and `Reviewer(rejected) -> Worker` directly on the Swarm Board
-/// without waking the Leader (`Implicit`) unless `verdict="ok"`, 2-round breaker trips, blocker,
-/// or no bound peer exists.
+/// Executes the pure `HYBRID_BOARD_HANDOFF_TABLE` decision already admitted by `S4_TASK_CLOSE_TURN`
+/// (`Worker -> Reviewer` / `Reviewer(rejected) -> Worker` / `WakeLeader`).
 fn execute_hybrid_board_peer_handoff(
     ctx: &KernelToolCtx<'_>,
     committed: &ha_types::TaskSnapshot,
-    outcome: &str,
-    effective_delivery_outcome: Option<ha_types::DeliveryOutcome>,
-    explicit_verdict: Option<&str>,
-    verified_report_path: Option<&str>,
-    summary: &str,
+    admitted: &ha_types::AdmittedCloseTurn,
 ) -> Result<Option<Value>, String> {
-    use ha_operators::project_center_op::{
-        evaluate_hybrid_board_handoff, HybridBoardHandoffAction, HybridBoardHandoffFacts,
-        HybridHandoffActorRole, HybridReviewVerdict, PeerBindingCardinality,
-    };
-
-    let actor_role = HybridHandoffActorRole::from_subagent_role(committed.subagent_role);
-    if actor_role == HybridHandoffActorRole::Other {
-        return Ok(None);
-    }
-
     let parent_tid = committed
         .parent_task_id
         .as_deref()
         .map(str::trim)
         .filter(|s| !s.is_empty());
-
-    let parent_is_open = parent_tid
-        .and_then(|pid| ctx.rt.read_state().tasks.get(pid).cloned())
-        .map(|p| !p.archived && p.stage != Some(TaskStage::Closed) && !p.status.is_terminal())
-        .unwrap_or(false);
-
-    let (reviewer_matches, worker_matches) = {
-        let st = ctx.rt.read_state();
-        let peer_reviewers: Vec<String> =
-            if actor_role == HybridHandoffActorRole::Worker && parent_is_open {
-                st.tasks
-                    .values()
-                    .filter(|cand| {
-                        cand.task_id != committed.task_id
-                            && !cand.archived
-                            && cand.subagent_role == Some(ha_types::SubagentRole::Reviewer)
-                            && !matches!(
-                                cand.status,
-                                ha_types::TaskStatus::Failed | ha_types::TaskStatus::Stopped
-                            )
-                            && cand.depends_on.iter().any(|d| d == &committed.task_id)
-                    })
-                    .map(|cand| cand.task_id.clone())
-                    .collect()
-            } else {
-                Vec::new()
-            };
-
-        let peer_workers: Vec<String> =
-            if actor_role == HybridHandoffActorRole::Reviewer && parent_is_open {
-                st.tasks
-                    .values()
-                    .filter(|cand| {
-                        cand.task_id != committed.task_id
-                            && !cand.archived
-                            && cand.subagent_role == Some(ha_types::SubagentRole::Worker)
-                            && !matches!(
-                                cand.status,
-                                ha_types::TaskStatus::Failed | ha_types::TaskStatus::Stopped
-                            )
-                            && committed.depends_on.iter().any(|d| d == &cand.task_id)
-                    })
-                    .map(|cand| cand.task_id.clone())
-                    .collect()
-            } else {
-                Vec::new()
-            };
-
-        (peer_reviewers, peer_workers)
-    };
-    let peer_reviewer_cardinality = PeerBindingCardinality::from_count(reviewer_matches.len());
-    let peer_worker_cardinality = PeerBindingCardinality::from_count(worker_matches.len());
-
-    let rejection_breaker_tripped = if actor_role == HybridHandoffActorRole::Reviewer {
-        parent_tid
-            .and_then(|pid| ctx.rt.store.rebuild_task_snapshot(pid))
-            .map(|parent| {
-                ha_operators::review_op::summarize_valid_review_round(
-                    &parent.review_receipts,
-                    Some(parent.task_id.as_str()),
-                )
-                .valid_rejection_count
-                    >= ha_types::MAX_REVIEW_REJECT_ROUNDS
-            })
-            .unwrap_or(false)
-    } else {
-        false
-    };
-
-    let action = evaluate_hybrid_board_handoff(HybridBoardHandoffFacts {
-        actor_role,
-        outcome_succeeded: outcome == "succeeded",
-        delivery_outcome_pending_review: effective_delivery_outcome
-            == Some(ha_types::DeliveryOutcome::ExecutedPendingReview),
-        review_verdict: HybridReviewVerdict::from_opt(explicit_verdict),
-        peer_reviewer_cardinality,
-        peer_worker_cardinality,
-        rejection_breaker_tripped,
-    })?;
-
+    let summary = admitted.user_summary.as_str();
     let delivery_event_id = committed
         .checkpoint
         .as_ref()
@@ -1106,18 +664,11 @@ fn execute_hybrid_board_peer_handoff(
         Ok(())
     };
 
-    match action {
-        HybridBoardHandoffAction::WakeReviewerPeer => {
-            let target_tid = (reviewer_matches.len() == 1)
-                .then(|| reviewer_matches.into_iter().next())
-                .flatten()
-                .ok_or_else(|| {
-                    ha_operators::fsm::format_agent_error(
-                        ha_operators::fsm::AgentErrorCode::OperationFailed,
-                        "HYBRID_BOARD_HANDOFF_TABLE 命中 WakeReviewerPeer 但缺少唯一绑定 Reviewer taskId",
-                    )
-                })?;
-            reopen_peer_if_closed(&target_tid, "hybrid_peer_handoff_to_reviewer")?;
+    match &admitted.hybrid_handoff {
+        CloseTurnHybridHandoffAction::NotApplicable => Ok(None),
+        CloseTurnHybridHandoffAction::WakeReviewerPeer { target_task_id } => {
+            let target_tid = target_task_id.as_str();
+            reopen_peer_if_closed(target_tid, "hybrid_peer_handoff_to_reviewer")?;
             if let Some(pid) = parent_tid {
                 if let Some(parent_snap) = ctx.rt.store.rebuild_task_snapshot(pid) {
                     let mut bound = BTreeMap::new();
@@ -1129,7 +680,7 @@ fn execute_hybrid_board_peer_handoff(
                     ctx.rt
                         .store
                         .append(
-                            &ctx.rt.store.journal_path(&target_tid),
+                            &ctx.rt.store.journal_path(target_tid),
                             "review.round_bound",
                             bound,
                         )
@@ -1143,7 +694,7 @@ fn execute_hybrid_board_peer_handoff(
             );
             ctx.rt
                 .wake_task_with_correlated_input(
-                    &target_tid,
+                    target_tid,
                     &msg,
                     "hybrid_peer_handoff_to_reviewer",
                     Some("收到 Worker 提交，开始独立审查"),
@@ -1151,9 +702,10 @@ fn execute_hybrid_board_peer_handoff(
                     Some(&peer_ev_id),
                 )
                 .map_err(|e| e.to_string())?;
+            let action_name = ha_operators::project_center_op::HybridBoardHandoffAction::WakeReviewerPeer.as_str();
             let mut ev = BTreeMap::new();
-            ev.insert("action".into(), Value::String(action.as_str().into()));
-            ev.insert("targetTaskId".into(), Value::String(target_tid.clone()));
+            ev.insert("action".into(), Value::String(action_name.into()));
+            ev.insert("targetTaskId".into(), Value::String(target_tid.into()));
             ev.insert("targetRole".into(), Value::String("reviewer".into()));
             ev.insert("deliveryEventId".into(), Value::String(delivery_event_id.into()));
             ev.insert("wokeLeader".into(), Value::Bool(false));
@@ -1166,11 +718,11 @@ fn execute_hybrid_board_peer_handoff(
                 parent_tid,
                 committed.ticket_id.as_deref(),
                 ctx.holder,
-                Some(&target_tid),
+                Some(target_tid),
                 Some(ha_types::SubagentRole::Reviewer),
                 committed.task_kind,
                 "board.peer_handoff",
-                action.as_str(),
+                action_name,
                 None,
                 Some(summary),
             );
@@ -1190,34 +742,28 @@ fn execute_hybrid_board_peer_handoff(
                 eprintln!("[swarm-board] post handoff->reviewer {swarm_root}: {err}");
             }
             Ok(Some(json!({
-                "action": action.as_str(),
+                "action": action_name,
                 "targetTaskId": target_tid,
                 "targetRole": "reviewer",
                 "wokeLeader": false,
             })))
         }
-        HybridBoardHandoffAction::WakeWorkerPeerForRework => {
-            let target_tid = (worker_matches.len() == 1)
-                .then(|| worker_matches.into_iter().next())
-                .flatten()
-                .ok_or_else(|| {
-                    ha_operators::fsm::format_agent_error(
-                        ha_operators::fsm::AgentErrorCode::OperationFailed,
-                        "HYBRID_BOARD_HANDOFF_TABLE 命中 WakeWorkerPeerForRework 但缺少唯一绑定 Worker taskId",
-                    )
-                })?;
-            reopen_peer_if_closed(&target_tid, "hybrid_peer_handoff_review_rejected")?;
+        CloseTurnHybridHandoffAction::WakeWorkerPeerForRework { target_task_id } => {
+            let target_tid = target_task_id.as_str();
+            reopen_peer_if_closed(target_tid, "hybrid_peer_handoff_review_rejected")?;
             let peer_ev_id = format!("peer-handoff:{}:to:{target_tid}", delivery_event_id);
-            let report_line = verified_report_path
+            let report_line = admitted
+                .verified_review_report_path
+                .as_deref()
                 .map(|p| format!("\n独立审查报告：{p}"))
                 .unwrap_or_default();
             let msg = format!(
-                "[Swarm Board Peer Handoff · @worker]\n独立 Reviewer（{}）判定 verdict=\"rejected\"，请直接按审查报告修复阻断缺陷后重新提交 executed_pending_review（未达 2 轮熔断上限，无需唤醒 Leader）。{}\n打回摘要：{}",
-                committed.task_id, report_line, summary
+                "[Swarm Board Peer Handoff · @worker]\n独立 Reviewer（{}）判定 verdict=\"rejected\"，请直接按审查报告修复阻断缺陷后重新提交 executed_pending_review（未达 {} 轮熔断上限，无需唤醒 Leader）。{}\n打回摘要：{}",
+                committed.task_id, ha_types::MAX_REVIEW_REJECT_ROUNDS, report_line, summary
             );
             ctx.rt
                 .wake_task_with_correlated_input(
-                    &target_tid,
+                    target_tid,
                     &msg,
                     "hybrid_peer_handoff_review_rejected",
                     Some("收到 Reviewer 打回意见，开始修复"),
@@ -1225,12 +771,13 @@ fn execute_hybrid_board_peer_handoff(
                     Some(&peer_ev_id),
                 )
                 .map_err(|e| e.to_string())?;
+            let action_name = ha_operators::project_center_op::HybridBoardHandoffAction::WakeWorkerPeerForRework.as_str();
             let mut ev = BTreeMap::new();
-            ev.insert("action".into(), Value::String(action.as_str().into()));
-            ev.insert("targetTaskId".into(), Value::String(target_tid.clone()));
+            ev.insert("action".into(), Value::String(action_name.into()));
+            ev.insert("targetTaskId".into(), Value::String(target_tid.into()));
             ev.insert("targetRole".into(), Value::String("worker".into()));
             ev.insert("deliveryEventId".into(), Value::String(delivery_event_id.into()));
-            if let Some(rp) = verified_report_path {
+            if let Some(rp) = admitted.verified_review_report_path.as_deref() {
                 ev.insert("reportPath".into(), Value::String(rp.into()));
             }
             ev.insert("wokeLeader".into(), Value::Bool(false));
@@ -1243,11 +790,11 @@ fn execute_hybrid_board_peer_handoff(
                 parent_tid,
                 committed.ticket_id.as_deref(),
                 ctx.holder,
-                Some(&target_tid),
+                Some(target_tid),
                 Some(ha_types::SubagentRole::Worker),
                 committed.task_kind,
                 "board.peer_handoff",
-                action.as_str(),
+                action_name,
                 None,
                 Some(summary),
             );
@@ -1267,19 +814,25 @@ fn execute_hybrid_board_peer_handoff(
                 eprintln!("[swarm-board] post handoff->worker {swarm_root}: {err}");
             }
             Ok(Some(json!({
-                "action": action.as_str(),
+                "action": action_name,
                 "targetTaskId": target_tid,
                 "targetRole": "worker",
                 "wokeLeader": false,
             })))
         }
-        HybridBoardHandoffAction::WakeLeader => Ok(Some(json!({
-            "action": action.as_str(),
-            "targetTaskId": parent_tid,
-            "targetRole": "leader",
-            "wokeLeader": true,
-            "rejectionBreakerTripped": rejection_breaker_tripped,
-        }))),
+        CloseTurnHybridHandoffAction::WakeLeader {
+            target_task_id,
+            rejection_breaker_tripped,
+        } => {
+            let action_name = ha_operators::project_center_op::HybridBoardHandoffAction::WakeLeader.as_str();
+            Ok(Some(json!({
+                "action": action_name,
+                "targetTaskId": target_task_id,
+                "targetRole": "leader",
+                "wokeLeader": true,
+                "rejectionBreakerTripped": rejection_breaker_tripped,
+            })))
+        }
     }
 }
 

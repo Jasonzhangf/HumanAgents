@@ -12,7 +12,6 @@ export {
 } from './session/composer-bar.js';
 export {
   currentNavLabel,
-  pushNavSnapshot,
   restoreNavSnapshot,
   renderNavBreadcrumbBar,
   renderTaskPills,

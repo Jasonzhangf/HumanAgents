@@ -1,11 +1,12 @@
 use crate::{ActiveIntakeRecord, CreateTrustLevel, KernelRuntime};
-use ha_operators::intake_op::{self, ChatRoute, ExplicitIntakeDecision, IntakeFailure, IntakeParseResult};
-use ha_operators::invoke_model_codec;
+use ha_operators::intake_op::{
+    self, ExplicitIntakeDecision, IntakeFailure, IntakeParseResult, ParsedSessionSlashCommand,
+    SessionSlashCommandKind,
+};
 use ha_operators::retry_op::{retry_delay_ms, RetryError};
 use ha_operators::task_ops::TaskCreateInput;
 use ha_types::{
-    ImageAttachment, KernelError, ModelEvent, ModelRequest, ModelUsage, TaskStatus,
-    DEFAULT_CEO_AGENT_KEY,
+    ImageAttachment, KernelError, ModelRequest, DEFAULT_CEO_AGENT_KEY,
 };
 use serde_json::{json, Value};
 use std::collections::BTreeMap;
@@ -180,6 +181,10 @@ impl Drop for ActiveIntakeGuard {
 
 pub(crate) enum PreparedIntakeAction {
     Deduped(Value),
+    SlashCommand {
+        kind: ha_types::ChatSlashCommandKind,
+        args: String,
+    },
     ResumeWaiting {
         waiting_tid: String,
     },
@@ -335,46 +340,11 @@ impl KernelRuntime {
     }
 
     /// Evaluates whether `agent_key` is genuinely busy with an active turn that blocks new
-    /// human-origin input, strictly driven by `CONTROL_PLANE_PREEMPTION_TABLE` and
-    /// `effective_runtime_slot`:
-    /// - Running `:implicit` workers (even if `current_owner` points to `:explicit`) NEVER mark `:explicit` busy.
-    /// - Background-origin turns (`ticket_wakeup`, `framework_watchdog`, `comm_send`, `WakeupRelay`)
-    ///   on `:explicit`/`:ceo` yield (`PreemptActiveBackground`), so human input is NEVER queued behind them.
+    /// human-origin input, strictly driven by `S6_CHAT_INTAKE_ROUTE` (`CONTROL_PLANE_PREEMPTION_TABLE`
+    /// and `effective_runtime_slot`).
     pub fn is_agent_busy_for_user_input(&self, agent_key: &str) -> bool {
-        let is_control_plane = ha_operators::fsm::lookup_role_policy_for_key(
-            agent_key,
-            None,
-            ha_types::is_design_agent_key(agent_key),
-        )
-        .is_control_plane_slot;
-        let st = self.read_state();
-        let mut has_active_human = false;
-        let mut has_active_bg = false;
-        for aid in &st.active {
-            if let Some(t) = st.tasks.get(aid) {
-                let genuinely_running = !t.archived
-                    && t.stage != Some(ha_types::TaskStage::Closed)
-                    && matches!(
-                        t.status,
-                        TaskStatus::Running | TaskStatus::Queued | TaskStatus::Created
-                    );
-                if genuinely_running && ha_operators::fsm::effective_runtime_slot(t) == agent_key {
-                    if t.last_input_is_human_origin {
-                        has_active_human = true;
-                    } else {
-                        has_active_bg = true;
-                    }
-                }
-            }
-        }
-        ha_operators::fsm::evaluate_control_plane_preemption(
-            ha_operators::fsm::ControlPlanePreemptionFacts {
-                is_control_plane,
-                incoming_is_human_origin: true,
-                has_active_human_turn: has_active_human,
-                has_active_background_turn: has_active_bg,
-            },
-        ) == ha_operators::fsm::ControlPlanePreemptionAction::SerializeWait
+        crate::subjects::s6_escalation_intake::admit_chat_intake_preemption(self, agent_key)
+            == ha_types::ChatPreemptionDisposition::SerializeWait
     }
 
     pub fn user_fifo_delivery_event_id(prompt_id: &str) -> String {
@@ -693,12 +663,6 @@ impl KernelRuntime {
         mode: Option<&str>,
         delivery_event_id: Option<&str>,
     ) -> Result<Value, KernelError> {
-        if let Some(cmd) = intake_op::parse_session_slash_command(text) {
-            let agent = intake_op::chat_agent(agent_key.unwrap_or(DEFAULT_CEO_AGENT_KEY))?;
-            return self
-                .execute_session_slash_command(agent.canonical.as_str(), &cmd, provider_id)
-                .await;
-        }
         let prepared = self
             .prepare_chat_intake(
                 text,
@@ -718,7 +682,7 @@ impl KernelRuntime {
         self: &Arc<Self>,
         agent_key: &str,
         cmd: &intake_op::ParsedSessionSlashCommand,
-        provider_id: Option<&str>,
+        _provider_id: Option<&str>,
     ) -> Result<Value, KernelError> {
         use ha_operators::intake_op::SessionSlashCommandKind;
         let chat_path = self.chat_path(Some(agent_key));
@@ -766,101 +730,37 @@ impl KernelRuntime {
                     })
                     .filter(|line| !line.trim().ends_with(']'))
                     .collect();
-                let summary = if self.config.provider_mode == "fake" {
-                    let focus_line = if focus_note.is_empty() {
-                        String::new()
-                    } else {
-                        format!("\n压缩聚焦：{focus_note}")
-                    };
-                    let tail_excerpts: Vec<String> = transcript
-                        .iter()
-                        .rev()
-                        .take(6)
-                        .rev()
-                        .map(|s| format!("- {}", s.chars().take(180).collect::<String>()))
-                        .collect();
-                    format!(
-                        "### 会话记忆压缩摘要（共合并 {compacted_count} 条记录）{focus_line}\n\n{}",
-                        tail_excerpts.join("\n")
-                    )
+                let focus_line = if focus_note.is_empty() {
+                    String::new()
                 } else {
-                    let (endpoint, resolved_pid, _) = if let Some(pid) =
-                        provider_id.map(str::trim).filter(|s| !s.is_empty())
-                    {
-                        let entry_opt = {
-                            let st = self.read_state();
-                            st.provider_pool
-                                .get(pid)
-                                .or_else(|| st.provider_pool.get(ha_config::canonical_provider_id(pid)))
-                                .cloned()
-                        };
-                        if let Some(entry) = entry_opt {
-                            let model = entry
-                                .model
-                                .clone()
-                                .filter(|s| !s.trim().is_empty())
-                                .or_else(|| entry.models.first().cloned());
-                            match self
-                                .build_endpoint_from_pool_entry(&entry, model, None)
-                                .await
-                            {
-                                Ok(res) => res,
-                                Err(_) => self
-                                    .resolve_live_intake_endpoint_with_meta(agent_key)
-                                    .await
-                                    .map_err(KernelError::Invalid)?,
-                            }
-                        } else {
-                            self.resolve_live_intake_endpoint_with_meta(agent_key)
-                                .await
-                                .map_err(KernelError::Invalid)?
-                        }
-                    } else {
-                        self.resolve_live_intake_endpoint_with_meta(agent_key)
-                            .await
-                            .map_err(KernelError::Invalid)?
-                    };
-                    let focus_clause = if focus_note.is_empty() {
-                        String::new()
-                    } else {
-                        format!("\nUser compaction focus: {focus_note}")
-                    };
-                    let req = ModelRequest {
-                        endpoint,
-                        messages: vec![
-                            ha_types::ModelMessage {
-                                role: ha_types::MessageRole::System,
-                                content: "You are a precise session memory compactor for HumanAgent. Summarize the conversation history into a dense, self-contained Markdown handoff preserving: (1) user goals & constraints, (2) verified findings, file paths & decisions, (3) task outcomes & unresolved items. Never invent facts.".into(),
-                                images: vec![],
-                                tool_calls: vec![],
-                                tool_call_id: None,
-                            },
-                            ha_types::ModelMessage {
-                                role: ha_types::MessageRole::User,
-                                content: format!(
-                                    "Compact the following {compacted_count} conversation entries for agent `{agent_key}`.{focus_clause}\n\n{}",
-                                    transcript.join("\n\n")
-                                ),
-                                images: vec![],
-                                tool_calls: vec![],
-                                tool_call_id: None,
-                            },
-                        ],
-                        tools: vec![],
-                        stream: false,
-                        cache_key: None,
-                        session_id: Some(format!("ha-compact-{agent_key}")),
-                    };
-                    let (raw_summary, _) = self
-                        .invoke_model_single_turn(&req, &resolved_pid, "session_compact")
-                        .await
-                        .map_err(|err| KernelError::Invalid(format!("执行 /compact 压缩失败：{}", err.message)))?;
-                    let trimmed = raw_summary.trim().to_string();
-                    if trimmed.is_empty() {
-                        return Err(KernelError::Invalid("执行 /compact 失败：模型返回空摘要。".into()));
-                    }
-                    trimmed
+                    format!("\n压缩聚焦：{focus_note}")
                 };
+                let recent_checkpoints: Vec<String> = self
+                    .list_tasks(None)
+                    .into_iter()
+                    .filter(|t| t.snapshot.agent_key.as_deref() == Some(agent_key))
+                    .flat_map(|t| t.snapshot.checkpoints)
+                    .rev()
+                    .take(5)
+                    .map(|c| format!("- [{}] {} — {}", c.checkpoint_id, c.title, c.summary))
+                    .collect();
+                let tail_excerpts: Vec<String> = transcript
+                    .iter()
+                    .rev()
+                    .take(8)
+                    .rev()
+                    .map(|s| format!("- {}", s.chars().take(240).collect::<String>()))
+                    .collect();
+                let mut parts = vec![format!(
+                    "### 会话记忆本地压缩摘要（共合并 {compacted_count} 条记录）{focus_line}"
+                )];
+                if !recent_checkpoints.is_empty() {
+                    parts.push(format!("#### 最近任务 Checkpoint\n{}", recent_checkpoints.join("\n")));
+                }
+                if !tail_excerpts.is_empty() {
+                    parts.push(format!("#### 最近会话摘要\n{}", tail_excerpts.join("\n")));
+                }
+                let summary = parts.join("\n\n");
 
                 let mut data = BTreeMap::new();
                 data.insert("role".into(), Value::String("assistant".into()));
@@ -1027,12 +927,6 @@ impl KernelRuntime {
         delivery_event_id: Option<&str>,
         cutoff: Option<(u64, &str)>,
     ) -> Result<PreparedChatIntake, KernelError> {
-        let chosen_provider = provider_id
-            .map(str::trim)
-            .filter(|s| !s.is_empty())
-            .map(ToString::to_string);
-        let agent = intake_op::chat_agent(agent_key.unwrap_or(DEFAULT_CEO_AGENT_KEY))?;
-        let eff_agent = agent.canonical.as_str().to_string();
         let normalized_delivery_id = delivery_event_id
             .map(str::trim)
             .filter(|s| !s.is_empty())
@@ -1044,6 +938,11 @@ impl KernelRuntime {
         if cutoff.is_none() {
             let st = self.read_state();
             if let Some(cached) = st.completed_intake_results.get(&request_id) {
+                let agent = intake_op::chat_agent(agent_key.unwrap_or(DEFAULT_CEO_AGENT_KEY))?;
+                let chosen_provider = provider_id
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                    .map(ToString::to_string);
                 return Ok(PreparedChatIntake {
                     agent,
                     text: text.to_string(),
@@ -1061,191 +960,163 @@ impl KernelRuntime {
             }
         }
 
-        let guard = self.begin_active_intake(request_id, &eff_agent, &agent.project_id, text);
-        let route = if cutoff.is_some() {
-            ChatRoute::Classify
-        } else {
-            match intake_op::chat_route(mode, self.is_agent_busy_for_user_input(&eff_agent)) {
-                Ok(r) => r,
-                Err(e) => {
-                    let ke: KernelError = e.into();
-                    guard.fail(&ke.to_string());
-                    return Err(ke);
-                }
-            }
-        };
-        let target = match task_id {
-            Some(id) => match self.get_task(id) {
-                Some(t) => Some(t),
-                None => {
-                    let ke: KernelError = IntakeFailure::Forbidden.into();
-                    guard.fail(&ke.to_string());
-                    return Err(ke);
-                }
-            },
-            None => None,
-        };
-        if let Some(t) = &target {
-            if !self.task_belongs_to_project(&t.snapshot, &agent.project_id) {
-                let ke: KernelError = IntakeFailure::Forbidden.into();
-                guard.fail(&ke.to_string());
-                return Err(ke);
-            }
-        }
-        // Single authoritative FSM gate (`TaskOp::AcceptHumanReply`):
-        // only match tasks genuinely waiting on human input (`requires_human == true` or
-        // `current_approver == "human"`). NEVER hijack a user's chat onto an internal approval.
-        let is_waiting_on_human = |snap: &ha_types::TaskSnapshot| {
-            ha_operators::fsm::is_task_op_enabled(
-                &ha_operators::fsm::enabled_task_operations(
-                    snap,
-                    &ha_operators::fsm::TaskOpContext::default(),
-                ),
-                ha_operators::fsm::TaskOp::AcceptHumanReply,
-            )
-        };
-        if cutoff.is_none() {
-            if let Some(wtid) = task_id.map(str::to_string) {
-                if self
-                    .get_task(&wtid)
-                    .map(|t| is_waiting_on_human(&t.snapshot))
-                    .unwrap_or(false)
-                {
-                    if self.get_task(&wtid).is_some_and(|t| {
-                        t.snapshot
-                            .pending_approval
-                            .as_ref()
-                            .is_some_and(|approval| approval.kind == ha_types::ApprovalKind::Permission)
-                    }) {
-                        let ke = KernelError::Invalid("权限申请须通过明确的授权操作处理".into());
-                        guard.fail(&ke.to_string());
-                        return Err(ke);
-                    }
-                    guard.update_stage("routing", 0, Some(&wtid), None);
-                    return Ok(PreparedChatIntake {
-                        agent,
-                        text: text.to_string(),
-                        images,
-                        chosen_provider,
-                        delivery_event_id: normalized_delivery_id,
-                        action: PreparedIntakeAction::ResumeWaiting { waiting_tid: wtid },
-                        guard: Some(guard),
-                    });
-                }
-            }
+        let admitted = crate::subjects::s6_escalation_intake::admit_chat_intake_route(
+            self,
+            text,
+            agent_key,
+            task_id,
+            provider_id,
+            mode,
+            normalized_delivery_id.as_deref(),
+            cutoff.is_some(),
+            cutoff.is_none(),
+        )?;
 
-            if route == ChatRoute::Queue {
-                if target
-                    .as_ref()
-                    .is_some_and(|t| !intake_op::can_steer(&agent, &t.snapshot))
-                {
-                    let ke: KernelError = IntakeFailure::Forbidden.into();
-                    guard.fail(&ke.to_string());
-                    return Err(ke);
-                }
-                guard.update_stage("routing", 0, task_id, None);
-                return Ok(PreparedChatIntake {
+        if let ha_types::ChatIntakeDispatchKind::SlashCommand { kind, args, .. } = admitted.dispatch
+        {
+            return Ok(PreparedChatIntake {
+                agent: admitted.agent,
+                text: text.to_string(),
+                images,
+                chosen_provider: admitted.chosen_provider,
+                delivery_event_id: admitted.delivery_event_id,
+                action: PreparedIntakeAction::SlashCommand { kind, args },
+                guard: None,
+            });
+        }
+
+        let agent = admitted.agent;
+        let eff_agent = agent.canonical.as_str().to_string();
+        let chosen_provider = admitted.chosen_provider;
+        let normalized_delivery_id = admitted.delivery_event_id;
+        let guard = self.begin_active_intake(request_id, &eff_agent, &agent.project_id, text);
+
+        match admitted.dispatch {
+            ha_types::ChatIntakeDispatchKind::SlashCommand { .. } => unreachable!(),
+            ha_types::ChatIntakeDispatchKind::ResumeWaiting { waiting_task_id } => {
+                guard.update_stage("routing", 0, Some(&waiting_task_id), None);
+                Ok(PreparedChatIntake {
                     agent,
                     text: text.to_string(),
                     images,
                     chosen_provider,
                     delivery_event_id: normalized_delivery_id,
-                    action: PreparedIntakeAction::Enqueue {
-                        task_id: task_id.map(ToString::to_string),
+                    action: PreparedIntakeAction::ResumeWaiting {
+                        waiting_tid: waiting_task_id,
                     },
                     guard: Some(guard),
-                });
+                })
             }
-        }
-        // The composer sends steer even when idle. With no named or live target this
-        // is a new request. Named targets go through the same gate as model routes.
-        let steer_tid = if cutoff.is_some() {
-            None
-        } else {
-            task_id.map(str::to_owned).or_else(|| {
-                if route != ChatRoute::Steer {
-                    return None;
-                }
-                self.list_tasks_for_agent(Some(&eff_agent))
-                    .into_iter()
-                    .find(|t| {
-                        ha_operators::fsm::effective_runtime_slot(&t.snapshot) == eff_agent
-                            && t.snapshot.status.is_live()
-                            && intake_op::can_steer(&agent, &t.snapshot)
-                    })
-                    .map(|t| t.snapshot.task_id)
-            })
-        };
-        guard.update_stage("routing", 0, steer_tid.as_deref(), None);
-        let parsed = if let Some(tid) = steer_tid {
-            IntakeParseResult {
-                decision: ExplicitIntakeDecision::RouteTask {
-                    task_id: tid,
-                    action: "steer".into(),
-                    directive: text.into(),
-                },
-                session_title: None,
+            ha_types::ChatIntakeDispatchKind::Enqueue { task_id } => {
+                guard.update_stage("routing", 0, task_id.as_deref(), None);
+                Ok(PreparedChatIntake {
+                    agent,
+                    text: text.to_string(),
+                    images,
+                    chosen_provider,
+                    delivery_event_id: normalized_delivery_id,
+                    action: PreparedIntakeAction::Enqueue { task_id },
+                    guard: Some(guard),
+                })
             }
-        } else if self.config.provider_mode == "fake" {
-            let simple = text.contains(['?', '？']) && !text.contains("[retry]") && !text.contains("[ask]");
-            IntakeParseResult {
-                decision: if simple {
-                    ExplicitIntakeDecision::Answer {
-                        answer: format!("已直接回答：{text}"),
+            ha_types::ChatIntakeDispatchKind::SteerTask { task_id } => {
+                guard.update_stage("routing", 0, Some(&task_id), None);
+                let task = self.get_task(&task_id);
+                Ok(PreparedChatIntake {
+                    agent,
+                    text: text.to_string(),
+                    images,
+                    chosen_provider,
+                    delivery_event_id: normalized_delivery_id,
+                    action: PreparedIntakeAction::Decision {
+                        parsed: IntakeParseResult {
+                            decision: ExplicitIntakeDecision::RouteTask {
+                                task_id,
+                                action: "steer".into(),
+                                directive: text.into(),
+                            },
+                            session_title: None,
+                        },
+                        task,
+                        project_cwd: None,
+                    },
+                    guard: Some(guard),
+                })
+            }
+            ha_types::ChatIntakeDispatchKind::ClassifyNewOrSteer => {
+                guard.update_stage("routing", 0, None, None);
+                let parsed = if self.config.provider_mode == "fake" {
+                    let simple = text.contains(['?', '？'])
+                        && !text.contains("[retry]")
+                        && !text.contains("[ask]");
+                    IntakeParseResult {
+                        decision: if simple {
+                            ExplicitIntakeDecision::Answer {
+                                answer: format!("已直接回答：{text}"),
+                            }
+                        } else {
+                            ExplicitIntakeDecision::Dispatch {
+                                title: text.chars().take(60).collect(),
+                                directive: text.into(),
+                                target_agent_key: None,
+                            }
+                        },
+                        session_title: None,
                     }
                 } else {
-                    ExplicitIntakeDecision::Dispatch {
-                        title: text.chars().take(60).collect(),
-                        directive: text.into(),
-                        target_agent_key: None,
+                    match self
+                        .run_real_intake_with_cutoff(
+                            &eff_agent,
+                            text,
+                            &images,
+                            cutoff,
+                            Some(&guard),
+                        )
+                        .await
+                    {
+                        Ok(res) => res,
+                        Err(err) => {
+                            guard.fail(&err.to_string());
+                            return Err(err);
+                        }
                     }
-                },
-                session_title: None,
-            }
-        } else {
-            match self
-                .run_real_intake_with_cutoff(&eff_agent, text, &images, cutoff, Some(&guard))
-                .await
-            {
-                Ok(res) => res,
-                Err(err) => {
-                    guard.fail(&err.to_string());
-                    return Err(err);
+                };
+                let task = match &parsed.decision {
+                    ExplicitIntakeDecision::RouteTask { task_id, .. } => self.get_task(task_id),
+                    _ => None,
+                };
+                let project = match &parsed.decision {
+                    ExplicitIntakeDecision::RouteProject { project_id, .. } => {
+                        self.find_project_cwd(project_id)
+                    }
+                    _ => None,
+                };
+                if let Err(err) = intake_op::authorize_intake(
+                    &agent,
+                    &parsed.decision,
+                    task.as_ref().map(|t| &t.snapshot),
+                    project.is_some(),
+                    self.is_active_ceo_node(),
+                ) {
+                    let ke: KernelError = err.into();
+                    guard.fail(&ke.to_string());
+                    return Err(ke);
                 }
+                Ok(PreparedChatIntake {
+                    agent,
+                    text: text.to_string(),
+                    images,
+                    chosen_provider,
+                    delivery_event_id: normalized_delivery_id,
+                    action: PreparedIntakeAction::Decision {
+                        parsed,
+                        task,
+                        project_cwd: project,
+                    },
+                    guard: Some(guard),
+                })
             }
-        };
-        let task = match &parsed.decision {
-            ExplicitIntakeDecision::RouteTask { task_id, .. } => self.get_task(task_id),
-            _ => None,
-        };
-        let project = match &parsed.decision {
-            ExplicitIntakeDecision::RouteProject { project_id, .. } => self.find_project_cwd(project_id),
-            _ => None,
-        };
-        if let Err(err) = intake_op::authorize_intake(
-            &agent,
-            &parsed.decision,
-            task.as_ref().map(|t| &t.snapshot),
-            project.is_some(),
-            self.is_active_ceo_node(),
-        ) {
-            let ke: KernelError = err.into();
-            guard.fail(&ke.to_string());
-            return Err(ke);
         }
-        Ok(PreparedChatIntake {
-            agent,
-            text: text.to_string(),
-            images,
-            chosen_provider,
-            delivery_event_id: normalized_delivery_id,
-            action: PreparedIntakeAction::Decision {
-                parsed,
-                task,
-                project_cwd: project,
-            },
-            guard: Some(guard),
-        })
     }
 
     pub(crate) async fn execute_chat_intake(
@@ -1264,6 +1135,27 @@ impl KernelRuntime {
         let eff_agent = agent.canonical.as_str();
         match action {
             PreparedIntakeAction::Deduped(val) => Ok(val),
+            PreparedIntakeAction::SlashCommand { kind, args } => {
+                let (slash_kind, command) = match kind {
+                    ha_types::ChatSlashCommandKind::Compact => {
+                        (SessionSlashCommandKind::Compact, "compact")
+                    }
+                    ha_types::ChatSlashCommandKind::Clear => {
+                        (SessionSlashCommandKind::Clear, "clear")
+                    }
+                    ha_types::ChatSlashCommandKind::New => (SessionSlashCommandKind::New, "new"),
+                };
+                self.execute_session_slash_command(
+                    eff_agent,
+                    &ParsedSessionSlashCommand {
+                        kind: slash_kind,
+                        command,
+                        args,
+                    },
+                    chosen_provider.as_deref(),
+                )
+                .await
+            }
             PreparedIntakeAction::ResumeWaiting { waiting_tid } => {
                 let already_projected = delivery_event_id
                     .as_deref()
@@ -1860,37 +1752,21 @@ fn effective_intake_first_response_timeout_ms(base_timeout_ms: u64, timeout_stre
                         session_id: intake_session_id.clone(),
                     };
                     let t0 = std::time::Instant::now();
-                    let mut raw_text = String::new();
-                    let mut streamed_text = String::new();
-                    let mut usage: Option<ModelUsage> = None;
-                    let mut err_opt: Option<RetryError> = None;
-                    invoke_model_codec(&self.client, &req, |evt| match evt {
-                        ModelEvent::TextDelta { delta } => {
-                            streamed_text.push_str(&delta);
-                        }
-                        ModelEvent::Completed { text: t, usage: u, .. } => {
-                            raw_text = t;
-                            usage = u;
-                        }
-                        ModelEvent::Error { code, message, retryable } => {
-                            err_opt = Some(RetryError {
-                                code,
-                                message,
-                                retryable,
-                            });
-                        }
-                        _ => {}
-                    })
-                    .await;
+                    let call_res = self
+                        .invoke_model_single_turn_with_options(
+                            &req,
+                            &live_provider_id,
+                            "intake",
+                            true,
+                            None,
+                            false,
+                            None,
+                            &mut |_| {},
+                        )
+                        .await;
                     let elapsed_ms = t0.elapsed().as_millis() as u64;
-                    let err = match err_opt {
-                        Some(e) => e,
-                        None => {
-                            let final_text = if !raw_text.trim().is_empty() {
-                                raw_text
-                            } else {
-                                streamed_text
-                            };
+                    let err = match call_res {
+                        Ok((final_text, usage)) => {
                             self.record_provider_outcome(
                                 &live_provider_id,
                                 true,
@@ -1900,6 +1776,7 @@ fn effective_intake_first_response_timeout_ms(base_timeout_ms: u64, timeout_stre
                             );
                             break Ok((final_text, usage));
                         }
+                        Err(e) => e,
                     };
                     let error_kind = classify_turn_error_kind(&err.code, &err.message);
                     let plan = turn.error_plan(error_kind, err.retryable, false, false);
@@ -2076,50 +1953,23 @@ fn effective_intake_first_response_timeout_ms(base_timeout_ms: u64, timeout_stre
                 cache_key: intake_cache_key.clone(),
                 session_id: intake_session_id.clone(),
             };
-            let t0 = std::time::Instant::now();
-            let mut rep_raw = String::new();
-            let mut rep_streamed = String::new();
-            let mut rep_usage: Option<ModelUsage> = None;
-            let mut rep_err: Option<RetryError> = None;
-            invoke_model_codec(&self.client, &req, |evt| match evt {
-                ModelEvent::TextDelta { delta } => rep_streamed.push_str(&delta),
-                ModelEvent::Completed { text: t, usage: u, .. } => {
-                    rep_raw = t;
-                    rep_usage = u;
-                }
-                ModelEvent::Error { code, message, retryable } => {
-                    rep_err = Some(RetryError { code, message, retryable });
-                }
-                _ => {}
-            })
-            .await;
-            let elapsed_ms = t0.elapsed().as_millis() as u64;
-            if let Some(err) = rep_err {
-                if err.code != "task.aborted" {
-                    self.record_provider_outcome(
-                        &live_provider_id,
-                        false,
-                        elapsed_ms,
-                        Some(&live_endpoint.model),
-                        Some(&err.message),
-                    );
-                }
-                (raw_text, usage)
-            } else {
-                let repaired_text = if !rep_raw.trim().is_empty() {
-                    rep_raw
-                } else {
-                    rep_streamed
-                };
-                self.record_provider_outcome(
+            let rep_res = self
+                .invoke_model_single_turn_with_options(
+                    &req,
                     &live_provider_id,
+                    "intake_repair",
                     true,
-                    elapsed_ms,
-                    Some(&live_endpoint.model),
                     None,
-                );
+                    true,
+                    None,
+                    &mut |_| {},
+                )
+                .await;
+            if let Ok((repaired_text, rep_usage)) = rep_res {
                 parsed = ha_operators::intake_op::parse_intake_result(&repaired_text, text);
                 (repaired_text, rep_usage)
+            } else {
+                (raw_text, usage)
             }
         } else {
             (raw_text, usage)
@@ -2153,6 +2003,7 @@ fn effective_intake_first_response_timeout_ms(base_timeout_ms: u64, timeout_stre
 mod tests {
     use super::*;
     use ha_config::{resolve_kernel_config, ConfigOverrides};
+    use ha_types::TaskStatus;
 
     fn make_waiting_approval(
         requested_by: &str,

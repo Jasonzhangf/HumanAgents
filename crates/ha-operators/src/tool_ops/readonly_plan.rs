@@ -19,10 +19,9 @@
 
 use super::safety_guard::strip_heredoc_bodies;
 use super::shell_semantic::{
-    classify_shell_tool_category, denied_result, is_setup_builtin, parse_segment_into_shell_tool,
+    classify_shell_tool_category, is_setup_builtin, parse_segment_into_shell_tool,
     split_shell_segments_with_links, tool_basename, ShellLink,
 };
-use ha_types::{ToolCall, ToolResult};
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 use tokio::{process::Command, sync::watch};
@@ -937,13 +936,11 @@ pub fn is_readonly_safe_shell_command(raw: &str) -> bool {
     plan_readonly_exec(raw, &base).is_some()
 }
 
-/// Documented refusal wording, shared by the admission entry in `tool_ops::mod` and this module so
-/// the two cannot drift apart.
+/// Documented refusal wording shared across `S5ToolSandboxPlan` and ReadOnly execution.
 pub const READONLY_REFUSAL: &str = "sandbox: read-only mode forbids exec_command";
 
-/// ReadOnly entry used by the `exec_command | shell` branch: admit or refuse, then execute exactly
-/// the admitted plan. `Err` carries the documented refusal, `Ok` the rendered output.
-pub async fn exec_readonly_shell(
+#[cfg(test)]
+async fn exec_readonly_shell(
     raw: &str,
     workspace_root: &Path,
     timeout_ms: Option<u64>,
@@ -952,16 +949,8 @@ pub async fn exec_readonly_shell(
     let Some(plan) = plan_readonly_exec(raw, workspace_root) else {
         return Err(READONLY_REFUSAL.to_string());
     };
-    // The plan carries the directory its argv was built against; executing anywhere else would
-    // break admission/execution sameness.
     let cwd = plan.repo_root.clone();
     run_readonly_plan(&plan, &cwd, timeout_ms, abort_rx).await
-}
-
-/// Convenience wrapper for the `exec_command | shell` branch so the module-owned refusal wording
-/// and the permission semantics stay in one place.
-pub fn readonly_refusal(call: &ToolCall) -> ToolResult {
-    denied_result(call, READONLY_REFUSAL)
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -972,7 +961,7 @@ pub fn readonly_refusal(call: &ToolCall) -> ToolResult {
 /// unconditionally, `&&` stops the list on failure, `||` runs only on failure, and `|` connects
 /// stdout of one process to stdin of the next. Every process is spawned from the literal argv of
 /// the plan, never through bash.
-async fn run_readonly_plan(
+pub(super) async fn run_readonly_plan(
     plan: &ReadonlyExecPlan,
     cwd: &Path,
     explicit_timeout_ms: Option<u64>,

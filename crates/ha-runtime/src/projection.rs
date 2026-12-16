@@ -8,6 +8,28 @@ pub use project_center::ProjectCenterOptions;
 
 pub const DEFAULT_STALL_SUSPECT_SECS: u64 = 300;
 
+#[derive(Debug, Clone, Default)]
+pub struct FoldedChatSnapshot {
+    pub tail_entries: Vec<ha_types::JournalEntry>,
+    pub total_effective_len: usize,
+    pub first_seq: u64,
+    pub latest_seq: u64,
+    pub latest_rollback_seq: u64,
+    pub session_boundary_ts: Option<String>,
+    pub timeline_cutoff_ts: Option<String>,
+    pub entries_fingerprint_hash: u64,
+}
+
+#[derive(Debug, Clone)]
+pub(crate) struct DeliverableMemoEntry {
+    pub(crate) updated_at: String,
+    pub(crate) owner_epoch: u64,
+    pub(crate) journal_stamp: Option<(u64, u128)>,
+    pub(crate) report_stamp: Option<(u64, u128)>,
+    pub(crate) deliverable_content: Option<String>,
+    pub(crate) full_content_available: bool,
+}
+
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct TaskLiveStats {
@@ -168,8 +190,25 @@ fn to_semantic_stage(status: TaskStatus, stage: Option<TaskStage>) -> &'static s
 }
 
 impl KernelRuntime {
+    /// Project historical and live inputs through the same source rules as model assembly.
+    /// Only the response copy receives display fields. Journal evidence stays intact.
+    pub fn project_task_journal_tail(
+        &self,
+        task_id: &str,
+        max_entries: usize,
+    ) -> Result<Vec<ha_types::JournalEntry>, ha_types::KernelError> {
+        let mut entries = self.read_task_journal_tail(task_id, max_entries);
+        for entry in entries.iter_mut().filter(|entry| entry.kind == "task.input") {
+            let source = crate::turn_loop::task_input_spec(entry)?;
+            entry.data.insert("source".into(), json!(source.source));
+            entry.data.insert("isHumanOrigin".into(), json!(source.is_human_origin));
+            entry.data.insert("uiTagLabel".into(), json!(source.ui_tag_label));
+        }
+        Ok(entries)
+    }
+
     pub fn subscribe_events(&self) -> broadcast::Receiver<Value> {
-        self.event_tx.subscribe()
+        self.relay_handles.event_tx.subscribe()
     }
 
     pub fn broadcast_update(&self, kind: &str, payload: Value) {
@@ -180,7 +219,10 @@ impl KernelRuntime {
         if ha_config::should_event_bump_tasks_version(kind) {
             self.bump_tasks_version();
         }
-        let _ = self.event_tx.send(json!({ "kind": kind, "data": payload }));
+        let _ = self
+            .relay_handles
+            .event_tx
+            .send(json!({ "kind": kind, "data": payload }));
     }
 
     /// Single Authoritative In-Memory Execution Truth (唯一内存态运行状态出口):
@@ -228,15 +270,18 @@ impl KernelRuntime {
         self.project_tasks_batch(vec![effective])
             .into_iter()
             .next()
-            .expect("single task batch must yield one projected task")
+            .expect("project_tasks_batch preserves input length")
     }
 
-    /// Single-read-lock batch projection for any slice of `TaskSnapshot`s (`O(N)` instead of `O(N^2)`).
+    /// Single-pass $O(N)$ batch task projection: acquires `task_live_stats` + `state` read locks
+    /// and loads `TicketLedgerIndex` ONCE across the entire batch, precomputing parent->children
+    /// and timer sets so per-task projection runs in $O(1)$ amortized.
     pub(crate) fn project_tasks_batch(&self, snaps: Vec<TaskSnapshot>) -> Vec<ProjectedTask> {
         if snaps.is_empty() {
             return Vec::new();
         }
         let now = chrono::Utc::now();
+        let ticket_idx = self.load_ticket_ledger_index();
         struct PreparedTaskMeta {
             snap: TaskSnapshot,
             runtime_status: AgentRuntimeStatus,
@@ -248,6 +293,7 @@ impl KernelRuntime {
             has_live_reviewer: bool,
             is_paused: bool,
             audit_advice: Option<crate::ApprovalAuditAdvice>,
+            engineering_delivery_blocked_reason: Option<String>,
         }
         let prepared: Vec<PreparedTaskMeta> = {
             let st = self.state.read().unwrap_or_else(|e| e.into_inner());
@@ -264,22 +310,15 @@ impl KernelRuntime {
             let mut live_children_flags: std::collections::HashMap<&str, (bool, bool)> =
                 std::collections::HashMap::new();
             let mut children_by_parent: std::collections::HashMap<&str, Vec<&TaskSnapshot>> =
-                std::collections::HashMap::new();
-            let needs_callchain_walk = snaps.iter().any(|s| {
-                let eff = Self::effective_task_status_in_state(&st, s);
-                let wot = eff != TaskStatus::Running && timer_task_ids.contains(s.task_id.as_str());
-                !wot && matches!(eff, TaskStatus::Running | TaskStatus::Queued | TaskStatus::Created)
-            });
+                std::collections::HashMap::with_capacity(st.tasks.len() / 2);
             for child in st.tasks.values() {
                 if child.archived {
                     continue;
                 }
-                let Some(pid) = child.parent_task_id.as_deref() else {
+                let Some(pid) = child.parent_task_id.as_deref().filter(|s| !s.is_empty()) else {
                     continue;
                 };
-                if needs_callchain_walk {
-                    children_by_parent.entry(pid).or_default().push(child);
-                }
+                children_by_parent.entry(pid).or_default().push(child);
                 if matches!(
                     Self::effective_task_status_in_state(&st, child),
                     TaskStatus::Created
@@ -312,10 +351,8 @@ impl KernelRuntime {
                             .unwrap_or(true)
                     {
                         effective.current_owner = effective
-                            .active_lease
-                            .as_ref()
-                            .map(|l| l.holder.clone())
-                            .or_else(|| effective.agent_key.clone())
+                            .agent_key
+                            .clone()
                             .or_else(|| effective.creator_id.clone())
                             .or_else(|| Some(ha_types::DEFAULT_CEO_AGENT_KEY.to_string()));
                     }
@@ -335,11 +372,11 @@ impl KernelRuntime {
                     let live_stats =
                         self.resolve_task_live_stats_in_state(&st, &stats_map, &effective);
                     let (last_activity_at, stall_diagnosis) =
-                        Self::compute_callchain_activity_with_ctx(
+                        Self::compute_callchain_activity_and_stall_in_state(
                             &st,
                             &stats_map,
-                            &children_by_parent,
                             &timer_task_ids,
+                            &children_by_parent,
                             &effective,
                             waiting_on_timer,
                             DEFAULT_STALL_SUSPECT_SECS,
@@ -350,6 +387,22 @@ impl KernelRuntime {
                         .copied()
                         .unwrap_or((false, false));
                     let is_paused = Self::is_task_inference_paused_in_state(&st, &effective);
+                    let engineering_delivery_blocked_reason =
+                        if effective.archived || effective.stage == Some(TaskStage::Closed) {
+                            None
+                        } else {
+                            Self::evaluate_snapshot_delivery_indexed(
+                                &st,
+                                &children_by_parent,
+                                &ticket_idx,
+                                &effective,
+                                ha_operators::review_op::AcceptanceConsumer::AvailableOperations,
+                                effective.delivery_outcome,
+                                false,
+                            )
+                            .into_result()
+                            .err()
+                        };
                     PreparedTaskMeta {
                         snap: effective,
                         runtime_status,
@@ -361,6 +414,7 @@ impl KernelRuntime {
                         has_live_reviewer,
                         is_paused,
                         audit_advice,
+                        engineering_delivery_blocked_reason,
                     }
                 })
                 .collect()
@@ -406,8 +460,6 @@ impl KernelRuntime {
                     .map(|c| !c.trim().is_empty() && c != "user")
                     .unwrap_or(false);
                 let board_lane = ha_operators::fsm::classify_board_lane(&effective);
-                let engineering_delivery_blocked_reason =
-                    self.delivery_blocked_reason(&effective);
                 let available_operations = ha_operators::fsm::enabled_task_operations(
                     &effective,
                     &ha_operators::fsm::TaskOpContext {
@@ -417,7 +469,7 @@ impl KernelRuntime {
                         is_paused: p.is_paused,
                         caller_role: None,
                         approval_channel: None,
-                        engineering_delivery_blocked_reason,
+                        engineering_delivery_blocked_reason: p.engineering_delivery_blocked_reason,
                     },
                 );
                 ProjectedTask {
@@ -436,18 +488,70 @@ impl KernelRuntime {
             .collect()
     }
 
-    pub(crate) fn note_task_live_activity(&self, task_id: &str, step_label: Option<&str>) {
-        let now = chrono::Utc::now().to_rfc3339_opts(chrono::SecondsFormat::Millis, true);
+    /// Single authoritative real-progress recorder governed by `STALL_PROGRESS_EVENT_TABLE`.
+    /// Only durable progress events (`model.text`, `model.reasoning`, `checkpoint`, `task.input`,
+    /// and `tool.result` with `ok == true`) advance `last_activity_at` and bump `tasks_version`.
+    pub(crate) fn record_task_real_progress(
+        &self,
+        task_id: &str,
+        event_kind: &str,
+        succeeded: Option<bool>,
+        event_ts: &str,
+        step_label: Option<&str>,
+    ) -> Option<String> {
+        let is_progress = ha_operators::fsm::is_stall_progress_event(event_kind, succeeded);
+        let parsed_new = chrono::DateTime::parse_from_rfc3339(event_ts.trim())
+            .ok()
+            .map(|dt| dt.with_timezone(&chrono::Utc));
+        let out_ts = {
+            let mut stats_map = self.task_live_stats.write().unwrap_or_else(|e| e.into_inner());
+            let entry = stats_map.entry(task_id.to_string()).or_default();
+            if let Some(lbl) = step_label.map(str::trim).filter(|s| !s.is_empty()) {
+                entry.last_step_label = Some(lbl.chars().take(120).collect());
+            }
+            if is_progress {
+                let parsed_old = entry
+                    .last_activity_at
+                    .as_deref()
+                    .and_then(|s| chrono::DateTime::parse_from_rfc3339(s.trim()).ok())
+                    .map(|dt| dt.with_timezone(&chrono::Utc));
+                let should_advance = match (parsed_new, parsed_old) {
+                    (Some(new_dt), Some(old_dt)) => new_dt > old_dt,
+                    (Some(_), None) => true,
+                    (None, None) => !event_ts.trim().is_empty(),
+                    (None, Some(_)) => false,
+                };
+                if should_advance {
+                    entry.last_activity_at = Some(event_ts.to_string());
+                }
+            }
+            entry.last_activity_at.clone()
+        };
+        if is_progress {
+            self.bump_tasks_version();
+        }
+        out_ts
+    }
+
+    pub(crate) fn snapshot_task_live_stats(&self, task_id: &str) -> Option<TaskLiveStats> {
+        self.task_live_stats
+            .read()
+            .unwrap_or_else(|e| e.into_inner())
+            .get(task_id)
+            .cloned()
+    }
+
+    pub(crate) fn note_task_live_step_label(&self, task_id: &str, step_label: &str) {
+        let trimmed = step_label.trim();
+        if trimmed.is_empty() {
+            return;
+        }
         let mut stats_map = self.task_live_stats.write().unwrap_or_else(|e| e.into_inner());
         let entry = stats_map.entry(task_id.to_string()).or_default();
-        entry.last_activity_at = Some(now);
-        if let Some(lbl) = step_label.map(str::trim).filter(|s| !s.is_empty()) {
-            entry.last_step_label = Some(lbl.chars().take(120).collect());
-        }
+        entry.last_step_label = Some(trimmed.chars().take(120).collect());
     }
 
     pub(crate) fn note_task_live_endpoint(&self, task_id: &str, provider_id: &str, model: &str) {
-        let now = chrono::Utc::now().to_rfc3339_opts(chrono::SecondsFormat::Millis, true);
         let mut stats_map = self.task_live_stats.write().unwrap_or_else(|e| e.into_inner());
         let entry = stats_map.entry(task_id.to_string()).or_default();
         if !provider_id.trim().is_empty() {
@@ -457,18 +561,18 @@ impl KernelRuntime {
             entry.model = Some(model.trim().to_string());
             entry.last_step_label = Some(format!("等待模型推理（{}）", model.trim()));
         }
-        entry.last_activity_at = Some(now);
     }
 
     pub(crate) fn note_task_live_tool_calls(&self, task_id: &str, count: u64) {
         if count == 0 {
             return;
         }
-        let now = chrono::Utc::now().to_rfc3339_opts(chrono::SecondsFormat::Millis, true);
-        let mut stats_map = self.task_live_stats.write().unwrap_or_else(|e| e.into_inner());
-        let entry = stats_map.entry(task_id.to_string()).or_default();
-        entry.tool_calls = entry.tool_calls.saturating_add(count);
-        entry.last_activity_at = Some(now);
+        {
+            let mut stats_map = self.task_live_stats.write().unwrap_or_else(|e| e.into_inner());
+            let entry = stats_map.entry(task_id.to_string()).or_default();
+            entry.tool_calls = entry.tool_calls.saturating_add(count);
+        }
+        self.bump_tasks_version();
     }
 
     /// Computes the effective latest execution activity timestamp across `snap` and its live
@@ -485,44 +589,24 @@ impl KernelRuntime {
             .task_live_stats
             .read()
             .unwrap_or_else(|e| e.into_inner());
-        let empty_timers = HashSet::new();
-        let empty_children = std::collections::HashMap::new();
-        let is_live_task = matches!(
-            snap.status,
-            TaskStatus::Running | TaskStatus::Queued | TaskStatus::Created
-        );
-        if !is_live_task || waiting_on_timer {
-            let st = self.state.read().unwrap_or_else(|e| e.into_inner());
-            return Self::compute_callchain_activity_with_ctx(
-                &st,
-                &stats_map,
-                &empty_children,
-                &empty_timers,
-                snap,
-                waiting_on_timer,
-                threshold_secs,
-                now,
-            );
-        }
-        let st = self.state.read().unwrap_or_else(|e| e.into_inner());
-        let mut timer_task_ids: HashSet<&str> = HashSet::new();
-        for tmr in st.pending_timers.values() {
-            if let Some(tid) = tmr.task_id.as_deref() {
-                timer_task_ids.insert(tid);
-            }
-        }
+        let st = self.read_state();
+        let timer_task_ids: HashSet<&str> = st
+            .pending_timers
+            .values()
+            .filter_map(|tmr| tmr.task_id.as_deref())
+            .collect();
         let mut children_by_parent: std::collections::HashMap<&str, Vec<&TaskSnapshot>> =
             std::collections::HashMap::new();
-        for child in st.tasks.values().filter(|c| !c.archived) {
-            if let Some(pid) = child.parent_task_id.as_deref() {
+        for child in st.tasks.values() {
+            if let Some(pid) = child.parent_task_id.as_deref().filter(|s| !s.is_empty()) {
                 children_by_parent.entry(pid).or_default().push(child);
             }
         }
-        Self::compute_callchain_activity_with_ctx(
+        Self::compute_callchain_activity_and_stall_in_state(
             &st,
             &stats_map,
-            &children_by_parent,
             &timer_task_ids,
+            &children_by_parent,
             snap,
             waiting_on_timer,
             threshold_secs,
@@ -531,11 +615,11 @@ impl KernelRuntime {
     }
 
     #[allow(clippy::too_many_arguments)]
-    fn compute_callchain_activity_with_ctx(
+    fn compute_callchain_activity_and_stall_in_state(
         st: &crate::RuntimeState,
         stats_map: &std::collections::HashMap<String, TaskLiveStats>,
-        children_by_parent: &std::collections::HashMap<&str, Vec<&TaskSnapshot>>,
         timer_task_ids: &HashSet<&str>,
+        children_by_parent: &std::collections::HashMap<&str, Vec<&TaskSnapshot>>,
         snap: &TaskSnapshot,
         waiting_on_timer: bool,
         threshold_secs: u64,
@@ -612,7 +696,7 @@ impl KernelRuntime {
             return (own_ts, None);
         }
 
-        // Walk live call-chain subtree under `snap.task_id` using prebuilt `children_by_parent` (`O(subtree)`).
+        // Walk live call-chain subtree under `snap.task_id` via pre-indexed `children_by_parent`.
         let has_active_upstream_dep = |t: &TaskSnapshot| -> bool {
             matches!(t.status, TaskStatus::Queued | TaskStatus::Created)
                 && t.depends_on.iter().any(|dep_id| {
@@ -624,7 +708,7 @@ impl KernelRuntime {
                                 t.dependency_requirements.get(dep_id).copied().unwrap_or_default(),
                             ) == ha_operators::dag_sched_op::DependencyReadiness::Waiting
                             && matches!(
-                                Self::effective_task_status_in_state(&st, dep),
+                                Self::effective_task_status_in_state(st, dep),
                                 TaskStatus::Created
                                     | TaskStatus::Queued
                                     | TaskStatus::Running
@@ -652,10 +736,13 @@ impl KernelRuntime {
         while let Some((cur_id, path)) = queue.pop_front() {
             let children = children_by_parent
                 .get(cur_id.as_str())
-                .map(|v| v.as_slice())
+                .map(Vec::as_slice)
                 .unwrap_or(&[]);
             let mut has_live_child = false;
             for &child in children {
+                if child.archived {
+                    continue;
+                }
                 let child_eff = Self::effective_task_status_in_state(st, child);
                 let child_live = matches!(
                     child_eff,
@@ -687,7 +774,7 @@ impl KernelRuntime {
                     if has_active_upstream_dep(leaf) {
                         continue;
                     }
-                    let leaf_eff = Self::effective_task_status_in_state(&st, leaf);
+                    let leaf_eff = Self::effective_task_status_in_state(st, leaf);
                     let (ldt, lts) = node_last_activity(leaf);
                     let lidle = now.signed_duration_since(ldt).num_seconds().max(0) as u64;
                     if lidle >= threshold_secs {
@@ -793,10 +880,7 @@ impl KernelRuntime {
         stats_map: &std::collections::HashMap<String, TaskLiveStats>,
         snap: &TaskSnapshot,
     ) -> TaskLiveStats {
-        let mut stats = stats_map
-            .get(&snap.task_id)
-            .cloned()
-            .unwrap_or_default();
+        let mut stats = stats_map.get(&snap.task_id).cloned().unwrap_or_default();
         if stats.provider_id.is_none() || stats.model.is_none() {
             let role_key = ha_operators::provider_routing_op::role_routing_key_for_task(snap);
             let role_cfg = ha_operators::provider_routing_op::resolve_role_default_config(
@@ -943,6 +1027,7 @@ impl KernelRuntime {
     }
 
     pub fn runtime_status(&self) -> Value {
+        let mut status = self.runtime_status_without_tasks();
         let tasks: Vec<ProjectedTask> = self
             .list_tasks(None)
             .into_iter()
@@ -951,25 +1036,46 @@ impl KernelRuntime {
                 pt
             })
             .collect();
-        let mut status = self.runtime_status_without_tasks();
         if let Some(obj) = status.as_object_mut() {
             obj.insert("tasks".into(), json!(tasks));
         }
         status
     }
     pub fn scope_status(&self, caller_agent_key: &str, project_id: Option<&str>) -> Value {
-        let vis = ha_operators::fsm::lookup_scope_visibility(ConsoleAgentRole::from_agent_key(
-            caller_agent_key,
-        ));
-        let caller_proj_id = ha_types::project_id_from_agent_key(caller_agent_key);
-        let scoped_project_id = if vis.can_query_foreign_project_scope {
-            project_id
-        } else if !caller_proj_id.is_empty() {
-            Some(caller_proj_id)
+        let effective_caller = if caller_agent_key.trim().is_empty() {
+            DEFAULT_CEO_AGENT_KEY
         } else {
-            project_id
+            caller_agent_key.trim()
         };
+        let (ctx, req) = crate::subjects::s11_projection::build_board_projection_inputs(
+            self,
+            ha_types::BoardProjectionMode::ScopeStatus,
+            effective_caller,
+            project_id,
+            None,
+            false,
+            false,
+        );
+        let admitted = crate::subjects::s11_projection::admit_board_projection(&ctx, req)
+            .expect("ScopeStatus projection admission must succeed for non-empty caller");
+        let scoped_project_id = admitted.scoped_project.as_ref().map(|p| p.as_str());
         let tasks = self.list_tasks(scoped_project_id);
+        self.render_scope_status_from_admitted(caller_agent_key, &admitted, &tasks)
+    }
+
+    fn render_scope_status_from_admitted(
+        &self,
+        caller_agent_key: &str,
+        admitted: &ha_types::AdmittedBoardProjection,
+        tasks: &[ProjectedTask],
+    ) -> Value {
+        let scoped_project_id = admitted.scoped_project.as_ref().map(|p| p.as_str());
+        let caller_proj_id = ha_types::project_id_from_agent_key(admitted.scope.caller_agent_key());
+        let s11_by_id: HashMap<&str, &ha_types::ProjectedTaskBoardFacts> = admitted
+            .projected_tasks
+            .iter()
+            .map(|f| (f.task_id.as_str(), f))
+            .collect();
         let (global_busy, active_snapshot, proj_meta, workspaces_snapshot) = {
             let st = self.state.read().unwrap_or_else(|e| e.into_inner());
             let meta = scoped_project_id.and_then(|pid| {
@@ -984,15 +1090,25 @@ impl KernelRuntime {
         };
         let project_busy = tasks
             .iter()
-            .filter(|t| t.runtime_status == AgentRuntimeStatus::Busy)
+            .filter(|t| {
+                s11_by_id
+                    .get(t.snapshot.task_id.as_str())
+                    .map(|f| f.runtime_status)
+                    .unwrap_or(t.runtime_status)
+                    == AgentRuntimeStatus::Busy
+            })
             .count();
         let global_max = self.effective_max_concurrency().max(2);
         let global_free = global_max.saturating_sub(global_busy);
         let available_slots = global_free;
         let (mut running_count, mut queued_count, mut created_count, mut blocked_count, mut succeeded_count, mut stopped_count, mut failed_count) =
             (0usize, 0usize, 0usize, 0usize, 0usize, 0usize, 0usize);
-        for t in &tasks {
-            match t.snapshot.status {
+        for t in tasks {
+            let eff_status = s11_by_id
+                .get(t.snapshot.task_id.as_str())
+                .map(|f| f.effective_status)
+                .unwrap_or(t.snapshot.status);
+            match eff_status {
                 TaskStatus::Running => running_count += 1,
                 TaskStatus::Queued => queued_count += 1,
                 TaskStatus::Created => created_count += 1,
@@ -1032,6 +1148,9 @@ impl KernelRuntime {
             .take(30)
             .map(|t| {
                 let s = &t.snapshot;
+                let s11 = s11_by_id.get(s.task_id.as_str());
+                let eff_status = s11.map(|f| f.effective_status).unwrap_or(s.status);
+                let rt_status = s11.map(|f| f.runtime_status).unwrap_or(t.runtime_status);
                 let brief: String = s
                     .checkpoint
                     .as_ref()
@@ -1044,9 +1163,9 @@ impl KernelRuntime {
                 json!({
                     "taskId": s.task_id,
                     "title": s.title,
-                    "status": s.status,
+                    "status": eff_status,
                     "semanticStage": t.semantic_stage,
-                    "runtimeStatus": t.runtime_status,
+                    "runtimeStatus": rt_status,
                     "agentKey": s.agent_key,
                     "projectId": s.project_id,
                     "currentOwner": s.current_owner,
@@ -1069,7 +1188,7 @@ impl KernelRuntime {
                     .projects
                     .iter()
                     .filter(|p| {
-                        vis.can_see_foreign_projects
+                        admitted.can_see_foreign_projects
                             || (!caller_proj_id.is_empty() && caller_proj_id == p.id)
                     })
                     .map(|p| {
@@ -1093,7 +1212,7 @@ impl KernelRuntime {
                         }
                     })
                     .collect();
-                if !vis.can_see_foreign_projects && projs.is_empty() {
+                if !admitted.can_see_foreign_projects && projs.is_empty() {
                     return None;
                 }
                 Some(json!({
@@ -1107,18 +1226,26 @@ impl KernelRuntime {
         let downstream_runtimes: Vec<Value> = tasks
             .iter()
             .filter(|t| {
+                let eff_status = s11_by_id
+                    .get(t.snapshot.task_id.as_str())
+                    .map(|f| f.effective_status)
+                    .unwrap_or(t.snapshot.status);
                 matches!(
-                    t.snapshot.status,
+                    eff_status,
                     TaskStatus::Running | TaskStatus::Queued | TaskStatus::Created | TaskStatus::Waiting
                 )
             })
             .take(16)
             .map(|t| {
                 let s = &t.snapshot;
+                let eff_status = s11_by_id
+                    .get(s.task_id.as_str())
+                    .map(|f| f.effective_status)
+                    .unwrap_or(s.status);
                 json!({
                     "taskId": s.task_id,
                     "title": s.title,
-                    "status": s.status,
+                    "status": eff_status,
                     "agentKey": s.agent_key,
                     "subagentRole": s.subagent_role,
                     "writeScope": s.write_scope,
@@ -1126,12 +1253,12 @@ impl KernelRuntime {
                     "dependencyRequirements": s.dependency_requirements,
                     "deliveryEventId": s.checkpoint.as_ref().map(|checkpoint| checkpoint.checkpoint_id.as_str()),
                     "deliveryVersion": s.delivery_version,
-                    "editableInQueue": matches!(s.status, TaskStatus::Queued | TaskStatus::Created),
+                    "editableInQueue": matches!(eff_status, TaskStatus::Queued | TaskStatus::Created),
                 })
             })
             .collect();
         json!({
-            "scope": project_id.unwrap_or("global"),
+            "scope": scoped_project_id.unwrap_or("global"),
             "callerAgentKey": caller_agent_key,
             "project": proj_meta,
             "workspaces": workspaces_summary,
@@ -1171,35 +1298,78 @@ impl KernelRuntime {
     /// converges `scope_status`, structured `tickets.jsonl`, `tasks`, board lanes, and pending approvals
     /// so `board.read`, `GET /api/agents/{key}/state`, and internal callers never drift.
     pub fn unified_state_snapshot(&self, caller_agent_key: &str, project_id: Option<&str>) -> Value {
-        let scope = self.scope_status(caller_agent_key, project_id);
-        let tasks = self.list_tasks(project_id);
-        let raw_tickets = self.list_structured_tickets(project_id);
-        let live_task_ids: HashSet<String> = tasks
+        self.unified_state_snapshot_opts(caller_agent_key, project_id, true)
+    }
+
+    pub fn unified_state_snapshot_opts(
+        &self,
+        caller_agent_key: &str,
+        project_id: Option<&str>,
+        include_tickets: bool,
+    ) -> Value {
+        let effective_caller = if caller_agent_key.trim().is_empty() {
+            DEFAULT_CEO_AGENT_KEY
+        } else {
+            caller_agent_key.trim()
+        };
+        let (ctx, req) = crate::subjects::s11_projection::build_board_projection_inputs(
+            self,
+            ha_types::BoardProjectionMode::UnifiedStateSnapshot,
+            effective_caller,
+            project_id,
+            None,
+            include_tickets,
+            false,
+        );
+        let admitted = crate::subjects::s11_projection::admit_board_projection(&ctx, req)
+            .expect("UnifiedStateSnapshot projection admission must succeed");
+        let scoped_project_id = admitted.scoped_project.as_ref().map(|p| p.as_str());
+        let s11_by_id: HashMap<&str, &ha_types::ProjectedTaskBoardFacts> = admitted
+            .projected_tasks
             .iter()
-            .filter(|t| {
-                !t.snapshot.archived
-                    && t.snapshot.stage != Some(TaskStage::Closed)
-                    && t.snapshot.status.is_in_flight()
-            })
-            .map(|t| t.snapshot.task_id.clone())
+            .map(|f| (f.task_id.as_str(), f))
             .collect();
-        let tickets: Vec<Value> = raw_tickets
-            .iter()
-            .map(|t| self.project_ticket_with_ops(t, &live_task_ids))
-            .collect();
+        let tasks = self.list_tasks(scoped_project_id);
+        let scope = self.render_scope_status_from_admitted(caller_agent_key, &admitted, &tasks);
+        let tickets: Vec<Value> = if admitted.include_tickets {
+            let raw_tickets = self.list_structured_tickets(scoped_project_id);
+            let live_task_ids: HashSet<String> = tasks
+                .iter()
+                .filter(|t| {
+                    s11_by_id
+                        .get(t.snapshot.task_id.as_str())
+                        .is_some_and(|f| f.is_in_flight)
+                })
+                .map(|t| t.snapshot.task_id.clone())
+                .collect();
+            raw_tickets
+                .iter()
+                .map(|t| self.project_ticket_with_ops(t, &live_task_ids))
+                .collect()
+        } else {
+            Vec::new()
+        };
         let approvals = self.list_pending_approvals_for_agent(Some(caller_agent_key));
         let mut lanes = serde_json::Map::new();
-        let lane = |target_lane: ha_operators::fsm::BoardLane| -> Vec<Value> {
+        let lane = |target_lane: ha_types::ProjectedBoardLaneKind| -> Vec<Value> {
             tasks
                 .iter()
-                .filter(|t| t.board_lane == target_lane)
+                .filter(|t| {
+                    s11_by_id
+                        .get(t.snapshot.task_id.as_str())
+                        .is_some_and(|f| f.board_lane == target_lane)
+                })
                 .map(|t| {
+                    let board_lane = s11_by_id
+                        .get(t.snapshot.task_id.as_str())
+                        .map(|f| f.board_lane)
+                        .unwrap_or(target_lane);
                     json!({
                         "taskId": t.snapshot.task_id,
                         "ticketId": t.snapshot.ticket_id,
                         "title": t.snapshot.title,
                         "status": t.snapshot.status,
-                        "boardLane": t.board_lane,
+                        "boardLane": board_lane,
                         "semanticStage": t.semantic_stage,
                         "agentKey": t.snapshot.agent_key,
                         "currentOwner": t.snapshot.current_owner,
@@ -1210,13 +1380,19 @@ impl KernelRuntime {
                 })
                 .collect()
         };
-        lanes.insert("running".into(), json!(lane(ha_operators::fsm::BoardLane::Running)));
-        lanes.insert("waiting".into(), json!(lane(ha_operators::fsm::BoardLane::Waiting)));
-        lanes.insert("readyForReview".into(), json!(lane(ha_operators::fsm::BoardLane::ReadyForReview)));
-        lanes.insert("completedRecent".into(), json!(lane(ha_operators::fsm::BoardLane::Completed).into_iter().take(12).collect::<Vec<_>>()));
+        lanes.insert("running".into(), json!(lane(ha_types::ProjectedBoardLaneKind::Running)));
+        lanes.insert("waiting".into(), json!(lane(ha_types::ProjectedBoardLaneKind::Waiting)));
+        lanes.insert("readyForReview".into(), json!(lane(ha_types::ProjectedBoardLaneKind::ReadyForReview)));
+        lanes.insert(
+            "completedRecent".into(),
+            json!(lane(ha_types::ProjectedBoardLaneKind::Completed)
+                .into_iter()
+                .take(12)
+                .collect::<Vec<_>>()),
+        );
 
         json!({
-            "projectId": project_id,
+            "projectId": scoped_project_id,
             "agentKey": caller_agent_key,
             "scope": scope,
             "board": Value::Object(lanes),
@@ -1540,14 +1716,96 @@ impl KernelRuntime {
         effective
     }
 
-    pub fn read_chat_history(&self, agent_key: Option<&str>) -> Vec<ha_types::JournalEntry> {
-        let raw = self.store.replay(&self.chat_path(agent_key));
+    /// Instance-scoped file-stamp-validated single-pass folded chat cache.
+    /// Eliminates repeated full `chat.jsonl` disk reads (3-12 MB) across ETag check,
+    /// rollback sequence lookup, session boundary cutoff, and message slicing.
+    pub fn load_folded_chat_snapshot(&self, agent_key: Option<&str>) -> Arc<FoldedChatSnapshot> {
+        use std::collections::hash_map::DefaultHasher;
+        use std::hash::{Hash, Hasher};
+
+        let path = self.chat_path(agent_key);
+        let Some(stamp) = ha_store::file_stamp(&path) else {
+            return Arc::new(FoldedChatSnapshot::default());
+        };
+        {
+            let guard = self
+                .projection_caches
+                .chat_cache
+                .read()
+                .unwrap_or_else(|e| e.into_inner());
+            if let Some((cached_stamp, snap)) = guard.get(&path) {
+                if *cached_stamp == stamp {
+                    return Arc::clone(snap);
+                }
+            }
+        }
+        let raw = self.store.replay(&path);
+        let mut latest_rollback_seq: u64 = 0;
+        let mut session_boundary_ts: Option<String> = None;
+        let mut timeline_cutoff_ts: Option<String> = None;
+        for e in &raw {
+            match e.kind.as_str() {
+                "chat.clear" | "chat.session_new" => {
+                    latest_rollback_seq = e.seq;
+                    session_boundary_ts = Some(e.ts.clone());
+                    timeline_cutoff_ts = Some(e.ts.clone());
+                }
+                "chat.compact" => {
+                    latest_rollback_seq = e.seq;
+                    timeline_cutoff_ts = Some(e.ts.clone());
+                }
+                "chat.rollback" => {
+                    latest_rollback_seq = e.seq;
+                }
+                _ => {}
+            }
+        }
         let mut effective = Self::fold_effective_chat_entries(raw);
+        let total_effective_len = effective.len();
         if effective.len() > 200 {
             let drain_end = effective.len() - 200;
             effective.drain(..drain_end);
         }
-        effective
+        let first_seq = effective.first().map(|e| e.seq).unwrap_or(0);
+        let latest_seq = effective.last().map(|e| e.seq).unwrap_or(0);
+        let mut hasher = DefaultHasher::new();
+        effective.len().hash(&mut hasher);
+        first_seq.hash(&mut hasher);
+        latest_seq.hash(&mut hasher);
+        latest_rollback_seq.hash(&mut hasher);
+        timeline_cutoff_ts.hash(&mut hasher);
+        for m in &effective {
+            m.seq.hash(&mut hasher);
+            m.ts.hash(&mut hasher);
+        }
+        let snap = Arc::new(FoldedChatSnapshot {
+            tail_entries: effective,
+            total_effective_len,
+            first_seq,
+            latest_seq,
+            latest_rollback_seq,
+            session_boundary_ts,
+            timeline_cutoff_ts,
+            entries_fingerprint_hash: hasher.finish(),
+        });
+        {
+            let mut guard = self
+                .projection_caches
+                .chat_cache
+                .write()
+                .unwrap_or_else(|e| e.into_inner());
+            if guard.len() >= 128 && !guard.contains_key(&path) {
+                guard.clear();
+            }
+            guard.insert(path, (stamp, Arc::clone(&snap)));
+        }
+        snap
+    }
+
+    pub fn read_chat_history(&self, agent_key: Option<&str>) -> Vec<ha_types::JournalEntry> {
+        self.load_folded_chat_snapshot(agent_key)
+            .tail_entries
+            .clone()
     }
 
     pub fn read_chat_history_before_seq(
@@ -1555,6 +1813,15 @@ impl KernelRuntime {
         agent_key: Option<&str>,
         before_seq: u64,
     ) -> Vec<ha_types::JournalEntry> {
+        let snap = self.load_folded_chat_snapshot(agent_key);
+        if snap.total_effective_len <= 200 {
+            return snap
+                .tail_entries
+                .iter()
+                .filter(|e| e.seq < before_seq)
+                .cloned()
+                .collect();
+        }
         let raw = self.store.replay(&self.chat_path(agent_key));
         let mut effective = Self::fold_effective_chat_entries(raw);
         effective.retain(|e| e.seq < before_seq);
@@ -1566,41 +1833,19 @@ impl KernelRuntime {
     }
 
     pub fn latest_chat_rollback_seq(&self, agent_key: Option<&str>) -> u64 {
-        self.store
-            .replay(&self.chat_path(agent_key))
-            .into_iter()
-            .rev()
-            .find(|e| {
-                matches!(
-                    e.kind.as_str(),
-                    "chat.rollback" | "chat.clear" | "chat.session_new" | "chat.compact"
-                )
-            })
-            .map(|e| e.seq)
-            .unwrap_or(0)
+        self.load_folded_chat_snapshot(agent_key).latest_rollback_seq
     }
 
     pub fn latest_session_boundary_ts(&self, agent_key: Option<&str>) -> Option<String> {
-        self.store
-            .replay(&self.chat_path(agent_key))
-            .into_iter()
-            .rev()
-            .find(|e| matches!(e.kind.as_str(), "chat.clear" | "chat.session_new"))
-            .map(|e| e.ts)
+        self.load_folded_chat_snapshot(agent_key)
+            .session_boundary_ts
+            .clone()
     }
 
     pub fn latest_chat_timeline_cutoff_ts(&self, agent_key: Option<&str>) -> Option<String> {
-        self.store
-            .replay(&self.chat_path(agent_key))
-            .into_iter()
-            .rev()
-            .find(|e| {
-                matches!(
-                    e.kind.as_str(),
-                    "chat.clear" | "chat.session_new" | "chat.compact"
-                )
-            })
-            .map(|e| e.ts)
+        self.load_folded_chat_snapshot(agent_key)
+            .timeline_cutoff_ts
+            .clone()
     }
 
     pub fn retain_tasks_for_chat_timeline(
@@ -2055,64 +2300,11 @@ impl KernelRuntime {
     }
 
     /// Single-exit authoritative UI status projection computed under one read lock from
-    /// live `tasks`, `active` runtime status, and registered projects/agents.
+    /// live `tasks`, `active` runtime status, and registered projects/agents via `S11_BOARD_PROJECTION`.
     pub fn authoritative_status_projection(
         &self,
     ) -> ha_operators::status_projection_op::AuthoritativeStatusProjection {
-        let tasks_version = self.tasks_version();
-        let st = self.state.read().unwrap_or_else(|e| e.into_inner());
-        let mut known_projects = std::collections::HashSet::new();
-        let mut known_agents = std::collections::HashSet::new();
-        for p in st
-            .workspaces
-            .global_projects
-            .iter()
-            .chain(st.workspaces.workspaces.iter().flat_map(|w| w.projects.iter()))
-        {
-            known_projects.insert(p.id.clone());
-            for a in &p.agents {
-                known_agents.insert(a.key.clone());
-            }
-        }
-        let snaps: Vec<TaskSnapshot> = st
-            .tasks
-            .values()
-            .filter_map(|t| {
-                if t.archived {
-                    return None;
-                }
-                let eff = Self::effective_task_status_in_state(&st, t);
-                if eff.is_terminal() {
-                    return None;
-                }
-                let mut cloned = t.clone();
-                cloned.status = eff;
-                Some(cloned)
-            })
-            .collect();
-        let mut proj = ha_operators::status_projection_op::project_authoritative_status_snapshot_with_active(
-            &snaps,
-            &known_projects,
-            &known_agents,
-            &st.active,
-            tasks_version,
-        );
-        for intake in st.active_intakes.values() {
-            proj.global.live_count += 1;
-            let p = proj.projects.entry(intake.project_id.clone()).or_default();
-            p.live_count += 1;
-            p.is_busy = true;
-            let a = proj.agents.entry(intake.agent_key.clone()).or_default();
-            a.live_count += 1;
-            a.reasoning_count += 1;
-            a.runtime_status = "busy".to_string();
-        }
-        proj.global.active_project_count = proj
-            .projects
-            .values()
-            .filter(|p| p.live_count > 0)
-            .count();
-        proj
+        crate::subjects::s11_projection::project_authoritative_status(self)
     }
 }
 
@@ -2230,6 +2422,7 @@ mod tests {
         rt.save_live_turn_context(
             &main_tid,
             crate::LiveTurnContext {
+                inbox: Default::default(),
                 holder: agent.clone(),
                 role: ha_types::ConsoleAgentRole::Explicit,
                 workspace_cwd: Some(ws_dir.to_string_lossy().to_string()),
@@ -2731,6 +2924,10 @@ mod tests {
         assert_eq!(proj.agents[&agent].runtime_status, "busy");
         assert_eq!(proj.agents[&agent].live_count, 1);
         assert_eq!(proj.agents[&agent].reasoning_count, 1);
+        let targets = &proj.projects[&proj_id].reasoning_tasks;
+        assert_eq!(targets.len(), 1);
+        assert_eq!(targets[0].agent_key, agent);
+        assert!(targets[0].task_id.is_none());
         assert!(proj.projects[&proj_id].is_busy);
         assert_eq!(proj.projects[&proj_id].live_count, 1);
         assert_eq!(proj.global.live_count, 1);

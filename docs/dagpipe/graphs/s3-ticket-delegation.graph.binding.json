@@ -1,0 +1,8 @@
+{
+  "graph": "s3-ticket-delegation",
+  "operator": { "operator": "humanagent-s3-ticket-delegation", "operator_version": "1" },
+  "nodes": {
+    "admit_ticket_create": { "ownerPath": "crates/ha-operators/src/subjects/s3_commitment.rs", "ownerRel": "crates/ha-operators/src/subjects/s3_commitment.rs" },
+    "adjudicate_delegation_reuse": { "ownerPath": "crates/ha-operators/src/subjects/s3_commitment.rs", "ownerRel": "crates/ha-operators/src/subjects/s3_commitment.rs" }
+  }
+}

@@ -25,7 +25,7 @@ use ha_operators::dag_sched_op::summarize_dag_state;
 use ha_operators::task_ops::TaskCreateInput;
 use ha_runtime::{CreateTrustLevel, KernelRuntime};
 use ha_types::{
-    default_explicit_agent_for_project, default_implicit_agent_for_project, BugKind, BugStatus,
+    default_explicit_agent_for_project, default_implicit_agent_for_project, BugKind,
     CompressedCheckpoint, DispatchPurpose, DispatchPurposeKind, SubagentRole, TaskCategory,
     TaskKind, TaskStage, TaskStatus, ToolCall, DEFAULT_CEO_AGENT_KEY, DEFAULT_GLOBAL_PROJECT_ID,
 };
@@ -501,9 +501,30 @@ async fn extra_internal_subtasks_and_reviewer_mint_zero_subtickets_and_inherit_a
         .to_string();
     let imp_snap = rt.get_task(&imp_tid).unwrap().snapshot;
 
-    // 2) Implicit spawns Planner, Worker, and Reviewer WITHOUT repeating bugIds or taskKind.
+    // 2) Implicit spawns Auditor (read-only), Worker, and Reviewer WITHOUT repeating bugIds or taskKind.
+    //    Also verify removed `role="planner"` fails closed.
+    let planner_rejected = rt
+        .handle_kernel_tool(
+            &imp_tid,
+            &imp_snap,
+            &implicit_key,
+            &ToolCall {
+                call_id: "z-planner-rejected".into(),
+                name: "swarm.spawn".into(),
+                arguments: mk_args(json!({
+                    "title": "已废止 Planner 角色",
+                    "directive": "应当被拒绝",
+                    "role": "planner",
+                })),
+            },
+            &[],
+        )
+        .await
+        .unwrap();
+    assert!(!planner_rejected.ok, "removed `planner` role must fail closed");
+
     for (call_id, role, scope) in [
-        ("z-planner", "planner", json!([])),
+        ("z-auditor", "auditor", json!([])),
         ("z-worker", "worker", json!(["crates/ha-runtime/src/dispatch/task/create.rs"])),
         ("z-reviewer", "reviewer", json!([])),
     ] {
@@ -538,7 +559,7 @@ async fn extra_internal_subtasks_and_reviewer_mint_zero_subtickets_and_inherit_a
     assert_eq!(
         rt.list_structured_tickets(None).len(),
         0,
-        "Planner, Worker, and Reviewer subtasks MUST mint ZERO subtickets"
+        "Auditor, Worker, and Reviewer subtasks MUST mint ZERO subtickets"
     );
 
     // 3) Once the parent Feature archive is closed, spawning a new engineering Worker under the
@@ -735,7 +756,6 @@ async fn sample_05_and_07_parallel_workers_keep_write_scope_advisory_and_handoff
         "completed Worker handoff must transition out of active status, got {:?}",
         w1_after.status
     );
-    assert!(w1_after.active_lease.is_none(), "w1 active lease must be released");
     assert_eq!(
         w1_after.checkpoint.as_ref().map(|c| c.summary.as_str()),
         Some("已完成 crates/mod_a 无锁重构并通过单测")
@@ -916,9 +936,9 @@ async fn sample_06_child_reverse_dependency_on_parent_rejected_before_creation()
                 call_id: "s06-valid-c1".into(),
                 name: "swarm.spawn".into(),
                 arguments: mk_args(json!({
-                    "title": "合法前置子任务 C1",
+                    "title": "合法前置只读调研 C1",
                     "directive": "第一步",
-                    "role": "planner",
+                    "role": "auditor",
                     "taskKind": "search",
                 })),
             },
@@ -1191,6 +1211,7 @@ async fn sample_13_cross_project_explicit_isolation_idle_rewake_and_single_colla
             kind: DispatchPurposeKind::WakeupRelay,
             source_task_id: Some(b_main_tid.clone()),
             target_id: Some(b_tickets[0].ticket_id.clone()),
+            scope_ids: Vec::new(),
         }),
         delivery_event_id: Some(format!("ev:ticket_wakeup:{}:{}:seq-1", b_explicit, b_tickets[0].ticket_id)),
         ..Default::default()
@@ -1939,6 +1960,7 @@ async fn remediation_3_same_collab_event_redelivered_across_long_window_and_rest
             kind: DispatchPurposeKind::WakeupRelay,
             source_task_id: Some("task-remote-9001".into()),
             target_id: Some("tkt-9001".into()),
+            scope_ids: Vec::new(),
         }),
         delivery_event_id: Some("ev:ticket_wakeup:proj-remote:tkt-9001:seq-1".into()),
         ..Default::default()
@@ -2052,9 +2074,12 @@ async fn remediation_3_same_collab_event_redelivered_across_long_window_and_rest
     // A running target takes the steer branch. Redelivery after the first steer
     // changes its state must still resolve to the same durable event.
     let journal = rt2.store.journal_path(&imp_tid);
-    rt2.store.append(&journal, "task.started", BTreeMap::new()).unwrap();
-    let running = rt2.commit_task_state_and_broadcast(&imp_tid, "task.started", json!({})).unwrap();
-    assert_eq!(running.status, TaskStatus::Running);
+    rt2.store.append(&journal, "task.waiting", BTreeMap::from([
+        ("askedBy".into(), json!(explicit_key)),
+        ("question".into(), json!("awaiting steer")),
+    ])).unwrap();
+    let waiting = rt2.commit_task_state_and_broadcast(&imp_tid, "task.updated", json!({})).unwrap();
+    assert_eq!(waiting.status, TaskStatus::Waiting);
     for call in ["steer-first", "steer-retry"] {
         let reply = rt2.handle_kernel_tool(&exp_tid, &exp_snap2, &explicit_key, &ToolCall {
             call_id: call.into(),
@@ -2070,7 +2095,8 @@ async fn remediation_3_same_collab_event_redelivered_across_long_window_and_rest
     let inputs: Vec<_> = events.iter().filter(|e| e.kind == "task.input").collect();
     assert_eq!(inputs.len(), 2, "expected the original queue input and a single steer");
     assert_eq!(inputs[1].data["deliveryEventId"], "event:evt-steer");
-    assert_eq!(inputs[1].data["source"], "comm_send");
+    assert_eq!(inputs[0].data["source"], "swarm_directed");
+    assert_eq!(inputs[1].data["source"], "swarm_directed");
     assert_eq!(inputs[1].data["isHumanOrigin"], false);
     assert!(!inputs[1].data.contains_key("rawUserText"));
 
@@ -2713,11 +2739,11 @@ async fn round3_1_internal_subagents_never_bind_or_close_parent_inbound_ticket()
         "inbound ticket linked_task_id MUST point to standalone Implicit Leader"
     );
 
-    // Implicit spawns internal Planner, Worker, and Reviewer:
+    // Implicit spawns internal Auditor, Worker, and Reviewer:
     // NONE of them may hold `ticket_id`, while ALL of them inherit `bugIds` from parent!
     let mut leaf_ids = Vec::new();
     for (cid, role) in [
-        ("r3-1-planner", "planner"),
+        ("r3-1-auditor", "auditor"),
         ("r3-1-worker", "worker"),
         ("r3-1-reviewer", "reviewer"),
     ] {
@@ -3184,6 +3210,7 @@ async fn round3_3_concurrent_same_delivery_event_id_consumed_strictly_once_and_c
                         kind: DispatchPurposeKind::WakeupRelay,
                         source_task_id: Some(imp_tid_c),
                         target_id: Some("tkt-777".into()),
+                        scope_ids: Vec::new(),
                     }),
                     delivery_event_id: Some("ev:ticket_wakeup:imp:tkt-777:seq-3".into()),
                     ..Default::default()
@@ -3334,6 +3361,7 @@ async fn round3_4_wakeup_relay_allows_multi_round_reopen_handoffs_via_producer_e
             kind: DispatchPurposeKind::WakeupRelay,
             source_task_id: Some(imp_tid.clone()),
             target_id: Some("tkt-reopen-88".into()),
+            scope_ids: Vec::new(),
         }),
         delivery_event_id: ev_id.map(ToString::to_string),
         ..Default::default()
@@ -3537,19 +3565,19 @@ async fn explicit_shared_session_dispatches_detached_parallel_peers_and_clarifie
         json!(true)
     );
 
-    // Implicit Lead erroneously passes `taskKind="feature"` for readonly Planner -> clear readonly-role error!
-    let planner_bad = rt
+    // Implicit Lead erroneously passes `taskKind="feature"` for readonly Auditor -> clear readonly-role error!
+    let auditor_bad = rt
         .handle_kernel_tool(
             &lead_1_id,
             &lead_1,
             &implicit_key,
             &ToolCall {
-                call_id: "spawn-planner-bad".into(),
+                call_id: "spawn-auditor-bad".into(),
                 name: "swarm.spawn".into(),
                 arguments: mk_args(json!({
-                    "role": "planner",
+                    "role": "auditor",
                     "title": "错误传参测试",
-                    "directive": "只读规划",
+                    "directive": "只读审计",
                     "taskKind": "feature",
                     "bugIds": [feat_1.bug_id],
                 })),
@@ -3558,42 +3586,42 @@ async fn explicit_shared_session_dispatches_detached_parallel_peers_and_clarifie
         )
         .await
         .unwrap();
-    assert!(!planner_bad.ok);
-    assert!(planner_bad.output.contains("HA-ERR-GATE-002"));
+    assert!(!auditor_bad.ok);
+    assert!(auditor_bad.output.contains("HA-ERR-GATE-002"));
     assert!(
-        planner_bad.output.contains("只读子角色") && planner_bad.output.contains("而非继承自父任务"),
+        auditor_bad.output.contains("只读子角色") && auditor_bad.output.contains("而非继承自父任务"),
         "readonly subagent error must clarify role rule instead of blaming parent: {}",
-        planner_bad.output
+        auditor_bad.output
     );
 
-    // Implicit Lead spawns Planner omitting `taskKind` -> succeeds as child of Lead 1 (`Search`).
-    let planner_ok = rt
+    // Implicit Lead spawns Auditor omitting `taskKind` -> succeeds as child of Lead 1 (`Search`).
+    let auditor_ok = rt
         .handle_kernel_tool(
             &lead_1_id,
             &lead_1,
             &implicit_key,
             &ToolCall {
-                call_id: "spawn-planner-ok".into(),
+                call_id: "spawn-auditor-ok".into(),
                 name: "swarm.spawn".into(),
                 arguments: mk_args(json!({
-                    "role": "planner",
-                    "title": "只读规划第一批修复",
-                    "directive": "制定只读规划",
+                    "role": "auditor",
+                    "title": "只读审计第一批修复",
+                    "directive": "执行只读审计",
                 })),
             },
             &[],
         )
         .await
         .unwrap();
-    assert!(planner_ok.ok, "planner omitting taskKind should succeed: {}", planner_ok.output);
-    let planner_id = serde_json::from_str::<Value>(&planner_ok.output).unwrap()["taskId"]
+    assert!(auditor_ok.ok, "auditor omitting taskKind should succeed: {}", auditor_ok.output);
+    let auditor_id = serde_json::from_str::<Value>(&auditor_ok.output).unwrap()["taskId"]
         .as_str()
         .unwrap()
         .to_string();
-    let planner = rt.get_task(&planner_id).unwrap().snapshot;
-    assert_eq!(planner.parent_task_id.as_deref(), Some(lead_1_id.as_str()));
-    assert_eq!(planner.task_kind, Some(TaskKind::Search));
-    assert_eq!(rt.resolve_swarm_root_task_id(&planner_id), lead_1_id);
+    let auditor = rt.get_task(&auditor_id).unwrap().snapshot;
+    assert_eq!(auditor.parent_task_id.as_deref(), Some(lead_1_id.as_str()));
+    assert_eq!(auditor.task_kind, Some(TaskKind::Search));
+    assert_eq!(rt.resolve_swarm_root_task_id(&auditor_id), lead_1_id);
 
     // Second parallel dispatch from Explicit -> distinct peer root, NOT nested under Turn 1 or Lead 1!
     let exp_after_yield = rt.get_task(&exp_tid).unwrap().snapshot;

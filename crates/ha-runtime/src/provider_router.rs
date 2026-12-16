@@ -1,129 +1,6 @@
 use super::*;
-use ha_types::{CompressedCheckpoint, FileChangeRecord, ModelEndpointConfig, ProviderProtocol};
-use ha_operators::codex_oauth_op::CODEX_DEFAULT_BASE_URL;
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-struct ProviderProtocolWireRow {
-    wire: &'static str,
-    protocol: ProviderProtocol,
-    fallback_provider_id: &'static str,
-    fallback_kind: &'static str,
-}
-
-// @table:protocols object=ProviderProtocolWire module=provider-router
-const PROVIDER_PROTOCOL_WIRE_TABLE: &[ProviderProtocolWireRow] = &[
-    ProviderProtocolWireRow {
-        wire: "anthropic",
-        protocol: ProviderProtocol::Anthropic,
-        fallback_provider_id: "rcc-anthropic",
-        fallback_kind: "http",
-    },
-    ProviderProtocolWireRow {
-        wire: "codex-responses",
-        protocol: ProviderProtocol::CodexResponses,
-        fallback_provider_id: "codex-oauth",
-        fallback_kind: "codex-oauth",
-    },
-    ProviderProtocolWireRow {
-        wire: "responses",
-        protocol: ProviderProtocol::Responses,
-        fallback_provider_id: "rcc-responses",
-        fallback_kind: "http",
-    },
-];
-
-fn resolve_wire_protocol(wire: Option<&str>, default_protocol: ProviderProtocol) -> ProviderProtocol {
-    wire.map(str::trim)
-        .and_then(|w| appsdk_table_engine::find_rule(PROVIDER_PROTOCOL_WIRE_TABLE, |r| r.wire == w)
-            .expect("unambiguous wire protocol"))
-        .map(|r| r.protocol)
-        .unwrap_or(default_protocol)
-}
-
-fn fallback_provider_meta_for_protocol(protocol: ProviderProtocol) -> (&'static str, &'static str) {
-    appsdk_table_engine::find_rule(PROVIDER_PROTOCOL_WIRE_TABLE, |r| r.protocol == protocol)
-        .expect("unambiguous provider protocol")
-        .map(|r| (r.fallback_provider_id, r.fallback_kind))
-        .expect("registered provider protocol")
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum ProviderTransportMode {
-    CodexOauth,
-    AgyCli,
-    HttpEndpoint,
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-struct ProviderTransportRow {
-    kind: &'static str,
-    mode: ProviderTransportMode,
-}
-
-// @table:protocols object=ProviderTransport module=provider-router
-const PROVIDER_TRANSPORT_TABLE: &[ProviderTransportRow] = &[
-    ProviderTransportRow {
-        kind: "codex-oauth",
-        mode: ProviderTransportMode::CodexOauth,
-    },
-    ProviderTransportRow {
-        kind: "agy",
-        mode: ProviderTransportMode::AgyCli,
-    },
-    ProviderTransportRow {
-        kind: "http",
-        mode: ProviderTransportMode::HttpEndpoint,
-    },
-];
-
-fn resolve_provider_transport_mode(kind: &str) -> ProviderTransportMode {
-    let trimmed = kind.trim();
-    appsdk_table_engine::find_rule(PROVIDER_TRANSPORT_TABLE, |r| r.kind == trimmed)
-        .expect("unambiguous provider transport")
-        .map(|r| r.mode)
-        .unwrap_or(ProviderTransportMode::HttpEndpoint)
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum FallbackResolutionErrorAction {
-    SkipCandidateAndContinue,
-    ReturnError,
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-struct FallbackProbePolicyRule {
-    is_ceo: bool,
-    max_probes: usize,
-    on_resolve_error: FallbackResolutionErrorAction,
-}
-
-// @table:decisions object=FallbackProbePolicy module=provider-router
-const FALLBACK_PROBE_POLICY_TABLE: &[FallbackProbePolicyRule] = &[
-    FallbackProbePolicyRule {
-        is_ceo: true,
-        max_probes: 16,
-        on_resolve_error: FallbackResolutionErrorAction::SkipCandidateAndContinue,
-    },
-    FallbackProbePolicyRule {
-        is_ceo: false,
-        max_probes: 1,
-        on_resolve_error: FallbackResolutionErrorAction::ReturnError,
-    },
-];
-
-fn resolve_fallback_probe_policy_with_rules(
-    rules: &[FallbackProbePolicyRule],
-    role_key: &str,
-) -> Result<FallbackProbePolicyRule, &'static str> {
-    let is_ceo = role_key == "ceo";
-    appsdk_table_engine::find_rule(rules, |r| r.is_ceo == is_ceo)?
-        .copied()
-        .ok_or("TABLE_NO_MATCH")
-}
-
-fn resolve_fallback_probe_policy(role_key: &str) -> Result<FallbackProbePolicyRule, &'static str> {
-    resolve_fallback_probe_policy_with_rules(FALLBACK_PROBE_POLICY_TABLE, role_key)
-}
+use ha_types::{CompressedCheckpoint, FileChangeRecord, ModelEndpointConfig};
+use ha_operators::subjects::s10_provider_routing::fallback_provider_meta_for_protocol;
 
 impl KernelRuntime {
     pub fn get_provider_pool_config(&self) -> Value {
@@ -253,474 +130,55 @@ impl KernelRuntime {
         Ok(view)
     }
 
-    fn role_routing_key_for_task(snap: &TaskSnapshot) -> &'static str {
-        ha_operators::provider_routing_op::role_routing_key_for_task(snap)
-    }
-
-    /// Resolves the next untried backup endpoint for a task's role.
-    /// For `ceo`, walks through ALL enabled providers across role configs and `provider_pool`
-    /// as emergency backups, skipping any candidate whose endpoint fails to resolve.
+    /// Resolves the next untried backup endpoint for a task's role via `S10_PROVIDER_FAILOVER`.
     pub async fn resolve_next_fallback_endpoint_with_meta_for_task(
         &self,
         snap: &TaskSnapshot,
         tried_providers: &mut std::collections::HashSet<String>,
     ) -> Result<Option<(ModelEndpointConfig, String, String)>, String> {
-        if snap.is_design_member() {
-            return Ok(None);
-        }
-        let role_key = Self::role_routing_key_for_task(snap);
-        let probe_policy = resolve_fallback_probe_policy(role_key)
-            .map_err(|code| format!("fallback probe policy table error: {code}"))?;
-        for _ in 0..probe_policy.max_probes {
-            let fallback_spec = {
-                let st = self.state.read().unwrap_or_else(|e| e.into_inner());
-                ha_operators::provider_routing_op::resolve_next_fallback_provider_spec(
-                    role_key,
-                    tried_providers,
-                    &st.subagent_defaults,
-                    &st.provider_pool,
-                    st.default_provider_id.as_deref(),
-                    st.default_model_id.as_deref(),
-                )
-            };
-            let Some((fb_provider, fb_model)) = fallback_spec else {
-                return Ok(None);
-            };
-            let mut alt_snap = snap.clone();
-            alt_snap.subagent_role = None;
-            alt_snap.provider_id = Some(fb_provider.clone());
-            alt_snap.model_override = fb_model;
-            match self.resolve_live_endpoint_with_meta_for_task(&alt_snap).await {
-                Ok((ep, pid, key_id)) => return Ok(Some((ep, pid, key_id))),
-                Err(e) => match probe_policy.on_resolve_error {
-                    FallbackResolutionErrorAction::SkipCandidateAndContinue => {
-                        tried_providers.insert(fb_provider);
-                        continue;
-                    }
-                    FallbackResolutionErrorAction::ReturnError => return Err(e),
-                },
-            }
-        }
-        Ok(None)
+        crate::subjects::s10_provider_routing::resolve_next_fallback_via_chip(
+            self,
+            snap,
+            tried_providers,
+        )
+        .await
     }
 
-    /// Shared table-driven endpoint compiler for any `ProviderPoolEntry` (`codex-oauth`, `agy`, `http`).
-    /// Single point of construction for `ModelEndpointConfig` + `(provider_id, redacted_key_id)` across
-    /// Two-Tier Intake and Task Execution.
-    pub(crate) async fn build_endpoint_from_pool_entry(
-        &self,
-        entry: &ha_config::ProviderPoolEntry,
-        chosen_model: Option<String>,
-        effective_effort: Option<String>,
-    ) -> Result<(ModelEndpointConfig, String, String), String> {
-        let primary_model = chosen_model
-            .or_else(|| entry.model.clone().filter(|s| !s.trim().is_empty()))
-            .or_else(|| entry.models.first().cloned());
-
-        match resolve_provider_transport_mode(&entry.kind) {
-            ProviderTransportMode::CodexOauth => {
-                let token = self.get_fresh_codex_oauth_token(&entry.id).await?;
-                let account_id = token.account_id.clone().ok_or_else(|| {
-                    format!(
-                        "Codex OAuth provider '{}' 的令牌缺少 chatgpt_account_id，请重新授权。",
-                        entry.id
-                    )
-                })?;
-                let mut extra_headers = entry.headers.clone();
-                extra_headers.insert("chatgpt-account-id".to_string(), account_id.clone());
-                let model = primary_model.ok_or_else(|| {
-                    format!(
-                        "Codex OAuth provider '{}' 未配置默认模型（model / models 为空），拒绝回退到硬编码模型。",
-                        entry.id
-                    )
-                })?;
-                let base_url = entry
-                    .base_url
-                    .clone()
-                    .filter(|s| !s.trim().is_empty())
-                    .unwrap_or_else(|| CODEX_DEFAULT_BASE_URL.to_string());
-                let key_id = ha_operators::stats_op::redact_key_identifier(
-                    &entry.kind,
-                    None,
-                    Some(&account_id),
-                );
-                Ok((
-                    ModelEndpointConfig {
-                        protocol: ProviderProtocol::CodexResponses,
-                        base_url,
-                        api_key: Some(token.access_token),
-                        model,
-                        timeout_ms: entry.timeout_ms.or(self.config.default_endpoint.timeout_ms),
-                        first_response_timeout_ms: entry.first_response_timeout_ms,
-                        extra_headers,
-                        reasoning_effort: effective_effort,
-                    },
-                    entry.id.clone(),
-                    key_id,
-                ))
-            }
-            ProviderTransportMode::AgyCli => {
-                let model = primary_model.ok_or_else(|| {
-                    format!(
-                        "AGY provider '{}' 未配置模型，请先拉取 `agy models` 并选择模型",
-                        entry.id
-                    )
-                })?;
-                let pm = entry
-                    .prompt_mode
-                    .as_deref()
-                    .map(str::trim)
-                    .filter(|s| !s.is_empty())
-                    .unwrap_or("humanagent");
-                let agy_eff = effective_effort
-                    .as_deref()
-                    .and_then(ha_operators::provider_routing_op::map_agy_thinking_effort);
-                let base_url = match agy_eff {
-                    Some(eff) => format!("agy://{pm}?effort={eff}"),
-                    None => format!("agy://{pm}"),
-                };
-                let key_id = ha_operators::stats_op::redact_key_identifier(&entry.kind, None, None);
-                Ok((
-                    ModelEndpointConfig {
-                        protocol: ProviderProtocol::Responses,
-                        base_url,
-                        api_key: None,
-                        model,
-                        timeout_ms: entry.timeout_ms,
-                        first_response_timeout_ms: entry.first_response_timeout_ms,
-                        extra_headers: BTreeMap::new(),
-                        reasoning_effort: agy_eff.map(ToString::to_string),
-                    },
-                    entry.id.clone(),
-                    key_id,
-                ))
-            }
-            ProviderTransportMode::HttpEndpoint => {
-                let protocol = resolve_wire_protocol(
-                    entry.protocol.as_deref(),
-                    self.config.default_endpoint.protocol,
-                );
-                let base_url = entry
-                    .base_url
-                    .clone()
-                    .filter(|s| !s.trim().is_empty())
-                    .unwrap_or_else(|| self.config.default_endpoint.base_url.clone());
-                if base_url.trim().is_empty() && self.config.provider_mode != "fake" {
-                    return Err(format!(
-                        "Provider '{}' 未配置有效 baseUrl，请在系统设置中填写地址并通过 Probe 检测。",
-                        entry.id
-                    ));
-                }
-                let model = primary_model
-                    .unwrap_or_else(|| self.config.default_endpoint.model.clone());
-                let key_id = ha_operators::stats_op::redact_key_identifier(
-                    &entry.kind,
-                    entry.api_key.as_deref(),
-                    None,
-                );
-                Ok((
-                    ModelEndpointConfig {
-                        protocol,
-                        base_url,
-                        api_key: entry.api_key.clone(),
-                        model,
-                        timeout_ms: entry.timeout_ms.or(self.config.default_endpoint.timeout_ms),
-                        first_response_timeout_ms: entry.first_response_timeout_ms,
-                        extra_headers: entry.headers.clone(),
-                        reasoning_effort: effective_effort,
-                    },
-                    entry.id.clone(),
-                    key_id,
-                ))
-            }
-        }
-    }
-
-    /// Resolves the live provider endpoint for Two-Tier Intake (`ceo` / `explicit`) directly from
-    /// live `provider_pool` + `subagent_defaults` + `default_provider_id`, ensuring intake never
-    /// falls back to stale `127.0.0.1:4444` or unauthenticated `codex-oauth`.
+    /// Resolves the live provider endpoint for Two-Tier Intake (`ceo` / `explicit`) via
+    /// `S10_PROVIDER_SELECT`, ensuring intake never falls back to stale `127.0.0.1:4444`
+    /// or unauthenticated `codex-oauth`.
     pub async fn resolve_live_intake_endpoint_with_meta(
         &self,
         agent_key: &str,
     ) -> Result<(ModelEndpointConfig, String, String), String> {
-        let role_key = if ha_types::ConsoleAgentRole::from_agent_key(agent_key)
-            == ha_types::ConsoleAgentRole::Ceo
-        {
-            "ceo"
-        } else {
-            "explicit"
-        };
-        let (candidate_entry, chosen_model, role_cfg_cloned) = {
-            let st = self.state.read().unwrap_or_else(|e| e.into_inner());
-            let role_cfg = ha_operators::provider_routing_op::resolve_role_default_config(
-                role_key,
-                &st.subagent_defaults,
-            );
-            let role_provider = role_cfg
-                .and_then(|c| c.provider.as_deref())
-                .map(str::trim)
-                .filter(|s| !s.is_empty());
-            let role_model = role_cfg
-                .and_then(|c| c.model.as_deref())
-                .map(str::trim)
-                .filter(|s| !s.is_empty())
-                .map(ToString::to_string);
-            let effective_pid = role_provider.or_else(|| {
-                st.default_provider_id
-                    .as_deref()
-                    .map(str::trim)
-                    .filter(|s| !s.is_empty())
-            });
-            let found = effective_pid.and_then(|pid| {
-                st.provider_pool
-                    .get(pid)
-                    .or_else(|| st.provider_pool.get(ha_config::canonical_provider_id(pid)))
-                    .cloned()
-            });
-            let model = found.as_ref().and_then(|entry| {
-                ha_operators::provider_routing_op::resolve_model_for_provider_entry(
-                    entry,
-                    None,
-                    role_model.as_deref(),
-                    role_provider,
-                    st.default_provider_id.as_deref(),
-                    st.default_model_id.as_deref(),
-                    None,
-                )
-            });
-            (found, model, role_cfg.cloned())
-        };
-
-        let entry_opt = match candidate_entry {
-            Some(e) => Some((e, chosen_model)),
-            None => self.resolve_first_routable_default_provider().map(|e| {
-                let m = e
-                    .model
-                    .clone()
-                    .filter(|s| !s.trim().is_empty())
-                    .or_else(|| e.models.first().cloned());
-                (e, m)
-            }),
-        };
-
-        if let Some((entry, model_opt)) = entry_opt {
-            let effective_effort =
-                ha_operators::provider_routing_op::resolve_effective_thinking_effort(
-                    role_key,
-                    role_cfg_cloned.as_ref(),
-                    &entry,
-                );
-            match self
-                .build_endpoint_from_pool_entry(&entry, model_opt, effective_effort)
-                .await
-            {
-                Ok(resolved) => return Ok(resolved),
-                Err(err)
-                    if resolve_provider_transport_mode(&entry.kind)
-                        != ProviderTransportMode::CodexOauth =>
-                {
-                    return Err(err);
-                }
-                Err(_) => {}
-            }
-        }
-
-        if self.config.provider_mode == "fake"
-            || !self.config.default_endpoint.base_url.trim().is_empty()
-        {
-            let fallback_pid = self
-                .state
-                .read()
-                .unwrap_or_else(|e| e.into_inner())
-                .default_provider_id
-                .clone()
-                .unwrap_or_else(|| "default".into());
-            return Ok((
-                self.config.default_endpoint.clone(),
-                fallback_pid,
-                "no-key".to_string(),
-            ));
-        }
-
-        Err("未配置全局默认 Provider，请在系统设置中配置全局默认 Provider。".to_string())
+        crate::subjects::s10_provider_routing::resolve_live_intake_endpoint_via_chip(
+            self, agent_key,
+        )
+        .await
     }
 
-    /// Resolves the next healthy fallback endpoint for Two-Tier Intake from the ordered
-    /// fallback chain, skipping any provider already in `exclude_providers`.
+    /// Resolves the next healthy fallback endpoint for Two-Tier Intake via `S10_PROVIDER_FAILOVER`,
+    /// skipping any provider already in `exclude_providers`.
     pub async fn resolve_next_healthy_intake_fallback_endpoint(
         &self,
         agent_key: &str,
         exclude_providers: &[String],
     ) -> Result<Option<(ModelEndpointConfig, String, String)>, String> {
-        let role_key = if ha_types::ConsoleAgentRole::from_agent_key(agent_key)
-            == ha_types::ConsoleAgentRole::Ceo
-        {
-            "ceo"
-        } else {
-            "explicit"
-        };
-        let now = crate::cluster::now_epoch_ms();
-        let (chain, role_cfg_cloned) = {
-            let st = self.state.read().unwrap_or_else(|e| e.into_inner());
-            let chain = ha_operators::provider_health_op::resolve_ordered_fallback_chain(
-                role_key,
-                exclude_providers,
-                &st.subagent_defaults,
-                &st.provider_pool,
-                &self.config.global_fallback_providers,
-                st.default_provider_id.as_deref(),
-                st.default_model_id.as_deref(),
-                &st.provider_health,
-                now,
-            );
-            let role_cfg = ha_operators::provider_routing_op::resolve_role_default_config(
-                role_key,
-                &st.subagent_defaults,
-            )
-            .cloned();
-            (chain, role_cfg)
-        };
-        for (fb_provider, fb_model) in chain {
-            if !self.is_provider_auth_and_probe_routable(&fb_provider) {
-                continue;
-            }
-            let entry_opt = {
-                let st = self.state.read().unwrap_or_else(|e| e.into_inner());
-                st.provider_pool
-                    .get(&fb_provider)
-                    .or_else(|| st.provider_pool.get(ha_config::canonical_provider_id(&fb_provider)))
-                    .cloned()
-            };
-            let Some(entry) = entry_opt else {
-                continue;
-            };
-            let effective_effort =
-                ha_operators::provider_routing_op::resolve_effective_thinking_effort(
-                    role_key,
-                    role_cfg_cloned.as_ref(),
-                    &entry,
-                );
-            match self
-                .build_endpoint_from_pool_entry(&entry, fb_model, effective_effort)
-                .await
-            {
-                Ok(resolved) => return Ok(Some(resolved)),
-                Err(error) => {
-                    eprintln!("intake fallback endpoint {fb_provider} could not resolve: {error}");
-                }
-            }
-        }
-        Ok(None)
+        crate::subjects::s10_provider_routing::resolve_next_healthy_intake_fallback_via_chip(
+            self,
+            agent_key,
+            exclude_providers,
+        )
+        .await
     }
 
-    /// Single authoritative live endpoint resolver returning `(ModelEndpointConfig, provider_id, redacted_key_id)`.
+    /// Single authoritative live endpoint resolver returning `(ModelEndpointConfig, provider_id, redacted_key_id)`
+    /// via `S10_PROVIDER_SELECT`.
     pub async fn resolve_live_endpoint_with_meta_for_task(
         &self,
         snap: &TaskSnapshot,
     ) -> Result<(ModelEndpointConfig, String, String), String> {
-        let role_key = Self::role_routing_key_for_task(snap);
-
-        let (entry_opt, effective_pid_opt, chosen_model, role_cfg_cloned) = {
-            let st = self.state.read().unwrap_or_else(|e| e.into_inner());
-            let role_cfg = ha_operators::provider_routing_op::resolve_role_default_config(
-                role_key,
-                &st.subagent_defaults,
-            );
-            let role_model = role_cfg
-                .and_then(|c| c.model.as_deref())
-                .map(str::trim)
-                .filter(|s| !s.is_empty())
-                .map(ToString::to_string);
-            let role_provider = role_cfg
-                .and_then(|c| c.provider.as_deref())
-                .map(str::trim)
-                .filter(|s| !s.is_empty());
-            let snap_provider = snap
-                .provider_id
-                .as_deref()
-                .map(str::trim)
-                .filter(|s| !s.is_empty());
-
-            // Framework-Forced Role Binding: subagent roles (planner / reviewer / worker) strictly
-            // follow configured role provider over ad-hoc providerId.
-            let effective_pid = (if snap.subagent_role.is_some() {
-                role_provider.or(snap_provider)
-            } else {
-                snap_provider.or(role_provider)
-            })
-            .or_else(|| {
-                st.default_provider_id
-                    .as_deref()
-                    .map(str::trim)
-                    .filter(|s| !s.is_empty())
-            });
-
-            let found = effective_pid.and_then(|pid| {
-                st.provider_pool
-                    .get(pid)
-                    .or_else(|| st.provider_pool.get(ha_config::canonical_provider_id(pid)))
-                    .cloned()
-            });
-            let resolved_model = found.as_ref().and_then(|entry| {
-                ha_operators::provider_routing_op::resolve_model_for_provider_entry(
-                    entry,
-                    snap.model_override.as_deref(),
-                    role_model.as_deref(),
-                    role_provider,
-                    st.default_provider_id.as_deref(),
-                    st.default_model_id.as_deref(),
-                    snap_provider,
-                )
-            });
-            (
-                found,
-                effective_pid.map(ha_config::canonical_provider_id).map(ToString::to_string),
-                resolved_model,
-                role_cfg.cloned(),
-            )
-        };
-
-        let Some(entry) = entry_opt else {
-            if self.config.provider_mode != "fake"
-                && self.config.default_endpoint.base_url.trim().is_empty()
-            {
-                return Err("未配置全局默认 Provider，请在系统设置中配置全局默认 Provider。".to_string());
-            }
-            let ep = snap
-                .provider_id
-                .as_deref()
-                .and_then(|pid| {
-                    self.config
-                        .providers
-                        .get(pid)
-                        .or_else(|| self.config.providers.get(ha_config::canonical_provider_id(pid)))
-                })
-                .cloned()
-                .unwrap_or_else(|| self.config.default_endpoint.clone());
-            let (fallback_pid, fallback_kind) = fallback_provider_meta_for_protocol(ep.protocol);
-            let provider_id = effective_pid_opt.unwrap_or_else(|| fallback_pid.to_string());
-            let acct = ep.extra_headers.get("chatgpt-account-id").map(String::as_str);
-            let key_id = ha_operators::stats_op::redact_key_identifier(
-                fallback_kind,
-                ep.api_key.as_deref(),
-                acct,
-            );
-            return Ok((ep, provider_id, key_id));
-        };
-
-        if !entry.enabled {
-            return Err(format!("Provider '{}' 已被停用，请在系统设置中启用或切换默认 Provider。", entry.id));
-        }
-
-        let effective_effort =
-            ha_operators::provider_routing_op::resolve_effective_thinking_effort(
-                role_key,
-                role_cfg_cloned.as_ref(),
-                &entry,
-            );
-
-        self.build_endpoint_from_pool_entry(&entry, chosen_model, effective_effort)
-            .await
+        crate::subjects::s10_provider_routing::resolve_live_task_endpoint_via_chip(self, snap).await
     }
 
     /// Single authoritative live endpoint resolver for any task turn.
@@ -965,6 +423,11 @@ impl KernelRuntime {
 mod provider_router_table_tests {
     use super::*;
     use ha_config::{resolve_kernel_config, ConfigOverrides};
+    use ha_operators::subjects::s10_provider_routing::{
+        resolve_fallback_probe_policy, resolve_fallback_probe_policy_with_rules,
+        FallbackProbePolicyRule, FALLBACK_PROBE_POLICY_TABLE,
+    };
+    use ha_types::{FallbackResolutionErrorAction, ProviderProtocol};
 
     #[test]
     fn fallback_probe_policy_table_drives_ceo_vs_non_ceo_and_rejects_conflicts() {
@@ -1030,6 +493,109 @@ mod provider_router_table_tests {
             Some(ha_config::DEFAULT_FIRST_RESPONSE_TIMEOUT_MS)
         );
         assert_eq!(view["defaultFirstResponseTimeoutMs"].as_u64(), Some(60_000));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[tokio::test]
+    async fn s10_runtime_provider_select_and_failover_route_task_and_intake_endpoints() {
+        let dir = std::env::temp_dir().join(format!(
+            "ha-provider-s10-router-{}",
+            uuid::Uuid::new_v4().simple()
+        ));
+        std::fs::create_dir_all(&dir).unwrap();
+        let mut cfg = resolve_kernel_config(Some(ConfigOverrides {
+            data_root: Some(dir.clone()),
+            provider: Some("http".into()),
+            ..Default::default()
+        }));
+        cfg.provider_mode = "rcc".into();
+        let rt = KernelRuntime::new(cfg, false);
+
+        let mk_entry = |id: &str, proto: &str, model: &str| ha_config::ProviderPoolEntry {
+            id: id.into(),
+            kind: "http".into(),
+            label: Some(id.into()),
+            enabled: true,
+            protocol: Some(proto.into()),
+            base_url: Some("http://127.0.0.1:4444".into()),
+            api_key: Some("sk-test".into()),
+            profile: None,
+            model: Some(model.into()),
+            models: vec![model.into()],
+            headers: BTreeMap::new(),
+            effort: None,
+            prompt_mode: None,
+            custom_system_prompt: None,
+            timeout_ms: None,
+            first_response_timeout_ms: ha_config::DEFAULT_FIRST_RESPONSE_TIMEOUT_MS,
+        };
+
+        {
+            let mut st = rt.write_state();
+            st.provider_pool.clear();
+            st.provider_pool.insert(
+                "rcc-responses".into(),
+                mk_entry("rcc-responses", "responses", "gpt-5.4"),
+            );
+            st.provider_pool.insert(
+                "rcc-anthropic".into(),
+                mk_entry("rcc-anthropic", "anthropic", "claude-sonnet-4"),
+            );
+            st.default_provider_id = Some("rcc-responses".into());
+            st.default_model_id = Some("gpt-5.4".into());
+            st.subagent_defaults.insert(
+                "ceo".into(),
+                ha_config::SubagentDefaultConfig {
+                    provider: Some("rcc-responses".into()),
+                    fallback_providers: vec!["rcc-anthropic/claude-sonnet-4".into()],
+                    ..Default::default()
+                },
+            );
+        }
+
+        let (intake_ep, intake_pid, _) = rt
+            .resolve_live_intake_endpoint_with_meta("global:ceo")
+            .await
+            .expect("intake endpoint");
+        assert_eq!(intake_pid, "rcc-responses");
+        assert_eq!(intake_ep.protocol, ProviderProtocol::Responses);
+        assert_eq!(intake_ep.model, "gpt-5.4");
+
+        let (fb_ep, fb_pid, _) = rt
+            .resolve_next_healthy_intake_fallback_endpoint("global:ceo", &["rcc-responses".into()])
+            .await
+            .expect("intake fallback")
+            .expect("some intake fallback");
+        assert_eq!(fb_pid, "rcc-anthropic");
+        assert_eq!(fb_ep.protocol, ProviderProtocol::Anthropic);
+        assert_eq!(fb_ep.model, "claude-sonnet-4");
+
+        let mut snap: TaskSnapshot = serde_json::from_value(serde_json::json!({
+            "taskId": "t-s10-rt",
+            "title": "s10 rt",
+            "directive": "run",
+            "ownerEpoch": 1,
+            "status": "queued",
+            "turnCount": 0,
+            "createdAt": "2026-12-15T00:00:00Z",
+            "updatedAt": "2026-12-15T00:00:00Z",
+            "agentKey": "global:ceo"
+        }))
+        .unwrap();
+        let mut tried = std::collections::HashSet::from(["rcc-responses".to_string()]);
+        let (task_fb_ep, task_fb_pid, _) = rt
+            .resolve_next_fallback_endpoint_with_meta_for_task(&snap, &mut tried)
+            .await
+            .expect("task fallback")
+            .expect("some task fallback");
+        assert_eq!(task_fb_pid, "rcc-anthropic");
+        assert_eq!(task_fb_ep.protocol, ProviderProtocol::Anthropic);
+
+        snap.provider_id = Some("rcc-anthropic".into());
+        let task_ep = rt.resolve_live_endpoint_for_task(&snap).await.unwrap();
+        assert_eq!(task_ep.protocol, ProviderProtocol::Anthropic);
+        assert_eq!(task_ep.model, "claude-sonnet-4");
+
         let _ = std::fs::remove_dir_all(&dir);
     }
 }

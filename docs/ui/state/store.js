@@ -44,6 +44,7 @@ export const UI_STORE_SCHEMA_TABLE = Object.freeze([
   { key: 'navStack', group: 'navigation', createDefault: () => [] },
   { key: 'historyScope', group: 'navigation', createDefault: () => null },
   { key: 'expandedProjIds', group: 'navigation', createDefault: () => new Set() },
+  { key: 'liveWorkspaceProjectId', group: 'navigation', createDefault: () => null },
   { key: 'collapsedProjIds', group: 'navigation', createDefault: () => new Set() },
   { key: 'pinnedWorkspaceIds', group: 'navigation', createDefault: () => null },
 
@@ -56,6 +57,7 @@ export const UI_STORE_SCHEMA_TABLE = Object.freeze([
   { key: 'activeDesignId', group: 'session', createDefault: () => null },
   { key: 'activeDocPreview', group: 'session', createDefault: () => null },
   { key: 'selectedTaskId', group: 'session', createDefault: () => null },
+  { key: 'focusedTaskLoad', group: 'session', createDefault: () => null },
   { key: 'selectedSeq', group: 'session', createDefault: () => null },
   { key: 'selectedTurnIdx', group: 'session', createDefault: () => null },
   { key: 'selectedUserSeq', group: 'session', createDefault: () => null },
@@ -150,6 +152,7 @@ export const UI_STORE_SCHEMA_TABLE = Object.freeze([
   { key: 'remoteNodeSnapshots', group: 'cluster', createDefault: () => ({}) },
   { key: 'localGlobalProjects', group: 'cluster', createDefault: () => [] },
   { key: 'localWorkspaces', group: 'cluster', createDefault: () => [] },
+  { key: 'localSidebarSnapshot', group: 'cluster', createDefault: () => null },
 ]);
 
 export function createInitialUiStoreState() {

@@ -1,8 +1,8 @@
-use ha_types::{MessageRole, ModelEvent, ModelRequest, ProviderProtocol};
+use ha_types::{ModelEvent, ModelRequest, ProviderProtocol};
 use reqwest::Client;
 use crate::table_rows::{ordered, select};
-use serde_json::{json, Value};
-use std::time::Duration;
+use serde_json::Value;
+use std::time::{Duration, Instant};
 
 pub(crate) struct TurnState {
     url: String,
@@ -12,30 +12,6 @@ pub(crate) struct TurnState {
     explicit_session: bool,
     value: String,
 }
-
-#[cfg(test)]
-pub(crate) use crate::tool_wire_op::decode_wire_tool_name;
-pub(crate) use crate::tool_wire_op::{build_wire_tool_name_map, encode_codex_tool_name};
-
-#[derive(Clone, Copy)]
-enum ResponsesBasePath {
-    Keep,
-    Versioned,
-    Api,
-}
-
-const RESPONSES_BASE_PATH: &[(fn(&str) -> bool, ResponsesBasePath)] = &[
-    (|base| base.ends_with("/responses"), ResponsesBasePath::Keep),
-    (|base| base.ends_with("/v1"), ResponsesBasePath::Versioned),
-    (|_| true, ResponsesBasePath::Api),
-];
-
-const RESPONSE_ROLE_NAMES: &[(MessageRole, &'static str)] = &[
-    (MessageRole::System, "developer"),
-    (MessageRole::User, "user"),
-    (MessageRole::Assistant, "assistant"),
-    (MessageRole::Tool, "user"),
-];
 
 const RESPONSE_FINISH_REASON: &[(bool, &'static str)] =
     &[(true, "completed"), (false, "tool_calls")];
@@ -52,183 +28,10 @@ pub(crate) async fn invoke(
     mut on_event: impl FnMut(ModelEvent),
 ) {
     let is_codex = req.endpoint.protocol == ProviderProtocol::CodexResponses;
-    // Trust-boundary invariant: ensure 1:1 `function_call` / `function_call_output` pairing before
-    // encoding onto the wire so upstream Responses/Codex APIs never return HTTP 400
-    // (`No tool output found for function call ...`). Zero-allocation fast path when balanced.
-    let sanitized_owned;
-    let effective_messages: &[ha_types::ModelMessage] =
-        if crate::context_op::has_unpaired_tool_calls(&req.messages) {
-            let mut cloned = req.messages.clone();
-            let _ = crate::context_op::sanitize_tool_call_pairing(&mut cloned);
-            sanitized_owned = cloned;
-            &sanitized_owned
-        } else {
-            &req.messages
-        };
-    let wire_to_internal = build_wire_tool_name_map(&req.tools, effective_messages);
-    let base = req.endpoint.base_url.trim_end_matches('/');
-    let url = if is_codex {
-        crate::codex_oauth_op::resolve_codex_responses_url(base)
-    } else {
-        match ordered(RESPONSES_BASE_PATH, |r| (r.0)(base))
-            .expect("Responses path table is total")
-            .1
-        {
-            ResponsesBasePath::Keep => base.to_string(),
-            ResponsesBasePath::Versioned => format!("{base}/responses"),
-            ResponsesBasePath::Api => format!("{base}/v1/responses"),
-        }
-    };
-    let mut input: Vec<Value> = Vec::new();
-    for m in effective_messages {
-        match m.role {
-            MessageRole::Tool => {
-                input.push(json!({
-                    "type": "function_call_output",
-                    "call_id": m.tool_call_id.as_deref().unwrap_or(""),
-                    "output": m.content,
-                }));
-            }
-            MessageRole::Assistant if !m.tool_calls.is_empty() => {
-                if !m.content.is_empty() {
-                    input.push(json!({ "role": "assistant", "content": m.content }));
-                }
-                for c in &m.tool_calls {
-                    let args_str =
-                        serde_json::to_string(&c.arguments).unwrap_or_else(|_| "{}".into());
-                    let wire_name = encode_codex_tool_name(&c.name);
-                    input.push(json!({
-                        "type": "function_call",
-                        "call_id": c.call_id,
-                        "name": wire_name,
-                        "arguments": args_str,
-                    }));
-                }
-            }
-            MessageRole::User if !m.images.is_empty() => {
-                let mut parts: Vec<Value> = Vec::new();
-                if !m.content.is_empty() {
-                    parts.push(json!({ "type": "input_text", "text": m.content }));
-                }
-                for img in &m.images {
-                    if !img.data_url.is_empty() {
-                        parts.push(json!({ "type": "input_image", "image_url": img.data_url }));
-                    }
-                }
-                input.push(json!({ "role": "user", "content": parts }));
-            }
-            _ => {
-                let role_str = select(RESPONSE_ROLE_NAMES, |r| r.0 == m.role)
-                    .expect("every message role has one Responses mapping")
-                    .1;
-                input.push(json!({ "role": role_str, "content": m.content }));
-            }
-        }
-    }
-
-    let mut body = if is_codex {
-        // Keep top-level `instructions` as a minimal fixed string (aligned with Codex CLI)
-        // and carry full workspace/role system prompts as `role: "developer"` items in `input`
-        // so the entire static system prefix participates in Codex KV prompt caching.
-        json!({
-            "model": req.endpoint.model,
-            "store": false,
-            "stream": true,
-            "instructions": "You are HumanAgent.",
-            "input": input,
-            "tool_choice": "auto",
-            "parallel_tool_calls": true,
-        })
-    } else {
-        json!({
-            "model": req.endpoint.model,
-            "stream": req.stream,
-            "input": input,
-        })
-    };
-    if let Some(ck) = &req.cache_key {
-        body["prompt_cache_key"] = Value::String(ck.clone());
-    }
-    if let Some(eff) = req.endpoint.reasoning_effort.as_deref() {
-        if let Some(mapped) = crate::provider_routing_op::map_responses_reasoning_effort(
-            req.endpoint.protocol,
-            &req.endpoint.model,
-            eff,
-        ) {
-            body["reasoning"] = json!({ "effort": mapped });
-        }
-    }
-    if !req.tools.is_empty() {
-        let tools_json: Vec<Value> = req
-            .tools
-            .iter()
-            .map(|t| {
-                let wire_name = encode_codex_tool_name(&t.name);
-                json!({
-                    "type": "function",
-                    "name": wire_name,
-                    "description": t.description,
-                    "parameters": t.parameters,
-                })
-            })
-            .collect();
-        body["tools"] = Value::Array(tools_json);
-    }
-
-    let header_timeout = Duration::from_millis(req.endpoint.timeout_ms.unwrap_or(120_000));
-    let mut sent_headers: Vec<(String, String)> =
-        vec![("content-type".into(), "application/json".into())];
-    let mut builder = client.post(&url).header("content-type", "application/json");
-    // For SSE streaming (`req.stream == true`), NEVER attach reqwest's total-request `.timeout(...)`
-    // because reqwest enforces it across the entire response body lifetime and forcibly truncates
-    // actively streaming long Planner/reasoning responses at 120s with `error decoding response body`.
-    // Instead, headers are guarded by `header_timeout` below and each SSE chunk is guarded by `chunk_idle_timeout`.
-    if !req.stream {
-        builder = builder.timeout(header_timeout);
-    }
-    if req.stream || is_codex {
-        builder = builder.header("accept", "text/event-stream");
-        sent_headers.push(("accept".into(), "text/event-stream".into()));
-    }
-    if is_codex {
-        builder = builder
-            .header("OpenAI-Beta", "responses=experimental")
-            .header("originator", "pi");
-        sent_headers.push(("OpenAI-Beta".into(), "responses=experimental".into()));
-        sent_headers.push(("originator".into(), "pi".into()));
-    }
-    if let Some(key) = &req.endpoint.api_key {
-        let auth = format!("Bearer {key}");
-        builder = builder.header("authorization", &auth);
-        sent_headers.push(("authorization".into(), auth));
-    }
-    for (hk, hv) in &req.endpoint.extra_headers {
-        builder = builder.header(hk, hv);
-        sent_headers.push((hk.clone(), hv.clone()));
-    }
-    let sticky_id = req.session_id.as_deref().or(req.cache_key.as_deref());
-    if let Some(sid) = sticky_id {
-        if is_codex {
-            builder = builder
-                .header("session-id", sid)
-                .header("thread-id", sid)
-                .header("x-client-request-id", sid);
-            sent_headers.push(("session-id".into(), sid.to_string()));
-            sent_headers.push(("thread-id".into(), sid.to_string()));
-            sent_headers.push(("x-client-request-id".into(), sid.to_string()));
-        } else {
-            let rcc_sid = req.cache_key.as_deref().unwrap_or(sid);
-            builder = builder
-                .header("session-id", sid)
-                .header("x-session-id", sid)
-                .header("x-routecodex-session-id", rcc_sid);
-            sent_headers.push(("session-id".into(), sid.to_string()));
-            sent_headers.push(("x-session-id".into(), sid.to_string()));
-            sent_headers.push(("x-routecodex-session-id".into(), rcc_sid.to_string()));
-        }
-        if let Some(state) = session.sticky.as_ref().filter(|state| {
+    let sticky_id = req.session_id.clone().or_else(|| req.cache_key.clone());
+    let candidate_sticky = sticky_id.as_deref().and_then(|sid| {
+        session.sticky.as_ref().filter(|state| {
             state.sid == sid
-                && state.url == url
                 && state.protocol == req.endpoint.protocol
                 && state.explicit_session == req.session_id.is_some()
                 && state.model == req.endpoint.model
@@ -237,10 +40,63 @@ pub(crate) async fn invoke(
                     .extra_headers
                     .keys()
                     .any(|key| key.eq_ignore_ascii_case("x-codex-turn-state"))
-        }) {
-            builder = builder.header("x-codex-turn-state", &state.value);
-            sent_headers.push(("x-codex-turn-state".into(), state.value.clone()));
+        })
+    });
+    let encoded_initial = crate::wasm_chips::wire_encode::encode_wire_request_wasm(
+        req,
+        candidate_sticky.map(|s| s.value.as_str()),
+        Some("You are HumanAgent."),
+    );
+    let encoded = match (encoded_initial, candidate_sticky) {
+        (Ok(env), Some(state)) if env.url != state.url => {
+            match crate::wasm_chips::wire_encode::encode_wire_request_wasm(
+                req,
+                None,
+                Some("You are HumanAgent."),
+            ) {
+                Ok(reencoded) => reencoded,
+                Err(err) => {
+                    on_event(ModelEvent::Error {
+                        code: "provider.encode".into(),
+                        message: err.to_string(),
+                        retryable: false,
+                    });
+                    return;
+                }
+            }
         }
+        (Ok(env), _) => env,
+        (Err(err), _) => {
+            on_event(ModelEvent::Error {
+                code: "provider.encode".into(),
+                message: err.to_string(),
+                retryable: false,
+            });
+            return;
+        }
+    };
+    let wire_to_internal = encoded.wire_to_internal_tools;
+    let url = encoded.url;
+    let raw_json = encoded.body.get();
+    let sample_body = if crate::model_sample_op::is_sample_capture_enabled() {
+        serde_json::from_str::<Value>(raw_json).ok()
+    } else {
+        None
+    };
+    let body_bytes = raw_json.as_bytes().to_vec();
+    let sent_headers = encoded.headers;
+
+    let header_timeout = Duration::from_millis(req.endpoint.timeout_ms.unwrap_or(120_000));
+    let mut builder = client.post(&url);
+    for (hk, hv) in &sent_headers {
+        builder = builder.header(hk, hv);
+    }
+    // For SSE streaming (`req.stream == true`), NEVER attach reqwest's total-request `.timeout(...)`
+    // because reqwest enforces it across the entire response body lifetime and forcibly truncates
+    // actively streaming long Planner/reasoning responses at 120s with `error decoding response body`.
+    // Instead, headers are guarded by `header_timeout` below and each SSE chunk is guarded by `chunk_idle_timeout`.
+    if !req.stream {
+        builder = builder.timeout(header_timeout);
     }
     let proto_label = if is_codex {
         "codex-responses"
@@ -248,24 +104,26 @@ pub(crate) async fn invoke(
         "responses"
     };
 
-    let resp = match tokio::time::timeout(header_timeout, builder.json(&body).send()).await {
+    let resp = match tokio::time::timeout(header_timeout, builder.body(body_bytes).send()).await {
         Ok(Ok(r)) => r,
         Ok(Err(err)) => {
-            crate::model_sample_op::capture_model_sample_if_enabled(
-                proto_label,
-                &url,
-                &req.endpoint.model,
-                req.cache_key.as_deref(),
-                &sent_headers,
-                &body,
-                crate::model_sample_op::ModelSampleResponse {
-                    status: 0,
-                    response_turn_state: None,
-                    usage: None,
-                    finish_reason: None,
-                    error: Some(err.to_string()),
-                },
-            );
+            if let Some(ref sample_val) = sample_body {
+                crate::model_sample_op::capture_model_sample_if_enabled(
+                    proto_label,
+                    &url,
+                    &req.endpoint.model,
+                    req.cache_key.as_deref(),
+                    &sent_headers,
+                    sample_val,
+                    crate::model_sample_op::ModelSampleResponse {
+                        status: 0,
+                        response_turn_state: None,
+                        usage: None,
+                        finish_reason: None,
+                        error: Some(err.to_string()),
+                    },
+                );
+            }
             on_event(ModelEvent::Error {
                 code: "provider.network".into(),
                 message: err.to_string(),
@@ -278,21 +136,23 @@ pub(crate) async fn invoke(
                 "Responses HTTP header timeout after {}ms before response started",
                 header_timeout.as_millis()
             );
-            crate::model_sample_op::capture_model_sample_if_enabled(
-                proto_label,
-                &url,
-                &req.endpoint.model,
-                req.cache_key.as_deref(),
-                &sent_headers,
-                &body,
-                crate::model_sample_op::ModelSampleResponse {
-                    status: 0,
-                    response_turn_state: None,
-                    usage: None,
-                    finish_reason: None,
-                    error: Some(msg.clone()),
-                },
-            );
+            if let Some(ref sample_val) = sample_body {
+                crate::model_sample_op::capture_model_sample_if_enabled(
+                    proto_label,
+                    &url,
+                    &req.endpoint.model,
+                    req.cache_key.as_deref(),
+                    &sent_headers,
+                    sample_val,
+                    crate::model_sample_op::ModelSampleResponse {
+                        status: 0,
+                        response_turn_state: None,
+                        usage: None,
+                        finish_reason: None,
+                        error: Some(msg.clone()),
+                    },
+                );
+            }
             on_event(ModelEvent::Error {
                 code: "provider.header_timeout".into(),
                 message: msg,
@@ -319,21 +179,23 @@ pub(crate) async fn invoke(
         } else {
             text
         };
-        crate::model_sample_op::capture_model_sample_if_enabled(
-            proto_label,
-            &url,
-            &req.endpoint.model,
-            req.cache_key.as_deref(),
-            &sent_headers,
-            &body,
-            crate::model_sample_op::ModelSampleResponse {
-                status: code,
-                response_turn_state,
-                usage: None,
-                finish_reason: None,
-                error: Some(msg.clone()),
-            },
-        );
+        if let Some(ref sample_val) = sample_body {
+            crate::model_sample_op::capture_model_sample_if_enabled(
+                proto_label,
+                &url,
+                &req.endpoint.model,
+                req.cache_key.as_deref(),
+                &sent_headers,
+                sample_val,
+                crate::model_sample_op::ModelSampleResponse {
+                    status: code,
+                    response_turn_state,
+                    usage: None,
+                    finish_reason: None,
+                    error: Some(msg.clone()),
+                },
+            );
+        }
         on_event(ModelEvent::Error {
             code: format!("provider.{code}"),
             message: msg,
@@ -349,40 +211,71 @@ pub(crate) async fn invoke(
         .get("content-type")
         .and_then(|v| v.to_str().ok())
         .is_some_and(|s| s.contains("application/json"));
+    let started = Instant::now();
     let result = if json {
         match resp.json::<Value>().await {
-            Ok(data) => {
-                crate::stream_fold_op::fold_responses_json_response(&data, &wire_to_internal)
-            }
-            Err(e) => Err(crate::stream_fold_op::invalid(e.to_string())),
+            Ok(data) => crate::wasm_chips::sse_decode::decode_json_response_via_wasm(
+                req.endpoint.protocol,
+                &req.endpoint.model,
+                &data,
+                &wire_to_internal,
+            ),
+            Err(e) => Err(crate::wasm_chips::sse_decode::invalid(e.to_string())),
         }
     } else {
-        let mut acc = crate::stream_fold_op::ResponsesStreamAccumulator::new();
-        crate::read_sse(
+        let mut lines: Vec<String> = Vec::new();
+        let mut text_chunks: Vec<String> = Vec::new();
+        let mut emitted_first_token = false;
+        let read_res = crate::read_sse(
             resp,
             req,
             &first_response,
             |raw| {
+                let mut out = Vec::new();
+                if let Ok(event) = serde_json::from_str::<Value>(raw) {
+                    if event.get("type").and_then(Value::as_str)
+                        == Some("response.output_text.delta")
+                    {
+                        if let Some(delta) = event
+                            .get("delta")
+                            .and_then(Value::as_str)
+                            .filter(|s| !s.is_empty())
+                        {
+                            text_chunks.push(delta.to_string());
+                        }
+                    }
+                }
                 if raw_responses_event_is_heartbeat(raw) {
                     first_response.heartbeat();
                 } else if raw_responses_event_is_first_response(raw) {
                     first_response.notify();
+                    if !emitted_first_token {
+                        emitted_first_token = true;
+                        out.push(ModelEvent::FirstToken);
+                    }
                 }
-                let events = acc.fold_sse_raw_line(raw, &wire_to_internal)?;
-                if events
-                    .iter()
-                    .any(crate::first_response_timeout_op::is_valid_first_response)
-                {
-                    first_response.notify();
-                }
-                Ok(events)
+                lines.push(raw.to_string());
+                Ok(out)
             },
             &mut on_event,
         )
-        .await
-        .and_then(|mut events| {
-            events.push(acc.into_completed_event()?);
-            Ok(events)
+        .await;
+        read_res.and_then(|_| {
+            let dur = started.elapsed().as_millis() as u64;
+            let decoded = crate::wasm_chips::sse_decode::decode_sse_batch_wasm(
+                req.endpoint.protocol,
+                &req.endpoint.model,
+                &lines,
+                &wire_to_internal,
+                dur,
+                Some(dur),
+            )?;
+            Ok(
+                crate::wasm_chips::sse_decode::decoded_to_model_events_with_chunks(
+                    decoded,
+                    &text_chunks,
+                ),
+            )
         })
     };
 
@@ -401,24 +294,26 @@ pub(crate) async fn invoke(
         },
         Err(err) => ("error", None, Some(err.message.clone())),
     };
-    crate::model_sample_op::capture_model_sample_if_enabled(
-        proto_label,
-        &url,
-        &req.endpoint.model,
-        req.cache_key.as_deref(),
-        &sent_headers,
-        &body,
-        crate::model_sample_op::ModelSampleResponse {
-            status: status.as_u16(),
-            response_turn_state: response_turn_state.clone(),
-            usage,
-            finish_reason: Some(finish_reason.into()),
-            error,
-        },
-    );
+    if let Some(ref sample_val) = sample_body {
+        crate::model_sample_op::capture_model_sample_if_enabled(
+            proto_label,
+            &url,
+            &req.endpoint.model,
+            req.cache_key.as_deref(),
+            &sent_headers,
+            sample_val,
+            crate::model_sample_op::ModelSampleResponse {
+                status: status.as_u16(),
+                response_turn_state: response_turn_state.clone(),
+                usage,
+                finish_reason: Some(finish_reason.into()),
+                error,
+            },
+        );
+    }
     match result {
         Ok(events) => {
-            if let (Some(sid), Some(value)) = (sticky_id, response_turn_state) {
+            if let (Some(sid), Some(value)) = (sticky_id.as_deref(), response_turn_state) {
                 session.sticky = Some(TurnState {
                     url,
                     protocol: req.endpoint.protocol,
@@ -447,8 +342,8 @@ fn raw_responses_event_is_heartbeat(raw: &str) -> bool {
 fn responses_item_is_nonempty_first_response(item: &Value) -> bool {
     match item.get("type").and_then(Value::as_str) {
         Some("function_call") => {
-            item.get("id").and_then(Value::as_str).is_some_and(|id| !id.is_empty())
-                && item.get("call_id").and_then(Value::as_str).is_some_and(|id| !id.is_empty())
+            (item.get("id").and_then(Value::as_str).is_some_and(|id| !id.is_empty())
+                || item.get("call_id").and_then(Value::as_str).is_some_and(|id| !id.is_empty()))
                 && item.get("name").and_then(Value::as_str).is_some_and(|name| !name.is_empty())
         }
         Some("message") => item
@@ -491,6 +386,18 @@ fn raw_responses_event_is_first_response(raw: &str) -> bool {
             .get("item")
             .filter(|item| item.get("type").and_then(Value::as_str) == Some("function_call"))
             .is_some_and(responses_item_is_nonempty_first_response),
+        Some("response.function_call_arguments.done") => event
+            .get("arguments")
+            .and_then(Value::as_str)
+            .is_some()
+            || event
+                .get("call_id")
+                .and_then(Value::as_str)
+                .is_some_and(|s| !s.is_empty())
+            || event
+                .get("item_id")
+                .and_then(Value::as_str)
+                .is_some_and(|s| !s.is_empty()),
         Some("response.output_item.done") => event
             .get("item")
             .is_some_and(responses_item_is_nonempty_first_response),
@@ -510,8 +417,12 @@ fn raw_responses_event_is_first_response(raw: &str) -> bool {
 
 #[cfg(test)]
 mod tool_name_codec_tests {
-    use super::{build_wire_tool_name_map, decode_wire_tool_name};
-    use ha_types::ToolDefinition;
+    use crate::wasm_chips::sse_decode::{
+        decode_sse_batch_wasm, decode_sse_batch_with_policy_wasm, ha_sse_decode_policy,
+        SseDecodeRequest,
+    };
+    use crate::wasm_chips::wire_encode::encode_wire_request_wasm;
+    use ha_types::{ModelEndpointConfig, ModelRequest, ProviderProtocol, ToolDefinition};
     use serde_json::json;
 
     fn mk_tool(name: &str) -> ToolDefinition {
@@ -524,45 +435,82 @@ mod tool_name_codec_tests {
 
     #[test]
     fn decodes_underscored_and_numeric_suffix_wire_tool_names() {
-        let tools = vec![
-            mk_tool("task.create"),
-            mk_tool("comm.send"),
-            mk_tool("board.read"),
-            mk_tool("exec_command"),
-        ];
-        let map = build_wire_tool_name_map(&tools, &[]);
-        assert_eq!(
-            decode_wire_tool_name("task.create", &map, false),
-            "task.create"
-        );
-        assert_eq!(
-            decode_wire_tool_name("task_create", &map, false),
-            "task.create"
-        );
-        assert_eq!(
-            decode_wire_tool_name("task_create_1", &map, false),
-            "task.create"
-        );
-        assert_eq!(
-            decode_wire_tool_name("task_create_4", &map, false),
-            "task.create"
-        );
-        assert_eq!(
-            decode_wire_tool_name("task__create", &map, true),
-            "task.create"
-        );
-        assert_eq!(decode_wire_tool_name("comm_send", &map, false), "comm.send");
-        assert_eq!(
-            decode_wire_tool_name("comm_send_1", &map, false),
-            "comm.send"
-        );
-        assert_eq!(
-            decode_wire_tool_name("exec_command_2", &map, false),
-            "exec_command"
-        );
-        assert_eq!(
-            decode_wire_tool_name("unknown_tool_9", &map, false),
-            "unknown_tool_9"
-        );
+        let req = ModelRequest {
+            endpoint: ModelEndpointConfig {
+                protocol: ProviderProtocol::Responses,
+                base_url: "http://127.0.0.1".into(),
+                api_key: None,
+                model: "gpt-test".into(),
+                timeout_ms: None,
+                first_response_timeout_ms: 5_000,
+                extra_headers: Default::default(),
+                reasoning_effort: None,
+            },
+            messages: Vec::new(),
+            tools: vec![
+                mk_tool("task.create"),
+                mk_tool("comm.send"),
+                mk_tool("board.read"),
+                mk_tool("exec_command"),
+            ],
+            stream: true,
+            cache_key: None,
+            session_id: None,
+        };
+        let encoded = encode_wire_request_wasm(&req, None, None).unwrap();
+        let sse_for = |call_id: &str, name: &str| -> Vec<String> {
+            vec![
+                json!({
+                    "type": "response.output_item.done",
+                    "item": {
+                        "type": "function_call",
+                        "call_id": call_id,
+                        "name": name,
+                        "arguments": "{}"
+                    }
+                })
+                .to_string(),
+                r#"{"type":"response.completed","response":{"status":"completed"}}"#.to_string(),
+            ]
+        };
+        for (wire, expected) in [
+            ("task.create", "task.create"),
+            ("task_create", "task.create"),
+            ("task_create_1", "task.create"),
+            ("task_create_4", "task.create"),
+            ("task__create", "task.create"),
+            ("comm_send", "comm.send"),
+            ("comm_send_1", "comm.send"),
+            ("exec_command_2", "exec_command"),
+            ("unknown_tool_9", "unknown_tool_9"),
+        ] {
+            let decoded = decode_sse_batch_wasm(
+                ProviderProtocol::Responses,
+                "gpt-test",
+                &sse_for(wire, wire),
+                &encoded.wire_to_internal_tools,
+                10,
+                Some(10),
+            )
+            .unwrap();
+            assert_eq!(decoded.tool_calls[0].name, expected, "wire={wire}");
+        }
+        // With empty wire map, double-underscore fallback depends strictly on cold policy table.
+        for (allow_fallback, expected) in [(true, "board.read"), (false, "board__read")] {
+            let policy = ha_sse_decode_policy(ProviderProtocol::Responses, allow_fallback);
+            let res = decode_sse_batch_with_policy_wasm(
+                &policy,
+                ProviderProtocol::Responses,
+                &SseDecodeRequest {
+                    model: "gpt-test".into(),
+                    sse_data_lines: sse_for("du", "board__read"),
+                    wire_to_internal_tools: Default::default(),
+                    duration_ms: 10,
+                    first_token_ms: Some(10),
+                },
+            )
+            .unwrap();
+            assert_eq!(res.tool_calls[0].name, expected, "allow_fallback={allow_fallback}");
+        }
     }
 }

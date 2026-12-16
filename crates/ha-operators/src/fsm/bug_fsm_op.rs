@@ -1,11 +1,15 @@
 //! Pure FSM Operator for `Bug / Feature` ledger lifecycle and enabled operations.
 
-use super::table_engine::{table_enabled_operations, table_is_op_enabled, TransitionRule};
+use super::object_coupling_table::ha_ontology;
+#[cfg(test)]
+use super::table_engine::TransitionRule;
 use super::EnabledOp;
 use ha_types::{BugRecord, BugStatus};
+use pipeline_runtime::ontology::{TransitionRule as OntologyTransitionRule, Transitions};
 use serde::{Deserialize, Serialize};
+use std::sync::OnceLock;
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum BugOp {
     DispatchTicket,
@@ -14,6 +18,40 @@ pub enum BugOp {
     Close,
     Reopen,
     Audit,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+enum BugState {
+    Open,
+    InProgress,
+    Reopened,
+    Resolved,
+    Closed,
+    Unknown,
+}
+
+impl BugState {
+    const fn from_status(status: BugStatus) -> Self {
+        match status {
+            BugStatus::Open => Self::Open,
+            BugStatus::InProgress => Self::InProgress,
+            BugStatus::Reopened => Self::Reopened,
+            BugStatus::Resolved => Self::Resolved,
+            BugStatus::Closed => Self::Closed,
+            BugStatus::Unknown => Self::Unknown,
+        }
+    }
+
+    const fn into_status(self) -> BugStatus {
+        match self {
+            Self::Open => BugStatus::Open,
+            Self::InProgress => BugStatus::InProgress,
+            Self::Reopened => BugStatus::Reopened,
+            Self::Resolved => BugStatus::Resolved,
+            Self::Closed => BugStatus::Closed,
+            Self::Unknown => BugStatus::Unknown,
+        }
+    }
 }
 
 pub(crate) const ALL_BUG_OPS: &[BugOp] = &[
@@ -25,36 +63,86 @@ pub(crate) const ALL_BUG_OPS: &[BugOp] = &[
     BugOp::Audit,
 ];
 
-pub(crate) const BUG_TRANSITIONS: &[TransitionRule<BugStatus, BugOp>] = &[
+fn bug_guard_allow(_: &()) -> Result<(), &'static str> {
+    Ok(())
+}
+
+const fn bug_edge(
+    from: BugState,
+    op: BugOp,
+    to: BugState,
+) -> OntologyTransitionRule<BugState, BugOp, ()> {
+    OntologyTransitionRule {
+        from,
+        op,
+        to,
+        guard: bug_guard_allow,
+    }
+}
+
+const BUG_ONTOLOGY_TRANSITIONS: &[OntologyTransitionRule<BugState, BugOp, ()>] = &[
     // DispatchTicket allowed in non-closed-like states
-    TransitionRule::new(BugStatus::Open, BugOp::DispatchTicket, BugStatus::Open),
-    TransitionRule::new(BugStatus::InProgress, BugOp::DispatchTicket, BugStatus::InProgress),
-    TransitionRule::new(BugStatus::Reopened, BugOp::DispatchTicket, BugStatus::Reopened),
+    bug_edge(BugState::Open, BugOp::DispatchTicket, BugState::Open),
+    bug_edge(BugState::InProgress, BugOp::DispatchTicket, BugState::InProgress),
+    bug_edge(BugState::Reopened, BugOp::DispatchTicket, BugState::Reopened),
     // StartProgress allowed from Open / Reopened
-    TransitionRule::new(BugStatus::Open, BugOp::StartProgress, BugStatus::InProgress),
-    TransitionRule::new(BugStatus::Reopened, BugOp::StartProgress, BugStatus::InProgress),
+    bug_edge(BugState::Open, BugOp::StartProgress, BugState::InProgress),
+    bug_edge(BugState::Reopened, BugOp::StartProgress, BugState::InProgress),
     // Resolve allowed from non-closed-like states
-    TransitionRule::new(BugStatus::Open, BugOp::Resolve, BugStatus::Resolved),
-    TransitionRule::new(BugStatus::InProgress, BugOp::Resolve, BugStatus::Resolved),
-    TransitionRule::new(BugStatus::Reopened, BugOp::Resolve, BugStatus::Resolved),
+    bug_edge(BugState::Open, BugOp::Resolve, BugState::Resolved),
+    bug_edge(BugState::InProgress, BugOp::Resolve, BugState::Resolved),
+    bug_edge(BugState::Reopened, BugOp::Resolve, BugState::Resolved),
     // Close allowed from any non-Closed state (including Unknown for explicit fail-closed recovery)
-    TransitionRule::new(BugStatus::Open, BugOp::Close, BugStatus::Closed),
-    TransitionRule::new(BugStatus::InProgress, BugOp::Close, BugStatus::Closed),
-    TransitionRule::new(BugStatus::Reopened, BugOp::Close, BugStatus::Closed),
-    TransitionRule::new(BugStatus::Resolved, BugOp::Close, BugStatus::Closed),
-    TransitionRule::new(BugStatus::Unknown, BugOp::Close, BugStatus::Closed),
+    bug_edge(BugState::Open, BugOp::Close, BugState::Closed),
+    bug_edge(BugState::InProgress, BugOp::Close, BugState::Closed),
+    bug_edge(BugState::Reopened, BugOp::Close, BugState::Closed),
+    bug_edge(BugState::Resolved, BugOp::Close, BugState::Closed),
+    bug_edge(BugState::Unknown, BugOp::Close, BugState::Closed),
     // Reopen allowed from closed-like states and Unknown (explicit recovery to Reopened)
-    TransitionRule::new(BugStatus::Resolved, BugOp::Reopen, BugStatus::Reopened),
-    TransitionRule::new(BugStatus::Closed, BugOp::Reopen, BugStatus::Reopened),
-    TransitionRule::new(BugStatus::Unknown, BugOp::Reopen, BugStatus::Reopened),
+    bug_edge(BugState::Resolved, BugOp::Reopen, BugState::Reopened),
+    bug_edge(BugState::Closed, BugOp::Reopen, BugState::Reopened),
+    bug_edge(BugState::Unknown, BugOp::Reopen, BugState::Reopened),
     // Audit allowed in every state
-    TransitionRule::new(BugStatus::Open, BugOp::Audit, BugStatus::Open),
-    TransitionRule::new(BugStatus::InProgress, BugOp::Audit, BugStatus::InProgress),
-    TransitionRule::new(BugStatus::Reopened, BugOp::Audit, BugStatus::Reopened),
-    TransitionRule::new(BugStatus::Resolved, BugOp::Audit, BugStatus::Resolved),
-    TransitionRule::new(BugStatus::Closed, BugOp::Audit, BugStatus::Closed),
-    TransitionRule::new(BugStatus::Unknown, BugOp::Audit, BugStatus::Unknown),
+    bug_edge(BugState::Open, BugOp::Audit, BugState::Open),
+    bug_edge(BugState::InProgress, BugOp::Audit, BugState::InProgress),
+    bug_edge(BugState::Reopened, BugOp::Audit, BugState::Reopened),
+    bug_edge(BugState::Resolved, BugOp::Audit, BugState::Resolved),
+    bug_edge(BugState::Closed, BugOp::Audit, BugState::Closed),
+    bug_edge(BugState::Unknown, BugOp::Audit, BugState::Unknown),
 ];
+
+#[cfg(test)]
+const fn project_bug_transitions<const N: usize>(
+    src: &[OntologyTransitionRule<BugState, BugOp, ()>],
+) -> [TransitionRule<BugStatus, BugOp>; N] {
+    let mut out = [TransitionRule::new(BugStatus::Open, BugOp::Audit, BugStatus::Open); N];
+    let mut i = 0;
+    while i < N {
+        out[i] = TransitionRule::new(
+            src[i].from.into_status(),
+            src[i].op,
+            src[i].to.into_status(),
+        );
+        i += 1;
+    }
+    out
+}
+
+#[cfg(test)]
+const BUG_TRANSITIONS_BUF: [TransitionRule<BugStatus, BugOp>; 22] =
+    project_bug_transitions(BUG_ONTOLOGY_TRANSITIONS);
+
+#[cfg(test)]
+pub(crate) const BUG_TRANSITIONS: &[TransitionRule<BugStatus, BugOp>] = &BUG_TRANSITIONS_BUF;
+
+fn bug_transitions() -> &'static Transitions<'static, BugState, BugOp, ()> {
+    static TRANSITIONS: OnceLock<Transitions<'static, BugState, BugOp, ()>> = OnceLock::new();
+    TRANSITIONS.get_or_init(|| {
+        ha_ontology()
+            .transitions("Bug", BUG_ONTOLOGY_TRANSITIONS)
+            .expect("Bug transition table must bind cleanly against ha_ontology()")
+    })
+}
 
 fn bug_deny_reason(_status: BugStatus, op: BugOp) -> &'static str {
     match op {
@@ -74,14 +162,27 @@ pub struct BugTransitionPlan {
     pub increment_reopen_count: bool,
 }
 
-/// Pure table-driven operation-enablement query for `BugRecord`.
+/// Pure ontology-bound operation-enablement query for `BugRecord`.
 pub fn enabled_bug_operations(rec: &BugRecord) -> Vec<EnabledOp<BugOp>> {
-    table_enabled_operations(rec.status, ALL_BUG_OPS, BUG_TRANSITIONS, bug_deny_reason)
+    let state = BugState::from_status(rec.status);
+    let table = bug_transitions();
+    ALL_BUG_OPS
+        .iter()
+        .map(|&op| match table.transition(state, op, &()) {
+            Ok(_) => EnabledOp::allow(op),
+            Err("ONTOLOGY_TRANSITION_MISSING") => {
+                EnabledOp::deny(op, bug_deny_reason(rec.status, op))
+            }
+            Err(code) => EnabledOp::deny(op, code),
+        })
+        .collect()
 }
 
-/// Zero-allocation table check whether a `BugOp` is enabled for a `BugStatus`.
+/// Zero-allocation ontology check whether a `BugOp` is enabled for a `BugStatus`.
 pub fn is_bug_op_enabled(status: BugStatus, op: BugOp) -> bool {
-    table_is_op_enabled(status, op, BUG_TRANSITIONS)
+    bug_transitions()
+        .transition(BugState::from_status(status), op, &())
+        .is_ok()
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
@@ -462,26 +563,6 @@ pub fn evaluate_bug_dispatch_reuse(
 const BUG_ZOMBIE_TICKET_REJECT_BLOCKED_STATES: &[BugStatus] =
     &[BugStatus::Resolved, BugStatus::Closed];
 
-/// Pure table-driven projection reconciler: delegates to `BUG_IDLE_ROLLBACK_TABLE`.
-pub fn reconcile_projected_bug_status(
-    status: BugStatus,
-    reopen_count: u32,
-    has_active_work: bool,
-) -> BugStatus {
-    match evaluate_bug_idle_rollback(BugIdleRollbackFacts {
-        current_status: status,
-        was_reopened: reopen_count > 0,
-        has_active_work,
-        trigger: BugRollbackTrigger::Projection,
-    })
-    .expect("BUG_IDLE_ROLLBACK_TABLE must cover all inputs uniquely")
-    {
-        BugIdleRollbackAction::NoChange => status,
-        BugIdleRollbackAction::RollbackToOpen => BugStatus::Open,
-        BugIdleRollbackAction::RollbackToReopened => BugStatus::Reopened,
-    }
-}
-
 /// Pure evaluator for explicit `BugStatus` updates, driven by the operation table.
 /// Orphan reconciliation is a projection rule and does not authorize ordinary
 /// writes because those callers do not provide its work facts.
@@ -512,21 +593,23 @@ pub fn evaluate_bug_transition(
             increment_reopen_count: false,
         });
     }
+    let from_state = BugState::from_status(rec.status);
+    let table = bug_transitions();
     let reopen_target = if !from_zombie_ticket_reject && target == BugStatus::Open {
-        routecodex_v3_fsm::find_rule(&BUG_TRANSITIONS, |rule| {
-            rule.from == rec.status && rule.op == BugOp::Reopen
-        })
-        .map_err(|error| error.to_string())?
-        .map(|rule| rule.to)
+        table
+            .transition(from_state, BugOp::Reopen, &())
+            .ok()
+            .map(BugState::into_status)
     } else {
         None
     };
     let effective_target = reopen_target.unwrap_or(target);
-    let transition = routecodex_v3_fsm::find_rule(&BUG_TRANSITIONS, |rule| {
-        rule.from == rec.status && rule.to == effective_target
+    let effective_state = BugState::from_status(effective_target);
+    let selected_op = appsdk_table_engine::find_rule(ALL_BUG_OPS, |&op| {
+        table.transition(from_state, op, &()) == Ok(effective_state)
     })
-    .map_err(|error| error.to_string())?;
-    let Some(selected_transition) = transition else {
+    .map_err(str::to_owned)?;
+    let Some(&selected_op) = selected_op else {
         return Err(super::error_catalog::format_agent_error(
             super::error_catalog::AgentErrorCode::InvalidInput,
             &format!(
@@ -536,7 +619,7 @@ pub fn evaluate_bug_transition(
         ));
     };
     let clear_resolution = matches!(effective_target, BugStatus::Open | BugStatus::Reopened);
-    let increment_reopen_count = selected_transition.op == BugOp::Reopen;
+    let increment_reopen_count = selected_op == BugOp::Reopen;
     Ok(BugTransitionPlan {
         next_status: effective_target,
         clear_resolution,
@@ -728,18 +811,6 @@ mod tests {
         assert_eq!(closed_open_plan.next_status, BugStatus::Reopened);
         assert!(closed_open_plan.clear_resolution);
         assert!(closed_open_plan.increment_reopen_count);
-        assert_eq!(
-            reconcile_projected_bug_status(BugStatus::InProgress, 0, false),
-            BugStatus::Open
-        );
-        assert_eq!(
-            reconcile_projected_bug_status(BugStatus::InProgress, 1, false),
-            BugStatus::Reopened
-        );
-        assert_eq!(
-            reconcile_projected_bug_status(BugStatus::InProgress, 1, true),
-            BugStatus::InProgress
-        );
 
         // Static table integrity + Unknown state fail-closed recovery check
         let all_states = [
@@ -896,5 +967,21 @@ mod tests {
                 }
             }
         }
+    }
+
+    #[test]
+    fn bug_ontology_transitions_reject_duplicates_and_missing_edges_deterministically() {
+        let dup_rules = [
+            bug_edge(BugState::Open, BugOp::Resolve, BugState::Resolved),
+            bug_edge(BugState::Open, BugOp::Resolve, BugState::Closed),
+        ];
+        assert!(matches!(
+            ha_ontology().transitions("Bug", &dup_rules),
+            Err("TABLE_RULE_AMBIGUOUS")
+        ));
+        assert_eq!(
+            bug_transitions().transition(BugState::Closed, BugOp::DispatchTicket, &()),
+            Err("ONTOLOGY_TRANSITION_MISSING")
+        );
     }
 }

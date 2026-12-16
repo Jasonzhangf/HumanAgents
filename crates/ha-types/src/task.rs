@@ -80,6 +80,10 @@ pub enum DispatchPurposeKind {
     ProviderMonitor,
     /// Framework-initiated holder wakeup / stall relay task.
     WakeupRelay,
+    /// Read-only Auditor task investigating dead-upstream blocked graph nodes.
+    DeadUpstreamAudit,
+    /// Explicit / CEO Stage-2 cleanup handoff spawned from a completed DeadUpstreamAudit.
+    DeadUpstreamCleanup,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -90,13 +94,15 @@ pub struct DispatchPurpose {
     pub source_task_id: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub target_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub scope_ids: Vec<String>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum SubagentRole {
-    Planner,
     Reviewer,
+    #[serde(alias = "planner")]
     Worker,
     Auditor,
 }
@@ -168,16 +174,6 @@ pub struct TaskParticipant {
     pub actor_id: String,
     pub role: TaskAuthorityRole,
     pub joined_at: String,
-}
-
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct TaskLease {
-    pub run_id: String,
-    pub holder: String,
-    pub pid: u32,
-    pub acquired_at: String,
-    pub turn_count_at_start: u64,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -394,7 +390,7 @@ pub struct FailedAttempt {
 }
 
 pub const MAX_SUBTASK_DEPTH: usize = 2;
-pub const MAX_REVIEW_REJECT_ROUNDS: usize = 2;
+pub const MAX_REVIEW_REJECT_ROUNDS: usize = 10;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -572,8 +568,6 @@ pub struct TaskSnapshot {
     pub stage: Option<TaskStage>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub resume_checkpoint_id: Option<String>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub active_lease: Option<TaskLease>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub participants: Vec<TaskParticipant>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -711,6 +705,13 @@ impl TaskSnapshot {
             })
     }
 
+    pub fn is_internal_ticket_task(&self) -> bool {
+        self.ticket_id.is_some()
+            || self.is_memory_background()
+            || self.subagent_role.is_some()
+            || self.task_category != TaskCategory::Standard
+    }
+
     pub fn skips_memory_curation(&self) -> bool {
         if self.task_category != TaskCategory::Standard {
             return true;
@@ -775,5 +776,39 @@ mod tests {
             .is_system_wakeup_or_diagnostic());
         assert!(!mk("Ticket [tkt-1] 修复登录框", TaskCategory::Standard, Some("proj:explicit"))
             .is_system_wakeup_or_diagnostic());
+    }
+
+    #[test]
+    fn internal_ticket_task_uses_structured_fields_not_title_prefixes() {
+        let mut snap: TaskSnapshot = serde_json::from_value(serde_json::json!({
+            "taskId": "t-1",
+            "title": "Ticket [tkt-1] [记忆审计:x] user title",
+            "directive": "d",
+            "ownerEpoch": 1,
+            "status": "running",
+            "createdAt": "2026-12-14T00:00:00Z",
+            "updatedAt": "2026-12-14T00:00:00Z"
+        }))
+        .expect("valid test snapshot");
+        assert!(!snap.is_internal_ticket_task());
+
+        snap.ticket_id = Some("tkt-1".into());
+        assert!(snap.is_internal_ticket_task());
+        snap.ticket_id = None;
+
+        snap.subagent_role = Some(SubagentRole::Worker);
+        assert!(snap.is_internal_ticket_task());
+        snap.subagent_role = None;
+
+        snap.task_category = TaskCategory::MemoryAudit;
+        assert!(snap.is_internal_ticket_task());
+        snap.task_category = TaskCategory::DeepAudit;
+        assert!(snap.is_internal_ticket_task());
+    }
+
+    #[test]
+    fn legacy_planner_subagent_role_deserializes_as_worker() {
+        let role: SubagentRole = serde_json::from_str("\"planner\"").expect("legacy alias");
+        assert_eq!(role, SubagentRole::Worker);
     }
 }

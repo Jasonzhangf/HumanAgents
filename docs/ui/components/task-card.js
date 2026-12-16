@@ -14,6 +14,7 @@ import {
   resolveRootTaskId,
   resolveDeliveryOutcomeMeta,
   renderDualStatusBadgesHtml,
+  renderRoleChipHtml,
 } from '../operators/task-tree.js';
 import {
   formatElapsed,
@@ -36,6 +37,7 @@ import {
   isTaskLive,
   isTaskReopenable,
   isTaskRunning,
+  isTaskRuntimeBusy,
   isTaskQueued,
   isTaskWaiting,
   isTaskBlocked,
@@ -203,17 +205,18 @@ export function renderSubtasksHtml(subtasks, opts = {}) {
     if (seen.has(sub.taskId)) return '';
     const nextSeen = new Set(seen);
     nextSeen.add(sub.taskId);
-    const owner = formatOwnerLabel(sub.currentOwner || sub.agentKey || '');
-    const roleTag = sub.subagentRole || owner;
+    const roleChipHtml = renderRoleChipHtml(sub, { labelMode: 'tag' });
     const ckptTitleRaw = String(sub.checkpoint?.title || sub.checkpoint?.summary || '').replace(/\s+/g, ' ').trim();
     const ckptTitle50 = ckptTitleRaw.length > 50 ? `${ckptTitleRaw.slice(0, 49)}…` : ckptTitleRaw;
     const kids = byParent.get(sub.taskId) || [];
+    const subLastAct = renderLastActivitySpanHtml(sub, state.allTasks || state.tasks || [], { prefix: '最近执行 ', compact: true });
     const headContent = `
       <span class="subtask-node-main">
-        <span class="board-role-pill">${esc(roleTag)}</span>
+        ${roleChipHtml}
         <strong class="subtask-node-title">${esc(sub.title)}</strong>
       </span>
       <span class="subtask-node-actions">
+        ${subLastAct}
         ${formatTaskTrackingBadge(sub)}
         ${readOnly ? '' : `<button type="button" class="subtle-btn" data-open-callchain-task="${esc(sub.taskId)}">调用链</button>
         <button type="button" class="subtle-btn" data-ckpt-task="${esc(sub.taskId)}">Checkpoint</button>
@@ -259,7 +262,7 @@ export function renderTaskCardHtml(t, hasSpokenConclusion = false, opts = {}) {
   const allowUserAction = opts.allowUserAction !== false;
   const readOnly = !allowUserAction;
   const isRunning = isTaskActiveRun(t);
-  const isActivelyRunning = isTaskRunning(t);
+  const isActivelyRunning = isTaskRuntimeBusy(t);
   const statusMeta = resolveStatusMeta(t.status, TASK_STATUS_META);
   const borderClass = statusMeta.borderClass || '';
   const retryHtml = t.retryCount > 0 ? `<div class="task-meta">已自动退避重试 ${t.retryCount} 次</div>` : '';
@@ -412,8 +415,8 @@ export function renderTaskCardHtml(t, hasSpokenConclusion = false, opts = {}) {
   const canReopen = allowUserAction && isTaskOpEnabled(t, 'reopen');
   const canUserClose = allowUserAction && isTaskOpEnabled(t, 'close');
   const canArchive = allowUserAction && isTaskOpEnabled(t, 'archive');
-  const stageDot = isRunning ? '<span class="pulse-dot"></span>' : (statusMeta.dot === '<span class="step-dot"></span>' ? '' : statusMeta.dot);
-  const stageTimer = isRunning ? `<span class="live-timer" data-started-at="${esc(t.createdAt)}">${formatElapsed(t.createdAt)}</span>` : '';
+  const stageDot = isActivelyRunning ? '<span class="pulse-dot"></span>' : (statusMeta.dot === '<span class="step-dot"></span>' ? '' : statusMeta.dot);
+  const stageTimer = isActivelyRunning ? `<span class="live-timer" data-started-at="${esc(t.createdAt)}" title="任务累计耗时">${formatElapsed(t.createdAt)}</span>` : '';
   const subtasksHtml = renderSubtasksHtml(subtasks, { readOnly });
   const planChecklistHtml = renderPlanChecklistHtml(t.planSteps, isLiveTask, t.status);
   const isFocus = state.selectedTaskId === t.taskId ? ' selected-focus' : '';
@@ -541,17 +544,17 @@ export function renderTaskCardHtml(t, hasSpokenConclusion = false, opts = {}) {
     const callsLabel = toolCalls > 0 ? `${modelCalls} 次模型 / ${toolCalls} 次工具` : `${modelCalls} 次`;
     const allTasksRef = state.allTasks || state.tasks || [];
     const lastActivityChip = renderLastActivitySpanHtml(t, allTasksRef, { prefix: '', showClock: true });
-    const lastActivityInline = renderLastActivitySpanHtml(t, allTasksRef, { prefix: '最近 ', compact: true });
+    const lastActivityInline = renderLastActivitySpanHtml(t, allTasksRef, { prefix: '最近执行 ', compact: true });
     const stallBadgeHtml = renderStallBadgeHtml(t, allTasksRef);
     const stallBannerHtml = renderStallDiagnosisBannerHtml(t, allTasksRef, { readOnly });
     const liveStatsBarHtml = `
       <div class="task-live-stats-bar" aria-label="执行统计">
-        <span class="task-live-stat-chip is-model" title="${esc(modelLabel)}">模型：<code>${esc(liveModel || liveProvider || '默认')}</code></span>
+        ${lastActivityChip ? `<span class="task-live-stat-chip is-activity">最近执行：${lastActivityChip}</span>` : ''}
+        ${stageTimer ? `<span class="task-live-stat-chip">总耗时：${stageTimer}</span>` : ''}
+        <span class="task-live-stat-chip" title="累计模型调用与工具调用次数">调用：<strong>${esc(callsLabel)}</strong></span>
         <span class="task-live-stat-chip" title="${esc(tokTitle)}">Token：<strong>${esc(fmtCompactTok(totTok))}</strong></span>
         ${cacheRateStr ? `<span class="task-live-stat-chip${cacheChipCls}" title="输入 ${inTok.toLocaleString()} · 缓存命中 ${cachedTok.toLocaleString()}">缓存：<strong>${esc(cacheRateStr)}</strong></span>` : ''}
-        <span class="task-live-stat-chip" title="累计模型调用与工具调用次数">调用：<strong>${esc(callsLabel)}</strong></span>
-        ${stageTimer ? `<span class="task-live-stat-chip">总耗时：${stageTimer}</span>` : ''}
-        ${lastActivityChip ? `<span class="task-live-stat-chip is-activity">最近执行：${lastActivityChip}</span>` : ''}
+        <span class="task-live-stat-chip is-model" title="${esc(modelLabel)}">模型：<code>${esc(liveModel || liveProvider || '默认')}</code></span>
       </div>
     `;
     const shortGoalTitle = String(t.title || t.taskId || '').trim();
@@ -579,11 +582,11 @@ export function renderTaskCardHtml(t, hasSpokenConclusion = false, opts = {}) {
           </span>
           <span class="codex-live-right">
             ${stallBadgeHtml}
-            ${isDebug && liveModel ? `<span class="codex-live-model-pill" title="${esc(modelLabel)}">${esc(liveModel)}</span>` : ''}
             ${liveSubBadge}
             <span class="codex-live-stage">${esc(liveStageText)}</span>
-            ${isDebug ? lastActivityInline : ''}
+            ${lastActivityInline}
             ${stageTimer}
+            ${isDebug && liveModel ? `<span class="codex-live-model-pill" title="${esc(modelLabel)}">${esc(liveModel)}</span>` : ''}
             ${canEnterDirect ? `<button type="button" class="codex-live-enter-btn" data-enter-task="${esc(t.taskId)}" data-agent-key="${esc(t.agentKey || state.agentKey || '')}" data-proj-id="${esc(t.projectId || state.projId || '')}">进入会话 →</button>` : ''}
           </span>
         </summary>
@@ -669,7 +672,7 @@ function renderBoardTaskOpButtons(task, readOnly = false) {
 export function renderBoardKanbanCardHtml(task, opts = {}) {
   const readOnly = Boolean(opts.readOnly);
   const ownerLabel = formatOwnerLabel(task.owner || task.currentOwner || task.agentKey, task.ownerDisplayName);
-  const roleLabel = formatRoleLabel(task.role || task.subagentRole, true);
+  const roleChipHtml = renderRoleChipHtml(task, { labelMode: 'short', extraCls: 'board-role-pill' });
   const progress = String(task.currentProgress || task.checkpoint?.title || task.checkpoint?.summary || task.progressNote || '').replace(/\s+/g, ' ').trim();
   const depCount = Array.isArray(task.dependsOn) ? task.dependsOn.length : 0;
   const revCount = Array.isArray(task.dependents) ? task.dependents.length : 0;
@@ -684,6 +687,7 @@ export function renderBoardKanbanCardHtml(task, opts = {}) {
       })
     : formatTaskTrackingBadge(task);
   const opBtnsHtml = renderBoardTaskOpButtons(task, readOnly);
+  const liveActHtml = renderLastActivitySpanHtml(task, state.allTasks || state.tasks || [], { prefix: '最近执行 ', compact: true });
   const focusBtnHtml = (!readOnly && opts.canFocusScope)
     ? `<button type="button" class="subtle-btn" data-board-focus-root="${esc(task.taskId)}" data-board-card-action="1" style="font-size:11px;padding:2px 7px;">聚焦目标</button>`
     : '';
@@ -692,12 +696,12 @@ export function renderBoardKanbanCardHtml(task, opts = {}) {
   return `
     <article class="pc-kanban-card${task.deadProducer ? ' is-dead-producer' : ''}" data-board-open-task="${esc(task.taskId)}" data-task-id="${esc(task.taskId)}" tabindex="0" role="button" aria-label="查看任务详情：${esc(task.title)}">
       <div class="pc-kanban-card-meta">
-        <span class="board-role-pill">${esc(roleLabel)}</span>
+        ${roleChipHtml}
         <span>${esc(ownerLabel)}</span>
         ${updatedLabel ? `<span class="timeline-time-pill" style="margin-left:auto;">${esc(updatedLabel)}</span>` : ''}
       </div>
       <div class="pc-kanban-card-title">${esc(task.title)}</div>
-      <div>${statusHtml}</div>
+      <div style="display:flex;align-items:center;gap:6px;flex-wrap:wrap;">${statusHtml}${liveActHtml}</div>
       ${task.deadProducer ? `<div class="pc-graph-dead-box" style="font-size:10.5px;">⚠ 上游已终止${task.recoveryOwner ? ` · ${esc(formatOwnerLabel(task.recoveryOwner))}` : ''}</div>` : ''}
       ${progress ? `<div class="pc-kanban-card-progress">${esc(progress)}</div>` : ''}
       <div class="pc-kanban-card-meta">
@@ -718,7 +722,7 @@ export function renderBoardListRowHtml(task, opts = {}) {
   const readOnly = Boolean(opts.readOnly);
   const ownerLabel = formatOwnerLabel(task.owner || task.currentOwner || task.agentKey, task.ownerDisplayName);
   const issuerLabel = task.issuer ? formatOwnerLabel(task.issuer) : '';
-  const roleLabel = formatRoleLabel(task.role || task.subagentRole, true);
+  const roleChipHtml = renderRoleChipHtml(task, { labelMode: 'short', extraCls: 'board-role-pill' });
   const progress = String(task.currentProgress || task.checkpoint?.title || task.checkpoint?.summary || task.progressNote || '—').replace(/\s+/g, ' ').trim();
   const depCount = Array.isArray(task.dependsOn) ? task.dependsOn.length : 0;
   const revCount = Array.isArray(task.dependents) ? task.dependents.length : 0;
@@ -738,12 +742,13 @@ export function renderBoardListRowHtml(task, opts = {}) {
     ? `<span class="pc-status-badge ${esc(delivMeta.badgeCls)}">${esc(delivMeta.label)}</span>${task.reportPath ? '<div class="muted" style="font-size:10.5px;margin-top:2px;">📄 含完整报告</div>' : ''}`
     : (task.reportPath ? '<span class="pc-scope-chip">📄 交付报告</span>' : '<span class="muted">—</span>');
   const opBtnsHtml = renderBoardTaskOpButtons(task, readOnly);
+  const liveActHtml = renderLastActivitySpanHtml(task, state.allTasks || state.tasks || [], { prefix: '最近执行 ', compact: true });
 
   return `
     <tr class="pc-list-row" data-board-open-task="${esc(task.taskId)}" data-task-id="${esc(task.taskId)}">
       <td>
         <div style="display:flex;align-items:center;gap:6px;flex-wrap:wrap;">
-          <span class="board-role-pill">${esc(roleLabel)}</span>
+          ${roleChipHtml}
           <strong>${esc(task.title)}</strong>
         </div>
         ${Array.isArray(task.writeScope) && task.writeScope.length > 0 ? `<div class="muted" style="font-size:10.5px;margin-top:3px;">${esc(task.writeScope.slice(0, 2).join(', '))}${task.writeScope.length > 2 ? ` +${task.writeScope.length - 2}` : ''}</div>` : ''}
@@ -752,7 +757,7 @@ export function renderBoardListRowHtml(task, opts = {}) {
         <div>${esc(ownerLabel)}</div>
         ${issuerLabel ? `<div class="muted" style="font-size:10.5px;">派发：${esc(issuerLabel)}</div>` : ''}
       </td>
-      <td>${statusHtml}</td>
+      <td><div style="display:flex;align-items:center;gap:6px;flex-wrap:wrap;">${statusHtml}${liveActHtml}</div></td>
       <td>
         <div style="max-width:260px;line-height:1.4;">${esc(progress.length > 96 ? `${progress.slice(0, 96)}…` : progress)}</div>
         ${updatedLabel ? `<div class="muted" style="font-size:10.5px;margin-top:2px;">${esc(updatedLabel)}</div>` : ''}

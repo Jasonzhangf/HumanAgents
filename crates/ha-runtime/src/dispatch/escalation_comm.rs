@@ -114,6 +114,7 @@ pub(super) fn op_comm_inbox(ctx: &KernelToolCtx<'_>) -> Result<String, String> {
 pub(super) fn op_swarm_send(ctx: KernelToolCtx<'_>) -> BoxToolFuture<'_> {
     Box::pin(async move {
         if let Some(target_tid) = ctx.args.trimmed("taskId") {
+            use ha_operators::fsm::object_coupling_table::SWARM_DIRECTED_INPUT;
             let msg = ctx
                 .args
                 .alias_trimmed(&["message", "directive", "body"])
@@ -148,7 +149,7 @@ pub(super) fn op_swarm_send(ctx: KernelToolCtx<'_>) -> BoxToolFuture<'_> {
                 .filter(|s| !s.is_empty());
             let ev_id = ha_operators::fsm::resolve_collab_delivery_event_id(
                 explicit_delivery_id,
-                "comm_send",
+                SWARM_DIRECTED_INPUT,
                 None,
             );
             if let Some(ref eid) = ev_id {
@@ -197,7 +198,7 @@ pub(super) fn op_swarm_send(ctx: KernelToolCtx<'_>) -> BoxToolFuture<'_> {
                             msg,
                             Vec::new(),
                             ev_id.as_deref(),
-                            "comm_send",
+                            SWARM_DIRECTED_INPUT,
                         )
                         .await
                         .map_err(|e| e.to_string())?;
@@ -215,7 +216,7 @@ pub(super) fn op_swarm_send(ctx: KernelToolCtx<'_>) -> BoxToolFuture<'_> {
                         .record_task_input_with_event_id(
                             target_tid,
                             msg,
-                            "comm_send",
+                            SWARM_DIRECTED_INPUT,
                             None,
                             &[],
                             false,
@@ -246,7 +247,7 @@ pub(super) fn op_swarm_send(ctx: KernelToolCtx<'_>) -> BoxToolFuture<'_> {
                         .record_task_input_with_event_id(
                             target_tid,
                             msg,
-                            "comm_send",
+                            SWARM_DIRECTED_INPUT,
                             None,
                             &[],
                             false,
@@ -282,7 +283,7 @@ pub(super) fn op_swarm_send(ctx: KernelToolCtx<'_>) -> BoxToolFuture<'_> {
                         .record_task_input_with_event_id(
                             target_tid,
                             msg,
-                            "comm_send",
+                            SWARM_DIRECTED_INPUT,
                             None,
                             &[],
                             false,
@@ -307,7 +308,7 @@ pub(super) fn op_swarm_send(ctx: KernelToolCtx<'_>) -> BoxToolFuture<'_> {
                         .record_task_input_with_event_id(
                             target_tid,
                             msg,
-                            "comm_send",
+                            SWARM_DIRECTED_INPUT,
                             None,
                             &[],
                             false,
@@ -331,7 +332,7 @@ pub(super) fn op_swarm_send(ctx: KernelToolCtx<'_>) -> BoxToolFuture<'_> {
                         .record_task_input_with_event_id(
                             target_tid,
                             msg,
-                            "comm_send",
+                            SWARM_DIRECTED_INPUT,
                             None,
                             &[],
                             false,
@@ -482,7 +483,9 @@ pub(super) fn op_comm_send(ctx: KernelToolCtx<'_>) -> BoxToolFuture<'_> {
                     ctx.holder
                 )
             } else {
-                format!("[来自 {} · {subject}]\n{body}", ctx.holder)
+                // A wake is stored in task.created or task.input. Only an explicit
+                // mailbox read should put the sender's message into model history.
+                "收到新的协作消息。请用 comm.inbox 查看正文，用 inbox.list 查看待办。".to_owned()
             };
             let explicit_delivery_id = ctx
                 .args
@@ -506,8 +509,8 @@ pub(super) fn op_comm_send(ctx: KernelToolCtx<'_>) -> BoxToolFuture<'_> {
                     } else {
                         ha_types::InboxPriority::P2
                     },
-                    title: title.clone(),
-                    summary: directive.chars().take(280).collect(),
+                    title: if auto_fix { title.clone() } else { subject.to_owned() },
+                    summary: (if auto_fix { directive.as_str() } else { body }).chars().take(280).collect(),
                     source: ctx.holder.to_string(),
                     dedupe_key: Some(dedupe_key),
                     ref_task_id: Some(ctx.task_id.to_string()),

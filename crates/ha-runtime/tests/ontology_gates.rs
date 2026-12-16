@@ -2096,7 +2096,12 @@ async fn gate_memory_agent_activates_on_task_close_and_self_closes_without_recur
     let total_mem_audits = rt
         .list_tasks(Some(&proj_id))
         .into_iter()
-        .filter(|t| t.snapshot.title.starts_with("[记忆审计:"))
+        .filter(|t| {
+            t.snapshot.task_category == ha_types::TaskCategory::MemoryAudit
+                && t.snapshot.agent_key.as_deref() == Some(memory_key.as_str())
+                && t.snapshot.dispatch_purpose.as_ref().map(|dp| dp.kind)
+                    == Some(ha_types::DispatchPurposeKind::MemoryAudit)
+        })
         .count();
     assert_eq!(total_mem_audits, 1, "Memory Agent closing must NOT trigger recursive memory audits");
 
@@ -2207,14 +2212,16 @@ fn gate_implicit_role_contract_and_skill_filtering_follow_native_execution() {
         ha_types::ConsoleAgentRole::Implicit, None, None,
     );
     for required in [
-        "Choose the smallest execution path -> Independent Review",
-        "execute a clear, single-owner deliverable yourself",
-        "delegate only when the task benefits from a distinct execution responsibility",
+        "Dispatch all ready independent slices",
+        "swarm.spawn(role=\"worker\"",
+        "same Git worktree",
         "Keep required independent engineering review",
-        "Use a Planner only when a design or root-cause question needs a separate plan",
-        "Parallelize only work that can proceed independently",
-        "writeScope` to communicate responsibility and likely overlap, not as a file-level permission list",
-        "Keep shared Git index operations with the named integrator",
+        "NEVER pre-queue implementation Author Workers behind an unfinished Reader investigation",
+        "serial single-pipe funnel",
+        "Default to parallel fan-out across every phase",
+        "Use 1 Worker only for single-spot edits",
+        "`writeScope` describes responsibility and possible overlap; it is not a per-file permission list",
+        "with one integrator if shared",
         "deliveryOutcome=\"handed_off\"",
         "deliveryVersion",
         "original session",
@@ -2227,7 +2234,7 @@ fn gate_implicit_role_contract_and_skill_filtering_follow_native_execution() {
 
     for (role, required) in [
         (ha_types::SubagentRole::Worker, "executed_pending_review"),
-        (ha_types::SubagentRole::Planner, "orchestrator decides whether a Planner is useful"),
+        (ha_types::SubagentRole::Auditor, "Independent Read-Only Deep Audit Agent"),
         (ha_types::SubagentRole::Reviewer, "reviewedDeliveryVersion"),
     ] {
         let assembled = ha_runtime::KernelRuntime::assemble_static_prompt_for_role(
@@ -2455,13 +2462,14 @@ async fn gate_non_explicit_forbids_direct_user_chat_and_blocks_duplicate_dispatc
             CreateTrustLevel::Internal,
         )
         .unwrap();
-    // 2. Duplicate open ticket with the same title in the same project MUST be rejected
-    let _t1 = rt
+    // 2. Two distinct delegations with the same Ticket title in the same project MUST succeed
+    let t1 = rt
         .create_structured_ticket(&proj_id, "simple", "修复 SSE 帧投影", "desc", None, "gp-mvp:ceo", None)
         .unwrap();
-    let t2 = rt.create_structured_ticket(&proj_id, "simple", "修复 SSE 帧投影", "desc 2", None, "gp-mvp:ceo", None);
-    assert!(t2.is_err(), "Duplicate open ticket in same project must be blocked");
-    assert!(t2.unwrap_err().to_string().contains("防重复派发拦截"));
+    let t2 = rt
+        .create_structured_ticket(&proj_id, "simple", "修复 SSE 帧投影", "desc 2", None, "gp-mvp:ceo", None)
+        .unwrap();
+    assert_ne!(t1.ticket_id, t2.ticket_id, "Same-title distinct delegations must mint distinct Tickets");
 
     // 4. Explicit prompt must carry Single-Pass Wakeup Discipline
     let base_prompt = ha_config::role_system_prompt(ha_types::ConsoleAgentRole::Explicit);
@@ -2539,6 +2547,24 @@ async fn gate_comm_send_coalesces_into_single_explicit_runtime() {
         explicit_task_count, 1,
         "Explicit agent must still have exactly 1 runtime task after comm.send coalescing"
     );
+    // A wake is a notification, not a second copy of the incoming message in task history.
+    let journal = rt.store.replay(&rt.store.journal_path(&live_exp.snapshot.task_id));
+    let wake = journal.iter().find(|e| e.kind == "task.input" && e.data["source"] == "comm_send")
+        .expect("coalescing should notify the live task");
+    let notice = wake.data["text"].as_str().unwrap();
+    assert!(notice.contains("comm.inbox"));
+    assert!(!notice.contains("子任务新回执") && !notice.contains("补充通知"));
+    assert!(rt.list_inbox_items(Some(&explicit_key), None, false).iter()
+        .any(|item| item.title == "补充通知" && item.summary.contains("子任务新回执")));
+    let read = rt.handle_kernel_tool(
+        &live_exp.snapshot.task_id, &live_exp.snapshot, &explicit_key,
+        &ha_types::ToolCall {
+            call_id: "read-coalesced-message".into(),
+            name: "comm.inbox".into(),
+            arguments: Default::default(),
+        }, &[],
+    ).await.unwrap();
+    assert!(read.ok && read.output.contains("子任务新回执"), "{}", read.output);
 
     let _ = std::fs::remove_dir_all(&dir);
 }
@@ -3003,7 +3029,7 @@ async fn gate_implicit_main_session_8_cap_allows_subagents_and_memory_approval_o
     assert!(
         imp_prompt.contains("turn.end(outcome=\"succeeded\", deliveryOutcome=\"handed_off\"")
             && imp_prompt.contains("deliveryOutcome=\"verified_delivered\"")
-            && imp_prompt.contains("Do not create a replacement root task"),
+            && imp_prompt.contains("NEVER create a replacement root task"),
         "implicit.md must return task ownership with the actual delivery outcome"
     );
 }
@@ -3179,15 +3205,13 @@ async fn gate_explicit_delegated_idle_and_implicit_ask_agent_issuer_only() {
         )
         .unwrap();
 
-    // 1. Strict Inference-Only Busy Law: ANY agent NOT actively reasoning (no active_lease /
-    //    not in `st.active`) MUST show Idle (0 reasoning), even if it delegated a child task
-    //    or holds a Waiting ticket.
+    // 1. Strict Inference-Only Busy Law: ANY agent NOT actively reasoning (`active_task_ids`
+    //    empty, or status != Running) MUST show Idle (0 reasoning), even if it delegated a child
+    //    task or holds a Waiting ticket.
     let mut p_snap = parent.snapshot.clone();
-    p_snap.status = ha_types::TaskStatus::Running;
-    p_snap.active_lease = None;
+    p_snap.status = ha_types::TaskStatus::Waiting;
     let mut c_snap = child.snapshot.clone();
     c_snap.status = ha_types::TaskStatus::Waiting;
-    c_snap.active_lease = None;
     let known_projects: std::collections::HashSet<String> = [proj_id.clone()].into_iter().collect();
     let known_agents: std::collections::HashSet<String> =
         [explicit_key.clone(), implicit_key.clone()].into_iter().collect();
@@ -3200,15 +3224,9 @@ async fn gate_explicit_delegated_idle_and_implicit_ask_agent_issuer_only() {
     assert_eq!(summary.agent_reasoning_counts.get(&implicit_key).copied().unwrap_or(0), 0, "implicit Waiting without active inference must be Idle");
     assert_eq!(summary.agent_live_counts.get(&explicit_key).copied().unwrap_or(0), 0);
 
-    // 1b. When Explicit parent IS actively reasoning (active_lease is Some), it shows Busy (1 reasoning)
+    // 1b. When Explicit parent IS actively reasoning (`status == TaskStatus::Running`), it shows Busy (1 reasoning)
     let mut p_reasoning = p_snap.clone();
-    p_reasoning.active_lease = Some(ha_types::TaskLease {
-        run_id: "run-1".into(),
-        holder: explicit_key.clone(),
-        pid: 1234,
-        acquired_at: "2026-12-04T00:00:00Z".into(),
-        turn_count_at_start: 1,
-    });
+    p_reasoning.status = ha_types::TaskStatus::Running;
     let summary_reasoning = ha_operators::status_projection_op::project_registry_status(
         &[p_reasoning, c_snap],
         &known_projects,
@@ -4297,10 +4315,6 @@ async fn gate_acp_external_reject_terminates_task_not_resumes() {
             res.task.snapshot.pending_approval.is_none(),
             "channel {channel:?} actor {actor}: the approval must be resolved, not left pending for a retry"
         );
-        assert!(
-            res.task.snapshot.active_lease.is_none(),
-            "channel {channel:?} actor {actor}: a terminated task must release its lease"
-        );
 
         let journal = std::fs::read_to_string(rt.store.journal_path(&tid)).unwrap_or_default();
         assert!(
@@ -4468,6 +4482,7 @@ async fn gate_direction_b_ticketless_review_version_outcomes_fifo_and_chat_isola
         added: 4,
         removed: 1,
         diff: None,
+        byte_evidence: Some(ha_types::ByteChangeEvidence { changed: true }),
     }];
     let worker = rt
         .create_task(
@@ -5511,8 +5526,8 @@ async fn gate_swarm_leader_worker_multi_swarm_and_unified_tables() {
     let read_val: serde_json::Value = serde_json::from_str(&read_res.output).unwrap();
     assert_eq!(read_val["swarmRole"], "lead");
 
-    // 4) Turn-entry auto-consumed AgentInbox (`drain_and_consume_agent_inbox_for_turn`)
-    let _ = rt.enqueue_inbox_item(ha_runtime::inbox::InboxEnqueueInput {
+    // 4) Title notices never acknowledge delivery. Only explicit tools move the queue.
+    let (message, _) = rt.enqueue_inbox_item(ha_runtime::inbox::InboxEnqueueInput {
         target_agent_key: explicit_key.clone(),
         project_id: Some(proj_id.clone()),
         category: ha_types::InboxCategory::Task,
@@ -5523,15 +5538,34 @@ async fn gate_swarm_leader_worker_multi_swarm_and_unified_tables() {
         dedupe_key: Some("sw:done:1".into()),
         ref_task_id: None,
         ref_ticket_id: None,
-    });
-    let drained = rt
-        .drain_and_consume_agent_inbox_for_turn(&explicit_key, Some(&root.snapshot.task_id))
-        .expect("queued inbox item must drain at turn entry");
-    assert!(drained.contains("Worker 回调完成") && drained.contains("自动出队核销"));
-    assert!(
-        rt.list_inbox_items(Some(&explicit_key), None, false).is_empty(),
-        "auto-consumed inbox items must immediately leave active queue"
-    );
+    }).unwrap();
+    for (name, expected) in [
+        ("inbox.list", ha_types::InboxItemStatus::Queued),
+        ("inbox.claim", ha_types::InboxItemStatus::Claimed),
+        ("inbox.complete", ha_types::InboxItemStatus::Done),
+    ] {
+        let result = rt.handle_kernel_tool(
+            &root.snapshot.task_id, &root.snapshot, &explicit_key,
+            &ha_types::ToolCall {
+                call_id: format!("sw-{name}"),
+                name: name.into(),
+                arguments: if name == "inbox.list" {
+                    Default::default()
+                } else {
+                    mk_args(serde_json::json!({ "ids": [message.id] }))
+                },
+            }, &[],
+        ).await.unwrap();
+        assert!(result.ok, "{name} failed: {}", result.output);
+        if name == "inbox.list" {
+            assert!(result.output.contains("Module A 已交付"));
+        }
+        let current = rt.list_inbox_items(Some(&explicit_key), None, true)
+            .into_iter().find(|item| item.id == message.id).unwrap();
+        assert_eq!(current.status, expected);
+    }
+    assert!(rt.list_inbox_items(Some(&explicit_key), None, false)
+        .iter().all(|item| item.id != message.id));
 
     let _ = std::fs::remove_dir_all(&dir);
 }
@@ -5824,6 +5858,7 @@ async fn p1_deterministic_user_fifo_write_failure_restart_concurrent_flush_and_l
         added: 2,
         removed: 0,
         diff: None,
+        byte_evidence: Some(ha_types::ByteChangeEvidence { changed: true }),
     }];
     std::fs::set_permissions(&imp_jpath, std::fs::Permissions::from_mode(0o444)).unwrap();
     let w_ver_fail = rt2
@@ -5853,10 +5888,10 @@ async fn p1_deterministic_user_fifo_write_failure_restart_concurrent_flush_and_l
     );
 
     // -----------------------------------------------------------------------
-    // 4. Part III.2: Leaf Planner / Worker / Reviewer close or turn.end NEVER settles parent inbound Ticket!
+    // 4. Part III.2: Leaf Worker / Reviewer / Auditor close or turn.end NEVER settles parent inbound Ticket!
     // -----------------------------------------------------------------------
     for role in [
-        ha_types::SubagentRole::Planner,
+        ha_types::SubagentRole::Auditor,
         ha_types::SubagentRole::Worker,
         ha_types::SubagentRole::Reviewer,
     ] {
@@ -6322,4 +6357,239 @@ async fn gate_local_bug_dispatch_preserves_ticketless_lineage_and_restart_respon
     assert!(recovered.list_structured_tickets(None).is_empty());
     drop(recovered);
     std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[tokio::test]
+async fn gate_ticket_reused_ticket_not_rolled_back_on_downstream_task_failure() {
+    let dir = std::env::temp_dir().join(format!(
+        "ha-gate-reused-tkt-rollback-{}",
+        uuid::Uuid::new_v4().simple()
+    ));
+    let src_ws = dir.join("src-ws");
+    let dst_ws = dir.join("dst-ws");
+    std::fs::create_dir_all(&src_ws).unwrap();
+    std::fs::create_dir_all(&dst_ws).unwrap();
+    let cfg = ha_config::resolve_kernel_config(Some(ha_config::ConfigOverrides {
+        data_root: Some(dir.clone()),
+        provider: Some("fake".into()),
+        ..Default::default()
+    }));
+    let rt = ha_runtime::KernelRuntime::new(cfg, true);
+    let src_proj = rt.create_workspace("Src", src_ws.to_str().unwrap()).projects[0]
+        .id
+        .clone();
+    let dst_proj = rt.create_workspace("Dst", dst_ws.to_str().unwrap()).projects[0]
+        .id
+        .clone();
+    let src_explicit = ha_types::default_explicit_agent_for_project(&src_proj);
+    let dst_explicit = ha_types::default_explicit_agent_for_project(&dst_proj);
+
+    let reused_bug = rt
+        .create_bug(
+            Some(&dst_proj),
+            ha_types::BugKind::Bug,
+            "Reusable cross-project bug",
+            "desc",
+            Some("P1"),
+            None,
+            vec![],
+            vec![],
+            "user",
+        )
+        .unwrap();
+    let fresh_bug = rt
+        .create_bug(
+            Some(&dst_proj),
+            ha_types::BugKind::Bug,
+            "Fresh cross-project bug",
+            "desc",
+            Some("P1"),
+            None,
+            vec![],
+            vec![],
+            "user",
+        )
+        .unwrap();
+
+    // Seed an existing active cross-project Ticket from `src_explicit` to `dst_proj` for `reused_bug`.
+    let existing_tkt = rt
+        .create_structured_ticket_with_bugs(
+            &dst_proj,
+            "bug",
+            "Existing delegation",
+            "existing desc",
+            Some(&dst_explicit),
+            &src_explicit,
+            None,
+            &[reused_bug.bug_id.clone()],
+        )
+        .unwrap();
+
+    // Create a host task in `src_explicit` so `task.create` runs through the real Agent tool path.
+    let caller_task = rt
+        .create_task(
+            TaskCreateInput {
+                title: "Caller explicit".into(),
+                directive: "delegate".into(),
+                project_id: Some(src_proj.clone()),
+                agent_key: Some(src_explicit.clone()),
+                initial_owner: Some(src_explicit.clone()),
+                ..Default::default()
+            },
+            false,
+            CreateTrustLevel::Internal,
+        )
+        .unwrap()
+        .snapshot;
+
+    // Inject downstream `create_task` storage failure by replacing `tasks` dir with a regular file.
+    let tasks_dir = dir.join("tasks");
+    let saved_tasks = dir.join("tasks-saved");
+    std::fs::rename(&tasks_dir, &saved_tasks).unwrap();
+    std::fs::write(&tasks_dir, "injected task write failure").unwrap();
+
+    // (a) `task.create` targeting `dst_proj` for `reused_bug` hits `MintCrossProjectTicket`,
+    //     reuses `existing_tkt`, then `create_task` fails -> MUST NOT roll back/reject `existing_tkt`!
+    let mut args_reuse = std::collections::BTreeMap::new();
+    args_reuse.insert("projectId".into(), serde_json::json!(dst_proj));
+    args_reuse.insert("toAgentKey".into(), serde_json::json!(dst_explicit));
+    args_reuse.insert("taskKind".into(), serde_json::json!("bug"));
+    args_reuse.insert("title".into(), serde_json::json!("Retry existing delegation"));
+    args_reuse.insert("directive".into(), serde_json::json!("handle bug"));
+    args_reuse.insert("bugIds".into(), serde_json::json!([reused_bug.bug_id]));
+    let res_reuse = rt
+        .handle_kernel_tool(
+            &caller_task.task_id,
+            &caller_task,
+            &src_explicit,
+            &ha_types::ToolCall {
+                call_id: "c-reuse-fail".into(),
+                name: "task.create".into(),
+                arguments: args_reuse,
+            },
+            &[],
+        )
+        .await
+        .unwrap();
+    assert!(!res_reuse.ok, "downstream create_task failure must propagate: {}", res_reuse.output);
+    assert!(
+        !res_reuse.output.contains("回滚"),
+        "reused existing Ticket must NOT trigger rollback path: {}",
+        res_reuse.output
+    );
+    let tkt_after_reuse_fail = rt
+        .list_structured_tickets(Some(&dst_proj))
+        .into_iter()
+        .find(|t| t.ticket_id == existing_tkt.ticket_id)
+        .unwrap();
+    assert_eq!(
+        tkt_after_reuse_fail.status,
+        ha_types::TicketStatus::Open,
+        "reused existing Ticket MUST NOT be rolled back/rejected when downstream task creation fails"
+    );
+
+    // (b) Contrast: a brand-new Ticket minted for `fresh_bug` IS rolled back when `create_task` fails.
+    let mut args_fresh = std::collections::BTreeMap::new();
+    args_fresh.insert("projectId".into(), serde_json::json!(dst_proj));
+    args_fresh.insert("toAgentKey".into(), serde_json::json!(dst_explicit));
+    args_fresh.insert("taskKind".into(), serde_json::json!("bug"));
+    args_fresh.insert("title".into(), serde_json::json!("Fresh delegation"));
+    args_fresh.insert("directive".into(), serde_json::json!("handle fresh bug"));
+    args_fresh.insert("bugIds".into(), serde_json::json!([fresh_bug.bug_id]));
+    let res_fresh = rt
+        .handle_kernel_tool(
+            &caller_task.task_id,
+            &caller_task,
+            &src_explicit,
+            &ha_types::ToolCall {
+                call_id: "c-fresh-fail".into(),
+                name: "task.create".into(),
+                arguments: args_fresh,
+            },
+            &[],
+        )
+        .await
+        .unwrap();
+    assert!(!res_fresh.ok);
+    let fresh_tkt = rt
+        .list_structured_tickets(Some(&dst_proj))
+        .into_iter()
+        .find(|t| t.bug_ids.contains(&fresh_bug.bug_id))
+        .expect("fresh ticket was persisted before task failure");
+    assert_eq!(
+        fresh_tkt.status,
+        ha_types::TicketStatus::Rejected,
+        "newly minted Ticket must still roll back on downstream task creation failure"
+    );
+
+    std::fs::remove_file(&tasks_dir).unwrap();
+    std::fs::rename(&saved_tasks, &tasks_dir).unwrap();
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn gate_phase2_sealed_wasm_chips_single_source() {
+    let manifest_dir = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"));
+    let root = manifest_dir
+        .parent()
+        .and_then(|p| p.parent())
+        .expect("workspace root");
+
+    for legacy in [
+        "crates/agent-inference-chips",
+        "crates/ha-inference-core",
+        "crates/ha-operators/src/inference_bridge.rs",
+        "crates/ha-runtime/src/turn_loop/inference_host.rs",
+    ] {
+        assert!(
+            !root.join(legacy).exists(),
+            "Phase 2 requires physical ablation of duplicate legacy artifact: {legacy}"
+        );
+    }
+
+    for cargo_path in [
+        "Cargo.toml",
+        "crates/ha-operators/Cargo.toml",
+        "crates/ha-runtime/Cargo.toml",
+        "crates/ha-server/Cargo.toml",
+    ] {
+        let content = std::fs::read_to_string(root.join(cargo_path)).unwrap();
+        assert!(
+            !content.contains("agent-inference-chips") && !content.contains("ha-inference-core"),
+            "{cargo_path} must not depend on deleted local chip crates"
+        );
+    }
+
+    for (rel_path, forbidden) in [
+        ("crates/ha-operators/src/context_op.rs", "fn plan_live_step_split"),
+        ("crates/ha-operators/src/wasm_chips/sse_decode.rs", "fn decode_wire_tool_name_host"),
+        ("crates/ha-operators/src/wasm_chips/wire_encode.rs", "fn build_wire_tool_name_map_wasm"),
+        ("crates/ha-operators/src/fsm/error_fsm_op.rs", "fn evaluate_tool_failure_breaker"),
+        ("crates/ha-operators/src/stream_fold_op.rs", "struct AnthropicStreamAccumulator"),
+        ("crates/ha-operators/src/stream_fold_op.rs", "struct ResponsesStreamAccumulator"),
+    ] {
+        let content = std::fs::read_to_string(root.join(rel_path)).unwrap();
+        assert!(
+            !content.contains(forbidden),
+            "ablation gate failed: `{forbidden}` still present in {rel_path}"
+        );
+    }
+
+    assert_eq!(
+        ha_operators::wasm_chips::runtime::EXPECTED_ABI_VERSION,
+        1,
+        "appsdk-chip-wasm/v1 ABI version mismatch"
+    );
+    ha_operators::wasm_chips::budget::BUDGET_CHIP_HOST
+        .module()
+        .expect("inference-budget-chip must load pure with ABI v1");
+    ha_operators::wasm_chips::wire_encode::WIRE_ENCODE_CHIP_HOST
+        .module()
+        .expect("inference-wire-encode-chip must load pure with ABI v1");
+    ha_operators::wasm_chips::sse_decode::SSE_DECODE_CHIP_HOST
+        .module()
+        .expect("inference-sse-decode-chip must load pure with ABI v1");
+    ha_operators::wasm_chips::hygiene::HYGIENE_CHIP_HOST
+        .module()
+        .expect("inference-hygiene-chip must load pure with ABI v1");
 }

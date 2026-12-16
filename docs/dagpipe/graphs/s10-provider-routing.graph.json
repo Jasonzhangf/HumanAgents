@@ -1,0 +1,152 @@
+{
+  "edges": [
+    {
+      "arc_id": "validated_provider_select",
+      "from": "validate_provider_select_input",
+      "to": "resolve_provider_endpoint_plan"
+    },
+    {
+      "arc_id": "admitted_provider_select",
+      "from": "resolve_provider_endpoint_plan",
+      "to": "execute_request_and_detect_failure"
+    },
+    {
+      "arc_id": "provider_failover_request",
+      "from": "execute_request_and_detect_failure",
+      "to": "validate_provider_failover_scope"
+    },
+    {
+      "arc_id": "validated_provider_failover",
+      "from": "validate_provider_failover_scope",
+      "to": "adjudicate_provider_failover_plan"
+    }
+  ],
+  "id": "s10-provider-routing",
+  "inputs": [
+    {
+      "id": "provider_select_request",
+      "schema": "Object"
+    }
+  ],
+  "nodes": [
+    {
+      "id": "validate_provider_select_input",
+      "input_selector": {
+        "exclude": [],
+        "include": [],
+        "predicate": null
+      },
+      "inputs": [
+        "provider_select_request"
+      ],
+      "iterator": "Whole",
+      "operator": "humanagent-s10-validate-provider-select-input",
+      "operator_version": "1",
+      "output": {
+        "id": "validated_provider_select",
+        "schema": "Object"
+      },
+      "output_selector": {
+        "exclude": [],
+        "include": [],
+        "predicate": null
+      }
+    },
+    {
+      "id": "resolve_provider_endpoint_plan",
+      "input_selector": {
+        "exclude": [],
+        "include": [],
+        "predicate": null
+      },
+      "inputs": [
+        "validated_provider_select"
+      ],
+      "iterator": "Whole",
+      "operator": "humanagent-s10-resolve-provider-endpoint-plan",
+      "operator_version": "1",
+      "output": {
+        "id": "admitted_provider_select",
+        "schema": "Object"
+      },
+      "output_selector": {
+        "exclude": [],
+        "include": [],
+        "predicate": null
+      }
+    },
+    {
+      "id": "execute_request_and_detect_failure",
+      "input_selector": {
+        "exclude": [],
+        "include": [],
+        "predicate": null
+      },
+      "inputs": [
+        "admitted_provider_select"
+      ],
+      "iterator": "Whole",
+      "operator": "humanagent-s10-execute-request-and-detect-failure",
+      "operator_version": "1",
+      "output": {
+        "id": "provider_failover_request",
+        "schema": "Object"
+      },
+      "output_selector": {
+        "exclude": [],
+        "include": [],
+        "predicate": null
+      }
+    },
+    {
+      "id": "validate_provider_failover_scope",
+      "input_selector": {
+        "exclude": [],
+        "include": [],
+        "predicate": null
+      },
+      "inputs": [
+        "provider_failover_request"
+      ],
+      "iterator": "Whole",
+      "operator": "humanagent-s10-validate-provider-failover-scope",
+      "operator_version": "1",
+      "output": {
+        "id": "validated_provider_failover",
+        "schema": "Object"
+      },
+      "output_selector": {
+        "exclude": [],
+        "include": [],
+        "predicate": null
+      }
+    },
+    {
+      "id": "adjudicate_provider_failover_plan",
+      "input_selector": {
+        "exclude": [],
+        "include": [],
+        "predicate": null
+      },
+      "inputs": [
+        "validated_provider_failover"
+      ],
+      "iterator": "Whole",
+      "operator": "humanagent-s10-adjudicate-provider-failover-plan",
+      "operator_version": "1",
+      "output": {
+        "id": "admitted_provider_failover",
+        "schema": "Object"
+      },
+      "output_selector": {
+        "exclude": [],
+        "include": [],
+        "predicate": null
+      }
+    }
+  ],
+  "outputs": [
+    "admitted_provider_failover"
+  ],
+  "version": "1"
+}

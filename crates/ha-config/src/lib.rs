@@ -136,7 +136,6 @@ mod tests {
             );
         }
         for sub in [
-            SubagentRole::Planner,
             SubagentRole::Reviewer,
             SubagentRole::Auditor,
             SubagentRole::Worker,
@@ -211,7 +210,6 @@ mod tests {
             );
         }
         for sub in [
-            SubagentRole::Planner,
             SubagentRole::Reviewer,
             SubagentRole::Auditor,
             SubagentRole::Worker,
@@ -231,7 +229,6 @@ mod tests {
             crate::op_contract_table::RoleSurfaceMask::IMPLICIT,
             crate::op_contract_table::RoleSurfaceMask::MEMORY,
             crate::op_contract_table::RoleSurfaceMask::AUDITOR,
-            crate::op_contract_table::RoleSurfaceMask::SUB_PLANNER,
             crate::op_contract_table::RoleSurfaceMask::SUB_REVIEWER,
             crate::op_contract_table::RoleSurfaceMask::SUB_AUDITOR,
             crate::op_contract_table::RoleSurfaceMask::SUB_WORKER,
@@ -249,19 +246,6 @@ mod tests {
 
     #[test]
     fn subagent_prompts_are_dedicated_and_enforce_plan_execute_review_loop() {
-        let planner = planner_system_prompt();
-        assert!(planner.contains("mechanical") && planner.contains("writeScope"));
-        assert!(
-            planner.contains("FSM Operator")
-                && planner.contains("enabled_operations")
-                && planner.contains("Behavior Operators")
-                && planner.contains("4-Layer Binary Localization")
-                && planner.contains("blackbox")
-                && planner.contains("严禁防御性编程")
-                && planner.contains("满足最小必要性")
-                && planner.contains("查表方式做状态机与算子引擎"),
-            "planner prompt must enforce FSM/Behavior Operator decomposition, zero defensive programming, minimum necessity, and table-driven engines"
-        );
         let worker = worker_system_prompt();
         assert!(worker.contains("Strict Mechanical Execution") && !worker.contains("Swarm Scheduler"));
         assert!(
@@ -308,13 +292,13 @@ mod tests {
             "internal-collaboration-ticket",
             ha_types::ConsoleAgentRole::Implicit,
         );
-        assert!(implicit_review_skill.contains("两轮仍未收敛时按 `concurrent-dag-scheduling` 升级"));
+        assert!(implicit_review_skill.contains("连续 10 轮仍未收敛时按 `concurrent-dag-scheduling` 升级"));
         let implicit_schedule_skill = builtin_skill_for_role(
             "concurrent-dag-scheduling",
             ha_types::ConsoleAgentRole::Implicit,
         );
-        assert!(implicit_schedule_skill.contains("同一层连续两轮驳回仍未收敛"));
-        assert!(implicit_schedule_skill.contains("CEO 两轮仍未收敛时交人类裁决"));
+        assert!(implicit_schedule_skill.contains("同一层连续 10 轮驳回仍未收敛"));
+        assert!(implicit_schedule_skill.contains("CEO 连续 10 轮仍未收敛时交人类裁决"));
         let implicit_skills = routed_skills_for_agent(ha_types::ConsoleAgentRole::Implicit, None)
             .expect("Implicit role must resolve its runtime skills");
         assert!(implicit_skills.contains(&"concurrent-dag-scheduling"));
@@ -340,13 +324,40 @@ mod tests {
         let implicit = role_system_prompt(ha_types::ConsoleAgentRole::Implicit);
         let shared_prefix = "You are HumanAgent, an autonomous always-on agent running on the native Rust runtime.";
         assert!(ceo.starts_with(&explicit[..explicit.find("## Role:").unwrap()]));
-        assert!(implicit.contains(shared_prefix) && planner.contains(shared_prefix));
+        assert!(implicit.contains(shared_prefix) && worker.contains(shared_prefix));
 
         // Role-specific skill variants resolve cleanly from SKILL_ROLE_VARIANT_TABLE.
         assert!(builtin_skill_for_role("internal-collaboration-ticket", ha_types::ConsoleAgentRole::Explicit).contains("Explicit / CEO 角色版"));
         assert!(builtin_skill_for_role("internal-collaboration-ticket", ha_types::ConsoleAgentRole::Implicit).contains("Implicit 编排角色版"));
         assert!(builtin_skill_for_role("internal-tools", ha_types::ConsoleAgentRole::Explicit).contains("Explicit / CEO 角色版"));
         assert!(builtin_skill_for_role("internal-tools", ha_types::ConsoleAgentRole::Implicit).contains("Implicit 编排角色版"));
+    }
+
+    #[test]
+    fn compact_keep_recent_steps_preserves_zero_and_defaults_old_configs_to_twenty() {
+        let dir = std::env::temp_dir().join(format!("ha-cfg-compact-{}", std::process::id()));
+        fs::create_dir(&dir).unwrap();
+        let load = |toml: &str| {
+            fs::write(dir.join("config.toml"), toml).unwrap();
+            let cfg = resolve_kernel_config(Some(ConfigOverrides {
+                data_root: Some(dir.clone()),
+                ..Default::default()
+            }));
+            serde_json::to_value(cfg).unwrap()
+        };
+        let mut defaults = load("[execution]\n");
+        let zero = load("[execution]\ncompact_keep_recent_steps = 0\n");
+        let custom = load("[execution]\ncompactKeepRecentSteps = 7\ncheckpointIntervalSteps = 30\n");
+        fs::remove_dir_all(&dir).unwrap();
+        assert_eq!(defaults["checkpointIntervalSteps"], 100);
+        assert_eq!(defaults["compactThresholdPercent"], 90);
+        assert_eq!(defaults["compactKeepRecentSteps"], 20);
+        assert_eq!(zero["compactKeepRecentSteps"], 0);
+        assert_eq!(custom["compactKeepRecentSteps"], 7);
+        assert_eq!(custom["checkpointIntervalSteps"], 30);
+        defaults.as_object_mut().unwrap().remove("compactKeepRecentSteps");
+        let old: KernelRuntimeConfig = serde_json::from_value(defaults).unwrap();
+        assert_eq!(serde_json::to_value(old).unwrap()["compactKeepRecentSteps"], 20);
     }
 
     #[test]

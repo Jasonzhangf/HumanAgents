@@ -431,7 +431,7 @@ async fn project_center_api_projects_overview_board_members_graph_and_strict_nee
                 creator_id: Some(implicit.clone()),
                 agent_key: Some(implicit.clone()),
                 initial_owner: Some(implicit.clone()),
-                subagent_role: Some(SubagentRole::Planner),
+                subagent_role: Some(SubagentRole::Reviewer),
                 task_kind: Some(TaskKind::Search),
                 depends_on: vec![failed_upstream.task_id.clone()],
                 ..Default::default()
@@ -749,6 +749,29 @@ async fn project_center_api_projects_overview_board_members_graph_and_strict_nee
     assert_eq!(dead_node["deadProducer"], true);
     assert!(dead_node["recoveryOwner"].as_str().is_some_and(|s| !s.is_empty()));
     assert!(dead_node["waitingReason"].as_str().is_some_and(|s| !s.is_empty()));
+    assert_eq!(dead_node["localDepStatus"], "blocked_dead_upstream");
+    assert_eq!(dead_node["onCriticalPath"], true);
+    assert!(matches!(dead_node["inSocket"].as_str(), Some("critical_dead" | "dep_dead")));
+    assert!(dead_node["semanticTitle"].as_str().is_some_and(|s| !s.is_empty()));
+    assert!(dead_node["semanticRoleLabel"].as_str().is_some_and(|s| !s.is_empty()));
+
+    // Graph also projects semantic decomposition trees, global summary, critical path & edge visualKind
+    let global_summary = &center["graph"]["globalSummary"];
+    assert_eq!(global_summary["globalStatus"], "critical_blocked");
+    assert!(global_summary["totalTrees"].as_u64().unwrap_or(0) >= 2);
+    assert!(global_summary["deadNodes"].as_u64().unwrap_or(0) >= 1);
+    let trees = center["graph"]["trees"].as_array().unwrap();
+    let active_tree = trees
+        .iter()
+        .find(|t| t["rootTaskId"] == root_task.task_id)
+        .expect("root_task tree in graph.trees");
+    assert_eq!(active_tree["globalStatus"], "critical_blocked");
+    assert_eq!(active_tree["isActive"], true);
+    assert!(!active_tree["criticalPathNodeIds"].as_array().unwrap().is_empty());
+    assert!(edges.iter().any(|e| {
+        e["visualKind"] == "critical_dead" && e["onCriticalPath"] == true
+    }));
+
     let closed_hist_node = nodes
         .iter()
         .find(|n| n["taskId"] == closed_stopped_hist.task_id)
@@ -1155,6 +1178,7 @@ async fn memory_audit_tasks_remain_isolated_from_explicit_state_and_project_cent
                     kind: ha_types::DispatchPurposeKind::MemoryAudit,
                     source_task_id: None,
                     target_id: None,
+                    scope_ids: Vec::new(),
                 }),
                 ..Default::default()
             },
@@ -1376,6 +1400,7 @@ async fn project_center_incremental_sections_pagination_wakeup_filter_and_memory
                     kind: ha_types::DispatchPurposeKind::WakeupRelay,
                     source_task_id: None,
                     target_id: None,
+                    scope_ids: Vec::new(),
                 }),
                 ..Default::default()
             },

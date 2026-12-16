@@ -1,0 +1,19 @@
+{
+  "graph": "s11-projection",
+  "labels": {
+    "validate_board_projection_scope": "校验 Board 与 Project Center 读模型投影范围与筛选器",
+    "evaluate_board_projection": "按状态与栏位映射表计算任务看板分组与计数投影",
+    "project_board_and_prepare_bug_view": "聚合运行态任务与 Bug 账本切片并准备问题视图输入",
+    "validate_bug_view_inputs": "校验 Bug 视图投影范围、归档过滤与自动派发门槛输入",
+    "evaluate_bug_view_projection": "按 Bug FSM 与权限操作表投影可执行动作与视图条目",
+    "prepare_project_overview_projection": "按单遍项目指纹短路并装配冷读模型上下文进入 S11ProjectOverview",
+    "index_project_task_topology": "单遍 O(V+E) 索引项目任务树、依赖边与双维状态事实",
+    "adjudicate_overview_and_deliverables": "按 NEEDS_ATTENTION 与 GOAL_STAGE 表合成 Overview、KPI、交付物与四栏看板",
+    "prepare_member_dual_status_projection": "复用已索引项目拓扑进入 S11MemberDualStatus 成员双维状态投影",
+    "aggregate_management_member_load": "聚合管理层成员自持、委派、待验收计数与代表任务双维状态",
+    "rank_execution_member_dual_status": "按活跃优先级对执行层子 Agent 排序去重并投影业务与运行时双状态",
+    "prepare_execution_graph_projection": "复用已索引项目拓扑进入 S11ExecutionGraph 执行图投影",
+    "synthesize_decomposition_and_dep_edges": "合成任务拆解边、上游依赖等待边、语义摘要标签与启动期精简诊断图",
+    "compute_critical_path_and_audit_overlay": "计算每棵任务树关键路径、插槽视觉态与死上游深度审计覆盖层"
+  }
+}

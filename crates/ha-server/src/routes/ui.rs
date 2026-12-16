@@ -377,6 +377,159 @@ pub fn serve_static_with_cache(
     }
 }
 
+#[derive(Clone)]
+struct CachedStaticAsset {
+    stamp: (u64, u128),
+    etag: String,
+    bytes: axum::body::Bytes,
+}
+
+#[derive(Clone)]
+struct CachedBundleCheck {
+    checked_at: std::time::Instant,
+    ui_root: PathBuf,
+    manifest_stamp: Option<(u64, u128)>,
+    app_js_stamp: Option<(u64, u128)>,
+    result: UiBundleCheck,
+}
+
+/// AppState-owned static asset & bundle integrity cache (zero process-global static state).
+#[derive(Default)]
+pub struct UiStaticCache {
+    assets: std::sync::RwLock<std::collections::HashMap<PathBuf, CachedStaticAsset>>,
+    bundle_check: std::sync::RwLock<Option<CachedBundleCheck>>,
+}
+
+fn local_file_stamp(path: &std::path::Path) -> Option<(u64, u128)> {
+    let meta = fs::metadata(path).ok()?;
+    if !meta.is_file() {
+        return None;
+    }
+    let nanos = meta
+        .modified()
+        .ok()
+        .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
+        .map(|d| d.as_nanos())
+        .unwrap_or(0);
+    Some((meta.len(), nanos))
+}
+
+impl UiStaticCache {
+    pub fn verify_ui_bundle_cached(&self, ui_root: &std::path::Path) -> UiBundleCheck {
+        const BUNDLE_VERIFY_TTL: std::time::Duration = std::time::Duration::from_secs(3);
+        let manifest_stamp = local_file_stamp(&ui_root.join("ui-version.json"));
+        let app_js_stamp = local_file_stamp(&ui_root.join("app.js"));
+        {
+            let guard = self.bundle_check.read().unwrap_or_else(|e| e.into_inner());
+            if let Some(ref cached) = *guard {
+                if cached.ui_root == ui_root
+                    && cached.manifest_stamp == manifest_stamp
+                    && cached.app_js_stamp == app_js_stamp
+                    && cached.result.ok
+                    && cached.checked_at.elapsed() < BUNDLE_VERIFY_TTL
+                {
+                    return cached.result.clone();
+                }
+            }
+        }
+        let check = verify_ui_bundle(ui_root);
+        if check.ok {
+            let mut guard = self.bundle_check.write().unwrap_or_else(|e| e.into_inner());
+            *guard = Some(CachedBundleCheck {
+                checked_at: std::time::Instant::now(),
+                ui_root: ui_root.to_path_buf(),
+                manifest_stamp,
+                app_js_stamp,
+                result: check.clone(),
+            });
+        }
+        check
+    }
+
+    pub fn serve_static_cached(
+        &self,
+        ui_root: &std::path::Path,
+        file: &str,
+        content_type: &'static str,
+        req_headers: Option<&HeaderMap>,
+        allow_etag_cache: bool,
+    ) -> Response {
+        const MAX_IN_MEM_ASSET_BYTES: u64 = 4 * 1024 * 1024;
+        let full = ui_root.join(file);
+        let Some(stamp) = local_file_stamp(&full) else {
+            return (StatusCode::NOT_FOUND, "not found").into_response();
+        };
+        if stamp.0 > MAX_IN_MEM_ASSET_BYTES {
+            let root_buf = ui_root.to_path_buf();
+            return serve_static_with_cache(&root_buf, file, content_type, req_headers, allow_etag_cache);
+        }
+        let mtime_secs = (stamp.1 / 1_000_000_000) as u64;
+        let computed_etag = format!("W/\"{:x}-{:x}\"", stamp.0, mtime_secs);
+        if allow_etag_cache {
+            if let Some(hdrs) = req_headers {
+                if let Some(inm) = hdrs.get(header::IF_NONE_MATCH).and_then(|v| v.to_str().ok()) {
+                    if inm.trim() == computed_etag.as_str() {
+                        return (
+                            StatusCode::NOT_MODIFIED,
+                            [
+                                (header::ETAG, computed_etag),
+                                (header::CACHE_CONTROL, "no-cache, must-revalidate".to_string()),
+                            ],
+                        )
+                            .into_response();
+                    }
+                }
+            }
+        }
+        let asset = {
+            let guard = self.assets.read().unwrap_or_else(|e| e.into_inner());
+            guard
+                .get(&full)
+                .filter(|a| a.stamp == stamp)
+                .cloned()
+        };
+        let asset = match asset {
+            Some(hit) => hit,
+            None => {
+                let Ok(raw) = fs::read(&full) else {
+                    return (StatusCode::NOT_FOUND, "not found").into_response();
+                };
+                let built = CachedStaticAsset {
+                    stamp,
+                    etag: computed_etag,
+                    bytes: axum::body::Bytes::from(raw),
+                };
+                let mut guard = self.assets.write().unwrap_or_else(|e| e.into_inner());
+                if guard.len() >= 256 && !guard.contains_key(&full) {
+                    guard.clear();
+                }
+                guard.insert(full, built.clone());
+                built
+            }
+        };
+        if allow_etag_cache {
+            (
+                [
+                    (header::CONTENT_TYPE, content_type.to_string()),
+                    (header::ETAG, asset.etag),
+                    (header::CACHE_CONTROL, "no-cache, must-revalidate".to_string()),
+                ],
+                asset.bytes,
+            )
+                .into_response()
+        } else {
+            (
+                [
+                    (header::CONTENT_TYPE, content_type),
+                    (header::CACHE_CONTROL, "no-cache, no-store, must-revalidate"),
+                ],
+                asset.bytes,
+            )
+                .into_response()
+        }
+    }
+}
+
 pub async fn serve_index(State(st): State<AppState>, headers: HeaderMap) -> Response {
     let Some(ref ui_root) = st.ui_root else {
         return Json(build_daemon_meta(&st.runtime, st.auth.as_ref(), true)).into_response();
@@ -384,7 +537,7 @@ pub async fn serve_index(State(st): State<AppState>, headers: HeaderMap) -> Resp
     if !ui_root.join("index.html").exists() {
         return Json(build_daemon_meta(&st.runtime, st.auth.as_ref(), true)).into_response();
     }
-    let check = verify_ui_bundle(ui_root);
+    let check = st.ui_cache.verify_ui_bundle_cached(ui_root);
     if !check.ok {
         return (
             StatusCode::SERVICE_UNAVAILABLE,
@@ -396,21 +549,21 @@ pub async fn serve_index(State(st): State<AppState>, headers: HeaderMap) -> Resp
         )
             .into_response();
     }
-    serve_static_with_cache(ui_root, "index.html", "text/html; charset=utf-8", Some(&headers), false)
+    st.ui_cache.serve_static_cached(ui_root, "index.html", "text/html; charset=utf-8", Some(&headers), false)
 }
 
 pub async fn serve_app_js(State(st): State<AppState>, headers: HeaderMap) -> Response {
     let Some(ref ui_root) = st.ui_root else {
         return (StatusCode::NOT_FOUND, "headless daemon: UI is decoupled").into_response();
     };
-    serve_static_with_cache(ui_root, "app.js", "application/javascript; charset=utf-8", Some(&headers), true)
+    st.ui_cache.serve_static_cached(ui_root, "app.js", "application/javascript; charset=utf-8", Some(&headers), true)
 }
 
 pub async fn serve_styles_css(State(st): State<AppState>, headers: HeaderMap) -> Response {
     let Some(ref ui_root) = st.ui_root else {
         return (StatusCode::NOT_FOUND, "headless daemon: UI is decoupled").into_response();
     };
-    serve_static_with_cache(ui_root, "styles.css", "text/css; charset=utf-8", Some(&headers), true)
+    st.ui_cache.serve_static_cached(ui_root, "styles.css", "text/css; charset=utf-8", Some(&headers), true)
 }
 
 pub async fn serve_ui_fallback(
@@ -450,7 +603,7 @@ pub async fn serve_ui_fallback(
     } else {
         "application/octet-stream"
     };
-    serve_static_with_cache(ui_root, raw_path, content_type, Some(&headers), true)
+    st.ui_cache.serve_static_cached(ui_root, raw_path, content_type, Some(&headers), true)
 }
 
 /// Serves Android / client OTA update artifacts (`latest.json`, `*.apk`) from `<data_root>/updates/`.

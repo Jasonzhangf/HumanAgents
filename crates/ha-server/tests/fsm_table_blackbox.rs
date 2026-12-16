@@ -191,6 +191,53 @@ async fn http_engineering_close_requires_delivery_before_any_success_write() {
 }
 
 #[tokio::test]
+async fn task_journal_projects_input_sources_without_rewriting_old_records() {
+    let srv = boot_real_server().await;
+    let task = srv.rt.create_task(
+        TaskCreateInput {
+            title: "Journal projection".into(),
+            directive: "read inputs".into(),
+            agent_key: Some(ha_types::DEFAULT_CEO_AGENT_KEY.into()),
+            ..Default::default()
+        },
+        false,
+        CreateTrustLevel::Internal,
+    ).unwrap().snapshot;
+    let cases = [
+        (json!({"source": "user"}), "user", true, "用户输入 / 补充"),
+        (json!({"source": "swarm_directed"}), "swarm_directed", false, "Agent 定向任务指令"),
+        (json!({"source": "swarm_board", "isSteer": true}), "swarm_board", false, "Swarm Board 通知"),
+        (json!({"source": "comm_send", "deliveryEventId": format!("board:root:7:{}", task.task_id)}), "swarm_board", false, "Swarm Board 通知"),
+        (json!({"isAnswer": true}), "answer", true, "用户选择 / 回答"),
+        (json!({"isSteer": true}), "steer", true, "用户 Steer 转向"),
+        (json!({}), "legacy_untagged", false, "任务输入 / 唤醒"),
+    ];
+    let path = srv.rt.store.journal_path(&task.task_id);
+    for (input, ..) in &cases {
+        let mut data: BTreeMap<String, Value> = serde_json::from_value(input.clone()).unwrap();
+        data.insert("text".into(), json!("identical body"));
+        srv.rt.store.append(&path, "task.input", data).unwrap();
+    }
+    let before = fs::read(&path).unwrap();
+    let client = reqwest::Client::builder().no_proxy().build().unwrap();
+    for (suffix, field) in [("/journal", "entries"), ("", "journal")] {
+        let body: Value = client.get(format!("{}/api/tasks/{}{}", srv.base, task.task_id, suffix))
+            .send().await.unwrap().error_for_status().unwrap().json().await.unwrap();
+        let inputs = body[field].as_array().unwrap().iter()
+            .filter(|entry| entry["kind"] == "task.input").collect::<Vec<_>>();
+        assert_eq!(inputs.len(), cases.len());
+        for (input, (_, source, human, label)) in inputs.into_iter().zip(&cases) {
+            let data = &input["data"];
+            assert_eq!(data["source"], *source);
+            assert_eq!(data["isHumanOrigin"], *human);
+            assert_eq!(data["uiTagLabel"], *label);
+            assert_eq!(data["text"], "identical body");
+        }
+    }
+    assert_eq!(fs::read(&path).unwrap(), before);
+}
+
+#[tokio::test]
 async fn http_task_list_preserves_current_review_and_rejects_missing_proof() {
     let srv = boot_real_server().await;
     let root = srv.dir.join("review-projection-project");
@@ -658,8 +705,8 @@ async fn blackbox_http_task_and_bug_fsm_tables_enforce_legal_illegal_and_unknown
     assert_eq!(mat_code, StatusCode::OK, "GET /api/system/approval-matrix must succeed: {mat_body}");
     assert_eq!(mat_body["ok"], true);
     assert!(
-        mat_body["roleScopeAndTools"].as_array().is_some_and(|a| a.len() == 12),
-        "roleScopeAndTools must cover all 12 RoleProfileId entries"
+        mat_body["roleScopeAndTools"].as_array().is_some_and(|a| a.len() == 11),
+        "roleScopeAndTools must cover all 11 RoleProfileId entries"
     );
     assert!(
         mat_body["authorityRules"].as_array().is_some_and(|a| !a.is_empty()),
@@ -681,25 +728,50 @@ async fn blackbox_http_task_and_bug_fsm_tables_enforce_legal_illegal_and_unknown
     assert_eq!(dag_res.status(), StatusCode::OK);
     let dag_body: Value = dag_res.json().await.unwrap();
     assert_eq!(dag_body["ok"], true);
+    assert_eq!(dag_body["engine"], "typed_composite_chip_sese_v2");
+    assert_eq!(dag_body["compiler"], "appsdk_chip_compiler");
     let dag_tables = dag_body["tables"].as_array().expect("dag tables array");
-    assert!(dag_tables.iter().any(|t| {
-        t["id"] == "tool_exec_gate"
-            && t["mermaid"]
-                .as_str()
-                .is_some_and(|m| m.contains("flowchart TD"))
-    }));
-    assert!(dag_tables.iter().any(|t| {
-        t["id"] == "task_create_dispatch"
-            && t["mermaid"]
-                .as_str()
-                .is_some_and(|m| m.contains("persist_and_register_worktree"))
-    }));
-    assert!(dag_tables.iter().any(|t| {
-        t["id"] == "task_wakeup"
-            && t["mermaid"]
-                .as_str()
-                .is_some_and(|m| m.contains("reopen_terminal"))
-    }));
+    assert!(dag_tables.is_empty(), "legacy runtime DagTable registry must be empty after S1-S9 convergence");
+    let subject_chips = dag_body["subjectChips"]
+        .as_array()
+        .expect("subjectChips array");
+    assert_eq!(subject_chips.len(), 32);
+    for expected in [
+        "S1PolicyGovernance",
+        "S1WorkspaceCreate",
+        "S4TaskCreateAdmission",
+        "S4TaskCloseTurn",
+        "S5ToolExecGate",
+        "S5ToolSandboxPlan",
+        "S6EscalationTriage",
+        "S6ChatIntakeRoute",
+        "S7WatchdogSweep",
+        "S8MemorySettlement",
+        "S9QqbotInbound",
+        "S10ProviderSelect",
+        "S10ProviderFailover",
+        "S11BoardProjection",
+        "S11BugViewProjection",
+        "S11ProjectOverview",
+        "S11MemberDualStatus",
+        "S11ExecutionGraph",
+    ] {
+        assert!(
+            subject_chips.iter().any(|c| {
+                c["name"] == expected
+                    && c["mermaid"]
+                        .as_str()
+                        .is_some_and(|m| m.contains("flowchart TD"))
+                    && c["graph"]["nodes"]
+                        .as_array()
+                        .is_some_and(|nodes| !nodes.is_empty())
+                    && c["graph"]["edges"]
+                        .as_array()
+                        .is_some_and(|edges| !edges.is_empty())
+            }),
+            "missing subjectChip or compiler graph for {expected} in /api/system/dag-tables"
+        );
+    }
 
     // Dynamically modify runtime permission policy table without restart
     let put_ok = client
@@ -1060,7 +1132,7 @@ async fn blackbox_http_task_and_bug_fsm_tables_enforce_legal_illegal_and_unknown
         .unwrap();
     let policies = mat2["swarmRolePolicies"].as_array().unwrap();
     for (role, human) in [("ceo", true), ("explicit", true), ("implicit", false),
-                          ("planner", false), ("worker", false), ("reviewer", false)] {
+                          ("worker", false), ("reviewer", false)] {
         let mut rows = policies.iter().filter(|p| p["id"] == role);
         let routes = &rows.next().expect("role policy")["approvalRoutes"];
         assert!(rows.next().is_none(), "duplicate policy for {role}");

@@ -47,22 +47,28 @@ pub async fn get_bugs(
     let offset = q.offset.unwrap_or(0);
     let query = q.q.unwrap_or_default();
     let (bugs, total, has_more, auto_dispatch_status) = tokio::task::spawn_blocking(move || {
-        let mut matched: Vec<_> = rt
-            .search_bugs(pid.as_deref(), &query, kind, include_closed)
-            .into_iter()
-            .filter(|b| match status_group.as_deref() {
-                Some("active") | Some("open") => !b.status.is_closed_like(),
-                Some("closed") => b.status.is_closed_like(),
-                _ => true,
-            })
-            .collect();
-        let total = matched.len();
-        let iter = matched.drain(..).skip(offset);
-        let bugs: Vec<Value> = match limit {
-            Some(lim) => iter.take(lim).map(|b| enrich_bug_json(&b)).collect(),
-            None => iter.map(|b| enrich_bug_json(&b)).collect(),
+        let view = rt
+            .project_bug_view(
+                pid.as_deref(),
+                kind,
+                include_closed,
+                status_group.as_deref(),
+                &query,
+                limit,
+                offset,
+            )
+            .ok();
+        let (bugs, total, has_more) = match view {
+            Some(admitted) => {
+                let bugs: Vec<Value> = admitted
+                    .items
+                    .into_iter()
+                    .map(|item| super::attach_available_ops(json!(item.bug), item.operations))
+                    .collect();
+                (bugs, admitted.total_matched, admitted.has_more)
+            }
+            None => (Vec::new(), 0, false),
         };
-        let has_more = offset.saturating_add(bugs.len()) < total;
         let status = rt.get_auto_dispatch_status_map();
         (bugs, total, has_more, status)
     })

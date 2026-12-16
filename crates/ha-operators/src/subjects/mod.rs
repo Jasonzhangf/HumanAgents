@@ -1,0 +1,108 @@
+//! First-class Subject operators composed as typed `CompositeChip`s.
+//!
+//! All 32 Subject chips are validated at compile time by
+//! `#[appsdk_chip_compiler::compile_chips(typed)]` and `pipeline_runtime::ontology::StaticChain`.
+//!
+//! A disconnected or mismatched port name fails to compile:
+//! ```compile_fail
+//! use appsdk_chip_compiler::compile_chips;
+//! use pipeline_runtime::ontology::{Chip, CompositeChip, Effect, StaticChain};
+//!
+//! fn step_a(_: &(), x: u32) -> Result<u32, String> { Ok(x + 1) }
+//! fn step_b(_: &(), x: u32) -> Result<u64, String> { Ok(u64::from(x)) }
+//!
+//! #[compile_chips(typed)]
+//! fn broken_port_wiring() -> impl CompositeChip<(), u32, u64> {
+//!     StaticChain::bind_chips(
+//!         "BrokenPort",
+//!         "in_u32",
+//!         "out_u64",
+//!         [
+//!             Chip::new("StepA", "in_u32", "mid_a", Effect::Pure, step_a),
+//!             Chip::new("StepB", "wrong_mid", "out_u64", Effect::Pure, step_b),
+//!         ],
+//!     )
+//! }
+//! let _ = broken_port_wiring();
+//! ```
+//!
+//! An adjacent Rust output/input type mismatch also fails to compile:
+//! ```compile_fail
+//! use appsdk_chip_compiler::compile_chips;
+//! use pipeline_runtime::ontology::{Chip, CompositeChip, Effect, StaticChain};
+//!
+//! fn step_a(_: &(), x: u32) -> Result<u32, String> { Ok(x + 1) }
+//! fn step_b(_: &(), s: String) -> Result<usize, String> { Ok(s.len()) }
+//!
+//! #[compile_chips(typed)]
+//! fn broken_type_wiring() -> impl CompositeChip<(), u32, usize> {
+//!     StaticChain::bind_chips(
+//!         "BrokenType",
+//!         "in_u32",
+//!         "out_len",
+//!         [
+//!             Chip::new("StepA", "in_u32", "mid", Effect::Pure, step_a),
+//!             Chip::new("StepB", "mid", "out_len", Effect::Pure, step_b),
+//!         ],
+//!     )
+//! }
+//! let _ = broken_type_wiring();
+//! ```
+pub mod s1_governance;
+pub mod s2_archive;
+pub mod s3_commitment;
+pub mod s4_execution;
+pub mod s5_tool_sandbox;
+pub mod s5_turn_verification;
+pub mod s6_escalation_intake;
+pub mod s7_patrol_telemetry;
+pub mod s8_knowledge_design;
+pub mod s9_edge_channels;
+pub mod s10_provider_routing;
+pub mod s11_project_center;
+pub mod s11_projection;
+
+#[cfg(test)]
+mod tests {
+    use core::mem::size_of;
+    use ha_types::{
+        BoardProjectionRequest, BugRecord, BugViewProjectionRequest, ChatIntakeRouteRequest,
+        CloseTurnRequest, ProviderFailoverRequest, ProviderSelectRequest, TaskSnapshot,
+        TicketRecord,
+    };
+
+    #[test]
+    fn chip_spec_hot_port_size_bounds() {
+        let task_sz = size_of::<TaskSnapshot>();
+        let bug_sz = size_of::<BugRecord>();
+        let ticket_sz = size_of::<TicketRecord>();
+
+        let sizes = [
+            ("BugTransitionRequest", size_of::<super::s2_archive::BugTransitionRequest>(), bug_sz.min(128)),
+            ("BugDispatchRequest", size_of::<super::s2_archive::BugDispatchRequest>(), bug_sz.min(32)),
+            ("TicketSettlementRequest", size_of::<super::s3_commitment::TicketSettlementRequest>(), ticket_sz.min(448)),
+            ("TaskWakeupRequest", size_of::<super::s4_execution::TaskWakeupRequest>(), 192),
+            ("TaskMutationRequest", size_of::<super::s4_execution::TaskMutationRequest>(), 256),
+            ("CloseTurnRequest", size_of::<CloseTurnRequest>(), task_sz.min(1152)),
+            ("ToolSandboxRequest", size_of::<super::s5_tool_sandbox::ToolSandboxRequest>(), 64),
+            ("EscalationTriageRequest", size_of::<super::s6_escalation_intake::EscalationTriageRequest>(), 384),
+            ("ChatIntakeRouteRequest", size_of::<ChatIntakeRouteRequest>(), 256),
+            ("QqbotInboundRequest", size_of::<super::s9_edge_channels::QqbotInboundRequest>(), 384),
+            ("ProviderSelectRequest", size_of::<ProviderSelectRequest>(), 384),
+            ("ProviderFailoverRequest", size_of::<ProviderFailoverRequest>(), 256),
+            ("BoardProjectionRequest", size_of::<BoardProjectionRequest>(), 256),
+            ("BugViewProjectionRequest", size_of::<BugViewProjectionRequest>(), 256),
+            ("ProjectOverviewRequest", size_of::<super::s11_project_center::ProjectOverviewRequest>(), 64),
+            ("ProjectMemberStatusRequest", size_of::<super::s11_project_center::ProjectMemberStatusRequest>(), 64),
+            ("ProjectExecutionGraphRequest", size_of::<super::s11_project_center::ProjectExecutionGraphRequest>(), 64),
+        ];
+
+        for (name, sz, ceiling) in sizes {
+            eprintln!("chip_spec_hot_port_size_bounds: {name} = {sz} bytes (ceiling <= {ceiling})");
+            assert!(
+                sz <= ceiling,
+                "{name} ({sz} bytes) exceeded compact hot-port ceiling ({ceiling} bytes); move heavy snapshots/collections into &C"
+            );
+        }
+    }
+}

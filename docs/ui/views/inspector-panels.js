@@ -18,6 +18,7 @@ import {
 import { renderMarkdown } from '../operators/checkpoint-view.js';
 import { deferIfEditing } from '../operators/render-guard.js';
 import { commitUiStateDelta } from '../operators/ui-state-dag.js';
+import { runUiEffect } from '../operators/ui-effect-table.js';
 import {
   applyUiNavTransition,
   captureNavGuard,
@@ -40,6 +41,7 @@ import {
   resolveAutoDispatchPhaseMeta,
   resolveBugStatusLabel,
   resolveDesignQueryScope,
+  resolveJournalStreamState,
   resolveTaskCardStatusClass,
   resolveTicketCardClass,
   resolveTicketKindFormMeta,
@@ -52,9 +54,6 @@ import {
 import { renderCheckpoint3LayerItem } from '../components/win-tree.js';
 import { renderTaskCardHtml } from '../components/task-card.js';
 import { formatTaskTrackingBadge } from '../components/status-badge.js';
-import { renderBoardView } from './board-view.js';
-import { renderBrowserView, stopBrowserStreamLoop } from './browser-view.js';
-import { renderDesignView, refreshDesignView } from './design-view.js';
 import { renderProjectCenterOverview } from './project-overview.js';
 import { buildTaskJournalStreamView } from './session/message-list.js';
 import {
@@ -197,6 +196,12 @@ async function loadOptionalViewModule(spec) {
   return _optionalViewModules.get(spec);
 }
 
+function stopLoadedBrowserStreamLoop() {
+  const p = _optionalViewModules.get('./browser-view.js');
+  if (!p) return;
+  void p.then((m) => m?.stopBrowserStreamLoop?.()).catch(() => {});
+}
+
 export { syncProjectCenterTabBar, syncSplitShellVisibility };
 
 function syncHeaderTitleForActivePanel() {
@@ -219,7 +224,7 @@ export function closePanel(els) {
     return;
   }
   stopAutoDispatchCountdownLoop();
-  stopBrowserStreamLoop();
+  stopLoadedBrowserStreamLoop();
   state.activePanel = null;
   state.projectCenterExpanded = false;
   state.mobileActivePane = 'session';
@@ -431,8 +436,8 @@ async function renderTracePanel({ targetTaskId, isPanelCurrent, els: { sidePanel
   if (taskRes?.aborted || journalRes?.aborted || (isPanelCurrent && !isPanelCurrent()) || sidePanelEl.classList.contains('hidden')) return;
   const task = taskRes?.task || (state.allTasks || []).find((t) => t.taskId === targetTaskId) || { taskId: targetTaskId, title: targetTaskId, status: 'running' };
   const entries = Array.isArray(journalRes?.entries) ? journalRes.entries : [];
-  const { rowsHtml, metaText, liveModel, liveProv } = buildTaskJournalStreamView(task, entries, { readOnly: true });
-  const isLive = isTaskLive(task);
+  const { rowsHtml, metaText, metaHtml, liveModel, liveProv, streamState } = buildTaskJournalStreamView(task, entries, { readOnly: true });
+  const isLive = streamState.isStreaming;
   panelTitleEl.textContent = task.title ? `${task.title}` : `推理过程 · ${targetTaskId}`;
   const actorBadge = task.title || formatOwnerLabel(task.currentOwner || task.agentKey || '');
   const modelLabel = liveModel
@@ -440,8 +445,8 @@ async function renderTracePanel({ targetTaskId, isPanelCurrent, els: { sidePanel
     : (task.modelOverride || task.providerId || '');
   const zoneSectionHtml = `<div class="${isLive ? 'live-timeline-card' : 'stable-timeline-card'}">
     <div class="live-zone-head"${isLive ? '' : ' style="opacity:0.85;"'}>
-      ${isLive ? '<span class="pulse-dot"></span>' : ''}
-      <span>${isLive ? 'Live 区 · 正在推理' : 'Stable 区 · 已收拢'}：${esc(actorBadge)}${modelLabel ? ` (${esc(modelLabel)})` : ''}</span>
+      ${streamState.showPulse ? '<span class="pulse-dot"></span>' : ''}
+      <span>${esc(streamState.traceZoneLabel)}：${esc(actorBadge)}${modelLabel ? ` (${esc(modelLabel)})` : ''}</span>
     </div>
     ${renderTaskCardHtml(task, false, { expandLatestSummary: true, allowUserAction: false })}
   </div>`;
@@ -449,12 +454,12 @@ async function renderTracePanel({ targetTaskId, isPanelCurrent, els: { sidePanel
   if (!state.liveStreamOpenFolds) state.liveStreamOpenFolds = new Set();
   const openFolds = state.liveStreamOpenFolds;
   panelContentEl.innerHTML = `
-    <div class="trace-rich-shell" data-trace-task="${esc(targetTaskId)}" style="display:flex;flex-direction:column;gap:10px;">
+    <div class="trace-rich-shell" data-trace-task="${esc(targetTaskId)}" data-stream-state="${esc(streamState.key)}" style="display:flex;flex-direction:column;gap:10px;">
       ${zoneSectionHtml}
       <details class="task-live-stream" open>
         <summary class="live-stream-head">
-          <span>${isLive ? '执行过程（实时）' : '执行过程（已收拢）'}</span>
-          <span class="muted live-stream-meta">${esc(metaText)}</span>
+          <span class="live-stream-title">${streamState.showPulse ? '<span class="pulse-dot"></span>' : ''}<span>${esc(streamState.traceTitle)}</span></span>
+          <span class="muted live-stream-meta">${metaHtml || esc(metaText)}</span>
           <span class="live-stream-fold-hint" aria-hidden="true"></span>
         </summary>
         <div class="live-stream-list">${rowsHtml}</div>
@@ -551,7 +556,13 @@ async function renderTicketsPanel({ agent, proj, taskId, isPanelCurrent, targetT
     : { scopeKey: ticketScopeKey, tickets: [], closedTicketsTotal: 0, closedLoaded: 0, ticketsHasMore: false };
   const pageLimit = 25;
   const reqOffset = isLoadMore ? slice.closedLoaded : 0;
-  const agentState = await apiClient.getAgentState(agent.key, { ticketsLimit: pageLimit, ticketsOffset: reqOffset });
+  const agentState = await apiClient.getAgentState(agent.key, {
+    completedLimit: 0,
+    includeInbox: false,
+    includeTickets: true,
+    ticketsLimit: pageLimit,
+    ticketsOffset: reqOffset,
+  });
   if (agentState?.aborted || (isPanelCurrent && !isPanelCurrent()) || state.activePanel !== 'tickets') return;
   const isClosedTkt = (tk) => isTicketDone(tk) || isTicketFailed(tk);
   const incomingTickets = Array.isArray(agentState?.tickets) ? agentState.tickets : [];
@@ -1234,6 +1245,7 @@ async function renderInboxPanel({ agent, agentState, sessionHeader, taskId, targ
 }
 
 async function renderPatrolPanel({ agent, proj, sessionHeader, taskId, isPanelCurrent, targetTitleEl, targetContentEl, els }) {
+  const patrolHeader = sessionHeader || `<div class="sub-card"><strong>当前寻址</strong><span class="agent-addr-pill">${esc(resolveAgentAddress(agent.key, state))}</span></div>`;
   const globalProj = (state.globalProjects || [])[0] || null;
   const globalProjId = globalProj?.id || '';
   const ceoAgentKey = globalProj?.agents?.find((a) => a.role === 'ceo')?.key || globalProj?.agents?.[0]?.key || '';
@@ -1283,7 +1295,7 @@ async function renderPatrolPanel({ agent, proj, sessionHeader, taskId, isPanelCu
 
   if (deferIfEditing(targetContentEl, () => { void openPanel('patrol', taskId, els); })) return;
   targetContentEl.innerHTML = [
-    sessionHeader,
+    patrolHeader,
     '<div style="display:flex;gap:8px;flex-wrap:wrap;margin-bottom:8px;"><button type="button" class="send-btn" id="patrol-chat-create-btn">通过显式 Agent 对话创建</button><button type="button" class="subtle-btn" id="patrol-form-toggle-btn">+ 直接配置巡检</button></div>',
     `<form id="patrol-create-form" class="sub-card hidden" style="display:flex;flex-direction:column;gap:8px;margin-bottom:10px;">
       <strong>新建定时巡检任务</strong>
@@ -1507,18 +1519,19 @@ function buildProjectCenterCallbacks({ proj, agent, center, els }) {
   const openAgentSession = (agentKey, taskId = null) => {
     const nextAgentKey = agentKey || agent?.key || state.agentKey;
     const nextTaskId = taskId || null;
-    if (nextAgentKey && (nextAgentKey !== state.agentKey || nextTaskId !== state.selectedTaskId)) {
-      applyUiNavTransition(state, nextTaskId ? 'enter_implicit_session' : 'open_agent_session', {
-        agentKey: nextAgentKey,
-        projId: projectId,
-        taskId: nextTaskId,
-        keepRemoteNode: Boolean(state.activeNodeId),
-        mobilePane: 'session',
-      });
-      window.dispatchEvent(new CustomEvent('ha:request-session-refresh', { detail: { agentKey: nextAgentKey, taskId: nextTaskId } }));
-    } else if (state.activePanel) {
-      state.activePanel = null;
-    }
+    if (!nextAgentKey) return;
+    document.getElementById('ha-standalone-task-detail-drawer')?.remove();
+    els.sidePanelEl?.classList.add('hidden');
+    applyUiNavTransition(state, nextTaskId ? 'enter_implicit_session' : 'drill_agent_session', {
+      agentKey: nextAgentKey,
+      projId: projectId,
+      taskId: nextTaskId,
+      keepRemoteNode: Boolean(state.activeNodeId),
+      mobilePane: 'session',
+    });
+    const chatFeedEl = document.getElementById('chat-feed');
+    if (chatFeedEl) delete chatFeedEl.dataset.lastHtml;
+    window.dispatchEvent(new CustomEvent('ha:request-session-refresh', { detail: { agentKey: nextAgentKey, taskId: nextTaskId } }));
     syncSplitShellVisibility(els);
   };
 
@@ -1539,6 +1552,18 @@ function buildProjectCenterCallbacks({ proj, agent, center, els }) {
     syncSplitShellVisibility(els);
   };
 
+  const onAuditDeadUpstream = async ({ projectId: reqProjId, taskIds = [], focus = '' } = {}) => {
+    const pid = reqProjId || projectId;
+    return runUiEffect('project.audit_dead_upstream', { projectId: pid, taskIds, focus }, {
+      refreshAll: () => {
+        refreshCenter();
+        window.dispatchEvent(new CustomEvent('ha:request-session-refresh', {
+          detail: { agentKey: state.agentKey, taskId: state.selectedTaskId },
+        }));
+      },
+    });
+  };
+
   return {
     // Primary #32 callback contract
     openTaskDetail,
@@ -1552,6 +1577,7 @@ function buildProjectCenterCallbacks({ proj, agent, center, els }) {
     openApprovalInbox,
     refreshCenter,
     closeDrawer,
+    onAuditDeadUpstream,
     // #31 compatibility aliases
     onSelectTask: openTaskDetail,
     onOpenBoard: openScopedBoard,
@@ -1788,17 +1814,23 @@ const INSPECTOR_PANEL_TABLE = Object.freeze({
   members: Object.freeze({ render: renderMembersPanel }),
   graph: Object.freeze({ render: renderGraphPanel }),
   browser: Object.freeze({
-    render: async ({ targetTitleEl, targetContentEl }) => {
+    render: async ({ isPanelCurrent, targetTitleEl, targetContentEl }) => {
       targetTitleEl.textContent = '浏览器串流与人工接管';
-      if (!targetContentEl.querySelector('.browser-stream-shell')) await renderBrowserView(targetContentEl);
+      if (!targetContentEl.querySelector('.browser-stream-shell')) {
+        const mod = await loadOptionalViewModule('./browser-view.js');
+        if (isPanelCurrent && !isPanelCurrent()) return;
+        if (typeof mod?.renderBrowserView === 'function') await mod.renderBrowserView(targetContentEl);
+      }
     },
   }),
   design: Object.freeze({
-    render: async ({ proj, agent, taskId, isSameMainTab, targetTitleEl, targetContentEl, els }) => {
+    render: async ({ proj, agent, taskId, isPanelCurrent, isSameMainTab, targetTitleEl, targetContentEl, els }) => {
       const target = taskId && typeof taskId === 'object' ? taskId : {};
       const pid = proj?.id || state.projId || 'global';
       const listProjectId = resolveDesignQueryScope(agent, pid);
       targetTitleEl.textContent = 'Design · 多模型协同设计群聊';
+      const mod = await loadOptionalViewModule('./design-view.js');
+      if (isPanelCurrent && !isPanelCurrent()) return;
       const existingShell = targetContentEl.querySelector('.design-shell');
       const projectKey = listProjectId || 'global';
       if (
@@ -1808,26 +1840,28 @@ const INSPECTOR_PANEL_TABLE = Object.freeze({
         && !target.designId
         && !target.filter
       ) {
-        await refreshDesignView();
+        await mod?.refreshDesignView?.();
         return;
       }
-      await renderDesignView(targetContentEl, proj, {
-        listProjectId,
-        filter: target.filter || '',
-        designId: target.designId || '',
-        projectId: target.projectId || '',
-        openTrace: (tid) => openPanel('trace', tid, els),
-        openDoc: (docPath, session) => {
-          const ownerProjectId = session?.projectId || pid;
-          const ownerProject = [
-            ...(state.globalProjects || []),
-            ...(state.workspaces || []).flatMap((w) => w.projects || []),
-          ].find((p) => p.id === ownerProjectId);
-          const cwd = ownerProject?.cwd || (session?.projectId ? '' : proj?.cwd || '');
-          return openPanel('doc', { path: docPath, cwd }, els);
-        },
-        openTab: (panelKind) => openPanel(panelKind, null, els),
-      });
+      if (typeof mod?.renderDesignView === 'function') {
+        await mod.renderDesignView(targetContentEl, proj, {
+          listProjectId,
+          filter: target.filter || '',
+          designId: target.designId || '',
+          projectId: target.projectId || '',
+          openTrace: (tid) => openPanel('trace', tid, els),
+          openDoc: (docPath, session) => {
+            const ownerProjectId = session?.projectId || pid;
+            const ownerProject = [
+              ...(state.globalProjects || []),
+              ...(state.workspaces || []).flatMap((w) => w.projects || []),
+            ].find((p) => p.id === ownerProjectId);
+            const cwd = ownerProject?.cwd || (session?.projectId ? '' : proj?.cwd || '');
+            return openPanel('doc', { path: docPath, cwd }, els);
+          },
+          openTab: (panelKind) => openPanel(panelKind, null, els),
+        });
+      }
     },
   }),
   callchain: Object.freeze({ render: renderCallchainPanel }),
@@ -1840,7 +1874,9 @@ const INSPECTOR_PANEL_TABLE = Object.freeze({
     requiresAgent: true,
     prefetchAgentState: true,
     isBoard: true,
-    render: async ({ agent, proj, agentState, designsRes, ceoCompletedSlice, centerRes, sessionHeader, currentAddr, targetTitleEl, targetContentEl, els, isPanelCurrent }) => {
+    render: async ({ agent, proj, agentState, designsRes, ceoCompletedSlice, centerRes, sessionHeader, currentAddr, isPanelCurrent, targetTitleEl, targetContentEl, els }) => {
+      const mod = await loadOptionalViewModule('./board-view.js');
+      if (isPanelCurrent && !isPanelCurrent()) return;
       const designQueryProjId = resolveDesignQueryScope(agent, proj?.id || state.projId || '');
       const designs = Array.isArray(designsRes?.designs) ? designsRes.designs : [];
       if (!state.designsByProject) state.designsByProject = new Map();
@@ -1895,7 +1931,7 @@ const INSPECTOR_PANEL_TABLE = Object.freeze({
         });
         delete targetContentEl.dataset.lastBoardHtml;
         const nextCallbacks = buildProjectCenterCallbacks({ proj, agent, center: mergedCenter, els });
-        renderBoardView({
+        mod?.renderBoardView?.({
           targetTitleEl, targetContentEl, agent, agentState, sessionHeader, currentAddr, designs,
           designsError: designsRes?.error || '', proj, completedSliceMeta,
           center: mergedCenter,
@@ -1910,23 +1946,25 @@ const INSPECTOR_PANEL_TABLE = Object.freeze({
         });
       };
       const callbacks = buildProjectCenterCallbacks({ proj, agent, center, els });
-      renderBoardView({
-        targetTitleEl, targetContentEl, agent, agentState, sessionHeader, currentAddr, designs,
-        designsError: designsRes?.error || '', proj, completedSliceMeta,
-        center,
-        boardData: center?.board || null,
-        rootTaskId: boardRootTaskId,
-        viewerAgentKey: agent?.key || '',
-        ...getMemberStatusSchemas(),
-        ...callbacks,
-        loadMoreDoneBoardTasks,
-        openPanel: (k, t) => openPanel(k, t, els),
-        closePanel: () => closePanel(els),
-      });
+      if (typeof mod?.renderBoardView === 'function') {
+        mod.renderBoardView({
+          targetTitleEl, targetContentEl, agent, agentState, sessionHeader, currentAddr, designs,
+          designsError: designsRes?.error || '', proj, completedSliceMeta,
+          center,
+          boardData: center?.board || null,
+          rootTaskId: boardRootTaskId,
+          viewerAgentKey: agent?.key || '',
+          ...getMemberStatusSchemas(),
+          ...callbacks,
+          loadMoreDoneBoardTasks,
+          openPanel: (k, t) => openPanel(k, t, els),
+          closePanel: () => closePanel(els),
+        });
+      }
     },
   }),
   inbox: Object.freeze({ requiresAgent: true, prefetchAgentState: true, render: renderInboxPanel }),
-  patrol: Object.freeze({ requiresAgent: true, prefetchAgentState: true, render: renderPatrolPanel }),
+  patrol: Object.freeze({ requiresAgent: true, render: renderPatrolPanel }),
   comm: Object.freeze({ requiresAgent: true, prefetchAgentState: true, render: renderCommPanel }),
 });
 
@@ -1947,7 +1985,7 @@ export async function openPanel(kind, taskId, els) {
     state.mobileMoreMenuOpen = false;
   }
   if (kind !== 'trace' && !isSameMainTab) stopTracePollLoop();
-  if (kind !== 'browser' && !isSideOverlayOnMainTab && !isSameMainTab) stopBrowserStreamLoop();
+  if (kind !== 'browser' && !isSideOverlayOnMainTab && !isSameMainTab) stopLoadedBrowserStreamLoop();
   if (kind !== 'bugs' && !isSideOverlayOnMainTab && !isSameMainTab) stopAutoDispatchCountdownLoop();
 
   if (spec.standaloneOverlay) {
@@ -2011,8 +2049,14 @@ export async function openPanel(kind, taskId, els) {
     const designQueryProjId = resolveDesignQueryScope(agent, proj?.id || state.projId || '');
     const isCrossProjectBoard = spec.isBoard && isCrossProjectScopeAgent(agent);
     const boardProjectId = proj?.id || state.projId || 'global';
+    const agentStateOpts = spec.isBoard
+      ? { completedLimit: 30, includeInbox: false, includeTickets: false }
+      : (kind === 'inbox'
+        ? { completedLimit: 0, includeInbox: true, includeTickets: false }
+        : { completedLimit: 0, includeInbox: false, includeTickets: false });
+    if (spec.isBoard) void loadOptionalViewModule('./board-view.js');
     [agentState, designsRes, ceoCompletedSlice, centerRes] = await Promise.all([
-      apiClient.getAgentState(agent.key, spec.isBoard ? { completedLimit: 30, ticketsLimit: 25, ticketsOffset: 0 } : { ticketsLimit: 25, ticketsOffset: 0 }),
+      apiClient.getAgentState(agent.key, agentStateOpts),
       spec.isBoard ? apiClient.listDesigns(designQueryProjId).catch((error) => ({ designs: [], error: error?.message || String(error) })) : Promise.resolve(null),
       isCrossProjectBoard ? apiClient.getTasks({ statusGroup: 'completed', limit: 30, offset: 0 }).catch(() => null) : Promise.resolve(null),
       spec.isBoard

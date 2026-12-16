@@ -1,0 +1,42 @@
+{
+  "graph": "s6-escalation-intake",
+  "operator": { "operator": "humanagent-s6-escalation-intake", "operator_version": "1" },
+  "nodes": {
+    "validate_escalation_transition": {
+      "ownerPath": "crates/ha-operators/src/subjects/s6_escalation_intake.rs",
+      "ownerRel": "crates/ha-operators/src/subjects/s6_escalation_intake.rs"
+    },
+    "resolve_approver_and_options": {
+      "ownerPath": "crates/ha-operators/src/subjects/s6_escalation_intake.rs",
+      "ownerRel": "crates/ha-operators/src/subjects/s6_escalation_intake.rs"
+    },
+    "build_pending_approval_plan": {
+      "ownerPath": "crates/ha-operators/src/subjects/s6_escalation_intake.rs",
+      "ownerRel": "crates/ha-operators/src/subjects/s6_escalation_intake.rs"
+    },
+    "persist_escalation_and_prepare_inbox": {
+      "ownerPath": "crates/ha-runtime/src/subjects/s6_escalation_intake.rs",
+      "ownerRel": "crates/ha-runtime/src/subjects/s6_escalation_intake.rs"
+    },
+    "validate_inbox_target": {
+      "ownerPath": "crates/ha-operators/src/subjects/s6_escalation_intake.rs",
+      "ownerRel": "crates/ha-operators/src/subjects/s6_escalation_intake.rs"
+    },
+    "adjudicate_inbox_intake": {
+      "ownerPath": "crates/ha-operators/src/subjects/s6_escalation_intake.rs",
+      "ownerRel": "crates/ha-operators/src/subjects/s6_escalation_intake.rs"
+    },
+    "flush_or_receive_chat_intake": {
+      "ownerPath": "crates/ha-runtime/src/subjects/s6_escalation_intake.rs",
+      "ownerRel": "crates/ha-runtime/src/subjects/s6_escalation_intake.rs"
+    },
+    "validate_chat_intake_input": {
+      "ownerPath": "crates/ha-operators/src/subjects/s6_escalation_intake.rs",
+      "ownerRel": "crates/ha-operators/src/subjects/s6_escalation_intake.rs"
+    },
+    "adjudicate_chat_intake_dispatch": {
+      "ownerPath": "crates/ha-operators/src/subjects/s6_escalation_intake.rs",
+      "ownerRel": "crates/ha-operators/src/subjects/s6_escalation_intake.rs"
+    }
+  }
+}

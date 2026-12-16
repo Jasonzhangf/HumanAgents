@@ -699,7 +699,7 @@ pub fn classify_shell_tool_category(parsed: &ParsedShellTool) -> &'static str {
     "command"
 }
 
-pub(super) fn classify_tool_category(name: &str) -> &'static str {
+pub(crate) fn classify_tool_category(name: &str) -> &'static str {
     for (cat, names) in NATIVE_TOOL_CATEGORY_TABLE {
         if names.contains(&name) {
             return cat;
@@ -708,7 +708,7 @@ pub(super) fn classify_tool_category(name: &str) -> &'static str {
     "control"
 }
 
-pub(super) fn fail_result(call: &ToolCall, msg: &str) -> ToolResult {
+pub(crate) fn fail_result(call: &ToolCall, msg: &str) -> ToolResult {
     failure(call, msg, false, None)
 }
 
@@ -716,7 +716,7 @@ pub(crate) fn denied_result(call: &ToolCall, msg: &str) -> ToolResult {
     failure(call, msg, true, None)
 }
 
-pub(super) fn fail_result_with_capability(
+pub(crate) fn fail_result_with_capability(
     call: &ToolCall,
     rejection: &super::ShellGuardRejection,
 ) -> ToolResult {
@@ -753,7 +753,7 @@ fn failure(
             status: "failed".into(),
             summary: Some(msg.chars().take(160).collect()),
             diff: None,
-            file_change: None,
+            file_changes: Vec::new(),
             permission_blocked,
             blocked_capability,
             shell_tool: parsed_shell,

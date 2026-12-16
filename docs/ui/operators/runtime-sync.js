@@ -10,12 +10,13 @@ import {
   resolveActiveModuleLoadSpec,
   resolveSseDeltaAction,
   resolveSseWindowEvent,
+  resolveUiViewShell,
 } from './ui-route-table.js';
 import { isAbortError } from '../api/client.js';
-import { isSystemPermissionGranted } from './op-table.js';
+import { isSystemPermissionGranted, isTaskRuntimeBusy } from './op-table.js';
 import { commitUiStateDelta } from './ui-state-dag.js';
 import { formatElapsed } from './checkpoint-view.js';
-import { tickLiveActivityTimers } from './task-activity.js';
+import { patchTaskLiveActivityInState, tickLiveActivityTimers } from './task-activity.js';
 import { isGlobalBackgroundRefreshPaused, onGlobalEditingIdle } from './render-guard.js';
 
 export function createRuntimeSyncController({
@@ -48,6 +49,7 @@ export function createRuntimeSyncController({
   let liveJournalTimer = null;
   let liveJournalInFlight = false;
   let backgroundShardsTimer = null;
+  let anchorRefreshInFlight = false;
 
   let pendingSseNeedsWorkspaces = false;
   let pendingSseNeedsActiveSlice = false;
@@ -64,9 +66,42 @@ export function createRuntimeSyncController({
   let lastSseActivityAt = Date.now();
   let lastSseAuthProbeAt = 0;
 
+  const LAST_SELECTION_STORAGE_KEY = 'ha_last_selection_v1';
   const manualRefreshBtn = document.getElementById('manual-refresh-btn');
   const setPendingUpdateHint = (hasNewData) => {
     manualRefreshBtn?.classList.toggle('has-pending-updates', Boolean(hasNewData));
+  };
+
+  const isSessionCurrentlyVisible = () => {
+    const { agent } = findCurrentSelection();
+    const shell = resolveUiViewShell({
+      viewMode: state.viewMode,
+      activePanel: state.activePanel,
+      agentRole: agent?.role || '',
+    });
+    return Boolean(shell?.showAgentSession);
+  };
+
+  const persistLastLocalSelection = () => {
+    if (state.activeNodeId || !state.agentKey || !state.projId) return;
+    try {
+      localStorage.setItem(LAST_SELECTION_STORAGE_KEY, JSON.stringify({
+        projId: state.projId,
+        agentKey: state.agentKey,
+        scopeType: state.scopeType || 'global',
+      }));
+    } catch {}
+  };
+
+  const readLastLocalSelection = () => {
+    if (state.activeNodeId) return null;
+    try {
+      const parsed = JSON.parse(localStorage.getItem(LAST_SELECTION_STORAGE_KEY) || 'null');
+      if (parsed && typeof parsed.agentKey === 'string' && parsed.agentKey && typeof parsed.projId === 'string' && parsed.projId) {
+        return parsed;
+      }
+    } catch {}
+    return null;
   };
 
   async function hydrateEvictedTerminalTasks(evictedIds, guard) {
@@ -125,7 +160,13 @@ export function createRuntimeSyncController({
           : Promise.resolve(null),
       ]);
       if (!isNavGuardCurrent(state, guard, { checkAgent: true })) return;
-      if (chatRes && !chatRes.aborted && !chatRes.unchanged) {
+      if (chatRes && !chatRes.aborted) {
+        const hadHydratedSession = Boolean(
+          state.chatHistoryMetaByAgent instanceof Map
+            && state.chatHistoryMetaByAgent.has(guard.agentKey)
+            && Array.isArray(state.messages)
+            && state.messages.length > 0,
+        );
         if (!state.chatHistoryMetaByAgent) state.chatHistoryMetaByAgent = new Map();
         const prevMeta = state.chatHistoryMetaByAgent.get(guard.agentKey) || {};
         state.chatHistoryMetaByAgent.set(guard.agentKey, {
@@ -134,11 +175,13 @@ export function createRuntimeSyncController({
           oldestSeq: Number(chatRes.oldestSeq || chatRes.messages?.[0]?.seq || prevMeta.oldestSeq || 0),
           sessionBoundaryTs: chatRes.sessionBoundaryTs || null,
         });
-        const res = commitUiStateDelta(state, 'chat_delta', {
-          messages: chatRes.messages || [],
-          tasks: chatRes.tasks || [],
-        });
-        for (const r of res.dirtyRegions) dirty.add(r);
+        if (!chatRes.unchanged || !hadHydratedSession) {
+          const res = commitUiStateDelta(state, 'chat_delta', {
+            messages: chatRes.messages || [],
+            tasks: chatRes.tasks || [],
+          });
+          for (const r of res.dirtyRegions) dirty.add(r);
+        }
       }
       if (queueRes && !queueRes.aborted) {
         state.queuedPrompts = Array.isArray(queueRes.items) ? queueRes.items : [];
@@ -231,6 +274,7 @@ export function createRuntimeSyncController({
     if (taskIds.length === 0 && !needsWorkspaces && !needsActiveSlice && !needsActiveModule) return;
 
     sseDeltaInFlight = true;
+    const refreshAtStart = refreshRunSeq;
     const guard = captureNavGuard(state);
     const dirty = new Set();
     try {
@@ -246,12 +290,14 @@ export function createRuntimeSyncController({
         }
       }
 
+      // A compact task may advance tasksVersion without delivering the projection.
+      const sinceVersion = state.authoritativeProjection?.tasksVersion;
       if (!needsActiveSlice && taskIds.length > 0) {
         const [results, snapRes] = await Promise.all([
           Promise.all(taskIds.map((tid) => apiClient.getTaskCompact(tid).catch(() => null))),
-          apiClient.getStateSnapshot({ sinceVersion: state.tasksVersion || null, activeLimit: 150 }).catch(() => null),
+          apiClient.getStateSnapshot({ sinceVersion, activeLimit: 150 }).catch(() => null),
         ]);
-        if (!isNavGuardCurrent(state, guard)) return;
+        if (refreshAtStart !== refreshRunSeq || !isNavGuardCurrent(state, guard)) return;
         const patched = [];
         let maxVer = Number(state.tasksVersion || 0);
         for (const r of results) {
@@ -268,8 +314,8 @@ export function createRuntimeSyncController({
           for (const r of res.dirtyRegions) dirty.add(r);
         }
       } else if (needsActiveSlice) {
-        const snapRes = await apiClient.getStateSnapshot({ sinceVersion: state.tasksVersion || null, activeLimit: 150 }).catch(() => null);
-        if (!isNavGuardCurrent(state, guard)) return;
+        const snapRes = await apiClient.getStateSnapshot({ sinceVersion, activeLimit: 150 }).catch(() => null);
+        if (refreshAtStart !== refreshRunSeq || !isNavGuardCurrent(state, guard)) return;
         if (snapRes?.ok && !snapRes.unchanged) {
           const res = commitUiStateDelta(state, 'state_snapshot', {
             activeTasks: snapRes.activeTasks || [],
@@ -291,10 +337,16 @@ export function createRuntimeSyncController({
       }
 
       const loadSpec = resolveActiveModuleLoadSpec({ viewMode: state.viewMode, activePanel: state.activePanel });
-      if (loadSpec.fetchChatHistory && guard.agentKey) {
+      if (loadSpec.fetchChatHistory && isSessionCurrentlyVisible() && guard.agentKey) {
         const chatRes = await apiClient.getChatHistory(guard.agentKey, { activeTasksOnly: true, taskLimit: 60, limit: 30 }).catch(() => null);
         if (!isNavGuardCurrent(state, guard, { checkAgent: true })) return;
         if (chatRes && !chatRes.aborted) {
+          const hadHydratedSession = Boolean(
+            state.chatHistoryMetaByAgent instanceof Map
+              && state.chatHistoryMetaByAgent.has(guard.agentKey)
+              && Array.isArray(state.messages)
+              && state.messages.length > 0,
+          );
           if (!state.chatHistoryMetaByAgent) state.chatHistoryMetaByAgent = new Map();
           const prevMeta = state.chatHistoryMetaByAgent.get(guard.agentKey) || {};
           state.chatHistoryMetaByAgent.set(guard.agentKey, {
@@ -303,7 +355,7 @@ export function createRuntimeSyncController({
             oldestSeq: Number(chatRes.oldestSeq || chatRes.messages?.[0]?.seq || prevMeta.oldestSeq || 0),
             sessionBoundaryTs: chatRes.sessionBoundaryTs || null,
           });
-          if (!chatRes.unchanged) {
+          if (!chatRes.unchanged || !hadHydratedSession) {
             const res = commitUiStateDelta(state, 'chat_delta', {
               messages: chatRes.messages || [],
               tasks: chatRes.tasks || [],
@@ -538,7 +590,19 @@ export function createRuntimeSyncController({
         }
       },
       refresh_live_journal: ({ parsed }) => {
-        const tid = String(parsed?.data?.taskId || parsed?.taskId || '').trim();
+        const data = parsed?.data || parsed || {};
+        const tid = String(data.taskId || '').trim();
+        if (tid && (data.lastActivityAt || data.liveStats)) {
+          const patched = patchTaskLiveActivityInState(
+            state,
+            tid,
+            data.lastActivityAt || data.liveStats?.lastActivityAt || null,
+            data.liveStats || null,
+          );
+          if (patched) {
+            void appRenderer.schedule(['main']);
+          }
+        }
         pendingSseJournalTaskIds.add(tid || '*');
         scheduleLiveJournalFlush(260);
       },
@@ -546,14 +610,66 @@ export function createRuntimeSyncController({
         pendingSseNeedsChatQueue = true;
         scheduleFastChatFlush(120);
       },
-      refresh_active_module: ({ parsed }) => {
+      refresh_active_module: ({ kind, parsed }) => {
         const evProj = String(parsed?.data?.projectId || '').trim();
         const activeProj = state.projId || 'global';
         if (!(state.dirtyProjectCenterIds instanceof Set)) {
           state.dirtyProjectCenterIds = new Set();
         }
         state.dirtyProjectCenterIds.add(evProj || activeProj);
-        if (evProj && evProj !== activeProj) {
+        if (evProj && evProj !== activeProj && !['global-dashboard', 'memory-approvals'].includes(state.viewMode)) {
+          return;
+        }
+        const panel = state.activePanel;
+        const vm = state.viewMode;
+        if (kind.startsWith('bug.')) {
+          if (panel === 'bugs' || vm === 'global-dashboard') {
+            pendingSseNeedsActiveModule = true;
+            scheduleSseDeltaFlush(300);
+          }
+          return;
+        }
+        if (kind.startsWith('patrol.')) {
+          if (panel === 'patrol') {
+            pendingSseNeedsActiveModule = true;
+            scheduleSseDeltaFlush(300);
+          }
+          return;
+        }
+        if (kind === 'inbox.updated') {
+          if (panel === 'inbox') {
+            pendingSseNeedsActiveModule = true;
+            scheduleSseDeltaFlush(300);
+          }
+          return;
+        }
+        if (kind.startsWith('memory.reconcile.')) {
+          if (vm === 'memory-approvals') {
+            pendingSseNeedsActiveModule = true;
+            scheduleSseDeltaFlush(300);
+          }
+          return;
+        }
+        if (kind.startsWith('design.')) {
+          if (panel === 'design' || panel === 'board' || panel === 'overview') {
+            pendingSseNeedsActiveModule = true;
+            scheduleSseDeltaFlush(300);
+          }
+          return;
+        }
+        if (kind === 'swarm.board_message') {
+          if (panel === 'overview' || panel === 'board') {
+            pendingSseNeedsActiveModule = true;
+            scheduleSseDeltaFlush(300);
+          }
+          return;
+        }
+        if (kind.startsWith('ticket.')) {
+          pendingSseNeedsActiveSlice = true;
+          if (panel === 'tickets' || panel === 'board' || panel === 'overview' || OVERVIEW_VIEW_MODES.includes(vm)) {
+            pendingSseNeedsActiveModule = true;
+          }
+          scheduleSseDeltaFlush(300);
           return;
         }
         pendingSseNeedsActiveSlice = true;
@@ -616,6 +732,28 @@ export function createRuntimeSyncController({
     };
   }
 
+  async function refreshAnchorSidebar(includeDirectory = false) {
+    if (!state.activeNodeId || anchorRefreshInFlight) return;
+    anchorRefreshInFlight = true;
+    try {
+      const sinceVersion = state.localSidebarSnapshot?.tasksVersion;
+      const local = await apiClient.getAnchorSnapshot({ sinceVersion });
+      if (!state.activeNodeId || !local?.ok || (local.unchanged && !includeDirectory)) return;
+      if (includeDirectory || sinceVersion == null) {
+        const directory = await apiClient.getAnchorWorkspaces();
+        if (!state.activeNodeId || directory.aborted) return;
+        state.localGlobalProjects = directory.globalProjects || [];
+        state.localWorkspaces = directory.workspaces || [];
+      }
+      if (!local.unchanged) state.localSidebarSnapshot = local;
+      void appRenderer.schedule(['sidebar']);
+    } catch (err) {
+      if (!isAbortError(err)) console.warn('本机工作区状态读取失败', err);
+    } finally {
+      anchorRefreshInFlight = false;
+    }
+  }
+
   async function refreshAll({ includeBackgroundShards = true } = {}) {
     syncEventStreamTarget();
     const currentEpoch = Number(state.navEpoch || 0);
@@ -630,8 +768,20 @@ export function createRuntimeSyncController({
     const runId = ++refreshRunSeq;
     refreshInFlight = true;
     refreshInFlightEpoch = currentEpoch;
+    let usedSavedHint = false;
+    if (!state.agentKey && !state.projId && !state.activeNodeId) {
+      const savedSel = readLastLocalSelection();
+      if (savedSel) {
+        state.projId = savedSel.projId;
+        state.agentKey = savedSel.agentKey;
+        state.scopeType = savedSel.scopeType || 'global';
+        usedSavedHint = true;
+      }
+    }
     const startGuard = captureNavGuard(state);
     const loadSpec = resolveActiveModuleLoadSpec({ viewMode: state.viewMode, activePanel: state.activePanel });
+    const sessionVisibleOnStart = isSessionCurrentlyVisible();
+    const blockFirstPaintOnChat = Boolean(loadSpec.fetchChatHistory && sessionVisibleOnStart);
 
     try {
       let wsRes = null;
@@ -642,21 +792,25 @@ export function createRuntimeSyncController({
       let fetchedAgentKey = state.agentKey || null;
 
       if (fetchedAgentKey) {
-        // 1-RTT Fast Path: selection is already known, fetch all slices concurrently in one round-trip.
+        // 1-RTT Fast Path: selection is already known (or restored from localStorage), fetch critical Tier-1 slices concurrently.
         [wsRes, chatRes, queueRes, liveRes, snapRes] = await Promise.all([
           apiClient.getWorkspaces(),
-          loadSpec.fetchChatHistory
+          blockFirstPaintOnChat
             ? apiClient.getChatHistory(fetchedAgentKey, { activeTasksOnly: true, taskLimit: 60, limit: 30 }).catch(() => null)
             : Promise.resolve(null),
-          loadSpec.fetchChatHistory
+          blockFirstPaintOnChat
             ? apiClient.getChatQueue(fetchedAgentKey).catch(() => null)
             : Promise.resolve(null),
           apiClient.getLiveness(),
           apiClient.getStateSnapshot({ activeLimit: loadSpec.taskLimit }),
         ]);
       } else {
-        // Cold-boot Path: resolve workspace tree first to pick default project/agent.
-        wsRes = await apiClient.getWorkspaces();
+        // Fresh profile / E2E cold-boot: fetch workspaces, liveness, and state snapshot concurrently in 1 RTT!
+        [wsRes, liveRes, snapRes] = await Promise.all([
+          apiClient.getWorkspaces(),
+          apiClient.getLiveness(),
+          apiClient.getStateSnapshot({ activeLimit: loadSpec.taskLimit }),
+        ]);
         if (runId !== refreshRunSeq || !isNavGuardCurrent(state, startGuard)) return;
         commitUiStateDelta(state, 'workspaces_sync', {
           globalProjects: wsRes?.globalProjects || [],
@@ -665,17 +819,14 @@ export function createRuntimeSyncController({
         const sel = findCurrentSelection();
         if (!state.agentKey && sel.agent) state.agentKey = sel.agent.key;
         if (!state.projId && sel.proj) state.projId = sel.proj.id;
+        if (sel.scopeType) state.scopeType = sel.scopeType;
         fetchedAgentKey = state.agentKey || null;
-        [chatRes, queueRes, liveRes, snapRes] = await Promise.all([
-          loadSpec.fetchChatHistory && fetchedAgentKey
-            ? apiClient.getChatHistory(fetchedAgentKey, { activeTasksOnly: true, taskLimit: 60, limit: 30 }).catch(() => null)
-            : Promise.resolve(null),
-          loadSpec.fetchChatHistory && fetchedAgentKey
-            ? apiClient.getChatQueue(fetchedAgentKey).catch(() => null)
-            : Promise.resolve(null),
-          apiClient.getLiveness(),
-          apiClient.getStateSnapshot({ activeLimit: loadSpec.taskLimit }),
-        ]);
+        if (blockFirstPaintOnChat && fetchedAgentKey) {
+          [chatRes, queueRes] = await Promise.all([
+            apiClient.getChatHistory(fetchedAgentKey, { activeTasksOnly: true, taskLimit: 60, limit: 30 }).catch(() => null),
+            apiClient.getChatQueue(fetchedAgentKey).catch(() => null),
+          ]);
+        }
       }
 
       if (
@@ -702,18 +853,26 @@ export function createRuntimeSyncController({
           globalProjects: state.globalProjects,
           workspaces: state.workspaces,
         };
-        void apiClient.getAnchorWorkspaces().then((anchorWs) => {
-          if (anchorWs && !anchorWs.aborted) {
-            state.localGlobalProjects = anchorWs.globalProjects || [];
-            state.localWorkspaces = anchorWs.workspaces || [];
-            void appRenderer.schedule(['sidebar']);
-          }
-        }).catch(() => {});
+        void refreshAnchorSidebar(true);
       }
 
       const sel = findCurrentSelection();
+      if (usedSavedHint && (sel.proj?.id !== state.projId || sel.agent?.key !== state.agentKey)) {
+        state.projId = sel.proj?.id || null;
+        state.agentKey = sel.agent?.key || null;
+        state.scopeType = sel.scopeType || 'global';
+        fetchedAgentKey = state.agentKey;
+        chatRes = null;
+        queueRes = null;
+      }
       if (!state.agentKey && sel.agent) state.agentKey = sel.agent.key;
       if (!state.projId && sel.proj) state.projId = sel.proj.id;
+      persistLastLocalSelection();
+      if (!blockFirstPaintOnChat && loadSpec.fetchChatHistory && state.agentKey) {
+        pendingSseNeedsChat = true;
+        pendingSseNeedsChatQueue = true;
+        scheduleFastChatFlush(160);
+      }
 
       if (!snapRes?.ok) throw new Error('后端状态投影接口 /api/state/snapshot 不可用');
       const projection = snapRes.projection || liveRes?.projection || null;
@@ -804,9 +963,27 @@ export function createRuntimeSyncController({
     }
   }
 
+  function ensureSessionHydrated() {
+    if (!state.agentKey) return;
+    const hasLoadedMeta = Boolean(state.chatHistoryMetaByAgent instanceof Map && state.chatHistoryMetaByAgent.has(state.agentKey));
+    if (!hasLoadedMeta || pendingSseNeedsChat || pendingSseNeedsChatQueue) {
+      pendingSseNeedsChat = true;
+      pendingSseNeedsChatQueue = true;
+      if (fastChatTimer) {
+        clearTimeout(fastChatTimer);
+        fastChatTimer = null;
+      }
+      void flushFastChat();
+    }
+  }
+
   function start() {
     setInterval(() => {
       if (document.hidden) return;
+      const hasActiveWork = (state.activeIntakes?.length > 0)
+        || Boolean(state.pendingIntakeStartedAt)
+        || (state.allTasks || []).some((t) => t && !t.archived && isTaskRuntimeBusy(t));
+      if (!hasActiveWork) return;
       for (const el of document.querySelectorAll('.live-timer[data-started-at]')) {
         const ts = el.getAttribute('data-started-at');
         if (ts) el.textContent = formatElapsed(ts);
@@ -817,7 +994,10 @@ export function createRuntimeSyncController({
     // Lightweight 15s SSE silence watchdog: uses O(1) `sinceVersion` + ETag 304 checks (~45B when idle)
     // so proxy-buffered or dropped SSE packets self-heal automatically on slow mobile/tunnel networks.
     setInterval(() => {
-      if (document.hidden || refreshInFlight || sseDeltaInFlight || isGlobalBackgroundRefreshPaused()) return;
+      if (document.hidden || isGlobalBackgroundRefreshPaused()) return;
+      // The focused stream carries no activity events for the local workspace tree.
+      if (state.activeNodeId) void refreshAnchorSidebar();
+      if (refreshInFlight || sseDeltaInFlight) return;
       if (Date.now() - lastSseActivityAt < 15_000) return;
       pendingSseNeedsActiveSlice = true;
       pendingSseNeedsChat = true;
@@ -895,5 +1075,5 @@ export function createRuntimeSyncController({
     });
   }
 
-  return { refreshAll, refreshRemoteNodeSnapshot, syncEventStreamTarget, start };
+  return { refreshAll, refreshRemoteNodeSnapshot, syncEventStreamTarget, ensureSessionHydrated, start };
 }

@@ -13,7 +13,7 @@ description: Explicit Agent / CEO 专属内置工具分类与调用规范（人�
 
 ## 2. 人类通道与只读取证
 - `ask.user(question, options)`、`user.reply`、`qqbot.send`：仅用于用户沟通、派发前对齐与极少数不可逆高危确认。
-- `code.search` / `code.symbols` / `read_file` / `task.inspect` / `checkpoint.read`：裁决前先只读核实事实。
+- 通过 `swarm.read` / `swarm.list` 核对任务状态与证据。由项目 Implicit Leader 派发 Worker 补充实际调查、实施或验证。
 
 ## 3. 巡检与多机（按角色可用）
 - `patrol.create` / `patrol.list` / `patrol.update` / `patrol.trigger`

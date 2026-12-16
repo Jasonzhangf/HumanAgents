@@ -5,9 +5,8 @@ use ha_config::canonical_provider_id;
 use ha_operators::provider_health_op::{
     effective_circuit_state, evaluate_pool_health_tier, evaluate_role_health_tier,
     is_provider_routable, record_probe_failure, record_probe_success,
-    resolve_ordered_fallback_chain, rolling_10m_latency_stats, select_default_provider,
-    try_is_provider_routable, DefaultProviderCandidateFact, ProviderHealthState,
-    ProviderPoolHealthTier,
+    resolve_ordered_fallback_chain, rolling_10m_latency_stats, try_is_provider_routable,
+    ProviderHealthState, ProviderPoolHealthTier,
 };
 use ha_types::{ModelEndpointConfig, TaskSnapshot};
 use serde_json::{json, Value};
@@ -152,135 +151,33 @@ impl KernelRuntime {
 
     /// Returns `true` iff the provider exists, is enabled, has valid credentials
     /// (specifically blocking unauthenticated `codex-oauth` / ChatGPT providers),
-    /// and has not failed probe / opened its circuit breaker.
+    /// and has not failed probe / opened its circuit breaker, via `S10_PROVIDER_SELECT`.
     pub fn is_provider_auth_and_probe_routable(&self, provider_id: &str) -> bool {
-        let canon = canonical_provider_id(provider_id);
-        let (entry_opt, health_opt) = {
-            let st = self.state.read().unwrap_or_else(|e| e.into_inner());
-            (
-                st.provider_pool.get(canon).cloned(),
-                st.provider_health.get(canon).cloned(),
-            )
-        };
-        let Some(entry) = entry_opt else {
-            return false;
-        };
-        if !entry.enabled {
-            return false;
-        }
-        if entry.kind == "codex-oauth" && self.load_codex_oauth_token(&entry.id).is_none() {
-            return false;
-        }
-        if self.config.provider_mode != "fake" {
-            if let Some(h) = health_opt {
-                let now = now_epoch_ms();
-                if !is_provider_routable(&h, now) {
-                    return false;
-                }
-            }
-        }
-        true
+        crate::subjects::s10_provider_routing::is_provider_auth_and_probe_routable_via_chip(
+            self,
+            provider_id,
+        )
     }
 
-    /// Picks the best currently routable default provider using the static
-    /// `DEFAULT_PROVIDER_SELECTION_TABLE` evaluated by `appsdk_table_engine`.
+    /// Picks the best currently routable default provider via `S10_PROVIDER_SELECT`
+    /// (`DEFAULT_PROVIDER_SELECTION_TABLE`).
     pub fn resolve_first_routable_default_provider(&self) -> Option<ha_config::ProviderPoolEntry> {
-        let (default_pid, pool_entries): (Option<String>, Vec<ha_config::ProviderPoolEntry>) = {
-            let st = self.state.read().unwrap_or_else(|e| e.into_inner());
-            (
-                st.default_provider_id.clone(),
-                st.provider_pool.values().cloned().collect(),
-            )
-        };
-        let configured_default = default_pid
-            .as_deref()
-            .map(str::trim)
-            .filter(|s| !s.is_empty())
-            .map(canonical_provider_id);
-        let facts: Vec<DefaultProviderCandidateFact> = pool_entries
-            .iter()
-            .map(|e| DefaultProviderCandidateFact {
-                provider_id: e.id.clone(),
-                kind: e.kind.clone(),
-                is_configured_default: configured_default == Some(e.id.as_str()),
-                routable: self.is_provider_auth_and_probe_routable(&e.id),
-            })
-            .collect();
-        let selected_id = select_default_provider(&facts)
-            .expect("DEFAULT_PROVIDER_SELECTION_TABLE evaluation failed")?;
-        pool_entries.into_iter().find(|e| e.id == selected_id)
+        crate::subjects::s10_provider_routing::resolve_first_routable_default_via_chip(self)
     }
 
-    /// Validates routing config (`defaultProvider` / `subagentDefaults`) structure and returns
-    /// non-blocking cached health warnings learned from real traffic (`record_provider_outcome`).
+    /// Validates routing config (`defaultProvider` / `subagentDefaults`) via `S10_PROVIDER_SELECT`
+    /// and returns non-blocking cached health warnings learned from real traffic.
     /// Probes are strictly manual-only (triggered only by explicit user UI clicks), never on save.
     pub async fn validate_provider_routing_with_probe(
         self: &Arc<Self>,
         default_provider: Option<&str>,
         subagent_defaults: &BTreeMap<String, ha_config::SubagentDefaultConfig>,
     ) -> Result<Vec<String>, crate::KernelError> {
-        let mut target_pids: Vec<String> = Vec::new();
-        let mut push_pid = |raw: Option<&str>| {
-            if let Some(p) = raw.map(str::trim).filter(|s| !s.is_empty()) {
-                let canon = canonical_provider_id(p).to_string();
-                if !target_pids.contains(&canon) {
-                    target_pids.push(canon);
-                }
-            }
-        };
-        push_pid(default_provider);
-        for cfg in subagent_defaults.values() {
-            push_pid(cfg.provider.as_deref());
-            push_pid(cfg.fallback_provider.as_deref());
-            for fb in &cfg.fallback_providers {
-                push_pid(Some(fb.as_str()));
-            }
-        }
-
-        let mut warnings: Vec<String> = Vec::new();
-        let now = now_epoch_ms();
-        for pid in target_pids {
-            let (entry, health_opt) = {
-                let st = self.state.read().unwrap_or_else(|e| e.into_inner());
-                (
-                    st.provider_pool.get(&pid).cloned(),
-                    st.provider_health.get(&pid).cloned(),
-                )
-            };
-            let entry = entry.ok_or_else(|| {
-                crate::KernelError::Invalid(format!(
-                    "路由 Provider `{pid}` 不在当前节点的 Provider Pool 中，无法生效。"
-                ))
-            })?;
-            if !entry.enabled {
-                return Err(crate::KernelError::Invalid(format!(
-                    "路由 Provider `{pid}` 已停用，请先启用后再设为路由目标。"
-                )));
-            }
-            if entry.kind == "codex-oauth" && self.load_codex_oauth_token(&entry.id).is_none() {
-                return Err(crate::KernelError::Invalid(format!(
-                    "路由 Provider `{pid}` (Codex OAuth / ChatGPT) 尚未完成认证，禁止生效；请先完成 OAuth 授权或改用其他可用 Provider。"
-                )));
-            }
-            if let Some(health) = health_opt {
-                let circuit_open = matches!(
-                    effective_circuit_state(&health, now),
-                    Ok(ha_operators::provider_health_op::CircuitState::Open)
-                );
-                if health.consecutive_failures > 0 || circuit_open {
-                    let detail = health
-                        .last_error
-                        .as_deref()
-                        .map(str::trim)
-                        .filter(|s| !s.is_empty())
-                        .unwrap_or("最近探针或调用失败");
-                    warnings.push(format!(
-                        "Provider `{pid}` 当前健康检查存在异常（{detail}），已保存但建议检查或配置可用备用节点。"
-                    ));
-                }
-            }
-        }
-        Ok(warnings)
+        crate::subjects::s10_provider_routing::validate_provider_routing_via_chip(
+            self,
+            default_provider,
+            subagent_defaults,
+        )
     }
 
     /// Executes a real minimal 1-message prompt probe (`"Reply with OK only."`) against
@@ -405,7 +302,7 @@ impl KernelRuntime {
 
         let mut role_chains: BTreeMap<String, Vec<String>> = BTreeMap::new();
         let mut role_tiers: BTreeMap<String, ProviderPoolHealthTier> = BTreeMap::new();
-        for role in ["ceo", "explicit", "implicit", "planner", "worker", "reviewer", "auditor", "memory"] {
+        for role in ["ceo", "explicit", "implicit", "worker", "reviewer", "auditor", "memory"] {
             let chain = resolve_ordered_fallback_chain(
                 role,
                 &[],
@@ -463,48 +360,19 @@ impl KernelRuntime {
         })
     }
 
-    /// Resolves the next healthy fallback endpoint from the ordered multi-level backup chain,
-    /// skipping every provider already in `exclude_providers`.
+    /// Resolves the next healthy fallback endpoint from the ordered multi-level backup chain
+    /// via `S10_PROVIDER_FAILOVER`, skipping every provider already in `exclude_providers`.
     pub async fn resolve_next_healthy_fallback_endpoint(
         &self,
         snap: &TaskSnapshot,
         exclude_providers: &[String],
     ) -> Result<Option<(ModelEndpointConfig, String, String)>, String> {
-        if snap.is_design_member() {
-            return Ok(None);
-        }
-        let role_key = ha_operators::provider_routing_op::role_routing_key_for_task(snap);
-        let now = now_epoch_ms();
-        let chain = {
-            let st = self.state.read().unwrap_or_else(|e| e.into_inner());
-            resolve_ordered_fallback_chain(
-                role_key,
-                exclude_providers,
-                &st.subagent_defaults,
-                &st.provider_pool,
-                &self.config.global_fallback_providers,
-                st.default_provider_id.as_deref(),
-                st.default_model_id.as_deref(),
-                &st.provider_health,
-                now,
-            )
-        };
-        for (fb_provider, fb_model) in chain {
-            if !self.is_provider_auth_and_probe_routable(&fb_provider) {
-                continue;
-            }
-            let mut alt_snap = snap.clone();
-            alt_snap.subagent_role = None;
-            alt_snap.provider_id = Some(fb_provider.clone());
-            alt_snap.model_override = fb_model;
-            match self.resolve_live_endpoint_with_meta_for_task(&alt_snap).await {
-                Ok((ep, pid, key_id)) => return Ok(Some((ep, pid, key_id))),
-                Err(error) => {
-                    eprintln!("provider fallback endpoint {fb_provider} could not resolve: {error}");
-                }
-            }
-        }
-        Ok(None)
+        crate::subjects::s10_provider_routing::resolve_next_healthy_task_fallback_via_chip(
+            self,
+            snap,
+            exclude_providers,
+        )
+        .await
     }
 }
 
@@ -633,6 +501,95 @@ mod rwlock_deadlock_regression_tests {
                 .map(|e| e.id),
             Some("agy-local".to_string())
         );
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[tokio::test]
+    async fn s10_healthy_fallback_skips_open_circuit_and_isolates_design_members() {
+        let dir = std::env::temp_dir().join(format!(
+            "ha-provider-s10-health-fb-{}",
+            uuid::Uuid::new_v4().simple()
+        ));
+        std::fs::create_dir_all(&dir).unwrap();
+        let mut cfg = resolve_kernel_config(Some(ConfigOverrides {
+            data_root: Some(dir.clone()),
+            provider: Some("http".into()),
+            ..Default::default()
+        }));
+        cfg.provider_mode = "rcc".into();
+        let rt = KernelRuntime::new(cfg, false);
+
+        let mk_entry = |id: &str| ha_config::ProviderPoolEntry {
+            id: id.into(),
+            kind: "http".into(),
+            label: Some(id.into()),
+            enabled: true,
+            protocol: Some("responses".into()),
+            base_url: Some("http://127.0.0.1:4444".into()),
+            api_key: None,
+            profile: None,
+            model: Some("gpt-5.4".into()),
+            models: vec!["gpt-5.4".into()],
+            headers: BTreeMap::new(),
+            effort: None,
+            prompt_mode: None,
+            custom_system_prompt: None,
+            timeout_ms: None,
+            first_response_timeout_ms: ha_config::DEFAULT_FIRST_RESPONSE_TIMEOUT_MS,
+        };
+
+        {
+            let mut st = rt.write_state();
+            st.provider_pool.clear();
+            st.provider_pool.insert("p1".into(), mk_entry("p1"));
+            st.provider_pool.insert("p2".into(), mk_entry("p2"));
+            st.provider_pool.insert("p3".into(), mk_entry("p3"));
+            st.subagent_defaults.insert(
+                "worker".into(),
+                ha_config::SubagentDefaultConfig {
+                    provider: Some("p1".into()),
+                    fallback_providers: vec!["p2/m2".into(), "p3/m3".into()],
+                    ..Default::default()
+                },
+            );
+        }
+
+        // Trip circuit on p2 so p3 is selected first and p2 is skipped when non-routable.
+        for _ in 0..3 {
+            rt.record_provider_outcome("p2", false, 500, Some("m2"), Some("503"));
+        }
+        assert!(!rt.is_provider_auth_and_probe_routable("p2"));
+        assert!(rt.is_provider_auth_and_probe_routable("p3"));
+
+        let mut worker_snap: TaskSnapshot = serde_json::from_value(serde_json::json!({
+            "taskId": "t-health-fb",
+            "title": "health fb",
+            "directive": "run",
+            "ownerEpoch": 1,
+            "status": "queued",
+            "turnCount": 0,
+            "createdAt": "2026-12-15T00:00:00Z",
+            "updatedAt": "2026-12-15T00:00:00Z",
+            "subagentRole": "worker"
+        }))
+        .unwrap();
+
+        let (ep, pid, _) = rt
+            .resolve_next_healthy_fallback_endpoint(&worker_snap, &["p1".into()])
+            .await
+            .expect("healthy fallback")
+            .expect("p3 selected");
+        assert_eq!(pid, "p3");
+        assert_eq!(ep.model, "m3");
+
+        // Design members never receive cross-provider failover.
+        worker_snap.agent_key = Some("design:sess-1:m1".into());
+        assert!(rt
+            .resolve_next_healthy_fallback_endpoint(&worker_snap, &[])
+            .await
+            .unwrap()
+            .is_none());
 
         let _ = std::fs::remove_dir_all(&dir);
     }

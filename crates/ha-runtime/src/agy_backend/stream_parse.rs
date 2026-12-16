@@ -125,30 +125,6 @@ impl AgyUsageAccumulator {
         }
     }
 
-    pub fn finish_turn_usage(&self) -> AgyUsage {
-        if !self.step_usages.is_empty() {
-            let mut uncached = 0u64;
-            let mut cached = 0u64;
-            let mut output = 0u64;
-            for s in self.step_usages.values() {
-                uncached = uncached.saturating_add(s.uncached_input);
-                cached = cached.saturating_add(s.cached_input);
-                output = output.saturating_add(s.output);
-            }
-            let input_tokens = uncached.saturating_add(cached);
-            return AgyUsage {
-                input_tokens,
-                output_tokens: output,
-                cached_input_tokens: cached,
-                total_tokens: input_tokens.saturating_add(output),
-            };
-        }
-        if let Some(ref res) = self.result_usage {
-            return res.to_agy_usage();
-        }
-        AgyUsage::default()
-    }
-
     pub fn context_window_tokens(&self) -> u64 {
         if let Some(max_step) = self
             .step_usages

@@ -4,6 +4,9 @@ use std::collections::BTreeMap;
 use std::path::PathBuf;
 
 pub const DEFAULT_CONTEXT_WINDOW_TOKENS: usize = 262_144;
+pub const DEFAULT_COMPACT_THRESHOLD_PERCENT: usize = 90;
+pub const DEFAULT_CHECKPOINT_INTERVAL_STEPS: usize = 100;
+pub const DEFAULT_COMPACT_KEEP_RECENT_STEPS: usize = 20;
 pub const DEFAULT_GLOBAL_MAX_CONCURRENCY: usize = 32;
 pub const DEFAULT_PROJECT_HIGH_CONCURRENCY: bool = true;
 pub const DEFAULT_PROJECT_MAX_CONCURRENCY: usize = 8;
@@ -132,6 +135,13 @@ pub struct KernelRuntimeConfig {
     pub playground_dir: PathBuf,
     pub max_concurrent_tasks: usize,
     pub context_window_tokens: usize,
+    #[serde(default = "default_compact_threshold_percent")]
+    pub compact_threshold_percent: usize,
+    #[serde(default = "default_checkpoint_interval_steps")]
+    pub checkpoint_interval_steps: usize,
+    /// Complete assistant/tool steps retained verbatim at compaction. Zero keeps no tail.
+    #[serde(default = "default_compact_keep_recent_steps")]
+    pub compact_keep_recent_steps: usize,
     pub default_project_high_concurrency: bool,
     pub default_project_max_concurrency: usize,
     pub project_concurrency: BTreeMap<String, ProjectConcurrencyConfig>,
@@ -150,6 +160,18 @@ pub struct KernelRuntimeConfig {
 
 fn default_provider_probe_interval_secs() -> u64 {
     0
+}
+
+fn default_compact_threshold_percent() -> usize {
+    DEFAULT_COMPACT_THRESHOLD_PERCENT
+}
+
+fn default_checkpoint_interval_steps() -> usize {
+    DEFAULT_CHECKPOINT_INTERVAL_STEPS
+}
+
+fn default_compact_keep_recent_steps() -> usize {
+    DEFAULT_COMPACT_KEEP_RECENT_STEPS
 }
 
 #[derive(Debug, Default, Clone)]

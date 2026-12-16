@@ -10,7 +10,7 @@
 
 use super::table_engine::{table_enabled_operations, TransitionRule};
 use super::EnabledOp;
-use ha_types::{ConsoleAgentRole, SubagentRole};
+use ha_types::ConsoleAgentRole;
 use crate::table_rows::{ordered, select};
 use serde::{Deserialize, Serialize};
 
@@ -67,12 +67,6 @@ pub enum ErrorRetryDecision {
     StopNoRetry,
     Exhausted { max_attempts: usize },
     Abort,
-}
-
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub enum ToolFailureDecision {
-    Continue,
-    TripAndNudge { nudge_text: String },
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -251,25 +245,6 @@ pub fn evaluate_retry_policy(
     }
 }
 
-/// Pure consecutive tool-failure circuit breaker evaluator.
-pub fn evaluate_tool_failure_breaker(
-    turn_ended: bool,
-    consecutive_failures: u8,
-    last_failed_tool: Option<&str>,
-) -> ToolFailureDecision {
-    const TRIP: &[(bool, u8)] = &[(false, MAX_CONSECUTIVE_TOOL_FAILURES)];
-    if select(TRIP, |&(ended, min)| turn_ended == ended && consecutive_failures >= min).is_some() {
-        let tool_name = last_failed_tool.unwrap_or("tool");
-        ToolFailureDecision::TripAndNudge {
-            nudge_text: format!(
-                "工具 {tool_name} 已连续失败 {MAX_CONSECUTIVE_TOOL_FAILURES} 次。请停止重复相同调用，立即更换排查思路，或调用 turn.end(outcome=\"failed\", ...) 报告阻塞原因交回责任人。"
-            ),
-        }
-    } else {
-        ToolFailureDecision::Continue
-    }
-}
-
 /// Pure terminal failure escalation planner (single source of truth for `escalate_terminal_task_failure`).
 pub fn evaluate_terminal_escalation(input: &TerminalEscalationInput<'_>) -> TerminalEscalationPlan {
     let purpose_policy = input
@@ -345,15 +320,6 @@ mod tests {
             evaluate_retry_policy(ErrorKind::Client4xx, 3, false, true),
             ErrorRetryDecision::Exhausted { max_attempts: 3 }
         );
-
-        assert_eq!(
-            evaluate_tool_failure_breaker(false, 2, Some("exec_command")),
-            ToolFailureDecision::Continue
-        );
-        assert!(matches!(
-            evaluate_tool_failure_breaker(false, 3, Some("exec_command")),
-            ToolFailureDecision::TripAndNudge { .. }
-        ));
 
         let mem_plan = evaluate_terminal_escalation(&TerminalEscalationInput {
             task_id: "t-mem",

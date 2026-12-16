@@ -1,8 +1,8 @@
 ---
 module: swarm-dispatch-admission
 mode: manual
-updated_at: 2026-12-13T16:56:02.413623+00:00
-verified_commit: 38a27f0f6267fef4948a2b776e08bbc58d719587
+updated_at: 2026-12-15T15:05:49.724994+00:00
+verified_commit: 76c303406c55fdcdc94b5edb6ac14758e2418ce3
 source_paths:
   - crates/ha-operators/src/fsm/dispatch_policy_op.rs
 ---
@@ -16,12 +16,12 @@ The nonstandard Overlay uses manual freshness tracking; source changes require r
 
 | Object | State | Fact | Op | Escalation | Source |
 | --- | --- | --- | --- | --- | --- |
-| SwarmDispatchAdmission | Simple | simple | task_kind=Simple; default_for_task_kind=true; archive_requirement=None; review_policy=Exempt | none | crates/ha-operators/src/fsm/dispatch_policy_op.rs:200 |
-| SwarmDispatchAdmission | Fast | fast | task_kind=Fast; default_for_task_kind=true; archive_requirement=None; review_policy=Exempt | none | crates/ha-operators/src/fsm/dispatch_policy_op.rs:208 |
-| SwarmDispatchAdmission | Search | search | task_kind=Search; default_for_task_kind=true; archive_requirement=None; review_policy=Exempt | none | crates/ha-operators/src/fsm/dispatch_policy_op.rs:216 |
-| SwarmDispatchAdmission | Discussion | discussion | task_kind=Simple; default_for_task_kind=false; archive_requirement=None; review_policy=Exempt | none | crates/ha-operators/src/fsm/dispatch_policy_op.rs:224 |
-| SwarmDispatchAdmission | Bug | bug | task_kind=Debug; default_for_task_kind=false; archive_requirement=ActiveBug; review_policy=RequiredOnEngineeringDelivery | none | crates/ha-operators/src/fsm/dispatch_policy_op.rs:232 |
-| SwarmDispatchAdmission | Debug | debug | task_kind=Debug; default_for_task_kind=true; archive_requirement=ActiveBug; review_policy=RequiredAlways | none | crates/ha-operators/src/fsm/dispatch_policy_op.rs:240 |
-| SwarmDispatchAdmission | Feature | feature | task_kind=Coding; default_for_task_kind=false; archive_requirement=ActiveFeature; review_policy=RequiredOnEngineeringDelivery | none | crates/ha-operators/src/fsm/dispatch_policy_op.rs:248 |
-| SwarmDispatchAdmission | Dev | dev | task_kind=Coding; default_for_task_kind=true; archive_requirement=ActiveBugOrFeature; review_policy=RequiredAlways | none | crates/ha-operators/src/fsm/dispatch_policy_op.rs:256 |
-| SwarmDispatchAdmission | Work | work | task_kind=Work; default_for_task_kind=true; archive_requirement=ActiveBugOrFeature; review_policy=RequiredAlways | none | crates/ha-operators/src/fsm/dispatch_policy_op.rs:264 |
+| SwarmDispatchAdmission | Simple | simple | task_kind=Simple; default_for_task_kind=true; archive_requirement=None; review_policy=Exempt | none | crates/ha-operators/src/fsm/dispatch_policy_op.rs:206 |
+| SwarmDispatchAdmission | Fast | fast | task_kind=Fast; default_for_task_kind=true; archive_requirement=None; review_policy=Exempt | none | crates/ha-operators/src/fsm/dispatch_policy_op.rs:214 |
+| SwarmDispatchAdmission | Search | search | task_kind=Search; default_for_task_kind=true; archive_requirement=None; review_policy=Exempt | none | crates/ha-operators/src/fsm/dispatch_policy_op.rs:222 |
+| SwarmDispatchAdmission | Discussion | discussion | task_kind=Simple; default_for_task_kind=false; archive_requirement=None; review_policy=Exempt | none | crates/ha-operators/src/fsm/dispatch_policy_op.rs:230 |
+| SwarmDispatchAdmission | Bug | bug | task_kind=Debug; default_for_task_kind=false; archive_requirement=ActiveBug; review_policy=RequiredOnEngineeringDelivery | none | crates/ha-operators/src/fsm/dispatch_policy_op.rs:238 |
+| SwarmDispatchAdmission | Debug | debug | task_kind=Debug; default_for_task_kind=true; archive_requirement=ActiveBug; review_policy=RequiredAlways | none | crates/ha-operators/src/fsm/dispatch_policy_op.rs:246 |
+| SwarmDispatchAdmission | Feature | feature | task_kind=Coding; default_for_task_kind=false; archive_requirement=ActiveFeature; review_policy=RequiredOnEngineeringDelivery | none | crates/ha-operators/src/fsm/dispatch_policy_op.rs:254 |
+| SwarmDispatchAdmission | Dev | dev | task_kind=Coding; default_for_task_kind=true; archive_requirement=ActiveBugOrFeature; review_policy=RequiredAlways | none | crates/ha-operators/src/fsm/dispatch_policy_op.rs:262 |
+| SwarmDispatchAdmission | Work | work | task_kind=Work; default_for_task_kind=true; archive_requirement=ActiveBugOrFeature; review_policy=RequiredAlways | none | crates/ha-operators/src/fsm/dispatch_policy_op.rs:270 |

@@ -1,0 +1,404 @@
+{
+  "edges": [
+    {
+      "arc_id": "validated_board_projection_scope",
+      "from": "validate_board_projection_scope",
+      "to": "evaluate_board_projection"
+    },
+    {
+      "arc_id": "admitted_board_projection",
+      "from": "evaluate_board_projection",
+      "to": "project_board_and_prepare_bug_view"
+    },
+    {
+      "arc_id": "bug_view_projection_request",
+      "from": "project_board_and_prepare_bug_view",
+      "to": "validate_bug_view_inputs"
+    },
+    {
+      "arc_id": "validated_bug_view_inputs",
+      "from": "validate_bug_view_inputs",
+      "to": "evaluate_bug_view_projection"
+    },
+    {
+      "arc_id": "admitted_bug_view_projection",
+      "from": "evaluate_bug_view_projection",
+      "to": "prepare_project_overview_projection"
+    },
+    {
+      "arc_id": "project_overview_request",
+      "from": "prepare_project_overview_projection",
+      "to": "index_project_task_topology"
+    },
+    {
+      "arc_id": "indexed_overview_scope",
+      "from": "index_project_task_topology",
+      "to": "adjudicate_overview_and_deliverables"
+    },
+    {
+      "arc_id": "admitted_project_overview",
+      "from": "adjudicate_overview_and_deliverables",
+      "to": "prepare_member_dual_status_projection"
+    },
+    {
+      "arc_id": "project_member_status_request",
+      "from": "prepare_member_dual_status_projection",
+      "to": "aggregate_management_member_load"
+    },
+    {
+      "arc_id": "management_member_projection",
+      "from": "aggregate_management_member_load",
+      "to": "rank_execution_member_dual_status"
+    },
+    {
+      "arc_id": "admitted_project_members",
+      "from": "rank_execution_member_dual_status",
+      "to": "prepare_execution_graph_projection"
+    },
+    {
+      "arc_id": "project_execution_graph_request",
+      "from": "prepare_execution_graph_projection",
+      "to": "synthesize_decomposition_and_dep_edges"
+    },
+    {
+      "arc_id": "synthesized_execution_topology",
+      "from": "synthesize_decomposition_and_dep_edges",
+      "to": "compute_critical_path_and_audit_overlay"
+    }
+  ],
+  "id": "s11-projection",
+  "inputs": [
+    {
+      "id": "board_projection_request",
+      "schema": "Object"
+    }
+  ],
+  "nodes": [
+    {
+      "id": "validate_board_projection_scope",
+      "input_selector": {
+        "exclude": [],
+        "include": [],
+        "predicate": null
+      },
+      "inputs": [
+        "board_projection_request"
+      ],
+      "iterator": "Whole",
+      "operator": "humanagent-s11-validate-board-projection-scope",
+      "operator_version": "1",
+      "output": {
+        "id": "validated_board_projection_scope",
+        "schema": "Object"
+      },
+      "output_selector": {
+        "exclude": [],
+        "include": [],
+        "predicate": null
+      }
+    },
+    {
+      "id": "evaluate_board_projection",
+      "input_selector": {
+        "exclude": [],
+        "include": [],
+        "predicate": null
+      },
+      "inputs": [
+        "validated_board_projection_scope"
+      ],
+      "iterator": "Whole",
+      "operator": "humanagent-s11-evaluate-board-projection",
+      "operator_version": "1",
+      "output": {
+        "id": "admitted_board_projection",
+        "schema": "Object"
+      },
+      "output_selector": {
+        "exclude": [],
+        "include": [],
+        "predicate": null
+      }
+    },
+    {
+      "id": "project_board_and_prepare_bug_view",
+      "input_selector": {
+        "exclude": [],
+        "include": [],
+        "predicate": null
+      },
+      "inputs": [
+        "admitted_board_projection"
+      ],
+      "iterator": "Whole",
+      "operator": "humanagent-s11-project-board-and-prepare-bug-view",
+      "operator_version": "1",
+      "output": {
+        "id": "bug_view_projection_request",
+        "schema": "Object"
+      },
+      "output_selector": {
+        "exclude": [],
+        "include": [],
+        "predicate": null
+      }
+    },
+    {
+      "id": "validate_bug_view_inputs",
+      "input_selector": {
+        "exclude": [],
+        "include": [],
+        "predicate": null
+      },
+      "inputs": [
+        "bug_view_projection_request"
+      ],
+      "iterator": "Whole",
+      "operator": "humanagent-s11-validate-bug-view-inputs",
+      "operator_version": "1",
+      "output": {
+        "id": "validated_bug_view_inputs",
+        "schema": "Object"
+      },
+      "output_selector": {
+        "exclude": [],
+        "include": [],
+        "predicate": null
+      }
+    },
+    {
+      "id": "evaluate_bug_view_projection",
+      "input_selector": {
+        "exclude": [],
+        "include": [],
+        "predicate": null
+      },
+      "inputs": [
+        "validated_bug_view_inputs"
+      ],
+      "iterator": "Whole",
+      "operator": "humanagent-s11-evaluate-bug-view-projection",
+      "operator_version": "1",
+      "output": {
+        "id": "admitted_bug_view_projection",
+        "schema": "Object"
+      },
+      "output_selector": {
+        "exclude": [],
+        "include": [],
+        "predicate": null
+      }
+    },
+    {
+      "id": "prepare_project_overview_projection",
+      "input_selector": {
+        "exclude": [],
+        "include": [],
+        "predicate": null
+      },
+      "inputs": [
+        "admitted_bug_view_projection"
+      ],
+      "iterator": "Whole",
+      "operator": "humanagent-s11-prepare-project-overview-projection",
+      "operator_version": "1",
+      "output": {
+        "id": "project_overview_request",
+        "schema": "Object"
+      },
+      "output_selector": {
+        "exclude": [],
+        "include": [],
+        "predicate": null
+      }
+    },
+    {
+      "id": "index_project_task_topology",
+      "input_selector": {
+        "exclude": [],
+        "include": [],
+        "predicate": null
+      },
+      "inputs": [
+        "project_overview_request"
+      ],
+      "iterator": "Whole",
+      "operator": "humanagent-s11-index-project-task-topology",
+      "operator_version": "1",
+      "output": {
+        "id": "indexed_overview_scope",
+        "schema": "Object"
+      },
+      "output_selector": {
+        "exclude": [],
+        "include": [],
+        "predicate": null
+      }
+    },
+    {
+      "id": "adjudicate_overview_and_deliverables",
+      "input_selector": {
+        "exclude": [],
+        "include": [],
+        "predicate": null
+      },
+      "inputs": [
+        "indexed_overview_scope"
+      ],
+      "iterator": "Whole",
+      "operator": "humanagent-s11-adjudicate-overview-and-deliverables",
+      "operator_version": "1",
+      "output": {
+        "id": "admitted_project_overview",
+        "schema": "Object"
+      },
+      "output_selector": {
+        "exclude": [],
+        "include": [],
+        "predicate": null
+      }
+    },
+    {
+      "id": "prepare_member_dual_status_projection",
+      "input_selector": {
+        "exclude": [],
+        "include": [],
+        "predicate": null
+      },
+      "inputs": [
+        "admitted_project_overview"
+      ],
+      "iterator": "Whole",
+      "operator": "humanagent-s11-prepare-member-dual-status-projection",
+      "operator_version": "1",
+      "output": {
+        "id": "project_member_status_request",
+        "schema": "Object"
+      },
+      "output_selector": {
+        "exclude": [],
+        "include": [],
+        "predicate": null
+      }
+    },
+    {
+      "id": "aggregate_management_member_load",
+      "input_selector": {
+        "exclude": [],
+        "include": [],
+        "predicate": null
+      },
+      "inputs": [
+        "project_member_status_request"
+      ],
+      "iterator": "Whole",
+      "operator": "humanagent-s11-aggregate-management-member-load",
+      "operator_version": "1",
+      "output": {
+        "id": "management_member_projection",
+        "schema": "Object"
+      },
+      "output_selector": {
+        "exclude": [],
+        "include": [],
+        "predicate": null
+      }
+    },
+    {
+      "id": "rank_execution_member_dual_status",
+      "input_selector": {
+        "exclude": [],
+        "include": [],
+        "predicate": null
+      },
+      "inputs": [
+        "management_member_projection"
+      ],
+      "iterator": "Whole",
+      "operator": "humanagent-s11-rank-execution-member-dual-status",
+      "operator_version": "1",
+      "output": {
+        "id": "admitted_project_members",
+        "schema": "Object"
+      },
+      "output_selector": {
+        "exclude": [],
+        "include": [],
+        "predicate": null
+      }
+    },
+    {
+      "id": "prepare_execution_graph_projection",
+      "input_selector": {
+        "exclude": [],
+        "include": [],
+        "predicate": null
+      },
+      "inputs": [
+        "admitted_project_members"
+      ],
+      "iterator": "Whole",
+      "operator": "humanagent-s11-prepare-execution-graph-projection",
+      "operator_version": "1",
+      "output": {
+        "id": "project_execution_graph_request",
+        "schema": "Object"
+      },
+      "output_selector": {
+        "exclude": [],
+        "include": [],
+        "predicate": null
+      }
+    },
+    {
+      "id": "synthesize_decomposition_and_dep_edges",
+      "input_selector": {
+        "exclude": [],
+        "include": [],
+        "predicate": null
+      },
+      "inputs": [
+        "project_execution_graph_request"
+      ],
+      "iterator": "Whole",
+      "operator": "humanagent-s11-synthesize-decomposition-and-dep-edges",
+      "operator_version": "1",
+      "output": {
+        "id": "synthesized_execution_topology",
+        "schema": "Object"
+      },
+      "output_selector": {
+        "exclude": [],
+        "include": [],
+        "predicate": null
+      }
+    },
+    {
+      "id": "compute_critical_path_and_audit_overlay",
+      "input_selector": {
+        "exclude": [],
+        "include": [],
+        "predicate": null
+      },
+      "inputs": [
+        "synthesized_execution_topology"
+      ],
+      "iterator": "Whole",
+      "operator": "humanagent-s11-compute-critical-path-and-audit-overlay",
+      "operator_version": "1",
+      "output": {
+        "id": "admitted_project_execution_graph",
+        "schema": "Object"
+      },
+      "output_selector": {
+        "exclude": [],
+        "include": [],
+        "predicate": null
+      }
+    }
+  ],
+  "outputs": [
+    "admitted_project_execution_graph"
+  ],
+  "version": "1"
+}

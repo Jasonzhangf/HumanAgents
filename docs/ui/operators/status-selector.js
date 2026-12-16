@@ -179,9 +179,11 @@ export function computeStatusSnapshot(
       projectTasks.get(projectId).push(t);
     }
     const projectLive = new Map();
+    const projectReasoning = new Map();
     const projectWaiting = new Map();
     for (const [pid, pInfo] of Object.entries(authoritativeProjection.projects)) {
       projectLive.set(pid, Number(pInfo?.liveCount || 0));
+      projectReasoning.set(pid, pInfo?.reasoningTasks || []);
       projectWaiting.set(pid, Number(pInfo?.waitingCount || 0));
     }
     const agentLive = new Map();
@@ -205,6 +207,7 @@ export function computeStatusSnapshot(
       activeProjectCount: Number(authoritativeProjection.global.activeProjectCount || 0),
       globalWaitingCount: Number(authoritativeProjection.global.waitingCount || 0),
       projectLive,
+      projectReasoning,
       projectWaiting,
       projectTasks,
       agentLive,
@@ -231,6 +234,7 @@ export function computeStatusSnapshot(
     activeProjectCount: 0,
     globalWaitingCount: 0,
     projectLive: new Map(),
+    projectReasoning: new Map(),
     projectWaiting: new Map(),
     projectTasks,
     agentLive: new Map(),
@@ -247,6 +251,7 @@ export function selectProjectStatus(snap, projId) {
   const waitingCount = snap.projectWaiting.get(projId) || 0;
   const isBusy = liveCount > 0 || waitingCount > 0;
   return {
+    reasoningTasks: snap.projectReasoning.get(projId) || [],
     liveCount,
     waitingCount,
     isBusy,
@@ -271,12 +276,15 @@ export function selectAgentStatus(snap, agent) {
     reasoningCount,
     isSingleSession,
   );
-  const activeTasks = (snap.agentActiveTasks.get(key) || []).slice().sort((x, y) => {
-    const xb = isLiveTaskStatus(x.status) ? 0 : 1;
-    const yb = isLiveTaskStatus(y.status) ? 0 : 1;
-    if (xb !== yb) return xb - yb;
-    return String(y.updatedAt || '').localeCompare(String(x.updatedAt || ''));
-  });
+  const rawActiveTasks = snap.agentActiveTasks.get(key) || [];
+  const activeTasks = snap.fromBackendProjection
+    ? rawActiveTasks
+    : rawActiveTasks.slice().sort((x, y) => {
+        const xb = isLiveTaskStatus(x.status) ? 0 : 1;
+        const yb = isLiveTaskStatus(y.status) ? 0 : 1;
+        if (xb !== yb) return xb - yb;
+        return String(y.updatedAt || '').localeCompare(String(x.updatedAt || ''));
+      });
   return {
     liveCount,
     waitingCount,
@@ -362,7 +370,7 @@ export function resolveExecutionPhase(task, allTasks = []) {
   const title = String(task?.title || '');
 
   // 1) Direct subagent leaf roles take precedence for their own card/row
-  if (role === 'planner' || stage === 'planning') {
+  if (stage === 'planning') {
     return { phase: 'planning', label: '计划中', icon: '✎', badgeClass: 'track-planning' };
   }
   if (role === 'auditor') {
@@ -401,7 +409,7 @@ export function resolveExecutionPhase(task, allTasks = []) {
   if (liveDesc.some((d) => String(d.subagentRole || '').toLowerCase() === 'reviewer' || String(d.stage || '').toLowerCase() === 'reviewing')) {
     return { phase: 'reviewing', label: 'Review 中', icon: '◎', badgeClass: 'track-reviewing' };
   }
-  if (liveDesc.some((d) => String(d.subagentRole || '').toLowerCase() === 'planner' || String(d.stage || '').toLowerCase() === 'planning')) {
+  if (liveDesc.some((d) => String(d.stage || '').toLowerCase() === 'planning')) {
     return { phase: 'planning', label: '计划中', icon: '✎', badgeClass: 'track-planning' };
   }
 

@@ -289,6 +289,37 @@ pub struct FileChangeRecord {
     pub removed: usize,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub diff: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub byte_evidence: Option<ByteChangeEvidence>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ByteChangeEvidence {
+    pub changed: bool,
+}
+
+impl<'de> Deserialize<'de> for ByteChangeEvidence {
+    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        #[derive(Deserialize)]
+        #[serde(rename_all = "camelCase")]
+        struct Wire {
+            changed: Option<bool>,
+            before_sha256: Option<String>,
+            after_sha256: Option<String>,
+        }
+        let wire = Wire::deserialize(deserializer)?;
+        let changed = wire
+            .changed
+            .unwrap_or_else(|| wire.before_sha256 != wire.after_sha256);
+        Ok(Self { changed })
+    }
+}
+
+impl ByteChangeEvidence {
+    pub const fn proves_change(&self) -> bool {
+        self.changed
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -321,8 +352,8 @@ pub struct ToolSemantic {
     pub summary: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub diff: Option<String>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub file_change: Option<FileChangeRecord>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub file_changes: Vec<FileChangeRecord>,
     #[serde(default)]
     pub permission_blocked: bool,
     /// Capability the sandbox guard refused for this call, when the refusal is a capability

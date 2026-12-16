@@ -316,6 +316,7 @@ pub fn build_system_ui_schema_value() -> Value {
         "resourceOperations": super::resource_op::export_resource_op_routes_json(),
         "resourceQueries": super::query_table::export_resource_query_routes_json(),
         "runtimeEvents": ha_config::export_runtime_events_json(),
+        "ontology": ha_config::export_ontology_schema_json(),
         "shellGrammar": ha_operators::tool_ops::export_shell_grammar_schema_json(),
         "roleVisibility": export_role_visibility_schema_json(),
         "providerDefaults": {
@@ -690,6 +691,9 @@ mod tests {
         assert_eq!(v["projectCenterTabs"][0]["id"], "overview");
         assert!(v["memberBusinessStatuses"]["waiting_dependency"].is_object());
         assert!(v["memberRuntimeStatuses"]["released"].is_object());
+        assert_eq!(v["ontology"]["subjects"].as_array().map(|a| a.len()), Some(11));
+        assert_eq!(v["ontology"]["objects"][0]["subjectId"], "S2_ARCHIVE");
+        assert_eq!(v["ontology"]["objects"][0]["layer"], "L1Ledger");
     }
 }
 

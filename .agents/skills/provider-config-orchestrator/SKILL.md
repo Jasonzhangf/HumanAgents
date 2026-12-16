@@ -6,7 +6,7 @@ description: 内置 Provider 统一配置技能：配置本机与远程节点（
 # Provider Config Orchestrator（本地与远程 Agent Provider 统一配置指南）
 
 ## 1. 核心目标（三件事必须同时闭环）
-1. **配置用什么 Provider**：为本机及所有远程节点（Remote Agent）配置可用的 Provider 池（`codex-oauth`、`agy`、`http` / RCC 网关等）以及各角色路由（`global`、`ceo`、`explicit`、`implicit`、`planner`、`worker`、`task_review`、`memory_review`、`auditor`）。
+1. **配置用什么 Provider**：为本机及所有远程节点（Remote Agent）配置可用的 Provider 池（`codex-oauth`、`agy`、`http` / RCC 网关等）以及各角色路由（`global`、`ceo`、`explicit`、`implicit`、`worker`、`task_review`、`memory_review`、`auditor`）。
 2. **配置怎么使用 Provider**：明确每个 Provider 的协议、模型目录发现、默认与角色模型映射、思考档位（Thinking Effort）、失效备用（`fallbackProvider` + `failoverStrategy: "on_failure"`）与额度/探针校验。
 3. **强制 Tailscale IP 防断链红线**：多机在同一内网或跨机互联时，**严禁在远程节点的 Provider `baseUrl` 中使用 `127.0.0.1`、`localhost` 或局域网私网 IP（`192.168.x.x` / `10.x.x.x` / `172.16-31.x.x`）指向另一台机器上的服务**；必须统一替换为宿主机或目标网关机器的 **Tailscale IPv4（`100.x.y.z`）**，确保跨子网/离开局域网/重启后始终连通！
 
@@ -45,7 +45,6 @@ description: 内置 Provider 统一配置技能：配置本机与远程节点（
       "ceo": { "provider": "codex-oauth", "model": "gpt-5.4", "fallbackProvider": "rcc-responses" },
       "explicit": { "provider": "codex-oauth", "model": "gpt-5.4", "fallbackProvider": "rcc-responses" },
       "implicit": { "provider": "codex-oauth", "model": "gpt-5.4", "fallbackProvider": "rcc-responses" },
-      "planner": { "provider": "codex-oauth", "model": "gpt-5.4", "effort": "medium" },
       "worker": { "provider": "codex-oauth", "model": "gpt-5.4", "effort": "high" },
       "task_review": { "provider": "codex-oauth", "model": "gpt-5.4", "effort": "medium" },
       "memory_review": { "provider": "codex-oauth", "model": "gpt-5.4", "effort": "medium" },
@@ -63,7 +62,7 @@ description: 内置 Provider 统一配置技能：配置本机与远程节点（
 
 ## 4. 步骤三：配置怎么使用 Provider（策略与验证门禁）
 1. **角色与思考档位建议**：
-   - `planner` / `task_review` / `memory_review` / `auditor`：独立审查与规划，默认 `effort: "medium"`；`auditor` 建议与主执行模型异构（如主执行用 Codex，深度审计用 AGY/Claude）。
+   - `task_review` / `memory_review` / `auditor`：独立审查与审计，默认 `effort: "medium"`；`auditor` 建议与主执行模型异构（如主执行用 Codex，深度审计用 AGY/Claude）。
    - `worker`：代码实施，默认 `effort: "high"`。
    - 必须为关键角色配置 `fallbackProvider`（`failoverStrategy: "on_failure"`），避免单 Provider 限流/断链导致任务卡死。
 2. **发现模型目录与按需手动探针（严禁自动探测）**：

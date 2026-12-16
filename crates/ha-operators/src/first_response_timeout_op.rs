@@ -46,10 +46,6 @@ impl FirstResponseSignal {
             FirstResponseState::Received => false,
         });
     }
-
-    pub(crate) fn is_received(&self) -> bool {
-        matches!(*self.0.borrow(), FirstResponseState::Received)
-    }
 }
 
 pub(crate) fn first_response_signal() -> (

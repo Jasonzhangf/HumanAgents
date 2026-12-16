@@ -15,6 +15,7 @@ async fn spawn_scripted_responses_sse_server(
     file_a: String,
     file_b: String,
     sticky_round: Arc<AtomicUsize>,
+    mailbox: Arc<std::sync::OnceLock<(Arc<KernelRuntime>, String)>>,
 ) -> (String, Arc<Mutex<Vec<String>>>, tokio::task::JoinHandle<()>) {
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let addr = listener.local_addr().unwrap();
@@ -30,6 +31,7 @@ async fn spawn_scripted_responses_sse_server(
             let task_round = Arc::clone(&task_round);
             let seen = Arc::clone(&seen_clone);
             let sticky = Arc::clone(&sticky_round);
+            let mailbox = Arc::clone(&mailbox);
             let fa = file_a.clone();
             let fb = file_b.clone();
 
@@ -96,6 +98,9 @@ async fn spawn_scripted_responses_sse_server(
                 }
 
                 let sse_payload = if r == 4 {
+                    // Deliver after the provider received the first prompt, before its tools run.
+                    let (rt, target) = mailbox.get().unwrap();
+                    rt.send_agent_comm("sender-late", target, "LATE-TITLE-2B", "LATE-BODY-2B").unwrap();
                     let args_a = serde_json::to_string(&json!({ "path": fa })).unwrap();
                     let args_b = serde_json::to_string(&json!({ "path": fb })).unwrap();
                     format!(
@@ -126,6 +131,16 @@ async fn spawn_scripted_responses_sse_server(
                                 "usage": { "input_tokens": 20, "output_tokens": 10, "total_tokens": 30 }
                             }
                         })
+                    )
+                } else if r == 5 {
+                    format!(
+                        "event: response.output_item.done\ndata: {}\n\nevent: response.completed\ndata: {}\n\n",
+                        json!({
+                            "type": "response.output_item.done",
+                            "item": {"type":"function_call", "call_id":"script-inbox",
+                                     "name":"comm__inbox", "arguments":"{}"}
+                        }),
+                        json!({"type":"response.completed", "response":{"id":"resp-inbox","status":"completed"}})
                     )
                 } else {
                     let end_args = serde_json::to_string(&json!({
@@ -189,14 +204,16 @@ async fn stage2b_scripted_model_stream_executes_real_turn_and_persists_recovery_
     std::fs::write(&file_b, "BETA_CONTENT_2B").unwrap();
 
     let sticky_round = Arc::new(AtomicUsize::new(0));
+    let mailbox = Arc::new(std::sync::OnceLock::new());
     let (base_url, seen_bodies, srv_handle) = spawn_scripted_responses_sse_server(
         file_a.display().to_string(),
         file_b.display().to_string(),
         Arc::clone(&sticky_round),
+        Arc::clone(&mailbox),
     )
     .await;
 
-    let cfg = resolve_kernel_config(Some(ConfigOverrides {
+    let load_config = || resolve_kernel_config(Some(ConfigOverrides {
         data_root: Some(dir.clone()),
         provider: Some("rcc".into()),
         rcc_base_url: Some(base_url.clone()),
@@ -204,7 +221,7 @@ async fn stage2b_scripted_model_stream_executes_real_turn_and_persists_recovery_
         ..Default::default()
     }));
     // The fixture drives the only scheduled task. Boot patrol must not consume scripted responses.
-    let rt = KernelRuntime::new(cfg.clone(), true);
+    let rt = KernelRuntime::new(load_config(), true);
     rt.upsert_provider_pool_entry(ProviderPoolEntry {
         id: "retry-fallback".into(),
         kind: "http".into(),
@@ -257,7 +274,7 @@ async fn stage2b_scripted_model_stream_executes_real_turn_and_persists_recovery_
                 title: "Stage 2B Scripted Turn".into(),
                 directive: "Read alpha.txt and beta.txt in parallel then finish".into(),
                 project_id: Some(proj_id.clone()),
-                agent_key: Some(implicit_key),
+                agent_key: Some(implicit_key.clone()),
                 creator_id: Some(explicit_key),
                 parent_task_id: Some(parent.snapshot.task_id.clone()),
                 workspace_cwd: Some(dir.display().to_string()),
@@ -268,6 +285,19 @@ async fn stage2b_scripted_model_stream_executes_real_turn_and_persists_recovery_
         )
         .unwrap();
     let task_id = created.snapshot.task_id.clone();
+    rt.send_agent_comm("sender-early", &implicit_key, "EARLY-TITLE-2B", "EARLY-BODY-2B").unwrap();
+    let (queued, _) = rt.enqueue_inbox_item(ha_runtime::inbox::InboxEnqueueInput {
+        target_agent_key: implicit_key.clone(),
+        project_id: Some(proj_id.clone()),
+        category: ha_types::InboxCategory::Task,
+        priority: ha_types::InboxPriority::P1,
+        title: "PENDING-TITLE-2B".into(),
+        summary: "PENDING-BODY-2B".into(),
+        source: "priority-source-2b".into(),
+        dedupe_key: None,
+        ref_task_id: None,
+        ref_ticket_id: None,
+    }).unwrap();
     // Only the size of the old evidence forces a fold. No pre-seeded fold event.
     let path = rt.store.journal_path(&task_id);
     for n in 1..=350 {
@@ -314,7 +344,14 @@ async fn stage2b_scripted_model_stream_executes_real_turn_and_persists_recovery_
     rt.store
         .append(&path, "task.reopened", Default::default())
         .unwrap();
-    rt.enqueue(&task_id).unwrap();
+    // Interrupt a started turn, then drive the real model/tool path on boot.
+    rt.store.append(&path, "task.started", [
+        ("holder".into(), json!(created.snapshot.agent_key)),
+    ].into()).unwrap();
+    assert_eq!(rt.store.rebuild_task_snapshot(&task_id).unwrap().status, TaskStatus::Running);
+    drop(rt);
+    let rt = KernelRuntime::new(load_config(), false);
+    assert!(mailbox.set((rt.clone(), implicit_key.clone())).is_ok());
 
     let deadline = tokio::time::Instant::now() + std::time::Duration::from_secs(40);
     let result = loop {
@@ -347,10 +384,13 @@ async fn stage2b_scripted_model_stream_executes_real_turn_and_persists_recovery_
         result.snapshot.stage
     );
 
+    assert!(rt.store.replay(&path).iter().any(|e| e.kind == "tool.result"
+        && e.data["name"] == "turn.end" && e.data["ok"] == true),
+        "the resumed execution must be able to commit its own turn");
     // Verify round 2 model request actually received BOTH parallel tool outputs in original order!
     let bodies = seen_bodies.lock().unwrap().clone();
     assert!(
-        bodies.len() >= 6,
+        bodies.len() >= 7,
         "expected four failed attempts, recovery, and the following model round; got {}",
         bodies.len()
     );
@@ -358,9 +398,49 @@ async fn stage2b_scripted_model_stream_executes_real_turn_and_persists_recovery_
         .iter()
         .filter(|request| request.contains("KEEP-THIS-DECISION"))
         .collect();
-    assert_eq!(task_bodies.len(), 6, "this task must send four primary attempts and two success rounds");
+    assert_eq!(task_bodies.len(), 7, "this task must send four primary attempts and three success rounds");
     let round2_body = task_bodies[5];
-    assert_eq!(sticky_round.load(Ordering::SeqCst), 6, "the tool step lost the admitted provider state");
+    assert_eq!(sticky_round.load(Ordering::SeqCst), 7, "the tool step lost the admitted provider state");
+    let requests: Vec<serde_json::Value> = task_bodies[4..].iter()
+        .map(|body| serde_json::from_str(body).unwrap()).collect();
+    let inputs: Vec<_> = requests.iter().map(|r| r["input"].as_array().unwrap()).collect();
+    for request in &requests[1..] {
+        assert!(request["tools"] == requests[0]["tools"], "inbox changed the tool prefix");
+        assert_eq!(request["prompt_cache_key"], requests[0]["prompt_cache_key"]);
+    }
+    for pair in inputs.windows(2) {
+        assert!(pair[1].starts_with(pair[0]), "an inbox update rewrote the cached prefix");
+    }
+    for name in ["comm__inbox", "inbox__list"] {
+        assert!(requests[0]["tools"].as_array().unwrap().iter().any(|t| t["name"] == name),
+            "inbox notifications must point to a visible tool: {name}");
+    }
+    for request in &task_bodies[..6] {
+        for hidden in ["EARLY-BODY-2B", "LATE-BODY-2B", "PENDING-BODY-2B", "sender-early", "sender-late", "priority-source-2b"] {
+            assert!(!request.contains(hidden), "inbox leaked {hidden} without a read");
+        }
+        assert_eq!(request.matches("EARLY-TITLE-2B").count(), 1);
+        assert_eq!(request.matches("PENDING-TITLE-2B").count(), 1);
+    }
+    let first_notice = inputs[0].last().unwrap();
+    assert_eq!(first_notice["role"], "user");
+    let notice = first_notice["content"].as_str().unwrap();
+    assert!(notice.contains("EARLY-TITLE-2B") && notice.contains("PENDING-TITLE-2B"));
+    assert!(notice.contains("comm.inbox") && notice.contains("inbox.list"));
+    assert!(!task_bodies[4].contains("LATE-TITLE-2B"));
+    assert_eq!(round2_body.matches("LATE-TITLE-2B").count(), 1);
+    let delta = inputs[1].last().unwrap();
+    assert_eq!(delta["role"], "user");
+    assert!(delta["content"].as_str().unwrap().contains("LATE-TITLE-2B"));
+    let read = inputs[2].iter().find(|v| v["call_id"] == "script-inbox"
+        && v["type"] == "function_call_output").unwrap()["output"].as_str().unwrap();
+    assert!(read.contains("EARLY-BODY-2B") && read.contains("LATE-BODY-2B"),
+        "title notifications consumed unread mail before comm.inbox: {read}");
+    assert!(!task_bodies[6].contains("PENDING-BODY-2B"));
+    assert_eq!(task_bodies[6].matches("PENDING-TITLE-2B").count(), 1,
+        "a tool round without new priority mail must not re-append the pending queue");
+    assert!(rt.list_inbox_items(Some(&implicit_key), None, false).iter()
+        .any(|item| item.id == queued.id && item.status == ha_types::InboxItemStatus::Queued));
     for request in &task_bodies {
         assert!(request.contains("history-1!"));
         assert!(!request.contains("proof-1!"));
@@ -385,7 +465,7 @@ async fn stage2b_scripted_model_stream_executes_real_turn_and_persists_recovery_
     }
     assert_eq!(
         task_bodies.len(),
-        6,
+        7,
         "success must not issue an extra provider request; status={:?}, retry/failover/turn events={:?}",
         result.snapshot.status,
         rt.store.replay(&path).iter()
@@ -410,7 +490,7 @@ async fn stage2b_scripted_model_stream_executes_real_turn_and_persists_recovery_
     );
 
     // Verify restart recovery: a fresh KernelRuntime on the same data_root recovers the task & journal cleanly
-    let rt_restarted = KernelRuntime::new(cfg, false);
+    let rt_restarted = KernelRuntime::new(load_config(), false);
     let recovered = rt_restarted
         .get_task(&task_id)
         .expect("restarted runtime must recover persisted task");

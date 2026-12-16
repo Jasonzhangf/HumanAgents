@@ -97,7 +97,8 @@ pub fn task_create_op(store: &dyn JournalSink, input: TaskCreateInput) -> Result
     let manager_id = input
         .manager_id
         .or_else(|| input.project_id.as_deref().map(ha_types::default_explicit_agent_for_project));
-    let requires_creator_close = creator_id != current_owner;
+    let requires_creator_close =
+        creator_id != current_owner && !creator_id.eq_ignore_ascii_case("user");
 
     let (_, snap) = store.cas_task_transition_box(&task_id, 0, "task.created", Box::new(move |_, _| {
         let mut m = BTreeMap::new();
@@ -234,28 +235,8 @@ pub fn task_create_op(store: &dyn JournalSink, input: TaskCreateInput) -> Result
     Ok(snap)
 }
 
-pub fn task_acquire_lease_op(
-    store: &dyn JournalSink,
-    task_id: &str,
-    holder: &str,
-    expected_epoch: u64,
-    recovered: bool,
-) -> Result<TaskSnapshot, KernelError> {
-    let kind = if recovered { "task.lease_recovered" } else { "task.lease_acquired" };
-    let run_id = format!("run-{}", &Uuid::new_v4().simple().to_string()[..8]);
-    let holder_s = holder.to_string();
-    let (_, snap) = store.cas_task_transition_box(task_id, expected_epoch, kind, Box::new(move |_, _| {
-        let mut m = BTreeMap::new();
-        m.insert("runId".into(), Value::String(run_id));
-        m.insert("holder".into(), Value::String(holder_s));
-        m.insert("pid".into(), Value::from(std::process::id()));
-        m
-    }))?;
-    Ok(snap)
-}
-
-/// Called with the task journal locked through both writes. A failed start
-/// leaves only an interrupted lease for recovery, never permission to infer.
+/// Called with the task journal locked. A failed start leaves only an unstarted
+/// task snapshot for explicit error handling, never permission to infer.
 pub fn task_start_op(
     journal: &dyn JournalSink,
     current: &TaskSnapshot,
@@ -263,47 +244,29 @@ pub fn task_start_op(
     start: &crate::fsm::TaskTransitionPlan,
 ) -> Result<TaskSnapshot, (StartFailure, KernelError)> {
     let id = &current.task_id;
-    start.validate_start()
+    start
+        .validate_start()
         .map_err(|code| (StartFailure::Admission, KernelError::Invalid(code.into())))?;
-    let leased = task_acquire_lease_op(journal, id, holder, current.owner_epoch, false)
-        .map_err(|err| match err {
-            KernelError::CasConflict { .. } => (StartFailure::Conflict, err),
-            _ => (StartFailure::Lease, err),
-        })?;
-    let lease = leased.active_lease.as_ref().ok_or_else(|| {
-        (StartFailure::Lease, KernelError::Invalid(format!("missing committed execution lease for {id}")))
-    })?;
-    journal.append(&journal.journal_path(id), start.event_kind, BTreeMap::from([
-        ("holder".into(), Value::from(holder)),
-        ("runId".into(), Value::from(lease.run_id.clone())),
-    ])).map_err(|err| (StartFailure::Started, err))?;
-    let started = journal.rebuild_task_snapshot(id)
+    journal
+        .append(
+            &journal.journal_path(id),
+            start.event_kind,
+            BTreeMap::from([("holder".into(), Value::from(holder))]),
+        )
+        .map_err(|err| (StartFailure::Started, err))?;
+    let started = journal
+        .rebuild_task_snapshot(id)
         .ok_or_else(|| (StartFailure::Started, KernelError::UnknownTask(id.clone())))?;
-    if started.owner_epoch != leased.owner_epoch || started.active_lease != leased.active_lease
-        || started.status != start.next_status || started.stage != start.next_stage
+    if started.status != start.next_status
+        || started.stage != start.next_stage
         || started.turn_count != current.turn_count.saturating_add(1)
     {
-        return Err((StartFailure::Started, KernelError::Invalid(format!("unconfirmed start for {id}"))));
+        return Err((
+            StartFailure::Started,
+            KernelError::Invalid(format!("unconfirmed start for {id}")),
+        ));
     }
     Ok(started)
-}
-
-/// Acquires the task execution lease and durably records the start before Runtime work begins.
-/// A lease conflict or either journal write failure is returned to the caller.
-pub fn task_start_execution_op(
-    store: &dyn JournalSink,
-    task_id: &str,
-    holder: &str,
-    expected_epoch: u64,
-    recovered: bool,
-) -> Result<TaskSnapshot, KernelError> {
-    task_acquire_lease_op(store, task_id, holder, expected_epoch, recovered)?;
-    let mut started = BTreeMap::new();
-    started.insert("holder".into(), Value::String(holder.to_string()));
-    store.append(&store.journal_path(task_id), "task.started", started)?;
-    store
-        .rebuild_task_snapshot(task_id)
-        .ok_or_else(|| KernelError::UnknownTask(task_id.to_string()))
 }
 
 pub fn task_handoff_op(
@@ -501,6 +464,47 @@ mod tests {
         assert_eq!(closed.stage, Some(TaskStage::Closed));
         assert_eq!(closed.owner_epoch, 3);
         assert_eq!(closed.delivery_outcome, Some(DeliveryOutcome::VerifiedDelivered));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn user_initiated_tasks_never_require_creator_close_while_agent_delegations_do() {
+        let dir = std::env::temp_dir().join(format!(
+            "ha-creator-close-{}",
+            uuid::Uuid::new_v4().simple()
+        ));
+        let store = ha_store::JsonlStore::new(&dir);
+        let user_top = task_create_op(
+            &store,
+            TaskCreateInput {
+                title: "User initiated explicit task".into(),
+                directive: "deliver directly".into(),
+                project_id: Some("p1".into()),
+                agent_key: Some("p1:explicit".into()),
+                creator_id: Some("user".into()),
+                initial_owner: Some("p1:explicit".into()),
+                task_kind: Some(ha_types::TaskKind::Simple),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+        assert!(!user_top.requires_creator_close);
+
+        let agent_delegated = task_create_op(
+            &store,
+            TaskCreateInput {
+                title: "Agent delegated task".into(),
+                directive: "implement".into(),
+                project_id: Some("p1".into()),
+                agent_key: Some("p1:implicit".into()),
+                creator_id: Some("p1:explicit".into()),
+                initial_owner: Some("p1:implicit".into()),
+                task_kind: Some(ha_types::TaskKind::Simple),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+        assert!(agent_delegated.requires_creator_close);
         let _ = std::fs::remove_dir_all(&dir);
     }
 }

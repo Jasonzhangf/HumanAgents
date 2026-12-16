@@ -78,7 +78,7 @@ stateDiagram-v2
     Waiting --> Queued : 人类提交审批/反馈
     Running --> ReadyForReview : 子任务 turn.end (交回父编排者验收)
     ReadyForReview --> Succeeded : 父编排者 task.close (核验通过)
-    ReadyForReview --> Queued : Reviewer 打回 (最多 2 轮) -> 续派 Worker
+    ReadyForReview --> Queued : Reviewer 打回 (最多 10 轮) -> 续派 Worker
     Running --> Succeeded : 显式/CEO task.close 或独立只读任务 turn.end(ok)
     Running --> Failed : 不可恢复错 / 360s stall_aborted
     Running --> Stopped : 人工急停 / 替代取消
@@ -100,8 +100,8 @@ flowchart TD
     IMP --> PLN["5. 独立只读 Planner (输出文件级机械蓝图)"]
     PLN --> WRK["6. 并发叶子 Worker (独立 worktree 严格按计划执行)"]
     WRK --> REV["7. 独立只读 Reviewer (门禁1:结果对不对 + 门禁2:符合计划吗)"]
-    REV -->|verdict=rejected 且未满2轮| WRK
-    REV -->|满2轮未收敛| EXP
+    REV -->|verdict=rejected 且未满10轮| WRK
+    REV -->|满10轮未收敛| EXP
     REV -->|verdict=ok| DEL["8. 提交 / Push / PR / 回收 worktree"]
     DEL --> RES["9. ticket.resolve -> Bug 转 Resolved"]
     RES --> RPT["10. 显式/CEO 简短汇报用户并沉淀记忆"]
@@ -124,7 +124,7 @@ flowchart TD
 | 守护进程重启 / 崩溃中断 | 启动 `startup_self_check` 扫描残留 `Running/Queued` | 标记中断并按策略自动重入队（`Queued`）恢复执行，释放失效 lease | 自动恢复执行或显式 `Stopped` 可一键 `resume` |
 | 子任务或模型调用停滞挂起 | Watchdog 检测无事件进展（300s / 330s 自愈唤醒） | 连续自愈无进展达 360s 主动中止阻塞调用，写入 `stall_aborted` (`Failed`) 并唤醒父编排者 | 父编排者切换健康 Provider 重派或上报 `Explicit` |
 | 模型 Provider 瞬态失败 / 限流 | `run_with_retry_cancelable` | 同任务上下文内自动退避重试最多 10 次；仍失败则触发 failover / 上报全局 CEO 换路由，绝不弹人类审批 | 换健康 Provider 自动续跑，或显式 `Failed` |
-| Reviewer 连续打回死循环 | 内核审查轮次计数器（单层上限 2 轮） | 满 2 轮打回自动熔断，禁止原地第 3 次重派 Reviewer，上行交 `Explicit` / `CEO` 裁决 | 上级自主拍板推进或关闭过时目标 |
+| Reviewer 连续打回死循环 | 内核审查轮次计数器（单层上限 10 轮） | 满 10 轮打回自动熔断，禁止原地第 11 次重派 Reviewer，上行交 `Explicit` / `CEO` 裁决 | 上级自主拍板推进或关闭过时目标 |
 | 僵尸同源 Ticket 残留导致 Bug 假活跃 | `ticket.resolve` 与 `list_bugs` 交叉核对 `live_task_ids` | 忽略无活任务的僵尸票；带 `resolution` 的无活任务 Bug 自动收敛为 `Resolved` | Bug 准确闭合，不再回退为可派发 `Open` |
 | 远程节点失联 / 网络抖动 | `forward_remote_ask_to_active_ceo` + ZTerm 持久化队列 | 直连 HTTP 失败自动回退 `send_remote_envelope(..., "durable_queue")`；本地 `LocalPresident` 保持自治 | 网络恢复后自动投递全局 CEO，不丢消息不卡本地 |
 | 只读角色误用交互权限导致死等 | `agy_backend` `is_readonly_role` + `tools.rs` 角色白名单 | 只读角色强制走非交互只读参数；非人类角色剥离 `ask.user` / `browser.takeover` / `vault.request_credential` | 零交互死等，统一通过 `ask.agent` 或 `turn.end` 闭合 |

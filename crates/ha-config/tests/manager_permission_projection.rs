@@ -11,7 +11,7 @@ fn manager_delivery_tools_project_to_each_supported_role_without_expanding_child
         assert!(contract.roles.contains(RoleSurfaceMask::EXPLICIT));
         assert!(contract.roles.contains(RoleSurfaceMask::IMPLICIT));
         assert!(!contract.roles.contains(RoleSurfaceMask::SUB_WORKER));
-        assert!(!contract.roles.contains(RoleSurfaceMask::SUB_PLANNER));
+        assert!(!contract.roles.contains(RoleSurfaceMask::SUB_REVIEWER));
     }
 
     let permissions = render_permissions_markdown();

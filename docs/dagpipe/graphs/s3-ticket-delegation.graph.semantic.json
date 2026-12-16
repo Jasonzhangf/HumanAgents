@@ -1,0 +1,7 @@
+{
+  "graph": "s3-ticket-delegation",
+  "labels": {
+    "admit_ticket_create": "复核跨项目协作边界与派发类型档案准入（S3TicketCreateAdmission 子图）",
+    "adjudicate_delegation_reuse": "裁决跨项目委托复用与父工单继承"
+  }
+}

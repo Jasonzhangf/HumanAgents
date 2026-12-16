@@ -114,9 +114,74 @@ impl KernelRuntime {
             let ended_terminally = rebuilt.stage == Some(ha_types::TaskStage::Closed)
                 || status_row.ended_terminally_by_status;
             let is_shared_main = Self::is_shared_main_session_task(&rebuilt);
-            let retain_warm_main_ctx = is_shared_main
-                && !rebuilt.archived
-                && rebuilt.status != ha_types::TaskStatus::Failed;
+            let retain_warm_main_ctx = {
+                #[derive(Clone, Copy)]
+                struct WarmRetentionRule {
+                    shared_main: bool,
+                    archived: bool,
+                    failed: bool,
+                    retain: bool,
+                }
+                const WARM_CONTEXT_RETENTION_TABLE: &[WarmRetentionRule] = &[
+                    WarmRetentionRule {
+                        shared_main: true,
+                        archived: false,
+                        failed: false,
+                        retain: true,
+                    },
+                    WarmRetentionRule {
+                        shared_main: true,
+                        archived: false,
+                        failed: true,
+                        retain: false,
+                    },
+                    WarmRetentionRule {
+                        shared_main: true,
+                        archived: true,
+                        failed: false,
+                        retain: false,
+                    },
+                    WarmRetentionRule {
+                        shared_main: true,
+                        archived: true,
+                        failed: true,
+                        retain: false,
+                    },
+                    WarmRetentionRule {
+                        shared_main: false,
+                        archived: false,
+                        failed: false,
+                        retain: false,
+                    },
+                    WarmRetentionRule {
+                        shared_main: false,
+                        archived: false,
+                        failed: true,
+                        retain: false,
+                    },
+                    WarmRetentionRule {
+                        shared_main: false,
+                        archived: true,
+                        failed: false,
+                        retain: false,
+                    },
+                    WarmRetentionRule {
+                        shared_main: false,
+                        archived: true,
+                        failed: true,
+                        retain: false,
+                    },
+                ];
+                let failed = rebuilt.status == ha_types::TaskStatus::Failed;
+                appsdk_table_engine::find_rule(WARM_CONTEXT_RETENTION_TABLE, |r| {
+                    r.shared_main == is_shared_main
+                        && r.archived == rebuilt.archived
+                        && r.failed == failed
+                })
+                .expect("WARM_CONTEXT_RETENTION_TABLE is mutually exclusive and total")
+                .map(|r| r.retain)
+                .expect("WARM_CONTEXT_RETENTION_TABLE covers all combinations")
+            };
             // Result producers own the commit. Cleanup must never manufacture
             // a result for a wait, rollback, interrupted or already closed turn.
             let rebuilt_ckpt_count = rebuilt.checkpoints.len();
@@ -152,15 +217,72 @@ impl KernelRuntime {
             st.abort_txs.remove(task_id);
         }
         if let Some(snap) = final_snap_for_notify {
+            self.maybe_handoff_dead_upstream_audit_cleanup(&snap);
             self.dispatch_table_driven_outcome_notification(&snap);
         }
         self.broadcast_update("task.updated", json!({ "taskId": task_id }));
     }
 
+    /// Stage-2 handoff orchestrated through `S4_DEAD_UPSTREAM_CLEANUP_HANDOFF` (`DEAD_UPSTREAM_CLEANUP_HANDOFF_TABLE`).
+    fn maybe_handoff_dead_upstream_audit_cleanup(self: &Arc<Self>, snap: &TaskSnapshot) {
+        let plan = match crate::subjects::s4_execution::admit_dead_upstream_cleanup_handoff(
+            self,
+            &snap.task_id,
+        ) {
+            Ok(plan) => plan,
+            Err(err) => {
+                eprintln!(
+                    "[finalize] dead-upstream cleanup handoff gate error task={}: {err}",
+                    snap.task_id
+                );
+                return;
+            }
+        };
+        let ha_types::AdmittedDeadUpstreamCleanupHandoff::DispatchCleanup(plan) = plan else {
+            return;
+        };
+        let project_id = plan.project_id;
+        let cwd = self.find_project_cwd(&project_id);
+        match self.create_task(
+            ha_operators::task_ops::TaskCreateInput {
+                title: plan.title,
+                directive: plan.directive,
+                project_id: Some(project_id.clone()),
+                creator_id: Some("user".to_string()),
+                initial_owner: Some(plan.target_agent_key.clone()),
+                agent_key: Some(plan.target_agent_key),
+                workspace_cwd: cwd,
+                task_kind: Some(ha_types::TaskKind::Fast),
+                dispatch_purpose: Some(plan.dispatch_purpose),
+                delivery_event_id: Some(plan.delivery_event_id),
+                ..Default::default()
+            },
+            true,
+            crate::CreateTrustLevel::Internal,
+        ) {
+            Ok(created) => {
+                self.broadcast_update(
+                    "task.updated",
+                    json!({
+                        "projectId": project_id,
+                        "deadUpstreamAuditTaskId": plan.audit_task_id,
+                        "deadUpstreamCleanupTaskId": created.snapshot.task_id,
+                    }),
+                );
+            }
+            Err(err) => {
+                eprintln!(
+                    "dead-upstream cleanup handoff failed for audit {}: {err}",
+                    plan.audit_task_id
+                );
+            }
+        }
+    }
+
     /// Single-owner table-driven outcome notification driven by `TASK_OUTCOME_NOTIFICATION_TABLE`:
     /// - Manager acceptance, Reviewer receipt, failure, and standalone delegated results wake the
-    ///   current owner via `TASK_WAKEUP_DAG`; successful intermediate results with an automatic
-    ///   successor are consumed by the DAG without starting another Manager reasoning turn.
+    ///   current owner via `S4_TASK_WAKEUP`; successful intermediate results with an automatic
+    ///   successor are consumed by S4 without starting another Manager reasoning turn.
     /// - User-facing Explicit/CEO task stopping on `Succeeded`/`Failed`/`Blocked`/`Stopped`
     ///   guarantees a visible user-facing accounting summary in chat (deduplicated).
     pub(crate) fn dispatch_table_driven_outcome_notification(
@@ -312,7 +434,7 @@ impl KernelRuntime {
                 };
                 // Hybrid Swarm Board peer handoff: when Worker->Reviewer or Reviewer(rejected)->Worker
                 // already woke the peer directly for this exact deliveryEventId (`wokeLeader=false`),
-                // do NOT wake the Leader parent until final verdict/blocker/2-round breaker.
+                // do NOT wake the Leader parent until final verdict/blocker/10-round breaker.
                 let handled_by_peer_handoff = self
                     .store
                     .replay(&self.store.journal_path(&snap.task_id))
@@ -947,6 +1069,7 @@ mod tests {
             ConsoleAgentRole::Explicit, None, main_snap.workspace_cwd.as_deref(),
         );
         let warm_ctx = crate::LiveTurnContext {
+            inbox: Default::default(),
             holder: explicit_key.clone(),
             role: ConsoleAgentRole::Explicit,
             workspace_cwd: main_snap.workspace_cwd.clone(),
@@ -1042,6 +1165,7 @@ mod tests {
         rt.finalize_turn(
             &imp_tid,
             Some(crate::LiveTurnContext {
+                inbox: Default::default(),
                 holder: "proj-kv:implicit".into(),
                 role: ConsoleAgentRole::Implicit,
                 workspace_cwd: None,
@@ -1350,6 +1474,158 @@ mod tests {
         assert_eq!(
             ok_notice_count, 1,
             "detached peer outcome while Explicit is active MUST be recorded via task.input instead of dropped"
+        );
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[tokio::test]
+    async fn dead_upstream_audit_cleanup_handoff_is_idempotent_and_ignores_failed_audits() {
+        let dir = std::env::temp_dir()
+            .join(format!("ha-finalize-dead-audit-{}", uuid::Uuid::new_v4().simple()));
+        let cfg = resolve_kernel_config(Some(ConfigOverrides {
+            data_root: Some(dir.clone()),
+            ..Default::default()
+        }));
+        let rt = KernelRuntime::new(cfg, true);
+
+        let proj_id = "proj-dead-audit-handoff".to_string();
+        let explicit_key = ha_types::default_explicit_agent_for_project(&proj_id);
+        let auditor_key =
+            ha_types::agent_key_for_project(&proj_id, ha_types::ConsoleAgentRole::Auditor);
+        let audit_purpose = ha_types::DispatchPurpose {
+            kind: ha_types::DispatchPurposeKind::DeadUpstreamAudit,
+            source_task_id: None,
+            target_id: Some(proj_id.clone()),
+            scope_ids: vec!["task-ds-1".to_string()],
+        };
+
+        // 1. Succeeded DeepAudit task hands off Stage-2 cleanup to Explicit idempotently
+        let ok_audit = rt
+            .create_task(
+                crate::TaskCreateInput {
+                    title: "死上游深度审计".into(),
+                    directive: "请只读核查".into(),
+                    project_id: Some(proj_id.clone()),
+                    creator_id: Some("user".into()),
+                    initial_owner: Some(auditor_key.clone()),
+                    agent_key: Some(auditor_key.clone()),
+                    subagent_role: Some(ha_types::SubagentRole::Auditor),
+                    task_category: Some(ha_types::TaskCategory::DeepAudit),
+                    dispatch_purpose: Some(audit_purpose.clone()),
+                    ..Default::default()
+                },
+                false,
+                crate::CreateTrustLevel::Internal,
+            )
+            .unwrap()
+            .snapshot;
+        commit_checkpoint(
+            &rt.store,
+            &ok_audit.task_id,
+            CommitCheckpointInput {
+                outcome: "succeeded".into(),
+                summary: "判定 task-up-1 可关闭清理".into(),
+                turn_count: 1,
+                compressed: Some(CompressedCheckpoint {
+                    summary: "审计结论：可关闭清理 task-up-1".into(),
+                    purpose: Some("死上游审计".into()),
+                    process: Some("read-only check".into()),
+                    result: Some("| task-up-1 | 可关闭清理 | 已由新任务接替 |".into()),
+                    key_facts: Vec::new(),
+                    artifacts: Vec::new(),
+                    file_changes: Vec::new(),
+                }),
+                recovery_state: None,
+            },
+        )
+        .unwrap();
+        task_close_op(
+            &rt.store,
+            &ok_audit.task_id,
+            "admin",
+            &[],
+            "succeeded",
+            Some("审计结论：可关闭清理 task-up-1"),
+        )
+        .unwrap();
+        if let Some(rebuilt) = rt.store.rebuild_task_snapshot(&ok_audit.task_id) {
+            rt.write_state().tasks.insert(ok_audit.task_id.clone(), rebuilt);
+        }
+
+        // Calling finalize_turn twice must only create one Stage-2 cleanup task
+        rt.finalize_turn(&ok_audit.task_id, None);
+        rt.finalize_turn(&ok_audit.task_id, None);
+        let cleanup_event_id =
+            ha_operators::project_center_op::format_dead_upstream_cleanup_event_id(&ok_audit.task_id);
+        let matching_cleanups: Vec<_> = rt
+            .list_tasks(Some(&proj_id))
+            .into_iter()
+            .filter(|t| {
+                t.snapshot.dispatch_purpose.as_ref().is_some_and(|dp| {
+                    dp.kind == ha_types::DispatchPurposeKind::DeadUpstreamCleanup
+                        && dp.source_task_id.as_deref() == Some(ok_audit.task_id.as_str())
+                }) || t
+                    .snapshot
+                    .consumed_delivery_ids
+                    .iter()
+                    .any(|x| x == &cleanup_event_id)
+            })
+            .collect();
+        assert_eq!(matching_cleanups.len(), 1);
+        assert_eq!(
+            matching_cleanups[0].snapshot.agent_key.as_deref(),
+            Some(explicit_key.as_str())
+        );
+
+        // 2. Failed DeepAudit task must NOT create any Stage-2 cleanup handoff task
+        let fail_audit = rt
+            .create_task(
+                crate::TaskCreateInput {
+                    title: "死上游深度审计失败".into(),
+                    directive: "请只读核查".into(),
+                    project_id: Some(proj_id.clone()),
+                    creator_id: Some("user".into()),
+                    initial_owner: Some(auditor_key.clone()),
+                    agent_key: Some(auditor_key.clone()),
+                    subagent_role: Some(ha_types::SubagentRole::Auditor),
+                    task_category: Some(ha_types::TaskCategory::DeepAudit),
+                    dispatch_purpose: Some(audit_purpose),
+                    ..Default::default()
+                },
+                false,
+                crate::CreateTrustLevel::Internal,
+            )
+            .unwrap()
+            .snapshot;
+        task_close_op(
+            &rt.store,
+            &fail_audit.task_id,
+            "admin",
+            &[],
+            "failed",
+            Some("审计执行异常"),
+        )
+        .unwrap();
+        if let Some(rebuilt) = rt.store.rebuild_task_snapshot(&fail_audit.task_id) {
+            rt.write_state().tasks.insert(fail_audit.task_id.clone(), rebuilt);
+        }
+        rt.finalize_turn(&fail_audit.task_id, None);
+        let fail_event_id = ha_operators::project_center_op::format_dead_upstream_cleanup_event_id(
+            &fail_audit.task_id,
+        );
+        assert!(
+            !rt.list_tasks(Some(&proj_id)).iter().any(|t| {
+                t.snapshot.dispatch_purpose.as_ref().is_some_and(|dp| {
+                    dp.kind == ha_types::DispatchPurposeKind::DeadUpstreamCleanup
+                        && dp.source_task_id.as_deref() == Some(fail_audit.task_id.as_str())
+                }) || t
+                    .snapshot
+                    .consumed_delivery_ids
+                    .iter()
+                    .any(|x| x == &fail_event_id)
+            }),
+            "failed DeepAudit task must never trigger cleanup handoff"
         );
 
         let _ = std::fs::remove_dir_all(&dir);

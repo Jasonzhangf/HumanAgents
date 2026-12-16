@@ -241,21 +241,23 @@ pub async fn get_task(
     let res = tokio::task::spawn_blocking(move || {
         if compact_only {
             let t = rt.get_task(&id)?;
-            return Some(json!({
+            return Some(Ok(json!({
                 "task": compact_projected_task(t),
                 "tasksVersion": rt.tasks_version(),
-            }));
+            })));
         }
         let t = rt.get_task_full(&id)?;
-        let journal = rt.read_task_journal_tail(&id, 200);
-        let trace = rt.read_task_trace_tail(&id, 200);
-        Some(json!({ "task": t, "journal": journal, "trace": trace }))
+        Some(rt.project_task_journal_tail(&id, 200).map(|journal| {
+            let trace = rt.read_task_trace_tail(&id, 200);
+            json!({ "task": t, "journal": journal, "trace": trace })
+        }))
     })
     .await
     .ok()
     .flatten();
     match res {
-        Some(body) => Json(body).into_response(),
+        Some(Ok(body)) => Json(body).into_response(),
+        Some(Err(err)) => journal_projection_error(err).into_response(),
         None => (StatusCode::NOT_FOUND, Json(json!({ "error": "unknown task" }))).into_response(),
     }
 }
@@ -273,6 +275,10 @@ pub struct AgentStateQuery {
     tickets_offset: Option<usize>,
     #[serde(rename = "includeClosedTickets")]
     include_closed_tickets: Option<bool>,
+    #[serde(rename = "includeInbox")]
+    include_inbox: Option<bool>,
+    #[serde(rename = "includeTickets")]
+    include_tickets: Option<bool>,
 }
 
 fn is_closed_ticket_json(v: &Value) -> bool {
@@ -289,7 +295,9 @@ pub async fn get_agent_state(
 ) -> Json<Value> {
     let tasks_version = st.runtime.tasks_version();
     let tickets_offset = q.tickets_offset.unwrap_or(0);
-    if q.since_version == Some(tasks_version) && tickets_offset == 0 {
+    let include_inbox = q.include_inbox.unwrap_or(true);
+    let include_tickets = q.include_tickets.unwrap_or(true);
+    if q.since_version == Some(tasks_version) && tickets_offset == 0 && include_inbox && include_tickets {
         return Json(json!({
             "ok": true,
             "unchanged": true,
@@ -304,7 +312,7 @@ pub async fn get_agent_state(
     let payload = tokio::task::spawn_blocking(move || {
         let proj_id = ha_types::project_id_from_agent_key(&key);
         let pid_opt = if proj_id.is_empty() { None } else { Some(proj_id) };
-        let unified = rt.unified_state_snapshot(&key, pid_opt);
+        let unified = rt.unified_state_snapshot_opts(&key, pid_opt, include_tickets);
         let (sliced_tasks, completed_total, has_more_completed) =
             rt.list_tasks_for_agent_sliced(Some(&key), false, completed_limit, None);
         let tasks: Vec<Value> = sliced_tasks.into_iter().map(compact_projected_task).collect();
@@ -322,43 +330,52 @@ pub async fn get_agent_state(
             &[],
             &[],
         );
-
-        let all_tickets = unified
-            .get("tickets")
-            .and_then(Value::as_array)
-            .cloned()
-            .unwrap_or_default();
-        let mut active_tickets = Vec::new();
-        let mut closed_tickets = Vec::new();
-        for tkt in all_tickets {
-            if is_closed_ticket_json(&tkt) {
-                closed_tickets.push(tkt);
-            } else {
-                active_tickets.push(tkt);
+        let (tickets_out, total_tickets, closed_total, tickets_has_more): (Vec<Value>, usize, usize, bool) = if include_tickets {
+            let all_tickets = unified
+                .get("tickets")
+                .and_then(Value::as_array)
+                .cloned()
+                .unwrap_or_default();
+            let mut active_tickets = Vec::new();
+            let mut closed_tickets = Vec::new();
+            for tkt in all_tickets {
+                if is_closed_ticket_json(&tkt) {
+                    closed_tickets.push(tkt);
+                } else {
+                    active_tickets.push(tkt);
+                }
             }
-        }
-        closed_tickets.sort_by(|a, b| {
-            let b_ts = b.get("updatedAt").or_else(|| b.get("createdAt")).and_then(Value::as_str).unwrap_or("");
-            let a_ts = a.get("updatedAt").or_else(|| a.get("createdAt")).and_then(Value::as_str).unwrap_or("");
-            b_ts.cmp(a_ts)
-        });
-        let closed_total = closed_tickets.len();
-        let total_tickets = active_tickets.len() + closed_total;
-        let (tickets_out, tickets_has_more): (Vec<Value>, bool) = if include_closed_tickets == Some(false) {
-            (active_tickets, closed_total > 0)
-        } else if let Some(tlim) = tickets_limit {
-            let iter = closed_tickets.into_iter().skip(tickets_offset);
-            let page: Vec<Value> = iter.take(tlim).collect();
-            let more = tickets_offset.saturating_add(page.len()) < closed_total;
-            if tickets_offset > 0 {
-                (page, more)
+            closed_tickets.sort_by(|a, b| {
+                let b_ts = b.get("updatedAt").or_else(|| b.get("createdAt")).and_then(Value::as_str).unwrap_or("");
+                let a_ts = a.get("updatedAt").or_else(|| a.get("createdAt")).and_then(Value::as_str).unwrap_or("");
+                b_ts.cmp(a_ts)
+            });
+            let closed_total = closed_tickets.len();
+            let total_tickets = active_tickets.len() + closed_total;
+            let (out, more) = if include_closed_tickets == Some(false) {
+                (active_tickets, closed_total > 0)
+            } else if let Some(tlim) = tickets_limit {
+                let iter = closed_tickets.into_iter().skip(tickets_offset);
+                let page: Vec<Value> = iter.take(tlim).collect();
+                let more = tickets_offset.saturating_add(page.len()) < closed_total;
+                if tickets_offset > 0 {
+                    (page, more)
+                } else {
+                    active_tickets.extend(page);
+                    (active_tickets, more)
+                }
             } else {
-                active_tickets.extend(page);
-                (active_tickets, more)
-            }
+                active_tickets.extend(closed_tickets);
+                (active_tickets, false)
+            };
+            (out, total_tickets, closed_total, more)
         } else {
-            active_tickets.extend(closed_tickets);
-            (active_tickets, false)
+            (Vec::new(), 0, 0, false)
+        };
+        let inbox = if include_inbox {
+            rt.list_agent_inbox(&key)
+        } else {
+            Vec::new()
         };
 
         json!({
@@ -372,7 +389,7 @@ pub async fn get_agent_state(
             "ticketsOffset": tickets_offset,
             "ticketsHasMore": tickets_has_more,
             "scope": unified.get("scope").cloned().unwrap_or_else(|| json!({})),
-            "inbox": rt.list_agent_inbox(&key),
+            "inbox": inbox,
             "allowedPaths": perm_view.registered_allowed_paths,
             "linkedGitWorktrees": perm_view.linked_git_worktrees,
             "effectiveAllowedPaths": perm_view.effective_allowed_paths,
@@ -618,106 +635,124 @@ pub async fn get_chat_history(
     headers: HeaderMap,
     Query(q): Query<ChatHistoryQuery>,
 ) -> Response {
-    let raw_msgs = st.runtime.read_chat_history(q.agent_key.as_deref());
-    let limit = q.limit.unwrap_or(60).clamp(1, 200);
-    let active_only = q.active_tasks_only.unwrap_or(false);
-    let mut raw_tasks = if q.before_seq.is_some() {
-        Vec::new()
-    } else if active_only {
-        st.runtime
-            .list_tasks_for_agent_sliced(q.agent_key.as_deref(), true, Some(0), None)
-            .0
-    } else {
-        st.runtime
-            .list_tasks_for_agent_sliced(q.agent_key.as_deref(), false, q.task_limit, None)
-            .0
-    };
-    let timeline_cutoff_ts = st
-        .runtime
-        .retain_tasks_for_chat_timeline(q.agent_key.as_deref(), &mut raw_tasks);
-    if active_only {
-        raw_tasks.retain(|pt| task_matches_status_group(&pt.snapshot, Some("active")));
-    }
-    if let Some(lim) = q.task_limit {
-        raw_tasks.truncate(lim);
-    }
-    let latest_seq = raw_msgs.last().map(|m| m.seq).unwrap_or(0);
-    let first_seq = raw_msgs.first().map(|m| m.seq).unwrap_or(0);
-    let latest_rollback_seq = st.runtime.latest_chat_rollback_seq(q.agent_key.as_deref());
-    let mut hasher = DefaultHasher::new();
-    q.agent_key.hash(&mut hasher);
-    q.before_seq.hash(&mut hasher);
-    limit.hash(&mut hasher);
-    raw_msgs.len().hash(&mut hasher);
-    first_seq.hash(&mut hasher);
-    latest_seq.hash(&mut hasher);
-    latest_rollback_seq.hash(&mut hasher);
-    timeline_cutoff_ts.hash(&mut hasher);
-    for m in &raw_msgs {
-        m.seq.hash(&mut hasher);
-        m.ts.hash(&mut hasher);
-    }
-    hash_tasks_fingerprint(&raw_tasks, &mut hasher);
-    let etag = format!("\"chat-{:016x}\"", hasher.finish());
-    if etag_matches(&headers, &etag) {
-        return not_modified_with_etag(&etag);
-    }
-
-    let can_incremental = q.before_seq.is_none()
-        && q.since_seq
-            .map(|since| {
-                since > 0
-                    && !st.runtime.chat_has_rollback_after(q.agent_key.as_deref(), since)
-                    && latest_seq >= since
-                    && (raw_msgs.is_empty() || first_seq <= since + 1)
-            })
-            .unwrap_or(false);
-
-    let (incremental, messages, has_more_before, oldest_seq): (bool, Vec<Value>, bool, u64) =
-        if let Some(before) = q.before_seq {
-            let older_refs: Vec<_> = raw_msgs.iter().filter(|m| m.seq < before).collect();
-            let start = older_refs.len().saturating_sub(limit);
-            let slice = &older_refs[start..];
-            let oldest = slice.first().map(|m| m.seq).unwrap_or(0);
-            let msgs = slice
-                .iter()
-                .map(|m| serialize_chat_entry_preserving_content(m))
-                .collect();
-            (false, msgs, start > 0, oldest)
-        } else if can_incremental {
-            let since = q.since_seq.unwrap_or(0);
-            let delta: Vec<Value> = raw_msgs
-                .iter()
-                .filter(|m| m.seq > since)
-                .map(serialize_chat_entry_preserving_content)
-                .collect();
-            (true, delta, false, first_seq)
+    let rt = std::sync::Arc::clone(&st.runtime);
+    let headers_clone = headers.clone();
+    let res = tokio::task::spawn_blocking(move || {
+        let folded = rt.load_folded_chat_snapshot(q.agent_key.as_deref());
+        let raw_msgs = &folded.tail_entries;
+        let limit = q.limit.unwrap_or(60).clamp(1, 200);
+        let active_only = q.active_tasks_only.unwrap_or(false);
+        let mut raw_tasks = if q.before_seq.is_some() {
+            Vec::new()
+        } else if active_only {
+            rt.list_tasks_for_agent_sliced(q.agent_key.as_deref(), true, Some(0), None)
+                .0
         } else {
-            let start = raw_msgs.len().saturating_sub(limit);
-            let slice = &raw_msgs[start..];
-            let oldest = slice.first().map(|m| m.seq).unwrap_or(0);
-            let full = slice
-                .iter()
-                .map(serialize_chat_entry_preserving_content)
-                .collect();
-            (false, full, start > 0, oldest)
+            rt.list_tasks_for_agent_sliced(q.agent_key.as_deref(), false, q.task_limit, None)
+                .0
         };
+        let timeline_cutoff_ts = folded.timeline_cutoff_ts.clone();
+        if timeline_cutoff_ts.is_some() && !raw_tasks.is_empty() {
+            let _ = rt.retain_tasks_for_chat_timeline(q.agent_key.as_deref(), &mut raw_tasks);
+        }
+        if q.active_tasks_only.unwrap_or(false) {
+            raw_tasks.retain(|pt| task_matches_status_group(&pt.snapshot, Some("active")));
+        }
+        if let Some(lim) = q.task_limit {
+            raw_tasks.truncate(lim);
+        }
+        let latest_seq = folded.latest_seq;
+        let first_seq = folded.first_seq;
+        let latest_rollback_seq = folded.latest_rollback_seq;
+        let mut hasher = DefaultHasher::new();
+        q.agent_key.hash(&mut hasher);
+        q.before_seq.hash(&mut hasher);
+        limit.hash(&mut hasher);
+        folded.entries_fingerprint_hash.hash(&mut hasher);
+        hash_tasks_fingerprint(&raw_tasks, &mut hasher);
+        let etag = format!("\"chat-{:016x}\"", hasher.finish());
+        if etag_matches(&headers_clone, &etag) {
+            return (None, etag);
+        }
 
-    let tasks: Vec<Value> = raw_tasks
-        .into_iter()
-        .map(|t| {
-            let mut v = compact_projected_task(t);
-            v["steps"] = json!([]);
-            v
-        })
-        .collect();
+        let can_incremental = q.before_seq.is_none()
+            && q.since_seq
+                .map(|since| {
+                    since > 0
+                        && latest_rollback_seq <= since
+                        && latest_seq >= since
+                        && (raw_msgs.is_empty() || first_seq <= since + 1)
+                })
+                .unwrap_or(false);
+
+        let (incremental, messages, has_more_before, oldest_seq): (bool, Vec<Value>, bool, u64) =
+            if let Some(before) = q.before_seq {
+                let older_owned = if folded.total_effective_len > 200 && before <= first_seq {
+                    Some(rt.read_chat_history_before_seq(q.agent_key.as_deref(), before))
+                } else {
+                    None
+                };
+                let older_refs: Vec<&ha_types::JournalEntry> = match older_owned.as_ref() {
+                    Some(v) => v.iter().collect(),
+                    None => raw_msgs.iter().filter(|m| m.seq < before).collect(),
+                };
+                let start = older_refs.len().saturating_sub(limit);
+                let slice = &older_refs[start..];
+                let oldest = slice.first().map(|m| m.seq).unwrap_or(0);
+                let has_more = start > 0
+                    || (older_owned.is_none() && folded.total_effective_len > raw_msgs.len());
+                let msgs = slice
+                    .iter()
+                    .map(|m| serialize_chat_entry_preserving_content(m))
+                    .collect();
+                (false, msgs, has_more, oldest)
+            } else if can_incremental {
+                let since = q.since_seq.unwrap_or(0);
+                let delta: Vec<Value> = raw_msgs
+                    .iter()
+                    .filter(|m| m.seq > since)
+                    .map(serialize_chat_entry_preserving_content)
+                    .collect();
+                (true, delta, false, first_seq)
+            } else {
+                let start = raw_msgs.len().saturating_sub(limit);
+                let slice = &raw_msgs[start..];
+                let oldest = slice.first().map(|m| m.seq).unwrap_or(0);
+                let has_more = start > 0 || folded.total_effective_len > raw_msgs.len();
+                let full = slice
+                    .iter()
+                    .map(serialize_chat_entry_preserving_content)
+                    .collect();
+                (false, full, has_more, oldest)
+            };
+
+        let tasks: Vec<Value> = raw_tasks
+            .into_iter()
+            .map(|t| {
+                let mut v = compact_projected_task(t);
+                v["steps"] = json!([]);
+                v
+            })
+            .collect();
+        (
+            Some((incremental, latest_seq, oldest_seq, has_more_before, folded.total_effective_len, timeline_cutoff_ts, messages, tasks)),
+            etag,
+        )
+    })
+    .await;
+    let Ok((maybe_payload, etag)) = res else {
+        return Json(json!({ "ok": false, "error": "chat history worker failed" })).into_response();
+    };
+    let Some((incremental, latest_seq, oldest_seq, has_more_before, total_messages, timeline_cutoff_ts, messages, tasks)) = maybe_payload else {
+        return not_modified_with_etag(&etag);
+    };
     json_with_etag(
         json!({
             "incremental": incremental,
             "latestSeq": latest_seq,
             "oldestSeq": oldest_seq,
             "hasMoreBefore": has_more_before,
-            "totalMessages": raw_msgs.len(),
+            "totalMessages": total_messages,
             "sessionBoundaryTs": timeline_cutoff_ts,
             "messages": messages,
             "tasks": tasks,
@@ -745,9 +780,16 @@ pub async fn steer_task(
     }
 }
 
-pub async fn get_journal(State(st): State<AppState>, AxumPath(id): AxumPath<String>) -> Json<Value> {
-    let entries = st.runtime.read_task_journal_tail(&id, 500);
-    Json(json!({ "taskId": id, "entries": entries }))
+fn journal_projection_error(err: KernelError) -> (StatusCode, Json<Value>) {
+    (StatusCode::INTERNAL_SERVER_ERROR, Json(json!({ "error": err.to_string() })))
+}
+
+pub async fn get_journal(
+    State(st): State<AppState>,
+    AxumPath(id): AxumPath<String>,
+) -> Result<Json<Value>, (StatusCode, Json<Value>)> {
+    let entries = st.runtime.project_task_journal_tail(&id, 500).map_err(journal_projection_error)?;
+    Ok(Json(json!({ "taskId": id, "entries": entries })))
 }
 
 #[derive(Deserialize)]
@@ -854,6 +896,7 @@ mod tests {
             runtime: Arc::clone(&rt),
             ui_root: None,
             auth: Arc::new(crate::auth::AllowAllPolicy),
+            ui_cache: Arc::new(crate::routes::ui::UiStaticCache::default()),
         };
         let resp = get_chat_history(
             State(st.clone()),

@@ -1,0 +1,1262 @@
+//! S5 Turn Verification (`S5_TURN_VERIFICATION`, layer `L2Execution`): pure compile-time-typed
+//! `CompositeChip` pipelines.
+//!
+//! Three chips cover the S5 turn verification lifecycle:
+//! - `S5_TOOL_EXEC_GATE`: `AssembleEffectiveSandbox -> FilterAuthorizedToolCalls -> PlanToolBatchExecution`
+//!   -> `AdmittedToolBatch`
+//! - `S5_STREAM_STEP_ROUTE`: `EvaluateTurnStepGuard -> RouteBackendOrModelStep`
+//!   -> `AdmittedStreamStepRoute`
+//! - `S5_REVIEW_ACCEPTANCE`: `ValidateReviewSubject -> AdjudicateEngineeringDelivery`
+//!   -> `AdmittedReviewAcceptance`
+//!
+//! All discrete decisions delegate to the shared `appsdk_table_engine` tables:
+//! `resolve_effective_role_sandbox_unrestricted_for_project`, `authorize_turn_tool_calls`,
+//! `plan_tool_batch_execution`, `TurnOp` / `TURN_TRANSITIONS`, and
+//! `adjudicate_engineering_delivery_acceptance`. Pure operators perform zero IO.
+
+use crate::fsm::table_engine::table_is_op_enabled;
+use crate::fsm::turn_fsm_op::{TurnLoopState, TurnOp, TurnStepCounters, TURN_TRANSITIONS};
+use crate::fsm::{
+    authorize_turn_tool_calls, resolve_effective_role_sandbox_unrestricted_for_project,
+    DispatchReviewPolicy, RuntimePolicyTableOverride, TurnToolAuthDecision, TurnToolPolicy,
+};
+use crate::review_op::{
+    adjudicate_engineering_delivery_acceptance, AcceptanceConsumer,
+    DelegatedChildrenAcceptanceFact, EngineeringAcceptanceFailureKind,
+    EngineeringDeliveryAcceptanceFacts, EngineeringDeliveryAcceptanceVerdict,
+    ReceiptVerificationFact,
+};
+use appsdk_chip_compiler::compile_chips;
+use ha_types::{
+    AdmittedReviewAcceptance, AdmittedStreamStepRoute, AdmittedToolBatch, ConsoleAgentRole,
+    DeliveryOutcome, ProjectScopeId, ReviewAcceptanceDecision, ReviewAcceptanceFailureKind,
+    SandboxConfig, StreamStepRoute, ToolCall, ToolResult, TurnStepRef,
+};
+use pipeline_runtime::ontology::{Chip, CompositeChip, Effect, StaticChain};
+
+pub use super::s5_tool_sandbox::{
+    evaluate_shell_refusal_precedence, s5_tool_sandbox_plan, AdmittedToolAction,
+    AdmittedToolExecution, AdmittedToolSemanticMeta, BoundaryClearedTool, CapabilityAttributedTool,
+    ClassifiedToolSurface, CodeIntelToolKind, ShellGuardDecision, ShellRefusalPrecedenceFacts,
+    ShellRefusalPrecedenceRule, ToolSandboxContext, ToolSandboxRequest, ToolSurfaceKind,
+    ToolSurfaceRouteRule, SHELL_REFUSAL_PRECEDENCE_TABLE, TOOL_SURFACE_ROUTE_TABLE,
+};
+pub use crate::fsm::turn_tool_policy_op::plan_tool_batch_execution;
+
+// ---------------------------------------------------------------------------
+// 1. S5ToolExecGateChip:
+//    AssembleEffectiveSandbox -> FilterAuthorizedToolCalls -> PlanToolBatchExecution
+// ---------------------------------------------------------------------------
+
+/// Raw tool-batch gate request received before dispatching any model tool calls.
+#[derive(Debug, Clone)]
+pub struct ToolExecGateRequest {
+    pub turn_step: TurnStepRef,
+    pub role: ConsoleAgentRole,
+    pub project_id: Option<ProjectScopeId>,
+    pub base_sandbox: SandboxConfig,
+    pub policy_overrides: RuntimePolicyTableOverride,
+    pub tool_policy: TurnToolPolicy,
+    pub write_scope: Vec<String>,
+    pub tool_calls: Vec<ToolCall>,
+}
+
+/// Intermediate port after effective sandbox assembly.
+#[derive(Debug, Clone)]
+pub struct AssembledSandboxContext {
+    pub turn_step: TurnStepRef,
+    pub effective_sandbox: SandboxConfig,
+    pub tool_policy: TurnToolPolicy,
+    pub write_scope: Vec<String>,
+    pub tool_calls: Vec<ToolCall>,
+}
+
+/// Intermediate port after per-call role & write-scope authorization filtering.
+#[derive(Debug, Clone)]
+pub struct FilteredToolCalls {
+    pub turn_step: TurnStepRef,
+    pub effective_sandbox: SandboxConfig,
+    pub authorized_calls: Vec<(usize, ToolCall)>,
+    pub denied_results: Vec<(usize, ToolResult)>,
+}
+
+/// Step 1: applies explicit role unrestricted override without weakening `SandboxMode` or `.ssh`/safety locks.
+fn assemble_effective_sandbox(
+    _: &(),
+    req: ToolExecGateRequest,
+) -> Result<AssembledSandboxContext, String> {
+    let mut effective_sandbox = req.base_sandbox;
+    // Preserve explicit `role` override if caller passed a role differing from `snap.agent_key`,
+    // without overriding `SandboxMode` to `Unrestricted` (keeps Turbo safety_guard & .ssh locks active).
+    if resolve_effective_role_sandbox_unrestricted_for_project(
+        req.role,
+        req.project_id.as_ref().map(ProjectScopeId::as_str),
+        &req.policy_overrides,
+    ) {
+        effective_sandbox.workspace_path_prompt_exempt = true;
+    }
+    Ok(AssembledSandboxContext {
+        turn_step: req.turn_step,
+        effective_sandbox,
+        tool_policy: req.tool_policy,
+        write_scope: req.write_scope,
+        tool_calls: req.tool_calls,
+    })
+}
+
+/// Step 2: authorizes each tool call against role surface and design write-scope boundaries.
+fn filter_authorized_tool_calls(
+    _: &(),
+    ctx: AssembledSandboxContext,
+) -> Result<FilteredToolCalls, String> {
+    let decisions =
+        authorize_turn_tool_calls(&ctx.tool_calls, &ctx.tool_policy, &ctx.write_scope);
+    let mut authorized_calls = Vec::with_capacity(decisions.len());
+    let mut denied_results = Vec::new();
+    for (idx, decision) in decisions {
+        match decision {
+            TurnToolAuthDecision::Allowed(call) => authorized_calls.push((idx, call)),
+            TurnToolAuthDecision::Denied(tr) => denied_results.push((idx, tr)),
+        }
+    }
+    Ok(FilteredToolCalls {
+        turn_step: ctx.turn_step,
+        effective_sandbox: ctx.effective_sandbox,
+        authorized_calls,
+        denied_results,
+    })
+}
+
+/// Step 3: plans parallel-readonly vs sequential vs all-denied batch execution via `plan_tool_batch_execution`.
+fn plan_tool_batch_execution_step(
+    _: &(),
+    filtered: FilteredToolCalls,
+) -> Result<AdmittedToolBatch, String> {
+    let mode = plan_tool_batch_execution(&filtered.authorized_calls)?;
+    Ok(AdmittedToolBatch {
+        turn_step: filtered.turn_step,
+        effective_sandbox: filtered.effective_sandbox,
+        mode,
+        authorized_calls: filtered.authorized_calls,
+        denied_results: filtered.denied_results,
+    })
+}
+
+/// Compile-time wired S5 tool execution gate chip (`S5ToolExecGate`).
+#[compile_chips(typed)]
+pub fn s5_tool_exec_gate() -> impl CompositeChip<(), ToolExecGateRequest, AdmittedToolBatch> {
+    StaticChain::bind_chips(
+        "S5ToolExecGate",
+        "tool_exec_gate_request",
+        "admitted_tool_batch",
+        [
+            Chip::new(
+                "AssembleEffectiveSandbox",
+                "tool_exec_gate_request",
+                "assembled_sandbox_context",
+                Effect::Pure,
+                assemble_effective_sandbox,
+            ),
+            Chip::new(
+                "FilterAuthorizedToolCalls",
+                "assembled_sandbox_context",
+                "filtered_tool_calls",
+                Effect::Pure,
+                filter_authorized_tool_calls,
+            ),
+            Chip::new(
+                "PlanToolBatchExecution",
+                "filtered_tool_calls",
+                "admitted_tool_batch",
+                Effect::Pure,
+                plan_tool_batch_execution_step,
+            ),
+        ],
+    )
+}
+
+// ---------------------------------------------------------------------------
+// 2. S5StreamStepRouteChip: EvaluateTurnStepGuard -> RouteBackendOrModelStep
+// ---------------------------------------------------------------------------
+
+/// Stage within one live turn stream step evaluated by `S5_STREAM_STEP_ROUTE`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum StreamStepStage {
+    /// Entry of one loop iteration: abort check vs AGY branch vs HTTP prepare/compact.
+    Entry {
+        is_agy_backend: bool,
+        agy_prepared: bool,
+    },
+    /// After HTTP context preparation succeeded: abort check vs model invocation.
+    Prepared,
+    /// After model output / model error / checkpoint rotation: finalize vs continue/rotate/tools.
+    PostStep {
+        step_ended: bool,
+        has_tool_calls: bool,
+        rotated_checkpoint: bool,
+    },
+}
+
+/// Input to `S5_STREAM_STEP_ROUTE`.
+#[derive(Debug, Clone)]
+pub struct StreamStepRouteRequest {
+    pub turn_step: TurnStepRef,
+    pub counters: TurnStepCounters,
+    pub stage: StreamStepStage,
+    pub aborted: bool,
+}
+
+/// Intermediate port after `TURN_TRANSITIONS` guard validation.
+#[derive(Debug, Clone)]
+pub struct GuardedTurnStep {
+    pub turn_step: TurnStepRef,
+    pub phase: TurnLoopState,
+    pub stage: StreamStepStage,
+    pub aborted: bool,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum StageKind {
+    Prepared,
+    PostStep,
+}
+
+#[derive(Debug, Clone, Copy)]
+struct StreamStepRouteRule {
+    stage: StageKind,
+    aborted: Option<bool>,
+    step_ended: Option<bool>,
+    phase_is_aborted: Option<bool>,
+    phase_is_failed: Option<bool>,
+    has_tool_calls: Option<bool>,
+    rotated_checkpoint: Option<bool>,
+    build: fn(&GuardedTurnStep) -> AdmittedStreamStepRoute,
+}
+
+// @table:decisions object=StreamStepRoute module=s5_turn_verification
+// Mutually-exclusive routing partition evaluated via appsdk_table_engine::find_rule (Mode::Unique).
+// Entry stage routes through `TURN_ENTRY_STAGE_TABLE`.
+const S5_STREAM_STEP_ROUTE_TABLE: &[StreamStepRouteRule] = &[
+    // Prepared: aborted -> Abort
+    StreamStepRouteRule {
+        stage: StageKind::Prepared,
+        aborted: Some(true),
+        step_ended: None,
+        phase_is_aborted: None,
+        phase_is_failed: None,
+        has_tool_calls: None,
+        rotated_checkpoint: None,
+        build: |g| AdmittedStreamStepRoute {
+            turn_step: g.turn_step.clone(),
+            route: StreamStepRoute::Abort,
+            continue_loop: false,
+        },
+    },
+    // Prepared: invoke model streaming codec
+    StreamStepRouteRule {
+        stage: StageKind::Prepared,
+        aborted: Some(false),
+        step_ended: None,
+        phase_is_aborted: None,
+        phase_is_failed: None,
+        has_tool_calls: None,
+        rotated_checkpoint: None,
+        build: |g| AdmittedStreamStepRoute {
+            turn_step: g.turn_step.clone(),
+            route: StreamStepRoute::ModelCall,
+            continue_loop: true,
+        },
+    },
+    // PostStep: ended in Aborted state -> Abort
+    StreamStepRouteRule {
+        stage: StageKind::PostStep,
+        aborted: None,
+        step_ended: Some(true),
+        phase_is_aborted: Some(true),
+        phase_is_failed: None,
+        has_tool_calls: None,
+        rotated_checkpoint: None,
+        build: |g| AdmittedStreamStepRoute {
+            turn_step: g.turn_step.clone(),
+            route: StreamStepRoute::Abort,
+            continue_loop: false,
+        },
+    },
+    // PostStep: ended in Failed state -> FailTerminal
+    StreamStepRouteRule {
+        stage: StageKind::PostStep,
+        aborted: None,
+        step_ended: Some(true),
+        phase_is_aborted: Some(false),
+        phase_is_failed: Some(true),
+        has_tool_calls: None,
+        rotated_checkpoint: None,
+        build: |g| AdmittedStreamStepRoute {
+            turn_step: g.turn_step.clone(),
+            route: StreamStepRoute::FailTerminal,
+            continue_loop: false,
+        },
+    },
+    // PostStep: ended cleanly (Finalizing / Done) -> SuccessFinalize
+    StreamStepRouteRule {
+        stage: StageKind::PostStep,
+        aborted: None,
+        step_ended: Some(true),
+        phase_is_aborted: Some(false),
+        phase_is_failed: Some(false),
+        has_tool_calls: None,
+        rotated_checkpoint: None,
+        build: |g| AdmittedStreamStepRoute {
+            turn_step: g.turn_step.clone(),
+            route: StreamStepRoute::SuccessFinalize,
+            continue_loop: false,
+        },
+    },
+    // PostStep: not ended, aborted before next step -> Abort
+    StreamStepRouteRule {
+        stage: StageKind::PostStep,
+        aborted: Some(true),
+        step_ended: Some(false),
+        phase_is_aborted: None,
+        phase_is_failed: None,
+        has_tool_calls: None,
+        rotated_checkpoint: None,
+        build: |g| AdmittedStreamStepRoute {
+            turn_step: g.turn_step.clone(),
+            route: StreamStepRoute::Abort,
+            continue_loop: false,
+        },
+    },
+    // PostStep: not ended, not aborted, tool batch continuation (no checkpoint rotation)
+    StreamStepRouteRule {
+        stage: StageKind::PostStep,
+        aborted: Some(false),
+        step_ended: Some(false),
+        phase_is_aborted: None,
+        phase_is_failed: None,
+        has_tool_calls: Some(true),
+        rotated_checkpoint: Some(false),
+        build: |g| AdmittedStreamStepRoute {
+            turn_step: g.turn_step.clone(),
+            route: StreamStepRoute::ToolBatchContinuation,
+            continue_loop: true,
+        },
+    },
+    // PostStep: not ended, not aborted, retry / backoff / failover / checkpoint rotation
+    StreamStepRouteRule {
+        stage: StageKind::PostStep,
+        aborted: Some(false),
+        step_ended: Some(false),
+        phase_is_aborted: None,
+        phase_is_failed: None,
+        has_tool_calls: Some(false),
+        rotated_checkpoint: None,
+        build: |g| {
+            let failing_over = g.phase == TurnLoopState::FailingOver;
+            AdmittedStreamStepRoute {
+                turn_step: g.turn_step.clone(),
+                route: StreamStepRoute::RetryBackoffOrRotate {
+                    reset_codec_session: failing_over,
+                    reset_agy_request: failing_over,
+                },
+                continue_loop: true,
+            }
+        },
+    },
+    // PostStep: not ended, not aborted, checkpoint rotated (even if tool calls were pending)
+    StreamStepRouteRule {
+        stage: StageKind::PostStep,
+        aborted: Some(false),
+        step_ended: Some(false),
+        phase_is_aborted: None,
+        phase_is_failed: None,
+        has_tool_calls: Some(true),
+        rotated_checkpoint: Some(true),
+        build: |g| {
+            let failing_over = g.phase == TurnLoopState::FailingOver;
+            AdmittedStreamStepRoute {
+                turn_step: g.turn_step.clone(),
+                route: StreamStepRoute::RetryBackoffOrRotate {
+                    reset_codec_session: true,
+                    reset_agy_request: failing_over,
+                },
+                continue_loop: true,
+            }
+        },
+    },
+];
+
+/// Step 1: validates `TurnLoopState` and required `TurnOp` legality against `TURN_TRANSITIONS`.
+fn evaluate_turn_step_guard(
+    _: &(),
+    req: StreamStepRouteRequest,
+) -> Result<GuardedTurnStep, String> {
+    let phase = req.counters.phase;
+    if phase == TurnLoopState::Unknown {
+        return Err("turn loop phase is Unknown; refusing stream step routing".to_string());
+    }
+    let required_op = match (req.stage, req.aborted) {
+        (
+            StreamStepStage::PostStep {
+                step_ended: true, ..
+            },
+            _,
+        ) => TurnOp::Finalize,
+        (_, true) => {
+            if matches!(
+                phase,
+                TurnLoopState::Done | TurnLoopState::Failed | TurnLoopState::Aborted
+            ) {
+                TurnOp::Finalize
+            } else {
+                TurnOp::Abort
+            }
+        }
+        (
+            StreamStepStage::Entry {
+                is_agy_backend: true,
+                agy_prepared: true,
+            },
+            false,
+        )
+        | (StreamStepStage::Prepared, false) => TurnOp::CallModel,
+        (StreamStepStage::Entry { .. }, false) => TurnOp::CompactContext,
+        (
+            StreamStepStage::PostStep {
+                step_ended: false, ..
+            },
+            false,
+        ) => {
+            // Continuing to the next iteration must land in a state where either `CompactContext`
+            // or `CallModel` is legal under `TURN_TRANSITIONS`.
+            if table_is_op_enabled(phase, TurnOp::CompactContext, TURN_TRANSITIONS)
+                || table_is_op_enabled(phase, TurnOp::CallModel, TURN_TRANSITIONS)
+            {
+                TurnOp::CompactContext
+            } else {
+                return Err(format!(
+                    "turn phase `{phase:?}` cannot continue live stream loop under TURN_TRANSITIONS"
+                ));
+            }
+        }
+    };
+    if !table_is_op_enabled(phase, required_op, TURN_TRANSITIONS) {
+        return Err(format!(
+            "TURN_TRANSITIONS 拒绝在状态 `{phase:?}` 下执行 `{required_op:?}`"
+        ));
+    }
+    Ok(GuardedTurnStep {
+        turn_step: req.turn_step,
+        phase,
+        stage: req.stage,
+        aborted: req.aborted,
+    })
+}
+
+/// Step 2: routes `Entry` via `TURN_ENTRY_STAGE_TABLE`
+/// and `Prepared`/`PostStep` via `S5_STREAM_STEP_ROUTE_TABLE`.
+fn route_backend_or_model_step(
+    _: &(),
+    guarded: GuardedTurnStep,
+) -> Result<AdmittedStreamStepRoute, String> {
+    if let StreamStepStage::Entry {
+        is_agy_backend,
+        agy_prepared,
+    } = guarded.stage
+    {
+        if matches!(
+            guarded.phase,
+            TurnLoopState::Done | TurnLoopState::Failed | TurnLoopState::Aborted | TurnLoopState::Unknown
+        ) {
+            return Err(format!("cannot enter step in terminal phase {:?}", guarded.phase));
+        }
+        #[derive(Clone, Copy)]
+        struct EntryRouteRule {
+            aborted: Option<bool>,
+            is_agy_backend: Option<bool>,
+            agy_prepared: Option<bool>,
+            route: fn() -> (StreamStepRoute, bool),
+        }
+        const STEP_ENTRY_ROUTE_TABLE: &[EntryRouteRule] = &[
+            EntryRouteRule {
+                aborted: Some(true),
+                is_agy_backend: None,
+                agy_prepared: None,
+                route: || (StreamStepRoute::Abort, false),
+            },
+            EntryRouteRule {
+                aborted: Some(false),
+                is_agy_backend: Some(false),
+                agy_prepared: None,
+                route: || (StreamStepRoute::PrepareAndCompact, true),
+            },
+            EntryRouteRule {
+                aborted: Some(false),
+                is_agy_backend: Some(true),
+                agy_prepared: Some(false),
+                route: || (StreamStepRoute::AgyBranch { needs_prepare: true }, true),
+            },
+            EntryRouteRule {
+                aborted: Some(false),
+                is_agy_backend: Some(true),
+                agy_prepared: Some(true),
+                route: || (StreamStepRoute::AgyBranch { needs_prepare: false }, true),
+            },
+        ];
+        let m = |opt: Option<bool>, actual: bool| opt.is_none_or(|v| v == actual);
+        let rule = appsdk_table_engine::find_rule(STEP_ENTRY_ROUTE_TABLE, |r| {
+            m(r.aborted, guarded.aborted)
+                && m(r.is_agy_backend, is_agy_backend)
+                && m(r.agy_prepared, agy_prepared)
+        })
+        .map_err(str::to_string)?
+        .ok_or_else(|| "STEP_ENTRY_ROUTE_TABLE matched no rule".to_string())?;
+        let (route, continue_loop) = (rule.route)();
+        return Ok(AdmittedStreamStepRoute {
+            turn_step: guarded.turn_step,
+            route,
+            continue_loop,
+        });
+    }
+
+    let (stage_kind, step_ended, has_tool_calls, rotated_checkpoint) = match guarded.stage {
+        StreamStepStage::Entry { .. } => unreachable!("handled above"),
+        StreamStepStage::Prepared => (StageKind::Prepared, false, false, false),
+        StreamStepStage::PostStep {
+            step_ended,
+            has_tool_calls,
+            rotated_checkpoint,
+        } => (
+            StageKind::PostStep,
+            step_ended,
+            has_tool_calls,
+            rotated_checkpoint,
+        ),
+    };
+    let phase_is_aborted = guarded.phase == TurnLoopState::Aborted;
+    let phase_is_failed = guarded.phase == TurnLoopState::Failed;
+    let m = |opt: Option<bool>, actual: bool| opt.is_none_or(|v| v == actual);
+
+    let rule = appsdk_table_engine::find_rule(S5_STREAM_STEP_ROUTE_TABLE, |r| {
+        r.stage == stage_kind
+            && m(r.aborted, guarded.aborted)
+            && m(r.step_ended, step_ended)
+            && m(r.phase_is_aborted, phase_is_aborted)
+            && m(r.phase_is_failed, phase_is_failed)
+            && m(r.has_tool_calls, has_tool_calls)
+            && m(r.rotated_checkpoint, rotated_checkpoint)
+    })
+    .map_err(str::to_string)?
+    .ok_or_else(|| "S5_STREAM_STEP_ROUTE_TABLE matched no rule".to_string())?;
+
+    Ok((rule.build)(&guarded))
+}
+
+/// Compile-time wired S5 live stream step routing chip (`S5StreamStepRoute`).
+#[compile_chips(typed)]
+pub fn s5_stream_step_route(
+) -> impl CompositeChip<(), StreamStepRouteRequest, AdmittedStreamStepRoute> {
+    StaticChain::bind_chips(
+        "S5StreamStepRoute",
+        "stream_step_route_request",
+        "admitted_stream_step_route",
+        [
+            Chip::new(
+                "EvaluateTurnStepGuard",
+                "stream_step_route_request",
+                "guarded_turn_step",
+                Effect::Pure,
+                evaluate_turn_step_guard,
+            ),
+            Chip::new(
+                "RouteBackendOrModelStep",
+                "guarded_turn_step",
+                "admitted_stream_step_route",
+                Effect::Pure,
+                route_backend_or_model_step,
+            ),
+        ],
+    )
+}
+
+// ---------------------------------------------------------------------------
+// 3. S5ReviewAcceptanceChip:
+//    ValidateReviewSubject -> AdjudicateEngineeringDelivery
+// ---------------------------------------------------------------------------
+
+/// Owned zero-IO input to `S5_REVIEW_ACCEPTANCE`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ReviewAcceptanceRequest {
+    pub consumer: AcceptanceConsumer,
+    pub subject_label: String,
+    pub target_task_id: Option<String>,
+    pub requires_engineering_review: bool,
+    pub dispatch_review_policy: DispatchReviewPolicy,
+    pub delivery_outcome: Option<DeliveryOutcome>,
+    pub has_code_or_file_changes: bool,
+    pub has_live_children_or_delegations: bool,
+    pub current_delivery_version: u64,
+    pub rejected_rounds: usize,
+    pub latest_receipt: Option<ReceiptVerificationFact>,
+    pub delegated_children: DelegatedChildrenAcceptanceFact,
+}
+
+/// Validated review acceptance facts after single-boundary subject normalization.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ValidatedReviewSubject {
+    pub consumer: AcceptanceConsumer,
+    pub subject_label: String,
+    pub target_task_id: Option<String>,
+    pub requires_engineering_review: bool,
+    pub dispatch_review_policy: DispatchReviewPolicy,
+    pub delivery_outcome: Option<DeliveryOutcome>,
+    pub has_code_or_file_changes: bool,
+    pub has_live_children_or_delegations: bool,
+    pub current_delivery_version: u64,
+    pub rejected_rounds: usize,
+    pub latest_receipt: Option<ReceiptVerificationFact>,
+    pub delegated_children: DelegatedChildrenAcceptanceFact,
+}
+
+fn map_failure_kind(kind: EngineeringAcceptanceFailureKind) -> ReviewAcceptanceFailureKind {
+    match kind {
+        EngineeringAcceptanceFailureKind::MissingReviewGateFacts => {
+            ReviewAcceptanceFailureKind::MissingReviewGateFacts
+        }
+        EngineeringAcceptanceFailureKind::DecisionTableMismatch => {
+            ReviewAcceptanceFailureKind::DecisionTableMismatch
+        }
+        EngineeringAcceptanceFailureKind::LiveChildrenInFlight => {
+            ReviewAcceptanceFailureKind::LiveChildrenInFlight
+        }
+        EngineeringAcceptanceFailureKind::NonDeliveryOutcomeCannotResolve => {
+            ReviewAcceptanceFailureKind::NonDeliveryOutcomeCannotResolve
+        }
+        EngineeringAcceptanceFailureKind::MissingReceipt => {
+            ReviewAcceptanceFailureKind::MissingReceipt
+        }
+        EngineeringAcceptanceFailureKind::SelfSignedReceipt => {
+            ReviewAcceptanceFailureKind::SelfSignedReceipt
+        }
+        EngineeringAcceptanceFailureKind::MismatchedReviewedTask => {
+            ReviewAcceptanceFailureKind::MismatchedReviewedTask
+        }
+        EngineeringAcceptanceFailureKind::CircuitBreakerTripped => {
+            ReviewAcceptanceFailureKind::CircuitBreakerTripped
+        }
+        EngineeringAcceptanceFailureKind::LatestVerdictRejected => {
+            ReviewAcceptanceFailureKind::LatestVerdictRejected
+        }
+        EngineeringAcceptanceFailureKind::StaleDeliveryVersion => {
+            ReviewAcceptanceFailureKind::StaleDeliveryVersion
+        }
+        EngineeringAcceptanceFailureKind::InvalidReportFile => {
+            ReviewAcceptanceFailureKind::InvalidReportFile
+        }
+    }
+}
+
+fn unmap_failure_kind(kind: ReviewAcceptanceFailureKind) -> EngineeringAcceptanceFailureKind {
+    match kind {
+        ReviewAcceptanceFailureKind::MissingReviewGateFacts => {
+            EngineeringAcceptanceFailureKind::MissingReviewGateFacts
+        }
+        ReviewAcceptanceFailureKind::DecisionTableMismatch => {
+            EngineeringAcceptanceFailureKind::DecisionTableMismatch
+        }
+        ReviewAcceptanceFailureKind::LiveChildrenInFlight => {
+            EngineeringAcceptanceFailureKind::LiveChildrenInFlight
+        }
+        ReviewAcceptanceFailureKind::NonDeliveryOutcomeCannotResolve => {
+            EngineeringAcceptanceFailureKind::NonDeliveryOutcomeCannotResolve
+        }
+        ReviewAcceptanceFailureKind::MissingReceipt => {
+            EngineeringAcceptanceFailureKind::MissingReceipt
+        }
+        ReviewAcceptanceFailureKind::SelfSignedReceipt => {
+            EngineeringAcceptanceFailureKind::SelfSignedReceipt
+        }
+        ReviewAcceptanceFailureKind::MismatchedReviewedTask => {
+            EngineeringAcceptanceFailureKind::MismatchedReviewedTask
+        }
+        ReviewAcceptanceFailureKind::CircuitBreakerTripped => {
+            EngineeringAcceptanceFailureKind::CircuitBreakerTripped
+        }
+        ReviewAcceptanceFailureKind::LatestVerdictRejected => {
+            EngineeringAcceptanceFailureKind::LatestVerdictRejected
+        }
+        ReviewAcceptanceFailureKind::StaleDeliveryVersion => {
+            EngineeringAcceptanceFailureKind::StaleDeliveryVersion
+        }
+        ReviewAcceptanceFailureKind::InvalidReportFile => {
+            EngineeringAcceptanceFailureKind::InvalidReportFile
+        }
+    }
+}
+
+/// Converts an `AdmittedReviewAcceptance` back to the operator's `EngineeringDeliveryAcceptanceVerdict`.
+pub fn admitted_review_to_verdict(
+    admitted: &AdmittedReviewAcceptance,
+) -> EngineeringDeliveryAcceptanceVerdict {
+    match &admitted.decision {
+        ReviewAcceptanceDecision::Allowed { verified_receipt } => {
+            EngineeringDeliveryAcceptanceVerdict::Allow {
+                verified_receipt: verified_receipt.clone(),
+            }
+        }
+        ReviewAcceptanceDecision::Denied { kind, reason } => {
+            EngineeringDeliveryAcceptanceVerdict::Deny {
+                kind: unmap_failure_kind(*kind),
+                reason: reason.clone(),
+            }
+        }
+    }
+}
+
+/// Step 1: validates non-empty subject label, target task identity, and receipt identity.
+fn validate_review_subject(
+    _: &(),
+    req: ReviewAcceptanceRequest,
+) -> Result<ValidatedReviewSubject, String> {
+    let subject_label = req.subject_label.trim().to_string();
+    if subject_label.is_empty() {
+        return Err("review subjectLabel must not be empty".to_string());
+    }
+    let target_task_id = match req.target_task_id {
+        Some(raw) => {
+            let clean = raw.trim().to_string();
+            if clean.is_empty() {
+                return Err("targetTaskId must not be blank".to_string());
+            }
+            Some(clean)
+        }
+        None => None,
+    };
+    if let Some(ref receipt_fact) = req.latest_receipt {
+        if receipt_fact.receipt.receipt_id.trim().is_empty() {
+            return Err("ReviewReceipt receiptId must not be empty".to_string());
+        }
+    }
+    Ok(ValidatedReviewSubject {
+        consumer: req.consumer,
+        subject_label,
+        target_task_id,
+        requires_engineering_review: req.requires_engineering_review,
+        dispatch_review_policy: req.dispatch_review_policy,
+        delivery_outcome: req.delivery_outcome,
+        has_code_or_file_changes: req.has_code_or_file_changes,
+        has_live_children_or_delegations: req.has_live_children_or_delegations,
+        current_delivery_version: req.current_delivery_version,
+        rejected_rounds: req.rejected_rounds,
+        latest_receipt: req.latest_receipt,
+        delegated_children: req.delegated_children,
+    })
+}
+
+/// Step 2: invokes zero-IO `adjudicate_engineering_delivery_acceptance` and emits `AdmittedReviewAcceptance`.
+fn adjudicate_engineering_delivery(
+    _: &(),
+    subj: ValidatedReviewSubject,
+) -> Result<AdmittedReviewAcceptance, String> {
+    let verdict = adjudicate_engineering_delivery_acceptance(&EngineeringDeliveryAcceptanceFacts {
+        consumer: subj.consumer,
+        subject_label: &subj.subject_label,
+        target_task_id: subj.target_task_id.as_deref(),
+        requires_engineering_review: subj.requires_engineering_review,
+        dispatch_review_policy: subj.dispatch_review_policy,
+        delivery_outcome: subj.delivery_outcome,
+        has_code_or_file_changes: subj.has_code_or_file_changes,
+        has_live_children_or_delegations: subj.has_live_children_or_delegations,
+        current_delivery_version: subj.current_delivery_version,
+        rejected_rounds: subj.rejected_rounds,
+        latest_receipt: subj.latest_receipt,
+        delegated_children: subj.delegated_children,
+    });
+    let decision = match verdict {
+        EngineeringDeliveryAcceptanceVerdict::Allow { verified_receipt } => {
+            ReviewAcceptanceDecision::Allowed { verified_receipt }
+        }
+        EngineeringDeliveryAcceptanceVerdict::Deny { kind, reason } => {
+            ReviewAcceptanceDecision::Denied {
+                kind: map_failure_kind(kind),
+                reason,
+            }
+        }
+    };
+    Ok(AdmittedReviewAcceptance {
+        subject_label: subj.subject_label,
+        target_task_id: subj.target_task_id,
+        delivery_outcome: subj.delivery_outcome,
+        current_delivery_version: subj.current_delivery_version,
+        decision,
+    })
+}
+
+/// Compile-time wired S5 engineering delivery acceptance chip (`S5ReviewAcceptance`).
+#[compile_chips(typed)]
+pub fn s5_review_acceptance(
+) -> impl CompositeChip<(), ReviewAcceptanceRequest, AdmittedReviewAcceptance> {
+    StaticChain::bind_chips(
+        "S5ReviewAcceptance",
+        "review_acceptance_request",
+        "admitted_review_acceptance",
+        [
+            Chip::new(
+                "ValidateReviewSubject",
+                "review_acceptance_request",
+                "validated_review_subject",
+                Effect::Pure,
+                validate_review_subject,
+            ),
+            Chip::new(
+                "AdjudicateEngineeringDelivery",
+                "validated_review_subject",
+                "admitted_review_acceptance",
+                Effect::Pure,
+                adjudicate_engineering_delivery,
+            ),
+        ],
+    )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::fsm::resolve_turn_tool_policy;
+    use crate::fsm::TurnToolPolicyInput;
+    use crate::review_op::ReviewReportFileFact;
+    use crate::tool_ops::detect_dangerous_file_write;
+    use ha_types::{ReviewReceipt, SandboxMode, ToolBatchExecutionMode};
+    use serde_json::json;
+    use std::collections::BTreeMap;
+    use std::path::Path;
+
+    fn sample_call(id: &str, name: &str, path: Option<&str>) -> ToolCall {
+        let mut arguments = BTreeMap::new();
+        if let Some(p) = path {
+            arguments.insert("path".to_string(), json!(p));
+        }
+        ToolCall {
+            call_id: id.to_string(),
+            name: name.to_string(),
+            arguments,
+        }
+    }
+
+    fn sample_receipt(
+        reviewer_task_id: &str,
+        reviewed_task_id: &str,
+        verdict: &str,
+        version: u64,
+        report_path: &str,
+    ) -> ReviewReceipt {
+        ReviewReceipt {
+            receipt_id: "rcpt-1".into(),
+            review_ticket_id: None,
+            reviewer_task_id: reviewer_task_id.into(),
+            reviewed_task_id: Some(reviewed_task_id.into()),
+            reviewed_delivery_version: Some(version),
+            reviewer_agent_key: "p1:implicit".into(),
+            reviewer_provider: None,
+            reviewer_model: None,
+            verdict: verdict.into(),
+            summary: "checked".into(),
+            report_path: Some(report_path.into()),
+            issued_at: "2026-12-15T00:00:00Z".into(),
+        }
+    }
+
+    #[test]
+    fn inspect_and_port_wiring_match_all_s5_chips() {
+        let tool_insp = s5_tool_exec_gate().inspect();
+        assert_eq!(
+            tool_insp.execution.iter().map(|s| s.chip.as_str()).collect::<Vec<_>>(),
+            [
+                "AssembleEffectiveSandbox",
+                "FilterAuthorizedToolCalls",
+                "PlanToolBatchExecution",
+            ]
+        );
+        pipeline_runtime::graph_topology(&tool_insp.graph).unwrap();
+        assert_eq!(tool_insp.graph.id, "S5ToolExecGate");
+
+        let stream_insp = s5_stream_step_route().inspect();
+        assert_eq!(
+            stream_insp.execution.iter().map(|s| s.chip.as_str()).collect::<Vec<_>>(),
+            ["EvaluateTurnStepGuard", "RouteBackendOrModelStep"]
+        );
+        pipeline_runtime::graph_topology(&stream_insp.graph).unwrap();
+        assert_eq!(stream_insp.graph.id, "S5StreamStepRoute");
+
+        let review_insp = s5_review_acceptance().inspect();
+        assert_eq!(
+            review_insp.execution.iter().map(|s| s.chip.as_str()).collect::<Vec<_>>(),
+            ["ValidateReviewSubject", "AdjudicateEngineeringDelivery"]
+        );
+        pipeline_runtime::graph_topology(&review_insp.graph).unwrap();
+        assert_eq!(review_insp.graph.id, "S5ReviewAcceptance");
+    }
+
+    #[test]
+    fn tool_exec_gate_preserves_safety_guard_and_ssh_lock_under_unrestricted_role() {
+        let mut overrides = RuntimePolicyTableOverride::default();
+        overrides
+            .role_sandbox_unrestricted
+            .insert("implicit".to_string(), true);
+
+        let policy = resolve_turn_tool_policy(&TurnToolPolicyInput {
+            role: ConsoleAgentRole::Implicit,
+            subagent_role: None,
+            is_design_agent: false,
+            write_scope: &[],
+            is_active_ceo_node: false,
+        });
+
+        let batch = s5_tool_exec_gate()
+            .run(
+                &(),
+                ToolExecGateRequest {
+                    turn_step: TurnStepRef::new("task-1", 1).unwrap(),
+                    role: ConsoleAgentRole::Implicit,
+                    project_id: Some(ProjectScopeId::parse("proj-1").unwrap()),
+                    base_sandbox: SandboxConfig::default(),
+                    policy_overrides: overrides,
+                    tool_policy: policy,
+                    write_scope: vec![],
+                    tool_calls: vec![
+                        sample_call("c1", "read_file", Some("src/lib.rs")),
+                        sample_call("c2", "code.search", Some("src")),
+                    ],
+                },
+            )
+            .unwrap();
+
+        assert!(batch.effective_sandbox.workspace_path_prompt_exempt);
+        assert_eq!(batch.effective_sandbox.mode, SandboxMode::Turbo);
+        assert!(batch.effective_sandbox.safety_guard.enabled);
+        assert!(batch
+            .effective_sandbox
+            .safety_guard
+            .write_locked_dirs
+            .iter()
+            .any(|d| d == "~/.ssh"));
+        assert!(
+            detect_dangerous_file_write(
+                Path::new(&format!(
+                    "{}/.ssh/authorized_keys",
+                    std::env::var("HOME").unwrap_or_else(|_| "/tmp".into())
+                )),
+                &batch.effective_sandbox.safety_guard,
+            )
+            .is_some(),
+            ".ssh write lock must remain enforced even when role sandbox unrestricted is enabled"
+        );
+        assert_eq!(batch.mode, ToolBatchExecutionMode::ParallelReadonly);
+        assert_eq!(batch.authorized_calls.len(), 2);
+        assert!(batch.denied_results.is_empty());
+    }
+
+    #[test]
+    fn tool_exec_gate_filters_unauthorized_calls_and_plans_sequential_or_all_denied() {
+        let reviewer_policy = resolve_turn_tool_policy(&TurnToolPolicyInput {
+            role: ConsoleAgentRole::Implicit,
+            subagent_role: Some(ha_types::SubagentRole::Reviewer),
+            is_design_agent: false,
+            write_scope: &[],
+            is_active_ceo_node: true,
+        });
+
+        // Reviewer cannot call ask.user or write_file -> AllDenied
+        let denied_batch = s5_tool_exec_gate()
+            .run(
+                &(),
+                ToolExecGateRequest {
+                    turn_step: TurnStepRef::new("task-rev", 0).unwrap(),
+                    role: ConsoleAgentRole::Implicit,
+                    project_id: None,
+                    base_sandbox: SandboxConfig::default(),
+                    policy_overrides: RuntimePolicyTableOverride::default(),
+                    tool_policy: reviewer_policy.clone(),
+                    write_scope: vec![],
+                    tool_calls: vec![sample_call("c-bad", "ask.user", None)],
+                },
+            )
+            .unwrap();
+        assert_eq!(denied_batch.mode, ToolBatchExecutionMode::AllDenied);
+        assert!(denied_batch.authorized_calls.is_empty());
+        assert_eq!(denied_batch.denied_results.len(), 1);
+        assert!(!denied_batch.denied_results[0].1.ok);
+
+        // Mixed authorized read + unauthorized write -> Sequential with 1 authorized + 1 denied
+        let mixed_batch = s5_tool_exec_gate()
+            .run(
+                &(),
+                ToolExecGateRequest {
+                    turn_step: TurnStepRef::new("task-rev", 0).unwrap(),
+                    role: ConsoleAgentRole::Implicit,
+                    project_id: None,
+                    base_sandbox: SandboxConfig::default(),
+                    policy_overrides: RuntimePolicyTableOverride::default(),
+                    tool_policy: reviewer_policy,
+                    write_scope: vec![],
+                    tool_calls: vec![
+                        sample_call("c-ok", "read_file", Some("README.md")),
+                        sample_call("c-deny", "write_file", Some("README.md")),
+                    ],
+                },
+            )
+            .unwrap();
+        assert_eq!(mixed_batch.mode, ToolBatchExecutionMode::Sequential);
+        assert_eq!(mixed_batch.authorized_calls.len(), 1);
+        assert_eq!(mixed_batch.authorized_calls[0].0, 0);
+        assert_eq!(mixed_batch.denied_results.len(), 1);
+        assert_eq!(mixed_batch.denied_results[0].0, 1);
+    }
+
+    #[test]
+    fn stream_step_route_covers_all_routes_and_rejects_illegal_turn_phase() {
+        let preparing = TurnStepCounters::default();
+        let step_ref = TurnStepRef::new("t-stream", 0).unwrap();
+
+        let abort = s5_stream_step_route()
+            .run(
+                &(),
+                StreamStepRouteRequest {
+                    turn_step: step_ref.clone(),
+                    counters: preparing,
+                    stage: StreamStepStage::Entry {
+                        is_agy_backend: false,
+                        agy_prepared: false,
+                    },
+                    aborted: true,
+                },
+            )
+            .unwrap();
+        assert_eq!(abort.route, StreamStepRoute::Abort);
+        assert!(!abort.continue_loop);
+
+        let agy = s5_stream_step_route()
+            .run(
+                &(),
+                StreamStepRouteRequest {
+                    turn_step: step_ref.clone(),
+                    counters: preparing,
+                    stage: StreamStepStage::Entry {
+                        is_agy_backend: true,
+                        agy_prepared: false,
+                    },
+                    aborted: false,
+                },
+            )
+            .unwrap();
+        assert_eq!(
+            agy.route,
+            StreamStepRoute::AgyBranch {
+                needs_prepare: true
+            }
+        );
+
+        let prepare = s5_stream_step_route()
+            .run(
+                &(),
+                StreamStepRouteRequest {
+                    turn_step: step_ref.clone(),
+                    counters: preparing,
+                    stage: StreamStepStage::Entry {
+                        is_agy_backend: false,
+                        agy_prepared: false,
+                    },
+                    aborted: false,
+                },
+            )
+            .unwrap();
+        assert_eq!(prepare.route, StreamStepRoute::PrepareAndCompact);
+
+        let call_model = s5_stream_step_route()
+            .run(
+                &(),
+                StreamStepRouteRequest {
+                    turn_step: step_ref.clone(),
+                    counters: preparing,
+                    stage: StreamStepStage::Prepared,
+                    aborted: false,
+                },
+            )
+            .unwrap();
+        assert_eq!(call_model.route, StreamStepRoute::ModelCall);
+
+        let finalizing = TurnStepCounters {
+            phase: TurnLoopState::Finalizing,
+            ..Default::default()
+        };
+        let done = s5_stream_step_route()
+            .run(
+                &(),
+                StreamStepRouteRequest {
+                    turn_step: step_ref.clone(),
+                    counters: finalizing,
+                    stage: StreamStepStage::PostStep {
+                        step_ended: true,
+                        has_tool_calls: false,
+                        rotated_checkpoint: false,
+                    },
+                    aborted: false,
+                },
+            )
+            .unwrap();
+        assert_eq!(done.route, StreamStepRoute::SuccessFinalize);
+        assert!(!done.continue_loop);
+
+        let failing_over = TurnStepCounters {
+            phase: TurnLoopState::FailingOver,
+            ..Default::default()
+        };
+        let failover = s5_stream_step_route()
+            .run(
+                &(),
+                StreamStepRouteRequest {
+                    turn_step: step_ref.clone(),
+                    counters: failing_over,
+                    stage: StreamStepStage::PostStep {
+                        step_ended: false,
+                        has_tool_calls: false,
+                        rotated_checkpoint: false,
+                    },
+                    aborted: false,
+                },
+            )
+            .unwrap();
+        assert_eq!(
+            failover.route,
+            StreamStepRoute::RetryBackoffOrRotate {
+                reset_codec_session: true,
+                reset_agy_request: true,
+            }
+        );
+        assert!(failover.continue_loop);
+
+        let tools_cont = s5_stream_step_route()
+            .run(
+                &(),
+                StreamStepRouteRequest {
+                    turn_step: step_ref.clone(),
+                    counters: preparing,
+                    stage: StreamStepStage::PostStep {
+                        step_ended: false,
+                        has_tool_calls: true,
+                        rotated_checkpoint: false,
+                    },
+                    aborted: false,
+                },
+            )
+            .unwrap();
+        assert_eq!(tools_cont.route, StreamStepRoute::ToolBatchContinuation);
+
+        // Unknown / ExecutingTools at Entry must be rejected by TURN_TRANSITIONS guard.
+        let bad_unknown = s5_stream_step_route()
+            .run(
+                &(),
+                StreamStepRouteRequest {
+                    turn_step: step_ref,
+                    counters: TurnStepCounters {
+                        phase: TurnLoopState::Unknown,
+                        ..Default::default()
+                    },
+                    stage: StreamStepStage::Entry {
+                        is_agy_backend: false,
+                        agy_prepared: false,
+                    },
+                    aborted: false,
+                },
+            )
+            .unwrap_err();
+        assert!(bad_unknown.contains("Unknown"), "{bad_unknown}");
+    }
+
+    #[test]
+    fn review_acceptance_chip_validates_subject_and_receipt_freshness() {
+        let blank = s5_review_acceptance()
+            .run(
+                &(),
+                ReviewAcceptanceRequest {
+                    consumer: AcceptanceConsumer::TaskCloseSucceeded,
+                    subject_label: "   ".into(),
+                    target_task_id: Some("t-eng".into()),
+                    requires_engineering_review: true,
+                    dispatch_review_policy: DispatchReviewPolicy::RequiredAlways,
+                    delivery_outcome: Some(DeliveryOutcome::VerifiedDelivered),
+                    has_code_or_file_changes: true,
+                    has_live_children_or_delegations: false,
+                    current_delivery_version: 1,
+                    rejected_rounds: 0,
+                    latest_receipt: None,
+                    delegated_children: DelegatedChildrenAcceptanceFact::NotApplicable,
+                },
+            )
+            .unwrap_err();
+        assert!(blank.contains("subjectLabel"), "{blank}");
+
+        // Self-signed or stale receipt is denied via ENGINEERING_DELIVERY_ACCEPTANCE_TABLE.
+        let stale = s5_review_acceptance()
+            .run(
+                &(),
+                ReviewAcceptanceRequest {
+                    consumer: AcceptanceConsumer::TaskCloseSucceeded,
+                    subject_label: "任务 `t-eng`".into(),
+                    target_task_id: Some("t-eng".into()),
+                    requires_engineering_review: true,
+                    dispatch_review_policy: DispatchReviewPolicy::RequiredAlways,
+                    delivery_outcome: Some(DeliveryOutcome::VerifiedDelivered),
+                    has_code_or_file_changes: true,
+                    has_live_children_or_delegations: false,
+                    current_delivery_version: 2,
+                    rejected_rounds: 0,
+                    latest_receipt: Some(ReceiptVerificationFact {
+                        receipt: sample_receipt("t-rev", "t-eng", "ok", 1, "/tmp/review.md"),
+                        report_fact: ReviewReportFileFact::Valid {
+                            path: "/tmp/review.md".into(),
+                            bytes: 256,
+                        },
+                    }),
+                    delegated_children: DelegatedChildrenAcceptanceFact::NotApplicable,
+                },
+            )
+            .unwrap();
+        assert!(!stale.is_allowed());
+        assert!(matches!(
+            stale.decision,
+            ReviewAcceptanceDecision::Denied {
+                kind: ReviewAcceptanceFailureKind::StaleDeliveryVersion,
+                ..
+            }
+        ));
+
+        // Fresh receipt with valid .md report is allowed.
+        let ok = s5_review_acceptance()
+            .run(
+                &(),
+                ReviewAcceptanceRequest {
+                    consumer: AcceptanceConsumer::TaskCloseSucceeded,
+                    subject_label: "任务 `t-eng`".into(),
+                    target_task_id: Some("t-eng".into()),
+                    requires_engineering_review: true,
+                    dispatch_review_policy: DispatchReviewPolicy::RequiredAlways,
+                    delivery_outcome: Some(DeliveryOutcome::VerifiedDelivered),
+                    has_code_or_file_changes: true,
+                    has_live_children_or_delegations: false,
+                    current_delivery_version: 2,
+                    rejected_rounds: 0,
+                    latest_receipt: Some(ReceiptVerificationFact {
+                        receipt: sample_receipt("t-rev", "t-eng", "ok", 2, "/tmp/review.md"),
+                        report_fact: ReviewReportFileFact::Valid {
+                            path: "/tmp/review.md".into(),
+                            bytes: 256,
+                        },
+                    }),
+                    delegated_children: DelegatedChildrenAcceptanceFact::NotApplicable,
+                },
+            )
+            .unwrap();
+        assert!(ok.is_allowed());
+    }
+}

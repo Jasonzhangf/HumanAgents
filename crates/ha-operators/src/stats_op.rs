@@ -75,10 +75,6 @@ pub struct SubagentWorkRoleRow {
 // @table:protocols object=SubagentWorkRole module=stats
 pub const SUBAGENT_WORK_ROLE_TABLE: &[SubagentWorkRoleRow] = &[
     SubagentWorkRoleRow {
-        subagent_role: SubagentRole::Planner,
-        work_role: "planner",
-    },
-    SubagentWorkRoleRow {
         subagent_role: SubagentRole::Worker,
         work_role: "worker",
     },
@@ -133,7 +129,7 @@ pub struct UsageLedgerRecord {
     pub agent_key: String,
     /// `"ceo"` | `"explicit"` | `"implicit"` | `"subagent"` | `"memory"`
     pub agent_category: String,
-    /// `"planner"` | `"worker"` | `"reviewer"` | `"orchestration"` | `"interaction"` | `"memory"`
+    /// `"worker"` | `"reviewer"` | `"auditor"` | `"orchestration"` | `"interaction"` | `"memory"`
     pub work_role: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub task_id: Option<String>,
@@ -422,7 +418,6 @@ pub const AGENT_CATEGORY_LABEL_TABLE: &[(&str, &str)] = &[
 
 // @table:protocols object=WorkRoleLabel module=stats protocol=work_role dir=label
 pub const WORK_ROLE_LABEL_TABLE: &[(&str, &str)] = &[
-    ("planner", "Planner（规划）"),
     ("worker", "Worker（执行）"),
     ("task_review", "Task Review（任务审查）"),
     ("memory_review", "Memory Review（记忆审查）"),
@@ -1939,8 +1934,8 @@ mod tests {
             ("memory", "worker")
         );
         assert_eq!(
-            classify_usage_role(ConsoleAgentRole::Implicit, Some(SubagentRole::Planner), true),
-            ("subagent", "planner")
+            classify_usage_role(ConsoleAgentRole::Implicit, Some(SubagentRole::Reviewer), true),
+            ("subagent", "reviewer")
         );
         assert_eq!(
             classify_usage_role(ConsoleAgentRole::Explicit, None, true),
@@ -1963,48 +1958,26 @@ pub fn compute_round_model_timing(
     model_duration_ms: u64,
     first_token_ms: Option<u64>,
 ) -> serde_json::Value {
-    let u_out = usage.and_then(|u| u.output_tokens).unwrap_or(0);
-    let ttft_ms = first_token_ms.unwrap_or(model_duration_ms);
-    let stream_ms = model_duration_ms.saturating_sub(ttft_ms);
-    let (out_tokens_eff, tokens_estimated) = if u_out > 0 {
-        (u_out, false)
-    } else {
-        let gen_chars = text.chars().count()
-            + tool_calls
-                .iter()
-                .map(|tc| {
-                    tc.name.len()
-                        + serde_json::to_string(&tc.arguments)
-                            .map(|s| s.chars().count())
-                            .unwrap_or(0)
-                })
-                .sum::<usize>();
-        let est = ((gen_chars as f64 / 3.5).ceil() as u64).max(if gen_chars > 0 { 1 } else { 0 });
-        (est, true)
-    };
-    let tokens_per_sec = if out_tokens_eff > 0 {
-        let denom_ms = if stream_ms >= 250 {
-            stream_ms
-        } else {
-            model_duration_ms.max(1)
-        };
-        ((out_tokens_eff as f64 / (denom_ms as f64 / 1000.0)) * 10.0).round() / 10.0
-    } else {
-        0.0
-    };
-    let cache_hit_rate = usage.and_then(|u| match (u.input_tokens, u.cached_input_tokens) {
-        (Some(i), Some(c)) if i > 0 => Some(((c as f64 / i as f64) * 1000.0).round() / 10.0),
-        (Some(i), None) if i > 0 => Some(0.0),
-        _ => None,
-    });
+    let model_key = if model.trim().is_empty() { "unknown" } else { model };
+    let timing = crate::wasm_chips::sse_decode::compute_model_timing_wasm(
+        model_key,
+        text,
+        tool_calls,
+        usage,
+        model_duration_ms,
+        first_token_ms,
+    )
+    .expect("sealed WASM timing computation succeeds for valid inputs");
+    let ttft_ms = timing.first_token_ms.unwrap_or(timing.duration_ms);
+    let stream_ms = timing.duration_ms.saturating_sub(ttft_ms);
     serde_json::json!({
-        "durationMs": model_duration_ms,
+        "durationMs": timing.duration_ms,
         "ttftMs": ttft_ms,
         "streamMs": stream_ms,
-        "outputTokens": out_tokens_eff,
-        "tokensPerSec": tokens_per_sec,
-        "estimated": tokens_estimated,
-        "cacheHitRate": cache_hit_rate,
+        "outputTokens": timing.output_tokens,
+        "tokensPerSec": timing.tokens_per_sec,
+        "estimated": timing.estimated,
+        "cacheHitRate": timing.cache_hit_rate,
         "model": model,
     })
 }

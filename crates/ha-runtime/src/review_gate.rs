@@ -1,7 +1,7 @@
 use super::*;
 
 pub(crate) enum TurnFailureAuthority<'a> {
-    Running(&'a TaskSnapshot, &'a str),
+    Running(&'a TaskSnapshot),
     Checkpoint(&'a TaskSnapshot),
 }
 
@@ -112,7 +112,6 @@ impl KernelRuntime {
                     .or(c.current_owner.as_deref())
                     .unwrap_or("");
                 let role_label = match c.subagent_role {
-                    Some(ha_types::SubagentRole::Planner) => "Planner",
                     Some(ha_types::SubagentRole::Worker) => "Worker",
                     Some(ha_types::SubagentRole::Reviewer) => "Reviewer",
                     Some(ha_types::SubagentRole::Auditor) => "Auditor",
@@ -239,9 +238,7 @@ impl KernelRuntime {
             .or(snap.current_owner.as_deref())
             .unwrap_or("");
         let task_role = ha_types::ConsoleAgentRole::from_agent_key(task_owner_key);
-        let is_internal_ticket_task = snap.ticket_id.is_some()
-            || snap.title.starts_with("Ticket [")
-            || snap.title.starts_with("[记忆审计:");
+        let is_internal_ticket_task = snap.is_internal_ticket_task();
         let chat_source = ha_operators::fsm::classify_task_conclusion_chat_source(
             task_role,
             snap.subagent_role.is_some(),
@@ -350,12 +347,7 @@ impl KernelRuntime {
             .ticket_id
             .as_deref()
             .filter(|s| !s.trim().is_empty())
-            .and_then(|tkt_id| {
-                self.list_structured_tickets(None)
-                    .into_iter()
-                    .find(|t| t.ticket_id == tkt_id)
-                    .map(|rec| rec.from_agent_key)
-            });
+            .and_then(|tkt_id| self.get_structured_ticket(tkt_id).map(|rec| rec.from_agent_key));
         let origin = self.resolve_origin_initiator(snap);
         let candidates = ha_operators::escalation_op::LineageReturnCandidates {
             parent_agent_key: parent_agent_key.as_deref(),
@@ -406,7 +398,6 @@ impl KernelRuntime {
     ) {
         let root_task_id = self.resolve_root_task_id(task_id);
         let role_str = subagent_role.map(|r| match r {
-            ha_types::SubagentRole::Planner => "planner".to_string(),
             ha_types::SubagentRole::Worker => "worker".to_string(),
             ha_types::SubagentRole::Reviewer => "reviewer".to_string(),
             ha_types::SubagentRole::Auditor => "auditor".to_string(),
@@ -502,7 +493,14 @@ impl KernelRuntime {
             .is_some_and(|cm| !cm.file_changes.is_empty()))
     }
 
-    fn requires_review_for(&self, task: &TaskSnapshot, pending_edits: bool) -> Result<bool, String> {
+    pub(crate) fn requires_review_for_children<'a, I>(
+        task: &TaskSnapshot,
+        pending_edits: bool,
+        direct_children: I,
+    ) -> Result<bool, String>
+    where
+        I: IntoIterator<Item = &'a TaskSnapshot>,
+    {
         let role = task
             .agent_key
             .as_deref()
@@ -520,14 +518,15 @@ impl KernelRuntime {
             .unwrap_or(false);
         let has_own_write_scope_or_file_changes =
             pending_edits || !task.write_scope.is_empty() || Self::has_own_edits(task);
-        let has_non_exempt_engineering_child = self.read_state().tasks.values().try_fold(false, |found, child| {
+        let mut has_non_exempt_engineering_child = false;
+        for child in direct_children {
             let classified = ha_operators::review_op::classify_non_exempt_engineering_child(
                 child,
                 &task.task_id,
                 Self::has_own_edits(child),
             )?;
-            Ok::<bool, String>(found || classified)
-        })?;
+            has_non_exempt_engineering_child |= classified;
+        }
 
         ha_operators::review_op::evaluate_review_gate_requirement(
             ha_operators::review_op::ReviewGateFacts {
@@ -543,7 +542,16 @@ impl KernelRuntime {
         })
     }
 
-    fn snapshot_has_file_changes(snap: &TaskSnapshot) -> bool {
+    fn requires_review_for(&self, task: &TaskSnapshot, pending_edits: bool) -> Result<bool, String> {
+        let st = self.read_state();
+        let children = st
+            .tasks
+            .values()
+            .filter(|c| c.parent_task_id.as_deref() == Some(task.task_id.as_str()));
+        Self::requires_review_for_children(task, pending_edits, children)
+    }
+
+    pub(crate) fn snapshot_has_file_changes(snap: &TaskSnapshot) -> bool {
         snap.delivery_version > 0 || !snap.write_scope.is_empty() || Self::has_own_edits(snap)
     }
 
@@ -564,69 +572,76 @@ impl KernelRuntime {
         self.evaluate_snapshot_delivery(&task, consumer, delivery_outcome, false)
     }
 
-    pub(crate) fn evaluate_snapshot_delivery(
-        &self,
+    /// Pre-indexed $O(\text{deg}(tid))$ evaluation sharing the exact same
+    /// `adjudicate_engineering_delivery_acceptance` operator without $O(N)$ `st.tasks` scans.
+    pub(crate) fn evaluate_snapshot_delivery_indexed(
+        st: &crate::RuntimeState,
+        children_by_parent: &HashMap<&str, Vec<&TaskSnapshot>>,
+        ticket_idx: &crate::tickets::TicketLedgerIndex,
         task: &TaskSnapshot,
         consumer: ha_operators::review_op::AcceptanceConsumer,
         delivery_outcome: Option<ha_types::DeliveryOutcome>,
         pending_edits: bool,
     ) -> ha_operators::review_op::EngineeringDeliveryAcceptanceVerdict {
         use ha_operators::review_op::{
-            adjudicate_engineering_delivery_acceptance, evaluate_review_receipt_gate_scope,
-            probe_review_report_file, resolve_dispatch_review_policy, summarize_valid_review_round,
-            DelegatedChildrenAcceptanceFact, EngineeringDeliveryAcceptanceFacts,
-            EngineeringDeliveryAcceptanceVerdict, ReceiptVerificationFact, ReviewReceiptGateScope,
-            ReviewReceiptGateScopeFacts,
+            evaluate_review_receipt_gate_scope, probe_review_report_file,
+            resolve_dispatch_review_policy, summarize_valid_review_round,
+            DelegatedChildrenAcceptanceFact, EngineeringDeliveryAcceptanceVerdict,
+            ReceiptVerificationFact, ReviewReceiptGateScope, ReviewReceiptGateScopeFacts,
         };
+        use ha_operators::subjects::s5_turn_verification::ReviewAcceptanceRequest;
 
         let tid = task.task_id.as_str();
-        let requires_plan_and_review = match self.requires_review_for(task, pending_edits) {
+        let direct_kids = children_by_parent
+            .get(tid)
+            .map(Vec::as_slice)
+            .unwrap_or(&[]);
+        let requires_plan_and_review = match Self::requires_review_for_children(
+            task,
+            pending_edits,
+            direct_kids.iter().copied(),
+        ) {
             Ok(required) => required,
-            Err(reason) => return EngineeringDeliveryAcceptanceVerdict::Deny {
-                kind: ha_operators::review_op::EngineeringAcceptanceFailureKind::DecisionTableMismatch,
-                reason,
-            },
+            Err(reason) => {
+                return EngineeringDeliveryAcceptanceVerdict::Deny {
+                    kind: ha_operators::review_op::EngineeringAcceptanceFailureKind::DecisionTableMismatch,
+                    reason,
+                };
+            }
         };
-        let (
-            has_live_kids,
-            parent_is_implicit,
-            direct_eng_children,
-            any_child_file_changes,
-        ) = {
-            let st = self.read_state();
-            let live_kids = st.tasks.values().any(|c| {
-                !c.archived
-                    && c.stage != Some(TaskStage::Closed)
-                    && c.parent_task_id.as_deref() == Some(tid)
-                    && Self::effective_task_status_in_state(&st, c).is_in_flight()
-                    && Self::effective_task_status_in_state(&st, c) != TaskStatus::ReadyForReview
-            });
-            let p_imp = task.parent_task_id.as_deref()
-                .and_then(|pid| st.tasks.get(pid))
-                .and_then(|p| p.agent_key.as_deref())
-                .is_some_and(|k| ConsoleAgentRole::from_agent_key(k) == ConsoleAgentRole::Implicit);
-            let eng_kids: Vec<(String, Option<ha_types::DeliveryOutcome>)> = st
-                .tasks
-                .values()
-                .filter(|c| {
-                    !c.archived
-                        && c.parent_task_id.as_deref() == Some(tid)
-                        && c.subagent_role.is_none()
-                        && (c
-                            .task_kind
-                            .is_some_and(|k| k.requires_plan_and_review())
-                            || Self::snapshot_has_file_changes(c))
-                })
-                .map(|c| (c.task_id.clone(), c.delivery_outcome))
-                .collect();
-            let child_fc = st.tasks.values().any(|c| {
-                !c.archived
-                    && c.parent_task_id.as_deref() == Some(tid)
-                    && Self::snapshot_has_file_changes(c)
-            });
-            (live_kids, p_imp, eng_kids, child_fc)
-        };
-        let has_live_outgoing_tickets = !self.live_outgoing_ticket_ids(tid).is_empty();
+        let mut has_live_kids = false;
+        let mut any_child_file_changes = false;
+        let mut direct_eng_children: Vec<(&TaskSnapshot, Option<ha_types::DeliveryOutcome>)> =
+            Vec::new();
+        for &c in direct_kids {
+            if c.archived {
+                continue;
+            }
+            let eff = Self::effective_task_status_in_state(st, c);
+            if c.stage != Some(TaskStage::Closed)
+                && eff.is_in_flight()
+                && eff != TaskStatus::ReadyForReview
+            {
+                has_live_kids = true;
+            }
+            let c_fc = Self::snapshot_has_file_changes(c);
+            if c_fc {
+                any_child_file_changes = true;
+            }
+            if c.subagent_role.is_none()
+                && (c.task_kind.is_some_and(|k| k.requires_plan_and_review()) || c_fc)
+            {
+                direct_eng_children.push((c, c.delivery_outcome));
+            }
+        }
+        let parent_is_implicit = task
+            .parent_task_id
+            .as_deref()
+            .and_then(|pid| st.tasks.get(pid))
+            .and_then(|p| p.agent_key.as_deref())
+            .is_some_and(|k| ConsoleAgentRole::from_agent_key(k) == ConsoleAgentRole::Implicit);
+        let has_live_outgoing_tickets =
+            Self::has_live_outgoing_tickets_in_state(st, ticket_idx, tid);
         let has_live_children_or_delegations = has_live_kids || has_live_outgoing_tickets;
 
         let scope = match evaluate_review_receipt_gate_scope(ReviewReceiptGateScopeFacts {
@@ -642,8 +657,6 @@ impl KernelRuntime {
                 };
             }
         };
-        // Collect delegated engineering child acceptance facts without bypassing the single
-        // `adjudicate_engineering_delivery_acceptance` operator.
         let delegated_children = if scope != ReviewReceiptGateScope::Exempt
             && !has_live_children_or_delegations
             && !pending_edits
@@ -656,11 +669,15 @@ impl KernelRuntime {
                 ha_operators::review_op::EngineeringAcceptanceFailureKind,
                 String,
             )> = None;
-            for (child_id, child_delivery_outcome) in &direct_eng_children {
-                match self.evaluate_task_delivery_acceptance(
-                    child_id,
+            for (child_snap, child_delivery_outcome) in &direct_eng_children {
+                match Self::evaluate_snapshot_delivery_indexed(
+                    st,
+                    children_by_parent,
+                    ticket_idx,
+                    child_snap,
                     consumer,
                     *child_delivery_outcome,
+                    false,
                 ) {
                     EngineeringDeliveryAcceptanceVerdict::Allow { verified_receipt } => {
                         if verified_receipt.is_some() {
@@ -686,12 +703,12 @@ impl KernelRuntime {
         let task_tkt_kind = task
             .ticket_id
             .as_deref()
-            .and_then(|tid_ref| self.get_structured_ticket(tid_ref))
-            .map(|t| t.kind);
+            .and_then(|tid_ref| ticket_idx.get(tid_ref))
+            .map(|t| t.kind.as_str());
         let dispatch_review_policy = match resolve_dispatch_review_policy(
             task.canonical_dispatch_kind.as_deref(),
             task.task_kind,
-            task_tkt_kind.as_deref(),
+            task_tkt_kind,
         ) {
             Ok(policy) => policy,
             Err(reason) => {
@@ -705,30 +722,61 @@ impl KernelRuntime {
             pending_edits || Self::snapshot_has_file_changes(task) || any_child_file_changes;
         let round_summary =
             summarize_valid_review_round(&task.review_receipts, Some(task.task_id.as_str()));
-        // An uncommitted edit cannot have a receipt for its future checkpoint.
-        // Only Journal replay assigns the actual delivery version.
-        let latest_receipt = task.review_receipts.last().filter(|_| !pending_edits).cloned().map(|r| {
-            let report_fact = probe_review_report_file(r.report_path.as_deref());
-            ReceiptVerificationFact {
-                receipt: r,
-                report_fact,
-            }
-        });
+        let latest_receipt = task
+            .review_receipts
+            .last()
+            .filter(|_| !pending_edits)
+            .cloned()
+            .map(|r| {
+                let report_fact = probe_review_report_file(r.report_path.as_deref());
+                ReceiptVerificationFact {
+                    receipt: r,
+                    report_fact,
+                }
+            });
         let label = format!("任务 `{}`", task.task_id);
-        adjudicate_engineering_delivery_acceptance(&EngineeringDeliveryAcceptanceFacts {
+        crate::subjects::s5_turn_verification::adjudicate_review_acceptance(
+            ReviewAcceptanceRequest {
+                consumer,
+                subject_label: label,
+                target_task_id: Some(task.task_id.clone()),
+                requires_engineering_review: scope != ReviewReceiptGateScope::Exempt,
+                dispatch_review_policy,
+                delivery_outcome,
+                has_code_or_file_changes,
+                has_live_children_or_delegations,
+                current_delivery_version: task.delivery_version,
+                rejected_rounds: round_summary.valid_rejection_count,
+                latest_receipt,
+                delegated_children,
+            },
+        )
+    }
+
+    pub(crate) fn evaluate_snapshot_delivery(
+        &self,
+        task: &TaskSnapshot,
+        consumer: ha_operators::review_op::AcceptanceConsumer,
+        delivery_outcome: Option<ha_types::DeliveryOutcome>,
+        pending_edits: bool,
+    ) -> ha_operators::review_op::EngineeringDeliveryAcceptanceVerdict {
+        let ticket_idx = self.load_ticket_ledger_index();
+        let st = self.read_state();
+        let mut children_by_parent: HashMap<&str, Vec<&TaskSnapshot>> = HashMap::new();
+        for c in st.tasks.values() {
+            if let Some(pid) = c.parent_task_id.as_deref().filter(|s| !s.is_empty()) {
+                children_by_parent.entry(pid).or_default().push(c);
+            }
+        }
+        Self::evaluate_snapshot_delivery_indexed(
+            &st,
+            &children_by_parent,
+            &ticket_idx,
+            task,
             consumer,
-            subject_label: &label,
-            target_task_id: Some(task.task_id.as_str()),
-            requires_engineering_review: scope != ReviewReceiptGateScope::Exempt,
-            dispatch_review_policy,
             delivery_outcome,
-            has_code_or_file_changes,
-            has_live_children_or_delegations,
-            current_delivery_version: task.delivery_version,
-            rejected_rounds: round_summary.valid_rejection_count,
-            latest_receipt: latest_receipt.clone(),
-            delegated_children,
-        })
+            pending_edits,
+        )
     }
 
     /// Single authoritative runtime entry to the zero-IO pure engineering delivery acceptance
@@ -741,10 +789,10 @@ impl KernelRuntime {
     ) -> ha_operators::review_op::EngineeringDeliveryAcceptanceVerdict {
         use ha_operators::fsm::{lookup_admission_by_wire_kind, DispatchReviewPolicy};
         use ha_operators::review_op::{
-            adjudicate_engineering_delivery_acceptance, probe_review_report_file,
-            summarize_valid_review_round, DelegatedChildrenAcceptanceFact,
-            EngineeringDeliveryAcceptanceFacts, ReceiptVerificationFact,
+            probe_review_report_file, summarize_valid_review_round,
+            DelegatedChildrenAcceptanceFact, ReceiptVerificationFact,
         };
+        use ha_operators::subjects::s5_turn_verification::ReviewAcceptanceRequest;
 
         let dispatch_review_policy = lookup_admission_by_wire_kind(&rec.kind)
             .map(|r| r.review_policy)
@@ -905,20 +953,22 @@ impl KernelRuntime {
             .unwrap_or(0);
         let label = format!("Ticket `{}`（类型 `{}`）", rec.ticket_id, rec.kind);
 
-        adjudicate_engineering_delivery_acceptance(&EngineeringDeliveryAcceptanceFacts {
-            consumer,
-            subject_label: &label,
-            target_task_id: target_tid,
-            requires_engineering_review,
-            dispatch_review_policy,
-            delivery_outcome: Some(effective_outcome),
-            has_code_or_file_changes: has_code_or_file_changes || remote_receipt,
-            has_live_children_or_delegations,
-            current_delivery_version,
-            rejected_rounds,
-            latest_receipt: latest_receipt.clone(),
-            delegated_children: DelegatedChildrenAcceptanceFact::NotApplicable,
-        })
+        crate::subjects::s5_turn_verification::adjudicate_review_acceptance(
+            ReviewAcceptanceRequest {
+                consumer,
+                subject_label: label,
+                target_task_id: target_tid.map(str::to_string),
+                requires_engineering_review,
+                dispatch_review_policy,
+                delivery_outcome: Some(effective_outcome),
+                has_code_or_file_changes: has_code_or_file_changes || remote_receipt,
+                has_live_children_or_delegations,
+                current_delivery_version,
+                rejected_rounds,
+                latest_receipt: latest_receipt.clone(),
+                delegated_children: DelegatedChildrenAcceptanceFact::NotApplicable,
+            },
+        )
     }
 
     /// Backwards-compatible wrapper routing directly through `evaluate_task_delivery_acceptance`.
@@ -982,21 +1032,6 @@ impl KernelRuntime {
         }
     }
 
-    /// Admission reads related tasks before taking the Journal lock. Neither a
-    /// same-epoch review update nor a lease replacement may inherit that decision.
-    pub(crate) fn require_admitted_snapshot(
-        journal: &dyn ha_types::JournalSink,
-        admitted: &TaskSnapshot,
-    ) -> Result<(), KernelError> {
-        let id = &admitted.task_id;
-        let current = journal.rebuild_task_snapshot(id)
-            .ok_or_else(|| KernelError::UnknownTask(id.clone()))?;
-        if &current != admitted {
-            return Err(KernelError::Invalid(format!("任务 {id} 已在准入后变化，本次提交失效。")));
-        }
-        Ok(())
-    }
-
     pub(crate) fn record_authorized_failure(
         &self,
         authority: TurnFailureAuthority<'_>,
@@ -1005,19 +1040,20 @@ impl KernelRuntime {
     ) -> Result<bool, KernelError> {
         use TurnFailureAuthority::*;
         let id = match authority {
-            Running(snap, _) | Checkpoint(snap) => &snap.task_id,
+            Running(snap) | Checkpoint(snap) => &snap.task_id,
         };
         self.store.with_task_journal(id, |journal| {
             match authority {
-                Running(snap, holder) => {
-                    let current = self.turn_return_snapshot(id, snap, holder)?;
+                Running(snap) => {
+                    let current = self.turn_return_snapshot(id, snap)?;
                     if !ha_operators::fsm::turn_tool_policy_op::tool_turn_still_running(&current) {
                         return Ok(false);
                     }
                 }
-                Checkpoint(committed) => {
-                    Self::require_admitted_snapshot(journal, committed)?;
-                    if committed.stage == Some(TaskStage::Closed) {
+                Checkpoint(_) => {
+                    let current = self.store.rebuild_task_snapshot(id)
+                        .ok_or_else(|| KernelError::UnknownTask(id.into()))?;
+                    if current.stage == Some(TaskStage::Closed) {
                         return Ok(false);
                     }
                 }
@@ -1036,55 +1072,30 @@ impl KernelRuntime {
         &self,
         task_id: &str,
         snap: &TaskSnapshot,
-        holder: &str,
     ) -> Result<TaskSnapshot, KernelError> {
-        let current = self.store.rebuild_task_snapshot(task_id)
+        let current = self
+            .store
+            .rebuild_task_snapshot(task_id)
             .ok_or_else(|| KernelError::UnknownTask(task_id.into()))?;
-        Self::validate_turn_authority(&current, snap, holder)?;
+        let cur_id = current.task_id.as_str();
+        if snap.task_id != cur_id {
+            return Err(KernelError::Invalid("turn snapshot belongs to another task".into()));
+        }
+        if current.owner_epoch != snap.owner_epoch {
+            return Err(KernelError::CasConflict {
+                task_id: cur_id.into(),
+                expected: snap.owner_epoch,
+                actual: current.owner_epoch,
+            });
+        }
+        if current.current_owner != snap.current_owner {
+            return Err(KernelError::Invalid(format!(
+                "任务 {cur_id} 的执行权已变更。"
+            )));
+        }
         Ok(current)
     }
 
-    pub(crate) fn validate_turn_authority(
-        current: &TaskSnapshot,
-        snap: &TaskSnapshot,
-        holder: &str,
-    ) -> Result<(), KernelError> {
-        let task_id = current.task_id.as_str();
-        if snap.task_id != task_id {
-            return Err(KernelError::Invalid("turn snapshot belongs to another task".into()));
-        }
-        // Outside a live lease the responsibility owner can be the reviewer
-        // or dispatcher. It is not necessarily the execution slot.
-        if snap.active_lease.is_some() && current.active_lease != snap.active_lease {
-            return Err(KernelError::Invalid(format!("任务 {task_id} 的原执行租约已释放或更换。")));
-        }
-        if current.active_lease.as_ref().is_some_and(|lease| {
-            lease.holder != holder || current.current_owner.as_deref() != Some(holder)
-        }) {
-            return Err(KernelError::Invalid(format!("任务 {task_id} 的执行权不属于 {holder}。")));
-        }
-        // The turn loop passes its pre-acquisition snapshot. Only the lease
-        // acquired for that start may advance the caller's epoch.
-        let acquired_for_turn = snap.active_lease.is_none()
-            && snap.owner_epoch.checked_add(1) == Some(current.owner_epoch)
-            && ha_operators::fsm::effective_execution_holder(snap) == holder
-            && current.active_lease.as_ref().is_some_and(|lease| {
-                lease.turn_count_at_start == snap.turn_count
-                    && snap.turn_count.checked_add(1) == Some(current.turn_count)
-            });
-        if current.turn_count != snap.turn_count && !acquired_for_turn {
-            return Err(KernelError::Invalid(format!("任务 {task_id} 的执行轮次已更换。")));
-        }
-        if current.owner_epoch != snap.owner_epoch && !acquired_for_turn {
-            return Err(KernelError::CasConflict {
-                task_id: task_id.into(), expected: snap.owner_epoch, actual: current.owner_epoch,
-            });
-        }
-        Ok(())
-    }
-
-    /// A retry may have the original pre-start snapshot, the leased snapshot
-    /// or the rebuilt post-handoff snapshot. Never replay across a later epoch.
     pub(crate) fn resume_review_return(
         &self,
         snap: &TaskSnapshot,
@@ -1101,8 +1112,6 @@ impl KernelRuntime {
         let current = self.store.rebuild_task_snapshot(id)
             .ok_or_else(|| KernelError::UnknownTask(id.clone()))?;
         let Some(event) = self.store.replay(&self.store.journal_path(id)).into_iter().rev()
-            // A reopened reviewer can start a new round without changing owner.
-            // Earlier handoffs cannot publish a receipt for this round.
             .take_while(|e| !matches!(e.kind.as_str(), "task.reopened" | "task.started"))
             .find(|e| e.kind == "task.handoff"
                 && e.data.get("ownerEpoch").and_then(Value::as_u64) == Some(current.owner_epoch))
@@ -1111,13 +1120,7 @@ impl KernelRuntime {
         let receipt: ha_types::ReviewReceipt = serde_json::from_value(data.clone())?;
         let target = event.data.get("toOwner").and_then(Value::as_str)
             .ok_or_else(|| KernelError::Invalid("review handoff missing receiver".into()))?;
-        let same_turn = match current.owner_epoch.checked_sub(snap.owner_epoch) {
-            Some(0 | 1) => snap.turn_count == current.turn_count,
-            Some(2) => snap.active_lease.is_none()
-                && snap.turn_count.checked_add(1) == Some(current.turn_count),
-            _ => false,
-        };
-        if !same_turn || current.current_owner.as_deref() != Some(target)
+        if current.current_owner.as_deref() != Some(target)
             || receipt.reviewer_agent_key != holder || receipt.reviewer_task_id != *id
             || receipt.reviewed_task_id != current.parent_task_id
             || receipt.reviewed_delivery_version != version
@@ -1155,9 +1158,9 @@ impl KernelRuntime {
                 return Ok(Some(target));
             }
         }
-        let effective_snap = &self.turn_return_snapshot(task_id, snap, holder)?;
+        let effective_snap = self.turn_return_snapshot(task_id, snap)?;
         self.return_authorized_turn(
-            effective_snap, holder, outcome, explicit_verdict, summary_note, report_path,
+            &effective_snap, holder, outcome, explicit_verdict, summary_note, report_path,
             reviewed_delivery_version,
         )
     }
@@ -1224,24 +1227,6 @@ impl KernelRuntime {
                 } else {
                     push_unique(&mut candidate_sources, src.clone());
                 }
-            }
-            for ckpt in &effective_snap.checkpoints {
-                if ckpt
-                    .compressed
-                    .as_ref()
-                    .is_some_and(|cm| !cm.file_changes.is_empty())
-                {
-                    push_unique(
-                        &mut candidate_sources,
-                        format!("child:{task_id}:self:{}", ckpt.checkpoint_id),
-                    );
-                }
-            }
-            if candidate_sources.is_empty() && effective_snap.delivery_version > 0 {
-                push_unique(
-                    &mut candidate_sources,
-                    format!("child:{task_id}:ver:{}", effective_snap.delivery_version),
-                );
             }
             if !candidate_sources.is_empty() {
                 if let Some(parent_tid) = effective_snap
@@ -1411,40 +1396,62 @@ impl KernelRuntime {
         !self.live_child_ids(parent_task_id).is_empty()
     }
 
-    pub(crate) fn live_outgoing_ticket_ids(&self, from_task_id: &str) -> Vec<String> {
-        // Read tickets.jsonl BEFORE acquiring self.state.read() so we never hold RwLock across disk I/O.
-        let tickets = self.list_structured_tickets(None);
-        let st = self.state.read().unwrap_or_else(|e| e.into_inner());
-        let mut ids: Vec<String> = tickets
-            .into_iter()
-            .filter(|t| {
-                if t.from_task_id.as_deref() != Some(from_task_id)
-                    || !ha_operators::status_projection_op::classify_ticket_status(t.status)
-                        .is_live_outgoing
-                {
+    pub(crate) fn is_outgoing_ticket_still_live_in_state(
+        st: &crate::RuntimeState,
+        t: &ha_types::TicketRecord,
+    ) -> bool {
+        if !ha_operators::status_projection_op::classify_ticket_status(t.status).is_live_outgoing {
+            return false;
+        }
+        if let Some(ref ltid) = t.linked_task_id {
+            if let Some(child) = st.tasks.get(ltid) {
+                let still_live = !child.archived
+                    && !matches!(
+                        child.stage,
+                        Some(TaskStage::Closed | TaskStage::ReadyForReview)
+                    )
+                    && (st.active.contains(ltid)
+                        || st.queue.iter().any(|q| q == ltid)
+                        || ha_operators::status_projection_op::classify_task_status(child.status)
+                            .is_non_terminal_live_child);
+                if !still_live {
                     return false;
                 }
-                if let Some(ref ltid) = t.linked_task_id {
-                    if let Some(child) = st.tasks.get(ltid) {
-                        let still_live = !child.archived
-                            && !matches!(
-                                child.stage,
-                                Some(TaskStage::Closed | TaskStage::ReadyForReview)
-                            )
-                            && (st.active.contains(ltid)
-                                || st.queue.iter().any(|q| q == ltid)
-                                || ha_operators::status_projection_op::classify_task_status(
-                                    child.status,
-                                )
-                                .is_non_terminal_live_child);
-                        if !still_live {
-                            return false;
-                        }
-                    }
-                }
-                true
+            }
+        }
+        true
+    }
+
+    pub(crate) fn has_live_outgoing_tickets_in_state(
+        st: &crate::RuntimeState,
+        ticket_idx: &crate::tickets::TicketLedgerIndex,
+        from_task_id: &str,
+    ) -> bool {
+        ticket_idx
+            .live_outgoing_by_from_task
+            .get(from_task_id)
+            .is_some_and(|indices| {
+                indices.iter().any(|&i| {
+                    ticket_idx
+                        .all
+                        .get(i)
+                        .is_some_and(|t| Self::is_outgoing_ticket_still_live_in_state(st, t))
+                })
             })
-            .map(|t| t.ticket_id)
+    }
+
+    pub(crate) fn live_outgoing_ticket_ids(&self, from_task_id: &str) -> Vec<String> {
+        // Load TicketLedgerIndex BEFORE acquiring self.state.read() so we never hold RwLock across disk I/O.
+        let ticket_idx = self.load_ticket_ledger_index();
+        let st = self.state.read().unwrap_or_else(|e| e.into_inner());
+        let mut ids: Vec<String> = ticket_idx
+            .live_outgoing_by_from_task
+            .get(from_task_id)
+            .into_iter()
+            .flatten()
+            .filter_map(|&i| ticket_idx.all.get(i))
+            .filter(|t| Self::is_outgoing_ticket_still_live_in_state(&st, t))
+            .map(|t| t.ticket_id.clone())
             .collect();
         ids.sort();
         ids
@@ -1706,43 +1713,6 @@ mod contract_gate_tests {
             .unwrap();
         assert!(dispatched.ok, "{}", dispatched.output);
         rt.get_structured_ticket(&ticket.ticket_id).unwrap()
-    }
-
-    #[tokio::test]
-    async fn old_output_failure_never_clears_a_replacement_lease() {
-        use ha_operators::task_ops::{task_create_op, task_acquire_lease_op, TaskCreateInput};
-        use TurnFailureAuthority::{Checkpoint, Running};
-        struct Root(std::path::PathBuf);
-        impl Drop for Root {
-            fn drop(&mut self) { std::fs::remove_dir_all(&self.0).unwrap(); }
-        }
-        let root = Root(std::env::temp_dir().join(format!("ha-failure-{}", uuid::Uuid::new_v4())));
-        let rt = KernelRuntime::new(resolve_kernel_config(Some(ConfigOverrides {
-            data_root: Some(root.0.clone()), provider: Some("fake".into()), ..Default::default()
-        })), true);
-        let holder = "test:implicit";
-        for (replacement, after_checkpoint) in [("test:explicit", false), (holder, false), (holder, true)] {
-            let task = task_create_op(&rt.store, TaskCreateInput {
-                title: "test".into(), directive: "test".into(), initial_owner: Some(holder.into()), ..Default::default()
-            }).unwrap();
-            let id = &task.task_id;
-            let path = rt.store.journal_path(id);
-            task_acquire_lease_op(&rt.store, id, holder, task.owner_epoch, false).unwrap();
-            rt.store.append(&path, "task.started", [("holder".into(), json!(holder))].into()).unwrap();
-            let started = rt.store.rebuild_task_snapshot(id).unwrap();
-            let authorized = rt.turn_return_snapshot(id, &started, holder).unwrap();
-            if after_checkpoint {
-                KernelRuntime::commit_terminal_summary(&rt.store, &authorized, "succeeded", "done", "test", &[]).unwrap();
-            }
-            let previous = rt.store.rebuild_task_snapshot(id).unwrap();
-            task_acquire_lease_op(&rt.store, id, replacement, previous.owner_epoch, true).unwrap();
-            rt.store.append(&path, "task.started", [("holder".into(), json!(replacement))].into()).unwrap();
-            let before = std::fs::read(&path).unwrap();
-            let authority = if after_checkpoint { Checkpoint(&previous) } else { Running(&authorized, holder) };
-            let attempted = rt.record_authorized_failure(authority, "task.close_failed", "late");
-            assert!(!matches!(attempted, Ok(true)));
-            assert_eq!(std::fs::read(&path).unwrap(), before);
-        }
     }
 
     #[tokio::test]
@@ -3109,12 +3079,17 @@ mod contract_gate_tests {
         let explicit_key = ha_types::default_explicit_agent_for_project(&proj_id);
         let implicit_key = ha_types::default_implicit_agent_for_project(&proj_id);
 
-        // 1) Non-writing roles (`Explicit`, `Planner`, `Reviewer`) with non-empty `writeScope`
-        //    MUST be rejected fail-closed at task creation.
+        let auditor_key = ha_types::agent_key_for_project(&proj_id, ha_types::ConsoleAgentRole::Auditor);
+        let memory_key = ha_types::agent_key_for_project(&proj_id, ha_types::ConsoleAgentRole::Memory);
+
+        // 1) Read-only roles (`Reviewer`, `Auditor`, `Memory`) with non-empty `writeScope`
+        //    MUST still be rejected fail-closed at task creation, while writable roles (`Explicit`, `CEO`)
+        //    can pass or omit `writeScope` as soft coordination metadata.
         for (agent_key, sub_role) in [
-            (explicit_key.clone(), None),
-            (implicit_key.clone(), Some(ha_types::SubagentRole::Planner)),
             (implicit_key.clone(), Some(ha_types::SubagentRole::Reviewer)),
+            (implicit_key.clone(), Some(ha_types::SubagentRole::Auditor)),
+            (auditor_key, None),
+            (memory_key, None),
         ] {
             let err = rt
                 .create_task(
@@ -3132,9 +3107,24 @@ mod contract_gate_tests {
                 )
                 .expect_err("non-writer role with write_scope must be rejected");
             assert!(
-                err.to_string().contains("租约写域一致性拒绝"),
+                err.to_string().contains("写域一致性拒绝"),
                 "unexpected error: {err}"
             );
+        }
+        for agent_key in [explicit_key.clone(), ha_types::DEFAULT_CEO_AGENT_KEY.to_string()] {
+            rt.create_task(
+                ha_operators::task_ops::TaskCreateInput {
+                    title: "可写角色软写域".into(),
+                    directive: "允许携带 writeScope".into(),
+                    project_id: Some(proj_id.clone()),
+                    agent_key: Some(agent_key),
+                    write_scope: vec!["src/main.rs".into()],
+                    ..Default::default()
+                },
+                false,
+                crate::CreateTrustLevel::Internal,
+            )
+            .expect("writable role with writeScope must be allowed");
         }
 
         // 2) Implicit task handed off to Explicit (`current_owner = explicit`, `agent_key = implicit`):
@@ -3186,29 +3176,30 @@ mod contract_gate_tests {
                 .insert(tid.clone(), handed_snap.clone());
         }
 
-        let auth = ha_operators::fsm::resolve_and_validate_execution_lease(&handed_snap)
-            .expect("lease resolver must pick implicit agent_key");
+        let auth = ha_operators::fsm::resolve_execution_holder_authority(&handed_snap)
+            .expect("execution holder resolver must pick implicit agent_key");
         assert_eq!(auth.holder, implicit_key.as_str());
 
-        // Wake & execute in fake mode -> verify journal `task.lease_acquired` holder is `implicit_key`.
+        // Wake & execute in fake mode -> verify journal `task.started` holder is `implicit_key`.
         rt.wake_task_with_input(&tid, "继续执行修复", "resume_after_handoff", None)
             .unwrap();
         for _ in 0..40 {
             let entries = rt.store.replay(&rt.store.journal_path(&tid));
-            if entries.iter().any(|e| e.kind == "task.lease_acquired") {
+            if entries.iter().filter(|e| e.kind == "task.started").count() >= 2 {
                 break;
             }
             tokio::time::sleep(std::time::Duration::from_millis(25)).await;
         }
         let entries = rt.store.replay(&rt.store.journal_path(&tid));
-        let lease_entry = entries
+        let start_entry = entries
             .iter()
-            .find(|e| e.kind == "task.lease_acquired")
-            .expect("task.lease_acquired must be recorded");
+            .rev()
+            .find(|e| e.kind == "task.started")
+            .expect("task.started must be recorded");
         assert_eq!(
-            lease_entry.data.get("holder").and_then(|v| v.as_str()),
+            start_entry.data.get("holder").and_then(|v| v.as_str()),
             Some(implicit_key.as_str()),
-            "activeLease.holder MUST be implicit, never explicit"
+            "execution holder MUST be implicit, never explicit"
         );
 
         let _ = std::fs::remove_dir_all(&dir);
@@ -3373,20 +3364,20 @@ mod contract_gate_tests {
             .expect("must bind implicit task");
         let imp_snap = rt.get_task(&imp_tid).unwrap().snapshot;
 
-        // Trap 1 & Trap 5 regression: Implicit spawns `Planner` with `toAgentKey: ""` and `.ha-scratch/...` writeScope,
+        // Trap 1 & Trap 5 regression: Implicit spawns `Auditor` (readonly) with `toAgentKey: ""` and `.ha-scratch/...` writeScope,
         // and spawns `Worker` with `toAgentKey: "   "` — neither hits HA-ERR-PERM-007 or HA-ERR-PERM-003!
-        let planner_res = rt
+        let auditor_res = rt
             .handle_kernel_tool(
                 &imp_tid,
                 &imp_snap,
                 &implicit_key,
                 &ToolCall {
-                    call_id: "sese-planner-empty-target".into(),
+                    call_id: "sese-auditor-empty-target".into(),
                     name: "task.create".into(),
                     arguments: mk_args(json!({
-                        "title": "只读调查规划",
-                        "directive": "输出最小改动计划",
-                        "subagentRole": "planner",
+                        "title": "只读审计检查",
+                        "directive": "输出最小改动审计",
+                        "subagentRole": "auditor",
                         "toAgentKey": "",
                         "writeScope": [".ha-scratch/plan-demo.md"],
                     })),
@@ -3396,27 +3387,27 @@ mod contract_gate_tests {
             .await
             .unwrap();
         assert!(
-            planner_res.ok,
-            "Planner with empty toAgentKey and scratch writeScope must succeed cleanly: {}",
-            planner_res.output
+            auditor_res.ok,
+            "Auditor with empty toAgentKey and scratch writeScope must succeed cleanly: {}",
+            auditor_res.output
         );
-        let planner_val: Value = serde_json::from_str(&planner_res.output).unwrap();
+        let auditor_val: Value = serde_json::from_str(&auditor_res.output).unwrap();
         assert_eq!(
-            planner_val["writeScopeStrippedForReadonlyRole"],
+            auditor_val["writeScopeStrippedForReadonlyRole"],
             json!(true)
         );
-        let planner_tid = planner_val["snapshot"]["taskId"]
+        let auditor_tid = auditor_val["snapshot"]["taskId"]
             .as_str()
-            .or_else(|| planner_val["taskId"].as_str())
+            .or_else(|| auditor_val["taskId"].as_str())
             .unwrap()
             .to_string();
         assert!(rt
-            .get_task(&planner_tid)
+            .get_task(&auditor_tid)
             .unwrap()
             .snapshot
             .write_scope
             .is_empty());
-        let _ = rt.close_task_by_actor(&planner_tid, &implicit_key, Some("规划完成"));
+        let _ = rt.close_task_by_actor(&auditor_tid, &implicit_key, Some("审计完成"));
 
         let worker_res = rt
             .handle_kernel_tool(
@@ -3452,9 +3443,13 @@ mod contract_gate_tests {
         let _ = rt.close_task_by_actor(&worker_tid, &implicit_key, Some("修改完成"));
 
         // Trap 2 regression: 2 rounds of Reviewer `verdict="rejected"` -> breaker trips ->
-        // `ticket.resolve` stays blocked (with 2-round breaker guidance), AND `turn.end(outcome="succeeded")`
-        // cleanly escalates as `failed` back to Explicit instead of deadlocking on HA-ERR-GATE-006!
-        for round in 1..=2 {
+        // `ticket.resolve` stays blocked (with 10-round breaker guidance), AND `turn.end(outcome="succeeded")`
+        // 4) Run MAX_REVIEW_REJECT_ROUNDS (10) rejected Review rounds.
+        //    Rounds < 10 (including round 3 after 2 rejections!) MUST succeed; reaching round 10
+        //    trips the circuit breaker across all surfaces (blocking an 11th Reviewer spawn or
+        //    unapproved `ticket.resolve`), while `turn.end(outcome="succeeded", ...)` cleanly
+        //    escalates as `failed` back to Explicit instead of deadlocking on HA-ERR-GATE-006!
+        for round in 1..=ha_types::MAX_REVIEW_REJECT_ROUNDS {
             let cur_imp_snap = rt.get_task(&imp_tid).unwrap().snapshot;
             let rev_create = rt
                 .handle_kernel_tool(
@@ -3531,18 +3526,18 @@ mod contract_gate_tests {
             assert!(end_res.ok);
         }
 
-        let imp_after_2_rejs = rt.get_task(&imp_tid).unwrap().snapshot;
-        // Spawning a 3rd Reviewer is blocked by the 2-round breaker
-        let rev3_blocked = rt
+        let imp_after_max_rejs = rt.get_task(&imp_tid).unwrap().snapshot;
+        // Spawning an (MAX_REVIEW_REJECT_ROUNDS + 1)-th Reviewer is blocked by the 10-round breaker
+        let rev_next_blocked = rt
             .handle_kernel_tool(
                 &imp_tid,
-                &imp_after_2_rejs,
+                &imp_after_max_rejs,
                 &implicit_key,
                 &ToolCall {
-                    call_id: "sese-rev-3-blocked".into(),
+                    call_id: "sese-rev-next-blocked".into(),
                     name: "task.create".into(),
                     arguments: mk_args(json!({
-                        "title": "企图第 3 轮审查",
+                        "title": "企图第 11 轮审查",
                         "directive": "继续原地自旋",
                         "subagentRole": "reviewer",
                     })),
@@ -3551,14 +3546,14 @@ mod contract_gate_tests {
             )
             .await
             .unwrap();
-        assert!(!rev3_blocked.ok && rev3_blocked.output.contains("熔断"));
+        assert!(!rev_next_blocked.ok && rev_next_blocked.output.contains("熔断"));
 
         // `ticket.resolve` MUST still be blocked (unapproved code cannot mark Ticket Resolved),
-        // and its error message must cite the 2-round breaker rather than asking for a 3rd Reviewer.
+        // and its error message must cite the 10-round breaker rather than asking for another Reviewer.
         let resolve_blocked = rt
             .handle_kernel_tool(
                 &imp_tid,
-                &imp_after_2_rejs,
+                &imp_after_max_rejs,
                 &implicit_key,
                 &ToolCall {
                     call_id: "sese-resolve-blocked".into(),
@@ -3566,7 +3561,7 @@ mod contract_gate_tests {
                     arguments: mk_args(json!({
                         "ticketId": minted_tkt_id,
                         "deliveryOutcome": "verified_delivered",
-                        "resolution": "试图绕过两轮打回强行结案",
+                        "resolution": "试图绕过连续打回强行结案",
                     })),
                 },
                 &[],
@@ -3575,7 +3570,8 @@ mod contract_gate_tests {
             .unwrap();
         assert!(
             !resolve_blocked.ok && resolve_blocked.output.contains("熔断上限"),
-            "ticket.resolve after 2 rejected reviews must fail with 2-round breaker guidance: {}",
+            "ticket.resolve after {} rejected reviews must fail with breaker guidance: {}",
+            ha_types::MAX_REVIEW_REJECT_ROUNDS,
             resolve_blocked.output
         );
 
@@ -3584,14 +3580,14 @@ mod contract_gate_tests {
         let turn_end_escalated = rt
             .handle_kernel_tool(
                 &imp_tid,
-                &imp_after_2_rejs,
+                &imp_after_max_rejs,
                 &implicit_key,
                 &ToolCall {
                     call_id: "sese-turn-end-escalate".into(),
                     name: "turn.end".into(),
                     arguments: mk_args(json!({
                         "outcome": "succeeded",
-                        "summary": "两轮审查对边界范围存在分歧，整理最小方案交显式 Agent 裁决",
+                        "summary": "十轮审查对边界范围存在分歧，整理最小方案交显式 Agent 裁决",
                     })),
                 },
                 &[],
@@ -3600,7 +3596,8 @@ mod contract_gate_tests {
             .unwrap();
         assert!(
             turn_end_escalated.ok,
-            "turn.end after 2-round review breaker must escalate cleanly instead of deadlocking: {}",
+            "turn.end after {} review breaker must escalate cleanly instead of deadlocking: {}",
+            ha_types::MAX_REVIEW_REJECT_ROUNDS,
             turn_end_escalated.output
         );
         let end_val: Value = serde_json::from_str(&turn_end_escalated.output).unwrap();
@@ -3610,7 +3607,7 @@ mod contract_gate_tests {
         assert_eq!(tkt_after_escalate.status, ha_types::TicketStatus::InProgress);
         assert!(!rt.get_bug(&b1.bug_id).unwrap().status.is_closed_like());
         let rejected = rt.resolve_or_reject_ticket(
-            &minted_tkt_id, &implicit_key, true, "两轮审查未通过，退回发起方裁决",
+            &minted_tkt_id, &implicit_key, true, "十轮审查未通过，退回发起方裁决",
         ).unwrap();
         assert_eq!(
             rejected.status,

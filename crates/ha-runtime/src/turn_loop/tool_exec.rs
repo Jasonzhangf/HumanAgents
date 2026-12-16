@@ -2,7 +2,7 @@ use super::*;
 use ha_operators::context_op::layers::TransientPrompt;
 use ha_operators::fsm::turn_fsm_op::ToolExecution;
 use ha_operators::fsm::turn_tool_policy_op::{tool_turn_still_running, ToolJournalFailure};
-use ha_operators::tool_ops::{is_pure_readonly_tool, run_tool_operator_with_cancel};
+use ha_operators::tool_ops::run_tool_operator_with_cancel;
 
 /// Waits until `abort_rx` observes `true`. If the sender is dropped before signalling `true`,
 /// parks cleanly (`pending()`) instead of busy-spinning or falsely cancelling an active tool.
@@ -18,6 +18,7 @@ async fn wait_for_abort(abort_rx: &mut watch::Receiver<bool>) {
 }
 
 pub(crate) struct TurnToolState {
+    pub inbox: crate::inbox::InboxNotices,
     pub messages: Vec<ModelMessage>,
     pub turn_file_changes: Vec<FileChangeRecord>,
     pub turn_tool_trace: Vec<String>,
@@ -25,6 +26,7 @@ pub(crate) struct TurnToolState {
     pub last_failed_tool: Option<String>,
     pub consecutive_tool_failures: u8,
     pub consumed_journal_len: usize,
+    pub checkpoint_count: usize,
 }
 
 pub(crate) struct ToolBatchOutcome {
@@ -33,28 +35,7 @@ pub(crate) struct ToolBatchOutcome {
     pub prompt: Option<TransientPrompt>,
 }
 
-pub(crate) use ha_operators::fsm::{
-    authorize_turn_tool_calls, detect_runaway_tool_spin, TurnToolAuthDecision, TurnToolPolicy,
-};
-
-#[derive(Debug, Clone)]
-pub(crate) enum ToolBatchPlan {
-    ParallelReadonly(Vec<(usize, ToolCall)>),
-    Sequential,
-}
-
-/// Pure batch planner operating ONLY on already-authorized calls.
-pub(crate) fn plan_tool_batches(authorized: Vec<(usize, ToolCall)>) -> ToolBatchPlan {
-    if authorized.len() > 1
-        && authorized
-            .iter()
-            .all(|(_, c)| is_pure_readonly_tool(&c.name))
-    {
-        ToolBatchPlan::ParallelReadonly(authorized)
-    } else {
-        ToolBatchPlan::Sequential
-    }
-}
+pub(crate) use ha_operators::fsm::{detect_runaway_tool_spin, TurnToolPolicy};
 
 /// Pure reduction of a single tool result into trace/journal payloads and failure streak tracking.
 pub(crate) struct ReducedToolRecord {
@@ -71,8 +52,6 @@ pub(crate) fn reduce_single_tool_result(
     duration_ms: u128,
     round_model_timing: &Value,
     trace_path_display: &str,
-    last_failed_tool: &mut Option<String>,
-    consecutive_tool_failures: &mut u8,
 ) -> ReducedToolRecord {
     const MAX_JOURNAL_TOOL_CHARS: usize = 2048;
     const MAX_JOURNAL_DIFF_CHARS: usize = 6000;
@@ -128,7 +107,7 @@ pub(crate) fn reduce_single_tool_result(
     if let Some(ref sh) = parsed_shell {
         trace_entry.insert("shellTool".into(), json!(sh));
     }
-    if let Some(fc) = tr.semantic.as_ref().and_then(|s| s.file_change.as_ref()) {
+    if let Some(fc) = tr.semantic.as_ref().and_then(|s| s.file_changes.first()) {
         trace_entry.insert("fileChange".into(), json!(fc));
     }
     if let Some(ref ri) = read_info {
@@ -147,7 +126,7 @@ pub(crate) fn reduce_single_tool_result(
     if let Some(ref sh) = parsed_shell {
         journal_entry.insert("shellTool".into(), json!(sh));
     }
-    if let Some(fc) = tr.semantic.as_ref().and_then(|s| s.file_change.as_ref()) {
+    if let Some(fc) = tr.semantic.as_ref().and_then(|s| s.file_changes.first()) {
         let bounded_diff = fc.diff.as_ref().map(|d| {
             if d.chars().count() > MAX_JOURNAL_DIFF_CHARS {
                 let cut: String = d.chars().take(MAX_JOURNAL_DIFF_CHARS).collect();
@@ -180,20 +159,6 @@ pub(crate) fn reduce_single_tool_result(
         );
     } else {
         journal_entry.insert("output".into(), Value::String(tr.output.clone()));
-    }
-
-    if !tr.ok {
-        let operation =
-            ha_config::lookup_op_contract(&call.name).map_or(call.name.as_str(), |row| row.name);
-        if last_failed_tool.as_deref() == Some(operation) {
-            *consecutive_tool_failures = consecutive_tool_failures.saturating_add(1);
-        } else {
-            *last_failed_tool = Some(operation.to_owned());
-            *consecutive_tool_failures = 1;
-        }
-    } else {
-        *last_failed_tool = None;
-        *consecutive_tool_failures = 0;
     }
 
     ReducedToolRecord {
@@ -247,7 +212,6 @@ impl KernelRuntime {
     fn stop_tool_batch(
         &self,
         snap: &TaskSnapshot,
-        holder: &str,
         phase: ToolJournalFailure,
         err: ha_types::KernelError,
         pending: &[ToolCall],
@@ -258,7 +222,7 @@ impl KernelRuntime {
         let mut message = format!("{description}，本轮已中止：{err}");
         if may_fail {
             let write = self.record_authorized_failure(
-                crate::review_gate::TurnFailureAuthority::Running(snap, holder), code, &message,
+                crate::review_gate::TurnFailureAuthority::Running(snap), code, &message,
             );
             match write {
                 Ok(true) => {}
@@ -313,80 +277,30 @@ impl KernelRuntime {
     ) -> ToolBatchOutcome {
         let save_success_logs = self.save_success_logs_enabled();
 
-        // Execute pre-dispatch gate strictly by walking `TOOL_EXEC_GATE_DAG`:
-        // AssembleSandbox -> AuthorizeCalls -> (AllDenied -> FinalizeGate | HasAuthorized -> PlanBatches -> FinalizeGate).
-        struct ToolGateCtx {
-            effective_sandbox: ha_types::SandboxConfig,
-            authorized_calls: Vec<(usize, ToolCall)>,
-            results_by_idx: std::collections::HashMap<usize, (ha_types::ToolResult, u128)>,
-            batch_plan: ToolBatchPlan,
-        }
-        let mut gate_ctx = ToolGateCtx {
-            effective_sandbox: self.config.sandbox.clone(),
-            authorized_calls: Vec::with_capacity(tool_calls.len()),
-            results_by_idx: std::collections::HashMap::with_capacity(tool_calls.len()),
-            batch_plan: ToolBatchPlan::Sequential,
-        };
-        let _gate_trace = ha_operators::fsm::execute_dag_sync(
-            &ha_operators::fsm::TOOL_EXEC_GATE_DAG,
-            &mut gate_ctx,
-            |node, ctx| -> Result<Option<ha_operators::fsm::ToolExecGateBranch>, String> {
-                match node {
-                    ha_operators::fsm::ToolExecGateNode::AssembleSandbox => {
-                        let view = self.resolve_effective_permission_view(
-                            snap.agent_key.as_deref().or(Some(holder.as_str())),
-                            snap.project_id.as_deref(),
-                            Some(ws_root.as_path()),
-                            snap.subagent_role,
-                            tool_policy.is_design_agent,
-                            &snap.write_scope,
-                            &snap.approved_extra_paths,
-                        );
-                        ctx.effective_sandbox = view.effective_sandbox;
-                        // Preserve explicit `role` override if caller passed a role differing from `snap.agent_key`,
-                        // without overriding `SandboxMode` to `Unrestricted` (keeps Turbo safety_guard & .ssh locks active).
-                        if ha_operators::fsm::resolve_effective_role_sandbox_unrestricted_for_project(
-                            role,
-                            snap.project_id.as_deref(),
-                            &self.get_runtime_policy_overrides(),
-                        ) {
-                            ctx.effective_sandbox.workspace_path_prompt_exempt = true;
-                        }
-                        Ok(Some(ha_operators::fsm::ToolExecGateBranch::Next))
-                    }
-                    ha_operators::fsm::ToolExecGateNode::AuthorizeCalls => {
-                        let decisions =
-                            authorize_turn_tool_calls(&tool_calls, tool_policy, &snap.write_scope);
-                        for (idx, decision) in decisions {
-                            match decision {
-                                TurnToolAuthDecision::Allowed(call) => {
-                                    ctx.authorized_calls.push((idx, call));
-                                }
-                                TurnToolAuthDecision::Denied(tr) => {
-                                    ctx.results_by_idx.insert(idx, (tr, 0));
-                                }
-                            }
-                        }
-                        Ok(Some(if ctx.authorized_calls.is_empty() {
-                            ha_operators::fsm::ToolExecGateBranch::AllDenied
-                        } else {
-                            ha_operators::fsm::ToolExecGateBranch::HasAuthorized
-                        }))
-                    }
-                    ha_operators::fsm::ToolExecGateNode::PlanBatches => {
-                        let calls = std::mem::take(&mut ctx.authorized_calls);
-                        ctx.batch_plan = plan_tool_batches(calls);
-                        Ok(Some(ha_operators::fsm::ToolExecGateBranch::Next))
-                    }
-                    ha_operators::fsm::ToolExecGateNode::FinalizeGate => Ok(None),
-                }
-            },
+        // Execute pre-dispatch gate through S5 Subject `S5_TOOL_EXEC_GATE`
+        // (`AssembleEffectiveSandbox -> FilterAuthorizedToolCalls -> PlanToolBatchExecution`).
+        let admitted_batch = crate::subjects::s5_turn_verification::admit_tool_exec_gate(
+            self,
+            task_id,
+            snap.turn_count as usize,
+            snap,
+            holder,
+            role,
+            ws_root,
+            tool_policy,
+            tool_calls.clone(),
         )
-        .expect("TOOL_EXEC_GATE_DAG is statically validated SESE");
+        .expect("S5_TOOL_EXEC_GATE must admit valid tool gate request");
 
-        let effective_sandbox = gate_ctx.effective_sandbox;
-        let mut results_by_idx = gate_ctx.results_by_idx;
-        let planned_batch = gate_ctx.batch_plan;
+        let effective_sandbox = admitted_batch.effective_sandbox;
+        let mut results_by_idx: std::collections::HashMap<usize, (ha_types::ToolResult, u128)> =
+            admitted_batch
+                .denied_results
+                .into_iter()
+                .map(|(idx, tr)| (idx, (tr, 0)))
+                .collect();
+        let parallel = admitted_batch.mode == ha_types::ToolBatchExecutionMode::ParallelReadonly;
+        let parallel_batch = parallel.then_some(admitted_batch.authorized_calls);
 
         let tctx = ToolContext {
             task_id,
@@ -406,17 +320,15 @@ impl KernelRuntime {
             } else {
                 format!("执行工具：{}", first_tool.name)
             };
-            self.note_task_live_activity(task_id, Some(&label));
+            self.note_task_live_step_label(task_id, &label);
         }
         let mut turn_ended = false;
 
-        let parallel = matches!(planned_batch, ToolBatchPlan::ParallelReadonly(_));
-        if let ToolBatchPlan::ParallelReadonly(batch) = planned_batch {
+        if let Some(batch) = parallel_batch {
             for call in &tool_calls {
                 if let Err(err) = self.record_tool_call(task_id, call) {
                     return self.stop_tool_batch(
                         snap,
-                        holder,
                         ToolJournalFailure::Call,
                         err,
                         &tool_calls,
@@ -506,6 +418,7 @@ impl KernelRuntime {
         let trace_path_display = trace_path.display().to_string();
         let journal_path = self.store.journal_path(task_id);
         let mut spin_reason = None;
+        let mut tool_failure_nudge: Option<String> = None;
 
         // Only authorized reads may have run ahead. Commit every other slot before starting the next.
         for (idx, call) in tool_calls.iter().enumerate() {
@@ -513,7 +426,6 @@ impl KernelRuntime {
                 if let Err(err) = self.record_tool_call(task_id, call) {
                     return self.stop_tool_batch(
                         snap,
-                        holder,
                         ToolJournalFailure::Call,
                         err,
                         &tool_calls[idx..],
@@ -552,9 +464,7 @@ impl KernelRuntime {
                         .unwrap_or(task_id)
                         == task_id;
                     if ha_config::should_tool_end_turn(&call.name, target_is_self) {
-                        // A handoff can commit before publication of its receipt fails.
-                        // Only a rejection with a live original lease may continue.
-                        turn_ended = kernel_tr.ok || !self.turn_return_snapshot(task_id, snap, holder)
+                        turn_ended = kernel_tr.ok || !self.turn_return_snapshot(task_id, snap)
                             .is_ok_and(|current| tool_turn_still_running(&current));
                     }
                     kernel_tr
@@ -571,7 +481,20 @@ impl KernelRuntime {
                 };
                 (tr, t0.elapsed().as_millis())
             };
-            if tr.ok && tr.semantic.as_ref().is_some_and(|s| s.file_change.is_some()) {
+            // Write-time registration. The evidence rule is not decided here: it asks the one
+            // shared predicate, so a call that cannot prove an admitted-path byte change
+            // registers nothing and the version does not move. The process exit status is not
+            // part of the rule: a command that exits non-zero can still have rewritten the
+            // bytes, and the predicate already proves or refuses that from the evidence. Gating
+            // on `tr.ok` here would make this point stricter than the checkpoint reduction and
+            // split one rule into two.
+            let proved = tr.semantic.as_ref().is_some_and(|s| {
+                ha_types::file_changes_prove_delivery(
+                    &s.file_changes,
+                    ha_types::DeliveryPolicyVersion::Current,
+                )
+            });
+            if proved {
                 let source = format!("self:write:{}", tr.call_id);
                 let update = BTreeMap::from([(
                     "accountedDeliverySources".into(),
@@ -586,16 +509,12 @@ impl KernelRuntime {
                     self.cache_task_snapshot(task_id, current);
                 }
             }
-            let mut last_failed = state.last_failed_tool.clone();
-            let mut failures = state.consecutive_tool_failures;
             let reduced = reduce_single_tool_result(
                 call,
                 &tr,
                 duration_ms,
                 round_model_timing,
                 &trace_path_display,
-                &mut last_failed,
-                &mut failures,
             );
             let receipt = {
                 #[cfg(test)]
@@ -603,20 +522,28 @@ impl KernelRuntime {
                 self.store
                     .append(&journal_path, "tool.result", reduced.journal_entry)
             };
-            if let Err(err) = receipt {
-                return self.stop_tool_batch(
-                    snap,
-                    holder,
-                    ToolJournalFailure::Result,
-                    err,
-                    &tool_calls[idx..],
-                    state,
-                );
-            }
-            state.last_failed_tool = last_failed;
-            state.consecutive_tool_failures = failures;
-            if let Some(fc) = tr.semantic.as_ref().and_then(|s| s.file_change.clone()) {
-                state.turn_file_changes.push(fc);
+            let result_entry = match receipt {
+                Ok(entry) => entry,
+                Err(err) => {
+                    return self.stop_tool_batch(
+                        snap,
+                        ToolJournalFailure::Result,
+                        err,
+                        &tool_calls[idx..],
+                        state,
+                    );
+                }
+            };
+            let done_label = format!("完成工具：{}", reduced.display_tool_name);
+            self.record_task_real_progress(
+                task_id,
+                "tool.result",
+                Some(tr.ok),
+                &result_entry.ts,
+                Some(&done_label),
+            );
+            if let Some(semantic) = tr.semantic.as_ref() {
+                state.turn_file_changes.extend(semantic.file_changes.iter().cloned());
             }
             state.turn_tool_trace.push(reduced.trace_label);
             if !turn_ended {
@@ -632,10 +559,17 @@ impl KernelRuntime {
             {
                 eprintln!("[ha-runtime] diagnostic trace write failed for {task_id}: {err}");
             }
-            self.broadcast_update(
-                "tool.completed",
-                json!({ "taskId": task_id, "name": reduced.display_tool_name }),
-            );
+            let mut completed_payload = json!({
+                "taskId": task_id,
+                "name": reduced.display_tool_name,
+            });
+            if let Some(ls) = self.snapshot_task_live_stats(task_id) {
+                if let Some(ref ts) = ls.last_activity_at {
+                    completed_payload["lastActivityAt"] = Value::String(ts.clone());
+                }
+                completed_payload["liveStats"] = json!(ls);
+            }
+            self.broadcast_update("tool.completed", completed_payload);
 
             const MAX_TOOL_MODEL_CHARS: usize = 24_000;
             // Debug-Only Artifacts Law: only write diagnostic spill files to disk when debug /
@@ -668,21 +602,48 @@ impl KernelRuntime {
             } else {
                 None
             };
-            let model_tool_content = ha_operators::context_op::prune_tool_result_head_tail(
-                &tr.name,
-                tr.ok,
-                duration_ms,
-                &tr.output,
-                MAX_TOOL_MODEL_CHARS,
-                spill_path.as_deref(),
-            );
-            state.messages.push(ModelMessage {
-                role: MessageRole::Tool,
-                content: model_tool_content,
-                images: Vec::new(),
-                tool_calls: Vec::new(),
-                tool_call_id: Some(call.call_id.clone()),
-            });
+            {
+                use ha_operators::wasm_chips::hygiene::{
+                    reduce_tool_batch_wasm, to_model_message, ToolBatchItem,
+                };
+
+                let operation = ha_config::lookup_op_contract(&call.name)
+                    .map_or(call.name.as_str(), |row| row.name);
+                let batch = match reduce_tool_batch_wasm(
+                    vec![ToolBatchItem {
+                        index: idx,
+                        call_id: tr.call_id.clone(),
+                        name: operation.to_owned(),
+                        ok: tr.ok,
+                        output: tr.output.clone(),
+                        duration_ms,
+                        spill_path,
+                    }],
+                    state.last_failed_tool.take(),
+                    state.consecutive_tool_failures,
+                    MAX_TOOL_MODEL_CHARS,
+                    ha_operators::fsm::MAX_CONSECUTIVE_TOOL_FAILURES,
+                ) {
+                    Ok(batch) => batch,
+                    Err(err) => {
+                        return self.stop_tool_batch(
+                            snap,
+                            ToolJournalFailure::Result,
+                            KernelError::Invalid(format!(
+                                "inference-hygiene-chip failed: {err}"
+                            )),
+                            &tool_calls[idx..],
+                            state,
+                        );
+                    }
+                };
+                state.last_failed_tool = batch.last_failed_tool;
+                state.consecutive_tool_failures = batch.consecutive_failures;
+                tool_failure_nudge = batch.runaway_spin_reason;
+                for msg in batch.paired_messages {
+                    state.messages.push(to_model_message(msg, Vec::new()));
+                }
+            }
         }
         if let Some(spin_reason) = spin_reason {
             if let Err(err) = commit_checkpoint(
@@ -718,7 +679,6 @@ impl KernelRuntime {
             if let Err(err) = self.store.append(&journal_path, "task.failed", fm) {
                 return self.stop_tool_batch(
                     snap,
-                    holder,
                     ToolJournalFailure::TaskFailure,
                     err,
                     &[],
@@ -734,25 +694,28 @@ impl KernelRuntime {
                 }),
             );
         }
-        let prompt = match ha_operators::fsm::evaluate_tool_failure_breaker(
-            turn_ended,
-            state.consecutive_tool_failures,
-            state.last_failed_tool.as_deref(),
-        ) {
-            ha_operators::fsm::ToolFailureDecision::TripAndNudge { nudge_text } => {
+        let prompt = if !turn_ended {
+            if let Some(nudge_text) = tool_failure_nudge {
                 state.consecutive_tool_failures = 0;
                 Some(TransientPrompt::ToolFailure(nudge_text))
+            } else {
+                None
             }
-            ha_operators::fsm::ToolFailureDecision::Continue => None,
+        } else {
+            None
         };
+        if !turn_ended {
+            self.append_inbox_notices(holder, &tool_policy.tools, &mut state.inbox, &mut state.messages);
+        }
         let seen_journal_len =
             self.compute_next_seen_journal_len(task_id, state.consumed_journal_len);
         self.save_live_turn_context_disk_only(
             task_id,
+            &state.inbox,
             holder,
             role,
             snap.workspace_cwd.as_deref(),
-            snap.checkpoints.len(),
+            state.checkpoint_count,
             seen_journal_len,
             &state.messages,
         );
@@ -801,7 +764,7 @@ mod tests {
         })
     }
 
-    async fn lost_receipt(name: &str, replace_lease: bool) {
+    async fn lost_receipt(name: &str) {
         use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader};
         struct Root(PathBuf);
         impl Drop for Root {
@@ -852,7 +815,7 @@ mod tests {
         let mut events = rt.subscribe_events();
         FAIL_RESULT.set(Some(path.clone()));
         rt.enqueue(id).unwrap();
-        let replacement = tokio::time::timeout(std::time::Duration::from_secs(12), async {
+        tokio::time::timeout(std::time::Duration::from_secs(12), async {
             let (socket, _) = listener.accept().await.unwrap();
             let mut stream = BufReader::new(socket);
             let mut size = None;
@@ -865,14 +828,6 @@ mod tests {
                 }
             }
             stream.read_exact(&mut vec![0; size.unwrap()]).await.unwrap();
-            // A second execution by the same holder is still a different lease.
-            let replacement = replace_lease.then(|| {
-                let started = rt.store.rebuild_task_snapshot(id).unwrap();
-                assert!(started.active_lease.is_some());
-                ha_operators::task_ops::task_acquire_lease_op(
-                    &rt.store, id, &owner, started.owner_epoch, true,
-                ).unwrap()
-            });
             let call = |id: &str, tool: &str, args: Value| json!({
                 "type":"function_call","call_id":id,"name":tool,"arguments":args.to_string()
             });
@@ -898,7 +853,6 @@ mod tests {
                 }
                 if anomaly && event["kind"] == "task.updated" { break; }
             }
-            replacement
         }).await.unwrap();
         let entries = rt.store.replay(&path);
         assert_eq!(entries.iter().filter(|e| e.kind == "tool.call").count(), 1);
@@ -906,14 +860,6 @@ mod tests {
         assert!(!entries.iter().any(|e| e.kind == "tool.result"));
         assert!(!marker.exists());
         let snap = rt.store.rebuild_task_snapshot(id).unwrap();
-        if let Some(replacement) = replacement {
-            assert_eq!(snap.owner_epoch, replacement.owner_epoch);
-            assert_eq!(snap.active_lease, replacement.active_lease);
-            assert_eq!(snap.status, TaskStatus::Running);
-            assert!(!entries.iter().any(|e| e.kind == "task.failed"));
-            return;
-        }
-        assert!(snap.active_lease.is_none());
         if name == "read_file" {
             assert_eq!(snap.status, TaskStatus::Failed);
             assert_eq!(snap.error.unwrap().code, "tool.result.write_failed");
@@ -941,23 +887,19 @@ mod tests {
 
     #[tokio::test]
     async fn lost_receipt_after_handoff() {
-        lost_receipt("task.handoff", false).await;
+        lost_receipt("task.handoff").await;
     }
     #[tokio::test]
     async fn lost_receipt_after_return() {
-        lost_receipt("turn.end", false).await;
+        lost_receipt("turn.end").await;
     }
     #[tokio::test]
     async fn lost_receipt_after_close() {
-        lost_receipt("task.close", false).await;
+        lost_receipt("task.close").await;
     }
     #[tokio::test]
-    async fn lost_receipt_with_live_lease() {
-        lost_receipt("read_file", false).await;
-    }
-    #[tokio::test]
-    async fn lost_receipt_with_replacement_lease() {
-        lost_receipt("read_file", true).await;
+    async fn lost_receipt_with_failed_tool_journal() {
+        lost_receipt("read_file").await;
     }
 
     #[test]
@@ -1083,6 +1025,212 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
     }
 
+    async fn shell_delivery_case(command: &str, path: &str, before: Option<&str>, expected_bytes: &[u8]) {
+        delivery_tool_case(ToolCall { call_id: "inline".into(), name: "exec_command".into(),
+            arguments: BTreeMap::from([("command".into(), json!(command))]) }, path, before, expected_bytes, true).await;
+    }
+
+    #[tokio::test]
+    async fn delivery_unregistered_write_stays_local() {
+        for (path, initial, content) in [("empty", Some(""), ""), ("target/excluded", None, "excluded")] {
+            delivery_tool_case(ToolCall { call_id: "write".into(), name: "write_file".into(),
+                arguments: BTreeMap::from([("path".into(), json!(path)), ("content".into(), json!(content))]) },
+                path, initial, content.as_bytes(), false).await;
+        }
+    }
+
+    #[tokio::test]
+    async fn shell_delivery_failed_process() {
+        shell_delivery_case("printf changed > failed.txt; exit 7", "failed.txt", None, b"changed").await;
+    }
+
+    async fn delivery_tool_case(call: ToolCall, path: &str, before: Option<&str>, expected_bytes: &[u8], registered: bool) {
+        use ha_operators::task_ops::TaskCreateInput;
+        let call_id = call.call_id.clone();
+        struct Fixture(PathBuf);
+        impl Drop for Fixture {
+            fn drop(&mut self) { fs::remove_dir_all(&self.0).unwrap(); }
+        }
+        let root = Fixture(std::env::temp_dir().join(format!("ha-delivery-{}", uuid::Uuid::new_v4())));
+        fs::create_dir(&root.0).unwrap();
+        let workspace = Fixture(std::env::current_dir().unwrap().join(format!("ha-ws-{}", uuid::Uuid::new_v4())));
+        let ws = workspace.0.clone();
+        assert!(std::process::Command::new("git")
+            .args(["clone", "--shared", "--quiet", "--sparse", concat!(env!("CARGO_MANIFEST_DIR"), "/../..")])
+            .arg(&ws).status().unwrap().success());
+        assert_eq!(ws.join(path).exists(), path == "README.md");
+        if let Some(text) = before { fs::write(ws.join(path), text).unwrap(); }
+        let boot = || KernelRuntime::new(resolve_kernel_config(Some(ConfigOverrides {
+            data_root: Some(root.0.join("data")), provider: Some("fake".into()), ..Default::default()
+        })), false);
+        let rt = boot();
+        let project = rt.create_workspace("delivery", ws.to_str().unwrap()).projects[0].id.clone();
+        let creator = ha_types::default_explicit_agent_for_project(&project);
+        let holder = ha_types::default_implicit_agent_for_project(&project);
+        let parent = rt.create_task(TaskCreateInput {
+            title: "delivery parent".into(), directive: "receive".into(),
+            project_id: Some(project.clone()), creator_id: Some("user".into()),
+            initial_owner: Some(creator.clone()), agent_key: Some(creator.clone()),
+            ..Default::default()
+        }, false, CreateTrustLevel::Internal).unwrap().snapshot.task_id;
+        let task = rt.create_task(TaskCreateInput {
+            title: "delivery child".into(), directive: "change source".into(),
+            project_id: Some(project), creator_id: Some(creator), parent_task_id: Some(parent.clone()),
+            initial_owner: Some(holder.clone()), agent_key: Some(holder.clone()),
+            workspace_cwd: Some(ws.display().to_string()), write_scope: vec![ws.display().to_string()],
+            ..Default::default()
+        }, false, CreateTrustLevel::Internal).unwrap().snapshot;
+        let id = &task.task_id;
+        assert_eq!((task.accounted_delivery_sources.len(), task.delivery_version), (0, 0));
+        let calls = vec![
+            call,
+            ToolCall { call_id: "end".into(), name: "turn.end".into(),
+                arguments: BTreeMap::from([("summary".into(), json!("delivery regression")),
+                    ("outcome".into(), json!("succeeded"))]) },
+        ];
+        let (_tx, mut rx) = watch::channel(false);
+        let outcome = rt.execute_turn_tools(id, &task, &holder, ConsoleAgentRole::Implicit, &ws,
+            &test_tool_policy(&["exec_command", "write_file", "turn.end"]), calls, &json!({}), &mut rx,
+            TurnToolState { messages: vec![], turn_file_changes: vec![], turn_tool_trace: vec![],
+                inbox: Default::default(),
+                progress: vec![], last_failed_tool: None, consecutive_tool_failures: 0, consumed_journal_len: 0, checkpoint_count: 0 }
+        ).await;
+        assert!(outcome.state.messages[0].content.contains(if path == "failed.txt" { "exit code 7" } else { "ok=true" }), "{:?}", outcome.state.messages);
+        assert_eq!(fs::read(ws.join(path)).unwrap_or_else(|e| panic!("{path}: {e} {:?}", outcome.state.messages)), expected_bytes, "{path} {:?}", outcome.state.messages);
+        assert!(outcome.turn_ended, "{:?}", outcome.state.messages);
+        let child = rt.store.rebuild_task_snapshot(id).unwrap();
+        let cp = child.checkpoint.as_ref().expect("turn.end checkpoint");
+        assert_eq!(cp.summary, "delivery regression");
+        let received = rt.store.rebuild_task_snapshot(&parent).unwrap();
+        if registered {
+            // A real admitted-path byte change is registered once, at write time, under the
+            // call that produced it. Strength is unchanged: one source, exactly +1 version,
+            // propagated to the parent, replay-stable.
+            assert_eq!((child.accounted_delivery_sources.len(), child.delivery_version), (1, 1),
+                "{path} after exec_command + turn.end (accountedDeliverySources.len, deliveryVersion)");
+            let source = format!("self:write:{call_id}");
+            assert_eq!(child.accounted_delivery_sources, [source.clone()]);
+            let changes = &cp.compressed.as_ref().unwrap().file_changes;
+            assert_eq!(changes.len(), 1);
+            assert_eq!(changes[0].path, path);
+            let expected = format!("child:{id}:{source}");
+            assert_eq!(received.accounted_delivery_sources, [expected]);
+            assert_eq!(received.delivery_version, 1);
+        } else {
+            for snapshot in [&child, &received] {
+                assert_eq!(snapshot.delivery_version, 0, "{path}: {:?}", snapshot.accounted_delivery_sources);
+                assert!(snapshot.accounted_delivery_sources.is_empty());
+            }
+        }
+        drop(rt);
+        let restarted = boot();
+        for before in [child, received] {
+            let after = restarted.get_task(&before.task_id).unwrap().snapshot;
+            assert_eq!(after.accounted_delivery_sources, before.accounted_delivery_sources);
+            assert_eq!(after.delivery_version, before.delivery_version);
+        }
+    }
+
+    async fn shell_delivery_two_files_case(command: &str, path: &str) {
+        use ha_operators::task_ops::TaskCreateInput;
+        struct Fixture(PathBuf);
+        impl Drop for Fixture {
+            fn drop(&mut self) { fs::remove_dir_all(&self.0).unwrap(); }
+        }
+        let root = Fixture(std::env::temp_dir().join(format!("ha-delivery-{}", uuid::Uuid::new_v4())));
+        fs::create_dir(&root.0).unwrap();
+        let ws = root.0.join("ws");
+        assert!(std::process::Command::new("git")
+            .args(["clone", "--shared", "--quiet", "--sparse", concat!(env!("CARGO_MANIFEST_DIR"), "/../..")])
+            .arg(&ws).status().unwrap().success());
+        assert_eq!(ws.join(path).exists(), path == "README.md");
+        let boot = || KernelRuntime::new(resolve_kernel_config(Some(ConfigOverrides {
+            data_root: Some(root.0.join("data")), provider: Some("fake".into()), ..Default::default()
+        })), false);
+        let rt = boot();
+        let project = rt.create_workspace("delivery", ws.to_str().unwrap()).projects[0].id.clone();
+        let creator = ha_types::default_explicit_agent_for_project(&project);
+        let holder = ha_types::default_implicit_agent_for_project(&project);
+        let parent = rt.create_task(TaskCreateInput {
+            title: "delivery parent".into(), directive: "receive".into(),
+            project_id: Some(project.clone()), creator_id: Some("user".into()),
+            initial_owner: Some(creator.clone()), agent_key: Some(creator.clone()),
+            ..Default::default()
+        }, false, CreateTrustLevel::Internal).unwrap().snapshot.task_id;
+        let task = rt.create_task(TaskCreateInput {
+            title: "delivery child".into(), directive: "change source".into(),
+            project_id: Some(project), creator_id: Some(creator), parent_task_id: Some(parent.clone()),
+            initial_owner: Some(holder.clone()), agent_key: Some(holder.clone()),
+            workspace_cwd: Some(ws.display().to_string()), write_scope: vec![ws.display().to_string()],
+            ..Default::default()
+        }, false, CreateTrustLevel::Internal).unwrap().snapshot;
+        let id = &task.task_id;
+        assert_eq!((task.accounted_delivery_sources.len(), task.delivery_version), (0, 0));
+        let calls = vec![
+            ToolCall { call_id: "inline".into(), name: "exec_command".into(),
+                arguments: BTreeMap::from([("command".into(), json!(command))]) },
+            ToolCall { call_id: "end".into(), name: "turn.end".into(),
+                arguments: BTreeMap::from([("summary".into(), json!("delivery regression")),
+                    ("outcome".into(), json!("succeeded"))]) },
+        ];
+        let (_tx, mut rx) = watch::channel(false);
+        let outcome = rt.execute_turn_tools(id, &task, &holder, ConsoleAgentRole::Implicit, &ws,
+            &test_tool_policy(&["exec_command", "turn.end"]), calls, &json!({}), &mut rx,
+            TurnToolState { messages: vec![], turn_file_changes: vec![], turn_tool_trace: vec![],
+                inbox: Default::default(),
+                progress: vec![], last_failed_tool: None, consecutive_tool_failures: 0, consumed_journal_len: 0, checkpoint_count: 0 }
+        ).await;
+        assert_eq!(fs::read(ws.join(path)).unwrap(), b"changed\n", "{path} {:?}", outcome.state.messages);
+        assert_eq!(fs::read(ws.join("fresh.rs")).unwrap(), b"changed\n");
+        assert!(outcome.turn_ended, "{:?}", outcome.state.messages);
+        let child = rt.store.rebuild_task_snapshot(id).unwrap();
+        let cp = child.checkpoint.as_ref().expect("turn.end checkpoint");
+        assert_eq!(cp.summary, "delivery regression");
+        assert_eq!((child.accounted_delivery_sources.len(), child.delivery_version), (1, 1),
+            "{path} after exec_command + turn.end (accountedDeliverySources.len, deliveryVersion)");
+        let source = "self:write:inline".to_string();
+        assert_eq!(child.accounted_delivery_sources, [source.clone()]);
+        let changes = &cp.compressed.as_ref().unwrap().file_changes;
+        assert_eq!(changes.len(), 2);
+        assert!(changes.iter().any(|c| c.path == path));
+        assert!(changes.iter().any(|c| c.path == "fresh.rs"));
+        let expected = format!("child:{id}:{source}");
+        let received = rt.store.rebuild_task_snapshot(&parent).unwrap();
+        assert_eq!(received.accounted_delivery_sources, [expected]);
+        assert_eq!(received.delivery_version, 1);
+        drop(rt);
+        let restarted = boot();
+        for before in [child, received] {
+            let after = restarted.get_task(&before.task_id).unwrap().snapshot;
+            assert_eq!(after.accounted_delivery_sources, before.accounted_delivery_sources);
+            assert_eq!(after.delivery_version, before.delivery_version);
+        }
+    }
+
+    #[tokio::test]
+    async fn shell_delivery_two_files_same_command() {
+        shell_delivery_two_files_case("printf 'changed\\n' > README.md; printf 'changed\\n' > fresh.rs", "README.md").await;
+    }
+
+    #[tokio::test]
+    async fn shell_delivery_newline_bytes() {
+        for (before, cmd, after) in [
+            ("alpha\nbeta", "printf 'alpha\\nbeta\\n' > README.md", &b"alpha\nbeta\n"[..]),
+            ("alpha\nbeta\n", "printf 'alpha\\nbeta' > README.md", &b"alpha\nbeta"[..]),
+            ("alpha\r\nbeta\r\n", "printf 'alpha\\nbeta\\n' > README.md", &b"alpha\nbeta\n"[..]),
+        ] { shell_delivery_case(cmd, "README.md", Some(before), after).await; }
+    }
+
+    #[tokio::test]
+    async fn shell_delivery_tracked() {
+        shell_delivery_case("printf 'changed\\n' > README.md", "README.md", None, b"changed\n").await;
+    }
+
+    #[tokio::test]
+    async fn shell_delivery_untracked() {
+        shell_delivery_case("printf 'changed\\n' > fresh.rs", "fresh.rs", None, b"changed\n").await;
+    }
+
     fn test_tool_policy(allowed_names: &'static [&'static str]) -> TurnToolPolicy {
         TurnToolPolicy {
             profile: ha_operators::fsm::ToolPolicyProfile::StandardRole,
@@ -1161,6 +1309,8 @@ mod tests {
             last_failed_tool: None,
             consecutive_tool_failures: 0,
             consumed_journal_len: 0,
+            checkpoint_count: 0,
+            inbox: Default::default(),
         };
         let inspected = rt.execute_turn_tools(
             &manager.task_id, &manager, &manager_key, ConsoleAgentRole::Implicit, &dir, &policy,
@@ -1312,6 +1462,8 @@ mod tests {
                     last_failed_tool: None,
                     consecutive_tool_failures: 0,
                     consumed_journal_len: 0,
+                    checkpoint_count: 0,
+                    inbox: Default::default(),
                 },
             )
             .await;
@@ -1422,6 +1574,8 @@ mod tests {
                     last_failed_tool: None,
                     consecutive_tool_failures: 0,
                     consumed_journal_len: 0,
+                    checkpoint_count: 0,
+                    inbox: Default::default(),
                 },
             )
             .await;
@@ -1507,6 +1661,8 @@ mod tests {
                     last_failed_tool: None,
                     consecutive_tool_failures: 0,
                     consumed_journal_len: 0,
+                    checkpoint_count: 0,
+                    inbox: Default::default(),
                 },
             )
             .await;
@@ -1617,6 +1773,8 @@ mod tests {
                     last_failed_tool: None,
                     consecutive_tool_failures: 0,
                     consumed_journal_len: 0,
+                    checkpoint_count: 0,
+                    inbox: Default::default(),
                 },
             )
             .await;
@@ -1713,6 +1871,8 @@ mod tests {
                     last_failed_tool: None,
                     consecutive_tool_failures: 0,
                     consumed_journal_len: 0,
+                    checkpoint_count: 0,
+                    inbox: Default::default(),
                 },
             )
             .await;
@@ -1785,6 +1945,8 @@ mod tests {
                     last_failed_tool: None,
                     consecutive_tool_failures: 0,
                     consumed_journal_len: 0,
+                    checkpoint_count: 0,
+                    inbox: Default::default(),
                 },
             )
             .await;

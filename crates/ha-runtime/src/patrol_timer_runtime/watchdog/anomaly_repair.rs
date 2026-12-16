@@ -2,15 +2,15 @@ use super::*;
 use ha_operators::fsm::{
     evaluate_abnormal_child_alert, evaluate_child_wave_settlement, evaluate_orphan_live_pool_anomaly,
     evaluate_review_wakeup_candidate, evaluate_review_wakeup_route,
-    evaluate_ticket_holder_watchdog, execute_dag_sync, format_holder_wake_marker,
-    is_child_status_settled_for_wave, is_parent_eligible_for_child_wave_wakeup, is_provider_error,
-    is_ticket_terminal, parse_holder_wake_marker, AbnormalChildAlertAction,
-    AbnormalChildAlertFacts, ChildWaveSettlementAction, ChildWaveSettlementFacts,
-    OrphanLivePoolAction, OrphanLivePoolFacts, ReviewWakeupCandidateAction,
-    ReviewWakeupCandidateFacts, ReviewWakeupRouteAction, TicketHolderWatchdogFacts,
-    TicketHolderWatchdogOp, WatchdogAnomalySweepBranch, WatchdogAnomalySweepNode,
-    ANOMALY_WAVE_FRESHNESS_SECS, HOLDER_WATCHDOG_GRACE_SECS, WATCHDOG_ANOMALY_SWEEP_DAG,
+    evaluate_ticket_holder_watchdog, format_holder_wake_marker, is_child_status_settled_for_wave,
+    is_parent_eligible_for_child_wave_wakeup, is_provider_error, is_ticket_terminal,
+    parse_holder_wake_marker, AbnormalChildAlertAction, AbnormalChildAlertFacts,
+    ChildWaveSettlementAction, ChildWaveSettlementFacts, OrphanLivePoolAction,
+    OrphanLivePoolFacts, ReviewWakeupCandidateAction, ReviewWakeupCandidateFacts,
+    ReviewWakeupRouteAction, TicketHolderWatchdogFacts, TicketHolderWatchdogOp,
+    ANOMALY_WAVE_FRESHNESS_SECS, HOLDER_WATCHDOG_GRACE_SECS,
 };
+use ha_types::WatchdogSweepPhase;
 
 struct ProviderErrHit {
     task_id: String,
@@ -32,47 +32,44 @@ struct WatchdogSweepCtx {
 }
 
 impl KernelRuntime {
-    /// Table-driven 5-phase watchdog state-anomaly & child-wave settlement sweep executed strictly
-    /// by walking `WATCHDOG_ANOMALY_SWEEP_DAG` (SESE DAG).
+    /// Table-driven 5-phase watchdog state-anomaly & child-wave settlement sweep planned
+    /// through `S7_WATCHDOG_SWEEP` (`subjects::s7_patrol_telemetry`).
     pub fn inspect_task_anomalies(self: &Arc<Self>) -> Value {
+        let admitted = crate::subjects::s7_patrol_telemetry::admit_watchdog_sweep(None, true)
+            .expect("S7_WATCHDOG_SWEEP must admit global watchdog anomaly sweep");
         let mut ctx = WatchdogSweepCtx::default();
-        execute_dag_sync(&WATCHDOG_ANOMALY_SWEEP_DAG, &mut ctx, |node, ctx| {
-            Ok::<_, String>(match node {
-                WatchdogAnomalySweepNode::ReconcileGlobalLedgers => {
+        for phase in admitted.phase_plan.phases() {
+            match phase {
+                WatchdogSweepPhase::ReconcileGlobalLedgers => {
                     ctx.reconcile = self.reconcile_global_ticket_and_bug_states();
-                    Some(WatchdogAnomalySweepBranch::Next)
                 }
-                WatchdogAnomalySweepNode::SweepMissingLivePoolOrphans => {
+                WatchdogSweepPhase::SweepMissingLivePoolOrphans => {
                     self.sweep_missing_live_pool_orphans(&mut ctx.anomaly_ids);
-                    Some(WatchdogAnomalySweepBranch::Next)
                 }
-                WatchdogAnomalySweepNode::AlertAbnormalChildrenImmediate => {
+                WatchdogSweepPhase::AlertAbnormalChildrenImmediate => {
                     self.alert_abnormal_children_immediate(&mut ctx.anomaly_ids);
-                    Some(WatchdogAnomalySweepBranch::Next)
                 }
-                WatchdogAnomalySweepNode::WakeSettledChildWaves => {
+                WatchdogSweepPhase::WakeSettledChildWaves => {
                     self.wake_settled_child_waves(&mut ctx.woken_parents);
-                    Some(WatchdogAnomalySweepBranch::Next)
                 }
-                WatchdogAnomalySweepNode::WakeReadyForReviewOwners => {
+                WatchdogSweepPhase::WakeReadyForReviewOwners => {
                     self.wake_ready_for_review_owners(&mut ctx.woken_reviewers);
-                    Some(WatchdogAnomalySweepBranch::Next)
                 }
-                WatchdogAnomalySweepNode::SweepUnattendedTicketHolders => {
+                WatchdogSweepPhase::SweepUnattendedTicketHolders => {
                     self.sweep_unattended_ticket_holders(
                         &mut ctx.anomaly_ids,
                         &mut ctx.woken_orphan_tickets,
                         &mut ctx.reported_provider_error_tickets,
                     );
-                    Some(WatchdogAnomalySweepBranch::Next)
                 }
-                WatchdogAnomalySweepNode::PersistAndFinalizeSweep => {
-                    if !ctx.anomaly_ids.is_empty()
-                        || !ctx.woken_parents.is_empty()
-                        || !ctx.woken_reviewers.is_empty()
-                        || !ctx.woken_orphan_tickets.is_empty()
-                        || !ctx.reported_provider_error_tickets.is_empty()
-                    {
+                WatchdogSweepPhase::PersistAndFinalizeSweep => {
+                    if admitted.phase_plan.should_persist_woken_state(
+                        &ctx.anomaly_ids,
+                        &ctx.woken_parents,
+                        &ctx.woken_reviewers,
+                        &ctx.woken_orphan_tickets,
+                        &ctx.reported_provider_error_tickets,
+                    ) {
                         self.persist_watchdog_woken_state();
                     }
                     ctx.output = json!({
@@ -84,11 +81,9 @@ impl KernelRuntime {
                         "wokenOrphanTickets": ctx.woken_orphan_tickets,
                         "reportedProviderErrorTickets": ctx.reported_provider_error_tickets,
                     });
-                    None
                 }
-            })
-        })
-        .expect("WATCHDOG_ANOMALY_SWEEP_DAG must execute cleanly as validated SESE");
+            }
+        }
         ctx.output
     }
 
@@ -247,10 +242,56 @@ impl KernelRuntime {
         }
     }
 
+    fn format_child_wave_continuation_directive(
+        parent: &TaskSnapshot,
+        kids: &[TaskSnapshot],
+    ) -> (usize, usize, String) {
+        let ok_cnt = kids
+            .iter()
+            .filter(|k| {
+                ha_operators::status_projection_op::classify_task_status(k.status)
+                    .is_child_wave_success
+            })
+            .count();
+        let fail_cnt = kids.len() - ok_cnt;
+        let child_lines: Vec<String> = kids
+            .iter()
+            .map(|k| {
+                let sum: String = k
+                    .checkpoint
+                    .as_ref()
+                    .map(|c| c.summary.as_str())
+                    .unwrap_or("")
+                    .chars()
+                    .take(260)
+                    .collect();
+                format!("- {} ({:?}): {} — {}", k.task_id, k.status, k.title, sum)
+            })
+            .collect();
+        let continuation_directive = format!(
+            "[子任务回执回收 · 自动唤醒继续推进]
+父任务「{}」（{}）派发的全部 {} 个子任务已全部结束（成功 {} / 异常 {}）：
+{}
+
+请立即：
+1. 按需调用 checkpoint.read 核对关键子任务细节；
+2. 调用 plan.update 勾选已完成步骤并更新后续计划；
+3. 若仍有未完成缺口或下一波并发任务请继续派发，若目标已全部收口则调用 turn.end 输出最终交付结论。",
+            parent.title,
+            parent.task_id,
+            kids.len(),
+            ok_cnt,
+            fail_cnt,
+            child_lines.join("
+")
+        );
+        (ok_cnt, fail_cnt, continuation_directive)
+    }
+
     /// Phase 2 (`CHILD_WAVE_SETTLEMENT_TABLE`): wake parents whose dispatched child wave has
     /// completely settled once per wave signature.
     fn wake_settled_child_waves(self: &Arc<Self>, woken_parents: &mut Vec<String>) {
-        let mut active_requeue_parents: Vec<(String, String)> = Vec::new();
+        let mut active_requeue_parents: Vec<(TaskSnapshot, Vec<TaskSnapshot>, String)> = Vec::new();
         let parent_candidates: Vec<(TaskSnapshot, Vec<TaskSnapshot>, String)> = {
             let st = self.read_state();
             let mut by_parent: HashMap<String, Vec<TaskSnapshot>> = HashMap::new();
@@ -291,19 +332,74 @@ impl KernelRuntime {
                     .map(|k| format!("{}:{:?}:{}", k.task_id, k.status, k.owner_epoch))
                     .collect::<Vec<_>>()
                     .join("|");
+                let child_delivery_consumed = |k: &TaskSnapshot| {
+                    k.checkpoint.as_ref().is_some_and(|c| {
+                        !c.checkpoint_id.is_empty()
+                            && parent
+                                .consumed_delivery_ids
+                                .iter()
+                                .any(|id| id == &c.checkpoint_id)
+                    })
+                };
+                // Intermediate nodes whose delivery is consumed by a satisfied sibling successor
+                // in the same DAG wave (`TASK_OUTCOME_NOTIFICATION_TABLE` -> `None`) never send a
+                // checkpoint to the parent; only terminal-wave leaves must appear in
+                // `parent.consumed_delivery_ids`.
+                let child_consumed_by_automatic_successor = |k: &TaskSnapshot| {
+                    let bucket = ha_operators::fsm::TaskOutcomeStatusBucket::classify(
+                        k.status,
+                        k.stage == Some(TaskStage::Closed),
+                    );
+                    let has_automatic_successor = bucket
+                        == ha_operators::fsm::TaskOutcomeStatusBucket::SucceededOrClosed
+                        && kids.iter().any(|candidate| {
+                            !candidate.archived
+                                && candidate.task_id != k.task_id
+                                && candidate
+                                    .depends_on
+                                    .iter()
+                                    .any(|dependency| dependency == &k.task_id)
+                                && ha_operators::dag_sched_op::dependency_edge_readiness(
+                                    k,
+                                    candidate
+                                        .dependency_requirements
+                                        .get(&k.task_id)
+                                        .copied()
+                                        .unwrap_or_default(),
+                                ) == ha_operators::dag_sched_op::DependencyReadiness::Satisfied
+                        });
+                    ha_operators::fsm::evaluate_task_outcome_notification_table(
+                        ha_operators::fsm::TaskOutcomeNotifyFacts {
+                            is_user_facing_role: false,
+                            is_delegated_child: true,
+                            is_background_internal: false,
+                            status_bucket: bucket,
+                            requires_manager_acceptance: k.requires_manager_acceptance,
+                            is_reviewer: k.subagent_role == Some(ha_types::SubagentRole::Reviewer),
+                            has_automatic_successor,
+                        },
+                    ) == ha_operators::fsm::TaskOutcomeNotifyAction::None
+                };
+                let leaf_kids: Vec<&TaskSnapshot> = kids
+                    .iter()
+                    .filter(|k| !child_consumed_by_automatic_successor(k))
+                    .collect();
+                let all_deliveries_already_consumed =
+                    !leaf_kids.is_empty() && leaf_kids.iter().all(|k| child_delivery_consumed(k));
                 let action = evaluate_child_wave_settlement(ChildWaveSettlementFacts {
                     parent_eligible,
                     all_children_settled,
                     within_freshness_window,
                     wave_already_woken: st.patrol_woken_parents.get(&pid).map(String::as_str)
-                        == Some(sig.as_str()),
+                        == Some(sig.as_str())
+                        || all_deliveries_already_consumed,
                     parent_in_active: st.active.contains(&pid),
                     parent_in_queue: st.queue.iter().any(|q| q == &pid),
                 });
                 match action {
                     ChildWaveSettlementAction::Skip => {}
                     ChildWaveSettlementAction::ScheduleActivePendingRequeue => {
-                        active_requeue_parents.push((pid, sig));
+                        active_requeue_parents.push((parent.clone(), kids, sig));
                     }
                     ChildWaveSettlementAction::WakeAndEnqueueParent => {
                         out.push((parent.clone(), kids, sig));
@@ -313,11 +409,38 @@ impl KernelRuntime {
             out
         };
 
-        if !active_requeue_parents.is_empty() {
-            let mut st = self.write_state();
-            for (pid, sig) in active_requeue_parents {
+        for (parent, kids, sig) in active_requeue_parents {
+            let pid = parent.task_id.clone();
+            let (_, _, continuation_directive) =
+                Self::format_child_wave_continuation_directive(&parent, &kids);
+            let event_id = format!("child-wave:{pid}:{sig}");
+            if self
+                .record_task_input_with_event_id(
+                    &pid,
+                    &continuation_directive,
+                    "framework-monitor",
+                    None,
+                    &[],
+                    false,
+                    Some(&event_id),
+                )
+                .is_err()
+            {
+                continue;
+            }
+            let finished_while_writing = {
+                let mut st = self.write_state();
                 st.patrol_woken_parents.insert(pid.clone(), sig);
-                st.pending_requeue.insert(pid);
+                if st.active.contains(&pid) {
+                    st.pending_requeue.insert(pid.clone());
+                    false
+                } else {
+                    true
+                }
+            };
+            if finished_while_writing {
+                let _ = self.enqueue(&pid);
+                woken_parents.push(pid);
             }
         }
 
@@ -325,45 +448,8 @@ impl KernelRuntime {
             self.write_state()
                 .patrol_woken_parents
                 .insert(parent.task_id.clone(), sig.clone());
-            let ok_cnt = kids
-                .iter()
-                .filter(|k| {
-                    ha_operators::status_projection_op::classify_task_status(k.status)
-                        .is_child_wave_success
-                })
-                .count();
-            let fail_cnt = kids.len() - ok_cnt;
-            let child_lines: Vec<String> = kids
-                .iter()
-                .map(|k| {
-                    let sum: String = k
-                        .checkpoint
-                        .as_ref()
-                        .map(|c| c.summary.as_str())
-                        .unwrap_or("")
-                        .chars()
-                        .take(260)
-                        .collect();
-                    format!("- {} ({:?}): {} — {}", k.task_id, k.status, k.title, sum)
-                })
-                .collect();
-            let continuation_directive = format!(
-                "[子任务回执回收 · 自动唤醒继续推进]
-父任务「{}」（{}）派发的全部 {} 个子任务已全部结束（成功 {} / 异常 {}）：
-{}
-
-请立即：
-1. 按需调用 checkpoint.read 核对关键子任务细节；
-2. 调用 plan.update 勾选已完成步骤并更新后续计划；
-3. 若仍有未完成缺口或下一波并发任务请继续派发，若目标已全部收口则调用 turn.end 输出最终交付结论。",
-                parent.title,
-                parent.task_id,
-                kids.len(),
-                ok_cnt,
-                fail_cnt,
-                child_lines.join("
-")
-            );
+            let (ok_cnt, fail_cnt, continuation_directive) =
+                Self::format_child_wave_continuation_directive(&parent, &kids);
             let mut wm = BTreeMap::new();
             wm.insert("signature".into(), Value::String(sig));
             wm.insert("childCount".into(), Value::from(kids.len() as u64));
@@ -1369,6 +1455,250 @@ mod tests {
         assert!(
             r2["wokenOrphanTickets"].as_array().unwrap().is_empty(),
             "persisted watchdog-woken-state.json must suppress duplicate orphan-ticket wakeup after restart: {r2}"
+        );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn active_parent_child_wave_settlement_wakes_parent_after_transition_to_waiting() {
+        let (rt, dir) = isolated_runtime("active-parent-wave-wake");
+        let parent = rt
+            .create_task(
+                ha_operators::task_ops::TaskCreateInput {
+                    title: "Active parent waiting on wave".into(),
+                    directive: "orchestrate".into(),
+                    project_id: Some("proj-wave".into()),
+                    creator_id: Some("proj-wave:explicit".into()),
+                    initial_owner: Some("proj-wave:implicit".into()),
+                    agent_key: Some("proj-wave:implicit".into()),
+                    ..Default::default()
+                },
+                false,
+                crate::CreateTrustLevel::Internal,
+            )
+            .unwrap()
+            .snapshot;
+        let pid = parent.task_id.clone();
+        let p_jpath = rt.store.journal_path(&pid);
+        rt.store
+            .append(
+                &p_jpath,
+                "task.started",
+                BTreeMap::from([("holder".into(), Value::String("proj-wave:implicit".into()))]),
+            )
+            .unwrap();
+        let rebuilt_parent = rt.store.rebuild_task_snapshot(&pid).unwrap();
+        rt.write_state().tasks.insert(pid.clone(), rebuilt_parent);
+        let (guard, _epoch, _rx) = rt.reserve_direct_turn(&pid).unwrap();
+
+        let child = rt
+            .create_task(
+                ha_operators::task_ops::TaskCreateInput {
+                    title: "Settled worker".into(),
+                    directive: "work".into(),
+                    project_id: Some("proj-wave".into()),
+                    parent_task_id: Some(pid.clone()),
+                    creator_id: Some("proj-wave:implicit".into()),
+                    initial_owner: Some("proj-wave:worker".into()),
+                    agent_key: Some("proj-wave:worker".into()),
+                    subagent_role: Some(ha_types::SubagentRole::Worker),
+                    ..Default::default()
+                },
+                false,
+                crate::CreateTrustLevel::Internal,
+            )
+            .unwrap()
+            .snapshot;
+        ha_operators::task_ops::task_close_op(
+            &rt.store,
+            &child.task_id,
+            "proj-wave:implicit",
+            &[ha_types::TaskAuthorityRole::Admin],
+            "succeeded",
+            Some("child done"),
+        )
+        .unwrap();
+        let rebuilt_child = rt.store.rebuild_task_snapshot(&child.task_id).unwrap();
+        rt.write_state().tasks.insert(child.task_id.clone(), rebuilt_child);
+
+        // Child wave settles WHILE parent is still active in `reserve_direct_turn`.
+        let _ = rt.inspect_task_anomalies();
+        assert!(rt.read_state().pending_requeue.contains(&pid));
+
+        // Parent finishes its active turn into `TaskStatus::Waiting` (standby awaiting child).
+        ha_operators::checkpoint_op::commit_checkpoint_with_task_status(
+            &rt.store,
+            &pid,
+            ha_operators::checkpoint_op::CommitCheckpointInput {
+                outcome: "succeeded".into(),
+                summary: "handed off".into(),
+                turn_count: 1,
+                compressed: None,
+                recovery_state: None,
+            },
+            Some(TaskStatus::Waiting),
+        )
+        .unwrap();
+        let rebuilt_waiting = rt.store.rebuild_task_snapshot(&pid).unwrap();
+        rt.write_state().tasks.insert(pid.clone(), rebuilt_waiting);
+
+        // Dropping ActiveTaskGuard must automatically wake the Waiting parent via Queued!
+        drop(guard);
+        let after_drop = rt.get_task(&pid).unwrap().snapshot;
+        assert_eq!(
+            after_drop.status,
+            TaskStatus::Queued,
+            "Waiting parent must auto-wake to Queued when child wave settled during active turn"
+        );
+        assert!(rt.read_state().queue.iter().any(|q| q == &pid));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn settled_child_wave_with_automatic_successor_skips_when_terminal_leaf_consumed_and_wakes_when_unconsumed() {
+        let (rt, dir) = isolated_runtime("wave-auto-successor-leaf");
+        let parent = rt
+            .create_task(
+                TaskCreateInput {
+                    title: "Manager parent".into(),
+                    directive: "orchestrate".into(),
+                    project_id: Some("proj-wave".into()),
+                    creator_id: Some("proj-wave:explicit".into()),
+                    initial_owner: Some("proj-wave:explicit".into()),
+                    agent_key: Some("proj-wave:explicit".into()),
+                    ..Default::default()
+                },
+                false,
+                CreateTrustLevel::Internal,
+            )
+            .unwrap()
+            .snapshot;
+        let pid = parent.task_id.clone();
+
+        let worker = rt
+            .create_task(
+                TaskCreateInput {
+                    title: "Intermediate worker".into(),
+                    directive: "step 1".into(),
+                    project_id: Some("proj-wave".into()),
+                    parent_task_id: Some(pid.clone()),
+                    creator_id: Some("proj-wave:explicit".into()),
+                    initial_owner: Some("proj-wave:implicit".into()),
+                    agent_key: Some("proj-wave:implicit".into()),
+                    task_kind: Some(ha_types::TaskKind::Fast),
+                    ..Default::default()
+                },
+                false,
+                CreateTrustLevel::Internal,
+            )
+            .unwrap()
+            .snapshot;
+        let final_node = rt
+            .create_task(
+                TaskCreateInput {
+                    title: "Final worker".into(),
+                    directive: "step 2".into(),
+                    project_id: Some("proj-wave".into()),
+                    parent_task_id: Some(pid.clone()),
+                    creator_id: Some("proj-wave:explicit".into()),
+                    initial_owner: Some("proj-wave:implicit".into()),
+                    agent_key: Some("proj-wave:implicit".into()),
+                    task_kind: Some(ha_types::TaskKind::Fast),
+                    depends_on: vec![worker.task_id.clone()],
+                    ..Default::default()
+                },
+                false,
+                CreateTrustLevel::Internal,
+            )
+            .unwrap()
+            .snapshot;
+
+        for (tid, summary) in [(&worker.task_id, "step 1 ok"), (&final_node.task_id, "step 2 ok")] {
+            ha_operators::checkpoint_op::commit_checkpoint_with_task_status(
+                &rt.store,
+                tid,
+                ha_operators::checkpoint_op::CommitCheckpointInput {
+                    outcome: "succeeded".into(),
+                    summary: summary.into(),
+                    turn_count: 1,
+                    compressed: None,
+                    recovery_state: None,
+                },
+                Some(TaskStatus::Succeeded),
+            )
+            .unwrap();
+            let rebuilt = rt.store.rebuild_task_snapshot(tid).unwrap();
+            rt.write_state().tasks.insert(tid.clone(), rebuilt);
+        }
+        let final_ckpt_id = rt
+            .get_task(&final_node.task_id)
+            .unwrap()
+            .snapshot
+            .checkpoint
+            .unwrap()
+            .checkpoint_id;
+
+        // When only the terminal leaf delivered to parent, intermediate worker must NOT trigger a duplicate wake.
+        rt.record_task_input_with_event_id(
+            &pid,
+            "final delivered",
+            "proj-wave:implicit",
+            None,
+            &[],
+            false,
+            Some(&final_ckpt_id),
+        )
+        .unwrap();
+        let res_consumed = rt.inspect_task_anomalies();
+        assert!(
+            !res_consumed["wokenParents"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|v| v.as_str() == Some(pid.as_str())),
+            "parent must not be re-woken when only intermediate DAG node lacks consumed_delivery_ids: {res_consumed}"
+        );
+
+        // If a separate terminal leaf settles without delivery to parent, Phase 2 must still wake parent.
+        let unconsumed_leaf = rt
+            .create_task(
+                TaskCreateInput {
+                    title: "Unconsumed leaf".into(),
+                    directive: "step 3".into(),
+                    project_id: Some("proj-wave".into()),
+                    parent_task_id: Some(pid.clone()),
+                    creator_id: Some("proj-wave:explicit".into()),
+                    initial_owner: Some("proj-wave:implicit".into()),
+                    agent_key: Some("proj-wave:implicit".into()),
+                    task_kind: Some(ha_types::TaskKind::Fast),
+                    ..Default::default()
+                },
+                false,
+                CreateTrustLevel::Internal,
+            )
+            .unwrap()
+            .snapshot;
+        ha_operators::task_ops::task_close_op(
+            &rt.store,
+            &unconsumed_leaf.task_id,
+            "proj-wave:explicit",
+            &[ha_types::TaskAuthorityRole::Admin],
+            "succeeded",
+            Some("step 3 ok"),
+        )
+        .unwrap();
+        let rebuilt_leaf = rt.store.rebuild_task_snapshot(&unconsumed_leaf.task_id).unwrap();
+        rt.write_state()
+            .tasks
+            .insert(unconsumed_leaf.task_id.clone(), rebuilt_leaf);
+        let res_unconsumed = rt.inspect_task_anomalies();
+        assert!(
+            res_unconsumed["wokenParents"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|v| v.as_str() == Some(pid.as_str())),
+            "parent must still wake when a terminal leaf settled without delivery: {res_unconsumed}"
         );
         let _ = std::fs::remove_dir_all(&dir);
     }

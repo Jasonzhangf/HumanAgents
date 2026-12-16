@@ -1,25 +1,282 @@
 use super::*;
+use ha_operators::context_op::budget::Budget;
+use ha_operators::fsm::object_coupling_table::SWARM_BOARD_INPUT;
 
 /// Positions produced by the layer table, independent of the user's message text.
+#[derive(Clone)]
 pub(crate) struct TurnLayout {
+    pub inbox: crate::inbox::InboxNotices,
     pub journal_len: usize,
+    pub checkpoint_count: usize,
+    input_scan_seq: u64,
     pub frozen_len: usize,
     pub history_boundary: usize,
     pub has_handoff: bool,
+    pub token_cursor: ha_operators::context_op::budget::TokenCursor,
+    retained_steps: usize,
+    resume_prompt: Option<(String, ModelMessage)>,
     pub latest_instruction: String,
 }
 
+pub(super) struct PendingCheckpointRotation {
+    pub(super) before: usize,
+    pub(super) through: Option<String>,
+    pub(super) reason: ha_operators::context_op::budget::RotationReason,
+    pub(super) retained_steps: usize,
+    retained: Vec<ModelMessage>,
+}
+
+pub(super) enum StepBudgetPlan {
+    Normal { folded: bool },
+    RotateCheckpoint(PendingCheckpointRotation),
+}
+
+pub(super) enum RotationResult {
+    ExpandSummary(PendingCheckpointRotation),
+    Published(Vec<ModelMessage>, TurnLayout),
+}
+
 impl TurnLayout {
+    fn steps_since_checkpoint(&self, messages: &[ModelMessage]) -> usize {
+        messages[self.frozen_len..].iter().filter(|m| m.role == MessageRole::Assistant)
+            .count().saturating_sub(self.retained_steps)
+    }
+
+    pub(super) fn resume_message(&self) -> Option<&ModelMessage> {
+        self.resume_prompt.as_ref().map(|(_, message)| message)
+    }
+
+    fn request_tokens(&self, budget: &Budget, messages: &[ModelMessage], prompt: Option<&ModelMessage>) -> usize {
+        // Both prompts are transient. Neither may shift live delivery positions.
+        let resume = budget.tokens_with_prompt(&[], self.resume_message()) - budget.tokens(&[]);
+        budget.tokens_with_prompt(messages, prompt) + resume
+    }
+
+    pub(super) fn confirm_resume(&mut self, rt: &KernelRuntime, task_id: &str) -> Result<(), String> {
+        if let Some((id, _)) = &self.resume_prompt {
+            rt.store.confirm_checkpoint_prompt(task_id, id).map_err(|err| err.to_string())?;
+            self.resume_prompt = None;
+        }
+        Ok(())
+    }
+
     fn fold_history<'a>(
         &self,
         snap: &'a TaskSnapshot,
         messages: &mut [ModelMessage],
     ) -> Option<&'a str> {
+        // A rotated prefix already contains just an index and the current handoff.
+        // The stream loop's original snapshot predates that handoff.
+        if self.has_handoff {
+            return None;
+        }
         let (id, history) =
             ha_operators::context_op::folded_history(&snap.checkpoints, self.history_boundary)?;
         messages[self.frozen_len - 1].content = history;
         Some(id)
     }
+}
+
+/// Only snapshots predating typed inbox progress contained these generated
+/// envelopes. This migration is confined to the live suffix: never the task
+/// directive, a user follow-up wrapper, or a requested tool response.
+fn legacy_inbox_notice(msg: &ModelMessage) -> bool {
+    if msg.role != MessageRole::User || !msg.images.is_empty() || msg.tool_call_id.is_some()
+        || !msg.tool_calls.is_empty()
+    {
+        return false;
+    }
+    let text = &msg.content;
+    text.strip_prefix("<unread-inbox count=\"")
+        .and_then(|s| s.split_once("\">\n- [来自 "))
+        .is_some_and(|(count, body)| count.parse::<usize>().is_ok() && body.ends_with("\n</unread-inbox>"))
+        || (text.starts_with("<swarm-updates>\n## Swarm 异步回调与通知（共 ")
+            && text.ends_with("\n</swarm-updates>"))
+}
+
+const LEGACY_WAKE_NOTICE: &str = "收到协作消息。请用 comm.inbox(includeRead=true) 查看原文。";
+
+// Older Board deliveries used an unclassified source. Only their structured
+// event ID identifies them. A directed instruction can quote any Board post.
+enum BoardDelivery<'a> {
+    Single { recipient: &'a str, root: &'a str, seq: u64 },
+    Batch { recipient: &'a str, root: Option<&'a str>, through: u64 },
+}
+
+fn board_delivery(entry: &ha_types::JournalEntry) -> Option<BoardDelivery<'_>> {
+    let field = |key: &str| entry.data.get(key).and_then(Value::as_str);
+    if !matches!(field("source")?, "legacy_untagged" | "comm_send" | SWARM_BOARD_INPUT) { return None; }
+    let (kind, rest) = field("deliveryEventId")?.split_once(':')?;
+    match kind {
+        "board" | "board-monitor" => {
+            let (batch, recipient) = rest.rsplit_once(':')?;
+            let (root, seq) = batch.rsplit_once(':')?;
+            let seq = seq.parse().ok()?;
+            Some(if kind == "board" {
+                BoardDelivery::Single { recipient, root, seq }
+            } else {
+                BoardDelivery::Batch { recipient, root: Some(root), through: seq }
+            })
+        }
+        "swarm-board-catchup" => {
+            let (recipient, seq) = rest.rsplit_once(':')?;
+            Some(BoardDelivery::Batch { recipient, root: None, through: seq.parse().ok()? })
+        }
+        _ => None,
+    }
+}
+
+struct SwarmInput<'a> {
+    board: Option<(String, u64)>,
+    content: std::borrow::Cow<'a, str>,
+}
+
+fn swarm_inputs<'a>(
+    rt: &KernelRuntime, task_id: &str, entry: &'a ha_types::JournalEntry,
+) -> Result<Vec<SwarmInput<'a>>, KernelError> {
+    let text = || entry.data.get("text").or_else(|| entry.data.get("directive"))
+        .and_then(Value::as_str)
+        .ok_or_else(|| KernelError::Invalid("missing task input text".into()));
+    let (root, through) = match board_delivery(entry) {
+        None => return Ok(vec![SwarmInput { board: None, content: text()?.into() }]),
+        Some(BoardDelivery::Single { recipient, root, seq }) if recipient == task_id => {
+            // Typed producers store only the title. Earlier untyped producers
+            // copied the whole post, so reconstruct the locator from the ID.
+            let content = if entry.data.get("source").and_then(Value::as_str) == Some(SWARM_BOARD_INPUT) {
+                text()?.into()
+            } else {
+                KernelRuntime::board_notice(seq).into()
+            };
+            return Ok(vec![SwarmInput { board: Some((root.into(), seq)), content }]);
+        }
+        Some(BoardDelivery::Batch { recipient, root, through }) if recipient == task_id => (root, through),
+        _ => return Err(KernelError::Invalid("Board delivery recipient mismatch".into())),
+    };
+    // Only unpresented catch-up batches need historical membership. Turn-end
+    // wrote the upper cursor before delivering, watchdog wrote it afterwards.
+    let history = rt.store.replay(&rt.store.journal_path(task_id));
+    let prior = &history[..history.partition_point(|e| e.seq < entry.seq)];
+    let member = ha_store::JsonlStore::task_snapshot_from_entries(task_id, prior)
+        .ok_or_else(|| KernelError::UnknownTask(task_id.into()))?;
+    let mut cursors = prior.iter().rev().filter_map(|e| e.data.get("lastBoardSeq")?.as_u64());
+    let latest = cursors.next();
+    let since = if root.is_none() && latest == Some(through) { cursors.next() } else { latest };
+    let root_id = root.map(str::to_owned).unwrap_or_else(|| rt.resolve_swarm_root_task_id(task_id));
+    let mut batch = rt.unseen_matching_board_messages(&root_id, &member, since.unwrap_or(0));
+    batch.retain(|e| e.seq <= through);
+    if batch.last().map(|e| e.seq) != Some(through) {
+        return Err(KernelError::Invalid(format!("missing Board history through #{through}")));
+    }
+    Ok(batch.iter().map(|post| SwarmInput {
+        board: Some((root_id.clone(), post.seq)),
+        content: KernelRuntime::format_board_entries_digest(std::slice::from_ref(post)).into(),
+    }).collect())
+}
+
+pub(crate) fn task_input_spec(entry: &ha_types::JournalEntry) -> Result<&'static ha_operators::fsm::TaskInputSourceSpec, ha_types::KernelError> {
+    let source = board_delivery(entry).map(|_| SWARM_BOARD_INPUT)
+        .or_else(|| entry.data.get("source").and_then(Value::as_str));
+    ha_operators::fsm::classify_task_input_source(
+        source,
+        entry.data.get("isSteer") == Some(&Value::Bool(true)),
+        entry.data.get("isAnswer") == Some(&Value::Bool(true)),
+    )
+}
+
+fn append_swarm_inputs(
+    rt: &KernelRuntime,
+    task_id: &str,
+    entries: &[ha_types::JournalEntry],
+    layout: &mut TurnLayout,
+    messages: &mut Vec<ModelMessage>,
+    budget: &Budget,
+    prompt: Option<&ModelMessage>,
+) -> Result<usize, ha_types::KernelError> {
+    use ha_operators::context_op::layers::{Layer, Layers, TURN_LAYERS};
+    use ha_operators::context_op::budget::{Action, Stage};
+    let mut used = None;
+    let mut leading = None;
+    for entry in entries {
+        if entry.seq <= layout.inbox.task_input_seq || entry.kind != "task.input" { continue; }
+        let spec = task_input_spec(entry)?;
+        if !spec.live_delivery { continue; }
+        for SwarmInput { board, content } in swarm_inputs(rt, task_id, entry)? {
+            if board.as_ref().is_some_and(|key| layout.inbox.board_seen.contains(key)) { continue; }
+            let mut layers = Layers::default();
+            layers.put(Layer::Internal, format!("<task-inputs>\n[{} @ {}]\n{content}\n</task-inputs>", spec.model_tag_zh, entry.ts), vec![]);
+            let row = layers.compose(TURN_LAYERS, vec![]);
+            let cost = budget.tokens(&row) - budget.tokens(&[]);
+            let total = used.get_or_insert_with(|| layout.request_tokens(budget, messages, prompt));
+            if budget.decide(Stage::Live, *total + cost) != Action::Send {
+                // Resume this event, skipping only individual Board items already
+                // presented. Never advance past an unpresented item.
+                layout.input_scan_seq = entry.seq.saturating_sub(1);
+                return Ok(if layout.inbox.pending_task_inputs { 0 } else { cost });
+            }
+            if let Some((root, seq)) = board {
+                layout.inbox.prepare_board(&root, seq);
+            } else {
+                layout.inbox.pending_task_inputs = true;
+                if spec.source == ha_operators::fsm::object_coupling_table::SWARM_DIRECTED_INPUT {
+                    layout.inbox.directed_positions.push(messages.len());
+                }
+            }
+            if *leading.get_or_insert_with(|| !messages.iter().any(|m| m.role == MessageRole::Assistant)) {
+                layout.inbox.leading.push(messages.len());
+            }
+            messages.extend(row);
+            *total += cost;
+        }
+        layout.inbox.task_input_seq = entry.seq;
+        layout.inbox.pending = true;
+    }
+    if let Some(last) = entries.last() { layout.input_scan_seq = last.seq; }
+    Ok(0)
+}
+
+/// Old wakeups did not persist a mail ID. Require an exact reconstruction
+/// from a prior inbound message; comm_send alone also covers directed work.
+fn legacy_mail_wake<'a>(
+    entry: &ha_types::JournalEntry,
+    text: &str,
+    recipient: &str,
+    history: impl FnOnce() -> &'a [ha_types::JournalEntry],
+) -> bool {
+    let field = |key: &str| entry.data.get(key).and_then(Value::as_str);
+    let created = entry.kind == "task.created";
+    if created {
+        if field("agentKey") != Some(recipient) || field("creatorId") == Some("user")
+            || !field("title").is_some_and(|t| t.starts_with("收到消息唤醒："))
+        {
+            return false;
+        }
+    } else if entry.kind != "task.input" || field("source") != Some("comm_send")
+        || entry.data.get("isHumanOrigin") == Some(&Value::Bool(true))
+    {
+        return false;
+    }
+    let envelope = if !created && text.starts_with("[复用") {
+        let Some((_, inner)) = text.split_once("]\n") else { return false };
+        inner
+    } else { text };
+    if !envelope.starts_with("[来自 ") || !envelope.contains("]\n") { return false; }
+    history().iter().any(|mail| {
+        let get = |key: &str| mail.data.get(key).and_then(Value::as_str);
+        if mail.kind != "comm.message" || get("to") != Some(recipient) || mail.ts > entry.ts {
+            return false;
+        }
+        let (Some(from), Some(subject), Some(body)) = (get("from"), get("subject"), get("body")) else {
+            return false;
+        };
+        if envelope != format!("[来自 {from} · {subject}]\n{body}").trim() { return false; }
+        let title = format!("收到消息唤醒：{subject}");
+        if created {
+            field("title") == Some(title.as_str())
+        } else {
+            text == envelope || ["复用唯一显式主 Session", "复用/唤醒隐式 Session"].iter()
+                .any(|tag| text == format!("[{tag} · {title}]\n{envelope}"))
+        }
+    })
 }
 
 fn context_error(code: &str, message: impl Into<String>) -> RetryError {
@@ -46,6 +303,389 @@ mod manager_rejection_context_tests {
     use ha_operators::task_ops::TaskCreateInput;
     use ha_types::{TaskKind, TaskStage, TaskStatus};
     use std::collections::BTreeMap;
+
+    #[test]
+    fn cold_restart_uses_only_the_current_handoff_and_preserves_persisted_results() {
+        struct Root(std::path::PathBuf);
+        impl Drop for Root {
+            fn drop(&mut self) { std::fs::remove_dir_all(&self.0).unwrap(); }
+        }
+        let root = Root(std::env::temp_dir().join(format!("ha-handoff-{}", uuid::Uuid::new_v4())));
+        let cfg = ha_config::resolve_kernel_config(Some(ha_config::ConfigOverrides {
+            data_root: Some(root.0.clone()), provider: Some("fake".into()), ..Default::default()
+        }));
+        let rt = KernelRuntime::new(cfg.clone(), true);
+        let holder = "restart:implicit".to_owned();
+        let role = ConsoleAgentRole::Implicit;
+        let snap = rt.create_task(TaskCreateInput {
+            title: "Restart".into(), directive: "original assignment".into(),
+            agent_key: Some(holder.clone()), initial_owner: Some(holder.clone()),
+            project_id: Some("restart".into()), task_kind: Some(TaskKind::Fast),
+            ..Default::default()
+        }, false, CreateTrustLevel::Internal).unwrap().snapshot;
+        let tid = &snap.task_id;
+        let (mut messages, layout) = rt.assemble_turn_context(tid, &snap, &holder, role).unwrap();
+        messages.push(ModelMessage {
+            role: MessageRole::Assistant, content: "obsolete live transcript".into(),
+            images: vec![], tool_calls: vec![], tool_call_id: None,
+        });
+        rt.save_live_turn_context_disk_only(tid, &layout.inbox, &holder, role,
+            snap.workspace_cwd.as_deref(), snap.checkpoints.len(), layout.journal_len, &messages);
+        let retained = ModelMessage {
+            role: MessageRole::Assistant, content: "retained work".into(),
+            images: vec![], tool_calls: vec![], tool_call_id: None,
+        };
+        let recovery = rt.store.persist_checkpoint_tail(tid, 1, std::slice::from_ref(&retained)).unwrap();
+        let append = |rt: &KernelRuntime, id: &str, outcome: &str, detail: &str| {
+            rt.store.append(&rt.store.journal_path(tid), "checkpoint", BTreeMap::from([
+                ("checkpointId".into(), json!(id)), ("outcome".into(), json!(outcome)),
+                ("title".into(), json!(id)), ("summary".into(), json!("brief")),
+                ("detail".into(), json!(detail)),
+                ("recoveryState".into(), if id == "second" { recovery.clone() } else { Value::Null }),
+            ])).unwrap();
+        };
+        let result = format!("{}NEXT-HANDOFF-STEP", "HANDOFF-EVIDENCE ".repeat(2000));
+        append(&rt, "first", "continued", "superseded result");
+        append(&rt, "second", "continued", &result);
+        drop(rt);
+        let rt = KernelRuntime::new(cfg.clone(), true);
+        let read = |rt: &KernelRuntime| {
+            let snap = rt.store.rebuild_task_snapshot(tid).unwrap();
+            assert_eq!(snap.checkpoints[1].detail, result);
+            let (messages, layout) = rt.assemble_turn_context(tid, &snap, &holder, role).unwrap();
+            let text = messages.into_iter().map(|m| m.content).collect::<String>();
+            assert!(!text.contains("obsolete live transcript") && !text.contains("superseded result"));
+            (text, layout.has_handoff)
+        };
+        let (active, current) = read(&rt);
+        assert!(current && active.contains("ref:first"));
+        assert_eq!(active.matches(&result).count(), 1);
+        rt.store.append(&rt.store.journal_path(tid), "task.input", BTreeMap::from([
+            ("text".into(), json!("new requirement")),
+            ("source".into(), json!("user")),
+            ("images".into(), json!([{"mimeType":"image/png","dataUrl":"data:image/png;base64,AQ=="}])),
+        ])).unwrap();
+        let fresh = rt.store.rebuild_task_snapshot(tid).unwrap();
+        let (mut warm, layout) = rt.assemble_turn_context(tid, &fresh, &holder, role).unwrap();
+        assert_eq!(layout.steps_since_checkpoint(&warm), 0);
+        assert_eq!(warm.iter().filter(|m| **m == retained).count(), 1);
+        warm.push(ModelMessage { content: "new work".into(), ..retained.clone() });
+        rt.save_live_turn_context_disk_only(tid, &layout.inbox, &holder, role,
+            fresh.workspace_cwd.as_deref(), fresh.checkpoints.len(), layout.journal_len, &warm);
+        let (restored, layout) = rt.assemble_turn_context(tid, &fresh, &holder, role).unwrap();
+        assert_eq!(layout.steps_since_checkpoint(&restored), 1);
+        assert_eq!(restored.iter().filter(|m| **m == retained).count(), 1);
+        warm[0].content.push_str("stale profile");
+        rt.save_live_turn_context_disk_only(tid, &layout.inbox, &holder, role,
+            fresh.workspace_cwd.as_deref(), fresh.checkpoints.len(), layout.journal_len, &warm);
+        let (refreshed, layout) = rt.assemble_turn_context(tid, &fresh, &holder, role).unwrap();
+        assert_eq!(refreshed.iter().filter(|m| m.content.contains("new requirement")).count(), 1);
+        assert_eq!(refreshed.iter().map(|m| m.images.len()).sum::<usize>(), 1);
+        assert_eq!(layout.steps_since_checkpoint(&refreshed), 1);
+        assert_eq!(refreshed.iter().filter(|m| **m == retained).count(), 1);
+        append(&rt, "provider-outage", "failed", "private diagnostic");
+        rt.store.append(&rt.store.journal_path(tid), "task.failed", BTreeMap::new()).unwrap();
+        rt.clear_live_turn_context(tid);
+        drop(rt);
+        let rt = KernelRuntime::new(cfg, true);
+        rt.store.append(&rt.store.journal_path(tid), "task.started", BTreeMap::new()).unwrap();
+        let (resumed, current) = read(&rt);
+        assert!(current && resumed.contains("ref:provider-outage"));
+        assert_eq!(resumed.matches(&result).count(), 1);
+        assert!(!resumed.contains("private diagnostic"));
+        append(&rt, "final", "succeeded", "finished");
+        let (done, current) = read(&rt);
+        assert!(!current);
+        assert!(!done.contains("HANDOFF-EVIDENCE") && !done.contains("NEXT-HANDOFF-STEP"));
+        assert!(done.contains("finished"));
+        rt.store.append(&rt.store.journal_path(tid), "task.started", BTreeMap::new()).unwrap();
+        append(&rt, "third", "continued", "third handoff");
+        assert!(read(&rt).1);
+        rt.store.append(&rt.store.journal_path(tid), "task.closed", BTreeMap::from([
+            ("outcome".into(), json!("stopped")),
+        ])).unwrap();
+        let (closed, current) = read(&rt);
+        assert!(!current && !closed.contains("third handoff"));
+    }
+
+    #[tokio::test]
+    async fn historical_wakes_only_project_notices_with_matching_mail() {
+        let dir = std::env::temp_dir().join(format!("ha-legacy-wake-{}", uuid::Uuid::new_v4()));
+        let rt = KernelRuntime::new(ha_config::resolve_kernel_config(Some(ha_config::ConfigOverrides {
+            data_root: Some(dir.clone()), provider: Some("fake".into()), ..Default::default()
+        })), true);
+        let holder = "upgrade:implicit".to_owned();
+        let role = ConsoleAgentRole::Implicit;
+        let sender = "upgrade:explicit";
+        let origin = rt.create_task(TaskCreateInput {
+            title: "Sender".into(), directive: "Coordinate".into(),
+            agent_key: Some(sender.into()), initial_owner: Some(sender.into()),
+            project_id: Some("upgrade".into()), ..Default::default()
+        }, false, CreateTrustLevel::Internal).unwrap().snapshot;
+        rt.send_agent_comm(sender, &holder, "New", "CREATED-PRIVATE").unwrap();
+        let snap = rt.create_task(TaskCreateInput {
+            title: "收到消息唤醒：New".into(),
+            directive: "[来自 upgrade:explicit · New]\nCREATED-PRIVATE".into(),
+            creator_id: Some(sender.into()), agent_key: Some(holder.clone()),
+            initial_owner: Some(holder.clone()), project_id: Some("upgrade".into()),
+            task_kind: Some(TaskKind::Fast), ..Default::default()
+        }, false, CreateTrustLevel::Internal).unwrap().snapshot;
+        let tid = &snap.task_id;
+        rt.send_agent_comm(sender, &holder, "Late", "COALESCED-PRIVATE").unwrap();
+        for (source, text) in [
+            ("comm_send", "[来自 upgrade:explicit · Late]\nCOALESCED-PRIVATE"),
+            ("comm_send", "[来自 upgrade:explicit · Late]\nKEEP-DIRECTED"),
+            ("comm_send", "收到来自 upgrade:explicit 的自动修复请求，请核查并按 Bug -> Ticket -> Task 表单流程处理：\nKEEP-AUTOFIX"),
+            ("user", "[来自 upgrade:explicit · User]\nKEEP-USER"),
+        ] {
+            rt.record_task_input_with_event_id(tid, text, source, None, &[], false, None).unwrap();
+        }
+        rt.send_agent_comm(sender, &holder, "User", "KEEP-USER").unwrap();
+        rt.send_agent_comm(sender, &holder, "Quote", "KEEP-QUOTED").unwrap();
+        let quoted = "[来自 upgrade:explicit · Quote]\nKEEP-QUOTED";
+        let sent = rt.handle_kernel_tool(&origin.task_id, &origin, sender,
+            &ha_types::ToolCall {
+                name: "swarm.send".into(), call_id: "directed-quote".into(),
+                arguments: [
+                    ("taskId".into(), json!(tid)), ("message".into(), json!(quoted)),
+                    ("wake".into(), json!(false)),
+                ].into(),
+            }, &[]).await.unwrap();
+        assert!(sent.ok, "{}", sent.output);
+        rt.record_task_input_with_event_id(tid, "[Swarm Board #17 · Peer (worker)]\nBOARD-PRIVATE",
+            "legacy_untagged", None, &[], false, Some(&format!("board:{tid}:17:{tid}"))).unwrap();
+        let before = rt.store.replay(&rt.store.journal_path(tid));
+        let budget = Budget::for_window(131072, 0, &[]);
+        let assemble = || {
+            let (mut messages, mut layout) = rt.assemble_turn_context(tid, &snap, &holder, role).unwrap();
+            rt.append_pending_swarm_inputs(tid, &mut layout, &mut messages, &budget, None).unwrap();
+            (messages, layout)
+        };
+        for refresh in [false, true] {
+            if refresh {
+                let old = json!({"holder":holder,"role":role,"workspaceCwd":snap.workspace_cwd,
+                    "checkpointCount":0,"seenJournalLen":before.len(),"messages":[
+                        {"role":"system","content":"old profile"},
+                        {"role":"user","content":snap.directive},
+                        {"role":"assistant","content":"preserve this work"},
+                        {"role":"user","content":format!("<latest-user-decisions count=\"1\">\n[追加输入 / 唤醒 @ {}]\n[Swarm Board #17 · Peer (worker)]\nBOARD-PRIVATE\n</latest-user-decisions>", before.last().unwrap().ts)}
+                    ]});
+                std::fs::write(rt.live_turn_context_path(tid), old.to_string()).unwrap();
+            }
+            let (messages, layout) = assemble();
+            assert!(messages.iter().any(|m| m.content.contains(quoted)),
+                "directed input identical to a past mail envelope must survive rebuild");
+            let content = serde_json::to_string(&messages).unwrap();
+            assert!(!content.contains("BOARD-PRIVATE") && content.contains("swarm.board(seqs=[17])"));
+            let human = messages.iter().find(|m| m.content.starts_with("<latest-user-decisions")).unwrap();
+            assert!(human.content.contains("KEEP-USER") && !human.content.contains("KEEP-QUOTED")
+                && !human.content.contains("KEEP-AUTOFIX") && !human.content.contains("swarm.board"));
+            assert!(messages.iter().any(|m| m.content.starts_with("<task-inputs") && m.content.contains(quoted)));
+            assert!(!content.contains("CREATED-PRIVATE") && !content.contains("COALESCED-PRIVATE"));
+            assert!(content.contains("comm.inbox") && content.contains("KEEP-DIRECTED"));
+            assert!(content.contains("KEEP-AUTOFIX") && content.contains("KEEP-USER"));
+            assert!(layout.latest_instruction.contains("KEEP-USER"));
+            if refresh { assert!(content.contains("preserve this work")); }
+            rt.save_live_turn_context_disk_only(tid, &layout.inbox, &holder, role,
+                snap.workspace_cwd.as_deref(), snap.checkpoints.len(), layout.journal_len, &messages);
+            let (continued, _) = assemble();
+            assert!(continued == messages, "continuing must preserve the full directed input exactly once");
+        }
+        assert_eq!(rt.store.replay(&rt.store.journal_path(tid)), before);
+        assert_eq!(rt.read_agent_inbox_unread(&holder, false).len(), 4);
+        let (mut live, mut layout) = assemble();
+        let prefix = live.clone();
+        let journal = rt.store.journal_path(tid);
+        rt.store.append(&journal, "task.started", BTreeMap::new()).unwrap();
+        let directed = ha_operators::fsm::object_coupling_table::SWARM_DIRECTED_INPUT;
+        rt.record_task_input_with_event_id(tid, "next-step-change", directed, None, &[], false, None).unwrap();
+        rt.store.append(&journal, "tool.result", BTreeMap::from([("text".into(), json!("x".repeat(70000)))])).unwrap();
+        rt.append_pending_swarm_inputs(tid, &mut layout, &mut live, &budget, None).unwrap();
+        assert!(live.starts_with(&prefix) && live.last().unwrap().content.contains("next-step-change"));
+        rt.append_pending_swarm_inputs(tid, &mut layout, &mut live, &budget, None).unwrap();
+        assert_eq!(live.len(), prefix.len() + 1);
+        assert!(rt.has_unconsumed_midturn_input(tid));
+        rt.confirm_inbox_notices(tid, &holder, &mut layout.inbox).unwrap();
+        assert!(!rt.has_unconsumed_midturn_input(tid));
+        rt.record_task_input_with_event_id(tid, "pending-user", "user", None, &[], false, None).unwrap();
+        rt.record_task_input_with_event_id(tid, "after-user", directed, None, &[], false, None).unwrap();
+        rt.append_pending_swarm_inputs(tid, &mut layout, &mut live, &budget, None).unwrap();
+        rt.confirm_inbox_notices(tid, &holder, &mut layout.inbox).unwrap();
+        assert!(rt.has_unconsumed_midturn_input(tid), "a newer Agent instruction cannot consume a pending user input");
+        rt.clear_live_turn_context(tid);
+        let (rebuilt, _) = assemble();
+        let text = serde_json::to_string(&rebuilt).unwrap();
+        assert!(text.contains("pending-user") && !text.contains("after-user") && !text.contains("next-step-change"));
+        assert!(!text.contains("swarm.board(seqs=[17])"));
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn legacy_board_batches_recover_only_original_recipient_titles_once() {
+        struct Root(std::path::PathBuf);
+        impl Drop for Root {
+            fn drop(&mut self) { std::fs::remove_dir_all(&self.0).unwrap(); }
+        }
+        let dir = Root(std::env::temp_dir().join(format!("ha-old-board-{}", uuid::Uuid::new_v4())));
+        let start = || KernelRuntime::new(ha_config::resolve_kernel_config(Some(ha_config::ConfigOverrides {
+            data_root: Some(dir.0.clone()), provider: Some("fake".into()), ..Default::default()
+        })), true);
+        let rt = start();
+        let holder = "old-board:implicit".to_string();
+        let role = ConsoleAgentRole::Implicit;
+        let snap = rt.create_task(TaskCreateInput {
+            title: "Legacy Board".into(), directive: "inspect".into(),
+            agent_key: Some(holder.clone()), initial_owner: Some(holder.clone()),
+            project_id: Some("old-board".into()), task_kind: Some(TaskKind::Fast),
+            ..Default::default()
+        }, false, CreateTrustLevel::Internal).unwrap().snapshot;
+        let tid = &snap.task_id;
+        for (i, recipient) in ["all", "leader", "other", "all", "leader", "other", "all", "all"].iter().enumerate() {
+            rt.store.append(&rt.swarm_board_path(tid), "swarm.board_message", BTreeMap::from([
+                ("fromName".into(), json!(format!("sender-{}", i + 1))),
+                ("fromRole".into(), json!("worker")), ("kind".into(), json!("status")),
+                ("text".into(), json!("BOARD-PRIVATE")), ("mentions".into(), json!([recipient])),
+            ])).unwrap();
+        }
+        // The old turn-end catch-up advanced its cursor BEFORE writing task.input.
+        // The watchdog monitor advanced it AFTER writing task.input.
+        rt.record_task_input_with_event_id(tid, "BOARD-PRIVATE", "legacy_untagged", None, &[], false,
+            Some(&format!("board:{tid}:2:{tid}"))).unwrap();
+        rt.record_task_board_cursor(tid, 1).unwrap();
+        rt.record_task_board_cursor(tid, 4).unwrap();
+        let catchup = rt.record_task_input_with_event_id(tid, "BOARD-PRIVATE", "comm_send", None, &[], false,
+            Some(&format!("swarm-board-catchup:{tid}:4"))).unwrap().unwrap();
+        rt.record_task_input_with_event_id(tid, "BOARD-PRIVATE", "legacy_untagged", None, &[], false,
+            Some(&format!("board-monitor:{tid}:7:{tid}"))).unwrap();
+        rt.record_task_board_cursor(tid, 7).unwrap();
+        rt.store.append(&rt.store.journal_path(tid), "task.updated",
+            BTreeMap::from([("wakeOnBoard".into(), json!("any"))])).unwrap();
+        drop(rt);
+        let rt = start();
+        let budget = Budget::for_window(131072, 0, &[]);
+        let (mut messages, mut layout) = rt.assemble_turn_context(tid, &snap, &holder, role).unwrap();
+        rt.append_pending_swarm_inputs(tid, &mut layout, &mut messages, &budget, None).unwrap();
+        let text = serde_json::to_string(&messages).unwrap();
+        assert!(!text.contains("BOARD-PRIVATE"));
+        for seq in 1..=8 {
+            assert_eq!(text.matches(&format!("swarm.board(seqs=[{seq}])")).count(),
+                usize::from([2, 4, 5, 7].contains(&seq)), "Board #{seq}");
+        }
+        // Discard the unconfirmed preview and retry in a window that fits only
+        // the first monitor title. The second must survive another restart.
+        let mut narrow = Budget::for_window(131072, 0, &[]);
+        narrow.trigger = budget.tokens(&messages[..messages.len() - 1]) + 1;
+        let (mut messages, mut layout) = rt.assemble_turn_context(tid, &snap, &holder, role).unwrap();
+        rt.append_pending_swarm_inputs(tid, &mut layout, &mut messages, &narrow, None).unwrap();
+        assert_eq!(layout.inbox.task_input_seq, catchup.seq);
+        assert!(messages.last().unwrap().content.contains("swarm.board(seqs=[5])"));
+        rt.confirm_inbox_notices(tid, &holder, &mut layout.inbox).unwrap();
+        drop(rt);
+        let rt = start();
+        let (mut messages, mut layout) = rt.assemble_turn_context(tid, &snap, &holder, role).unwrap();
+        rt.append_pending_swarm_inputs(tid, &mut layout, &mut messages, &budget, None).unwrap();
+        let tail = serde_json::to_string(&messages[layout.frozen_len..]).unwrap();
+        assert_eq!(tail.matches("swarm.board(seqs=[").count(), 1);
+        assert!(tail.contains("swarm.board(seqs=[7])"));
+        rt.confirm_inbox_notices(tid, &holder, &mut layout.inbox).unwrap();
+        // A delayed delivery for an older sequence can overlap the confirmed
+        // monitor batch while another lower sequence was never presented.
+        for seq in [5, 3] {
+            rt.record_task_input_with_event_id(tid, &KernelRuntime::board_notice(seq), SWARM_BOARD_INPUT,
+                None, &[], false, Some(&format!("board:{tid}:{seq}:{tid}"))).unwrap();
+        }
+        drop(rt);
+        let rt = start();
+        let (mut messages, mut layout) = rt.assemble_turn_context(tid, &snap, &holder, role).unwrap();
+        rt.append_pending_swarm_inputs(tid, &mut layout, &mut messages, &budget, None).unwrap();
+        let delta = serde_json::to_string(&messages[layout.frozen_len..]).unwrap();
+        assert_eq!(delta.matches("swarm.board(seqs=[3])").count(), 1);
+        assert!(!delta.contains("swarm.board(seqs=[5])"));
+        rt.confirm_inbox_notices(tid, &holder, &mut layout.inbox).unwrap();
+        drop(rt);
+        let rt = start();
+        let (mut messages, mut layout) = rt.assemble_turn_context(tid, &snap, &holder, role).unwrap();
+        rt.append_pending_swarm_inputs(tid, &mut layout, &mut messages, &budget, None).unwrap();
+        assert!(messages[layout.frozen_len..].iter().all(|m|
+            !m.content.contains("swarm.board(seqs=[") && !m.content.contains("BOARD-PRIVATE")));
+    }
+
+    #[test]
+    fn notification_refresh_keeps_first_and_incremental_titles_and_paired_tools() {
+        let dir = std::env::temp_dir().join(format!("ha-inbox-refresh-{}", uuid::Uuid::new_v4()));
+        let rt = KernelRuntime::new(ha_config::resolve_kernel_config(Some(ha_config::ConfigOverrides {
+            data_root: Some(dir.clone()), provider: Some("fake".into()), ..Default::default()
+        })), true);
+        let holder = "refresh:implicit".to_owned();
+        let role = ConsoleAgentRole::Implicit;
+        let tools = KernelRuntime::resolve_tools_for_role(role, None);
+        let snap = rt.create_task(TaskCreateInput {
+            title: "Refresh".into(), directive: "real instruction".into(),
+            agent_key: Some(holder.clone()), initial_owner: Some(holder.clone()),
+            project_id: Some("refresh".into()), task_kind: Some(TaskKind::Fast),
+            ..Default::default()
+        }, false, CreateTrustLevel::Internal).unwrap().snapshot;
+        let tid = &snap.task_id;
+        let (mut messages, mut layout) = rt.assemble_turn_context(tid, &snap, &holder, role).unwrap();
+        rt.send_agent_comm("peer", &holder, "first", "secret").unwrap();
+        rt.append_inbox_notices(&holder, &tools, &mut layout.inbox, &mut messages);
+        messages.push(ModelMessage {
+            role: MessageRole::Assistant, content: String::new(), images: vec![], tool_call_id: None,
+            tool_calls: vec![ToolCall { call_id: "call-1".into(), name: "swarm.list".into(), arguments: BTreeMap::new() }],
+        });
+        messages.push(ModelMessage {
+            role: MessageRole::Tool, content: "tool result".into(), images: vec![],
+            tool_calls: vec![], tool_call_id: Some("call-1".into()),
+        });
+        rt.send_agent_comm("peer", &holder, "later", "secret").unwrap();
+        rt.append_inbox_notices(&holder, &tools, &mut layout.inbox, &mut messages);
+        let expected = messages.clone();
+        messages[0].content.push_str("obsolete profile");
+        rt.save_live_turn_context_disk_only(tid, &layout.inbox, &holder, role,
+            snap.workspace_cwd.as_deref(), snap.checkpoints.len(), layout.journal_len, &messages);
+        let (mut restored, mut layout) = rt.assemble_turn_context(tid, &snap, &holder, role).unwrap();
+        rt.append_inbox_notices(&holder, &tools, &mut layout.inbox, &mut restored);
+        assert_eq!(restored.len(), expected.len());
+        assert!(restored == expected, "fresh prefix and all live messages must survive");
+        assert_eq!(rt.read_agent_inbox_unread(&holder, false).len(), 2);
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn old_live_context_drops_generated_inbox_bodies_on_continue_and_refresh() {
+        let dir = std::env::temp_dir().join(format!("ha-inbox-upgrade-{}", uuid::Uuid::new_v4()));
+        let rt = KernelRuntime::new(ha_config::resolve_kernel_config(Some(ha_config::ConfigOverrides {
+            data_root: Some(dir.clone()), provider: Some("fake".into()), ..Default::default()
+        })), true);
+        let holder = "upgrade:implicit".to_owned();
+        let role = ConsoleAgentRole::Implicit;
+        let directive = "<unread-inbox count=\"1\">\n- [来自 a · real] preserve user input\n</unread-inbox>";
+        let snap = rt.create_task(TaskCreateInput {
+            title: "Inbox upgrade".into(), directive: directive.into(),
+            agent_key: Some(holder.clone()), initial_owner: Some(holder.clone()),
+            project_id: Some("upgrade".into()), task_kind: Some(TaskKind::Fast),
+            ..Default::default()
+        }, false, CreateTrustLevel::Internal).unwrap().snapshot;
+        let tid = &snap.task_id;
+        for refresh in [false, true] {
+            let (mut prefix, layout) = rt.assemble_turn_context(tid, &snap, &holder, role).unwrap();
+            if refresh { prefix[0].content.push_str("old profile"); }
+            let mut saved = serde_json::to_value(prefix).unwrap();
+            saved.as_array_mut().unwrap().extend([
+                json!({"role":"assistant","content":"continue this work"}),
+                json!({"role":"user","content":"<unread-inbox count=\"1\">\n- [来自 x · message] LEGACY-BODY\n</unread-inbox>"}),
+                json!({"role":"user","content":"<swarm-updates>\n## Swarm 异步回调与通知（共 1 项 · 已在轮次入口自动出队核销，无需调用 inbox 工具）\n- LEGACY-BODY\n</swarm-updates>"}),
+            ]);
+            let old = json!({"holder":holder,"role":role,"workspaceCwd":snap.workspace_cwd,
+                "checkpointCount":snap.checkpoints.len(),"seenJournalLen":layout.journal_len,"messages":saved});
+            std::fs::write(rt.live_turn_context_path(tid), old.to_string()).unwrap();
+            let (restored, _) = rt.assemble_turn_context(tid, &snap, &holder, role).unwrap();
+            assert!(restored.iter().any(|m| m.content == directive));
+            assert!(restored.iter().any(|m| m.content == "continue this work"));
+            assert!(!restored.iter().any(|m| m.content.contains("LEGACY-BODY")));
+        }
+        std::fs::remove_dir_all(dir).unwrap();
+    }
 
     #[test]
     fn rejected_delivery_context_contains_the_submitted_result_and_exact_reason() {
@@ -187,9 +827,41 @@ impl KernelRuntime {
         holder: &String,
         role: ConsoleAgentRole,
     ) -> Result<(Vec<ModelMessage>, TurnLayout), ha_types::KernelError> {
+        self.assemble_context(task_id, snap, holder, role, None)
+    }
+
+    fn assemble_context(
+        &self,
+        task_id: &str,
+        snap: &TaskSnapshot,
+        holder: &String,
+        role: ConsoleAgentRole,
+        candidate: Option<ha_store::CheckpointTail>,
+    ) -> Result<(Vec<ModelMessage>, TurnLayout), ha_types::KernelError> {
         let journal_entries = self.store.replay(&self.store.journal_path(task_id));
+        let recipient = snap.agent_key.as_deref().unwrap_or(holder);
+        let mail = std::cell::OnceCell::new();
+        let mail_history = || mail.get_or_init(|| self.comm_inbox_history(recipient)).as_slice();
+        // The reducer uses the first input only when the creation directive is empty.
+        let directive_source = journal_entries.iter().find(|e| {
+            let key = match e.kind.as_str() {
+                "task.created" | "task.updated" => "directive",
+                "task.input" => "text",
+                _ => return false,
+            };
+            e.data.get(key).and_then(Value::as_str).is_some_and(|s| !s.trim().is_empty())
+        });
+        let directive = if directive_source.filter(|e| e.kind == "task.input"
+            && e.data.get("text").and_then(Value::as_str) == Some(snap.directive.as_str()))
+            .map(task_input_spec).transpose()?.is_some_and(|spec| spec.live_delivery) {
+            ""
+        } else if directive_source.is_some_and(|e| {
+            let key = if e.kind == "task.input" { "text" } else { "directive" };
+            e.data.get(key).and_then(Value::as_str) == Some(snap.directive.as_str())
+                && legacy_mail_wake(e, snap.directive.trim(), recipient, mail_history)
+        }) { LEGACY_WAKE_NOTICE } else { &snap.directive };
         let journal_len_at_start = journal_entries.len();
-        use ha_operators::context_op::{build_memory_reference_message, layers::*, wrap_history};
+        use ha_operators::context_op::{build_memory_reference_message, layers::*, turn_history};
         let mut layers = Layers::default();
         let (prefix_rules, tail_rules) = turn_sections();
         let system = Self::assemble_static_prompt_for_role(
@@ -198,42 +870,57 @@ impl KernelRuntime {
             snap.workspace_cwd.as_deref(),
         );
         layers.put(Layer::System, system, vec![]);
-        let memory = self.build_scoped_core_memory_prompt(role, snap.project_id.as_deref());
-        if let Some(message) = build_memory_reference_message(&memory) {
-            layers.put(Layer::Memory, message, vec![]);
-        }
-        if let Some(message) = self.build_explicit_persona_and_user_prompt(role) {
-            layers.put(Layer::Persona, message, vec![]);
+        if snap.subagent_role.is_none() {
+            let memory = self.build_scoped_core_memory_prompt(role, snap.project_id.as_deref());
+            if let Some(message) = build_memory_reference_message(&memory) {
+                layers.put(Layer::Memory, message, vec![]);
+            }
+            if let Some(message) = self.build_explicit_persona_and_user_prompt(role) {
+                layers.put(Layer::Persona, message, vec![]);
+            }
         }
         layers.put(
             Layer::Directive,
-            snap.directive.clone(),
+            directive.to_owned(),
             snap.images.clone(),
         );
         let history_boundary =
             ha_operators::context_op::committed_boundary(&snap.checkpoints, &journal_entries);
-        let history = ha_operators::context_op::render_history(&snap.checkpoints, history_boundary);
-        if let Some(message) = wrap_history(history) {
+        let (history, handoff) = if candidate.is_some() {
+            let current = snap.checkpoint.as_ref().expect("prepared handoff");
+            (Some(ha_operators::context_op::render_handoff(&snap.checkpoints, current)), Some(current))
+        } else {
+            turn_history(&snap.checkpoints, history_boundary, &journal_entries)
+        };
+        let has_handoff = handoff.is_some();
+        if let Some(message) = history {
             layers.put(Layer::Checkpoints, message, vec![]);
         }
         let mut messages = layers.compose(prefix_rules, vec![]);
         let mut layout = TurnLayout {
+            inbox: crate::inbox::InboxNotices::from_journal(&journal_entries, holder)?,
             journal_len: journal_len_at_start,
+            checkpoint_count: snap.checkpoints.len(),
+            input_scan_seq: 0,
             frozen_len: messages.len(),
             history_boundary,
-            has_handoff: false,
-            latest_instruction: snap.directive.clone(),
+            has_handoff,
+            token_cursor: Default::default(),
+            retained_steps: 0,
+            resume_prompt: None,
+            latest_instruction: directive.to_owned(),
         };
         let mut journal_scan_start = 0;
         let mut live = vec![];
         let mut resumed_live = false;
-        if let Some(mut ctx) = self.take_live_turn_context(task_id) {
+        if let Some(mut ctx) = candidate.is_none().then(|| self.take_live_turn_context(task_id)).flatten() {
             let seen = ctx.seen_journal_len;
             let valid = ctx.holder == *holder
                 && ctx.role == role
                 && ctx.workspace_cwd == snap.workspace_cwd
                 && !ctx.messages.is_empty()
-                && seen <= journal_len_at_start;
+                && seen <= journal_len_at_start
+                && !(has_handoff && journal_entries[seen..].iter().any(|e| e.kind == "checkpoint"));
             let completed = journal_entries
                 .iter()
                 .take(seen)
@@ -259,35 +946,99 @@ impl KernelRuntime {
                 Resume::Refresh => {
                     // Never retain a stale system, directive, memory or checkpoint block.
                     // A still-active assistant's work and tool results remain paired.
-                    if let Some(i) = ctx
+                    let first_assistant = ctx
                         .messages
                         .iter()
                         .position(|m| m.role == MessageRole::Assistant)
-                    {
-                        live = ctx.messages.split_off(i);
+                        .unwrap_or(ctx.messages.len());
+                    if let Some(inbox) = &mut ctx.inbox {
+                        let mut directed = Vec::new();
+                        inbox.leading.retain_mut(|position| {
+                            let Some(notice) = ctx.messages[..first_assistant].get(*position) else {
+                                return false;
+                            };
+                            if notice.role != MessageRole::User {
+                                return false;
+                            }
+                            let next = messages.len() + live.len();
+                            if inbox.directed_positions.contains(position) {
+                                directed.push(next);
+                            }
+                            *position = next;
+                            live.push(notice.clone());
+                            true
+                        });
+                        // User layers can follow retained assistant/tool pairs.
+                        // Replay those layers from their sources exactly once.
+                        for (index, message) in ctx.messages.into_iter().enumerate().skip(first_assistant) {
+                            if inbox.rebuilt_positions.contains(&index) {
+                                continue;
+                            }
+                            if inbox.directed_positions.contains(&index) {
+                                directed.push(messages.len() + live.len());
+                            }
+                            live.push(message);
+                        }
+                        inbox.directed_positions = directed;
+                        inbox.rebuilt_positions.clear();
+                    } else {
+                        live.extend(ctx.messages.into_iter().skip(first_assistant));
                     }
                 }
                 Resume::Rebuild => {}
             }
+            if let Some(inbox) = ctx.inbox {
+                if !live.is_empty() {
+                    layout.inbox.merge_live(inbox);
+                }
+            } else {
+                live.retain(|msg| !legacy_inbox_notice(msg));
+            }
             ha_operators::context_op::sanitize_tool_call_pairing(&mut live);
-            layout.has_handoff = !live.is_empty()
-                && journal_entries[..seen.min(journal_entries.len())]
-                    .iter()
-                    .rev()
-                    .find_map(|entry| {
-                        if entry.kind == FOLD_EVENT { return Some(Ok(entry)); }
-                        completion_boundary(entry)
-                            .map(|boundary| (boundary == Some(true)).then_some(entry))
-                            .transpose()
-                    })
-                    .transpose()?
-                    .and_then(|e| e.data.get("hasHandoff"))
-                    .and_then(Value::as_bool)
-                    == Some(true);
+        }
+        if let Some(checkpoint) = handoff {
+            let restore_tail = !live.iter().any(|m| m.role == MessageRole::Assistant);
+            let saved = match candidate {
+                Some(tail) => Some(tail),
+                None => self.store.checkpoint_tail(task_id, checkpoint, &journal_entries, restore_tail)?,
+            };
+            if let Some(saved) = saved {
+                layout.retained_steps = saved.retained_steps;
+                if saved.prompt_pending {
+                    let content = ha_operators::context_op::build_compaction_resume_instruction(
+                        &saved.checkpoint_id, saved.retained_steps,
+                    );
+                    layout.resume_prompt = Some((saved.checkpoint_id, ModelMessage {
+                        role: MessageRole::User, content, images: vec![], tool_calls: vec![], tool_call_id: None,
+                    }));
+                }
+                // A warm transcript already contains this tail. Only directed work is
+                // persisted as User here; user replies are reconstructed by the Journal.
+                for message in saved.tail {
+                    if message.role == MessageRole::User {
+                        layout.inbox.directed_positions.push(messages.len() + live.len());
+                    }
+                    live.push(message);
+                }
+            }
         }
         let mut followup_inputs = Vec::new();
-        let mut latest_human = None;
+        let mut internal_inputs = Vec::new();
         let mut active_provider_notices = Vec::new();
+        // A pre-upgrade live suffix may contain a single generated wrapper mixing
+        // Board bodies with human replies. Rebuild those layers from the Journal,
+        // preserving the original user entries and assistant/tool pairs.
+        if layout.inbox.task_input_seq == 0 && live.iter().any(|m| {
+            m.role == MessageRole::User && m.content.starts_with("<latest-user-decisions count=\"")
+                && journal_entries.iter().any(|e| e.kind == "task.input"
+                    && task_input_spec(e).is_ok_and(|s| !s.is_human_origin)
+                    && m.content.contains(&format!(" @ {}]\n", e.ts)))
+        }) {
+            live.retain(|m| !(m.role == MessageRole::User
+                && m.content.starts_with("<latest-user-decisions count=\"")
+                && m.content.ends_with("\n</latest-user-decisions>")));
+            journal_scan_start = 0;
+        }
         for (position, entry) in journal_entries.iter().enumerate() {
             match input_source(&entry.kind) {
                 None => continue,
@@ -295,19 +1046,8 @@ impl KernelRuntime {
                     continue
                 }
                 Some(InputSource::Input) => {
-                    let src = entry.data.get("source").and_then(|v| v.as_str());
-                    let is_steer = entry
-                        .data
-                        .get("isSteer")
-                        .and_then(|v| v.as_bool())
-                        .unwrap_or(false);
-                    let is_answer = entry
-                        .data
-                        .get("isAnswer")
-                        .and_then(|v| v.as_bool())
-                        .unwrap_or(false);
-                    let spec =
-                        ha_operators::fsm::classify_task_input_source(src, is_steer, is_answer)?;
+                    let spec = task_input_spec(entry)?;
+                    if spec.live_delivery { continue; }
                     let text = entry
                         .data
                         .get("text")
@@ -318,6 +1058,20 @@ impl KernelRuntime {
                     if spec.is_human_origin && !text.is_empty() {
                         layout.latest_instruction = text.to_string();
                     }
+                    let text = if !spec.is_human_origin && legacy_mail_wake(entry, text, recipient, mail_history) {
+                        // A resumed turn can already contain this timestamped item in a
+                        // mixed follow-up. Leave adjacent user input and tool data intact.
+                        let original = format!("[{} @ {}]\n{text}", spec.model_tag_zh, entry.ts);
+                        let replacement = format!("[{} @ {}]\n{LEGACY_WAKE_NOTICE}", spec.model_tag_zh, entry.ts);
+                        for msg in &mut live {
+                            if msg.role == MessageRole::User && msg.content.starts_with("<latest-user-decisions count=\"")
+                                && msg.content.ends_with("\n</latest-user-decisions>") && msg.content.contains(&original)
+                            {
+                                msg.content = msg.content.replace(&original, &replacement);
+                            }
+                        }
+                        LEGACY_WAKE_NOTICE
+                    } else { text };
                     if position < journal_scan_start {
                         continue;
                     }
@@ -329,10 +1083,8 @@ impl KernelRuntime {
                         })
                         .unwrap_or_default();
                     if !text.is_empty() || !images.is_empty() {
-                        if spec.is_human_origin {
-                            latest_human = Some(followup_inputs.len());
-                        }
-                        followup_inputs.push((
+                        let inputs = if spec.is_human_origin { &mut followup_inputs } else { &mut internal_inputs };
+                        inputs.push((
                             format!("[{} @ {}]\n{}", spec.model_tag_zh, entry.ts, text),
                             images,
                         ));
@@ -347,7 +1099,7 @@ impl KernelRuntime {
                     {
                         let t = txt.trim();
                         if !t.is_empty() {
-                            followup_inputs
+                            internal_inputs
                                 .push((format!("[框架自愈唤醒 @ {}]\n{}", entry.ts, t), vec![]));
                         }
                     }
@@ -418,21 +1170,20 @@ impl KernelRuntime {
                 tool_call_id: None,
             });
         }
-        if !followup_inputs.is_empty() {
-            let start = followup_inputs.len().saturating_sub(RECENT_INPUTS);
+        for (layer, inputs) in [(Layer::Followup, followup_inputs), (Layer::Internal, internal_inputs)] {
+            if inputs.is_empty() { continue; }
+            let start = inputs.len().saturating_sub(RECENT_INPUTS);
             let mut images = Vec::new();
             let mut recent = Vec::new();
-            for (index, (text, attachments)) in followup_inputs.into_iter().enumerate() {
-                if index < start && Some(index) != latest_human {
-                    continue;
-                }
+            for (text, attachments) in inputs.into_iter().skip(start) {
                 recent.push(text);
                 images.extend(attachments);
             }
-            layers.put(Layer::Followup, format!(
+            let content = if layer == Layer::Followup { format!(
                 "<latest-user-decisions count=\"{}\">\n以下为按时间排列的最新回复与补充指令，用户的最新决定优先。\n\n{}\n</latest-user-decisions>",
                 recent.len(), recent.join("\n\n")
-            ), images);
+            ) } else { format!("<runtime-inputs>\n{}\n</runtime-inputs>", recent.join("\n\n")) };
+            layers.put(layer, content, images);
         }
         if !executor_notices.is_empty() {
             layers.put(Layer::Executor, format!(
@@ -446,33 +1197,10 @@ impl KernelRuntime {
                 active_provider_notices.len(), active_provider_notices.join("\n\n")
             ), vec![]);
         }
-        let unread_inbox = self.read_agent_inbox_unread(holder, false);
-        if !unread_inbox.is_empty() {
-            let inbox_lines: Vec<String> = unread_inbox
-                .iter()
-                .take(INBOX_LIMIT)
-                .map(|e| {
-                    let d = e.get("data").unwrap_or(e);
-                    let from = d.get("from").and_then(|v| v.as_str()).unwrap_or("unknown");
-                    let subj = d.get("subject").and_then(|v| v.as_str()).unwrap_or("");
-                    let body = d.get("body").and_then(|v| v.as_str()).unwrap_or("");
-                    format!(
-                        "- [来自 {from} · {subj}] {}",
-                        body.chars().take(INBOX_BODY_CHARS).collect::<String>()
-                    )
-                })
-                .collect();
-            let unread_xml = format!(
-                "<unread-inbox count=\"{}\">\n{}\n</unread-inbox>",
-                unread_inbox.len(),
-                inbox_lines.join("\n")
-            );
-            layers.put(Layer::Inbox, unread_xml, vec![]);
-        }
         if !resumed_live && ha_config::prompt_profile(role, snap.subagent_role).manager_diagnosis {
             let diag = self.diagnose_project_scope(snap.project_id.as_deref());
             if !diag.anomalies.is_empty()
-                || (snap.turn_count > 0 && !diag.prioritized_runnable.is_empty())
+                || (snap.turn_count > 1 && !diag.prioritized_runnable.is_empty())
             {
                 let anom_lines: Vec<String> = diag
                     .anomalies
@@ -532,15 +1260,26 @@ impl KernelRuntime {
             }
         }
 
-        if let Some(inbox_block) =
-            self.drain_and_consume_agent_inbox_for_turn(holder, Some(task_id))
-        {
-            let swarm_updates_xml = format!("<swarm-updates>\n{inbox_block}\n</swarm-updates>");
-            layers.put(Layer::Swarm, swarm_updates_xml, vec![]);
-        }
-
+        // Active is the first tail layer. All following projections are rebuilt
+        // from authoritative input on Refresh, unlike incremental tool results.
+        let projected_start = messages.len() + live.len();
         messages.extend(layers.compose(tail_rules, live));
+        layout.inbox.rebuilt_positions.extend(projected_start..messages.len());
         Ok((messages, layout))
+    }
+
+    pub(super) fn append_pending_swarm_inputs(
+        &self, task_id: &str, layout: &mut TurnLayout, messages: &mut Vec<ModelMessage>,
+        budget: &Budget, prompt: Option<&ModelMessage>,
+    ) -> Result<usize, ha_types::KernelError> {
+        let path = self.store.journal_path(task_id);
+        let mut entries = self.store.replay_tail(&path, 64, 64 * 1024);
+        // A long tool output or a burst of deliveries may span the tail window.
+        if entries.first().is_none_or(|e| e.seq > layout.input_scan_seq + 1) {
+            entries = self.store.replay(&path);
+        }
+        let start = entries.partition_point(|e| e.seq <= layout.input_scan_seq);
+        append_swarm_inputs(self, task_id, &entries[start..], layout, messages, budget, prompt)
     }
 
     pub(super) fn fail_context_preparation(
@@ -577,8 +1316,8 @@ impl KernelRuntime {
         provider: &str,
         endpoint: &ha_types::ModelEndpointConfig,
         mode: &str,
-        layout: &TurnLayout,
-        messages: &mut [ModelMessage],
+        layout: &mut TurnLayout,
+        messages: &mut Vec<ModelMessage>,
         prompt: Option<&ha_operators::context_op::layers::TransientPrompt>,
     ) -> Result<crate::agy_backend::AgyRequest, RetryError> {
         use crate::agy_backend::*;
@@ -610,7 +1349,7 @@ impl KernelRuntime {
             .provider_pool
             .get(provider)
             .and_then(|e| e.custom_system_prompt.clone());
-        let session_path = match agy_session_policy(prompt.is_some()) {
+        let session_path = match agy_session_policy(prompt.is_some() || layout.resume_message().is_some()) {
             AgySessionPolicy::Reusable => {
                 let scope = resolve_agy_session_scope(
                     holder, task_id, snap.parent_task_id.is_some(), snap.subagent_role,
@@ -619,7 +1358,12 @@ impl KernelRuntime {
             }
             AgySessionPolicy::Isolated => None,
         };
-        let budget = Budget::new(self.config.context_window_tokens, endpoint, &[]);
+        let budget = Budget::new_with_threshold(
+            self.config.context_window_tokens,
+            self.config.compact_threshold_percent,
+            endpoint,
+            &[],
+        );
         let port = self.config.port;
         let mut pressure = 0;
         let session = session_path
@@ -632,11 +1376,46 @@ impl KernelRuntime {
                 retryable: false,
             })?
             .flatten();
-        if let Some(rec) = session {
+        let reminder = prompt.map(|p| p.message());
+        let resume = layout.resume_message().cloned();
+        let render = |rows: &[ModelMessage], launch: Option<&ModelMessage>| {
+            let join = |system| {
+                rows.iter()
+                    .chain(launch)
+                    .chain(reminder.as_ref())
+                    .filter(|m| (m.role == MessageRole::System) == system)
+                    .map(|m| m.content.as_str())
+                    .collect::<Vec<_>>()
+                    .join("\n\n")
+            };
+            let mut system = join(true);
+            let mut user = join(false);
+            if let Some(extra) = custom.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+                if mode == "native" {
+                    user = format!("[深度客制化提示词]\n{extra}\n\n{user}");
+                } else {
+                    system = format!("{system}\n\n[深度客制化提示词]\n{extra}");
+                }
+            }
+            build_agy_prompt_payload(
+                mode, snap.subagent_role, readonly, task_id, holder, &cwd_name, port, &system, &user,
+            )
+        };
+        let envelope = ModelMessage {
+            content: render(&[], None), role: MessageRole::System, images: vec![],
+            tool_calls: vec![], tool_call_id: None,
+        };
+        let append_inputs = |layout: &mut TurnLayout, messages: &mut Vec<ModelMessage>| {
+            self.append_pending_swarm_inputs(task_id, layout, messages, &budget, Some(&envelope))
+                .map_err(|err| context_error("context.input_source", err.to_string()))
+        };
+        let deferred = append_inputs(layout, messages)?;
+        if let Some(rec) = session.filter(|_| deferred == 0) {
             // The last user-role layer may be a checkpoint reference or a diagnostic.
             // Keep the user's instruction and the pending inputs together on resume.
             let mut delta = layout.latest_instruction.clone();
-            for msg in &messages[layout.frozen_len..] {
+            let start = layout.frozen_len - usize::from(layout.has_handoff);
+            for msg in &messages[start..] {
                 if msg.role == MessageRole::User && msg.content != layout.latest_instruction {
                     delta.push_str("\n\n");
                     delta.push_str(&msg.content);
@@ -662,44 +1441,19 @@ impl KernelRuntime {
             }
             pressure = (rec.cumulative_tokens as usize).saturating_add(estimate(&delta));
         }
-        let reminder = prompt.map(|p| p.message());
-        let render = |rows: &[ModelMessage]| {
-            let join = |system| {
-                rows.iter()
-                    .chain(reminder.as_ref())
-                    .filter(|m| (m.role == MessageRole::System) == system)
-                    .map(|m| m.content.as_str())
-                    .collect::<Vec<_>>()
-                    .join("\n\n")
-            };
-            let mut system = join(true);
-            let mut user = join(false);
-            if let Some(extra) = custom.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
-                if mode == "native" {
-                    user = format!("[深度客制化提示词]\n{extra}\n\n{user}");
-                } else {
-                    system = format!("{system}\n\n[深度客制化提示词]\n{extra}");
-                }
-            }
-            build_agy_prompt_payload(
-                mode,
-                snap.subagent_role,
-                readonly,
-                task_id,
-                holder,
-                &cwd_name,
-                port,
-                &system,
-                &user,
-            )
-        };
-        let mut payload = render(messages);
-        let before = pressure.max(estimate(&payload));
+        let mut payload = render(messages, resume.as_ref());
+        let before = pressure.max(estimate(&payload)).max(
+            if deferred > 0 { layout.request_tokens(&budget, messages, Some(&envelope)) + deferred } else { 0 }
+        );
         if budget.decide(Stage::Live, before) == Action::Fold {
             let through = layout.fold_history(snap, messages);
-            payload = render(messages);
+            if deferred > 0 && append_inputs(layout, messages)? > 0 {
+                return Err(context_error("context.budget", "当前窗口无法完整容纳下一条协作输入"));
+            }
+            payload = render(messages, resume.as_ref());
             self.commit_fold(
                 task_id,
+                snap,
                 layout,
                 &budget,
                 before,
@@ -716,44 +1470,212 @@ impl KernelRuntime {
         })
     }
 
-    pub(super) async fn compact_turn_context(
+    pub(super) fn prepare_step_context_budget(
         &self,
         task_id: &str,
-        provider_id: &str,
         snap: &TaskSnapshot,
         layout: &mut TurnLayout,
         request: &mut ModelRequest,
         prompt: Option<&ModelMessage>,
-        retries: &mut RetryBudget,
-    ) -> Result<bool, RetryError> {
-        use ha_operators::context_op::budget::*;
-        let budget = Budget::new(
+        keep: usize,
+    ) -> Result<StepBudgetPlan, RetryError> {
+        use ha_operators::context_op::{budget::*, build_live_turn_compaction_instruction};
+
+        let budget = Budget::new_with_threshold(
             self.config.context_window_tokens,
+            self.config.compact_threshold_percent,
             &request.endpoint,
             &request.tools,
         );
-        let before = budget.tokens_with_prompt(&request.messages, prompt);
-        if budget.decide(Stage::Live, before) == Action::Send {
-            return Ok(false);
+        let policy = budget.policy(self.config.checkpoint_interval_steps, keep);
+        let append_inputs = |layout: &mut TurnLayout, messages: &mut Vec<ModelMessage>| {
+            self.append_pending_swarm_inputs(task_id, layout, messages, &budget, prompt)
+                .map_err(|err| context_error("context.input_source", err.to_string()))
+        };
+        // A summary request is never a delivery. Only publish speculative
+        // cursors together with the normal request that carries their rows.
+        let base_len = request.messages.len();
+        let mut prepared = layout.clone();
+        let mut deferred = append_inputs(&mut prepared, &mut request.messages)?;
+        let steps_since_ckpt = layout.steps_since_checkpoint(&request.messages[..base_len]);
+        let resume_tokens = layout
+            .resume_message()
+            .map_or(0, |m| budget.tokens_with_prompt(&[], Some(m)) - budget.tokens(&[]));
+
+        let initial_plan = eval_messages_with_cursor(
+            &policy,
+            Stage::Live,
+            prepared.token_cursor,
+            false,
+            prepared.frozen_len,
+            steps_since_ckpt,
+            budget.tools_tokens() + deferred + resume_tokens,
+            &request.messages,
+            prompt,
+        )
+        .map_err(|err| context_error("context.budget", err.to_string()))?;
+        let before = initial_plan.estimated_tokens;
+        prepared.token_cursor = initial_plan.next_cursor;
+        let mut folded = false;
+        let mut through: Option<String> = None;
+
+        let final_plan = match initial_plan.action {
+            PlanAction::FoldHistory => {
+                through = layout
+                    .fold_history(snap, &mut request.messages)
+                    .map(str::to_string);
+                folded = true;
+                if deferred > 0 {
+                    deferred = append_inputs(&mut prepared, &mut request.messages)?;
+                }
+                let recheck = eval_messages_with_cursor(
+                    &policy,
+                    Stage::Folded,
+                    TokenCursor::default(),
+                    true,
+                    prepared.frozen_len,
+                    steps_since_ckpt,
+                    budget.tools_tokens() + deferred + resume_tokens,
+                    &request.messages,
+                    prompt,
+                )
+                .map_err(|err| context_error("context.budget", err.to_string()))?;
+                prepared.token_cursor = recheck.next_cursor;
+                if recheck.action == PlanAction::Send {
+                    self.commit_fold(
+                        task_id,
+                        snap,
+                        layout,
+                        &budget,
+                        before,
+                        recheck.estimated_tokens,
+                        through.as_deref(),
+                    )?;
+                }
+                recheck
+            }
+            _ => initial_plan,
+        };
+
+        let rotation_reason = match final_plan.action {
+            PlanAction::Send => {
+                *layout = prepared;
+                return Ok(StepBudgetPlan::Normal { folded });
+            }
+            PlanAction::RotateCheckpoint => final_plan
+                .reason
+                .unwrap_or(RotationReason::ContextThresholdExceeded),
+            PlanAction::Reject => {
+                return Err(context_error(
+                    "context.budget",
+                    final_plan
+                        .message
+                        .unwrap_or_else(|| "context budget rejected".into()),
+                ));
+            }
+            PlanAction::FoldHistory => {
+                return Err(context_error(
+                    "context.budget",
+                    "unexpected fold action after folded stage evaluation",
+                ));
+            }
+        };
+
+        let live_end = base_len.max(layout.frozen_len).min(request.messages.len());
+        let summary_end = final_plan
+            .retain_from_idx
+            .unwrap_or(live_end)
+            .max(layout.frozen_len)
+            .min(live_end);
+
+        let mut tail = request.messages.split_off(summary_end);
+        tail.truncate(live_end - summary_end);
+        let retained_steps = tail
+            .iter()
+            .filter(|m| m.role == MessageRole::Assistant)
+            .count();
+        let retained: Vec<ModelMessage> = tail
+            .into_iter()
+            .enumerate()
+            .filter(|(offset, msg)| {
+                msg.role != MessageRole::User
+                    || layout
+                        .inbox
+                        .directed_positions
+                        .contains(&(summary_end + offset))
+            })
+            .map(|(_, msg)| msg)
+            .collect();
+
+        request.messages.push(ModelMessage {
+            role: MessageRole::User,
+            content: build_live_turn_compaction_instruction(
+                &layout.latest_instruction,
+                &snap.checkpoints,
+            ),
+            images: Vec::new(),
+            tool_calls: Vec::new(),
+            tool_call_id: None,
+        });
+
+        let aux_policy = budget.policy(0, keep);
+        let mut aux_plan = eval_messages_with_cursor(
+            &aux_policy,
+            Stage::Auxiliary,
+            TokenCursor::default(),
+            true,
+            layout.frozen_len,
+            0,
+            0,
+            &request.messages,
+            None,
+        )
+        .map_err(|err| context_error("context.budget", err.to_string()))?;
+
+        for chars in [8192usize, 4096, 2048, 1024, 512, 256, 128] {
+            if aux_plan.action != PlanAction::Reject {
+                break;
+            }
+            excerpt_work(&mut request.messages[layout.frozen_len..summary_end], chars)
+                .map_err(|err| context_error("context.budget", err.to_string()))?;
+            aux_plan = eval_messages_with_cursor(
+                &aux_policy,
+                Stage::Auxiliary,
+                TokenCursor::default(),
+                true,
+                layout.frozen_len,
+                0,
+                0,
+                &request.messages,
+                None,
+            )
+            .map_err(|err| context_error("context.budget", err.to_string()))?;
+        }
+        if aux_plan.action == PlanAction::Reject {
+            return Err(context_error(
+                "context.budget",
+                aux_plan
+                    .message
+                    .unwrap_or_else(|| "auxiliary summary exceeds context budget".into()),
+            ));
         }
 
-        // The final frozen layer is the checkpoint reference. Only a real
-        // pressure event may replace it. Never advance it on a normal append.
-        let through = layout.fold_history(snap, &mut request.messages);
-        let folded = budget.tokens_with_prompt(&request.messages, prompt);
-        if budget.decide(Stage::Folded, folded) == Action::Summarize {
-            self.summarize_live_work(request, provider_id, layout, snap, &budget, retries)
-                .await?;
-            layout.has_handoff = true;
-        }
-        let after = budget.tokens_with_prompt(&request.messages, prompt);
-        self.commit_fold(task_id, layout, &budget, before, after, through)?;
-        Ok(true)
+        request.stream = true;
+        request.tools.clear();
+
+        Ok(StepBudgetPlan::RotateCheckpoint(PendingCheckpointRotation {
+            before,
+            through,
+            reason: rotation_reason,
+            retained_steps,
+            retained,
+        }))
     }
 
     fn commit_fold(
         &self,
         task_id: &str,
+        snap: &TaskSnapshot,
         layout: &TurnLayout,
         budget: &ha_operators::context_op::budget::Budget,
         before: usize,
@@ -762,131 +1684,171 @@ impl KernelRuntime {
     ) -> Result<(), RetryError> {
         use ha_operators::context_op::layers::FOLD_EVENT;
         budget.require_final(after)?;
-        let receipt = BTreeMap::from([
+        let effective_through = through.or_else(|| {
+            layout
+                .history_boundary
+                .checked_sub(1)
+                .and_then(|idx| snap.checkpoints.get(idx))
+                .map(|c| c.checkpoint_id.as_str())
+        });
+        let mut receipt = BTreeMap::from([
             ("estimatedTokensBefore".into(), json!(before)),
             ("estimatedTokensAfter".into(), json!(after)),
-            ("historyThroughId".into(), json!(through)),
             ("hasHandoff".into(), json!(layout.has_handoff)),
         ]);
+        if let Some(id) = effective_through {
+            receipt.insert("historyThroughId".into(), json!(id));
+        }
         self.store
             .append(&self.store.journal_path(task_id), FOLD_EVENT, receipt)
             .map_err(|err| context_error("context.journal", format!("无法记录折叠边界 {err}")))?;
         Ok(())
     }
 
-    async fn summarize_live_work(
+    #[allow(clippy::too_many_arguments)]
+    pub(super) fn commit_rotated_checkpoint_and_rebuild_context(
         &self,
-        request: &mut ModelRequest,
-        provider_id: &str,
-        layout: &TurnLayout,
+        task_id: &str,
         snap: &TaskSnapshot,
-        budget: &ha_operators::context_op::budget::Budget,
-        retries: &mut RetryBudget,
-    ) -> Result<(), RetryError> {
-        use ha_operators::context_op::{budget::*, build_live_turn_compaction_instruction};
-        let tail = &request.messages[layout.frozen_len..];
-        let latest = tail
-            .iter()
-            .rposition(|m| m.role == MessageRole::Assistant)
-            .ok_or_else(|| {
-                context_error(
-                    "context.budget",
-                    format!(
-                        "固定上下文和当前输入已达到折叠阈值 {}，没有可折叠的轮内工作",
-                        budget.trigger
-                    ),
-                )
-            })?;
-        // Keep user messages, then the entire newest assistant/tool batch.
-        // Older work is evidence for the handoff only, never unpaired wire calls.
-        let mut prefix = request.messages[..layout.frozen_len].to_vec();
-        prefix.extend(
-            tail[..latest]
-                .iter()
-                .filter(|m| m.role == MessageRole::User)
-                .cloned(),
-        );
-        let mut recent = tail[latest..].to_vec();
-        let mut compact = ModelRequest {
-            endpoint: request.endpoint.clone(),
-            tools: request.tools.clone(),
-            cache_key: request.cache_key.clone(),
-            session_id: request.session_id.clone(),
-            stream: false,
-            messages: prefix.clone(),
+        holder: &String,
+        role: ConsoleAgentRole,
+        endpoint: &ha_types::ModelEndpointConfig,
+        tools: &[ToolDefinition],
+        turn_file_changes: &[FileChangeRecord],
+        mut rot: PendingCheckpointRotation,
+        summary_text: &str,
+        prompt: Option<&ha_operators::context_op::layers::TransientPrompt>,
+    ) -> Result<RotationResult, RetryError> {
+        use ha_operators::context_op::budget::{
+            estimate, eval_messages_with_cursor, Action, Budget, PlanAction, RotationReason, Stage,
+            TokenCursor,
         };
-        let mut instruction =
-            build_live_turn_compaction_instruction(&layout.latest_instruction, &snap.checkpoints);
-        // A successful handoff occupies the first assistant slot in the
-        // active section. Reserve it before taking excerpts of ordinary work.
-        let mut older = &tail[..latest];
-        if layout.has_handoff {
-            let previous = older
-                .iter()
-                .position(|m| m.role == MessageRole::Assistant && m.tool_calls.is_empty())
-                .ok_or_else(|| context_error("context.handoff", "缺少已提交的轮内交接"))?;
-            compact.messages.push(older[previous].clone());
-            older = &older[previous + 1..];
-        }
-        let mut evidence = Vec::new();
-        let mut left = (budget.trigger / 4).min(32768).min(
-            budget
-                .limit
-                .saturating_sub(budget.tokens(&compact.messages) + instruction.len()),
-        );
-        for item in older.iter().rev().filter(|m| m.role != MessageRole::User) {
-            if left == 0 {
-                break;
-            }
-            let line = format!("{:?} {:?} {}", item.role, item.tool_calls, item.content);
-            let part: String = line.chars().take(left).collect();
-            left -= part.chars().count();
-            evidence.push(part);
-        }
-        if !evidence.is_empty() {
-            evidence.reverse();
-            instruction = format!(
-                "<prior-work>\n{}\n</prior-work>\n{instruction}",
-                evidence.join("\n")
-            );
-        }
-        let prompt = ModelMessage {
-            role: MessageRole::User,
-            content: instruction,
-            images: vec![],
-            tool_calls: vec![],
-            tool_call_id: None,
-        };
-        let recent_start = compact.messages.len();
-        compact.messages.extend_from_slice(&recent);
-        compact.messages.push(prompt);
-        if budget.decide(Stage::Folded, budget.tokens(&compact.messages)) == Action::Summarize {
-            excerpt_work(&mut recent, (budget.trigger / 8).clamp(256, 8192));
-            compact.messages[recent_start..recent_start + recent.len()].clone_from_slice(&recent);
-        }
-        let (summary, _) = self
-            .invoke_auxiliary_model(&compact, provider_id, "context_compact", Some(&snap.task_id), retries)
-            .await
-            .map_err(|err| RetryError { retryable: false, ..err })?;
-        if summary.trim().is_empty() {
+        let trimmed = summary_text.trim();
+        if trimmed.is_empty() {
             return Err(context_error(
                 "context.budget.empty_handoff",
-                "轮内交接为空",
+                "轮内阶段总结为空",
             ));
         }
-        prefix.push(ModelMessage {
-            role: MessageRole::Assistant,
-            content: format!(
-                "<live-turn-compaction>\n{}\n</live-turn-compaction>",
-                summary.trim()
-            ),
-            images: vec![],
-            tool_calls: vec![],
-            tool_call_id: None,
-        });
-        prefix.extend(recent);
-        request.messages = prefix;
-        Ok(())
+        let budget = Budget::new_with_threshold(
+            self.config.context_window_tokens,
+            self.config.compact_threshold_percent,
+            endpoint,
+            tools,
+        );
+        if estimate(trimmed) >= budget.trigger {
+            return Err(context_error(
+                "context.budget",
+                format!(
+                    "模型输出的阶段总结 {} tokens 未低于触发线 {}",
+                    estimate(trimmed),
+                    budget.trigger
+                ),
+            ));
+        }
+        let reason_label = match rot.reason {
+            RotationReason::ContextThresholdExceeded => "上下文达到阈值自动压成 Checkpoint",
+            RotationReason::PeriodicStepInterval => "达到固定步数周期自动压成 Checkpoint",
+        };
+        let short_summary: String = if trimmed.chars().count() <= 240 {
+            trimmed.to_string()
+        } else {
+            let mut s: String = trimmed.chars().take(239).collect();
+            s.push('…');
+            s
+        };
+        let mut draft = ha_operators::checkpoint_op::prepare_checkpoint(
+            CommitCheckpointInput {
+                outcome: "continued".into(),
+                summary: short_summary.clone(),
+                turn_count: snap.turn_count,
+                compressed: Some(CompressedCheckpoint {
+                    summary: short_summary,
+                    purpose: Some(format!("阶段进展：{}", snap.title)),
+                    process: Some(reason_label.into()),
+                    result: Some(trimmed.to_string()),
+                    key_facts: Vec::new(),
+                    artifacts: Vec::new(),
+                    file_changes: turn_file_changes.to_vec(),
+                }),
+                recovery_state: None,
+            },
+        );
+        let mut candidate = self.store.rebuild_task_snapshot(task_id)
+            .ok_or_else(|| context_error("context.snapshot", format!("找不到任务快照：{task_id}")))?;
+        candidate.checkpoints.push(draft.data().clone());
+        candidate.checkpoint = Some(draft.data().clone());
+        let tail = ha_store::CheckpointTail {
+            checkpoint_id: draft.data().checkpoint_id.clone(),
+            retained_steps: rot.retained_steps,
+            tail: rot.retained.clone(),
+            prompt_pending: true,
+        };
+        let (mut next_messages, mut next_layout) = self
+            .assemble_context(task_id, &candidate, holder, role, Some(tail))
+            .map_err(|err| context_error("context.assemble", format!("重建上下文失败：{err}")))?;
+        self.append_inbox_notices(holder, tools, &mut next_layout.inbox, &mut next_messages);
+        let reminder = prompt.map(|p| p.message());
+        let after = next_layout.request_tokens(&budget, &next_messages, reminder.as_ref());
+        if rot.retained_steps > 0 && budget.decide(Stage::Final, after) == Action::Reject {
+            // The actual handoff may cost more than the replaced prefix. Reuse
+            // the original transcript and include every displaced batch in the
+            // next summary. The strictly smaller ceiling bounds this retry.
+            let fixed = after - (budget.tokens(&rot.retained) - budget.tokens(&[]));
+            let split_plan = eval_messages_with_cursor(
+                &budget.policy(0, rot.retained_steps - 1),
+                Stage::Folded,
+                TokenCursor::default(),
+                true,
+                0,
+                0,
+                fixed,
+                &rot.retained,
+                None,
+            )
+            .map_err(|err| context_error("context.budget", err.to_string()))?;
+            if split_plan.action != PlanAction::RotateCheckpoint {
+                return Err(context_error("context.budget", "没有可继续压缩的完整步骤"));
+            }
+            let split_idx = split_plan
+                .retain_from_idx
+                .unwrap_or(rot.retained.len())
+                .min(rot.retained.len());
+            rot.retained_steps = rot.retained[split_idx..]
+                .iter()
+                .filter(|m| m.role == MessageRole::Assistant)
+                .count();
+            rot.retained.clear();
+            return Ok(RotationResult::ExpandSummary(rot));
+        }
+        let recovery = self.store.persist_checkpoint_tail(task_id, rot.retained_steps, &rot.retained)
+            .map_err(|err| context_error("context.checkpoint", format!("保存保留轮次失败：{err}")))?;
+        draft.set_recovery_state(recovery.clone());
+        if let Err(err) = draft.commit(&self.store, task_id, None) {
+            self.store.discard_checkpoint_tail(task_id, &recovery).map_err(|cleanup| {
+                context_error("context.checkpoint", format!("写入 Checkpoint 失败：{err}，清理保留轮次失败：{cleanup}"))
+            })?;
+            return Err(context_error("context.checkpoint", format!("写入 Checkpoint 失败：{err}")));
+        }
+
+        let fresh_snap = self
+            .store
+            .rebuild_task_snapshot(task_id)
+            .ok_or_else(|| context_error("context.snapshot", format!("找不到任务快照：{task_id}")))?;
+        self.write_state()
+            .tasks
+            .insert(task_id.to_string(), fresh_snap.clone());
+        self.commit_fold(
+            task_id,
+            &fresh_snap,
+            &next_layout,
+            &budget,
+            rot.before,
+            after,
+            rot.through.as_deref(),
+        )?;
+        self.clear_live_turn_context(task_id);
+        Ok(RotationResult::Published(next_messages, next_layout))
     }
 
     /// Computes the next safe `seen_journal_len` cursor when persisting `LiveTurnContext`:
@@ -910,7 +1872,7 @@ impl KernelRuntime {
 
     /// Returns `true` iff an external inbound event (`task.input`, `provider.escalation`, or
     /// `task.stall_self_wake`) was appended strictly AFTER the latest `task.started` entry,
-    /// proving it arrived mid-turn and has not yet been read by `assemble_turn_context`.
+    /// and has not been presented in a successful model step.
     pub(crate) fn has_unconsumed_midturn_input(&self, task_id: &str) -> bool {
         let entries = self.store.replay(&self.store.journal_path(task_id));
         let last_started_seq = entries
@@ -919,7 +1881,11 @@ impl KernelRuntime {
             .find(|e| e.kind == "task.started")
             .map(|e| e.seq)
             .unwrap_or(0);
+        let presented = crate::inbox::committed_input_seq(&entries);
         entries.iter().any(|e| {
+            if e.kind == "task.input" && task_input_spec(e).is_ok_and(|s| s.live_delivery) {
+                return e.seq > presented;
+            }
             e.seq > last_started_seq
                 && ha_operators::context_op::layers::input_source(&e.kind).is_some()
         })

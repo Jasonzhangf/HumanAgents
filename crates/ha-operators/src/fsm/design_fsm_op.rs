@@ -1,11 +1,14 @@
 //! Pure FSM Operator for Multi-Model `DesignSession` lifecycle and UI/runtime operation enablement.
 
+use super::object_coupling_table::ha_ontology;
 use super::table_engine::{table_enabled_operations, table_evaluate_transition, TransitionRule};
 use super::EnabledOp;
 use ha_types::{DesignRoundStatus, DesignSessionStatus};
+use pipeline_runtime::ontology::{TransitionRule as OntologyTransitionRule, Transitions};
 use serde::{Deserialize, Serialize};
+use std::sync::OnceLock;
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum DesignOp {
     Start,
@@ -16,6 +19,40 @@ pub enum DesignOp {
     Fail,
     Stop,
     Delete,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+enum DesignState {
+    Ready,
+    Running,
+    PausedForHuman,
+    Approved,
+    Failed,
+    Stopped,
+}
+
+impl DesignState {
+    const fn from_status(status: DesignSessionStatus) -> Self {
+        match status {
+            DesignSessionStatus::Ready => Self::Ready,
+            DesignSessionStatus::Running => Self::Running,
+            DesignSessionStatus::PausedForHuman => Self::PausedForHuman,
+            DesignSessionStatus::Approved => Self::Approved,
+            DesignSessionStatus::Failed => Self::Failed,
+            DesignSessionStatus::Stopped => Self::Stopped,
+        }
+    }
+
+    const fn into_status(self) -> DesignSessionStatus {
+        match self {
+            Self::Ready => DesignSessionStatus::Ready,
+            Self::Running => DesignSessionStatus::Running,
+            Self::PausedForHuman => DesignSessionStatus::PausedForHuman,
+            Self::Approved => DesignSessionStatus::Approved,
+            Self::Failed => DesignSessionStatus::Failed,
+            Self::Stopped => DesignSessionStatus::Stopped,
+        }
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
@@ -37,30 +74,67 @@ const ALL_DESIGN_OPS: &[DesignOp] = &[
     DesignOp::Delete,
 ];
 
-const DESIGN_SESSION_TRANSITIONS: &[TransitionRule<DesignSessionStatus, DesignOp>] = &[
-    TransitionRule::new(DesignSessionStatus::Ready, DesignOp::Start, DesignSessionStatus::Running),
-    TransitionRule::new(DesignSessionStatus::Running, DesignOp::Pause, DesignSessionStatus::PausedForHuman),
-    TransitionRule::new(DesignSessionStatus::PausedForHuman, DesignOp::Resume, DesignSessionStatus::Running),
-    TransitionRule::new(DesignSessionStatus::Stopped, DesignOp::Resume, DesignSessionStatus::Running),
-    TransitionRule::new(DesignSessionStatus::Failed, DesignOp::Resume, DesignSessionStatus::Running),
-    TransitionRule::new(DesignSessionStatus::PausedForHuman, DesignOp::Revise, DesignSessionStatus::Running),
-    TransitionRule::new(DesignSessionStatus::Stopped, DesignOp::Revise, DesignSessionStatus::Running),
-    TransitionRule::new(DesignSessionStatus::Failed, DesignOp::Revise, DesignSessionStatus::Running),
-    TransitionRule::new(DesignSessionStatus::Approved, DesignOp::Revise, DesignSessionStatus::Running),
-    TransitionRule::new(DesignSessionStatus::Ready, DesignOp::Approve, DesignSessionStatus::Approved),
-    TransitionRule::new(DesignSessionStatus::Running, DesignOp::Approve, DesignSessionStatus::Approved),
-    TransitionRule::new(DesignSessionStatus::PausedForHuman, DesignOp::Approve, DesignSessionStatus::Approved),
-    TransitionRule::new(DesignSessionStatus::Stopped, DesignOp::Approve, DesignSessionStatus::Approved),
-    TransitionRule::new(DesignSessionStatus::Failed, DesignOp::Approve, DesignSessionStatus::Approved),
-    TransitionRule::new(DesignSessionStatus::Running, DesignOp::Fail, DesignSessionStatus::Failed),
-    TransitionRule::new(DesignSessionStatus::Running, DesignOp::Stop, DesignSessionStatus::Stopped),
-    TransitionRule::new(DesignSessionStatus::PausedForHuman, DesignOp::Stop, DesignSessionStatus::Stopped),
-    TransitionRule::new(DesignSessionStatus::Ready, DesignOp::Delete, DesignSessionStatus::Ready),
-    TransitionRule::new(DesignSessionStatus::PausedForHuman, DesignOp::Delete, DesignSessionStatus::PausedForHuman),
-    TransitionRule::new(DesignSessionStatus::Approved, DesignOp::Delete, DesignSessionStatus::Approved),
-    TransitionRule::new(DesignSessionStatus::Stopped, DesignOp::Delete, DesignSessionStatus::Stopped),
-    TransitionRule::new(DesignSessionStatus::Failed, DesignOp::Delete, DesignSessionStatus::Failed),
+fn design_guard_allow(_: &bool) -> Result<(), &'static str> {
+    Ok(())
+}
+
+fn design_guard_approve(has_draft: &bool) -> Result<(), &'static str> {
+    if *has_draft {
+        Ok(())
+    } else {
+        Err("尚未产出可批准的设计草稿")
+    }
+}
+
+const fn design_edge(
+    from: DesignState,
+    op: DesignOp,
+    to: DesignState,
+) -> OntologyTransitionRule<DesignState, DesignOp, bool> {
+    OntologyTransitionRule {
+        from,
+        op,
+        to,
+        guard: match op {
+            DesignOp::Approve => design_guard_approve,
+            _ => design_guard_allow,
+        },
+    }
+}
+
+const DESIGN_SESSION_TRANSITIONS: &[OntologyTransitionRule<DesignState, DesignOp, bool>] = &[
+    design_edge(DesignState::Ready, DesignOp::Start, DesignState::Running),
+    design_edge(DesignState::Running, DesignOp::Pause, DesignState::PausedForHuman),
+    design_edge(DesignState::PausedForHuman, DesignOp::Resume, DesignState::Running),
+    design_edge(DesignState::Stopped, DesignOp::Resume, DesignState::Running),
+    design_edge(DesignState::Failed, DesignOp::Resume, DesignState::Running),
+    design_edge(DesignState::PausedForHuman, DesignOp::Revise, DesignState::Running),
+    design_edge(DesignState::Stopped, DesignOp::Revise, DesignState::Running),
+    design_edge(DesignState::Failed, DesignOp::Revise, DesignState::Running),
+    design_edge(DesignState::Approved, DesignOp::Revise, DesignState::Running),
+    design_edge(DesignState::Ready, DesignOp::Approve, DesignState::Approved),
+    design_edge(DesignState::Running, DesignOp::Approve, DesignState::Approved),
+    design_edge(DesignState::PausedForHuman, DesignOp::Approve, DesignState::Approved),
+    design_edge(DesignState::Stopped, DesignOp::Approve, DesignState::Approved),
+    design_edge(DesignState::Failed, DesignOp::Approve, DesignState::Approved),
+    design_edge(DesignState::Running, DesignOp::Fail, DesignState::Failed),
+    design_edge(DesignState::Running, DesignOp::Stop, DesignState::Stopped),
+    design_edge(DesignState::PausedForHuman, DesignOp::Stop, DesignState::Stopped),
+    design_edge(DesignState::Ready, DesignOp::Delete, DesignState::Ready),
+    design_edge(DesignState::PausedForHuman, DesignOp::Delete, DesignState::PausedForHuman),
+    design_edge(DesignState::Approved, DesignOp::Delete, DesignState::Approved),
+    design_edge(DesignState::Stopped, DesignOp::Delete, DesignState::Stopped),
+    design_edge(DesignState::Failed, DesignOp::Delete, DesignState::Failed),
 ];
+
+fn design_transitions() -> &'static Transitions<'static, DesignState, DesignOp, bool> {
+    static TRANSITIONS: OnceLock<Transitions<'static, DesignState, DesignOp, bool>> = OnceLock::new();
+    TRANSITIONS.get_or_init(|| {
+        ha_ontology()
+            .transitions("DesignSession", DESIGN_SESSION_TRANSITIONS)
+            .expect("DesignSession transition table must bind cleanly against ha_ontology()")
+    })
+}
 
 fn design_session_deny_reason(_status: DesignSessionStatus, op: DesignOp) -> &'static str {
     match op {
@@ -75,19 +149,21 @@ fn design_session_deny_reason(_status: DesignSessionStatus, op: DesignOp) -> &'s
     }
 }
 
-/// Pure table-driven operation-enablement query for `DesignSession`.
+/// Pure ontology-bound operation-enablement query for `DesignSession`.
 pub fn enabled_design_operations(
     status: DesignSessionStatus,
     has_draft: bool,
 ) -> Vec<EnabledOp<DesignOp>> {
-    table_enabled_operations(status, ALL_DESIGN_OPS, DESIGN_SESSION_TRANSITIONS, design_session_deny_reason)
-        .into_iter()
-        .map(|op| {
-            if op.op == DesignOp::Approve && op.enabled && !has_draft {
-                EnabledOp::deny(DesignOp::Approve, "尚未产出可批准的设计草稿")
-            } else {
-                op
+    let state = DesignState::from_status(status);
+    let table = design_transitions();
+    ALL_DESIGN_OPS
+        .iter()
+        .map(|&op| match table.transition(state, op, &has_draft) {
+            Ok(_) => EnabledOp::allow(op),
+            Err("ONTOLOGY_TRANSITION_MISSING") => {
+                EnabledOp::deny(op, design_session_deny_reason(status, op))
             }
+            Err(reason) => EnabledOp::deny(op, reason),
         })
         .collect()
 }
@@ -128,22 +204,17 @@ pub fn evaluate_design_round_transition(
     table_evaluate_transition(status, op, DESIGN_ROUND_TRANSITIONS, design_round_deny_reason)
 }
 
-/// Pure table-driven state-transition validator for `DesignSessionStatus`.
+/// Pure ontology-bound state-transition validator for `DesignSessionStatus`.
 pub fn evaluate_design_transition(
     status: DesignSessionStatus,
     op: DesignOp,
     has_draft: bool,
 ) -> Result<DesignSessionStatus, String> {
-    let next = table_evaluate_transition(
-        status,
-        op,
-        DESIGN_SESSION_TRANSITIONS,
-        design_session_deny_reason,
-    )?;
-    if op == DesignOp::Approve && !has_draft {
-        return Err("尚未产出可批准的设计草稿".to_string());
+    match design_transitions().transition(DesignState::from_status(status), op, &has_draft) {
+        Ok(next) => Ok(next.into_status()),
+        Err("ONTOLOGY_TRANSITION_MISSING") => Err(design_session_deny_reason(status, op).to_string()),
+        Err(reason) => Err(reason.to_string()),
     }
-    Ok(next)
 }
 
 #[cfg(test)]
@@ -182,5 +253,22 @@ mod tests {
             evaluate_design_transition(DesignSessionStatus::Approved, DesignOp::Revise, true).unwrap(),
             DesignSessionStatus::Running
         );
+
+        let dup_rules = [
+            design_edge(DesignState::Ready, DesignOp::Start, DesignState::Running),
+            design_edge(DesignState::Ready, DesignOp::Start, DesignState::Failed),
+        ];
+        assert!(matches!(
+            ha_ontology().transitions("DesignSession", &dup_rules),
+            Err("TABLE_RULE_AMBIGUOUS")
+        ));
+        assert_eq!(
+            design_transitions().transition(DesignState::Running, DesignOp::Delete, &true),
+            Err("ONTOLOGY_TRANSITION_MISSING")
+        );
+        let ops_no_draft = enabled_design_operations(DesignSessionStatus::Approved, false);
+        let approve_op = ops_no_draft.iter().find(|o| o.op == DesignOp::Approve).unwrap();
+        assert!(!approve_op.enabled);
+        assert_eq!(approve_op.reason.as_deref(), Some("该设计方案已批准"));
     }
 }

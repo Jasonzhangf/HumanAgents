@@ -161,6 +161,7 @@ source_paths:
 | human | http_ui | patrol.trigger | allow | patrol_fsm_gate | crates/ha-server/src/routes/resource_op.rs:1 |
 | human | http_ui | patrol.delete | allow | human_ui_only | crates/ha-server/src/routes/resource_op.rs:1 |
 | human | http_ui | project.review | allow | human_ui_only | crates/ha-server/src/routes/resource_op.rs:1 |
+| human | http_ui | project.audit_dead_upstream | allow | human_ui_only | crates/ha-server/src/routes/resource_op.rs:1 |
 | human | http_ui | project.swarm_post | allow | human_ui_only | crates/ha-server/src/routes/resource_op.rs:1 |
 | human | http_ui | project.pause | allow | human_ui_only | crates/ha-server/src/routes/resource_op.rs:1 |
 | human | http_ui | project.concurrency | allow | human_ui_only | crates/ha-server/src/routes/resource_op.rs:1 |

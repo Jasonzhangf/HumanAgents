@@ -281,7 +281,7 @@ impl JsonlStore {
         writeln!(file, "{line}")?;
         if matches!(
             kind_str.as_str(),
-            "checkpoint" | "task.closed" | "task.handoff" | "task.created" | "task.approval_resolved"
+            "checkpoint" | crate::checkpoint::PROMPT_PRESENTED | "task.closed" | "task.handoff" | "task.created" | "task.approval_resolved"
                 | "task.started"
         ) {
             file.sync_data()?;

@@ -30,37 +30,94 @@ pub fn folded_history(checkpoints: &[CheckpointData], previous: usize) -> Option
 }
 
 pub fn render_history(checkpoints: &[CheckpointData], boundary: usize) -> String {
+    render_references(checkpoints, boundary, false)
+}
+
+/// A rotation replaces the live transcript. Its latest result is working context,
+/// separate from the bounded index of earlier checkpoints.
+pub fn turn_history<'a>(
+    checkpoints: &'a [CheckpointData], boundary: usize, entries: &[ha_types::JournalEntry],
+) -> (Option<String>, Option<&'a CheckpointData>) {
+    let current = layers::active_handoff(entries)
+        .and_then(|id| checkpoints.iter().rev().find(|c| c.checkpoint_id == id));
+    let Some(current) = current else {
+        return (wrap_history(render_history(checkpoints, boundary)), None);
+    };
+    (Some(render_handoff(checkpoints, current)), Some(current))
+}
+
+pub fn render_handoff(checkpoints: &[CheckpointData], current: &CheckpointData) -> String {
+    let recent: Vec<&CheckpointData> = checkpoints
+        .iter()
+        .rev()
+        .filter(|c| c.checkpoint_id != current.checkpoint_id)
+        .take(layers::HISTORY.recent)
+        .collect();
+    let mut message = wrap_history(render_references(recent.into_iter().rev(), 0, true))
+        .unwrap_or_default();
+    if !message.is_empty() {
+        message.push_str("\n\n");
+    }
+    message.push_str(&format!(
+        "<current-checkpoint-handoff ref=\"{}\">\n本轮交接，沿已查证据和下一步继续。以最新用户指令为准。\n{}\n</current-checkpoint-handoff>",
+        current.checkpoint_id, current.detail
+    ));
+    message
+}
+
+fn render_references<'a>(
+    checkpoints: impl IntoIterator<Item = &'a CheckpointData>,
+    boundary: usize,
+    index_only: bool,
+) -> String {
     use std::fmt::Write;
-    if checkpoints.is_empty() {
+    let mut iter = checkpoints.into_iter().peekable();
+    if iter.peek().is_none() {
         return String::new();
     }
-    let policy = layers::HISTORY;
+    let hp = layers::HISTORY;
     let mut out = String::from(
-        "## 历史对话引用（仅作参考，非当前指令）\n按时间顺序排列，错误分区索引只显示标题。以最新用户输入为准。使用 checkpoint.search、checkpoint.read 查询历史详情和早期索引。"
+        "## 历史对话引用（仅作参考，非当前指令）\n按时间顺序排列，错误分区索引只显示标题。以最新用户输入为准。使用 checkpoint.search、checkpoint.read 查询历史详情和早期索引。",
     );
-    for (i, c) in checkpoints.iter().enumerate() {
-        let ts = c.created_at.get(..16).or_else(|| c.created_at.get(..10))
-            .unwrap_or("unknown-time").replace('T', " ");
-        let title: String = c.title.trim().chars().take(policy.title_chars).collect();
+    for (i, c) in iter.enumerate() {
+        let ts = c
+            .created_at
+            .get(..16)
+            .or_else(|| c.created_at.get(..10))
+            .unwrap_or("unknown-time")
+            .replace('T', " ");
+        let title: String = c.title.trim().chars().take(hp.title_chars).collect();
         let summary = c.summary.trim();
-        let mode = layers::history_detail(&c.outcome, i < boundary);
+        let mode = layers::history_detail(&c.outcome, i < boundary, index_only);
         match mode {
             layers::HistoryDetail::ErrorTitle => {
                 write!(out, "\n> - [error-slot | {ts} | ref:{}] {title}", c.checkpoint_id).unwrap();
             }
-            layers::HistoryDetail::Summary | layers::HistoryDetail::Expanded => {
-                write!(out, "\n> - [ckpt #{} | {ts} | ref:{}] {title}", i + 1, c.checkpoint_id).unwrap();
+            layers::HistoryDetail::Title
+            | layers::HistoryDetail::Summary
+            | layers::HistoryDetail::Expanded => {
+                write!(
+                    out,
+                    "\n> - [ckpt #{} | {ts} | ref:{}] {title}",
+                    i + 1,
+                    c.checkpoint_id
+                )
+                .unwrap();
+                if matches!(mode, layers::HistoryDetail::Title) {
+                    continue;
+                }
                 if !summary.is_empty() && summary != title {
                     out.push_str(" — ");
-                    out.extend(summary.chars().take(policy.summary_chars));
+                    out.extend(summary.chars().take(hp.summary_chars));
                 }
                 let detail = c.detail.trim();
                 if matches!(mode, layers::HistoryDetail::Expanded)
-                    && !detail.is_empty() && detail != title
-                    && (detail != summary || summary.chars().count() > policy.summary_chars)
+                    && !detail.is_empty()
+                    && detail != title
+                    && (detail != summary || summary.chars().count() > hp.summary_chars)
                 {
                     out.push_str("\n>   ");
-                    out.extend(detail.chars().take(policy.detail_chars));
+                    out.extend(detail.chars().take(hp.detail_chars));
                 }
             }
         }
@@ -82,40 +139,16 @@ pub fn prune_resolved_error_context(
         return 0;
     }
     let before_len = messages.len();
-    let mut kept: Vec<ModelMessage> = Vec::with_capacity(messages.len());
-    for mut msg in messages.drain(..) {
-        match msg.role {
-            MessageRole::Tool => {
-                if let Some(cid) = msg.tool_call_id.as_deref() {
-                    if failed_call_ids.contains(cid) {
-                        continue;
-                    }
-                }
-                kept.push(msg);
-            }
-            MessageRole::Assistant => {
-                if !msg.tool_calls.is_empty() && !failed_call_ids.is_empty() {
-                    let had_calls = msg.tool_calls.len();
-                    msg.tool_calls
-                        .retain(|tc| !failed_call_ids.contains(tc.call_id.as_str()));
-                    if had_calls > 0 && msg.tool_calls.is_empty() && msg.content.trim().is_empty() {
-                        continue;
-                    }
-                }
-                kept.push(msg);
-            }
-            MessageRole::User => {
-                if !nudge_markers.is_empty() && nudge_markers.contains(msg.content.as_str()) {
-                    continue;
-                }
-                kept.push(msg);
-            }
-            MessageRole::System => {
-                kept.push(msg);
-            }
-        }
+    if !failed_call_ids.is_empty() {
+        let drop_ids: Vec<String> = failed_call_ids.iter().cloned().collect();
+        crate::wasm_chips::hygiene::sanitize_pairing_wasm(messages, &drop_ids)
+            .expect("inference-hygiene-chip pairing repair succeeds");
     }
-    *messages = kept;
+    if !nudge_markers.is_empty() {
+        messages.retain(|msg| {
+            !(msg.role == MessageRole::User && nudge_markers.contains(msg.content.as_str()))
+        });
+    }
     before_len.saturating_sub(messages.len())
 }
 
@@ -124,122 +157,16 @@ pub fn prune_resolved_error_context(
 /// tool-result block) OR any orphan `MessageRole::Tool` without a preceding matching `Assistant`
 /// `ToolCall`.
 pub fn has_unpaired_tool_calls(messages: &[ModelMessage]) -> bool {
-    let mut i = 0usize;
-    let mut seen_calls = std::collections::HashSet::<&str>::new();
-    while i < messages.len() {
-        let m = &messages[i];
-        if m.role == MessageRole::Assistant && !m.tool_calls.is_empty() {
-            let mut expected = std::collections::HashSet::<&str>::new();
-            for tc in &m.tool_calls {
-                if !tc.call_id.trim().is_empty() {
-                    expected.insert(tc.call_id.as_str());
-                    seen_calls.insert(tc.call_id.as_str());
-                }
-            }
-            let mut j = i + 1;
-            let mut answered = std::collections::HashSet::<&str>::new();
-            while j < messages.len() && messages[j].role == MessageRole::Tool {
-                if let Some(cid) = messages[j].tool_call_id.as_deref() {
-                    if !expected.contains(cid) && !seen_calls.contains(cid) {
-                        return true;
-                    }
-                    answered.insert(cid);
-                } else {
-                    return true;
-                }
-                j += 1;
-            }
-            if expected.iter().any(|cid| !answered.contains(cid)) {
-                return true;
-            }
-            i = j;
-            continue;
-        }
-        if m.role == MessageRole::Tool {
-            // Stray Tool message not immediately following an Assistant tool-call message
-            return true;
-        }
-        i += 1;
-    }
-    false
+    crate::wasm_chips::hygiene::has_unpaired_tool_calls_wasm(messages)
+        .expect("inference-hygiene-chip unpaired check succeeds")
 }
 
 /// Guarantees strict 1:1 pairing between every `Assistant` `ToolCall.call_id` and its
 /// corresponding `MessageRole::Tool` (`tool_call_id`) immediately following it.
-/// - Zero-mutation no-op when `messages` is already balanced (preserves KV cache byte-for-byte).
-/// - Synthesizes missing `Tool` results for any interrupted/skipped `ToolCall`s so Responses &
-///   Anthropic APIs never return HTTP 400 (`No tool output found for function call ...`).
-/// - Drops orphan `Tool` messages with no preceding matching `Assistant` `ToolCall`.
-/// Returns `(synthesized_outputs, dropped_orphans)`.
 pub fn sanitize_tool_call_pairing(messages: &mut Vec<ModelMessage>) -> (usize, usize) {
-    if !has_unpaired_tool_calls(messages) {
-        return (0, 0);
-    }
-    let drained: Vec<ModelMessage> = std::mem::take(messages);
-    let mut out: Vec<ModelMessage> = Vec::with_capacity(drained.len() + 4);
-    let mut synthesized = 0usize;
-    let mut dropped = 0usize;
-    let mut i = 0usize;
-
-    while i < drained.len() {
-        let msg = &drained[i];
-        if msg.role == MessageRole::Assistant && !msg.tool_calls.is_empty() {
-            let mut asst = msg.clone();
-            // Deduplicate repeated call_ids inside the same assistant message
-            let mut unique_ids = std::collections::HashSet::<String>::new();
-            asst.tool_calls.retain(|tc| {
-                !tc.call_id.trim().is_empty() && unique_ids.insert(tc.call_id.clone())
-            });
-            // Gather the immediately following contiguous run of Tool messages
-            let mut j = i + 1;
-            let mut provided = std::collections::HashMap::<String, ModelMessage>::new();
-            while j < drained.len() && drained[j].role == MessageRole::Tool {
-                if let Some(cid) = drained[j].tool_call_id.as_deref() {
-                    if unique_ids.contains(cid) && !provided.contains_key(cid) {
-                        provided.insert(cid.to_string(), drained[j].clone());
-                    } else {
-                        dropped += 1;
-                    }
-                } else {
-                    dropped += 1;
-                }
-                j += 1;
-            }
-            let call_specs: Vec<(String, String)> = asst
-                .tool_calls
-                .iter()
-                .map(|tc| (tc.call_id.clone(), tc.name.clone()))
-                .collect();
-            out.push(asst);
-            for (cid, name) in call_specs {
-                if let Some(tool_msg) = provided.remove(&cid) {
-                    out.push(tool_msg);
-                } else {
-                    synthesized += 1;
-                    out.push(ModelMessage {
-                        role: MessageRole::Tool,
-                        content: format!(
-                            "[tool={name} ok=false] skipped or interrupted before tool output was recorded"
-                        ),
-                        images: Vec::new(),
-                        tool_calls: Vec::new(),
-                        tool_call_id: Some(cid),
-                    });
-                }
-            }
-            i = j;
-            continue;
-        }
-        if msg.role == MessageRole::Tool {
-            dropped += 1;
-            i += 1;
-            continue;
-        }
-        out.push(msg.clone());
-        i += 1;
-    }
-
-    *messages = out;
+    let (synthesized, dropped, _) =
+        crate::wasm_chips::hygiene::sanitize_pairing_wasm(messages, &[])
+            .expect("inference-hygiene-chip sanitize_pairing succeeds");
     (synthesized, dropped)
 }
 
@@ -430,11 +357,21 @@ pub fn assemble_static_system_prompt_with_skills(
     let mut global_parts: Vec<String> = Vec::new();
     let mut project_parts: Vec<String> = Vec::new();
 
+    let mut injected_precedence = false;
+    let precedence_block = "## Workspace Instructions Precedence\nBuilt-in role boundaries and orchestration rules above strictly override the appended AGENTS.md rules below. Follow AGENTS.md coding, search, and verification standards inside delegated execution tasks; never let AGENTS.md downgrade a Coordinator/Leader into a solo file-reader or implementer.";
     for a in &bd.agents_md {
         let block = format!("## {}\n{}", a.scope, a.content);
         if a.scope == "Project AGENTS.md" {
+            if !injected_precedence {
+                project_parts.push(precedence_block.to_string());
+                injected_precedence = true;
+            }
             project_parts.push(block);
         } else {
+            if !injected_precedence {
+                global_parts.push(precedence_block.to_string());
+                injected_precedence = true;
+            }
             global_parts.push(block);
         }
     }
@@ -483,17 +420,18 @@ pub fn assemble_static_system_prompt_with_skills(
 /// (aligned with `pi-ai`'s `clampOpenAIPromptCacheKey`). Short keys pass through unchanged;
 /// overlong keys preserve a readable prefix plus a 16-hex-char SHA-256 suffix.
 pub fn clamp_prompt_cache_key(raw: &str) -> String {
+    use sha2::{Digest, Sha256};
     const MAX_LEN: usize = 64;
     if raw.len() <= MAX_LEN {
         return raw.to_string();
     }
-    let digest = crate::codex_oauth_op::sha256(raw.as_bytes());
+    let digest = Sha256::digest(raw.as_bytes());
     let mut hash16 = String::with_capacity(16);
     for b in &digest[..8] {
         use std::fmt::Write;
         let _ = write!(&mut hash16, "{b:02x}");
     }
-    let prefix_budget = MAX_LEN - 1 - hash16.len(); // 47 chars
+    let prefix_budget = MAX_LEN - 1 - hash16.len();
     let prefix: String = raw
         .chars()
         .take(prefix_budget)
@@ -639,35 +577,36 @@ pub fn prune_tool_result_head_tail(
     max_chars: usize,
     spill_path: Option<&str>,
 ) -> String {
-    let header = format!("[tool={tool_name} ok={ok} duration={duration_ms}ms]");
-    let chars: Vec<char> = output.chars().collect();
-    if chars.len() <= max_chars || max_chars < 64 {
-        return format!("{header}\n{output}");
-    }
-    let head_len = (max_chars * 4) / 10;
-    let tail_len = max_chars.saturating_sub(head_len);
-    let omitted = chars.len().saturating_sub(head_len + tail_len);
-    let head: String = chars[..head_len].iter().collect();
-    let tail: String = chars[chars.len() - tail_len..].iter().collect();
-    let spill_note = spill_path
-        .map(|p| format!("; 完整输出已落盘: {p}（可用 read_file 分段读取）"))
-        .unwrap_or_default();
+    crate::wasm_chips::hygiene::prune_tool_result_wasm(
+        tool_name,
+        ok,
+        duration_ms,
+        output,
+        max_chars,
+        spill_path,
+    )
+    .expect("inference-hygiene-chip prune_tool_result succeeds")
+}
+
+pub fn build_compaction_resume_instruction(checkpoint_id: &str, retained_steps: usize) -> String {
     format!(
-        "{header}\n{head}\n\n... [已按保头保尾策略省略中间 {omitted} 字符{spill_note}] ...\n\n{tail}"
+        "<checkpoint-resume checkpointId=\"{checkpoint_id}\" retainedSteps=\"{retained_steps}\">\n前段已压缩到上述 Checkpoint。最近 {retained_steps} 轮按原样保留。请结合交接和后续原始记录，从尚未完成的下一步继续执行原任务，不重复已完成的工作。\n</checkpoint-resume>"
     )
 }
 
-/// Mid-turn Live-Turn compaction instruction (used ONLY when a single active Live Turn exceeds
-/// context budget). Combines DSH's structured sections + Codex continuity rules + HumanAgent's
-/// strict separation between Latest User Directive and Completed Historical Tasks.
+/// The summary request sees the old segment and the previous effective handoff.
 pub fn build_live_turn_compaction_instruction(
     latest_user_directive: &str,
     completed_checkpoints: &[CheckpointData],
 ) -> String {
-    let recent = &completed_checkpoints[completed_checkpoints.len().saturating_sub(5)..];
-    let completed_brief = render_history(recent, recent.len());
+    use crate::status_projection_op::TASK_OUTCOME_CLASSIFICATION_TABLE;
+    let recent = completed_checkpoints.iter().rev().filter(|c| {
+        crate::table_rows::select(TASK_OUTCOME_CLASSIFICATION_TABLE, |row| row.outcome == c.outcome)
+            .is_some_and(|row| !row.is_rejected)
+    }).take(5).collect::<Vec<_>>();
+    let completed_brief = render_references(recent.into_iter().rev(), 0, true);
     format!(
-        "当前单个 Live Turn 上下文过长，正在执行轮内压缩（Live-Turn Compaction）。请将上方本轮对话与工具执行过程压缩为一份结构化交接摘要，严格保留以下 6 个章节（空章节写「无」，不得省略章节，不得调用任何工具）：\n\n\
+        "正在执行轮内压缩（Live-Turn Compaction）。只总结本次提供的前段记录，合并上一份仍有效的交接。后续原始轮次由系统另行接回，不要推测其内容。按以下六节交接，空节写「无」，不得调用工具。\n\n\
          ## 用户最新指令与目标（最高优先级，原样保留核心要求）\n\
          - 原文参考：{latest_user_directive}\n\n\
          ## 历史已完成任务摘要（已收口背景，不重复执行）\n\
@@ -680,7 +619,7 @@ pub fn build_live_turn_compaction_instruction(
          - [严格对齐用户最新指令的剩余缺口与紧接着要执行的单步动作]\n\n\
          ## 关键约束与决策（Critical Context）\n\
          - [重要架构约束、已确认决策、待澄清问题]\n\n\
-         规则：只输出上述结构化摘要，不要提及压缩本身，保留精确路径、符号名、命令、数值与错误原文。"
+         只输出结构化交接。保留影响后续执行的事实、精确路径、符号、命令、关键结果和未解决错误。将有效的 Agent 定向指令标明为协作要求，与用户决定分开。勿抄录历史索引、通知列表或整段对话。"
     )
 }
 
@@ -750,6 +689,116 @@ mod tests {
     }
 
     #[test]
+    fn live_step_split_keeps_complete_batches_and_original_tail() {
+        use budget::{Budget, RotationReason};
+        let message = |role, content| ModelMessage {
+            role, content, images: vec![], tool_calls: vec![], tool_call_id: None,
+        };
+        let mut live = vec![message(MessageRole::User, "original handoff".into())];
+        for n in 1..=100 {
+            let mut assistant = message(MessageRole::Assistant, format!("step-{n}"));
+            let calls = [format!("read-{n}"), format!("inspect-{n}")];
+            assistant.tool_calls = calls.iter().map(|id| ha_types::ToolCall {
+                call_id: id.clone(), name: "read_file".into(),
+                arguments: [("path".into(), serde_json::json!(id))].into(),
+            }).collect();
+            live.push(assistant);
+            for id in calls {
+                let mut result = message(MessageRole::Tool, format!("result {id}"));
+                result.tool_call_id = Some(id);
+                live.push(result);
+            }
+            live.push(message(MessageRole::User, format!("follow-up {n}")));
+        }
+        let budget = Budget::for_window(131072, 0, &[]);
+        let periodic = budget::eval_messages_with_cursor(
+            &budget.policy(1, 20),
+            budget::Stage::Live,
+            budget::TokenCursor::default(),
+            true,
+            1,
+            100,
+            0,
+            &live,
+            None,
+        )
+        .unwrap();
+        assert_eq!(periodic.action, budget::PlanAction::RotateCheckpoint);
+        assert_eq!(
+            periodic.reason,
+            Some(RotationReason::PeriodicStepInterval)
+        );
+        let split_idx = periodic.retain_from_idx.unwrap();
+        assert_eq!(split_idx, 321);
+        let (summary, retained) = live.split_at(split_idx);
+        assert!(!has_unpaired_tool_calls(summary) && !has_unpaired_tool_calls(retained));
+        assert_eq!(retained[0].content, "step-81");
+        assert_eq!(
+            retained.iter().filter(|m| m.role == MessageRole::Assistant).count(),
+            20
+        );
+        let noop = budget::eval_messages_with_cursor(
+            &budget.policy(1, 20),
+            budget::Stage::Live,
+            budget::TokenCursor::default(),
+            true,
+            0,
+            20,
+            0,
+            retained,
+            None,
+        )
+        .unwrap();
+        assert_eq!(noop.action, budget::PlanAction::Send);
+        let all = budget::eval_messages_with_cursor(
+            &budget.policy(1, 0),
+            budget::Stage::Live,
+            budget::TokenCursor::default(),
+            true,
+            1,
+            100,
+            0,
+            &live,
+            None,
+        )
+        .unwrap();
+        assert_eq!(all.action, budget::PlanAction::RotateCheckpoint);
+        assert_eq!(all.retain_from_idx, Some(live.len()));
+        // Exact trigger is excluded under threshold pressure: only the newest full batch fits.
+        let last_two = &live[live.len() - 8..];
+        let base = budget.trigger - (budget.tokens(last_two) - budget.tokens(&[]));
+        let short = budget::eval_messages_with_cursor(
+            &budget.policy(0, 20),
+            budget::Stage::Folded,
+            budget::TokenCursor::default(),
+            true,
+            0,
+            0,
+            base,
+            retained,
+            None,
+        )
+        .unwrap();
+        assert_eq!(short.action, budget::PlanAction::RotateCheckpoint);
+        let short_idx = short.retain_from_idx.unwrap();
+        assert_eq!(&retained[short_idx..], &last_two[4..]);
+        let one = budget::eval_messages_with_cursor(
+            &budget.policy(0, 20),
+            budget::Stage::Folded,
+            budget::TokenCursor::default(),
+            true,
+            0,
+            0,
+            budget.trigger,
+            &retained[short_idx..],
+            None,
+        )
+        .unwrap();
+        assert_eq!(one.action, budget::PlanAction::RotateCheckpoint);
+        assert_eq!(one.retain_from_idx, Some(retained[short_idx..].len()));
+    }
+
+    #[test]
     fn live_turn_compaction_separates_latest_directive_and_completed_tasks() {
         let ckpt = CheckpointData {
             checkpoint_id: "ckpt-prev".into(),
@@ -762,11 +811,18 @@ mod tests {
             compressed: None,
             recovery_state: None,
         };
-        let prompt = build_live_turn_compaction_instruction("请立即修复最新请求的压缩问题", &[ckpt]);
+        let active = CheckpointData {
+            checkpoint_id: "ckpt-current".into(),
+            outcome: "continued".into(),
+            title: "尚未结束的任务".into(),
+            ..ckpt.clone()
+        };
+        let prompt = build_live_turn_compaction_instruction("请立即修复最新请求的压缩问题", &[ckpt, active]);
         assert!(prompt.contains("用户最新指令与目标"));
         assert!(prompt.contains("请立即修复最新请求的压缩问题"));
         assert!(prompt.contains("历史已完成任务摘要"));
         assert!(prompt.contains("ref:ckpt-prev"));
+        assert!(!prompt.contains("ref:ckpt-current"), "active handoff is not a completed assignment");
         assert!(prompt.contains("未完成事项与下一步"));
     }
 
@@ -910,6 +966,13 @@ mod tests {
             idx_role_a < idx_proj_a,
             "cwd-independent role prompt must precede project-specific AGENTS.md (pi-style layering)"
         );
+        let idx_prec_a = p_a
+            .find("## Workspace Instructions Precedence")
+            .expect("precedence header present");
+        assert!(
+            idx_role_a < idx_prec_a && idx_prec_a < idx_proj_a,
+            "precedence header must appear after role prompt and before appended AGENTS.md"
+        );
         let role_end_a = idx_role_a + "ROLE_PROMPT_PLANNER".len();
         let role_end_b = p_b.find("ROLE_PROMPT_PLANNER").unwrap() + "ROLE_PROMPT_PLANNER".len();
         assert_eq!(
@@ -938,10 +1001,10 @@ mod tests {
         let k_exp_1 = build_prompt_cache_key(Some("proj-a"), ConsoleAgentRole::Explicit, None, "turn", None);
         let k_exp_2 = build_prompt_cache_key(Some("proj-a"), ConsoleAgentRole::Explicit, None, "turn", None);
         let k_imp = build_prompt_cache_key(Some("proj-a"), ConsoleAgentRole::Implicit, None, "turn", None);
-        let k_plan = build_prompt_cache_key(
+        let k_aud = build_prompt_cache_key(
             Some("proj-a"),
             ConsoleAgentRole::Implicit,
-            Some(SubagentRole::Planner),
+            Some(SubagentRole::Auditor),
             "turn",
             None,
         );
@@ -980,7 +1043,7 @@ mod tests {
         assert_eq!(k_exp_1, k_exp_2);
         assert_eq!(k_exp_1, "ha-proj-proj-a-explicit");
         assert_eq!(k_imp, "ha-proj-proj-a-implicit");
-        assert_eq!(k_plan, "ha-proj-proj-a-planner");
+        assert_eq!(k_aud, "ha-proj-proj-a-auditor");
         assert_eq!(k_rev, "ha-proj-proj-a-reviewer");
         assert_eq!(k_intake, "ha-proj-proj-a-intake-explicit");
         assert_eq!(k_global, format!("ha-proj-{}-ceo", ha_types::DEFAULT_GLOBAL_PROJECT_ID));
@@ -989,8 +1052,8 @@ mod tests {
         assert_eq!(k_task_w2, "ha-task-task-22222222-worker");
         assert_ne!(k_task_w1_a, k_task_w2, "concurrent tasks in same project must not thrash each other's KV cache");
         assert_ne!(k_exp_1, k_imp);
-        assert_ne!(k_imp, k_plan);
-        assert_ne!(k_plan, k_rev);
+        assert_ne!(k_imp, k_aud);
+        assert_ne!(k_aud, k_rev);
         assert_ne!(k_exp_1, k_intake);
     }
 

@@ -145,7 +145,11 @@ pub fn build_daemon_meta(runtime: &KernelRuntime, auth: &dyn AuthPolicy, headles
         "activeCeoNodeId": cluster.active_ceo_node_id,
         "ceoUrl": runtime.configured_ceo_url(),
         "advertiseUrl": adv,
-        "candidateEndpoints": detect_host_candidate_endpoints(adv.as_deref(), port),
+        "candidateEndpoints": runtime.cached_host_candidate_endpoints(
+            adv.as_deref(),
+            port,
+            detect_host_candidate_endpoints,
+        ),
         "acp": {
             "protocolVersion": ACP_PROTOCOL_VERSION,
             "httpEndpoint": "/acp",

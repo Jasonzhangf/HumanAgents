@@ -14,7 +14,6 @@ pub mod boot_fsm_op;
 pub mod bug_fsm_op;
 pub mod circuit_fsm_op;
 pub mod cluster_lease_fsm_op;
-pub mod dag_engine;
 pub mod design_fsm_op;
 pub mod dispatch_policy_op;
 pub mod edge_state_fsm_op;
@@ -67,8 +66,8 @@ pub use boot_fsm_op::{
 };
 pub use bug_fsm_op::{
     enabled_bug_operations, evaluate_bug_dispatch_gate, evaluate_bug_transition, is_bug_op_enabled,
-    reconcile_projected_bug_status, validate_bug_close_no_active_tickets, BugDispatchGateFacts,
-    BugDispatchGatePhase, BugDispatchGateRule, BugOp, BugTransitionPlan, BUG_DISPATCH_GATE_TABLE,
+    validate_bug_close_no_active_tickets, BugDispatchGateFacts, BugDispatchGatePhase,
+    BugDispatchGateRule, BugOp, BugTransitionPlan, BUG_DISPATCH_GATE_TABLE,
 };
 pub use circuit_fsm_op::{enabled_circuit_operations, evaluate_circuit_transition, CircuitOp};
 pub use cluster_lease_fsm_op::{
@@ -89,8 +88,8 @@ pub use dispatch_policy_op::{
     ArchiveRequirement, CanonicalDispatchKind, DispatchBugFact, DispatchPurposePolicyRow,
     DispatchResponseRow, DispatchReviewPolicy, RequestedSwarmRole, SubagentRoleDispatchRow,
     SwarmDispatchAdmissionRow, SwarmSendTaskAction, SwarmTopologyRoute, TaskKindDispatchRow,
-    DISPATCH_PURPOSE_POLICY_TABLE, DISPATCH_RESPONSE_TABLE, MAX_ACTIVE_CHILDREN_PER_TASK,
-    MAX_TASK_DERIVATION_DEPTH, SUBAGENT_ROLE_DISPATCH_TABLE, SWARM_DISPATCH_ADMISSION_TABLE,
+    DISPATCH_PURPOSE_POLICY_TABLE, DISPATCH_RESPONSE_TABLE, SUBAGENT_ROLE_DISPATCH_TABLE,
+    SWARM_DISPATCH_ADMISSION_TABLE,
 };
 pub use edge_state_fsm_op::{
     enabled_browser_arbitrator_ops, enabled_gateway_lifecycle_ops, enabled_patrol_event_ops,
@@ -100,9 +99,8 @@ pub use edge_state_fsm_op::{
 };
 pub use error_fsm_op::{
     classify_error_kind, enabled_error_operations, evaluate_retry_policy,
-    evaluate_terminal_escalation, evaluate_tool_failure_breaker, is_provider_error,
-    ErrorHandlingState, ErrorKind, ErrorOp, ErrorRetryDecision, TerminalEscalationInput,
-    TerminalEscalationMode, TerminalEscalationPlan, ToolFailureDecision,
+    evaluate_terminal_escalation, is_provider_error, ErrorHandlingState, ErrorKind, ErrorOp,
+    ErrorRetryDecision, TerminalEscalationInput, TerminalEscalationMode, TerminalEscalationPlan,
     DESIGN_MAX_4XX_RETRY_ATTEMPTS, DESIGN_MAX_RETRY_ATTEMPTS, MAX_CONSECUTIVE_TOOL_FAILURES,
 };
 pub use inbox_fsm_op::{
@@ -184,10 +182,6 @@ pub use stall_watchdog_op::{
     STALL_CANDIDATE_ELIGIBILITY_TABLE, STALL_PROGRESS_EVENT_TABLE, ZOMBIE_COORD_MAX_WAKES,
     ZOMBIE_NON_BLOCKED_RECOVERY_TABLE,
 };
-pub use dag_engine::{
-    dag_next, execute_dag_sync, export_dag_json, export_dag_mermaid, validate_dag_table, DagEdge,
-    DagNodeMeta, DagTable,
-};
 pub use runtime_policy_dag::{
     authorize_policy_table_mutation, export_effective_policy_table_json,
     export_runtime_dag_tables_json, resolve_effective_approval_route,
@@ -195,16 +189,8 @@ pub use runtime_policy_dag::{
     resolve_effective_role_sandbox_unrestricted_for_project,
     resolve_effective_write_scope_extends_sandbox,
     resolve_effective_write_scope_extends_sandbox_for_project, validate_project_policy_override,
-    validate_runtime_policy_override, AgentTaskDispatchBranch, AgentTaskDispatchNode,
-    ApprovalRouteOverrideRule, BugLifecycleBranch, BugLifecycleNode, EscalationTriageBranch,
-    EscalationTriageNode, LiveStreamStepBranch, LiveStreamStepNode, MemoryApprovalSettlementBranch, MemoryApprovalSettlementNode, QqbotInboundDispatchBranch, QqbotInboundDispatchNode, PolicyMutationScope, ProjectPolicyOverride, ReviewAcceptanceGateBranch,
-    ReviewAcceptanceGateNode, RuntimePolicyTableOverride, TaskCreateBranch, TaskCreateNode,
-    TaskMutateBranch, TaskMutateNode, TaskWakeupBranch, TaskWakeupNode, TicketLifecycleBranch,
-    TicketLifecycleNode, ToolExecGateBranch, ToolExecGateNode, WatchdogAnomalySweepBranch,
-    WatchdogAnomalySweepNode, WorkspaceCreateBranch, WorkspaceCreateNode, AGENT_TASK_DISPATCH_DAG,
-    BUG_LIFECYCLE_DAG, ESCALATION_TRIAGE_DAG, LIVE_STREAM_STEP_DAG, MEMORY_APPROVAL_SETTLEMENT_DAG, QQBOT_INBOUND_DISPATCH_DAG, REVIEW_ACCEPTANCE_GATE_DAG,
-    TASK_CREATE_DISPATCH_DAG, TASK_MUTATE_DAG, TASK_WAKEUP_DAG, TICKET_LIFECYCLE_DAG,
-    TOOL_EXEC_GATE_DAG, WATCHDOG_ANOMALY_SWEEP_DAG, WORKSPACE_CREATE_DAG,
+    validate_runtime_policy_override, ApprovalRouteOverrideRule, PolicyMutationScope,
+    ProjectPolicyOverride, RuntimePolicyTableOverride,
 };
 pub use table_engine::{
     table_enabled_operations, table_evaluate_transition, table_is_op_enabled,
@@ -213,8 +199,8 @@ pub use table_engine::{
 pub use task_fsm_op::{
     classify_task_lifecycle_state, effective_execution_holder, effective_runtime_slot,
     enabled_task_operations, evaluate_task_stage_update, evaluate_task_transition,
-    is_task_op_enabled, resolve_and_validate_execution_lease, validate_lease_write_authority,
-    LeaseAuthorization, TaskLifecycleState, TaskOp, TaskOpContext, TaskTransitionPlan,
+    is_task_op_enabled, resolve_execution_holder_authority, validate_write_scope_authority,
+    ExecutionHolderAuthority, TaskLifecycleState, TaskOp, TaskOpContext, TaskTransitionPlan,
 };
 pub use ticket_fsm_op::{
     apply_ticket_journal_entry, classify_ticket_dispatch_kind, default_task_kind_for_ticket,

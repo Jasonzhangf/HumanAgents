@@ -1,0 +1,2749 @@
+//! S11 Project Center Read-Model `CompositeChip` Circuits (`S11_PROJECTION`).
+//!
+//! Pure, zero-async, zero-IO `#[appsdk_chip_compiler::compile_chips(typed)]` pipelines
+//! replacing the 2,046-line procedural `project_center_data` assembly in `ha-runtime`:
+//! 1. `S11ProjectOverview`: `IndexProjectTaskTopology -> AdjudicateOverviewAndDeliverables`
+//! 2. `S11MemberDualStatus`: `AggregateManagementMemberLoad -> RankExecutionMemberDualStatus`
+//! 3. `S11ExecutionGraph`: `SynthesizeDecompositionAndDepEdges -> ComputeCriticalPathAndAuditOverlay`
+//!
+//! All three circuits share a cold `&ProjectCenterReadContext` whose single-pass $O(V + E)$
+//! `IndexedProjectTopology` is memoized once via `OnceLock`, eliminating multi-pass full-table
+//! clones and scans across `Overview`, `Board`, `Members`, and `Graph`.
+
+use crate::dag_sched_op::{
+    evaluate_dependency_wait_edge_in_scope, resolve_dependency_recovery_owner, DependencyReadiness,
+    DependencyWaitReason,
+};
+use crate::fsm::{lookup_dispatch_purpose_policy, EnabledOp, TaskOp};
+use crate::subjects::s11_projection::s11_dead_upstream_audit_projection;
+use crate::project_center_op::{
+    abstract_graph_semantic_summary, abstract_graph_semantic_title, compute_graph_critical_path,
+    evaluate_graph_critical_node_weight, evaluate_graph_edge_visual_kind,
+    evaluate_graph_local_dep_status, evaluate_graph_socket_state,
+    evaluate_graph_tree_global_status, evaluate_member_business_status,
+    evaluate_member_runtime_status, evaluate_project_goal_stage, evaluate_task_needs_attention,
+    resolve_graph_semantic_role, task_has_ever_run, GraphCriticalEdgeInput,
+    GraphCriticalNodeInput, GraphEdgeVisualFacts, GraphLocalDepStatusFacts,
+    GraphSocketStateFacts, GraphTreeGlobalStatusFacts, MemberBusinessStatus,
+    MemberBusinessStatusFacts, MemberRuntimeStatus, MemberRuntimeStatusFacts,
+    ProjectCenterBoardColumn, ProjectGoalStageFacts, TaskNeedsAttentionFacts,
+    TaskNeedsAttentionKind,
+};
+use appsdk_chip_compiler::compile_chips;
+use ha_types::{
+    is_global_project, AgentRuntimeStatus, ApprovalKind, ConsoleAgentRole,
+    DeadUpstreamAuditProjectionContext, DeadUpstreamAuditProjectionRequest, DeliveryOutcome,
+    DesignSession, DesignSessionStatus, PlanStepStatus, SubagentRole, TaskSnapshot, TaskStage,
+    TaskStatus, DEFAULT_CEO_AGENT_KEY,
+};
+use pipeline_runtime::ontology::{Chip, CompositeChip, Effect, StaticChain};
+use serde_json::{json, Value};
+use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
+use std::sync::OnceLock;
+
+// ---------------------------------------------------------------------------
+// 1. Shared Pure Upstream-Dependency & Dead-Upstream Audit Evaluators
+// ---------------------------------------------------------------------------
+
+#[derive(Debug, Clone)]
+pub struct EvaluatedUpstreamDeps {
+    pub has_unsatisfied_dep: bool,
+    pub waiting_reason: Option<String>,
+    pub dead_producer: bool,
+    pub recovery_owner: Option<String>,
+    pub dead_dep_ids: Vec<String>,
+    pub edge_meta: Vec<(String, bool, Option<String>)>,
+}
+
+fn downstream_awaits_upstream(s: &TaskSnapshot) -> bool {
+    s.stage != Some(TaskStage::Closed)
+        && (!s.status.is_terminal()
+            || (s.status == TaskStatus::Failed
+                && s.error.as_ref().is_some_and(|e| {
+                    matches!(
+                        e.code.as_str(),
+                        "upstream_dependency_unrecoverable_no_producer"
+                            | "upstream_dependency_failed"
+                    )
+                })))
+}
+
+pub fn wait_reason_label_zh(reason: DependencyWaitReason) -> Option<&'static str> {
+    match reason {
+        DependencyWaitReason::None => None,
+        DependencyWaitReason::AwaitingUpstreamSubmission => Some("等待前置任务提交结果"),
+        DependencyWaitReason::AwaitingManagerAcceptance => Some("等待前置任务通过验收"),
+        DependencyWaitReason::AwaitingVerifiedClosure => {
+            Some("等待前置任务完成独立审查并结案")
+        }
+        DependencyWaitReason::UpstreamFailedOrStopped => {
+            Some("前置任务已失败或停止，需恢复处理")
+        }
+        DependencyWaitReason::UpstreamTerminalWithoutProducer => {
+            Some("前置任务已结束但无有效产出（无存活生产者）")
+        }
+    }
+}
+
+pub fn evaluate_task_upstream_deps(
+    s: &TaskSnapshot,
+    snaps_by_id: &HashMap<String, TaskSnapshot>,
+    has_live_non_reviewer_child: bool,
+    boot_check: bool,
+) -> EvaluatedUpstreamDeps {
+    let awaits_upstream = downstream_awaits_upstream(s);
+    let mut has_unsatisfied_dep = has_live_non_reviewer_child;
+    let mut waiting_reason: Option<String> = None;
+    let mut dead_producer = false;
+    let mut recovery_owner: Option<String> = None;
+    let mut dead_dep_ids = Vec::new();
+    let mut edge_meta = Vec::with_capacity(s.depends_on.len());
+
+    for dep_id in &s.depends_on {
+        let req = s
+            .dependency_requirements
+            .get(dep_id)
+            .copied()
+            .unwrap_or_default();
+        let dep_snap = snaps_by_id.get(dep_id);
+        match evaluate_dependency_wait_edge_in_scope(dep_snap, req, snaps_by_id) {
+            Ok(p) => {
+                let sat = p.readiness == DependencyReadiness::Satisfied;
+                let reason_str = wait_reason_label_zh(p.wait_reason).map(ToString::to_string);
+                edge_meta.push((dep_id.clone(), sat, reason_str.clone()));
+                if awaits_upstream {
+                    if !sat {
+                        has_unsatisfied_dep = true;
+                        if waiting_reason.is_none() {
+                            waiting_reason = reason_str;
+                        }
+                    }
+                    if p.requires_explicit_failure_recovery {
+                        dead_producer = true;
+                        dead_dep_ids.push(dep_id.clone());
+                        if recovery_owner.is_none() {
+                            if let Ok((_, owner)) = resolve_dependency_recovery_owner(dep_snap, s) {
+                                recovery_owner = Some(owner);
+                            }
+                        }
+                    }
+                }
+            }
+            Err(err) => {
+                let msg = if boot_check {
+                    "依赖状态异常".to_owned()
+                } else {
+                    format!("依赖状态异常：{err}")
+                };
+                edge_meta.push((dep_id.clone(), false, Some(msg.clone())));
+                if awaits_upstream {
+                    has_unsatisfied_dep = true;
+                    dead_producer = true;
+                    dead_dep_ids.push(dep_id.clone());
+                    if waiting_reason.is_none() {
+                        waiting_reason = Some(msg);
+                    }
+                }
+            }
+        }
+    }
+
+    EvaluatedUpstreamDeps {
+        has_unsatisfied_dep,
+        waiting_reason,
+        dead_producer,
+        recovery_owner,
+        dead_dep_ids,
+        edge_meta,
+    }
+}
+
+pub fn role_label_for_task(snap: &TaskSnapshot) -> &'static str {
+    match snap.subagent_role {
+        Some(SubagentRole::Worker) => "worker",
+        Some(SubagentRole::Reviewer) => "reviewer",
+        Some(SubagentRole::Auditor) => "auditor",
+        None => {
+            let key = snap
+                .current_owner
+                .as_deref()
+                .or(snap.agent_key.as_deref())
+                .unwrap_or("");
+            match ConsoleAgentRole::from_agent_key(key) {
+                ConsoleAgentRole::Ceo => "ceo",
+                ConsoleAgentRole::Explicit => "explicit",
+                ConsoleAgentRole::Implicit => "implicit",
+                ConsoleAgentRole::Patrol => "patrol",
+                ConsoleAgentRole::Memory => "memory",
+                ConsoleAgentRole::Auditor => "auditor",
+            }
+        }
+    }
+}
+
+pub fn build_activity_feed(snap: &TaskSnapshot) -> Vec<Value> {
+    let mut feed: Vec<Value> = Vec::new();
+    if !snap.created_at.trim().is_empty() {
+        feed.push(json!({
+            "ts": snap.created_at,
+            "kind": "created",
+            "label": "任务创建",
+            "summary": snap.title,
+        }));
+    }
+    for ckpt in snap.checkpoints.iter().rev().take(5).rev() {
+        feed.push(json!({
+            "ts": ckpt.created_at,
+            "kind": "checkpoint",
+            "label": if ckpt.outcome == "succeeded" { "阶段提交" } else { "阶段记录" },
+            "summary": ckpt.summary.chars().take(180).collect::<String>(),
+        }));
+    }
+    if snap.checkpoints.is_empty() {
+        if let Some(ckpt) = snap.checkpoint.as_ref() {
+            feed.push(json!({
+                "ts": ckpt.created_at,
+                "kind": "checkpoint",
+                "label": if ckpt.outcome == "succeeded" { "阶段提交" } else { "阶段记录" },
+                "summary": ckpt.summary.chars().take(180).collect::<String>(),
+            }));
+        }
+    }
+    for rec in snap.review_receipts.iter().rev().take(3).rev() {
+        feed.push(json!({
+            "ts": rec.issued_at,
+            "kind": "review",
+            "label": if rec.verdict == "ok" { "审查通过" } else { "审查打回" },
+            "summary": rec.summary.chars().take(180).collect::<String>(),
+        }));
+    }
+    if let Some(note) = snap
+        .progress_note
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+    {
+        feed.push(json!({
+            "ts": snap.updated_at,
+            "kind": "progress",
+            "label": "最新进展",
+            "summary": note.chars().take(180).collect::<String>(),
+        }));
+    }
+    if feed.len() > 10 {
+        feed = feed.split_off(feed.len() - 10);
+    }
+    feed
+}
+
+// ---------------------------------------------------------------------------
+// 2. Cold Context, Single-Pass Topology Memo & Compact Hot Input Ports
+// ---------------------------------------------------------------------------
+
+/// One project task enriched with pure effective status and runtime statistics.
+#[derive(Debug, Clone)]
+pub struct ProjectCenterTaskEntry {
+    pub snapshot: TaskSnapshot,
+    pub runtime_status: AgentRuntimeStatus,
+    pub semantic_stage: String,
+    pub waiting_on_timer: bool,
+    pub provider_id: Option<String>,
+    pub model: Option<String>,
+    pub total_tokens: u64,
+    pub last_step_label: Option<String>,
+    pub last_activity_at: String,
+    pub available_operations: Vec<EnabledOp<TaskOp>>,
+    pub awaits_review: bool,
+    pub center_column: ProjectCenterBoardColumn,
+    pub inference_paused: bool,
+    pub approver_live: Option<bool>,
+    pub approver_paused: bool,
+}
+
+impl ProjectCenterTaskEntry {
+    pub fn current_progress(&self) -> String {
+        let s = &self.snapshot;
+        if let Some(step) = s
+            .plan_steps
+            .iter()
+            .find(|st| st.status == PlanStepStatus::InProgress)
+        {
+            if !step.title.trim().is_empty() {
+                return step.title.trim().to_string();
+            }
+        }
+        if let Some(note) = s.progress_note.as_deref().map(str::trim).filter(|v| !v.is_empty()) {
+            return note.to_string();
+        }
+        if let Some(lbl) = self
+            .last_step_label
+            .as_deref()
+            .map(str::trim)
+            .filter(|v| !v.is_empty())
+        {
+            return lbl.to_string();
+        }
+        if let Some(ckpt) = s.checkpoint.as_ref() {
+            let sum = ckpt.summary.trim();
+            if !sum.is_empty() {
+                return sum.chars().take(140).collect();
+            }
+        }
+        self.semantic_stage.clone()
+    }
+}
+
+#[derive(Debug, Clone)]
+pub struct ComputedProjectTaskFacts {
+    pub board_col: ProjectCenterBoardColumn,
+    pub business_status: MemberBusinessStatus,
+    pub runtime_status: MemberRuntimeStatus,
+    pub waiting_reason: Option<String>,
+    pub dead_producer: bool,
+    pub recovery_owner: Option<String>,
+    pub report_path: Option<String>,
+}
+
+/// Deterministic single-pass $O(V + E)$ project task topology shared across all S11 chips.
+#[derive(Debug, Clone)]
+pub struct IndexedProjectTopology {
+    pub index_by_id: HashMap<String, usize>,
+    pub children_by_parent: HashMap<String, Vec<String>>,
+    pub dependents_by_dep: HashMap<String, Vec<String>>,
+    pub computed: HashMap<String, ComputedProjectTaskFacts>,
+    pub dep_edges_meta: HashMap<(String, String), (bool, Option<String>)>,
+    pub root_indices: Vec<usize>,
+    pub active_root_indices: Vec<usize>,
+    pub historical_root_indices: Vec<usize>,
+    pub leader_by_root: HashMap<String, (String, bool)>,
+    pub leaders_json: Vec<Value>,
+    pub scoped_ids: HashSet<String>,
+    pub scoped_indices: Vec<usize>,
+}
+
+/// Cold read-only context shared across `S11ProjectOverview`, `S11MemberDualStatus`,
+/// and `S11ExecutionGraph` (`&C`).
+#[derive(Debug)]
+pub struct ProjectCenterReadContext {
+    pub project_id: String,
+    pub project_name: String,
+    pub default_explicit: String,
+    pub default_implicit: String,
+    pub viewer_agent_key: String,
+    pub root_filter: Option<String>,
+    pub boot_check: bool,
+    pub history_limit: usize,
+    pub history_offset: usize,
+    pub done_limit: usize,
+    pub done_offset: usize,
+    pub deliverables_limit: usize,
+    pub active_set: HashSet<String>,
+    pub agent_live_map: HashMap<String, bool>,
+    pub tasks: Vec<ProjectCenterTaskEntry>,
+    pub snaps_by_id: HashMap<String, TaskSnapshot>,
+    pub design_sessions: Vec<DesignSession>,
+    pub requirements_goal_probe: Option<(String, String)>,
+    pub deliverables_by_task_id: HashMap<String, (Option<String>, bool)>,
+    topology_memo: OnceLock<IndexedProjectTopology>,
+}
+
+impl ProjectCenterReadContext {
+    #[allow(clippy::too_many_arguments)]
+    pub fn new(
+        project_id: String,
+        project_name: String,
+        viewer_agent_key: String,
+        root_filter: Option<String>,
+        boot_check: bool,
+        history_limit: usize,
+        history_offset: usize,
+        done_limit: usize,
+        done_offset: usize,
+        deliverables_limit: usize,
+        active_set: HashSet<String>,
+        agent_live_map: HashMap<String, bool>,
+        tasks: Vec<ProjectCenterTaskEntry>,
+        design_sessions: Vec<DesignSession>,
+        requirements_goal_probe: Option<(String, String)>,
+    ) -> Self {
+        let default_explicit = if is_global_project(&project_id) {
+            DEFAULT_CEO_AGENT_KEY.to_string()
+        } else {
+            ha_types::default_explicit_agent_for_project(&project_id)
+        };
+        let default_implicit = if is_global_project(&project_id) {
+            DEFAULT_CEO_AGENT_KEY.to_string()
+        } else {
+            ha_types::default_implicit_agent_for_project(&project_id)
+        };
+        let snaps_by_id: HashMap<String, TaskSnapshot> = tasks
+            .iter()
+            .map(|t| (t.snapshot.task_id.clone(), t.snapshot.clone()))
+            .collect();
+        Self {
+            project_id,
+            project_name,
+            default_explicit,
+            default_implicit,
+            viewer_agent_key,
+            root_filter,
+            boot_check,
+            history_limit,
+            history_offset,
+            done_limit,
+            done_offset,
+            deliverables_limit,
+            active_set,
+            agent_live_map,
+            tasks,
+            snaps_by_id,
+            design_sessions,
+            requirements_goal_probe,
+            deliverables_by_task_id: HashMap::new(),
+            topology_memo: OnceLock::new(),
+        }
+    }
+
+    pub fn indexed_topology(&self) -> &IndexedProjectTopology {
+        self.topology_memo
+            .get_or_init(|| build_indexed_project_topology(self))
+    }
+
+    /// Purely computes the exact subset of `(task_id, report_path)` entries whose deliverable
+    /// body is visible on the requested page (`recentDeliverables` and/or `Board` columns),
+    /// avoiding disk/journal deliverable probes on off-page or unrequested sections.
+    pub fn visible_deliverable_targets(
+        &self,
+        need_overview: bool,
+        need_board: bool,
+    ) -> Vec<(String, Option<String>)> {
+        if !need_overview && !need_board {
+            return Vec::new();
+        }
+        let topo = self.indexed_topology();
+        let mut wanted: HashMap<String, Option<String>> = HashMap::new();
+
+        if need_overview {
+            let mut candidates: Vec<&ProjectCenterTaskEntry> = self
+                .tasks
+                .iter()
+                .filter(|pt| {
+                    pt.snapshot.status == TaskStatus::Succeeded
+                        || pt.snapshot.delivery_outcome == Some(DeliveryOutcome::VerifiedDelivered)
+                })
+                .collect();
+            candidates.sort_by(|a, b| {
+                let a_ver =
+                    a.snapshot.delivery_outcome == Some(DeliveryOutcome::VerifiedDelivered);
+                let b_ver =
+                    b.snapshot.delivery_outcome == Some(DeliveryOutcome::VerifiedDelivered);
+                let a_ts = a
+                    .snapshot
+                    .closed_at
+                    .as_deref()
+                    .unwrap_or(&a.snapshot.updated_at);
+                let b_ts = b
+                    .snapshot
+                    .closed_at
+                    .as_deref()
+                    .unwrap_or(&b.snapshot.updated_at);
+                b_ver
+                    .cmp(&a_ver)
+                    .then_with(|| b_ts.cmp(a_ts))
+                    .then_with(|| a.snapshot.task_id.cmp(&b.snapshot.task_id))
+            });
+            for pt in candidates.into_iter().take(self.deliverables_limit) {
+                let rp = topo
+                    .computed
+                    .get(&pt.snapshot.task_id)
+                    .and_then(|c| c.report_path.clone());
+                wanted.insert(pt.snapshot.task_id.clone(), rp);
+            }
+        }
+
+        if need_board {
+            let mut done_entries: Vec<&ProjectCenterTaskEntry> = Vec::new();
+            for &idx in &topo.scoped_indices {
+                let pt = &self.tasks[idx];
+                let cf = &topo.computed[&pt.snapshot.task_id];
+                if cf.board_col == ProjectCenterBoardColumn::Done {
+                    done_entries.push(pt);
+                } else {
+                    wanted.insert(pt.snapshot.task_id.clone(), cf.report_path.clone());
+                }
+            }
+            done_entries.sort_by(|a, b| {
+                let a_ts = a
+                    .snapshot
+                    .closed_at
+                    .as_deref()
+                    .unwrap_or(&a.snapshot.updated_at);
+                let b_ts = b
+                    .snapshot
+                    .closed_at
+                    .as_deref()
+                    .unwrap_or(&b.snapshot.updated_at);
+                b_ts.cmp(a_ts)
+                    .then_with(|| a.snapshot.task_id.cmp(&b.snapshot.task_id))
+            });
+            for pt in done_entries
+                .into_iter()
+                .skip(self.done_offset)
+                .take(self.done_limit)
+            {
+                let rp = topo
+                    .computed
+                    .get(&pt.snapshot.task_id)
+                    .and_then(|c| c.report_path.clone());
+                wanted.insert(pt.snapshot.task_id.clone(), rp);
+            }
+        }
+
+        wanted.into_iter().collect()
+    }
+}
+
+fn is_unfinished_task(s: &TaskSnapshot) -> bool {
+    s.stage != Some(TaskStage::Closed) && !s.status.is_terminal()
+}
+
+fn collect_subtree_ids_from_map(
+    start_id: &str,
+    index_by_id: &HashMap<String, usize>,
+    children_by_parent: &HashMap<String, Vec<String>>,
+) -> Vec<String> {
+    let mut visited: HashSet<String> = HashSet::new();
+    let mut order: Vec<String> = Vec::new();
+    let mut q: VecDeque<String> = VecDeque::new();
+    if index_by_id.contains_key(start_id) {
+        visited.insert(start_id.to_string());
+        q.push_back(start_id.to_string());
+    }
+    while let Some(cur) = q.pop_front() {
+        if let Some(kids) = children_by_parent.get(&cur) {
+            for kid in kids {
+                if visited.insert(kid.clone()) {
+                    q.push_back(kid.clone());
+                }
+            }
+        }
+        order.push(cur);
+    }
+    order
+}
+
+fn latest_report_path_in_context(
+    snap: &TaskSnapshot,
+    children_by_parent: &HashMap<String, Vec<String>>,
+    index_by_id: &HashMap<String, usize>,
+    tasks: &[ProjectCenterTaskEntry],
+) -> Option<String> {
+    if let Some(rp) = snap.review_receipts.iter().rev().find_map(|r| {
+        r.report_path
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+    }) {
+        return Some(rp.to_string());
+    }
+    if let Some(kids) = children_by_parent.get(&snap.task_id) {
+        for kid_id in kids {
+            if let Some(&idx) = index_by_id.get(kid_id) {
+                if let Some(rp) = tasks[idx]
+                    .snapshot
+                    .review_receipts
+                    .iter()
+                    .rev()
+                    .find_map(|r| {
+                        r.report_path
+                            .as_deref()
+                            .map(str::trim)
+                            .filter(|s| !s.is_empty())
+                    })
+                {
+                    return Some(rp.to_string());
+                }
+            }
+        }
+    }
+    None
+}
+
+fn resolve_leader_in_context(
+    root: &TaskSnapshot,
+    default_explicit: &str,
+    children_by_parent: &HashMap<String, Vec<String>>,
+    index_by_id: &HashMap<String, usize>,
+    tasks: &[ProjectCenterTaskEntry],
+) -> String {
+    if let Some(explicit_leader) = root
+        .leader_agent_key
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+    {
+        return explicit_leader.to_string();
+    }
+    let root_owner = root
+        .current_owner
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty() && *s != "user")
+        .or_else(|| {
+            root.agent_key
+                .as_deref()
+                .map(str::trim)
+                .filter(|s| !s.is_empty() && *s != "user")
+        })
+        .unwrap_or(default_explicit);
+    let root_role = ConsoleAgentRole::from_agent_key(root_owner);
+    if matches!(root_role, ConsoleAgentRole::Explicit | ConsoleAgentRole::Ceo) {
+        if let Some(kids) = children_by_parent.get(&root.task_id) {
+            for kid_id in kids {
+                if let Some(&idx) = index_by_id.get(kid_id) {
+                    let kid = &tasks[idx].snapshot;
+                    let kid_key = kid
+                        .agent_key
+                        .as_deref()
+                        .or(kid.current_owner.as_deref())
+                        .unwrap_or("");
+                    if ConsoleAgentRole::from_agent_key(kid_key) == ConsoleAgentRole::Implicit {
+                        return kid_key.to_string();
+                    }
+                }
+            }
+        }
+    }
+    root_owner.to_string()
+}
+
+fn build_indexed_project_topology(ctx: &ProjectCenterReadContext) -> IndexedProjectTopology {
+    let mut index_by_id: HashMap<String, usize> = HashMap::with_capacity(ctx.tasks.len());
+    let mut children_by_parent: HashMap<String, Vec<String>> = HashMap::new();
+    let mut dependents_by_dep: HashMap<String, Vec<String>> = HashMap::new();
+
+    for (idx, pt) in ctx.tasks.iter().enumerate() {
+        let tid = &pt.snapshot.task_id;
+        index_by_id.insert(tid.clone(), idx);
+        if let Some(parent_id) = pt
+            .snapshot
+            .parent_task_id
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+        {
+            children_by_parent
+                .entry(parent_id.to_string())
+                .or_default()
+                .push(tid.clone());
+        }
+        for dep in &pt.snapshot.depends_on {
+            dependents_by_dep
+                .entry(dep.clone())
+                .or_default()
+                .push(tid.clone());
+        }
+    }
+
+    let mut computed: HashMap<String, ComputedProjectTaskFacts> =
+        HashMap::with_capacity(ctx.tasks.len());
+    let mut dep_edges_meta: HashMap<(String, String), (bool, Option<String>)> = HashMap::new();
+
+    for pt in &ctx.tasks {
+        let s = &pt.snapshot;
+        let tid = &s.task_id;
+        let kids = children_by_parent.get(tid);
+        let has_live_reviewer_child = kids.is_some_and(|list| {
+            list.iter().any(|kid_id| {
+                index_by_id.get(kid_id).is_some_and(|&kidx| {
+                    let ks = &ctx.tasks[kidx].snapshot;
+                    ks.subagent_role == Some(SubagentRole::Reviewer) && is_unfinished_task(ks)
+                })
+            })
+        });
+        let has_live_non_reviewer_child = kids.is_some_and(|list| {
+            list.iter().any(|kid_id| {
+                index_by_id.get(kid_id).is_some_and(|&kidx| {
+                    let ks = &ctx.tasks[kidx].snapshot;
+                    ks.subagent_role != Some(SubagentRole::Reviewer) && is_unfinished_task(ks)
+                })
+            })
+        });
+
+        let eval = evaluate_task_upstream_deps(
+            s,
+            &ctx.snaps_by_id,
+            has_live_non_reviewer_child,
+            ctx.boot_check,
+        );
+        let has_unsatisfied_dep = eval.has_unsatisfied_dep;
+        let mut waiting_reason = eval.waiting_reason;
+        let dead_producer = eval.dead_producer;
+        let recovery_owner = eval.recovery_owner;
+        for (dep_id, sat, reason_str) in eval.edge_meta {
+            if s.depends_on.iter().any(|d| d == &dep_id) {
+                dep_edges_meta.insert((dep_id, tid.clone()), (sat, reason_str));
+            }
+        }
+
+        if waiting_reason.is_none() && s.status == TaskStatus::Waiting {
+            if has_live_reviewer_child {
+                waiting_reason = Some("等待独立审查结果".to_string());
+            } else if has_live_non_reviewer_child {
+                waiting_reason = Some("等待子任务交付结果".to_string());
+            } else if let Some(ref ap) = s.pending_approval {
+                waiting_reason = Some(ap.reason.clone());
+            }
+        } else if waiting_reason.is_none() && s.status == TaskStatus::Blocked {
+            waiting_reason = s
+                .pending_approval
+                .as_ref()
+                .map(|a| a.reason.clone())
+                .or_else(|| s.error.as_ref().map(|e| e.message.clone()));
+        }
+
+        let is_closed = s.stage == Some(TaskStage::Closed);
+        let board_col = pt.center_column;
+        let business_status = evaluate_member_business_status(MemberBusinessStatusFacts {
+            has_task: true,
+            is_closed,
+            status: s.status,
+            has_unsatisfied_dependency: has_unsatisfied_dep,
+            awaits_review: pt.awaits_review,
+            has_error: s.error.is_some(),
+        })
+        .expect("MEMBER_BUSINESS_STATUS_TABLE covers every task state");
+
+        let owner_key = s
+            .current_owner
+            .as_deref()
+            .or(s.agent_key.as_deref())
+            .unwrap_or("");
+        let agent_offline = ctx
+            .agent_live_map
+            .get(owner_key)
+            .copied()
+            .map(|live| !live)
+            .unwrap_or(false);
+        let runtime_status = evaluate_member_runtime_status(MemberRuntimeStatusFacts {
+            agent_offline,
+            in_active_pool: ctx.active_set.contains(tid),
+            has_ever_run: task_has_ever_run(s),
+        })
+        .expect("MEMBER_RUNTIME_STATUS_TABLE covers every runtime state");
+        let report_path =
+            latest_report_path_in_context(s, &children_by_parent, &index_by_id, &ctx.tasks);
+
+        computed.insert(
+            tid.clone(),
+            ComputedProjectTaskFacts {
+                board_col,
+                business_status,
+                runtime_status,
+                waiting_reason,
+                dead_producer,
+                recovery_owner,
+                report_path,
+            },
+        );
+    }
+
+    let mut root_indices: Vec<usize> = ctx
+        .tasks
+        .iter()
+        .enumerate()
+        .filter(|(_, pt)| {
+            pt.snapshot
+                .parent_task_id
+                .as_deref()
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .map(|p| !index_by_id.contains_key(p))
+                .unwrap_or(true)
+        })
+        .map(|(i, _)| i)
+        .collect();
+
+    let mut root_active_flag: HashMap<String, bool> = HashMap::with_capacity(root_indices.len());
+    for &ridx in &root_indices {
+        let rid = &ctx.tasks[ridx].snapshot.task_id;
+        let active = collect_subtree_ids_from_map(rid, &index_by_id, &children_by_parent)
+            .into_iter()
+            .any(|nid| {
+                index_by_id
+                    .get(&nid)
+                    .is_some_and(|&nidx| is_unfinished_task(&ctx.tasks[nidx].snapshot))
+            });
+        root_active_flag.insert(rid.clone(), active);
+    }
+
+    root_indices.sort_by(|&ia, &ib| {
+        let sa = &ctx.tasks[ia].snapshot;
+        let sb = &ctx.tasks[ib].snapshot;
+        let a_act = root_active_flag.get(&sa.task_id).copied().unwrap_or(false);
+        let b_act = root_active_flag.get(&sb.task_id).copied().unwrap_or(false);
+        b_act
+            .cmp(&a_act)
+            .then_with(|| sb.updated_at.cmp(&sa.updated_at))
+            .then_with(|| sa.task_id.cmp(&sb.task_id))
+    });
+
+    let mut active_root_indices = Vec::new();
+    let mut historical_root_indices = Vec::new();
+    let mut leader_by_root = HashMap::with_capacity(root_indices.len());
+    let mut leaders_json = Vec::with_capacity(root_indices.len());
+
+    for &ridx in &root_indices {
+        let rsnap = &ctx.tasks[ridx].snapshot;
+        let is_act = root_active_flag
+            .get(&rsnap.task_id)
+            .copied()
+            .unwrap_or(false);
+        if is_act {
+            active_root_indices.push(ridx);
+        } else {
+            historical_root_indices.push(ridx);
+        }
+        let leader = resolve_leader_in_context(
+            rsnap,
+            &ctx.default_explicit,
+            &children_by_parent,
+            &index_by_id,
+            &ctx.tasks,
+        );
+        leader_by_root.insert(rsnap.task_id.clone(), (leader.clone(), is_act));
+        leaders_json.push(json!({
+            "rootTaskId": rsnap.task_id,
+            "title": rsnap.title,
+            "leader": leader,
+            "isActive": is_act,
+        }));
+    }
+
+    let scoped_ids: HashSet<String> = if let Some(ref rid) = ctx.root_filter {
+        collect_subtree_ids_from_map(rid, &index_by_id, &children_by_parent)
+            .into_iter()
+            .collect()
+    } else {
+        ctx.tasks
+            .iter()
+            .map(|pt| pt.snapshot.task_id.clone())
+            .collect()
+    };
+    let scoped_indices: Vec<usize> = ctx
+        .tasks
+        .iter()
+        .enumerate()
+        .filter(|(_, pt)| scoped_ids.contains(&pt.snapshot.task_id))
+        .map(|(i, _)| i)
+        .collect();
+
+    IndexedProjectTopology {
+        index_by_id,
+        children_by_parent,
+        dependents_by_dep,
+        computed,
+        dep_edges_meta,
+        root_indices,
+        active_root_indices,
+        historical_root_indices,
+        leader_by_root,
+        leaders_json,
+        scoped_ids,
+        scoped_indices,
+    }
+}
+
+// ---------------------------------------------------------------------------
+// 3. Circuit 1 (`S11ProjectOverview`):
+//    IndexProjectTaskTopology -> AdjudicateOverviewAndDeliverables
+// ---------------------------------------------------------------------------
+
+/// Compact hot input port (`2` bytes `<= 64` bytes) for `S11ProjectOverview`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub struct ProjectOverviewRequest {
+    pub include_overview: bool,
+    pub include_board: bool,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct IndexedOverviewScope {
+    pub include_overview: bool,
+    pub include_board: bool,
+    pub total_tasks: usize,
+}
+
+#[derive(Debug, Clone)]
+pub struct AdmittedProjectOverview {
+    pub overview: Option<Value>,
+    pub board: Option<Value>,
+    pub leaders: Vec<Value>,
+}
+
+fn index_project_task_topology(
+    ctx: &ProjectCenterReadContext,
+    req: ProjectOverviewRequest,
+) -> Result<IndexedOverviewScope, String> {
+    let _ = ctx.indexed_topology();
+    Ok(IndexedOverviewScope {
+        include_overview: req.include_overview,
+        include_board: req.include_board,
+        total_tasks: ctx.tasks.len(),
+    })
+}
+
+fn adjudicate_overview_and_deliverables(
+    ctx: &ProjectCenterReadContext,
+    scope: IndexedOverviewScope,
+) -> Result<AdmittedProjectOverview, String> {
+    let topo = ctx.indexed_topology();
+
+    let overview = if scope.include_overview {
+        let mut needs_attention: Vec<Value> = Vec::new();
+        for pt in &ctx.tasks {
+            let s = &pt.snapshot;
+            let is_eligible_wait_state =
+                matches!(s.status, TaskStatus::Waiting | TaskStatus::Blocked)
+                    && s.stage != Some(TaskStage::Closed);
+            let is_mem = s
+                .agent_key
+                .as_deref()
+                .map(|k| ConsoleAgentRole::from_agent_key(k) == ConsoleAgentRole::Memory)
+                .unwrap_or(false)
+                || s.dispatch_purpose
+                    .as_ref()
+                    .is_some_and(|dp| lookup_dispatch_purpose_policy(dp.kind).is_memory_background);
+            let is_internal_non_human_role = is_mem
+                || matches!(
+                    s.subagent_role,
+                    Some(SubagentRole::Reviewer | SubagentRole::Auditor)
+                );
+            let has_explicit_human_approval = s
+                .pending_approval
+                .as_ref()
+                .is_some_and(|ap| ap.requires_human);
+            let is_feedback_ask_user = s.pending_ask.is_some()
+                || s.pending_approval
+                    .as_ref()
+                    .is_some_and(|ap| ap.kind == ApprovalKind::Feedback);
+
+            let kind = evaluate_task_needs_attention(TaskNeedsAttentionFacts {
+                is_eligible_wait_state,
+                is_internal_non_human_role,
+                has_explicit_human_approval,
+                is_feedback_ask_user,
+            })?;
+
+            match kind {
+                TaskNeedsAttentionKind::None => {}
+                TaskNeedsAttentionKind::AskUser => {
+                    let initiator = s
+                        .pending_approval
+                        .as_ref()
+                        .map(|a| a.origin_initiator.clone())
+                        .or_else(|| s.agent_key.clone())
+                        .unwrap_or_else(|| ctx.default_explicit.clone());
+                    let question = s
+                        .pending_ask
+                        .as_ref()
+                        .map(|a| a.question.clone())
+                        .or_else(|| s.pending_approval.as_ref().map(|a| a.reason.clone()))
+                        .unwrap_or_default();
+                    needs_attention.push(json!({
+                        "kind": "ask_user",
+                        "id": s.task_id,
+                        "title": s.title,
+                        "question": question,
+                        "sourceTaskId": s.task_id,
+                        "initiator": initiator,
+                        "targetRoute": {
+                            "view": "session",
+                            "panel": Value::Null,
+                            "agentKey": initiator,
+                            "taskId": s.task_id,
+                            "designId": Value::Null,
+                        }
+                    }));
+                }
+                TaskNeedsAttentionKind::Approval => {
+                    if let Some(ap) = s.pending_approval.as_ref() {
+                        needs_attention.push(json!({
+                            "kind": "approval",
+                            "id": ap.approval_id,
+                            "title": s.title,
+                            "question": ap.reason,
+                            "sourceTaskId": s.task_id,
+                            "initiator": ap.origin_initiator,
+                            "targetRoute": {
+                                "view": "approvals",
+                                "panel": Value::Null,
+                                "agentKey": ap.origin_initiator,
+                                "taskId": s.task_id,
+                                "designId": Value::Null,
+                            }
+                        }));
+                    }
+                }
+            }
+        }
+
+        for d in &ctx.design_sessions {
+            if d.status == DesignSessionStatus::PausedForHuman {
+                needs_attention.push(json!({
+                    "kind": "design_paused_for_human",
+                    "id": d.design_id,
+                    "title": d.title,
+                    "question": d
+                        .status_message
+                        .as_deref()
+                        .map(str::trim)
+                        .filter(|s| !s.is_empty())
+                        .unwrap_or("Design 方案等待你介入或确认"),
+                    "sourceTaskId": d.active_task_id,
+                    "initiator": ctx.default_explicit,
+                    "targetRoute": {
+                        "view": "design",
+                        "panel": "design",
+                        "agentKey": ctx.default_explicit,
+                        "taskId": d.active_task_id,
+                        "designId": d.design_id,
+                    }
+                }));
+            }
+        }
+
+        let mut kpi_in_progress = 0usize;
+        let mut kpi_pending_review = 0usize;
+        let mut kpi_waiting = 0usize;
+        let mut kpi_done = 0usize;
+        for pt in &ctx.tasks {
+            match topo.computed[&pt.snapshot.task_id].board_col {
+                ProjectCenterBoardColumn::InProgress => kpi_in_progress += 1,
+                ProjectCenterBoardColumn::PendingReview => kpi_pending_review += 1,
+                ProjectCenterBoardColumn::Pending => kpi_waiting += 1,
+                ProjectCenterBoardColumn::Done => kpi_done += 1,
+            }
+        }
+        let kpi_needs_attention = needs_attention.len();
+
+        let goal_stage = evaluate_project_goal_stage(ProjectGoalStageFacts {
+            has_needs_attention: kpi_needs_attention > 0,
+            has_in_progress: kpi_in_progress > 0,
+            has_pending_review: kpi_pending_review > 0,
+            has_waiting: kpi_waiting > 0,
+            has_done: kpi_done > 0,
+        })?;
+
+        let (goal_title, goal_source, requirements_path) =
+            if let Some((ref req_title, ref req_path)) = ctx.requirements_goal_probe {
+                (req_title.clone(), "requirements_file", Some(req_path.clone()))
+            } else if let Some(&first_act_idx) = topo.active_root_indices.first() {
+                (
+                    ctx.tasks[first_act_idx].snapshot.title.clone(),
+                    "active_root_task",
+                    None,
+                )
+            } else {
+                (ctx.project_name.clone(), "project_workspace", None)
+            };
+
+        let mut executing_now: Vec<Value> = ctx
+            .tasks
+            .iter()
+            .filter(|pt| {
+                topo.computed[&pt.snapshot.task_id].board_col
+                    == ProjectCenterBoardColumn::InProgress
+            })
+            .map(|pt| {
+                let owner = pt
+                    .snapshot
+                    .current_owner
+                    .as_deref()
+                    .or(pt.snapshot.agent_key.as_deref())
+                    .unwrap_or(&ctx.default_implicit);
+                json!({
+                    "taskId": pt.snapshot.task_id,
+                    "title": pt.snapshot.title,
+                    "owner": owner,
+                    "ownerRole": role_label_for_task(&pt.snapshot),
+                    "currentStep": pt.current_progress(),
+                    "updatedAt": pt.snapshot.updated_at,
+                })
+            })
+            .collect();
+        executing_now.sort_by(|a, b| {
+            b["updatedAt"]
+                .as_str()
+                .unwrap_or("")
+                .cmp(a["updatedAt"].as_str().unwrap_or(""))
+        });
+
+        let build_goal_card = |root_idx: usize, is_active: bool| -> Value {
+            let root = &ctx.tasks[root_idx];
+            let subtree_ids = collect_subtree_ids_from_map(
+                &root.snapshot.task_id,
+                &topo.index_by_id,
+                &topo.children_by_parent,
+            );
+            let total_nodes = subtree_ids.len();
+            let mut done_nodes = 0usize;
+            let mut in_prog = 0usize;
+            let mut pend_rev = 0usize;
+            let mut wait_cnt = 0usize;
+            let mut live_summary: Option<String> = None;
+            for nid in &subtree_ids {
+                if let (Some(&nidx), Some(cf)) =
+                    (topo.index_by_id.get(nid), topo.computed.get(nid))
+                {
+                    let node = &ctx.tasks[nidx];
+                    match cf.board_col {
+                        ProjectCenterBoardColumn::InProgress => {
+                            in_prog += 1;
+                            if live_summary.is_none() {
+                                live_summary = Some(node.current_progress());
+                            }
+                        }
+                        ProjectCenterBoardColumn::PendingReview => pend_rev += 1,
+                        ProjectCenterBoardColumn::Pending => wait_cnt += 1,
+                        ProjectCenterBoardColumn::Done => {
+                            if node.snapshot.status == TaskStatus::Succeeded {
+                                done_nodes += 1;
+                            }
+                        }
+                    }
+                }
+            }
+            let current_summary = live_summary.unwrap_or_else(|| root.current_progress());
+            let leader = topo
+                .leader_by_root
+                .get(&root.snapshot.task_id)
+                .map(|(l, _)| l.clone())
+                .unwrap_or_else(|| ctx.default_explicit.clone());
+            json!({
+                "rootTaskId": root.snapshot.task_id,
+                "title": root.snapshot.title,
+                "leader": leader,
+                "isActive": is_active,
+                "status": root.snapshot.status,
+                "doneNodes": done_nodes,
+                "totalNodes": total_nodes,
+                "currentSummary": current_summary,
+                "inProgressCount": in_prog,
+                "pendingReviewCount": pend_rev,
+                "waitingCount": wait_cnt,
+                "completedAt": (!is_active).then(|| root.snapshot.closed_at.as_deref().unwrap_or(&root.snapshot.updated_at)),
+                "availableOperations": root.available_operations,
+            })
+        };
+
+        let work_goals: Vec<Value> = topo
+            .active_root_indices
+            .iter()
+            .take(12)
+            .map(|&ridx| build_goal_card(ridx, true))
+            .collect();
+        let historical_total = topo.historical_root_indices.len();
+        let historical_goals: Vec<Value> = topo
+            .historical_root_indices
+            .iter()
+            .skip(ctx.history_offset)
+            .take(ctx.history_limit)
+            .map(|&ridx| build_goal_card(ridx, false))
+            .collect();
+        let historical_has_more =
+            ctx.history_offset.saturating_add(historical_goals.len()) < historical_total;
+
+        let mut deliverable_candidates: Vec<&ProjectCenterTaskEntry> = ctx
+            .tasks
+            .iter()
+            .filter(|pt| {
+                pt.snapshot.status == TaskStatus::Succeeded
+                    || pt.snapshot.delivery_outcome == Some(DeliveryOutcome::VerifiedDelivered)
+            })
+            .collect();
+        deliverable_candidates.sort_by(|a, b| {
+            let a_ver =
+                a.snapshot.delivery_outcome == Some(DeliveryOutcome::VerifiedDelivered);
+            let b_ver =
+                b.snapshot.delivery_outcome == Some(DeliveryOutcome::VerifiedDelivered);
+            let a_ts = a
+                .snapshot
+                .closed_at
+                .as_deref()
+                .unwrap_or(&a.snapshot.updated_at);
+            let b_ts = b
+                .snapshot
+                .closed_at
+                .as_deref()
+                .unwrap_or(&b.snapshot.updated_at);
+            b_ver
+                .cmp(&a_ver)
+                .then_with(|| b_ts.cmp(a_ts))
+                .then_with(|| a.snapshot.task_id.cmp(&b.snapshot.task_id))
+        });
+        let deliverables_total = deliverable_candidates.len();
+        let recent_deliverables: Vec<Value> = deliverable_candidates
+            .into_iter()
+            .take(ctx.deliverables_limit)
+            .map(|pt| {
+                let s = &pt.snapshot;
+                let cf = &topo.computed[&s.task_id];
+                let (deliverable_content, full_content_available) = ctx
+                    .deliverables_by_task_id
+                    .get(&s.task_id)
+                    .cloned()
+                    .unwrap_or((None, false));
+                let summary = s
+                    .checkpoint
+                    .as_ref()
+                    .map(|c| c.summary.trim().to_string())
+                    .filter(|v| !v.is_empty())
+                    .or_else(|| {
+                        deliverable_content
+                            .as_deref()
+                            .map(|v| v.chars().take(240).collect())
+                    })
+                    .unwrap_or_else(|| s.title.clone());
+                json!({
+                    "taskId": s.task_id,
+                    "title": s.title,
+                    "deliveryOutcome": s.delivery_outcome,
+                    "reportPath": cf.report_path,
+                    "summary": summary,
+                    "deliverableContent": deliverable_content,
+                    "completedAt": s.closed_at.as_deref().unwrap_or(&s.updated_at),
+                    "fullContentAvailable": full_content_available,
+                })
+            })
+            .collect();
+
+        Some(json!({
+            "goal": {
+                "title": goal_title,
+                "currentStage": goal_stage,
+                "source": goal_source,
+                "requirementsPath": requirements_path,
+            },
+            "kpis": {
+                "inProgress": kpi_in_progress,
+                "pendingReview": kpi_pending_review,
+                "waiting": kpi_waiting,
+                "needsAttention": kpi_needs_attention,
+            },
+            "executingNow": executing_now,
+            "workGoals": work_goals,
+            "historicalGoals": historical_goals,
+            "historicalGoalsTotal": historical_total,
+            "historicalGoalsHasMore": historical_has_more,
+            "needsAttention": needs_attention,
+            "recentDeliverables": recent_deliverables,
+            "recentDeliverablesTotal": deliverables_total,
+        }))
+    } else {
+        None
+    };
+
+    let board = if scope.include_board {
+        let fallback_leader = topo
+            .active_root_indices
+            .first()
+            .and_then(|&ridx| {
+                topo.leader_by_root
+                    .get(&ctx.tasks[ridx].snapshot.task_id)
+                    .map(|(l, _)| l.clone())
+            })
+            .unwrap_or_else(|| ctx.default_explicit.clone());
+
+        let (board_scope, board_goal_title, board_leader) =
+            if let Some(ref rid) = ctx.root_filter {
+                if let Some(&ridx) = topo.index_by_id.get(rid) {
+                    let rsnap = &ctx.tasks[ridx].snapshot;
+                    let leader = topo
+                        .leader_by_root
+                        .get(rid)
+                        .map(|(l, _)| l.clone())
+                        .unwrap_or_else(|| resolve_leader_in_context(
+                            rsnap,
+                            &ctx.default_explicit,
+                            &topo.children_by_parent,
+                            &topo.index_by_id,
+                            &ctx.tasks,
+                        ));
+                    ("task", Some(rsnap.title.clone()), leader)
+                } else {
+                    ("task", None, fallback_leader)
+                }
+            } else {
+                ("project", None, fallback_leader)
+            };
+
+        let build_board_item = |pt: &ProjectCenterTaskEntry,
+                                terminal_outcome: Option<&'static str>,
+                                terminal_status_label: Option<&'static str>|
+         -> Value {
+            let s = &pt.snapshot;
+            let cf = &topo.computed[&s.task_id];
+            let owner = s
+                .current_owner
+                .as_deref()
+                .or(s.agent_key.as_deref())
+                .unwrap_or(&ctx.default_implicit);
+            let issuer = s
+                .creator_id
+                .as_deref()
+                .or(s.manager_id.as_deref())
+                .unwrap_or("user");
+            let dependents = topo
+                .dependents_by_dep
+                .get(&s.task_id)
+                .cloned()
+                .unwrap_or_default();
+            let (deliverable_content, full_content_available) = ctx
+                .deliverables_by_task_id
+                .get(&s.task_id)
+                .cloned()
+                .unwrap_or((None, false));
+            let deliverable_summary = s
+                .checkpoint
+                .as_ref()
+                .map(|c| c.summary.trim().to_string())
+                .filter(|v| !v.is_empty())
+                .or_else(|| deliverable_content.clone());
+            json!({
+                "taskId": s.task_id,
+                "title": s.title,
+                "owner": owner,
+                "issuer": issuer,
+                "role": role_label_for_task(s),
+                "status": s.status,
+                "boardLane": cf.board_col.as_str(),
+                "terminalOutcome": terminal_outcome,
+                "terminalStatusLabel": terminal_status_label,
+                "businessStatus": cf.business_status,
+                "runtimeStatus": cf.runtime_status,
+                "waitingReason": cf.waiting_reason,
+                "deadProducer": cf.dead_producer,
+                "recoveryOwner": cf.recovery_owner,
+                "currentProgress": pt.current_progress(),
+                "writeScope": s.write_scope,
+                "dependsOn": s.depends_on,
+                "dependents": dependents,
+                "deliveryOutcome": s.delivery_outcome,
+                "reportPath": cf.report_path,
+                "directive": s.directive,
+                "deliverableSummary": deliverable_summary,
+                "deliverableContent": deliverable_content,
+                "fullContentAvailable": full_content_available,
+                "activityFeed": build_activity_feed(s),
+                "technicalDetails": {
+                    "taskId": s.task_id,
+                    "parentTaskId": s.parent_task_id,
+                    "ticketId": s.ticket_id,
+                    "bugIds": s.bug_ids,
+                    "ownerEpoch": s.owner_epoch,
+                    "turnCount": s.turn_count,
+                    "deliveryVersion": s.delivery_version,
+                    "deliveryEventId": s.checkpoint.as_ref().map(|c| c.checkpoint_id.as_str()),
+                    "providerId": pt.provider_id,
+                    "model": pt.model,
+                    "totalTokens": pt.total_tokens,
+                    "workspaceCwd": s.workspace_cwd,
+                    "reviewReceiptsCount": s.review_receipts.len(),
+                },
+                "availableOperations": pt.available_operations,
+                "updatedAt": s.updated_at,
+            })
+        };
+
+        let mut col_pending: Vec<Value> = Vec::new();
+        let mut col_in_progress: Vec<Value> = Vec::new();
+        let mut col_pending_review: Vec<Value> = Vec::new();
+        let mut done_candidates: Vec<(
+            &ProjectCenterTaskEntry,
+            Option<&'static str>,
+            Option<&'static str>,
+        )> = Vec::new();
+        let mut mine_count = 0usize;
+        let mut succeeded_count = 0usize;
+        let mut failed_count = 0usize;
+        let mut stopped_count = 0usize;
+
+        for &idx in &topo.scoped_indices {
+            let pt = &ctx.tasks[idx];
+            let s = &pt.snapshot;
+            let cf = &topo.computed[&s.task_id];
+            let owner = s
+                .current_owner
+                .as_deref()
+                .or(s.agent_key.as_deref())
+                .unwrap_or(&ctx.default_implicit);
+            let issuer = s
+                .creator_id
+                .as_deref()
+                .or(s.manager_id.as_deref())
+                .unwrap_or("user");
+            if owner == ctx.viewer_agent_key || issuer == ctx.viewer_agent_key {
+                mine_count += 1;
+            }
+            match cf.board_col {
+                ProjectCenterBoardColumn::Done => {
+                    let (terminal_outcome, terminal_status_label) = match s.status {
+                        TaskStatus::Failed => {
+                            failed_count += 1;
+                            (Some("failed"), Some("失败"))
+                        }
+                        TaskStatus::Stopped => {
+                            stopped_count += 1;
+                            (Some("stopped"), Some("已停止"))
+                        }
+                        TaskStatus::Succeeded => {
+                            succeeded_count += 1;
+                            (Some("succeeded"), Some("成功"))
+                        }
+                        _ => (Some("closed"), Some("已结束")),
+                    };
+                    done_candidates.push((pt, terminal_outcome, terminal_status_label));
+                }
+                ProjectCenterBoardColumn::Pending => {
+                    col_pending.push(build_board_item(pt, None, None));
+                }
+                ProjectCenterBoardColumn::InProgress => {
+                    col_in_progress.push(build_board_item(pt, None, None));
+                }
+                ProjectCenterBoardColumn::PendingReview => {
+                    col_pending_review.push(build_board_item(pt, None, None));
+                }
+            }
+        }
+
+        let done_total = done_candidates.len();
+        done_candidates.sort_by(|(a, _, _), (b, _, _)| {
+            let a_ts = a
+                .snapshot
+                .closed_at
+                .as_deref()
+                .unwrap_or(&a.snapshot.updated_at);
+            let b_ts = b
+                .snapshot
+                .closed_at
+                .as_deref()
+                .unwrap_or(&b.snapshot.updated_at);
+            b_ts.cmp(a_ts)
+                .then_with(|| a.snapshot.task_id.cmp(&b.snapshot.task_id))
+        });
+        let col_done: Vec<Value> = done_candidates
+            .into_iter()
+            .skip(ctx.done_offset)
+            .take(ctx.done_limit)
+            .map(|(pt, to, tsl)| build_board_item(pt, to, tsl))
+            .collect();
+        let done_has_more = ctx.done_offset.saturating_add(col_done.len()) < done_total;
+
+        Some(json!({
+            "scope": board_scope,
+            "rootTaskId": ctx.root_filter,
+            "goalTitle": board_goal_title,
+            "leader": board_leader,
+            "doneTotal": done_total,
+            "doneHasMore": done_has_more,
+            "counts": {
+                "all": topo.scoped_indices.len(),
+                "mine": mine_count,
+                "pendingReview": col_pending_review.len(),
+                "done": succeeded_count,
+                "ended": done_total,
+                "failed": failed_count,
+                "stopped": stopped_count,
+            },
+            "columns": {
+                "pending": col_pending,
+                "in_progress": col_in_progress,
+                "pending_review": col_pending_review,
+                "done": col_done,
+            },
+        }))
+    } else {
+        None
+    };
+
+    Ok(AdmittedProjectOverview {
+        overview,
+        board,
+        leaders: topo.leaders_json.clone(),
+    })
+}
+
+/// Compile-time wired S11 Project Center Overview & Board read-model chip (`S11ProjectOverview`).
+#[compile_chips(typed)]
+pub fn s11_project_overview(
+) -> impl CompositeChip<ProjectCenterReadContext, ProjectOverviewRequest, AdmittedProjectOverview> {
+    StaticChain::bind_chips(
+        "S11ProjectOverview",
+        "project_overview_request",
+        "admitted_project_overview",
+        [
+            Chip::new(
+                "IndexProjectTaskTopology",
+                "project_overview_request",
+                "indexed_overview_scope",
+                Effect::Pure,
+                index_project_task_topology,
+            ),
+            Chip::new(
+                "AdjudicateOverviewAndDeliverables",
+                "indexed_overview_scope",
+                "admitted_project_overview",
+                Effect::Pure,
+                adjudicate_overview_and_deliverables,
+            ),
+        ],
+    )
+}
+
+// ---------------------------------------------------------------------------
+// 4. Circuit 2 (`S11MemberDualStatus`):
+//    AggregateManagementMemberLoad -> RankExecutionMemberDualStatus
+// ---------------------------------------------------------------------------
+
+/// Compact hot input port (`8` bytes `<= 64` bytes) for `S11MemberDualStatus`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ProjectMemberStatusRequest {
+    pub exec_member_limit: usize,
+}
+
+impl Default for ProjectMemberStatusRequest {
+    fn default() -> Self {
+        Self {
+            exec_member_limit: 24,
+        }
+    }
+}
+
+#[derive(Debug, Clone)]
+pub struct ManagementMemberProjection {
+    pub management: Vec<Value>,
+    pub exec_member_limit: usize,
+}
+
+#[derive(Debug, Clone)]
+pub struct AdmittedProjectMembers {
+    pub members: Value,
+}
+
+fn aggregate_management_member_load(
+    ctx: &ProjectCenterReadContext,
+    req: ProjectMemberStatusRequest,
+) -> Result<ManagementMemberProjection, String> {
+    let topo = ctx.indexed_topology();
+    let mut mgmt_keys: Vec<(String, &'static str, &'static str, bool)> = Vec::new();
+    if is_global_project(&ctx.project_id) {
+        let live = ctx
+            .agent_live_map
+            .get(DEFAULT_CEO_AGENT_KEY)
+            .copied()
+            .unwrap_or(true);
+        mgmt_keys.push((
+            DEFAULT_CEO_AGENT_KEY.to_string(),
+            "ceo",
+            "CEO (全局经理)",
+            live,
+        ));
+    } else {
+        let exp_live = ctx
+            .agent_live_map
+            .get(&ctx.default_explicit)
+            .copied()
+            .unwrap_or(true);
+        let imp_live = ctx
+            .agent_live_map
+            .get(&ctx.default_implicit)
+            .copied()
+            .unwrap_or(true);
+        mgmt_keys.push((
+            ctx.default_explicit.clone(),
+            "explicit",
+            "项目经理 (Explicit)",
+            exp_live,
+        ));
+        mgmt_keys.push((
+            ctx.default_implicit.clone(),
+            "implicit",
+            "执行负责人 (Implicit)",
+            imp_live,
+        ));
+    }
+
+    let mut management = Vec::with_capacity(mgmt_keys.len());
+    for (akey, role_str, display_title, is_live) in mgmt_keys {
+        let own_tasks: Vec<&ProjectCenterTaskEntry> = ctx
+            .tasks
+            .iter()
+            .filter(|pt| {
+                pt.snapshot.subagent_role.is_none()
+                    && (pt.snapshot.agent_key.as_deref() == Some(akey.as_str())
+                        || pt.snapshot.current_owner.as_deref() == Some(akey.as_str()))
+            })
+            .collect();
+        let active_owned_count = own_tasks
+            .iter()
+            .filter(|pt| {
+                topo.computed[&pt.snapshot.task_id].board_col != ProjectCenterBoardColumn::Done
+            })
+            .count();
+        let delegated_count = ctx
+            .tasks
+            .iter()
+            .filter(|pt| {
+                topo.computed[&pt.snapshot.task_id].board_col != ProjectCenterBoardColumn::Done
+                    && (pt.snapshot.creator_id.as_deref() == Some(akey.as_str())
+                        || pt.snapshot.manager_id.as_deref() == Some(akey.as_str()))
+                    && (pt.snapshot.subagent_role.is_some()
+                        || pt.snapshot.agent_key.as_deref() != Some(akey.as_str()))
+            })
+            .count();
+        let pending_acceptance_count = ctx
+            .tasks
+            .iter()
+            .filter(|pt| {
+                topo.computed[&pt.snapshot.task_id].board_col
+                    == ProjectCenterBoardColumn::PendingReview
+                    && (pt.snapshot.manager_id.as_deref() == Some(akey.as_str())
+                        || pt.snapshot.creator_id.as_deref() == Some(akey.as_str())
+                        || pt.snapshot.current_owner.as_deref() == Some(akey.as_str()))
+            })
+            .count();
+
+        let rep = own_tasks
+            .iter()
+            .find(|pt| ctx.active_set.contains(&pt.snapshot.task_id))
+            .or_else(|| {
+                own_tasks.iter().find(|pt| {
+                    topo.computed[&pt.snapshot.task_id].board_col
+                        == ProjectCenterBoardColumn::PendingReview
+                })
+            })
+            .or_else(|| {
+                own_tasks.iter().find(|pt| {
+                    topo.computed[&pt.snapshot.task_id].board_col
+                        == ProjectCenterBoardColumn::Pending
+                })
+            })
+            .or_else(|| own_tasks.first())
+            .copied();
+
+        let in_active_pool = own_tasks
+            .iter()
+            .any(|pt| ctx.active_set.contains(&pt.snapshot.task_id));
+        let has_ever_run = own_tasks.iter().any(|pt| task_has_ever_run(&pt.snapshot));
+        let business_status = match rep {
+            Some(pt) => topo.computed[&pt.snapshot.task_id].business_status,
+            None => evaluate_member_business_status(MemberBusinessStatusFacts {
+                has_task: false,
+                is_closed: false,
+                status: TaskStatus::Created,
+                has_unsatisfied_dependency: false,
+                awaits_review: false,
+                has_error: false,
+            })?,
+        };
+        let runtime_status = evaluate_member_runtime_status(MemberRuntimeStatusFacts {
+            agent_offline: !is_live,
+            in_active_pool,
+            has_ever_run,
+        })?;
+        let last_activity_at = own_tasks
+            .iter()
+            .map(|pt| {
+                if !pt.last_activity_at.is_empty() {
+                    pt.last_activity_at.as_str()
+                } else {
+                    pt.snapshot.updated_at.as_str()
+                }
+            })
+            .max()
+            .map(ToString::to_string);
+
+        management.push(json!({
+            "agentKey": akey,
+            "role": role_str,
+            "displayTitle": display_title,
+            "activeOwnedCount": active_owned_count,
+            "delegatedCount": delegated_count,
+            "pendingAcceptanceCount": pending_acceptance_count,
+            "businessStatus": business_status,
+            "runtimeStatus": runtime_status,
+            "lastActivityAt": last_activity_at,
+        }));
+    }
+
+    Ok(ManagementMemberProjection {
+        management,
+        exec_member_limit: req.exec_member_limit.clamp(1, 200),
+    })
+}
+
+fn rank_execution_member_dual_status(
+    ctx: &ProjectCenterReadContext,
+    mgmt: ManagementMemberProjection,
+) -> Result<AdmittedProjectMembers, String> {
+    let topo = ctx.indexed_topology();
+    let mut exec_tasks: Vec<&ProjectCenterTaskEntry> = ctx
+        .tasks
+        .iter()
+        .filter(|pt| {
+            pt.snapshot.subagent_role.is_some()
+                || pt
+                    .snapshot
+                    .agent_key
+                    .as_deref()
+                    .map(|k| {
+                        matches!(
+                            ConsoleAgentRole::from_agent_key(k),
+                            ConsoleAgentRole::Patrol | ConsoleAgentRole::Auditor
+                        )
+                    })
+                    .unwrap_or(false)
+        })
+        .collect();
+
+    exec_tasks.sort_by(|a, b| {
+        let a_col = topo.computed[&a.snapshot.task_id].board_col;
+        let b_col = topo.computed[&b.snapshot.task_id].board_col;
+        let rank = |col: ProjectCenterBoardColumn, tid: &str| -> u8 {
+            if ctx.active_set.contains(tid) {
+                return 5;
+            }
+            match col {
+                ProjectCenterBoardColumn::InProgress => 4,
+                ProjectCenterBoardColumn::PendingReview => 3,
+                ProjectCenterBoardColumn::Pending => 2,
+                ProjectCenterBoardColumn::Done => 1,
+            }
+        };
+        rank(b_col, &b.snapshot.task_id)
+            .cmp(&rank(a_col, &a.snapshot.task_id))
+            .then_with(|| b.snapshot.updated_at.cmp(&a.snapshot.updated_at))
+            .then_with(|| a.snapshot.task_id.cmp(&b.snapshot.task_id))
+    });
+
+    let mut seen_exec_members: HashSet<(String, &'static str)> = HashSet::new();
+    let execution: Vec<Value> = exec_tasks
+        .into_iter()
+        .filter(|pt| {
+            let s = &pt.snapshot;
+            let agent_key = s
+                .agent_key
+                .as_deref()
+                .or(s.current_owner.as_deref())
+                .unwrap_or(&ctx.default_implicit);
+            let role = role_label_for_task(s);
+            seen_exec_members.insert((agent_key.to_string(), role))
+        })
+        .take(mgmt.exec_member_limit)
+        .map(|pt| {
+            let s = &pt.snapshot;
+            let cf = &topo.computed[&s.task_id];
+            let agent_key = s
+                .agent_key
+                .as_deref()
+                .or(s.current_owner.as_deref())
+                .unwrap_or(&ctx.default_implicit);
+            let role = role_label_for_task(s);
+            let is_active_task = cf.board_col != ProjectCenterBoardColumn::Done;
+            let progress = pt.current_progress();
+            let last_act = if !pt.last_activity_at.is_empty() {
+                Some(pt.last_activity_at.clone())
+            } else if !s.updated_at.is_empty() {
+                Some(s.updated_at.clone())
+            } else {
+                None
+            };
+            json!({
+                "agentKey": agent_key,
+                "role": role,
+                "taskId": s.task_id,
+                "taskTitle": s.title,
+                "currentTaskId": is_active_task.then_some(s.task_id.as_str()),
+                "currentTaskTitle": is_active_task.then_some(s.title.as_str()),
+                "writeScope": s.write_scope,
+                "scope": s.write_scope,
+                "waitingReason": cf.waiting_reason,
+                "latestProgress": progress,
+                "lastProgress": progress,
+                "businessStatus": cf.business_status,
+                "runtimeStatus": cf.runtime_status,
+                "lastActivityAt": last_act,
+            })
+        })
+        .collect();
+
+    Ok(AdmittedProjectMembers {
+        members: json!({
+            "management": mgmt.management,
+            "execution": execution,
+        }),
+    })
+}
+
+/// Compile-time wired S11 Project Center dual Business/Runtime member status chip (`S11MemberDualStatus`).
+#[compile_chips(typed)]
+pub fn s11_member_dual_status(
+) -> impl CompositeChip<ProjectCenterReadContext, ProjectMemberStatusRequest, AdmittedProjectMembers>
+{
+    StaticChain::bind_chips(
+        "S11MemberDualStatus",
+        "project_member_status_request",
+        "admitted_project_members",
+        [
+            Chip::new(
+                "AggregateManagementMemberLoad",
+                "project_member_status_request",
+                "management_member_projection",
+                Effect::Pure,
+                aggregate_management_member_load,
+            ),
+            Chip::new(
+                "RankExecutionMemberDualStatus",
+                "management_member_projection",
+                "admitted_project_members",
+                Effect::Pure,
+                rank_execution_member_dual_status,
+            ),
+        ],
+    )
+}
+
+// ---------------------------------------------------------------------------
+// 5. Circuit 3 (`S11ExecutionGraph`):
+//    SynthesizeDecompositionAndDepEdges -> ComputeCriticalPathAndAuditOverlay
+// ---------------------------------------------------------------------------
+
+/// Compact hot input port (`2` bytes `<= 64` bytes) for `S11ExecutionGraph`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub struct ProjectExecutionGraphRequest {
+    pub include_full_graph: bool,
+    pub boot_check: bool,
+}
+
+#[derive(Debug, Clone)]
+pub struct RawExecutionGraphEdge {
+    pub from: String,
+    pub to: String,
+    pub is_dependency: bool,
+    pub satisfied: bool,
+    pub waiting_reason: Option<String>,
+    pub dead_target: bool,
+}
+
+#[derive(Debug, Clone)]
+pub enum SynthesizedExecutionTopology {
+    BootCheck(Option<Value>),
+    Skipped,
+    FullGraph {
+        raw_edges: Vec<RawExecutionGraphEdge>,
+        downstream_count_by_id: HashMap<String, usize>,
+        incoming_dep_dead_by_id: HashMap<String, bool>,
+        semantic_title_by_id: HashMap<String, String>,
+        record_badges_by_id: HashMap<String, Vec<String>>,
+        semantic_summary_by_id: HashMap<String, String>,
+        semantic_role_by_id: HashMap<String, &'static str>,
+        tree_root_by_id: HashMap<String, String>,
+        tree_depth_by_id: HashMap<String, usize>,
+        tree_indices_by_root: HashMap<String, Vec<usize>>,
+        ordered_tree_ids: Vec<String>,
+    },
+}
+
+#[derive(Debug, Clone)]
+pub struct AdmittedProjectExecutionGraph {
+    pub boot_graph: Option<Value>,
+    pub graph: Option<Value>,
+}
+
+fn synthesize_decomposition_and_dep_edges(
+    ctx: &ProjectCenterReadContext,
+    req: ProjectExecutionGraphRequest,
+) -> Result<SynthesizedExecutionTopology, String> {
+    let topo = ctx.indexed_topology();
+
+    if req.boot_check {
+        if topo.active_root_indices.is_empty() {
+            return Ok(SynthesizedExecutionTopology::BootCheck(None));
+        }
+        let graphs: Vec<Value> = topo
+            .active_root_indices
+            .iter()
+            .map(|&ridx| {
+                let root = &ctx.tasks[ridx];
+                let nodes: Vec<Value> = collect_subtree_ids_from_map(
+                    &root.snapshot.task_id,
+                    &topo.index_by_id,
+                    &topo.children_by_parent,
+                )
+                .into_iter()
+                .filter(|id| {
+                    topo.index_by_id
+                        .get(id)
+                        .is_some_and(|&nidx| is_unfinished_task(&ctx.tasks[nidx].snapshot))
+                })
+                .map(|id| {
+                    let nidx = topo.index_by_id[&id];
+                    let pt = &ctx.tasks[nidx];
+                    let s = &pt.snapshot;
+                    let cf = &topo.computed[&id];
+                    let mut waits: BTreeMap<&str, Vec<&str>> = BTreeMap::new();
+                    for dep in &s.depends_on {
+                        if let Some((satisfied, reason)) =
+                            topo.dep_edges_meta.get(&(dep.clone(), id.clone()))
+                        {
+                            if !*satisfied {
+                                waits
+                                    .entry(reason.as_deref().unwrap_or_default())
+                                    .or_default()
+                                    .push(dep.as_str());
+                            }
+                        }
+                    }
+                    let dependencies: Vec<Value> = waits
+                        .into_iter()
+                        .map(|(reason, ids)| {
+                            json!({
+                                "reason": reason,
+                                "count": ids.len(),
+                                "examples": ids.iter().take(4).collect::<Vec<_>>(),
+                            })
+                        })
+                        .collect();
+                    let approval = s.pending_approval.as_ref().map(|a| {
+                        json!({
+                            "approver": a.current_approver,
+                            "requiresHuman": a.requires_human,
+                            "live": pt.approver_live,
+                            "paused": pt.approver_paused,
+                        })
+                    });
+                    let parent_status = s
+                        .parent_task_id
+                        .as_deref()
+                        .and_then(|p| topo.index_by_id.get(p))
+                        .map(|&pidx| ctx.tasks[pidx].snapshot.status);
+                    json!({
+                        "taskId": id,
+                        "title": s.title.chars().take(72).collect::<String>(),
+                        "parentTaskId": s.parent_task_id,
+                        "parentStatus": parent_status,
+                        "owner": s.current_owner,
+                        "role": role_label_for_task(s),
+                        "status": s.status,
+                        "stage": s.stage,
+                        "active": pt.runtime_status == AgentRuntimeStatus::Busy,
+                        "paused": pt.inference_paused,
+                        "businessStatus": cf.business_status,
+                        "runtimeStatus": cf.runtime_status,
+                        "dependencyCount": s.depends_on.len(),
+                        "unmetDependencies": dependencies,
+                        "waitingOnTimer": pt.waiting_on_timer,
+                        "pendingAsk": s.pending_ask.is_some(),
+                        "approval": approval,
+                        "deadProducer": cf.dead_producer,
+                        "recoveryOwner": cf.recovery_owner,
+                        "resumeCheckpointId": s.resume_checkpoint_id,
+                    })
+                })
+                .collect();
+                let leader = topo
+                    .leader_by_root
+                    .get(&root.snapshot.task_id)
+                    .map(|(l, _)| l.clone())
+                    .unwrap_or_else(|| ctx.default_explicit.clone());
+                json!({
+                    "rootTaskId": root.snapshot.task_id,
+                    "rootStatus": root.snapshot.status,
+                    "leader": leader,
+                    "nodes": nodes,
+                })
+            })
+            .collect();
+        return Ok(SynthesizedExecutionTopology::BootCheck(Some(json!({
+            "projectId": ctx.project_id,
+            "projectName": ctx.project_name,
+            "graphs": graphs,
+        }))));
+    }
+
+    if !req.include_full_graph {
+        return Ok(SynthesizedExecutionTopology::Skipped);
+    }
+
+    let resolve_tree_root_and_depth = |task_id: &str| -> (String, usize) {
+        let mut cur = task_id;
+        let mut depth = 0usize;
+        let mut seen: HashSet<&str> = HashSet::new();
+        while seen.insert(cur) {
+            let Some(&idx) = topo.index_by_id.get(cur) else {
+                break;
+            };
+            if let Some(parent_id) = ctx.tasks[idx]
+                .snapshot
+                .parent_task_id
+                .as_deref()
+                .map(str::trim)
+                .filter(|p| {
+                    !p.is_empty() && topo.index_by_id.contains_key(*p) && !seen.contains(*p)
+                })
+            {
+                cur = parent_id;
+                depth += 1;
+            } else {
+                break;
+            }
+        }
+        (cur.to_string(), depth)
+    };
+
+    let mut raw_edges: Vec<RawExecutionGraphEdge> = Vec::new();
+    let mut downstream_count_by_id: HashMap<String, usize> = HashMap::new();
+    let mut incoming_dep_dead_by_id: HashMap<String, bool> = HashMap::new();
+
+    for &idx in &topo.scoped_indices {
+        let pt = &ctx.tasks[idx];
+        let s = &pt.snapshot;
+        let target_dead = topo.computed[&s.task_id].dead_producer;
+        if let Some(parent_id) = s
+            .parent_task_id
+            .as_deref()
+            .map(str::trim)
+            .filter(|p| !p.is_empty() && topo.scoped_ids.contains(*p))
+        {
+            raw_edges.push(RawExecutionGraphEdge {
+                from: parent_id.to_string(),
+                to: s.task_id.clone(),
+                is_dependency: false,
+                satisfied: s.status == TaskStatus::Succeeded,
+                waiting_reason: None,
+                dead_target: false,
+            });
+        }
+        for dep_id in &s.depends_on {
+            let (sat, reason) = topo
+                .dep_edges_meta
+                .get(&(dep_id.clone(), s.task_id.clone()))
+                .cloned()
+                .unwrap_or((false, None));
+            *downstream_count_by_id.entry(dep_id.clone()).or_insert(0) += 1;
+            let dep_req = s
+                .dependency_requirements
+                .get(dep_id)
+                .copied()
+                .unwrap_or_default();
+            let dep_is_dead = !sat
+                && target_dead
+                && evaluate_dependency_wait_edge_in_scope(
+                    ctx.snaps_by_id.get(dep_id),
+                    dep_req,
+                    &ctx.snaps_by_id,
+                )
+                .map(|p| p.requires_explicit_failure_recovery)
+                .unwrap_or(true);
+            if dep_is_dead {
+                incoming_dep_dead_by_id.insert(s.task_id.clone(), true);
+            }
+            raw_edges.push(RawExecutionGraphEdge {
+                from: dep_id.clone(),
+                to: s.task_id.clone(),
+                is_dependency: true,
+                satisfied: sat,
+                waiting_reason: reason,
+                dead_target: dep_is_dead,
+            });
+        }
+    }
+
+    let mut semantic_title_by_id: HashMap<String, String> = HashMap::new();
+    let mut record_badges_by_id: HashMap<String, Vec<String>> = HashMap::new();
+    let mut semantic_summary_by_id: HashMap<String, String> = HashMap::new();
+    let mut semantic_role_by_id: HashMap<String, &'static str> = HashMap::new();
+    let mut tree_root_by_id: HashMap<String, String> = HashMap::new();
+    let mut tree_depth_by_id: HashMap<String, usize> = HashMap::new();
+    let mut tree_indices_by_root: HashMap<String, Vec<usize>> = HashMap::new();
+
+    for &idx in &topo.scoped_indices {
+        let pt = &ctx.tasks[idx];
+        let s = &pt.snapshot;
+        let cf = &topo.computed[&s.task_id];
+        let (tree_root, depth) = resolve_tree_root_and_depth(&s.task_id);
+        let (sem_title, badges) = abstract_graph_semantic_title(&s.title, &s.bug_ids);
+        let ckpt_summary = s.checkpoint.as_ref().map(|c| c.summary.as_str());
+        let sem_summary = abstract_graph_semantic_summary(
+            cf.waiting_reason.as_deref(),
+            ckpt_summary,
+            s.delivery_outcome,
+            &s.directive,
+        );
+        let sem_role = resolve_graph_semantic_role(role_label_for_task(s)).unwrap_or("任务执行");
+
+        semantic_title_by_id.insert(s.task_id.clone(), sem_title);
+        record_badges_by_id.insert(s.task_id.clone(), badges);
+        semantic_summary_by_id.insert(s.task_id.clone(), sem_summary);
+        semantic_role_by_id.insert(s.task_id.clone(), sem_role);
+        tree_root_by_id.insert(s.task_id.clone(), tree_root.clone());
+        tree_depth_by_id.insert(s.task_id.clone(), depth);
+        tree_indices_by_root.entry(tree_root).or_default().push(idx);
+    }
+
+    let mut ordered_tree_ids: Vec<String> = Vec::new();
+    let mut seen_trees: HashSet<String> = HashSet::new();
+    for &ridx in &topo.root_indices {
+        let rid = &ctx.tasks[ridx].snapshot.task_id;
+        if tree_indices_by_root.contains_key(rid) && seen_trees.insert(rid.clone()) {
+            ordered_tree_ids.push(rid.clone());
+        }
+    }
+    let mut extra_tree_keys: Vec<String> = tree_indices_by_root
+        .keys()
+        .filter(|k| !seen_trees.contains(*k))
+        .cloned()
+        .collect();
+    extra_tree_keys.sort();
+    for tid in extra_tree_keys {
+        if seen_trees.insert(tid.clone()) {
+            ordered_tree_ids.push(tid);
+        }
+    }
+
+    Ok(SynthesizedExecutionTopology::FullGraph {
+        raw_edges,
+        downstream_count_by_id,
+        incoming_dep_dead_by_id,
+        semantic_title_by_id,
+        record_badges_by_id,
+        semantic_summary_by_id,
+        semantic_role_by_id,
+        tree_root_by_id,
+        tree_depth_by_id,
+        tree_indices_by_root,
+        ordered_tree_ids,
+    })
+}
+
+fn compute_critical_path_and_audit_overlay(
+    ctx: &ProjectCenterReadContext,
+    synth: SynthesizedExecutionTopology,
+) -> Result<AdmittedProjectExecutionGraph, String> {
+    let (
+        raw_edges,
+        downstream_count_by_id,
+        incoming_dep_dead_by_id,
+        semantic_title_by_id,
+        record_badges_by_id,
+        semantic_summary_by_id,
+        semantic_role_by_id,
+        tree_root_by_id,
+        tree_depth_by_id,
+        tree_indices_by_root,
+        ordered_tree_ids,
+    ) = match synth {
+        SynthesizedExecutionTopology::BootCheck(boot) => {
+            return Ok(AdmittedProjectExecutionGraph {
+                boot_graph: boot,
+                graph: None,
+            });
+        }
+        SynthesizedExecutionTopology::Skipped => {
+            return Ok(AdmittedProjectExecutionGraph {
+                boot_graph: None,
+                graph: None,
+            });
+        }
+        SynthesizedExecutionTopology::FullGraph {
+            raw_edges,
+            downstream_count_by_id,
+            incoming_dep_dead_by_id,
+            semantic_title_by_id,
+            record_badges_by_id,
+            semantic_summary_by_id,
+            semantic_role_by_id,
+            tree_root_by_id,
+            tree_depth_by_id,
+            tree_indices_by_root,
+            ordered_tree_ids,
+        } => (
+            raw_edges,
+            downstream_count_by_id,
+            incoming_dep_dead_by_id,
+            semantic_title_by_id,
+            record_badges_by_id,
+            semantic_summary_by_id,
+            semantic_role_by_id,
+            tree_root_by_id,
+            tree_depth_by_id,
+            tree_indices_by_root,
+            ordered_tree_ids,
+        ),
+    };
+
+    let topo = ctx.indexed_topology();
+    let mut critical_nodes_set: HashSet<String> = HashSet::new();
+    let mut critical_edges_set: HashSet<String> = HashSet::new();
+    let mut bottleneck_nodes_set: HashSet<String> = HashSet::new();
+    let mut tree_summaries: Vec<Value> = Vec::with_capacity(ordered_tree_ids.len());
+
+    let mut total_done_nodes = 0usize;
+    let mut total_waiting_nodes = 0usize;
+    let mut total_dead_nodes = 0usize;
+    let mut total_review_nodes = 0usize;
+    let mut total_active_nodes = 0usize;
+    let mut all_trees_succeeded = !ordered_tree_ids.is_empty();
+    let mut active_trees_count = 0usize;
+    let mut primary_bottleneck: Option<(u32, String, String, String)> = None;
+
+    for tree_id in &ordered_tree_ids {
+        let tree_idxs = &tree_indices_by_root[tree_id];
+        let tree_member_set: HashSet<&str> = tree_idxs
+            .iter()
+            .map(|&i| ctx.tasks[i].snapshot.task_id.as_str())
+            .collect();
+
+        let mut crit_nodes: Vec<GraphCriticalNodeInput> = Vec::with_capacity(tree_idxs.len());
+        let mut done_nodes = 0usize;
+        let mut waiting_nodes = 0usize;
+        let mut dead_nodes = 0usize;
+        let mut review_nodes = 0usize;
+        let mut active_nodes = 0usize;
+        let mut tree_all_succeeded = true;
+
+        for &idx in tree_idxs {
+            let s = &ctx.tasks[idx].snapshot;
+            let cf = &topo.computed[&s.task_id];
+            let weight =
+                evaluate_graph_critical_node_weight(cf.dead_producer, cf.business_status)
+                    .unwrap_or(10);
+            let finished = s.stage == Some(TaskStage::Closed) || s.status.is_terminal();
+            crit_nodes.push(GraphCriticalNodeInput {
+                task_id: s.task_id.clone(),
+                weight,
+                finished,
+            });
+            if cf.dead_producer {
+                dead_nodes += 1;
+            }
+            if matches!(cf.business_status, MemberBusinessStatus::WaitingDependency) {
+                waiting_nodes += 1;
+            }
+            if matches!(cf.business_status, MemberBusinessStatus::PendingReview) {
+                review_nodes += 1;
+            }
+            if is_unfinished_task(s) {
+                active_nodes += 1;
+            }
+            if cf.business_status == MemberBusinessStatus::Completed {
+                done_nodes += 1;
+            }
+            if s.status != TaskStatus::Succeeded {
+                tree_all_succeeded = false;
+            }
+        }
+
+        let crit_edges: Vec<GraphCriticalEdgeInput> = raw_edges
+            .iter()
+            .filter(|e| {
+                tree_member_set.contains(e.from.as_str())
+                    && tree_member_set.contains(e.to.as_str())
+            })
+            .map(|e| GraphCriticalEdgeInput {
+                from: e.from.clone(),
+                to: e.to.clone(),
+                is_dependency: e.is_dependency,
+            })
+            .collect();
+
+        let cp = compute_graph_critical_path(&crit_nodes, &crit_edges);
+        for nid in &cp.node_ids {
+            critical_nodes_set.insert(nid.clone());
+        }
+        for ek in &cp.edge_keys {
+            critical_edges_set.insert(ek.clone());
+        }
+        if let Some(ref bn_id) = cp.bottleneck_task_id {
+            bottleneck_nodes_set.insert(bn_id.clone());
+            let bn_weight = topo
+                .computed
+                .get(bn_id)
+                .and_then(|cf| {
+                    evaluate_graph_critical_node_weight(cf.dead_producer, cf.business_status).ok()
+                })
+                .unwrap_or(1);
+            let bn_title = semantic_title_by_id
+                .get(bn_id)
+                .cloned()
+                .unwrap_or_else(|| bn_id.clone());
+            if primary_bottleneck
+                .as_ref()
+                .is_none_or(|(best_w, _, _, _)| bn_weight > *best_w)
+            {
+                primary_bottleneck =
+                    Some((bn_weight, bn_id.clone(), bn_title, tree_id.clone()));
+            }
+        }
+
+        let global_dec = evaluate_graph_tree_global_status(GraphTreeGlobalStatusFacts {
+            has_dead_nodes: dead_nodes > 0,
+            has_waiting_nodes: waiting_nodes > 0,
+            has_review_nodes: review_nodes > 0,
+            has_active_nodes: active_nodes > 0,
+            all_succeeded: tree_all_succeeded,
+        })?;
+
+        total_done_nodes += done_nodes;
+        total_waiting_nodes += waiting_nodes;
+        total_dead_nodes += dead_nodes;
+        total_review_nodes += review_nodes;
+        total_active_nodes += active_nodes;
+        if !tree_all_succeeded {
+            all_trees_succeeded = false;
+        }
+
+        let (tree_leader, tree_is_active) = topo
+            .leader_by_root
+            .get(tree_id)
+            .cloned()
+            .unwrap_or_else(|| (ctx.default_implicit.clone(), active_nodes > 0));
+        if tree_is_active {
+            active_trees_count += 1;
+        }
+        let raw_root_title = topo
+            .index_by_id
+            .get(tree_id)
+            .map(|&i| ctx.tasks[i].snapshot.title.clone())
+            .unwrap_or_else(|| tree_id.clone());
+        let sem_root_title = semantic_title_by_id
+            .get(tree_id)
+            .cloned()
+            .unwrap_or_else(|| raw_root_title.clone());
+        let root_badges = record_badges_by_id.get(tree_id).cloned().unwrap_or_default();
+        let node_ids_list: Vec<String> = tree_idxs
+            .iter()
+            .map(|&i| ctx.tasks[i].snapshot.task_id.clone())
+            .collect();
+        let bottleneck_title = cp
+            .bottleneck_task_id
+            .as_ref()
+            .and_then(|id| semantic_title_by_id.get(id).cloned());
+
+        tree_summaries.push(json!({
+            "rootTaskId": tree_id,
+            "title": raw_root_title,
+            "semanticTitle": sem_root_title,
+            "recordBadges": root_badges,
+            "leader": tree_leader,
+            "isActive": tree_is_active,
+            "globalStatus": global_dec.status.as_str(),
+            "globalStatusLabel": global_dec.label,
+            "globalStatusBadgeCls": global_dec.badge_cls,
+            "doneNodes": done_nodes,
+            "totalNodes": tree_idxs.len(),
+            "waitingNodes": waiting_nodes,
+            "deadNodes": dead_nodes,
+            "criticalPathNodeIds": cp.node_ids,
+            "criticalPathEdgeKeys": cp.edge_keys,
+            "bottleneckTaskId": cp.bottleneck_task_id,
+            "bottleneckTitle": bottleneck_title,
+            "nodeIds": node_ids_list,
+        }));
+    }
+
+    let graph_edges: Vec<Value> = raw_edges
+        .iter()
+        .map(|e| {
+            let edge_key = format!("{}->{}", e.from, e.to);
+            let on_cp = critical_edges_set.contains(&edge_key);
+            let visual_kind = evaluate_graph_edge_visual_kind(GraphEdgeVisualFacts {
+                is_dependency: e.is_dependency,
+                on_critical_path: on_cp,
+                dead_producer: e.dead_target,
+                satisfied: e.satisfied,
+            })
+            .unwrap_or(if e.is_dependency {
+                "dependency_waiting"
+            } else {
+                "decomposition"
+            });
+            json!({
+                "from": e.from,
+                "to": e.to,
+                "kind": if e.is_dependency { "dependency" } else { "decomposition" },
+                "satisfied": e.satisfied,
+                "waitingReason": e.waiting_reason,
+                "onCriticalPath": on_cp,
+                "visualKind": visual_kind,
+            })
+        })
+        .collect();
+
+    let dead_node_ids_in_scope: Vec<String> = topo
+        .scoped_indices
+        .iter()
+        .filter(|&&i| topo.computed[&ctx.tasks[i].snapshot.task_id].dead_producer)
+        .map(|&i| ctx.tasks[i].snapshot.task_id.clone())
+        .collect();
+
+    let audit_tasks_map: HashMap<String, TaskSnapshot> = ctx
+        .tasks
+        .iter()
+        .map(|pt| (pt.snapshot.task_id.clone(), pt.snapshot.clone()))
+        .collect();
+    let audit_view = s11_dead_upstream_audit_projection()
+        .run(
+            &DeadUpstreamAuditProjectionContext {
+                tasks: &audit_tasks_map,
+                active_ids: &ctx.active_set,
+            },
+            DeadUpstreamAuditProjectionRequest {
+                project_id: ctx.project_id.clone(),
+                dead_node_ids: dead_node_ids_in_scope,
+            },
+        )
+        .ok();
+    let project_audit_projection: Option<Value> = audit_view
+        .as_ref()
+        .and_then(|v| v.project_audit.as_ref())
+        .map(|p| json!(p));
+
+    // Index incoming/outgoing edges once in $O(E)$ instead of $O(V \cdot E)$ repeated scans.
+    let mut in_edges_by_id: HashMap<&str, Vec<&RawExecutionGraphEdge>> = HashMap::new();
+    let mut out_edges_by_id: HashMap<&str, Vec<&RawExecutionGraphEdge>> = HashMap::new();
+    for edge in &raw_edges {
+        in_edges_by_id.entry(edge.to.as_str()).or_default().push(edge);
+        out_edges_by_id.entry(edge.from.as_str()).or_default().push(edge);
+    }
+
+    let mut graph_nodes: Vec<Value> = Vec::with_capacity(topo.scoped_indices.len());
+    for &idx in &topo.scoped_indices {
+        let pt = &ctx.tasks[idx];
+        let s = &pt.snapshot;
+        let tid = s.task_id.as_str();
+        let cf = &topo.computed[tid];
+        let owner = s
+            .current_owner
+            .as_deref()
+            .or(s.agent_key.as_deref())
+            .unwrap_or(&ctx.default_implicit);
+        let in_edges = in_edges_by_id.get(tid).map(Vec::as_slice).unwrap_or(&[]);
+        let out_edges = out_edges_by_id.get(tid).map(Vec::as_slice).unwrap_or(&[]);
+        let on_cp = critical_nodes_set.contains(tid);
+        let critical_role = if bottleneck_nodes_set.contains(tid) {
+            "bottleneck"
+        } else if on_cp {
+            "path"
+        } else {
+            "none"
+        };
+
+        let in_socket = evaluate_graph_socket_state(GraphSocketStateFacts {
+            has_links: !in_edges.is_empty(),
+            on_critical_path: on_cp
+                && in_edges
+                    .iter()
+                    .any(|e| critical_edges_set.contains(&format!("{}->{}", e.from, e.to))),
+            has_dead_link: in_edges.iter().any(|e| e.dead_target),
+            has_waiting_link: in_edges
+                .iter()
+                .any(|e| e.is_dependency && !e.satisfied && !e.dead_target),
+            has_dependency_link: in_edges.iter().any(|e| e.is_dependency),
+        })
+        .map(|st| st.as_str())
+        .unwrap_or("none");
+
+        let out_socket = evaluate_graph_socket_state(GraphSocketStateFacts {
+            has_links: !out_edges.is_empty(),
+            on_critical_path: on_cp
+                && out_edges
+                    .iter()
+                    .any(|e| critical_edges_set.contains(&format!("{}->{}", e.from, e.to))),
+            has_dead_link: out_edges.iter().any(|e| e.dead_target),
+            has_waiting_link: out_edges
+                .iter()
+                .any(|e| e.is_dependency && !e.satisfied && !e.dead_target),
+            has_dependency_link: out_edges.iter().any(|e| e.is_dependency),
+        })
+        .map(|st| st.as_str())
+        .unwrap_or("none");
+
+        let upstream_total = s.depends_on.len();
+        let mut upstream_satisfied = 0usize;
+        let mut waiting_on_titles: Vec<String> = Vec::new();
+        for dep_id in &s.depends_on {
+            let sat = topo
+                .dep_edges_meta
+                .get(&(dep_id.clone(), s.task_id.clone()))
+                .is_some_and(|(ok, _)| *ok);
+            if sat {
+                upstream_satisfied += 1;
+            } else {
+                let label = semantic_title_by_id
+                    .get(dep_id)
+                    .cloned()
+                    .or_else(|| ctx.snaps_by_id.get(dep_id).map(|ds| ds.title.clone()))
+                    .unwrap_or_else(|| dep_id.clone());
+                waiting_on_titles.push(label);
+            }
+        }
+        let has_dead_upstream =
+            cf.dead_producer || incoming_dep_dead_by_id.get(tid).copied().unwrap_or(false);
+        let local_dep = evaluate_graph_local_dep_status(GraphLocalDepStatusFacts {
+            has_upstream: upstream_total > 0,
+            has_dead_upstream,
+            all_satisfied: upstream_total > 0 && upstream_satisfied == upstream_total,
+        })?;
+
+        let parent_in_scope = s
+            .parent_task_id
+            .as_deref()
+            .map(str::trim)
+            .filter(|p| !p.is_empty() && topo.scoped_ids.contains(*p));
+
+        graph_nodes.push(json!({
+            "taskId": s.task_id,
+            "title": s.title,
+            "semanticTitle": semantic_title_by_id.get(tid).cloned().unwrap_or_else(|| s.title.clone()),
+            "semanticRoleLabel": semantic_role_by_id.get(tid).copied().unwrap_or("任务执行"),
+            "semanticSummary": semantic_summary_by_id.get(tid).cloned().unwrap_or_default(),
+            "recordBadges": record_badges_by_id.get(tid).cloned().unwrap_or_default(),
+            "treeRootId": tree_root_by_id.get(tid).cloned().unwrap_or_else(|| s.task_id.clone()),
+            "treeDepth": tree_depth_by_id.get(tid).copied().unwrap_or(0),
+            "parentTaskId": parent_in_scope,
+            "owner": owner,
+            "role": role_label_for_task(s),
+            "status": s.status,
+            "businessStatus": cf.business_status,
+            "runtimeStatus": cf.runtime_status,
+            "waitingReason": cf.waiting_reason,
+            "deadProducer": cf.dead_producer,
+            "recoveryOwner": cf.recovery_owner,
+            "deadUpstreamAudit": audit_view.as_ref().and_then(|v| v.node_audits.get(tid)).map(|p| json!(p)),
+            "deliveryOutcome": s.delivery_outcome,
+            "reportPath": cf.report_path,
+            "localDepStatus": local_dep.status.as_str(),
+            "localDepLabel": local_dep.label,
+            "localDepBadgeCls": local_dep.badge_cls,
+            "upstreamTotal": upstream_total,
+            "upstreamSatisfied": upstream_satisfied,
+            "waitingOnTitles": waiting_on_titles,
+            "downstreamCount": downstream_count_by_id.get(tid).copied().unwrap_or(0),
+            "onCriticalPath": on_cp,
+            "criticalRole": critical_role,
+            "inSocket": in_socket,
+            "outSocket": out_socket,
+        }));
+    }
+
+    let project_global_dec = evaluate_graph_tree_global_status(GraphTreeGlobalStatusFacts {
+        has_dead_nodes: total_dead_nodes > 0,
+        has_waiting_nodes: total_waiting_nodes > 0,
+        has_review_nodes: total_review_nodes > 0,
+        has_active_nodes: total_active_nodes > 0,
+        all_succeeded: all_trees_succeeded,
+    })?;
+
+    let global_summary = json!({
+        "globalStatus": project_global_dec.status.as_str(),
+        "globalStatusLabel": project_global_dec.label,
+        "globalStatusBadgeCls": project_global_dec.badge_cls,
+        "activeTrees": active_trees_count,
+        "totalTrees": tree_summaries.len(),
+        "doneNodes": total_done_nodes,
+        "totalNodes": topo.scoped_indices.len(),
+        "waitingNodes": total_waiting_nodes,
+        "deadNodes": total_dead_nodes,
+        "bottleneckTaskId": primary_bottleneck.as_ref().map(|(_, id, _, _)| id.clone()),
+        "bottleneckTitle": primary_bottleneck.as_ref().map(|(_, _, t, _)| t.clone()),
+        "bottleneckTreeRootId": primary_bottleneck.as_ref().map(|(_, _, _, r)| r.clone()),
+    });
+
+    Ok(AdmittedProjectExecutionGraph {
+        boot_graph: None,
+        graph: Some(json!({
+            "nodes": graph_nodes,
+            "edges": graph_edges,
+            "leaders": topo.leaders_json,
+            "trees": tree_summaries,
+            "globalSummary": global_summary,
+            "deadUpstreamAudit": project_audit_projection,
+        })),
+    })
+}
+
+/// Compile-time wired S11 Project Center execution DAG, critical-path & dead-upstream audit chip (`S11ExecutionGraph`).
+#[compile_chips(typed)]
+pub fn s11_execution_graph() -> impl CompositeChip<
+    ProjectCenterReadContext,
+    ProjectExecutionGraphRequest,
+    AdmittedProjectExecutionGraph,
+> {
+    StaticChain::bind_chips(
+        "S11ExecutionGraph",
+        "project_execution_graph_request",
+        "admitted_project_execution_graph",
+        [
+            Chip::new(
+                "SynthesizeDecompositionAndDepEdges",
+                "project_execution_graph_request",
+                "synthesized_execution_topology",
+                Effect::Pure,
+                synthesize_decomposition_and_dep_edges,
+            ),
+            Chip::new(
+                "ComputeCriticalPathAndAuditOverlay",
+                "synthesized_execution_topology",
+                "admitted_project_execution_graph",
+                Effect::Pure,
+                compute_critical_path_and_audit_overlay,
+            ),
+        ],
+    )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn mk_entry(
+        id: &str,
+        parent: Option<&str>,
+        status: TaskStatus,
+        sub_role: Option<SubagentRole>,
+        col: ProjectCenterBoardColumn,
+    ) -> ProjectCenterTaskEntry {
+        let mut snap: TaskSnapshot = serde_json::from_value(json!({
+            "taskId": id,
+            "title": format!("Task {id}"),
+            "directive": "implement slice",
+            "ownerEpoch": 1,
+            "status": "running",
+            "turnCount": 1,
+            "createdAt": "2026-12-15T00:00:00Z",
+            "updatedAt": "2026-12-15T01:00:00Z",
+        }))
+        .unwrap();
+        snap.project_id = Some("p1".into());
+        snap.parent_task_id = parent.map(ToString::to_string);
+        snap.agent_key = Some("p1:implicit".into());
+        snap.current_owner = Some("p1:implicit".into());
+        snap.creator_id = Some("p1:explicit".into());
+        snap.status = status;
+        snap.subagent_role = sub_role;
+        ProjectCenterTaskEntry {
+            snapshot: snap,
+            runtime_status: if status == TaskStatus::Running {
+                AgentRuntimeStatus::Busy
+            } else {
+                AgentRuntimeStatus::Idle
+            },
+            semantic_stage: "执行中".into(),
+            waiting_on_timer: false,
+            provider_id: Some("fake".into()),
+            model: Some("gpt-5".into()),
+            total_tokens: 42,
+            last_step_label: Some("editing".into()),
+            last_activity_at: "2026-12-15T01:00:00Z".into(),
+            available_operations: Vec::new(),
+            awaits_review: col == ProjectCenterBoardColumn::PendingReview,
+            center_column: col,
+            inference_paused: false,
+            approver_live: Some(true),
+            approver_paused: false,
+        }
+    }
+
+    #[test]
+    fn all_three_s11_project_center_chips_inspect_and_share_single_pass_topology() {
+        for (id, insp) in [
+            ("S11ProjectOverview", s11_project_overview().inspect()),
+            ("S11MemberDualStatus", s11_member_dual_status().inspect()),
+            ("S11ExecutionGraph", s11_execution_graph().inspect()),
+        ] {
+            assert_eq!(insp.graph.id, id);
+            assert!(insp.execution.iter().all(|s| s.effect == Some(Effect::Pure)));
+            pipeline_runtime::graph_topology(&insp.graph).unwrap();
+        }
+
+        let root = mk_entry(
+            "root-1",
+            None,
+            TaskStatus::Running,
+            None,
+            ProjectCenterBoardColumn::InProgress,
+        );
+        let mut worker = mk_entry(
+            "worker-1",
+            Some("root-1"),
+            TaskStatus::Succeeded,
+            Some(SubagentRole::Worker),
+            ProjectCenterBoardColumn::Done,
+        );
+        worker.snapshot.delivery_outcome = Some(DeliveryOutcome::VerifiedDelivered);
+
+        let active_set: HashSet<String> = ["root-1".to_string()].into_iter().collect();
+        let live_map: HashMap<String, bool> = [
+            ("p1:explicit".to_string(), true),
+            ("p1:implicit".to_string(), true),
+        ]
+        .into_iter()
+        .collect();
+
+        let mut ctx = ProjectCenterReadContext::new(
+            "p1".into(),
+            "Project One".into(),
+            "p1:explicit".into(),
+            None,
+            false,
+            12,
+            0,
+            50,
+            0,
+            12,
+            active_set,
+            live_map,
+            vec![root, worker],
+            Vec::new(),
+            Some(("Goal A".into(), "REQUIREMENTS.md".into())),
+        );
+        let visible = ctx.visible_deliverable_targets(true, true);
+        assert!(visible.iter().any(|(id, _)| id == "worker-1"));
+        ctx.deliverables_by_task_id
+            .insert("worker-1".into(), (Some("# Report".into()), true));
+
+        let ov = s11_project_overview()
+            .run(
+                &ctx,
+                ProjectOverviewRequest {
+                    include_overview: true,
+                    include_board: true,
+                },
+            )
+            .unwrap();
+        assert_eq!(ov.overview.as_ref().unwrap()["goal"]["title"], "Goal A");
+        assert_eq!(ov.overview.as_ref().unwrap()["kpis"]["inProgress"], 1);
+        assert_eq!(ov.board.as_ref().unwrap()["counts"]["all"], 2);
+
+        let mem = s11_member_dual_status()
+            .run(&ctx, ProjectMemberStatusRequest::default())
+            .unwrap();
+        assert_eq!(mem.members["management"].as_array().unwrap().len(), 2);
+        assert_eq!(mem.members["execution"].as_array().unwrap().len(), 1);
+
+        let gr = s11_execution_graph()
+            .run(
+                &ctx,
+                ProjectExecutionGraphRequest {
+                    include_full_graph: true,
+                    boot_check: false,
+                },
+            )
+            .unwrap();
+        let graph = gr.graph.unwrap();
+        assert_eq!(graph["nodes"].as_array().unwrap().len(), 2);
+        assert_eq!(graph["edges"].as_array().unwrap().len(), 1);
+        assert_eq!(graph["trees"].as_array().unwrap().len(), 1);
+    }
+}

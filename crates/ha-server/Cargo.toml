@@ -9,6 +9,7 @@ path = "src/main.rs"
 
 [dependencies]
 appsdk-table-engine.workspace = true
+pipeline_runtime.workspace = true
 ha-types = { path = "../ha-types" }
 ha-config = { path = "../ha-config" }
 ha-operators = { path = "../ha-operators" }

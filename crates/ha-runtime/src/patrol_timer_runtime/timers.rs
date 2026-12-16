@@ -3,12 +3,7 @@ use super::*;
 impl KernelRuntime {
     /// Returns `true` if `task_id` currently has an active built-in timer scheduled.
     pub fn has_pending_timer(&self, task_id: &str) -> bool {
-        self.state
-            .read()
-            .unwrap_or_else(|e| e.into_inner())
-            .pending_timers
-            .values()
-            .any(|tmr| tmr.task_id.as_deref() == Some(task_id))
+        self.read_state().pending_timers.values().any(|tmr| tmr.task_id.as_deref() == Some(task_id))
     }
 
     fn save_pending_timers(&self) {
@@ -63,90 +58,73 @@ impl KernelRuntime {
         let rt = Arc::clone(self);
         tokio::spawn(async move {
             tokio::time::sleep(std::time::Duration::from_secs(wait_secs)).await;
-            // If this timer was replaced/cancelled by a newer schedule_timer call, exit cleanly.
-            let still_registered = rt
-                .state
-                .read()
-                .unwrap_or_else(|e| e.into_inner())
-                .pending_timers
-                .contains_key(&rec.timer_id);
-            if !still_registered {
-                return;
-            }
-            // If the bound task is already closed/archived, retire the timer without spurious wakeup.
-            if let Some(ref tid) = rec.task_id {
-                let already_done = {
-                    let st = rt.state.read().unwrap_or_else(|e| e.into_inner());
-                    st.tasks
-                        .get(tid)
-                        .map(|t| t.archived || t.stage == Some(TaskStage::Closed))
-                        .unwrap_or(true)
-                };
-                if already_done {
-                    {
-                        let mut st = rt.state.write().unwrap_or_else(|e| e.into_inner());
-                        st.pending_timers.remove(&rec.timer_id);
-                    }
-                    rt.save_pending_timers();
-                    return;
-                }
-            }
-            while rt.is_agent_busy(&rec.holder_agent) {
-                tokio::time::sleep(std::time::Duration::from_secs(15)).await;
-                let still_alive = rt
-                    .state
-                    .read()
-                    .unwrap_or_else(|e| e.into_inner())
-                    .pending_timers
-                    .contains_key(&rec.timer_id);
-                if !still_alive {
-                    return;
-                }
-            }
+            use ha_operators::retry_op::{run_with_retry, RetryError, MAX_TRANSIENT_RETRIES};
+            use PatrolTickOutcome::*;
             let notice = format!(
                 "[内置定时器唤醒 {}] 定时等待（{} 秒）已到期。等待原因：{}。请立即继续推进任务。",
                 rec.timer_id, rec.delay_secs, rec.reason
             );
-            let _ = rt.send_agent_comm(
-                "timer-wakeup",
-                &rec.holder_agent,
-                "内置定时器到期唤醒",
-                &notice,
-            );
-            if let Some(ref tid) = rec.task_id {
-                let should_wake = {
-                    let st = rt.state.read().unwrap_or_else(|e| e.into_inner());
-                    st.tasks.get(tid).map(|t| {
-                        !t.archived
-                            && t.stage != Some(TaskStage::Closed)
-                            && !matches!(t.status, TaskStatus::Waiting | TaskStatus::Blocked)
-                    })
-                }
-                .unwrap_or(false);
-                if should_wake {
-                    let progress = format!("内置定时器 {} 到期唤醒", rec.timer_id);
-                    let reopen_reason = format!("timer.fired: {}", rec.timer_id);
-                    if let Err(err) = rt.wake_task_with_input_with_source(
-                        tid,
-                        &notice,
-                        &reopen_reason,
-                        Some(&progress),
-                        "timer",
-                    ) {
-                        eprintln!(
-                            "[timers] wake_task_with_input failed for {tid} ({}): {err}",
-                            rec.timer_id
-                        );
+            let delivered = run_with_retry(MAX_TRANSIENT_RETRIES, 1000, |_| async {
+                loop {
+                    if !rt.read_state().pending_timers.contains_key(&rec.timer_id) {
+                        return Ok(Inactive);
+                    }
+                    // A queued sibling may be waiting on this task. Only the scheduler
+                    // decides when a bound wake can run alongside other work.
+                    let outcome = if let Some(tid) = &rec.task_id {
+                        rt.commit_timer_wake(tid, &rec.timer_id, &notice)
+                    } else if rt.is_agent_busy(&rec.holder_agent) || rt.is_agent_paused(&rec.holder_agent) {
+                        Ok(DeferredBusy)
+                    } else {
+                        rt.send_agent_comm("timer-wakeup", &rec.holder_agent, "内置定时器到期唤醒", &notice)
+                            .map(|()| Sent)
+                    };
+                    match outcome {
+                        Ok(DeferredBusy) => tokio::time::sleep(std::time::Duration::from_secs(15)).await,
+                        result => return result.map_err(|err| RetryError {
+                            code: "timer.delivery".into(),
+                            retryable: matches!(err, KernelError::Io(_)),
+                            message: err.to_string(),
+                        }),
                     }
                 }
-            }
-            // Remove timer from persistent store only AFTER wakeup delivery succeeds
-            // so a crash during busy-deferral never loses the timer.
-            {
-                let mut st = rt.state.write().unwrap_or_else(|e| e.into_inner());
-                st.pending_timers.remove(&rec.timer_id);
+            }, |attempt, _, err| eprintln!("[timers] {} retry {attempt}: {err}", rec.timer_id)).await;
+            let outcome = match delivered {
+                Ok(outcome) => outcome,
+                Err(err) => {
+                    if rt.write_state().pending_timers.remove(&rec.timer_id).is_none() {
+                        return;
+                    }
+                    rt.save_pending_timers();
+                    let tid = rec.task_id.as_deref();
+                    if let Some(id) = tid {
+                        rt.report_admission_error(id, ha_operators::fsm::task_fsm_op::StartFailure::Requeue,
+                            &KernelError::Invalid(err.to_string()));
+                    } else {
+                        eprintln!("[timers] {} delivery failed: {err}", rec.timer_id);
+                    }
+                    let project = ha_types::project_id_from_agent_key(&rec.holder_agent);
+                    let target = ha_types::default_explicit_agent_for_project(project);
+                    let title = tid.and_then(|id| rt.read_state().tasks.get(id).map(|t| t.title.clone()));
+                    let task = tid.filter(|_| title.is_some());
+                    let message = if task.is_some() {
+                        "定时唤醒失败。请检查任务存储能否写入，恢复后打开原任务，按当前状态选择可用操作。"
+                    } else {
+                        "定时提醒未能送达。请检查目标是否仍存在，确认后重新安排提醒。"
+                    };
+                    rt.append_human_event_chat(&target, task, json!({
+                        "kind": "timer_delivery", "status": "failed", "taskTitle": title,
+                        "taskId": task, "projectId": project, "summary": message,
+                    }), message);
+                    return;
+                }
+            };
+            if rec.task_id.is_none() || outcome == Inactive {
+                rt.write_state().pending_timers.remove(&rec.timer_id);
             }
             rt.save_pending_timers();
+            if outcome == Inactive { return; }
+            if rec.task_id.is_some() { rt.drain_queue(); }
             rt.broadcast_update(
                 "timer.fired",
                 json!({
@@ -159,7 +137,7 @@ impl KernelRuntime {
     }
 
     /// Built-in one-shot timer wakeup (replaces shell `sleep` for waits > 2 minutes).
-    /// Persists across restarts and respects busy-deferral (busy -> defer until idle).
+    /// Bound timers resume through the task queue. Agent reminders wait for an idle agent.
     pub fn schedule_timer(
         self: &Arc<Self>,
         holder_agent: &str,

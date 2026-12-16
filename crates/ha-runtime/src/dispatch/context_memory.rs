@@ -61,29 +61,14 @@ pub(super) fn op_policy_manage(ctx: &KernelToolCtx<'_>) -> Result<String, String
         }));
     }
 
-    let mutation_scope = match requested_scope {
-        "global" => ha_operators::fsm::PolicyMutationScope::Global,
-        "project" => {
-            let pid = target_pid.ok_or_else(|| {
-                ha_operators::fsm::format_agent_error(
-                    ha_operators::fsm::AgentErrorCode::InvalidInput,
-                    "policy.manage(scope=project) 必须指定有效的 projectId",
-                )
-            })?;
-            ha_operators::fsm::PolicyMutationScope::Project(pid)
-        }
-        other => {
-            return Err(ha_operators::fsm::format_agent_error(
-                ha_operators::fsm::AgentErrorCode::InvalidInput,
-                &format!("policy.manage: 未知 scope `{other}`（仅支持 global / project）"),
-            ));
-        }
-    };
-    ha_operators::fsm::authorize_policy_table_mutation(actor_role, actor_pid, mutation_scope)?;
+    let plan = crate::subjects::s1_governance::adjudicate_policy_mutation(
+        ha_types::PolicyMutationRequest::new(actor_role, actor_pid, requested_scope, target_pid, action),
+    )?;
+    let plan_pid = plan.target_project.as_ref().map(|p| p.as_str());
 
-    match action {
-        "add_allowed_path" => {
-            let pid = target_pid.ok_or("add_allowed_path 仅支持绑定到具体 projectId")?;
+    match plan.action {
+        ha_types::PolicyActionKind::AddAllowedPath => {
+            let pid = plan_pid.ok_or("add_allowed_path 仅支持绑定到具体 projectId")?;
             let path = ctx.args.trimmed("path").ok_or("add_allowed_path 缺少非空 path 参数")?;
             let paths = ctx
                 .rt
@@ -91,8 +76,8 @@ pub(super) fn op_policy_manage(ctx: &KernelToolCtx<'_>) -> Result<String, String
                 .map_err(|e| e.to_string())?;
             ok_json(json!({ "ok": true, "action": action, "projectId": pid, "allowedPaths": paths }))
         }
-        "remove_allowed_path" => {
-            let pid = target_pid.ok_or("remove_allowed_path 仅支持绑定到具体 projectId")?;
+        ha_types::PolicyActionKind::RemoveAllowedPath => {
+            let pid = plan_pid.ok_or("remove_allowed_path 仅支持绑定到具体 projectId")?;
             let path = ctx.args.trimmed("path").ok_or("remove_allowed_path 缺少非空 path 参数")?;
             let explicit_key = ha_types::default_explicit_agent_for_project(pid);
             let paths = ctx
@@ -101,8 +86,8 @@ pub(super) fn op_policy_manage(ctx: &KernelToolCtx<'_>) -> Result<String, String
                 .map_err(|e| e.to_string())?;
             ok_json(json!({ "ok": true, "action": action, "projectId": pid, "allowedPaths": paths }))
         }
-        "update_policy" => match mutation_scope {
-            ha_operators::fsm::PolicyMutationScope::Global => {
+        ha_types::PolicyActionKind::UpdatePolicy => match &plan.scope {
+            ha_types::PolicyScope::Global => {
                 let mut cur = ctx.rt.get_runtime_policy_overrides();
                 if let Some(p) = ctx.args.parse_strict("roleSandboxUnrestricted")? {
                     cur.role_sandbox_unrestricted = p;
@@ -123,7 +108,8 @@ pub(super) fn op_policy_manage(ctx: &KernelToolCtx<'_>) -> Result<String, String
                     "policyTable": ha_operators::fsm::export_effective_policy_table_json(&saved),
                 }))
             }
-            ha_operators::fsm::PolicyMutationScope::Project(pid) => {
+            ha_types::PolicyScope::Project(project) => {
+                let pid = project.as_str();
                 let cur_all = ctx.rt.get_runtime_policy_overrides();
                 let mut pov = cur_all.project_overrides.get(pid).cloned().unwrap_or_default();
                 if let Some(p) = ctx.args.parse_strict("roleSandboxUnrestricted")? {
@@ -147,9 +133,6 @@ pub(super) fn op_policy_manage(ctx: &KernelToolCtx<'_>) -> Result<String, String
                 }))
             }
         },
-        other => Err(format!(
-            "policy.manage: 未知 action `{other}`（仅支持 inspect / update_policy / add_allowed_path / remove_allowed_path）"
-        )),
     }
 }
 
@@ -179,7 +162,7 @@ pub(super) fn op_inbox_complete(ctx: &KernelToolCtx<'_>) -> Result<String, Strin
     let ids = ctx.args.str_vec("ids");
     let updated = ctx
         .rt
-        .complete_inbox_items(&ids, ctx.args.bool_or("dismiss", false))
+        .complete_inbox_items(ctx.holder, &ids, ctx.args.bool_or("dismiss", false))
         .map_err(|e| e.to_string())?;
     ok_json(json!({ "ok": true, "updatedCount": updated.len(), "items": updated }))
 }
@@ -277,7 +260,6 @@ fn classify_swarm_role_label(snap: &ha_types::TaskSnapshot) -> &'static str {
     match snap.subagent_role {
         Some(ha_types::SubagentRole::Worker) => "worker",
         Some(ha_types::SubagentRole::Reviewer) => "reviewer",
-        Some(ha_types::SubagentRole::Planner) => "planner",
         Some(ha_types::SubagentRole::Auditor) => "auditor",
         None => {
             let r = snap
@@ -481,24 +463,22 @@ pub(super) fn op_swarm_list(ctx: &KernelToolCtx<'_>) -> Result<String, String> {
                 .map(|t| ctx.rt.project_ticket_with_ops(&t, &live_task_ids))
                 .collect();
 
-            let mut raw_bugs = ctx.rt.list_bugs(pid, None, false);
-            raw_bugs.sort_by(|a, b| {
-                b.updated_at
-                    .cmp(&a.updated_at)
-                    .then_with(|| a.bug_id.cmp(&b.bug_id))
-            });
-            let bugs: Vec<Value> = raw_bugs
-                .into_iter()
-                .take(limit)
-                .map(|b| {
-                    let ops = ha_operators::fsm::enabled_bug_operations(&b);
-                    let mut bv = json!(b);
-                    if let Some(bobj) = bv.as_object_mut() {
-                        bobj.insert("availableOperations".into(), json!(ops));
-                    }
-                    bv
+            let bugs: Vec<Value> = ctx
+                .rt
+                .project_bug_view(pid, None, false, None, "", Some(limit), 0)
+                .map(|view| {
+                    view.items
+                        .into_iter()
+                        .map(|item| {
+                            let mut bv = json!(item.bug);
+                            if let Some(bobj) = bv.as_object_mut() {
+                                bobj.insert("availableOperations".into(), json!(item.operations));
+                            }
+                            bv
+                        })
+                        .collect()
                 })
-                .collect();
+                .unwrap_or_default();
             obj.insert("tickets".into(), json!(tickets));
             obj.insert("openBugs".into(), json!(bugs));
         }
@@ -669,189 +649,113 @@ pub(super) fn op_swarm_read(ctx: &KernelToolCtx<'_>) -> Result<String, String> {
 
 pub(super) fn op_workspace_create(ctx: KernelToolCtx<'_>) -> BoxToolFuture<'_> {
     Box::pin(async move {
-        struct WsCreateDagCtx<'a> {
-            raw_cwd: &'a str,
-            name: &'a str,
-            project_name: Option<&'a str>,
-            create_if_missing: bool,
-            machine_id: Option<String>,
-            machine_name: Option<String>,
-            already_exists: bool,
-            workspace: Option<crate::WorkspaceNode>,
-            rejection: Option<String>,
-        }
-        let mut wctx = WsCreateDagCtx {
-            raw_cwd: "",
-            name: ctx.args.trimmed_or("name", ""),
-            project_name: ctx.args.trimmed("projectName"),
-            create_if_missing: ctx.args.bool_or("createIfMissing", false),
-            machine_id: ctx
-                .args
-                .trimmed("machineId")
-                .filter(|s| *s != "local")
-                .map(String::from),
-            machine_name: ctx.args.trimmed("machineName").map(String::from),
-            already_exists: false,
-            workspace: None,
-            rejection: None,
-        };
+        let can_manage_global_workspace =
+            ha_operators::fsm::lookup_role_policy_for_key(ctx.holder, None, false)
+                .can_manage_global_workspace;
+        let raw_cwd = ctx.args.alias_trimmed(&["cwd", "rootPath"]).unwrap_or("");
+        let name = ctx.args.trimmed_or("name", "");
+        let project_name = ctx.args.trimmed("projectName").map(String::from);
+        let create_if_missing = ctx.args.bool_or("createIfMissing", false);
+        let machine_id = ctx
+            .args
+            .trimmed("machineId")
+            .filter(|s| *s != "local")
+            .map(String::from);
+        let machine_name = ctx.args.trimmed("machineName").map(String::from);
 
-        ha_operators::fsm::execute_dag_sync(
-            &ha_operators::fsm::WORKSPACE_CREATE_DAG,
-            &mut wctx,
-            |node, wctx| -> Result<Option<ha_operators::fsm::WorkspaceCreateBranch>, String> {
-                match node {
-                    ha_operators::fsm::WorkspaceCreateNode::AuthorizeWorkspaceRole => {
-                        if !ha_operators::fsm::lookup_role_policy_for_key(ctx.holder, None, false)
-                            .can_manage_global_workspace
-                        {
-                            wctx.rejection = Some(ha_operators::fsm::format_agent_error(
-                                ha_operators::fsm::AgentErrorCode::RoleToolNotAllowed,
-                                &format!(
-                                    "角色边界拒绝：仅本地 CEO（{}）有权调用 workspace.create 创建工作区。",
-                                    ha_types::DEFAULT_CEO_AGENT_KEY
-                                ),
-                            ));
-                            return Ok(Some(ha_operators::fsm::WorkspaceCreateBranch::Rejected));
-                        }
-                        Ok(Some(ha_operators::fsm::WorkspaceCreateBranch::Next))
-                    }
-                    ha_operators::fsm::WorkspaceCreateNode::ValidateWorkspacePath => {
-                        let Some(raw_cwd) = ctx.args.alias_trimmed(&["cwd", "rootPath"]) else {
-                            wctx.rejection = Some(ha_operators::fsm::format_agent_error(
-                                ha_operators::fsm::AgentErrorCode::InvalidInput,
-                                "workspace.create 必须提供非空 cwd 目录路径。",
-                            ));
-                            return Ok(Some(ha_operators::fsm::WorkspaceCreateBranch::Rejected));
-                        };
-                        wctx.raw_cwd = raw_cwd;
-                        if wctx.machine_id.is_none() {
-                            if ctx.rt.is_inside_runtime_data_root(raw_cwd) {
-                                wctx.rejection = Some(ha_operators::fsm::format_agent_error(
-                                    ha_operators::fsm::AgentErrorCode::SandboxPathOutsideWorkspace,
-                                    &format!(
-                                        "拒绝注册：路径「{raw_cwd}」位于 HumanAgent 内部运行态目录（{}）下，严禁将 task-notes/memory/tasks 等内部存储目录注册为用户工作区或项目。请直接读写文件，不要调用 workspace.create。",
-                                        ctx.rt.config.data_root.display()
-                                    ),
-                                ));
-                                return Ok(Some(
-                                    ha_operators::fsm::WorkspaceCreateBranch::Rejected,
-                                ));
-                            }
-                            let path = std::path::Path::new(raw_cwd);
-                            if !path.exists() {
-                                if wctx.create_if_missing {
-                                    if let Err(e) = std::fs::create_dir_all(path) {
-                                        wctx.rejection =
-                                            Some(ha_operators::fsm::format_agent_error(
-                                                ha_operators::fsm::AgentErrorCode::OperationFailed,
-                                                &format!("创建本地目录失败（{raw_cwd}）：{e}"),
-                                            ));
-                                        return Ok(Some(
-                                            ha_operators::fsm::WorkspaceCreateBranch::Rejected,
-                                        ));
-                                    }
-                                } else {
-                                    wctx.rejection = Some(ha_operators::fsm::format_agent_error(
-                                        ha_operators::fsm::AgentErrorCode::ResourceNotFound,
-                                        &format!(
-                                            "本地目录不存在：{raw_cwd}（如需自动建目录，请传 createIfMissing=true）"
-                                        ),
-                                    ));
-                                    return Ok(Some(
-                                        ha_operators::fsm::WorkspaceCreateBranch::Rejected,
-                                    ));
-                                }
-                            } else if !path.is_dir() {
-                                wctx.rejection = Some(ha_operators::fsm::format_agent_error(
-                                    ha_operators::fsm::AgentErrorCode::InvalidInput,
-                                    &format!("指定路径不是目录：{raw_cwd}"),
-                                ));
-                                return Ok(Some(
-                                    ha_operators::fsm::WorkspaceCreateBranch::Rejected,
-                                ));
-                            }
-                        }
-                        Ok(Some(ha_operators::fsm::WorkspaceCreateBranch::Next))
-                    }
-                    ha_operators::fsm::WorkspaceCreateNode::DedupeOrRegisterWorkspace => {
-                        let existing = ctx
-                            .rt
-                            .read_state()
-                            .workspaces
-                            .workspaces
-                            .iter()
-                            .find(|w| {
-                                w.cwd.trim() == wctx.raw_cwd && w.machine_id == wctx.machine_id
-                            })
-                            .cloned();
-                        if let Some(ws) = existing {
-                            wctx.already_exists = true;
-                            wctx.workspace = Some(ws);
-                            return Ok(Some(
-                                ha_operators::fsm::WorkspaceCreateBranch::ReusedExisting,
-                            ));
-                        }
-                        let mut ws = ctx.rt.create_workspace_with_machine(
-                            wctx.name,
-                            wctx.raw_cwd,
-                            wctx.machine_id.clone(),
-                            wctx.machine_name.clone(),
-                        );
-                        if let (Some(pname), Some(first_proj)) =
-                            (wctx.project_name, ws.projects.first())
-                        {
-                            if let Ok(updated_proj) =
-                                ctx.rt.update_project(&first_proj.id, Some(pname), None)
-                            {
-                                if let Some(p0) = ws.projects.first_mut() {
-                                    *p0 = updated_proj;
-                                }
-                            }
-                        }
-                        let proj_id = ws.projects.first().map(|p| p.id.clone());
-                        let explicit_key = proj_id.as_deref().map(|pid| {
-                            ha_types::agent_key_for_project(
-                                pid,
-                                ha_types::ConsoleAgentRole::Explicit,
-                            )
-                        });
-                        ctx.rt.broadcast_update(
-                            "workspaces.updated",
-                            json!({ "workspaceId": ws.id, "machineId": ws.machine_id }),
-                        );
-                        ctx.rt.record_dispatch_event(
-                            ctx.task_id,
-                            None,
-                            None,
-                            ctx.holder,
-                            explicit_key.as_deref(),
-                            None,
-                            None,
-                            "workspace.create",
-                            "created",
-                            None,
-                            Some(&format!("{} ({})", ws.name, ws.cwd)),
-                        );
-                        wctx.already_exists = false;
-                        wctx.workspace = Some(ws);
-                        Ok(Some(ha_operators::fsm::WorkspaceCreateBranch::CreatedNew))
-                    }
-                    ha_operators::fsm::WorkspaceCreateNode::FinalizeWorkspaceCreate => Ok(None),
-                }
+        let (is_inside_data_root, path_exists, path_is_dir) =
+            if can_manage_global_workspace && machine_id.is_none() && !raw_cwd.is_empty() {
+                let p = std::path::Path::new(raw_cwd);
+                (
+                    ctx.rt.is_inside_runtime_data_root(raw_cwd),
+                    p.exists(),
+                    p.is_dir(),
+                )
+            } else {
+                (false, false, false)
+            };
+
+        let admitted = crate::subjects::s1_governance::admit_workspace_create(
+            ha_types::WorkspaceCreateRequest {
+                can_manage_global_workspace,
+                ceo_agent_key: ha_types::DEFAULT_CEO_AGENT_KEY.to_string(),
+                raw_cwd: raw_cwd.to_string(),
+                name: name.to_string(),
+                project_name,
+                create_if_missing,
+                machine_id,
+                machine_name,
+                is_inside_data_root,
+                data_root_display: ctx.rt.config.data_root.display().to_string(),
+                path_exists,
+                path_is_dir,
             },
         )?;
 
-        if let Some(err) = wctx.rejection {
-            return Err(err);
+        if admitted.need_mkdir_local {
+            std::fs::create_dir_all(std::path::Path::new(&admitted.raw_cwd)).map_err(|e| {
+                ha_operators::fsm::format_agent_error(
+                    ha_operators::fsm::AgentErrorCode::OperationFailed,
+                    &format!("创建本地目录失败（{}）：{e}", admitted.raw_cwd),
+                )
+            })?;
         }
-        let ws = wctx
-            .workspace
-            .expect("workspace present on non-rejected exit");
+
+        let existing = ctx
+            .rt
+            .read_state()
+            .workspaces
+            .workspaces
+            .iter()
+            .find(|w| w.cwd.trim() == admitted.raw_cwd && w.machine_id == admitted.machine_id)
+            .cloned();
+
+        let (ws, already_exists) = if let Some(ws) = existing {
+            (ws, true)
+        } else {
+            let mut ws = ctx.rt.create_workspace_with_machine(
+                &admitted.name,
+                &admitted.raw_cwd,
+                admitted.machine_id.clone(),
+                admitted.machine_name.clone(),
+            );
+            if let (Some(pname), Some(first_proj)) =
+                (admitted.project_name.as_deref(), ws.projects.first())
+            {
+                if let Ok(updated_proj) = ctx.rt.update_project(&first_proj.id, Some(pname), None) {
+                    if let Some(p0) = ws.projects.first_mut() {
+                        *p0 = updated_proj;
+                    }
+                }
+            }
+            let proj_id = ws.projects.first().map(|p| p.id.clone());
+            let explicit_key = proj_id
+                .as_deref()
+                .map(|pid| ha_types::agent_key_for_project(pid, ha_types::ConsoleAgentRole::Explicit));
+            ctx.rt.broadcast_update(
+                "workspaces.updated",
+                json!({ "workspaceId": ws.id, "machineId": ws.machine_id }),
+            );
+            ctx.rt.record_dispatch_event(
+                ctx.task_id,
+                None,
+                None,
+                ctx.holder,
+                explicit_key.as_deref(),
+                None,
+                None,
+                "workspace.create",
+                "created",
+                None,
+                Some(&format!("{} ({})", ws.name, ws.cwd)),
+            );
+            (ws, false)
+        };
+
         let remote_sync = match ws.machine_id.as_deref() {
             Some(rid) => Some(
                 ctx.rt
-                    .sync_workspace_to_remote_node(rid, &ws, wctx.create_if_missing)
+                    .sync_workspace_to_remote_node(rid, &ws, admitted.create_if_missing)
                     .await,
             ),
             None => None,
@@ -862,7 +766,7 @@ pub(super) fn op_workspace_create(ctx: KernelToolCtx<'_>) -> BoxToolFuture<'_> {
             .map(|pid| ha_types::agent_key_for_project(pid, ha_types::ConsoleAgentRole::Explicit));
         ok_json(json!({
             "ok": true,
-            "alreadyExists": wctx.already_exists,
+            "alreadyExists": already_exists,
             "workspace": ws,
             "projectId": proj_id,
             "explicitAgentKey": explicit_key,

@@ -21,7 +21,6 @@ pub enum ToolPolicyProfile {
     DesignReadOnly,
     AuditorSubagent,
     ReviewerSubagent,
-    PlannerSubagent,
     StandardRole,
 }
 
@@ -43,7 +42,6 @@ fn resolve_tool_surface(
         (Role::Memory, Profile::StandardRole, Mask::MEMORY),
         (Role::AuditorRole, Profile::StandardRole, Mask::AUDITOR),
         (Role::Worker, Profile::StandardRole, Mask::SUB_WORKER),
-        (Role::Planner, Profile::PlannerSubagent, Mask::SUB_PLANNER),
         (
             Role::Reviewer,
             Profile::ReviewerSubagent,
@@ -135,11 +133,9 @@ impl ToolJournalFailure {
     }
 }
 
-/// The caller has already fenced the turn's epoch and holder. A checkpoint
-/// or a wait can release the lease without changing the epoch.
+/// Checks whether a tool-calling turn is still in the active `Running` FSM state.
 pub fn tool_turn_still_running(current: &ha_types::TaskSnapshot) -> bool {
     super::classify_task_lifecycle_state(current) == super::TaskLifecycleState::Running
-        && current.active_lease.is_some()
 }
 
 /// Resolves model-visible `ToolDefinition`s directly from `OPERATION_CONTRACT_TABLE`.
@@ -255,6 +251,59 @@ pub fn authorize_turn_tool_calls(
         .collect()
 }
 
+/// Pure table-driven batch execution planner operating ONLY on already-authorized tool calls.
+pub fn plan_tool_batch_execution(
+    authorized: &[(usize, ToolCall)],
+) -> Result<ha_types::ToolBatchExecutionMode, String> {
+    #[derive(Clone, Copy)]
+    struct BatchModeRule {
+        has_authorized: Option<bool>,
+        multiple_calls: Option<bool>,
+        all_readonly: Option<bool>,
+        mode: ha_types::ToolBatchExecutionMode,
+    }
+    const TOOL_BATCH_MODE_TABLE: &[BatchModeRule] = &[
+        BatchModeRule {
+            has_authorized: Some(false),
+            multiple_calls: None,
+            all_readonly: None,
+            mode: ha_types::ToolBatchExecutionMode::AllDenied,
+        },
+        BatchModeRule {
+            has_authorized: Some(true),
+            multiple_calls: Some(false),
+            all_readonly: None,
+            mode: ha_types::ToolBatchExecutionMode::Sequential,
+        },
+        BatchModeRule {
+            has_authorized: Some(true),
+            multiple_calls: Some(true),
+            all_readonly: Some(true),
+            mode: ha_types::ToolBatchExecutionMode::ParallelReadonly,
+        },
+        BatchModeRule {
+            has_authorized: Some(true),
+            multiple_calls: Some(true),
+            all_readonly: Some(false),
+            mode: ha_types::ToolBatchExecutionMode::Sequential,
+        },
+    ];
+    let has_authorized = !authorized.is_empty();
+    let multiple_calls = authorized.len() > 1;
+    let all_readonly = authorized
+        .iter()
+        .all(|(_, call)| crate::tool_ops::is_pure_readonly_tool(&call.name));
+    let m = |opt: Option<bool>, actual: bool| opt.is_none_or(|v| v == actual);
+    appsdk_table_engine::find_rule(TOOL_BATCH_MODE_TABLE, |r| {
+        m(r.has_authorized, has_authorized)
+            && m(r.multiple_calls, multiple_calls)
+            && m(r.all_readonly, all_readonly)
+    })
+    .map_err(str::to_string)?
+    .map(|r| r.mode)
+    .ok_or_else(|| "TOOL_BATCH_MODE_TABLE matched no rule".to_string())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -318,8 +367,7 @@ mod tests {
         assert!(matches!(auth_ok[0].1, TurnToolAuthDecision::Allowed(_)));
         assert!(matches!(auth_ok[1].1, TurnToolAuthDecision::Denied(_)));
 
-        // Explicit exposes canonical Swarm primitives to LLM, hides inbox.claim/task.create clutter,
-        // while runtime authorization still accepts legacy `task.create` / `inbox.claim` aliases!
+        // The model can fetch message details and act on queue items. Aliases remain runtime-only.
         let explicit_pol = resolve_turn_tool_policy(&TurnToolPolicyInput {
             role: ConsoleAgentRole::Explicit,
             subagent_role: None,
@@ -327,7 +375,8 @@ mod tests {
             write_scope: &[],
             is_active_ceo_node: true,
         });
-        for canonical in ["swarm.spawn", "swarm.send", "swarm.list", "swarm.read"] {
+        for canonical in ["swarm.spawn", "swarm.send", "swarm.list", "swarm.read",
+                          "comm.inbox", "inbox.list", "inbox.claim", "inbox.complete"] {
             assert!(
                 explicit_pol.tools.iter().any(|t| t.name == canonical),
                 "Explicit LLM schema must expose `{canonical}`"
@@ -335,8 +384,6 @@ mod tests {
         }
         for hidden in [
             "task.create",
-            "inbox.claim",
-            "inbox.complete",
             "comm.send",
             "scope.status",
         ] {

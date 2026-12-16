@@ -20,7 +20,6 @@ export const OWNER_ROLE_LABEL_TABLE = Object.freeze({
   implicit: '执行 Leader',
   worker: 'Worker',
   reviewer: 'Reviewer',
-  planner: 'Planner',
   patrol: '巡检',
   auditor: '深度审计',
 });

@@ -1,8 +1,6 @@
 use ha_config::{resolve_kernel_config, ConfigOverrides};
 use ha_operators::fsm::turn_fsm_op::{EMPTY_RESPONSE_NUDGE_TEXT, EXPLICIT_EXIT_NUDGE_TEXT};
-use ha_operators::fsm::{
-    evaluate_tool_failure_breaker, ToolFailureDecision, MAX_CONSECUTIVE_TOOL_FAILURES,
-};
+use ha_operators::fsm::MAX_CONSECUTIVE_TOOL_FAILURES;
 use ha_operators::task_ops::TaskCreateInput;
 use ha_runtime::{CreateTrustLevel, KernelRuntime};
 use ha_types::{ModelMessage, TaskStatus};
@@ -59,13 +57,18 @@ async fn respond(mut socket: BufReader<tokio::net::TcpStream>, reply: Value) {
 // A null reply simulates a transient provider error. Inspect the warm resume file
 // while the next request is in flight, before finalization removes it.
 async fn run(script: Vec<Value>) -> (Vec<Value>, Vec<Vec<ModelMessage>>) {
-    run_with_first_reply(script, None).await
+    let (requests, snapshots, _) = run_script(script, None, None).await;
+    (requests, snapshots)
 }
 
-async fn run_with_first_reply(
+type DynamicReply =
+    fn(&Value, &ha_operators::context_op::budget::Budget, &[Vec<ModelMessage>]) -> Value;
+
+async fn run_script(
     script: Vec<Value>,
-    first: Option<fn(&Value, &ha_operators::context_op::budget::Budget) -> Value>,
-) -> (Vec<Value>, Vec<Vec<ModelMessage>>) {
+    dynamic: Option<(usize, DynamicReply)>,
+    rotation: Option<(usize, usize)>,
+) -> (Vec<Value>, Vec<Vec<ModelMessage>>, Vec<ha_types::JournalEntry>) {
     let dir = std::env::temp_dir().join(format!("ha-transient-{}", uuid::Uuid::new_v4()));
     std::fs::create_dir(&dir).unwrap();
     let root = Root(dir);
@@ -78,6 +81,10 @@ async fn run_with_first_reply(
         ..Default::default()
     }));
     cfg.context_window_tokens = 131072;
+    if let Some((interval, keep)) = rotation {
+        cfg.checkpoint_interval_steps = interval;
+        cfg.compact_keep_recent_steps = keep;
+    }
     let rt = KernelRuntime::new(cfg, true);
     let cwd = root.0.to_str().unwrap();
     let project = rt.create_workspace("transient", cwd).projects[0].id.clone();
@@ -117,15 +124,15 @@ async fn run_with_first_reply(
             };
             let (socket, request) = read_request(socket).await;
             requests.push(request);
-            let reply = match (first, requests.len()) {
-                (Some(build), 1) => build(&requests[0], &budget),
-                _ => reply,
-            };
             if live.exists() {
                 let mut saved: Value =
                     serde_json::from_slice(&std::fs::read(&live).unwrap()).unwrap();
                 snapshots.push(serde_json::from_value(saved["messages"].take()).unwrap());
             }
+            let reply = match dynamic {
+                Some((n, build)) if n == requests.len() => build(&requests[n - 1], &budget, &snapshots),
+                _ => reply,
+            };
             respond(socket, reply).await;
         }
         loop {
@@ -134,17 +141,39 @@ async fn run_with_first_reply(
                 assert_eq!(status, TaskStatus::Succeeded);
                 break;
             }
-            tokio::time::sleep(Duration::from_millis(20)).await;
+            tokio::select! {
+                accepted = listener.accept() => {
+                    let (_, extra) = read_request(accepted.unwrap().0).await;
+                    let last = extra["input"].as_array().unwrap().last();
+                    panic!(
+                        "unexpected request {} after scripted close, last result {:?}",
+                        requests.len() + 1,
+                        last.and_then(|m| m.get("output"))
+                    );
+                }
+                _ = tokio::time::sleep(Duration::from_millis(20)) => {}
+            }
         }
     };
     tokio::time::timeout(Duration::from_secs(60), server)
         .await
         .unwrap();
-    (requests, snapshots)
+    (requests, snapshots, rt.store.replay(&rt.store.journal_path(id)))
 }
 
 fn close() -> Value {
-    json!({"status":"completed","output":[call("close","task.close",json!({"summary":"done"}))]})
+    json!({"status":"completed","output":[call("close","task.close",json!({
+        "summary":"done",
+        "userReply":"### 结论摘要\n已完成本轮检查。\n\n### 执行来龙去脉\n本轮由显式助手独立核查，无委派。\n\n### 核心结果与证据\n已接收本轮上下文并核对原始输入。\n\n### 遗留问题与下一步\n无。"
+    }))]})
+}
+
+fn assert_streamed_handoff(request: &Value) {
+    assert_eq!(request["stream"], true);
+    assert!(request
+        .get("tools")
+        .and_then(Value::as_array)
+        .is_none_or(Vec::is_empty));
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -392,9 +421,9 @@ printf '{"event":"result","conversation_id":"%s","result":{"status":"SUCCESS","r
 
 #[tokio::test]
 async fn reminder_alone_can_trigger_a_fold_without_entering_the_handoff() {
-    let (requests, _) = run_with_first_reply(
+    let (requests, _, _) = run_script(
         vec![Value::Null, response("handoff"), close()],
-        Some(|request, budget| {
+        Some((1, |request, budget, _| {
             let mut input: Vec<_> = request["input"]
                 .as_array()
                 .unwrap()
@@ -415,13 +444,165 @@ async fn reminder_alone_can_trigger_a_fold_without_entering_the_handoff() {
                 tool_call_id: None,
             });
             // Immediately below the threshold until the exit prompt is added.
-            response(&"文".repeat(budget.trigger - budget.tokens(&input) - 1))
-        }),
+            assert_eq!(budget.trigger, 131072 * 90 / 100);
+            let padding = "x".repeat((budget.trigger - budget.tokens(&input) - 1) * 4);
+            input.last_mut().unwrap().content = padding;
+            assert_eq!(budget.tokens(&input) + 1, budget.trigger);
+            let reminder = ha_operators::context_op::layers::TransientPrompt::ExitContract(
+                EXPLICIT_EXIT_NUDGE_TEXT,
+            )
+            .message();
+            assert!(budget.tokens_with_prompt(&input, Some(&reminder)) >= budget.trigger);
+            response(&input.last().unwrap().content)
+        })),
+        None,
     )
     .await;
-    assert_eq!(requests[1]["stream"], false);
+    assert_streamed_handoff(&requests[1]);
     assert_eq!(count(&requests[1], EXPLICIT_EXIT_NUDGE_TEXT), 1);
     assert_eq!(count(&requests[2], EXPLICIT_EXIT_NUDGE_TEXT), 2);
+}
+
+#[tokio::test]
+async fn short_handoff_moves_one_more_tool_batch_into_the_summary_before_publishing() {
+    use ha_operators::context_op::layers::TransientPrompt;
+    use ha_types::MessageRole;
+    let read = |id| call(id, "read_file", json!({"path":"missing"}));
+    let (requests, _, entries) = run_script(
+        vec![
+            json!({"status":"completed","output":[read("old")]}),
+            json!({"status":"completed","output":[
+                {"type":"message","content":[{"type":"output_text","text":"x".repeat(8192)}]},
+                read("moved-a"), read("moved-b")
+            ]}),
+            Value::Null,
+            response("unpublished-handoff"),
+            response("final-handoff"),
+            close(),
+        ],
+        Some((3, |_, budget, snapshots| {
+            // Remove only the oldest batch. The next step fits under the old
+            // prefix, but the new checkpoint and resume notice cannot fit.
+            let mut candidate = snapshots.last().unwrap().clone();
+            let starts: Vec<_> = candidate
+                .iter()
+                .enumerate()
+                .filter_map(|(i, m)| (m.role == MessageRole::Assistant).then_some(i))
+                .collect();
+            assert_eq!(starts.len(), 2);
+            candidate.drain(starts[0]..starts[1]);
+            let reminder = TransientPrompt::ExitContract(EXPLICIT_EXIT_NUDGE_TEXT).message();
+            let mut last = reminder.clone();
+            last.role = MessageRole::Assistant;
+            last.content.clear();
+            candidate.push(last);
+            let remaining = budget.trigger - budget.tokens_with_prompt(&candidate, Some(&reminder));
+            let text = "z".repeat((remaining - 1) * 4);
+            candidate.last_mut().unwrap().content = text.clone();
+            assert_eq!(
+                budget.tokens_with_prompt(&candidate, Some(&reminder)),
+                budget.trigger - 1
+            );
+            response(&text)
+        })),
+        None,
+    )
+    .await;
+    for (request, expected) in [
+        (&requests[3], &["old"][..]),
+        (&requests[4], &["old", "moved-a", "moved-b"][..]),
+    ] {
+        assert_streamed_handoff(request);
+        for kind in ["function_call", "function_call_output"] {
+            let ids = request["input"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .filter(|item| item["type"] == kind)
+                .map(|item| item["call_id"].as_str().unwrap())
+                .collect::<Vec<_>>();
+            assert_eq!(ids, expected);
+        }
+    }
+    let resumed = &requests[5];
+    assert_eq!(count(resumed, EXPLICIT_EXIT_NUDGE_TEXT), 2);
+    let checkpoints = entries
+        .iter()
+        .filter(|e| e.kind == "checkpoint" && e.data["outcome"] == "continued")
+        .collect::<Vec<_>>();
+    assert_eq!(checkpoints.len(), 1);
+    assert_eq!(
+        entries.iter().filter(|e| e.kind == "turn.compacted").count(),
+        1
+    );
+    let id = checkpoints[0].data["checkpointId"].as_str().unwrap();
+    let notice = format!(r#"<checkpoint-resume checkpointId="{id}" retainedSteps="1">"#);
+    let items = resumed["input"].as_array().unwrap();
+    assert!(items.iter().all(|item| item.get("call_id").is_none()));
+    assert!(items.iter().any(|item| item["content"]
+        .as_str()
+        .is_some_and(|text| text.contains(&notice))));
+    let tail = items.iter().find(|item| item["role"] == "assistant").unwrap();
+    let original = entries
+        .iter()
+        .find(|e| e.kind == "model.text" && e.data["text"].as_str().is_some_and(|s| s.starts_with("zzzz")))
+        .unwrap();
+    assert!(tail["content"] == original.data["text"]);
+    assert!(resumed["input"].to_string().contains("final-handoff"));
+    assert!(!resumed["input"].to_string().contains("unpublished-handoff"));
+    assert!(!entries.iter().any(|entry| {
+        matches!(entry.kind.as_str(), "checkpoint" | "model.text")
+            && serde_json::to_string(&entry.data).unwrap().contains("unpublished-handoff")
+    }));
+}
+
+#[tokio::test]
+async fn plain_assistant_response_counts_once_without_a_tool_batch() {
+    let (requests, _, _) = run_script(
+        vec![response("partial response"), response("handoff"), close()],
+        None,
+        Some((1, 0)),
+    ).await;
+    assert_streamed_handoff(&requests[1]);
+    assert!(requests[1]["input"].to_string().contains("partial response"));
+    assert_eq!(count(&requests[2], EXPLICIT_EXIT_NUDGE_TEXT), 2);
+    assert!(requests[2]["input"].to_string().contains("<checkpoint-resume"));
+}
+
+#[tokio::test]
+async fn short_interval_waits_for_an_older_step_before_summarizing() {
+    let read = |id| {
+        json!({"status":"completed","output":[call(id,"read_file",json!({"path":"missing"}))]})
+    };
+    let (requests, _, _) = run_script(
+        vec![
+            read("first"),
+            read("second"),
+            read("third"),
+            response("handoff"),
+            close(),
+        ],
+        None,
+        Some((1, 2)),
+    )
+    .await;
+    for request in &requests[..3] {
+        assert!(!request["tools"].as_array().unwrap().is_empty());
+    }
+    assert_streamed_handoff(&requests[3]);
+    for (request, expected) in [
+        (&requests[3], &["first"][..]),
+        (&requests[4], &["second", "third"][..]),
+    ] {
+        let ids = request["input"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter(|item| item["type"] == "function_call_output")
+            .map(|item| item["call_id"].as_str().unwrap())
+            .collect::<Vec<_>>();
+        assert_eq!(ids, expected);
+    }
 }
 
 #[tokio::test]
@@ -435,8 +616,17 @@ async fn exit_prompt_skips_fold_survives_transport_retry_and_expires_on_response
         close(),
     ])
     .await;
-    assert_eq!(requests[1]["stream"], false);
+    assert_streamed_handoff(&requests[1]);
     assert_eq!(requests[2], requests[3]);
+    // The exit reminder expires on the empty reply. The checkpoint notice stays
+    // through both retries until a real model action acknowledges the handoff.
+    assert_eq!(
+        requests
+            .iter()
+            .map(|r| r["input"].to_string().matches("<checkpoint-resume ").count())
+            .collect::<Vec<_>>(),
+        [0, 0, 1, 1, 1, 0]
+    );
     assert_eq!(
         requests
             .iter()
@@ -461,6 +651,9 @@ async fn exit_prompt_skips_fold_survives_transport_retry_and_expires_on_response
         1
     );
     assert!(!saved.iter().any(|m| m.content == EMPTY_RESPONSE_NUDGE_TEXT));
+    assert!(!saved
+        .iter()
+        .any(|m| m.content.contains("<checkpoint-resume ")));
     assert!(saved
         .iter()
         .any(|m| m.tool_call_id.as_deref() == Some("read")));
@@ -477,11 +670,9 @@ async fn tool_failure_prompt_stays_out_of_warm_history_and_keeps_pairs() {
             )
         })
         .collect();
-    let ToolFailureDecision::TripAndNudge { nudge_text } =
-        evaluate_tool_failure_breaker(false, MAX_CONSECUTIVE_TOOL_FAILURES, Some("read_file"))
-    else {
-        panic!("expected breaker reminder")
-    };
+    let nudge_text = ha_operators::wasm_chips::hygiene::HA_SPIN_REASON_TEMPLATE
+        .replace("{tool}", "read_file")
+        .replace("{count}", &MAX_CONSECUTIVE_TOOL_FAILURES.to_string());
     let (requests, snapshots) = run(vec![
         json!({"status":"completed","output":calls}),
         json!({"status":"completed","output":[call("again","read_file",json!({"path":"another"}))]}),

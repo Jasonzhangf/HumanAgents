@@ -36,12 +36,13 @@ pub mod review_op;
 pub mod stats_op;
 pub mod status_projection_op;
 pub mod stream_fold_op;
+pub mod subjects;
 pub mod system_metrics_op;
 mod table_rows;
 pub mod task_ops;
 pub mod tool_ops;
-pub mod tool_wire_op;
 pub mod vault_op;
+pub mod wasm_chips;
 pub mod web_search_op;
 pub mod zterm_bridge_op;
 
@@ -102,6 +103,11 @@ impl ModelCodecSession {
             invoke_model_codec_inner(self, client, req, crate::first_response_timeout_op::first_response_signal().0, on_event).await;
             return;
         }
+        // Ensure one-time WASM chip JIT compilation does not consume the HTTP
+        // first-response deadline before the outbound request is even sent.
+        let _ = wasm_chips::hygiene::HYGIENE_CHIP_HOST.module();
+        let _ = wasm_chips::wire_encode::WIRE_ENCODE_CHIP_HOST.module();
+        let _ = wasm_chips::sse_decode::SSE_DECODE_CHIP_HOST.module();
         let (signal, receiver) = crate::first_response_timeout_op::first_response_signal();
         let mut on_event = on_event;
         let request = invoke_model_codec_inner(self, client, req, signal.clone(), |event| {
@@ -213,7 +219,7 @@ async fn read_sse(
                 continue;
             }
             let text = std::str::from_utf8(&line)
-                .map_err(|e| stream_fold_op::invalid(e.to_string()))?
+                .map_err(|e| wasm_chips::sse_decode::invalid(e.to_string()))?
                 .trim_end_matches(['\r', '\n']);
             if text.is_empty() {
                 dispatch(&mut data)?;
@@ -228,7 +234,7 @@ async fn read_sse(
     }
     if !line.is_empty() {
         let tail = std::str::from_utf8(&line)
-            .map_err(|e| stream_fold_op::invalid(e.to_string()))?
+            .map_err(|e| wasm_chips::sse_decode::invalid(e.to_string()))?
             .trim_end_matches('\r');
         if tail.starts_with(':') {
             first_response.heartbeat();
@@ -238,10 +244,10 @@ async fn read_sse(
                 data.push_str(trimmed);
                 data.push('\n');
             } else {
-                return Err(stream_fold_op::invalid("unterminated SSE line"));
+                return Err(wasm_chips::sse_decode::invalid("unterminated SSE line"));
             }
         } else {
-            return Err(stream_fold_op::invalid("unterminated SSE line"));
+            return Err(wasm_chips::sse_decode::invalid("unterminated SSE line"));
         }
     }
     dispatch(&mut data)?;

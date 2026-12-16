@@ -188,18 +188,31 @@ impl KernelRuntime {
         let pid = project_id.trim();
         let clean_title = title.trim();
         let clean_dir = directive.trim();
-        if target.is_empty() || pid.is_empty() || clean_title.is_empty() {
+        if pid.is_empty() || clean_title.is_empty() {
             return Err(KernelError::Invalid(
-                "targetNodeId, projectId, and title are required".into(),
+                "projectId and title are required".into(),
             ));
         }
-        ha_operators::fsm::evaluate_dispatch_kind_admission(Some(kind), None, None, None, None)
-            .map_err(KernelError::Invalid)?;
+        let admission = ha_operators::fsm::evaluate_dispatch_kind_admission(
+            Some(kind),
+            None,
+            None,
+            None,
+            None,
+        )
+        .map_err(KernelError::Invalid)?;
         if self.read_cluster().role != ClusterNodeRole::ActiveCeo {
             return Err(KernelError::Invalid(
                 "only active_ceo can originate cross-machine ticket dispatch".into(),
             ));
         }
+        let _admitted_route = crate::subjects::s9_edge_channels::admit_cluster_route_with_options(
+            self,
+            target,
+            CLUSTER_TICKET_DISPATCH_PROTOCOL,
+            false,
+            true,
+        )?;
 
         let ticket_id = explicit_ticket_id
             .as_deref()
@@ -231,6 +244,7 @@ impl KernelRuntime {
                 origin_task_id,
                 target,
                 kind,
+                admission,
                 clean_title,
                 clean_dir,
             )?,
@@ -860,6 +874,7 @@ impl KernelRuntime {
                     kind: ha_types::DispatchPurposeKind::ProviderMonitor,
                     source_task_id: Some(report.task_id.clone()),
                     target_id: Some(report.provider_id.clone()),
+                    scope_ids: Vec::new(),
                 }),
                 initial_owner: Some(ha_types::DEFAULT_CEO_AGENT_KEY.to_string()),
                 agent_key: Some(ha_types::DEFAULT_CEO_AGENT_KEY.to_string()),

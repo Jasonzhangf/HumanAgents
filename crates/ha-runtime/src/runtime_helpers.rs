@@ -1,0 +1,356 @@
+//! Host profile detection, playground directory management, runtime counters,
+//! task error backoff, journal tail readers, and HTTP kernel-tool bridge helpers.
+
+use super::*;
+
+/// Detects host total physical memory in MiB without spawning any subprocesses.
+pub fn detect_host_memory_mb() -> u64 {
+    #[cfg(target_os = "macos")]
+    {
+        extern "C" {
+            fn sysctlbyname(
+                name: *const std::ffi::c_char,
+                oldp: *mut std::ffi::c_void,
+                oldlenp: *mut usize,
+                newp: *mut std::ffi::c_void,
+                newlen: usize,
+            ) -> i32;
+        }
+        let mut mem_bytes: u64 = 0;
+        let mut size = std::mem::size_of::<u64>();
+        let name = b"hw.memsize\0";
+        let rc = unsafe {
+            sysctlbyname(
+                name.as_ptr() as *const std::ffi::c_char,
+                &mut mem_bytes as *mut u64 as *mut std::ffi::c_void,
+                &mut size,
+                std::ptr::null_mut(),
+                0,
+            )
+        };
+        if rc == 0 && mem_bytes > 0 {
+            return mem_bytes / (1024 * 1024);
+        }
+    }
+    #[cfg(target_os = "linux")]
+    {
+        if let Ok(raw) = std::fs::read_to_string("/proc/meminfo") {
+            for line in raw.lines() {
+                if let Some(rest) = line.strip_prefix("MemTotal:") {
+                    if let Some(kb) = rest
+                        .split_whitespace()
+                        .next()
+                        .and_then(|s| s.parse::<u64>().ok())
+                    {
+                        return kb / 1024;
+                    }
+                }
+            }
+        }
+    }
+    8_192
+}
+
+/// Hardware-adaptive Tokio thread sizing and hot cache limits:
+/// - Low-memory / low-core / `--low-power`: tight bounds to conserve RAM & threads.
+/// - Medium: balanced half-core async workers.
+/// - High-memory multi-core desktop (`>= 24 GB` RAM & `>= 16` cores): unleash multi-core parallelism.
+pub fn adaptive_host_profile(low_power: bool) -> (&'static str, usize, usize, usize) {
+    let cores = std::thread::available_parallelism()
+        .map(|n| n.get())
+        .unwrap_or(4);
+    let mem_mb = detect_host_memory_mb();
+    if low_power {
+        ("low-power", 2, 8, 4)
+    } else if mem_mb < 4_096 || cores <= 4 {
+        ("compact", cores.clamp(2, 4), 8, 4)
+    } else if mem_mb < 24_576 || cores < 16 {
+        ("balanced", (cores / 2).clamp(4, 8), 24, 16)
+    } else {
+        (
+            "desktop-multicore",
+            cores.clamp(8, 16),
+            (cores * 2).clamp(32, 64),
+            48,
+        )
+    }
+}
+
+impl KernelRuntime {
+    pub fn uptime_secs(&self) -> u64 {
+        self.started_at.elapsed().as_secs()
+    }
+
+    /// Instance-scoped 30s TTL cache for `ifconfig` / `ip` host candidate endpoint discovery.
+    pub fn cached_host_candidate_endpoints<F>(
+        &self,
+        advertise_url: Option<&str>,
+        port: u16,
+        detect: F,
+    ) -> Vec<String>
+    where
+        F: FnOnce(Option<&str>, u16) -> Vec<String>,
+    {
+        const TTL: std::time::Duration = std::time::Duration::from_secs(30);
+        let adv_owned = advertise_url.map(ToString::to_string);
+        {
+            let guard = self
+                .projection_caches
+                .candidate_endpoints_cache
+                .read()
+                .unwrap_or_else(|e| e.into_inner());
+            if let Some((at, ref cached_adv, cached_port, ref urls)) = *guard {
+                if at.elapsed() < TTL && *cached_adv == adv_owned && cached_port == port {
+                    return urls.clone();
+                }
+            }
+        }
+        let detected = detect(advertise_url, port);
+        *self
+            .projection_caches
+            .candidate_endpoints_cache
+            .write()
+            .unwrap_or_else(|e| e.into_inner()) = Some((Instant::now(), adv_owned, port, detected.clone()));
+        detected
+    }
+
+    pub fn active_intakes_list(&self) -> Vec<ActiveIntakeRecord> {
+        let mut list: Vec<ActiveIntakeRecord> = self
+            .read_state()
+            .active_intakes
+            .values()
+            .cloned()
+            .collect();
+        list.sort_by(|a, b| {
+            a.created_at
+                .cmp(&b.created_at)
+                .then_with(|| a.request_id.cmp(&b.request_id))
+        });
+        list
+    }
+
+    /// Returns the configured Playground root directory (auto-granted write permission to agents).
+    pub fn playground_dir(&self) -> PathBuf {
+        self.read_state().playground_dir.clone()
+    }
+
+    /// Updates the Playground root directory live (no restart needed), creates the directory,
+    /// and persists `[storage].playground_dir` to `config.toml`.
+    pub fn set_playground_dir(&self, raw: &str) -> Result<PathBuf, String> {
+        let trimmed = raw.trim();
+        if trimmed.is_empty() {
+            return Err("playgroundDir 不能为空".to_string());
+        }
+        let expanded = if let Some(rest) = trimmed.strip_prefix("~/") {
+            let home = std::env::var("HOME").unwrap_or_default();
+            if home.is_empty() {
+                PathBuf::from(trimmed)
+            } else {
+                PathBuf::from(home).join(rest)
+            }
+        } else {
+            PathBuf::from(trimmed)
+        };
+        if !expanded.is_absolute() {
+            return Err("playgroundDir 必须是绝对路径（例如 /path/to/playground）".to_string());
+        }
+        std::fs::create_dir_all(&expanded)
+            .map_err(|e| format!("无法创建 Playground 目录 {}: {e}", expanded.display()))?;
+        ha_config::persist_playground_dir(&self.config.data_root, &expanded)?;
+        {
+            let mut st = self.write_state();
+            st.playground_dir = expanded.clone();
+        }
+        self.broadcast_update(
+            "config.updated",
+            json!({ "playgroundDir": expanded.display().to_string() }),
+        );
+        Ok(expanded)
+    }
+
+    /// Removes expired (>24h) and over-budget (>512MB) ephemeral files under
+    /// `<playgroundDir>/.ha-tmp/{spills,browser}` so temporary tool outputs never bloat disk.
+    pub fn cleanup_expired_playground_tmp(&self) {
+        const TTL_SECS: u64 = 24 * 3600;
+        const MAX_TOTAL_BYTES: u64 = 512 * 1024 * 1024;
+        let tmp_root = self.playground_dir().join(".ha-tmp");
+        let now = std::time::SystemTime::now();
+        let mut remaining: Vec<(PathBuf, std::time::SystemTime, u64)> = Vec::new();
+        for sub in ["spills", "browser"] {
+            let dir = tmp_root.join(sub);
+            let Ok(entries) = std::fs::read_dir(&dir) else {
+                continue;
+            };
+            for ent in entries.flatten() {
+                let path = ent.path();
+                let Ok(meta) = ent.metadata() else { continue };
+                if !meta.is_file() {
+                    continue;
+                }
+                let modified = meta.modified().unwrap_or(now);
+                let age = now.duration_since(modified).map(|d| d.as_secs()).unwrap_or(0);
+                if age > TTL_SECS {
+                    let _ = std::fs::remove_file(&path);
+                } else {
+                    remaining.push((path, modified, meta.len()));
+                }
+            }
+        }
+        let mut total: u64 = remaining.iter().map(|(_, _, sz)| *sz).sum();
+        if total > MAX_TOTAL_BYTES {
+            remaining.sort_by_key(|(_, m, _)| *m);
+            for (path, _, sz) in remaining {
+                if total <= MAX_TOTAL_BYTES {
+                    break;
+                }
+                if std::fs::remove_file(&path).is_ok() {
+                    total = total.saturating_sub(sz);
+                }
+            }
+        }
+    }
+
+    pub fn record_successful_request(&self) -> u64 {
+        self.counters
+            .successful_requests
+            .fetch_add(1, std::sync::atomic::Ordering::Relaxed)
+            + 1
+    }
+
+    pub fn successful_requests_count(&self) -> u64 {
+        self.counters
+            .successful_requests
+            .load(std::sync::atomic::Ordering::Relaxed)
+    }
+
+    /// Records a consecutive terminal error for `task_id` and returns the exponential backoff
+    /// duration (5s -> 10s -> 20s -> 40s -> 60s cap) before this task may hit a provider again.
+    pub(crate) fn record_task_error_backoff(&self, task_id: &str) -> std::time::Duration {
+        let mut st = self.write_state();
+        let prev_count = st.task_error_backoff.get(task_id).map(|(c, _)| *c).unwrap_or(0);
+        let (next_count, delay) = ha_operators::retry_op::compute_task_error_backoff(prev_count);
+        st.task_error_backoff
+            .insert(task_id.to_string(), (next_count, Instant::now() + delay));
+        delay
+    }
+
+    pub(crate) fn clear_task_error_backoff(&self, task_id: &str) {
+        self.write_state().task_error_backoff.remove(task_id);
+    }
+
+    pub(crate) fn remaining_task_error_backoff(
+        &self,
+        task_id: &str,
+    ) -> Option<(u32, std::time::Duration)> {
+        let st = self.read_state();
+        let &(count, until) = st.task_error_backoff.get(task_id)?;
+        let now = Instant::now();
+        if until > now {
+            Some((count, until.duration_since(now)))
+        } else {
+            None
+        }
+    }
+
+    pub fn read_task_journal_tail(
+        &self,
+        task_id: &str,
+        max_entries: usize,
+    ) -> Vec<ha_types::JournalEntry> {
+        self.store
+            .replay_tail(&self.store.journal_path(task_id), max_entries, 1024 * 1024)
+    }
+
+    pub fn read_task_trace_tail(
+        &self,
+        task_id: &str,
+        max_entries: usize,
+    ) -> Vec<ha_types::JournalEntry> {
+        let mut entries =
+            self.store
+                .replay_tail(&self.store.trace_path(task_id), max_entries, 1024 * 1024);
+        if entries.is_empty() {
+            entries = self.read_task_journal_tail(task_id, max_entries);
+        }
+        entries
+    }
+
+    pub fn tasks_version(&self) -> u64 {
+        self.counters
+            .tasks_version
+            .load(std::sync::atomic::Ordering::Relaxed)
+    }
+
+    pub(crate) fn bump_tasks_version(&self) {
+        self.counters
+            .tasks_version
+            .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    }
+
+    /// Slims heavy historical fields on terminal or archived tasks in RAM so completed tasks
+    /// do not pin full checkpoint arrays, base64 images, or giant outputs permanently.
+    pub(crate) fn slim_cold_task_snapshot(snap: &mut TaskSnapshot) {
+        let is_cold = snap.archived
+            || snap.stage == Some(TaskStage::Closed)
+            || snap.status.is_terminal();
+        if !is_cold {
+            return;
+        }
+        let keep_warm_main_checkpoints = Self::is_shared_main_session_task(snap)
+            && !snap.archived
+            && snap.status != TaskStatus::Failed;
+        if !keep_warm_main_checkpoints {
+            snap.checkpoints.clear();
+            snap.checkpoints.shrink_to_fit();
+        }
+        snap.images.clear();
+        snap.images.shrink_to_fit();
+        snap.failed_attempts.clear();
+        snap.failed_attempts.shrink_to_fit();
+        if let Some(ckpt) = snap.checkpoint.take() {
+            snap.checkpoint = Some(ha_operators::projection_op::compact_checkpoint(ckpt));
+        }
+        if snap.output.len() > 2_048 {
+            snap.output = ha_operators::projection_op::truncate_chars(&snap.output, 1_200);
+            snap.output.shrink_to_fit();
+        }
+    }
+
+    /// Public HTTP bridge for managed execution backends (such as AGY CLI in `"native"` mode)
+    /// to invoke HumanAgent's built-in orchestration and context tools (`task.create`,
+    /// `ticket.create`, `scope.status`, `checkpoint.read`, `board.read`, `ask.agent`, etc.).
+    pub async fn invoke_kernel_tool_http(
+        self: &Arc<Self>,
+        task_id: &str,
+        tool_name: &str,
+        arguments: BTreeMap<String, Value>,
+    ) -> Result<ha_types::ToolResult, KernelError> {
+        let snap = self
+            .state
+            .read()
+            .unwrap_or_else(|e| e.into_inner())
+            .tasks
+            .get(task_id)
+            .cloned()
+            .ok_or_else(|| KernelError::UnknownTask(task_id.to_string()))?;
+        let holder = snap
+            .current_owner
+            .clone()
+            .or_else(|| snap.agent_key.clone())
+            .unwrap_or_else(|| ha_types::DEFAULT_CEO_AGENT_KEY.to_string());
+        let call = ha_types::ToolCall {
+            call_id: format!("http-{}", &uuid::Uuid::new_v4().simple().to_string()[..8]),
+            name: tool_name.trim().to_string(),
+            arguments,
+        };
+        match self
+            .handle_kernel_tool(task_id, &snap, &holder, &call, &[])
+            .await
+        {
+            Some(res) => Ok(res),
+            None => Err(KernelError::Invalid(format!(
+                "不支持通过 kernel-tool 桥接调用工具：{tool_name}"
+            ))),
+        }
+    }
+}

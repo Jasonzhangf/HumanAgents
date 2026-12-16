@@ -3,7 +3,7 @@
 //! Architectural Boundary:
 //! - Non-Runtime (Persistent Logical Graph on Disk): Projects, Bugs, Tickets, Task DAG edges
 //!   (`parent_task_id`, `depends_on`, `ticket_id`, `agent_key`), Priority Inbox, and Pause State.
-//! - Runtime (Ephemeral Process-Local Bindings): PIDs, `TaskLease` / `run_id`, `active`, `queue`,
+//! - Runtime (Ephemeral Process-Local Bindings): PIDs, `run_id`, `active`, `queue`,
 //!   `abort_txs`, and live Agent <-> Task bindings.
 //!
 //! Whenever a new daemon Runtime boots, it NEVER assumes old runtime handles survived:
@@ -23,7 +23,6 @@ pub struct RuntimeTopologySnapshot {
     pub hydrated_at: String,
     pub registered_projects: usize,
     pub registered_agents: usize,
-    pub cleared_stale_leases: usize,
     pub reattached_live_tasks: usize,
     pub reattached_dag_edges: usize,
     pub reattached_ticket_links: usize,
@@ -67,17 +66,7 @@ impl KernelRuntime {
         let (snapshot, inbox_dirty, inbox_to_save) = {
             let mut st = self.write_state();
 
-            // 1. Strip dead process leases from EVERY task snapshot (old PID/run_id is gone).
-            let active_ids = st.active.clone();
-            let mut cleared_stale_leases = 0usize;
-            for snap in st.tasks.values_mut() {
-                if !active_ids.contains(&snap.task_id) && snap.active_lease.is_some() {
-                    snap.active_lease = None;
-                    cleared_stale_leases += 1;
-                }
-            }
-
-            // 2. Dynamically enumerate all registered Projects & Agents and refresh live counts.
+            // 1. Dynamically enumerate all registered Projects & Agents and refresh live counts.
             let mut agents_by_project: BTreeMap<String, Vec<String>> = BTreeMap::new();
             let mut registered_projects = 0usize;
             let mut registered_agents = 0usize;
@@ -186,7 +175,6 @@ impl KernelRuntime {
                 hydrated_at: now,
                 registered_projects,
                 registered_agents,
-                cleared_stale_leases,
                 reattached_live_tasks,
                 reattached_dag_edges,
                 reattached_ticket_links,

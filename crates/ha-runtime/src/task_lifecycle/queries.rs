@@ -319,7 +319,7 @@ impl KernelRuntime {
         include_archived: bool,
     ) -> Vec<ProjectedTask> {
         let snaps: Vec<TaskSnapshot> = {
-            let st = self.state.read().unwrap_or_else(|e| e.into_inner());
+            let st = self.read_state();
             let proj_cwd = project_id.and_then(|pid| {
                 st.workspaces
                     .global_projects
@@ -330,7 +330,8 @@ impl KernelRuntime {
                     .filter(|c| !c.is_empty())
             });
             let prefix = project_id.map(|pid| format!("{pid}:"));
-            st.tasks
+            let mut refs: Vec<&TaskSnapshot> = st
+                .tasks
                 .values()
                 .filter(|t| include_archived || !t.archived)
                 .filter(|t| {
@@ -341,8 +342,13 @@ impl KernelRuntime {
                         proj_cwd,
                     )
                 })
-                .cloned()
-                .collect()
+                .collect();
+            refs.sort_by(|a, b| {
+                b.updated_at
+                    .cmp(&a.updated_at)
+                    .then_with(|| a.task_id.cmp(&b.task_id))
+            });
+            refs.into_iter().cloned().collect()
         };
         let mut out = self.project_tasks_batch(snaps);
         out.sort_by(|a, b| b.snapshot.updated_at.cmp(&a.snapshot.updated_at));
@@ -426,70 +432,43 @@ impl KernelRuntime {
         Some(self.project_task_owned(full_snap))
     }
 
-    /// Allows a ticket-holding non-explicit agent to cleanly pause inference until timer wakeup.
-    /// Resolves the immutable root origin anchor (original user request or root Ticket)
-    /// for any task in a hierarchy so Planner, Reviewer, and `task.update` always align
-    /// against the original user intent without scope drift.
-    pub fn resolve_origin_anchor_for_task(&self, task_id: &str) -> Option<String> {
-        let (root_task_id, root_project_id, root_title, root_directive, ticket_id) = {
-            let st = self.state.read().unwrap_or_else(|e| e.into_inner());
-            let mut cur_id = task_id.to_string();
-            let mut seen = HashSet::new();
-            let mut root_snap = st.tasks.get(&cur_id)?;
-            for _ in 0..12 {
-                if !seen.insert(cur_id.clone()) {
-                    break;
-                }
-                let Some(parent_id) = root_snap.parent_task_id.as_deref() else {
-                    break;
-                };
-                if let Some(parent_snap) = st.tasks.get(parent_id) {
-                    // Stop walking across Ticket boundaries: if the current node has its own
-                    // distinct ticket_id that differs from the parent's ticket_id, keep the
-                    // current Ticket as the immutable Origin Anchor instead of bleeding an
-                    // unrelated older Ticket (e.g. BUG-0001 into BUG-0006).
-                    let cur_tkt = root_snap
-                        .ticket_id
-                        .as_deref()
-                        .map(str::trim)
-                        .filter(|s| !s.is_empty());
-                    let par_tkt = parent_snap
-                        .ticket_id
-                        .as_deref()
-                        .map(str::trim)
-                        .filter(|s| !s.is_empty());
-                    if let (Some(ct), Some(pt)) = (cur_tkt, par_tkt) {
-                        if ct != pt {
-                            break;
-                        }
-                    }
-                    cur_id = parent_id.to_string();
-                    root_snap = parent_snap;
-                } else {
-                    break;
-                }
+    /// Share the same ticket-bounded ancestry walk for task updates and child references.
+    fn with_origin<T>(&self, task_id: &str, project: impl FnOnce(&TaskSnapshot) -> T) -> Option<T> {
+        let state = self.read_state();
+        let mut root = state.tasks.get(task_id)?;
+        let mut seen = HashSet::new();
+        while seen.insert(root.task_id.as_str()) {
+            let Some(parent) = root.parent_task_id.as_ref().and_then(|id| state.tasks.get(id)) else {
+                break;
+            };
+            // A distinct ticket owns its own request, even when an older task spawned it.
+            let current_ticket = root.ticket_id.as_deref().map(str::trim).filter(|s| !s.is_empty());
+            let parent_ticket = parent.ticket_id.as_deref().map(str::trim).filter(|s| !s.is_empty());
+            if matches!((current_ticket, parent_ticket), (Some(ct), Some(pt)) if ct != pt) {
+                break;
             }
-            let tid = root_snap
-                .ticket_id
-                .as_deref()
-                .map(str::trim)
-                .filter(|s| !s.is_empty())
-                .map(ToString::to_string);
+            root = parent;
+        }
+        Some(project(root))
+    }
+
+    pub(crate) fn origin_reference(&self, task_id: &str) -> Option<String> {
+        self.with_origin(task_id, |root| {
+            format!("Original request: swarm.read(taskId=\"{}\", includeTranscript=false)", root.task_id)
+        })
+    }
+
+    pub fn resolve_origin_anchor_for_task(&self, task_id: &str) -> Option<String> {
+        let (root_task_id, root_title, root_directive, ticket_id) = self.with_origin(task_id, |root| {
             (
-                root_snap.task_id.clone(),
-                root_snap.project_id.clone(),
-                root_snap.title.trim().to_string(),
-                root_snap.directive.trim().to_string(),
-                tid,
+                root.task_id.clone(),
+                root.title.trim().to_owned(),
+                root.directive.trim().to_owned(),
+                root.ticket_id.clone().filter(|s| !s.trim().is_empty()),
             )
-        };
+        })?;
         let (anchor_title, anchor_body) = if let Some(ref tid) = ticket_id {
-            if let Some(tkt) = self
-                .list_structured_tickets(root_project_id.as_deref())
-                .into_iter()
-                .chain(self.list_structured_tickets(None))
-                .find(|t| t.ticket_id == *tid)
-            {
+            if let Some(tkt) = self.get_structured_ticket(tid) {
                 (
                     tkt.title.trim().to_string(),
                     tkt.description.trim().to_string(),
@@ -511,56 +490,6 @@ impl KernelRuntime {
             anchor_title,
             body_clipped,
         ))
-    }
-    pub(crate) fn task_ancestor_depth(&self, snap: &TaskSnapshot) -> usize {
-        let st = self.state.read().unwrap_or_else(|e| e.into_inner());
-        let mut depth = 0usize;
-        let mut cur = snap.parent_task_id.as_deref();
-        let mut guard = 0usize;
-        while let Some(pid) = cur {
-            depth += 1;
-            guard += 1;
-            if guard > 16 {
-                break;
-            }
-            cur = st.tasks.get(pid).and_then(|t| t.parent_task_id.as_deref());
-        }
-        depth
-    }
-
-    pub(crate) fn planner_dispatch_evidence(
-        &self,
-        task_id: &str,
-    ) -> (Option<(String, String, String)>, bool) {
-        let st = self.state.read().unwrap_or_else(|e| e.into_inner());
-        let contract = st
-            .tasks
-            .values()
-            .filter(|t| {
-                !t.archived
-                    && t.parent_task_id.as_deref() == Some(task_id)
-                    && t.subagent_role == Some(ha_types::SubagentRole::Planner)
-                    && matches!(
-                        t.status,
-                        ha_types::TaskStatus::Succeeded | ha_types::TaskStatus::ReadyForReview
-                    )
-            })
-            .max_by(|a, b| a.updated_at.cmp(&b.updated_at))
-            .and_then(|t| {
-                t.checkpoint
-                    .as_ref()
-                    .map(|c| c.summary.trim().to_string())
-                    .filter(|s| !s.is_empty())
-                    .map(|s| (t.task_id.clone(), t.title.clone(), s))
-            });
-        let exhausted = st.tasks.values().any(|t| {
-            !t.archived
-                && t.parent_task_id.as_deref() == Some(task_id)
-                && t.subagent_role == Some(ha_types::SubagentRole::Planner)
-                && t.status == ha_types::TaskStatus::Failed
-                && t.error.is_some()
-        });
-        (contract, exhausted)
     }
 
     pub(crate) fn subagent_role_has_provider(&self, rk: &str) -> bool {

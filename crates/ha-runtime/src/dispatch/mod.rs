@@ -467,6 +467,15 @@ impl KernelRuntime {
         let row = KERNEL_TOOL_DISPATCH_TABLE
             .iter()
             .find(|r| r.tool == call.name.as_str())?;
+        if row.guard.is_empty() {
+            return Some(ToolResult {
+                call_id: call.call_id.clone(),
+                name: call.name.clone(),
+                ok: false,
+                output: format!("kernel tool `{}` missing guard", row.tool),
+                semantic: None,
+            });
+        }
         let handler = &row.handler;
         if let Err(msg) = ha_config::validate_kernel_tool_args(&call.name, &call.arguments) {
             return Some(ToolResult {

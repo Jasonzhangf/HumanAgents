@@ -12,22 +12,30 @@ import {
   isCrossProjectScopeAgent,
   isOpEnabled,
   isTaskQueued,
+  isTaskRuntimeBusy,
   getOpDisabledReason,
   renderOpButtons,
   resolveAutoDispatchPhaseMeta,
   resolveBoardLane,
   resolveDebugStatusLabel,
   resolveDesignQueryScope,
+  resolveJournalStreamState,
   resolveSidebarChildStatusLabel,
   resolveLiveStreamBubbleMeta,
   resolveStatusMeta,
+  resolveTaskTimelineBannerMeta,
   resolveTicketKindFormMeta,
   TASK_STATUS_META,
 } from '../../docs/ui/operators/op-table.js';
 import {
   isTaskOpEnabled,
   getTaskOpDisabledReason,
+  renderLastActivitySpanHtml,
 } from '../../docs/ui/operators/task-activity.js';
+import {
+  renderRoleChipHtml,
+  resolveTaskRoleKey,
+} from '../../docs/ui/operators/task-tree.js';
 import {
   canEditDesignModels,
   renderDesignControlBarHtml,
@@ -245,30 +253,50 @@ assert.ok(
 
 // Table 7: Split-Pane Overview/Board Shell -> Fullscreen / Mobile Toggle / Session Navigation + Read-Only Trace Zero-<button> Invariant (Gate 5)
 const { UI_VIEW_SHELL_TABLE, resolveUiViewShell } = await import('../../docs/ui/operators/ui-route-table.js');
-const { renderTaskCardHtml } = await import('../../docs/ui/components/task-card.js');
+const {
+  renderTaskCardHtml,
+  renderBoardKanbanCardHtml,
+  renderBoardListRowHtml,
+} = await import('../../docs/ui/components/task-card.js');
+const { state: uiStateForBlackbox } = await import('../../docs/ui/state/store.js');
 const { buildTaskJournalStreamView } = await import('../../docs/ui/views/session/message-list.js');
 
-const defaultOverviewSplitShell = resolveUiViewShell({ viewMode: 'agent', activePanel: 'overview', agentRole: 'ceo', isMobile: false, centerExpanded: false });
-assert.equal(defaultOverviewSplitShell.shell, UI_VIEW_SHELL_TABLE.split_pane_interactive.shell);
-assert.equal(defaultOverviewSplitShell.showTabPanel, true, 'default Overview split-pane entry must show #agent-tab-panel');
-assert.equal(defaultOverviewSplitShell.showAgentSession, true, 'default Overview split-pane entry must keep #agent-session visible alongside Project Center');
-assert.equal(defaultOverviewSplitShell.showSplitResizer, true, 'desktop split-pane must show resizable handle between Session and Project Center');
-assert.equal(defaultOverviewSplitShell.showComposer, true, 'CEO/Explicit split-pane must keep interactive composer usable');
+// A source label or a stale legacy flag must never override the server's projection.
+for (const [source, isHumanOrigin, uiTagLabel] of [
+  ['user', true, '用户输入 / 补充'],
+  ['swarm_board', false, 'Swarm Board 通知'],
+  ['swarm_directed', false, 'Agent 定向任务指令'],
+  ['legacy_untagged', false, '任务输入 / 唤醒'],
+  ['swarm_board', true, '服务端变更来源'],
+  ['user', false, '服务端内部消息'],
+]) {
+  const data = { source, isHumanOrigin, uiTagLabel, isSteer: !isHumanOrigin, text: '同一段文本' };
+  const { rowsHtml } = buildTaskJournalStreamView({}, [{ kind: 'task.input', seq: 2, data }]);
+  assert.ok(rowsHtml.includes(uiTagLabel), rowsHtml);
+  assert.equal(rowsHtml.includes('is-human'), isHumanOrigin, rowsHtml);
+  assert.equal(rowsHtml.includes('is-internal'), !isHumanOrigin, rowsHtml);
+}
+
+const defaultOverviewFlatShell = resolveUiViewShell({ viewMode: 'agent', activePanel: 'overview', agentRole: 'ceo', isMobile: false, centerExpanded: false });
+assert.equal(defaultOverviewFlatShell.shell, UI_VIEW_SHELL_TABLE.tab_panel_expanded.shell);
+assert.equal(defaultOverviewFlatShell.showTabPanel, true, 'default Overview flat 2-pane entry must show #agent-tab-panel');
+assert.equal(defaultOverviewFlatShell.showAgentSession, false, 'default Overview flat 2-pane entry must hide #agent-session (no 3-pane split)');
+assert.equal(defaultOverviewFlatShell.showSplitResizer, false, 'flat 2-pane UI has no split resizer');
 
 const expandedProjectCenterShell = resolveUiViewShell({ viewMode: 'agent', activePanel: 'board', agentRole: 'ceo', isMobile: false, centerExpanded: true });
 assert.equal(expandedProjectCenterShell.shell, UI_VIEW_SHELL_TABLE.tab_panel_expanded.shell);
-assert.equal(expandedProjectCenterShell.showTabPanel, true, 'expanded Project Center must show #agent-tab-panel');
-assert.equal(expandedProjectCenterShell.showAgentSession, false, 'expanded Project Center must hide #agent-session');
+assert.equal(expandedProjectCenterShell.showTabPanel, true, 'Project Center Board tab must show #agent-tab-panel');
+assert.equal(expandedProjectCenterShell.showAgentSession, false, 'Project Center Board tab must hide #agent-session');
 
 const mobileCenterShell = resolveUiViewShell({ viewMode: 'agent', activePanel: 'overview', agentRole: 'ceo', isMobile: true, mobilePane: 'center' });
-assert.equal(mobileCenterShell.shell, UI_VIEW_SHELL_TABLE.mobile_center.shell);
+assert.equal(mobileCenterShell.shell, UI_VIEW_SHELL_TABLE.tab_panel_expanded.shell);
 assert.equal(mobileCenterShell.showTabPanel, true, 'mobile Project Center mode must show #agent-tab-panel');
 assert.equal(mobileCenterShell.showAgentSession, false, 'mobile Project Center mode must hide #agent-session');
 
-const mobileSessionShell = resolveUiViewShell({ viewMode: 'agent', activePanel: 'overview', agentRole: 'ceo', isMobile: true, mobilePane: 'session' });
-assert.equal(mobileSessionShell.shell, UI_VIEW_SHELL_TABLE.mobile_session_interactive.shell);
-assert.equal(mobileSessionShell.showAgentSession, true, 'mobile Session toggle must show #agent-session');
-assert.equal(mobileSessionShell.showTabPanel, false, 'mobile Session toggle must hide #agent-tab-panel');
+const sessionTabShell = resolveUiViewShell({ viewMode: 'agent', activePanel: 'session', agentRole: 'ceo', isMobile: true, mobilePane: 'session' });
+assert.equal(sessionTabShell.shell, UI_VIEW_SHELL_TABLE.agent_session_interactive.shell);
+assert.equal(sessionTabShell.showAgentSession, true, 'Session tab must show #agent-session');
+assert.equal(sessionTabShell.showTabPanel, false, 'Session tab must hide #agent-tab-panel');
 
 const interactiveSessionShell = resolveUiViewShell({ viewMode: 'agent', activePanel: null, agentRole: 'ceo' });
 assert.equal(interactiveSessionShell.shell, UI_VIEW_SHELL_TABLE.agent_session_interactive.shell);
@@ -486,6 +514,177 @@ assert.equal(approvedSubmit.action, 'revise');
 assert.equal(approvedSubmit.rounds, 6);
 assert.equal(approvedSubmit.disabled, false);
 
+// Table 11: Session Runtime Execution vs Task Lifecycle Liveness Decoupling
+{
+  const RUNTIME_BUSY_MATRIX = [
+    { input: { status: 'running', runtimeStatus: 'busy' }, expect: true },
+    { input: { status: 'running', runtimeStatus: 'idle' }, expect: false },
+    { input: { status: 'waiting', runtimeStatus: 'idle' }, expect: false },
+    { input: { status: 'queued', runtimeStatus: 'idle' }, expect: false },
+    { input: { status: 'queued', runtimeStatus: 'not_started' }, expect: false },
+    { input: { status: 'waiting', runtimeStatus: 'released' }, expect: false },
+    { input: { status: 'succeeded', runtimeStatus: 'offline' }, expect: false },
+    { input: { status: 'running' }, expect: true },
+    { input: { status: 'queued' }, expect: false },
+    { input: { status: 'waiting' }, expect: false },
+  ];
+  for (const row of RUNTIME_BUSY_MATRIX) {
+    assert.equal(isTaskRuntimeBusy(row.input), row.expect, `isTaskRuntimeBusy(${JSON.stringify(row.input)})`);
+  }
+
+  const execState = resolveJournalStreamState({ status: 'running', runtimeStatus: 'busy' });
+  assert.equal(execState.key, 'executing');
+  assert.equal(execState.showPulse, true);
+  assert.equal(execState.activityMode, 'live');
+  assert.equal(execState.sessionTitle, '执行过程（实时）');
+
+  const queuedState = resolveJournalStreamState({ status: 'queued', runtimeStatus: 'idle' });
+  assert.equal(queuedState.key, 'queued');
+  assert.equal(queuedState.showPulse, false);
+  assert.equal(queuedState.activityMode, 'static');
+  assert.equal(queuedState.sessionTitle, '执行过程（排队待执行）');
+
+  const releasedState = resolveJournalStreamState({ status: 'waiting', runtimeStatus: 'idle' });
+  assert.equal(releasedState.key, 'released');
+  assert.equal(releasedState.showPulse, false);
+  assert.equal(releasedState.activityMode, 'static');
+  assert.equal(releasedState.sessionTitle, '执行过程（已停止 · 运行时已释放）');
+
+  const closedState = resolveJournalStreamState({ status: 'succeeded', runtimeStatus: 'offline' });
+  assert.equal(closedState.key, 'closed');
+  assert.equal(closedState.showPulse, false);
+  assert.equal(closedState.activityMode, 'static');
+
+  assert.equal(resolveTaskTimelineBannerMeta({ status: 'running', runtimeStatus: 'busy' }, false).key, 'executing');
+  assert.equal(resolveTaskTimelineBannerMeta({ status: 'waiting', runtimeStatus: 'idle' }, true).key, 'waiting_human');
+  assert.equal(resolveTaskTimelineBannerMeta({ status: 'queued', runtimeStatus: 'idle' }, false).key, 'queued');
+  const relBanner = resolveTaskTimelineBannerMeta({ status: 'waiting', runtimeStatus: 'idle', semanticStage: '等待中' }, false);
+  assert.equal(relBanner.key, 'released');
+  assert.ok(!relBanner.dotHtml.includes('pulse-dot'), 'released timeline banner must not pulse');
+
+  // Waiting/idle parent task with a running child must keep own static timestamp and NOT pulse/tick
+  const oldIso = '2026-12-15T08:36:56.734Z';
+  const newerChildIso = new Date(Date.now() - 5000).toISOString();
+  const waitingIdleParent = {
+    taskId: 't-idle-parent',
+    title: 'Handed off task',
+    status: 'waiting',
+    runtimeStatus: 'idle',
+    createdAt: oldIso,
+    updatedAt: oldIso,
+    lastActivityAt: oldIso,
+    liveStats: { model: 'deepseek-v4.1-flash', modelCalls: 4, totalTokens: 9000 },
+  };
+  const runningChild = {
+    taskId: 't-busy-child',
+    parentTaskId: 't-idle-parent',
+    title: 'Running child',
+    status: 'running',
+    runtimeStatus: 'busy',
+    createdAt: newerChildIso,
+    updatedAt: newerChildIso,
+    lastActivityAt: newerChildIso,
+    liveStats: { model: 'deepseek-v4.1-flash', modelCalls: 5, totalTokens: 12000, cachedInputTokens: 6000, inputTokens: 8000 },
+  };
+  const releasedStream = buildTaskJournalStreamView(
+    waitingIdleParent,
+    [{ seq: 1, kind: 'model.text', ts: oldIso, data: { text: '已交接给隐式 Leader' } }],
+    { readOnly: true },
+  );
+  assert.equal(releasedStream.streamState.key, 'released');
+  assert.equal(releasedStream.streamState.showPulse, false);
+  assert.ok(releasedStream.metaText.startsWith('止于 '), `released trace meta must start with 止于 timestamp: ${releasedStream.metaText}`);
+  assert.ok(releasedStream.metaText.endsWith('deepseek-v4.1-flash'), `released trace meta must place model last: ${releasedStream.metaText}`);
+  assert.ok(releasedStream.metaText.indexOf('止于 ') < releasedStream.metaText.indexOf('共 '), 'released meta must place timestamp before step count');
+  assert.ok(!releasedStream.metaText.includes('前'), `released trace meta must NOT show ticking relative time: ${releasedStream.metaText}`);
+  assert.ok(!releasedStream.metaHtml.includes('live-activity-timer'), 'released metaHtml must emit zero live-activity-timer spans');
+
+  const liveBusyStream = buildTaskJournalStreamView(
+    runningChild,
+    [{ seq: 1, kind: 'model.text', ts: newerChildIso, data: { text: '正在分析源码' } }],
+    { readOnly: false },
+  );
+  assert.equal(liveBusyStream.streamState.key, 'executing');
+  assert.ok(liveBusyStream.metaText.startsWith('最近活动 '), `live trace meta must start with 最近活动: ${liveBusyStream.metaText}`);
+  assert.ok(liveBusyStream.metaText.indexOf('最近活动 ') < liveBusyStream.metaText.indexOf('共 1 步'), 'live meta must place 最近活动 before step count');
+  assert.ok(liveBusyStream.metaText.indexOf('共 1 步') < liveBusyStream.metaText.indexOf('deepseek-v4.1-flash'), 'live meta must place step count before model');
+  assert.ok(liveBusyStream.metaText.endsWith('deepseek-v4.1-flash'), `live trace meta must place model last: ${liveBusyStream.metaText}`);
+  assert.ok(liveBusyStream.metaHtml.includes('live-activity-timer'), 'live busy stream metaHtml must include .live-activity-timer');
+
+  // Task card & activity timer gating (verify normal mode shows last activity time cleanly)
+  const prevDebugOpen = uiStateForBlackbox.debugOpen;
+  uiStateForBlackbox.debugOpen = false;
+  try {
+    const queuedCardHtml = renderTaskCardHtml({
+      taskId: 't-q',
+      title: 'Queued task',
+      status: 'queued',
+      runtimeStatus: 'idle',
+      createdAt: oldIso,
+    });
+    assert.ok(!queuedCardHtml.includes('pulse-dot'), 'queued task card must not pulse');
+    assert.ok(!queuedCardHtml.includes('live-timer'), 'queued task card must not render ticking live-timer');
+
+    const waitingCardHtml = renderTaskCardHtml(waitingIdleParent);
+    assert.ok(!waitingCardHtml.includes('pulse-dot'), 'waiting idle task card must not pulse');
+    assert.ok(!waitingCardHtml.includes('live-timer'), 'waiting idle task card must not render ticking live-timer');
+
+    const busyCardHtml = renderTaskCardHtml({
+      ...runningChild,
+      steps: [{ id: 's1', title: 'Inspect repository', kind: 'tool', ok: true }],
+    });
+    assert.ok(busyCardHtml.includes('codex-live-spinner'), 'busy running task card must render spinner');
+    assert.ok(busyCardHtml.includes('live-timer'), 'busy running task card must render live-timer');
+    const rightIdx = busyCardHtml.indexOf('class="codex-live-right"');
+    const summaryEndIdx = busyCardHtml.indexOf('</summary>');
+    const rightSlice = busyCardHtml.slice(rightIdx, summaryEndIdx);
+    assert.ok(rightSlice.includes('live-activity-timer') && rightSlice.includes('最近执行 '), 'normal-mode .codex-live-right must show 最近执行 live-activity-timer');
+    const statsIdx = busyCardHtml.indexOf('class="task-live-stats-bar"');
+    const statsSlice = busyCardHtml.slice(statsIdx, busyCardHtml.indexOf('</div>', statsIdx));
+    assert.ok(
+      statsSlice.indexOf('最近执行：') >= 0 && statsSlice.indexOf('模型：') > statsSlice.indexOf('最近执行：'),
+      'task-live-stats-bar must show 最近执行： before 模型：',
+    );
+  } finally {
+    uiStateForBlackbox.debugOpen = prevDebugOpen;
+  }
+
+  const busyKanbanHtml = renderBoardKanbanCardHtml(runningChild);
+  const doneKanbanHtml = renderBoardKanbanCardHtml({ ...waitingIdleParent, status: 'succeeded', runtimeStatus: 'idle' });
+  const busyListHtml = renderBoardListRowHtml(runningChild);
+  const queuedListHtml = renderBoardListRowHtml({ taskId: 't-q', title: 'Queued task', status: 'queued', runtimeStatus: 'idle', createdAt: oldIso });
+  assert.ok(busyKanbanHtml.includes('live-activity-timer') && busyKanbanHtml.includes('最近执行 '), 'board kanban running card must show 最近执行 timer');
+  assert.ok(!doneKanbanHtml.includes('live-activity-timer'), 'board kanban done card must omit live-activity-timer');
+  assert.ok(busyListHtml.includes('live-activity-timer') && busyListHtml.includes('最近执行 '), 'board list running row must show 最近执行 timer');
+  assert.ok(!queuedListHtml.includes('live-activity-timer'), 'board list queued row must omit live-activity-timer');
+
+  assert.equal(renderLastActivitySpanHtml({ taskId: 't-q', status: 'queued', runtimeStatus: 'idle', lastActivityAt: oldIso }), '');
+  assert.equal(renderLastActivitySpanHtml(waitingIdleParent, [waitingIdleParent, runningChild]), '');
+  assert.ok(renderLastActivitySpanHtml(runningChild, [waitingIdleParent, runningChild]).includes('live-activity-timer'));
+
+  // Sidebar standby status label & color-coded Role Chip tests
+  assert.equal(resolveSidebarChildStatusLabel({ status: 'waiting', semanticStage: '等待内部交付' }), '等待内部交付');
+  assert.equal(resolveSidebarChildStatusLabel({ status: 'waiting' }), '待命中');
+  assert.equal(
+    resolveSidebarChildStatusLabel({ status: 'waiting', pendingApproval: { requiresHuman: true, currentApprover: 'human' } }),
+    '待审批',
+  );
+  assert.equal(resolveTaskRoleKey({ currentOwner: 'proj-1:implicit' }), 'lead');
+  assert.equal(resolveTaskRoleKey({ subagentRole: 'worker', currentOwner: 'proj-1:implicit' }), 'worker');
+  for (const [roleInput, expectedCls, expectedText] of [
+    [{ currentOwner: 'proj-1:implicit' }, 'role-chip-lead', 'lead'],
+    [{ subagentRole: 'worker' }, 'role-chip-worker', 'worker'],
+    [{ subagentRole: 'reviewer' }, 'role-chip-reviewer', 'reviewer'],
+    [{ subagentRole: 'auditor' }, 'role-chip-auditor', 'auditor'],
+  ]) {
+    const html = renderRoleChipHtml(roleInput);
+    assert.ok(html.includes(expectedCls), `role chip must include ${expectedCls}: ${html}`);
+    assert.ok(html.includes(`>${expectedText}</span>`), `role chip must render ${expectedText}: ${html}`);
+  }
+  assert.ok(renderRoleChipHtml({ currentOwner: 'proj-1:implicit' }, { labelMode: 'short' }).includes('>Lead</span>'));
+  assert.ok(renderRoleChipHtml({ currentOwner: 'proj-1:implicit' }, { labelMode: 'full' }).includes('>执行负责人 (Lead)</span>'));
+}
+
 console.log(
-  `PASS: UI op-table blackbox matrix (${OP_MATRIX.length} op rows, ${RENDER_MATRIX.length} render rows, ${KNOWN_TASK_STATUSES.length} known + ${UNKNOWN_STATUS_MATRIX.length} unknown status rows, task-card+design-scope+design-control+readonly-trace verified)`
+  `PASS: UI op-table blackbox matrix (${OP_MATRIX.length} op rows, ${RENDER_MATRIX.length} render rows, ${KNOWN_TASK_STATUSES.length} known + ${UNKNOWN_STATUS_MATRIX.length} unknown status rows, task-card+design-scope+design-control+readonly-trace+runtime-decoupling verified)`
 );

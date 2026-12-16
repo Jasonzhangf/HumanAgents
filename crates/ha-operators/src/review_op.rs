@@ -495,7 +495,7 @@ pub struct ReceiptVerificationFact {
     pub report_fact: ReviewReportFileFact,
 }
 
-/// Consumer surface querying the unified 2-round review circuit-breaker table.
+/// Consumer surface querying the unified review circuit-breaker table (`MAX_REVIEW_REJECT_ROUNDS = 10`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum ReviewCircuitBreakerSurface {
@@ -1161,7 +1161,7 @@ const ENGINEERING_DELIVERY_ACCEPTANCE_TABLE: &[AcceptanceDecisionRow] = &[
         report_valid: None,
         plan: AcceptancePlan::Deny(EngineeringAcceptanceFailureKind::MismatchedReviewedTask),
     },
-    // 12. Latest receipt rejected AND unified 2-round circuit breaker tripped.
+    // 12. Latest receipt rejected AND unified review circuit breaker tripped.
     AcceptanceDecisionRow {
         has_live_children: Some(false),
         has_delivery_outcome: Some(true),
@@ -1590,11 +1590,12 @@ fn format_acceptance_denial_message(
             format_agent_error(
                 AgentErrorCode::ErpReviewReceiptMissing,
                 &format!(
-                    "[ERP 验收门禁拒绝] 当前阶段：审查打回待返工。最新独立 Review（{} / {}）结论为 `{}`{}，尚未通过。\n可选下一步：\n1. 按审查报告逐项修复问题并验证后，重新派发 `task.create(subagentRole=\"reviewer\")` 生成新的独立 `.md` 报告并取得 `verdict=\"ok\"`；\n2. 若连续 2 轮未收敛或确认无法继续，使用 `ticket.reject(reason=\"...\")` 或 `turn.end(outcome=\"failed\", ...)` 退回派发者。\n（详见内置 Skill `internal-collaboration-ticket`）",
+                    "[ERP 验收门禁拒绝] 当前阶段：审查打回待返工。最新独立 Review（{} / {}）结论为 `{}`{}，尚未通过。\n可选下一步：\n1. 按审查报告逐项修复问题并验证后，重新派发 `task.create(subagentRole=\"reviewer\")` 生成新的独立 `.md` 报告并取得 `verdict=\"ok\"`；\n2. 若连续 {} 轮未收敛或确认无法继续，使用 `ticket.reject(reason=\"...\")` 或 `turn.end(outcome=\"failed\", ...)` 退回派发者。\n（详见内置 Skill `internal-collaboration-ticket`）",
                     rec.receipt_id,
                     rec.review_ticket_id.as_deref().unwrap_or(&rec.reviewer_task_id),
                     rec.verdict,
-                    report_hint
+                    report_hint,
+                    MAX_REVIEW_REJECT_ROUNDS
                 ),
             )
         }
@@ -2183,7 +2184,14 @@ mod tests {
                         LatestReviewVerdict::Ok,
                         LatestReviewVerdict::Rejected,
                     ] {
-                        for valid_rejection_count in [0usize, 1, 2, 3] {
+                        for valid_rejection_count in [
+                            0usize,
+                            1,
+                            2,
+                            MAX_REVIEW_REJECT_ROUNDS - 1,
+                            MAX_REVIEW_REJECT_ROUNDS,
+                            MAX_REVIEW_REJECT_ROUNDS + 1,
+                        ] {
                             for has_valid_escalation_recipient in [false, true] {
                                 let res = evaluate_review_circuit_breaker(ReviewCircuitBreakerFacts {
                                     surface,
@@ -2203,7 +2211,9 @@ mod tests {
             }
         }
 
-        // 1) Two consecutive valid rejections trip all 3 surfaces consistently (no create->end->create loop).
+        // 1) Two consecutive valid rejections (and up to MAX_REVIEW_REJECT_ROUNDS - 1 = 9)
+        //    must still ALLOW rework/review across all 3 surfaces; only MAX_REVIEW_REJECT_ROUNDS (10)
+        //    trips all 3 surfaces consistently (no create->end->create loop).
         let two_rejs = vec![
             mk_rec("r1", "rev-1", "task-1", 1, "rejected"),
             mk_rec("r2", "rev-2", "task-1", 2, "rejected"),
@@ -2211,13 +2221,56 @@ mod tests {
         let sum2 = summarize_valid_review_round(&two_rejs, Some("task-1"));
         assert_eq!(sum2.latest_valid_verdict, LatestReviewVerdict::Rejected);
         assert_eq!(sum2.valid_rejection_count, 2);
+        for surface in [
+            ReviewCircuitBreakerSurface::TaskCreateSubtask,
+            ReviewCircuitBreakerSurface::TurnEnd,
+            ReviewCircuitBreakerSurface::DeliveryAcceptance,
+        ] {
+            assert_eq!(
+                evaluate_review_circuit_breaker(ReviewCircuitBreakerFacts {
+                    surface,
+                    current_delivery_version: 2,
+                    latest_reviewed_delivery_version: sum2.latest_reviewed_delivery_version,
+                    latest_valid_verdict: sum2.latest_valid_verdict,
+                    valid_rejection_count: sum2.valid_rejection_count,
+                    requires_engineering_review: true,
+                    subject_to_breaker: true,
+                    has_valid_escalation_recipient: true,
+                })
+                .unwrap(),
+                ReviewCircuitBreakerAction::Allow,
+                "2 rejections must remain Allow under 10-round breaker on {surface:?}"
+            );
+            assert_eq!(
+                evaluate_review_circuit_breaker(ReviewCircuitBreakerFacts {
+                    surface,
+                    current_delivery_version: 9,
+                    latest_reviewed_delivery_version: Some(9),
+                    latest_valid_verdict: LatestReviewVerdict::Rejected,
+                    valid_rejection_count: MAX_REVIEW_REJECT_ROUNDS - 1,
+                    requires_engineering_review: true,
+                    subject_to_breaker: true,
+                    has_valid_escalation_recipient: true,
+                })
+                .unwrap(),
+                ReviewCircuitBreakerAction::Allow,
+                "9 rejections must remain Allow under 10-round breaker on {surface:?}"
+            );
+        }
+
+        let max_rejs: Vec<ReviewReceipt> = (1..=MAX_REVIEW_REJECT_ROUNDS)
+            .map(|i| mk_rec(&format!("r{i}"), &format!("rev-{i}"), "task-1", i as u64, "rejected"))
+            .collect();
+        let sum_max = summarize_valid_review_round(&max_rejs, Some("task-1"));
+        assert_eq!(sum_max.latest_valid_verdict, LatestReviewVerdict::Rejected);
+        assert_eq!(sum_max.valid_rejection_count, MAX_REVIEW_REJECT_ROUNDS);
         assert_eq!(
             evaluate_review_circuit_breaker(ReviewCircuitBreakerFacts {
                 surface: ReviewCircuitBreakerSurface::TaskCreateSubtask,
-                current_delivery_version: 2,
-                latest_reviewed_delivery_version: sum2.latest_reviewed_delivery_version,
-                latest_valid_verdict: sum2.latest_valid_verdict,
-                valid_rejection_count: sum2.valid_rejection_count,
+                current_delivery_version: MAX_REVIEW_REJECT_ROUNDS as u64,
+                latest_reviewed_delivery_version: sum_max.latest_reviewed_delivery_version,
+                latest_valid_verdict: sum_max.latest_valid_verdict,
+                valid_rejection_count: sum_max.valid_rejection_count,
                 requires_engineering_review: true,
                 subject_to_breaker: true,
                 has_valid_escalation_recipient: true,
@@ -2228,10 +2281,10 @@ mod tests {
         assert_eq!(
             evaluate_review_circuit_breaker(ReviewCircuitBreakerFacts {
                 surface: ReviewCircuitBreakerSurface::TurnEnd,
-                current_delivery_version: 2,
-                latest_reviewed_delivery_version: sum2.latest_reviewed_delivery_version,
-                latest_valid_verdict: sum2.latest_valid_verdict,
-                valid_rejection_count: sum2.valid_rejection_count,
+                current_delivery_version: MAX_REVIEW_REJECT_ROUNDS as u64,
+                latest_reviewed_delivery_version: sum_max.latest_reviewed_delivery_version,
+                latest_valid_verdict: sum_max.latest_valid_verdict,
+                valid_rejection_count: sum_max.valid_rejection_count,
                 requires_engineering_review: true,
                 subject_to_breaker: true,
                 has_valid_escalation_recipient: true,
@@ -2243,10 +2296,10 @@ mod tests {
         assert_eq!(
             evaluate_review_circuit_breaker(ReviewCircuitBreakerFacts {
                 surface: ReviewCircuitBreakerSurface::TurnEnd,
-                current_delivery_version: 2,
-                latest_reviewed_delivery_version: sum2.latest_reviewed_delivery_version,
-                latest_valid_verdict: sum2.latest_valid_verdict,
-                valid_rejection_count: sum2.valid_rejection_count,
+                current_delivery_version: MAX_REVIEW_REJECT_ROUNDS as u64,
+                latest_reviewed_delivery_version: sum_max.latest_reviewed_delivery_version,
+                latest_valid_verdict: sum_max.latest_valid_verdict,
+                valid_rejection_count: sum_max.valid_rejection_count,
                 requires_engineering_review: true,
                 subject_to_breaker: true,
                 has_valid_escalation_recipient: false,
@@ -2257,10 +2310,10 @@ mod tests {
         assert_eq!(
             evaluate_review_circuit_breaker(ReviewCircuitBreakerFacts {
                 surface: ReviewCircuitBreakerSurface::DeliveryAcceptance,
-                current_delivery_version: 2,
-                latest_reviewed_delivery_version: sum2.latest_reviewed_delivery_version,
-                latest_valid_verdict: sum2.latest_valid_verdict,
-                valid_rejection_count: sum2.valid_rejection_count,
+                current_delivery_version: MAX_REVIEW_REJECT_ROUNDS as u64,
+                latest_reviewed_delivery_version: sum_max.latest_reviewed_delivery_version,
+                latest_valid_verdict: sum_max.latest_valid_verdict,
+                valid_rejection_count: sum_max.valid_rejection_count,
                 requires_engineering_review: true,
                 subject_to_breaker: true,
                 has_valid_escalation_recipient: false,
@@ -2269,9 +2322,15 @@ mod tests {
             ReviewCircuitBreakerAction::DenyDeliveryAcceptance
         );
 
-        // 2) Two rejections followed by a human-coordinated PASS MUST NOT stay tripped!
-        let mut rejs_then_pass = two_rejs.clone();
-        rejs_then_pass.push(mk_rec("r3", "rev-3", "task-1", 2, "ok"));
+        // 2) MAX_REVIEW_REJECT_ROUNDS rejections followed by a human-coordinated PASS MUST NOT stay tripped!
+        let mut rejs_then_pass = max_rejs.clone();
+        rejs_then_pass.push(mk_rec(
+            "r-pass",
+            "rev-pass",
+            "task-1",
+            MAX_REVIEW_REJECT_ROUNDS as u64,
+            "ok",
+        ));
         let sum_pass = summarize_valid_review_round(&rejs_then_pass, Some("task-1"));
         assert_eq!(sum_pass.latest_valid_verdict, LatestReviewVerdict::Ok);
         assert_eq!(sum_pass.valid_rejection_count, 0);
@@ -2283,7 +2342,7 @@ mod tests {
             assert_eq!(
                 evaluate_review_circuit_breaker(ReviewCircuitBreakerFacts {
                     surface,
-                    current_delivery_version: 2,
+                    current_delivery_version: MAX_REVIEW_REJECT_ROUNDS as u64,
                     latest_reviewed_delivery_version: sum_pass.latest_reviewed_delivery_version,
                     latest_valid_verdict: sum_pass.latest_valid_verdict,
                     valid_rejection_count: sum_pass.valid_rejection_count,
@@ -2293,7 +2352,7 @@ mod tests {
                 })
                 .unwrap(),
                 ReviewCircuitBreakerAction::Allow,
-                "2 rejections then PASS must clear breaker on {surface:?}"
+                "{MAX_REVIEW_REJECT_ROUNDS} rejections then PASS must clear breaker on {surface:?}"
             );
         }
 

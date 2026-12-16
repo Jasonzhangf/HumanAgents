@@ -15,6 +15,7 @@ import {
   formatActivityKindLabel,
   resolveDeliveryOutcomeMeta,
   renderDualStatusBadgesHtml,
+  renderRoleChipHtml,
   ensureProjectCenterViewStyles,
 } from '../operators/task-tree.js';
 import { renderMarkdown } from '../operators/checkpoint-view.js';
@@ -214,7 +215,7 @@ export function renderTaskDetailDrawerHtml(task, opts = {}) {
   const taskEdges = edges.filter((e) => e && (e.from === task.taskId || e.to === task.taskId));
   const ownerLabel = formatOwnerLabel(task.owner || task.currentOwner || task.agentKey);
   const issuerLabel = formatOwnerLabel(task.issuer || task.creatorId || 'user');
-  const roleLabel = formatRoleLabel(task.role || task.subagentRole, false);
+  const roleChipHtml = renderRoleChipHtml(task, { labelMode: 'full', extraCls: 'board-role-pill' });
   const delivMeta = resolveDeliveryOutcomeMeta(task.deliveryOutcome);
   const statusHtml = (task.businessStatus || task.runtimeStatus)
     ? renderDualStatusBadgesHtml(task.businessStatus || 'idle', task.runtimeStatus || 'not_started', {
@@ -286,7 +287,7 @@ export function renderTaskDetailDrawerHtml(task, opts = {}) {
       <div class="pc-kv-grid">
         <div><div class="muted" style="font-size:11px;">负责人 (Owner)</div><div><strong>${esc(ownerLabel)}</strong></div></div>
         <div><div class="muted" style="font-size:11px;">派发人 (Issuer)</div><div>${esc(issuerLabel)}</div></div>
-        <div><div class="muted" style="font-size:11px;">角色定位</div><div>${esc(roleLabel)}</div></div>
+        <div><div class="muted" style="font-size:11px;">角色定位</div><div>${roleChipHtml}</div></div>
         <div><div class="muted" style="font-size:11px;">最近更新</div><div>${esc(formatTimelineTime(task.updatedAt || task.createdAt) || '—')}</div></div>
       </div>
       <div style="margin-top:6px;">
@@ -381,7 +382,7 @@ export function renderTaskDetailDrawerHtml(task, opts = {}) {
       <div class="pc-drawer-header">
         <div style="display:flex;flex-direction:column;gap:6px;min-width:0;flex:1;">
           <div style="display:flex;align-items:center;gap:6px;flex-wrap:wrap;">
-            <span class="board-role-pill">${esc(roleLabel)}</span>
+            ${roleChipHtml}
             ${statusHtml}
           </div>
           <strong style="font-size:14.5px;line-height:1.35;word-break:break-word;">${esc(task.title)}</strong>
@@ -409,7 +410,7 @@ export function renderTaskDetailDrawer(container, data = {}, callbacks = {}) {
 
   const center = data?.center || null;
   const resolved = resolveTaskFromCenterOrPool(data?.taskId || data?.task?.taskId, center, data?.task || null, data?.allTasks || null);
-  const activeTab = normalizeDrawerTab(data?.focusTab || data?.initialTab || container.dataset.drawerTab || 'summary');
+  const activeTab = normalizeDrawerTab(data?.focusTab || data?.initialTab || container.dataset.drawerActiveTab || 'summary');
   const cwd = data?.cwd || resolved?.technicalDetails?.workspaceCwd || resolved?.workspaceCwd || '';
 
   const renderState = {
@@ -426,7 +427,7 @@ export function renderTaskDetailDrawer(container, data = {}, callbacks = {}) {
   };
 
   const paint = () => {
-    container.dataset.drawerTab = renderState.activeTab;
+    container.dataset.drawerActiveTab = renderState.activeTab;
     container.innerHTML = renderTaskDetailDrawerHtml(renderState.task, {
       center: renderState.center,
       focusTab: renderState.activeTab,
@@ -473,7 +474,7 @@ export function renderTaskDetailDrawer(container, data = {}, callbacks = {}) {
         ev.preventDefault();
         container._haDrawerCtx?.callbacks?.closeDrawer?.();
       }],
-      ['[data-drawer-tab]', (el, ev) => {
+      ['button[data-drawer-tab]', (el, ev) => {
         ev.preventDefault();
         const ctx = container._haDrawerCtx;
         if (!ctx) return;
@@ -506,12 +507,14 @@ export function renderTaskDetailDrawer(container, data = {}, callbacks = {}) {
         const ctx = container._haDrawerCtx;
         const tid = el.getAttribute('data-drawer-open-session');
         const aKey = el.getAttribute('data-agent-key') || '';
+        closeTaskDetailDrawer();
         ctx?.callbacks?.openAgentSession?.(aKey, tid);
       }],
       ['[data-drawer-scope-board]', (el, ev) => {
         ev.preventDefault();
         const ctx = container._haDrawerCtx;
         const tid = el.getAttribute('data-drawer-scope-board');
+        closeTaskDetailDrawer();
         if (tid) ctx?.callbacks?.openScopedBoard?.(tid);
       }],
       ['[data-drawer-op]', async (el, ev) => {

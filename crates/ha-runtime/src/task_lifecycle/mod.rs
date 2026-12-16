@@ -63,16 +63,15 @@ fn commit_queue_transition(
         }
     }
     let queued = rt.store.with_task_journal(id, |journal| {
-        let snapshot = || journal.rebuild_task_snapshot(id)
-            .ok_or_else(|| KernelError::UnknownTask(id.into()));
-        let current = snapshot()?;
+        let current = journal.rebuild_task_snapshot(id)
+            .ok_or_else(|| KernelError::UnknownTask(id.into()))?;
         if current.owner_epoch != cached.owner_epoch {
             return Err(KernelError::CasConflict {
                 task_id: id.into(), expected: cached.owner_epoch, actual: current.owner_epoch,
             });
         }
         let paused = KernelRuntime::is_task_inference_paused_in_state(st, &current);
-        let mut plan = if pending {
+        let plan = if pending {
             let Some(plan) = pending_wake_plan(
                 &current,
                 KernelRuntime::is_shared_main_session_task(&current),
@@ -89,27 +88,41 @@ fn commit_queue_transition(
             };
             plan
         };
-        let path = journal.journal_path(id);
-        if plan.op == TaskOp::Reopen {
-            let reason = BTreeMap::from([("reason".into(), json!("pending_requeue_after_turn"))]);
-            journal.append(&path, plan.event_kind, reason)?;
-            plan = evaluate_task_transition(&snapshot()?, TaskOp::Enqueue, &TaskOpContext::default())
-                .map_err(KernelError::Invalid)?;
-        }
-        journal.append(&path, plan.event_kind, BTreeMap::new())?;
-        let queued = snapshot()?;
-        if queued.status != plan.next_status {
-            return Err(KernelError::Invalid(format!("unconfirmed queue transition for {id}")));
-        }
-        Ok::<_, KernelError>(Some(queued))
+        append_queue_plan(journal, id, plan, "pending_requeue_after_turn").map(Some)
     })??;
     st.pending_requeue.remove(id);
     let Some(queued) = queued else { return Ok(false) };
+    publish_queued(st, id, queued);
+    Ok(true)
+}
+
+fn append_queue_plan(
+    journal: &dyn ha_types::JournalSink,
+    id: &str,
+    mut plan: ha_operators::fsm::TaskTransitionPlan,
+    reason: &str,
+) -> Result<TaskSnapshot, KernelError> {
+    let path = journal.journal_path(id);
+    let snapshot = || journal.rebuild_task_snapshot(id)
+        .ok_or_else(|| KernelError::UnknownTask(id.into()));
+    if plan.op == TaskOp::Reopen {
+        journal.append(&path, plan.event_kind, BTreeMap::from([("reason".into(), json!(reason))]))?;
+        plan = evaluate_task_transition(&snapshot()?, TaskOp::Enqueue, &TaskOpContext::default())
+            .map_err(KernelError::Invalid)?;
+    }
+    journal.append(&path, plan.event_kind, BTreeMap::new())?;
+    let queued = snapshot()?;
+    if queued.status != plan.next_status {
+        return Err(KernelError::Invalid(format!("unconfirmed queue transition for {id}")));
+    }
+    Ok(queued)
+}
+
+fn publish_queued(st: &mut RuntimeState, id: &str, queued: TaskSnapshot) {
     st.tasks.insert(id.into(), queued);
     if !st.queue.iter().any(|queued_id| queued_id == id) {
         st.queue.push_back(id.into());
     }
-    Ok(true)
 }
 
 impl Drop for ActiveTaskGuard {
@@ -712,7 +725,7 @@ mod sese_sched_recovery_ticket_regression_tests {
     }
 
     /// P0-1: Mid-turn external `task.input` MUST NOT be skipped by `finalize_turn`'s
-    /// `LiveTurnContext.seen_journal_len`, `TASK_WAKEUP_DAG` MUST set `pending_requeue` on active
+    /// `LiveTurnContext.seen_journal_len`, `S4_TASK_WAKEUP` MUST set `pending_requeue` on active
     /// tasks, and `ActiveTaskGuard::drop` MUST atomically `Reopen + Enqueue` a terminal/closed
     /// session when a mid-turn wakeup arrived (while never requeuing a `Waiting`/`Blocked` session).
     #[test]
@@ -758,7 +771,7 @@ mod sese_sched_recovery_ticket_regression_tests {
         assert!(woke);
         assert!(
             rt.read_state().pending_requeue.contains(&tid),
-            "TASK_WAKEUP_DAG must mark pending_requeue when waking an active task"
+            "S4_TASK_WAKEUP must mark pending_requeue when waking an active task"
         );
 
         // Turn 1 emits its own output & closes as succeeded (never having seen the mid-turn input).
@@ -779,6 +792,7 @@ mod sese_sched_recovery_ticket_regression_tests {
             ConsoleAgentRole::Explicit, None, main.workspace_cwd.as_deref(),
         );
         let warm_ctx = crate::LiveTurnContext {
+            inbox: Default::default(),
             holder: explicit_key.clone(),
             role: ConsoleAgentRole::Explicit,
             workspace_cwd: main.workspace_cwd.clone(),
@@ -908,42 +922,6 @@ mod sese_sched_recovery_ticket_regression_tests {
         );
 
         let _ = std::fs::remove_dir_all(&dir);
-    }
-
-    fn guard_reopen_failure_keeps_pending_until_a_durable_queue_commit() {
-        let (rt, dir) = mk_runtime("lease-guard");
-        let task = rt.create_task(TaskCreateInput {
-            title: "pending".into(), directive: "pending".into(),
-            agent_key: Some("lease:explicit".into()), ..Default::default()
-        }, false, CreateTrustLevel::Internal).unwrap();
-        let id = task.snapshot.task_id;
-        let closed = ha_operators::task_ops::task_close_op(
-            &rt.store, &id, "admin", &[], "succeeded", None,
-        ).unwrap();
-        rt.cache_task_snapshot(&id, closed);
-        rt.write_state().pending_requeue.insert(id.clone());
-        let path = rt.store.journal_path(&id);
-        let original = std::fs::metadata(&path).unwrap().permissions();
-        let mut readonly = original.clone();
-        readonly.set_readonly(true);
-        std::fs::set_permissions(&path, readonly).unwrap();
-        let mut events = rt.subscribe_events();
-        drop(ActiveTaskGuard {
-            rt: rt.clone(), task_id: id.clone(), done: Arc::new(Notify::new()),
-        });
-        let pending = rt.read_state().pending_requeue.contains(&id);
-        let queued = rt.read_state().queue.contains(&id);
-        let status = rt.read_state().tasks[&id].status;
-        let error = events.try_recv().ok();
-        std::fs::set_permissions(&path, original).unwrap();
-        rt.enqueue(&id).unwrap();
-        let recovered = rt.read_state().tasks[&id].status;
-        std::fs::remove_dir_all(dir).unwrap();
-        assert!(pending && !queued);
-        assert_eq!(status, TaskStatus::Succeeded);
-        assert_eq!(error.unwrap()["data"]["reason"], "runtime.requeue_failed");
-        assert_eq!(recovered, TaskStatus::Queued);
-        assert!(!rt.read_state().pending_requeue.contains(&id));
     }
 
     /// P0-2:

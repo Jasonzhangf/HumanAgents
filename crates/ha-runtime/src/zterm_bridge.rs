@@ -92,6 +92,13 @@ impl KernelRuntime {
     }
 
     pub async fn zterm_list_machines(&self) -> Value {
+        const ZTERM_MACHINES_TTL: std::time::Duration = std::time::Duration::from_secs(10);
+        let mut cache_guard = self.zterm_machines_cache.lock().await;
+        if let Some((at, ref val)) = *cache_guard {
+            if at.elapsed() < ZTERM_MACHINES_TTL {
+                return val.clone();
+            }
+        }
         let Some(rt) = self.load_scoped_zterm_runtime() else {
             return json!({
                 "ok": true,
@@ -100,8 +107,12 @@ impl KernelRuntime {
                 "machines": [],
             });
         };
-        let auth = zterm_auth_status(&self.client, &rt).await.ok();
-        let dir_ha = zterm_directory(&self.client, &rt, Some(HUMANAGENT_APP_ID)).await.ok();
+        let (auth_res, dir_res) = tokio::join!(
+            zterm_auth_status(&self.client, &rt),
+            zterm_directory(&self.client, &rt, Some(HUMANAGENT_APP_ID)),
+        );
+        let auth = auth_res.ok();
+        let dir_ha = dir_res.ok();
         let devices = dir_ha
             .as_ref()
             .and_then(|d| d.get("directory"))
@@ -193,14 +204,16 @@ impl KernelRuntime {
                 }))
             })
             .collect();
-        json!({
+        let payload = json!({
             "ok": true,
             "daemonAvailable": true,
             "localDeviceId": rt.device_id,
             "loggedIn": auth.as_ref().and_then(|a| a.get("loggedIn").and_then(|v| v.as_bool())).unwrap_or(false),
             "user": auth.as_ref().and_then(|a| a.get("user")).cloned(),
             "machines": machines,
-        })
+        });
+        *cache_guard = Some((std::time::Instant::now(), payload.clone()));
+        payload
     }
 
     pub async fn zterm_login(
@@ -215,6 +228,7 @@ impl KernelRuntime {
         let res = zterm_auth_login(&self.client, &rt, relay_base_url, username, password)
             .await
             .map_err(KernelError::Invalid)?;
+        *self.zterm_machines_cache.lock().await = None;
         self.gateway_broadcast("zterm.auth_changed", json!({ "loggedIn": true }));
         Ok(res)
     }
@@ -226,6 +240,7 @@ impl KernelRuntime {
         let res = zterm_auth_logout(&self.client, &rt)
             .await
             .map_err(KernelError::Invalid)?;
+        *self.zterm_machines_cache.lock().await = None;
         self.gateway_broadcast("zterm.auth_changed", json!({ "loggedIn": false }));
         Ok(res)
     }
@@ -355,6 +370,11 @@ impl KernelRuntime {
         let Some(row) = ZTERM_TOPIC_ROUTE_TABLE.iter().find(|r| r.topic == topic) else {
             return Ok(false);
         };
+        if row.guard.is_empty() {
+            return Err(KernelError::Invalid(format!(
+                "zterm topic `{topic}` missing guard"
+            )));
+        }
         match row.handler {
             ZTermTopicHandler::Notification(handler) => handler(self, sender_dev, body),
             ZTermTopicHandler::Receipt(handler) => handler(self, sender_dev, body)?,

@@ -387,14 +387,27 @@ impl KernelRuntime {
         }
         let frozen_ids: Vec<String> = {
             let mut st = self.write_state();
-            let removed = st
+            let mut ids = st
                 .inference_pause
                 .paused_projects
                 .remove(&pid)
                 .unwrap_or_default();
             let snap = st.inference_pause.clone();
             save_inference_pause_state(&self.config.data_root, &snap);
-            removed
+            for t in st.tasks.values() {
+                if !t.archived
+                    && t.stage != Some(TaskStage::Closed)
+                    && matches!(t.status, TaskStatus::Created | TaskStatus::Queued)
+                    && !st.active.contains(&t.task_id)
+                    && !st.queue.iter().any(|q| q == &t.task_id)
+                    && self.task_belongs_to_project(t, &pid)
+                    && !Self::is_task_inference_paused_in_state(&st, t)
+                    && !ids.contains(&t.task_id)
+                {
+                    ids.push(t.task_id.clone());
+                }
+            }
+            ids
         };
         let resumed_ids = self.resume_frozen_tasks_after_unpause(frozen_ids);
         let resumed_design_ids = self.resume_running_design_sessions_for_project(&pid);
@@ -523,14 +536,28 @@ impl KernelRuntime {
         }
         let frozen_ids: Vec<String> = {
             let mut st = self.write_state();
-            let removed = st
+            let mut ids = st
                 .inference_pause
                 .paused_agents
                 .remove(&ak)
                 .unwrap_or_default();
             let snap = st.inference_pause.clone();
             save_inference_pause_state(&self.config.data_root, &snap);
-            removed
+            for t in st.tasks.values() {
+                if !t.archived
+                    && t.stage != Some(TaskStage::Closed)
+                    && matches!(t.status, TaskStatus::Created | TaskStatus::Queued)
+                    && !st.active.contains(&t.task_id)
+                    && !st.queue.iter().any(|q| q == &t.task_id)
+                    && (t.agent_key.as_deref() == Some(ak.as_str())
+                        || t.current_owner.as_deref() == Some(ak.as_str()))
+                    && !Self::is_task_inference_paused_in_state(&st, t)
+                    && !ids.contains(&t.task_id)
+                {
+                    ids.push(t.task_id.clone());
+                }
+            }
+            ids
         };
         let resumed_ids = self.resume_frozen_tasks_after_unpause(frozen_ids);
         let updated = self.get_inference_pause_state();
@@ -784,6 +811,51 @@ mod tests {
             "gracefully frozen task must resume automatically on new runtime boot"
         );
 
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[tokio::test]
+    async fn resume_project_and_agent_also_enqueue_tasks_created_while_paused() {
+        let dir = std::env::temp_dir().join(format!(
+            "ha-pause-created-{}",
+            uuid::Uuid::new_v4().simple()
+        ));
+        std::fs::create_dir_all(&dir).unwrap();
+        let cfg = resolve_kernel_config(Some(ConfigOverrides {
+            data_root: Some(dir.clone()),
+            provider: Some("fake".into()),
+            ..Default::default()
+        }));
+        let rt = KernelRuntime::new(cfg, true);
+        let ws = rt.create_workspace("pause-proj", dir.to_str().unwrap());
+        let proj_id = ws.projects[0].id.clone();
+
+        let _ = rt.pause_project(&proj_id).await;
+        // Task created WHILE project is paused stays in `Created` (auto_dispatch skips enqueue).
+        let created_while_paused = rt
+            .create_task(
+                ha_operators::task_ops::TaskCreateInput {
+                    title: "Created while paused".into(),
+                    directive: "run after resume".into(),
+                    project_id: Some(proj_id.clone()),
+                    creator_id: Some("user".into()),
+                    initial_owner: Some(format!("{proj_id}:implicit")),
+                    agent_key: Some(format!("{proj_id}:implicit")),
+                    ..Default::default()
+                },
+                true,
+                crate::CreateTrustLevel::Internal,
+            )
+            .unwrap()
+            .snapshot;
+        assert_eq!(created_while_paused.status, TaskStatus::Created);
+
+        let resume_res = rt.resume_project(&proj_id);
+        let resumed_ids = resume_res["resumedTaskIds"].as_array().unwrap();
+        assert!(
+            resumed_ids.iter().any(|v| v.as_str() == Some(created_while_paused.task_id.as_str())),
+            "resume_project must enqueue tasks created while paused: {resume_res}"
+        );
         let _ = std::fs::remove_dir_all(&dir);
     }
 }

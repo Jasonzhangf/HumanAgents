@@ -149,7 +149,7 @@ pub const PROMPT_ITEM_TABLE: &[PromptItemDef] = &[
         id: "problem_implicit",
         block: PromptBlock::ProblemHandling,
         rel_path: "prompts/items/problem_implicit.md",
-        summary: "隐式 Leader 遇障重试、2 轮审查熔断接管与零等待释放 Runtime",
+        summary: "隐式 Leader 遇障重试、10 轮审查熔断接管与零等待释放 Runtime",
     },
     PromptItemDef {
         id: "problem_leaf",
@@ -206,12 +206,6 @@ pub const PROMPT_ITEM_TABLE: &[PromptItemDef] = &[
         summary: "只读深度审计员四维取证",
     },
     PromptItemDef {
-        id: "role_planner",
-        block: PromptBlock::RoleCore,
-        rel_path: "prompts/items/role_planner.md",
-        summary: "按需只读 Planner：无文件冲突机械蓝图与增量构图建议",
-    },
-    PromptItemDef {
         id: "role_worker",
         block: PromptBlock::RoleCore,
         rel_path: "prompts/items/role_worker.md",
@@ -221,7 +215,7 @@ pub const PROMPT_ITEM_TABLE: &[PromptItemDef] = &[
         id: "role_reviewer",
         block: PromptBlock::RoleCore,
         rel_path: "prompts/items/role_reviewer.md",
-        summary: "独立只读 Reviewer：四维唯一性检查、.md 报告与 2 轮熔断直交闭环",
+        summary: "独立只读 Reviewer：四维唯一性检查、.md 报告与 10 轮熔断直交闭环",
     },
 ];
 
@@ -244,8 +238,6 @@ pub const PROMPT_ROLE_COMPOSITION_TABLE: &[PromptRoleSpec] = &[
         title: "Global Control Center CEO",
         compiled_filename: "ceo.md",
         tool_categories: &[
-            PromptToolCategory::CodeIntelRead,
-            PromptToolCategory::WorkspaceWrite,
             PromptToolCategory::HumanChannel,
             PromptToolCategory::AgentEscalation,
             PromptToolCategory::TicketBoardManage,
@@ -253,8 +245,6 @@ pub const PROMPT_ROLE_COMPOSITION_TABLE: &[PromptRoleSpec] = &[
         ],
         item_ids: &[
             "core_identity",
-            "tools_intel_read",
-            "tools_workspace_write",
             "user_relation_explicit_ceo",
             "ticket_manage_issuer",
             "board_triage_issuer",
@@ -268,8 +258,6 @@ pub const PROMPT_ROLE_COMPOSITION_TABLE: &[PromptRoleSpec] = &[
         title: "Project Explicit Agent",
         compiled_filename: "explicit.md",
         tool_categories: &[
-            PromptToolCategory::CodeIntelRead,
-            PromptToolCategory::WorkspaceWrite,
             PromptToolCategory::HumanChannel,
             PromptToolCategory::AgentEscalation,
             PromptToolCategory::TicketBoardManage,
@@ -277,8 +265,6 @@ pub const PROMPT_ROLE_COMPOSITION_TABLE: &[PromptRoleSpec] = &[
         ],
         item_ids: &[
             "core_identity",
-            "tools_intel_read",
-            "tools_workspace_write",
             "user_relation_explicit_ceo",
             "ticket_manage_issuer",
             "board_triage_issuer",
@@ -292,16 +278,12 @@ pub const PROMPT_ROLE_COMPOSITION_TABLE: &[PromptRoleSpec] = &[
         title: "Implicit Execution Leader",
         compiled_filename: "implicit.md",
         tool_categories: &[
-            PromptToolCategory::CodeIntelRead,
-            PromptToolCategory::WorkspaceWrite,
             PromptToolCategory::AgentEscalation,
             PromptToolCategory::SubagentOrchestration,
         ],
         item_ids: &[
             "core_identity",
-            "tools_intel_read",
             "user_relation_isolated",
-            "tools_workspace_write",
             "ticket_execute_implicit",
             "board_monitor_implicit",
             "problem_implicit",
@@ -363,23 +345,6 @@ pub const PROMPT_ROLE_COMPOSITION_TABLE: &[PromptRoleSpec] = &[
             "role_auditor",
         ],
         routed_skills: &["internal-tools"],
-    },
-    PromptRoleSpec {
-        role_id: "planner",
-        title: "Read-Only Planner",
-        compiled_filename: "planner.md",
-        tool_categories: &[
-            PromptToolCategory::CodeIntelRead,
-            PromptToolCategory::AgentEscalation,
-        ],
-        item_ids: &[
-            "core_identity",
-            "tools_intel_read",
-            "user_relation_isolated",
-            "problem_leaf",
-            "role_planner",
-        ],
-        routed_skills: &["concurrent-dag-scheduling", "internal-tools"],
     },
     PromptRoleSpec {
         role_id: "worker",

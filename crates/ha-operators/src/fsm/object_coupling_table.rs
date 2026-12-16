@@ -12,10 +12,12 @@
 use super::approval_policy_op::{
     lookup_approval_policy, lookup_role_policy, ApprovalRouteTarget, ApprovalTrigger,
 };
-use ha_types::ConsoleAgentRole;
 use crate::table_rows::{ordered, select};
+use ha_types::ConsoleAgentRole;
+use pipeline_runtime::ontology::{ObjectRule, Ontology, Ownership, RelationRule};
 use serde::Serialize;
 use serde_json::{json, Value};
+use std::sync::OnceLock;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "snake_case")]
@@ -99,6 +101,335 @@ pub fn evaluate_comm_send_route(
         .expect("COMM_SEND_ROUTE_TABLE has fallback rule")
 }
 
+const fn rel_rule(
+    from: &'static str,
+    relation: &'static str,
+    to: &'static str,
+    cardinality: &'static str,
+    direction: &'static str,
+) -> RelationRule {
+    RelationRule {
+        from,
+        relation,
+        to,
+        cardinality,
+        direction,
+    }
+}
+
+/// Authoritative native `pipeline_runtime::ontology::ObjectRule` catalog covering all
+/// 28 objects declared in `ha_config::ONTOLOGY_OBJECTS_TABLE` plus `Board`.
+pub const HA_OBJECT_RULES: &[ObjectRule] = &[
+    ObjectRule::new(
+        "Bug",
+        "bugId",
+        "~/.humanagent/bugs.jsonl",
+        "ProjectedBug, Board, API /api/bugs (invalidate on bug.*)",
+        "crates/ha-runtime/src/bugs.rs",
+        true,
+    ),
+    ObjectRule::new(
+        "Ticket",
+        "ticketId",
+        "~/.humanagent/tickets.jsonl",
+        "AgentState.tickets, Board (invalidate on ticket.*)",
+        "crates/ha-runtime/src/tickets.rs",
+        true,
+    ),
+    ObjectRule::new(
+        "Task",
+        "taskId",
+        "~/.humanagent/tasks/<id>/journal.jsonl",
+        "RuntimeState.tasks, st.queue, st.active, tasks_version (invalidate on task.*)",
+        "crates/ha-runtime/src/task_lifecycle",
+        true,
+    ),
+    ObjectRule::new(
+        "Turn",
+        "turnId",
+        "~/.humanagent/tasks/<id>/trace.jsonl & live-turn-context.json",
+        "LiveTurnContext, agy-session.json (finalize_turn releases st.active)",
+        "crates/ha-runtime/src/turn_loop",
+        true,
+    ),
+    ObjectRule::new(
+        "ReviewReceipt",
+        "receiptId",
+        "~/.humanagent/tasks/<id>/journal.jsonl & ~/.humanagent/reviews/*.md",
+        "TaskSnapshot.review_receipts, TicketRecord.review_receipts",
+        "crates/ha-runtime/src/review_gate.rs",
+        false,
+    ),
+    ObjectRule::new(
+        "Approval",
+        "approvalId",
+        "task journal pendingApproval",
+        "/api/approvals/inbox, TaskSnapshot.pending_approval",
+        "crates/ha-runtime/src/escalation",
+        true,
+    ),
+    ObjectRule::new(
+        "InboxItem",
+        "itemId",
+        "~/.humanagent/agent-inbox.json",
+        "RuntimeState.agent_inbox (invalidate on inbox.*)",
+        "crates/ha-runtime/src/inbox.rs",
+        true,
+    ),
+    ObjectRule::new(
+        "DesignSession",
+        "designId",
+        "~/.humanagent/designs/<id>.json & <id>/design.md",
+        "GET /api/query/design/list, DesignRound view & revisions/v*.diff",
+        "crates/ha-runtime/src/design.rs",
+        true,
+    ),
+    ObjectRule::new(
+        "MemoryEntry",
+        "id",
+        "~/.humanagent/memory/pending.jsonl, memory-approvals.jsonl & MEMORY.md",
+        "/api/memory/pending, GET /api/query/memory/reconcile & search-routes.json",
+        "crates/ha-runtime/src/memory",
+        true,
+    ),
+    ObjectRule::new(
+        "PatrolEvent",
+        "key",
+        "~/.humanagent/patrol-event-pool.json & patrol-silence.json",
+        "PatrolComparator diff gate, Priority Inbox",
+        "crates/ha-runtime/src/patrol_pool.rs",
+        true,
+    ),
+    ObjectRule::new(
+        "PatrolJob",
+        "jobId",
+        "~/.humanagent/patrol-jobs.json & patrol-subscriptions.json",
+        "RuntimeState.patrol_jobs, GET /api/query/patrol/jobs",
+        "crates/ha-runtime/src/patrol_jobs.rs",
+        true,
+    ),
+    ObjectRule::new(
+        "PendingTimer",
+        "timerId",
+        "~/.humanagent/pending-timers.json",
+        "RuntimeState.pending_timers (fires timer.fired)",
+        "crates/ha-runtime/src/patrol_timer_runtime/timers.rs",
+        true,
+    ),
+    ObjectRule::new(
+        "WatchdogWokenState",
+        "taskOrReviewKey",
+        "~/.humanagent/watchdog-woken-state.json",
+        "RuntimeState.patrol_woken_parents dedupe gate",
+        "crates/ha-runtime/src/patrol_timer_runtime/watchdog",
+        true,
+    ),
+    ObjectRule::new(
+        "AutoDispatchState",
+        "projectId",
+        "~/.humanagent/auto-dispatch-state.json",
+        "GET /api/query/bug/auto-dispatch-status cooldown gate",
+        "crates/ha-runtime/src/bugs.rs",
+        true,
+    ),
+    ObjectRule::new(
+        "ClusterNodeState",
+        "nodeId",
+        "~/.humanagent/cluster-state.json & node.json",
+        "RuntimeState.cluster, GET /api/query/cluster/status",
+        "crates/ha-runtime/src/cluster",
+        true,
+    ),
+    ObjectRule::new(
+        "PauseAndGateState",
+        "scopeKey",
+        "~/.humanagent/inference-pause.json, paused-tasks.json & startup-history.json",
+        "RuntimeState.inference_pause & startup_inference_gate",
+        "crates/ha-runtime/src/pause_control.rs",
+        true,
+    ),
+    ObjectRule::new(
+        "QueuedPrompt",
+        "id",
+        "~/.humanagent/queued-prompts.json",
+        "RuntimeState.queued_prompts, GET /api/query/chat/queue",
+        "crates/ha-runtime/src/workspace",
+        true,
+    ),
+    ObjectRule::new(
+        "RuntimeGovernanceState",
+        "scopeKey",
+        "~/.humanagent/runtime-settings.json, safety-guard.json, permissions-setup.json & memory-audit/policy-mutations.jsonl",
+        "RuntimeState.{sandbox_mode,safety_guard,policy_overrides}",
+        "crates/ha-runtime/src/lib.rs",
+        true,
+    ),
+    ObjectRule::new(
+        "PowerAndMetricsState",
+        "epochMs",
+        "~/.humanagent/power-mode.json & stats/",
+        "RuntimeState.{power_mode,latest_system_metrics}",
+        "crates/ha-runtime/src/system_metrics.rs",
+        true,
+    ),
+    ObjectRule::new(
+        "MachineVault",
+        "deviceKey",
+        "~/.humanagent/security/machine-vault.json",
+        "RedactedMachineVaultEntry, GET /api/query/vault/list",
+        "crates/ha-operators/src/vault_op.rs",
+        false,
+    ),
+    ObjectRule::new(
+        "Gateway",
+        "instanceId",
+        "~/.humanagent/qqbot/state/{gateway-status,credentials,active-bot,bot-profiles,target,pairing,qr-session,ref-index}.json & {inbox,send-receipts}.jsonl",
+        "GET /api/query/qqbot/status & native WebSocket channel state",
+        "crates/ha-runtime/src/qqbot_native.rs",
+        true,
+    ),
+    ObjectRule::new(
+        "BrowserArbitrator",
+        "sessionId",
+        "RuntimeState.browser_bridge.sessions",
+        "zterm input gate, /api/browser/nodes",
+        "crates/ha-runtime/src/browser_bridge",
+        true,
+    ),
+    ObjectRule::new(
+        "Workspace",
+        "projectId",
+        "~/.humanagent/workspaces.json",
+        "RuntimeState.workspaces, Agent project scope",
+        "crates/ha-runtime/src/workspace",
+        false,
+    ),
+    ObjectRule::new(
+        "MemoryReconcileLedger",
+        "conflictId",
+        "~/.humanagent/memory/reconcile.jsonl & memory-audit/deferred-failures.jsonl",
+        "GET /api/query/memory/reconcile conflict adjudication & deferred retries",
+        "crates/ha-runtime/src/memory/reconcile.rs",
+        true,
+    ),
+    ObjectRule::new(
+        "DaemonReleaseManifest",
+        "releaseId",
+        "~/.humanagent/releases/manifest.json & releases/artifacts/",
+        "GET /api/daemon/update/status, pendingRelease & LKG rollback chain",
+        "crates/ha-server/src/daemon/ota_upgrade.rs",
+        true,
+    ),
+    ObjectRule::new(
+        "KernelTomlConfig",
+        "sectionKey",
+        "~/.humanagent/config.toml & internal.toml",
+        "RuntimeState.{provider_pool,subagent_defaults,default_provider_id}",
+        "crates/ha-config/src/loader",
+        false,
+    ),
+    ObjectRule::new(
+        "CodeIntelAndErrorSamples",
+        "sampleId",
+        "~/.humanagent/index/code-intel.jsonl & error-samples/index.jsonl",
+        "In-process code.query symbol index & redacted terminal error samples",
+        "crates/ha-operators/src/error_sample_op.rs",
+        false,
+    ),
+    ObjectRule::new(
+        "AgentAllowedPathsAndNicknames",
+        "agentOrNodeKey",
+        "~/.humanagent/agents/<key>/allowed-paths.json & node-nicknames.json",
+        "/api/agents/{key}/paths sandbox grants & cluster node labels",
+        "crates/ha-runtime/src/workspace/sync.rs",
+        false,
+    ),
+    ObjectRule::new(
+        "Board",
+        "boardId",
+        "~/.humanagent/tasks/<id>/board.jsonl",
+        "BoardLane, GET /api/query/board/read",
+        "crates/ha-runtime/src/swarm_board.rs",
+        false,
+    ),
+];
+
+/// Authoritative native `pipeline_runtime::ontology::RelationRule` catalog preserving
+/// all canonical ontology relations, cross-object coupling edges, and downward `owns` edges
+/// compatible with `Ownership::load` and `Relation::check`.
+pub const HA_RELATION_RULES: &[RelationRule] = &[
+    // Canonical relations from `ha_config::ONTOLOGY_RELATIONS_TABLE`
+    rel_rule("Workspace", "scopes", "Bug", "0..*", "downward"),
+    rel_rule("Workspace", "scopes", "Ticket", "0..*", "downward"),
+    rel_rule("AutoDispatchState", "throttles", "Bug", "0..*", "downward"),
+    rel_rule("Bug", "dispatches", "Ticket", "0..*", "downward"),
+    rel_rule("Ticket", "binds", "Task", "0..*", "downward"),
+    rel_rule("Task", "tracks", "Bug", "0..*", "downward"),
+    rel_rule("Task", "evidences", "ReviewReceipt", "0..*", "downward"),
+    rel_rule("Task", "spawns", "Task", "0..*", "downward"),
+    rel_rule("Task", "executes", "Turn", "1..*", "downward"),
+    rel_rule("Task", "requests", "Approval", "0..1", "upward"),
+    rel_rule("PendingTimer", "wakes", "Task", "0..1", "downward"),
+    rel_rule("WatchdogWokenState", "dedupes", "Task", "0..*", "downward"),
+    rel_rule("PauseAndGateState", "gates", "Task", "0..*", "downward"),
+    rel_rule("QueuedPrompt", "flushes_to", "Task", "0..1", "downward"),
+    rel_rule("PatrolJob", "produces", "PatrolEvent", "0..*", "downward"),
+    rel_rule("PatrolEvent", "enqueues", "InboxItem", "0..*", "downward"),
+    rel_rule("InboxItem", "wakes", "Task", "0..1", "downward"),
+    rel_rule("DesignSession", "produces", "Bug", "0..*", "downward"),
+    rel_rule("MemoryEntry", "reconciles", "Bug", "0..*", "downward"),
+    rel_rule("ClusterNodeState", "routes", "Ticket", "0..*", "bidirectional"),
+    // Downward ownership edges (`Ownership::load` requires relation="owns", direction="downward", start=0)
+    rel_rule("Workspace", "owns", "Bug", "0..*", "downward"),
+    rel_rule("Workspace", "owns", "Ticket", "0..*", "downward"),
+    rel_rule("Workspace", "owns", "Task", "0..*", "downward"),
+    rel_rule("Workspace", "owns", "DesignSession", "0..*", "downward"),
+    rel_rule("Workspace", "owns", "PatrolJob", "0..*", "downward"),
+    rel_rule("Bug", "owns", "Ticket", "0..*", "downward"),
+    rel_rule("Ticket", "owns", "Task", "0..*", "downward"),
+    rel_rule("Task", "owns", "Turn", "0..*", "downward"),
+    rel_rule("Task", "owns", "ReviewReceipt", "0..*", "downward"),
+    rel_rule("Task", "owns", "Approval", "0..1", "downward"),
+    rel_rule("Task", "owns", "Board", "0..1", "downward"),
+    rel_rule("PatrolJob", "owns", "PatrolEvent", "0..*", "downward"),
+    rel_rule("MemoryEntry", "owns", "MemoryReconcileLedger", "0..*", "downward"),
+    // Cross-object coupling relation projections
+    rel_rule("Bug", "spawns", "Ticket", "0..*", "downward"),
+    rel_rule("Task", "tracks_archive", "Bug", "0..*", "downward"),
+    rel_rule("Ticket", "carried_by", "Task", "0..*", "downward"),
+    rel_rule("Task", "mints_evidence", "ReviewReceipt", "0..*", "downward"),
+    rel_rule("Task", "projects_to", "Board", "0..1", "downward"),
+];
+
+/// Returns the single compiled `pipeline_runtime::ontology::Ontology` catalog for HumanAgent.
+pub fn ha_ontology() -> &'static Ontology<'static> {
+    static ONTOLOGY: OnceLock<Ontology<'static>> = OnceLock::new();
+    ONTOLOGY.get_or_init(|| {
+        Ontology::load(HA_OBJECT_RULES, HA_RELATION_RULES)
+            .expect("HA_OBJECT_RULES and HA_RELATION_RULES must form a valid Ontology")
+    })
+}
+
+/// Validates every downward `"owns"` edge in `HA_RELATION_RULES` via `Ownership::load`
+/// and verifies every declared relation edge accepts its declared minimum cardinality via `Relation::check`.
+pub fn validate_ha_ontology_ownerships() -> Result<(), &'static str> {
+    let ontology = ha_ontology();
+    for rule in HA_RELATION_RULES {
+        let rel = ontology.relation(rule.from, rule.relation, rule.to)?;
+        let min_count = rule
+            .cardinality
+            .split_once("..")
+            .and_then(|(min, _)| min.parse::<usize>().ok())
+            .ok_or("ONTOLOGY_INVALID_CARDINALITY")?;
+        rel.check(rule.direction, min_count)?;
+        if rule.relation == "owns" {
+            let _ = Ownership::load(HA_OBJECT_RULES, HA_RELATION_RULES, rule.from, rule.to)?;
+        }
+    }
+    Ok(())
+}
+
+/// Read-only projection row for `GET /api/system/coupling-table` backward compatibility.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ObjectRelationRule {
@@ -665,7 +996,7 @@ impl TaskOutcomeStatusBucket {
 #[serde(rename_all = "snake_case")]
 pub enum TaskOutcomeNotifyAction {
     None,
-    /// Wake the responsible parent or original session via `TASK_WAKEUP_DAG` for a decision,
+    /// Wake the responsible parent or original session via `S4_TASK_WAKEUP` for a decision,
     /// failure, Reviewer receipt, or standalone result that has no automatic successor.
     WakeParentToReport,
     /// Post a visible user-facing accounting summary into the Explicit/CEO chat feed
@@ -1488,6 +1819,74 @@ mod tests {
             }
         }
     }
+
+    #[test]
+    fn ha_ontology_covers_all_config_objects_relations_and_validates_ownership() {
+        let ontology = ha_ontology();
+        for cfg_obj in ha_config::ONTOLOGY_OBJECTS_TABLE {
+            let rule = ontology
+                .object(cfg_obj.object)
+                .unwrap_or_else(|e| panic!("missing `{}` in HA_OBJECT_RULES: {e}", cfg_obj.object));
+            assert_eq!(rule.id_field, cfg_obj.id_field, "id_field mismatch for {}", cfg_obj.object);
+            assert_eq!(rule.authority_store, cfg_obj.authority_store, "authority_store mismatch for {}", cfg_obj.object);
+            assert_eq!(rule.derived_views, cfg_obj.derived_views, "derived_views mismatch for {}", cfg_obj.object);
+            assert_eq!(rule.owner, cfg_obj.owner, "owner mismatch for {}", cfg_obj.object);
+            assert_eq!(rule.stateful, cfg_obj.stateful, "stateful mismatch for {}", cfg_obj.object);
+        }
+        assert!(ontology.object("Board").is_ok(), "Board must be present in HA_OBJECT_RULES");
+        assert_eq!(HA_OBJECT_RULES.len(), ha_config::ONTOLOGY_OBJECTS_TABLE.len() + 1);
+
+        for cfg_rel in ha_config::ONTOLOGY_RELATIONS_TABLE {
+            let rel = ontology
+                .relation(cfg_rel.from, cfg_rel.relation, cfg_rel.to)
+                .unwrap_or_else(|e| {
+                    panic!(
+                        "missing relation ({}, {}, {}) in HA_RELATION_RULES: {e}",
+                        cfg_rel.from, cfg_rel.relation, cfg_rel.to
+                    )
+                });
+            assert_eq!(rel.rule.cardinality, cfg_rel.cardinality);
+            assert_eq!(rel.rule.direction, cfg_rel.direction);
+        }
+
+        validate_ha_ontology_ownerships().expect("all downward ownership edges must validate");
+
+        // Verify Ownership::load and Relation::check semantics directly
+        let ticket_owns_task = Ownership::load(HA_OBJECT_RULES, HA_RELATION_RULES, "Ticket", "Task")
+            .expect("Ticket owns Task");
+        assert_eq!(ticket_owns_task.parent().id_field, "ticketId");
+        assert_eq!(ticket_owns_task.child().id_field, "taskId");
+
+        let task_exec_turn = ontology.relation("Task", "executes", "Turn").unwrap();
+        assert_eq!(task_exec_turn.check("downward", 0), Err("ONTOLOGY_CARDINALITY_MISMATCH"));
+        assert!(task_exec_turn.check("downward", 1).is_ok());
+        assert_eq!(task_exec_turn.check("upward", 1), Err("ONTOLOGY_DIRECTION_MISMATCH"));
+
+        let task_approval = ontology.relation("Task", "owns", "Approval").unwrap();
+        assert!(task_approval.check("downward", 0).is_ok());
+        assert!(task_approval.check("downward", 1).is_ok());
+        assert_eq!(task_approval.check("downward", 2), Err("ONTOLOGY_CARDINALITY_MISMATCH"));
+
+        // Non-owns relation or upward direction must fail Ownership::load
+        assert_eq!(
+            Ownership::load(HA_OBJECT_RULES, HA_RELATION_RULES, "Task", "executes").unwrap_err(),
+            "ONTOLOGY_RELATION_MISSING"
+        );
+        for proj_rel in OBJECT_RELATION_TABLE {
+            let target = if proj_rel.to_object == "BoardLane" {
+                "Board"
+            } else {
+                proj_rel.to_object
+            };
+            assert!(
+                ontology.relation(proj_rel.from_object, proj_rel.relation, target).is_ok(),
+                "coupling projection ({}, {}, {}) missing from ha_ontology()",
+                proj_rel.from_object,
+                proj_rel.relation,
+                target
+            );
+        }
+    }
 }
 
 // ---------------------------------------------------------------------------
@@ -1498,11 +1897,17 @@ mod tests {
 #[serde(rename_all = "camelCase")]
 pub struct TaskInputSourceSpec {
     pub source: &'static str,
+    /// Present immediately at the next inference, even within an active turn.
+    pub live_delivery: bool,
     pub is_human_origin: bool,
     pub mirror_to_chat: bool,
     pub model_tag_zh: &'static str,
     pub ui_tag_label: &'static str,
 }
+
+/// An instruction addressed to a task, even if it quotes a mailbox message verbatim.
+pub const SWARM_DIRECTED_INPUT: &str = "swarm_directed";
+pub const SWARM_BOARD_INPUT: &str = "swarm_board";
 
 /// @table:decisions object=TaskInput kind=source_classification module=fsm
 /// Single source of truth classifying every `task.input` entry by explicit `source`.
@@ -1512,6 +1917,7 @@ pub struct TaskInputSourceSpec {
 pub const TASK_INPUT_SOURCE_TABLE: &[TaskInputSourceSpec] = &[
     TaskInputSourceSpec {
         source: "user",
+        live_delivery: false,
         is_human_origin: true,
         mirror_to_chat: true,
         model_tag_zh: "最新回复/输入",
@@ -1519,6 +1925,7 @@ pub const TASK_INPUT_SOURCE_TABLE: &[TaskInputSourceSpec] = &[
     },
     TaskInputSourceSpec {
         source: "human",
+        live_delivery: false,
         is_human_origin: true,
         mirror_to_chat: true,
         model_tag_zh: "最新回复/输入",
@@ -1526,6 +1933,7 @@ pub const TASK_INPUT_SOURCE_TABLE: &[TaskInputSourceSpec] = &[
     },
     TaskInputSourceSpec {
         source: "steer",
+        live_delivery: false,
         is_human_origin: true,
         mirror_to_chat: true,
         model_tag_zh: "用户 Steer 转向",
@@ -1533,6 +1941,7 @@ pub const TASK_INPUT_SOURCE_TABLE: &[TaskInputSourceSpec] = &[
     },
     TaskInputSourceSpec {
         source: "answer",
+        live_delivery: false,
         is_human_origin: true,
         mirror_to_chat: true,
         model_tag_zh: "用户选择 / 回答",
@@ -1540,6 +1949,7 @@ pub const TASK_INPUT_SOURCE_TABLE: &[TaskInputSourceSpec] = &[
     },
     TaskInputSourceSpec {
         source: "chat_reuse",
+        live_delivery: false,
         is_human_origin: true,
         mirror_to_chat: false,
         model_tag_zh: "最新回复/输入",
@@ -1547,6 +1957,7 @@ pub const TASK_INPUT_SOURCE_TABLE: &[TaskInputSourceSpec] = &[
     },
     TaskInputSourceSpec {
         source: "timer",
+        live_delivery: false,
         is_human_origin: false,
         mirror_to_chat: false,
         model_tag_zh: "系统定时唤醒",
@@ -1554,13 +1965,31 @@ pub const TASK_INPUT_SOURCE_TABLE: &[TaskInputSourceSpec] = &[
     },
     TaskInputSourceSpec {
         source: "comm_send",
+        live_delivery: false,
         is_human_origin: false,
         mirror_to_chat: false,
         model_tag_zh: "Agent 协作消息",
         ui_tag_label: "Agent 协作消息",
     },
     TaskInputSourceSpec {
+        source: SWARM_BOARD_INPUT,
+        live_delivery: true,
+        is_human_origin: false,
+        mirror_to_chat: false,
+        model_tag_zh: "Swarm Board 通知",
+        ui_tag_label: "Swarm Board 通知",
+    },
+    TaskInputSourceSpec {
+        source: SWARM_DIRECTED_INPUT,
+        live_delivery: true,
+        is_human_origin: false,
+        mirror_to_chat: false,
+        model_tag_zh: "Agent 定向任务指令",
+        ui_tag_label: "Agent 定向任务指令",
+    },
+    TaskInputSourceSpec {
         source: "approval_approved",
+        live_delivery: false,
         is_human_origin: false,
         mirror_to_chat: false,
         model_tag_zh: "审批放行通知",
@@ -1568,6 +1997,7 @@ pub const TASK_INPUT_SOURCE_TABLE: &[TaskInputSourceSpec] = &[
     },
     TaskInputSourceSpec {
         source: "approval_rejected",
+        live_delivery: false,
         is_human_origin: false,
         mirror_to_chat: false,
         model_tag_zh: "审批拒绝通知",
@@ -1575,6 +2005,7 @@ pub const TASK_INPUT_SOURCE_TABLE: &[TaskInputSourceSpec] = &[
     },
     TaskInputSourceSpec {
         source: "framework_watchdog",
+        live_delivery: false,
         is_human_origin: false,
         mirror_to_chat: false,
         model_tag_zh: "系统守护唤醒",
@@ -1582,6 +2013,7 @@ pub const TASK_INPUT_SOURCE_TABLE: &[TaskInputSourceSpec] = &[
     },
     TaskInputSourceSpec {
         source: "framework-monitor",
+        live_delivery: false,
         is_human_origin: false,
         mirror_to_chat: false,
         model_tag_zh: "系统守护唤醒",
@@ -1589,6 +2021,7 @@ pub const TASK_INPUT_SOURCE_TABLE: &[TaskInputSourceSpec] = &[
     },
     TaskInputSourceSpec {
         source: "framework_review_wakeup",
+        live_delivery: false,
         is_human_origin: false,
         mirror_to_chat: false,
         model_tag_zh: "Review 唤醒",
@@ -1596,6 +2029,7 @@ pub const TASK_INPUT_SOURCE_TABLE: &[TaskInputSourceSpec] = &[
     },
     TaskInputSourceSpec {
         source: "ticket_wakeup",
+        live_delivery: false,
         is_human_origin: false,
         mirror_to_chat: false,
         model_tag_zh: "持票唤醒",
@@ -1603,6 +2037,7 @@ pub const TASK_INPUT_SOURCE_TABLE: &[TaskInputSourceSpec] = &[
     },
     TaskInputSourceSpec {
         source: "legacy_untagged",
+        live_delivery: false,
         is_human_origin: false,
         mirror_to_chat: false,
         model_tag_zh: "追加输入 / 唤醒",

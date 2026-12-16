@@ -9,6 +9,9 @@ import {
   selectAgentStatus,
   selectTaskTreeStatus,
 } from '../../docs/ui/operators/status-selector.js';
+import { resolveSidebarChildStatusLabel } from '../../docs/ui/operators/op-table.js';
+import { renderProjectCard } from '../../docs/ui/views/sidebar-view.js';
+import { state } from '../../docs/ui/state/store.js';
 
 const ROOT = path.resolve(new URL('../../', import.meta.url).pathname);
 
@@ -135,17 +138,146 @@ test('gate_single_ui_status_projection_conservation_and_tree_pill_consistency', 
     'app.js must hide chat composer and show read-only banner for non-explicit agents',
   );
 
-  // 6. Sidebar must flash waiting-approval items and distinguish queued from running
-  const sidebarSrc = fs.readFileSync(path.join(ROOT, 'docs/ui/views/sidebar-view.js'), 'utf8');
-  const cssSrc = fs.readFileSync(path.join(ROOT, 'docs/ui/styles.css'), 'utf8');
-  assert.ok(
-    sidebarSrc.includes('needs-attention') && sidebarSrc.includes('排队中') && sidebarSrc.includes('待审批'),
-    'sidebar-view.js must mark waiting items with needs-attention and distinguish queued vs running',
-  );
-  assert.ok(
-    cssSrc.includes('ha-attention-flash'),
-    'styles.css must define pulsing flash animation for waiting-approval items',
-  );
+  // 6. Behavioral UI rendering: sidebar ProjectCard marks waiting-approval items with `needs-attention`
+  //    and renders child status labels exclusively from `resolveSidebarChildStatusLabel`
+  const prevWorkspaces = state.workspaces;
+  const prevAllTasks = state.allTasks;
+  const prevAuthoritative = state.authoritativeProjection;
+  const prevPaused = state.pausedProjects;
+  const prevPendingMemory = state.pendingMemoryByProject;
+  const prevExpanded = state.expandedProjIds;
+  try {
+    const sidebarProj = {
+      id: 'proj-sb',
+      name: 'Sidebar Behavior',
+      cwd: '/tmp/proj-sb',
+      agents: [
+        { key: 'proj-sb:explicit', name: '显式 Agent', role: 'explicit' },
+        { key: 'proj-sb:implicit', name: '隐式编排 Agent', role: 'implicit' },
+        { key: 'proj-sb:auditor', name: '深度审计 Auditor', role: 'auditor' },
+      ],
+    };
+    const sidebarTasks = [
+      {
+        taskId: 'sb-wait-exp',
+        title: '等待审批请求',
+        projectId: 'proj-sb',
+        agentKey: 'proj-sb:explicit',
+        currentOwner: 'proj-sb:explicit',
+        status: 'waiting',
+        waitingForHuman: true,
+        updatedAt: '2026-12-15T01:00:00Z',
+      },
+      {
+        taskId: 'sb-wrk-run',
+        title: '运行中子任务',
+        projectId: 'proj-sb',
+        agentKey: 'proj-sb:implicit',
+        currentOwner: 'proj-sb:implicit',
+        subagentRole: 'worker',
+        status: 'running',
+        updatedAt: '2026-12-15T01:01:00Z',
+      },
+      {
+        taskId: 'sb-wrk-queue',
+        title: '排队子任务',
+        projectId: 'proj-sb',
+        agentKey: 'proj-sb:implicit',
+        currentOwner: 'proj-sb:implicit',
+        subagentRole: 'worker',
+        status: 'queued',
+        updatedAt: '2026-12-15T01:02:00Z',
+      },
+      {
+        taskId: 'sb-wrk-created',
+        title: '待启动子任务',
+        projectId: 'proj-sb',
+        agentKey: 'proj-sb:implicit',
+        currentOwner: 'proj-sb:implicit',
+        subagentRole: 'worker',
+        status: 'created',
+        updatedAt: '2026-12-15T01:03:00Z',
+      },
+      {
+        taskId: 'sb-rev-wait',
+        title: '独立待审任务',
+        projectId: 'proj-sb',
+        agentKey: 'proj-sb:implicit',
+        currentOwner: 'proj-sb:implicit',
+        subagentRole: 'reviewer',
+        status: 'waiting',
+        updatedAt: '2026-12-15T01:04:00Z',
+      },
+      {
+        taskId: 'sb-aud-done',
+        title: '深度审计完成',
+        projectId: 'proj-sb',
+        agentKey: 'proj-sb:auditor',
+        currentOwner: 'proj-sb:auditor',
+        subagentRole: 'auditor',
+        status: 'succeeded',
+        updatedAt: '2026-12-15T01:05:00Z',
+      },
+    ];
+    const sbWorkspaces = [{ id: 'ws-sb', name: 'Sidebar', projects: [sidebarProj] }];
+    const sbProjection = {
+      tasksVersion: 50,
+      global: { liveCount: 4, waitingCount: 2, activeProjectCount: 1 },
+      projects: { 'proj-sb': { liveCount: 4, waitingCount: 2, isBusy: true } },
+      agents: {
+        'proj-sb:explicit': {
+          liveCount: 1,
+          reasoningCount: 0,
+          waitingCount: 1,
+          runtimeStatus: 'waiting',
+          activeTaskIds: ['sb-wait-exp'],
+        },
+        'proj-sb:implicit': {
+          liveCount: 3,
+          reasoningCount: 1,
+          waitingCount: 0,
+          runtimeStatus: 'busy',
+          activeTaskIds: ['sb-wrk-run', 'sb-wrk-queue', 'sb-wrk-created'],
+        },
+        'proj-sb:auditor': {
+          liveCount: 0,
+          reasoningCount: 0,
+          waitingCount: 0,
+          runtimeStatus: 'idle',
+          activeTaskIds: [],
+        },
+      },
+    };
+    const sbSnap = computeStatusSnapshot(sidebarTasks, [], sbWorkspaces, sbProjection);
+    state.workspaces = sbWorkspaces;
+    state.allTasks = sidebarTasks;
+    state.authoritativeProjection = sbProjection;
+    state.pausedProjects = {};
+    state.pendingMemoryByProject = new Map([['proj-sb', 2]]);
+    state.expandedProjIds = new Set([...(prevExpanded || []), 'proj-sb']);
+
+    const cardHtml = renderProjectCard('workspace', sidebarProj, sbSnap);
+    assert.ok(cardHtml.includes('proj-busy-badge waiting'), 'rendered sidebar HTML must show waiting badge');
+    assert.ok(cardHtml.includes('needs-attention'), 'rendered sidebar HTML must flag waiting items with needs-attention');
+    assert.ok(cardHtml.includes('sb-wrk-run') && cardHtml.includes('忙碌'), 'running child renders 忙碌');
+    assert.ok(cardHtml.includes('sb-wrk-queue') && cardHtml.includes('排队中'), 'queued child renders 排队中');
+    assert.ok(cardHtml.includes('sb-wrk-created') && cardHtml.includes('待启动'), 'created child renders 待启动');
+    assert.ok(cardHtml.includes('sb-rev-wait') && cardHtml.includes('待命中'), 'internal waiting reviewer child renders 待命中');
+    assert.ok(cardHtml.includes('sb-aud-done') && cardHtml.includes('已完成'), 'succeeded auditor child renders 已完成');
+  } finally {
+    state.workspaces = prevWorkspaces;
+    state.allTasks = prevAllTasks;
+    state.authoritativeProjection = prevAuthoritative;
+    state.pausedProjects = prevPaused;
+    state.pendingMemoryByProject = prevPendingMemory;
+    state.expandedProjIds = prevExpanded;
+  }
+  assert.equal(resolveSidebarChildStatusLabel({ status: 'running' }), '忙碌');
+  assert.equal(resolveSidebarChildStatusLabel({ status: 'queued' }), '排队中');
+  assert.equal(resolveSidebarChildStatusLabel({ status: 'created' }), '待启动');
+  assert.equal(resolveSidebarChildStatusLabel({ status: 'waiting' }), '待命中');
+  assert.equal(resolveSidebarChildStatusLabel({ status: 'waiting', pendingApproval: { requiresHuman: true } }), '待审批');
+  assert.equal(resolveSidebarChildStatusLabel({ status: 'succeeded' }), '已完成');
 
   // 7. Strict Inference-Only Busy Law: delegated parent / waiting / timer-waiting are idle; active inference is busy
   const rcExpAgent = workspaces[0].projects[0].agents.find((a) => a.role === 'explicit');
@@ -194,4 +326,47 @@ test('gate_single_ui_status_projection_conservation_and_tree_pill_consistency', 
     knownAgents,
   );
   assert.deepEqual(attributed, { projectId: 'gp-mvp', agentKey: 'gp-mvp:implicit' });
+
+  // 9. Authoritative backend activeTaskIds order is preserved without client-side re-aggregation
+  const standbyLead = {
+    taskId: 't-lead-standby',
+    title: 'Standby Lead Task',
+    status: 'waiting',
+    projectId: 'proj-rc',
+    agentKey: 'proj-rc:implicit',
+    currentOwner: 'proj-rc:implicit',
+    updatedAt: '2026-12-15T10:00:00Z',
+  };
+  const activeWorker = {
+    taskId: 't-worker-run',
+    parentTaskId: 't-lead-standby',
+    title: 'Worker slice',
+    status: 'running',
+    subagentRole: 'worker',
+    projectId: 'proj-rc',
+    agentKey: 'proj-rc:implicit',
+    currentOwner: 'proj-rc:implicit',
+    updatedAt: '2026-12-15T10:01:00Z',
+  };
+  const standbySnap = computeStatusSnapshot(
+    [standbyLead, activeWorker],
+    globalProjects,
+    workspaces,
+    {
+      tasksVersion: 44,
+      global: { liveCount: 1, waitingCount: 0, activeProjectCount: 1 },
+      projects: { 'proj-rc': { liveCount: 1, waitingCount: 0, isBusy: true } },
+      agents: {
+        'proj-rc:implicit': { liveCount: 1, reasoningCount: 0, waitingCount: 0, runtimeStatus: 'idle', activeTaskIds: ['t-lead-standby', 't-worker-run'] },
+      },
+    },
+  );
+  const rcImpStatus = selectAgentStatus(standbySnap, rcImpAgent);
+  assert.equal(rcImpStatus.runtimeStatus, 'idle', 'standby Lead must not mutate backend runtimeStatus');
+  assert.equal(rcImpStatus.liveCount, 1, 'liveCount must strictly reflect backend projection');
+  assert.deepEqual(
+    rcImpStatus.activeTasks.map((t) => t.taskId),
+    ['t-lead-standby', 't-worker-run'],
+    'selectAgentStatus must preserve authoritative backend activeTaskIds ordering verbatim',
+  );
 });

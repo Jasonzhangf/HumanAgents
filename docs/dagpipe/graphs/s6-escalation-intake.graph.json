@@ -1,0 +1,264 @@
+{
+  "edges": [
+    {
+      "arc_id": "validated_escalation_transition",
+      "from": "validate_escalation_transition",
+      "to": "resolve_approver_and_options"
+    },
+    {
+      "arc_id": "resolved_approver_and_options",
+      "from": "resolve_approver_and_options",
+      "to": "build_pending_approval_plan"
+    },
+    {
+      "arc_id": "admitted_escalation_triage",
+      "from": "build_pending_approval_plan",
+      "to": "persist_escalation_and_prepare_inbox"
+    },
+    {
+      "arc_id": "inbox_intake_request",
+      "from": "persist_escalation_and_prepare_inbox",
+      "to": "validate_inbox_target"
+    },
+    {
+      "arc_id": "validated_inbox_target",
+      "from": "validate_inbox_target",
+      "to": "adjudicate_inbox_intake"
+    },
+    {
+      "arc_id": "admitted_inbox_intake",
+      "from": "adjudicate_inbox_intake",
+      "to": "flush_or_receive_chat_intake"
+    },
+    {
+      "arc_id": "chat_intake_route_request",
+      "from": "flush_or_receive_chat_intake",
+      "to": "validate_chat_intake_input"
+    },
+    {
+      "arc_id": "validated_chat_intake",
+      "from": "validate_chat_intake_input",
+      "to": "adjudicate_chat_intake_dispatch"
+    }
+  ],
+  "id": "s6-escalation-intake",
+  "inputs": [
+    {
+      "id": "escalation_triage_request",
+      "schema": "Object"
+    }
+  ],
+  "nodes": [
+    {
+      "id": "validate_escalation_transition",
+      "input_selector": {
+        "exclude": [],
+        "include": [],
+        "predicate": null
+      },
+      "inputs": [
+        "escalation_triage_request"
+      ],
+      "iterator": "Whole",
+      "operator": "humanagent-s6-validate-escalation-transition",
+      "operator_version": "1",
+      "output": {
+        "id": "validated_escalation_transition",
+        "schema": "Object"
+      },
+      "output_selector": {
+        "exclude": [],
+        "include": [],
+        "predicate": null
+      }
+    },
+    {
+      "id": "resolve_approver_and_options",
+      "input_selector": {
+        "exclude": [],
+        "include": [],
+        "predicate": null
+      },
+      "inputs": [
+        "validated_escalation_transition"
+      ],
+      "iterator": "Whole",
+      "operator": "humanagent-s6-resolve-approver-and-options",
+      "operator_version": "1",
+      "output": {
+        "id": "resolved_approver_and_options",
+        "schema": "Object"
+      },
+      "output_selector": {
+        "exclude": [],
+        "include": [],
+        "predicate": null
+      }
+    },
+    {
+      "id": "build_pending_approval_plan",
+      "input_selector": {
+        "exclude": [],
+        "include": [],
+        "predicate": null
+      },
+      "inputs": [
+        "resolved_approver_and_options"
+      ],
+      "iterator": "Whole",
+      "operator": "humanagent-s6-build-pending-approval-plan",
+      "operator_version": "1",
+      "output": {
+        "id": "admitted_escalation_triage",
+        "schema": "Object"
+      },
+      "output_selector": {
+        "exclude": [],
+        "include": [],
+        "predicate": null
+      }
+    },
+    {
+      "id": "persist_escalation_and_prepare_inbox",
+      "input_selector": {
+        "exclude": [],
+        "include": [],
+        "predicate": null
+      },
+      "inputs": [
+        "admitted_escalation_triage"
+      ],
+      "iterator": "Whole",
+      "operator": "humanagent-s6-persist-escalation-and-prepare-inbox",
+      "operator_version": "1",
+      "output": {
+        "id": "inbox_intake_request",
+        "schema": "Object"
+      },
+      "output_selector": {
+        "exclude": [],
+        "include": [],
+        "predicate": null
+      }
+    },
+    {
+      "id": "validate_inbox_target",
+      "input_selector": {
+        "exclude": [],
+        "include": [],
+        "predicate": null
+      },
+      "inputs": [
+        "inbox_intake_request"
+      ],
+      "iterator": "Whole",
+      "operator": "humanagent-s6-validate-inbox-target",
+      "operator_version": "1",
+      "output": {
+        "id": "validated_inbox_target",
+        "schema": "Object"
+      },
+      "output_selector": {
+        "exclude": [],
+        "include": [],
+        "predicate": null
+      }
+    },
+    {
+      "id": "adjudicate_inbox_intake",
+      "input_selector": {
+        "exclude": [],
+        "include": [],
+        "predicate": null
+      },
+      "inputs": [
+        "validated_inbox_target"
+      ],
+      "iterator": "Whole",
+      "operator": "humanagent-s6-adjudicate-inbox-intake",
+      "operator_version": "1",
+      "output": {
+        "id": "admitted_inbox_intake",
+        "schema": "Object"
+      },
+      "output_selector": {
+        "exclude": [],
+        "include": [],
+        "predicate": null
+      }
+    },
+    {
+      "id": "flush_or_receive_chat_intake",
+      "input_selector": {
+        "exclude": [],
+        "include": [],
+        "predicate": null
+      },
+      "inputs": [
+        "admitted_inbox_intake"
+      ],
+      "iterator": "Whole",
+      "operator": "humanagent-s6-flush-or-receive-chat-intake",
+      "operator_version": "1",
+      "output": {
+        "id": "chat_intake_route_request",
+        "schema": "Object"
+      },
+      "output_selector": {
+        "exclude": [],
+        "include": [],
+        "predicate": null
+      }
+    },
+    {
+      "id": "validate_chat_intake_input",
+      "input_selector": {
+        "exclude": [],
+        "include": [],
+        "predicate": null
+      },
+      "inputs": [
+        "chat_intake_route_request"
+      ],
+      "iterator": "Whole",
+      "operator": "humanagent-s6-validate-chat-intake-input",
+      "operator_version": "1",
+      "output": {
+        "id": "validated_chat_intake",
+        "schema": "Object"
+      },
+      "output_selector": {
+        "exclude": [],
+        "include": [],
+        "predicate": null
+      }
+    },
+    {
+      "id": "adjudicate_chat_intake_dispatch",
+      "input_selector": {
+        "exclude": [],
+        "include": [],
+        "predicate": null
+      },
+      "inputs": [
+        "validated_chat_intake"
+      ],
+      "iterator": "Whole",
+      "operator": "humanagent-s6-adjudicate-chat-intake-dispatch",
+      "operator_version": "1",
+      "output": {
+        "id": "admitted_chat_intake_route",
+        "schema": "Object"
+      },
+      "output_selector": {
+        "exclude": [],
+        "include": [],
+        "predicate": null
+      }
+    }
+  ],
+  "outputs": [
+    "admitted_chat_intake_route"
+  ],
+  "version": "1"
+}

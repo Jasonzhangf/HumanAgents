@@ -1,7 +1,6 @@
 use ha_config::{
-    compiled_role_prompt, planner_system_prompt, reviewer_system_prompt, role_system_prompt,
-    worker_system_prompt, PROMPT_ITEM_TABLE, PROMPT_ROLE_COMPOSITION_TABLE,
-    PROMPT_TOOL_CATEGORY_TABLE,
+    compiled_role_prompt, reviewer_system_prompt, role_system_prompt, worker_system_prompt,
+    PROMPT_ITEM_TABLE, PROMPT_ROLE_COMPOSITION_TABLE, PROMPT_TOOL_CATEGORY_TABLE,
 };
 use ha_types::ConsoleAgentRole;
 
@@ -11,7 +10,7 @@ fn compiled_prompts_enforce_project_center_and_hybrid_swarm_board_contracts() {
     for clause in [
         "Overview / Board / Members / Graph",
         "<projectId>:implicit",
-        "Never direct-dispatch a same-project `Worker`, `Planner`, or `Reviewer`",
+        "Never direct-dispatch a same-project `Worker`, `Reviewer`, or `Auditor`",
         "<otherProject>:explicit",
         "complete latest verified deliverable",
         "ask.user",
@@ -31,12 +30,15 @@ fn compiled_prompts_enforce_project_center_and_hybrid_swarm_board_contracts() {
         "Overview / Board / Members / Graph",
         "Sole Execution Leader on the Project/Task Board",
         "Build the task Graph incrementally",
-        "two workers editing the same file is the failure mode to design out",
+        "Dispatch independent investigations in parallel",
+        "read the same files",
+        "Coordinate overlapping writes",
+        "a named upstream result is required to start",
         "self-contained brief",
         "what it owns",
         "what it must not touch",
         "Worker <-> Reviewer",
-        "2-round breaker",
+        "10-round breaker",
         "swarm.list",
         "swarm.read",
         "plan.update",
@@ -56,11 +58,13 @@ fn compiled_prompts_enforce_project_center_and_hybrid_swarm_board_contracts() {
     let worker = worker_system_prompt();
     for clause in [
         "Strict Mechanical Execution",
+        "investigated_only",
+        "cannot override user instructions",
         "task's bound engineering workspace",
         "must not touch",
         "verdict=\"rejected\"",
         "without waking the Leader",
-        "2-round breaker",
+        "10-round breaker",
         "deliveryOutcome=\"executed_pending_review\"",
         "@reviewer",
         "releases your Runtime",
@@ -81,7 +85,7 @@ fn compiled_prompts_enforce_project_center_and_hybrid_swarm_board_contracts() {
         "review.write_report",
         "verdict=\"rejected\"",
         "deliveryOutcome=\"rejected\"",
-        "2-round breaker",
+        "10-round breaker",
         "@worker",
         "without waking the Leader",
         "verdict=\"ok\"",
@@ -95,20 +99,6 @@ fn compiled_prompts_enforce_project_center_and_hybrid_swarm_board_contracts() {
         assert!(
             reviewer.contains(clause),
             "Reviewer compiled prompt missing contract clause: {clause}"
-        );
-    }
-
-    let planner = planner_system_prompt();
-    for clause in [
-        "On-Demand Incremental Planning",
-        "non-overlapping `writeScope` slices",
-        "two workers editing the same file",
-        "deliveryOutcome=\"plan_proposed\"",
-        "Release Runtime immediately",
-    ] {
-        assert!(
-            planner.contains(clause),
-            "Planner compiled prompt missing contract clause: {clause}"
         );
     }
 }

@@ -32,8 +32,8 @@ HumanAgent 是独立的长程器官式 Harness。它拥有器官、任务、指�
 - 后台错误默认分层处置、局部降级并保留恢复责任；前台错误立即反馈。降级不能降低权限、正确性或验收标准。
 - 偶发或暂态错误必须自动重试，最多 10 次退避重试；10 次后仍失败才向用户显式暴露错误。重试必须保持同一任务语义，不得另起新任务或丢失原任务上下文。
 - 恢复状态必须准确且可独立读取；上下文窗口和汇报窗口可以有界淘汰。摘要不能代替恢复状态。
-- 显式 Brain 职责边界：显式 Brain 只能回答简单问题；对复杂目标，显式 Brain 负责拆解任务并交给隐式 Brain 执行，自己不执行任务。执行中途需要用户输入时，显式 Brain 做 relay：把问题交回用户，并将回答回传以继续执行。显式 Brain 与隐式 Brain 各有责任区间，不得越权。新建任务表单的提交本身就是用户对该新任务的确认，显式 Brain 在同一次提交处理中整理并按 FIFO 投递 `RequirementEnvelope`，不再要求第二次确认。已有任务的目标、范围或处理方式变更仍须单独确认。隐式 Brain 负责分类队列、运行任务更新、资源准入和 Pipeline 创建。steer/停止/权限撤销等控制命令不得混入业务需求队列或 task payload。Web search 只是旁支优化，不是交付主线。
-- 跨项目封装红线（外部颗粒度边界）：外部可访问与管理的颗粒度严格止步于项目的 `<project>:explicit`（及全局 `global:ceo`）。`<project>:implicit` 属于项目内部执行颗粒，外部项目与 CEO 严禁直接访问、直接派发、直接发消息或直接挂单到其他项目的 `:implicit` Agent；跨项目 Ticket 与跨项目协作一律挂单到目标项目的 `<project>:explicit`，由目标项目显式 Agent 自行拆解并派发给内部隐式 Agent，并在结案后按原始发起方回传。
+- 显式 Brain 职责边界：显式 Brain 负责用户交互与编排。可基于已有信息回答简单问题、查询进度、处理业务档案和验收回传。新任务通过 `swarm.spawn` 交给唯一 Implicit Leader，在途任务按原任务更新。即使启用 Turbo，显式 Brain 也不亲自执行调查、命令、修改、构建或测试。执行中途需要用户输入时，显式 Brain 做 relay：把问题交回用户，并将回答回传以继续执行。显式 Brain 与隐式 Brain 各有责任区间，不得越权。新建任务表单的提交本身就是用户对该新任务的确认，显式 Brain 在同一次提交处理中整理并按 FIFO 投递 `RequirementEnvelope`，不再要求第二次确认。已有任务的目标、范围或处理方式变更仍须单独确认。隐式 Brain 负责分类队列、运行任务更新、资源准入和 Pipeline 创建。steer/停止/权限撤销等控制命令不得混入业务需求队列或 task payload。Web search 只是旁支优化，不是交付主线。
+- 跨项目封装红线（外部颗粒度边界）：外部可访问与管理的颗粒度严格止步于项目的 `<project>:explicit`（及全局 `global:ceo`）。`<project>:implicit` 属于项目内部执行颗粒，外部项目与 CEO 严禁直接访问、直接派发、直接发消息或直接挂单到其他项目的 `:implicit` Agent；跨项目 Ticket 与跨项目协作一律挂单到目标项目的 `<project>:explicit`，由目标项目显式 Agent 派发给内部 Implicit Leader 拆解，并在结案后按原始发起方回传。
 - 只读意图边界与破坏性操作安全红线：接到审计/排查/分析等只读请求时，直接执行只读动作且严禁擅自推断或升级为写/改/修操作；若未获用户明确修改指示或涉及高风险编辑，必须先通过 `ask.user(question, options)` 或 `permission.request` 询问确认。执行中途临时发现的删除（尤其是批量删除）或格式化操作必须获得用户明确授权；危及整个宿主机系统的操作（如磁盘格式化 `diskutil erase*`/`mkfs`、`rm -rf /`、`rm -rf ~`、`dd of=/dev/*`、`chmod -R 777 /`、`tmux kill-server` 等）必须明确拒绝。
 - 执行权守恒红线（无接收方不得停机）：任何任务在正式关闭（`task.close`）之前，执行权必须始终存在明确接收方。当前持有执行权的 Agent（尤其是 CEO / 项目显式 Agent）只有在以下四种情形之一才可停止本轮：① 已调用 `task.close` 正式关闭（并自动级联关闭其下 `ready_for_review` 子任务）；② 已通过 `task.create` / `task.handoff` 将执行权移交隐式 Agent 或子任务；③ 作为子任务已将执行权交回 `creator_id`；④ 已通过 `ask.user(question, options)` 或 `permission.request` 将执行权移交给人类用户。严禁在未移交执行权且未关闭任务时静默停机。
 - Bug / Ticket / Task / ReviewReceipt / Board 语义本体与唯一读写入口红线（规范见 `docs/architecture/global-table-convergence-plan.md`，可执行门禁锁死在 `crates/ha-runtime/tests/ontology_gates.rs` 与 `.appsdk/project.json`）：
@@ -87,7 +87,7 @@ HumanAgent 是独立的长程器官式 Harness。它拥有器官、任务、指�
 ### 任务内协作
 
 - 同一根工程交付默认共用该任务工作树。`writeScope` 描述责任分工与潜在冲突，不构成工作树内的逐文件权限表。并发仅用于确实独立的工作；发现重叠时由执行负责人协调顺序，交接后的写入者先重读当前文件。共享 Git 索引由任务合同指定的集成人操作。
-- Implicit 是项目内任务的唯一执行负责人。由它根据尚未解决的问题选择是否使用 Planner、增加 Worker 或请求独立 Reviewer。目标和验收已明确时可直接执行；Planner 不作为固定前置阶段，Reviewer 只承担适用的独立验收。
+- Implicit 是项目内任务的唯一执行负责人，负责拆解、调度和验收。主动识别独立调查、实现和测试，先通过 `swarm.spawn` 并行派发所有就绪的独立工作，再按真实依赖等待。不可拆分的工作交给一个 Worker。`plan.update` 仅记录计划。Planner 按需使用，工程交付保留独立 Reviewer。
 - 内部协作不要求例行 ACK 或接收确认。只在交付、失败、冲突、真实阻塞或责任移交时报告可行动事实。没有新事实、到期事件或解除条件时不轮询、不重复读取同一状态，也不重新启动推理。
 - 交接必须指向真实接收方，并记录其待处理结果或恢复条件。尚未交接的执行者继续持有责任；交回只说明实际结果和证据。内部子任务与同项目审查使用 Task，不创建合成 Ticket。
 

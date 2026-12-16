@@ -5,6 +5,7 @@
 
 import { apiClient } from '../../api/client.js';
 import { state, findCurrentSelection } from '../../state/store.js';
+import { commitUiStateDelta } from '../../operators/ui-state-dag.js';
 import {
   isActiveRunningStatus,
   isDesignMemberTask,
@@ -12,23 +13,29 @@ import {
   isHumanApprovalRequired,
   isLiveSessionStatus,
 } from '../../operators/status-selector.js';
-import { esc, formatOwnerLabel } from '../../operators/task-tree.js';
+import { esc, formatOwnerLabel, renderRoleChipHtml } from '../../operators/task-tree.js';
 import { formatElapsed, renderMarkdown } from '../../operators/checkpoint-view.js';
+import {
+  formatLastActivityText,
+  renderLastActivityIsoSpanHtml,
+  resolveOwnTaskLastActivityAt,
+} from '../../operators/task-activity.js';
 import { captureFoldState, restoreFoldState } from '../../operators/fold-state.js';
 import { captureScrollState, restoreScrollState } from '../../operators/scroll-preserve.js';
 import { createStickyScrollController } from '../../operators/chat-scroll.js';
 import { deferIfEditing } from '../../operators/render-guard.js';
 import {
-  isTaskLive,
+  isTaskActiveRun,
   isTaskQueued,
-  isTaskRunning,
+  isTaskRuntimeBusy,
   isTaskCreated,
   isTaskSucceeded,
   isDesignRunning,
   isDesignWaitingHuman,
   resolveDesignStatusDisplay,
+  resolveJournalStreamState,
   resolveLiveStreamBubbleMeta,
-  resolveTaskInputMeta,
+  resolveTaskTimelineBannerMeta,
   SESSION_HISTORY_WINDOW_POLICY,
   sortTimelineItems,
   formatTimelineTimestamp,
@@ -390,11 +397,18 @@ export async function refreshFocusedTaskJournalStream(targetTaskIds = null) {
     if (!state.liveStreamScrollByTask) state.liveStreamScrollByTask = new Map();
     if (!state.focusedJournalHtmlByTask) state.focusedJournalHtmlByTask = new Map();
     const openFolds = state.liveStreamOpenFolds;
-    const { rowsHtml, metaText } = buildTaskJournalStreamView(taskObj, entries);
+    const { rowsHtml, metaText, metaHtml, streamState } = buildTaskJournalStreamView(taskObj, entries);
     const existingList = curContainer.querySelector('.live-stream-list');
     const existingMeta = curContainer.querySelector('.live-stream-meta');
-    if (existingList && curContainer.dataset.lastRowsHtml === rowsHtml) {
-      if (existingMeta) existingMeta.textContent = metaText;
+    if (
+      existingList
+      && curContainer.dataset.lastRowsHtml === rowsHtml
+      && curContainer.dataset.lastStreamState === streamState.key
+    ) {
+      if (existingMeta && curContainer.dataset.lastMetaHtml !== metaHtml) {
+        existingMeta.innerHTML = metaHtml;
+        curContainer.dataset.lastMetaHtml = metaHtml;
+      }
       bindLiveStreamScroll(existingList, targetTid);
       return;
     }
@@ -405,20 +419,22 @@ export async function refreshFocusedTaskJournalStream(targetTaskIds = null) {
     const wasNearBottom = existingList && existingList.scrollHeight > existingList.clientHeight
       ? (existingList.scrollHeight - existingList.scrollTop - existingList.clientHeight) < 36
       : (savedScroll ? savedScroll.nearBottom : true);
-    const isTaskStreaming = Boolean(taskObj && isTaskLive(taskObj) && !isTaskCreated(taskObj));
-    const streamTitleHtml = isTaskStreaming
-      ? '<span class="pulse-dot"></span><span>执行过程（实时）</span>'
-      : '<span>执行过程（已收拢回流）</span>';
+    const streamTitleHtml = streamState.showPulse
+      ? `<span class="pulse-dot"></span><span>${esc(streamState.sessionTitle)}</span>`
+      : `<span>${esc(streamState.sessionTitle)}</span>`;
     const nextStreamInner = `
         <summary class="live-stream-head">
           <span class="live-stream-title"><span class="live-fold-chevron" aria-hidden="true"></span>${streamTitleHtml}</span>
-          <span class="muted live-stream-meta">${esc(metaText)}</span>
+          <span class="muted live-stream-meta">${metaHtml}</span>
           <span class="live-stream-fold-hint" aria-hidden="true"></span>
         </summary>
         <div class="live-stream-list">${rowsHtml}</div>
       `;
-    state.focusedJournalHtmlByTask.set(targetTid, nextStreamInner);
+    state.focusedJournalHtmlByTask.set(targetTid, { streamKey: streamState.key, html: nextStreamInner });
     curContainer.dataset.lastRowsHtml = rowsHtml;
+    curContainer.dataset.lastMetaHtml = metaHtml;
+    curContainer.dataset.lastStreamState = streamState.key;
+    curContainer.setAttribute('data-stream-state', streamState.key);
     const prevStreamFolds = captureFoldState(curContainer);
     curContainer.innerHTML = nextStreamInner;
     restoreFoldState(curContainer, prevStreamFolds);
@@ -529,9 +545,35 @@ export function buildTaskJournalStreamView(focusedTask, entries = [], opts = {})
       resultByCallId.set(e.data.callId, e);
     }
   }
-  const lastTs = normalizedEntries.length > 0 ? normalizedEntries[normalizedEntries.length - 1].ts : null;
-  const lastAgoSec = lastTs ? Math.max(0, Math.round((Date.now() - Date.parse(lastTs)) / 1000)) : null;
-  const agoLabel = lastAgoSec === null ? '无活动' : (lastAgoSec < 60 ? `${lastAgoSec}s 前` : `${Math.round(lastAgoSec / 60)}m 前`);
+  const isProgressEntry = (e) => (
+    e.kind === 'model.text'
+    || e.kind === 'model.reasoning'
+    || e.kind === 'checkpoint'
+    || e.kind === 'task.input'
+    || (e.kind === 'tool.result' && e.data?.ok !== false)
+  );
+  let lastProgressTs = null;
+  for (let i = normalizedEntries.length - 1; i >= 0; i -= 1) {
+    if (isProgressEntry(normalizedEntries[i]) && normalizedEntries[i].ts) {
+      lastProgressTs = normalizedEntries[i].ts;
+      break;
+    }
+  }
+  const streamState = resolveJournalStreamState(focusedTask);
+  const authoritativeIso = resolveOwnTaskLastActivityAt(focusedTask);
+  const authMs = authoritativeIso ? Date.parse(authoritativeIso) : NaN;
+  const entryMs = lastProgressTs ? Date.parse(lastProgressTs) : NaN;
+  const effectiveActivityIso = (Number.isFinite(authMs) && (!Number.isFinite(entryMs) || authMs >= entryMs))
+    ? authoritativeIso
+    : (Number.isFinite(entryMs) ? lastProgressTs : '');
+  const activityLabel = (() => {
+    if (!effectiveActivityIso) return '无活动';
+    if (streamState.activityMode === 'live') {
+      return `最近活动 ${formatLastActivityText(effectiveActivityIso, { prefix: '' })}`;
+    }
+    const tsLabel = formatTimelineTimestamp(effectiveActivityIso, 'smartToday');
+    return tsLabel ? `止于 ${tsLabel}` : '无活动';
+  })();
   const compactToolBadge = (resolved, rawName) => {
     if (!resolved?.isShell) return resolved?.displayName || rawName || 'tool';
     const chain = Array.isArray(resolved.parsed?.chain) ? resolved.parsed.chain : [];
@@ -623,13 +665,12 @@ export function buildTaskJournalStreamView(focusedTask, entries = [], opts = {})
       const askTime = formatTimelineTimestamp(e.ts, 'time24');
       const bubbleMeta = resolveLiveStreamBubbleMeta('task.waiting');
       rows.push(`<div class="${bubbleMeta.bubbleCls}"><span class="${bubbleMeta.tagCls}">${esc(bubbleMeta.defaultLabel)}${askTime ? ` · ${esc(askTime)}` : ''}</span><div class="md-body">${renderMarkdown(qText)}</div></div>`);
-    } else if (e.kind === 'task.input' && (e.data?.isHumanOrigin || e.data?.isSteer || e.data?.isAnswer || Number(e.seq || 0) > 1)) {
+    } else if (e.kind === 'task.input' && (e.data?.isHumanOrigin || Number(e.seq || 0) > 1)) {
       const rawText = String(e.data?.rawUserText || e.data?.text || e.data?.input || e.data?.directive || '').trim();
       if (rawText) {
         const steerTime = formatTimelineTimestamp(e.ts, 'time24');
-        const inputMeta = resolveTaskInputMeta(e.data);
-        const bubbleMeta = resolveLiveStreamBubbleMeta('task.input', inputMeta);
-        rows.push(`<div class="${bubbleMeta.bubbleCls}"><span class="${bubbleMeta.tagCls}">${esc(inputMeta.label)}${steerTime ? ` · ${esc(steerTime)}` : ''}</span><div class="md-body">${renderMarkdown(rawText)}</div></div>`);
+        const bubbleMeta = resolveLiveStreamBubbleMeta('task.input', e.data);
+        rows.push(`<div class="${bubbleMeta.bubbleCls}"><span class="${bubbleMeta.tagCls}">${esc(e.data.uiTagLabel)}${steerTime ? ` · ${esc(steerTime)}` : ''}</span><div class="md-body">${renderMarkdown(rawText)}</div></div>`);
       }
     } else if (e.kind === 'task.retry' || e.kind === 'task.empty_response_retry' || e.kind === 'task.error') {
       const msg = e.data?.message || e.data?.error || e.data?.reason || e.kind;
@@ -650,25 +691,63 @@ export function buildTaskJournalStreamView(focusedTask, entries = [], opts = {})
   const modelHint = liveModel
     ? `模型：${liveModel}${liveProv && liveProv !== 'default' ? ` (${liveProv})` : ''}`
     : (liveProv ? `Provider：${liveProv}` : '');
+  const queuedAtLabel = focusedTask?.updatedAt
+    ? formatTimelineTimestamp(focusedTask.updatedAt, 'smartToday')
+    : '';
   const emptyFallback = isTaskQueued(focusedTask)
-    ? `<div class="muted" style="font-size:11.5px;">排队待执行${focusedTask.updatedAt ? `（已等待 ${esc(formatElapsed(focusedTask.updatedAt))}）` : ''}${modelHint ? ` · ${esc(modelHint)}` : ''}</div>`
-    : (isTaskRunning(focusedTask)
+    ? `<div class="muted" style="font-size:11.5px;">排队待执行${queuedAtLabel ? `（入队于 ${esc(queuedAtLabel)}）` : ''}${modelHint ? ` · ${esc(modelHint)}` : ''}</div>`
+    : (streamState.isStreaming
       ? `<div class="muted" style="font-size:11.5px;">等待模型与工具响应中…${modelHint ? `（${esc(modelHint)} · 调用 ${liveCalls} 次 · Token ${esc(fmtTok(liveTok))}${liveCacheStr ? ` · 缓存 ${esc(liveCacheStr)}` : ''}）` : ''}</div>`
       : '<div class="muted" style="font-size:11.5px;">暂无执行记录</div>');
   const rowsHtml = rows.slice(-60).join('') || emptyFallback;
-  const metaParts = [`共 ${rows.length} 步`];
-  if (liveModel) metaParts.push(liveModel);
-  if (liveCalls > 0 || liveTok > 0) {
-    metaParts.push(`调用 ${liveCalls} 次 · ${fmtTok(liveTok)} tok${liveCacheStr ? ` · 缓存 ${liveCacheStr}` : ''}`);
+  const liveActivityHtml = (streamState.activityMode === 'live' && effectiveActivityIso)
+    ? renderLastActivityIsoSpanHtml(effectiveActivityIso, {
+        taskId: focusedTask?.taskId || '',
+        prefix: '最近活动 ',
+        showClock: false,
+        compact: false,
+        waitingOnTimer: Boolean(focusedTask?.waitingOnTimer),
+      })
+    : esc(activityLabel);
+  const stepsPart = `共 ${rows.length} 步`;
+  const callsPart = (liveCalls > 0 || liveTok > 0)
+    ? `调用 ${liveCalls} 次 · ${fmtTok(liveTok)} tok${liveCacheStr ? ` · 缓存 ${liveCacheStr}` : ''}`
+    : '';
+  const metaParts = [activityLabel, stepsPart];
+  const metaHtmlParts = [liveActivityHtml, esc(stepsPart)];
+  if (callsPart) {
+    metaParts.push(callsPart);
+    metaHtmlParts.push(esc(callsPart));
   }
-  metaParts.push(`最近活动 ${agoLabel}`);
+  if (liveModel) {
+    metaParts.push(liveModel);
+    metaHtmlParts.push(esc(liveModel));
+  }
   return {
     rowsHtml,
     metaText: metaParts.join(' · '),
+    metaHtml: metaHtmlParts.join(' · '),
     stepCount: rows.length,
     liveModel,
     liveProv,
+    streamState,
   };
+}
+
+// An explicitly selected task may be outside both bounded snapshot and history windows.
+async function loadFocusedTask(load, agent, elements) {
+  const current = () => state.focusedTaskLoad === load && state.selectedTaskId === load.taskId
+    && isNavGuardCurrent(state, load.guard, { checkAgent: true, checkProject: true });
+  try {
+    const response = await apiClient.getTaskCompact(load.taskId);
+    if (!current()) return;
+    if (response?.task?.taskId !== load.taskId) throw new Error('未找到所选任务');
+    commitUiStateDelta(state, 'task_patch', { tasks: [response.task] });
+  } catch (err) {
+    if (!current()) return;
+    load.error = `无法读取所选任务：${err.message}`;
+  }
+  renderChat(agent, elements);
 }
 
 export function renderChat(agent, { chatFeedEl, activeTasksEl }) {
@@ -688,7 +767,19 @@ export function renderChat(agent, { chatFeedEl, activeTasksEl }) {
     state.allTasks,
     state.selectedTaskId,
   );
-  if (isImplicitView && focusedTask && state.selectedTaskId !== focusedTask.taskId) {
+  if (state.selectedTaskId && !focusedTask) {
+    const load = state.focusedTaskLoad;
+    if (load?.taskId !== state.selectedTaskId || !isNavGuardCurrent(state, load.guard)) {
+      state.focusedTaskLoad = { taskId: state.selectedTaskId, guard: captureNavGuard(state) };
+      void loadFocusedTask(state.focusedTaskLoad, agent, { chatFeedEl, activeTasksEl });
+    }
+    delete chatFeedEl.dataset.lastHtml;
+    chatFeedEl.innerHTML = `${renderNavBreadcrumbBar()}<div class="msg system">${esc(state.focusedTaskLoad.error || '正在读取所选任务…')}</div>`;
+    if (activeTasksEl) activeTasksEl.innerHTML = '';
+    return;
+  }
+  state.focusedTaskLoad = null;
+  if (isImplicitView && focusedTask && !state.selectedTaskId) {
     state.selectedTaskId = focusedTask.taskId;
   }
   const matchingIntakesAll = (!focusedTask && isUserFacingSession && Array.isArray(state.activeIntakes))
@@ -771,16 +862,15 @@ export function renderChat(agent, { chatFeedEl, activeTasksEl }) {
   const visibleMessages = activePendingRerunSeq !== null
     ? allVisibleMessages.filter((m) => Number(m.seq || 0) < activePendingRerunSeq)
     : allVisibleMessages;
-  const explicitSibling = proj?.agents?.find((a) => a.role === 'explicit');
   const implicitRtBarHtml = isImplicitView
     ? `<div class="implicit-rt-bar">
         <span class="muted">隐式会话任务：</span>
         ${implicitTasks.slice(0, 8).map((rt) => `
-          <button type="button" class="subtle-btn ${state.selectedTaskId === rt.taskId ? 'active-rt' : ''}" data-jump-implicit-runtime="${esc(rt.taskId)}" data-agent-key="${esc(agent.key)}" data-proj-id="${esc(state.projId || '')}" data-scope-type="${esc(state.scopeType || 'workspace')}">
-            ${esc((rt.title || rt.taskId).slice(0, 14))}${(rt.title || '').length > 14 ? '…' : ''} · ${esc(rt.semanticStage || rt.status)}
+          <button type="button" class="subtle-btn ${state.selectedTaskId === rt.taskId ? 'active-rt' : ''}" data-switch-sibling-task="${esc(rt.taskId)}" data-agent-key="${esc(agent.key)}" data-proj-id="${esc(state.projId || '')}" data-scope-type="${esc(state.scopeType || 'workspace')}">
+            ${renderRoleChipHtml(rt, { fallbackRole: 'lead' })}
+            <span>${esc((rt.title || rt.taskId).slice(0, 14))}${(rt.title || '').length > 14 ? '…' : ''} · ${esc(rt.semanticStage || rt.status)}</span>
           </button>
         `).join('')}
-        ${explicitSibling ? `<button type="button" class="subtle-btn" data-select-agent="${esc(explicitSibling.key)}" data-proj-id="${esc(state.projId || '')}" data-scope-type="${esc(state.scopeType || 'workspace')}">← 返回显式 Agent</button>` : ''}
       </div>`
     : '';
   const taskById = new Map(visibleTasks.map((t) => [t.taskId, t]));
@@ -894,14 +984,17 @@ export function renderChat(agent, { chatFeedEl, activeTasksEl }) {
         expandLatestSummary: Boolean(focusedTask || t.taskId === latestStableTaskId),
       }),
     })),
-    ...timelineLiveTasks.map((t, idx) => ({
-      kind: 'task',
-      role: 'task',
-      isLive: true,
-      sortMs: Math.max(latestTimelineMsgMs + 1, Date.parse(t.updatedAt || t.createdAt || '') || Date.now()),
-      order: timelineStableTasks.length + idx,
-      html: `<div class="live-timeline-card"><div class="live-zone-head"><span class="pulse-dot"></span><span>${esc(isHumanApprovalRequired(t) ? '待审批' : '进行中')}</span></div>${renderTaskCardHtml(t, tasksWithSpokenConclusion.has(t.taskId), { expandLatestSummary: true, allowUserAction: isUserFacingAgent })}</div>`,
-    })),
+    ...timelineLiveTasks.map((t, idx) => {
+      const bannerMeta = resolveTaskTimelineBannerMeta(t, isHumanApprovalRequired(t));
+      return {
+        kind: 'task',
+        role: 'task',
+        isLive: true,
+        sortMs: Math.max(latestTimelineMsgMs + 1, Date.parse(t.updatedAt || t.createdAt || '') || Date.now()),
+        order: timelineStableTasks.length + idx,
+        html: `<div class="live-timeline-card"><div class="live-zone-head">${bannerMeta.dotHtml}<span>${esc(bannerMeta.label)}</span></div>${renderTaskCardHtml(t, tasksWithSpokenConclusion.has(t.taskId), { expandLatestSummary: true, allowUserAction: isUserFacingAgent })}</div>`,
+      };
+    }),
   ]);
 
   const formatTimeGapLabel = (prevMs, curMs) => {
@@ -968,12 +1061,14 @@ export function renderChat(agent, { chatFeedEl, activeTasksEl }) {
     ? collectUserFacingScopedTasks(agent, proj, liveTaskIds)
     : { relayedApprovals: [], delegatedLiveTasks: [] };
   const ownWaitingTasks = useUnifiedLiveZone ? liveTasks.filter((t) => isHumanApprovalRequired(t)) : [];
-  const ownRunningTasks = ownLiveTasks.filter((t) => !isHumanApprovalRequired(t));
-  const scopedDelegatedRunning = scopedDelegatedLiveTasks.filter((t) => !isHumanApprovalRequired(t));
+  const ownRunningTasks = ownLiveTasks.filter((t) => isTaskActiveRun(t) && !isHumanApprovalRequired(t));
+  const scopedDelegatedRunning = scopedDelegatedLiveTasks.filter((t) => isTaskActiveRun(t) && !isHumanApprovalRequired(t));
   const unifiedApprovals = [...ownWaitingTasks, ...relayedApprovals];
-  const rawRunningPool = surface.showOnlyDelegatedInLiveZone
-    ? [...scopedDelegatedRunning, ...delegatedLiveTasks]
-    : [...ownRunningTasks, ...scopedDelegatedRunning, ...delegatedLiveTasks];
+  const rawRunningPool = surface.showDelegatedTasksInLiveZone
+    ? (surface.showOnlyDelegatedInLiveZone
+      ? [...scopedDelegatedRunning, ...delegatedLiveTasks]
+      : [...ownRunningTasks, ...scopedDelegatedRunning, ...delegatedLiveTasks])
+    : [...ownRunningTasks];
   const seenRunningIds = new Set();
   const rawRunning = rawRunningPool.filter((t) => {
     if (!t?.taskId || seenRunningIds.has(t.taskId)) return false;
@@ -987,7 +1082,7 @@ export function renderChat(agent, { chatFeedEl, activeTasksEl }) {
     return !(pid && rawRunningIds.has(pid)) && !(rid && rawRunningIds.has(rid));
   });
   const cachedDesigns = state.designsByProject?.get?.(agent?.role === 'ceo' ? 'global' : (proj?.id || state.projId || '')) || [];
-  const runningDesigns = !focusedTask
+  const runningDesigns = (!focusedTask && surface.showDelegatedTasksInLiveZone)
     ? cachedDesigns.filter((d) => d && (isDesignRunning(d) || isDesignWaitingHuman(d)))
     : [];
   const matchingIntakes = matchingIntakesAll.filter((it) => !it.taskId || !seenRunningIds.has(it.taskId));
@@ -1039,12 +1134,27 @@ export function renderChat(agent, { chatFeedEl, activeTasksEl }) {
       </div>`
     : '';
   const liveBodyHtml = liveIntakesHtml + relayedBodyHtml + delegatedBodyHtml + liveDesignsHtml;
+  const liveJournalTask = focusedTask
+    || (surface.showOwnLiveJournalInFirstScreen
+      ? (ownRunningTasks.find((t) => isTaskRuntimeBusy(t))
+        || ownRunningTasks.find((t) => isTaskActiveRun(t) && !isTaskCreated(t))
+        || ownRunningTasks[0]
+        || null)
+      : null);
+  const liveJournalStreamState = liveJournalTask ? resolveJournalStreamState(liveJournalTask) : null;
+  const isFocusedStreaming = Boolean(liveJournalStreamState?.isStreaming);
+  const hasBusyInLiveZone = Boolean(
+    intakeCount > 0
+    || unifiedRunning.some((t) => isTaskRuntimeBusy(t))
+    || runningDesigns.some((d) => isDesignRunning(d))
+    || isFocusedStreaming,
+  );
   const liveZoneTitle = waitingCount > 0
     ? `待审批 ${waitingCount}`
     : (runningCount > 0
       ? (unifiedRunning.length === 0 && runningDesigns.length === 0 && intakeCount > 0
         ? `接入处理中 ${intakeCount}`
-        : `正在运行 ${runningCount}`)
+        : (hasBusyInLiveZone ? `正在运行 ${runningCount}` : `排队待执行 ${runningCount}`))
       : '执行中');
   const isNarrowViewport = typeof window !== 'undefined' && window.innerWidth <= 759;
   const liveZoneFoldKey = `livezone:${agent?.key || 'session'}`;
@@ -1060,28 +1170,29 @@ export function renderChat(agent, { chatFeedEl, activeTasksEl }) {
       <div class="archive-search-results" data-archive-results="session"></div>`
     : '';
   if (!state.focusedJournalHtmlByTask) state.focusedJournalHtmlByTask = new Map();
-  const liveJournalTask = focusedTask
-    || (surface.showOwnLiveJournalInFirstScreen
-      ? (ownRunningTasks.find((t) => isTaskLive(t) && !isTaskCreated(t)) || ownRunningTasks[0] || null)
-      : null);
-  const isFocusedRunning = Boolean(liveJournalTask && isTaskLive(liveJournalTask) && !isTaskCreated(liveJournalTask));
   if (!state.liveStreamScrollByTask) state.liveStreamScrollByTask = new Map();
   if (!state.liveStreamOpenFolds) state.liveStreamOpenFolds = new Set();
   // Use a stable shell signature in itemsHtml so live journal updates never trigger full
   // chatFeedEl.innerHTML replacement (which would reset .live-stream-list scrollTop to 0).
   // When a live task finishes, keep its reflowed journal stream open if the user was viewing it.
   const jstreamKey = liveJournalTask ? `jstream:${liveJournalTask.taskId}` : '';
-  const shouldOpenStream = Boolean(forceOpenJournal || isFocusedRunning || (jstreamKey && state.liveStreamOpenFolds.has(jstreamKey)) || (focusedTask && isTaskSucceeded(focusedTask)));
+  const shouldOpenStream = Boolean(forceOpenJournal || isFocusedStreaming || (jstreamKey && state.liveStreamOpenFolds.has(jstreamKey)) || (focusedTask && isTaskSucceeded(focusedTask)));
+  const placeholderStreamTitleHtml = liveJournalStreamState?.showPulse
+    ? `<span class="pulse-dot"></span><span>${esc(liveJournalStreamState.sessionTitle)}</span>`
+    : `<span>${esc(liveJournalStreamState?.sessionTitle || '执行过程（已收拢回流）')}</span>`;
   const focusedJournalPlaceholder = liveJournalTask
-    ? `<details class="task-live-stream" id="focused-task-journal-stream" data-journal-task="${esc(liveJournalTask.taskId)}" data-fold-key="${esc(jstreamKey)}"${shouldOpenStream ? ' open' : ''}><summary class="live-stream-head"><span class="live-stream-title"><span class="live-fold-chevron" aria-hidden="true"></span><span>${isFocusedRunning ? '执行过程（实时）' : '执行过程（已收拢回流）'}</span></span><span class="muted live-stream-meta">加载中…</span><span class="live-stream-fold-hint" aria-hidden="true"></span></summary><div class="live-stream-list"></div></details>`
+    ? `<details class="task-live-stream" id="focused-task-journal-stream" data-journal-task="${esc(liveJournalTask.taskId)}" data-stream-state="${esc(liveJournalStreamState.key)}" data-fold-key="${esc(jstreamKey)}"${shouldOpenStream ? ' open' : ''}><summary class="live-stream-head"><span class="live-stream-title"><span class="live-fold-chevron" aria-hidden="true"></span>${placeholderStreamTitleHtml}</span><span class="muted live-stream-meta">加载中…</span><span class="live-stream-fold-hint" aria-hidden="true"></span></summary><div class="live-stream-list"></div></details>`
     : '';
   const includeJournalInLiveZone = Boolean(useUnifiedLiveZone && focusedJournalPlaceholder && (Boolean(liveBodyHtml.trim()) || Boolean(liveJournalTask)));
   const unifiedLiveBodyHtml = liveBodyHtml + (includeJournalInLiveZone ? focusedJournalPlaceholder : '');
   const hasLiveCardContent = Boolean(unifiedLiveBodyHtml.trim());
+  const liveZoneDotHtml = hasBusyInLiveZone
+    ? '<span class="pulse-dot"></span>'
+    : '<span class="step-dot"></span>';
   const liveZoneHtml = boardJumpBarHtml + (hasLiveCardContent
     ? `<details class="live-zone" data-fold-key="${esc(liveZoneFoldKey)}"${liveZoneOpen ? ' open' : ''} aria-label="会话待处理项">
         <summary class="live-zone-head live-zone-toggle">
-          <span class="live-zone-head-left"><span class="live-fold-chevron" aria-hidden="true"></span><span class="pulse-dot"></span><span>${esc(liveZoneTitle)}</span></span>
+          <span class="live-zone-head-left"><span class="live-fold-chevron" aria-hidden="true"></span>${liveZoneDotHtml}<span>${esc(liveZoneTitle)}</span></span>
           <span class="live-zone-fold-hint" aria-hidden="true"></span>
         </summary>
         <div class="live-zone-body">${unifiedLiveBodyHtml}</div>
@@ -1372,8 +1483,16 @@ export function renderChat(agent, { chatFeedEl, activeTasksEl }) {
   if (liveJournalTask) {
     const restoredContainer = document.getElementById('focused-task-journal-stream');
     const cached = state.focusedJournalHtmlByTask.get(liveJournalTask.taskId);
-    if (restoredContainer && cached && restoredContainer.innerHTML !== cached) {
-      restoredContainer.innerHTML = cached;
+    const cachedHtml = typeof cached === 'string' ? cached : cached?.html;
+    const cachedState = typeof cached === 'object' ? cached?.streamKey : null;
+    const canRestoreCached = Boolean(
+      restoredContainer
+      && cachedHtml
+      && (!cachedState || cachedState === liveJournalStreamState?.key),
+    );
+    if (canRestoreCached && restoredContainer.innerHTML !== cachedHtml) {
+      restoredContainer.innerHTML = cachedHtml;
+      if (cachedState) restoredContainer.dataset.lastStreamState = cachedState;
       const listEl = restoredContainer.querySelector('.live-stream-list');
       if (listEl) {
         bindLiveStreamScroll(listEl, liveJournalTask.taskId);

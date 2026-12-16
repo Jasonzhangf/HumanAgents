@@ -83,7 +83,6 @@ fn role_tag_for_member(t: &TaskSnapshot, root_task_id: &str) -> &'static str {
         match t.subagent_role {
             Some(SubagentRole::Worker) => "worker",
             Some(SubagentRole::Reviewer) => "reviewer",
-            Some(SubagentRole::Planner) => "planner",
             Some(SubagentRole::Auditor) => "auditor",
             None => "lead",
         }
@@ -297,10 +296,7 @@ impl KernelRuntime {
                 continue;
             }
             let ev_id = format!("board:{}:{}:{}", clean_root, entry.seq, member.task_id);
-            let wake_msg = format!(
-                "[Swarm Board #{} · {} ({})]\n{}",
-                entry.seq, from_name, from_role, trimmed
-            );
+            let wake_msg = Self::format_board_entries_digest(std::slice::from_ref(&entry));
             match action {
                 SwarmBoardWakeAction::Ignore => {}
                 SwarmBoardWakeAction::DeferRequeueIfRunning => {
@@ -523,21 +519,19 @@ impl KernelRuntime {
         entries
             .iter()
             .map(|e| {
-                let name = e
-                    .data
-                    .get("fromName")
-                    .and_then(Value::as_str)
-                    .unwrap_or("member");
-                let role = e
-                    .data
-                    .get("fromRole")
-                    .and_then(Value::as_str)
-                    .unwrap_or("member");
-                let text = e.data.get("text").and_then(Value::as_str).unwrap_or("");
-                format!("[Swarm Board #{} · {} ({})]\n{}", e.seq, name, role, text)
+                let title = ["fromName", "fromRole", "kind"].into_iter()
+                    .filter_map(|key| e.data.get(key)?.as_str()?.lines().next())
+                    .collect::<Vec<_>>().join(" · ").chars()
+                    .take(ha_operators::context_op::layers::INBOX_TITLE_CHARS)
+                    .collect::<String>();
+                format!("{title} · {}", Self::board_notice(e.seq))
             })
             .collect::<Vec<_>>()
             .join("\n\n")
+    }
+
+    pub(crate) fn board_notice(seq: u64) -> String {
+        format!("Swarm Board #{seq} · swarm.board(seqs=[{seq}])")
     }
 
     pub fn switch_task_model(

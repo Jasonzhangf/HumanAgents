@@ -21,7 +21,6 @@ impl RoleSurfaceMask {
     pub const IMPLICIT: Self = Self(1 << 3);
     pub const MEMORY: Self = Self(1 << 4);
     pub const AUDITOR: Self = Self(1 << 5);
-    pub const SUB_PLANNER: Self = Self(1 << 6);
     pub const SUB_REVIEWER: Self = Self(1 << 7);
     pub const SUB_AUDITOR: Self = Self(1 << 8);
     pub const SUB_WORKER: Self = Self(1 << 9);
@@ -44,7 +43,6 @@ impl RoleSurfaceMask {
     );
     pub const ALL_NON_DESIGN: Self = Self(
         Self::CONSOLE_ALL.0
-            | Self::SUB_PLANNER.0
             | Self::SUB_REVIEWER.0
             | Self::SUB_AUDITOR.0
             | Self::SUB_WORKER.0,
@@ -526,7 +524,7 @@ const DELIVERY_OUTCOMES: &[&str] = &[
     "rejected",
     "handed_off",
 ];
-const SWARM_ROLES: &[&str] = &["", "lead", "worker", "planner", "reviewer", "auditor"];
+const SWARM_ROLES: &[&str] = &["", "lead", "worker", "reviewer", "auditor"];
 const SWARM_SHARD_PARAMS: &[ParamSpec] = &[
     req("title", Str, "Shard task title."),
     req("directive", Str, "Shard-specific objective, files, and acceptance criteria."),
@@ -535,30 +533,30 @@ const SWARM_SHARD_PARAMS: &[ParamSpec] = &[
     opt("bugIds", StrArray, "Optional Bug/Feature IDs for this shard."),
     opt("providerId", Str, "Optional providerId override for this shard."),
     opt("modelOverride", Str, "Optional model override for this shard."),
-    opt("workspaceCwd", Str, "Optional isolated git worktree directory path for this shard."),
+    opt("workspaceCwd", Str, "Shared root task worktree for this shard. Inherit it when already bound."),
 ];
 const SWARM_SPAWN_PARAMS: &[ParamSpec] = &[
     req("title", Str, "Short human-readable task or subagent title."),
     req("directive", Str, "Self-contained objective, constraints, and acceptance criteria."),
-    opt("role", StrEnum(SWARM_ROLES), "Subagent role under Implicit Swarm Leader: 'worker' (file-writing executor), 'reviewer' (independent .md gate reviewer), 'planner' (read-only decomposition), or 'auditor' (read-only audit). Explicit hands off complex engineering execution to Implicit as the single orchestrator."),
+    opt("role", StrEnum(SWARM_ROLES), "Explicit omits role to spawn the Implicit Leader. The Leader assigns 'worker' for read-only Reader or writable Author slices, 'reviewer' for independent review, or 'auditor' for read-only audit."),
     opt("subagentRole", StrEnum(SWARM_ROLES), "Alias for role."),
-    opt("taskKind", StrEnum(TASK_KINDS), "Dispatch classification: simple/fast/search/discussion (no archive needed) or bug/debug/feature/dev/work (top-level requires valid open Bug/Feature; internal subtasks inherit parent context)."),
+    opt("taskKind", StrEnum(TASK_KINDS), "Dispatch classification: simple/fast/search/discussion (no archive needed) or bug/debug/feature/dev/work (top-level requires valid open Bug/Feature; internal subtasks inherit archive IDs only)."),
     opt("deliveryMode", StrEnum(DELIVERY_MODES), "Dispatch mode: parallel (default), queue (serialize behind active/afterTaskId), steer (preempt & redirect targetTaskId)."),
     opt("targetTaskId", Str, "Target running taskId when deliveryMode='steer'."),
     opt("afterTaskId", Str, "Optional predecessor taskId when deliveryMode='queue'."),
     opt("toAgentKey", Str, "Optional target agent key (e.g. '<projectId>:explicit' for cross-project delegation)."),
-    opt("leaderAgentKey", Str, "Optional explicit dynamic Leader agentKey recorded on the root task."),
+    opt("leaderAgentKey", Str, "Optional Implicit Leader agent key for the root execution task."),
     opt("parentTaskId", Str, "Optional explicit parent taskId override."),
-    opt("dependsOn", StrArray, "Optional upstream taskIds that gate this task."),
+    opt("dependsOn", StrArray, "Only task IDs whose results are required to start. Independent investigations can read the same files in parallel; pre-wire multi-wave downstream/reviewer tasks upfront so the scheduler auto-fires them on completion."),
     opt("dependencyRequirements", StrMap, "Optional taskId to submitted|accepted|verified requirement map for individual dependsOn edges; omitted edges retain legacy success behavior."),
     opt("requiresManagerAcceptance", Bool, "When true, request a Manager decision after the execution turn; the Manager can use task.accept or task.reject on the submitted result."),
     opt("writeScope", StrArray, "Optional suggested file, directory, or git worktree paths for responsibility and conflict coordination."),
-    opt("workspaceCwd", Str, "Optional isolated git worktree directory path for parallel execution."),
+    opt("workspaceCwd", Str, "Share one Git worktree across the delivery. Supply its path if the parent still points to the main checkout."),
     opt("ticketId", Str, "Optional existing Ticket ID to bind/reuse instead of minting a new trace ticket."),
     opt("bugIds", StrArray, "Optional BUG-... / FEAT-... IDs for post-hoc ledger tracking (auto-inherited from parent if omitted)."),
     opt("providerId", Str, "Optional alternative providerId override."),
-    opt("forkFromTaskId", Str, "Optional existing same-project taskId whose latest checkpoint summary and artifact references are inherited as initial context."),
-    opt("shards", ObjArray(SWARM_SHARD_PARAMS), "Optional shard specs to spawn multiple sibling tasks in parallel under the same role and parent."),
+    opt("forkFromTaskId", Str, "Same-project source reference only. Read evidence on demand via swarm.read(taskId=..., includeTranscript=false)."),
+    opt("shards", ObjArray(SWARM_SHARD_PARAMS), "Preferred for parallel fan-out: spawn multiple sibling tasks in parallel under the same role and parent in a single call."),
 ];
 
 // @table:config object=OperationContract module=op_contract_table
@@ -594,7 +592,7 @@ pub const OPERATION_CONTRACT_TABLE: &[OpContractRow] = &[
 
     // 2. Unified Swarm Orchestration Primitives (4 canonical model primitives + aliases)
     kr_mut_alias("swarm.spawn", &["task.create"], R::ORCH, perm("ceo", "explicit_or_ceo_target_only", SRC),
-        "Create a managed task or parallel subagent (alias: task.create). Explicit hands off classified engineering execution (with valid open Bug/Feature) to `<project>:implicit`, which acts as sole Swarm Leader spawning leaf `worker` / `planner` / `reviewer` tasks with optional `dependsOn` and suggested `writeScope` paths for responsibility and conflict coordination.",
+        "Create a managed task or batch parallel subagents (alias: task.create). Explicit hands off classified engineering execution (with valid open Bug/Feature) to `<project>:implicit`, which acts as sole Swarm Leader and Coordinator fanning out ready `worker` (Reader/Author) / `reviewer` waves in parallel (`shards` or batched calls) and pre-wiring settled multi-wave `dependsOn` edges with suggested `writeScope` paths for conflict coordination.",
         SWARM_SPAWN_PARAMS),
     kr_mut_alias("swarm.send", &["comm.send"], R::CONSOLE_ALL, perm("all_agents", "explicit_coalesce_only", SRC),
         "Steer or message a running/paused subagent task (`taskId`, `deliveryMode`: 'steer'|'queue') OR deliver a message to another agent (`toAgentKey`, coalescing into single Explicit/CEO runtime when `wake=true`). Alias: comm.send.",
@@ -615,15 +613,15 @@ pub const OPERATION_CONTRACT_TABLE: &[OpContractRow] = &[
         "Switch a non-running, non-closed task's `providerId` / `model` while preserving its conversation and journal, optionally resuming it with a model-switch notice.",
         &[req("taskId", Str, "Target waiting/paused/failed/stopped taskId."), opt("providerId", Str, "New providerId."), opt("model", Str, "New model override."), opt("reason", Str, "Short explanation recorded on journal & resume notice."), opt("resume", Bool, "Whether to resume execution immediately after switching (default false).")]),
 
-    // 3. Hidden Legacy Compatibility Routes (expose_to_model = false; Inbox auto-drains at turn entry)
-    kr_ro_compat("inbox.list", R::ORCH.or(R::MEMORY), perm("all_agents", "readonly_query", SRC),
-        "Legacy compatibility route: inbox items are now automatically drained and injected at turn entry.",
+    // 3. Read inbox details on demand. Claim and completion remain explicit operations.
+    kr_ro("inbox.list", R::ORCH.or(R::MEMORY), perm("all_agents", "readonly_query", SRC),
+        "Read priority inbox details and item IDs on demand. Listing does not claim or complete items.",
         &[opt("category", StrEnum(&["resource", "approval", "task", "memory", "watchdog"]), ""), opt("includeDone", Bool, "")]),
-    kr_mut_compat("inbox.claim", R::ORCH.or(R::MEMORY), perm("explicit", "inbox_fsm_claim", "crates/ha-operators/src/fsm/inbox_fsm_op.rs:20"),
-        "Legacy compatibility route: inbox items are auto-consumed on turn start.",
+    kr_mut("inbox.claim", R::ORCH.or(R::MEMORY), perm("explicit", "inbox_fsm_claim", "crates/ha-operators/src/fsm/inbox_fsm_op.rs:20"),
+        "Claim selected priority inbox items by IDs from inbox.list.",
         &[req("ids", StrArray, "")]),
-    kr_mut_compat("inbox.complete", R::ORCH.or(R::MEMORY), perm("explicit", "inbox_fsm_complete", "crates/ha-operators/src/fsm/inbox_fsm_op.rs:20"),
-        "Legacy compatibility route: inbox items are auto-consumed on turn start.",
+    kr_mut("inbox.complete", R::ORCH.or(R::MEMORY), perm("explicit", "inbox_fsm_complete", "crates/ha-operators/src/fsm/inbox_fsm_op.rs:20"),
+        "Complete handled priority items by ID, or dismiss them explicitly.",
         &[req("ids", StrArray, ""), opt("dismiss", Bool, "")]),
     kr_ro_compat("session.list", R::MGR_PATROL.or(R::MEMORY).or(R::AUDITOR), perm("all_agents", "readonly_query", SRC),
         "Legacy compatibility route superseded by swarm.list(includeHistory=true).",
@@ -631,9 +629,9 @@ pub const OPERATION_CONTRACT_TABLE: &[OpContractRow] = &[
     kr_ro_compat("ticket.list", R::CONSOLE_ALL.or(R::SUB_AUDITOR).or(R::SUB_WORKER), perm("all_agents", "readonly_query", SRC),
         "Legacy compatibility route superseded by swarm.list(includeTickets=true).",
         &[opt("projectId", Str, "")]),
-    kr_ro_compat("comm.inbox", R::CONSOLE_ALL, perm("all_agents", "readonly_query", SRC),
-        "Legacy compatibility route: unread messages are auto-injected at turn start.",
-        &[opt("includeRead", Bool, "")]),
+    kr_ro("comm.inbox", R::CONSOLE_ALL, perm("all_agents", "readonly_query", SRC),
+        "Read messages from other agents, including their bodies. Include previously read messages only when needed.",
+        &[opt("includeRead", Bool, "Include read messages (default false).")]),
     kr_exit_compat("task.handoff", EndTurnWhenSelfTask, R::MGR.or(R::IMPLICIT), perm("explicit", "owner_epoch_cas", SRC),
         "Legacy compatibility route: atomically transfer task ownership via CAS ownerEpoch.",
         &[opt("taskId", Str, ""), req("toOwner", Str, ""), req("stage", Str, ""), opt("reason", Str, ""), opt("note", Str, "")]),
@@ -1184,6 +1182,11 @@ pub const HTTP_UI_OP_CONTRACT_TABLE: &[HttpUiOpContractRow] = &[
     http_op("patrol.trigger", "patrol_fsm_gate", &[]),
     http_op("patrol.delete", "human_ui_only", &[]),
     http_op("project.review", "human_ui_only", &[opt("focus", Str, "")]),
+    http_op(
+        "project.audit_dead_upstream",
+        "human_ui_only",
+        &[opt("taskIds", StrArray, ""), opt("focus", Str, "")],
+    ),
     http_op(
         "project.swarm_post",
         "human_ui_only",

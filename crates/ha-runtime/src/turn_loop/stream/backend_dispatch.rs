@@ -16,7 +16,7 @@ impl KernelRuntime {
         if effect == RecordOnly {
             return;
         }
-        let authorized = match self.turn_return_snapshot(id, snap, holder) {
+        let authorized = match self.turn_return_snapshot(id, snap) {
             Ok(current) => current,
             Err(err) => {
                 self.broadcast_update("task.state_anomaly", json!({
@@ -41,12 +41,12 @@ impl KernelRuntime {
                 if let Err(err) = self.finish_delegated_turn(
                     &authorized, holder, &summary, text, process, changes,
                 ) {
-                    report(Running(&authorized, holder), "turn.return_failed", &err);
+                    report(Running(&authorized), "turn.return_failed", &err);
                 }
                 return;
             }
             RequireExit { .. } => {
-                report(Running(&authorized, holder), "missing_exit_contract", "输出缺少执行权接收方。");
+                report(Running(&authorized), "missing_exit_contract", "输出缺少执行权接收方。");
                 return;
             }
             CloseAsHolder => Some(holder),
@@ -58,7 +58,6 @@ impl KernelRuntime {
         )).transpose();
         let outcome = if admission.is_ok() { "succeeded" } else { "failed" };
         let result = self.store.with_task_journal(id, |journal| {
-            Self::require_admitted_snapshot(journal, &authorized)?;
             commit_checkpoint(journal, id, CommitCheckpointInput {
                 outcome: outcome.into(),
                 summary: summary.clone(),
@@ -80,7 +79,7 @@ impl KernelRuntime {
         let committed = match result {
             Ok(value) => value,
             Err(err) => {
-                report(Running(&authorized, holder), "checkpoint.write_failed", &err.to_string());
+                report(Running(&authorized), "checkpoint.write_failed", &err.to_string());
                 return;
             }
         };
@@ -141,13 +140,34 @@ impl KernelRuntime {
             )
             .await
             .map_err(|err| crate::agy_backend::classify_agy_error(&err, *abort_rx.borrow()));
+        // The single handover of this turn's settled file differences. A cancelled turn
+        // classifies as non-retryable abort and keeps the backend's original reason.
+        let file_changes = match agy_exec_res {
+            Ok(ref agy_out) if !*abort_rx.borrow() => agy_out.file_changes.clone(),
+            _ => Vec::new(),
+        };
         if *abort_rx.borrow() {
-            return std::ops::ControlFlow::Continue(RetryError {
-                code: "task.aborted".into(),
-                message: "任务已取消".into(),
-                retryable: false,
-            });
+            let mut cancelled = agy_exec_res
+                .err()
+                .unwrap_or_else(|| RetryError {
+                    code: "task.aborted".into(),
+                    message: "任务已取消".into(),
+                    retryable: false,
+                });
+            cancelled.retryable = false;
+            cancelled.code = "task.aborted".into();
+            // Cancellation ends the turn here, so this is the last place the backend's own
+            // reason can reach the upper layer. A stop is not a task failure: report the
+            // reason without rewriting the status the stopper is about to settle.
+            self.broadcast_update("task.state_anomaly", json!({
+                "taskId": task_id,
+                "reason": cancelled.code,
+                "message": cancelled.message,
+                "retryable": false,
+            }));
+            return std::ops::ControlFlow::Continue(cancelled);
         }
+        turn_file_changes.extend(file_changes);
         match agy_exec_res {
             Ok(agy_out) => {
                 self.record_provider_outcome(
@@ -157,9 +177,6 @@ impl KernelRuntime {
                     Some(&endpoint.model),
                     None,
                 );
-                if !agy_out.file_changes.is_empty() {
-                    turn_file_changes.extend(agy_out.file_changes.clone());
-                }
                 let Some(latest_snap) = self.store.rebuild_task_snapshot(task_id) else {
                     self.report_turn_failure(
                         task_id,

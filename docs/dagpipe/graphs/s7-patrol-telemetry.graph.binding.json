@@ -1,0 +1,26 @@
+{
+  "graph": "s7-patrol-telemetry",
+  "operator": { "operator": "humanagent-s7-patrol-telemetry", "operator_version": "1" },
+  "nodes": {
+    "validate_watchdog_sweep_scope": {
+      "ownerPath": "crates/ha-operators/src/subjects/s7_patrol_telemetry.rs",
+      "ownerRel": "crates/ha-operators/src/subjects/s7_patrol_telemetry.rs"
+    },
+    "plan_anomaly_sweep_phases": {
+      "ownerPath": "crates/ha-operators/src/subjects/s7_patrol_telemetry.rs",
+      "ownerRel": "crates/ha-operators/src/subjects/s7_patrol_telemetry.rs"
+    },
+    "execute_watchdog_sweep_and_prepare_patrol_ingest": {
+      "ownerPath": "crates/ha-runtime/src/subjects/s7_patrol_telemetry.rs",
+      "ownerRel": "crates/ha-runtime/src/subjects/s7_patrol_telemetry.rs"
+    },
+    "validate_patrol_event_input": {
+      "ownerPath": "crates/ha-operators/src/subjects/s7_patrol_telemetry.rs",
+      "ownerRel": "crates/ha-operators/src/subjects/s7_patrol_telemetry.rs"
+    },
+    "adjudicate_patrol_silence_and_diff": {
+      "ownerPath": "crates/ha-operators/src/subjects/s7_patrol_telemetry.rs",
+      "ownerRel": "crates/ha-operators/src/subjects/s7_patrol_telemetry.rs"
+    }
+  }
+}
