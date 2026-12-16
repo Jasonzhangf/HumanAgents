@@ -1,0 +1,1782 @@
+/**
+ * AppSDK Four-Slot Pure Decision Circuit for Session Stream, Task Pills & Top Dock (`session-stream-chips.js`).
+ *
+ * Separates 100% pure, zero-DOM, zero-network, zero-global-store decision and projection logic
+ * from `views/session/task-header.js` and `views/session/message-list.js`:
+ *   1. `UiSessionChannelAndDispatchChip`: incoming `[来自 ...]` agent message parsing, workspace/global
+ *      sender source resolution, dispatch source classification, message channel/side metadata,
+ *      blank/internal message predicates, history truncation preview, time-gap divider calculation,
+ *      active intake view-model, and task conclusion card synthesis.
+ *   2. `UiTaskPillAndTopDockChip`: user-facing scoped task partitioning (`relayedApprovals`,
+ *      `delegatedLiveTasks`, `allScopedTasks`), Top-Dock (`tasks` / `board`) counters & lane buckets,
+ *      and Task Pill tree root/descendant aggregation (compact summary vs pill bar).
+ *   3. `UiJournalStreamFoldChip`: consecutive reasoning/text stream coalescing, `tool.call` <-> `tool.result`
+ *      joiner, shell noise-command badge filter, authoritative vs journal progress timestamp arbitration,
+ *      and live token/cache telemetry summary.
+ *   4. `UiSessionLiveZoneAndTimelineChip`: session boundary cutoff, pending rerun rollback preview,
+ *      synthetic caller bubble 90s/32-char deduplication, unified Live Zone root-suppression & counts,
+ *      and live journal target selection.
+ */
+
+import {
+  computeStatusSnapshot,
+  isActiveRunningStatus,
+  isDesignMemberTask,
+  isHumanApprovalRequired,
+  isLiveSessionStatus,
+  isMemoryBackgroundTask,
+  selectTaskTreeStatus,
+} from './status-selector.js';
+import { formatOwnerLabel } from './task-tree.js';
+import {
+  filterTimelineMessages,
+  formatTimelineTimestamp,
+  isDesignRunning,
+  isDesignWaitingHuman,
+  isTaskActiveRun,
+  isTaskBlocked,
+  isTaskCreated,
+  isTaskFailed,
+  isTaskQueued,
+  isTaskRunning,
+  isTaskRuntimeBusy,
+  isTaskSucceeded,
+  isTaskWaitingOrBlocked,
+  resolveDesignStatusDisplay,
+  resolveJournalStreamState,
+  resolveLiveStreamBubbleMeta,
+  resolveTaskStatusMeta,
+} from './op-table.js';
+import {
+  resolveImplicitSessionFocus,
+  resolveLiveZoneDefaultOpen,
+  resolveSessionSurface,
+} from './ui-route-table.js';
+import { formatParsedShellPayload, resolveToolDisplay } from './shell-tool.js';
+
+/**
+ * @table:ui object=UiSessionStreamPolicy kind=ui_session_stream_policy module=session_stream_chips
+ */
+export const UI_SESSION_STREAM_POLICY_TABLE = Object.freeze({
+  historyCollapseThresholdChars: 1800,
+  historyPreviewMaxChars: 400,
+  historyPreviewBreakFloor: 240,
+  intakePreviewMaxChars: 120,
+  formalReportMinChars: 180,
+  callerMatchWindowMs: 90_000,
+  callerPrefixMatchLen: 32,
+  pendingPersistGraceMs: 5000,
+  timeGapSameDayMinMinutes: 10,
+  maxVisibleHistoryTasks: 40,
+  maxImplicitSwitchPills: 8,
+  implicitSwitchTitleChars: 14,
+  maxJournalRows: 60,
+  toolOutputSliceChars: 1200,
+  reasoningPreviewMaxChars: 76,
+  toolTargetPreviewChars: 96,
+  toolSecondaryTargetChars: 60,
+  pillVisibleRootsCap: 6,
+  pillShortTitleChars: 16,
+  pillMaxIndentDepth: 3,
+  pillIndentStepPx: 14,
+  topDockTasksLimit: 24,
+  topDockLaneItemsLimit: 12,
+  liveDesignShortTitleChars: 52,
+});
+
+/**
+ * @table:ui object=UiInternalSystemPrefix kind=ui_internal_system_prefix module=session_stream_chips
+ */
+export const UI_INTERNAL_SYSTEM_PREFIX_TABLE = Object.freeze([
+  '[启动自检',
+  '[内置定时器唤醒',
+  '[框架巡检',
+  '[任务状态异常通知',
+  '[子任务回执回收 · 自动唤醒',
+  '[下游请示已路由至',
+]);
+
+/**
+ * @table:ui object=UiUserChannelRule kind=ui_user_channel_rule module=session_stream_chips
+ */
+export const UI_USER_CHANNEL_RULE_TABLE = Object.freeze([
+  Object.freeze({
+    id: 'qq',
+    channelKeywords: Object.freeze(['qq']),
+    contentPrefixes: Object.freeze(['[QQ']),
+    label: '人类 · QQ 通道',
+  }),
+  Object.freeze({
+    id: 'remote_cluster',
+    channelKeywords: Object.freeze(['remote', 'cluster']),
+    contentPrefixes: Object.freeze([]),
+    label: '人类 · 远端节点',
+  }),
+  Object.freeze({
+    id: 'cli_api',
+    channelKeywords: Object.freeze(['cli', 'api']),
+    contentPrefixes: Object.freeze([]),
+    label: '人类 · CLI / API',
+  }),
+  Object.freeze({
+    id: 'patrol_timer',
+    channelKeywords: Object.freeze(['patrol', 'timer']),
+    contentPrefixes: Object.freeze([]),
+    label: '定时巡检触发',
+  }),
+]);
+
+/**
+ * @table:ui object=UiDispatchSourceRule kind=ui_dispatch_source_rule module=session_stream_chips
+ */
+export const UI_DISPATCH_SOURCE_RULE_TABLE = Object.freeze({
+  bugAutoLabel: 'Bug 中心 · 自动派发',
+  bugManualLabel: 'Bug 中心派发',
+  ticketPrefix: 'Ticket 派发',
+  parentTaskLabel: '上级任务派发',
+  implicitExternalPrefix: '派发输入',
+  explicitExternalPrefix: '外部派发',
+  implicitDefaultLabel: '派发输入 · 显式 Agent',
+  explicitDefaultLabel: '人类 · 任务派发',
+  defaultUserChannelLabel: '人类 · 控制台',
+});
+
+/**
+ * @table:ui object=UiConclusionOutcomeMeta kind=ui_conclusion_outcome_meta module=session_stream_chips
+ */
+export const UI_CONCLUSION_OUTCOME_META_TABLE = Object.freeze({
+  succeeded: Object.freeze({ icon: '✓', label: '任务已完成 · 正式结案', footer: '— ✓ 本轮任务已正式结案 —', cls: 'is-succeeded' }),
+  failed: Object.freeze({ icon: '✕', label: '任务执行失败 · 已结束', footer: '— ✕ 本轮任务因异常结束 —', cls: 'is-failed' }),
+  blocked: Object.freeze({ icon: '⚠', label: '任务受阻 · 等待处理', footer: '— ⚠ 本轮任务当前受阻 —', cls: 'is-blocked' }),
+  stopped: Object.freeze({ icon: '■', label: '任务已停止 · 已结束', footer: '— ■ 本轮任务已停止 —', cls: 'is-stopped' }),
+});
+
+/**
+ * @table:ui object=UiDeliveryOutcomeLabel kind=ui_delivery_outcome_label module=session_stream_chips
+ */
+export const UI_DELIVERY_OUTCOME_LABEL_TABLE = Object.freeze({
+  verified_delivered: '已验收交付',
+  investigated_only: '只读调研完成',
+  plan_proposed: '方案已提交',
+  executed_pending_review: '待审查',
+  handed_off: '已移交',
+  rejected: '已驳回',
+});
+
+/**
+ * @table:ui object=UiIntakeStageMeta kind=ui_intake_stage_meta module=session_stream_chips
+ */
+export const UI_INTAKE_STAGE_META_TABLE = Object.freeze({
+  accepted: Object.freeze({ label: '已接收 · 等待处理', cls: 'is-accepted' }),
+  routing: Object.freeze({ label: '正在解析并路由', cls: 'is-routing' }),
+  retrying: Object.freeze({ label: '请求重试中', cls: 'is-retrying' }),
+});
+
+/**
+ * @table:ui object=UiTopDockLaneSpec kind=ui_top_dock_lane_spec module=session_stream_chips
+ */
+export const UI_TOP_DOCK_LANE_SPEC_TABLE = Object.freeze([
+  Object.freeze({ id: 'waiting', titlePrefix: '待审批 / 阻塞' }),
+  Object.freeze({ id: 'running', titlePrefix: '正在运行' }),
+  Object.freeze({ id: 'queued', titlePrefix: '排队待执行' }),
+]);
+
+/**
+ * @table:ui object=UiShellNoiseCmd kind=ui_shell_noise_cmd module=session_stream_chips
+ */
+export const UI_SHELL_NOISE_CMD_TABLE = Object.freeze([
+  'echo', 'printf', 'true', 'false', 'for', 'do', 'done',
+  'if', 'then', 'fi', 'head', 'tail', 'wc', 'sort', 'uniq', 'cut', 'tr', 'xargs',
+]);
+
+/**
+ * @table:ui object=UiJournalProgressKind kind=ui_journal_progress_kind module=session_stream_chips
+ */
+export const UI_JOURNAL_PROGRESS_KIND_TABLE = Object.freeze([
+  'model.text',
+  'model.reasoning',
+  'checkpoint',
+  'task.input',
+  'tool.result',
+]);
+
+/**
+ * @table:ui object=UiLiveZoneTitlePolicy kind=ui_live_zone_title_policy module=session_stream_chips
+ */
+export const UI_LIVE_ZONE_TITLE_POLICY_TABLE = Object.freeze({
+  waitingPrefix: '待审批',
+  intakeOnlyPrefix: '接入处理中',
+  busyRunningPrefix: '正在运行',
+  delegatedBackgroundPrefix: '后台推进中',
+  queuedRunningPrefix: '排队待执行',
+  fallbackIdleTitle: '执行中',
+});
+
+function resolveOwnTaskLastActivityPure(task) {
+  const candidates = [
+    task?.lastActivityAt,
+    task?.liveStats?.lastActivityAt,
+    task?.checkpoint?.createdAt,
+    task?.updatedAt,
+    task?.createdAt,
+  ];
+  let bestMs = -1;
+  let bestIso = '';
+  for (const c of candidates) {
+    if (!c) continue;
+    const ms = Date.parse(String(c));
+    if (Number.isFinite(ms) && ms > bestMs) {
+      bestMs = ms;
+      bestIso = String(c);
+    }
+  }
+  return bestIso;
+}
+
+export function stripZeroWidth(text) {
+  return String(text || '').replace(/[\u200B-\u200D\u2060\uFEFF]/g, '');
+}
+
+export function isBlankVisualMessage(m) {
+  if (!m || !m.data) return true;
+  if (m.data.eventCard && typeof m.data.eventCard === 'object') return false;
+  if (Array.isArray(m.data.images) && m.data.images.length > 0) return false;
+  const role = m.data.role || 'system';
+  if (role === 'assistant' || role === 'user') {
+    return !stripZeroWidth(m.data.content).trim();
+  }
+  return false;
+}
+
+export function isInternalAgentSystemMessage(m, prefixTableOverride = null) {
+  if (!m || m.data?.role !== 'system') return false;
+  if (m.data?.eventCard) return false;
+  if (m.data?.audience === 'agent') return true;
+  const prefixes = Array.isArray(prefixTableOverride) ? prefixTableOverride : UI_INTERNAL_SYSTEM_PREFIX_TABLE;
+  const content = String(m.data?.content || '').trim();
+  return prefixes.some((prefix) => content.startsWith(prefix));
+}
+
+export function resolveSourceMetaFromTopology(rawSender, topology = {}) {
+  const key = String(rawSender || '').trim();
+  if (!key) return null;
+  const globalProjects = Array.isArray(topology.globalProjects) ? topology.globalProjects : [];
+  const workspaces = Array.isArray(topology.workspaces) ? topology.workspaces : [];
+  for (const gp of globalProjects) {
+    const a = (gp?.agents || []).find((x) => x.key === key);
+    if (a) {
+      const explicitAgent = (gp.agents || []).find((x) => x.role === 'ceo' || x.role === 'explicit') || a;
+      return {
+        wsName: gp.name || '全局总控处理中心',
+        projId: gp.id,
+        scopeType: 'global',
+        agentKey: a.key,
+        explicitAgentKey: explicitAgent.key,
+        agentName: a.name || formatOwnerLabel(a.key),
+      };
+    }
+  }
+  for (const ws of workspaces) {
+    for (const p of (ws?.projects || [])) {
+      const explicitAgent = (p?.agents || []).find((x) => x.role === 'explicit' || x.role === 'ceo');
+      const a = (p?.agents || []).find((x) => x.key === key);
+      if (a) {
+        return {
+          wsName: ws.name || p.name || p.id,
+          projId: p.id,
+          scopeType: 'workspace',
+          agentKey: a.key,
+          explicitAgentKey: explicitAgent?.key || a.key,
+          agentName: a.name || formatOwnerLabel(a.key),
+        };
+      }
+      if (p?.id && key.startsWith(`${p.id}:`)) {
+        return {
+          wsName: ws.name || p.name || p.id,
+          projId: p.id,
+          scopeType: 'workspace',
+          agentKey: key,
+          explicitAgentKey: explicitAgent?.key || key,
+          agentName: formatOwnerLabel(key),
+        };
+      }
+    }
+  }
+  return {
+    wsName: key.split(':')[0] || key,
+    projId: key.includes(':') ? key.split(':')[0] : '',
+    scopeType: 'workspace',
+    agentKey: '',
+    explicitAgentKey: '',
+    agentName: formatOwnerLabel(key),
+  };
+}
+
+export function parseIncomingAgentMessagePure(rawContent, topology = {}) {
+  const src = String(rawContent || '').trimStart();
+  if (!src.startsWith('[来自 ')) return null;
+  const closeIdx = src.indexOf(']');
+  if (closeIdx <= 4) return null;
+  const headerInner = src.slice('[来自 '.length, closeIdx).trim();
+  const body = src.slice(closeIdx + 1).trimStart();
+  let rawSender = '';
+  let subject = '';
+  if (headerInner.includes(' · ')) {
+    const [left, ...rest] = headerInner.split(' · ');
+    rawSender = left.trim();
+    subject = rest.join(' · ').trim();
+  } else {
+    const parts = headerInner.split(/\s+/);
+    rawSender = (parts[0] || '').trim();
+    subject = parts.slice(1).join(' ').trim();
+  }
+  if (!rawSender) return null;
+  const meta = resolveSourceMetaFromTopology(rawSender, topology);
+  return { meta, subject, body };
+}
+
+export function classifyTaskDispatchSourcePure(t, isImplicitView = false, ruleTableOverride = null) {
+  const rules = ruleTableOverride || UI_DISPATCH_SOURCE_RULE_TABLE;
+  const directive = String(t?.directive || '').trim();
+  const title = String(t?.title || '').trim();
+  const creator = String(t?.creatorId || '').trim();
+  if (
+    creator === 'auto-dispatch'
+    || directive.includes('来自 Bug 中心')
+    || directive.startsWith('[批量 Bug 派发清单')
+    || /^\[(BUG|FEAT)-\d+\]/i.test(title)
+  ) {
+    return {
+      label: creator === 'auto-dispatch' ? rules.bugAutoLabel : rules.bugManualLabel,
+      isBugCenter: true,
+    };
+  }
+  if (t?.ticketId) {
+    return {
+      label: creator && creator !== 'user'
+        ? `${rules.ticketPrefix} · ${formatOwnerLabel(creator)}`
+        : rules.ticketPrefix,
+      isBugCenter: false,
+    };
+  }
+  if (t?.parentTaskId) {
+    return { label: rules.parentTaskLabel, isBugCenter: false };
+  }
+  if (creator && creator !== 'user') {
+    const prefix = isImplicitView ? rules.implicitExternalPrefix : rules.explicitExternalPrefix;
+    return { label: `${prefix} · ${formatOwnerLabel(creator)}`, isBugCenter: false };
+  }
+  return {
+    label: isImplicitView ? rules.implicitDefaultLabel : rules.explicitDefaultLabel,
+    isBugCenter: false,
+  };
+}
+
+export function resolveMessageChannelMetaPure(m, role, selection = {}, tablesOverride = null) {
+  const userChannelRules = tablesOverride?.UI_USER_CHANNEL_RULE_TABLE || UI_USER_CHANNEL_RULE_TABLE;
+  const dispatchRules = tablesOverride?.UI_DISPATCH_SOURCE_RULE_TABLE || UI_DISPATCH_SOURCE_RULE_TABLE;
+  const { proj, agent } = selection;
+  const wsName = proj?.name ? String(proj.name).replace(/\s*项目$/, '') : '';
+  const selfName = agent?.name || (agent?.role === 'ceo' ? 'CEO' : '当前 Agent');
+  const selfLabel = wsName && agent?.role !== 'ceo' ? `${wsName} · ${selfName}` : selfName;
+  const rawChannel = String(m?.data?.channel || m?.data?.sourceChannel || m?.data?.source || '').trim().toLowerCase();
+  const content = String(m?.data?.content || '');
+
+  if (role === 'assistant') {
+    return {
+      side: 'left',
+      channel: m?.data?.isTaskConclusion ? '任务结论' : '回复',
+      actor: selfLabel,
+      isBugCenter: false,
+    };
+  }
+  if (
+    rawChannel.includes('bug')
+    || rawChannel.includes('auto-dispatch')
+    || content.startsWith('[批量 Bug 派发清单')
+    || content.includes('来自 Bug 中心')
+  ) {
+    return {
+      side: 'right',
+      channel: rawChannel.includes('auto-dispatch') ? dispatchRules.bugAutoLabel : dispatchRules.bugManualLabel,
+      actor: 'Bug 中心',
+      isBugCenter: true,
+    };
+  }
+  if (role === 'user') {
+    const matched = userChannelRules.find((r) => (
+      (r.channelKeywords || []).some((kw) => rawChannel.includes(kw))
+      || (r.contentPrefixes || []).some((pf) => content.startsWith(pf))
+    ));
+    return {
+      side: 'right',
+      channel: matched ? matched.label : dispatchRules.defaultUserChannelLabel,
+      actor: '外部输入',
+      isBugCenter: false,
+    };
+  }
+  if (content.startsWith('[跨项目 Ticket')) {
+    return { side: 'right', channel: '跨项目 Ticket', actor: '外部回执', isBugCenter: false };
+  }
+  return { side: 'left', channel: '系统', actor: selfLabel, isBugCenter: false };
+}
+
+export function buildHistoryDeliveryPreview(content, policyOverride = null) {
+  const policy = policyOverride || UI_SESSION_STREAM_POLICY_TABLE;
+  const maxLen = typeof policy === 'number' ? policy : (policy.historyPreviewMaxChars ?? 400);
+  const breakFloor = typeof policy === 'object' && policy !== null
+    ? (policy.historyPreviewBreakFloor ?? 240)
+    : 240;
+  const text = String(content || '').trim();
+  if (text.length <= maxLen) return text;
+  const slice = text.slice(0, maxLen);
+  const breakIdx = Math.max(slice.lastIndexOf('\n'), slice.lastIndexOf('。'), slice.lastIndexOf(' '));
+  const cut = breakIdx >= breakFloor ? slice.slice(0, breakIdx + 1) : slice;
+  return `${cut.trimEnd()}…`;
+}
+
+export function formatTimeGapLabel(prevMs, curMs, policyOverride = null) {
+  if (!curMs || curMs <= 0) return '';
+  const policy = policyOverride || UI_SESSION_STREAM_POLICY_TABLE;
+  const minGap = policy.timeGapSameDayMinMinutes ?? 10;
+  const d = new Date(curMs);
+  const pad = (n) => String(n).padStart(2, '0');
+  const stamp = `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())} ${pad(d.getHours())}:${pad(d.getMinutes())}`;
+  if (!prevMs || prevMs <= 0) return stamp;
+  const diffMin = Math.round((curMs - prevMs) / 60000);
+  if (diffMin < minGap && new Date(prevMs).toDateString() === d.toDateString()) return '';
+  if (diffMin >= 1440) return `${stamp} · 间隔 ${Math.round(diffMin / 1440)} 天`;
+  if (diffMin >= 60) return `${stamp} · 间隔 ${Math.round(diffMin / 60)} 小时`;
+  return `${stamp} · 间隔 ${Math.max(1, diffMin)} 分钟`;
+}
+
+export function evaluateActiveIntakePlan(intake, tablesOverride = null) {
+  const stageTable = tablesOverride?.UI_INTAKE_STAGE_META_TABLE || UI_INTAKE_STAGE_META_TABLE;
+  const policy = tablesOverride?.UI_SESSION_STREAM_POLICY_TABLE || UI_SESSION_STREAM_POLICY_TABLE;
+  const stageKey = String(intake?.stage || 'routing').trim().toLowerCase();
+  const meta = stageTable[stageKey] || { label: stageKey || '处理中', cls: 'is-routing' };
+  const attempt = Number(intake?.attempt || 0);
+  const showAttemptBadge = attempt > 1 || stageKey === 'retrying';
+  const attemptNumber = attempt || 1;
+  const startedAt = intake?.createdAt || intake?.updatedAt || '';
+  const rawText = String(intake?.text || '').replace(/\s+/g, ' ').trim();
+  const previewMax = policy.intakePreviewMaxChars ?? 120;
+  const previewText = rawText.length > previewMax ? `${rawText.slice(0, previewMax)}…` : rawText;
+  const errorText = intake?.error ? String(intake.error) : '';
+  const requestId = String(intake?.requestId || '').trim();
+  return {
+    stageKey,
+    stageMeta: meta,
+    showAttemptBadge,
+    attemptNumber,
+    startedAt,
+    previewText,
+    errorText,
+    requestId,
+  };
+}
+
+export function evaluateTaskConclusionPlan(m, linkedTask, tablesOverride = null) {
+  const outcomeTable = tablesOverride?.UI_CONCLUSION_OUTCOME_META_TABLE || UI_CONCLUSION_OUTCOME_META_TABLE;
+  const deliveryTable = tablesOverride?.UI_DELIVERY_OUTCOME_LABEL_TABLE || UI_DELIVERY_OUTCOME_LABEL_TABLE;
+  const taskId = m?.data?.taskId || linkedTask?.taskId || '';
+  const outcomeRaw = String(m?.data?.taskOutcome || linkedTask?.status || 'succeeded').toLowerCase();
+  const outcomeMeta = outcomeTable[outcomeRaw] || outcomeTable.succeeded;
+  const title = m?.data?.taskTitle || linkedTask?.title || '任务结案';
+  const deliveryRaw = String(m?.data?.deliveryOutcome || linkedTask?.deliveryOutcome || '').trim();
+  const deliveryLabel = deliveryRaw ? (deliveryTable[deliveryRaw] || '') : '';
+  const summaryRaw = String(m?.data?.conclusionSummary || '').trim();
+  const contentTrimmed = String(m?.data?.content || '').trim();
+  const showSummaryStrip = Boolean(summaryRaw) && summaryRaw !== contentTrimmed;
+  const rawSteps = Array.isArray(m?.data?.delegatedSteps) ? m.data.delegatedSteps : [];
+  const steps = rawSteps.map((s) => {
+    const st = String(s?.outcome || s?.status || '').toLowerCase();
+    const isOk = st === 'succeeded' || st === 'verified_delivered';
+    const isFail = st === 'failed' || st === 'rejected';
+    const icon = isOk ? '✓' : (isFail ? '✕' : (st === 'stopped' ? '■' : '●'));
+    const stCls = isOk ? 'is-ok' : (isFail ? 'is-fail' : 'is-other');
+    return {
+      icon,
+      stCls,
+      role: s?.role ? String(s.role) : '',
+      title: s?.title || s?.taskId || '',
+      tooltip: s?.summary || s?.title || s?.taskId || '',
+    };
+  });
+  return {
+    taskId,
+    outcomeMeta,
+    title,
+    deliveryLabel,
+    summaryRaw,
+    showSummaryStrip,
+    steps,
+  };
+}
+
+function formatMonthDayMinute(rawTs, withSeconds = false) {
+  if (!rawTs) return '';
+  const d = new Date(rawTs);
+  if (Number.isNaN(d.getTime())) return '';
+  const pad = (n) => String(n).padStart(2, '0');
+  const base = `${pad(d.getMonth() + 1)}-${pad(d.getDate())} ${pad(d.getHours())}:${pad(d.getMinutes())}`;
+  return withSeconds ? `${base}:${pad(d.getSeconds())}` : base;
+}
+
+export function evaluateMessagePresentationPlan(input = {}, tablesOverride = null) {
+  const {
+    message: m,
+    isLatestAssistant = true,
+    selection = {},
+    topology = {},
+    allTasks = [],
+    tasks = [],
+    debugState = {},
+    fallbackProjectId = '',
+  } = input;
+  const policy = tablesOverride?.UI_SESSION_STREAM_POLICY_TABLE || UI_SESSION_STREAM_POLICY_TABLE;
+  const role = m?.data?.role || 'system';
+  const content = m?.data?.content || '';
+  const seq = m?.seq;
+  const userSeq = role === 'user' && typeof seq === 'number'
+    ? seq
+    : (typeof m?.data?.userMsgSeq === 'number' ? m.data.userMsgSeq : null);
+  const requestId = typeof m?.data?.requestId === 'string' && m.data.requestId ? m.data.requestId : '';
+  const isBoundMsg = Boolean(
+    debugState.debugLocked && (
+      (debugState.selectedRequestId && m?.data?.requestId === debugState.selectedRequestId)
+      || (debugState.selectedUserSeq !== null && debugState.selectedUserSeq !== undefined && userSeq === debugState.selectedUserSeq)
+      || (debugState.selectedTaskId && !debugState.selectedUserSeq && m?.data?.taskId === debugState.selectedTaskId)
+    ),
+  );
+
+  if (m?.data?.eventCard && typeof m.data.eventCard === 'object') {
+    const card = m.data.eventCard;
+    const meta = resolveTaskStatusMeta(card.status || 'succeeded');
+    const projId = card.projectId || fallbackProjectId || '';
+    const liveInProj = projId
+      ? (allTasks || []).filter((t) => t.projectId === projId && !isDesignMemberTask(t) && isActiveRunningStatus(t.status)).length
+      : 0;
+    const projectDone = Boolean(card.projectDone) && liveInProj === 0;
+    const rawCardTs = m.ts || card.ts || m.data?.createdAt || '';
+    const items = (Array.isArray(card.items) ? card.items : []).map((it) => ({
+      isFailed: !isTaskSucceeded(it),
+      taskId: it.taskId || '',
+      agentKey: it.agentKey || '',
+      title: it.title || it.taskId || '子任务',
+      ownerLabel: it.agentKey ? formatOwnerLabel(it.agentKey) : '',
+      summary: it.summary ? String(it.summary) : '',
+    }));
+    return {
+      kind: 'event_card',
+      role,
+      seq,
+      userSeq,
+      requestId,
+      isBoundMsg,
+      eventCard: {
+        statusCls: meta?.headerCls || 'is-succeeded',
+        statusLabel: meta?.headerText || '已完成',
+        sourceLabel: card.sourceAgent ? formatOwnerLabel(card.sourceAgent) : '',
+        taskId: card.taskId || m.data?.taskId || '',
+        taskTitle: card.taskTitle || card.taskId || m.data?.taskId || '',
+        projId,
+        liveInProj,
+        projectDone,
+        items,
+        summaryFallback: String(card.summary || m.data?.content || ''),
+        rawCardTs,
+        cardTimeLabel: formatMonthDayMinute(rawCardTs, false),
+      },
+    };
+  }
+
+  if (m?.data?.isSessionBoundary || m?.kind === 'chat.session_new') {
+    const rawTs = m.ts || '';
+    return {
+      kind: 'session_boundary',
+      role,
+      seq,
+      userSeq,
+      requestId,
+      isBoundMsg,
+      label: m.data?.sessionTitle || m.data?.sessionId || '新会话',
+      tsStr: formatMonthDayMinute(rawTs, false),
+    };
+  }
+
+  if (m?.data?.isCompactionSummary || m?.kind === 'chat.compact') {
+    return {
+      kind: 'compaction',
+      role,
+      seq,
+      userSeq,
+      requestId,
+      isBoundMsg,
+      compactedCount: Number(m.data?.compactedCount || 0),
+      focus: String(m.data?.focus || '').trim(),
+      content,
+    };
+  }
+
+  const incoming = parseIncomingAgentMessagePure(content, topology);
+  if (incoming && incoming.meta) {
+    const { meta, subject, body } = incoming;
+    const liveCount = meta.projId
+      ? (allTasks || []).filter((t) => t.projectId === meta.projId && !isDesignMemberTask(t) && isActiveRunningStatus(t.status)).length
+      : 0;
+    const rawIncomingTs = m?.ts || m?.data?.createdAt || '';
+    return {
+      kind: 'incoming_agent',
+      role,
+      seq,
+      userSeq,
+      requestId,
+      isBoundMsg,
+      incoming: {
+        meta,
+        subject,
+        body: body || content,
+        liveCount,
+        isRunning: liveCount > 0,
+        targetKey: meta.explicitAgentKey || meta.agentKey || '',
+        cleanWs: String(meta.wsName || '').replace(/\s*项目$/, ''),
+        rawIncomingTs,
+        formattedTime: formatMonthDayMinute(rawIncomingTs, false),
+      },
+    };
+  }
+
+  const canAct = (role === 'user' || role === 'assistant') && typeof seq === 'number';
+  const isTaskConclusion = Boolean(m?.data?.isTaskConclusion);
+  const linkedTask = isTaskConclusion && m?.data?.taskId
+    ? ((tasks || []).find((t) => t.taskId === m.data.taskId) || (allTasks || []).find((t) => t.taskId === m.data.taskId) || null)
+    : null;
+  const formalReportMin = policy.formalReportMinChars ?? 180;
+  const isFormalReport = role === 'system' && (
+    isTaskConclusion
+    || content.startsWith('[跨项目 Ticket 结案回执')
+    || content.startsWith('[任务结论')
+    || (content.length > formalReportMin && content.includes('\n'))
+  );
+  const channelMeta = resolveMessageChannelMetaPure(m, role, selection, tablesOverride);
+  const rawTs = m?.ts || m?.data?.createdAt || m?.data?.timestamp || '';
+  const formattedTs = formatMonthDayMinute(rawTs, true);
+  const collapseThreshold = policy.historyCollapseThresholdChars ?? 1800;
+  const isCollapsedHistory = role === 'assistant' && !isLatestAssistant && content.length > collapseThreshold;
+  const histFoldKey = `histmsg:${typeof seq === 'number' ? seq : `${m?.ts || ''}:${content.length}`}`;
+  const historyPreview = isCollapsedHistory ? buildHistoryDeliveryPreview(content, policy) : '';
+  const conclusionPlan = isTaskConclusion ? evaluateTaskConclusionPlan(m, linkedTask, tablesOverride) : null;
+
+  return {
+    kind: 'standard',
+    role,
+    content,
+    seq,
+    userSeq,
+    requestId,
+    isBoundMsg,
+    canAct,
+    isTaskConclusion,
+    isFormalReport,
+    channelMeta,
+    rawTs,
+    formattedTs,
+    tsPrefix: channelMeta.side === 'right' ? '请求' : '响应',
+    showChannelHeader: Boolean(role === 'user' || role === 'assistant' || isFormalReport),
+    isCollapsedHistory,
+    histFoldKey,
+    historyPreview,
+    conclusionPlan,
+  };
+}
+
+export function isMemoryAgentTaskPure(t, topology = {}) {
+  if (!t) return false;
+  if (t.taskCategory === 'memory_audit' || t.dispatchPurpose?.kind === 'memory_audit' || t.agentRole === 'memory') {
+    return true;
+  }
+  const key = t.agentKey;
+  if (!key) return false;
+  for (const p of (topology.globalProjects || [])) {
+    if ((p?.agents || []).some((a) => a.key === key && a.role === 'memory')) return true;
+  }
+  for (const w of (topology.workspaces || [])) {
+    for (const p of (w?.projects || [])) {
+      if ((p?.agents || []).some((a) => a.key === key && a.role === 'memory')) return true;
+    }
+  }
+  return false;
+}
+
+export function collectUserFacingScopedTasksPure({
+  agent,
+  proj,
+  allTasks = [],
+  globalProjects = [],
+  workspaces = [],
+  authoritativeProjection = null,
+  excludeIds = new Set(),
+} = {}) {
+  const isUserFacing = Boolean(agent && (agent.role === 'explicit' || agent.role === 'ceo'));
+  if (!isUserFacing) {
+    return { relayedApprovals: [], delegatedLiveTasks: [], allScopedTasks: [] };
+  }
+  const topology = { globalProjects, workspaces };
+  const snap = computeStatusSnapshot(allTasks, globalProjects, workspaces, authoritativeProjection);
+  const agentActive = snap.agentActiveTasks.get(agent.key) || [];
+  const projectScoped = proj?.id ? (snap.projectTasks.get(proj.id) || []) : [];
+
+  const relayedApprovals = [];
+  const relayedIds = new Set();
+  for (const t of agentActive) {
+    if (!t || t.archived || excludeIds.has(t.taskId) || relayedIds.has(t.taskId)) continue;
+    if (isMemoryAgentTaskPure(t, topology) || !isHumanApprovalRequired(t)) continue;
+    relayedIds.add(t.taskId);
+    relayedApprovals.push(t);
+  }
+
+  const delegatedCandidates = [];
+  const seenDelegated = new Set();
+  const pushDelegated = (t) => {
+    if (!t || t.archived) return;
+    if (isDesignMemberTask(t) || isMemoryBackgroundTask(t)) return;
+    if (excludeIds.has(t.taskId) || relayedIds.has(t.taskId) || seenDelegated.has(t.taskId)) return;
+    if (!isActiveRunningStatus(t.status)) return;
+    seenDelegated.add(t.taskId);
+    delegatedCandidates.push(t);
+  };
+  for (const t of projectScoped) pushDelegated(t);
+  for (const t of allTasks || []) {
+    if (t && !t.archived && t.creatorId === agent.key && isLiveSessionStatus(t.status)) {
+      pushDelegated(t);
+    }
+  }
+
+  const renderedLiveIds = new Set([...excludeIds, ...relayedIds, ...seenDelegated]);
+  const delegatedLiveTasks = delegatedCandidates.filter(
+    (t) => !t.parentTaskId || !renderedLiveIds.has(t.parentTaskId),
+  );
+
+  const allScopedMap = new Map();
+  for (const t of projectScoped) if (t?.taskId) allScopedMap.set(t.taskId, t);
+  for (const t of agentActive) if (t?.taskId) allScopedMap.set(t.taskId, t);
+  for (const t of delegatedCandidates) if (t?.taskId) allScopedMap.set(t.taskId, t);
+
+  return {
+    relayedApprovals,
+    delegatedLiveTasks,
+    allScopedTasks: Array.from(allScopedMap.values()),
+  };
+}
+
+export function evaluateTopDockPlan(input = {}, tablesOverride = null) {
+  const policy = tablesOverride?.UI_SESSION_STREAM_POLICY_TABLE || UI_SESSION_STREAM_POLICY_TABLE;
+  const laneSpecs = tablesOverride?.UI_TOP_DOCK_LANE_SPEC_TABLE || UI_TOP_DOCK_LANE_SPEC_TABLE;
+  const {
+    agent,
+    proj,
+    tasks = [],
+    allTasks = [],
+    globalProjects = [],
+    workspaces = [],
+    authoritativeProjection = null,
+    openTopDockTab = null,
+    tabTable = [],
+  } = input;
+
+  const { relayedApprovals, delegatedLiveTasks, allScopedTasks } = proj
+    ? collectUserFacingScopedTasksPure({ agent, proj, allTasks, globalProjects, workspaces, authoritativeProjection })
+    : { relayedApprovals: [], delegatedLiveTasks: [], allScopedTasks: [] };
+
+  const mergedMap = new Map();
+  for (const t of tasks || []) {
+    if (t?.taskId && !isDesignMemberTask(t)) mergedMap.set(t.taskId, t);
+  }
+  for (const t of allScopedTasks || []) {
+    if (t?.taskId && !isDesignMemberTask(t) && !mergedMap.has(t.taskId)) mergedMap.set(t.taskId, t);
+  }
+  const scopedList = Array.from(mergedMap.values()).sort(
+    (a, b) => (Date.parse(b.updatedAt || b.createdAt || '') || 0) - (Date.parse(a.updatedAt || a.createdAt || '') || 0),
+  );
+  const liveScoped = scopedList.filter((t) => isLiveSessionStatus(t.status));
+  const waitingItems = relayedApprovals.length > 0
+    ? relayedApprovals
+    : liveScoped.filter((t) => isHumanApprovalRequired(t));
+  const runningItems = liveScoped.filter((t) => !isHumanApprovalRequired(t) && isActiveRunningStatus(t.status));
+  const queuedItems = liveScoped.filter((t) => !isHumanApprovalRequired(t) && isTaskQueued(t));
+  const openTab = tabTable.some((t) => t.id === openTopDockTab) ? openTopDockTab : null;
+
+  const tasksBtnMeta = liveScoped.length > 0 ? `进行 ${liveScoped.length}` : `${scopedList.length}`;
+  const boardParts = [];
+  if (runningItems.length > 0) boardParts.push(`运行 ${runningItems.length}`);
+  if (waitingItems.length > 0) boardParts.push(`待审 ${waitingItems.length}`);
+  if (boardParts.length === 0 && delegatedLiveTasks.length > 0) boardParts.push(`活跃 ${delegatedLiveTasks.length}`);
+  const boardBtnMeta = boardParts.length > 0 ? boardParts.join(' · ') : '空闲';
+
+  const tabButtons = tabTable.map((tab) => ({
+    id: tab.id,
+    label: tab.label,
+    emptyText: tab.emptyText || '',
+    isOpen: openTab === tab.id,
+    metaText: tab.id === 'tasks' ? tasksBtnMeta : boardBtnMeta,
+    hasAlert: tab.id === 'board' && waitingItems.length > 0,
+  }));
+
+  const itemsByLane = { waiting: waitingItems, running: runningItems, queued: queuedItems };
+  const boardLanes = laneSpecs
+    .map((spec) => {
+      const items = itemsByLane[spec.id] || [];
+      return {
+        id: spec.id,
+        title: `${spec.titlePrefix} (${items.length})`,
+        totalCount: items.length,
+        items: items.slice(0, policy.topDockLaneItemsLimit ?? 12),
+      };
+    })
+    .filter((l) => l.totalCount > 0);
+
+  return {
+    scopedList,
+    liveScoped,
+    waitingItems,
+    runningItems,
+    queuedItems,
+    openTab,
+    tasksBtnMeta,
+    boardBtnMeta,
+    tabButtons,
+    tasksRows: scopedList.slice(0, policy.topDockTasksLimit ?? 24),
+    boardLanes,
+  };
+}
+
+export function evaluateTaskPillBarPlan(input = {}, tablesOverride = null) {
+  const policy = tablesOverride?.UI_SESSION_STREAM_POLICY_TABLE || UI_SESSION_STREAM_POLICY_TABLE;
+  const {
+    agent,
+    proj,
+    viewMode = 'agent',
+    selectedTaskId = null,
+    tasks = [],
+    allTasks = [],
+    globalProjects = [],
+    workspaces = [],
+    authoritativeProjection = null,
+    isCompactSpace = false,
+    taskPillBarExpanded = false,
+    openPillTaskId = null,
+  } = input;
+
+  const isImplicitView = Boolean(agent && agent.role === 'implicit');
+  const isUserFacingAgent = Boolean(agent && (agent.role === 'explicit' || agent.role === 'ceo'));
+  const allById = new Map();
+  for (const t of allTasks || []) if (t?.taskId) allById.set(t.taskId, t);
+  for (const t of tasks || []) if (t?.taskId) allById.set(t.taskId, t);
+
+  let scopedTasks = (tasks || []).filter((t) => !isDesignMemberTask(t));
+  const isTaskFocused = Boolean(viewMode === 'agent' && isImplicitView && selectedTaskId);
+  if (isTaskFocused) {
+    const focusSet = new Set([selectedTaskId]);
+    let grew = true;
+    while (grew) {
+      grew = false;
+      for (const t of allById.values()) {
+        if (t.parentTaskId && focusSet.has(t.parentTaskId) && !focusSet.has(t.taskId)) {
+          focusSet.add(t.taskId);
+          grew = true;
+        }
+      }
+    }
+    scopedTasks = Array.from(focusSet).map((id) => allById.get(id)).filter((t) => t && !isDesignMemberTask(t));
+  } else if (isUserFacingAgent && proj) {
+    const { allScopedTasks } = collectUserFacingScopedTasksPure({
+      agent,
+      proj,
+      allTasks,
+      globalProjects,
+      workspaces,
+      authoritativeProjection,
+    });
+    const mergedMap = new Map();
+    for (const t of scopedTasks) if (t?.taskId && !isDesignMemberTask(t)) mergedMap.set(t.taskId, t);
+    for (const t of allScopedTasks) if (t?.taskId && !isDesignMemberTask(t) && !mergedMap.has(t.taskId)) mergedMap.set(t.taskId, t);
+    scopedTasks = Array.from(mergedMap.values());
+  }
+
+  const scopedById = new Map(scopedTasks.map((t) => [t.taskId, t]));
+  const childrenByParent = new Map();
+  for (const t of allById.values()) {
+    if (!t.parentTaskId) continue;
+    if (isTaskFocused && !scopedById.has(t.taskId)) continue;
+    if (!childrenByParent.has(t.parentTaskId)) childrenByParent.set(t.parentTaskId, []);
+    childrenByParent.get(t.parentTaskId).push(t);
+  }
+
+  const findRootTask = (task) => {
+    let cur = task;
+    const seen = new Set([cur.taskId]);
+    while (cur.parentTaskId && !seen.has(cur.parentTaskId)) {
+      const parent = scopedById.get(cur.parentTaskId) || (!isTaskFocused ? allById.get(cur.parentTaskId) : null);
+      if (!parent) break;
+      seen.add(parent.taskId);
+      cur = parent;
+    }
+    return cur;
+  };
+
+  const collectDescendants = (parentId, depth = 0, out = [], seen = new Set([parentId])) => {
+    const kids = (childrenByParent.get(parentId) || []).slice().sort((a, b) => {
+      const aLive = isLiveSessionStatus(a.status) ? 0 : 1;
+      const bLive = isLiveSessionStatus(b.status) ? 0 : 1;
+      if (aLive !== bLive) return aLive - bLive;
+      return String(a.createdAt || '').localeCompare(String(b.createdAt || ''));
+    });
+    for (const child of kids) {
+      if (seen.has(child.taskId)) continue;
+      seen.add(child.taskId);
+      out.push({ task: child, depth });
+      collectDescendants(child.taskId, depth + 1, out, seen);
+    }
+    return out;
+  };
+
+  const liveTasks = scopedTasks.filter((t) => isLiveSessionStatus(t.status));
+  const rootOrder = [];
+  const rootSeen = new Set();
+  for (const t of liveTasks) {
+    const root = findRootTask(t);
+    if (!rootSeen.has(root.taskId)) {
+      rootSeen.add(root.taskId);
+      rootOrder.push(root);
+    }
+  }
+  const visibleRoots = rootOrder.slice(0, policy.pillVisibleRootsCap ?? 6);
+  if (visibleRoots.length === 0) {
+    return { mode: 'empty', visibleRoots: [], allTaskList: [] };
+  }
+
+  if (isCompactSpace && visibleRoots.length > 1 && !taskPillBarExpanded && !openPillTaskId) {
+    let runningCnt = 0;
+    let queuedCnt = 0;
+    let blockedCnt = 0;
+    for (const root of visibleRoots) {
+      const descendants = collectDescendants(root.taskId);
+      const hasBusyDescendant = descendants.some((d) => isTaskRuntimeBusy(d.task));
+      if (isTaskRuntimeBusy(root) || hasBusyDescendant) runningCnt += 1;
+      else if (isTaskWaitingOrBlocked(root)) blockedCnt += 1;
+      else queuedCnt += 1;
+    }
+    const summaryParts = [];
+    if (runningCnt > 0) summaryParts.push(`执行中 ${runningCnt}`);
+    if (queuedCnt > 0) summaryParts.push(`排队 ${queuedCnt}`);
+    if (blockedCnt > 0) summaryParts.push(`待协调 ${blockedCnt}`);
+    return {
+      mode: 'compact_summary',
+      visibleRoots,
+      runningCnt,
+      queuedCnt,
+      blockedCnt,
+      summaryParts,
+    };
+  }
+
+  const allTaskList = Array.from(allById.values());
+  const shortLen = policy.pillShortTitleChars ?? 16;
+  const pillItems = visibleRoots.map((root) => {
+    const descendants = collectDescendants(root.taskId);
+    const liveDescendants = descendants.filter((d) => isLiveSessionStatus(d.task.status));
+    const treeStatus = selectTaskTreeStatus(root, allTaskList);
+    const hasRunning = treeStatus.isLive;
+    const busyDescendant = liveDescendants.find((d) => isTaskRuntimeBusy(d.task))?.task || null;
+    const hasBusyNode = isTaskRuntimeBusy(root) || Boolean(busyDescendant);
+    const hasBlocked = isTaskBlocked(treeStatus.effectiveStatus);
+    const activeTimerAnchor = isTaskRuntimeBusy(root)
+      ? root.createdAt
+      : (busyDescendant ? (busyDescendant.updatedAt || busyDescendant.createdAt) : '');
+    const ownerLabel = formatOwnerLabel(root.currentOwner || root.agentKey);
+    const roleTag = root.subagentRole ? `[${root.subagentRole}] ` : `[${ownerLabel}] `;
+    const rawTitle = String(root.title || root.taskId || '');
+    const shortTitle = rawTitle.length > shortLen ? `${rawTitle.slice(0, shortLen)}…` : rawTitle;
+    const isOpen = openPillTaskId === root.taskId;
+    const childBadgeText = descendants.length > 0
+      ? `${liveDescendants.length > 0 && liveDescendants.length < descendants.length ? `${liveDescendants.length}/${descendants.length}` : descendants.length} 子任务`
+      : '';
+    const hasRunningDescendant = liveDescendants.some((d) => isTaskRunning(d.task));
+    const pillStageText = hasRunning
+      ? (isTaskQueued(root) && !hasRunningDescendant
+        ? '排队待执行'
+        : (treeStatus.executionPhase?.label || '执行中'))
+      : (resolveTaskStatusMeta(treeStatus.effectiveStatus)?.headerText || root.semanticStage || root.status);
+    return {
+      root,
+      descendants,
+      liveDescendants,
+      treeStatus,
+      hasRunning,
+      hasBusyNode,
+      hasBlocked,
+      activeTimerAnchor,
+      roleTag,
+      shortTitle,
+      isOpen,
+      childBadgeText,
+      pillStageText,
+    };
+  });
+
+  const openTask = openPillTaskId
+    ? (visibleRoots.find((t) => t.taskId === openPillTaskId) || allById.get(openPillTaskId) || null)
+    : null;
+  const openTaskDescendants = openTask ? collectDescendants(openTask.taskId) : [];
+
+  return {
+    mode: 'pills',
+    visibleRoots,
+    allTaskList,
+    showCollapseToggle: Boolean(isCompactSpace && visibleRoots.length > 1),
+    pillItems,
+    openTask,
+    openTaskDescendants,
+    maxIndentDepth: policy.pillMaxIndentDepth ?? 3,
+    indentStepPx: policy.pillIndentStepPx ?? 14,
+  };
+}
+
+export function coalesceLiveJournalEntries(entries = []) {
+  const out = [];
+  for (const e of Array.isArray(entries) ? entries : []) {
+    if (!e) continue;
+    const isMergeable = e.kind === 'model.text' || e.kind === 'model.reasoning';
+    const prev = out[out.length - 1];
+    if (isMergeable && prev && prev.kind === e.kind) {
+      const prevText = String(prev.data?.text ?? '');
+      const nextText = String(e.data?.text ?? '');
+      const mergedTiming = e.data?.modelTiming || prev.data?.modelTiming || null;
+      out[out.length - 1] = {
+        ...prev,
+        ts: e.ts || prev.ts,
+        data: {
+          ...prev.data,
+          text: `${prevText}${nextText}`,
+          ...(mergedTiming ? { modelTiming: mergedTiming } : {}),
+        },
+      };
+      continue;
+    }
+    out.push(e);
+  }
+  return out;
+}
+
+export function compactShellToolBadge(resolved, rawName, noiseTableOverride = null) {
+  if (!resolved?.isShell) return resolved?.displayName || rawName || 'tool';
+  const noiseSet = new Set(
+    (Array.isArray(noiseTableOverride) ? noiseTableOverride : UI_SHELL_NOISE_CMD_TABLE)
+      .map((s) => String(s).toLowerCase()),
+  );
+  const chain = Array.isArray(resolved.parsed?.chain) ? resolved.parsed.chain : [];
+  const meaningful = chain.filter((c) => !noiseSet.has(String(c || '').trim().toLowerCase()));
+  if (meaningful.length === 0) return chain[0] || 'shell';
+  if (meaningful.length === 1) return meaningful[0];
+  if (meaningful.length === 2) return `${meaningful[0]} · ${meaningful[1]}`;
+  return `${meaningful[0]} · ${meaningful[1]} (+${chain.length - 2})`;
+}
+
+export function formatCompactTokenCount(n) {
+  const num = Number(n || 0);
+  if (num >= 1_000_000) return `${(num / 1_000_000).toFixed(2)}M`;
+  if (num >= 1_000) return `${(num / 1_000).toFixed(1)}K`;
+  return String(num);
+}
+
+export function evaluateJournalStreamFoldPlan(focusedTask, entries = [], opts = {}, tablesOverride = null) {
+  const policy = tablesOverride?.UI_SESSION_STREAM_POLICY_TABLE || UI_SESSION_STREAM_POLICY_TABLE;
+  const noiseCmds = tablesOverride?.UI_SHELL_NOISE_CMD_TABLE || UI_SHELL_NOISE_CMD_TABLE;
+  const progressKinds = new Set(tablesOverride?.UI_JOURNAL_PROGRESS_KIND_TABLE || UI_JOURNAL_PROGRESS_KIND_TABLE);
+  const normalizedEntries = coalesceLiveJournalEntries(entries);
+  const resultByCallId = new Map();
+  for (const e of normalizedEntries) {
+    if (e.kind === 'tool.result' && e.data?.callId) {
+      resultByCallId.set(e.data.callId, e);
+    }
+  }
+  const isProgressEntry = (e) => (
+    progressKinds.has(e.kind)
+    && (e.kind !== 'tool.result' || e.data?.ok !== false)
+  );
+  let lastProgressTs = null;
+  for (let i = normalizedEntries.length - 1; i >= 0; i -= 1) {
+    if (isProgressEntry(normalizedEntries[i]) && normalizedEntries[i].ts) {
+      lastProgressTs = normalizedEntries[i].ts;
+      break;
+    }
+  }
+  const streamState = resolveJournalStreamState(focusedTask);
+  const authoritativeIso = resolveOwnTaskLastActivityPure(focusedTask);
+  const authMs = authoritativeIso ? Date.parse(authoritativeIso) : NaN;
+  const entryMs = lastProgressTs ? Date.parse(lastProgressTs) : NaN;
+  const effectiveActivityIso = (Number.isFinite(authMs) && (!Number.isFinite(entryMs) || authMs >= entryMs))
+    ? authoritativeIso
+    : (Number.isFinite(entryMs) ? lastProgressTs : '');
+
+  const reasonMax = policy.reasoningPreviewMaxChars ?? 76;
+  const targetMax = policy.toolTargetPreviewChars ?? 96;
+  const secondaryMax = policy.toolSecondaryTargetChars ?? 60;
+  const outSlice = policy.toolOutputSliceChars ?? 1200;
+
+  const rowPlans = [];
+  for (const e of normalizedEntries) {
+    if (e.kind === 'model.reasoning' && stripZeroWidth(e.data?.text).trim()) {
+      const reasonText = stripZeroWidth(e.data.text).trim();
+      const flat = reasonText.replace(/\s+/g, ' ');
+      rowPlans.push({
+        rowKind: 'reasoning',
+        foldKey: `jreason:${String(e.seq)}`,
+        reasonText,
+        preview: flat.slice(0, reasonMax),
+        truncated: reasonText.length > reasonMax,
+      });
+    } else if (e.kind === 'model.text' && stripZeroWidth(e.data?.text).trim()) {
+      rowPlans.push({
+        rowKind: 'text',
+        text: stripZeroWidth(e.data.text),
+        modelTiming: e.data?.modelTiming || null,
+      });
+    } else if (e.kind === 'tool.call') {
+      const cid = e.data?.callId;
+      const resEntry = cid ? resultByCallId.get(cid) : null;
+      const okFlag = resEntry ? (resEntry.data?.ok !== false) : null;
+      const statusIcon = okFlag === null ? '⋯' : (okFlag ? '✓' : '✗');
+      const statusCls = okFlag === null ? 'running' : (okFlag ? 'ok' : 'fail');
+      const resolved = resolveToolDisplay(e.data?.name, e.data?.arguments, {
+        shellTool: e.data?.shellTool || resEntry?.data?.shellTool || resEntry?.data?.semantic?.shellTool,
+        fileChange: resEntry?.data?.fileChange || resEntry?.data?.semantic?.fileChange || e.data?.fileChange,
+        readInfo: resEntry?.data?.readInfo || e.data?.readInfo,
+        output: resEntry?.data?.output,
+      });
+      const badgeLabel = compactShellToolBadge(resolved, e.data?.name, noiseCmds);
+      const rawPurpose = String(
+        e.data?.arguments?.purpose
+        || e.data?.arguments?.toolSummary
+        || e.data?.arguments?.title
+        || e.data?.arguments?.summary
+        || '',
+      ).trim();
+      const primaryTarget = String(
+        resolved.targetLabel || (resolved.argsPreview ? resolved.argsPreview.slice(0, targetMax) : '') || '',
+      ).trim();
+      const headlineText = rawPurpose || primaryTarget;
+      const secondaryTarget = rawPurpose && resolved.filePath
+        ? resolved.filePath
+        : (rawPurpose && !resolved.isShell && primaryTarget && !rawPurpose.includes(primaryTarget)
+          ? primaryTarget.slice(0, secondaryMax)
+          : '');
+      const argStr = resolved.isShell
+        ? formatParsedShellPayload(resolved.parsed, resolved.rawCommand)
+        : JSON.stringify(e.data?.arguments ?? {}, null, 2);
+      const outStr = resEntry ? String(resEntry.data?.output ?? '').slice(0, outSlice) : '';
+      rowPlans.push({
+        rowKind: 'tool',
+        foldKey: `jcall:${String(e.seq)}`,
+        okFlag,
+        isPending: !resEntry,
+        statusIcon,
+        statusCls,
+        resolved,
+        badgeLabel,
+        rawPurpose,
+        primaryTarget,
+        headlineText,
+        headlineSlice: headlineText.slice(0, targetMax),
+        headlineTruncated: headlineText.length > targetMax,
+        secondaryTarget,
+        durationMs: resEntry?.data?.durationMs,
+        modelTiming: resEntry?.data?.modelTiming || e.data?.modelTiming,
+        rawOutput: resEntry?.data?.output || '',
+        argStr,
+        outStr,
+      });
+    } else if (e.kind === 'task.waiting' && String(e.data?.question || e.data?.reason || '').trim()) {
+      rowPlans.push({
+        rowKind: 'waiting',
+        questionText: String(e.data.question || e.data.reason).trim(),
+        askTime: formatTimelineTimestamp(e.ts, 'time24'),
+        bubbleMeta: resolveLiveStreamBubbleMeta('task.waiting'),
+      });
+    } else if (e.kind === 'task.input' && (e.data?.isHumanOrigin || Number(e.seq || 0) > 1)) {
+      const rawText = String(e.data?.rawUserText || e.data?.text || e.data?.input || e.data?.directive || '').trim();
+      const inputImages = Array.isArray(e.data?.images) ? e.data.images : [];
+      if (rawText || inputImages.length > 0) {
+        rowPlans.push({
+          rowKind: 'input',
+          rawText,
+          inputImages,
+          steerTime: formatTimelineTimestamp(e.ts, 'time24'),
+          uiTagLabel: e.data?.uiTagLabel || '',
+          bubbleMeta: resolveLiveStreamBubbleMeta('task.input', e.data),
+        });
+      }
+    } else if (e.kind === 'task.retry' || e.kind === 'task.empty_response_retry' || e.kind === 'task.error') {
+      rowPlans.push({
+        rowKind: 'alert',
+        kind: e.kind,
+        message: String(e.data?.message || e.data?.error || e.data?.reason || e.kind),
+      });
+    }
+  }
+
+  const ls = focusedTask?.liveStats || {};
+  const liveModel = String(ls.model || focusedTask?.modelOverride || '').trim();
+  const liveProv = String(ls.providerId || focusedTask?.providerId || '').trim();
+  const liveCalls = Number(ls.modelCalls || focusedTask?.turnCount || 0);
+  const liveInTok = Number(ls.inputTokens || 0);
+  const liveCachedTok = Number(ls.cachedInputTokens || 0);
+  const liveTok = Number(ls.totalTokens || 0);
+  const liveCacheStr = liveInTok > 0
+    ? `${Math.min(100, (liveCachedTok / liveInTok) * 100).toFixed(1).replace(/\.0$/, '')}%`
+    : '';
+  const liveTokFormatted = formatCompactTokenCount(liveTok);
+  const modelHint = liveModel
+    ? `模型：${liveModel}${liveProv && liveProv !== 'default' ? ` (${liveProv})` : ''}`
+    : (liveProv ? `Provider：${liveProv}` : '');
+  const queuedAtLabel = focusedTask?.updatedAt
+    ? formatTimelineTimestamp(focusedTask.updatedAt, 'smartToday')
+    : '';
+  const emptyMode = isTaskQueued(focusedTask)
+    ? 'queued'
+    : (streamState.isStreaming ? 'streaming' : 'idle');
+  const maxRows = policy.maxJournalRows ?? 60;
+  const visibleRowPlans = rowPlans.slice(-maxRows);
+  const stepsPart = `共 ${rowPlans.length} 步`;
+  const callsPart = (liveCalls > 0 || liveTok > 0)
+    ? `调用 ${liveCalls} 次 · ${liveTokFormatted} tok${liveCacheStr ? ` · 缓存 ${liveCacheStr}` : ''}`
+    : '';
+
+  return {
+    streamState,
+    effectiveActivityIso,
+    rowPlans,
+    visibleRowPlans,
+    stepCount: rowPlans.length,
+    liveModel,
+    liveProv,
+    liveCalls,
+    liveTok,
+    liveTokFormatted,
+    liveCacheStr,
+    modelHint,
+    queuedAtLabel,
+    emptyMode,
+    stepsPart,
+    callsPart,
+    readOnly: Boolean(opts.readOnly),
+  };
+}
+
+export function evaluateSessionTimelineAndLiveZonePlan(input = {}, tablesOverride = null) {
+  const policy = tablesOverride?.UI_SESSION_STREAM_POLICY_TABLE || UI_SESSION_STREAM_POLICY_TABLE;
+  const titlePolicy = tablesOverride?.UI_LIVE_ZONE_TITLE_POLICY_TABLE || UI_LIVE_ZONE_TITLE_POLICY_TABLE;
+  const prefixTable = tablesOverride?.UI_INTERNAL_SYSTEM_PREFIX_TABLE || UI_INTERNAL_SYSTEM_PREFIX_TABLE;
+  const dispatchRules = tablesOverride?.UI_DISPATCH_SOURCE_RULE_TABLE || UI_DISPATCH_SOURCE_RULE_TABLE;
+  const {
+    agent = null,
+    proj = null,
+    messages = [],
+    tasks = [],
+    allTasks = [],
+    globalProjects = [],
+    workspaces = [],
+    authoritativeProjection = null,
+    selectedTaskId = null,
+    activeIntakes = [],
+    chatHistoryMeta = null,
+    pendingRerunSeq = null,
+    pendingRerunAgentKey = null,
+    pendingIntakeStartedAt = 0,
+    pendingText = '',
+    queuedPrompts = [],
+    cachedDesigns = [],
+    isNarrowViewport = false,
+  } = input;
+
+  const isUserFacingAgent = Boolean(agent && (agent.role === 'explicit' || agent.role === 'ceo'));
+  const isUserFacingSession = Boolean(agent && (agent.role === 'ceo' || agent.role === 'explicit' || agent.role === 'auditor'));
+  const isImplicitView = Boolean(agent && agent.role === 'implicit');
+
+  const preScoped = !selectedTaskId
+    ? collectUserFacingScopedTasksPure({ agent, proj, allTasks, globalProjects, workspaces, authoritativeProjection })
+    : { relayedApprovals: [], delegatedLiveTasks: [], allScopedTasks: [] };
+
+  const { implicitTasks, focusedTask, forceOpenJournal } = resolveImplicitSessionFocus(
+    agent,
+    tasks,
+    allTasks,
+    selectedTaskId,
+  );
+
+  if (selectedTaskId && !focusedTask) {
+    return {
+      missingFocusedTask: true,
+      implicitTasks,
+      focusedTask: null,
+      forceOpenJournal,
+    };
+  }
+
+  const matchingIntakesAll = (!focusedTask && isUserFacingSession && Array.isArray(activeIntakes))
+    ? activeIntakes.filter((it) => {
+        if (!it) return false;
+        if (it.agentKey && agent?.key) return it.agentKey === agent.key;
+        if (it.projectId && proj?.id) return it.projectId === proj.id;
+        return !it.agentKey && !it.projectId;
+      })
+    : [];
+
+  const historyBoundaryMs = Number(Date.parse(chatHistoryMeta?.sessionBoundaryTs || '') || 0);
+  let msgBoundaryMs = 0;
+  for (const m of messages || []) {
+    if (
+      m?.kind === 'chat.compact'
+      || m?.kind === 'chat.session_new'
+      || m?.data?.isCompactionSummary
+      || m?.data?.isSessionBoundary
+    ) {
+      const tsMs = Date.parse(m.ts || '') || 0;
+      if (tsMs > msgBoundaryMs) msgBoundaryMs = tsMs;
+    }
+  }
+  const sessionBoundaryMs = Math.max(historyBoundaryMs, msgBoundaryMs);
+  const boundaryScopedImplicitTasks = (!focusedTask && sessionBoundaryMs > 0)
+    ? (implicitTasks || []).filter((t) => {
+        if (!t) return false;
+        if (isLiveSessionStatus(t.status)) return true;
+        const createdMs = Date.parse(t.createdAt || '') || 0;
+        return createdMs > sessionBoundaryMs;
+      })
+    : (implicitTasks || []);
+
+  const isEmptySession = (
+    (messages || []).length === 0
+    && boundaryScopedImplicitTasks.length === 0
+    && preScoped.relayedApprovals.length === 0
+    && preScoped.delegatedLiveTasks.length === 0
+    && matchingIntakesAll.length === 0
+    && !pendingIntakeStartedAt
+  );
+  if (isEmptySession) {
+    const emptyMsg = agent && (agent.runtimeStatus === 'offline' || !agent.live)
+      ? `${agent.name} 已离线`
+      : '就绪';
+    return {
+      missingFocusedTask: false,
+      isEmptySession: true,
+      emptyMsg,
+      implicitTasks,
+      focusedTask,
+      forceOpenJournal,
+    };
+  }
+
+  const activePendingRerunSeq = (
+    !focusedTask
+    && pendingRerunSeq !== null
+    && pendingRerunSeq !== undefined
+    && (!pendingRerunAgentKey || pendingRerunAgentKey === agent?.key)
+  ) ? Number(pendingRerunSeq) : null;
+  const targetRerunEntry = activePendingRerunSeq !== null
+    ? (messages || []).find((m) => Number(m.seq || 0) === activePendingRerunSeq) || null
+    : null;
+  const rerunCutoffMs = targetRerunEntry?.ts ? (Date.parse(targetRerunEntry.ts) || 0) : 0;
+  const nonDesignTasks = boundaryScopedImplicitTasks.filter(
+    (t) => !isDesignMemberTask(t)
+      && (activePendingRerunSeq === null || rerunCutoffMs <= 0 || (Date.parse(t.createdAt || '') || 0) < rerunCutoffMs),
+  );
+  const maxHistTasks = policy.maxVisibleHistoryTasks ?? 40;
+  const visibleTasks = focusedTask
+    ? [focusedTask]
+    : [
+        ...nonDesignTasks.filter((t) => isLiveSessionStatus(t.status)),
+        ...nonDesignTasks.filter((t) => !isLiveSessionStatus(t.status)).slice(0, maxHistTasks),
+      ];
+  const allVisibleMessages = filterTimelineMessages(messages, focusedTask, {
+    isInternal: (msg) => isInternalAgentSystemMessage(msg, prefixTable),
+    isBlank: isBlankVisualMessage,
+  });
+  const rolledBackPreviewCount = activePendingRerunSeq !== null
+    ? allVisibleMessages.filter((m) => Number(m.seq || 0) >= activePendingRerunSeq).length
+    : 0;
+  const visibleMessages = activePendingRerunSeq !== null
+    ? allVisibleMessages.filter((m) => Number(m.seq || 0) < activePendingRerunSeq)
+    : allVisibleMessages;
+
+  const tasksWithSpokenConclusion = new Set(
+    visibleMessages
+      .filter((m) => m.data?.role === 'assistant' && m.data?.isTaskConclusion && m.data?.taskId)
+      .map((m) => m.data.taskId),
+  );
+  const visibleIds = new Set(visibleTasks.map((t) => t.taskId));
+  const topLevelTasks = focusedTask
+    ? visibleTasks
+    : visibleTasks.filter((t) => !t.parentTaskId || !visibleIds.has(t.parentTaskId));
+  const liveTasks = topLevelTasks.filter((t) => isLiveSessionStatus(t.status));
+  const stableTasks = topLevelTasks.filter((t) => !isLiveSessionStatus(t.status));
+  let latestStableTaskId = null;
+  let latestStableTs = -1;
+  for (const tk of stableTasks) {
+    const ts = Date.parse(tk.updatedAt || tk.createdAt || '') || 0;
+    if (ts >= latestStableTs) {
+      latestStableTs = ts;
+      latestStableTaskId = tk.taskId;
+    }
+  }
+
+  const userMessages = visibleMessages.filter((m) => m.data?.role === 'user');
+  const matchWindowMs = policy.callerMatchWindowMs ?? 90_000;
+  const prefixLen = policy.callerPrefixMatchLen ?? 32;
+  const callerBubblePlans = [];
+  for (const t of [...stableTasks, ...liveTasks]) {
+    const directive = String(t.directive || '').trim();
+    if (!directive) continue;
+    const createdMs = Date.parse(t.createdAt || '') || 0;
+    const hasMatchingUserMsg = userMessages.some((m) => {
+      if (m.data?.taskId && m.data.taskId === t.taskId) return true;
+      const mTs = Date.parse(m.ts || '') || 0;
+      const mText = String(m.data?.content || '').trim();
+      return Math.abs(createdMs - mTs) <= matchWindowMs
+        && (mText.includes(directive.slice(0, prefixLen)) || directive.includes(mText.slice(0, prefixLen)));
+    });
+    if (hasMatchingUserMsg) continue;
+    const dispatchSource = classifyTaskDispatchSourcePure(t, isImplicitView, dispatchRules);
+    const isTruncated = /(?:\u2026|\.\.\.)\(truncated\)\s*$/.test(directive);
+    callerBubblePlans.push({
+      task: t,
+      directive,
+      trimmedDirective: isTruncated ? directive.replace(/(?:\u2026|\.\.\.)\(truncated\)\s*$/, '…') : directive,
+      isTruncated,
+      createdMs,
+      sortMs: Math.max(0, createdMs - 2),
+      dispatchSource,
+      callerFormattedTs: formatTimelineTimestamp(t.createdAt, 'dateMinute'),
+    });
+  }
+
+  const latestTimelineMsgMs = visibleMessages.reduce((acc, m) => {
+    const ts = Date.parse(m.ts || '') || 0;
+    return ts > acc ? ts : acc;
+  }, 0);
+  const surface = resolveSessionSurface({
+    agentRole: agent?.role,
+    hasFocusedTask: Boolean(focusedTask),
+  });
+  const useUnifiedLiveZone = Boolean(isUserFacingAgent && !focusedTask);
+  const timelineStableTasks = surface.showTaskCardsInTimeline ? stableTasks : [];
+  const timelineLiveTasks = surface.showTaskCardsInTimeline && !useUnifiedLiveZone ? liveTasks : [];
+
+  const topology = { globalProjects, workspaces };
+  let latestAssistantMsg = null;
+  for (let i = visibleMessages.length - 1; i >= 0; i -= 1) {
+    const cand = visibleMessages[i];
+    if (cand?.data?.role === 'assistant' && !parseIncomingAgentMessagePure(cand.data?.content || '', topology)) {
+      latestAssistantMsg = cand;
+      break;
+    }
+  }
+
+  const agentQueuedItems = (!focusedTask && isUserFacingSession)
+    ? (queuedPrompts || []).filter((q) => !q.agentKey || q.agentKey === agent.key)
+    : [];
+  const graceMs = policy.pendingPersistGraceMs ?? 5000;
+  const alreadyPersisted = Boolean(
+    pendingText && (
+      (messages || []).some(
+        (m) => m.data?.role === 'user'
+          && String(m.data?.content || '').trim() === pendingText.trim()
+          && Date.parse(m.ts || '') >= (pendingIntakeStartedAt - graceMs),
+      )
+      || agentQueuedItems.some((q) => String(q.text || '').trim() === pendingText.trim())
+      || matchingIntakesAll.some((it) => String(it.text || '').trim() === pendingText.trim())
+    ),
+  );
+
+  const isOwnAgentTask = (t) => Boolean(
+    t && (!agent?.key || t.agentKey === agent.key || t.currentOwner === agent.key),
+  );
+  const ownLiveTasks = useUnifiedLiveZone ? liveTasks.filter(isOwnAgentTask) : [];
+  const scopedDelegatedLiveTasks = useUnifiedLiveZone
+    ? liveTasks.filter((t) => !isOwnAgentTask(t) && !isMemoryBackgroundTask(t))
+    : [];
+  const liveTaskIds = new Set(liveTasks.map((t) => t.taskId));
+  const { relayedApprovals, delegatedLiveTasks, allScopedTasks } = !focusedTask
+    ? collectUserFacingScopedTasksPure({
+        agent,
+        proj,
+        allTasks,
+        globalProjects,
+        workspaces,
+        authoritativeProjection,
+        excludeIds: liveTaskIds,
+      })
+    : { relayedApprovals: [], delegatedLiveTasks: [], allScopedTasks: [] };
+
+  const ownWaitingTasks = useUnifiedLiveZone ? liveTasks.filter((t) => isHumanApprovalRequired(t)) : [];
+  const ownRunningTasks = ownLiveTasks.filter((t) => isTaskActiveRun(t) && !isHumanApprovalRequired(t));
+  const scopedDelegatedRunning = scopedDelegatedLiveTasks.filter((t) => isTaskActiveRun(t) && !isHumanApprovalRequired(t));
+  const unifiedApprovals = [...ownWaitingTasks, ...relayedApprovals];
+
+  const delegatedPoolMap = new Map();
+  if (surface.showDelegatedTasksInLiveZone) {
+    for (const t of [
+      ...scopedDelegatedRunning,
+      ...delegatedLiveTasks,
+      ...(allScopedTasks || []).filter(
+        (x) => x && !isOwnAgentTask(x) && !isMemoryBackgroundTask(x) && !isDesignMemberTask(x)
+          && isActiveRunningStatus(x.status) && !isHumanApprovalRequired(x),
+      ),
+    ]) {
+      if (t?.taskId && !delegatedPoolMap.has(t.taskId)) {
+        delegatedPoolMap.set(t.taskId, t);
+      }
+    }
+  }
+  const delegatedLivePool = Array.from(delegatedPoolMap.values());
+  const useCompactDelegatedFeed = Boolean(surface.showDelegatedProgressFeedInLiveZone);
+  const rawRunningPool = useCompactDelegatedFeed
+    ? [...ownRunningTasks]
+    : (surface.showDelegatedTasksInLiveZone
+      ? (surface.showOnlyDelegatedInLiveZone
+        ? [...scopedDelegatedRunning, ...delegatedLiveTasks]
+        : [...ownRunningTasks, ...scopedDelegatedRunning, ...delegatedLiveTasks])
+      : [...ownRunningTasks]);
+  const seenRunningIds = new Set();
+  const rawRunning = rawRunningPool.filter((t) => {
+    if (!t?.taskId || seenRunningIds.has(t.taskId)) return false;
+    seenRunningIds.add(t.taskId);
+    return true;
+  });
+  const rawRunningIds = new Set(rawRunning.map((t) => t.taskId));
+  const unifiedRunning = rawRunning.filter((t) => {
+    const pid = t.parentTaskId && t.parentTaskId !== t.taskId ? t.parentTaskId : null;
+    const rid = t.rootTaskId && t.rootTaskId !== t.taskId ? t.rootTaskId : null;
+    return !(pid && rawRunningIds.has(pid)) && !(rid && rawRunningIds.has(rid));
+  });
+
+  const runningDesigns = (!focusedTask && surface.showDelegatedTasksInLiveZone)
+    ? (cachedDesigns || []).filter((d) => d && (isDesignRunning(d) || isDesignWaitingHuman(d)))
+    : [];
+  const designShortMax = policy.liveDesignShortTitleChars ?? 52;
+  const runningDesignPlans = runningDesigns.map((d) => {
+    const title = String(d.title || d.goal || d.designId || '未命名设计').replace(/\s+/g, ' ').trim();
+    return {
+      designId: d.designId,
+      projectId: d.projectId || '',
+      title,
+      shortTitle: title.length > designShortMax ? `${title.slice(0, designShortMax)}…` : title,
+      statusLabel: resolveDesignStatusDisplay(d).label,
+    };
+  });
+
+  const matchingIntakes = matchingIntakesAll.filter((it) => !it.taskId || !seenRunningIds.has(it.taskId));
+  const optimisticIntake = (useUnifiedLiveZone && pendingIntakeStartedAt && matchingIntakes.length === 0)
+    ? {
+        requestId: 'pending-local',
+        stage: 'routing',
+        attempt: 1,
+        text: pendingText || '',
+        createdAt: new Date(pendingIntakeStartedAt).toISOString(),
+      }
+    : null;
+  const liveIntakesList = optimisticIntake ? [optimisticIntake, ...matchingIntakes] : matchingIntakes;
+
+  const waitingCount = unifiedApprovals.length;
+  const intakeCount = liveIntakesList.length;
+  const delegatedCount = useCompactDelegatedFeed ? delegatedLivePool.length : 0;
+  const runningCount = unifiedRunning.length + runningDesigns.length + intakeCount + delegatedCount;
+
+  const boardJumpParts = [];
+  if (runningCount > 0) boardJumpParts.push(`运行中 ${runningCount}`);
+  if (waitingCount > 0) boardJumpParts.push(`待审批 ${waitingCount}`);
+
+  const liveJournalTask = focusedTask
+    || (surface.showOwnLiveJournalInFirstScreen
+      ? (ownRunningTasks.find((t) => isTaskRuntimeBusy(t))
+        || ownRunningTasks.find((t) => isTaskActiveRun(t) && !isTaskCreated(t))
+        || ownRunningTasks[0]
+        || null)
+      : null);
+  const liveJournalStreamState = liveJournalTask ? resolveJournalStreamState(liveJournalTask) : null;
+  const isFocusedStreaming = Boolean(liveJournalStreamState?.isStreaming);
+  const hasBusyInLiveZone = Boolean(
+    intakeCount > 0
+    || unifiedRunning.some((t) => isTaskRuntimeBusy(t))
+    || delegatedLivePool.some((t) => isTaskRuntimeBusy(t))
+    || runningDesigns.some((d) => isDesignRunning(d))
+    || isFocusedStreaming,
+  );
+
+  const liveZoneTitle = waitingCount > 0
+    ? `${titlePolicy.waitingPrefix} ${waitingCount}`
+    : (runningCount > 0
+      ? (unifiedRunning.length === 0 && delegatedCount === 0 && runningDesigns.length === 0 && intakeCount > 0
+        ? `${titlePolicy.intakeOnlyPrefix} ${intakeCount}`
+        : (hasBusyInLiveZone
+          ? `${titlePolicy.busyRunningPrefix} ${runningCount}`
+          : (delegatedCount > 0
+            ? `${titlePolicy.delegatedBackgroundPrefix} ${delegatedCount}`
+            : `${titlePolicy.queuedRunningPrefix} ${runningCount}`)))
+      : titlePolicy.fallbackIdleTitle);
+
+  const liveZoneOpen = resolveLiveZoneDefaultOpen({
+    waitingCount,
+    intakeCount,
+    isNarrow: isNarrowViewport,
+  });
+  const liveIdsNow = new Set(
+    [...liveTasks, ...ownRunningTasks, ...ownWaitingTasks, ...delegatedLiveTasks].map((t) => t.taskId),
+  );
+
+  return {
+    missingFocusedTask: false,
+    isEmptySession: false,
+    isUserFacingAgent,
+    isUserFacingSession,
+    isImplicitView,
+    implicitTasks,
+    implicitSwitchTasks: (implicitTasks || []).slice(0, policy.maxImplicitSwitchPills ?? 8),
+    implicitSwitchTitleChars: policy.implicitSwitchTitleChars ?? 14,
+    focusedTask,
+    forceOpenJournal,
+    sessionBoundaryMs,
+    activePendingRerunSeq,
+    rolledBackPreviewCount,
+    visibleTasks,
+    visibleMessages,
+    tasksWithSpokenConclusion,
+    liveTasks,
+    stableTasks,
+    latestStableTaskId,
+    callerBubblePlans,
+    latestTimelineMsgMs,
+    latestAssistantMsg,
+    surface,
+    useUnifiedLiveZone,
+    useCompactDelegatedFeed,
+    timelineStableTasks,
+    timelineLiveTasks,
+    agentQueuedItems,
+    alreadyPersisted,
+    ownWaitingTasks,
+    ownRunningTasks,
+    delegatedLiveTasks,
+    unifiedApprovals,
+    delegatedLivePool,
+    unifiedRunning,
+    runningDesigns,
+    runningDesignPlans,
+    liveIntakesList,
+    waitingCount,
+    intakeCount,
+    delegatedCount,
+    runningCount,
+    boardJumpParts,
+    liveJournalTask,
+    liveJournalStreamState,
+    isFocusedStreaming,
+    hasBusyInLiveZone,
+    liveZoneTitle,
+    liveZoneOpen,
+    liveIdsNow,
+  };
+}
+
+export const UiSessionChannelAndDispatchChip = Object.freeze({
+  id: 'UiSessionChannelAndDispatchChip',
+  consumes: Object.freeze(['SessionMessageRecord', 'WorkspaceTopology', 'TaskDispatchSnapshot']),
+  produces: Object.freeze(['MessagePresentationPlan', 'ChannelMeta', 'DispatchSourceMeta', 'ActiveIntakePlan']),
+  effect: 'Pure',
+  tables: Object.freeze({
+    UI_SESSION_STREAM_POLICY_TABLE,
+    UI_INTERNAL_SYSTEM_PREFIX_TABLE,
+    UI_USER_CHANNEL_RULE_TABLE,
+    UI_DISPATCH_SOURCE_RULE_TABLE,
+    UI_CONCLUSION_OUTCOME_META_TABLE,
+    UI_DELIVERY_OUTCOME_LABEL_TABLE,
+    UI_INTAKE_STAGE_META_TABLE,
+  }),
+  evaluate: evaluateMessagePresentationPlan,
+  evaluateIntake: evaluateActiveIntakePlan,
+  evaluateConclusion: evaluateTaskConclusionPlan,
+  resolveChannel: resolveMessageChannelMetaPure,
+  classifyDispatch: classifyTaskDispatchSourcePure,
+  parseIncoming: parseIncomingAgentMessagePure,
+  resolveSourceMeta: resolveSourceMetaFromTopology,
+  isInternalSystem: isInternalAgentSystemMessage,
+  isBlankMessage: isBlankVisualMessage,
+  buildHistoryPreview: buildHistoryDeliveryPreview,
+  formatTimeGap: formatTimeGapLabel,
+});
+
+export const UiTaskPillAndTopDockChip = Object.freeze({
+  id: 'UiTaskPillAndTopDockChip',
+  consumes: Object.freeze(['AgentSelection', 'AllTasksSnapshot', 'TopDockTabState']),
+  produces: Object.freeze(['UserFacingScopedTasks', 'TopDockViewPlan', 'TaskPillBarViewPlan']),
+  effect: 'Pure',
+  tables: Object.freeze({
+    UI_SESSION_STREAM_POLICY_TABLE,
+    UI_TOP_DOCK_LANE_SPEC_TABLE,
+  }),
+  evaluate: evaluateTaskPillBarPlan,
+  evaluateTopDock: evaluateTopDockPlan,
+  collectScopedTasks: collectUserFacingScopedTasksPure,
+});
+
+export const UiJournalStreamFoldChip = Object.freeze({
+  id: 'UiJournalStreamFoldChip',
+  consumes: Object.freeze(['FocusedTaskSnapshot', 'RawJournalEntryStream']),
+  produces: Object.freeze(['CoalescedJournalRowPlan', 'LiveTelemetrySummary']),
+  effect: 'Pure',
+  tables: Object.freeze({
+    UI_SESSION_STREAM_POLICY_TABLE,
+    UI_SHELL_NOISE_CMD_TABLE,
+    UI_JOURNAL_PROGRESS_KIND_TABLE,
+  }),
+  evaluate: evaluateJournalStreamFoldPlan,
+  coalesceEntries: coalesceLiveJournalEntries,
+  compactShellBadge: compactShellToolBadge,
+  formatTokens: formatCompactTokenCount,
+});
+
+export const UiSessionLiveZoneAndTimelineChip = Object.freeze({
+  id: 'UiSessionLiveZoneAndTimelineChip',
+  consumes: Object.freeze(['SessionMessagesWindow', 'ScopedTasksSnapshot', 'ActiveIntakesList', 'DesignRunSnapshot']),
+  produces: Object.freeze(['SessionTimelineAndLiveZonePlan']),
+  effect: 'Pure',
+  tables: Object.freeze({
+    UI_SESSION_STREAM_POLICY_TABLE,
+    UI_LIVE_ZONE_TITLE_POLICY_TABLE,
+    UI_INTERNAL_SYSTEM_PREFIX_TABLE,
+    UI_DISPATCH_SOURCE_RULE_TABLE,
+  }),
+  evaluate: evaluateSessionTimelineAndLiveZonePlan,
+});
+
+export const UI_SESSION_STREAM_CHIP_CHAIN = Object.freeze([
+  UiSessionChannelAndDispatchChip,
+  UiTaskPillAndTopDockChip,
+  UiJournalStreamFoldChip,
+  UiSessionLiveZoneAndTimelineChip,
+]);
+
+export function inspectSessionStreamCircuit() {
+  return Object.freeze({
+    id: 'UiSessionStreamCircuit',
+    effect: 'Pure',
+    chips: UI_SESSION_STREAM_CHIP_CHAIN.map((chip) => Object.freeze({
+      id: chip.id,
+      effect: chip.effect,
+      consumes: chip.consumes,
+      produces: chip.produces,
+      tableNames: Object.keys(chip.tables),
+    })),
+  });
+}

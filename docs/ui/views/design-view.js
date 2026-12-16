@@ -1,7 +1,7 @@
 /**
- * Views layer: Multi-Model Collaborative Design Mode (`Design` tab).
- * Driven by declarative `resolveDesignStatusDisplay`, `DESIGN_CONTROL_BAR_TABLE`, unified `renderChatTurnCard`,
- * and delegated action tables (`DESIGN_DETAIL_ACTION_TABLE`, `DESIGN_CREATOR_ACTION_TABLE`).
+ * Views layer: thin HTML & DOM-action shell for Multi-Model Collaborative Design Mode (`Design` tab).
+ * Pure session control, panelist allocation, round feed projection, and deliverable state circuits
+ * live in `../operators/graph-design-chips.js`.
  */
 
 import { apiClient } from '../api/client.js';
@@ -16,16 +16,35 @@ import {
   isOpEnabled,
   renderOpButtons,
   resolveDesignStatusDisplay,
-  isDesignRunning,
-  isDesignWaitingHuman,
   isDesignStatus,
   isTaskStatus,
 } from '../operators/op-table.js';
+import {
+  DESIGN_EFFORT_OPTION_TABLE,
+  UiDesignRoundFeedAndResultChip,
+  UiDesignSessionControlChip,
+  canEditDesignModels,
+  formatDesignElapsedSince,
+  getProviderModels,
+  isLongMarkdown,
+  resolveDesignMessageSubmitPlan,
+} from '../operators/graph-design-chips.js';
 
-function isLongMarkdown(text, maxChars = 360, maxLines = 7) {
-  const s = String(text || '').trim();
-  return Boolean(s && (s.length > maxChars || s.split('\n').length > maxLines));
-}
+export { canEditDesignModels, resolveDesignMessageSubmitPlan };
+
+let boundListener = null;
+let boundProvidersListener = null;
+let activeController = null;
+let elapsedTimerId = null;
+
+const ICON_AUTHOR = '<svg class="design-role-svg is-author-svg" width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M11.5 2.5a1.77 1.77 0 0 1 2.5 2.5L6.2 12.8l-3.4.9.9-3.4L11.5 2.5z"/><path d="M9.8 4.2l2 2"/></svg>';
+const ICON_REVIEWER = '<svg class="design-role-svg is-reviewer-svg" width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M2.5 3.5h11a1 1 0 0 1 1 1v6.2a1 1 0 0 1-1 1H6.5l-3 2.3v-2.3h-1a1 1 0 0 1-1-1V4.5a1 1 0 0 1 1-1z"/><path d="M5.5 7.5h5M5.5 9.6h3.2"/></svg>';
+const THINKING_DOTS_HTML = '<span class="design-thinking-dots" aria-hidden="true"><span></span><span></span><span></span></span>';
+
+const ROLE_VISUAL_TABLE = Object.freeze({
+  author: Object.freeze({ cls: 'is-author', icon: ICON_AUTHOR, miniBadge: '<span class="design-role-mini is-author">主笔·构建权</span>' }),
+  reviewer: Object.freeze({ cls: 'is-reviewer', icon: ICON_REVIEWER, miniBadge: '<span class="design-role-mini is-reviewer">评审</span>' }),
+});
 
 function wrapClampedBlock(clampKey, innerHtml, expandedKeys, sizeCls = '', isMd = false) {
   const isExpanded = expandedKeys?.has?.(clampKey);
@@ -52,65 +71,11 @@ function renderClampedHtmlBlock(clampKey, innerHtml, approxLength, expandedKeys,
   return wrapClampedBlock(clampKey, innerHtml, expandedKeys, opts.sizeCls || '', false);
 }
 
-const EFFORT_OPTIONS = [
-  { value: '', label: '默认思考' },
-  { value: 'low', label: 'low' },
-  { value: 'medium', label: 'medium' },
-  { value: 'high', label: 'high' },
-  { value: 'xhigh', label: 'xhigh' },
-  { value: 'max', label: 'max' },
-];
-
-let boundListener = null;
-let boundProvidersListener = null;
-let activeController = null;
-let elapsedTimerId = null;
-
-const ICON_AUTHOR = '<svg class="design-role-svg is-author-svg" width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M11.5 2.5a1.77 1.77 0 0 1 2.5 2.5L6.2 12.8l-3.4.9.9-3.4L11.5 2.5z"/><path d="M9.8 4.2l2 2"/></svg>';
-const ICON_REVIEWER = '<svg class="design-role-svg is-reviewer-svg" width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M2.5 3.5h11a1 1 0 0 1 1 1v6.2a1 1 0 0 1-1 1H6.5l-3 2.3v-2.3h-1a1 1 0 0 1-1-1V4.5a1 1 0 0 1 1-1z"/><path d="M5.5 7.5h5M5.5 9.6h3.2"/></svg>';
-const THINKING_DOTS_HTML = '<span class="design-thinking-dots" aria-hidden="true"><span></span><span></span><span></span></span>';
-
-const ROLE_VISUAL_TABLE = Object.freeze({
-  author: { cls: 'is-author', icon: ICON_AUTHOR, miniBadge: '<span class="design-role-mini is-author">主笔·构建权</span>' },
-  reviewer: { cls: 'is-reviewer', icon: ICON_REVIEWER, miniBadge: '<span class="design-role-mini is-reviewer">评审</span>' },
-});
-
-function formatElapsedSince(isoStr) {
-  if (!isoStr) return '';
-  const ts = Date.parse(isoStr);
-  if (!Number.isFinite(ts)) return '';
-  const secs = Math.max(0, Math.floor((Date.now() - ts) / 1000));
-  return secs < 60 ? `已思考 ${secs}s` : `已思考 ${Math.floor(secs / 60)}m ${secs % 60}s`;
-}
-
 function syncElapsedTimers(rootEl) {
   if (!rootEl?.isConnected) return;
   for (const el of rootEl.querySelectorAll('.design-live-elapsed[data-since]')) {
-    el.textContent = formatElapsedSince(el.dataset.since);
+    el.textContent = formatDesignElapsedSince(el.dataset.since);
   }
-}
-
-const extractEnabledProviders = (cfg) => (Array.isArray(cfg?.pool) ? cfg.pool : []).filter((p) => p && p.enabled !== false);
-
-function getProviderModels(provider) {
-  if (!provider) return [];
-  const list = [];
-  for (const m of (Array.isArray(provider.models) ? provider.models : [])) {
-    const s = String(m || '').trim();
-    if (s && !list.includes(s)) list.push(s);
-  }
-  const primary = String(provider.model || '').trim();
-  if (primary && !list.includes(primary)) list.unshift(primary);
-  return list;
-}
-
-function buildDefaultParticipants(providers) {
-  const presets = providers.flatMap((p) => getProviderModels(p).map((model) => ({ providerId: p.id, model })));
-  const fallback = { providerId: providers[0]?.id || 'rcc-responses', model: getProviderModels(providers[0])[0] || 'deepseek-v4.1-flash' };
-  return ['架构师 A', '评审官 B', '方案官 C'].map((name, idx) => {
-    const pick = presets[idx] || presets[idx % Math.max(1, presets.length)] || fallback;
-    return { id: `agent-${idx + 1}`, name, providerId: pick.providerId, model: pick.model, effort: '' };
-  });
 }
 
 function renderStatusBadge(status) {
@@ -127,7 +92,9 @@ function renderParticipantRowsHtml(providers, list, allowRemove = true) {
       ...(models.includes(m.model) || !m.model ? [] : [`<option value="${esc(m.model)}" selected>${esc(m.model)}</option>`]),
       ...models.map((mod) => `<option value="${esc(mod)}"${mod === m.model ? ' selected' : ''}>${esc(mod)}</option>`),
     ].join('');
-    const effortOpts = EFFORT_OPTIONS.map((e) => `<option value="${e.value}"${(m.effort || '') === e.value ? ' selected' : ''}>${e.label}</option>`).join('');
+    const effortOpts = DESIGN_EFFORT_OPTION_TABLE
+      .map((e) => `<option value="${e.value}"${(m.effort || '') === e.value ? ' selected' : ''}>${e.label}</option>`)
+      .join('');
     return `
       <div class="design-member-row" data-member-idx="${idx}" data-member-id="${esc(m.id || `agent-${idx + 1}`)}">
         <span class="design-member-idx">${idx + 1}</span>
@@ -185,176 +152,131 @@ function renderThinkingBodyHtml(role, traceAttrs, titleText, subText) {
 }
 
 function renderGroupChatFeed(session, expandedKeys) {
-  const participants = Array.isArray(session.participants) ? session.participants : [];
-  const rounds = Array.isArray(session.rounds) ? session.rounds : [];
-  const humanMessages = Array.isArray(session.humanMessages) ? session.humanMessages : [];
-  const humanByRound = new Map();
-  for (const hm of humanMessages) {
-    const r = Number(hm.round || 1);
-    if (!humanByRound.has(r)) humanByRound.set(r, []);
-    humanByRound.get(r).push(hm);
+  const feedPlan = UiDesignRoundFeedAndResultChip.evaluate(session);
+  if (feedPlan.emptyHint) {
+    return `<div class="design-loading-hint">${esc(feedPlan.emptyHint)}</div>`;
   }
-
-  const items = [];
-  for (const round of rounds) {
-    const isLiveRound = isDesignRunning(session) && round.round === session.currentRound;
-    const activeHolder = isLiveRound ? (session.activeTicketHolderId || null) : null;
-    const sinceIso = session.updatedAt || round.startedAt;
-
-    items.push(`<div class="design-round-divider"><span>第 ${round.round} 轮 · 构建权：${esc(round.authorName)}（${esc(round.authorModel)}）</span></div>`);
-
-    const authorTid = round.authorTaskId || (isLiveRound && isTaskStatus(round, 'authoring') ? session.activeTaskId : null);
-    const authorSummary = round.revisionSummary || round.draftMarkdown || '';
-    const authorTraceAttrs = `${authorTid ? `data-open-trace="${esc(authorTid)}" ` : ''}data-trace-round="${round.round}" data-trace-pid="${esc(round.authorId)}"`;
-
-    if (authorSummary) {
-      const diffBadge = (round.diffAdded || round.diffRemoved)
-        ? `<span class="design-model-tag" style="color:#86efac;">+${round.diffAdded || 0}</span><span class="design-model-tag" style="color:#fca5a5;">-${round.diffRemoved || 0}</span>`
+  return feedPlan.turns.map((turn) => {
+    if (turn.kind === 'round_divider') {
+      return `<div class="design-round-divider"><span>第 ${turn.roundNum} 轮 · 构建权：${esc(turn.authorName)}（${esc(turn.authorModel)}）</span></div>`;
+    }
+    if (turn.kind === 'author_summary') {
+      const diffBadge = turn.hasDiffCounts
+        ? `<span class="design-model-tag" style="color:#86efac;">+${turn.diffAdded}</span><span class="design-model-tag" style="color:#fca5a5;">-${turn.diffRemoved}</span>`
         : '';
-      const diffBlock = round.diffPreview
+      const diffBlock = turn.diffPreview
         ? `<details class="design-goal-box" style="margin-top:8px;">
-             <summary>查看本轮补丁 Diff（+${round.diffAdded || 0} / -${round.diffRemoved || 0} 行）${round.diffPath ? ` · <button type="button" class="design-trace-link" data-open-doc="${esc(round.diffPath)}" style="margin-left:6px;">全屏查看 Diff</button>` : ''}</summary>
-             <pre class="design-trace-pre">${esc(round.diffPreview)}</pre>
+             <summary>查看本轮补丁 Diff（+${turn.diffAdded} / -${turn.diffRemoved} 行）${turn.diffPath ? ` · <button type="button" class="design-trace-link" data-open-doc="${esc(turn.diffPath)}" style="margin-left:6px;">全屏查看 Diff</button>` : ''}</summary>
+             <pre class="design-trace-pre">${esc(turn.diffPreview)}</pre>
            </details>`
         : '';
-      items.push(renderChatTurnCard({
+      return renderChatTurnCard({
         role: 'author',
-        taskId: authorTid,
-        roundNum: round.round,
-        participantId: round.authorId,
-        senderName: round.authorName,
-        avatarTitle: `点击查看 ${round.authorName} 第 ${round.round} 轮标准推理轨迹`,
+        taskId: turn.taskId,
+        roundNum: turn.roundNum,
+        participantId: turn.authorId,
+        senderName: turn.authorName,
+        avatarTitle: `点击查看 ${turn.authorName} 第 ${turn.roundNum} 轮标准推理轨迹`,
         metaExtrasHtml: `
           ${ROLE_VISUAL_TABLE.author.miniBadge}
-          <span class="design-model-tag">${esc(round.authorProviderId)} / ${esc(round.authorModel)}</span>
+          <span class="design-model-tag">${esc(turn.authorProviderId)} / ${esc(turn.authorModel)}</span>
           ${diffBadge}
-          <span class="design-chat-time">${esc(formatTimelineTime(round.startedAt))}</span>
-          ${session.docPath ? `<button type="button" class="design-trace-link" data-open-doc="${esc(session.docPath)}">预览共享 design.md</button>` : ''}`,
+          <span class="design-chat-time">${esc(formatTimelineTime(turn.startedAt))}</span>
+          ${turn.docPath ? `<button type="button" class="design-trace-link" data-open-doc="${esc(turn.docPath)}">预览共享 design.md</button>` : ''}`,
         bodyHtml: `<div class="design-chat-bubble is-author">
-          <div class="design-draft-label">${ICON_AUTHOR}<span>v${round.round} 修订摘要</span></div>
-          ${renderClampedMarkdown(`author-${session.designId}-r${round.round}`, authorSummary, expandedKeys, { maxChars: 380, maxLines: 8 })}
+          <div class="design-draft-label">${ICON_AUTHOR}<span>v${turn.roundNum} 修订摘要</span></div>
+          ${renderClampedMarkdown(turn.clampKey, turn.summaryMarkdown, expandedKeys, { maxChars: turn.clampMaxChars, maxLines: turn.clampMaxLines })}
           ${diffBlock}
         </div>`,
-      }));
-    } else if (isTaskStatus(round, 'authoring') && isLiveRound) {
-      items.push(renderChatTurnCard({
+      });
+    }
+    if (turn.kind === 'author_thinking') {
+      const traceAttrs = `${turn.taskId ? `data-open-trace="${esc(turn.taskId)}" ` : ''}data-trace-round="${turn.roundNum}" data-trace-pid="${esc(turn.authorId)}"`;
+      return renderChatTurnCard({
         role: 'author',
-        taskId: authorTid,
-        roundNum: round.round,
-        participantId: round.authorId,
-        senderName: round.authorName,
-        avatarTitle: `点击查看 ${round.authorName} 实时推理与工具调用过程`,
+        taskId: turn.taskId,
+        roundNum: turn.roundNum,
+        participantId: turn.authorId,
+        senderName: turn.authorName,
+        avatarTitle: `点击查看 ${turn.authorName} 实时推理与工具调用过程`,
         isThinking: true,
         traceLinkText: '查看实时推理过程 ›',
         metaExtrasHtml: `
           ${ROLE_VISUAL_TABLE.author.miniBadge}
-          <span class="design-model-tag">${esc(round.authorProviderId)} / ${esc(round.authorModel)}</span>
-          <span class="design-live-elapsed" data-since="${esc(sinceIso)}">${esc(formatElapsedSince(sinceIso))}</span>`,
-        bodyHtml: renderThinkingBodyHtml('author', authorTraceAttrs, `正在思考并编辑共享设计文档 v${round.round}`, '持有本轮构建权（点击直接打开标准推理轨迹与 Checkpoint 视图）'),
-      }));
-    } else if (round.error && !round.draftMarkdown) {
-      items.push(renderChatTurnCard({
+          <span class="design-model-tag">${esc(turn.authorProviderId)} / ${esc(turn.authorModel)}</span>
+          <span class="design-live-elapsed" data-since="${esc(turn.sinceIso)}">${esc(formatDesignElapsedSince(turn.sinceIso))}</span>`,
+        bodyHtml: renderThinkingBodyHtml('author', traceAttrs, `正在思考并编辑共享设计文档 v${turn.roundNum}`, '持有本轮构建权（点击直接打开标准推理轨迹与 Checkpoint 视图）'),
+      });
+    }
+    if (turn.kind === 'author_error') {
+      return renderChatTurnCard({
         role: 'author',
-        roundNum: round.round,
-        participantId: round.authorId,
-        senderName: round.authorName,
+        roundNum: turn.roundNum,
+        participantId: turn.authorId,
+        senderName: turn.authorName,
         avatarTitle: '查看错误与推理轨迹',
         metaExtrasHtml: '<span class="design-status-pill is-failed">主笔失败</span>',
-        bodyHtml: `<div class="design-review-error">${esc(round.error)}</div>`,
-      }));
+        bodyHtml: `<div class="design-review-error">${esc(turn.errorText)}</div>`,
+      });
     }
-
-    for (const rev of (round.reviews || [])) {
-      const isApprove = rev.verdict === 'approve' && !rev.error;
-      const verdictCls = isApprove ? 'design-verdict-approve' : 'design-verdict-revise';
-      const verdictLabel = rev.error ? '⚠ 评审失败' : (isApprove ? '✓ 审批通过' : '✗ 需修订');
-      const hasStructured = Boolean(rev.pros?.trim() || rev.cons?.trim() || rev.alternativeProposal?.trim());
-      const innerHtml = rev.error
-        ? `<div class="design-review-error">${esc(rev.error)}</div>`
-        : (hasStructured
-          ? [
-            ['is-pros', '正面意见', rev.pros || '（未填写）'],
-            ['is-cons', '反面意见与风险', rev.cons || '（无阻塞性风险）'],
-            ['is-proposal', '我的设计建议', rev.alternativeProposal || '（无额外改动）'],
-          ].map(([cls, title, md]) => `<div class="design-review-section"><div class="design-review-sec-title ${cls}">${title}</div><div class="md-body">${renderMarkdown(md)}</div></div>`).join('')
-          : `<div class="md-body">${renderMarkdown(rev.rawMarkdown || '（空评审）')}</div>`);
-      const revLen = [rev.pros, rev.cons, rev.alternativeProposal, rev.rawMarkdown].reduce((n, s) => n + String(s || '').length, 0);
-      const wrapped = rev.error ? innerHtml : renderClampedHtmlBlock(`rev-${session.designId}-r${round.round}-${rev.reviewerId}`, innerHtml, revLen, expandedKeys, { maxChars: 420 });
-
-      items.push(renderChatTurnCard({
+    if (turn.kind === 'review_turn') {
+      const innerHtml = turn.errorText
+        ? `<div class="design-review-error">${esc(turn.errorText)}</div>`
+        : (turn.hasStructured
+          ? turn.sections.map((sec) => `<div class="design-review-section"><div class="design-review-sec-title ${sec.cls}">${sec.title}</div><div class="md-body">${renderMarkdown(sec.markdown)}</div></div>`).join('')
+          : `<div class="md-body">${renderMarkdown(turn.rawMarkdown)}</div>`);
+      const wrapped = turn.errorText
+        ? innerHtml
+        : renderClampedHtmlBlock(turn.clampKey, innerHtml, turn.approxLength, expandedKeys, { maxChars: turn.clampMaxChars });
+      return renderChatTurnCard({
         role: 'reviewer',
-        taskId: rev.taskId,
-        roundNum: round.round,
-        participantId: rev.reviewerId,
-        senderName: rev.reviewerName,
-        avatarTitle: `点击查看 ${rev.reviewerName} 第 ${round.round} 轮标准推理轨迹`,
+        taskId: turn.taskId,
+        roundNum: turn.roundNum,
+        participantId: turn.reviewerId,
+        senderName: turn.reviewerName,
+        avatarTitle: `点击查看 ${turn.reviewerName} 第 ${turn.roundNum} 轮标准推理轨迹`,
         metaExtrasHtml: `
           ${ROLE_VISUAL_TABLE.reviewer.miniBadge}
-          <span class="design-verdict-pill ${verdictCls}">${verdictLabel}</span>
-          <span class="design-model-tag">${esc(rev.providerId)} / ${esc(rev.model)}</span>
-          <span class="design-chat-time">${esc(formatTimelineTime(rev.createdAt))}</span>`,
-        bodyHtml: `<div class="design-chat-bubble is-reviewer ${verdictCls}">${wrapped}</div>`,
-      }));
+          <span class="design-verdict-pill ${turn.verdictCls}">${turn.verdictLabel}</span>
+          <span class="design-model-tag">${esc(turn.providerId)} / ${esc(turn.model)}</span>
+          <span class="design-chat-time">${esc(formatTimelineTime(turn.createdAt))}</span>`,
+        bodyHtml: `<div class="design-chat-bubble is-reviewer ${turn.verdictCls}">${wrapped}</div>`,
+      });
     }
-
-    if (isTaskStatus(round, 'reviewing') && isLiveRound) {
-      const reviewedIds = new Set((round.reviews || []).map((r) => r.reviewerId));
-      for (const p of participants.filter((x) => x.id !== round.authorId && !reviewedIds.has(x.id))) {
-        if (activeHolder === p.id) {
-          const liveTid = session.activeTaskId || '';
-          const liveAttrs = `${liveTid ? `data-open-trace="${esc(liveTid)}" ` : ''}data-trace-round="${round.round}" data-trace-pid="${esc(p.id)}"`;
-          items.push(renderChatTurnCard({
-            role: 'reviewer',
-            taskId: liveTid,
-            roundNum: round.round,
-            participantId: p.id,
-            senderName: p.name,
-            avatarTitle: `点击查看 ${p.name} 实时推理轨迹`,
-            isThinking: true,
-            traceLinkText: '查看实时推理过程 ›',
-            metaExtrasHtml: `
-              ${ROLE_VISUAL_TABLE.reviewer.miniBadge}
-              <span class="design-model-tag">${esc(p.providerId)} / ${esc(p.model)}</span>
-              <span class="design-live-elapsed" data-since="${esc(sinceIso)}">${esc(formatElapsedSince(sinceIso))}</span>`,
-            bodyHtml: renderThinkingBodyHtml('reviewer', liveAttrs, '正在思考并审阅共享文档与本轮 Diff', '持有当前评审推理权（点击直接打开标准推理轨迹与 Checkpoint 视图）'),
-          }));
-        } else {
-          items.push(`
-            <div class="design-waiting-card">
-              <span class="design-role-icon-pill is-reviewer">${ICON_REVIEWER}<span>待评审</span></span>
-              <span class="design-member-name">${esc(p.name)}</span>
-              <span class="design-model-tag">${esc(p.model)}</span>
-              <span class="design-waiting-note">等待移交推理权…</span>
-            </div>`);
-        }
-      }
+    if (turn.kind === 'reviewer_thinking') {
+      const liveAttrs = `${turn.taskId ? `data-open-trace="${esc(turn.taskId)}" ` : ''}data-trace-round="${turn.roundNum}" data-trace-pid="${esc(turn.participantId)}"`;
+      return renderChatTurnCard({
+        role: 'reviewer',
+        taskId: turn.taskId,
+        roundNum: turn.roundNum,
+        participantId: turn.participantId,
+        senderName: turn.participantName,
+        avatarTitle: `点击查看 ${turn.participantName} 实时推理轨迹`,
+        isThinking: true,
+        traceLinkText: '查看实时推理过程 ›',
+        metaExtrasHtml: `
+          ${ROLE_VISUAL_TABLE.reviewer.miniBadge}
+          <span class="design-model-tag">${esc(turn.providerId)} / ${esc(turn.model)}</span>
+          <span class="design-live-elapsed" data-since="${esc(turn.sinceIso)}">${esc(formatDesignElapsedSince(turn.sinceIso))}</span>`,
+        bodyHtml: renderThinkingBodyHtml('reviewer', liveAttrs, '正在思考并审阅共享文档与本轮 Diff', '持有当前评审推理权（点击直接打开标准推理轨迹与 Checkpoint 视图）'),
+      });
     }
-
-    for (const hm of (humanByRound.get(round.round) || [])) {
-      items.push(`<div class="design-human-bubble"><div class="design-human-meta">人类指导 · ${esc(formatTimelineTime(hm.createdAt))}</div><div class="md-body">${renderMarkdown(hm.content)}</div></div>`);
+    if (turn.kind === 'reviewer_waiting') {
+      return `
+        <div class="design-waiting-card">
+          <span class="design-role-icon-pill is-reviewer">${ICON_REVIEWER}<span>待评审</span></span>
+          <span class="design-member-name">${esc(turn.participantName)}</span>
+          <span class="design-model-tag">${esc(turn.model)}</span>
+          <span class="design-waiting-note">等待移交推理权…</span>
+        </div>`;
     }
-  }
-
-  const maxRoundRendered = rounds.reduce((acc, r) => Math.max(acc, r.round), 0);
-  for (const hm of humanMessages.filter((m) => Number(m.round || 1) > maxRoundRendered)) {
-    items.push(`<div class="design-human-bubble"><div class="design-human-meta">人类指导（将在下一轮生效）· ${esc(formatTimelineTime(hm.createdAt))}</div><div class="md-body">${renderMarkdown(hm.content)}</div></div>`);
-  }
-
-  if (items.length === 0) {
-    return isDesignStatus(session, 'ready')
-      ? '<div class="design-loading-hint">群聊已建好，尚未启动推理。你可以先调整模型或发送指导，确认后点击「开始第 1 轮」。</div>'
-      : '<div class="design-loading-hint">正在等待首位成员输出…</div>';
-  }
-  return items.join('');
+    const labelPrefix = turn.isPendingNextRound ? '人类指导（将在下一轮生效）' : '人类指导';
+    return `<div class="design-human-bubble"><div class="design-human-meta">${labelPrefix} · ${esc(formatTimelineTime(turn.createdAt))}</div><div class="md-body">${renderMarkdown(turn.content)}</div></div>`;
+  }).join('');
 }
 
 function renderApprovedResultView(session, expandedKeys) {
-  const docPath = session.finalDesignPath || session.docPath || '';
-  const docFileName = docPath ? (docPath.split('/').filter(Boolean).pop() || `${session.designId}.md`) : `${session.designId}.md`;
-  const finalMd = String(session.finalDesignMarkdown || '').trim();
-  const roundCount = (session.rounds || []).length;
-  const memberCount = (session.participants || []).length;
-  const bugKindLabel = session.deliveredBugKind === 'bug' ? 'Bug' : 'Feature 需求';
+  const res = UiDesignRoundFeedAndResultChip.evaluateApprovedResult(session);
   const downloadUrl = apiClient.getDesignDocumentUrl(session.designId, true);
 
   return `
@@ -362,7 +284,7 @@ function renderApprovedResultView(session, expandedKeys) {
       <div class="design-result-banner">
         <div>
           <div class="design-final-title">会审已定稿 · 交付结果</div>
-          <div class="muted" style="font-size:12px;margin-top:3px;">已完成 ${roundCount} 轮会审（${memberCount} 位成员），下方仅聚焦呈现独立方案文档、摘要与建单流转结果。</div>
+          <div class="muted" style="font-size:12px;margin-top:3px;">已完成 ${res.roundCount} 轮会审（${res.memberCount} 位成员），下方仅聚焦呈现独立方案文档、摘要与建单流转结果。</div>
         </div>
         <span class="design-status-pill is-approved">已定稿</span>
       </div>
@@ -370,19 +292,19 @@ function renderApprovedResultView(session, expandedKeys) {
         <div class="design-deliver-card">
           <div class="design-deliver-card-head">
             <span class="design-deliver-card-title">Bug / Feature 需求建单（支持自动派单）</span>
-            ${session.deliveredBugId
-              ? `<span class="design-status-pill is-approved">${esc(bugKindLabel)}：${esc(session.deliveredBugId)}</span>`
+            ${res.deliveredBugId
+              ? `<span class="design-status-pill is-approved">${esc(res.bugKindLabel)}：${esc(res.deliveredBugId)}</span>`
               : '<span class="design-model-tag">待转化</span>'}
           </div>
           <div class="muted" style="font-size:12px;line-height:1.5;">
-            ${session.deliveredBugId
+            ${res.deliveredBugId
               ? '已创建并关联上方独立设计文档；后续在下方继续修改并重新定稿时，将自动同步更新此需求记录（也可手动点击右侧按钮立即同步）。'
               : '一键写入 Bug / 需求系统并自动引用独立设计文档，建单后自动派单队列将直接拉起执行。'}
           </div>
           <div class="design-deliver-actions">
-            ${session.deliveredBugId
+            ${res.deliveredBugId
               ? `<button type="button" class="send-btn" data-open-tab="bugs">前往 Bug / 需求面板 →</button>
-                 <button type="button" class="subtle-btn" data-deliver-bug-kind="${esc(session.deliveredBugKind || 'feature')}" data-is-update="1">同步更新原 ${esc(bugKindLabel)}</button>`
+                 <button type="button" class="subtle-btn" data-deliver-bug-kind="${esc(res.deliveredBugKind)}" data-is-update="1">同步更新原 ${esc(res.bugKindLabel)}</button>`
               : `<button type="button" class="send-btn" data-deliver-bug-kind="feature">一键转为 Feature 需求</button>
                  <button type="button" class="subtle-btn" data-deliver-bug-kind="bug">一键转为 Bug</button>`}
           </div>
@@ -392,223 +314,82 @@ function renderApprovedResultView(session, expandedKeys) {
         <div class="design-file-card-main">
           <div class="design-file-icon" aria-hidden="true">MD</div>
           <div class="design-file-meta">
-            <div class="design-file-name">${esc(docFileName)}</div>
+            <div class="design-file-name">${esc(res.docFileName)}</div>
             <div class="design-file-sub">
-              <span>独立方案文档 · ${finalMd.length > 0 ? `${finalMd.length} 字符` : 'Markdown'}</span>
-              ${docPath ? `<span class="design-file-path" title="${esc(docPath)}">${esc(docPath)}</span>` : ''}
+              <span>独立方案文档 · ${res.finalMd.length > 0 ? `${res.finalMd.length} 字符` : 'Markdown'}</span>
+              ${res.docPath ? `<span class="design-file-path" title="${esc(res.docPath)}">${esc(res.docPath)}</span>` : ''}
             </div>
           </div>
         </div>
         <div class="design-file-actions">
-          ${docPath ? `<button type="button" class="send-btn" data-open-doc="${esc(docPath)}">打开独立文档</button>` : ''}
-          <a class="subtle-btn" href="${esc(downloadUrl)}" download="${esc(docFileName)}" style="text-decoration:none;">下载 .md</a>
+          ${res.docPath ? `<button type="button" class="send-btn" data-open-doc="${esc(res.docPath)}">打开独立文档</button>` : ''}
+          <a class="subtle-btn" href="${esc(downloadUrl)}" download="${esc(res.docFileName)}" style="text-decoration:none;">下载 .md</a>
         </div>
       </div>
-      ${finalMd ? `
+      ${res.finalMd ? `
         <div class="design-final-summary-card">
           <div class="design-final-summary-head"><strong>最终方案总结</strong><span class="muted" style="font-size:11.5px;">默认截断预览，点击下方按钮可按需展开</span></div>
-          ${renderClampedMarkdown(`final-summary-${session.designId}`, finalMd, expandedKeys, { maxChars: 480, maxLines: 10, sizeCls: 'is-summary' })}
+          ${renderClampedMarkdown(res.clampKey, res.finalMd, expandedKeys, { maxChars: res.clampMaxChars, maxLines: res.clampMaxLines, sizeCls: 'is-summary' })}
         </div>` : ''}
       <details class="design-history-collapse">
-        <summary>查看完整群聊会审过程（共 ${roundCount} 轮讨论记录）</summary>
+        <summary>查看完整群聊会审过程（共 ${res.roundCount} 轮讨论记录）</summary>
         <div class="design-chat-feed" style="margin-top:12px;">${renderGroupChatFeed(session, expandedKeys)}</div>
       </details>
     </section>`;
 }
 
-const DESIGN_CONTROL_BAR_META = Object.freeze({
-  ready: Object.freeze({
-    cls: 'design-ready-bar',
-    info: () => '群聊已建好，当前无成员在推理。确认成员与模型后点击启动，将推理权交给首位成员开始第 1 轮。',
-    roundsLabel: '讨论轮数',
-    defaultRounds: (session) => session?.controlProjection?.defaultContinueRounds || session?.roundBudget || 6,
-    continueOp: 'start',
-    continueLabel: '▶ 开始第 1 轮',
-    showEditModels: true,
-    showApprove: false,
-    showDelete: false,
-    showStop: false,
-  }),
-  running: Object.freeze({
-    cls: 'design-running-bar',
-    info: () => '单步串行执行中：仅当前持有推理权的成员在推理，点击任意成员头像可随时查看其推理过程。',
-    roundsLabel: '',
-    defaultRounds: () => null,
-    continueOp: null,
-    continueLabel: '',
-    showEditModels: false,
-    showApprove: false,
-    showDelete: false,
-    showStop: true,
-  }),
-  failed: Object.freeze({
-    cls: 'design-failed-bar',
-    info: ({ completedRounds }) => `已触发失败保护自动停机（已完成 ${completedRounds} 轮）。可切换模型后重试当前轮，或删除会话。`,
-    roundsLabel: '',
-    defaultRounds: () => null,
-    continueOp: 'resume',
-    continueLabel: '↻ 重试当前轮',
-    approveLabel: '定稿已有方案',
-    showEditModels: true,
-    showApprove: true,
-    showDelete: true,
-    showStop: false,
-  }),
-  paused: Object.freeze({
-    cls: 'design-pause-bar',
-    info: ({ completedRounds }) => `会话已暂停（已完成 ${completedRounds} 轮）。可更换成员模型或补充指导后再继续讨论。`,
-    roundsLabel: '续跑轮数',
-    defaultRounds: (session) => session?.controlProjection?.defaultContinueRounds || 3,
-    continueOp: 'resume',
-    continueLabel: '▶ 继续讨论',
-    approveLabel: '直接定稿交付',
-    showEditModels: true,
-    showApprove: true,
-    showDelete: false,
-    showStop: false,
-  }),
-});
-
-const DESIGN_MESSAGE_SUBMIT_META = Object.freeze({
-  revise: Object.freeze({
-    action: 'revise',
-    disabled: false,
-    placeholder: '对定稿不满意或有新补充？输入修改意见，将立即重新开启新一轮多模型评审并同步更新方案…',
-    buttonLabel: '继续修改并评审',
-  }),
-  interject: Object.freeze({
-    action: 'interject',
-    disabled: false,
-    placeholder: '随时在群聊中插话指导：补充约束、否定方向或拍板细节（将在下一轮立即生效）…',
-    buttonLabel: '发送指导',
-  }),
-  unavailable: Object.freeze({
-    action: null,
-    disabled: true,
-    placeholder: '当前会话暂无可用的后端提交操作…',
-    buttonLabel: '不可用',
-  }),
-});
-
-export function canEditDesignModels(session) {
-  const canContinue = isOpEnabled(session, 'start') || isOpEnabled(session, 'resume');
-  if (!canContinue) return false;
-  if (typeof session?.controlProjection?.canEditModels === 'boolean') {
-    return session.controlProjection.canEditModels;
-  }
-  return true;
-}
-
-export function resolveDesignMessageSubmitPlan(session) {
-  const canRevise = isOpEnabled(session, 'revise');
-  const canInterject = isOpEnabled(session, 'start') || isOpEnabled(session, 'resume') || isOpEnabled(session, 'stop');
-  const projectedTarget = session?.controlProjection?.messageSubmitTarget;
-  if (projectedTarget === 'revise') {
-    if (!canRevise) return DESIGN_MESSAGE_SUBMIT_META.unavailable;
-    return {
-      ...DESIGN_MESSAGE_SUBMIT_META.revise,
-      rounds: Number(session?.controlProjection?.defaultContinueRounds || 6),
-    };
-  }
-  if (projectedTarget === 'interject') {
-    if (!canInterject) return DESIGN_MESSAGE_SUBMIT_META.unavailable;
-    return DESIGN_MESSAGE_SUBMIT_META.interject;
-  }
-  if (canRevise && !isOpEnabled(session, 'resume')) {
-    return { ...DESIGN_MESSAGE_SUBMIT_META.revise, rounds: 6 };
-  }
-  if (canInterject) {
-    return DESIGN_MESSAGE_SUBMIT_META.interject;
-  }
-  return DESIGN_MESSAGE_SUBMIT_META.unavailable;
-}
-
-function resolveDesignControlBarMode(session) {
-  const hasStart = isOpEnabled(session, 'start');
-  const hasResume = isOpEnabled(session, 'resume');
-  const hasStop = isOpEnabled(session, 'stop');
-  const hasApprove = isOpEnabled(session, 'approve');
-  const hasDelete = isOpEnabled(session, 'delete');
-  if (!hasStart && !hasResume && !hasStop && !hasApprove && !hasDelete) {
-    return null;
-  }
-  const projected = session?.controlProjection?.barMode;
-  if (projected === 'none') return null;
-  if (projected && Object.prototype.hasOwnProperty.call(DESIGN_CONTROL_BAR_META, projected)) {
-    return projected;
-  }
-  if (hasStart) return 'ready';
-  if (hasResume) return 'paused';
-  if (hasStop) return 'running';
-  return null;
-}
-
 export function renderDesignControlBarHtml(session, completedRounds = 0) {
-  const mode = resolveDesignControlBarMode(session);
-  if (!mode) return '';
-  const spec = DESIGN_CONTROL_BAR_META[mode];
-  if (!spec) return '';
+  const plan = UiDesignSessionControlChip.evaluate(session, completedRounds);
+  if (!plan) return '';
   const controls = [];
-  const continueEnabled = spec.continueOp ? isOpEnabled(session, spec.continueOp) : false;
-  if (continueEnabled && spec.roundsLabel) {
-    const roundsVal = spec.defaultRounds(session);
-    if (Number.isFinite(Number(roundsVal)) && Number(roundsVal) > 0) {
-      controls.push(`<label class="design-inline-field"><span>${esc(spec.roundsLabel)}</span><input type="number" id="design-continue-rounds" min="1" max="50" value="${esc(roundsVal)}" /></label>`);
-    }
+  if (plan.roundsVal !== null && plan.roundsLabel) {
+    controls.push(`<label class="design-inline-field"><span>${esc(plan.roundsLabel)}</span><input type="number" id="design-continue-rounds" min="1" max="50" value="${esc(plan.roundsVal)}" /></label>`);
   }
-  if (spec.showEditModels && canEditDesignModels(session)) {
+  if (plan.showEditModelsBtn) {
     controls.push('<button type="button" class="subtle-btn" id="design-toggle-edit-models-bar-btn">换模型</button>');
   }
-  if (spec.continueOp) {
-    const btn = renderOpButtons(session, [{ op: spec.continueOp, label: spec.continueLabel, cls: 'send-btn', id: 'design-continue-btn' }]);
+  if (plan.continueOp) {
+    const btn = renderOpButtons(session, [{ op: plan.continueOp, label: plan.continueLabel, cls: 'send-btn', id: 'design-continue-btn' }]);
     if (btn) controls.push(btn);
   }
-  if (spec.showStop) {
+  if (plan.showStop) {
     const btn = renderOpButtons(session, [{ op: 'stop', label: '⏹ 立即停止会话', cls: 'design-danger-btn', id: 'design-stop-bar-btn' }]);
     if (btn) controls.push(btn);
   }
-  if (spec.showApprove) {
-    const btn = renderOpButtons(session, [{ op: 'approve', label: spec.approveLabel || '直接定稿交付', cls: 'subtle-btn', id: 'design-finalize-btn' }]);
+  if (plan.showApprove) {
+    const btn = renderOpButtons(session, [{ op: 'approve', label: plan.approveLabel, cls: 'subtle-btn', id: 'design-finalize-btn' }]);
     if (btn) controls.push(btn);
   }
-  if (spec.showDelete) {
+  if (plan.showDelete) {
     const btn = renderOpButtons(session, [{ op: 'delete', label: '删除会话', cls: 'subtle-btn', id: 'design-delete-bar-btn' }]);
     if (btn) controls.push(btn);
   }
   if (controls.length === 0) return '';
-  return `<div class="${spec.cls}"><div class="design-pause-info">${spec.info({ session, completedRounds })}</div><div class="design-pause-controls">${controls.join('')}</div></div>`;
+  return `<div class="${plan.cls}"><div class="design-pause-info">${esc(plan.infoText)}</div><div class="design-pause-controls">${controls.join('')}</div></div>`;
 }
 
 function renderSessionDetail(session, providers, editingModels, expandedKeys) {
-  const activeHolder = session.activeTicketHolderId || null;
   const rounds = session.rounds || [];
   const completedRounds = rounds.filter((r) => isTaskStatus(r, 'completed')).length;
   const canEditModels = canEditDesignModels(session);
   const submitPlan = resolveDesignMessageSubmitPlan(session);
-  const convMap = session.participantConversations || {};
-  const latestRound = rounds.length > 0 ? rounds[rounds.length - 1] : null;
-  const currentAuthorId = latestRound ? latestRound.authorId : (session.participants?.[0]?.id || null);
-  const latestReviewsById = new Map((latestRound?.reviews || []).map((r) => [r.reviewerId, r]));
+  const memberItems = UiDesignRoundFeedAndResultChip.evaluateMemberBar(session);
 
-  const membersHtml = (session.participants || []).map((p) => {
-    const isAuthor = p.id === currentAuthorId;
-    const isHolding = isDesignRunning(session) && activeHolder === p.id;
-    const revEntry = !isAuthor ? latestReviewsById.get(p.id) : null;
-    const chipCls = [
-      isAuthor ? 'is-role-author' : 'is-role-reviewer',
-      isHolding ? (isAuthor ? 'is-holding-author' : 'is-holding-reviewer') : '',
-      'is-clickable',
-    ].filter(Boolean).join(' ');
-    const stateBadge = isHolding
-      ? `<span class="design-token-tag ${isAuthor ? 'is-author-thinking' : 'is-reviewer-thinking'}">${isAuthor ? '构建思考中' : '评审思考中'} ${THINKING_DOTS_HTML}</span>`
-      : (isAuthor
-        ? ROLE_VISUAL_TABLE.author.miniBadge
-        : (revEntry && !revEntry.error
-          ? (revEntry.verdict === 'approve' ? '<span class="design-role-mini is-approved">已通过 ✓</span>' : '<span class="design-role-mini is-revise">需修订 ✗</span>')
-          : ROLE_VISUAL_TABLE.reviewer.miniBadge));
+  const membersHtml = memberItems.map((m) => {
+    const p = m.participant;
+    let stateBadge = ROLE_VISUAL_TABLE.reviewer.miniBadge;
+    if (m.badgeMode === 'author_thinking') {
+      stateBadge = `<span class="design-token-tag is-author-thinking">构建思考中 ${THINKING_DOTS_HTML}</span>`;
+    } else if (m.badgeMode === 'reviewer_thinking') {
+      stateBadge = `<span class="design-token-tag is-reviewer-thinking">评审思考中 ${THINKING_DOTS_HTML}</span>`;
+    } else if (m.badgeMode === 'author_idle') {
+      stateBadge = ROLE_VISUAL_TABLE.author.miniBadge;
+    } else if (m.badgeMode === 'reviewer_verdict' && m.verdictMeta) {
+      stateBadge = `<span class="design-role-mini ${m.verdictMeta.memberMiniCls}">${m.verdictMeta.memberMiniLabel}</span>`;
+    }
     return `
-      <button type="button" class="design-member-chip ${chipCls}" data-trace-pid="${esc(p.id)}" title="点击查看 ${esc(p.name)} 的全部轮次推理过程${convMap[p.id] ? `（已绑定原生会话 ${esc(convMap[p.id].slice(0, 8))}）` : ''}">
-        <span class="design-chip-icon">${isAuthor ? ICON_AUTHOR : ICON_REVIEWER}</span>
+      <button type="button" class="design-member-chip ${m.chipCls}" data-trace-pid="${esc(p.id)}" title="点击查看 ${esc(p.name)} 的全部轮次推理过程${m.convShortId ? `（已绑定原生会话 ${esc(m.convShortId)}）` : ''}">
+        <span class="design-chip-icon">${m.isAuthor ? ICON_AUTHOR : ICON_REVIEWER}</span>
         <span>${esc(p.name)}</span>
         <span class="design-model-tag">${esc(p.model)}</span>
         ${stateBadge}
@@ -815,35 +596,27 @@ export async function renderDesignView(container, proj, navHooks = {}) {
       showCreator = false;
       return true;
     }
-    if (provRes && !provRes.aborted) providers = extractEnabledProviders(provRes);
+    if (provRes && !provRes.aborted) providers = UiDesignSessionControlChip.extractProviders(provRes);
     if (listRes?.aborted || !isNavGuardCurrent(state, guard, { checkPanel: true }) || (state.projId || 'global') !== scopeProjectId) {
       return false;
     }
     designsError = '';
     designs = Array.isArray(listRes?.designs) ? listRes.designs : [];
-    if (draftParticipants.length < 3) draftParticipants = buildDefaultParticipants(providers);
-    const visibleDesigns = getVisibleDesigns();
-    if (pendingDesignId) {
-      const requestedDesignId = pendingDesignId;
-      pendingDesignId = '';
-      const requestedDesign = designs.find((d) => (
-        d.designId === requestedDesignId
-        && (!navHooks.projectId || d.projectId === navHooks.projectId)
-      ));
-      state.activeDesignId = requestedDesign?.designId || null;
-      designTargetError = requestedDesign
-        ? ''
-        : `指定设计已不存在${navHooks.projectId ? `：${resolveProjectName(navHooks.projectId)}` : ''}`;
-    } else if (state.activeDesignId && !designs.some((d) => d.designId === state.activeDesignId)) {
-      state.activeDesignId = null;
-      designTargetError = '当前设计已不存在';
-    } else if (statusFilter && !visibleDesigns.some((d) => d.designId === state.activeDesignId)) {
-      state.activeDesignId = visibleDesigns[0]?.designId || null;
-    } else if (!state.activeDesignId && visibleDesigns.length > 0 && !designTargetError) {
-      state.activeDesignId = visibleDesigns[0].designId;
-      designTargetError = '';
-    }
-    if (designs.length === 0 && !statusFilter && !pendingDesignId && !designTargetError) showCreator = true;
+    if (draftParticipants.length < 3) draftParticipants = UiDesignSessionControlChip.buildDefaultParticipants(providers);
+    const sel = UiDesignSessionControlChip.evaluateSelection({
+      designs,
+      activeDesignId: state.activeDesignId,
+      pendingDesignId,
+      navProjectId: navHooks.projectId || '',
+      navProjectName: navHooks.projectId ? resolveProjectName(navHooks.projectId) : '',
+      statusFilter,
+      designTargetError,
+      showCreator,
+    });
+    state.activeDesignId = sel.activeDesignId;
+    pendingDesignId = sel.pendingDesignId;
+    designTargetError = sel.designTargetError;
+    showCreator = sel.showCreator;
     return true;
   }
 
@@ -867,6 +640,10 @@ export async function renderDesignView(container, proj, navHooks = {}) {
     model: row.querySelector('.design-member-model-select')?.value || '',
     effort: row.querySelector('.design-member-effort-select')?.value || '',
   }));
+
+  function getVisibleDesigns() {
+    return UiDesignSessionControlChip.evaluateSelection({ designs, statusFilter }).visibleDesigns;
+  }
 
   function paint(force = false) {
     if (!isDesignScopeCurrent()) return;
@@ -933,10 +710,6 @@ export async function renderDesignView(container, proj, navHooks = {}) {
     if (!showCreator && activeSession && boundScrollEl && prevMainScroll > 0) boundScrollEl.scrollTop = prevMainScroll;
   }
 
-  function getVisibleDesigns() {
-    return statusFilter === 'waiting' ? designs.filter(isDesignWaitingHuman) : designs;
-  }
-
   async function submitCreate(autoStart) {
     const creatorForm = container.querySelector('#design-creator-form');
     if (!creatorForm) return;
@@ -994,7 +767,9 @@ export async function renderDesignView(container, proj, navHooks = {}) {
         showCreator = true;
         editingModels = false;
         await loadData(true);
-        if (draftParticipants.length < 3) draftParticipants = buildDefaultParticipants(providers);
+        if (draftParticipants.length < 3) {
+          draftParticipants = UiDesignSessionControlChip.buildDefaultParticipants(providers);
+        }
         paint(true);
       }],
       ['.design-session-item', (btn) => {
@@ -1029,15 +804,7 @@ export async function renderDesignView(container, proj, navHooks = {}) {
         }],
         ['#design-add-member-btn', () => {
           draftParticipants = readParticipantsFromContainer(creatorForm);
-          const nextIdx = draftParticipants.length;
-          const prov = providers[nextIdx % Math.max(1, providers.length)] || providers[0];
-          draftParticipants.push({
-            id: `agent-${nextIdx + 1}`,
-            name: `成员 ${String.fromCharCode(65 + (nextIdx % 26))}`,
-            providerId: prov?.id || 'rcc-responses',
-            model: getProviderModels(prov)[0] || '',
-            effort: '',
-          });
+          draftParticipants.push(UiDesignSessionControlChip.buildNextParticipant(providers, draftParticipants.length));
           paint(true);
         }],
         ['#design-ref-toggle-browser-btn', () => {
@@ -1107,17 +874,7 @@ export async function renderDesignView(container, proj, navHooks = {}) {
       ['[data-trace-pid]', (trigger) => {
         const pid = trigger.dataset.tracePid;
         const round = trigger.dataset.traceRound ? Number(trigger.dataset.traceRound) : null;
-        let latestTaskId = (isDesignRunning(activeSession) && activeSession.activeTicketHolderId === pid && activeSession.activeTaskId)
-          ? activeSession.activeTaskId
-          : null;
-        if (!latestTaskId) {
-          for (const r of (activeSession.rounds || []).slice().reverse()) {
-            if (round != null && r.round !== round) continue;
-            if (r.authorId === pid && r.authorTaskId) { latestTaskId = r.authorTaskId; break; }
-            const rev = (r.reviews || []).find((x) => x.reviewerId === pid && x.taskId);
-            if (rev?.taskId) { latestTaskId = rev.taskId; break; }
-          }
-        }
+        const latestTaskId = UiDesignSessionControlChip.resolveTraceTaskId(activeSession, pid, round);
         if (latestTaskId) void navHooks.openTrace?.(latestTaskId);
       }],
       ['#design-toggle-edit-models-btn, #design-toggle-edit-models-bar-btn', async () => {

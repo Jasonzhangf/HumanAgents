@@ -1,21 +1,12 @@
 /**
- * Views layer: sole owner of session navigation, task pills, event cards, and channel metadata.
- * Exports navigation, rendering, status, and incoming message projection helpers.
+ * Views layer: thin DOM/HTML shell for session navigation, task pills, event cards, and channel metadata.
+ * Pure decision and partitioning circuits live in `../../operators/session-stream-chips.js`.
  */
 
 import { abortInFlightNavigationReads, setActiveRouteBaseUrl } from '../../api/client.js';
 import { MAIN_TAB_PANELS, state, findCurrentSelection } from '../../state/store.js';
-import {
-  computeStatusSnapshot,
-  isActiveRunningStatus,
-  isAttentionTaskStatus,
-  isDesignMemberTask,
-  isMemoryBackgroundTask,
-  isHumanApprovalRequired,
-  isLiveSessionStatus,
-  selectTaskTreeStatus,
-} from '../../operators/status-selector.js';
-import { esc, formatOwnerLabel, renderRoleChipHtml } from '../../operators/task-tree.js';
+import { isHumanApprovalRequired } from '../../operators/status-selector.js';
+import { esc, renderRoleChipHtml } from '../../operators/task-tree.js';
 import { formatElapsed, renderMarkdown } from '../../operators/checkpoint-view.js';
 import {
   renderLastActivitySpanHtml,
@@ -25,11 +16,8 @@ import { captureFoldState, restoreFoldState } from '../../operators/fold-state.j
 import { captureScrollState, restoreScrollState } from '../../operators/scroll-preserve.js';
 import { captureWaitingInputFocus, restoreWaitingInputFocus } from './composer-bar.js';
 import {
-  isTaskActiveRun,
   isTaskRunning,
   isTaskRuntimeBusy,
-  isTaskWaitingOrBlocked,
-  isTaskQueued,
   isTaskSucceeded,
   isTaskBlocked,
   isTaskFailed,
@@ -44,6 +32,10 @@ import {
   resolveUiViewShell,
   TOP_DOCK_TAB_TABLE,
 } from '../../operators/ui-route-table.js';
+import {
+  UiSessionChannelAndDispatchChip,
+  UiTaskPillAndTopDockChip,
+} from '../../operators/session-stream-chips.js';
 
 export function currentNavLabel() {
   return deriveNavLabel(state);
@@ -86,53 +78,35 @@ export function renderNavBreadcrumbBar() {
 }
 
 export function renderEventCardHtml(m, focusClass, attrs) {
-  const card = m.data.eventCard || {};
-  const meta = resolveTaskStatusMeta(card.status || 'succeeded');
-  const statusMeta = {
-    cls: meta?.headerCls || 'is-succeeded',
-    label: meta?.headerText || '已完成',
-  };
-  const sourceLabel = card.sourceAgent ? formatOwnerLabel(card.sourceAgent) : '';
-  const taskId = card.taskId || m.data?.taskId || '';
-  const taskTitle = card.taskTitle || taskId;
-  const projId = card.projectId || state.projId || '';
-  const liveInProj = projId
-    ? (state.allTasks || []).filter((t) => t.projectId === projId && !isDesignMemberTask(t) && isActiveRunningStatus(t.status)).length
-    : 0;
-  const projectDone = Boolean(card.projectDone) && liveInProj === 0;
-  const projectPill = liveInProj > 0
-    ? `<span class="event-card-proj-pill is-running"><span class="pulse-dot"></span>推进中 · ${liveInProj} 个任务</span>`
-    : `<span class="event-card-proj-pill ${projectDone ? 'is-done' : 'is-open'}">${projectDone ? '项目已收口' : '项目进行中'}</span>`;
-  const taskLinkHtml = taskId
-    ? `<button type="button" class="event-card-task-link" data-enter-task="${esc(taskId)}" data-proj-id="${esc(projId)}">${esc(taskTitle)} ›</button>`
-    : (taskTitle ? `<span class="event-card-task-title">${esc(taskTitle)}</span>` : '');
-  const items = Array.isArray(card.items) ? card.items : [];
-  const bodyHtml = items.length > 0
-    ? `<div class="event-card-items">${items.map((it) => {
-        const itFail = String(it.status || '').toLowerCase() !== 'succeeded';
-        const itOwner = it.agentKey ? formatOwnerLabel(it.agentKey) : '';
-        return `<div class="event-card-item">
+  const plan = UiSessionChannelAndDispatchChip.evaluate({
+    message: m,
+    allTasks: state.allTasks || [],
+    fallbackProjectId: state.projId || '',
+  });
+  const ec = plan.eventCard;
+  const projectPill = ec.liveInProj > 0
+    ? `<span class="event-card-proj-pill is-running"><span class="pulse-dot"></span>推进中 · ${ec.liveInProj} 个任务</span>`
+    : `<span class="event-card-proj-pill ${ec.projectDone ? 'is-done' : 'is-open'}">${ec.projectDone ? '项目已收口' : '项目进行中'}</span>`;
+  const taskLinkHtml = ec.taskId
+    ? `<button type="button" class="event-card-task-link" data-enter-task="${esc(ec.taskId)}" data-proj-id="${esc(ec.projId)}">${esc(ec.taskTitle)} ›</button>`
+    : (ec.taskTitle ? `<span class="event-card-task-title">${esc(ec.taskTitle)}</span>` : '');
+  const bodyHtml = ec.items.length > 0
+    ? `<div class="event-card-items">${ec.items.map((it) => `<div class="event-card-item">
           <div class="event-card-item-head">
-            <span class="event-card-dot ${itFail ? 'is-failed' : 'is-succeeded'}"></span>
-            <button type="button" class="event-card-task-link" data-enter-task="${esc(it.taskId || '')}" data-agent-key="${esc(it.agentKey || '')}" data-proj-id="${esc(projId)}">${esc(it.title || it.taskId || '子任务')} ›</button>
-            ${itOwner ? `<span class="event-card-meta">${esc(itOwner)}</span>` : ''}
+            <span class="event-card-dot ${it.isFailed ? 'is-failed' : 'is-succeeded'}"></span>
+            <button type="button" class="event-card-task-link" data-enter-task="${esc(it.taskId)}" data-agent-key="${esc(it.agentKey)}" data-proj-id="${esc(ec.projId)}">${esc(it.title)} ›</button>
+            ${it.ownerLabel ? `<span class="event-card-meta">${esc(it.ownerLabel)}</span>` : ''}
           </div>
-          ${it.summary ? `<div class="event-card-item-summary md-body">${renderMarkdown(String(it.summary))}</div>` : ''}
-        </div>`;
-      }).join('')}</div>`
-    : `<div class="event-card-summary md-body">${renderMarkdown(String(card.summary || m.data?.content || ''))}</div>`;
-  const rawCardTs = m.ts || card.ts || m.data?.createdAt || '';
-  const cardTsDate = rawCardTs ? new Date(rawCardTs) : null;
-  const cardTimeLabel = (cardTsDate && !Number.isNaN(cardTsDate.getTime()))
-    ? `${String(cardTsDate.getMonth() + 1).padStart(2, '0')}-${String(cardTsDate.getDate()).padStart(2, '0')} ${String(cardTsDate.getHours()).padStart(2, '0')}:${String(cardTsDate.getMinutes()).padStart(2, '0')}`
-    : '';
-  return `<div class="msg event-card-msg ${statusMeta.cls}${focusClass}"${attrs}>
+          ${it.summary ? `<div class="event-card-item-summary md-body">${renderMarkdown(it.summary)}</div>` : ''}
+        </div>`).join('')}</div>`
+    : `<div class="event-card-summary md-body">${renderMarkdown(ec.summaryFallback)}</div>`;
+  return `<div class="msg event-card-msg ${ec.statusCls}${focusClass}"${attrs}>
     <div class="event-card-head">
       <div class="event-card-head-left">
-        <span class="event-card-status ${statusMeta.cls}">${statusMeta.label}</span>
-        ${sourceLabel ? `<span class="event-card-meta">来自 ${esc(sourceLabel)}</span>` : ''}
+        <span class="event-card-status ${ec.statusCls}">${ec.statusLabel}</span>
+        ${ec.sourceLabel ? `<span class="event-card-meta">来自 ${esc(ec.sourceLabel)}</span>` : ''}
         ${taskLinkHtml}
-        ${cardTimeLabel ? `<span class="msg-channel-time" title="${esc(rawCardTs)}">${esc(cardTimeLabel)}</span>` : ''}
+        ${ec.cardTimeLabel ? `<span class="msg-channel-time" title="${esc(ec.rawCardTs)}">${esc(ec.cardTimeLabel)}</span>` : ''}
       </div>
       ${projectPill}
     </div>
@@ -141,250 +115,46 @@ export function renderEventCardHtml(m, focusClass, attrs) {
 }
 
 export function resolveSourceMeta(rawSender) {
-  const key = String(rawSender || '').trim();
-  if (!key) return null;
-  for (const gp of (state.globalProjects || [])) {
-    const a = (gp.agents || []).find((x) => x.key === key);
-    if (a) {
-      const explicitAgent = (gp.agents || []).find((x) => x.role === 'ceo' || x.role === 'explicit') || a;
-      return {
-        wsName: gp.name || '全局总控处理中心',
-        projId: gp.id,
-        scopeType: 'global',
-        agentKey: a.key,
-        explicitAgentKey: explicitAgent.key,
-        agentName: a.name || formatOwnerLabel(a.key),
-      };
-    }
-  }
-  for (const ws of (state.workspaces || [])) {
-    for (const p of (ws.projects || [])) {
-      const explicitAgent = (p.agents || []).find((x) => x.role === 'explicit' || x.role === 'ceo');
-      const a = (p.agents || []).find((x) => x.key === key);
-      if (a) {
-        return {
-          wsName: ws.name || p.name || p.id,
-          projId: p.id,
-          scopeType: 'workspace',
-          agentKey: a.key,
-          explicitAgentKey: explicitAgent?.key || a.key,
-          agentName: a.name || formatOwnerLabel(a.key),
-        };
-      }
-      if (key.startsWith(`${p.id}:`)) {
-        return {
-          wsName: ws.name || p.name || p.id,
-          projId: p.id,
-          scopeType: 'workspace',
-          agentKey: key,
-          explicitAgentKey: explicitAgent?.key || key,
-          agentName: formatOwnerLabel(key),
-        };
-      }
-    }
-  }
-  return {
-    wsName: key.split(':')[0] || key,
-    projId: key.includes(':') ? key.split(':')[0] : '',
-    scopeType: 'workspace',
-    agentKey: '',
-    explicitAgentKey: '',
-    agentName: formatOwnerLabel(key),
-  };
+  return UiSessionChannelAndDispatchChip.resolveSourceMeta(rawSender, {
+    globalProjects: state.globalProjects || [],
+    workspaces: state.workspaces || [],
+  });
 }
 
 export function parseIncomingAgentMessage(rawContent) {
-  const src = String(rawContent || '').trimStart();
-  if (!src.startsWith('[来自 ')) return null;
-  const closeIdx = src.indexOf(']');
-  if (closeIdx <= 4) return null;
-  const headerInner = src.slice('[来自 '.length, closeIdx).trim();
-  const body = src.slice(closeIdx + 1).trimStart();
-  let rawSender = '';
-  let subject = '';
-  if (headerInner.includes(' · ')) {
-    const [left, ...rest] = headerInner.split(' · ');
-    rawSender = left.trim();
-    subject = rest.join(' · ').trim();
-  } else {
-    const parts = headerInner.split(/\s+/);
-    rawSender = (parts[0] || '').trim();
-    subject = parts.slice(1).join(' ').trim();
-  }
-  if (!rawSender) return null;
-  const meta = resolveSourceMeta(rawSender);
-  return { meta, subject, body };
+  return UiSessionChannelAndDispatchChip.parseIncoming(rawContent, {
+    globalProjects: state.globalProjects || [],
+    workspaces: state.workspaces || [],
+  });
 }
 
 export function classifyTaskDispatchSource(t, isImplicitView = false) {
-  const directive = String(t?.directive || '').trim();
-  const title = String(t?.title || '').trim();
-  const creator = String(t?.creatorId || '').trim();
-  if (
-    creator === 'auto-dispatch'
-    || directive.includes('来自 Bug 中心')
-    || directive.startsWith('[批量 Bug 派发清单')
-    || /^\[(BUG|FEAT)-\d+\]/i.test(title)
-  ) {
-    return {
-      label: creator === 'auto-dispatch' ? 'Bug 中心 · 自动派发' : 'Bug 中心派发',
-      isBugCenter: true,
-    };
-  }
-  if (t?.ticketId) {
-    return {
-      label: creator && creator !== 'user' ? `Ticket 派发 · ${formatOwnerLabel(creator)}` : 'Ticket 派发',
-      isBugCenter: false,
-    };
-  }
-  if (t?.parentTaskId) {
-    return {
-      label: `上级任务派发`,
-      isBugCenter: false,
-    };
-  }
-  if (creator && creator !== 'user') {
-    return {
-      label: isImplicitView ? `派发输入 · ${formatOwnerLabel(creator)}` : `外部派发 · ${formatOwnerLabel(creator)}`,
-      isBugCenter: false,
-    };
-  }
-  return {
-    label: isImplicitView ? '派发输入 · 显式 Agent' : '人类 · 任务派发',
-    isBugCenter: false,
-  };
+  return UiSessionChannelAndDispatchChip.classifyDispatch(t, isImplicitView);
 }
 
 export function resolveMessageChannelMeta(m, role) {
-  const { proj, agent } = findCurrentSelection();
-  const wsName = proj?.name ? String(proj.name).replace(/\s*项目$/, '') : '';
-  const selfName = agent?.name || (agent?.role === 'ceo' ? 'CEO' : '当前 Agent');
-  const selfLabel = wsName && agent?.role !== 'ceo' ? `${wsName} · ${selfName}` : selfName;
-  const rawChannel = String(m.data?.channel || m.data?.sourceChannel || m.data?.source || '').trim().toLowerCase();
-  const content = String(m.data?.content || '');
-
-  if (role === 'assistant') {
-    return {
-      side: 'left',
-      channel: m.data?.isTaskConclusion ? '任务结论' : '回复',
-      actor: selfLabel,
-      isBugCenter: false,
-    };
-  }
-  if (
-    rawChannel.includes('bug')
-    || rawChannel.includes('auto-dispatch')
-    || content.startsWith('[批量 Bug 派发清单')
-    || content.includes('来自 Bug 中心')
-  ) {
-    return {
-      side: 'right',
-      channel: rawChannel.includes('auto-dispatch') ? 'Bug 中心 · 自动派发' : 'Bug 中心派发',
-      actor: 'Bug 中心',
-      isBugCenter: true,
-    };
-  }
-  if (role === 'user') {
-    let channelLabel = '人类 · 控制台';
-    if (rawChannel.includes('qq') || content.startsWith('[QQ')) {
-      channelLabel = '人类 · QQ 通道';
-    } else if (rawChannel.includes('remote') || rawChannel.includes('cluster')) {
-      channelLabel = '人类 · 远端节点';
-    } else if (rawChannel.includes('cli') || rawChannel.includes('api')) {
-      channelLabel = '人类 · CLI / API';
-    } else if (rawChannel.includes('patrol') || rawChannel.includes('timer')) {
-      channelLabel = '定时巡检触发';
-    }
-    return {
-      side: 'right',
-      channel: channelLabel,
-      actor: '外部输入',
-      isBugCenter: false,
-    };
-  }
-  if (content.startsWith('[跨项目 Ticket')) {
-    return { side: 'right', channel: '跨项目 Ticket', actor: '外部回执', isBugCenter: false };
-  }
-  return { side: 'left', channel: '系统', actor: selfLabel, isBugCenter: false };
-}
-
-function isMemoryAgentTask(t) {
-  if (!t) return false;
-  if (t.taskCategory === 'memory_audit' || t.dispatchPurpose?.kind === 'memory_audit' || t.agentRole === 'memory') return true;
-  const key = t.agentKey;
-  if (!key) return false;
-  for (const p of (state.globalProjects || [])) {
-    if ((p.agents || []).some((a) => a.key === key && a.role === 'memory')) return true;
-  }
-  for (const w of (state.workspaces || [])) {
-    for (const p of (w.projects || [])) {
-      if ((p.agents || []).some((a) => a.key === key && a.role === 'memory')) return true;
-    }
-  }
-  return false;
-}
-
-function isHumanAttentionTask(t) {
-  if (!t || isMemoryAgentTask(t)) return false;
-  return isHumanApprovalRequired(t);
+  return UiSessionChannelAndDispatchChip.resolveChannel(m, role, findCurrentSelection());
 }
 
 export function collectUserFacingScopedTasks(agent, proj, excludeIds = new Set()) {
-  const isUserFacing = Boolean(agent && (agent.role === 'explicit' || agent.role === 'ceo'));
-  if (!isUserFacing) {
-    return { relayedApprovals: [], delegatedLiveTasks: [], allScopedTasks: [] };
-  }
-  const snap = computeStatusSnapshot(
-    state.allTasks,
-    state.globalProjects,
-    state.workspaces,
-    state.authoritativeProjection,
-  );
-  const agentActive = snap.agentActiveTasks.get(agent.key) || [];
-  const projectScoped = proj?.id ? (snap.projectTasks.get(proj.id) || []) : [];
-
-  const relayedApprovals = [];
-  const relayedIds = new Set();
-  for (const t of agentActive) {
-    if (!t || t.archived || excludeIds.has(t.taskId) || relayedIds.has(t.taskId)) continue;
-    if (!isHumanAttentionTask(t)) continue;
-    relayedIds.add(t.taskId);
-    relayedApprovals.push(t);
-  }
-
-  const delegatedCandidates = [];
-  const seenDelegated = new Set();
-  const pushDelegated = (t) => {
-    if (!t || t.archived) return;
-    if (isDesignMemberTask(t) || isMemoryBackgroundTask(t)) return;
-    if (excludeIds.has(t.taskId) || relayedIds.has(t.taskId) || seenDelegated.has(t.taskId)) return;
-    if (!isActiveRunningStatus(t.status)) return;
-    seenDelegated.add(t.taskId);
-    delegatedCandidates.push(t);
-  };
-  for (const t of projectScoped) pushDelegated(t);
-  for (const t of state.allTasks || []) {
-    if (t && !t.archived && t.creatorId === agent.key && isLiveSessionStatus(t.status)) {
-      pushDelegated(t);
-    }
-  }
-
-  const renderedLiveIds = new Set([...excludeIds, ...relayedIds, ...seenDelegated]);
-  const delegatedLiveTasks = delegatedCandidates.filter(
-    (t) => !t.parentTaskId || !renderedLiveIds.has(t.parentTaskId),
-  );
-
-  const allScopedMap = new Map();
-  for (const t of projectScoped) if (t?.taskId) allScopedMap.set(t.taskId, t);
-  for (const t of agentActive) if (t?.taskId) allScopedMap.set(t.taskId, t);
-  for (const t of delegatedCandidates) if (t?.taskId) allScopedMap.set(t.taskId, t);
-
-  return {
-    relayedApprovals,
-    delegatedLiveTasks,
-    allScopedTasks: Array.from(allScopedMap.values()),
-  };
+  return UiTaskPillAndTopDockChip.collectScopedTasks({
+    agent,
+    proj,
+    allTasks: state.allTasks,
+    globalProjects: state.globalProjects,
+    workspaces: state.workspaces,
+    authoritativeProjection: state.authoritativeProjection,
+    excludeIds,
+  });
 }
+
+function renderTaskStatusDotHtml(t) {
+  if (isTaskRuntimeBusy(t)) return '<span class="pulse-dot"></span>';
+  if (isTaskSucceeded(t)) return '<span class="step-dot done"></span>';
+  if (isTaskBlocked(t) || isTaskFailed(t)) return '<span class="step-dot fail"></span>';
+  return '<span class="step-dot"></span>';
+}
+
 export function renderTaskPills(taskPillBarEl) {
   if (!taskPillBarEl) return;
   const { proj, agent } = findCurrentSelection();
@@ -400,26 +170,21 @@ export function renderTaskPills(taskPillBarEl) {
     return;
   }
   if (surface.showTopDockBar && !surface.showTopTaskPillBar) {
-    const { relayedApprovals, delegatedLiveTasks, allScopedTasks } = proj
-      ? collectUserFacingScopedTasks(agent, proj)
-      : { relayedApprovals: [], delegatedLiveTasks: [], allScopedTasks: [] };
-    const mergedMap = new Map();
-    for (const t of state.tasks || []) if (t?.taskId && !isDesignMemberTask(t)) mergedMap.set(t.taskId, t);
-    for (const t of allScopedTasks || []) if (t?.taskId && !isDesignMemberTask(t) && !mergedMap.has(t.taskId)) mergedMap.set(t.taskId, t);
-    const scopedList = Array.from(mergedMap.values()).sort(
-      (a, b) => (Date.parse(b.updatedAt || b.createdAt || '') || 0) - (Date.parse(a.updatedAt || a.createdAt || '') || 0),
-    );
-    const liveScoped = scopedList.filter((t) => isLiveSessionStatus(t.status));
-    const waitingItems = relayedApprovals.length > 0
-      ? relayedApprovals
-      : liveScoped.filter((t) => isHumanApprovalRequired(t));
-    const runningItems = liveScoped.filter((t) => !isHumanApprovalRequired(t) && isActiveRunningStatus(t.status));
-    const queuedItems = liveScoped.filter((t) => !isHumanApprovalRequired(t) && isTaskQueued(t));
-    const openTab = TOP_DOCK_TAB_TABLE.some((t) => t.id === state.openTopDockTab) ? state.openTopDockTab : null;
+    const dockPlan = UiTaskPillAndTopDockChip.evaluateTopDock({
+      agent,
+      proj,
+      tasks: state.tasks || [],
+      allTasks: state.allTasks || [],
+      globalProjects: state.globalProjects || [],
+      workspaces: state.workspaces || [],
+      authoritativeProjection: state.authoritativeProjection,
+      openTopDockTab: state.openTopDockTab,
+      tabTable: TOP_DOCK_TAB_TABLE,
+    });
     const renderDockRow = (t) => {
       const stage = t.semanticStage || resolveTaskStatusMeta(t.status)?.headerText || t.status;
       const lastAct = isTaskRuntimeBusy(t)
-        ? renderLastActivitySpanHtml(t, state.allTasks || scopedList, { prefix: '最近执行 ', compact: true })
+        ? renderLastActivitySpanHtml(t, state.allTasks || dockPlan.scopedList, { prefix: '最近执行 ', compact: true })
         : '';
       const dot = isTaskRunning(t)
         ? '<span class="pulse-dot"></span>'
@@ -439,40 +204,23 @@ export function renderTaskPills(taskPillBarEl) {
         </span>
       </button>`;
     };
-    const tasksBtnMeta = liveScoped.length > 0 ? `进行 ${liveScoped.length}` : `${scopedList.length}`;
-    const boardParts = [];
-    if (runningItems.length > 0) boardParts.push(`运行 ${runningItems.length}`);
-    if (waitingItems.length > 0) boardParts.push(`待审 ${waitingItems.length}`);
-    if (boardParts.length === 0 && delegatedLiveTasks.length > 0) boardParts.push(`活跃 ${delegatedLiveTasks.length}`);
-    const boardBtnMeta = boardParts.length > 0 ? boardParts.join(' · ') : '空闲';
-    const btnsHtml = TOP_DOCK_TAB_TABLE.map((tab) => {
-      const isOpen = openTab === tab.id;
-      const metaText = tab.id === 'tasks' ? tasksBtnMeta : boardBtnMeta;
-      const hasAlert = tab.id === 'board' && waitingItems.length > 0;
-      return `<button type="button" class="top-dock-btn${isOpen ? ' is-open' : ''}${hasAlert ? ' is-alert' : ''}" data-top-dock-toggle="${esc(tab.id)}">
+    const btnsHtml = dockPlan.tabButtons.map((tab) => `<button type="button" class="top-dock-btn${tab.isOpen ? ' is-open' : ''}${tab.hasAlert ? ' is-alert' : ''}" data-top-dock-toggle="${esc(tab.id)}">
         <span class="top-dock-label">${esc(tab.label)}</span>
-        <span class="top-dock-meta">${esc(metaText)}</span>
-        <span class="task-pill-caret">${isOpen ? '▴' : '▾'}</span>
-      </button>`;
-    }).join('');
+        <span class="top-dock-meta">${esc(tab.metaText)}</span>
+        <span class="task-pill-caret">${tab.isOpen ? '▴' : '▾'}</span>
+      </button>`).join('');
     let popoverHtml = '';
-    if (openTab === 'tasks') {
-      const rows = scopedList.slice(0, 24);
+    if (dockPlan.openTab === 'tasks') {
       popoverHtml = `<div class="task-pill-popover top-dock-popover" data-top-dock-popover="tasks">
         <div class="top-dock-popover-head">
-          <span class="pill-popover-label">任务列表（共 ${scopedList.length} 项 · 点击进入对应会话）</span>
+          <span class="pill-popover-label">任务列表（共 ${dockPlan.scopedList.length} 项 · 点击进入对应会话）</span>
           <button type="button" class="subtle-btn" data-top-dock-close="1">收起</button>
         </div>
         <div class="pill-children-list">
-          ${rows.length > 0 ? rows.map(renderDockRow).join('') : `<div class="muted" style="font-size:12px;padding:6px 2px;">${esc(TOP_DOCK_TAB_TABLE[0].emptyText)}</div>`}
+          ${dockPlan.tasksRows.length > 0 ? dockPlan.tasksRows.map(renderDockRow).join('') : `<div class="muted" style="font-size:12px;padding:6px 2px;">${esc(TOP_DOCK_TAB_TABLE[0].emptyText)}</div>`}
         </div>
       </div>`;
-    } else if (openTab === 'board') {
-      const lanes = [
-        { title: `待审批 / 阻塞 (${waitingItems.length})`, items: waitingItems },
-        { title: `正在运行 (${runningItems.length})`, items: runningItems },
-        { title: `排队待执行 (${queuedItems.length})`, items: queuedItems },
-      ].filter((l) => l.items.length > 0);
+    } else if (dockPlan.openTab === 'board') {
       popoverHtml = `<div class="task-pill-popover top-dock-popover" data-top-dock-popover="board">
         <div class="top-dock-popover-head">
           <span class="pill-popover-label">Board 概览 · 点击进入对应任务</span>
@@ -481,10 +229,10 @@ export function renderTaskPills(taskPillBarEl) {
             <button type="button" class="subtle-btn" data-top-dock-close="1">收起</button>
           </div>
         </div>
-        ${lanes.length > 0
-          ? lanes.map((lane) => `<div class="pill-children-section">
+        ${dockPlan.boardLanes.length > 0
+          ? dockPlan.boardLanes.map((lane) => `<div class="pill-children-section">
               <div class="pill-children-head">${esc(lane.title)}</div>
-              <div class="pill-children-list">${lane.items.slice(0, 12).map(renderDockRow).join('')}</div>
+              <div class="pill-children-list">${lane.items.map(renderDockRow).join('')}</div>
             </div>`).join('')
           : `<div class="muted" style="font-size:12px;padding:6px 2px;">${esc(TOP_DOCK_TAB_TABLE[1].emptyText)}</div>`}
       </div>`;
@@ -496,159 +244,59 @@ export function renderTaskPills(taskPillBarEl) {
     }
     return;
   }
-  const isImplicitView = Boolean(agent && agent.role === 'implicit');
-  const isUserFacingAgent = Boolean(agent && (agent.role === 'explicit' || agent.role === 'ceo'));
-  const isLiveStatus = isLiveSessionStatus;
-  const allById = new Map();
-  for (const t of state.allTasks || []) allById.set(t.taskId, t);
-  for (const t of state.tasks || []) allById.set(t.taskId, t);
 
-  let scopedTasks = (state.tasks || []).filter((t) => !isDesignMemberTask(t));
-  const isTaskFocused = Boolean(state.viewMode === 'agent' && isImplicitView && state.selectedTaskId);
-  if (isTaskFocused) {
-    const focusSet = new Set([state.selectedTaskId]);
-    let grew = true;
-    while (grew) {
-      grew = false;
-      for (const t of allById.values()) {
-        if (t.parentTaskId && focusSet.has(t.parentTaskId) && !focusSet.has(t.taskId)) {
-          focusSet.add(t.taskId);
-          grew = true;
-        }
-      }
-    }
-    scopedTasks = Array.from(focusSet).map((id) => allById.get(id)).filter((t) => t && !isDesignMemberTask(t));
-  } else if (isUserFacingAgent && proj) {
-    const { allScopedTasks } = collectUserFacingScopedTasks(agent, proj);
-    const mergedMap = new Map();
-    for (const t of scopedTasks) if (t?.taskId && !isDesignMemberTask(t)) mergedMap.set(t.taskId, t);
-    for (const t of allScopedTasks) if (t?.taskId && !isDesignMemberTask(t) && !mergedMap.has(t.taskId)) mergedMap.set(t.taskId, t);
-    scopedTasks = Array.from(mergedMap.values());
-  }
+  const isCompactSpace = typeof window !== 'undefined' && (window.innerWidth <= 1120 || window.innerHeight <= 820);
+  const pillPlan = UiTaskPillAndTopDockChip.evaluate({
+    agent,
+    proj,
+    viewMode: state.viewMode,
+    selectedTaskId: state.selectedTaskId,
+    tasks: state.tasks || [],
+    allTasks: state.allTasks || [],
+    globalProjects: state.globalProjects || [],
+    workspaces: state.workspaces || [],
+    authoritativeProjection: state.authoritativeProjection,
+    isCompactSpace,
+    taskPillBarExpanded: state.taskPillBarExpanded,
+    openPillTaskId: state.openPillTaskId,
+  });
 
-  const scopedById = new Map(scopedTasks.map((t) => [t.taskId, t]));
-  const childrenByParent = new Map();
-  for (const t of allById.values()) {
-    if (!t.parentTaskId) continue;
-    if (isTaskFocused && !scopedById.has(t.taskId)) continue;
-    if (!childrenByParent.has(t.parentTaskId)) childrenByParent.set(t.parentTaskId, []);
-    childrenByParent.get(t.parentTaskId).push(t);
-  }
-
-  const findRootTask = (task) => {
-    let cur = task;
-    const seen = new Set([cur.taskId]);
-    while (cur.parentTaskId && !seen.has(cur.parentTaskId)) {
-      const parent = scopedById.get(cur.parentTaskId) || (!isTaskFocused ? allById.get(cur.parentTaskId) : null);
-      if (!parent) break;
-      seen.add(parent.taskId);
-      cur = parent;
-    }
-    return cur;
-  };
-
-  const collectDescendants = (parentId, depth = 0, out = [], seen = new Set([parentId])) => {
-    const kids = (childrenByParent.get(parentId) || []).slice().sort((a, b) => {
-      const aLive = isLiveStatus(a.status) ? 0 : 1;
-      const bLive = isLiveStatus(b.status) ? 0 : 1;
-      if (aLive !== bLive) return aLive - bLive;
-      return String(a.createdAt || '').localeCompare(String(b.createdAt || ''));
-    });
-    for (const child of kids) {
-      if (seen.has(child.taskId)) continue;
-      seen.add(child.taskId);
-      out.push({ task: child, depth });
-      collectDescendants(child.taskId, depth + 1, out, seen);
-    }
-    return out;
-  };
-
-  const liveTasks = scopedTasks.filter((t) => isLiveStatus(t.status));
-  const rootOrder = [];
-  const rootSeen = new Set();
-  for (const t of liveTasks) {
-    const root = findRootTask(t);
-    if (!rootSeen.has(root.taskId)) {
-      rootSeen.add(root.taskId);
-      rootOrder.push(root);
-    }
-  }
-  const visibleRoots = rootOrder.slice(0, 6);
-  if (visibleRoots.length === 0) {
+  if (pillPlan.mode === 'empty') {
     taskPillBarEl.innerHTML = '';
     return;
   }
-
-  const isCompactSpace = typeof window !== 'undefined' && (window.innerWidth <= 1120 || window.innerHeight <= 820);
-  if (isCompactSpace && visibleRoots.length > 1 && !state.taskPillBarExpanded && !state.openPillTaskId) {
-    let runningCnt = 0;
-    let queuedCnt = 0;
-    let blockedCnt = 0;
-    for (const root of visibleRoots) {
-      const descendants = collectDescendants(root.taskId);
-      const hasBusyDescendant = descendants.some((d) => isTaskRuntimeBusy(d.task));
-      if (isTaskRuntimeBusy(root) || hasBusyDescendant) runningCnt += 1;
-      else if (isTaskWaitingOrBlocked(root)) blockedCnt += 1;
-      else queuedCnt += 1;
-    }
-    const parts = [];
-    if (runningCnt > 0) parts.push(`执行中 ${runningCnt}`);
-    if (queuedCnt > 0) parts.push(`排队 ${queuedCnt}`);
-    if (blockedCnt > 0) parts.push(`待协调 ${blockedCnt}`);
-    const summaryDotHtml = runningCnt > 0 ? '<span class="pulse-dot"></span>' : '<span class="step-dot"></span>';
-    const summaryHtml = `<button type="button" class="task-pill task-pill-summary-btn" data-pill-bar-toggle="1" title="点击展开全部 ${visibleRoots.length} 条在途任务（会自动收起其他占空间面板）">${summaryDotHtml}<span>在途任务 (${visibleRoots.length})</span><span class="muted">${esc(parts.join(' · '))}</span><span class="task-pill-caret">展开 ▾</span></button>`;
+  if (pillPlan.mode === 'compact_summary') {
+    const summaryDotHtml = pillPlan.runningCnt > 0 ? '<span class="pulse-dot"></span>' : '<span class="step-dot"></span>';
+    const summaryHtml = `<button type="button" class="task-pill task-pill-summary-btn" data-pill-bar-toggle="1" title="点击展开全部 ${pillPlan.visibleRoots.length} 条在途任务（会自动收起其他占空间面板）">${summaryDotHtml}<span>在途任务 (${pillPlan.visibleRoots.length})</span><span class="muted">${esc(pillPlan.summaryParts.join(' · '))}</span><span class="task-pill-caret">展开 ▾</span></button>`;
     if (taskPillBarEl.dataset.lastPillHtml === summaryHtml) return;
     taskPillBarEl.dataset.lastPillHtml = summaryHtml;
     taskPillBarEl.innerHTML = summaryHtml;
     return;
   }
 
-  const collapseToggleHtml = (isCompactSpace && visibleRoots.length > 1)
-    ? `<button type="button" class="task-pill task-pill-collapse-btn" data-pill-bar-toggle="1" title="收起任务胶囊，留出更多正文阅读空间">收起 ▴</button>`
+  const collapseToggleHtml = pillPlan.showCollapseToggle
+    ? '<button type="button" class="task-pill task-pill-collapse-btn" data-pill-bar-toggle="1" title="收起任务胶囊，留出更多正文阅读空间">收起 ▴</button>'
     : '';
-
-  const allTaskList = Array.from(allById.values());
-  const pillsHtml = visibleRoots.map((root) => {
-    const descendants = collectDescendants(root.taskId);
-    const liveDescendants = descendants.filter((d) => isLiveStatus(d.task.status));
-    const treeStatus = selectTaskTreeStatus(root, allTaskList);
-    const hasRunning = treeStatus.isLive;
-    const busyDescendant = liveDescendants.find((d) => isTaskRuntimeBusy(d.task))?.task || null;
-    const hasBusyNode = isTaskRuntimeBusy(root) || Boolean(busyDescendant);
-    const hasBlocked = isTaskBlocked(treeStatus.effectiveStatus);
-    const dot = hasBusyNode
+  const allTaskList = pillPlan.allTaskList;
+  const pillsHtml = pillPlan.pillItems.map((item) => {
+    const dot = item.hasBusyNode
       ? '<span class="pulse-dot"></span>'
-      : (hasBlocked ? '<span class="step-dot fail"></span>' : '<span class="step-dot"></span>');
-    const activeTimerAnchor = isTaskRuntimeBusy(root)
-      ? root.createdAt
-      : (busyDescendant ? (busyDescendant.updatedAt || busyDescendant.createdAt) : '');
-    const timer = hasBusyNode && activeTimerAnchor
-      ? `<span class="live-timer" data-started-at="${esc(activeTimerAnchor)}">${formatElapsed(activeTimerAnchor)}</span>`
+      : (item.hasBlocked ? '<span class="step-dot fail"></span>' : '<span class="step-dot"></span>');
+    const timer = item.hasBusyNode && item.activeTimerAnchor
+      ? `<span class="live-timer" data-started-at="${esc(item.activeTimerAnchor)}">${formatElapsed(item.activeTimerAnchor)}</span>`
       : '';
-    const lastActPill = hasBusyNode
-      ? renderLastActivitySpanHtml(root, allTaskList, { prefix: '最近 ', compact: true })
+    const lastActPill = item.hasBusyNode
+      ? renderLastActivitySpanHtml(item.root, allTaskList, { prefix: '最近 ', compact: true })
       : '';
-    const stallPill = hasRunning ? renderStallBadgeHtml(root, allTaskList) : '';
-    const ownerLabel = formatOwnerLabel(root.currentOwner || root.agentKey);
-    const roleTag = root.subagentRole ? `[${root.subagentRole}] ` : `[${ownerLabel}] `;
-    const shortTitle = root.title.length > 16 ? `${root.title.slice(0, 16)}…` : root.title;
-    const isOpen = state.openPillTaskId === root.taskId;
-    const childBadge = descendants.length > 0
-      ? `<span class="task-pill-badge">${liveDescendants.length > 0 && liveDescendants.length < descendants.length ? `${liveDescendants.length}/${descendants.length}` : descendants.length} 子任务</span>`
+    const stallPill = item.hasRunning ? renderStallBadgeHtml(item.root, allTaskList) : '';
+    const childBadge = item.childBadgeText
+      ? `<span class="task-pill-badge">${esc(item.childBadgeText)}</span>`
       : '';
-    const caret = `<span class="task-pill-caret">${isOpen ? '▴' : '▾'}</span>`;
-    const hasRunningDescendant = liveDescendants.some((d) => isTaskRunning(d.task));
-    const pillStageText = hasRunning
-      ? (isTaskQueued(root) && !hasRunningDescendant
-        ? '排队待执行'
-        : (treeStatus.executionPhase?.label || '执行中'))
-      : (resolveTaskStatusMeta(treeStatus.effectiveStatus)?.headerText || root.semanticStage || root.status);
-    return `<button type="button" class="task-pill ${esc(treeStatus.effectiveStatus)}${isOpen ? ' is-open' : ''}" data-pill-task="${esc(root.taskId)}">${dot}<span>${esc(roleTag)}${esc(shortTitle)}</span>${childBadge}<span class="muted">${esc(pillStageText)}</span>${stallPill}${lastActPill}${timer}${caret}</button>`;
+    const caret = `<span class="task-pill-caret">${item.isOpen ? '▴' : '▾'}</span>`;
+    return `<button type="button" class="task-pill ${esc(item.treeStatus.effectiveStatus)}${item.isOpen ? ' is-open' : ''}" data-pill-task="${esc(item.root.taskId)}">${dot}<span>${esc(item.roleTag)}${esc(item.shortTitle)}</span>${childBadge}<span class="muted">${esc(item.pillStageText)}</span>${stallPill}${lastActPill}${timer}${caret}</button>`;
   }).join('');
 
-  const openTask = state.openPillTaskId
-    ? (visibleRoots.find((t) => t.taskId === state.openPillTaskId) || allById.get(state.openPillTaskId) || null)
-    : null;
+  const openTask = pillPlan.openTask;
   const prevPopover = taskPillBarEl.querySelector('.task-pill-popover');
   const isSameOpen = Boolean(openTask && prevPopover && prevPopover.getAttribute('data-popover-task') === openTask.taskId);
   const prevScrollTop = prevPopover ? prevPopover.scrollTop : 0;
@@ -656,18 +304,11 @@ export function renderTaskPills(taskPillBarEl) {
 
   let popoverHtml = '';
   if (openTask) {
-    const descendants = collectDescendants(openTask.taskId);
-    const renderStatusDot = (t) => (isTaskRuntimeBusy(t)
-      ? '<span class="pulse-dot"></span>'
-      : (isTaskSucceeded(t)
-        ? '<span class="step-dot done"></span>'
-        : ((isTaskBlocked(t) || isTaskFailed(t))
-          ? '<span class="step-dot fail"></span>'
-          : '<span class="step-dot"></span>')));
+    const descendants = pillPlan.openTaskDescendants;
     const parentRowHtml = `
       <button type="button" class="pill-task-row pill-parent-row" data-open-drawer-task="${esc(openTask.taskId)}">
         <span class="pill-row-main">
-          ${renderStatusDot(openTask)}
+          ${renderTaskStatusDotHtml(openTask)}
           ${renderRoleChipHtml(openTask)}
           <span class="pill-row-title">${esc(openTask.title)}</span>
         </span>
@@ -687,10 +328,12 @@ export function renderTaskPills(taskPillBarEl) {
               const cLastAct = isTaskRuntimeBusy(child)
                 ? renderLastActivitySpanHtml(child, allTaskList, { prefix: '最近 ', compact: true })
                 : '';
-              const indentStyle = depth > 0 ? ` style="margin-left:${Math.min(depth, 3) * 14}px"` : '';
+              const indentStyle = depth > 0
+                ? ` style="margin-left:${Math.min(depth, pillPlan.maxIndentDepth) * pillPlan.indentStepPx}px"`
+                : '';
               return `<button type="button" class="pill-task-row pill-child-row status-${esc(child.status)}" data-open-drawer-task="${esc(child.taskId)}"${indentStyle}>
                 <span class="pill-row-main">
-                  ${renderStatusDot(child)}
+                  ${renderTaskStatusDotHtml(child)}
                   ${renderRoleChipHtml(child)}
                   <span class="pill-row-title">${esc(child.title)}</span>
                 </span>
@@ -704,7 +347,7 @@ export function renderTaskPills(taskPillBarEl) {
             }).join('')}
           </div>
         </div>`
-      : `<div class="pill-empty-children muted">当前无子任务，点击上方父任务进入会话</div>`;
+      : '<div class="pill-empty-children muted">当前无子任务，点击上方父任务进入会话</div>';
     popoverHtml = `<div class="task-pill-popover" data-popover-task="${esc(openTask.taskId)}">
       <div class="pill-popover-label">父任务</div>
       ${parentRowHtml}
@@ -713,9 +356,7 @@ export function renderTaskPills(taskPillBarEl) {
   }
 
   const nextPillHtml = collapseToggleHtml + pillsHtml + popoverHtml;
-  if (taskPillBarEl.dataset.lastPillHtml === nextPillHtml) {
-    return;
-  }
+  if (taskPillBarEl.dataset.lastPillHtml === nextPillHtml) return;
   const pillFocus = captureWaitingInputFocus(taskPillBarEl);
   const pillFolds = captureFoldState(taskPillBarEl);
   const pillScroll = captureScrollState(taskPillBarEl);
@@ -726,11 +367,7 @@ export function renderTaskPills(taskPillBarEl) {
   restoreWaitingInputFocus(taskPillBarEl, pillFocus);
   const newPopover = taskPillBarEl.querySelector('.task-pill-popover');
   if (newPopover) {
-    if (isSameOpen || pillFocus) {
-      newPopover.scrollTop = prevScrollTop;
-    } else {
-      newPopover.scrollTop = 0;
-    }
+    newPopover.scrollTop = (isSameOpen || pillFocus) ? prevScrollTop : 0;
     newPopover.addEventListener('scroll', () => {
       state.pillStickToBottom = (newPopover.scrollHeight - newPopover.scrollTop - newPopover.clientHeight) < 40;
     });
