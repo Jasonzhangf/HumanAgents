@@ -1323,6 +1323,222 @@ pub fn s10_provider_congestion_feedback(
     )
 }
 
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct NormalizedSingleTurnEndpoint {
+    pub base_url: String,
+    pub agy_marker: Option<(String, Option<String>)>,
+    pub has_http_scheme: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum SingleTurnTransportRoute {
+    AgyCli {
+        prompt_mode: String,
+        effort: Option<String>,
+    },
+    HttpCodec,
+    RejectInvalidEndpoint {
+        reason: String,
+    },
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum SingleTurnTransportKind {
+    AgyCli,
+    HttpCodec,
+    RejectInvalidEndpoint,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct SingleTurnTransportRule {
+    pub is_agy_marker: bool,
+    pub has_http_scheme: Option<bool>,
+    kind: SingleTurnTransportKind,
+}
+
+// @table:decisions object=SingleTurnTransport module=s10_provider_routing
+pub const SINGLE_TURN_TRANSPORT_TABLE: &[SingleTurnTransportRule] = &[
+    SingleTurnTransportRule {
+        is_agy_marker: true,
+        has_http_scheme: None,
+        kind: SingleTurnTransportKind::AgyCli,
+    },
+    SingleTurnTransportRule {
+        is_agy_marker: false,
+        has_http_scheme: Some(true),
+        kind: SingleTurnTransportKind::HttpCodec,
+    },
+    SingleTurnTransportRule {
+        is_agy_marker: false,
+        has_http_scheme: Some(false),
+        kind: SingleTurnTransportKind::RejectInvalidEndpoint,
+    },
+];
+
+fn normalize_single_turn_endpoint(
+    _ctx: &(),
+    raw_base_url: String,
+) -> Result<NormalizedSingleTurnEndpoint, String> {
+    let trimmed = raw_base_url.trim().to_string();
+    let agy_marker = crate::stream_fold_op::parse_agy_endpoint_marker(&trimmed);
+    let has_http_scheme = trimmed.starts_with("http://") || trimmed.starts_with("https://");
+    Ok(NormalizedSingleTurnEndpoint {
+        base_url: trimmed,
+        agy_marker,
+        has_http_scheme,
+    })
+}
+
+fn adjudicate_single_turn_transport(
+    _ctx: &(),
+    norm: NormalizedSingleTurnEndpoint,
+) -> Result<SingleTurnTransportRoute, String> {
+    let is_agy_marker = norm.agy_marker.is_some();
+    let m = |opt: Option<bool>, actual: bool| opt.is_none_or(|v| v == actual);
+    let rule = appsdk_table_engine::find_rule(SINGLE_TURN_TRANSPORT_TABLE, |r| {
+        r.is_agy_marker == is_agy_marker && m(r.has_http_scheme, norm.has_http_scheme)
+    })
+    .map_err(|code| format!("SINGLE_TURN_TRANSPORT_TABLE conflict: {code}"))?
+    .ok_or_else(|| "SINGLE_TURN_TRANSPORT_TABLE missing rule".to_string())?;
+
+    Ok(match rule.kind {
+        SingleTurnTransportKind::AgyCli => {
+            let (prompt_mode, effort) = norm.agy_marker.expect("is_agy_marker guarantees Some");
+            SingleTurnTransportRoute::AgyCli {
+                prompt_mode,
+                effort,
+            }
+        }
+        SingleTurnTransportKind::HttpCodec => SingleTurnTransportRoute::HttpCodec,
+        SingleTurnTransportKind::RejectInvalidEndpoint => {
+            let shown = if norm.base_url.is_empty() {
+                "<empty>"
+            } else {
+                norm.base_url.as_str()
+            };
+            SingleTurnTransportRoute::RejectInvalidEndpoint {
+                reason: format!("Provider baseUrl 无效或缺少协议前缀: {shown}"),
+            }
+        }
+    })
+}
+
+/// Pure compile-time-typed S10 single-turn transport routing chip (`agy://` vs HTTP codec vs invalid scheme).
+#[compile_chips(typed)]
+pub fn s10_single_turn_transport(
+) -> impl CompositeChip<(), String, SingleTurnTransportRoute> {
+    StaticChain::bind_chips(
+        "S10SingleTurnTransport",
+        "single_turn_base_url",
+        "single_turn_transport_route",
+        [
+            Chip::new(
+                "NormalizeSingleTurnEndpoint",
+                "single_turn_base_url",
+                "normalized_single_turn_endpoint",
+                Effect::Pure,
+                normalize_single_turn_endpoint,
+            ),
+            Chip::new(
+                "AdjudicateSingleTurnTransport",
+                "normalized_single_turn_endpoint",
+                "single_turn_transport_route",
+                Effect::Pure,
+                adjudicate_single_turn_transport,
+            ),
+        ],
+    )
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct PrimaryTurnEntryRequest {
+    pub primary_resolved_ok: bool,
+    pub is_design_pinned: bool,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum PrimaryTurnEntryAction {
+    /// Always enter the turn on the primary provider; transient failover is ephemeral
+    /// and must never skip or forget primary on subsequent turns or restarts.
+    UseResolvedPrimary,
+    FallbackOnPrimaryUnavailable,
+    FailDesignPinnedUnavailable,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct PrimaryTurnEntryRule {
+    pub primary_resolved_ok: bool,
+    pub is_design_pinned: Option<bool>,
+    pub action: PrimaryTurnEntryAction,
+}
+
+// @table:decisions object=PrimaryTurnEntryPolicy module=s10_provider_routing
+pub const PRIMARY_TURN_ENTRY_POLICY_TABLE: &[PrimaryTurnEntryRule] = &[
+    PrimaryTurnEntryRule {
+        primary_resolved_ok: true,
+        is_design_pinned: None,
+        action: PrimaryTurnEntryAction::UseResolvedPrimary,
+    },
+    PrimaryTurnEntryRule {
+        primary_resolved_ok: false,
+        is_design_pinned: Some(false),
+        action: PrimaryTurnEntryAction::FallbackOnPrimaryUnavailable,
+    },
+    PrimaryTurnEntryRule {
+        primary_resolved_ok: false,
+        is_design_pinned: Some(true),
+        action: PrimaryTurnEntryAction::FailDesignPinnedUnavailable,
+    },
+];
+
+fn validate_primary_turn_entry_request(
+    _ctx: &(),
+    req: PrimaryTurnEntryRequest,
+) -> Result<PrimaryTurnEntryRequest, String> {
+    Ok(req)
+}
+
+fn adjudicate_primary_turn_entry(
+    _ctx: &(),
+    req: PrimaryTurnEntryRequest,
+) -> Result<PrimaryTurnEntryAction, String> {
+    let m = |opt: Option<bool>, actual: bool| opt.is_none_or(|v| v == actual);
+    let rule = appsdk_table_engine::find_rule(PRIMARY_TURN_ENTRY_POLICY_TABLE, |r| {
+        r.primary_resolved_ok == req.primary_resolved_ok
+            && m(r.is_design_pinned, req.is_design_pinned)
+    })
+    .map_err(|code| format!("PRIMARY_TURN_ENTRY_POLICY_TABLE conflict: {code}"))?
+    .ok_or_else(|| "PRIMARY_TURN_ENTRY_POLICY_TABLE missing rule".to_string())?;
+    Ok(rule.action)
+}
+
+/// Pure compile-time-typed S10 primary-first turn entry policy chip.
+#[compile_chips(typed)]
+pub fn s10_primary_turn_entry_policy(
+) -> impl CompositeChip<(), PrimaryTurnEntryRequest, PrimaryTurnEntryAction> {
+    StaticChain::bind_chips(
+        "S10PrimaryTurnEntryPolicy",
+        "primary_turn_entry_request",
+        "primary_turn_entry_action",
+        [
+            Chip::new(
+                "ValidatePrimaryTurnEntryRequest",
+                "primary_turn_entry_request",
+                "validated_primary_turn_entry_request",
+                Effect::Pure,
+                validate_primary_turn_entry_request,
+            ),
+            Chip::new(
+                "AdjudicatePrimaryTurnEntry",
+                "validated_primary_turn_entry_request",
+                "primary_turn_entry_action",
+                Effect::Pure,
+                adjudicate_primary_turn_entry,
+            ),
+        ],
+    )
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1854,5 +2070,89 @@ mod tests {
         assert_eq!(recover.next_state.level, 0);
         assert_eq!(recover.next_state.max_inflight_cap, 0);
         assert!(recover.notify_waiters);
+    }
+
+    #[test]
+    fn s10_single_turn_transport_and_primary_entry_policy_cover_all_routes() {
+        let transport = s10_single_turn_transport();
+        assert_eq!(
+            transport
+                .run(&(), "agy://native?effort=medium".to_string())
+                .unwrap(),
+            SingleTurnTransportRoute::AgyCli {
+                prompt_mode: "native".to_string(),
+                effort: Some("medium".to_string()),
+            }
+        );
+        assert_eq!(
+            transport
+                .run(&(), "http://127.0.0.1:4444".to_string())
+                .unwrap(),
+            SingleTurnTransportRoute::HttpCodec
+        );
+        assert_eq!(
+            transport
+                .run(&(), "https://chatgpt.com/backend-api".to_string())
+                .unwrap(),
+            SingleTurnTransportRoute::HttpCodec
+        );
+        assert!(matches!(
+            transport.run(&(), "ftp://bad.example".to_string()).unwrap(),
+            SingleTurnTransportRoute::RejectInvalidEndpoint { .. }
+        ));
+        assert!(matches!(
+            transport.run(&(), "   ".to_string()).unwrap(),
+            SingleTurnTransportRoute::RejectInvalidEndpoint { .. }
+        ));
+
+        let entry = s10_primary_turn_entry_policy();
+        assert_eq!(
+            entry
+                .run(
+                    &(),
+                    PrimaryTurnEntryRequest {
+                        primary_resolved_ok: true,
+                        is_design_pinned: false,
+                    },
+                )
+                .unwrap(),
+            PrimaryTurnEntryAction::UseResolvedPrimary
+        );
+        assert_eq!(
+            entry
+                .run(
+                    &(),
+                    PrimaryTurnEntryRequest {
+                        primary_resolved_ok: true,
+                        is_design_pinned: true,
+                    },
+                )
+                .unwrap(),
+            PrimaryTurnEntryAction::UseResolvedPrimary
+        );
+        assert_eq!(
+            entry
+                .run(
+                    &(),
+                    PrimaryTurnEntryRequest {
+                        primary_resolved_ok: false,
+                        is_design_pinned: false,
+                    },
+                )
+                .unwrap(),
+            PrimaryTurnEntryAction::FallbackOnPrimaryUnavailable
+        );
+        assert_eq!(
+            entry
+                .run(
+                    &(),
+                    PrimaryTurnEntryRequest {
+                        primary_resolved_ok: false,
+                        is_design_pinned: true,
+                    },
+                )
+                .unwrap(),
+            PrimaryTurnEntryAction::FailDesignPinnedUnavailable
+        );
     }
 }

@@ -11,6 +11,13 @@ import { openImageLightbox } from './task-action-events.js';
 import { isTaskLive } from '../../operators/op-table.js';
 import { runUiEffect } from '../../operators/ui-effect-table.js';
 import { clearComposerTargetRef, renderComposerTargetRef } from '../../views/session/composer-bar.js';
+import {
+  COMPOSER_ATTACHMENT_POLICY_TABLE,
+  evaluateAttachmentCandidate,
+  isImageFileLike,
+  planComposerSubmit,
+  validateImageDataUrl,
+} from '../../operators/composer-submit-chips.js';
 
 const SESSION_SLASH_COMMANDS = Object.freeze([
   Object.freeze({ cmd: '/compact', desc: '手动压缩当前会话记忆与上下文（可附聚焦说明）', acceptsArgs: true }),
@@ -172,44 +179,18 @@ export function createComposerEvents(ctx) {
     await runUiEffect('chat.queue_edit', { id, text }, ctx);
   });
 
-  document.getElementById('steer-btn')?.addEventListener('click', async () => {
-    const input = chatInput.value.trim();
-    if (!input) return;
-    chatInput.value = '';
-    autoGrowChatInput();
-    const { agent } = findCurrentSelection();
-    if (!isUserFacingAgent(agent)) return;
-    state.pendingIntakeStartedAt = Date.now();
-    state.pendingText = input;
-    renderChat(agent);
-    try {
-      await runUiEffect('chat.send', {
-        input,
-        mode: 'steer',
-        agentKey: agent.key,
-        ...(state.selectedTaskId ? { taskId: state.selectedTaskId } : {}),
-      }, ctx);
-    } catch (err) {
-      state.messages.push({ data: { role: 'system', content: `Steer 请求失败：${err?.message || '未知错误'}` } });
-      renderChat(agent);
-    } finally {
-      state.pendingIntakeStartedAt = null;
-      state.pendingText = null;
-    }
-  });
-
   const imageFileInput = document.getElementById('image-file-input');
   const attachImageBtn = document.getElementById('attach-image-btn');
   const composerAttachmentsEl = document.getElementById('composer-attachments');
-  let pendingImages = [];
-
-  const isImageFileLike = (file) => Boolean(
-    file && (String(file.type || '').toLowerCase().startsWith('image/')
-      || /\.(png|jpe?g|gif|webp|bmp|svg|avif)$/i.test(String(file.name || ''))),
-  );
+  const getPendingImages = () => (Array.isArray(state.attachments) ? state.attachments : []);
+  const setPendingImages = (list) => {
+    state.attachments = Array.isArray(list) ? list : [];
+    renderPendingImages();
+  };
 
   function renderPendingImages() {
     if (!composerAttachmentsEl) return;
+    const pendingImages = getPendingImages();
     if (pendingImages.length === 0) {
       composerAttachmentsEl.classList.add('hidden');
       composerAttachmentsEl.innerHTML = '';
@@ -227,25 +208,42 @@ export function createComposerEvents(ctx) {
   }
 
   async function addImageFiles(fileList) {
-    for (const file of Array.from(fileList || []).filter(isImageFileLike)) {
-      if (pendingImages.length >= 8) break;
-      if (file.size > 10 * 1024 * 1024) continue;
+    const rejections = [];
+    const nextImages = getPendingImages().slice();
+    for (const file of Array.from(fileList || [])) {
+      const candidate = evaluateAttachmentCandidate({
+        fileName: file?.name,
+        mimeType: file?.type,
+        sizeBytes: file?.size,
+        currentCount: nextImages.length,
+      });
+      if (!candidate.admitted) {
+        rejections.push(candidate.reason);
+        continue;
+      }
       const dataUrl = await new Promise((resolve) => {
         const reader = new FileReader();
         reader.onload = () => resolve(typeof reader.result === 'string' ? reader.result : '');
         reader.onerror = () => resolve('');
         reader.readAsDataURL(file);
       });
-      if (!dataUrl.startsWith('data:image/')) continue;
-      pendingImages.push({
+      const checked = validateImageDataUrl(dataUrl, file?.name);
+      if (!checked.admitted) {
+        rejections.push(checked.reason);
+        continue;
+      }
+      nextImages.push({
         id: `img-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`,
-        name: file.name || `pasted-${pendingImages.length + 1}.png`,
-        mimeType: file.type || 'image/png',
+        name: file.name || `${COMPOSER_ATTACHMENT_POLICY_TABLE.defaultNamePrefix}${nextImages.length + 1}.${COMPOSER_ATTACHMENT_POLICY_TABLE.defaultExt}`,
+        mimeType: file.type || COMPOSER_ATTACHMENT_POLICY_TABLE.defaultMimeType,
         dataUrl,
         sizeBytes: file.size,
       });
     }
-    renderPendingImages();
+    setPendingImages(nextImages);
+    if (rejections.length > 0) {
+      showComposerError(rejections.join('；'));
+    }
   }
 
   function extractClipboardImages(clipboardData) {
@@ -419,10 +417,11 @@ export function createComposerEvents(ctx) {
   bindActionTable(composerAttachmentsEl, [
     ['button[data-remove-attachment]', (btn, e) => {
       e.stopPropagation();
-      pendingImages = pendingImages.filter((img) => img.id !== btn.getAttribute('data-remove-attachment'));
-      renderPendingImages();
+      const removeId = btn.getAttribute('data-remove-attachment');
+      setPendingImages(getPendingImages().filter((img) => img.id !== removeId));
     }],
     ['button[data-preview-pending-id]', (btn) => {
+      const pendingImages = getPendingImages();
       const idx = pendingImages.findIndex((img) => img.id === btn.getAttribute('data-preview-pending-id'));
       if (idx >= 0) {
         const gallery = pendingImages.map((img) => ({ src: img.dataUrl, name: img.name || 'image' }));
@@ -464,48 +463,55 @@ export function createComposerEvents(ctx) {
     clearComposerTargetRef();
   });
 
-  chatForm?.addEventListener('submit', async (e) => {
-    e.preventDefault();
+  async function submitComposer(trigger) {
     const input = chatInput.value.trim();
-    const imagesToSend = pendingImages.slice();
-    const hasRerunSeq = state.rerunFromSeq !== null && state.rerunFromSeq !== undefined;
+    const imagesToSend = getPendingImages().slice();
     const { agent } = findCurrentSelection();
-    if (!isUserFacingAgent(agent)) return;
-    const isRerun = Boolean(hasRerunSeq && (!state.rerunAgentKey || state.rerunAgentKey === agent.key));
-    const rerunSeq = isRerun ? state.rerunFromSeq : null;
-    const rerunImagesSnapshot = isRerun && Array.isArray(state.rerunImages) ? state.rerunImages.slice() : [];
-    const effectiveRerunImages = imagesToSend.length > 0 ? imagesToSend : rerunImagesSnapshot;
-    if (!input && imagesToSend.length === 0 && effectiveRerunImages.length === 0) return;
+    const focusedLiveTask = state.selectedTaskId
+      ? (state.tasks.find((t) => t.taskId === state.selectedTaskId) || state.allTasks.find((t) => t.taskId === state.selectedTaskId))
+      : null;
+    const isFocusedLive = Boolean(focusedLiveTask && focusedLiveTask.agentKey === agent?.key && isTaskLive(focusedLiveTask));
+    const plan = planComposerSubmit({
+      trigger,
+      rawInput: input,
+      images: imagesToSend,
+      agent,
+      rerunFromSeq: state.rerunFromSeq,
+      rerunAgentKey: state.rerunAgentKey,
+      rerunImages: state.rerunImages,
+      selectedProviderId: state.selectedProviderId,
+      busyInputMode: state.busyInputMode,
+      focusedLiveTaskId: isFocusedLive ? focusedLiveTask.taskId : null,
+      selectedTaskId: state.selectedTaskId || null,
+      composerTargetRef: state.composerTargetRef,
+    });
+    if (plan.action === 'ignore') return;
+
     hideComposerError();
-    chatInput.value = '';
-    hideSlashMenu();
-    pendingImages = [];
-    renderPendingImages();
-    autoGrowChatInput();
-    const selectedProvider = agent?.role === 'auditor' ? '' : (state.selectedProviderId || '');
-    const isSlashCmd = !isRerun && /^\/(compact|clear|new)(\s|$)/i.test(input);
-    const activeTargetRef = !isSlashCmd && state.composerTargetRef?.taskId
+    const savedTargetRef = plan.clearTargetRef && state.composerTargetRef?.taskId
       ? { ...state.composerTargetRef }
       : null;
-    const outgoingInput = activeTargetRef && input && !input.includes(activeTargetRef.taskId)
-      ? `[针对任务 ${activeTargetRef.taskId}${activeTargetRef.ticketId ? ` · Ticket ${activeTargetRef.ticketId}` : ''} · ${activeTargetRef.title}]\n${input}`
-      : input;
-    if (activeTargetRef) {
+    if (plan.clearTargetRef) {
       clearComposerTargetRef();
     }
-    if (!isSlashCmd) {
+    chatInput.value = '';
+    hideSlashMenu();
+    setPendingImages([]);
+    autoGrowChatInput();
+
+    if (plan.pendingText) {
       state.pendingIntakeStartedAt = Date.now();
-      state.pendingText = outgoingInput || `（已附 ${effectiveRerunImages.length || imagesToSend.length} 张图片）`;
+      state.pendingText = plan.pendingText;
     } else {
       state.pendingIntakeStartedAt = null;
       state.pendingText = null;
     }
-    if (isRerun) {
-      state.pendingRerunSeq = rerunSeq;
+    if (plan.action === 'rerun') {
+      state.pendingRerunSeq = plan.payload.seq;
       state.pendingRerunAgentKey = agent.key;
       const bannerText = document.getElementById('rerun-banner-text');
       if (bannerText) {
-        bannerText.textContent = `正在从 #${rerunSeq} 回退上下文并重跑…`;
+        bannerText.textContent = `正在从 #${plan.payload.seq} 回退上下文并重跑…`;
       }
     } else {
       state.pendingRerunSeq = null;
@@ -513,14 +519,8 @@ export function createComposerEvents(ctx) {
     }
     renderChat(agent);
     try {
-      if (isRerun) {
-        await runUiEffect('session.rerun', {
-          agentKey: agent.key,
-          seq: rerunSeq,
-          input: outgoingInput,
-          ...(selectedProvider ? { providerId: selectedProvider } : {}),
-          ...(effectiveRerunImages.length > 0 ? { images: effectiveRerunImages } : {}),
-        }, {
+      if (plan.action === 'rerun') {
+        await runUiEffect(plan.effectId, plan.payload, {
           ...ctx,
           refreshAll: async (...args) => {
             state.rerunFromSeq = null;
@@ -536,18 +536,7 @@ export function createComposerEvents(ctx) {
         });
         return;
       }
-      const focusedLiveTask = state.selectedTaskId
-        ? (state.tasks.find((t) => t.taskId === state.selectedTaskId) || state.allTasks.find((t) => t.taskId === state.selectedTaskId))
-        : null;
-      const isFocusedLive = Boolean(focusedLiveTask && focusedLiveTask.agentKey === agent.key && isTaskLive(focusedLiveTask));
-      const sendRes = await runUiEffect('chat.send', {
-        input: outgoingInput,
-        ...(imagesToSend.length > 0 ? { images: imagesToSend } : {}),
-        agentKey: agent.key,
-        mode: state.busyInputMode === 'queue' ? 'queue' : 'steer',
-        ...(isFocusedLive ? { taskId: focusedLiveTask.taskId } : {}),
-        ...(selectedProvider ? { providerId: selectedProvider } : {}),
-      }, ctx);
+      const sendRes = await runUiEffect(plan.effectId, plan.payload, ctx);
       if (sendRes?.decision?.kind === 'slash_command') {
         apiClient.invalidateChatCache?.(agent.key);
         const cmd = sendRes.decision.command;
@@ -571,22 +560,24 @@ export function createComposerEvents(ctx) {
         renderChat(agent);
       }
     } catch (err) {
-      if (activeTargetRef) {
-        state.composerTargetRef = activeTargetRef;
+      if (savedTargetRef) {
+        state.composerTargetRef = savedTargetRef;
         renderComposerTargetRef();
       }
       if (!chatInput.value && input) {
         chatInput.value = input;
         autoGrowChatInput();
       }
-      if (imagesToSend.length > 0) { pendingImages = imagesToSend; renderPendingImages(); }
-      if (isRerun) {
+      if (imagesToSend.length > 0) {
+        setPendingImages(imagesToSend);
+      }
+      if (plan.action === 'rerun') {
         const bannerText = document.getElementById('rerun-banner-text');
         if (bannerText) {
-          bannerText.textContent = `重跑自 #${rerunSeq}（失败已恢复原历史，可重新发送）`;
+          bannerText.textContent = `重跑自 #${plan.payload.seq}（失败已恢复原历史，可重新发送）`;
         }
       }
-      const errMsg = `请求发送失败（已保留原输入，可修改后重试）：${err?.message || '未知错误'}`;
+      const errMsg = `${trigger === 'steer' ? 'Steer 请求发送失败' : '请求发送失败'}（已保留原输入，可修改后重试）：${err?.message || '未知错误'}`;
       showComposerError(errMsg);
       state.messages.push({ data: { role: 'system', content: errMsg } });
     } finally {
@@ -596,6 +587,15 @@ export function createComposerEvents(ctx) {
       state.pendingRerunAgentKey = '';
       renderChat(agent);
     }
+  }
+
+  document.getElementById('steer-btn')?.addEventListener('click', () => {
+    void submitComposer('steer');
+  });
+
+  chatForm?.addEventListener('submit', (e) => {
+    e.preventDefault();
+    void submitComposer('submit');
   });
 
   return { autoGrowChatInput };

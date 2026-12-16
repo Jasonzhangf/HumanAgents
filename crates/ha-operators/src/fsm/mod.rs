@@ -98,10 +98,11 @@ pub use edge_state_fsm_op::{
     GatewayLifecycleOp, GatewayLifecycleState, PatrolEventOp, PatrolEventState,
 };
 pub use error_fsm_op::{
-    classify_error_kind, enabled_error_operations, evaluate_retry_policy,
-    evaluate_terminal_escalation, is_provider_error, ErrorHandlingState, ErrorKind, ErrorOp,
-    ErrorRetryDecision, TerminalEscalationInput, TerminalEscalationMode, TerminalEscalationPlan,
-    DESIGN_MAX_4XX_RETRY_ATTEMPTS, DESIGN_MAX_RETRY_ATTEMPTS, MAX_CONSECUTIVE_TOOL_FAILURES,
+    classify_error_kind, classify_http_send_error, enabled_error_operations,
+    evaluate_retry_policy, evaluate_terminal_escalation, is_provider_error, ErrorHandlingState,
+    ErrorKind, ErrorOp, ErrorRetryDecision, HttpSendErrorClassRule, TerminalEscalationInput,
+    TerminalEscalationMode, TerminalEscalationPlan, DESIGN_MAX_4XX_RETRY_ATTEMPTS,
+    DESIGN_MAX_RETRY_ATTEMPTS, HTTP_SEND_ERROR_CLASS_TABLE, MAX_CONSECUTIVE_TOOL_FAILURES,
 };
 pub use inbox_fsm_op::{
     enabled_inbox_operations, evaluate_inbox_transition, is_inbox_active, is_inbox_terminal,

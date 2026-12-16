@@ -1009,6 +1009,15 @@ fn op_runtime_stop_agent((st, id, body): ResourceOpCall) -> ResourceOpOutcome {
     })
 }
 
+fn op_runtime_stop_intake((st, id, body): ResourceOpCall) -> ResourceOpOutcome {
+    let request_id = opt_str(&body, "requestId").unwrap_or(&id).to_string();
+    let reason = opt_str(&body, "reason")
+        .unwrap_or("intake-card-stop")
+        .to_string();
+    let stopped = st.runtime.cancel_active_intake_by_id(&request_id, &reason);
+    sync_resp(Json(json!({ "ok": true, "requestId": request_id, "stopped": stopped })).into_response())
+}
+
 fn op_config_set_playground((st, _, body): ResourceOpCall) -> ResourceOpOutcome {
     sync_ok(
         st.runtime
@@ -1248,6 +1257,7 @@ pub const RESOURCE_OP_CATALOG_ROWS: &[Operation<ResourceOpCall, ResourceOpOutcom
     op_row("runtime.stop_all", "PauseAndGateState", None, "human_ui_only", op_runtime_stop_all),
     op_row("runtime.resume_all", "PauseAndGateState", None, "human_ui_only", op_runtime_resume_all),
     op_row("runtime.stop_agent", "PauseAndGateState", None, "human_ui_only", op_runtime_stop_agent),
+    op_row("runtime.stop_intake", "PauseAndGateState", None, "human_ui_only", op_runtime_stop_intake),
     op_row("config.set_playground", "KernelTomlConfig", None, "human_ui_only", op_config_set_playground),
     op_row("fs.open", "Workspace", None, "human_ui_only", op_fs_open),
     op_row("zterm.login", "ClusterNodeState", None, "human_ui_only", op_zterm_login),

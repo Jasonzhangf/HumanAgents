@@ -162,6 +162,7 @@ pub(crate) struct RuntimeState {
     pub(crate) provider_inflight: HashMap<String, usize>,
     pub(crate) approval_audits: HashMap<String, ApprovalAuditAdvice>,
     pub(crate) active_intakes: HashMap<String, ActiveIntakeRecord>,
+    pub(crate) active_intake_aborts: HashMap<String, watch::Sender<bool>>,
     pub(crate) completed_intake_results: HashMap<String, Value>,
 }
 
@@ -326,6 +327,7 @@ impl KernelRuntime {
                 provider_inflight: HashMap::new(),
                 approval_audits: HashMap::new(),
                 active_intakes: HashMap::new(),
+                active_intake_aborts: HashMap::new(),
                 completed_intake_results: HashMap::new(),
             }),
             projection_caches: ProjectionCaches {

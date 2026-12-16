@@ -102,7 +102,11 @@ pub const AGY_PERMISSION_FLAG_TABLE: &[AgyPermissionFlagRule] = &[
     },
 ];
 
-pub fn build_agy_probe_args(model: &str, effort: Option<&str>) -> Vec<String> {
+pub fn build_agy_single_turn_args(
+    model: &str,
+    effort: Option<&str>,
+    timeout_secs: u64,
+) -> Vec<String> {
     let mut args = vec!["--model".to_string(), model.to_string()];
     if !agy_model_has_embedded_effort(model) {
         if let Some(eff) = effort.map(str::trim).filter(|s| !s.is_empty()) {
@@ -110,6 +114,7 @@ pub fn build_agy_probe_args(model: &str, effort: Option<&str>) -> Vec<String> {
             args.push(eff.to_string());
         }
     }
+    let timeout_arg = format!("{}s", timeout_secs.max(1));
     args.extend(
         [
             "--settings",
@@ -120,13 +125,17 @@ pub fn build_agy_probe_args(model: &str, effort: Option<&str>) -> Vec<String> {
             "--output-format",
             "stream-json",
             "--print-timeout",
-            "30s",
+            timeout_arg.as_str(),
             "--print=",
         ]
         .into_iter()
         .map(ToString::to_string),
     );
     args
+}
+
+pub fn build_agy_probe_args(model: &str, effort: Option<&str>) -> Vec<String> {
+    build_agy_single_turn_args(model, effort, 30)
 }
 
 pub fn build_agy_turn_args(

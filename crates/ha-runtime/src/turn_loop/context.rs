@@ -304,6 +304,56 @@ pub(in crate::turn_loop) fn context_error(code: &str, message: impl Into<String>
     }
 }
 
+pub(crate) fn stage_agy_message_images(
+    data_root: &std::path::Path,
+    task_id: &str,
+    msg_idx: usize,
+    images: &[ha_types::ImageAttachment],
+) -> Result<Option<String>, RetryError> {
+    if images.is_empty() {
+        return Ok(None);
+    }
+    let dir = data_root.join("artifacts").join("agy-images").join(task_id);
+    std::fs::create_dir_all(&dir).map_err(|err| {
+        context_error(
+            "context.agy_images",
+            format!("无法创建 AGY 图片附件目录 {}: {err}", dir.display()),
+        )
+    })?;
+    let mut lines = Vec::with_capacity(images.len());
+    for (img_idx, img) in images.iter().enumerate() {
+        let (ext, b64) = ha_operators::subjects::s5_turn_verification::parse_agy_image_attachment(
+            &img.mime_type,
+            &img.data_url,
+        )
+        .map_err(|err| context_error("context.agy_images", err))?;
+        let bytes = ha_types::base64_decode(b64).map_err(|err| {
+            context_error("context.agy_images", format!("图片附件 base64 解码失败：{err}"))
+        })?;
+        let path = dir.join(format!("msg-{msg_idx}-img-{img_idx}.{ext}"));
+        std::fs::write(&path, bytes).map_err(|err| {
+            context_error(
+                "context.agy_images",
+                format!("无法落盘 AGY 图片附件 {}: {err}", path.display()),
+            )
+        })?;
+        let name_part = img
+            .name
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(|n| format!(", {n}"))
+            .unwrap_or_default();
+        lines.push(format!(
+            "[用户附带图片：{} ({}{})，请使用工具读取该图片文件查看内容]",
+            path.display(),
+            img.mime_type,
+            name_part
+        ));
+    }
+    Ok(Some(lines.join("\n")))
+}
+
 #[derive(Debug, Clone)]
 pub struct AgentDebugContextProjection {
     pub role: ConsoleAgentRole,
@@ -993,6 +1043,135 @@ mod manager_rejection_context_tests {
 
         let _ = std::fs::remove_dir_all(&dir);
     }
+
+    #[test]
+    fn agy_context_stages_images_and_embeds_paths_in_prompt_and_resume_delta() {
+        let dir = std::env::temp_dir().join(format!("ha-agy-imgs-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let rt = KernelRuntime::new(
+            ha_config::resolve_kernel_config(Some(ha_config::ConfigOverrides {
+                data_root: Some(dir.clone()),
+                provider: Some("fake".into()),
+                ..Default::default()
+            })),
+            true,
+        );
+        let holder = "agy-img-proj:explicit".to_string();
+        let role = ConsoleAgentRole::Explicit;
+        let img = ha_types::ImageAttachment {
+            id: Some("img-1".into()),
+            name: Some("screen.png".into()),
+            mime_type: "image/png".into(),
+            data_url: "data:image/png;base64,iVBORw0K".into(),
+            size_bytes: Some(6),
+        };
+        let created = rt
+            .create_task(
+                TaskCreateInput {
+                    title: "Inspect screenshot".into(),
+                    directive: "看这张图".into(),
+                    agent_key: Some(holder.clone()),
+                    initial_owner: Some(holder.clone()),
+                    project_id: Some("agy-img-proj".into()),
+                    images: vec![img.clone()],
+                    ..Default::default()
+                },
+                false,
+                CreateTrustLevel::Internal,
+            )
+            .unwrap();
+        let tid = &created.snapshot.task_id;
+        let ep = ha_types::ModelEndpointConfig {
+            protocol: ha_types::ProviderProtocol::Responses,
+            base_url: "agy-cli://humanagent".into(),
+            api_key: None,
+            model: "gemini-4-neon-medium".into(),
+            timeout_ms: None,
+            first_response_timeout_ms: 60_000,
+            extra_headers: BTreeMap::new(),
+            reasoning_effort: None,
+        };
+
+        // 1. Full prompt render stages the image under data_root/artifacts/agy-images/<tid> and preserves msg.images
+        let (mut msgs, mut layout) = rt
+            .assemble_turn_context(tid, &created.snapshot, &holder, role)
+            .unwrap();
+        let req = rt
+            .prepare_agy_context(tid, &created.snapshot, &holder, "agy-humanagent", &ep, "humanagent", &mut layout, &mut msgs, None)
+            .unwrap();
+        let expected_prefix = dir.join("artifacts").join("agy-images").join(tid);
+        assert!(
+            req.payload.contains(&expected_prefix.display().to_string())
+                && req.payload.contains("screen.png"),
+            "full AGY payload must reference staged image path: {}",
+            req.payload
+        );
+        let staged_files: Vec<_> = std::fs::read_dir(&expected_prefix)
+            .unwrap()
+            .filter_map(|e| e.ok())
+            .collect();
+        assert_eq!(staged_files.len(), 1);
+        assert_eq!(
+            std::fs::read(staged_files[0].path()).unwrap(),
+            ha_types::base64_decode("iVBORw0K").unwrap()
+        );
+        assert!(msgs.iter().any(|m| !m.images.is_empty()), "original msg.images must remain intact for failover");
+
+        // 2. Steer / follow-up image on an existing AGY session appears in resume delta
+        let scope = crate::agy_backend::resolve_agy_session_scope(
+            &holder,
+            tid,
+            false,
+            None,
+        );
+        let sess_path = crate::agy_backend::agy_session_path(&dir, scope);
+        std::fs::create_dir_all(sess_path.parent().unwrap()).unwrap();
+        let rec = crate::agy_backend::AgySessionRecord {
+            provider_id: "agy-humanagent".into(),
+            readonly: false,
+            conversation_id: "agy-sess-1".into(),
+            model: ep.model.clone(),
+            prompt_mode: "humanagent".into(),
+            cwd: dir.display().to_string(),
+            cumulative_tokens: 100,
+            turn_count: 1,
+            updated_at: "2026-12-15T00:00:00Z".into(),
+            last_task_id: Some(tid.clone()),
+        };
+        std::fs::write(&sess_path, serde_json::to_string(&rec).unwrap()).unwrap();
+
+        let steer_img = ha_types::ImageAttachment {
+            id: Some("img-2".into()),
+            name: Some("steer.jpg".into()),
+            mime_type: "image/jpeg".into(),
+            data_url: "data:image/jpeg;base64,/9j/".into(),
+            size_bytes: Some(3),
+        };
+        rt.record_task_input_with_event_id(
+            tid,
+            "看新图重做",
+            "steer",
+            Some("看新图重做"),
+            &[steer_img],
+            false,
+            Some("steer-img-ev-1"),
+        )
+        .unwrap();
+        let snap2 = rt.store.rebuild_task_snapshot(tid).unwrap();
+        let (mut msgs2, mut layout2) = rt.assemble_turn_context(tid, &snap2, &holder, role).unwrap();
+        let req2 = rt
+            .prepare_agy_context(tid, &snap2, &holder, "agy-humanagent", &ep, "humanagent", &mut layout2, &mut msgs2, None)
+            .unwrap();
+        assert!(req2.resume.is_some());
+        assert!(
+            req2.payload.contains(&expected_prefix.display().to_string())
+                && req2.payload.contains("steer.jpg"),
+            "resume delta must include newly attached steer image path: {}",
+            req2.payload
+        );
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 }
 
 impl KernelRuntime {
@@ -1637,13 +1816,21 @@ impl KernelRuntime {
             .flatten();
         let reminder = prompt.map(|p| p.message());
         let resume = layout.resume_message().cloned();
-        let render = |rows: &[ModelMessage], launch: Option<&ModelMessage>| {
+        let render = |rows: &[ModelMessage], notes: &[Option<String>], launch: Option<&ModelMessage>| {
             let join = |system| {
                 rows.iter()
-                    .chain(launch)
-                    .chain(reminder.as_ref())
-                    .filter(|m| (m.role == MessageRole::System) == system)
-                    .map(|m| m.content.as_str())
+                    .enumerate()
+                    .map(|(i, m)| (m, notes.get(i).and_then(Option::as_deref)))
+                    .chain(launch.into_iter().map(|m| (m, None)))
+                    .chain(reminder.as_ref().map(|m| (m, None)))
+                    .filter(|(m, _)| (m.role == MessageRole::System) == system)
+                    .map(|(m, note)| match note {
+                        Some(n) if !m.content.trim().is_empty() => {
+                            std::borrow::Cow::Owned(format!("{}\n\n{n}", m.content))
+                        }
+                        Some(n) => std::borrow::Cow::Owned(n.to_string()),
+                        None => std::borrow::Cow::Borrowed(m.content.as_str()),
+                    })
                     .collect::<Vec<_>>()
                     .join("\n\n")
             };
@@ -1661,7 +1848,7 @@ impl KernelRuntime {
             )
         };
         let envelope = ModelMessage {
-            content: render(&[], None), role: MessageRole::System, images: vec![],
+            content: render(&[], &[], None), role: MessageRole::System, images: vec![],
             tool_calls: vec![], tool_call_id: None,
         };
         let append_inputs = |layout: &mut TurnLayout, messages: &mut Vec<ModelMessage>| {
@@ -1669,18 +1856,35 @@ impl KernelRuntime {
                 .map_err(|err| context_error("context.input_source", err.to_string()))
         };
         let deferred = append_inputs(layout, messages)?;
+        let mut image_notes: Vec<Option<String>> = messages
+            .iter()
+            .enumerate()
+            .map(|(idx, m)| stage_agy_message_images(&self.config.data_root, task_id, idx, &m.images))
+            .collect::<Result<Vec<_>, _>>()?;
         if let Some(rec) = session.filter(|_| deferred == 0) {
             // The last user-role layer may be a checkpoint reference or a diagnostic.
             // Keep the user's instruction and the pending inputs together on resume.
             let mut delta = layout.latest_instruction.clone();
             let start = layout.frozen_len - usize::from(layout.has_handoff);
-            for msg in &messages[start..] {
-                if msg.role == MessageRole::User && msg.content != layout.latest_instruction {
+            let task_switched = rec.last_task_id.as_deref() != Some(task_id);
+            for (idx, msg) in messages.iter().enumerate() {
+                let note = image_notes.get(idx).and_then(Option::as_deref);
+                let in_tail = idx >= start;
+                if in_tail && msg.role == MessageRole::User && msg.content != layout.latest_instruction {
                     delta.push_str("\n\n");
                     delta.push_str(&msg.content);
+                    if let Some(n) = note {
+                        delta.push_str("\n\n");
+                        delta.push_str(n);
+                    }
+                } else if msg.role == MessageRole::User && (in_tail || task_switched) {
+                    if let Some(n) = note {
+                        delta.push_str("\n\n");
+                        delta.push_str(n);
+                    }
                 }
             }
-            if rec.last_task_id.as_deref() != Some(task_id) {
+            if task_switched {
                 use ha_operators::stream_fold_op::{agy_prompt_template, AgyPromptTemplateKind};
                 delta = if agy_prompt_template(mode, snap.subagent_role, readonly)
                     == AgyPromptTemplateKind::NativeOrchestratorWithKernelBridge {
@@ -1700,16 +1904,30 @@ impl KernelRuntime {
             }
             pressure = (rec.cumulative_tokens as usize).saturating_add(estimate(&delta));
         }
-        let mut payload = render(messages, resume.as_ref());
+        let mut payload = render(messages, &image_notes, resume.as_ref());
         let before = pressure.max(estimate(&payload)).max(
             if deferred > 0 { layout.request_tokens(&budget, messages, Some(&envelope)) + deferred } else { 0 }
         );
         if budget.decide(Stage::Live, before) == Action::Fold {
+            let before_len = messages.len();
             let through = layout.fold_history(snap, messages);
+            let drained = before_len.saturating_sub(messages.len());
+            if drained > 0 && drained <= image_notes.len() {
+                image_notes.drain(..drained);
+            }
             if deferred > 0 && append_inputs(layout, messages)? > 0 {
                 return Err(context_error("context.budget", "当前窗口无法完整容纳下一条协作输入"));
             }
-            payload = render(messages, resume.as_ref());
+            while image_notes.len() < messages.len() {
+                let idx = image_notes.len();
+                image_notes.push(stage_agy_message_images(
+                    &self.config.data_root,
+                    task_id,
+                    idx,
+                    &messages[idx].images,
+                )?);
+            }
+            payload = render(messages, &image_notes, resume.as_ref());
             self.commit_fold(
                 task_id,
                 snap,

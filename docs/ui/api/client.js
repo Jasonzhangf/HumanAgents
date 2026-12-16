@@ -404,6 +404,7 @@ export const API_OP_METHOD_TABLE = [
   ['stopAllReasoning', 'runtime', 'global', 'stop_all', (reason = 'global-emergency-brake') => ({ reason })],
   ['resumeAllReasoning', 'runtime', 'global', 'resume_all'],
   ['stopAgent', 'runtime', idArg, 'stop_agent', (agentKey, reason = 'agent-cascade-stop') => ({ agentKey, reason })],
+  ['stopIntake', 'runtime', idArg, 'stop_intake', (requestId, reason = 'intake-card-stop') => ({ requestId, reason })],
   ['setRuntimeMode', 'runtime', 'global', 'set_mode', (mode) => ({ mode })],
   ['setBusyInputMode', 'runtime', 'global', 'set_busy_input_mode', (mode) => ({ mode })],
   ['resolveStartupGate', 'runtime', 'global', 'resolve_startup_gate', (allowInference) => ({ allowInference: Boolean(allowInference) }), { timeoutMs: 8000 }],

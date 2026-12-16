@@ -829,6 +829,106 @@ pub fn s6_chat_intake_route(
     )
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum IntakeConcurrencyAction {
+    AllowWithoutIntakeSlot,
+    AcquireExclusiveIntakeSlot,
+    SupersedeExistingIntakesAndAcquire,
+    EnqueueFifoBehindActiveIntake,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct IntakeConcurrencyRequest {
+    pub is_slash_or_replay: bool,
+    pub has_same_agent_active_intake: bool,
+    pub requested_mode_is_steer: bool,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct IntakeConcurrencyRule {
+    pub is_slash_or_replay: bool,
+    pub has_same_agent_active_intake: Option<bool>,
+    pub requested_mode_is_steer: Option<bool>,
+    pub action: IntakeConcurrencyAction,
+}
+
+// @table:decisions object=IntakeConcurrency module=s6_escalation_intake
+pub const INTAKE_CONCURRENCY_POLICY_TABLE: &[IntakeConcurrencyRule] = &[
+    IntakeConcurrencyRule {
+        is_slash_or_replay: true,
+        has_same_agent_active_intake: None,
+        requested_mode_is_steer: None,
+        action: IntakeConcurrencyAction::AllowWithoutIntakeSlot,
+    },
+    IntakeConcurrencyRule {
+        is_slash_or_replay: false,
+        has_same_agent_active_intake: Some(false),
+        requested_mode_is_steer: None,
+        action: IntakeConcurrencyAction::AcquireExclusiveIntakeSlot,
+    },
+    IntakeConcurrencyRule {
+        is_slash_or_replay: false,
+        has_same_agent_active_intake: Some(true),
+        requested_mode_is_steer: Some(true),
+        action: IntakeConcurrencyAction::SupersedeExistingIntakesAndAcquire,
+    },
+    IntakeConcurrencyRule {
+        is_slash_or_replay: false,
+        has_same_agent_active_intake: Some(true),
+        requested_mode_is_steer: Some(false),
+        action: IntakeConcurrencyAction::EnqueueFifoBehindActiveIntake,
+    },
+];
+
+fn validate_intake_concurrency_facts(
+    _ctx: &(),
+    req: IntakeConcurrencyRequest,
+) -> Result<IntakeConcurrencyRequest, String> {
+    Ok(req)
+}
+
+fn adjudicate_intake_concurrency(
+    _ctx: &(),
+    req: IntakeConcurrencyRequest,
+) -> Result<IntakeConcurrencyAction, String> {
+    let m = |opt: Option<bool>, actual: bool| opt.is_none_or(|v| v == actual);
+    let rule = appsdk_table_engine::find_rule(INTAKE_CONCURRENCY_POLICY_TABLE, |r| {
+        r.is_slash_or_replay == req.is_slash_or_replay
+            && m(r.has_same_agent_active_intake, req.has_same_agent_active_intake)
+            && m(r.requested_mode_is_steer, req.requested_mode_is_steer)
+    })
+    .map_err(|code| format!("INTAKE_CONCURRENCY_POLICY_TABLE conflict: {code}"))?
+    .ok_or_else(|| "INTAKE_CONCURRENCY_POLICY_TABLE missing rule".to_string())?;
+    Ok(rule.action)
+}
+
+/// Compile-time wired S6 per-agent intake concurrency & ordering gate (`S6IntakeConcurrency`).
+#[compile_chips(typed)]
+pub fn s6_intake_concurrency_admission(
+) -> impl CompositeChip<(), IntakeConcurrencyRequest, IntakeConcurrencyAction> {
+    StaticChain::bind_chips(
+        "S6IntakeConcurrency",
+        "intake_concurrency_request",
+        "intake_concurrency_action",
+        [
+            Chip::new(
+                "ValidateIntakeConcurrencyFacts",
+                "intake_concurrency_request",
+                "validated_intake_concurrency_request",
+                Effect::Pure,
+                validate_intake_concurrency_facts,
+            ),
+            Chip::new(
+                "AdjudicateIntakeConcurrency",
+                "validated_intake_concurrency_request",
+                "intake_concurrency_action",
+                Effect::Pure,
+                adjudicate_intake_concurrency,
+            ),
+        ],
+    )
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1408,6 +1508,63 @@ mod tests {
             )
             .unwrap_err();
         assert!(bad_agent.contains("角色入口红线"), "{bad_agent}");
+    }
+
+    #[test]
+    fn s6_intake_concurrency_admission_covers_all_table_rows() {
+        let chip = s6_intake_concurrency_admission();
+        for has_active in [false, true] {
+            for is_steer in [false, true] {
+                assert_eq!(
+                    chip.run(
+                        &(),
+                        IntakeConcurrencyRequest {
+                            is_slash_or_replay: true,
+                            has_same_agent_active_intake: has_active,
+                            requested_mode_is_steer: is_steer,
+                        },
+                    )
+                    .unwrap(),
+                    IntakeConcurrencyAction::AllowWithoutIntakeSlot
+                );
+            }
+        }
+        assert_eq!(
+            chip.run(
+                &(),
+                IntakeConcurrencyRequest {
+                    is_slash_or_replay: false,
+                    has_same_agent_active_intake: false,
+                    requested_mode_is_steer: false,
+                },
+            )
+            .unwrap(),
+            IntakeConcurrencyAction::AcquireExclusiveIntakeSlot
+        );
+        assert_eq!(
+            chip.run(
+                &(),
+                IntakeConcurrencyRequest {
+                    is_slash_or_replay: false,
+                    has_same_agent_active_intake: true,
+                    requested_mode_is_steer: true,
+                },
+            )
+            .unwrap(),
+            IntakeConcurrencyAction::SupersedeExistingIntakesAndAcquire
+        );
+        assert_eq!(
+            chip.run(
+                &(),
+                IntakeConcurrencyRequest {
+                    is_slash_or_replay: false,
+                    has_same_agent_active_intake: true,
+                    requested_mode_is_steer: false,
+                },
+            )
+            .unwrap(),
+            IntakeConcurrencyAction::EnqueueFifoBehindActiveIntake
+        );
     }
 }
 

@@ -571,7 +571,7 @@ impl KernelRuntime {
                             .map(ha_types::display_name_for_agent_key)
                             .unwrap_or_else(|| "上游调用方".to_string());
                         let incoming = format!("[来自 {caller_label}] {}", snap.directive);
-                        self.append_chat("user", &incoming, Some(target_key), Some(&tid), &[]);
+                        self.append_chat("user", &incoming, Some(target_key), Some(&tid), &snap.images);
                     }
                 }
 
@@ -1045,6 +1045,44 @@ mod tests {
             !perm_empty.ok,
             "permission.request with missing reason must fail instead of fabricating default prose"
         );
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[tokio::test]
+    async fn create_implicit_task_preserves_images_in_mirrored_chat() {
+        let (rt, dir) = isolated_runtime();
+        let ws = rt.create_workspace("ImgProj", &dir.display().to_string());
+        let proj_id = ws.projects[0].id.clone();
+        let implicit_key = format!("{proj_id}:implicit");
+        let explicit_key = format!("{proj_id}:explicit");
+        let img = ha_types::ImageAttachment {
+            id: Some("img-1".into()),
+            name: Some("clip.png".into()),
+            mime_type: "image/png".into(),
+            data_url: "data:image/png;base64,AA==".into(),
+            size_bytes: Some(2),
+        };
+        let mut inp = input_with_target(Some(&implicit_key), Some(&implicit_key));
+        inp.project_id = Some(proj_id.clone());
+        inp.creator_id = Some(explicit_key);
+        inp.task_kind = Some(ha_types::TaskKind::Simple);
+        inp.images = vec![img.clone()];
+
+        let created = rt
+            .create_task(inp, false, CreateTrustLevel::Internal)
+            .expect("create implicit task with images");
+        assert_eq!(created.snapshot.images.len(), 1);
+        assert_eq!(created.snapshot.images[0].data_url, img.data_url);
+
+        let chat = rt.read_chat_history(Some(&implicit_key));
+        let last = chat.last().expect("mirrored chat entry");
+        let mirrored_imgs: Vec<ha_types::ImageAttachment> = serde_json::from_value(
+            last.data.get("images").cloned().expect("chat images present"),
+        )
+        .expect("valid mirrored images");
+        assert_eq!(mirrored_imgs.len(), 1);
+        assert_eq!(mirrored_imgs[0].data_url, img.data_url);
 
         let _ = std::fs::remove_dir_all(&dir);
     }

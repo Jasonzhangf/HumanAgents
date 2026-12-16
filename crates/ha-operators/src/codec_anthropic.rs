@@ -59,10 +59,11 @@ pub(crate) async fn anthropic_codec_op(
     let resp = match tokio::time::timeout(header_timeout, builder.body(body_bytes).send()).await {
         Ok(Ok(r)) => r,
         Ok(Err(err)) => {
+            let (code, retryable) = crate::fsm::classify_http_send_error(err.is_builder(), err.is_timeout());
             on_event(ModelEvent::Error {
-                code: "provider.network".into(),
+                code: code.into(),
                 message: err.to_string(),
-                retryable: true,
+                retryable,
             });
             return;
         }

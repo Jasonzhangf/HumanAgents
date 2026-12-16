@@ -29,10 +29,15 @@ pub(crate) struct ActiveIntakeGuard {
     request_id: String,
     agent_key: String,
     project_id: String,
+    abort_rx: tokio::sync::watch::Receiver<bool>,
     settled: bool,
 }
 
 impl ActiveIntakeGuard {
+    pub(crate) fn abort_rx(&self) -> tokio::sync::watch::Receiver<bool> {
+        self.abort_rx.clone()
+    }
+
     pub(crate) fn update_stage(
         &self,
         stage: &str,
@@ -93,6 +98,7 @@ impl ActiveIntakeGuard {
         {
             let mut st = self.rt.write_state();
             st.active_intakes.remove(&self.request_id);
+            st.active_intake_aborts.remove(&self.request_id);
             if st.completed_intake_results.len() >= 512 {
                 if let Some(oldest_key) = st.completed_intake_results.keys().next().cloned() {
                     st.completed_intake_results.remove(&oldest_key);
@@ -125,12 +131,23 @@ impl ActiveIntakeGuard {
             }),
         );
         self.settled = true;
+        if tokio::runtime::Handle::try_current().is_ok()
+            && !self.rt.is_agent_busy_for_user_input(&self.agent_key)
+            && self.rt.peek_next_queued_prompt_for_agent(&self.agent_key).is_some()
+        {
+            let rt_flush = Arc::clone(&self.rt);
+            let agent_key = self.agent_key.clone();
+            tokio::spawn(async move {
+                rt_flush.flush_queued_prompts_if_agent_idle(&agent_key).await;
+            });
+        }
     }
 
     pub(crate) fn fail(mut self, err_msg: &str) {
         {
             let mut st = self.rt.write_state();
             st.active_intakes.remove(&self.request_id);
+            st.active_intake_aborts.remove(&self.request_id);
         }
         let mut entry = BTreeMap::new();
         entry.insert("requestId".into(), Value::String(self.request_id.clone()));
@@ -165,6 +182,7 @@ impl Drop for ActiveIntakeGuard {
         {
             let mut st = self.rt.write_state();
             st.active_intakes.remove(&self.request_id);
+            st.active_intake_aborts.remove(&self.request_id);
         }
         let mut entry = BTreeMap::new();
         entry.insert("requestId".into(), Value::String(self.request_id.clone()));
@@ -220,13 +238,138 @@ impl KernelRuntime {
         self.config.data_root.join("intake-log.jsonl")
     }
 
-    fn begin_active_intake(
+    fn has_live_active_intake_for_agent_in_state(
+        st: &crate::RuntimeState,
+        agent_key: &str,
+    ) -> bool {
+        st.active_intakes.iter().any(|(id, rec)| {
+            rec.agent_key == agent_key
+                && st
+                    .active_intake_aborts
+                    .get(id)
+                    .is_none_or(|tx| !*tx.borrow())
+        })
+    }
+
+    fn signal_abort_in_state(
+        st: &mut crate::RuntimeState,
+        ids: &[String],
+        reason: &str,
+    ) -> Vec<(String, String, String)> {
+        let mut signalled = Vec::new();
+        let now = chrono::Utc::now().to_rfc3339();
+        for req_id in ids {
+            if let Some(tx) = st.active_intake_aborts.get(req_id) {
+                let _ = tx.send(true);
+                if let Some(rec) = st.active_intakes.get_mut(req_id) {
+                    rec.error = Some(reason.to_string());
+                    rec.updated_at = now.clone();
+                    signalled.push((
+                        req_id.clone(),
+                        rec.agent_key.clone(),
+                        rec.project_id.clone(),
+                    ));
+                }
+            }
+        }
+        signalled
+    }
+
+    pub fn cancel_active_intake_by_id(&self, request_id: &str, reason: &str) -> bool {
+        let req_id = request_id.trim();
+        if req_id.is_empty() {
+            return false;
+        }
+        let signalled = {
+            let mut st = self.write_state();
+            Self::signal_abort_in_state(&mut st, &[req_id.to_string()], reason)
+        };
+        if signalled.is_empty() {
+            return false;
+        }
+        self.bump_tasks_version();
+        for (id, agent_key, project_id) in signalled {
+            self.broadcast_update(
+                "intake.updated",
+                json!({
+                    "requestId": id,
+                    "agentKey": agent_key,
+                    "projectId": project_id,
+                    "stage": "stopping",
+                    "error": reason,
+                }),
+            );
+        }
+        true
+    }
+
+    pub fn cancel_active_intakes_for_agent(&self, agent_key: &str, reason: &str) -> Vec<String> {
+        let signalled = {
+            let mut st = self.write_state();
+            let ids: Vec<String> = st
+                .active_intakes
+                .iter()
+                .filter(|(_, rec)| rec.agent_key == agent_key)
+                .map(|(id, _)| id.clone())
+                .collect();
+            Self::signal_abort_in_state(&mut st, &ids, reason)
+        };
+        if !signalled.is_empty() {
+            self.bump_tasks_version();
+            for (id, ak, project_id) in &signalled {
+                self.broadcast_update(
+                    "intake.updated",
+                    json!({
+                        "requestId": id,
+                        "agentKey": ak,
+                        "projectId": project_id,
+                        "stage": "stopping",
+                        "error": reason,
+                    }),
+                );
+            }
+        }
+        signalled.into_iter().map(|(id, _, _)| id).collect()
+    }
+
+    pub fn cancel_all_active_intakes(&self, reason: &str) -> Vec<String> {
+        let signalled = {
+            let mut st = self.write_state();
+            let ids: Vec<String> = st.active_intakes.keys().cloned().collect();
+            Self::signal_abort_in_state(&mut st, &ids, reason)
+        };
+        if !signalled.is_empty() {
+            self.bump_tasks_version();
+            for (id, ak, project_id) in &signalled {
+                self.broadcast_update(
+                    "intake.updated",
+                    json!({
+                        "requestId": id,
+                        "agentKey": ak,
+                        "projectId": project_id,
+                        "stage": "stopping",
+                        "error": reason,
+                    }),
+                );
+            }
+        }
+        signalled.into_iter().map(|(id, _, _)| id).collect()
+    }
+
+    fn admit_and_begin_active_intake(
         self: &Arc<Self>,
         request_id: String,
         agent_key: &str,
         project_id: &str,
         text: &str,
-    ) -> ActiveIntakeGuard {
+        is_slash_or_replay: bool,
+        requested_mode_is_steer: bool,
+    ) -> Result<Option<ActiveIntakeGuard>, KernelError> {
+        use ha_operators::subjects::s6_escalation_intake::{
+            s6_intake_concurrency_admission, IntakeConcurrencyAction, IntakeConcurrencyRequest,
+        };
+        use pipeline_runtime::ontology::CompositeChip;
+
         let now = chrono::Utc::now().to_rfc3339();
         let rec = ActiveIntakeRecord {
             request_id: request_id.clone(),
@@ -240,9 +383,59 @@ impl KernelRuntime {
             created_at: now.clone(),
             updated_at: now,
         };
-        {
+        let (abort_tx, abort_rx) = tokio::sync::watch::channel(false);
+        let superseded = {
             let mut st = self.write_state();
-            st.active_intakes.insert(request_id.clone(), rec);
+            let has_active = Self::has_live_active_intake_for_agent_in_state(&st, agent_key);
+            let action = s6_intake_concurrency_admission()
+                .run(
+                    &(),
+                    IntakeConcurrencyRequest {
+                        is_slash_or_replay,
+                        has_same_agent_active_intake: has_active,
+                        requested_mode_is_steer,
+                    },
+                )
+                .map_err(KernelError::Invalid)?;
+            match action {
+                IntakeConcurrencyAction::EnqueueFifoBehindActiveIntake => {
+                    return Ok(None);
+                }
+                IntakeConcurrencyAction::SupersedeExistingIntakesAndAcquire => {
+                    let existing_ids: Vec<String> = st
+                        .active_intakes
+                        .iter()
+                        .filter(|(_, r)| r.agent_key == agent_key)
+                        .map(|(id, _)| id.clone())
+                        .collect();
+                    let aborted = Self::signal_abort_in_state(
+                        &mut st,
+                        &existing_ids,
+                        "已被新的转向请求取代",
+                    );
+                    st.active_intakes.insert(request_id.clone(), rec);
+                    st.active_intake_aborts.insert(request_id.clone(), abort_tx);
+                    aborted
+                }
+                IntakeConcurrencyAction::AllowWithoutIntakeSlot
+                | IntakeConcurrencyAction::AcquireExclusiveIntakeSlot => {
+                    st.active_intakes.insert(request_id.clone(), rec);
+                    st.active_intake_aborts.insert(request_id.clone(), abort_tx);
+                    Vec::new()
+                }
+            }
+        };
+        for (old_id, old_agent, old_proj) in superseded {
+            self.broadcast_update(
+                "intake.updated",
+                json!({
+                    "requestId": old_id,
+                    "agentKey": old_agent,
+                    "projectId": old_proj,
+                    "stage": "stopping",
+                    "error": "已被新的转向请求取代",
+                }),
+            );
         }
         let mut entry = BTreeMap::new();
         entry.insert("requestId".into(), Value::String(request_id.clone()));
@@ -268,13 +461,14 @@ impl KernelRuntime {
                 "attempt": 0,
             }),
         );
-        ActiveIntakeGuard {
+        Ok(Some(ActiveIntakeGuard {
             rt: Arc::clone(self),
             request_id,
             agent_key: agent_key.to_string(),
             project_id: project_id.to_string(),
+            abort_rx,
             settled: false,
-        }
+        }))
     }
 
     fn collect_project_cwds_map(&self) -> HashMap<String, String> {
@@ -360,8 +554,13 @@ impl KernelRuntime {
     }
 
     pub fn is_agent_busy_for_user_input(&self, agent_key: &str) -> bool {
-        crate::subjects::s6_escalation_intake::admit_chat_intake_preemption(self, agent_key)
+        if crate::subjects::s6_escalation_intake::admit_chat_intake_preemption(self, agent_key)
             == ha_types::ChatPreemptionDisposition::SerializeWait
+        {
+            return true;
+        }
+        let st = self.read_state();
+        Self::has_live_active_intake_for_agent_in_state(&st, agent_key)
     }
 
     pub fn user_fifo_delivery_event_id(prompt_id: &str) -> String {
@@ -861,7 +1060,30 @@ impl KernelRuntime {
         let eff_agent = agent.canonical.as_str().to_string();
         let chosen_provider = admitted.chosen_provider;
         let normalized_delivery_id = admitted.delivery_event_id;
-        let guard = self.begin_active_intake(request_id, &eff_agent, &agent.project_id, text);
+        let requested_mode_is_steer = mode
+            .map(str::trim)
+            .is_some_and(|m| m.eq_ignore_ascii_case("steer"));
+        let Some(guard) = self.admit_and_begin_active_intake(
+            request_id,
+            &eff_agent,
+            &agent.project_id,
+            text,
+            cutoff.is_some(),
+            requested_mode_is_steer,
+        )?
+        else {
+            return Ok(PreparedChatIntake {
+                agent,
+                text: text.to_string(),
+                images,
+                chosen_provider,
+                delivery_event_id: normalized_delivery_id,
+                action: PreparedIntakeAction::Enqueue {
+                    task_id: task_id.map(ToString::to_string),
+                },
+                guard: None,
+            });
+        };
 
         let parsed = match admitted.dispatch {
             ha_types::ChatIntakeDispatchKind::SlashCommand { .. } => unreachable!(),
@@ -1406,7 +1628,29 @@ impl KernelRuntime {
             } else {
                 let mut turn = TurnStepCounters::default();
                 let mut timeout_streak = 0usize;
+                let _owned_abort_tx;
+                let mut owned_abort_rx;
+                let intake_abort_rx = match guard {
+                    Some(g) => {
+                        _owned_abort_tx = None;
+                        owned_abort_rx = g.abort_rx();
+                        &mut owned_abort_rx
+                    }
+                    None => {
+                        let (tx, rx) = tokio::sync::watch::channel(false);
+                        _owned_abort_tx = Some(tx);
+                        owned_abort_rx = rx;
+                        &mut owned_abort_rx
+                    }
+                };
                 loop {
+                    if *intake_abort_rx.borrow() {
+                        break Err(RetryError {
+                            code: "task.aborted".into(),
+                            message: "用户已停止接入处理".into(),
+                            retryable: false,
+                        });
+                    }
                     if let Err(reason) = turn.transition(TurnOp::CallModel) {
                         break Err(RetryError {
                             code: "intake.fsm".into(),
@@ -1428,18 +1672,24 @@ impl KernelRuntime {
                         cache_key: intake_cache_key.clone(),
                         session_id: intake_session_id.clone(),
                     };
-                    let (_intake_abort_tx, mut intake_abort_rx) =
-                        tokio::sync::watch::channel(false);
-                    let congestion_permit = self
+                    let Some(congestion_permit) = self
                         .acquire_provider_congestion_permit(
                             &live_provider_id,
                             agent_key,
-                            &mut intake_abort_rx,
+                            intake_abort_rx,
                         )
-                        .await;
+                        .await
+                    else {
+                        let _ = turn.transition(TurnOp::Abort);
+                        break Err(RetryError {
+                            code: "task.aborted".into(),
+                            message: "用户已停止接入处理".into(),
+                            retryable: false,
+                        });
+                    };
                     let t0 = std::time::Instant::now();
                     let call_res = self
-                        .invoke_model_single_turn_with_options(
+                        .invoke_model_single_turn_cancellable(
                             &req,
                             &live_provider_id,
                             "intake",
@@ -1447,6 +1697,7 @@ impl KernelRuntime {
                             None,
                             false,
                             None,
+                            Some(intake_abort_rx),
                             &mut |_| {},
                         )
                         .await;
@@ -1466,8 +1717,9 @@ impl KernelRuntime {
                         }
                         Err(e) => e,
                     };
+                    let aborted_now = *intake_abort_rx.borrow();
                     let error_kind = classify_turn_error_kind(&err.code, &err.message);
-                    let plan = turn.error_plan(error_kind, err.retryable, false, false);
+                    let plan = turn.error_plan(error_kind, err.retryable, false, aborted_now);
                     let fb_candidate = if plan.needs_backup() {
                         self.resolve_next_healthy_intake_fallback_endpoint(
                             agent_key,
@@ -1479,7 +1731,7 @@ impl KernelRuntime {
                     } else {
                         None
                     };
-                    let decision = plan.resolve(fb_candidate.is_some(), false);
+                    let decision = plan.resolve(fb_candidate.is_some(), aborted_now);
                     let op = match decision {
                         Decision::Abort => TurnOp::Abort,
                         Decision::FailTerminal => TurnOp::Fail,
@@ -1550,7 +1802,19 @@ impl KernelRuntime {
                                 2_000,
                                 agent_key,
                             );
-                            tokio::time::sleep(std::time::Duration::from_millis(delay_ms)).await;
+                            let aborted_during_sleep = tokio::select! {
+                                biased;
+                                _ = intake_abort_rx.wait_for(|v| *v) => true,
+                                _ = tokio::time::sleep(std::time::Duration::from_millis(delay_ms)) => false,
+                            };
+                            if aborted_during_sleep {
+                                let _ = turn.transition(TurnOp::Abort);
+                                break Err(RetryError {
+                                    code: "task.aborted".into(),
+                                    message: "用户已停止接入处理".into(),
+                                    retryable: false,
+                                });
+                            }
                         }
                         Decision::Retry => {
                             if err.code == "provider.first_response_timeout" {
@@ -1569,7 +1833,19 @@ impl KernelRuntime {
                                 2_000,
                                 agent_key,
                             );
-                            tokio::time::sleep(std::time::Duration::from_millis(delay_ms)).await;
+                            let aborted_during_sleep = tokio::select! {
+                                biased;
+                                _ = intake_abort_rx.wait_for(|v| *v) => true,
+                                _ = tokio::time::sleep(std::time::Duration::from_millis(delay_ms)) => false,
+                            };
+                            if aborted_during_sleep {
+                                let _ = turn.transition(TurnOp::Abort);
+                                break Err(RetryError {
+                                    code: "task.aborted".into(),
+                                    message: "用户已停止接入处理".into(),
+                                    retryable: false,
+                                });
+                            }
                         }
                     }
                 }
@@ -1578,6 +1854,9 @@ impl KernelRuntime {
         let (raw_text, usage) = match intake_res {
             Ok(pair) => pair,
             Err(e) => {
+                if e.code == "task.aborted" {
+                    return Err(KernelError::Invalid(e.message));
+                }
                 let now_utc = chrono::Utc::now();
                 let sample_path = ha_operators::error_sample_op::save_error_sample(
                     &self.config.data_root,
@@ -1610,6 +1889,12 @@ impl KernelRuntime {
                 );
                 if sample_path.is_none() {
                     eprintln!("[intake] 无法保存模型请求错误样本");
+                }
+                if e.code == "provider.invalid_url" {
+                    return Err(KernelError::Invalid(format!(
+                        "Provider 配置错误：{}",
+                        e.message
+                    )));
                 }
                 return Err(IntakeFailure::Upstream.into());
             }
@@ -2376,6 +2661,279 @@ mod tests {
         assert!(ctx_ref.contains(&format!("owner={explicit} | steerable=yes | {t_exp}")), "{ctx_ref}");
         assert!(ctx_ref.contains(&format!("owner={implicit} | steerable=no | {t_imp}")), "{ctx_ref}");
 
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    async fn spawn_controllable_intake_server(
+        always_fail: Arc<std::sync::atomic::AtomicBool>,
+    ) -> (
+        String,
+        Arc<std::sync::atomic::AtomicUsize>,
+        tokio::task::JoinHandle<()>,
+    ) {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let hits = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let hits_bg = Arc::clone(&hits);
+        let handle = tokio::spawn(async move {
+            loop {
+                let Ok((mut socket, _)) = listener.accept().await else {
+                    break;
+                };
+                let fail_now = always_fail.load(std::sync::atomic::Ordering::SeqCst);
+                let hits_req = Arc::clone(&hits_bg);
+                tokio::spawn(async move {
+                    let mut buf = vec![0u8; 65536];
+                    let mut read_len = 0usize;
+                    while read_len < buf.len() {
+                        let Ok(n) = socket.read(&mut buf[read_len..]).await else {
+                            return;
+                        };
+                        if n == 0 {
+                            break;
+                        }
+                        read_len += n;
+                        if buf[..read_len].windows(4).any(|w| w == b"\r\n\r\n") {
+                            break;
+                        }
+                    }
+                    hits_req.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                    let (status_line, content_type, body) = if fail_now {
+                        (
+                            "500 Internal Server Error",
+                            "application/json",
+                            "{\"error\":{\"message\":\"mock 500\"}}".to_string(),
+                        )
+                    } else {
+                        let json_reply =
+                            serde_json::json!({ "kind": "answer", "answer": "steer ok" })
+                                .to_string();
+                        let evt = serde_json::json!({
+                            "type": "response.completed",
+                            "response": {
+                                "status": "completed",
+                                "output": [{
+                                    "type": "message",
+                                    "content": [{ "type": "output_text", "text": json_reply }]
+                                }]
+                            }
+                        })
+                        .to_string();
+                        (
+                            "200 OK",
+                            "text/event-stream",
+                            format!("data: {evt}\n\n"),
+                        )
+                    };
+                    let resp = format!(
+                        "HTTP/1.1 {status_line}\r\ncontent-type: {content_type}\r\ncontent-length: {}\r\nconnection: close\r\n\r\n{}",
+                        body.len(),
+                        body
+                    );
+                    let _ = socket.write_all(resp.as_bytes()).await;
+                    let _ = socket.shutdown().await;
+                });
+            }
+        });
+        (format!("http://127.0.0.1:{}", addr.port()), hits, handle)
+    }
+
+    fn setup_real_intake_test_runtime(data_root: &std::path::Path, base_url: &str) -> Arc<KernelRuntime> {
+        let cfg = resolve_kernel_config(Some(ConfigOverrides {
+            data_root: Some(data_root.to_path_buf()),
+            provider: Some("rcc".into()),
+            ..Default::default()
+        }));
+        let rt = KernelRuntime::new(cfg, true);
+        {
+            let mut st = rt.write_state();
+            st.provider_pool.insert(
+                "mock-primary".into(),
+                ha_config::ProviderPoolEntry {
+                    id: "mock-primary".into(),
+                    kind: "http".into(),
+                    label: Some("mock-primary".into()),
+                    enabled: true,
+                    protocol: Some("responses".into()),
+                    base_url: Some(base_url.to_string()),
+                    api_key: None,
+                    profile: None,
+                    model: Some("gpt-5.4".into()),
+                    models: vec!["gpt-5.4".into()],
+                    headers: BTreeMap::new(),
+                    effort: None,
+                    prompt_mode: None,
+                    custom_system_prompt: None,
+                    timeout_ms: Some(5_000),
+                    first_response_timeout_ms: 5_000,
+                },
+            );
+            st.default_provider_id = Some("mock-primary".into());
+            st.default_model_id = Some("gpt-5.4".into());
+            st.subagent_defaults.insert(
+                "explicit".into(),
+                ha_config::SubagentDefaultConfig {
+                    provider: Some("mock-primary".into()),
+                    model: Some("gpt-5.4".into()),
+                    failover_strategy: Some("disabled".into()),
+                    ..Default::default()
+                },
+            );
+        }
+        rt
+    }
+
+    #[tokio::test]
+    async fn active_intake_cancels_immediately_during_retry_backoff_on_stop_agent_and_stop_intake() {
+        let dir = std::env::temp_dir().join(format!(
+            "ha-intake-stop-{}",
+            uuid::Uuid::new_v4().simple()
+        ));
+        std::fs::create_dir_all(&dir).unwrap();
+        let always_fail = Arc::new(std::sync::atomic::AtomicBool::new(true));
+        let (base_url, _hits, srv) = spawn_controllable_intake_server(always_fail).await;
+        let rt = setup_real_intake_test_runtime(&dir, &base_url);
+        let ws = rt.create_workspace("stop-ws", &dir.to_string_lossy());
+        let explicit = ha_types::default_explicit_agent_for_project(&ws.projects[0].id);
+
+        // 1. Cancel via stop_agent_cascade while intake is sleeping inside retry backoff
+        let rt1 = Arc::clone(&rt);
+        let exp1 = explicit.clone();
+        let handle1 = tokio::spawn(async move {
+            rt1.receive_chat("please stop me", Some(&exp1), None, Vec::new())
+                .await
+        });
+        let mut req_id = None;
+        for _ in 0..80 {
+            if let Some(rec) = rt.active_intakes_list().into_iter().find(|r| r.stage == "retrying") {
+                req_id = Some(rec.request_id);
+                break;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(25)).await;
+        }
+        assert!(req_id.is_some(), "intake should enter retrying state quickly");
+
+        let t_stop = std::time::Instant::now();
+        let stop_res = rt.stop_agent_cascade(&explicit, "test-stop-agent").await;
+        assert_eq!(stop_res["ok"], json!(true));
+        assert_eq!(stop_res["stoppedIntakeIds"].as_array().unwrap().len(), 1);
+        let res1 = tokio::time::timeout(std::time::Duration::from_secs(1), handle1)
+            .await
+            .expect("stop_agent_cascade must wake and cancel retry backoff immediately (<1s)")
+            .unwrap();
+        assert!(res1.is_err());
+        assert!(t_stop.elapsed() < std::time::Duration::from_secs(1));
+        assert!(rt.active_intakes_list().is_empty());
+
+        // 2. Cancel via cancel_active_intake_by_id (UI Stop button) on a fresh runtime (no leftover congestion cooldown)
+        let dir2 = std::env::temp_dir().join(format!(
+            "ha-intake-stop2-{}",
+            uuid::Uuid::new_v4().simple()
+        ));
+        std::fs::create_dir_all(&dir2).unwrap();
+        let rt2_base = setup_real_intake_test_runtime(&dir2, &base_url);
+        let ws2 = rt2_base.create_workspace("stop-ws2", &dir2.to_string_lossy());
+        let exp2 = ha_types::default_explicit_agent_for_project(&ws2.projects[0].id);
+        let rt2 = Arc::clone(&rt2_base);
+        let exp2_bg = exp2.clone();
+        let handle2 = tokio::spawn(async move {
+            rt2.receive_chat("stop via card button", Some(&exp2_bg), None, Vec::new())
+                .await
+        });
+        let mut req_id2 = None;
+        for _ in 0..80 {
+            if let Some(rec) = rt2_base.active_intakes_list().into_iter().find(|r| r.stage == "retrying") {
+                req_id2 = Some(rec.request_id);
+                break;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(25)).await;
+        }
+        let id2 = req_id2.expect("second intake should enter retrying state");
+        let t_card_stop = std::time::Instant::now();
+        assert!(rt2_base.cancel_active_intake_by_id(&id2, "ui-card-stop"));
+        let res2 = tokio::time::timeout(std::time::Duration::from_secs(1), handle2)
+            .await
+            .expect("cancel_active_intake_by_id must cancel retry backoff immediately (<1s)")
+            .unwrap();
+        assert!(res2.is_err());
+        assert!(t_card_stop.elapsed() < std::time::Duration::from_secs(1));
+        assert!(rt2_base.active_intakes_list().is_empty());
+
+        srv.abort();
+        let _ = std::fs::remove_dir_all(&dir);
+        let _ = std::fs::remove_dir_all(&dir2);
+    }
+
+    #[tokio::test]
+    async fn concurrent_intake_for_same_agent_queues_fifo_and_steer_supersedes_without_dual_retry() {
+        let dir = std::env::temp_dir().join(format!(
+            "ha-intake-order-{}",
+            uuid::Uuid::new_v4().simple()
+        ));
+        std::fs::create_dir_all(&dir).unwrap();
+        let always_fail = Arc::new(std::sync::atomic::AtomicBool::new(true));
+        let (base_url, hits, srv) = spawn_controllable_intake_server(Arc::clone(&always_fail)).await;
+        let rt = setup_real_intake_test_runtime(&dir, &base_url);
+        let ws = rt.create_workspace("order-ws", &dir.to_string_lossy());
+        let explicit = ha_types::default_explicit_agent_for_project(&ws.projects[0].id);
+
+        // Request #1 enters retrying
+        let rt1 = Arc::clone(&rt);
+        let exp1 = explicit.clone();
+        let handle1 = tokio::spawn(async move {
+            rt1.receive_chat("first failing request", Some(&exp1), None, Vec::new())
+                .await
+        });
+        for _ in 0..80 {
+            if rt.active_intakes_list().iter().any(|r| r.stage == "retrying") {
+                break;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(25)).await;
+        }
+        assert_eq!(rt.active_intakes_list().len(), 1);
+        let hits_before_second = hits.load(std::sync::atomic::Ordering::SeqCst);
+
+        // Request #2 (normal mode) while Request #1 is retrying MUST queue FIFO immediately
+        let res2 = rt
+            .receive_chat_with_provider("second normal request", Some(&explicit), None, Vec::new(), None, None)
+            .await
+            .expect("normal message during active intake should enqueue FIFO");
+        assert_eq!(res2["decision"]["kind"], json!("queued"));
+        assert_eq!(rt.list_queued_prompts(Some(&explicit)).len(), 1);
+        assert_eq!(rt.active_intakes_list().len(), 1);
+        assert_eq!(
+            hits.load(std::sync::atomic::Ordering::SeqCst),
+            hits_before_second,
+            "FIFO queued message must never trigger a second concurrent retrying intake"
+        );
+
+        // Clear queued item so Request #3 (steer) won't flush an extra 500 request during assertion,
+        // flip mock server to healthy 200 OK, and verify steer supersedes Request #1 cleanly.
+        let _ = rt.clear_queued_prompts_for_agent(&explicit);
+        always_fail.store(false, std::sync::atomic::Ordering::SeqCst);
+        let res3 = rt
+            .receive_chat_with_provider(
+                "steer override",
+                Some(&explicit),
+                None,
+                Vec::new(),
+                None,
+                Some("steer"),
+            )
+            .await
+            .expect("steer request should supersede retrying request #1 and succeed");
+        assert_eq!(res3["decision"]["kind"], json!("answer"));
+        assert_eq!(res3["decision"]["answer"], json!("steer ok"));
+
+        let res1 = tokio::time::timeout(std::time::Duration::from_secs(1), handle1)
+            .await
+            .expect("superseded request #1 must abort promptly (<1s)")
+            .unwrap();
+        assert!(res1.is_err());
+        assert!(rt.active_intakes_list().is_empty());
+
+        srv.abort();
         let _ = std::fs::remove_dir_all(&dir);
     }
 }

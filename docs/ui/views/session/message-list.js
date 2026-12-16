@@ -142,18 +142,31 @@ function renderActiveIntakeCardHtml(intake) {
   const errHtml = intake?.error
     ? `<div class="live-intake-error">${esc(String(intake.error))}</div>`
     : '';
-  return `<div class="live-intake-card ${esc(meta.cls)}" data-intake-id="${esc(intake?.requestId || '')}" data-intake-stage="${esc(stageKey)}">
+  const reqId = String(intake?.requestId || '').trim();
+  const stopBtnHtml = reqId
+    ? `<button type="button" class="btn-danger-sm live-intake-stop-btn" data-stop-intake-id="${esc(reqId)}" title="停止本次接入处理">■ 停止</button>`
+    : '';
+  return `<div class="live-intake-card ${esc(meta.cls)}" data-intake-id="${esc(reqId)}" data-intake-stage="${esc(stageKey)}">
     <div class="live-intake-head">
       <span class="live-intake-head-left">
         <span class="pulse-dot"></span>
         <span class="live-intake-stage-pill">${esc(meta.label)}</span>
         ${attemptBadge}
       </span>
-      ${timerHtml}
+      <span class="live-intake-head-right">
+        ${timerHtml}
+        ${stopBtnHtml}
+      </span>
     </div>
     ${previewText ? `<div class="live-intake-text">${esc(previewText)}</div>` : ''}
     ${errHtml}
   </div>`;
+}
+
+function renderMessageImagesHtml(images) {
+  const msgImages = Array.isArray(images) ? images : [];
+  if (msgImages.length === 0) return '';
+  return `<div class="msg-images">${msgImages.map((img) => `<button type="button" class="msg-image-btn" title="点击查看大图"><img class="msg-image-thumb" src="${esc(img.dataUrl || '')}" alt="${esc(img.name || 'image')}" /></button>`).join('')}</div>`;
 }
 
 function buildHistoryDeliveryPreview(content, maxLen = 400) {
@@ -321,10 +334,7 @@ export function renderMessageHtml(m, { isLatestAssistant = true } = {}) {
     ? ((state.tasks || []).find((t) => t.taskId === m.data.taskId) || (state.allTasks || []).find((t) => t.taskId === m.data.taskId) || null)
     : null;
   const conclusionBadge = '';
-  const msgImages = Array.isArray(m.data?.images) ? m.data.images : [];
-  const imagesHtml = msgImages.length > 0
-    ? `<div class="msg-images">${msgImages.map((img) => `<button type="button" class="msg-image-btn" title="点击查看大图"><img class="msg-image-thumb" src="${esc(img.dataUrl || '')}" alt="${esc(img.name || 'image')}" /></button>`).join('')}</div>`
-    : '';
+  const imagesHtml = renderMessageImagesHtml(m.data?.images);
   const isFormalReport = role === 'system' && (
     isTaskConclusion
     || content.startsWith('[跨项目 Ticket 结案回执')
@@ -669,10 +679,13 @@ export function buildTaskJournalStreamView(focusedTask, entries = [], opts = {})
       rows.push(`<div class="${bubbleMeta.bubbleCls}"><span class="${bubbleMeta.tagCls}">${esc(bubbleMeta.defaultLabel)}${askTime ? ` · ${esc(askTime)}` : ''}</span><div class="md-body">${renderMarkdown(qText)}</div></div>`);
     } else if (e.kind === 'task.input' && (e.data?.isHumanOrigin || Number(e.seq || 0) > 1)) {
       const rawText = String(e.data?.rawUserText || e.data?.text || e.data?.input || e.data?.directive || '').trim();
-      if (rawText) {
+      const inputImages = Array.isArray(e.data?.images) ? e.data.images : [];
+      if (rawText || inputImages.length > 0) {
         const steerTime = formatTimelineTimestamp(e.ts, 'time24');
         const bubbleMeta = resolveLiveStreamBubbleMeta('task.input', e.data);
-        rows.push(`<div class="${bubbleMeta.bubbleCls}"><span class="${bubbleMeta.tagCls}">${esc(e.data.uiTagLabel)}${steerTime ? ` · ${esc(steerTime)}` : ''}</span><div class="md-body">${renderMarkdown(rawText)}</div></div>`);
+        const imgsHtml = renderMessageImagesHtml(inputImages);
+        const bodyHtml = rawText ? `<div class="md-body">${renderMarkdown(rawText)}</div>` : '';
+        rows.push(`<div class="${bubbleMeta.bubbleCls}"><span class="${bubbleMeta.tagCls}">${esc(e.data.uiTagLabel)}${steerTime ? ` · ${esc(steerTime)}` : ''}</span>${imgsHtml}${bodyHtml}</div>`);
       }
     } else if (e.kind === 'task.retry' || e.kind === 'task.empty_response_retry' || e.kind === 'task.error') {
       const msg = e.data?.message || e.data?.error || e.data?.reason || e.kind;

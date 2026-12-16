@@ -477,11 +477,30 @@ pub async fn resolve_next_healthy_task_fallback_via_chip(
     }
     for cand in failover
         .candidates
-        .into_iter()
+        .iter()
         .filter(|c| c.auth_and_probe_routable)
+        .chain(
+            failover
+                .candidates
+                .iter()
+                .filter(|c| !c.auth_and_probe_routable),
+        )
     {
-        match resolve_fallback_task_endpoint_via_chip(rt, snap, &cand.provider_id, cand.model).await {
-            Ok(resolved) => return Ok(Some(resolved)),
+        let resolved =
+            resolve_fallback_task_endpoint_via_chip(rt, snap, &cand.provider_id, cand.model.clone())
+                .await;
+        match resolved {
+            Ok(endpoint_meta) => {
+                // Keep auth gating strict: never fall back to an unauthenticated CodexOauth candidate.
+                if cand.auth_and_probe_routable
+                    || lookup_pool_entry_in_runtime(rt, &cand.provider_id).is_none_or(|e| {
+                        resolve_provider_transport_mode(&e.kind) != ProviderTransportMode::CodexOauth
+                    })
+                    || rt.load_codex_oauth_token(&cand.provider_id).is_some()
+                {
+                    return Ok(Some(endpoint_meta));
+                }
+            }
             Err(error) => {
                 eprintln!(
                     "provider fallback endpoint {} could not resolve: {error}",
@@ -508,8 +527,14 @@ pub async fn resolve_next_healthy_intake_fallback_via_chip(
     )?;
     for cand in failover
         .candidates
-        .into_iter()
+        .iter()
         .filter(|c| c.auth_and_probe_routable)
+        .chain(
+            failover
+                .candidates
+                .iter()
+                .filter(|c| !c.auth_and_probe_routable),
+        )
     {
         let admitted = admit_provider_select(
             rt,
@@ -519,7 +544,7 @@ pub async fn resolve_next_healthy_intake_fallback_via_chip(
             Some(&cand.provider_id),
             cand.model.as_deref(),
             false,
-            false,
+            true,
             false,
         );
         match admitted {
