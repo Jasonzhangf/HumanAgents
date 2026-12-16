@@ -96,10 +96,10 @@ impl KernelRuntime {
         }
     }
 
-    /// Unified non-loop model gateway on `KernelRuntime`.
+    /// Unified non-loop model gateway on `KernelRuntime` supporting cancellation.
     /// All standalone/single-turn model calls (`boot_graph`, `intake`, `codex_oauth` probe)
-    /// route here so startup gate, budget enforcement, SSE/delta accumulation, retry budget,
-    /// and `provider_health` recording share one authoritative implementation.
+    /// route here so startup gate, transport dispatch (`agy://` vs HTTP), budget enforcement,
+    /// SSE/delta accumulation, retry budget, and `provider_health` recording share one owner.
     #[allow(clippy::too_many_arguments)]
     pub async fn invoke_model_single_turn_with_options(
         &self,
@@ -112,6 +112,45 @@ impl KernelRuntime {
         retry_budget: Option<&mut RetryBudget>,
         on_text_delta: &mut (dyn FnMut(&str) + Send),
     ) -> Result<(String, Option<ModelUsage>), RetryError> {
+        self.invoke_model_single_turn_cancellable(
+            req,
+            provider_id,
+            purpose,
+            bypass_startup_gate,
+            budget_stage,
+            record_health,
+            retry_budget,
+            None,
+            on_text_delta,
+        )
+        .await
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub async fn invoke_model_single_turn_cancellable(
+        &self,
+        req: &ModelRequest,
+        provider_id: &str,
+        purpose: &str,
+        bypass_startup_gate: bool,
+        budget_stage: Option<ha_operators::context_op::budget::Stage>,
+        record_health: bool,
+        retry_budget: Option<&mut RetryBudget>,
+        abort_rx: Option<&mut watch::Receiver<bool>>,
+        on_text_delta: &mut (dyn FnMut(&str) + Send),
+    ) -> Result<(String, Option<ModelUsage>), RetryError> {
+        use ha_operators::subjects::s10_provider_routing::{
+            s10_single_turn_transport, SingleTurnTransportRoute,
+        };
+        use pipeline_runtime::ontology::CompositeChip;
+
+        if abort_rx.as_deref().is_some_and(|rx| *rx.borrow()) {
+            return Err(RetryError {
+                code: "task.aborted".into(),
+                message: "请求已取消".into(),
+                retryable: false,
+            });
+        }
         if !bypass_startup_gate && self.get_startup_inference_gate().paused {
             return Err(RetryError {
                 code: "startup_gate_paused".into(),
@@ -131,33 +170,73 @@ impl KernelRuntime {
                 });
             }
         }
+        let route = s10_single_turn_transport()
+            .run(&(), req.endpoint.base_url.clone())
+            .map_err(|err| RetryError {
+                code: "provider.invalid_url".into(),
+                message: err,
+                retryable: false,
+            })?;
         let t0 = std::time::Instant::now();
-        let res = match retry_budget {
-            Some(retries) => {
-                let client = self.client.clone();
-                let delta_sink = std::sync::Mutex::new(on_text_delta);
-                let sink_ref = &delta_sink;
-                run_with_retry_budget(
-                    retries,
-                    2_000,
-                    None,
-                    |_| {
-                        let c = client.clone();
-                        let r = req.clone();
-                        async move {
-                            Self::invoke_model_codec_once(&c, &r, &mut |delta| {
-                                if let Ok(mut cb) = sink_ref.lock() {
-                                    cb(delta);
-                                }
-                            })
-                            .await
-                        }
-                    },
-                    |_, _, _| Ok(()),
+        let res = match route {
+            SingleTurnTransportRoute::RejectInvalidEndpoint { reason } => Err(RetryError {
+                code: "provider.invalid_url".into(),
+                message: reason,
+                retryable: false,
+            }),
+            SingleTurnTransportRoute::AgyCli {
+                prompt_mode,
+                effort,
+            } => {
+                self.invoke_agy_single_turn(
+                    req,
+                    &prompt_mode,
+                    effort.as_deref(),
+                    abort_rx,
+                    on_text_delta,
                 )
                 .await
             }
-            None => Self::invoke_model_codec_once(&self.client, req, on_text_delta).await,
+            SingleTurnTransportRoute::HttpCodec => match retry_budget {
+                Some(retries) => {
+                    let client = self.client.clone();
+                    let delta_sink = std::sync::Mutex::new(on_text_delta);
+                    let sink_ref = &delta_sink;
+                    run_with_retry_budget(
+                        retries,
+                        2_000,
+                        abort_rx.as_ref().map(|rx| (*rx).clone()),
+                        |_| {
+                            let c = client.clone();
+                            let r = req.clone();
+                            async move {
+                                Self::invoke_model_codec_once(&c, &r, &mut |delta| {
+                                    if let Ok(mut cb) = sink_ref.lock() {
+                                        cb(delta);
+                                    }
+                                })
+                                .await
+                            }
+                        },
+                        |_, _, _| Ok(()),
+                    )
+                    .await
+                }
+                None => match abort_rx {
+                    Some(rx) => {
+                        tokio::select! {
+                            biased;
+                            _ = rx.wait_for(|v| *v) => Err(RetryError {
+                                code: "task.aborted".into(),
+                                message: "请求已取消".into(),
+                                retryable: false,
+                            }),
+                            out = Self::invoke_model_codec_once(&self.client, req, on_text_delta) => out,
+                        }
+                    }
+                    None => Self::invoke_model_codec_once(&self.client, req, on_text_delta).await,
+                },
+            },
         };
         let elapsed_ms = t0.elapsed().as_millis() as u64;
         if record_health {
@@ -228,92 +307,63 @@ impl KernelRuntime {
         )
         .can_manage_global_workspace;
         let is_design_pinned_model = snap.is_design_member();
-        let mut used_failover = false;
+        let used_failover;
         let mut tried_providers: std::collections::HashSet<String> =
             std::collections::HashSet::new();
-        let endpoint_opt = match self.resolve_live_endpoint_with_meta_for_task(&snap).await {
-            Ok(ep_meta) => {
-                if !is_design_pinned_model && self.is_provider_circuit_open(&ep_meta.1) {
-                    tried_providers.insert(ep_meta.1.clone());
-                    let exclude: Vec<String> = tried_providers.iter().cloned().collect();
-                    if let Ok(Some(fb_meta)) = self
-                        .resolve_next_healthy_fallback_endpoint(&snap, &exclude)
-                        .await
-                    {
-                        used_failover = true;
-                        tried_providers.insert(fb_meta.1.clone());
-                        self.record_provider_failover_event(&ep_meta.1);
-                        let mut fm = BTreeMap::new();
-                        fm.insert(
-                            "reason".into(),
-                            Value::String("circuit_open_preflight".into()),
-                        );
-                        fm.insert("fromProvider".into(), Value::String(ep_meta.1.clone()));
-                        fm.insert("fallbackProvider".into(), Value::String(fb_meta.1.clone()));
-                        fm.insert(
-                            "fallbackModel".into(),
-                            Value::String(fb_meta.0.model.clone()),
-                        );
-                        let _ = self.store.append(
-                            &self.store.journal_path(task_id),
-                            "provider.failover",
-                            fm,
-                        );
-                        Some(fb_meta)
-                    } else {
-                        // Never auto-freeze inference when no explicit fallback is available:
-                        // proceed directly with the configured primary provider.
-                        Some(ep_meta)
-                    }
-                } else {
-                    tried_providers.insert(ep_meta.1.clone());
-                    Some(ep_meta)
-                }
+        let primary_res = self.resolve_live_endpoint_with_meta_for_task(&snap).await;
+        let entry_action = {
+            use ha_operators::subjects::s10_provider_routing::{
+                s10_primary_turn_entry_policy, PrimaryTurnEntryRequest,
+            };
+            use pipeline_runtime::ontology::CompositeChip;
+            s10_primary_turn_entry_policy()
+                .run(
+                    &(),
+                    PrimaryTurnEntryRequest {
+                        primary_resolved_ok: primary_res.is_ok(),
+                        is_design_pinned: is_design_pinned_model,
+                    },
+                )
+                .map_err(|e| format!("primary turn entry policy error: {e}"))
+        };
+        let endpoint_opt = match (entry_action, primary_res) {
+            (
+                Ok(ha_operators::subjects::s10_provider_routing::PrimaryTurnEntryAction::UseResolvedPrimary),
+                Ok(ep_meta),
+            ) => {
+                // Always enter each turn on the resolved primary provider; transient failover
+                // happens strictly on actual in-turn failure and is never persisted/sticky.
+                used_failover = false;
+                tried_providers.insert(ep_meta.1.clone());
+                Some(ep_meta)
             }
-            Err(err_msg) => {
-                if !is_design_pinned_model {
-                    if let Ok(Some(fb_meta)) = self
-                        .resolve_next_fallback_endpoint_with_meta_for_task(&snap, &mut tried_providers)
-                        .await
-                    {
-                        used_failover = true;
-                        tried_providers.insert(fb_meta.1.clone());
-                        let mut fm = BTreeMap::new();
-                        fm.insert("reason".into(), Value::String(err_msg));
-                        fm.insert("fallbackProvider".into(), Value::String(fb_meta.1.clone()));
-                        fm.insert(
-                            "fallbackModel".into(),
-                            Value::String(fb_meta.0.model.clone()),
-                        );
-                        let _ = self.store.append(
-                            &self.store.journal_path(task_id),
-                            "provider.failover",
-                            fm,
-                        );
-                        Some(fb_meta)
-                    } else {
-                        let fail_summary = format!(
-                            "任务「{}」因 Provider 解析失败而终止：{err_msg}",
-                            snap.title
-                        );
-                        self.escalate_terminal_task_failure(
-                            task_id,
-                            &snap,
-                            &holder,
-                            snap.provider_id.as_deref().unwrap_or("default"),
-                            "no-key",
-                            "",
-                            "provider.resolve_failed",
-                            &fail_summary,
-                            &[],
-                            &tried_providers,
-                            None,
-                        );
-                        None
-                    }
+            (
+                Ok(ha_operators::subjects::s10_provider_routing::PrimaryTurnEntryAction::FallbackOnPrimaryUnavailable),
+                Err(err_msg),
+            ) => {
+                if let Ok(Some(fb_meta)) = self
+                    .resolve_next_fallback_endpoint_with_meta_for_task(&snap, &mut tried_providers)
+                    .await
+                {
+                    used_failover = true;
+                    tried_providers.insert(fb_meta.1.clone());
+                    let mut fm = BTreeMap::new();
+                    fm.insert("reason".into(), Value::String(err_msg));
+                    fm.insert("fallbackProvider".into(), Value::String(fb_meta.1.clone()));
+                    fm.insert(
+                        "fallbackModel".into(),
+                        Value::String(fb_meta.0.model.clone()),
+                    );
+                    let _ = self.store.append(
+                        &self.store.journal_path(task_id),
+                        "provider.failover",
+                        fm,
+                    );
+                    Some(fb_meta)
                 } else {
+                    used_failover = false;
                     let fail_summary = format!(
-                        "Design 固定模型任务「{}」指定 Provider 不可用（禁止静默切换全局默认模型）：{err_msg}",
+                        "任务「{}」因 Provider 解析失败而终止：{err_msg}",
                         snap.title
                     );
                     self.escalate_terminal_task_failure(
@@ -322,8 +372,8 @@ impl KernelRuntime {
                         &holder,
                         snap.provider_id.as_deref().unwrap_or("default"),
                         "no-key",
-                        snap.model_override.as_deref().unwrap_or(""),
-                        "provider.design_pinned_unavailable",
+                        "",
+                        "provider.resolve_failed",
                         &fail_summary,
                         &[],
                         &tried_providers,
@@ -332,6 +382,48 @@ impl KernelRuntime {
                     None
                 }
             }
+            (
+                Ok(ha_operators::subjects::s10_provider_routing::PrimaryTurnEntryAction::FailDesignPinnedUnavailable),
+                Err(err_msg),
+            ) => {
+                used_failover = false;
+                let fail_summary = format!(
+                    "Design 固定模型任务「{}」指定 Provider 不可用（禁止静默切换全局默认模型）：{err_msg}",
+                    snap.title
+                );
+                self.escalate_terminal_task_failure(
+                    task_id,
+                    &snap,
+                    &holder,
+                    snap.provider_id.as_deref().unwrap_or("default"),
+                    "no-key",
+                    snap.model_override.as_deref().unwrap_or(""),
+                    "provider.design_pinned_unavailable",
+                    &fail_summary,
+                    &[],
+                    &tried_providers,
+                    None,
+                );
+                None
+            }
+            (Err(policy_err), _) => {
+                used_failover = false;
+                self.escalate_terminal_task_failure(
+                    task_id,
+                    &snap,
+                    &holder,
+                    snap.provider_id.as_deref().unwrap_or("default"),
+                    "no-key",
+                    snap.model_override.as_deref().unwrap_or(""),
+                    "provider.policy_error",
+                    &policy_err,
+                    &[],
+                    &tried_providers,
+                    None,
+                );
+                None
+            }
+            _ => unreachable!("PrimaryTurnEntryAction matches Result branch"),
         };
         let Some((endpoint, resolved_provider_id, resolved_key_id)) = endpoint_opt else {
             // Return `None` to fall through to the single unified `finalize_turn` exit funnel.
@@ -759,6 +851,327 @@ mod tests {
         }
 
         server_handle.abort();
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[tokio::test]
+    async fn single_turn_transport_routes_agy_cli_and_rejects_invalid_scheme_without_retry() {
+        let dir = std::env::temp_dir().join(format!(
+            "ha-single-turn-transport-{}",
+            uuid::Uuid::new_v4().simple()
+        ));
+        std::fs::create_dir_all(&dir).unwrap();
+        let rt = make_test_runtime(dir.clone());
+
+        // 1. Invalid URL scheme fails immediately with provider.invalid_url and retryable = false.
+        let invalid_req = make_responses_request("badscheme://broken-host".into(), "gpt-5.4");
+        let err = rt
+            .invoke_model_single_turn_cancellable(
+                &invalid_req,
+                "bad-provider",
+                "intake",
+                true,
+                None,
+                false,
+                None,
+                None,
+                &mut |_| {},
+            )
+            .await
+            .expect_err("invalid scheme must fail without hitting HTTP");
+        assert_eq!(err.code, "provider.invalid_url");
+        assert!(!err.retryable);
+
+        // 2. Direct codec call with malformed URL yields non-retryable failure (never provider.network).
+        let bad_http_req = make_responses_request("http://[::1]:badport".into(), "gpt-5.4");
+        let codec_err = KernelRuntime::invoke_model_codec_once(&rt.client, &bad_http_req, &mut |_| {})
+            .await
+            .expect_err("malformed host/port must fail");
+        assert_eq!(codec_err.code, "provider.invalid_url");
+        assert!(!codec_err.retryable);
+
+        // 3. Direct AGY single-turn execution against a temp executable fixture (parallel-safe, no env mutation).
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let bin_path = dir.join("fake-agy");
+            let reply_json =
+                serde_json::json!({ "kind": "direct_reply", "answer": "agy-intake-ok" })
+                    .to_string();
+            let init_evt =
+                serde_json::json!({ "event": "init", "init": { "model": "gemini-4-neon-medium" } })
+                    .to_string();
+            let delta_evt = serde_json::json!({
+                "event": "step_update",
+                "step_update": { "step_index": 1, "text_delta": reply_json, "usage": { "input_tokens": 11, "output_tokens": 4 } }
+            })
+            .to_string();
+            let result_evt = serde_json::json!({
+                "event": "result",
+                "result": { "status": "SUCCESS", "response": reply_json, "usage": { "input_tokens": 11, "output_tokens": 4 } }
+            })
+            .to_string();
+            let script = format!(
+                "#!/bin/sh\ncat >/dev/null\nprintf '%s\\n' '{}'\nprintf '%s\\n' '{}'\nprintf '%s\\n' '{}'\n",
+                init_evt.replace('\'', "'\"'\"'"),
+                delta_evt.replace('\'', "'\"'\"'"),
+                result_evt.replace('\'', "'\"'\"'"),
+            );
+            std::fs::write(&bin_path, script).unwrap();
+            let mut perms = std::fs::metadata(&bin_path).unwrap().permissions();
+            perms.set_mode(0o755);
+            std::fs::set_permissions(&bin_path, perms).unwrap();
+
+            let mut agy_req = make_responses_request(
+                "agy://native?effort=medium".into(),
+                "gemini-4-neon-medium",
+            );
+            agy_req.messages = vec![
+                ModelMessage {
+                    role: MessageRole::System,
+                    content: "You are a router.".into(),
+                    images: vec![],
+                    tool_calls: vec![],
+                    tool_call_id: None,
+                },
+                ModelMessage {
+                    role: MessageRole::User,
+                    content: "hello".into(),
+                    images: vec![],
+                    tool_calls: vec![],
+                    tool_call_id: None,
+                },
+            ];
+            let mut streamed = Vec::new();
+            let (text, usage) = rt
+                .invoke_agy_single_turn_with_bin(
+                    &bin_path,
+                    &agy_req,
+                    Some("medium"),
+                    None,
+                    &mut |d| streamed.push(d.to_string()),
+                )
+                .await
+                .expect("AGY single-turn CLI invocation must succeed");
+            assert!(text.contains("agy-intake-ok"), "{text}");
+            assert!(!streamed.is_empty());
+            assert_eq!(usage.and_then(|u| u.output_tokens), Some(4));
+        }
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[tokio::test]
+    async fn turn_always_tries_primary_first_and_never_sticks_to_backup_after_recovery() {
+        let dir = std::env::temp_dir().join(format!(
+            "ha-primary-nonsticky-{}",
+            uuid::Uuid::new_v4().simple()
+        ));
+        std::fs::create_dir_all(&dir).unwrap();
+
+        async fn spawn_mode_server(
+            fail_flag: Arc<std::sync::atomic::AtomicBool>,
+            reply_text: &'static str,
+        ) -> (
+            String,
+            Arc<std::sync::atomic::AtomicUsize>,
+            tokio::task::JoinHandle<()>,
+        ) {
+            let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+            let addr = listener.local_addr().unwrap();
+            let hits = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+            let hits_bg = Arc::clone(&hits);
+            let handle = tokio::spawn(async move {
+                loop {
+                    let Ok((mut socket, _)) = listener.accept().await else {
+                        break;
+                    };
+                    let fail_now = fail_flag.load(std::sync::atomic::Ordering::SeqCst);
+                    let hits_req = Arc::clone(&hits_bg);
+                    tokio::spawn(async move {
+                        let mut buf = vec![0u8; 65536];
+                        let mut read_len = 0usize;
+                        while read_len < buf.len() {
+                            let Ok(n) = socket.read(&mut buf[read_len..]).await else {
+                                return;
+                            };
+                            if n == 0 {
+                                break;
+                            }
+                            read_len += n;
+                            if buf[..read_len].windows(4).any(|w| w == b"\r\n\r\n") {
+                                break;
+                            }
+                        }
+                        hits_req.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                        let (status, ct, body) = if fail_now {
+                            (
+                                "500 Internal Server Error",
+                                "application/json",
+                                "{\"error\":{\"message\":\"mock primary down\"}}".to_string(),
+                            )
+                        } else {
+                            let evt = serde_json::json!({
+                                "type": "response.completed",
+                                "response": {
+                                    "status": "completed",
+                                    "output": [{
+                                        "type": "message",
+                                        "content": [{ "type": "output_text", "text": reply_text }]
+                                    }]
+                                }
+                            })
+                            .to_string();
+                            ("200 OK", "text/event-stream", format!("data: {evt}\n\n"))
+                        };
+                        let resp = format!(
+                            "HTTP/1.1 {status}\r\ncontent-type: {ct}\r\ncontent-length: {}\r\nconnection: close\r\n\r\n{}",
+                            body.len(),
+                            body
+                        );
+                        let _ = socket.write_all(resp.as_bytes()).await;
+                        let _ = socket.shutdown().await;
+                    });
+                }
+            });
+            (format!("http://127.0.0.1:{}", addr.port()), hits, handle)
+        }
+
+        let primary_fail = Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let backup_fail = Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let (primary_url, primary_hits, primary_srv) =
+            spawn_mode_server(Arc::clone(&primary_fail), "primary reply").await;
+        let (backup_url, backup_hits, backup_srv) =
+            spawn_mode_server(Arc::clone(&backup_fail), "backup reply").await;
+
+        let cfg = resolve_kernel_config(Some(ConfigOverrides {
+            data_root: Some(dir.clone()),
+            provider: Some("rcc".into()),
+            ..Default::default()
+        }));
+        let rt = KernelRuntime::new(cfg, true);
+        let ws = rt.create_workspace("primary-ws", &dir.to_string_lossy());
+        let proj = ws.projects[0].id.clone();
+        let explicit = ha_types::default_explicit_agent_for_project(&proj);
+        {
+            let mut st = rt.write_state();
+            let mk_entry = |id: &str, url: &str, model: &str| ProviderPoolEntry {
+                id: id.into(),
+                kind: "http".into(),
+                label: None,
+                enabled: true,
+                protocol: Some("responses".into()),
+                base_url: Some(url.to_string()),
+                api_key: None,
+                profile: None,
+                model: Some(model.to_string()),
+                models: vec![model.to_string()],
+                headers: BTreeMap::new(),
+                effort: None,
+                prompt_mode: None,
+                custom_system_prompt: None,
+                timeout_ms: Some(5_000),
+                first_response_timeout_ms: 5_000,
+            };
+            st.provider_pool.insert(
+                "p-primary".into(),
+                mk_entry("p-primary", &primary_url, "m-primary"),
+            );
+            st.provider_pool.insert(
+                "p-backup".into(),
+                mk_entry("p-backup", &backup_url, "m-backup"),
+            );
+            st.default_provider_id = Some("p-primary".into());
+            st.default_model_id = Some("m-primary".into());
+            st.subagent_defaults.insert(
+                "explicit".into(),
+                ha_config::SubagentDefaultConfig {
+                    provider: Some("p-primary".into()),
+                    model: Some("m-primary".into()),
+                    fallback_provider: Some("p-backup".into()),
+                    fallback_model: Some("m-backup".into()),
+                    failover_strategy: Some("on_failure".into()),
+                    ..Default::default()
+                },
+            );
+        }
+
+        // Trip primary circuit BEFORE turn 1 while primary server is actually UP:
+        // Primary-first policy must NOT skip primary (`circuit_open_preflight` ablated).
+        for _ in 0..3 {
+            rt.record_provider_outcome("p-primary", false, 100, Some("m-primary"), Some("500"));
+        }
+        assert!(rt.is_provider_circuit_open("p-primary"));
+
+        let created = rt
+            .create_task(
+                crate::TaskCreateInput {
+                    title: "Primary Non-Sticky Test".into(),
+                    directive: "Reply briefly".into(),
+                    project_id: Some(proj),
+                    creator_id: Some("user".into()),
+                    agent_key: Some(explicit.clone()),
+                    initial_owner: Some(explicit.clone()),
+                    ..Default::default()
+                },
+                false,
+                crate::CreateTrustLevel::Internal,
+            )
+            .unwrap();
+        let tid = created.snapshot.task_id.clone();
+
+        // Phase 1: Turn 1 enters on primary directly and heals it (0 backup hits).
+        let snap1 = rt.get_task(&tid).unwrap().snapshot;
+        let (_tx1, mut abort_rx1) = tokio::sync::watch::channel(false);
+        let ws_root = dir.clone();
+        assert!(rt
+            .run_live_turn(&tid, &snap1, &explicit, &ws_root, &mut abort_rx1)
+            .await
+            .is_some());
+        assert!(
+            primary_hits.load(std::sync::atomic::Ordering::SeqCst) >= 1,
+            "primary must be attempted directly in Phase 1"
+        );
+        assert_eq!(backup_hits.load(std::sync::atomic::Ordering::SeqCst), 0);
+        assert!(!rt.is_provider_circuit_open("p-primary"));
+
+        // Phase 2: Primary fails -> ephemeral failover hits backup once, WITHOUT mutating snap.provider_id.
+        primary_fail.store(true, std::sync::atomic::Ordering::SeqCst);
+        let snap2 = rt.get_task(&tid).unwrap().snapshot;
+        let (_tx2, mut abort_rx2) = tokio::sync::watch::channel(false);
+        assert!(rt
+            .run_live_turn(&tid, &snap2, &explicit, &ws_root, &mut abort_rx2)
+            .await
+            .is_some());
+        let backup_hits_after_failover = backup_hits.load(std::sync::atomic::Ordering::SeqCst);
+        assert!(backup_hits_after_failover >= 1);
+        assert_eq!(
+            rt.get_task(&tid).unwrap().snapshot.provider_id,
+            None,
+            "ephemeral failover must never persist backup providerId onto task snapshot"
+        );
+
+        // Phase 3: Primary recovers -> next turn immediately uses primary again (backup hits unchanged!).
+        primary_fail.store(false, std::sync::atomic::Ordering::SeqCst);
+        let hits_before_recovery_turn = primary_hits.load(std::sync::atomic::Ordering::SeqCst);
+        let snap3 = rt.get_task(&tid).unwrap().snapshot;
+        let (_tx3, mut abort_rx3) = tokio::sync::watch::channel(false);
+        assert!(rt
+            .run_live_turn(&tid, &snap3, &explicit, &ws_root, &mut abort_rx3)
+            .await
+            .is_some());
+        assert!(
+            primary_hits.load(std::sync::atomic::Ordering::SeqCst) > hits_before_recovery_turn,
+            "once primary recovers, next turn must default back to primary"
+        );
+        assert_eq!(
+            backup_hits.load(std::sync::atomic::Ordering::SeqCst),
+            backup_hits_after_failover,
+            "recovered primary turn must not touch backup"
+        );
+
+        primary_srv.abort();
+        backup_srv.abort();
         let _ = std::fs::remove_dir_all(&dir);
     }
 }

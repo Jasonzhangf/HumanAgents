@@ -23,7 +23,7 @@ use std::path::PathBuf;
 use std::sync::Arc;
 use tokio::sync::watch;
 
-mod context;
+pub(crate) mod context;
 mod finalize;
 mod stream;
 pub(crate) mod tool_exec;

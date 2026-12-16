@@ -1364,6 +1364,11 @@ pub const HTTP_UI_OP_CONTRACT_TABLE: &[HttpUiOpContractRow] = &[
         &[opt("agentKey", Str, ""), opt("reason", Str, "")],
     ),
     http_op(
+        "runtime.stop_intake",
+        "human_ui_only",
+        &[opt("requestId", Str, ""), opt("reason", Str, "")],
+    ),
+    http_op(
         "config.set_playground",
         "human_ui_only",
         &[opt("playgroundDir", Str, "")],

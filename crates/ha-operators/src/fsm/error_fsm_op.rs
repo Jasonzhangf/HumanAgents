@@ -178,6 +178,8 @@ pub fn classify_error_kind(code: &str, message: &str) -> ErrorKind {
         ("provider.first_response_timeout", HeaderTimeout),
         ("provider.timeout", HeaderTimeout),
         ("provider.network", Network),
+        ("provider.invalid_url", NonRetryableConfig),
+        ("provider.encode", NonRetryableConfig),
         ("provider.resolve_failed", NonRetryableConfig),
         ("provider.design_pinned_unavailable", NonRetryableConfig),
         ("agy.non_retryable", NonRetryableConfig),
@@ -204,6 +206,47 @@ pub fn is_provider_error(code: &str, _message: &str) -> bool {
         ("agy.transient", false), ("agy.non_retryable", false),
     ];
     ordered(PROVIDER, |&(key, prefix)| code == key || (prefix && code.starts_with(key))).is_some()
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct HttpSendErrorClassRule {
+    pub is_builder: bool,
+    pub is_timeout: Option<bool>,
+    pub code: &'static str,
+    pub retryable: bool,
+}
+
+// @table:decisions object=HttpSendErrorClass module=error-handling
+pub const HTTP_SEND_ERROR_CLASS_TABLE: &[HttpSendErrorClassRule] = &[
+    HttpSendErrorClassRule {
+        is_builder: true,
+        is_timeout: None,
+        code: "provider.invalid_url",
+        retryable: false,
+    },
+    HttpSendErrorClassRule {
+        is_builder: false,
+        is_timeout: Some(true),
+        code: "provider.header_timeout",
+        retryable: true,
+    },
+    HttpSendErrorClassRule {
+        is_builder: false,
+        is_timeout: Some(false),
+        code: "provider.network",
+        retryable: true,
+    },
+];
+
+/// Pure table-driven classification of reqwest send errors (`builder`, `timeout`, or `network`).
+pub fn classify_http_send_error(is_builder: bool, is_timeout: bool) -> (&'static str, bool) {
+    let m = |opt: Option<bool>, actual: bool| opt.is_none_or(|v| v == actual);
+    let rule = appsdk_table_engine::find_rule(HTTP_SEND_ERROR_CLASS_TABLE, |r| {
+        r.is_builder == is_builder && m(r.is_timeout, is_timeout)
+    })
+    .expect("HTTP_SEND_ERROR_CLASS_TABLE is mutually exclusive")
+    .expect("HTTP_SEND_ERROR_CLASS_TABLE is total");
+    (rule.code, rule.retryable)
 }
 
 /// `failed_attempt` is one-based. A retry after failure ten is request eleven.
@@ -363,5 +406,13 @@ mod tests {
         assert!(!parent_notice.contains("task.close"));
         assert!(!parent_notice.contains("ask.user"));
         assert!(!parent_notice.contains("writeScope"));
+
+        assert_eq!(classify_http_send_error(true, false), ("provider.invalid_url", false));
+        assert_eq!(classify_http_send_error(true, true), ("provider.invalid_url", false));
+        assert_eq!(classify_http_send_error(false, true), ("provider.header_timeout", true));
+        assert_eq!(classify_http_send_error(false, false), ("provider.network", true));
+        assert_eq!(classify_error_kind("provider.invalid_url", "builder error for url (agy://native)"), ErrorKind::NonRetryableConfig);
+        assert_eq!(classify_error_kind("provider.encode", "encode failed"), ErrorKind::NonRetryableConfig);
+        assert_eq!(evaluate_retry_policy(ErrorKind::NonRetryableConfig, 1, false, false), ErrorRetryDecision::StopNoRetry);
     }
 }

@@ -672,6 +672,7 @@ impl KernelRuntime {
     /// Stop all live/queued tasks belonging to a specific agent (CEO, explicit, or implicit)
     /// AND automatically cascade-stop all of their descendant sub-agent tasks.
     pub async fn stop_agent_cascade(self: &Arc<Self>, agent_key: &str, reason: &str) -> Value {
+        let stopped_intakes = self.cancel_active_intakes_for_agent(agent_key, reason);
         let root_ids: Vec<String> = {
             let st = self.state.read().unwrap_or_else(|e| e.into_inner());
             st.tasks
@@ -700,19 +701,26 @@ impl KernelRuntime {
         };
         self.broadcast_update(
             "runtime.agent_stopped",
-            json!({ "agentKey": agent_key, "stoppedTaskIds": stopped, "reason": reason }),
+            json!({
+                "agentKey": agent_key,
+                "stoppedTaskIds": stopped,
+                "stoppedIntakeIds": stopped_intakes,
+                "reason": reason,
+            }),
         );
         json!({
             "ok": true,
             "agentKey": agent_key,
             "stoppedTaskIds": stopped,
-            "count": stopped.len(),
+            "stoppedIntakeIds": stopped_intakes,
+            "count": stopped.len() + stopped_intakes.len(),
         })
     }
 
     /// Global emergency brake: immediately halt ALL reasoning from CEO down through every
     /// project explicit agent, implicit agent, and sub-agent without re-triggering the queue.
     pub async fn stop_all_reasoning(self: &Arc<Self>, reason: &str) -> Value {
+        let stopped_intakes = self.cancel_all_active_intakes(reason);
         let all_live_ids: Vec<String> = {
             let mut st = self.state.write().unwrap_or_else(|e| e.into_inner());
             st.queue.clear();
@@ -747,12 +755,17 @@ impl KernelRuntime {
         }
         self.broadcast_update(
             "runtime.emergency_stop",
-            json!({ "stoppedTaskIds": stopped, "reason": reason }),
+            json!({
+                "stoppedTaskIds": stopped,
+                "stoppedIntakeIds": stopped_intakes,
+                "reason": reason,
+            }),
         );
         json!({
             "ok": true,
             "stoppedTaskIds": stopped,
-            "count": stopped.len(),
+            "stoppedIntakeIds": stopped_intakes,
+            "count": stopped.len() + stopped_intakes.len(),
         })
     }
 

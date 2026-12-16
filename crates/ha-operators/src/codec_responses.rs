@@ -124,10 +124,11 @@ pub(crate) async fn invoke(
                     },
                 );
             }
+            let (code, retryable) = crate::fsm::classify_http_send_error(err.is_builder(), err.is_timeout());
             on_event(ModelEvent::Error {
-                code: "provider.network".into(),
+                code: code.into(),
                 message: err.to_string(),
-                retryable: true,
+                retryable,
             });
             return;
         }

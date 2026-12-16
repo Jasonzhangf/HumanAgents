@@ -1,13 +1,15 @@
-use super::cli_args::{build_agy_probe_args, resolve_agy_binary};
+use super::cli_args::{build_agy_probe_args, build_agy_single_turn_args, resolve_agy_binary};
 use ha_operators::retry_op::RetryError;
 pub use ha_operators::stream_fold_op::{
-    classify_agy_jsonl_event, extract_agy_tool_step_event, parse_agy_endpoint_marker,
-    parse_agy_usage_output, AgyJsonlEventKind,
+    classify_agy_error_message, classify_agy_jsonl_event, extract_agy_tool_step_event,
+    parse_agy_endpoint_marker, parse_agy_usage_output, AgyJsonlEventKind,
 };
-use ha_types::KernelError;
+use ha_types::{KernelError, MessageRole, ModelRequest, ModelUsage};
 use serde_json::{json, Value};
 use std::collections::{BTreeMap, HashSet};
+use std::path::{Path, PathBuf};
 use std::process::Stdio;
+use tokio::io::{AsyncBufReadExt, BufReader};
 use tokio::process::Command;
 
 #[derive(Debug, Clone, Default)]
@@ -267,4 +269,343 @@ pub async fn probe_agy_model(model: &str, effort: Option<&str>) -> Result<(Strin
         })
         .unwrap_or_else(|| format!("agy 退出码 {:?}", out.status.code()));
     Err(detail)
+}
+
+async fn wait_for_abort(rx: &mut tokio::sync::watch::Receiver<bool>) {
+    if rx.wait_for(|v| *v).await.is_err() {
+        std::future::pending::<()>().await;
+    }
+}
+
+struct TempAgyImageDirGuard(Option<PathBuf>);
+
+impl Drop for TempAgyImageDirGuard {
+    fn drop(&mut self) {
+        if let Some(dir) = self.0.take() {
+            let _ = std::fs::remove_dir_all(dir);
+        }
+    }
+}
+
+fn compose_single_turn_agy_prompt(
+    data_root: &Path,
+    staging_scope_id: &str,
+    req: &ModelRequest,
+) -> Result<(String, TempAgyImageDirGuard), RetryError> {
+    let mut has_staged = false;
+    let mut parts: Vec<String> = Vec::new();
+    for (idx, msg) in req.messages.iter().enumerate() {
+        let img_note = if msg.images.is_empty() {
+            None
+        } else {
+            has_staged = true;
+            crate::turn_loop::context::stage_agy_message_images(
+                data_root,
+                staging_scope_id,
+                idx,
+                &msg.images,
+            )?
+        };
+        let mut block = String::new();
+        match msg.role {
+            MessageRole::System => {
+                if !msg.content.trim().is_empty() {
+                    block.push_str(msg.content.trim());
+                }
+            }
+            MessageRole::User => {
+                if !msg.content.trim().is_empty() {
+                    block.push_str(msg.content.trim());
+                }
+            }
+            MessageRole::Assistant => {
+                if !msg.content.trim().is_empty() {
+                    block.push_str("[Assistant]\n");
+                    block.push_str(msg.content.trim());
+                }
+            }
+            MessageRole::Tool => {
+                if !msg.content.trim().is_empty() {
+                    block.push_str("[Tool]\n");
+                    block.push_str(msg.content.trim());
+                }
+            }
+        }
+        if let Some(note) = img_note {
+            if !block.is_empty() {
+                block.push_str("\n\n");
+            }
+            block.push_str(&note);
+        }
+        if !block.trim().is_empty() {
+            parts.push(block);
+        }
+    }
+    let guard = TempAgyImageDirGuard(has_staged.then(|| {
+        data_root
+            .join("artifacts")
+            .join("agy-images")
+            .join(staging_scope_id)
+    }));
+    Ok((parts.join("\n\n"), guard))
+}
+
+impl crate::KernelRuntime {
+    pub(crate) async fn invoke_agy_single_turn(
+        &self,
+        req: &ModelRequest,
+        _prompt_mode: &str,
+        effort: Option<&str>,
+        abort_rx: Option<&mut tokio::sync::watch::Receiver<bool>>,
+        on_text_delta: &mut (dyn FnMut(&str) + Send),
+    ) -> Result<(String, Option<ModelUsage>), RetryError> {
+        if abort_rx.as_deref().is_some_and(|rx| *rx.borrow()) {
+            return Err(RetryError {
+                code: "task.aborted".into(),
+                message: "请求已取消".into(),
+                retryable: false,
+            });
+        }
+        let bin = resolve_agy_binary().map_err(|err| classify_agy_error_message(&err, false))?;
+        self.invoke_agy_single_turn_with_bin(&bin, req, effort, abort_rx, on_text_delta)
+            .await
+    }
+
+    pub(crate) async fn invoke_agy_single_turn_with_bin(
+        &self,
+        bin: &Path,
+        req: &ModelRequest,
+        effort: Option<&str>,
+        abort_rx: Option<&mut tokio::sync::watch::Receiver<bool>>,
+        on_text_delta: &mut (dyn FnMut(&str) + Send),
+    ) -> Result<(String, Option<ModelUsage>), RetryError> {
+        let _owned_abort_tx;
+        let mut owned_abort_rx;
+        let abort_rx = match abort_rx {
+            Some(rx) => rx,
+            None => {
+                let (tx, rx) = tokio::sync::watch::channel(false);
+                _owned_abort_tx = Some(tx);
+                owned_abort_rx = rx;
+                &mut owned_abort_rx
+            }
+        };
+        if *abort_rx.borrow() {
+            return Err(RetryError {
+                code: "task.aborted".into(),
+                message: "请求已取消".into(),
+                retryable: false,
+            });
+        }
+        let scope_id = format!("single-{}", uuid::Uuid::new_v4().simple());
+        let (prompt_payload, _img_guard) =
+            compose_single_turn_agy_prompt(&self.config.data_root, &scope_id, req)?;
+        let line = json!({
+            "event": "user",
+            "message": { "role": "user", "content": prompt_payload }
+        })
+        .to_string();
+        let stdin_stdio = super::create_stdin_stdio_for_line(&line)
+            .map_err(|err| classify_agy_error_message(&err, false))?;
+        let timeout_secs = (req.endpoint.timeout_ms.unwrap_or(120_000) / 1_000).clamp(30, 300);
+        let cwd = self.config.agent_cwd.clone();
+        let mut cmd = Command::new(bin);
+        if cwd.is_dir() {
+            cmd.current_dir(&cwd);
+        }
+        cmd.args(build_agy_single_turn_args(
+            &req.endpoint.model,
+            effort,
+            timeout_secs,
+        ))
+        .stdin(stdin_stdio)
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .kill_on_drop(true);
+
+        let mut child = cmd
+            .spawn()
+            .map_err(|e| classify_agy_error_message(&format!("启动 agy CLI 失败：{e}"), false))?;
+
+        let stdout = child.stdout.take().ok_or_else(|| RetryError {
+            code: "agy.non_retryable".into(),
+            message: "agy stdout pipe 不可用".into(),
+            retryable: false,
+        })?;
+        let stderr = child.stderr.take();
+        let stderr_handle = tokio::spawn(async move {
+            let mut buf = String::new();
+            if let Some(mut err_pipe) = stderr {
+                use tokio::io::AsyncReadExt;
+                let _ = err_pipe.read_to_string(&mut buf).await;
+            }
+            buf
+        });
+
+        let mut reader = BufReader::new(stdout).lines();
+        let mut final_response: Option<String> = None;
+        let mut streamed_text = String::new();
+        let mut usage_acc = AgyUsageAccumulator::default();
+        let mut result_error: Option<String> = None;
+        let mut timed_out = false;
+        let deadline = tokio::time::sleep(std::time::Duration::from_secs(timeout_secs + 15));
+        tokio::pin!(deadline);
+
+        loop {
+            tokio::select! {
+                biased;
+                _ = wait_for_abort(abort_rx) => {
+                    let _ = child.kill().await;
+                    let _ = child.wait().await;
+                    let _ = stderr_handle.await;
+                    return Err(RetryError {
+                        code: "task.aborted".into(),
+                        message: "请求已取消".into(),
+                        retryable: false,
+                    });
+                }
+                _ = &mut deadline => {
+                    timed_out = true;
+                    let _ = child.kill().await;
+                    break;
+                }
+                next_line = reader.next_line() => {
+                    match next_line {
+                        Ok(Some(raw)) => {
+                            let Ok(v) = serde_json::from_str::<Value>(raw.trim()) else {
+                                continue;
+                            };
+                            match classify_agy_jsonl_event(&v) {
+                                Some(AgyJsonlEventKind::Init) => {
+                                    let actual_model = v
+                                        .get("init")
+                                        .and_then(|o| o.get("model"))
+                                        .and_then(|m| m.as_str());
+                                    if let Some(actual) = actual_model {
+                                        if !actual.eq_ignore_ascii_case(&req.endpoint.model) {
+                                            result_error = Some(format!(
+                                                "AGY init.model 不一致：请求={}，实际={actual}",
+                                                req.endpoint.model
+                                            ));
+                                            let _ = child.kill().await;
+                                            break;
+                                        }
+                                    }
+                                }
+                                Some(AgyJsonlEventKind::StepUpdate) => {
+                                    if let Some(su) = v.get("step_update") {
+                                        if let Some(delta) = su.get("text_delta").and_then(|x| x.as_str()) {
+                                            if !delta.is_empty() {
+                                                streamed_text.push_str(delta);
+                                                on_text_delta(delta);
+                                            }
+                                        }
+                                        if let Some(u) = su.get("usage") {
+                                            let step_idx = su.get("step_index").and_then(|x| x.as_u64());
+                                            usage_acc.record_step_usage(step_idx, u);
+                                        }
+                                    }
+                                }
+                                Some(AgyJsonlEventKind::Result) => {
+                                    if let Some(res) = v.get("result") {
+                                        if let Some(u) = res.get("usage") {
+                                            usage_acc.record_result_usage(u);
+                                        }
+                                        let st = res.get("status").and_then(|s| s.as_str()).unwrap_or("");
+                                        if st.eq_ignore_ascii_case("SUCCESS") {
+                                            final_response = Some(
+                                                res.get("response")
+                                                    .and_then(|r| r.as_str())
+                                                    .unwrap_or_default()
+                                                    .to_owned(),
+                                            );
+                                        } else {
+                                            result_error = res
+                                                .get("error")
+                                                .and_then(|e| e.as_str())
+                                                .or_else(|| res.get("response").and_then(|r| r.as_str()))
+                                                .map(ToString::to_string)
+                                                .or_else(|| Some(format!("AGY 返回状态 {st}")));
+                                        }
+                                    }
+                                }
+                                None => {}
+                            }
+                        }
+                        Ok(None) => break,
+                        Err(e) => {
+                            result_error = Some(format!("读取 AGY 输出流失败：{e}"));
+                            break;
+                        }
+                    }
+                }
+            }
+        }
+
+        let status = child.wait().await;
+        let stderr_text = stderr_handle.await.unwrap_or_default();
+
+        if timed_out {
+            return Err(RetryError {
+                code: "provider.timeout".into(),
+                message: format!("AGY 单轮推理超时（>{}s）", timeout_secs + 15),
+                retryable: true,
+            });
+        }
+        if let Some(err_msg) = result_error {
+            return Err(classify_agy_error_message(&err_msg, *abort_rx.borrow()));
+        }
+        match status {
+            Ok(st) if !st.success() && final_response.is_none() => {
+                let detail = if stderr_text.trim().is_empty() {
+                    format!("AGY 进程异常退出（{st}）")
+                } else {
+                    format!("AGY 进程异常退出（{st}）：{}", stderr_text.trim())
+                };
+                return Err(classify_agy_error_message(&detail, *abort_rx.borrow()));
+            }
+            Err(e) => {
+                return Err(classify_agy_error_message(
+                    &format!("等待 AGY 退出失败：{e}"),
+                    *abort_rx.borrow(),
+                ));
+            }
+            Ok(_) => {}
+        }
+
+        let text = match final_response {
+            Some(resp) if !resp.trim().is_empty() => resp,
+            Some(_) if !streamed_text.trim().is_empty() => streamed_text,
+            Some(_) => {
+                return Err(classify_agy_error_message("AGY 未返回有效正文结果", false));
+            }
+            None if !streamed_text.trim().is_empty() => streamed_text,
+            None => {
+                return Err(classify_agy_error_message(
+                    "AGY 输出流缺少成功结束事件",
+                    false,
+                ));
+            }
+        };
+
+        let mut total_in = 0u64;
+        let mut total_out = 0u64;
+        let mut total_cached = 0u64;
+        let mut total_all = 0u64;
+        let drained = usage_acc.drain_unemitted_usage();
+        let has_usage = !drained.is_empty();
+        for u in drained {
+            total_in = total_in.saturating_add(u.input_tokens);
+            total_out = total_out.saturating_add(u.output_tokens);
+            total_cached = total_cached.saturating_add(u.cached_input_tokens);
+            total_all = total_all.saturating_add(u.total_tokens);
+        }
+        let usage = has_usage.then_some(ModelUsage {
+            input_tokens: Some(total_in),
+            output_tokens: Some(total_out),
+            cached_input_tokens: Some(total_cached),
+            total_tokens: Some(total_all),
+        });
+        Ok((text, usage))
+    }
 }

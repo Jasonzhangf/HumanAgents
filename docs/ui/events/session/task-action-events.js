@@ -541,6 +541,23 @@ export function createTaskActionEvents(ctx, { autoGrowChatInput }) {
   }
 
   const SESSION_START_ACTION_TABLE = [
+    ['button[data-stop-intake-id]', async (btn, e) => {
+      e.preventDefault();
+      e.stopPropagation();
+      const requestId = btn.getAttribute('data-stop-intake-id');
+      if (!requestId) return;
+      const origText = btn.textContent;
+      btn.disabled = true;
+      btn.textContent = '停止中…';
+      try {
+        await apiClient.stopIntake(requestId, 'user-intake-card-stop');
+        await refreshAll();
+      } catch (err) {
+        btn.disabled = false;
+        btn.textContent = origText;
+        alert(`停止接入失败：${err?.message || err}`);
+      }
+    }],
     ['button[data-open-design-from-session]', (btn) => {
       const designId = btn.getAttribute('data-open-design-from-session');
       if (!designId) return false;
