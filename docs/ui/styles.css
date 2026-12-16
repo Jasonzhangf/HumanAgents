@@ -5183,6 +5183,7 @@ body.is-col-resizing { cursor: col-resize !important; user-select: none !importa
 /* === Live Last-Activity Timer & Call-Chain Stall Diagnosis === */
 .live-activity-timer { display: inline-flex; align-items: center; font-size: 11.5px; font-variant-numeric: tabular-nums; color: #bfdbfe; white-space: nowrap; }
 .live-activity-timer.is-compact { padding: 1px 7px; border-radius: 999px; background: rgba(56, 189, 248, 0.1); border: 1px solid rgba(56, 189, 248, 0.28); font-size: 11px; }
+.live-activity-timer.is-live-green { color: #4ade80; background: rgba(34, 197, 94, 0.12); border-color: rgba(74, 222, 128, 0.34); }
 .live-activity-timer.is-stalled { color: #fca5a5; background: rgba(239, 68, 68, 0.14); border-color: rgba(239, 68, 68, 0.45); }
 .task-live-stat-chip.is-activity .live-activity-timer { color: #cbd5e1; font-weight: 600; }
 .task-live-stat-chip.is-activity .live-activity-timer.is-stalled { color: #fca5a5; background: transparent; border: none; padding: 0; }
@@ -6437,6 +6438,63 @@ body.is-col-resizing { cursor: col-resize !important; user-select: none !importa
 .pc-project-group-foot{display:flex;justify-content:flex-end;padding-top:2px;}
 .pc-touch-btn{min-height:36px;padding:6px 12px;font-size:12.5px;}
 .pc-err-inline{color:#fca5a5;}
+
+/* Overview live breathing pulse & green activity status */
+.pc-item-title-live{display:inline-flex;align-items:center;gap:6px;min-width:0;}
+@keyframes ha-live-breathe{
+  0%,100%{border-color:rgba(74,222,128,0.22);box-shadow:0 0 0 0 rgba(74,222,128,0);}
+  50%{border-color:rgba(74,222,128,0.52);box-shadow:0 0 0 1px rgba(74,222,128,0.16);}
+}
+.pc-item-card.is-live-running,
+.pc-project-task-row.is-live-running{
+  border:1px solid rgba(74,222,128,0.26);
+  animation:ha-live-breathe 2.2s ease-in-out infinite;
+}
+.pc-item-card.is-live-running .pulse-dot,
+.pc-project-task-row.is-live-running .pulse-dot,
+.pc-project-group-summary .pulse-dot{
+  background:#4ade80;
+}
+@media (prefers-reduced-motion:reduce){
+  .pc-item-card.is-live-running,
+  .pc-project-task-row.is-live-running{animation:none;}
+}
+
+/* Explicit/CEO Session live delegated progress feed & quick menu */
+.live-delegated-feed{display:flex;flex-direction:column;gap:8px;margin-top:4px;}
+.live-delegated-feed-head{display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap;font-size:11.5px;color:#cbd5e1;padding:2px 2px 0;}
+.live-delegated-root{display:flex;flex-direction:column;gap:6px;padding:9px 11px;border-radius:10px;background:rgba(20,24,33,0.92);border:1px solid rgba(255,255,255,0.09);}
+.live-delegated-root.is-live-running{border-color:rgba(74,222,128,0.32);}
+.live-delegated-root.is-live-running .pulse-dot,
+.live-delegated-child.is-live-running .pulse-dot{background:#4ade80;}
+.live-delegated-children{display:flex;flex-direction:column;gap:6px;margin-top:4px;padding-left:10px;border-left:2px solid rgba(148,163,184,0.22);}
+.live-delegated-child{display:flex;flex-direction:column;gap:5px;padding:7px 9px;border-radius:8px;background:rgba(255,255,255,0.03);border:1px solid rgba(255,255,255,0.06);}
+.live-delegated-row-head{display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap;}
+.live-delegated-row-main{display:flex;align-items:center;gap:6px;min-width:0;flex:1 1 220px;flex-wrap:wrap;}
+.live-delegated-row-meta{display:flex;align-items:center;gap:6px;flex:0 0 auto;flex-wrap:wrap;}
+.live-delegated-title{font-size:12.5px;font-weight:600;color:var(--text,#f2f2f3);max-width:100%;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;}
+.live-delegated-owner{font-size:11px;color:#a1a1aa;}
+.live-delegated-wave-pill{display:inline-flex;align-items:center;padding:1px 7px;border-radius:999px;font-size:10.5px;background:rgba(148,163,184,0.14);color:#cbd5e1;border:1px solid rgba(148,163,184,0.24);}
+.live-delegated-ticket-pill{display:inline-flex;align-items:center;padding:1px 7px;border-radius:999px;font-size:10.5px;background:rgba(56,189,248,0.12);color:#7dd3fc;border:1px solid rgba(56,189,248,0.28);}
+.live-delegated-summary{font-size:12px;line-height:1.45;color:#cbd5e1;display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical;overflow:hidden;word-break:break-word;}
+.live-delegated-actions{display:flex;align-items:center;gap:6px;flex-wrap:wrap;padding-top:2px;}
+.live-delegated-action-btn,.live-delegated-menu-trigger{font-size:11.5px;padding:3px 9px;}
+.live-delegated-menu{position:relative;display:inline-block;}
+.live-delegated-menu-trigger{list-style:none;cursor:pointer;display:inline-flex;align-items:center;}
+.live-delegated-menu-trigger::-webkit-details-marker{display:none;}
+.live-delegated-menu-popover{position:absolute;left:0;top:calc(100% + 4px);z-index:35;min-width:136px;display:flex;flex-direction:column;gap:4px;padding:6px;border-radius:8px;background:#181c24;border:1px solid rgba(255,255,255,0.16);box-shadow:0 12px 28px rgba(0,0,0,0.48);}
+.live-delegated-menu-item{width:100%;text-align:left;justify-content:flex-start;font-size:11.5px;padding:4px 8px;white-space:nowrap;}
+.live-delegated-menu-divider{height:1px;background:rgba(255,255,255,0.08);margin:2px 0;}
+
+/* Option B Composer target reference capsule */
+.composer-target-ref{display:flex;align-items:center;flex-wrap:wrap;gap:6px;}
+.composer-target-ref-pill{display:inline-flex;align-items:center;gap:7px;max-width:100%;padding:4px 8px;border-radius:8px;background:rgba(56,189,248,0.1);border:1px solid rgba(56,189,248,0.34);font-size:12px;color:#e0f2fe;}
+.composer-target-ref-pill.is-instruct{background:rgba(245,158,11,0.11);border-color:rgba(245,158,11,0.38);color:#fef3c7;}
+.composer-target-ref-mode{font-weight:600;font-size:11px;padding:1px 6px;border-radius:999px;background:rgba(255,255,255,0.1);}
+.composer-target-ref-title{max-width:260px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;font-weight:500;}
+.composer-target-ref-id{font-family:ui-monospace,SFMono-Regular,Menlo,monospace;font-size:11px;opacity:0.8;}
+.composer-target-ref-clear{background:transparent;border:none;color:inherit;opacity:0.75;cursor:pointer;padding:0 3px;font-size:12px;line-height:1;}
+.composer-target-ref-clear:hover{opacity:1;}
 @media (max-width:760px){
   .pc-view-shell[data-pc-board-shell="1"]{height:auto;overflow:visible;}
   .pc-kanban-grid{grid-template-columns:1fr;overflow:visible;flex:0 0 auto;gap:8px;}

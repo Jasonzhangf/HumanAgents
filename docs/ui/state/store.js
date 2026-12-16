@@ -102,6 +102,7 @@ export const UI_STORE_SCHEMA_TABLE = Object.freeze([
   { key: 'busyInputMode', group: 'composer', createDefault: () => 'steer' },
   { key: 'queuedPrompts', group: 'composer', createDefault: () => [] },
   { key: 'editingQueueId', group: 'composer', createDefault: () => null },
+  { key: 'composerTargetRef', group: 'composer', createDefault: () => null },
   { key: 'attachments', group: 'composer', createDefault: () => [] },
   { key: 'waitingDrafts', group: 'composer', createDefault: () => new Map() },
   { key: 'customAskOpenTaskIds', group: 'composer', createDefault: () => new Set() },

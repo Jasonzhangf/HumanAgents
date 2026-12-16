@@ -72,19 +72,21 @@ import {
   renderToolTimingBadgesHtml,
 } from '../../operators/shell-tool.js';
 import { renderTaskCardHtml } from '../../components/task-card.js';
+import { renderLiveDelegatedFeedHtml } from '../../components/live-delegated-feed.js';
 import { renderNavBreadcrumbBar } from './task-header.js';
 import {
   captureWaitingInputFocus,
   restoreWaitingInputFocus,
+  renderComposerQueueBar,
+  renderComposerTargetRef,
 } from './composer-bar.js';
 import {
   classifyTaskDispatchSource,
   parseIncomingAgentMessage,
   renderEventCardHtml,
   resolveMessageChannelMeta,
+  collectUserFacingScopedTasks,
 } from './task-header.js';
-import { collectUserFacingScopedTasks } from './task-header.js';
-import { renderComposerQueueBar } from './composer-bar.js';
 
 const INTERNAL_AGENT_SYSTEM_PREFIXES = [
   '[启动自检',
@@ -1057,18 +1059,37 @@ export function renderChat(agent, { chatFeedEl, activeTasksEl }) {
     ? liveTasks.filter((t) => !isOwnAgentTask(t) && !isMemoryBackgroundTask(t))
     : [];
   const liveTaskIds = new Set(liveTasks.map((t) => t.taskId));
-  const { relayedApprovals, delegatedLiveTasks } = !focusedTask
+  const { relayedApprovals, delegatedLiveTasks, allScopedTasks } = !focusedTask
     ? collectUserFacingScopedTasks(agent, proj, liveTaskIds)
-    : { relayedApprovals: [], delegatedLiveTasks: [] };
+    : { relayedApprovals: [], delegatedLiveTasks: [], allScopedTasks: [] };
   const ownWaitingTasks = useUnifiedLiveZone ? liveTasks.filter((t) => isHumanApprovalRequired(t)) : [];
   const ownRunningTasks = ownLiveTasks.filter((t) => isTaskActiveRun(t) && !isHumanApprovalRequired(t));
   const scopedDelegatedRunning = scopedDelegatedLiveTasks.filter((t) => isTaskActiveRun(t) && !isHumanApprovalRequired(t));
   const unifiedApprovals = [...ownWaitingTasks, ...relayedApprovals];
-  const rawRunningPool = surface.showDelegatedTasksInLiveZone
-    ? (surface.showOnlyDelegatedInLiveZone
-      ? [...scopedDelegatedRunning, ...delegatedLiveTasks]
-      : [...ownRunningTasks, ...scopedDelegatedRunning, ...delegatedLiveTasks])
-    : [...ownRunningTasks];
+  const delegatedPoolMap = new Map();
+  if (surface.showDelegatedTasksInLiveZone) {
+    for (const t of [
+      ...scopedDelegatedRunning,
+      ...delegatedLiveTasks,
+      ...(allScopedTasks || []).filter(
+        (x) => x && !isOwnAgentTask(x) && !isMemoryBackgroundTask(x) && !isDesignMemberTask(x)
+          && isActiveRunningStatus(x.status) && !isHumanApprovalRequired(x),
+      ),
+    ]) {
+      if (t?.taskId && !delegatedPoolMap.has(t.taskId)) {
+        delegatedPoolMap.set(t.taskId, t);
+      }
+    }
+  }
+  const delegatedLivePool = Array.from(delegatedPoolMap.values());
+  const useCompactDelegatedFeed = Boolean(surface.showDelegatedProgressFeedInLiveZone);
+  const rawRunningPool = useCompactDelegatedFeed
+    ? [...ownRunningTasks]
+    : (surface.showDelegatedTasksInLiveZone
+      ? (surface.showOnlyDelegatedInLiveZone
+        ? [...scopedDelegatedRunning, ...delegatedLiveTasks]
+        : [...ownRunningTasks, ...scopedDelegatedRunning, ...delegatedLiveTasks])
+      : [...ownRunningTasks]);
   const seenRunningIds = new Set();
   const rawRunning = rawRunningPool.filter((t) => {
     if (!t?.taskId || seenRunningIds.has(t.taskId)) return false;
@@ -1099,7 +1120,11 @@ export function renderChat(agent, { chatFeedEl, activeTasksEl }) {
   const liveIntakesHtml = liveIntakesList.map(renderActiveIntakeCardHtml).join('');
   const waitingCount = unifiedApprovals.length;
   const intakeCount = liveIntakesList.length;
-  const runningCount = unifiedRunning.length + runningDesigns.length + intakeCount;
+  const delegatedFeedHtml = useCompactDelegatedFeed
+    ? renderLiveDelegatedFeedHtml(delegatedLivePool, state.allTasks || [], { agent, proj })
+    : '';
+  const delegatedCount = useCompactDelegatedFeed ? delegatedLivePool.length : 0;
+  const runningCount = unifiedRunning.length + runningDesigns.length + intakeCount + delegatedCount;
   const relayedBodyHtml = surface.showHumanApprovalCards
     ? unifiedApprovals
         .map((t) => renderTaskCardHtml(t, false, { expandLatestSummary: true, allowUserAction: true }))
@@ -1133,7 +1158,7 @@ export function renderChat(agent, { chatFeedEl, activeTasksEl }) {
         <button type="button" class="subtle-btn" data-open-panel="board">查看任务看板 →</button>
       </div>`
     : '';
-  const liveBodyHtml = liveIntakesHtml + relayedBodyHtml + delegatedBodyHtml + liveDesignsHtml;
+  const liveBodyHtml = liveIntakesHtml + relayedBodyHtml + delegatedBodyHtml + delegatedFeedHtml + liveDesignsHtml;
   const liveJournalTask = focusedTask
     || (surface.showOwnLiveJournalInFirstScreen
       ? (ownRunningTasks.find((t) => isTaskRuntimeBusy(t))
@@ -1146,15 +1171,18 @@ export function renderChat(agent, { chatFeedEl, activeTasksEl }) {
   const hasBusyInLiveZone = Boolean(
     intakeCount > 0
     || unifiedRunning.some((t) => isTaskRuntimeBusy(t))
+    || delegatedLivePool.some((t) => isTaskRuntimeBusy(t))
     || runningDesigns.some((d) => isDesignRunning(d))
     || isFocusedStreaming,
   );
   const liveZoneTitle = waitingCount > 0
     ? `待审批 ${waitingCount}`
     : (runningCount > 0
-      ? (unifiedRunning.length === 0 && runningDesigns.length === 0 && intakeCount > 0
+      ? (unifiedRunning.length === 0 && delegatedCount === 0 && runningDesigns.length === 0 && intakeCount > 0
         ? `接入处理中 ${intakeCount}`
-        : (hasBusyInLiveZone ? `正在运行 ${runningCount}` : `排队待执行 ${runningCount}`))
+        : (hasBusyInLiveZone
+          ? `正在运行 ${runningCount}`
+          : (delegatedCount > 0 ? `后台推进中 ${delegatedCount}` : `排队待执行 ${runningCount}`)))
       : '执行中');
   const isNarrowViewport = typeof window !== 'undefined' && window.innerWidth <= 759;
   const liveZoneFoldKey = `livezone:${agent?.key || 'session'}`;
@@ -1504,4 +1532,5 @@ export function renderChat(agent, { chatFeedEl, activeTasksEl }) {
   }
   if (activeTasksEl) activeTasksEl.innerHTML = '';
   renderComposerQueueBar(agent);
+  renderComposerTargetRef();
 }

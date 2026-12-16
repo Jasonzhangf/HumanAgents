@@ -1065,6 +1065,142 @@ pub fn s11_dead_upstream_audit_projection<'a>(
     )
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct SessionChatPersistenceRow {
+    pub event_kind: &'static str,
+    pub persist_to_chat: bool,
+    pub project_to_dynamic_zone: bool,
+    pub deliver_to_agent_inbox: bool,
+}
+
+// @table:decisions module=s11_projection object=SessionChatPersistence
+pub const SESSION_CHAT_PERSISTENCE_TABLE: &[SessionChatPersistenceRow] = &[
+    SessionChatPersistenceRow {
+        event_kind: "own_reasoning",
+        persist_to_chat: true,
+        project_to_dynamic_zone: false,
+        deliver_to_agent_inbox: false,
+    },
+    SessionChatPersistenceRow {
+        event_kind: "timer_delivery",
+        persist_to_chat: true,
+        project_to_dynamic_zone: false,
+        deliver_to_agent_inbox: false,
+    },
+    SessionChatPersistenceRow {
+        event_kind: "subtask_receipt",
+        persist_to_chat: false,
+        project_to_dynamic_zone: true,
+        deliver_to_agent_inbox: false,
+    },
+    SessionChatPersistenceRow {
+        event_kind: "task_delivery",
+        persist_to_chat: false,
+        project_to_dynamic_zone: true,
+        deliver_to_agent_inbox: true,
+    },
+    SessionChatPersistenceRow {
+        event_kind: "delegated_progress",
+        persist_to_chat: false,
+        project_to_dynamic_zone: true,
+        deliver_to_agent_inbox: false,
+    },
+];
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SessionChatEventRequest {
+    pub event_kind: String,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ValidatedSessionChatEvent {
+    pub event_kind: &'static str,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct SessionChatPersistenceDecision {
+    pub persist_to_chat: bool,
+    pub project_to_dynamic_zone: bool,
+    pub deliver_to_agent_inbox: bool,
+}
+
+fn validate_session_chat_event(
+    _ctx: &(),
+    req: SessionChatEventRequest,
+) -> Result<ValidatedSessionChatEvent, String> {
+    let key = req.event_kind.trim().to_ascii_lowercase();
+    let row = appsdk_table_engine::find_rule(SESSION_CHAT_PERSISTENCE_TABLE, |r| {
+        r.event_kind == key
+    })
+    .map_err(str::to_string)?
+    .ok_or_else(|| format!("SESSION_CHAT_PERSISTENCE_TABLE missing `{key}`"))?;
+    Ok(ValidatedSessionChatEvent {
+        event_kind: row.event_kind,
+    })
+}
+
+fn evaluate_session_chat_event_policy(
+    _ctx: &(),
+    validated: ValidatedSessionChatEvent,
+) -> Result<SessionChatPersistenceDecision, String> {
+    let row = appsdk_table_engine::find_rule(SESSION_CHAT_PERSISTENCE_TABLE, |r| {
+        r.event_kind == validated.event_kind
+    })
+    .map_err(str::to_string)?
+    .ok_or_else(|| {
+        format!(
+            "SESSION_CHAT_PERSISTENCE_TABLE missing `{}`",
+            validated.event_kind
+        )
+    })?;
+    Ok(SessionChatPersistenceDecision {
+        persist_to_chat: row.persist_to_chat,
+        project_to_dynamic_zone: row.project_to_dynamic_zone,
+        deliver_to_agent_inbox: row.deliver_to_agent_inbox,
+    })
+}
+
+/// Authoritative S11 compile-time-typed Session chat persistence gate
+/// (`S11_SESSION_CHAT_PERSISTENCE`).
+#[compile_chips(typed)]
+pub fn s11_session_chat_persistence(
+) -> impl CompositeChip<(), SessionChatEventRequest, SessionChatPersistenceDecision> {
+    StaticChain::bind_chips(
+        "S11SessionChatPersistence",
+        "session_chat_event_request",
+        "session_chat_persistence_decision",
+        [
+            Chip::new(
+                "ValidateSessionChatEvent",
+                "session_chat_event_request",
+                "validated_session_chat_event",
+                Effect::Pure,
+                validate_session_chat_event,
+            ),
+            Chip::new(
+                "EvaluateSessionChatEventPolicy",
+                "validated_session_chat_event",
+                "session_chat_persistence_decision",
+                Effect::Pure,
+                evaluate_session_chat_event_policy,
+            ),
+        ],
+    )
+}
+
+pub fn evaluate_session_chat_persistence(
+    event_kind: &str,
+) -> Result<SessionChatPersistenceDecision, String> {
+    s11_session_chat_persistence()
+        .run(
+            &(),
+            SessionChatEventRequest {
+                event_kind: event_kind.to_string(),
+            },
+        )
+        .map_err(|err| err.to_string())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1402,5 +1538,40 @@ mod tests {
         assert_eq!(proj.step2_cls, "is-active");
         assert_eq!(proj.cleanup_task_id.as_deref(), Some("task-cln-1"));
         assert_eq!(out.node_audits.get("task-ds-1"), Some(&proj));
+    }
+
+    #[test]
+    fn s11_session_chat_persistence_table_and_chip_enforce_boundary() {
+        let insp = s11_session_chat_persistence().inspect();
+        assert_eq!(
+            insp.execution
+                .iter()
+                .map(|s| s.chip.as_str())
+                .collect::<Vec<_>>(),
+            ["ValidateSessionChatEvent", "EvaluateSessionChatEventPolicy"]
+        );
+        pipeline_runtime::graph_topology(&insp.graph).unwrap();
+        assert!(std::mem::size_of::<SessionChatEventRequest>() <= 96);
+        assert!(std::mem::size_of::<ValidatedSessionChatEvent>() <= 96);
+        assert!(std::mem::size_of::<SessionChatPersistenceDecision>() <= 96);
+
+        let own = evaluate_session_chat_persistence("own_reasoning").unwrap();
+        assert!(own.persist_to_chat);
+        assert!(!own.project_to_dynamic_zone);
+        assert!(!own.deliver_to_agent_inbox);
+
+        let timer = evaluate_session_chat_persistence("timer_delivery").unwrap();
+        assert!(timer.persist_to_chat);
+        assert!(!timer.project_to_dynamic_zone);
+        assert!(!timer.deliver_to_agent_inbox);
+
+        for kind in ["subtask_receipt", "task_delivery", "delegated_progress"] {
+            let decision = evaluate_session_chat_persistence(kind).unwrap();
+            assert!(!decision.persist_to_chat, "{kind} must not persist to chat");
+            assert!(decision.project_to_dynamic_zone, "{kind} must project dynamically");
+            assert_eq!(decision.deliver_to_agent_inbox, kind == "task_delivery");
+        }
+
+        assert!(evaluate_session_chat_persistence("unknown_kind").is_err());
     }
 }

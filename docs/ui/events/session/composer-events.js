@@ -10,6 +10,7 @@ import { bindActionTable } from '../../operators/dom-action-table.js';
 import { openImageLightbox } from './task-action-events.js';
 import { isTaskLive } from '../../operators/op-table.js';
 import { runUiEffect } from '../../operators/ui-effect-table.js';
+import { clearComposerTargetRef, renderComposerTargetRef } from '../../views/session/composer-bar.js';
 
 const SESSION_SLASH_COMMANDS = Object.freeze([
   Object.freeze({ cmd: '/compact', desc: '手动压缩当前会话记忆与上下文（可附聚焦说明）', acceptsArgs: true }),
@@ -456,6 +457,13 @@ export function createComposerEvents(ctx) {
 
   dismissComposerErrorBtn?.addEventListener('click', hideComposerError);
 
+  document.getElementById('composer-target-ref')?.addEventListener('click', (e) => {
+    const clearBtn = e.target?.closest?.('button[data-clear-composer-ref]');
+    if (!clearBtn) return;
+    e.preventDefault();
+    clearComposerTargetRef();
+  });
+
   chatForm?.addEventListener('submit', async (e) => {
     e.preventDefault();
     const input = chatInput.value.trim();
@@ -476,9 +484,18 @@ export function createComposerEvents(ctx) {
     autoGrowChatInput();
     const selectedProvider = agent?.role === 'auditor' ? '' : (state.selectedProviderId || '');
     const isSlashCmd = !isRerun && /^\/(compact|clear|new)(\s|$)/i.test(input);
+    const activeTargetRef = !isSlashCmd && state.composerTargetRef?.taskId
+      ? { ...state.composerTargetRef }
+      : null;
+    const outgoingInput = activeTargetRef && input && !input.includes(activeTargetRef.taskId)
+      ? `[针对任务 ${activeTargetRef.taskId}${activeTargetRef.ticketId ? ` · Ticket ${activeTargetRef.ticketId}` : ''} · ${activeTargetRef.title}]\n${input}`
+      : input;
+    if (activeTargetRef) {
+      clearComposerTargetRef();
+    }
     if (!isSlashCmd) {
       state.pendingIntakeStartedAt = Date.now();
-      state.pendingText = input || `（已附 ${effectiveRerunImages.length || imagesToSend.length} 张图片）`;
+      state.pendingText = outgoingInput || `（已附 ${effectiveRerunImages.length || imagesToSend.length} 张图片）`;
     } else {
       state.pendingIntakeStartedAt = null;
       state.pendingText = null;
@@ -500,7 +517,7 @@ export function createComposerEvents(ctx) {
         await runUiEffect('session.rerun', {
           agentKey: agent.key,
           seq: rerunSeq,
-          input,
+          input: outgoingInput,
           ...(selectedProvider ? { providerId: selectedProvider } : {}),
           ...(effectiveRerunImages.length > 0 ? { images: effectiveRerunImages } : {}),
         }, {
@@ -524,7 +541,7 @@ export function createComposerEvents(ctx) {
         : null;
       const isFocusedLive = Boolean(focusedLiveTask && focusedLiveTask.agentKey === agent.key && isTaskLive(focusedLiveTask));
       const sendRes = await runUiEffect('chat.send', {
-        input,
+        input: outgoingInput,
         ...(imagesToSend.length > 0 ? { images: imagesToSend } : {}),
         agentKey: agent.key,
         mode: state.busyInputMode === 'queue' ? 'queue' : 'steer',
@@ -539,6 +556,7 @@ export function createComposerEvents(ctx) {
           state.rerunFromSeq = null;
           state.rerunAgentKey = '';
           state.rerunImages = [];
+          clearComposerTargetRef();
           document.getElementById('rerun-banner')?.classList.add('hidden');
           state.focusedJournalHtmlByTask?.clear?.();
         }
@@ -553,6 +571,10 @@ export function createComposerEvents(ctx) {
         renderChat(agent);
       }
     } catch (err) {
+      if (activeTargetRef) {
+        state.composerTargetRef = activeTargetRef;
+        renderComposerTargetRef();
+      }
       if (!chatInput.value && input) {
         chatInput.value = input;
         autoGrowChatInput();

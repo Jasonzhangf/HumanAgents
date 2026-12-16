@@ -1238,12 +1238,28 @@ impl KernelRuntime {
         );
 
         if let Some(card) = plan.final_summary_card {
-            self.append_human_event_chat(
-                &card.target_agent,
-                Some(task_id),
-                card.event_card,
-                &card.clean_summary,
-            );
+            let chat_policy =
+                ha_operators::subjects::s11_projection::evaluate_session_chat_persistence(
+                    "task_delivery",
+                )
+                .map_err(KernelError::Invalid)?;
+            if chat_policy.persist_to_chat {
+                self.append_human_event_chat(
+                    &card.target_agent,
+                    Some(task_id),
+                    card.event_card,
+                    &card.clean_summary,
+                );
+            }
+            if chat_policy.deliver_to_agent_inbox {
+                let subject = format!("任务交付回执 · {} ({})", effective_snap.title, task_id);
+                self.send_agent_comm(
+                    &plan.holder,
+                    &card.target_agent,
+                    &subject,
+                    &card.clean_summary,
+                )?;
+            }
         }
 
         Ok(Some(target))
@@ -3900,6 +3916,95 @@ mod contract_gate_tests {
             "version bump on child must invalidate parent-only-children delivery: {parent_stale:?}"
         );
 
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[tokio::test]
+    async fn delegated_task_delivery_does_not_persist_synthetic_event_into_explicit_chat() {
+        let dir = std::env::temp_dir().join(format!(
+            "ha_no_synthetic_chat_{}",
+            uuid::Uuid::new_v4().simple()
+        ));
+        let ws_dir = dir.join("ws");
+        std::fs::create_dir_all(&ws_dir).unwrap();
+        let cfg = resolve_kernel_config(Some(ConfigOverrides {
+            data_root: Some(dir.clone()),
+            provider: Some("fake".into()),
+            ..Default::default()
+        }));
+        let rt = KernelRuntime::new(cfg, false);
+        let ws = rt.create_workspace("no-synthetic", ws_dir.to_str().unwrap());
+        let proj_id = ws.projects[0].id.clone();
+        let explicit_key = ha_types::default_explicit_agent_for_project(&proj_id);
+        let implicit_key = ha_types::default_implicit_agent_for_project(&proj_id);
+
+        let bug = rt
+            .create_bug(
+                Some(&proj_id),
+                ha_types::BugKind::Bug,
+                "Delegated task bug",
+                "repro",
+                Some("P1"),
+                None,
+                vec![],
+                vec![],
+                "user",
+            )
+            .unwrap();
+
+        let task = rt
+            .create_task(
+                ha_operators::task_ops::TaskCreateInput {
+                    title: "Delegated task".into(),
+                    directive: "run check".into(),
+                    project_id: Some(proj_id.clone()),
+                    creator_id: Some(explicit_key.clone()),
+                    agent_key: Some(implicit_key.clone()),
+                    task_kind: Some(ha_types::TaskKind::Debug),
+                    bug_ids: vec![bug.bug_id.clone()],
+                    ..Default::default()
+                },
+                false,
+                crate::CreateTrustLevel::Internal,
+            )
+            .unwrap();
+        rt.store
+            .append(
+                &rt.store.journal_path(&task.snapshot.task_id),
+                "task.started",
+                BTreeMap::from([("agentKey".into(), json!(implicit_key.clone()))]),
+            )
+            .unwrap();
+        let snap = rt
+            .store
+            .rebuild_task_snapshot(&task.snapshot.task_id)
+            .unwrap();
+        let returned_to = rt
+            .return_ownership_to_creator(
+                &task.snapshot.task_id,
+                &snap,
+                &implicit_key,
+                "succeeded",
+                None,
+                "已完成调研并交付总结",
+            )
+            .unwrap();
+        assert_eq!(returned_to, explicit_key);
+
+        let explicit_chat = rt.read_chat_history(Some(&explicit_key));
+        assert!(
+            !explicit_chat
+                .iter()
+                .any(|e| e.data.get("eventCard").is_some()),
+            "delegated task_delivery must not write eventCard into Explicit persistent chat: {explicit_chat:?}"
+        );
+        let explicit_inbox = rt.list_agent_inbox(&explicit_key);
+        assert!(
+            explicit_inbox
+                .iter()
+                .any(|m| m.to_string().contains("已完成调研并交付总结")),
+            "delegated task_delivery summary must route into Explicit comm inbox for tool query: {explicit_inbox:?}"
+        );
         let _ = std::fs::remove_dir_all(&dir);
     }
 }

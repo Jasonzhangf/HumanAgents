@@ -497,12 +497,18 @@ impl KernelRuntime {
                 "子任务已全部结束·自动唤醒",
                 &w.continuation_directive,
             );
-            self.append_human_event_chat(
-                &w.target_agent,
-                Some(&w.parent_task_id),
-                w.event_card.clone(),
-                &w.human_summary,
-            );
+            if ha_operators::subjects::s11_projection::evaluate_session_chat_persistence(
+                "subtask_receipt",
+            )
+            .is_ok_and(|d| d.persist_to_chat)
+            {
+                self.append_human_event_chat(
+                    &w.target_agent,
+                    Some(&w.parent_task_id),
+                    w.event_card.clone(),
+                    &w.human_summary,
+                );
+            }
             self.broadcast_update(
                 "patrol.wakeup",
                 json!({

@@ -344,6 +344,15 @@ pub struct ProjectCenterTaskEntry {
 }
 
 impl ProjectCenterTaskEntry {
+    pub fn effective_last_activity_at(&self) -> &str {
+        let la = self.last_activity_at.trim();
+        if la.is_empty() {
+            self.snapshot.updated_at.as_str()
+        } else {
+            la
+        }
+    }
+
     pub fn current_progress(&self) -> String {
         let s = &self.snapshot;
         if let Some(step) = s
@@ -1314,6 +1323,11 @@ fn adjudicate_overview_and_deliverables(
                     "sourceActorLabel": attr.source_actor_label,
                     "priorityTier": OverviewPriorityTier::Running.as_str(),
                     "currentStep": pt.current_progress(),
+                    "subagentRole": s.subagent_role,
+                    "runtimeStatus": pt.runtime_status,
+                    "isRuntimeBusy": pt.runtime_status == AgentRuntimeStatus::Busy,
+                    "waitingOnTimer": pt.waiting_on_timer,
+                    "lastActivityAt": pt.effective_last_activity_at(),
                     "updatedAt": s.updated_at,
                 })
             })
@@ -1338,11 +1352,20 @@ fn adjudicate_overview_and_deliverables(
             let mut pend_rev = 0usize;
             let mut wait_cnt = 0usize;
             let mut live_summary: Option<String> = None;
+            let mut has_busy_node = false;
+            let mut latest_activity_at = root.effective_last_activity_at().to_string();
             for nid in &subtree_ids {
                 if let (Some(&nidx), Some(cf)) =
                     (topo.index_by_id.get(nid), topo.computed.get(nid))
                 {
                     let node = &ctx.tasks[nidx];
+                    if node.runtime_status == AgentRuntimeStatus::Busy {
+                        has_busy_node = true;
+                    }
+                    let node_act = node.effective_last_activity_at();
+                    if node_act > latest_activity_at.as_str() {
+                        latest_activity_at = node_act.to_string();
+                    }
                     match cf.board_col {
                         ProjectCenterBoardColumn::InProgress => {
                             in_prog += 1;
@@ -1395,6 +1418,8 @@ fn adjudicate_overview_and_deliverables(
                 "inProgressCount": in_prog,
                 "pendingReviewCount": pend_rev,
                 "waitingCount": wait_cnt,
+                "hasBusyNode": has_busy_node,
+                "lastActivityAt": latest_activity_at,
                 "completedAt": (!is_active).then(|| root.snapshot.closed_at.as_deref().unwrap_or(&root.snapshot.updated_at)),
                 "availableOperations": root.available_operations,
             })
@@ -1516,7 +1541,9 @@ fn adjudicate_overview_and_deliverables(
             in_progress: usize,
             pending_review: usize,
             waiting: usize,
+            has_busy_node: bool,
             latest_updated_at: String,
+            latest_activity_at: String,
             tasks: Vec<(u8, String, String, Value)>,
         }
         let mut project_groups: BTreeMap<String, ProjectRunAccum> = BTreeMap::new();
@@ -1674,6 +1701,14 @@ fn adjudicate_overview_and_deliverables(
                 if s.updated_at > entry.latest_updated_at {
                     entry.latest_updated_at = s.updated_at.clone();
                 }
+                let eff_act = pt.effective_last_activity_at();
+                if eff_act > entry.latest_activity_at.as_str() {
+                    entry.latest_activity_at = eff_act.to_string();
+                }
+                let is_task_busy = pt.runtime_status == AgentRuntimeStatus::Busy;
+                if is_task_busy {
+                    entry.has_busy_node = true;
+                }
                 let lane_rank = match cf.board_col {
                     ProjectCenterBoardColumn::InProgress => {
                         entry.in_progress += 1;
@@ -1699,6 +1734,7 @@ fn adjudicate_overview_and_deliverables(
                         "displayTitle": display_title,
                         "owner": owner,
                         "ownerRole": role_label_for_task(s),
+                        "subagentRole": s.subagent_role,
                         "sourceMachine": attr.source_machine,
                         "sourceProjectId": attr.source_project_id,
                         "sourceProjectName": attr.source_project_name,
@@ -1708,6 +1744,10 @@ fn adjudicate_overview_and_deliverables(
                         "businessStatus": cf.business_status,
                         "currentProgress": pt.current_progress(),
                         "priorityTier": tier.as_str(),
+                        "runtimeStatus": pt.runtime_status,
+                        "isRuntimeBusy": is_task_busy,
+                        "waitingOnTimer": pt.waiting_on_timer,
+                        "lastActivityAt": eff_act,
                         "updatedAt": s.updated_at,
                         "targetRoute": {
                             "view": "board",
@@ -1757,6 +1797,8 @@ fn adjudicate_overview_and_deliverables(
                     "pendingReviewCount": acc.pending_review,
                     "waitingCount": acc.waiting,
                     "activeTaskCount": total_active,
+                    "hasBusyNode": acc.has_busy_node,
+                    "lastActivityAt": acc.latest_activity_at,
                     "latestUpdatedAt": acc.latest_updated_at,
                     "activeTasks": active_tasks,
                 });
@@ -3341,8 +3383,23 @@ mod tests {
                 },
             )
             .unwrap();
-        assert_eq!(ov.overview.as_ref().unwrap()["goal"]["title"], "Goal A");
-        assert_eq!(ov.overview.as_ref().unwrap()["kpis"]["inProgress"], 1);
+        let ov_val = ov.overview.as_ref().unwrap();
+        assert_eq!(ov_val["goal"]["title"], "Goal A");
+        assert_eq!(ov_val["kpis"]["inProgress"], 1);
+        let exec_now = ov_val["executingNow"].as_array().unwrap();
+        assert_eq!(exec_now.len(), 1);
+        assert_eq!(exec_now[0]["isRuntimeBusy"], true);
+        assert_eq!(exec_now[0]["lastActivityAt"], "2026-12-15T01:00:00Z");
+        let work_goals = ov_val["workGoals"].as_array().unwrap();
+        assert_eq!(work_goals.len(), 1);
+        assert_eq!(work_goals[0]["hasBusyNode"], true);
+        assert_eq!(work_goals[0]["lastActivityAt"], "2026-12-15T01:00:00Z");
+        let rbp = ov_val["tieredOverview"]["runningByProject"].as_array().unwrap();
+        assert_eq!(rbp.len(), 1);
+        assert_eq!(rbp[0]["hasBusyNode"], true);
+        assert_eq!(rbp[0]["lastActivityAt"], "2026-12-15T01:00:00Z");
+        assert_eq!(rbp[0]["activeTasks"][0]["isRuntimeBusy"], true);
+        assert_eq!(rbp[0]["activeTasks"][0]["lastActivityAt"], "2026-12-15T01:00:00Z");
         assert_eq!(ov.board.as_ref().unwrap()["counts"]["all"], 2);
 
         let mem = s11_member_dual_status()

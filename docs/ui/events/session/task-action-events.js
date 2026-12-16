@@ -33,6 +33,7 @@ const renderDebugPane = async (...a) => (await loadLazyMod('../../views/debug-pa
 import { applyUiNavTransition, captureNavGuard, isNavGuardCurrent } from '../../operators/ui-route-table.js';
 import { runUiEffect } from '../../operators/ui-effect-table.js';
 import { buildPhaseDispatcher, copyTextWithFallback } from '../../operators/dom-action-table.js';
+import { buildAskExplicitDraft, setComposerTargetRef } from '../../views/session/composer-bar.js';
 
 function parseEditedCardFiles(card) {
   if (!card) return [];
@@ -754,6 +755,7 @@ export function createTaskActionEvents(ctx, { autoGrowChatInput }) {
     async (btn) => {
       const tid = btn.getAttribute(attr);
       if (!tid) return;
+      btn.closest('.live-delegated-menu')?.removeAttribute('open');
       if (disableBtn) btn.disabled = true;
       await fn(tid);
       await refreshAll();
@@ -762,6 +764,52 @@ export function createTaskActionEvents(ctx, { autoGrowChatInput }) {
 
   const SESSION_END_ACTION_TABLE = [
     ...SIMPLE_TASK_OP_ROWS,
+    ['button[data-live-ask-explicit]', (btn, e) => {
+      e.preventDefault();
+      e.stopPropagation();
+      const taskId = btn.getAttribute('data-live-ask-explicit') || '';
+      if (!taskId) return;
+      const ref = {
+        mode: 'ask',
+        taskId,
+        rootTaskId: btn.getAttribute('data-root-task-id') || taskId,
+        ticketId: btn.getAttribute('data-ticket-id') || '',
+        title: btn.getAttribute('data-task-title') || taskId,
+        agentKey: btn.getAttribute('data-agent-key') || '',
+      };
+      setComposerTargetRef(ref, { prefillText: buildAskExplicitDraft(ref), focusInput: true });
+    }],
+    ['button[data-live-instruct-explicit]', (btn, e) => {
+      e.preventDefault();
+      e.stopPropagation();
+      const taskId = btn.getAttribute('data-live-instruct-explicit') || '';
+      if (!taskId) return;
+      const ref = {
+        mode: 'instruct',
+        taskId,
+        rootTaskId: btn.getAttribute('data-root-task-id') || taskId,
+        ticketId: btn.getAttribute('data-ticket-id') || '',
+        title: btn.getAttribute('data-task-title') || taskId,
+        agentKey: btn.getAttribute('data-agent-key') || '',
+      };
+      setComposerTargetRef(ref, { prefillText: '', focusInput: true });
+    }],
+    ['button[data-live-open-graph]', (btn, e) => {
+      e.preventDefault();
+      e.stopPropagation();
+      btn.closest('.live-delegated-menu')?.removeAttribute('open');
+      const rootId = btn.getAttribute('data-root-task-id') || btn.getAttribute('data-live-open-graph') || null;
+      const targetProjId = btn.getAttribute('data-proj-id') || state.projId || null;
+      if (targetProjId && targetProjId !== state.projId) {
+        state.projId = targetProjId;
+      }
+      applyUiNavTransition(state, 'switch_center_tab', {
+        panelKind: 'graph',
+        rootTaskId: rootId,
+        mobilePane: 'center',
+      });
+      void openPanel('graph');
+    }],
     ['button[data-inspect-stall-task]', async (btn, e) => {
       e.preventDefault();
       e.stopPropagation();
@@ -879,6 +927,7 @@ export function createTaskActionEvents(ctx, { autoGrowChatInput }) {
       box.hidden = false;
     }],
     ['button[data-open-task-detail]', (btn) => {
+      btn.closest('.live-delegated-menu')?.removeAttribute('open');
       const tid = btn.getAttribute('data-open-task-detail');
       if (!tid) return;
       const taskObj = (state.tasks || []).find((t) => t?.taskId === tid)

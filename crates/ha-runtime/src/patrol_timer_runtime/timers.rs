@@ -112,10 +112,16 @@ impl KernelRuntime {
                     } else {
                         "定时提醒未能送达。请检查目标是否仍存在，确认后重新安排提醒。"
                     };
-                    rt.append_human_event_chat(&target, task, json!({
-                        "kind": "timer_delivery", "status": "failed", "taskTitle": title,
-                        "taskId": task, "projectId": project, "summary": message,
-                    }), message);
+                    if ha_operators::subjects::s11_projection::evaluate_session_chat_persistence(
+                        "timer_delivery",
+                    )
+                    .is_ok_and(|d| d.persist_to_chat)
+                    {
+                        rt.append_human_event_chat(&target, task, json!({
+                            "kind": "timer_delivery", "status": "failed", "taskTitle": title,
+                            "taskId": task, "projectId": project, "summary": message,
+                        }), message);
+                    }
                     return;
                 }
             };

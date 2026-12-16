@@ -182,6 +182,91 @@ export function renderComposerQueueBar(agent) {
   bar.innerHTML = `<div class="queue-bar-head"><span>待派发队列（${items.length}）</span><div class="queue-bar-head-actions">${mergeBtnHtml}</div></div><div class="queue-bar-list">${rowsHtml}</div>`;
 }
 
+const DEFAULT_CHAT_PLACEHOLDER = '输入消息或 /compact /clear /new...（Enter 发送，Shift+Enter 换行）';
+
+export function buildAskExplicitDraft(ref) {
+  const title = String(ref?.title || ref?.taskId || '当前任务').trim();
+  const tid = String(ref?.taskId || '').trim();
+  const ticketId = String(ref?.ticketId || '').trim();
+  const ticketSeg = ticketId ? ` / Ticket ${ticketId}` : '';
+  return `请使用工具查询任务「${title}」(${tid}${ticketSeg})的最新状态、执行进展与阻塞情况，并向我汇报。`;
+}
+
+export function renderComposerTargetRef() {
+  if (typeof document === 'undefined') return;
+  const box = document.getElementById('composer-target-ref');
+  const chatInput = document.getElementById('chat-input');
+  const ref = state.composerTargetRef || null;
+  if (!box) return;
+  if (!ref || !ref.taskId) {
+    box.classList.add('hidden');
+    box.innerHTML = '';
+    if (chatInput && chatInput.getAttribute('data-default-placeholder')) {
+      chatInput.placeholder = chatInput.getAttribute('data-default-placeholder') || DEFAULT_CHAT_PLACEHOLDER;
+    }
+    return;
+  }
+  const modeLabel = ref.mode === 'instruct' ? '指示处理' : '询问显式';
+  const modeCls = ref.mode === 'instruct' ? 'is-instruct' : 'is-ask';
+  const shortId = String(ref.taskId || '').slice(0, 14);
+  const titleText = String(ref.title || shortId || '任务').trim();
+  const ticketSeg = ref.ticketId ? ` · Ticket ${String(ref.ticketId).slice(0, 14)}` : '';
+  box.innerHTML = `<div class="composer-target-ref-pill ${modeCls}">
+    <span class="composer-target-ref-mode">${esc(modeLabel)}</span>
+    <span class="composer-target-ref-title" title="${esc(titleText)}">${esc(titleText)}</span>
+    <code class="composer-target-ref-id">${esc(shortId)}${esc(ticketSeg)}</code>
+    <button type="button" class="composer-target-ref-clear" data-clear-composer-ref="1" aria-label="清除目标任务引用" title="清除引用">✕</button>
+  </div>`;
+  box.classList.remove('hidden');
+  if (chatInput) {
+    if (!chatInput.getAttribute('data-default-placeholder')) {
+      chatInput.setAttribute('data-default-placeholder', chatInput.placeholder || DEFAULT_CHAT_PLACEHOLDER);
+    }
+    if (ref.mode === 'instruct') {
+      chatInput.placeholder = `输入你对「${titleText}」的处理指示（Enter 发送）…`;
+    } else {
+      chatInput.placeholder = chatInput.getAttribute('data-default-placeholder') || DEFAULT_CHAT_PLACEHOLDER;
+    }
+  }
+}
+
+export function setComposerTargetRef(ref, { prefillText = null, focusInput = true } = {}) {
+  state.composerTargetRef = ref && ref.taskId
+    ? {
+        mode: ref.mode === 'instruct' ? 'instruct' : 'ask',
+        taskId: String(ref.taskId),
+        rootTaskId: String(ref.rootTaskId || ref.taskId || ''),
+        ticketId: String(ref.ticketId || ''),
+        title: String(ref.title || ref.taskId || ''),
+        agentKey: String(ref.agentKey || ''),
+      }
+    : null;
+  renderComposerTargetRef();
+  if (typeof document === 'undefined') return;
+  const chatInput = document.getElementById('chat-input');
+  if (!chatInput) return;
+  if (typeof prefillText === 'string') {
+    chatInput.value = prefillText;
+    chatInput.style.height = 'auto';
+    const next = Math.min(Math.max(chatInput.scrollHeight || 44, 44), 160);
+    chatInput.style.height = `${next}px`;
+  }
+  if (focusInput) {
+    chatInput.focus();
+    const len = chatInput.value?.length || 0;
+    try {
+      chatInput.setSelectionRange(len, len);
+    } catch {
+      // ignore on non-selectable test stubs
+    }
+  }
+}
+
+export function clearComposerTargetRef() {
+  state.composerTargetRef = null;
+  renderComposerTargetRef();
+}
+
 export function captureWaitingInputFocus(container) {
   if (!container) return null;
   const active = document.activeElement;

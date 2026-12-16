@@ -229,12 +229,13 @@ export function renderLastActivityIsoSpanHtml(iso, opts = {}) {
   const showClock = Boolean(opts.showClock);
   const thresholdSecs = Number(opts.thresholdSecs || STALL_SUSPECT_SECS);
   const waitingOnTimer = Boolean(opts.waitingOnTimer);
+  const liveGreen = Boolean(opts.liveGreen);
   const idleSecs = Math.max(0, Math.floor((Date.now() - ms) / 1000));
   const stalled = !waitingOnTimer && idleSecs >= thresholdSecs;
   const text = formatLastActivityText(iso, { prefix, showClock });
   const clockHint = formatClockHHMM(iso);
   const titleText = `最近一次有效执行时间：${clockHint || iso}${stalled ? `（已静默 ${formatIdleDuration(idleSecs)}，疑似卡滞）` : ''}`;
-  const cls = `live-activity-timer${opts.compact ? ' is-compact' : ''}${stalled ? ' is-stalled' : ''}`;
+  const cls = `live-activity-timer${opts.compact ? ' is-compact' : ''}${liveGreen ? ' is-live-green' : ''}${stalled ? ' is-stalled' : ''}`;
   return `<span class="${cls}" data-activity-task-id="${esc(opts.taskId || '')}" data-last-activity-at="${esc(iso)}" data-activity-prefix="${esc(prefix)}" data-show-clock="${showClock ? '1' : '0'}" data-stall-threshold="${thresholdSecs}" data-waiting-timer="${waitingOnTimer ? '1' : '0'}" title="${esc(titleText)}">${esc(text)}</span>`;
 }
 
@@ -291,6 +292,7 @@ export function renderStallDiagnosisBannerHtml(task, allTasks = [], { compact = 
 }
 
 export function tickLiveActivityTimers(root = document) {
+  if (!root || typeof root.querySelectorAll !== 'function') return;
   for (const el of root.querySelectorAll('.live-activity-timer[data-last-activity-at]')) {
     const ts = el.getAttribute('data-last-activity-at');
     if (!ts) continue;

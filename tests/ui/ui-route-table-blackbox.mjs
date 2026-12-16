@@ -261,8 +261,12 @@ assert.equal(resolveSessionSurface({ agentRole: 'ceo', hasFocusedTask: false }).
 assert.equal(resolveSessionSurface({ agentRole: 'explicit', hasFocusedTask: false }).showTopDockBar, true);
 assert.equal(resolveSessionSurface({ agentRole: 'ceo', hasFocusedTask: false }).showOnlyDelegatedInLiveZone, false);
 assert.equal(resolveSessionSurface({ agentRole: 'explicit', hasFocusedTask: false }).showOnlyDelegatedInLiveZone, false);
-assert.equal(resolveSessionSurface({ agentRole: 'ceo', hasFocusedTask: false }).showDelegatedTasksInLiveZone, false);
-assert.equal(resolveSessionSurface({ agentRole: 'explicit', hasFocusedTask: false }).showDelegatedTasksInLiveZone, false);
+assert.equal(resolveSessionSurface({ agentRole: 'ceo', hasFocusedTask: false }).showDelegatedTasksInLiveZone, true);
+assert.equal(resolveSessionSurface({ agentRole: 'explicit', hasFocusedTask: false }).showDelegatedTasksInLiveZone, true);
+assert.equal(resolveSessionSurface({ agentRole: 'ceo', hasFocusedTask: false }).showDelegatedProgressFeedInLiveZone, true);
+assert.equal(resolveSessionSurface({ agentRole: 'explicit', hasFocusedTask: false }).showDelegatedProgressFeedInLiveZone, true);
+assert.equal(resolveSessionSurface({ agentRole: 'implicit', hasFocusedTask: false }).showDelegatedTasksInLiveZone, false);
+assert.equal(resolveSessionSurface({ agentRole: 'implicit', hasFocusedTask: false }).showDelegatedProgressFeedInLiveZone, false);
 assert.equal(resolveSessionSurface({ agentRole: 'implicit', hasFocusedTask: false }).showBoardJumpBar, true);
 assert.equal(resolveSessionSurface({ agentRole: 'implicit', hasFocusedTask: false }).showTopTaskPillBar, false);
 assert.equal(resolveSessionSurface({ agentRole: 'ceo', hasFocusedTask: true }).showTaskCardsInTimeline, false, 'main CEO session must stay pure even if hasFocusedTask is passed');

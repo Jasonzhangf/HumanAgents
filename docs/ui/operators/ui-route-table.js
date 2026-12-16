@@ -552,6 +552,7 @@ export function applyUiNavTransition(stateObj, actionId, payload = {}) {
     stateObj.allTasks = [];
     stateObj.activeIntakes = [];
     stateObj.queuedPrompts = [];
+    stateObj.composerTargetRef = null;
     stateObj.activeDesignId = null;
     stateObj.pendingIntakeStartedAt = null;
     stateObj.pendingText = null;
@@ -561,6 +562,7 @@ export function applyUiNavTransition(stateObj, actionId, payload = {}) {
     if (agentChanged) {
       stateObj.messages = [];
       stateObj.queuedPrompts = [];
+      stateObj.composerTargetRef = null;
       stateObj.pendingIntakeStartedAt = null;
       stateObj.pendingText = null;
     }
@@ -867,7 +869,8 @@ export const UI_SESSION_SURFACE_TABLE = Object.freeze({
     showMessages: true,
     showTaskCardsInTimeline: false,
     showRunningTaskCardsInLiveZone: true,
-    showDelegatedTasksInLiveZone: false,
+    showDelegatedTasksInLiveZone: true,
+    showDelegatedProgressFeedInLiveZone: true,
     showOnlyDelegatedInLiveZone: false,
     showOwnLiveJournalInFirstScreen: true,
     allowEnterOwnRootTask: false,
@@ -881,6 +884,7 @@ export const UI_SESSION_SURFACE_TABLE = Object.freeze({
     showTaskCardsInTimeline: true,
     showRunningTaskCardsInLiveZone: false,
     showDelegatedTasksInLiveZone: false,
+    showDelegatedProgressFeedInLiveZone: false,
     showOnlyDelegatedInLiveZone: false,
     showOwnLiveJournalInFirstScreen: false,
     allowEnterOwnRootTask: true,
@@ -894,6 +898,7 @@ export const UI_SESSION_SURFACE_TABLE = Object.freeze({
     showTaskCardsInTimeline: false,
     showRunningTaskCardsInLiveZone: false,
     showDelegatedTasksInLiveZone: false,
+    showDelegatedProgressFeedInLiveZone: false,
     showOnlyDelegatedInLiveZone: false,
     showOwnLiveJournalInFirstScreen: false,
     allowEnterOwnRootTask: true,
@@ -902,6 +907,30 @@ export const UI_SESSION_SURFACE_TABLE = Object.freeze({
     showTopDockBar: false,
     showTopTaskPillBar: false,
   }),
+});
+
+/**
+ * @table:ui object=UiLiveDelegatedAction kind=ui_live_delegated_actions module=ui_route_table
+ * Declarative primary actions, secondary menu navigation items, and server-governed task ops
+ * for delegated progress items inside Explicit/CEO Session `.live-zone`.
+ */
+export const LIVE_DELEGATED_ACTION_TABLE = Object.freeze({
+  primary: Object.freeze([
+    Object.freeze({ id: 'ask_explicit', label: '询问显式', cls: 'subtle-btn live-delegated-action-btn' }),
+    Object.freeze({ id: 'instruct_explicit', label: '指示处理', cls: 'subtle-btn live-delegated-action-btn' }),
+    Object.freeze({ id: 'enter_session', label: '查看会话', cls: 'subtle-btn live-delegated-action-btn' }),
+  ]),
+  menuNav: Object.freeze([
+    Object.freeze({ id: 'open_graph', label: '查看拓扑图', cls: 'subtle-btn live-delegated-menu-item' }),
+    Object.freeze({ id: 'open_detail', label: '查看详情', cls: 'subtle-btn live-delegated-menu-item' }),
+  ]),
+  taskOps: Object.freeze([
+    Object.freeze({ op: 'stop', label: '停止任务', cls: 'subtle-btn danger-btn live-delegated-menu-item', attrName: 'data-stop-task' }),
+    Object.freeze({ op: 'resume', label: '继续执行', cls: 'subtle-btn live-delegated-menu-item', attrName: 'data-resume-task' }),
+    Object.freeze({ op: 'reopen', label: '重新打开', cls: 'subtle-btn live-delegated-menu-item', attrName: 'data-reopen-task' }),
+    Object.freeze({ op: 'close', label: '验收关闭', cls: 'send-btn live-delegated-menu-item', attrName: 'data-close-task' }),
+    Object.freeze({ op: 'remove', label: '移除', cls: 'subtle-btn danger-btn live-delegated-menu-item', attrName: 'data-remove-task' }),
+  ]),
 });
 
 /**

@@ -15,6 +15,10 @@ import {
 } from '../operators/task-tree.js';
 import { withPreservedScroll } from '../operators/scroll-preserve.js';
 import {
+  renderLastActivityIsoSpanHtml,
+  tickLiveActivityTimers,
+} from '../operators/task-activity.js';
+import {
   renderSwarmBoardPanelHtml,
   bindSwarmBoardHandlers,
 } from '../components/swarm-board-panel.js';
@@ -94,10 +98,21 @@ function renderWorkGoalCardHtml(wg, { isHistorical = false } = {}) {
   const terminalMeta = isHistorical ? (GOAL_TERMINAL_META_TABLE[terminalKey] || null) : null;
   const wgTitle = wg.displayTitle || cleanTaskDisplayTitle(wg.title || wg.rootTaskId || '');
   const sourceText = wg.sourceActorLabel || (wg.sourceProjectName ? `${wg.sourceProjectName} · Leader` : `Leader · ${leaderLabel}`);
+  const isLiveGoal = !isHistorical && (Number(wg.inProgressCount || 0) > 0 || Boolean(wg.hasBusyNode));
+  const goalPulseHtml = isLiveGoal ? '<span class="pulse-dot"></span>' : '';
+  const goalActivityIso = isLiveGoal ? (wg.lastActivityAt || '') : '';
+  const goalTimerHtml = goalActivityIso
+    ? renderLastActivityIsoSpanHtml(goalActivityIso, {
+        taskId: wg.rootTaskId || '',
+        prefix: '最近执行 ',
+        compact: true,
+        liveGreen: true,
+      })
+    : '';
   return `
-    <article class="pc-item-card${isHistorical ? ' is-historical-goal' : ''}" data-pc-work-goal="${esc(wg.rootTaskId || '')}">
+    <article class="pc-item-card${isHistorical ? ' is-historical-goal' : ''}${isLiveGoal ? ' is-live-running' : ''}" data-pc-work-goal="${esc(wg.rootTaskId || '')}">
       <div class="pc-item-row">
-        <span class="pc-item-title" title="${esc(wg.title || '')}">${esc(wgTitle)}</span>
+        <span class="pc-item-title${isLiveGoal ? ' pc-item-title-live' : ''}" title="${esc(wg.title || '')}">${goalPulseHtml}<span>${esc(wgTitle)}</span></span>
         <span class="pc-item-meta">
           ${terminalMeta ? `<span class="pc-status-badge ${esc(terminalMeta.cls)}">${esc(terminalMeta.label)}</span>` : ''}
           <button type="button" class="subtle-btn pc-touch-btn" data-pc-open-goal-board="${esc(wg.rootTaskId || '')}">看板 →</button>
@@ -106,6 +121,7 @@ function renderWorkGoalCardHtml(wg, { isHistorical = false } = {}) {
       </div>
       <div class="pc-item-meta">
         <span class="pc-source-pill">${esc(sourceText)}</span>
+        ${goalTimerHtml}
         <span>进行中 ${Number(wg.inProgressCount || 0)}</span>
         <span>·</span>
         <span>待审查 ${Number(wg.pendingReviewCount || 0)}</span>
@@ -426,29 +442,49 @@ export function renderProjectCenterOverview(containerEl, data = {}, callbacks = 
         <div class="pc-list">
           ${runningByProject.map((grp, gIdx) => {
             const activeTasks = Array.isArray(grp.activeTasks) ? grp.activeTasks : [];
-            const latestTime = formatTimelineTime(grp.latestUpdatedAt);
+            const grpActivityIso = grp.lastActivityAt || grp.latestUpdatedAt || '';
+            const grpIsLive = Number(grp.inProgressCount || 0) > 0 || Boolean(grp.hasBusyNode);
+            const grpPulseHtml = grpIsLive ? '<span class="pulse-dot"></span>' : '';
+            const grpTimerHtml = grpActivityIso
+              ? renderLastActivityIsoSpanHtml(grpActivityIso, {
+                  prefix: '最近执行 ',
+                  compact: true,
+                  liveGreen: true,
+                })
+              : '';
             const openByDefault = gIdx < 3 ? ' open' : '';
             return `
               <details class="pc-project-group" data-pc-project-group="${esc(grp.projectId || '')}"${openByDefault}>
                 <summary class="pc-project-group-summary">
-                  <span class="pc-project-group-title">${esc(grp.projectName || grp.projectId || '未命名项目')}</span>
+                  <span class="pc-project-group-title pc-item-title-live">${grpPulseHtml}<span>${esc(grp.projectName || grp.projectId || '未命名项目')}</span></span>
                   <span class="pc-item-meta">
                     ${Number(grp.inProgressCount || 0) > 0 ? `<span class="pc-status-badge pc-biz-executing">运行 ${Number(grp.inProgressCount)}</span>` : ''}
                     ${Number(grp.pendingReviewCount || 0) > 0 ? `<span class="pc-status-badge pc-biz-review">待审 ${Number(grp.pendingReviewCount)}</span>` : ''}
                     ${Number(grp.waitingCount || 0) > 0 ? `<span class="pc-status-badge pc-biz-waiting">等待 ${Number(grp.waitingCount)}</span>` : ''}
-                    ${latestTime ? `<span class="timeline-time-pill">${esc(latestTime)}</span>` : ''}
+                    ${grpTimerHtml}
                   </span>
                 </summary>
                 <div class="pc-project-group-body">
                   ${activeTasks.map((tk) => {
                     const displayTitle = tk.displayTitle || cleanTaskDisplayTitle(tk.title || tk.taskId || '');
                     const actorLabel = formatAttributedOwnerLabel(tk);
-                    const updatedLabel = formatTimelineTime(tk.updatedAt);
+                    const rowLive = Boolean(tk.isRuntimeBusy) || tk.boardLane === 'in_progress';
+                    const rowPulseHtml = rowLive ? '<span class="pulse-dot"></span>' : '';
+                    const rowActivityIso = tk.lastActivityAt || tk.updatedAt || '';
+                    const rowTimerHtml = rowActivityIso
+                      ? renderLastActivityIsoSpanHtml(rowActivityIso, {
+                          taskId: tk.taskId || '',
+                          prefix: '最近执行 ',
+                          compact: true,
+                          liveGreen: true,
+                          waitingOnTimer: Boolean(tk.waitingOnTimer),
+                        })
+                      : '';
                     return `
-                      <div class="pc-project-task-row is-clickable" data-pc-exec-task="${esc(tk.taskId || '')}">
+                      <div class="pc-project-task-row is-clickable${rowLive ? ' is-live-running' : ''}" data-pc-exec-task="${esc(tk.taskId || '')}">
                         <div class="pc-item-row">
-                          <span class="pc-item-title" title="${esc(tk.title || '')}">${esc(displayTitle)}</span>
-                          ${updatedLabel ? `<span class="timeline-time-pill">${esc(updatedLabel)}</span>` : ''}
+                          <span class="pc-item-title${rowLive ? ' pc-item-title-live' : ''}" title="${esc(tk.title || '')}">${rowPulseHtml}<span>${esc(displayTitle)}</span></span>
+                          ${rowTimerHtml}
                         </div>
                         <div class="pc-item-meta">
                           ${actorLabel ? `<span class="pc-source-pill">${esc(actorLabel)}</span>` : ''}
@@ -473,15 +509,24 @@ export function renderProjectCenterOverview(containerEl, data = {}, callbacks = 
       : `<div class="pc-list">${executingNow.map((tk) => {
           const ownerLabel = formatAttributedOwnerLabel(tk);
           const roleLabel = resolveRoleLabel(tk.ownerRole, tk.owner);
-          const updatedLabel = formatTimelineTime(tk.updatedAt);
+          const activityIso = tk.lastActivityAt || tk.updatedAt || '';
+          const timerHtml = activityIso
+            ? renderLastActivityIsoSpanHtml(activityIso, {
+                taskId: tk.taskId || '',
+                prefix: '最近执行 ',
+                compact: true,
+                liveGreen: true,
+                waitingOnTimer: Boolean(tk.waitingOnTimer),
+              })
+            : '';
           const displayTitle = tk.displayTitle || cleanTaskDisplayTitle(tk.title || tk.taskId || '');
           return `
-            <article class="pc-item-card is-clickable" data-pc-exec-task="${esc(tk.taskId || '')}">
+            <article class="pc-item-card is-clickable is-live-running" data-pc-exec-task="${esc(tk.taskId || '')}">
               <div class="pc-item-row">
-                <span class="pc-item-title" title="${esc(tk.title || '')}">${esc(displayTitle)}</span>
+                <span class="pc-item-title pc-item-title-live" title="${esc(tk.title || '')}"><span class="pulse-dot"></span><span>${esc(displayTitle)}</span></span>
                 <span class="pc-item-meta">
                   <span class="pc-source-pill">${esc(ownerLabel || roleLabel)}</span>
-                  ${updatedLabel ? `<span class="timeline-time-pill">${esc(updatedLabel)}</span>` : ''}
+                  ${timerHtml}
                 </span>
               </div>
               ${tk.currentStep ? `<div class="pc-item-summary">${esc(tk.currentStep)}</div>` : ''}
@@ -581,6 +626,7 @@ export function renderProjectCenterOverview(containerEl, data = {}, callbacks = 
   });
   containerEl.dataset.overviewProjId = projectId;
   containerEl.dataset.lastOverviewHtml = nextHtml;
+  tickLiveActivityTimers(containerEl);
 
   bindSwarmBoardHandlers(containerEl, {
     projectId,
