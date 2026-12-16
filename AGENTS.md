@@ -61,10 +61,14 @@ HumanAgent 是独立的长程器官式 Harness。它拥有器官、任务、指�
 - 已批准 MVP 实现代码在 `crates/ha-*`、`docs/ui/`、`tests/`；历史双写冗余包已物理消融。
 - 未获批准的 DSH adapter、SQLite、vector/RAG、daemon 和生产部署能力不得作为 MVP 放行结果声称。
 - DSH 源码只作为外部依赖证据读取；不得把本项目代码写入 `/Volumes/extension/code/dsh`。
-- 新任务一律使用独占 Git worktree；存量 worktree 由原 owner
-  完成原任务，合并后自然关闭，`dirty`、未合并、活动或有未交付内容的不强删。存量
-  worktree 生命周期仍遵守全局 AGENTS L2 的 **Worktree SESE 存量治理规则**（严禁在
-  仓库内新建 `<repo>/playground/<task>`）。
+- 新任务一律使用独占 Git worktree，且**唯一落盘根**为 `/Volumes/extension/worktrees/humanagent/`：
+  本项目所有新建 Git 工作树必须建在该目录之下，不得回落到 home 盘、系统盘或 `/tmp`；
+  存量 worktree 由原 owner 完成原任务，合并后自然关闭，`dirty`、未合并、活动或有
+  未交付内容的一律不强删。存量 worktree 生命周期仍遵守全局 AGENTS L2 的
+  **Worktree SESE 存量治理规则**（严禁在仓库内新建 `<repo>/playground/<task>`）。
+- **临时目录硬禁止**：严禁在 `/tmp`、`/private/tmp`、`$TMPDIR`（含 `/var/folders`）下创建或写入
+  本项目工作树与临时工作副本；脚本里的 `${TMPDIR:-/tmp}` 默认回落必须在项目范围内改为
+  extension 根（`/Volumes/extension/tmp/humanagent/`），不再保留 `/tmp` 回退。
 
 ## 符号探索
 
