@@ -1,0 +1,949 @@
+//! S5 Stream Step Output, Error Failover & Clock Anchor Adjudicator
+//! (`S5_STREAM_STEP_ADJUDICATOR`):
+//! pure, zero-IO, zero-wall-clock `#[appsdk_chip_compiler::compile_chips(typed)]`
+//! `CompositeChip` circuits and deterministic helpers separating model output telemetry
+//! normalization, empty-response/exit-contract step execution planning, and provider error
+//! retry/failover/escalation synthesis from `crates/ha-runtime/src/turn_loop/stream/http_sse.rs`.
+//!
+//! Compiled `Effect::Pure` circuits:
+//! 1. `S5StreamStepOutputAdjudicator`:
+//!    `NormalizeModelOutputTelemetry -> SynthesizePostDecisionOutputPlan`
+//! 2. `S5StreamStepErrorAdjudicator`:
+//!    `ClassifyAndResolveStreamErrorDecision -> SynthesizeStreamErrorSettlementPlan`
+
+use crate::context_op::build_step_clock_anchor;
+use crate::context_op::layers::TransientPrompt;
+use crate::error_sample_op::ErrorSampleRecord;
+use crate::fsm::object_coupling_table::OutputEffect;
+use crate::fsm::{
+    classify_turn_error_kind, TurnErrorDecision, TurnErrorKind, TurnOp, TurnStepCounters,
+    TurnStepDecision,
+};
+use crate::stats_op::UsageLedgerRecord;
+use appsdk_chip_compiler::compile_chips;
+use chrono::{DateTime, SecondsFormat, Utc};
+use ha_types::{
+    canonical_project_id, is_global_project, project_id_from_agent_key, ConsoleAgentRole,
+    MessageRole, ModelMessage, ModelUsage, ToolCall, ToolDefinition,
+};
+use pipeline_runtime::ontology::{Chip, CompositeChip, Effect, StaticChain};
+use serde_json::{json, Value};
+use std::collections::BTreeMap;
+
+/// Cold tunable policy parameters for live HTTP SSE stream step adjudication (replaceable in tests).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct StreamStepPolicyTable {
+    pub step_clock_anchor_min_secs: u64,
+    pub explicit_fail_excerpt_max_chars: usize,
+    pub plain_text_trace_preview_max: usize,
+    pub default_retry_base_delay_ms: u64,
+}
+
+// @table:runtime object=StreamStepPolicy kind=stream_step_policy module=s5_stream_step_adjudicator
+pub const DEFAULT_STREAM_STEP_POLICY_TABLE: StreamStepPolicyTable = StreamStepPolicyTable {
+    step_clock_anchor_min_secs: 600,
+    explicit_fail_excerpt_max_chars: 240,
+    plain_text_trace_preview_max: 10,
+    default_retry_base_delay_ms: 2_000,
+};
+
+// ---------------------------------------------------------------------------
+// 1. Pure Helpers: Stat Project Resolution, Clock Anchor & Rotation Receipts
+// ---------------------------------------------------------------------------
+
+/// Resolves the canonical project ID attributed to usage telemetry for a live stream loop.
+pub fn resolve_stream_stat_project_id_pure(
+    holder: &str,
+    snap_project_id: Option<&str>,
+) -> String {
+    let holder_proj = project_id_from_agent_key(holder);
+    if !holder_proj.is_empty()
+        && !is_global_project(holder_proj)
+        && holder_proj != "framework-monitor"
+    {
+        holder_proj.to_string()
+    } else {
+        snap_project_id
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(|s| canonical_project_id(s).to_string())
+            .unwrap_or_else(|| holder_proj.to_string())
+    }
+}
+
+/// Pure step clock anchor injector controlled by `policy.step_clock_anchor_min_secs`.
+pub fn maybe_build_step_clock_anchor_message_pure(
+    policy: &StreamStepPolicyTable,
+    pending_rotation_active: bool,
+    step_retries: usize,
+    step_index: usize,
+    elapsed_secs: u64,
+    turn_count: u64,
+    step_iso: &str,
+) -> Option<ModelMessage> {
+    if pending_rotation_active
+        || step_retries > 0
+        || step_index <= 1
+        || elapsed_secs < policy.step_clock_anchor_min_secs
+    {
+        return None;
+    }
+    let anchor = build_step_clock_anchor(turn_count, step_index, step_iso, Some(elapsed_secs));
+    Some(ModelMessage {
+        role: MessageRole::User,
+        content: anchor,
+        images: Vec::new(),
+        tool_calls: Vec::new(),
+        tool_call_id: None,
+    })
+}
+
+/// Pure `provider.failover` journal payload builder for empty-response or checkpoint-rotation switch.
+pub fn build_empty_response_failover_journal_pure(
+    from_provider: &str,
+    from_model: &str,
+    to_provider: &str,
+    to_model: &str,
+    reason_code: &str,
+) -> BTreeMap<String, Value> {
+    BTreeMap::from([
+        ("fromProvider".into(), Value::String(from_provider.to_string())),
+        ("fromModel".into(), Value::String(from_model.to_string())),
+        ("toProvider".into(), Value::String(to_provider.to_string())),
+        ("toModel".into(), Value::String(to_model.to_string())),
+        ("error".into(), Value::String(reason_code.to_string())),
+    ])
+}
+
+/// Pure `task.empty_response_retry` journal payload builder.
+pub fn build_empty_response_retry_journal_pure(
+    next_empty_count: u8,
+    delay_secs: u64,
+    reason_code: &str,
+) -> BTreeMap<String, Value> {
+    BTreeMap::from([
+        ("attempt".into(), json!(next_empty_count)),
+        ("delaySecs".into(), json!(delay_secs)),
+        ("reason".into(), json!(reason_code)),
+    ])
+}
+
+/// Returns `true` when `holder` belongs to a user-facing `Ceo` or `Explicit` console role.
+pub fn is_user_facing_holder_key_pure(holder: &str) -> bool {
+    matches!(
+        ConsoleAgentRole::from_agent_key(holder),
+        ConsoleAgentRole::Ceo | ConsoleAgentRole::Explicit
+    )
+}
+
+
+/// Pure accumulator folding `ModelEvent` stream chunks into `(text, reasoning, calls, usage, first_token_ms, err)`.
+#[derive(Debug, Default)]
+pub struct StreamAttemptEventFold {
+    pub first_token_ms: Option<u64>,
+    pub text: String,
+    pub reasoning: String,
+    pub calls: Vec<ToolCall>,
+    pub usage: Option<ModelUsage>,
+    pub error: Option<(String, String, bool)>,
+}
+
+impl StreamAttemptEventFold {
+    pub fn observe(&mut self, evt: ha_types::ModelEvent, elapsed_ms: u64) {
+        match evt {
+            ha_types::ModelEvent::ReasoningDelta { delta } => {
+                self.first_token_ms.get_or_insert(elapsed_ms);
+                self.reasoning.push_str(&delta);
+            }
+            ha_types::ModelEvent::FirstToken
+            | ha_types::ModelEvent::TextDelta { .. }
+            | ha_types::ModelEvent::ToolCall { .. } => {
+                self.first_token_ms.get_or_insert(elapsed_ms);
+            }
+            ha_types::ModelEvent::Completed { text, tool_calls, usage } => {
+                self.first_token_ms.get_or_insert(elapsed_ms);
+                self.text = text;
+                self.calls = tool_calls;
+                self.usage = usage;
+            }
+            ha_types::ModelEvent::Error { code, message, retryable } => {
+                self.error = Some((code, message, retryable));
+            }
+        }
+    }
+}
+
+fn format_epoch_ms_secs_rfc3339(epoch_ms: i64) -> String {
+    DateTime::<Utc>::from_timestamp_millis(epoch_ms)
+        .unwrap_or(DateTime::<Utc>::UNIX_EPOCH)
+        .to_rfc3339_opts(SecondsFormat::Secs, true)
+}
+
+// ---------------------------------------------------------------------------
+// 2. Circuit 1: S5StreamStepOutputAdjudicator
+//    NormalizeModelOutputTelemetry -> SynthesizePostDecisionOutputPlan
+// ---------------------------------------------------------------------------
+
+/// Compact hot-port request for `S5StreamStepOutputAdjudicator` (`32B <= 64B`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct StreamStepOutputRequest {
+    pub step_index: usize,
+    pub call_latency_ms: u64,
+    pub now_epoch_ms: i64,
+    pub pending_rotation_active: bool,
+    pub is_user_facing_holder: bool,
+}
+
+/// Read-only context for `S5StreamStepOutputAdjudicator`.
+pub struct StreamStepOutputContext<'a> {
+    pub policy: &'a StreamStepPolicyTable,
+    pub task_id: &'a str,
+    pub holder: &'a str,
+    pub stat_project_id: &'a str,
+    pub stat_agent_cat: &'a str,
+    pub stat_work_role: &'a str,
+    pub resolved_provider_id: &'a str,
+    pub resolved_key_id: &'a str,
+    pub model_name: &'a str,
+    pub text: &'a str,
+    pub cleaned_text: &'a str,
+    pub reasoning: &'a str,
+    pub tool_calls: &'a [ToolCall],
+    pub usage: Option<&'a ModelUsage>,
+    pub round_model_timing: &'a Value,
+    pub save_success_logs_enabled: bool,
+    pub debug_request_id: Option<&'a str>,
+    pub messages: &'a [ModelMessage],
+    pub tools: &'a [ToolDefinition],
+    pub turn_tool_trace: &'a [String],
+    pub resolved_decision: Option<&'a TurnStepDecision>,
+    pub failover_target: Option<(&'a str, &'a str)>,
+}
+
+#[derive(Debug, Clone)]
+pub struct NormalizedOutputTelemetry {
+    pub req: StreamStepOutputRequest,
+    pub has_valid_response: bool,
+    pub confirm_resume_and_inbox: bool,
+    pub usage_record: UsageLedgerRecord,
+    pub debug_exchange_data: Option<BTreeMap<String, Value>>,
+    pub reasoning_journal_data: Option<BTreeMap<String, Value>>,
+    pub text_journal_data: Option<BTreeMap<String, Value>>,
+}
+
+pub enum PostDecisionOutputActionPlan {
+    PendingRotationHandledSeparately,
+    FailoverEmptyResponse {
+        failover_journal_data: BTreeMap<String, Value>,
+    },
+    RetryEmptyResponse {
+        retry_receipt_data: BTreeMap<String, Value>,
+        delay_secs: u64,
+        next_prompt: Option<TransientPrompt>,
+    },
+    FailTerminalEmptyResponse {
+        error_code: &'static str,
+        error_summary: String,
+        request_context: Value,
+    },
+    NudgeExitContract {
+        assistant_msg: ModelMessage,
+        next_prompt: TransientPrompt,
+    },
+    FailMissingExitContract {
+        assistant_msg: ModelMessage,
+        append_explicit_chat_text: Option<String>,
+        checkpoint_summary: String,
+        checkpoint_process: &'static str,
+        return_failed_turn_to_creator: bool,
+    },
+    CompletePlainText {
+        assistant_msg: ModelMessage,
+        effect: OutputEffect,
+        process_text: String,
+    },
+    ExecuteToolCalls {
+        append_explicit_chat_text: Option<String>,
+        assistant_msg: ModelMessage,
+    },
+}
+
+pub struct StreamStepOutputPlan {
+    pub has_valid_response: bool,
+    pub confirm_resume_and_inbox: bool,
+    pub usage_record: UsageLedgerRecord,
+    pub debug_exchange_data: Option<BTreeMap<String, Value>>,
+    pub reasoning_journal_data: Option<BTreeMap<String, Value>>,
+    pub text_journal_data: Option<BTreeMap<String, Value>>,
+    pub action: PostDecisionOutputActionPlan,
+}
+
+fn normalize_model_output_telemetry(
+    ctx: &StreamStepOutputContext<'_>,
+    req: StreamStepOutputRequest,
+) -> Result<NormalizedOutputTelemetry, String> {
+    let u_in = ctx.usage.and_then(|u| u.input_tokens).unwrap_or(0);
+    let u_out = ctx.usage.and_then(|u| u.output_tokens).unwrap_or(0);
+    let u_cached = ctx.usage.and_then(|u| u.cached_input_tokens).unwrap_or(0);
+    let u_tot = ctx
+        .usage
+        .and_then(|u| u.total_tokens)
+        .unwrap_or(u_in + u_out);
+
+    let has_valid_response = if req.pending_rotation_active {
+        !ctx.text.trim().is_empty()
+    } else {
+        !(ctx.tool_calls.is_empty() && ctx.text.trim().is_empty())
+    };
+    let confirm_resume_and_inbox = has_valid_response && !req.pending_rotation_active;
+
+    let usage_record = UsageLedgerRecord {
+        ts: format_epoch_ms_secs_rfc3339(req.now_epoch_ms),
+        ts_ms: req.now_epoch_ms,
+        provider_id: ctx.resolved_provider_id.to_string(),
+        key_id: ctx.resolved_key_id.to_string(),
+        model: ctx.model_name.to_string(),
+        project_id: ctx.stat_project_id.to_string(),
+        agent_key: ctx.holder.to_string(),
+        agent_category: ctx.stat_agent_cat.to_string(),
+        work_role: ctx.stat_work_role.to_string(),
+        task_id: Some(ctx.task_id.to_string()),
+        ok: true,
+        error_code: None,
+        input_tokens: u_in,
+        output_tokens: u_out,
+        cached_input_tokens: u_cached,
+        total_tokens: u_tot,
+        latency_ms: req.call_latency_ms,
+    };
+
+    let debug_exchange_data = if ctx.save_success_logs_enabled {
+        let req_id = ctx.debug_request_id.unwrap_or("").to_string();
+        let cache_hit = ctx.usage.and_then(|u| match (u.input_tokens, u.cached_input_tokens) {
+            (Some(i), Some(c)) if i > 0 => Some(((c as f64 / i as f64) * 1000.0).round() / 10.0),
+            _ => None,
+        });
+        let mut dbg_data = BTreeMap::new();
+        dbg_data.insert("requestId".into(), Value::String(req_id));
+        dbg_data.insert("taskId".into(), Value::String(ctx.task_id.to_string()));
+        dbg_data.insert("agentKey".into(), Value::String(ctx.holder.to_string()));
+        dbg_data.insert("phase".into(), Value::String("execution".into()));
+        dbg_data.insert("model".into(), Value::String(ctx.model_name.to_string()));
+        dbg_data.insert(
+            "request".into(),
+            json!({ "messages": ctx.messages, "tools": ctx.tools }),
+        );
+        dbg_data.insert(
+            "response".into(),
+            json!({
+                "text": ctx.text,
+                "toolCalls": ctx.tool_calls,
+                "usage": ctx.usage,
+                "cacheHitRate": cache_hit,
+                "timing": ctx.round_model_timing,
+            }),
+        );
+        Some(dbg_data)
+    } else {
+        None
+    };
+
+    let reasoning_journal_data = (!req.pending_rotation_active && !ctx.reasoning.trim().is_empty())
+        .then(|| {
+            BTreeMap::from([
+                ("text".into(), Value::String(ctx.reasoning.to_string())),
+                ("modelTiming".into(), ctx.round_model_timing.clone()),
+            ])
+        });
+
+    let text_journal_data = (!req.pending_rotation_active && !ctx.text.is_empty()).then(|| {
+        BTreeMap::from([
+            ("text".into(), Value::String(ctx.text.to_string())),
+            ("modelTiming".into(), ctx.round_model_timing.clone()),
+        ])
+    });
+
+    Ok(NormalizedOutputTelemetry {
+        req,
+        has_valid_response,
+        confirm_resume_and_inbox,
+        usage_record,
+        debug_exchange_data,
+        reasoning_journal_data,
+        text_journal_data,
+    })
+}
+
+fn synthesize_post_decision_output_plan(
+    ctx: &StreamStepOutputContext<'_>,
+    norm: NormalizedOutputTelemetry,
+) -> Result<StreamStepOutputPlan, String> {
+    let req = norm.req;
+    let plain_assistant_msg = || ModelMessage {
+        role: MessageRole::Assistant,
+        content: ctx.text.to_string(),
+        images: Vec::new(),
+        tool_calls: Vec::new(),
+        tool_call_id: None,
+    };
+
+    let action = match ctx.resolved_decision {
+        None => PostDecisionOutputActionPlan::PendingRotationHandledSeparately,
+        Some(TurnStepDecision::TryFailoverOnEmptyResponse) => {
+            let (to_pid, to_model) = ctx
+                .failover_target
+                .ok_or_else(|| "missing admitted backup endpoint".to_string())?;
+            PostDecisionOutputActionPlan::FailoverEmptyResponse {
+                failover_journal_data: build_empty_response_failover_journal_pure(
+                    ctx.resolved_provider_id,
+                    ctx.model_name,
+                    to_pid,
+                    to_model,
+                    "consecutive_empty_responses",
+                ),
+            }
+        }
+        Some(TurnStepDecision::RetryEmptyResponse {
+            next_empty_count,
+            delay_secs,
+            append_nudge,
+            nudge_text,
+        }) => PostDecisionOutputActionPlan::RetryEmptyResponse {
+            retry_receipt_data: build_empty_response_retry_journal_pure(
+                *next_empty_count,
+                *delay_secs,
+                "upstream_empty_response",
+            ),
+            delay_secs: *delay_secs,
+            next_prompt: (*append_nudge)
+                .then(|| TransientPrompt::EmptyResponse(*nudge_text)),
+        },
+        Some(TurnStepDecision::FailTerminalEmptyResponse { max_retries }) => {
+            let error_summary = format!(
+                "上游模型连续 {} 次返回空响应（无正文且无工具调用），任务未完成且拒绝伪装成功收口（已执行 {} 次工具调用）。",
+                max_retries,
+                ctx.turn_tool_trace.len()
+            );
+            let request_context = json!({
+                "messageCount": ctx.messages.len(),
+                "toolNames": ctx.tools.iter().map(|t| t.name.clone()).collect::<Vec<_>>(),
+                "stepIndex": req.step_index,
+            });
+            PostDecisionOutputActionPlan::FailTerminalEmptyResponse {
+                error_code: "UPSTREAM_EMPTY_RESPONSE",
+                error_summary,
+                request_context,
+            }
+        }
+        Some(TurnStepDecision::NudgeExitContract { nudge_text, .. }) => {
+            PostDecisionOutputActionPlan::NudgeExitContract {
+                assistant_msg: plain_assistant_msg(),
+                next_prompt: TransientPrompt::ExitContract(*nudge_text),
+            }
+        }
+        Some(TurnStepDecision::FailMissingExitContract { for_non_explicit }) => {
+            if *for_non_explicit {
+                let issue_report = if !ctx.text.trim().is_empty() {
+                    format!(
+                        "执行方连续未调用停机合同工具（turn.end / ask.agent / permission.request），框架拒绝自动转换为审批，任务按契约违规显式失败：{}",
+                        ctx.text.trim()
+                    )
+                } else {
+                    "执行方连续未调用停机合同工具且无输出，框架拒绝自动转换为审批，任务按契约违规显式失败。"
+                        .to_string()
+                };
+                PostDecisionOutputActionPlan::FailMissingExitContract {
+                    assistant_msg: plain_assistant_msg(),
+                    append_explicit_chat_text: None,
+                    checkpoint_summary: issue_report,
+                    checkpoint_process: "非显式执行方未调用合法收口工具，显式失败",
+                    return_failed_turn_to_creator: true,
+                }
+            } else {
+                let append_explicit_chat_text =
+                    (!ctx.cleaned_text.is_empty() && req.is_user_facing_holder)
+                        .then(|| ctx.cleaned_text.to_string());
+                let fail_msg = if !ctx.cleaned_text.is_empty() {
+                    let excerpt: String = ctx
+                        .cleaned_text
+                        .chars()
+                        .take(ctx.policy.explicit_fail_excerpt_max_chars)
+                        .collect();
+                    format!(
+                        "显式 Agent 连续未调用合法收口工具（task.close / ask.user / task.create / task.handoff），框架拒绝自动转换为人类审批，任务显式失败：{excerpt}"
+                    )
+                } else {
+                    "显式 Agent 连续未调用合法收口工具且无输出，框架拒绝自动转换为人类审批，任务显式失败。"
+                        .to_string()
+                };
+                PostDecisionOutputActionPlan::FailMissingExitContract {
+                    assistant_msg: plain_assistant_msg(),
+                    append_explicit_chat_text,
+                    checkpoint_summary: fail_msg,
+                    checkpoint_process: "未调用合法收口工具，框架拒绝兜底转换",
+                    return_failed_turn_to_creator: false,
+                }
+            }
+        }
+        Some(TurnStepDecision::CompletePlainText(effect)) => {
+            let process_text = if ctx.turn_tool_trace.is_empty() {
+                "直接模型推理并输出结论".to_string()
+            } else {
+                let preview = ctx
+                    .turn_tool_trace
+                    .iter()
+                    .take(ctx.policy.plain_text_trace_preview_max)
+                    .cloned()
+                    .collect::<Vec<_>>()
+                    .join(" → ");
+                format!("执行 {} 次工具调用：{preview}", ctx.turn_tool_trace.len())
+            };
+            PostDecisionOutputActionPlan::CompletePlainText {
+                assistant_msg: plain_assistant_msg(),
+                effect: *effect,
+                process_text,
+            }
+        }
+        Some(TurnStepDecision::ExecuteToolCalls) => {
+            let append_explicit_chat_text =
+                (req.is_user_facing_holder && !ctx.cleaned_text.is_empty())
+                    .then(|| ctx.cleaned_text.to_string());
+            PostDecisionOutputActionPlan::ExecuteToolCalls {
+                append_explicit_chat_text,
+                assistant_msg: ModelMessage {
+                    role: MessageRole::Assistant,
+                    content: ctx.text.to_string(),
+                    images: Vec::new(),
+                    tool_calls: ctx.tool_calls.to_vec(),
+                    tool_call_id: None,
+                },
+            }
+        }
+    };
+
+    Ok(StreamStepOutputPlan {
+        has_valid_response: norm.has_valid_response,
+        confirm_resume_and_inbox: norm.confirm_resume_and_inbox,
+        usage_record: norm.usage_record,
+        debug_exchange_data: norm.debug_exchange_data,
+        reasoning_journal_data: norm.reasoning_journal_data,
+        text_journal_data: norm.text_journal_data,
+        action,
+    })
+}
+
+/// Compile-time wired S5 model output telemetry & step execution planner.
+#[compile_chips(typed)]
+pub fn s5_stream_step_output_adjudicator<'a>() -> impl CompositeChip<
+    StreamStepOutputContext<'a>,
+    StreamStepOutputRequest,
+    StreamStepOutputPlan,
+> {
+    StaticChain::bind_chips(
+        "S5StreamStepOutputAdjudicator",
+        "stream_step_output_request",
+        "stream_step_output_plan",
+        [
+            Chip::new(
+                "NormalizeModelOutputTelemetry",
+                "stream_step_output_request",
+                "normalized_output_telemetry",
+                Effect::Pure,
+                normalize_model_output_telemetry,
+            ),
+            Chip::new(
+                "SynthesizePostDecisionOutputPlan",
+                "normalized_output_telemetry",
+                "stream_step_output_plan",
+                Effect::Pure,
+                synthesize_post_decision_output_plan,
+            ),
+        ],
+    )
+}
+
+// ---------------------------------------------------------------------------
+// 3. Circuit 2: S5StreamStepErrorAdjudicator
+//    ClassifyAndResolveStreamErrorDecision -> SynthesizeStreamErrorSettlementPlan
+// ---------------------------------------------------------------------------
+
+/// Compact hot-port request for `S5StreamStepErrorAdjudicator` (`24B <= 64B`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct StreamStepErrorRequest {
+    pub call_latency_ms: u64,
+    pub now_epoch_ms: i64,
+    pub has_backup_candidate: bool,
+    pub aborted: bool,
+}
+
+/// Read-only context for `S5StreamStepErrorAdjudicator`.
+pub struct StreamStepErrorContext<'a> {
+    pub policy: &'a StreamStepPolicyTable,
+    pub counters_before: TurnStepCounters,
+    pub is_design_member: bool,
+    pub error_code: &'a str,
+    pub error_message: &'a str,
+    pub error_retryable: bool,
+    pub task_id: &'a str,
+    pub holder: &'a str,
+    pub stat_project_id: &'a str,
+    pub stat_agent_cat: &'a str,
+    pub stat_work_role: &'a str,
+    pub resolved_provider_id: &'a str,
+    pub resolved_key_id: &'a str,
+    pub model_name: &'a str,
+    pub base_url: &'a str,
+    pub message_count: usize,
+    pub tools: &'a [ToolDefinition],
+    pub tried_providers_after_insert: &'a [String],
+    pub sample_id_suffix: &'a str,
+    pub failover_target: Option<(&'a str, &'a str)>,
+}
+
+#[derive(Debug, Clone)]
+pub struct ResolvedStreamErrorDecision {
+    pub req: StreamStepErrorRequest,
+    pub error_kind: TurnErrorKind,
+    pub decision: TurnErrorDecision,
+    pub turn_op: TurnOp,
+    pub next_counters: TurnStepCounters,
+}
+
+#[derive(Debug, Clone)]
+pub enum StreamErrorFollowUpPlan {
+    Abort,
+    RetryContinue,
+    FailoverContinue {
+        error_sample: ErrorSampleRecord,
+        failover_journal_base: BTreeMap<String, Value>,
+    },
+    FailTerminalBreak {
+        error_summary: String,
+        request_context: Value,
+    },
+}
+
+#[derive(Debug, Clone)]
+pub struct StreamStepErrorPlan {
+    pub error_kind: TurnErrorKind,
+    pub turn_op: TurnOp,
+    pub next_counters: TurnStepCounters,
+    pub retry_backoff_attempt_and_base_ms: Option<(usize, u64)>,
+    pub record_provider_failure_outcome: bool,
+    pub failed_usage_record: Option<UsageLedgerRecord>,
+    pub follow_up: StreamErrorFollowUpPlan,
+}
+
+fn classify_and_resolve_stream_error_decision(
+    ctx: &StreamStepErrorContext<'_>,
+    req: StreamStepErrorRequest,
+) -> Result<ResolvedStreamErrorDecision, String> {
+    let error_kind = classify_turn_error_kind(ctx.error_code, ctx.error_message);
+    let plan = ctx.counters_before.error_plan(
+        error_kind,
+        ctx.error_retryable,
+        ctx.is_design_member,
+        req.aborted,
+    );
+    let decision = plan.resolve(req.has_backup_candidate, req.aborted);
+    let turn_op = match decision {
+        TurnErrorDecision::Abort => TurnOp::Abort,
+        TurnErrorDecision::FailTerminal => TurnOp::Fail,
+        TurnErrorDecision::Retry => TurnOp::Retry,
+        TurnErrorDecision::Failover { .. } => TurnOp::Failover,
+    };
+    let mut next_counters = ctx.counters_before;
+    next_counters.transition(turn_op)?;
+    Ok(ResolvedStreamErrorDecision {
+        req,
+        error_kind,
+        decision,
+        turn_op,
+        next_counters,
+    })
+}
+
+fn synthesize_stream_error_settlement_plan(
+    ctx: &StreamStepErrorContext<'_>,
+    resolved: ResolvedStreamErrorDecision,
+) -> Result<StreamStepErrorPlan, String> {
+    let req = resolved.req;
+    let step_index = resolved.next_counters.step_index;
+    let retry_backoff_attempt_and_base_ms = matches!(
+        resolved.decision,
+        TurnErrorDecision::Retry | TurnErrorDecision::Failover { .. }
+    )
+    .then(|| {
+        (
+            resolved.next_counters.retry_budget.used(),
+            ctx.policy.default_retry_base_delay_ms,
+        )
+    });
+    let record_provider_failure_outcome = matches!(
+        resolved.decision,
+        TurnErrorDecision::FailTerminal | TurnErrorDecision::Failover { .. }
+    );
+
+    let ts_str = format_epoch_ms_secs_rfc3339(req.now_epoch_ms);
+    let build_failed_usage = || UsageLedgerRecord {
+        ts: ts_str.clone(),
+        ts_ms: req.now_epoch_ms,
+        provider_id: ctx.resolved_provider_id.to_string(),
+        key_id: ctx.resolved_key_id.to_string(),
+        model: ctx.model_name.to_string(),
+        project_id: ctx.stat_project_id.to_string(),
+        agent_key: ctx.holder.to_string(),
+        agent_category: ctx.stat_agent_cat.to_string(),
+        work_role: ctx.stat_work_role.to_string(),
+        task_id: Some(ctx.task_id.to_string()),
+        ok: false,
+        error_code: Some(ctx.error_code.to_string()),
+        input_tokens: 0,
+        output_tokens: 0,
+        cached_input_tokens: 0,
+        total_tokens: 0,
+        latency_ms: req.call_latency_ms,
+    };
+
+    let tool_names: Vec<String> = ctx.tools.iter().map(|t| t.name.clone()).collect();
+
+    let (failed_usage_record, follow_up) = match resolved.decision {
+        TurnErrorDecision::Abort => (None, StreamErrorFollowUpPlan::Abort),
+        TurnErrorDecision::Retry => (None, StreamErrorFollowUpPlan::RetryContinue),
+        TurnErrorDecision::Failover { .. } => {
+            let (to_pid, to_model) = ctx
+                .failover_target
+                .ok_or_else(|| "missing admitted backup endpoint".to_string())?;
+            let error_sample = ErrorSampleRecord {
+                sample_id: format!("err-{}-{}", req.now_epoch_ms, ctx.sample_id_suffix),
+                ts: ts_str.clone(),
+                ts_ms: req.now_epoch_ms,
+                phase: "execution.failover".into(),
+                code: ctx.error_code.to_string(),
+                message: ctx.error_message.to_string(),
+                retryable: ctx.error_retryable,
+                provider_id: ctx.resolved_provider_id.to_string(),
+                key_id: ctx.resolved_key_id.to_string(),
+                model: ctx.model_name.to_string(),
+                task_id: Some(ctx.task_id.to_string()),
+                agent_key: Some(ctx.holder.to_string()),
+                project_id: Some(ctx.stat_project_id.to_string()),
+                tried_providers: ctx.tried_providers_after_insert.to_vec(),
+                request_context: Some(json!({
+                    "messageCount": ctx.message_count,
+                    "toolNames": tool_names,
+                    "stepIndex": step_index,
+                    "baseUrl": ctx.base_url,
+                })),
+                raw_response_tail: Vec::new(),
+            };
+            let failover_journal_base = BTreeMap::from([
+                (
+                    "fromProvider".into(),
+                    Value::String(ctx.resolved_provider_id.to_string()),
+                ),
+                ("fromModel".into(), Value::String(ctx.model_name.to_string())),
+                ("toProvider".into(), Value::String(to_pid.to_string())),
+                ("toModel".into(), Value::String(to_model.to_string())),
+                ("errorKind".into(), json!(resolved.error_kind)),
+                ("error".into(), Value::String(ctx.error_message.to_string())),
+            ]);
+            (
+                Some(build_failed_usage()),
+                StreamErrorFollowUpPlan::FailoverContinue {
+                    error_sample,
+                    failover_journal_base,
+                },
+            )
+        }
+        TurnErrorDecision::FailTerminal => {
+            let error_summary = format!(
+                "Provider 执行失败（provider={} model={} kind={:?} code={}）：{}",
+                ctx.resolved_provider_id,
+                ctx.model_name,
+                resolved.error_kind,
+                ctx.error_code,
+                ctx.error_message
+            );
+            let request_context = json!({
+                "messageCount": ctx.message_count,
+                "toolNames": tool_names,
+                "stepIndex": step_index,
+                "baseUrl": ctx.base_url,
+                "errorKind": resolved.error_kind,
+            });
+            (
+                Some(build_failed_usage()),
+                StreamErrorFollowUpPlan::FailTerminalBreak {
+                    error_summary,
+                    request_context,
+                },
+            )
+        }
+    };
+
+    Ok(StreamStepErrorPlan {
+        error_kind: resolved.error_kind,
+        turn_op: resolved.turn_op,
+        next_counters: resolved.next_counters,
+        retry_backoff_attempt_and_base_ms,
+        record_provider_failure_outcome,
+        failed_usage_record,
+        follow_up,
+    })
+}
+
+/// Compile-time wired S5 stream step error classification & failover/escalation planner.
+#[compile_chips(typed)]
+pub fn s5_stream_step_error_adjudicator<'a>() -> impl CompositeChip<
+    StreamStepErrorContext<'a>,
+    StreamStepErrorRequest,
+    StreamStepErrorPlan,
+> {
+    StaticChain::bind_chips(
+        "S5StreamStepErrorAdjudicator",
+        "stream_step_error_request",
+        "stream_step_error_plan",
+        [
+            Chip::new(
+                "ClassifyAndResolveStreamErrorDecision",
+                "stream_step_error_request",
+                "resolved_stream_error_decision",
+                Effect::Pure,
+                classify_and_resolve_stream_error_decision,
+            ),
+            Chip::new(
+                "SynthesizeStreamErrorSettlementPlan",
+                "resolved_stream_error_decision",
+                "stream_step_error_plan",
+                Effect::Pure,
+                synthesize_stream_error_settlement_plan,
+            ),
+        ],
+    )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn cold_policy_table_replacement_steers_clock_anchor_and_fail_excerpt_and_retry_base() {
+        let custom = StreamStepPolicyTable {
+            step_clock_anchor_min_secs: 30,
+            explicit_fail_excerpt_max_chars: 6,
+            plain_text_trace_preview_max: 2,
+            default_retry_base_delay_ms: 750,
+        };
+        assert!(maybe_build_step_clock_anchor_message_pure(
+            &DEFAULT_STREAM_STEP_POLICY_TABLE,
+            false,
+            0,
+            2,
+            45,
+            1,
+            "2026-12-15T00:00:45Z",
+        )
+        .is_none());
+        assert!(maybe_build_step_clock_anchor_message_pure(
+            &custom,
+            false,
+            0,
+            2,
+            45,
+            1,
+            "2026-12-15T00:00:45Z",
+        )
+        .is_some());
+
+        let decision = TurnStepDecision::FailMissingExitContract {
+            for_non_explicit: false,
+        };
+        let timing = json!({ "durationMs": 100 });
+        let out_ctx = StreamStepOutputContext {
+            policy: &custom,
+            task_id: "task-1",
+            holder: "proj-a:explicit",
+            stat_project_id: "proj-a",
+            stat_agent_cat: "explicit",
+            stat_work_role: "interaction",
+            resolved_provider_id: "p1",
+            resolved_key_id: "k1",
+            model_name: "gpt-5.4",
+            text: "1234567890",
+            cleaned_text: "1234567890",
+            reasoning: "",
+            tool_calls: &[],
+            usage: None,
+            round_model_timing: &timing,
+            save_success_logs_enabled: false,
+            debug_request_id: None,
+            messages: &[],
+            tools: &[],
+            turn_tool_trace: &["a".into(), "b".into(), "c".into()],
+            resolved_decision: Some(&decision),
+            failover_target: None,
+        };
+        let out_plan = s5_stream_step_output_adjudicator()
+            .run(
+                &out_ctx,
+                StreamStepOutputRequest {
+                    step_index: 1,
+                    call_latency_ms: 120,
+                    now_epoch_ms: 1_760_000_000_000,
+                    pending_rotation_active: false,
+                    is_user_facing_holder: true,
+                },
+            )
+            .expect("output plan");
+        let PostDecisionOutputActionPlan::FailMissingExitContract {
+            checkpoint_summary,
+            append_explicit_chat_text,
+            ..
+        } = out_plan.action
+        else {
+            panic!("expected FailMissingExitContract");
+        };
+        assert_eq!(append_explicit_chat_text.as_deref(), Some("1234567890"));
+        assert!(checkpoint_summary.ends_with("：123456"));
+
+        let mut counters = TurnStepCounters::default();
+        counters.transition(TurnOp::CompactContext).unwrap();
+        counters.transition(TurnOp::CallModel).unwrap();
+        let err_ctx = StreamStepErrorContext {
+            policy: &custom,
+            counters_before: counters,
+            is_design_member: false,
+            error_code: "provider.network",
+            error_message: "connection reset",
+            error_retryable: true,
+            task_id: "task-1",
+            holder: "proj-a:implicit",
+            stat_project_id: "proj-a",
+            stat_agent_cat: "implicit",
+            stat_work_role: "orchestration",
+            resolved_provider_id: "p1",
+            resolved_key_id: "k1",
+            model_name: "gpt-5.4",
+            base_url: "http://127.0.0.1:4444/v1",
+            message_count: 3,
+            tools: &[],
+            tried_providers_after_insert: &["p1".into()],
+            sample_id_suffix: "abc123",
+            failover_target: None,
+        };
+        let err_plan = s5_stream_step_error_adjudicator()
+            .run(
+                &err_ctx,
+                StreamStepErrorRequest {
+                    call_latency_ms: 50,
+                    now_epoch_ms: 1_760_000_000_000,
+                    has_backup_candidate: false,
+                    aborted: false,
+                },
+            )
+            .expect("error plan");
+        assert_eq!(err_plan.turn_op, TurnOp::Retry);
+        assert_eq!(err_plan.retry_backoff_attempt_and_base_ms, Some((1, 750)));
+    }
+}

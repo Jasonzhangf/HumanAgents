@@ -23,54 +23,15 @@ pub(crate) fn format_two_tier_memory_doc(
     label: &str,
     head_byte_limit: usize,
 ) -> Option<String> {
-    let trimmed = raw.trim();
-    if trimmed.is_empty() {
-        return None;
-    }
     let path_str = path.display().to_string();
-    if trimmed.len() <= head_byte_limit {
-        return Some(format!("# {label}\n来源：`{path_str}`\n\n{trimmed}"));
-    }
-
-    // Find the largest valid UTF-8 char boundary <= head_byte_limit
-    let mut split_at = head_byte_limit.min(trimmed.len());
-    while split_at > 0 && !trimmed.is_char_boundary(split_at) {
-        split_at -= 1;
-    }
-    let head = trimmed[..split_at].trim_end();
-    let rest = &trimmed[split_at..];
-    let head_lines = head.lines().count();
-
-    let mut toc = Vec::<String>::new();
-    for (idx, line) in rest.lines().enumerate() {
-        let ltrim = line.trim();
-        let line_no = head_lines + idx + 1;
-        if ltrim.starts_with('#') {
-            toc.push(format!("- L{line_no}: {ltrim}"));
-        } else if ltrim.contains("](") && (ltrim.starts_with('-') || ltrim.starts_with('*')) {
-            toc.push(format!("- L{line_no}: {ltrim}"));
-        }
-        if toc.len() >= 40 {
-            toc.push("- ... (更多目录项请通过 read_file 展开)".to_string());
-            break;
-        }
-    }
-
-    let mut out = format!(
-        "# {label}\n来源：`{path_str}`（首 {split_at} 字节核心摘要 + 目录索引，全文 {} 字节）\n\n{head}",
-        trimmed.len()
-    );
-    if !toc.is_empty() {
-        out.push_str("\n\n## 目录索引（按需使用 read_file 逐级展开）\n");
-        out.push_str(&toc.join("\n"));
-    } else {
-        out.push_str(&format!(
-            "\n\n[其余 {} 字节未展开，按需使用 read_file 读取 `{path_str}` L{} 起内容]",
-            trimmed.len().saturating_sub(split_at),
-            head_lines + 1
-        ));
-    }
-    Some(out)
+    ha_operators::subjects::s8_memory_approval_plan::format_two_tier_memory_doc_pure(
+        raw,
+        &path_str,
+        label,
+        head_byte_limit,
+        ha_operators::subjects::s8_memory_approval_plan::DEFAULT_MEMORY_APPROVAL_POLICY_TABLE
+            .core_memory_toc_max_items,
+    )
 }
 
 impl KernelRuntime {

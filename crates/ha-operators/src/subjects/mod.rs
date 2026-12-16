@@ -1,6 +1,6 @@
 //! First-class Subject operators composed as typed `CompositeChip`s.
 //!
-//! All 46 Subject chips are validated at compile time by
+//! All 51 Subject chips are validated at compile time by
 //! `#[appsdk_chip_compiler::compile_chips(typed)]` and `pipeline_runtime::ontology::StaticChain`.
 //!
 //! A disconnected or mismatched port name fails to compile:
@@ -56,6 +56,7 @@ pub mod s3_commitment;
 pub mod s4_archive_dag_settlement;
 pub mod s4_execution;
 pub mod s4_swarm_spawn;
+pub mod s5_stream_step_adjudicator;
 pub mod s5_terminal_review_plan;
 pub mod s5_tool_sandbox;
 pub mod s5_turn_settlement;
@@ -64,9 +65,11 @@ pub mod s6_escalation_intake;
 pub mod s6_intake_settlement;
 pub mod s7_patrol_telemetry;
 pub mod s7_stall_deadlock_plan;
+pub mod s7_usage_telemetry_plan;
 pub mod s7_watchdog_repair_plan;
 pub mod s8_design_lifecycle;
 pub mod s8_knowledge_design;
+pub mod s8_memory_approval_plan;
 pub mod s9_edge_channels;
 pub mod s10_provider_routing;
 pub mod s11_project_center;
@@ -94,6 +97,8 @@ mod tests {
             ("AuditTaskPlanRequest", size_of::<super::s2_bug_automation::AuditTaskPlanRequest>(), 64),
             ("DesignDeliverablePlanRequest", size_of::<super::s8_design_lifecycle::DesignDeliverablePlanRequest>(), 64),
             ("DesignRoundSettlementRequest", size_of::<super::s8_design_lifecycle::DesignRoundSettlementRequest>(), 64),
+            ("MemoryCurationActivationRequest", size_of::<super::s8_memory_approval_plan::MemoryCurationActivationRequest>(), 64),
+            ("PendingMemoryProjectionRequest", size_of::<super::s8_memory_approval_plan::PendingMemoryProjectionRequest>(), 64),
             ("TicketSettlementRequest", size_of::<super::s3_commitment::TicketSettlementRequest>(), ticket_sz.min(448)),
             ("RemoteTicketRecoveryRequest", size_of::<super::s3_cluster_ticket_sync::RemoteTicketRecoveryRequest>(), 64),
             ("IncomingTicketReportRequest", size_of::<super::s3_cluster_ticket_sync::IncomingTicketReportRequest>(), 64),
@@ -107,9 +112,12 @@ mod tests {
             ("ExplicitConclusionPlanRequest", size_of::<super::s5_terminal_review_plan::ExplicitConclusionPlanRequest>(), 64),
             ("TicketAcceptancePlanRequest", size_of::<super::s5_terminal_review_plan::TicketAcceptancePlanRequest>(), 64),
             ("CascadeCloseRequest", size_of::<super::s5_terminal_review_plan::CascadeCloseRequest>(), 64),
+            ("StreamStepOutputRequest", size_of::<super::s5_stream_step_adjudicator::StreamStepOutputRequest>(), 64),
+            ("StreamStepErrorRequest", size_of::<super::s5_stream_step_adjudicator::StreamStepErrorRequest>(), 64),
             ("WatchdogRepairPlanRequest", size_of::<super::s7_watchdog_repair_plan::WatchdogRepairPlanRequest>(), 64),
             ("ActiveStallSweepRequest", size_of::<super::s7_stall_deadlock_plan::ActiveStallSweepRequest>(), 64),
             ("ZombieDeadlockPlanRequest", size_of::<super::s7_stall_deadlock_plan::ZombieDeadlockPlanRequest>(), 64),
+            ("UsageTelemetryPlanRequest", size_of::<super::s7_usage_telemetry_plan::UsageTelemetryPlanRequest>(), 64),
             ("TaskCloseSettlementRequest", size_of::<super::s4_archive_dag_settlement::TaskCloseSettlementRequest>(), 64),
             ("StorageRetentionSweepRequest", size_of::<super::s4_archive_dag_settlement::StorageRetentionSweepRequest>(), 64),
             ("EscalationTriageRequest", size_of::<super::s6_escalation_intake::EscalationTriageRequest>(), 384),
