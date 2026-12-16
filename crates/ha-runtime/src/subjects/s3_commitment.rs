@@ -422,7 +422,26 @@ pub fn settle_ticket_via_chip(
         };
         let acceptance =
             rt.evaluate_ticket_delivery_acceptance(&existing, consumer, explicit_outcome);
-        let outcome = rt.ticket_delivery_outcome(&existing, explicit_outcome);
+        let outcome = match (
+            &acceptance,
+            rt.ticket_delivery_outcome(&existing, explicit_outcome),
+        ) {
+            (
+                ha_operators::review_op::EngineeringDeliveryAcceptanceVerdict::Allow {
+                    verified_receipt,
+                },
+                res,
+            ) if explicit_outcome != Some(DeliveryOutcome::Rejected)
+                && (verified_receipt.is_some()
+                    || ha_operators::fsm::lookup_admission_by_wire_kind(&existing.kind).is_some_and(
+                        |r| r.review_policy == ha_operators::fsm::DispatchReviewPolicy::Exempt,
+                    )) =>
+            {
+                let _ = res;
+                Ok(DeliveryOutcome::VerifiedDelivered)
+            }
+            (_, res) => res,
+        };
         let has_unresolved_bug = if !existing.bug_ids.is_empty() && actor != "system:reconcile" {
             let proj_bugs = rt.list_bugs(Some(&existing.project_id), None, true);
             existing.bug_ids.iter().any(|bid| {

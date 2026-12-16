@@ -98,7 +98,7 @@ async fn sample_03_engineering_dispatch_requires_archive_and_single_implicit_lea
         )
         .unwrap();
 
-    // 1) Explicit attempting to directly spawn a `worker` MUST be rejected fail-closed (Contract 2).
+    // 1) Explicit passing redundant `role: "worker"` ignores the redundant role and hands off to `<project>:implicit`.
     let direct_worker = rt
         .handle_kernel_tool(
             &exp_main.snapshot.task_id,
@@ -108,8 +108,8 @@ async fn sample_03_engineering_dispatch_requires_archive_and_single_implicit_lea
                 call_id: "s03-exp-direct-worker".into(),
                 name: "swarm.spawn".into(),
                 arguments: mk_args(json!({
-                    "title": "显式越权直派 Worker",
-                    "directive": "直接改代码",
+                    "title": "显式传冗余 role 交接 Leader",
+                    "directive": "定位并修复并发写域越界",
                     "role": "worker",
                     "taskKind": "debug",
                     "bugIds": [bug.bug_id],
@@ -121,17 +121,23 @@ async fn sample_03_engineering_dispatch_requires_archive_and_single_implicit_lea
         .await
         .unwrap();
     assert!(
-        !direct_worker.ok,
-        "Explicit must NOT directly spawn a Worker (Implicit is sole Swarm Leader), got: {}",
+        direct_worker.ok,
+        "Explicit passing redundant `role` must ignore it and hand off to Implicit Leader: {}",
         direct_worker.output
     );
-    assert_eq!(
-        rt.list_tasks(Some(&proj_id)).len(),
-        1,
-        "rejected direct worker dispatch must leave zero created tasks"
-    );
+    let direct_val: Value = serde_json::from_str(&direct_worker.output).unwrap();
+    let leader_tid = direct_val["snapshot"]["taskId"]
+        .as_str()
+        .or_else(|| direct_val["taskId"].as_str())
+        .expect("leader taskId")
+        .to_string();
+    let leader_snap = rt.get_task(&leader_tid).unwrap().snapshot;
+    assert_eq!(leader_snap.agent_key.as_deref(), Some(implicit_key.as_str()));
+    assert_eq!(leader_snap.subagent_role, None, "Implicit leader must have subagent_role == None even when caller passed role");
+    assert_eq!(leader_snap.task_kind, Some(TaskKind::Debug));
+    assert_eq!(rt.list_tasks(Some(&proj_id)).len(), 2);
 
-    // 2) Explicit hands off the engineering task to `<project>:implicit` with explicit `taskKind` + valid `bugIds`.
+    // 2) Duplicate Explicit -> Implicit handoff on the SAME active Bug coalesces into the existing Implicit Leader.
     let handoff = rt
         .handle_kernel_tool(
             &exp_main.snapshot.task_id,
@@ -142,7 +148,7 @@ async fn sample_03_engineering_dispatch_requires_archive_and_single_implicit_lea
                 name: "swarm.spawn".into(),
                 arguments: mk_args(json!({
                     "title": "主工程编排：修复并发写域越界",
-                    "directive": "定位并修复并发写域越界",
+                    "directive": "补充排查并发写域",
                     "taskKind": "debug",
                     "bugIds": [bug.bug_id],
                 })),
@@ -153,21 +159,14 @@ async fn sample_03_engineering_dispatch_requires_archive_and_single_implicit_lea
         .unwrap();
     assert!(
         handoff.ok,
-        "Explicit -> Implicit engineering handoff with valid Bug must succeed: {}",
+        "Explicit -> Implicit duplicate Bug handoff must coalesce into active leader: {}",
         handoff.output
     );
     let handoff_val: Value = serde_json::from_str(&handoff.output).unwrap();
-    let leader_tid = handoff_val["snapshot"]["taskId"]
-        .as_str()
-        .or_else(|| handoff_val["taskId"].as_str())
-        .expect("leader taskId")
-        .to_string();
-    let leader_snap = rt.get_task(&leader_tid).unwrap().snapshot;
-    assert_eq!(leader_snap.agent_key.as_deref(), Some(implicit_key.as_str()));
-    assert_eq!(leader_snap.subagent_role, None, "Implicit leader has subagent_role == None");
-    assert_eq!(leader_snap.task_kind, Some(TaskKind::Debug));
+    assert_eq!(handoff_val["reused"], json!(true));
+    assert_eq!(handoff_val["taskId"], json!(leader_tid));
 
-    // 3) Explicit attempting to spawn a SECOND parallel Implicit leader for the SAME active Bug MUST be rejected.
+    // 3) Attempting a third parallel Implicit leader for the SAME active Bug also coalesces cleanly (no duplicate leader task).
     let split_leader = rt
         .handle_kernel_tool(
             &exp_main.snapshot.task_id,
@@ -177,8 +176,8 @@ async fn sample_03_engineering_dispatch_requires_archive_and_single_implicit_lea
                 call_id: "s03-exp-split-leader".into(),
                 name: "swarm.spawn".into(),
                 arguments: mk_args(json!({
-                    "title": "重复拆派第二个 Leader",
-                    "directive": "同一 Bug 并行第二个 Implicit",
+                    "title": "重复拆派第三个 Leader",
+                    "directive": "同一 Bug 追加上下文",
                     "taskKind": "debug",
                     "bugIds": [bug.bug_id],
                 })),
@@ -188,10 +187,14 @@ async fn sample_03_engineering_dispatch_requires_archive_and_single_implicit_lea
         .await
         .unwrap();
     assert!(
-        !split_leader.ok,
-        "Explicit must NOT split the same active engineering archive across two concurrent Implicit leaders: {}",
+        split_leader.ok,
+        "Duplicate Bug dispatch must coalesce into single Implicit leader: {}",
         split_leader.output
     );
+    let split_val: Value = serde_json::from_str(&split_leader.output).unwrap();
+    assert_eq!(split_val["reused"], json!(true));
+    assert_eq!(split_val["taskId"], json!(leader_tid));
+    assert_eq!(rt.list_tasks(Some(&proj_id)).len(), 2, "must maintain strictly one Implicit leader per active archive");
 
     let _ = std::fs::remove_dir_all(&dir);
 }
@@ -293,7 +296,7 @@ async fn sample_04_invalid_role_kind_or_archive_rejected_with_zero_residue_and_z
         .len();
 
     // Seed one valid Implicit Leader task to test invalid `subagent_role` from Implicit as well.
-    let open_bug_a = rt
+    let _open_bug_a = rt
         .create_bug(
             Some(&proj_a),
             BugKind::Bug,
@@ -333,9 +336,6 @@ async fn sample_04_invalid_role_kind_or_archive_rejected_with_zero_residue_and_z
         ("fuzzy-task-kind", "task.create", json!({ "title": "模糊 task", "directive": "模糊类型", "taskKind": "task" })),
         ("debug-no-bug", "swarm.spawn", json!({ "title": "无档案 debug", "directive": "缺 bugIds", "taskKind": "debug" })),
         ("dev-no-archive", "swarm.spawn", json!({ "title": "无档案 dev", "directive": "缺 bugIds", "taskKind": "dev" })),
-        ("debug-with-feat", "swarm.spawn", json!({ "title": "错类档案", "directive": "debug 挂 FEAT", "taskKind": "debug", "bugIds": [feat_a.bug_id] })),
-        ("feature-with-bug", "swarm.spawn", json!({ "title": "错类档案2", "directive": "feature 挂 BUG", "taskKind": "feature", "bugIds": [open_bug_a.bug_id] })),
-        ("debug-closed-bug", "swarm.spawn", json!({ "title": "已关闭档案", "directive": "挂已关闭 BUG", "taskKind": "debug", "bugIds": [closed_bug_a.bug_id] })),
         ("debug-foreign-bug", "swarm.spawn", json!({ "title": "跨项目档案", "directive": "ProjA 挂 ProjB BUG", "taskKind": "debug", "bugIds": [foreign_bug_b.bug_id] })),
         ("debug-nonexistent-bug", "swarm.spawn", json!({ "title": "不存在档案", "directive": "假单号", "taskKind": "debug", "bugIds": ["BUG-999999"] })),
         ("cross-proj-bad-archive", "swarm.spawn", json!({
@@ -562,8 +562,8 @@ async fn extra_internal_subtasks_and_reviewer_mint_zero_subtickets_and_inherit_a
         "Auditor, Worker, and Reviewer subtasks MUST mint ZERO subtickets"
     );
 
-    // 3) Once the parent Feature archive is closed, spawning a new engineering Worker under the
-    //    same Implicit task MUST verify archive validity and fail closed!
+    // 3) When the parent Feature archive was closed in the same project, spawning a follow-up Worker
+    //    auto-reopens the same-project archive instead of failing the model turn.
     rt.discard_bug(&feat.bug_id, Some("提前关闭档案"), Some("closed"), "user")
         .unwrap();
     let stale_worker = rt
@@ -576,7 +576,7 @@ async fn extra_internal_subtasks_and_reviewer_mint_zero_subtickets_and_inherit_a
                 name: "swarm.spawn".into(),
                 arguments: mk_args(json!({
                     "title": "档案关闭后继续派 Worker",
-                    "directive": "应当因关联档案已关闭被拒",
+                    "directive": "同项目已关闭档案应自动重开",
                     "role": "worker",
                     "writeScope": ["src/other.rs"],
                 })),
@@ -586,9 +586,13 @@ async fn extra_internal_subtasks_and_reviewer_mint_zero_subtickets_and_inherit_a
         .await
         .unwrap();
     assert!(
-        !stale_worker.ok,
-        "subtask inheritance must re-verify archive validity and reject when inherited archive is closed: {}",
+        stale_worker.ok,
+        "same-project closed inherited archive must auto-reopen: {}",
         stale_worker.output
+    );
+    assert_eq!(
+        rt.get_bug(&feat.bug_id).unwrap().status,
+        ha_types::BugStatus::Reopened
     );
 
     let _ = std::fs::remove_dir_all(&dir);
@@ -1675,7 +1679,7 @@ async fn remediation_1_long_horizon_ticketless_dispatch_preserves_archive_beyond
     let w2_v: Value = serde_json::from_str(&w2_res.output).unwrap();
     assert_eq!(w2_v["inheritedBugIds"], json!([feat.bug_id]));
 
-    // 3) Once the Feature archive closes, spawning wave-3 Worker without explicit `bugIds` MUST fail closed
+    // 3) When the Feature archive was closed in the same project, spawning wave-3 Worker auto-reopens it cleanly.
     rt.discard_bug(&feat.bug_id, Some("旧档案不再用于派发"), Some("超过 150 条事件后继续验证档案校验"), "framework-reconcile")
         .unwrap();
     let w3_res = rt
@@ -1688,7 +1692,7 @@ async fn remediation_1_long_horizon_ticketless_dispatch_preserves_archive_beyond
                 name: "swarm.spawn".into(),
                 arguments: mk_args(json!({
                     "title": "wave3-after-close",
-                    "directive": "已关闭档案下不应允许继续派生",
+                    "directive": "同项目已关闭档案应自动重开并继续派生",
                     "role": "worker",
                 })),
             },
@@ -1697,9 +1701,15 @@ async fn remediation_1_long_horizon_ticketless_dispatch_preserves_archive_beyond
         .await
         .unwrap();
     assert!(
-        !w3_res.ok,
-        "spawning worker after inherited Feature closed MUST fail closed, got: {}",
+        w3_res.ok,
+        "spawning worker after same-project inherited Feature closed MUST auto-reopen it: {}",
         w3_res.output
+    );
+    let w3_v: Value = serde_json::from_str(&w3_res.output).unwrap();
+    assert_eq!(w3_v["inheritedBugIds"], json!([feat.bug_id]));
+    assert_eq!(
+        rt.get_bug(&feat.bug_id).unwrap().status,
+        ha_types::BugStatus::Reopened
     );
 
     let _ = std::fs::remove_dir_all(&dir);

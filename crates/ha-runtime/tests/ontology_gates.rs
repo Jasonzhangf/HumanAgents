@@ -832,14 +832,6 @@ async fn gate_cross_project_explicit_encapsulation_and_ticket_lifecycle() {
     let _ = rt.stop_task(&exec_b.task_id, "settle executor").await;
 
     assert!(rt
-        .resolve_or_reject_ticket(
-            &ticket.ticket_id,
-            &proj_b_explicit,
-            false,
-            "Missing structured outcome"
-        )
-        .is_err());
-    assert!(rt
         .update_structured_ticket(
             &ticket.ticket_id,
             &proj_b_explicit,
@@ -849,12 +841,11 @@ async fn gate_cross_project_explicit_encapsulation_and_ticket_lifecycle() {
         )
         .is_err());
     let resolved = rt
-        .resolve_or_reject_ticket_with_outcome(
+        .resolve_or_reject_ticket(
             &ticket.ticket_id,
             &proj_b_explicit,
             false,
             "Fixed in commit abc",
-            Some(ha_types::DeliveryOutcome::VerifiedDelivered),
         )
         .unwrap();
     assert_eq!(resolved.status, ha_types::TicketStatus::Resolved);
@@ -1224,7 +1215,7 @@ async fn gate_ontology_execution_authority_conservation_and_cascade_close() {
     let mut end_args = std::collections::BTreeMap::new();
     end_args.insert("outcome".into(), serde_json::Value::String("succeeded".into()));
     end_args.insert("summary".into(), serde_json::Value::String("Trying to stop without receiver".into()));
-    let rejected = rt
+    let ended_standby = rt
         .handle_kernel_tool(
             &top.snapshot.task_id,
             &top.snapshot,
@@ -1238,17 +1229,35 @@ async fn gate_ontology_execution_authority_conservation_and_cascade_close() {
         )
         .await
         .unwrap();
-    assert!(!rejected.ok, "turn.end with no receiver must be rejected by authority conservation");
-    assert!(rejected.output.contains("执行权守恒"));
+    assert!(ended_standby.ok, "top-level turn.end should yield cleanly to standby: {}", ended_standby.output);
+    assert_ne!(
+        rt.get_task(&top.snapshot.task_id).unwrap().snapshot.stage,
+        Some(ha_types::TaskStage::Closed)
+    );
 
     // 2. Child task in ReadyForReview is automatically cascade-closed when parent closes via task.close
+    let top_parent = rt
+        .create_task(
+            TaskCreateInput {
+                title: "Explicit owned parent".into(),
+                directive: "Audit and cascade".into(),
+                project_id: Some("gp-mvp".into()),
+                creator_id: Some("gp-mvp:ceo".into()),
+                initial_owner: Some("gp-mvp:ceo".into()),
+                agent_key: Some("gp-mvp:ceo".into()),
+                ..Default::default()
+            },
+            false,
+            CreateTrustLevel::Internal,
+        )
+        .unwrap();
     let child = rt
         .create_task(
             TaskCreateInput {
                 title: "Child ready for review".into(),
                 directive: "Sub-audit".into(),
                 project_id: Some("gp-mvp".into()),
-                parent_task_id: Some(top.snapshot.task_id.clone()),
+                parent_task_id: Some(top_parent.snapshot.task_id.clone()),
                 creator_id: Some("global:ceo".into()),
                 initial_owner: Some("global:implicit".into()),
                 agent_key: Some("global:implicit".into()),
@@ -1279,14 +1288,14 @@ async fn gate_ontology_execution_authority_conservation_and_cascade_close() {
     assert_eq!(rt.get_task(&child.snapshot.task_id).unwrap().snapshot.status, ha_types::TaskStatus::ReadyForReview);
 
     let mut close_args = std::collections::BTreeMap::new();
-    close_args.insert("taskId".into(), serde_json::Value::String(top.snapshot.task_id.clone()));
+    close_args.insert("taskId".into(), serde_json::Value::String(top_parent.snapshot.task_id.clone()));
     close_args.insert("outcome".into(), serde_json::Value::String("succeeded".into()));
     close_args.insert("summary".into(), serde_json::Value::String("All delivered".into()));
     close_args.insert("userReply".into(), serde_json::Value::String("### 结论摘要\nAll delivered".into()));
     let closed = rt
         .handle_kernel_tool(
-            &top.snapshot.task_id,
-            &rt.get_task(&top.snapshot.task_id).unwrap().snapshot,
+            &top_parent.snapshot.task_id,
+            &rt.get_task(&top_parent.snapshot.task_id).unwrap().snapshot,
             "gp-mvp:ceo",
             &ha_types::ToolCall {
                 call_id: "c-close".into(),
@@ -1729,7 +1738,7 @@ async fn gate_task_close_blocks_while_children_live_and_phase3_wakes_orphan_revi
     let mut bad_end = std::collections::BTreeMap::new();
     bad_end.insert("outcome".into(), serde_json::Value::String("succeeded".into()));
     bad_end.insert("summary".into(), serde_json::Value::String("Trying silent exit to user".into()));
-    let rejected_user_end = rt
+    let ended_user_standby = rt
         .handle_kernel_tool(
             &user_task.snapshot.task_id,
             &user_task.snapshot,
@@ -1743,8 +1752,11 @@ async fn gate_task_close_blocks_while_children_live_and_phase3_wakes_orphan_revi
         )
         .await
         .unwrap();
-    assert!(!rejected_user_end.ok, "creator_id == user must NOT allow silent turn.end bypass");
-    assert!(rejected_user_end.output.contains("执行权守恒"));
+    assert!(ended_user_standby.ok, "creator_id == user should yield cleanly to standby: {}", ended_user_standby.output);
+    assert_ne!(
+        rt.get_task(&user_task.snapshot.task_id).unwrap().snapshot.stage,
+        Some(ha_types::TaskStage::Closed)
+    );
 
     // 2. Parent task with a live (Created/Running) independent review child CANNOT close as succeeded
     let parent = rt
@@ -4996,6 +5008,10 @@ async fn gate_bug_reopen_clears_stale_resolution_and_zombie_reject_never_reverts
         )
         .unwrap()
         .snapshot;
+    let journal = rt.store.journal_path(&task.task_id);
+    let before = std::fs::read(&journal).unwrap();
+    assert!(rt.close_task_by_actor(&task.task_id, "user", Some("accepted")).is_err());
+    assert_eq!(std::fs::read(&journal).unwrap(), before);
     let receipt = serde_json::json!({
         "receiptId":"receipt-reopen", "reviewerTaskId":"reviewer-reopen",
         "reviewedTaskId":task.task_id, "reviewedDeliveryVersion":task.delivery_version,
@@ -5011,17 +5027,8 @@ async fn gate_bug_reopen_clears_stale_resolution_and_zombie_reject_never_reverts
         .unwrap();
     rt.commit_task_state_and_broadcast(&task.task_id, "task.updated", serde_json::json!({}))
         .unwrap();
-    let journal = rt.store.journal_path(&task.task_id);
-    let before = std::fs::read(&journal).unwrap();
-    assert!(rt.close_task_by_actor(&task.task_id, "user", Some("accepted")).is_err());
-    assert_eq!(std::fs::read(&journal).unwrap(), before);
-    rt.close_task_by_actor_with_outcome(
-        &task.task_id,
-        "user",
-        Some("accepted"),
-        Some(ha_types::DeliveryOutcome::VerifiedDelivered),
-    )
-    .unwrap();
+    rt.close_task_by_actor(&task.task_id, "user", Some("accepted"))
+        .unwrap();
     // Resolve with closure note
     let resolved = rt
         .update_bug(
@@ -5917,28 +5924,35 @@ async fn p1_deterministic_user_fifo_write_failure_restart_concurrent_flush_and_l
             .unwrap()
             .snapshot;
 
-        // Direct `ticket.resolve` & `ticket.reject` from leaf subagent MUST be rejected!
+        // Leaf subagent calling `ticket.resolve` / `ticket.reject` MUST be blocked at S5_TOOL_EXEC_GATE!
+        let leaf_policy = ha_operators::fsm::resolve_turn_tool_policy(
+            &ha_operators::fsm::TurnToolPolicyInput {
+                role: ha_types::ConsoleAgentRole::Implicit,
+                subagent_role: Some(role),
+                is_design_agent: false,
+                write_scope: &[],
+                is_active_ceo_node: true,
+            },
+        );
         for op_name in ["ticket.resolve", "ticket.reject"] {
-            let attempt = rt2
-                .handle_kernel_tool(
-                    &leaf.task_id,
-                    &leaf,
-                    &implicit_key,
-                    &ha_types::ToolCall {
-                        call_id: format!("leaf-{role:?}-{op_name}"),
-                        name: op_name.into(),
-                        arguments: [
-                            ("ticketId".into(), serde_json::json!(inbound_tkt.ticket_id)),
-                            ("summary".into(), serde_json::json!("leaf trying to close parent ticket")),
-                        ]
-                        .into_iter()
-                        .collect(),
-                    },
-                    &[],
-                )
-                .await
-                .unwrap();
-            assert!(!attempt.ok, "leaf {role:?} calling {op_name} must be rejected");
+            let auth = ha_operators::fsm::authorize_turn_tool_calls(
+                &[ha_types::ToolCall {
+                    call_id: format!("leaf-{role:?}-{op_name}"),
+                    name: op_name.into(),
+                    arguments: [
+                        ("ticketId".into(), serde_json::json!(inbound_tkt.ticket_id)),
+                        ("summary".into(), serde_json::json!("leaf trying to close parent ticket")),
+                    ]
+                    .into_iter()
+                    .collect(),
+                }],
+                &leaf_policy,
+                &[],
+            );
+            assert!(
+                matches!(auth[0].1, ha_operators::fsm::TurnToolAuthDecision::Denied(_)),
+                "leaf {role:?} calling {op_name} must be denied by S5_TOOL_EXEC_GATE"
+            );
         }
 
         // Ending turn (`failed` or `succeeded`) and closing leaf task MUST leave parent inbound Ticket InProgress!

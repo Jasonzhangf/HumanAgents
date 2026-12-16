@@ -1000,7 +1000,46 @@ assert.equal(runningTaskDrawerHtml.includes('data-drawer-model-form="1"'), false
   assert.ok(attributedCard.includes('>修好网关问题<'));
   assert.ok(!attributedCard.includes('已释放'), 'released runtime pill must stay hidden on card');
   assert.ok(!attributedCard.includes('已移交'), 'duplicate delivery pill must stay hidden when pending_review');
+  assert.ok(attributedCard.includes('data-board-open-session="t-attr-1"'), 'board card must provide direct 查看会话 action');
   assert.ok(mixedBoardHtml.includes('is-empty-col'), 'empty Kanban columns receive is-empty-col class');
+
+  // Completed DAG node and completed Board card/row expose direct session & topology entry points
+  const completedGraphHtml = renderGraphViewHtml({
+    ...SAMPLE_CENTER.graph,
+    nodes: [
+      {
+        taskId: 't-hist-done',
+        title: '历史完成子节点',
+        owner: 'proj-alpha:implicit',
+        role: 'worker',
+        businessStatus: 'completed',
+        runtimeStatus: 'released',
+        deliveryOutcome: 'verified_delivered',
+      },
+    ],
+    edges: [],
+  });
+  assert.ok(
+    completedGraphHtml.includes('data-graph-open-agent-session="proj-alpha:implicit"')
+      && completedGraphHtml.includes('data-graph-session-task="t-hist-done"')
+      && completedGraphHtml.includes('查看会话 →'),
+    'Graph node (including completed/historical) must provide direct 查看会话 → button',
+  );
+  const doneKanbanCard = renderBoardKanbanCardHtml({
+    taskId: 't-board-done',
+    title: '已结束隐式子任务',
+    owner: 'proj-alpha:implicit',
+    businessStatus: 'completed',
+    runtimeStatus: 'released',
+    dependents: ['t-child-1'],
+    availableOperations: [],
+  });
+  assert.ok(
+    doneKanbanCard.includes('data-board-open-session="t-board-done"')
+      && doneKanbanCard.includes('data-agent-key="proj-alpha:implicit"')
+      && doneKanbanCard.includes('data-board-open-graph="t-board-done"'),
+    'Board ended card must expose 查看会话 and 拓扑图 actions',
+  );
 }
 
 console.log('PASS: project-center-blackbox (Board Kanban/List/Dual-Scope/Ops, TaskDetailDrawer, Members Dual-Status, Graph SVG+HTML DAG & Dead-Producer)');

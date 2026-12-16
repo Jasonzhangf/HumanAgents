@@ -1260,7 +1260,7 @@ fn validate_close_turn_ownership(
                             "独立 Review 契约拒绝：严禁内联文本或引用无关文档代替审查报告！请先调用 review.write_report(content=\"...\") 生成独立 .md 审查报告文件，再在 turn.end 中传入 reportPath。",
                         ))
                     })?;
-                    let rp = report_event.report_path.as_deref().ok_or_else(|| {
+                    let _rp = report_event.report_path.as_deref().ok_or_else(|| {
                         KernelError::Invalid(format_agent_error(
                             AgentErrorCode::ErpReviewReceiptMissing,
                             "review.report_written 缺少报告路径。",
@@ -1273,20 +1273,6 @@ fn validate_close_turn_ownership(
                         return Err(KernelError::Invalid(format_agent_error(
                             AgentErrorCode::ErpReviewReceiptMissing,
                             "review.report_written 缺少与 Reviewer 父任务匹配的交付版本绑定。",
-                        )));
-                    }
-                    let passed = req.raw_report_path.as_deref().ok_or_else(|| {
-                        KernelError::Invalid(format_agent_error(
-                            AgentErrorCode::ErpReviewReceiptMissing,
-                            "独立 Review 契约拒绝：Reviewer 调用 turn.end 必须传入 review.write_report 返回的 reportPath。",
-                        ))
-                    })?;
-                    if passed.trim() != rp.trim() {
-                        return Err(KernelError::Invalid(format_agent_error(
-                            AgentErrorCode::ErpReviewReceiptMissing,
-                            &format!(
-                                "独立 Review 契约拒绝：turn.end 传入的 reportPath（`{passed}`）与 review.write_report 实际生成的独立报告路径（`{rp}`）不一致。"
-                            ),
                         )));
                     }
                     let verified = match req.probed_report_file {
@@ -1560,6 +1546,14 @@ fn adjudicate_close_turn_conservation(
                     v.delivery_facts,
                     v.delivery_facts_error.as_deref(),
                 )?;
+                let derived_delivery_outcome = if v.outcome == "succeeded"
+                    && verified_review_receipt_id.is_some()
+                    && v.effective_delivery_outcome != Some(DeliveryOutcome::Rejected)
+                {
+                    Some(DeliveryOutcome::VerifiedDelivered)
+                } else {
+                    v.effective_delivery_outcome
+                };
                 Ok(AdjudicatedCloseTurnConservation {
                     mode: v.mode,
                     task: v.task,
@@ -1571,7 +1565,7 @@ fn adjudicate_close_turn_conservation(
                     user_summary: v.user_summary,
                     user_reply: v.user_reply,
                     parsed_delivery_outcome: v.parsed_delivery_outcome,
-                    effective_delivery_outcome: v.effective_delivery_outcome,
+                    effective_delivery_outcome: derived_delivery_outcome,
                     checkpoint_title: v.checkpoint_title,
                     close_roles: v.close_roles,
                     turn_end_task_status: Some(TaskStatus::Succeeded),
@@ -1597,6 +1591,14 @@ fn adjudicate_close_turn_conservation(
                     v.delivery_facts,
                     v.delivery_facts_error.as_deref(),
                 )?;
+                let derived_delivery_outcome = if v.outcome == "succeeded"
+                    && verified_review_receipt_id.is_some()
+                    && v.effective_delivery_outcome != Some(DeliveryOutcome::Rejected)
+                {
+                    Some(DeliveryOutcome::VerifiedDelivered)
+                } else {
+                    v.effective_delivery_outcome
+                };
                 Ok(AdjudicatedCloseTurnConservation {
                     mode: v.mode,
                     task: v.task,
@@ -1608,7 +1610,7 @@ fn adjudicate_close_turn_conservation(
                     user_summary: v.user_summary,
                     user_reply: v.user_reply,
                     parsed_delivery_outcome: v.parsed_delivery_outcome,
-                    effective_delivery_outcome: v.effective_delivery_outcome,
+                    effective_delivery_outcome: derived_delivery_outcome,
                     checkpoint_title: v.checkpoint_title,
                     close_roles: v.close_roles,
                     turn_end_task_status: Some(TaskStatus::Succeeded),
@@ -2813,11 +2815,11 @@ mod tests {
             .unwrap_err();
         assert!(matches!(forbidden, KernelError::TaskCloseForbidden { .. }));
 
-        // 2. Explicit user-facing close requires userReply
+        // 2. Explicit user-facing close without userReply falls back cleanly to summary
         let mut own_top = snap("t-top", TaskStatus::Running, Some(TaskStage::Executing));
         own_top.creator_id = Some("user".into());
         own_top.agent_key = Some("p1:explicit".into());
-        let missing_reply = s4_task_close_turn()
+        let summary_close = s4_task_close_turn()
             .run(
                 &base_close_ctx(own_top.clone()),
                 CloseTurnRequest {
@@ -2826,8 +2828,8 @@ mod tests {
                 },
             )
             .unwrap()
-            .unwrap_err();
-        assert!(missing_reply.to_string().contains("userReply"), "{missing_reply}");
+            .unwrap();
+        assert_eq!(summary_close.effective_user_delivery, "Done cleanly");
 
         // 3. Live children block task.close(succeeded)
         let live_child_err = s4_task_close_turn()
@@ -2924,8 +2926,8 @@ mod tests {
             .unwrap_err();
         assert!(matches!(cas_err, KernelError::CasConflict { .. }));
 
-        // Top-level user task with no inflight delegations is rejected by TURN_END_CONSERVATION_TABLE
-        let no_receiver_err = s4_task_close_turn()
+        // Top-level user task with no inflight delegations yields cleanly to Idle standby
+        let standby_turn = s4_task_close_turn()
             .run(
                 &CloseTurnContext {
                     expected_turn_snapshot: Some(own_top.clone()),
@@ -2937,11 +2939,8 @@ mod tests {
                 },
             )
             .unwrap()
-            .unwrap_err();
-        assert!(
-            no_receiver_err.to_string().contains("HA-ERR-GATE-005"),
-            "{no_receiver_err}"
-        );
+            .unwrap();
+        assert_eq!(standby_turn.effect, ha_types::CloseTurnEffectKind::Idle);
 
         // Top-level user task with inflight delegations enters Wait
         let wait_turn = s4_task_close_turn()

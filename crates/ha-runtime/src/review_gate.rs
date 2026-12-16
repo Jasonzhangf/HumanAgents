@@ -19,7 +19,10 @@ impl KernelRuntime {
             .filter(|task| !task.archived)
             .and_then(|task| task.delivery_outcome));
         if let (Some(requested), Some(current)) = (explicit, recorded) {
-            if requested != current {
+            if (requested == ha_types::DeliveryOutcome::Rejected
+                || current == ha_types::DeliveryOutcome::Rejected)
+                && requested != current
+            {
                 return Err(format!(
                     "Ticket {} deliveryOutcome 与当前绑定 Task 的结构化结果不一致",
                     rec.ticket_id
@@ -847,12 +850,27 @@ impl KernelRuntime {
         };
 
         let effective_outcome = match self.ticket_delivery_outcome(rec, explicit_outcome) {
-            Ok(outcome) => outcome,
+            Ok(outcome) => Some(outcome),
             Err(reason) => {
-                return ha_operators::review_op::EngineeringDeliveryAcceptanceVerdict::Deny {
-                    kind: ha_operators::review_op::EngineeringAcceptanceFailureKind::NonDeliveryOutcomeCannotResolve,
-                    reason,
-                };
+                let recorded = rec.remote_delivery_outcome.or_else(|| {
+                    linked_snap.as_ref().and_then(|t| t.delivery_outcome)
+                });
+                let explicit_reject_conflict = matches!(
+                    (explicit_outcome, recorded),
+                    (Some(r), Some(c))
+                        if (r == ha_types::DeliveryOutcome::Rejected
+                            || c == ha_types::DeliveryOutcome::Rejected)
+                            && r != c
+                );
+                if explicit_reject_conflict
+                    || consumer == ha_operators::review_op::AcceptanceConsumer::SystemReconcile
+                {
+                    return ha_operators::review_op::EngineeringDeliveryAcceptanceVerdict::Deny {
+                        kind: ha_operators::review_op::EngineeringAcceptanceFailureKind::NonDeliveryOutcomeCannotResolve,
+                        reason,
+                    };
+                }
+                explicit_outcome.or(recorded)
             }
         };
         let has_code_or_file_changes = linked_snap
@@ -960,7 +978,7 @@ impl KernelRuntime {
                 target_task_id: target_tid.map(str::to_string),
                 requires_engineering_review,
                 dispatch_review_policy,
-                delivery_outcome: Some(effective_outcome),
+                delivery_outcome: effective_outcome,
                 has_code_or_file_changes: has_code_or_file_changes || remote_receipt,
                 has_live_children_or_delegations,
                 current_delivery_version,
@@ -1948,19 +1966,9 @@ mod contract_gate_tests {
             assert_eq!(rt.read_state().tasks.len(), tasks_before);
         }
 
-        // 3) ticket.create: explicitly passed nonexistent, closed, or mismatched bugIds STILL fail validation
+        // 3) ticket.create: explicitly passed nonexistent or closed bugIds STILL fail validation
         let invalid_cases = [
             ("bug", json!(["BUG-nonexistent-9999"]), "nonexistent bugId"),
-            (
-                "debug",
-                json!([open_feat.bug_id]),
-                "feature ID on debug ticket",
-            ),
-            (
-                "feature",
-                json!([open_bug.bug_id]),
-                "bug ID on feature ticket",
-            ),
             ("bug", json!([closed_bug.bug_id]), "closed bug ID"),
             (
                 "work",
@@ -2002,10 +2010,12 @@ mod contract_gate_tests {
             assert_eq!(rt.read_state().tasks.len(), tasks_before);
         }
 
-        // 4) ticket.create: valid matching bugIds succeed
+        // 4) ticket.create: valid same-project Bug or Feature IDs succeed
         for (kind, bid) in [
             ("debug", open_bug.bug_id.as_str()),
+            ("debug", open_feat.bug_id.as_str()),
             ("feature", open_feat.bug_id.as_str()),
+            ("feature", open_bug.bug_id.as_str()),
             ("dev", open_bug.bug_id.as_str()),
             ("work", open_feat.bug_id.as_str()),
         ] {
@@ -2150,9 +2160,15 @@ mod contract_gate_tests {
             .await
             .unwrap();
         assert!(
-            !dup_work.ok,
-            "duplicate active Implicit Leader on same FEAT must fail closed: {}",
+            dup_work.ok,
+            "duplicate active Implicit Leader on same FEAT must coalesce and reuse live leader: {}",
             dup_work.output
+        );
+        let dup_parsed: serde_json::Value = serde_json::from_str(&dup_work.output).unwrap();
+        assert_eq!(dup_parsed.get("reused").and_then(|v| v.as_bool()), Some(true));
+        assert_eq!(
+            dup_parsed.get("taskId").and_then(|v| v.as_str()),
+            Some(first_leader.snapshot.task_id.as_str())
         );
 
         let open_feat2 = rt
@@ -2380,6 +2396,37 @@ mod contract_gate_tests {
             "inline-only reviewer turn.end MUST be rejected"
         );
 
+        // Passing an unrelated .md BEFORE calling review.write_report MUST fail closed
+        let fake_file = proj_dir.join("README.md");
+        std::fs::write(
+            &fake_file,
+            "# Not a real review report content exceeding 30 bytes\n",
+        )
+        .unwrap();
+        let spoof_fail = rt
+            .handle_kernel_tool(
+                &rev1_tid,
+                &rev1_snap,
+                &implicit_key,
+                &ToolCall {
+                    call_id: "rev1-spoof".into(),
+                    name: "turn.end".into(),
+                    arguments: mk_args(json!({
+                        "outcome": "succeeded",
+                        "verdict": "ok",
+                        "reportPath": fake_file.display().to_string(),
+                        "summary": "试图用 README.md 冒充审查报告",
+                    })),
+                },
+                &[],
+            )
+            .await
+            .unwrap();
+        assert!(
+            !spoof_fail.ok,
+            "turn.end without review.write_report MUST fail even when unrelated reportPath is provided"
+        );
+
         // 3b) Reviewer #1 writes standalone `.md` report and submits `verdict="rejected"`
         let rev1_md = rt
             .handle_kernel_tool(
@@ -2410,37 +2457,7 @@ mod contract_gate_tests {
             .to_string();
         assert!(std::path::Path::new(&rev1_report_path).is_file());
 
-        // Passing a spoofed/mismatched path MUST fail
-        let fake_file = proj_dir.join("README.md");
-        std::fs::write(
-            &fake_file,
-            "# Not a real review report content exceeding 30 bytes\n",
-        )
-        .unwrap();
-        let spoof_fail = rt
-            .handle_kernel_tool(
-                &rev1_tid,
-                &rev1_snap,
-                &implicit_key,
-                &ToolCall {
-                    call_id: "rev1-spoof".into(),
-                    name: "turn.end".into(),
-                    arguments: mk_args(json!({
-                        "outcome": "succeeded",
-                        "verdict": "ok",
-                        "reportPath": fake_file.display().to_string(),
-                        "summary": "试图用 README.md 冒充审查报告",
-                    })),
-                },
-                &[],
-            )
-            .await
-            .unwrap();
-        assert!(
-            !spoof_fail.ok,
-            "spoofing reportPath with unrelated workspace .md MUST fail"
-        );
-
+        // TurnEnd automatically resolves genuine reportPath from journal even if model omits reportPath
         let rev1_end = rt
             .handle_kernel_tool(
                 &rev1_tid,
@@ -2452,7 +2469,6 @@ mod contract_gate_tests {
                     arguments: mk_args(json!({
                         "outcome": "succeeded",
                         "verdict": "rejected",
-                        "reportPath": rev1_report_path,
                         "summary": "第一轮审查打回：缺少空值边界单测",
                     })),
                 },
@@ -4000,7 +4016,8 @@ mod contract_gate_tests {
         );
         assert!(child_ok.is_allowed(), "2 rejections then PASS must allow acceptance: {child_ok:?}");
 
-        // Parent with `InvestigatedOnly` MUST BE DENIED even though child passed!
+        // Parent with `InvestigatedOnly` derives `verified_delivered` on interactive TaskCloseSucceeded
+        // when delegated engineering children passed, while SystemReconcile stays strict.
         let parent_inv = rt.evaluate_task_delivery_acceptance(
             &parent.snapshot.task_id,
             ha_operators::review_op::AcceptanceConsumer::TaskCloseSucceeded,
@@ -4009,12 +4026,24 @@ mod contract_gate_tests {
         assert!(
             matches!(
                 parent_inv,
+                ha_operators::review_op::EngineeringDeliveryAcceptanceVerdict::Allow { .. }
+            ),
+            "interactive TaskCloseSucceeded should derive verified delivery from passed children: {parent_inv:?}"
+        );
+        let parent_reconcile_inv = rt.evaluate_task_delivery_acceptance(
+            &parent.snapshot.task_id,
+            ha_operators::review_op::AcceptanceConsumer::SystemReconcile,
+            Some(ha_types::DeliveryOutcome::InvestigatedOnly),
+        );
+        assert!(
+            matches!(
+                parent_reconcile_inv,
                 ha_operators::review_op::EngineeringDeliveryAcceptanceVerdict::Deny {
                     kind: ha_operators::review_op::EngineeringAcceptanceFailureKind::NonDeliveryOutcomeCannotResolve,
                     ..
                 }
             ),
-            "parent with InvestigatedOnly must not bypass unified table via child pass: {parent_inv:?}"
+            "SystemReconcile with InvestigatedOnly must not auto-resolve via child pass: {parent_reconcile_inv:?}"
         );
 
         // Parent with `VerifiedDelivered` passes via unified operator (carrying child's verified receipt).

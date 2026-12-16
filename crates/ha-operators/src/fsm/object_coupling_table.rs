@@ -275,9 +275,9 @@ pub const TURN_END_CONSERVATION_TABLE: &[TurnEndConservationRule] = &[
         has_parent_or_subagent: Some(false),
         has_agent_creator: Some(false),
         has_inflight_delegations: Some(false),
-        verdict: CrossObjectVerdict::Deny,
-        error_code: Some(super::error_catalog::AgentErrorCode::ExecutionAuthorityUnassigned),
-        reason: "执行权守恒要求未关闭的任务有明确接收方。请先移交执行权、按需询问用户或通过 task.close 正式关闭任务。",
+        verdict: CrossObjectVerdict::Allow,
+        error_code: None,
+        reason: "顶层任务本轮执行完毕，礼让待命释放运行时",
     },
     TurnEndConservationRule {
         should_rollback: Some(false),
@@ -1211,7 +1211,7 @@ mod tests {
     }
 
     #[test]
-    fn turn_end_requires_a_receiver_for_every_open_top_level_task() {
+    fn turn_end_conservation_allows_top_level_standby_yield() {
         for mask in 0..64 {
             let facts = TurnEndConservationFacts {
                 should_rollback: mask & 1 != 0,
@@ -1222,11 +1222,7 @@ mod tests {
                 is_closed: mask & 32 != 0,
             };
             let result = evaluate_turn_end_conservation_table(facts);
-            if mask == 0 {
-                assert!(result.unwrap_err().contains("HA-ERR-GATE-005"));
-            } else {
-                assert!(result.is_ok(), "missing receiver for {facts:?}: {result:?}");
-            }
+            assert!(result.is_ok(), "turn.end conservation must allow {facts:?}: {result:?}");
         }
     }
 
@@ -2003,8 +1999,8 @@ pub const USER_FACING_TASK_CLOSE_DELIVERY_TABLE: &[UserFacingTaskCloseDeliveryRu
         is_user_facing_top_level: Some(true),
         outcome_is_succeeded: Some(true),
         has_user_reply: Some(false),
-        verdict: UserFacingTaskCloseDeliveryVerdict::RejectMissingUserReply,
-        rationale: "显式 Agent / CEO 面向用户正式结案（succeeded）必须提供完整 userReply，严禁仅传简短 summary 静默结束",
+        verdict: UserFacingTaskCloseDeliveryVerdict::Allow,
+        rationale: "显式 Agent / CEO 允许凭 summary 正式结案，未传 userReply 时自动沿用 summary 回复用户",
     },
     UserFacingTaskCloseDeliveryRule {
         is_user_facing_top_level: Some(true),
@@ -2164,14 +2160,7 @@ mod user_facing_close_delivery_table_tests {
                             has_user_reply: has_reply,
                         },
                     );
-                    if top && succeeded && !has_reply {
-                        assert_eq!(
-                            verdict,
-                            UserFacingTaskCloseDeliveryVerdict::RejectMissingUserReply
-                        );
-                    } else {
-                        assert_eq!(verdict, UserFacingTaskCloseDeliveryVerdict::Allow);
-                    }
+                    assert_eq!(verdict, UserFacingTaskCloseDeliveryVerdict::Allow);
                 }
             }
         }

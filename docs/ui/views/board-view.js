@@ -572,6 +572,7 @@ export function renderBoardView(arg1, arg2, arg3) {
     handleOpenTask,
     handleChangeScope,
     openScopedGraph: openScopedGraph || onOpenGraph,
+    openAgentSession: openAgentSession || onEnterSession,
     openPanel,
     closePanel,
     agent,
@@ -620,9 +621,17 @@ export function renderBoardView(arg1, arg2, arg3) {
           void ctx?.openPanel?.('graph', tid || null);
         }
       }],
+      ['[data-board-open-session]', (btn, ev) => {
+        ev.preventDefault();
+        ev.stopPropagation();
+        const tid = btn.getAttribute('data-board-open-session') || null;
+        const aKey = btn.getAttribute('data-agent-key') || '';
+        const ctx = targetContentEl._boardCtx;
+        if (tid || aKey) ctx?.openAgentSession?.(aKey, tid);
+      }],
       ['[data-board-card-action]', () => false],
       ['[data-board-open-task]', (el, ev) => {
-        if (ev.target?.closest?.('[data-board-card-action], button[data-close-task], button[data-stop-task], button[data-resume-task], button[data-reopen-task], button[data-archive-task], button[data-audit-task]')) {
+        if (ev.target?.closest?.('[data-board-card-action], [data-board-open-session], [data-board-open-graph], button[data-close-task], button[data-stop-task], button[data-resume-task], button[data-reopen-task], button[data-archive-task], button[data-audit-task]')) {
           return false;
         }
         ev.preventDefault();

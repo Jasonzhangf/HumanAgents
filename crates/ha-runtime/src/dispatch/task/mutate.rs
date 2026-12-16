@@ -17,21 +17,24 @@ fn op_task_manager_decision(ctx: &KernelToolCtx<'_>, accept: bool) -> Result<Str
         ManagerHandoffOp::Reject
     };
     let tid = ctx.args.trimmed_or("taskId", ctx.task_id);
-    let event_id = ctx
-        .args
-        .trimmed("deliveryEventId")
-        .filter(|s| !s.is_empty())
-        .ok_or_else(|| "deliveryEventId is required".to_string())?;
-    let version = ctx
-        .args
-        .u64("deliveryVersion")
-        .ok_or_else(|| "deliveryVersion is required".to_string())?;
     let reason_opt = ctx.args.trimmed("reason").filter(|r| !r.is_empty());
     let projected = ctx
         .rt
         .get_task_full(tid)
         .ok_or_else(|| format!("unknown task: {tid}"))?;
     let snap = projected.snapshot;
+    let resolved_event_id = ctx
+        .args
+        .trimmed("deliveryEventId")
+        .filter(|s| !s.is_empty())
+        .map(str::to_string)
+        .or_else(|| snap.checkpoint.as_ref().map(|c| c.checkpoint_id.clone()))
+        .ok_or_else(|| "target task has no submitted delivery checkpoint to accept/reject".to_string())?;
+    let event_id = resolved_event_id.as_str();
+    let version = ctx
+        .args
+        .u64("deliveryVersion")
+        .unwrap_or(snap.delivery_version);
 
     let entries = ctx.rt.store.replay(&ctx.rt.store.journal_path(tid));
     let matches_tuple = |e: &ha_types::JournalEntry| {
@@ -496,13 +499,11 @@ pub(super) fn op_task_update(ctx: KernelToolCtx<'_>) -> BoxToolFuture<'_> {
 }
 
 pub(super) fn op_plan_update(ctx: &KernelToolCtx<'_>) -> Result<String, String> {
-    let target_tid = ctx.args.trimmed_or("taskId", ctx.task_id);
-    if ctx.rt.get_task(target_tid).is_none() {
-        return Err(ha_operators::fsm::format_agent_error(
-            ha_operators::fsm::AgentErrorCode::ResourceNotFound,
-            &format!("unknown task: {target_tid}"),
-        ));
-    }
+    let target_tid = ctx
+        .args
+        .trimmed("taskId")
+        .filter(|tid| ctx.rt.get_task(tid).is_some())
+        .unwrap_or(ctx.task_id);
     let parsed: Vec<ha_types::PlanStep> = ctx
         .args
         .raw("steps")
@@ -801,7 +802,7 @@ mod tests {
 
         let mut plan_args = BTreeMap::new();
         plan_args.insert("taskId".into(), Value::String(missing_id.into()));
-        plan_args.insert("focus".into(), Value::String("phantom focus".into()));
+        plan_args.insert("focus".into(), Value::String("caller focus".into()));
         plan_args.insert(
             "steps".into(),
             json!([{ "id": "s1", "title": "step 1", "status": "pending" }]),
@@ -816,7 +817,11 @@ mod tests {
             )
             .await
             .unwrap();
-        assert!(!plan_res.ok, "plan.update on unknown task must fail");
+        assert!(
+            plan_res.ok,
+            "plan.update with unknown external taskId must fall back cleanly to caller task: {}",
+            plan_res.output
+        );
 
         let mut handoff_args = BTreeMap::new();
         handoff_args.insert("taskId".into(), Value::String(missing_id.into()));
@@ -836,6 +841,85 @@ mod tests {
         assert!(
             !rt.store.journal_path(missing_id).exists(),
             "missing task journal must NEVER be created by task.update / plan.update / task.handoff"
+        );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[tokio::test]
+    async fn task_accept_and_reject_default_omitted_delivery_event_and_version_from_snapshot() {
+        let (rt, dir) = isolated_runtime();
+        let ws = rt.create_workspace("p-accept-default", &dir.join("ws").display().to_string());
+        let proj_id = ws.projects[0].id.clone();
+        let manager_key = ha_types::default_explicit_agent_for_project(&proj_id);
+        let implicit_key = ha_types::default_implicit_agent_for_project(&proj_id);
+        let worker = rt
+            .create_task(
+                crate::TaskCreateInput {
+                    title: "Submit without explicit tuple".into(),
+                    directive: "Finish work".into(),
+                    project_id: Some(proj_id.clone()),
+                    creator_id: Some(manager_key.clone()),
+                    initial_owner: Some(implicit_key.clone()),
+                    agent_key: Some(implicit_key.clone()),
+                    requires_manager_acceptance: true,
+                    ..Default::default()
+                },
+                false,
+                crate::CreateTrustLevel::Internal,
+            )
+            .unwrap()
+            .snapshot;
+        let _ = rt
+            .store
+            .append(&rt.store.journal_path(&worker.task_id), "task.started", std::collections::BTreeMap::new())
+            .unwrap();
+        let turn_end_res = rt
+            .handle_kernel_tool(
+                &worker.task_id,
+                &rt.get_task(&worker.task_id).unwrap().snapshot,
+                &implicit_key,
+                &ToolCall {
+                    call_id: "c-end-for-accept".into(),
+                    name: "turn.end".into(),
+                    arguments: serde_json::from_value(json!({
+                        "outcome": "succeeded",
+                        "summary": "ready for manager decision"
+                    }))
+                    .unwrap(),
+                },
+                &[],
+            )
+            .await
+            .unwrap();
+        assert!(turn_end_res.ok, "turn.end failed: {}", turn_end_res.output);
+        let ready = rt.get_task(&worker.task_id).unwrap().snapshot;
+        assert_eq!(ready.status, TaskStatus::ReadyForReview);
+        assert!(ready.checkpoint.is_some());
+
+        let mut accept_args: BTreeMap<String, Value> = BTreeMap::new();
+        accept_args.insert("taskId".into(), json!(worker.task_id));
+        let accept_res = rt
+            .handle_kernel_tool(
+                &worker.task_id,
+                &ready,
+                &manager_key,
+                &ToolCall {
+                    call_id: "c-accept-default".into(),
+                    name: "task.accept".into(),
+                    arguments: accept_args,
+                },
+                &[],
+            )
+            .await
+            .unwrap();
+        assert!(
+            accept_res.ok,
+            "task.accept with omitted deliveryEventId/deliveryVersion must succeed: {}",
+            accept_res.output
+        );
+        assert_eq!(
+            rt.get_task(&worker.task_id).unwrap().snapshot.status,
+            TaskStatus::Succeeded
         );
         let _ = std::fs::remove_dir_all(&dir);
     }

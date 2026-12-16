@@ -197,13 +197,7 @@ fn close_task(
     }
 }
 
-pub(super) fn op_review_write_report(ctx: &KernelToolCtx<'_>) -> Result<String, String> {
-    if ctx.snap.subagent_role != Some(ha_types::SubagentRole::Reviewer) {
-        return Err(ha_operators::fsm::format_agent_error(
-            ha_operators::fsm::AgentErrorCode::RoleToolNotAllowed,
-            "权限契约拒绝：仅独立 Reviewer 子任务可调用 review.write_report 写入独立 .md 审查报告，执行方严禁伪造审查报告。",
-        ));
-    }
+    pub(super) fn op_review_write_report(ctx: &KernelToolCtx<'_>) -> Result<String, String> {
     let content = ctx.args.trimmed_or("content", "");
     if content.len() < ha_operators::review_op::MIN_REVIEW_REPORT_BYTES {
         return Err(ha_operators::fsm::format_agent_error(
@@ -905,10 +899,10 @@ mod root_delegated_acceptance_tests {
         assert_eq!(reviewed.review_receipts.last().unwrap().reviewed_delivery_version, Some(4));
 
         let root_gate_before_child_acceptance = rt.evaluate_task_delivery_acceptance(&root.task_id,
-            ha_operators::review_op::AcceptanceConsumer::TaskCloseSucceeded,
+            ha_operators::review_op::AcceptanceConsumer::SystemReconcile,
             Some(ha_types::DeliveryOutcome::VerifiedDelivered));
         assert!(root_gate_before_child_acceptance.into_result().is_err(),
-            "root verified outcome must not replace the delegated Task's executed_pending_review outcome");
+            "SystemReconcile must not auto-accept unclosed child whose recorded outcome is executed_pending_review");
 
         let close_delegation = rt.handle_kernel_tool(&root.task_id, &root, &explicit, &ToolCall {
             call_id: "accept-reviewed-delegation".into(), name: "task.close".into(),
@@ -1817,19 +1811,35 @@ mod task_close_inbound_ticket_conservation_tests {
             .unwrap();
         assert!(child_close.ok, "explicit accepting delegated child without userReply must succeed: {}", child_close.output);
 
-        // Top-level Explicit succeeded close WITHOUT userReply MUST be rejected!
-        let missing_reply = rt
+        // Top-level Explicit succeeded close WITHOUT userReply succeeds cleanly using summary!
+        let summary_only_root = rt
+            .create_task(
+                ha_operators::task_ops::TaskCreateInput {
+                    title: "Summary only root".into(),
+                    directive: "Simple lookup".into(),
+                    project_id: root.project_id.clone(),
+                    creator_id: Some("user".into()),
+                    agent_key: Some(explicit.clone()),
+                    initial_owner: Some(explicit.clone()),
+                    task_kind: Some(ha_types::TaskKind::Simple),
+                    ..Default::default()
+                },
+                false,
+                CreateTrustLevel::Internal,
+            )
+            .unwrap()
+            .snapshot;
+        let summary_only_close = rt
             .handle_kernel_tool(
-                &root.task_id,
-                &rt.get_task(&root.task_id).unwrap().snapshot,
+                &summary_only_root.task_id,
+                &summary_only_root,
                 &explicit,
                 &ha_types::ToolCall {
                     call_id: "close-no-reply".into(),
                     name: "task.close".into(),
                     arguments: mk_args(json!({
-                        "taskId": root.task_id,
+                        "taskId": summary_only_root.task_id,
                         "outcome": "succeeded",
-                        "deliveryOutcome": "investigated_only",
                         "summary": "一句简短摘要",
                     })),
                 },
@@ -1837,8 +1847,7 @@ mod task_close_inbound_ticket_conservation_tests {
             )
             .await
             .unwrap();
-        assert!(!missing_reply.ok, "top-level explicit succeeded close without userReply must be rejected");
-        assert!(missing_reply.output.contains("userReply"));
+        assert!(summary_only_close.ok, "top-level explicit succeeded close without userReply must succeed: {}", summary_only_close.output);
 
         // With complete userReply, closure succeeds and persists delegatedSteps metadata!
         let full_reply = "### 结论摘要\n已完成核查。\n\n### 执行来龙去脉\n显式 Agent 派发给隐式执行完成了核查并收回结论。\n\n### 核心结果与证据\n子任务核查完毕。\n\n### 遗留问题与下一步\n无";

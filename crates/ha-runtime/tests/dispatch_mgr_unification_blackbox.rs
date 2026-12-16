@@ -210,18 +210,18 @@ async fn parent_vs_explicit_task_kind_conflict_rejects_with_zero_writes() {
         Some(TaskKind::Search)
     );
 
-    // 3. Explicit taskKind vs gateTier conflict -> still rejected
-    let gate_conflict = rt
+    // 3. Explicit taskKind takes precedence over legacy gateTier alias cleanly
+    let gate_precedence = rt
         .handle_kernel_tool(
             &parent.task_id,
             &parent,
             &implicit_key,
             &ToolCall {
-                call_id: "c-gate-tier-conflict".into(),
+                call_id: "c-gate-tier-precedence".into(),
                 name: "swarm.spawn".into(),
                 arguments: args(json!({
-                    "title": "冲突 gateTier",
-                    "directive": "taskKind 与 gateTier 不一致",
+                    "title": "兼容 gateTier",
+                    "directive": "taskKind 与 gateTier 不一致时以 taskKind 为准",
                     "role": "worker",
                     "taskKind": "debug",
                     "gateTier": "fast",
@@ -232,9 +232,17 @@ async fn parent_vs_explicit_task_kind_conflict_rejects_with_zero_writes() {
         .await
         .unwrap();
     assert!(
-        !gate_conflict.ok && gate_conflict.output.contains("派发类型冲突"),
-        "taskKind vs gateTier conflict must fail closed: {}",
-        gate_conflict.output
+        gate_precedence.ok,
+        "taskKind must take precedence over legacy gateTier alias: {}",
+        gate_precedence.output
+    );
+    let gate_tid = serde_json::from_str::<serde_json::Value>(&gate_precedence.output).unwrap()["taskId"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    assert_eq!(
+        rt.get_task(&gate_tid).unwrap().snapshot.task_kind,
+        Some(TaskKind::Debug)
     );
 
     // 3b. Lightweight parent + engineering worker -> privilege escalation MUST still fail closed
@@ -283,8 +291,8 @@ async fn parent_vs_explicit_task_kind_conflict_rejects_with_zero_writes() {
 
     assert_eq!(
         rt.list_tasks(None).len(),
-        tasks_before + 4,
-        "only valid managed spawns + fast parent should exist; rejected spawns create zero tasks"
+        tasks_before + 5,
+        "only valid managed spawns + gateTier precedence + fast parent should exist; rejected spawns create zero tasks"
     );
     assert_eq!(
         rt.list_structured_tickets(None).len(),

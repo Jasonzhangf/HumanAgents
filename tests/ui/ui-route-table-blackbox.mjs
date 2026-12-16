@@ -711,7 +711,13 @@ for (const [actionId, rule] of Object.entries(UI_NAV_ACTION_TABLE)) {
     },
   });
   assert.match(withAttnEl.innerHTML, /data-pc-section="needs-attention"/);
+  assert.match(withAttnEl.innerHTML, /data-pc-urgent-role="human"/);
+  assert.match(withAttnEl.innerHTML, /需要你裁决/);
   assert.match(withAttnEl.innerHTML, /需要你回复/);
+  assert.match(withAttnEl.innerHTML, /处理方/);
+  assert.match(withAttnEl.innerHTML, /需提供/);
+  assert.match(withAttnEl.innerHTML, /路由至/);
+  assert.match(withAttnEl.innerHTML, /data-pc-human-reply-toggle="0"/);
   assert.match(withAttnEl.innerHTML, /是否保留当前深色主题？/);
   assert.match(withAttnEl.innerHTML, /t-ask-1/);
 
@@ -789,6 +795,11 @@ for (const [actionId, rule] of Object.entries(UI_NAV_ACTION_TABLE)) {
   });
   assert.doesNotMatch(ceoEl.innerHTML, /data-pc-section="goal"/, 'CEO overview suppresses repetitive goal banner');
   assert.match(ceoEl.innerHTML, /data-pc-tier="urgent"/);
+  assert.match(ceoEl.innerHTML, /data-pc-urgent-role="internal"/);
+  assert.match(ceoEl.innerHTML, /内部自动裁决 · 只读观测/);
+  assert.match(ceoEl.innerHTML, /内部待审/);
+  assert.doesNotMatch(ceoEl.innerHTML, /待你验收/, 'internal pending_review must never tell human 待你验收');
+  assert.match(ceoEl.innerHTML, /data-pc-open-deliverable-session="t-alpha-done"/);
   assert.match(ceoEl.innerHTML, /data-pc-tier="running"/);
   assert.match(ceoEl.innerHTML, /data-pc-tier="completed"/);
   assert.match(ceoEl.innerHTML, /AlphaApp · 显式 Agent/);

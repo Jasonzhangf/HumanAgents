@@ -25,6 +25,17 @@ import {
   resolveSidebarChildStatusLabel,
 } from '../operators/op-table.js';
 
+// @table:ui object=SidebarRoleVisibility kind=sidebar_role_visibility module=sidebar_view
+export const SIDEBAR_ROLE_VISIBILITY_TABLE = Object.freeze({
+  ceo: Object.freeze({ alwaysVisible: true }),
+  explicit: Object.freeze({ alwaysVisible: true }),
+  implicit: Object.freeze({ alwaysVisible: false }),
+  auditor: Object.freeze({ alwaysVisible: false }),
+  memory: Object.freeze({ alwaysVisible: false }),
+  reviewer: Object.freeze({ alwaysVisible: false }),
+  patrol: Object.freeze({ alwaysVisible: false }),
+});
+
 export function taskBelongsToProject(t, p, isGlobal) {
   if (isGlobal) {
     if (!t.projectId) return true;
@@ -182,11 +193,17 @@ export function renderProjectCard(scopeType, p, statusSnap, wsMeta = null) {
                 .sort((x, y) => Date.parse(y.updatedAt || y.createdAt || '') - Date.parse(x.updatedAt || x.createdAt || ''))
             : [];
           const liveAuditorTasks = projAuditorTasks.filter((t) => isTaskLive(t));
-          const recentAuditorTasks = projAuditorTasks.filter((t) => !liveAuditorTasks.includes(t)).slice(0, 2);
           const liveAgentTasks = isImplicit
             ? agentStatus.activeTasks.filter((rt) => !isIndependentAuditRole(rt))
             : (isAuditor ? liveAuditorTasks : agentStatus.activeTasks);
           const liveRtCount = (isImplicit || isAuditor) ? liveAgentTasks.length : agentStatus.liveCount;
+          const alwaysVisible = SIDEBAR_ROLE_VISIBILITY_TABLE[a.role]?.alwaysVisible === true;
+          const isRoleAlive = liveAgentTasks.length > 0
+            || liveRtCount > 0
+            || isAgentRuntimeBusy(agentStatus.runtimeStatus);
+          if (!alwaysVisible && !isRoleAlive) {
+            return '';
+          }
           const isAct = state.viewMode === 'agent' && state.agentKey === a.key && (!(isImplicit || isAuditor) || !state.selectedTaskId);
           // Strict Inference-Only Busy Law: consume authoritative status directly from status-selector
           // without local role-specific busy overrides.
@@ -217,8 +234,8 @@ export function renderProjectCard(scopeType, p, statusSnap, wsMeta = null) {
                   ${taskStopButton(rt.taskId)}
                 </div>`;
               }).join('')}</div>`
-            : ((isAuditor && (liveAuditorTasks.length > 0 || recentAuditorTasks.length > 0))
-              ? `<div class="implicit-rt-list">${[...liveAuditorTasks, ...recentAuditorTasks]
+            : ((isAuditor && liveAuditorTasks.length > 0)
+              ? `<div class="implicit-rt-list">${liveAuditorTasks
                   .map((rt) => renderSidebarRoleChildRow(rt, a.key, p.id, scopeType, 'auditor'))
                   .join('')}</div>`
               : '');
@@ -252,16 +269,14 @@ export function renderProjectCard(scopeType, p, statusSnap, wsMeta = null) {
               .filter(matcher)
               .sort((a, b) => Date.parse(b.updatedAt || b.createdAt || '') - Date.parse(a.updatedAt || a.createdAt || ''));
             const liveList = matched.filter((t) => isTaskLive(t));
-            const recentDone = matched.filter((t) => !liveList.includes(t)).slice(0, 2);
-            if (liveList.length === 0 && recentDone.length === 0) return '';
-            const visible = [...liveList, ...recentDone];
-            const rowsHtml = visible
+            if (liveList.length === 0) return '';
+            const rowsHtml = liveList
               .map((rt) => renderSidebarRoleChildRow(rt, `${p.id}:${roleName}`, p.id, scopeType, roleName))
               .join('');
-            const badgeCls = liveList.length > 0 ? 'rt-badge-busy' : 'rt-badge-online';
-            const badgeText = liveList.length > 0 ? `并发 (${liveList.length})` : '空闲';
+            const badgeCls = 'rt-badge-busy';
+            const badgeText = `并发 (${liveList.length})`;
             return `<div class="agent-row-wrap">
-              <div class="agent-row ${liveList.length > 0 ? 'live' : ''}" style="cursor:default;">
+              <div class="agent-row live" style="cursor:default;">
                 <span>${esc(displayLabel)}</span>
               </div>
               <span class="rt-badge-toggle ${badgeCls}" style="pointer-events:none;">${esc(badgeText)}</span>

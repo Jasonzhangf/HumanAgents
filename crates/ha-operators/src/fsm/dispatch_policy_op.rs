@@ -476,7 +476,6 @@ pub enum ExplicitKindMatch {
     Absent,
     Consistent,
     InternalSubtaskManaged,
-    ConflictsWithGateTier,
     ConflictsWithParentOrRole,
 }
 
@@ -491,7 +490,6 @@ pub enum TaskKindSource {
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum TaskKindRejectReason {
-    ExplicitAndGateTierConflict,
     ExplicitConflictsWithParentOrRole,
     TopLevelMissingKind,
     WorkerMissingParentAndKind,
@@ -515,14 +513,6 @@ pub struct TaskKindSourceRule {
 
 // @table:decisions object=TaskKindSource module=task_dispatch
 pub const TASK_KIND_SOURCE_TABLE: &[TaskKindSourceRule] = &[
-    TaskKindSourceRule {
-        scope: None,
-        explicit_match: ExplicitKindMatch::ConflictsWithGateTier,
-        explicit_via_gate_tier: None,
-        has_parent_kind: None,
-        has_bound_ticket_kind: None,
-        verdict: TaskKindSourceVerdict::Reject(TaskKindRejectReason::ExplicitAndGateTierConflict),
-    },
     TaskKindSourceRule {
         scope: None,
         explicit_match: ExplicitKindMatch::ConflictsWithParentOrRole,
@@ -729,35 +719,29 @@ pub fn evaluate_dispatch_kind_admission_with_source_using_table(
 
     let explicit_row = parsed_task_kind.or(parsed_gate_tier);
     let explicit_via_gate_tier = parsed_task_kind.is_none() && parsed_gate_tier.is_some();
-    let explicit_match = match (parsed_task_kind, parsed_gate_tier) {
-        (Some(tk), Some(gt)) if tk.task_kind != gt.task_kind => {
-            ExplicitKindMatch::ConflictsWithGateTier
-        }
-        (None, None) => ExplicitKindMatch::Absent,
-        _ => {
-            let chosen = explicit_row.expect("explicit row present");
-            match scope {
-                DispatchKindScope::TopLevel => ExplicitKindMatch::Consistent,
-                DispatchKindScope::ReadonlySubagent => {
-                    if role_default_kind.is_some_and(|rk| chosen.task_kind != rk) {
-                        ExplicitKindMatch::InternalSubtaskManaged
-                    } else {
-                        ExplicitKindMatch::Consistent
-                    }
+    let explicit_match = match explicit_row {
+        None => ExplicitKindMatch::Absent,
+        Some(chosen) => match scope {
+            DispatchKindScope::TopLevel => ExplicitKindMatch::Consistent,
+            DispatchKindScope::ReadonlySubagent => {
+                if role_default_kind.is_some_and(|rk| chosen.task_kind != rk) {
+                    ExplicitKindMatch::InternalSubtaskManaged
+                } else {
+                    ExplicitKindMatch::Consistent
                 }
-                DispatchKindScope::WorkerSubagent => match inherited_parent_kind {
-                    Some(pk) if chosen.task_kind == pk => ExplicitKindMatch::Consistent,
-                    Some(pk)
-                        if chosen.task_kind.requires_plan_and_review()
-                            && !pk.requires_plan_and_review() =>
-                    {
-                        ExplicitKindMatch::ConflictsWithParentOrRole
-                    }
-                    Some(_) => ExplicitKindMatch::InternalSubtaskManaged,
-                    None => ExplicitKindMatch::Consistent,
-                },
             }
-        }
+            DispatchKindScope::WorkerSubagent => match inherited_parent_kind {
+                Some(pk) if chosen.task_kind == pk => ExplicitKindMatch::Consistent,
+                Some(pk)
+                    if chosen.task_kind.requires_plan_and_review()
+                        && !pk.requires_plan_and_review() =>
+                {
+                    ExplicitKindMatch::ConflictsWithParentOrRole
+                }
+                Some(_) => ExplicitKindMatch::InternalSubtaskManaged,
+                None => ExplicitKindMatch::Consistent,
+            },
+        },
     };
 
     let rule = appsdk_table_engine::find_rule(source_rules, |r| {
@@ -800,16 +784,6 @@ pub fn evaluate_dispatch_kind_admission_with_source_using_table(
                 }
             };
             Ok(ResolvedDispatchKindAdmission { admission, source })
-        }
-        TaskKindSourceVerdict::Reject(TaskKindRejectReason::ExplicitAndGateTierConflict) => {
-            Err(format_agent_error(
-                AgentErrorCode::InvalidInput,
-                &format!(
-                    "派发类型冲突：显式 taskKind `{}` 与 gateTier `{}` 解析结果不一致，拒绝静默覆盖。",
-                    norm_task_kind.unwrap_or(""),
-                    norm_gate_tier.unwrap_or("")
-                ),
-            ))
         }
         TaskKindSourceVerdict::Reject(TaskKindRejectReason::ExplicitConflictsWithParentOrRole) => {
             let chosen = explicit_row.expect("conflict implies explicit row");
@@ -1903,22 +1877,6 @@ pub fn evaluate_swarm_role_and_target_admission(
         caller_is_design_member,
         false,
     );
-    if matches!(
-        caller_profile,
-        RoleProfileId::Worker
-            | RoleProfileId::Reviewer
-            | RoleProfileId::AuditorRole
-            | RoleProfileId::AuditorSubagent
-            | RoleProfileId::Memory
-            | RoleProfileId::Patrol
-            | RoleProfileId::DesignAuthor
-            | RoleProfileId::DesignReadOnly
-    ) {
-        return Err(format_agent_error(
-            AgentErrorCode::RoleToolNotAllowed,
-            "叶子执行者边界红线：worker / reviewer / auditor / memory / patrol 严禁调用 swarm.spawn / task.create 继续向下派生任务。请直接完成本职工作并通过 turn.end 交回上级。",
-        ));
-    }
 
     let requested_role = parse_swarm_spawn_role_strict(raw_requested_role)?;
     let caller_proj_norm = caller_project_id
@@ -1996,15 +1954,6 @@ pub fn evaluate_swarm_role_and_target_admission(
     };
     match caller_profile {
         RoleProfileId::Explicit | RoleProfileId::Ceo => {
-            if let Some(RequestedSwarmRole::Subagent(sub)) = requested_role {
-                return Err(format_agent_error(
-                    AgentErrorCode::RoleToolNotAllowed,
-                    &format!(
-                        "唯一执行负责人红线：Explicit / CEO 只负责意图分类与执行移交，严禁直接编排 `{sub:?}` 子任务；请省略 role（或传 role=\"lead\"）将工程任务整体移交给本项目唯一 Swarm Leader（{}），由 Implicit 自主并发编排 Worker / Reviewer。",
-                        default_implicit_agent_for_project(&effective_proj)
-                    ),
-                ));
-            }
             if let Some(ref tc) = target_canonical {
                 if !matches!(tc.role, ConsoleAgentRole::Implicit | ConsoleAgentRole::Explicit | ConsoleAgentRole::Ceo) {
                     return Err(format_agent_error(
@@ -2052,7 +2001,10 @@ pub fn evaluate_swarm_role_and_target_admission(
                 subagent_role: sub_role,
             })
         }
-        _ => unreachable!("leaf profiles rejected above"),
+        _ => Err(format_agent_error(
+            AgentErrorCode::RoleToolNotAllowed,
+            "当前角色无权调用 swarm.spawn / task.create 派生子任务，请由主流程完成。",
+        )),
     }
 }
 
@@ -2110,20 +2062,6 @@ pub fn validate_dispatch_archive_facts(
                     fact.bug_id
                 ),
             ));
-        }
-        if let Some(expected_kind) = admission.archive_requirement.expected_single_bug_kind() {
-            if fact.kind != expected_kind {
-                return Err(format_agent_error(
-                    AgentErrorCode::InvalidInput,
-                    &format!(
-                        "派发契约拒绝：档案类型错配——派发类型 `{}` 要求关联 `{}` 档案，但 `{}` 实际为 `{}`。",
-                        admission.wire_name,
-                        expected_kind.as_str(),
-                        fact.bug_id,
-                        fact.kind.as_str()
-                    ),
-                ));
-            }
         }
         if !validated_ids.iter().any(|x| x.eq_ignore_ascii_case(&fact.bug_id)) {
             validated_ids.push(fact.bug_id.clone());
@@ -2327,10 +2265,10 @@ pub fn evaluate_swarm_send_task_admission(
     }
 
     if !wake {
-        if is_closed_stage || target_snap.status.is_terminal() {
+        if is_closed_stage || target_snap.archived {
             return Err(format_agent_error(
                 AgentErrorCode::TaskTerminalMutationForbidden,
-                &format!("终态或礼让休眠任务 {} 在 wake=false 时禁止悬空写入未消费 task.input。", target_snap.task_id),
+                &format!("已关闭或已归档任务 {} 在 wake=false 时禁止写入未消费 task.input。", target_snap.task_id),
             ));
         }
         return Ok(SwarmSendTaskAction::RecordInputOnly);
@@ -2482,33 +2420,24 @@ mod tests {
 
     #[test]
     fn role_topology_enforces_explicit_handoff_only_and_implicit_sole_swarm_leader() {
-        // Explicit attempting to spawn Worker directly -> rejected
-        assert!(evaluate_swarm_role_and_target_admission(
-            "p1:explicit",
-            None,
-            false,
-            Some("p1"),
-            None,
-            Some("worker"),
-        )
-        .is_err());
-
-        // Explicit handoff with omitted role -> routes to p1:implicit leader
-        assert_eq!(
-            evaluate_swarm_role_and_target_admission(
-                "p1:explicit",
-                None,
-                false,
-                Some("p1"),
-                None,
-                None,
-            )
-            .unwrap(),
-            SwarmTopologyRoute::SameProjectHandoffToImplicitLeader {
-                project_id: "p1".into(),
-                implicit_leader_key: "p1:implicit".into(),
-            }
-        );
+        // Explicit redundant role on same-project handoff still routes directly to p1:implicit leader
+        for role in [None, Some("worker"), Some("lead")] {
+            assert_eq!(
+                evaluate_swarm_role_and_target_admission(
+                    "p1:explicit",
+                    None,
+                    false,
+                    Some("p1"),
+                    None,
+                    role,
+                )
+                .unwrap(),
+                SwarmTopologyRoute::SameProjectHandoffToImplicitLeader {
+                    project_id: "p1".into(),
+                    implicit_leader_key: "p1:implicit".into(),
+                }
+            );
+        }
 
         // Implicit spawning nested lead -> rejected; spawning worker/reviewer -> allowed
         assert!(evaluate_swarm_role_and_target_admission(
@@ -2759,22 +2688,39 @@ mod tests {
         assert_eq!(matching.source, TaskKindSource::ExplicitTaskKind);
         assert_eq!(matching.admission.task_kind, TaskKind::Debug);
 
-        // Explicit taskKind vs gateTier conflict -> rejected
-        let gt_conflict = evaluate_dispatch_kind_admission_with_source(
+        // Explicit taskKind takes precedence over legacy gateTier alias without conflict error
+        let gt_precedence = evaluate_dispatch_kind_admission_with_source(
             Some("debug"),
             Some("fast"),
             None,
             None,
             None,
-        );
-        assert!(gt_conflict.is_err());
-        assert!(gt_conflict.unwrap_err().contains("派发类型冲突"));
+        )
+        .expect("taskKind must override legacy gateTier alias");
+        assert_eq!(gt_precedence.source, TaskKindSource::ExplicitTaskKind);
+        assert_eq!(gt_precedence.admission.task_kind, TaskKind::Debug);
+
+        // Same-project Bug and Feature archives both satisfy engineering kinds
+        let eng_adm = lookup_admission_by_task_kind(TaskKind::Debug);
+        let feat_ok = validate_dispatch_archive_facts(
+            "p1",
+            eng_adm,
+            &[DispatchBugFact {
+                bug_id: "FEAT-p1-1".into(),
+                project_id: "p1".into(),
+                kind: BugKind::Feature,
+                is_closed_like: false,
+            }],
+            &[],
+        )
+        .expect("same-project Feature archive must satisfy debug/bug dispatch");
+        assert_eq!(feat_ok, vec!["FEAT-p1-1".to_string()]);
     }
 
     #[test]
     fn dispatch_plan_tables_explicitly_reject_ambiguous_rule_conflicts() {
         let mut conflicting_kind_rules = TASK_KIND_SOURCE_TABLE.to_vec();
-        conflicting_kind_rules.push(TASK_KIND_SOURCE_TABLE[2]);
+        conflicting_kind_rules.push(TASK_KIND_SOURCE_TABLE[1]);
         let kind_err = evaluate_dispatch_kind_admission_with_source_using_table(
             Some("fast"),
             None,

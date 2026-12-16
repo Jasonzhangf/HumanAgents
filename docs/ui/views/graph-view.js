@@ -203,7 +203,7 @@ export function filterGraphByLeader(graph, rootTaskId) {
 }
 
 function estimateNodeHeight(node) {
-  let h = 132;
+  let h = 160;
   if (node?.semanticSummary) h += 24;
   if (node?.localDepStatus || node?.upstreamTotal > 0) h += 20;
   if (node?.waitingReason) h += 38;
@@ -482,9 +482,12 @@ function renderTreeViewportHtml(treeNodes, treeEdges, opts) {
     ].filter(Boolean).join(' ');
     const focusTab = resolveGraphNodeFocusTab(node);
 
+    const nodeSessionAgent = node.owner || node.agentKey || '';
+
     return `
-      <button
-        type="button"
+      <div
+        role="button"
+        tabindex="0"
         class="pc-graph-node ${stateCls}"
         style="left:${x}px;top:${y}px;width:${width}px;min-height:${height}px;"
         data-graph-open-node="${esc(node.taskId)}"
@@ -534,7 +537,10 @@ function renderTreeViewportHtml(treeNodes, treeEdges, opts) {
         ${delivMeta || node.reportPath
           ? `<div class="pc-kanban-card-meta">${delivMeta ? `<span class="pc-status-badge ${esc(delivMeta.badgeCls)}">${esc(delivMeta.label)}</span>` : ''}${node.reportPath ? '<span class="pc-scope-chip">📄 交付</span>' : ''}</div>`
           : ''}
-      </button>`;
+        <div class="pc-graph-node-foot">
+          <button type="button" class="subtle-btn pc-graph-session-btn" data-graph-open-agent-session="${esc(nodeSessionAgent)}" data-graph-session-task="${esc(node.taskId)}" title="查看该节点完整会话与执行过程">查看会话 →</button>
+        </div>
+      </div>`;
   }).join('');
 
   return `
@@ -890,6 +896,7 @@ export function renderGraphView(containerOrArgs, maybeData = {}, maybeCallbacks 
         container._graphCtx?.openScopedBoard?.(tid);
       }],
       ['[data-graph-open-node]', (el, ev) => {
+        if (ev.target?.closest?.('[data-graph-open-agent-session]')) return;
         ev.preventDefault();
         const tid = el.getAttribute('data-graph-open-node');
         const focusTab = el.getAttribute('data-graph-focus-tab') || 'summary';
@@ -911,10 +918,11 @@ export function renderGraphView(containerOrArgs, maybeData = {}, maybeCallbacks 
       }],
       ['[data-graph-open-agent-session]', (el, ev) => {
         ev.preventDefault();
+        ev.stopPropagation();
         const agentKey = el.getAttribute('data-graph-open-agent-session') || '';
         const sessionTaskId = el.getAttribute('data-graph-session-task') || null;
         const ctx = container._graphCtx;
-        if (!agentKey || !ctx) return;
+        if ((!agentKey && !sessionTaskId) || !ctx) return;
         ctx.callbacks?.openAgentSession?.(agentKey, sessionTaskId);
       }],
       ['[data-graph-audit-dead-upstream], [data-graph-audit-dead-node]', async (el, ev) => {

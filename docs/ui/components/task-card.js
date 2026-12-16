@@ -714,10 +714,17 @@ export function renderBoardKanbanCardHtml(task, opts = {}) {
   const statusHtml = renderBoardCardStatusHtml(task, opts);
   const opBtnsHtml = renderBoardTaskOpButtons(task, readOnly);
   const liveActHtml = renderLastActivitySpanHtml(task, state.allTasks || state.tasks || [], { prefix: '最近执行 ', compact: true });
+  const sessionAgentKey = task.owner || task.currentOwner || task.agentKey || '';
+  const sessionBtnHtml = !readOnly
+    ? `<button type="button" class="subtle-btn pc-touch-btn" data-board-open-session="${esc(task.taskId)}" data-agent-key="${esc(sessionAgentKey)}" data-board-card-action="1">查看会话</button>`
+    : '';
+  const graphBtnHtml = (!readOnly && (opts.canFocusScope || revCount > 0))
+    ? `<button type="button" class="subtle-btn pc-touch-btn" data-board-open-graph="${esc(task.taskId)}" data-board-card-action="1">拓扑图</button>`
+    : '';
   const focusBtnHtml = (!readOnly && opts.canFocusScope)
     ? `<button type="button" class="subtle-btn pc-touch-btn" data-board-focus-root="${esc(task.taskId)}" data-board-card-action="1">聚焦目标</button>`
     : '';
-  const hasActions = Boolean(opBtnsHtml || focusBtnHtml);
+  const hasActions = Boolean(opBtnsHtml || focusBtnHtml || graphBtnHtml || sessionBtnHtml);
 
   return `
     <article class="pc-kanban-card${task.deadProducer ? ' is-dead-producer' : ''}" data-board-open-task="${esc(task.taskId)}" data-task-id="${esc(task.taskId)}" tabindex="0" role="button" aria-label="查看任务详情：${esc(displayTitle)}">
@@ -738,7 +745,7 @@ export function renderBoardKanbanCardHtml(task, opts = {}) {
         ${revCount > 0 ? `<span class="pc-scope-chip" title="下游任务数">下游 ${revCount}</span>` : ''}
         ${task.reportPath ? '<span class="pc-scope-chip">📄 交付报告</span>' : ''}
       </div>` : ''}
-      ${hasActions ? `<div class="pc-kanban-card-actions">${opBtnsHtml}${focusBtnHtml}</div>` : ''}
+      ${hasActions ? `<div class="pc-kanban-card-actions">${opBtnsHtml}${focusBtnHtml}${graphBtnHtml}${sessionBtnHtml}</div>` : ''}
     </article>`;
 }
 
@@ -767,6 +774,10 @@ export function renderBoardListRowHtml(task, opts = {}) {
     ? `<span class="pc-status-badge ${esc(delivMeta.badgeCls)}">${esc(delivMeta.label)}</span>${task.reportPath ? '<div class="muted" style="font-size:10.5px;margin-top:2px;">📄 含完整报告</div>' : ''}`
     : (task.reportPath ? '<span class="pc-scope-chip">📄 交付报告</span>' : '<span class="muted">—</span>');
   const opBtnsHtml = renderBoardTaskOpButtons(task, readOnly);
+  const sessionAgentKey = task.owner || task.currentOwner || task.agentKey || '';
+  const sessionBtnHtml = !readOnly
+    ? `<button type="button" class="subtle-btn pc-touch-btn" data-board-open-session="${esc(task.taskId)}" data-agent-key="${esc(sessionAgentKey)}" data-board-card-action="1">查看会话</button>`
+    : '';
   const liveActHtml = renderLastActivitySpanHtml(task, state.allTasks || state.tasks || [], { prefix: '最近执行 ', compact: true });
 
   return `
@@ -793,7 +804,7 @@ export function renderBoardListRowHtml(task, opts = {}) {
       </td>
       <td>
         <div>${delivHtml}</div>
-        ${opBtnsHtml ? `<div class="pc-kanban-card-actions" style="border-top:0;padding-top:4px;">${opBtnsHtml}</div>` : ''}
+        ${(opBtnsHtml || sessionBtnHtml) ? `<div class="pc-kanban-card-actions" style="border-top:0;padding-top:4px;">${opBtnsHtml}${sessionBtnHtml}</div>` : ''}
       </td>
     </tr>`;
 }

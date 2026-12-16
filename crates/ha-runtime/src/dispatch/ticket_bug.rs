@@ -433,12 +433,6 @@ fn finish_ticket(ctx: &KernelToolCtx<'_>, rejected: bool) -> Result<String, Stri
     let tid = ctx.args.trimmed_or("ticketId", "");
     let res_text = ctx.args.alias_trimmed(keys).unwrap_or("");
 
-    if ctx.snap.subagent_role.is_some() {
-        return Err(ha_operators::fsm::format_agent_error(
-            ha_operators::fsm::AgentErrorCode::RoleToolNotAllowed,
-            "权限契约拒绝：内部叶子子任务（Worker / Reviewer / Auditor）严禁直接调用 ticket.resolve 或 ticket.reject 推进父级入站 Ticket 进入终态；请通过 turn.end 将执行/审查结果交回父任务，由持有协作承诺的父任务统一验收结案。",
-        ));
-    }
     if tid.is_empty() {
         return Err(ha_operators::fsm::format_agent_error(
             ha_operators::fsm::AgentErrorCode::InvalidInput,
@@ -453,23 +447,8 @@ fn finish_ticket(ctx: &KernelToolCtx<'_>, rejected: bool) -> Result<String, Stri
     }
 
     let mut ticket_review_receipt_id = None;
+    let mut effective_parsed_do = parsed_do;
     if let Some(target_ticket) = ctx.rt.get_structured_ticket(tid) {
-        if let Some(linked_tid) = target_ticket
-            .linked_task_id
-            .as_deref()
-            .map(str::trim)
-            .filter(|s| !s.is_empty())
-        {
-            if ctx.snap.parent_task_id.as_deref() == Some(linked_tid) {
-                return Err(ha_operators::fsm::format_agent_error(
-                    ha_operators::fsm::AgentErrorCode::RoleToolNotAllowed,
-                    &format!(
-                        "权限契约拒绝：子任务 `{}` 严禁直接结案父任务 `{linked_tid}` 关联的入站 Ticket `{}`。",
-                        ctx.task_id, tid
-                    ),
-                ));
-            }
-        }
         if !rejected {
             match ctx.rt.evaluate_ticket_delivery_acceptance(
                 &target_ticket,
@@ -479,6 +458,11 @@ fn finish_ticket(ctx: &KernelToolCtx<'_>, rejected: bool) -> Result<String, Stri
                 ha_operators::review_op::EngineeringDeliveryAcceptanceVerdict::Allow {
                     verified_receipt,
                 } => {
+                    if verified_receipt.is_some()
+                        && effective_parsed_do != Some(ha_types::DeliveryOutcome::Rejected)
+                    {
+                        effective_parsed_do = Some(ha_types::DeliveryOutcome::VerifiedDelivered);
+                    }
                     ticket_review_receipt_id = verified_receipt.map(|r| r.receipt_id);
                 }
                 ha_operators::review_op::EngineeringDeliveryAcceptanceVerdict::Deny {
@@ -493,7 +477,7 @@ fn finish_ticket(ctx: &KernelToolCtx<'_>, rejected: bool) -> Result<String, Stri
 
     let rec = ctx
         .rt
-        .resolve_or_reject_ticket_with_outcome(tid, ctx.holder, rejected, res_text, parsed_do)
+        .resolve_or_reject_ticket_with_outcome(tid, ctx.holder, rejected, res_text, effective_parsed_do)
         .map_err(|e| e.to_string())?;
     ctx.rt.record_dispatch_event(
         rec.linked_task_id.as_deref().unwrap_or(ctx.task_id),

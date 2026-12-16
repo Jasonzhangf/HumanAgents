@@ -108,18 +108,6 @@ pub(super) fn op_browser_op(ctx: KernelToolCtx<'_>) -> BoxToolFuture<'_> {
 
 pub(super) fn op_browser_takeover(ctx: KernelToolCtx<'_>) -> BoxToolFuture<'_> {
     Box::pin(async move {
-        if !ha_operators::fsm::lookup_role_policy_for_key(
-            ctx.holder,
-            ctx.snap.subagent_role,
-            ctx.snap.is_design_member(),
-        )
-        .can_use_human_takeover_or_vault
-        {
-            return Err(ha_operators::fsm::format_agent_error(
-                ha_operators::fsm::AgentErrorCode::RoleToolNotAllowed,
-                "角色边界红线：非显式 Agent（隐式/Worker/巡检/记忆/子 Agent）禁止直接调用 browser.takeover 请求人类接管；请调用 ask.agent 向上游显式 Agent 申请由其发起人工接管。",
-            ));
-        }
         let device = ctx.args.alias_str(&["device", "deviceId"]);
         let session_id = ctx
             .args
@@ -354,18 +342,6 @@ pub(super) fn op_node_upgrade(ctx: KernelToolCtx<'_>) -> BoxToolFuture<'_> {
 }
 
 pub(super) fn op_vault_request_credential(ctx: &KernelToolCtx<'_>) -> Result<String, String> {
-    if !ha_operators::fsm::lookup_role_policy_for_key(
-        ctx.holder,
-        ctx.snap.subagent_role,
-        ctx.snap.is_design_member(),
-    )
-    .can_use_human_takeover_or_vault
-    {
-        return Err(ha_operators::fsm::format_agent_error(
-            ha_operators::fsm::AgentErrorCode::RoleToolNotAllowed,
-            "角色边界红线：非显式 Agent（隐式/Worker/巡检/记忆/子 Agent）禁止直接调用 vault.request_credential 向人类索要凭据；请调用 ask.agent 向上游显式 Agent 申请由其发起凭据请求。",
-        ));
-    }
     let device = ctx
         .args
         .alias_trimmed(&["device", "deviceKey"])

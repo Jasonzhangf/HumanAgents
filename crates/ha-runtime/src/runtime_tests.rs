@@ -2920,7 +2920,29 @@
             )
             .await
             .unwrap();
-        assert!(!leaf_spawn_blocked.ok && leaf_spawn_blocked.output.contains("叶子执行者边界红线"));
+        assert!(!leaf_spawn_blocked.ok && leaf_spawn_blocked.output.contains("HA-ERR-PERM-001"));
+        let leaf_policy = ha_operators::fsm::resolve_turn_tool_policy(
+            &ha_operators::fsm::TurnToolPolicyInput {
+                role: ha_types::ConsoleAgentRole::Implicit,
+                subagent_role: Some(ha_types::SubagentRole::Worker),
+                is_design_agent: false,
+                write_scope: &[],
+                is_active_ceo_node: true,
+            },
+        );
+        let auth = ha_operators::fsm::authorize_turn_tool_calls(
+            &[ha_types::ToolCall {
+                call_id: "tc-leaf-subworker".into(),
+                name: "task.create".into(),
+                arguments: serde_json::Map::new().into_iter().collect(),
+            }],
+            &leaf_policy,
+            &[],
+        );
+        assert!(matches!(
+            auth[0].1,
+            ha_operators::fsm::TurnToolAuthDecision::Denied(_)
+        ));
 
         // 4b) Non-leaf orchestrator nesting depth cap (MAX_SUBTASK_DEPTH = 2)
         let lvl1 = rt

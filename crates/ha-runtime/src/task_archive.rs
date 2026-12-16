@@ -317,15 +317,17 @@ impl KernelRuntime {
         } else {
             Some(ha_types::DeliveryOutcome::Rejected)
         };
-        if normalized_outcome == "succeeded" {
+        let verified_receipt = if normalized_outcome == "succeeded" {
             self.evaluate_task_delivery_acceptance(
                 task_id,
                 ha_operators::review_op::AcceptanceConsumer::TaskCloseSucceeded,
                 delivery,
             )
             .into_result()
-            .map_err(KernelError::Invalid)?;
-        }
+            .map_err(KernelError::Invalid)?
+        } else {
+            None
+        };
         let precheck_live = {
             let st = self.read_state();
             Self::collect_live_descendant_ids_in_state(&st, task_id)
@@ -341,6 +343,14 @@ impl KernelRuntime {
             "完成验收并关闭任务"
         } else {
             "关闭非成功终态任务"
+        };
+        let effective_delivery = if normalized_outcome == "succeeded"
+            && verified_receipt.is_some()
+            && delivery != Some(ha_types::DeliveryOutcome::Rejected)
+        {
+            Some(ha_types::DeliveryOutcome::VerifiedDelivered)
+        } else {
+            delivery
         };
         self.reconcile_plan_steps_on_terminal(task_id, normalized_outcome);
         self.ensure_terminal_checkpoint_and_summary(
@@ -370,7 +380,7 @@ impl KernelRuntime {
                 &[],
                 normalized_outcome,
                 note,
-                delivery,
+                effective_delivery,
             )?;
             st.tasks.insert(task_id.to_string(), closed);
             st.queue.retain(|id| id != task_id);

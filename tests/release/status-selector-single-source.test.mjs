@@ -263,7 +263,7 @@ test('gate_single_ui_status_projection_conservation_and_tree_pill_consistency', 
     assert.ok(cardHtml.includes('sb-wrk-queue') && cardHtml.includes('排队中'), 'queued child renders 排队中');
     assert.ok(cardHtml.includes('sb-wrk-created') && cardHtml.includes('待启动'), 'created child renders 待启动');
     assert.ok(cardHtml.includes('sb-rev-wait') && cardHtml.includes('待命中'), 'internal waiting reviewer child renders 待命中');
-    assert.ok(cardHtml.includes('sb-aud-done') && cardHtml.includes('已完成'), 'succeeded auditor child renders 已完成');
+    assert.ok(!cardHtml.includes('sb-aud-done') && !cardHtml.includes('proj-sb:auditor'), 'idle/completed auditor must not occupy sidebar');
   } finally {
     state.workspaces = prevWorkspaces;
     state.allTasks = prevAllTasks;

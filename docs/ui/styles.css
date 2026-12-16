@@ -6412,7 +6412,17 @@ body.is-col-resizing { cursor: col-resize !important; user-select: none !importa
 .pc-tier-calm{padding:10px 13px;border-radius:10px;background:rgba(16,185,129,0.07);color:#a7f3d0;font-size:12.5px;border:0;}
 .pc-urgent-card{background:var(--surface,#141416);border:1px solid rgba(255,255,255,0.07);border-radius:10px;padding:11px 13px;display:flex;flex-direction:column;gap:7px;}
 .pc-urgent-card.is-human-gate{border-color:rgba(245,158,11,0.38);}
+.pc-urgent-card.is-internal-ro{border-color:rgba(113,113,122,0.32);background:rgba(255,255,255,0.02);}
+.pc-tier-section.is-internal-tier{background:rgba(255,255,255,0.02);border:1px solid rgba(255,255,255,0.08);border-radius:12px;padding:12px 13px;}
 .pc-urgent-reason{font-size:12.5px;color:#d4d4d8;line-height:1.48;word-break:break-word;}
+.pc-guidance-box{display:flex;flex-direction:column;gap:4px;padding:7px 9px;border-radius:7px;background:rgba(255,255,255,0.03);border:1px solid rgba(255,255,255,0.06);font-size:12px;color:#d4d4d8;}
+.pc-guidance-row{display:flex;align-items:flex-start;gap:8px;line-height:1.45;}
+.pc-guidance-key{flex:0 0 auto;color:var(--muted,#a1a1aa);font-size:11.5px;min-width:44px;}
+.pc-human-reply-form{display:flex;flex-direction:column;gap:6px;padding-top:6px;border-top:1px solid rgba(255,255,255,0.07);}
+.pc-human-reply-input-row{display:flex;align-items:center;gap:8px;}
+.pc-human-reply-input{flex:1;min-width:0;padding:7px 10px;border-radius:8px;border:1px solid rgba(255,255,255,0.14);background:var(--bg,#0e0e10);color:var(--text,#f2f2f3);font-size:12.5px;}
+.pc-graph-node-foot{display:flex;justify-content:flex-end;margin-top:auto;padding-top:4px;border-top:1px solid rgba(255,255,255,0.06);}
+.pc-graph-session-btn{font-size:11px;padding:2px 8px;}
 .pc-urgent-actions{display:flex;align-items:center;gap:8px;flex-wrap:wrap;padding-top:2px;}
 .pc-source-pill{display:inline-flex;align-items:center;padding:2px 8px;border-radius:6px;background:rgba(255,255,255,0.07);color:#e4e4e7;font-size:11.5px;font-weight:500;max-width:100%;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;}
 .pc-project-group{background:var(--surface,#141416);border:1px solid rgba(255,255,255,0.07);border-radius:10px;overflow:hidden;}

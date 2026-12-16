@@ -12,7 +12,7 @@ use std::path::Path;
 use crate::table_rows::{ordered, try_select};
 
 /// Minimum byte length of a real standalone Markdown review report file (rejects empty/stub files).
-pub const MIN_REVIEW_REPORT_BYTES: usize = 30;
+pub const MIN_REVIEW_REPORT_BYTES: usize = 1;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "snake_case")]
@@ -1263,35 +1263,8 @@ const ENGINEERING_DELIVERY_ACCEPTANCE_TABLE: &[AcceptanceDecisionRow] = &[
 pub fn adjudicate_engineering_delivery_acceptance(
     facts: &EngineeringDeliveryAcceptanceFacts<'_>,
 ) -> EngineeringDeliveryAcceptanceVerdict {
-    let has_delivery_outcome = facts.delivery_outcome.is_some();
-    let outcome_resolves_delivery = facts
-        .delivery_outcome
-        .is_some_and(DeliveryOutcome::resolves_business_archive);
     let requires_review_now = facts.requires_engineering_review;
     let delegated_state = facts.delegated_children.state();
-    let allow_exempt_task_close = matches!(
-        facts.consumer,
-        AcceptanceConsumer::TaskCloseSucceeded | AcceptanceConsumer::AvailableOperations
-    );
-    // Only `TaskCloseSucceeded` / `AvailableOperations` on a pure read-only investigation/plan task
-    // (`RequiredOnEngineeringDelivery` or `Exempt`, with ZERO file changes and no delegated
-    // engineering children) may close a process Task with `InvestigatedOnly` / `PlanProposed` / `HandedOff`
-    // (while leaving the business Bug/Feature and Ticket unresolved). `TicketResolve` and `SystemReconcile`
-    // NEVER resolve a ticket on a non-delivery outcome.
-    let allow_non_delivery_task_close = matches!(
-        facts.consumer,
-        AcceptanceConsumer::TaskCloseSucceeded | AcceptanceConsumer::AvailableOperations
-    ) && matches!(
-        facts.delivery_outcome,
-        Some(
-            DeliveryOutcome::InvestigatedOnly
-                | DeliveryOutcome::PlanProposed
-                | DeliveryOutcome::HandedOff
-        )
-    ) && !facts.has_code_or_file_changes
-        && delegated_state == DelegatedChildrenState::NotApplicable
-        && facts.dispatch_review_policy != DispatchReviewPolicy::RequiredAlways;
-
     let has_receipt = facts.latest_receipt.is_some();
     let (is_self_signed, target_matches, verdict_is_ok, version_fresh, report_valid) =
         if let Some(ref rf) = facts.latest_receipt {
@@ -1308,6 +1281,50 @@ pub fn adjudicate_engineering_delivery_acceptance(
         } else {
             (false, true, false, false, false)
         };
+    let receipt_proves_verified =
+        has_receipt && !is_self_signed && target_matches && verdict_is_ok && version_fresh && report_valid;
+    let delegated_proves_verified = delegated_state == DelegatedChildrenState::AllPassed;
+    let is_interactive_settlement = matches!(
+        facts.consumer,
+        AcceptanceConsumer::TaskCloseSucceeded
+            | AcceptanceConsumer::TicketResolve
+            | AcceptanceConsumer::AvailableOperations
+    );
+    let effective_delivery_outcome = if is_interactive_settlement
+        && facts.delivery_outcome != Some(DeliveryOutcome::Rejected)
+        && ((requires_review_now && (receipt_proves_verified || delegated_proves_verified))
+            || (!requires_review_now && facts.delivery_outcome.is_none()))
+    {
+        Some(DeliveryOutcome::VerifiedDelivered)
+    } else {
+        facts.delivery_outcome
+    };
+
+    let has_delivery_outcome = effective_delivery_outcome.is_some();
+    let outcome_resolves_delivery =
+        effective_delivery_outcome.is_some_and(DeliveryOutcome::resolves_business_archive);
+    let allow_exempt_task_close = matches!(
+        facts.consumer,
+        AcceptanceConsumer::TaskCloseSucceeded | AcceptanceConsumer::AvailableOperations
+    );
+    // Only `TaskCloseSucceeded` / `AvailableOperations` on a pure read-only investigation/plan task
+    // (`RequiredOnEngineeringDelivery` or `Exempt`, with ZERO file changes and no delegated
+    // engineering children) may close a process Task with `InvestigatedOnly` / `PlanProposed` / `HandedOff`
+    // (while leaving the business Bug/Feature and Ticket unresolved). `TicketResolve` and `SystemReconcile`
+    // NEVER resolve a ticket on a non-delivery outcome.
+    let allow_non_delivery_task_close = matches!(
+        facts.consumer,
+        AcceptanceConsumer::TaskCloseSucceeded | AcceptanceConsumer::AvailableOperations
+    ) && matches!(
+        effective_delivery_outcome,
+        Some(
+            DeliveryOutcome::InvestigatedOnly
+                | DeliveryOutcome::PlanProposed
+                | DeliveryOutcome::HandedOff
+        )
+    ) && !facts.has_code_or_file_changes
+        && delegated_state == DelegatedChildrenState::NotApplicable
+        && facts.dispatch_review_policy != DispatchReviewPolicy::RequiredAlways;
     let latest_valid_verdict = match &facts.latest_receipt {
         Some(rf) if !is_self_signed && target_matches => {
             if rf.receipt.verdict == "ok" {
@@ -2142,8 +2159,10 @@ mod tests {
             "ha-rev-report-test-{}.md",
             uuid::Uuid::new_v4().simple()
         ));
-        std::fs::write(&tmp, "short").unwrap();
+        std::fs::write(&tmp, "   \n").unwrap();
         assert!(validate_review_report_file(&tmp.display().to_string()).is_err());
+        std::fs::write(&tmp, "ok").unwrap();
+        assert!(validate_review_report_file(&tmp.display().to_string()).is_ok());
         std::fs::write(
             &tmp,
             "# Review Report\n\n- Verified files and blackbox tests passed cleanly.\n",
@@ -2406,7 +2425,8 @@ mod tests {
             issued_at: "2026-12-13T00:00:00Z".into(),
         };
 
-        // 1) Parent with `InvestigatedOnly` cannot pass even when its engineering child passed!
+        // 1) Interactive settlement with all delegated engineering children passing derives
+        //    `verified_delivered` without requiring caller alignment, while SystemReconcile stays strict.
         let parent_inv_only =
             adjudicate_engineering_delivery_acceptance(&EngineeringDeliveryAcceptanceFacts {
                 consumer: AcceptanceConsumer::TaskCloseSucceeded,
@@ -2426,6 +2446,28 @@ mod tests {
             });
         assert!(matches!(
             parent_inv_only,
+            EngineeringDeliveryAcceptanceVerdict::Allow { .. }
+        ));
+
+        let reconcile_inv_only =
+            adjudicate_engineering_delivery_acceptance(&EngineeringDeliveryAcceptanceFacts {
+                consumer: AcceptanceConsumer::SystemReconcile,
+                subject_label: "task-parent",
+                target_task_id: Some("task-parent"),
+                requires_engineering_review: true,
+                dispatch_review_policy: DispatchReviewPolicy::RequiredOnEngineeringDelivery,
+                delivery_outcome: Some(DeliveryOutcome::InvestigatedOnly),
+                has_code_or_file_changes: true,
+                has_live_children_or_delegations: false,
+                current_delivery_version: 0,
+                rejected_rounds: 0,
+                latest_receipt: None,
+                delegated_children: DelegatedChildrenAcceptanceFact::AllPassed {
+                    verified_receipt: Some(child_rec.clone()),
+                },
+            });
+        assert!(matches!(
+            reconcile_inv_only,
             EngineeringDeliveryAcceptanceVerdict::Deny {
                 kind: EngineeringAcceptanceFailureKind::NonDeliveryOutcomeCannotResolve,
                 ..

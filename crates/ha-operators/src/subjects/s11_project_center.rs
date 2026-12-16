@@ -20,12 +20,13 @@ use crate::project_center_op::{
     evaluate_graph_tree_global_status, evaluate_member_business_status,
     evaluate_member_runtime_status, evaluate_overview_priority_tier, evaluate_project_goal_stage,
     evaluate_task_needs_attention, evaluate_task_upstream_deps_shared,
-    resolve_graph_semantic_role, task_has_ever_run, GraphCriticalEdgeInput,
-    GraphCriticalNodeInput, GraphEdgeVisualFacts, GraphLocalDepStatusFacts,
-    GraphSocketStateFacts, GraphTreeGlobalStatusFacts, MemberBusinessStatus,
-    MemberBusinessStatusFacts, MemberRuntimeStatus, MemberRuntimeStatusFacts,
-    OverviewPriorityTier, OverviewPriorityTierFacts, ProjectCenterBoardColumn,
-    ProjectGoalStageFacts, TaskNeedsAttentionFacts, TaskNeedsAttentionKind,
+    evaluate_urgent_action_guidance, resolve_graph_semantic_role, task_has_ever_run,
+    GraphCriticalEdgeInput, GraphCriticalNodeInput, GraphEdgeVisualFacts,
+    GraphLocalDepStatusFacts, GraphSocketStateFacts, GraphTreeGlobalStatusFacts,
+    MemberBusinessStatus, MemberBusinessStatusFacts, MemberRuntimeStatus,
+    MemberRuntimeStatusFacts, OverviewPriorityTier, OverviewPriorityTierFacts,
+    ProjectCenterBoardColumn, ProjectGoalStageFacts, TaskNeedsAttentionFacts,
+    TaskNeedsAttentionKind, UrgentHandlerKind, UrgentItemKind,
 };
 use appsdk_chip_compiler::compile_chips;
 use ha_types::{
@@ -984,6 +985,52 @@ pub struct AdmittedProjectOverview {
     pub leaders: Vec<Value>,
 }
 
+fn build_urgent_action_guidance_json(
+    item_kind: UrgentItemKind,
+    source_project_id: &str,
+    source_project_name: &str,
+    route_agent_key: &str,
+    source_task_id: Option<&str>,
+) -> Result<(String, Value), String> {
+    let row = evaluate_urgent_action_guidance(item_kind)?;
+    let handler_kind = row.handler_kind.as_str().to_string();
+    let handler_label = match row.handler_kind {
+        UrgentHandlerKind::Human => "由你处理".to_string(),
+        UrgentHandlerKind::Agent => {
+            if is_global_project(source_project_id) {
+                "由 CEO / 隐式编排内部自动裁决".to_string()
+            } else {
+                format!("由 {source_project_name} · 显式 Agent / 隐式 Agent 内部自动裁决")
+            }
+        }
+    };
+    let route_target_label = match item_kind {
+        UrgentItemKind::Approval => "审批收件箱".to_string(),
+        UrgentItemKind::DesignPausedForHuman => format!("{source_project_name} · Design 会审"),
+        UrgentItemKind::AskUser
+        | UrgentItemKind::DeadUpstream
+        | UrgentItemKind::PendingReview
+        | UrgentItemKind::Failed => {
+            if is_global_project(source_project_id) {
+                "全局总控 · CEO".to_string()
+            } else {
+                format!("{source_project_name} · 显式 Agent")
+            }
+        }
+    };
+    let guidance = json!({
+        "handlerKind": handler_kind,
+        "handlerLabel": handler_label,
+        "statusLabel": row.status_label,
+        "expectedInput": row.expected_input,
+        "routeTargetAgentKey": route_agent_key,
+        "routeTargetLabel": route_target_label,
+        "routeTargetTaskId": source_task_id,
+        "readOnly": row.read_only,
+    });
+    Ok((handler_kind, guidance))
+}
+
 fn index_project_task_topology(
     ctx: &ProjectCenterReadContext,
     req: ProjectOverviewRequest,
@@ -1057,6 +1104,13 @@ fn adjudicate_overview_and_deliverables(
                         .unwrap_or_default();
                     let attr = resolve_task_source_attribution(ctx, s, Some(&initiator));
                     let display_title = clean_display_title(&s.title);
+                    let (handler_kind, action_guidance) = build_urgent_action_guidance_json(
+                        UrgentItemKind::AskUser,
+                        &attr.source_project_id,
+                        &attr.source_project_name,
+                        &initiator,
+                        Some(&s.task_id),
+                    )?;
                     needs_attention.push(json!({
                         "kind": "ask_user",
                         "id": s.task_id,
@@ -1070,6 +1124,8 @@ fn adjudicate_overview_and_deliverables(
                         "sourceProjectName": attr.source_project_name,
                         "sourceRole": attr.source_role,
                         "sourceActorLabel": attr.source_actor_label,
+                        "handlerKind": handler_kind,
+                        "actionGuidance": action_guidance,
                         "priorityTier": OverviewPriorityTier::Urgent.as_str(),
                         "updatedAt": s.updated_at,
                         "targetRoute": {
@@ -1088,6 +1144,13 @@ fn adjudicate_overview_and_deliverables(
                         let attr =
                             resolve_task_source_attribution(ctx, s, Some(&ap.origin_initiator));
                         let display_title = clean_display_title(&s.title);
+                        let (handler_kind, action_guidance) = build_urgent_action_guidance_json(
+                            UrgentItemKind::Approval,
+                            &attr.source_project_id,
+                            &attr.source_project_name,
+                            &ap.origin_initiator,
+                            Some(&s.task_id),
+                        )?;
                         needs_attention.push(json!({
                             "kind": "approval",
                             "id": ap.approval_id,
@@ -1101,6 +1164,8 @@ fn adjudicate_overview_and_deliverables(
                             "sourceProjectName": attr.source_project_name,
                             "sourceRole": attr.source_role,
                             "sourceActorLabel": attr.source_actor_label,
+                            "handlerKind": handler_kind,
+                            "actionGuidance": action_guidance,
                             "priorityTier": OverviewPriorityTier::Urgent.as_str(),
                             "updatedAt": s.updated_at,
                             "targetRoute": {
@@ -1145,6 +1210,13 @@ fn adjudicate_overview_and_deliverables(
                 } else {
                     ctx.local_node_id.clone()
                 };
+                let (handler_kind, action_guidance) = build_urgent_action_guidance_json(
+                    UrgentItemKind::DesignPausedForHuman,
+                    pid,
+                    &source_project_name,
+                    &initiator,
+                    d.active_task_id.as_deref(),
+                )?;
                 needs_attention.push(json!({
                     "kind": "design_paused_for_human",
                     "id": d.design_id,
@@ -1163,6 +1235,8 @@ fn adjudicate_overview_and_deliverables(
                     "sourceProjectName": source_project_name,
                     "sourceRole": role_code,
                     "sourceActorLabel": source_actor_label,
+                    "handlerKind": handler_kind,
+                    "actionGuidance": action_guidance,
                     "priorityTier": OverviewPriorityTier::Urgent.as_str(),
                     "updatedAt": d.updated_at,
                     "targetRoute": {
@@ -1395,10 +1469,16 @@ fn adjudicate_overview_and_deliverables(
                     })
                     .unwrap_or_else(|| s.title.clone());
                 let attr = resolve_task_source_attribution(ctx, s, None);
+                let deliv_owner = s
+                    .current_owner
+                    .as_deref()
+                    .or(s.agent_key.as_deref())
+                    .unwrap_or(&ctx.default_implicit);
                 json!({
                     "taskId": s.task_id,
                     "title": s.title,
                     "displayTitle": clean_display_title(&s.title),
+                    "owner": deliv_owner,
                     "deliveryOutcome": s.delivery_outcome,
                     "reportPath": cf.report_path,
                     "summary": summary,
@@ -1445,7 +1525,28 @@ fn adjudicate_overview_and_deliverables(
             let s = &pt.snapshot;
             let cf = &topo.computed[&s.task_id];
             let needs_att = needs_attention_task_ids.contains(&s.task_id);
-            let is_pending_review = cf.board_col == ProjectCenterBoardColumn::PendingReview;
+            let has_live_children = topo
+                .children_by_parent
+                .get(&s.task_id)
+                .is_some_and(|cids| {
+                    cids.iter().any(|cid| {
+                        topo.index_by_id.get(cid).is_some_and(|&cidx| {
+                            let cs = &ctx.tasks[cidx].snapshot;
+                            !cs.archived
+                                && cs.stage != Some(TaskStage::Closed)
+                                && matches!(
+                                    cs.status,
+                                    TaskStatus::Running
+                                        | TaskStatus::Queued
+                                        | TaskStatus::Created
+                                        | TaskStatus::Waiting
+                                        | TaskStatus::Blocked
+                                )
+                        })
+                    })
+                });
+            let is_pending_review =
+                cf.board_col == ProjectCenterBoardColumn::PendingReview && !has_live_children;
             let is_failed_unclosed = matches!(s.status, TaskStatus::Failed | TaskStatus::Stopped)
                 && s.stage != Some(TaskStage::Closed);
             let is_completed = cf.board_col == ProjectCenterBoardColumn::Done
@@ -1477,8 +1578,9 @@ fn adjudicate_overview_and_deliverables(
             };
 
             if tier == OverviewPriorityTier::Urgent && !needs_att {
-                let (urgent_kind, sort_rank, question) = if cf.dead_producer {
+                let (urgent_kind_enum, urgent_kind, sort_rank, question) = if cf.dead_producer {
                     (
+                        UrgentItemKind::DeadUpstream,
                         "dead_upstream",
                         1u8,
                         cf.waiting_reason
@@ -1497,7 +1599,7 @@ fn adjudicate_overview_and_deliverables(
                         .map(|c| c.summary.trim().to_string())
                         .filter(|v| !v.is_empty())
                         .unwrap_or_else(|| pt.current_progress());
-                    ("pending_review", rank, summary)
+                    (UrgentItemKind::PendingReview, "pending_review", rank, summary)
                 } else {
                     let summary = s
                         .error
@@ -1505,8 +1607,15 @@ fn adjudicate_overview_and_deliverables(
                         .map(|e| e.message.clone())
                         .filter(|v| !v.is_empty())
                         .unwrap_or_else(|| pt.current_progress());
-                    ("failed", 4u8, summary)
+                    (UrgentItemKind::Failed, "failed", 4u8, summary)
                 };
+                let (handler_kind, action_guidance) = build_urgent_action_guidance_json(
+                    urgent_kind_enum,
+                    &attr.source_project_id,
+                    &attr.source_project_name,
+                    &target_agent,
+                    Some(&s.task_id),
+                )?;
                 urgent_candidates.push((
                     sort_rank,
                     s.updated_at.clone(),
@@ -1526,6 +1635,8 @@ fn adjudicate_overview_and_deliverables(
                         "sourceProjectName": attr.source_project_name,
                         "sourceRole": attr.source_role,
                         "sourceActorLabel": attr.source_actor_label,
+                        "handlerKind": handler_kind,
+                        "actionGuidance": action_guidance,
                         "priorityTier": OverviewPriorityTier::Urgent.as_str(),
                         "boardLane": cf.board_col.as_str(),
                         "businessStatus": cf.business_status,
@@ -1614,6 +1725,11 @@ fn adjudicate_overview_and_deliverables(
                 .then_with(|| a.2.cmp(&b.2))
         });
         let urgent_total = urgent_candidates.len();
+        let human_urgent_total = urgent_candidates
+            .iter()
+            .filter(|(_, _, _, v)| v["handlerKind"].as_str() == Some("human"))
+            .count();
+        let internal_urgent_total = urgent_total.saturating_sub(human_urgent_total);
         let urgent_items: Vec<Value> = urgent_candidates
             .into_iter()
             .take(40)
@@ -1694,6 +1810,8 @@ fn adjudicate_overview_and_deliverables(
                 "machineName": machine_name,
                 "counts": {
                     "urgent": urgent_total,
+                    "humanUrgent": human_urgent_total,
+                    "internalUrgent": internal_urgent_total,
                     "running": kpi_in_progress + kpi_waiting,
                     "inProgress": kpi_in_progress,
                     "waiting": kpi_waiting,

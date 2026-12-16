@@ -32,12 +32,12 @@ export const OWNER_ROLE_LABEL_TABLE = Object.freeze({
 
 // @table:ui object=OverviewAttentionKind kind=overview_attention_kinds module=project_overview
 export const ATTENTION_KIND_META_TABLE = Object.freeze({
-  ask_user: Object.freeze({ label: '需要你回复', actionLabel: '前往回复 →', badgeCls: 'pc-biz-waiting' }),
-  approval: Object.freeze({ label: '待人工审批', actionLabel: '前往审批 →', badgeCls: 'pc-biz-waiting' }),
-  design_paused_for_human: Object.freeze({ label: '设计方案待裁决', actionLabel: '查看设计 →', badgeCls: 'pc-biz-review' }),
-  dead_upstream: Object.freeze({ label: '依赖阻塞', actionLabel: '查看详情', badgeCls: 'pc-biz-failed' }),
-  pending_review: Object.freeze({ label: '待你验收', actionLabel: '查看详情', badgeCls: 'pc-biz-review' }),
-  failed: Object.freeze({ label: '异常未闭环', actionLabel: '查看详情', badgeCls: 'pc-biz-failed' }),
+  ask_user: Object.freeze({ label: '需要你回复', actionLabel: '前往回复 →', badgeCls: 'pc-biz-waiting', expectedInput: '请回答上方问题或选择预设选项' }),
+  approval: Object.freeze({ label: '待人工审批', actionLabel: '前往审批 →', badgeCls: 'pc-biz-waiting', expectedInput: '请批准或拒绝该请求，可附说明' }),
+  design_paused_for_human: Object.freeze({ label: '设计方案待裁决', actionLabel: '查看设计 →', badgeCls: 'pc-biz-review', expectedInput: '请确认当前设计方案或补充修改意见' }),
+  dead_upstream: Object.freeze({ label: '依赖阻塞', actionLabel: '只读观测 →', badgeCls: 'pc-biz-failed', expectedInput: '系统内部自动处理（深度审计与显式 Agent 协调清理），仅提供只读观测' }),
+  pending_review: Object.freeze({ label: '内部待审', actionLabel: '只读观测 →', badgeCls: 'pc-biz-review', expectedInput: '系统内部由父任务或独立 Reviewer 自动裁决，无需人工验收，仅提供只读观测' }),
+  failed: Object.freeze({ label: '异常未闭环', actionLabel: '只读观测 →', badgeCls: 'pc-biz-failed', expectedInput: '系统内部由显式 Agent / 隐式 Leader 自动处理或止损，仅提供只读观测' }),
 });
 
 // @table:ui object=OverviewGoalSource kind=overview_goal_sources module=project_overview
@@ -101,6 +101,7 @@ function renderWorkGoalCardHtml(wg, { isHistorical = false } = {}) {
         <span class="pc-item-meta">
           ${terminalMeta ? `<span class="pc-status-badge ${esc(terminalMeta.cls)}">${esc(terminalMeta.label)}</span>` : ''}
           <button type="button" class="subtle-btn pc-touch-btn" data-pc-open-goal-board="${esc(wg.rootTaskId || '')}">看板 →</button>
+          <button type="button" class="subtle-btn pc-touch-btn" data-pc-open-goal-graph="${esc(wg.rootTaskId || '')}">拓扑图 →</button>
         </span>
       </div>
       <div class="pc-item-meta">
@@ -143,6 +144,7 @@ function renderDeliverableCardHtml(item, idx, isLatest) {
         <span class="pc-item-meta">${reportName ? `<code>${esc(reportName)}</code>` : (item.taskId ? `<code>${esc(item.taskId)}</code>` : '')}</span>
         <span class="pc-item-meta">
           ${hasReport ? `<button type="button" class="subtle-btn pc-touch-btn" data-pc-open-report="${esc(item.reportPath)}">查看报告</button>` : ''}
+          ${item.taskId ? `<button type="button" class="subtle-btn pc-touch-btn" data-pc-open-deliverable-session="${esc(item.taskId)}" data-agent-key="${esc(item.owner || '')}">查看会话</button>` : ''}
           ${item.taskId ? `<button type="button" class="subtle-btn pc-touch-btn" data-pc-open-deliverable-detail="${esc(item.taskId)}">详情 →</button>` : ''}
         </span>
       </div>
@@ -235,9 +237,20 @@ export function renderProjectCenterOverview(containerEl, data = {}, callbacks = 
     : (Array.isArray(overview.recentDeliverables) ? overview.recentDeliverables : []);
 
   const urgentItems = Array.isArray(tiered?.urgent) ? tiered.urgent : needsAttention;
+  const isHumanUrgentItem = (item) => {
+    if (item?.handlerKind === 'human') return true;
+    if (item?.handlerKind === 'agent') return false;
+    const k = String(item?.urgentKind || item?.kind || '').trim().toLowerCase();
+    return k === 'ask_user' || k === 'approval' || k === 'design_paused_for_human';
+  };
+  const urgentIndexed = urgentItems.map((item, idx) => ({ item, idx }));
+  const humanUrgentEntries = urgentIndexed.filter(({ item }) => isHumanUrgentItem(item));
+  const internalUrgentEntries = urgentIndexed.filter(({ item }) => !isHumanUrgentItem(item));
   const runningByProject = Array.isArray(tiered?.runningByProject) ? tiered.runningByProject : [];
   const summaryCounts = tiered?.counts || {
     urgent: urgentItems.length,
+    humanUrgent: humanUrgentEntries.length,
+    internalUrgent: internalUrgentEntries.length,
     running: Number(kpis.inProgress || 0) + Number(kpis.waiting || 0),
     pendingReview: Number(kpis.pendingReview || 0),
     completed: Number(overview.recentDeliverablesTotal ?? recentDeliverables.length),
@@ -245,6 +258,8 @@ export function renderProjectCenterOverview(containerEl, data = {}, callbacks = 
     onlineNodes: 1,
     totalNodes: 1,
   };
+  const humanUrgentCount = Number(summaryCounts.humanUrgent ?? humanUrgentEntries.length);
+  const internalUrgentCount = Number(summaryCounts.internalUrgent ?? internalUrgentEntries.length);
 
   // Goal banner only shown for single-project scopes with requirements file or legacy mock without tieredOverview
   const goalTitle = goal.title || center?.projectName || proj?.name || projectId || '项目目标';
@@ -274,10 +289,14 @@ export function renderProjectCenterOverview(containerEl, data = {}, callbacks = 
     : '';
   const summaryStripHtml = `
     <div class="pc-summary-strip" data-pc-section="kpis">
-      <button type="button" class="pc-summary-chip${Number(summaryCounts.urgent || 0) > 0 ? ' is-urgent' : ''}" data-pc-kpi-target="${Number(summaryCounts.urgent || 0) > 0 ? 'attention' : 'board'}">
-        <span class="pc-summary-label">需处理</span>
-        <strong class="pc-summary-val">${esc(summaryCounts.urgent || 0)}</strong>
+      <button type="button" class="pc-summary-chip${humanUrgentCount > 0 ? ' is-urgent' : ''}" data-pc-kpi-target="${humanUrgentCount > 0 ? 'attention' : 'board'}">
+        <span class="pc-summary-label">需你裁决</span>
+        <strong class="pc-summary-val">${esc(humanUrgentCount)}</strong>
       </button>
+      ${internalUrgentCount > 0 ? `<button type="button" class="pc-summary-chip" data-pc-kpi-target="internal">
+        <span class="pc-summary-label">内部观察</span>
+        <strong class="pc-summary-val">${esc(internalUrgentCount)}</strong>
+      </button>` : ''}
       <button type="button" class="pc-summary-chip${Number(summaryCounts.running || 0) > 0 ? ' is-running' : ''}" data-pc-kpi-target="running">
         <span class="pc-summary-label">运行中</span>
         <strong class="pc-summary-val">${esc(summaryCounts.running || 0)}</strong>
@@ -292,48 +311,108 @@ export function renderProjectCenterOverview(containerEl, data = {}, callbacks = 
     </div>
   `;
 
-  // Tier 1: Urgent & Blocking / Needs Attention / Pending Review
-  const urgentHtml = urgentItems.length > 0
+  // Tier 1a: Human-Only Decisions
+  const renderUrgentMetaCard = ({ item, idx }, isHuman) => {
+    const kind = String(item.urgentKind || item.kind || (isHuman ? 'ask_user' : 'pending_review')).trim().toLowerCase();
+    const meta = resolveAttentionKindMeta(kind);
+    const sourceLabel = item.sourceActorLabel || (item.sourceProjectName ? `${item.sourceProjectName} · ${formatOwnerLabel(item.initiator || item.owner)}` : formatOwnerLabel(item.initiator || item.owner));
+    const displayTitle = item.displayTitle || cleanTaskDisplayTitle(item.title || item.id || '待处理事项');
+    const updatedLabel = formatTimelineTime(item.updatedAt);
+    const targetPid = item.sourceProjectId || '';
+    const showEnterProject = Boolean(isGlobalCeoScope && targetPid && targetPid !== 'global');
+    const guidance = item.actionGuidance || {};
+    const handlerText = guidance.handlerLabel || (isHuman ? '由你处理' : '系统内部自动裁决');
+    const expectedText = guidance.expectedInput || meta.expectedInput || '';
+    const routeLabel = guidance.routeTargetLabel || (isGlobalCeoScope ? '全局总控 · CEO' : `${item.sourceProjectName || projectId || '当前项目'} · 显式 Agent`);
+    const routeAgentKey = guidance.routeTargetAgentKey || item.initiator || '';
+    const canInlineReply = isHuman && kind === 'ask_user' && Boolean(routeAgentKey);
+    const hasSessionTarget = Boolean(item.owner || item.initiator || item.sourceTaskId || item.id);
+    if (isHuman) {
+      return `
+        <article class="pc-urgent-card is-human-gate" data-pc-urgent-idx="${idx}" data-pc-source-task="${esc(item.sourceTaskId || '')}" data-pc-attention-idx="${idx}">
+          <div class="pc-item-row">
+            <span class="pc-item-meta">
+              <span class="pc-status-badge ${esc(meta.badgeCls || 'pc-biz-waiting')}">${esc(guidance.statusLabel || meta.label)}</span>
+              ${sourceLabel ? `<span class="pc-source-pill">${esc(sourceLabel)}</span>` : ''}
+            </span>
+            ${updatedLabel ? `<span class="timeline-time-pill">${esc(updatedLabel)}</span>` : ''}
+          </div>
+          <div class="pc-item-title" title="${esc(item.title || '')}">${esc(displayTitle)}</div>
+          ${item.question ? `<div class="pc-urgent-reason">${esc(item.question)}</div>` : ''}
+          <div class="pc-guidance-box">
+            <div class="pc-guidance-row"><span class="pc-guidance-key">处理方</span><span>${esc(handlerText)}</span></div>
+            ${expectedText ? `<div class="pc-guidance-row"><span class="pc-guidance-key">需提供</span><span>${esc(expectedText)}</span></div>` : ''}
+            <div class="pc-guidance-row"><span class="pc-guidance-key">路由至</span><span>${esc(routeLabel)}</span></div>
+          </div>
+          <div class="pc-urgent-actions">
+            <button type="button" class="send-btn pc-touch-btn" data-pc-urgent-open="${idx}" data-pc-attention-open="${idx}">${esc(meta.actionLabel)}</button>
+            ${canInlineReply ? `<button type="button" class="subtle-btn pc-touch-btn" data-pc-human-reply-toggle="${idx}">在此反馈</button>` : ''}
+            ${showEnterProject ? `<button type="button" class="subtle-btn pc-touch-btn" data-pc-open-project="${esc(targetPid)}">进入项目 →</button>` : ''}
+          </div>
+          ${canInlineReply ? `<form class="pc-human-reply-form" data-pc-human-reply-form="${idx}" hidden>
+            <div class="pc-guidance-row"><span class="pc-guidance-key">发送至</span><span>${esc(routeLabel)}</span></div>
+            <div class="pc-human-reply-input-row">
+              <input type="text" class="pc-human-reply-input" data-pc-human-reply-input="${idx}" placeholder="输入你的决定或补充信息，将直接路由给 ${esc(routeLabel)}…" />
+              <button type="submit" class="send-btn pc-touch-btn">提交</button>
+            </div>
+          </form>` : ''}
+        </article>
+      `;
+    }
+    return `
+      <article class="pc-urgent-card is-internal-ro" data-pc-urgent-idx="${idx}" data-pc-source-task="${esc(item.sourceTaskId || '')}">
+        <div class="pc-item-row">
+          <span class="pc-item-meta">
+            <span class="pc-status-badge ${esc(meta.badgeCls || 'pc-biz-review')}">${esc(guidance.statusLabel || meta.label)}</span>
+            <span class="pc-scope-chip">内部自动裁决 · 只读观测</span>
+            ${sourceLabel ? `<span class="pc-source-pill">${esc(sourceLabel)}</span>` : ''}
+          </span>
+          ${updatedLabel ? `<span class="timeline-time-pill">${esc(updatedLabel)}</span>` : ''}
+        </div>
+        <div class="pc-item-title" title="${esc(item.title || '')}">${esc(displayTitle)}</div>
+        ${item.question ? `<div class="pc-urgent-reason">${esc(item.question)}</div>` : ''}
+        <div class="pc-guidance-box">
+          <div class="pc-guidance-row"><span class="pc-guidance-key">处理方</span><span>${esc(handlerText)}</span></div>
+          ${expectedText ? `<div class="pc-guidance-row"><span class="pc-guidance-key">说明</span><span>${esc(expectedText)}</span></div>` : ''}
+        </div>
+        <div class="pc-urgent-actions">
+          ${hasSessionTarget ? `<button type="button" class="subtle-btn pc-touch-btn" data-pc-urgent-session="${idx}">查看会话 →</button>` : ''}
+          <button type="button" class="subtle-btn pc-touch-btn" data-pc-urgent-open="${idx}">只读详情</button>
+          ${showEnterProject ? `<button type="button" class="subtle-btn pc-touch-btn" data-pc-open-project="${esc(targetPid)}">进入项目 →</button>` : ''}
+        </div>
+      </article>
+    `;
+  };
+
+  const humanUrgentHtml = humanUrgentEntries.length > 0
     ? `
-      <section class="pc-section pc-tier-section is-urgent-tier" id="pc-overview-attention" data-pc-tier="urgent"${needsAttention.length > 0 ? ' data-pc-section="needs-attention"' : ''}>
+      <section class="pc-section pc-tier-section is-urgent-tier" id="pc-overview-attention" data-pc-tier="urgent" data-pc-urgent-role="human"${needsAttention.length > 0 ? ' data-pc-section="needs-attention"' : ''}>
         <div class="pc-section-head">
-          <h4 class="pc-section-title">急需处理与问题 <span class="pc-section-count">${urgentItems.length}</span></h4>
+          <h4 class="pc-section-title">需要你裁决 <span class="pc-section-count">${humanUrgentEntries.length}</span></h4>
         </div>
         <div class="pc-list">
-          ${urgentItems.map((item, idx) => {
-            const kind = item.urgentKind || item.kind || 'ask_user';
-            const meta = resolveAttentionKindMeta(kind);
-            const isHumanGate = kind === 'ask_user' || kind === 'approval' || kind === 'design_paused_for_human';
-            const sourceLabel = item.sourceActorLabel || (item.sourceProjectName ? `${item.sourceProjectName} · ${formatOwnerLabel(item.initiator || item.owner)}` : formatOwnerLabel(item.initiator || item.owner));
-            const displayTitle = item.displayTitle || cleanTaskDisplayTitle(item.title || item.id || '待处理事项');
-            const updatedLabel = formatTimelineTime(item.updatedAt);
-            const targetPid = item.sourceProjectId || '';
-            const showEnterProject = Boolean(isGlobalCeoScope && targetPid && targetPid !== 'global');
-            const primaryBtnCls = isHumanGate ? 'send-btn pc-touch-btn' : 'subtle-btn pc-touch-btn';
-            return `
-              <article class="pc-urgent-card${isHumanGate ? ' is-human-gate' : ''}" data-pc-urgent-idx="${idx}" data-pc-source-task="${esc(item.sourceTaskId || '')}"${isHumanGate ? ` data-pc-attention-idx="${idx}"` : ''}>
-                <div class="pc-item-row">
-                  <span class="pc-item-meta">
-                    <span class="pc-status-badge ${esc(meta.badgeCls || 'pc-biz-waiting')}">${esc(meta.label)}</span>
-                    ${sourceLabel ? `<span class="pc-source-pill">${esc(sourceLabel)}</span>` : ''}
-                  </span>
-                  ${updatedLabel ? `<span class="timeline-time-pill">${esc(updatedLabel)}</span>` : ''}
-                </div>
-                <div class="pc-item-title" title="${esc(item.title || '')}">${esc(displayTitle)}</div>
-                ${item.question ? `<div class="pc-urgent-reason">${esc(item.question)}</div>` : ''}
-                <div class="pc-urgent-actions">
-                  <button type="button" class="${primaryBtnCls}" data-pc-urgent-open="${idx}"${isHumanGate ? ` data-pc-attention-open="${idx}"` : ''}>${esc(meta.actionLabel)}</button>
-                  ${showEnterProject ? `<button type="button" class="subtle-btn pc-touch-btn" data-pc-open-project="${esc(targetPid)}">进入项目 →</button>` : ''}
-                </div>
-              </article>
-            `;
-          }).join('')}
+          ${humanUrgentEntries.map((entry) => renderUrgentMetaCard(entry, true)).join('')}
         </div>
       </section>
     `
-    : (isGlobalCeoScope
-      ? `<section class="pc-section pc-tier-calm" id="pc-overview-attention" data-pc-tier="urgent"><span>✓ 当前所辖项目均运行正常，无待你裁决或依赖阻塞项。</span></section>`
+    : (isGlobalCeoScope && internalUrgentEntries.length === 0
+      ? `<section class="pc-section pc-tier-calm" id="pc-overview-attention" data-pc-tier="urgent" data-pc-urgent-role="human"><span>✓ 当前所辖项目均运行正常，无待你裁决或依赖阻塞项。</span></section>`
       : '');
+
+  const internalUrgentHtml = internalUrgentEntries.length > 0
+    ? `
+      <section class="pc-section pc-tier-section is-internal-tier" id="pc-overview-internal" data-pc-tier="urgent" data-pc-urgent-role="internal">
+        <div class="pc-section-head">
+          <h4 class="pc-section-title">内部自动裁决 · 只读观测 <span class="pc-section-count">${internalUrgentEntries.length}</span></h4>
+        </div>
+        <div class="pc-list">
+          ${internalUrgentEntries.map((entry) => renderUrgentMetaCard(entry, false)).join('')}
+        </div>
+      </section>
+    `
+    : '';
+
+  const urgentHtml = humanUrgentHtml + internalUrgentHtml;
 
   // Tier 2: Running Scope (CEO grouped by project; Single Project shows executing + work goals)
   let runningHtml = '';
@@ -521,6 +600,8 @@ export function renderProjectCenterOverview(containerEl, data = {}, callbacks = 
       const target = btn.getAttribute('data-pc-kpi-target');
       if (target === 'attention') {
         containerEl.querySelector('#pc-overview-attention')?.scrollIntoView({ behavior: 'smooth', block: 'start' });
+      } else if (target === 'internal') {
+        containerEl.querySelector('#pc-overview-internal')?.scrollIntoView({ behavior: 'smooth', block: 'start' });
       } else if (target === 'running') {
         containerEl.querySelector('#pc-overview-running')?.scrollIntoView({ behavior: 'smooth', block: 'start' });
       } else if (target === 'completed') {
@@ -562,6 +643,78 @@ export function renderProjectCenterOverview(containerEl, data = {}, callbacks = 
     });
   });
 
+  containerEl.querySelectorAll('[data-pc-open-goal-graph]').forEach((btn) => {
+    btn.addEventListener('click', (ev) => {
+      ev.stopPropagation();
+      const rootId = btn.getAttribute('data-pc-open-goal-graph');
+      if (rootId) callbacks?.openScopedGraph?.(rootId);
+    });
+  });
+
+  containerEl.querySelectorAll('[data-pc-urgent-session]').forEach((btn) => {
+    btn.addEventListener('click', (ev) => {
+      ev.stopPropagation();
+      const idx = Number(btn.getAttribute('data-pc-urgent-session'));
+      const item = urgentItems[idx];
+      if (!item) return;
+      const route = item.targetRoute || {};
+      const targetTaskId = route.taskId || item.sourceTaskId || item.id || null;
+      const targetAgentKey = item.owner || route.agentKey || item.initiator || null;
+      if (targetAgentKey || targetTaskId) {
+        openAgentSession?.(targetAgentKey, targetTaskId);
+      }
+    });
+  });
+
+  containerEl.querySelectorAll('[data-pc-human-reply-toggle]').forEach((btn) => {
+    btn.addEventListener('click', (ev) => {
+      ev.stopPropagation();
+      const idx = btn.getAttribute('data-pc-human-reply-toggle');
+      const form = containerEl.querySelector(`[data-pc-human-reply-form="${idx}"]`);
+      if (!form) return;
+      form.hidden = !form.hidden;
+      if (!form.hidden) {
+        form.querySelector('input')?.focus();
+      }
+    });
+  });
+
+  containerEl.querySelectorAll('[data-pc-human-reply-form]').forEach((form) => {
+    form.addEventListener('submit', async (ev) => {
+      ev.preventDefault();
+      const idx = Number(form.getAttribute('data-pc-human-reply-form'));
+      const item = urgentItems[idx];
+      if (!item) return;
+      const inputEl = form.querySelector(`[data-pc-human-reply-input="${idx}"]`);
+      const text = String(inputEl?.value || '').trim();
+      if (!text) return;
+      const route = item.targetRoute || {};
+      const guidance = item.actionGuidance || {};
+      const targetAgentKey = guidance.routeTargetAgentKey || route.agentKey || item.initiator || '';
+      const targetProjId = item.sourceProjectId || route.projectId || projectId;
+      const submitBtn = form.querySelector('button[type="submit"]');
+      if (submitBtn) {
+        submitBtn.disabled = true;
+        submitBtn.textContent = '发送中…';
+      }
+      try {
+        await apiClient.sendChat({
+          agentKey: targetAgentKey,
+          projectId: targetProjId,
+          message: text,
+        });
+        if (inputEl) inputEl.value = '';
+        form.hidden = true;
+        refreshCenter?.();
+      } catch (err) {
+        if (submitBtn) {
+          submitBtn.disabled = false;
+          submitBtn.textContent = '重试';
+        }
+      }
+    });
+  });
+
   containerEl.querySelectorAll('[data-pc-urgent-open]').forEach((btn) => {
     btn.addEventListener('click', () => {
       const idx = Number(btn.getAttribute('data-pc-urgent-open'));
@@ -597,6 +750,15 @@ export function renderProjectCenterOverview(containerEl, data = {}, callbacks = 
       ev.stopPropagation();
       const reportPath = btn.getAttribute('data-pc-open-report');
       if (reportPath) openDoc?.(reportPath, projectCwd);
+    });
+  });
+
+  containerEl.querySelectorAll('[data-pc-open-deliverable-session]').forEach((btn) => {
+    btn.addEventListener('click', (ev) => {
+      ev.stopPropagation();
+      const tid = btn.getAttribute('data-pc-open-deliverable-session');
+      const aKey = btn.getAttribute('data-agent-key') || '';
+      if (tid || aKey) openAgentSession?.(aKey, tid || null);
     });
   });
 

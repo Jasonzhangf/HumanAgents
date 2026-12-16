@@ -218,12 +218,22 @@ pub enum ResolvedSwarmRouteBody {
 pub struct ResolvedSwarmRoutePort(pub Box<ResolvedSwarmRouteBody>);
 
 #[derive(Debug, Clone)]
+pub struct CoalesceIntoLiveLeaderPlan {
+    pub live_task_id: String,
+    pub conflict_bug_id: String,
+    pub assignee_agent_key: String,
+    pub coalesced_text: String,
+    pub auto_reopen_bug_ids: Vec<String>,
+}
+
+#[derive(Debug, Clone)]
 pub enum AdjudicatedSwarmArchiveBody {
     ReplayExisting {
         existing_task_id: String,
         swarm_role_label: &'static str,
         next_action_hint: Option<&'static str>,
     },
+    CoalesceIntoLiveLeader(Box<CoalesceIntoLiveLeaderPlan>),
     Proceed {
         arguments: BTreeMap<String, Value>,
         candidate_task_id: String,
@@ -249,6 +259,7 @@ pub enum AdjudicatedSwarmArchiveBody {
         resolved_steer_target: Option<String>,
         queue_order_predecessor: Option<String>,
         deferred: bool,
+        auto_reopen_bug_ids: Vec<String>,
     },
 }
 
@@ -263,6 +274,7 @@ pub enum EnrichedSwarmDirectiveBody {
         swarm_role_label: &'static str,
         next_action_hint: Option<&'static str>,
     },
+    CoalesceIntoLiveLeader(Box<CoalesceIntoLiveLeaderPlan>),
     Proceed {
         arguments: BTreeMap<String, Value>,
         candidate_task_id: String,
@@ -288,6 +300,7 @@ pub enum EnrichedSwarmDirectiveBody {
         explicit_provider_arg: Option<String>,
         resolved_steer_target: Option<String>,
         deferred: bool,
+        auto_reopen_bug_ids: Vec<String>,
     },
 }
 
@@ -312,6 +325,7 @@ pub struct SwarmCreateExecutionPlan {
     pub auto_dispatch_on_create: bool,
     pub deferred: bool,
     pub bug_ids: Vec<String>,
+    pub auto_reopen_bug_ids: Vec<String>,
     pub write_scope_stripped_for_readonly: bool,
     pub swarm_role_label: &'static str,
     pub post_swarm_board_brief: bool,
@@ -327,6 +341,7 @@ pub enum AdmittedSwarmSpawnPlan {
         swarm_role_label: &'static str,
         next_action_hint: Option<&'static str>,
     },
+    CoalesceIntoLiveLeader(Box<CoalesceIntoLiveLeaderPlan>),
     SteerExisting {
         target_task_id: String,
         directive: String,
@@ -729,14 +744,23 @@ fn adjudicate_swarm_classification_and_archive(
 
     let mut resolved_bug_facts = Vec::new();
     let mut missing_bug_ids = Vec::new();
+    let mut auto_reopen_bug_ids = Vec::new();
+    let canon_dispatch_proj = canonical_project_id(&dispatch_proj);
     for bid in &candidate_bug_ids {
         match (ctx.lookup_bug)(bid) {
-            Some(b) => resolved_bug_facts.push(DispatchBugFact {
-                bug_id: b.bug_id,
-                project_id: b.project_id,
-                kind: b.kind,
-                is_closed_like: b.status.is_closed_like(),
-            }),
+            Some(b) => {
+                let mut is_closed_like = b.status.is_closed_like();
+                if is_closed_like && canonical_project_id(&b.project_id) == canon_dispatch_proj {
+                    auto_reopen_bug_ids.push(b.bug_id.clone());
+                    is_closed_like = false;
+                }
+                resolved_bug_facts.push(DispatchBugFact {
+                    bug_id: b.bug_id,
+                    project_id: b.project_id,
+                    kind: b.kind,
+                    is_closed_like,
+                });
+            }
             None => {
                 if explicit_caller_has_bugs {
                     missing_bug_ids.push(bid.clone());
@@ -751,7 +775,7 @@ fn adjudicate_swarm_classification_and_archive(
         &missing_bug_ids,
     )?;
 
-    // Contract 2: Single Implicit Swarm Leader Guard
+    // Contract 2: Single Implicit Swarm Leader Coalescing
     if matches!(
         route,
         SwarmTopologyRoute::SameProjectHandoffToImplicitLeader { .. }
@@ -778,13 +802,23 @@ fn adjudicate_swarm_classification_and_archive(
                     .iter()
                     .find(|bid| live_bugs.iter().any(|lb| lb.eq_ignore_ascii_case(bid.as_str())))
                 {
-                    return Err(format_agent_error(
-                        AgentErrorCode::LiveChildrenBlockClose,
-                        &format!(
-                            "唯一执行负责人红线：业务档案 `{conflict_bid}` 已由活跃 Implicit Swarm Leader（{}）唯一负责编排，严禁将同一工程任务并行拆给多个 Implicit Leader；请使用 swarm.send(taskId=\"{}\", ...) 协作或等待其收口。",
-                            t.task_id, t.task_id
-                        ),
-                    ));
+                    let trimmed = effective_directive.trim();
+                    let coalesced_text = if trimmed.is_empty() {
+                        title.clone()
+                    } else {
+                        trimmed.to_string()
+                    };
+                    return Ok(AdjudicatedSwarmArchivePort(Box::new(
+                        AdjudicatedSwarmArchiveBody::CoalesceIntoLiveLeader(Box::new(
+                            CoalesceIntoLiveLeaderPlan {
+                                live_task_id: t.task_id.clone(),
+                                conflict_bug_id: conflict_bid.clone(),
+                                assignee_agent_key,
+                                coalesced_text,
+                                auto_reopen_bug_ids,
+                            },
+                        )),
+                    )));
                 }
             }
         }
@@ -816,6 +850,7 @@ fn adjudicate_swarm_classification_and_archive(
             resolved_steer_target,
             queue_order_predecessor,
             deferred,
+            auto_reopen_bug_ids,
         },
     )))
 }
@@ -852,6 +887,7 @@ fn enforce_breaker_lineage_and_directive(
         resolved_steer_target,
         queue_order_predecessor,
         deferred,
+        auto_reopen_bug_ids,
     ) = match *adj_box.0 {
         AdjudicatedSwarmArchiveBody::ReplayExisting {
             existing_task_id,
@@ -864,6 +900,11 @@ fn enforce_breaker_lineage_and_directive(
                     swarm_role_label,
                     next_action_hint,
                 },
+            )));
+        }
+        AdjudicatedSwarmArchiveBody::CoalesceIntoLiveLeader(plan) => {
+            return Ok(EnrichedSwarmDirectivePort(Box::new(
+                EnrichedSwarmDirectiveBody::CoalesceIntoLiveLeader(plan),
             )));
         }
         AdjudicatedSwarmArchiveBody::Proceed {
@@ -891,6 +932,7 @@ fn enforce_breaker_lineage_and_directive(
             resolved_steer_target,
             queue_order_predecessor,
             deferred,
+            auto_reopen_bug_ids,
         } => (
             arguments,
             candidate_task_id,
@@ -916,6 +958,7 @@ fn enforce_breaker_lineage_and_directive(
             resolved_steer_target,
             queue_order_predecessor,
             deferred,
+            auto_reopen_bug_ids,
         ),
     };
 
@@ -1063,6 +1106,7 @@ fn enforce_breaker_lineage_and_directive(
             explicit_provider_arg,
             resolved_steer_target,
             deferred,
+            auto_reopen_bug_ids,
         },
     )))
 }
@@ -1099,6 +1143,7 @@ fn build_admitted_swarm_spawn_plan(
         explicit_provider_arg,
         resolved_steer_target,
         deferred,
+        auto_reopen_bug_ids,
     ) = match *enriched_box.0 {
         EnrichedSwarmDirectiveBody::ReplayExisting {
             existing_task_id,
@@ -1110,6 +1155,9 @@ fn build_admitted_swarm_spawn_plan(
                 swarm_role_label,
                 next_action_hint,
             });
+        }
+        EnrichedSwarmDirectiveBody::CoalesceIntoLiveLeader(plan) => {
+            return Ok(AdmittedSwarmSpawnPlan::CoalesceIntoLiveLeader(plan));
         }
         EnrichedSwarmDirectiveBody::Proceed {
             arguments,
@@ -1136,6 +1184,7 @@ fn build_admitted_swarm_spawn_plan(
             explicit_provider_arg,
             resolved_steer_target,
             deferred,
+            auto_reopen_bug_ids,
         } => (
             arguments,
             candidate_task_id,
@@ -1161,6 +1210,7 @@ fn build_admitted_swarm_spawn_plan(
             explicit_provider_arg,
             resolved_steer_target,
             deferred,
+            auto_reopen_bug_ids,
         ),
     };
 
@@ -1380,6 +1430,7 @@ fn build_admitted_swarm_spawn_plan(
             auto_dispatch_on_create,
             deferred,
             bug_ids,
+            auto_reopen_bug_ids,
             write_scope_stripped_for_readonly,
             swarm_role_label: swarm_role_label_for(parsed_subagent_role),
             post_swarm_board_brief,

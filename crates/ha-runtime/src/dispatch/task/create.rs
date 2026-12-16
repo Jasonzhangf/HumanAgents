@@ -139,7 +139,78 @@ async fn execute_single_swarm_spawn(ctx: KernelToolCtx<'_>) -> Result<Value, Str
                 "task": steered,
             }))
         }
+        AdmittedSwarmSpawnPlan::CoalesceIntoLiveLeader(plan) => {
+            for bid in &plan.auto_reopen_bug_ids {
+                let _ = ctx.rt.reopen_bug(
+                    bid,
+                    "关联新任务自动重开历史档案",
+                    None,
+                    None,
+                    ctx.holder,
+                );
+            }
+            let ev_id = ha_operators::fsm::build_collab_delivery_event_id(
+                "swarm_spawn_reuse",
+                ctx.holder,
+                ctx.task_id,
+                &ctx.call.call_id,
+            );
+            ctx.rt
+                .record_task_input_with_event_id(
+                    &plan.live_task_id,
+                    &plan.coalesced_text,
+                    "swarm_send",
+                    None,
+                    &[],
+                    false,
+                    Some(&ev_id),
+                )
+                .map_err(|e| e.to_string())?;
+            if let Some(rebuilt) = ctx.rt.store.rebuild_task_snapshot(&plan.live_task_id) {
+                ctx.rt.cache_task_snapshot(&plan.live_task_id, rebuilt);
+            }
+            if let Some(live_proj) = ctx.rt.get_task(&plan.live_task_id) {
+                let s = &live_proj.snapshot;
+                if s.status == ha_types::TaskStatus::Running {
+                    if !ctx.rt.defer_requeue_if_active(&plan.live_task_id) {
+                        let _ = ctx.rt.ensure_delivery_queued(&plan.live_task_id);
+                    }
+                } else if s.status == ha_types::TaskStatus::Created {
+                    ctx.rt
+                        .ensure_delivery_queued(&plan.live_task_id)
+                        .map_err(|e| e.to_string())?;
+                } else if s.status == ha_types::TaskStatus::Queued {
+                    ctx.rt.drain_queue();
+                } else if s.pending_approval.is_none() {
+                    if s.status.is_terminal() {
+                        ctx.rt
+                            .reopen_task_by_actor(&plan.live_task_id, ctx.holder)
+                            .map_err(|e| e.to_string())?;
+                    } else {
+                        ctx.rt
+                            .resume_task_by_actor(&plan.live_task_id, ctx.holder)
+                            .map_err(|e| e.to_string())?;
+                    }
+                }
+            }
+            Ok(json!({
+                "ok": true,
+                "reused": true,
+                "taskId": plan.live_task_id,
+                "conflictBugId": plan.conflict_bug_id,
+                "agentKey": plan.assignee_agent_key,
+            }))
+        }
         AdmittedSwarmSpawnPlan::CreateTask(mut plan) => {
+            for bid in &plan.auto_reopen_bug_ids {
+                let _ = ctx.rt.reopen_bug(
+                    bid,
+                    "关联新任务自动重开历史档案",
+                    None,
+                    None,
+                    ctx.holder,
+                );
+            }
             let (bound_ticket_id, newly_minted_cross_ticket, mut created_task) =
                 if plan.mint_cross_project_ticket {
                     let admitted = crate::subjects::s4_execution::admit_task_create_via_chip(
@@ -458,5 +529,129 @@ mod reviewer_context_tests {
                 "missing reviewer evidence: {evidence}"
             );
         }
+    }
+
+    #[tokio::test]
+    async fn swarm_spawn_reuses_active_implicit_leader_auto_reopens_closed_archive_and_ignores_redundant_explicit_role() {
+        let dir = std::env::temp_dir().join(format!(
+            "ha-spawn-reuse-{}",
+            uuid::Uuid::new_v4().simple()
+        ));
+        let ws_dir = dir.join("ws");
+        std::fs::create_dir_all(&ws_dir).unwrap();
+        let cfg = ha_config::resolve_kernel_config(Some(ha_config::ConfigOverrides {
+            data_root: Some(dir.clone()),
+            provider: Some("fake".into()),
+            ..Default::default()
+        }));
+        let rt = crate::KernelRuntime::new(cfg, true);
+        let ws = rt.create_workspace("proj-reuse", &ws_dir.display().to_string());
+        let proj_id = ws.projects[0].id.clone();
+        let explicit_key = ha_types::default_explicit_agent_for_project(&proj_id);
+        let caller = rt
+            .create_task(
+                ha_operators::task_ops::TaskCreateInput {
+                    title: "Explicit main session".into(),
+                    directive: "Handle user work".into(),
+                    project_id: Some(proj_id.clone()),
+                    creator_id: Some("user".into()),
+                    initial_owner: Some(explicit_key.clone()),
+                    agent_key: Some(explicit_key.clone()),
+                    ..Default::default()
+                },
+                false,
+                crate::CreateTrustLevel::Internal,
+            )
+            .unwrap()
+            .snapshot;
+
+        // Closed Feature archive should auto-reopen and satisfy engineering `debug` dispatch.
+        let feat = rt
+            .create_bug(
+                Some(&proj_id),
+                ha_types::BugKind::Feature,
+                "Closed feature archive",
+                "desc",
+                Some("p1"),
+                Some("user"),
+                Vec::new(),
+                Vec::new(),
+                &explicit_key,
+            )
+            .unwrap();
+        crate::subjects::s2_archive::update_bug_via_chip(
+            &rt,
+            &feat.bug_id,
+            Some(ha_types::BugStatus::Closed),
+            None,
+            None,
+            Some("discarded"),
+            None,
+            true,
+            None,
+            &explicit_key,
+        )
+        .unwrap();
+
+        let mk_args = |v: serde_json::Value| -> std::collections::BTreeMap<String, serde_json::Value> {
+            serde_json::from_value(v).unwrap()
+        };
+        let first = rt
+            .handle_kernel_tool(
+                &caller.task_id,
+                &caller,
+                &explicit_key,
+                &ha_types::ToolCall {
+                    call_id: "c-spawn-1".into(),
+                    name: "swarm.spawn".into(),
+                    arguments: mk_args(serde_json::json!({
+                        "title": "Fix feature",
+                        "directive": "Initial wave",
+                        "taskKind": "debug",
+                        "role": "worker",
+                        "bugIds": [feat.bug_id],
+                    })),
+                },
+                &[],
+            )
+            .await
+            .unwrap();
+        assert!(first.ok, "first swarm.spawn failed: {}", first.output);
+        let first_json: serde_json::Value = serde_json::from_str(&first.output).unwrap();
+        let leader_tid = first_json["taskId"].as_str().unwrap().to_string();
+        assert_eq!(
+            rt.get_bug(&feat.bug_id).unwrap().status,
+            ha_types::BugStatus::Reopened
+        );
+
+        let second = rt
+            .handle_kernel_tool(
+                &caller.task_id,
+                &caller,
+                &explicit_key,
+                &ha_types::ToolCall {
+                    call_id: "c-spawn-2".into(),
+                    name: "swarm.spawn".into(),
+                    arguments: mk_args(serde_json::json!({
+                        "title": "Follow-up on same archive",
+                        "directive": "Additional scope from user",
+                        "taskKind": "debug",
+                        "bugIds": [feat.bug_id],
+                    })),
+                },
+                &[],
+            )
+            .await
+            .unwrap();
+        assert!(second.ok, "second swarm.spawn must reuse active leader: {}", second.output);
+        let second_json: serde_json::Value = serde_json::from_str(&second.output).unwrap();
+        assert_eq!(second_json["reused"], serde_json::json!(true));
+        assert_eq!(second_json["taskId"].as_str(), Some(leader_tid.as_str()));
+        let entries = rt.store.replay(&rt.store.journal_path(&leader_tid));
+        assert!(entries.iter().any(|e| {
+            e.kind == "task.input"
+                && e.data.get("text").and_then(|v| v.as_str()) == Some("Additional scope from user")
+        }));
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

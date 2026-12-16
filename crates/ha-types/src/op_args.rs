@@ -94,7 +94,8 @@ impl<'a, M: JsonFieldMap + ?Sized> JsonOpArgs<'a, M> {
     }
 
     pub fn alias_str(&self, keys: &[&str]) -> Option<&'a str> {
-        keys.iter().find_map(|k| self.opt_str(k))
+        keys.iter()
+            .find_map(|k| self.opt_str(k).filter(|s| !s.trim().is_empty()))
     }
 
     pub fn alias_trimmed(&self, keys: &[&str]) -> Option<&'a str> {
@@ -220,5 +221,14 @@ mod tests {
         assert_eq!(va.trimmed_str_vec("tags"), vec!["a", "b"]);
         assert_eq!(ma.option_labels("opts"), vec!["x", "y"]);
         assert!(ma.has_any(&["missing", "count"]));
+
+        let shadow_val = json!({
+            "body": "   ",
+            "message": "  keep_outer  ",
+            "emptyOnly": ""
+        });
+        let sa = JsonOpArgs(&shadow_val);
+        assert_eq!(sa.alias_str(&["body", "message"]), Some("  keep_outer  "));
+        assert_eq!(sa.alias_str(&["emptyOnly"]), None);
     }
 }
