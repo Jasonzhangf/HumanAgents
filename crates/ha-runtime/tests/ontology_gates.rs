@@ -246,6 +246,7 @@ async fn gate_ontology_tool_purpose_and_codex_names() {
         workspace_root: &dir,
         logs_root: None,
         sandbox: &sandbox,
+        is_runtime_data_root: false,
     };
     let mut args = std::collections::BTreeMap::new();
     args.insert("path".into(), serde_json::Value::String("hello.txt".into()));

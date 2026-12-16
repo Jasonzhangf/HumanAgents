@@ -175,8 +175,16 @@ impl KernelRuntime {
 
         let ws_root = snap
             .workspace_cwd
-            .as_ref()
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
             .map(PathBuf::from)
+            .or_else(|| {
+                snap.project_id
+                    .as_deref()
+                    .and_then(|pid| self.find_project_cwd(pid))
+                    .map(PathBuf::from)
+            })
             .unwrap_or_else(|| self.config.agent_cwd.clone());
 
         let live_turn_out = if self.config.provider_mode == "fake" {

@@ -541,14 +541,14 @@ async fn project_center_api_projects_overview_board_members_graph_and_strict_nee
     )
     .unwrap();
 
-    // Rebuild runtime state so all journal-appended transitions are loaded + mark worker_running live
+    // Rebuild runtime state without mutating fixture tasks via boot recovery
     let rt = KernelRuntime::new(
         resolve_kernel_config(Some(ConfigOverrides {
             data_root: Some(root.0.clone()),
             provider: Some("fake".into()),
             ..Default::default()
         })),
-        false,
+        true,
     );
     // Simulate active execution of worker_running via store/task status
     assert_eq!(
@@ -1776,7 +1776,7 @@ async fn global_ceo_project_center_aggregates_projects_with_source_attribution_a
             provider: Some("fake".into()),
             ..Default::default()
         })),
-        false,
+        true,
     );
 
     let app = build_headless_router(std::sync::Arc::clone(&rt));

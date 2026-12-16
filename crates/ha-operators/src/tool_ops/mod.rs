@@ -46,6 +46,7 @@ pub struct ToolContext<'a> {
     pub workspace_root: &'a Path,
     pub logs_root: Option<&'a Path>,
     pub sandbox: &'a SandboxConfig,
+    pub is_runtime_data_root: bool,
 }
 
 pub(super) fn arg_str<'a>(call: &'a ToolCall, key: &str) -> Option<&'a str> {
@@ -254,9 +255,15 @@ pub async fn run_tool_operator_with_cancel(
             seatbelt_profile,
             timeout_ms,
         } => {
-            let before = match shell_snapshot::snapshot_ctx(ctx) {
-                Ok(s) => s,
-                Err(e) => return fail_result(call, &e),
+            let snap_mode = shell_snapshot::evaluate_shell_snapshot_mode(ctx.is_runtime_data_root);
+            let before = match snap_mode {
+                shell_snapshot::ShellSnapshotMode::SnapshotBeforeAfter => {
+                    match shell_snapshot::snapshot_ctx(ctx) {
+                        Ok(s) => Some(s),
+                        Err(e) => return fail_result(call, &e),
+                    }
+                }
+                shell_snapshot::ShellSnapshotMode::SkipRuntimeDataRoot => None,
             };
             let mut cmd_builder = if let Some(profile) = seatbelt_profile {
                 let mut sb_cmd = Command::new("/usr/bin/sandbox-exec");
@@ -329,21 +336,24 @@ pub async fn run_tool_operator_with_cancel(
                                     status.code().unwrap_or(-1)
                                 )
                             });
-                            file_changes = match shell_snapshot::snapshot_ctx(ctx)
-                                .and_then(|after| shell_snapshot::diff_snapshots(&before, &after))
-                            {
-                                Ok(changes) => changes,
-                                Err(e) => {
-                                    return fail_result(
-                                        call,
-                                        &match process_error {
-                                            Some(reason) => {
-                                                format!("{reason}\nFile evidence collection failed: {e}")
-                                            }
-                                            None => format!("File evidence collection failed: {e}"),
-                                        },
-                                    )
-                                }
+                            file_changes = match before.as_ref() {
+                                Some(before_snap) => match shell_snapshot::snapshot_ctx(ctx)
+                                    .and_then(|after| shell_snapshot::diff_snapshots(before_snap, &after))
+                                {
+                                    Ok(changes) => changes,
+                                    Err(e) => {
+                                        return fail_result(
+                                            call,
+                                            &match process_error {
+                                                Some(reason) => {
+                                                    format!("{reason}\nFile evidence collection failed: {e}")
+                                                }
+                                                None => format!("File evidence collection failed: {e}"),
+                                            },
+                                        )
+                                    }
+                                },
+                                None => Vec::new(),
                             };
                             match process_error {
                                 Some(reason) => Err(reason),
@@ -452,6 +462,7 @@ mod tests {
             workspace_root: &dir,
             logs_root: Some(&logs),
             sandbox: &sb,
+            is_runtime_data_root: false,
         };
         let mut args = BTreeMap::new();
         args.insert("symbol".into(), Value::String("alpha_fn".into()));
@@ -491,6 +502,7 @@ mod tests {
             workspace_root: &workspace,
             logs_root: None,
             sandbox: &sandbox,
+            is_runtime_data_root: false,
         };
         let write = |path: &Path| {
             let mut arguments = BTreeMap::new();
@@ -588,6 +600,7 @@ mod tests {
             workspace_root: &dir,
             logs_root: None,
             sandbox: &sb,
+            is_runtime_data_root: false,
         };
         let mut args = BTreeMap::new();
         args.insert(
@@ -650,6 +663,7 @@ mod tests {
             workspace_root: &ws,
             logs_root: None,
             sandbox: &sb,
+            is_runtime_data_root: false,
         };
 
         // Forms that the generic safety guard would otherwise claim first under `/var`.
@@ -702,6 +716,7 @@ mod tests {
             workspace_root: &dir,
             logs_root: None,
             sandbox: &sb,
+            is_runtime_data_root: false,
         };
         let run = |cmd: String| {
             let ctx = ToolContext { ..ctx };
@@ -769,6 +784,7 @@ mod tests {
             workspace_root: &dir,
             logs_root: None,
             sandbox: &strict_sb,
+            is_runtime_data_root: false,
         };
         let mut args = BTreeMap::new();
         args.insert("command".into(), Value::String("echo hi > /opt/ha-bulk-scope-probe.txt".into()));
@@ -799,6 +815,7 @@ mod tests {
             workspace_root: &dir,
             logs_root: None,
             sandbox: &sb,
+            is_runtime_data_root: false,
         };
         let mut args = BTreeMap::new();
         // Background child inherits stdout pipe into `tail -1`; process-group kill must reclaim both cleanly.
@@ -827,6 +844,7 @@ mod tests {
             workspace_root: &dir,
             logs_root: None,
             sandbox: &sb,
+            is_runtime_data_root: false,
         };
         let mut args = BTreeMap::new();
         // Produce 6 MiB on stdout (> 4 MiB MAX_SHELL_PIPE_CAPTURE_BYTES)

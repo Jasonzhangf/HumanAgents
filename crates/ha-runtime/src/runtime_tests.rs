@@ -507,6 +507,7 @@
             workspace_root: &ws,
             logs_root: None,
             sandbox: &sandbox,
+            is_runtime_data_root: false,
         };
         let mut args = std::collections::BTreeMap::new();
         args.insert(

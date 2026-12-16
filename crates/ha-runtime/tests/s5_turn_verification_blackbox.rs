@@ -178,6 +178,7 @@ async fn s5_tool_exec_gate_enforces_unrestricted_role_without_weakening_ssh_safe
         workspace_root: &dir.0,
         logs_root: None,
         sandbox: &batch.effective_sandbox,
+        is_runtime_data_root: false,
     };
     let ssh_res = run_tool_operator(&tctx, &ssh_call).await;
     assert!(!ssh_res.ok, ".ssh write must be blocked: {}", ssh_res.output);
@@ -645,6 +646,7 @@ async fn s5_tool_sandbox_plan_unifies_readonly_argv_capability_precedence_and_co
         workspace_root: &ws.0,
         logs_root: None,
         sandbox: &ro_sb,
+        is_runtime_data_root: false,
     };
     let ro_exec = run_tool_operator(&ro_ctx, &ro_cat).await;
     assert!(ro_exec.ok && ro_exec.output.contains("greet_chip"));

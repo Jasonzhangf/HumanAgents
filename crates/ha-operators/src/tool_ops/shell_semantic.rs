@@ -825,6 +825,7 @@ mod tests {
             workspace_root: &dir,
             logs_root: None,
             sandbox: &sb,
+            is_runtime_data_root: false,
         };
         let mut args = BTreeMap::new();
         args.insert("command".into(), Value::String("echo hello-world".into()));
@@ -855,6 +856,7 @@ mod tests {
             workspace_root: &dir,
             logs_root: None,
             sandbox: &ro_sb,
+            is_runtime_data_root: false,
         };
         let mut args2 = BTreeMap::new();
         args2.insert("command".into(), Value::String("git status -sb".into()));

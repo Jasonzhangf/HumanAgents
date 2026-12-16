@@ -711,7 +711,7 @@ impl KernelRuntime {
             TaskCreateInput {
                 title: task_title,
                 directive,
-                workspace_cwd: None,
+                workspace_cwd: self.find_project_cwd(&job_with_pb.project_id),
                 project_id: Some(job_with_pb.project_id.clone()),
                 agent_key: Some(executor_agent.clone()),
                 initial_owner: Some(executor_agent),
@@ -1526,6 +1526,56 @@ mod tests {
         let t2 = trig2["taskId"].as_str().unwrap().to_string();
         assert_ne!(t1, t2);
         assert!(rt.get_task(&t1).is_none());
+
+        let _ = std::fs::remove_dir_all(&tmp);
+    }
+
+    #[tokio::test]
+    async fn project_patrol_task_inherits_registered_project_workspace_cwd() {
+        let tmp = std::env::temp_dir().join(format!("ha-patrol-cwd-{}", uuid::Uuid::new_v4().simple()));
+        let data_root = tmp.join("data");
+        let proj_ws = tmp.join("project-ws");
+        std::fs::create_dir_all(&data_root).unwrap();
+        std::fs::create_dir_all(&proj_ws).unwrap();
+
+        let cfg = ha_config::resolve_kernel_config(Some(ha_config::ConfigOverrides {
+            data_root: Some(data_root.clone()),
+            provider: Some("fake".into()),
+            ..Default::default()
+        }));
+        let rt = KernelRuntime::new(cfg, true);
+        let ws = rt.create_workspace("PatrolProj", &proj_ws.display().to_string());
+        let pid = ws.projects[0].id.clone();
+
+        let job = rt
+            .create_patrol_job(CreatePatrolJobParams {
+                project_id: pid.clone(),
+                title: "工作区目录绑定测试".into(),
+                description: "确认巡检任务继承项目工作区".into(),
+                check_prompt: "检查项目文件".into(),
+                schedule: PatrolSchedule {
+                    kind: PatrolScheduleKind::Interval,
+                    interval_minutes: Some(30),
+                    time_of_day: None,
+                    weekdays: Vec::new(),
+                    timezone: "Asia/Shanghai".into(),
+                },
+                deliver_to_agent_key: None,
+                runner_agent_key: resolve_patrol_runner_from_args(&pid, None, Some(true)),
+                created_by_agent: format!("{pid}:explicit"),
+                enabled: true,
+            })
+            .unwrap();
+
+        let tid = rt.trigger_patrol_job(&job.id, true).unwrap()["taskId"]
+            .as_str()
+            .unwrap()
+            .to_string();
+        let snap = rt.get_task(&tid).unwrap().snapshot;
+        assert_eq!(
+            snap.workspace_cwd.as_deref(),
+            Some(proj_ws.to_string_lossy().as_ref())
+        );
 
         let _ = std::fs::remove_dir_all(&tmp);
     }
