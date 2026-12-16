@@ -1040,16 +1040,12 @@ pub async fn post_daemon_update_notify(State(st): State<AppState>) -> Json<Value
     }))
 }
 
-/// User-triggered OTA apply & restart (`POST /api/daemon/update/apply-restart`):
+/// User-triggered OTA apply & restart (`POST /api/op/daemon/local`, `op = "apply_update_restart"`):
 /// Atomically activates the staged `pendingRelease` (binary + macOS bundle codesign + UI sync),
 /// clears `pendingRelease`, and schedules a clean daemon self-restart.
-pub async fn post_daemon_update_apply_restart(
-    State(st): State<AppState>,
-    body: Option<Json<Value>>,
-) -> Response {
+pub async fn apply_daemon_update_restart(st: AppState, body: Value) -> Response {
     let Some(expected_release_id) = body
-        .as_ref()
-        .and_then(|Json(body)| body.get("expectedReleaseId"))
+        .get("expectedReleaseId")
         .and_then(Value::as_str)
         .filter(|id| !id.trim().is_empty())
         .map(str::to_owned)

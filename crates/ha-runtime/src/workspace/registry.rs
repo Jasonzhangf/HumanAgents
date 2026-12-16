@@ -311,12 +311,16 @@ impl KernelRuntime {
 
         let mut http_error: Option<String> = None;
         if let Some(base_url) = endpoint_url {
-            let url = format!("{base_url}/api/workspaces");
+            let url = format!("{base_url}/api/op/workspace/new");
+            let mut http_payload = payload.clone();
+            if let Some(obj) = http_payload.as_object_mut() {
+                obj.insert("op".into(), serde_json::json!("create"));
+            }
             match self
                 .client
                 .post(&url)
                 .timeout(std::time::Duration::from_secs(4))
-                .json(&payload)
+                .json(&http_payload)
                 .send()
                 .await
             {

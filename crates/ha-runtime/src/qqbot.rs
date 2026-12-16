@@ -368,12 +368,19 @@ impl KernelRuntime {
                 "fileName": file_name,
             });
             if let Some(base_url) = ceo_http {
-                let url = format!("{base_url}/api/qqbot/send");
+                let url = format!("{base_url}/api/op/qqbot/global");
+                let http_payload = json!({
+                    "op": "send",
+                    "text": text,
+                    "imagePath": image_path,
+                    "filePath": file_path,
+                    "fileName": file_name,
+                });
                 if let Ok(resp) = self
                     .client
                     .post(&url)
                     .timeout(std::time::Duration::from_secs(15))
-                    .json(&relay_payload)
+                    .json(&http_payload)
                     .send()
                     .await
                 {

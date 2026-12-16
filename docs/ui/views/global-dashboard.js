@@ -7,7 +7,12 @@ import { apiClient } from '../api/client.js';
 import { state } from '../state/store.js';
 import { esc } from '../operators/task-tree.js';
 import { renderMarkdown } from '../operators/checkpoint-view.js';
-import { resolveRemoteDispatchMeta } from '../operators/op-table.js';
+import {
+  isUserFacingAgent,
+  resolveClusterRoleLabel,
+  resolveClusterRoleMeta,
+  resolveRemoteDispatchMeta,
+} from '../operators/op-table.js';
 import {
   computeStatusSnapshot,
   selectProjectStatus,
@@ -87,14 +92,12 @@ export async function renderGlobalDashboardView(containerEl) {
   );
   const liveTasks = allTasks.filter((t) => {
     if (!t || t.archived || !isLiveTaskStatus(t.status)) return false;
-    const role = String(t.ownerRole || '').toLowerCase();
-    const isExplicitOrCeo = role === 'explicit' || role === 'ceo';
-    if (isExplicitOrCeo && parentsWithLiveChild.has(t.taskId)) return false;
+    if (isUserFacingAgent(t.ownerRole) && parentsWithLiveChild.has(t.taskId)) return false;
     return true;
   });
 
   // Block 1: Cluster & Nodes (flat rows inside one block, no nested cards)
-  const isLocalActiveCeo = cluster?.role === 'active_ceo';
+  const isLocalActiveCeo = Boolean(resolveClusterRoleMeta(cluster)?.isActiveCeo);
   const peerList = cluster?.peers ? Object.values(cluster.peers) : [];
   const remoteTickets = cluster?.remoteTickets ? Object.values(cluster.remoteTickets) : [];
   const nodeRows = cluster
@@ -105,12 +108,12 @@ export async function renderGlobalDashboardView(containerEl) {
             <span class="dash-row-sub">${isLocalActiveCeo ? '主节点' : `主节点：${esc(cluster.activeCeoNodeId || '未知')}`}</span>
           </div>
           <div class="dash-row-right">
-            <span class="dash-pill ok">${isLocalActiveCeo ? '主节点' : '本地节点'}</span>
+            <span class="dash-pill ok">${esc(resolveClusterRoleLabel(cluster, { short: true }))}</span>
             ${!isLocalActiveCeo ? '<button type="button" class="subtle-btn" data-promote-cluster-ceo="1">切为主节点</button>' : ''}
           </div>
         </div>`,
         ...peerList.map((peer) => {
-          const roleText = peer.role === 'active_ceo' ? '主节点' : '本地节点';
+          const roleText = resolveClusterRoleLabel(peer, { short: true });
           const projCount = Array.isArray(peer.projects) ? peer.projects.length : 0;
           return `<div class="dash-row">
             <div class="dash-row-main">

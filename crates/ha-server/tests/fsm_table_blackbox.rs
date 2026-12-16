@@ -1130,7 +1130,7 @@ async fn blackbox_http_task_and_bug_fsm_tables_enforce_legal_illegal_and_unknown
 
     let dash_slice: Value = client
         .get(format!(
-            "{}/api/dashboard?statusGroup=active&limit=10",
+            "{}/api/runtime/status?statusGroup=active&limit=10",
             srv.base
         ))
         .send()

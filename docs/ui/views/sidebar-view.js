@@ -19,22 +19,12 @@ import {
   isTaskLive,
   isTaskQueued,
   isTaskRunning,
-  isTaskWaiting,
   isTaskWaitingOrBlocked,
   isTaskStopped,
+  isUserFacingAgent,
+  resolveClusterRoleLabel,
   resolveSidebarChildStatusLabel,
 } from '../operators/op-table.js';
-
-// @table:ui object=SidebarRoleVisibility kind=sidebar_role_visibility module=sidebar_view
-export const SIDEBAR_ROLE_VISIBILITY_TABLE = Object.freeze({
-  ceo: Object.freeze({ alwaysVisible: true }),
-  explicit: Object.freeze({ alwaysVisible: true }),
-  implicit: Object.freeze({ alwaysVisible: false }),
-  auditor: Object.freeze({ alwaysVisible: false }),
-  memory: Object.freeze({ alwaysVisible: false }),
-  reviewer: Object.freeze({ alwaysVisible: false }),
-  patrol: Object.freeze({ alwaysVisible: false }),
-});
 
 export function taskBelongsToProject(t, p, isGlobal) {
   if (isGlobal) {
@@ -106,7 +96,7 @@ export function renderProjectCard(scopeType, p, statusSnap, wsMeta = null) {
   const showTargets = projLiveCount > 1 && state.liveWorkspaceProjectId === p.id;
   const targetAttrs = ({ agentKey, taskId }) => {
     const agent = p.agents.find((a) => a.key === agentKey);
-    const route = taskId && agent?.role !== 'explicit' && agent?.role !== 'ceo'
+    const route = taskId && !isUserFacingAgent(agent)
       ? `data-jump-implicit-runtime="${esc(taskId)}" data-agent-key="${esc(agentKey)}"`
       : `data-select-agent="${esc(agentKey)}"`;
     return `${route} data-proj-id="${esc(p.id)}" data-scope-type="${scopeType}"`;
@@ -197,7 +187,7 @@ export function renderProjectCard(scopeType, p, statusSnap, wsMeta = null) {
             ? agentStatus.activeTasks.filter((rt) => !isIndependentAuditRole(rt))
             : (isAuditor ? liveAuditorTasks : agentStatus.activeTasks);
           const liveRtCount = (isImplicit || isAuditor) ? liveAgentTasks.length : agentStatus.liveCount;
-          const alwaysVisible = SIDEBAR_ROLE_VISIBILITY_TABLE[a.role]?.alwaysVisible === true;
+          const alwaysVisible = isUserFacingAgent(a);
           const isRoleAlive = liveAgentTasks.length > 0
             || liveRtCount > 0
             || isAgentRuntimeBusy(agentStatus.runtimeStatus);
@@ -359,9 +349,7 @@ export function renderSidebar(globalProjListEl, workspaceTreeEl) {
   const ztLoggedIn = Boolean(zt?.loggedIn);
   const ztMachines = (Array.isArray(zt?.machines) ? zt.machines : []).filter((m) => m.hasHumanAgent);
   const ztOnlineCnt = ztMachines.filter((m) => m.online).length;
-  const clusterRoleText = state.clusterStatus?.role === 'local_president'
-    ? '本地节点'
-    : (state.clusterStatus?.role === 'active_ceo' ? '全局主节点' : '');
+  const clusterRoleText = resolveClusterRoleLabel(state.clusterStatus?.role, { emptyOnUnknown: true });
   const acctDotCls = ztLoggedIn ? 'ok' : ((ztLoading || zt?.daemonAvailable) ? 'warn' : 'off');
   const acctTitleText = ztLoggedIn
     ? esc(zt?.user?.username || '已登录账号')
@@ -574,7 +562,7 @@ export function renderSidebar(globalProjListEl, workspaceTreeEl) {
               <div class="ws-cwd" style="font-size:10px;">${esc(w.cwd)}</div>
               ${(w.projects || []).map((p) => `
                 <div class="proj-node ${isActiveNode && state.projId === p.id && Boolean(state.activePanel) ? 'selected-proj' : ''}" style="margin-top:4px;padding:4px 6px;">
-                  <button type="button" class="proj-row remote-proj-row" data-select-remote-proj="${esc(p.id)}" data-remote-node-id="${esc(n.nodeId)}" data-remote-explicit-key="${esc((p.agents || []).find((x) => x.role === 'explicit' || x.role === 'ceo')?.key || p.agents?.[0]?.key || '')}" style="width:100%;background:none;border:none;color:inherit;text-align:left;cursor:pointer;padding:2px 0;font-size:11.5px;font-weight:600;margin-bottom:2px;">${esc(p.name)}</button>
+                  <button type="button" class="proj-row remote-proj-row" data-select-remote-proj="${esc(p.id)}" data-remote-node-id="${esc(n.nodeId)}" data-remote-explicit-key="${esc((p.agents || []).find((x) => isUserFacingAgent(x))?.key || p.agents?.[0]?.key || '')}" style="width:100%;background:none;border:none;color:inherit;text-align:left;cursor:pointer;padding:2px 0;font-size:11.5px;font-weight:600;margin-bottom:2px;">${esc(p.name)}</button>
                   ${(p.agents || []).map((a) => renderRemoteAgentWithTasks(a, p.id, 'workspace')).join('')}
                 </div>
               `).join('')}

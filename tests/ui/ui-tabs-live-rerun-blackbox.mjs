@@ -162,22 +162,22 @@ try {
 
   // Create a real project workspace & tasks via real backend APIs for Project Center accuracy & cross-agent checks
   const setupProject = await page.evaluate(async (wsRoot) => {
-    const wsRes = await fetch('/api/workspaces', {
+    const wsRes = await fetch('/api/op/workspace/new', {
       method: 'POST',
       headers: { 'content-type': 'application/json' },
-      body: JSON.stringify({ name: 'E2E-Center', cwd: wsRoot }),
+      body: JSON.stringify({ op: 'create', name: 'E2E-Center', cwd: wsRoot }),
     });
-    if (!wsRes.ok) throw new Error(`POST /api/workspaces failed: ${wsRes.status}`);
+    if (!wsRes.ok) throw new Error(`POST /api/op/workspace/new failed: ${wsRes.status}`);
     const wsJson = await wsRes.json();
     const projId = wsJson.workspace.projects[0].id;
     const explicitKey = `${projId}:explicit`;
 
-    const bugRes = await fetch('/api/bugs', {
+    const bugRes = await fetch('/api/op/bug/new', {
       method: 'POST',
       headers: { 'content-type': 'application/json' },
-      body: JSON.stringify({ projectId: projId, kind: 'feature', title: 'E2E Feature', description: 'Project Center E2E feature' }),
+      body: JSON.stringify({ op: 'create', projectId: projId, kind: 'feature', title: 'E2E Feature', description: 'Project Center E2E feature' }),
     });
-    if (!bugRes.ok) throw new Error(`POST /api/bugs failed: ${bugRes.status}`);
+    if (!bugRes.ok) throw new Error(`POST /api/op/bug/new failed: ${bugRes.status}`);
     const bugJson = await bugRes.json();
     const bugId = bugJson.bug?.bugId || bugJson.bugId;
 
@@ -696,7 +696,7 @@ try {
   await page.waitForTimeout(250);
 
   const overviewCheck = await page.evaluate(async (pid) => {
-    const res = await fetch(`/api/projects/${encodeURIComponent(pid)}/center`);
+    const res = await fetch(`/api/query/project/center?id=${encodeURIComponent(pid)}`);
     const center = await res.json();
     const activeSectionText = document.querySelector('.pc-overview')?.textContent || '';
     const histSection = document.querySelector('.pc-overview details');
@@ -831,7 +831,7 @@ try {
   await page.locator('#pc-tabs-row button.tool-tab[data-panel="overview"]').click();
   await page.locator('.pc-overview details').waitFor({ timeout: 8000 });
   const idleOverviewCheck = await page.evaluate(async (pid) => {
-    const res = await fetch(`/api/projects/${encodeURIComponent(pid)}/center`);
+    const res = await fetch(`/api/query/project/center?id=${encodeURIComponent(pid)}`);
     const center = await res.json();
     return {
       workGoals: (center.overview?.workGoals || []).length,

@@ -10,7 +10,7 @@ pub mod node_proxy;
 mod routes;
 
 use axum::middleware;
-use axum::routing::{any, get, patch, post, put};
+use axum::routing::{any, get, post, put};
 use axum::Router;
 use ha_runtime::KernelRuntime;
 use std::path::PathBuf;
@@ -90,13 +90,11 @@ pub static HTTP_PROTOCOL_ROUTE_TABLE: &[HttpRouteRow] = &[
     http_route("/api/daemon/update/status", "auth_middleware_readonly", || get(node_proxy::get_daemon_update_status)),
     http_route("/api/daemon/update/stage", "daemon_ota_stage_gate", || post(node_proxy::post_daemon_update_stage)),
     http_route("/api/daemon/update/notify", "daemon_ota_stage_gate", || post(node_proxy::post_daemon_update_notify)),
-    http_route("/api/daemon/update/apply-restart", "human_ui_only", || post(node_proxy::post_daemon_update_apply_restart)),
     http_route("/api/daemon/update/pull", "daemon_ota_stage_gate", || post(node_proxy::post_daemon_update_pull)),
     http_route("/api/daemon/upgrade", "daemon_ota_stage_gate", || post(node_proxy::post_daemon_upgrade)),
     // Cluster, QQBot, Patrol & Browser external/canvas endpoints
     http_route("/api/cluster/envelope", "cluster_lease_fence", || post(routes::api::post_cluster_envelope)),
     http_route("/api/cluster/provider-error", "cluster_peer_gate", || post(routes::api::post_cluster_provider_error)),
-    http_route("/api/qqbot/send", "configured_channel_only", || post(routes::api::post_qqbot_send)),
     http_route("/api/qqbot/inbound", "qqbot_pairing_gate", || post(routes::api::post_qqbot_inbound)),
     http_route("/api/patrol/{project_id}/receive", "project_scoped", || post(routes::api::post_patrol_project_receive)),
     http_route("/api/patrol/events", "patrol_pool_gate", || get(routes::api::get_patrol_events).post(routes::api::post_patrol_event)),
@@ -110,10 +108,8 @@ pub static HTTP_PROTOCOL_ROUTE_TABLE: &[HttpRouteRow] = &[
     http_route("/api/liveness", "public_health_probe", || get(routes::api::liveness)),
     http_route("/api/state/snapshot", "auth_middleware_readonly", || get(routes::api::get_state_snapshot)),
     http_route("/api/runtime/status", "auth_middleware_readonly", || get(routes::api::runtime_status)),
-    http_route("/api/dashboard", "auth_middleware_readonly", || get(routes::api::runtime_status)),
     http_route("/api/events", "auth_middleware_readonly", || get(routes::api::sse_events)),
-    http_route("/api/providers", "human_ui_or_readonly_gate", || get(routes::api::get_providers).post(routes::api::post_provider)),
-    http_route("/api/providers/defaults", "human_ui_only", || post(routes::api::post_provider_defaults)),
+    http_route("/api/providers", "auth_middleware_readonly", || get(routes::api::get_providers)),
     http_route("/api/providers/health", "auth_middleware_readonly", || get(routes::api::get_providers_health)),
     http_route("/api/stats/usage", "auth_middleware_readonly", || get(routes::api::get_usage_stats)),
     http_route("/api/system/metrics", "auth_middleware_readonly", || get(routes::api::get_system_metrics)),
@@ -128,16 +124,9 @@ pub static HTTP_PROTOCOL_ROUTE_TABLE: &[HttpRouteRow] = &[
     }),
     http_route("/api/system/policy-audit", "auth_middleware_readonly", || get(routes::api::get_system_policy_audit)),
     http_route("/api/projects/{project_id}/policy-table", "explicit_or_ceo_policy", || put(routes::api::put_project_policy_table)),
-    http_route("/api/projects/{project_id}/center", "auth_middleware_readonly", || get(routes::api::get_project_center)),
-    http_route("/api/projects/{project_id}/swarm-board", "human_ui_or_readonly_gate", || {
-        get(routes::api::get_project_swarm_board).post(routes::api::post_project_swarm_board)
-    }),
-    http_route("/api/system/power-mode", "human_ui_only", || put(routes::api::put_system_power_mode)),
+    http_route("/api/projects/{project_id}/swarm-board", "auth_middleware_readonly", || get(routes::api::get_project_swarm_board)),
     http_route("/api/safety-guard", "human_only_law", || get(routes::api::get_safety_guard).put(routes::api::put_safety_guard)),
-    http_route("/api/workspaces", "workspace_registry_gate", || get(routes::api::get_workspaces).post(routes::api::post_workspace)),
-    http_route("/api/workspaces/{id}", "human_ui_only", || patch(routes::api::patch_workspace).delete(routes::api::delete_workspace)),
-    http_route("/api/workspaces/{id}/projects", "human_ui_only", || post(routes::api::post_workspace_project)),
-    http_route("/api/projects/{id}", "human_ui_only", || patch(routes::api::patch_project).delete(routes::api::delete_project)),
+    http_route("/api/workspaces", "workspace_registry_gate", || get(routes::api::get_workspaces)),
     // Agents, Memory, Bugs, Designs & Tasks core contract endpoints
     http_route("/api/agents/{key}/state", "auth_middleware_readonly", || get(routes::api::get_agent_state)),
     http_route("/api/agents/{key}/debug-context", "auth_middleware_readonly", || get(routes::api::get_agent_debug_context)),
@@ -148,8 +137,7 @@ pub static HTTP_PROTOCOL_ROUTE_TABLE: &[HttpRouteRow] = &[
             .with_state(st.runtime.approval_inbox_query_handle())
     }),
     http_route("/api/memory/pending", "auth_middleware_readonly", || get(routes::api::get_memory_pending)),
-    http_route("/api/memory/rejection-reflection/flush", "human_only_law", || post(routes::api::post_memory_rejection_reflection_flush)),
-    http_route("/api/bugs", "project_scoped", || get(routes::api::get_bugs).post(routes::api::post_bug)),
+    http_route("/api/bugs", "project_scoped", || get(routes::api::get_bugs)),
     http_route("/api/designs/{design_id}/document", "auth_middleware_readonly", || get(routes::api::get_design_document)),
     http_route("/api/tasks", "external_explicit_target_gate", || get(routes::api::list_tasks).post(routes::api::create_task)),
     http_route("/api/tasks/{id}", "auth_middleware_readonly", || get(routes::api::get_task)),
@@ -302,8 +290,8 @@ mod tests {
 
         // Workspace & Project CRUD
         let ws_res: Value = client
-            .post(format!("{base}/api/workspaces"))
-            .json(&json!({ "name": "Demo WS", "cwd": dir.display().to_string() }))
+            .post(format!("{base}/api/op/workspace/new"))
+            .json(&json!({ "op": "create", "name": "Demo WS", "cwd": dir.display().to_string() }))
             .send()
             .await
             .unwrap()
@@ -312,8 +300,8 @@ mod tests {
             .unwrap();
         let ws_id = ws_res["workspace"]["id"].as_str().unwrap().to_string();
         let ws_patch: Value = client
-            .patch(format!("{base}/api/workspaces/{ws_id}"))
-            .json(&json!({ "name": "Renamed WS" }))
+            .post(format!("{base}/api/op/workspace/{ws_id}"))
+            .json(&json!({ "op": "update", "name": "Renamed WS" }))
             .send()
             .await
             .unwrap()
@@ -322,8 +310,8 @@ mod tests {
             .unwrap();
         assert_eq!(ws_patch["workspace"]["name"], "Renamed WS");
         let proj_res: Value = client
-            .post(format!("{base}/api/workspaces/{ws_id}/projects"))
-            .json(&json!({ "name": "Sub Proj" }))
+            .post(format!("{base}/api/op/workspace/{ws_id}"))
+            .json(&json!({ "op": "create_project", "name": "Sub Proj" }))
             .send()
             .await
             .unwrap()
@@ -332,8 +320,8 @@ mod tests {
             .unwrap();
         let proj_id = proj_res["id"].as_str().unwrap().to_string();
         let proj_patch: Value = client
-            .patch(format!("{base}/api/projects/{proj_id}"))
-            .json(&json!({ "name": "Renamed Proj" }))
+            .post(format!("{base}/api/op/project/{proj_id}"))
+            .json(&json!({ "op": "update", "name": "Renamed Proj" }))
             .send()
             .await
             .unwrap()
@@ -341,9 +329,19 @@ mod tests {
             .await
             .unwrap();
         assert_eq!(proj_patch["project"]["name"], "Renamed Proj");
-        let proj_del = client.delete(format!("{base}/api/projects/{proj_id}")).send().await.unwrap();
+        let proj_del = client
+            .post(format!("{base}/api/op/project/{proj_id}"))
+            .json(&json!({ "op": "delete" }))
+            .send()
+            .await
+            .unwrap();
         assert!(proj_del.status().is_success());
-        let ws_del = client.delete(format!("{base}/api/workspaces/{ws_id}")).send().await.unwrap();
+        let ws_del = client
+            .post(format!("{base}/api/op/workspace/{ws_id}"))
+            .json(&json!({ "op": "delete" }))
+            .send()
+            .await
+            .unwrap();
         assert!(ws_del.status().is_success());
 
         handle.abort();
@@ -561,8 +559,9 @@ mod tests {
 
         // 2. Hot-switch low-power mode on (max concurrency 1, memory soft limit 512MB, keep-alive preserved)
         let updated: Value = client
-            .put(format!("{base}/api/system/power-mode"))
+            .post(format!("{base}/api/op/system/local"))
             .json(&json!({
+                "op": "set_power_mode",
                 "enabled": true,
                 "maxConcurrentTasks": 1,
                 "memorySoftLimitMb": 512,
@@ -723,8 +722,8 @@ mod tests {
 
         // 4. Bug cache serves reads and invalidates immediately on write
         let b1: Value = client
-            .post(format!("{base}/api/bugs"))
-            .json(&json!({ "title": "cache invalidation check", "description": "desc" }))
+            .post(format!("{base}/api/op/bug/new"))
+            .json(&json!({ "op": "create", "title": "cache invalidation check", "description": "desc" }))
             .send()
             .await
             .unwrap()
@@ -785,7 +784,8 @@ mod tests {
         assert_eq!(st0["pendingUpdateReady"], false);
 
         let apply_empty = client
-            .post(format!("{base}/api/daemon/update/apply-restart"))
+            .post(format!("{base}/api/op/daemon/local"))
+            .json(&json!({ "op": "apply_update_restart" }))
             .send()
             .await
             .unwrap();

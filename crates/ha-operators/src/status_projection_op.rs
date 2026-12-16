@@ -1169,7 +1169,7 @@ pub const UI_SLICE_CONTRACTS_TABLE: &[UiSliceContractRow] = &[
     },
     UiSliceContractRow {
         key: "dashboard",
-        endpoint: "/api/dashboard",
+        endpoint: "/api/runtime/status",
         default_status_group: Some("active"),
         default_limit: Some(150),
         compact_single: None,

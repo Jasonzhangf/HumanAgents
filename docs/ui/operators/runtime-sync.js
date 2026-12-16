@@ -94,7 +94,11 @@ export function createRuntimeSyncController({
     if (!state.hasUnflushedMemoryRejections) return;
     state.hasUnflushedMemoryRejections = false;
     if (typeof navigator !== 'undefined' && typeof navigator.sendBeacon === 'function') {
-      navigator.sendBeacon(buildDaemonUrl('/api/memory/rejection-reflection/flush'));
+      const payload = new Blob(
+        [JSON.stringify({ op: 'flush_rejection_reflection' })],
+        { type: 'application/json' },
+      );
+      navigator.sendBeacon(buildDaemonUrl('/api/op/memory/global'), payload);
     } else {
       void apiClient.flushMemoryRejectionReflection();
     }

@@ -7,30 +7,12 @@
 import { apiClient } from '../api/client.js';
 import { state } from '../state/store.js';
 import { esc, formatOwnerLabel } from '../operators/task-tree.js';
-import { classifyApprovalItemKind } from '../operators/op-table.js';
+import { classifyApprovalItemKind, isTaskRunning } from '../operators/op-table.js';
 import { renderMarkdown } from '../operators/checkpoint-view.js';
 import { withPreservedScroll } from '../operators/scroll-preserve.js';
 import { deferIfEditing } from '../operators/render-guard.js';
-import { isTaskRunning } from '../operators/op-table.js';
 
 let inboxRenderSeq = 0;
-
-function extractOutsideWorkspacePath(reason) {
-  const txt = String(reason || '');
-  const markers = [
-    'sandbox: path outside workspace (approval required): ',
-    'sandbox: path outside workspace: ',
-  ];
-  for (const m of markers) {
-    const idx = txt.indexOf(m);
-    if (idx >= 0) {
-      const rest = txt.slice(idx + m.length).trim();
-      const firstLine = rest.split(/\r?\n/)[0].trim();
-      if (firstLine) return firstLine;
-    }
-  }
-  return '';
-}
 
 function classifyApprovalItem(item) {
   return classifyApprovalItemKind(item);
@@ -197,7 +179,10 @@ export async function renderApprovalInboxView(containerEl, forceRedraw = false) 
           const isPerm = cls === 'permission';
           const draft = getDraftForItem(item.taskId, hasOptions);
           const selectedIdx = hasOptions ? opts.indexOf(draft.selectedOption || '') : -1;
-          const grantedPath = isPerm ? extractOutsideWorkspacePath(item.reason) : '';
+          const matchedTask = (state.allTasks || []).find((t) => t.taskId === item.taskId) || null;
+          const grantedPath = isPerm
+            ? String(item.targetPath || matchedTask?.targetPath || '').trim()
+            : '';
           const roleBadge = item.subagentRoleLabel ? `<span class="subtle-btn" style="font-size:10.5px;padding:1px 6px;color:#93c5fd;">${esc(item.subagentRoleLabel)}</span>` : '';
 
           const scopeBanner = isPerm

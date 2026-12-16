@@ -6,6 +6,7 @@
 import { apiClient } from '../api/client.js';
 import { state } from '../state/store.js';
 import { esc } from '../operators/task-tree.js';
+import { resolveClusterRoleLabel } from '../operators/op-table.js';
 import { captureScrollState, restoreScrollState } from '../operators/scroll-preserve.js';
 
 let refreshTimer = null;
@@ -90,7 +91,7 @@ function renderNodeCard(node) {
   };
   const th = node.throttle || null;
   const isOnline = Boolean(node.online);
-  const roleLabel = node.role === 'active_ceo' ? '全局主节点' : '本地节点';
+  const roleLabel = resolveClusterRoleLabel(node);
   const lowPowerOn = Boolean(pm.enabled);
   const isThrottled = Boolean(th?.throttled);
   const showConfig = expandedNodeConfigId === node.nodeId;

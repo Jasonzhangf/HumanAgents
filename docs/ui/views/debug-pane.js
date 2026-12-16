@@ -23,8 +23,13 @@ import {
 } from '../operators/shell-tool.js';
 import { renderCheckpoint3LayerItem } from '../components/win-tree.js';
 import { formatTaskTrackingBadge } from '../components/status-badge.js';
-import { resolveDebugStatusClass, resolveDebugStatusLabel } from '../operators/op-table.js';
-import { isTaskCreated, isTaskLive } from '../operators/op-table.js';
+import {
+  isTaskCreated,
+  isTaskLive,
+  resolveAgentRoleShortLabel,
+  resolveDebugStatusClass,
+  resolveDebugStatusLabel,
+} from '../operators/op-table.js';
 import { captureNavGuard, isNavGuardCurrent } from '../operators/ui-route-table.js';
 
 export function renderRegistryTree(key, value, openByDefault = false, depth = 0) {
@@ -63,14 +68,6 @@ function normalizeProjectAgents(p) {
     }
   }
   return base;
-}
-
-function roleLabelForAgent(a) {
-  if (a.role === 'ceo') return 'CEO';
-  if (a.role === 'explicit') return '显式';
-  if (a.role === 'implicit') return '隐式';
-  if (a.role === 'auditor') return '审计';
-  return '记忆';
 }
 
 function statusDotClass(status) {
@@ -136,7 +133,7 @@ function buildTopFolderTreeHtml(selectedAgentKey, selectedTaskId) {
           return `
             <details class="reg-node" data-fold-key="dbg-ag:${esc(a.key)}"${agentHasSel ? ' open' : ''}>
               <summary class="debug-tree-agent-sum">
-                <span class="debug-tree-agent-name">${esc(roleLabelForAgent(a))}</span>
+                <span class="debug-tree-agent-name">${esc(resolveAgentRoleShortLabel(a))}</span>
               </summary>
               <div class="reg-children">
                 ${allRow}

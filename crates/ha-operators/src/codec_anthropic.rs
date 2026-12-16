@@ -1,25 +1,7 @@
+use crate::codec_transport::{emit_encode_error, execute_encoded_http_sse, SseFrameSignal};
 use ha_types::{ModelEvent, ModelRequest, ProviderProtocol};
 use reqwest::Client;
-use crate::table_rows::ordered;
 use serde_json::Value;
-use std::time::{Duration, Instant};
-
-const ANTHROPIC_HTTP_ERROR_TEXT: &[(fn(&str) -> bool, fn(u16, &str) -> String)] = &[
-    (
-        |text| text.is_empty(),
-        |code, _| format!("Anthropic HTTP {code}"),
-    ),
-    (|_| true, |_, text| text.to_owned()),
-];
-
-fn anthropic_http_error_message(
-    rules: &[(fn(&str) -> bool, fn(u16, &str) -> String)],
-    code: u16,
-    text: &str,
-) -> String {
-    let rule = ordered(rules, |r| (r.0)(text)).expect("Anthropic error text table is total");
-    (rule.1)(code, text)
-}
 
 /// Independent Anthropic Messages API (`/v1/messages`) codec with ephemeral cache breakpoints,
 /// alternating tool_result merging, and base64 vision image support.
@@ -27,136 +9,38 @@ pub(crate) async fn anthropic_codec_op(
     client: &Client,
     req: &ModelRequest,
     first_response: crate::first_response_timeout_op::FirstResponseSignal,
-    mut on_event: impl FnMut(ModelEvent),
+    on_event: impl FnMut(ModelEvent),
 ) {
     let encoded = match crate::wasm_chips::wire_encode::encode_wire_request_wasm(req, None, None) {
         Ok(e) => e,
         Err(err) => {
-            on_event(ModelEvent::Error {
-                code: "provider.encode".into(),
-                message: err.to_string(),
-                retryable: false,
-            });
+            emit_encode_error(err, on_event);
             return;
         }
     };
-    let wire_to_internal = encoded.wire_to_internal_tools;
-    let url = encoded.url;
-    let body_bytes = encoded.body.get().as_bytes().to_vec();
-    let header_timeout = Duration::from_millis(req.endpoint.timeout_ms.unwrap_or(120_000));
-    let mut builder = client.post(&url);
-    for (hk, hv) in &encoded.headers {
-        builder = builder.header(hk, hv);
-    }
-    // Do not set reqwest total-request `.timeout(...)` on SSE streams; guard headers + per-chunk idle separately.
-    if !req.stream {
-        builder = builder.timeout(header_timeout);
-    }
-
-    let resp = match tokio::time::timeout(header_timeout, builder.body(body_bytes).send()).await {
-        Ok(Ok(r)) => r,
-        Ok(Err(err)) => {
-            let (code, retryable) = crate::fsm::classify_http_send_error(err.is_builder(), err.is_timeout());
-            on_event(ModelEvent::Error {
-                code: code.into(),
-                message: err.to_string(),
-                retryable,
-            });
-            return;
-        }
-        Err(_) => {
-            on_event(ModelEvent::Error {
-                code: "provider.header_timeout".into(),
-                message: format!(
-                    "Anthropic HTTP header timeout after {}ms before response started",
-                    header_timeout.as_millis()
-                ),
-                retryable: true,
-            });
-            return;
-        }
-    };
-
-    let status = resp.status();
-    if !status.is_success() {
-        let code = status.as_u16();
-        let text = resp.text().await.unwrap_or_default();
-        on_event(ModelEvent::Error {
-            code: format!("provider.{code}"),
-            message: anthropic_http_error_message(ANTHROPIC_HTTP_ERROR_TEXT, code, &text),
-            retryable: crate::fsm::error_fsm_op::classify_http_status_retryable(code),
-        });
-        return;
-    }
-
-    let content_type = resp
-        .headers()
-        .get("content-type")
-        .and_then(|v| v.to_str().ok())
-        .unwrap_or("")
-        .to_string();
-
-    if !content_type.contains("text/event-stream") {
-        let result = match resp.text().await {
-            Ok(raw_body) => match serde_json::value::RawValue::from_string(raw_body) {
-                Ok(raw_json) => crate::wasm_chips::sse_decode::decode_raw_json_response_via_wasm(
-                    ProviderProtocol::Anthropic,
-                    &req.endpoint.model,
-                    &raw_json,
-                    &wire_to_internal,
-                ),
-                Err(e) => Err(crate::wasm_chips::sse_decode::invalid(e.to_string())),
-            },
-            Err(e) => Err(crate::wasm_chips::sse_decode::invalid(e.to_string())),
-        };
-        match result {
-            Ok(events) => events.into_iter().for_each(on_event),
-            Err(err) => crate::emit_error(err, on_event),
-        }
-        return;
-    }
-
-    let started = Instant::now();
-    let mut lines: Vec<String> = Vec::new();
-    let mut emitted_first_token = false;
-    let result = crate::read_sse(
-        resp,
+    execute_encoded_http_sse(
+        client,
         req,
+        encoded,
+        ProviderProtocol::Anthropic,
+        "Anthropic",
         &first_response,
-        |raw| {
-            let mut out = Vec::new();
-            if let Ok(evt) = serde_json::from_str::<Value>(raw) {
-                if evt.get("type").and_then(Value::as_str) == Some("ping") {
-                    first_response.heartbeat();
-                } else if raw_anthropic_event_is_first_response(&evt) {
-                    first_response.notify();
-                    if !emitted_first_token {
-                        emitted_first_token = true;
-                        out.push(ModelEvent::FirstToken);
-                    }
-                }
-            }
-            lines.push(raw.to_string());
-            Ok(out)
-        },
-        &mut on_event,
+        classify_anthropic_sse_frame,
+        on_event,
     )
-    .await
-    .and_then(|_| {
-        let dur = started.elapsed().as_millis() as u64;
-        let decoded = crate::wasm_chips::sse_decode::decode_sse_batch_wasm(
-            ProviderProtocol::Anthropic,
-            &req.endpoint.model,
-            &lines,
-            &wire_to_internal,
-            dur,
-            Some(dur),
-        )?;
-        Ok(crate::wasm_chips::sse_decode::decoded_to_model_events(decoded))
-    });
-    match result {
-        Ok(events) => events.into_iter().for_each(&mut on_event),
-        Err(err) => crate::emit_error(err, on_event),
+    .await;
+}
+
+fn classify_anthropic_sse_frame(raw: &str) -> SseFrameSignal {
+    let Ok(evt) = serde_json::from_str::<Value>(raw) else {
+        return SseFrameSignal::None;
+    };
+    if evt.get("type").and_then(Value::as_str) == Some("ping") {
+        SseFrameSignal::Heartbeat
+    } else if raw_anthropic_event_is_first_response(&evt) {
+        SseFrameSignal::FirstResponse
+    } else {
+        SseFrameSignal::None
     }
 }
 
@@ -245,23 +129,6 @@ mod codec_anthropic_http_error_tests {
         tokio::time::timeout(std::time::Duration::from_secs(5), server).await.unwrap().unwrap();
         assert_eq!(events.len(), 1);
         events.pop().unwrap()
-    }
-
-    #[test]
-    fn changing_only_the_rule_generator_changes_the_same_input_result() {
-        let body = " {\"error\":\"provider error body\"}\n";
-        let original = anthropic_http_error_message(ANTHROPIC_HTTP_ERROR_TEXT, 429, body);
-        let changed_rules: &[(fn(&str) -> bool, fn(u16, &str) -> String)] = &[(
-            |_| true,
-            |code, text| format!("rule {code}: {text}"),
-        )];
-        let changed = anthropic_http_error_message(changed_rules, 429, body);
-        assert_eq!(original, body);
-        assert_ne!(changed, original);
-        assert_eq!(
-            changed,
-            "rule 429:  {\"error\":\"provider error body\"}\n"
-        );
     }
 
     #[tokio::test]

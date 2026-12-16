@@ -135,7 +135,6 @@ source_paths:
 | human | http_ui | ticket.audit | allow | human_ui_only | crates/ha-server/src/routes/resource_op.rs:1 |
 | human | http_ui | bug.reopen | allow | reason_required | crates/ha-server/src/routes/resource_op.rs:1 |
 | human | http_ui | bug.review | allow | human_ui_only | crates/ha-server/src/routes/resource_op.rs:1 |
-| human | http_ui | bug.audit | allow | human_ui_only | crates/ha-server/src/routes/resource_op.rs:1 |
 | human | http_ui | bug.dispatch_ticket | allow | human_ui_only | crates/ha-server/src/routes/resource_op.rs:1 |
 | human | http_ui | bug.dispatch_batch | allow | human_ui_only | crates/ha-server/src/routes/resource_op.rs:1 |
 | human | http_ui | bug.update | allow | status_valid_only | crates/ha-server/src/routes/resource_op.rs:1 |

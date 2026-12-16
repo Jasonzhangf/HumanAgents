@@ -158,45 +158,23 @@ async fn execute_single_swarm_spawn(ctx: KernelToolCtx<'_>) -> Result<Value, Str
                 &ctx.call.call_id,
             );
             ctx.rt
-                .record_task_input_with_event_id(
-                    &plan.live_task_id,
-                    &plan.coalesced_text,
-                    "swarm_send",
-                    None,
-                    &[],
-                    false,
-                    Some(&ev_id),
-                )
+                .deliver_and_wake_task(crate::task_lifecycle::SessionDeliveryRequest {
+                    task_id: &plan.live_task_id,
+                    title: "",
+                    directive: &plan.coalesced_text,
+                    formatted_text: Some(&plan.coalesced_text),
+                    raw_user_text: None,
+                    ticket_id: None,
+                    images: &[],
+                    banner_tag: "",
+                    reopen_reason: "",
+                    input_source: "swarm_send",
+                    delivery_event_id: Some(&ev_id),
+                    wake_mode: crate::task_lifecycle::SessionDeliveryWakeMode::ActorLifecycle {
+                        actor_id: ctx.holder,
+                    },
+                })
                 .map_err(|e| e.to_string())?;
-            if let Some(rebuilt) = ctx.rt.store.rebuild_task_snapshot(&plan.live_task_id) {
-                ctx.rt.cache_task_snapshot(&plan.live_task_id, rebuilt);
-            }
-            if let Some(live_proj) = ctx.rt.get_task(&plan.live_task_id) {
-                let s = &live_proj.snapshot;
-                if s.status == ha_types::TaskStatus::Running {
-                    if !ctx.rt.defer_requeue_if_active(&plan.live_task_id) {
-                        ctx.rt
-                            .ensure_delivery_queued(&plan.live_task_id)
-                            .map_err(|e| e.to_string())?;
-                    }
-                } else if s.status == ha_types::TaskStatus::Created {
-                    ctx.rt
-                        .ensure_delivery_queued(&plan.live_task_id)
-                        .map_err(|e| e.to_string())?;
-                } else if s.status == ha_types::TaskStatus::Queued {
-                    ctx.rt.drain_queue();
-                } else if s.pending_approval.is_none() {
-                    if s.status.is_terminal() {
-                        ctx.rt
-                            .reopen_task_by_actor(&plan.live_task_id, ctx.holder)
-                            .map_err(|e| e.to_string())?;
-                    } else {
-                        ctx.rt
-                            .resume_task_by_actor(&plan.live_task_id, ctx.holder)
-                            .map_err(|e| e.to_string())?;
-                    }
-                }
-            }
             Ok(json!({
                 "ok": true,
                 "reused": true,

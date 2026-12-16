@@ -1037,7 +1037,7 @@ fn op_config_set_playground((st, _, body): ResourceOpCall) -> ResourceOpOutcome 
 
 fn op_fs_open((st, _, body): ResourceOpCall) -> ResourceOpOutcome {
     let raw_path = opt_str(&body, "path").unwrap_or("");
-    let Some(resolved) = super::system::resolve_doc_path_in_workspaces(&st, raw_path, opt_str(&body, "cwd")) else {
+    let Some(resolved) = st.runtime.resolve_doc_path_in_workspaces(raw_path, opt_str(&body, "cwd")) else {
         return sync_resp(Json(json!({ "ok": false, "error": format!("未找到文档：{raw_path}") })).into_response());
     };
     let launcher = if cfg!(target_os = "macos") { "open" } else { "xdg-open" };
@@ -1076,8 +1076,61 @@ fn op_zterm_logout((st, _id, _body): ResourceOpCall) -> ResourceOpOutcome {
     })
 }
 
+#[derive(serde::Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct ProviderDefaultsReq {
+    default_provider: Option<String>,
+    default_model: Option<String>,
+    #[serde(default)]
+    subagent_defaults: std::collections::BTreeMap<String, ha_config::SubagentDefaultConfig>,
+}
+
+#[derive(serde::Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct CreateWorkspaceBody {
+    #[serde(default)]
+    name: String,
+    cwd: String,
+    #[serde(default)]
+    machine_id: Option<String>,
+    #[serde(default)]
+    machine_name: Option<String>,
+    #[serde(default)]
+    workspace_id: Option<String>,
+    #[serde(default)]
+    project_id: Option<String>,
+    #[serde(default)]
+    project_name: Option<String>,
+    #[serde(default)]
+    create_if_missing: bool,
+}
+
+#[derive(serde::Deserialize)]
+struct UpdateWorkspaceBody {
+    name: Option<String>,
+    cwd: Option<String>,
+}
+
+#[derive(serde::Deserialize, Default)]
+struct CreateProjectBody {
+    #[serde(default)]
+    name: String,
+}
+
+#[derive(serde::Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct UpdateProjectBody {
+    name: Option<String>,
+    cwd: Option<String>,
+    auto_audit_enabled: Option<bool>,
+    auto_audit_bug_threshold: Option<usize>,
+    auto_dispatch_bugs_enabled: Option<bool>,
+    auto_dispatch_idle_threshold: Option<usize>,
+    auto_dispatch_cooldown_secs: Option<u64>,
+}
+
 fn op_daemon_apply_update_restart((st, _id, body): ResourceOpCall) -> ResourceOpOutcome {
-    async_op(crate::node_proxy::post_daemon_update_apply_restart(State(st), Some(Json(body))))
+    async_op(crate::node_proxy::apply_daemon_update_restart(st, body))
 }
 
 fn op_provider_upsert((st, _, body): ResourceOpCall) -> ResourceOpOutcome {
@@ -1089,86 +1142,191 @@ fn op_provider_upsert((st, _, body): ResourceOpCall) -> ResourceOpOutcome {
 
 fn op_provider_set_defaults((st, _id, body): ResourceOpCall) -> ResourceOpOutcome {
     async_op(async move {
-        let req: super::providers::ProviderDefaultsReq = match parse_body(&body) {
+        let req: ProviderDefaultsReq = match parse_body(&body) {
             Ok(r) => r,
             Err(e) => return super::json_ok_or_bad_request::<String>(Err(e)),
         };
-        super::providers::post_provider_defaults(State(st), Json(req)).await
+        let warnings = match st
+            .runtime
+            .validate_provider_routing_with_probe(
+                req.default_provider.as_deref(),
+                &req.subagent_defaults,
+            )
+            .await
+        {
+            Ok(w) => w,
+            Err(e) => return super::json_ok_or_bad_request::<String>(Err(e.to_string())),
+        };
+        match st.runtime.update_provider_defaults(
+            req.default_provider,
+            req.default_model,
+            req.subagent_defaults,
+        ) {
+            Ok(mut view) => {
+                if !warnings.is_empty() {
+                    if let Some(obj) = view.as_object_mut() {
+                        obj.insert("warnings".into(), json!(warnings));
+                    }
+                }
+                super::json_ok_or_bad_request::<String>(Ok(view))
+            }
+            Err(e) => super::json_ok_or_bad_request::<String>(Err(e.to_string())),
+        }
     })
 }
 
 fn op_workspace_create((st, _id, body): ResourceOpCall) -> ResourceOpOutcome {
-    async_op(async move {
-        let req: super::system::CreateWorkspaceBody = match parse_body(&body) {
-            Ok(r) => r,
-            Err(e) => return super::json_ok_or_bad_request::<String>(Err(e)),
-        };
-        super::system::post_workspace(State(st), Json(req)).await
-    })
+    sync_ok((|| -> Result<Value, String> {
+        let req: CreateWorkspaceBody = parse_body(&body)?;
+        let cwd = req.cwd.trim();
+        if cwd.is_empty() {
+            return Err("workspace cwd is required".to_string());
+        }
+        let has_sync_fields = req.workspace_id.is_some()
+            || req.project_id.is_some()
+            || req.project_name.is_some()
+            || req.create_if_missing;
+        if req.machine_id.is_none() && has_sync_fields {
+            let ws = st
+                .runtime
+                .upsert_synced_workspace(
+                    req.workspace_id.as_deref(),
+                    &req.name,
+                    cwd,
+                    req.project_id.as_deref(),
+                    req.project_name.as_deref(),
+                    req.create_if_missing,
+                )
+                .map_err(err_str)?;
+            return Ok(json!({ "workspace": ws }));
+        }
+        let ws = st
+            .runtime
+            .create_workspace_with_machine(&req.name, cwd, req.machine_id, req.machine_name);
+        st.runtime.broadcast_update(
+            "workspaces.updated",
+            json!({ "workspaceId": ws.id, "machineId": ws.machine_id }),
+        );
+        Ok(json!({ "workspace": ws }))
+    })())
 }
 
 fn op_workspace_update((st, id, body): ResourceOpCall) -> ResourceOpOutcome {
-    async_op(async move {
-        let req: super::system::UpdateWorkspaceBody = match parse_body(&body) {
-            Ok(r) => r,
-            Err(e) => return super::json_ok_or_bad_request::<String>(Err(e)),
-        };
-        super::system::patch_workspace(State(st), AxumPath(id), Json(req)).await
-    })
+    sync_ok((|| -> Result<Value, String> {
+        let req: UpdateWorkspaceBody = parse_body(&body)?;
+        let ws = st
+            .runtime
+            .update_workspace(&id, req.name.as_deref(), req.cwd.as_deref())
+            .map_err(err_str)?;
+        Ok(json!({ "workspace": ws }))
+    })())
 }
 
 fn op_workspace_delete((st, id, _body): ResourceOpCall) -> ResourceOpOutcome {
-    async_op(async move { super::system::delete_workspace(State(st), AxumPath(id)).await })
+    sync_ok(
+        st.runtime
+            .delete_workspace(&id)
+            .map(|()| json!({ "deleted": true, "id": id }))
+            .map_err(err_str),
+    )
 }
 
 fn op_workspace_create_project((st, id, body): ResourceOpCall) -> ResourceOpOutcome {
-    async_op(async move {
-        let req: super::system::CreateProjectBody = match parse_body(&body) {
-            Ok(r) => r,
-            Err(e) => return super::json_ok_or_bad_request::<String>(Err(e)),
-        };
-        super::system::post_workspace_project(State(st), AxumPath(id), Json(req)).await
-    })
+    sync_ok((|| -> Result<Value, String> {
+        let req: CreateProjectBody = parse_body(&body)?;
+        let p = st.runtime.create_project(&id, &req.name).map_err(err_str)?;
+        Ok(json!(p))
+    })())
 }
 
 fn op_project_update((st, id, body): ResourceOpCall) -> ResourceOpOutcome {
-    async_op(async move {
-        let req: super::system::UpdateProjectBody = match parse_body(&body) {
-            Ok(r) => r,
-            Err(e) => return super::json_ok_or_bad_request::<String>(Err(e)),
-        };
-        super::system::patch_project(State(st), AxumPath(id), Json(req)).await
-    })
+    sync_ok((|| -> Result<Value, String> {
+        let req: UpdateProjectBody = parse_body(&body)?;
+        let (p, auto_status) = st
+            .runtime
+            .update_project_and_reconcile_automation(
+                &id,
+                req.name.as_deref(),
+                req.cwd.as_deref(),
+                req.auto_audit_enabled,
+                req.auto_audit_bug_threshold,
+                req.auto_dispatch_bugs_enabled,
+                req.auto_dispatch_idle_threshold,
+                req.auto_dispatch_cooldown_secs,
+            )
+            .map_err(err_str)?;
+        Ok(json!({
+            "ok": true,
+            "project": p,
+            "autoDispatchStatus": auto_status,
+        }))
+    })())
 }
 
 fn op_project_delete((st, id, _body): ResourceOpCall) -> ResourceOpOutcome {
-    async_op(async move { super::system::delete_project(State(st), AxumPath(id)).await })
+    sync_ok(
+        st.runtime
+            .delete_project(&id)
+            .map(|()| json!({ "deleted": true, "id": id }))
+            .map_err(err_str),
+    )
 }
 
 fn op_bug_create_http((st, _id, body): ResourceOpCall) -> ResourceOpOutcome {
-    async_op(async move { super::tickets_bugs::post_bug(State(st), Json(body)).await })
+    let pid = opt_str(&body, "projectId");
+    let kind = opt_str(&body, "kind")
+        .map(ha_types::BugKind::parse_loose)
+        .unwrap_or(ha_types::BugKind::Bug);
+    let title = opt_str(&body, "title").unwrap_or("");
+    let description = opt_str(&body, "description").unwrap_or("");
+    let severity = opt_str(&body, "severity");
+    let source = opt_str(&body, "source").or(Some("user"));
+    let tags = str_vec(&body, "tags");
+    let evidence = str_vec(&body, "evidence");
+    sync_ok(
+        st.runtime
+            .create_bug(pid, kind, title, description, severity, source, tags, evidence, "user")
+            .map(|bug| json!({ "ok": true, "bug": ha_operators::fsm::project_bug_with_ops(&bug) }))
+            .map_err(err_str),
+    )
 }
 
 fn op_memory_flush_rejection_reflection((st, _id, _body): ResourceOpCall) -> ResourceOpOutcome {
-    async_op(async move {
-        super::memory::post_memory_rejection_reflection_flush(State(st))
-            .await
-            .into_response()
-    })
+    let task_id = st.runtime.trigger_rejection_habit_reflection();
+    sync_resp(
+        Json(json!({
+            "ok": true,
+            "triggered": task_id.is_some(),
+            "taskId": task_id,
+        }))
+        .into_response(),
+    )
 }
 
 fn op_qqbot_send_http((st, _id, body): ResourceOpCall) -> ResourceOpOutcome {
-    async_op(async move { super::patrol_cluster::post_qqbot_send(State(st), Json(body)).await })
+    async_op(async move {
+        let text = opt_str(&body, "text");
+        let image_path = opt_str(&body, "imagePath");
+        let file_path = opt_str(&body, "filePath");
+        let file_name = opt_str(&body, "fileName");
+        super::json_ok_or_bad_request(
+            st.runtime
+                .qqbot_send(text, image_path, file_path, file_name)
+                .await,
+        )
+    })
 }
 
 fn op_system_set_power_mode((st, _id, body): ResourceOpCall) -> ResourceOpOutcome {
-    async_op(async move {
-        let cfg: ha_operators::system_metrics_op::PowerModeConfig = match parse_body(&body) {
-            Ok(r) => r,
-            Err(e) => return super::json_ok_or_bad_request::<String>(Err(e)),
-        };
-        super::system::put_system_power_mode(State(st), Json(cfg)).await
-    })
+    sync_ok((|| -> Result<Value, String> {
+        let cfg: ha_operators::system_metrics_op::PowerModeConfig = parse_body(&body)?;
+        let (power_mode, throttle) = st.runtime.update_power_mode(cfg)?;
+        Ok(json!({
+            "ok": true,
+            "powerMode": power_mode,
+            "throttle": throttle,
+        }))
+    })())
 }
 
 // @table:routes protocol=http_resource_op module=http_api
@@ -1196,7 +1354,6 @@ pub const RESOURCE_OP_CATALOG_ROWS: &[Operation<ResourceOpCall, ResourceOpOutcom
     op_row("ticket.audit", "Ticket", None, "human_ui_only", op_ticket_audit),
     op_row("bug.reopen", "Bug", None, "reason_required", op_bug_reopen),
     op_row("bug.review", "Bug", None, "human_ui_only", op_bug_review),
-    op_row("bug.audit", "Bug", None, "human_ui_only", op_bug_review),
     op_row("bug.dispatch_ticket", "Bug", None, "human_ui_only", op_bug_dispatch_ticket),
     op_row("bug.dispatch_batch", "Bug", None, "human_ui_only", op_bug_dispatch_batch),
     op_row("bug.update", "Bug", None, "status_valid_only", op_bug_update),

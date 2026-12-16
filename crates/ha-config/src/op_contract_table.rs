@@ -1118,7 +1118,6 @@ pub const HTTP_UI_OP_CONTRACT_TABLE: &[HttpUiOpContractRow] = &[
         ],
     ),
     http_op("bug.review", "human_ui_only", &[opt("focus", Str, "")]),
-    http_op("bug.audit", "human_ui_only", &[opt("focus", Str, "")]),
     http_op(
         "bug.dispatch_ticket",
         "human_ui_only",

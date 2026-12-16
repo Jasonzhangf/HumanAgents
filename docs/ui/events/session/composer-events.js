@@ -8,7 +8,7 @@ import { state, findCurrentSelection } from '../../state/store.js';
 import { esc } from '../../operators/task-tree.js';
 import { bindActionTable } from '../../operators/dom-action-table.js';
 import { openImageLightbox } from './task-action-events.js';
-import { isTaskLive } from '../../operators/op-table.js';
+import { isTaskLive, isUserFacingAgent } from '../../operators/op-table.js';
 import { runUiEffect } from '../../operators/ui-effect-table.js';
 import { clearComposerTargetRef, renderComposerTargetRef } from '../../views/session/composer-bar.js';
 import {
@@ -279,7 +279,6 @@ export function createComposerEvents(ctx) {
     const parts = clean.split('/').filter(Boolean);
     return parts.length > 0 ? parts[parts.length - 1] : clean;
   };
-  const isUserFacingAgent = (agent) => Boolean(agent && (agent.role === 'explicit' || agent.role === 'ceo'));
 
   function renderPathsBar() {
     if (!pathsBarEl) return;

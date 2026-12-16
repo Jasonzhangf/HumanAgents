@@ -581,9 +581,9 @@ async fn project_center_api_projects_overview_board_members_graph_and_strict_nee
     let client = reqwest::Client::new();
     let base = format!("http://{addr}");
 
-    // Verify GET /api/projects/{project_id}/center
+    // Verify GET /api/query/project/center
     let center: Value = client
-        .get(format!("{base}/api/projects/{proj_id}/center"))
+        .get(format!("{base}/api/query/project/center?id={proj_id}"))
         .send()
         .await
         .unwrap()
@@ -785,10 +785,10 @@ async fn project_center_api_projects_overview_board_members_graph_and_strict_nee
         "closed+stopped historical task must NOT show waitingReason"
     );
 
-    // Verify ?rootTaskId= scoping & /api/query/project/center parity
+    // Verify ?rootTaskId= scoping & /api/query/project/center
     let scoped: Value = client
         .get(format!(
-            "{base}/api/projects/{proj_id}/center?rootTaskId={}",
+            "{base}/api/query/project/center?id={proj_id}&rootTaskId={}",
             root_task.task_id
         ))
         .send()
@@ -960,7 +960,7 @@ async fn idle_project_reports_empty_work_goals_and_dynamic_leader_override_unifi
         let _ = axum::serve(listener, app).await;
     });
     let center: Value = reqwest::Client::new()
-        .get(format!("http://{addr}/api/projects/{proj_id}/center"))
+        .get(format!("http://{addr}/api/query/project/center?id={proj_id}"))
         .send()
         .await
         .unwrap()
@@ -1068,10 +1068,11 @@ async fn project_center_swarm_board_endpoints_and_task_switch_model_work_end_to_
         .iter()
         .any(|v| v == &worker.task_id));
 
-    // 2. POST /api/projects/{id}/swarm-board parses Screenshot: visual timeline
+    // 2. POST /api/op/project/{id} op=swarm_post parses Screenshot: visual timeline
     let rest_post_res = client
-        .post(format!("http://{addr}/api/projects/{proj_id}/swarm-board"))
+        .post(format!("http://{addr}/api/op/project/{proj_id}"))
         .json(&json!({
+            "op": "swarm_post",
             "rootTaskId": root_task.task_id,
             "text": "Visual check done.\nScreenshot: /tmp/pc-swarm-shot.png | Dark mode card contrast verified"
         }))
@@ -1097,7 +1098,7 @@ async fn project_center_swarm_board_endpoints_and_task_switch_model_work_end_to_
     assert_eq!(board_res["roster"].as_array().unwrap().len(), 2);
 
     let center: Value = client
-        .get(format!("http://{addr}/api/projects/{proj_id}/center"))
+        .get(format!("http://{addr}/api/query/project/center?id={proj_id}"))
         .send()
         .await
         .unwrap()
@@ -1235,7 +1236,7 @@ async fn memory_audit_tasks_remain_isolated_from_explicit_state_and_project_cent
     );
 
     let center: Value = client
-        .get(format!("http://{addr}/api/projects/{proj_id}/center"))
+        .get(format!("http://{addr}/api/query/project/center?id={proj_id}"))
         .send()
         .await
         .unwrap()
@@ -1515,7 +1516,7 @@ async fn project_center_incremental_sections_pagination_wakeup_filter_and_memory
     // A. Overview section only + history pagination + wakeup exclusion.
     let ov_page1: Value = client
         .get(format!(
-            "{base}/api/projects/{proj_id}/center?section=overview&historyLimit=2&historyOffset=0"
+            "{base}/api/query/project/center?id={proj_id}&section=overview&historyLimit=2&historyOffset=0"
         ))
         .send()
         .await
@@ -1543,7 +1544,7 @@ async fn project_center_incremental_sections_pagination_wakeup_filter_and_memory
 
     let ov_page2: Value = client
         .get(format!(
-            "{base}/api/projects/{proj_id}/center?section=overview&historyLimit=2&historyOffset=2"
+            "{base}/api/query/project/center?id={proj_id}&section=overview&historyLimit=2&historyOffset=2"
         ))
         .send()
         .await
@@ -1559,7 +1560,7 @@ async fn project_center_incremental_sections_pagination_wakeup_filter_and_memory
     let encoded_ver = proj_ver.replace(':', "%3A");
     let ov_same: Value = client
         .get(format!(
-            "{base}/api/projects/{proj_id}/center?section=overview&historyLimit=2&historyOffset=0&sinceVersion={encoded_ver}"
+            "{base}/api/query/project/center?id={proj_id}&section=overview&historyLimit=2&historyOffset=0&sinceVersion={encoded_ver}"
         ))
         .send()
         .await
@@ -1575,7 +1576,7 @@ async fn project_center_incremental_sections_pagination_wakeup_filter_and_memory
     // C. Board section only + done pagination (counts stay complete).
     let board_p1: Value = client
         .get(format!(
-            "{base}/api/projects/{proj_id}/center?section=board&doneLimit=2&doneOffset=0"
+            "{base}/api/query/project/center?id={proj_id}&section=board&doneLimit=2&doneOffset=0"
         ))
         .send()
         .await
@@ -1594,7 +1595,7 @@ async fn project_center_incremental_sections_pagination_wakeup_filter_and_memory
 
     let board_p2: Value = client
         .get(format!(
-            "{base}/api/projects/{proj_id}/center?section=board&doneLimit=2&doneOffset=2"
+            "{base}/api/query/project/center?id={proj_id}&section=board&doneLimit=2&doneOffset=2"
         ))
         .send()
         .await
@@ -1789,7 +1790,7 @@ async fn global_ceo_project_center_aggregates_projects_with_source_attribution_a
     let client = reqwest::Client::new();
     let base = format!("http://{addr}");
     let body: Value = client
-        .get(format!("{base}/api/projects/global/center"))
+        .get(format!("{base}/api/query/project/center?id=global"))
         .send()
         .await
         .unwrap()
@@ -1911,7 +1912,7 @@ async fn overview_and_dashboard_expose_patrol_cards_and_playbooks_http_blackbox(
     let base = format!("http://{addr}");
 
     let proj_ov: Value = client
-        .get(format!("{base}/api/projects/{alpha_id}/center?section=overview"))
+        .get(format!("{base}/api/query/project/center?id={alpha_id}&section=overview"))
         .send()
         .await
         .unwrap()
@@ -1926,7 +1927,7 @@ async fn overview_and_dashboard_expose_patrol_cards_and_playbooks_http_blackbox(
     assert!(patrols[0]["playbookContent"].as_str().unwrap().contains("优先查看错误日志"));
 
     let global_ov: Value = client
-        .get(format!("{base}/api/projects/global/center?section=overview"))
+        .get(format!("{base}/api/query/project/center?id=global&section=overview"))
         .send()
         .await
         .unwrap()
@@ -1940,7 +1941,7 @@ async fn overview_and_dashboard_expose_patrol_cards_and_playbooks_http_blackbox(
         .any(|p| p["id"] == job.id && p["projectName"] == alpha_name));
 
     let dash: Value = client
-        .get(format!("{base}/api/dashboard?includeTasks=false"))
+        .get(format!("{base}/api/runtime/status?includeTasks=false"))
         .send()
         .await
         .unwrap()

@@ -11,6 +11,7 @@ mod queries;
 mod transitions;
 
 pub use create::CreateTrustLevel;
+pub(crate) use create::{SessionDeliveryRequest, SessionDeliveryWakeMode};
 
 #[derive(Clone, Copy)]
 enum QueueCandidateChoice {
@@ -382,13 +383,7 @@ impl KernelRuntime {
                 let mut active_top_implicit_by_proj: HashMap<String, usize> = HashMap::new();
                 for aid in &st.active {
                     if let Some(t) = st.tasks.get(aid) {
-                        if !t.archived
-                            && t.stage != Some(TaskStage::Closed)
-                            && matches!(
-                                t.status,
-                                TaskStatus::Running | TaskStatus::Queued | TaskStatus::Created
-                            )
-                        {
+                        if ha_operators::task_ops::is_task_active_or_scheduled(t) {
                             let slot = ha_operators::fsm::effective_runtime_slot(t);
                             let pol = ha_operators::fsm::lookup_role_policy_for_key(
                                 slot,
@@ -498,14 +493,8 @@ impl KernelRuntime {
                         if !allows_concurrent {
                             for aid in &st.active {
                                 if let Some(at) = st.tasks.get(aid) {
-                                    let genuinely_running = !at.archived
-                                        && at.stage != Some(TaskStage::Closed)
-                                        && matches!(
-                                            at.status,
-                                            TaskStatus::Running
-                                                | TaskStatus::Queued
-                                                | TaskStatus::Created
-                                        );
+                                    let genuinely_running =
+                                        ha_operators::task_ops::is_task_active_or_scheduled(at);
                                     if genuinely_running
                                         && ha_operators::fsm::effective_runtime_slot(at)
                                             == eff_holder

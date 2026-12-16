@@ -3,8 +3,6 @@ use axum::extract::{Path, Query, State};
 use axum::http::{header, StatusCode};
 use axum::response::{IntoResponse, Response};
 use axum::Json;
-use ha_operators::fsm::{DesignOp, EnabledOp};
-use ha_types::DesignSessionStatus;
 use serde::Deserialize;
 use serde_json::{json, Value};
 
@@ -15,103 +13,9 @@ pub struct DesignDocQuery {
     pub download: Option<String>,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-struct DesignControlProjectionRow {
-    status: DesignSessionStatus,
-    bar_mode: &'static str,
-    can_edit_models: bool,
-    message_submit_target: &'static str,
-    default_continue_rounds: Option<u32>,
-}
-
-const DESIGN_CONTROL_PROJECTION_TABLE: &[DesignControlProjectionRow] = &[
-    DesignControlProjectionRow {
-        status: DesignSessionStatus::Ready,
-        bar_mode: "ready",
-        can_edit_models: true,
-        message_submit_target: "interject",
-        default_continue_rounds: None,
-    },
-    DesignControlProjectionRow {
-        status: DesignSessionStatus::Running,
-        bar_mode: "running",
-        can_edit_models: false,
-        message_submit_target: "interject",
-        default_continue_rounds: None,
-    },
-    DesignControlProjectionRow {
-        status: DesignSessionStatus::PausedForHuman,
-        bar_mode: "paused",
-        can_edit_models: true,
-        message_submit_target: "interject",
-        default_continue_rounds: Some(3),
-    },
-    DesignControlProjectionRow {
-        status: DesignSessionStatus::Stopped,
-        bar_mode: "paused",
-        can_edit_models: true,
-        message_submit_target: "interject",
-        default_continue_rounds: Some(3),
-    },
-    DesignControlProjectionRow {
-        status: DesignSessionStatus::Failed,
-        bar_mode: "failed",
-        can_edit_models: true,
-        message_submit_target: "interject",
-        default_continue_rounds: None,
-    },
-    DesignControlProjectionRow {
-        status: DesignSessionStatus::Approved,
-        bar_mode: "none",
-        can_edit_models: false,
-        message_submit_target: "revise",
-        default_continue_rounds: Some(6),
-    },
-];
-
-fn is_design_op_enabled(ops: &[EnabledOp<DesignOp>], target: DesignOp) -> bool {
-    matches!(
-        appsdk_table_engine::find_rule(ops, |entry| entry.op == target),
-        Ok(Some(entry)) if entry.enabled
-    )
-}
-
-fn project_design_control(
-    session: &ha_types::DesignSession,
-    ops: &[EnabledOp<DesignOp>],
-) -> Value {
-    let row = appsdk_table_engine::find_rule(DESIGN_CONTROL_PROJECTION_TABLE, |r| {
-        r.status == session.status
-    })
-    .expect("DESIGN_CONTROL_PROJECTION_TABLE must be conflict-free")
-    .expect("DESIGN_CONTROL_PROJECTION_TABLE must cover every DesignSessionStatus");
-
-    let can_continue = is_design_op_enabled(ops, DesignOp::Start)
-        || is_design_op_enabled(ops, DesignOp::Resume);
-    let can_revise = is_design_op_enabled(ops, DesignOp::Revise);
-    let can_edit_models = row.can_edit_models && can_continue;
-    let default_continue_rounds = match row.default_continue_rounds {
-        Some(n) => Some(n),
-        None if row.bar_mode == "ready" => Some(session.round_budget.max(1)),
-        None => None,
-    };
-    let message_submit_target = if row.message_submit_target == "revise" && !can_revise {
-        Value::Null
-    } else {
-        json!(row.message_submit_target)
-    };
-
-    json!({
-        "barMode": row.bar_mode,
-        "canEditModels": can_edit_models,
-        "messageSubmitTarget": message_submit_target,
-        "defaultContinueRounds": default_continue_rounds,
-    })
-}
-
 pub(super) fn enrich_design_json(session: &ha_types::DesignSession) -> Value {
     let ops = ha_runtime::KernelRuntime::design_available_operations(session);
-    let control = project_design_control(session, &ops);
+    let control = ha_operators::subjects::s8_design_lifecycle::project_design_control(session, &ops);
     let mut val = super::attach_available_ops(json!(session), ops);
     if let Some(obj) = val.as_object_mut() {
         obj.insert("controlProjection".into(), control);
@@ -153,6 +57,7 @@ pub async fn get_design_document(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use ha_types::DesignSessionStatus;
     use std::collections::BTreeMap;
 
     fn sample_design(status: DesignSessionStatus, with_draft: bool) -> ha_types::DesignSession {

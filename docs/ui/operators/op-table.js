@@ -343,14 +343,74 @@ export const PLAN_STEP_STATUS_META = Object.freeze({
 export const APPROVAL_ITEM_META = Object.freeze({
   permission: { category: 'permission', label: '权限申请' },
   decision:   { category: 'decision',   label: '方案裁决' },
+  feedback:   { category: 'task',       label: '任务确认' },
   task:       { category: 'task',       label: '任务确认' },
 });
 
 export function classifyApprovalItemKind(item) {
-  if (!item) return 'task';
-  if (APPROVAL_ITEM_META[item.kind]) return APPROVAL_ITEM_META[item.kind].category;
-  const opts = Array.isArray(item.options) ? item.options.filter((o) => String(o || '').trim()) : [];
-  return opts.length > 0 ? APPROVAL_ITEM_META.decision.category : APPROVAL_ITEM_META.task.category;
+  const key = String(item?.kind || '').trim().toLowerCase();
+  return APPROVAL_ITEM_META[key]?.category || APPROVAL_ITEM_META.task.category;
+}
+
+// @table:ui object=AgentRole kind=agent_role_meta module=ui
+export const AGENT_ROLE_META = Object.freeze({
+  ceo:      Object.freeze({ shortLabel: 'CEO',  isUserFacing: true,  isUserFacingSession: true,  isSingleSession: true,  pinnedModel: false }),
+  explicit: Object.freeze({ shortLabel: '显式', isUserFacing: true,  isUserFacingSession: true,  isSingleSession: true,  pinnedModel: false }),
+  implicit: Object.freeze({ shortLabel: '隐式', isUserFacing: false, isUserFacingSession: false, isSingleSession: false, pinnedModel: false }),
+  auditor:  Object.freeze({ shortLabel: '审计', isUserFacing: false, isUserFacingSession: true,  isSingleSession: false, pinnedModel: true }),
+  memory:   Object.freeze({ shortLabel: '记忆', isUserFacing: false, isUserFacingSession: false, isSingleSession: false, pinnedModel: false }),
+  reviewer: Object.freeze({ shortLabel: '审查', isUserFacing: false, isUserFacingSession: false, isSingleSession: false, pinnedModel: false }),
+  patrol:   Object.freeze({ shortLabel: '巡检', isUserFacing: false, isUserFacingSession: false, isSingleSession: false, pinnedModel: false }),
+});
+
+function roleKeyOf(agentOrRole) {
+  if (!agentOrRole) return '';
+  if (typeof agentOrRole === 'string') return agentOrRole.trim().toLowerCase();
+  return String(agentOrRole.role || agentOrRole.ownerRole || '').trim().toLowerCase();
+}
+
+export function resolveAgentRoleMeta(agentOrRole) {
+  const key = roleKeyOf(agentOrRole);
+  return AGENT_ROLE_META[key] || AGENT_ROLE_META.memory;
+}
+
+export function isUserFacingAgent(agentOrRole) {
+  return Boolean(AGENT_ROLE_META[roleKeyOf(agentOrRole)]?.isUserFacing);
+}
+
+export function isUserFacingSessionAgent(agentOrRole) {
+  return Boolean(AGENT_ROLE_META[roleKeyOf(agentOrRole)]?.isUserFacingSession);
+}
+
+export function isSingleSessionAgent(agentOrRole) {
+  return Boolean(AGENT_ROLE_META[roleKeyOf(agentOrRole)]?.isSingleSession);
+}
+
+export function isPinnedModelAgent(agentOrRole) {
+  return Boolean(AGENT_ROLE_META[roleKeyOf(agentOrRole)]?.pinnedModel);
+}
+
+export function resolveAgentRoleShortLabel(agentOrRole) {
+  return resolveAgentRoleMeta(agentOrRole).shortLabel;
+}
+
+// @table:ui object=ClusterRole kind=cluster_role_meta module=ui
+export const CLUSTER_ROLE_META = Object.freeze({
+  active_ceo:      Object.freeze({ isActiveCeo: true,  label: '全局主节点', shortLabel: '主节点' }),
+  local_president: Object.freeze({ isActiveCeo: false, label: '本地节点',   shortLabel: '本地节点' }),
+});
+
+export function resolveClusterRoleMeta(roleOrCluster) {
+  const key = typeof roleOrCluster === 'string'
+    ? roleOrCluster.trim().toLowerCase()
+    : String(roleOrCluster?.role || '').trim().toLowerCase();
+  return CLUSTER_ROLE_META[key] || null;
+}
+
+export function resolveClusterRoleLabel(roleOrCluster, { short = false, emptyOnUnknown = false } = {}) {
+  const meta = resolveClusterRoleMeta(roleOrCluster);
+  if (!meta) return emptyOnUnknown ? '' : CLUSTER_ROLE_META.local_president.label;
+  return short ? meta.shortLabel : meta.label;
 }
 
 // @table:ui object=RoleScope kind=role_visibility_meta module=ui
@@ -363,7 +423,7 @@ export const ROLE_VISIBILITY_META = Object.freeze({
   auditor:  { canSeeForeignProjects: false, canRouteCrossProject: false, canQueryForeignProjectScope: false, crossProjectCoordPolicy: 'forbidden' },
 });
 
-export function lookupRoleVisibilityMeta(role) {
+function lookupRoleVisibilityMeta(role) {
   const key = String(role || '').toLowerCase();
   return liveSchemaTables.roleVisibility[key] || ROLE_VISIBILITY_META[key] || ROLE_VISIBILITY_META.implicit;
 }
@@ -434,10 +494,7 @@ export function isTaskReopenable(taskOrStatus) {
 }
 
 export function canSwitchTaskModel(task) {
-  if (!task || task.archived || task.stage === 'closed' || task.runtimeStatus === 'live') return false;
-  const op = findOpEntry(task, 'switch_model');
-  if (op) return Boolean(op.enabled);
-  return Boolean(taskStatusEntry(task)?.modelSwitchable);
+  return isOpEnabled(task, 'switch_model');
 }
 
 export function resolveTaskCardStatusClass(taskOrStatus) {
@@ -558,10 +615,6 @@ export function hydrateUiSchemaFromBackend(schema) {
   return true;
 }
 
-export function getHydratedUiSchema() {
-  return liveSchemaTables;
-}
-
 export function isTaskStatus(taskOrStatus, expected) {
   return statusOf(taskOrStatus) === expected;
 }
@@ -628,36 +681,8 @@ export function isDesignWaitingHuman(designOrStatus) {
   return Boolean((liveSchemaTables.designStatuses[st] || DESIGN_STATUS_META[st])?.waitingHuman);
 }
 
-export function isDesignActive(designOrStatus) {
-  const st = statusOf(designOrStatus);
-  return Boolean((liveSchemaTables.designStatuses[st] || DESIGN_STATUS_META[st])?.active);
-}
-
 export function isDesignStatus(designOrStatus, expected) {
   return statusOf(designOrStatus) === expected;
-}
-
-export function resolveMemoryStatusMeta(itemOrStatus) {
-  const st = statusOf(itemOrStatus);
-  return liveSchemaTables.memoryStatuses[st] || MEMORY_STATUS_META[st] || {
-    pending: false,
-    approved: false,
-    rejected: false,
-    label: st || '未知',
-    badgeCls: 'is-waiting',
-  };
-}
-
-export function isMemoryPending(itemOrStatus) {
-  return Boolean(resolveMemoryStatusMeta(itemOrStatus).pending);
-}
-
-export function isMemoryApproved(itemOrStatus) {
-  return Boolean(resolveMemoryStatusMeta(itemOrStatus).approved);
-}
-
-export function isMemoryRejected(itemOrStatus) {
-  return Boolean(resolveMemoryStatusMeta(itemOrStatus).rejected);
 }
 
 export function isBugInProgress(bugOrStatus) {
@@ -744,10 +769,6 @@ export function resolveSidebarChildStatusLabel(taskOrStatus) {
     return stage && stage !== meta.sidebarLabel ? stage : meta.sidebarInternalLabel;
   }
   return meta?.sidebarLabel || '待审';
-}
-
-export function resolveTaskPriorityHint(taskOrStatus) {
-  return resolveTaskStatusMeta(taskOrStatus)?.priorityHint || null;
 }
 
 export function resolveCircuitStatusMeta(state) {
@@ -1005,7 +1026,7 @@ export const TIMELINE_ITEM_ORDER_TABLE = Object.freeze({
   task_live:   Object.freeze({ tieRank: 4 }),
 });
 
-export function resolveTimelineTieRank(item) {
+function resolveTimelineTieRank(item) {
   if (!item) return 3;
   if (item.kind === 'task') {
     const key = item.isLive ? 'task_live' : 'task_stable';

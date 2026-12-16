@@ -1,7 +1,7 @@
 use crate::fsm::task_fsm_op::StartFailure;
 use ha_types::{
     is_ceo_agent, DeliveryOutcome, ImageAttachment, JournalSink, KernelError, SubagentRole,
-    TaskAuthorityRole, TaskSnapshot, TaskStage,
+    TaskAuthorityRole, TaskSnapshot, TaskStage, TaskStatus,
 };
 use serde_json::Value;
 use std::collections::BTreeMap;
@@ -130,6 +130,221 @@ pub fn can_actor_close_task(
     })
     .map(|rule| rule.allowed)
     .expect("TASK_CLOSE_AUTHORITY_TABLE must be exhaustive")
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SessionDeliveryWakeAction {
+    /// `deliveryEventId` was already folded into `consumed_delivery_ids`; return idempotently.
+    AlreadyConsumed,
+    /// Shared main session is waiting/blocked on an active approval; park directive into Priority Inbox.
+    ParkInInbox,
+    /// Non-main task is waiting/blocked on an active approval; skip without clobbering approval.
+    SkipApprovalWait,
+    /// Task is actively running; defer requeue if active in runtime, otherwise ensure queued.
+    DeferRequeueOrEnqueue,
+    /// Task is already queued; drain queue.
+    DrainQueued,
+    /// Task is created and ready to be queued.
+    EnqueueCreated,
+    /// Non-terminal non-running/queued/created task without blocking approval; resume or enqueue.
+    ResumeOrEnqueue,
+    /// Task is closed or in a terminal status (`Succeeded`/`Stopped`/`Failed`); reopen and enqueue.
+    ReopenAndEnqueue,
+}
+
+impl SessionDeliveryWakeAction {
+    pub fn needs_reopen(self) -> bool {
+        matches!(self, Self::ReopenAndEnqueue)
+    }
+
+    pub fn is_active_or_scheduled(self) -> bool {
+        matches!(
+            self,
+            Self::DeferRequeueOrEnqueue | Self::DrainQueued | Self::EnqueueCreated
+        )
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct SessionDeliveryWakeFacts {
+    pub already_consumed: bool,
+    pub status: TaskStatus,
+    pub is_closed: bool,
+    pub has_pending_approval: bool,
+    pub is_shared_main_session: bool,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct SessionDeliveryWakeRule {
+    pub already_consumed: Option<bool>,
+    pub status: Option<TaskStatus>,
+    pub is_closed: Option<bool>,
+    pub has_pending_approval: Option<bool>,
+    pub is_shared_main_session: Option<bool>,
+    pub action: SessionDeliveryWakeAction,
+}
+
+// @table:decisions object=SessionDeliveryWake module=task-ops
+pub const SESSION_DELIVERY_WAKE_TABLE: &[SessionDeliveryWakeRule] = &[
+    // 1. Idempotent short-circuit when deliveryEventId was already consumed.
+    SessionDeliveryWakeRule {
+        already_consumed: Some(true),
+        status: None,
+        is_closed: None,
+        has_pending_approval: None,
+        is_shared_main_session: None,
+        action: SessionDeliveryWakeAction::AlreadyConsumed,
+    },
+    // 2. Closed stage always requires reopen + enqueue.
+    SessionDeliveryWakeRule {
+        already_consumed: Some(false),
+        status: None,
+        is_closed: Some(true),
+        has_pending_approval: None,
+        is_shared_main_session: None,
+        action: SessionDeliveryWakeAction::ReopenAndEnqueue,
+    },
+    // 3. Running / Queued / Created tasks are already active or scheduled.
+    SessionDeliveryWakeRule {
+        already_consumed: Some(false),
+        status: Some(TaskStatus::Running),
+        is_closed: Some(false),
+        has_pending_approval: None,
+        is_shared_main_session: None,
+        action: SessionDeliveryWakeAction::DeferRequeueOrEnqueue,
+    },
+    SessionDeliveryWakeRule {
+        already_consumed: Some(false),
+        status: Some(TaskStatus::Queued),
+        is_closed: Some(false),
+        has_pending_approval: None,
+        is_shared_main_session: None,
+        action: SessionDeliveryWakeAction::DrainQueued,
+    },
+    SessionDeliveryWakeRule {
+        already_consumed: Some(false),
+        status: Some(TaskStatus::Created),
+        is_closed: Some(false),
+        has_pending_approval: None,
+        is_shared_main_session: None,
+        action: SessionDeliveryWakeAction::EnqueueCreated,
+    },
+    // 4. Shared main session blocked or waiting on approval -> park in Priority Inbox.
+    SessionDeliveryWakeRule {
+        already_consumed: Some(false),
+        status: Some(TaskStatus::Blocked),
+        is_closed: Some(false),
+        has_pending_approval: None,
+        is_shared_main_session: Some(true),
+        action: SessionDeliveryWakeAction::ParkInInbox,
+    },
+    SessionDeliveryWakeRule {
+        already_consumed: Some(false),
+        status: Some(TaskStatus::Waiting),
+        is_closed: Some(false),
+        has_pending_approval: Some(true),
+        is_shared_main_session: Some(true),
+        action: SessionDeliveryWakeAction::ParkInInbox,
+    },
+    // 5. Non-main task with pending approval -> skip without clobbering approval.
+    SessionDeliveryWakeRule {
+        already_consumed: Some(false),
+        status: None,
+        is_closed: Some(false),
+        has_pending_approval: Some(true),
+        is_shared_main_session: Some(false),
+        action: SessionDeliveryWakeAction::SkipApprovalWait,
+    },
+    // 6. Non-terminal non-active tasks without blocking approval -> resume or enqueue.
+    SessionDeliveryWakeRule {
+        already_consumed: Some(false),
+        status: Some(TaskStatus::Waiting),
+        is_closed: Some(false),
+        has_pending_approval: Some(false),
+        is_shared_main_session: None,
+        action: SessionDeliveryWakeAction::ResumeOrEnqueue,
+    },
+    SessionDeliveryWakeRule {
+        already_consumed: Some(false),
+        status: Some(TaskStatus::Blocked),
+        is_closed: Some(false),
+        has_pending_approval: Some(false),
+        is_shared_main_session: Some(false),
+        action: SessionDeliveryWakeAction::ResumeOrEnqueue,
+    },
+    SessionDeliveryWakeRule {
+        already_consumed: Some(false),
+        status: Some(TaskStatus::ReadyForReview),
+        is_closed: Some(false),
+        has_pending_approval: None,
+        is_shared_main_session: None,
+        action: SessionDeliveryWakeAction::ResumeOrEnqueue,
+    },
+    // 7. Terminal statuses -> reopen and enqueue.
+    SessionDeliveryWakeRule {
+        already_consumed: Some(false),
+        status: Some(TaskStatus::Succeeded),
+        is_closed: Some(false),
+        has_pending_approval: None,
+        is_shared_main_session: None,
+        action: SessionDeliveryWakeAction::ReopenAndEnqueue,
+    },
+    SessionDeliveryWakeRule {
+        already_consumed: Some(false),
+        status: Some(TaskStatus::Stopped),
+        is_closed: Some(false),
+        has_pending_approval: None,
+        is_shared_main_session: None,
+        action: SessionDeliveryWakeAction::ReopenAndEnqueue,
+    },
+    SessionDeliveryWakeRule {
+        already_consumed: Some(false),
+        status: Some(TaskStatus::Failed),
+        is_closed: Some(false),
+        has_pending_approval: None,
+        is_shared_main_session: None,
+        action: SessionDeliveryWakeAction::ReopenAndEnqueue,
+    },
+];
+
+pub fn evaluate_session_delivery_wake(
+    facts: SessionDeliveryWakeFacts,
+) -> SessionDeliveryWakeAction {
+    crate::table_rows::ordered(SESSION_DELIVERY_WAKE_TABLE, |rule| {
+        rule.already_consumed
+            .is_none_or(|v| v == facts.already_consumed)
+            && rule.status.is_none_or(|v| v == facts.status)
+            && rule.is_closed.is_none_or(|v| v == facts.is_closed)
+            && rule
+                .has_pending_approval
+                .is_none_or(|v| v == facts.has_pending_approval)
+            && rule
+                .is_shared_main_session
+                .is_none_or(|v| v == facts.is_shared_main_session)
+    })
+    .map(|rule| rule.action)
+    .expect("SESSION_DELIVERY_WAKE_TABLE must be exhaustive")
+}
+
+pub fn evaluate_session_delivery_wake_for_snapshot(
+    snap: &TaskSnapshot,
+    already_consumed: bool,
+    is_shared_main_session: bool,
+) -> SessionDeliveryWakeAction {
+    evaluate_session_delivery_wake(SessionDeliveryWakeFacts {
+        already_consumed,
+        status: snap.status,
+        is_closed: snap.stage == Some(TaskStage::Closed),
+        has_pending_approval: snap.pending_approval.is_some(),
+        is_shared_main_session,
+    })
+}
+
+/// Single authoritative predicate for whether a task is non-archived, non-closed,
+/// and in an active or scheduled execution status (`Running` / `Queued` / `Created`).
+pub fn is_task_active_or_scheduled(snap: &TaskSnapshot) -> bool {
+    !snap.archived
+        && evaluate_session_delivery_wake_for_snapshot(snap, false, false).is_active_or_scheduled()
 }
 
 #[derive(Debug, Default, Clone)]
@@ -648,6 +863,124 @@ mod tests {
         assert!(!can_actor_close_task(&snap, "p1:worker", &[]));
         // Unrelated caller is rejected.
         assert!(!can_actor_close_task(&snap, "p1:implicit", &[]));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn session_delivery_wake_table_covers_all_status_branches_exhaustively() {
+        let all_statuses = [
+            TaskStatus::Created,
+            TaskStatus::Queued,
+            TaskStatus::Running,
+            TaskStatus::Waiting,
+            TaskStatus::Blocked,
+            TaskStatus::ReadyForReview,
+            TaskStatus::Succeeded,
+            TaskStatus::Stopped,
+            TaskStatus::Failed,
+        ];
+
+        for already_consumed in [false, true] {
+            for status in all_statuses {
+                for is_closed in [false, true] {
+                    for has_pending_approval in [false, true] {
+                        for is_shared_main_session in [false, true] {
+                            let actual = evaluate_session_delivery_wake(SessionDeliveryWakeFacts {
+                                already_consumed,
+                                status,
+                                is_closed,
+                                has_pending_approval,
+                                is_shared_main_session,
+                            });
+                            let expected = if already_consumed {
+                                SessionDeliveryWakeAction::AlreadyConsumed
+                            } else if is_closed {
+                                SessionDeliveryWakeAction::ReopenAndEnqueue
+                            } else {
+                                match status {
+                                    TaskStatus::Running => {
+                                        SessionDeliveryWakeAction::DeferRequeueOrEnqueue
+                                    }
+                                    TaskStatus::Queued => SessionDeliveryWakeAction::DrainQueued,
+                                    TaskStatus::Created => {
+                                        SessionDeliveryWakeAction::EnqueueCreated
+                                    }
+                                    TaskStatus::Blocked if is_shared_main_session => {
+                                        SessionDeliveryWakeAction::ParkInInbox
+                                    }
+                                    TaskStatus::Waiting
+                                        if is_shared_main_session && has_pending_approval =>
+                                    {
+                                        SessionDeliveryWakeAction::ParkInInbox
+                                    }
+                                    _ if !is_shared_main_session && has_pending_approval => {
+                                        SessionDeliveryWakeAction::SkipApprovalWait
+                                    }
+                                    TaskStatus::Waiting
+                                    | TaskStatus::Blocked
+                                    | TaskStatus::ReadyForReview => {
+                                        SessionDeliveryWakeAction::ResumeOrEnqueue
+                                    }
+                                    TaskStatus::Succeeded
+                                    | TaskStatus::Stopped
+                                    | TaskStatus::Failed => {
+                                        SessionDeliveryWakeAction::ReopenAndEnqueue
+                                    }
+                                }
+                            };
+                            assert_eq!(
+                                actual, expected,
+                                "mismatch for already_consumed={already_consumed} status={status:?} is_closed={is_closed} has_pending_approval={has_pending_approval} is_shared_main_session={is_shared_main_session}"
+                            );
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn is_task_active_or_scheduled_matches_only_open_unarchived_inflight_statuses() {
+        let dir = std::env::temp_dir().join(format!(
+            "ha-active-sched-{}",
+            uuid::Uuid::new_v4().simple()
+        ));
+        let store = ha_store::JsonlStore::new(&dir);
+        let base = task_create_op(
+            &store,
+            TaskCreateInput {
+                title: "Active check".into(),
+                directive: "test".into(),
+                project_id: Some("p1".into()),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+
+        for (status, expected) in [
+            (TaskStatus::Created, true),
+            (TaskStatus::Queued, true),
+            (TaskStatus::Running, true),
+            (TaskStatus::Waiting, false),
+            (TaskStatus::Blocked, false),
+            (TaskStatus::ReadyForReview, false),
+            (TaskStatus::Succeeded, false),
+            (TaskStatus::Stopped, false),
+            (TaskStatus::Failed, false),
+        ] {
+            let mut s = base.clone();
+            s.status = status;
+            s.archived = false;
+            s.stage = Some(TaskStage::Executing);
+            assert_eq!(is_task_active_or_scheduled(&s), expected, "status={status:?}");
+
+            s.stage = Some(TaskStage::Closed);
+            assert!(!is_task_active_or_scheduled(&s), "closed status={status:?}");
+
+            s.stage = Some(TaskStage::Executing);
+            s.archived = true;
+            assert!(!is_task_active_or_scheduled(&s), "archived status={status:?}");
+        }
         let _ = std::fs::remove_dir_all(&dir);
     }
 }

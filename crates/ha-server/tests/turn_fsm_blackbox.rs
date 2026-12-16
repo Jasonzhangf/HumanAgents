@@ -131,8 +131,9 @@ async fn spawn_live_test_server(
     // Register mock provider through the public HTTP API and pin it as default.
     let client = reqwest::Client::new();
     let reg = client
-        .post(format!("{base}/api/providers"))
+        .post(format!("{base}/api/op/provider/mock-responses"))
         .json(&json!({
+            "op": "upsert",
             "id": "mock-responses",
             "kind": "http",
             "label": "Mock Responses LLM",
@@ -147,7 +148,7 @@ async fn spawn_live_test_server(
         .send()
         .await
         .unwrap();
-    assert_eq!(reg.status(), StatusCode::OK, "POST /api/providers must succeed");
+    assert_eq!(reg.status(), StatusCode::OK, "POST /api/op/provider/{{id}} upsert must succeed");
     rt.update_provider_defaults(
         Some("mock-responses".into()),
         Some("mock-gpt-fsm".into()),

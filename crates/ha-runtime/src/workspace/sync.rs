@@ -2,6 +2,7 @@ use super::*;
 use registry::{
     make_project, save_runtime_settings, save_workspaces, try_save_queued_prompts,
 };
+use std::sync::Arc;
 impl KernelRuntime {
     pub fn create_project(&self, ws_id: &str, name: &str) -> Result<ProjectNode, KernelError> {
         let proj_id = format!("proj-{}", &uuid::Uuid::new_v4().simple().to_string()[..8]);
@@ -179,6 +180,131 @@ impl KernelRuntime {
         save_workspaces(&self.config.data_root, &ws_snap);
         self.broadcast_update("workspaces.updated", serde_json::json!({ "projectId": proj_id }));
         Ok(updated)
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub fn update_project_and_reconcile_automation(
+        self: &Arc<Self>,
+        proj_id: &str,
+        name: Option<&str>,
+        cwd: Option<&str>,
+        auto_audit_enabled: Option<bool>,
+        auto_audit_bug_threshold: Option<usize>,
+        auto_dispatch_bugs_enabled: Option<bool>,
+        auto_dispatch_idle_threshold: Option<usize>,
+        auto_dispatch_cooldown_secs: Option<u64>,
+    ) -> Result<(ProjectNode, serde_json::Value), KernelError> {
+        let was_enabled = self
+            .get_auto_dispatch_status_map()
+            .get(proj_id)
+            .and_then(|v| v.get("enabled"))
+            .and_then(|v| v.as_bool())
+            .unwrap_or(false);
+        let project = self.update_project_with_automation(
+            proj_id,
+            name,
+            cwd,
+            auto_audit_enabled,
+            auto_audit_bug_threshold,
+            auto_dispatch_bugs_enabled,
+            auto_dispatch_idle_threshold,
+            auto_dispatch_cooldown_secs,
+        )?;
+        if project.auto_dispatch_bugs_enabled {
+            if !was_enabled {
+                self.clear_auto_dispatch_cooldown(proj_id);
+            }
+            let rt_bg = Arc::clone(self);
+            tokio::spawn(async move {
+                if let Err(err) =
+                    tokio::task::spawn_blocking(move || rt_bg.evaluate_project_automations()).await
+                {
+                    eprintln!("[ha-runtime][workspace] evaluate_project_automations join error: {err}");
+                }
+            });
+        }
+        let auto_status = self
+            .get_auto_dispatch_status_map()
+            .get(proj_id)
+            .cloned()
+            .unwrap_or(serde_json::Value::Null);
+        Ok((project, auto_status))
+    }
+
+    pub fn resolve_doc_path_in_workspaces(
+        &self,
+        raw_path: &str,
+        hint_cwd: Option<&str>,
+    ) -> Option<std::path::PathBuf> {
+        let trimmed = raw_path
+            .trim()
+            .trim_matches('`')
+            .trim_matches('"')
+            .trim_matches('\'');
+        let trimmed = trimmed.strip_prefix("file://").unwrap_or(trimmed);
+        if trimmed.is_empty() {
+            return None;
+        }
+        let without_hash = trimmed
+            .split_once('#')
+            .map(|(left, _)| left)
+            .unwrap_or(trimmed);
+        let clean = without_hash
+            .split_once(':')
+            .and_then(|(left, right)| {
+                if !left.is_empty()
+                    && right
+                        .chars()
+                        .all(|c| c.is_ascii_digit() || c == '-' || c == 'L' || c == '#')
+                {
+                    Some(left)
+                } else {
+                    None
+                }
+            })
+            .unwrap_or(without_hash);
+        let expanded = if let Some(rest) = clean.strip_prefix("~/") {
+            std::env::var("HOME")
+                .map(|h| std::path::PathBuf::from(h).join(rest))
+                .unwrap_or_else(|_| std::path::PathBuf::from(clean))
+        } else {
+            std::path::PathBuf::from(clean)
+        };
+        if expanded.is_absolute() && expanded.is_file() {
+            return Some(expanded);
+        }
+        if let Some(cwd) = hint_cwd.map(str::trim).filter(|s| !s.is_empty()) {
+            let cand = std::path::PathBuf::from(cwd).join(&expanded);
+            if cand.is_file() {
+                return Some(cand);
+            }
+        }
+        let ws_snap = self.list_workspaces();
+        for w in &ws_snap.workspaces {
+            if !w.cwd.trim().is_empty() {
+                let cand = std::path::PathBuf::from(&w.cwd).join(&expanded);
+                if cand.is_file() {
+                    return Some(cand);
+                }
+            }
+            for p in &w.projects {
+                if !p.cwd.trim().is_empty() {
+                    let cand = std::path::PathBuf::from(&p.cwd).join(&expanded);
+                    if cand.is_file() {
+                        return Some(cand);
+                    }
+                }
+            }
+        }
+        for p in &ws_snap.global_projects {
+            if !p.cwd.trim().is_empty() {
+                let cand = std::path::PathBuf::from(&p.cwd).join(&expanded);
+                if cand.is_file() {
+                    return Some(cand);
+                }
+            }
+        }
+        None
     }
 
     /// Automatically updates an unlocked non-global project's display name from

@@ -29,14 +29,6 @@ pub async fn post_cluster_provider_error(
     }
 }
 
-pub async fn post_qqbot_send(State(st): State<AppState>, Json(body): Json<Value>) -> Response {
-    let text = body.get("text").and_then(|v| v.as_str());
-    let image_path = body.get("imagePath").and_then(|v| v.as_str());
-    let file_path = body.get("filePath").and_then(|v| v.as_str());
-    let file_name = body.get("fileName").and_then(|v| v.as_str());
-    super::json_ok_or_bad_request(st.runtime.qqbot_send(text, image_path, file_path, file_name).await)
-}
-
 pub async fn post_qqbot_inbound(State(st): State<AppState>, Json(body): Json<Value>) -> Response {
     match serde_json::from_value::<ha_runtime::qqbot::QqbotInboundPayload>(body) {
         Ok(payload) => match st.runtime.qqbot_receive_inbound(payload).await {

@@ -1,6 +1,5 @@
 use crate::AppState;
 use axum::extract::{Query, State};
-use axum::response::Response;
 use axum::Json;
 use serde::Deserialize;
 use serde_json::{json, Value};
@@ -80,35 +79,4 @@ pub async fn get_bugs(
         "bugs": bugs,
         "autoDispatchStatus": auto_dispatch_status,
     }))
-}
-
-pub async fn post_bug(
-    State(st): State<AppState>,
-    Json(body): Json<Value>,
-) -> Response {
-    let pid = body.get("projectId").and_then(|v| v.as_str());
-    let kind = body
-        .get("kind")
-        .and_then(|v| v.as_str())
-        .map(ha_types::BugKind::parse_loose)
-        .unwrap_or(ha_types::BugKind::Bug);
-    let title = body.get("title").and_then(|v| v.as_str()).unwrap_or("");
-    let description = body.get("description").and_then(|v| v.as_str()).unwrap_or("");
-    let severity = body.get("severity").and_then(|v| v.as_str());
-    let source = body.get("source").and_then(|v| v.as_str()).or(Some("user"));
-    let tags: Vec<String> = body
-        .get("tags")
-        .and_then(|v| v.as_array())
-        .map(|arr| arr.iter().filter_map(|x| x.as_str().map(ToString::to_string)).collect())
-        .unwrap_or_default();
-    let evidence: Vec<String> = body
-        .get("evidence")
-        .and_then(|v| v.as_array())
-        .map(|arr| arr.iter().filter_map(|x| x.as_str().map(ToString::to_string)).collect())
-        .unwrap_or_default();
-    super::json_ok_or_bad_request(
-        st.runtime
-            .create_bug(pid, kind, title, description, severity, source, tags, evidence, "user")
-            .map(|bug| json!({ "ok": true, "bug": ha_operators::fsm::project_bug_with_ops(&bug) })),
-    )
 }

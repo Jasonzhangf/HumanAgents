@@ -1,8 +1,11 @@
+use crate::codec_transport::{
+    decode_json_response, decode_sse_response, emit_codec_result, emit_encode_error,
+    read_http_status_error, send_http_request, SseFrameSignal,
+};
+use crate::table_rows::select;
 use ha_types::{ModelEvent, ModelRequest, ProviderProtocol};
 use reqwest::Client;
-use crate::table_rows::select;
 use serde_json::Value;
-use std::time::{Duration, Instant};
 
 pub(crate) struct TurnState {
     url: String,
@@ -53,22 +56,14 @@ pub(crate) async fn invoke(
             ) {
                 Ok(reencoded) => reencoded,
                 Err(err) => {
-                    on_event(ModelEvent::Error {
-                        code: "provider.encode".into(),
-                        message: err.to_string(),
-                        retryable: false,
-                    });
+                    emit_encode_error(err, on_event);
                     return;
                 }
             }
         }
         (Ok(env), _) => env,
         (Err(err), _) => {
-            on_event(ModelEvent::Error {
-                code: "provider.encode".into(),
-                message: err.to_string(),
-                retryable: false,
-            });
+            emit_encode_error(err, on_event);
             return;
         }
     };
@@ -82,28 +77,17 @@ pub(crate) async fn invoke(
     };
     let body_bytes = raw_json.as_bytes().to_vec();
     let sent_headers = encoded.headers;
-
-    let header_timeout = Duration::from_millis(req.endpoint.timeout_ms.unwrap_or(120_000));
-    let mut builder = client.post(&url);
-    for (hk, hv) in &sent_headers {
-        builder = builder.header(hk, hv);
-    }
-    // For SSE streaming (`req.stream == true`), NEVER attach reqwest's total-request `.timeout(...)`
-    // because reqwest enforces it across the entire response body lifetime and forcibly truncates
-    // actively streaming long Planner/reasoning responses at 120s with `error decoding response body`.
-    // Instead, headers are guarded by `header_timeout` below and each SSE chunk is guarded by `chunk_idle_timeout`.
-    if !req.stream {
-        builder = builder.timeout(header_timeout);
-    }
     let proto_label = if is_codex {
         "codex-responses"
     } else {
         "responses"
     };
 
-    let resp = match tokio::time::timeout(header_timeout, builder.body(body_bytes).send()).await {
-        Ok(Ok(r)) => r,
-        Ok(Err(err)) => {
+    let resp = match send_http_request(client, req, &url, &sent_headers, body_bytes, "Responses")
+        .await
+    {
+        Ok(r) => r,
+        Err(err) => {
             if let Some(ref sample_val) = sample_body {
                 crate::model_sample_op::capture_model_sample_if_enabled(
                     proto_label,
@@ -117,45 +101,11 @@ pub(crate) async fn invoke(
                         response_turn_state: None,
                         usage: None,
                         finish_reason: None,
-                        error: Some(err.to_string()),
+                        error: Some(err.message.clone()),
                     },
                 );
             }
-            let (code, retryable) = crate::fsm::classify_http_send_error(err.is_builder(), err.is_timeout());
-            on_event(ModelEvent::Error {
-                code: code.into(),
-                message: err.to_string(),
-                retryable,
-            });
-            return;
-        }
-        Err(_) => {
-            let msg = format!(
-                "Responses HTTP header timeout after {}ms before response started",
-                header_timeout.as_millis()
-            );
-            if let Some(ref sample_val) = sample_body {
-                crate::model_sample_op::capture_model_sample_if_enabled(
-                    proto_label,
-                    &url,
-                    &req.endpoint.model,
-                    req.cache_key.as_deref(),
-                    &sent_headers,
-                    sample_val,
-                    crate::model_sample_op::ModelSampleResponse {
-                        status: 0,
-                        response_turn_state: None,
-                        usage: None,
-                        finish_reason: None,
-                        error: Some(msg.clone()),
-                    },
-                );
-            }
-            on_event(ModelEvent::Error {
-                code: "provider.header_timeout".into(),
-                message: msg,
-                retryable: true,
-            });
+            crate::emit_error(err, on_event);
             return;
         }
     };
@@ -171,12 +121,7 @@ pub(crate) async fn invoke(
     let status = resp.status();
     if !status.is_success() {
         let code = status.as_u16();
-        let text = resp.text().await.unwrap_or_default();
-        let msg = if text.is_empty() {
-            format!("Responses HTTP {code}")
-        } else {
-            text
-        };
+        let err = read_http_status_error(resp, "Responses").await;
         if let Some(ref sample_val) = sample_body {
             crate::model_sample_op::capture_model_sample_if_enabled(
                 proto_label,
@@ -190,15 +135,11 @@ pub(crate) async fn invoke(
                     response_turn_state,
                     usage: None,
                     finish_reason: None,
-                    error: Some(msg.clone()),
+                    error: Some(err.message.clone()),
                 },
             );
         }
-        on_event(ModelEvent::Error {
-            code: format!("provider.{code}"),
-            message: msg,
-            retryable: crate::fsm::error_fsm_op::classify_http_status_retryable(code),
-        });
+        crate::emit_error(err, on_event);
         return;
     }
 
@@ -207,56 +148,25 @@ pub(crate) async fn invoke(
         .get("content-type")
         .and_then(|v| v.to_str().ok())
         .is_some_and(|s| s.contains("application/json"));
-    let started = Instant::now();
     let result = if json {
-        match resp.text().await {
-            Ok(raw_body) => match serde_json::value::RawValue::from_string(raw_body) {
-                Ok(raw_json) => crate::wasm_chips::sse_decode::decode_raw_json_response_via_wasm(
-                    req.endpoint.protocol,
-                    &req.endpoint.model,
-                    &raw_json,
-                    &wire_to_internal,
-                ),
-                Err(e) => Err(crate::wasm_chips::sse_decode::invalid(e.to_string())),
-            },
-            Err(e) => Err(crate::wasm_chips::sse_decode::invalid(e.to_string())),
-        }
+        decode_json_response(
+            resp,
+            req.endpoint.protocol,
+            &req.endpoint.model,
+            &wire_to_internal,
+        )
+        .await
     } else {
-        let mut lines: Vec<String> = Vec::new();
-        let mut emitted_first_token = false;
-        let read_res = crate::read_sse(
+        decode_sse_response(
             resp,
             req,
+            req.endpoint.protocol,
+            &wire_to_internal,
             &first_response,
-            |raw| {
-                let mut out = Vec::new();
-                if raw_responses_event_is_heartbeat(raw) {
-                    first_response.heartbeat();
-                } else if raw_responses_event_is_first_response(raw) {
-                    first_response.notify();
-                    if !emitted_first_token {
-                        emitted_first_token = true;
-                        out.push(ModelEvent::FirstToken);
-                    }
-                }
-                lines.push(raw.to_string());
-                Ok(out)
-            },
+            classify_responses_sse_frame,
             &mut on_event,
         )
-        .await;
-        read_res.and_then(|_| {
-            let dur = started.elapsed().as_millis() as u64;
-            let decoded = crate::wasm_chips::sse_decode::decode_sse_batch_wasm(
-                req.endpoint.protocol,
-                &req.endpoint.model,
-                &lines,
-                &wire_to_internal,
-                dur,
-                Some(dur),
-            )?;
-            Ok(crate::wasm_chips::sse_decode::decoded_to_model_events(decoded))
-        })
+        .await
     };
 
     let (finish_reason, usage, error) = match &result {
@@ -291,28 +201,35 @@ pub(crate) async fn invoke(
             },
         );
     }
-    match result {
-        Ok(events) => {
-            if let (Some(sid), Some(value)) = (sticky_id.as_deref(), response_turn_state) {
-                session.sticky = Some(TurnState {
-                    url,
-                    protocol: req.endpoint.protocol,
-                    model: req.endpoint.model.clone(),
-                    sid: sid.into(),
-                    explicit_session: req.session_id.is_some(),
-                    value,
-                });
-            }
-            events.into_iter().for_each(on_event);
+    if result.is_ok() {
+        if let (Some(sid), Some(value)) = (sticky_id.as_deref(), response_turn_state) {
+            session.sticky = Some(TurnState {
+                url,
+                protocol: req.endpoint.protocol,
+                model: req.endpoint.model.clone(),
+                sid: sid.into(),
+                explicit_session: req.session_id.is_some(),
+                value,
+            });
         }
-        Err(err) => crate::emit_error(err, on_event),
+    }
+    emit_codec_result(result, on_event);
+}
+
+fn classify_responses_sse_frame(raw: &str) -> SseFrameSignal {
+    let Ok(event) = serde_json::from_str::<Value>(raw) else {
+        return SseFrameSignal::None;
+    };
+    if raw_responses_event_is_heartbeat(&event) {
+        SseFrameSignal::Heartbeat
+    } else if raw_responses_event_is_first_response(&event) {
+        SseFrameSignal::FirstResponse
+    } else {
+        SseFrameSignal::None
     }
 }
 
-fn raw_responses_event_is_heartbeat(raw: &str) -> bool {
-    let Ok(event) = serde_json::from_str::<Value>(raw) else {
-        return false;
-    };
+fn raw_responses_event_is_heartbeat(event: &Value) -> bool {
     matches!(
         event.get("type").and_then(Value::as_str),
         Some("ping" | "keepalive" | "keep_alive")
@@ -341,10 +258,7 @@ fn responses_item_is_nonempty_first_response(item: &Value) -> bool {
     }
 }
 
-fn raw_responses_event_is_first_response(raw: &str) -> bool {
-    let Ok(event) = serde_json::from_str::<Value>(raw) else {
-        return false;
-    };
+fn raw_responses_event_is_first_response(event: &Value) -> bool {
     match event.get("type").and_then(Value::as_str) {
         Some("response.output_text.delta") => event
             .get("delta")

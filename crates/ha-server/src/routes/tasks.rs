@@ -49,17 +49,7 @@ pub struct ListTasksQuery {
     since_version: Option<u64>,
 }
 
-fn task_matches_status_group(snap: &ha_types::TaskSnapshot, group: Option<&str>) -> bool {
-    use ha_operators::fsm::board_fsm_op::{classify_board_lane, BoardLane};
-    match group.map(|s| s.trim().to_ascii_lowercase()).as_deref() {
-        Some("active") => !matches!(
-            classify_board_lane(snap),
-            BoardLane::Completed | BoardLane::Archived
-        ),
-        Some("completed") => matches!(classify_board_lane(snap), BoardLane::Completed),
-        _ => true,
-    }
-}
+use ha_operators::fsm::board_fsm_op::task_matches_status_group;
 
 fn hash_tasks_fingerprint(tasks: &[ha_runtime::ProjectedTask], hasher: &mut DefaultHasher) {
     tasks.len().hash(hasher);
@@ -818,13 +808,8 @@ where
 }
 
 pub async fn post_chat(State(st): State<AppState>, Json(body): Json<ChatBody>) -> Response {
-    let raw_text = body.input.or(body.text).unwrap_or_default().trim().to_string();
-    let text = if raw_text.is_empty() && !body.images.is_empty() {
-        "请分析我附上的图片".to_string()
-    } else {
-        raw_text
-    };
-    if text.is_empty() {
+    let text = body.input.or(body.text).unwrap_or_default().trim().to_string();
+    if text.is_empty() && body.images.is_empty() {
         return (StatusCode::BAD_REQUEST, Json(json!({ "error": "input or images is required" }))).into_response();
     }
     let delivery_id = body

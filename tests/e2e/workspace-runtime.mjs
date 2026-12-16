@@ -31,7 +31,7 @@ export async function checkWorkspaceRuntime(browser, [binary, ...args], env, wor
       assert.ok(response.ok(), await response.text());
       return response.json();
     };
-    const { workspace: ws } = await post('/api/workspaces', { name: '活动验证', cwd: workspace });
+    const { workspace: ws } = await post('/api/op/workspace/new', { op: 'create', name: '活动验证', cwd: workspace });
     const projectId = ws.projects[0].id;
     const explicit = projectId + ':explicit';
     await post('/api/op/agent/' + encodeURIComponent(explicit), { op: 'pause', paused: true });

@@ -11,6 +11,7 @@ pub mod cluster_op;
 pub mod codec_anthropic;
 pub mod codec_openai_chat;
 pub mod codec_responses;
+mod codec_transport;
 pub mod codex_oauth_op;
 pub mod context_op;
 pub mod dag_sched_op;

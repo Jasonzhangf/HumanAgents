@@ -6,6 +6,8 @@
  * Send / Steer / Rerun / Slash routing (`COMPOSER_SUBMIT_ROUTE_TABLE`) into a single source of truth.
  */
 
+import { isPinnedModelAgent, isUserFacingAgent } from './op-table.js';
+
 /**
  * @table:ui object=ComposerAttachmentPolicy kind=composer_attachment_policy module=composer_submit_chips
  * Declarative image attachment admission limits and supported extensions.
@@ -189,7 +191,7 @@ export function planComposerSubmit({
   const normalizedTrigger = trigger === 'steer' ? 'steer' : 'submit';
   const trimmedInput = String(rawInput || '').trim();
   const imagesToSend = Array.isArray(images) ? images.slice() : [];
-  const isUserFacingAgent = Boolean(agent && (agent.role === 'explicit' || agent.role === 'ceo'));
+  const isUserFacing = isUserFacingAgent(agent);
   const hasRerunSeq = rerunFromSeq !== null && rerunFromSeq !== undefined;
   const isRerun = normalizedTrigger === 'submit'
     && Boolean(agent && hasRerunSeq && (!rerunAgentKey || rerunAgentKey === agent.key));
@@ -200,7 +202,7 @@ export function planComposerSubmit({
   const isSlashCmd = !isRerun && normalizedTrigger === 'submit' && /^\/(compact|clear|new)(\s|$)/i.test(trimmedInput);
   const activeTargetRef = !isSlashCmd && composerTargetRef?.taskId ? composerTargetRef : null;
   const outgoingInput = buildOutgoingComposerText(trimmedInput, activeTargetRef, isSlashCmd);
-  const providerId = agent?.role === 'auditor' ? '' : String(selectedProviderId || '');
+  const providerId = isPinnedModelAgent(agent) ? '' : String(selectedProviderId || '');
   const submitMode = busyInputMode === 'queue' ? 'queue' : 'steer';
   const steerTaskId = focusedLiveTaskId || selectedTaskId || null;
 
@@ -209,7 +211,7 @@ export function planComposerSubmit({
     trimmedInput,
     imagesToSend,
     effectiveImages,
-    isUserFacingAgent,
+    isUserFacingAgent: isUserFacing,
     isRerun,
     rerunSeq: isRerun ? rerunFromSeq : null,
     isSlashCmd,

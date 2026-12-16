@@ -312,6 +312,9 @@ impl KernelRuntime {
                 .approval_audits
                 .get(&s.task_id)
                 .cloned();
+            let target_path = ap
+                .filter(|a| a.kind == ApprovalKind::Permission)
+                .and_then(|a| ha_operators::tool_ops::extract_outside_workspace_path(&a.reason));
             let item_val = json!({
                 "taskId": s.task_id,
                 "approvalId": ap.map(|a| a.approval_id.clone()).unwrap_or_else(|| format!("ask-{}", s.task_id)),
@@ -320,6 +323,7 @@ impl KernelRuntime {
                 "subagentRoleLabel": role_label,
                 "directiveSummary": directive_summary,
                 "workspaceCwd": s.workspace_cwd,
+                "targetPath": target_path,
                 "status": s.status,
                 "title": s.title,
                 "reason": reason,

@@ -59,6 +59,150 @@ pub struct ProjectedTask {
     pub available_operations: Vec<ha_operators::fsm::EnabledOp<ha_operators::fsm::TaskOp>>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub audit_advice: Option<crate::ApprovalAuditAdvice>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub target_path: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub execution_phase: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub tree_effective_status: Option<TaskStatus>,
+    #[serde(default)]
+    pub tree_descendant_count: usize,
+    #[serde(default)]
+    pub tree_live_descendant_count: usize,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub attributed_project_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub attributed_agent_key: Option<String>,
+}
+
+fn collect_descendants_bfs<'a>(
+    root_id: &str,
+    children_by_parent: &HashMap<&str, Vec<&'a TaskSnapshot>>,
+) -> Vec<&'a TaskSnapshot> {
+    let mut descendants = Vec::new();
+    let mut queue = std::collections::VecDeque::new();
+    let mut seen: HashSet<&str> = HashSet::new();
+    seen.insert(root_id);
+    queue.push_back(root_id);
+    while let Some(cur) = queue.pop_front() {
+        if let Some(children) = children_by_parent.get(cur) {
+            for child in children {
+                if seen.insert(child.task_id.as_str()) {
+                    descendants.push(*child);
+                    queue.push_back(child.task_id.as_str());
+                }
+            }
+        }
+    }
+    descendants
+}
+
+fn is_human_approval_required_in_state(st: &crate::RuntimeState, snap: &TaskSnapshot) -> bool {
+    let eff = KernelRuntime::effective_task_status_in_state(st, snap);
+    if !ha_operators::status_projection_op::is_attention_task_status(eff) {
+        return false;
+    }
+    if snap.archived
+        || matches!(
+            snap.task_category,
+            ha_types::TaskCategory::DesignMember
+                | ha_types::TaskCategory::MemoryAudit
+                | ha_types::TaskCategory::SystemDiagnostic
+        )
+        || matches!(
+            snap.subagent_role,
+            Some(ha_types::SubagentRole::Reviewer | ha_types::SubagentRole::Auditor)
+        )
+    {
+        return false;
+    }
+    snap.pending_approval
+        .as_ref()
+        .is_some_and(|a| a.requires_human && a.current_approver == "human")
+}
+
+fn has_rejected_review_receipt(snap: &TaskSnapshot) -> bool {
+    snap.review_receipts
+        .iter()
+        .any(|r| r.verdict.eq_ignore_ascii_case("rejected"))
+}
+
+fn is_rejected_reviewer_task_in_state(st: &crate::RuntimeState, snap: &TaskSnapshot) -> bool {
+    if !matches!(
+        snap.subagent_role,
+        Some(ha_types::SubagentRole::Reviewer | ha_types::SubagentRole::Auditor)
+    ) {
+        return false;
+    }
+    has_rejected_review_receipt(snap)
+        || KernelRuntime::effective_task_status_in_state(st, snap) == TaskStatus::Failed
+}
+
+fn resolve_projected_execution_phase(
+    st: &crate::RuntimeState,
+    snap: &TaskSnapshot,
+    descendants: &[&TaskSnapshot],
+    children_by_parent: &HashMap<&str, Vec<&TaskSnapshot>>,
+) -> &'static str {
+    match snap.subagent_role {
+        Some(ha_types::SubagentRole::Auditor) => return "auditing",
+        Some(ha_types::SubagentRole::Reviewer) => return "reviewing",
+        _ => {}
+    }
+
+    let mut has_live_auditor = false;
+    let mut has_live_reviewer = false;
+    for d in descendants {
+        let eff_d = KernelRuntime::effective_task_status_in_state(st, d);
+        if !ha_operators::status_projection_op::is_live_task_status(eff_d) {
+            continue;
+        }
+        match d.subagent_role {
+            Some(ha_types::SubagentRole::Auditor) => has_live_auditor = true,
+            Some(ha_types::SubagentRole::Reviewer) => has_live_reviewer = true,
+            _ => {}
+        }
+    }
+    if has_live_auditor {
+        return "auditing";
+    }
+    if has_live_reviewer {
+        return "reviewing";
+    }
+
+    let is_worker = snap.subagent_role == Some(ha_types::SubagentRole::Worker);
+    let parent_rejected = is_worker
+        && snap
+            .parent_task_id
+            .as_deref()
+            .and_then(|pid| st.tasks.get(pid))
+            .is_some_and(has_rejected_review_receipt);
+    let prior_sibling_rejected = is_worker
+        && snap
+            .parent_task_id
+            .as_deref()
+            .and_then(|pid| children_by_parent.get(pid))
+            .is_some_and(|siblings| {
+                siblings.iter().any(|s| {
+                    s.task_id != snap.task_id
+                        && is_rejected_reviewer_task_in_state(st, s)
+                        && (snap.created_at.is_empty()
+                            || s.created_at.is_empty()
+                            || s.created_at <= snap.created_at)
+                })
+            });
+    let descendant_rejected = descendants
+        .iter()
+        .any(|d| is_rejected_reviewer_task_in_state(st, d));
+
+    if has_rejected_review_receipt(snap)
+        || parent_rejected
+        || prior_sibling_rejected
+        || descendant_rejected
+    {
+        return "rework";
+    }
+    "executing"
 }
 
 impl KernelRuntime {
@@ -164,6 +308,22 @@ impl KernelRuntime {
             .values()
             .filter_map(|tmr| tmr.task_id.as_deref())
             .collect();
+        let mut known_project_ids: HashSet<String> = HashSet::new();
+        let mut known_agent_keys: HashSet<String> = HashSet::new();
+        for p in &st.workspaces.global_projects {
+            known_project_ids.insert(p.id.clone());
+            for a in &p.agents {
+                known_agent_keys.insert(a.key.clone());
+            }
+        }
+        for w in &st.workspaces.workspaces {
+            for p in &w.projects {
+                known_project_ids.insert(p.id.clone());
+                for a in &p.agents {
+                    known_agent_keys.insert(a.key.clone());
+                }
+            }
+        }
         let mut live_children_flags: HashMap<&str, (bool, bool)> = HashMap::new();
         let mut children_by_parent: HashMap<&str, Vec<&TaskSnapshot>> =
             HashMap::with_capacity(st.tasks.len() / 2);
@@ -281,6 +441,59 @@ impl KernelRuntime {
                         engineering_delivery_blocked_reason,
                     },
                 );
+                let descendants =
+                    collect_descendants_bfs(&effective.task_id, &children_by_parent);
+                let tree_descendant_count = descendants.len();
+                let tree_live_descendant_count = descendants
+                    .iter()
+                    .filter(|d| {
+                        let d_eff = Self::effective_task_status_in_state(&st, d);
+                        ha_operators::status_projection_op::is_live_task_status(d_eff)
+                    })
+                    .count();
+                let waiting_descendants: Vec<&TaskSnapshot> = descendants
+                    .iter()
+                    .copied()
+                    .filter(|d| is_human_approval_required_in_state(&st, d))
+                    .collect();
+                let tree_effective_status = if ha_operators::status_projection_op::is_live_task_status(
+                    effective.status,
+                ) || tree_live_descendant_count > 0
+                {
+                    TaskStatus::Running
+                } else if is_human_approval_required_in_state(&st, &effective)
+                    || !waiting_descendants.is_empty()
+                {
+                    if effective.status == TaskStatus::Blocked
+                        || waiting_descendants.iter().any(|d| {
+                            Self::effective_task_status_in_state(&st, d) == TaskStatus::Blocked
+                        })
+                    {
+                        TaskStatus::Blocked
+                    } else {
+                        TaskStatus::Waiting
+                    }
+                } else {
+                    effective.status
+                };
+                let execution_phase = resolve_projected_execution_phase(
+                    &st,
+                    &effective,
+                    &descendants,
+                    &children_by_parent,
+                )
+                .to_string();
+                let target_path = effective
+                    .pending_approval
+                    .as_ref()
+                    .filter(|a| a.kind == ha_types::ApprovalKind::Permission)
+                    .and_then(|a| ha_operators::tool_ops::extract_outside_workspace_path(&a.reason));
+                let (attributed_project_id, attributed_agent_key) =
+                    ha_operators::status_projection_op::attribute_task_scope(
+                        &effective,
+                        &known_project_ids,
+                        &known_agent_keys,
+                    );
                 ProjectedTask {
                     snapshot: effective,
                     runtime_status,
@@ -292,6 +505,13 @@ impl KernelRuntime {
                     board_lane,
                     available_operations,
                     audit_advice,
+                    target_path,
+                    execution_phase: Some(execution_phase),
+                    tree_effective_status: Some(tree_effective_status),
+                    tree_descendant_count,
+                    tree_live_descendant_count,
+                    attributed_project_id: Some(attributed_project_id),
+                    attributed_agent_key: Some(attributed_agent_key),
                 }
             })
             .collect()
@@ -1962,6 +2182,83 @@ mod tests {
         assert!(intake_log.iter().any(|e| e.kind == "intake.accepted"));
         assert!(intake_log.iter().any(|e| e.kind == "intake.completed"));
         assert!(intake_log.iter().any(|e| e.kind == "intake.failed"));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[tokio::test]
+    async fn project_tasks_batch_emits_tree_status_phase_scope_and_target_path() {
+        let dir = std::env::temp_dir().join(format!(
+            "ha-proj-fields-{}",
+            uuid::Uuid::new_v4().simple()
+        ));
+        let cfg = resolve_kernel_config(Some(ConfigOverrides {
+            data_root: Some(dir.clone()),
+            ..Default::default()
+        }));
+        let rt = KernelRuntime::new(cfg, false);
+        let parent = task_snapshot(serde_json::json!({
+            "taskId": "p-done",
+            "title": "parent delivery",
+            "directive": "deliver",
+            "ownerEpoch": 1,
+            "status": "succeeded",
+            "createdAt": "2026-12-12T00:00:00Z",
+            "updatedAt": "2026-12-12T00:00:00Z"
+        }));
+        let live_reviewer = task_snapshot(serde_json::json!({
+            "taskId": "c-rev",
+            "title": "review child",
+            "directive": "review",
+            "parentTaskId": "p-done",
+            "ownerEpoch": 1,
+            "subagentRole": "reviewer",
+            "status": "running",
+            "createdAt": "2026-12-12T00:01:00Z",
+            "updatedAt": "2026-12-12T00:01:00Z"
+        }));
+        let perm_task = task_snapshot(serde_json::json!({
+            "taskId": "t-perm",
+            "title": "outside write",
+            "directive": "write file",
+            "ownerEpoch": 1,
+            "status": "waiting",
+            "pendingApproval": {
+                "approvalId": "ap-1",
+                "kind": "permission",
+                "reason": "sandbox: path outside workspace (approval required): /tmp/outside-dir/file.txt",
+                "requestedBy": "p1:implicit",
+                "originInitiator": "user",
+                "currentApprover": "human",
+                "escalationChain": ["human"],
+                "requiresHuman": true,
+                "createdAt": "2026-12-12T00:02:00Z"
+            },
+            "createdAt": "2026-12-12T00:02:00Z",
+            "updatedAt": "2026-12-12T00:02:00Z"
+        }));
+        {
+            let mut state = rt.state.write().unwrap_or_else(|e| e.into_inner());
+            state.tasks.insert(parent.task_id.clone(), parent.clone());
+            state
+                .tasks
+                .insert(live_reviewer.task_id.clone(), live_reviewer.clone());
+            state
+                .tasks
+                .insert(perm_task.task_id.clone(), perm_task.clone());
+            state.active.insert("c-rev".to_string());
+        }
+
+        let projected = rt.project_tasks_batch(vec![parent, perm_task]);
+        assert_eq!(projected[0].tree_effective_status, Some(TaskStatus::Running));
+        assert_eq!(projected[0].tree_descendant_count, 1);
+        assert_eq!(projected[0].tree_live_descendant_count, 1);
+        assert_eq!(projected[0].execution_phase.as_deref(), Some("reviewing"));
+        assert!(projected[0].attributed_project_id.is_some());
+        assert!(projected[0].attributed_agent_key.is_some());
+        assert_eq!(
+            projected[1].target_path.as_deref(),
+            Some("/tmp/outside-dir/file.txt")
+        );
         let _ = std::fs::remove_dir_all(&dir);
     }
 }

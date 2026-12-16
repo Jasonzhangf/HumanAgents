@@ -42,6 +42,8 @@ import {
   isTaskRuntimeBusy,
   isTaskSucceeded,
   isTaskWaitingOrBlocked,
+  isUserFacingAgent,
+  isUserFacingSessionAgent,
   resolveDesignStatusDisplay,
   resolveJournalStreamState,
   resolveLiveStreamBubbleMeta,
@@ -265,7 +267,7 @@ export function resolveSourceMetaFromTopology(rawSender, topology = {}) {
   for (const gp of globalProjects) {
     const a = (gp?.agents || []).find((x) => x.key === key);
     if (a) {
-      const explicitAgent = (gp.agents || []).find((x) => x.role === 'ceo' || x.role === 'explicit') || a;
+      const explicitAgent = (gp.agents || []).find((x) => isUserFacingAgent(x)) || a;
       return {
         wsName: gp.name || '全局总控处理中心',
         projId: gp.id,
@@ -278,7 +280,7 @@ export function resolveSourceMetaFromTopology(rawSender, topology = {}) {
   }
   for (const ws of workspaces) {
     for (const p of (ws?.projects || [])) {
-      const explicitAgent = (p?.agents || []).find((x) => x.role === 'explicit' || x.role === 'ceo');
+      const explicitAgent = (p?.agents || []).find((x) => isUserFacingAgent(x));
       const a = (p?.agents || []).find((x) => x.key === key);
       if (a) {
         return {
@@ -718,7 +720,7 @@ export function collectUserFacingScopedTasksPure({
   authoritativeProjection = null,
   excludeIds = new Set(),
 } = {}) {
-  const isUserFacing = Boolean(agent && (agent.role === 'explicit' || agent.role === 'ceo'));
+  const isUserFacing = isUserFacingAgent(agent);
   if (!isUserFacing) {
     return { relayedApprovals: [], delegatedLiveTasks: [], allScopedTasks: [] };
   }
@@ -869,7 +871,7 @@ export function evaluateTaskPillBarPlan(input = {}, tablesOverride = null) {
   } = input;
 
   const isImplicitView = Boolean(agent && agent.role === 'implicit');
-  const isUserFacingAgent = Boolean(agent && (agent.role === 'explicit' || agent.role === 'ceo'));
+  const isUserFacing = isUserFacingAgent(agent);
   const allById = new Map();
   for (const t of allTasks || []) if (t?.taskId) allById.set(t.taskId, t);
   for (const t of tasks || []) if (t?.taskId) allById.set(t.taskId, t);
@@ -889,7 +891,7 @@ export function evaluateTaskPillBarPlan(input = {}, tablesOverride = null) {
       }
     }
     scopedTasks = Array.from(focusSet).map((id) => allById.get(id)).filter((t) => t && !isDesignMemberTask(t));
-  } else if (isUserFacingAgent && proj) {
+  } else if (isUserFacing && proj) {
     const { allScopedTasks } = collectUserFacingScopedTasksPure({
       agent,
       proj,
@@ -1300,8 +1302,8 @@ export function evaluateSessionTimelineAndLiveZonePlan(input = {}, tablesOverrid
     isNarrowViewport = false,
   } = input;
 
-  const isUserFacingAgent = Boolean(agent && (agent.role === 'explicit' || agent.role === 'ceo'));
-  const isUserFacingSession = Boolean(agent && (agent.role === 'ceo' || agent.role === 'explicit' || agent.role === 'auditor'));
+  const isUserFacing = isUserFacingAgent(agent);
+  const isUserFacingSession = isUserFacingSessionAgent(agent);
   const isImplicitView = Boolean(agent && agent.role === 'implicit');
 
   const preScoped = !selectedTaskId
@@ -1469,7 +1471,7 @@ export function evaluateSessionTimelineAndLiveZonePlan(input = {}, tablesOverrid
     agentRole: agent?.role,
     hasFocusedTask: Boolean(focusedTask),
   });
-  const useUnifiedLiveZone = Boolean(isUserFacingAgent && !focusedTask);
+  const useUnifiedLiveZone = Boolean(isUserFacing && !focusedTask);
   const timelineStableTasks = surface.showTaskCardsInTimeline ? stableTasks : [];
   const timelineLiveTasks = surface.showTaskCardsInTimeline && !useUnifiedLiveZone ? liveTasks : [];
 
@@ -1638,7 +1640,7 @@ export function evaluateSessionTimelineAndLiveZonePlan(input = {}, tablesOverrid
   return {
     missingFocusedTask: false,
     isEmptySession: false,
-    isUserFacingAgent,
+    isUserFacingAgent: isUserFacing,
     isUserFacingSession,
     isImplicitView,
     implicitTasks,

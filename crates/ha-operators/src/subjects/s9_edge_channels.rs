@@ -375,7 +375,7 @@ pub const CLUSTER_TOPIC_ENDPOINT_TABLE: &[ClusterTopicEndpointRule] = &[
     },
     ClusterTopicEndpointRule {
         topic: Some("qqbot.send"),
-        http_path: Some("/api/qqbot/send"),
+        http_path: Some("/api/op/qqbot/global"),
         zterm_delivery_mode: "durable_queue",
     },
     ClusterTopicEndpointRule {

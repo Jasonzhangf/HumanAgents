@@ -429,13 +429,8 @@ impl KernelRuntime {
         let already_adjudicating = {
             let st = self.read_state();
             st.tasks.values().any(|t| {
-                !t.archived
-                    && t.task_id != snap.task_id
-                    && t.stage != Some(ha_types::TaskStage::Closed)
-                    && matches!(
-                        t.status,
-                        TaskStatus::Running | TaskStatus::Queued | TaskStatus::Created
-                    )
+                t.task_id != snap.task_id
+                    && ha_operators::task_ops::is_task_active_or_scheduled(t)
                     && t.title.contains(&target_tag)
             })
         };

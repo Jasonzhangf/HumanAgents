@@ -59,8 +59,8 @@ async fn blackbox_bug_center_user_dispatch_is_ticketless_and_idempotent() {
     let client = reqwest::Client::new();
     let mut ids = Vec::new();
     for kind in ["bug", "feature"] {
-        let created: Value = client.post(format!("{base}/api/bugs"))
-            .json(&json!({"projectId": project, "kind": kind, "title": format!("Local {kind}"), "description": "Fix through local ownership"}))
+        let created: Value = client.post(format!("{base}/api/op/bug/new"))
+            .json(&json!({"op": "create", "projectId": project, "kind": kind, "title": format!("Local {kind}"), "description": "Fix through local ownership"}))
             .send().await.unwrap().json().await.unwrap();
         ids.push(created["bug"]["bugId"].as_str().unwrap().to_string());
     }
@@ -97,8 +97,8 @@ async fn blackbox_bug_center_user_dispatch_is_ticketless_and_idempotent() {
     assert_eq!(partial["errorCount"], 1);
     assert_eq!(partial["errors"][0]["bugId"], "BUG-does-not-exist");
     assert_eq!(rt.list_tasks(Some(project)).len(), 2, "partial retry must not duplicate accepted work");
-    let retry_bug: Value = client.post(format!("{base}/api/bugs"))
-        .json(&json!({"projectId": project, "kind": "bug", "title": "Retry after storage fault"}))
+    let retry_bug: Value = client.post(format!("{base}/api/op/bug/new"))
+        .json(&json!({"op": "create", "projectId": project, "kind": "bug", "title": "Retry after storage fault"}))
         .send().await.unwrap().json().await.unwrap();
     let retry_id = retry_bug["bug"]["bugId"].as_str().unwrap();
     let tasks_dir = dir.join("tasks");
@@ -320,10 +320,11 @@ async fn blackbox_bug_cli_http_lifecycle_create_list_close_reopen() {
     let (base, _rt, dir, handle) = spawn_test_server().await;
     let client = reqwest::Client::new();
 
-    // 1. Create bug via POST /api/bugs
+    // 1. Create bug via POST /api/op/bug/new
     let created: Value = client
-        .post(format!("{base}/api/bugs"))
+        .post(format!("{base}/api/op/bug/new"))
         .json(&json!({
+            "op": "create",
             "title": "blackbox regression bug",
             "description": "created from external CLI/HTTP",
             "severity": "p1",
@@ -414,8 +415,9 @@ async fn blackbox_bug_update_cannot_orphan_active_work() {
     let (base, rt, dir, handle) = spawn_test_server().await;
     let client = reqwest::Client::new();
     let created: Value = client
-        .post(format!("{base}/api/bugs"))
+        .post(format!("{base}/api/op/bug/new"))
         .json(&json!({
+            "op": "create",
             "title": "active work stays in progress",
             "description": "regression"
         }))
@@ -567,8 +569,9 @@ async fn blackbox_bug_0024_debug_context_matches_runtime_role_tools_and_prompt()
 
     // Live HTTP business guarantee: obsolete / non-existent issues MUST NEVER be falsely marked `resolved`!
     let created_bug: Value = client
-        .post(format!("{base}/api/bugs"))
+        .post(format!("{base}/api/op/bug/new"))
         .json(&json!({
+            "op": "create",
             "title": "obsolete false-resolved HTTP guard",
             "description": "issue already obsolete in codebase",
             "severity": "p2",
@@ -727,8 +730,9 @@ async fn blackbox_task_review_and_memory_review_provider_defaults_roundtrip() {
     let client = reqwest::Client::new();
 
     let put_resp = client
-        .post(format!("{base}/api/providers/defaults"))
+        .post(format!("{base}/api/op/provider/defaults"))
         .json(&json!({
+            "op": "set_defaults",
             "subagentDefaults": {
                 "task_review": {
                     "model": "task-review-deep-model"
@@ -1815,7 +1819,7 @@ async fn blackbox_project_audit_dead_upstream_dispatches_explicit_and_dedupes() 
 
     // Verify Graph center projection surfaces deadUpstreamAudit at project & node levels
     let center_live: Value = client
-        .get(format!("{base}/api/projects/{project}/center?section=graph"))
+        .get(format!("{base}/api/query/project/center?id={project}&section=graph"))
         .send()
         .await
         .unwrap()
@@ -1894,7 +1898,7 @@ async fn blackbox_project_audit_dead_upstream_dispatches_explicit_and_dedupes() 
     assert_eq!(cleanup_done["status"].as_str(), Some("succeeded"));
 
     let center_done: Value = client
-        .get(format!("{base}/api/projects/{project}/center?section=graph"))
+        .get(format!("{base}/api/query/project/center?id={project}&section=graph"))
         .send()
         .await
         .unwrap()

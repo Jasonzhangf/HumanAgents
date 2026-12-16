@@ -105,83 +105,49 @@ impl KernelRuntime {
                         && Self::is_shared_main_session_task(t)
                 })
                 .max_by(|a, b| a.updated_at.cmp(&b.updated_at))
-                .map(|t| {
-                    (
-                        t.task_id.clone(),
-                        t.status,
-                        t.stage == Some(TaskStage::Closed),
-                    )
-                });
+                .map(|t| t.task_id.clone());
             (already_busy, main_task)
         };
-        if let Some(event_id) = clean_event_id {
-            if let Some((mtid, mstatus, mclosed)) = main_task {
-                return match self.reuse_or_reopen_session_with_delivery_id(
-                    &mtid,
-                    mstatus,
-                    mclosed,
-                    "派发任务结果通知",
-                    wakeup_msg,
-                    None,
-                    &[],
-                    "派发结果回传",
-                    "ticket_wakeup",
-                    Some(event_id),
-                ) {
-                    Ok(_) => true,
-                    Err(error) => {
+        if clean_event_id.is_none() && already_busy {
+            return false;
+        }
+        if let Some(mtid) = main_task {
+            let has_event_id = clean_event_id.is_some();
+            let req = crate::task_lifecycle::SessionDeliveryRequest {
+                task_id: &mtid,
+                title: "派发任务结果通知",
+                directive: wakeup_msg,
+                formatted_text: (!has_event_id).then_some(wakeup_msg),
+                raw_user_text: has_event_id.then_some(wakeup_msg),
+                ticket_id: None,
+                images: &[],
+                banner_tag: "派发结果回传",
+                reopen_reason: if has_event_id { "派发结果回传" } else { reason },
+                input_source: "ticket_wakeup",
+                delivery_event_id: clean_event_id,
+                wake_mode: crate::task_lifecycle::SessionDeliveryWakeMode::Enqueue {
+                    drain_immediately: has_event_id,
+                    park_on_approval_wait: has_event_id,
+                },
+            };
+            return match self.deliver_and_wake_task(req) {
+                Ok(res) => has_event_id || res.woke,
+                Err(error) => {
+                    if let Some(event_id) = clean_event_id {
                         eprintln!(
                             "ERROR: failed to persist ticket holder delivery {event_id} for {mtid}: {error}"
                         );
-                        false
+                    } else {
+                        eprintln!(
+                            "[ha-runtime][boot] failed to deliver/wake {mtid} ({reason}): {error}"
+                        );
                     }
-                };
-            }
+                    false
+                }
+            };
         }
         if already_busy {
             return false;
-        }
-        if let Some((mtid, mstatus, mclosed)) = main_task {
-            // Never append `task.input` onto a main session actively waiting/blocked on approval.
-            if !mclosed && matches!(mstatus, TaskStatus::Waiting | TaskStatus::Blocked) {
-                return false;
-            }
-            if mclosed
-                || matches!(
-                    mstatus,
-                    TaskStatus::Succeeded | TaskStatus::Stopped | TaskStatus::Failed
-                )
-            {
-                let mut reopen_data = BTreeMap::new();
-                reopen_data.insert("reason".into(), Value::String(reason.to_string()));
-                if let Err(err) = self.store.append(
-                    &self.store.journal_path(&mtid),
-                    "task.reopened",
-                    reopen_data,
-                ) {
-                    eprintln!(
-                        "[ha-runtime][boot] failed to append task.reopened for {mtid} ({reason}): {err}"
-                    );
-                    return false;
-                }
-            }
-            if let Err(err) = self.record_task_input(
-                &mtid,
-                wakeup_msg,
-                "ticket_wakeup",
-                None,
-                &[],
-                false,
-            ) {
-                eprintln!(
-                    "[ha-runtime][boot] failed to record task input for {mtid} ({reason}): {err}"
-                );
-                return false;
-            }
-            if let Some(rebuilt) = self.store.rebuild_task_snapshot(&mtid) {
-                self.write_state().tasks.insert(mtid.clone(), rebuilt);
-            }
-            return self.enqueue_without_drain(&mtid).unwrap_or(false);
         }
         if let Some(event_id) = clean_event_id {
             let relay_id = format!(

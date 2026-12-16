@@ -178,7 +178,7 @@ fn q_fs_read((st, q): ResourceQueryCall) -> QueryFuture {
     blocking_json(move || {
         let raw_path = q.get("path").map(String::as_str).unwrap_or("");
         let hint_cwd = opt_q(&q, "cwd");
-        let Some(resolved) = super::system::resolve_doc_path_in_workspaces(&st, raw_path, hint_cwd)
+        let Some(resolved) = st.runtime.resolve_doc_path_in_workspaces(raw_path, hint_cwd)
         else {
             return json!({ "ok": false, "error": format!("未找到文档：{raw_path}") });
         };
@@ -254,55 +254,6 @@ fn q_project_center((st, q): ResourceQueryCall) -> QueryFuture {
 }
 
 #[derive(serde::Deserialize, Default)]
-pub struct ProjectCenterQuery {
-    #[serde(rename = "rootTaskId")]
-    pub root_task_id: Option<String>,
-    #[serde(rename = "viewerAgentKey")]
-    pub viewer_agent_key: Option<String>,
-    pub section: Option<String>,
-    #[serde(rename = "sinceVersion")]
-    pub since_version: Option<String>,
-    #[serde(rename = "historyLimit")]
-    pub history_limit: Option<usize>,
-    #[serde(rename = "historyOffset")]
-    pub history_offset: Option<usize>,
-    #[serde(rename = "doneLimit")]
-    pub done_limit: Option<usize>,
-    #[serde(rename = "doneOffset")]
-    pub done_offset: Option<usize>,
-    #[serde(rename = "deliverablesLimit")]
-    pub deliverables_limit: Option<usize>,
-}
-
-/// Unified Project Center Projection API (`GET /api/projects/{project_id}/center`).
-pub async fn get_project_center(
-    State(st): State<AppState>,
-    AxumPath(project_id): AxumPath<String>,
-    Query(q): Query<ProjectCenterQuery>,
-) -> Json<Value> {
-    let rt = std::sync::Arc::clone(&st.runtime);
-    let payload = tokio::task::spawn_blocking(move || {
-        rt.project_center_projection_with_options(
-            &project_id,
-            ha_runtime::ProjectCenterOptions {
-                root_task_id: q.root_task_id.as_deref(),
-                viewer_agent_key: q.viewer_agent_key.as_deref(),
-                section: q.section.as_deref(),
-                since_version: q.since_version.as_deref(),
-                history_limit: q.history_limit,
-                history_offset: q.history_offset.unwrap_or(0),
-                done_limit: q.done_limit,
-                done_offset: q.done_offset.unwrap_or(0),
-                deliverables_limit: q.deliverables_limit,
-            },
-        )
-    })
-    .await
-    .unwrap_or_else(|_| json!({ "ok": false, "error": "project center projection failed" }));
-    Json(payload)
-}
-
-#[derive(serde::Deserialize, Default)]
 pub struct SwarmBoardQuery {
     #[serde(rename = "rootTaskId")]
     pub root_task_id: Option<String>,
@@ -356,40 +307,6 @@ pub async fn get_project_swarm_board(
     .await
     .unwrap_or_else(|_| json!({ "ok": false, "error": "swarm board read failed" }));
     Json(payload)
-}
-
-/// Shared Swarm Board post API (`POST /api/projects/{project_id}/swarm-board`).
-pub async fn post_project_swarm_board(
-    State(st): State<AppState>,
-    AxumPath(project_id): AxumPath<String>,
-    Json(body): Json<Value>,
-) -> Response {
-    let root_tid = body
-        .get("rootTaskId")
-        .and_then(Value::as_str)
-        .map(str::trim)
-        .filter(|s| !s.is_empty());
-    let text = body
-        .get("text")
-        .and_then(Value::as_str)
-        .map(str::trim)
-        .filter(|s| !s.is_empty())
-        .unwrap_or("");
-    let mentions: Vec<String> = body
-        .get("mentions")
-        .and_then(Value::as_array)
-        .map(|arr| {
-            arr.iter()
-                .filter_map(Value::as_str)
-                .map(|s| s.trim().to_string())
-                .filter(|s| !s.is_empty())
-                .collect()
-        })
-        .unwrap_or_default();
-    let res = st
-        .runtime
-        .post_project_swarm_board_message(&project_id, root_tid, text, &mentions);
-    super::json_ok_or_bad_request(res)
 }
 
 fn q_memory_stored((st, q): ResourceQueryCall) -> QueryFuture {
@@ -503,7 +420,25 @@ pub const RESOURCE_QUERY_ROUTES: &[ResourceQueryRouteRow] = &[
     q_row("fs.dirs", "Workspace", None, "readonly_fs_browse", &["path", "includeFiles"], q_fs_dirs),
     q_row("fs.read", "Workspace", None, "workspace_doc_scope", &["path", "cwd"], q_fs_read),
     q_row("project.overview", "Workspace", None, "readonly_query", &["id"], q_project_overview),
-    q_row("project.center", "Workspace", None, "readonly_query", &["id", "rootTaskId", "viewerAgentKey"], q_project_center),
+    q_row(
+        "project.center",
+        "Workspace",
+        None,
+        "readonly_query",
+        &[
+            "id",
+            "rootTaskId",
+            "viewerAgentKey",
+            "section",
+            "sinceVersion",
+            "historyLimit",
+            "historyOffset",
+            "doneLimit",
+            "doneOffset",
+            "deliverablesLimit",
+        ],
+        q_project_center,
+    ),
     q_row("memory.stored", "MemoryEntry", None, "readonly_query", &["projectId"], q_memory_stored),
     q_row("memory.reconcile", "MemoryReconcileLedger", Some(("MemoryEntry", "owns", "downward")), "readonly_query", &["projectId"], q_memory_reconcile),
     q_row("design.list", "DesignSession", None, "readonly_query", &["projectId"], q_design_list),

@@ -9,18 +9,12 @@
 
 import {
   isAgentRuntimeBusy,
+  isSingleSessionAgent,
   isTaskActiveRun,
-  isTaskBlocked,
-  isTaskFailed,
   isTaskLive,
-  isTaskTerminal,
   isTaskWaitingOrBlocked,
   resolveAgentRuntimeLabels,
 } from './op-table.js';
-
-const DEFAULT_GLOBAL_PROJECT_ID = ['gp', 'mvp'].join('-');
-const DEFAULT_CEO_AGENT_KEY = [DEFAULT_GLOBAL_PROJECT_ID, 'ceo'].join(':');
-const DEFAULT_GLOBAL_IMPLICIT_KEY = [DEFAULT_GLOBAL_PROJECT_ID, 'implicit'].join(':');
 
 export function isLiveTaskStatus(status) {
   return isTaskActiveRun(status) && status !== 'created';
@@ -72,92 +66,25 @@ export function isHumanApprovalRequired(t) {
   return t.pendingApproval?.requiresHuman === true && t.pendingApproval?.currentApprover === 'human';
 }
 
-function projectIdFromAgentKey(agentKey) {
-  const s = String(agentKey || '').trim();
-  const idx = s.indexOf(':');
-  return idx > 0 ? s.slice(0, idx) : '';
-}
-
-function collectKnownScopes(globalProjects = [], workspaces = []) {
-  const knownProjects = new Set();
-  const knownAgents = new Set();
-  for (const p of globalProjects || []) {
-    if (p?.id) knownProjects.add(p.id);
-    for (const a of p?.agents || []) {
-      if (a?.key) knownAgents.add(a.key);
-    }
-  }
-  for (const w of workspaces || []) {
-    for (const p of w?.projects || []) {
-      if (p?.id) knownProjects.add(p.id);
-      for (const a of p?.agents || []) {
-        if (a?.key) knownAgents.add(a.key);
-      }
-    }
-  }
-  return { knownProjects, knownAgents };
-}
-
 /**
- * Mirrors Rust `ha_operators::status_projection_op::attribute_task_scope` 1-to-1:
- * Every non-archived task is deterministically attributed to ONE registered (projectId, agentKey).
+ * Pure consumer of backend-projected task scope (`attributedProjectId`, `attributedAgentKey`).
+ * Backend `ha_operators::status_projection_op::attribute_task_scope` is the single authority.
  */
-export function attributeTaskScope(task, knownProjects, knownAgents) {
-  const candidates = [task?.currentOwner, task?.agentKey, task?.creatorId];
-  const isImplicitOrSubagent = Boolean(task?.subagentRole)
-    || candidates.some((c) => roleFromAgentKey(c) === 'implicit');
-  let effectiveAgent = (isImplicitOrSubagent && knownAgents.has(DEFAULT_GLOBAL_IMPLICIT_KEY))
-    ? DEFAULT_GLOBAL_IMPLICIT_KEY
-    : DEFAULT_CEO_AGENT_KEY;
-  for (const c of candidates) {
-    const s = String(c || '').trim();
-    if (s && s !== 'user' && knownAgents.has(s)) {
-      effectiveAgent = s;
-      break;
-    }
-  }
-  const agentProj = projectIdFromAgentKey(effectiveAgent);
-  const projCandidates = [task?.projectId, agentProj];
-  let effectiveProject = DEFAULT_GLOBAL_PROJECT_ID;
-  for (const pid of projCandidates) {
-    const s = String(pid || '').trim();
-    if (s && knownProjects.has(s)) {
-      effectiveProject = s;
-      break;
-    }
-  }
-  let finalAgent = effectiveAgent;
-  if (projectIdFromAgentKey(effectiveAgent) !== effectiveProject) {
-    const sameImp = [effectiveProject, 'implicit'].join(':');
-    const sameExp = [effectiveProject, 'explicit'].join(':');
-    const sameCeo = [effectiveProject, 'ceo'].join(':');
-    if (isImplicitOrSubagent && knownAgents.has(sameImp)) finalAgent = sameImp;
-    else if (knownAgents.has(sameExp)) finalAgent = sameExp;
-    else if (knownAgents.has(sameCeo)) finalAgent = sameCeo;
-  }
-  return { projectId: effectiveProject, agentKey: finalAgent };
-}
-
-function roleFromAgentKey(agentKey) {
-  const parts = String(agentKey || '').split(':');
-  return parts.length > 1 ? parts[parts.length - 1] : '';
-}
-
-function isTerminalTaskStatus(task) {
-  if (task?.isTerminal === true) return true;
-  return isTaskTerminal(task);
+export function attributeTaskScope(task) {
+  const projectId = String(task?.attributedProjectId || task?.projectId || '').trim();
+  const agentKey = String(task?.attributedAgentKey || task?.currentOwner || task?.agentKey || '').trim();
+  return { projectId, agentKey };
 }
 
 /**
  * Computes the single authoritative status snapshot for the entire UI.
- * When `authoritativeProjection` (from backend `GET /api/state/snapshot` or `GET /api/liveness`)
- * is provided, consumes the backend's single-exit projection directly with ZERO client-side
- * re-aggregation drift; only falls back to local computation if talking to an older daemon.
+ * Consumes backend `authoritativeProjection` (from `GET /api/state/snapshot` or `GET /api/liveness`)
+ * directly with ZERO client-side re-aggregation drift.
  */
 export function computeStatusSnapshot(
   allTasks = [],
-  globalProjects = [],
-  workspaces = [],
+  _globalProjects = [],
+  _workspaces = [],
   authoritativeProjection = null,
 ) {
   if (
@@ -169,12 +96,12 @@ export function computeStatusSnapshot(
   ) {
     const taskById = new Map();
     const projectTasks = new Map();
-    const { knownProjects, knownAgents } = collectKnownScopes(globalProjects, workspaces);
     for (const t of allTasks || []) {
       if (!t?.taskId || t.archived || isDesignMemberTask(t)) continue;
       taskById.set(t.taskId, t);
       if (isMemoryBackgroundTask(t)) continue;
-      const { projectId } = attributeTaskScope(t, knownProjects, knownAgents);
+      const { projectId } = attributeTaskScope(t);
+      if (!projectId) continue;
       if (!projectTasks.has(projectId)) projectTasks.set(projectId, []);
       projectTasks.get(projectId).push(t);
     }
@@ -222,10 +149,10 @@ export function computeStatusSnapshot(
   // Fail-Closed / Zero Client Fallback: when backend `authoritativeProjection` is not yet
   // hydrated, return an empty zero-count snapshot instead of running divergent client-side math.
   const projectTasks = new Map();
-  const { knownProjects, knownAgents } = collectKnownScopes(globalProjects, workspaces);
   for (const t of allTasks || []) {
     if (!t || t.archived || isDesignMemberTask(t) || isMemoryBackgroundTask(t)) continue;
-    const { projectId } = attributeTaskScope(t, knownProjects, knownAgents);
+    const { projectId } = attributeTaskScope(t);
+    if (!projectId) continue;
     if (!projectTasks.has(projectId)) projectTasks.set(projectId, []);
     projectTasks.get(projectId).push(t);
   }
@@ -269,7 +196,7 @@ export function selectAgentStatus(snap, agent) {
   const backendStatus = snap.agentRuntimeStatus?.get(key);
   const isBusy = isAgentRuntimeBusy(backendStatus) || reasoningCount > 0;
   const runtimeStatus = isBusy ? 'busy' : 'idle';
-  const isSingleSession = agent?.role === 'ceo' || agent?.role === 'explicit';
+  const isSingleSession = isSingleSessionAgent(agent);
   const { shortLabel, headerLabel } = resolveAgentRuntimeLabels(
     isBusy,
     waitingCount,
@@ -295,147 +222,36 @@ export function selectAgentStatus(snap, agent) {
   };
 }
 
+// @table:ui object=ExecutionPhase kind=execution_phase_meta module=ui
+export const EXECUTION_PHASE_META = Object.freeze({
+  planning:  Object.freeze({ phase: 'planning',  label: '计划中',     icon: '✎', badgeClass: 'track-planning' }),
+  auditing:  Object.freeze({ phase: 'auditing',  label: '深度审计中', icon: '◎', badgeClass: 'track-reviewing' }),
+  reviewing: Object.freeze({ phase: 'reviewing', label: 'Review 中',  icon: '◎', badgeClass: 'track-reviewing' }),
+  rework:    Object.freeze({ phase: 'rework',    label: '打回重做中', icon: '↺', badgeClass: 'track-rework' }),
+  executing: Object.freeze({ phase: 'executing', label: '执行中',     icon: '●', badgeClass: 'track-running' }),
+});
+
 /**
- * Single source of truth for a task tree pill: if ANY descendant is running/queued,
- * the tree is LIVE ("执行中"), NEVER "已完成".
+ * Pure consumer of backend-projected `treeEffectiveStatus`, `treeDescendantCount`,
+ * `treeLiveDescendantCount`, and `executionPhase` (zero client-side BFS).
  */
-export function selectTaskTreeStatus(rootTask, allTasks = []) {
-  const byParent = new Map();
-  for (const t of allTasks || []) {
-    if (!t?.parentTaskId) continue;
-    if (!byParent.has(t.parentTaskId)) byParent.set(t.parentTaskId, []);
-    byParent.get(t.parentTaskId).push(t);
-  }
-  const descendants = [];
-  const queue = [rootTask.taskId];
-  const seen = new Set([rootTask.taskId]);
-  while (queue.length > 0) {
-    const cur = queue.shift();
-    for (const child of byParent.get(cur) || []) {
-      if (seen.has(child.taskId)) continue;
-      seen.add(child.taskId);
-      descendants.push(child);
-      queue.push(child.taskId);
-    }
-  }
-  const liveChildren = descendants.filter((d) => isLiveTaskStatus(d.status));
-  const waitingChildren = descendants.filter((d) => isHumanApprovalRequired(d));
-  const effectiveStatus = isLiveTaskStatus(rootTask.status) || liveChildren.length > 0
-    ? 'running'
-    : (isHumanApprovalRequired(rootTask) || waitingChildren.length > 0
-      ? (isTaskBlocked(rootTask) || waitingChildren.some((d) => isTaskBlocked(d)) ? 'blocked' : 'waiting')
-      : rootTask.status);
-  const executionPhase = resolveExecutionPhase(rootTask, allTasks);
+export function selectTaskTreeStatus(rootTask) {
+  const effectiveStatus = rootTask?.treeEffectiveStatus || rootTask?.status || '';
+  const descendantCount = Number(rootTask?.treeDescendantCount || 0);
+  const liveDescendantCount = Number(rootTask?.treeLiveDescendantCount || 0);
   return {
     effectiveStatus,
-    executionPhase,
+    executionPhase: resolveExecutionPhase(rootTask),
     isLive: isLiveTaskStatus(effectiveStatus),
-    descendantCount: descendants.length,
-    liveDescendantCount: liveChildren.length,
+    descendantCount,
+    liveDescendantCount,
   };
 }
 
-function hasRejectedReviewReceipt(task) {
-  if (!task) return false;
-  const receipts = Array.isArray(task.reviewReceipts) ? task.reviewReceipts : [];
-  if (receipts.some((r) => String(r?.verdict || '').toLowerCase() === 'rejected')) {
-    return true;
-  }
-  const ckVerdict = String(task.checkpoint?.verdict || '').toLowerCase();
-  if (ckVerdict === 'rejected') return true;
-  return false;
-}
-
-function isRejectedReviewerTask(task) {
-  if (!task) return false;
-  const role = String(task.subagentRole || '').toLowerCase();
-  if (role !== 'reviewer' && role !== 'auditor') return false;
-  if (hasRejectedReviewReceipt(task)) return true;
-  if (isTaskFailed(task)) return true;
-  const sum = String(task.checkpoint?.summary || task.output || '').toLowerCase();
-  return sum.includes('verdict="rejected"') || sum.includes("verdict='rejected'") || sum.includes('必须返工') || sum.includes('打回重修');
-}
-
 /**
- * Resolves the granular human-readable execution phase for a live task or orchestrator tree:
- * - `planning`  -> 计划中
- * - `reviewing` -> Review 中
- * - `auditing`  -> 深度审计中
- * - `rework`    -> 打回重做中
- * - `executing` -> 执行中
+ * Pure declarative lookup of backend-projected `task.executionPhase` (zero client-side BFS or Chinese title heuristics).
  */
-export function resolveExecutionPhase(task, allTasks = []) {
-  const role = String(task?.subagentRole || '').toLowerCase();
-  const stage = String(task?.stage || '').toLowerCase();
-  const title = String(task?.title || '');
-
-  // 1) Direct subagent leaf roles take precedence for their own card/row
-  if (stage === 'planning') {
-    return { phase: 'planning', label: '计划中', icon: '✎', badgeClass: 'track-planning' };
-  }
-  if (role === 'auditor') {
-    return { phase: 'auditing', label: '深度审计中', icon: '◎', badgeClass: 'track-reviewing' };
-  }
-  if (role === 'reviewer' || stage === 'reviewing') {
-    return { phase: 'reviewing', label: 'Review 中', icon: '◎', badgeClass: 'track-reviewing' };
-  }
-
-  // 2) Collect descendants when this task orchestrates child subagents
-  const byParent = new Map();
-  for (const t of allTasks || []) {
-    if (!t?.parentTaskId) continue;
-    if (!byParent.has(t.parentTaskId)) byParent.set(t.parentTaskId, []);
-    byParent.get(t.parentTaskId).push(t);
-  }
-  const descendants = [];
-  if (task?.taskId) {
-    const queue = [task.taskId];
-    const seen = new Set([task.taskId]);
-    while (queue.length > 0) {
-      const cur = queue.shift();
-      for (const child of byParent.get(cur) || []) {
-        if (seen.has(child.taskId)) continue;
-        seen.add(child.taskId);
-        descendants.push(child);
-        queue.push(child.taskId);
-      }
-    }
-  }
-
-  const liveDesc = descendants.filter((d) => isLiveTaskStatus(d.status));
-  if (liveDesc.some((d) => String(d.subagentRole || '').toLowerCase() === 'auditor')) {
-    return { phase: 'auditing', label: '深度审计中', icon: '◎', badgeClass: 'track-reviewing' };
-  }
-  if (liveDesc.some((d) => String(d.subagentRole || '').toLowerCase() === 'reviewer' || String(d.stage || '').toLowerCase() === 'reviewing')) {
-    return { phase: 'reviewing', label: 'Review 中', icon: '◎', badgeClass: 'track-reviewing' };
-  }
-  if (liveDesc.some((d) => String(d.stage || '').toLowerCase() === 'planning')) {
-    return { phase: 'planning', label: '计划中', icon: '✎', badgeClass: 'track-planning' };
-  }
-
-  // 3) Rework detection: bounced back after rejected review/audit
-  const parentTask = task?.parentTaskId
-    ? (allTasks || []).find((t) => t.taskId === task.parentTaskId)
-    : null;
-  const siblings = task?.parentTaskId ? (byParent.get(task.parentTaskId) || []) : [];
-  const taskCreatedAt = String(task?.createdAt || '');
-  const hasPriorSiblingReject = role === 'worker' && siblings.some((s) => (
-    s.taskId !== task?.taskId
-    && isRejectedReviewerTask(s)
-    && (!taskCreatedAt || !s.createdAt || String(s.createdAt) <= taskCreatedAt)
-  ));
-  const hasDescendantReject = descendants.some((d) => isRejectedReviewerTask(d));
-  const isReworkTitle = title.startsWith('[审计打回整改]') || title.includes('打回重做') || title.includes('打回整改');
-
-  if (
-    isReworkTitle
-    || hasRejectedReviewReceipt(task)
-    || (parentTask && hasRejectedReviewReceipt(parentTask) && role === 'worker')
-    || hasPriorSiblingReject
-    || hasDescendantReject
-  ) {
-    return { phase: 'rework', label: '打回重做中', icon: '↺', badgeClass: 'track-rework' };
-  }
-
-  return { phase: 'executing', label: '执行中', icon: '●', badgeClass: 'track-running' };
+export function resolveExecutionPhase(task) {
+  const phase = String(task?.executionPhase || '').trim().toLowerCase();
+  return EXECUTION_PHASE_META[phase] || EXECUTION_PHASE_META.executing;
 }

@@ -45,6 +45,43 @@ pub fn classify_board_lane(snap: &TaskSnapshot) -> BoardLane {
     classify_board_lane_for_state(classify_task_lifecycle_state(snap))
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct StatusGroupMatchRow {
+    pub group: &'static str,
+    pub lane: BoardLane,
+    pub matches: bool,
+}
+
+// @table:decisions object=BoardLane module=board_fsm_op
+pub const STATUS_GROUP_MATCH_TABLE: &[StatusGroupMatchRow] = &[
+    StatusGroupMatchRow { group: "active", lane: BoardLane::Running, matches: true },
+    StatusGroupMatchRow { group: "active", lane: BoardLane::Waiting, matches: true },
+    StatusGroupMatchRow { group: "active", lane: BoardLane::ReadyForReview, matches: true },
+    StatusGroupMatchRow { group: "active", lane: BoardLane::Completed, matches: false },
+    StatusGroupMatchRow { group: "active", lane: BoardLane::Archived, matches: false },
+    StatusGroupMatchRow { group: "completed", lane: BoardLane::Running, matches: false },
+    StatusGroupMatchRow { group: "completed", lane: BoardLane::Waiting, matches: false },
+    StatusGroupMatchRow { group: "completed", lane: BoardLane::ReadyForReview, matches: false },
+    StatusGroupMatchRow { group: "completed", lane: BoardLane::Completed, matches: true },
+    StatusGroupMatchRow { group: "completed", lane: BoardLane::Archived, matches: false },
+];
+
+/// Single authoritative table-driven status-group filter for tasks.
+pub fn task_matches_status_group(snap: &TaskSnapshot, group: Option<&str>) -> bool {
+    let Some(g) = group.map(|s| s.trim().to_ascii_lowercase()) else {
+        return true;
+    };
+    let lane = classify_board_lane(snap);
+    match appsdk_table_engine::find_rule(STATUS_GROUP_MATCH_TABLE, |r| {
+        r.group == g.as_str() && r.lane == lane
+    })
+    .expect("STATUS_GROUP_MATCH_TABLE must be conflict-free")
+    {
+        Some(row) => row.matches,
+        None => true,
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

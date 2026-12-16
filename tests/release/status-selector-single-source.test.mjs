@@ -5,11 +5,16 @@ import path from 'node:path';
 import {
   attributeTaskScope,
   computeStatusSnapshot,
+  resolveExecutionPhase,
   selectProjectStatus,
   selectAgentStatus,
   selectTaskTreeStatus,
 } from '../../docs/ui/operators/status-selector.js';
-import { resolveSidebarChildStatusLabel } from '../../docs/ui/operators/op-table.js';
+import {
+  canSwitchTaskModel,
+  classifyApprovalItemKind,
+  resolveSidebarChildStatusLabel,
+} from '../../docs/ui/operators/op-table.js';
 import { renderProjectCard } from '../../docs/ui/views/sidebar-view.js';
 import { state } from '../../docs/ui/state/store.js';
 
@@ -48,9 +53,15 @@ test('gate_single_ui_status_projection_conservation_and_tree_pill_consistency', 
       taskId: 'task-parent-done',
       title: '审计重构后 ontology',
       status: 'succeeded',
+      treeEffectiveStatus: 'running',
+      treeDescendantCount: 1,
+      treeLiveDescendantCount: 1,
+      executionPhase: 'executing',
       semanticStage: '已完成',
       projectId: 'gp-mvp',
+      attributedProjectId: 'gp-mvp',
       agentKey: 'gp-mvp:implicit',
+      attributedAgentKey: 'gp-mvp:implicit',
       currentOwner: 'gp-mvp:implicit',
     },
     {
@@ -58,9 +69,15 @@ test('gate_single_ui_status_projection_conservation_and_tree_pill_consistency', 
       parentTaskId: 'task-parent-done',
       title: 'R3-B: 复核 gate',
       status: 'running',
+      treeEffectiveStatus: 'running',
+      treeDescendantCount: 0,
+      treeLiveDescendantCount: 0,
+      executionPhase: 'executing',
       semanticStage: '执行中',
       projectId: 'proj-deleted-ghost',
+      attributedProjectId: 'gp-mvp',
       agentKey: 'gp-mvp:implicit',
+      attributedAgentKey: 'gp-mvp:implicit',
       currentOwner: 'gp-mvp:implicit',
     },
     {
@@ -309,23 +326,36 @@ test('gate_single_ui_status_projection_conservation_and_tree_pill_consistency', 
   );
   assert.equal(selectAgentStatus(inferSnap, rcImpAgent).runtimeStatus, 'busy', 'implicit actively doing inference must be busy');
 
-  // 8. Unregistered-project implicit subagent MUST fall back to gp-mvp:implicit, NEVER gp-mvp:ceo
-  const knownProjects = new Set(['gp-mvp', 'proj-rc']);
-  const knownAgents = new Set(['gp-mvp:ceo', 'gp-mvp:implicit', 'proj-rc:explicit', 'proj-rc:implicit']);
-  const attributed = attributeTaskScope(
-    {
-      taskId: 't-orphan-worker',
-      title: 'D2 worker from removed project',
-      status: 'running',
-      subagentRole: 'worker',
-      projectId: 'proj-removed-old',
-      agentKey: 'proj-removed-old:implicit',
-      currentOwner: 'proj-removed-old:implicit',
-    },
-    knownProjects,
-    knownAgents,
-  );
+  // 8. Pure backend projection consumption: attributeTaskScope consumes backend-projected
+  //    `attributedProjectId` / `attributedAgentKey` directly (zero client-side re-attribution)
+  const attributed = attributeTaskScope({
+    taskId: 't-orphan-worker',
+    title: 'D2 worker from removed project',
+    status: 'running',
+    subagentRole: 'worker',
+    projectId: 'proj-removed-old',
+    attributedProjectId: 'gp-mvp',
+    agentKey: 'proj-removed-old:implicit',
+    attributedAgentKey: 'gp-mvp:implicit',
+    currentOwner: 'proj-removed-old:implicit',
+  });
   assert.deepEqual(attributed, { projectId: 'gp-mvp', agentKey: 'gp-mvp:implicit' });
+
+  // 8b. P1-2 ablation invariants: zero client-side BFS / Chinese prefix heuristics / fail-open switch_model / options-length guessing
+  assert.equal(resolveExecutionPhase({ executionPhase: 'rework' }).phase, 'rework');
+  assert.equal(resolveExecutionPhase({ title: '[审计打回整改] fake title without backend phase' }).phase, 'executing');
+  assert.equal(canSwitchTaskModel({ status: 'created' }), false, 'canSwitchTaskModel must fail-closed without backend availableOperations');
+  assert.equal(canSwitchTaskModel({ availableOperations: [{ op: 'switch_model', enabled: true }] }), true);
+  assert.equal(classifyApprovalItemKind({ kind: 'feedback', options: ['A', 'B'] }), 'task', 'classifyApprovalItemKind must not guess kind from options.length');
+  assert.equal(classifyApprovalItemKind({ kind: 'permission' }), 'permission');
+
+  const selectorSrc = fs.readFileSync(path.join(ROOT, 'docs/ui/operators/status-selector.js'), 'utf8');
+  assert.ok(!selectorSrc.includes('while (queue.length'), 'status-selector.js must not run client-side BFS');
+  assert.ok(!selectorSrc.includes('审计打回整改') && !selectorSrc.includes('isRejectedReviewerTask'), 'status-selector.js must not contain Chinese title prefix or rejected-reviewer heuristics');
+  assert.ok(!selectorSrc.includes('isTerminalTaskStatus'), 'status-selector.js must not contain dead isTerminalTaskStatus');
+
+  const inboxSrc = fs.readFileSync(path.join(ROOT, 'docs/ui/views/approval-inbox.js'), 'utf8');
+  assert.ok(!inboxSrc.includes('sandbox: path outside workspace'), 'approval-inbox.js must consume backend targetPath instead of parsing English error prefixes');
 
   // 9. Authoritative backend activeTaskIds order is preserved without client-side re-aggregation
   const standbyLead = {

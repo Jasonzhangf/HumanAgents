@@ -463,6 +463,7 @@ fn bug_create_handler<'a>(ctx: CliExecCtx<'a>, _: Option<&'static str>, _: bool)
         let project_id = resolve_optional_project_id(ctx.client, ctx.base_url, read_flag(ctx.args, "--project")).await;
         let title = read_flag(ctx.args, "--title").ok_or_else(|| "必须通过 --title 指定 Bug 标题。".to_string())?;
         let body = json!({
+            "op": "create",
             "projectId": project_id,
             "kind": read_flag(ctx.args, "--kind").unwrap_or_else(|| "bug".into()),
             "title": title,
@@ -472,7 +473,7 @@ fn bug_create_handler<'a>(ctx: CliExecCtx<'a>, _: Option<&'static str>, _: bool)
             "tags": read_multi_flag(ctx.args, "--tag"),
             "evidence": read_multi_flag(ctx.args, "--evidence"),
         });
-        let val = cli_post_json(ctx.client, &format!("{}/api/bugs", ctx.base_url), &body, None, "创建 Bug").await?;
+        let val = cli_post_json(ctx.client, &format!("{}/api/op/bug/new", ctx.base_url), &body, None, "创建 Bug").await?;
         if ctx.as_json {
             print_json(&val);
         } else {
@@ -562,7 +563,7 @@ pub static CLI_BUG_OP_ROUTE_TABLE: &[CliBugOpRouteRow] = &[
     CliBugOpRouteRow {
         subcommand: "create",
         aliases: &["report", "new"],
-        target_endpoint: "POST /api/bugs",
+        target_endpoint: "POST /api/op/bug/new",
         default_status: None,
         explicit_discard: false,
         handler: bug_create_handler,

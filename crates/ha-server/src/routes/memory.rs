@@ -2,7 +2,7 @@ use crate::AppState;
 use axum::extract::{Query, State};
 use axum::Json;
 use serde::Deserialize;
-use serde_json::{json, Value};
+use serde_json::Value;
 
 #[derive(Deserialize, Default)]
 pub struct MemoryPendingQuery {
@@ -21,15 +21,6 @@ pub async fn get_memory_pending(
     } else {
         Json(st.runtime.list_pending_memories_grouped(q.project_id.as_deref()))
     }
-}
-
-pub async fn post_memory_rejection_reflection_flush(State(st): State<AppState>) -> Json<Value> {
-    let task_id = st.runtime.trigger_rejection_habit_reflection();
-    Json(json!({
-        "ok": true,
-        "triggered": task_id.is_some(),
-        "taskId": task_id
-    }))
 }
 
 pub async fn get_approvals_inbox(

@@ -134,12 +134,12 @@ try {
 
   // Scenario B: Idle Explicit Agent with handed-off `waiting` + `runtimeStatus: "idle"` task (user screenshot scenario)
   const scenarioBSetup = await page.evaluate(async (wsRoot) => {
-    const wsRes = await fetch('/api/workspaces', {
+    const wsRes = await fetch('/api/op/workspace/new', {
       method: 'POST',
       headers: { 'content-type': 'application/json' },
-      body: JSON.stringify({ name: 'RT-Trace-WS', cwd: wsRoot }),
+      body: JSON.stringify({ op: 'create', name: 'RT-Trace-WS', cwd: wsRoot }),
     });
-    if (!wsRes.ok) throw new Error(`POST /api/workspaces failed: ${wsRes.status}`);
+    if (!wsRes.ok) throw new Error(`POST /api/op/workspace/new failed: ${wsRes.status}`);
     const wsJson = await wsRes.json();
     const projId = wsJson.workspace.projects[0].id;
     const explicitKey = `${projId}:explicit`;

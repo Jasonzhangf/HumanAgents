@@ -15,6 +15,40 @@ pub enum CreateTrustLevel {
     Internal,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum SessionDeliveryWakeMode<'a> {
+    /// Standard session delivery: appends `task.reopened` when needed, updates metadata,
+    /// and wakes via `pending_requeue` / `enqueue` / `enqueue_without_drain`.
+    Enqueue {
+        drain_immediately: bool,
+        park_on_approval_wait: bool,
+    },
+    /// Coalesced leader delivery: persists `task.input` and dispatches wake through
+    /// `defer_requeue_if_active` / `ensure_delivery_queued` / `drain_queue` /
+    /// `reopen_task_by_actor` / `resume_task_by_actor`.
+    ActorLifecycle { actor_id: &'a str },
+}
+
+pub(crate) struct SessionDeliveryRequest<'a> {
+    pub task_id: &'a str,
+    pub title: &'a str,
+    pub directive: &'a str,
+    pub formatted_text: Option<&'a str>,
+    pub raw_user_text: Option<&'a str>,
+    pub ticket_id: Option<&'a str>,
+    pub images: &'a [ImageAttachment],
+    pub banner_tag: &'a str,
+    pub reopen_reason: &'a str,
+    pub input_source: &'a str,
+    pub delivery_event_id: Option<&'a str>,
+    pub wake_mode: SessionDeliveryWakeMode<'a>,
+}
+
+pub(crate) struct SessionDeliveryResult {
+    pub task: ProjectedTask,
+    pub woke: bool,
+}
+
 impl KernelRuntime {
     /// Maximum concurrent live Implicit Agent sessions allowed per project.
     pub const MAX_LIVE_IMPLICIT_SESSIONS_PER_PROJECT: usize = 8;
@@ -188,8 +222,8 @@ impl KernelRuntime {
     pub(crate) fn reuse_or_reopen_session_with_delivery_id(
         self: &Arc<Self>,
         existing_tid: &str,
-        existing_status: TaskStatus,
-        existing_closed: bool,
+        _existing_status: TaskStatus,
+        _existing_closed: bool,
         title: &str,
         directive: &str,
         ticket_id: Option<&str>,
@@ -198,106 +232,165 @@ impl KernelRuntime {
         input_source: &str,
         delivery_event_id: Option<&str>,
     ) -> Result<ProjectedTask, KernelError> {
-        // Authoritative folded single-consumption guard (zero history-window limit):
-        // checks `TaskSnapshot.consumed_delivery_ids` folded directly from `task.created` / `task.input`.
-        if let Some(eid) = delivery_event_id.map(str::trim).filter(|s| !s.is_empty()) {
-            let already_consumed = self
-                .read_state()
-                .tasks
-                .get(existing_tid)
-                .is_some_and(|s| s.consumed_delivery_ids.iter().any(|x| x == eid));
-            if already_consumed {
-                return self
-                    .get_task(existing_tid)
-                    .ok_or_else(|| KernelError::UnknownTask(existing_tid.to_string()));
+        self.deliver_and_wake_task(SessionDeliveryRequest {
+            task_id: existing_tid,
+            title,
+            directive,
+            formatted_text: None,
+            raw_user_text: Some(directive),
+            ticket_id,
+            images,
+            banner_tag,
+            reopen_reason: banner_tag,
+            input_source,
+            delivery_event_id,
+            wake_mode: SessionDeliveryWakeMode::Enqueue {
+                drain_immediately: true,
+                park_on_approval_wait: true,
+            },
+        })
+        .map(|res| res.task)
+    }
+
+    /// Single authoritative session delivery & wake executor driven by
+    /// `ha_operators::task_ops::SESSION_DELIVERY_WAKE_TABLE`.
+    pub(crate) fn deliver_and_wake_task(
+        self: &Arc<Self>,
+        req: SessionDeliveryRequest<'_>,
+    ) -> Result<SessionDeliveryResult, KernelError> {
+        use ha_operators::task_ops::{
+            evaluate_session_delivery_wake_for_snapshot, SessionDeliveryWakeAction,
+        };
+
+        let clean_eid = req
+            .delivery_event_id
+            .map(str::trim)
+            .filter(|s| !s.is_empty());
+        let initial_snap = self
+            .read_state()
+            .tasks
+            .get(req.task_id)
+            .cloned()
+            .ok_or_else(|| KernelError::UnknownTask(req.task_id.to_string()))?;
+        let already_consumed = clean_eid
+            .is_some_and(|eid| initial_snap.consumed_delivery_ids.iter().any(|x| x == eid));
+        let is_shared_main = Self::is_shared_main_session_task(&initial_snap);
+        let pre_action = evaluate_session_delivery_wake_for_snapshot(
+            &initial_snap,
+            already_consumed,
+            is_shared_main,
+        );
+
+        match pre_action {
+            SessionDeliveryWakeAction::AlreadyConsumed => {
+                let task = self
+                    .get_task(req.task_id)
+                    .ok_or_else(|| KernelError::UnknownTask(req.task_id.to_string()))?;
+                return Ok(SessionDeliveryResult { task, woke: false });
             }
+            SessionDeliveryWakeAction::ParkInInbox => {
+                if matches!(
+                    req.wake_mode,
+                    SessionDeliveryWakeMode::Enqueue {
+                        park_on_approval_wait: true,
+                        ..
+                    }
+                ) {
+                    let target_ak = initial_snap
+                        .agent_key
+                        .clone()
+                        .or_else(|| initial_snap.current_owner.clone())
+                        .unwrap_or_else(|| ha_types::DEFAULT_CEO_AGENT_KEY.to_string());
+                    let dedupe = clean_eid
+                        .map(ToString::to_string)
+                        .or_else(|| {
+                            req.ticket_id
+                                .filter(|s| !s.trim().is_empty())
+                                .map(|tkt| format!("parked_ticket:{target_ak}:{tkt}"))
+                        })
+                        .or_else(|| {
+                            Some(format!("parked_input:{target_ak}:{}", req.title.trim()))
+                        });
+                    self.enqueue_inbox_item(crate::inbox::InboxEnqueueInput {
+                        target_agent_key: target_ak,
+                        project_id: initial_snap.project_id.clone(),
+                        category: ha_types::InboxCategory::Task,
+                        priority: ha_types::InboxPriority::P1,
+                        title: format!("[{}] {}", req.banner_tag, req.title),
+                        summary: req.directive.chars().take(600).collect(),
+                        source: req.input_source.to_string(),
+                        dedupe_key: dedupe,
+                        ref_task_id: Some(req.task_id.to_string()),
+                        ref_ticket_id: req.ticket_id.map(ToString::to_string),
+                    })?;
+                    let task = self
+                        .get_task(req.task_id)
+                        .ok_or_else(|| KernelError::UnknownTask(req.task_id.to_string()))?;
+                    return Ok(SessionDeliveryResult { task, woke: true });
+                }
+                let task = self
+                    .get_task(req.task_id)
+                    .ok_or_else(|| KernelError::UnknownTask(req.task_id.to_string()))?;
+                return Ok(SessionDeliveryResult { task, woke: false });
+            }
+            SessionDeliveryWakeAction::SkipApprovalWait => {
+                let task = self
+                    .get_task(req.task_id)
+                    .ok_or_else(|| KernelError::UnknownTask(req.task_id.to_string()))?;
+                return Ok(SessionDeliveryResult { task, woke: false });
+            }
+            SessionDeliveryWakeAction::DeferRequeueOrEnqueue
+            | SessionDeliveryWakeAction::DrainQueued
+            | SessionDeliveryWakeAction::EnqueueCreated
+            | SessionDeliveryWakeAction::ResumeOrEnqueue
+            | SessionDeliveryWakeAction::ReopenAndEnqueue => {}
         }
 
         let spec = ha_operators::fsm::classify_task_input_source(
-            Some(input_source),
-            input_source == "steer",
-            input_source == "answer",
+            Some(req.input_source),
+            req.input_source == "steer",
+            req.input_source == "answer",
         )?;
-        // Never append `task.input` onto a task currently `Blocked` or `Waiting` on an active
-        // approval/ask — `task.input` clears `pending_approval` without unblocking the task.
-        // For a shared control-plane Main Session (`Explicit` / `CEO`), durably park the incoming
-        // directive/ticket in Priority Inbox (`AgentInbox`) and propagate any persistence failure.
-        let waits_for_approval = self.read_state().tasks.get(existing_tid)
-            .is_some_and(ha_operators::fsm::task_fsm_op::task_waits_for_approval);
-        if !existing_closed && waits_for_approval {
-            let parked_target = {
-                let st = self.read_state();
-                st.tasks.get(existing_tid).and_then(|snap| {
-                    Self::is_shared_main_session_task(snap).then(|| {
-                        (
-                            snap.agent_key
-                                .clone()
-                                .or_else(|| snap.current_owner.clone())
-                                .unwrap_or_else(|| ha_types::DEFAULT_CEO_AGENT_KEY.to_string()),
-                            snap.project_id.clone(),
-                        )
-                    })
-                })
-            };
-            if let Some((target_ak, proj_id)) = parked_target {
-                let dedupe = delivery_event_id
-                    .map(ToString::to_string)
-                    .or_else(|| {
-                        ticket_id
-                            .filter(|s| !s.trim().is_empty())
-                            .map(|tkt| format!("parked_ticket:{target_ak}:{tkt}"))
-                    })
-                    .or_else(|| Some(format!("parked_input:{target_ak}:{}", title.trim())));
-                self.enqueue_inbox_item(crate::inbox::InboxEnqueueInput {
-                    target_agent_key: target_ak,
-                    project_id: proj_id,
-                    category: ha_types::InboxCategory::Task,
-                    priority: ha_types::InboxPriority::P1,
-                    title: format!("[{banner_tag}] {title}"),
-                    summary: directive.chars().take(600).collect(),
-                    source: input_source.to_string(),
-                    dedupe_key: dedupe,
-                    ref_task_id: Some(existing_tid.to_string()),
-                    ref_ticket_id: ticket_id.map(ToString::to_string),
-                })?;
-            }
-            return self
-                .get_task(existing_tid)
-                .ok_or_else(|| KernelError::UnknownTask(existing_tid.to_string()));
-        }
-
+        let input_text = req
+            .formatted_text
+            .map(ToString::to_string)
+            .unwrap_or_else(|| format!("[{} · {}]\n{}", req.banner_tag, req.title, req.directive));
+        let is_enqueue_mode = matches!(req.wake_mode, SessionDeliveryWakeMode::Enqueue { .. });
         let mut was_reopened = false;
-        let coalesced_note = format!("[{banner_tag} · {title}]\n{directive}");
-        if let Some(eid) = delivery_event_id.map(str::trim).filter(|s| !s.is_empty()) {
+        let mut post_action = pre_action;
+
+        if let Some(eid) = clean_eid {
             // Race-free single consumption serialized by `JsonlStore::cas_task_transition`
-            // (reusing the store's per-journal path lock + `ownerEpoch` CAS with zero extra locks):
-            // at most ONE concurrent caller wins the CAS and writes `task.input` + `deliveryEventId`,
-            // while all concurrent redeliveries observe `consumed_delivery_ids` after CasConflict
-            // and return idempotently without duplicate `task.input` or `task.reopened` entries.
+            // (reusing the store's per-journal path lock + `ownerEpoch` CAS with zero extra locks).
             let mut won_cas = false;
             for _ in 0..16 {
-                let Some(latest) = self.store.rebuild_task_snapshot(existing_tid) else {
-                    return Err(KernelError::UnknownTask(existing_tid.to_string()));
+                let Some(latest) = self.store.rebuild_task_snapshot(req.task_id) else {
+                    return Err(KernelError::UnknownTask(req.task_id.to_string()));
                 };
                 if latest.consumed_delivery_ids.iter().any(|x| x == eid) {
                     self.write_state()
                         .tasks
-                        .insert(existing_tid.to_string(), latest);
-                    return self
-                        .get_task(existing_tid)
-                        .ok_or_else(|| KernelError::UnknownTask(existing_tid.to_string()));
+                        .insert(req.task_id.to_string(), latest);
+                    let task = self
+                        .get_task(req.task_id)
+                        .ok_or_else(|| KernelError::UnknownTask(req.task_id.to_string()))?;
+                    return Ok(SessionDeliveryResult { task, woke: false });
                 }
                 let expected_ep = latest.owner_epoch;
-                let note_c = coalesced_note.clone();
+                let note_c = input_text.clone();
                 let src_c: &'static str = spec.source;
                 let is_human_c = spec.is_human_origin;
-                let raw_c = directive.trim().to_string();
+                let raw_c = req
+                    .raw_user_text
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                    .map(ToString::to_string);
                 let eid_c = eid.to_string();
-                let imgs_val = (!images.is_empty())
-                    .then(|| serde_json::to_value(images).ok())
+                let imgs_val = (!req.images.is_empty())
+                    .then(|| serde_json::to_value(req.images).ok())
                     .flatten();
                 match self.store.cas_task_transition(
-                    existing_tid,
+                    req.task_id,
                     expected_ep,
                     "task.input",
                     move |_, _| {
@@ -310,8 +403,8 @@ impl KernelRuntime {
                         } else if src_c == "answer" {
                             inp.insert("isAnswer".into(), Value::Bool(true));
                         }
-                        if !raw_c.is_empty() {
-                            inp.insert("rawUserText".into(), Value::String(raw_c));
+                        if let Some(raw_text) = raw_c {
+                            inp.insert("rawUserText".into(), Value::String(raw_text));
                         }
                         if let Some(iv) = imgs_val {
                             inp.insert("images".into(), iv);
@@ -321,21 +414,23 @@ impl KernelRuntime {
                     },
                 ) {
                     Ok((_, snap_after_input)) => {
-                        let need_reopen = snap_after_input.stage == Some(TaskStage::Closed)
-                            || matches!(
-                                snap_after_input.status,
-                                TaskStatus::Succeeded | TaskStatus::Stopped | TaskStatus::Failed
-                            );
+                        post_action = evaluate_session_delivery_wake_for_snapshot(
+                            &snap_after_input,
+                            false,
+                            is_shared_main,
+                        );
                         self.write_state()
                             .tasks
-                            .insert(existing_tid.to_string(), snap_after_input);
-                        if need_reopen {
+                            .insert(req.task_id.to_string(), snap_after_input);
+                        if is_enqueue_mode && post_action.needs_reopen() {
                             was_reopened = true;
                             let mut reopen_data = BTreeMap::new();
-                            reopen_data
-                                .insert("reason".into(), Value::String(banner_tag.to_string()));
+                            reopen_data.insert(
+                                "reason".into(),
+                                Value::String(req.reopen_reason.to_string()),
+                            );
                             self.store.append(
-                                &self.store.journal_path(existing_tid),
+                                &self.store.journal_path(req.task_id),
                                 "task.reopened",
                                 reopen_data,
                             )?;
@@ -348,133 +443,165 @@ impl KernelRuntime {
                 }
             }
             if !won_cas {
-                if let Some(latest) = self.store.rebuild_task_snapshot(existing_tid) {
+                if let Some(latest) = self.store.rebuild_task_snapshot(req.task_id) {
                     if latest.consumed_delivery_ids.iter().any(|x| x == eid) {
                         self.write_state()
                             .tasks
-                            .insert(existing_tid.to_string(), latest);
-                        return self
-                            .get_task(existing_tid)
-                            .ok_or_else(|| KernelError::UnknownTask(existing_tid.to_string()));
+                            .insert(req.task_id.to_string(), latest);
+                        let task = self
+                            .get_task(req.task_id)
+                            .ok_or_else(|| KernelError::UnknownTask(req.task_id.to_string()))?;
+                        return Ok(SessionDeliveryResult { task, woke: false });
                     }
                 }
                 return Err(KernelError::Invalid(format!(
-                    "并发交付事件 CAS 竞争超限：{existing_tid} ({eid})"
+                    "并发交付事件 CAS 竞争超限：{} ({eid})",
+                    req.task_id
                 )));
             }
         } else {
-            if existing_closed
-                || matches!(
-                    existing_status,
-                    TaskStatus::Succeeded | TaskStatus::Stopped | TaskStatus::Failed
-                )
-            {
+            if is_enqueue_mode && pre_action.needs_reopen() {
                 was_reopened = true;
                 let mut reopen_data = BTreeMap::new();
-                reopen_data.insert("reason".into(), Value::String(banner_tag.to_string()));
+                reopen_data.insert("reason".into(), Value::String(req.reopen_reason.to_string()));
                 self.store.append(
-                    &self.store.journal_path(existing_tid),
+                    &self.store.journal_path(req.task_id),
                     "task.reopened",
                     reopen_data,
                 )?;
             }
             self.record_task_input_with_delivery_id(
-                existing_tid,
-                &coalesced_note,
-                input_source,
-                Some(directive),
-                images,
+                req.task_id,
+                &input_text,
+                req.input_source,
+                req.raw_user_text,
+                req.images,
                 false,
                 None,
             )?;
         }
 
-        let mut meta_upd = BTreeMap::new();
-        if let Some(incoming_tkt) = ticket_id.filter(|s| !s.trim().is_empty()) {
-            let existing_bound = self
-                .read_state()
-                .tasks
-                .get(existing_tid)
-                .and_then(|t| t.ticket_id.clone())
-                .filter(|s| !s.trim().is_empty());
-            let already_has_active_tkt = existing_bound.as_deref().is_some_and(|btid| {
-                btid == incoming_tkt
-                    || self
-                        .get_structured_ticket(btid)
-                        .is_some_and(|t| !t.status.is_terminal())
-            });
-            if !already_has_active_tkt {
-                meta_upd.insert("ticketId".into(), Value::String(incoming_tkt.to_string()));
+        if is_enqueue_mode {
+            let mut meta_upd = BTreeMap::new();
+            if let Some(incoming_tkt) = req.ticket_id.filter(|s| !s.trim().is_empty()) {
+                let existing_bound = self
+                    .read_state()
+                    .tasks
+                    .get(req.task_id)
+                    .and_then(|t| t.ticket_id.clone())
+                    .filter(|s| !s.trim().is_empty());
+                let already_has_active_tkt = existing_bound.as_deref().is_some_and(|btid| {
+                    btid == incoming_tkt
+                        || self
+                            .get_structured_ticket(btid)
+                            .is_some_and(|t| !t.status.is_terminal())
+                });
+                if !already_has_active_tkt {
+                    meta_upd.insert("ticketId".into(), Value::String(incoming_tkt.to_string()));
+                }
             }
-        }
-        if was_reopened
-            && spec.is_human_origin
-            && self
-                .read_state()
-                .tasks
-                .get(existing_tid)
-                .is_some_and(Self::is_shared_main_session_task)
-        {
-            let clean_title = title.trim();
-            if !clean_title.is_empty() && clean_title != "新任务" {
-                meta_upd.insert("title".into(), Value::String(clean_title.to_string()));
+            if was_reopened && spec.is_human_origin && is_shared_main {
+                let clean_title = req.title.trim();
+                if !clean_title.is_empty() && clean_title != "新任务" {
+                    meta_upd.insert("title".into(), Value::String(clean_title.to_string()));
+                }
+                let clean_dir = req.directive.trim();
+                if !clean_dir.is_empty() {
+                    meta_upd.insert("directive".into(), Value::String(clean_dir.to_string()));
+                }
             }
-            let clean_dir = directive.trim();
-            if !clean_dir.is_empty() {
-                meta_upd.insert("directive".into(), Value::String(clean_dir.to_string()));
+            if !meta_upd.is_empty() {
+                self.store.append(
+                    &self.store.journal_path(req.task_id),
+                    "task.updated",
+                    meta_upd,
+                )?;
             }
-        }
-        if !meta_upd.is_empty() {
-            self.store.append(
-                &self.store.journal_path(existing_tid),
-                "task.updated",
-                meta_upd,
-            )?;
         }
 
         let prev_was_human = self
             .read_state()
             .tasks
-            .get(existing_tid)
+            .get(req.task_id)
             .map(|t| t.last_input_is_human_origin)
             .unwrap_or(false);
-        let incoming_is_human = spec.is_human_origin;
-        if let Some(rebuilt) = self.store.rebuild_task_snapshot(existing_tid) {
+        if let Some(rebuilt) = self.store.rebuild_task_snapshot(req.task_id) {
+            post_action =
+                evaluate_session_delivery_wake_for_snapshot(&rebuilt, false, is_shared_main);
             self.write_state()
                 .tasks
-                .insert(existing_tid.to_string(), rebuilt);
+                .insert(req.task_id.to_string(), rebuilt);
         }
-        if !waits_for_approval {
-            let (is_active, preempt_tx) = {
-                let mut st = self.write_state();
-                if !spec.coalesce_notification {
-                    Self::cancel_coalesced_notification_wake_in_state(&mut st, existing_tid);
-                }
-                if st.active.contains(existing_tid) {
-                    st.pending_requeue.insert(existing_tid.to_string());
-                    let tx = if incoming_is_human && !prev_was_human {
-                        st.abort_txs.get(existing_tid).cloned()
+
+        let woke = match req.wake_mode {
+            SessionDeliveryWakeMode::Enqueue {
+                drain_immediately, ..
+            } => {
+                let (is_active, preempt_tx) = {
+                    let mut st = self.write_state();
+                    if !spec.coalesce_notification {
+                        Self::cancel_coalesced_notification_wake_in_state(&mut st, req.task_id);
+                    }
+                    if st.active.contains(req.task_id) {
+                        st.pending_requeue.insert(req.task_id.to_string());
+                        let tx = if spec.is_human_origin && !prev_was_human {
+                            st.abort_txs.get(req.task_id).cloned()
+                        } else {
+                            None
+                        };
+                        (true, tx)
                     } else {
-                        None
-                    };
-                    (true, tx)
-                } else {
-                    (false, None)
+                        (false, None)
+                    }
+                };
+                if let Some(tx) = preempt_tx {
+                    tx.send_replace(true);
                 }
-            };
-            if let Some(tx) = preempt_tx {
-                let _ = tx.send(true);
+                let woke = if is_active {
+                    true
+                } else if drain_immediately {
+                    self.enqueue(req.task_id)?;
+                    true
+                } else {
+                    self.enqueue_without_drain(req.task_id)?
+                };
+                self.broadcast_update(
+                    "task.updated",
+                    json!({ "taskId": req.task_id, "reused": true }),
+                );
+                woke
             }
-            if !is_active {
-                self.enqueue(existing_tid)?;
+            SessionDeliveryWakeMode::ActorLifecycle { actor_id } => {
+                match post_action {
+                    SessionDeliveryWakeAction::DeferRequeueOrEnqueue => {
+                        if !self.defer_requeue_if_active(req.task_id) {
+                            self.ensure_delivery_queued(req.task_id)?;
+                        }
+                    }
+                    SessionDeliveryWakeAction::EnqueueCreated => {
+                        self.ensure_delivery_queued(req.task_id)?;
+                    }
+                    SessionDeliveryWakeAction::DrainQueued => {
+                        self.drain_queue();
+                    }
+                    SessionDeliveryWakeAction::ReopenAndEnqueue => {
+                        self.reopen_task_by_actor(req.task_id, actor_id)?;
+                    }
+                    SessionDeliveryWakeAction::ResumeOrEnqueue => {
+                        self.resume_task_by_actor(req.task_id, actor_id)?;
+                    }
+                    SessionDeliveryWakeAction::AlreadyConsumed
+                    | SessionDeliveryWakeAction::ParkInInbox
+                    | SessionDeliveryWakeAction::SkipApprovalWait => {}
+                }
+                true
             }
-        }
-        self.broadcast_update(
-            "task.updated",
-            json!({ "taskId": existing_tid, "reused": true }),
-        );
-        self.get_task(existing_tid)
-            .ok_or_else(|| KernelError::UnknownTask(existing_tid.to_string()))
+        };
+
+        let task = self
+            .get_task(req.task_id)
+            .ok_or_else(|| KernelError::UnknownTask(req.task_id.to_string()))?;
+        Ok(SessionDeliveryResult { task, woke })
     }
 
     pub fn create_task(

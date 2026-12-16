@@ -7,6 +7,12 @@ import { apiClient } from '../../api/client.js';
 import { state, findCurrentSelection } from '../../state/store.js';
 import { esc } from '../../operators/task-tree.js';
 import { deferIfEditing } from '../../operators/render-guard.js';
+import { getProviderKindSpec } from '../../operators/provider-kind-table.js';
+import {
+  isPinnedModelAgent,
+  isSingleSessionAgent,
+  isUserFacingSessionAgent,
+} from '../../operators/op-table.js';
 
 let lastQuotaPillProviderId = '';
 let lastQuotaPillFetchedAt = 0;
@@ -38,9 +44,11 @@ export async function refreshComposerQuotaPill(providerId, force = false) {
   const pill = document.getElementById('provider-quota-pill');
   if (!pill) return;
   const prov = (state.providers || []).find((p) => p.id === providerId);
-  const isCodex = prov && (prov.kind === 'codex-oauth' || prov.kind === 'codex') && prov.oauthAuthorized;
-  const isAgy = prov && prov.kind === 'agy';
-  if (!isCodex && !isAgy) {
+  const spec = prov ? getProviderKindSpec(prov.kind) : null;
+  const supportsQuota = Boolean(
+    spec && (spec.kind === 'agy' || (spec.supportsOAuth && (prov.oauthAuthorized || prov.oauthStatus?.authorized))),
+  );
+  if (!supportsQuota) {
     pill.classList.add('hidden');
     pill.textContent = '';
     lastQuotaPillProviderId = '';
@@ -94,7 +102,7 @@ export function syncProviderSelector(rtStatusRes = null) {
 
   // Deep Audit Agent (`auditor`) is strictly pinned to its configured independent Auditor model
   // and must never allow switching to (or accidentally inheriting) the global default provider.
-  if (activeRole === 'auditor') {
+  if (isPinnedModelAgent(activeRole)) {
     const slot = routing.auditor || null;
     const slotPid = slot?.provider || '';
     const slotModel = slot?.model || '';
@@ -116,7 +124,7 @@ export function syncProviderSelector(rtStatusRes = null) {
   selEl.title = '选择执行 Provider / 模型（留默认则按系统设置中的角色路由执行）';
   if (providers.length === 0) return;
 
-  const roleSlot = (activeRole === 'ceo' || activeRole === 'explicit') ? routing[activeRole] : null;
+  const roleSlot = isSingleSessionAgent(activeRole) ? routing[activeRole] : null;
   const roleDefaultPid = roleSlot?.provider || state.defaultProvider || '';
   const roleDefaultProv = providers.find((p) => p.id === roleDefaultPid);
   const roleDefaultLabel = roleSlot?.provider
@@ -125,7 +133,8 @@ export function syncProviderSelector(rtStatusRes = null) {
   const optsHtml = [
     `<option value="">${esc(roleDefaultLabel)}</option>`,
     ...providers.map((p) => {
-      const kindPrefix = (p.kind === 'codex-oauth' || p.kind === 'codex') ? '[Codex] ' : (p.kind === 'agy' ? '[AGY] ' : '');
+      const kindSpec = getProviderKindSpec(p.kind);
+      const kindPrefix = kindSpec.kind === 'codex-oauth' ? '[Codex] ' : (kindSpec.kind === 'agy' ? '[AGY] ' : '');
       const title = p.label || p.id;
       const label = p.model ? `${kindPrefix}${title} · ${p.model}` : `${kindPrefix}${title}`;
       return `<option value="${esc(p.id)}">${esc(label)}${p.isDefault ? ' (全局默认)' : ''}</option>`;
@@ -146,7 +155,7 @@ export function renderComposerQueueBar(agent) {
   const bar = document.getElementById('composer-queue-bar');
   if (!bar) return;
   if (deferIfEditing(bar, () => renderComposerQueueBar(agent))) return;
-  const isUserFacing = Boolean(agent && (agent.role === 'ceo' || agent.role === 'explicit' || agent.role === 'auditor'));
+  const isUserFacing = isUserFacingSessionAgent(agent);
   const items = isUserFacing
     ? (state.queuedPrompts || []).filter((q) => !q.agentKey || q.agentKey === agent.key)
     : [];

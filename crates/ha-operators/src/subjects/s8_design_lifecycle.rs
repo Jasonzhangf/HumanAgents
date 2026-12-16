@@ -10,7 +10,7 @@ use crate::design_op::{
     select_round_author_index,
 };
 use crate::fsm::{
-    evaluate_design_round_transition, DesignOp, DesignRoundOp,
+    evaluate_design_round_transition, DesignOp, DesignRoundOp, EnabledOp,
 };
 use crate::subjects::s8_knowledge_design::{
     s8_design_admission, DesignAdmissionRequest, DEFAULT_S8_DESIGN_ADMISSION_POLICY_TABLE,
@@ -712,6 +712,106 @@ pub fn s8_design_round_settlement<'a>(
             ),
         ],
     )
+}
+
+// ---------------------------------------------------------------------------
+// 4. Declarative Design Control Projection Table
+// ---------------------------------------------------------------------------
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct DesignControlProjectionRow {
+    pub status: DesignSessionStatus,
+    pub bar_mode: &'static str,
+    pub can_edit_models: bool,
+    pub message_submit_target: &'static str,
+    pub default_continue_rounds: Option<u32>,
+}
+
+// @table:projection module=design object=DesignSession
+pub const DESIGN_CONTROL_PROJECTION_TABLE: &[DesignControlProjectionRow] = &[
+    DesignControlProjectionRow {
+        status: DesignSessionStatus::Ready,
+        bar_mode: "ready",
+        can_edit_models: true,
+        message_submit_target: "interject",
+        default_continue_rounds: None,
+    },
+    DesignControlProjectionRow {
+        status: DesignSessionStatus::Running,
+        bar_mode: "running",
+        can_edit_models: false,
+        message_submit_target: "interject",
+        default_continue_rounds: None,
+    },
+    DesignControlProjectionRow {
+        status: DesignSessionStatus::PausedForHuman,
+        bar_mode: "paused",
+        can_edit_models: true,
+        message_submit_target: "interject",
+        default_continue_rounds: Some(3),
+    },
+    DesignControlProjectionRow {
+        status: DesignSessionStatus::Stopped,
+        bar_mode: "paused",
+        can_edit_models: true,
+        message_submit_target: "interject",
+        default_continue_rounds: Some(3),
+    },
+    DesignControlProjectionRow {
+        status: DesignSessionStatus::Failed,
+        bar_mode: "failed",
+        can_edit_models: true,
+        message_submit_target: "interject",
+        default_continue_rounds: None,
+    },
+    DesignControlProjectionRow {
+        status: DesignSessionStatus::Approved,
+        bar_mode: "none",
+        can_edit_models: false,
+        message_submit_target: "revise",
+        default_continue_rounds: Some(6),
+    },
+];
+
+fn is_design_op_enabled(ops: &[EnabledOp<DesignOp>], target: DesignOp) -> bool {
+    matches!(
+        appsdk_table_engine::find_rule(ops, |entry| entry.op == target),
+        Ok(Some(entry)) if entry.enabled
+    )
+}
+
+/// Pure table-driven projection of Design UI control bar capabilities.
+pub fn project_design_control(
+    session: &DesignSession,
+    ops: &[EnabledOp<DesignOp>],
+) -> serde_json::Value {
+    let row = appsdk_table_engine::find_rule(DESIGN_CONTROL_PROJECTION_TABLE, |r| {
+        r.status == session.status
+    })
+    .expect("DESIGN_CONTROL_PROJECTION_TABLE must be conflict-free")
+    .expect("DESIGN_CONTROL_PROJECTION_TABLE must cover every DesignSessionStatus");
+
+    let can_continue = is_design_op_enabled(ops, DesignOp::Start)
+        || is_design_op_enabled(ops, DesignOp::Resume);
+    let can_revise = is_design_op_enabled(ops, DesignOp::Revise);
+    let can_edit_models = row.can_edit_models && can_continue;
+    let default_continue_rounds = match row.default_continue_rounds {
+        Some(n) => Some(n),
+        None if row.bar_mode == "ready" => Some(session.round_budget.max(1)),
+        None => None,
+    };
+    let message_submit_target = if row.message_submit_target == "revise" && !can_revise {
+        serde_json::Value::Null
+    } else {
+        serde_json::json!(row.message_submit_target)
+    };
+
+    serde_json::json!({
+        "barMode": row.bar_mode,
+        "canEditModels": can_edit_models,
+        "messageSubmitTarget": message_submit_target,
+        "defaultContinueRounds": default_continue_rounds,
+    })
 }
 
 #[cfg(test)]
