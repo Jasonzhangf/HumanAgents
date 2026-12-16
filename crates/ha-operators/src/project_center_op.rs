@@ -5,9 +5,8 @@
 //! Zero filesystem or network IO; zero local fallback matchers.
 
 use ha_types::{
-    is_global_project, project_id_from_agent_key, DeadUpstreamAuditProjection,
-    DeadUpstreamAuditProjectionBody, DeliveryOutcome, DispatchPurposeKind, SubagentRole,
-    TaskSnapshot, TaskStage, TaskStatus,
+    DeadUpstreamAuditProjection, DeliveryOutcome, SubagentRole, TaskSnapshot, TaskStage,
+    TaskStatus,
 };
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Map, Value};
@@ -2171,148 +2170,44 @@ pub fn task_in_project_scope(task: &ha_types::TaskSnapshot, project_id: &str) ->
             .is_some_and(|k| k.starts_with(&prefix))
 }
 
-pub fn wait_reason_label_zh(reason: crate::dag_sched_op::DependencyWaitReason) -> Option<&'static str> {
-    use crate::dag_sched_op::DependencyWaitReason;
-    match reason {
-        DependencyWaitReason::None => None,
-        DependencyWaitReason::AwaitingUpstreamSubmission => Some("等待前置任务提交结果"),
-        DependencyWaitReason::AwaitingManagerAcceptance => Some("等待前置任务通过验收"),
-        DependencyWaitReason::AwaitingVerifiedClosure => Some("等待前置任务完成独立审查并结案"),
-        DependencyWaitReason::UpstreamFailedOrStopped => Some("前置任务已失败或停止，需恢复处理"),
-        DependencyWaitReason::UpstreamTerminalWithoutProducer => {
-            Some("前置任务已结束但无有效产出（无存活生产者）")
-        }
-    }
+pub use crate::subjects::s11_graph_semantic_plan::{
+    find_cleanup_task_for_dead_audit, format_dead_upstream_cleanup_event_id,
+    summarize_dead_upstream_task_text, EvaluatedTaskUpstreamDeps, GraphCriticalEdgeInput,
+    GraphCriticalNodeInput, GraphCriticalPathResult,
+};
+
+pub const DEAD_UPSTREAM_CLEANUP_MARKER_PREFIX: &str = "dead-upstream-cleanup:";
+
+pub fn wait_reason_label_zh(
+    reason: crate::dag_sched_op::DependencyWaitReason,
+) -> Option<&'static str> {
+    crate::subjects::s11_graph_semantic_plan::lookup_wait_reason_label_zh(reason)
 }
 
-#[derive(Debug, Clone)]
-pub struct EvaluatedTaskUpstreamDeps {
-    pub has_unsatisfied_dep: bool,
-    pub waiting_reason: Option<String>,
-    pub dead_producer: bool,
-    pub recovery_owner: Option<String>,
-    pub dead_dep_ids: Vec<String>,
-    pub edge_meta: Vec<(String, bool, Option<String>)>,
-}
-
-/// Shared dead-upstream & dependency-edge evaluator consumed by both S11 Graph projection
-/// and S4 `s4_dead_upstream_audit_dispatch`.
+/// Shared dead-upstream & dependency-edge evaluator delegated to `S11UpstreamDepReadinessPlan`.
 pub fn evaluate_task_upstream_deps_shared(
     s: &ha_types::TaskSnapshot,
     snaps_by_id: &std::collections::HashMap<String, ha_types::TaskSnapshot>,
     has_live_non_reviewer_child: bool,
     boot_check: bool,
 ) -> EvaluatedTaskUpstreamDeps {
-    use crate::dag_sched_op::{
-        evaluate_dependency_wait_edge_in_scope, resolve_dependency_recovery_owner,
-        DependencyReadiness,
+    use crate::subjects::s11_graph_semantic_plan::{
+        s11_upstream_dep_readiness_plan, UpstreamDepReadinessContext, UpstreamDepReadinessRequest,
     };
-    let awaits_upstream = downstream_awaits_upstream_in_scope(s, snaps_by_id);
-    let mut has_unsatisfied_dep = has_live_non_reviewer_child;
-    let mut waiting_reason: Option<String> = None;
-    let mut dead_producer = false;
-    let mut recovery_owner: Option<String> = None;
-    let mut dead_dep_ids = Vec::new();
-    let mut edge_meta = Vec::with_capacity(s.depends_on.len());
-
-    for dep_id in &s.depends_on {
-        let req = s
-            .dependency_requirements
-            .get(dep_id)
-            .copied()
-            .unwrap_or_default();
-        let dep_snap = snaps_by_id.get(dep_id);
-        let plan = evaluate_dependency_wait_edge_in_scope(dep_snap, req, snaps_by_id);
-        match plan {
-            Ok(p) => {
-                let sat = p.readiness == DependencyReadiness::Satisfied;
-                let reason_str = wait_reason_label_zh(p.wait_reason).map(ToString::to_string);
-                edge_meta.push((dep_id.clone(), sat, reason_str.clone()));
-                if awaits_upstream {
-                    if !sat {
-                        has_unsatisfied_dep = true;
-                        if waiting_reason.is_none() {
-                            waiting_reason = reason_str;
-                        }
-                    }
-                    if p.requires_explicit_failure_recovery {
-                        dead_producer = true;
-                        dead_dep_ids.push(dep_id.clone());
-                        if recovery_owner.is_none() {
-                            if let Ok((_, owner)) =
-                                resolve_dependency_recovery_owner(dep_snap, s)
-                            {
-                                recovery_owner = Some(owner);
-                            }
-                        }
-                    }
-                }
-            }
-            Err(err) => {
-                let msg = if boot_check {
-                    "依赖状态异常".to_owned()
-                } else {
-                    format!("依赖状态异常：{err}")
-                };
-                edge_meta.push((dep_id.clone(), false, Some(msg.clone())));
-                if awaits_upstream {
-                    has_unsatisfied_dep = true;
-                    dead_producer = true;
-                    dead_dep_ids.push(dep_id.clone());
-                    if waiting_reason.is_none() {
-                        waiting_reason = Some(msg);
-                    }
-                }
-            }
-        }
-    }
-
-    EvaluatedTaskUpstreamDeps {
-        has_unsatisfied_dep,
-        waiting_reason,
-        dead_producer,
-        recovery_owner,
-        dead_dep_ids,
-        edge_meta,
-    }
-}
-
-pub const DEAD_UPSTREAM_CLEANUP_MARKER_PREFIX: &str = "dead-upstream-cleanup:";
-
-pub fn format_dead_upstream_cleanup_event_id(audit_task_id: &str) -> String {
-    format!("{DEAD_UPSTREAM_CLEANUP_MARKER_PREFIX}{}", audit_task_id.trim())
-}
-
-/// Shared summary extraction helper for dead-upstream Stage-1 audit and Stage-2 cleanup tasks.
-pub fn summarize_dead_upstream_task_text(
-    snap: &ha_types::TaskSnapshot,
-    prefer_compressed_result: bool,
-    max_chars: usize,
-) -> String {
-    let raw = if prefer_compressed_result {
-        snap.checkpoint
-            .as_ref()
-            .and_then(|c| c.compressed.as_ref())
-            .and_then(|cc| cc.result.as_deref())
-            .map(str::trim)
-            .filter(|s| !s.is_empty())
-    } else {
-        None
-    }
-    .or_else(|| {
-        snap.checkpoint
-            .as_ref()
-            .map(|c| c.summary.trim())
-            .filter(|s| !s.is_empty())
-    })
-    .or_else(|| (!snap.output.trim().is_empty()).then_some(snap.output.trim()))
-    .unwrap_or("");
-    let chars: Vec<char> = raw.chars().collect();
-    if chars.len() > max_chars {
-        format!("{}…", chars[..max_chars].iter().collect::<String>())
-    } else {
-        raw.to_string()
-    }
+    use pipeline_runtime::ontology::CompositeChip;
+    let ctx = UpstreamDepReadinessContext {
+        task: s,
+        snaps_by_id,
+    };
+    s11_upstream_dep_readiness_plan()
+        .run(
+            &ctx,
+            UpstreamDepReadinessRequest {
+                has_live_non_reviewer_child,
+                boot_check,
+            },
+        )
+        .expect("S11UpstreamDepReadinessPlan is infallible")
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
@@ -2663,100 +2558,20 @@ pub fn evaluate_dead_upstream_cleanup_handoff(
     Ok(row.action)
 }
 
-/// Finds the newest Stage-2 cleanup task for `audit_task_id` via typed `DispatchPurpose`
-/// or durable `consumed_delivery_ids` (zero directive string scanning).
-pub fn find_cleanup_task_for_dead_audit<'a>(
-    tasks: &'a HashMap<String, TaskSnapshot>,
-    audit_task_id: &str,
-) -> Option<&'a TaskSnapshot> {
-    let cleanup_event_id = format_dead_upstream_cleanup_event_id(audit_task_id);
-    tasks
-        .values()
-        .filter(|t| {
-            !t.archived
-                && (t.dispatch_purpose.as_ref().is_some_and(|dp| {
-                    dp.kind == DispatchPurposeKind::DeadUpstreamCleanup
-                        && dp.source_task_id.as_deref() == Some(audit_task_id)
-                }) || t.consumed_delivery_ids.iter().any(|x| x == &cleanup_event_id))
-        })
-        .max_by(|a, b| a.updated_at.cmp(&b.updated_at))
-}
-
-/// Shared pure single-entry projection builder consumed by both
-/// `S11_DEAD_UPSTREAM_AUDIT_PROJECTION` and `S4_DEAD_UPSTREAM_AUDIT_DISPATCH` (`ReuseExisting`).
+/// Shared pure single-entry projection builder delegated to `s11_graph_semantic_plan`.
 pub fn project_dead_upstream_audit_entry(
     audit_snap: &TaskSnapshot,
     cleanup_snap: Option<&TaskSnapshot>,
     active_ids: &HashSet<String>,
     covered_task_ids: &[String],
 ) -> Result<DeadUpstreamAuditProjection, String> {
-    let audit_live =
-        audit_snap.stage != Some(TaskStage::Closed) && !audit_snap.status.is_terminal();
-    let audit_running = audit_live
-        && (active_ids.contains(&audit_snap.task_id) || audit_snap.status == TaskStatus::Running);
-    let audit_succeeded = !audit_live && audit_snap.status == TaskStatus::Succeeded;
-    let cleanup_live = cleanup_snap
-        .is_some_and(|c| c.stage != Some(TaskStage::Closed) && !c.status.is_terminal());
-    let cleanup_succeeded =
-        cleanup_snap.is_some_and(|c| !cleanup_live && c.status == TaskStatus::Succeeded);
-    let cleanup_failed = cleanup_snap
-        .is_some_and(|c| !cleanup_live && matches!(c.status, TaskStatus::Failed | TaskStatus::Stopped));
-
-    let dec = evaluate_dead_upstream_audit_phase(DeadUpstreamAuditPhaseFacts {
-        has_audit: true,
-        audit_live,
-        audit_running,
-        audit_succeeded,
-        cleanup_live,
-        cleanup_succeeded,
-        cleanup_failed,
-    })?;
-
-    let audit_agent_key = audit_snap
-        .agent_key
-        .as_deref()
-        .or(audit_snap.current_owner.as_deref())
-        .unwrap_or("")
-        .to_string();
-    let cleanup_agent_key = cleanup_snap.and_then(|c| {
-        c.agent_key
-            .as_deref()
-            .or(c.current_owner.as_deref())
-            .map(ToString::to_string)
-    });
-    let cleanup_owner_label = cleanup_agent_key.as_deref().map(|key| {
-        if is_global_project(project_id_from_agent_key(key)) {
-            "总控 CEO"
-        } else {
-            "显式 Agent"
-        }
-    });
-
-    Ok(DeadUpstreamAuditProjection::new(
-        DeadUpstreamAuditProjectionBody {
-            audit_task_id: audit_snap.task_id.clone(),
-            audit_agent_key,
-            audit_owner_label: "深度审计 Auditor",
-            audit_status: audit_snap.status,
-            audit_summary: summarize_dead_upstream_task_text(audit_snap, false, 320),
-            phase: dec.phase.as_str(),
-            phase_label: dec.label,
-            badge_cls: dec.badge_cls,
-            cta_label: dec.cta_label,
-            step1_cls: dec.step1_cls,
-            step2_cls: dec.step2_cls,
-            is_live: dec.is_live,
-            covered_dead_task_ids: covered_task_ids.to_vec(),
-            cleanup_task_id: cleanup_snap.map(|c| c.task_id.clone()),
-            cleanup_agent_key,
-            cleanup_owner_label,
-            cleanup_status: cleanup_snap.map(|c| c.status),
-            cleanup_summary: cleanup_snap.map(|c| summarize_dead_upstream_task_text(c, false, 320)),
-            updated_at: cleanup_snap
-                .map(|c| c.updated_at.clone())
-                .unwrap_or_else(|| audit_snap.updated_at.clone()),
-        },
-    ))
+    crate::subjects::s11_graph_semantic_plan::project_dead_upstream_audit_entry_with_policy(
+        audit_snap,
+        cleanup_snap,
+        active_ids,
+        covered_task_ids,
+        &crate::subjects::s11_graph_semantic_plan::DEFAULT_GRAPH_SEMANTIC_POLICY_TABLE,
+    )
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -2973,278 +2788,42 @@ pub fn evaluate_graph_edge_visual_kind(
     Ok(row.visual_kind)
 }
 
-fn shorten_record_badge(raw: &str) -> Option<String> {
-    let clean = raw.trim();
-    if clean.is_empty() {
-        return None;
-    }
-    let upper = clean.to_ascii_uppercase();
-    if upper.starts_with("BUG-") || upper.starts_with("FEAT-") {
-        let mut parts = clean.split('-');
-        let prefix = parts.next().unwrap_or("");
-        let tail = clean.rsplit('-').next().unwrap_or("");
-        if !prefix.is_empty() && !tail.is_empty() && tail != prefix {
-            return Some(format!("{}-{}", prefix.to_ascii_uppercase(), tail));
-        }
-        return Some(clean.to_string());
-    }
-    if clean.to_ascii_lowercase().starts_with("tkt-") {
-        let tail = clean.rsplit('-').next().unwrap_or("");
-        if !tail.is_empty() {
-            return Some(format!("TKT-{tail}"));
-        }
-    }
-    None
-}
-
-fn truncate_semantic_chars(s: &str, max_chars: usize) -> String {
-    let trimmed = s.split_whitespace().collect::<Vec<_>>().join(" ");
-    if trimmed.chars().count() <= max_chars {
-        return trimmed;
-    }
-    let head: String = trimmed.chars().take(max_chars.saturating_sub(1)).collect();
-    format!("{}…", head.trim_end())
-}
-
-/// Abstract a concise human-readable semantic title + short record badges (`BUG-0118`, `FEAT-0004`)
-/// from noisy internal ticket/bug prefixes.
 pub fn abstract_graph_semantic_title(raw_title: &str, bug_ids: &[String]) -> (String, Vec<String>) {
-    let mut badges: Vec<String> = Vec::new();
-    let mut push_badge = |b: String| {
-        if badges.len() < 3 && !badges.iter().any(|existing| existing == &b) {
-            badges.push(b);
-        }
-    };
-    for id in bug_ids {
-        if let Some(short) = shorten_record_badge(id) {
-            push_badge(short);
-        }
-    }
-
-    let mut rest = raw_title.trim();
-    loop {
-        let before = rest;
-        if let Some(after) = rest.strip_prefix("Ticket ") {
-            rest = after.trim_start();
-        }
-        if let Some(after) = rest.strip_prefix("收到消息唤醒：") {
-            rest = after.trim_start();
-        }
-        if rest.starts_with('[') {
-            if let Some(end_idx) = rest.find(']') {
-                let tag = rest[1..end_idx].trim();
-                let keep_plain_tag = matches!(tag, "巡检" | "巡检发现问题" | "P0" | "P1" | "P2");
-                if let Some(short) = shorten_record_badge(tag) {
-                    push_badge(short);
-                } else if keep_plain_tag {
-                    push_badge(tag.to_string());
-                }
-                rest = rest[end_idx + 1..].trim_start();
-            }
-        }
-        if rest == before {
-            break;
-        }
-    }
-
-    let chosen = if rest.is_empty() { raw_title.trim() } else { rest };
-    (truncate_semantic_chars(chosen, 48), badges)
+    crate::subjects::s11_graph_semantic_plan::abstract_graph_semantic_title_with_policy(
+        raw_title,
+        bug_ids,
+        &crate::subjects::s11_graph_semantic_plan::DEFAULT_GRAPH_SEMANTIC_POLICY_TABLE,
+    )
 }
 
-/// Abstract a concise 1-line semantic summary for a graph node.
 pub fn abstract_graph_semantic_summary(
     waiting_reason: Option<&str>,
     checkpoint_summary: Option<&str>,
     delivery_outcome: Option<DeliveryOutcome>,
     directive: &str,
 ) -> String {
-    if let Some(w) = waiting_reason.map(str::trim).filter(|s| !s.is_empty()) {
-        return truncate_semantic_chars(w, 68);
-    }
-    if let Some(c) = checkpoint_summary.map(str::trim).filter(|s| !s.is_empty()) {
-        let first_line = c
-            .lines()
-            .map(str::trim)
-            .find(|l| !l.is_empty() && !l.starts_with('#'))
-            .unwrap_or(c);
-        return truncate_semantic_chars(first_line, 68);
-    }
-    if let Some(outcome) = delivery_outcome {
-        let label = match outcome {
-            DeliveryOutcome::InvestigatedOnly => "已完成只读调查",
-            DeliveryOutcome::PlanProposed => "已形成方案规划",
-            DeliveryOutcome::ExecutedPendingReview => "已实施，等待独立审查",
-            DeliveryOutcome::VerifiedDelivered => "已通过独立审查并交付",
-            DeliveryOutcome::Rejected => "复审退回待返工",
-            DeliveryOutcome::HandedOff => "已移交下游推进",
-        };
-        if !directive.trim().is_empty() {
-            let clean_dir = truncate_semantic_chars(directive.lines().next().unwrap_or(""), 40);
-            return truncate_semantic_chars(&format!("{label} · {clean_dir}"), 68);
-        }
-        return label.to_string();
-    }
-    let clean_dir = directive
-        .lines()
-        .map(str::trim)
-        .find(|l| !l.is_empty() && !l.starts_with('#'))
-        .unwrap_or("");
-    truncate_semantic_chars(clean_dir, 68)
+    crate::subjects::s11_graph_semantic_plan::abstract_graph_semantic_summary_with_policy(
+        waiting_reason,
+        checkpoint_summary,
+        delivery_outcome,
+        directive,
+        &crate::subjects::s11_graph_semantic_plan::DEFAULT_GRAPH_SEMANTIC_POLICY_TABLE,
+    )
 }
 
-#[derive(Debug, Clone)]
-pub struct GraphCriticalNodeInput {
-    pub task_id: String,
-    pub weight: u32,
-    pub finished: bool,
-}
-
-#[derive(Debug, Clone)]
-pub struct GraphCriticalEdgeInput {
-    pub from: String,
-    pub to: String,
-    pub is_dependency: bool,
-}
-
-#[derive(Debug, Clone, Default, PartialEq, Eq)]
-pub struct GraphCriticalPathResult {
-    pub node_ids: Vec<String>,
-    pub edge_keys: Vec<String>,
-    pub bottleneck_task_id: Option<String>,
-}
-
-/// Pure cycle-safe DAG longest-weighted-path operator computing Critical Path & primary bottleneck.
+/// Pure cycle-safe DAG longest-weighted-path operator delegated to `S11GraphCriticalPathPlan`.
 pub fn compute_graph_critical_path(
     nodes: &[GraphCriticalNodeInput],
     edges: &[GraphCriticalEdgeInput],
 ) -> GraphCriticalPathResult {
-    use std::collections::{BTreeMap, BTreeSet, VecDeque};
-
-    if nodes.is_empty() {
-        return GraphCriticalPathResult::default();
-    }
-
-    let mut weight_by_id: BTreeMap<&str, u32> = BTreeMap::new();
-    let mut finished_by_id: BTreeMap<&str, bool> = BTreeMap::new();
-    for n in nodes {
-        weight_by_id.insert(n.task_id.as_str(), n.weight);
-        finished_by_id.insert(n.task_id.as_str(), n.finished);
-    }
-
-    // Build deduplicated valid directed edges inside this node set (dependency edges preferred on parallel links)
-    let mut adj: BTreeMap<&str, Vec<&str>> = BTreeMap::new();
-    let mut indeg: BTreeMap<&str, usize> = BTreeMap::new();
-    for n in nodes {
-        adj.insert(n.task_id.as_str(), Vec::new());
-        indeg.insert(n.task_id.as_str(), 0);
-    }
-    let mut seen_pairs: BTreeSet<(&str, &str)> = BTreeSet::new();
-    for e in edges {
-        let f = e.from.as_str();
-        let t = e.to.as_str();
-        if f != t && weight_by_id.contains_key(f) && weight_by_id.contains_key(t) && seen_pairs.insert((f, t)) {
-            adj.get_mut(f).expect("present").push(t);
-            *indeg.get_mut(t).expect("present") += 1;
-        }
-    }
-
-    let mut q: VecDeque<&str> = indeg
-        .iter()
-        .filter_map(|(&id, &deg)| if deg == 0 { Some(id) } else { None })
-        .collect();
-    let mut topo: Vec<&str> = Vec::with_capacity(nodes.len());
-    while let Some(u) = q.pop_front() {
-        topo.push(u);
-        if let Some(nexts) = adj.get(u) {
-            for &v in nexts {
-                if let Some(d) = indeg.get_mut(v) {
-                    *d = d.saturating_sub(1);
-                    if *d == 0 {
-                        q.push_back(v);
-                    }
-                }
-            }
-        }
-    }
-    // Append any nodes involved in cycles safely in deterministic order so we never drop nodes.
-    let topo_set: BTreeSet<&str> = topo.iter().copied().collect();
-    for id in weight_by_id.keys() {
-        if !topo_set.contains(id) {
-            topo.push(id);
-        }
-    }
-
-    let mut dp: BTreeMap<&str, u64> = BTreeMap::new();
-    let mut prev: BTreeMap<&str, Option<&str>> = BTreeMap::new();
-    let mut pos: BTreeMap<&str, usize> = BTreeMap::new();
-    for (idx, &id) in topo.iter().enumerate() {
-        pos.insert(id, idx);
-        dp.insert(id, u64::from(*weight_by_id.get(id).unwrap_or(&1)));
-        prev.insert(id, None);
-    }
-
-    for &u in &topo {
-        let base = *dp.get(u).unwrap_or(&1);
-        let u_pos = pos[u];
-        if let Some(nexts) = adj.get(u) {
-            for &v in nexts {
-                // Only relax forward topological edges to stay guaranteed cycle-safe.
-                if pos[v] <= u_pos {
-                    continue;
-                }
-                let cand = base.saturating_add(u64::from(*weight_by_id.get(v).unwrap_or(&1)));
-                let cur = *dp.get(v).unwrap_or(&0);
-                if cand > cur {
-                    dp.insert(v, cand);
-                    prev.insert(v, Some(u));
-                }
-            }
-        }
-    }
-
-    let best_end = topo
-        .iter()
-        .copied()
-        .max_by(|a, b| dp[a].cmp(&dp[b]).then_with(|| b.cmp(a)));
-    let Some(end_id) = best_end else {
-        return GraphCriticalPathResult::default();
+    use crate::subjects::s11_graph_semantic_plan::{
+        s11_graph_critical_path_plan, GraphCriticalPathContext, GraphCriticalPathRequest,
     };
-
-    let mut rev_nodes: Vec<String> = Vec::new();
-    let mut edge_keys: Vec<String> = Vec::new();
-    let mut cur: Option<&str> = Some(end_id);
-    let mut guard = 0usize;
-    while let Some(u) = cur {
-        guard += 1;
-        if guard > nodes.len() + 1 {
-            break;
-        }
-        rev_nodes.push(u.to_string());
-        if let Some(Some(p)) = prev.get(u) {
-            edge_keys.push(format!("{p}->{u}"));
-            cur = Some(*p);
-        } else {
-            cur = None;
-        }
-    }
-    rev_nodes.reverse();
-    edge_keys.reverse();
-
-    let bottleneck_task_id = rev_nodes
-        .iter()
-        .filter(|id| !finished_by_id.get(id.as_str()).copied().unwrap_or(false))
-        .max_by(|a, b| {
-            let wa = weight_by_id.get(a.as_str()).copied().unwrap_or(0);
-            let wb = weight_by_id.get(b.as_str()).copied().unwrap_or(0);
-            wa.cmp(&wb).then_with(|| a.cmp(b))
-        })
-        .cloned();
-
-    GraphCriticalPathResult {
-        node_ids: rev_nodes,
-        edge_keys,
-        bottleneck_task_id,
-    }
+    use pipeline_runtime::ontology::CompositeChip;
+    let ctx = GraphCriticalPathContext { nodes, edges };
+    s11_graph_critical_path_plan()
+        .run(&ctx, GraphCriticalPathRequest { include_bottleneck: true })
+        .expect("S11GraphCriticalPathPlan is infallible")
 }
 
 #[cfg(test)]

@@ -5,9 +5,10 @@
 
 use super::{non_empty, ProjectScopeId};
 use crate::{
-    AgentRuntimeStatus, BugKind, BugRecord, ConsoleAgentRole, SubagentRole, TaskSnapshot,
-    TaskStatus, TicketRecord,
+    AgentRuntimeStatus, BugKind, BugRecord, ConsoleAgentRole, JournalEntry, SubagentRole,
+    TaskSnapshot, TaskStatus, TicketRecord,
 };
+use serde_json::Value;
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::ops::{Deref, DerefMut};
@@ -506,6 +507,168 @@ impl DerefMut for DeadUpstreamAuditProjection {
 pub struct DeadUpstreamGraphAuditView {
     pub project_audit: Option<DeadUpstreamAuditProjection>,
     pub node_audits: BTreeMap<String, DeadUpstreamAuditProjection>,
+}
+
+
+// ---------------------------------------------------------------------------
+// Shared S11 Runtime & Session Read-Model Domain Records
+// ---------------------------------------------------------------------------
+
+#[derive(Debug, Clone, Default)]
+pub struct FoldedChatSnapshot {
+    pub tail_entries: Vec<JournalEntry>,
+    pub total_effective_len: usize,
+    pub first_seq: u64,
+    pub latest_seq: u64,
+    pub latest_rollback_seq: u64,
+    pub session_boundary_ts: Option<String>,
+    pub timeline_cutoff_ts: Option<String>,
+    pub entries_fingerprint_hash: u64,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct TaskLiveStats {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub provider_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub model: Option<String>,
+    #[serde(default)]
+    pub model_calls: u64,
+    #[serde(default)]
+    pub tool_calls: u64,
+    #[serde(default)]
+    pub input_tokens: u64,
+    #[serde(default)]
+    pub output_tokens: u64,
+    #[serde(default)]
+    pub cached_input_tokens: u64,
+    #[serde(default)]
+    pub total_tokens: u64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub last_activity_at: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub last_step_label: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct CallChainStallDiagnosis {
+    pub suspected: bool,
+    pub threshold_secs: u64,
+    pub chain_last_activity_at: String,
+    pub chain_idle_secs: u64,
+    pub stalled_task_id: String,
+    pub stalled_title: String,
+    pub stalled_agent_key: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub stalled_role: Option<String>,
+    pub stalled_status: String,
+    pub stalled_since: String,
+    pub stalled_idle_secs: u64,
+    pub stuck_step: String,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub call_chain_path: Vec<String>,
+    pub superior_target: String,
+    pub explicit_target: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AgentNode {
+    pub key: String,
+    pub role: String,
+    pub name: String,
+    pub live: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub runtime_status: Option<AgentRuntimeStatus>,
+    #[serde(default)]
+    pub live_task_count: usize,
+    pub report_channel: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ProjectNode {
+    pub id: String,
+    pub name: String,
+    pub cwd: String,
+    #[serde(default, rename = "nameLocked")]
+    pub name_locked: bool,
+    #[serde(default)]
+    pub live_task_count: usize,
+    #[serde(default = "default_proj_true")]
+    pub high_concurrency: bool,
+    #[serde(default = "default_proj_max")]
+    pub max_concurrency: usize,
+    #[serde(default)]
+    pub auto_audit_enabled: bool,
+    #[serde(default = "default_auto_audit_bug_threshold")]
+    pub auto_audit_bug_threshold: usize,
+    #[serde(default)]
+    pub auto_dispatch_bugs_enabled: bool,
+    #[serde(default = "default_auto_dispatch_idle_threshold")]
+    pub auto_dispatch_idle_threshold: usize,
+    #[serde(default = "default_auto_dispatch_cooldown_secs")]
+    pub auto_dispatch_cooldown_secs: u64,
+    #[serde(default)]
+    pub todos: Vec<String>,
+    #[serde(default)]
+    pub tickets: Vec<String>,
+    #[serde(default)]
+    pub bugs: Vec<String>,
+    #[serde(default)]
+    pub agents: Vec<AgentNode>,
+}
+
+fn default_proj_true() -> bool {
+    true
+}
+fn default_proj_max() -> usize {
+    8
+}
+fn default_auto_audit_bug_threshold() -> usize {
+    2
+}
+fn default_auto_dispatch_idle_threshold() -> usize {
+    10
+}
+fn default_auto_dispatch_cooldown_secs() -> u64 {
+    300
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct WorkspaceNode {
+    pub id: String,
+    pub name: String,
+    pub cwd: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub machine_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub machine_name: Option<String>,
+    #[serde(default)]
+    pub projects: Vec<ProjectNode>,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct WorkspaceRegistry {
+    #[serde(default)]
+    pub global_projects: Vec<ProjectNode>,
+    #[serde(default)]
+    pub workspaces: Vec<WorkspaceNode>,
+}
+
+#[derive(Debug, Clone, Default)]
+pub struct TaskConclusionMeta {
+    pub task_title: String,
+    pub task_outcome: String,
+    pub delivery_outcome: Option<String>,
+    pub conclusion_summary: Option<String>,
+    pub delegated_steps: Vec<Value>,
+    pub checkpoint_id: Option<String>,
+    pub owner_epoch: Option<u64>,
 }
 
 #[cfg(test)]

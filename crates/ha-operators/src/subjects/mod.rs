@@ -1,6 +1,6 @@
 //! First-class Subject operators composed as typed `CompositeChip`s.
 //!
-//! All 51 Subject chips are validated at compile time by
+//! All 57 Subject chips are validated at compile time by
 //! `#[appsdk_chip_compiler::compile_chips(typed)]` and `pipeline_runtime::ontology::StaticChain`.
 //!
 //! A disconnected or mismatched port name fails to compile:
@@ -72,8 +72,10 @@ pub mod s8_knowledge_design;
 pub mod s8_memory_approval_plan;
 pub mod s9_edge_channels;
 pub mod s10_provider_routing;
+pub mod s11_graph_semantic_plan;
 pub mod s11_project_center;
 pub mod s11_projection;
+pub mod s11_runtime_projection_plan;
 
 #[cfg(test)]
 mod tests {
@@ -133,6 +135,12 @@ mod tests {
             ("ProjectOverviewRequest", size_of::<super::s11_project_center::ProjectOverviewRequest>(), 64),
             ("ProjectMemberStatusRequest", size_of::<super::s11_project_center::ProjectMemberStatusRequest>(), 64),
             ("ProjectExecutionGraphRequest", size_of::<super::s11_project_center::ProjectExecutionGraphRequest>(), 64),
+            ("UpstreamDepReadinessRequest", size_of::<super::s11_graph_semantic_plan::UpstreamDepReadinessRequest>(), 64),
+            ("GraphSemanticAbstractionRequest", size_of::<super::s11_graph_semantic_plan::GraphSemanticAbstractionRequest>(), 64),
+            ("GraphCriticalPathRequest", size_of::<super::s11_graph_semantic_plan::GraphCriticalPathRequest>(), 64),
+            ("CallChainStallPlanRequest", size_of::<super::s11_runtime_projection_plan::CallChainStallPlanRequest>(), 64),
+            ("ChatJournalFoldPlanRequest", size_of::<super::s11_runtime_projection_plan::ChatJournalFoldPlanRequest>(), 64),
+            ("SessionRollbackPlanRequest", size_of::<super::s11_runtime_projection_plan::SessionRollbackPlanRequest>(), 64),
         ];
 
         for (name, sz, ceiling) in sizes {
