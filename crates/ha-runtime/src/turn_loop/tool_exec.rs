@@ -139,7 +139,7 @@ pub(crate) fn reduce_single_tool_result(
     trace_path_display: &str,
 ) -> ReducedToolRecord {
     const MAX_JOURNAL_TOOL_CHARS: usize = 2048;
-    const MAX_TOOL_MODEL_CHARS: usize = 24_000;
+    let max_tool_model_chars = ha_operators::tool_ops::tool_output_inline_char_limit(&tr.name);
 
     let parsed_shell = tr
         .semantic
@@ -270,7 +270,7 @@ pub(crate) fn reduce_single_tool_result(
         trace_label,
         trace_entry,
         journal_entry,
-        needs_spill: tr.output.chars().count() > MAX_TOOL_MODEL_CHARS,
+        needs_spill: tr.output.chars().count() > max_tool_model_chars,
     }
 }
 
@@ -683,7 +683,8 @@ impl KernelRuntime {
             self.attach_live_activity_fields(task_id, &mut completed_payload);
             self.broadcast_update("tool.completed", completed_payload);
 
-            const MAX_TOOL_MODEL_CHARS: usize = 24_000;
+            let max_tool_model_chars =
+                ha_operators::tool_ops::tool_output_inline_char_limit(&tr.name);
             // Debug-Only Artifacts Law: only write diagnostic spill files to disk when debug /
             // `save_success_logs` mode is enabled; normal runs write ZERO spill artifacts.
             let spill_path = if save_success_logs && reduced.needs_spill {
@@ -733,7 +734,7 @@ impl KernelRuntime {
                     }],
                     state.last_failed_tool.take(),
                     state.consecutive_tool_failures,
-                    MAX_TOOL_MODEL_CHARS,
+                    max_tool_model_chars,
                     ha_operators::fsm::MAX_CONSECUTIVE_TOOL_FAILURES,
                 ) {
                     Ok(batch) => batch,

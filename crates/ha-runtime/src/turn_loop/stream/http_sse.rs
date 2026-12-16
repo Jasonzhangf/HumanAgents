@@ -484,6 +484,7 @@ impl KernelRuntime {
                 cleaned_text: &cleaned_text,
                 reasoning: &reasoning,
                 tool_calls: &tool_calls,
+                pending_rotation_active,
                 usage: usage.as_ref(),
                 round_model_timing: &round_model_timing,
                 save_success_logs_enabled: save_logs,

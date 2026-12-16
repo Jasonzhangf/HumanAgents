@@ -194,6 +194,33 @@ pub struct StreamStepOutputRequest {
     pub is_user_facing_holder: bool,
 }
 
+/// Declarative tool-call visibility policy for stream step output adjudication.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum StreamOutputToolCallVisibility {
+    /// Pending checkpoint rotation compaction: mask tool calls and keep plain-text summary only.
+    CompactionMaskTools,
+    /// Normal stream step: preserve model tool calls verbatim.
+    PassThroughTools,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct StreamOutputToolVisibilityRow {
+    pub pending_rotation_active: bool,
+    pub visibility: StreamOutputToolCallVisibility,
+}
+
+// @table:decisions object=StreamOutputToolVisibility module=s5_stream_step_adjudicator
+pub const STREAM_OUTPUT_TOOL_VISIBILITY_TABLE: &[StreamOutputToolVisibilityRow] = &[
+    StreamOutputToolVisibilityRow {
+        pending_rotation_active: true,
+        visibility: StreamOutputToolCallVisibility::CompactionMaskTools,
+    },
+    StreamOutputToolVisibilityRow {
+        pending_rotation_active: false,
+        visibility: StreamOutputToolCallVisibility::PassThroughTools,
+    },
+];
+
 /// Read-only context for `S5StreamStepOutputAdjudicator`.
 pub struct StreamStepOutputContext<'a> {
     pub policy: &'a StreamStepPolicyTable,
@@ -209,6 +236,7 @@ pub struct StreamStepOutputContext<'a> {
     pub cleaned_text: &'a str,
     pub reasoning: &'a str,
     pub tool_calls: &'a [ToolCall],
+    pub pending_rotation_active: bool,
     pub usage: Option<&'a ModelUsage>,
     pub round_model_timing: &'a Value,
     pub save_success_logs_enabled: bool,
@@ -223,6 +251,7 @@ pub struct StreamStepOutputContext<'a> {
 #[derive(Debug, Clone)]
 pub struct NormalizedOutputTelemetry {
     pub req: StreamStepOutputRequest,
+    pub tool_call_visibility: StreamOutputToolCallVisibility,
     pub has_valid_response: bool,
     pub confirm_resume_and_inbox: bool,
     pub usage_record: UsageLedgerRecord,
@@ -290,12 +319,21 @@ fn normalize_model_output_telemetry(
         .and_then(|u| u.total_tokens)
         .unwrap_or(u_in + u_out);
 
-    let has_valid_response = if req.pending_rotation_active {
-        !ctx.text.trim().is_empty()
-    } else {
-        !(ctx.tool_calls.is_empty() && ctx.text.trim().is_empty())
+    let pending_rotation_active = ctx.pending_rotation_active || req.pending_rotation_active;
+    let tool_call_visibility =
+        appsdk_table_engine::find_rule(STREAM_OUTPUT_TOOL_VISIBILITY_TABLE, |r| {
+            r.pending_rotation_active == pending_rotation_active
+        })
+        .map_err(|code| code.to_string())?
+        .ok_or_else(|| "missing stream output tool visibility rule".to_string())?
+        .visibility;
+    let effective_tool_calls: &[ToolCall] = match tool_call_visibility {
+        StreamOutputToolCallVisibility::CompactionMaskTools => &[],
+        StreamOutputToolCallVisibility::PassThroughTools => ctx.tool_calls,
     };
-    let confirm_resume_and_inbox = has_valid_response && !req.pending_rotation_active;
+
+    let has_valid_response = !(effective_tool_calls.is_empty() && ctx.text.trim().is_empty());
+    let confirm_resume_and_inbox = has_valid_response && !pending_rotation_active;
 
     let usage_record = UsageLedgerRecord {
         ts: format_epoch_ms_secs_rfc3339(req.now_epoch_ms),
@@ -337,7 +375,7 @@ fn normalize_model_output_telemetry(
             "response".into(),
             json!({
                 "text": ctx.text,
-                "toolCalls": ctx.tool_calls,
+                "toolCalls": effective_tool_calls,
                 "usage": ctx.usage,
                 "cacheHitRate": cache_hit,
                 "timing": ctx.round_model_timing,
@@ -348,7 +386,7 @@ fn normalize_model_output_telemetry(
         None
     };
 
-    let reasoning_journal_data = (!req.pending_rotation_active && !ctx.reasoning.trim().is_empty())
+    let reasoning_journal_data = (!pending_rotation_active && !ctx.reasoning.trim().is_empty())
         .then(|| {
             BTreeMap::from([
                 ("text".into(), Value::String(ctx.reasoning.to_string())),
@@ -356,7 +394,7 @@ fn normalize_model_output_telemetry(
             ])
         });
 
-    let text_journal_data = (!req.pending_rotation_active && !ctx.text.is_empty()).then(|| {
+    let text_journal_data = (!pending_rotation_active && !ctx.text.is_empty()).then(|| {
         BTreeMap::from([
             ("text".into(), Value::String(ctx.text.to_string())),
             ("modelTiming".into(), ctx.round_model_timing.clone()),
@@ -365,6 +403,7 @@ fn normalize_model_output_telemetry(
 
     Ok(NormalizedOutputTelemetry {
         req,
+        tool_call_visibility,
         has_valid_response,
         confirm_resume_and_inbox,
         usage_record,
@@ -505,6 +544,10 @@ fn synthesize_post_decision_output_plan(
             }
         }
         Some(TurnStepDecision::ExecuteToolCalls) => {
+            let effective_tool_calls: &[ToolCall] = match norm.tool_call_visibility {
+                StreamOutputToolCallVisibility::CompactionMaskTools => &[],
+                StreamOutputToolCallVisibility::PassThroughTools => ctx.tool_calls,
+            };
             let append_explicit_chat_text =
                 (req.is_user_facing_holder && !ctx.cleaned_text.is_empty())
                     .then(|| ctx.cleaned_text.to_string());
@@ -514,7 +557,7 @@ fn synthesize_post_decision_output_plan(
                     role: MessageRole::Assistant,
                     content: ctx.text.to_string(),
                     images: Vec::new(),
-                    tool_calls: ctx.tool_calls.to_vec(),
+                    tool_calls: effective_tool_calls.to_vec(),
                     tool_call_id: None,
                 },
             }
@@ -874,6 +917,7 @@ mod tests {
             cleaned_text: "1234567890",
             reasoning: "",
             tool_calls: &[],
+            pending_rotation_active: false,
             usage: None,
             round_model_timing: &timing,
             save_success_logs_enabled: false,
@@ -945,5 +989,58 @@ mod tests {
             .expect("error plan");
         assert_eq!(err_plan.turn_op, TurnOp::Retry);
         assert_eq!(err_plan.retry_backoff_attempt_and_base_ms, Some((1, 750)));
+    }
+
+    #[test]
+    fn compaction_masks_tool_calls_via_declarative_table() {
+        let timing = json!({ "durationMs": 42 });
+        let tool_calls = vec![ToolCall {
+            call_id: "call_1".into(),
+            name: "fs.read".into(),
+            arguments: BTreeMap::from([("path".into(), json!("Cargo.toml"))]),
+        }];
+        let out_ctx = StreamStepOutputContext {
+            policy: &DEFAULT_STREAM_STEP_POLICY_TABLE,
+            task_id: "task-compact",
+            holder: "proj-a:implicit",
+            stat_project_id: "proj-a",
+            stat_agent_cat: "implicit",
+            stat_work_role: "orchestration",
+            resolved_provider_id: "p1",
+            resolved_key_id: "k1",
+            model_name: "gpt-5.4",
+            text: "",
+            cleaned_text: "",
+            reasoning: "thinking",
+            tool_calls: &tool_calls,
+            pending_rotation_active: true,
+            usage: None,
+            round_model_timing: &timing,
+            save_success_logs_enabled: true,
+            debug_request_id: Some("req-1"),
+            messages: &[],
+            tools: &[],
+            turn_tool_trace: &[],
+            resolved_decision: None,
+            failover_target: None,
+        };
+        let plan = s5_stream_step_output_adjudicator()
+            .run(
+                &out_ctx,
+                StreamStepOutputRequest {
+                    step_index: 2,
+                    call_latency_ms: 42,
+                    now_epoch_ms: 1_760_000_000_000,
+                    pending_rotation_active: true,
+                    is_user_facing_holder: false,
+                },
+            )
+            .expect("compaction output plan");
+        assert!(
+            !plan.has_valid_response,
+            "masked tool calls with empty text must not count as valid compaction summary"
+        );
+        let dbg = plan.debug_exchange_data.expect("debug exchange");
+        assert_eq!(dbg["response"]["toolCalls"], json!([]));
     }
 }

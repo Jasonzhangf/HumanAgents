@@ -1148,8 +1148,35 @@ mod tests {
             "follow-up user input must be appended cleanly at the tail of the warm prefix"
         );
 
-        assert!(!assembled.iter().any(|m| m.role == MessageRole::Assistant && m.content == "第一轮回复"));
-        assert!(assembled.iter().any(|m| m.content.contains(&reused.checkpoints.last().unwrap().checkpoint_id)));
+        assert!(
+            assembled
+                .iter()
+                .any(|m| m.role == MessageRole::Assistant && m.content == "第一轮回复"),
+            "shared Explicit Main Session MUST preserve prior turn assistant reply on warm resume"
+        );
+        let reply_idx = assembled
+            .iter()
+            .position(|m| m.role == MessageRole::Assistant && m.content == "第一轮回复")
+            .unwrap();
+        let followup_idx = assembled
+            .iter()
+            .position(|m| m.content.contains("继续分析缓存命中率"))
+            .unwrap();
+        assert!(
+            followup_idx > reply_idx,
+            "new user follow-up must be appended after the locked warm prefix and prior assistant reply"
+        );
+
+        // Explicit clear / reset MUST rebuild cold from committed checkpoints.
+        rt.clear_live_turn_context(&tid);
+        let (rebuilt_cold, _) = rt.assemble_turn_context(
+            &tid,
+            &reused,
+            &explicit_key,
+            ConsoleAgentRole::Explicit,
+        ).unwrap();
+        assert!(!rebuilt_cold.iter().any(|m| m.role == MessageRole::Assistant && m.content == "第一轮回复"));
+        assert!(rebuilt_cold.iter().any(|m| m.content.contains(&reused.checkpoints.last().unwrap().checkpoint_id)));
 
         // By contrast, a dedicated `:implicit` worker task ending in Succeeded MUST still clear disk context
         let imp_snap = rt

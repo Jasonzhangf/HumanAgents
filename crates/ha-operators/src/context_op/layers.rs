@@ -50,7 +50,7 @@ pub enum Resume {
 }
 
 pub const HISTORY: HistoryPolicy = HistoryPolicy {
-    recent: 100,
+    recent: 10,
     detail_chars: 1024,
     title_chars: 50,
     summary_chars: 240,
@@ -175,6 +175,17 @@ pub fn completion_boundary(entry: &ha_types::JournalEntry) -> Result<Option<bool
     boundary_from(entry, crate::status_projection_op::TASK_OUTCOME_CLASSIFICATION_TABLE)
 }
 
+pub fn completion_boundary_for_session(
+    entry: &ha_types::JournalEntry,
+    shared_main: bool,
+) -> Result<Option<bool>, ha_types::KernelError> {
+    boundary_from_session(
+        entry,
+        crate::status_projection_op::TASK_OUTCOME_CLASSIFICATION_TABLE,
+        shared_main,
+    )
+}
+
 /// Ending a live transcript after a failure or pause does not finish its assignment.
 /// The last replacement or formal completion determines which result can be resumed.
 pub fn active_handoff(entries: &[ha_types::JournalEntry]) -> Option<&str> {
@@ -202,21 +213,128 @@ pub(crate) fn boundary_from(
     entry: &ha_types::JournalEntry,
     outcomes: &[crate::status_projection_op::TaskOutcomeClassificationRow],
 ) -> Result<Option<bool>, ha_types::KernelError> {
-    const BOUNDARIES: &[(&str, bool)] = &[
-        ("task.started", false),
-        ("task.closed", true),
-        ("task.failed", true),
-        ("checkpoint.rollback", true),
-    ];
-    if entry.kind == "checkpoint" {
+    boundary_from_session(entry, outcomes, false)
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct SessionCompletionOutcomeRow {
+    pub entry_kind: &'static str,
+    pub shared_main: Option<bool>,
+    pub outcome_matched: Option<bool>,
+    pub is_rejected: Option<bool>,
+    pub completed: Option<bool>,
+}
+
+// @table:decisions object=SessionCompletionOutcome module=context_op_layers
+pub const SESSION_COMPLETION_OUTCOME_TABLE: &[SessionCompletionOutcomeRow] = &[
+    SessionCompletionOutcomeRow {
+        entry_kind: "task.started",
+        shared_main: None,
+        outcome_matched: None,
+        is_rejected: None,
+        completed: Some(false),
+    },
+    SessionCompletionOutcomeRow {
+        entry_kind: "task.failed",
+        shared_main: None,
+        outcome_matched: None,
+        is_rejected: None,
+        completed: Some(true),
+    },
+    SessionCompletionOutcomeRow {
+        entry_kind: "checkpoint.rollback",
+        shared_main: None,
+        outcome_matched: None,
+        is_rejected: None,
+        completed: Some(true),
+    },
+    SessionCompletionOutcomeRow {
+        entry_kind: "checkpoint",
+        shared_main: None,
+        outcome_matched: Some(false),
+        is_rejected: None,
+        completed: None,
+    },
+    SessionCompletionOutcomeRow {
+        entry_kind: "checkpoint",
+        shared_main: Some(false),
+        outcome_matched: Some(true),
+        is_rejected: Some(false),
+        completed: Some(true),
+    },
+    SessionCompletionOutcomeRow {
+        entry_kind: "checkpoint",
+        shared_main: Some(false),
+        outcome_matched: Some(true),
+        is_rejected: Some(true),
+        completed: Some(true),
+    },
+    SessionCompletionOutcomeRow {
+        entry_kind: "checkpoint",
+        shared_main: Some(true),
+        outcome_matched: Some(true),
+        is_rejected: Some(false),
+        completed: Some(false),
+    },
+    SessionCompletionOutcomeRow {
+        entry_kind: "checkpoint",
+        shared_main: Some(true),
+        outcome_matched: Some(true),
+        is_rejected: Some(true),
+        completed: Some(true),
+    },
+    SessionCompletionOutcomeRow {
+        entry_kind: "task.closed",
+        shared_main: Some(false),
+        outcome_matched: None,
+        is_rejected: None,
+        completed: Some(true),
+    },
+    SessionCompletionOutcomeRow {
+        entry_kind: "task.closed",
+        shared_main: Some(true),
+        outcome_matched: Some(false),
+        is_rejected: None,
+        completed: Some(true),
+    },
+    SessionCompletionOutcomeRow {
+        entry_kind: "task.closed",
+        shared_main: Some(true),
+        outcome_matched: Some(true),
+        is_rejected: Some(false),
+        completed: Some(false),
+    },
+    SessionCompletionOutcomeRow {
+        entry_kind: "task.closed",
+        shared_main: Some(true),
+        outcome_matched: Some(true),
+        is_rejected: Some(true),
+        completed: Some(true),
+    },
+];
+
+pub(crate) fn boundary_from_session(
+    entry: &ha_types::JournalEntry,
+    outcomes: &[crate::status_projection_op::TaskOutcomeClassificationRow],
+    shared_main: bool,
+) -> Result<Option<bool>, ha_types::KernelError> {
+    let outcome_row = if matches!(entry.kind.as_str(), "checkpoint" | "task.closed") {
         let outcome = entry.data.get("outcome").and_then(|value| value.as_str());
-        return appsdk_table_engine::find_rule(outcomes, |row| Some(row.outcome) == outcome)
-            .map(|row| row.map(|_| true))
-            .map_err(|code| ha_types::KernelError::Invalid(code.into()));
-    }
-    appsdk_table_engine::find_rule(BOUNDARIES, |r| r.0 == entry.kind)
-        .map(|row| row.map(|r| r.1))
-        .map_err(|code| ha_types::KernelError::Invalid(code.into()))
+        appsdk_table_engine::find_rule(outcomes, |row| Some(row.outcome) == outcome)
+            .map_err(|code| ha_types::KernelError::Invalid(code.into()))?
+    } else {
+        None
+    };
+    let outcome_matched = outcome_row.is_some();
+    let is_rejected = outcome_row.is_some_and(|r| r.is_rejected);
+    appsdk_table_engine::find_rule(SESSION_COMPLETION_OUTCOME_TABLE, |r| {
+        r.entry_kind == entry.kind
+            && r.shared_main.is_none_or(|v| v == shared_main)
+            && r.outcome_matched.is_none_or(|v| v == outcome_matched)
+            && r.is_rejected.is_none_or(|v| v == is_rejected)
+    })
+    .map(|row| row.and_then(|r| r.completed))
+    .map_err(|code| ha_types::KernelError::Invalid(code.into()))
 }
 
 #[derive(Clone, Copy)]
@@ -333,6 +451,84 @@ pub fn resume(
     completed: bool,
     prefix_matches: bool,
 ) -> Resume {
+    resume_for_session(
+        identity_matches,
+        false,
+        status,
+        stage,
+        archived,
+        completed,
+        prefix_matches,
+    )
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct SessionTerminalRebuildRow {
+    pub shared_main: bool,
+    pub stage_is_closed: Option<bool>,
+    pub status_is_terminal: Option<bool>,
+    pub status_is_succeeded: Option<bool>,
+    pub terminal_requires_rebuild: bool,
+}
+
+// @table:decisions object=SessionTerminalRebuild module=context_op_layers
+pub const SESSION_TERMINAL_REBUILD_TABLE: &[SessionTerminalRebuildRow] = &[
+    SessionTerminalRebuildRow {
+        shared_main: true,
+        stage_is_closed: None,
+        status_is_terminal: Some(false),
+        status_is_succeeded: None,
+        terminal_requires_rebuild: false,
+    },
+    SessionTerminalRebuildRow {
+        shared_main: true,
+        stage_is_closed: None,
+        status_is_terminal: Some(true),
+        status_is_succeeded: Some(true),
+        terminal_requires_rebuild: false,
+    },
+    SessionTerminalRebuildRow {
+        shared_main: true,
+        stage_is_closed: None,
+        status_is_terminal: Some(true),
+        status_is_succeeded: Some(false),
+        terminal_requires_rebuild: true,
+    },
+    SessionTerminalRebuildRow {
+        shared_main: false,
+        stage_is_closed: Some(true),
+        status_is_terminal: None,
+        status_is_succeeded: None,
+        terminal_requires_rebuild: true,
+    },
+    SessionTerminalRebuildRow {
+        shared_main: false,
+        stage_is_closed: Some(false),
+        status_is_terminal: Some(true),
+        status_is_succeeded: None,
+        terminal_requires_rebuild: true,
+    },
+    SessionTerminalRebuildRow {
+        shared_main: false,
+        stage_is_closed: Some(false),
+        status_is_terminal: Some(false),
+        status_is_succeeded: None,
+        terminal_requires_rebuild: false,
+    },
+];
+
+/// Keep the unfinished assistant/tool suffix when only the frozen inputs changed.
+/// Dedicated tasks rebuild after formal completion; shared main sessions continue warm across
+/// succeeded turn completions and only rebuild on failure, archive, or explicit reset.
+pub fn resume_for_session(
+    identity_matches: bool,
+    shared_main: bool,
+    status: TaskStatus,
+    stage: Option<TaskStage>,
+    archived: bool,
+    completed: bool,
+    prefix_matches: bool,
+) -> Resume {
     struct Facts {
         identity_matches: bool,
         archived: bool,
@@ -358,11 +554,24 @@ pub fn resume(
             mode: Resume::Continue,
         },
     ];
+    let stage_is_closed = stage == Some(TaskStage::Closed);
+    let status_is_terminal = status.is_terminal();
+    let status_is_succeeded = status == TaskStatus::Succeeded;
+    let terminal = appsdk_table_engine::find_rule(SESSION_TERMINAL_REBUILD_TABLE, |r| {
+        r.shared_main == shared_main
+            && r.stage_is_closed.is_none_or(|v| v == stage_is_closed)
+            && r.status_is_terminal.is_none_or(|v| v == status_is_terminal)
+            && r.status_is_succeeded
+                .is_none_or(|v| v == status_is_succeeded)
+    })
+    .expect("unambiguous session terminal rebuild policy")
+    .expect("exhaustive session terminal rebuild policy")
+    .terminal_requires_rebuild;
     let facts = Facts {
         identity_matches,
         archived,
         completed,
-        terminal: stage == Some(TaskStage::Closed) || status.is_terminal(),
+        terminal,
         prefix_matches,
     };
     select(RULES, |r| (r.matches)(&facts))

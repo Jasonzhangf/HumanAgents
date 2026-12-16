@@ -60,6 +60,189 @@ pub(super) fn arg_str<'a>(call: &'a ToolCall, key: &str) -> Option<&'a str> {
 
 pub const DEFAULT_SHELL_TIMEOUT_MS: u64 = 180_000;
 pub const MAX_SHELL_PIPE_CAPTURE_BYTES: usize = 4 * 1024 * 1024;
+pub const HIGH_NOISE_TOOL_OUTPUT_INLINE_CHAR_LIMIT: usize = 8_000;
+pub const DEFAULT_TOOL_OUTPUT_INLINE_CHAR_LIMIT: usize = 12_000;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ToolOutputLimitMatch {
+    Exact,
+    Prefix,
+    Any,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ToolOutputInlineLimitRule {
+    pub match_kind: ToolOutputLimitMatch,
+    pub pattern: &'static str,
+    pub max_inline_chars: usize,
+}
+
+/// Declarative per-tool inline output character limit table (CTX-4).
+///
+/// Evaluated in order via `crate::table_rows::ordered` (`appsdk_table_engine`):
+/// - High-noise search, shell, terminal, web, and browser tools cap at 8,000 chars.
+/// - Standard file read and structured query tools cap at 12,000 chars.
+/// - All remaining tools fall back to the 12,000 char default.
+/// Overflowing outputs are spilled to disk with file pointer and line-range summary.
+pub const TOOL_OUTPUT_INLINE_LIMIT_TABLE: &[ToolOutputInlineLimitRule] = &[
+    // High-noise search / shell / terminal / web / browser tools: 8,000 chars
+    ToolOutputInlineLimitRule {
+        match_kind: ToolOutputLimitMatch::Exact,
+        pattern: "fs.search",
+        max_inline_chars: HIGH_NOISE_TOOL_OUTPUT_INLINE_CHAR_LIMIT,
+    },
+    ToolOutputInlineLimitRule {
+        match_kind: ToolOutputLimitMatch::Exact,
+        pattern: "grep_search",
+        max_inline_chars: HIGH_NOISE_TOOL_OUTPUT_INLINE_CHAR_LIMIT,
+    },
+    ToolOutputInlineLimitRule {
+        match_kind: ToolOutputLimitMatch::Exact,
+        pattern: "find_by_name",
+        max_inline_chars: HIGH_NOISE_TOOL_OUTPUT_INLINE_CHAR_LIMIT,
+    },
+    ToolOutputInlineLimitRule {
+        match_kind: ToolOutputLimitMatch::Exact,
+        pattern: "code.search",
+        max_inline_chars: HIGH_NOISE_TOOL_OUTPUT_INLINE_CHAR_LIMIT,
+    },
+    ToolOutputInlineLimitRule {
+        match_kind: ToolOutputLimitMatch::Exact,
+        pattern: "code.query",
+        max_inline_chars: HIGH_NOISE_TOOL_OUTPUT_INLINE_CHAR_LIMIT,
+    },
+    ToolOutputInlineLimitRule {
+        match_kind: ToolOutputLimitMatch::Exact,
+        pattern: "code.symbols",
+        max_inline_chars: HIGH_NOISE_TOOL_OUTPUT_INLINE_CHAR_LIMIT,
+    },
+    ToolOutputInlineLimitRule {
+        match_kind: ToolOutputLimitMatch::Exact,
+        pattern: "code.calls",
+        max_inline_chars: HIGH_NOISE_TOOL_OUTPUT_INLINE_CHAR_LIMIT,
+    },
+    ToolOutputInlineLimitRule {
+        match_kind: ToolOutputLimitMatch::Exact,
+        pattern: "code.value_flow",
+        max_inline_chars: HIGH_NOISE_TOOL_OUTPUT_INLINE_CHAR_LIMIT,
+    },
+    ToolOutputInlineLimitRule {
+        match_kind: ToolOutputLimitMatch::Exact,
+        pattern: "web.search",
+        max_inline_chars: HIGH_NOISE_TOOL_OUTPUT_INLINE_CHAR_LIMIT,
+    },
+    ToolOutputInlineLimitRule {
+        match_kind: ToolOutputLimitMatch::Exact,
+        pattern: "web.fetch",
+        max_inline_chars: HIGH_NOISE_TOOL_OUTPUT_INLINE_CHAR_LIMIT,
+    },
+    ToolOutputInlineLimitRule {
+        match_kind: ToolOutputLimitMatch::Exact,
+        pattern: "shell.exec",
+        max_inline_chars: HIGH_NOISE_TOOL_OUTPUT_INLINE_CHAR_LIMIT,
+    },
+    ToolOutputInlineLimitRule {
+        match_kind: ToolOutputLimitMatch::Exact,
+        pattern: "shell.run",
+        max_inline_chars: HIGH_NOISE_TOOL_OUTPUT_INLINE_CHAR_LIMIT,
+    },
+    ToolOutputInlineLimitRule {
+        match_kind: ToolOutputLimitMatch::Exact,
+        pattern: "exec_command",
+        max_inline_chars: HIGH_NOISE_TOOL_OUTPUT_INLINE_CHAR_LIMIT,
+    },
+    ToolOutputInlineLimitRule {
+        match_kind: ToolOutputLimitMatch::Exact,
+        pattern: "shell",
+        max_inline_chars: HIGH_NOISE_TOOL_OUTPUT_INLINE_CHAR_LIMIT,
+    },
+    ToolOutputInlineLimitRule {
+        match_kind: ToolOutputLimitMatch::Exact,
+        pattern: "zterm.exec",
+        max_inline_chars: HIGH_NOISE_TOOL_OUTPUT_INLINE_CHAR_LIMIT,
+    },
+    ToolOutputInlineLimitRule {
+        match_kind: ToolOutputLimitMatch::Prefix,
+        pattern: "browser.",
+        max_inline_chars: HIGH_NOISE_TOOL_OUTPUT_INLINE_CHAR_LIMIT,
+    },
+    // Standard file read and structured query tools: 12,000 chars
+    ToolOutputInlineLimitRule {
+        match_kind: ToolOutputLimitMatch::Exact,
+        pattern: "fs.read",
+        max_inline_chars: DEFAULT_TOOL_OUTPUT_INLINE_CHAR_LIMIT,
+    },
+    ToolOutputInlineLimitRule {
+        match_kind: ToolOutputLimitMatch::Exact,
+        pattern: "fs.list",
+        max_inline_chars: DEFAULT_TOOL_OUTPUT_INLINE_CHAR_LIMIT,
+    },
+    ToolOutputInlineLimitRule {
+        match_kind: ToolOutputLimitMatch::Exact,
+        pattern: "file.read",
+        max_inline_chars: DEFAULT_TOOL_OUTPUT_INLINE_CHAR_LIMIT,
+    },
+    ToolOutputInlineLimitRule {
+        match_kind: ToolOutputLimitMatch::Exact,
+        pattern: "read_file",
+        max_inline_chars: DEFAULT_TOOL_OUTPUT_INLINE_CHAR_LIMIT,
+    },
+    ToolOutputInlineLimitRule {
+        match_kind: ToolOutputLimitMatch::Exact,
+        pattern: "list_dir",
+        max_inline_chars: DEFAULT_TOOL_OUTPUT_INLINE_CHAR_LIMIT,
+    },
+    ToolOutputInlineLimitRule {
+        match_kind: ToolOutputLimitMatch::Prefix,
+        pattern: "git.",
+        max_inline_chars: DEFAULT_TOOL_OUTPUT_INLINE_CHAR_LIMIT,
+    },
+    ToolOutputInlineLimitRule {
+        match_kind: ToolOutputLimitMatch::Prefix,
+        pattern: "task.",
+        max_inline_chars: DEFAULT_TOOL_OUTPUT_INLINE_CHAR_LIMIT,
+    },
+    ToolOutputInlineLimitRule {
+        match_kind: ToolOutputLimitMatch::Prefix,
+        pattern: "ticket.",
+        max_inline_chars: DEFAULT_TOOL_OUTPUT_INLINE_CHAR_LIMIT,
+    },
+    ToolOutputInlineLimitRule {
+        match_kind: ToolOutputLimitMatch::Prefix,
+        pattern: "bug.",
+        max_inline_chars: DEFAULT_TOOL_OUTPUT_INLINE_CHAR_LIMIT,
+    },
+    ToolOutputInlineLimitRule {
+        match_kind: ToolOutputLimitMatch::Prefix,
+        pattern: "swarm.",
+        max_inline_chars: DEFAULT_TOOL_OUTPUT_INLINE_CHAR_LIMIT,
+    },
+    ToolOutputInlineLimitRule {
+        match_kind: ToolOutputLimitMatch::Prefix,
+        pattern: "memory.",
+        max_inline_chars: DEFAULT_TOOL_OUTPUT_INLINE_CHAR_LIMIT,
+    },
+    // Fallback default for all remaining tools: 12,000 chars
+    ToolOutputInlineLimitRule {
+        match_kind: ToolOutputLimitMatch::Any,
+        pattern: "*",
+        max_inline_chars: DEFAULT_TOOL_OUTPUT_INLINE_CHAR_LIMIT,
+    },
+];
+
+/// Returns the tiered inline model-context character limit for a tool's output.
+pub fn tool_output_inline_char_limit(tool_name: &str) -> usize {
+    let normalized = tool_name.trim();
+    crate::table_rows::ordered(TOOL_OUTPUT_INLINE_LIMIT_TABLE, |rule| {
+        match rule.match_kind {
+            ToolOutputLimitMatch::Exact => normalized == rule.pattern,
+            ToolOutputLimitMatch::Prefix => normalized.starts_with(rule.pattern),
+            ToolOutputLimitMatch::Any => true,
+        }
+    })
+    .map(|rule| rule.max_inline_chars)
+    .unwrap_or(DEFAULT_TOOL_OUTPUT_INLINE_CHAR_LIMIT)
+}
 
 async fn read_pipe_bounded<R: tokio::io::AsyncRead + Unpin>(
     pipe: Option<R>,
@@ -866,5 +1049,65 @@ mod tests {
         );
         assert!(res.output.contains("output truncated at 4 MiB"));
         let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn tool_output_inline_char_limit_enforces_tiered_limits_and_default() {
+        for high_noise in [
+            "fs.search",
+            "grep_search",
+            "find_by_name",
+            "code.search",
+            "code.query",
+            "code.symbols",
+            "code.calls",
+            "code.value_flow",
+            "web.search",
+            "web.fetch",
+            "shell.exec",
+            "shell.run",
+            "exec_command",
+            "shell",
+            "zterm.exec",
+            "browser.open",
+            "browser.snapshot",
+            "  code.query  ",
+        ] {
+            assert_eq!(
+                tool_output_inline_char_limit(high_noise),
+                8_000,
+                "high-noise tool `{high_noise}` must cap at 8,000 chars"
+            );
+        }
+
+        for standard in [
+            "fs.read",
+            "fs.list",
+            "file.read",
+            "read_file",
+            "list_dir",
+            "git.status",
+            "git.diff",
+            "task.get",
+            "task.list",
+            "ticket.get",
+            "bug.list",
+            "swarm.status",
+            "memory.search",
+        ] {
+            assert_eq!(
+                tool_output_inline_char_limit(standard),
+                12_000,
+                "standard tool `{standard}` must cap at 12,000 chars"
+            );
+        }
+
+        for fallback in ["plan.update", "turn.end", "custom.unknown_tool", ""] {
+            assert_eq!(
+                tool_output_inline_char_limit(fallback),
+                12_000,
+                "fallback tool `{fallback}` must default to 12,000 chars"
+            );
+        }
     }
 }

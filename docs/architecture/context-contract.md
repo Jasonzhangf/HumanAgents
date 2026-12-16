@@ -1,6 +1,6 @@
 # Agent Context Contract
 
-> 本次 Brain 上下文与调用/turn 边界以[双大脑语义上下文设计](dual-brain-semantic-context-design-2026-10-11.md)为准；绑定项目需求库 v11。旧活动窗口与 fork 描述不得覆盖该用户决定。
+> 本次 Brain 上下文与调用/turn 边界以[双大脑语义上下文设计](dual-brain-semantic-context-design-2026-10-11.md)为准；绑定项目需求库 v11。权威上下文装配与 Prompt Cache 优化见 [Context Assembly and Cache Optimization](context-assembly-and-cache-optimization.md)。旧活动窗口与 fork 描述不得覆盖该用户决定。
 
 状态：`DESIGN-CANDIDATE / CONTEXT-CONTRACT-V1`
 

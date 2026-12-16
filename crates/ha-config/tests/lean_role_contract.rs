@@ -115,6 +115,27 @@ fn compiled_roles_route_execution_through_leader_and_workers_with_independent_re
 }
 
 #[test]
+fn measure_tool_schema_sizes() {
+    use ha_config::{model_exposed_tools_for_mask, RoleSurfaceMask as R, lookup_op_contract, compile_param_schema};
+    let calc = |mask| {
+        let tools = model_exposed_tools_for_mask(mask);
+        let list: Vec<_> = tools.iter().map(|name| {
+            let r = lookup_op_contract(name).unwrap();
+            serde_json::json!({
+                "name": r.name,
+                "description": r.description,
+                "parameters": compile_param_schema(r.params)
+            })
+        }).collect();
+        serde_json::to_string(&list).unwrap().len()
+    };
+    let ceo_size = calc(R::CEO);
+    let explicit_size = calc(R::EXPLICIT);
+    let implicit_size = calc(R::IMPLICIT);
+    println!("INITIAL TOOL SCHEMA SIZES -> CEO: {ceo_size} bytes, EXPLICIT: {explicit_size} bytes, IMPLICIT: {implicit_size} bytes");
+}
+
+#[test]
 fn inbox_detail_tools_are_visible_only_on_their_authorized_surfaces() {
     use ha_config::{model_exposed_tools_for_mask, RoleSurfaceMask as R};
     for mask in [R::CEO, R::EXPLICIT, R::IMPLICIT, R::PATROL, R::MEMORY, R::AUDITOR,

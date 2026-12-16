@@ -20,8 +20,8 @@ use crate::context_op::budget::{
     RotationReason, Stage, TokenCursor,
 };
 use crate::context_op::layers::{
-    completion_boundary, input_source, resume, turn_sections, InputSource, Layer, Layers, Resume,
-    FOLD_EVENT, RECENT_INPUTS, TURN_LAYERS,
+    completion_boundary_for_session, input_source, resume_for_session, turn_sections, InputSource,
+    Layer, Layers, Resume, FOLD_EVENT, HISTORY, RECENT_INPUTS, TURN_LAYERS,
 };
 use crate::context_op::{
     build_compaction_resume_instruction, build_live_turn_compaction_instruction,
@@ -138,6 +138,49 @@ pub const AGY_EXECUTION_SCOPE_READONLY_TABLE: &[AgyExecutionScopeReadonlyRow] = 
     },
 ];
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum WarmPrefixLockStrategy {
+    ExactPrefix,
+    DetectLockedBase,
+    NoMatch,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct WarmPrefixLockPolicyRow {
+    pub exact_prefix_match: bool,
+    pub shared_main: Option<bool>,
+    pub has_inbox_and_same_system: Option<bool>,
+    pub strategy: WarmPrefixLockStrategy,
+}
+
+// @table:decisions object=WarmPrefixLockPolicy module=s5_turn_context_plan
+pub const WARM_PREFIX_LOCK_POLICY_TABLE: &[WarmPrefixLockPolicyRow] = &[
+    WarmPrefixLockPolicyRow {
+        exact_prefix_match: true,
+        shared_main: None,
+        has_inbox_and_same_system: None,
+        strategy: WarmPrefixLockStrategy::ExactPrefix,
+    },
+    WarmPrefixLockPolicyRow {
+        exact_prefix_match: false,
+        shared_main: Some(true),
+        has_inbox_and_same_system: None,
+        strategy: WarmPrefixLockStrategy::DetectLockedBase,
+    },
+    WarmPrefixLockPolicyRow {
+        exact_prefix_match: false,
+        shared_main: Some(false),
+        has_inbox_and_same_system: Some(true),
+        strategy: WarmPrefixLockStrategy::DetectLockedBase,
+    },
+    WarmPrefixLockPolicyRow {
+        exact_prefix_match: false,
+        shared_main: Some(false),
+        has_inbox_and_same_system: Some(false),
+        strategy: WarmPrefixLockStrategy::NoMatch,
+    },
+];
+
 // ---------------------------------------------------------------------------
 // 2. Shared Turn Layout, Rotation & Receipt Contracts
 // ---------------------------------------------------------------------------
@@ -193,11 +236,15 @@ impl TurnLayout {
     ) -> Option<&'a str> {
         // A rotated prefix already contains just an index and the current handoff.
         // The stream loop's original snapshot predates that handoff.
-        if self.has_handoff {
+        if self.has_handoff || self.frozen_len == 0 {
+            return None;
+        }
+        let target = messages.get_mut(self.frozen_len - 1)?;
+        if !target.content.contains("## 历史对话引用") {
             return None;
         }
         let (id, history) = folded_history(&snap.checkpoints, self.history_boundary)?;
-        messages[self.frozen_len - 1].content = history;
+        target.content = history;
         Some(id)
     }
 }
@@ -855,7 +902,8 @@ fn compose_frozen_prefix_and_handoff(
         resolved.directive.clone(),
         ctx.snap.images.clone(),
     );
-    let history_boundary = committed_boundary(&ctx.snap.checkpoints, ctx.journal_entries);
+    let history_boundary = committed_boundary(&ctx.snap.checkpoints, ctx.journal_entries)
+        .max(ctx.snap.checkpoints.len().saturating_sub(HISTORY.recent));
     let (history, handoff) = if resolved.has_candidate_tail {
         let current = ctx
             .snap
@@ -898,6 +946,51 @@ fn compose_frozen_prefix_and_handoff(
     })
 }
 
+fn is_dynamic_tail_wrapper(content: &str) -> bool {
+    const TAIL_PREFIXES: &[&str] = &[
+        "<runtime-inputs>",
+        "<latest-user-decisions",
+        "<runtime-executor-notice",
+        "<runtime-provider-notice",
+        "<manager-scope-diagnosis",
+        "<manager-delivery-rejection",
+        "<swarm-updates>",
+        "<step-clock-anchor>",
+    ];
+    select(TAIL_PREFIXES, |prefix| content.starts_with(*prefix)).is_some()
+}
+
+fn detect_locked_base_prefix_len(
+    messages: &[ModelMessage],
+    inbox: Option<&InboxNotices>,
+) -> Option<usize> {
+    if messages.first().map(|m| m.role) != Some(MessageRole::System) {
+        return None;
+    }
+    let (prefix_rules, _) = turn_sections();
+    let max_prefix_len = messages.len().min(prefix_rules.len());
+    let mut len = 1usize;
+    while len < max_prefix_len {
+        let msg = &messages[len];
+        if msg.role != MessageRole::User {
+            break;
+        }
+        if let Some(inbox) = inbox {
+            if inbox.leading.contains(&len)
+                || inbox.rebuilt_positions.contains(&len)
+                || inbox.directed_positions.contains(&len)
+            {
+                break;
+            }
+        }
+        if is_dynamic_tail_wrapper(&msg.content) {
+            break;
+        }
+        len += 1;
+    }
+    Some(len)
+}
+
 fn reconcile_cached_live_resume_prefix(
     ctx: &TurnContextPrefixContext<'_>,
     mut prefix: ComposedPrefixAndHandoffPort,
@@ -908,6 +1001,14 @@ fn reconcile_cached_live_resume_prefix(
 
     if !prefix.has_candidate_tail {
         if let Some(mut cached) = ctx.cached_live.clone() {
+            let owner = crate::fsm::effective_runtime_slot(ctx.snap);
+            let shared_main = crate::fsm::lookup_role_policy_for_key(
+                owner,
+                ctx.snap.subagent_role,
+                ctx.snap.is_design_member(),
+            )
+            .is_control_plane_slot
+                && ctx.snap.parent_task_id.is_none();
             let seen = cached.seen_journal_len;
             let journal_len_at_start = ctx.journal_entries.len();
             let valid = cached.holder == ctx.holder
@@ -924,25 +1025,47 @@ fn reconcile_cached_live_resume_prefix(
                 .iter()
                 .take(seen)
                 .rev()
-                .find_map(|entry| completion_boundary(entry).transpose())
+                .find_map(|entry| completion_boundary_for_session(entry, shared_main).transpose())
                 .transpose()
                 .map_err(|e| e.to_string())?
                 .unwrap_or(false);
-            let same = cached.messages.starts_with(&prefix.messages)
-                && cached.checkpoint_count == ctx.snap.checkpoints.len();
+            let exact_prefix_match = cached.messages.starts_with(&prefix.messages);
+            let has_inbox_and_same_system =
+                cached.inbox.is_some() && cached.messages.first() == prefix.messages.first();
+            let lock_strategy = appsdk_table_engine::find_rule(WARM_PREFIX_LOCK_POLICY_TABLE, |r| {
+                r.exact_prefix_match == exact_prefix_match
+                    && r.shared_main.is_none_or(|v| v == shared_main)
+                    && r.has_inbox_and_same_system
+                        .is_none_or(|v| v == has_inbox_and_same_system)
+            })
+            .map_err(|code| code.to_string())?
+            .ok_or_else(|| "missing warm prefix lock policy rule".to_string())?
+            .strategy;
+            let locked_prefix_len = match lock_strategy {
+                WarmPrefixLockStrategy::ExactPrefix => Some(prefix.messages.len()),
+                WarmPrefixLockStrategy::DetectLockedBase => {
+                    detect_locked_base_prefix_len(&cached.messages, cached.inbox.as_ref())
+                }
+                WarmPrefixLockStrategy::NoMatch => None,
+            };
+            let prefix_matches = locked_prefix_len.is_some();
 
-            match resume(
+            match resume_for_session(
                 valid,
+                shared_main,
                 ctx.snap.status,
                 ctx.snap.stage,
                 ctx.snap.archived,
                 completed,
-                same,
+                prefix_matches,
             ) {
                 Resume::Continue => {
+                    let split_at = locked_prefix_len.expect("Continue requires locked_prefix_len");
                     journal_scan_start = seen;
                     resumed_live = true;
-                    live = cached.messages.split_off(prefix.messages.len());
+                    live = cached.messages.split_off(split_at);
+                    prefix.messages = cached.messages;
+                    prefix.layout.frozen_len = split_at;
                 }
                 Resume::Refresh => {
                     let first_assistant = cached
@@ -1335,7 +1458,7 @@ fn compose_tail_layers_and_diagnosis(
                 )
             })
             .unwrap_or_default();
-        folded.messages.push(ModelMessage {
+        let rejection_msg = ModelMessage {
             role: MessageRole::User,
             content: format!(
                 "<manager-delivery-rejection delivery-version=\"{}\">\nManager 驳回了你最近提交的结果。以下是原始提交内容和 Manager 提供的修订要求。请基于该提交继续修订；不得猜测或补写未提供的要求。\n\n<submitted-result>\n{}\n</submitted-result>\n\n<manager-reason>\n{}\n</manager-reason>\n</manager-delivery-rejection>",
@@ -1344,7 +1467,10 @@ fn compose_tail_layers_and_diagnosis(
             images: Vec::new(),
             tool_calls: Vec::new(),
             tool_call_id: None,
-        });
+        };
+        if !folded.live.iter().any(|m| *m == rejection_msg) {
+            folded.live.push(rejection_msg);
+        }
     }
 
     for (layer, inputs) in [
@@ -1829,9 +1955,12 @@ fn slice_checkpoint_rotation_window(
 
             messages.push(ModelMessage {
                 role: MessageRole::User,
-                content: build_live_turn_compaction_instruction(
-                    &ctx.initial_layout.latest_instruction,
-                    &ctx.snap.checkpoints,
+                content: format!(
+                    "{}\n\n[强制约束] 本次请求仅用于轮内压缩摘要，严禁调用任何工具（即使工具列表存在，也必须保持 tool_calls 为空），只输出纯文本压缩交接内容。",
+                    build_live_turn_compaction_instruction(
+                        &ctx.initial_layout.latest_instruction,
+                        &ctx.snap.checkpoints,
+                    )
                 ),
                 images: Vec::new(),
                 tool_calls: Vec::new(),
@@ -1876,7 +2005,7 @@ fn fit_auxiliary_compaction_prompt(
                 true,
                 ctx.initial_layout.frozen_len,
                 0,
-                0,
+                ctx.budget.tools_tokens(),
                 &messages,
                 None,
             ) {
@@ -1908,7 +2037,7 @@ fn fit_auxiliary_compaction_prompt(
                     true,
                     ctx.initial_layout.frozen_len,
                     0,
-                    0,
+                    ctx.budget.tools_tokens(),
                     &messages,
                     None,
                 ) {
@@ -1942,7 +2071,7 @@ fn fit_auxiliary_compaction_prompt(
                 next_layout: None,
                 messages,
                 force_stream: true,
-                clear_tools: true,
+                clear_tools: false,
                 fold_receipt: None,
             })
         }
@@ -2645,5 +2774,435 @@ mod tests {
             draft.compressed.unwrap().process.as_deref(),
             Some("达到固定步数周期自动压成 Checkpoint")
         );
+    }
+
+    #[test]
+    fn rotate_checkpoint_preserves_tools_and_forbids_tool_calls_in_compaction_prompt() {
+        let snap: TaskSnapshot = serde_json::from_value(json!({
+            "taskId": "task-rot-1",
+            "title": "Rotation Cache Test",
+            "directive": "持续分析代码",
+            "ownerEpoch": 1,
+            "status": "running",
+            "createdAt": "2026-12-16T00:00:00Z",
+            "updatedAt": "2026-12-16T00:00:00Z",
+        }))
+        .expect("sample TaskSnapshot");
+        let tools = vec![ha_types::ToolDefinition {
+            name: "file.read".into(),
+            description: "Read file contents".into(),
+            parameters: json!({"type": "object", "properties": {}}),
+        }];
+        let budget = Budget::for_window(131072, 0, &tools);
+        let initial_messages = vec![
+            ModelMessage {
+                role: MessageRole::System,
+                content: "SYS".into(),
+                images: vec![],
+                tool_calls: vec![],
+                tool_call_id: None,
+            },
+            ModelMessage {
+                role: MessageRole::User,
+                content: "持续分析代码".into(),
+                images: vec![],
+                tool_calls: vec![],
+                tool_call_id: None,
+            },
+            ModelMessage {
+                role: MessageRole::Assistant,
+                content: "step 1".into(),
+                images: vec![],
+                tool_calls: vec![],
+                tool_call_id: None,
+            },
+            ModelMessage {
+                role: MessageRole::Assistant,
+                content: "step 2".into(),
+                images: vec![],
+                tool_calls: vec![],
+                tool_call_id: None,
+            },
+        ];
+        let layout = TurnLayout {
+            inbox: InboxNotices::default(),
+            journal_len: 1,
+            checkpoint_count: 0,
+            input_scan_seq: 0,
+            frozen_len: 2,
+            history_boundary: 0,
+            has_handoff: false,
+            token_cursor: TokenCursor::default(),
+            retained_steps: 0,
+            resume_prompt: None,
+            latest_instruction: "持续分析代码".into(),
+        };
+        let step_ctx = StepContextBudgetContext {
+            policy: &DEFAULT_TURN_CONTEXT_POLICY_TABLE,
+            task_id: "task-rot-1",
+            snap: &snap,
+            budget: &budget,
+            initial_layout: &layout,
+            initial_messages: &initial_messages,
+            prompt: None,
+            preloaded_inputs: &[],
+            tail_last_seq: None,
+        };
+        let out = s5_step_context_budget_plan()
+            .run(
+                &step_ctx,
+                StepContextBudgetRequest {
+                    checkpoint_interval_steps: 1,
+                    keep_recent_steps: 0,
+                },
+            )
+            .unwrap();
+        match out {
+            AdmittedStepContextBudgetOutcome::Admitted {
+                plan: StepBudgetPlan::RotateCheckpoint(_),
+                clear_tools,
+                messages,
+                ..
+            } => {
+                assert!(
+                    !clear_tools,
+                    "RotateCheckpoint compaction must preserve request.tools for KV prefix cache reuse"
+                );
+                let prompt_msg = messages.last().expect("compaction prompt message");
+                assert!(prompt_msg.content.contains("严禁调用任何工具"));
+                assert!(prompt_msg.content.contains("tool_calls 为空"));
+            }
+            other => panic!("expected RotateCheckpoint admitted outcome, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn manager_delivery_rejection_appended_at_end_of_active_preserving_prefix() {
+        let snap: TaskSnapshot = serde_json::from_value(json!({
+            "taskId": "task-rej-1",
+            "title": "Rejection Tail Test",
+            "directive": "修复接口",
+            "ownerEpoch": 1,
+            "status": "running",
+            "deliveryVersion": 2,
+            "managerRejectionReason": "补齐空指针边界单测",
+            "createdAt": "2026-12-16T00:00:00Z",
+            "updatedAt": "2026-12-16T00:00:00Z",
+        }))
+        .expect("sample TaskSnapshot");
+        let entries = vec![JournalEntry {
+            seq: 1,
+            ts: "2026-12-16T00:00:01Z".into(),
+            kind: "task.created".into(),
+            data: BTreeMap::from([("directive".into(), json!("修复接口"))]),
+        }];
+        let prefix_plan = AdmittedTurnContextPrefixPlan {
+            messages: vec![
+                ModelMessage {
+                    role: MessageRole::System,
+                    content: "SYS".into(),
+                    images: vec![],
+                    tool_calls: vec![],
+                    tool_call_id: None,
+                },
+                ModelMessage {
+                    role: MessageRole::User,
+                    content: "修复接口".into(),
+                    images: vec![],
+                    tool_calls: vec![],
+                    tool_call_id: None,
+                },
+            ],
+            layout: TurnLayout {
+                inbox: InboxNotices::default(),
+                journal_len: 1,
+                checkpoint_count: 0,
+                input_scan_seq: 0,
+                frozen_len: 2,
+                history_boundary: 0,
+                has_handoff: false,
+                token_cursor: TokenCursor::default(),
+                retained_steps: 0,
+                resume_prompt: None,
+                latest_instruction: "修复接口".into(),
+            },
+            live: vec![ModelMessage {
+                role: MessageRole::Assistant,
+                content: "第一轮已完成实现".into(),
+                images: vec![],
+                tool_calls: vec![],
+                tool_call_id: None,
+            }],
+            journal_scan_start: 1,
+            resumed_live: true,
+            handoff_tail_load: None,
+        };
+        let empty_failed = HashSet::new();
+        let tail_ctx = TurnContextTailContext {
+            policy: &DEFAULT_TURN_CONTEXT_POLICY_TABLE,
+            snap: &snap,
+            holder: "proj:implicit",
+            journal_entries: &entries,
+            mail_history: &[],
+            active_failed_provider_children: &empty_failed,
+            manager_diagnosis: None,
+            prefix_plan,
+            saved_tail: None,
+        };
+        let assembled = s5_turn_context_tail_projection_plan()
+            .run(
+                &tail_ctx,
+                TurnContextTailRequest {
+                    include_manager_diagnosis: false,
+                },
+            )
+            .unwrap();
+        let assistant_idx = assembled
+            .messages
+            .iter()
+            .position(|m| m.role == MessageRole::Assistant && m.content == "第一轮已完成实现")
+            .expect("existing active assistant message");
+        let rejection_idx = assembled
+            .messages
+            .iter()
+            .position(|m| m.content.contains("<manager-delivery-rejection"))
+            .expect("manager delivery rejection message");
+        assert!(
+            rejection_idx > assistant_idx,
+            "manager delivery rejection must be appended at end of Active (idx {rejection_idx} > {assistant_idx}) to preserve Active prefix cache"
+        );
+    }
+
+    #[test]
+    fn shared_main_session_warm_resumes_across_succeeded_checkpoint_and_locks_drifted_prefix() {
+        let snap: TaskSnapshot = serde_json::from_value(json!({
+            "taskId": "task-main-1",
+            "title": "Main Session",
+            "directive": "初始问题",
+            "agentKey": "proj:explicit",
+            "currentOwner": "proj:explicit",
+            "ownerEpoch": 1,
+            "status": "running",
+            "checkpoints": [{
+                "checkpointId": "ckpt-1",
+                "turnCount": 1,
+                "outcome": "succeeded",
+                "title": "第一轮完成",
+                "summary": "已回答初始问题",
+                "detail": "详细回复",
+                "createdAt": "2026-12-16T00:00:02Z"
+            }],
+            "createdAt": "2026-12-16T00:00:00Z",
+            "updatedAt": "2026-12-16T00:00:05Z",
+        }))
+        .expect("sample TaskSnapshot");
+        let entries = vec![
+            JournalEntry {
+                seq: 1,
+                ts: "2026-12-16T00:00:01Z".into(),
+                kind: "task.created".into(),
+                data: BTreeMap::from([("directive".into(), json!("初始问题"))]),
+            },
+            JournalEntry {
+                seq: 2,
+                ts: "2026-12-16T00:00:02Z".into(),
+                kind: "checkpoint".into(),
+                data: BTreeMap::from([
+                    ("checkpointId".into(), json!("ckpt-1")),
+                    ("outcome".into(), json!("succeeded")),
+                ]),
+            },
+            JournalEntry {
+                seq: 3,
+                ts: "2026-12-16T00:00:03Z".into(),
+                kind: "task.closed".into(),
+                data: BTreeMap::from([("outcome".into(), json!("succeeded"))]),
+            },
+            JournalEntry {
+                seq: 4,
+                ts: "2026-12-16T00:00:04Z".into(),
+                kind: "task.started".into(),
+                data: BTreeMap::new(),
+            },
+            JournalEntry {
+                seq: 5,
+                ts: "2026-12-16T00:00:05Z".into(),
+                kind: "task.input".into(),
+                data: BTreeMap::from([
+                    ("text".into(), json!("第二轮追问")),
+                    ("source".into(), json!("user")),
+                    ("isHumanOrigin".into(), json!(true)),
+                ]),
+            },
+        ];
+        let cached = CachedLiveTurnContext {
+            inbox: Some(InboxNotices::default()),
+            holder: "proj:explicit".into(),
+            role: ConsoleAgentRole::Explicit,
+            workspace_cwd: None,
+            checkpoint_count: 1,
+            seen_journal_len: 3,
+            messages: vec![
+                ModelMessage {
+                    role: MessageRole::System,
+                    content: "SYS-V1-LOCKED".into(),
+                    images: vec![],
+                    tool_calls: vec![],
+                    tool_call_id: None,
+                },
+                ModelMessage {
+                    role: MessageRole::User,
+                    content: "MEMORY-V1-LOCKED".into(),
+                    images: vec![],
+                    tool_calls: vec![],
+                    tool_call_id: None,
+                },
+                ModelMessage {
+                    role: MessageRole::User,
+                    content: "初始问题".into(),
+                    images: vec![],
+                    tool_calls: vec![],
+                    tool_call_id: None,
+                },
+                ModelMessage {
+                    role: MessageRole::Assistant,
+                    content: "第一轮回答".into(),
+                    images: vec![],
+                    tool_calls: vec![],
+                    tool_call_id: None,
+                },
+            ],
+        };
+        let prefix_ctx = TurnContextPrefixContext {
+            policy: &DEFAULT_TURN_CONTEXT_POLICY_TABLE,
+            snap: &snap,
+            holder: "proj:explicit",
+            role: ConsoleAgentRole::Explicit,
+            journal_entries: &entries,
+            static_system_prompt: "SYS-V2-DRIFTED-ON-DISK".into(),
+            memory_prompt: Some("MEMORY-V2-DRIFTED-ON-DISK".into()),
+            persona_prompt: Some("PERSONA-V2-ADDED".into()),
+            mail_history: &[],
+            cached_live: Some(cached),
+        };
+        let prefix = s5_turn_context_prefix_and_resume_plan()
+            .run(
+                &prefix_ctx,
+                TurnContextPrefixRequest {
+                    has_candidate_tail: false,
+                },
+            )
+            .unwrap();
+        assert!(
+            prefix.resumed_live,
+            "shared main session must warm-resume after succeeded checkpoint instead of rebuilding"
+        );
+        let empty_failed = HashSet::new();
+        let tail_ctx = TurnContextTailContext {
+            policy: &DEFAULT_TURN_CONTEXT_POLICY_TABLE,
+            snap: &snap,
+            holder: "proj:explicit",
+            journal_entries: &entries,
+            mail_history: &[],
+            active_failed_provider_children: &empty_failed,
+            manager_diagnosis: None,
+            prefix_plan: prefix,
+            saved_tail: None,
+        };
+        let assembled = s5_turn_context_tail_projection_plan()
+            .run(
+                &tail_ctx,
+                TurnContextTailRequest {
+                    include_manager_diagnosis: false,
+                },
+            )
+            .unwrap();
+        assert_eq!(assembled.messages[0].content, "SYS-V1-LOCKED");
+        assert_eq!(assembled.messages[1].content, "MEMORY-V1-LOCKED");
+        assert_eq!(assembled.messages[2].content, "初始问题");
+        assert_eq!(assembled.messages[3].role, MessageRole::Assistant);
+        assert_eq!(assembled.messages[3].content, "第一轮回答");
+        assert!(
+            assembled.messages.last().unwrap().content.contains("第二轮追问"),
+            "new turn input must be appended at the dynamic tail"
+        );
+    }
+
+    #[test]
+    fn checkpoints_default_expanded_window_converges_to_history_recent() {
+        assert_eq!(HISTORY.recent, 10);
+        let checkpoints: Vec<ha_types::CheckpointData> = (1..=15)
+            .map(|i| ha_types::CheckpointData {
+                checkpoint_id: format!("ckpt-{i:02}"),
+                turn_count: i as u64,
+                outcome: "succeeded".into(),
+                title: format!("Title {i:02}"),
+                summary: format!("Summary {i:02}"),
+                detail: format!("UNIQUE-DETAIL-{i:02}"),
+                created_at: "2026-12-16T00:00:00Z".into(),
+                compressed: None,
+                recovery_state: None,
+            })
+            .collect();
+        let snap: TaskSnapshot = serde_json::from_value(json!({
+            "taskId": "task-hist-1",
+            "title": "History Window",
+            "directive": "继续",
+            "ownerEpoch": 1,
+            "status": "running",
+            "checkpoints": checkpoints,
+            "createdAt": "2026-12-16T00:00:00Z",
+            "updatedAt": "2026-12-16T00:00:00Z",
+        }))
+        .expect("sample TaskSnapshot");
+        let entries = vec![JournalEntry {
+            seq: 1,
+            ts: "2026-12-16T00:00:01Z".into(),
+            kind: "task.created".into(),
+            data: BTreeMap::from([("directive".into(), json!("继续"))]),
+        }];
+        let prefix_ctx = TurnContextPrefixContext {
+            policy: &DEFAULT_TURN_CONTEXT_POLICY_TABLE,
+            snap: &snap,
+            holder: "proj:implicit",
+            role: ConsoleAgentRole::Implicit,
+            journal_entries: &entries,
+            static_system_prompt: "SYS".into(),
+            memory_prompt: None,
+            persona_prompt: None,
+            mail_history: &[],
+            cached_live: None,
+        };
+        let prefix = s5_turn_context_prefix_and_resume_plan()
+            .run(
+                &prefix_ctx,
+                TurnContextPrefixRequest {
+                    has_candidate_tail: false,
+                },
+            )
+            .unwrap();
+        let ckpt_msg = prefix
+            .messages
+            .iter()
+            .find(|m| m.content.contains("历史对话引用"))
+            .expect("checkpoints history message");
+        for i in 1..=5 {
+            assert!(
+                ckpt_msg.content.contains(&format!("ref:ckpt-{i:02}")),
+                "older checkpoint {i} must remain indexed for checkpoint.read"
+            );
+            assert!(
+                !ckpt_msg.content.contains(&format!("UNIQUE-DETAIL-{i:02}")),
+                "older checkpoint {i} outside recent={} window must not expand detail",
+                HISTORY.recent
+            );
+        }
+        for i in 6..=15 {
+            assert!(
+                ckpt_msg.content.contains(&format!("UNIQUE-DETAIL-{i:02}")),
+                "recent checkpoint {i} within recent={} window must stay expanded",
+                HISTORY.recent
+            );
+        }
     }
 }

@@ -1727,4 +1727,94 @@ mod manager_rejection_context_tests {
 
         let _ = std::fs::remove_dir_all(&dir);
     }
+
+    #[test]
+    fn prepare_step_context_budget_preserves_tools_on_rotate_checkpoint() {
+        struct Root(std::path::PathBuf);
+        impl Drop for Root {
+            fn drop(&mut self) {
+                let _ = std::fs::remove_dir_all(&self.0);
+            }
+        }
+        let dir = Root(
+            std::env::temp_dir().join(format!("ha-rot-tools-{}", uuid::Uuid::new_v4().simple())),
+        );
+        let mut cfg = ha_config::resolve_kernel_config(Some(ha_config::ConfigOverrides {
+            data_root: Some(dir.0.clone()),
+            provider: Some("fake".into()),
+            ..Default::default()
+        }));
+        cfg.checkpoint_interval_steps = 1;
+        let rt = KernelRuntime::new(cfg, true);
+        let holder = "rot-tools:implicit".to_string();
+        let role = ConsoleAgentRole::Implicit;
+        let snap = rt
+            .create_task(
+                TaskCreateInput {
+                    title: "Rotate Tools".into(),
+                    directive: "保持工具前缀不变".into(),
+                    agent_key: Some(holder.clone()),
+                    initial_owner: Some(holder.clone()),
+                    project_id: Some("rot-tools".into()),
+                    task_kind: Some(TaskKind::Fast),
+                    ..Default::default()
+                },
+                false,
+                CreateTrustLevel::Internal,
+            )
+            .unwrap()
+            .snapshot;
+        let tid = &snap.task_id;
+        let (mut msgs, mut layout) = rt.assemble_turn_context(tid, &snap, &holder, role).unwrap();
+        msgs.push(ModelMessage {
+            role: MessageRole::Assistant,
+            content: "step-1".into(),
+            images: vec![],
+            tool_calls: vec![],
+            tool_call_id: None,
+        });
+        msgs.push(ModelMessage {
+            role: MessageRole::Assistant,
+            content: "step-2".into(),
+            images: vec![],
+            tool_calls: vec![],
+            tool_call_id: None,
+        });
+        let tools = KernelRuntime::resolve_tools_for_role(role, None);
+        assert!(!tools.is_empty());
+        let mut req = ModelRequest {
+            endpoint: ha_types::ModelEndpointConfig {
+                protocol: ha_types::ProviderProtocol::Responses,
+                base_url: "http://127.0.0.1:4444/v1".into(),
+                api_key: Some("test".into()),
+                model: "gpt-test".into(),
+                timeout_ms: None,
+                first_response_timeout_ms: 60_000,
+                extra_headers: BTreeMap::new(),
+                reasoning_effort: None,
+            },
+            messages: msgs,
+            tools: tools.clone(),
+            stream: true,
+            cache_key: Some("k".into()),
+            session_id: None,
+        };
+        let plan = rt
+            .prepare_step_context_budget(tid, &snap, &mut layout, &mut req, None, 0)
+            .unwrap();
+        assert!(matches!(plan, StepBudgetPlan::RotateCheckpoint(_)));
+        assert_eq!(
+            req.tools.len(),
+            tools.len(),
+            "RotateCheckpoint compaction must preserve request.tools byte-identically for KV prefix cache"
+        );
+        assert!(
+            req.messages
+                .last()
+                .unwrap()
+                .content
+                .contains("严禁调用任何工具"),
+            "compaction prompt must explicitly forbid tool calls"
+        );
+    }
 }
