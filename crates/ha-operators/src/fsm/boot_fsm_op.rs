@@ -90,6 +90,7 @@ pub struct BootHolderRecoveryFacts {
     pub is_paused: bool,
     pub is_ready_for_review: bool,
     pub is_orphan_waiting: bool,
+    pub has_live_parent: bool,
     pub has_user_facing_owner: bool,
     pub has_explicit_hub: bool,
 }
@@ -100,20 +101,23 @@ pub struct BootHolderRecoveryRule {
     pub is_paused: Option<bool>,
     pub is_ready_for_review: Option<bool>,
     pub is_orphan_waiting: Option<bool>,
+    pub has_live_parent: Option<bool>,
     pub has_user_facing_owner: Option<bool>,
     pub has_explicit_hub: Option<bool>,
     pub action: BootHolderRecoveryAction,
 }
 
 /// @table:decisions object=BootHolderRecovery module=boot-recovery
-/// Ensures daemon restarts never strand unsettled `ReadyForReview` handoffs or orphan/dying
-/// `Waiting` tasks (zero live children, zero pending approvals, zero pending timers); routes
-/// both to the responsible Explicit Agent / CEO once per project/agent holder.
+/// Ensures daemon restarts never strand unsettled `ReadyForReview` handoffs or truly orphaned
+/// `Waiting` tasks (zero live parent, zero live children, zero pending approvals, zero pending timers);
+/// only dead-parent / top-level orphan waits route to Explicit Agent, while live-parent children stay
+/// scoped to their parent Leader.
 pub const BOOT_HOLDER_RECOVERY_TABLE: &[BootHolderRecoveryRule] = &[
     BootHolderRecoveryRule {
         is_paused: Some(true),
         is_ready_for_review: None,
         is_orphan_waiting: None,
+        has_live_parent: None,
         has_user_facing_owner: None,
         has_explicit_hub: None,
         action: BootHolderRecoveryAction::Skip,
@@ -122,6 +126,7 @@ pub const BOOT_HOLDER_RECOVERY_TABLE: &[BootHolderRecoveryRule] = &[
         is_paused: Some(false),
         is_ready_for_review: Some(true),
         is_orphan_waiting: None,
+        has_live_parent: None,
         has_user_facing_owner: Some(true),
         has_explicit_hub: None,
         action: BootHolderRecoveryAction::WakeOwnerForReadyForReview,
@@ -130,6 +135,7 @@ pub const BOOT_HOLDER_RECOVERY_TABLE: &[BootHolderRecoveryRule] = &[
         is_paused: Some(false),
         is_ready_for_review: None,
         is_orphan_waiting: Some(true),
+        has_live_parent: Some(false),
         has_user_facing_owner: None,
         has_explicit_hub: Some(true),
         action: BootHolderRecoveryAction::RouteDyingWaitingToExplicit,
@@ -138,6 +144,7 @@ pub const BOOT_HOLDER_RECOVERY_TABLE: &[BootHolderRecoveryRule] = &[
         is_paused: None,
         is_ready_for_review: None,
         is_orphan_waiting: None,
+        has_live_parent: None,
         has_user_facing_owner: None,
         has_explicit_hub: None,
         action: BootHolderRecoveryAction::Skip,
@@ -153,6 +160,7 @@ pub fn evaluate_boot_holder_recovery(facts: BootHolderRecoveryFacts) -> BootHold
             m(r.is_paused, facts.is_paused)
                 && m(r.is_ready_for_review, facts.is_ready_for_review)
                 && m(r.is_orphan_waiting, facts.is_orphan_waiting)
+                && m(r.has_live_parent, facts.has_live_parent)
                 && m(r.has_user_facing_owner, facts.has_user_facing_owner)
                 && m(r.has_explicit_hub, facts.has_explicit_hub)
         },
@@ -192,8 +200,10 @@ pub fn resolve_boot_recovery_plan(
     let resumed_ids: HashSet<&str> = resume_tasks.iter().map(|r| r.task_id.as_str()).collect();
 
     let mut parents_with_live_children: HashSet<&str> = HashSet::new();
+    let mut live_task_ids: HashSet<&str> = HashSet::new();
     for t in tasks {
         if !t.archived && t.stage != Some(TaskStage::Closed) && !t.status.is_terminal() {
+            live_task_ids.insert(t.task_id.as_str());
             if let Some(pid) = t.parent_task_id.as_deref() {
                 parents_with_live_children.insert(pid);
             }
@@ -238,11 +248,16 @@ pub fn resolve_boot_recovery_plan(
         } else {
             explicit_hub.as_str()
         };
+        let has_live_parent = s
+            .parent_task_id
+            .as_deref()
+            .is_some_and(|pid| live_task_ids.contains(pid));
         let is_paused = pauses.task(s) || pauses.contains(Some(target_candidate), s.project_id.as_deref());
         let action = evaluate_boot_holder_recovery(BootHolderRecoveryFacts {
             is_paused,
             is_ready_for_review: s.status == TaskStatus::ReadyForReview,
             is_orphan_waiting,
+            has_live_parent,
             has_user_facing_owner,
             has_explicit_hub: !explicit_hub.is_empty(),
         });
@@ -535,6 +550,11 @@ mod tests {
         let waiting_with_timer = mk_task("t-wait-tmr", "proj-a:implicit", TaskStatus::Waiting);
         let pending_timers = HashSet::from(["t-wait-tmr".to_string()]);
 
+        // Child Waiting under a live parent Leader stays scoped to its parent (must NOT route to Explicit).
+        let mut child_waiting_with_live_parent =
+            mk_task("t-wait-live-parent", "proj-a:implicit", TaskStatus::Waiting);
+        child_waiting_with_live_parent.parent_task_id = Some("t-wait-parent".into());
+
         let plan = resolve_boot_recovery_plan(
             &[
                 rfr_explicit,
@@ -543,6 +563,7 @@ mod tests {
                 live_child,
                 waiting_with_approval,
                 waiting_with_timer,
+                child_waiting_with_live_parent,
             ],
             &[],
             &HashSet::new(),

@@ -64,20 +64,64 @@ impl crate::KernelRuntime {
         process: &str,
         changes: &[ha_types::FileChangeRecord],
     ) -> Result<(), String> {
+        let mut latest_snap = snap.clone();
+        let mut extra_args = BTreeMap::from([
+            ("summary".into(), json!(summary)),
+            ("purpose".into(), json!(snap.title)),
+            ("process".into(), json!(process)),
+            ("result".into(), json!(result)),
+        ]);
+
+        if snap.subagent_role == Some(ha_types::SubagentRole::Reviewer) {
+            if let Some((verdict, report_body)) =
+                ha_operators::stream_fold_op::parse_explicit_delegated_review_verdict(result)
+            {
+                let report_call = ha_types::ToolCall {
+                    call_id: String::new(),
+                    name: "review.write_report".into(),
+                    arguments: BTreeMap::from([
+                        ("content".into(), json!(report_body)),
+                        ("title".into(), json!(snap.title)),
+                    ]),
+                };
+                let report_out = op_review_write_report(&KernelToolCtx {
+                    rt: self,
+                    task_id: &snap.task_id,
+                    snap: &latest_snap,
+                    holder,
+                    call: &report_call,
+                    args: ha_types::JsonOpArgs(&report_call.arguments),
+                    turn_file_changes: changes,
+                })?;
+                let report_json: Value = serde_json::from_str(&report_out)
+                    .map_err(|e| format!("解析审查报告写入结果失败：{e}"))?;
+                let report_path = report_json
+                    .get("reportPath")
+                    .and_then(Value::as_str)
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                    .ok_or_else(|| "review.write_report 未返回有效 reportPath".to_string())?;
+                if let Some(rebuilt) = self.store.rebuild_task_snapshot(&snap.task_id) {
+                    self.write_state()
+                        .tasks
+                        .insert(snap.task_id.clone(), rebuilt.clone());
+                    latest_snap = rebuilt;
+                }
+                extra_args.insert("outcome".into(), json!("succeeded"));
+                extra_args.insert("verdict".into(), json!(verdict));
+                extra_args.insert("reportPath".into(), json!(report_path));
+            }
+        }
+
         let call = ha_types::ToolCall {
             call_id: String::new(),
             name: "turn.end".into(),
-            arguments: BTreeMap::from([
-                ("summary".into(), json!(summary)),
-                ("purpose".into(), json!(snap.title)),
-                ("process".into(), json!(process)),
-                ("result".into(), json!(result)),
-            ]),
+            arguments: extra_args,
         };
         op_turn_end(&KernelToolCtx {
             rt: self,
-            task_id: &snap.task_id,
-            snap,
+            task_id: &latest_snap.task_id,
+            snap: &latest_snap,
             holder,
             call: &call,
             args: ha_types::JsonOpArgs(&call.arguments),
@@ -1778,6 +1822,100 @@ mod task_close_inbound_ticket_conservation_tests {
         assert_eq!(steps[0]["taskId"].as_str(), Some(child.task_id.as_str()));
         assert_eq!(steps[0]["title"].as_str(), Some("隐式分析子任务"));
 
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[tokio::test]
+    async fn finish_delegated_turn_for_reviewer_with_explicit_header_mints_receipt_and_avoids_failure() {
+        let dir = std::env::temp_dir().join(format!(
+            "ha-rev-delegated-header-{}",
+            uuid::Uuid::new_v4().simple()
+        ));
+        std::fs::create_dir_all(&dir).unwrap();
+        let cfg = resolve_kernel_config(Some(ConfigOverrides {
+            data_root: Some(dir.clone()),
+            provider: Some("fake".into()),
+            ..Default::default()
+        }));
+        let rt = crate::KernelRuntime::new(cfg, false);
+        let ws = rt.create_workspace("rev-header", &dir.display().to_string());
+        let proj = ws.projects[0].id.clone();
+        let explicit = ha_types::default_explicit_agent_for_project(&proj);
+        let implicit = ha_types::default_implicit_agent_for_project(&proj);
+
+        let leader = rt
+            .create_task(
+                TaskCreateInput {
+                    title: "Leader".into(),
+                    directive: "Review work".into(),
+                    project_id: Some(proj.clone()),
+                    creator_id: Some(explicit),
+                    agent_key: Some(implicit.clone()),
+                    initial_owner: Some(implicit.clone()),
+                    task_kind: Some(ha_types::TaskKind::Work),
+                    ..Default::default()
+                },
+                false,
+                CreateTrustLevel::Internal,
+            )
+            .unwrap()
+            .snapshot;
+        let reviewer = rt
+            .create_task(
+                TaskCreateInput {
+                    title: "Reviewer-Header".into(),
+                    directive: "Read-only review".into(),
+                    project_id: Some(proj.clone()),
+                    parent_task_id: Some(leader.task_id.clone()),
+                    creator_id: Some(implicit.clone()),
+                    agent_key: Some(implicit.clone()),
+                    initial_owner: Some(implicit.clone()),
+                    subagent_role: Some(ha_types::SubagentRole::Reviewer),
+                    task_kind: Some(ha_types::TaskKind::Work),
+                    ..Default::default()
+                },
+                false,
+                CreateTrustLevel::Internal,
+            )
+            .unwrap()
+            .snapshot;
+
+        // Without header, finish_delegated_turn fails explicitly (never guesses verdict).
+        let err_missing = rt
+            .finish_delegated_turn(
+                &reviewer,
+                &implicit,
+                "未按契约输出",
+                "只写了正文，没有 HA_REVIEW_VERDICT 结论头，正文长度超过二十个字。",
+                "AGY (native)",
+                &[],
+            )
+            .expect_err("reviewer without HA_REVIEW_VERDICT header must fail closed");
+        assert!(err_missing.contains("HA-ERR-INPUT-002"), "{err_missing}");
+
+        // With explicit header, finish_delegated_turn writes .md report, mints ReviewReceipt, and succeeds.
+        let body = "HA_REVIEW_VERDICT: ok\n\n# Independent Review\nChecked crates/ha-runtime/src/lib.rs line 10; all invariants verified cleanly.";
+        rt.finish_delegated_turn(
+            &reviewer,
+            &implicit,
+            "通过独立审查",
+            body,
+            "AGY (native)",
+            &[],
+        )
+        .expect("reviewer with HA_REVIEW_VERDICT header must settle cleanly");
+
+        let leader_after = rt.store.rebuild_task_snapshot(&leader.task_id).unwrap();
+        assert!(
+            leader_after
+                .review_receipts
+                .iter()
+                .any(|r| r.reviewer_task_id == reviewer.task_id && r.verdict == "ok"),
+            "leader must receive minted ReviewReceipt from delegated reviewer: {:?}",
+            leader_after.review_receipts
+        );
+        let rev_after = rt.store.rebuild_task_snapshot(&reviewer.task_id).unwrap();
+        assert_eq!(rev_after.status, ha_types::TaskStatus::Succeeded);
         let _ = std::fs::remove_dir_all(&dir);
     }
 }

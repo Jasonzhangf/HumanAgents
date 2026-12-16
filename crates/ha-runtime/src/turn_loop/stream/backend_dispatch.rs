@@ -1,6 +1,112 @@
 use super::*;
 
+fn is_delegated_contract_error(err: &str) -> bool {
+    err.contains("HA-ERR-INPUT-002")
+        || err.contains("独立 Review 契约拒绝")
+        || err.contains("缺少执行权接收方")
+}
+
 impl KernelRuntime {
+    fn count_self_repair_submit_attempts(&self, task_id: &str) -> u32 {
+        self.store
+            .replay_fold(&self.store.journal_path(task_id), 0u32, |count, e| {
+                if e.kind == "task.input"
+                    && e.data.get("source").and_then(Value::as_str) == Some("self_repair_submit")
+                {
+                    *count = count.saturating_add(1);
+                }
+            })
+    }
+
+    fn try_resume_delegated_in_place_for_contract(
+        self: &Arc<Self>,
+        authorized: &TaskSnapshot,
+        err: &str,
+        text: &str,
+        process: &str,
+        changes: &[FileChangeRecord],
+    ) -> bool {
+        use ha_operators::stream_fold_op::{
+            evaluate_delegated_turn_return_recovery, DelegatedTurnReturnRecoveryAction,
+            DelegatedTurnReturnRecoveryFacts, MAX_DELEGATED_SELF_REPAIR_ATTEMPTS,
+        };
+        let is_contract_error = is_delegated_contract_error(err);
+        let prior_self_repair_count = self.count_self_repair_submit_attempts(&authorized.task_id);
+        let action = evaluate_delegated_turn_return_recovery(DelegatedTurnReturnRecoveryFacts {
+            is_contract_error,
+            prior_self_repair_count,
+        });
+        if action != DelegatedTurnReturnRecoveryAction::ResumeInPlaceWithRepairNudge {
+            return false;
+        }
+        let id = &authorized.task_id;
+        let summary: String = text.chars().take(240).collect();
+        let next_attempt = prior_self_repair_count + 1;
+        let ckpt_res = self.store.with_task_journal(id, |journal| {
+            ha_operators::checkpoint_op::commit_checkpoint_with_task_status(
+                journal,
+                id,
+                CommitCheckpointInput {
+                    outcome: "succeeded".into(),
+                    summary: format!(
+                        "[契约补交续推 #{next_attempt}/{MAX_DELEGATED_SELF_REPAIR_ATTEMPTS}] {summary}"
+                    ),
+                    turn_count: authorized.turn_count,
+                    compressed: Some(CompressedCheckpoint {
+                        summary: summary.clone(),
+                        purpose: Some(authorized.title.clone()),
+                        process: Some(process.into()),
+                        result: Some(text.into()),
+                        key_facts: Vec::new(),
+                        artifacts: Vec::new(),
+                        file_changes: changes.to_vec(),
+                    }),
+                    recovery_state: None,
+                },
+                Some(ha_types::TaskStatus::Queued),
+            )
+        });
+        if let Err(e) = ckpt_res.and_then(|r| r) {
+            eprintln!("[backend_dispatch] failed intermediate checkpoint before self-repair {id}: {e}");
+            return false;
+        }
+        let repair_prompt = if authorized.subagent_role == Some(ha_types::SubagentRole::Reviewer) {
+            format!(
+                "[契约补交续推 · 第 {next_attempt}/{MAX_DELEGATED_SELF_REPAIR_ATTEMPTS} 次 · 请直接提交结论]\n上一轮已完成审查推理，但未按契约提交导致交回被拒：{err}\n请直接基于当前上下文保留的既有审查结论完成提交，禁止从头重读源码：\n- 若你在只读 AGY 模式（无内核工具）：请在回答第一行非空文本精确输出 `HA_REVIEW_VERDICT: ok` 或 `HA_REVIEW_VERDICT: rejected`，随后附上完整 Markdown 审查正文。\n- 若你可调用工具：请先调用 `review.write_report(content=\"...\")` 写独立报告，再调用 `turn.end(outcome=\"succeeded\", verdict=\"ok|rejected\", reportPath=\"...\", summary=\"...\")`。"
+            )
+        } else {
+            format!(
+                "[契约补交续推 · 第 {next_attempt}/{MAX_DELEGATED_SELF_REPAIR_ATTEMPTS} 次 · 请直接交回结果]\n上一轮产出尚未按执行权契约完成提交：{err}\n请直接基于已有成果完成合规收口/交回，不要重头重做。"
+            )
+        };
+        if let Err(e) = self.record_task_input(
+            id,
+            &repair_prompt,
+            "self_repair_submit",
+            None,
+            &[],
+            false,
+        ) {
+            eprintln!("[backend_dispatch] failed recording self_repair_submit for {id}: {e}");
+            return false;
+        }
+        if let Some(rebuilt) = self.store.rebuild_task_snapshot(id) {
+            self.write_state().tasks.insert(id.clone(), rebuilt);
+        }
+        self.broadcast_update(
+            "task.updated",
+            json!({
+                "taskId": id,
+                "selfRepairRetry": true,
+                "selfRepairAttempt": next_attempt,
+            }),
+        );
+        if !self.defer_requeue_if_active(id) {
+            let _ = self.enqueue(id);
+        }
+        true
+    }
+
     pub(super) fn execute_turn_output(
         self: &Arc<Self>,
         snap: &TaskSnapshot,
@@ -41,7 +147,11 @@ impl KernelRuntime {
                 if let Err(err) = self.finish_delegated_turn(
                     &authorized, holder, &summary, text, process, changes,
                 ) {
-                    report(Running(&authorized), "turn.return_failed", &err);
+                    if !self.try_resume_delegated_in_place_for_contract(
+                        &authorized, &err, text, process, changes,
+                    ) {
+                        report(Running(&authorized), "turn.return_failed", &err);
+                    }
                 }
                 return;
             }
@@ -204,5 +314,123 @@ impl KernelRuntime {
             }
             Err(err) => std::ops::ControlFlow::Continue(err),
         }
+    }
+}
+
+#[cfg(test)]
+mod self_repair_submit_tests {
+    use super::*;
+    use crate::CreateTrustLevel;
+    use ha_config::{resolve_kernel_config, ConfigOverrides};
+    use ha_operators::fsm::object_coupling_table::OutputEffect;
+    use ha_operators::stream_fold_op::MAX_DELEGATED_SELF_REPAIR_ATTEMPTS;
+    use ha_operators::task_ops::TaskCreateInput;
+
+    #[tokio::test]
+    async fn delegated_reviewer_contract_error_resumes_in_place_bounded_then_fails_explicitly() {
+        let dir = std::env::temp_dir().join(format!(
+            "ha-self-repair-rev-{}",
+            uuid::Uuid::new_v4().simple()
+        ));
+        std::fs::create_dir_all(&dir).unwrap();
+        let cfg = resolve_kernel_config(Some(ConfigOverrides {
+            data_root: Some(dir.clone()),
+            provider: Some("fake".into()),
+            ..Default::default()
+        }));
+        let rt = KernelRuntime::new(cfg, false);
+        rt.write_state().startup_inference_gate.paused = true;
+        let ws = rt.create_workspace("self-repair", &dir.display().to_string());
+        let proj = ws.projects[0].id.clone();
+        let explicit = ha_types::default_explicit_agent_for_project(&proj);
+        let implicit = ha_types::default_implicit_agent_for_project(&proj);
+
+        let leader = rt
+            .create_task(
+                TaskCreateInput {
+                    title: "Leader".into(),
+                    directive: "Review slice".into(),
+                    project_id: Some(proj.clone()),
+                    creator_id: Some(explicit),
+                    agent_key: Some(implicit.clone()),
+                    initial_owner: Some(implicit.clone()),
+                    task_kind: Some(ha_types::TaskKind::Work),
+                    ..Default::default()
+                },
+                false,
+                CreateTrustLevel::Internal,
+            )
+            .unwrap()
+            .snapshot;
+        let rev = rt
+            .create_task(
+                TaskCreateInput {
+                    title: "Reviewer-R4".into(),
+                    directive: "Read-only review".into(),
+                    project_id: Some(proj),
+                    parent_task_id: Some(leader.task_id.clone()),
+                    creator_id: Some(implicit.clone()),
+                    agent_key: Some(implicit.clone()),
+                    initial_owner: Some(implicit.clone()),
+                    subagent_role: Some(ha_types::SubagentRole::Reviewer),
+                    task_kind: Some(ha_types::TaskKind::Work),
+                    ..Default::default()
+                },
+                false,
+                CreateTrustLevel::Internal,
+            )
+            .unwrap()
+            .snapshot;
+
+        let simulate_running_turn = |tid: &str| {
+            let mut st_data = BTreeMap::new();
+            st_data.insert("holder".into(), json!(implicit));
+            rt.store
+                .append(&rt.store.journal_path(tid), "task.started", st_data)
+                .unwrap();
+            let rebuilt = rt.store.rebuild_task_snapshot(tid).unwrap();
+            rt.write_state().tasks.insert(tid.to_string(), rebuilt);
+        };
+
+        // Simulate attempts 1..=MAX_DELEGATED_SELF_REPAIR_ATTEMPTS missing header:
+        // must resume in place (status=Queued, self_repair_submit input appended), NOT Failed.
+        for attempt in 1..=MAX_DELEGATED_SELF_REPAIR_ATTEMPTS {
+            simulate_running_turn(&rev.task_id);
+            let cur = rt.get_task(&rev.task_id).unwrap().snapshot;
+            rt.execute_turn_output(
+                &cur,
+                &implicit,
+                OutputEffect::ReturnToCreator,
+                "未包含 HA_REVIEW_VERDICT 头部的长正文审查内容，用于测试原地续推。",
+                "AGY (native)",
+                &[],
+            );
+            let after = rt.store.rebuild_task_snapshot(&rev.task_id).unwrap();
+            assert_eq!(
+                after.status,
+                ha_types::TaskStatus::Queued,
+                "attempt {attempt} should preserve task live in Queued for in-place resume"
+            );
+            assert_eq!(rt.count_self_repair_submit_attempts(&rev.task_id), attempt);
+        }
+
+        // Next contract failure after budget exhaustion MUST fail explicitly!
+        simulate_running_turn(&rev.task_id);
+        let exhausted = rt.get_task(&rev.task_id).unwrap().snapshot;
+        rt.execute_turn_output(
+            &exhausted,
+            &implicit,
+            OutputEffect::ReturnToCreator,
+            "仍然没有头部。",
+            "AGY (native)",
+            &[],
+        );
+        let final_snap = rt.store.rebuild_task_snapshot(&rev.task_id).unwrap();
+        assert_eq!(
+            final_snap.status,
+            ha_types::TaskStatus::Failed,
+            "once MAX_DELEGATED_SELF_REPAIR_ATTEMPTS is exhausted, contract error must fail explicitly"
+        );
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

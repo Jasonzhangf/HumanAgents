@@ -1732,6 +1732,15 @@ pub const TASK_INPUT_SOURCE_TABLE: &[TaskInputSourceSpec] = &[
         ui_tag_label: "持票唤醒",
     },
     TaskInputSourceSpec {
+        source: "self_repair_submit",
+        live_delivery: true,
+        is_human_origin: false,
+        mirror_to_chat: false,
+        coalesce_notification: false,
+        model_tag_zh: "契约补交续推",
+        ui_tag_label: "契约补交续推",
+    },
+    TaskInputSourceSpec {
         source: "legacy_untagged",
         live_delivery: false,
         is_human_origin: false,

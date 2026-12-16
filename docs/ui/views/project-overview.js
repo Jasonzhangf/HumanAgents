@@ -44,6 +44,30 @@ export const ATTENTION_KIND_META_TABLE = Object.freeze({
   failed: Object.freeze({ label: '异常未闭环', actionLabel: '只读观测 →', badgeCls: 'pc-biz-failed', expectedInput: '系统内部由显式 Agent / 隐式 Leader 自动处理或止损，仅提供只读观测' }),
 });
 
+// @table:ui object=OverviewInternalProgressMeta kind=overview_internal_progress module=project_overview
+export const INTERNAL_PROGRESS_STATE_META_TABLE = Object.freeze({
+  in_progress: Object.freeze({ pulse: true, prefix: '最近活动 ', badgeCls: 'pc-biz-running' }),
+  waiting_parent: Object.freeze({ pulse: false, prefix: '更新于 ', badgeCls: 'pc-biz-waiting' }),
+  awaiting_handler: Object.freeze({ pulse: false, prefix: '更新于 ', badgeCls: 'pc-biz-review' }),
+  orphan_pending: Object.freeze({ pulse: false, prefix: '更新于 ', badgeCls: 'pc-biz-failed' }),
+});
+
+export function renderInternalUrgentProgressHtml(item) {
+  const prog = item?.internalProgress;
+  if (!prog || typeof prog !== 'object' || !prog.label) {
+    return { pillsHtml: '', guidanceText: '' };
+  }
+  const st = String(prog.state || '').trim().toLowerCase();
+  const meta = INTERNAL_PROGRESS_STATE_META_TABLE[st] || INTERNAL_PROGRESS_STATE_META_TABLE.awaiting_handler;
+  const dotHtml = meta.pulse ? '<span class="pulse-dot"></span>' : '';
+  const timerHtml = prog.lastActivityAt
+    ? renderLastActivityIsoSpanHtml(prog.lastActivityAt, { prefix: meta.prefix, compact: true })
+    : '';
+  const pillsHtml = `<span class="pc-status-badge ${esc(meta.badgeCls)}" style="display:inline-flex;align-items:center;gap:5px;">${dotHtml}${esc(prog.label)}</span>${timerHtml}`;
+  const guidanceText = prog.actorLabel ? `${prog.label}（${prog.actorLabel}）` : String(prog.label || '');
+  return { pillsHtml, guidanceText };
+}
+
 // @table:ui object=OverviewGoalSource kind=overview_goal_sources module=project_overview
 export const GOAL_SOURCE_LABEL_TABLE = Object.freeze({
   requirements_file: '项目需求文档',
@@ -391,12 +415,14 @@ export function renderProjectCenterOverview(containerEl, data = {}, callbacks = 
         </article>
       `;
     }
+    const internalProg = renderInternalUrgentProgressHtml(item);
+    const liveExpectedText = internalProg.guidanceText || expectedText;
     return `
       <article class="pc-urgent-card is-internal-ro" data-pc-urgent-idx="${idx}" data-pc-source-task="${esc(item.sourceTaskId || '')}">
         <div class="pc-item-row">
           <span class="pc-item-meta">
             <span class="pc-status-badge ${esc(meta.badgeCls || 'pc-biz-review')}">${esc(guidance.statusLabel || meta.label)}</span>
-            <span class="pc-scope-chip">内部自动裁决 · 只读观测</span>
+            ${internalProg.pillsHtml || '<span class="pc-scope-chip">内部自动裁决 · 只读观测</span>'}
             ${sourceLabel ? `<span class="pc-source-pill">${esc(sourceLabel)}</span>` : ''}
           </span>
           ${updatedLabel ? `<span class="timeline-time-pill">${esc(updatedLabel)}</span>` : ''}
@@ -405,7 +431,7 @@ export function renderProjectCenterOverview(containerEl, data = {}, callbacks = 
         ${item.question ? `<div class="pc-urgent-reason">${esc(item.question)}</div>` : ''}
         <div class="pc-guidance-box">
           <div class="pc-guidance-row"><span class="pc-guidance-key">处理方</span><span>${esc(handlerText)}</span></div>
-          ${expectedText ? `<div class="pc-guidance-row"><span class="pc-guidance-key">说明</span><span>${esc(expectedText)}</span></div>` : ''}
+          ${liveExpectedText ? `<div class="pc-guidance-row"><span class="pc-guidance-key">状态</span><span>${esc(liveExpectedText)}</span></div>` : ''}
         </div>
         <div class="pc-urgent-actions">
           ${hasSessionTarget ? `<button type="button" class="subtle-btn pc-touch-btn" data-pc-urgent-session="${idx}">查看会话 →</button>` : ''}

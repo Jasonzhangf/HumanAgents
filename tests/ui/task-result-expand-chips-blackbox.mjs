@@ -23,6 +23,10 @@ import {
   resolveTaskResultExpandView,
 } from '../../docs/ui/operators/task-result-expand-chips.js';
 import { renderTaskConclusion } from '../../docs/ui/components/task-card.js';
+import {
+  INTERNAL_PROGRESS_STATE_META_TABLE,
+  renderInternalUrgentProgressHtml,
+} from '../../docs/ui/views/project-overview.js';
 
 test('TaskResultDisplayPolicy & TaskCompactPreservePolicy tables are frozen', () => {
   assert.equal(Object.isFrozen(TASK_RESULT_DISPLAY_POLICY_TABLE), true);
@@ -177,4 +181,31 @@ test('renderTaskConclusion renders clean preview + expand toggle when truncated,
   assert.equal(expandedHtml.includes('收起全文 ▴'), true);
   assert.equal(expandedHtml.includes('完整交付总结'), true);
   assert.equal(extractFullTaskResultText({ checkpoint: { compressed: { result: 'ok full' } } }), 'ok full');
+});
+
+test('renderInternalUrgentProgressHtml renders live pulse dot and activity timer for in_progress internal items', () => {
+  assert.equal(Object.isFrozen(INTERNAL_PROGRESS_STATE_META_TABLE), true);
+  const inProg = renderInternalUrgentProgressHtml({
+    internalProgress: {
+      state: 'in_progress',
+      label: '父任务正在检查处置',
+      actorLabel: 'Leader 修复线',
+      lastActivityAt: '2026-12-16T08:10:00Z',
+    },
+  });
+  assert.equal(inProg.pillsHtml.includes('pulse-dot'), true);
+  assert.equal(inProg.pillsHtml.includes('父任务正在检查处置'), true);
+  assert.equal(inProg.pillsHtml.includes('2026-12-16T08:10:00Z'), true);
+  assert.equal(inProg.guidanceText, '父任务正在检查处置（Leader 修复线）');
+
+  const orphan = renderInternalUrgentProgressHtml({
+    internalProgress: {
+      state: 'orphan_pending',
+      label: '无活跃父任务 · 等待显式 Agent 核查',
+      actorLabel: 'proj-a:explicit',
+      lastActivityAt: '2026-12-16T08:00:00Z',
+    },
+  });
+  assert.equal(orphan.pillsHtml.includes('pulse-dot'), false);
+  assert.equal(orphan.pillsHtml.includes('无活跃父任务 · 等待显式 Agent 核查'), true);
 });

@@ -19,12 +19,13 @@ use crate::project_center_op::{
     evaluate_graph_local_dep_status, evaluate_graph_socket_state,
     evaluate_graph_tree_global_status, evaluate_member_business_status,
     evaluate_member_runtime_status, evaluate_overview_priority_tier, evaluate_project_goal_stage,
-    evaluate_task_needs_attention, evaluate_task_upstream_deps_shared,
-    evaluate_urgent_action_guidance, has_terminated_ancestor, resolve_graph_semantic_role,
-    task_has_ever_run, GraphCriticalEdgeInput, GraphCriticalNodeInput, GraphEdgeVisualFacts,
-    GraphLocalDepStatusFacts, GraphSocketStateFacts, GraphTreeGlobalStatusFacts,
-    MemberBusinessStatus, MemberBusinessStatusFacts, MemberRuntimeStatus,
-    MemberRuntimeStatusFacts, OverviewPriorityTier, OverviewPriorityTierFacts,
+    evaluate_failed_task_overview_visibility, evaluate_task_needs_attention,
+    evaluate_task_upstream_deps_shared, evaluate_urgent_action_guidance, has_terminated_ancestor,
+    resolve_graph_semantic_role, task_has_ever_run, FailedTaskOverviewVisibility,
+    FailedTaskOverviewVisibilityFacts, GraphCriticalEdgeInput, GraphCriticalNodeInput,
+    GraphEdgeVisualFacts, GraphLocalDepStatusFacts, GraphSocketStateFacts,
+    GraphTreeGlobalStatusFacts, MemberBusinessStatus, MemberBusinessStatusFacts,
+    MemberRuntimeStatus, MemberRuntimeStatusFacts, OverviewPriorityTier, OverviewPriorityTierFacts,
     ProjectCenterBoardColumn, ProjectGoalStageFacts, TaskNeedsAttentionFacts,
     TaskNeedsAttentionKind, UrgentHandlerKind, UrgentItemKind,
 };
@@ -1576,9 +1577,59 @@ fn adjudicate_overview_and_deliverables(
             let is_pending_review = cf.board_col == ProjectCenterBoardColumn::PendingReview
                 && !has_live_children
                 && !has_dead_ancestor;
-            let is_failed_unclosed = matches!(s.status, TaskStatus::Failed | TaskStatus::Stopped)
-                && s.stage != Some(TaskStage::Closed)
-                && !has_dead_ancestor;
+            let raw_failed_unclosed = matches!(s.status, TaskStatus::Failed | TaskStatus::Stopped)
+                && s.stage != Some(TaskStage::Closed);
+            let superseded_by_newer_sibling = raw_failed_unclosed
+                && s.parent_task_id.as_deref().is_some_and(|pid| {
+                    topo.children_by_parent.get(pid).is_some_and(|cids| {
+                        cids.iter().any(|cid| {
+                            cid != &s.task_id
+                                && topo.index_by_id.get(cid).is_some_and(|&cidx| {
+                                    let cs = &ctx.tasks[cidx].snapshot;
+                                    !cs.archived
+                                        && cs.subagent_role == s.subagent_role
+                                        && cs.created_at > s.created_at
+                                        && matches!(
+                                            cs.status,
+                                            TaskStatus::Running
+                                                | TaskStatus::Queued
+                                                | TaskStatus::Created
+                                                | TaskStatus::Waiting
+                                                | TaskStatus::ReadyForReview
+                                                | TaskStatus::Succeeded
+                                        )
+                                })
+                        })
+                    })
+                });
+            let parent_entry = s
+                .parent_task_id
+                .as_deref()
+                .and_then(|pid| topo.index_by_id.get(pid).map(|&pidx| &ctx.tasks[pidx]))
+                .filter(|pe| !pe.snapshot.archived && pe.snapshot.stage != Some(TaskStage::Closed));
+            let parent_is_running = parent_entry.is_some_and(|pe| {
+                matches!(pe.snapshot.status, TaskStatus::Running | TaskStatus::Queued)
+                    || pe.runtime_status == AgentRuntimeStatus::Busy
+            });
+            let parent_is_waiting = parent_entry.is_some_and(|pe| {
+                matches!(
+                    pe.snapshot.status,
+                    TaskStatus::Waiting | TaskStatus::ReadyForReview
+                )
+            });
+            let failed_visibility = evaluate_failed_task_overview_visibility(
+                FailedTaskOverviewVisibilityFacts {
+                    is_failed_or_stopped_unclosed: raw_failed_unclosed,
+                    has_dead_ancestor,
+                    superseded_by_newer_sibling,
+                    parent_is_actively_handling: parent_is_running,
+                },
+            )?;
+            let is_failed_unclosed = matches!(
+                failed_visibility,
+                FailedTaskOverviewVisibility::ShowWithLiveHandling
+                    | FailedTaskOverviewVisibility::ShowNeedsInternalRecovery
+            );
             let is_completed = cf.board_col == ProjectCenterBoardColumn::Done
                 && !matches!(s.status, TaskStatus::Failed | TaskStatus::Stopped);
             let tier = evaluate_overview_priority_tier(OverviewPriorityTierFacts {
@@ -1646,6 +1697,72 @@ fn adjudicate_overview_and_deliverables(
                     &target_agent,
                     Some(&s.task_id),
                 )?;
+                let internal_progress = match urgent_kind_enum {
+                    UrgentItemKind::PendingReview => {
+                        let live_owner_task = ctx.tasks.iter().find(|cand| {
+                            let cs = &cand.snapshot;
+                            !cs.archived
+                                && cs.stage != Some(TaskStage::Closed)
+                                && (cs.current_owner.as_deref() == Some(owner)
+                                    || cs.agent_key.as_deref() == Some(owner))
+                                && (matches!(cs.status, TaskStatus::Running | TaskStatus::Queued)
+                                    || cand.runtime_status == AgentRuntimeStatus::Busy)
+                        });
+                        if let Some(live_t) = live_owner_task {
+                            json!({
+                                "state": "in_progress",
+                                "label": "验收处理中（运行中）",
+                                "actorLabel": owner,
+                                "lastActivityAt": live_t.effective_last_activity_at(),
+                                "handlerTaskId": live_t.snapshot.task_id,
+                            })
+                        } else {
+                            json!({
+                                "state": "awaiting_handler",
+                                "label": "等待接收方验收",
+                                "actorLabel": owner,
+                                "lastActivityAt": pt.effective_last_activity_at(),
+                            })
+                        }
+                    }
+                    UrgentItemKind::Failed | UrgentItemKind::DeadUpstream => {
+                        if let Some(pe) = parent_entry {
+                            let p_title = clean_display_title(&pe.snapshot.title);
+                            if parent_is_running {
+                                json!({
+                                    "state": "in_progress",
+                                    "label": "父任务正在检查处置",
+                                    "actorLabel": p_title,
+                                    "lastActivityAt": pe.effective_last_activity_at(),
+                                    "handlerTaskId": pe.snapshot.task_id,
+                                })
+                            } else if parent_is_waiting {
+                                json!({
+                                    "state": "waiting_parent",
+                                    "label": "等待父任务核查",
+                                    "actorLabel": p_title,
+                                    "lastActivityAt": pe.effective_last_activity_at(),
+                                    "handlerTaskId": pe.snapshot.task_id,
+                                })
+                            } else {
+                                json!({
+                                    "state": "orphan_pending",
+                                    "label": "无活跃父任务 · 等待显式 Agent 核查",
+                                    "actorLabel": target_agent,
+                                    "lastActivityAt": pt.effective_last_activity_at(),
+                                })
+                            }
+                        } else {
+                            json!({
+                                "state": "orphan_pending",
+                                "label": "无活跃父任务 · 等待显式 Agent 核查",
+                                "actorLabel": target_agent,
+                                "lastActivityAt": pt.effective_last_activity_at(),
+                            })
+                        }
+                    }
+                    _ => Value::Null,
+                };
                 urgent_candidates.push((
                     sort_rank,
                     s.updated_at.clone(),
@@ -1667,6 +1784,7 @@ fn adjudicate_overview_and_deliverables(
                         "sourceActorLabel": attr.source_actor_label,
                         "handlerKind": handler_kind,
                         "actionGuidance": action_guidance,
+                        "internalProgress": internal_progress,
                         "priorityTier": OverviewPriorityTier::Urgent.as_str(),
                         "boardLane": cf.board_col.as_str(),
                         "businessStatus": cf.business_status,
@@ -3421,5 +3539,97 @@ mod tests {
         assert_eq!(graph["nodes"].as_array().unwrap().len(), 2);
         assert_eq!(graph["edges"].as_array().unwrap().len(), 1);
         assert_eq!(graph["trees"].as_array().unwrap().len(), 1);
+    }
+
+    #[test]
+    fn overview_retires_superseded_failed_reviewer_and_projects_live_parent_progress() {
+        let mut root = mk_entry(
+            "root-lead",
+            None,
+            TaskStatus::Running,
+            None,
+            ProjectCenterBoardColumn::InProgress,
+        );
+        root.snapshot.title = "Leader task".into();
+        root.runtime_status = AgentRuntimeStatus::Busy;
+        root.last_activity_at = "2026-12-16T08:05:00Z".into();
+
+        // Older failed Reviewer-R2 under root-lead (created first)
+        let mut r2_failed = mk_entry(
+            "rev-r2",
+            Some("root-lead"),
+            TaskStatus::Failed,
+            Some(SubagentRole::Reviewer),
+            ProjectCenterBoardColumn::Done,
+        );
+        r2_failed.snapshot.title = "Reviewer-R2".into();
+        r2_failed.snapshot.created_at = "2026-12-16T07:50:00Z".into();
+
+        // Newer running Reviewer-R3 under root-lead -> supersedes rev-r2!
+        let mut r3_running = mk_entry(
+            "rev-r3",
+            Some("root-lead"),
+            TaskStatus::Running,
+            Some(SubagentRole::Reviewer),
+            ProjectCenterBoardColumn::InProgress,
+        );
+        r3_running.snapshot.title = "Reviewer-R3".into();
+        r3_running.snapshot.created_at = "2026-12-16T08:00:00Z".into();
+
+        // Unsuperseded failed worker under running root-lead -> stays visible with live parent progress!
+        let mut w_failed = mk_entry(
+            "worker-err",
+            Some("root-lead"),
+            TaskStatus::Failed,
+            Some(SubagentRole::Worker),
+            ProjectCenterBoardColumn::Done,
+        );
+        w_failed.snapshot.title = "Worker slice".into();
+        w_failed.snapshot.created_at = "2026-12-16T07:55:00Z".into();
+
+        let active_set = HashSet::from(["root-lead".to_string(), "rev-r3".to_string()]);
+        let live_map = HashMap::from([("p1:implicit".to_string(), true)]);
+        let ctx = ProjectCenterReadContext::new(
+            "p1".into(),
+            "Project One".into(),
+            "p1:explicit".into(),
+            None,
+            false,
+            1,
+            0,
+            50,
+            0,
+            1,
+            active_set,
+            live_map,
+            vec![root, r2_failed, r3_running, w_failed],
+            Vec::new(),
+            None,
+        );
+        let ov = s11_project_overview()
+            .run(
+                &ctx,
+                ProjectOverviewRequest {
+                    include_overview: true,
+                    include_board: false,
+                },
+            )
+            .unwrap()
+            .overview
+            .unwrap();
+        let urgent = ov["tieredOverview"]["urgent"].as_array().unwrap();
+        assert!(
+            !urgent.iter().any(|u| u["sourceTaskId"] == "rev-r2"),
+            "superseded failed Reviewer-R2 must be retired from urgent list: {urgent:?}"
+        );
+        let worker_urgent = urgent
+            .iter()
+            .find(|u| u["sourceTaskId"] == "worker-err")
+            .expect("unsuperseded failed worker should appear with live parent progress");
+        assert_eq!(worker_urgent["internalProgress"]["state"], "in_progress");
+        assert_eq!(
+            worker_urgent["internalProgress"]["lastActivityAt"],
+            "2026-12-16T08:05:00Z"
+        );
     }
 }

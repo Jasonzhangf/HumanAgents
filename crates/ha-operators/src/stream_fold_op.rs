@@ -272,7 +272,7 @@ pub fn build_agy_prompt_payload(
             "[HumanAgent 角色系统提示词与执行合同]\n{system_prompt}\n\n[HumanAgent 压缩上下文与任务指令]\n{user_context_prompt}\n\n[交付要求]\n请严格遵守上述角色边界与写域约束，完成后输出清晰的 Markdown 总结（包含：目标、过程、结果、下一步建议）。"
         ),
         AgyPromptTemplateKind::NativeReviewer => format!(
-            "[HumanAgent Reviewer 角色交付合同]\n你正在作为 HumanAgent 的独立只读审查子代理（Reviewer）处理任务 `{task_id}`（当前角色：`{holder}`，工作目录：`{cwd_display}`）。\n- 严格只读：仅阅读代码与变更证据，严禁修改文件或执行命令。\n- 单轮直出：不要反问用户，直接给出明确的 Markdown 审查结论（包含：结论[通过/驳回]、逐项问题与源码位置、缺失验收与修复建议）。\n\n审查目标与上下文：\n{user_context_prompt}"
+            "[HumanAgent Reviewer 角色交付合同]\n你正在作为 HumanAgent 的独立只读审查子代理（Reviewer）处理任务 `{task_id}`（当前角色：`{holder}`，工作目录：`{cwd_display}`）。\n- 严格只读：仅阅读代码与变更证据，严禁修改文件或执行命令。\n- 结构化交回契约（强制）：回答的第一行非空文本必须精确写明结论头 `HA_REVIEW_VERDICT: ok`（通过）或 `HA_REVIEW_VERDICT: rejected`（驳回），紧接着输出完整 Markdown 审查报告（包含逐项检查结果、文件:行号证据、阻断项与非阻断建议），不要反问用户。内核将自动按该结论头写入独立 `.md` 报告并签发内核 `ReviewReceipt`。\n\n审查目标与上下文：\n{user_context_prompt}"
         ),
         AgyPromptTemplateKind::NativeAuditor => format!(
             "[HumanAgent 深度审计 Auditor 角色交付合同]\n你正在作为 HumanAgent 的独立只读深度审计子代理（Auditor）处理任务 `{task_id}`（当前角色：`{holder}`，工作目录：`{cwd_display}`）。\n- 严格只读：仅阅读源码、git diff/log、配置与只读测试输出，严禁修改任何生产代码。\n- 必查四项：1) 架构符合度（唯一 owner、分层收口、骨架+算子+配置）；2) 硬编码/补丁/绕过/静默吞错排查；3) 真实完成度核验（对照原始任务描述与真实证据）；4) 潜在边界/并发/安全/回归风险。\n- 单轮直出：不要反问用户，直接输出结构化 Markdown 深度审计报告（包含最终结论[通过/有风险/需返工]、文件:行号证据与最小修复建议）。\n\n审计目标与上下文：\n{user_context_prompt}"
@@ -673,9 +673,161 @@ pub fn parse_agy_endpoint_marker(base_url: &str) -> Option<(String, Option<Strin
     Some((prompt_mode, effort))
 }
 
+pub const MAX_DELEGATED_SELF_REPAIR_ATTEMPTS: u32 = 2;
+
+/// Extracts a fail-closed structured review verdict ONLY when the model explicitly starts with
+/// `HA_REVIEW_VERDICT: ok` or `HA_REVIEW_VERDICT: rejected` and provides a non-trivial report body.
+/// Never guesses or infers a verdict from free-form prose.
+pub fn parse_explicit_delegated_review_verdict(text: &str) -> Option<(&'static str, String)> {
+    let mut lines = text.lines();
+    let first_non_empty = lines.find(|l| !l.trim().is_empty())?;
+    let cleaned_line = first_non_empty
+        .trim()
+        .trim_matches('`')
+        .trim_matches('*')
+        .trim();
+    let (key, val) = cleaned_line.split_once(':')?;
+    if !key.trim().eq_ignore_ascii_case("HA_REVIEW_VERDICT") {
+        return None;
+    }
+    let normalized_val = val
+        .trim()
+        .trim_matches('`')
+        .trim_matches('*')
+        .trim()
+        .to_ascii_lowercase();
+    let verdict = match normalized_val.as_str() {
+        "ok" => "ok",
+        "rejected" => "rejected",
+        _ => return None,
+    };
+    let rest: Vec<&str> = lines.collect();
+    let body = rest.join("\n").trim().to_string();
+    if body.chars().count() < 20 {
+        return None;
+    }
+    Some((verdict, body))
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum DelegatedTurnReturnRecoveryAction {
+    ResumeInPlaceWithRepairNudge,
+    FailExplicitly,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct DelegatedTurnReturnRecoveryFacts {
+    pub is_contract_error: bool,
+    pub prior_self_repair_count: u32,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct DelegatedTurnReturnRecoveryRule {
+    pub is_contract_error: Option<bool>,
+    pub within_repair_budget: Option<bool>,
+    pub action: DelegatedTurnReturnRecoveryAction,
+}
+
+/// @table:decisions object=DelegatedTurnReturnRecovery module=stream_fold_op
+/// Resumes a delegated agent in-place (preserving conversation context) when it fails ONLY due
+/// to a missing/invalid submission contract (e.g., Reviewer omitted verdict/report) within the
+/// bounded `MAX_DELEGATED_SELF_REPAIR_ATTEMPTS` budget, avoiding costly full re-dispatches.
+pub const DELEGATED_TURN_RETURN_RECOVERY_TABLE: &[DelegatedTurnReturnRecoveryRule] = &[
+    DelegatedTurnReturnRecoveryRule {
+        is_contract_error: Some(true),
+        within_repair_budget: Some(true),
+        action: DelegatedTurnReturnRecoveryAction::ResumeInPlaceWithRepairNudge,
+    },
+    DelegatedTurnReturnRecoveryRule {
+        is_contract_error: None,
+        within_repair_budget: None,
+        action: DelegatedTurnReturnRecoveryAction::FailExplicitly,
+    },
+];
+
+pub fn evaluate_delegated_turn_return_recovery(
+    facts: DelegatedTurnReturnRecoveryFacts,
+) -> DelegatedTurnReturnRecoveryAction {
+    let within_repair_budget = facts.prior_self_repair_count < MAX_DELEGATED_SELF_REPAIR_ATTEMPTS;
+    let m = |opt: Option<bool>, actual: bool| opt.is_none_or(|v| v == actual);
+    let matched = appsdk_table_engine::decide(
+        DELEGATED_TURN_RETURN_RECOVERY_TABLE,
+        appsdk_table_engine::Mode::Ordered,
+        |r| m(r.is_contract_error, facts.is_contract_error) && m(r.within_repair_budget, within_repair_budget),
+        |r| Ok(r.action),
+    )
+    .expect("complete delegated turn return recovery table");
+    matched
+        .into_iter()
+        .next()
+        .expect("catch-all rule in DELEGATED_TURN_RETURN_RECOVERY_TABLE")
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn explicit_delegated_review_verdict_parser_is_fail_closed() {
+        assert_eq!(
+            parse_explicit_delegated_review_verdict("没有声明头文件。\n结论：通过。"),
+            None
+        );
+        assert_eq!(
+            parse_explicit_delegated_review_verdict("HA_REVIEW_VERDICT: maybe\n# Report with enough length"),
+            None
+        );
+        assert_eq!(
+            parse_explicit_delegated_review_verdict("HA_REVIEW_VERDICT: ok\ntoo short"),
+            None
+        );
+        let parsed = parse_explicit_delegated_review_verdict(
+            "\n`HA_REVIEW_VERDICT: ok`\n# 独立只读审查\n所有 Gate 1/2 检查已逐行核验通过。",
+        )
+        .expect("valid ok header with body must parse");
+        assert_eq!(parsed.0, "ok");
+        assert!(parsed.1.contains("所有 Gate 1/2 检查已逐行核验通过"));
+
+        let rejected = parse_explicit_delegated_review_verdict(
+            "HA_REVIEW_VERDICT: rejected\n# 驳回\ncrates/ha-runtime/src/lib.rs:10 存在阻断缺陷。",
+        )
+        .expect("valid rejected header with body must parse");
+        assert_eq!(rejected.0, "rejected");
+    }
+
+    #[test]
+    fn delegated_turn_return_recovery_table_enforces_bounded_self_repair() {
+        assert_eq!(
+            evaluate_delegated_turn_return_recovery(DelegatedTurnReturnRecoveryFacts {
+                is_contract_error: true,
+                prior_self_repair_count: 0,
+            }),
+            DelegatedTurnReturnRecoveryAction::ResumeInPlaceWithRepairNudge
+        );
+        assert_eq!(
+            evaluate_delegated_turn_return_recovery(DelegatedTurnReturnRecoveryFacts {
+                is_contract_error: true,
+                prior_self_repair_count: MAX_DELEGATED_SELF_REPAIR_ATTEMPTS - 1,
+            }),
+            DelegatedTurnReturnRecoveryAction::ResumeInPlaceWithRepairNudge
+        );
+        assert_eq!(
+            evaluate_delegated_turn_return_recovery(DelegatedTurnReturnRecoveryFacts {
+                is_contract_error: true,
+                prior_self_repair_count: MAX_DELEGATED_SELF_REPAIR_ATTEMPTS,
+            }),
+            DelegatedTurnReturnRecoveryAction::FailExplicitly
+        );
+        assert_eq!(
+            evaluate_delegated_turn_return_recovery(DelegatedTurnReturnRecoveryFacts {
+                is_contract_error: false,
+                prior_self_repair_count: 0,
+            }),
+            DelegatedTurnReturnRecoveryAction::FailExplicitly
+        );
+    }
 
     #[test]
     fn agy_permission_and_prompt_tables_cover_all_combinations() {
