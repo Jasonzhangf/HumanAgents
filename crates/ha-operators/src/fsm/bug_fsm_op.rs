@@ -571,7 +571,7 @@ pub fn evaluate_bug_transition(
     target: BugStatus,
     from_zombie_ticket_reject: bool,
 ) -> Result<BugTransitionPlan, String> {
-    let zombie_reject_block = routecodex_v3_fsm::find_rule(
+    let zombie_reject_block = appsdk_table_engine::find_rule(
         &BUG_ZOMBIE_TICKET_REJECT_BLOCKED_STATES,
         |status| *status == rec.status,
     )
@@ -729,7 +729,7 @@ pub fn evaluate_bug_dispatch_gate(facts: &BugDispatchGateFacts) -> (BugDispatchG
     let has_pending_triage = facts.pending_triage > 0;
     let has_open_candidates = facts.open_count > 0;
     let cooldown_active = facts.cooldown_remaining_secs > 0;
-    let phase = routecodex_v3_fsm::find_rule(&BUG_DISPATCH_GATE_TABLE, |r| {
+    let phase = appsdk_table_engine::find_rule(&BUG_DISPATCH_GATE_TABLE, |r| {
         r.enabled.map_or(true, |v| v == facts.enabled)
             && r.slots_full.map_or(true, |v| v == slots_full)
             && r.has_pending_triage

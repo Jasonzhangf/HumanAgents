@@ -1,12 +1,20 @@
-//! Single-level table-driven routing of kernel tool calls (`KERNEL_TOOL_DISPATCH_TABLE`).
+//! Ontology-bound `Catalog::bind` routing for all 68 kernel tool calls (`KERNEL_TOOL_DISPATCH_TABLE`).
 //!
-//! Eliminates two-level group routing, duplicate `ToolResult` wrapper closures, and untyped
-//! `call.arguments.get(...).and_then(...)` extraction chains across all 61 kernel runtime tools.
+//! Compile-time checked via `pipeline_runtime::catalog::checked` and bound once against
+//! `ha_config::ha_ontology()` via `Catalog::bind`, eliminating `enum KernelToolHandler`
+//! and linear dispatch scans while guaranteeing 1:1 bijection with `OPERATION_CONTRACT_TABLE`.
+
 use crate::KernelRuntime;
 use ha_types::{FileChangeRecord, TaskSnapshot, ToolCall, ToolResult, DEFAULT_GLOBAL_PROJECT_ID};
+use pipeline_runtime::catalog::{checked, Catalog, Operation};
 use serde::Serialize;
 use serde_json::Value;
-use std::{collections::BTreeMap, future::Future, pin::Pin, sync::Arc};
+use std::{
+    collections::BTreeMap,
+    future::Future,
+    pin::Pin,
+    sync::{Arc, OnceLock},
+};
 
 mod context_memory;
 mod edge_tools;
@@ -57,403 +65,159 @@ pub(super) fn ok_json(val: impl Serialize) -> Result<String, String> {
 pub(super) type BoxToolFuture<'a> =
     Pin<Box<dyn Future<Output = Result<String, String>> + Send + 'a>>;
 
-#[derive(Clone, Copy)]
-pub(super) enum KernelToolHandler {
-    Sync(fn(&KernelToolCtx<'_>) -> Result<String, String>),
-    Async(for<'a> fn(KernelToolCtx<'a>) -> BoxToolFuture<'a>),
+pub struct KernelToolCall {
+    pub rt: Arc<KernelRuntime>,
+    pub task_id: String,
+    pub snap: TaskSnapshot,
+    pub holder: String,
+    pub call: ToolCall,
+    pub turn_file_changes: Vec<FileChangeRecord>,
 }
 
-use KernelToolHandler::{Async, Sync};
-
-#[derive(Clone, Copy)]
-struct KernelToolRouteRow {
-    pub tool: &'static str,
-    pub guard: &'static str,
-    pub handler: KernelToolHandler,
+pub enum KernelToolOutcome {
+    Ready(Result<String, String>),
+    Future(Pin<Box<dyn Future<Output = Result<String, String>> + Send>>),
 }
 
-const fn kt_row(
+macro_rules! sync_tool {
+    ($f:path) => {{
+        fn invoke(c: KernelToolCall) -> KernelToolOutcome {
+            let ctx = KernelToolCtx {
+                rt: &c.rt,
+                task_id: &c.task_id,
+                snap: &c.snap,
+                holder: &c.holder,
+                call: &c.call,
+                args: ha_types::JsonOpArgs(&c.call.arguments),
+                turn_file_changes: &c.turn_file_changes,
+            };
+            KernelToolOutcome::Ready($f(&ctx))
+        }
+        invoke
+    }};
+}
+
+macro_rules! async_tool {
+    ($f:path) => {{
+        fn invoke(c: KernelToolCall) -> KernelToolOutcome {
+            KernelToolOutcome::Future(Box::pin(async move {
+                let ctx = KernelToolCtx {
+                    rt: &c.rt,
+                    task_id: &c.task_id,
+                    snap: &c.snap,
+                    holder: &c.holder,
+                    call: &c.call,
+                    args: ha_types::JsonOpArgs(&c.call.arguments),
+                    turn_file_changes: &c.turn_file_changes,
+                };
+                $f(ctx).await
+            }))
+        }
+        invoke
+    }};
+}
+
+const fn kt_op(
     tool: &'static str,
+    object: &'static str,
+    via: Option<(&'static str, &'static str, &'static str)>,
     guard: &'static str,
-    handler: KernelToolHandler,
-) -> KernelToolRouteRow {
-    KernelToolRouteRow {
-        tool,
-        guard,
-        handler,
-    }
+    chip: fn(KernelToolCall) -> KernelToolOutcome,
+) -> Operation<KernelToolCall, KernelToolOutcome> {
+    Operation::new(tool, &[], object, via, guard, chip)
 }
 
 // @table:routes protocol=kernel_tool module=dispatch
-const KERNEL_TOOL_DISPATCH_TABLE: &[KernelToolRouteRow] = &[
-    // Unified Swarm orchestration primitives (4 canonical + legacy aliases below)
-    kt_row(
-        "swarm.spawn",
-        "explicit_or_ceo_target_only",
-        Async(task_create::op_task_create),
-    ),
-    kt_row(
-        "swarm.send",
-        "explicit_coalesce_only",
-        Async(escalation_comm::op_swarm_send),
-    ),
-    kt_row(
-        "swarm.list",
-        "readonly_query",
-        Sync(context_memory::op_swarm_list),
-    ),
-    kt_row(
-        "swarm.read",
-        "scoped_read",
-        Sync(context_memory::op_swarm_read),
-    ),
-    kt_row(
-        "swarm.post",
-        "explicit_coalesce_only",
-        Sync(context_memory::op_swarm_post),
-    ),
-    kt_row(
-        "board.post",
-        "explicit_coalesce_only",
-        Sync(context_memory::op_swarm_post),
-    ),
-    kt_row(
-        "swarm.board",
-        "readonly_query",
-        Sync(context_memory::op_swarm_board),
-    ),
-    kt_row(
-        "board.messages",
-        "readonly_query",
-        Sync(context_memory::op_swarm_board),
-    ),
-    kt_row(
-        "swarm.model",
-        "non_closed_only",
-        Sync(context_memory::op_swarm_model),
-    ),
-    // Task lifecycle, planning, review & turn end (9)
-    kt_row(
-        "task.create",
-        "explicit_or_ceo_target_only",
-        Async(task_create::op_task_create),
-    ),
-    kt_row(
-        "task.inspect",
-        "scoped_read",
-        Sync(task_mutate::op_task_inspect),
-    ),
-    kt_row(
-        "task.handoff",
-        "owner_epoch_cas",
-        Sync(task_mutate::op_task_handoff),
-    ),
-    kt_row(
-        "task.resume",
-        "live_or_paused_only",
-        Sync(task_mutate::op_task_resume),
-    ),
-    kt_row(
-        "task.update",
-        "non_closed_only",
-        Async(task_mutate::op_task_update),
-    ),
-    kt_row(
-        "task.accept",
-        "manager_current_delivery_only",
-        Sync(task_mutate::op_task_accept),
-    ),
-    kt_row(
-        "task.reject",
-        "manager_current_delivery_only",
-        Sync(task_mutate::op_task_reject),
-    ),
-    kt_row(
-        "plan.update",
-        "live_task_only",
-        Sync(task_mutate::op_plan_update),
-    ),
-    kt_row(
-        "task.close",
-        "no_live_subtasks",
-        Sync(task_close_turn::op_task_close),
-    ),
-    kt_row(
-        "review.write_report",
-        "review_md_contract",
-        Sync(task_close_turn::op_review_write_report),
-    ),
-    kt_row(
-        "turn.end",
-        "turn_end_authority_conservation",
-        Sync(task_close_turn::op_turn_end),
-    ),
+pub const KERNEL_TOOL_DISPATCH_TABLE: &[Operation<KernelToolCall, KernelToolOutcome>] = checked(&[
+    // Unified Swarm orchestration primitives (9)
+    kt_op("swarm.spawn", "Task", Some(("Task", "spawns", "downward")), "explicit_or_ceo_target_only", async_tool!(task_create::op_task_create)),
+    kt_op("swarm.send", "InboxItem", None, "explicit_coalesce_only", async_tool!(escalation_comm::op_swarm_send)),
+    kt_op("swarm.list", "Task", None, "readonly_query", sync_tool!(context_memory::op_swarm_list)),
+    kt_op("swarm.read", "Task", None, "scoped_read", sync_tool!(context_memory::op_swarm_read)),
+    kt_op("swarm.post", "Board", Some(("Task", "projects_to", "downward")), "explicit_coalesce_only", sync_tool!(context_memory::op_swarm_post)),
+    kt_op("board.post", "Board", Some(("Task", "projects_to", "downward")), "explicit_coalesce_only", sync_tool!(context_memory::op_swarm_post)),
+    kt_op("swarm.board", "Board", Some(("Task", "projects_to", "downward")), "readonly_query", sync_tool!(context_memory::op_swarm_board)),
+    kt_op("board.messages", "Board", Some(("Task", "projects_to", "downward")), "readonly_query", sync_tool!(context_memory::op_swarm_board)),
+    kt_op("swarm.model", "Task", None, "non_closed_only", sync_tool!(context_memory::op_swarm_model)),
+    // Task lifecycle, planning, review & turn end (11)
+    kt_op("task.create", "Task", Some(("Task", "spawns", "downward")), "explicit_or_ceo_target_only", async_tool!(task_create::op_task_create)),
+    kt_op("task.inspect", "Task", None, "scoped_read", sync_tool!(task_mutate::op_task_inspect)),
+    kt_op("task.handoff", "Task", None, "owner_epoch_cas", sync_tool!(task_mutate::op_task_handoff)),
+    kt_op("task.resume", "Task", None, "live_or_paused_only", sync_tool!(task_mutate::op_task_resume)),
+    kt_op("task.update", "Task", None, "non_closed_only", async_tool!(task_mutate::op_task_update)),
+    kt_op("task.accept", "Task", None, "manager_current_delivery_only", sync_tool!(task_mutate::op_task_accept)),
+    kt_op("task.reject", "Task", None, "manager_current_delivery_only", sync_tool!(task_mutate::op_task_reject)),
+    kt_op("plan.update", "Task", None, "live_task_only", sync_tool!(task_mutate::op_plan_update)),
+    kt_op("task.close", "Task", None, "no_live_subtasks", sync_tool!(task_close_turn::op_task_close)),
+    kt_op("review.write_report", "ReviewReceipt", Some(("Task", "evidences", "downward")), "review_md_contract", sync_tool!(task_close_turn::op_review_write_report)),
+    kt_op("turn.end", "Turn", Some(("Task", "executes", "downward")), "turn_end_authority_conservation", sync_tool!(task_close_turn::op_turn_end)),
     // Ticket & Bug ERP (9)
-    kt_row(
-        "ticket.create",
-        "project_scoped",
-        Async(ticket_bug::op_ticket_create),
-    ),
-    kt_row(
-        "ticket.list",
-        "readonly_query",
-        Sync(ticket_bug::op_ticket_list),
-    ),
-    kt_row(
-        "ticket.update",
-        "ticket_holder_only",
-        Sync(ticket_bug::op_ticket_update),
-    ),
-    kt_row(
-        "ticket.resolve",
-        "ticket_resolve_guard",
-        Sync(ticket_bug::op_ticket_resolve),
-    ),
-    kt_row(
-        "ticket.reject",
-        "active_ticket_only",
-        Sync(ticket_bug::op_ticket_reject),
-    ),
-    kt_row(
-        "bug.search",
-        "readonly_query",
-        Sync(ticket_bug::op_bug_search),
-    ),
-    kt_row(
-        "bug.create",
-        "project_scoped",
-        Sync(ticket_bug::op_bug_create),
-    ),
-    kt_row(
-        "bug.reopen",
-        "clears_stale_resolution",
-        Sync(ticket_bug::op_bug_reopen),
-    ),
-    kt_row(
-        "bug.update",
-        "no_active_tickets_on_close",
-        Sync(ticket_bug::op_bug_update),
-    ),
+    kt_op("ticket.create", "Ticket", Some(("Workspace", "scopes", "downward")), "project_scoped", async_tool!(ticket_bug::op_ticket_create)),
+    kt_op("ticket.list", "Ticket", None, "readonly_query", sync_tool!(ticket_bug::op_ticket_list)),
+    kt_op("ticket.update", "Ticket", None, "ticket_holder_only", sync_tool!(ticket_bug::op_ticket_update)),
+    kt_op("ticket.resolve", "Ticket", None, "ticket_resolve_guard", sync_tool!(ticket_bug::op_ticket_resolve)),
+    kt_op("ticket.reject", "Ticket", None, "active_ticket_only", sync_tool!(ticket_bug::op_ticket_reject)),
+    kt_op("bug.search", "Bug", None, "readonly_query", sync_tool!(ticket_bug::op_bug_search)),
+    kt_op("bug.create", "Bug", Some(("Workspace", "scopes", "downward")), "project_scoped", sync_tool!(ticket_bug::op_bug_create)),
+    kt_op("bug.reopen", "Bug", None, "clears_stale_resolution", sync_tool!(ticket_bug::op_bug_reopen)),
+    kt_op("bug.update", "Bug", None, "no_active_tickets_on_close", sync_tool!(ticket_bug::op_bug_update)),
     // Patrol & timers (10)
-    kt_row(
-        "timer.schedule",
-        "bounded_timer",
-        Sync(patrol_timer::op_timer_schedule),
-    ),
-    kt_row(
-        "patrol.status",
-        "readonly_query",
-        Sync(patrol_timer::op_patrol_status),
-    ),
-    kt_row(
-        "patrol.silence",
-        "extend_only_min_300s",
-        Sync(patrol_timer::op_patrol_silence),
-    ),
-    kt_row(
-        "patrol.subscribe",
-        "project_scoped",
-        Sync(patrol_timer::op_patrol_subscribe),
-    ),
-    kt_row(
-        "patrol.unsubscribe",
-        "project_scoped",
-        Sync(patrol_timer::op_patrol_unsubscribe),
-    ),
-    kt_row(
-        "patrol.create",
-        "project_scoped",
-        Sync(patrol_timer::op_patrol_create),
-    ),
-    kt_row(
-        "patrol.list",
-        "readonly_query",
-        Sync(patrol_timer::op_patrol_list),
-    ),
-    kt_row(
-        "patrol.update",
-        "project_scoped",
-        Sync(patrol_timer::op_patrol_update),
-    ),
-    kt_row(
-        "patrol.delete",
-        "project_scoped",
-        Sync(patrol_timer::op_patrol_delete),
-    ),
-    kt_row(
-        "patrol.trigger",
-        "patrol_fsm_gate",
-        Sync(patrol_timer::op_patrol_trigger),
-    ),
+    kt_op("timer.schedule", "PendingTimer", None, "bounded_timer", sync_tool!(patrol_timer::op_timer_schedule)),
+    kt_op("patrol.status", "PatrolEvent", None, "readonly_query", sync_tool!(patrol_timer::op_patrol_status)),
+    kt_op("patrol.silence", "PatrolEvent", None, "extend_only_min_300s", sync_tool!(patrol_timer::op_patrol_silence)),
+    kt_op("patrol.subscribe", "PatrolJob", None, "project_scoped", sync_tool!(patrol_timer::op_patrol_subscribe)),
+    kt_op("patrol.unsubscribe", "PatrolJob", None, "project_scoped", sync_tool!(patrol_timer::op_patrol_unsubscribe)),
+    kt_op("patrol.create", "PatrolJob", None, "project_scoped", sync_tool!(patrol_timer::op_patrol_create)),
+    kt_op("patrol.list", "PatrolJob", None, "readonly_query", sync_tool!(patrol_timer::op_patrol_list)),
+    kt_op("patrol.update", "PatrolJob", None, "project_scoped", sync_tool!(patrol_timer::op_patrol_update)),
+    kt_op("patrol.delete", "PatrolJob", None, "project_scoped", sync_tool!(patrol_timer::op_patrol_delete)),
+    kt_op("patrol.trigger", "PatrolJob", None, "patrol_fsm_gate", sync_tool!(patrol_timer::op_patrol_trigger)),
     // Escalation, approval & inter-agent comm (10)
-    kt_row(
-        "qqbot.send",
-        "configured_channel_only",
-        Async(escalation_comm::op_qqbot_send),
-    ),
-    kt_row(
-        "permission.request",
-        "routes_to_explicit_or_human",
-        Sync(escalation_comm::op_permission_request),
-    ),
-    kt_row(
-        "approval.approve",
-        "human_channel_for_human_only",
-        Async(escalation_comm::op_approval_decision),
-    ),
-    kt_row(
-        "approval.reject",
-        "preserves_contract_for_manager",
-        Async(escalation_comm::op_approval_decision),
-    ),
-    kt_row(
-        "approval.escalate",
-        "requires_existing_approval",
-        Async(escalation_comm::op_approval_decision),
-    ),
-    kt_row(
-        "comm.inbox",
-        "readonly_query",
-        Sync(escalation_comm::op_comm_inbox),
-    ),
-    kt_row(
-        "comm.send",
-        "explicit_coalesce_only",
-        Async(escalation_comm::op_comm_send),
-    ),
-    kt_row(
-        "user.reply",
-        "same_channel_reply",
-        Sync(escalation_comm::op_user_reply),
-    ),
-    kt_row(
-        "ask.user",
-        "active_ceo_node_only",
-        Sync(escalation_comm::op_ask_user),
-    ),
-    kt_row(
-        "ask.agent",
-        "routes_to_creator_only",
-        Sync(escalation_comm::op_ask_agent),
-    ),
+    kt_op("qqbot.send", "Gateway", None, "configured_channel_only", async_tool!(escalation_comm::op_qqbot_send)),
+    kt_op("permission.request", "Approval", Some(("Task", "requests", "upward")), "routes_to_explicit_or_human", sync_tool!(escalation_comm::op_permission_request)),
+    kt_op("approval.approve", "Approval", Some(("Task", "requests", "upward")), "human_channel_for_human_only", async_tool!(escalation_comm::op_approval_decision)),
+    kt_op("approval.reject", "Approval", Some(("Task", "requests", "upward")), "preserves_contract_for_manager", async_tool!(escalation_comm::op_approval_decision)),
+    kt_op("approval.escalate", "Approval", Some(("Task", "requests", "upward")), "requires_existing_approval", async_tool!(escalation_comm::op_approval_decision)),
+    kt_op("comm.inbox", "InboxItem", None, "readonly_query", sync_tool!(escalation_comm::op_comm_inbox)),
+    kt_op("comm.send", "InboxItem", None, "explicit_coalesce_only", async_tool!(escalation_comm::op_comm_send)),
+    kt_op("user.reply", "Task", None, "same_channel_reply", sync_tool!(escalation_comm::op_user_reply)),
+    kt_op("ask.user", "Approval", Some(("Task", "requests", "upward")), "active_ceo_node_only", sync_tool!(escalation_comm::op_ask_user)),
+    kt_op("ask.agent", "Approval", Some(("Task", "requests", "upward")), "routes_to_creator_only", sync_tool!(escalation_comm::op_ask_agent)),
     // Context, checkpoints, inbox, workspace, policy & memory (14)
-    kt_row(
-        "scope.status",
-        "readonly_query",
-        Sync(context_memory::op_scope_status),
-    ),
-    kt_row(
-        "policy.manage",
-        "explicit_or_ceo_policy",
-        Sync(context_memory::op_policy_manage),
-    ),
-    kt_row(
-        "inbox.list",
-        "readonly_query",
-        Sync(context_memory::op_inbox_list),
-    ),
-    kt_row(
-        "inbox.claim",
-        "inbox_fsm_claim",
-        Sync(context_memory::op_inbox_claim),
-    ),
-    kt_row(
-        "inbox.complete",
-        "inbox_fsm_complete",
-        Sync(context_memory::op_inbox_complete),
-    ),
-    kt_row(
-        "board.read",
-        "readonly_query",
-        Sync(context_memory::op_board_read),
-    ),
-    kt_row(
-        "session.list",
-        "readonly_query",
-        Sync(context_memory::op_session_list),
-    ),
-    kt_row(
-        "checkpoint.search",
-        "readonly_query",
-        Sync(context_memory::op_checkpoint_search),
-    ),
-    kt_row(
-        "checkpoint.edit",
-        "active_task_only",
-        Sync(context_memory::op_checkpoint_edit),
-    ),
-    kt_row(
-        "checkpoint.prune",
-        "active_task_only",
-        Sync(context_memory::op_checkpoint_prune),
-    ),
-    kt_row(
-        "checkpoint.read",
-        "scoped_read",
-        Sync(context_memory::op_checkpoint_read),
-    ),
-    kt_row(
-        "workspace.create",
-        "explicit_project_registration",
-        Async(context_memory::op_workspace_create),
-    ),
-    kt_row(
-        "memory.commit_default",
-        "memory_root_only",
-        Sync(context_memory::op_memory_commit_default),
-    ),
-    kt_row(
-        "memory.propose_approval",
-        "human_approve_required",
-        Sync(context_memory::op_memory_propose_approval),
-    ),
+    kt_op("scope.status", "Workspace", None, "readonly_query", sync_tool!(context_memory::op_scope_status)),
+    kt_op("policy.manage", "RuntimeGovernanceState", None, "explicit_or_ceo_policy", sync_tool!(context_memory::op_policy_manage)),
+    kt_op("inbox.list", "InboxItem", None, "readonly_query", sync_tool!(context_memory::op_inbox_list)),
+    kt_op("inbox.claim", "InboxItem", None, "inbox_fsm_claim", sync_tool!(context_memory::op_inbox_claim)),
+    kt_op("inbox.complete", "InboxItem", None, "inbox_fsm_complete", sync_tool!(context_memory::op_inbox_complete)),
+    kt_op("board.read", "Board", Some(("Task", "projects_to", "downward")), "readonly_query", sync_tool!(context_memory::op_board_read)),
+    kt_op("session.list", "Task", None, "readonly_query", sync_tool!(context_memory::op_session_list)),
+    kt_op("checkpoint.search", "Task", None, "readonly_query", sync_tool!(context_memory::op_checkpoint_search)),
+    kt_op("checkpoint.edit", "Task", None, "active_task_only", sync_tool!(context_memory::op_checkpoint_edit)),
+    kt_op("checkpoint.prune", "Task", None, "active_task_only", sync_tool!(context_memory::op_checkpoint_prune)),
+    kt_op("checkpoint.read", "Task", None, "scoped_read", sync_tool!(context_memory::op_checkpoint_read)),
+    kt_op("workspace.create", "Workspace", None, "explicit_project_registration", async_tool!(context_memory::op_workspace_create)),
+    kt_op("memory.commit_default", "MemoryEntry", None, "memory_root_only", sync_tool!(context_memory::op_memory_commit_default)),
+    kt_op("memory.propose_approval", "MemoryEntry", None, "human_approve_required", sync_tool!(context_memory::op_memory_propose_approval)),
     // Edge capabilities (9)
-    kt_row(
-        "web.search",
-        "non_blocking_side_branch",
-        Async(edge_tools::op_web_search),
-    ),
-    kt_row(
-        "web.fetch",
-        "non_blocking_side_branch",
-        Async(edge_tools::op_web_fetch),
-    ),
-    kt_row(
-        "remote.machines",
-        "readonly_cluster_query",
-        Async(edge_tools::op_remote_machines),
-    ),
-    kt_row(
-        "remote.exec",
-        "zterm_credential_and_safety",
-        Async(edge_tools::op_remote_exec),
-    ),
-    kt_row(
-        "node.upgrade",
-        "cluster_ota_only",
-        Async(edge_tools::op_node_upgrade),
-    ),
-    kt_row(
-        "browser.nodes",
-        "readonly_query",
-        Async(edge_tools::op_browser_nodes),
-    ),
-    kt_row(
-        "browser.op",
-        "arbitrator_agent_active",
-        Async(edge_tools::op_browser_op),
-    ),
-    kt_row(
-        "browser.takeover",
-        "arbitrator_human_handoff",
-        Async(edge_tools::op_browser_takeover),
-    ),
-    kt_row(
-        "vault.request_credential",
-        "explicit_only",
-        Sync(edge_tools::op_vault_request_credential),
-    ),
-];
+    kt_op("web.search", "Workspace", None, "non_blocking_side_branch", async_tool!(edge_tools::op_web_search)),
+    kt_op("web.fetch", "Workspace", None, "non_blocking_side_branch", async_tool!(edge_tools::op_web_fetch)),
+    kt_op("remote.machines", "ClusterNodeState", None, "readonly_cluster_query", async_tool!(edge_tools::op_remote_machines)),
+    kt_op("remote.exec", "ClusterNodeState", None, "zterm_credential_and_safety", async_tool!(edge_tools::op_remote_exec)),
+    kt_op("node.upgrade", "DaemonReleaseManifest", None, "cluster_ota_only", async_tool!(edge_tools::op_node_upgrade)),
+    kt_op("browser.nodes", "BrowserArbitrator", None, "readonly_query", async_tool!(edge_tools::op_browser_nodes)),
+    kt_op("browser.op", "BrowserArbitrator", None, "arbitrator_agent_active", async_tool!(edge_tools::op_browser_op)),
+    kt_op("browser.takeover", "BrowserArbitrator", None, "arbitrator_human_handoff", async_tool!(edge_tools::op_browser_takeover)),
+    kt_op("vault.request_credential", "MachineVault", None, "explicit_only", sync_tool!(edge_tools::op_vault_request_credential)),
+]);
+
+/// Returns the single ontology-bound `Catalog` for all 68 kernel runtime tools.
+pub fn kernel_tool_catalog() -> &'static Catalog<'static, KernelToolCall, KernelToolOutcome> {
+    static CATALOG: OnceLock<Catalog<'static, KernelToolCall, KernelToolOutcome>> = OnceLock::new();
+    CATALOG.get_or_init(|| {
+        Catalog::bind(KERNEL_TOOL_DISPATCH_TABLE, ha_config::ha_ontology())
+            .expect("KERNEL_TOOL_DISPATCH_TABLE must bind cleanly against ha_ontology()")
+    })
+}
 
 impl KernelRuntime {
     pub async fn handle_kernel_tool(
@@ -464,19 +228,7 @@ impl KernelRuntime {
         call: &ToolCall,
         turn_file_changes: &[FileChangeRecord],
     ) -> Option<ToolResult> {
-        let row = KERNEL_TOOL_DISPATCH_TABLE
-            .iter()
-            .find(|r| r.tool == call.name.as_str())?;
-        if row.guard.is_empty() {
-            return Some(ToolResult {
-                call_id: call.call_id.clone(),
-                name: call.name.clone(),
-                ok: false,
-                output: format!("kernel tool `{}` missing guard", row.tool),
-                semantic: None,
-            });
-        }
-        let handler = &row.handler;
+        let bound = kernel_tool_catalog().resolve(call.name.as_str())?;
         if let Err(msg) = ha_config::validate_kernel_tool_args(&call.name, &call.arguments) {
             return Some(ToolResult {
                 call_id: call.call_id.clone(),
@@ -486,18 +238,17 @@ impl KernelRuntime {
                 semantic: None,
             });
         }
-        let ctx = KernelToolCtx {
-            rt: self,
-            task_id,
-            snap,
-            holder,
-            call,
-            args: ha_types::JsonOpArgs(&call.arguments),
-            turn_file_changes,
+        let invoke_args = KernelToolCall {
+            rt: Arc::clone(self),
+            task_id: task_id.to_string(),
+            snap: snap.clone(),
+            holder: holder.to_string(),
+            call: call.clone(),
+            turn_file_changes: turn_file_changes.to_vec(),
         };
-        let outcome = match *handler {
-            Sync(f) => f(&ctx),
-            Async(f) => f(ctx).await,
+        let outcome = match bound.invoke(invoke_args) {
+            KernelToolOutcome::Ready(res) => res,
+            KernelToolOutcome::Future(fut) => fut.await,
         };
         let (ok, output) = match outcome {
             Ok(out) => (true, out),
@@ -520,7 +271,8 @@ mod tests {
     use std::collections::BTreeSet;
 
     #[test]
-    fn kernel_tool_dispatch_table_matches_operation_contract_bijection() {
+    fn kernel_tool_dispatch_table_binds_against_ha_ontology_and_matches_operation_contract_bijection() {
+        let catalog = kernel_tool_catalog();
         let contract_kernel: BTreeSet<&str> = OPERATION_CONTRACT_TABLE
             .iter()
             .filter(|r| r.backend == OpBackend::KernelRuntime)
@@ -529,16 +281,21 @@ mod tests {
         let mut dispatch_set = BTreeSet::new();
         for row in KERNEL_TOOL_DISPATCH_TABLE {
             assert!(
-                dispatch_set.insert(row.tool),
+                dispatch_set.insert(row.command),
                 "duplicate tool `{}` in KERNEL_TOOL_DISPATCH_TABLE",
-                row.tool
+                row.command
             );
-            let contract = ha_config::lookup_op_contract(row.tool)
-                .unwrap_or_else(|| panic!("missing op contract for `{}`", row.tool));
+            assert!(
+                catalog.resolve(row.command).is_some(),
+                "bound kernel_tool_catalog() must resolve `{}`",
+                row.command
+            );
+            let contract = ha_config::lookup_op_contract(row.command)
+                .unwrap_or_else(|| panic!("missing op contract for `{}`", row.command));
             assert_eq!(
-                row.guard, contract.permission.guard,
+                row.usage, contract.permission.guard,
                 "guard mismatch on kernel tool `{}`",
-                row.tool
+                row.command
             );
         }
         assert_eq!(

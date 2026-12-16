@@ -1199,7 +1199,7 @@ mod tests {
         for requirement in requirements {
             for milestone in milestones {
                 assert!(
-                    routecodex_v3_fsm::select(DEPENDENCY_EDGE_READINESS_TABLE, |rule| {
+                    ha_types::table_select::select(DEPENDENCY_EDGE_READINESS_TABLE, |rule| {
                         rule.state == requirement && rule.fact == milestone
                     })
                     .is_some(),

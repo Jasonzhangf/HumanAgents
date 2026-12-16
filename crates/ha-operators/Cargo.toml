@@ -20,7 +20,6 @@ reqwest.workspace = true
 futures-util.workspace = true
 regex.workspace = true
 sha2 = "0.10"
-routecodex-v3-fsm.workspace = true
 
 [dev-dependencies]
 ha-store = { path = "../ha-store" }

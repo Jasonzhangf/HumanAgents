@@ -32,12 +32,21 @@ test('changing a CI declaration changes the real selector plan', () => {
 // Cost: inspect the three source declarations used by Cargo and CI installation.
 test('Rust consumers and CI installation use the single pinned workspace dependency', () => {
   const rootManifest = execFileSync('cat', ['Cargo.toml'], { encoding: 'utf8' });
-  const localManifest = execFileSync('cat', ['crates/routecodex-v3-fsm/Cargo.toml'], { encoding: 'utf8' });
+  const consumerManifests = [
+    'crates/ha-types/Cargo.toml',
+    'crates/ha-config/Cargo.toml',
+    'crates/ha-operators/Cargo.toml',
+    'crates/ha-runtime/Cargo.toml',
+  ].map((p) => execFileSync('cat', [p], { encoding: 'utf8' }));
   const installer = execFileSync('cat', ['scripts/install-appsdk-table-engine.py'], { encoding: 'utf8' });
 
   assert.equal((rootManifest.match(/^appsdk-table-engine\s*=/gm) || []).length, 1);
   assert.doesNotMatch(rootManifest, /^appsdk_table_engine\s*=/m);
-  assert.match(localManifest, /^appsdk-table-engine\.workspace\s*=\s*true$/m);
+  assert.doesNotMatch(rootManifest, /^routecodex-v3-fsm\s*=/m);
+  for (const manifest of consumerManifests) {
+    assert.match(manifest, /^appsdk-table-engine\.workspace\s*=\s*true$/m);
+    assert.doesNotMatch(manifest, /routecodex-v3-fsm/);
+  }
   assert.match(installer, /\["dependencies"\]\["appsdk-table-engine"\]/);
 });
 

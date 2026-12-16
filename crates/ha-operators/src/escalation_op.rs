@@ -2,7 +2,7 @@ use ha_types::{
     default_explicit_agent_for_project, is_ceo_agent, is_global_project, project_id_from_agent_key,
     sibling_agent_key, ApprovalKind, ConsoleAgentRole, DEFAULT_CEO_AGENT_KEY,
 };
-use routecodex_v3_fsm::{ordered, select};
+use ha_types::table_select::{ordered, select};
 use serde_json::Value;
 use std::collections::{BTreeMap, HashSet};
 

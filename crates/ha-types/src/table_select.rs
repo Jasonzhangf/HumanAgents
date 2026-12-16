@@ -1,7 +1,4 @@
-//! Compatibility projection from HumanAgent's existing API to RouteCodex Table Engine v1.
-//!
-//! This crate contains no independent table evaluator. Public compatibility helpers delegate
-//! matching and cardinality decisions to the pinned shared engine.
+//! Shared typed table-selection and transition-row helpers backed directly by `appsdk-table-engine`.
 
 use std::fmt;
 

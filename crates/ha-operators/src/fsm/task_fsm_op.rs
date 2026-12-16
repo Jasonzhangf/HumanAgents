@@ -14,7 +14,10 @@ use ha_types::{
     ApprovalChannel, ConsoleAgentRole, SubagentRole, TaskSnapshot, TaskStage, TaskStatus,
 };
 use crate::table_rows::{ordered, select};
+use ha_config::ha_ontology;
+use pipeline_runtime::ontology::{TransitionRule as OntologyTransitionRule, Transitions};
 use serde::{Deserialize, Serialize};
+use std::sync::OnceLock;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 struct TurnEndStandbyRule {
@@ -101,7 +104,7 @@ fn turn_end_standby_selector_rejects_ambiguous_rules() {
     assert!(select_turn_end_standby_status(&duplicated, "succeeded", true, false).is_err());
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum TaskLifecycleState {
     Archived,
@@ -122,7 +125,7 @@ pub enum TaskLifecycleState {
     ReadyForReview,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum TaskOp {
     Stop,
@@ -217,7 +220,7 @@ const AUTOMATIC_WAKE: &[WakeRule] = &[
         from: TaskLifecycleState::ClosedSucceeded,
         accepts: |w| matches!(w, AutomaticWake::Pending { unread: true, .. }),
         op: TaskOp::Reopen,
-        transitions: &[TransitionRule::new(TaskLifecycleState::ClosedSucceeded, TaskOp::Reopen, TaskLifecycleState::Queued)],
+        transitions: PRIVATE_CLOSED_REOPEN_EDGES,
     },
     wake_rule(TaskLifecycleState::Running, BOOT, TaskOp::Enqueue),
 ];
@@ -378,6 +381,102 @@ const TASK_TRANSITIONS: &[TransitionRule<TaskLifecycleState, TaskOp>] = &[
     TransitionRule::new(TaskLifecycleState::ReadyForReview, TaskOp::AskAgent, TaskLifecycleState::Blocked),
     TransitionRule::new(TaskLifecycleState::ReadyForReview, TaskOp::EscalateApproval, TaskLifecycleState::Blocked),
 ];
+
+const PRIVATE_CLOSED_REOPEN_EDGES: &[TaskEdge] = &[TransitionRule::new(
+    TaskLifecycleState::ClosedSucceeded,
+    TaskOp::Reopen,
+    TaskLifecycleState::Queued,
+)];
+
+fn task_guard_allow(_: &()) -> Result<(), &'static str> {
+    Ok(())
+}
+
+const fn compile_task_ontology_edges<const N: usize>(
+    src: &[TaskEdge],
+) -> [OntologyTransitionRule<TaskLifecycleState, TaskOp, ()>; N] {
+    let mut out = [const { OntologyTransitionRule {
+        from: TaskLifecycleState::Created,
+        op: TaskOp::StartExecution,
+        to: TaskLifecycleState::Running,
+        guard: task_guard_allow,
+    } }; N];
+    let mut i = 0;
+    while i < N {
+        out[i] = OntologyTransitionRule {
+            from: src[i].from,
+            op: src[i].op,
+            to: src[i].to,
+            guard: task_guard_allow,
+        };
+        i += 1;
+    }
+    out
+}
+
+const TASK_ONTOLOGY_TRANSITIONS_BUF: [OntologyTransitionRule<TaskLifecycleState, TaskOp, ()>;
+    TASK_TRANSITIONS.len()] = compile_task_ontology_edges(TASK_TRANSITIONS);
+const PRIVATE_CLOSED_REOPEN_ONTOLOGY_BUF: [OntologyTransitionRule<TaskLifecycleState, TaskOp, ()>;
+    PRIVATE_CLOSED_REOPEN_EDGES.len()] =
+    compile_task_ontology_edges(PRIVATE_CLOSED_REOPEN_EDGES);
+
+/// Returns the single compiled `Ontology::transitions("Task", ...)` table for `Task`.
+pub fn task_transitions() -> &'static Transitions<'static, TaskLifecycleState, TaskOp, ()> {
+    static TRANSITIONS: OnceLock<Transitions<'static, TaskLifecycleState, TaskOp, ()>> =
+        OnceLock::new();
+    TRANSITIONS.get_or_init(|| {
+        ha_ontology()
+            .transitions("Task", &TASK_ONTOLOGY_TRANSITIONS_BUF)
+            .expect("Task transition table must bind cleanly against ha_ontology()")
+    })
+}
+
+fn private_closed_reopen_transitions(
+) -> &'static Transitions<'static, TaskLifecycleState, TaskOp, ()> {
+    static TRANSITIONS: OnceLock<Transitions<'static, TaskLifecycleState, TaskOp, ()>> =
+        OnceLock::new();
+    TRANSITIONS.get_or_init(|| {
+        ha_ontology()
+            .transitions("Task", &PRIVATE_CLOSED_REOPEN_ONTOLOGY_BUF)
+            .expect("Task private closed-reopen edge must bind cleanly against ha_ontology()")
+    })
+}
+
+fn eval_task_ontology_edge(
+    from: TaskLifecycleState,
+    op: TaskOp,
+    transitions: &[TaskEdge],
+) -> Result<Option<TaskLifecycleState>, &'static str> {
+    if std::ptr::eq(transitions, TASK_TRANSITIONS) {
+        return match task_transitions().transition(from, op, &()) {
+            Ok(to) => Ok(Some(to)),
+            Err("ONTOLOGY_TRANSITION_MISSING") => Ok(None),
+            Err(code) => Err(code),
+        };
+    }
+    if std::ptr::eq(transitions, PRIVATE_CLOSED_REOPEN_EDGES) {
+        return match private_closed_reopen_transitions().transition(from, op, &()) {
+            Ok(to) => Ok(Some(to)),
+            Err("ONTOLOGY_TRANSITION_MISSING") => Ok(None),
+            Err(code) => Err(code),
+        };
+    }
+    let dynamic_rules: Vec<OntologyTransitionRule<TaskLifecycleState, TaskOp, ()>> = transitions
+        .iter()
+        .map(|r| OntologyTransitionRule {
+            from: r.from,
+            op: r.op,
+            to: r.to,
+            guard: task_guard_allow,
+        })
+        .collect();
+    let bound = ha_ontology().transitions("Task", &dynamic_rules)?;
+    match bound.transition(from, op, &()) {
+        Ok(to) => Ok(Some(to)),
+        Err("ONTOLOGY_TRANSITION_MISSING") => Ok(None),
+        Err(code) => Err(code),
+    }
+}
 
 // Event reducers have fixed semantics. A transition is executable only when
 // its target agrees with the event. Unarchive never changes status or stage.
@@ -748,11 +847,13 @@ fn task_plan(
         Some(&(_, forward)) => {
             let preserved = ordered(LIFECYCLE, |r| r.1 != TaskLifecycleState::Archived && r.0(snap))
                 .ok_or("TASK_MISSING_LIFECYCLE")?.1;
-            appsdk_table_engine::find_rule(transitions, |r| {
-                r.from == preserved && r.op == forward && r.to == state
-            })?.map(|r| TaskEdge::new(r.to, op, r.from))
+            match eval_task_ontology_edge(preserved, forward, transitions)? {
+                Some(to) if to == state => Some(TaskEdge::new(to, op, preserved)),
+                _ => None,
+            }
         }
-        None => appsdk_table_engine::find_rule(transitions, |r| r.from == state && r.op == op)?.copied(),
+        None => eval_task_ontology_edge(state, op, transitions)?
+            .map(|to| TaskEdge::new(state, op, to)),
     }.ok_or_else(|| task_table_deny_reason(snap, state, op))?;
     task_guard(snap, edge.op, ctx)?;
     let &(op, _, event_kind, project) =
@@ -1444,6 +1545,44 @@ mod tests {
         assert!(
             err.contains("TABLE_RULE_AMBIGUOUS"),
             "conflicting Manager handoff rules must fail closed with TABLE_RULE_AMBIGUOUS: {err}"
+        );
+    }
+
+    #[test]
+    fn task_ontology_transitions_bind_and_reject_duplicates_and_missing_edges() {
+        let dup_rules = [
+            OntologyTransitionRule {
+                from: TaskLifecycleState::Queued,
+                op: TaskOp::StartExecution,
+                to: TaskLifecycleState::Running,
+                guard: task_guard_allow,
+            },
+            OntologyTransitionRule {
+                from: TaskLifecycleState::Queued,
+                op: TaskOp::StartExecution,
+                to: TaskLifecycleState::Waiting,
+                guard: task_guard_allow,
+            },
+        ];
+        assert!(matches!(
+            ha_ontology().transitions("Task", &dup_rules),
+            Err("TABLE_RULE_AMBIGUOUS")
+        ));
+        assert_eq!(
+            task_transitions().transition(
+                TaskLifecycleState::ClosedSucceeded,
+                TaskOp::Reopen,
+                &()
+            ),
+            Err("ONTOLOGY_TRANSITION_MISSING")
+        );
+        assert_eq!(
+            task_transitions().transition(
+                TaskLifecycleState::Queued,
+                TaskOp::StartExecution,
+                &()
+            ),
+            Ok(TaskLifecycleState::Running)
         );
     }
 }

@@ -8,7 +8,12 @@
 //! 4. Turn-loop termination semantics (`TurnExitMode`) & active-CEO-node gating
 //! 5. Role x Channel permission matrix metadata (`PermissionMeta`) for `.tables/permissions.md`
 
-use routecodex_v3_fsm::{select, try_select};
+use appsdk_table_engine::find_rule as try_select;
+
+#[inline]
+fn select<R>(rows: &[R], accepts: impl Fn(&R) -> bool) -> Option<&R> {
+    try_select(rows, accepts).expect("AppSDK Table Engine conflict in unique select")
+}
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct RoleSurfaceMask(pub u16);

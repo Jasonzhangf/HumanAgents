@@ -1,7 +1,7 @@
 //! HumanAgent transition rows and projections for the shared table engine.
 
 use super::EnabledOp;
-pub use routecodex_v3_fsm::{
+pub use ha_types::table_select::{
     select_unique, try_ordered, try_select, TableSelectError, TransitionRule,
 };
 
@@ -174,7 +174,7 @@ mod tests {
 
     #[test]
     fn ambiguous_transition_is_neither_advertised_nor_executable() {
-        let rows: [routecodex_v3_fsm::TransitionRule<S, O>; 2] = [
+        let rows: [ha_types::table_select::TransitionRule<S, O>; 2] = [
             TransitionRule::new(S::A, O::Go, S::B),
             TransitionRule::new(S::A, O::Go, S::Unknown),
         ];

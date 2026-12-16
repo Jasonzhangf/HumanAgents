@@ -2,7 +2,7 @@ use ha_operators::fsm::dispatch_policy_op::{
     evaluate_dispatch_kind_admission, lookup_admission_by_task_kind,
     SWARM_DISPATCH_ADMISSION_TABLE,
 };
-use routecodex_v3_fsm::select;
+use ha_types::table_select::select;
 
 #[test]
 fn governance_rows_match_real_dispatch_decisions() {

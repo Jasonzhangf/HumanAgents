@@ -6,7 +6,7 @@
 use super::EnabledOp;
 use ha_types::{TaskStage, TaskStatus};
 use serde::{Deserialize, Serialize};
-use routecodex_v3_fsm::{matching, ordered, select};
+use ha_types::table_select::{matching, ordered, select};
 
 pub const ZOMBIE_COORD_MAX_WAKES: u32 = 2;
 pub const ANOMALY_WAVE_FRESHNESS_SECS: i64 = 86_400;

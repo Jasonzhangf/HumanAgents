@@ -3,8 +3,10 @@
 //! Drives runtime SSE event routing (`bumps_tasks_version`, `ui_delta_action`), `/api/system/ui-schema`
 //! introspection, and deterministic zero-drift generation of `.tables/{objects,relations,events,resources}.md`.
 
+use ha_types::table_select::{select, try_select};
+use pipeline_runtime::ontology::{ObjectRule, Ontology, Ownership, RelationRule};
 use serde_json::{json, Value};
-use routecodex_v3_fsm::{select, try_select};
+use std::sync::OnceLock;
 
 /// Vertical ontology layer: base governance, durable ledgers, execution, and peripheral channels.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
@@ -242,6 +244,134 @@ pub static ONTOLOGY_RELATIONS_TABLE: &[OntologyRelationRow] = &[
     rel("memory_entry_reconciles_bug", "MemoryEntry", "reconciles", "Bug", "0..*", "downward", "human_adjudication_only"),
     rel("cluster_node_routes_ticket", "ClusterNodeState", "routes", "Ticket", "0..*", "bidirectional", "durable_outbox_cross_machine_relay"),
 ];
+
+const fn rel_rule(
+    from: &'static str,
+    relation: &'static str,
+    to: &'static str,
+    cardinality: &'static str,
+    direction: &'static str,
+) -> RelationRule {
+    RelationRule {
+        from,
+        relation,
+        to,
+        cardinality,
+        direction,
+    }
+}
+
+const HA_EXTRA_RELATION_SPECS: &[(&str, &str, &str, &str, &str)] = &[
+    // Downward ownership edges (`Ownership::load` requires relation="owns", direction="downward", start=0)
+    ("Workspace", "owns", "Bug", "0..*", "downward"),
+    ("Workspace", "owns", "Ticket", "0..*", "downward"),
+    ("Workspace", "owns", "Task", "0..*", "downward"),
+    ("Workspace", "owns", "DesignSession", "0..*", "downward"),
+    ("Workspace", "owns", "PatrolJob", "0..*", "downward"),
+    ("Bug", "owns", "Ticket", "0..*", "downward"),
+    ("Ticket", "owns", "Task", "0..*", "downward"),
+    ("Task", "owns", "Turn", "0..*", "downward"),
+    ("Task", "owns", "ReviewReceipt", "0..*", "downward"),
+    ("Task", "owns", "Approval", "0..1", "downward"),
+    ("Task", "owns", "Board", "0..1", "downward"),
+    ("PatrolJob", "owns", "PatrolEvent", "0..*", "downward"),
+    ("MemoryEntry", "owns", "MemoryReconcileLedger", "0..*", "downward"),
+    // Cross-object coupling relation projections
+    ("Bug", "spawns", "Ticket", "0..*", "downward"),
+    ("Task", "tracks_archive", "Bug", "0..*", "downward"),
+    ("Ticket", "carried_by", "Task", "0..*", "downward"),
+    ("Task", "mints_evidence", "ReviewReceipt", "0..*", "downward"),
+    ("Task", "projects_to", "Board", "0..1", "downward"),
+];
+
+const HA_OBJECT_RULES_LEN: usize = ONTOLOGY_OBJECTS_TABLE.len() + 1;
+const HA_RELATION_RULES_LEN: usize =
+    ONTOLOGY_RELATIONS_TABLE.len() + HA_EXTRA_RELATION_SPECS.len();
+
+const fn compile_ha_object_rules() -> [ObjectRule; HA_OBJECT_RULES_LEN] {
+    let mut out = [const {
+        ObjectRule::new(
+            "Board",
+            "boardId",
+            "~/.humanagent/tasks/<id>/board.jsonl",
+            "BoardLane, GET /api/query/board/read",
+            "crates/ha-runtime/src/swarm_board.rs",
+            false,
+        )
+    }; HA_OBJECT_RULES_LEN];
+    let mut i = 0;
+    while i < ONTOLOGY_OBJECTS_TABLE.len() {
+        let r = ONTOLOGY_OBJECTS_TABLE[i];
+        out[i] = ObjectRule::new(
+            r.object,
+            r.id_field,
+            r.authority_store,
+            r.derived_views,
+            r.owner,
+            r.stateful,
+        );
+        i += 1;
+    }
+    out
+}
+
+const fn compile_ha_relation_rules() -> [RelationRule; HA_RELATION_RULES_LEN] {
+    let mut out = [const { rel_rule("Task", "projects_to", "Board", "0..1", "downward") };
+        HA_RELATION_RULES_LEN];
+    let mut i = 0;
+    while i < ONTOLOGY_RELATIONS_TABLE.len() {
+        let r = ONTOLOGY_RELATIONS_TABLE[i];
+        out[i] = rel_rule(r.from, r.relation, r.to, r.cardinality, r.direction);
+        i += 1;
+    }
+    let mut j = 0;
+    while j < HA_EXTRA_RELATION_SPECS.len() {
+        let (from, relation, to, cardinality, direction) = HA_EXTRA_RELATION_SPECS[j];
+        out[ONTOLOGY_RELATIONS_TABLE.len() + j] =
+            rel_rule(from, relation, to, cardinality, direction);
+        j += 1;
+    }
+    out
+}
+
+const HA_OBJECT_RULES_BUF: [ObjectRule; HA_OBJECT_RULES_LEN] = compile_ha_object_rules();
+const HA_RELATION_RULES_BUF: [RelationRule; HA_RELATION_RULES_LEN] = compile_ha_relation_rules();
+
+/// Single authoritative `pipeline_runtime::ontology::ObjectRule` catalog projected at compile time
+/// directly from `ONTOLOGY_OBJECTS_TABLE` plus the derived read-only `Board` projection target.
+pub const HA_OBJECT_RULES: &[ObjectRule] = &HA_OBJECT_RULES_BUF;
+
+/// Single authoritative `pipeline_runtime::ontology::RelationRule` catalog projected at compile time
+/// directly from `ONTOLOGY_RELATIONS_TABLE` plus downward `owns` and cross-object coupling edges.
+pub const HA_RELATION_RULES: &[RelationRule] = &HA_RELATION_RULES_BUF;
+
+/// Returns the single compiled `pipeline_runtime::ontology::Ontology` catalog for HumanAgent.
+pub fn ha_ontology() -> &'static Ontology<'static> {
+    static ONTOLOGY: OnceLock<Ontology<'static>> = OnceLock::new();
+    ONTOLOGY.get_or_init(|| {
+        Ontology::load(HA_OBJECT_RULES, HA_RELATION_RULES)
+            .expect("HA_OBJECT_RULES and HA_RELATION_RULES must form a valid Ontology")
+    })
+}
+
+/// Validates every downward `"owns"` edge in `HA_RELATION_RULES` via `Ownership::load`
+/// and verifies every declared relation edge accepts its declared minimum cardinality via `Relation::check`.
+pub fn validate_ha_ontology_ownerships() -> Result<(), &'static str> {
+    let ontology = ha_ontology();
+    for rule in HA_RELATION_RULES {
+        let rel = ontology.relation(rule.from, rule.relation, rule.to)?;
+        let min_count = rule
+            .cardinality
+            .split_once("..")
+            .and_then(|(min, _)| min.parse::<usize>().ok())
+            .ok_or("ONTOLOGY_INVALID_CARDINALITY")?;
+        rel.check(rule.direction, min_count)?;
+        if rule.relation == "owns" {
+            let _ = Ownership::load(HA_OBJECT_RULES, HA_RELATION_RULES, rule.from, rule.to)?;
+        }
+    }
+    Ok(())
+}
 
 // @table:decisions module=events object=RuntimeEvent
 pub static RUNTIME_EVENTS_TABLE: &[RuntimeEventRow] = &[

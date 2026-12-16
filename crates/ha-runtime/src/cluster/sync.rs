@@ -106,7 +106,7 @@ impl KernelRuntime {
         remote: &CrossMachineTicketRecord,
         local_node_id: &str,
     ) -> Result<(), String> {
-        let recoverable = routecodex_v3_fsm::find_rule(
+        let recoverable = appsdk_table_engine::find_rule(
             REMOTE_TICKET_REPORT_RECOVERY_STATES,
             |state| *state == remote.status,
         )
@@ -116,7 +116,7 @@ impl KernelRuntime {
         }
         let issuer_is_local = remote.issuer_node_id == local_node_id;
         let target_is_local = remote.target_node_id == local_node_id;
-        let direction = routecodex_v3_fsm::find_rule(
+        let direction = appsdk_table_engine::find_rule(
             REMOTE_TICKET_REPORT_DIRECTION_TABLE,
             |(issuer_local, target_local, _)| {
                 *issuer_local == issuer_is_local && *target_local == target_is_local
@@ -148,7 +148,7 @@ impl KernelRuntime {
         let ticket = self.get_structured_ticket(local_ticket_id).ok_or_else(|| {
             format!("incoming Ticket references missing local Ticket {local_ticket_id}")
         })?;
-        let status = routecodex_v3_fsm::find_rule(
+        let status = appsdk_table_engine::find_rule(
             REMOTE_TICKET_REPORT_STATUS_TABLE,
             |(ticket_status, _)| *ticket_status == ticket.status,
         )

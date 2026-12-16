@@ -3,7 +3,7 @@
 /// Single source of truth shared between `build.rs` (compile-time `.md` compilation) and
 /// `ha-config` runtime queries.
 
-use routecodex_v3_fsm::try_select;
+use appsdk_table_engine::find_rule as try_select;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum PromptBlock {

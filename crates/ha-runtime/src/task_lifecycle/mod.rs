@@ -450,7 +450,7 @@ impl KernelRuntime {
                             }
                             ha_operators::fsm::QueueAdmissionDecision::Run => {}
                         }
-                        let priority_rule = routecodex_v3_fsm::find_rule(
+                        let priority_rule = appsdk_table_engine::find_rule(
                             ha_operators::fsm::EXPLICIT_PRIORITY_TABLE,
                             |rule| {
                                 rule.is_control_plane == is_control_plane
@@ -466,7 +466,7 @@ impl KernelRuntime {
                     }
                     let best = scored_candidates.into_iter().reduce(|earlier, candidate| {
                         let ordering = candidate.1.cmp(&earlier.1);
-                        let rule = routecodex_v3_fsm::find_rule(
+                        let rule = appsdk_table_engine::find_rule(
                             QUEUE_CANDIDATE_COMPARISON_TABLE,
                             |rule| rule.ordering == ordering,
                         )

@@ -738,7 +738,7 @@ struct TicketOperationDecisionFacts {
 }
 
 fn ticket_operation_plan(facts: TicketOperationDecisionFacts) -> TicketOperationPlan {
-    routecodex_v3_fsm::ordered(TICKET_OPERATION_DECISION_TABLE, |rule| {
+    ha_types::table_select::ordered(TICKET_OPERATION_DECISION_TABLE, |rule| {
         rule.op.map_or(true, |op| op == facts.op)
             && rule.transition_enabled == facts.transition_enabled
             && rule
@@ -1538,7 +1538,7 @@ mod tests {
                 .enabled
         );
         assert_eq!(
-            routecodex_v3_fsm::matching(TICKET_TRANSITIONS, |rule| {
+            ha_types::table_select::matching(TICKET_TRANSITIONS, |rule| {
                 rule.from == TicketStatus::Open && rule.to == TicketStatus::InProgress
             })
             .count(),
