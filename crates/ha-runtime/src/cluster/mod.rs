@@ -8,9 +8,9 @@ use ha_operators::cluster_op::{
     apply_cluster_envelope, apply_ticket_report, enqueue_outbox_item,
     evaluate_lease_timeout, promote_to_active_ceo, record_incoming_ticket_dispatch,
     refresh_peer_liveness, ClusterEnvelope, ClusterEnvelopeKind, ClusterNodeRole, ClusterState,
-    ClusterTicketDispatch, ClusterTicketReport, CrossMachineTicketRecord, CrossMachineTicketStatus,
-    EnvelopeApplyOutcome, LeaseCheckOutcome, PendingClusterOutboxItem,
-    CLUSTER_PROTOCOL_VERSION, CLUSTER_TICKET_DISPATCH_PROTOCOL, CLUSTER_TICKET_REPORT_PROTOCOL,
+    ClusterTicketDispatch, ClusterTicketReport, CrossMachineTicketRecord,
+    EnvelopeApplyOutcome, LeaseCheckOutcome,
+    CLUSTER_PROTOCOL_VERSION, CLUSTER_TICKET_DISPATCH_PROTOCOL,
     DEFAULT_CEO_LEASE_TTL_MS, DEFAULT_HEARTBEAT_INTERVAL_MS,
 };
 use ha_types::KernelError;

@@ -1,0 +1,1254 @@
+//! S5 Terminal Review Gate, Ticket Acceptance & Cascade Close Planner
+//! (`S5_TERMINAL_REVIEW_PLAN`):
+//! pure, zero-IO `#[appsdk_chip_compiler::compile_chips(typed)]` `CompositeChip` circuits and
+//! deterministic DAG/review helpers separating terminal session conclusion purity,
+//! ticket delivery acceptance adjudication, and bottom-up cascade child closure from
+//! `crates/ha-runtime/src/review_gate.rs`.
+//!
+//! Compiled `Effect::Pure` circuits:
+//! 1. `S5ExplicitSessionConclusionPlan`:
+//!    `AdjudicateExplicitSessionChatPurity -> SynthesizeExplicitConclusionPayload`
+//! 2. `S5TicketDeliveryAcceptancePlan`:
+//!    `ResolveTicketReviewPolicyAndOutcome -> VerifyTicketAuthoritativeReceipts -> AdjudicateTicketEngineeringAcceptance`
+//! 3. `S5CascadeCloseChildrenPlan`:
+//!    `CollectDeepestFirstDescendants -> SimulateBottomUpCascadeSettlement`
+
+use crate::dag_sched_op::{
+    evaluate_parent_close_child_settlement, ParentCloseChildSettlementAction,
+    ParentCloseChildSettlementFacts,
+};
+use crate::dispatch_log_op::DispatchLogEvent;
+use crate::fsm::{
+    classify_task_conclusion_chat_source, effective_runtime_slot, evaluate_session_chat_visibility,
+    CrossObjectVerdict, DispatchReviewPolicy,
+};
+use crate::review_op::{
+    classify_non_exempt_engineering_child, evaluate_review_gate_requirement,
+    evaluate_review_receipt_gate_scope, resolve_dispatch_review_policy,
+    summarize_valid_review_round, AcceptanceConsumer, DelegatedChildrenAcceptanceFact,
+    EngineeringAcceptanceFailureKind, EngineeringDeliveryAcceptanceVerdict,
+    ReceiptVerificationFact, ReviewGateFacts, ReviewGateRequirement, ReviewReceiptGateScope,
+    ReviewReceiptGateScopeFacts, ReviewReportFileFact,
+};
+use crate::status_projection_op::{
+    classify_task_status, classify_ticket_status, resolve_project_scoped_explicit_hub,
+};
+use crate::subjects::s5_turn_settlement::{
+    evaluate_ticket_delivery_outcome_pure, filter_valid_remote_ticket_receipts,
+    fold_delegated_conclusion_steps, resolve_ticket_wire_review_policy,
+    verify_remote_ticket_report_fact,
+};
+use crate::subjects::s5_turn_verification::{
+    admitted_review_to_verdict, s5_review_acceptance, ReviewAcceptanceRequest,
+};
+use appsdk_chip_compiler::compile_chips;
+use ha_types::{
+    canonical_project_id, ConsoleAgentRole, DeliveryOutcome, ReviewReceipt, SubagentRole,
+    TaskKind, TaskSnapshot, TaskStage, TaskStatus, TicketRecord,
+};
+use pipeline_runtime::ontology::{Chip, CompositeChip, Effect, StaticChain};
+use serde_json::Value;
+use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
+
+/// Cold tunable policy parameters for terminal review & dispatch lineage helpers (replaceable in tests).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct TerminalReviewPolicyTable {
+    pub root_chain_max_hops: usize,
+    pub dispatch_summary_max_chars: usize,
+}
+
+// @table:runtime object=TerminalReviewPolicy kind=terminal_review_policy module=s5_terminal_review_plan
+pub const DEFAULT_TERMINAL_REVIEW_POLICY_TABLE: TerminalReviewPolicyTable =
+    TerminalReviewPolicyTable {
+        root_chain_max_hops: 16,
+        dispatch_summary_max_chars: 240,
+    };
+
+// ---------------------------------------------------------------------------
+// 1. Pure Task / Lineage / Review Gate Helpers
+// ---------------------------------------------------------------------------
+
+/// Pure check whether `agent_key` is a registered agent (or permissive when no agents exist yet).
+pub fn is_registered_agent_in_keys_pure(
+    agent_key: &str,
+    registered_agents: &HashSet<String>,
+) -> bool {
+    let key = agent_key.trim();
+    if key.is_empty() {
+        return false;
+    }
+    if registered_agents.is_empty() {
+        return true;
+    }
+    registered_agents.contains(key)
+}
+
+/// Walks `parent_task_id` chain up to `policy.root_chain_max_hops` hops (cycle-safe) to locate root task ID.
+pub fn resolve_root_task_id_pure(
+    tasks: &HashMap<String, TaskSnapshot>,
+    task_id: &str,
+    policy: &TerminalReviewPolicyTable,
+) -> String {
+    let mut cur = task_id.to_string();
+    for _ in 0..policy.root_chain_max_hops {
+        let Some(parent) = tasks
+            .get(&cur)
+            .and_then(|t| t.parent_task_id.as_deref())
+            .filter(|p| !p.trim().is_empty() && *p != cur.as_str())
+        else {
+            break;
+        };
+        cur = parent.to_string();
+    }
+    cur
+}
+
+/// Pure `DispatchLogEvent` constructor truncating `summary` according to `policy.dispatch_summary_max_chars`.
+#[allow(clippy::too_many_arguments)]
+pub fn build_dispatch_log_event_pure(
+    policy: &TerminalReviewPolicyTable,
+    ts_rfc3339: String,
+    root_task_id: String,
+    task_id: &str,
+    parent_task_id: Option<&str>,
+    ticket_id: Option<&str>,
+    actor_agent_key: &str,
+    target_agent_key: Option<&str>,
+    subagent_role: Option<SubagentRole>,
+    task_kind: Option<TaskKind>,
+    action: &str,
+    status: &str,
+    review_receipt_id: Option<&str>,
+    summary: Option<&str>,
+) -> DispatchLogEvent {
+    let role_str = subagent_role.map(|r| match r {
+        SubagentRole::Worker => "worker".to_string(),
+        SubagentRole::Reviewer => "reviewer".to_string(),
+        SubagentRole::Auditor => "auditor".to_string(),
+    });
+    let kind_str = task_kind.map(|k| match k {
+        TaskKind::Simple => "simple".to_string(),
+        TaskKind::Fast => "fast".to_string(),
+        TaskKind::Search => "search".to_string(),
+        TaskKind::Coding => "coding".to_string(),
+        TaskKind::Debug => "debug".to_string(),
+        TaskKind::Work => "work".to_string(),
+    });
+    DispatchLogEvent {
+        ts: ts_rfc3339,
+        root_task_id,
+        task_id: task_id.to_string(),
+        parent_task_id: parent_task_id.map(ToString::to_string),
+        ticket_id: ticket_id.map(ToString::to_string),
+        actor_agent_key: actor_agent_key.to_string(),
+        target_agent_key: target_agent_key.map(ToString::to_string),
+        subagent_role: role_str,
+        task_kind: kind_str,
+        action: action.to_string(),
+        status: status.to_string(),
+        review_receipt_id: review_receipt_id.map(ToString::to_string),
+        summary: summary.map(|s| s.chars().take(policy.dispatch_summary_max_chars).collect()),
+    }
+}
+
+/// Returns `true` when `task` recorded any compressed checkpoint file changes.
+pub fn has_own_edits_pure(task: &TaskSnapshot) -> bool {
+    task.checkpoints.iter().any(|c| {
+        c.compressed
+            .as_ref()
+            .is_some_and(|cm| !cm.file_changes.is_empty())
+    })
+}
+
+/// Returns `true` when `snap` has delivery version > 0, non-empty write scope, or recorded edits.
+pub fn snapshot_has_file_changes_pure(snap: &TaskSnapshot) -> bool {
+    snap.delivery_version > 0 || !snap.write_scope.is_empty() || has_own_edits_pure(snap)
+}
+
+/// Pure `REVIEW_GATE_POLICY_TABLE` evaluation for `task` given its direct children.
+pub fn requires_review_for_children_pure<'a, I>(
+    task: &TaskSnapshot,
+    pending_edits: bool,
+    direct_children: I,
+) -> Result<bool, String>
+where
+    I: IntoIterator<Item = &'a TaskSnapshot>,
+{
+    let role = task
+        .agent_key
+        .as_deref()
+        .map(ConsoleAgentRole::from_agent_key)
+        .unwrap_or(ConsoleAgentRole::Implicit);
+    let is_explicit_or_ceo_root = task.parent_task_id.is_none()
+        && matches!(role, ConsoleAgentRole::Explicit | ConsoleAgentRole::Ceo);
+    let skips_gate_by_kind = task
+        .task_kind
+        .map(|k| k.skips_plan_and_review_gate())
+        .unwrap_or(false);
+    let requires_gate_by_kind = task
+        .task_kind
+        .map(|k| k.requires_plan_and_review())
+        .unwrap_or(false);
+    let has_own_write_scope_or_file_changes =
+        pending_edits || !task.write_scope.is_empty() || has_own_edits_pure(task);
+    let mut has_non_exempt_engineering_child = false;
+    for child in direct_children {
+        let classified = classify_non_exempt_engineering_child(
+            child,
+            &task.task_id,
+            has_own_edits_pure(child),
+        )?;
+        has_non_exempt_engineering_child |= classified;
+    }
+
+    evaluate_review_gate_requirement(ReviewGateFacts {
+        skips_gate_by_kind,
+        requires_gate_by_kind,
+        is_explicit_or_ceo_root,
+        has_own_write_scope_or_file_changes,
+        has_non_exempt_engineering_child,
+    })
+    .map(|req| req == ReviewGateRequirement::RequireStandaloneMdReview)
+}
+
+/// Pure assembly of `ReviewAcceptanceRequest` for a `TaskSnapshot` once delegated child facts
+/// and latest report file probe are collected.
+#[allow(clippy::too_many_arguments)]
+pub fn assemble_task_review_acceptance_request_pure(
+    task: &TaskSnapshot,
+    consumer: AcceptanceConsumer,
+    delivery_outcome: Option<DeliveryOutcome>,
+    pending_edits: bool,
+    requires_plan_and_review: bool,
+    parent_is_implicit: bool,
+    has_live_children_or_delegations: bool,
+    any_child_file_changes: bool,
+    delegated_children: DelegatedChildrenAcceptanceFact,
+    task_ticket_kind: Option<&str>,
+    latest_receipt: Option<ReceiptVerificationFact>,
+) -> Result<ReviewAcceptanceRequest, EngineeringDeliveryAcceptanceVerdict> {
+    let scope = evaluate_review_receipt_gate_scope(ReviewReceiptGateScopeFacts {
+        requires_plan_and_review,
+        is_leaf_subagent: task.subagent_role.is_some(),
+        parent_is_implicit_orchestrator: parent_is_implicit,
+    })
+    .map_err(|reason| EngineeringDeliveryAcceptanceVerdict::Deny {
+        kind: EngineeringAcceptanceFailureKind::DecisionTableMismatch,
+        reason,
+    })?;
+    let dispatch_review_policy = resolve_dispatch_review_policy(
+        task.canonical_dispatch_kind.as_deref(),
+        task.task_kind,
+        task_ticket_kind,
+    )
+    .map_err(|reason| EngineeringDeliveryAcceptanceVerdict::Deny {
+        kind: EngineeringAcceptanceFailureKind::DecisionTableMismatch,
+        reason,
+    })?;
+    let has_code_or_file_changes =
+        pending_edits || snapshot_has_file_changes_pure(task) || any_child_file_changes;
+    let round_summary =
+        summarize_valid_review_round(&task.review_receipts, Some(task.task_id.as_str()));
+    Ok(ReviewAcceptanceRequest {
+        consumer,
+        subject_label: format!("任务 `{}`", task.task_id),
+        target_task_id: Some(task.task_id.clone()),
+        requires_engineering_review: scope != ReviewReceiptGateScope::Exempt,
+        dispatch_review_policy,
+        delivery_outcome,
+        has_code_or_file_changes,
+        has_live_children_or_delegations,
+        current_delivery_version: task.delivery_version,
+        rejected_rounds: round_summary.valid_rejection_count,
+        latest_receipt,
+        delegated_children,
+    })
+}
+
+/// Transitive cycle-safe live non-closed descendant collector (`parentTaskId` BFS), optionally
+/// treating tasks in `simulated_closed` as already closed and dequeued.
+pub fn collect_live_descendant_ids_with_closed_pure(
+    tasks: &HashMap<String, TaskSnapshot>,
+    active: &HashSet<String>,
+    queue: &VecDeque<String>,
+    simulated_closed: &HashSet<String>,
+    parent_task_id: &str,
+) -> Vec<String> {
+    let mut visited: HashSet<String> = HashSet::from([parent_task_id.to_string()]);
+    let mut bfs: VecDeque<String> = VecDeque::from([parent_task_id.to_string()]);
+    let mut ids: Vec<String> = Vec::new();
+    while let Some(pid) = bfs.pop_front() {
+        for t in tasks.values() {
+            if t.archived || t.parent_task_id.as_deref() != Some(pid.as_str()) {
+                continue;
+            }
+            if !visited.insert(t.task_id.clone()) {
+                continue;
+            }
+            bfs.push_back(t.task_id.clone());
+            if simulated_closed.contains(&t.task_id) {
+                continue;
+            }
+            let is_live = !matches!(t.stage, Some(TaskStage::Closed | TaskStage::ReadyForReview))
+                && (active.contains(&t.task_id)
+                    || queue.iter().any(|q| q == &t.task_id)
+                    || classify_task_status(t.status).is_non_terminal_live_child);
+            if is_live {
+                ids.push(t.task_id.clone());
+            }
+        }
+    }
+    ids.sort();
+    ids
+}
+
+/// Transitive cycle-safe live non-closed descendant collector.
+pub fn collect_live_descendant_ids_pure(
+    tasks: &HashMap<String, TaskSnapshot>,
+    active: &HashSet<String>,
+    queue: &VecDeque<String>,
+    parent_task_id: &str,
+) -> Vec<String> {
+    let empty = HashSet::new();
+    collect_live_descendant_ids_with_closed_pure(tasks, active, queue, &empty, parent_task_id)
+}
+
+/// Pure check whether an outgoing `TicketRecord` is still live given runtime task/queue state.
+pub fn is_outgoing_ticket_still_live_pure(
+    tasks: &HashMap<String, TaskSnapshot>,
+    active: &HashSet<String>,
+    queue: &VecDeque<String>,
+    t: &TicketRecord,
+) -> bool {
+    if !classify_ticket_status(t.status).is_live_outgoing {
+        return false;
+    }
+    if let Some(ref ltid) = t.linked_task_id {
+        if let Some(child) = tasks.get(ltid) {
+            let still_live = !child.archived
+                && !matches!(
+                    child.stage,
+                    Some(TaskStage::Closed | TaskStage::ReadyForReview)
+                )
+                && (active.contains(ltid)
+                    || queue.iter().any(|q| q == ltid)
+                    || classify_task_status(child.status).is_non_terminal_live_child);
+            if !still_live {
+                return false;
+            }
+        }
+    }
+    true
+}
+
+/// Pure collector for live top-level peer tasks delegated by a shared main session task.
+pub fn collect_live_delegated_peer_ids_pure(
+    tasks: &HashMap<String, TaskSnapshot>,
+    active: &HashSet<String>,
+    queue: &VecDeque<String>,
+    session: &TaskSnapshot,
+    is_shared_main_session: bool,
+) -> Vec<String> {
+    if !is_shared_main_session {
+        return Vec::new();
+    }
+    let session_task_id = session.task_id.as_str();
+    let session_owner = effective_runtime_slot(session);
+    let session_proj = session.project_id.as_deref().map(canonical_project_id);
+    let mut ids: Vec<String> = tasks
+        .values()
+        .filter(|t| {
+            !t.archived
+                && t.task_id != session_task_id
+                && t.parent_task_id.is_none()
+                && t.task_category.is_standard()
+                && t.creator_id.as_deref() == Some(session_owner)
+                && t.project_id.as_deref().map(canonical_project_id) == session_proj
+                && !matches!(t.stage, Some(TaskStage::Closed | TaskStage::ReadyForReview))
+                && (active.contains(&t.task_id)
+                    || queue.iter().any(|q| q == &t.task_id)
+                    || classify_task_status(t.status).is_non_terminal_live_child)
+        })
+        .map(|t| t.task_id.clone())
+        .collect();
+    ids.sort();
+    ids
+}
+
+// ---------------------------------------------------------------------------
+// 2. Circuit 1: S5ExplicitSessionConclusionPlan
+//    AdjudicateExplicitSessionChatPurity -> SynthesizeExplicitConclusionPayload
+// ---------------------------------------------------------------------------
+
+/// Compact hot-port request for `S5ExplicitSessionConclusionPlan` (`1B <= 64B`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ExplicitConclusionPlanRequest {
+    pub has_live_parent: bool,
+}
+
+/// Read-only context for `S5ExplicitSessionConclusionPlan`.
+pub struct ExplicitConclusionPlanContext<'a> {
+    pub snap: &'a TaskSnapshot,
+    pub all_tasks: &'a HashMap<String, TaskSnapshot>,
+    pub registered_agents: &'a HashSet<String>,
+    pub origin_initiator_key: &'a str,
+    pub explicit_outcome: Option<&'a str>,
+    pub summary: &'a str,
+    pub user_delivery: &'a str,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum AdjudicatedConclusionPurity {
+    Denied,
+    Allowed { trimmed_user_delivery: String },
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct ExplicitConclusionPayload {
+    pub target_hub: String,
+    pub trimmed_user_delivery: String,
+    pub task_title: String,
+    pub task_outcome: String,
+    pub delivery_outcome: Option<String>,
+    pub conclusion_summary: Option<String>,
+    pub delegated_steps: Vec<Value>,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub enum ExplicitConclusionPlan {
+    Skip,
+    Emit(ExplicitConclusionPayload),
+}
+
+/// Maps `TaskStatus` to canonical terminal conclusion outcome string.
+pub fn resolve_default_conclusion_outcome(status: TaskStatus) -> &'static str {
+    match status {
+        TaskStatus::Failed => "failed",
+        TaskStatus::Blocked => "blocked",
+        TaskStatus::Stopped => "stopped",
+        _ => "succeeded",
+    }
+}
+
+/// Checks whether `snap`'s parent task is currently live (blocking top-level session conclusion).
+pub fn is_parent_live_for_conclusion(
+    snap: &TaskSnapshot,
+    all_tasks: &HashMap<String, TaskSnapshot>,
+) -> bool {
+    snap.parent_task_id
+        .as_deref()
+        .and_then(|pid| all_tasks.get(pid))
+        .map(|p| {
+            !p.archived
+                && p.stage != Some(TaskStage::Closed)
+                && !classify_task_status(p.status).is_parent_terminal_for_review
+        })
+        .unwrap_or(false)
+}
+
+/// Pure synthesis of `TaskConclusionMeta` constituent fields.
+pub fn build_task_conclusion_fields<'a, I>(
+    snap: &TaskSnapshot,
+    all_tasks: I,
+    outcome: &str,
+    summary: Option<&str>,
+) -> (
+    String,
+    String,
+    Option<String>,
+    Option<String>,
+    Vec<Value>,
+)
+where
+    I: IntoIterator<Item = &'a TaskSnapshot>,
+{
+    let delegated_steps = fold_delegated_conclusion_steps(&snap.task_id, all_tasks);
+    let conclusion_summary = summary
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .or_else(|| {
+            snap.checkpoint
+                .as_ref()
+                .map(|ck| ck.summary.trim())
+                .filter(|s| !s.is_empty())
+        })
+        .map(ToString::to_string);
+    let delivery_outcome = snap.delivery_outcome.and_then(|d| {
+        serde_json::to_value(d)
+            .ok()
+            .and_then(|v| v.as_str().map(ToString::to_string))
+    });
+    (
+        snap.title.clone(),
+        outcome.trim().to_string(),
+        delivery_outcome,
+        conclusion_summary,
+        delegated_steps,
+    )
+}
+
+fn adjudicate_explicit_session_chat_purity(
+    ctx: &ExplicitConclusionPlanContext<'_>,
+    req: ExplicitConclusionPlanRequest,
+) -> Result<AdjudicatedConclusionPurity, String> {
+    let trimmed = ctx.user_delivery.trim();
+    if trimmed.is_empty() {
+        return Ok(AdjudicatedConclusionPurity::Denied);
+    }
+    let task_owner_key = ctx
+        .snap
+        .agent_key
+        .as_deref()
+        .or(ctx.snap.current_owner.as_deref())
+        .unwrap_or("");
+    let task_role = ConsoleAgentRole::from_agent_key(task_owner_key);
+    let chat_source = classify_task_conclusion_chat_source(
+        task_role,
+        ctx.snap.subagent_role.is_some(),
+        req.has_live_parent,
+        ctx.snap.is_internal_ticket_task(),
+    );
+    if evaluate_session_chat_visibility(chat_source) != CrossObjectVerdict::Allow {
+        return Ok(AdjudicatedConclusionPurity::Denied);
+    }
+    Ok(AdjudicatedConclusionPurity::Allowed {
+        trimmed_user_delivery: trimmed.to_string(),
+    })
+}
+
+fn synthesize_explicit_conclusion_payload(
+    ctx: &ExplicitConclusionPlanContext<'_>,
+    purity: AdjudicatedConclusionPurity,
+) -> Result<ExplicitConclusionPlan, String> {
+    let AdjudicatedConclusionPurity::Allowed {
+        trimmed_user_delivery,
+    } = purity
+    else {
+        return Ok(ExplicitConclusionPlan::Skip);
+    };
+    let target_hub = resolve_project_scoped_explicit_hub(
+        ctx.snap.project_id.as_deref(),
+        ctx.origin_initiator_key,
+        ctx.registered_agents,
+    );
+    let outcome = ctx
+        .explicit_outcome
+        .unwrap_or_else(|| resolve_default_conclusion_outcome(ctx.snap.status));
+    let (task_title, task_outcome, delivery_outcome, conclusion_summary, delegated_steps) =
+        build_task_conclusion_fields(ctx.snap, ctx.all_tasks.values(), outcome, Some(ctx.summary));
+    Ok(ExplicitConclusionPlan::Emit(ExplicitConclusionPayload {
+        target_hub,
+        trimmed_user_delivery,
+        task_title,
+        task_outcome,
+        delivery_outcome,
+        conclusion_summary,
+        delegated_steps,
+    }))
+}
+
+/// Compile-time wired S5 explicit/CEO session terminal conclusion purity & payload planner.
+#[compile_chips(typed)]
+pub fn s5_explicit_session_conclusion_plan<'a>() -> impl CompositeChip<
+    ExplicitConclusionPlanContext<'a>,
+    ExplicitConclusionPlanRequest,
+    ExplicitConclusionPlan,
+> {
+    StaticChain::bind_chips(
+        "S5ExplicitSessionConclusionPlan",
+        "explicit_conclusion_plan_request",
+        "explicit_conclusion_plan",
+        [
+            Chip::new(
+                "AdjudicateExplicitSessionChatPurity",
+                "explicit_conclusion_plan_request",
+                "adjudicated_conclusion_purity",
+                Effect::Pure,
+                adjudicate_explicit_session_chat_purity,
+            ),
+            Chip::new(
+                "SynthesizeExplicitConclusionPayload",
+                "adjudicated_conclusion_purity",
+                "explicit_conclusion_plan",
+                Effect::Pure,
+                synthesize_explicit_conclusion_payload,
+            ),
+        ],
+    )
+}
+
+// ---------------------------------------------------------------------------
+// 3. Circuit 2: S5TicketDeliveryAcceptancePlan
+//    ResolveTicketReviewPolicyAndOutcome
+//      -> VerifyTicketAuthoritativeReceipts
+//      -> AdjudicateTicketEngineeringAcceptance
+// ---------------------------------------------------------------------------
+
+/// Compact hot-port request for `S5TicketDeliveryAcceptancePlan` (`<= 16B <= 64B`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct TicketAcceptancePlanRequest {
+    pub consumer: AcceptanceConsumer,
+    pub explicit_outcome: Option<DeliveryOutcome>,
+}
+
+/// Pre-collected zero-IO context for `S5TicketDeliveryAcceptancePlan`.
+pub struct TicketAcceptancePlanContext<'a> {
+    pub rec: &'a TicketRecord,
+    pub remote_receipt_project_id: Option<&'a str>,
+    pub local_linked_snap: Option<&'a TaskSnapshot>,
+    pub local_linked_has_live_kids: bool,
+    pub parent_confirmed_ticket_receipts: &'a [ReviewReceipt],
+    pub preprobed_report_facts: &'a BTreeMap<String, ReviewReportFileFact>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum ResolvedTicketPolicyAndOutcome {
+    EarlyDeny {
+        kind: EngineeringAcceptanceFailureKind,
+        reason: String,
+    },
+    Proceed {
+        consumer: AcceptanceConsumer,
+        dispatch_review_policy: DispatchReviewPolicy,
+        requires_engineering_review: bool,
+        remote_receipt: bool,
+        use_local_linked_snap: bool,
+        has_live_children_or_delegations: bool,
+        effective_outcome: Option<DeliveryOutcome>,
+        has_code_or_file_changes: bool,
+    },
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum VerifiedTicketAcceptanceInput {
+    EarlyDeny {
+        kind: EngineeringAcceptanceFailureKind,
+        reason: String,
+    },
+    Ready(ReviewAcceptanceRequest),
+}
+
+/// Returns `true` when `rec` represents a cross-machine remote ticket return receipt.
+pub fn is_remote_ticket_receipt(rec: &TicketRecord) -> bool {
+    rec.remote_report_idempotency_key.is_some() && rec.assignee_agent_key.starts_with("remote:")
+}
+
+fn resolve_ticket_review_policy_and_outcome(
+    ctx: &TicketAcceptancePlanContext<'_>,
+    req: TicketAcceptancePlanRequest,
+) -> Result<ResolvedTicketPolicyAndOutcome, String> {
+    let dispatch_review_policy = resolve_ticket_wire_review_policy(&ctx.rec.kind);
+    let requires_engineering_review =
+        !matches!(dispatch_review_policy, DispatchReviewPolicy::Exempt);
+    let remote_receipt = is_remote_ticket_receipt(ctx.rec);
+
+    let (use_local_linked_snap, has_live_children_or_delegations) = if (!requires_engineering_review
+        && req.explicit_outcome.is_none()
+        && req.consumer == AcceptanceConsumer::SystemReconcile)
+        || remote_receipt
+    {
+        (false, false)
+    } else {
+        (ctx.local_linked_snap.is_some(), ctx.local_linked_has_live_kids)
+    };
+
+    let effective_linked = use_local_linked_snap
+        .then_some(ctx.local_linked_snap)
+        .flatten();
+    let raw_linked_outcome = ctx.local_linked_snap.and_then(|t| t.delivery_outcome);
+    let effective_outcome =
+        match evaluate_ticket_delivery_outcome_pure(ctx.rec, raw_linked_outcome, req.explicit_outcome)
+        {
+            Ok(outcome) => Some(outcome),
+            Err(reason) => {
+                let recorded = ctx
+                    .rec
+                    .remote_delivery_outcome
+                    .or_else(|| effective_linked.and_then(|t| t.delivery_outcome));
+                let explicit_reject_conflict = matches!(
+                    (req.explicit_outcome, recorded),
+                    (Some(r), Some(c))
+                        if (r == DeliveryOutcome::Rejected || c == DeliveryOutcome::Rejected)
+                            && r != c
+                );
+                if explicit_reject_conflict || req.consumer == AcceptanceConsumer::SystemReconcile {
+                    return Ok(ResolvedTicketPolicyAndOutcome::EarlyDeny {
+                        kind: EngineeringAcceptanceFailureKind::NonDeliveryOutcomeCannotResolve,
+                        reason,
+                    });
+                }
+                req.explicit_outcome.or(recorded)
+            }
+        };
+
+    let has_code_or_file_changes = effective_linked.is_some_and(snapshot_has_file_changes_pure);
+
+    Ok(ResolvedTicketPolicyAndOutcome::Proceed {
+        consumer: req.consumer,
+        dispatch_review_policy,
+        requires_engineering_review,
+        remote_receipt,
+        use_local_linked_snap,
+        has_live_children_or_delegations,
+        effective_outcome,
+        has_code_or_file_changes,
+    })
+}
+
+fn verify_ticket_authoritative_receipts(
+    ctx: &TicketAcceptancePlanContext<'_>,
+    resolved: ResolvedTicketPolicyAndOutcome,
+) -> Result<VerifiedTicketAcceptanceInput, String> {
+    let ResolvedTicketPolicyAndOutcome::Proceed {
+        consumer,
+        dispatch_review_policy,
+        requires_engineering_review,
+        remote_receipt,
+        use_local_linked_snap,
+        has_live_children_or_delegations,
+        effective_outcome,
+        has_code_or_file_changes,
+    } = resolved
+    else {
+        if let ResolvedTicketPolicyAndOutcome::EarlyDeny { kind, reason } = resolved {
+            return Ok(VerifiedTicketAcceptanceInput::EarlyDeny { kind, reason });
+        }
+        unreachable!();
+    };
+
+    let effective_linked = use_local_linked_snap
+        .then_some(ctx.local_linked_snap)
+        .flatten();
+
+    let owned_confirmed: Vec<ReviewReceipt>;
+    let receipts_source: &[ReviewReceipt] = match effective_linked {
+        Some(s) if !s.review_receipts.is_empty() => &s.review_receipts,
+        _ => {
+            if remote_receipt {
+                owned_confirmed =
+                    filter_valid_remote_ticket_receipts(ctx.rec, ctx.remote_receipt_project_id);
+                &owned_confirmed
+            } else {
+                ctx.parent_confirmed_ticket_receipts
+            }
+        }
+    };
+
+    let remote_task_id = remote_receipt
+        .then(|| {
+            ctx.rec
+                .remote_delivery_proof
+                .as_ref()
+                .map(|proof| proof.task_id.as_str())
+        })
+        .flatten();
+    let target_tid = effective_linked
+        .map(|s| s.task_id.as_str())
+        .or(remote_task_id);
+    let rejected_rounds =
+        summarize_valid_review_round(receipts_source, target_tid).valid_rejection_count;
+
+    let latest_receipt = receipts_source.last().cloned().map(|r| {
+        let report_fact = if remote_receipt {
+            verify_remote_ticket_report_fact(ctx.rec, &r)
+        } else {
+            r.report_path
+                .as_deref()
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .and_then(|p| ctx.preprobed_report_facts.get(p).cloned())
+                .unwrap_or(ReviewReportFileFact::MissingPath)
+        };
+        ReceiptVerificationFact {
+            receipt: r,
+            report_fact,
+        }
+    });
+
+    let current_delivery_version = effective_linked
+        .map(|s| s.delivery_version)
+        .or_else(|| {
+            remote_receipt
+                .then(|| {
+                    ctx.rec
+                        .remote_delivery_proof
+                        .as_ref()
+                        .map(|proof| proof.delivery_version)
+                })
+                .flatten()
+        })
+        .unwrap_or(0);
+
+    let label = format!("Ticket `{}`（类型 `{}`）", ctx.rec.ticket_id, ctx.rec.kind);
+    Ok(VerifiedTicketAcceptanceInput::Ready(
+        ReviewAcceptanceRequest {
+            consumer,
+            subject_label: label,
+            target_task_id: target_tid.map(str::to_string),
+            requires_engineering_review,
+            dispatch_review_policy,
+            delivery_outcome: effective_outcome,
+            has_code_or_file_changes: has_code_or_file_changes || remote_receipt,
+            has_live_children_or_delegations,
+            current_delivery_version,
+            rejected_rounds,
+            latest_receipt,
+            delegated_children: DelegatedChildrenAcceptanceFact::NotApplicable,
+        },
+    ))
+}
+
+fn adjudicate_ticket_engineering_acceptance(
+    _: &TicketAcceptancePlanContext<'_>,
+    verified: VerifiedTicketAcceptanceInput,
+) -> Result<EngineeringDeliveryAcceptanceVerdict, String> {
+    match verified {
+        VerifiedTicketAcceptanceInput::EarlyDeny { kind, reason } => {
+            Ok(EngineeringDeliveryAcceptanceVerdict::Deny { kind, reason })
+        }
+        VerifiedTicketAcceptanceInput::Ready(req) => match s5_review_acceptance().run(&(), req) {
+            Ok(admitted) => Ok(admitted_review_to_verdict(&admitted)),
+            Err(reason) => Ok(EngineeringDeliveryAcceptanceVerdict::Deny {
+                kind: EngineeringAcceptanceFailureKind::MissingReviewGateFacts,
+                reason,
+            }),
+        },
+    }
+}
+
+/// Compile-time wired S5 ticket delivery acceptance circuit (`S5TicketDeliveryAcceptancePlan`).
+#[compile_chips(typed)]
+pub fn s5_ticket_delivery_acceptance_plan<'a>() -> impl CompositeChip<
+    TicketAcceptancePlanContext<'a>,
+    TicketAcceptancePlanRequest,
+    EngineeringDeliveryAcceptanceVerdict,
+> {
+    StaticChain::bind_chips(
+        "S5TicketDeliveryAcceptancePlan",
+        "ticket_acceptance_plan_request",
+        "engineering_delivery_acceptance_verdict",
+        [
+            Chip::new(
+                "ResolveTicketReviewPolicyAndOutcome",
+                "ticket_acceptance_plan_request",
+                "resolved_ticket_policy_and_outcome",
+                Effect::Pure,
+                resolve_ticket_review_policy_and_outcome,
+            ),
+            Chip::new(
+                "VerifyTicketAuthoritativeReceipts",
+                "resolved_ticket_policy_and_outcome",
+                "verified_ticket_acceptance_input",
+                Effect::Pure,
+                verify_ticket_authoritative_receipts,
+            ),
+            Chip::new(
+                "AdjudicateTicketEngineeringAcceptance",
+                "verified_ticket_acceptance_input",
+                "engineering_delivery_acceptance_verdict",
+                Effect::Pure,
+                adjudicate_ticket_engineering_acceptance,
+            ),
+        ],
+    )
+}
+
+// ---------------------------------------------------------------------------
+// 4. Circuit 3: S5CascadeCloseChildrenPlan
+//    CollectDeepestFirstDescendants -> SimulateBottomUpCascadeSettlement
+// ---------------------------------------------------------------------------
+
+/// Compact hot-port request for `S5CascadeCloseChildrenPlan` (`1B <= 64B`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct CascadeCloseRequest {
+    pub parent_outcome_succeeded: bool,
+}
+
+/// Read-only task graph context for `S5CascadeCloseChildrenPlan`.
+pub struct CascadeCloseContext<'a> {
+    pub parent_task_id: &'a str,
+    pub parent_outcome: &'a str,
+    pub tasks: &'a HashMap<String, TaskSnapshot>,
+    pub active: &'a HashSet<String>,
+    pub queue: &'a VecDeque<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct DeepestFirstDescendants {
+    pub parent_outcome_succeeded: bool,
+    pub ordered_ids: Vec<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct CascadeChildCloseDirective {
+    pub child_task_id: String,
+    pub outcome: String,
+    pub summary: &'static str,
+    pub delivery_outcome: Option<DeliveryOutcome>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct CascadeClosePlan {
+    pub directives: Vec<CascadeChildCloseDirective>,
+}
+
+fn collect_deepest_first_descendants(
+    ctx: &CascadeCloseContext<'_>,
+    req: CascadeCloseRequest,
+) -> Result<DeepestFirstDescendants, String> {
+    let mut visited: HashSet<String> = HashSet::from([ctx.parent_task_id.to_string()]);
+    let mut bfs: VecDeque<(usize, String)> =
+        VecDeque::from([(0usize, ctx.parent_task_id.to_string())]);
+    let mut found: Vec<(usize, String)> = Vec::new();
+    while let Some((depth, pid)) = bfs.pop_front() {
+        for t in ctx.tasks.values() {
+            if t.archived || t.parent_task_id.as_deref() != Some(pid.as_str()) {
+                continue;
+            }
+            if !visited.insert(t.task_id.clone()) {
+                continue;
+            }
+            let next_depth = depth + 1;
+            found.push((next_depth, t.task_id.clone()));
+            bfs.push_back((next_depth, t.task_id.clone()));
+        }
+    }
+    found.sort_by(|a, b| b.0.cmp(&a.0).then_with(|| a.1.cmp(&b.1)));
+    Ok(DeepestFirstDescendants {
+        parent_outcome_succeeded: req.parent_outcome_succeeded,
+        ordered_ids: found.into_iter().map(|(_, id)| id).collect(),
+    })
+}
+
+fn simulate_bottom_up_cascade_settlement(
+    ctx: &CascadeCloseContext<'_>,
+    descendants: DeepestFirstDescendants,
+) -> Result<CascadeClosePlan, String> {
+    let mut closed_in_wave: HashSet<String> = HashSet::new();
+    let mut directives: Vec<CascadeChildCloseDirective> = Vec::new();
+
+    for cid in descendants.ordered_ids {
+        let Some(t) = ctx.tasks.get(&cid) else {
+            continue;
+        };
+        let is_active = ctx.active.contains(&cid)
+            || (!closed_in_wave.contains(&cid) && ctx.queue.iter().any(|q| q == &cid));
+        let has_live_descendants = !collect_live_descendant_ids_with_closed_pure(
+            ctx.tasks,
+            ctx.active,
+            ctx.queue,
+            &closed_in_wave,
+            &cid,
+        )
+        .is_empty();
+        let facts = ParentCloseChildSettlementFacts {
+            archived: t.archived,
+            is_closed: t.stage == Some(TaskStage::Closed),
+            is_active,
+            has_live_descendants,
+            parent_outcome_is_succeeded: descendants.parent_outcome_succeeded,
+            status: t.status,
+        };
+        let decision = match evaluate_parent_close_child_settlement(facts) {
+            Ok(ParentCloseChildSettlementAction::CloseWithParentOutcome) => Some((
+                ctx.parent_outcome.to_string(),
+                if t.status == TaskStatus::ReadyForReview {
+                    "父任务已正式关闭，级联收口待验收子任务"
+                } else {
+                    "父任务已非成功关闭，级联收口未关闭子任务"
+                },
+            )),
+            Ok(ParentCloseChildSettlementAction::CloseWithOutcome(fixed_out)) => {
+                let summary = if fixed_out == "succeeded" {
+                    "父任务已关闭，级联收口已完成子任务"
+                } else {
+                    "父任务已关闭，级联收口已终结子任务"
+                };
+                Some((fixed_out.to_string(), summary))
+            }
+            Ok(ParentCloseChildSettlementAction::Skip) | Err(_) => None,
+        };
+        let Some((child_outcome, summary)) = decision else {
+            continue;
+        };
+        let delivery_outcome = if child_outcome == "succeeded" {
+            None
+        } else {
+            Some(DeliveryOutcome::Rejected)
+        };
+        closed_in_wave.insert(cid.clone());
+        directives.push(CascadeChildCloseDirective {
+            child_task_id: cid,
+            outcome: child_outcome,
+            summary,
+            delivery_outcome,
+        });
+    }
+
+    Ok(CascadeClosePlan { directives })
+}
+
+/// Compile-time wired S5 bottom-up descendant cascade close planner (`S5CascadeCloseChildrenPlan`).
+#[compile_chips(typed)]
+pub fn s5_cascade_close_children_plan<'a>(
+) -> impl CompositeChip<CascadeCloseContext<'a>, CascadeCloseRequest, CascadeClosePlan> {
+    StaticChain::bind_chips(
+        "S5CascadeCloseChildrenPlan",
+        "cascade_close_request",
+        "cascade_close_plan",
+        [
+            Chip::new(
+                "CollectDeepestFirstDescendants",
+                "cascade_close_request",
+                "deepest_first_descendants",
+                Effect::Pure,
+                collect_deepest_first_descendants,
+            ),
+            Chip::new(
+                "SimulateBottomUpCascadeSettlement",
+                "deepest_first_descendants",
+                "cascade_close_plan",
+                Effect::Pure,
+                simulate_bottom_up_cascade_settlement,
+            ),
+        ],
+    )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use ha_types::TicketStatus;
+    use serde_json::json;
+
+    fn sample_task(id: &str, parent: Option<&str>, agent: &str, status: TaskStatus) -> TaskSnapshot {
+        let mut t: TaskSnapshot = serde_json::from_value(json!({
+            "taskId": id,
+            "title": format!("Task {id}"),
+            "directive": "run",
+            "ownerEpoch": 1,
+            "status": status,
+            "createdAt": "2026-12-15T00:00:00Z",
+            "updatedAt": "2026-12-15T00:00:00Z",
+        }))
+        .expect("sample TaskSnapshot");
+        t.parent_task_id = parent.map(ToString::to_string);
+        t.agent_key = Some(agent.to_string());
+        t.current_owner = Some(agent.to_string());
+        t.stage = Some(match status {
+            TaskStatus::ReadyForReview => TaskStage::ReadyForReview,
+            _ => TaskStage::Executing,
+        });
+        t
+    }
+
+    #[test]
+    fn explicit_conclusion_plan_blocks_subagent_and_emits_top_level_explicit() {
+        let mut root = sample_task("t-root", None, "proj-a:explicit", TaskStatus::Succeeded);
+        root.project_id = Some("proj-a".to_string());
+        let mut worker = sample_task(
+            "t-worker",
+            Some("t-root"),
+            "proj-a:implicit",
+            TaskStatus::Succeeded,
+        );
+        worker.subagent_role = Some(SubagentRole::Worker);
+
+        let tasks = HashMap::from([
+            ("t-root".to_string(), root.clone()),
+            ("t-worker".to_string(), worker.clone()),
+        ]);
+        let reg = HashSet::from(["proj-a:explicit".to_string()]);
+
+        let sub_ctx = ExplicitConclusionPlanContext {
+            snap: &worker,
+            all_tasks: &tasks,
+            registered_agents: &reg,
+            origin_initiator_key: "proj-a:explicit",
+            explicit_outcome: Some("succeeded"),
+            summary: "worker done",
+            user_delivery: "worker done",
+        };
+        let sub_plan = s5_explicit_session_conclusion_plan()
+            .run(&sub_ctx, ExplicitConclusionPlanRequest { has_live_parent: false })
+            .expect("subagent conclusion check");
+        assert_eq!(sub_plan, ExplicitConclusionPlan::Skip);
+
+        let root_ctx = ExplicitConclusionPlanContext {
+            snap: &root,
+            all_tasks: &tasks,
+            registered_agents: &reg,
+            origin_initiator_key: "proj-a:explicit",
+            explicit_outcome: None,
+            summary: "交付已完成",
+            user_delivery: "  交付已完成  ",
+        };
+        let root_plan = s5_explicit_session_conclusion_plan()
+            .run(&root_ctx, ExplicitConclusionPlanRequest { has_live_parent: false })
+            .expect("root conclusion check");
+        let ExplicitConclusionPlan::Emit(payload) = root_plan else {
+            panic!("expected Emit for top-level explicit task");
+        };
+        assert_eq!(payload.target_hub, "proj-a:explicit");
+        assert_eq!(payload.task_outcome, "succeeded");
+        assert_eq!(payload.trimmed_user_delivery, "交付已完成");
+        assert_eq!(payload.delegated_steps.len(), 1);
+    }
+
+    #[test]
+    fn cascade_close_plan_settles_bottom_up_once_leaf_closes() {
+        let root = sample_task("t-root", None, "proj-a:explicit", TaskStatus::Succeeded);
+        let mid = sample_task(
+            "t-mid",
+            Some("t-root"),
+            "proj-a:implicit",
+            TaskStatus::ReadyForReview,
+        );
+        let leaf = sample_task(
+            "t-leaf",
+            Some("t-mid"),
+            "proj-a:implicit",
+            TaskStatus::ReadyForReview,
+        );
+        let tasks = HashMap::from([
+            ("t-root".to_string(), root),
+            ("t-mid".to_string(), mid),
+            ("t-leaf".to_string(), leaf),
+        ]);
+        let active = HashSet::new();
+        let queue = VecDeque::new();
+        let ctx = CascadeCloseContext {
+            parent_task_id: "t-root",
+            parent_outcome: "succeeded",
+            tasks: &tasks,
+            active: &active,
+            queue: &queue,
+        };
+        let plan = s5_cascade_close_children_plan()
+            .run(
+                &ctx,
+                CascadeCloseRequest {
+                    parent_outcome_succeeded: true,
+                },
+            )
+            .expect("cascade plan");
+        assert_eq!(plan.directives.len(), 2);
+        assert_eq!(plan.directives[0].child_task_id, "t-leaf");
+        assert_eq!(plan.directives[1].child_task_id, "t-mid");
+        assert_eq!(plan.directives[0].outcome, "succeeded");
+        assert_eq!(plan.directives[0].delivery_outcome, None);
+    }
+
+    #[test]
+    fn ticket_delivery_acceptance_plan_allows_exempt_and_denies_unreviewed_coding() {
+        let mut simple_tkt = TicketRecord {
+            ticket_id: "tkt-simple".to_string(),
+            parent_ticket_id: None,
+            project_id: "proj-a".to_string(),
+            kind: "simple".to_string(),
+            title: "Quick check".to_string(),
+            description: "check status".to_string(),
+            status: TicketStatus::InProgress,
+            assignee_agent_key: "proj-a:implicit".to_string(),
+            from_agent_key: "proj-a:explicit".to_string(),
+            from_project_id: None,
+            from_task_id: None,
+            linked_task_id: None,
+            remote_origin: None,
+            bug_ids: Vec::new(),
+            review_receipts: Vec::new(),
+            summary: None,
+            resolution: None,
+            remote_delivery_outcome: None,
+            remote_report_idempotency_key: None,
+            remote_report_summary: None,
+            remote_delivery_proof: None,
+            created_at: "2026-12-15T00:00:00Z".to_string(),
+            updated_at: "2026-12-15T00:00:00Z".to_string(),
+        };
+        let empty_facts = BTreeMap::new();
+        let ctx_simple = TicketAcceptancePlanContext {
+            rec: &simple_tkt,
+            remote_receipt_project_id: None,
+            local_linked_snap: None,
+            local_linked_has_live_kids: false,
+            parent_confirmed_ticket_receipts: &[],
+            preprobed_report_facts: &empty_facts,
+        };
+        let verdict_simple = s5_ticket_delivery_acceptance_plan()
+            .run(
+                &ctx_simple,
+                TicketAcceptancePlanRequest {
+                    consumer: AcceptanceConsumer::TicketResolve,
+                    explicit_outcome: None,
+                },
+            )
+            .expect("simple ticket acceptance");
+        assert!(matches!(
+            verdict_simple,
+            EngineeringDeliveryAcceptanceVerdict::Allow { .. }
+        ));
+
+        simple_tkt.ticket_id = "tkt-coding".to_string();
+        simple_tkt.kind = "coding".to_string();
+        let ctx_coding = TicketAcceptancePlanContext {
+            rec: &simple_tkt,
+            remote_receipt_project_id: None,
+            local_linked_snap: None,
+            local_linked_has_live_kids: false,
+            parent_confirmed_ticket_receipts: &[],
+            preprobed_report_facts: &empty_facts,
+        };
+        let verdict_coding = s5_ticket_delivery_acceptance_plan()
+            .run(
+                &ctx_coding,
+                TicketAcceptancePlanRequest {
+                    consumer: AcceptanceConsumer::TicketResolve,
+                    explicit_outcome: Some(DeliveryOutcome::VerifiedDelivered),
+                },
+            )
+            .expect("coding ticket acceptance");
+        assert!(matches!(
+            verdict_coding,
+            EngineeringDeliveryAcceptanceVerdict::Deny { .. }
+        ));
+    }
+
+    #[test]
+    fn cold_policy_table_replacement_controls_root_hops_and_summary_truncation() {
+        let t0 = sample_task("t0", None, "proj:explicit", TaskStatus::Running);
+        let t1 = sample_task("t1", Some("t0"), "proj:implicit", TaskStatus::Running);
+        let t2 = sample_task("t2", Some("t1"), "proj:implicit", TaskStatus::Running);
+        let tasks = HashMap::from([
+            ("t0".to_string(), t0),
+            ("t1".to_string(), t1),
+            ("t2".to_string(), t2),
+        ]);
+        let custom = TerminalReviewPolicyTable {
+            root_chain_max_hops: 1,
+            dispatch_summary_max_chars: 5,
+        };
+        assert_eq!(resolve_root_task_id_pure(&tasks, "t2", &custom), "t1");
+        assert_eq!(
+            resolve_root_task_id_pure(&tasks, "t2", &DEFAULT_TERMINAL_REVIEW_POLICY_TABLE),
+            "t0"
+        );
+        let ev = build_dispatch_log_event_pure(
+            &custom,
+            "2026-12-15T00:00:00Z".into(),
+            "t1".into(),
+            "t2",
+            Some("t1"),
+            None,
+            "proj:implicit",
+            None,
+            Some(SubagentRole::Worker),
+            Some(TaskKind::Coding),
+            "ownership.return",
+            "succeeded",
+            None,
+            Some("1234567890"),
+        );
+        assert_eq!(ev.summary.as_deref(), Some("12345"));
+    }
+}

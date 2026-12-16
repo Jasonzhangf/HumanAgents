@@ -1,6 +1,6 @@
 //! First-class Subject operators composed as typed `CompositeChip`s.
 //!
-//! All 40 Subject chips are validated at compile time by
+//! All 46 Subject chips are validated at compile time by
 //! `#[appsdk_chip_compiler::compile_chips(typed)]` and `pipeline_runtime::ontology::StaticChain`.
 //!
 //! A disconnected or mismatched port name fails to compile:
@@ -51,10 +51,12 @@
 pub mod s1_governance;
 pub mod s2_archive;
 pub mod s2_bug_automation;
+pub mod s3_cluster_ticket_sync;
 pub mod s3_commitment;
 pub mod s4_archive_dag_settlement;
 pub mod s4_execution;
 pub mod s4_swarm_spawn;
+pub mod s5_terminal_review_plan;
 pub mod s5_tool_sandbox;
 pub mod s5_turn_settlement;
 pub mod s5_turn_verification;
@@ -93,12 +95,18 @@ mod tests {
             ("DesignDeliverablePlanRequest", size_of::<super::s8_design_lifecycle::DesignDeliverablePlanRequest>(), 64),
             ("DesignRoundSettlementRequest", size_of::<super::s8_design_lifecycle::DesignRoundSettlementRequest>(), 64),
             ("TicketSettlementRequest", size_of::<super::s3_commitment::TicketSettlementRequest>(), ticket_sz.min(448)),
+            ("RemoteTicketRecoveryRequest", size_of::<super::s3_cluster_ticket_sync::RemoteTicketRecoveryRequest>(), 64),
+            ("IncomingTicketReportRequest", size_of::<super::s3_cluster_ticket_sync::IncomingTicketReportRequest>(), 64),
+            ("ProviderErrorIntakeRequest", size_of::<super::s3_cluster_ticket_sync::ProviderErrorIntakeRequest>(), 64),
             ("TaskWakeupRequest", size_of::<super::s4_execution::TaskWakeupRequest>(), 192),
             ("TaskMutationRequest", size_of::<super::s4_execution::TaskMutationRequest>(), 256),
             ("CloseTurnRequest", size_of::<CloseTurnRequest>(), task_sz.min(1152)),
             ("ToolSandboxRequest", size_of::<super::s5_tool_sandbox::ToolSandboxRequest>(), 64),
             ("OwnershipReturnSettlementRequest", size_of::<super::s5_turn_settlement::OwnershipReturnSettlementRequest>(), 64),
             ("HybridPeerHandoffRequest", size_of::<super::s5_turn_settlement::HybridPeerHandoffRequest>(), 64),
+            ("ExplicitConclusionPlanRequest", size_of::<super::s5_terminal_review_plan::ExplicitConclusionPlanRequest>(), 64),
+            ("TicketAcceptancePlanRequest", size_of::<super::s5_terminal_review_plan::TicketAcceptancePlanRequest>(), 64),
+            ("CascadeCloseRequest", size_of::<super::s5_terminal_review_plan::CascadeCloseRequest>(), 64),
             ("WatchdogRepairPlanRequest", size_of::<super::s7_watchdog_repair_plan::WatchdogRepairPlanRequest>(), 64),
             ("ActiveStallSweepRequest", size_of::<super::s7_stall_deadlock_plan::ActiveStallSweepRequest>(), 64),
             ("ZombieDeadlockPlanRequest", size_of::<super::s7_stall_deadlock_plan::ZombieDeadlockPlanRequest>(), 64),
