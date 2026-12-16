@@ -80,7 +80,6 @@ pub fn compile_param_schema(params: &[ParamSpec]) -> Value {
             ParamType::StrMap => {
                 json!({ "type": "object", "additionalProperties": { "type": "string" } })
             }
-            ParamType::AnyArray => json!({ "type": "array" }),
             ParamType::Obj(sub) => compile_param_schema(sub),
             ParamType::ObjArray(sub) => json!({ "type": "array", "items": compile_param_schema(sub) }),
         };
@@ -128,7 +127,6 @@ fn validate_single_param_value(op_name: &str, spec: &ParamSpec, val: &Value) -> 
         ParamType::StrMap => val
             .as_object()
             .is_some_and(|obj| obj.values().all(Value::is_string)),
-        ParamType::AnyArray => val.is_array(),
         ParamType::Obj(sub) => {
             if !val.is_object() {
                 false
@@ -373,5 +371,124 @@ mod tests {
         let bad_type_map: BTreeMap<String, Value> =
             serde_json::from_value(json!({ "ticketId": 123, "summary": "fixed" })).unwrap();
         assert!(validate_kernel_tool_args("ticket.resolve", &bad_type_map).is_err());
+    }
+
+    fn assert_strict_json_schema_node(ctx: &str, node: &Value) {
+        let obj = node
+            .as_object()
+            .unwrap_or_else(|| panic!("{ctx}: schema node must be object, got {node}"));
+        let ty = obj
+            .get("type")
+            .and_then(Value::as_str)
+            .unwrap_or_else(|| panic!("{ctx}: schema node missing `type`: {node}"));
+        match ty {
+            "array" => {
+                let items = obj
+                    .get("items")
+                    .filter(|v| v.is_object())
+                    .unwrap_or_else(|| panic!("{ctx}: array schema missing object `items`: {node}"));
+                assert_strict_json_schema_node(&format!("{ctx}.items"), items);
+            }
+            "object" => {
+                let props = obj.get("properties").and_then(Value::as_object);
+                let addl = obj.get("additionalProperties").filter(|v| v.is_object());
+                assert!(
+                    props.is_some() || addl.is_some(),
+                    "{ctx}: object schema missing `properties` or `additionalProperties`: {node}"
+                );
+                if let Some(props_map) = props {
+                    for (k, v) in props_map {
+                        assert_strict_json_schema_node(&format!("{ctx}.properties.{k}"), v);
+                    }
+                }
+                if let Some(addl_schema) = addl {
+                    assert_strict_json_schema_node(
+                        &format!("{ctx}.additionalProperties"),
+                        addl_schema,
+                    );
+                }
+            }
+            _ => {}
+        }
+    }
+
+    #[test]
+    fn all_compiled_operation_schemas_are_strict_json_schema() {
+        for row in OPERATION_CONTRACT_TABLE {
+            assert_strict_json_schema_node(
+                &format!("kernel:{}", row.name),
+                &compile_param_schema(row.params),
+            );
+        }
+        for row in HTTP_UI_OP_CONTRACT_TABLE {
+            assert_strict_json_schema_node(
+                &format!("http_ui:{}", row.route),
+                &compile_param_schema(row.params),
+            );
+        }
+        for row in ACP_OP_CONTRACT_TABLE {
+            assert_strict_json_schema_node(
+                &format!("acp:{}", row.method),
+                &compile_param_schema(row.params),
+            );
+        }
+        let catalog = export_global_operation_catalog_json();
+        for section in ["agent", "httpUi", "acp"] {
+            for entry in catalog[section].as_array().expect("catalog array") {
+                assert_strict_json_schema_node(&format!("catalog:{section}"), &entry["schema"]);
+            }
+        }
+
+        // Typed ObjArray positive & negative proofs for the 3 former AnyArray contracts
+        let valid_policy: BTreeMap<String, Value> = serde_json::from_value(json!({
+            "action": "update_policy",
+            "scope": "global",
+            "approvalRouteOverrides": [{
+                "role": "implicit",
+                "trigger": "destructive_capability",
+                "route": "escalate_to_human",
+                "requiresHuman": true,
+                "rationale": "safety guard"
+            }]
+        }))
+        .unwrap();
+        assert!(validate_kernel_tool_args("policy.manage", &valid_policy).is_ok());
+
+        let missing_req_policy: BTreeMap<String, Value> = serde_json::from_value(json!({
+            "action": "update_policy",
+            "approvalRouteOverrides": [{
+                "role": "implicit",
+                "trigger": "destructive_capability",
+                "route": "escalate_to_human"
+            }]
+        }))
+        .unwrap();
+        assert!(validate_kernel_tool_args("policy.manage", &missing_req_policy).is_err());
+
+        let non_obj_policy: BTreeMap<String, Value> = serde_json::from_value(json!({
+            "action": "update_policy",
+            "approvalRouteOverrides": ["not-an-object"]
+        }))
+        .unwrap();
+        assert!(validate_kernel_tool_args("policy.manage", &non_obj_policy).is_err());
+
+        assert!(validate_http_ui_op_args(
+            "design.update_participants",
+            &json!({
+                "participants": [{
+                    "id": "p1",
+                    "name": "Reviewer",
+                    "providerId": "openai",
+                    "model": "gpt-5",
+                    "effort": null
+                }]
+            })
+        )
+        .is_ok());
+        assert!(validate_http_ui_op_args(
+            "design.update_participants",
+            &json!({ "participants": [{ "id": "p1" }] })
+        )
+        .is_err());
     }
 }

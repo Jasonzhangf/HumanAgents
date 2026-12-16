@@ -97,7 +97,6 @@ pub enum ParamType {
     IntArray,
     BoolMap,
     StrMap,
-    AnyArray,
     Obj(&'static [ParamSpec]),
     ObjArray(&'static [ParamSpec]),
 }
@@ -440,7 +439,7 @@ const fn kr_exit_compat(
 }
 
 use ParamType::{
-    AnyArray, Bool, BoolMap, Int, IntArray, Num, Obj, ObjArray, Str, StrArray, StrEnum, StrMap,
+    Bool, BoolMap, Int, IntArray, Num, Obj, ObjArray, Str, StrArray, StrEnum, StrMap,
 };
 use RoleSurfaceMask as R;
 use TurnExitMode::{EndTurnAlways, EndTurnWhenSelfTask};
@@ -520,6 +519,25 @@ const IMAGE_ATTACHMENT_PARAMS: &[ParamSpec] = &[
     req("mimeType", Str, ""),
     req("dataUrl", Str, ""),
     opt("sizeBytes", Int, ""),
+];
+const APPROVAL_ROUTE_OVERRIDE_PARAMS: &[ParamSpec] = &[
+    req("role", Str, "ConsoleAgentRole (e.g. 'implicit', 'explicit', 'ceo')."),
+    req("trigger", Str, "ApprovalTrigger name."),
+    req("route", Str, "ApprovalRouteTarget name."),
+    req("requiresHuman", Bool, "Whether this route requires human adjudication."),
+    opt("rationale", Str, "Optional rationale for the override."),
+];
+const DESIGN_PARTICIPANT_PARAMS: &[ParamSpec] = &[
+    req("id", Str, ""),
+    req("name", Str, ""),
+    req("providerId", Str, ""),
+    req("model", Str, ""),
+    opt("effort", Str, ""),
+];
+const APPROVAL_INBOX_RESOLVE_ITEM_PARAMS: &[ParamSpec] = &[
+    req("taskId", Str, ""),
+    req("decision", Str, ""),
+    opt("note", Str, ""),
 ];
 const DELIVERY_OUTCOMES: &[&str] = &[
     "investigated_only",
@@ -662,7 +680,7 @@ pub const OPERATION_CONTRACT_TABLE: &[OpContractRow] = &[
         &[opt("name", Str, "Optional workspace display name (defaults to directory name)."), req("cwd", Str, "Absolute path of the workspace directory."), opt("projectName", Str, "Optional initial project display name."), opt("createIfMissing", Bool, "Create the local directory if it does not exist yet (default false)."), opt("machineId", Str, "Optional remote ZTerm machine ID."), opt("machineName", Str, "Optional remote machine display name.")]),
     kr_mut("policy.manage", R::MGR, perm("explicit", "explicit_or_ceo_policy", SRC),
         "Scope-bound dynamic permission & access policy manager: CEO (global:ceo) can inspect/modify global and any project's policy table and allowed paths; a Project Explicit Agent (<project>:explicit) can inspect/modify ONLY its own project's policy table and allowed paths. DestructiveCapability safety guards can never be bypassed.",
-        &[req("action", StrEnum(&["inspect", "update_policy", "add_allowed_path", "remove_allowed_path"]), "Operation to perform on the runtime permission policy table or project allowed-paths registry."), opt("scope", StrEnum(&["global", "project"]), "Target scope: 'global' (CEO only) or 'project' (CEO for any project, Explicit Agent for own project only)."), opt("projectId", Str, "Target projectId when scope='project' (defaults to caller's own projectId for Explicit Agent)."), opt("path", Str, "Absolute filesystem path for add_allowed_path / remove_allowed_path."), opt("roleSandboxUnrestricted", BoolMap, "Optional map of ConsoleAgentRole (e.g. 'implicit') -> bool overriding workspace sandbox exemption."), opt("roleWriteScopeExtendsSandbox", BoolMap, "Optional map of RoleProfileId (e.g. 'worker') -> bool overriding writeScope sandbox extension."), opt("approvalRouteOverrides", AnyArray, "Optional list of { role, trigger, route, requiresHuman, rationale } approval routing overrides.")]),
+        &[req("action", StrEnum(&["inspect", "update_policy", "add_allowed_path", "remove_allowed_path"]), "Operation to perform on the runtime permission policy table or project allowed-paths registry."), opt("scope", StrEnum(&["global", "project"]), "Target scope: 'global' (CEO only) or 'project' (CEO for any project, Explicit Agent for own project only)."), opt("projectId", Str, "Target projectId when scope='project' (defaults to caller's own projectId for Explicit Agent)."), opt("path", Str, "Absolute filesystem path for add_allowed_path / remove_allowed_path."), opt("roleSandboxUnrestricted", BoolMap, "Optional map of ConsoleAgentRole (e.g. 'implicit') -> bool overriding workspace sandbox exemption."), opt("roleWriteScopeExtendsSandbox", BoolMap, "Optional map of RoleProfileId (e.g. 'worker') -> bool overriding writeScope sandbox extension."), opt("approvalRouteOverrides", ObjArray(APPROVAL_ROUTE_OVERRIDE_PARAMS), "Optional list of { role, trigger, route, requiresHuman, rationale } approval routing overrides.")]),
     kr_exit("task.close", EndTurnWhenSelfTask, R::MGR.or(R::AUDITOR).or(R::DESIGN_BOTH), perm("explicit", "no_live_subtasks", "crates/ha-operators/src/fsm/task_fsm_op.rs:297"),
         "Formally close a completed task (creator/manager/admin only; enforces independent ReviewReceipt gate on coding/debug deliverables when closing as succeeded). Calling task.close on your own task IMMEDIATELY ends the turn. For user-facing Explicit/CEO `outcome=\"succeeded\"` closures, `userReply` is REQUIRED and MUST contain the complete 4-section user-facing report (结论摘要, 执行来龙去脉, 核心结果与证据, 遗留问题与下一步).",
         &[req("taskId", Str, ""), opt("outcome", Str, ""), opt("deliveryOutcome", StrEnum(DELIVERY_OUTCOMES), "Structured delivery outcome (investigated_only | plan_proposed | executed_pending_review | verified_delivered | rejected | handed_off)."), req("summary", Str, "Concise one-sentence executive summary for checkpoint/board ledger."), req("userReply", Str, "REQUIRED when Explicit/CEO closes a user-facing task as `succeeded`. Complete human-facing final delivery posted to Session chat using the 4 fixed sections: ### 结论摘要, ### 执行来龙去脉 (explain delegation/worker/review story), ### 核心结果与证据, ### 遗留问题与下一步.")]),
@@ -1148,7 +1166,7 @@ pub const HTTP_UI_OP_CONTRACT_TABLE: &[HttpUiOpContractRow] = &[
     http_op(
         "design.update_participants",
         "non_running_design_only",
-        &[req("participants", AnyArray, "")],
+        &[req("participants", ObjArray(DESIGN_PARTICIPANT_PARAMS), "")],
     ),
     http_op("memory.approve", "human_only_law", &[]),
     http_op("memory.remove", "human_only_law", &[]),
@@ -1175,7 +1193,7 @@ pub const HTTP_UI_OP_CONTRACT_TABLE: &[HttpUiOpContractRow] = &[
     http_op(
         "approval_inbox.resolve",
         "human_channel_only",
-        &[opt("actor", Str, ""), opt("items", AnyArray, "")],
+        &[opt("actor", Str, ""), opt("items", ObjArray(APPROVAL_INBOX_RESOLVE_ITEM_PARAMS), "")],
     ),
     http_op("patrol.create", "human_ui_only", &[]),
     http_op("patrol.update", "human_ui_only", &[]),
