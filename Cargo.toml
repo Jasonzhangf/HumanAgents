@@ -34,6 +34,7 @@ regex = "1.11"
 routecodex-v3-fsm = { package = "ha-table-binding", path = "crates/routecodex-v3-fsm" }
 axum = { version = "0.8", features = ["json"] }
 tokio-stream = { version = "0.1", features = ["sync"] }
+mimalloc = { version = "0.1", default-features = false }
 
 [profile.dev.package.serde]
 opt-level = 3

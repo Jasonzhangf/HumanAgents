@@ -172,4 +172,69 @@ mod tests {
 
         let _ = fs::remove_dir_all(&dir);
     }
+
+    #[test]
+    fn resolve_last_seq_handles_line_larger_than_4mb_and_truncated_tail() {
+        let dir = std::env::temp_dir().join(format!("ha-store-bigline-{}", Uuid::new_v4().simple()));
+        let store = JsonlStore::new(&dir);
+        let path = store.journal_path("task-big");
+        fs::create_dir_all(path.parent().unwrap()).unwrap();
+        let big_payload = "A".repeat(5 * 1024 * 1024);
+        let mut f = OpenOptions::new().create(true).append(true).open(&path).unwrap();
+        writeln!(
+            f,
+            "{{\"seq\":7,\"ts\":\"2026-12-15T00:00:00.000Z\",\"kind\":\"tool.result\",\"data\":{{\"output\":\"{big_payload}\"}}}}"
+        )
+        .unwrap();
+        // Also append a crash-truncated trailing line that lacks newline
+        write!(f, "{{\"seq\":8,\"kind\":\"broken").unwrap();
+        drop(f);
+
+        let appended = store
+            .append(&path, "task.updated", BTreeMap::from([("progressNote".into(), Value::String("ok".into()))]))
+            .unwrap();
+        assert_eq!(appended.seq, 8);
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn fast_snapshot_rebuild_matches_full_replay_with_non_reducer_meta() {
+        let dir = std::env::temp_dir().join(format!("ha-store-fastfold-{}", Uuid::new_v4().simple()));
+        let store = JsonlStore::new(&dir);
+        let tid = "task-fastfold";
+        let path = store.journal_path(tid);
+        store
+            .cas_task_transition(tid, 0, "task.created", |_, _| {
+                BTreeMap::from([
+                    ("title".into(), Value::String("fast fold".into())),
+                    ("directive".into(), Value::String("verify parity".into())),
+                ])
+            })
+            .unwrap();
+        // Append a non-reducer event carrying large data + scalar metadata fields
+        let tool_data = BTreeMap::from([
+            ("output".into(), Value::String("z".repeat(256 * 1024))),
+            ("ownerEpoch".into(), Value::from(4u64)),
+            ("resumeCheckpointId".into(), Value::String("ckpt-meta-1".into())),
+            ("lastBoardSeq".into(), Value::from(42u64)),
+            ("wakeOnBoard".into(), Value::String(" ALL ".into())),
+        ]);
+        store.append(&path, "tool.result", tool_data).unwrap();
+        let ckpt_data = BTreeMap::from([
+            ("checkpointId".into(), Value::String("ckpt-1".into())),
+            ("outcome".into(), Value::String("succeeded".into())),
+            ("summary".into(), Value::String("done".into())),
+            ("turnCount".into(), Value::from(1u64)),
+        ]);
+        store.append(&path, "checkpoint", ckpt_data).unwrap();
+
+        let fast_snap = store.rebuild_task_snapshot(tid).unwrap();
+        let entries = store.replay(&path);
+        let slow_snap = JsonlStore::task_snapshot_from_entries(tid, &entries).unwrap();
+        assert_eq!(fast_snap, slow_snap);
+        assert_eq!(fast_snap.owner_epoch, 4);
+        assert_eq!(fast_snap.last_board_seq, Some(42));
+        assert_eq!(fast_snap.wake_on_board.as_deref(), Some("all"));
+        let _ = fs::remove_dir_all(&dir);
+    }
 }

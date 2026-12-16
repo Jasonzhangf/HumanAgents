@@ -5,14 +5,162 @@
 use super::{fs_sandbox::text_diff, ToolContext};
 use ha_types::{FileChangeRecord, SandboxConfig};
 use std::{
-    collections::{BTreeMap, BTreeSet},
+    collections::{hash_map::DefaultHasher, BTreeMap, BTreeSet},
     fs,
+    hash::Hasher,
+    io::Read,
     path::{Path, PathBuf},
 };
 
-pub type WorkspaceSnapshot = BTreeMap<PathBuf, Vec<u8>>;
+const SNAPSHOT_STREAM_BUF_BYTES: usize = 64 * 1024;
+const MAX_PREVIEW_FILE_BYTES: u64 = 64 * 1024;
+const MAX_SNAPSHOT_PREVIEW_TOTAL_BYTES: usize = 4 * 1024 * 1024;
 
-/// Captures every regular file inside the write scope of one workspace.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct FileSnapshotEntry {
+    pub len: u64,
+    pub sig: [u64; 2],
+    pub text_preview: Option<String>,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct WorkspaceSnapshot {
+    entries: BTreeMap<PathBuf, FileSnapshotEntry>,
+    preview_bytes: usize,
+}
+
+impl WorkspaceSnapshot {
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    pub fn len(&self) -> usize {
+        self.entries.len()
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.entries.is_empty()
+    }
+
+    pub fn contains_key(&self, path: &Path) -> bool {
+        self.entries.contains_key(path)
+    }
+
+    pub fn keys(&self) -> impl Iterator<Item = &PathBuf> {
+        self.entries.keys()
+    }
+
+    pub fn get(&self, path: &Path) -> Option<&FileSnapshotEntry> {
+        self.entries.get(path)
+    }
+
+    pub fn preview_bytes(&self) -> usize {
+        self.preview_bytes
+    }
+
+    fn insert_entry(&mut self, path: PathBuf, entry: FileSnapshotEntry) {
+        if let Some(ref preview) = entry.text_preview {
+            self.preview_bytes = self.preview_bytes.saturating_add(preview.len());
+        }
+        if let Some(prev) = self.entries.insert(path, entry) {
+            if let Some(ref preview) = prev.text_preview {
+                self.preview_bytes = self.preview_bytes.saturating_sub(preview.len());
+            }
+        }
+    }
+
+    pub fn fingerprint_bytes(bytes: &[u8], allow_preview: bool) -> FileSnapshotEntry {
+        let mut h1 = DefaultHasher::new();
+        let mut h2 = DefaultHasher::new();
+        h1.write(b"ha-snap-v1-a");
+        h2.write(b"ha-snap-v1-b");
+        h1.write(bytes);
+        h2.write(bytes);
+        let len = bytes.len() as u64;
+        h1.write_u64(len);
+        h2.write_u64(len ^ 0x9e37_79b9_7f4a_7c15);
+        let text_preview = if allow_preview && len <= MAX_PREVIEW_FILE_BYTES {
+            std::str::from_utf8(bytes).ok().map(ToString::to_string)
+        } else {
+            None
+        };
+        FileSnapshotEntry {
+            len,
+            sig: [h1.finish(), h2.finish()],
+            text_preview,
+        }
+    }
+
+    #[cfg(test)]
+    pub fn from_bytes<I>(iter: I) -> Self
+    where
+        I: IntoIterator<Item = (PathBuf, Vec<u8>)>,
+    {
+        let mut snap = Self::new();
+        for (path, bytes) in iter {
+            let allow = snap.preview_bytes < MAX_SNAPSHOT_PREVIEW_TOTAL_BYTES;
+            let entry = Self::fingerprint_bytes(&bytes, allow);
+            snap.insert_entry(path, entry);
+        }
+        snap
+    }
+}
+
+fn fingerprint_file(
+    path: &Path,
+    read_buf: &mut Vec<u8>,
+    max_preview_bytes: usize,
+) -> Result<FileSnapshotEntry, String> {
+    let mut file =
+        fs::File::open(path).map_err(|e| format!("snapshot read {}: {e}", path.display()))?;
+    if read_buf.len() < SNAPSHOT_STREAM_BUF_BYTES {
+        read_buf.resize(SNAPSHOT_STREAM_BUF_BYTES, 0);
+    }
+    let meta_len = file.metadata().map(|m| m.len()).unwrap_or(0);
+    let preview_limit = MAX_PREVIEW_FILE_BYTES.min(max_preview_bytes as u64);
+    let mut preview_buf = if preview_limit > 0 && meta_len <= preview_limit {
+        Some(Vec::with_capacity(meta_len as usize))
+    } else {
+        None
+    };
+
+    let mut h1 = DefaultHasher::new();
+    let mut h2 = DefaultHasher::new();
+    h1.write(b"ha-snap-v1-a");
+    h2.write(b"ha-snap-v1-b");
+
+    let mut total_len: u64 = 0;
+    loop {
+        let n = file
+            .read(read_buf.as_mut_slice())
+            .map_err(|e| format!("snapshot read {}: {e}", path.display()))?;
+        if n == 0 {
+            break;
+        }
+        let chunk = &read_buf[..n];
+        h1.write(chunk);
+        h2.write(chunk);
+        total_len = total_len.saturating_add(n as u64);
+        if let Some(ref mut pbuf) = preview_buf {
+            if total_len <= preview_limit {
+                pbuf.extend_from_slice(chunk);
+            } else {
+                preview_buf = None;
+            }
+        }
+    }
+    h1.write_u64(total_len);
+    h2.write_u64(total_len ^ 0x9e37_79b9_7f4a_7c15);
+    let text_preview = preview_buf.and_then(|bytes| String::from_utf8(bytes).ok());
+    Ok(FileSnapshotEntry {
+        len: total_len,
+        sig: [h1.finish(), h2.finish()],
+        text_preview,
+    })
+}
+
+/// Captures streaming content fingerprints (and bounded small-text previews) for every regular
+/// file inside the write scope of one workspace.
 /// Excluded path components come from the shared `delivery_path_included` table.
 pub fn snapshot_workspace(
     root: &Path,
@@ -23,15 +171,26 @@ pub fn snapshot_workspace(
     let scope = super::fs_sandbox::resolve_write_scope(&root, sandbox)?;
     let roots = if scope.restricted.is_empty() { vec![root.clone()] } else { scope.restricted.clone() };
     let mut out = WorkspaceSnapshot::new();
+    let mut read_buf = vec![0u8; SNAPSHOT_STREAM_BUF_BYTES];
     for scan in &roots {
         if roots.iter().any(|other| other != scan && scan.starts_with(other)) { continue; }
         if scope.protected.iter().any(|p| scan.starts_with(p)) { continue; }
         match fs::metadata(scan) {
-            Ok(meta) if meta.is_dir() => visit(&root, scan, &scope.restricted, &scope.protected, &mut out)?,
+            Ok(meta) if meta.is_dir() => visit(
+                &root,
+                scan,
+                &scope.restricted,
+                &scope.protected,
+                &mut read_buf,
+                &mut out,
+            )?,
             Ok(meta) if meta.is_file() => {
                 let name = scan.strip_prefix(&root).unwrap_or(scan);
                 if ha_types::delivery_path_included(name) {
-                    out.insert(name.to_path_buf(), fs::read(scan).map_err(|e| format!("snapshot read {}: {e}", scan.display()))?);
+                    let remaining_preview =
+                        MAX_SNAPSHOT_PREVIEW_TOTAL_BYTES.saturating_sub(out.preview_bytes());
+                    let entry = fingerprint_file(scan, &mut read_buf, remaining_preview)?;
+                    out.insert_entry(name.to_path_buf(), entry);
                 }
             }
             Ok(_) => return Err(format!("snapshot scope is not a regular file or directory: {}", scan.display())),
@@ -51,6 +210,7 @@ fn visit(
     dir: &Path,
     restricted: &[PathBuf],
     protected: &[PathBuf],
+    read_buf: &mut Vec<u8>,
     out: &mut WorkspaceSnapshot,
 ) -> Result<(), String> {
     for entry in
@@ -76,10 +236,12 @@ fn visit(
             .file_type()
             .map_err(|e| format!("snapshot type {}: {e}", p.display()))?;
         if kind.is_dir() {
-            visit(root, &p, restricted, protected, out)?;
+            visit(root, &p, restricted, protected, read_buf, out)?;
         } else if kind.is_file() {
-            let bytes = fs::read(&p).map_err(|e| format!("snapshot read {}: {e}", p.display()))?;
-            out.insert(rel.to_path_buf(), bytes);
+            let remaining_preview =
+                MAX_SNAPSHOT_PREVIEW_TOTAL_BYTES.saturating_sub(out.preview_bytes());
+            let fp = fingerprint_file(&p, read_buf, remaining_preview)?;
+            out.insert_entry(rel.to_path_buf(), fp);
         }
     }
     Ok(())
@@ -121,13 +283,37 @@ pub fn diff_snapshots(
     for path in paths {
         let old = before.get(path);
         let new = after.get(path);
-        if old == new {
+        let unchanged = match (old, new) {
+            (None, None) => true,
+            (Some(a), Some(b)) => a.len == b.len && a.sig == b.sig,
+            _ => false,
+        };
+        if unchanged {
             continue;
         }
         let name = path
             .to_str()
             .ok_or_else(|| format!("snapshot non-UTF8 path: {}", path.display()))?;
-        records.push(byte_record(name, old.map(Vec::as_slice), new.map(Vec::as_slice)));
+        let old_text = match old {
+            None => Some(""),
+            Some(entry) => entry.text_preview.as_deref(),
+        };
+        let new_text = match new {
+            None => Some(""),
+            Some(entry) => entry.text_preview.as_deref(),
+        };
+        let mut record = match (old_text, new_text) {
+            (Some(old_s), Some(new_s)) => text_diff(name, old_s, new_s),
+            _ => FileChangeRecord {
+                path: name.to_string(),
+                added: if new.is_some_and(|e| e.len > 0) { 1 } else { 0 },
+                removed: if old.is_some_and(|e| e.len > 0) { 1 } else { 0 },
+                diff: None,
+                byte_evidence: None,
+            },
+        };
+        record.byte_evidence = Some(ha_types::ByteChangeEvidence { changed: true });
+        records.push(record);
     }
     Ok(records)
 }
@@ -302,8 +488,8 @@ mod tests {
     #[test]
     fn newline_bytes_are_real_changes() {
         for (old, new) in [("alpha\nbeta", "alpha\nbeta\n"), ("alpha\nbeta\n", "alpha\nbeta"), ("alpha\r\nbeta\r\n", "alpha\nbeta\n")] {
-            let before = [(PathBuf::from("a.txt"), old.as_bytes().to_vec())].into_iter().collect();
-            let after = [(PathBuf::from("a.txt"), new.as_bytes().to_vec())].into_iter().collect();
+            let before = WorkspaceSnapshot::from_bytes([(PathBuf::from("a.txt"), old.as_bytes().to_vec())]);
+            let after = WorkspaceSnapshot::from_bytes([(PathBuf::from("a.txt"), new.as_bytes().to_vec())]);
             assert_eq!(diff_snapshots(&before, &after).unwrap().len(), 1, "{old:?} -> {new:?}");
         }
     }
@@ -343,10 +529,90 @@ mod tests {
         };
         let before = snapshot_workspace(&dir, &sandbox).unwrap();
         let after = snapshot_workspace(&dir, &sandbox).unwrap();
+        let entry = before.get(Path::new("blob.bin")).unwrap();
+        assert_eq!(entry.len, 4);
+        assert!(entry.text_preview.is_none());
+        assert!(diff_snapshots(&before, &after).unwrap().is_empty());
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn large_file_change_detected_without_retaining_full_bytes() {
+        let dir = fixture("large-file");
+        let mut payload = vec![b'a'; 128 * 1024];
+        fs::write(dir.join("big.txt"), &payload).unwrap();
+        let sandbox = SandboxConfig {
+            mode: SandboxMode::WorkspaceWrite,
+            ..SandboxConfig::default()
+        };
+        let before = snapshot_workspace(&dir, &sandbox).unwrap();
+        let entry = before.get(Path::new("big.txt")).unwrap();
+        assert_eq!(entry.len, 128 * 1024);
+        assert!(entry.text_preview.is_none());
+
+        payload[64 * 1024] = b'b';
+        fs::write(dir.join("big.txt"), &payload).unwrap();
+        let after = snapshot_workspace(&dir, &sandbox).unwrap();
+        let changes = diff_snapshots(&before, &after).unwrap();
+        assert_eq!(changes.len(), 1);
+        assert_eq!(changes[0].path, "big.txt");
+        assert!(changes[0].diff.is_none());
         assert_eq!(
-            before.get(Path::new("blob.bin")),
-            Some(&vec![0xff, 0xfe, 0x00, 0x01])
+            changes[0].byte_evidence,
+            Some(ha_types::ByteChangeEvidence { changed: true })
         );
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn snapshot_preview_budget_is_hard_capped() {
+        let dir = fixture("preview-cap");
+        let chunk = "x".repeat(32 * 1024);
+        // 160 * 32 KB = 5 MiB > 4 MiB MAX_SNAPSHOT_PREVIEW_TOTAL_BYTES
+        for i in 0..160 {
+            fs::write(dir.join(format!("f-{i:03}.txt")), &chunk).unwrap();
+        }
+        let sandbox = SandboxConfig {
+            mode: SandboxMode::WorkspaceWrite,
+            ..SandboxConfig::default()
+        };
+        let before = snapshot_workspace(&dir, &sandbox).unwrap();
+        assert!(
+            before.preview_bytes() <= MAX_SNAPSHOT_PREVIEW_TOTAL_BYTES,
+            "preview_bytes={} exceeded cap {}",
+            before.preview_bytes(),
+            MAX_SNAPSHOT_PREVIEW_TOTAL_BYTES
+        );
+        // Modify the lexicographically last file (certainly uncached in preview)
+        let mut modified = chunk.into_bytes();
+        modified[100] = b'z';
+        fs::write(dir.join("f-159.txt"), &modified).unwrap();
+        let after = snapshot_workspace(&dir, &sandbox).unwrap();
+        let changes = diff_snapshots(&before, &after).unwrap();
+        assert_eq!(changes.len(), 1);
+        assert_eq!(changes[0].path, "f-159.txt");
+        assert_eq!(
+            changes[0].byte_evidence,
+            Some(ha_types::ByteChangeEvidence { changed: true })
+        );
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn worktrees_directory_is_excluded_from_snapshot() {
+        let dir = fixture("worktrees-excl");
+        fs::create_dir_all(dir.join(".worktrees/branch-a/crates")).unwrap();
+        fs::write(dir.join(".worktrees/branch-a/crates/a.rs"), "pub fn a() {}\n").unwrap();
+        fs::write(dir.join("lib.rs"), "pub fn root() {}\n").unwrap();
+        let sandbox = SandboxConfig {
+            mode: SandboxMode::WorkspaceWrite,
+            ..SandboxConfig::default()
+        };
+        let before = snapshot_workspace(&dir, &sandbox).unwrap();
+        assert!(!before.contains_key(Path::new(".worktrees/branch-a/crates/a.rs")));
+        assert!(before.contains_key(Path::new("lib.rs")));
+        fs::write(dir.join(".worktrees/branch-a/crates/a.rs"), "pub fn b() {}\n").unwrap();
+        let after = snapshot_workspace(&dir, &sandbox).unwrap();
         assert!(diff_snapshots(&before, &after).unwrap().is_empty());
         let _ = fs::remove_dir_all(&dir);
     }

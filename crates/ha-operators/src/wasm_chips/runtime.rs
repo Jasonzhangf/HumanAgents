@@ -20,8 +20,8 @@ pub const ERR_RULE_REFUSED: i64 = -5;
 const INITIAL_INPUT_CAP: u32 = 64 * 1024;
 const INITIAL_OUTPUT_CAP: u32 = 256 * 1024;
 const MAX_OUTPUT_CAP: u32 = 64 * 1024 * 1024;
-const MAX_CACHED_TABLES: usize = 128;
-const MAX_POOL_PER_TABLE: usize = 16;
+const MAX_CACHED_TABLES: usize = 32;
+const MAX_POOL_PER_TABLE: usize = 4;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum WasmChipError {

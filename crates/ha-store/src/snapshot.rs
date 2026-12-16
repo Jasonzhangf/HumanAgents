@@ -3,8 +3,136 @@ use ha_types::{
     CheckpointData, DeliveryOutcome, ImageAttachment, JournalEntry, SubagentRole,
     TaskAuthorityRole, TaskErrorInfo, TaskParticipant, TaskSnapshot, TaskStage, TaskStatus,
 };
+use serde::Deserialize;
 use serde_json::{Map, Value};
+use std::borrow::Cow;
 use std::collections::BTreeMap;
+
+#[derive(Default)]
+struct LightJournalDataMeta {
+    owner_epoch: Option<u64>,
+    resume_checkpoint_id: Option<String>,
+    last_board_seq: Option<u64>,
+    wake_on_board: Option<String>,
+}
+
+fn de_lenient_u64<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Option<u64>, D::Error> {
+    struct Vis;
+    impl<'de> serde::de::Visitor<'de> for Vis {
+        type Value = Option<u64>;
+        fn expecting(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result {
+            f.write_str("any json value")
+        }
+        fn visit_u64<E>(self, v: u64) -> Result<Self::Value, E> {
+            Ok(Some(v))
+        }
+        fn visit_i64<E>(self, v: i64) -> Result<Self::Value, E> {
+            Ok(u64::try_from(v).ok())
+        }
+        fn visit_none<E>(self) -> Result<Self::Value, E> {
+            Ok(None)
+        }
+        fn visit_unit<E>(self) -> Result<Self::Value, E> {
+            Ok(None)
+        }
+        fn visit_bool<E>(self, _: bool) -> Result<Self::Value, E> {
+            Ok(None)
+        }
+        fn visit_f64<E>(self, _: f64) -> Result<Self::Value, E> {
+            Ok(None)
+        }
+        fn visit_str<E>(self, _: &str) -> Result<Self::Value, E> {
+            Ok(None)
+        }
+        fn visit_seq<A: serde::de::SeqAccess<'de>>(self, mut seq: A) -> Result<Self::Value, A::Error> {
+            while seq.next_element::<serde::de::IgnoredAny>()?.is_some() {}
+            Ok(None)
+        }
+        fn visit_map<A: serde::de::MapAccess<'de>>(self, mut map: A) -> Result<Self::Value, A::Error> {
+            while map.next_entry::<serde::de::IgnoredAny, serde::de::IgnoredAny>()?.is_some() {}
+            Ok(None)
+        }
+    }
+    d.deserialize_any(Vis)
+}
+
+fn de_lenient_string<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Option<String>, D::Error> {
+    struct Vis;
+    impl<'de> serde::de::Visitor<'de> for Vis {
+        type Value = Option<String>;
+        fn expecting(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result {
+            f.write_str("any json value")
+        }
+        fn visit_str<E>(self, v: &str) -> Result<Self::Value, E> {
+            Ok(Some(v.to_string()))
+        }
+        fn visit_string<E>(self, v: String) -> Result<Self::Value, E> {
+            Ok(Some(v))
+        }
+        fn visit_none<E>(self) -> Result<Self::Value, E> {
+            Ok(None)
+        }
+        fn visit_unit<E>(self) -> Result<Self::Value, E> {
+            Ok(None)
+        }
+        fn visit_bool<E>(self, _: bool) -> Result<Self::Value, E> {
+            Ok(None)
+        }
+        fn visit_i64<E>(self, _: i64) -> Result<Self::Value, E> {
+            Ok(None)
+        }
+        fn visit_u64<E>(self, _: u64) -> Result<Self::Value, E> {
+            Ok(None)
+        }
+        fn visit_f64<E>(self, _: f64) -> Result<Self::Value, E> {
+            Ok(None)
+        }
+        fn visit_seq<A: serde::de::SeqAccess<'de>>(self, mut seq: A) -> Result<Self::Value, A::Error> {
+            while seq.next_element::<serde::de::IgnoredAny>()?.is_some() {}
+            Ok(None)
+        }
+        fn visit_map<A: serde::de::MapAccess<'de>>(self, mut map: A) -> Result<Self::Value, A::Error> {
+            while map.next_entry::<serde::de::IgnoredAny, serde::de::IgnoredAny>()?.is_some() {}
+            Ok(None)
+        }
+    }
+    d.deserialize_any(Vis)
+}
+
+impl<'de> Deserialize<'de> for LightJournalDataMeta {
+    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        #[derive(Deserialize)]
+        #[serde(rename_all = "camelCase")]
+        struct Helper {
+            #[serde(default, deserialize_with = "de_lenient_u64")]
+            owner_epoch: Option<u64>,
+            #[serde(default, deserialize_with = "de_lenient_string")]
+            resume_checkpoint_id: Option<String>,
+            #[serde(default, deserialize_with = "de_lenient_u64")]
+            last_board_seq: Option<u64>,
+            #[serde(default, deserialize_with = "de_lenient_string")]
+            wake_on_board: Option<String>,
+        }
+        let h = Helper::deserialize(deserializer)?;
+        Ok(Self {
+            owner_epoch: h.owner_epoch,
+            resume_checkpoint_id: h.resume_checkpoint_id,
+            last_board_seq: h.last_board_seq,
+            wake_on_board: h.wake_on_board,
+        })
+    }
+}
+
+#[derive(Deserialize)]
+struct LightJournalLine<'a> {
+    #[allow(dead_code)]
+    seq: u64,
+    #[serde(borrow)]
+    ts: Cow<'a, str>,
+    #[serde(borrow)]
+    kind: Cow<'a, str>,
+    data: LightJournalDataMeta,
+}
 
 struct TaskSnapshotAcc {
     has_any: bool,
@@ -94,39 +222,88 @@ impl TaskSnapshotAcc {
         }
     }
 
-    fn apply_entry(&mut self, entry: &JournalEntry) {
+    fn apply_common_meta(
+        &mut self,
+        ts: &str,
+        owner_epoch: Option<u64>,
+        resume_checkpoint_id: Option<&str>,
+        last_board_seq: Option<u64>,
+        wake_on_board: Option<&str>,
+    ) {
         if !self.has_any {
             self.has_any = true;
-            self.snap.created_at = entry.ts.clone();
+            self.snap.created_at = ts.to_string();
         }
-        self.snap.updated_at = entry.ts.clone();
-        let d = &entry.data;
-        if let Some(ep) = d.get("ownerEpoch").and_then(Value::as_u64) {
+        self.snap.updated_at.clear();
+        self.snap.updated_at.push_str(ts);
+        if let Some(ep) = owner_epoch {
             if ep >= self.snap.owner_epoch {
                 self.snap.owner_epoch = ep;
             }
         }
-        if let Some(rcid) = str_field(d, "resumeCheckpointId").filter(|s| !s.is_empty()) {
-            self.snap.resume_checkpoint_id = Some(rcid);
+        if let Some(rcid) = resume_checkpoint_id.filter(|s| !s.is_empty()) {
+            self.snap.resume_checkpoint_id = Some(rcid.to_string());
         }
-        if let Some(bseq) = d.get("lastBoardSeq").and_then(Value::as_u64) {
+        if let Some(bseq) = last_board_seq {
             self.snap.last_board_seq = Some(
                 self.snap
                     .last_board_seq
                     .map_or(bseq, |prev| prev.max(bseq)),
             );
         }
-        if let Some(wake_on) = str_field(d, "wakeOnBoard")
+        if let Some(wake_on) = wake_on_board
             .map(|s| s.trim().to_ascii_lowercase())
             .filter(|s| !s.is_empty())
         {
             self.snap.wake_on_board = Some(wake_on);
         }
+    }
+
+    fn apply_light_meta(&mut self, meta: &LightJournalLine<'_>) {
+        self.apply_common_meta(
+            meta.ts.as_ref(),
+            meta.data.owner_epoch,
+            meta.data.resume_checkpoint_id.as_deref(),
+            meta.data.last_board_seq,
+            meta.data.wake_on_board.as_deref(),
+        );
+    }
+
+    fn apply_entry(&mut self, entry: &JournalEntry) {
+        let d = &entry.data;
+        self.apply_common_meta(
+            &entry.ts,
+            d.get("ownerEpoch").and_then(Value::as_u64),
+            d.get("resumeCheckpointId").and_then(Value::as_str),
+            d.get("lastBoardSeq").and_then(Value::as_u64),
+            d.get("wakeOnBoard").and_then(Value::as_str),
+        );
         if let Some(row) = TASK_JOURNAL_REDUCER_TABLE
             .iter()
             .find(|r| r.kind == entry.kind.as_str())
         {
             (row.apply)(self, entry);
+        }
+    }
+
+    fn apply_entry_owned(&mut self, mut entry: JournalEntry) {
+        if matches!(entry.kind.as_str(), "checkpoint" | "review.receipt") {
+            let d = &entry.data;
+            self.apply_common_meta(
+                &entry.ts,
+                d.get("ownerEpoch").and_then(Value::as_u64),
+                d.get("resumeCheckpointId").and_then(Value::as_str),
+                d.get("lastBoardSeq").and_then(Value::as_u64),
+                d.get("wakeOnBoard").and_then(Value::as_str),
+            );
+            let data = std::mem::take(&mut entry.data);
+            if entry.kind == "checkpoint" {
+                reduce_checkpoint_from_map(self, &entry.ts, data);
+            } else {
+                reduce_review_receipt_from_map(self, data);
+            }
+        } else {
+            self.apply_entry(&entry);
         }
     }
 
@@ -785,9 +962,22 @@ fn checkpoint_effect(s: &TaskSnapshot, result: Option<TaskStatus>) -> Checkpoint
 }
 
 fn reduce_checkpoint(acc: &mut TaskSnapshotAcc, entry: &JournalEntry) {
-    let d = &entry.data;
+    reduce_checkpoint_from_map(acc, &entry.ts, entry.data.clone());
+}
+
+fn reduce_checkpoint_from_map(
+    acc: &mut TaskSnapshotAcc,
+    entry_ts: &str,
+    d: BTreeMap<String, Value>,
+) {
+    use ha_types::DeliveryPolicyVersion;
     let s = &mut acc.snap;
-    let obj = Value::Object(d.iter().map(|(k, v)| (k.clone(), v.clone())).collect::<Map<_, _>>());
+    let delivery_outcome_str = str_field(&d, "deliveryOutcome");
+    let task_status_override = d
+        .get("taskStatus")
+        .and_then(|v| serde_json::from_value(v.clone()).ok());
+    let version = DeliveryPolicyVersion::decode(d.get(DeliveryPolicyVersion::KEY));
+    let obj = Value::Object(d.into_iter().collect::<Map<_, _>>());
     let Ok(mut ckpt) = serde_json::from_value::<CheckpointData>(obj) else {
         return;
     };
@@ -805,8 +995,10 @@ fn reduce_checkpoint(acc: &mut TaskSnapshotAcc, entry: &JournalEntry) {
             if status == TaskStatus::ReadyForReview {
                 s.stage = Some(TaskStage::ReadyForReview);
             }
-            if let Some(delivery) = str_field(d, "deliveryOutcome")
-                .and_then(|raw| DeliveryOutcome::parse_loose(&raw)) {
+            if let Some(delivery) = delivery_outcome_str
+                .as_deref()
+                .and_then(DeliveryOutcome::parse_loose)
+            {
                 s.delivery_outcome = Some(delivery);
             }
         }
@@ -820,7 +1012,7 @@ fn reduce_checkpoint(acc: &mut TaskSnapshotAcc, entry: &JournalEntry) {
         s.turn_count = s.turn_count.max(ckpt.turn_count);
     }
     if ckpt.created_at.trim().is_empty() {
-        ckpt.created_at = entry.ts.clone();
+        ckpt.created_at = entry_ts.to_string();
     }
     if ckpt.title.trim().is_empty() {
         let src = ckpt
@@ -848,10 +1040,7 @@ fn reduce_checkpoint(acc: &mut TaskSnapshotAcc, entry: &JournalEntry) {
             .unwrap_or(&ckpt.summary)
             .to_string();
     }
-    if let Some(status) = d
-        .get("taskStatus")
-        .and_then(|v| serde_json::from_value(v.clone()).ok())
-    {
+    if let Some(status) = task_status_override {
         s.status = status;
         s.manager_rejection_reason = None;
         if status == TaskStatus::ReadyForReview {
@@ -860,8 +1049,6 @@ fn reduce_checkpoint(acc: &mut TaskSnapshotAcc, entry: &JournalEntry) {
     }
     // The policy version travels with the checkpoint that produced the bytes, so replay
     // never guesses which verification rule applied to this entry.
-    use ha_types::DeliveryPolicyVersion;
-    let version = DeliveryPolicyVersion::decode(d.get(DeliveryPolicyVersion::KEY));
     if let Some(changes) = ckpt
         .compressed
         .as_ref()
@@ -969,13 +1156,11 @@ fn reduce_closed(acc: &mut TaskSnapshotAcc, entry: &JournalEntry) {
 }
 
 fn reduce_review_receipt(acc: &mut TaskSnapshotAcc, entry: &JournalEntry) {
-    let obj = Value::Object(
-        entry
-            .data
-            .iter()
-            .map(|(k, v)| (k.clone(), v.clone()))
-            .collect::<Map<_, _>>(),
-    );
+    reduce_review_receipt_from_map(acc, entry.data.clone());
+}
+
+fn reduce_review_receipt_from_map(acc: &mut TaskSnapshotAcc, data: BTreeMap<String, Value>) {
+    let obj = Value::Object(data.into_iter().collect::<Map<_, _>>());
     if let Ok(rec) = serde_json::from_value::<ha_types::ReviewReceipt>(obj) {
         acc.snap.review_receipts.push(rec);
     }
@@ -1088,11 +1273,20 @@ impl JsonlStore {
         &self,
         task_id: &str,
     ) -> Option<(TaskSnapshot, Option<String>, Option<String>)> {
-        let acc = self.replay_fold(
-            &self.journal_path(task_id),
-            TaskSnapshotAcc::new(task_id),
-            |state, entry| state.apply_entry(&entry),
-        );
+        let mut acc = TaskSnapshotAcc::new(task_id);
+        self.replay_jsonl_lines(&self.journal_path(task_id), |trimmed| {
+            let light = serde_json::from_str::<LightJournalLine<'_>>(trimmed)?;
+            if TASK_JOURNAL_REDUCER_TABLE
+                .iter()
+                .any(|r| r.kind == light.kind.as_ref())
+            {
+                let entry = serde_json::from_str::<JournalEntry>(trimmed)?;
+                acc.apply_entry_owned(entry);
+            } else {
+                acc.apply_light_meta(&light);
+            }
+            Ok(())
+        });
         acc.into_output()
     }
 }

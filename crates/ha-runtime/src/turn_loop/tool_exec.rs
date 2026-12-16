@@ -46,6 +46,91 @@ pub(crate) struct ReducedToolRecord {
     pub needs_spill: bool,
 }
 
+const MAX_TRACE_TOOL_OUTPUT_CHARS: usize = 64 * 1024;
+pub(crate) const MAX_PERSISTED_FILE_CHANGES: usize = 64;
+const MAX_PERSISTED_FILE_CHANGES_WITH_DIFF: usize = 16;
+const MAX_PERSISTED_FILE_CHANGE_DIFF_CHARS: usize = 4_000;
+
+fn clip_chars(text: &str, max_chars: usize, suffix: &str) -> (String, bool) {
+    if text.chars().count() <= max_chars {
+        return (text.to_string(), false);
+    }
+    let mut cut: String = text.chars().take(max_chars).collect();
+    cut.push_str(suffix);
+    (cut, true)
+}
+
+fn clip_diff_chars(diff: Option<&str>, max_chars: usize) -> Option<String> {
+    diff.map(|d| clip_chars(d, max_chars, "\n... (diff truncated)").0)
+}
+
+pub(crate) fn bound_file_changes_for_persistence(
+    changes: &[FileChangeRecord],
+) -> Vec<FileChangeRecord> {
+    if changes.is_empty() {
+        return Vec::new();
+    }
+    let mut by_path: BTreeMap<String, FileChangeRecord> = BTreeMap::new();
+    let mut order: Vec<String> = Vec::new();
+    for rec in changes {
+        if let Some(existing) = by_path.get_mut(&rec.path) {
+            let proved_before = existing
+                .byte_evidence
+                .as_ref()
+                .is_some_and(|e| e.proves_change());
+            let mut next = rec.clone();
+            if proved_before && !next.byte_evidence.as_ref().is_some_and(|e| e.proves_change()) {
+                next.byte_evidence = existing.byte_evidence.clone();
+            }
+            *existing = next;
+        } else {
+            order.push(rec.path.clone());
+            by_path.insert(rec.path.clone(), rec.clone());
+        }
+    }
+    let mut proving = Vec::new();
+    let mut others = Vec::new();
+    for path in order {
+        if let Some(rec) = by_path.remove(&path) {
+            let is_proving = ha_types::file_changes_prove_delivery(
+                std::slice::from_ref(&rec),
+                ha_types::DeliveryPolicyVersion::Current,
+            );
+            if is_proving {
+                proving.push(rec);
+            } else {
+                others.push(rec);
+            }
+        }
+    }
+    let mut out = Vec::with_capacity((proving.len() + others.len()).min(MAX_PERSISTED_FILE_CHANGES));
+    for (idx, mut rec) in proving
+        .into_iter()
+        .chain(others)
+        .take(MAX_PERSISTED_FILE_CHANGES)
+        .enumerate()
+    {
+        rec.diff = if idx < MAX_PERSISTED_FILE_CHANGES_WITH_DIFF {
+            clip_diff_chars(rec.diff.as_deref(), MAX_PERSISTED_FILE_CHANGE_DIFF_CHARS)
+        } else {
+            None
+        };
+        out.push(rec);
+    }
+    out
+}
+
+pub(crate) fn merge_bounded_turn_file_changes(
+    dst: &mut Vec<FileChangeRecord>,
+    incoming: &[FileChangeRecord],
+) {
+    if incoming.is_empty() {
+        return;
+    }
+    dst.extend(incoming.iter().cloned());
+    *dst = bound_file_changes_for_persistence(dst);
+}
+
 pub(crate) fn reduce_single_tool_result(
     call: &ToolCall,
     tr: &ha_types::ToolResult,
@@ -54,7 +139,6 @@ pub(crate) fn reduce_single_tool_result(
     trace_path_display: &str,
 ) -> ReducedToolRecord {
     const MAX_JOURNAL_TOOL_CHARS: usize = 2048;
-    const MAX_JOURNAL_DIFF_CHARS: usize = 6000;
     const MAX_TOOL_MODEL_CHARS: usize = 24_000;
 
     let parsed_shell = tr
@@ -95,20 +179,48 @@ pub(crate) fn reduce_single_tool_result(
         None
     };
 
+    let bounded_semantic = tr.semantic.as_ref().map(|sem| {
+        let mut cloned = sem.clone();
+        cloned.file_changes = bound_file_changes_for_persistence(&sem.file_changes);
+        cloned.diff = cloned
+            .file_changes
+            .first()
+            .and_then(|fc| fc.diff.clone())
+            .or_else(|| clip_diff_chars(sem.diff.as_deref(), MAX_PERSISTED_FILE_CHANGE_DIFF_CHARS));
+        cloned
+    });
+    let (bounded_trace_output, trace_output_truncated) = clip_chars(
+        &tr.output,
+        MAX_TRACE_TOOL_OUTPUT_CHARS,
+        "\n... [trace output truncated at 64K chars]",
+    );
+
     let mut trace_entry = BTreeMap::new();
     trace_entry.insert("callId".into(), Value::String(tr.call_id.clone()));
     trace_entry.insert("name".into(), Value::String(tr.name.clone()));
     trace_entry.insert("ok".into(), Value::Bool(tr.ok));
     trace_entry.insert("durationMs".into(), Value::from(duration_ms as u64));
-    trace_entry.insert("output".into(), Value::String(tr.output.clone()));
-    if let Some(ref sem) = tr.semantic {
+    trace_entry.insert("output".into(), Value::String(bounded_trace_output));
+    if trace_output_truncated {
+        trace_entry.insert("outputTruncated".into(), Value::Bool(true));
+        trace_entry.insert("originalOutputBytes".into(), Value::from(tr.output.len() as u64));
+    }
+    if let Some(ref sem) = bounded_semantic {
         trace_entry.insert("semantic".into(), json!(sem));
     }
     if let Some(ref sh) = parsed_shell {
         trace_entry.insert("shellTool".into(), json!(sh));
     }
-    if let Some(fc) = tr.semantic.as_ref().and_then(|s| s.file_changes.first()) {
-        trace_entry.insert("fileChange".into(), json!(fc));
+    if let Some(fc) = bounded_semantic.as_ref().and_then(|s| s.file_changes.first()) {
+        trace_entry.insert(
+            "fileChange".into(),
+            json!({
+                "path": fc.path,
+                "added": fc.added,
+                "removed": fc.removed,
+                "diff": fc.diff,
+            }),
+        );
     }
     if let Some(ref ri) = read_info {
         trace_entry.insert("readInfo".into(), ri.clone());
@@ -120,28 +232,20 @@ pub(crate) fn reduce_single_tool_result(
     journal_entry.insert("name".into(), Value::String(tr.name.clone()));
     journal_entry.insert("ok".into(), Value::Bool(tr.ok));
     journal_entry.insert("durationMs".into(), Value::from(duration_ms as u64));
-    if let Some(ref sem) = tr.semantic {
+    if let Some(ref sem) = bounded_semantic {
         journal_entry.insert("semantic".into(), json!(sem));
     }
     if let Some(ref sh) = parsed_shell {
         journal_entry.insert("shellTool".into(), json!(sh));
     }
-    if let Some(fc) = tr.semantic.as_ref().and_then(|s| s.file_changes.first()) {
-        let bounded_diff = fc.diff.as_ref().map(|d| {
-            if d.chars().count() > MAX_JOURNAL_DIFF_CHARS {
-                let cut: String = d.chars().take(MAX_JOURNAL_DIFF_CHARS).collect();
-                format!("{cut}\n... (diff truncated)")
-            } else {
-                d.clone()
-            }
-        });
+    if let Some(fc) = bounded_semantic.as_ref().and_then(|s| s.file_changes.first()) {
         journal_entry.insert(
             "fileChange".into(),
             json!({
                 "path": fc.path,
                 "added": fc.added,
                 "removed": fc.removed,
-                "diff": bounded_diff,
+                "diff": fc.diff,
             }),
         );
     }
@@ -543,7 +647,7 @@ impl KernelRuntime {
                 Some(&done_label),
             );
             if let Some(semantic) = tr.semantic.as_ref() {
-                state.turn_file_changes.extend(semantic.file_changes.iter().cloned());
+                merge_bounded_turn_file_changes(&mut state.turn_file_changes, &semantic.file_changes);
             }
             state.turn_tool_trace.push(reduced.trace_label);
             if !turn_ended {
@@ -1977,5 +2081,96 @@ mod tests {
         assert_eq!(parsed["data"]["taskId"], "task-sse-1");
         assert_eq!(parsed["data"]["callId"], "call-sse-1");
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn reduce_single_tool_result_bounds_trace_output_and_preserves_delivery_proving_changes() {
+        let big_output = "x".repeat(200 * 1024);
+        let big_diff = "d".repeat(12_000);
+        let mut changes = Vec::new();
+        for i in 0..199 {
+            changes.push(ha_types::FileChangeRecord {
+                path: format!("target/gen-{i}.txt"),
+                added: 1,
+                removed: 0,
+                diff: Some(big_diff.clone()),
+                byte_evidence: Some(ha_types::ByteChangeEvidence { changed: true }),
+            });
+        }
+        changes.push(ha_types::FileChangeRecord {
+            path: "crates/ha-types/src/lib.rs".into(),
+            added: 2,
+            removed: 1,
+            diff: Some(big_diff.clone()),
+            byte_evidence: Some(ha_types::ByteChangeEvidence { changed: true }),
+        });
+        let call = ToolCall {
+            call_id: "call-bound-1".into(),
+            name: "exec_command".into(),
+            arguments: BTreeMap::new(),
+        };
+        let tr = ha_types::ToolResult {
+            call_id: "call-bound-1".into(),
+            name: "exec_command".into(),
+            ok: true,
+            output: big_output,
+            semantic: Some(ha_types::ToolSemantic {
+                category: "shell".into(),
+                title: "exec_command".into(),
+                action: None,
+                status: "ok".into(),
+                summary: None,
+                diff: Some(big_diff.clone()),
+                file_changes: changes,
+                permission_blocked: false,
+                blocked_capability: None,
+                shell_tool: None,
+            }),
+        };
+        let reduced = reduce_single_tool_result(&call, &tr, 10, &json!({}), "trace.jsonl");
+        let trace_out = reduced.trace_entry.get("output").and_then(Value::as_str).unwrap();
+        assert!(trace_out.chars().count() < 70_000);
+        assert_eq!(reduced.trace_entry.get("outputTruncated"), Some(&Value::Bool(true)));
+        assert_eq!(
+            reduced.trace_entry.get("originalOutputBytes"),
+            Some(&Value::from(200 * 1024))
+        );
+
+        let sem_changes = reduced
+            .journal_entry
+            .get("semantic")
+            .and_then(|v| v.get("fileChanges"))
+            .and_then(Value::as_array)
+            .unwrap();
+        assert_eq!(sem_changes.len(), MAX_PERSISTED_FILE_CHANGES);
+        assert_eq!(
+            sem_changes[0].get("path").and_then(Value::as_str),
+            Some("crates/ha-types/src/lib.rs"),
+            "delivery-proving admitted path must be prioritized first"
+        );
+        let first_diff = sem_changes[0].get("diff").and_then(Value::as_str).unwrap();
+        assert!(first_diff.chars().count() <= MAX_PERSISTED_FILE_CHANGE_DIFF_CHARS + 32);
+        for surface in ["journal_entry", "trace_entry"] {
+            let entry = if surface == "journal_entry" {
+                &reduced.journal_entry
+            } else {
+                &reduced.trace_entry
+            };
+            let sem_diff = entry
+                .get("semantic")
+                .and_then(|v| v.get("diff"))
+                .and_then(Value::as_str)
+                .unwrap();
+            assert_eq!(
+                sem_diff, first_diff,
+                "{surface} semantic.diff must stay bounded and synchronized with prioritized first change"
+            );
+        }
+        assert!(
+            sem_changes[MAX_PERSISTED_FILE_CHANGES_WITH_DIFF]
+                .get("diff")
+                .is_none(),
+            "diffs beyond MAX_PERSISTED_FILE_CHANGES_WITH_DIFF must be stripped"
+        );
     }
 }

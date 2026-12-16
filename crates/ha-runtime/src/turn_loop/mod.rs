@@ -26,7 +26,7 @@ use tokio::sync::watch;
 mod context;
 mod finalize;
 mod stream;
-mod tool_exec;
+pub(crate) mod tool_exec;
 
 pub use context::AgentDebugContextProjection;
 pub(crate) use context::task_input_spec;

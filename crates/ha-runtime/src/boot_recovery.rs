@@ -21,24 +21,23 @@ impl KernelRuntime {
     /// `task.reopened`) strictly AFTER its latest `turn.end` / `task.closed` / `task.completed` /
     /// `task.failed` / `task.stopped`, meaning the turn was cut off mid-flight before finishing.
     pub(crate) fn has_unfinished_inbound_turn(&self, tid: &str) -> bool {
-        let entries = self.store.replay(&self.store.journal_path(tid));
-        let mut last_inbound_seq: u64 = 0;
-        let mut last_finished_seq: u64 = 0;
-        for e in entries {
-            match e.kind.as_str() {
+        let (last_inbound_seq, last_finished_seq) = self.store.replay_fold(
+            &self.store.journal_path(tid),
+            (0u64, 0u64),
+            |(last_in, last_fin), e| match e.kind.as_str() {
                 "task.input" | "task.created" | "task.reopened" => {
-                    if e.seq > last_inbound_seq {
-                        last_inbound_seq = e.seq;
+                    if e.seq > *last_in {
+                        *last_in = e.seq;
                     }
                 }
                 "turn.end" | "task.closed" | "task.completed" | "task.failed" | "task.stopped" => {
-                    if e.seq > last_finished_seq {
-                        last_finished_seq = e.seq;
+                    if e.seq > *last_fin {
+                        *last_fin = e.seq;
                     }
                 }
                 _ => {}
-            }
-        }
+            },
+        );
         last_inbound_seq > last_finished_seq
     }
 

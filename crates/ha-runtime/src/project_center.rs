@@ -253,17 +253,18 @@ impl KernelRuntime {
             && eligible_for_journal_fallback
         {
             self.store
-                .replay(&journal_path)
-                .into_iter()
-                .rev()
-                .filter(|e| e.kind == "model.text")
-                .find_map(|e| {
-                    e.data
-                        .get("text")
-                        .and_then(Value::as_str)
-                        .map(str::trim)
-                        .filter(|s| !s.is_empty())
-                        .map(ToString::to_string)
+                .replay_fold(&journal_path, None::<String>, |latest, e| {
+                    if e.kind == "model.text" {
+                        if let Some(txt) = e
+                            .data
+                            .get("text")
+                            .and_then(Value::as_str)
+                            .map(str::trim)
+                            .filter(|s| !s.is_empty())
+                        {
+                            *latest = Some(txt.to_string());
+                        }
+                    }
                 })
         } else {
             None

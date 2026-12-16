@@ -85,21 +85,19 @@ impl JsonlStore {
         out
     }
 
-    /// Streaming, crash-tolerant fold over a JSONL journal file.
-    /// Uses a single reused line buffer (`BufReader`) so large journals never allocate
-    /// a whole-file `String` or intermediate `Vec<JournalEntry>`.
-    /// Skips any truncated trailing line from an unclean shutdown while logging mid-file corruption.
-    pub fn replay_fold<T, F>(&self, file_path: &Path, mut acc: T, mut f: F) -> T
+    /// Streaming line reader for JSONL files that skips a truncated trailing line from an unclean
+    /// shutdown while logging mid-file corruption, and drops oversized line buffers between rows.
+    pub(crate) fn replay_jsonl_lines<F>(&self, file_path: &Path, mut f: F)
     where
-        F: FnMut(&mut T, JournalEntry),
+        F: FnMut(&str) -> Result<(), serde_json::Error>,
     {
         use std::io::BufRead;
         let file = match fs::File::open(file_path) {
             Ok(f) => f,
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => return acc,
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => return,
             Err(e) => {
                 eprintln!("[ha-store] replay I/O error reading {}: {e}", file_path.display());
-                return acc;
+                return;
             }
         };
         let mut reader = std::io::BufReader::with_capacity(64 * 1024, file);
@@ -113,21 +111,20 @@ impl JsonlStore {
                 Ok(_) => {
                     line_no += 1;
                     let trimmed = line.trim();
-                    if trimmed.is_empty() {
-                        continue;
-                    }
-                    if let Some((err_line, err)) = pending_err.take() {
-                        eprintln!(
-                            "[ha-store] corrupt mid-file JSONL line {}:{} skipped: {err}",
-                            file_path.display(),
-                            err_line
-                        );
-                    }
-                    match serde_json::from_str::<JournalEntry>(trimmed) {
-                        Ok(entry) => f(&mut acc, entry),
-                        Err(e) => {
+                    if !trimmed.is_empty() {
+                        if let Some((err_line, err)) = pending_err.take() {
+                            eprintln!(
+                                "[ha-store] corrupt mid-file JSONL line {}:{} skipped: {err}",
+                                file_path.display(),
+                                err_line
+                            );
+                        }
+                        if let Err(e) = f(trimmed) {
                             pending_err = Some((line_no, e));
                         }
+                    }
+                    if line.capacity() > 1024 * 1024 {
+                        line = String::new();
                     }
                 }
                 Err(e) => {
@@ -136,6 +133,21 @@ impl JsonlStore {
                 }
             }
         }
+    }
+
+    /// Streaming, crash-tolerant fold over a JSONL journal file.
+    /// Uses a single reused line buffer (`BufReader`) so large journals never allocate
+    /// a whole-file `String` or intermediate `Vec<JournalEntry>`.
+    /// Skips any truncated trailing line from an unclean shutdown while logging mid-file corruption.
+    pub fn replay_fold<T, F>(&self, file_path: &Path, mut acc: T, mut f: F) -> T
+    where
+        F: FnMut(&mut T, JournalEntry),
+    {
+        self.replay_jsonl_lines(file_path, |trimmed| {
+            let entry = serde_json::from_str::<JournalEntry>(trimmed)?;
+            f(&mut acc, entry);
+            Ok(())
+        });
         acc
     }
 
@@ -212,17 +224,97 @@ impl JsonlStore {
     }
 
     fn resolve_last_seq_cold(&self, file_path: &Path) -> u64 {
-        for window in [64 * 1024u64, 512 * 1024, 4 * 1024 * 1024] {
-            let tail = self.replay_tail(file_path, 1, window);
-            if let Some(last) = tail.last() {
-                return last.seq;
-            }
-            let file_len = fs::metadata(file_path).map(|m| m.len()).unwrap_or(0);
-            if file_len <= window {
-                return 0;
+        use std::io::{Read, Seek, SeekFrom};
+
+        #[derive(serde::Deserialize)]
+        struct SeqOnly {
+            seq: u64,
+        }
+
+        struct BoundedReader<R> {
+            inner: R,
+            remaining: u64,
+        }
+
+        impl<R: Read> Read for BoundedReader<R> {
+            fn read(&mut self, dst: &mut [u8]) -> std::io::Result<usize> {
+                if self.remaining == 0 || dst.is_empty() {
+                    return Ok(0);
+                }
+                let max = (dst.len() as u64).min(self.remaining) as usize;
+                let n = self.inner.read(&mut dst[..max])?;
+                self.remaining = self.remaining.saturating_sub(n as u64);
+                Ok(n)
             }
         }
-        self.replay(file_path).last().map(|e| e.seq).unwrap_or(0)
+
+        fn skip_trailing_ws(
+            file: &mut fs::File,
+            mut end: u64,
+            buf: &mut [u8],
+        ) -> std::io::Result<u64> {
+            while end > 0 {
+                let start = end.saturating_sub(buf.len() as u64);
+                let len = (end - start) as usize;
+                file.seek(SeekFrom::Start(start))?;
+                file.read_exact(&mut buf[..len])?;
+                if let Some(pos) = buf[..len].iter().rposition(|b| !b.is_ascii_whitespace()) {
+                    return Ok(start + pos as u64 + 1);
+                }
+                end = start;
+            }
+            Ok(0)
+        }
+
+        fn find_line_start(
+            file: &mut fs::File,
+            line_end: u64,
+            buf: &mut [u8],
+        ) -> std::io::Result<u64> {
+            let mut pos = line_end;
+            while pos > 0 {
+                let start = pos.saturating_sub(buf.len() as u64);
+                let len = (pos - start) as usize;
+                file.seek(SeekFrom::Start(start))?;
+                file.read_exact(&mut buf[..len])?;
+                if let Some(nl_idx) = buf[..len].iter().rposition(|&b| b == b'\n') {
+                    return Ok(start + nl_idx as u64 + 1);
+                }
+                pos = start;
+            }
+            Ok(0)
+        }
+
+        let Ok(mut file) = fs::File::open(file_path) else {
+            return 0;
+        };
+        let mut end = file.metadata().map(|m| m.len()).unwrap_or(0);
+        let mut scan_buf = [0u8; 64 * 1024];
+        while end > 0 {
+            let Ok(line_end) = skip_trailing_ws(&mut file, end, &mut scan_buf) else {
+                return 0;
+            };
+            if line_end == 0 {
+                return 0;
+            }
+            let Ok(line_start) = find_line_start(&mut file, line_end, &mut scan_buf) else {
+                return 0;
+            };
+            if file.seek(SeekFrom::Start(line_start)).is_ok() {
+                let reader = std::io::BufReader::with_capacity(
+                    64 * 1024,
+                    BoundedReader {
+                        inner: &mut file,
+                        remaining: line_end - line_start,
+                    },
+                );
+                if let Ok(parsed) = serde_json::from_reader::<_, SeqOnly>(reader) {
+                    return parsed.seq;
+                }
+            }
+            end = line_start;
+        }
+        0
     }
 
     fn ensure_trailing_newline_if_needed(file_path: &Path) -> Result<(), KernelError> {

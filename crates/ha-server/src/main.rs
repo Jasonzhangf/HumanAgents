@@ -5,6 +5,9 @@ use ha_server::build_router_with_options;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
+#[global_allocator]
+static GLOBAL: mimalloc::MiMalloc = mimalloc::MiMalloc;
+
 const CLI_USAGE: &str = "Usage: humanagent-rs <serve|acp|doctor|projects|status|send|history|bug <list|create|update|close|reopen>|bugs|daemon <install|status|restart|uninstall|releases|upgrade|rollback>> [--url URL] [--port N] [--project ID|NAME] [--message TEXT] [--stdin] [--wait] [--timeout SECS] [--limit N] [--json]";
 
 fn read_arg(args: &[String], flag: &str) -> Option<String> {

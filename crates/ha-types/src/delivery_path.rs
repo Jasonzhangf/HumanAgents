@@ -34,6 +34,54 @@ pub const DELIVERY_PATH_RULES: &[DeliveryPathRule] = &[
         include: false,
     },
     DeliveryPathRule {
+        component: Some(".worktrees"),
+        include: false,
+    },
+    DeliveryPathRule {
+        component: Some(".build"),
+        include: false,
+    },
+    DeliveryPathRule {
+        component: Some("build"),
+        include: false,
+    },
+    DeliveryPathRule {
+        component: Some("dist"),
+        include: false,
+    },
+    DeliveryPathRule {
+        component: Some(".gradle"),
+        include: false,
+    },
+    DeliveryPathRule {
+        component: Some(".venv"),
+        include: false,
+    },
+    DeliveryPathRule {
+        component: Some("DerivedData"),
+        include: false,
+    },
+    DeliveryPathRule {
+        component: Some(".next"),
+        include: false,
+    },
+    DeliveryPathRule {
+        component: Some(".cache"),
+        include: false,
+    },
+    DeliveryPathRule {
+        component: Some("Pods"),
+        include: false,
+    },
+    DeliveryPathRule {
+        component: Some(".agent-collab"),
+        include: false,
+    },
+    DeliveryPathRule {
+        component: Some(".worker-runs"),
+        include: false,
+    },
+    DeliveryPathRule {
         component: None,
         include: true,
     },
@@ -76,6 +124,18 @@ mod tests {
             ".ha-scratch/run.log",
             "target/debug/app",
             "docs/ui/node_modules/x/y.js",
+            ".worktrees/bug0117/crates/ha-types/src/lib.rs",
+            "clients/macos/.build/arm64/release/app",
+            "clients/android/app/build/intermediates/classes.dex",
+            "dist/bundle.js",
+            ".gradle/caches/modules.bin",
+            ".venv/lib/python3.12/site.py",
+            "DerivedData/ModuleCache/AppKit.pcm",
+            ".next/server/app.js",
+            ".cache/pip/http.bin",
+            "Pods/Target Support Files/Pods.xcconfig",
+            ".agent-collab/server/log.txt",
+            ".worker-runs/run-1/evidence.json",
         ] {
             assert!(!delivery_path_included(Path::new(rejected)), "{rejected}");
         }

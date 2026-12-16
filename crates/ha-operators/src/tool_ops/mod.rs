@@ -57,6 +57,41 @@ pub(super) fn arg_str<'a>(call: &'a ToolCall, key: &str) -> Option<&'a str> {
 }
 
 pub const DEFAULT_SHELL_TIMEOUT_MS: u64 = 180_000;
+pub const MAX_SHELL_PIPE_CAPTURE_BYTES: usize = 4 * 1024 * 1024;
+
+async fn read_pipe_bounded<R: tokio::io::AsyncRead + Unpin>(
+    pipe: Option<R>,
+    limit: usize,
+) -> Result<Vec<u8>, String> {
+    use tokio::io::AsyncReadExt;
+    let Some(mut pipe) = pipe else {
+        return Ok(Vec::new());
+    };
+    let mut captured = Vec::new();
+    let mut scratch = vec![0u8; 64 * 1024];
+    let mut discarded: usize = 0;
+    loop {
+        let n = pipe.read(&mut scratch).await.map_err(|e| e.to_string())?;
+        if n == 0 {
+            break;
+        }
+        if captured.len() < limit {
+            let take = (limit - captured.len()).min(n);
+            captured.extend_from_slice(&scratch[..take]);
+            discarded = discarded.saturating_add(n - take);
+        } else {
+            discarded = discarded.saturating_add(n);
+        }
+    }
+    if discarded > 0 {
+        let note = format!(
+            "\n... [output truncated at {} MiB; {discarded} additional bytes discarded]",
+            limit / (1024 * 1024)
+        );
+        captured.extend_from_slice(note.as_bytes());
+    }
+    Ok(captured)
+}
 
 #[cfg(unix)]
 async fn stop_process_group(
@@ -249,25 +284,11 @@ pub async fn run_tool_operator_with_cancel(
             }
             match cmd_builder.spawn() {
                 Ok(mut child) => {
-                    use tokio::io::AsyncReadExt;
                     let child_pid = child.id();
                     let stdout = child.stdout.take();
                     let stderr = child.stderr.take();
-                    let read_pipe = |pipe: Option<tokio::process::ChildStdout>| async move {
-                        let mut bytes = Vec::new();
-                        if let Some(mut pipe) = pipe {
-                            pipe.read_to_end(&mut bytes).await.map_err(|e| e.to_string())?;
-                        }
-                        Ok::<_, String>(bytes)
-                    };
-                    let mut stdout = tokio::spawn(read_pipe(stdout));
-                    let mut stderr = tokio::spawn(async move {
-                        let mut bytes = Vec::new();
-                        if let Some(mut pipe) = stderr {
-                            pipe.read_to_end(&mut bytes).await.map_err(|e| e.to_string())?;
-                        }
-                        Ok::<_, String>(bytes)
-                    });
+                    let mut stdout = tokio::spawn(read_pipe_bounded(stdout, MAX_SHELL_PIPE_CAPTURE_BYTES));
+                    let mut stderr = tokio::spawn(read_pipe_bounded(stderr, MAX_SHELL_PIPE_CAPTURE_BYTES));
                     let cancellation = async {
                         if let Some(rx) = abort_rx.as_mut() {
                             while !*rx.borrow() {
@@ -792,6 +813,39 @@ mod tests {
         assert!(!res.ok);
         assert!(res.output.contains("shell timed out after 200ms"));
         assert!(started.elapsed() < Duration::from_secs(3));
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[tokio::test]
+    async fn shell_pipe_capture_is_bounded_without_deadlock() {
+        let dir = std::env::temp_dir().join(format!("ha-tool-pipe-cap-{}", uuid::Uuid::new_v4().simple()));
+        fs::create_dir_all(&dir).unwrap();
+        let sb = SandboxConfig::default();
+        let ctx = ToolContext {
+            task_id: "t-pipe-cap",
+            agent_key: Some("proj:implicit"),
+            workspace_root: &dir,
+            logs_root: None,
+            sandbox: &sb,
+        };
+        let mut args = BTreeMap::new();
+        // Produce 6 MiB on stdout (> 4 MiB MAX_SHELL_PIPE_CAPTURE_BYTES)
+        args.insert(
+            "command".into(),
+            Value::String("python3 -c 'import sys; sys.stdout.write(\"A\" * (6 * 1024 * 1024))'".into()),
+        );
+        let res = run_tool_operator(
+            &ctx,
+            &ToolCall { call_id: "c-pipe-cap".into(), name: "exec_command".into(), arguments: args },
+        )
+        .await;
+        assert!(res.ok, "{}", res.output);
+        assert!(
+            res.output.len() <= MAX_SHELL_PIPE_CAPTURE_BYTES + 256,
+            "captured output exceeded bound: {}",
+            res.output.len()
+        );
+        assert!(res.output.contains("output truncated at 4 MiB"));
         let _ = fs::remove_dir_all(&dir);
     }
 }

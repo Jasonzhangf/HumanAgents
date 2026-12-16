@@ -167,7 +167,10 @@ impl KernelRuntime {
             }));
             return std::ops::ControlFlow::Continue(cancelled);
         }
-        turn_file_changes.extend(file_changes);
+        crate::turn_loop::tool_exec::merge_bounded_turn_file_changes(
+            turn_file_changes,
+            &file_changes,
+        );
         match agy_exec_res {
             Ok(agy_out) => {
                 self.record_provider_outcome(

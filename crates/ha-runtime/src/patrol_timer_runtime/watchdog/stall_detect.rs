@@ -10,42 +10,60 @@ impl KernelRuntime {
         fallback_created_at: &str,
         now: chrono::DateTime<chrono::Utc>,
     ) -> Option<(chrono::DateTime<chrono::Utc>, String, bool, bool)> {
-        let entries = self.store.replay(&self.store.journal_path(tid));
-        let retry_backoff_pending = entries.last().is_some_and(|last| {
-            if last.kind != "task.retry" {
-                return false;
-            }
-            let Some(delay_ms) = last.data.get("delayMs").and_then(Value::as_u64) else {
-                return false;
-            };
-            chrono::DateTime::parse_from_rfc3339(&last.ts)
-                .ok()
-                .is_some_and(|at| {
-                    i128::from(
-                        now.signed_duration_since(at.with_timezone(&chrono::Utc))
-                            .num_milliseconds(),
-                    ) < i128::from(delay_ms)
-                })
-        });
-        let progress = entries
-            .iter()
-            .rev()
-            .find(|entry| {
-                ha_operators::fsm::is_stall_progress_event(
+        struct FoldState {
+            retry_backoff_pending: bool,
+            progress: Option<(chrono::DateTime<chrono::Utc>, String)>,
+            restarted_evidence_keys: std::collections::HashSet<String>,
+        }
+        let folded = self.store.replay_fold(
+            &self.store.journal_path(tid),
+            FoldState {
+                retry_backoff_pending: false,
+                progress: None,
+                restarted_evidence_keys: std::collections::HashSet::new(),
+            },
+            |st, entry| {
+                st.retry_backoff_pending = if entry.kind == "task.retry" {
+                    entry
+                        .data
+                        .get("delayMs")
+                        .and_then(Value::as_u64)
+                        .is_some_and(|delay_ms| {
+                            chrono::DateTime::parse_from_rfc3339(&entry.ts)
+                                .ok()
+                                .is_some_and(|at| {
+                                    i128::from(
+                                        now.signed_duration_since(at.with_timezone(&chrono::Utc))
+                                            .num_milliseconds(),
+                                    ) < i128::from(delay_ms)
+                                })
+                        })
+                } else {
+                    false
+                };
+                if ha_operators::fsm::is_stall_progress_event(
                     &entry.kind,
                     entry.data.get("ok").and_then(Value::as_bool),
-                )
-            })
-            .and_then(|entry| {
-                if let Ok(dt) = chrono::DateTime::parse_from_rfc3339(&entry.ts) {
-                    return Some((
-                        dt.with_timezone(&chrono::Utc),
-                        format!("{}:{}", entry.seq, entry.ts),
-                    ));
+                ) {
+                    st.progress = chrono::DateTime::parse_from_rfc3339(&entry.ts)
+                        .ok()
+                        .map(|dt| {
+                            (
+                                dt.with_timezone(&chrono::Utc),
+                                format!("{}:{}", entry.seq, entry.ts),
+                            )
+                        });
                 }
-                None
-            });
-        let (timestamp, evidence_key) = progress.or_else(|| {
+                if entry.kind == "task.stalled"
+                    && entry.data.get("restartRequested").and_then(Value::as_bool) == Some(true)
+                {
+                    if let Some(key) = entry.data.get("progressEvidence").and_then(Value::as_str) {
+                        st.restarted_evidence_keys.insert(key.to_string());
+                    }
+                }
+            },
+        );
+        let (timestamp, evidence_key) = folded.progress.or_else(|| {
             chrono::DateTime::parse_from_rfc3339(fallback_created_at)
                 .ok()
                 .map(|dt| {
@@ -55,17 +73,12 @@ impl KernelRuntime {
                     )
                 })
         })?;
-        let restart_already_recorded = entries.iter().any(|entry| {
-            entry.kind == "task.stalled"
-                && entry.data.get("restartRequested").and_then(Value::as_bool) == Some(true)
-                && entry.data.get("progressEvidence").and_then(Value::as_str)
-                    == Some(evidence_key.as_str())
-        });
+        let restart_already_recorded = folded.restarted_evidence_keys.contains(&evidence_key);
         Some((
             timestamp,
             evidence_key,
             restart_already_recorded,
-            retry_backoff_pending,
+            folded.retry_backoff_pending,
         ))
     }
 
