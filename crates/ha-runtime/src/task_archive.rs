@@ -522,7 +522,18 @@ impl KernelRuntime {
             } else {
                 None
             };
-            if can_reclaim_heavy_blobs {
+            let backup_mount_ok = match self.config.sessions_backup_dir.as_ref() {
+                Some(backup_root) => match ensure_backup_mount_ready(backup_root) {
+                    Ok(()) => true,
+                    Err(err_msg) => {
+                        eprintln!("[ha-runtime] {err_msg}");
+                        self.report_storage_alert_to_ceo("重型日志备份挂载异常告警", &err_msg);
+                        false
+                    }
+                },
+                None => true,
+            };
+            if can_reclaim_heavy_blobs && backup_mount_ok {
                 let mut candidates: Vec<(bool, String, String)> = {
                     let st = self.read_state();
                     st.tasks
@@ -774,6 +785,94 @@ fn collect_heavy_task_blobs(task_dir: &std::path::Path) -> Vec<std::path::PathBu
     tool_outputs
 }
 
+// @table:config object=BackupMountContainer module=ha_runtime
+const SYSTEM_MOUNT_CONTAINERS: &[&str] = &["/Volumes", "/mnt"];
+
+fn resolve_mount_root_for_path(
+    backup_root: &std::path::Path,
+    home_dir: Option<&std::path::Path>,
+) -> Option<(std::path::PathBuf, std::path::PathBuf)> {
+    let mut containers: Vec<std::path::PathBuf> = SYSTEM_MOUNT_CONTAINERS
+        .iter()
+        .map(std::path::PathBuf::from)
+        .collect();
+    if let Some(home) = home_dir {
+        containers.push(home.join("Mounts"));
+    }
+    for container in containers {
+        if let Ok(rel) = backup_root.strip_prefix(&container) {
+            if let Some(std::path::Component::Normal(mount_name)) = rel.components().next() {
+                return Some((container.clone(), container.join(mount_name)));
+            }
+        }
+    }
+    None
+}
+
+#[cfg(unix)]
+fn check_distinct_mount_devices(
+    container: &std::path::Path,
+    mount_root: &std::path::Path,
+) -> Result<(), String> {
+    use std::os::unix::fs::MetadataExt;
+    let container_meta = std::fs::metadata(container).map_err(|e| {
+        format!(
+            "备份挂载容器不可访问：{}（{e}）",
+            container.display()
+        )
+    })?;
+    let mount_meta = std::fs::metadata(mount_root).map_err(|e| {
+        format!(
+            "备份挂载点不存在或未挂载（拒绝写入本地盘）：{}（{e}）",
+            mount_root.display()
+        )
+    })?;
+    if container_meta.dev() == mount_meta.dev() {
+        return Err(format!(
+            "备份目标位于未挂载的本地目录（{} 与 {} 处于同一设备 dev={}），拒绝向本机系统盘回写重型日志。",
+            mount_root.display(),
+            container.display(),
+            mount_meta.dev()
+        ));
+    }
+    Ok(())
+}
+
+fn ensure_backup_mount_ready(backup_root: &std::path::Path) -> Result<(), String> {
+    let home = std::env::var_os("HOME").map(std::path::PathBuf::from);
+    let Some((container, mount_root)) =
+        resolve_mount_root_for_path(backup_root, home.as_deref())
+    else {
+        return Ok(());
+    };
+    #[cfg(unix)]
+    {
+        check_distinct_mount_devices(&container, &mount_root)
+    }
+    #[cfg(not(unix))]
+    {
+        let _ = (container, mount_root);
+        Ok(())
+    }
+}
+
+/// Streams raw file bytes without copying POSIX permissions/extended attributes so
+/// destinations on macOS `smbfs` (which rejects `fchmod`/xattr propagation with EPERM)
+/// succeed reliably; removes any partial destination file on error.
+fn copy_file_bytes(src: &std::path::Path, dst: &std::path::Path) -> std::io::Result<u64> {
+    use std::io::Write;
+    let mut reader = std::fs::File::open(src)?;
+    let mut writer = std::fs::File::create(dst)?;
+    let res = std::io::copy(&mut reader, &mut writer).and_then(|bytes| {
+        writer.flush()?;
+        Ok(bytes)
+    });
+    if res.is_err() {
+        let _ = std::fs::remove_file(dst);
+    }
+    res
+}
+
 fn copy_heavy_blobs_to_backup(
     task_dir: &std::path::Path,
     blobs: &[std::path::PathBuf],
@@ -783,7 +882,7 @@ fn copy_heavy_blobs_to_backup(
     // Also copy a backup snapshot of `journal.jsonl` alongside the heavy blobs so the backup folder is self-contained.
     let journal_src = task_dir.join("journal.jsonl");
     if journal_src.is_file() {
-        std::fs::copy(&journal_src, dest_dir.join("journal.jsonl"))?;
+        copy_file_bytes(&journal_src, &dest_dir.join("journal.jsonl"))?;
     }
     for blob in blobs {
         let Some(fname) = blob.file_name() else {
@@ -793,7 +892,7 @@ fn copy_heavy_blobs_to_backup(
         if blob.is_dir() {
             copy_dir_recursive(blob, &target)?;
         } else if blob.is_file() {
-            std::fs::copy(blob, &target)?;
+            copy_file_bytes(blob, &target)?;
         }
     }
     Ok(())
@@ -814,7 +913,7 @@ fn copy_dir_recursive(src: &std::path::Path, dst: &std::path::Path) -> std::io::
         if file_type.is_dir() {
             copy_dir_recursive(&entry.path(), &target)?;
         } else if file_type.is_file() {
-            std::fs::copy(entry.path(), target)?;
+            copy_file_bytes(&entry.path(), &target)?;
         }
     }
     Ok(())
@@ -1242,5 +1341,75 @@ mod tests {
         );
 
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn copy_file_bytes_streams_content_and_overwrites_zero_byte_target() {
+        let dir = std::env::temp_dir().join(format!("ha-copy-bytes-{}", uuid::Uuid::new_v4().simple()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let src = dir.join("src.jsonl");
+        let dst = dir.join("dst.jsonl");
+        let payload = b"{\"seq\":1,\"kind\":\"task.created\"}\n";
+        std::fs::write(&src, payload).unwrap();
+        // Simulate stale 0-byte file left on smbfs from an interrupted copy
+        std::fs::write(&dst, b"").unwrap();
+
+        let copied = copy_file_bytes(&src, &dst).unwrap();
+        assert_eq!(copied, payload.len() as u64);
+        assert_eq!(std::fs::read(&dst).unwrap(), payload);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn mount_root_detection_and_dev_guard_rejects_unmounted_same_device() {
+        let home = std::path::Path::new("/Users/tester");
+        assert_eq!(
+            resolve_mount_root_for_path(
+                std::path::Path::new("/Volumes/T2S/Mac Studio/HumanAgent/sessions-backup"),
+                Some(home)
+            ),
+            Some((
+                std::path::PathBuf::from("/Volumes"),
+                std::path::PathBuf::from("/Volumes/T2S")
+            ))
+        );
+        assert_eq!(
+            resolve_mount_root_for_path(
+                std::path::Path::new("/mnt/t2s/backups"),
+                Some(home)
+            ),
+            Some((
+                std::path::PathBuf::from("/mnt"),
+                std::path::PathBuf::from("/mnt/t2s")
+            ))
+        );
+        assert_eq!(
+            resolve_mount_root_for_path(
+                std::path::Path::new("/Users/tester/Mounts/T2S/Mac Studio/HumanAgent/sessions-backup"),
+                Some(home)
+            ),
+            Some((
+                std::path::PathBuf::from("/Users/tester/Mounts"),
+                std::path::PathBuf::from("/Users/tester/Mounts/T2S")
+            ))
+        );
+        assert_eq!(
+            resolve_mount_root_for_path(
+                std::path::Path::new("/tmp/plain-backup-dir"),
+                Some(home)
+            ),
+            None
+        );
+
+        #[cfg(unix)]
+        {
+            let dir = std::env::temp_dir().join(format!("ha-mount-guard-{}", uuid::Uuid::new_v4().simple()));
+            let container = dir.join("Mounts");
+            let unmounted = container.join("T2S");
+            std::fs::create_dir_all(&unmounted).unwrap();
+            let err = check_distinct_mount_devices(&container, &unmounted).unwrap_err();
+            assert!(err.contains("同一设备"), "unexpected error: {err}");
+            let _ = std::fs::remove_dir_all(&dir);
+        }
     }
 }
