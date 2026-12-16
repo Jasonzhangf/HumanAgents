@@ -33,12 +33,16 @@ async function postController(path, payload) {
 function parseKernelTools() {
   const raw = process.env.HA_PI_KERNEL_TOOLS_JSON;
   if (!raw) return [];
+  let parsed;
   try {
-    const parsed = JSON.parse(raw);
-    return Array.isArray(parsed) ? parsed : [];
-  } catch {
-    return [];
+    parsed = JSON.parse(raw);
+  } catch (err) {
+    throw new Error(`Invalid HA_PI_KERNEL_TOOLS_JSON: ${err?.message || err}`);
   }
+  if (!Array.isArray(parsed)) {
+    throw new Error("HA_PI_KERNEL_TOOLS_JSON must decode to an array");
+  }
+  return parsed;
 }
 
 export default function humanAgentStepController(pi) {

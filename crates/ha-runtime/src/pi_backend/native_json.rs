@@ -141,6 +141,22 @@ impl KernelRuntime {
         let mut saw_settled = false;
         let mut step_started = std::time::Instant::now();
 
+        if *abort_rx.borrow() {
+            child
+                .kill()
+                .await
+                .map_err(|e| stop_failure_error(CANCELLED_REASON, &e))?;
+            let status_res = child.wait().await;
+            let _ = stderr_handle.await;
+            let observed = ha_operators::tool_ops::snapshot_workspace(cwd, &effective_sandbox)
+                .and_then(|after| ha_operators::tool_ops::diff_snapshots(&before_snapshot, &after));
+            let _ = status_res;
+            return Err(unsettled_difference_error(
+                CANCELLED_REASON,
+                &unregistered_changes_note(&observed),
+            ));
+        }
+
         loop {
             tokio::select! {
                 _ = abort_rx.changed() => {
@@ -190,7 +206,11 @@ impl KernelRuntime {
                                     cm.insert("name".into(), Value::String(tool_name.clone()));
                                     cm.insert("arguments".into(), args_val);
                                     cm.insert("backend".into(), Value::String("pi".into()));
-                                    let _ = self.store.append(&self.store.journal_path(task_id), "tool.call", cm);
+                                    if let Err(e) = self.store.append(&self.store.journal_path(task_id), "tool.call", cm) {
+                                        result_error = Some(format!("写入 tool.call 日志失败：{e}"));
+                                        let _ = child.kill().await;
+                                        break;
+                                    }
                                     self.broadcast_update("tool.started", json!({ "taskId": task_id, "name": tool_name }));
                                 }
                                 Some("tool_execution_end") => {
@@ -209,7 +229,11 @@ impl KernelRuntime {
                                     if let Some(mt) = pending_model_timing.take() {
                                         rm.insert("modelTiming".into(), mt);
                                     }
-                                    let _ = self.store.append(&self.store.journal_path(task_id), "tool.result", rm);
+                                    if let Err(e) = self.store.append(&self.store.journal_path(task_id), "tool.result", rm) {
+                                        result_error = Some(format!("写入 tool.result 日志失败：{e}"));
+                                        let _ = child.kill().await;
+                                        break;
+                                    }
                                     self.broadcast_update("tool.completed", json!({ "taskId": task_id, "name": tool_name }));
                                 }
                                 Some("message_end") => {

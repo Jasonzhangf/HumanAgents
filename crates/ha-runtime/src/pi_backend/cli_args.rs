@@ -2,8 +2,8 @@
 pub use ha_operators::pi_cli_op::{
     build_pi_checkpoint_rpc_args, build_pi_native_turn_args, build_pi_prompt_payload,
     build_pi_single_turn_args, classify_pi_error_message, encode_pi_kernel_tool_name,
-    map_pi_thinking_effort, normalize_pi_usage, parse_pi_endpoint_marker,
-    resolve_pi_checkpoint_tools_allowlist, resolve_pi_tools_allowlist,
+    map_pi_thinking_effort, map_pi_tool_for_sandbox_guard, normalize_pi_usage,
+    parse_pi_endpoint_marker, resolve_pi_checkpoint_tools_allowlist, resolve_pi_tools_allowlist,
     should_use_agent_pi_session_scope, PiStepUsage,
 };
 use ha_types::{ConsoleAgentRole, SubagentRole};
@@ -205,7 +205,7 @@ pub fn resolve_pi_binary() -> Result<PathBuf, String> {
             return Ok(p);
         }
     }
-    Err("未找到本机 pi CLI 可执行文件（期望 ~/bin/pi、~/.pi/agent/bin/pi 或 PATH 中）".to_string())
+    Err("未找到本机 pi CLI 可执行文件（期望 ~/bin/pi、~/.pi/agent/bin/pi、/opt/homebrew/bin/pi、/usr/local/bin/pi 或设置 HUMANAGENT_PI_BIN）".to_string())
 }
 
 /// Calls `pi --offline --no-extensions --no-mcp --list-models` and parses `<provider>/<model>` IDs.

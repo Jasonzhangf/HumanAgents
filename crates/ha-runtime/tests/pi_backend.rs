@@ -100,6 +100,9 @@ async function runRpc() {
     args,
     commands: [],
     guardDeny: null,
+    readSshDeny: null,
+    unregisteredKernelReply: null,
+    unknownRouteStatus: null,
     step1Reply: null,
     step2Reply: null,
     kernelEndReply: null,
@@ -111,12 +114,29 @@ async function runRpc() {
     trace.commands.push(cmd);
     console.log(JSON.stringify({ id: cmd.id, type: 'response', command: cmd.type, success: true, data: { disposition: 'started' } }));
     if (cmd.type === 'prompt') {
-      // Verify /tool-guard blocks dangerous rm -rf /
+      // Verify /tool-guard blocks dangerous rm -rf / and sensitive credential reads, rejects unregistered kernel tools & unknown routes
       trace.guardDeny = await postCtrl('/tool-guard', {
         toolCallId: 'tc-deny',
         toolName: 'bash',
         input: { command: 'rm -rf /' },
       });
+      trace.readSshDeny = await postCtrl('/tool-guard', {
+        toolCallId: 'tc-read-ssh',
+        toolName: 'read',
+        input: { path: '~/.ssh/id_rsa' },
+      });
+      trace.unregisteredKernelReply = await postCtrl('/kernel-tool', {
+        callId: 'kc-bad',
+        wireName: 'ha_unregistered_tool',
+        kernelName: 'turn.end',
+        arguments: {},
+      });
+      const unkResp = await fetch(`${ctrlUrl}/unknown-route`, {
+        method: 'POST',
+        headers: { 'content-type': 'application/json', 'x-ha-ctrl-token': ctrlToken },
+        body: '{}',
+      });
+      trace.unknownRouteStatus = unkResp.status;
 
       // Step 1: emits usage with input=0, cacheRead=800, cacheWrite=200 => cacheHitRate=80.0
       const msg1 = {
@@ -320,6 +340,10 @@ async function runRpc() {
     assert_eq!(cmds[2]["type"], "prompt");
 
     assert_eq!(trace["guardDeny"]["allow"], false);
+    assert_eq!(trace["readSshDeny"]["allow"], false);
+    assert_eq!(trace["unregisteredKernelReply"]["ok"], false);
+    assert_eq!(trace["unregisteredKernelReply"]["shouldStop"], false);
+    assert_eq!(trace["unknownRouteStatus"], 404);
     assert_eq!(trace["step1Reply"]["entries"].as_array().unwrap().len(), 0);
 
     let step2_entries = trace["step2Reply"]["entries"].as_array().unwrap();

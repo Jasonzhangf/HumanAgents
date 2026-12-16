@@ -622,29 +622,54 @@ impl KernelRuntime {
 
                 let join_role = |is_system: bool| -> String {
                     let resume_msg = if is_system { None } else { next_layout.resume_message() };
-                    next_messages
+                    let role_msgs: Vec<_> = next_messages
                         .iter()
                         .enumerate()
                         .map(|(i, m)| (m, initial_image_notes.get(i).and_then(Option::as_deref)))
                         .chain(resume_msg.into_iter().map(|m| (m, None)))
                         .chain(reminder.as_ref().into_iter().map(|m| (m, None)))
                         .filter(|(m, _)| (m.role == MessageRole::System) == is_system)
-                        .map(|(m, note)| match note {
-                            Some(n) if !m.content.trim().is_empty() => format!("{}\n\n{n}", m.content),
-                            Some(n) => n.to_string(),
-                            None => m.content.clone(),
+                        .collect();
+                    let include_role_tag = !is_system && role_msgs.len() > 1;
+                    role_msgs
+                        .into_iter()
+                        .filter_map(|(m, note)| {
+                            let body = match note {
+                                Some(n) if !m.content.trim().is_empty() => {
+                                    format!("{}\n\n{n}", m.content)
+                                }
+                                Some(n) => n.to_string(),
+                                None => m.content.clone(),
+                            };
+                            if body.trim().is_empty() {
+                                return None;
+                            }
+                            if include_role_tag {
+                                let tag = match m.role {
+                                    MessageRole::User => "[USER]",
+                                    MessageRole::Assistant => "[ASSISTANT]",
+                                    MessageRole::Tool => "[TOOL]",
+                                    MessageRole::System => "[SYSTEM]",
+                                };
+                                Some(format!("{tag}\n{body}"))
+                            } else {
+                                Some(body)
+                            }
                         })
-                        .filter(|s| !s.trim().is_empty())
                         .collect::<Vec<_>>()
                         .join("\n\n")
                 };
 
                 let mut system_prompt = join_role(true);
-                let mut user_prompt = join_role(false);
+                let mut user_prompt = if resume_session.is_some() {
+                    _agy_payload.clone()
+                } else {
+                    join_role(false)
+                };
                 if let Some(extra) = custom.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
-                    if mode == "native" {
+                    if mode == "native" && resume_session.is_none() {
                         user_prompt = format!("[深度客制化提示词]\n{extra}\n\n{user_prompt}");
-                    } else {
+                    } else if resume_session.is_none() {
                         system_prompt = format!("{system_prompt}\n\n[深度客制化提示词]\n{extra}");
                     }
                 }

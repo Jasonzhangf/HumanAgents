@@ -1,5 +1,6 @@
 use super::cli_args::{
-    build_pi_checkpoint_rpc_args, extract_pi_message_text, normalize_pi_usage, PiTurnOutput,
+    build_pi_checkpoint_rpc_args, extract_pi_message_text, map_pi_tool_for_sandbox_guard,
+    normalize_pi_usage, PiTurnOutput,
 };
 use super::controller_ext::{
     build_pi_kernel_tool_descriptors, ensure_pi_step_controller_extension,
@@ -10,15 +11,15 @@ use super::{
 };
 use crate::turn_loop::context::{RotationResult, StepBudgetPlan, TurnLayout};
 use crate::KernelRuntime;
-use ha_operators::tool_ops::{
-    detect_bulk_delete_shell_command_for_sandbox, detect_dangerous_file_write_with_workspace,
-    detect_dangerous_shell_command_with_config, is_readonly_safe_shell_command, writable_roots,
-    WorkspaceSnapshot,
+use ha_operators::subjects::s5_tool_sandbox::{
+    s5_tool_sandbox_plan, AdmittedToolExecution, ToolSandboxContext, ToolSandboxRequest,
 };
+use ha_operators::tool_ops::WorkspaceSnapshot;
 use ha_types::{
     ConsoleAgentRole, FileChangeRecord, KernelError, MessageRole, ModelEndpointConfig,
     ModelMessage, ModelRequest, SandboxConfig, SandboxMode, TaskSnapshot, ToolCall, ToolDefinition,
 };
+use pipeline_runtime::ontology::CompositeChip;
 use serde_json::{json, Value};
 use std::collections::{BTreeMap, HashSet};
 use std::path::{Path, PathBuf};
@@ -71,115 +72,34 @@ struct RpcControllerState {
     step_count: usize,
 }
 
-fn canonicalize_or_normalize_local(path: &Path) -> PathBuf {
-    std::fs::canonicalize(path).unwrap_or_else(|_| {
-        let mut norm = PathBuf::new();
-        for comp in path.components() {
-            match comp {
-                std::path::Component::CurDir => {}
-                std::path::Component::ParentDir => {
-                    norm.pop();
-                }
-                other => norm.push(other.as_os_str()),
-            }
-        }
-        norm
-    })
-}
-
 fn evaluate_pi_tool_guard(
-    state: &RpcControllerState,
+    cwd: &Path,
+    readonly: bool,
+    effective_sandbox: &SandboxConfig,
     tool_name: &str,
     input: &Value,
 ) -> Result<(), (String, bool)> {
-    match tool_name {
-        "bash" | "powershell" => {
-            let cmd = input.get("command").and_then(Value::as_str).unwrap_or("");
-            if state.readonly && !is_readonly_safe_shell_command(cmd) {
-                return Err((
-                    "只读角色禁止执行写操作或非只读 Shell 命令".to_string(),
-                    false,
-                ));
-            }
-            if let Some(reason) = detect_bulk_delete_shell_command_for_sandbox(
-                cmd,
-                Some(state.cwd.as_path()),
-                Some(&state.effective_sandbox),
-            ) {
-                return Err((reason, false));
-            }
-            if let Some(reason) =
-                detect_dangerous_shell_command_with_config(cmd, &state.effective_sandbox.safety_guard)
-            {
-                return Err((reason, false));
-            }
-            Ok(())
-        }
-        "write" | "edit" => {
-            if state.readonly {
-                return Err(("只读角色禁止写入或编辑文件".to_string(), false));
-            }
-            let raw_path = input.get("path").and_then(Value::as_str).unwrap_or("").trim();
-            if raw_path.is_empty() {
-                return Err(("缺少目标文件路径".to_string(), false));
-            }
-            let target = if Path::new(raw_path).is_absolute() {
-                PathBuf::from(raw_path)
-            } else {
-                state.cwd.join(raw_path)
-            };
-            if let Some(reason) = detect_dangerous_file_write_with_workspace(
-                &target,
-                &state.cwd,
-                &state.effective_sandbox.safety_guard,
-            ) {
-                return Err((reason, false));
-            }
-            let norm_target = canonicalize_or_normalize_local(&target);
-            for protected in &state.effective_sandbox.readonly_protected_dirs {
-                let p = if Path::new(protected).is_absolute() {
-                    PathBuf::from(protected)
-                } else {
-                    state.cwd.join(protected)
-                };
-                if norm_target.starts_with(canonicalize_or_normalize_local(&p)) {
-                    return Err((
-                        format!("目标路径位于只读保护目录：{protected}"),
-                        false,
-                    ));
-                }
-            }
-            if !state.effective_sandbox.restricted_write_dirs.is_empty() {
-                let in_scope = state
-                    .effective_sandbox
-                    .restricted_write_dirs
-                    .iter()
-                    .any(|raw| {
-                        let p = if Path::new(raw).is_absolute() {
-                            PathBuf::from(raw)
-                        } else {
-                            state.cwd.join(raw)
-                        };
-                        norm_target.starts_with(canonicalize_or_normalize_local(&p))
-                    });
-                if !in_scope {
-                    return Err((
-                        format!("目标路径超出 writeScope 限制：{raw_path}"),
-                        false,
-                    ));
-                }
-            } else if state.effective_sandbox.mode != SandboxMode::Unrestricted {
-                let roots = writable_roots(&state.cwd, &state.effective_sandbox);
-                if !roots.is_empty() && !roots.iter().any(|r| norm_target.starts_with(r)) {
-                    return Err((
-                        format!("目标路径超出允许可写目录：{raw_path}"),
-                        false,
-                    ));
-                }
-            }
-            Ok(())
-        }
-        _ => Ok(()),
+    let Some(ha_wire) = map_pi_tool_for_sandbox_guard(tool_name) else {
+        return Ok(());
+    };
+    let mut sandbox = effective_sandbox.clone();
+    if readonly {
+        sandbox.mode = SandboxMode::ReadOnly;
+    }
+    let arguments: BTreeMap<String, Value> = input
+        .as_object()
+        .map(|m| m.iter().map(|(k, v)| (k.clone(), v.clone())).collect())
+        .unwrap_or_default();
+    let call = ToolCall {
+        call_id: String::new(),
+        name: ha_wire.to_string(),
+        arguments,
+    };
+    let ctx = ToolSandboxContext::from_runtime(cwd, &sandbox, None, &call);
+    match s5_tool_sandbox_plan().run(&ctx, ToolSandboxRequest::default()) {
+        Ok(AdmittedToolExecution::Execute { .. }) => Ok(()),
+        Ok(AdmittedToolExecution::ImmediateResult(tr)) => Err((tr.output, false)),
+        Err(reason) => Err((reason, false)),
     }
 }
 
@@ -336,19 +256,26 @@ impl KernelRuntime {
             return;
         }
 
-        let reply = match path.as_str() {
+        let (status_line, reply) = match path.as_str() {
             "/tool-guard" => {
                 let tool_name = body.get("toolName").and_then(Value::as_str).unwrap_or("");
                 let input = body.get("input").unwrap_or(&Value::Null);
                 let st = state.lock().await;
-                match evaluate_pi_tool_guard(&st, tool_name, input) {
+                let resp = match evaluate_pi_tool_guard(
+                    &st.cwd,
+                    st.readonly,
+                    &st.effective_sandbox,
+                    tool_name,
+                    input,
+                ) {
                     Ok(()) => json!({ "allow": true }),
                     Err((reason, terminate)) => json!({
                         "allow": false,
                         "reason": reason,
                         "terminate": terminate,
                     }),
-                }
+                };
+                ("200 OK", resp)
             }
             "/kernel-tool" => {
                 let call_id = body
@@ -366,20 +293,16 @@ impl KernelRuntime {
                     .and_then(Value::as_str)
                     .unwrap_or("")
                     .to_string();
-                let arguments = body
+                let arguments: BTreeMap<String, Value> = body
                     .get("arguments")
                     .and_then(Value::as_object)
                     .map(|m| m.iter().map(|(k, v)| (k.clone(), v.clone())).collect())
                     .unwrap_or_default();
 
-                let (task_id, holder, kernel_name, changes) = {
+                let (task_id, holder, kernel_name_opt, diff_res) = {
                     let st = state.lock().await;
-                    let resolved_name = st
-                        .wire_to_kernel_tool
-                        .get(&wire_name)
-                        .cloned()
-                        .unwrap_or(requested_kernel_name);
-                    let changes = if resolved_name == "turn.end" {
+                    let resolved_opt = st.wire_to_kernel_tool.get(&wire_name).cloned();
+                    let diff_res = if resolved_opt.as_deref() == Some("turn.end") {
                         ha_operators::tool_ops::snapshot_workspace(
                             &st.cwd,
                             &st.effective_sandbox,
@@ -387,11 +310,34 @@ impl KernelRuntime {
                         .and_then(|after| {
                             ha_operators::tool_ops::diff_snapshots(&st.before_snapshot, &after)
                         })
-                        .unwrap_or_default()
+                        .map(Some)
                     } else {
-                        Vec::new()
+                        Ok(None)
                     };
-                    (st.task_id.clone(), st.holder.clone(), resolved_name, changes)
+                    (st.task_id.clone(), st.holder.clone(), resolved_opt, diff_res)
+                };
+
+                let Some(kernel_name) = kernel_name_opt else {
+                    let resp = json!({
+                        "ok": false,
+                        "output": format!("未注册的 Pi 内核工具：{wire_name} ({requested_kernel_name})"),
+                        "shouldStop": false,
+                    });
+                    let _ = write_http_json_response(&mut stream, "200 OK", &resp).await;
+                    return;
+                };
+                let changes = match diff_res {
+                    Ok(Some(c)) => c,
+                    Ok(None) => Vec::new(),
+                    Err(e) => {
+                        let resp = json!({
+                            "ok": false,
+                            "output": format!("工作区文件差异采集失败：{e}"),
+                            "shouldStop": false,
+                        });
+                        let _ = write_http_json_response(&mut stream, "200 OK", &resp).await;
+                        return;
+                    }
                 };
 
                 let Some(latest_snap) = self.store.rebuild_task_snapshot(&task_id) else {
@@ -403,21 +349,24 @@ impl KernelRuntime {
                     .await;
                     return;
                 };
+                let target_is_self = arguments
+                    .get("taskId")
+                    .and_then(Value::as_str)
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                    .is_none_or(|tid| tid == task_id);
                 let call = ToolCall {
                     call_id,
                     name: kernel_name.clone(),
                     arguments,
                 };
-                match self
+                let resp = match self
                     .handle_kernel_tool(&task_id, &latest_snap, &holder, &call, &changes)
                     .await
                 {
                     Some(res) => {
-                        let is_terminal_tool = res.ok
-                            && matches!(
-                                kernel_name.as_str(),
-                                "turn.end" | "ask.user" | "permission.request"
-                            );
+                        let is_terminal_tool =
+                            res.ok && ha_config::should_tool_end_turn(&kernel_name, target_is_self);
                         if is_terminal_tool {
                             let mut st = state.lock().await;
                             st.terminal_outcome_committed = true;
@@ -436,13 +385,17 @@ impl KernelRuntime {
                         "output": format!("未知内核工具：{kernel_name}"),
                         "shouldStop": false,
                     }),
-                }
+                };
+                ("200 OK", resp)
             }
-            "/step-end" => self.handle_pi_step_end(&state, &abort_rx, &body).await,
-            _ => json!({ "error": format!("unknown controller route: {path}") }),
+            "/step-end" => ("200 OK", self.handle_pi_step_end(&state, &abort_rx, &body).await),
+            _ => (
+                "404 Not Found",
+                json!({ "error": format!("unknown controller route: {path}") }),
+            ),
         };
 
-        let _ = write_http_json_response(&mut stream, "200 OK", &reply).await;
+        let _ = write_http_json_response(&mut stream, status_line, &reply).await;
     }
 
     async fn handle_pi_step_end(
@@ -521,9 +474,14 @@ impl KernelRuntime {
             if let Some(ref mt) = model_timing {
                 entry.insert("modelTiming".into(), mt.clone());
             }
-            let _ = self
+            if let Err(err) = self
                 .store
-                .append(&self.store.journal_path(&task_id), "model.text", entry);
+                .append(&self.store.journal_path(&task_id), "model.text", entry)
+            {
+                let reason = format!("写入 model.text 日志失败：{err}");
+                st.controller_abort_reason = Some(reason.clone());
+                return json!({ "abort": true, "reason": reason });
+            }
             self.broadcast_update("model.text", json!({ "taskId": task_id }));
         }
 
@@ -643,6 +601,7 @@ impl KernelRuntime {
 
         match plan {
             StepBudgetPlan::Normal { folded: false } => {
+                st.messages = req.messages;
                 json!({ "abort": false, "entries": [], "continue": false })
             }
             StepBudgetPlan::Normal { folded: true } => {
@@ -676,14 +635,39 @@ impl KernelRuntime {
                     cache_key: None,
                     session_id: None,
                 };
+                let changes_snapshot = match ha_operators::tool_ops::snapshot_workspace(
+                    &st.cwd,
+                    &st.effective_sandbox,
+                )
+                .and_then(|after| {
+                    ha_operators::tool_ops::diff_snapshots(&st.before_snapshot, &after)
+                }) {
+                    Ok(c) => c,
+                    Err(err) => {
+                        let reason = format!("Checkpoint 轮转前工作区差异采集失败：{err}");
+                        st.controller_abort_reason = Some(reason.clone());
+                        return json!({
+                            "abort": true,
+                            "reason": reason,
+                        });
+                    }
+                };
+                let role_snapshot = st.role;
+                let endpoint_snapshot = st.endpoint.clone();
+                let tools_snapshot = st.tools.clone();
+                drop(st);
+
                 let mut abort_rx_cloned = abort_rx.clone();
-                let summary_text = match self
+                let summary_res = self
                     .invoke_pi_single_turn(&summary_req, Some(&mut abort_rx_cloned), &mut |_| {})
-                    .await
-                {
+                    .await;
+
+                let mut st = state.lock().await;
+                let summary_text = match summary_res {
                     Ok((text, _)) if !text.trim().is_empty() => text,
                     Ok(_) => {
-                        let reason = "context.budget.empty_handoff: Pi Checkpoint 摘要返回空正文".to_string();
+                        let reason =
+                            "context.budget.empty_handoff: Pi Checkpoint 摘要返回空正文".to_string();
                         st.controller_abort_reason = Some(reason.clone());
                         return json!({
                             "abort": true,
@@ -702,14 +686,13 @@ impl KernelRuntime {
 
                 let mut published = None;
                 for _ in 0..4 {
-                    let changes_snapshot = st.turn_file_changes.clone();
                     match self.commit_rotated_checkpoint_and_rebuild_context(
                         &task_id,
                         &latest_snap,
                         &holder,
-                        st.role,
-                        &st.endpoint,
-                        &st.tools,
+                        role_snapshot,
+                        &endpoint_snapshot,
+                        &tools_snapshot,
                         &changes_snapshot,
                         rot.clone(),
                         &summary_text,
@@ -758,6 +741,9 @@ impl KernelRuntime {
                 };
                 st.messages = new_messages;
                 st.layout = new_layout;
+                if !changes_snapshot.is_empty() {
+                    st.turn_file_changes = changes_snapshot;
+                }
 
                 let compaction_entry = json!({
                     "type": "compaction",
@@ -964,6 +950,13 @@ impl KernelRuntime {
         let mut result_error: Option<String> = None;
         let mut saw_settled = false;
         let mut abort_sent = false;
+        if *abort_rx.borrow() {
+            abort_sent = true;
+            result_error = Some(CANCELLED_REASON.into());
+            let abort_cmd = "{\"id\":\"ha-abort\",\"type\":\"abort\"}\n";
+            let _ = child_stdin.write_all(abort_cmd.as_bytes()).await;
+            let _ = child_stdin.flush().await;
+        }
 
         loop {
             tokio::select! {
@@ -1017,7 +1010,13 @@ impl KernelRuntime {
                                     cm.insert("name".into(), Value::String(tool_name.clone()));
                                     cm.insert("arguments".into(), args_val);
                                     cm.insert("backend".into(), Value::String("pi-rpc".into()));
-                                    let _ = self.store.append(&self.store.journal_path(task_id), "tool.call", cm);
+                                    if let Err(e) = self.store.append(&self.store.journal_path(task_id), "tool.call", cm) {
+                                        result_error = Some(format!("写入 tool.call 日志失败：{e}"));
+                                        let abort_cmd = "{\"id\":\"ha-abort\",\"type\":\"abort\"}\n";
+                                        let _ = child_stdin.write_all(abort_cmd.as_bytes()).await;
+                                        let _ = child_stdin.flush().await;
+                                        break;
+                                    }
                                     self.broadcast_update("tool.started", json!({ "taskId": task_id, "name": tool_name }));
                                 }
                                 Some("tool_execution_end") => {
@@ -1033,7 +1032,13 @@ impl KernelRuntime {
                                     rm.insert("durationMs".into(), Value::from(duration_ms));
                                     rm.insert("output".into(), Value::String(output_preview));
                                     rm.insert("backend".into(), Value::String("pi-rpc".into()));
-                                    let _ = self.store.append(&self.store.journal_path(task_id), "tool.result", rm);
+                                    if let Err(e) = self.store.append(&self.store.journal_path(task_id), "tool.result", rm) {
+                                        result_error = Some(format!("写入 tool.result 日志失败：{e}"));
+                                        let abort_cmd = "{\"id\":\"ha-abort\",\"type\":\"abort\"}\n";
+                                        let _ = child_stdin.write_all(abort_cmd.as_bytes()).await;
+                                        let _ = child_stdin.flush().await;
+                                        break;
+                                    }
                                     self.broadcast_update("tool.completed", json!({ "taskId": task_id, "name": tool_name }));
                                 }
                                 Some("message_end") => {
@@ -1185,5 +1190,106 @@ impl KernelRuntime {
             },
             last_context_tokens,
         ))
+    }
+}
+
+#[cfg(test)]
+mod tool_guard_tests {
+    use super::evaluate_pi_tool_guard;
+    use ha_types::{SandboxConfig, SandboxMode};
+    use serde_json::json;
+
+    #[test]
+    fn evaluate_pi_tool_guard_enforces_s5_sandbox_and_readonly_boundaries() {
+        let dir = std::env::temp_dir().join(format!(
+            "ha-pi-guard-{}",
+            uuid::Uuid::new_v4().simple()
+        ));
+        let allowed = dir.join("allowed");
+        let outside = dir.join("outside");
+        std::fs::create_dir_all(&allowed).unwrap();
+        std::fs::create_dir_all(&outside).unwrap();
+
+        let base_sb = SandboxConfig {
+            mode: SandboxMode::WorkspaceWrite,
+            restricted_write_dirs: vec![allowed.to_string_lossy().to_string()],
+            ..Default::default()
+        };
+
+        // 1. read to sensitive credential directory is blocked
+        assert!(evaluate_pi_tool_guard(
+            &dir,
+            false,
+            &base_sb,
+            "read",
+            &json!({ "path": "~/.ssh/id_rsa" }),
+        )
+        .is_err());
+
+        // 2. write outside restricted_write_dirs (write_scope) is blocked; inside is allowed
+        assert!(evaluate_pi_tool_guard(
+            &dir,
+            false,
+            &base_sb,
+            "write",
+            &json!({ "path": outside.join("x.txt").to_string_lossy(), "content": "x" }),
+        )
+        .is_err());
+        assert!(evaluate_pi_tool_guard(
+            &dir,
+            false,
+            &base_sb,
+            "write",
+            &json!({ "path": allowed.join("ok.txt").to_string_lossy(), "content": "ok" }),
+        )
+        .is_ok());
+
+        // 3. SandboxMode::ReadOnly denies write even when readonly=false
+        let ro_sb = SandboxConfig {
+            mode: SandboxMode::ReadOnly,
+            ..Default::default()
+        };
+        assert!(evaluate_pi_tool_guard(
+            &dir,
+            false,
+            &ro_sb,
+            "write",
+            &json!({ "path": allowed.join("ok.txt").to_string_lossy(), "content": "ok" }),
+        )
+        .is_err());
+
+        // 4. readonly=true clamps sandbox to ReadOnly and denies write while allowing readonly ls
+        assert!(evaluate_pi_tool_guard(
+            &dir,
+            true,
+            &SandboxConfig {
+                mode: SandboxMode::WorkspaceWrite,
+                ..Default::default()
+            },
+            "write",
+            &json!({ "path": "ok.txt", "content": "ok" }),
+        )
+        .is_err());
+        assert!(evaluate_pi_tool_guard(
+            &dir,
+            true,
+            &SandboxConfig {
+                mode: SandboxMode::WorkspaceWrite,
+                ..Default::default()
+            },
+            "bash",
+            &json!({ "command": "ls" }),
+        )
+        .is_ok());
+        assert!(evaluate_pi_tool_guard(
+            &dir,
+            false,
+            &base_sb,
+            "bash",
+            &json!({ "command": "cat ~/.ssh/id_rsa" }),
+        )
+        .is_err());
+
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

@@ -41,6 +41,7 @@ pub fn map_pi_thinking_effort(effort: &str) -> Option<&'static str> {
 pub struct PiToolPolicyRule {
     pub is_readonly_role: bool,
     pub tools_allowlist: &'static str,
+    pub checkpoint_tools_allowlist: &'static str,
 }
 
 // @table:decisions object=PiToolPolicy module=pi_cli_op
@@ -48,10 +49,12 @@ pub const PI_TOOL_POLICY_TABLE: &[PiToolPolicyRule] = &[
     PiToolPolicyRule {
         is_readonly_role: true,
         tools_allowlist: "read,grep,find,ls",
+        checkpoint_tools_allowlist: "read,grep,find,ls,ha_*",
     },
     PiToolPolicyRule {
         is_readonly_role: false,
         tools_allowlist: "read,bash,edit,write,grep,find,ls",
+        checkpoint_tools_allowlist: "read,bash,edit,write,grep,find,ls,ha_*",
     },
 ];
 
@@ -63,14 +66,48 @@ pub fn resolve_pi_tools_allowlist(is_readonly_role: bool) -> &'static str {
 }
 
 pub fn resolve_pi_checkpoint_tools_allowlist(is_readonly_role: bool) -> &'static str {
-    const CHECKPOINT_ALLOWLIST: &[(bool, &str)] = &[
-        (true, "read,grep,find,ls,ha_*"),
-        (false, "read,bash,edit,write,grep,find,ls,ha_*"),
-    ];
-    appsdk_table_engine::find_rule(CHECKPOINT_ALLOWLIST, |r| r.0 == is_readonly_role)
+    appsdk_table_engine::find_rule(PI_TOOL_POLICY_TABLE, |r| r.is_readonly_role == is_readonly_role)
         .expect("unique PI checkpoint tool policy")
         .expect("both readonly states covered")
-        .1
+        .checkpoint_tools_allowlist
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct PiGuardToolMappingRow {
+    pub pi_tool_name: &'static str,
+    pub ha_wire_name: &'static str,
+}
+
+// @table:routes object=PiGuardToolMapping module=pi_cli_op
+pub const PI_GUARD_TOOL_MAPPING_TABLE: &[PiGuardToolMappingRow] = &[
+    PiGuardToolMappingRow {
+        pi_tool_name: "read",
+        ha_wire_name: "file.read",
+    },
+    PiGuardToolMappingRow {
+        pi_tool_name: "write",
+        ha_wire_name: "file.write",
+    },
+    PiGuardToolMappingRow {
+        pi_tool_name: "edit",
+        ha_wire_name: "file.edit",
+    },
+    PiGuardToolMappingRow {
+        pi_tool_name: "bash",
+        ha_wire_name: "shell",
+    },
+    PiGuardToolMappingRow {
+        pi_tool_name: "powershell",
+        ha_wire_name: "shell",
+    },
+];
+
+pub fn map_pi_tool_for_sandbox_guard(pi_tool_name: &str) -> Option<&'static str> {
+    appsdk_table_engine::find_rule(PI_GUARD_TOOL_MAPPING_TABLE, |r| {
+        r.pi_tool_name == pi_tool_name
+    })
+    .expect("unique Pi sandbox guard mapping")
+    .map(|r| r.ha_wire_name)
 }
 
 /// Encodes a HumanAgent dotted kernel tool name (e.g. `turn.end`) into an API-safe
