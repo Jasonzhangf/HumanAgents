@@ -1257,7 +1257,12 @@ fn build_admitted_swarm_spawn_plan(
             {
                 let (parent_proj, parent_is_shared) = match ctx.tasks.get(explicit_pid) {
                     Some(p) => (p.project_id.clone(), (ctx.is_shared_main_session)(p)),
-                    None => (None, false),
+                    None => {
+                        return Err(format_agent_error(
+                            AgentErrorCode::ResourceNotFound,
+                            &format!("父任务 `{explicit_pid}` 不存在，拒绝创建孤儿子任务。"),
+                        ));
+                    }
                 };
                 if parent_is_shared {
                     None

@@ -291,11 +291,11 @@ export function createComposerEvents(ctx) {
     }
     const primary = cachedPathsData.primaryPath || proj?.cwd || '';
     const extras = Array.isArray(cachedPathsData.allowedPaths) ? cachedPathsData.allowedPaths : [];
-    pathsBarEl.innerHTML = [
-      primary ? `<span class="composer-path-chip is-primary" title="${esc(primary)}">📁 ${esc(shortFolderName(primary))} <em>主目录</em></span>` : '',
-      ...extras.map((p) => `<span class="composer-path-chip" title="${esc(p)}">📁 ${esc(shortFolderName(p))}<button type="button" class="composer-path-rm" data-quick-remove-path="${esc(p)}" title="移除授权目录">×</button></span>`),
-      '<button type="button" class="composer-path-add-btn" data-open-paths-modal="true" title="添加本项目免审批访问目录">+ 授权目录</button>',
-    ].filter(Boolean).join('');
+    const totalCount = (primary ? 1 : 0) + extras.length;
+    const primaryLabel = primary ? shortFolderName(primary) : '未设主目录';
+    const countLabel = totalCount > 1 ? ` · 共 ${totalCount} 个目录` : '';
+    const tooltip = [primary, ...extras].filter(Boolean).join('\n');
+    pathsBarEl.innerHTML = `<button type="button" class="composer-path-summary-btn" data-open-paths-modal="true" title="${esc(tooltip || '查看与管理本项目授权目录')}">📁 授权目录 · ${esc(primaryLabel)}${countLabel}</button>`;
     pathsBarEl.classList.remove('hidden');
   }
 

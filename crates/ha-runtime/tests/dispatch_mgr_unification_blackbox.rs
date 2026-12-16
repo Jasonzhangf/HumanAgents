@@ -2049,9 +2049,11 @@ async fn watchdog_tiered_dead_node_notifies_live_parent_once_and_force_kills_orp
         .collect();
     assert_eq!(parent_inputs.len(), 1, "live parent must receive exactly 1 rebuild notification");
 
-    // Orphan dead node must be force-killed & closed
-    let orphan_after = rt.get_task(&orphan_dead.task_id).unwrap().snapshot;
-    assert_eq!(orphan_after.stage, Some(TaskStage::Closed));
+    // Orphan dead node whose parent does not exist must be physically pruned
+    assert!(
+        rt.get_task(&orphan_dead.task_id).is_none(),
+        "orphan dead child whose parent does not exist must be physically pruned"
+    );
 
     // Second sweep MUST be idempotent (no duplicate rebuild notification)
     let sweep2 = rt.inspect_task_anomalies();

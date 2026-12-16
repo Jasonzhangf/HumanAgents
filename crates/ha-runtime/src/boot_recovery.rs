@@ -395,6 +395,27 @@ impl KernelRuntime {
             &paused_agents,
         );
 
+        // Prune dead pre-spawned and orphan/parentless child tasks leaf-first on boot.
+        if !plan.prune_orphan_children.is_empty() {
+            let mut remaining: Vec<String> = plan.prune_orphan_children.clone();
+            let max_passes = remaining.len();
+            for _ in 0..max_passes {
+                let mut next = Vec::new();
+                let mut progressed = false;
+                for tid in remaining {
+                    if self.remove_task_entry(&tid) {
+                        progressed = true;
+                    } else {
+                        next.push(tid);
+                    }
+                }
+                remaining = next;
+                if !progressed || remaining.is_empty() {
+                    break;
+                }
+            }
+        }
+
         // Dynamic Runtime Topology Enumeration & Re-Attachment BEFORE queue drain & reconciliation.
         let resuming_ids: std::collections::HashSet<String> = plan
             .resume_tasks

@@ -268,6 +268,30 @@ impl KernelRuntime {
         plan: &AdmittedWatchdogRepairBody,
         anomaly_ids: &mut Vec<String>,
     ) {
+        if !plan.prune_orphan_child_ids.is_empty() {
+            let mut remaining: Vec<String> = plan.prune_orphan_child_ids.clone();
+            let max_passes = remaining.len();
+            for _ in 0..max_passes {
+                let mut next = Vec::new();
+                let mut progressed = false;
+                for tid in remaining {
+                    if self.remove_task_entry(&tid) {
+                        progressed = true;
+                        self.broadcast_update(
+                            "task.updated",
+                            json!({ "taskId": tid, "removed": true }),
+                        );
+                        anomaly_ids.push(tid);
+                    } else {
+                        next.push(tid);
+                    }
+                }
+                remaining = next;
+                if !progressed || remaining.is_empty() {
+                    break;
+                }
+            }
+        }
         for p in &plan.abnormal_child_alerts {
             {
                 let mut st = self.write_state();

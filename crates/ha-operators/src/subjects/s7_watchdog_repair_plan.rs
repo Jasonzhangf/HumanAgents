@@ -16,19 +16,22 @@ use crate::dag_sched_op::{
     OrphanTerminalCleanupAction, OrphanTerminalCleanupFacts, ORPHAN_ROOT_TERMINAL_GRACE_SECS,
 };
 use crate::fsm::{
-    effective_execution_holder, evaluate_abnormal_child_alert, evaluate_child_wave_settlement,
+    effective_execution_holder, evaluate_abnormal_child_alert,
+    evaluate_child_wave_continuation_item, evaluate_child_wave_settlement,
     evaluate_orphan_live_pool_anomaly, evaluate_review_wakeup_candidate,
     evaluate_review_wakeup_retry_policy, evaluate_review_wakeup_route,
     evaluate_task_outcome_notification_table, evaluate_ticket_holder_watchdog,
-    format_holder_wake_marker, is_child_status_settled_for_wave,
-    is_parent_eligible_for_child_wave_wakeup, is_provider_error, is_ticket_terminal,
-    parse_holder_wake_marker, parse_review_wakeup_marker, AbnormalChildAlertAction,
-    AbnormalChildAlertFacts, ChildWaveSettlementAction, ChildWaveSettlementFacts,
+    evaluate_watchdog_orphan_child_prune, format_holder_wake_marker,
+    is_child_status_settled_for_wave, is_parent_eligible_for_child_wave_wakeup, is_provider_error,
+    is_ticket_terminal, parse_holder_wake_marker, parse_review_wakeup_marker,
+    AbnormalChildAlertAction, AbnormalChildAlertFacts, ChildWaveContinuationItemAction,
+    ChildWaveContinuationItemFacts, ChildWaveSettlementAction, ChildWaveSettlementFacts,
     OrphanLivePoolAction, OrphanLivePoolFacts, ReviewWakeupCandidateAction,
     ReviewWakeupCandidateFacts, ReviewWakeupRetryAction, ReviewWakeupRetryFacts,
     ReviewWakeupRouteAction, TaskOutcomeNotifyAction, TaskOutcomeNotifyFacts,
     TaskOutcomeStatusBucket, TicketHolderWatchdogFacts, TicketHolderWatchdogOp,
-    ANOMALY_WAVE_FRESHNESS_SECS, HOLDER_WATCHDOG_GRACE_SECS, REVIEW_WAKEUP_RETRY_COOLDOWN_SECS,
+    WatchdogOrphanChildPruneAction, WatchdogOrphanChildPruneFacts, ANOMALY_WAVE_FRESHNESS_SECS,
+    HOLDER_WATCHDOG_GRACE_SECS, REVIEW_WAKEUP_RETRY_COOLDOWN_SECS,
 };
 use crate::fsm::task_fsm_op::task_waits_for_approval;
 use crate::project_center_op::{
@@ -199,6 +202,7 @@ pub struct AdmittedWatchdogRepairBody {
     pub orphan_anomalies: Vec<OrphanLivePoolPlan>,
     pub abnormal_child_alerts: Vec<AbnormalChildAlertPlan>,
     pub dead_node_rebuild_alerts: Vec<DeadNodeRebuildNotifyPlan>,
+    pub prune_orphan_child_ids: Vec<String>,
     pub auto_close_tasks: Vec<WatchdogForceCloseTaskPlan>,
     pub planned_closed_outcomes: HashMap<String, TaskStatus>,
     pub active_requeue_waves: Vec<ActiveRequeueWavePlan>,
@@ -243,7 +247,7 @@ pub fn format_child_wave_continuation_directive(
         })
         .collect();
     let continuation_directive = format!(
-        "[子任务回执回收 · 自动唤醒继续推进]\n父任务「{}」（{}）派发的全部 {} 个子任务已全部结束（成功 {} / 异常 {}）：\n{}\n\n请立即：\n1. 按需调用 checkpoint.read 核对关键子任务细节；\n2. 调用 plan.update 勾选已完成步骤并更新后续计划；\n3. 若仍有未完成缺口或下一波并发任务请继续派发，若目标已全部收口则调用 turn.end 输出最终交付结论。",
+        "[子任务回执回收 · 自动唤醒继续推进]\n父任务「{}」（{}）本轮新结束 {} 个子任务（成功 {} / 异常 {}）：\n{}\n\n请立即：\n1. 按需调用 checkpoint.read 核对关键子任务细节；\n2. 调用 plan.update 勾选已完成步骤并更新后续计划；\n3. 若仍有未完成缺口或下一波并发任务请继续派发，若目标已全部收口则调用 turn.end 输出最终交付结论。",
         parent.title,
         parent.task_id,
         kids.len(),
@@ -277,10 +281,66 @@ fn fold_orphan_and_abnormal_child_alerts(
     let mut orphan_anomalies = Vec::new();
     let mut abnormal_child_alerts = Vec::new();
     let mut dead_node_rebuild_alerts = Vec::new();
+    let mut prune_orphan_child_ids = Vec::new();
+    let mut pruned_set: HashSet<String> = HashSet::new();
     let mut auto_close_tasks = Vec::new();
     let mut planned_closed_outcomes: HashMap<String, TaskStatus> = HashMap::new();
 
+    let non_archived_ids: HashSet<&str> = ctx
+        .tasks
+        .values()
+        .filter(|t| !t.archived)
+        .map(|t| t.task_id.as_str())
+        .collect();
+
     for t in ctx.tasks.values() {
+        if t.archived {
+            continue;
+        }
+        let parent_id = t
+            .parent_task_id
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty());
+        let parent_opt = parent_id.and_then(|pid| ctx.tasks.get(pid));
+        let parent_missing_or_archived = parent_id.is_some_and(|pid| !non_archived_ids.contains(pid));
+        let parent_is_terminal_or_closed = parent_opt.is_some_and(|p| {
+            p.archived
+                || p.stage == Some(TaskStage::Closed)
+                || matches!(p.status, TaskStatus::Failed | TaskStatus::Stopped)
+                || has_terminated_ancestor(p, ctx.tasks)
+        });
+        let child_is_unsettled_execution = t.stage != Some(TaskStage::Closed)
+            && matches!(
+                t.status,
+                TaskStatus::Created
+                    | TaskStatus::Queued
+                    | TaskStatus::Running
+                    | TaskStatus::Waiting
+                    | TaskStatus::Blocked
+            );
+        let child_is_zero_turn_prespawned_dead = t.turn_count == 0
+            && !t.depends_on.is_empty()
+            && matches!(t.status, TaskStatus::Failed | TaskStatus::Stopped);
+        match evaluate_watchdog_orphan_child_prune(WatchdogOrphanChildPruneFacts {
+            is_child_task: parent_id.is_some(),
+            parent_missing_or_archived,
+            parent_is_terminal_or_closed,
+            child_is_unsettled_execution,
+            child_is_zero_turn_prespawned_dead,
+            is_stale_past_grace: is_past_grace(&t.updated_at),
+        }) {
+            WatchdogOrphanChildPruneAction::PruneOrphanChild => {
+                pruned_set.insert(t.task_id.clone());
+                prune_orphan_child_ids.push(t.task_id.clone());
+                continue;
+            }
+            WatchdogOrphanChildPruneAction::SuppressOrphanAlerts => {
+                continue;
+            }
+            WatchdogOrphanChildPruneAction::Keep => {}
+        }
+
         let in_active_or_queue =
             ctx.active.contains(&t.task_id) || queue_set.contains(t.task_id.as_str());
         let holder = t
@@ -363,7 +423,7 @@ fn fold_orphan_and_abnormal_child_alerts(
 
     // 1b. Tiered dead-node management (`DEAD_NODE_DISPOSITION_TABLE`)
     for t in ctx.tasks.values() {
-        if t.archived || t.stage == Some(TaskStage::Closed) {
+        if t.archived || t.stage == Some(TaskStage::Closed) || pruned_set.contains(&t.task_id) {
             continue;
         }
         let live_parent = t
@@ -464,7 +524,7 @@ fn fold_orphan_and_abnormal_child_alerts(
     let mut live_parents_with_live_children: HashSet<String> = HashSet::new();
     let mut live_downstream_targets: HashSet<String> = HashSet::new();
     for t in effective_tasks.values() {
-        if t.archived || t.stage == Some(TaskStage::Closed) {
+        if t.archived || t.stage == Some(TaskStage::Closed) || pruned_set.contains(&t.task_id) {
             continue;
         }
         if matches!(
@@ -494,7 +554,7 @@ fn fold_orphan_and_abnormal_child_alerts(
     }
 
     for t in effective_tasks.values() {
-        if t.archived || t.stage == Some(TaskStage::Closed) {
+        if t.archived || t.stage == Some(TaskStage::Closed) || pruned_set.contains(&t.task_id) {
             continue;
         }
         let parent_id = t
@@ -551,12 +611,14 @@ fn fold_orphan_and_abnormal_child_alerts(
         }
     }
 
+    prune_orphan_child_ids.sort();
     Ok(WatchdogStage1Port(Box::new(AdmittedWatchdogRepairBody {
         now_epoch_secs: req.now_epoch_secs,
         include_ticket_holders: req.include_ticket_holders,
         orphan_anomalies,
         abnormal_child_alerts,
         dead_node_rebuild_alerts,
+        prune_orphan_child_ids,
         auto_close_tasks,
         planned_closed_outcomes,
         ..Default::default()
@@ -603,9 +665,14 @@ fn fold_settled_child_wave_plans(
         .single()
         .unwrap_or_else(Utc::now);
 
+    let pruned_set: HashSet<&str> = body
+        .prune_orphan_child_ids
+        .iter()
+        .map(String::as_str)
+        .collect();
     let mut by_parent: HashMap<&str, Vec<TaskSnapshot>> = HashMap::new();
     for t in tasks.values() {
-        if !t.archived {
+        if !t.archived && !pruned_set.contains(t.task_id.as_str()) {
             if let Some(pid) = t.parent_task_id.as_deref() {
                 by_parent.entry(pid).or_default().push(t.clone());
             }
@@ -683,6 +750,24 @@ fn fold_settled_child_wave_plans(
             .collect();
         let all_deliveries_already_consumed =
             !leaf_kids.is_empty() && leaf_kids.iter().all(|k| child_delivery_consumed(k));
+        let prev_tokens: HashSet<&str> = ctx
+            .patrol_woken_parents
+            .get(pid)
+            .map(|s| s.split('|').collect())
+            .unwrap_or_default();
+        let delta_kids: Vec<TaskSnapshot> = kids
+            .iter()
+            .filter(|k| {
+                let token = format!("{}:{:?}:{}", k.task_id, k.status, k.owner_epoch);
+                evaluate_child_wave_continuation_item(ChildWaveContinuationItemFacts {
+                    is_zero_turn_dead: k.turn_count == 0
+                        && matches!(k.status, TaskStatus::Failed | TaskStatus::Stopped),
+                    already_reported_in_prev_wave: prev_tokens.contains(token.as_str()),
+                    delivery_consumed_by_parent: child_delivery_consumed(k),
+                }) == ChildWaveContinuationItemAction::Include
+            })
+            .cloned()
+            .collect();
 
         let parent_in_active =
             ctx.active.contains(pid) && !body.planned_closed_outcomes.contains_key(pid);
@@ -690,6 +775,7 @@ fn fold_settled_child_wave_plans(
             parent_eligible,
             all_children_settled,
             within_freshness_window,
+            has_newly_settled_children: !delta_kids.is_empty(),
             wave_already_woken: ctx.patrol_woken_parents.get(pid).map(String::as_str)
                 == Some(sig.as_str())
                 || all_deliveries_already_consumed,
@@ -701,7 +787,7 @@ fn fold_settled_child_wave_plans(
             ChildWaveSettlementAction::Skip => {}
             ChildWaveSettlementAction::ScheduleActivePendingRequeue => {
                 let (_, _, continuation_directive) =
-                    format_child_wave_continuation_directive(parent, &kids);
+                    format_child_wave_continuation_directive(parent, &delta_kids);
                 let event_id = format!("child-wave:{pid}:{sig}");
                 body.active_requeue_waves.push(ActiveRequeueWavePlan {
                     parent_task_id: pid.to_string(),
@@ -712,13 +798,13 @@ fn fold_settled_child_wave_plans(
             }
             ChildWaveSettlementAction::WakeAndEnqueueParent => {
                 let (ok_cnt, fail_cnt, continuation_directive) =
-                    format_child_wave_continuation_directive(parent, &kids);
+                    format_child_wave_continuation_directive(parent, &delta_kids);
                 let target_agent = parent
                     .current_owner
                     .clone()
                     .or_else(|| parent.agent_key.clone())
                     .unwrap_or_else(|| DEFAULT_CEO_AGENT_KEY.to_string());
-                let human_items: Vec<Value> = kids
+                let human_items: Vec<Value> = delta_kids
                     .iter()
                     .map(|k| {
                         let sum: String = k
@@ -740,7 +826,7 @@ fn fold_settled_child_wave_plans(
                     })
                     .collect();
                 let card_status = if fail_cnt > 0 { "failed" } else { "succeeded" };
-                let human_summary = kids
+                let human_summary = delta_kids
                     .iter()
                     .map(|k| {
                         let sum: String = k
@@ -755,7 +841,7 @@ fn fold_settled_child_wave_plans(
                     })
                     .collect::<Vec<_>>()
                     .join("\n");
-                let source_agent = kids
+                let source_agent = delta_kids
                     .first()
                     .and_then(|k| k.current_owner.as_deref().or(k.agent_key.as_deref()))
                     .unwrap_or("implicit");
@@ -773,16 +859,16 @@ fn fold_settled_child_wave_plans(
                     "summary": human_summary,
                 });
                 let progress_note = format!(
-                    "已回收 {}/{} 个子任务回执，正在唤醒继续推进",
+                    "已回收 {}/{} 个新结束子任务回执，正在唤醒继续推进",
                     ok_cnt,
-                    kids.len()
+                    delta_kids.len()
                 );
                 body.full_parent_wave_wakes.push(FullParentWaveWakePlan {
                     parent_task_id: parent.task_id.clone(),
                     parent_project_id: parent.project_id.clone(),
                     signature: sig,
                     target_agent,
-                    child_count: kids.len(),
+                    child_count: delta_kids.len(),
                     succeeded_count: ok_cnt,
                     failed_count: fail_cnt,
                     continuation_directive,
@@ -816,8 +902,16 @@ fn fold_ready_for_review_wake_plans(
         .timestamp_opt(body.now_epoch_secs, 0)
         .single()
         .unwrap_or_else(Utc::now);
+    let pruned_set: HashSet<&str> = body
+        .prune_orphan_child_ids
+        .iter()
+        .map(String::as_str)
+        .collect();
 
     for t in tasks.values() {
+        if pruned_set.contains(t.task_id.as_str()) {
+            continue;
+        }
         let parent_cannot_wake = match t.parent_task_id.as_deref() {
             None => true,
             Some(pid) => tasks
@@ -1593,6 +1687,109 @@ mod tests {
             format_review_wakeup_marker(MAX_REVIEW_WAKEUP_ATTEMPTS, now_ts),
         );
         assert!(run_with(&empty_set, &woken, now_ts + 1000).is_empty());
+    }
+
+    #[test]
+    fn child_wave_reports_delta_only_and_watchdog_prunes_orphan_children_without_alerts() {
+        let exp = default_explicit_agent_for_project("proj-a");
+        let imp = default_implicit_agent_for_project("proj-a");
+        let now_ts = DateTime::parse_from_rfc3339("2026-12-15T18:05:00Z")
+            .unwrap()
+            .timestamp();
+
+        let parent = mk_task("t-parent", "proj-a", &imp, TaskStatus::Created);
+        let mut child_w1 = mk_task("c-w1", "proj-a", &imp, TaskStatus::Succeeded);
+        child_w1.parent_task_id = Some("t-parent".into());
+        child_w1.turn_count = 1;
+
+        let mut child_w2 = mk_task("c-w2", "proj-a", &imp, TaskStatus::Succeeded);
+        child_w2.parent_task_id = Some("t-parent".into());
+        child_w2.turn_count = 1;
+
+        let mut zero_turn_corpse = mk_task("c-corpse", "proj-a", &imp, TaskStatus::Failed);
+        zero_turn_corpse.parent_task_id = Some("t-parent".into());
+        zero_turn_corpse.depends_on = vec!["up-1".into()];
+
+        let mut missing_parent_child = mk_task("c-gone", "proj-a", &imp, TaskStatus::Succeeded);
+        missing_parent_child.parent_task_id = Some("missing-parent".into());
+        missing_parent_child.stage = Some(TaskStage::Closed);
+
+        let mut closed_parent = mk_task("t-closed", "proj-a", &imp, TaskStatus::Stopped);
+        closed_parent.stage = Some(TaskStage::Closed);
+        let mut unsettled_under_closed = mk_task("c-unsettled", "proj-a", &imp, TaskStatus::Running);
+        unsettled_under_closed.parent_task_id = Some("t-closed".into());
+        unsettled_under_closed.updated_at = "2026-12-15T15:00:00Z".into();
+
+        let tasks: HashMap<String, TaskSnapshot> = [
+            parent,
+            child_w1,
+            child_w2,
+            zero_turn_corpse,
+            missing_parent_child,
+            closed_parent,
+            unsettled_under_closed,
+        ]
+        .into_iter()
+        .map(|t| (t.task_id.clone(), t))
+        .collect();
+        let active = HashSet::new();
+        let queue = Vec::new();
+        let woken = HashMap::from([("t-parent".to_string(), "c-w1:Succeeded:1".to_string())]);
+        let reg: HashSet<String> = [exp.clone(), imp, DEFAULT_CEO_AGENT_KEY.into()]
+            .into_iter()
+            .collect();
+        let empty_set = HashSet::new();
+        let tickets = Vec::new();
+        let is_shared = |_: &TaskSnapshot| false;
+        let fallback_hub = |_: &TaskSnapshot| exp.clone();
+
+        let ctx = WatchdogRepairContext {
+            tasks: &tasks,
+            active: &active,
+            queue: &queue,
+            patrol_woken_parents: &woken,
+            registered_agents: &reg,
+            auto_dispatch_enabled_projects: &empty_set,
+            startup_gate_paused: false,
+            paused_agents: &empty_set,
+            paused_projects: &empty_set,
+            default_provider_id: None,
+            default_provider_circuit_open: false,
+            all_tickets: &tickets,
+            is_shared_main_session: &is_shared,
+            resolve_fallback_explicit_hub: &fallback_hub,
+        };
+        let out = s7_watchdog_anomaly_repair_plan()
+            .run(
+                &ctx,
+                WatchdogRepairPlanRequest {
+                    now_epoch_secs: now_ts,
+                    include_ticket_holders: false,
+                },
+            )
+            .expect("watchdog plan ok")
+            .0;
+
+        assert_eq!(
+            out.prune_orphan_child_ids,
+            vec!["c-corpse", "c-gone", "c-unsettled"]
+        );
+        assert!(
+            out.orphan_anomalies.is_empty(),
+            "orphan children must be pruned, not alerted: {:?}",
+            out.orphan_anomalies
+        );
+        assert!(
+            out.abnormal_child_alerts.is_empty(),
+            "pruned children must not emit abnormal child alerts: {:?}",
+            out.abnormal_child_alerts
+        );
+        assert_eq!(out.full_parent_wave_wakes.len(), 1);
+        let wake = &out.full_parent_wave_wakes[0];
+        assert_eq!(wake.child_count, 1);
+        assert!(wake.continuation_directive.contains("c-w2"));
+        assert!(!wake.continuation_directive.contains("c-w1"));
+        assert!(!wake.continuation_directive.contains("c-corpse"));
     }
 
     #[test]

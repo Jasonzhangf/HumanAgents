@@ -730,6 +730,7 @@ pub struct ChildWaveSettlementFacts {
     pub parent_eligible: bool,
     pub all_children_settled: bool,
     pub within_freshness_window: bool,
+    pub has_newly_settled_children: bool,
     pub wave_already_woken: bool,
     pub parent_in_active: bool,
     pub parent_in_queue: bool,
@@ -741,6 +742,7 @@ pub struct ChildWaveSettlementRule {
     pub parent_eligible: Option<bool>,
     pub all_children_settled: Option<bool>,
     pub within_freshness_window: Option<bool>,
+    pub has_newly_settled_children: Option<bool>,
     pub wave_already_woken: Option<bool>,
     pub parent_in_active: Option<bool>,
     pub parent_in_queue: Option<bool>,
@@ -753,6 +755,7 @@ pub const CHILD_WAVE_SETTLEMENT_TABLE: &[ChildWaveSettlementRule] = &[
         parent_eligible: Some(true),
         all_children_settled: Some(true),
         within_freshness_window: Some(true),
+        has_newly_settled_children: Some(true),
         wave_already_woken: Some(false),
         parent_in_active: Some(true),
         parent_in_queue: None,
@@ -762,6 +765,7 @@ pub const CHILD_WAVE_SETTLEMENT_TABLE: &[ChildWaveSettlementRule] = &[
         parent_eligible: Some(true),
         all_children_settled: Some(true),
         within_freshness_window: Some(true),
+        has_newly_settled_children: Some(true),
         wave_already_woken: Some(false),
         parent_in_active: Some(false),
         parent_in_queue: Some(false),
@@ -771,6 +775,7 @@ pub const CHILD_WAVE_SETTLEMENT_TABLE: &[ChildWaveSettlementRule] = &[
         parent_eligible: None,
         all_children_settled: None,
         within_freshness_window: None,
+        has_newly_settled_children: None,
         wave_already_woken: None,
         parent_in_active: None,
         parent_in_queue: None,
@@ -811,12 +816,194 @@ pub fn evaluate_child_wave_settlement(
             m(r.parent_eligible, facts.parent_eligible)
                 && m(r.all_children_settled, facts.all_children_settled)
                 && m(r.within_freshness_window, facts.within_freshness_window)
+                && m(
+                    r.has_newly_settled_children,
+                    facts.has_newly_settled_children,
+                )
                 && m(r.wave_already_woken, facts.wave_already_woken)
                 && m(r.parent_in_active, facts.parent_in_active)
                 && m(r.parent_in_queue, facts.parent_in_queue)
         })
         .map(|r| r.action)
         .unwrap_or(ChildWaveSettlementAction::Skip)
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ChildWaveContinuationItemAction {
+    SkipNeverExecutedDead,
+    SkipAlreadyReported,
+    Include,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ChildWaveContinuationItemFacts {
+    pub is_zero_turn_dead: bool,
+    pub already_reported_in_prev_wave: bool,
+    pub delivery_consumed_by_parent: bool,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ChildWaveContinuationItemRule {
+    pub is_zero_turn_dead: Option<bool>,
+    pub already_reported_in_prev_wave: Option<bool>,
+    pub delivery_consumed_by_parent: Option<bool>,
+    pub action: ChildWaveContinuationItemAction,
+}
+
+// @table:decisions object=ChildWaveContinuationItem module=stall-watchdog
+pub const CHILD_WAVE_CONTINUATION_ITEM_TABLE: &[ChildWaveContinuationItemRule] = &[
+    ChildWaveContinuationItemRule {
+        is_zero_turn_dead: Some(true),
+        already_reported_in_prev_wave: None,
+        delivery_consumed_by_parent: None,
+        action: ChildWaveContinuationItemAction::SkipNeverExecutedDead,
+    },
+    ChildWaveContinuationItemRule {
+        is_zero_turn_dead: None,
+        already_reported_in_prev_wave: Some(true),
+        delivery_consumed_by_parent: None,
+        action: ChildWaveContinuationItemAction::SkipAlreadyReported,
+    },
+    ChildWaveContinuationItemRule {
+        is_zero_turn_dead: None,
+        already_reported_in_prev_wave: None,
+        delivery_consumed_by_parent: Some(true),
+        action: ChildWaveContinuationItemAction::SkipAlreadyReported,
+    },
+    ChildWaveContinuationItemRule {
+        is_zero_turn_dead: None,
+        already_reported_in_prev_wave: None,
+        delivery_consumed_by_parent: None,
+        action: ChildWaveContinuationItemAction::Include,
+    },
+];
+
+pub fn evaluate_child_wave_continuation_item(
+    facts: ChildWaveContinuationItemFacts,
+) -> ChildWaveContinuationItemAction {
+    let m = |opt: Option<bool>, actual: bool| opt.map_or(true, |v| v == actual);
+    ordered(CHILD_WAVE_CONTINUATION_ITEM_TABLE, |r| {
+        m(r.is_zero_turn_dead, facts.is_zero_turn_dead)
+            && m(
+                r.already_reported_in_prev_wave,
+                facts.already_reported_in_prev_wave,
+            )
+            && m(
+                r.delivery_consumed_by_parent,
+                facts.delivery_consumed_by_parent,
+            )
+    })
+    .map(|r| r.action)
+    .unwrap_or(ChildWaveContinuationItemAction::Include)
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum WatchdogOrphanChildPruneAction {
+    Keep,
+    SuppressOrphanAlerts,
+    PruneOrphanChild,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct WatchdogOrphanChildPruneFacts {
+    pub is_child_task: bool,
+    pub parent_missing_or_archived: bool,
+    pub parent_is_terminal_or_closed: bool,
+    pub child_is_unsettled_execution: bool,
+    pub child_is_zero_turn_prespawned_dead: bool,
+    pub is_stale_past_grace: bool,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct WatchdogOrphanChildPruneRule {
+    pub is_child_task: Option<bool>,
+    pub parent_missing_or_archived: Option<bool>,
+    pub parent_is_terminal_or_closed: Option<bool>,
+    pub child_is_unsettled_execution: Option<bool>,
+    pub child_is_zero_turn_prespawned_dead: Option<bool>,
+    pub is_stale_past_grace: Option<bool>,
+    pub action: WatchdogOrphanChildPruneAction,
+}
+
+// @table:decisions object=WatchdogOrphanChildPrune module=stall-watchdog
+pub const WATCHDOG_ORPHAN_CHILD_PRUNE_TABLE: &[WatchdogOrphanChildPruneRule] = &[
+    WatchdogOrphanChildPruneRule {
+        is_child_task: Some(true),
+        parent_missing_or_archived: None,
+        parent_is_terminal_or_closed: None,
+        child_is_unsettled_execution: None,
+        child_is_zero_turn_prespawned_dead: Some(true),
+        is_stale_past_grace: None,
+        action: WatchdogOrphanChildPruneAction::PruneOrphanChild,
+    },
+    WatchdogOrphanChildPruneRule {
+        is_child_task: Some(true),
+        parent_missing_or_archived: Some(true),
+        parent_is_terminal_or_closed: None,
+        child_is_unsettled_execution: None,
+        child_is_zero_turn_prespawned_dead: None,
+        is_stale_past_grace: None,
+        action: WatchdogOrphanChildPruneAction::PruneOrphanChild,
+    },
+    WatchdogOrphanChildPruneRule {
+        is_child_task: Some(true),
+        parent_missing_or_archived: None,
+        parent_is_terminal_or_closed: Some(true),
+        child_is_unsettled_execution: Some(true),
+        child_is_zero_turn_prespawned_dead: None,
+        is_stale_past_grace: Some(true),
+        action: WatchdogOrphanChildPruneAction::PruneOrphanChild,
+    },
+    WatchdogOrphanChildPruneRule {
+        is_child_task: Some(true),
+        parent_missing_or_archived: None,
+        parent_is_terminal_or_closed: Some(true),
+        child_is_unsettled_execution: Some(true),
+        child_is_zero_turn_prespawned_dead: None,
+        is_stale_past_grace: Some(false),
+        action: WatchdogOrphanChildPruneAction::SuppressOrphanAlerts,
+    },
+    WatchdogOrphanChildPruneRule {
+        is_child_task: None,
+        parent_missing_or_archived: None,
+        parent_is_terminal_or_closed: None,
+        child_is_unsettled_execution: None,
+        child_is_zero_turn_prespawned_dead: None,
+        is_stale_past_grace: None,
+        action: WatchdogOrphanChildPruneAction::Keep,
+    },
+];
+
+pub fn evaluate_watchdog_orphan_child_prune(
+    facts: WatchdogOrphanChildPruneFacts,
+) -> WatchdogOrphanChildPruneAction {
+    let m = |opt: Option<bool>, actual: bool| opt.map_or(true, |v| v == actual);
+    ordered(WATCHDOG_ORPHAN_CHILD_PRUNE_TABLE, |r| {
+        m(r.is_child_task, facts.is_child_task)
+            && m(
+                r.parent_missing_or_archived,
+                facts.parent_missing_or_archived,
+            )
+            && m(
+                r.parent_is_terminal_or_closed,
+                facts.parent_is_terminal_or_closed,
+            )
+            && m(
+                r.child_is_unsettled_execution,
+                facts.child_is_unsettled_execution,
+            )
+            && m(
+                r.child_is_zero_turn_prespawned_dead,
+                facts.child_is_zero_turn_prespawned_dead,
+            )
+            && m(r.is_stale_past_grace, facts.is_stale_past_grace)
+    })
+    .map(|r| r.action)
+    .unwrap_or(WatchdogOrphanChildPruneAction::Keep)
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
@@ -1165,6 +1352,7 @@ mod tests {
                 parent_eligible: true,
                 all_children_settled: true,
                 within_freshness_window: true,
+                has_newly_settled_children: true,
                 wave_already_woken: false,
                 parent_in_active: true,
                 parent_in_queue: false,
@@ -1176,6 +1364,7 @@ mod tests {
                 parent_eligible: true,
                 all_children_settled: true,
                 within_freshness_window: true,
+                has_newly_settled_children: true,
                 wave_already_woken: false,
                 parent_in_active: false,
                 parent_in_queue: false,

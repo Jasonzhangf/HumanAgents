@@ -1481,7 +1481,7 @@ export function resolveOverviewViewRoute(ctx) {
 export const UI_RESPONSIVE_LAYOUT_TABLE = Object.freeze({
   cardUnitPx: 320,
   cardGapPx: 12,
-  sidebarDrawerMaxWidthPx: 1024,
+  sidebarDrawerMaxWidthPx: 759,
   compactHeaderMaxWidthPx: 759,
   splitCollapseMaxWidthPx: 1024,
 });

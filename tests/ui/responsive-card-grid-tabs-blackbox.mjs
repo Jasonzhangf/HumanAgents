@@ -23,8 +23,10 @@ import {
 // 1. Single source of truth responsive layout table across phone, split desktop, desktop, ultrawide
 assert.equal(UI_RESPONSIVE_LAYOUT_TABLE.cardUnitPx, 320);
 assert.equal(isSidebarDrawerViewport(390), true);
-assert.equal(isSidebarDrawerViewport(950), true);
-assert.equal(isSidebarDrawerViewport(1024), true);
+assert.equal(isSidebarDrawerViewport(759), true);
+assert.equal(isSidebarDrawerViewport(760), false);
+assert.equal(isSidebarDrawerViewport(950), false);
+assert.equal(isSidebarDrawerViewport(1024), false);
 assert.equal(isSidebarDrawerViewport(1025), false);
 assert.equal(isCompactHeaderViewport(759), true);
 assert.equal(isCompactHeaderViewport(950), false);
@@ -34,7 +36,8 @@ assert.equal(phoneMode.sidebarIsDrawer, true);
 assert.equal(phoneMode.estimatedCardCols, 1);
 
 const splitDesktopMode = resolveResponsiveLayoutMode(950);
-assert.equal(splitDesktopMode.sidebarIsDrawer, true);
+assert.equal(splitDesktopMode.sidebarIsDrawer, false);
+assert.equal(splitDesktopMode.splitCollapsed, true);
 assert.equal(splitDesktopMode.estimatedCardCols, 2);
 
 const desktopMode = resolveResponsiveLayoutMode(1280);

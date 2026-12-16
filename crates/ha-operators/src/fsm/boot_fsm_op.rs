@@ -45,6 +45,7 @@ pub struct BootWakeHolder {
 pub struct BootRecoveryPlan {
     pub resume_tasks: Vec<BootResumeTask>,
     pub wake_holders: Vec<BootWakeHolder>,
+    pub prune_orphan_children: Vec<String>,
 }
 
 struct Pauses<'a> {
@@ -81,6 +82,7 @@ const BOOT_RESUME: &[(fn(&TaskSnapshot, &str, bool) -> bool, fn(&TaskSnapshot, &
 #[serde(rename_all = "snake_case")]
 pub enum BootHolderRecoveryAction {
     Skip,
+    PruneOrphanChild,
     WakeOwnerForReadyForReview,
     RouteDyingWaitingToExplicit,
 }
@@ -88,6 +90,10 @@ pub enum BootHolderRecoveryAction {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct BootHolderRecoveryFacts {
     pub is_paused: bool,
+    pub is_child_task: bool,
+    pub is_zero_turn_prespawned_dead: bool,
+    pub parent_missing_or_archived: bool,
+    pub child_is_unsettled_execution: bool,
     pub is_ready_for_review: bool,
     pub is_orphan_waiting: bool,
     pub has_live_parent: bool,
@@ -99,6 +105,10 @@ pub struct BootHolderRecoveryFacts {
 #[serde(rename_all = "camelCase")]
 pub struct BootHolderRecoveryRule {
     pub is_paused: Option<bool>,
+    pub is_child_task: Option<bool>,
+    pub is_zero_turn_prespawned_dead: Option<bool>,
+    pub parent_missing_or_archived: Option<bool>,
+    pub child_is_unsettled_execution: Option<bool>,
     pub is_ready_for_review: Option<bool>,
     pub is_orphan_waiting: Option<bool>,
     pub has_live_parent: Option<bool>,
@@ -108,13 +118,56 @@ pub struct BootHolderRecoveryRule {
 }
 
 /// @table:decisions object=BootHolderRecovery module=boot-recovery
-/// Ensures daemon restarts never strand unsettled `ReadyForReview` handoffs or truly orphaned
-/// `Waiting` tasks (zero live parent, zero live children, zero pending approvals, zero pending timers);
-/// only dead-parent / top-level orphan waits route to Explicit Agent, while live-parent children stay
-/// scoped to their parent Leader.
+/// Prunes unexecuted pre-spawned dead corpses and unsettled/parentless orphan children so boot
+/// recovery never resurrects or audits stale child tasks whose parent is gone or already ended.
+/// Only top-level dying `Waiting` tasks route to Explicit Agent; unsettled `ReadyForReview`
+/// handoffs still wake their user-facing owner.
 pub const BOOT_HOLDER_RECOVERY_TABLE: &[BootHolderRecoveryRule] = &[
     BootHolderRecoveryRule {
+        is_paused: None,
+        is_child_task: Some(true),
+        is_zero_turn_prespawned_dead: Some(true),
+        parent_missing_or_archived: None,
+        child_is_unsettled_execution: None,
+        is_ready_for_review: None,
+        is_orphan_waiting: None,
+        has_live_parent: None,
+        has_user_facing_owner: None,
+        has_explicit_hub: None,
+        action: BootHolderRecoveryAction::PruneOrphanChild,
+    },
+    BootHolderRecoveryRule {
+        is_paused: None,
+        is_child_task: Some(true),
+        is_zero_turn_prespawned_dead: None,
+        parent_missing_or_archived: Some(true),
+        child_is_unsettled_execution: None,
+        is_ready_for_review: None,
+        is_orphan_waiting: None,
+        has_live_parent: None,
+        has_user_facing_owner: None,
+        has_explicit_hub: None,
+        action: BootHolderRecoveryAction::PruneOrphanChild,
+    },
+    BootHolderRecoveryRule {
+        is_paused: None,
+        is_child_task: Some(true),
+        is_zero_turn_prespawned_dead: None,
+        parent_missing_or_archived: None,
+        child_is_unsettled_execution: Some(true),
+        is_ready_for_review: None,
+        is_orphan_waiting: None,
+        has_live_parent: Some(false),
+        has_user_facing_owner: None,
+        has_explicit_hub: None,
+        action: BootHolderRecoveryAction::PruneOrphanChild,
+    },
+    BootHolderRecoveryRule {
         is_paused: Some(true),
+        is_child_task: None,
+        is_zero_turn_prespawned_dead: None,
+        parent_missing_or_archived: None,
+        child_is_unsettled_execution: None,
         is_ready_for_review: None,
         is_orphan_waiting: None,
         has_live_parent: None,
@@ -124,6 +177,10 @@ pub const BOOT_HOLDER_RECOVERY_TABLE: &[BootHolderRecoveryRule] = &[
     },
     BootHolderRecoveryRule {
         is_paused: Some(false),
+        is_child_task: None,
+        is_zero_turn_prespawned_dead: None,
+        parent_missing_or_archived: None,
+        child_is_unsettled_execution: None,
         is_ready_for_review: Some(true),
         is_orphan_waiting: None,
         has_live_parent: None,
@@ -133,6 +190,10 @@ pub const BOOT_HOLDER_RECOVERY_TABLE: &[BootHolderRecoveryRule] = &[
     },
     BootHolderRecoveryRule {
         is_paused: Some(false),
+        is_child_task: Some(false),
+        is_zero_turn_prespawned_dead: None,
+        parent_missing_or_archived: None,
+        child_is_unsettled_execution: None,
         is_ready_for_review: None,
         is_orphan_waiting: Some(true),
         has_live_parent: Some(false),
@@ -142,6 +203,10 @@ pub const BOOT_HOLDER_RECOVERY_TABLE: &[BootHolderRecoveryRule] = &[
     },
     BootHolderRecoveryRule {
         is_paused: None,
+        is_child_task: None,
+        is_zero_turn_prespawned_dead: None,
+        parent_missing_or_archived: None,
+        child_is_unsettled_execution: None,
         is_ready_for_review: None,
         is_orphan_waiting: None,
         has_live_parent: None,
@@ -158,6 +223,19 @@ pub fn evaluate_boot_holder_recovery(facts: BootHolderRecoveryFacts) -> BootHold
         appsdk_table_engine::Mode::Ordered,
         |r| {
             m(r.is_paused, facts.is_paused)
+                && m(r.is_child_task, facts.is_child_task)
+                && m(
+                    r.is_zero_turn_prespawned_dead,
+                    facts.is_zero_turn_prespawned_dead,
+                )
+                && m(
+                    r.parent_missing_or_archived,
+                    facts.parent_missing_or_archived,
+                )
+                && m(
+                    r.child_is_unsettled_execution,
+                    facts.child_is_unsettled_execution,
+                )
                 && m(r.is_ready_for_review, facts.is_ready_for_review)
                 && m(r.is_orphan_waiting, facts.is_orphan_waiting)
                 && m(r.has_live_parent, facts.has_live_parent)
@@ -190,7 +268,29 @@ pub fn resolve_boot_recovery_plan(
     paused_agents: &HashSet<String>,
 ) -> BootRecoveryPlan {
     let pauses = Pauses { projects: paused_projects, agents: paused_agents };
+    let mut parents_with_live_children: HashSet<&str> = HashSet::new();
+    let mut live_task_ids: HashSet<&str> = HashSet::new();
+    let mut non_archived_task_ids: HashSet<&str> = HashSet::new();
+    for t in tasks {
+        if !t.archived {
+            non_archived_task_ids.insert(t.task_id.as_str());
+            if t.stage != Some(TaskStage::Closed) && !t.status.is_terminal() {
+                live_task_ids.insert(t.task_id.as_str());
+                if let Some(pid) = t.parent_task_id.as_deref() {
+                    parents_with_live_children.insert(pid);
+                }
+            }
+        }
+    }
+
     let resume_tasks: Vec<BootResumeTask> = tasks.iter().filter_map(|snap| {
+        if snap
+            .parent_task_id
+            .as_deref()
+            .is_some_and(|pid| !live_task_ids.contains(pid))
+        {
+            return None;
+        }
         let holder = effective_runtime_slot(snap);
         automatic_wake_op(snap, AutomaticWake::Boot, pauses.task(snap) || paused_agents.contains(holder))?;
         let unfinished = shared_main_with_unfinished_turn.contains(&snap.task_id);
@@ -199,28 +299,35 @@ pub fn resolve_boot_recovery_plan(
     }).collect();
     let resumed_ids: HashSet<&str> = resume_tasks.iter().map(|r| r.task_id.as_str()).collect();
 
-    let mut parents_with_live_children: HashSet<&str> = HashSet::new();
-    let mut live_task_ids: HashSet<&str> = HashSet::new();
-    for t in tasks {
-        if !t.archived && t.stage != Some(TaskStage::Closed) && !t.status.is_terminal() {
-            live_task_ids.insert(t.task_id.as_str());
-            if let Some(pid) = t.parent_task_id.as_deref() {
-                parents_with_live_children.insert(pid);
-            }
-        }
-    }
-
     let mut holder_items: BTreeMap<String, (Option<String>, Vec<(String, HolderWakeupItem)>)> =
         BTreeMap::new();
+    let mut prune_orphan_children: Vec<String> = Vec::new();
     for s in tasks {
         if s.archived
-            || s.stage == Some(TaskStage::Closed)
             || s.is_design_member()
             || s.task_category == TaskCategory::MemoryAudit
             || resumed_ids.contains(s.task_id.as_str())
         {
             continue;
         }
+        let is_closed = s.stage == Some(TaskStage::Closed);
+        let is_child_task = s.parent_task_id.is_some();
+        let is_zero_turn_prespawned_dead = s.turn_count == 0
+            && !s.depends_on.is_empty()
+            && matches!(s.status, TaskStatus::Failed | TaskStatus::Stopped);
+        let parent_missing_or_archived = s
+            .parent_task_id
+            .as_deref()
+            .is_some_and(|pid| !non_archived_task_ids.contains(pid));
+        let child_is_unsettled_execution = !is_closed
+            && matches!(
+                s.status,
+                TaskStatus::Created
+                    | TaskStatus::Queued
+                    | TaskStatus::Running
+                    | TaskStatus::Waiting
+                    | TaskStatus::Blocked
+            );
         let owner = s.current_owner.as_deref().unwrap_or("").trim();
         let has_user_facing_owner = matches!(
             ConsoleAgentRole::from_agent_key(owner),
@@ -232,7 +339,8 @@ pub fn resolve_boot_recovery_plan(
             || s.pending_ask.is_some()
             || s.stage == Some(TaskStage::WaitingUser);
         let has_pending_timer = pending_timer_task_ids.contains(&s.task_id);
-        let is_orphan_waiting = s.status == TaskStatus::Waiting
+        let is_orphan_waiting = !is_closed
+            && s.status == TaskStatus::Waiting
             && !has_live_children
             && !has_pending_approval
             && !has_pending_timer
@@ -243,7 +351,8 @@ pub fn resolve_boot_recovery_plan(
             }
             _ => DEFAULT_CEO_AGENT_KEY.to_string(),
         };
-        let target_candidate = if s.status == TaskStatus::ReadyForReview && has_user_facing_owner {
+        let is_ready_for_review = !is_closed && s.status == TaskStatus::ReadyForReview;
+        let target_candidate = if is_ready_for_review && has_user_facing_owner {
             owner
         } else {
             explicit_hub.as_str()
@@ -255,7 +364,11 @@ pub fn resolve_boot_recovery_plan(
         let is_paused = pauses.task(s) || pauses.contains(Some(target_candidate), s.project_id.as_deref());
         let action = evaluate_boot_holder_recovery(BootHolderRecoveryFacts {
             is_paused,
-            is_ready_for_review: s.status == TaskStatus::ReadyForReview,
+            is_child_task,
+            is_zero_turn_prespawned_dead,
+            parent_missing_or_archived,
+            child_is_unsettled_execution,
+            is_ready_for_review,
             is_orphan_waiting,
             has_live_parent,
             has_user_facing_owner,
@@ -263,6 +376,9 @@ pub fn resolve_boot_recovery_plan(
         });
         match action {
             BootHolderRecoveryAction::Skip => {}
+            BootHolderRecoveryAction::PruneOrphanChild => {
+                prune_orphan_children.push(s.task_id.clone());
+            }
             BootHolderRecoveryAction::WakeOwnerForReadyForReview => {
                 let entry = holder_items
                     .entry(owner.to_string())
@@ -320,9 +436,12 @@ pub fn resolve_boot_recovery_plan(
         })
         .collect();
 
+    prune_orphan_children.sort();
+
     BootRecoveryPlan {
         resume_tasks,
         wake_holders,
+        prune_orphan_children,
     }
 }
 
@@ -574,6 +693,7 @@ mod tests {
 
         let resumed_ids: Vec<&str> = plan.resume_tasks.iter().map(|r| r.task_id.as_str()).collect();
         assert_eq!(resumed_ids, vec!["t-child-run"]);
+        assert!(plan.prune_orphan_children.is_empty());
         assert_eq!(plan.wake_holders.len(), 1);
         assert_eq!(plan.wake_holders[0].holder, "proj-a:explicit");
         let keys: Vec<&str> = plan.wake_holders[0]
@@ -582,5 +702,76 @@ mod tests {
             .map(|i| i.dedupe_key.as_str())
             .collect();
         assert_eq!(keys, vec!["boot-dying-waiting:t-orphan-wait:1", "boot-rfr:t-rfr:1"]);
+    }
+
+    #[test]
+    fn boot_recovery_prunes_orphan_and_prespawned_dead_children_without_resuming_or_routing() {
+        let mut missing_parent_child =
+            mk_task("c-missing-parent", "proj-a:implicit", TaskStatus::Succeeded);
+        missing_parent_child.stage = Some(TaskStage::Closed);
+        missing_parent_child.parent_task_id = Some("p-archived-or-gone".into());
+
+        let mut closed_parent = mk_task("p-closed", "proj-a:implicit", TaskStatus::Stopped);
+        closed_parent.stage = Some(TaskStage::Closed);
+
+        let mut unsettled_running_under_closed =
+            mk_task("c-run-under-closed", "proj-a:implicit", TaskStatus::Running);
+        unsettled_running_under_closed.parent_task_id = Some("p-closed".into());
+
+        let mut unsettled_waiting_under_closed =
+            mk_task("c-wait-under-closed", "proj-a:implicit", TaskStatus::Waiting);
+        unsettled_waiting_under_closed.parent_task_id = Some("p-closed".into());
+
+        let live_parent = mk_task("p-live", "proj-a:implicit", TaskStatus::Waiting);
+        let mut zero_turn_prespawned =
+            mk_task("c-prespawn-dead", "proj-a:implicit", TaskStatus::Failed);
+        zero_turn_prespawned.parent_task_id = Some("p-live".into());
+        zero_turn_prespawned.depends_on = vec!["up-1".into()];
+
+        let mut live_child_run = mk_task("c-live-run", "proj-a:implicit", TaskStatus::Running);
+        live_child_run.parent_task_id = Some("p-live".into());
+
+        let mut live_child_wait = mk_task("c-live-wait", "proj-a:implicit", TaskStatus::Waiting);
+        live_child_wait.parent_task_id = Some("p-live".into());
+
+        let top_orphan_wait = mk_task("t-top-wait", "proj-a:implicit", TaskStatus::Waiting);
+
+        let plan = resolve_boot_recovery_plan(
+            &[
+                missing_parent_child,
+                closed_parent,
+                unsettled_running_under_closed,
+                unsettled_waiting_under_closed,
+                live_parent,
+                zero_turn_prespawned,
+                live_child_run,
+                live_child_wait,
+                top_orphan_wait,
+            ],
+            &[],
+            &HashSet::new(),
+            &HashSet::new(),
+            &HashSet::new(),
+            &HashSet::new(),
+        );
+
+        let resumed_ids: Vec<&str> = plan.resume_tasks.iter().map(|r| r.task_id.as_str()).collect();
+        assert_eq!(resumed_ids, vec!["c-live-run"]);
+        assert_eq!(
+            plan.prune_orphan_children,
+            vec![
+                "c-missing-parent",
+                "c-prespawn-dead",
+                "c-run-under-closed",
+                "c-wait-under-closed",
+            ]
+        );
+        assert_eq!(plan.wake_holders.len(), 1);
+        let wake_keys: Vec<&str> = plan.wake_holders[0]
+            .items
+            .iter()
+            .map(|i| i.dedupe_key.as_str())
+            .collect();
+        assert_eq!(wake_keys, vec!["boot-dying-waiting:t-top-wait:1"]);
     }
 }

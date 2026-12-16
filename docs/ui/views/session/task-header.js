@@ -510,6 +510,9 @@ export function syncSplitShellVisibility(els) {
   els.agentTabPanelEl?.classList.toggle('is-expanded', Boolean(shell.showTabPanel));
   els.agentSessionEl?.classList.toggle('hidden', !shell.showAgentSession);
   els.chatForm?.classList.toggle('hidden', !shell.showComposer);
+  if (!shell.showComposer) {
+    document.getElementById('composer-paths-bar')?.classList.add('hidden');
+  }
   document.getElementById('non-explicit-readonly-bar')?.classList.toggle('hidden', !shell.showReadonlyBar);
   const subheadEl = document.getElementById('pc-subhead');
   if (subheadEl) {
