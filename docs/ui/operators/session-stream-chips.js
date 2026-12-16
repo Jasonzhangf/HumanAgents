@@ -203,6 +203,22 @@ export const UI_JOURNAL_PROGRESS_KIND_TABLE = Object.freeze([
 ]);
 
 /**
+ * @table:ui object=UiJournalExecutionEventKind kind=ui_journal_execution_event_kind module=session_stream_chips
+ */
+export const UI_JOURNAL_EXECUTION_EVENT_KIND_TABLE = Object.freeze([
+  'model.text',
+  'model.reasoning',
+  'tool.call',
+  'tool.result',
+  'task.retry',
+  'task.empty_response_retry',
+  'provider.failover',
+  'checkpoint',
+  'task.input',
+  'task.started',
+]);
+
+/**
  * @table:ui object=UiLiveZoneTitlePolicy kind=ui_live_zone_title_policy module=session_stream_chips
  */
 export const UI_LIVE_ZONE_TITLE_POLICY_TABLE = Object.freeze({
@@ -214,14 +230,7 @@ export const UI_LIVE_ZONE_TITLE_POLICY_TABLE = Object.freeze({
   fallbackIdleTitle: '执行中',
 });
 
-function resolveOwnTaskLastActivityPure(task) {
-  const candidates = [
-    task?.lastActivityAt,
-    task?.liveStats?.lastActivityAt,
-    task?.checkpoint?.createdAt,
-    task?.updatedAt,
-    task?.createdAt,
-  ];
+function pickLatestIsoPure(candidates) {
   let bestMs = -1;
   let bestIso = '';
   for (const c of candidates) {
@@ -233,6 +242,24 @@ function resolveOwnTaskLastActivityPure(task) {
     }
   }
   return bestIso;
+}
+
+function resolveOwnTaskLastActivityPure(task) {
+  return pickLatestIsoPure([
+    task?.lastActivityAt,
+    task?.liveStats?.lastActivityAt,
+    task?.checkpoint?.createdAt,
+    task?.updatedAt,
+    task?.createdAt,
+  ]);
+}
+
+function resolveOwnTaskLastExecutionPure(task) {
+  return pickLatestIsoPure([
+    task?.lastExecutionAt,
+    task?.liveStats?.lastExecutionAt,
+    resolveOwnTaskLastActivityPure(task),
+  ]);
 }
 
 export function stripZeroWidth(text) {
@@ -1095,7 +1122,9 @@ export function formatCompactTokenCount(n) {
 export function evaluateJournalStreamFoldPlan(focusedTask, entries = [], opts = {}, tablesOverride = null) {
   const policy = tablesOverride?.UI_SESSION_STREAM_POLICY_TABLE || UI_SESSION_STREAM_POLICY_TABLE;
   const noiseCmds = tablesOverride?.UI_SHELL_NOISE_CMD_TABLE || UI_SHELL_NOISE_CMD_TABLE;
-  const progressKinds = new Set(tablesOverride?.UI_JOURNAL_PROGRESS_KIND_TABLE || UI_JOURNAL_PROGRESS_KIND_TABLE);
+  const executionKinds = new Set(
+    tablesOverride?.UI_JOURNAL_EXECUTION_EVENT_KIND_TABLE || UI_JOURNAL_EXECUTION_EVENT_KIND_TABLE,
+  );
   const normalizedEntries = coalesceLiveJournalEntries(entries);
   const resultByCallId = new Map();
   for (const e of normalizedEntries) {
@@ -1103,24 +1132,21 @@ export function evaluateJournalStreamFoldPlan(focusedTask, entries = [], opts = 
       resultByCallId.set(e.data.callId, e);
     }
   }
-  const isProgressEntry = (e) => (
-    progressKinds.has(e.kind)
-    && (e.kind !== 'tool.result' || e.data?.ok !== false)
-  );
-  let lastProgressTs = null;
+  let lastExecutionTs = null;
   for (let i = normalizedEntries.length - 1; i >= 0; i -= 1) {
-    if (isProgressEntry(normalizedEntries[i]) && normalizedEntries[i].ts) {
-      lastProgressTs = normalizedEntries[i].ts;
+    const entry = normalizedEntries[i];
+    if (entry?.ts && executionKinds.has(entry.kind)) {
+      lastExecutionTs = entry.ts;
       break;
     }
   }
   const streamState = resolveJournalStreamState(focusedTask);
-  const authoritativeIso = resolveOwnTaskLastActivityPure(focusedTask);
+  const authoritativeIso = resolveOwnTaskLastExecutionPure(focusedTask);
   const authMs = authoritativeIso ? Date.parse(authoritativeIso) : NaN;
-  const entryMs = lastProgressTs ? Date.parse(lastProgressTs) : NaN;
+  const entryMs = lastExecutionTs ? Date.parse(lastExecutionTs) : NaN;
   const effectiveActivityIso = (Number.isFinite(authMs) && (!Number.isFinite(entryMs) || authMs >= entryMs))
     ? authoritativeIso
-    : (Number.isFinite(entryMs) ? lastProgressTs : '');
+    : (Number.isFinite(entryMs) ? lastExecutionTs : '');
 
   const reasonMax = policy.reasoningPreviewMaxChars ?? 76;
   const targetMax = policy.toolTargetPreviewChars ?? 96;
@@ -1741,6 +1767,7 @@ export const UiJournalStreamFoldChip = Object.freeze({
     UI_SESSION_STREAM_POLICY_TABLE,
     UI_SHELL_NOISE_CMD_TABLE,
     UI_JOURNAL_PROGRESS_KIND_TABLE,
+    UI_JOURNAL_EXECUTION_EVENT_KIND_TABLE,
   }),
   evaluate: evaluateJournalStreamFoldPlan,
   coalesceEntries: coalesceLiveJournalEntries,

@@ -300,16 +300,21 @@ impl KernelRuntime {
         if let Some(shell) = parse_shell_tool_call(call) {
             data.insert("shellTool".into(), json!(shell));
         }
-        self.store
+        let entry = self.store
             .append(&self.store.journal_path(task_id), "tool.call", data)?;
-        self.broadcast_update(
-            "tool.started",
-            json!({
-                "taskId": task_id,
-                "callId": call.call_id,
-                "name": call.name,
-            }),
+        self.record_task_execution_activity(
+            task_id,
+            "tool.call",
+            &entry.ts,
+            Some(&format!("执行工具：{}", call.name)),
         );
+        let mut payload = json!({
+            "taskId": task_id,
+            "callId": call.call_id,
+            "name": call.name,
+        });
+        self.attach_live_activity_fields(task_id, &mut payload);
+        self.broadcast_update("tool.started", payload);
         Ok(())
     }
 
@@ -675,12 +680,7 @@ impl KernelRuntime {
                 "taskId": task_id,
                 "name": reduced.display_tool_name,
             });
-            if let Some(ls) = self.snapshot_task_live_stats(task_id) {
-                if let Some(ref ts) = ls.last_activity_at {
-                    completed_payload["lastActivityAt"] = Value::String(ts.clone());
-                }
-                completed_payload["liveStats"] = json!(ls);
-            }
+            self.attach_live_activity_fields(task_id, &mut completed_payload);
             self.broadcast_update("tool.completed", completed_payload);
 
             const MAX_TOOL_MODEL_CHARS: usize = 24_000;

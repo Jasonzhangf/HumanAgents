@@ -115,6 +115,8 @@ struct ResolvedOwnActivityAndStats {
     live_stats: TaskLiveStats,
     own_dt: DateTime<Utc>,
     own_ts: String,
+    own_exec_dt: DateTime<Utc>,
+    own_exec_ts: String,
     now: DateTime<Utc>,
     waiting_on_timer: bool,
     threshold_secs: u64,
@@ -124,6 +126,7 @@ struct ResolvedOwnActivityAndStats {
 pub struct CallChainStallAndStatsOutput {
     pub live_stats: TaskLiveStats,
     pub last_activity_at: String,
+    pub last_execution_at: String,
     pub stall_diagnosis: Option<CallChainStallDiagnosis>,
 }
 
@@ -168,6 +171,25 @@ fn node_last_activity_in_map(
     }
     if let Some(ls) = stats_map.get(&t.task_id) {
         if let Some(ref ts) = ls.last_activity_at {
+            if let Some(dt) = parse_utc_rfc3339(ts) {
+                if dt > best_dt {
+                    best_dt = dt;
+                    best_str = ts.clone();
+                }
+            }
+        }
+    }
+    (best_dt, best_str)
+}
+
+fn node_last_execution_in_map(
+    stats_map: &HashMap<String, TaskLiveStats>,
+    t: &TaskSnapshot,
+    fallback_now: DateTime<Utc>,
+) -> (DateTime<Utc>, String) {
+    let (mut best_dt, mut best_str) = node_last_activity_in_map(stats_map, t, fallback_now);
+    if let Some(ls) = stats_map.get(&t.task_id) {
+        if let Some(ref ts) = ls.last_execution_at {
             if let Some(dt) = parse_utc_rfc3339(ts) {
                 if dt > best_dt {
                     best_dt = dt;
@@ -299,10 +321,13 @@ fn resolve_task_live_stats_and_own_activity(
         ctx.fallback_endpoint_model,
     );
     let (own_dt, own_ts) = node_last_activity_in_map(ctx.stats_map, ctx.snap, now);
+    let (own_exec_dt, own_exec_ts) = node_last_execution_in_map(ctx.stats_map, ctx.snap, now);
     Ok(ResolvedOwnActivityAndStats {
         live_stats,
         own_dt,
         own_ts,
+        own_exec_dt,
+        own_exec_ts,
         now,
         waiting_on_timer: req.waiting_on_timer,
         threshold_secs: req.threshold_secs,
@@ -321,6 +346,7 @@ fn diagnose_subtree_call_chain_stall(
         return Ok(CallChainStallAndStatsOutput {
             live_stats: mid.live_stats,
             last_activity_at: mid.own_ts,
+            last_execution_at: mid.own_exec_ts,
             stall_diagnosis: None,
         });
     }
@@ -354,6 +380,7 @@ fn diagnose_subtree_call_chain_stall(
         return Ok(CallChainStallAndStatsOutput {
             live_stats: mid.live_stats,
             last_activity_at: mid.own_ts,
+            last_execution_at: mid.own_exec_ts,
             stall_diagnosis: None,
         });
     }
@@ -365,6 +392,8 @@ fn diagnose_subtree_call_chain_stall(
 
     let mut chain_best_dt = mid.own_dt;
     let mut chain_best_ts = mid.own_ts.clone();
+    let mut chain_best_exec_dt = mid.own_exec_dt;
+    let mut chain_best_exec_ts = mid.own_exec_ts.clone();
     let mut live_descendant_count: usize = 0;
     let mut stalled_leaf: Option<(TaskSnapshot, TaskStatus, String, u64, Vec<String>)> = None;
 
@@ -401,6 +430,11 @@ fn diagnose_subtree_call_chain_stall(
                 if cdt > chain_best_dt {
                     chain_best_dt = cdt;
                     chain_best_ts = cts;
+                }
+                let (cedt, cets) = node_last_execution_in_map(ctx.stats_map, child, mid.now);
+                if cedt > chain_best_exec_dt {
+                    chain_best_exec_dt = cedt;
+                    chain_best_exec_ts = cets;
                 }
                 queue.push_back((child.task_id.clone(), next_path));
             }
@@ -451,6 +485,7 @@ fn diagnose_subtree_call_chain_stall(
         return Ok(CallChainStallAndStatsOutput {
             live_stats: mid.live_stats,
             last_activity_at: chain_best_ts,
+            last_execution_at: chain_best_exec_ts,
             stall_diagnosis: None,
         });
     };
@@ -499,6 +534,7 @@ fn diagnose_subtree_call_chain_stall(
     Ok(CallChainStallAndStatsOutput {
         live_stats: mid.live_stats,
         last_activity_at: chain_best_ts.clone(),
+        last_execution_at: chain_best_exec_ts,
         stall_diagnosis: Some(CallChainStallDiagnosis {
             suspected: true,
             threshold_secs: mid.threshold_secs,
@@ -595,9 +631,24 @@ pub fn resolve_projected_task_semantic_stage(
     }
 }
 
+fn advance_rfc3339_slot(slot: &mut Option<String>, event_ts: &str) {
+    let parsed_new = parse_utc_rfc3339(event_ts);
+    let parsed_old = slot.as_deref().and_then(parse_utc_rfc3339);
+    let should_advance = match (parsed_new, parsed_old) {
+        (Some(new_dt), Some(old_dt)) => new_dt > old_dt,
+        (Some(_), None) => true,
+        (None, None) => !event_ts.trim().is_empty(),
+        (None, Some(_)) => false,
+    };
+    if should_advance {
+        *slot = Some(event_ts.to_string());
+    }
+}
+
 pub fn advance_task_real_progress_stats(
     entry: &mut TaskLiveStats,
     is_progress: bool,
+    is_execution_activity: bool,
     event_ts: &str,
     step_label: Option<&str>,
     max_step_chars: usize,
@@ -606,20 +657,10 @@ pub fn advance_task_real_progress_stats(
         entry.last_step_label = Some(lbl.chars().take(max_step_chars).collect());
     }
     if is_progress {
-        let parsed_new = parse_utc_rfc3339(event_ts);
-        let parsed_old = entry
-            .last_activity_at
-            .as_deref()
-            .and_then(parse_utc_rfc3339);
-        let should_advance = match (parsed_new, parsed_old) {
-            (Some(new_dt), Some(old_dt)) => new_dt > old_dt,
-            (Some(_), None) => true,
-            (None, None) => !event_ts.trim().is_empty(),
-            (None, Some(_)) => false,
-        };
-        if should_advance {
-            entry.last_activity_at = Some(event_ts.to_string());
-        }
+        advance_rfc3339_slot(&mut entry.last_activity_at, event_ts);
+    }
+    if is_progress || is_execution_activity {
+        advance_rfc3339_slot(&mut entry.last_execution_at, event_ts);
     }
 }
 
@@ -680,6 +721,7 @@ pub struct ScopeProjectedTaskRef<'a> {
     pub runtime_status: AgentRuntimeStatus,
     pub semantic_stage: &'a str,
     pub last_activity_at: &'a str,
+    pub last_execution_at: &'a str,
     pub available_operations_json: Value,
 }
 
@@ -935,6 +977,7 @@ pub fn synthesize_unified_board_lanes_json(
                     "currentOwner": t.snapshot.current_owner,
                     "updatedAt": t.snapshot.updated_at,
                     "lastActivityAt": t.last_activity_at,
+                    "lastExecutionAt": t.last_execution_at,
                     "availableOperations": t.available_operations_json,
                 })
             })

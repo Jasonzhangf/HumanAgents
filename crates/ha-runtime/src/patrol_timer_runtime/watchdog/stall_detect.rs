@@ -1163,4 +1163,76 @@ mod stall_diagnosis_and_recovery_tests {
 
         let _ = std::fs::remove_dir_all(&dir);
     }
+
+    #[tokio::test]
+    async fn execution_activity_events_advance_last_execution_at_without_masking_stall_diagnosis() {
+        let dir = std::env::temp_dir().join(format!(
+            "ha-exec-activity-sync-{}",
+            uuid::Uuid::new_v4().simple()
+        ));
+        std::fs::create_dir_all(&dir).unwrap();
+        let rt = KernelRuntime::new(
+            resolve_kernel_config(Some(ConfigOverrides {
+                data_root: Some(dir.clone()),
+                provider: Some("fake".into()),
+                ..Default::default()
+            })),
+            true,
+        );
+        let task = rt
+            .create_task(
+                crate::TaskCreateInput {
+                    title: "Execution activity separation".into(),
+                    directive: "check".into(),
+                    agent_key: Some(ha_types::DEFAULT_CEO_AGENT_KEY.into()),
+                    ..Default::default()
+                },
+                false,
+                crate::CreateTrustLevel::Internal,
+            )
+            .unwrap()
+            .snapshot;
+        let tid = task.task_id.clone();
+
+        let now = chrono::Utc::now();
+        let t_old = (now - chrono::Duration::seconds(600))
+            .to_rfc3339_opts(chrono::SecondsFormat::Millis, true);
+        let t_fail = (now - chrono::Duration::seconds(15))
+            .to_rfc3339_opts(chrono::SecondsFormat::Millis, true);
+        let t_retry = (now - chrono::Duration::seconds(5))
+            .to_rfc3339_opts(chrono::SecondsFormat::Millis, true);
+
+        {
+            let mut st = rt.write_state();
+            if let Some(s) = st.tasks.get_mut(&tid) {
+                s.status = TaskStatus::Running;
+                s.created_at = t_old.clone();
+                s.updated_at = t_old.clone();
+            }
+            st.active.insert(tid.clone());
+        }
+
+        rt.record_task_real_progress(&tid, "model.text", None, &t_old, Some("初始输出"));
+        rt.record_task_real_progress(&tid, "tool.result", Some(false), &t_fail, Some("失败重试"));
+        assert_eq!(
+            rt.record_task_execution_activity(&tid, "task.retry", &t_retry, Some("退避重试第 1 次"))
+                .as_deref(),
+            Some(t_retry.as_str())
+        );
+
+        let proj = rt.get_task(&tid).expect("projected task");
+        assert_eq!(proj.last_execution_at, t_retry);
+        assert_eq!(proj.live_stats.last_execution_at.as_deref(), Some(t_retry.as_str()));
+        assert_eq!(proj.live_stats.last_activity_at.as_deref(), Some(t_old.as_str()));
+
+        let snap_mid = proj.snapshot.clone();
+        let (act_mid, diag_mid) = rt.compute_callchain_activity_and_stall_at(&snap_mid, false, 300, now);
+        assert_eq!(act_mid, t_old);
+        assert!(
+            diag_mid.is_some(),
+            "task.retry/failed tool must advance last_execution_at without masking stall diagnosis"
+        );
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 }

@@ -209,10 +209,11 @@ impl KernelRuntime {
                     .cached_input_tokens
                     .saturating_add(rec.cached_input_tokens);
                 entry.total_tokens = entry.total_tokens.saturating_add(rec.total_tokens);
+                let now_iso =
+                    chrono::Utc::now().to_rfc3339_opts(chrono::SecondsFormat::Millis, true);
+                entry.last_execution_at = Some(now_iso.clone());
                 if rec.ok {
-                    entry.last_activity_at = Some(
-                        chrono::Utc::now().to_rfc3339_opts(chrono::SecondsFormat::Millis, true),
-                    );
+                    entry.last_activity_at = Some(now_iso);
                 }
             }
             self.bump_tasks_version();

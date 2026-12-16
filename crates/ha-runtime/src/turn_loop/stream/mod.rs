@@ -23,14 +23,22 @@ impl KernelRuntime {
             ("errorKind".into(), json!(ha_operators::fsm::classify_turn_error_kind(&err.code, &err.message))),
             ("error".into(), json!(err.message)),
         ]);
-        self.store.append(&self.store.journal_path(task_id), "task.retry", receipt.clone())
+        let entry = self.store.append(&self.store.journal_path(task_id), "task.retry", receipt.clone())
             .map_err(|e| RetryError {
                 code: "retry.journal".into(),
                 message: e.to_string(),
                 retryable: false,
             })?;
+        self.record_task_execution_activity(
+            task_id,
+            "task.retry",
+            &entry.ts,
+            Some(&format!("退避重试第 {attempt} 次")),
+        );
         receipt.insert("taskId".into(), json!(task_id));
-        self.broadcast_update("task.retry", json!(receipt));
+        let mut payload = json!(receipt);
+        self.attach_live_activity_fields(task_id, &mut payload);
+        self.broadcast_update("task.retry", payload);
         Ok(())
     }
 

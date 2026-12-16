@@ -254,6 +254,13 @@ impl KernelRuntime {
                                             .acquire_provider_congestion_permit(&resolved_provider_id, task_id, abort_rx)
                                             .await
                                         {
+                                            let req_ts = chrono::Utc::now().to_rfc3339_opts(chrono::SecondsFormat::Millis, true);
+                                            self.record_task_execution_activity(
+                                                task_id,
+                                                "model.request",
+                                                &req_ts,
+                                                Some(&format!("请求模型推理（{}）", endpoint.model)),
+                                            );
                                             let call_started = std::time::Instant::now();
                                             let attempt_res = self.invoke_stream_attempt(&mut codec, req, abort_rx).await;
                                             drop(permit);
@@ -530,12 +537,7 @@ impl KernelRuntime {
         }
         if wrote_live_output {
             let mut payload = json!({ "taskId": task_id });
-            if let Some(ls) = self.snapshot_task_live_stats(task_id) {
-                if let Some(ref ts) = ls.last_activity_at {
-                    payload["lastActivityAt"] = Value::String(ts.clone());
-                }
-                payload["liveStats"] = json!(ls);
-            }
+            self.attach_live_activity_fields(task_id, &mut payload);
             self.broadcast_update("model.text", payload);
         }
 
@@ -560,9 +562,15 @@ impl KernelRuntime {
 
         if let PostDecisionOutputActionPlan::FailoverEmptyResponse { failover_journal_data } = out_plan.action {
             let (fb_ep, fb_pid, fb_key) = candidate.ok_or("missing admitted backup endpoint")?;
-            self.store
+            let fo_entry = self.store
                 .append(&self.store.journal_path(task_id), "provider.failover", failover_journal_data)
                 .map_err(|e| e.to_string())?;
+            self.record_task_execution_activity(
+                task_id,
+                "provider.failover",
+                &fo_entry.ts,
+                Some(&format!("切换备用模型（{}）", fb_ep.model)),
+            );
             tried_providers.insert(fb_pid.clone());
             *endpoint = fb_ep;
             *resolved_provider_id = fb_pid;
@@ -753,9 +761,15 @@ impl KernelRuntime {
                     resolved_provider_id, &endpoint.model, &fb_pid, &fb_ep.model,
                     "checkpoint_rotation_empty_summary",
                 );
-                self.store
+                let fo_entry = self.store
                     .append(&self.store.journal_path(task_id), "provider.failover", fm)
                     .map_err(|e| e.to_string())?;
+                self.record_task_execution_activity(
+                    task_id,
+                    "provider.failover",
+                    &fo_entry.ts,
+                    Some(&format!("切换备用模型（{}）", fb_ep.model)),
+                );
                 tried_providers.insert(fb_pid.clone());
                 *endpoint = fb_ep;
                 *resolved_provider_id = fb_pid;
@@ -929,9 +943,15 @@ impl KernelRuntime {
                 if let Some(ref usage_rec) = err_plan.failed_usage_record {
                     self.record_model_usage(usage_rec);
                 }
-                self.store
+                let fo_entry = self.store
                     .append(&self.store.journal_path(task_id), "provider.failover", failover_journal_base)
                     .map_err(|e| e.to_string())?;
+                self.record_task_execution_activity(
+                    task_id,
+                    "provider.failover",
+                    &fo_entry.ts,
+                    Some(&format!("切换备用模型（{}）", fb_ep.model)),
+                );
                 *endpoint = fb_ep;
                 *resolved_provider_id = fb_pid;
                 *resolved_key_id = fb_key;

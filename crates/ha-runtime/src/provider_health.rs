@@ -88,6 +88,31 @@ impl Drop for ProviderInflightGuard<'_> {
     }
 }
 
+struct ProviderWaitTicketGuard<'a> {
+    rt: &'a KernelRuntime,
+    provider_id: String,
+    ticket: u64,
+    active: bool,
+}
+
+impl Drop for ProviderWaitTicketGuard<'_> {
+    fn drop(&mut self) {
+        if !self.active {
+            return;
+        }
+        {
+            let mut st = self.rt.write_state();
+            if let Some(q) = st.provider_wait_queues.get_mut(&self.provider_id) {
+                q.retain(|&t| t != self.ticket);
+                if q.is_empty() {
+                    st.provider_wait_queues.remove(&self.provider_id);
+                }
+            }
+        }
+        self.rt.provider_gate_notify.notify_waiters();
+    }
+}
+
 impl KernelRuntime {
     fn congestion_clock_ms(&self) -> u64 {
         if tokio::runtime::Handle::try_current().is_ok() {
@@ -184,48 +209,110 @@ impl KernelRuntime {
         task_id: &str,
         abort_rx: &mut tokio::sync::watch::Receiver<bool>,
     ) -> Option<ProviderInflightGuard<'_>> {
+        if *abort_rx.borrow() {
+            return None;
+        }
         let canon = canonical_provider_id(provider_id).to_string();
         let stagger_ms = 250 + (task_id
             .bytes()
             .fold(0u64, |acc, b| acc.wrapping_mul(131).wrapping_add(b as u64))
             % 1_250);
+        let ticket = {
+            let mut st = self.write_state();
+            st.next_provider_wait_ticket = st.next_provider_wait_ticket.wrapping_add(1).max(1);
+            let ticket = st.next_provider_wait_ticket;
+            st.provider_wait_queues
+                .entry(canon.clone())
+                .or_default()
+                .push_back(ticket);
+            ticket
+        };
+        let mut wait_guard = ProviderWaitTicketGuard {
+            rt: self,
+            provider_id: canon.clone(),
+            ticket,
+            active: true,
+        };
+        let mut noted_wait_state: u8 = 0;
         loop {
             if *abort_rx.borrow() {
                 return None;
             }
             let notified = self.provider_gate_notify.notified();
             tokio::pin!(notified);
-            let decision = {
+            let (decision, notify_more_waiters) = {
                 let now_ms = self.congestion_clock_ms();
                 let mut st = self.write_state();
-                let congestion = st.provider_congestion.get(&canon).copied().unwrap_or_default();
-                let inflight = st.provider_inflight.get(&canon).copied().unwrap_or(0);
-                let res = evaluate_provider_congestion_gate(ProviderCongestionGateRequest {
-                    congestion,
-                    inflight,
-                    now_ms,
-                    stagger_ms,
-                })
-                .unwrap_or(AdmittedProviderCongestionGate::Admit);
-                match res {
-                    AdmittedProviderCongestionGate::Admit => {
-                        *st.provider_inflight.entry(canon.clone()).or_insert(0) += 1;
+                let is_head = st
+                    .provider_wait_queues
+                    .get(&canon)
+                    .and_then(|q| q.front())
+                    .copied()
+                    == Some(ticket);
+                if !is_head {
+                    let _ = notified.as_mut().enable();
+                    (AdmittedProviderCongestionGate::WaitInflightSlot, false)
+                } else {
+                    let congestion = st.provider_congestion.get(&canon).copied().unwrap_or_default();
+                    let inflight = st.provider_inflight.get(&canon).copied().unwrap_or(0);
+                    let res = evaluate_provider_congestion_gate(ProviderCongestionGateRequest {
+                        congestion,
+                        inflight,
+                        now_ms,
+                        stagger_ms,
+                    })
+                    .unwrap_or(AdmittedProviderCongestionGate::Admit);
+                    match res {
+                        AdmittedProviderCongestionGate::Admit => {
+                            if let Some(q) = st.provider_wait_queues.get_mut(&canon) {
+                                q.pop_front();
+                                if q.is_empty() {
+                                    st.provider_wait_queues.remove(&canon);
+                                }
+                            }
+                            let new_inflight = {
+                                let slot = st.provider_inflight.entry(canon.clone()).or_insert(0);
+                                *slot += 1;
+                                *slot
+                            };
+                            let cap = congestion.max_inflight_cap;
+                            let has_more_waiters = st
+                                .provider_wait_queues
+                                .get(&canon)
+                                .is_some_and(|q| !q.is_empty());
+                            let notify_more =
+                                has_more_waiters && (cap == 0 || new_inflight < cap);
+                            (AdmittedProviderCongestionGate::Admit, notify_more)
+                        }
+                        AdmittedProviderCongestionGate::WaitInflightSlot => {
+                            let _ = notified.as_mut().enable();
+                            (AdmittedProviderCongestionGate::WaitInflightSlot, false)
+                        }
+                        AdmittedProviderCongestionGate::WaitCooldown { wait_ms } => {
+                            (AdmittedProviderCongestionGate::WaitCooldown { wait_ms }, false)
+                        }
                     }
-                    AdmittedProviderCongestionGate::WaitInflightSlot => {
-                        let _ = notified.as_mut().enable();
-                    }
-                    AdmittedProviderCongestionGate::WaitCooldown { .. } => {}
                 }
-                res
             };
             match decision {
                 AdmittedProviderCongestionGate::Admit => {
+                    wait_guard.active = false;
+                    if notify_more_waiters {
+                        self.provider_gate_notify.notify_waiters();
+                    }
                     return Some(ProviderInflightGuard {
                         rt: self,
                         provider_id: canon,
                     });
                 }
                 AdmittedProviderCongestionGate::WaitCooldown { wait_ms } => {
+                    if noted_wait_state != 1 {
+                        noted_wait_state = 1;
+                        self.note_task_live_step_label(
+                            task_id,
+                            &format!("等待模型退避冷却（{canon}）"),
+                        );
+                    }
                     tokio::select! {
                         biased;
                         _ = abort_rx.wait_for(|a| *a) => return None,
@@ -233,6 +320,13 @@ impl KernelRuntime {
                     }
                 }
                 AdmittedProviderCongestionGate::WaitInflightSlot => {
+                    if noted_wait_state != 2 {
+                        noted_wait_state = 2;
+                        self.note_task_live_step_label(
+                            task_id,
+                            &format!("排队等待模型槽位（{canon}）"),
+                        );
+                    }
                     tokio::select! {
                         biased;
                         _ = abort_rx.wait_for(|a| *a) => return None,
@@ -857,6 +951,94 @@ mod rwlock_deadlock_regression_tests {
             assert_eq!(c.level, 0);
             assert_eq!(c.max_inflight_cap, 0);
         }
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[tokio::test]
+    async fn fifo_wait_queue_preserves_order_and_cancellation_unblocks_next_waiter() {
+        let dir = std::env::temp_dir().join(format!(
+            "ha-provider-fifo-{}",
+            uuid::Uuid::new_v4().simple()
+        ));
+        std::fs::create_dir_all(&dir).unwrap();
+        let cfg = resolve_kernel_config(Some(ConfigOverrides {
+            data_root: Some(dir.clone()),
+            provider: Some("fake".into()),
+            ..Default::default()
+        }));
+        let rt = KernelRuntime::new(cfg, true);
+
+        // Set cap=1 with no cooldown so queued waiters serialize strictly in FIFO order.
+        {
+            let mut st = rt.write_state();
+            st.provider_congestion.insert(
+                "p-fifo".into(),
+                ha_operators::retry_op::ProviderCongestionState {
+                    level: 2,
+                    cooldown_until_ms: 0,
+                    max_inflight_cap: 1,
+                },
+            );
+        }
+
+        let (_tx0, mut rx0) = tokio::sync::watch::channel(false);
+        let holder = rt
+            .acquire_provider_congestion_permit("p-fifo", "task-0", &mut rx0)
+            .await
+            .expect("initial slot admitted");
+
+        let (order_tx, mut order_rx) = tokio::sync::mpsc::unbounded_channel();
+        let (abort1_tx, mut rx1) = tokio::sync::watch::channel(false);
+        let (_tx2, mut rx2) = tokio::sync::watch::channel(false);
+
+        let rt1 = Arc::clone(&rt);
+        let w1 = tokio::spawn(async move {
+            let p = rt1
+                .acquire_provider_congestion_permit("p-fifo", "task-1", &mut rx1)
+                .await;
+            drop(p);
+        });
+        tokio::time::sleep(Duration::from_millis(15)).await;
+
+        let rt2 = Arc::clone(&rt);
+        let tx2_order = order_tx.clone();
+        let w2 = tokio::spawn(async move {
+            let p = rt2
+                .acquire_provider_congestion_permit("p-fifo", "task-2", &mut rx2)
+                .await
+                .expect("waiter 2 admitted after waiter 1 cancels and holder drops");
+            let _ = tx2_order.send("task-2");
+            drop(p);
+        });
+        tokio::time::sleep(Duration::from_millis(15)).await;
+
+        let rt3 = Arc::clone(&rt);
+        let tx3_order = order_tx.clone();
+        let w3 = tokio::spawn(async move {
+            let (_tx3, mut rx3) = tokio::sync::watch::channel(false);
+            let p = rt3
+                .acquire_provider_congestion_permit("p-fifo", "task-3", &mut rx3)
+                .await
+                .expect("waiter 3 admitted after waiter 2");
+            let _ = tx3_order.send("task-3");
+            drop(p);
+        });
+        tokio::time::sleep(Duration::from_millis(20)).await;
+
+        // Cancel head waiter 1 while still queued; dropping holder must admit waiter 2 before waiter 3.
+        let _ = abort1_tx.send(true);
+        w1.await.unwrap();
+        assert!(!w2.is_finished() && !w3.is_finished());
+
+        drop(holder);
+        w2.await.unwrap();
+        w3.await.unwrap();
+
+        assert_eq!(order_rx.recv().await, Some("task-2"));
+        assert_eq!(order_rx.recv().await, Some("task-3"));
+        assert_eq!(rt.read_state().provider_inflight.get("p-fifo").copied(), Some(0));
+        assert!(rt.read_state().provider_wait_queues.is_empty());
 
         let _ = std::fs::remove_dir_all(&dir);
     }

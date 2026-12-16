@@ -210,6 +210,7 @@ export function createRuntimeSyncController({
         tid,
         data.lastActivityAt || data.liveStats?.lastActivityAt || null,
         data.liveStats || null,
+        data.lastExecutionAt || data.liveStats?.lastExecutionAt || null,
       );
       if (patched) void appRenderer.schedule(['main']);
     }
@@ -611,7 +612,7 @@ export function createRuntimeSyncController({
               || parsed?.data?.newSession
               || parsed?.data?.isCompactionSummary,
             ),
-            hasLiveActivity: Boolean(data.lastActivityAt || data.liveStats),
+            hasLiveActivity: Boolean(data.lastExecutionAt || data.lastActivityAt || data.liveStats),
           });
           enactIntakePlan(intakePlan, { parsed });
         }

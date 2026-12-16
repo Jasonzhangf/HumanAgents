@@ -586,15 +586,22 @@ export function evaluateSseDeltaIntake(hotInput = {}, coldOverride = null) {
 
   if (route.action === 'patch_task') {
     const hasTid = Boolean(taskId);
+    const refreshJournalOnRetry = kind === 'task.retry' && hasTid;
+    const schedules = [Object.freeze({ lane: 'sseDelta', delayMs: route.sseDelayMs })];
+    if (refreshJournalOnRetry) {
+      schedules.push(Object.freeze({ lane: 'liveJournal', delayMs: 260 }));
+    }
     return Object.freeze({
       ...EMPTY_INTAKE_PLAN,
       matchedRule: 'patch_task',
       addTaskId: hasTid ? taskId : null,
+      addJournalTaskId: refreshJournalOnRetry ? taskId : null,
+      patchLiveActivity: Boolean(hasTid && hotInput.hasLiveActivity),
       setFlags: Object.freeze({
         ...EMPTY_INTAKE_PLAN.setFlags,
         activeSlice: !hasTid && Boolean(route.fallbackActiveSliceWhenMissingTaskId),
       }),
-      schedules: Object.freeze([Object.freeze({ lane: 'sseDelta', delayMs: route.sseDelayMs })]),
+      schedules: Object.freeze(schedules),
     });
   }
 

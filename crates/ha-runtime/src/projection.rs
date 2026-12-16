@@ -52,6 +52,8 @@ pub struct ProjectedTask {
     pub live_stats: TaskLiveStats,
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub last_activity_at: String,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub last_execution_at: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub stall_diagnosis: Option<CallChainStallDiagnosis>,
     pub board_lane: ha_operators::fsm::BoardLane,
@@ -501,6 +503,7 @@ impl KernelRuntime {
                     waiting_on_timer,
                     live_stats: stall_out.live_stats,
                     last_activity_at: stall_out.last_activity_at,
+                    last_execution_at: stall_out.last_execution_at,
                     stall_diagnosis: stall_out.stall_diagnosis,
                     board_lane,
                     available_operations,
@@ -526,12 +529,14 @@ impl KernelRuntime {
         step_label: Option<&str>,
     ) -> Option<String> {
         let is_progress = ha_operators::fsm::is_stall_progress_event(event_kind, succeeded);
+        let is_execution_activity = ha_operators::fsm::is_execution_activity_event(event_kind);
         let out_ts = {
             let mut stats_map = self.task_live_stats.write().unwrap_or_else(|e| e.into_inner());
             let entry = stats_map.entry(task_id.to_string()).or_default();
             advance_task_real_progress_stats(
                 entry,
                 is_progress,
+                is_execution_activity,
                 event_ts,
                 step_label,
                 DEFAULT_CALLCHAIN_PROJECTION_POLICY_TABLE.step_label_max_chars,
@@ -542,6 +547,46 @@ impl KernelRuntime {
             self.bump_tasks_version();
         }
         out_ts
+    }
+
+    pub(crate) fn record_task_execution_activity(
+        &self,
+        task_id: &str,
+        event_kind: &str,
+        event_ts: &str,
+        step_label: Option<&str>,
+    ) -> Option<String> {
+        let is_progress = ha_operators::fsm::is_stall_progress_event(event_kind, None);
+        let is_execution_activity = ha_operators::fsm::is_execution_activity_event(event_kind);
+        let out_ts = {
+            let mut stats_map = self.task_live_stats.write().unwrap_or_else(|e| e.into_inner());
+            let entry = stats_map.entry(task_id.to_string()).or_default();
+            advance_task_real_progress_stats(
+                entry,
+                is_progress,
+                is_execution_activity,
+                event_ts,
+                step_label,
+                DEFAULT_CALLCHAIN_PROJECTION_POLICY_TABLE.step_label_max_chars,
+            );
+            entry.last_execution_at.clone()
+        };
+        if is_progress {
+            self.bump_tasks_version();
+        }
+        out_ts
+    }
+
+    pub(crate) fn attach_live_activity_fields(&self, task_id: &str, payload: &mut Value) {
+        if let Some(ls) = self.snapshot_task_live_stats(task_id) {
+            if let Some(ref ts) = ls.last_activity_at {
+                payload["lastActivityAt"] = Value::String(ts.clone());
+            }
+            if let Some(ref ts) = ls.last_execution_at {
+                payload["lastExecutionAt"] = Value::String(ts.clone());
+            }
+            payload["liveStats"] = json!(ls);
+        }
     }
 
     pub(crate) fn snapshot_task_live_stats(&self, task_id: &str) -> Option<TaskLiveStats> {
@@ -768,6 +813,7 @@ impl KernelRuntime {
                 runtime_status: t.runtime_status,
                 semantic_stage: &t.semantic_stage,
                 last_activity_at: &t.last_activity_at,
+                last_execution_at: &t.last_execution_at,
                 available_operations_json: Value::Null,
             })
             .collect();
@@ -847,6 +893,7 @@ impl KernelRuntime {
                 runtime_status: t.runtime_status,
                 semantic_stage: &t.semantic_stage,
                 last_activity_at: &t.last_activity_at,
+                last_execution_at: &t.last_execution_at,
                 available_operations_json: json!(t.available_operations),
             })
             .collect();

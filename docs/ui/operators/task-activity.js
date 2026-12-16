@@ -54,14 +54,7 @@ export function formatLastActivityText(iso, { prefix = '最近执行 ', showCloc
   return `${prefix}${rel}${clock ? ` (${clock})` : ''}`;
 }
 
-function ownActivityIso(task) {
-  const candidates = [
-    task?.lastActivityAt,
-    task?.liveStats?.lastActivityAt,
-    task?.checkpoint?.createdAt,
-    task?.updatedAt,
-    task?.createdAt,
-  ];
+function pickLatestIso(candidates) {
   let bestMs = -1;
   let bestIso = '';
   for (const c of candidates) {
@@ -72,6 +65,24 @@ function ownActivityIso(task) {
     }
   }
   return bestIso;
+}
+
+function ownActivityIso(task) {
+  return pickLatestIso([
+    task?.lastActivityAt,
+    task?.liveStats?.lastActivityAt,
+    task?.checkpoint?.createdAt,
+    task?.updatedAt,
+    task?.createdAt,
+  ]);
+}
+
+function ownExecutionIso(task) {
+  return pickLatestIso([
+    task?.lastExecutionAt,
+    task?.liveStats?.lastExecutionAt,
+    ownActivityIso(task),
+  ]);
 }
 
 function inferStuckStep(task) {
@@ -90,13 +101,9 @@ function inferStuckStep(task) {
   return String(task.semanticStage || task.status || '执行中');
 }
 
-export function resolveOwnTaskLastActivityAt(task) {
-  return ownActivityIso(task);
-}
-
-export function resolveTaskLastActivityAt(task, allTasks = []) {
+function resolveCallChainMaxIso(task, allTasks, ownIsoFn) {
   if (!task) return '';
-  let bestIso = ownActivityIso(task);
+  let bestIso = ownIsoFn(task);
   let bestMs = parseTsMs(bestIso);
   if (Array.isArray(allTasks) && allTasks.length > 0 && task.taskId) {
     const queue = [task.taskId];
@@ -108,7 +115,7 @@ export function resolveTaskLastActivityAt(task, allTasks = []) {
         if (seen.has(c.taskId)) continue;
         seen.add(c.taskId);
         queue.push(c.taskId);
-        const cIso = ownActivityIso(c);
+        const cIso = ownIsoFn(c);
         const cMs = parseTsMs(cIso);
         if (Number.isFinite(cMs) && (!Number.isFinite(bestMs) || cMs > bestMs)) {
           bestMs = cMs;
@@ -120,9 +127,36 @@ export function resolveTaskLastActivityAt(task, allTasks = []) {
   return bestIso;
 }
 
-export function patchTaskLiveActivityInState(stateObj, taskId, lastActivityAt, liveStats = null) {
+export function resolveOwnTaskLastActivityAt(task) {
+  return ownActivityIso(task);
+}
+
+export function resolveOwnTaskLastExecutionAt(task) {
+  return ownExecutionIso(task);
+}
+
+export function resolveTaskLastActivityAt(task, allTasks = []) {
+  return resolveCallChainMaxIso(task, allTasks, ownActivityIso);
+}
+
+export function resolveTaskLastExecutionAt(task, allTasks = []) {
+  return resolveCallChainMaxIso(task, allTasks, ownExecutionIso);
+}
+
+export function patchTaskLiveActivityInState(
+  stateObj,
+  taskId,
+  lastActivityAt,
+  liveStats = null,
+  lastExecutionAt = null,
+) {
   if (!stateObj || !taskId) return false;
-  const incomingMs = parseTsMs(lastActivityAt);
+  const incomingActMs = parseTsMs(lastActivityAt);
+  const incomingExecMs = parseTsMs(lastExecutionAt);
+  const displayIso = (Number.isFinite(incomingExecMs) && (!Number.isFinite(incomingActMs) || incomingExecMs >= incomingActMs))
+    ? String(lastExecutionAt)
+    : (Number.isFinite(incomingActMs) ? String(lastActivityAt) : '');
+  const displayMs = parseTsMs(displayIso);
   let changed = false;
   const patchList = (list) => {
     if (!Array.isArray(list)) return;
@@ -132,18 +166,28 @@ export function patchTaskLiveActivityInState(stateObj, taskId, lastActivityAt, l
         t.liveStats = { ...(t.liveStats || {}), ...liveStats };
         changed = true;
       }
-      if (lastActivityAt && Number.isFinite(incomingMs)) {
+      if (lastActivityAt && Number.isFinite(incomingActMs)) {
         const curMs = parseTsMs(t.lastActivityAt);
-        if (!Number.isFinite(curMs) || incomingMs > curMs) {
+        if (!Number.isFinite(curMs) || incomingActMs > curMs) {
           t.lastActivityAt = String(lastActivityAt);
           if (t.liveStats && typeof t.liveStats === 'object') {
             t.liveStats.lastActivityAt = String(lastActivityAt);
           }
           changed = true;
         }
-        const idleSecs = Math.max(0, Math.floor((Date.now() - incomingMs) / 1000));
+        const idleSecs = Math.max(0, Math.floor((Date.now() - incomingActMs) / 1000));
         if (idleSecs < STALL_SUSPECT_SECS && t.stallDiagnosis) {
           t.stallDiagnosis = null;
+          changed = true;
+        }
+      }
+      if (lastExecutionAt && Number.isFinite(incomingExecMs)) {
+        const curExecMs = parseTsMs(t.lastExecutionAt);
+        if (!Number.isFinite(curExecMs) || incomingExecMs > curExecMs) {
+          t.lastExecutionAt = String(lastExecutionAt);
+          if (t.liveStats && typeof t.liveStats === 'object') {
+            t.liveStats.lastExecutionAt = String(lastExecutionAt);
+          }
           changed = true;
         }
       }
@@ -152,11 +196,11 @@ export function patchTaskLiveActivityInState(stateObj, taskId, lastActivityAt, l
   patchList(stateObj.tasks);
   patchList(stateObj.allTasks);
 
-  if (typeof document !== 'undefined' && lastActivityAt && Number.isFinite(incomingMs)) {
+  if (typeof document !== 'undefined' && displayIso && Number.isFinite(displayMs)) {
     for (const el of document.querySelectorAll(`.live-activity-timer[data-activity-task-id="${CSS?.escape ? CSS.escape(taskId) : taskId}"]`)) {
       const curMs = parseTsMs(el.getAttribute('data-last-activity-at'));
-      if (!Number.isFinite(curMs) || incomingMs > curMs) {
-        el.setAttribute('data-last-activity-at', String(lastActivityAt));
+      if (!Number.isFinite(curMs) || displayMs > curMs) {
+        el.setAttribute('data-last-activity-at', displayIso);
       }
     }
     tickLiveActivityTimers(document);
@@ -241,7 +285,7 @@ export function renderLastActivityIsoSpanHtml(iso, opts = {}) {
 
 export function renderLastActivitySpanHtml(task, allTasks = [], opts = {}) {
   if (!task || !isTaskRuntimeBusy(task)) return '';
-  const iso = resolveTaskLastActivityAt(task, allTasks);
+  const iso = resolveTaskLastExecutionAt(task, allTasks);
   if (!iso) return '';
   return renderLastActivityIsoSpanHtml(iso, {
     ...opts,

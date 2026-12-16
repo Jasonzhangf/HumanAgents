@@ -253,6 +253,36 @@ pub fn is_stall_progress_event(event_kind: &str, succeeded: Option<bool>) -> boo
     .is_some()
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct TaskExecutionActivityEventRule {
+    pub fact: &'static str,
+}
+
+// @table:decisions object=TaskExecutionActivityEvent module=stall-watchdog
+pub const TASK_EXECUTION_ACTIVITY_EVENT_TABLE: &[TaskExecutionActivityEventRule] = &[
+    TaskExecutionActivityEventRule { fact: "model.request" },
+    TaskExecutionActivityEventRule { fact: "model.text" },
+    TaskExecutionActivityEventRule { fact: "model.reasoning" },
+    TaskExecutionActivityEventRule { fact: "tool.call" },
+    TaskExecutionActivityEventRule { fact: "tool.result" },
+    TaskExecutionActivityEventRule { fact: "task.retry" },
+    TaskExecutionActivityEventRule { fact: "task.empty_response_retry" },
+    TaskExecutionActivityEventRule { fact: "provider.failover" },
+    TaskExecutionActivityEventRule { fact: "checkpoint" },
+    TaskExecutionActivityEventRule { fact: "task.input" },
+    TaskExecutionActivityEventRule { fact: "task.started" },
+];
+
+pub fn is_execution_activity_event(event_kind: &str) -> bool {
+    appsdk_table_engine::find_rule(TASK_EXECUTION_ACTIVITY_EVENT_TABLE, |rule| {
+        rule.fact == event_kind
+    })
+    .ok()
+    .flatten()
+    .is_some()
+}
+
 // ---------------------------------------------------------------------------
 // 2. Zombie Internal Blocked Coordination Watchdog FSM
 // ---------------------------------------------------------------------------
@@ -1395,5 +1425,24 @@ mod tests {
             }),
             ZombieNonBlockedAction::ReEnqueueDroppedQueuedTask
         );
+    }
+
+    #[test]
+    fn execution_activity_event_table_tracks_live_execution_without_relaxing_stall_progress() {
+        for ev in [
+            "model.request",
+            "tool.call",
+            "tool.result",
+            "task.retry",
+            "provider.failover",
+        ] {
+            assert!(
+                is_execution_activity_event(ev),
+                "{ev} must count as live execution activity"
+            );
+        }
+        assert!(!is_execution_activity_event("task.stalled"));
+        assert!(!is_stall_progress_event("task.retry", None));
+        assert!(!is_stall_progress_event("tool.result", Some(false)));
     }
 }

@@ -548,6 +548,8 @@ pub struct TaskLiveStats {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub last_activity_at: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub last_execution_at: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub last_step_label: Option<String>,
 }
 

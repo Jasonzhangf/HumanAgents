@@ -759,7 +759,11 @@ impl KernelRuntime {
                         model: pt.live_stats.model,
                         total_tokens: pt.live_stats.total_tokens,
                         last_step_label: pt.live_stats.last_step_label,
-                        last_activity_at: pt.last_activity_at,
+                        last_activity_at: if !pt.last_execution_at.is_empty() {
+                            pt.last_execution_at
+                        } else {
+                            pt.last_activity_at
+                        },
                         available_operations: pt.available_operations,
                         awaits_review,
                         center_column,
