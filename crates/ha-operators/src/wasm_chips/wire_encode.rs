@@ -79,65 +79,33 @@ pub enum WireRole {
     Tool,
 }
 
-#[derive(Debug, Clone, Deserialize, Serialize)]
+/// Zero-allocation map view streaming `&BTreeMap<String, String>` plus optional
+/// `x-routecodex-session-id` header without cloning `req.endpoint.extra_headers`.
+#[derive(Serialize)]
 #[serde(rename_all = "snake_case")]
-pub struct WireImage {
-    pub mime_type: String,
-    pub data_url: String,
+struct StaticPrefixInputRef<'a> {
+    global_text: &'a str,
+    scope_text: &'a str,
 }
 
-#[derive(Debug, Clone, Deserialize, Serialize)]
-#[serde(rename_all = "snake_case")]
-pub struct WireToolCall {
-    pub call_id: String,
-    pub name: String,
-    pub arguments: BTreeMap<String, Value>,
+struct ExtraHeadersRef<'a> {
+    base: &'a BTreeMap<String, String>,
+    injected_session_id: Option<&'a str>,
 }
 
-#[derive(Debug, Clone, Deserialize, Serialize)]
-#[serde(rename_all = "snake_case")]
-pub struct WireMessage {
-    pub role: WireRole,
-    pub content: String,
-    pub images: Vec<WireImage>,
-    pub tool_calls: Vec<WireToolCall>,
-    pub tool_call_id: Option<String>,
-}
-
-#[derive(Debug, Clone, Deserialize, Serialize)]
-#[serde(rename_all = "snake_case")]
-pub struct WireToolDef {
-    pub name: String,
-    pub description: String,
-    pub parameters: Value,
-}
-
-#[derive(Debug, Clone, Deserialize, Serialize)]
-#[serde(rename_all = "snake_case")]
-pub struct StaticPrefixInput {
-    pub global_text: String,
-    pub scope_text: String,
-}
-
-#[derive(Debug, Clone, Deserialize, Serialize)]
-#[serde(rename_all = "snake_case")]
-pub struct WireEncodeRequest {
-    pub base_url: String,
-    pub model: String,
-    pub stream: bool,
-    pub max_tokens: u64,
-    pub reasoning_effort: Option<String>,
-    pub static_prefix: Option<StaticPrefixInput>,
-    pub messages: Vec<WireMessage>,
-    pub tools: Vec<WireToolDef>,
-    pub transient_nudge: Option<String>,
-    pub cache_key: Option<String>,
-    pub session_id: Option<String>,
-    pub previous_response_id: Option<String>,
-    pub turn_state: Option<String>,
-    pub instructions: Option<String>,
-    pub extra_headers: BTreeMap<String, String>,
-    pub extra_params: Option<Value>,
+impl serde::Serialize for ExtraHeadersRef<'_> {
+    fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        use serde::ser::SerializeMap;
+        let len = self.base.len() + usize::from(self.injected_session_id.is_some());
+        let mut map = serializer.serialize_map(Some(len))?;
+        for (k, v) in self.base {
+            map.serialize_entry(k, v)?;
+        }
+        if let Some(sid) = self.injected_session_id {
+            map.serialize_entry("x-routecodex-session-id", sid)?;
+        }
+        map.end()
+    }
 }
 
 #[derive(Debug, Deserialize)]
@@ -386,7 +354,7 @@ struct WireEncodeRequestRef<'a> {
     stream: bool,
     max_tokens: u64,
     reasoning_effort: Option<&'a str>,
-    static_prefix: Option<StaticPrefixInput>,
+    static_prefix: Option<StaticPrefixInputRef<'a>>,
     messages: Vec<WireMessageRef<'a>>,
     tools: Vec<WireToolDefRef<'a>>,
     transient_nudge: Option<&'a str>,
@@ -395,7 +363,7 @@ struct WireEncodeRequestRef<'a> {
     previous_response_id: Option<&'a str>,
     turn_state: Option<&'a str>,
     instructions: Option<&'a str>,
-    extra_headers: BTreeMap<String, String>,
+    extra_headers: ExtraHeadersRef<'a>,
     extra_params: Option<Value>,
 }
 
@@ -443,18 +411,23 @@ pub fn encode_wire_request_wasm(
 ) -> Result<EncodedWireEnvelope, WasmChipError> {
     let msgs_cow = sanitize_pairing_cow(&req.messages)?;
 
-    let mut extra_headers = req.endpoint.extra_headers.clone();
-    if matches!(
+    let injected_session_id = if matches!(
         req.endpoint.protocol,
         ProviderProtocol::Responses | ProviderProtocol::OpenAiChat
-    ) && !extra_headers
+    ) && !req
+        .endpoint
+        .extra_headers
         .keys()
         .any(|k| k.eq_ignore_ascii_case("x-routecodex-session-id"))
     {
-        if let Some(rc_sid) = req.cache_key.as_deref().or(req.session_id.as_deref()) {
-            extra_headers.insert("x-routecodex-session-id".to_string(), rc_sid.to_string());
-        }
-    }
+        req.cache_key.as_deref().or(req.session_id.as_deref())
+    } else {
+        None
+    };
+    let extra_headers = ExtraHeadersRef {
+        base: &req.endpoint.extra_headers,
+        injected_session_id,
+    };
 
     let wire_req = WireEncodeRequestRef {
         base_url: &req.endpoint.base_url,

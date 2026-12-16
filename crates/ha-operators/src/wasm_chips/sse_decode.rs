@@ -4,7 +4,8 @@ use super::runtime::SealedChipHost;
 use crate::retry_op::RetryError;
 use ha_types::{ModelEvent, ModelUsage, ProviderProtocol, ToolCall};
 use serde::{Deserialize, Serialize};
-use serde_json::{json, Value};
+use serde_json::value::RawValue;
+use serde_json::Value;
 use std::collections::BTreeMap;
 use std::sync::OnceLock;
 
@@ -45,18 +46,20 @@ pub struct SseDecodePolicyTable {
     pub preserve_chunk_boundaries: bool,
 }
 
-#[derive(Debug, Clone, Deserialize, Serialize)]
+/// Zero-copy borrowed serialization view into `inference-sse-decode-chip`.
+/// Eliminates `.to_vec()` / `.clone()` on `sse_data_lines`, `json_response`, and `wire_to_internal_tools`.
+#[derive(Debug, Clone, Serialize)]
 #[serde(rename_all = "snake_case")]
-pub struct SseDecodeRequest {
-    pub model: String,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub sse_data_lines: Option<Vec<String>>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub json_response: Option<Value>,
-    pub wire_to_internal_tools: BTreeMap<String, String>,
+pub struct SseDecodeRequestRef<'a, J: Serialize + ?Sized = RawValue> {
+    pub model: &'a str,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub sse_data_lines: Option<&'a [String]>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub json_response: Option<&'a J>,
+    pub wire_to_internal_tools: &'a BTreeMap<String, String>,
     pub duration_ms: u64,
     pub first_token_ms: Option<u64>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub preserve_chunk_boundaries: Option<bool>,
 }
 
@@ -372,10 +375,10 @@ fn decode_outcome_to_result(outcome: DecodeOutcome) -> Result<DecodedStepOutput,
     }
 }
 
-pub fn decode_sse_batch_with_policy_wasm(
+pub fn decode_sse_batch_with_policy_wasm<J: Serialize + ?Sized>(
     policy: &SseDecodePolicyTable,
     _protocol_for_diag: ProviderProtocol,
-    req: &SseDecodeRequest,
+    req: &SseDecodeRequestRef<'_, J>,
 ) -> Result<DecodedStepOutput, RetryError> {
     let outcome: DecodeOutcome = SSE_DECODE_CHIP_HOST
         .eval_json(policy, req)
@@ -383,8 +386,22 @@ pub fn decode_sse_batch_with_policy_wasm(
     decode_outcome_to_result(outcome)
 }
 
+fn eval_decode_request_ref<J: Serialize + ?Sized>(
+    protocol: ProviderProtocol,
+    req: &SseDecodeRequestRef<'_, J>,
+) -> Result<DecodedStepOutput, RetryError> {
+    let table_bytes = cached_policy_bytes(protocol);
+    let input_bytes = serde_json::to_vec(req).map_err(|e| invalid(e.to_string()))?;
+    let out_bytes = SSE_DECODE_CHIP_HOST
+        .eval_bytes(table_bytes, &input_bytes)
+        .map_err(|err| invalid(err.to_string()))?;
+    let outcome: DecodeOutcome =
+        serde_json::from_slice(&out_bytes).map_err(|e| invalid(e.to_string()))?;
+    decode_outcome_to_result(outcome)
+}
+
 /// Decodes a complete SSE frame batch strictly inside `inference-sse-decode-chip@0.3.0`.
-/// Fail-Closed: relies directly on structured WASM `DecodeOutcome`, zero host secondary parsing.
+/// Fail-Closed: relies directly on structured WASM `DecodeOutcome`, zero host secondary parsing or slice cloning.
 pub fn decode_sse_batch_wasm(
     protocol: ProviderProtocol,
     model: &str,
@@ -393,27 +410,21 @@ pub fn decode_sse_batch_wasm(
     duration_ms: u64,
     first_token_ms: Option<u64>,
 ) -> Result<DecodedStepOutput, RetryError> {
-    let req = SseDecodeRequest {
-        model: if model.trim().is_empty() {
-            "unknown".to_string()
-        } else {
-            model.to_string()
-        },
-        sse_data_lines: Some(sse_data_lines.to_vec()),
+    let model_ref = if model.trim().is_empty() {
+        "unknown"
+    } else {
+        model
+    };
+    let req = SseDecodeRequestRef::<RawValue> {
+        model: model_ref,
+        sse_data_lines: Some(sse_data_lines),
         json_response: None,
-        wire_to_internal_tools: wire_to_internal_tools.clone(),
+        wire_to_internal_tools,
         duration_ms,
         first_token_ms,
         preserve_chunk_boundaries: None,
     };
-    let table_bytes = cached_policy_bytes(protocol);
-    let input_bytes = serde_json::to_vec(&req).map_err(|e| invalid(e.to_string()))?;
-    let out_bytes = SSE_DECODE_CHIP_HOST
-        .eval_bytes(table_bytes, &input_bytes)
-        .map_err(|err| invalid(err.to_string()))?;
-    let outcome: DecodeOutcome =
-        serde_json::from_slice(&out_bytes).map_err(|e| invalid(e.to_string()))?;
-    decode_outcome_to_result(outcome)
+    eval_decode_request_ref(protocol, &req)
 }
 
 pub fn decoded_to_model_events(mut out: DecodedStepOutput) -> Vec<ModelEvent> {
@@ -470,39 +481,106 @@ pub fn decoded_to_model_events(mut out: DecodedStepOutput) -> Vec<ModelEvent> {
     events
 }
 
-/// Decodes a non-streaming Anthropic, Responses/Codex, or OpenAI Chat JSON body directly through
-/// `inference-sse-decode-chip@0.3.0` (`json_response` input).
+/// Decodes a raw non-streaming JSON body (`&RawValue`) directly through `inference-sse-decode-chip`
+/// (`json_response` input) with zero intermediate host `serde_json::Value` DOM allocation.
+pub fn decode_raw_json_response_via_wasm(
+    protocol: ProviderProtocol,
+    model: &str,
+    raw_json: &RawValue,
+    wire_to_internal_tools: &BTreeMap<String, String>,
+) -> Result<Vec<ModelEvent>, RetryError> {
+    let model_ref = if model.trim().is_empty() {
+        "unknown"
+    } else {
+        model
+    };
+    let req = SseDecodeRequestRef {
+        model: model_ref,
+        sse_data_lines: None,
+        json_response: Some(raw_json),
+        wire_to_internal_tools,
+        duration_ms: 1,
+        first_token_ms: Some(1),
+        preserve_chunk_boundaries: None,
+    };
+    let decoded = eval_decode_request_ref(protocol, &req)?;
+    Ok(decoded_to_model_events(decoded))
+}
+
+/// Decodes a non-streaming Anthropic, Responses/Codex, or OpenAI Chat JSON value directly through
+/// `inference-sse-decode-chip` (`json_response` input) via borrowed view (zero `.clone()`).
 pub fn decode_json_response_via_wasm(
     protocol: ProviderProtocol,
     model: &str,
     data: &Value,
     wire_to_internal_tools: &BTreeMap<String, String>,
 ) -> Result<Vec<ModelEvent>, RetryError> {
-    let req = SseDecodeRequest {
-        model: if model.trim().is_empty() {
-            "unknown".to_string()
-        } else {
-            model.to_string()
-        },
+    let model_ref = if model.trim().is_empty() {
+        "unknown"
+    } else {
+        model
+    };
+    let req = SseDecodeRequestRef {
+        model: model_ref,
         sse_data_lines: None,
-        json_response: Some(data.clone()),
-        wire_to_internal_tools: wire_to_internal_tools.clone(),
+        json_response: Some(data),
+        wire_to_internal_tools,
         duration_ms: 1,
         first_token_ms: Some(1),
         preserve_chunk_boundaries: None,
     };
-    let table_bytes = cached_policy_bytes(protocol);
-    let input_bytes = serde_json::to_vec(&req).map_err(|e| invalid(e.to_string()))?;
-    let out_bytes = SSE_DECODE_CHIP_HOST
-        .eval_bytes(table_bytes, &input_bytes)
-        .map_err(|err| invalid(err.to_string()))?;
-    let outcome: DecodeOutcome =
-        serde_json::from_slice(&out_bytes).map_err(|e| invalid(e.to_string()))?;
-    let decoded = decode_outcome_to_result(outcome)?;
+    let decoded = eval_decode_request_ref(protocol, &req)?;
     Ok(decoded_to_model_events(decoded))
 }
 
-/// Computes normalized throughput & cache hit timing strictly inside `inference-sse-decode-chip@0.3.0`.
+#[derive(Serialize)]
+struct TimingTextPartRef<'a> {
+    #[serde(rename = "type")]
+    kind: &'static str,
+    text: &'a str,
+}
+
+#[derive(Serialize)]
+#[serde(tag = "type", rename_all = "snake_case")]
+enum TimingOutputItemRef<'a> {
+    Message {
+        role: &'static str,
+        content: [TimingTextPartRef<'a>; 1],
+    },
+    FunctionCall {
+        call_id: &'a str,
+        name: &'a str,
+        arguments: String,
+    },
+}
+
+#[derive(Serialize)]
+struct TimingCachedDetails {
+    cached_tokens: u64,
+}
+
+#[derive(Serialize)]
+struct TimingUsageRef {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    input_tokens: Option<u64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    output_tokens: Option<u64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    total_tokens: Option<u64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    input_tokens_details: Option<TimingCachedDetails>,
+}
+
+#[derive(Serialize)]
+struct TimingResponseRef<'a> {
+    status: &'static str,
+    output: Vec<TimingOutputItemRef<'a>>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    usage: Option<TimingUsageRef>,
+}
+
+/// Computes normalized throughput & cache hit timing strictly inside `inference-sse-decode-chip`
+/// via zero-DOM borrowed `json_response` serialization.
 pub fn compute_model_timing_wasm(
     model: &str,
     text: &str,
@@ -511,84 +589,81 @@ pub fn compute_model_timing_wasm(
     duration_ms: u64,
     first_token_ms: Option<u64>,
 ) -> Result<DecodedTiming, RetryError> {
-    let mut output_items = Vec::with_capacity(1 + tool_calls.len());
+    static EMPTY_TOOLS: OnceLock<BTreeMap<String, String>> = OnceLock::new();
+    let empty_tools = EMPTY_TOOLS.get_or_init(BTreeMap::new);
+
+    let mut output = Vec::with_capacity(usize::from(!text.is_empty()) + tool_calls.len());
     if !text.is_empty() {
-        output_items.push(json!({
-            "type": "message",
-            "role": "assistant",
-            "content": [{ "type": "output_text", "text": text }]
-        }));
+        output.push(TimingOutputItemRef::Message {
+            role: "assistant",
+            content: [TimingTextPartRef {
+                kind: "output_text",
+                text,
+            }],
+        });
     }
-    for (idx, tc) in tool_calls.iter().enumerate() {
-        let args = serde_json::to_string(&tc.arguments).unwrap_or_else(|_| "{}".into());
+    for tc in tool_calls {
+        let arguments = serde_json::to_string(&tc.arguments).unwrap_or_else(|_| "{}".into());
         let call_id = if tc.call_id.trim().is_empty() {
-            format!("call_{idx}")
+            "call_0"
         } else {
-            tc.call_id.clone()
+            tc.call_id.as_str()
         };
         let name = if tc.name.trim().is_empty() {
-            "tool".to_string()
+            "tool"
         } else {
-            tc.name.clone()
+            tc.name.as_str()
         };
-        output_items.push(json!({
-            "type": "function_call",
-            "call_id": call_id,
-            "name": name,
-            "arguments": args
-        }));
+        output.push(TimingOutputItemRef::FunctionCall {
+            call_id,
+            name,
+            arguments,
+        });
     }
-    let mut resp = json!({
-        "status": "completed",
-        "output": output_items
-    });
-    if let Some(u) = usage {
-        let mut usage_obj = serde_json::Map::new();
-        if let Some(v) = u.input_tokens {
-            usage_obj.insert("input_tokens".into(), json!(v));
-        }
-        if let Some(v) = u.output_tokens {
-            usage_obj.insert("output_tokens".into(), json!(v));
-        }
-        if let Some(v) = u.total_tokens {
-            usage_obj.insert("total_tokens".into(), json!(v));
-        }
-        if let Some(v) = u.cached_input_tokens {
-            usage_obj.insert(
-                "input_tokens_details".into(),
-                json!({ "cached_tokens": v }),
-            );
-        }
-        if !usage_obj.is_empty() {
-            resp["usage"] = Value::Object(usage_obj);
-        }
-    }
-    let req = SseDecodeRequest {
-        model: if model.trim().is_empty() {
-            "unknown".to_string()
+    let usage_ref = usage.and_then(|u| {
+        if u.input_tokens.is_none()
+            && u.output_tokens.is_none()
+            && u.total_tokens.is_none()
+            && u.cached_input_tokens.is_none()
+        {
+            None
         } else {
-            model.to_string()
-        },
+            Some(TimingUsageRef {
+                input_tokens: u.input_tokens,
+                output_tokens: u.output_tokens,
+                total_tokens: u.total_tokens,
+                input_tokens_details: u
+                    .cached_input_tokens
+                    .map(|cached_tokens| TimingCachedDetails { cached_tokens }),
+            })
+        }
+    });
+    let resp = TimingResponseRef {
+        status: "completed",
+        output,
+        usage: usage_ref,
+    };
+    let model_ref = if model.trim().is_empty() {
+        "unknown"
+    } else {
+        model
+    };
+    let req = SseDecodeRequestRef {
+        model: model_ref,
         sse_data_lines: None,
-        json_response: Some(resp),
-        wire_to_internal_tools: BTreeMap::new(),
+        json_response: Some(&resp),
+        wire_to_internal_tools: empty_tools,
         duration_ms,
         first_token_ms,
         preserve_chunk_boundaries: Some(false),
     };
-    let table_bytes = cached_policy_bytes(ProviderProtocol::Responses);
-    let input_bytes = serde_json::to_vec(&req).map_err(|e| invalid(e.to_string()))?;
-    let out_bytes = SSE_DECODE_CHIP_HOST
-        .eval_bytes(table_bytes, &input_bytes)
-        .map_err(|err| invalid(err.to_string()))?;
-    let outcome: DecodeOutcome =
-        serde_json::from_slice(&out_bytes).map_err(|e| invalid(e.to_string()))?;
-    Ok(decode_outcome_to_result(outcome)?.timing)
+    Ok(eval_decode_request_ref(ProviderProtocol::Responses, &req)?.timing)
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use serde_json::json;
 
     #[test]
     fn wasm_structured_errors_classify_rate_limit_server_and_incomplete_with_sse_tail() {

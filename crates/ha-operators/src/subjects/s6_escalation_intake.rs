@@ -399,7 +399,7 @@ pub struct ValidatedInboxTarget {
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum InboxIntakeDisposition {
+pub enum InboxIntakeDisposition {
     CreateNew,
     UpdateExistingAndUpgradePriority,
     UpdateExistingKeepPriority,
@@ -407,15 +407,15 @@ enum InboxIntakeDisposition {
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-struct InboxIntakeAdjudicationRow {
-    has_dedupe_key: bool,
-    has_active_match: bool,
-    incoming_outranks_existing: Option<bool>,
-    disposition: InboxIntakeDisposition,
+pub struct InboxIntakeAdjudicationRow {
+    pub has_dedupe_key: bool,
+    pub has_active_match: bool,
+    pub incoming_outranks_existing: Option<bool>,
+    pub disposition: InboxIntakeDisposition,
 }
 
 // @table:decisions module=s6_escalation_intake object=InboxIntakeAdjudication
-const INBOX_INTAKE_ADJUDICATION_TABLE: &[InboxIntakeAdjudicationRow] = &[
+pub const INBOX_INTAKE_ADJUDICATION_TABLE: &[InboxIntakeAdjudicationRow] = &[
     InboxIntakeAdjudicationRow {
         has_dedupe_key: false,
         has_active_match: false,
@@ -448,14 +448,34 @@ const INBOX_INTAKE_ADJUDICATION_TABLE: &[InboxIntakeAdjudicationRow] = &[
     },
 ];
 
-/// Step 1 (`s6_inbox_intake`): validates target agent key (rejects blank and `"human"`),
+/// Cold policy table injected into `s6_inbox_intake` via `&S6InboxIntakePolicyTable`.
+#[derive(Debug, Clone, Copy)]
+pub struct S6InboxIntakePolicyTable {
+    pub forbidden_targets: &'static [&'static str],
+    pub adjudication_rules: &'static [InboxIntakeAdjudicationRow],
+}
+
+pub const DEFAULT_S6_INBOX_INTAKE_POLICY_TABLE: S6InboxIntakePolicyTable =
+    S6InboxIntakePolicyTable {
+        forbidden_targets: &["human"],
+        adjudication_rules: INBOX_INTAKE_ADJUDICATION_TABLE,
+    };
+
+/// Step 1 (`s6_inbox_intake`): validates target agent key (rejects blank and forbidden targets),
 /// title, source, and parses optional `ProjectScopeId`.
-fn validate_inbox_target(_: &(), req: InboxIntakeRequest) -> Result<ValidatedInboxTarget, String> {
+fn validate_inbox_target(
+    policy: &S6InboxIntakePolicyTable,
+    req: InboxIntakeRequest,
+) -> Result<ValidatedInboxTarget, String> {
     let target_agent_key = req.target_agent_key.trim().to_string();
     if target_agent_key.is_empty() {
         return Err("targetAgentKey must not be empty".to_string());
     }
-    if target_agent_key == "human" {
+    if policy
+        .forbidden_targets
+        .iter()
+        .any(|forbidden| *forbidden == target_agent_key)
+    {
         return Err("inbox intake targets agent task bars only, not human".to_string());
     }
     let title = req.title.trim().to_string();
@@ -488,9 +508,9 @@ fn validate_inbox_target(_: &(), req: InboxIntakeRequest) -> Result<ValidatedInb
 }
 
 /// Step 2 (`s6_inbox_intake`): evaluates active-item dedupe and priority upgrade via
-/// `INBOX_INTAKE_ADJUDICATION_TABLE` (`appsdk_table_engine::find_rule`).
+/// `policy.adjudication_rules` (`appsdk_table_engine::find_rule`).
 fn adjudicate_inbox_intake(
-    _: &(),
+    policy: &S6InboxIntakePolicyTable,
     validated: ValidatedInboxTarget,
 ) -> Result<AdmittedInboxIntake, String> {
     let has_dedupe_key = validated.dedupe_key.is_some();
@@ -503,7 +523,7 @@ fn adjudicate_inbox_intake(
         active_match.is_some_and(|m| validated.priority.rank() < m.priority.rank());
     let m_opt = |opt: Option<bool>, actual: bool| opt.map_or(true, |v| v == actual);
 
-    let row = appsdk_table_engine::find_rule(INBOX_INTAKE_ADJUDICATION_TABLE, |r| {
+    let row = appsdk_table_engine::find_rule(policy.adjudication_rules, |r| {
         r.has_dedupe_key == has_dedupe_key
             && r.has_active_match == has_active_match
             && m_opt(r.incoming_outranks_existing, incoming_outranks)
@@ -549,7 +569,8 @@ fn adjudicate_inbox_intake(
 
 /// Compile-time wired S6 agent priority inbox intake chip (`S6InboxIntake`).
 #[compile_chips(typed)]
-pub fn s6_inbox_intake() -> impl CompositeChip<(), InboxIntakeRequest, AdmittedInboxIntake> {
+pub fn s6_inbox_intake(
+) -> impl CompositeChip<S6InboxIntakePolicyTable, InboxIntakeRequest, AdmittedInboxIntake> {
     StaticChain::bind_chips(
         "S6InboxIntake",
         "inbox_intake_request",
@@ -880,19 +901,13 @@ pub const INTAKE_CONCURRENCY_POLICY_TABLE: &[IntakeConcurrencyRule] = &[
     },
 ];
 
-fn validate_intake_concurrency_facts(
-    _ctx: &(),
-    req: IntakeConcurrencyRequest,
-) -> Result<IntakeConcurrencyRequest, String> {
-    Ok(req)
-}
-
-fn adjudicate_intake_concurrency(
-    _ctx: &(),
+/// Table-driven S6 per-agent intake concurrency & ordering lookup (demoted from single-lookup empty-cold-slot shell).
+pub fn evaluate_intake_concurrency_with_table(
+    table: &[IntakeConcurrencyRule],
     req: IntakeConcurrencyRequest,
 ) -> Result<IntakeConcurrencyAction, String> {
     let m = |opt: Option<bool>, actual: bool| opt.is_none_or(|v| v == actual);
-    let rule = appsdk_table_engine::find_rule(INTAKE_CONCURRENCY_POLICY_TABLE, |r| {
+    let rule = appsdk_table_engine::find_rule(table, |r| {
         r.is_slash_or_replay == req.is_slash_or_replay
             && m(r.has_same_agent_active_intake, req.has_same_agent_active_intake)
             && m(r.requested_mode_is_steer, req.requested_mode_is_steer)
@@ -902,31 +917,10 @@ fn adjudicate_intake_concurrency(
     Ok(rule.action)
 }
 
-/// Compile-time wired S6 per-agent intake concurrency & ordering gate (`S6IntakeConcurrency`).
-#[compile_chips(typed)]
-pub fn s6_intake_concurrency_admission(
-) -> impl CompositeChip<(), IntakeConcurrencyRequest, IntakeConcurrencyAction> {
-    StaticChain::bind_chips(
-        "S6IntakeConcurrency",
-        "intake_concurrency_request",
-        "intake_concurrency_action",
-        [
-            Chip::new(
-                "ValidateIntakeConcurrencyFacts",
-                "intake_concurrency_request",
-                "validated_intake_concurrency_request",
-                Effect::Pure,
-                validate_intake_concurrency_facts,
-            ),
-            Chip::new(
-                "AdjudicateIntakeConcurrency",
-                "validated_intake_concurrency_request",
-                "intake_concurrency_action",
-                Effect::Pure,
-                adjudicate_intake_concurrency,
-            ),
-        ],
-    )
+pub fn evaluate_intake_concurrency_admission(
+    req: IntakeConcurrencyRequest,
+) -> Result<IntakeConcurrencyAction, String> {
+    evaluate_intake_concurrency_with_table(INTAKE_CONCURRENCY_POLICY_TABLE, req)
 }
 
 #[cfg(test)]
@@ -1200,7 +1194,7 @@ mod tests {
     fn inbox_intake_chip_adjudicates_dedupe_priority_and_rejects_invalid_targets() {
         let new_item = s6_inbox_intake()
             .run(
-                &(),
+                &DEFAULT_S6_INBOX_INTAKE_POLICY_TABLE,
                 InboxIntakeRequest {
                     target_agent_key: " proj-a:explicit ".into(),
                     project_id: Some(" proj-a ".into()),
@@ -1223,7 +1217,7 @@ mod tests {
         // Active match with lower existing priority -> upgrade priority
         let upgrade = s6_inbox_intake()
             .run(
-                &(),
+                &DEFAULT_S6_INBOX_INTAKE_POLICY_TABLE,
                 InboxIntakeRequest {
                     target_agent_key: "proj-a:explicit".into(),
                     project_id: Some("proj-a".into()),
@@ -1254,7 +1248,7 @@ mod tests {
         // Terminal match does NOT trigger update -> creates new
         let after_done = s6_inbox_intake()
             .run(
-                &(),
+                &DEFAULT_S6_INBOX_INTAKE_POLICY_TABLE,
                 InboxIntakeRequest {
                     target_agent_key: "proj-a:explicit".into(),
                     project_id: Some("proj-a".into()),
@@ -1279,7 +1273,7 @@ mod tests {
         // Human target rejected fail-closed
         let human_err = s6_inbox_intake()
             .run(
-                &(),
+                &DEFAULT_S6_INBOX_INTAKE_POLICY_TABLE,
                 InboxIntakeRequest {
                     target_agent_key: "human".into(),
                     project_id: None,
@@ -1512,60 +1506,45 @@ mod tests {
 
     #[test]
     fn s6_intake_concurrency_admission_covers_all_table_rows() {
-        let chip = s6_intake_concurrency_admission();
         for has_active in [false, true] {
             for is_steer in [false, true] {
                 assert_eq!(
-                    chip.run(
-                        &(),
-                        IntakeConcurrencyRequest {
-                            is_slash_or_replay: true,
-                            has_same_agent_active_intake: has_active,
-                            requested_mode_is_steer: is_steer,
-                        },
-                    )
+                    evaluate_intake_concurrency_admission(IntakeConcurrencyRequest {
+                        is_slash_or_replay: true,
+                        has_same_agent_active_intake: has_active,
+                        requested_mode_is_steer: is_steer,
+                    })
                     .unwrap(),
                     IntakeConcurrencyAction::AllowWithoutIntakeSlot
                 );
             }
         }
         assert_eq!(
-            chip.run(
-                &(),
-                IntakeConcurrencyRequest {
-                    is_slash_or_replay: false,
-                    has_same_agent_active_intake: false,
-                    requested_mode_is_steer: false,
-                },
-            )
+            evaluate_intake_concurrency_admission(IntakeConcurrencyRequest {
+                is_slash_or_replay: false,
+                has_same_agent_active_intake: false,
+                requested_mode_is_steer: false,
+            })
             .unwrap(),
             IntakeConcurrencyAction::AcquireExclusiveIntakeSlot
         );
         assert_eq!(
-            chip.run(
-                &(),
-                IntakeConcurrencyRequest {
-                    is_slash_or_replay: false,
-                    has_same_agent_active_intake: true,
-                    requested_mode_is_steer: true,
-                },
-            )
+            evaluate_intake_concurrency_admission(IntakeConcurrencyRequest {
+                is_slash_or_replay: false,
+                has_same_agent_active_intake: true,
+                requested_mode_is_steer: true,
+            })
             .unwrap(),
             IntakeConcurrencyAction::SupersedeExistingIntakesAndAcquire
         );
         assert_eq!(
-            chip.run(
-                &(),
-                IntakeConcurrencyRequest {
-                    is_slash_or_replay: false,
-                    has_same_agent_active_intake: true,
-                    requested_mode_is_steer: false,
-                },
-            )
+            evaluate_intake_concurrency_admission(IntakeConcurrencyRequest {
+                is_slash_or_replay: false,
+                has_same_agent_active_intake: true,
+                requested_mode_is_steer: false,
+            })
             .unwrap(),
             IntakeConcurrencyAction::EnqueueFifoBehindActiveIntake
         );
     }
 }
-
-pub use super::s6_intake_settlement::*;

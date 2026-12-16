@@ -48,14 +48,14 @@ pub struct ValidatedMemorySettlement {
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-struct MemorySettlementTargetRule {
-    has_entry: bool,
-    is_erp_skill: Option<bool>,
-    target: MemorySettlementTarget,
+pub struct MemorySettlementTargetRule {
+    pub has_entry: bool,
+    pub is_erp_skill: Option<bool>,
+    pub target: MemorySettlementTarget,
 }
 
 // @table:decisions module=s8_knowledge_design object=MemorySettlementTarget
-const MEMORY_SETTLEMENT_TARGET_TABLE: &[MemorySettlementTargetRule] = &[
+pub const MEMORY_SETTLEMENT_TARGET_TABLE: &[MemorySettlementTargetRule] = &[
     MemorySettlementTargetRule {
         has_entry: false,
         is_erp_skill: None,
@@ -74,15 +74,15 @@ const MEMORY_SETTLEMENT_TARGET_TABLE: &[MemorySettlementTargetRule] = &[
 ];
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-struct MemorySettlementLedgerRule {
-    approved: bool,
-    is_meta_reflection: Option<bool>,
-    ledger_event_kind: &'static str,
-    track_reflection: bool,
+pub struct MemorySettlementLedgerRule {
+    pub approved: bool,
+    pub is_meta_reflection: Option<bool>,
+    pub ledger_event_kind: &'static str,
+    pub track_reflection: bool,
 }
 
 // @table:decisions module=s8_knowledge_design object=MemorySettlementLedger
-const MEMORY_SETTLEMENT_LEDGER_TABLE: &[MemorySettlementLedgerRule] = &[
+pub const MEMORY_SETTLEMENT_LEDGER_TABLE: &[MemorySettlementLedgerRule] = &[
     MemorySettlementLedgerRule {
         approved: true,
         is_meta_reflection: None,
@@ -103,10 +103,25 @@ const MEMORY_SETTLEMENT_LEDGER_TABLE: &[MemorySettlementLedgerRule] = &[
     },
 ];
 
+/// Cold policy table injected into `s8_memory_settlement` via `&S8MemorySettlementPolicyTable`.
+#[derive(Debug, Clone, Copy)]
+pub struct S8MemorySettlementPolicyTable {
+    pub require_human_for_missing_entry_approval: bool,
+    pub target_rules: &'static [MemorySettlementTargetRule],
+    pub ledger_rules: &'static [MemorySettlementLedgerRule],
+}
+
+pub const DEFAULT_S8_MEMORY_SETTLEMENT_POLICY_TABLE: S8MemorySettlementPolicyTable =
+    S8MemorySettlementPolicyTable {
+        require_human_for_missing_entry_approval: true,
+        target_rules: MEMORY_SETTLEMENT_TARGET_TABLE,
+        ledger_rules: MEMORY_SETTLEMENT_LEDGER_TABLE,
+    };
+
 /// Step 1 (`s8_memory_settlement`): parses `MemorySettlementRef` and validates the transition
 /// via `evaluate_memory_approval_transition` (human-only approval enforcement).
 fn validate_memory_approval_transition(
-    _: &(),
+    policy: &S8MemorySettlementPolicyTable,
     req: MemorySettlementRequest,
 ) -> Result<ValidatedMemorySettlement, String> {
     let project = ProjectScopeId::parse_optional(
@@ -131,7 +146,7 @@ fn validate_memory_approval_transition(
             evaluate_memory_approval_transition(entry, op, req.is_human_actor)?
         }
         None => {
-            if req.approved && !req.is_human_actor {
+            if policy.require_human_for_missing_entry_approval && req.approved && !req.is_human_actor {
                 return Err(
                     "[MemoryApprovalFSM 拒绝] 记忆/Skill 提案批准仅限人类终审，独立 Reviewer 或后台 Agent 禁止自动放行落盘。"
                         .to_string(),
@@ -157,7 +172,7 @@ fn validate_memory_approval_transition(
 /// `ErpSkillLedger`, `StandardMemoryDoc`) and meta-reflection tracking via
 /// `appsdk_table_engine::find_rule`.
 fn resolve_memory_settlement_plan(
-    _: &(),
+    policy: &S8MemorySettlementPolicyTable,
     validated: ValidatedMemorySettlement,
 ) -> Result<AdmittedMemorySettlement, String> {
     let has_entry = validated.entry.is_some();
@@ -167,7 +182,7 @@ fn resolve_memory_settlement_plan(
         .is_some_and(|e| e.scope == MemoryTargetScope::ErpSkill);
     let m_opt = |opt: Option<bool>, actual: bool| opt.is_none_or(|v| v == actual);
 
-    let target_rule = appsdk_table_engine::find_rule(MEMORY_SETTLEMENT_TARGET_TABLE, |r| {
+    let target_rule = appsdk_table_engine::find_rule(policy.target_rules, |r| {
         r.has_entry == has_entry && m_opt(r.is_erp_skill, is_erp_skill)
     })
     .map_err(str::to_string)?
@@ -177,7 +192,7 @@ fn resolve_memory_settlement_plan(
         is_meta_reflection_proposal(None, e.is_meta_reflection, &e.title)
     });
 
-    let ledger_rule = appsdk_table_engine::find_rule(MEMORY_SETTLEMENT_LEDGER_TABLE, |r| {
+    let ledger_rule = appsdk_table_engine::find_rule(policy.ledger_rules, |r| {
         r.approved == validated.approved && m_opt(r.is_meta_reflection, is_meta_reflection)
     })
     .map_err(str::to_string)?
@@ -198,7 +213,11 @@ fn resolve_memory_settlement_plan(
 /// Single authoritative S8 memory approval settlement chip.
 #[compile_chips(typed)]
 pub fn s8_memory_settlement(
-) -> impl CompositeChip<(), MemorySettlementRequest, AdmittedMemorySettlement> {
+) -> impl CompositeChip<
+    S8MemorySettlementPolicyTable,
+    MemorySettlementRequest,
+    AdmittedMemorySettlement,
+> {
     StaticChain::bind_chips(
         "S8MemorySettlement",
         "memory_settlement_request",
@@ -246,14 +265,14 @@ pub struct ValidatedDesignScope {
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-struct DesignAdmissionEventRule {
-    next_is_approved: bool,
-    event_type: &'static str,
-    clears_active_holder: bool,
+pub struct DesignAdmissionEventRule {
+    pub next_is_approved: bool,
+    pub event_type: &'static str,
+    pub clears_active_holder: bool,
 }
 
 // @table:decisions module=s8_knowledge_design object=DesignAdmissionEvent
-const DESIGN_ADMISSION_EVENT_TABLE: &[DesignAdmissionEventRule] = &[
+pub const DESIGN_ADMISSION_EVENT_TABLE: &[DesignAdmissionEventRule] = &[
     DesignAdmissionEventRule {
         next_is_approved: true,
         event_type: "design.approved",
@@ -266,9 +285,20 @@ const DESIGN_ADMISSION_EVENT_TABLE: &[DesignAdmissionEventRule] = &[
     },
 ];
 
+/// Cold policy table injected into `s8_design_admission` via `&S8DesignAdmissionPolicyTable`.
+#[derive(Debug, Clone, Copy)]
+pub struct S8DesignAdmissionPolicyTable {
+    pub event_rules: &'static [DesignAdmissionEventRule],
+}
+
+pub const DEFAULT_S8_DESIGN_ADMISSION_POLICY_TABLE: S8DesignAdmissionPolicyTable =
+    S8DesignAdmissionPolicyTable {
+        event_rules: DESIGN_ADMISSION_EVENT_TABLE,
+    };
+
 /// Step 1 (`s8_design_admission`): validates non-empty project scope and traversal-safe `DesignSessionRef`.
 fn validate_design_scope(
-    _: &(),
+    _policy: &S8DesignAdmissionPolicyTable,
     req: DesignAdmissionRequest,
 ) -> Result<ValidatedDesignScope, String> {
     let project = ProjectScopeId::parse(&req.project_id)?;
@@ -282,9 +312,9 @@ fn validate_design_scope(
 }
 
 /// Step 2 (`s8_design_admission`): adjudicates the `DesignSession` transition via
-/// `evaluate_design_transition` (`design_fsm_op`) and `DESIGN_ADMISSION_EVENT_TABLE`.
+/// `evaluate_design_transition` (`design_fsm_op`) and `policy.event_rules`.
 fn adjudicate_design_transition(
-    _: &(),
+    policy: &S8DesignAdmissionPolicyTable,
     validated: ValidatedDesignScope,
 ) -> Result<AdmittedDesignTransition, String> {
     let to = evaluate_design_transition(
@@ -293,7 +323,7 @@ fn adjudicate_design_transition(
         validated.has_draft,
     )?;
     let next_is_approved = to == DesignSessionStatus::Approved;
-    let event_rule = appsdk_table_engine::find_rule(DESIGN_ADMISSION_EVENT_TABLE, |r| {
+    let event_rule = appsdk_table_engine::find_rule(policy.event_rules, |r| {
         r.next_is_approved == next_is_approved
     })
     .map_err(str::to_string)?
@@ -312,7 +342,11 @@ fn adjudicate_design_transition(
 /// Single authoritative S8 collaborative design admission chip.
 #[compile_chips(typed)]
 pub fn s8_design_admission(
-) -> impl CompositeChip<(), DesignAdmissionRequest, AdmittedDesignTransition> {
+) -> impl CompositeChip<
+    S8DesignAdmissionPolicyTable,
+    DesignAdmissionRequest,
+    AdmittedDesignTransition,
+> {
     StaticChain::bind_chips(
         "S8DesignAdmission",
         "design_admission_request",
@@ -408,7 +442,7 @@ mod tests {
         );
         let erp_admitted = s8_memory_settlement()
             .run(
-                &(),
+                &DEFAULT_S8_MEMORY_SETTLEMENT_POLICY_TABLE,
                 MemorySettlementRequest {
                     memory_id: "mem-erp1".into(),
                     approved: true,
@@ -432,7 +466,7 @@ mod tests {
         );
         let std_admitted = s8_memory_settlement()
             .run(
-                &(),
+                &DEFAULT_S8_MEMORY_SETTLEMENT_POLICY_TABLE,
                 MemorySettlementRequest {
                     memory_id: "mem-std1".into(),
                     approved: true,
@@ -451,7 +485,7 @@ mod tests {
 
         let missing_admitted = s8_memory_settlement()
             .run(
-                &(),
+                &DEFAULT_S8_MEMORY_SETTLEMENT_POLICY_TABLE,
                 MemorySettlementRequest {
                     memory_id: "mem-missing".into(),
                     approved: false,
@@ -479,7 +513,7 @@ mod tests {
         // Non-human actor cannot approve into durable memory docs.
         assert!(s8_memory_settlement()
             .run(
-                &(),
+                &DEFAULT_S8_MEMORY_SETTLEMENT_POLICY_TABLE,
                 MemorySettlementRequest {
                     memory_id: "mem-reg1".into(),
                     approved: true,
@@ -492,7 +526,7 @@ mod tests {
         // Human rejection of regular entry emits `track_reflection = true`.
         let rejected_regular = s8_memory_settlement()
             .run(
-                &(),
+                &DEFAULT_S8_MEMORY_SETTLEMENT_POLICY_TABLE,
                 MemorySettlementRequest {
                     memory_id: "mem-reg1".into(),
                     approved: false,
@@ -515,7 +549,7 @@ mod tests {
         );
         let rejected_meta_flag = s8_memory_settlement()
             .run(
-                &(),
+                &DEFAULT_S8_MEMORY_SETTLEMENT_POLICY_TABLE,
                 MemorySettlementRequest {
                     memory_id: "mem-meta1".into(),
                     approved: false,
@@ -536,7 +570,7 @@ mod tests {
         );
         let rejected_meta_prefix = s8_memory_settlement()
             .run(
-                &(),
+                &DEFAULT_S8_MEMORY_SETTLEMENT_POLICY_TABLE,
                 MemorySettlementRequest {
                     memory_id: "mem-meta2".into(),
                     approved: false,
@@ -558,7 +592,7 @@ mod tests {
         );
         assert!(s8_memory_settlement()
             .run(
-                &(),
+                &DEFAULT_S8_MEMORY_SETTLEMENT_POLICY_TABLE,
                 MemorySettlementRequest {
                     memory_id: "mem-done".into(),
                     approved: true,
@@ -577,7 +611,7 @@ mod tests {
         );
         assert!(s8_memory_settlement()
             .run(
-                &(),
+                &DEFAULT_S8_MEMORY_SETTLEMENT_POLICY_TABLE,
                 MemorySettlementRequest {
                     memory_id: "mem-gone".into(),
                     approved: false,
@@ -593,7 +627,7 @@ mod tests {
         // Traversal or blank design/project IDs are rejected before FSM evaluation.
         assert!(s8_design_admission()
             .run(
-                &(),
+                &DEFAULT_S8_DESIGN_ADMISSION_POLICY_TABLE,
                 DesignAdmissionRequest {
                     design_id: "../bad".into(),
                     project_id: "proj-s8".into(),
@@ -605,7 +639,7 @@ mod tests {
             .is_err());
         assert!(s8_design_admission()
             .run(
-                &(),
+                &DEFAULT_S8_DESIGN_ADMISSION_POLICY_TABLE,
                 DesignAdmissionRequest {
                     design_id: "design-1".into(),
                     project_id: "   ".into(),
@@ -619,7 +653,7 @@ mod tests {
         // Start: Ready -> Running (`design.updated`)
         let started = s8_design_admission()
             .run(
-                &(),
+                &DEFAULT_S8_DESIGN_ADMISSION_POLICY_TABLE,
                 DesignAdmissionRequest {
                     design_id: "design-1".into(),
                     project_id: "proj-s8".into(),
@@ -637,7 +671,7 @@ mod tests {
         // Approve requires draft (`has_draft = true`) and emits `design.approved`.
         assert!(s8_design_admission()
             .run(
-                &(),
+                &DEFAULT_S8_DESIGN_ADMISSION_POLICY_TABLE,
                 DesignAdmissionRequest {
                     design_id: "design-1".into(),
                     project_id: "proj-s8".into(),
@@ -649,7 +683,7 @@ mod tests {
             .is_err());
         let approved = s8_design_admission()
             .run(
-                &(),
+                &DEFAULT_S8_DESIGN_ADMISSION_POLICY_TABLE,
                 DesignAdmissionRequest {
                     design_id: "design-1".into(),
                     project_id: "proj-s8".into(),
@@ -665,7 +699,7 @@ mod tests {
         // Approved -> Revise -> Running (`design.updated`), Running -> Delete denied.
         let revised = s8_design_admission()
             .run(
-                &(),
+                &DEFAULT_S8_DESIGN_ADMISSION_POLICY_TABLE,
                 DesignAdmissionRequest {
                     design_id: "design-1".into(),
                     project_id: "proj-s8".into(),
@@ -680,7 +714,7 @@ mod tests {
 
         assert!(s8_design_admission()
             .run(
-                &(),
+                &DEFAULT_S8_DESIGN_ADMISSION_POLICY_TABLE,
                 DesignAdmissionRequest {
                     design_id: "design-1".into(),
                     project_id: "proj-s8".into(),

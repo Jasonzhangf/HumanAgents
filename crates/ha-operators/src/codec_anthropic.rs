@@ -97,13 +97,16 @@ pub(crate) async fn anthropic_codec_op(
         .to_string();
 
     if !content_type.contains("text/event-stream") {
-        let result = match resp.json::<Value>().await {
-            Ok(data) => crate::wasm_chips::sse_decode::decode_json_response_via_wasm(
-                ProviderProtocol::Anthropic,
-                &req.endpoint.model,
-                &data,
-                &wire_to_internal,
-            ),
+        let result = match resp.text().await {
+            Ok(raw_body) => match serde_json::value::RawValue::from_string(raw_body) {
+                Ok(raw_json) => crate::wasm_chips::sse_decode::decode_raw_json_response_via_wasm(
+                    ProviderProtocol::Anthropic,
+                    &req.endpoint.model,
+                    &raw_json,
+                    &wire_to_internal,
+                ),
+                Err(e) => Err(crate::wasm_chips::sse_decode::invalid(e.to_string())),
+            },
             Err(e) => Err(crate::wasm_chips::sse_decode::invalid(e.to_string())),
         };
         match result {

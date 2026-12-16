@@ -1,4 +1,4 @@
-//! Typed HumanAgent bridge over `inference-budget-chip@0.1.0` (`appsdk-chip-wasm/v1`).
+//! Typed HumanAgent zero-clone bridge over `inference-budget-chip@0.1.0` (`appsdk-chip-wasm/v1`).
 
 use super::runtime::{SealedChipHost, WasmChipError};
 use ha_types::{MessageRole, ModelEndpointConfig, ModelMessage, ProviderProtocol, ToolDefinition};
@@ -73,61 +73,59 @@ pub struct TokenCursor {
     pub frozen_scanned_len: usize,
 }
 
-#[derive(Debug, Clone, Deserialize, Serialize)]
+#[derive(Debug, Serialize)]
 #[serde(rename_all = "snake_case")]
-pub struct BudgetToolCall {
-    pub call_id: String,
-    pub name: String,
-    #[serde(default)]
-    pub arguments: BTreeMap<String, Value>,
+pub struct BudgetToolCallRef<'a> {
+    pub call_id: &'a str,
+    pub name: &'a str,
+    pub arguments: &'a BTreeMap<String, Value>,
 }
 
-#[derive(Debug, Clone, Deserialize, Serialize)]
+#[derive(Debug, Serialize)]
 #[serde(rename_all = "snake_case")]
-pub struct BudgetMessage {
-    pub role: String,
-    #[serde(default)]
-    pub content: String,
-    #[serde(default)]
+pub struct BudgetMessageRef<'a> {
+    pub role: &'static str,
+    pub content: &'a str,
     pub image_count: usize,
-    #[serde(default)]
-    pub tool_calls: Vec<BudgetToolCall>,
-    #[serde(default)]
-    pub tool_call_id: Option<String>,
+    pub tool_calls: Vec<BudgetToolCallRef<'a>>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub tool_call_id: Option<&'a str>,
 }
 
-#[derive(Debug, Clone, Deserialize, Serialize)]
-#[serde(rename_all = "snake_case")]
-pub struct BudgetToolSchema {
-    pub name: String,
-    #[serde(default)]
-    pub description: String,
-    #[serde(default)]
-    pub parameters: Value,
+impl<'a> BudgetMessageRef<'a> {
+    pub const fn text(role: &'static str, content: &'a str) -> Self {
+        Self {
+            role,
+            content,
+            image_count: 0,
+            tool_calls: Vec::new(),
+            tool_call_id: None,
+        }
+    }
 }
 
-#[derive(Debug, Clone, Deserialize, Serialize)]
+#[derive(Debug, Serialize)]
 #[serde(rename_all = "snake_case")]
-pub struct BudgetEvalInput {
+pub struct BudgetToolSchemaRef<'a> {
+    pub name: &'a str,
+    pub description: &'a str,
+    pub parameters: &'a Value,
+}
+
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub struct BudgetEvalInputRef<'a> {
     pub stage: BudgetStage,
-    #[serde(default)]
     pub cursor: TokenCursor,
-    #[serde(default)]
     pub force_rescan: bool,
-    #[serde(default)]
     pub frozen_len: usize,
-    #[serde(default)]
     pub steps_since_checkpoint: usize,
-    #[serde(default)]
     pub new_fold_boundary: usize,
-    #[serde(default)]
     pub tools_tokens: Option<usize>,
-    #[serde(default)]
-    pub tools: Vec<BudgetToolSchema>,
-    #[serde(default)]
-    pub messages: Vec<BudgetMessage>,
-    #[serde(default)]
-    pub transient_prompt: Option<BudgetMessage>,
+    pub tools: Vec<BudgetToolSchemaRef<'a>>,
+    pub messages: Vec<BudgetMessageRef<'a>>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub transient_prompt: Option<BudgetMessageRef<'a>>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -214,41 +212,40 @@ pub fn ha_budget_policy(
     }
 }
 
-pub fn model_message_to_budget(msg: &ModelMessage) -> BudgetMessage {
-    BudgetMessage {
+pub fn model_message_to_budget_ref(msg: &ModelMessage) -> BudgetMessageRef<'_> {
+    BudgetMessageRef {
         role: match msg.role {
             MessageRole::System => "system",
             MessageRole::User => "user",
             MessageRole::Assistant => "assistant",
             MessageRole::Tool => "tool",
-        }
-        .to_string(),
-        content: msg.content.clone(),
+        },
+        content: &msg.content,
         image_count: msg.images.len(),
         tool_calls: msg
             .tool_calls
             .iter()
-            .map(|tc| BudgetToolCall {
-                call_id: tc.call_id.clone(),
-                name: tc.name.clone(),
-                arguments: tc.arguments.clone(),
+            .map(|tc| BudgetToolCallRef {
+                call_id: &tc.call_id,
+                name: &tc.name,
+                arguments: &tc.arguments,
             })
             .collect(),
-        tool_call_id: msg.tool_call_id.clone(),
+        tool_call_id: msg.tool_call_id.as_deref(),
     }
 }
 
-pub fn tool_def_to_budget(tool: &ToolDefinition) -> BudgetToolSchema {
-    BudgetToolSchema {
-        name: tool.name.clone(),
-        description: tool.description.clone(),
-        parameters: tool.parameters.clone(),
+pub fn tool_def_to_budget_ref(tool: &ToolDefinition) -> BudgetToolSchemaRef<'_> {
+    BudgetToolSchemaRef {
+        name: &tool.name,
+        description: &tool.description,
+        parameters: &tool.parameters,
     }
 }
 
 pub fn eval_budget_wasm(
     policy: &BudgetPolicyTable,
-    input: &BudgetEvalInput,
+    input: &BudgetEvalInputRef<'_>,
 ) -> Result<BudgetStepPlan, WasmChipError> {
     BUDGET_CHIP_HOST.eval_json(policy, input)
 }
@@ -299,7 +296,7 @@ fn text_only_estimator_policy_bytes() -> &'static [u8] {
 
 fn eval_with_cached_policy(
     table_bytes: &[u8],
-    input: &BudgetEvalInput,
+    input: &BudgetEvalInputRef<'_>,
 ) -> Result<BudgetStepPlan, WasmChipError> {
     let input_bytes =
         serde_json::to_vec(input).map_err(|e| WasmChipError::Codec(e.to_string()))?;
@@ -313,7 +310,7 @@ pub fn estimate_text_tokens_wasm(text: &str) -> Result<usize, WasmChipError> {
     }
     let plan = eval_with_cached_policy(
         text_only_estimator_policy_bytes(),
-        &BudgetEvalInput {
+        &BudgetEvalInputRef {
             stage: BudgetStage::Live,
             cursor: TokenCursor::default(),
             force_rescan: true,
@@ -322,13 +319,7 @@ pub fn estimate_text_tokens_wasm(text: &str) -> Result<usize, WasmChipError> {
             new_fold_boundary: 0,
             tools_tokens: Some(0),
             tools: Vec::new(),
-            messages: vec![BudgetMessage {
-                role: "user".to_string(),
-                content: text.to_string(),
-                image_count: 0,
-                tool_calls: Vec::new(),
-                tool_call_id: None,
-            }],
+            messages: vec![BudgetMessageRef::text("user", text)],
             transient_prompt: None,
         },
     )?;
@@ -340,7 +331,7 @@ pub fn estimate_tools_tokens_wasm(tools: &[ToolDefinition]) -> Result<usize, Was
         return Ok(0);
     }
     static TOOLS_CACHE: OnceLock<Mutex<HashMap<Vec<u8>, usize>>> = OnceLock::new();
-    let wire_tools: Vec<BudgetToolSchema> = tools.iter().map(tool_def_to_budget).collect();
+    let wire_tools: Vec<BudgetToolSchemaRef<'_>> = tools.iter().map(tool_def_to_budget_ref).collect();
     let cache_key =
         serde_json::to_vec(&wire_tools).map_err(|e| WasmChipError::Codec(e.to_string()))?;
     let cache = TOOLS_CACHE.get_or_init(|| Mutex::new(HashMap::new()));
@@ -351,7 +342,7 @@ pub fn estimate_tools_tokens_wasm(tools: &[ToolDefinition]) -> Result<usize, Was
     }
     let plan = eval_with_cached_policy(
         estimator_policy_bytes(),
-        &BudgetEvalInput {
+        &BudgetEvalInputRef {
             stage: BudgetStage::Live,
             cursor: TokenCursor::default(),
             force_rescan: true,
@@ -383,7 +374,7 @@ pub fn estimate_messages_tokens_wasm(
     }
     let plan = eval_with_cached_policy(
         estimator_policy_bytes(),
-        &BudgetEvalInput {
+        &BudgetEvalInputRef {
             stage: BudgetStage::Live,
             cursor: TokenCursor::default(),
             force_rescan: true,
@@ -392,8 +383,8 @@ pub fn estimate_messages_tokens_wasm(
             new_fold_boundary: 0,
             tools_tokens: Some(tools_tokens),
             tools: Vec::new(),
-            messages: messages.iter().map(model_message_to_budget).collect(),
-            transient_prompt: prompt.map(model_message_to_budget),
+            messages: messages.iter().map(model_message_to_budget_ref).collect(),
+            transient_prompt: prompt.map(model_message_to_budget_ref),
         },
     )?;
     Ok(plan.estimated_tokens)
@@ -411,7 +402,7 @@ pub fn compute_budget_bounds_wasm(policy: &BudgetPolicyTable) -> Result<(usize, 
     }
     let plan = eval_budget_wasm(
         policy,
-        &BudgetEvalInput {
+        &BudgetEvalInputRef {
             stage: BudgetStage::Live,
             cursor: TokenCursor::default(),
             force_rescan: true,
@@ -459,7 +450,7 @@ pub fn decide_checkpoint_rotation_wasm(
     };
     let plan = eval_budget_wasm(
         &policy,
-        &BudgetEvalInput {
+        &BudgetEvalInputRef {
             stage,
             cursor: TokenCursor::default(),
             force_rescan: true,
@@ -468,13 +459,7 @@ pub fn decide_checkpoint_rotation_wasm(
             new_fold_boundary: 0,
             tools_tokens: Some(tools_tokens),
             tools: Vec::new(),
-            messages: vec![BudgetMessage {
-                role: "assistant".to_string(),
-                content: String::new(),
-                image_count: 0,
-                tool_calls: Vec::new(),
-                tool_call_id: None,
-            }],
+            messages: vec![BudgetMessageRef::text("assistant", "")],
             transient_prompt: None,
         },
     )?;

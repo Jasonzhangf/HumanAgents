@@ -366,9 +366,9 @@ impl KernelRuntime {
         requested_mode_is_steer: bool,
     ) -> Result<Option<ActiveIntakeGuard>, KernelError> {
         use ha_operators::subjects::s6_escalation_intake::{
-            s6_intake_concurrency_admission, IntakeConcurrencyAction, IntakeConcurrencyRequest,
+            evaluate_intake_concurrency_admission, IntakeConcurrencyAction,
+            IntakeConcurrencyRequest,
         };
-        use pipeline_runtime::ontology::CompositeChip;
 
         let now = chrono::Utc::now().to_rfc3339();
         let rec = ActiveIntakeRecord {
@@ -387,16 +387,12 @@ impl KernelRuntime {
         let superseded = {
             let mut st = self.write_state();
             let has_active = Self::has_live_active_intake_for_agent_in_state(&st, agent_key);
-            let action = s6_intake_concurrency_admission()
-                .run(
-                    &(),
-                    IntakeConcurrencyRequest {
-                        is_slash_or_replay,
-                        has_same_agent_active_intake: has_active,
-                        requested_mode_is_steer,
-                    },
-                )
-                .map_err(KernelError::Invalid)?;
+            let action = evaluate_intake_concurrency_admission(IntakeConcurrencyRequest {
+                is_slash_or_replay,
+                has_same_agent_active_intake: has_active,
+                requested_mode_is_steer,
+            })
+            .map_err(KernelError::Invalid)?;
             match action {
                 IntakeConcurrencyAction::EnqueueFifoBehindActiveIntake => {
                     return Ok(None);

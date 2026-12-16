@@ -209,13 +209,16 @@ pub(crate) async fn invoke(
         .is_some_and(|s| s.contains("application/json"));
     let started = Instant::now();
     let result = if json {
-        match resp.json::<Value>().await {
-            Ok(data) => crate::wasm_chips::sse_decode::decode_json_response_via_wasm(
-                req.endpoint.protocol,
-                &req.endpoint.model,
-                &data,
-                &wire_to_internal,
-            ),
+        match resp.text().await {
+            Ok(raw_body) => match serde_json::value::RawValue::from_string(raw_body) {
+                Ok(raw_json) => crate::wasm_chips::sse_decode::decode_raw_json_response_via_wasm(
+                    req.endpoint.protocol,
+                    &req.endpoint.model,
+                    &raw_json,
+                    &wire_to_internal,
+                ),
+                Err(e) => Err(crate::wasm_chips::sse_decode::invalid(e.to_string())),
+            },
             Err(e) => Err(crate::wasm_chips::sse_decode::invalid(e.to_string())),
         }
     } else {
@@ -396,7 +399,7 @@ fn raw_responses_event_is_first_response(raw: &str) -> bool {
 mod tool_name_codec_tests {
     use crate::wasm_chips::sse_decode::{
         decode_sse_batch_wasm, decode_sse_batch_with_policy_wasm, ha_sse_decode_policy,
-        SseDecodeRequest,
+        SseDecodeRequestRef,
     };
     use crate::wasm_chips::wire_encode::encode_wire_request_wasm;
     use ha_types::{ModelEndpointConfig, ModelRequest, ProviderProtocol, ToolDefinition};
@@ -473,16 +476,18 @@ mod tool_name_codec_tests {
             assert_eq!(decoded.tool_calls[0].name, expected, "wire={wire}");
         }
         // With empty wire map, double-underscore fallback depends strictly on cold policy table.
+        let empty_tools = std::collections::BTreeMap::new();
+        let du_lines = sse_for("du", "board__read");
         for (allow_fallback, expected) in [(true, "board.read"), (false, "board__read")] {
             let policy = ha_sse_decode_policy(ProviderProtocol::Responses, allow_fallback);
             let res = decode_sse_batch_with_policy_wasm(
                 &policy,
                 ProviderProtocol::Responses,
-                &SseDecodeRequest {
-                    model: "gpt-test".into(),
-                    sse_data_lines: Some(sse_for("du", "board__read")),
+                &SseDecodeRequestRef::<serde_json::value::RawValue> {
+                    model: "gpt-test",
+                    sse_data_lines: Some(&du_lines),
                     json_response: None,
-                    wire_to_internal_tools: Default::default(),
+                    wire_to_internal_tools: &empty_tools,
                     duration_ms: 10,
                     first_token_ms: Some(10),
                     preserve_chunk_boundaries: None,

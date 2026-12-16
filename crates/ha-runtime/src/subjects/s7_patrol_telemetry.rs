@@ -9,6 +9,7 @@ use ha_operators::patrol_pool_op::{
 };
 use ha_operators::subjects::s7_patrol_telemetry::{
     s7_patrol_ingest, s7_watchdog_sweep, PatrolEventIngestRequest, WatchdogSweepRequest,
+    DEFAULT_S7_PATROL_INGEST_POLICY_TABLE, DEFAULT_S7_WATCHDOG_SWEEP_POLICY_TABLE,
 };
 use ha_types::{AdmittedPatrolEvent, AdmittedWatchdogSweep, KernelError};
 use pipeline_runtime::ontology::CompositeChip;
@@ -24,7 +25,9 @@ pub fn admit_watchdog_sweep(
         include_ticket_holders,
         persist_on_changes: true,
     };
-    s7_watchdog_sweep().run(&(), req).map_err(KernelError::Invalid)
+    s7_watchdog_sweep()
+        .run(&DEFAULT_S7_WATCHDOG_SWEEP_POLICY_TABLE, req)
+        .map_err(KernelError::Invalid)
 }
 
 /// Adjudicates one external patrol event ingestion request through `S7_PATROL_INGEST`.
@@ -44,5 +47,7 @@ pub fn admit_patrol_event_ingest(
         silenced_until_epoch,
         now_epoch,
     };
-    s7_patrol_ingest().run(&(), req).map_err(KernelError::Invalid)
+    s7_patrol_ingest()
+        .run(&DEFAULT_S7_PATROL_INGEST_POLICY_TABLE, req)
+        .map_err(KernelError::Invalid)
 }

@@ -12,6 +12,8 @@ use ha_operators::review_op::{
 use ha_operators::subjects::s5_turn_verification::{
     admitted_review_to_verdict, s5_review_acceptance, s5_stream_step_route, s5_tool_exec_gate,
     ReviewAcceptanceRequest, StreamStepRouteRequest, StreamStepStage, ToolExecGateRequest,
+    DEFAULT_S5_REVIEW_ACCEPTANCE_POLICY_TABLE, DEFAULT_S5_STREAM_STEP_ROUTE_POLICY_TABLE,
+    DEFAULT_S5_TOOL_EXEC_GATE_POLICY_TABLE,
 };
 use ha_types::{
     AdmittedReviewAcceptance, AdmittedStreamStepRoute, AdmittedToolBatch, ConsoleAgentRole,
@@ -53,7 +55,7 @@ pub fn admit_tool_exec_gate(
         write_scope: snap.write_scope.clone(),
         tool_calls,
     };
-    s5_tool_exec_gate().run(&(), req)
+    s5_tool_exec_gate().run(&DEFAULT_S5_TOOL_EXEC_GATE_POLICY_TABLE, req)
 }
 
 /// Evaluates `S5_STREAM_STEP_ROUTE` (`EvaluateTurnStepGuard -> RouteBackendOrModelStep`)
@@ -70,7 +72,7 @@ pub fn route_stream_step(
         stage,
         aborted,
     };
-    s5_stream_step_route().run(&(), req)
+    s5_stream_step_route().run(&DEFAULT_S5_STREAM_STEP_ROUTE_POLICY_TABLE, req)
 }
 
 /// Adjudicates pre-collected delivery review facts through `S5_REVIEW_ACCEPTANCE`
@@ -78,7 +80,7 @@ pub fn route_stream_step(
 pub fn admit_review_acceptance(
     req: ReviewAcceptanceRequest,
 ) -> Result<AdmittedReviewAcceptance, String> {
-    s5_review_acceptance().run(&(), req)
+    s5_review_acceptance().run(&DEFAULT_S5_REVIEW_ACCEPTANCE_POLICY_TABLE, req)
 }
 
 /// Evaluates `S5_REVIEW_ACCEPTANCE` and projects the result into

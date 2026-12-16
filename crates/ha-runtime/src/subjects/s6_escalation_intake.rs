@@ -10,7 +10,7 @@ use ha_operators::intake_op;
 use ha_operators::subjects::s6_escalation_intake::{
     evaluate_chat_preemption_for_agent, s6_chat_intake_route, s6_escalation_triage,
     s6_inbox_intake, EscalationChainFacts, EscalationTriageRequest, ExistingInboxMatch,
-    InboxIntakeRequest,
+    InboxIntakeRequest, DEFAULT_S6_INBOX_INTAKE_POLICY_TABLE,
 };
 use ha_types::{
     AdmittedChatIntakeRoute, AdmittedEscalationTriage, AdmittedInboxIntake, ApprovalKind,
@@ -82,7 +82,7 @@ pub fn admit_inbox_intake(
     };
 
     s6_inbox_intake()
-        .run(&(), req)
+        .run(&DEFAULT_S6_INBOX_INTAKE_POLICY_TABLE, req)
         .map_err(KernelError::Invalid)
 }
 

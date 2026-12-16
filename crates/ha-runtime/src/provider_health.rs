@@ -10,9 +10,9 @@ use ha_operators::provider_health_op::{
     ProviderHealthState, ProviderPoolHealthTier,
 };
 use ha_operators::subjects::s10_provider_routing::{
-    s10_provider_congestion_admit, s10_provider_congestion_feedback,
+    evaluate_provider_congestion_gate, s10_provider_congestion_feedback,
     AdmittedProviderCongestionGate, ProviderCongestionFeedbackRequest,
-    ProviderCongestionGateRequest,
+    ProviderCongestionGateRequest, DEFAULT_S10_PROVIDER_CONGESTION_POLICY_TABLE,
 };
 use pipeline_runtime::ontology::CompositeChip;
 use ha_types::{ModelEndpointConfig, TaskSnapshot};
@@ -119,7 +119,7 @@ impl KernelRuntime {
             let mut st = self.write_state();
             let prev = st.provider_congestion.get(&canon).copied().unwrap_or_default();
             match feedback_chip.run(
-                &(),
+                &DEFAULT_S10_PROVIDER_CONGESTION_POLICY_TABLE,
                 ProviderCongestionFeedbackRequest {
                     prev_state: prev,
                     is_success: false,
@@ -154,7 +154,7 @@ impl KernelRuntime {
                 false
             } else {
                 match feedback_chip.run(
-                    &(),
+                    &DEFAULT_S10_PROVIDER_CONGESTION_POLICY_TABLE,
                     ProviderCongestionFeedbackRequest {
                         prev_state: prev,
                         is_success: true,
@@ -189,7 +189,6 @@ impl KernelRuntime {
             .bytes()
             .fold(0u64, |acc, b| acc.wrapping_mul(131).wrapping_add(b as u64))
             % 1_250);
-        let gate_chip = s10_provider_congestion_admit();
         loop {
             if *abort_rx.borrow() {
                 return None;
@@ -201,17 +200,13 @@ impl KernelRuntime {
                 let mut st = self.write_state();
                 let congestion = st.provider_congestion.get(&canon).copied().unwrap_or_default();
                 let inflight = st.provider_inflight.get(&canon).copied().unwrap_or(0);
-                let res = gate_chip
-                    .run(
-                        &(),
-                        ProviderCongestionGateRequest {
-                            congestion,
-                            inflight,
-                            now_ms,
-                            stagger_ms,
-                        },
-                    )
-                    .unwrap_or(AdmittedProviderCongestionGate::Admit);
+                let res = evaluate_provider_congestion_gate(ProviderCongestionGateRequest {
+                    congestion,
+                    inflight,
+                    now_ms,
+                    stagger_ms,
+                })
+                .unwrap_or(AdmittedProviderCongestionGate::Admit);
                 match res {
                     AdmittedProviderCongestionGate::Admit => {
                         *st.provider_inflight.entry(canon.clone()).or_insert(0) += 1;

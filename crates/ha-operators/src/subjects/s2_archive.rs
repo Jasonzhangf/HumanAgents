@@ -55,8 +55,25 @@ pub struct ValidatedBugCreate {
     pub created_by: String,
 }
 
+/// Cold policy table injected into `s2_bug_create` via `&S2BugCreatePolicyTable`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct S2BugCreatePolicyTable {
+    pub default_project_id: &'static str,
+    pub require_registered_non_global_project: bool,
+    pub fallback_description_to_title: bool,
+}
+
+pub const DEFAULT_S2_BUG_CREATE_POLICY_TABLE: S2BugCreatePolicyTable = S2BugCreatePolicyTable {
+    default_project_id: DEFAULT_GLOBAL_PROJECT_ID,
+    require_registered_non_global_project: true,
+    fallback_description_to_title: true,
+};
+
 /// Validates non-empty title and target project scope before normalization.
-fn validate_bug_create_scope(_: &(), request: BugCreateRequest) -> Result<ValidatedBugCreate, String> {
+fn validate_bug_create_scope(
+    policy: &S2BugCreatePolicyTable,
+    request: BugCreateRequest,
+) -> Result<ValidatedBugCreate, String> {
     let title_trimmed = request.title.trim();
     if title_trimmed.is_empty() {
         return Err(format_agent_error(
@@ -69,9 +86,12 @@ fn validate_bug_create_scope(_: &(), request: BugCreateRequest) -> Result<Valida
         .as_deref()
         .map(str::trim)
         .filter(|s| !s.is_empty())
-        .unwrap_or(DEFAULT_GLOBAL_PROJECT_ID);
+        .unwrap_or(policy.default_project_id);
     let project = ProjectScopeId::parse(pid)?;
-    if !is_global_project(project.as_str()) && !request.project_exists {
+    if policy.require_registered_non_global_project
+        && !is_global_project(project.as_str())
+        && !request.project_exists
+    {
         return Err(format_agent_error(
             AgentErrorCode::ResourceNotFound,
             &format!("目标项目不存在：{}，无法创建 Bug/Feature", project.as_str()),
@@ -88,8 +108,11 @@ fn validate_bug_create_scope(_: &(), request: BugCreateRequest) -> Result<Valida
 }
 
 /// Normalizes severity (`p0`..`p3`), description fallback, and constructs `AdmittedBugCreate`.
-fn normalize_bug_create(_: &(), validated: ValidatedBugCreate) -> Result<AdmittedBugCreate, String> {
-    let description = if validated.description.is_empty() {
+fn normalize_bug_create(
+    policy: &S2BugCreatePolicyTable,
+    validated: ValidatedBugCreate,
+) -> Result<AdmittedBugCreate, String> {
+    let description = if validated.description.is_empty() && policy.fallback_description_to_title {
         validated.title.as_str()
     } else {
         validated.description.as_str()
@@ -108,7 +131,8 @@ fn normalize_bug_create(_: &(), validated: ValidatedBugCreate) -> Result<Admitte
 
 /// Compile-time wired S2 Bug/Feature creation chip (`S2BugCreate`).
 #[compile_chips(typed)]
-pub fn s2_bug_create() -> impl CompositeChip<(), BugCreateRequest, AdmittedBugCreate> {
+pub fn s2_bug_create(
+) -> impl CompositeChip<S2BugCreatePolicyTable, BugCreateRequest, AdmittedBugCreate> {
     StaticChain::bind_chips(
         "S2BugCreate",
         "bug_create_request",
@@ -547,7 +571,7 @@ mod tests {
     fn create_chip_normalizes_and_rejects_invalid_inputs() {
         let admitted = s2_bug_create()
             .run(
-                &(),
+                &DEFAULT_S2_BUG_CREATE_POLICY_TABLE,
                 BugCreateRequest {
                     project_id: Some(" p1 ".into()),
                     project_exists: true,
@@ -566,7 +590,7 @@ mod tests {
 
         let blank_title = s2_bug_create()
             .run(
-                &(),
+                &DEFAULT_S2_BUG_CREATE_POLICY_TABLE,
                 BugCreateRequest {
                     project_id: Some("p1".into()),
                     project_exists: true,
@@ -582,7 +606,7 @@ mod tests {
 
         let missing_proj = s2_bug_create()
             .run(
-                &(),
+                &DEFAULT_S2_BUG_CREATE_POLICY_TABLE,
                 BugCreateRequest {
                     project_id: Some("missing-proj".into()),
                     project_exists: false,
@@ -595,6 +619,28 @@ mod tests {
             )
             .unwrap_err();
         assert!(missing_proj.contains("目标项目不存在"), "{missing_proj}");
+
+        let relaxed = S2BugCreatePolicyTable {
+            require_registered_non_global_project: false,
+            fallback_description_to_title: false,
+            ..DEFAULT_S2_BUG_CREATE_POLICY_TABLE
+        };
+        let admitted_relaxed = s2_bug_create()
+            .run(
+                &relaxed,
+                BugCreateRequest {
+                    project_id: Some("unregistered-proj".into()),
+                    project_exists: false,
+                    kind: BugKind::Feature,
+                    title: "Valid".into(),
+                    description: "   ".into(),
+                    severity: Some("p2".into()),
+                    created_by: "user".into(),
+                },
+            )
+            .unwrap();
+        assert_eq!(admitted_relaxed.project.as_str(), "unregistered-proj");
+        assert_eq!(admitted_relaxed.description, "");
     }
 
     #[test]

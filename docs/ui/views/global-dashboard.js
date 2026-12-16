@@ -172,7 +172,10 @@ export async function renderGlobalDashboardView(containerEl) {
     ? patrolJobs.slice(0, 8).map((j) => {
         const pid = String(j.projectId || 'global');
         const scope = pid === 'global' ? 'global' : 'workspace';
-        const targetAgent = j.deliverToAgentKey || (pid === 'global' ? 'global:ceo' : `${pid}:explicit`);
+        const fallbackAgent = (state.agents || []).find((a) => (
+          pid === 'global' ? a.role === 'ceo' : a.projectId === pid && a.role === 'explicit'
+        ))?.key || '';
+        const targetAgent = j.deliverToAgentKey || fallbackAgent;
         const pillCls = DASH_PATROL_TONE_PILL_TABLE[String(j.tone || '').trim()] || 'muted';
         const stateText = j.runtimeLabel || (j.enabled ? '空闲待下次' : '已暂停');
         const pulseHtml = j.isLiveRunning ? '<span class="pulse-dot"></span>' : '';

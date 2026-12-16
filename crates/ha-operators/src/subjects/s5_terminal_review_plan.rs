@@ -40,6 +40,7 @@ use crate::subjects::s5_turn_settlement::{
 };
 use crate::subjects::s5_turn_verification::{
     admitted_review_to_verdict, s5_review_acceptance, ReviewAcceptanceRequest,
+    DEFAULT_S5_REVIEW_ACCEPTANCE_POLICY_TABLE,
 };
 use appsdk_chip_compiler::compile_chips;
 use ha_types::{
@@ -806,7 +807,7 @@ fn adjudicate_ticket_engineering_acceptance(
         VerifiedTicketAcceptanceInput::EarlyDeny { kind, reason } => {
             Ok(EngineeringDeliveryAcceptanceVerdict::Deny { kind, reason })
         }
-        VerifiedTicketAcceptanceInput::Ready(req) => match s5_review_acceptance().run(&(), req) {
+        VerifiedTicketAcceptanceInput::Ready(req) => match s5_review_acceptance().run(&DEFAULT_S5_REVIEW_ACCEPTANCE_POLICY_TABLE, req) {
             Ok(admitted) => Ok(admitted_review_to_verdict(&admitted)),
             Err(reason) => Ok(EngineeringDeliveryAcceptanceVerdict::Deny {
                 kind: EngineeringAcceptanceFailureKind::MissingReviewGateFacts,

@@ -19,7 +19,7 @@ use ha_operators::fsm::{
 use ha_operators::review_op::AcceptanceConsumer;
 use ha_operators::subjects::s3_commitment::{
     s3_ticket_dispatch, s3_ticket_settlement, TicketDelegationContext, TicketDispatchRequest,
-    TicketKindArchiveFacts, TicketSettlementRequest,
+    TicketKindArchiveFacts, TicketSettlementRequest, DEFAULT_S3_TICKET_CREATE_POLICY_TABLE,
 };
 use pipeline_runtime::ontology::CompositeChip;
 use ha_operators::task_ops::TaskCreateInput;
@@ -205,6 +205,7 @@ pub fn create_ticket_via_chip(
         .and_then(|pt| rt.get_structured_ticket(pt));
 
     let delegation_ctx = TicketDelegationContext {
+        create_policy: DEFAULT_S3_TICKET_CREATE_POLICY_TABLE,
         existing_commitment,
         existing_ticket_kind: existing_tkt_opt.as_ref().map(|t| t.kind.clone()),
         existing_from_agent_key: existing_tkt_opt

@@ -83,19 +83,34 @@ pub struct FilteredToolCalls {
     pub denied_results: Vec<(usize, ToolResult)>,
 }
 
+/// Cold policy table injected into `s5_tool_exec_gate` via `&S5ToolExecGatePolicyTable`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct S5ToolExecGatePolicyTable {
+    pub honor_unrestricted_workspace_prompt_exempt: bool,
+    pub force_sequential_execution: bool,
+}
+
+pub const DEFAULT_S5_TOOL_EXEC_GATE_POLICY_TABLE: S5ToolExecGatePolicyTable =
+    S5ToolExecGatePolicyTable {
+        honor_unrestricted_workspace_prompt_exempt: true,
+        force_sequential_execution: false,
+    };
+
 /// Step 1: applies explicit role unrestricted override without weakening `SandboxMode` or `.ssh`/safety locks.
 fn assemble_effective_sandbox(
-    _: &(),
+    policy: &S5ToolExecGatePolicyTable,
     req: ToolExecGateRequest,
 ) -> Result<AssembledSandboxContext, String> {
     let mut effective_sandbox = req.base_sandbox;
     // Preserve explicit `role` override if caller passed a role differing from `snap.agent_key`,
     // without overriding `SandboxMode` to `Unrestricted` (keeps Turbo safety_guard & .ssh locks active).
-    if resolve_effective_role_sandbox_unrestricted_for_project(
-        req.role,
-        req.project_id.as_ref().map(ProjectScopeId::as_str),
-        &req.policy_overrides,
-    ) {
+    if policy.honor_unrestricted_workspace_prompt_exempt
+        && resolve_effective_role_sandbox_unrestricted_for_project(
+            req.role,
+            req.project_id.as_ref().map(ProjectScopeId::as_str),
+            &req.policy_overrides,
+        )
+    {
         effective_sandbox.workspace_path_prompt_exempt = true;
     }
     Ok(AssembledSandboxContext {
@@ -109,7 +124,7 @@ fn assemble_effective_sandbox(
 
 /// Step 2: authorizes each tool call against role surface and design write-scope boundaries.
 fn filter_authorized_tool_calls(
-    _: &(),
+    _policy: &S5ToolExecGatePolicyTable,
     ctx: AssembledSandboxContext,
 ) -> Result<FilteredToolCalls, String> {
     let decisions =
@@ -132,10 +147,15 @@ fn filter_authorized_tool_calls(
 
 /// Step 3: plans parallel-readonly vs sequential vs all-denied batch execution via `plan_tool_batch_execution`.
 fn plan_tool_batch_execution_step(
-    _: &(),
+    policy: &S5ToolExecGatePolicyTable,
     filtered: FilteredToolCalls,
 ) -> Result<AdmittedToolBatch, String> {
-    let mode = plan_tool_batch_execution(&filtered.authorized_calls)?;
+    let planned_mode = plan_tool_batch_execution(&filtered.authorized_calls)?;
+    let mode = if policy.force_sequential_execution && !filtered.authorized_calls.is_empty() {
+        ha_types::ToolBatchExecutionMode::Sequential
+    } else {
+        planned_mode
+    };
     Ok(AdmittedToolBatch {
         turn_step: filtered.turn_step,
         effective_sandbox: filtered.effective_sandbox,
@@ -147,7 +167,8 @@ fn plan_tool_batch_execution_step(
 
 /// Compile-time wired S5 tool execution gate chip (`S5ToolExecGate`).
 #[compile_chips(typed)]
-pub fn s5_tool_exec_gate() -> impl CompositeChip<(), ToolExecGateRequest, AdmittedToolBatch> {
+pub fn s5_tool_exec_gate(
+) -> impl CompositeChip<S5ToolExecGatePolicyTable, ToolExecGateRequest, AdmittedToolBatch> {
     StaticChain::bind_chips(
         "S5ToolExecGate",
         "tool_exec_gate_request",
@@ -219,30 +240,66 @@ pub struct GuardedTurnStep {
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum StageKind {
+pub enum StreamStepStageKind {
     Prepared,
     PostStep,
 }
 
 #[derive(Debug, Clone, Copy)]
-struct StreamStepRouteRule {
-    stage: StageKind,
-    aborted: Option<bool>,
-    step_ended: Option<bool>,
-    phase_is_aborted: Option<bool>,
-    phase_is_failed: Option<bool>,
-    has_tool_calls: Option<bool>,
-    rotated_checkpoint: Option<bool>,
-    build: fn(&GuardedTurnStep) -> AdmittedStreamStepRoute,
+pub struct StreamStepEntryRouteRule {
+    pub aborted: Option<bool>,
+    pub is_agy_backend: Option<bool>,
+    pub agy_prepared: Option<bool>,
+    pub route: fn() -> (StreamStepRoute, bool),
+}
+
+// @table:decisions object=StreamStepEntryRoute module=s5_turn_verification
+pub const STEP_ENTRY_ROUTE_TABLE: &[StreamStepEntryRouteRule] = &[
+    StreamStepEntryRouteRule {
+        aborted: Some(true),
+        is_agy_backend: None,
+        agy_prepared: None,
+        route: || (StreamStepRoute::Abort, false),
+    },
+    StreamStepEntryRouteRule {
+        aborted: Some(false),
+        is_agy_backend: Some(false),
+        agy_prepared: None,
+        route: || (StreamStepRoute::PrepareAndCompact, true),
+    },
+    StreamStepEntryRouteRule {
+        aborted: Some(false),
+        is_agy_backend: Some(true),
+        agy_prepared: Some(false),
+        route: || (StreamStepRoute::AgyBranch { needs_prepare: true }, true),
+    },
+    StreamStepEntryRouteRule {
+        aborted: Some(false),
+        is_agy_backend: Some(true),
+        agy_prepared: Some(true),
+        route: || (StreamStepRoute::AgyBranch { needs_prepare: false }, true),
+    },
+];
+
+#[derive(Debug, Clone, Copy)]
+pub struct StreamStepRouteRule {
+    pub stage: StreamStepStageKind,
+    pub aborted: Option<bool>,
+    pub step_ended: Option<bool>,
+    pub phase_is_aborted: Option<bool>,
+    pub phase_is_failed: Option<bool>,
+    pub has_tool_calls: Option<bool>,
+    pub rotated_checkpoint: Option<bool>,
+    pub build: fn(&GuardedTurnStep) -> AdmittedStreamStepRoute,
 }
 
 // @table:decisions object=StreamStepRoute module=s5_turn_verification
 // Mutually-exclusive routing partition evaluated via appsdk_table_engine::find_rule (Mode::Unique).
-// Entry stage routes through `TURN_ENTRY_STAGE_TABLE`.
-const S5_STREAM_STEP_ROUTE_TABLE: &[StreamStepRouteRule] = &[
+// Entry stage routes through `STEP_ENTRY_ROUTE_TABLE`.
+pub const S5_STREAM_STEP_ROUTE_TABLE: &[StreamStepRouteRule] = &[
     // Prepared: aborted -> Abort
     StreamStepRouteRule {
-        stage: StageKind::Prepared,
+        stage: StreamStepStageKind::Prepared,
         aborted: Some(true),
         step_ended: None,
         phase_is_aborted: None,
@@ -257,7 +314,7 @@ const S5_STREAM_STEP_ROUTE_TABLE: &[StreamStepRouteRule] = &[
     },
     // Prepared: invoke model streaming codec
     StreamStepRouteRule {
-        stage: StageKind::Prepared,
+        stage: StreamStepStageKind::Prepared,
         aborted: Some(false),
         step_ended: None,
         phase_is_aborted: None,
@@ -272,7 +329,7 @@ const S5_STREAM_STEP_ROUTE_TABLE: &[StreamStepRouteRule] = &[
     },
     // PostStep: ended in Aborted state -> Abort
     StreamStepRouteRule {
-        stage: StageKind::PostStep,
+        stage: StreamStepStageKind::PostStep,
         aborted: None,
         step_ended: Some(true),
         phase_is_aborted: Some(true),
@@ -287,7 +344,7 @@ const S5_STREAM_STEP_ROUTE_TABLE: &[StreamStepRouteRule] = &[
     },
     // PostStep: ended in Failed state -> FailTerminal
     StreamStepRouteRule {
-        stage: StageKind::PostStep,
+        stage: StreamStepStageKind::PostStep,
         aborted: None,
         step_ended: Some(true),
         phase_is_aborted: Some(false),
@@ -302,7 +359,7 @@ const S5_STREAM_STEP_ROUTE_TABLE: &[StreamStepRouteRule] = &[
     },
     // PostStep: ended cleanly (Finalizing / Done) -> SuccessFinalize
     StreamStepRouteRule {
-        stage: StageKind::PostStep,
+        stage: StreamStepStageKind::PostStep,
         aborted: None,
         step_ended: Some(true),
         phase_is_aborted: Some(false),
@@ -317,7 +374,7 @@ const S5_STREAM_STEP_ROUTE_TABLE: &[StreamStepRouteRule] = &[
     },
     // PostStep: not ended, aborted before next step -> Abort
     StreamStepRouteRule {
-        stage: StageKind::PostStep,
+        stage: StreamStepStageKind::PostStep,
         aborted: Some(true),
         step_ended: Some(false),
         phase_is_aborted: None,
@@ -332,7 +389,7 @@ const S5_STREAM_STEP_ROUTE_TABLE: &[StreamStepRouteRule] = &[
     },
     // PostStep: not ended, not aborted, tool batch continuation (no checkpoint rotation)
     StreamStepRouteRule {
-        stage: StageKind::PostStep,
+        stage: StreamStepStageKind::PostStep,
         aborted: Some(false),
         step_ended: Some(false),
         phase_is_aborted: None,
@@ -347,7 +404,7 @@ const S5_STREAM_STEP_ROUTE_TABLE: &[StreamStepRouteRule] = &[
     },
     // PostStep: not ended, not aborted, retry / backoff / failover / checkpoint rotation
     StreamStepRouteRule {
-        stage: StageKind::PostStep,
+        stage: StreamStepStageKind::PostStep,
         aborted: Some(false),
         step_ended: Some(false),
         phase_is_aborted: None,
@@ -368,7 +425,7 @@ const S5_STREAM_STEP_ROUTE_TABLE: &[StreamStepRouteRule] = &[
     },
     // PostStep: not ended, not aborted, checkpoint rotated (even if tool calls were pending)
     StreamStepRouteRule {
-        stage: StageKind::PostStep,
+        stage: StreamStepStageKind::PostStep,
         aborted: Some(false),
         step_ended: Some(false),
         phase_is_aborted: None,
@@ -390,8 +447,21 @@ const S5_STREAM_STEP_ROUTE_TABLE: &[StreamStepRouteRule] = &[
 ];
 
 /// Step 1: validates `TurnLoopState` and required `TurnOp` legality against `TURN_TRANSITIONS`.
+/// Cold policy table injected into `s5_stream_step_route` via `&S5StreamStepRoutePolicyTable`.
+#[derive(Debug, Clone, Copy)]
+pub struct S5StreamStepRoutePolicyTable {
+    pub entry_rules: &'static [StreamStepEntryRouteRule],
+    pub stage_rules: &'static [StreamStepRouteRule],
+}
+
+pub const DEFAULT_S5_STREAM_STEP_ROUTE_POLICY_TABLE: S5StreamStepRoutePolicyTable =
+    S5StreamStepRoutePolicyTable {
+        entry_rules: STEP_ENTRY_ROUTE_TABLE,
+        stage_rules: S5_STREAM_STEP_ROUTE_TABLE,
+    };
+
 fn evaluate_turn_step_guard(
-    _: &(),
+    _policy: &S5StreamStepRoutePolicyTable,
     req: StreamStepRouteRequest,
 ) -> Result<GuardedTurnStep, String> {
     let phase = req.counters.phase;
@@ -456,10 +526,10 @@ fn evaluate_turn_step_guard(
     })
 }
 
-/// Step 2: routes `Entry` via `TURN_ENTRY_STAGE_TABLE`
-/// and `Prepared`/`PostStep` via `S5_STREAM_STEP_ROUTE_TABLE`.
+/// Step 2: routes `Entry` via `policy.entry_rules`
+/// and `Prepared`/`PostStep` via `policy.stage_rules`.
 fn route_backend_or_model_step(
-    _: &(),
+    policy: &S5StreamStepRoutePolicyTable,
     guarded: GuardedTurnStep,
 ) -> Result<AdmittedStreamStepRoute, String> {
     if let StreamStepStage::Entry {
@@ -473,41 +543,8 @@ fn route_backend_or_model_step(
         ) {
             return Err(format!("cannot enter step in terminal phase {:?}", guarded.phase));
         }
-        #[derive(Clone, Copy)]
-        struct EntryRouteRule {
-            aborted: Option<bool>,
-            is_agy_backend: Option<bool>,
-            agy_prepared: Option<bool>,
-            route: fn() -> (StreamStepRoute, bool),
-        }
-        const STEP_ENTRY_ROUTE_TABLE: &[EntryRouteRule] = &[
-            EntryRouteRule {
-                aborted: Some(true),
-                is_agy_backend: None,
-                agy_prepared: None,
-                route: || (StreamStepRoute::Abort, false),
-            },
-            EntryRouteRule {
-                aborted: Some(false),
-                is_agy_backend: Some(false),
-                agy_prepared: None,
-                route: || (StreamStepRoute::PrepareAndCompact, true),
-            },
-            EntryRouteRule {
-                aborted: Some(false),
-                is_agy_backend: Some(true),
-                agy_prepared: Some(false),
-                route: || (StreamStepRoute::AgyBranch { needs_prepare: true }, true),
-            },
-            EntryRouteRule {
-                aborted: Some(false),
-                is_agy_backend: Some(true),
-                agy_prepared: Some(true),
-                route: || (StreamStepRoute::AgyBranch { needs_prepare: false }, true),
-            },
-        ];
         let m = |opt: Option<bool>, actual: bool| opt.is_none_or(|v| v == actual);
-        let rule = appsdk_table_engine::find_rule(STEP_ENTRY_ROUTE_TABLE, |r| {
+        let rule = appsdk_table_engine::find_rule(policy.entry_rules, |r| {
             m(r.aborted, guarded.aborted)
                 && m(r.is_agy_backend, is_agy_backend)
                 && m(r.agy_prepared, agy_prepared)
@@ -524,13 +561,13 @@ fn route_backend_or_model_step(
 
     let (stage_kind, step_ended, has_tool_calls, rotated_checkpoint) = match guarded.stage {
         StreamStepStage::Entry { .. } => unreachable!("handled above"),
-        StreamStepStage::Prepared => (StageKind::Prepared, false, false, false),
+        StreamStepStage::Prepared => (StreamStepStageKind::Prepared, false, false, false),
         StreamStepStage::PostStep {
             step_ended,
             has_tool_calls,
             rotated_checkpoint,
         } => (
-            StageKind::PostStep,
+            StreamStepStageKind::PostStep,
             step_ended,
             has_tool_calls,
             rotated_checkpoint,
@@ -540,7 +577,7 @@ fn route_backend_or_model_step(
     let phase_is_failed = guarded.phase == TurnLoopState::Failed;
     let m = |opt: Option<bool>, actual: bool| opt.is_none_or(|v| v == actual);
 
-    let rule = appsdk_table_engine::find_rule(S5_STREAM_STEP_ROUTE_TABLE, |r| {
+    let rule = appsdk_table_engine::find_rule(policy.stage_rules, |r| {
         r.stage == stage_kind
             && m(r.aborted, guarded.aborted)
             && m(r.step_ended, step_ended)
@@ -558,7 +595,11 @@ fn route_backend_or_model_step(
 /// Compile-time wired S5 live stream step routing chip (`S5StreamStepRoute`).
 #[compile_chips(typed)]
 pub fn s5_stream_step_route(
-) -> impl CompositeChip<(), StreamStepRouteRequest, AdmittedStreamStepRoute> {
+) -> impl CompositeChip<
+    S5StreamStepRoutePolicyTable,
+    StreamStepRouteRequest,
+    AdmittedStreamStepRoute,
+> {
     StaticChain::bind_chips(
         "S5StreamStepRoute",
         "stream_step_route_request",
@@ -716,9 +757,22 @@ pub fn admitted_review_to_verdict(
     }
 }
 
+/// Cold policy table injected into `s5_review_acceptance` via `&S5ReviewAcceptancePolicyTable`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct S5ReviewAcceptancePolicyTable {
+    pub require_non_empty_receipt_id: bool,
+    pub force_engineering_review_bypass: bool,
+}
+
+pub const DEFAULT_S5_REVIEW_ACCEPTANCE_POLICY_TABLE: S5ReviewAcceptancePolicyTable =
+    S5ReviewAcceptancePolicyTable {
+        require_non_empty_receipt_id: true,
+        force_engineering_review_bypass: false,
+    };
+
 /// Step 1: validates non-empty subject label, target task identity, and receipt identity.
 fn validate_review_subject(
-    _: &(),
+    policy: &S5ReviewAcceptancePolicyTable,
     req: ReviewAcceptanceRequest,
 ) -> Result<ValidatedReviewSubject, String> {
     let subject_label = req.subject_label.trim().to_string();
@@ -735,9 +789,11 @@ fn validate_review_subject(
         }
         None => None,
     };
-    if let Some(ref receipt_fact) = req.latest_receipt {
-        if receipt_fact.receipt.receipt_id.trim().is_empty() {
-            return Err("ReviewReceipt receiptId must not be empty".to_string());
+    if policy.require_non_empty_receipt_id {
+        if let Some(ref receipt_fact) = req.latest_receipt {
+            if receipt_fact.receipt.receipt_id.trim().is_empty() {
+                return Err("ReviewReceipt receiptId must not be empty".to_string());
+            }
         }
     }
     Ok(ValidatedReviewSubject {
@@ -758,14 +814,16 @@ fn validate_review_subject(
 
 /// Step 2: invokes zero-IO `adjudicate_engineering_delivery_acceptance` and emits `AdmittedReviewAcceptance`.
 fn adjudicate_engineering_delivery(
-    _: &(),
+    policy: &S5ReviewAcceptancePolicyTable,
     subj: ValidatedReviewSubject,
 ) -> Result<AdmittedReviewAcceptance, String> {
+    let effective_requires_review =
+        subj.requires_engineering_review && !policy.force_engineering_review_bypass;
     let verdict = adjudicate_engineering_delivery_acceptance(&EngineeringDeliveryAcceptanceFacts {
         consumer: subj.consumer,
         subject_label: &subj.subject_label,
         target_task_id: subj.target_task_id.as_deref(),
-        requires_engineering_review: subj.requires_engineering_review,
+        requires_engineering_review: effective_requires_review,
         dispatch_review_policy: subj.dispatch_review_policy,
         delivery_outcome: subj.delivery_outcome,
         has_code_or_file_changes: subj.has_code_or_file_changes,
@@ -798,7 +856,11 @@ fn adjudicate_engineering_delivery(
 /// Compile-time wired S5 engineering delivery acceptance chip (`S5ReviewAcceptance`).
 #[compile_chips(typed)]
 pub fn s5_review_acceptance(
-) -> impl CompositeChip<(), ReviewAcceptanceRequest, AdmittedReviewAcceptance> {
+) -> impl CompositeChip<
+    S5ReviewAcceptancePolicyTable,
+    ReviewAcceptanceRequest,
+    AdmittedReviewAcceptance,
+> {
     StaticChain::bind_chips(
         "S5ReviewAcceptance",
         "review_acceptance_request",
@@ -1010,16 +1072,16 @@ pub enum BoardBatchOutcome {
     ErrorMissingHistory,
 }
 
-#[derive(Debug, Clone, Copy)]
-struct BoardBatchOutcomeRule {
-    batch_reaches_through: Option<bool>,
-    through_already_seen: Option<bool>,
-    outcome: BoardBatchOutcome,
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct BoardBatchOutcomeRule {
+    pub batch_reaches_through: Option<bool>,
+    pub through_already_seen: Option<bool>,
+    pub outcome: BoardBatchOutcome,
 }
 
 // @table:decisions object=BoardBatchOutcome module=s5_turn_verification
 // Mutually-exclusive total partition evaluated via appsdk_table_engine::find_rule (Mode::Unique).
-const BOARD_BATCH_OUTCOME_TABLE: &[BoardBatchOutcomeRule] = &[
+pub const BOARD_BATCH_OUTCOME_TABLE: &[BoardBatchOutcomeRule] = &[
     BoardBatchOutcomeRule {
         batch_reaches_through: Some(true),
         through_already_seen: None,
@@ -1037,7 +1099,7 @@ const BOARD_BATCH_OUTCOME_TABLE: &[BoardBatchOutcomeRule] = &[
     },
 ];
 
-/// Input to `S5BoardDeliveryResolutionChip`.
+/// Input to `evaluate_board_delivery_resolution`.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct BoardDeliveryResolutionRequest {
     pub task_id: String,
@@ -1046,65 +1108,28 @@ pub struct BoardDeliveryResolutionRequest {
     pub through_already_seen: bool,
 }
 
-/// Intermediate port after verifying Board delivery recipient identity.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct ValidatedBoardBatchContext {
-    pub batch_reaches_through: bool,
-    pub through_already_seen: bool,
-}
-
-fn validate_board_batch_identity(
-    _: &(),
-    req: BoardDeliveryResolutionRequest,
-) -> Result<ValidatedBoardBatchContext, String> {
+/// Table-driven Board delivery recipient check and batch outcome lookup (demoted from empty-cold-slot shell).
+pub fn evaluate_board_delivery_resolution_with_table(
+    table: &[BoardBatchOutcomeRule],
+    req: &BoardDeliveryResolutionRequest,
+) -> Result<BoardBatchOutcome, String> {
     if req.task_id.trim().is_empty() || req.delivery_task_id != req.task_id {
         return Err("Board delivery recipient mismatch".to_string());
     }
-    Ok(ValidatedBoardBatchContext {
-        batch_reaches_through: req.batch_reaches_through,
-        through_already_seen: req.through_already_seen,
-    })
-}
-
-fn adjudicate_board_batch_outcome(
-    _: &(),
-    ctx: ValidatedBoardBatchContext,
-) -> Result<BoardBatchOutcome, String> {
     let m = |opt: Option<bool>, actual: bool| opt.is_none_or(|v| v == actual);
-    let rule = appsdk_table_engine::find_rule(BOARD_BATCH_OUTCOME_TABLE, |r| {
-        m(r.batch_reaches_through, ctx.batch_reaches_through)
-            && m(r.through_already_seen, ctx.through_already_seen)
+    let rule = appsdk_table_engine::find_rule(table, |r| {
+        m(r.batch_reaches_through, req.batch_reaches_through)
+            && m(r.through_already_seen, req.through_already_seen)
     })
-    .expect("BOARD_BATCH_OUTCOME_TABLE is mutually exclusive")
-    .expect("BOARD_BATCH_OUTCOME_TABLE is total");
+    .map_err(str::to_string)?
+    .ok_or_else(|| "BOARD_BATCH_OUTCOME_TABLE missing rule".to_string())?;
     Ok(rule.outcome)
 }
 
-/// Compile-time wired S5 Board delivery resolution chip (`S5BoardDeliveryResolution`).
-#[compile_chips(typed)]
-pub fn s5_board_delivery_resolution(
-) -> impl CompositeChip<(), BoardDeliveryResolutionRequest, BoardBatchOutcome> {
-    StaticChain::bind_chips(
-        "S5BoardDeliveryResolution",
-        "board_delivery_resolution_request",
-        "board_batch_outcome",
-        [
-            Chip::new(
-                "ValidateBoardBatchIdentity",
-                "board_delivery_resolution_request",
-                "validated_board_batch_context",
-                Effect::Pure,
-                validate_board_batch_identity,
-            ),
-            Chip::new(
-                "AdjudicateBoardBatchOutcome",
-                "validated_board_batch_context",
-                "board_batch_outcome",
-                Effect::Pure,
-                adjudicate_board_batch_outcome,
-            ),
-        ],
-    )
+pub fn evaluate_board_delivery_resolution(
+    req: &BoardDeliveryResolutionRequest,
+) -> Result<BoardBatchOutcome, String> {
+    evaluate_board_delivery_resolution_with_table(BOARD_BATCH_OUTCOME_TABLE, req)
 }
 
 // ---------------------------------------------------------------------------
@@ -1155,17 +1180,17 @@ pub struct GuardedCheckpointRotationResponse {
     pub empty_failover_eligible: bool,
 }
 
-#[derive(Debug, Clone, Copy)]
-struct CheckpointRotationResponseRule {
-    aborted: Option<bool>,
-    has_summary_text: Option<bool>,
-    empty_failover_eligible: Option<bool>,
-    route: CheckpointRotationRouteKind,
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct CheckpointRotationResponseRule {
+    pub aborted: Option<bool>,
+    pub has_summary_text: Option<bool>,
+    pub empty_failover_eligible: Option<bool>,
+    pub route: CheckpointRotationRouteKind,
 }
 
 // @table:decisions object=CheckpointRotationResponse module=s5_turn_verification
 // Mutually-exclusive total partition evaluated via appsdk_table_engine::find_rule (Mode::Unique).
-const CHECKPOINT_ROTATION_RESPONSE_TABLE: &[CheckpointRotationResponseRule] = &[
+pub const CHECKPOINT_ROTATION_RESPONSE_TABLE: &[CheckpointRotationResponseRule] = &[
     CheckpointRotationResponseRule {
         aborted: Some(true),
         has_summary_text: None,
@@ -1225,8 +1250,25 @@ pub fn resolve_checkpoint_rotation_empty_lookup(
     ))
 }
 
+/// Cold policy table injected into `s5_checkpoint_rotation_response` via `&S5CheckpointRotationPolicyTable`.
+#[derive(Debug, Clone, Copy)]
+pub struct S5CheckpointRotationPolicyTable {
+    pub ceo_emergency_max_tried_providers: usize,
+    pub empty_nudge_failover_threshold: u8,
+    pub allow_design_agent_failover: bool,
+    pub response_rules: &'static [CheckpointRotationResponseRule],
+}
+
+pub const DEFAULT_S5_CHECKPOINT_ROTATION_POLICY_TABLE: S5CheckpointRotationPolicyTable =
+    S5CheckpointRotationPolicyTable {
+        ceo_emergency_max_tried_providers: 16,
+        empty_nudge_failover_threshold: 2,
+        allow_design_agent_failover: false,
+        response_rules: CHECKPOINT_ROTATION_RESPONSE_TABLE,
+    };
+
 fn evaluate_rotation_response_guard(
-    _: &(),
+    policy: &S5CheckpointRotationPolicyTable,
     req: CheckpointRotationResponseRequest,
 ) -> Result<GuardedCheckpointRotationResponse, String> {
     let phase = req.counters.phase;
@@ -1256,11 +1298,14 @@ fn evaluate_rotation_response_guard(
         ));
     }
 
-    let allow_failover_switch = !req.is_design_agent
+    let design_permitted = !req.is_design_agent || policy.allow_design_agent_failover;
+    let allow_failover_switch = design_permitted
         && (!req.counters.used_failover
-            || (req.is_ceo_emergency_pool && req.counters.tried_provider_count < 16));
-    let empty_failover_eligible =
-        !req.has_summary_text && req.counters.empty_nudge_count >= 2 && allow_failover_switch;
+            || (req.is_ceo_emergency_pool
+                && req.counters.tried_provider_count < policy.ceo_emergency_max_tried_providers));
+    let empty_failover_eligible = !req.has_summary_text
+        && req.counters.empty_nudge_count >= policy.empty_nudge_failover_threshold
+        && allow_failover_switch;
 
     Ok(GuardedCheckpointRotationResponse {
         turn_step: req.turn_step,
@@ -1272,17 +1317,17 @@ fn evaluate_rotation_response_guard(
 }
 
 fn decide_checkpoint_rotation_action(
-    _: &(),
+    policy: &S5CheckpointRotationPolicyTable,
     guarded: GuardedCheckpointRotationResponse,
 ) -> Result<CheckpointRotationAction, String> {
     let m = |opt: Option<bool>, actual: bool| opt.is_none_or(|v| v == actual);
-    let rule = appsdk_table_engine::find_rule(CHECKPOINT_ROTATION_RESPONSE_TABLE, |r| {
+    let rule = appsdk_table_engine::find_rule(policy.response_rules, |r| {
         m(r.aborted, guarded.aborted)
             && m(r.has_summary_text, guarded.has_summary_text)
             && m(r.empty_failover_eligible, guarded.empty_failover_eligible)
     })
-    .expect("CHECKPOINT_ROTATION_RESPONSE_TABLE is mutually exclusive")
-    .expect("CHECKPOINT_ROTATION_RESPONSE_TABLE is total");
+    .map_err(str::to_string)?
+    .ok_or_else(|| "CHECKPOINT_ROTATION_RESPONSE_TABLE missing rule".to_string())?;
 
     Ok(match rule.route {
         CheckpointRotationRouteKind::Abort => CheckpointRotationAction::Abort,
@@ -1301,7 +1346,11 @@ fn decide_checkpoint_rotation_action(
 /// Compile-time wired S5 checkpoint rotation response chip (`S5CheckpointRotationResponse`).
 #[compile_chips(typed)]
 pub fn s5_checkpoint_rotation_response(
-) -> impl CompositeChip<(), CheckpointRotationResponseRequest, CheckpointRotationAction> {
+) -> impl CompositeChip<
+    S5CheckpointRotationPolicyTable,
+    CheckpointRotationResponseRequest,
+    CheckpointRotationAction,
+> {
     StaticChain::bind_chips(
         "S5CheckpointRotationResponse",
         "checkpoint_rotation_response_request",
@@ -1450,14 +1499,6 @@ mod tests {
         pipeline_runtime::graph_topology(&review_insp.graph).unwrap();
         assert_eq!(review_insp.graph.id, "S5ReviewAcceptance");
 
-        let board_insp = s5_board_delivery_resolution().inspect();
-        assert_eq!(
-            board_insp.execution.iter().map(|s| s.chip.as_str()).collect::<Vec<_>>(),
-            ["ValidateBoardBatchIdentity", "AdjudicateBoardBatchOutcome"]
-        );
-        pipeline_runtime::graph_topology(&board_insp.graph).unwrap();
-        assert_eq!(board_insp.graph.id, "S5BoardDeliveryResolution");
-
         let rot_insp = s5_checkpoint_rotation_response().inspect();
         assert_eq!(
             rot_insp.execution.iter().map(|s| s.chip.as_str()).collect::<Vec<_>>(),
@@ -1487,7 +1528,7 @@ mod tests {
 
         let batch = s5_tool_exec_gate()
             .run(
-                &(),
+                &DEFAULT_S5_TOOL_EXEC_GATE_POLICY_TABLE,
                 ToolExecGateRequest {
                     turn_step: TurnStepRef::new("task-1", 1).unwrap(),
                     role: ConsoleAgentRole::Implicit,
@@ -1542,7 +1583,7 @@ mod tests {
         // Reviewer cannot call ask.user or write_file -> AllDenied
         let denied_batch = s5_tool_exec_gate()
             .run(
-                &(),
+                &DEFAULT_S5_TOOL_EXEC_GATE_POLICY_TABLE,
                 ToolExecGateRequest {
                     turn_step: TurnStepRef::new("task-rev", 0).unwrap(),
                     role: ConsoleAgentRole::Implicit,
@@ -1563,7 +1604,7 @@ mod tests {
         // Mixed authorized read + unauthorized write -> Sequential with 1 authorized + 1 denied
         let mixed_batch = s5_tool_exec_gate()
             .run(
-                &(),
+                &DEFAULT_S5_TOOL_EXEC_GATE_POLICY_TABLE,
                 ToolExecGateRequest {
                     turn_step: TurnStepRef::new("task-rev", 0).unwrap(),
                     role: ConsoleAgentRole::Implicit,
@@ -1593,7 +1634,7 @@ mod tests {
 
         let abort = s5_stream_step_route()
             .run(
-                &(),
+                &DEFAULT_S5_STREAM_STEP_ROUTE_POLICY_TABLE,
                 StreamStepRouteRequest {
                     turn_step: step_ref.clone(),
                     counters: preparing,
@@ -1610,7 +1651,7 @@ mod tests {
 
         let agy = s5_stream_step_route()
             .run(
-                &(),
+                &DEFAULT_S5_STREAM_STEP_ROUTE_POLICY_TABLE,
                 StreamStepRouteRequest {
                     turn_step: step_ref.clone(),
                     counters: preparing,
@@ -1631,7 +1672,7 @@ mod tests {
 
         let prepare = s5_stream_step_route()
             .run(
-                &(),
+                &DEFAULT_S5_STREAM_STEP_ROUTE_POLICY_TABLE,
                 StreamStepRouteRequest {
                     turn_step: step_ref.clone(),
                     counters: preparing,
@@ -1647,7 +1688,7 @@ mod tests {
 
         let call_model = s5_stream_step_route()
             .run(
-                &(),
+                &DEFAULT_S5_STREAM_STEP_ROUTE_POLICY_TABLE,
                 StreamStepRouteRequest {
                     turn_step: step_ref.clone(),
                     counters: preparing,
@@ -1664,7 +1705,7 @@ mod tests {
         };
         let done = s5_stream_step_route()
             .run(
-                &(),
+                &DEFAULT_S5_STREAM_STEP_ROUTE_POLICY_TABLE,
                 StreamStepRouteRequest {
                     turn_step: step_ref.clone(),
                     counters: finalizing,
@@ -1686,7 +1727,7 @@ mod tests {
         };
         let failover = s5_stream_step_route()
             .run(
-                &(),
+                &DEFAULT_S5_STREAM_STEP_ROUTE_POLICY_TABLE,
                 StreamStepRouteRequest {
                     turn_step: step_ref.clone(),
                     counters: failing_over,
@@ -1710,7 +1751,7 @@ mod tests {
 
         let tools_cont = s5_stream_step_route()
             .run(
-                &(),
+                &DEFAULT_S5_STREAM_STEP_ROUTE_POLICY_TABLE,
                 StreamStepRouteRequest {
                     turn_step: step_ref.clone(),
                     counters: preparing,
@@ -1728,7 +1769,7 @@ mod tests {
         // Unknown / ExecutingTools at Entry must be rejected by TURN_TRANSITIONS guard.
         let bad_unknown = s5_stream_step_route()
             .run(
-                &(),
+                &DEFAULT_S5_STREAM_STEP_ROUTE_POLICY_TABLE,
                 StreamStepRouteRequest {
                     turn_step: step_ref,
                     counters: TurnStepCounters {
@@ -1750,7 +1791,7 @@ mod tests {
     fn review_acceptance_chip_validates_subject_and_receipt_freshness() {
         let blank = s5_review_acceptance()
             .run(
-                &(),
+                &DEFAULT_S5_REVIEW_ACCEPTANCE_POLICY_TABLE,
                 ReviewAcceptanceRequest {
                     consumer: AcceptanceConsumer::TaskCloseSucceeded,
                     subject_label: "   ".into(),
@@ -1772,7 +1813,7 @@ mod tests {
         // Self-signed or stale receipt is denied via ENGINEERING_DELIVERY_ACCEPTANCE_TABLE.
         let stale = s5_review_acceptance()
             .run(
-                &(),
+                &DEFAULT_S5_REVIEW_ACCEPTANCE_POLICY_TABLE,
                 ReviewAcceptanceRequest {
                     consumer: AcceptanceConsumer::TaskCloseSucceeded,
                     subject_label: "任务 `t-eng`".into(),
@@ -1807,7 +1848,7 @@ mod tests {
         // Fresh receipt with valid .md report is allowed.
         let ok = s5_review_acceptance()
             .run(
-                &(),
+                &DEFAULT_S5_REVIEW_ACCEPTANCE_POLICY_TABLE,
                 ReviewAcceptanceRequest {
                     consumer: AcceptanceConsumer::TaskCloseSucceeded,
                     subject_label: "任务 `t-eng`".into(),
@@ -1873,61 +1914,45 @@ mod tests {
         assert_eq!(resolve_board_batch_since_cursor(&[27, 25, 18], 25), 18);
         assert_eq!(resolve_board_batch_since_cursor(&[25], 25), 0);
 
-        // Chip outcome table is mutually exclusive and total:
+        // Table-driven Board delivery outcome lookup is mutually exclusive and total:
         assert_eq!(
-            s5_board_delivery_resolution()
-                .run(
-                    &(),
-                    BoardDeliveryResolutionRequest {
-                        task_id: "task-1".into(),
-                        delivery_task_id: "task-1".into(),
-                        batch_reaches_through: true,
-                        through_already_seen: false,
-                    }
-                )
-                .unwrap(),
+            evaluate_board_delivery_resolution(&BoardDeliveryResolutionRequest {
+                task_id: "task-1".into(),
+                delivery_task_id: "task-1".into(),
+                batch_reaches_through: true,
+                through_already_seen: false,
+            })
+            .unwrap(),
             BoardBatchOutcome::EmitBatch
         );
         assert_eq!(
-            s5_board_delivery_resolution()
-                .run(
-                    &(),
-                    BoardDeliveryResolutionRequest {
-                        task_id: "task-1".into(),
-                        delivery_task_id: "task-1".into(),
-                        batch_reaches_through: false,
-                        through_already_seen: true,
-                    }
-                )
-                .unwrap(),
+            evaluate_board_delivery_resolution(&BoardDeliveryResolutionRequest {
+                task_id: "task-1".into(),
+                delivery_task_id: "task-1".into(),
+                batch_reaches_through: false,
+                through_already_seen: true,
+            })
+            .unwrap(),
             BoardBatchOutcome::SkipAlreadyDelivered
         );
         assert_eq!(
-            s5_board_delivery_resolution()
-                .run(
-                    &(),
-                    BoardDeliveryResolutionRequest {
-                        task_id: "task-1".into(),
-                        delivery_task_id: "task-1".into(),
-                        batch_reaches_through: false,
-                        through_already_seen: false,
-                    }
-                )
-                .unwrap(),
+            evaluate_board_delivery_resolution(&BoardDeliveryResolutionRequest {
+                task_id: "task-1".into(),
+                delivery_task_id: "task-1".into(),
+                batch_reaches_through: false,
+                through_already_seen: false,
+            })
+            .unwrap(),
             BoardBatchOutcome::ErrorMissingHistory
         );
-        assert!(s5_board_delivery_resolution()
-            .run(
-                &(),
-                BoardDeliveryResolutionRequest {
-                    task_id: "task-1".into(),
-                    delivery_task_id: "task-other".into(),
-                    batch_reaches_through: true,
-                    through_already_seen: false,
-                }
-            )
-            .unwrap_err()
-            .contains("mismatch"));
+        assert!(evaluate_board_delivery_resolution(&BoardDeliveryResolutionRequest {
+            task_id: "task-1".into(),
+            delivery_task_id: "task-other".into(),
+            batch_reaches_through: true,
+            through_already_seen: false,
+        })
+        .unwrap_err()
+        .contains("mismatch"));
     }
 
     #[test]
@@ -1941,7 +1966,7 @@ mod tests {
         assert_eq!(
             s5_checkpoint_rotation_response()
                 .run(
-                    &(),
+                    &DEFAULT_S5_CHECKPOINT_ROTATION_POLICY_TABLE,
                     CheckpointRotationResponseRequest {
                         turn_step: step_ref.clone(),
                         counters: calling,
@@ -1958,7 +1983,7 @@ mod tests {
         assert_eq!(
             s5_checkpoint_rotation_response()
                 .run(
-                    &(),
+                    &DEFAULT_S5_CHECKPOINT_ROTATION_POLICY_TABLE,
                     CheckpointRotationResponseRequest {
                         turn_step: step_ref.clone(),
                         counters: calling,
@@ -1982,7 +2007,7 @@ mod tests {
         assert_eq!(
             s5_checkpoint_rotation_response()
                 .run(
-                    &(),
+                    &DEFAULT_S5_CHECKPOINT_ROTATION_POLICY_TABLE,
                     CheckpointRotationResponseRequest {
                         turn_step: step_ref.clone(),
                         counters: third_empty,
@@ -2015,7 +2040,7 @@ mod tests {
         assert_eq!(
             s5_checkpoint_rotation_response()
                 .run(
-                    &(),
+                    &DEFAULT_S5_CHECKPOINT_ROTATION_POLICY_TABLE,
                     CheckpointRotationResponseRequest {
                         turn_step: step_ref,
                         counters: exhausted,

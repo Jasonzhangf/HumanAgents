@@ -9,6 +9,7 @@ use crate::KernelRuntime;
 use ha_operators::fsm::DesignOp;
 use ha_operators::subjects::s8_knowledge_design::{
     s8_design_admission, s8_memory_settlement, DesignAdmissionRequest, MemorySettlementRequest,
+    DEFAULT_S8_DESIGN_ADMISSION_POLICY_TABLE, DEFAULT_S8_MEMORY_SETTLEMENT_POLICY_TABLE,
 };
 use ha_types::{
     AdmittedDesignTransition, AdmittedMemorySettlement, DesignSession, KernelError, MemoryEntry,
@@ -29,7 +30,7 @@ pub fn admit_memory_settlement(
         entry,
     };
     s8_memory_settlement()
-        .run(&(), req)
+        .run(&DEFAULT_S8_MEMORY_SETTLEMENT_POLICY_TABLE, req)
         .map_err(KernelError::Invalid)
 }
 
@@ -70,7 +71,7 @@ pub fn admit_design_transition(
         has_draft,
     };
     s8_design_admission()
-        .run(&(), req)
+        .run(&DEFAULT_S8_DESIGN_ADMISSION_POLICY_TABLE, req)
         .map_err(KernelError::Invalid)
 }
 

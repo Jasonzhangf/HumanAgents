@@ -67,14 +67,14 @@ pub struct ValidatedQqbotInbound {
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum QqbotResolvedRouteKind {
+pub enum QqbotResolvedRouteKind {
     LocalAgent,
     RemoteProject,
     NotFound,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum QqbotInboundDisposition {
+pub enum QqbotInboundDisposition {
     SlashCommand,
     RemoteNodeForward,
     LocalChatDeliver,
@@ -82,14 +82,14 @@ enum QqbotInboundDisposition {
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-struct QqbotInboundDispatchRule {
-    has_slash_command: bool,
-    route_kind: Option<QqbotResolvedRouteKind>,
-    disposition: QqbotInboundDisposition,
+pub struct QqbotInboundDispatchRule {
+    pub has_slash_command: bool,
+    pub route_kind: Option<QqbotResolvedRouteKind>,
+    pub disposition: QqbotInboundDisposition,
 }
 
 // @table:decisions module=s9_edge_channels object=QqbotInboundDispatch
-const QQBOT_INBOUND_DISPATCH_RULE_TABLE: &[QqbotInboundDispatchRule] = &[
+pub const QQBOT_INBOUND_DISPATCH_RULE_TABLE: &[QqbotInboundDispatchRule] = &[
     QqbotInboundDispatchRule {
         has_slash_command: true,
         route_kind: None,
@@ -112,10 +112,23 @@ const QQBOT_INBOUND_DISPATCH_RULE_TABLE: &[QqbotInboundDispatchRule] = &[
     },
 ];
 
+/// Cold policy table injected into `s9_qqbot_inbound` via `&S9QqbotInboundPolicyTable`.
+#[derive(Debug, Clone, Copy)]
+pub struct S9QqbotInboundPolicyTable {
+    pub quoted_preview_max_chars: usize,
+    pub dispatch_rules: &'static [QqbotInboundDispatchRule],
+}
+
+pub const DEFAULT_S9_QQBOT_INBOUND_POLICY_TABLE: S9QqbotInboundPolicyTable =
+    S9QqbotInboundPolicyTable {
+        quoted_preview_max_chars: 200,
+        dispatch_rules: QQBOT_INBOUND_DISPATCH_RULE_TABLE,
+    };
+
 /// Step 1 (`s9_qqbot_inbound`): validates `EdgeInboundRef`, non-empty `local_node_id`,
 /// and ensures at least text, attachments, or failed-attachment notices exist.
 fn validate_qqbot_inbound_payload(
-    _: &(),
+    _policy: &S9QqbotInboundPolicyTable,
     req: QqbotInboundRequest,
 ) -> Result<ValidatedQqbotInbound, String> {
     let inbound = EdgeInboundRef::new(&req.channel, &req.sender_id, req.batch_id.as_deref())?;
@@ -156,6 +169,7 @@ fn assemble_local_qqbot_prompt(
     sender_header: &str,
     body: &str,
     validated: &ValidatedQqbotInbound,
+    quoted_preview_max_chars: usize,
 ) -> Result<String, String> {
     let mut lines = vec![format!(
         "[QQBot 用户来信 · 等价用户输入通道 · 哪里入哪里出：必须使用 qqbot.send 原路回复，正文第一行必须写 {sender_header}]"
@@ -165,7 +179,10 @@ fn assemble_local_qqbot_prompt(
             if !qt.trim().is_empty() {
                 lines.push(format!(
                     "（引用消息：{}）",
-                    qt.trim().chars().take(200).collect::<String>()
+                    qt.trim()
+                        .chars()
+                        .take(quoted_preview_max_chars)
+                        .collect::<String>()
                 ));
             }
         }
@@ -189,7 +206,7 @@ fn assemble_local_qqbot_prompt(
 /// Step 2 (`s9_qqbot_inbound`): resolves slash commands via `parse_qq_slash_command`, target
 /// addresses via `resolve_qqbot_route_pure`, and adjudicates dispatch via `QQBOT_INBOUND_DISPATCH_RULE_TABLE`.
 fn resolve_qqbot_inbound_route(
-    _: &(),
+    policy: &S9QqbotInboundPolicyTable,
     validated: ValidatedQqbotInbound,
 ) -> Result<AdmittedQqbotInbound, String> {
     let slash_kind = parse_qq_slash_command(&validated.text);
@@ -212,7 +229,7 @@ fn resolve_qqbot_inbound_route(
     });
 
     let has_slash = slash_kind.is_some();
-    let rule = appsdk_table_engine::find_rule(QQBOT_INBOUND_DISPATCH_RULE_TABLE, |r| {
+    let rule = appsdk_table_engine::find_rule(policy.dispatch_rules, |r| {
         r.has_slash_command == has_slash && r.route_kind.is_none_or(|k| Some(k) == route_kind)
     })
     .map_err(str::to_string)?
@@ -255,7 +272,12 @@ fn resolve_qqbot_inbound_route(
                 return Err("missing LocalAgent route resolution".to_string());
             };
             let assembled_prompt =
-                assemble_local_qqbot_prompt(&sender_header, &body, &validated)?;
+                assemble_local_qqbot_prompt(
+                    &sender_header,
+                    &body,
+                    &validated,
+                    policy.quoted_preview_max_chars,
+                )?;
             QqbotDispatchRoute::LocalChatDeliver {
                 agent_key,
                 sender_header,
@@ -285,7 +307,8 @@ fn resolve_qqbot_inbound_route(
 
 /// Single authoritative S9 QQ Bot inbound dispatch chip.
 #[compile_chips(typed)]
-pub fn s9_qqbot_inbound() -> impl CompositeChip<(), QqbotInboundRequest, AdmittedQqbotInbound> {
+pub fn s9_qqbot_inbound(
+) -> impl CompositeChip<S9QqbotInboundPolicyTable, QqbotInboundRequest, AdmittedQqbotInbound> {
     StaticChain::bind_chips(
         "S9QqbotInbound",
         "qqbot_inbound_request",
@@ -337,14 +360,14 @@ pub struct ValidatedClusterTarget {
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-struct ClusterTopicEndpointRule {
-    topic: Option<&'static str>,
-    http_path: Option<&'static str>,
-    zterm_delivery_mode: &'static str,
+pub struct ClusterTopicEndpointRule {
+    pub topic: Option<&'static str>,
+    pub http_path: Option<&'static str>,
+    pub zterm_delivery_mode: &'static str,
 }
 
 // @table:protocols module=s9_edge_channels object=ClusterTopicEndpoint
-const CLUSTER_TOPIC_ENDPOINT_TABLE: &[ClusterTopicEndpointRule] = &[
+pub const CLUSTER_TOPIC_ENDPOINT_TABLE: &[ClusterTopicEndpointRule] = &[
     ClusterTopicEndpointRule {
         topic: Some("qqbot.inbound"),
         http_path: Some("/api/qqbot/inbound"),
@@ -383,22 +406,22 @@ const CLUSTER_TOPIC_ENDPOINT_TABLE: &[ClusterTopicEndpointRule] = &[
 ];
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum ClusterRouteDisposition {
+pub enum ClusterRouteDisposition {
     DirectHttpWithZtermFallback,
     ZtermRelay,
     DurableOutboxQueue,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-struct ClusterDispatchRule {
-    has_http_url: bool,
-    peer_online: Option<bool>,
-    durable_outbox_on_offline: Option<bool>,
-    disposition: ClusterRouteDisposition,
+pub struct ClusterDispatchRule {
+    pub has_http_url: bool,
+    pub peer_online: Option<bool>,
+    pub durable_outbox_on_offline: Option<bool>,
+    pub disposition: ClusterRouteDisposition,
 }
 
 // @table:decisions module=s9_edge_channels object=ClusterDispatchRoute
-const CLUSTER_DISPATCH_ROUTE_TABLE: &[ClusterDispatchRule] = &[
+pub const CLUSTER_DISPATCH_ROUTE_TABLE: &[ClusterDispatchRule] = &[
     ClusterDispatchRule {
         has_http_url: true,
         peer_online: None,
@@ -425,16 +448,34 @@ const CLUSTER_DISPATCH_ROUTE_TABLE: &[ClusterDispatchRule] = &[
     },
 ];
 
+/// Cold policy table injected into `s9_cluster_route` via `&S9ClusterRoutePolicyTable`.
+#[derive(Debug, Clone, Copy)]
+pub struct S9ClusterRoutePolicyTable {
+    pub allowed_http_schemes: &'static [&'static str],
+    pub forbid_self_routing: bool,
+    pub topic_endpoints: &'static [ClusterTopicEndpointRule],
+    pub dispatch_rules: &'static [ClusterDispatchRule],
+}
+
+pub const DEFAULT_S9_CLUSTER_ROUTE_POLICY_TABLE: S9ClusterRoutePolicyTable =
+    S9ClusterRoutePolicyTable {
+        allowed_http_schemes: &["http://", "https://"],
+        forbid_self_routing: true,
+        topic_endpoints: CLUSTER_TOPIC_ENDPOINT_TABLE,
+        dispatch_rules: CLUSTER_DISPATCH_ROUTE_TABLE,
+    };
+
 /// Step 1 (`s9_cluster_route`): validates `ClusterRouteRef`, rejects self-routing,
 /// normalizes & validates `endpoint_url`, and checks `require_known_peer`.
 fn validate_cluster_target(
-    _: &(),
+    policy: &S9ClusterRoutePolicyTable,
     req: ClusterRouteRequest,
 ) -> Result<ValidatedClusterTarget, String> {
     let route = ClusterRouteRef::new(&req.local_node_id, &req.target_node_id, &req.topic)?;
-    if route
-        .target_node_id()
-        .eq_ignore_ascii_case(route.local_node_id())
+    if policy.forbid_self_routing
+        && route
+            .target_node_id()
+            .eq_ignore_ascii_case(route.local_node_id())
     {
         return Err(format!(
             "cannot route cluster dispatch `{}` to local node `{}`",
@@ -450,7 +491,11 @@ fn validate_cluster_target(
         .filter(|s| !s.is_empty())
     {
         Some(url) => {
-            if !url.starts_with("http://") && !url.starts_with("https://") {
+            if !policy
+                .allowed_http_schemes
+                .iter()
+                .any(|scheme| url.starts_with(scheme))
+            {
                 return Err(format!(
                     "cluster peer endpointUrl must start with http:// or https://: {url}"
                 ));
@@ -479,14 +524,15 @@ fn validate_cluster_target(
 /// Step 2 (`s9_cluster_route`): resolves topic HTTP path and delivery mode via
 /// `CLUSTER_TOPIC_ENDPOINT_TABLE` and adjudicates transport via `CLUSTER_DISPATCH_ROUTE_TABLE`.
 fn adjudicate_cluster_dispatch(
-    _: &(),
+    policy: &S9ClusterRoutePolicyTable,
     validated: ValidatedClusterTarget,
 ) -> Result<AdmittedClusterRoute, String> {
     let topic = validated.route.topic();
-    let is_known_topic = CLUSTER_TOPIC_ENDPOINT_TABLE
+    let is_known_topic = policy
+        .topic_endpoints
         .iter()
         .any(|r| r.topic == Some(topic));
-    let topic_spec = appsdk_table_engine::find_rule(CLUSTER_TOPIC_ENDPOINT_TABLE, |r| {
+    let topic_spec = appsdk_table_engine::find_rule(policy.topic_endpoints, |r| {
         r.topic.is_some_and(|t| t == topic) || (r.topic.is_none() && !is_known_topic)
     })
     .map_err(str::to_string)?
@@ -500,7 +546,7 @@ fn adjudicate_cluster_dispatch(
     let has_http_url = http_url.is_some();
     let m_opt = |opt: Option<bool>, actual: bool| opt.map_or(true, |v| v == actual);
 
-    let route_rule = appsdk_table_engine::find_rule(CLUSTER_DISPATCH_ROUTE_TABLE, |r| {
+    let route_rule = appsdk_table_engine::find_rule(policy.dispatch_rules, |r| {
         r.has_http_url == has_http_url
             && m_opt(r.peer_online, validated.peer_online)
             && m_opt(r.durable_outbox_on_offline, validated.durable_outbox_on_offline)
@@ -535,7 +581,8 @@ fn adjudicate_cluster_dispatch(
 
 /// Single authoritative S9 cluster node routing chip.
 #[compile_chips(typed)]
-pub fn s9_cluster_route() -> impl CompositeChip<(), ClusterRouteRequest, AdmittedClusterRoute> {
+pub fn s9_cluster_route(
+) -> impl CompositeChip<S9ClusterRoutePolicyTable, ClusterRouteRequest, AdmittedClusterRoute> {
     StaticChain::bind_chips(
         "S9ClusterRoute",
         "cluster_route_request",
@@ -668,7 +715,7 @@ mod tests {
     #[test]
     fn s9_qqbot_inbound_routes_slash_remote_local_and_rejects_invalid() {
         // 1. Slash command
-        let slash = s9_qqbot_inbound().run(&(), base_qq_req("/ls")).unwrap();
+        let slash = s9_qqbot_inbound().run(&DEFAULT_S9_QQBOT_INBOUND_POLICY_TABLE, base_qq_req("/ls")).unwrap();
         assert_eq!(
             slash.route,
             QqbotDispatchRoute::SlashCommand {
@@ -679,7 +726,7 @@ mod tests {
 
         // 2. Remote node forward
         let remote = s9_qqbot_inbound()
-            .run(&(), base_qq_req("[homewrt.net-patrol] check link"))
+            .run(&DEFAULT_S9_QQBOT_INBOUND_POLICY_TABLE, base_qq_req("[homewrt.net-patrol] check link"))
             .unwrap();
         assert_eq!(
             remote.route,
@@ -709,7 +756,7 @@ mod tests {
             content_type: "image/png".into(),
             error: "HTTP_404".into(),
         });
-        let local = s9_qqbot_inbound().run(&(), local_req).unwrap();
+        let local = s9_qqbot_inbound().run(&DEFAULT_S9_QQBOT_INBOUND_POLICY_TABLE, local_req).unwrap();
         match local.route {
             QqbotDispatchRoute::LocalChatDeliver {
                 agent_key,
@@ -735,7 +782,7 @@ mod tests {
         }
 
         // 4. Default CEO when no bracket/quote
-        let ceo = s9_qqbot_inbound().run(&(), base_qq_req("hello ceo")).unwrap();
+        let ceo = s9_qqbot_inbound().run(&DEFAULT_S9_QQBOT_INBOUND_POLICY_TABLE, base_qq_req("hello ceo")).unwrap();
         match ceo.route {
             QqbotDispatchRoute::LocalChatDeliver { agent_key, .. } => {
                 assert_eq!(agent_key, DEFAULT_CEO_AGENT_KEY);
@@ -745,7 +792,7 @@ mod tests {
 
         // 5. RejectInvalid for unknown explicit target
         let not_found = s9_qqbot_inbound()
-            .run(&(), base_qq_req("[unknown.proj] hello"))
+            .run(&DEFAULT_S9_QQBOT_INBOUND_POLICY_TABLE, base_qq_req("[unknown.proj] hello"))
             .unwrap();
         assert!(matches!(
             not_found.route,
@@ -754,11 +801,11 @@ mod tests {
 
         // 6. Invalid boundary payloads fail closed before ResolveQqbotInboundRoute
         let empty_payload = base_qq_req("   ");
-        assert!(s9_qqbot_inbound().run(&(), empty_payload).is_err());
+        assert!(s9_qqbot_inbound().run(&DEFAULT_S9_QQBOT_INBOUND_POLICY_TABLE, empty_payload).is_err());
 
         let mut blank_sender = base_qq_req("hello");
         blank_sender.sender_id = "  ".into();
-        assert!(s9_qqbot_inbound().run(&(), blank_sender).is_err());
+        assert!(s9_qqbot_inbound().run(&DEFAULT_S9_QQBOT_INBOUND_POLICY_TABLE, blank_sender).is_err());
     }
 
     #[test]
@@ -766,7 +813,7 @@ mod tests {
         // 1. Known peer with HTTP endpoint -> DirectHttpWithZtermFallback
         let http_route = s9_cluster_route()
             .run(
-                &(),
+                &DEFAULT_S9_CLUSTER_ROUTE_POLICY_TABLE,
                 ClusterRouteRequest {
                     local_node_id: "mac-studio".into(),
                     target_node_id: "homewrt".into(),
@@ -794,7 +841,7 @@ mod tests {
         // 2. Topic without HTTP endpoint -> ZtermRelay with reliable delivery
         let ticket_route = s9_cluster_route()
             .run(
-                &(),
+                &DEFAULT_S9_CLUSTER_ROUTE_POLICY_TABLE,
                 ClusterRouteRequest {
                     local_node_id: "mac-studio".into(),
                     target_node_id: "homewrt".into(),
@@ -818,7 +865,7 @@ mod tests {
         // 3. Offline peer without endpoint + durable_outbox_on_offline -> DurableOutboxQueue
         let outbox_route = s9_cluster_route()
             .run(
-                &(),
+                &DEFAULT_S9_CLUSTER_ROUTE_POLICY_TABLE,
                 ClusterRouteRequest {
                     local_node_id: "mac-studio".into(),
                     target_node_id: "homewrt".into(),
@@ -836,7 +883,7 @@ mod tests {
         // 4. Self-routing rejected
         let self_err = s9_cluster_route()
             .run(
-                &(),
+                &DEFAULT_S9_CLUSTER_ROUTE_POLICY_TABLE,
                 ClusterRouteRequest {
                     local_node_id: "mac-studio".into(),
                     target_node_id: "MAC-STUDIO".into(),
@@ -854,7 +901,7 @@ mod tests {
         // 5. Invalid endpoint URL rejected
         let bad_url = s9_cluster_route()
             .run(
-                &(),
+                &DEFAULT_S9_CLUSTER_ROUTE_POLICY_TABLE,
                 ClusterRouteRequest {
                     local_node_id: "mac-studio".into(),
                     target_node_id: "homewrt".into(),
@@ -872,7 +919,7 @@ mod tests {
         // 6. Unknown peer rejected when require_known_peer = true
         let unknown = s9_cluster_route()
             .run(
-                &(),
+                &DEFAULT_S9_CLUSTER_ROUTE_POLICY_TABLE,
                 ClusterRouteRequest {
                     local_node_id: "mac-studio".into(),
                     target_node_id: "ghost-node".into(),

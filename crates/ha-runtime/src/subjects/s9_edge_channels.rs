@@ -9,7 +9,8 @@ use crate::qqbot::QqbotInboundPayload;
 use crate::{KernelRuntime, OrchestrationGateway};
 use ha_operators::subjects::s9_edge_channels::{
     s9_cluster_route, s9_qqbot_inbound, ClusterRouteRequest, QqbotInboundAttachmentMeta,
-    QqbotInboundRequest,
+    QqbotInboundRequest, DEFAULT_S9_CLUSTER_ROUTE_POLICY_TABLE,
+    DEFAULT_S9_QQBOT_INBOUND_POLICY_TABLE,
 };
 use ha_types::{AdmittedClusterRoute, AdmittedQqbotInbound, KernelError, QqbotFailedAttachment};
 use pipeline_runtime::ontology::CompositeChip;
@@ -54,7 +55,7 @@ pub fn admit_qqbot_inbound(
     };
 
     s9_qqbot_inbound()
-        .run(&(), req)
+        .run(&DEFAULT_S9_QQBOT_INBOUND_POLICY_TABLE, req)
         .map_err(KernelError::Invalid)
 }
 
@@ -109,6 +110,6 @@ pub fn admit_cluster_route_with_options(
     };
 
     s9_cluster_route()
-        .run(&(), req)
+        .run(&DEFAULT_S9_CLUSTER_ROUTE_POLICY_TABLE, req)
         .map_err(KernelError::Invalid)
 }

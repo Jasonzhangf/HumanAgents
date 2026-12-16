@@ -100,10 +100,24 @@ pub struct ValidatedTicketScope {
     pub kind_archive: TicketKindArchiveFacts,
 }
 
+/// Cold policy table injected into `s3_ticket_create_admission` via `&S3TicketCreatePolicyTable`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct S3TicketCreatePolicyTable {
+    pub forbid_same_project_ticket: bool,
+    pub require_target_explicit_assignee: bool,
+}
+
+pub const DEFAULT_S3_TICKET_CREATE_POLICY_TABLE: S3TicketCreatePolicyTable =
+    S3TicketCreatePolicyTable {
+        forbid_same_project_ticket: true,
+        require_target_explicit_assignee: true,
+    };
+
 /// Runtime commitment and parent-inheritance facts used by `AdjudicateDelegationReuse`
 /// via `&TicketDelegationContext`.
 #[derive(Debug, Clone)]
 pub struct TicketDelegationContext {
+    pub create_policy: S3TicketCreatePolicyTable,
     pub existing_commitment: ExistingTicketCommitmentState,
     pub existing_ticket_kind: Option<String>,
     pub existing_from_agent_key: Option<String>,
@@ -115,6 +129,7 @@ pub struct TicketDelegationContext {
 impl Default for TicketDelegationContext {
     fn default() -> Self {
         Self {
+            create_policy: DEFAULT_S3_TICKET_CREATE_POLICY_TABLE,
             existing_commitment: ExistingTicketCommitmentState::None,
             existing_ticket_kind: None,
             existing_from_agent_key: None,
@@ -140,7 +155,10 @@ pub struct AdmittedTicketDispatchPlan {
     pub default_task_kind: TaskKind,
 }
 
-fn validate_cross_project_scope(req: TicketDispatchRequest) -> Result<ValidatedTicketScope, String> {
+fn validate_cross_project_scope(
+    policy: &S3TicketCreatePolicyTable,
+    req: TicketDispatchRequest,
+) -> Result<ValidatedTicketScope, String> {
     let project = ProjectScopeId::parse(&req.target_project_id)?;
     let from_agent_key = req.from_agent_key.trim().to_string();
     if from_agent_key.is_empty() {
@@ -148,7 +166,7 @@ fn validate_cross_project_scope(req: TicketDispatchRequest) -> Result<ValidatedT
     }
     let caller_proj = project_id_from_agent_key(&from_agent_key);
     let target_canon = canonical_project_id(project.as_str());
-    if target_canon == caller_proj {
+    if policy.forbid_same_project_ticket && target_canon == caller_proj {
         return Err("同项目执行须使用 task.create，不能创建内部 Ticket".to_string());
     }
 
@@ -169,7 +187,10 @@ fn validate_cross_project_scope(req: TicketDispatchRequest) -> Result<ValidatedT
             ),
         ));
     }
-    if !req.allow_remote_explicit_assignee && assignee_agent_key != expected_explicit {
+    if policy.require_target_explicit_assignee
+        && !req.allow_remote_explicit_assignee
+        && assignee_agent_key != expected_explicit
+    {
         return Err(format_agent_error(
             AgentErrorCode::CrossProjectAccessDenied,
             "跨项目 Ticket 只能交给目标项目的显式 Agent",
@@ -240,15 +261,15 @@ fn adjudicate_kind_and_archive(scope: ValidatedTicketScope) -> Result<AdmittedTi
 
 /// Step 1 (standalone admission): enforces cross-project scope and target explicit boundary.
 fn validate_cross_project_scope_step(
-    _: &(),
+    policy: &S3TicketCreatePolicyTable,
     req: TicketDispatchRequest,
 ) -> Result<ValidatedTicketScope, String> {
-    validate_cross_project_scope(req)
+    validate_cross_project_scope(policy, req)
 }
 
 /// Step 2 (standalone admission): evaluates dispatch kind and linked archives into `AdmittedTicketDispatch`.
 fn adjudicate_dispatch_kind_and_archive_step(
-    _: &(),
+    _policy: &S3TicketCreatePolicyTable,
     scope: ValidatedTicketScope,
 ) -> Result<AdmittedTicketDispatch, String> {
     adjudicate_kind_and_archive(scope)
@@ -303,7 +324,8 @@ fn adjudicate_delegation_reuse(
 
 /// Reusable pre-dispatch admission chip (`S3TicketCreateAdmission`).
 #[compile_chips(typed)]
-pub fn s3_ticket_create_admission() -> impl CompositeChip<(), TicketDispatchRequest, AdmittedTicketDispatch> {
+pub fn s3_ticket_create_admission(
+) -> impl CompositeChip<S3TicketCreatePolicyTable, TicketDispatchRequest, AdmittedTicketDispatch> {
     StaticChain::bind_chips(
         "S3TicketCreateAdmission",
         "ticket_dispatch_request",
@@ -342,7 +364,9 @@ pub fn s3_ticket_dispatch(
                 "ticket_dispatch_request",
                 "admitted_ticket_dispatch",
                 Effect::Pure,
-                |_, req| s3_ticket_create_admission().run(&(), req),
+                |ctx: &TicketDelegationContext, req| {
+                    s3_ticket_create_admission().run(&ctx.create_policy, req)
+                },
             ),
             Chip::new(
                 "AdjudicateDelegationReuse",
@@ -671,7 +695,7 @@ mod tests {
         // Wrong explicit assignee (`proj-c:explicit` for `proj-b`) is rejected.
         let wrong_explicit = s3_ticket_create_admission()
             .run(
-                &(),
+                &DEFAULT_S3_TICKET_CREATE_POLICY_TABLE,
                 raw_req(
                     "proj-b",
                     "proj-a:explicit",
@@ -703,6 +727,7 @@ mod tests {
         );
 
         let reuse_ctx = TicketDelegationContext {
+            create_policy: DEFAULT_S3_TICKET_CREATE_POLICY_TABLE,
             existing_commitment: ExistingTicketCommitmentState::Active,
             existing_ticket_kind: Some("debug".into()),
             existing_from_agent_key: Some("proj-a:explicit".into()),

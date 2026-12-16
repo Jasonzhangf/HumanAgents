@@ -12,6 +12,7 @@ use ha_operators::subjects::s5_stream_step_adjudicator::{
 use ha_operators::subjects::s5_turn_verification::{
     resolve_checkpoint_rotation_empty_lookup, s5_checkpoint_rotation_response,
     CheckpointRotationAction, CheckpointRotationResponseRequest, StreamStepStage,
+    DEFAULT_S5_CHECKPOINT_ROTATION_POLICY_TABLE,
 };
 use ha_types::{StreamStepRoute, TurnStepRef};
 use pipeline_runtime::ontology::CompositeChip;
@@ -666,7 +667,7 @@ impl KernelRuntime {
         turn.tried_provider_count = tried_providers.len();
         let turn_step = TurnStepRef::new(task_id, turn.step_index)?;
         let mut action = s5_checkpoint_rotation_response().run(
-            &(),
+            &DEFAULT_S5_CHECKPOINT_ROTATION_POLICY_TABLE,
             CheckpointRotationResponseRequest {
                 turn_step,
                 counters: *turn,

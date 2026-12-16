@@ -1107,16 +1107,6 @@ pub const SESSION_CHAT_PERSISTENCE_TABLE: &[SessionChatPersistenceRow] = &[
     },
 ];
 
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct SessionChatEventRequest {
-    pub event_kind: String,
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct ValidatedSessionChatEvent {
-    pub event_kind: &'static str,
-}
-
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct SessionChatPersistenceDecision {
     pub persist_to_chat: bool,
@@ -1124,35 +1114,17 @@ pub struct SessionChatPersistenceDecision {
     pub deliver_to_agent_inbox: bool,
 }
 
-fn validate_session_chat_event(
-    _ctx: &(),
-    req: SessionChatEventRequest,
-) -> Result<ValidatedSessionChatEvent, String> {
-    let key = req.event_kind.trim().to_ascii_lowercase();
-    let row = appsdk_table_engine::find_rule(SESSION_CHAT_PERSISTENCE_TABLE, |r| {
-        r.event_kind == key
-    })
-    .map_err(str::to_string)?
-    .ok_or_else(|| format!("SESSION_CHAT_PERSISTENCE_TABLE missing `{key}`"))?;
-    Ok(ValidatedSessionChatEvent {
-        event_kind: row.event_kind,
-    })
-}
-
-fn evaluate_session_chat_event_policy(
-    _ctx: &(),
-    validated: ValidatedSessionChatEvent,
+/// Single-pass table-driven S11 Session chat persistence lookup (demoted from duplicate-lookup empty-cold-slot shell).
+pub fn evaluate_session_chat_persistence_with_table(
+    table: &[SessionChatPersistenceRow],
+    event_kind: &str,
 ) -> Result<SessionChatPersistenceDecision, String> {
-    let row = appsdk_table_engine::find_rule(SESSION_CHAT_PERSISTENCE_TABLE, |r| {
-        r.event_kind == validated.event_kind
+    let trimmed = event_kind.trim();
+    let row = appsdk_table_engine::find_rule(table, |r| {
+        r.event_kind.eq_ignore_ascii_case(trimmed)
     })
     .map_err(str::to_string)?
-    .ok_or_else(|| {
-        format!(
-            "SESSION_CHAT_PERSISTENCE_TABLE missing `{}`",
-            validated.event_kind
-        )
-    })?;
+    .ok_or_else(|| format!("SESSION_CHAT_PERSISTENCE_TABLE missing `{trimmed}`"))?;
     Ok(SessionChatPersistenceDecision {
         persist_to_chat: row.persist_to_chat,
         project_to_dynamic_zone: row.project_to_dynamic_zone,
@@ -1160,45 +1132,10 @@ fn evaluate_session_chat_event_policy(
     })
 }
 
-/// Authoritative S11 compile-time-typed Session chat persistence gate
-/// (`S11_SESSION_CHAT_PERSISTENCE`).
-#[compile_chips(typed)]
-pub fn s11_session_chat_persistence(
-) -> impl CompositeChip<(), SessionChatEventRequest, SessionChatPersistenceDecision> {
-    StaticChain::bind_chips(
-        "S11SessionChatPersistence",
-        "session_chat_event_request",
-        "session_chat_persistence_decision",
-        [
-            Chip::new(
-                "ValidateSessionChatEvent",
-                "session_chat_event_request",
-                "validated_session_chat_event",
-                Effect::Pure,
-                validate_session_chat_event,
-            ),
-            Chip::new(
-                "EvaluateSessionChatEventPolicy",
-                "validated_session_chat_event",
-                "session_chat_persistence_decision",
-                Effect::Pure,
-                evaluate_session_chat_event_policy,
-            ),
-        ],
-    )
-}
-
 pub fn evaluate_session_chat_persistence(
     event_kind: &str,
 ) -> Result<SessionChatPersistenceDecision, String> {
-    s11_session_chat_persistence()
-        .run(
-            &(),
-            SessionChatEventRequest {
-                event_kind: event_kind.to_string(),
-            },
-        )
-        .map_err(|err| err.to_string())
+    evaluate_session_chat_persistence_with_table(SESSION_CHAT_PERSISTENCE_TABLE, event_kind)
 }
 
 #[cfg(test)]
@@ -1541,18 +1478,7 @@ mod tests {
     }
 
     #[test]
-    fn s11_session_chat_persistence_table_and_chip_enforce_boundary() {
-        let insp = s11_session_chat_persistence().inspect();
-        assert_eq!(
-            insp.execution
-                .iter()
-                .map(|s| s.chip.as_str())
-                .collect::<Vec<_>>(),
-            ["ValidateSessionChatEvent", "EvaluateSessionChatEventPolicy"]
-        );
-        pipeline_runtime::graph_topology(&insp.graph).unwrap();
-        assert!(std::mem::size_of::<SessionChatEventRequest>() <= 96);
-        assert!(std::mem::size_of::<ValidatedSessionChatEvent>() <= 96);
+    fn s11_session_chat_persistence_table_enforces_boundary() {
         assert!(std::mem::size_of::<SessionChatPersistenceDecision>() <= 96);
 
         let own = evaluate_session_chat_persistence("own_reasoning").unwrap();

@@ -1,5 +1,5 @@
 //! Request admission & O(delta) token counting delegating directly to
-//! `inference-budget-chip@0.1.0` via `crate::wasm_chips::budget`.
+//! `inference-budget-chip@0.1.0` via zero-clone borrowed views in `crate::wasm_chips::budget`.
 
 pub use crate::wasm_chips::budget::{
     BudgetAction as Action, BudgetPolicyTable, BudgetStage as Stage, BudgetStepPlan, PlanAction,
@@ -9,7 +9,7 @@ use crate::retry_op::RetryError;
 use crate::wasm_chips::budget::{
     compute_budget_bounds_wasm, decide_checkpoint_rotation_wasm, estimate_messages_tokens_wasm,
     estimate_text_tokens_wasm, estimate_tools_tokens_wasm, eval_budget_wasm, ha_budget_policy,
-    ha_thinking_reserve_tokens, model_message_to_budget, BudgetEvalInput, BudgetMessage,
+    ha_thinking_reserve_tokens, model_message_to_budget_ref, BudgetEvalInputRef, BudgetMessageRef,
 };
 use ha_types::{ModelEndpointConfig, ModelMessage, ToolDefinition};
 
@@ -74,7 +74,12 @@ impl Budget {
         self.tools
     }
 
-    fn policy_for_stage(&self, stage: Stage, interval_steps: usize, keep_recent_steps: usize) -> BudgetPolicyTable {
+    fn policy_for_stage(
+        &self,
+        stage: Stage,
+        interval_steps: usize,
+        keep_recent_steps: usize,
+    ) -> BudgetPolicyTable {
         if stage != Stage::Auxiliary && self.trigger != self.default_trigger {
             let (window_tokens, threshold_percent) = if self.trigger == 0 {
                 (1, 1)
@@ -178,7 +183,7 @@ impl Budget {
         let policy = self.policy_for_stage(Stage::Live, 0, 20);
         let plan = eval_budget_wasm(
             &policy,
-            &BudgetEvalInput {
+            &BudgetEvalInputRef {
                 stage: Stage::Live,
                 cursor: TokenCursor::default(),
                 force_rescan: true,
@@ -188,13 +193,7 @@ impl Budget {
                 tools_tokens: Some(prior_usize),
                 tools: Vec::new(),
                 messages: Vec::new(),
-                transient_prompt: Some(BudgetMessage {
-                    role: "user".to_string(),
-                    content: delta.to_string(),
-                    image_count: 0,
-                    tool_calls: Vec::new(),
-                    tool_call_id: None,
-                }),
+                transient_prompt: Some(BudgetMessageRef::text("user", delta)),
             },
         );
         matches!(plan.map(|p| p.action), Ok(PlanAction::Send))
@@ -232,7 +231,7 @@ impl Budget {
         let policy = self.policy_for_stage(stage, 0, 20);
         let plan = eval_budget_wasm(
             &policy,
-            &BudgetEvalInput {
+            &BudgetEvalInputRef {
                 stage,
                 cursor: TokenCursor::default(),
                 force_rescan: true,
@@ -277,7 +276,7 @@ pub fn eval_messages_with_cursor(
     {
         let mut delta_plan = eval_budget_wasm(
             policy,
-            &BudgetEvalInput {
+            &BudgetEvalInputRef {
                 stage: Stage::Live,
                 cursor: TokenCursor::default(),
                 force_rescan: true,
@@ -288,9 +287,9 @@ pub fn eval_messages_with_cursor(
                 tools: Vec::new(),
                 messages: messages[cursor.scanned_len..]
                     .iter()
-                    .map(model_message_to_budget)
+                    .map(model_message_to_budget_ref)
                     .collect(),
-                transient_prompt: prompt.map(model_message_to_budget),
+                transient_prompt: prompt.map(model_message_to_budget_ref),
             },
         )?;
         if matches!(delta_plan.action, PlanAction::Send | PlanAction::FoldHistory) {
@@ -307,7 +306,7 @@ pub fn eval_messages_with_cursor(
     }
     eval_budget_wasm(
         policy,
-        &BudgetEvalInput {
+        &BudgetEvalInputRef {
             stage,
             cursor,
             force_rescan,
@@ -316,8 +315,8 @@ pub fn eval_messages_with_cursor(
             new_fold_boundary: 0,
             tools_tokens: Some(tools_tokens),
             tools: Vec::new(),
-            messages: messages.iter().map(model_message_to_budget).collect(),
-            transient_prompt: prompt.map(model_message_to_budget),
+            messages: messages.iter().map(model_message_to_budget_ref).collect(),
+            transient_prompt: prompt.map(model_message_to_budget_ref),
         },
     )
 }

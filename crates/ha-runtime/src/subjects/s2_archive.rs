@@ -12,7 +12,7 @@ use ha_operators::fsm::{format_agent_error, AgentErrorCode};
 use ha_operators::review_op::AcceptanceConsumer;
 use ha_operators::subjects::s2_archive::{
     run_bug_dispatch_with_plan, run_bug_transition_with_plan, s2_bug_create, BugCreateRequest,
-    BugDispatchRequest, BugTransitionRequest,
+    BugDispatchRequest, BugTransitionRequest, DEFAULT_S2_BUG_CREATE_POLICY_TABLE,
 };
 use ha_operators::task_ops::TaskCreateInput;
 use ha_types::{
@@ -47,7 +47,7 @@ pub fn create_bug_via_chip(
         ha_types::is_global_project(candidate_pid) || rt.project_exists(candidate_pid);
     let admitted = s2_bug_create()
         .run(
-            &(),
+            &DEFAULT_S2_BUG_CREATE_POLICY_TABLE,
             BugCreateRequest {
                 project_id: project_id.map(str::to_string),
                 project_exists,

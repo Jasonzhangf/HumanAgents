@@ -12,7 +12,9 @@ use crate::design_op::{
 use crate::fsm::{
     evaluate_design_round_transition, DesignOp, DesignRoundOp,
 };
-use crate::subjects::s8_knowledge_design::{s8_design_admission, DesignAdmissionRequest};
+use crate::subjects::s8_knowledge_design::{
+    s8_design_admission, DesignAdmissionRequest, DEFAULT_S8_DESIGN_ADMISSION_POLICY_TABLE,
+};
 use appsdk_chip_compiler::compile_chips;
 use ha_types::{
     default_explicit_agent_for_project, AdmittedDesignTransition, BugArchiveRef, BugKind,
@@ -384,7 +386,7 @@ fn synthesize_design_deliverable_plan(
     {
         Some(
             s8_design_admission().run(
-                &(),
+                &DEFAULT_S8_DESIGN_ADMISSION_POLICY_TABLE,
                 DesignAdmissionRequest {
                     design_id: ctx.session.design_id.clone(),
                     project_id: ctx.session.project_id.clone(),

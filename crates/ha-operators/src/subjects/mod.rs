@@ -1,6 +1,6 @@
 //! First-class Subject operators composed as typed `CompositeChip`s.
 //!
-//! All 65 Subject chips are validated at compile time by
+//! All 59 Subject chips are validated at compile time by
 //! `#[appsdk_chip_compiler::compile_chips(typed)]` and `pipeline_runtime::ontology::StaticChain`.
 //!
 //! A disconnected or mismatched port name fails to compile:
@@ -8,11 +8,12 @@
 //! use appsdk_chip_compiler::compile_chips;
 //! use pipeline_runtime::ontology::{Chip, CompositeChip, Effect, StaticChain};
 //!
-//! fn step_a(_: &(), x: u32) -> Result<u32, String> { Ok(x + 1) }
-//! fn step_b(_: &(), x: u32) -> Result<u64, String> { Ok(u64::from(x)) }
+//! struct ColdPolicy { step_add: u32 }
+//! fn step_a(cfg: &ColdPolicy, x: u32) -> Result<u32, String> { Ok(x + cfg.step_add) }
+//! fn step_b(_: &ColdPolicy, x: u32) -> Result<u64, String> { Ok(u64::from(x)) }
 //!
 //! #[compile_chips(typed)]
-//! fn broken_port_wiring() -> impl CompositeChip<(), u32, u64> {
+//! fn broken_port_wiring() -> impl CompositeChip<ColdPolicy, u32, u64> {
 //!     StaticChain::bind_chips(
 //!         "BrokenPort",
 //!         "in_u32",
@@ -31,11 +32,12 @@
 //! use appsdk_chip_compiler::compile_chips;
 //! use pipeline_runtime::ontology::{Chip, CompositeChip, Effect, StaticChain};
 //!
-//! fn step_a(_: &(), x: u32) -> Result<u32, String> { Ok(x + 1) }
-//! fn step_b(_: &(), s: String) -> Result<usize, String> { Ok(s.len()) }
+//! struct ColdPolicy { step_add: u32 }
+//! fn step_a(cfg: &ColdPolicy, x: u32) -> Result<u32, String> { Ok(x + cfg.step_add) }
+//! fn step_b(_: &ColdPolicy, s: String) -> Result<usize, String> { Ok(s.len()) }
 //!
 //! #[compile_chips(typed)]
-//! fn broken_type_wiring() -> impl CompositeChip<(), u32, usize> {
+//! fn broken_type_wiring() -> impl CompositeChip<ColdPolicy, u32, usize> {
 //!     StaticChain::bind_chips(
 //!         "BrokenType",
 //!         "in_u32",

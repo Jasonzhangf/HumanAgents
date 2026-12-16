@@ -39,7 +39,7 @@ use crate::stream_fold_op::{
     agy_prompt_template, build_agy_prompt_payload, AgyPromptTemplateKind,
 };
 use crate::subjects::s5_turn_verification::{
-    classify_board_delivery, s5_board_delivery_resolution, BoardBatchOutcome,
+    classify_board_delivery, evaluate_board_delivery_resolution, BoardBatchOutcome,
     BoardDeliveryResolutionRequest,
 };
 use crate::table_rows::select;
@@ -592,17 +592,13 @@ pub fn append_preloaded_swarm_inputs_pure(
                 seq,
                 content,
             } => {
-                s5_board_delivery_resolution()
-                    .run(
-                        &(),
-                        BoardDeliveryResolutionRequest {
-                            task_id: task_id.to_string(),
-                            delivery_task_id: recipient.clone(),
-                            batch_reaches_through: true,
-                            through_already_seen: false,
-                        },
-                    )
-                    .map_err(KernelError::Invalid)?;
+                evaluate_board_delivery_resolution(&BoardDeliveryResolutionRequest {
+                    task_id: task_id.to_string(),
+                    delivery_task_id: recipient.clone(),
+                    batch_reaches_through: true,
+                    through_already_seen: false,
+                })
+                .map_err(KernelError::Invalid)?;
                 vec![(Some((root.clone(), *seq)), content.clone())]
             }
             PreloadedSwarmPayload::BoardBatch {
@@ -616,17 +612,13 @@ pub fn append_preloaded_swarm_inputs_pure(
                     .inbox
                     .board_seen
                     .contains(&(root_id.clone(), *through));
-                let outcome = s5_board_delivery_resolution()
-                    .run(
-                        &(),
-                        BoardDeliveryResolutionRequest {
-                            task_id: task_id.to_string(),
-                            delivery_task_id: recipient.clone(),
-                            batch_reaches_through: *batch_reaches_through,
-                            through_already_seen,
-                        },
-                    )
-                    .map_err(KernelError::Invalid)?;
+                let outcome = evaluate_board_delivery_resolution(&BoardDeliveryResolutionRequest {
+                    task_id: task_id.to_string(),
+                    delivery_task_id: recipient.clone(),
+                    batch_reaches_through: *batch_reaches_through,
+                    through_already_seen,
+                })
+                .map_err(KernelError::Invalid)?;
                 match outcome {
                     BoardBatchOutcome::EmitBatch => posts
                         .iter()

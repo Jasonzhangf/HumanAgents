@@ -140,9 +140,8 @@ impl KernelRuntime {
         on_text_delta: &mut (dyn FnMut(&str) + Send),
     ) -> Result<(String, Option<ModelUsage>), RetryError> {
         use ha_operators::subjects::s10_provider_routing::{
-            s10_single_turn_transport, SingleTurnTransportRoute,
+            resolve_single_turn_transport, SingleTurnTransportRoute,
         };
-        use pipeline_runtime::ontology::CompositeChip;
 
         if abort_rx.as_deref().is_some_and(|rx| *rx.borrow()) {
             return Err(RetryError {
@@ -170,8 +169,7 @@ impl KernelRuntime {
                 });
             }
         }
-        let route = s10_single_turn_transport()
-            .run(&(), req.endpoint.base_url.clone())
+        let route = resolve_single_turn_transport(&req.endpoint.base_url)
             .map_err(|err| RetryError {
                 code: "provider.invalid_url".into(),
                 message: err,
@@ -313,18 +311,13 @@ impl KernelRuntime {
         let primary_res = self.resolve_live_endpoint_with_meta_for_task(&snap).await;
         let entry_action = {
             use ha_operators::subjects::s10_provider_routing::{
-                s10_primary_turn_entry_policy, PrimaryTurnEntryRequest,
+                evaluate_primary_turn_entry_policy, PrimaryTurnEntryRequest,
             };
-            use pipeline_runtime::ontology::CompositeChip;
-            s10_primary_turn_entry_policy()
-                .run(
-                    &(),
-                    PrimaryTurnEntryRequest {
-                        primary_resolved_ok: primary_res.is_ok(),
-                        is_design_pinned: is_design_pinned_model,
-                    },
-                )
-                .map_err(|e| format!("primary turn entry policy error: {e}"))
+            evaluate_primary_turn_entry_policy(PrimaryTurnEntryRequest {
+                primary_resolved_ok: primary_res.is_ok(),
+                is_design_pinned: is_design_pinned_model,
+            })
+            .map_err(|e| format!("primary turn entry policy error: {e}"))
         };
         let endpoint_opt = match (entry_action, primary_res) {
             (

@@ -1,6 +1,6 @@
 use ha_operators::context_op::budget::{eval_messages_with_cursor, PlanAction, TokenCursor};
 use ha_operators::wasm_chips::budget::{
-    eval_budget_wasm, ha_budget_policy, BudgetEvalInput, BudgetMessage, BudgetStage,
+    eval_budget_wasm, ha_budget_policy, BudgetEvalInputRef, BudgetMessageRef, BudgetStage,
     BUDGET_CHIP_ID, BUDGET_CHIP_VERSION,
 };
 use ha_operators::wasm_chips::hygiene::{
@@ -9,7 +9,7 @@ use ha_operators::wasm_chips::hygiene::{
 };
 use ha_operators::wasm_chips::runtime::{SealedChipModule, WasmChipError};
 use ha_operators::wasm_chips::sse_decode::{
-    decode_sse_batch_wasm, SSE_DECODE_CHIP_ID, SSE_DECODE_CHIP_VERSION,
+    decode_raw_json_response_via_wasm, decode_sse_batch_wasm, SSE_DECODE_CHIP_ID, SSE_DECODE_CHIP_VERSION,
 };
 use ha_operators::wasm_chips::wire_encode::{
     encode_wire_request_wasm, WIRE_ENCODE_CHIP_ID, WIRE_ENCODE_CHIP_VERSION,
@@ -65,7 +65,7 @@ fn sealed_wasm_modules_load_pure_with_v1_abi_and_fail_closed_boundaries() {
         .expect_err("malformed hot input must fail closed with InvalidInput");
     assert_eq!(err_input, WasmChipError::InvalidInput);
 
-    let ok_input = serde_json::to_vec(&BudgetEvalInput {
+    let ok_input = serde_json::to_vec(&BudgetEvalInputRef {
         stage: BudgetStage::Live,
         cursor: TokenCursor::default(),
         force_rescan: true,
@@ -74,9 +74,9 @@ fn sealed_wasm_modules_load_pure_with_v1_abi_and_fail_closed_boundaries() {
         new_fold_boundary: 0,
         tools_tokens: Some(128),
         tools: Vec::new(),
-        messages: vec![BudgetMessage {
-            role: "user".into(),
-            content: "hello".into(),
+        messages: vec![BudgetMessageRef {
+            role: "user",
+            content: "hello",
             image_count: 0,
             tool_calls: Vec::new(),
             tool_call_id: None,
@@ -92,7 +92,7 @@ fn sealed_wasm_modules_load_pure_with_v1_abi_and_fail_closed_boundaries() {
 
     // -5 RuleRefused when fail_closed_on_reject = true and tokens exceed trigger
     let tight_policy = serde_json::to_vec(&ha_budget_policy(5000, 50, 0, 0, 10, true)).unwrap();
-    let over_input = serde_json::to_vec(&BudgetEvalInput {
+    let over_input = serde_json::to_vec(&BudgetEvalInputRef {
         stage: BudgetStage::Final,
         cursor: TokenCursor::default(),
         force_rescan: true,
@@ -207,7 +207,7 @@ fn cold_table_swap_changes_behavior_and_cursor_matches_full_rescan() {
     let strict_fc = ha_budget_policy(32_000, 50, 0, 0, 4, true);
     let res = eval_budget_wasm(
         &strict_fc,
-        &BudgetEvalInput {
+        &BudgetEvalInputRef {
             stage: BudgetStage::Final,
             cursor: TokenCursor::default(),
             force_rescan: true,
@@ -414,4 +414,29 @@ fn sse_decode_and_hygiene_chips_operate_end_to_end() {
         .runaway_spin_reason
         .as_deref()
         .is_some_and(|r| r.contains("shell") && r.contains("2")));
+
+    // Direct zero-DOM RawValue json_response decoding (Responses output_text mismatch must fail closed)
+    let mut wire_map = BTreeMap::new();
+    wire_map.insert("shell_exec".to_string(), "shell.exec".to_string());
+    let raw_mismatch = serde_json::value::RawValue::from_string(
+        json!({
+            "status": "completed",
+            "output_text": "tampered",
+            "output": [{
+                "type": "message",
+                "role": "assistant",
+                "content": [{ "type": "output_text", "text": "actual" }]
+            }]
+        })
+        .to_string(),
+    )
+    .unwrap();
+    let err = decode_raw_json_response_via_wasm(
+        ProviderProtocol::Responses,
+        "gpt-5.4",
+        &raw_mismatch,
+        &wire_map,
+    )
+    .expect_err("output_text mismatch must fail closed inside chip");
+    assert_eq!(err.code, "provider.parse");
 }

@@ -6629,3 +6629,43 @@ fn gate_phase2_sealed_wasm_chips_single_source() {
         .module()
         .expect("inference-hygiene-chip must load pure with ABI v1");
 }
+
+
+#[test]
+fn gate_phase2_chip_spec_zero_owned_clones_and_zero_empty_cold_slots() {
+    let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+        .parent()
+        .and_then(|p| p.parent())
+        .expect("workspace root");
+
+    for (rel_path, forbidden_sym) in [
+        ("crates/ha-operators/src/wasm_chips/sse_decode.rs", "pub struct SseDecodeRequest {"),
+        ("crates/ha-operators/src/wasm_chips/sse_decode.rs", "fn classify_rejected_sse_stream"),
+        ("crates/ha-operators/src/wasm_chips/sse_decode.rs", "fn last_responses_assistant_text"),
+        ("crates/ha-operators/src/wasm_chips/sse_decode.rs", "fn decode_wire_tool_name_host"),
+        ("crates/ha-operators/src/wasm_chips/budget.rs", "pub struct BudgetEvalInput {"),
+        ("crates/ha-operators/src/wasm_chips/wire_encode.rs", "pub struct WireEncodeRequest {"),
+        ("crates/ha-operators/src/wasm_chips/wire_encode.rs", "extra_headers.clone()"),
+    ] {
+        let src = std::fs::read_to_string(root.join(rel_path))
+            .unwrap_or_else(|e| panic!("read {rel_path}: {e}"));
+        assert!(
+            !src.contains(forbidden_sym),
+            "{rel_path} must not retain `{forbidden_sym}` after Phase 2 Chip Spec closure"
+        );
+    }
+
+    let subjects_dir = root.join("crates/ha-operators/src/subjects");
+    for entry in std::fs::read_dir(&subjects_dir).expect("read subjects dir") {
+        let path = entry.expect("dir entry").path();
+        if path.extension().and_then(|s| s.to_str()) != Some("rs") {
+            continue;
+        }
+        let src = std::fs::read_to_string(&path).expect("read subject rs");
+        assert!(
+            !src.contains("CompositeChip<()"),
+            "{} still contains empty cold slot `CompositeChip<(), ...>`",
+            path.display()
+        );
+    }
+}

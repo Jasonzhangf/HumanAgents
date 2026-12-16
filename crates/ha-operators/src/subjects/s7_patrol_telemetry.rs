@@ -62,19 +62,19 @@ pub struct ValidatedWatchdogSweepScope {
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-struct WatchdogSweepPolicyRule {
-    has_project_scope: bool,
-    include_ticket_holders: bool,
-    reconcile_global_ledgers: bool,
-    sweep_orphans: bool,
-    alert_abnormal_children: bool,
-    wake_settled_child_waves: bool,
-    wake_ready_for_review_owners: bool,
-    sweep_unattended_ticket_holders: bool,
+pub struct WatchdogSweepPolicyRule {
+    pub has_project_scope: bool,
+    pub include_ticket_holders: bool,
+    pub reconcile_global_ledgers: bool,
+    pub sweep_orphans: bool,
+    pub alert_abnormal_children: bool,
+    pub wake_settled_child_waves: bool,
+    pub wake_ready_for_review_owners: bool,
+    pub sweep_unattended_ticket_holders: bool,
 }
 
 // @table:decisions module=s7_patrol_telemetry object=WatchdogSweepPhasePolicy
-const WATCHDOG_SWEEP_PHASE_POLICY_TABLE: &[WatchdogSweepPolicyRule] = &[
+pub const WATCHDOG_SWEEP_PHASE_POLICY_TABLE: &[WatchdogSweepPolicyRule] = &[
     WatchdogSweepPolicyRule {
         has_project_scope: false,
         include_ticket_holders: true,
@@ -117,9 +117,20 @@ const WATCHDOG_SWEEP_PHASE_POLICY_TABLE: &[WatchdogSweepPolicyRule] = &[
     },
 ];
 
+/// Cold policy table injected into `s7_watchdog_sweep` via `&S7WatchdogSweepPolicyTable`.
+#[derive(Debug, Clone, Copy)]
+pub struct S7WatchdogSweepPolicyTable {
+    pub phase_rules: &'static [WatchdogSweepPolicyRule],
+}
+
+pub const DEFAULT_S7_WATCHDOG_SWEEP_POLICY_TABLE: S7WatchdogSweepPolicyTable =
+    S7WatchdogSweepPolicyTable {
+        phase_rules: WATCHDOG_SWEEP_PHASE_POLICY_TABLE,
+    };
+
 /// Step 1 (`s7_watchdog_sweep`): validates non-empty sweep identity and optional project scope.
 fn validate_watchdog_sweep_scope(
-    _: &(),
+    _policy: &S7WatchdogSweepPolicyTable,
     req: WatchdogSweepRequest,
 ) -> Result<ValidatedWatchdogSweepScope, String> {
     let project = ProjectScopeId::parse_optional(req.project_id.as_deref());
@@ -132,13 +143,13 @@ fn validate_watchdog_sweep_scope(
 }
 
 /// Step 2 (`s7_watchdog_sweep`): selects the ordered 5-phase anomaly sweep plan via
-/// `WATCHDOG_SWEEP_PHASE_POLICY_TABLE` (`appsdk_table_engine::find_rule`).
+/// `policy.phase_rules` (`appsdk_table_engine::find_rule`).
 fn plan_anomaly_sweep_phases(
-    _: &(),
+    policy: &S7WatchdogSweepPolicyTable,
     validated: ValidatedWatchdogSweepScope,
 ) -> Result<AdmittedWatchdogSweep, String> {
     let has_project_scope = validated.sweep.project().is_some();
-    let rule = appsdk_table_engine::find_rule(WATCHDOG_SWEEP_PHASE_POLICY_TABLE, |r| {
+    let rule = appsdk_table_engine::find_rule(policy.phase_rules, |r| {
         r.has_project_scope == has_project_scope
             && r.include_ticket_holders == validated.include_ticket_holders
     })
@@ -176,7 +187,8 @@ fn plan_anomaly_sweep_phases(
 
 /// Single authoritative S7 watchdog 5-phase sweep planner chip.
 #[compile_chips(typed)]
-pub fn s7_watchdog_sweep() -> impl CompositeChip<(), WatchdogSweepRequest, AdmittedWatchdogSweep> {
+pub fn s7_watchdog_sweep(
+) -> impl CompositeChip<S7WatchdogSweepPolicyTable, WatchdogSweepRequest, AdmittedWatchdogSweep> {
     StaticChain::bind_chips(
         "S7WatchdogSweep",
         "watchdog_sweep_request",
@@ -236,7 +248,7 @@ pub struct ValidatedPatrolEventInput {
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum PatrolTriggerKind {
+pub enum PatrolTriggerKind {
     Disabled,
     NoNewEvents,
     Silenced,
@@ -244,7 +256,7 @@ enum PatrolTriggerKind {
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum PatrolIngestDisposition {
+pub enum PatrolIngestDisposition {
     SkipDisabled,
     MergeUnchanged,
     QueueRecoveryOk,
@@ -253,14 +265,14 @@ enum PatrolIngestDisposition {
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-struct PatrolIngestDispositionRule {
-    trigger: PatrolTriggerKind,
-    is_recovery_ok: Option<bool>,
-    disposition: PatrolIngestDisposition,
+pub struct PatrolIngestDispositionRule {
+    pub trigger: PatrolTriggerKind,
+    pub is_recovery_ok: Option<bool>,
+    pub disposition: PatrolIngestDisposition,
 }
 
 // @table:decisions module=s7_patrol_telemetry object=PatrolIngestDisposition
-const PATROL_INGEST_DISPOSITION_TABLE: &[PatrolIngestDispositionRule] = &[
+pub const PATROL_INGEST_DISPOSITION_TABLE: &[PatrolIngestDispositionRule] = &[
     PatrolIngestDispositionRule {
         trigger: PatrolTriggerKind::Disabled,
         is_recovery_ok: None,
@@ -293,10 +305,25 @@ const PATROL_INGEST_DISPOSITION_TABLE: &[PatrolIngestDispositionRule] = &[
     },
 ];
 
+/// Cold policy table injected into `s7_patrol_ingest` via `&S7PatrolIngestPolicyTable`.
+#[derive(Debug, Clone, Copy)]
+pub struct S7PatrolIngestPolicyTable {
+    pub summary_max_chars: usize,
+    pub require_token_when_enabled: bool,
+    pub disposition_rules: &'static [PatrolIngestDispositionRule],
+}
+
+pub const DEFAULT_S7_PATROL_INGEST_POLICY_TABLE: S7PatrolIngestPolicyTable =
+    S7PatrolIngestPolicyTable {
+        summary_max_chars: 1200,
+        require_token_when_enabled: true,
+        disposition_rules: PATROL_INGEST_DISPOSITION_TABLE,
+    };
+
 /// Step 1 (`s7_patrol_ingest`): validates source registration, `X-Patrol-Token`, and normalizes
 /// incoming event fields (`dedup_key`, `status`, `severity`, `summary`, `fingerprint`).
 fn validate_patrol_event_input(
-    _: &(),
+    policy: &S7PatrolIngestPolicyTable,
     req: PatrolEventIngestRequest,
 ) -> Result<ValidatedPatrolEventInput, String> {
     let sid = req.payload.source_id.trim();
@@ -311,7 +338,7 @@ fn validate_patrol_event_input(
     if source.source_id.trim() != sid {
         return Err(format!("外部巡检源标识不匹配：{sid}"));
     }
-    if source.enabled {
+    if source.enabled && policy.require_token_when_enabled {
         let provided = req.provided_token.as_deref().map(str::trim).unwrap_or("");
         if provided.is_empty() || provided != source.token {
             return Err(format!("外部巡检源鉴权失败（X-Patrol-Token 无效）：{sid}"));
@@ -331,7 +358,7 @@ fn validate_patrol_event_input(
         .map(str::trim)
         .unwrap_or("")
         .chars()
-        .take(1200)
+        .take(policy.summary_max_chars)
         .collect::<String>();
     let fingerprint = compute_fingerprint(
         incoming_state.as_str(),
@@ -359,9 +386,9 @@ fn validate_patrol_event_input(
 }
 
 /// Step 2 (`s7_patrol_ingest`): evaluates `PatrolEventState` FSM transition, fingerprint diff,
-/// and persisted silence window via `evaluate_patrol_trigger` + `PATROL_INGEST_DISPOSITION_TABLE`.
+/// and persisted silence window via `evaluate_patrol_trigger` + `policy.disposition_rules`.
 fn adjudicate_patrol_silence_and_diff(
-    _: &(),
+    policy: &S7PatrolIngestPolicyTable,
     validated: ValidatedPatrolEventInput,
 ) -> Result<AdmittedPatrolEvent, String> {
     let (next_state, diff_detected) = match validated.existing_event.as_ref() {
@@ -406,7 +433,7 @@ fn adjudicate_patrol_silence_and_diff(
     };
 
     let m_opt = |opt: Option<bool>, actual: bool| opt.map_or(true, |v| v == actual);
-    let rule = appsdk_table_engine::find_rule(PATROL_INGEST_DISPOSITION_TABLE, |r| {
+    let rule = appsdk_table_engine::find_rule(policy.disposition_rules, |r| {
         r.trigger == trigger_kind && m_opt(r.is_recovery_ok, is_recovery_ok)
     })
     .map_err(str::to_string)?
@@ -442,7 +469,8 @@ fn adjudicate_patrol_silence_and_diff(
 
 /// Single authoritative S7 external patrol event ingestion & silence/diff gate chip.
 #[compile_chips(typed)]
-pub fn s7_patrol_ingest() -> impl CompositeChip<(), PatrolEventIngestRequest, AdmittedPatrolEvent> {
+pub fn s7_patrol_ingest(
+) -> impl CompositeChip<S7PatrolIngestPolicyTable, PatrolEventIngestRequest, AdmittedPatrolEvent> {
     StaticChain::bind_chips(
         "S7PatrolIngest",
         "patrol_event_ingest_request",
@@ -531,7 +559,7 @@ mod tests {
     fn watchdog_sweep_validates_scope_and_plans_exact_phase_order() {
         let err = s7_watchdog_sweep()
             .run(
-                &(),
+                &DEFAULT_S7_WATCHDOG_SWEEP_POLICY_TABLE,
                 WatchdogSweepRequest {
                     sweep_id: "   ".into(),
                     project_id: None,
@@ -543,7 +571,7 @@ mod tests {
         assert!(err.contains("sweepId"), "{err}");
 
         let full = s7_watchdog_sweep()
-            .run(&(), WatchdogSweepRequest::default())
+            .run(&DEFAULT_S7_WATCHDOG_SWEEP_POLICY_TABLE, WatchdogSweepRequest::default())
             .unwrap();
         assert_eq!(
             full.phase_plan.phases(),
@@ -560,7 +588,7 @@ mod tests {
 
         let scoped_no_tickets = s7_watchdog_sweep()
             .run(
-                &(),
+                &DEFAULT_S7_WATCHDOG_SWEEP_POLICY_TABLE,
                 WatchdogSweepRequest {
                     sweep_id: "proj-sweep".into(),
                     project_id: Some(" proj-a ".into()),
@@ -582,7 +610,7 @@ mod tests {
     fn patrol_ingest_rejects_unregistered_or_bad_token_and_skips_disabled_source() {
         let missing_sid = s7_patrol_ingest()
             .run(
-                &(),
+                &DEFAULT_S7_PATROL_INGEST_POLICY_TABLE,
                 PatrolEventIngestRequest {
                     source: Some(sample_source(true)),
                     provided_token: Some("secret-patrol-token".into()),
@@ -605,7 +633,7 @@ mod tests {
 
         let unregistered = s7_patrol_ingest()
             .run(
-                &(),
+                &DEFAULT_S7_PATROL_INGEST_POLICY_TABLE,
                 PatrolEventIngestRequest {
                     source: None,
                     provided_token: Some("secret-patrol-token".into()),
@@ -620,7 +648,7 @@ mod tests {
 
         let bad_token = s7_patrol_ingest()
             .run(
-                &(),
+                &DEFAULT_S7_PATROL_INGEST_POLICY_TABLE,
                 PatrolEventIngestRequest {
                     source: Some(sample_source(true)),
                     provided_token: Some("wrong-token".into()),
@@ -635,7 +663,7 @@ mod tests {
 
         let disabled = s7_patrol_ingest()
             .run(
-                &(),
+                &DEFAULT_S7_PATROL_INGEST_POLICY_TABLE,
                 PatrolEventIngestRequest {
                     source: Some(sample_source(false)),
                     provided_token: None,
@@ -655,7 +683,7 @@ mod tests {
     fn patrol_ingest_adjudicates_diff_silence_and_recovery_ok() {
         let ready = s7_patrol_ingest()
             .run(
-                &(),
+                &DEFAULT_S7_PATROL_INGEST_POLICY_TABLE,
                 PatrolEventIngestRequest {
                     source: Some(sample_source(true)),
                     provided_token: Some("secret-patrol-token".into()),
@@ -692,7 +720,7 @@ mod tests {
         // Identical snapshot merges without marking changed or pending
         let unchanged = s7_patrol_ingest()
             .run(
-                &(),
+                &DEFAULT_S7_PATROL_INGEST_POLICY_TABLE,
                 PatrolEventIngestRequest {
                     source: Some(sample_source(true)),
                     provided_token: Some("secret-patrol-token".into()),
@@ -711,7 +739,7 @@ mod tests {
         // Changed alert while silenced queues with retry_after_secs
         let silenced = s7_patrol_ingest()
             .run(
-                &(),
+                &DEFAULT_S7_PATROL_INGEST_POLICY_TABLE,
                 PatrolEventIngestRequest {
                     source: Some(sample_source(true)),
                     provided_token: Some("secret-patrol-token".into()),
@@ -735,7 +763,7 @@ mod tests {
         // Recovery ("resolved" -> "ok") queues as QueueRecoveryOk even inside silence
         let recovery = s7_patrol_ingest()
             .run(
-                &(),
+                &DEFAULT_S7_PATROL_INGEST_POLICY_TABLE,
                 PatrolEventIngestRequest {
                     source: Some(sample_source(true)),
                     provided_token: Some("secret-patrol-token".into()),

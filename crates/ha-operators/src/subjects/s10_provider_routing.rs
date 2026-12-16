@@ -1133,23 +1133,17 @@ pub struct ProviderCongestionGateRequest {
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct NormalizedCongestionGateFacts {
-    pub cooldown_active: bool,
-    pub cooldown_wait_ms: u64,
-    pub slot_exhausted: bool,
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum AdmittedProviderCongestionGate {
     Admit,
     WaitCooldown { wait_ms: u64 },
     WaitInflightSlot,
 }
 
-fn normalize_congestion_gate_facts(
-    _ctx: &(),
+/// Table-driven S10 congestion admission & AIMD slot gate lookup (demoted from empty-cold-slot shell).
+pub fn evaluate_provider_congestion_gate_with_table(
+    table: &[ProviderCongestionGateRule],
     req: ProviderCongestionGateRequest,
-) -> Result<NormalizedCongestionGateFacts, String> {
+) -> Result<AdmittedProviderCongestionGate, String> {
     let cooldown_active = req.congestion.cooldown_until_ms > req.now_ms;
     let cooldown_wait_ms = req
         .congestion
@@ -1158,59 +1152,33 @@ fn normalize_congestion_gate_facts(
         .saturating_add(req.stagger_ms);
     let slot_exhausted =
         req.congestion.max_inflight_cap > 0 && req.inflight >= req.congestion.max_inflight_cap;
-    Ok(NormalizedCongestionGateFacts {
-        cooldown_active,
-        cooldown_wait_ms,
-        slot_exhausted,
-    })
-}
-
-fn adjudicate_congestion_gate_decision(
-    _ctx: &(),
-    facts: NormalizedCongestionGateFacts,
-) -> Result<AdmittedProviderCongestionGate, String> {
-    let row = appsdk_table_engine::find_rule(PROVIDER_CONGESTION_GATE_TABLE, |r| {
-        r.cooldown_active.map_or(true, |c| c == facts.cooldown_active)
-            && r.slot_exhausted.map_or(true, |s| s == facts.slot_exhausted)
+    let row = appsdk_table_engine::find_rule(table, |r| {
+        r.cooldown_active.map_or(true, |c| c == cooldown_active)
+            && r.slot_exhausted.map_or(true, |s| s == slot_exhausted)
     })
     .map_err(|code| format!("PROVIDER_CONGESTION_GATE_TABLE conflict: {code}"))?
-    .ok_or_else(|| format!("PROVIDER_CONGESTION_GATE_TABLE missing rule for {facts:?}"))?;
+    .ok_or_else(|| {
+        format!(
+            "PROVIDER_CONGESTION_GATE_TABLE missing rule for (cooldown_active={cooldown_active}, slot_exhausted={slot_exhausted})"
+        )
+    })?;
     Ok(match row.action {
         ProviderCongestionGateAction::Admit => AdmittedProviderCongestionGate::Admit,
-        ProviderCongestionGateAction::WaitCooldown => AdmittedProviderCongestionGate::WaitCooldown {
-            wait_ms: facts.cooldown_wait_ms,
-        },
+        ProviderCongestionGateAction::WaitCooldown => {
+            AdmittedProviderCongestionGate::WaitCooldown {
+                wait_ms: cooldown_wait_ms,
+            }
+        }
         ProviderCongestionGateAction::WaitInflightSlot => {
             AdmittedProviderCongestionGate::WaitInflightSlot
         }
     })
 }
 
-/// Pure compile-time-typed S10 congestion admission & AIMD slot gate chip.
-#[compile_chips(typed)]
-pub fn s10_provider_congestion_admit(
-) -> impl CompositeChip<(), ProviderCongestionGateRequest, AdmittedProviderCongestionGate> {
-    StaticChain::bind_chips(
-        "S10ProviderCongestionAdmit",
-        "provider_congestion_gate_request",
-        "admitted_provider_congestion_gate",
-        [
-            Chip::new(
-                "NormalizeCongestionGateFacts",
-                "provider_congestion_gate_request",
-                "normalized_congestion_gate_facts",
-                Effect::Pure,
-                normalize_congestion_gate_facts,
-            ),
-            Chip::new(
-                "AdjudicateCongestionGateDecision",
-                "normalized_congestion_gate_facts",
-                "admitted_provider_congestion_gate",
-                Effect::Pure,
-                adjudicate_congestion_gate_decision,
-            ),
-        ],
-    )
+pub fn evaluate_provider_congestion_gate(
+    req: ProviderCongestionGateRequest,
+) -> Result<AdmittedProviderCongestionGate, String> {
+    evaluate_provider_congestion_gate_with_table(PROVIDER_CONGESTION_GATE_TABLE, req)
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -1244,11 +1212,22 @@ pub struct AdmittedProviderCongestionFeedback {
     pub notify_waiters: bool,
 }
 
+/// Cold policy table injected into `s10_provider_congestion_feedback` via `&S10ProviderCongestionPolicyTable`.
+#[derive(Debug, Clone, Copy)]
+pub struct S10ProviderCongestionPolicyTable {
+    pub signal_rules: &'static [ProviderCongestionSignalRule],
+}
+
+pub const DEFAULT_S10_PROVIDER_CONGESTION_POLICY_TABLE: S10ProviderCongestionPolicyTable =
+    S10ProviderCongestionPolicyTable {
+        signal_rules: PROVIDER_CONGESTION_SIGNAL_TABLE,
+    };
+
 fn classify_provider_congestion_signal(
-    _ctx: &(),
+    policy: &S10ProviderCongestionPolicyTable,
     req: ProviderCongestionFeedbackRequest,
 ) -> Result<ClassifiedProviderCongestionSignal, String> {
-    let row = appsdk_table_engine::find_rule(PROVIDER_CONGESTION_SIGNAL_TABLE, |r| {
+    let row = appsdk_table_engine::find_rule(policy.signal_rules, |r| {
         r.is_success == req.is_success
             && r.error_kind.map_or(true, |k| k == req.error_kind)
     })
@@ -1272,7 +1251,7 @@ fn classify_provider_congestion_signal(
 }
 
 fn transition_provider_congestion_and_delay(
-    _ctx: &(),
+    _policy: &S10ProviderCongestionPolicyTable,
     classified: ClassifiedProviderCongestionSignal,
 ) -> Result<AdmittedProviderCongestionFeedback, String> {
     let next_state = evaluate_provider_congestion_transition(
@@ -1306,7 +1285,11 @@ fn transition_provider_congestion_and_delay(
 /// Pure compile-time-typed S10 congestion feedback & backoff-delay chip.
 #[compile_chips(typed)]
 pub fn s10_provider_congestion_feedback(
-) -> impl CompositeChip<(), ProviderCongestionFeedbackRequest, AdmittedProviderCongestionFeedback>
+) -> impl CompositeChip<
+    S10ProviderCongestionPolicyTable,
+    ProviderCongestionFeedbackRequest,
+    AdmittedProviderCongestionFeedback,
+>
 {
     StaticChain::bind_chips(
         "S10ProviderCongestionFeedback",
@@ -1332,13 +1315,6 @@ pub fn s10_provider_congestion_feedback(
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub struct NormalizedSingleTurnEndpoint {
-    pub base_url: String,
-    pub agy_marker: Option<(String, Option<String>)>,
-    pub has_http_scheme: bool,
-}
-
-#[derive(Debug, Clone, PartialEq, Eq)]
 pub enum SingleTurnTransportRoute {
     AgyCli {
         prompt_mode: String,
@@ -1351,7 +1327,7 @@ pub enum SingleTurnTransportRoute {
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum SingleTurnTransportKind {
+pub enum SingleTurnTransportKind {
     AgyCli,
     HttpCodec,
     RejectInvalidEndpoint,
@@ -1361,7 +1337,7 @@ enum SingleTurnTransportKind {
 pub struct SingleTurnTransportRule {
     pub is_agy_marker: bool,
     pub has_http_scheme: Option<bool>,
-    kind: SingleTurnTransportKind,
+    pub kind: SingleTurnTransportKind,
 }
 
 // @table:decisions object=SingleTurnTransport module=s10_provider_routing
@@ -1383,35 +1359,25 @@ pub const SINGLE_TURN_TRANSPORT_TABLE: &[SingleTurnTransportRule] = &[
     },
 ];
 
-fn normalize_single_turn_endpoint(
-    _ctx: &(),
-    raw_base_url: String,
-) -> Result<NormalizedSingleTurnEndpoint, String> {
-    let trimmed = raw_base_url.trim().to_string();
-    let agy_marker = crate::stream_fold_op::parse_agy_endpoint_marker(&trimmed);
-    let has_http_scheme = trimmed.starts_with("http://") || trimmed.starts_with("https://");
-    Ok(NormalizedSingleTurnEndpoint {
-        base_url: trimmed,
-        agy_marker,
-        has_http_scheme,
-    })
-}
-
-fn adjudicate_single_turn_transport(
-    _ctx: &(),
-    norm: NormalizedSingleTurnEndpoint,
+/// Table-driven single-turn transport lookup (`agy://` vs HTTP codec vs invalid scheme; borrows `&str` without cloning `base_url`).
+pub fn resolve_single_turn_transport_with_table(
+    table: &[SingleTurnTransportRule],
+    raw_base_url: &str,
 ) -> Result<SingleTurnTransportRoute, String> {
-    let is_agy_marker = norm.agy_marker.is_some();
+    let trimmed = raw_base_url.trim();
+    let agy_marker = crate::stream_fold_op::parse_agy_endpoint_marker(trimmed);
+    let has_http_scheme = trimmed.starts_with("http://") || trimmed.starts_with("https://");
+    let is_agy_marker = agy_marker.is_some();
     let m = |opt: Option<bool>, actual: bool| opt.is_none_or(|v| v == actual);
-    let rule = appsdk_table_engine::find_rule(SINGLE_TURN_TRANSPORT_TABLE, |r| {
-        r.is_agy_marker == is_agy_marker && m(r.has_http_scheme, norm.has_http_scheme)
+    let rule = appsdk_table_engine::find_rule(table, |r| {
+        r.is_agy_marker == is_agy_marker && m(r.has_http_scheme, has_http_scheme)
     })
     .map_err(|code| format!("SINGLE_TURN_TRANSPORT_TABLE conflict: {code}"))?
     .ok_or_else(|| "SINGLE_TURN_TRANSPORT_TABLE missing rule".to_string())?;
 
     Ok(match rule.kind {
         SingleTurnTransportKind::AgyCli => {
-            let (prompt_mode, effort) = norm.agy_marker.expect("is_agy_marker guarantees Some");
+            let (prompt_mode, effort) = agy_marker.expect("is_agy_marker guarantees Some");
             SingleTurnTransportRoute::AgyCli {
                 prompt_mode,
                 effort,
@@ -1419,10 +1385,10 @@ fn adjudicate_single_turn_transport(
         }
         SingleTurnTransportKind::HttpCodec => SingleTurnTransportRoute::HttpCodec,
         SingleTurnTransportKind::RejectInvalidEndpoint => {
-            let shown = if norm.base_url.is_empty() {
+            let shown = if trimmed.is_empty() {
                 "<empty>"
             } else {
-                norm.base_url.as_str()
+                trimmed
             };
             SingleTurnTransportRoute::RejectInvalidEndpoint {
                 reason: format!("Provider baseUrl 无效或缺少协议前缀: {shown}"),
@@ -1431,31 +1397,8 @@ fn adjudicate_single_turn_transport(
     })
 }
 
-/// Pure compile-time-typed S10 single-turn transport routing chip (`agy://` vs HTTP codec vs invalid scheme).
-#[compile_chips(typed)]
-pub fn s10_single_turn_transport(
-) -> impl CompositeChip<(), String, SingleTurnTransportRoute> {
-    StaticChain::bind_chips(
-        "S10SingleTurnTransport",
-        "single_turn_base_url",
-        "single_turn_transport_route",
-        [
-            Chip::new(
-                "NormalizeSingleTurnEndpoint",
-                "single_turn_base_url",
-                "normalized_single_turn_endpoint",
-                Effect::Pure,
-                normalize_single_turn_endpoint,
-            ),
-            Chip::new(
-                "AdjudicateSingleTurnTransport",
-                "normalized_single_turn_endpoint",
-                "single_turn_transport_route",
-                Effect::Pure,
-                adjudicate_single_turn_transport,
-            ),
-        ],
-    )
+pub fn resolve_single_turn_transport(raw_base_url: &str) -> Result<SingleTurnTransportRoute, String> {
+    resolve_single_turn_transport_with_table(SINGLE_TURN_TRANSPORT_TABLE, raw_base_url)
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -1499,19 +1442,13 @@ pub const PRIMARY_TURN_ENTRY_POLICY_TABLE: &[PrimaryTurnEntryRule] = &[
     },
 ];
 
-fn validate_primary_turn_entry_request(
-    _ctx: &(),
-    req: PrimaryTurnEntryRequest,
-) -> Result<PrimaryTurnEntryRequest, String> {
-    Ok(req)
-}
-
-fn adjudicate_primary_turn_entry(
-    _ctx: &(),
+/// Table-driven primary-first turn entry policy lookup (demoted from single-lookup empty-cold-slot shell).
+pub fn evaluate_primary_turn_entry_with_table(
+    table: &[PrimaryTurnEntryRule],
     req: PrimaryTurnEntryRequest,
 ) -> Result<PrimaryTurnEntryAction, String> {
     let m = |opt: Option<bool>, actual: bool| opt.is_none_or(|v| v == actual);
-    let rule = appsdk_table_engine::find_rule(PRIMARY_TURN_ENTRY_POLICY_TABLE, |r| {
+    let rule = appsdk_table_engine::find_rule(table, |r| {
         r.primary_resolved_ok == req.primary_resolved_ok
             && m(r.is_design_pinned, req.is_design_pinned)
     })
@@ -1520,31 +1457,10 @@ fn adjudicate_primary_turn_entry(
     Ok(rule.action)
 }
 
-/// Pure compile-time-typed S10 primary-first turn entry policy chip.
-#[compile_chips(typed)]
-pub fn s10_primary_turn_entry_policy(
-) -> impl CompositeChip<(), PrimaryTurnEntryRequest, PrimaryTurnEntryAction> {
-    StaticChain::bind_chips(
-        "S10PrimaryTurnEntryPolicy",
-        "primary_turn_entry_request",
-        "primary_turn_entry_action",
-        [
-            Chip::new(
-                "ValidatePrimaryTurnEntryRequest",
-                "primary_turn_entry_request",
-                "validated_primary_turn_entry_request",
-                Effect::Pure,
-                validate_primary_turn_entry_request,
-            ),
-            Chip::new(
-                "AdjudicatePrimaryTurnEntry",
-                "validated_primary_turn_entry_request",
-                "primary_turn_entry_action",
-                Effect::Pure,
-                adjudicate_primary_turn_entry,
-            ),
-        ],
-    )
+pub fn evaluate_primary_turn_entry_policy(
+    req: PrimaryTurnEntryRequest,
+) -> Result<PrimaryTurnEntryAction, String> {
+    evaluate_primary_turn_entry_with_table(PRIMARY_TURN_ENTRY_POLICY_TABLE, req)
 }
 
 #[cfg(test)]
@@ -1982,7 +1898,6 @@ mod tests {
     #[test]
     fn provider_congestion_tables_and_chips_are_exhaustive_and_compact() {
         assert!(core::mem::size_of::<ProviderCongestionGateRequest>() <= 96);
-        assert!(core::mem::size_of::<NormalizedCongestionGateFacts>() <= 96);
         assert!(core::mem::size_of::<AdmittedProviderCongestionGate>() <= 96);
         assert!(core::mem::size_of::<ProviderCongestionFeedbackRequest>() <= 96);
         assert!(core::mem::size_of::<ClassifiedProviderCongestionSignal>() <= 96);
@@ -1991,9 +1906,7 @@ mod tests {
         // Gate table: all 4 combinations of (cooldown_active, slot_exhausted)
         for cooldown_active in [false, true] {
             for slot_exhausted in [false, true] {
-                let d = s10_provider_congestion_admit()
-                    .run(
-                        &(),
+                let d = evaluate_provider_congestion_gate(
                         ProviderCongestionGateRequest {
                             congestion: ProviderCongestionState {
                                 level: if cooldown_active || slot_exhausted { 2 } else { 0 },
@@ -2034,7 +1947,7 @@ mod tests {
         for kind in all_kinds {
             let out = s10_provider_congestion_feedback()
                 .run(
-                    &(),
+                    &DEFAULT_S10_PROVIDER_CONGESTION_POLICY_TABLE,
                     ProviderCongestionFeedbackRequest {
                         prev_state: ProviderCongestionState::default(),
                         is_success: false,
@@ -2059,7 +1972,7 @@ mod tests {
         }
         let recover = s10_provider_congestion_feedback()
             .run(
-                &(),
+                &DEFAULT_S10_PROVIDER_CONGESTION_POLICY_TABLE,
                 ProviderCongestionFeedbackRequest {
                     prev_state: ProviderCongestionState {
                         level: 1,
@@ -2082,84 +1995,60 @@ mod tests {
 
     #[test]
     fn s10_single_turn_transport_and_primary_entry_policy_cover_all_routes() {
-        let transport = s10_single_turn_transport();
         assert_eq!(
-            transport
-                .run(&(), "agy://native?effort=medium".to_string())
-                .unwrap(),
+            resolve_single_turn_transport("agy://native?effort=medium").unwrap(),
             SingleTurnTransportRoute::AgyCli {
                 prompt_mode: "native".to_string(),
                 effort: Some("medium".to_string()),
             }
         );
         assert_eq!(
-            transport
-                .run(&(), "http://127.0.0.1:4444".to_string())
-                .unwrap(),
+            resolve_single_turn_transport("http://127.0.0.1:4444").unwrap(),
             SingleTurnTransportRoute::HttpCodec
         );
         assert_eq!(
-            transport
-                .run(&(), "https://chatgpt.com/backend-api".to_string())
-                .unwrap(),
+            resolve_single_turn_transport("https://chatgpt.com/backend-api").unwrap(),
             SingleTurnTransportRoute::HttpCodec
         );
         assert!(matches!(
-            transport.run(&(), "ftp://bad.example".to_string()).unwrap(),
+            resolve_single_turn_transport("ftp://bad.example").unwrap(),
             SingleTurnTransportRoute::RejectInvalidEndpoint { .. }
         ));
         assert!(matches!(
-            transport.run(&(), "   ".to_string()).unwrap(),
+            resolve_single_turn_transport("   ").unwrap(),
             SingleTurnTransportRoute::RejectInvalidEndpoint { .. }
         ));
 
-        let entry = s10_primary_turn_entry_policy();
         assert_eq!(
-            entry
-                .run(
-                    &(),
-                    PrimaryTurnEntryRequest {
-                        primary_resolved_ok: true,
-                        is_design_pinned: false,
-                    },
-                )
-                .unwrap(),
+            evaluate_primary_turn_entry_policy(PrimaryTurnEntryRequest {
+                primary_resolved_ok: true,
+                is_design_pinned: false,
+            })
+            .unwrap(),
             PrimaryTurnEntryAction::UseResolvedPrimary
         );
         assert_eq!(
-            entry
-                .run(
-                    &(),
-                    PrimaryTurnEntryRequest {
-                        primary_resolved_ok: true,
-                        is_design_pinned: true,
-                    },
-                )
-                .unwrap(),
+            evaluate_primary_turn_entry_policy(PrimaryTurnEntryRequest {
+                primary_resolved_ok: true,
+                is_design_pinned: true,
+            })
+            .unwrap(),
             PrimaryTurnEntryAction::UseResolvedPrimary
         );
         assert_eq!(
-            entry
-                .run(
-                    &(),
-                    PrimaryTurnEntryRequest {
-                        primary_resolved_ok: false,
-                        is_design_pinned: false,
-                    },
-                )
-                .unwrap(),
+            evaluate_primary_turn_entry_policy(PrimaryTurnEntryRequest {
+                primary_resolved_ok: false,
+                is_design_pinned: false,
+            })
+            .unwrap(),
             PrimaryTurnEntryAction::FallbackOnPrimaryUnavailable
         );
         assert_eq!(
-            entry
-                .run(
-                    &(),
-                    PrimaryTurnEntryRequest {
-                        primary_resolved_ok: false,
-                        is_design_pinned: true,
-                    },
-                )
-                .unwrap(),
+            evaluate_primary_turn_entry_policy(PrimaryTurnEntryRequest {
+                primary_resolved_ok: false,
+                is_design_pinned: true,
+            })
+            .unwrap(),
             PrimaryTurnEntryAction::FailDesignPinnedUnavailable
         );
     }
