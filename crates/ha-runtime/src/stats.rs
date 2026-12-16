@@ -412,21 +412,22 @@ impl KernelRuntime {
         let text = String::from_utf8_lossy(&buf[..valid_end]);
 
         if can_append {
-            let mut vec = (*cache.records).clone();
             let mut earliest = cache.earliest_ms;
-            for line in text.lines() {
-                if let Ok(rec) = serde_json::from_str::<UsageLedgerRecord>(line) {
-                    if rec.ts_ms < earliest {
-                        earliest = rec.ts_ms;
+            {
+                let vec = std::sync::Arc::make_mut(&mut cache.records);
+                for line in text.lines() {
+                    if let Ok(rec) = serde_json::from_str::<UsageLedgerRecord>(line) {
+                        if rec.ts_ms < earliest {
+                            earliest = rec.ts_ms;
+                        }
+                        vec.push(rec);
                     }
-                    vec.push(rec);
                 }
             }
-            let arc = std::sync::Arc::new(vec);
+            let arc = std::sync::Arc::clone(&cache.records);
             cache.file_len = consumed_len;
             cache.head_hash = head_hash;
             cache.earliest_ms = earliest;
-            cache.records = std::sync::Arc::clone(&arc);
             (arc, earliest)
         } else {
             let mut vec = Vec::new();

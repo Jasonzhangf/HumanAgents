@@ -1052,7 +1052,6 @@ impl KernelRuntime {
                 .ok_or_else(|| KernelError::UnknownTask(task_id.to_owned()))?;
             self.cache_task_snapshot(task_id, current);
         }
-        let _ = self.waive_failed_depends_on(task_id, corrected_directive);
         self.ensure_delivery_queued(task_id)?;
         self.get_task(task_id).ok_or_else(|| KernelError::UnknownTask(task_id.to_owned()))
     }

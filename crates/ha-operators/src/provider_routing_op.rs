@@ -47,6 +47,15 @@ pub const DISPATCH_PURPOSE_ROUTING_TABLE: &[DispatchPurposeRouteRow] = &[
 /// Maps a task snapshot to its canonical role routing key (`task_review`,
 /// `memory_review`, `worker`, `auditor`, `ceo`, `explicit`, `implicit`, `memory`, or `patrol`).
 pub fn role_routing_key_for_task(snap: &TaskSnapshot) -> &'static str {
+    role_routing_key_for_task_with_subagent(snap, true)
+}
+
+/// Shared role-routing key mapper with optional `subagent_role` precedence (`false` preserves
+/// fallback routing lookup over `dispatch_purpose` + `ConsoleAgentRole` without duplicating tables).
+pub fn role_routing_key_for_task_with_subagent(
+    snap: &TaskSnapshot,
+    include_subagent: bool,
+) -> &'static str {
     if let Some(dp) = snap.dispatch_purpose.as_ref() {
         if let Some(rk) = crate::table_rows::select(DISPATCH_PURPOSE_ROUTING_TABLE, |r| r.purpose_kind == dp.kind)
             .and_then(|r| r.role_routing_key)
@@ -54,12 +63,14 @@ pub fn role_routing_key_for_task(snap: &TaskSnapshot) -> &'static str {
             return rk;
         }
     }
-    if let Some(sub) = snap.subagent_role {
-        return match sub {
-            SubagentRole::Reviewer => "task_review",
-            SubagentRole::Worker => "worker",
-            SubagentRole::Auditor => "auditor",
-        };
+    if include_subagent {
+        if let Some(sub) = snap.subagent_role {
+            return match sub {
+                SubagentRole::Reviewer => "task_review",
+                SubagentRole::Worker => "worker",
+                SubagentRole::Auditor => "auditor",
+            };
+        }
     }
     let owner = crate::fsm::effective_execution_holder(snap);
     match ConsoleAgentRole::from_agent_key(owner) {
@@ -200,68 +211,11 @@ pub fn resolve_effective_thinking_effort(
     default_thinking_effort_for_role(role_key).map(ToString::to_string)
 }
 
-/// 1:1 mapping of canonical thinking effort to OpenAI / Codex Responses API `reasoning.effort`.
-/// Returns `None` for non-GPT/non-reasoning HTTP models (e.g. DeepSeek/GLM/Qwen) so upstream never 400s.
-pub fn map_responses_reasoning_effort(
-    protocol: ha_types::ProviderProtocol,
-    model: &str,
-    effort: &str,
-) -> Option<&'static str> {
-    let norm = normalize_thinking_effort(Some(effort))?;
-    if norm == "off" {
-        return None;
-    }
-    let lower = model.trim().to_ascii_lowercase();
-    let is_codex_proto = protocol == ha_types::ProviderProtocol::CodexResponses;
-    let is_gpt_or_o = lower.contains("gpt-")
-        || lower.contains("codex")
-        || lower.starts_with("o1")
-        || lower.starts_with("o3")
-        || lower.starts_with("o4")
-        || lower.contains("/o1")
-        || lower.contains("/o3")
-        || lower.contains("/o4")
-        || lower.contains(".o1")
-        || lower.contains(".o3")
-        || lower.contains(".o4");
-    if !is_codex_proto && !is_gpt_or_o {
-        return None;
-    }
-    let supports_xhigh = is_codex_proto
-        || lower.contains("codex")
-        || lower.contains("gpt-6")
-        || lower.contains("gpt-5.2")
-        || lower.contains("gpt-5.3")
-        || lower.contains("gpt-5.4");
-    match norm {
-        "low" => Some("low"),
-        "medium" => Some("medium"),
-        "high" => Some("high"),
-        "xhigh" | "max" => Some(if supports_xhigh { "xhigh" } else { "high" }),
-        _ => None,
-    }
-}
-
 /// 1:1 mapping of canonical thinking effort to AGY CLI `--effort` (`low|medium|high|xhigh|max`).
 pub fn map_agy_thinking_effort(effort: &str) -> Option<&'static str> {
     match normalize_thinking_effort(Some(effort))? {
         "off" => None,
         other => Some(other),
-    }
-}
-
-/// Maps canonical thinking effort to Anthropic Claude `thinking.budget_tokens`.
-pub fn map_anthropic_thinking_budget(model: &str, effort: &str) -> Option<u64> {
-    if !model.trim().to_ascii_lowercase().contains("claude") {
-        return None;
-    }
-    match normalize_thinking_effort(Some(effort))? {
-        "low" => Some(2_048),
-        "medium" => Some(8_192),
-        "high" => Some(16_384),
-        "xhigh" => Some(32_768),
-        "max" => Some(65_536),
-        _ => None,
     }
 }
 
@@ -309,29 +263,6 @@ mod tests {
         };
         assert_eq!(resolve_effective_thinking_effort("reviewer", Some(&role_off), &agy_entry), None);
 
-        // 1:1 Responses / Codex mapping.
-        use ha_types::ProviderProtocol;
-        assert_eq!(
-            map_responses_reasoning_effort(ProviderProtocol::CodexResponses, "gpt-6.2-sol", "medium"),
-            Some("medium")
-        );
-        assert_eq!(
-            map_responses_reasoning_effort(ProviderProtocol::CodexResponses, "gpt-6.2-sol", "xhigh"),
-            Some("xhigh")
-        );
-        assert_eq!(
-            map_responses_reasoning_effort(ProviderProtocol::Responses, "gpt-5.4", "high"),
-            Some("high")
-        );
-        assert_eq!(
-            map_responses_reasoning_effort(ProviderProtocol::Responses, "o3-mini", "xhigh"),
-            Some("high")
-        );
-        assert_eq!(
-            map_responses_reasoning_effort(ProviderProtocol::Responses, "deepseek-v4.1-flash", "high"),
-            None
-        );
-
         // 1:1 AGY mapping.
         assert_eq!(map_agy_thinking_effort("low"), Some("low"));
         assert_eq!(map_agy_thinking_effort("medium"), Some("medium"));
@@ -339,10 +270,6 @@ mod tests {
         assert_eq!(map_agy_thinking_effort("xhigh"), Some("xhigh"));
         assert_eq!(map_agy_thinking_effort("max"), Some("max"));
         assert_eq!(map_agy_thinking_effort("off"), None);
-
-        // Anthropic Claude budget mapping.
-        assert_eq!(map_anthropic_thinking_budget("claude-sonnet-4", "medium"), Some(8_192));
-        assert_eq!(map_anthropic_thinking_budget("deepseek-v4.1-flash", "medium"), None);
     }
 
     #[test]

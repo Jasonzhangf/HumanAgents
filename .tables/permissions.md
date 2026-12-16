@@ -129,7 +129,6 @@ source_paths:
 | human | http_ui | task.checkpoint_edit | allow | ckpt_id_required | crates/ha-server/src/routes/resource_op.rs:1 |
 | human | http_ui | task.checkpoint_remove | allow | ckpt_id_required | crates/ha-server/src/routes/resource_op.rs:1 |
 | human | http_ui | ticket.triage | allow | ticket_fsm_gate | crates/ha-server/src/routes/resource_op.rs:1 |
-| human | http_ui | ticket.start_progress | allow | ticket_fsm_gate | crates/ha-server/src/routes/resource_op.rs:1 |
 | human | http_ui | ticket.update | allow | ticket_fsm_gate | crates/ha-server/src/routes/resource_op.rs:1 |
 | human | http_ui | ticket.resolve | allow | ticket_fsm_gate | crates/ha-server/src/routes/resource_op.rs:1 |
 | human | http_ui | ticket.reject | allow | ticket_fsm_gate | crates/ha-server/src/routes/resource_op.rs:1 |
@@ -146,7 +145,6 @@ source_paths:
 | human | http_ui | design.continue | allow | design_fsm_gate | crates/ha-server/src/routes/resource_op.rs:1 |
 | human | http_ui | design.interject | allow | design_fsm_gate | crates/ha-server/src/routes/resource_op.rs:1 |
 | human | http_ui | design.delete | allow | design_fsm_gate | crates/ha-server/src/routes/resource_op.rs:1 |
-| human | http_ui | design.deliver_ticket | allow | design_fsm_gate | crates/ha-server/src/routes/resource_op.rs:1 |
 | human | http_ui | design.deliver_bug | allow | kind_required | crates/ha-server/src/routes/resource_op.rs:1 |
 | human | http_ui | design.update_participants | allow | non_running_design_only | crates/ha-server/src/routes/resource_op.rs:1 |
 | human | http_ui | memory.approve | allow | human_only_law | crates/ha-server/src/routes/resource_op.rs:1 |
@@ -164,7 +162,6 @@ source_paths:
 | human | http_ui | project.audit_dead_upstream | allow | human_ui_only | crates/ha-server/src/routes/resource_op.rs:1 |
 | human | http_ui | project.swarm_post | allow | human_ui_only | crates/ha-server/src/routes/resource_op.rs:1 |
 | human | http_ui | project.pause | allow | human_ui_only | crates/ha-server/src/routes/resource_op.rs:1 |
-| human | http_ui | project.concurrency | allow | human_ui_only | crates/ha-server/src/routes/resource_op.rs:1 |
 | human | http_ui | agent.pause | allow | human_ui_only | crates/ha-server/src/routes/resource_op.rs:1 |
 | human | http_ui | agent.runtime | allow | human_ui_only | crates/ha-server/src/routes/resource_op.rs:1 |
 | human | http_ui | agent.add_path | allow | path_required | crates/ha-server/src/routes/resource_op.rs:1 |

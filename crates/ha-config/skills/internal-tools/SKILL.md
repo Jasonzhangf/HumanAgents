@@ -67,15 +67,15 @@ task.inspect({ "taskId": "task-3a671dcb" })
 #### 案例 B：子任务长时间无回执（`idleSeconds` 持续增长）
 ```json
 // 1. 观测父任务或具体子任务，确认是否真卡住还是正在跑大命令
-task.inspect({ "taskId": "task-d060aec7" })
+swarm.read({ "taskId": "task-d060aec7" })
 ```
 根据 `liveObservation` 决策：
 - `isActivelyRunning: true` 且 `recentSteps` 刚发起构建/测试且 `idleSeconds < 300`：正常执行中，继续等待即可。
-- `isActivelyRunning: true` 但反复失败或偏航：直接纠偏转向：
+- `isActivelyRunning: true` 但反复失败或偏航：直接发消息纠偏转向：
   ```json
-  task.steer({ "taskId": "task-d060aec7", "directive": "不要重跑全量测试，只验证当前修改文件并立即交回结论" })
+  swarm.send({ "taskId": "task-d060aec7", "deliveryMode": "steer", "message": "不要重跑全量测试，只验证当前修改文件并立即交回结论" })
   ```
-- `isQueued: true` 或已停滞：检查 `children` 是否有上游阻塞；若已无阻塞，直接 `task.resume({ "taskId": "..." })` 或 `task.stop` 后重新派发最小子任务。
+- `isQueued: true` 或已停滞：检查 `children` 是否有上游阻塞；若已无阻塞，直接 `task.resume({ "taskId": "..." })` 或 `task.close` 后重新派发最小子任务。
 
 ## 5. 任务间直转（Steer）与人类排队（Q）边界
 - `Q`（待派发队列）仅供人类在浏览器控制台手动排队编辑使用。

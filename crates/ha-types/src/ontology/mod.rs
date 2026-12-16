@@ -20,7 +20,7 @@ pub mod s11_projection;
 pub use s11_projection::*;
 
 use crate::{
-    BugKind, BugStatus, ConsoleAgentRole, DeliveryOutcome, ReviewReceipt, SubagentRole,
+    BugKind, BugStatus, ConsoleAgentRole, DeliveryOutcome, ReviewReceipt,
     TaskAuthorityRole, TaskSnapshot, TaskStatus, TicketRecord, TicketStatus,
 };
 use serde::{Deserialize, Serialize, Serializer};
@@ -698,17 +698,6 @@ pub struct AdmittedCloseTurn {
     pub retain_from_queue: bool,
     pub check_board_lost_wakeup: bool,
     pub post_review_ok_board_message: bool,
-}
-
-impl AdmittedCloseTurn {
-    pub fn subagent_role_label(role: Option<SubagentRole>) -> &'static str {
-        match role {
-            Some(SubagentRole::Worker) => "worker",
-            Some(SubagentRole::Reviewer) => "reviewer",
-            Some(SubagentRole::Auditor) => "auditor",
-            None => "lead",
-        }
-    }
 }
 
 #[cfg(test)]

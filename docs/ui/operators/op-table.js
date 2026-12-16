@@ -394,47 +394,62 @@ export function resolveDesignQueryScope(agent, fallbackProjectId = '') {
   return String(fallbackProjectId || '');
 }
 
+function taskStatusEntry(taskOrStatus) {
+  const st = statusOf(taskOrStatus);
+  return liveSchemaTables.taskStatuses[st] || TASK_STATUS_META[st] || null;
+}
+
+function bugStatusEntry(bugOrStatus) {
+  const st = statusOf(bugOrStatus).toLowerCase();
+  return liveSchemaTables.bugStatuses[st] || BUG_STATUS_META[st] || null;
+}
+
+function ticketStatusEntry(ticketOrStatus) {
+  const st = statusOf(ticketOrStatus).toLowerCase();
+  return liveSchemaTables.ticketStatuses[st] || TICKET_STATUS_META[st] || null;
+}
+
 export function isTaskActiveRun(taskOrStatus) {
-  return Boolean(TASK_STATUS_META[statusOf(taskOrStatus)]?.activeRun);
+  return Boolean(taskStatusEntry(taskOrStatus)?.activeRun);
 }
 
 export function isTaskQueued(taskOrStatus) {
-  return Boolean(TASK_STATUS_META[statusOf(taskOrStatus)]?.queued);
+  return Boolean(taskStatusEntry(taskOrStatus)?.queued);
 }
 
 export function isTaskLive(taskOrStatus) {
-  return Boolean(TASK_STATUS_META[statusOf(taskOrStatus)]?.live);
+  return Boolean(taskStatusEntry(taskOrStatus)?.live);
 }
 
 export function isTaskLiveOrReview(taskOrStatus) {
-  return Boolean(TASK_STATUS_META[statusOf(taskOrStatus)]?.liveOrReview);
+  return Boolean(taskStatusEntry(taskOrStatus)?.liveOrReview);
 }
 
 export function isTaskWaitingOrBlocked(taskOrStatus) {
-  return Boolean(TASK_STATUS_META[statusOf(taskOrStatus)]?.waitingOrBlocked);
+  return Boolean(taskStatusEntry(taskOrStatus)?.waitingOrBlocked);
 }
 
 export function isTaskReopenable(taskOrStatus) {
-  return Boolean(TASK_STATUS_META[statusOf(taskOrStatus)]?.reopenable);
+  return Boolean(taskStatusEntry(taskOrStatus)?.reopenable);
 }
 
 export function canSwitchTaskModel(task) {
   if (!task || task.archived || task.stage === 'closed' || task.runtimeStatus === 'live') return false;
   const op = findOpEntry(task, 'switch_model');
   if (op) return Boolean(op.enabled);
-  return Boolean(TASK_STATUS_META[statusOf(task)]?.modelSwitchable);
+  return Boolean(taskStatusEntry(task)?.modelSwitchable);
 }
 
 export function resolveTaskCardStatusClass(taskOrStatus) {
-  return TASK_STATUS_META[statusOf(taskOrStatus)]?.cardCls || 'idle';
+  return taskStatusEntry(taskOrStatus)?.cardCls || 'idle';
 }
 
 export function isBugClosed(bugOrStatus) {
-  return Boolean(BUG_STATUS_META[statusOf(bugOrStatus)]?.closed);
+  return Boolean(bugStatusEntry(bugOrStatus)?.closed);
 }
 
 export function isBugPending(bugOrStatus) {
-  return Boolean(BUG_STATUS_META[statusOf(bugOrStatus)]?.pending);
+  return Boolean(bugStatusEntry(bugOrStatus)?.pending);
 }
 
 export function isBugDispatchable(bug) {
@@ -443,24 +458,24 @@ export function isBugDispatchable(bug) {
 
 export function resolveBugStatusLabel(bugOrStatus) {
   const st = statusOf(bugOrStatus).toLowerCase();
-  return (liveSchemaTables.bugStatuses[st] || BUG_STATUS_META[st])?.label || st || '待处理';
+  return bugStatusEntry(st)?.label || st || '待处理';
 }
 
 export function isTicketDone(ticketOrStatus) {
-  return Boolean(TICKET_STATUS_META[statusOf(ticketOrStatus)]?.done);
+  return Boolean(ticketStatusEntry(ticketOrStatus)?.done);
 }
 
 export function isTicketFailed(ticketOrStatus) {
-  return Boolean(TICKET_STATUS_META[statusOf(ticketOrStatus)]?.failed);
+  return Boolean(ticketStatusEntry(ticketOrStatus)?.failed);
 }
 
 export function resolveTicketCardClass(ticketOrStatus) {
-  return TICKET_STATUS_META[statusOf(ticketOrStatus)]?.cardCls || 'idle';
+  return ticketStatusEntry(ticketOrStatus)?.cardCls || 'idle';
 }
 
 export function resolveTicketStatusBadge(ticketOrStatus) {
   const st = statusOf(ticketOrStatus).toLowerCase();
-  const row = liveSchemaTables.ticketStatuses[st] || TICKET_STATUS_META[st];
+  const row = ticketStatusEntry(st);
   if (row) return [row.label, row.badgeCls];
   return [st || '待处理', 'track-muted'];
 }

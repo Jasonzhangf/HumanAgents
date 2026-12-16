@@ -1063,11 +1063,6 @@ pub const HTTP_UI_OP_CONTRACT_TABLE: &[HttpUiOpContractRow] = &[
     ),
     http_op("ticket.triage", "ticket_fsm_gate", &[opt("note", Str, "")]),
     http_op(
-        "ticket.start_progress",
-        "ticket_fsm_gate",
-        &[opt("linkedTaskId", Str, ""), opt("note", Str, "")],
-    ),
-    http_op(
         "ticket.update",
         "ticket_fsm_gate",
         &[
@@ -1145,7 +1140,6 @@ pub const HTTP_UI_OP_CONTRACT_TABLE: &[HttpUiOpContractRow] = &[
         &[opt("content", Str, "")],
     ),
     http_op("design.delete", "design_fsm_gate", &[]),
-    http_op("design.deliver_ticket", "design_fsm_gate", &[]),
     http_op(
         "design.deliver_bug",
         "kind_required",
@@ -1203,14 +1197,6 @@ pub const HTTP_UI_OP_CONTRACT_TABLE: &[HttpUiOpContractRow] = &[
         ],
     ),
     http_op("project.pause", "human_ui_only", &[opt("paused", Bool, "")]),
-    http_op(
-        "project.concurrency",
-        "human_ui_only",
-        &[
-            opt("highConcurrency", Bool, ""),
-            opt("maxConcurrency", Int, ""),
-        ],
-    ),
     http_op("agent.pause", "human_ui_only", &[opt("paused", Bool, "")]),
     http_op(
         "agent.runtime",

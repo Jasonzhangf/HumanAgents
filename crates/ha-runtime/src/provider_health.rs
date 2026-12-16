@@ -333,22 +333,6 @@ impl KernelRuntime {
         )
     }
 
-    /// Returns `true` iff the provider exists, is enabled, has valid credentials
-    /// (specifically blocking unauthenticated `codex-oauth` / ChatGPT providers),
-    /// and has not failed probe / opened its circuit breaker, via `S10_PROVIDER_SELECT`.
-    pub fn is_provider_auth_and_probe_routable(&self, provider_id: &str) -> bool {
-        crate::subjects::s10_provider_routing::is_provider_auth_and_probe_routable_via_chip(
-            self,
-            provider_id,
-        )
-    }
-
-    /// Picks the best currently routable default provider via `S10_PROVIDER_SELECT`
-    /// (`DEFAULT_PROVIDER_SELECTION_TABLE`).
-    pub fn resolve_first_routable_default_provider(&self) -> Option<ha_config::ProviderPoolEntry> {
-        crate::subjects::s10_provider_routing::resolve_first_routable_default_via_chip(self)
-    }
-
     /// Validates routing config (`defaultProvider` / `subagentDefaults`) via `S10_PROVIDER_SELECT`
     /// and returns non-blocking cached health warnings learned from real traffic.
     /// Probes are strictly manual-only (triggered only by explicit user UI clicks), never on save.
@@ -653,7 +637,7 @@ mod rwlock_deadlock_regression_tests {
 
         // Without explicit default, table picks rcc-responses ahead of generic http
         assert_eq!(
-            rt.resolve_first_routable_default_provider()
+            crate::subjects::s10_provider_routing::resolve_first_routable_default_via_chip(&rt)
                 .map(|e| e.id),
             Some("rcc-responses".to_string())
         );
@@ -661,7 +645,7 @@ mod rwlock_deadlock_regression_tests {
         // Single transient RCC timeout leaves rcc-responses Degraded (still routable, NOT hard-banned)
         rt.record_provider_outcome("rcc-responses", false, 30_000, Some("gpt-5.4"), Some("timeout"));
         assert_eq!(
-            rt.resolve_first_routable_default_provider()
+            crate::subjects::s10_provider_routing::resolve_first_routable_default_via_chip(&rt)
                 .map(|e| e.id),
             Some("rcc-responses".to_string())
         );
@@ -670,7 +654,7 @@ mod rwlock_deadlock_regression_tests {
         rt.record_provider_outcome("rcc-responses", false, 30_000, Some("gpt-5.4"), Some("timeout"));
         rt.record_provider_outcome("rcc-responses", false, 30_000, Some("gpt-5.4"), Some("timeout"));
         assert_eq!(
-            rt.resolve_first_routable_default_provider()
+            crate::subjects::s10_provider_routing::resolve_first_routable_default_via_chip(&rt)
                 .map(|e| e.id),
             Some("alt-http".to_string())
         );
@@ -681,7 +665,7 @@ mod rwlock_deadlock_regression_tests {
             st.default_provider_id = Some("agy-local".into());
         }
         assert_eq!(
-            rt.resolve_first_routable_default_provider()
+            crate::subjects::s10_provider_routing::resolve_first_routable_default_via_chip(&rt)
                 .map(|e| e.id),
             Some("agy-local".to_string())
         );
@@ -743,8 +727,8 @@ mod rwlock_deadlock_regression_tests {
         for _ in 0..3 {
             rt.record_provider_outcome("p2", false, 500, Some("m2"), Some("503"));
         }
-        assert!(!rt.is_provider_auth_and_probe_routable("p2"));
-        assert!(rt.is_provider_auth_and_probe_routable("p3"));
+        assert!(!crate::subjects::s10_provider_routing::is_provider_auth_and_probe_routable_via_chip(&rt, "p2"));
+        assert!(crate::subjects::s10_provider_routing::is_provider_auth_and_probe_routable_via_chip(&rt, "p3"));
 
         let mut worker_snap: TaskSnapshot = serde_json::from_value(serde_json::json!({
             "taskId": "t-health-fb",

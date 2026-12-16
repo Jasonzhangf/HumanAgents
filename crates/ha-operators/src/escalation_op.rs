@@ -573,27 +573,6 @@ pub fn resolve_lineage_return_target(
     }
 }
 
-/// Resolves the registered user-facing Explicit/CEO hub for a task (`origin` -> `<project>:explicit` -> `global:ceo`).
-pub fn resolve_registered_explicit_hub_target(
-    origin_initiator: &str,
-    project_id: Option<&str>,
-    registered_agents: &HashSet<String>,
-) -> String {
-    let origin = origin_initiator.trim();
-    if crate::status_projection_op::is_user_facing_role(ConsoleAgentRole::from_agent_key(origin))
-        && (registered_agents.is_empty() || registered_agents.contains(origin))
-    {
-        return origin.to_string();
-    }
-    if let Some(pid) = project_id.map(str::trim).filter(|p| !p.is_empty()) {
-        let proj_exp = default_explicit_agent_for_project(pid);
-        if registered_agents.contains(&proj_exp) {
-            return proj_exp;
-        }
-    }
-    DEFAULT_CEO_AGENT_KEY.to_string()
-}
-
 /// Resolves the sole legal immediate upstream agent for `ask.agent` (`ticket_issuer` -> `parent_agent` -> `creator` -> `origin`).
 pub fn resolve_ticket_issuer_target(
     ticket_from_agent: Option<&str>,

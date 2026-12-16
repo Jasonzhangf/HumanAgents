@@ -195,23 +195,6 @@ pub fn model_role(role: HygieneRole) -> MessageRole {
     }
 }
 
-pub fn to_hygiene_message(msg: &ModelMessage) -> HygieneMessage {
-    HygieneMessage {
-        role: hygiene_role(msg.role),
-        content: msg.content.clone(),
-        tool_calls: msg
-            .tool_calls
-            .iter()
-            .map(|tc| HygieneToolCall {
-                call_id: tc.call_id.clone(),
-                name: tc.name.clone(),
-                arguments: tc.arguments.clone(),
-            })
-            .collect(),
-        tool_call_id: msg.tool_call_id.clone(),
-    }
-}
-
 pub fn to_model_message(msg: HygieneMessage, images: Vec<ImageAttachment>) -> ModelMessage {
     ModelMessage {
         role: model_role(msg.role),
@@ -228,16 +211,6 @@ pub fn to_model_message(msg: HygieneMessage, images: Vec<ImageAttachment>) -> Mo
             .collect(),
         tool_call_id: msg.tool_call_id,
     }
-}
-
-pub fn sanitize_pairing_with_policy_wasm(
-    policy: &HygienePolicyTable,
-    messages: &mut Vec<ModelMessage>,
-    drop_call_ids: &[String],
-) -> Result<(usize, usize, usize), WasmChipError> {
-    let table_bytes =
-        serde_json::to_vec(policy).map_err(|e| WasmChipError::Codec(e.to_string()))?;
-    sanitize_pairing_inner(&table_bytes, messages, drop_call_ids)
 }
 
 /// Repairs 1:1 tool-call/result pairing (and optionally strips `drop_call_ids`) via

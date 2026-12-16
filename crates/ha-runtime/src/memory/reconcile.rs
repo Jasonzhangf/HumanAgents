@@ -473,7 +473,7 @@ impl KernelRuntime {
                     directive.push_str(&format!("- 用户裁决意见：{n}\n"));
                 }
                 directive.push_str(
-                    "\n请执行：\n                    1. 核实冲突涉及的当前代码现状与原 Ontology/记忆条目；\n                    2. 更新对应 Ontology 文档或通过 `memory.propose` 提交修订后的最新规则提案（注明替代旧规则）；\n                    3. 完成后调用 `turn.end(outcome=\"succeeded\", summary=\"...\")` 汇报修订结果。",
+                    "\n请执行：\n                    1. 核实冲突涉及的当前代码现状与原 Ontology/记忆条目；\n                    2. 更新对应 Ontology 文档或通过 `memory.propose_approval` 提交修订后的最新规则提案（注明替代旧规则）；\n                    3. 完成后调用 `turn.end(outcome=\"succeeded\", summary=\"...\")` 汇报修订结果。",
                 );
                 let created = self.create_task(
                     crate::TaskCreateInput {

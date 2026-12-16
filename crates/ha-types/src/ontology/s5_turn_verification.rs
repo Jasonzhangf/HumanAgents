@@ -61,16 +61,6 @@ pub struct AdmittedToolBatch {
     pub denied_results: Vec<(usize, ToolResult)>,
 }
 
-impl AdmittedToolBatch {
-    pub fn is_parallel_readonly(&self) -> bool {
-        self.mode == ToolBatchExecutionMode::ParallelReadonly
-    }
-
-    pub fn is_all_denied(&self) -> bool {
-        self.mode == ToolBatchExecutionMode::AllDenied
-    }
-}
-
 /// Typed routing outcome produced by `S5_STREAM_STEP_ROUTE` for one live stream step.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]

@@ -1,6 +1,6 @@
 /**
  * Views layer: Multi-Model Collaborative Design Mode (`Design` tab).
- * Driven by declarative `STATUS_META`, `DESIGN_CONTROL_BAR_TABLE`, unified `renderChatTurnCard`,
+ * Driven by declarative `resolveDesignStatusDisplay`, `DESIGN_CONTROL_BAR_TABLE`, unified `renderChatTurnCard`,
  * and delegated action tables (`DESIGN_DETAIL_ACTION_TABLE`, `DESIGN_CREATOR_ACTION_TABLE`).
  */
 
@@ -15,6 +15,7 @@ import { captureNavGuard, isNavGuardCurrent } from '../operators/ui-route-table.
 import {
   isOpEnabled,
   renderOpButtons,
+  resolveDesignStatusDisplay,
   isDesignRunning,
   isDesignWaitingHuman,
   isDesignStatus,
@@ -59,15 +60,6 @@ const EFFORT_OPTIONS = [
   { value: 'xhigh', label: 'xhigh' },
   { value: 'max', label: 'max' },
 ];
-
-const STATUS_META = Object.freeze({
-  ready: { label: '已建群 · 待启动', cls: 'is-ready' },
-  running: { label: '单步推理中', cls: 'is-running' },
-  paused_for_human: { label: '等待人类介入', cls: 'is-paused' },
-  approved: { label: '全票通过 · 已定稿', cls: 'is-approved' },
-  stopped: { label: '已手动停止', cls: 'is-stopped' },
-  failed: { label: '失败保护已停机', cls: 'is-failed' },
-});
 
 let boundListener = null;
 let boundProvidersListener = null;
@@ -122,8 +114,8 @@ function buildDefaultParticipants(providers) {
 }
 
 function renderStatusBadge(status) {
-  const meta = STATUS_META[status] || { label: status || '未知', cls: '' };
-  return `<span class="design-status-pill ${meta.cls}">${esc(meta.label)}</span>`;
+  const meta = resolveDesignStatusDisplay(status);
+  return `<span class="design-status-pill ${esc(meta.cls || '')}">${esc(meta.label || status || '未知')}</span>`;
 }
 
 function renderParticipantRowsHtml(providers, list, allowRemove = true) {
@@ -393,22 +385,6 @@ function renderApprovedResultView(session, expandedKeys) {
                  <button type="button" class="subtle-btn" data-deliver-bug-kind="${esc(session.deliveredBugKind || 'feature')}" data-is-update="1">同步更新原 ${esc(bugKindLabel)}</button>`
               : `<button type="button" class="send-btn" data-deliver-bug-kind="feature">一键转为 Feature 需求</button>
                  <button type="button" class="subtle-btn" data-deliver-bug-kind="bug">一键转为 Bug</button>`}
-          </div>
-        </div>
-        <div class="design-deliver-card">
-          <div class="design-deliver-card-head">
-            <span class="design-deliver-card-title">开发 Ticket 交付</span>
-            ${session.deliveredTicketId
-              ? `<span class="design-status-pill is-approved">${esc(session.deliveredTicketId)}</span>`
-              : '<span class="design-model-tag">可选直发</span>'}
-          </div>
-          <div class="muted" style="font-size:12px;line-height:1.5;">
-            ${session.deliveredTicketId ? '已生成结构化开发 Ticket 并附带设计文档路径。' : '也可直接派发结构化开发 Ticket 给本项目显式 Agent 执行。'}
-          </div>
-          <div class="design-deliver-actions">
-            ${session.deliveredTicketId
-              ? '<button type="button" class="subtle-btn" data-open-tab="tickets">前往 Ticket 面板 →</button>'
-              : '<button type="button" class="subtle-btn" id="design-deliver-ticket-btn">一键转为开发 Ticket</button>'}
           </div>
         </div>
       </div>
@@ -1182,17 +1158,6 @@ export async function renderDesignView(container, proj, navHooks = {}) {
           for (const b of allBtns) b.disabled = false;
           btn.textContent = origText;
           window.alert(`建单失败：${err?.message || err}`);
-        }
-      }],
-      ['#design-deliver-ticket-btn', async (btn) => {
-        btn.disabled = true;
-        btn.textContent = '正在创建 Ticket…';
-        try {
-          await apiClient.deliverDesignToTicket(activeSession.designId);
-          await reloadAndPaint();
-        } catch (err) {
-          btn.disabled = false;
-          btn.textContent = `创建失败：${err?.message || '重试'}`;
         }
       }],
     ], {

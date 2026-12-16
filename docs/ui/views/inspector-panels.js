@@ -1911,16 +1911,9 @@ const INSPECTOR_PANEL_TABLE = Object.freeze({
     requiresAgent: true,
     prefetchAgentState: true,
     isBoard: true,
-    render: async ({ agent, proj, agentState, designsRes, ceoCompletedSlice, centerRes, sessionHeader, currentAddr, isPanelCurrent, targetTitleEl, targetContentEl, els }) => {
+    render: async ({ agent, proj, agentState, centerRes, sessionHeader, currentAddr, isPanelCurrent, targetTitleEl, targetContentEl, els }) => {
       const mod = await loadOptionalViewModule('./board-view.js');
       if (isPanelCurrent && !isPanelCurrent()) return;
-      const designQueryProjId = resolveDesignQueryScope(agent, proj?.id || state.projId || '');
-      const designs = Array.isArray(designsRes?.designs) ? designsRes.designs : [];
-      if (!state.designsByProject) state.designsByProject = new Map();
-      state.designsByProject.set(designQueryProjId || 'global', designs);
-      const completedSliceMeta = isCrossProjectScopeAgent(agent)
-        ? { total: Number(ceoCompletedSlice?.total || 0), hasMore: Boolean(ceoCompletedSlice?.hasMore), projectId: '' }
-        : { total: Number(agentState?.completedTotal || 0), hasMore: Boolean(agentState?.hasMoreCompleted), projectId: designQueryProjId };
       const center = centerRes?.center || null;
       const boardProjId = proj?.id || center?.projectId || state.projId || 'global';
       const boardRootTaskId = state.projectCenterRootTaskId || null;
@@ -1969,8 +1962,8 @@ const INSPECTOR_PANEL_TABLE = Object.freeze({
         delete targetContentEl.dataset.lastBoardHtml;
         const nextCallbacks = buildProjectCenterCallbacks({ proj, agent, center: mergedCenter, els });
         mod?.renderBoardView?.({
-          targetTitleEl, targetContentEl, agent, agentState, sessionHeader, currentAddr, designs,
-          designsError: designsRes?.error || '', proj, completedSliceMeta,
+          targetTitleEl, targetContentEl, agent, agentState, sessionHeader, currentAddr,
+          proj,
           center: mergedCenter,
           boardData: mergedCenter?.board || null,
           rootTaskId: boardRootTaskId,
@@ -1985,8 +1978,8 @@ const INSPECTOR_PANEL_TABLE = Object.freeze({
       const callbacks = buildProjectCenterCallbacks({ proj, agent, center, els });
       if (typeof mod?.renderBoardView === 'function') {
         mod.renderBoardView({
-          targetTitleEl, targetContentEl, agent, agentState, sessionHeader, currentAddr, designs,
-          designsError: designsRes?.error || '', proj, completedSliceMeta,
+          targetTitleEl, targetContentEl, agent, agentState, sessionHeader, currentAddr,
+          proj,
           center,
           boardData: center?.board || null,
           rootTaskId: boardRootTaskId,
@@ -2077,14 +2070,10 @@ export async function openPanel(kind, taskId, els) {
   const targetTaskId = (typeof taskId === 'string' && taskId) ? taskId : (state.selectedTaskId || state.tasks[0]?.taskId);
 
   let agentState = null;
-  let designsRes = null;
-  let ceoCompletedSlice = null;
   let centerRes = null;
   let currentAddr = '';
   let sessionHeader = '';
   if (spec.prefetchAgentState && agent) {
-    const designQueryProjId = resolveDesignQueryScope(agent, proj?.id || state.projId || '');
-    const isCrossProjectBoard = spec.isBoard && isCrossProjectScopeAgent(agent);
     const boardProjectId = proj?.id || state.projId || 'global';
     const agentStateOpts = spec.isBoard
       ? { completedLimit: 30, includeInbox: false, includeTickets: false }
@@ -2092,10 +2081,8 @@ export async function openPanel(kind, taskId, els) {
         ? { completedLimit: 0, includeInbox: true, includeTickets: false }
         : { completedLimit: 0, includeInbox: false, includeTickets: false });
     if (spec.isBoard) void loadOptionalViewModule('./board-view.js');
-    [agentState, designsRes, ceoCompletedSlice, centerRes] = await Promise.all([
+    [agentState, centerRes] = await Promise.all([
       apiClient.getAgentState(agent.key, agentStateOpts),
-      spec.isBoard ? apiClient.listDesigns(designQueryProjId).catch((error) => ({ designs: [], error: error?.message || String(error) })) : Promise.resolve(null),
-      isCrossProjectBoard ? apiClient.getTasks({ statusGroup: 'completed', limit: 30, offset: 0 }).catch(() => null) : Promise.resolve(null),
       spec.isBoard
         ? fetchProjectCenterData({
             projectId: boardProjectId,
@@ -2107,14 +2094,11 @@ export async function openPanel(kind, taskId, els) {
           })
         : Promise.resolve(null),
     ]);
-    if (agentState?.aborted || designsRes?.aborted || ceoCompletedSlice?.aborted || centerRes?.aborted || !isPanelCurrent()) {
+    if (agentState?.aborted || centerRes?.aborted || !isPanelCurrent()) {
       return;
     }
     if (spec.isBoard) {
-      const extraTasks = [
-        ...(Array.isArray(agentState?.tasks) ? agentState.tasks : []),
-        ...(Array.isArray(ceoCompletedSlice?.tasks) ? ceoCompletedSlice.tasks : []),
-      ];
+      const extraTasks = Array.isArray(agentState?.tasks) ? agentState.tasks : [];
       if (extraTasks.length > 0) commitUiStateDelta(state, 'task_patch', { tasks: extraTasks });
     }
     currentAddr = resolveAgentAddress(agent.key, state);
@@ -2122,7 +2106,7 @@ export async function openPanel(kind, taskId, els) {
   }
 
   await spec.render({
-    kind, taskId, targetTaskId, agent, proj, agentState, designsRes, ceoCompletedSlice, centerRes,
+    kind, taskId, targetTaskId, agent, proj, agentState, centerRes,
     currentAddr, sessionHeader, isPanelCurrent, isSameMainTab, targetTitleEl, targetContentEl, els,
   });
 }

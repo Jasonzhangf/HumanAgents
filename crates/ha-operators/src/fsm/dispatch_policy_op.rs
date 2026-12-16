@@ -452,16 +452,6 @@ impl DispatchScopeKind {
             }
         }
     }
-
-    pub const fn to_kind_scope(self) -> DispatchKindScope {
-        match self {
-            Self::CrossProjectToExplicit | Self::SameProjectToImplicitLeader => {
-                DispatchKindScope::TopLevel
-            }
-            Self::SameProjectReadonlySubagent => DispatchKindScope::ReadonlySubagent,
-            Self::SameProjectWorkerSubagent => DispatchKindScope::WorkerSubagent,
-        }
-    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

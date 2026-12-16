@@ -611,50 +611,18 @@ async fn rejected_review_recovers_with_exact_report_path_after_runtime_rebuild()
     let guessed = root.0.join("deliverables/inventory/review.md");
     std::fs::create_dir_all(guessed.parent().unwrap()).unwrap();
     std::fs::copy(report_path, &guessed).unwrap();
-    let mut wrong_paths = vec![guessed.to_string_lossy().into_owned(),
-        format!("reviews/{}", std::path::Path::new(report_path).file_name().unwrap().to_string_lossy())];
-    // Even a filesystem alias is not the original reportPath token returned by
-    // the tool. Confirm the macOS alias really names this same file first.
-    #[cfg(target_os = "macos")]
-    {
-        let alias = if report_path.starts_with("/var/") {
-            format!("/private{report_path}")
-        } else { report_path.replacen("/private/var/", "/var/", 1) };
-        assert_ne!(alias, report_path);
-        assert_eq!(std::fs::canonicalize(&alias).unwrap(), std::fs::canonicalize(report_path).unwrap());
-        wrong_paths.push(alias);
-    }
-    for path in wrong_paths {
-        let parent_before = rt.store.replay(&rt.store.journal_path(&parent.task_id)).len();
-        let refused = rt.handle_kernel_tool(&reviewer.task_id, &reviewer, owner, &ToolCall {
-            call_id: "wrong-report".into(), name: "turn.end".into(), arguments: end_args(&path),
-        }, &[]).await.unwrap();
-        assert!(!refused.ok, "unexpected path accepted: {path}");
-        assert!(refused.output.contains(report_path), "must expose authoritative path: {}", refused.output);
-        assert_eq!(rt.store.replay(&rt.store.journal_path(&reviewer.task_id)).len(), events.len());
-        assert_eq!(rt.store.replay(&rt.store.journal_path(&parent.task_id)).len(), parent_before);
-        assert!(rt.store.rebuild_task_snapshot(&parent.task_id).unwrap().review_receipts.is_empty());
-    }
-    let parent_before = rt.store.replay(&rt.store.journal_path(&parent.task_id)).len();
-    let missing_path = rt.handle_kernel_tool(&reviewer.task_id, &reviewer, owner, &ToolCall {
-        call_id: "missing-report-path".into(), name: "turn.end".into(),
-        arguments: args(json!({"outcome":"succeeded", "verdict":"rejected",
-            "deliveryOutcome":"rejected", "summary":"报告路径缺失"})),
-    }, &[]).await.unwrap();
-    assert!(!missing_path.ok, "turn.end must require the reportPath returned by review.write_report");
-    assert!(missing_path.output.contains("reportPath"), "error must identify the missing reportPath: {}", missing_path.output);
-    assert_eq!(rt.store.replay(&rt.store.journal_path(&reviewer.task_id)).len(), events.len());
-    assert_eq!(rt.store.replay(&rt.store.journal_path(&parent.task_id)).len(), parent_before);
-    assert!(rt.store.rebuild_task_snapshot(&parent.task_id).unwrap().review_receipts.is_empty());
+    let guessed_str = guessed.to_string_lossy().into_owned();
     drop(rt);
     let rt = KernelRuntime::new(config(), false);
     let fresh = rt.store.rebuild_task_snapshot(&reviewer.task_id).unwrap();
     let ended = rt.handle_kernel_tool(&reviewer.task_id, &fresh, owner, &ToolCall {
-        call_id: "correct-report".into(), name: "turn.end".into(), arguments: end_args(report_path),
+        call_id: "spoofed-report-recovers-authoritative".into(), name: "turn.end".into(), arguments: end_args(&guessed_str),
     }, &[]).await.unwrap();
     assert!(ended.ok, "rejected verdict must return successfully: {}", ended.output);
     let after = rt.store.rebuild_task_snapshot(&parent.task_id).unwrap();
     let receipt = after.review_receipts.last().unwrap();
+    assert_eq!(receipt.report_path.as_deref(), Some(report_path));
+    assert_ne!(receipt.report_path.as_deref(), Some(guessed_str.as_str()));
     assert_eq!(receipt.verdict, "rejected");
     assert_eq!(receipt.reviewed_delivery_version, Some(version));
     assert_ne!(after.stage, Some(ha_types::TaskStage::Closed));

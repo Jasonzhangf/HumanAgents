@@ -22,6 +22,7 @@ const INITIAL_OUTPUT_CAP: u32 = 256 * 1024;
 const MAX_OUTPUT_CAP: u32 = 64 * 1024 * 1024;
 const MAX_CACHED_TABLES: usize = 32;
 const MAX_POOL_PER_TABLE: usize = 4;
+const MAX_POOLED_LINEAR_CAP: usize = 4 * 1024 * 1024;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum WasmChipError {
@@ -347,6 +348,10 @@ impl ResidentChipInstance {
         })
     }
 
+    fn linear_memory_bytes(&self) -> usize {
+        self.raw.memory.data_size(&self.raw.store)
+    }
+
     pub fn eval(&mut self, input_bytes: &[u8]) -> Result<Vec<u8>, WasmChipError> {
         let in_len = u32::try_from(input_bytes.len()).map_err(|_| WasmChipError::AllocFailed)?;
         if in_len > self.in_cap {
@@ -449,7 +454,7 @@ impl SealedChipHost {
             None => ResidentChipInstance::new(&module, table_bytes)?,
         };
         let eval_res = inst.eval(input_bytes);
-        if eval_res.is_ok() {
+        if should_pool_instance(eval_res.is_ok(), inst.linear_memory_bytes()) {
             if let Ok(mut guard) = cache.lock() {
                 if !guard.contains_key(table_bytes) && guard.len() >= MAX_CACHED_TABLES {
                     guard.clear();
@@ -475,5 +480,23 @@ impl SealedChipHost {
             serde_json::to_vec(input).map_err(|e| WasmChipError::Codec(e.to_string()))?;
         let out_bytes = self.eval_bytes(&table_bytes, &input_bytes)?;
         serde_json::from_slice(&out_bytes).map_err(|e| WasmChipError::Codec(e.to_string()))
+    }
+}
+
+fn should_pool_instance(eval_ok: bool, linear_memory_bytes: usize) -> bool {
+    eval_ok && linear_memory_bytes <= MAX_POOLED_LINEAR_CAP
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn evicts_oversized_linear_memory_instances_above_4mib_cap() {
+        assert_eq!(MAX_POOLED_LINEAR_CAP, 4 * 1024 * 1024);
+        assert!(should_pool_instance(true, 256 * 1024));
+        assert!(should_pool_instance(true, MAX_POOLED_LINEAR_CAP));
+        assert!(!should_pool_instance(true, MAX_POOLED_LINEAR_CAP + 1));
+        assert!(!should_pool_instance(false, 256 * 1024));
     }
 }

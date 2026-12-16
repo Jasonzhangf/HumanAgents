@@ -2,7 +2,7 @@
 
 use super::hygiene::sanitize_pairing_cow;
 use super::runtime::{SealedChipHost, WasmChipError};
-use ha_types::{MessageRole, ModelMessage, ModelRequest, ProviderProtocol, ToolDefinition};
+use ha_types::{MessageRole, ModelMessage, ModelRequest, ProviderProtocol};
 use serde::{Deserialize, Serialize};
 use serde_json::value::RawValue;
 use serde_json::Value;
@@ -150,70 +150,14 @@ pub struct EncodedWireEnvelope {
     pub system_block_count: u8,
 }
 
-pub fn to_wire_protocol(proto: ProviderProtocol) -> WireProtocol {
-    match proto {
-        ProviderProtocol::Anthropic => WireProtocol::Anthropic,
-        ProviderProtocol::Responses => WireProtocol::Responses,
-        ProviderProtocol::CodexResponses => WireProtocol::CodexResponses,
-    }
-}
-
-pub fn to_wire_message(msg: &ModelMessage) -> WireMessage {
-    WireMessage {
-        role: match msg.role {
-            MessageRole::System => WireRole::System,
-            MessageRole::User => WireRole::User,
-            MessageRole::Assistant => WireRole::Assistant,
-            MessageRole::Tool => WireRole::Tool,
-        },
-        content: msg.content.clone(),
-        images: msg
-            .images
-            .iter()
-            .map(|img| WireImage {
-                mime_type: img.mime_type.clone(),
-                data_url: img.data_url.clone(),
-            })
-            .collect(),
-        tool_calls: msg
-            .tool_calls
-            .iter()
-            .map(|tc| WireToolCall {
-                call_id: tc.call_id.clone(),
-                name: tc.name.clone(),
-                arguments: tc.arguments.clone(),
-            })
-            .collect(),
-        tool_call_id: msg.tool_call_id.clone(),
-    }
-}
-
-pub fn to_wire_tool(tool: &ToolDefinition) -> WireToolDef {
-    WireToolDef {
-        name: tool.name.clone(),
-        description: tool.description.clone(),
-        parameters: tool.parameters.clone(),
-    }
-}
-
 fn ha_anthropic_thinking_budgets() -> Vec<ThinkingBudgetRule> {
-    [
-        ("off", None),
-        ("none", None),
-        ("disabled", None),
-        ("low", Some(2048)),
-        ("medium", Some(8192)),
-        ("med", Some(8192)),
-        ("high", Some(16384)),
-        ("max", Some(32768)),
-        ("xhigh", Some(32768)),
-    ]
-    .into_iter()
-    .map(|(effort, budget_tokens)| ThinkingBudgetRule {
-        effort: effort.to_string(),
-        budget_tokens,
-    })
-    .collect()
+    super::budget::ANTHROPIC_THINKING_BUDGET_RULES
+        .iter()
+        .map(|&(effort, budget_tokens)| ThinkingBudgetRule {
+            effort: effort.to_string(),
+            budget_tokens,
+        })
+        .collect()
 }
 
 fn ha_responses_reasoning_rules() -> Vec<ReasoningEffortRule> {
@@ -360,13 +304,6 @@ fn cached_policy_bytes(protocol: ProviderProtocol) -> &'static [u8] {
             .expect("static wire encode policy serializes")
     })
     .as_slice()
-}
-
-pub fn encode_wire_with_policy_wasm(
-    policy: &WireEncodePolicyTable,
-    wire_req: &WireEncodeRequest,
-) -> Result<EncodedWireEnvelope, WasmChipError> {
-    WIRE_ENCODE_CHIP_HOST.eval_json(policy, wire_req)
 }
 
 #[derive(Serialize)]

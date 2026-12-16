@@ -545,27 +545,10 @@ pub fn attribute_task_scope(
 }
 
 /// Single authoritative status projection operator shared by all runtime status endpoints.
-///
 /// Strict Inference-Only Busy Law:
 /// An agent displays `Busy` IF AND ONLY IF it has at least one task currently executing an
 /// active inference loop (`active_task_ids.contains(task_id)`). Delegating a task to another
 /// agent or holding open tickets/waiting tasks NEVER makes an agent display `Busy`.
-pub fn project_registry_status(
-    tasks: &[TaskSnapshot],
-    known_project_ids: &HashSet<String>,
-    known_agent_keys: &HashSet<String>,
-) -> RegistryStatusSummary {
-    let active_running: HashSet<String> = matching(tasks, |t| !t.archived && t.status == ha_types::TaskStatus::Running)
-        .map(|t| t.task_id.clone())
-        .collect();
-    project_registry_status_with_active(
-        tasks,
-        known_project_ids,
-        known_agent_keys,
-        &active_running,
-    )
-}
-
 pub fn project_registry_status_with_active(
     tasks: &[TaskSnapshot],
     known_project_ids: &HashSet<String>,

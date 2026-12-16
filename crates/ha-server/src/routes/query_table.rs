@@ -44,6 +44,18 @@ fn sync_json(f: impl FnOnce() -> Value) -> QueryFuture {
     Box::pin(async move { Json(val).into_response() })
 }
 
+fn blocking_json<F>(f: F) -> QueryFuture
+where
+    F: FnOnce() -> Value + Send + 'static,
+{
+    Box::pin(async move {
+        let val = tokio::task::spawn_blocking(f)
+            .await
+            .unwrap_or_else(|e| json!({ "ok": false, "error": format!("blocking query failed: {e}") }));
+        Json(val).into_response()
+    })
+}
+
 fn opt_q<'a>(q: &'a BTreeMap<String, String>, key: &str) -> Option<&'a str> {
     q.get(key).map(String::as_str).map(str::trim).filter(|s| !s.is_empty())
 }
@@ -91,7 +103,7 @@ fn q_runtime_startup_gate(st: AppState, _q: BTreeMap<String, String>) -> QueryFu
 }
 
 fn q_fs_dirs(_st: AppState, q: BTreeMap<String, String>) -> QueryFuture {
-    sync_json(|| {
+    blocking_json(move || {
         let fallback = std::env::var("HOME").unwrap_or_else(|_| "/".into());
         let requested = opt_q(&q, "path").unwrap_or(&fallback);
         let include_files = bool_q(&q, "includeFiles");
@@ -154,7 +166,7 @@ fn q_fs_dirs(_st: AppState, q: BTreeMap<String, String>) -> QueryFuture {
 }
 
 fn q_fs_read(st: AppState, q: BTreeMap<String, String>) -> QueryFuture {
-    sync_json(|| {
+    blocking_json(move || {
         let raw_path = q.get("path").map(String::as_str).unwrap_or("");
         let hint_cwd = opt_q(&q, "cwd");
         let Some(resolved) = super::system::resolve_doc_path_in_workspaces(&st, raw_path, hint_cwd)
@@ -190,7 +202,7 @@ fn q_fs_read(st: AppState, q: BTreeMap<String, String>) -> QueryFuture {
 }
 
 fn q_project_overview(st: AppState, q: BTreeMap<String, String>) -> QueryFuture {
-    sync_json(|| {
+    blocking_json(move || {
         let id = opt_q(&q, "id").unwrap_or(ha_types::DEFAULT_GLOBAL_PROJECT_ID);
         let explicit_key = ha_types::default_explicit_agent_for_project(id);
         st.runtime.scope_status(&explicit_key, Some(id))
@@ -198,7 +210,7 @@ fn q_project_overview(st: AppState, q: BTreeMap<String, String>) -> QueryFuture 
 }
 
 fn q_project_center(st: AppState, q: BTreeMap<String, String>) -> QueryFuture {
-    sync_json(move || {
+    blocking_json(move || {
         let tasks_version = st.runtime.tasks_version();
         if let Some(since) = opt_q(&q, "sinceVersion").and_then(|s| s.parse::<u64>().ok()) {
             if since == tasks_version {
@@ -383,11 +395,11 @@ fn q_memory_stored(st: AppState, q: BTreeMap<String, String>) -> QueryFuture {
 }
 
 fn q_memory_reconcile(st: AppState, q: BTreeMap<String, String>) -> QueryFuture {
-    sync_json(|| st.runtime.list_memory_reconcile_state(opt_q(&q, "projectId")))
+    blocking_json(move || st.runtime.list_memory_reconcile_state(opt_q(&q, "projectId")))
 }
 
 fn q_design_list(st: AppState, q: BTreeMap<String, String>) -> QueryFuture {
-    sync_json(|| {
+    blocking_json(move || {
         let sessions: Vec<Value> = st
             .runtime
             .list_design_sessions(opt_q(&q, "projectId"))
@@ -399,7 +411,7 @@ fn q_design_list(st: AppState, q: BTreeMap<String, String>) -> QueryFuture {
 }
 
 fn q_checkpoint_search(st: AppState, q: BTreeMap<String, String>) -> QueryFuture {
-    sync_json(|| {
+    blocking_json(move || {
         let sort_asc = opt_q(&q, "sort") == Some("asc");
         let items = st.runtime.search_checkpoints(
             opt_q(&q, "agentKey"),
@@ -413,7 +425,7 @@ fn q_checkpoint_search(st: AppState, q: BTreeMap<String, String>) -> QueryFuture
 }
 
 fn q_task_archived(st: AppState, q: BTreeMap<String, String>) -> QueryFuture {
-    sync_json(|| {
+    blocking_json(move || {
         let tasks: Vec<Value> = st
             .runtime
             .search_archived_tasks(q.get("q").map(String::as_str).unwrap_or(""), opt_q(&q, "agentKey"))
@@ -425,7 +437,7 @@ fn q_task_archived(st: AppState, q: BTreeMap<String, String>) -> QueryFuture {
 }
 
 fn q_task_detail(st: AppState, q: BTreeMap<String, String>) -> QueryFuture {
-    sync_json(|| {
+    blocking_json(move || {
         let task_id = opt_q(&q, "taskId").unwrap_or("");
         let detail_id = opt_q(&q, "detailId").unwrap_or("");
         json!({ "detail": st.runtime.get_task_detail(task_id, detail_id) })
@@ -477,7 +489,7 @@ fn q_patrol_jobs(st: AppState, q: BTreeMap<String, String>) -> QueryFuture {
 }
 
 fn q_vault_list(st: AppState, _q: BTreeMap<String, String>) -> QueryFuture {
-    sync_json(|| {
+    blocking_json(move || {
         let store = ha_operators::vault_op::load_machine_vault(st.runtime.data_root());
         let entries = ha_operators::vault_op::list_vault_entries_redacted(&store);
         json!({

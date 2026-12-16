@@ -21,19 +21,6 @@ pub enum BusyInputMode {
     Steer,
 }
 
-/// Unified inter-agent dispatch delivery mode (`parallel` | `queue` | `steer`).
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
-#[serde(rename_all = "snake_case")]
-pub enum DeliveryMode {
-    /// Launch a concurrent runtime when slots & writeScope permit.
-    #[default]
-    Parallel,
-    /// Queue behind the target task/agent (editable in-place before execution starts).
-    Queue,
-    /// Preempt & steer the target running task immediately.
-    Steer,
-}
-
 /// Persisted user prompt waiting in an Explicit/CEO agent's composer queue.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -158,7 +145,6 @@ pub struct AgentInboxItem {
 pub const DEFAULT_GLOBAL_PROJECT_ID: &str = "global";
 pub const DEFAULT_GLOBAL_PROJECT_NAME: &str = "全局总控处理中心";
 pub const DEFAULT_CEO_AGENT_KEY: &str = "global:ceo";
-pub const DEFAULT_GLOBAL_IMPLICIT_AGENT_KEY: &str = "global:implicit";
 pub const LEGACY_GLOBAL_PROJECT_ID: &str = "gp-mvp";
 
 pub fn is_global_project(project_id: &str) -> bool {

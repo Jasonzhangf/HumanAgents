@@ -1,16 +1,8 @@
 use super::{ok_json, BoxToolFuture, KernelToolCtx};
 use crate::KernelRuntime;
-use ha_types::{BugRecord, BugStatus, TicketStatus, DEFAULT_GLOBAL_PROJECT_ID};
+use ha_operators::fsm::project_bug_with_ops;
+use ha_types::{BugStatus, TicketStatus, DEFAULT_GLOBAL_PROJECT_ID};
 use serde_json::{json, Value};
-
-fn project_bug_with_ops(rec: &BugRecord) -> Value {
-    let ops = ha_operators::fsm::enabled_bug_operations(rec);
-    let mut val = json!(rec);
-    if let Some(obj) = val.as_object_mut() {
-        obj.insert("availableOperations".into(), json!(ops));
-    }
-    val
-}
 
 impl KernelRuntime {
     /// Delegates directly to Direction A's `ha_operators::fsm::validate_dispatch_archive_facts`

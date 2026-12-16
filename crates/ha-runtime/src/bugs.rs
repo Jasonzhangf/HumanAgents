@@ -22,44 +22,48 @@ impl KernelRuntime {
         self.config.data_root.join("bugs.jsonl")
     }
 
+    fn read_bugs_map<R>(&self, f: impl FnOnce(&[BugRecord]) -> R) -> Option<R> {
+        let path = self.bugs_journal_path();
+        self.bugs_cache.read_or_load_map(
+            &path,
+            |p| {
+                let entries = self.store.replay(p);
+                ha_operators::bug_op::fold_bug_journal(entries, None, None, true)
+            },
+            |all| f(all.as_slice()),
+        )
+    }
+
     pub(crate) fn list_bugs_raw(
         &self,
         project_id: Option<&str>,
         kind: Option<BugKind>,
         include_closed: bool,
     ) -> Vec<BugRecord> {
-        let path = self.bugs_journal_path();
-        self.bugs_cache
-            .read_or_load_map(
-                &path,
-                |p| {
-                    let entries = self.store.replay(p);
-                    ha_operators::bug_op::fold_bug_journal(entries, None, None, true)
-                },
-                |all| {
-                    all.iter()
-                        .filter(|b| project_id.map(|p| b.project_id == p).unwrap_or(true))
-                        .filter(|b| kind.as_ref().map(|k| &b.kind == k).unwrap_or(true))
-                        .filter(|b| include_closed || !b.status.is_closed_like())
-                        .cloned()
-                        .collect()
-                },
-            )
-            .unwrap_or_default()
+        self.read_bugs_map(|all| {
+            all.iter()
+                .filter(|b| project_id.map(|p| b.project_id == p).unwrap_or(true))
+                .filter(|b| kind.as_ref().map(|k| &b.kind == k).unwrap_or(true))
+                .filter(|b| include_closed || !b.status.is_closed_like())
+                .cloned()
+                .collect()
+        })
+        .unwrap_or_default()
     }
 
-    pub(crate) fn list_bugs_by_scope(
-        &self,
-        project: Option<&ProjectScopeId>,
-        kind: Option<BugKind>,
-        include_closed: bool,
-    ) -> Vec<BugRecord> {
-        self.list_bugs_raw(project.map(ProjectScopeId::as_str), kind, include_closed)
+    pub(crate) fn list_in_progress_bugs(&self) -> Vec<BugRecord> {
+        self.read_bugs_map(|all| {
+            all.iter()
+                .filter(|b| b.status == BugStatus::InProgress)
+                .cloned()
+                .collect()
+        })
+        .unwrap_or_default()
     }
 
     pub(crate) fn next_bug_id(&self, project: &ProjectScopeId, kind: &BugKind) -> String {
-        let existing = self.list_bugs_raw(None, None, true);
-        ha_operators::bug_op::next_bug_id(&existing, project.as_str(), kind)
+        self.read_bugs_map(|all| ha_operators::bug_op::next_bug_id(all, project.as_str(), kind))
+            .unwrap_or_else(|| ha_operators::bug_op::next_bug_id(&[], project.as_str(), kind))
     }
 
     /// Reads persisted Bug/Feature records from the Bug Journal (`bugs.jsonl`) truthfully,
@@ -76,9 +80,14 @@ impl KernelRuntime {
     }
 
     pub(crate) fn get_bug_by_ref(&self, bug: &BugArchiveRef) -> Option<BugRecord> {
-        self.list_bugs_by_scope(Some(bug.project()), None, true)
-            .into_iter()
-            .find(|b| b.bug_id.eq_ignore_ascii_case(bug.bug_id()))
+        let target_proj = bug.project().as_str();
+        let target_id = bug.bug_id();
+        self.read_bugs_map(|all| {
+            all.iter()
+                .find(|b| b.project_id == target_proj && b.bug_id.eq_ignore_ascii_case(target_id))
+                .cloned()
+        })
+        .flatten()
     }
 
     pub fn get_bug(&self, bug_id: &str) -> Option<BugRecord> {
@@ -86,9 +95,12 @@ impl KernelRuntime {
         if needle.is_empty() {
             return None;
         }
-        self.list_bugs(None, None, true)
-            .into_iter()
-            .find(|b| b.bug_id.eq_ignore_ascii_case(needle))
+        self.read_bugs_map(|all| {
+            all.iter()
+                .find(|b| b.bug_id.eq_ignore_ascii_case(needle))
+                .cloned()
+        })
+        .flatten()
     }
 
     /// Structured archive responsibility survives an idle Explicit turn and a paused
@@ -463,30 +475,6 @@ impl KernelRuntime {
         Self::insert_non_empty(&mut data, "note", note);
         Self::insert_non_empty(&mut data, "evidence", evidence);
         self.append_bug_event_and_broadcast(bug, existing, "bug.updated", data, updated_by)
-    }
-
-    /// Updates a Bug/Feature record's title, description, evidence, and version note in-place
-    /// (used when a linked Design deliverable is revised after approval).
-    pub fn update_bug_spec(
-        &self,
-        bug_id: &str,
-        title: Option<&str>,
-        description: Option<&str>,
-        note: Option<&str>,
-        evidence: Option<&str>,
-        updated_by: &str,
-    ) -> Result<BugRecord, KernelError> {
-        let Some(existing) = self.get_bug(bug_id) else {
-            return Err(KernelError::Invalid(format!("bug not found: {bug_id}")));
-        };
-        let project = ProjectScopeId::parse(&existing.project_id).map_err(KernelError::Invalid)?;
-        let bug_ref = BugArchiveRef::new(&existing.bug_id, project).map_err(KernelError::Invalid)?;
-        let mut data = BTreeMap::new();
-        Self::insert_non_empty(&mut data, "title", title);
-        Self::insert_non_empty(&mut data, "description", description);
-        Self::insert_non_empty(&mut data, "note", note);
-        Self::insert_non_empty(&mut data, "evidence", evidence);
-        self.append_bug_event_and_broadcast(&bug_ref, existing, "bug.updated", data, updated_by)
     }
 
     /// Build a compact structured truth block from typed `BugArchiveRef`s to inject into a

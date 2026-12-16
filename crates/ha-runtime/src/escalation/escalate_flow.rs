@@ -189,19 +189,6 @@ impl KernelRuntime {
         Ok((chain, origin, current_approver, requires_human))
     }
 
-    /// Build layered upward escalation chain from requester -> parent layer(s) -> origin initiator -> human.
-    pub fn build_escalation_chain(
-        &self,
-        snap: &TaskSnapshot,
-        requested_by: &str,
-        kind: &ApprovalKind,
-    ) -> (Vec<String>, String, String, bool) {
-        match self.try_build_escalation_chain(snap, requested_by, kind) {
-            Ok(res) => res,
-            Err(_) => (Vec::new(), String::new(), String::new(), false),
-        }
-    }
-
     pub fn escalate_task_blocked(
         self: &Arc<Self>,
         task_id: &str,
@@ -493,12 +480,6 @@ impl KernelRuntime {
             self.drain_queue();
         }
         Ok(())
-    }
-
-    pub(crate) fn waive_failed_depends_on(&self, _task_id: &str, _reason: &str) -> Vec<String> {
-        // A correction or approval does not change the upstream task's persisted outcome.
-        // Failed dependencies remain attached and are handled by queue admission as failures.
-        Vec::new()
     }
 }
 

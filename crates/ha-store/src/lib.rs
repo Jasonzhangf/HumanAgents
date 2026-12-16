@@ -17,11 +17,11 @@ pub use snapshot::{TaskJournalReducerRow, TASK_JOURNAL_REDUCER_TABLE};
 use std::collections::HashMap;
 use std::fs;
 use std::path::{Path, PathBuf};
-use std::sync::{Arc, Mutex};
+use std::sync::Mutex;
 
 pub struct JsonlStore {
     root_dir: PathBuf,
-    path_locks: Mutex<HashMap<PathBuf, Arc<Mutex<()>>>>,
+    path_locks: ha_types::WeakPathLockMap,
     seq_cache: Mutex<HashMap<PathBuf, u64>>,
 }
 
@@ -31,7 +31,7 @@ impl JsonlStore {
         let _ = fs::create_dir_all(&root_dir);
         Self {
             root_dir,
-            path_locks: Mutex::new(HashMap::new()),
+            path_locks: ha_types::WeakPathLockMap::new(),
             seq_cache: Mutex::new(HashMap::new()),
         }
     }

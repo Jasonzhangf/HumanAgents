@@ -108,15 +108,6 @@ impl<T> StampedFileCache<T> {
         *self.inner.write().unwrap_or_else(|e| e.into_inner()) = None;
     }
 
-    /// Maps the cached value with `project` if `path` exists and its `file_stamp` matches.
-    /// Returns `None` if `path` is missing or the cache is cold/stale.
-    pub fn map_if_fresh<R>(&self, path: &Path, project: impl FnOnce(&T) -> R) -> Option<R> {
-        let stamp = file_stamp(path)?;
-        let guard = self.inner.read().unwrap_or_else(|e| e.into_inner());
-        let (cached_stamp, cached) = guard.as_ref()?;
-        (*cached_stamp == stamp).then(|| project(cached))
-    }
-
     /// Returns `project(&cached)` on a stamp hit, or reloads via `loader()`, stores the fresh
     /// `(stamp, value)`, and returns `project(&fresh)`. Returns `None` when `path` does not exist.
     pub fn read_or_load_map<R>(

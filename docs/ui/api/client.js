@@ -348,7 +348,6 @@ export const API_OP_METHOD_TABLE = [
   ['deleteProject', 'project', idArg, 'delete'],
   ['postProjectSwarmBoard', 'project', idArg, 'swarm_post', (_projectId, payload) => payload || {}],
   ['auditProjectDeadUpstream', 'project', idArg, 'audit_dead_upstream', (_projectId, payload = {}) => payload || {}],
-  ['setProjectConcurrency', 'project', idArg, 'concurrency', (_id, payload) => payload || {}],
   ['setProjectPaused', 'project', idArg, 'pause', (_id, paused) => ({ paused: Boolean(paused) })],
   ['auditApprovalTask', 'task', idArg, 'approval_audit'],
   ['resolveApprovalInbox', 'approval_inbox', 'batch', 'resolve', (items, actor = 'human') => ({ items, actor })],
@@ -430,7 +429,6 @@ export const API_OP_METHOD_TABLE = [
   ['continueDesign', 'design', idArg, 'continue', (_id, extraRounds = 3, guidance = '') => ({ extraRounds, guidance: guidance || null })],
   ['stopDesign', 'design', idArg, 'stop'],
   ['finalizeDesign', 'design', idArg, 'finalize'],
-  ['deliverDesignToTicket', 'design', idArg, 'deliver_ticket'],
   ['deliverDesignToBug', 'design', idArg, 'deliver_bug', (_id, kind = 'feature', severity = null) => ({ kind, ...(severity ? { severity } : {}) })],
   ['updateDesignParticipants', 'design', idArg, 'update_participants', (_id, participants) => ({ participants })],
   ['updateSystemPowerMode', 'system', 'local', 'set_power_mode', (cfg) => cfg || {}, {

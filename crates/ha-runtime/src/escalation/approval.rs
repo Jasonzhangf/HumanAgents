@@ -488,7 +488,6 @@ impl KernelRuntime {
                 "task.approval_resolved",
                 am,
             )?;
-            let _ = self.waive_failed_depends_on(task_id, &approve_note);
 
             if self.config.provider_mode == "fake" {
                 let summary = format!("审批通过后已完成任务：{approve_note}");

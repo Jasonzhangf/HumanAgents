@@ -9,6 +9,8 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 use uuid::Uuid;
 
+const MAX_SEQ_CACHE_ENTRIES: usize = 4096;
+
 /// Borrowed only inside with_task_journal. All writes share the same task
 /// lock, including a lease CAS followed by the start receipt.
 struct LockedTaskJournal<'a> {
@@ -49,14 +51,15 @@ impl ha_types::JournalSink for LockedTaskJournal<'_> {
 
 impl JsonlStore {
     fn lock_for_path(&self, path: &Path) -> Arc<Mutex<()>> {
-        let mut map = self
-            .path_locks
-            .lock()
-            .unwrap_or_else(|e| e.into_inner());
-        Arc::clone(
-            map.entry(path.to_path_buf())
-                .or_insert_with(|| Arc::new(Mutex::new(()))),
-        )
+        self.path_locks.get(path)
+    }
+
+    fn insert_seq_cache(&self, file_path: &Path, seq: u64) {
+        let mut map = self.seq_cache.lock().unwrap_or_else(|e| e.into_inner());
+        if !map.contains_key(file_path) && map.len() >= MAX_SEQ_CACHE_ENTRIES {
+            map.clear();
+        }
+        map.insert(file_path.to_path_buf(), seq);
     }
 
     pub fn journal_path(&self, task_id: &str) -> PathBuf {
@@ -378,10 +381,7 @@ impl JsonlStore {
         ) {
             file.sync_data()?;
         }
-        self.seq_cache
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .insert(file_path.to_path_buf(), next_seq);
+        self.insert_seq_cache(file_path, next_seq);
         Ok(entry)
     }
 
@@ -407,10 +407,7 @@ impl JsonlStore {
             None => self.resolve_last_seq_cold(file_path),
         };
         let next = last + 1;
-        self.seq_cache
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .insert(file_path.to_path_buf(), next);
+        self.insert_seq_cache(file_path, next);
         next
     }
 
@@ -447,10 +444,7 @@ impl JsonlStore {
             return Err(e.into());
         }
         let max_seq = kept.iter().map(|e| e.seq).max().unwrap_or(0);
-        self.seq_cache
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .insert(file_path.to_path_buf(), max_seq);
+        self.insert_seq_cache(file_path, max_seq);
         Ok(kept)
     }
 

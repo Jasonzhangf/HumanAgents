@@ -91,8 +91,7 @@ fn wrap_task(t: ha_runtime::ProjectedTask) -> Value {
 }
 
 fn wrap_bug(bug: ha_types::BugRecord) -> Value {
-    let ops = ha_operators::fsm::enabled_bug_operations(&bug);
-    json!({ "ok": true, "bug": super::attach_available_ops(json!(bug), ops) })
+    json!({ "ok": true, "bug": ha_operators::fsm::project_bug_with_ops(&bug) })
 }
 
 fn wrap_design(s: ha_types::DesignSession) -> Value {
@@ -283,14 +282,6 @@ fn op_ticket_triage((st, id, body): ResourceOpCall) -> ResourceOpOutcome {
     )
 }
 
-fn op_ticket_start_progress((st, id, body): ResourceOpCall) -> ResourceOpOutcome {
-    sync_ok(
-        st.runtime
-            .update_structured_ticket(&id, "user", Some(ha_types::TicketStatus::InProgress), opt_str(&body, "linkedTaskId"), opt_str(&body, "note"))
-            .map(|rec| json!({ "ok": true, "ticket": st.runtime.project_single_ticket(&rec) })),
-    )
-}
-
 fn op_ticket_update((st, id, body): ResourceOpCall) -> ResourceOpOutcome {
     sync_ok((|| -> Result<Value, String> {
         let status = opt_trimmed(&body, "status").map(parse_ticket_status_strict).transpose()?;
@@ -416,10 +407,6 @@ fn op_design_interject((st, id, body): ResourceOpCall) -> ResourceOpOutcome {
 
 fn op_design_delete((st, id, _): ResourceOpCall) -> ResourceOpOutcome {
     sync_ok(st.runtime.delete_design_session(&id).map(|()| json!({ "ok": true })))
-}
-
-fn op_design_deliver_ticket((st, id, _): ResourceOpCall) -> ResourceOpOutcome {
-    sync_ok(st.runtime.deliver_design_to_ticket(&id))
 }
 
 fn op_design_deliver_bug((st, id, body): ResourceOpCall) -> ResourceOpOutcome {
@@ -623,20 +610,6 @@ fn op_project_pause((st, id, body): ResourceOpCall) -> ResourceOpOutcome {
         let res = if paused { st.runtime.pause_project(&id).await } else { st.runtime.resume_project(&id) };
         Json(res).into_response()
     })
-}
-
-fn op_project_concurrency((st, id, body): ResourceOpCall) -> ResourceOpOutcome {
-    let high = body.get("highConcurrency").and_then(Value::as_bool);
-    let max_c = body.get("maxConcurrency").and_then(Value::as_u64).and_then(|n| usize::try_from(n).ok());
-    let updated = st.runtime.set_project_concurrency(&id, high, max_c);
-    sync_resp(
-        Json(json!({
-            "projectId": id,
-            "concurrency": updated,
-            "globalMaxConcurrency": st.runtime.max_concurrent_tasks(),
-        }))
-        .into_response(),
-    )
 }
 
 fn op_agent_pause((st, id, body): ResourceOpCall) -> ResourceOpOutcome {
@@ -1199,7 +1172,6 @@ pub const RESOURCE_OP_CATALOG_ROWS: &[Operation<ResourceOpCall, ResourceOpOutcom
     op_row("task.checkpoint_edit", "Task", None, "ckpt_id_required", op_task_checkpoint_edit),
     op_row("task.checkpoint_remove", "Task", None, "ckpt_id_required", op_task_checkpoint_remove),
     op_row("ticket.triage", "Ticket", None, "ticket_fsm_gate", op_ticket_triage),
-    op_row("ticket.start_progress", "Ticket", None, "ticket_fsm_gate", op_ticket_start_progress),
     op_row("ticket.update", "Ticket", None, "ticket_fsm_gate", op_ticket_update),
     op_row("ticket.resolve", "Ticket", None, "ticket_fsm_gate", op_ticket_resolve),
     op_row("ticket.reject", "Ticket", None, "ticket_fsm_gate", op_ticket_reject),
@@ -1216,7 +1188,6 @@ pub const RESOURCE_OP_CATALOG_ROWS: &[Operation<ResourceOpCall, ResourceOpOutcom
     op_row("design.continue", "DesignSession", None, "design_fsm_gate", op_design_continue),
     op_row("design.interject", "DesignSession", None, "design_fsm_gate", op_design_interject),
     op_row("design.delete", "DesignSession", None, "design_fsm_gate", op_design_delete),
-    op_row("design.deliver_ticket", "DesignSession", None, "design_fsm_gate", op_design_deliver_ticket),
     op_row("design.deliver_bug", "Bug", Some(("DesignSession", "produces", "downward")), "kind_required", op_design_deliver_bug),
     op_row("design.update_participants", "DesignSession", None, "non_running_design_only", op_design_update_participants),
     op_row("memory.approve", "MemoryEntry", None, "human_only_law", op_memory_approve),
@@ -1234,7 +1205,6 @@ pub const RESOURCE_OP_CATALOG_ROWS: &[Operation<ResourceOpCall, ResourceOpOutcom
     op_row("project.audit_dead_upstream", "Workspace", None, "human_ui_only", op_project_audit_dead_upstream),
     op_row("project.swarm_post", "Board", Some(("Task", "projects_to", "downward")), "human_ui_only", op_project_swarm_post),
     op_row("project.pause", "PauseAndGateState", None, "human_ui_only", op_project_pause),
-    op_row("project.concurrency", "RuntimeGovernanceState", None, "human_ui_only", op_project_concurrency),
     op_row("agent.pause", "PauseAndGateState", None, "human_ui_only", op_agent_pause),
     op_row("agent.runtime", "PauseAndGateState", None, "human_ui_only", op_agent_runtime),
     op_row("agent.add_path", "AgentAllowedPathsAndNicknames", None, "path_required", op_agent_add_path),

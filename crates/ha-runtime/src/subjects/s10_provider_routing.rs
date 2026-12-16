@@ -8,19 +8,16 @@
 use crate::cluster::now_epoch_ms;
 use crate::KernelRuntime;
 use ha_config::{canonical_provider_id, ProviderPoolEntry, SubagentDefaultConfig};
-use ha_operators::fsm::effective_execution_holder;
 use ha_operators::provider_health_op::{
     effective_circuit_state, is_provider_routable, CircuitState,
 };
-use ha_operators::provider_routing_op::{
-    role_routing_key_for_task, DISPATCH_PURPOSE_ROUTING_TABLE,
-};
+use ha_operators::provider_routing_op::role_routing_key_for_task;
 use ha_operators::subjects::s10_provider_routing::{
     fallback_provider_meta_for_protocol, resolve_provider_transport_mode, s10_provider_failover,
     s10_provider_select,
 };
 use ha_types::{
-    AdmittedProviderFailover, AdmittedProviderSelect, ConsoleAgentRole, KernelError,
+    AdmittedProviderFailover, AdmittedProviderSelect, KernelError,
     ModelEndpointConfig, ProviderCandidateSpec, ProviderFailoverMode, ProviderFailoverRequest,
     ProviderRoutingContext, ProviderSelectMode, ProviderSelectRequest, ProviderSelectionSource,
     ProviderTransportMode, RoleRoutingSpec, TaskSnapshot,
@@ -129,26 +126,6 @@ fn build_routing_context(
         task_role_key,
     };
     (ctx, default_provider_id, default_model_id)
-}
-
-fn role_routing_key_without_subagent(snap: &TaskSnapshot) -> &'static str {
-    if let Some(dp) = snap.dispatch_purpose.as_ref() {
-        if let Some(rk) = DISPATCH_PURPOSE_ROUTING_TABLE
-            .iter()
-            .find(|r| r.purpose_kind == dp.kind)
-            .and_then(|r| r.role_routing_key)
-        {
-            return rk;
-        }
-    }
-    match ConsoleAgentRole::from_agent_key(effective_execution_holder(snap)) {
-        ConsoleAgentRole::Ceo => "ceo",
-        ConsoleAgentRole::Explicit => "explicit",
-        ConsoleAgentRole::Implicit => "implicit",
-        ConsoleAgentRole::Memory => "memory",
-        ConsoleAgentRole::Patrol => "patrol",
-        ConsoleAgentRole::Auditor => "auditor",
-    }
 }
 
 /// Adjudicates one provider/model/protocol selection request through `S10_PROVIDER_SELECT`.
@@ -423,7 +400,10 @@ async fn resolve_fallback_task_endpoint_via_chip(
     provider_id: &str,
     model_override: Option<String>,
 ) -> Result<(ModelEndpointConfig, String, String), String> {
-    let task_role_key = Some(role_routing_key_without_subagent(snap).to_string());
+    let task_role_key = Some(
+        ha_operators::provider_routing_op::role_routing_key_for_task_with_subagent(snap, false)
+            .to_string(),
+    );
     let (ctx, default_provider_id, default_model_id) = build_routing_context(rt, task_role_key);
     let admitted = s10_provider_select().run(
         &ctx,

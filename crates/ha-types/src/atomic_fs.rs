@@ -7,23 +7,45 @@ use std::collections::HashMap;
 use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::{Arc, Mutex, OnceLock};
+use std::sync::{Arc, Mutex, OnceLock, Weak};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 static ATOMIC_TMP_SEQ: AtomicU64 = AtomicU64::new(1);
 pub const DEFAULT_STALE_TMP_MIN_AGE: Duration = Duration::from_secs(60);
+const WEAK_LOCK_RECLAIM_THRESHOLD: usize = 512;
+
+/// Bounded weak-reference map of per-path mutexes (`O(active locks)` steady-state RAM,
+/// zero hash-collision deadlocks across nested `with_path_lock` calls on distinct files).
+#[derive(Default)]
+pub struct WeakPathLockMap(Mutex<HashMap<PathBuf, Weak<Mutex<()>>>>);
+
+impl WeakPathLockMap {
+    pub fn new() -> Self {
+        Self(Mutex::new(HashMap::new()))
+    }
+
+    pub fn get(&self, path: &Path) -> Arc<Mutex<()>> {
+        let mut map = self.0.lock().unwrap_or_else(|e| e.into_inner());
+        if let Some(arc) = map.get(path).and_then(Weak::upgrade) {
+            return arc;
+        }
+        if map.len() >= WEAK_LOCK_RECLAIM_THRESHOLD {
+            map.retain(|_, w| w.strong_count() > 0);
+            if map.capacity() > 2048 && map.len() * 4 < map.capacity() {
+                map.shrink_to(1024);
+            }
+        }
+        let arc = Arc::new(Mutex::new(()));
+        map.insert(path.to_path_buf(), Arc::downgrade(&arc));
+        arc
+    }
+}
 
 /// Returns a deterministic per-path process mutex so concurrent threads mutating or appending
-/// to the same file serialize cleanly without blocking unrelated file paths.
+/// to the same file serialize cleanly without colliding across distinct files or leaking entries.
 pub fn path_mutex(path: &Path) -> Arc<Mutex<()>> {
-    static PATH_LOCKS: OnceLock<Mutex<HashMap<PathBuf, Arc<Mutex<()>>>>> = OnceLock::new();
-    let map = PATH_LOCKS.get_or_init(|| Mutex::new(HashMap::new()));
-    let mut guard = map.lock().unwrap_or_else(|e| e.into_inner());
-    Arc::clone(
-        guard
-            .entry(path.to_path_buf())
-            .or_insert_with(|| Arc::new(Mutex::new(()))),
-    )
+    static PATH_LOCKS: OnceLock<WeakPathLockMap> = OnceLock::new();
+    PATH_LOCKS.get_or_init(WeakPathLockMap::new).get(path)
 }
 
 /// Executes `f` while holding the per-path mutex for `path`.
@@ -169,4 +191,45 @@ pub fn atomic_write_bytes(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
 
 pub fn atomic_write_str(path: &Path, content: &str) -> std::io::Result<()> {
     atomic_write_bytes_with_mode(path, content.as_bytes(), None)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn weak_path_lock_shares_live_avoids_nested_collisions_and_reclaims_idle() {
+        let map = WeakPathLockMap::new();
+        let a = Path::new("/tmp/ha-weak-lock-a");
+        let b = Path::new("/tmp/ha-weak-lock-b");
+
+        let lock_a1 = map.get(a);
+        let lock_a2 = map.get(a);
+        assert!(Arc::ptr_eq(&lock_a1, &lock_a2));
+
+        let _ga = lock_a1.lock().unwrap();
+        let lock_b = map.get(b);
+        assert!(!Arc::ptr_eq(&lock_a1, &lock_b));
+        let _gb = lock_b.lock().unwrap();
+        drop(_gb);
+        drop(_ga);
+        drop(lock_b);
+        drop(lock_a2);
+        drop(lock_a1);
+
+        for i in 0..600 {
+            let p = PathBuf::from(format!("/tmp/ha-weak-reclaim-{i}"));
+            let lock = map.get(&p);
+            let _g = lock.lock().unwrap();
+        }
+        let map_len = map.0.lock().unwrap().len();
+        assert!(
+            map_len < 120,
+            "idle WeakPathLockMap entries must be reclaimed after threshold, len={map_len}"
+        );
+
+        with_path_lock(Path::new("/tmp/ha-nest-outer"), || {
+            with_path_lock(Path::new("/tmp/ha-nest-inner"), || {});
+        });
+    }
 }

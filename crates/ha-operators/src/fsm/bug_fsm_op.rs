@@ -766,6 +766,16 @@ pub fn evaluate_bug_dispatch_gate(facts: &BugDispatchGateFacts) -> (BugDispatchG
     (phase, label)
 }
 
+/// Canonical JSON serializer for `BugRecord` with FSM-evaluated `availableOperations` attached.
+pub fn project_bug_with_ops(bug: &BugRecord) -> serde_json::Value {
+    let ops = enabled_bug_operations(bug);
+    let mut val = serde_json::json!(bug);
+    if let Some(obj) = val.as_object_mut() {
+        obj.insert("availableOperations".into(), serde_json::json!(ops));
+    }
+    val
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

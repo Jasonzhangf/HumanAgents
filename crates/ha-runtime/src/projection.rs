@@ -356,19 +356,18 @@ impl KernelRuntime {
                             .or_else(|| effective.creator_id.clone())
                             .or_else(|| Some(ha_types::DEFAULT_CEO_AGENT_KEY.to_string()));
                     }
-                    let runtime_status = if is_active {
-                        AgentRuntimeStatus::Busy
-                    } else if waiting_on_timer
-                        || is_queued
-                        || matches!(
-                            effective.status,
-                            TaskStatus::Waiting | TaskStatus::ReadyForReview | TaskStatus::Blocked
+                    let is_hold_state = matches!(
+                        effective.status,
+                        TaskStatus::Waiting | TaskStatus::ReadyForReview | TaskStatus::Blocked
+                    );
+                    let runtime_status =
+                        ha_operators::subjects::s11_projection::project_task_runtime_status(
+                            is_active,
+                            waiting_on_timer,
+                            is_queued,
+                            is_hold_state,
                         )
-                    {
-                        AgentRuntimeStatus::Idle
-                    } else {
-                        AgentRuntimeStatus::Offline
-                    };
+                        .expect("TASK_RUNTIME_STATUS_PROJECTION_TABLE must cover every boolean combination");
                     let live_stats =
                         self.resolve_task_live_stats_in_state(&st, &stats_map, &effective);
                     let (last_activity_at, stall_diagnosis) =
@@ -1584,18 +1583,6 @@ pub struct TaskConclusionMeta {
 }
 
 impl KernelRuntime {
-    /// Idempotently appends a formal task conclusion summary (`isTaskConclusion: true`) into the
-    /// user-facing Explicit/CEO session chat so the session ALWAYS advances forward when a live
-    /// turn ends and the Live Zone clears.
-    pub fn append_task_conclusion_chat(
-        &self,
-        content: &str,
-        agent_key: &str,
-        task_id: &str,
-    ) {
-        self.append_task_conclusion_chat_with_meta(content, agent_key, task_id, None);
-    }
-
     pub fn append_task_conclusion_chat_with_meta(
         &self,
         content: &str,

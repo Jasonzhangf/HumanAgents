@@ -12,6 +12,8 @@ use ha_operators::fsm::{
 };
 use ha_types::WatchdogSweepPhase;
 
+const MAX_PATROL_WOKEN_PARENTS: usize = 2_048;
+
 struct ProviderErrHit {
     task_id: String,
     code: String,
@@ -63,6 +65,7 @@ impl KernelRuntime {
                     );
                 }
                 WatchdogSweepPhase::PersistAndFinalizeSweep => {
+                    self.prune_patrol_woken_parents_cap();
                     if admitted.phase_plan.should_persist_woken_state(
                         &ctx.anomaly_ids,
                         &ctx.woken_parents,
@@ -85,6 +88,46 @@ impl KernelRuntime {
             }
         }
         ctx.output
+    }
+
+    fn prune_patrol_woken_parents_cap(&self) {
+        let mut st = self.write_state();
+        if st.patrol_woken_parents.len() <= MAX_PATROL_WOKEN_PARENTS {
+            return;
+        }
+        let live_ids: HashSet<String> = st
+            .tasks
+            .values()
+            .filter(|t| {
+                !t.archived
+                    && t.stage != Some(ha_types::TaskStage::Closed)
+                    && !t.status.is_terminal()
+            })
+            .map(|t| t.task_id.clone())
+            .collect();
+        let excess = st.patrol_woken_parents.len() - MAX_PATROL_WOKEN_PARENTS;
+        let non_live_keys: Vec<String> = st
+            .patrol_woken_parents
+            .keys()
+            .filter(|key| !key.split(':').any(|seg| live_ids.contains(seg)))
+            .take(excess)
+            .cloned()
+            .collect();
+        for key in non_live_keys {
+            st.patrol_woken_parents.remove(&key);
+        }
+        if st.patrol_woken_parents.len() > MAX_PATROL_WOKEN_PARENTS {
+            let remaining_excess = st.patrol_woken_parents.len() - MAX_PATROL_WOKEN_PARENTS;
+            let extra_keys: Vec<String> = st
+                .patrol_woken_parents
+                .keys()
+                .take(remaining_excess)
+                .cloned()
+                .collect();
+            for key in extra_keys {
+                st.patrol_woken_parents.remove(&key);
+            }
+        }
     }
 
     /// Phase 1 (`ORPHAN_LIVE_POOL_ANOMALY_TABLE`): detect persisted Running/Queued tasks missing

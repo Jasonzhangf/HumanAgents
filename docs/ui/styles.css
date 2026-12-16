@@ -4743,8 +4743,10 @@ body.is-col-resizing { cursor: col-resize !important; user-select: none !importa
 }
 .design-status-pill.is-ready { background: rgba(99,102,241,0.22); color: #c7d2fe; }
 .design-status-pill.is-running { background: rgba(59,130,246,0.2); color: #bfdbfe; }
-.design-status-pill.is-paused { background: rgba(245,158,11,0.2); color: #fcd34d; }
-.design-status-pill.is-approved { background: rgba(34,197,94,0.2); color: #86efac; }
+.design-status-pill.is-paused,
+.design-status-pill.is-waiting { background: rgba(245,158,11,0.2); color: #fcd34d; }
+.design-status-pill.is-approved,
+.design-status-pill.is-done { background: rgba(34,197,94,0.2); color: #86efac; }
 .design-status-pill.is-revise { background: rgba(245,158,11,0.18); color: #fbbf24; }
 .design-status-pill.is-failed { background: rgba(239,68,68,0.2); color: #fca5a5; }
 .design-status-pill.is-stopped { background: rgba(156,163,175,0.2); color: #d1d5db; }

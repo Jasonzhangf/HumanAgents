@@ -66,8 +66,8 @@ pub use boot_fsm_op::{
 };
 pub use bug_fsm_op::{
     enabled_bug_operations, evaluate_bug_dispatch_gate, evaluate_bug_transition, is_bug_op_enabled,
-    validate_bug_close_no_active_tickets, BugDispatchGateFacts, BugDispatchGatePhase,
-    BugDispatchGateRule, BugOp, BugTransitionPlan, BUG_DISPATCH_GATE_TABLE,
+    project_bug_with_ops, validate_bug_close_no_active_tickets, BugDispatchGateFacts,
+    BugDispatchGatePhase, BugDispatchGateRule, BugOp, BugTransitionPlan, BUG_DISPATCH_GATE_TABLE,
 };
 pub use circuit_fsm_op::{enabled_circuit_operations, evaluate_circuit_transition, CircuitOp};
 pub use cluster_lease_fsm_op::{

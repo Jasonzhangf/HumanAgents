@@ -237,12 +237,4 @@ pub fn builtin_skill_for_role(skill_name: &str, role: ConsoleAgentRole) -> &'sta
         .unwrap_or("")
 }
 
-pub fn builtin_skills_for_role(role: ConsoleAgentRole) -> Vec<(&'static str, &'static str)> {
-    builtin_skill_entries()
-        .iter()
-        .copied()
-        .map(|(name, _)| (name, builtin_skill_for_role(name, role)))
-        .collect()
-}
-
 pub const QQBOT_BRIDGE_SCRIPT: &str = include_str!("../scripts/qqbot-bridge.mjs");

@@ -238,16 +238,28 @@ async fn unrelated_inbound_ticket_cannot_change_the_turn_receiver() {
         )
         .await
         .unwrap();
-    assert!(!result.ok && result.output.contains("HA-ERR-GATE-005"), "{}", result.output);
+    assert!(result.ok, "top-level standby yield must be admitted by TURN_END_CONSERVATION_TABLE: {}", result.output);
+    let end_payload: Value = serde_json::from_str(&result.output).unwrap();
+    assert_eq!(end_payload["idleYielded"], json!(true));
+    assert!(end_payload["returnedToCreator"].is_null());
     assert!(!result.output.contains(&ticket.ticket_id));
-    assert!(rt.store.rebuild_task_snapshot(&task.task_id).unwrap().checkpoints.is_empty());
+    assert!(rt.store.rebuild_task_snapshot(&task.task_id).unwrap().ticket_id.is_none());
+    let open_parent = create(
+        &rt,
+        holder,
+        TaskCreateInput {
+            project_id: Some(project.into()),
+            creator_id: Some("user".into()),
+            ..Default::default()
+        },
+    );
     let delegated = create(
         &rt,
         holder,
         TaskCreateInput {
             project_id: Some(project.into()),
             creator_id: Some(DEFAULT_CEO_AGENT_KEY.into()),
-            parent_task_id: Some(task.task_id.clone()),
+            parent_task_id: Some(open_parent.task_id.clone()),
             ..Default::default()
         },
     );

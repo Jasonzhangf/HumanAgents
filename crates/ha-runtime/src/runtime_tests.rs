@@ -2644,8 +2644,8 @@
             st.default_model_id = Some("deepseek-v4.1-flash".into());
         }
 
-        assert!(!rt.is_provider_auth_and_probe_routable("codex-oauth"));
-        assert!(rt.is_provider_auth_and_probe_routable("rcc-responses"));
+        assert!(!crate::subjects::s10_provider_routing::is_provider_auth_and_probe_routable_via_chip(&rt, "codex-oauth"));
+        assert!(crate::subjects::s10_provider_routing::is_provider_auth_and_probe_routable_via_chip(&rt, "rcc-responses"));
 
         // Setting unauthenticated codex-oauth as default must be rejected
         let reject = rt

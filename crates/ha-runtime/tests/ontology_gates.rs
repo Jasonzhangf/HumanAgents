@@ -2192,10 +2192,12 @@ fn gate_single_status_projection_conservation() {
         }
     }
 
-    let summary = ha_operators::status_projection_op::project_registry_status(
+    let active_ids: std::collections::HashSet<String> = [s1.task_id.clone()].into_iter().collect();
+    let summary = ha_operators::status_projection_op::project_registry_status_with_active(
         &[s1, s2],
         &known_projects,
         &known_agents,
+        &active_ids,
     );
     let sum_proj_live: usize = summary.project_live_counts.values().sum();
     let sum_agent_live: usize = summary.agent_live_counts.values().sum();
@@ -3227,10 +3229,12 @@ async fn gate_explicit_delegated_idle_and_implicit_ask_agent_issuer_only() {
     let known_projects: std::collections::HashSet<String> = [proj_id.clone()].into_iter().collect();
     let known_agents: std::collections::HashSet<String> =
         [explicit_key.clone(), implicit_key.clone()].into_iter().collect();
-    let summary = ha_operators::status_projection_op::project_registry_status(
+    let empty_active = std::collections::HashSet::new();
+    let summary = ha_operators::status_projection_op::project_registry_status_with_active(
         &[p_snap.clone(), c_snap.clone()],
         &known_projects,
         &known_agents,
+        &empty_active,
     );
     assert_eq!(summary.agent_reasoning_counts.get(&explicit_key).copied().unwrap_or(0), 0, "delegated explicit parent not reasoning must be Idle");
     assert_eq!(summary.agent_reasoning_counts.get(&implicit_key).copied().unwrap_or(0), 0, "implicit Waiting without active inference must be Idle");
@@ -3239,10 +3243,12 @@ async fn gate_explicit_delegated_idle_and_implicit_ask_agent_issuer_only() {
     // 1b. When Explicit parent IS actively reasoning (`status == TaskStatus::Running`), it shows Busy (1 reasoning)
     let mut p_reasoning = p_snap.clone();
     p_reasoning.status = ha_types::TaskStatus::Running;
-    let summary_reasoning = ha_operators::status_projection_op::project_registry_status(
+    let active_reasoning: std::collections::HashSet<String> = [p_reasoning.task_id.clone()].into_iter().collect();
+    let summary_reasoning = ha_operators::status_projection_op::project_registry_status_with_active(
         &[p_reasoning, c_snap],
         &known_projects,
         &known_agents,
+        &active_reasoning,
     );
     assert_eq!(summary_reasoning.agent_reasoning_counts.get(&explicit_key).copied().unwrap_or(0), 1, "actively reasoning explicit agent must be Busy");
     assert_eq!(summary_reasoning.agent_reasoning_counts.get(&implicit_key).copied().unwrap_or(0), 0, "waiting implicit agent must stay Idle");

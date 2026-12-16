@@ -1431,21 +1431,32 @@ impl KernelRuntime {
             }
         }
 
-        // Pass 2: Reconcile Bugs using the EXACT SAME `compute_in_flight_ticket_ids` operator as `list_bugs`
+        // Pass 2: Reconcile InProgress Bugs using the EXACT SAME admission predicates as `list_bugs`
         let fresh_tickets = self.list_structured_tickets(None);
         let in_flight_ticket_ids = self.compute_in_flight_ticket_ids(&fresh_tickets);
-        let live_ticket_ids_from_tasks: std::collections::HashSet<String> = all_tasks
-            .iter()
-            .filter(|t| {
-                (is_live_task_status(&t.snapshot.status)
-                    || gate_pending_ids.contains(&t.snapshot.task_id))
-                    && !Self::is_shared_main_session_task(&t.snapshot)
-            })
-            .filter_map(|t| t.snapshot.ticket_id.clone())
-            .collect();
+        let mut live_ticket_ids_from_tasks = std::collections::HashSet::new();
+        let mut open_task_bug_ids = std::collections::HashSet::new();
+        for t in &all_tasks {
+            let snap = &t.snapshot;
+            if (is_live_task_status(&snap.status) || gate_pending_ids.contains(&snap.task_id))
+                && !Self::is_shared_main_session_task(snap)
+            {
+                if let Some(tid) = snap.ticket_id.as_ref() {
+                    live_ticket_ids_from_tasks.insert(tid.clone());
+                }
+            }
+            if !snap.archived
+                && snap.stage != Some(TaskStage::Closed)
+                && snap.task_category.is_standard()
+            {
+                for bid in &snap.bug_ids {
+                    open_task_bug_ids.insert(bid.to_ascii_lowercase());
+                }
+            }
+        }
         let mut reconciled_bugs: Vec<String> = Vec::new();
 
-        for b in self.list_bugs_raw(None, None, true) {
+        for b in self.list_in_progress_bugs() {
             let Ok(bug_proj) = ProjectScopeId::parse(&b.project_id) else {
                 continue;
             };
@@ -1468,7 +1479,7 @@ impl KernelRuntime {
                 .any(|id| live_ticket_ids_from_tasks.contains(id));
             let has_live_work = has_live_ticket
                 || has_live_task_ref
-                || self.has_open_task_for_bug(&bug_ref);
+                || open_task_bug_ids.contains(&bug_ref.bug_id().to_ascii_lowercase());
             // Patrol supplies ONLY facts (`has_live_work`) and executes the unified Bug table verdict
             // (`BUG_IDLE_ROLLBACK_TABLE`). Never auto-promotes to Resolved and never rolls back Closed/Resolved.
             match self.rollback_idle_bug_if_admitted(

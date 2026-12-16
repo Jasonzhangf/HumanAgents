@@ -1642,35 +1642,6 @@ fn format_acceptance_denial_message(
     }
 }
 
-/// Compatibility helper wrapping `probe_review_report_file` + `adjudicate_engineering_delivery_acceptance`
-/// for callers verifying a single receipt at a known version.
-pub fn verify_review_receipt_against_table(
-    rec: &ReviewReceipt,
-    rejected_rounds: usize,
-) -> Result<ReviewReceipt, String> {
-    let report_fact = probe_review_report_file(rec.report_path.as_deref());
-    let cur_ver = rec.reviewed_delivery_version.unwrap_or(0);
-    adjudicate_engineering_delivery_acceptance(&EngineeringDeliveryAcceptanceFacts {
-        consumer: AcceptanceConsumer::TaskCloseSucceeded,
-        subject_label: rec.reviewed_task_id.as_deref().unwrap_or(&rec.receipt_id),
-        target_task_id: rec.reviewed_task_id.as_deref(),
-        requires_engineering_review: true,
-        dispatch_review_policy: DispatchReviewPolicy::RequiredAlways,
-        delivery_outcome: Some(DeliveryOutcome::VerifiedDelivered),
-        has_code_or_file_changes: true,
-        has_live_children_or_delegations: false,
-        current_delivery_version: cur_ver,
-        rejected_rounds,
-        latest_receipt: Some(ReceiptVerificationFact {
-            receipt: rec.clone(),
-            report_fact,
-        }),
-        delegated_children: DelegatedChildrenAcceptanceFact::NotApplicable,
-    })
-    .into_result()?
-    .ok_or_else(|| "missing verified receipt".to_string())
-}
-
 // ---------------------------------------------------------------------------
 // 4. Ownership Return Disposition & Verdict Synonym Tables
 // ---------------------------------------------------------------------------
@@ -1868,26 +1839,6 @@ pub fn build_review_receipt_versioned(
         report_path: Some(report_path.to_string()),
         issued_at: chrono::Utc::now().to_rfc3339_opts(chrono::SecondsFormat::Secs, true),
     }))
-}
-
-pub fn build_review_receipt(
-    reviewer_snap: &TaskSnapshot,
-    reviewer_holder: &str,
-    outcome: &str,
-    explicit_verdict: Option<&str>,
-    summary_note: &str,
-    report_path: Option<&str>,
-) -> Result<Option<ReviewReceipt>, String> {
-    build_review_receipt_versioned(
-        reviewer_snap,
-        reviewer_holder,
-        reviewer_snap.parent_task_id.as_deref(),
-        None,
-        outcome,
-        explicit_verdict,
-        summary_note,
-        report_path,
-    )
 }
 
 #[cfg(test)]

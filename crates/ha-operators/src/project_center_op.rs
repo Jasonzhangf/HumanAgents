@@ -1169,10 +1169,6 @@ impl HybridBoardHandoffAction {
             Self::WakeLeader => "wake_leader",
         }
     }
-
-    pub fn wakes_leader(self) -> bool {
-        matches!(self, Self::WakeLeader)
-    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -2148,12 +2144,6 @@ fn build_downstream_awaits_facts(
         is_upstream_dep_failure,
         ancestor_closed_or_terminal,
     }
-}
-
-/// Returns `true` if a task is still actively waiting on upstream dependencies or failed
-/// specifically due to an unrecoverable/failed upstream producer (without closed/failed ancestors).
-pub fn downstream_awaits_upstream(s: &ha_types::TaskSnapshot) -> bool {
-    evaluate_downstream_awaits_upstream(build_downstream_awaits_facts(s, false)).unwrap_or(false)
 }
 
 /// Scope-aware single-source evaluator: already-failed children under a closed, archived,

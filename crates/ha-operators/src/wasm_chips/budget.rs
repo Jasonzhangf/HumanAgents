@@ -159,13 +159,16 @@ pub struct BudgetStepPlan {
     pub message: Option<String>,
 }
 
-const THINKING_BUDGETS: &[(&str, usize)] = &[
-    ("low", 2048),
-    ("medium", 8192),
-    ("med", 8192),
-    ("high", 16384),
-    ("max", 32768),
-    ("xhigh", 32768),
+pub(crate) const ANTHROPIC_THINKING_BUDGET_RULES: &[(&str, Option<u64>)] = &[
+    ("off", None),
+    ("none", None),
+    ("disabled", None),
+    ("low", Some(2048)),
+    ("medium", Some(8192)),
+    ("med", Some(8192)),
+    ("high", Some(16384)),
+    ("max", Some(32768)),
+    ("xhigh", Some(32768)),
 ];
 
 /// HumanAgent cold thinking token reserve table for Anthropic Claude models.
@@ -179,10 +182,13 @@ pub fn ha_thinking_reserve_tokens(endpoint: &ModelEndpointConfig) -> usize {
         return 0;
     };
     let trimmed = effort.trim();
-    appsdk_table_engine::find_rule(THINKING_BUDGETS, |r| r.0.eq_ignore_ascii_case(trimmed))
-        .ok()
-        .flatten()
-        .map_or(0, |r| r.1)
+    appsdk_table_engine::find_rule(ANTHROPIC_THINKING_BUDGET_RULES, |r| {
+        r.0.eq_ignore_ascii_case(trimmed)
+    })
+    .ok()
+    .flatten()
+    .and_then(|r| r.1)
+    .map_or(0, |b| b as usize)
 }
 
 pub fn ha_budget_policy(

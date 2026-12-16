@@ -88,24 +88,6 @@ pub struct CodexPkceFlow {
     pub authorize_url: String,
 }
 
-/// Resolves the direct ChatGPT Codex Responses SSE endpoint URL from a configured base URL.
-pub fn resolve_codex_responses_url(base_url: &str) -> String {
-    let raw = base_url.trim();
-    let base = if raw.is_empty() {
-        CODEX_DEFAULT_BASE_URL
-    } else {
-        raw
-    };
-    let normalized = base.trim_end_matches('/');
-    if normalized.ends_with("/codex/responses") {
-        normalized.to_string()
-    } else if normalized.ends_with("/codex") {
-        format!("{normalized}/responses")
-    } else {
-        format!("{normalized}/codex/responses")
-    }
-}
-
 pub use ha_types::{base64url_decode, base64url_encode};
 
 /// Minimal zero-dependency FIPS 180-4 SHA-256 implementation for PKCE S256 challenges.
@@ -742,25 +724,5 @@ mod tests {
         assert_eq!(tok.email.as_deref(), Some("dev@example.com"));
         assert_eq!(tok.expires_at_ms, 2_000_000_000_000);
         assert!(!tok.is_expired_at(1_700_000_000_000, 60_000));
-    }
-
-    #[test]
-    fn resolves_codex_responses_url_variants() {
-        assert_eq!(
-            resolve_codex_responses_url(""),
-            "https://chatgpt.com/backend-api/codex/responses"
-        );
-        assert_eq!(
-            resolve_codex_responses_url("https://chatgpt.com/backend-api/"),
-            "https://chatgpt.com/backend-api/codex/responses"
-        );
-        assert_eq!(
-            resolve_codex_responses_url("https://chatgpt.com/backend-api/codex"),
-            "https://chatgpt.com/backend-api/codex/responses"
-        );
-        assert_eq!(
-            resolve_codex_responses_url("https://chatgpt.com/backend-api/codex/responses"),
-            "https://chatgpt.com/backend-api/codex/responses"
-        );
     }
 }

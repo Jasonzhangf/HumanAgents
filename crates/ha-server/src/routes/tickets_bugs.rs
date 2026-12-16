@@ -19,10 +19,6 @@ pub struct BugsQuery {
     offset: Option<usize>,
 }
 
-fn enrich_bug_json(bug: &ha_types::BugRecord) -> Value {
-    super::attach_available_ops(json!(bug), ha_operators::fsm::enabled_bug_operations(bug))
-}
-
 pub async fn get_bugs(
     State(st): State<AppState>,
     Query(q): Query<BugsQuery>,
@@ -113,6 +109,6 @@ pub async fn post_bug(
     super::json_ok_or_bad_request(
         st.runtime
             .create_bug(pid, kind, title, description, severity, source, tags, evidence, "user")
-            .map(|bug| json!({ "ok": true, "bug": enrich_bug_json(&bug) })),
+            .map(|bug| json!({ "ok": true, "bug": ha_operators::fsm::project_bug_with_ops(&bug) })),
     )
 }

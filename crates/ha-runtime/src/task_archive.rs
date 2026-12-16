@@ -4,6 +4,25 @@ use serde_json::{json, Value};
 use std::collections::{BTreeMap, HashSet};
 
 impl KernelRuntime {
+    fn prune_terminal_task_maps_in_state(st: &mut crate::RuntimeState, task_id: &str) {
+        st.last_notification_wake_at.remove(task_id);
+        st.recent_turn_starts.remove(task_id);
+        st.task_error_backoff.remove(task_id);
+        st.approval_audits.remove(task_id);
+        st.done_notifies.remove(task_id);
+    }
+
+    fn prune_external_task_caches(&self, task_id: &str) {
+        self.task_live_stats
+            .write()
+            .unwrap_or_else(|e| e.into_inner())
+            .remove(task_id);
+        self.live_turn_contexts
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .remove(task_id);
+    }
+
     pub fn remove_task_entry(&self, task_id: &str) -> bool {
         let (existed, abort_tx) = {
             let mut st = self.write_state();
@@ -19,6 +38,7 @@ impl KernelRuntime {
             Self::cancel_coalesced_notification_wake_in_state(&mut st, task_id);
             st.active.remove(task_id);
             let abort_tx = st.abort_txs.remove(task_id);
+            Self::prune_terminal_task_maps_in_state(&mut st, task_id);
             let existed = st.tasks.remove(task_id).is_some();
             (existed, abort_tx)
         };
@@ -26,6 +46,7 @@ impl KernelRuntime {
             let _ = tx.send(true);
         }
         if existed {
+            self.prune_external_task_caches(task_id);
             let _ = std::fs::remove_dir_all(self.store.task_dir(task_id));
         }
         existed
@@ -66,7 +87,16 @@ impl KernelRuntime {
                     rebuilt.output = rebuilt.output.chars().take(512).collect();
                 }
             }
-            self.write_state().tasks.insert(task_id.to_string(), rebuilt);
+            {
+                let mut st = self.write_state();
+                st.tasks.insert(task_id.to_string(), rebuilt);
+                if archived {
+                    Self::prune_terminal_task_maps_in_state(&mut st, task_id);
+                }
+            }
+            if archived {
+                self.prune_external_task_caches(task_id);
+            }
         }
         self.broadcast_update(
             "task.updated",
@@ -387,11 +417,13 @@ impl KernelRuntime {
             st.pending_requeue.remove(task_id);
             Self::cancel_coalesced_notification_wake_in_state(&mut st, task_id);
             st.active.remove(task_id);
+            Self::prune_terminal_task_maps_in_state(&mut st, task_id);
             st.abort_txs.remove(task_id)
         };
         if let Some(tx) = abort_tx {
             let _ = tx.send(true);
         }
+        self.prune_external_task_caches(task_id);
         self.cascade_close_reviewed_children(task_id, normalized_outcome);
         self.complete_inbox_items_by_ref(Some(task_id), None);
         self.broadcast_update(
@@ -839,7 +871,6 @@ fn collect_heavy_task_blobs(task_dir: &std::path::Path) -> Vec<std::path::PathBu
     tool_outputs
 }
 
-// @table:config object=BackupMountContainer module=ha_runtime
 const SYSTEM_MOUNT_CONTAINERS: &[&str] = &["/Volumes", "/mnt"];
 
 fn resolve_mount_root_for_path(

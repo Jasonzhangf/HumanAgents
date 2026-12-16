@@ -185,9 +185,9 @@ impl KernelRuntime {
              - 最近有效执行时间：{}（已静默 {}）\n\
              - 疑似卡在步骤：{}\n\
              - 近期执行轨迹：\n{}\n\n\
-             请立即调用 `task.inspect({{ taskId: \"{}\" }})` 核查真实进度，并自主决定处置动作：\n\
+             请立即调用 `swarm.read({{ taskId: \"{}\" }})` 核查真实进度，并自主决定处置动作：\n\
              1. 若确认仍在等待长命令/构建：记录观察结论即可，不要误杀；\n\
-             2. 若确认已停止推理或陷入死循环：立即 `task.steer` 纠偏、`task.resume` 唤醒，或 `task.stop` 后重派最小替代任务。",
+             2. 若确认已停止推理或陷入死循环：立即通过 `swarm.send` 发送纠偏指令、调用 `task.resume` 唤醒，或调用 `task.close` 关闭后重派最小替代任务。",
             projected.snapshot.title,
             task_id,
             diag.stalled_title,

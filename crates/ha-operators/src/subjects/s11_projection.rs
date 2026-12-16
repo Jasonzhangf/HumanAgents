@@ -112,6 +112,28 @@ struct TaskRuntimeStatusProjectionRow {
     runtime_status: AgentRuntimeStatus,
 }
 
+/// Projects `AgentRuntimeStatus` strictly from `TASK_RUNTIME_STATUS_PROJECTION_TABLE`
+/// (shared by both `s11_projection` and `ha-runtime::projection`).
+pub fn project_task_runtime_status(
+    is_active: bool,
+    waiting_on_timer: bool,
+    is_queued: bool,
+    is_hold_state: bool,
+) -> Result<AgentRuntimeStatus, String> {
+    appsdk_table_engine::find_rule(
+        TASK_RUNTIME_STATUS_PROJECTION_TABLE,
+        |r| {
+            r.is_active == is_active
+                && r.waiting_on_timer == waiting_on_timer
+                && r.is_queued == is_queued
+                && r.is_hold_state == is_hold_state
+        },
+    )
+    .map_err(str::to_string)?
+    .map(|r| r.runtime_status)
+    .ok_or_else(|| "TASK_RUNTIME_STATUS_PROJECTION_TABLE missing rule".to_string())
+}
+
 // @table:decisions module=s11_projection object=TaskRuntimeStatusProjection
 const TASK_RUNTIME_STATUS_PROJECTION_TABLE: &[TaskRuntimeStatusProjectionRow] = &[
     TaskRuntimeStatusProjectionRow {
@@ -424,18 +446,12 @@ fn evaluate_board_projection(
             eff,
             TaskStatus::Waiting | TaskStatus::ReadyForReview | TaskStatus::Blocked
         );
-        let runtime_status = appsdk_table_engine::find_rule(
-            TASK_RUNTIME_STATUS_PROJECTION_TABLE,
-            |r| {
-                r.is_active == is_active
-                    && r.waiting_on_timer == waiting_on_timer
-                    && r.is_queued == is_queued
-                    && r.is_hold_state == is_hold_state
-            },
-        )
-        .map_err(str::to_string)?
-        .map(|r| r.runtime_status)
-        .ok_or_else(|| "TASK_RUNTIME_STATUS_PROJECTION_TABLE missing rule".to_string())?;
+        let runtime_status = project_task_runtime_status(
+            is_active,
+            waiting_on_timer,
+            is_queued,
+            is_hold_state,
+        )?;
 
         let (has_live_child, has_live_reviewer) = live_children_flags
             .get(eff_snap.task_id.as_str())
