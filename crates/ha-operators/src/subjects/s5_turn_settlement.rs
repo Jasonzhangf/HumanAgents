@@ -1,0 +1,1195 @@
+//! S5 Turn Close & Ownership Return Settlement (`S5_OWNERSHIP_RETURN_SETTLEMENT`,
+//! `S5_HYBRID_PEER_HANDOFF_SETTLEMENT`):
+//! pure, zero-IO `#[appsdk_chip_compiler::compile_chips(typed)]` `CompositeChip` circuits and
+//! pure folding helpers for `review_gate.rs` and `dispatch/task/close_turn.rs`.
+//!
+//! Pipeline circuits:
+//! 1. `S5OwnershipReturnSettlement`:
+//!    `ResolveOwnershipReturnReceiver -> BuildOwnershipReturnSettlementPlan`
+//! 2. `S5HybridPeerHandoffSettlement`:
+//!    `ResolveHybridPeerHandoffTarget -> BuildHybridPeerHandoffSettlementPlan`
+
+use crate::escalation_op::{resolve_lineage_return_target, LineageReturnCandidates};
+use crate::fsm::{
+    format_agent_error, lookup_admission_by_wire_kind, ticket_kind_requires_review, AgentErrorCode,
+    DispatchReviewPolicy,
+};
+use crate::project_center_op::HybridBoardHandoffAction;
+use crate::review_op::{
+    adjudicate_remote_engineering_delivery, build_review_receipt_versioned,
+    evaluate_ownership_return_disposition, resolve_review_verdict, ReviewReportFileFact,
+    MIN_REVIEW_REPORT_BYTES,
+};
+use appsdk_chip_compiler::compile_chips;
+use ha_types::{
+    CloseTurnHybridHandoffAction, ConsoleAgentRole, DeliveryOutcome, JournalEntry, ReviewReceipt,
+    SubagentRole, TaskSnapshot, TaskStage, TaskStatus, TicketRecord, MAX_REVIEW_REJECT_ROUNDS,
+};
+use pipeline_runtime::ontology::{Chip, CompositeChip, Effect, StaticChain};
+use serde_json::{json, Value};
+use std::collections::{BTreeMap, HashSet};
+
+// ---------------------------------------------------------------------------
+// Pure review-gate & close-turn helpers
+// ---------------------------------------------------------------------------
+
+/// Pure evaluation of a `Ticket`'s authoritative `DeliveryOutcome` from explicit caller input,
+/// recorded remote/linked-task outcome, and wire-kind review policy.
+pub fn evaluate_ticket_delivery_outcome_pure(
+    rec: &TicketRecord,
+    linked_task_outcome: Option<DeliveryOutcome>,
+    explicit: Option<DeliveryOutcome>,
+) -> Result<DeliveryOutcome, String> {
+    let recorded = rec.remote_delivery_outcome.or(linked_task_outcome);
+    if let (Some(requested), Some(current)) = (explicit, recorded) {
+        if (requested == DeliveryOutcome::Rejected || current == DeliveryOutcome::Rejected)
+            && requested != current
+        {
+            return Err(format!(
+                "Ticket {} deliveryOutcome 与当前绑定 Task 的结构化结果不一致",
+                rec.ticket_id
+            ));
+        }
+    }
+    if let Some(outcome) = explicit.or(recorded) {
+        return Ok(outcome);
+    }
+    let exempt = lookup_admission_by_wire_kind(&rec.kind)
+        .is_some_and(|row| row.review_policy == DispatchReviewPolicy::Exempt);
+    if exempt {
+        return Ok(DeliveryOutcome::VerifiedDelivered);
+    }
+    Err(format!(
+        "Ticket {} 缺少结构化 deliveryOutcome，不能凭摘要或 ReviewReceipt 核销",
+        rec.ticket_id
+    ))
+}
+
+/// Resolves `DispatchReviewPolicy` for a ticket wire `kind`.
+pub fn resolve_ticket_wire_review_policy(kind: &str) -> DispatchReviewPolicy {
+    lookup_admission_by_wire_kind(kind)
+        .map(|r| r.review_policy)
+        .unwrap_or_else(|| {
+            if ticket_kind_requires_review(kind) {
+                DispatchReviewPolicy::RequiredAlways
+            } else {
+                DispatchReviewPolicy::Exempt
+            }
+        })
+}
+
+/// Filters remote ticket receipts against authenticated remote delivery proof.
+pub fn filter_valid_remote_ticket_receipts(
+    rec: &TicketRecord,
+    remote_project_id: Option<&str>,
+) -> Vec<ReviewReceipt> {
+    rec.review_receipts
+        .iter()
+        .filter(|receipt| {
+            remote_project_id.is_some_and(|project_id| {
+                adjudicate_remote_engineering_delivery(
+                    &rec.kind,
+                    project_id,
+                    rec.remote_delivery_outcome,
+                    rec.remote_delivery_proof.as_ref(),
+                    Some(receipt),
+                )
+                .is_ok()
+            })
+        })
+        .cloned()
+        .collect()
+}
+
+/// Derives `ReviewReportFileFact` for a remote ticket receipt from its authenticated cluster proof.
+pub fn verify_remote_ticket_report_fact(
+    rec: &TicketRecord,
+    receipt: &ReviewReceipt,
+) -> ReviewReportFileFact {
+    rec.remote_delivery_proof
+        .as_ref()
+        .map(|proof| {
+            if receipt.report_path.as_deref() != Some(proof.review_report_path.as_str()) {
+                ReviewReportFileFact::PathMismatch {
+                    path: proof.review_report_path.clone(),
+                    receipt_path: receipt.report_path.clone().unwrap_or_default(),
+                }
+            } else if proof.review_report_bytes < MIN_REVIEW_REPORT_BYTES {
+                ReviewReportFileFact::TooShort {
+                    path: proof.review_report_path.clone(),
+                    bytes: proof.review_report_bytes,
+                }
+            } else {
+                ReviewReportFileFact::Valid {
+                    path: proof.review_report_path.clone(),
+                    bytes: proof.review_report_bytes,
+                }
+            }
+        })
+        .unwrap_or(ReviewReportFileFact::MissingPath)
+}
+
+/// Folds direct standard child tasks into deterministic `delegated_steps` JSON summaries
+/// for `TaskConclusionMeta`.
+pub fn fold_delegated_conclusion_steps<'a, I>(
+    parent_task_id: &str,
+    all_tasks: I,
+) -> Vec<Value>
+where
+    I: IntoIterator<Item = &'a TaskSnapshot>,
+{
+    let mut children: Vec<&TaskSnapshot> = all_tasks
+        .into_iter()
+        .filter(|c| {
+            c.parent_task_id.as_deref() == Some(parent_task_id)
+                && !c.is_memory_background()
+                && !c.is_design_member()
+                && !c.is_system_diagnostic()
+        })
+        .collect();
+    children.sort_by(|a, b| a.created_at.cmp(&b.created_at).then(a.task_id.cmp(&b.task_id)));
+    children
+        .into_iter()
+        .map(|c| {
+            let agent_key = c
+                .agent_key
+                .as_deref()
+                .or(c.current_owner.as_deref())
+                .unwrap_or("");
+            let role_label = match c.subagent_role {
+                Some(SubagentRole::Worker) => "Worker",
+                Some(SubagentRole::Reviewer) => "Reviewer",
+                Some(SubagentRole::Auditor) => "Auditor",
+                None => match ConsoleAgentRole::from_agent_key(agent_key) {
+                    ConsoleAgentRole::Implicit => "隐式执行",
+                    ConsoleAgentRole::Explicit => "显式协调",
+                    ConsoleAgentRole::Ceo => "CEO",
+                    ConsoleAgentRole::Patrol => "巡检",
+                    ConsoleAgentRole::Auditor => "审计",
+                    ConsoleAgentRole::Memory => "记忆",
+                },
+            };
+            let step_outcome = c
+                .checkpoint
+                .as_ref()
+                .map(|ck| ck.outcome.as_str())
+                .unwrap_or_else(|| match c.status {
+                    TaskStatus::Succeeded => "succeeded",
+                    TaskStatus::Failed => "failed",
+                    TaskStatus::Blocked => "blocked",
+                    TaskStatus::Stopped => "stopped",
+                    _ => "running",
+                });
+            let step_summary: String = c
+                .checkpoint
+                .as_ref()
+                .map(|ck| ck.summary.trim())
+                .filter(|s| !s.is_empty())
+                .or_else(|| c.progress_note.as_deref().map(str::trim).filter(|s| !s.is_empty()))
+                .unwrap_or("")
+                .chars()
+                .take(160)
+                .collect();
+            json!({
+                "taskId": c.task_id,
+                "role": role_label,
+                "agentKey": agent_key,
+                "title": c.title,
+                "status": c.status,
+                "outcome": step_outcome,
+                "summary": step_summary,
+            })
+        })
+        .collect()
+}
+
+/// Validates idempotent replay of an already-committed Reviewer `task.handoff` event on the
+/// current `owner_epoch`.
+pub fn validate_resumed_review_return_event(
+    current: &TaskSnapshot,
+    events: &[JournalEntry],
+    holder: &str,
+    outcome: &str,
+    verdict: Option<&str>,
+    report_path: Option<&str>,
+    version: Option<u64>,
+) -> Result<Option<(String, ReviewReceipt)>, String> {
+    if current.subagent_role != Some(SubagentRole::Reviewer) {
+        return Ok(None);
+    }
+    let id = current.task_id.as_str();
+    let Some(event) = events
+        .iter()
+        .rev()
+        .take_while(|e| !matches!(e.kind.as_str(), "task.reopened" | "task.started"))
+        .find(|e| {
+            e.kind == "task.handoff"
+                && e.data.get("ownerEpoch").and_then(Value::as_u64) == Some(current.owner_epoch)
+        })
+    else {
+        return Ok(None);
+    };
+    let Some(data) = event.data.get("reviewReceipt") else {
+        return Ok(None);
+    };
+    let receipt: ReviewReceipt =
+        serde_json::from_value(data.clone()).map_err(|e| e.to_string())?;
+    let target = event
+        .data
+        .get("toOwner")
+        .and_then(Value::as_str)
+        .ok_or_else(|| "review handoff missing receiver".to_string())?;
+    if current.current_owner.as_deref() != Some(target)
+        || receipt.reviewer_agent_key != holder
+        || receipt.reviewer_task_id != id
+        || receipt.reviewed_task_id != current.parent_task_id
+        || receipt.reviewed_delivery_version != version
+        || receipt.report_path.as_deref() != report_path
+        || Some(receipt.verdict.as_str()) != resolve_review_verdict(verdict, outcome)?
+        || event.data.get("reason").and_then(Value::as_str)
+            != Some(
+                evaluate_ownership_return_disposition(outcome, current.subagent_role)?
+                    .handoff_reason,
+            )
+    {
+        return Err(format!("conflicting review return for {id}"));
+    }
+    Ok(Some((target.to_string(), receipt)))
+}
+
+/// Pure non-blocking Manager Advisory folding over task journal entries: returns an advisory
+/// string only when `>= 6` consecutive `task.handoff` bounces occur between `(from_owner, to_owner)`
+/// after the last real progress event (`task.input`, `task.approval_resolved`, `checkpoint`, or
+/// successful non-handoff `tool.result`).
+pub fn evaluate_unproductive_handoff_advisory_from_events(
+    entries: &[JournalEntry],
+    from_owner: &str,
+    to_owner: &str,
+) -> Option<String> {
+    let last_progress_seq = entries
+        .iter()
+        .rev()
+        .find(|e| {
+            matches!(
+                e.kind.as_str(),
+                "task.input" | "task.approval_resolved" | "checkpoint"
+            ) || (e.kind == "tool.result"
+                && e.data.get("ok").and_then(Value::as_bool) == Some(true)
+                && e.data.get("name").and_then(Value::as_str) != Some("task.handoff"))
+        })
+        .map(|e| e.seq)
+        .unwrap_or(0);
+    let norm_pair = |a: &str, b: &str| -> (String, String) {
+        if a <= b {
+            (a.to_string(), b.to_string())
+        } else {
+            (b.to_string(), a.to_string())
+        }
+    };
+    let target_pair = norm_pair(from_owner, to_owner);
+    let mut pair_bounces = 0usize;
+    for e in entries.iter().filter(|e| e.seq > last_progress_seq) {
+        if e.kind == "task.handoff" {
+            let a = e.data.get("fromOwner").and_then(Value::as_str).unwrap_or("");
+            let b = e.data.get("toOwner").and_then(Value::as_str).unwrap_or("");
+            if !a.is_empty() && !b.is_empty() && norm_pair(a, b) == target_pair {
+                pair_bounces += 1;
+            }
+        }
+    }
+    if pair_bounces >= 6 {
+        Some(format!(
+            "Manager 提示：该任务在无新进展（无新 checkpoint/有效工具结果）的情况下已在 {from_owner} ↔ {to_owner} 之间连续往返 {pair_bounces} 次。请由显式 Manager 自行调用 task.inspect / checkpoint.read 核查细节，并决定调整方案或直接调用 task.close 停止关闭。"
+        ))
+    } else {
+        None
+    }
+}
+
+/// Pure specification returned by `plan_review_report_write` for `review.write_report`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct AdmittedReviewReportWritePlan {
+    pub file_name: String,
+    pub full_markdown: String,
+    pub reviewed_task_id: String,
+    pub reviewed_delivery_version: u64,
+    pub review_ticket_id: Option<String>,
+}
+
+/// Validates and formats a standalone Reviewer `.md` report without touching the filesystem.
+pub fn plan_review_report_write(
+    snap: &TaskSnapshot,
+    task_id: &str,
+    holder: &str,
+    raw_content: &str,
+    raw_title: Option<&str>,
+    reviewer_events: &[JournalEntry],
+    generated_at_rfc3339: &str,
+) -> Result<AdmittedReviewReportWritePlan, String> {
+    let content = raw_content.trim();
+    if content.len() < MIN_REVIEW_REPORT_BYTES {
+        return Err(format_agent_error(
+            AgentErrorCode::InvalidInput,
+            &format!(
+                "review.write_report 拒绝空/过短内容：审查报告必须至少 {MIN_REVIEW_REPORT_BYTES} 字节，包含核查文件、Gate 1 正确性实测证据、Gate 2 计划一致性核对及结论。"
+            ),
+        ));
+    }
+    let parent_task_id = snap
+        .parent_task_id
+        .as_deref()
+        .map(str::trim)
+        .filter(|id| !id.is_empty());
+    let reviewed_delivery_version = reviewer_events
+        .iter()
+        .rev()
+        .find(|event| event.kind == "review.round_bound")
+        .and_then(|event| {
+            event
+                .data
+                .get("reviewedDeliveryVersion")
+                .and_then(Value::as_u64)
+        })
+        .or_else(|| {
+            reviewer_events
+                .iter()
+                .find(|event| event.kind == "task.created")
+                .and_then(|event| {
+                    event
+                        .data
+                        .get("reviewedDeliveryVersion")
+                        .and_then(Value::as_u64)
+                })
+        })
+        .ok_or_else(|| {
+            format_agent_error(
+                AgentErrorCode::OperationFailed,
+                "review.write_report 无法读取 Reviewer 创建时持久化的被审交付版本。",
+            )
+        })?;
+    let reviewed_tid = parent_task_id
+        .ok_or_else(|| {
+            format_agent_error(
+                AgentErrorCode::OperationFailed,
+                "review.write_report 缺少被审父任务 parentTaskId。",
+            )
+        })?
+        .to_string();
+    let report_title = raw_title
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .unwrap_or(snap.title.as_str());
+    let slug_src = snap
+        .ticket_id
+        .as_deref()
+        .filter(|s| !s.trim().is_empty())
+        .unwrap_or(task_id);
+    let safe_slug: String = slug_src
+        .chars()
+        .map(|c| {
+            if c.is_ascii_alphanumeric() || matches!(c, '-' | '_' | '.') {
+                c
+            } else {
+                '-'
+            }
+        })
+        .collect();
+    let file_name = format!("{safe_slug}-{task_id}.md");
+    let full_markdown = format!(
+        "# Review Report · {report_title}\n\n\
+         - Review Ticket: `{}`\n\
+         - Reviewer Task: `{task_id}`\n\
+         - Parent Task: `{}`\n\
+         - Reviewer Agent: `{holder}`\n\
+         - Generated At: `{generated_at_rfc3339}`\n\n\
+         ---\n\n\
+         {content}\n",
+        snap.ticket_id.as_deref().unwrap_or("N/A"),
+        snap.parent_task_id.as_deref().unwrap_or("N/A"),
+    );
+    Ok(AdmittedReviewReportWritePlan {
+        file_name,
+        full_markdown,
+        reviewed_task_id: reviewed_tid,
+        reviewed_delivery_version,
+        review_ticket_id: snap.ticket_id.clone(),
+    })
+}
+
+// ---------------------------------------------------------------------------
+// 1. S5OwnershipReturnSettlement:
+//    ResolveOwnershipReturnReceiver -> BuildOwnershipReturnSettlementPlan
+// ---------------------------------------------------------------------------
+
+/// Read-only context for `S5OwnershipReturnSettlement`.
+pub struct OwnershipReturnContext<'a> {
+    pub effective_snap: &'a TaskSnapshot,
+    pub registered_agents: &'a HashSet<String>,
+    pub parent_agent_key: Option<&'a str>,
+    pub ticket_issuer_key: Option<&'a str>,
+    pub origin_initiator_key: &'a str,
+    pub parent_accounted_delivery_sources: &'a [String],
+    pub has_open_parent_to_wake: bool,
+    pub project_has_other_live_tasks: bool,
+}
+
+#[derive(Debug, Clone)]
+pub struct OwnershipReturnSettlementRequestBody {
+    pub holder: String,
+    pub outcome: String,
+    pub explicit_verdict: Option<String>,
+    pub summary_note: String,
+    pub report_path: Option<String>,
+    pub reviewed_delivery_version: Option<u64>,
+}
+
+/// Compact hot-port input (`8B` Box) for `S5OwnershipReturnSettlement`.
+#[derive(Debug, Clone)]
+pub struct OwnershipReturnSettlementRequest(pub Box<OwnershipReturnSettlementRequestBody>);
+
+#[derive(Debug, Clone)]
+pub enum ResolvedOwnershipReceiverBody {
+    NoReturn,
+    Proceed {
+        req: OwnershipReturnSettlementRequestBody,
+        holder_role: ConsoleAgentRole,
+        is_non_explicit: bool,
+        target: String,
+        parent_unaccounted_delivery_sources: Vec<String>,
+        review_receipt: Option<ReviewReceipt>,
+        target_stage: TaskStage,
+        handoff_reason: &'static str,
+        delivery_card_status: &'static str,
+    },
+}
+
+/// Stage 1 -> Stage 2 port (`8B`).
+#[derive(Debug, Clone)]
+pub struct ResolvedOwnershipReceiverPort(pub Box<ResolvedOwnershipReceiverBody>);
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct HumanTaskDeliveryCardPlan {
+    pub target_agent: String,
+    pub clean_summary: String,
+    pub event_card: Value,
+}
+
+#[derive(Debug, Clone)]
+pub struct OwnershipReturnExecutionPlan {
+    pub target_owner: String,
+    pub target_stage: TaskStage,
+    pub handoff_reason: &'static str,
+    pub summary_note: String,
+    pub outcome: String,
+    pub holder: String,
+    pub parent_task_id_for_delivery_sources: Option<String>,
+    pub parent_unaccounted_delivery_sources: Vec<String>,
+    pub review_receipt: Option<ReviewReceipt>,
+    pub final_summary_card: Option<HumanTaskDeliveryCardPlan>,
+}
+
+/// Admitted settlement output of `S5OwnershipReturnSettlement`.
+#[derive(Debug, Clone)]
+pub enum AdmittedOwnershipReturnSettlement {
+    NoReturn,
+    Execute(Box<OwnershipReturnExecutionPlan>),
+}
+
+fn resolve_ownership_return_receiver(
+    ctx: &OwnershipReturnContext<'_>,
+    req_box: OwnershipReturnSettlementRequest,
+) -> Result<ResolvedOwnershipReceiverPort, String> {
+    let req = *req_box.0;
+    let snap = ctx.effective_snap;
+    let task_id = snap.task_id.as_str();
+    let holder = req.holder.as_str();
+    let holder_role = ConsoleAgentRole::from_agent_key(holder);
+    let is_non_explicit = matches!(holder_role, ConsoleAgentRole::Implicit | ConsoleAgentRole::Memory);
+
+    let target = if is_non_explicit {
+        let candidates = LineageReturnCandidates {
+            parent_agent_key: ctx.parent_agent_key,
+            ticket_issuer_key: ctx.ticket_issuer_key,
+            creator_id: snap.creator_id.as_deref(),
+            origin_initiator_key: Some(ctx.origin_initiator_key),
+            project_id: snap.project_id.as_deref(),
+        };
+        resolve_lineage_return_target(&candidates, holder, ctx.registered_agents)
+    } else {
+        let Some(creator) = snap.creator_id.as_deref() else {
+            return Ok(ResolvedOwnershipReceiverPort(Box::new(
+                ResolvedOwnershipReceiverBody::NoReturn,
+            )));
+        };
+        if creator.trim().is_empty() || creator == holder || creator == "user" {
+            return Ok(ResolvedOwnershipReceiverPort(Box::new(
+                ResolvedOwnershipReceiverBody::NoReturn,
+            )));
+        }
+        creator.to_string()
+    };
+
+    let is_subagent = snap.subagent_role.is_some()
+        || snap
+            .parent_task_id
+            .as_deref()
+            .is_some_and(|p| !p.trim().is_empty());
+    if target.trim().is_empty() || (target == holder && !is_subagent) {
+        return Ok(ResolvedOwnershipReceiverPort(Box::new(
+            ResolvedOwnershipReceiverBody::NoReturn,
+        )));
+    }
+
+    let mut parent_unaccounted_delivery_sources = Vec::new();
+    if snap.subagent_role != Some(SubagentRole::Reviewer)
+        && snap
+            .parent_task_id
+            .as_deref()
+            .is_some_and(|s| !s.trim().is_empty())
+    {
+        let mut candidate_sources: Vec<String> = Vec::new();
+        for src in &snap.accounted_delivery_sources {
+            let tok = if src.starts_with("self:") {
+                format!("child:{task_id}:{src}")
+            } else {
+                src.clone()
+            };
+            if !tok.trim().is_empty() && !candidate_sources.iter().any(|x| x == &tok) {
+                candidate_sources.push(tok);
+            }
+        }
+        for tok in candidate_sources {
+            if !ctx
+                .parent_accounted_delivery_sources
+                .iter()
+                .any(|existing| existing == &tok)
+            {
+                parent_unaccounted_delivery_sources.push(tok);
+            }
+        }
+    }
+
+    let review_receipt = snap
+        .parent_task_id
+        .as_deref()
+        .filter(|id| !id.trim().is_empty() && snap.subagent_role == Some(SubagentRole::Reviewer))
+        .map(|parent| {
+            build_review_receipt_versioned(
+                snap,
+                holder,
+                Some(parent),
+                req.reviewed_delivery_version,
+                &req.outcome,
+                req.explicit_verdict.as_deref(),
+                &req.summary_note,
+                req.report_path.as_deref(),
+            )
+        })
+        .transpose()?
+        .flatten();
+
+    let disposition = evaluate_ownership_return_disposition(&req.outcome, snap.subagent_role)?;
+
+    Ok(ResolvedOwnershipReceiverPort(Box::new(
+        ResolvedOwnershipReceiverBody::Proceed {
+            req,
+            holder_role,
+            is_non_explicit,
+            target,
+            parent_unaccounted_delivery_sources,
+            review_receipt,
+            target_stage: disposition.target_stage,
+            handoff_reason: disposition.handoff_reason,
+            delivery_card_status: disposition.delivery_card_status,
+        },
+    )))
+}
+
+fn build_ownership_return_settlement_plan(
+    ctx: &OwnershipReturnContext<'_>,
+    resolved_box: ResolvedOwnershipReceiverPort,
+) -> Result<AdmittedOwnershipReturnSettlement, String> {
+    let (
+        req,
+        holder_role,
+        is_non_explicit,
+        target,
+        parent_unaccounted_delivery_sources,
+        review_receipt,
+        target_stage,
+        handoff_reason,
+        delivery_card_status,
+    ) = match *resolved_box.0 {
+        ResolvedOwnershipReceiverBody::NoReturn => {
+            return Ok(AdmittedOwnershipReturnSettlement::NoReturn);
+        }
+        ResolvedOwnershipReceiverBody::Proceed {
+            req,
+            holder_role,
+            is_non_explicit,
+            target,
+            parent_unaccounted_delivery_sources,
+            review_receipt,
+            target_stage,
+            handoff_reason,
+            delivery_card_status,
+        } => (
+            req,
+            holder_role,
+            is_non_explicit,
+            target,
+            parent_unaccounted_delivery_sources,
+            review_receipt,
+            target_stage,
+            handoff_reason,
+            delivery_card_status,
+        ),
+    };
+
+    let snap = ctx.effective_snap;
+    let clean_summary = req.summary_note.trim();
+    let target_role = ConsoleAgentRole::from_agent_key(&target);
+    let final_summary_card = if is_non_explicit
+        && !clean_summary.is_empty()
+        && holder_role != ConsoleAgentRole::Memory
+        && !ctx.has_open_parent_to_wake
+        && matches!(target_role, ConsoleAgentRole::Ceo | ConsoleAgentRole::Explicit)
+    {
+        let event_card = json!({
+            "kind": "task_delivery",
+            "status": delivery_card_status,
+            "sourceAgent": req.holder,
+            "taskId": snap.task_id,
+            "taskTitle": snap.title,
+            "ticketId": snap.ticket_id,
+            "projectId": snap.project_id,
+            "projectDone": !ctx.project_has_other_live_tasks,
+            "summary": clean_summary,
+        });
+        Some(HumanTaskDeliveryCardPlan {
+            target_agent: target.clone(),
+            clean_summary: clean_summary.to_string(),
+            event_card,
+        })
+    } else {
+        None
+    };
+
+    let parent_task_id_for_delivery_sources = if !parent_unaccounted_delivery_sources.is_empty() {
+        snap.parent_task_id
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(ToString::to_string)
+    } else {
+        None
+    };
+
+    Ok(AdmittedOwnershipReturnSettlement::Execute(Box::new(
+        OwnershipReturnExecutionPlan {
+            target_owner: target,
+            target_stage,
+            handoff_reason,
+            summary_note: req.summary_note,
+            outcome: req.outcome,
+            holder: req.holder,
+            parent_task_id_for_delivery_sources,
+            parent_unaccounted_delivery_sources,
+            review_receipt,
+            final_summary_card,
+        },
+    )))
+}
+
+/// Compile-time wired S5 Ownership Return Settlement planner (`S5OwnershipReturnSettlement`).
+#[compile_chips(typed)]
+pub fn s5_ownership_return_settlement<'a>(
+) -> impl CompositeChip<
+    OwnershipReturnContext<'a>,
+    OwnershipReturnSettlementRequest,
+    AdmittedOwnershipReturnSettlement,
+> + 'a {
+    StaticChain::bind_chips(
+        "S5OwnershipReturnSettlement",
+        "ownership_return_settlement_request",
+        "admitted_ownership_return_settlement",
+        [
+            Chip::new(
+                "ResolveOwnershipReturnReceiver",
+                "ownership_return_settlement_request",
+                "resolved_ownership_receiver",
+                Effect::Pure,
+                resolve_ownership_return_receiver,
+            ),
+            Chip::new(
+                "BuildOwnershipReturnSettlementPlan",
+                "resolved_ownership_receiver",
+                "admitted_ownership_return_settlement",
+                Effect::Pure,
+                build_ownership_return_settlement_plan,
+            ),
+        ],
+    )
+}
+
+// ---------------------------------------------------------------------------
+// 2. S5HybridPeerHandoffSettlement:
+//    ResolveHybridPeerHandoffTarget -> BuildHybridPeerHandoffSettlementPlan
+// ---------------------------------------------------------------------------
+
+/// Read-only context for `S5HybridPeerHandoffSettlement`.
+pub struct HybridPeerHandoffContext<'a> {
+    pub committed: &'a TaskSnapshot,
+    pub target_peer_is_closed_or_terminal: bool,
+    pub parent_delivery_version: Option<u64>,
+}
+
+#[derive(Debug, Clone)]
+pub struct HybridPeerHandoffRequestBody {
+    pub action: CloseTurnHybridHandoffAction,
+    pub user_summary: String,
+    pub verified_review_report_path: Option<String>,
+}
+
+/// Compact hot-port input (`8B` Box) for `S5HybridPeerHandoffSettlement`.
+#[derive(Debug, Clone)]
+pub struct HybridPeerHandoffRequest(pub Box<HybridPeerHandoffRequestBody>);
+
+#[derive(Debug, Clone)]
+pub enum ResolvedHybridPeerTargetBody {
+    NotApplicable,
+    LeaderReceipt {
+        receipt: Value,
+    },
+    WakePeer {
+        target_task_id: String,
+        target_role_str: &'static str,
+        target_subagent_role: SubagentRole,
+        action_name: &'static str,
+        reopen_reason: Option<&'static str>,
+        round_bound_event: Option<BTreeMap<String, Value>>,
+        peer_event_id: String,
+        wake_message: String,
+        wake_reason: &'static str,
+        wake_note: &'static str,
+        summary: String,
+        delivery_event_id: String,
+        report_path: Option<String>,
+        board_author_role: &'static str,
+        board_message: String,
+    },
+}
+
+/// Stage 1 -> Stage 2 port (`8B`).
+#[derive(Debug, Clone)]
+pub struct ResolvedHybridPeerTargetPort(pub Box<ResolvedHybridPeerTargetBody>);
+
+#[derive(Debug, Clone)]
+pub struct PeerHandoffWakeExecutionPlan {
+    pub target_task_id: String,
+    pub target_subagent_role: SubagentRole,
+    pub action_name: &'static str,
+    pub reopen_reason: Option<&'static str>,
+    pub round_bound_event: Option<BTreeMap<String, Value>>,
+    pub peer_event_id: String,
+    pub wake_message: String,
+    pub wake_reason: &'static str,
+    pub wake_note: &'static str,
+    pub peer_handoff_event: BTreeMap<String, Value>,
+    pub board_author_role: &'static str,
+    pub board_message: String,
+    pub summary: String,
+    pub receipt: Value,
+}
+
+/// Admitted execution plan emitted by `S5HybridPeerHandoffSettlement`.
+#[derive(Debug, Clone)]
+pub enum AdmittedHybridPeerHandoffPlan {
+    NotApplicable,
+    LeaderWakeReceipt(Value),
+    ExecutePeerWake(Box<PeerHandoffWakeExecutionPlan>),
+}
+
+fn resolve_hybrid_peer_handoff_target(
+    ctx: &HybridPeerHandoffContext<'_>,
+    req_box: HybridPeerHandoffRequest,
+) -> Result<ResolvedHybridPeerTargetPort, String> {
+    let req = *req_box.0;
+    let committed = ctx.committed;
+    let summary = req.user_summary;
+    let delivery_event_id = committed
+        .checkpoint
+        .as_ref()
+        .map(|c| c.checkpoint_id.clone())
+        .unwrap_or_default();
+
+    match req.action {
+        CloseTurnHybridHandoffAction::NotApplicable => Ok(ResolvedHybridPeerTargetPort(Box::new(
+            ResolvedHybridPeerTargetBody::NotApplicable,
+        ))),
+        CloseTurnHybridHandoffAction::WakeLeader {
+            target_task_id,
+            rejection_breaker_tripped,
+        } => {
+            let action_name = HybridBoardHandoffAction::WakeLeader.as_str();
+            Ok(ResolvedHybridPeerTargetPort(Box::new(
+                ResolvedHybridPeerTargetBody::LeaderReceipt {
+                    receipt: json!({
+                        "action": action_name,
+                        "targetTaskId": target_task_id,
+                        "targetRole": "leader",
+                        "wokeLeader": true,
+                        "rejectionBreakerTripped": rejection_breaker_tripped,
+                    }),
+                },
+            )))
+        }
+        CloseTurnHybridHandoffAction::WakeReviewerPeer { target_task_id } => {
+            let reopen_reason = ctx
+                .target_peer_is_closed_or_terminal
+                .then_some("hybrid_peer_handoff_to_reviewer");
+            let round_bound_event = ctx.parent_delivery_version.map(|ver| {
+                let mut bound = BTreeMap::new();
+                bound.insert("reviewedDeliveryVersion".into(), Value::from(ver));
+                bound.insert(
+                    "fromWorkerTaskId".into(),
+                    Value::String(committed.task_id.clone()),
+                );
+                bound
+            });
+            let peer_event_id = format!("peer-handoff:{delivery_event_id}:to:{target_task_id}");
+            let wake_message = format!(
+                "[Swarm Board Peer Handoff · @reviewer]\nWorker 任务「{}」（{}）已提交待审查交付（executed_pending_review）。\n提交摘要：{summary}\n请独立复核并调用 review.write_report + turn.end(verdict=\"ok\"|\"rejected\", reportPath=\"...\")。",
+                committed.title, committed.task_id
+            );
+            let board_message = format!(
+                "[handoff -> reviewer {target_task_id}] Worker `{}`（{}）已提交待审查交付（version={}）：{summary}",
+                committed.task_id, committed.title, committed.delivery_version
+            );
+            Ok(ResolvedHybridPeerTargetPort(Box::new(
+                ResolvedHybridPeerTargetBody::WakePeer {
+                    target_task_id,
+                    target_role_str: "reviewer",
+                    target_subagent_role: SubagentRole::Reviewer,
+                    action_name: HybridBoardHandoffAction::WakeReviewerPeer.as_str(),
+                    reopen_reason,
+                    round_bound_event,
+                    peer_event_id,
+                    wake_message,
+                    wake_reason: "hybrid_peer_handoff_to_reviewer",
+                    wake_note: "收到 Worker 提交，开始独立审查",
+                    summary,
+                    delivery_event_id,
+                    report_path: None,
+                    board_author_role: "worker",
+                    board_message,
+                },
+            )))
+        }
+        CloseTurnHybridHandoffAction::WakeWorkerPeerForRework { target_task_id } => {
+            let reopen_reason = ctx
+                .target_peer_is_closed_or_terminal
+                .then_some("hybrid_peer_handoff_review_rejected");
+            let peer_event_id = format!("peer-handoff:{delivery_event_id}:to:{target_task_id}");
+            let report_line = req
+                .verified_review_report_path
+                .as_deref()
+                .map(|p| format!("\n独立审查报告：{p}"))
+                .unwrap_or_default();
+            let wake_message = format!(
+                "[Swarm Board Peer Handoff · @worker]\n独立 Reviewer（{}）判定 verdict=\"rejected\"，请直接按审查报告修复阻断缺陷后重新提交 executed_pending_review（未达 {} 轮熔断上限，无需唤醒 Leader）。{report_line}\n打回摘要：{summary}",
+                committed.task_id, MAX_REVIEW_REJECT_ROUNDS
+            );
+            let board_message = format!(
+                "[handoff -> worker {target_task_id}] Reviewer `{}`（{}）判定 verdict=\"rejected\"，直转回 Worker 修复：{summary}",
+                committed.task_id, committed.title
+            );
+            Ok(ResolvedHybridPeerTargetPort(Box::new(
+                ResolvedHybridPeerTargetBody::WakePeer {
+                    target_task_id,
+                    target_role_str: "worker",
+                    target_subagent_role: SubagentRole::Worker,
+                    action_name: HybridBoardHandoffAction::WakeWorkerPeerForRework.as_str(),
+                    reopen_reason,
+                    round_bound_event: None,
+                    peer_event_id,
+                    wake_message,
+                    wake_reason: "hybrid_peer_handoff_review_rejected",
+                    wake_note: "收到 Reviewer 打回意见，开始修复",
+                    summary,
+                    delivery_event_id,
+                    report_path: req.verified_review_report_path,
+                    board_author_role: "reviewer",
+                    board_message,
+                },
+            )))
+        }
+    }
+}
+
+fn build_hybrid_peer_handoff_settlement_plan(
+    _ctx: &HybridPeerHandoffContext<'_>,
+    resolved_box: ResolvedHybridPeerTargetPort,
+) -> Result<AdmittedHybridPeerHandoffPlan, String> {
+    match *resolved_box.0 {
+        ResolvedHybridPeerTargetBody::NotApplicable => {
+            Ok(AdmittedHybridPeerHandoffPlan::NotApplicable)
+        }
+        ResolvedHybridPeerTargetBody::LeaderReceipt { receipt } => {
+            Ok(AdmittedHybridPeerHandoffPlan::LeaderWakeReceipt(receipt))
+        }
+        ResolvedHybridPeerTargetBody::WakePeer {
+            target_task_id,
+            target_role_str,
+            target_subagent_role,
+            action_name,
+            reopen_reason,
+            round_bound_event,
+            peer_event_id,
+            wake_message,
+            wake_reason,
+            wake_note,
+            summary,
+            delivery_event_id,
+            report_path,
+            board_author_role,
+            board_message,
+        } => {
+            let mut ev = BTreeMap::new();
+            ev.insert("action".into(), Value::String(action_name.into()));
+            ev.insert("targetTaskId".into(), Value::String(target_task_id.clone()));
+            ev.insert("targetRole".into(), Value::String(target_role_str.into()));
+            ev.insert("deliveryEventId".into(), Value::String(delivery_event_id));
+            if let Some(rp) = report_path {
+                ev.insert("reportPath".into(), Value::String(rp));
+            }
+            ev.insert("wokeLeader".into(), Value::Bool(false));
+
+            let receipt = json!({
+                "action": action_name,
+                "targetTaskId": target_task_id,
+                "targetRole": target_role_str,
+                "wokeLeader": false,
+            });
+            Ok(AdmittedHybridPeerHandoffPlan::ExecutePeerWake(Box::new(
+                PeerHandoffWakeExecutionPlan {
+                    target_task_id,
+                    target_subagent_role,
+                    action_name,
+                    reopen_reason,
+                    round_bound_event,
+                    peer_event_id,
+                    wake_message,
+                    wake_reason,
+                    wake_note,
+                    peer_handoff_event: ev,
+                    board_author_role,
+                    board_message,
+                    summary,
+                    receipt,
+                },
+            )))
+        }
+    }
+}
+
+/// Compile-time wired S5 Hybrid Peer Handoff Settlement planner (`S5HybridPeerHandoffSettlement`).
+#[compile_chips(typed)]
+pub fn s5_hybrid_peer_handoff_settlement<'a>(
+) -> impl CompositeChip<
+    HybridPeerHandoffContext<'a>,
+    HybridPeerHandoffRequest,
+    AdmittedHybridPeerHandoffPlan,
+> + 'a {
+    StaticChain::bind_chips(
+        "S5HybridPeerHandoffSettlement",
+        "hybrid_peer_handoff_request",
+        "admitted_hybrid_peer_handoff_plan",
+        [
+            Chip::new(
+                "ResolveHybridPeerHandoffTarget",
+                "hybrid_peer_handoff_request",
+                "resolved_hybrid_peer_target",
+                Effect::Pure,
+                resolve_hybrid_peer_handoff_target,
+            ),
+            Chip::new(
+                "BuildHybridPeerHandoffSettlementPlan",
+                "resolved_hybrid_peer_target",
+                "admitted_hybrid_peer_handoff_plan",
+                Effect::Pure,
+                build_hybrid_peer_handoff_settlement_plan,
+            ),
+        ],
+    )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use ha_types::{default_explicit_agent_for_project, default_implicit_agent_for_project};
+
+    fn base_snap(task_id: &str, proj: &str, agent_key: &str) -> TaskSnapshot {
+        serde_json::from_value(json!({
+            "taskId": task_id,
+            "title": format!("Task {task_id}"),
+            "directive": "execute",
+            "projectId": proj,
+            "creatorId": "user",
+            "agentKey": agent_key,
+            "currentOwner": agent_key,
+            "ownerEpoch": 1,
+            "status": TaskStatus::Running,
+            "stage": TaskStage::Executing,
+            "createdAt": "2026-12-15T00:00:00Z",
+            "updatedAt": "2026-12-15T00:01:00Z"
+        }))
+        .unwrap()
+    }
+
+    #[test]
+    fn inspect_and_wiring_match_for_s5_turn_settlement_chips() {
+        let insp1 = s5_ownership_return_settlement().inspect();
+        assert_eq!(insp1.graph.id, "S5OwnershipReturnSettlement");
+        assert_eq!(
+            insp1.execution.iter().map(|s| s.chip.as_str()).collect::<Vec<_>>(),
+            ["ResolveOwnershipReturnReceiver", "BuildOwnershipReturnSettlementPlan"]
+        );
+        pipeline_runtime::graph_topology(&insp1.graph).unwrap();
+
+        let insp2 = s5_hybrid_peer_handoff_settlement().inspect();
+        assert_eq!(insp2.graph.id, "S5HybridPeerHandoffSettlement");
+        assert_eq!(
+            insp2.execution.iter().map(|s| s.chip.as_str()).collect::<Vec<_>>(),
+            ["ResolveHybridPeerHandoffTarget", "BuildHybridPeerHandoffSettlementPlan"]
+        );
+        pipeline_runtime::graph_topology(&insp2.graph).unwrap();
+    }
+
+    #[test]
+    fn ownership_return_settlement_deduplicates_delivery_sources_and_emits_final_summary_card() {
+        let exp = default_explicit_agent_for_project("proj-a");
+        let imp = default_implicit_agent_for_project("proj-a");
+        let mut snap = base_snap("task-child-1", "proj-a", &imp);
+        snap.parent_task_id = Some("task-parent-1".into());
+        snap.creator_id = Some(exp.clone());
+        snap.accounted_delivery_sources = vec![
+            "self:ckpt-1".into(),
+            "self:ckpt-2".into(),
+            "child:grand-1:self:ckpt-g".into(),
+        ];
+        let reg: HashSet<String> = [exp.clone(), imp.clone()].into_iter().collect();
+        let already = vec!["child:task-child-1:self:ckpt-1".to_string()];
+        let ctx = OwnershipReturnContext {
+            effective_snap: &snap,
+            registered_agents: &reg,
+            parent_agent_key: Some(&exp),
+            ticket_issuer_key: None,
+            origin_initiator_key: &exp,
+            parent_accounted_delivery_sources: &already,
+            has_open_parent_to_wake: false,
+            project_has_other_live_tasks: false,
+        };
+        let plan = s5_ownership_return_settlement()
+            .run(
+                &ctx,
+                OwnershipReturnSettlementRequest(Box::new(OwnershipReturnSettlementRequestBody {
+                    holder: imp.clone(),
+                    outcome: "succeeded".into(),
+                    explicit_verdict: None,
+                    summary_note: "完成全部代码改动与验证".into(),
+                    report_path: None,
+                    reviewed_delivery_version: None,
+                })),
+            )
+            .expect("settlement ok");
+        let AdmittedOwnershipReturnSettlement::Execute(exec) = plan else {
+            panic!("expected Execute plan");
+        };
+        assert_eq!(exec.target_owner, exp);
+        assert_eq!(
+            exec.parent_unaccounted_delivery_sources,
+            vec![
+                "child:task-child-1:self:ckpt-2".to_string(),
+                "child:grand-1:self:ckpt-g".to_string()
+            ]
+        );
+        let card = exec.final_summary_card.expect("final summary card");
+        assert_eq!(card.target_agent, exp);
+        assert_eq!(card.event_card["projectDone"], Value::Bool(true));
+    }
+
+    #[test]
+    fn hybrid_peer_handoff_plans_reviewer_wake_with_reopen_and_round_bound() {
+        let imp = default_implicit_agent_for_project("proj-a");
+        let mut worker = base_snap("task-w1", "proj-a", &imp);
+        worker.subagent_role = Some(SubagentRole::Worker);
+        worker.delivery_version = 3;
+        let ctx = HybridPeerHandoffContext {
+            committed: &worker,
+            target_peer_is_closed_or_terminal: true,
+            parent_delivery_version: Some(7),
+        };
+        let plan = s5_hybrid_peer_handoff_settlement()
+            .run(
+                &ctx,
+                HybridPeerHandoffRequest(Box::new(HybridPeerHandoffRequestBody {
+                    action: CloseTurnHybridHandoffAction::WakeReviewerPeer {
+                        target_task_id: "task-r1".into(),
+                    },
+                    user_summary: "已实现并自测通过".into(),
+                    verified_review_report_path: None,
+                })),
+            )
+            .expect("peer handoff plan ok");
+        let AdmittedHybridPeerHandoffPlan::ExecutePeerWake(wake) = plan else {
+            panic!("expected ExecutePeerWake");
+        };
+        assert_eq!(wake.target_task_id, "task-r1");
+        assert_eq!(wake.reopen_reason, Some("hybrid_peer_handoff_to_reviewer"));
+        assert_eq!(
+            wake.round_bound_event
+                .as_ref()
+                .and_then(|m| m.get("reviewedDeliveryVersion")),
+            Some(&Value::from(7u64))
+        );
+        assert_eq!(wake.receipt["targetRole"], "reviewer");
+    }
+
+    #[test]
+    fn unproductive_handoff_advisory_triggers_only_after_six_zero_progress_bounces() {
+        let exp = default_explicit_agent_for_project("proj-a");
+        let imp = default_implicit_agent_for_project("proj-a");
+        let mut entries = vec![JournalEntry {
+            seq: 1,
+            ts: "2026-12-15T00:00:00Z".into(),
+            kind: "checkpoint".into(),
+            data: BTreeMap::new(),
+        }];
+        for i in 0..5 {
+            let (from, to) = if i % 2 == 0 { (&exp, &imp) } else { (&imp, &exp) };
+            entries.push(JournalEntry {
+                seq: 2 + i as u64,
+                ts: "2026-12-15T00:01:00Z".into(),
+                kind: "task.handoff".into(),
+                data: BTreeMap::from([
+                    ("fromOwner".into(), json!(from)),
+                    ("toOwner".into(), json!(to)),
+                ]),
+            });
+        }
+        assert!(evaluate_unproductive_handoff_advisory_from_events(&entries, &exp, &imp).is_none());
+        entries.push(JournalEntry {
+            seq: 8,
+            ts: "2026-12-15T00:02:00Z".into(),
+            kind: "task.handoff".into(),
+            data: BTreeMap::from([
+                ("fromOwner".into(), json!(imp)),
+                ("toOwner".into(), json!(exp)),
+            ]),
+        });
+        let adv = evaluate_unproductive_handoff_advisory_from_events(&entries, &exp, &imp)
+            .expect("6 bounces triggers advisory");
+        assert!(adv.contains("连续往返 6 次"));
+    }
+}

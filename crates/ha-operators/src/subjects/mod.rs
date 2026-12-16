@@ -54,10 +54,12 @@ pub mod s3_commitment;
 pub mod s4_execution;
 pub mod s4_swarm_spawn;
 pub mod s5_tool_sandbox;
+pub mod s5_turn_settlement;
 pub mod s5_turn_verification;
 pub mod s6_escalation_intake;
 pub mod s6_intake_settlement;
 pub mod s7_patrol_telemetry;
+pub mod s7_watchdog_repair_plan;
 pub mod s8_knowledge_design;
 pub mod s9_edge_channels;
 pub mod s10_provider_routing;
@@ -87,6 +89,9 @@ mod tests {
             ("TaskMutationRequest", size_of::<super::s4_execution::TaskMutationRequest>(), 256),
             ("CloseTurnRequest", size_of::<CloseTurnRequest>(), task_sz.min(1152)),
             ("ToolSandboxRequest", size_of::<super::s5_tool_sandbox::ToolSandboxRequest>(), 64),
+            ("OwnershipReturnSettlementRequest", size_of::<super::s5_turn_settlement::OwnershipReturnSettlementRequest>(), 64),
+            ("HybridPeerHandoffRequest", size_of::<super::s5_turn_settlement::HybridPeerHandoffRequest>(), 64),
+            ("WatchdogRepairPlanRequest", size_of::<super::s7_watchdog_repair_plan::WatchdogRepairPlanRequest>(), 64),
             ("EscalationTriageRequest", size_of::<super::s6_escalation_intake::EscalationTriageRequest>(), 384),
             ("ChatIntakeRouteRequest", size_of::<ChatIntakeRouteRequest>(), 256),
             ("SessionSlashPlanRequest", size_of::<super::s6_intake_settlement::SessionSlashPlanRequest>(), 128),

@@ -752,3 +752,5 @@ mod tests {
         assert!(recovery.mark_pending_evaluation);
     }
 }
+
+pub use super::s7_watchdog_repair_plan::*;

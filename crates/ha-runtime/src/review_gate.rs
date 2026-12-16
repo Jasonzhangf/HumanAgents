@@ -1,4 +1,12 @@
 use super::*;
+use ha_operators::subjects::s5_turn_settlement::{
+    evaluate_ticket_delivery_outcome_pure, evaluate_unproductive_handoff_advisory_from_events,
+    fold_delegated_conclusion_steps, s5_ownership_return_settlement,
+    validate_resumed_review_return_event, AdmittedOwnershipReturnSettlement,
+    OwnershipReturnContext, OwnershipReturnSettlementRequest,
+    OwnershipReturnSettlementRequestBody,
+};
+use pipeline_runtime::ontology::CompositeChip;
 
 pub(crate) enum TurnFailureAuthority<'a> {
     Running(&'a TaskSnapshot),
@@ -11,33 +19,13 @@ impl KernelRuntime {
         rec: &ha_types::TicketRecord,
         explicit: Option<ha_types::DeliveryOutcome>,
     ) -> Result<ha_types::DeliveryOutcome, String> {
-        // Ticket acceptance is bound to its current execution Task. Historical Tasks can
-        // remain attached to the same Ticket after rebinding or reopening; they cannot
-        // contribute an outcome to the current delivery.
-        let recorded = rec.remote_delivery_outcome.or_else(|| rec.linked_task_id.as_deref()
+        let linked_outcome = rec
+            .linked_task_id
+            .as_deref()
             .and_then(|task_id| self.read_state().tasks.get(task_id).cloned())
             .filter(|task| !task.archived)
-            .and_then(|task| task.delivery_outcome));
-        if let (Some(requested), Some(current)) = (explicit, recorded) {
-            if (requested == ha_types::DeliveryOutcome::Rejected
-                || current == ha_types::DeliveryOutcome::Rejected)
-                && requested != current
-            {
-                return Err(format!(
-                    "Ticket {} deliveryOutcome 与当前绑定 Task 的结构化结果不一致",
-                    rec.ticket_id
-                ));
-            }
-        }
-        if let Some(outcome) = explicit.or(recorded) {
-            return Ok(outcome);
-        }
-        let exempt = ha_operators::fsm::lookup_admission_by_wire_kind(&rec.kind)
-            .is_some_and(|row| row.review_policy == ha_operators::fsm::DispatchReviewPolicy::Exempt);
-        if exempt {
-            return Ok(ha_types::DeliveryOutcome::VerifiedDelivered);
-        }
-        Err(format!("Ticket {} 缺少结构化 deliveryOutcome，不能凭摘要或 ReviewReceipt 核销", rec.ticket_id))
+            .and_then(|task| task.delivery_outcome);
+        evaluate_ticket_delivery_outcome_pure(rec, linked_outcome, explicit)
     }
 
     pub(crate) fn is_registered_agent(&self, agent_key: &str) -> bool {
@@ -66,7 +54,7 @@ impl KernelRuntime {
     /// Resolve the registered user-facing Explicit/CEO agent key for a task so that terminal
     /// summaries ALWAYS advance the visible Explicit/CEO session conversation (never falling into
     /// an unregistered orphan key).
-    fn collect_registered_agent_keys(&self) -> HashSet<String> {
+    pub(crate) fn collect_registered_agent_keys(&self) -> HashSet<String> {
         let st = self.read_state();
         st.workspaces
             .global_projects
@@ -92,73 +80,10 @@ impl KernelRuntime {
         outcome: &str,
         summary: Option<&str>,
     ) -> crate::projection::TaskConclusionMeta {
-        let mut children: Vec<TaskSnapshot> = {
+        let delegated_steps = {
             let st = self.state.read().unwrap_or_else(|e| e.into_inner());
-            st.tasks
-                .values()
-                .filter(|c| {
-                    c.parent_task_id.as_deref() == Some(snap.task_id.as_str())
-                        && !c.is_memory_background()
-                        && !c.is_design_member()
-                        && !c.is_system_diagnostic()
-                })
-                .cloned()
-                .collect()
+            fold_delegated_conclusion_steps(&snap.task_id, st.tasks.values())
         };
-        children.sort_by(|a, b| a.created_at.cmp(&b.created_at).then(a.task_id.cmp(&b.task_id)));
-        let delegated_steps = children
-            .into_iter()
-            .map(|c| {
-                let agent_key = c
-                    .agent_key
-                    .as_deref()
-                    .or(c.current_owner.as_deref())
-                    .unwrap_or("");
-                let role_label = match c.subagent_role {
-                    Some(ha_types::SubagentRole::Worker) => "Worker",
-                    Some(ha_types::SubagentRole::Reviewer) => "Reviewer",
-                    Some(ha_types::SubagentRole::Auditor) => "Auditor",
-                    None => match ha_types::ConsoleAgentRole::from_agent_key(agent_key) {
-                        ha_types::ConsoleAgentRole::Implicit => "隐式执行",
-                        ha_types::ConsoleAgentRole::Explicit => "显式协调",
-                        ha_types::ConsoleAgentRole::Ceo => "CEO",
-                        ha_types::ConsoleAgentRole::Patrol => "巡检",
-                        ha_types::ConsoleAgentRole::Auditor => "审计",
-                        ha_types::ConsoleAgentRole::Memory => "记忆",
-                    },
-                };
-                let step_outcome = c
-                    .checkpoint
-                    .as_ref()
-                    .map(|ck| ck.outcome.as_str())
-                    .unwrap_or_else(|| match c.status {
-                        ha_types::TaskStatus::Succeeded => "succeeded",
-                        ha_types::TaskStatus::Failed => "failed",
-                        ha_types::TaskStatus::Blocked => "blocked",
-                        ha_types::TaskStatus::Stopped => "stopped",
-                        _ => "running",
-                    });
-                let step_summary: String = c
-                    .checkpoint
-                    .as_ref()
-                    .map(|ck| ck.summary.trim())
-                    .filter(|s| !s.is_empty())
-                    .or_else(|| c.progress_note.as_deref().map(str::trim).filter(|s| !s.is_empty()))
-                    .unwrap_or("")
-                    .chars()
-                    .take(160)
-                    .collect();
-                json!({
-                    "taskId": c.task_id,
-                    "role": role_label,
-                    "agentKey": agent_key,
-                    "title": c.title,
-                    "status": c.status,
-                    "outcome": step_outcome,
-                    "summary": step_summary,
-                })
-            })
-            .collect();
         let conclusion_summary = summary
             .map(str::trim)
             .filter(|s| !s.is_empty())
@@ -332,37 +257,6 @@ impl KernelRuntime {
                 }),
                 recovery_state: None,
             },
-        )
-    }
-
-    /// Resolve the registered upward receiver for a completed non-explicit task so summaries
-    /// NEVER fall into a black hole when `creator_id == holder` or `creator_id` is an unregistered
-    /// orphan agent key. Falls back to the project's registered Explicit agent or `global:ceo`.
-    fn resolve_registered_return_target(&self, snap: &TaskSnapshot, holder: &str) -> String {
-        let registered_agents = self.collect_registered_agent_keys();
-        let parent_agent_key = snap.parent_task_id.as_deref().and_then(|pid| {
-            self.read_state()
-                .tasks
-                .get(pid)
-                .and_then(|parent| parent.agent_key.clone())
-        });
-        let ticket_issuer_key = snap
-            .ticket_id
-            .as_deref()
-            .filter(|s| !s.trim().is_empty())
-            .and_then(|tkt_id| self.get_structured_ticket(tkt_id).map(|rec| rec.from_agent_key));
-        let origin = self.resolve_origin_initiator(snap);
-        let candidates = ha_operators::escalation_op::LineageReturnCandidates {
-            parent_agent_key: parent_agent_key.as_deref(),
-            ticket_issuer_key: ticket_issuer_key.as_deref(),
-            creator_id: snap.creator_id.as_deref(),
-            origin_initiator_key: Some(origin.as_str()),
-            project_id: snap.project_id.as_deref(),
-        };
-        ha_operators::escalation_op::resolve_lineage_return_target(
-            &candidates,
-            holder,
-            &registered_agents,
         )
     }
 
@@ -1127,34 +1021,26 @@ impl KernelRuntime {
             return Ok(None);
         }
         let id = &snap.task_id;
-        let current = self.store.rebuild_task_snapshot(id)
+        let current = self
+            .store
+            .rebuild_task_snapshot(id)
             .ok_or_else(|| KernelError::UnknownTask(id.clone()))?;
-        let Some(event) = self.store.replay(&self.store.journal_path(id)).into_iter().rev()
-            .take_while(|e| !matches!(e.kind.as_str(), "task.reopened" | "task.started"))
-            .find(|e| e.kind == "task.handoff"
-                && e.data.get("ownerEpoch").and_then(Value::as_u64) == Some(current.owner_epoch))
-        else { return Ok(None) };
-        let Some(data) = event.data.get("reviewReceipt") else { return Ok(None) };
-        let receipt: ha_types::ReviewReceipt = serde_json::from_value(data.clone())?;
-        let target = event.data.get("toOwner").and_then(Value::as_str)
-            .ok_or_else(|| KernelError::Invalid("review handoff missing receiver".into()))?;
-        if current.current_owner.as_deref() != Some(target)
-            || receipt.reviewer_agent_key != holder || receipt.reviewer_task_id != *id
-            || receipt.reviewed_task_id != current.parent_task_id
-            || receipt.reviewed_delivery_version != version
-            || receipt.report_path.as_deref() != report_path
-            || Some(receipt.verdict.as_str())
-                != ha_operators::review_op::resolve_review_verdict(verdict, outcome)
-                    .map_err(KernelError::Invalid)?
-            || event.data.get("reason").and_then(Value::as_str) != Some(
-                ha_operators::review_op::evaluate_ownership_return_disposition(outcome, current.subagent_role)
-                    .map_err(KernelError::Invalid)?.handoff_reason
-            )
-        {
-            return Err(KernelError::Invalid(format!("conflicting review return for {id}")));
-        }
+        let events = self.store.replay(&self.store.journal_path(id));
+        let Some((target, receipt)) = validate_resumed_review_return_event(
+            &current,
+            &events,
+            holder,
+            outcome,
+            verdict,
+            report_path,
+            version,
+        )
+        .map_err(KernelError::Invalid)?
+        else {
+            return Ok(None);
+        };
         self.publish_returned_review(&current, &receipt)?;
-        Ok(Some(target.into()))
+        Ok(Some(target))
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -1171,14 +1057,24 @@ impl KernelRuntime {
     ) -> Result<Option<String>, KernelError> {
         if task_id == snap.task_id {
             if let Some(target) = self.resume_review_return(
-                snap, holder, outcome, explicit_verdict, report_path, reviewed_delivery_version,
+                snap,
+                holder,
+                outcome,
+                explicit_verdict,
+                report_path,
+                reviewed_delivery_version,
             )? {
                 return Ok(Some(target));
             }
         }
         let effective_snap = self.turn_return_snapshot(task_id, snap)?;
         self.return_authorized_turn(
-            &effective_snap, holder, outcome, explicit_verdict, summary_note, report_path,
+            &effective_snap,
+            holder,
+            outcome,
+            explicit_verdict,
+            summary_note,
+            report_path,
             reviewed_delivery_version,
         )
     }
@@ -1195,196 +1091,159 @@ impl KernelRuntime {
         reviewed_delivery_version: Option<u64>,
     ) -> Result<Option<String>, KernelError> {
         let task_id = effective_snap.task_id.as_str();
-        // Memory Approval independent Reviewer callback: record advice, auto-reject only on
-        // REJECT when auto mode is enabled (APPROVE always requires human confirmation), and self-close.
-        if self.complete_memory_independent_review(effective_snap, outcome, summary_note) {
+        if self.complete_memory_independent_review(effective_snap, outcome, summary_note)
+            || self.complete_approval_independent_audit(effective_snap, outcome, summary_note)
+            || self.complete_memory_reconcile(effective_snap, outcome, summary_note)
+        {
             return Ok(None);
         }
-        // Approval Inbox independent Reviewer callback: record advice and self-close.
-        if self.complete_approval_independent_audit(effective_snap, outcome, summary_note) {
-            return Ok(None);
-        }
-        // Memory Ontology Reconciliation Reviewer callback: parse conflicts and self-close.
-        if self.complete_memory_reconcile(effective_snap, outcome, summary_note) {
-            return Ok(None);
-        }
-        let holder_role = ConsoleAgentRole::from_agent_key(holder);
-        let is_non_explicit = matches!(
-            holder_role,
-            ConsoleAgentRole::Implicit | ConsoleAgentRole::Memory
-        );
-        let target = if is_non_explicit {
-            self.resolve_registered_return_target(effective_snap, holder)
-        } else {
-            let Some(creator) = effective_snap.creator_id.as_deref() else {
-                return Ok(None);
-            };
-            if creator.trim().is_empty() || creator == holder || creator == "user" {
-                return Ok(None);
-            }
-            creator.to_string()
-        };
-        let is_subagent = effective_snap.subagent_role.is_some()
-            || effective_snap.parent_task_id.as_deref().is_some_and(|p| !p.trim().is_empty());
-        if target.trim().is_empty() || (target == holder && !is_subagent) {
-            return Ok(None);
-        }
-        // Authoritative Delivery Version Law: advance the parent task's `delivery_version` ONLY
-        // for newly unaccounted file-modification sources from this child, and propagate disk
-        // write errors truthfully (`?`). Returning the same child result twice never double-increments.
-        if effective_snap.subagent_role != Some(ha_types::SubagentRole::Reviewer) {
-            fn push_unique(dst: &mut Vec<String>, tok: String) {
-                if !tok.trim().is_empty() && !dst.iter().any(|x| x == &tok) {
-                    dst.push(tok);
-                }
-            }
-            let mut candidate_sources: Vec<String> = Vec::new();
-            for src in &effective_snap.accounted_delivery_sources {
-                if src.starts_with("self:") {
-                    push_unique(&mut candidate_sources, format!("child:{task_id}:{src}"));
-                } else {
-                    push_unique(&mut candidate_sources, src.clone());
-                }
-            }
-            if !candidate_sources.is_empty() {
-                if let Some(parent_tid) = effective_snap
-                    .parent_task_id
-                    .as_deref()
-                    .filter(|s| !s.trim().is_empty())
-                {
-                    let parent_already = self
-                        .store
-                        .rebuild_task_snapshot(parent_tid)
-                        .map(|p| p.accounted_delivery_sources)
-                        .or_else(|| {
-                            self.read_state()
-                                .tasks
-                                .get(parent_tid)
-                                .map(|p| p.accounted_delivery_sources.clone())
-                        })
-                        .unwrap_or_default();
-                    let unaccounted: Vec<Value> = candidate_sources
-                        .into_iter()
-                        .filter(|tok| !parent_already.iter().any(|x| x == tok))
-                        .map(Value::String)
-                        .collect();
-                    if !unaccounted.is_empty() {
-                        let mut upd = BTreeMap::new();
-                        upd.insert("accountedDeliverySources".into(), Value::Array(unaccounted));
-                        self.store.append(
-                            &self.store.journal_path(parent_tid),
-                            "task.updated",
-                            upd,
-                        )?;
-                        let rebuilt_parent = self
-                            .store
-                            .rebuild_task_snapshot(parent_tid)
-                            .ok_or_else(|| KernelError::UnknownTask(parent_tid.to_string()))?;
-                        self.write_state()
+
+        let registered_agents = self.collect_registered_agent_keys();
+        let parent_tid = effective_snap
+            .parent_task_id
+            .as_deref()
+            .filter(|s| !s.trim().is_empty());
+        let ticket_issuer_key = effective_snap
+            .ticket_id
+            .as_deref()
+            .filter(|s| !s.trim().is_empty())
+            .and_then(|tkt_id| self.get_structured_ticket(tkt_id).map(|rec| rec.from_agent_key));
+        let origin = self.resolve_origin_initiator(effective_snap);
+        let parent_already_sources = parent_tid
+            .and_then(|pid| {
+                self.store
+                    .rebuild_task_snapshot(pid)
+                    .map(|p| p.accounted_delivery_sources)
+                    .or_else(|| {
+                        self.read_state()
                             .tasks
-                            .insert(parent_tid.to_string(), rebuilt_parent);
-                    }
-                }
-            }
+                            .get(pid)
+                            .map(|p| p.accounted_delivery_sources.clone())
+                    })
+            })
+            .unwrap_or_default();
+        let (parent_agent_key, has_open_parent_to_wake, project_has_other_live) = {
+            let st = self.read_state();
+            let parent_snap = parent_tid.and_then(|pid| st.tasks.get(pid));
+            let p_ak = parent_snap.and_then(|p| p.agent_key.clone());
+            let open_p = parent_snap.is_some_and(|p| {
+                !p.archived && p.stage != Some(TaskStage::Closed) && !p.status.is_terminal()
+            });
+            let other_live = effective_snap.project_id.as_deref().is_some_and(|pid| {
+                st.tasks.values().any(|t| {
+                    t.task_id != task_id
+                        && !t.archived
+                        && t.project_id.as_deref() == Some(pid)
+                        && t.stage != Some(TaskStage::Closed)
+                        && !t.status.is_terminal()
+                })
+            });
+            (p_ak, open_p, other_live)
+        };
+
+        let admitted = {
+            let ret_ctx = OwnershipReturnContext {
+                effective_snap,
+                registered_agents: &registered_agents,
+                parent_agent_key: parent_agent_key.as_deref(),
+                ticket_issuer_key: ticket_issuer_key.as_deref(),
+                origin_initiator_key: &origin,
+                parent_accounted_delivery_sources: &parent_already_sources,
+                has_open_parent_to_wake,
+                project_has_other_live_tasks: project_has_other_live,
+            };
+            let res = s5_ownership_return_settlement()
+                .run(
+                    &ret_ctx,
+                    OwnershipReturnSettlementRequest(Box::new(
+                        OwnershipReturnSettlementRequestBody {
+                            holder: holder.to_string(),
+                            outcome: outcome.to_string(),
+                            explicit_verdict: explicit_verdict.map(ToString::to_string),
+                            summary_note: summary_note.to_string(),
+                            report_path: report_path.map(ToString::to_string),
+                            reviewed_delivery_version,
+                        },
+                    )),
+                )
+                .map_err(KernelError::Invalid)?;
+            res
+        };
+
+        let AdmittedOwnershipReturnSettlement::Execute(plan) = admitted else {
+            return Ok(None);
+        };
+
+        if let Some(ref pid) = plan.parent_task_id_for_delivery_sources {
+            let unaccounted: Vec<Value> = plan
+                .parent_unaccounted_delivery_sources
+                .iter()
+                .cloned()
+                .map(Value::String)
+                .collect();
+            let mut upd = BTreeMap::new();
+            upd.insert("accountedDeliverySources".into(), Value::Array(unaccounted));
+            self.store
+                .append(&self.store.journal_path(pid), "task.updated", upd)?;
+            let rebuilt_parent = self
+                .store
+                .rebuild_task_snapshot(pid)
+                .ok_or_else(|| KernelError::UnknownTask(pid.clone()))?;
+            self.write_state().tasks.insert(pid.clone(), rebuilt_parent);
         }
-        let review = effective_snap.parent_task_id.as_deref()
-            .filter(|id| !id.trim().is_empty()
-                && effective_snap.subagent_role == Some(ha_types::SubagentRole::Reviewer))
-            .map(|parent| ha_operators::review_op::build_review_receipt_versioned(
-                effective_snap, holder, Some(parent), reviewed_delivery_version,
-                outcome, explicit_verdict, summary_note, report_path,
-            ))
-            .transpose()
-            .map_err(KernelError::Invalid)?
-            .flatten();
-        let disposition = ha_operators::review_op::evaluate_ownership_return_disposition(
-            outcome,
-            effective_snap.subagent_role,
-        )
-        .map_err(KernelError::Invalid)?;
-        let target_stage = disposition.target_stage;
-        let reason = disposition.handoff_reason;
+
+        let target = plan.target_owner.clone();
         self.commit_turn_transition(task_id, |journal| {
-            if let Some(receipt) = &review {
+            if let Some(ref receipt) = plan.review_receipt {
                 ha_operators::task_ops::task_handoff_with_review_op(
-                    journal, task_id, holder, &target, effective_snap.owner_epoch,
-                    target_stage, Some(reason), Some(summary_note), Some(receipt),
+                    journal,
+                    task_id,
+                    &plan.holder,
+                    &target,
+                    effective_snap.owner_epoch,
+                    plan.target_stage,
+                    Some(plan.handoff_reason),
+                    Some(&plan.summary_note),
+                    Some(receipt),
                 )
             } else {
-                task_handoff_op(journal, task_id, holder, &target, effective_snap.owner_epoch,
-                    target_stage, Some(reason), Some(summary_note))
+                task_handoff_op(
+                    journal,
+                    task_id,
+                    &plan.holder,
+                    &target,
+                    effective_snap.owner_epoch,
+                    plan.target_stage,
+                    Some(plan.handoff_reason),
+                    Some(&plan.summary_note),
+                )
             }
         })?;
-        if let Some(receipt) = &review {
+        if let Some(ref receipt) = plan.review_receipt {
             self.publish_returned_review(effective_snap, receipt)?;
         }
 
-        let snap = effective_snap;
         self.record_dispatch_event(
             task_id,
-            snap.parent_task_id.as_deref(),
-            snap.ticket_id.as_deref(),
-            holder,
+            effective_snap.parent_task_id.as_deref(),
+            effective_snap.ticket_id.as_deref(),
+            &plan.holder,
             Some(&target),
-            snap.subagent_role,
-            snap.task_kind,
+            effective_snap.subagent_role,
+            effective_snap.task_kind,
             "ownership.return",
-            outcome,
+            &plan.outcome,
             None,
-            Some(summary_note),
+            Some(&plan.summary_note),
         );
 
-        // Guaranteed Final Summary Presentation Law:
-        // When a non-explicit runtime (`:implicit`) finishes and there is NO open parent task
-        // left to wake up and synthesize, deliver a clear final summary directly to the receiving
-        // user-facing Explicit/CEO agent's chat so the user NEVER faces a silent idle screen.
-        let clean_summary = summary_note.trim();
-        if is_non_explicit && !clean_summary.is_empty() && holder_role != ConsoleAgentRole::Memory {
-            let has_open_parent_to_wake = snap
-                .parent_task_id
-                .as_deref()
-                .and_then(|pid| self.get_task(pid))
-                .map(|p| {
-                    !p.snapshot.archived
-                        && p.snapshot.stage != Some(TaskStage::Closed)
-                        && !p.snapshot.status.is_terminal()
-                })
-                .unwrap_or(false);
-            let target_role = ConsoleAgentRole::from_agent_key(&target);
-            if !has_open_parent_to_wake
-                && matches!(
-                    target_role,
-                    ConsoleAgentRole::Ceo | ConsoleAgentRole::Explicit
-                )
-            {
-                let card_status = disposition.delivery_card_status;
-                let project_has_other_live = snap
-                    .project_id
-                    .as_deref()
-                    .map(|pid| {
-                        let st = self.state.read().unwrap_or_else(|e| e.into_inner());
-                        st.tasks.values().any(|t| {
-                            t.task_id != task_id
-                                && !t.archived
-                                && t.project_id.as_deref() == Some(pid)
-                                && t.stage != Some(TaskStage::Closed)
-                                && !t.status.is_terminal()
-                        })
-                    })
-                    .unwrap_or(false);
-                let event_card = json!({
-                    "kind": "task_delivery",
-                    "status": card_status,
-                    "sourceAgent": holder,
-                    "taskId": task_id,
-                    "taskTitle": snap.title,
-                    "ticketId": snap.ticket_id,
-                    "projectId": snap.project_id,
-                    "projectDone": !project_has_other_live,
-                    "summary": clean_summary,
-                });
-                self.append_human_event_chat(&target, Some(task_id), event_card, clean_summary);
-            }
+        if let Some(card) = plan.final_summary_card {
+            self.append_human_event_chat(
+                &card.target_agent,
+                Some(task_id),
+                card.event_card,
+                &card.clean_summary,
+            );
         }
 
         Ok(Some(target))
@@ -1644,49 +1503,7 @@ impl KernelRuntime {
         to_owner: &str,
     ) -> Option<String> {
         let entries = self.store.replay(&self.store.journal_path(task_id));
-        let last_progress_seq = entries
-            .iter()
-            .rev()
-            .find(|e| {
-                matches!(
-                    e.kind.as_str(),
-                    "task.input" | "task.approval_resolved" | "checkpoint"
-                ) || (e.kind == "tool.result"
-                    && e.data.get("ok").and_then(|v| v.as_bool()) == Some(true)
-                    && e.data.get("name").and_then(|v| v.as_str()) != Some("task.handoff"))
-            })
-            .map(|e| e.seq)
-            .unwrap_or(0);
-        let mut pair_bounces = 0usize;
-        let norm_pair = |a: &str, b: &str| -> (String, String) {
-            if a <= b {
-                (a.to_string(), b.to_string())
-            } else {
-                (b.to_string(), a.to_string())
-            }
-        };
-        let target_pair = norm_pair(from_owner, to_owner);
-        for e in entries.iter().filter(|e| e.seq > last_progress_seq) {
-            if e.kind == "task.handoff" {
-                let a = e
-                    .data
-                    .get("fromOwner")
-                    .and_then(|v| v.as_str())
-                    .unwrap_or("");
-                let b = e.data.get("toOwner").and_then(|v| v.as_str()).unwrap_or("");
-                if !a.is_empty() && !b.is_empty() && norm_pair(a, b) == target_pair {
-                    pair_bounces += 1;
-                }
-            }
-        }
-        if pair_bounces >= 6 {
-            Some(format!(
-                "Manager 提示：该任务在无新进展（无新 checkpoint/有效工具结果）的情况下已在 {} ↔ {} 之间连续往返 {} 次。请由显式 Manager 自行调用 task.inspect / checkpoint.read 核查细节，并决定调整方案或直接调用 task.close 停止关闭。",
-                from_owner, to_owner, pair_bounces
-            ))
-        } else {
-            None
-        }
+        evaluate_unproductive_handoff_advisory_from_events(&entries, from_owner, to_owner)
     }
 
     pub(crate) fn project_exists(&self, project_id: &str) -> bool {
