@@ -9,9 +9,7 @@ import {
   esc,
   formatOwnerLabel,
   formatTimelineTime,
-  sortNewestFirst,
   resolveMachineName,
-  formatAgentAddress,
   resolveAgentAddress,
   formatInboxBodyMarkdown,
 } from '../operators/task-tree.js';
@@ -27,37 +25,33 @@ import {
 } from '../operators/ui-route-table.js';
 import {
   TICKET_KIND_FORM_META,
-  isBugClosed,
-  isBugDispatchable,
-  isBugInProgress,
-  isBugPending,
-  isCrossProjectScopeAgent,
   isTaskActiveRun,
-  isTaskLive,
-  isTaskSucceeded,
   isTicketDone,
-  isTicketFailed,
   renderOpButtons,
   resolveAutoDispatchPhaseMeta,
   resolveBugStatusLabel,
   resolveDesignQueryScope,
-  resolveJournalStreamState,
   resolveTaskCardStatusClass,
   resolveTicketCardClass,
   resolveTicketKindFormMeta,
   resolveTicketStatusBadge,
 } from '../operators/op-table.js';
 import {
-  isShellWrapperTool,
-  resolveToolDisplay,
-} from '../operators/shell-tool.js';
+  BUG_AUTOMATION_GUIDE_TABLE,
+  UiBugsLedgerChip,
+  UiPanelOpenTransitionChip,
+  UiProjectCenterDataChip,
+  UiTicketsLedgerChip,
+  buildProjectCenterCacheKey,
+  formatPatrolScheduleLabel,
+  parseBugAutomationDetailToken,
+} from '../operators/inspector-panel-chips.js';
 import { renderCheckpoint3LayerItem } from '../components/win-tree.js';
 import { renderTaskCardHtml } from '../components/task-card.js';
 import { formatTaskTrackingBadge } from '../components/status-badge.js';
 import { renderProjectCenterOverview } from './project-overview.js';
 import { buildTaskJournalStreamView } from './session/message-list.js';
 import {
-  isMobileSplitViewport,
   syncProjectCenterTabBar,
   syncSplitShellVisibility,
 } from './session/task-header.js';
@@ -78,108 +72,8 @@ function stopAutoDispatchCountdownLoop() {
   if (activeAutoDispatchTimer) { clearInterval(activeAutoDispatchTimer); activeAutoDispatchTimer = null; }
 }
 
-const TRACE_KIND_SEMANTIC_TABLE = Object.freeze({
-  'model.request': (d) => ({ title: '发出模型请求', action: `调用模型 ${d.model || '默认'}（上下文 ${d.messageCount ?? 0} 条消息）` }),
-  'model.delta': (d) => ({ title: '接收模型流式输出', action: `增量片段 ${d.bytes ?? 0} 字节` }),
-  'tool.ask_user': (d) => ({ title: '向用户发起确认询问', action: d.question || '等待补充信息' }),
-  'tool.turn_end': (d) => ({ title: d.shouldRollback ? '记录失败探索并回退重算' : '汇总本轮结论并收口检查点', action: d.outcome ? `结果状态：${d.outcome}` : '提交检查点' }),
-  'turn.detail': (d) => ({ title: '保存本轮完整可展开详情', action: d.result || d.purpose || '写入轮次详情记录' }),
-});
-
-const TICKET_KIND_LABEL_TABLE = Object.freeze({
-  simple: '简单任务',
-  simple_task: '简单任务',
-  fast: '快速任务',
-  search: '只读调研',
-  discussion: '讨论',
-  bug: 'Bug 修复',
-  debug: 'Debug 排障',
-  feature: '功能需求',
-  dev: '代码开发',
-  coding: '代码开发',
-  work: '工程任务',
-  subticket: '子工单',
-});
-
-const BUG_AUTOMATION_GUIDE_TABLE = Object.freeze({
-  audit: Object.freeze({
-    color: '#7dd3fc',
-    sections: Object.freeze([
-      ['一、触发条件与防重复保护', [
-        '开关默认为关闭；仅当显式勾选开启后，后台 30 秒巡检周期才会评估本项目。',
-        '当前项目未关闭的 Bug 数量 <strong>≤ 设定阈值</strong>（默认 2）时满足触发条件。',
-        '防抖保护：若本项目已有在途的深度审计任务（Auditor），或距离上次自动审计不足 30 分钟冷却期，系统自动跳过，不会重复拉起。',
-      ]],
-      ['二、自动深度审计涵盖的检查维度（只读独立 Auditor）', [
-        '<strong>框架架构与规范合规</strong>：核查项目 <code>AGENTS.md</code> 硬红线、唯一 owner 边界、分层单入口/单出口、状态机不变量与控制面/业务面隔离。',
-        '<strong>核心功能与稳定性缺陷</strong>：核查真实业务链路中的逻辑缺陷、并发竞态、静默吞错、异常恢复缺口与边界条件遗漏。',
-        '<strong>资源与运行效率</strong>：排查内存滞留、无上限缓存、全量重复重读、未回收子进程或临时资源。',
-      ]],
-      ['三、审计产物与入账方式', [
-        '审计员为严格只读角色，不直接修改业务代码。',
-        '对每项有源码或日志实证确认的违规与缺陷，审计员直接调用 <code>bug.create</code> 登记到当前项目 Bug 账本（杜绝空报与重复建单），并输出本轮审计结论摘要。',
-      ]],
-    ]),
-  }),
-  dispatch: Object.freeze({
-    color: '#86efac',
-    sections: Object.freeze([
-      ['一、派发依据（按处理中 Bug 数，不按运行任务数）', [
-        '开关默认为关闭；仅当显式勾选开启后，后台巡检周期才会评估本项目。',
-        '派发只看本项目当前处于 <code>in_progress</code>（正在处理中）的 Bug 条数，不再看全局运行任务数——避免显式 Agent 尚在审计与分发阶段时被误判为空闲。',
-        '当本项目 <code>in_progress</code> Bug 数 <strong>&lt; 设定阈值</strong>（默认 10 条）时，本轮仅补派差额 <code>slots = 阈值 - 当前处理中 Bug 数</code>。',
-      ]],
-      ['二、延迟补齐与冷却防抖', [
-        '每次自动补派完成后，本项目立即进入冷却期（默认 <strong>5 分钟</strong>，可按项目配置 1–60 分钟）。',
-        '冷却期内即使 <code>in_progress</code> 仍存在缺口，系统也不会重复触发派发，给显式 Agent 留足审计、拆分与分发时间，防止在缺口内循环拉满派发队列。',
-        '若全局模型池处于故障（Outage）状态则自动暂停；处于降级（Degraded）状态时自动限流至最多维持 1 条处理中。',
-      ]],
-      ['三、筛选排序与闭环链路', [
-        '只选取本项目状态为 <code>open</code> 或 <code>reopened</code> 的待处理单据，严格按 <strong>P0 → P1 → P2 → P3</strong> 排序。',
-        '调用标准 <code>dispatch_bugs_to_explicit</code> 创建结构化 Ticket 并将 Bug 置为 <code>in_progress</code>，唤醒本项目显式负责人 Agent 按架构标准审计分发并推进闭环。',
-      ]],
-    ]),
-  }),
-});
-
 export function parseTraceSemantic(entry) {
-  const d = entry?.data || {};
-  const resolved = d.name
-    ? resolveToolDisplay(d.name, d.arguments, {
-        shellTool: d.shellTool || d.semantic?.shellTool,
-        fileChange: d.fileChange || d.semantic?.fileChange,
-        readInfo: d.readInfo,
-        output: d.output,
-      })
-    : null;
-  if (d.semantic?.title) {
-    return {
-      title: isShellWrapperTool(d.semantic.title) && resolved ? resolved.displayName : d.semantic.title,
-      action: isShellWrapperTool(d.semantic.action) && resolved
-        ? resolved.displayCommand
-        : (d.semantic.action || (resolved?.targetLabel ? resolved.displayCommand : '')),
-      fileChange: resolved?.fileChange || null,
-      summary: d.semantic.summary || (typeof d.output === 'string' && d.ok === false ? d.output : undefined),
-    };
-  }
-  const kindRule = TRACE_KIND_SEMANTIC_TABLE[entry?.kind];
-  if (kindRule) return kindRule(d);
-  if (d.name && resolved) {
-    const statSuffix = resolved.fileChange
-      ? ` (+${resolved.fileChange.added} -${resolved.fileChange.removed})`
-      : (resolved.kind === 'read' && resolved.readInfo?.lines ? ` (${resolved.readInfo.lines} 行)` : '');
-    const titleTarget = resolved.targetLabel ? ` · ${resolved.targetLabel}` : '';
-    const argsStr = resolved.isShell
-      ? resolved.displayCommand
-      : (resolved.targetLabel ? resolved.displayCommand : (d.arguments ? JSON.stringify(d.arguments) : ''));
-    return {
-      title: `${d.ok === false ? '失败：' : ''}${resolved.displayName}${titleTarget}${statSuffix}`,
-      action: argsStr || resolved.displayName,
-      fileChange: resolved.fileChange || null,
-      summary: typeof d.output === 'string' ? d.output.slice(0, 160) : undefined,
-    };
-  }
-  return { title: '运行记录', action: JSON.stringify(d) };
+  return UiPanelOpenTransitionChip.evaluateTrace(entry);
 }
 
 const _optionalViewModules = new Map();
@@ -217,14 +111,18 @@ function syncHeaderTitleForActivePanel() {
 
 export function closePanel(els) {
   const { sidePanelEl } = els;
-  stopTracePollLoop();
-  if (MAIN_TAB_PANELS.has(state.activePanel) && sidePanelEl && !sidePanelEl.classList.contains('hidden')) {
+  const plan = UiPanelOpenTransitionChip.evaluateClose({
+    activePanel: state.activePanel,
+    sidePanelVisible: Boolean(sidePanelEl && !sidePanelEl.classList.contains('hidden')),
+  });
+  if (plan.stopTrace) stopTracePollLoop();
+  if (plan.mode === 'hide_side_overlay_only') {
     sidePanelEl.classList.add('hidden');
     syncSplitShellVisibility(els);
     return;
   }
-  stopAutoDispatchCountdownLoop();
-  stopLoadedBrowserStreamLoop();
+  if (plan.stopAutoDispatch) stopAutoDispatchCountdownLoop();
+  if (plan.stopBrowser) stopLoadedBrowserStreamLoop();
   state.activePanel = null;
   state.projectCenterExpanded = false;
   state.mobileActivePane = 'session';
@@ -262,14 +160,13 @@ function bindAutomationRowControls(row, allProjectNodes, targetContentEl, taskId
   const dispCooldownNum = row.querySelector(`[data-proj-auto-dispatch-cooldown="${pid}"]`);
   const statusEl = row.querySelector(`[data-proj-auto-status="${pid}"]`);
   const saveAutomation = async () => {
-    const cooldownMin = Math.max(1, Math.min(60, Number.parseInt(dispCooldownNum?.value || '5', 10) || 5));
-    const payload = {
+    const payload = UiBugsLedgerChip.normalizeAutomation({
       autoAuditEnabled: Boolean(auditCb?.checked),
-      autoAuditBugThreshold: Math.max(0, Math.min(100, Number.parseInt(auditNum?.value || '2', 10) || 0)),
+      autoAuditBugThreshold: auditNum?.value ?? '2',
       autoDispatchBugsEnabled: Boolean(dispCb?.checked),
-      autoDispatchIdleThreshold: Math.max(1, Math.min(50, Number.parseInt(dispNum?.value || '10', 10) || 10)),
-      autoDispatchCooldownSecs: cooldownMin * 60,
-    };
+      autoDispatchIdleThreshold: dispNum?.value ?? '10',
+      cooldownMinutes: dispCooldownNum?.value ?? '5',
+    });
     if (statusEl) statusEl.textContent = '保存中...';
     try {
       const updated = (await apiClient.updateProject(pid, payload))?.project;
@@ -309,12 +206,8 @@ async function renderDocPanel({ taskId, els: { sidePanelEl, debugPaneEl, panelTi
   debugPaneEl?.classList.add('hidden');
   const docPath = docReq.path || state.activeDocPreview?.path || '';
   const docCwd = docReq.cwd || state.activeDocPreview?.cwd || '';
-  const lineMatch = docPath.match(/(?::|#L)(\d+)(?:-(?:L)?(\d+))?$/);
-  const hlStart = lineMatch ? Number(lineMatch[1]) : null;
-  const hlEnd = lineMatch ? Number(lineMatch[2] || lineMatch[1]) : null;
-  const displayFile = docPath.replace(/(?::|#L)\d+(?:-(?:L)?\d+)?$/, '');
-  const shortName = displayFile.split('/').pop() || displayFile || '文件';
-  panelTitleEl.textContent = hlStart ? `预览 · ${shortName}:${hlStart}` : `预览 · ${shortName}`;
+  const { hlStart, hlEnd, panelTitle } = UiPanelOpenTransitionChip.parseDocRange(docPath);
+  panelTitleEl.textContent = panelTitle;
   panelContentEl.innerHTML = '<div class="muted">正在读取文件...</div>';
   const docGuard = captureNavGuard(state);
   try {
@@ -358,22 +251,10 @@ async function renderCallchainPanel({ targetTaskId, isPanelCurrent, els: { panel
     if (fetched?.aborted || (isPanelCurrent && !isPanelCurrent())) return;
     if (fetched?.task) pool.set(fetched.task.taskId, fetched.task);
   }
-  const cur = pool.get(targetTaskId);
-  if (!cur) { panelContentEl.innerHTML = `<div class="msg system">未找到任务 ${esc(targetTaskId)}</div>`; return; }
-
-  const ancestors = [];
-  const seenUp = new Set([cur.taskId]);
-  let walk = cur;
-  while (walk?.parentTaskId && pool.has(walk.parentTaskId) && !seenUp.has(walk.parentTaskId)) {
-    const p = pool.get(walk.parentTaskId);
-    ancestors.unshift(p);
-    seenUp.add(p.taskId);
-    walk = p;
-  }
-  const upDeps = (Array.isArray(cur.dependsOn) ? cur.dependsOn : []).map((id) => pool.get(id)).filter(Boolean);
-  const allList = Array.from(pool.values());
-  const directChildren = (pid) => allList.filter((t) => t.parentTaskId === pid);
-  const downDeps = allList.filter((t) => Array.isArray(t.dependsOn) && t.dependsOn.includes(cur.taskId));
+  const graphPlan = UiProjectCenterDataChip.evaluateCallchain({ targetTaskId, poolMap: pool });
+  if (!graphPlan.found) { panelContentEl.innerHTML = `<div class="msg system">未找到任务 ${esc(targetTaskId)}</div>`; return; }
+  const { cur, allList, ancestors, upDeps, downDeps, childrenByParent, rootOriginAgent } = graphPlan;
+  const directChildren = (pid) => childrenByParent.get(pid) || [];
   const renderArrow = (label = '') => `<div class="flow-arrow"><span class="flow-arrow-line"></span><span class="flow-arrow-head">▼</span>${label ? `<span class="flow-arrow-label">${esc(label)}</span>` : ''}</div>`;
 
   const renderFlowBox = (tk, { isCurrent = false, tag = '' } = {}) => {
@@ -409,7 +290,6 @@ async function renderCallchainPanel({ targetTaskId, isPanelCurrent, els: { panel
     }).join('')}</div>`;
   };
 
-  const rootOriginAgent = (ancestors[0] || cur).creatorId || '';
   const originBox = rootOriginAgent
     ? `<div class="flow-box origin"><div class="flow-box-head"><span class="flow-box-tags"><span class="board-role-pill">发起入口</span></span><button type="button" class="subtle-btn" data-jump-callchain-agent="${esc(rootOriginAgent)}">发起会话 →</button></div><div class="flow-box-title">${esc(formatOwnerLabel(rootOriginAgent))}</div></div>`
     : '';
@@ -549,59 +429,49 @@ async function renderTicketsPanel({ agent, proj, taskId, isPanelCurrent, targetT
   const projId = state.projId;
   const reqObj = taskId && typeof taskId === 'object' ? taskId : {};
   const isLoadMore = Boolean(reqObj.appendTickets);
-  const ticketScopeKey = `${state.activeNodeId || 'local'}::${agent.key}`;
-  const prevSlice = targetContentEl._ticketsSlice;
-  const slice = (isLoadMore && prevSlice && prevSlice.scopeKey === ticketScopeKey)
-    ? prevSlice
-    : { scopeKey: ticketScopeKey, tickets: [], closedTicketsTotal: 0, closedLoaded: 0, ticketsHasMore: false };
-  const pageLimit = 25;
-  const reqOffset = isLoadMore ? slice.closedLoaded : 0;
+  const prePlan = UiTicketsLedgerChip.evaluate({
+    isLoadMore,
+    activeNodeId: state.activeNodeId,
+    agentKey: agent.key,
+    prevSlice: targetContentEl._ticketsSlice,
+    hasFetchedAgentState: false,
+  });
   const agentState = await apiClient.getAgentState(agent.key, {
     completedLimit: 0,
     includeInbox: false,
     includeTickets: true,
-    ticketsLimit: pageLimit,
-    ticketsOffset: reqOffset,
+    ticketsLimit: prePlan.pageLimit,
+    ticketsOffset: prePlan.reqOffset,
   });
   if (agentState?.aborted || (isPanelCurrent && !isPanelCurrent()) || state.activePanel !== 'tickets') return;
-  const isClosedTkt = (tk) => isTicketDone(tk) || isTicketFailed(tk);
-  const incomingTickets = Array.isArray(agentState?.tickets) ? agentState.tickets : [];
-  if (!isLoadMore) {
-    slice.tickets = incomingTickets;
-    slice.closedLoaded = incomingTickets.filter(isClosedTkt).length;
-  } else {
-    const byTktId = new Map(slice.tickets.map((t) => [t.ticketId, t]));
-    for (const tk of incomingTickets) {
-      if (tk?.ticketId) byTktId.set(tk.ticketId, tk);
-    }
-    slice.tickets = Array.from(byTktId.values());
-    slice.closedLoaded = slice.tickets.filter(isClosedTkt).length;
-  }
-  slice.closedTicketsTotal = Number.isFinite(Number(agentState?.closedTicketsTotal))
-    ? Number(agentState.closedTicketsTotal)
-    : slice.closedLoaded;
-  slice.ticketsHasMore = Boolean(agentState?.ticketsHasMore) && slice.closedLoaded < slice.closedTicketsTotal;
-  targetContentEl._ticketsSlice = slice;
 
-  const ticketTasks = sortNewestFirst(
-    (state.allTasks || []).filter((t) => String(t.title || '').startsWith('Ticket [') && (!projId || state.scopeType === 'global' || t.projectId === projId || t.agentKey === agent.key || t.creatorId === agent.key)),
-  );
-  const structuredTickets = sortNewestFirst(slice.tickets, (tk) => tk.updatedAt || tk.createdAt);
-  const liveTaskByTicketId = new Map();
-  for (const tk of ticketTasks) if (tk.ticketId) liveTaskByTicketId.set(tk.ticketId, tk);
-
-  const ticketStatusFilter = targetContentEl.dataset.ticketStatusFilter || 'all';
-  const isTicketActive = (st) => !isTicketDone(st) && !isTicketFailed(st);
-  const activeTicketCnt = structuredTickets.filter((tk) => isTicketActive(String(tk.status || '').toLowerCase())).length;
-  const doneTicketCnt = structuredTickets.filter((tk) => isTicketDone(String(tk.status || '').toLowerCase())).length;
-  const failedTicketCnt = structuredTickets.filter((tk) => isTicketFailed(String(tk.status || '').toLowerCase())).length;
-  const filteredStructuredTickets = structuredTickets.filter((tk) => {
-    const st = String(tk.status || '').toLowerCase();
-    if (ticketStatusFilter === 'active') return isTicketActive(st);
-    if (ticketStatusFilter === 'done') return isTicketDone(st);
-    if (ticketStatusFilter === 'failed') return isTicketFailed(st);
-    return true;
+  const tktPlan = UiTicketsLedgerChip.evaluate({
+    isLoadMore,
+    activeNodeId: state.activeNodeId,
+    agentKey: agent.key,
+    projId,
+    scopeType: state.scopeType,
+    prevSlice: targetContentEl._ticketsSlice,
+    hasFetchedAgentState: true,
+    incomingTickets: agentState?.tickets,
+    closedTicketsTotal: agentState?.closedTicketsTotal,
+    ticketsHasMore: agentState?.ticketsHasMore,
+    ticketsTotal: agentState?.ticketsTotal,
+    allTasks: state.allTasks,
+    ticketStatusFilter: targetContentEl.dataset.ticketStatusFilter || 'all',
   });
+  const {
+    slice,
+    ticketStatusFilter,
+    counts: { active: activeTicketCnt, done: doneTicketCnt, failed: failedTicketCnt, totalTicketCount },
+    structuredTickets,
+    filteredStructuredTickets,
+    unlinkedTicketTasks,
+    liveTaskByTicketId,
+    resolveKindLabel,
+    resolveVerdictBadge,
+  } = tktPlan;
+  targetContentEl._ticketsSlice = slice;
 
   const structuredHtml = filteredStructuredTickets.map((tk) => {
     const [stText, stCls] = resolveTicketStatusBadge(tk);
@@ -611,7 +481,7 @@ async function renderTicketsPanel({ agent, proj, taskId, isPanelCurrent, targetT
     const linkedTaskId = tk.linkedTaskId || tk.taskId || '';
     const linkedTask = linkedTaskId ? (state.allTasks || []).find((t) => t.taskId === linkedTaskId) : liveTaskByTicketId.get(tk.ticketId);
     const resolution = String(tk.resolution || tk.summary || '').trim();
-    const kindText = TICKET_KIND_LABEL_TABLE[String(tk.kind || '').toLowerCase()] || (tk.kind || '');
+    const kindText = resolveKindLabel(tk.kind);
     const bugIds = Array.isArray(tk.bugIds) ? tk.bugIds.filter(Boolean) : [];
     const reviewReceipts = Array.isArray(tk.reviewReceipts) ? tk.reviewReceipts : [];
     const metaBadgesHtml = (kindText || bugIds.length > 0)
@@ -621,12 +491,7 @@ async function renderTicketsPanel({ agent, proj, taskId, isPanelCurrent, targetT
       ? `<div style="margin-top:8px;padding:8px 10px;border-radius:8px;background:rgba(15,23,42,0.45);border:1px solid rgba(148,163,184,0.22);display:flex;flex-direction:column;gap:8px;">
           <div style="font-size:11.5px;color:var(--muted);">独立 Review 留痕（共 ${reviewReceipts.length} 条 · 内核签发）</div>
           ${reviewReceipts.map((rec) => {
-            const isOk = rec.verdict === 'ok';
-            const isRejected = rec.verdict === 'rejected';
-            const vText = isOk ? '审查通过' : (isRejected ? '审查打回' : (rec.verdict || '未知'));
-            const vStyle = isOk
-              ? 'background:rgba(34,197,94,0.15);border:1px solid rgba(34,197,94,0.4);color:#86efac;'
-              : (isRejected ? 'background:rgba(239,68,68,0.15);border:1px solid rgba(239,68,68,0.4);color:#fca5a5;' : 'background:rgba(148,163,184,0.14);border:1px solid rgba(148,163,184,0.3);color:var(--text);');
+            const { label: vText, style: vStyle } = resolveVerdictBadge(rec.verdict);
             const reviewTicketLabel = rec.reviewTicketId || rec.reviewerTaskId || '';
             const modelLabel = [rec.reviewerProvider, rec.reviewerModel].filter(Boolean).join(' / ');
             const recTime = formatTimelineTime(rec.issuedAt);
@@ -668,8 +533,7 @@ async function renderTicketsPanel({ agent, proj, taskId, isPanelCurrent, targetT
     </div>`;
   }).join('');
 
-  const seenIds = new Set(structuredTickets.map((t) => t.ticketId).filter(Boolean));
-  const unlinkedTicketTasks = ticketTasks.filter((tk) => !tk.ticketId || !seenIds.has(tk.ticketId));
+
   const extraTaskHtml = unlinkedTicketTasks.map((tk) => {
     const kids = (state.allTasks || []).filter((c) => c.parentTaskId === tk.taskId);
     const timeLabel = formatTimelineTime(tk.updatedAt || tk.createdAt);
@@ -680,9 +544,7 @@ async function renderTicketsPanel({ agent, proj, taskId, isPanelCurrent, targetT
     </div>`;
   }).join('');
 
-  const totalTicketCount = Number.isFinite(Number(agentState?.ticketsTotal))
-    ? (Number(agentState.ticketsTotal) + unlinkedTicketTasks.length)
-    : (structuredTickets.length + unlinkedTicketTasks.length);
+
   const combinedHtml = `${extraTaskHtml}${structuredHtml}`;
   const loadMoreTicketsHtml = slice.ticketsHasMore
     ? `<div style="margin-top:8px;display:flex;justify-content:center;"><button type="button" class="subtle-btn" data-ticket-load-more="1">加载更多历史 Ticket（已加载 ${slice.closedLoaded} / 共 ${slice.closedTicketsTotal} 条已关闭）</button></div>`
@@ -811,36 +673,17 @@ async function renderBugsPanel({ proj, taskId, isPanelCurrent, targetTitleEl, ta
       document.querySelectorAll('[data-auto-dispatch-live="1"][data-next-eligible-ms]').forEach((el) => {
         const nextMs = Number(el.getAttribute('data-next-eligible-ms') || '0');
         if (!nextMs) return;
-        const rem = Math.max(0, Math.ceil((nextMs - now) / 1000));
-        const inProg = el.getAttribute('data-in-progress') || '0';
-        const effTarget = el.getAttribute('data-effective-target') || '10';
-        if (rem > 0) {
-          el.textContent = `处理中 ${inProg}/${effTarget} · 冷却中 ${String(Math.floor(rem / 60)).padStart(2, '0')}:${String(rem % 60).padStart(2, '0')}`;
-        } else {
-          el.textContent = `处理中 ${inProg}/${effTarget} · 即将补齐`;
-          el.setAttribute('data-next-eligible-ms', '');
-        }
+        const cd = UiBugsLedgerChip.formatCountdown({
+          nextEligibleMs: nextMs,
+          nowMs: now,
+          inProgress: el.getAttribute('data-in-progress') || '0',
+          effectiveTarget: el.getAttribute('data-effective-target') || '10',
+        });
+        el.textContent = cd.text;
+        if (cd.expired) el.setAttribute('data-next-eligible-ms', '');
       });
     }, 1000);
   };
-
-  const openCount = allLedgerBugs.filter((b) => !isBugClosed(b)).length;
-  const pendingCount = allLedgerBugs.filter((b) => isBugPending(b)).length;
-  const closedCount = allLedgerBugs.filter((b) => isBugClosed(b)).length;
-  const bugCount = allLedgerBugs.filter((b) => b.kind === 'bug').length;
-  const featCount = allLedgerBugs.filter((b) => b.kind === 'feature').length;
-  const ledgerBugs = allLedgerBugs.filter((b) => {
-    if (statusFilter === 'open') return !isBugClosed(b);
-    if (statusFilter === 'pending') return isBugPending(b);
-    if (statusFilter === 'closed') return isBugClosed(b);
-    return true;
-  });
-
-  if (!(state.selectedBugIds instanceof Set)) state.selectedBugIds = new Set();
-  const validDispatchableIds = new Set(allLedgerBugs.filter((b) => !isBugClosed(b)).map((b) => b.bugId));
-  for (const id of Array.from(state.selectedBugIds)) {
-    if (!validDispatchableIds.has(id)) state.selectedBugIds.delete(id);
-  }
 
   const allProjectNodes = [
     ...(state.globalProjects || []),
@@ -850,12 +693,33 @@ async function renderBugsPanel({ proj, taskId, isPanelCurrent, targetTitleEl, ta
     ? allProjectNodes.filter((p) => p.id !== 'global')
     : allProjectNodes.filter((p) => p.id === scopeProjId);
 
-  const activeDetailRaw = String(targetContentEl.dataset.bugAutomationDetail || '').trim();
-  if (activeDetailRaw) {
-    const sepIdx = activeDetailRaw.indexOf(':');
-    const detailMode = sepIdx > 0 ? activeDetailRaw.slice(0, sepIdx) : 'audit';
-    const detailProjId = sepIdx > 0 ? activeDetailRaw.slice(sepIdx + 1) : (scopeProjId || automationTargets[0]?._ref?.id || '');
-    const detailItem = allProjectNodes.find((item) => item._ref.id === detailProjId) || automationTargets[0];
+  const bugPlan = UiBugsLedgerChip.evaluate({
+    allLedgerBugs,
+    allTasks: state.allTasks,
+    statusFilter,
+    kindFilter,
+    qVal,
+    scopeProjId,
+    autoDispatchStatusMap,
+    automationTargets,
+    selectedBugIds: state.selectedBugIds,
+  });
+  state.selectedBugIds = new Set(bugPlan.prunedSelectedBugIds);
+  const {
+    counts: { open: openCount, pending: pendingCount, closed: closedCount, bug: bugCount, feature: featCount },
+    dispatchableBugs,
+    topSelectCount: top5Count,
+    items: bugItems,
+    nextBugSig,
+  } = bugPlan;
+
+  const parsedDetail = parseBugAutomationDetailToken(
+    targetContentEl.dataset.bugAutomationDetail,
+    scopeProjId || automationTargets[0]?._ref?.id || '',
+  );
+  if (parsedDetail) {
+    const detailMode = parsedDetail.mode;
+    const detailItem = allProjectNodes.find((item) => item._ref.id === parsedDetail.projectId) || automationTargets[0];
     if (detailItem) {
       const p = detailItem._ref;
       const pid = p.id;
@@ -933,15 +797,6 @@ async function renderBugsPanel({ proj, taskId, isPanelCurrent, targetTitleEl, ta
       </div>`
     : '';
 
-  const nextBugSig = [
-    scopeProjId, kindFilter, statusFilter, qVal,
-    ...automationTargets.map((item) => {
-      const p = item._ref;
-      const st = autoDispatchStatusMap[p.id];
-      return `${p.id}:${p.autoAuditEnabled ? 1 : 0}:${p.autoAuditBugThreshold ?? 2}:${p.autoDispatchBugsEnabled ? 1 : 0}:${p.autoDispatchIdleThreshold ?? 10}:${p.autoDispatchCooldownSecs ?? 300}:${st ? `${st.phase}:${st.inProgressCount}:${st.effectiveThreshold}:${Math.floor((st.cooldownRemainingSecs || 0) / 10)}` : ''}`;
-    }),
-    ...ledgerBugs.map((b) => `${b.bugId}:${b.status}:${(b.linkedTicketIds || []).join(',')}:${b.reopenCount || 0}`),
-  ].join('\u001e');
   if (targetContentEl.querySelector('.bug-toolbar') && targetContentEl.dataset.lastBugsSig === nextBugSig) return;
   const prevBugScrollTop = targetContentEl.scrollTop || 0;
 
@@ -976,16 +831,6 @@ async function renderBugsPanel({ proj, taskId, isPanelCurrent, targetTitleEl, ta
     </div>
   `;
 
-  const resolveBugSeverity = (b) => {
-    const raw = String(b?.severity || '').trim().toLowerCase();
-    if (['p0', 'p1', 'p2', 'p3'].includes(raw)) return raw;
-    const upper = String(b?.title || '').toUpperCase();
-    return (['P0', 'P1', 'P2', 'P3'].find((lv) => upper.includes(`[${lv}]`)) || 'p2').toLowerCase();
-  };
-  const bugSeverityRank = (b) => ({ p0: 0, p1: 1, p2: 2, p3: 3 }[resolveBugSeverity(b)] ?? 4);
-  const sortedLedgerBugs = [...ledgerBugs].sort((a, b) => (bugSeverityRank(a) - bugSeverityRank(b)) || String(b?.updatedAt || '').localeCompare(String(a?.updatedAt || '')));
-  const dispatchableBugs = sortedLedgerBugs.filter((b) => isBugDispatchable(b));
-  const top5Count = Math.min(5, dispatchableBugs.length);
   const batchBarHtml = dispatchableBugs.length > 0
     ? `<div class="bug-batch-bar" style="display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap;padding:8px 10px;margin-bottom:8px;border-radius:8px;background:var(--surface);border:1px solid var(--divider);">
         <div style="display:inline-flex;align-items:center;gap:8px;flex-wrap:wrap;">
@@ -996,27 +841,18 @@ async function renderBugsPanel({ proj, taskId, isPanelCurrent, targetTitleEl, ta
       </div>`
     : '';
 
-  const listHtml = sortedLedgerBugs.length === 0
+  const listHtml = bugItems.length === 0
     ? '<div class="msg system">当前范围暂无匹配的 Bug / Feature 记录。</div>'
-    : `${batchBarHtml}<div class="bug-ledger-list">${sortedLedgerBugs.map((b) => {
-        const isClosed = isBugClosed(b);
-        const isInProgress = isBugInProgress(b);
-        const sev = resolveBugSeverity(b);
-        const selectChk = (!isClosed && !isInProgress)
+    : `${batchBarHtml}<div class="bug-ledger-list">${bugItems.map(({ bug: b, isClosed, isInProgress, selectable, severity: sev, latestAudit, auditRunning, auditDone, auditSummary }) => {
+        const selectChk = selectable
           ? `<input type="checkbox" class="bug-select-chk" data-bug-chk="${esc(b.bugId)}" aria-label="选择 ${esc(b.bugId)}" ${state.selectedBugIds.has(b.bugId) ? 'checked' : ''} style="margin-right:4px;cursor:pointer;" />`
           : '';
-        const latestAudit = sortNewestFirst((Array.isArray(state.allTasks) ? state.allTasks : []).filter((t) => (
-          t && !t.archived && t.subagentRole === 'auditor' && ((Array.isArray(t.bugIds) && t.bugIds.includes(b.bugId)) || String(t.title || '').includes(b.bugId))
-        )))[0] || null;
-        const auditRunning = latestAudit && isTaskActiveRun(latestAudit);
-        const auditDone = Boolean(latestAudit && isTaskSucceeded(latestAudit));
-        const auditSummary = String(latestAudit?.checkpoint?.summary || latestAudit?.resultSummary || '').trim();
         const auditPanelHtml = auditRunning
           ? `<div class="muted" style="margin-top:6px;padding:7px 9px;border-radius:7px;border:1px solid rgba(56,189,248,0.35);background:rgba(56,189,248,0.08);font-size:11.5px;display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap;"><span>🔍 深度审计进行中（Auditor 模型正在核查真实源码与效果）...</span><button type="button" class="subtle-btn" data-jump-implicit-runtime="${esc(latestAudit.taskId)}" data-agent-key="${esc(latestAudit.agentKey || '')}" data-proj-id="${esc(b.projectId || '')}">查看进度 →</button></div>`
           : (auditDone
             ? `<div style="margin-top:6px;padding:8px 10px;border-radius:7px;border:1px solid rgba(56,189,248,0.4);background:rgba(56,189,248,0.08);font-size:11.5px;">
                 <div style="display:flex;align-items:center;justify-content:space-between;gap:6px;flex-wrap:wrap;margin-bottom:4px;">
-                  <strong style="color:#7dd3fc;">🔍 深度审计报告</strong>
+                  <strong style="color:#fcd34d;">🔍 深度审计报告</strong>
                   <span style="display:inline-flex;align-items:center;gap:6px;flex-wrap:wrap;">
                     <button type="button" class="subtle-btn" data-jump-implicit-runtime="${esc(latestAudit.taskId)}" data-agent-key="${esc(latestAudit.agentKey || '')}" data-proj-id="${esc(b.projectId || '')}">查看完整报告 →</button>
                     <button type="button" class="subtle-btn danger-btn" data-bug-audit-rework="${esc(latestAudit.taskId)}" data-bug-id="${esc(b.bugId)}" title="审计未通过时：重开该 Bug 并将深度审计报告直接发给项目显式 Agent 整改；审计通过则无需打回">打回显式 Agent 整改</button>
@@ -1060,26 +896,24 @@ async function renderBugsPanel({ proj, taskId, isPanelCurrent, targetTitleEl, ta
 
   const syncBatchSelectionUi = () => {
     const chks = Array.from(targetContentEl.querySelectorAll('input.bug-select-chk'));
-    const checkedIds = [];
-    for (const c of chks) {
-      const bid = c.getAttribute('data-bug-chk');
-      if (!bid) continue;
-      if (c.checked) { state.selectedBugIds.add(bid); checkedIds.push(bid); }
-      else state.selectedBugIds.delete(bid);
-    }
+    const selPlan = UiBugsLedgerChip.evaluateBatchSelection({
+      checkboxEntries: chks.map((c) => ({ bugId: c.getAttribute('data-bug-chk') || '', checked: Boolean(c.checked) })),
+      prevSelectedIds: Array.from(state.selectedBugIds || []),
+    });
+    state.selectedBugIds = new Set(selPlan.nextSelectedIds);
     const countEl = document.getElementById('bug-selected-count');
     const batchBtn = document.getElementById('bug-batch-dispatch-btn');
     const allChk = document.getElementById('bug-select-all-chk');
-    if (countEl) countEl.textContent = `已选 ${checkedIds.length} 项`;
+    if (countEl) countEl.textContent = selPlan.countText;
     if (batchBtn) {
-      batchBtn.disabled = checkedIds.length === 0;
-      batchBtn.textContent = checkedIds.length > 0 ? `批量派发处理（${checkedIds.length} 项）` : '批量派发处理';
+      batchBtn.disabled = selPlan.batchButtonDisabled;
+      batchBtn.textContent = selPlan.batchButtonText;
     }
     if (allChk) {
-      allChk.checked = chks.length > 0 && checkedIds.length === chks.length;
-      allChk.indeterminate = checkedIds.length > 0 && checkedIds.length < chks.length;
+      allChk.checked = selPlan.selectAllChecked;
+      allChk.indeterminate = selPlan.selectAllIndeterminate;
     }
-    return checkedIds;
+    return [...selPlan.checkedIds];
   };
   syncBatchSelectionUi();
 
@@ -1089,7 +923,7 @@ async function renderBugsPanel({ proj, taskId, isPanelCurrent, targetTitleEl, ta
     syncBatchSelectionUi();
   });
   document.getElementById('bug-select-top5-btn')?.addEventListener('click', () => {
-    targetContentEl.querySelectorAll('input.bug-select-chk').forEach((c, idx) => { c.checked = idx < 5; });
+    targetContentEl.querySelectorAll('input.bug-select-chk').forEach((c, idx) => { c.checked = idx < top5Count; });
     syncBatchSelectionUi();
   });
   targetContentEl.querySelectorAll('input.bug-select-chk').forEach((chk) => chk.addEventListener('change', syncBatchSelectionUi));
@@ -1203,20 +1037,18 @@ async function renderBugsPanel({ proj, taskId, isPanelCurrent, targetTitleEl, ta
 
 async function renderInboxPanel({ agent, agentState, sessionHeader, taskId, targetTitleEl, targetContentEl, els }) {
   targetTitleEl.textContent = `收件箱与通讯投递 · ${agent.name}`;
-  const machine = resolveMachineName(state);
-  const allAgents = [
-    ...state.globalProjects.flatMap((p) => p.agents.map((a) => ({ label: formatAgentAddress({ machine, projectName: p.name || p.id, agentName: a.name }), key: a.key }))),
-    ...state.workspaces.flatMap((w) => w.projects.flatMap((p) => p.agents.map((a) => ({ label: formatAgentAddress({ machine, projectName: p.name || w.name || p.id, agentName: a.name }), key: a.key })))),
-  ].filter((a) => a.key !== agent.key);
-  const items = sortNewestFirst((agentState.inbox || []).filter((m) => m.kind !== 'memory.pending_approval'), (m) => m.ts || m.data?.createdAt || m.data?.ts, (m) => m.seq || 0);
+  const { recipientAgents: allAgents, items } = UiProjectCenterDataChip.evaluateInbox({
+    agentKey: agent.key,
+    machine: resolveMachineName(state),
+    globalProjects: state.globalProjects,
+    workspaces: state.workspaces,
+    rawInbox: agentState.inbox,
+  });
   const inboxListHtml = items.length === 0
     ? '<div class="msg system">收件箱为空</div>'
-    : `<div class="timeline-list">${items.map((m) => {
-        const subject = m.data?.subject || (m.kind === 'patrol.tick' ? '周期巡检回执' : '消息');
-        const timeLabel = formatTimelineTime(m.ts || m.data?.createdAt || m.data?.ts);
-        const fromKey = m.data?.from || m.data?.fromAgentKey || '';
+    : `<div class="timeline-list">${items.map(({ subject, timeLabel, fromKey, rawBody }) => {
         const fromAddr = fromKey ? resolveAgentAddress(fromKey, state) : '';
-        return `<div class="sub-card timeline-item inbox-msg-card"><div class="inbox-msg-head"><strong>${esc(subject)}</strong><span class="inbox-msg-meta">${fromAddr ? `<span class="board-role-pill">${esc(fromAddr)}</span>` : ''}${timeLabel ? `<span class="timeline-time-pill">${esc(timeLabel)}</span>` : ''}</span></div><div class="md-body inbox-msg-body card-clamp-2" title="点击展开或收起全文">${renderMarkdown(formatInboxBodyMarkdown(m.data?.body || m.data?.prompt || ''))}</div></div>`;
+        return `<div class="sub-card timeline-item inbox-msg-card"><div class="inbox-msg-head"><strong>${esc(subject)}</strong><span class="inbox-msg-meta">${fromAddr ? `<span class="board-role-pill">${esc(fromAddr)}</span>` : ''}${timeLabel ? `<span class="timeline-time-pill">${esc(timeLabel)}</span>` : ''}</span></div><div class="md-body inbox-msg-body card-clamp-2" title="点击展开或收起全文">${renderMarkdown(formatInboxBodyMarkdown(rawBody))}</div></div>`;
       }).join('')}</div>`;
   const nextInboxHtml = [
     sessionHeader,
@@ -1246,37 +1078,19 @@ async function renderInboxPanel({ agent, agentState, sessionHeader, taskId, targ
 
 async function renderPatrolPanel({ agent, proj, sessionHeader, taskId, isPanelCurrent, targetTitleEl, targetContentEl, els }) {
   const patrolHeader = sessionHeader || `<div class="sub-card"><strong>当前寻址</strong><span class="agent-addr-pill">${esc(resolveAgentAddress(agent.key, state))}</span></div>`;
-  const globalProj = (state.globalProjects || [])[0] || null;
-  const globalProjId = globalProj?.id || '';
-  const ceoAgentKey = globalProj?.agents?.find((a) => a.role === 'ceo')?.key || globalProj?.agents?.[0]?.key || '';
-  const projectId = proj?.id || globalProjId;
-  const isGlobalProj = !projectId || (globalProjId && projectId === globalProjId);
-  const projExplicitKey = proj?.agents?.find((a) => a.role === 'explicit' || a.role === 'ceo')?.key || agent?.key || ceoAgentKey;
-  const defaultDeliverTarget = isGlobalProj ? ceoAgentKey : projExplicitKey;
+  const browserTz = (() => { try { return Intl.DateTimeFormat().resolvedOptions().timeZone || 'Asia/Shanghai'; } catch { return 'Asia/Shanghai'; } })();
+  const { projectId, defaultDeliverTarget, tzChoices, deliverOptions } = UiProjectCenterDataChip.evaluatePatrol({
+    proj,
+    agent,
+    globalProjects: state.globalProjects,
+    workspaces: state.workspaces,
+    browserTz,
+  });
   targetTitleEl.textContent = `巡检任务 · ${proj?.name || agent.name}`;
   const patrolRes = await apiClient.listPatrolJobs(projectId).catch(() => ({ jobs: [] }));
   if (patrolRes?.aborted || (isPanelCurrent && !isPanelCurrent()) || state.activePanel !== 'patrol') return;
   const jobs = Array.isArray(patrolRes?.jobs) ? patrolRes.jobs : [];
-  const browserTz = (() => { try { return Intl.DateTimeFormat().resolvedOptions().timeZone || 'Asia/Shanghai'; } catch { return 'Asia/Shanghai'; } })();
-  const tzChoices = Array.from(new Set([browserTz, 'Asia/Shanghai', 'America/Los_Angeles', 'America/New_York', 'Europe/London', 'Asia/Tokyo', 'UTC']));
-  const deliverOptions = [];
-  if (defaultDeliverTarget) deliverOptions.push({ key: defaultDeliverTarget, label: isGlobalProj ? `默认：全局 CEO (${defaultDeliverTarget})` : `默认：当前项目显式 Agent (${defaultDeliverTarget})` });
-  if (ceoAgentKey && defaultDeliverTarget !== ceoAgentKey) deliverOptions.push({ key: ceoAgentKey, label: `全局 CEO (${ceoAgentKey})` });
-  for (const ws of (state.workspaces || [])) {
-    for (const wp of (ws.projects || [])) {
-      const expKey = wp.agents?.find((a) => a.role === 'explicit')?.key || '';
-      if (expKey && !deliverOptions.some((o) => o.key === expKey)) deliverOptions.push({ key: expKey, label: `${ws.name} / ${wp.name} 显式 Agent (${expKey})` });
-    }
-  }
-  const fmtSchedule = (sched) => {
-    if (!sched) return '未配置';
-    if (sched.kind === 'daily') {
-      const days = Array.isArray(sched.weekdays) && sched.weekdays.length > 0 ? `每周${sched.weekdays.map((d) => ['', '一', '二', '三', '四', '五', '六', '日'][d] || d).join('、')}` : '每天';
-      return `${days} ${sched.timeOfDay || '09:00'} (${sched.timezone || 'Asia/Shanghai'})`;
-    }
-    const mins = Number(sched.intervalMinutes || 30);
-    return mins >= 60 && mins % 60 === 0 ? `每 ${mins / 60} 小时` : `每 ${mins} 分钟`;
-  };
+  const fmtSchedule = formatPatrolScheduleLabel;
   const fmtTime = (iso) => { if (!iso) return '—'; try { return new Date(iso).toLocaleString(); } catch { return iso; } };
   const jobsHtml = jobs.length === 0
     ? '<div class="sub-card"><span class="muted">当前项目暂无定时巡检任务。点击上方「通过显式 Agent 对话创建」可由显式 Agent 协助梳理需求、周期、时区与问题投递目标，确认后自动生效；或直接配置。</span></div>'
@@ -1390,7 +1204,13 @@ async function renderCommPanel({ agent, agentState, sessionHeader, taskId, els }
 }
 
 function projectCenterCacheKey(projectId, section = 'all', rootTaskId = null, viewerAgentKey = '') {
-  return `${state.activeNodeId || 'local'}::${projectId || 'global'}::${section || 'all'}::${rootTaskId || ''}::${viewerAgentKey || ''}`;
+  return buildProjectCenterCacheKey({
+    activeNodeId: state.activeNodeId,
+    projectId,
+    section,
+    rootTaskId,
+    viewerAgentKey,
+  });
 }
 
 async function fetchProjectCenterData({
@@ -1406,38 +1226,41 @@ async function fetchProjectCenterData({
   deliverablesLimit,
 }) {
   const pid = projectId || 'global';
-  const sec = section || 'all';
-  const cacheKey = projectCenterCacheKey(pid, sec, rootTaskId, viewerAgentKey);
-  const cached = state.projectCenterCache instanceof Map ? state.projectCenterCache.get(cacheKey) : null;
-  const isDirty = Boolean(state.dirtyProjectCenterIds instanceof Set && state.dirtyProjectCenterIds.has(pid));
-  if (!forceRefresh && !isDirty && historyOffset === 0 && doneOffset === 0 && cached?.data) {
+  const cacheKeyProbe = projectCenterCacheKey(pid, section || 'all', rootTaskId, viewerAgentKey);
+  const cached = state.projectCenterCache instanceof Map ? state.projectCenterCache.get(cacheKeyProbe) : null;
+  const plan = UiProjectCenterDataChip.evaluate({
+    activeNodeId: state.activeNodeId,
+    projectId: pid,
+    section,
+    rootTaskId,
+    viewerAgentKey,
+    forceRefresh,
+    isDirty: Boolean(state.dirtyProjectCenterIds instanceof Set && state.dirtyProjectCenterIds.has(pid)),
+    cachedData: cached?.data || null,
+    historyLimit,
+    historyOffset,
+    doneLimit,
+    doneOffset,
+    deliverablesLimit,
+  });
+  if (plan.serveFromCache) {
     return { center: cached.data, error: '', fromCache: true, unchanged: true };
   }
   try {
-    const res = await apiClient.getProjectCenter(pid, {
-      ...(sec ? { section: sec } : {}),
-      ...(rootTaskId ? { rootTaskId } : {}),
-      ...(viewerAgentKey ? { viewerAgentKey } : {}),
-      ...(historyOffset === 0 && doneOffset === 0 && cached?.data?.projectVersion ? { sinceVersion: cached.data.projectVersion } : {}),
-      ...(Number.isFinite(Number(historyLimit)) ? { historyLimit: Number(historyLimit) } : {}),
-      ...(Number(historyOffset) > 0 ? { historyOffset: Number(historyOffset) } : {}),
-      ...(Number.isFinite(Number(doneLimit)) ? { doneLimit: Number(doneLimit) } : {}),
-      ...(Number(doneOffset) > 0 ? { doneOffset: Number(doneOffset) } : {}),
-      ...(Number.isFinite(Number(deliverablesLimit)) ? { deliverablesLimit: Number(deliverablesLimit) } : {}),
-    });
+    const res = await apiClient.getProjectCenter(plan.projectId, plan.queryOpts);
     if (res?.aborted) return { center: cached?.data || null, error: '', aborted: true };
     if (res?.unchanged && cached?.data) {
-      state.dirtyProjectCenterIds?.delete?.(pid);
+      state.dirtyProjectCenterIds?.delete?.(plan.projectId);
       commitUiStateDelta(state, 'project_center_sync', {
-        cacheKey,
+        cacheKey: plan.cacheKey,
         entry: { data: cached.data, fetchedAt: Date.now() },
       });
       return { center: cached.data, error: '', fromCache: true, unchanged: true };
     }
-    if (historyOffset === 0 && doneOffset === 0) {
-      state.dirtyProjectCenterIds?.delete?.(pid);
+    if (plan.commitCacheOnSuccess) {
+      state.dirtyProjectCenterIds?.delete?.(plan.projectId);
       commitUiStateDelta(state, 'project_center_sync', {
-        cacheKey,
+        cacheKey: plan.cacheKey,
         entry: { data: res, fetchedAt: Date.now() },
       });
     }
@@ -1565,38 +1388,22 @@ function buildProjectCenterCallbacks({ proj, agent, center, els }) {
   };
 
   const openProjectScope = (targetProjId, opts = {}) => {
-    const pid = String(targetProjId || '').trim();
-    if (!pid) return;
-    const targetTab = opts?.panelKind || 'overview';
-    const allProjs = [
-      ...(Array.isArray(state.globalProjects) ? state.globalProjects : []),
-      ...((Array.isArray(state.workspaces) ? state.workspaces : []).flatMap((w) => w.projects || [])),
-    ];
-    const targetProj = allProjs.find((p) => p.id === pid) || null;
-    const scopeType = state.globalProjects?.some((p) => p.id === pid) ? 'global' : 'workspace';
-    const explicitAgent = opts?.agentKey
-      || targetProj?.agents?.find((a) => a.role === 'explicit' || a.role === 'ceo')?.key
-      || targetProj?.agents?.[0]?.key
-      || null;
-    if (els.tabPanelContentEl) {
-      delete els.tabPanelContentEl.dataset.lastBoardHtml;
-      delete els.tabPanelContentEl.dataset.lastOverviewHtml;
-      delete els.tabPanelContentEl.dataset.lastMembersHtml;
-      delete els.tabPanelContentEl.dataset.lastGraphHtml;
-      delete els.tabPanelContentEl.dataset.renderedPanelKind;
-      delete els.tabPanelContentEl.dataset.renderedScopeKey;
-    }
-    applyUiNavTransition(state, 'select_project', {
-      projId: pid,
-      scopeType,
-      ...(explicitAgent ? { agentKey: explicitAgent } : {}),
-      panelKind: targetTab,
-      mobilePane: 'center',
+    const scopePlan = UiProjectCenterDataChip.evaluateProjectScope({
+      targetProjId,
+      panelKind: opts?.panelKind || 'overview',
+      explicitAgentOverride: opts?.agentKey || '',
+      globalProjects: state.globalProjects,
+      workspaces: state.workspaces,
     });
-    window.dispatchEvent(new CustomEvent('ha:request-session-refresh', {
-      detail: { agentKey: state.agentKey, taskId: null },
-    }));
-    void openPanel(targetTab, { forceRefresh: true }, els);
+    if (!scopePlan.admitted) return;
+    if (els.tabPanelContentEl) {
+      for (const k of ['lastBoardHtml', 'lastOverviewHtml', 'lastMembersHtml', 'lastGraphHtml', 'renderedPanelKind', 'renderedScopeKey']) {
+        delete els.tabPanelContentEl.dataset[k];
+      }
+    }
+    applyUiNavTransition(state, 'select_project', scopePlan.navPayload);
+    window.dispatchEvent(new CustomEvent('ha:request-session-refresh', { detail: { agentKey: state.agentKey, taskId: null } }));
+    void openPanel(scopePlan.targetTab, { forceRefresh: true }, els);
   };
 
   return {
@@ -1690,30 +1497,7 @@ async function renderOverviewPanel({ proj, agent, taskId, isPanelCurrent, target
       forceRefresh: true,
     });
     if (nextRes?.aborted || (isPanelCurrent && !isPanelCurrent())) return;
-    const nextHist = Array.isArray(nextRes?.center?.overview?.historicalGoals)
-      ? nextRes.center.overview.historicalGoals
-      : [];
-    const seen = new Set(curHist.map((g) => g?.rootTaskId).filter(Boolean));
-    const mergedHist = [...curHist];
-    for (const item of nextHist) {
-      if (item?.rootTaskId && !seen.has(item.rootTaskId)) {
-        seen.add(item.rootTaskId);
-        mergedHist.push(item);
-      }
-    }
-    const mergedCenter = {
-      ...(curCenter || nextRes.center || {}),
-      overview: {
-        ...(curCenter?.overview || nextRes?.center?.overview || {}),
-        historicalGoals: mergedHist,
-        historicalGoalsTotal: Number(
-          nextRes?.center?.overview?.historicalGoalsTotal
-          ?? curCenter?.overview?.historicalGoalsTotal
-          ?? mergedHist.length,
-        ),
-        historicalGoalsHasMore: Boolean(nextRes?.center?.overview?.historicalGoalsHasMore),
-      },
-    };
+    const mergedCenter = UiProjectCenterDataChip.mergeHistoricalGoals(curCenter, nextRes?.center);
     commitUiStateDelta(state, 'project_center_sync', {
       cacheKey,
       entry: { data: mergedCenter, fetchedAt: Date.now() },
@@ -1932,29 +1716,7 @@ const INSPECTOR_PANEL_TABLE = Object.freeze({
           forceRefresh: true,
         });
         if (nextRes?.aborted || (isPanelCurrent && !isPanelCurrent())) return;
-        const nextDone = Array.isArray(nextRes?.center?.board?.columns?.done)
-          ? nextRes.center.board.columns.done
-          : [];
-        const seen = new Set(curDone.map((t) => t?.taskId).filter(Boolean));
-        const mergedDone = [...curDone];
-        for (const item of nextDone) {
-          if (item?.taskId && !seen.has(item.taskId)) {
-            seen.add(item.taskId);
-            mergedDone.push(item);
-          }
-        }
-        const mergedCenter = {
-          ...(curCenter || nextRes.center || {}),
-          board: {
-            ...(curCenter?.board || nextRes?.center?.board || {}),
-            doneTotal: Number(nextRes?.center?.board?.doneTotal ?? curCenter?.board?.doneTotal ?? mergedDone.length),
-            doneHasMore: Boolean(nextRes?.center?.board?.doneHasMore),
-            columns: {
-              ...(curCenter?.board?.columns || nextRes?.center?.board?.columns || {}),
-              done: mergedDone,
-            },
-          },
-        };
+        const mergedCenter = UiProjectCenterDataChip.mergeDoneBoardTasks(curCenter, nextRes?.center);
         commitUiStateDelta(state, 'project_center_sync', {
           cacheKey: boardCacheKey,
           entry: { data: mergedCenter, fetchedAt: Date.now() },
@@ -2006,27 +1768,40 @@ export async function openPanel(kind, taskId, els) {
     agentTabPanelEl, tabPanelTitleEl, tabPanelContentEl,
     debugPaneEl,
   } = els;
-  const prevActivePanel = state.activePanel;
-  const isMainTab = MAIN_TAB_PANELS.has(kind);
-  const isSideOverlayOnMainTab = !isMainTab && MAIN_TAB_PANELS.has(prevActivePanel);
-  const isSameMainTab = isMainTab && prevActivePanel === kind && Boolean(agentTabPanelEl && !agentTabPanelEl.classList.contains('hidden'));
-  if (!isSideOverlayOnMainTab) {
-    state.activePanel = kind;
+  const { agent, proj } = findCurrentSelection();
+  const targetProbeEl = MAIN_TAB_PANELS.has(kind) && tabPanelContentEl ? tabPanelContentEl : panelContentEl;
+  const openPlan = UiPanelOpenTransitionChip.evaluate({
+    kind,
+    taskId,
+    prevActivePanel: state.activePanel,
+    mainTabVisible: Boolean(agentTabPanelEl && !agentTabPanelEl.classList.contains('hidden')),
+    agentKey: agent?.key || '',
+    projectId: proj?.id || state.projId || '',
+    activeNodeId: state.activeNodeId || 'local',
+    projectCenterRootTaskId: state.projectCenterRootTaskId || '',
+    selectedTaskId: state.selectedTaskId || '',
+    firstTaskId: state.tasks[0]?.taskId || '',
+    renderedScopeKey: targetProbeEl?.dataset?.renderedScopeKey || '',
+    renderedPanelKind: targetProbeEl?.dataset?.renderedPanelKind || '',
+  });
+
+  if (openPlan.updateActivePanel) {
+    state.activePanel = openPlan.nextActivePanel;
     state.mobileMoreMenuOpen = false;
   }
-  if (kind !== 'trace' && !isSameMainTab) stopTracePollLoop();
-  if (kind !== 'browser' && !isSideOverlayOnMainTab && !isSameMainTab) stopLoadedBrowserStreamLoop();
-  if (kind !== 'bugs' && !isSideOverlayOnMainTab && !isSameMainTab) stopAutoDispatchCountdownLoop();
+  if (openPlan.stopLoops?.trace) stopTracePollLoop();
+  if (openPlan.stopLoops?.browser) stopLoadedBrowserStreamLoop();
+  if (openPlan.stopLoops?.autoDispatch) stopAutoDispatchCountdownLoop();
 
-  if (spec.standaloneOverlay) {
+  if (openPlan.standaloneOverlay) {
     await spec.render({ kind, taskId, els });
     return;
   }
-  if (typeof taskId === 'string' && taskId && !isSideOverlayOnMainTab) state.selectedTaskId = taskId;
-  const targetTitleEl = isMainTab && tabPanelTitleEl ? tabPanelTitleEl : panelTitleEl;
-  const targetContentEl = isMainTab && tabPanelContentEl ? tabPanelContentEl : panelContentEl;
-  if (isMainTab && agentTabPanelEl) {
-    if (!isSameMainTab) sidePanelEl?.classList.add('hidden');
+  if (openPlan.shouldWriteSelectedTaskId) state.selectedTaskId = openPlan.nextSelectedTaskId;
+  const targetTitleEl = openPlan.isMainTab && tabPanelTitleEl ? tabPanelTitleEl : panelTitleEl;
+  const targetContentEl = openPlan.isMainTab && tabPanelContentEl ? tabPanelContentEl : panelContentEl;
+  if (openPlan.isMainTab && agentTabPanelEl) {
+    if (!openPlan.isSameMainTab) sidePanelEl?.classList.add('hidden');
     syncSplitShellVisibility(els);
     syncHeaderTitleForActivePanel();
   } else {
@@ -2035,11 +1810,9 @@ export async function openPanel(kind, taskId, els) {
     debugPaneEl?.classList.add('hidden');
   }
 
-  const { agent, proj } = findCurrentSelection();
-  if (spec.requiresAgent && !agent) return;
-  const activeRootTaskId = (kind === 'board' || kind === 'graph') ? (state.projectCenterRootTaskId || '') : '';
-  const scopeKey = `${state.activeNodeId || 'local'}::${proj?.id || state.projId || ''}::${spec.requiresAgent ? (agent?.key || '') : ''}::${kind}::${activeRootTaskId}`;
-  if (targetContentEl.dataset.renderedScopeKey !== scopeKey || targetContentEl.dataset.renderedPanelKind !== kind) {
+  if (!openPlan.admitted) return;
+
+  if (openPlan.invalidateRenderedCache) {
     delete targetContentEl.dataset.lastBoardHtml;
     delete targetContentEl.dataset.lastOverviewHtml;
     delete targetContentEl.dataset.lastMembersHtml;
@@ -2049,55 +1822,39 @@ export async function openPanel(kind, taskId, els) {
     delete targetContentEl.dataset.lastInboxHtml;
     delete targetContentEl.dataset.bugAutomationDetail;
     targetContentEl.dataset.renderedPanelKind = kind;
-    targetContentEl.dataset.renderedScopeKey = scopeKey;
-    if (isMainTab && kind !== 'overview') {
+    targetContentEl.dataset.renderedScopeKey = openPlan.scopeKey;
+    if (openPlan.showLoadingPlaceholder) {
       targetContentEl.innerHTML = '<div class="muted" style="padding:14px;">正在同步当前项目数据…</div>';
     }
   }
-  const guard = captureNavGuard(state, {
-    projId: proj?.id || state.projId,
-    agentKey: agent?.key,
-    activePanel: isSideOverlayOnMainTab ? prevActivePanel : kind,
-    rootTaskId: state.projectCenterRootTaskId || null,
-  });
-  const isPanelCurrent = () => isNavGuardCurrent(state, guard, {
-    checkEpoch: true,
-    checkPanelEpoch: isMainTab,
-    checkProject: true,
-    checkAgent: Boolean(spec.requiresAgent),
-    checkPanel: !isSideOverlayOnMainTab,
-  });
-  const targetTaskId = (typeof taskId === 'string' && taskId) ? taskId : (state.selectedTaskId || state.tasks[0]?.taskId);
+
+  const guard = captureNavGuard(state, openPlan.navGuardSpec);
+  const isPanelCurrent = () => isNavGuardCurrent(state, guard, openPlan.navGuardCheckSpec);
 
   let agentState = null;
   let centerRes = null;
   let currentAddr = '';
   let sessionHeader = '';
-  if (spec.prefetchAgentState && agent) {
-    const boardProjectId = proj?.id || state.projId || 'global';
-    const agentStateOpts = spec.isBoard
-      ? { completedLimit: 30, includeInbox: false, includeTickets: false }
-      : (kind === 'inbox'
-        ? { completedLimit: 0, includeInbox: true, includeTickets: false }
-        : { completedLimit: 0, includeInbox: false, includeTickets: false });
-    if (spec.isBoard) void loadOptionalViewModule('./board-view.js');
+  if (openPlan.prefetchPlan.enabled && agent) {
+    const pf = openPlan.prefetchPlan;
+    if (pf.isBoard) void loadOptionalViewModule('./board-view.js');
     [agentState, centerRes] = await Promise.all([
-      apiClient.getAgentState(agent.key, agentStateOpts),
-      spec.isBoard
+      apiClient.getAgentState(agent.key, pf.agentStateOpts),
+      pf.isBoard
         ? fetchProjectCenterData({
-            projectId: boardProjectId,
+            projectId: pf.boardProjectId,
             section: 'board',
             rootTaskId: state.projectCenterRootTaskId || null,
             viewerAgentKey: agent.key,
-            doneLimit: 20,
-            forceRefresh: Boolean(taskId && typeof taskId === 'object' && taskId.forceRefresh),
+            doneLimit: pf.boardDoneLimit,
+            forceRefresh: pf.forceRefresh,
           })
         : Promise.resolve(null),
     ]);
     if (agentState?.aborted || centerRes?.aborted || !isPanelCurrent()) {
       return;
     }
-    if (spec.isBoard) {
+    if (pf.isBoard) {
       const extraTasks = Array.isArray(agentState?.tasks) ? agentState.tasks : [];
       if (extraTasks.length > 0) commitUiStateDelta(state, 'task_patch', { tasks: extraTasks });
     }
@@ -2106,7 +1863,19 @@ export async function openPanel(kind, taskId, els) {
   }
 
   await spec.render({
-    kind, taskId, targetTaskId, agent, proj, agentState, centerRes,
-    currentAddr, sessionHeader, isPanelCurrent, isSameMainTab, targetTitleEl, targetContentEl, els,
+    kind,
+    taskId,
+    targetTaskId: openPlan.targetTaskId,
+    agent,
+    proj,
+    agentState,
+    centerRes,
+    currentAddr,
+    sessionHeader,
+    isPanelCurrent,
+    isSameMainTab: openPlan.isSameMainTab,
+    targetTitleEl,
+    targetContentEl,
+    els,
   });
 }

@@ -1,6 +1,7 @@
 /**
  * Events layer: sole owner of task action, panel, runtime, link, and artifact interactions.
- * Driven by declarative phase action tables (SESSION_START / CHECKPOINT / ARTIFACT / SESSION_END).
+ * Driven by declarative phase action tables (SESSION_START / CHECKPOINT / ARTIFACT / SESSION_END)
+ * and pure decision circuits in `operators/task-action-chips.js`.
  */
 
 import { abortInFlightNavigationReads, apiClient } from '../../api/client.js';
@@ -9,6 +10,17 @@ import { esc } from '../../operators/task-tree.js';
 import { renderMarkdown } from '../../operators/checkpoint-view.js';
 import { renderToolDiffHtml, renderTimingDetailPopoverHtml } from '../../operators/shell-tool.js';
 import { renderStepItem } from '../../components/task-card.js';
+import { applyUiNavTransition, captureNavGuard, isNavGuardCurrent } from '../../operators/ui-route-table.js';
+import { runUiEffect } from '../../operators/ui-effect-table.js';
+import { buildPhaseDispatcher, copyTextWithFallback } from '../../operators/dom-action-table.js';
+import { buildAskExplicitDraft, setComposerTargetRef } from '../../views/session/composer-bar.js';
+import {
+  UI_POPOVER_LAYOUT_CONFIG_TABLE,
+  UI_SIMPLE_TASK_OP_SPEC_TABLE,
+  UiOverlayAndPopoverChip,
+  UiSessionCardFocusAndBatchChip,
+  UiWaitingAnswerRouteChip,
+} from '../../operators/task-action-chips.js';
 
 const _lazyMods = new Map();
 function loadLazyMod(spec) {
@@ -30,38 +42,21 @@ const closeWorkspaceModal = () => {
 const openTaskDetailDrawer = async (...a) => (await loadLazyMod('../../components/task-detail-drawer.js')).openTaskDetailDrawer(...a);
 const closeTaskDetailDrawer = async (...a) => (await loadLazyMod('../../components/task-detail-drawer.js')).closeTaskDetailDrawer(...a);
 const renderDebugPane = async (...a) => (await loadLazyMod('../../views/debug-pane.js')).renderDebugPane(...a);
-import { applyUiNavTransition, captureNavGuard, isNavGuardCurrent } from '../../operators/ui-route-table.js';
-import { runUiEffect } from '../../operators/ui-effect-table.js';
-import { buildPhaseDispatcher, copyTextWithFallback } from '../../operators/dom-action-table.js';
-import { buildAskExplicitDraft, setComposerTargetRef } from '../../views/session/composer-bar.js';
 
 function parseEditedCardFiles(card) {
-  if (!card) return [];
-  for (const [attr, decode] of [
-    ['data-changes-payload', decodeURIComponent],
-    ['data-files-json', (x) => x],
-  ]) {
-    const raw = card.getAttribute(attr);
-    if (!raw) continue;
-    try {
-      const parsed = JSON.parse(decode(raw));
-      if (Array.isArray(parsed)) return parsed;
-    } catch {}
-  }
-  return [];
+  return card ? UiOverlayAndPopoverChip.parseCardFiles({
+    changesPayloadAttr: card.getAttribute('data-changes-payload') || '',
+    filesJsonAttr: card.getAttribute('data-files-json') || '',
+  }) : [];
 }
 
 function resolveHoverDiffPayload(el) {
   if (!el) return null;
   const timingHost = el.closest?.('[data-timing-popover-payload]');
   if (timingHost) {
-    const raw = timingHost.getAttribute('data-timing-popover-payload');
-    if (raw) {
-      try {
-        const html = renderTimingDetailPopoverHtml(JSON.parse(decodeURIComponent(raw)));
-        if (html) return { anchor: timingHost, kind: 'timing', html };
-      } catch {}
-    }
+    const parsed = UiOverlayAndPopoverChip.decodePayload(timingHost.getAttribute('data-timing-popover-payload'));
+    const html = parsed ? renderTimingDetailPopoverHtml(parsed) : '';
+    if (html) return { anchor: timingHost, kind: 'timing', html };
   }
   const row = el.closest?.('.edited-files-row[data-open-change-path]');
   if (row) {
@@ -71,13 +66,8 @@ function resolveHoverDiffPayload(el) {
   }
   const toolHost = el.closest?.('[data-hover-diff-payload]');
   if (toolHost) {
-    const raw = toolHost.getAttribute('data-hover-diff-payload');
-    if (raw) {
-      try {
-        const fc = JSON.parse(decodeURIComponent(raw));
-        if (fc?.diff) return { anchor: toolHost, kind: 'diff', fileChange: fc };
-      } catch {}
-    }
+    const fc = UiOverlayAndPopoverChip.decodePayload(toolHost.getAttribute('data-hover-diff-payload'));
+    if (fc?.diff) return { anchor: toolHost, kind: 'diff', fileChange: fc };
   }
   return null;
 }
@@ -88,10 +78,7 @@ let diffPopoverPinned = false;
 let diffPopoverHideTimer = null;
 
 function clearDiffHideTimer() {
-  if (diffPopoverHideTimer) {
-    clearTimeout(diffPopoverHideTimer);
-    diffPopoverHideTimer = null;
-  }
+  if (diffPopoverHideTimer) { clearTimeout(diffPopoverHideTimer); diffPopoverHideTimer = null; }
 }
 
 function ensureDiffPopoverEl() {
@@ -112,22 +99,18 @@ function ensureDiffPopoverEl() {
 function positionDiffPopover(pop, anchor) {
   if (!pop || !anchor) return;
   const rect = anchor.getBoundingClientRect();
-  const vw = window.innerWidth;
-  const vh = window.innerHeight;
-  const margin = 10;
   const popRect = pop.getBoundingClientRect();
-  const popW = popRect.width || Math.min(560, vw - margin * 2);
-  const popH = popRect.height || 260;
-  const left = Math.max(margin, Math.min(rect.left, vw - margin - popW));
-  let top = rect.top - popH - 8;
-  if (top < margin) {
-    const belowTop = rect.bottom + 8;
-    top = (belowTop + popH <= vh - margin || vh - belowTop > rect.top)
-      ? Math.min(belowTop, Math.max(margin, vh - popH - margin))
-      : margin;
-  }
-  pop.style.left = `${Math.round(left)}px`;
-  pop.style.top = `${Math.round(top)}px`;
+  const plan = UiOverlayAndPopoverChip.evaluate({
+    viewportWidth: window.innerWidth,
+    viewportHeight: window.innerHeight,
+    anchorLeft: rect.left,
+    anchorTop: rect.top,
+    anchorBottom: rect.bottom,
+    popoverWidth: popRect.width,
+    popoverHeight: popRect.height,
+  });
+  pop.style.left = `${plan.leftPx}px`;
+  pop.style.top = `${plan.topPx}px`;
 }
 
 function showDiffPopover(anchor, payload, { pinned = false } = {}) {
@@ -156,7 +139,7 @@ function hideDiffPopover() {
 
 function scheduleHideDiffPopover() {
   clearDiffHideTimer();
-  diffPopoverHideTimer = setTimeout(hideDiffPopover, 180);
+  diffPopoverHideTimer = setTimeout(hideDiffPopover, UI_POPOVER_LAYOUT_CONFIG_TABLE.hideDelayMs);
 }
 
 let imageLightboxEl = null;
@@ -175,32 +158,41 @@ function closeImageLightbox() {
 }
 
 function stepLightbox(delta) {
-  if (imageLightboxGallery.length <= 1) return;
-  imageLightboxIndex = (imageLightboxIndex + delta + imageLightboxGallery.length) % imageLightboxGallery.length;
-  imageLightboxZoomed = false;
-  renderImageLightboxContent();
+  const plan = UiOverlayAndPopoverChip.evaluateLightbox({
+    gallery: imageLightboxGallery,
+    currentIndex: imageLightboxIndex,
+    delta,
+    zoomed: imageLightboxZoomed,
+  });
+  if (!plan.valid || !plan.hasMultiple) return;
+  imageLightboxIndex = plan.index;
+  imageLightboxZoomed = plan.zoomed;
+  renderImageLightboxContent(plan);
 }
 
-function renderImageLightboxContent() {
+function renderImageLightboxContent(precomputedPlan = null) {
   if (!imageLightboxEl || imageLightboxGallery.length === 0) return;
-  const item = imageLightboxGallery[imageLightboxIndex] || imageLightboxGallery[0];
+  const plan = precomputedPlan || UiOverlayAndPopoverChip.evaluateLightbox({
+    gallery: imageLightboxGallery,
+    currentIndex: imageLightboxIndex,
+    zoomed: imageLightboxZoomed,
+  });
+  if (!plan.valid) return;
   const imgEl = imageLightboxEl.querySelector('.image-lightbox-img');
-  const stageEl = imageLightboxEl.querySelector('.image-lightbox-stage');
   if (imgEl) {
-    imgEl.src = item.src || '';
-    imgEl.alt = item.name || 'image';
-    imgEl.classList.toggle('is-zoomed', imageLightboxZoomed);
+    imgEl.src = plan.activeSrc;
+    imgEl.alt = plan.activeTitle || 'image';
+    imgEl.classList.toggle('is-zoomed', plan.zoomed);
   }
-  stageEl?.classList.toggle('is-zoomed', imageLightboxZoomed);
+  imageLightboxEl.querySelector('.image-lightbox-stage')?.classList.toggle('is-zoomed', plan.zoomed);
   const titleEl = imageLightboxEl.querySelector('.image-lightbox-title');
-  if (titleEl) titleEl.textContent = item.name || '图片预览';
+  if (titleEl) titleEl.textContent = plan.activeTitle;
   const countEl = imageLightboxEl.querySelector('.image-lightbox-count');
-  if (countEl) countEl.textContent = imageLightboxGallery.length > 1 ? `${imageLightboxIndex + 1} / ${imageLightboxGallery.length}` : '';
-  const hasMulti = imageLightboxGallery.length > 1;
-  imageLightboxEl.querySelector('[data-lightbox-prev]')?.classList.toggle('hidden', !hasMulti);
-  imageLightboxEl.querySelector('[data-lightbox-next]')?.classList.toggle('hidden', !hasMulti);
+  if (countEl) countEl.textContent = plan.countLabel;
+  imageLightboxEl.querySelector('[data-lightbox-prev]')?.classList.toggle('hidden', !plan.hasMultiple);
+  imageLightboxEl.querySelector('[data-lightbox-next]')?.classList.toggle('hidden', !plan.hasMultiple);
   const zoomBtn = imageLightboxEl.querySelector('[data-lightbox-zoom]');
-  if (zoomBtn) zoomBtn.textContent = imageLightboxZoomed ? '适应屏幕' : '原图大小';
+  if (zoomBtn) zoomBtn.textContent = plan.zoomButtonLabel;
 }
 
 const LIGHTBOX_CLICK_TABLE = Object.freeze([
@@ -246,22 +238,19 @@ function ensureImageLightboxEl() {
 }
 
 export function openImageLightbox(src, name = 'image', gallery = null, startIndex = 0) {
-  const validGallery = Array.isArray(gallery) && gallery.length > 0
-    ? gallery.filter((g) => g?.src)
-    : (src ? [{ src, name }] : []);
-  if (validGallery.length === 0) return;
+  const plan = UiOverlayAndPopoverChip.evaluateLightbox({ src, name, gallery, currentIndex: startIndex, zoomed: false });
+  if (!plan.valid) return;
   const el = ensureImageLightboxEl();
-  imageLightboxGallery = validGallery;
-  imageLightboxIndex = Math.max(0, Math.min(startIndex, validGallery.length - 1));
+  imageLightboxGallery = [...plan.gallery];
+  imageLightboxIndex = plan.index;
   imageLightboxZoomed = false;
-  renderImageLightboxContent();
+  renderImageLightboxContent(plan);
   el.classList.remove('hidden');
 }
 
 function findAgentByKey(agentKey) {
   if (!agentKey) return null;
-  const allProjs = [...(state.globalProjects || []), ...(state.workspaces || []).flatMap((w) => w.projects || [])];
-  for (const p of allProjs) {
+  for (const p of [...(state.globalProjects || []), ...(state.workspaces || []).flatMap((w) => w.projects || [])]) {
     const hit = (p.agents || []).find((x) => x.key === agentKey);
     if (hit) return hit;
   }
@@ -273,14 +262,13 @@ function findTaskById(tid) {
 }
 
 export function registerPanelControls({ openPanel, closePanel }) {
-  const PANEL_BTN_TABLE = [
+  for (const [id, fn] of [
     ['close-panel-btn', () => closePanel()],
     ['open-context-btn', () => void openPanel('context')],
     ['corner-ckpt-btn', () => void openPanel('checkpoints')],
     ['corner-trace-btn', () => void openPanel('trace')],
     ['corner-comm-btn', () => void openPanel('comm')],
-  ];
-  for (const [id, fn] of PANEL_BTN_TABLE) document.getElementById(id)?.addEventListener('click', fn);
+  ]) document.getElementById(id)?.addEventListener('click', fn);
 }
 
 export function registerRuntimeControls({ els: { toggleRuntimeBtn }, refreshAll, openPanel, closePanel, syncTabBar }) {
@@ -304,14 +292,8 @@ export function registerRuntimeControls({ els: { toggleRuntimeBtn }, refreshAll,
 
   const switchCenterTabZeroReload = (panelKind) => {
     if (!panelKind) return;
-    if (panelKind === 'session') {
-      closePanel();
-      return;
-    }
-    applyUiNavTransition(state, 'switch_center_tab', {
-      panelKind,
-      mobilePane: 'center',
-    });
+    if (panelKind === 'session') { closePanel(); return; }
+    applyUiNavTransition(state, 'switch_center_tab', { panelKind, mobilePane: 'center' });
     void openPanel(panelKind);
   };
 
@@ -330,40 +312,51 @@ export function registerRuntimeControls({ els: { toggleRuntimeBtn }, refreshAll,
     const item = ev.target?.closest?.('[data-panel-more]');
     if (!item) return;
     ev.stopPropagation();
-    const targetPanel = item.getAttribute('data-panel-more');
     state.mobileMoreMenuOpen = false;
-    switchCenterTabZeroReload(targetPanel);
+    switchCenterTabZeroReload(item.getAttribute('data-panel-more'));
   });
   document.addEventListener('click', (ev) => {
-    if (!state.mobileMoreMenuOpen) return;
-    if (ev.target?.closest?.('#pc-more-wrap')) return;
+    if (!state.mobileMoreMenuOpen || ev.target?.closest?.('#pc-more-wrap')) return;
     state.mobileMoreMenuOpen = false;
     void syncTabBar?.();
   });
 }
 
-
-
 export function createTaskActionEvents(ctx, { autoGrowChatInput }) {
   const { els, refreshAll, renderChat, renderTaskPills, openPanel, closePanel } = ctx;
   const { debugSummaryEl, debugPaneEl, chatInput, panelContentEl } = els;
+  const globalProjIdList = () => (state.globalProjects || []).map((gp) => gp.id);
 
-  async function submitWaitingAnswer(taskId, input) {
-    if (!taskId || !input) return;
-    state.waitingDrafts.delete(taskId);
+  function buildWaitingRouteContext(taskId) {
     const targetTask = findTaskById(taskId);
     const curSel = findCurrentSelection();
     const candidates = [targetTask?.pendingAsk?.askedBy, targetTask?.proxyAgent, curSel.agent?.key, targetTask?.creatorId].filter(Boolean);
-    let targetAgentKey = candidates.find((k) => {
-      const role = findAgentByKey(k)?.role;
-      return role === 'ceo' || role === 'explicit';
+    const roleByAgentKey = {};
+    for (const k of candidates) roleByAgentKey[k] = findAgentByKey(k)?.role || '';
+    const pid = targetTask?.projectId || curSel.proj?.id;
+    return {
+      askedBy: targetTask?.pendingAsk?.askedBy || '',
+      proxyAgent: targetTask?.proxyAgent || '',
+      currentAgentKey: curSel.agent?.key || '',
+      creatorId: targetTask?.creatorId || '',
+      roleByAgentKey,
+      projectRoleAgents: {
+        explicit: resolveProjectAgentKey(pid, 'explicit') || '',
+        ceo: resolveProjectAgentKey(pid, 'ceo') || '',
+      },
+    };
+  }
+
+  async function submitWaitingAnswer(taskId, rawInput, { isMulti = false, multiSelected = [] } = {}) {
+    const plan = UiWaitingAnswerRouteChip.evaluate({
+      taskId, rawInput, isMulti, multiSelected, ...buildWaitingRouteContext(taskId),
     });
-    if (!targetAgentKey) {
-      const pid = targetTask?.projectId || curSel.proj?.id;
-      targetAgentKey = resolveProjectAgentKey(pid, 'explicit') || resolveProjectAgentKey(pid, 'ceo') || curSel.agent?.key;
-    }
-    await apiClient.sendChat({ input, taskId, ...(targetAgentKey ? { agentKey: targetAgentKey } : {}) });
+    if (!plan.shouldSubmit) return plan;
+    state.waitingDrafts.delete(taskId);
+    if (plan.clearMultiSelection) state.askMultiSelectedByTask?.delete?.(taskId);
+    await apiClient.sendChat(plan.payload);
     await refreshAll();
+    return plan;
   }
 
   document.addEventListener('input', (e) => {
@@ -384,8 +377,7 @@ export function createTaskActionEvents(ctx, { autoGrowChatInput }) {
   });
 
   document.addEventListener('focusin', (e) => {
-    const waitingInput = e.target?.closest?.('form[data-waiting-task] textarea, form[data-waiting-task] input');
-    const formEl = waitingInput?.closest('form[data-waiting-task]');
+    const formEl = e.target?.closest?.('form[data-waiting-task] textarea, form[data-waiting-task] input')?.closest('form[data-waiting-task]');
     const tid = formEl?.getAttribute('data-waiting-task');
     if (tid) {
       state.customAskOpenTaskIds?.add?.(tid);
@@ -397,15 +389,11 @@ export function createTaskActionEvents(ctx, { autoGrowChatInput }) {
     ['form[data-waiting-task]', async (waitingForm) => {
       const taskId = waitingForm.getAttribute('data-waiting-task');
       const rawInput = waitingForm.querySelector('textarea, input')?.value?.trim() || '';
-      if (waitingForm.getAttribute('data-ask-multi') === '1') {
-        const picked = Array.from(state.askMultiSelectedByTask?.get?.(taskId) || []);
-        if (rawInput) picked.push(rawInput);
-        if (picked.length === 0) return;
-        state.askMultiSelectedByTask?.delete?.(taskId);
-        await submitWaitingAnswer(taskId, picked.length === 1 ? picked[0] : `已选择：\n${picked.map((x) => `- ${x}`).join('\n')}`);
-      } else if (rawInput) {
-        await submitWaitingAnswer(taskId, rawInput);
-      }
+      const isMulti = waitingForm.getAttribute('data-ask-multi') === '1';
+      await submitWaitingAnswer(taskId, rawInput, {
+        isMulti,
+        multiSelected: isMulti ? Array.from(state.askMultiSelectedByTask?.get?.(taskId) || []) : [],
+      });
     }],
     ['form[data-edit-ckpt-form]', async (editCkptForm) => {
       await apiClient.editCheckpoint(
@@ -447,16 +435,17 @@ export function createTaskActionEvents(ctx, { autoGrowChatInput }) {
 
   function navigateToTaskInAgentView(tid, target) {
     abortInFlightNavigationReads();
-    const nextProjId = target?.projectId || state.projId;
-    const nextScope = target?.projectId
-      ? ((state.globalProjects || []).some((gp) => gp.id === target.projectId) ? 'global' : 'workspace')
-      : state.scopeType;
-    applyUiNavTransition(state, 'enter_implicit_session', {
+    const navPlan = UiSessionCardFocusAndBatchChip.evaluateNav({
+      navAction: 'enter_implicit_session',
       taskId: tid,
-      ...(target?.agentKey ? { agentKey: target.agentKey } : {}),
-      ...(nextProjId ? { projId: nextProjId, scopeType: nextScope } : {}),
-      keepRemoteNode: Boolean(state.activeNodeId),
+      targetProjId: target?.projectId || '',
+      targetAgentKey: target?.agentKey || '',
+      currentProjId: state.projId,
+      currentScopeType: state.scopeType,
+      globalProjectIds: globalProjIdList(),
+      activeNodeId: state.activeNodeId,
     });
+    applyUiNavTransition(state, navPlan.navAction, navPlan.payload);
     const feed = document.getElementById('chat-feed');
     if (feed) feed.dataset.lastHtml = '';
     closePanel();
@@ -466,47 +455,36 @@ export function createTaskActionEvents(ctx, { autoGrowChatInput }) {
   function openTaskDrawerWithUnifiedNav(tid, taskObj) {
     const resolvedTask = taskObj || findTaskById(tid) || { taskId: tid };
     const resolvedProjId = resolvedTask?.projectId || state.projId || '';
-    const resolvedScope = resolvedProjId
-      ? ((state.globalProjects || []).some((gp) => gp.id === resolvedProjId) ? 'global' : 'workspace')
-      : state.scopeType;
+    const switchScopedTab = (panelKind, rootTaskId) => {
+      void closeTaskDetailDrawer();
+      applyUiNavTransition(state, 'switch_center_tab', { panelKind, rootTaskId: rootTaskId || null, mobilePane: 'center' });
+      void openPanel(panelKind);
+    };
     void openTaskDetailDrawer(resolvedTask, {
       projectId: resolvedProjId,
       openDoc: (docPath, cwd) => void openPanel('doc', { path: docPath, cwd }),
       openAgentSession: (aKey, taskId) => {
         void closeTaskDetailDrawer();
         abortInFlightNavigationReads();
-        const nextTaskId = taskId || null;
-        const nextAgentKey = aKey || resolvedTask?.agentKey || state.agentKey;
-        applyUiNavTransition(state, nextTaskId ? 'enter_implicit_session' : 'drill_agent_session', {
-          agentKey: nextAgentKey,
-          ...(resolvedProjId ? { projId: resolvedProjId, scopeType: resolvedScope } : {}),
-          ...(nextTaskId ? { taskId: nextTaskId } : {}),
-          keepRemoteNode: Boolean(state.activeNodeId),
+        const navPlan = UiSessionCardFocusAndBatchChip.evaluateNav({
+          navAction: taskId ? 'enter_implicit_session' : 'drill_agent_session',
+          taskId: taskId || null,
+          targetProjId: resolvedProjId,
+          targetAgentKey: aKey || resolvedTask?.agentKey || state.agentKey,
+          currentProjId: state.projId,
+          currentScopeType: state.scopeType,
+          globalProjectIds: globalProjIdList(),
+          activeNodeId: state.activeNodeId,
           mobilePane: 'session',
         });
+        applyUiNavTransition(state, navPlan.navAction, navPlan.payload);
         const feed = document.getElementById('chat-feed');
         if (feed) feed.dataset.lastHtml = '';
         closePanel();
         void refreshAll();
       },
-      openScopedBoard: (rootTaskId) => {
-        void closeTaskDetailDrawer();
-        applyUiNavTransition(state, 'switch_center_tab', {
-          panelKind: 'board',
-          rootTaskId: rootTaskId || null,
-          mobilePane: 'center',
-        });
-        void openPanel('board');
-      },
-      openScopedGraph: (rootTaskId) => {
-        void closeTaskDetailDrawer();
-        applyUiNavTransition(state, 'switch_center_tab', {
-          panelKind: 'graph',
-          rootTaskId: rootTaskId || null,
-          mobilePane: 'center',
-        });
-        void openPanel('graph');
-      },
+      openScopedBoard: (rootTaskId) => switchScopedTab('board', rootTaskId),
+      openScopedGraph: (rootTaskId) => switchScopedTab('graph', rootTaskId),
       refreshCenter: () => refreshAll(),
     });
   }
@@ -517,16 +495,13 @@ export function createTaskActionEvents(ctx, { autoGrowChatInput }) {
     const origLabel = btn.textContent;
     btn.textContent = pendingLabel;
     try {
-      const created = (await apiFn(id))?.task || null;
-      if (created?.taskId) {
+      const navPlan = UiSessionCardFocusAndBatchChip.evaluateAuditNav({
+        createdTask: (await apiFn(id))?.task || null,
+        activeNodeId: state.activeNodeId,
+      });
+      if (navPlan.shouldNavigate) {
         abortInFlightNavigationReads();
-        applyUiNavTransition(state, 'enter_implicit_session', {
-          taskId: created.taskId,
-          ...(created.agentKey ? { agentKey: created.agentKey } : {}),
-          ...(created.projectId ? { projId: created.projectId } : {}),
-          scopeType: (!created.projectId || created.projectId === 'global') ? 'global' : 'workspace',
-          keepRemoteNode: Boolean(state.activeNodeId),
-        });
+        applyUiNavTransition(state, navPlan.navAction, navPlan.payload);
       }
       await refreshAll();
     } catch (err) {
@@ -536,45 +511,69 @@ export function createTaskActionEvents(ctx, { autoGrowChatInput }) {
     }
   }
 
+  function applyPillOverlayTransition(extra) {
+    const p = UiOverlayAndPopoverChip.evaluateTopDockPill({
+      openTopDockTab: state.openTopDockTab,
+      taskPillBarExpanded: state.taskPillBarExpanded,
+      openPillTaskId: state.openPillTaskId,
+      ...extra,
+    });
+    if (p.exclusivePanel) enforceExclusiveSpacePanel(p.exclusivePanel);
+    state.openTopDockTab = p.openTopDockTab;
+    state.taskPillBarExpanded = p.taskPillBarExpanded;
+    state.openPillTaskId = p.openPillTaskId;
+    if (p.renderPills) renderTaskPills();
+  }
+
+  function activateLiveExplicitComposer(btn, e, attrName, mode) {
+    e.preventDefault();
+    e.stopPropagation();
+    const ref = UiSessionCardFocusAndBatchChip.buildComposerRef({
+      mode,
+      taskId: btn.getAttribute(attrName) || '',
+      rootTaskId: btn.getAttribute('data-root-task-id') || '',
+      ticketId: btn.getAttribute('data-ticket-id') || '',
+      title: btn.getAttribute('data-task-title') || '',
+      agentKey: btn.getAttribute('data-agent-key') || '',
+    });
+    if (!ref) return;
+    setComposerTargetRef(ref, { prefillText: mode === 'ask' ? buildAskExplicitDraft(ref) : '', focusInput: true });
+  }
+
   const SESSION_START_ACTION_TABLE = [
     ['button[data-open-design-from-session]', (btn) => {
       const designId = btn.getAttribute('data-open-design-from-session');
       if (!designId) return false;
       state.activeDesignId = designId;
-      void openPanel('design', {
-        designId,
-        projectId: btn.getAttribute('data-project-id') || '',
-      });
+      void openPanel('design', { designId, projectId: btn.getAttribute('data-project-id') || '' });
     }],
     ['button[data-ask-multi-submit]', async (btn) => {
       const tid = btn.getAttribute('data-ask-multi-submit');
       if (!tid) return;
       const formEl = btn.closest('form[data-waiting-task]');
       const extraText = formEl?.querySelector('textarea, input')?.value?.trim() || String(state.waitingDrafts?.get?.(tid) || '').trim();
-      const picked = Array.from(state.askMultiSelectedByTask?.get?.(tid) || []);
-      if (extraText) picked.push(extraText);
-      if (picked.length === 0) { formEl?.querySelector('input')?.focus(); return; }
+      const multiSelected = Array.from(state.askMultiSelectedByTask?.get?.(tid) || []);
+      if (!extraText && multiSelected.length === 0) { formEl?.querySelector('input')?.focus(); return; }
       btn.disabled = true;
-      state.askMultiSelectedByTask?.delete?.(tid);
-      await submitWaitingAnswer(tid, picked.length === 1 ? picked[0] : `已选择：\n${picked.map((x) => `- ${x}`).join('\n')}`);
+      await submitWaitingAnswer(tid, extraText, { isMulti: true, multiSelected });
     }],
     ['button[data-ask-opt][data-ask-task]', async (btn) => {
       const tid = btn.getAttribute('data-ask-task');
       if (btn.getAttribute('data-ask-multi-toggle') === 'true') {
-        const label = btn.getAttribute('data-ask-opt') || '';
         if (!state.askMultiSelectedByTask) state.askMultiSelectedByTask = new Map();
-        const set = state.askMultiSelectedByTask.get(tid) || new Set();
-        set.has(label) ? set.delete(label) : set.add(label);
-        state.askMultiSelectedByTask.set(tid, set);
-        const isSel = set.has(label);
-        btn.classList.toggle('is-selected', isSel);
-        btn.setAttribute('aria-pressed', isSel ? 'true' : 'false');
+        const togglePlan = UiWaitingAnswerRouteChip.evaluateOptionToggle({
+          currentSelected: Array.from(state.askMultiSelectedByTask.get(tid) || []),
+          optionLabel: btn.getAttribute('data-ask-opt') || '',
+        });
+        state.askMultiSelectedByTask.set(tid, new Set(togglePlan.nextSelected));
+        btn.classList.toggle('is-selected', togglePlan.isSelected);
+        btn.setAttribute('aria-pressed', togglePlan.ariaPressed);
         const idxEl = btn.querySelector('.ask-choice-idx');
         const arrEl = btn.querySelector('.ask-choice-arrow');
-        if (idxEl) idxEl.textContent = isSel ? '☑' : '☐';
-        if (arrEl) arrEl.textContent = isSel ? '✓' : '+';
+        if (idxEl) idxEl.textContent = togglePlan.checkGlyph;
+        if (arrEl) arrEl.textContent = togglePlan.arrowGlyph;
         const submitBtn = document.querySelector(`button[data-ask-multi-submit="${CSS.escape(tid)}"]`);
-        if (submitBtn) submitBtn.textContent = `提交已选${set.size > 0 ? ` (${set.size})` : ''}`;
+        if (submitBtn) submitBtn.textContent = togglePlan.submitButtonText;
         return;
       }
       if (btn.getAttribute('data-ask-custom') === 'true') {
@@ -590,36 +589,16 @@ export function createTaskActionEvents(ctx, { autoGrowChatInput }) {
       state.customAskOpenTaskIds?.delete?.(tid);
       await submitWaitingAnswer(tid, btn.getAttribute('data-ask-opt'));
     }],
-    ['button[data-top-dock-toggle]', (btn) => {
-      const tab = btn.getAttribute('data-top-dock-toggle');
-      const nextTab = state.openTopDockTab === tab ? null : tab;
-      if (nextTab) enforceExclusiveSpacePanel('pillPopover');
-      state.openTopDockTab = nextTab;
-      renderTaskPills();
-    }],
-    ['button[data-top-dock-close]', () => { state.openTopDockTab = null; renderTaskPills(); }],
-    ['button[data-pill-bar-toggle]', () => {
-      const nextExpanded = !state.taskPillBarExpanded;
-      if (nextExpanded) enforceExclusiveSpacePanel('pillBar');
-      else state.openPillTaskId = null;
-      state.taskPillBarExpanded = nextExpanded;
-      renderTaskPills();
-    }],
-    ['button[data-pill-task]', (btn) => {
-      const tid = btn.getAttribute('data-pill-task');
-      const nextOpen = state.openPillTaskId === tid ? null : tid;
-      if (nextOpen) { enforceExclusiveSpacePanel('pillPopover'); state.taskPillBarExpanded = true; }
-      state.openPillTaskId = nextOpen;
-      renderTaskPills();
-    }],
+    ['button[data-top-dock-toggle]', (btn) => applyPillOverlayTransition({ action: 'toggle_top_dock', tab: btn.getAttribute('data-top-dock-toggle') })],
+    ['button[data-top-dock-close]', () => applyPillOverlayTransition({ action: 'close_top_dock' })],
+    ['button[data-pill-bar-toggle]', () => applyPillOverlayTransition({ action: 'toggle_pill_bar' })],
+    ['button[data-pill-task]', (btn) => applyPillOverlayTransition({ action: 'toggle_pill_task', taskId: btn.getAttribute('data-pill-task') })],
     ['button[data-open-drawer-task]', (btn, e) => {
       e.preventDefault();
       e.stopPropagation();
       const tid = btn.getAttribute('data-open-drawer-task');
       if (!tid) return;
-      state.openTopDockTab = null;
-      state.openPillTaskId = null;
-      renderTaskPills();
+      applyPillOverlayTransition({ action: 'open_drawer_task' });
       openTaskDrawerWithUnifiedNav(tid, findTaskById(tid));
     }],
   ];
@@ -670,34 +649,29 @@ export function createTaskActionEvents(ctx, { autoGrowChatInput }) {
       const sel = btn.hasAttribute('data-board-review-block')
         ? 'input[type="checkbox"][data-board-batch-check]'
         : 'input[type="checkbox"][data-board-batch-check]:checked';
-      const checked = Array.from(host.querySelectorAll(sel)).map((cb) => cb.getAttribute('data-board-batch-check') || '').filter(Boolean);
-      if (checked.length === 0) { alert('请先勾选至少一项已完成任务。'); return; }
-      const taskIds = checked.filter((tok) => tok.startsWith('task:')).map((tok) => tok.slice(5));
-      const ticketIds = checked.filter((tok) => tok.startsWith('ticket:')).map((tok) => tok.slice(7));
+      const batchPlan = UiSessionCardFocusAndBatchChip.evaluateBatchTokens(
+        Array.from(host.querySelectorAll(sel)).map((cb) => cb.getAttribute('data-board-batch-check') || ''),
+      );
+      if (batchPlan.empty) { alert('请先勾选至少一项已完成任务。'); return; }
       const statusEl = host.querySelector('[data-board-batch-status]');
       const origLabel = btn.textContent;
       btn.disabled = true;
-      btn.textContent = `解析锚点并派发中 (${checked.length})...`;
-      if (statusEl) statusEl.textContent = `正在按 Bug/Feature 锚点解析并派发 ${checked.length} 项独立 Review...`;
+      btn.textContent = batchPlan.pendingButtonLabel;
+      if (statusEl) statusEl.textContent = batchPlan.pendingStatusText;
       try {
-        const summaryLines = [];
-        if (taskIds.length > 0) {
-          const res = await apiClient.batchReviewTasks(taskIds);
-          const bugAnchored = Array.isArray(res?.bugAnchored) ? res.bugAnchored : [];
-          const unlinked = Array.isArray(res?.unlinkedTasks) ? res.unlinkedTasks : [];
-          if (bugAnchored.length > 0) summaryLines.push(`已按关联 Bug/Feature 锚点派发 Review（${bugAnchored.length} 项）：${bugAnchored.map((b) => `${b.bugId}（${b.title}）`).join('、')}`);
-          if (unlinked.length > 0) summaryLines.push(`未关联 Bug/Feature，已单独按任务派发 Review（${unlinked.length} 项）：${unlinked.map((u) => `「${u.title}」`).join('、')}`);
-          if ((res?.failedCount || 0) > 0) summaryLines.push(`失败 ${res.failedCount} 项。`);
-        }
-        if (ticketIds.length > 0) {
-          const tRes = await Promise.allSettled(ticketIds.map((id) => apiClient.auditTicket(id)));
-          summaryLines.push(`已按 Ticket 派发 Review（${tRes.filter((r) => r.status === 'fulfilled').length}/${ticketIds.length} 项）。`);
-        }
+        const taskRes = batchPlan.taskIds.length > 0 ? await apiClient.batchReviewTasks([...batchPlan.taskIds]) : null;
+        const ticketRes = batchPlan.ticketIds.length > 0
+          ? await Promise.allSettled(batchPlan.ticketIds.map((id) => apiClient.auditTicket(id)))
+          : [];
         host.querySelectorAll('input[type="checkbox"][data-board-batch-check]').forEach((cb) => { cb.checked = false; });
         if (statusEl) {
-          statusEl.textContent = summaryLines.length > 0
-            ? `${summaryLines.join('\n')}\n请在左侧「深度审计 Auditor」查看进度。`
-            : '已派发独立 Review，请在左侧「深度审计 Auditor」查看进度。';
+          statusEl.textContent = UiSessionCardFocusAndBatchChip.formatBatchSummary({
+            bugAnchored: taskRes?.bugAnchored,
+            unlinkedTasks: taskRes?.unlinkedTasks,
+            failedCount: taskRes?.failedCount || 0,
+            ticketTotal: batchPlan.ticketIds.length,
+            ticketFulfilled: ticketRes.filter((r) => r.status === 'fulfilled').length,
+          });
         }
         await refreshAll();
       } catch (err) {
@@ -741,73 +715,30 @@ export function createTaskActionEvents(ctx, { autoGrowChatInput }) {
     }],
   ];
 
-  const SIMPLE_TASK_OP_ROWS = [
-    ['data-close-task', (id) => apiClient.closeTask(id, state.agentKey || undefined), true],
-    ['data-stop-task', (id) => apiClient.stopTask(id), false],
-    ['data-resume-task', (id) => apiClient.resumeTask(id), false],
-    ['data-reopen-task', (id) => apiClient.reopenTask(id), true],
-    ['data-start-task', (id) => apiClient.startTask(id), false],
-    ['data-archive-task', (id) => apiClient.archiveTask(id), true],
-    ['data-unarchive-task', (id) => apiClient.unarchiveTask(id), true],
-    ['data-remove-task', (id) => apiClient.removeTask(id), false],
-  ].map(([attr, fn, disableBtn]) => [
+  const SIMPLE_TASK_OP_ROWS = UI_SIMPLE_TASK_OP_SPEC_TABLE.map(({ attr, method, passActorAgent, disableBtn }) => [
     `button[${attr}]`,
     async (btn) => {
       const tid = btn.getAttribute(attr);
       if (!tid) return;
       btn.closest('.live-delegated-menu')?.removeAttribute('open');
       if (disableBtn) btn.disabled = true;
-      await fn(tid);
+      await (passActorAgent ? apiClient[method](tid, state.agentKey || undefined) : apiClient[method](tid));
       await refreshAll();
     },
   ]);
 
   const SESSION_END_ACTION_TABLE = [
     ...SIMPLE_TASK_OP_ROWS,
-    ['button[data-live-ask-explicit]', (btn, e) => {
-      e.preventDefault();
-      e.stopPropagation();
-      const taskId = btn.getAttribute('data-live-ask-explicit') || '';
-      if (!taskId) return;
-      const ref = {
-        mode: 'ask',
-        taskId,
-        rootTaskId: btn.getAttribute('data-root-task-id') || taskId,
-        ticketId: btn.getAttribute('data-ticket-id') || '',
-        title: btn.getAttribute('data-task-title') || taskId,
-        agentKey: btn.getAttribute('data-agent-key') || '',
-      };
-      setComposerTargetRef(ref, { prefillText: buildAskExplicitDraft(ref), focusInput: true });
-    }],
-    ['button[data-live-instruct-explicit]', (btn, e) => {
-      e.preventDefault();
-      e.stopPropagation();
-      const taskId = btn.getAttribute('data-live-instruct-explicit') || '';
-      if (!taskId) return;
-      const ref = {
-        mode: 'instruct',
-        taskId,
-        rootTaskId: btn.getAttribute('data-root-task-id') || taskId,
-        ticketId: btn.getAttribute('data-ticket-id') || '',
-        title: btn.getAttribute('data-task-title') || taskId,
-        agentKey: btn.getAttribute('data-agent-key') || '',
-      };
-      setComposerTargetRef(ref, { prefillText: '', focusInput: true });
-    }],
+    ['button[data-live-ask-explicit]', (btn, e) => activateLiveExplicitComposer(btn, e, 'data-live-ask-explicit', 'ask')],
+    ['button[data-live-instruct-explicit]', (btn, e) => activateLiveExplicitComposer(btn, e, 'data-live-instruct-explicit', 'instruct')],
     ['button[data-live-open-graph]', (btn, e) => {
       e.preventDefault();
       e.stopPropagation();
       btn.closest('.live-delegated-menu')?.removeAttribute('open');
       const rootId = btn.getAttribute('data-root-task-id') || btn.getAttribute('data-live-open-graph') || null;
       const targetProjId = btn.getAttribute('data-proj-id') || state.projId || null;
-      if (targetProjId && targetProjId !== state.projId) {
-        state.projId = targetProjId;
-      }
-      applyUiNavTransition(state, 'switch_center_tab', {
-        panelKind: 'graph',
-        rootTaskId: rootId,
-        mobilePane: 'center',
-      });
+      if (targetProjId && targetProjId !== state.projId) state.projId = targetProjId;
+      applyUiNavTransition(state, 'switch_center_tab', { panelKind: 'graph', rootTaskId: rootId, mobilePane: 'center' });
       void openPanel('graph');
     }],
     ['button[data-inspect-stall-task]', async (btn, e) => {
@@ -848,16 +779,14 @@ export function createTaskActionEvents(ctx, { autoGrowChatInput }) {
       navigateToTaskInAgentView(tid, findTaskById(tid));
     }],
     ['button[data-jump-callchain-agent]', async (btn) => {
-      const targetKey = btn.getAttribute('data-jump-callchain-agent');
-      if (!targetKey) return;
-      abortInFlightNavigationReads();
-      const pid = targetKey.split(':')[0];
-      const isGlobalProj = Boolean(pid && (state.globalProjects || []).some((gp) => gp.id === pid));
-      applyUiNavTransition(state, 'drill_agent_session', {
-        agentKey: targetKey,
-        ...(pid ? { projId: pid, scopeType: isGlobalProj ? 'global' : 'workspace' } : {}),
-        keepRemoteNode: Boolean(state.activeNodeId),
+      const drillPlan = UiSessionCardFocusAndBatchChip.evaluateAgentDrillNav({
+        targetAgentKey: btn.getAttribute('data-jump-callchain-agent') || '',
+        globalProjectIds: globalProjIdList(),
+        activeNodeId: state.activeNodeId,
       });
+      if (!drillPlan.shouldNavigate) return;
+      abortInFlightNavigationReads();
+      applyUiNavTransition(state, drillPlan.navAction, drillPlan.payload);
       closePanel();
       await refreshAll();
     }],
@@ -929,11 +858,7 @@ export function createTaskActionEvents(ctx, { autoGrowChatInput }) {
     ['button[data-open-task-detail]', (btn) => {
       btn.closest('.live-delegated-menu')?.removeAttribute('open');
       const tid = btn.getAttribute('data-open-task-detail');
-      if (!tid) return;
-      const taskObj = (state.tasks || []).find((t) => t?.taskId === tid)
-        || (state.allTasks || []).find((t) => t?.taskId === tid)
-        || { taskId: tid };
-      openTaskDrawerWithUnifiedNav(tid, taskObj);
+      if (tid) openTaskDrawerWithUnifiedNav(tid, findTaskById(tid) || { taskId: tid });
     }],
     ['button[data-copy-seq]', async (btn) => {
       const msg = state.messages.find((m) => m.seq === Number(btn.getAttribute('data-copy-seq')));
@@ -953,33 +878,32 @@ export function createTaskActionEvents(ctx, { autoGrowChatInput }) {
     }],
     ['button[data-rerun-seq]', (btn) => {
       const seq = Number(btn.getAttribute('data-rerun-seq'));
-      const msg = state.messages.find((m) => m.seq === seq);
-      if (!msg) return;
-      const content = String(msg.data?.content || '');
-      const imgs = Array.isArray(msg.data?.images) ? msg.data.images.slice() : [];
-      if (!content && imgs.length === 0) return;
-      state.rerunFromSeq = seq;
-      state.rerunAgentKey = state.agentKey || '';
-      state.rerunImages = imgs;
-      chatInput.value = content;
+      const plan = UiSessionCardFocusAndBatchChip.evaluateRerun({
+        seq,
+        message: state.messages.find((m) => m.seq === seq) || null,
+        currentAgentKey: state.agentKey || '',
+      });
+      if (!plan.admitted) return;
+      state.rerunFromSeq = plan.rerunFromSeq;
+      state.rerunAgentKey = plan.rerunAgentKey;
+      state.rerunImages = plan.rerunImages;
+      chatInput.value = plan.draftContent;
       autoGrowChatInput();
       chatInput.focus();
       const banner = document.getElementById('rerun-banner');
       const bannerText = document.getElementById('rerun-banner-text');
       if (banner && bannerText) {
-        const imgHint = imgs.length > 0 ? `（附带 ${imgs.length} 张原图）` : '';
-        bannerText.textContent = `重跑自 #${seq}${imgHint}（将回退 #${seq} 及之后的上下文与显示，可直接发送或编辑后发送）`;
+        bannerText.textContent = plan.bannerText;
         banner.classList.remove('hidden');
       }
     }],
   ];
 
   const sessionStart = buildPhaseDispatcher(SESSION_START_ACTION_TABLE, (e) => {
-    if ((state.openPillTaskId || state.openTopDockTab) && !e.target.closest('#task-pill-bar')) {
-      state.openPillTaskId = null;
-      state.openTopDockTab = null;
-      renderTaskPills();
-    }
+    applyPillOverlayTransition({
+      action: 'outside_pill_click',
+      insidePillBar: Boolean(e.target.closest('#task-pill-bar')),
+    });
     return false;
   });
 
@@ -987,46 +911,43 @@ export function createTaskActionEvents(ctx, { autoGrowChatInput }) {
   const artifacts = buildPhaseDispatcher(ARTIFACT_ACTION_TABLE);
 
   const sessionEnd = buildPhaseDispatcher(SESSION_END_ACTION_TABLE, (e) => {
-    if (e.target.closest('button, a, input, textarea, select, form')) return false;
     const subtaskHolder = e.target.closest('[data-subtask-id]');
-    if (subtaskHolder) {
-      const subTid = subtaskHolder.getAttribute('data-subtask-id');
-      if (subTid) { navigateToTaskInAgentView(subTid, findTaskById(subTid)); return true; }
-    }
-    if (e.target.closest('summary')) return true;
     const focusHolder = e.target.closest('.task-card[data-task-id], .msg[data-user-seq], .msg[data-msg-seq], .msg[data-task-id]');
-    if (!focusHolder) return false;
-    const clickedTid = focusHolder.getAttribute('data-subtask-id') || focusHolder.getAttribute('data-task-id') || null;
-    const userSeqRaw = focusHolder.getAttribute('data-user-seq');
+    const clickedTid = focusHolder?.getAttribute('data-subtask-id') || focusHolder?.getAttribute('data-task-id') || null;
+    const userSeqRaw = focusHolder?.getAttribute('data-user-seq') ?? null;
     const clickedUserSeq = userSeqRaw !== null && userSeqRaw !== '' && !Number.isNaN(Number(userSeqRaw)) ? Number(userSeqRaw) : null;
-    const clickedReqId = focusHolder.getAttribute('data-request-id') || null;
     const clickedTask = findTaskById(clickedTid);
-    if (
-      clickedTid &&
-      e.target.closest('.task-head') &&
-      clickedTask?.agentKey &&
-      findAgentByKey(clickedTask.agentKey)?.role === 'implicit' &&
-      state.agentKey !== clickedTask.agentKey
-    ) {
-      const targetProjId = clickedTask.projectId || state.projId;
+    const clickPlan = UiSessionCardFocusAndBatchChip.evaluate({
+      isInteractiveControl: Boolean(e.target.closest('button, a, input, textarea, select, form')),
+      subtaskId: subtaskHolder?.getAttribute('data-subtask-id') || '',
+      isSummaryElement: Boolean(e.target.closest('summary')),
+      hasFocusHolder: Boolean(focusHolder),
+      clickedTaskId: clickedTid,
+      clickedUserSeq,
+      clickedReqId: focusHolder?.getAttribute('data-request-id') || null,
+      inTaskHead: Boolean(e.target.closest('.task-head')),
+      clickedTaskAgentKey: clickedTask?.agentKey || '',
+      clickedTaskAgentRole: clickedTask?.agentKey ? (findAgentByKey(clickedTask.agentKey)?.role || '') : '',
+      clickedTaskProjId: clickedTask?.projectId || '',
+      currentAgentKey: state.agentKey || '',
+      currentProjId: state.projId || '',
+      activeNodeId: state.activeNodeId || '',
+    });
+    if (clickPlan.decision === 'ignore') return false;
+    if (clickPlan.decision === 'native_summary') return true;
+    if (clickPlan.decision === 'navigate_subtask') {
+      navigateToTaskInAgentView(clickPlan.subtaskId, findTaskById(clickPlan.subtaskId));
+      return true;
+    }
+    if (clickPlan.decision === 'enter_implicit_session') {
       abortInFlightNavigationReads();
-      applyUiNavTransition(state, 'enter_implicit_session', {
-        agentKey: clickedTask.agentKey,
-        ...(targetProjId ? { projId: targetProjId } : {}),
-        taskId: clickedTid,
-        keepRemoteNode: Boolean(state.activeNodeId),
-      });
+      applyUiNavTransition(state, 'enter_implicit_session', clickPlan.navPayload);
       state.debugLocked = true;
       void refreshAll();
       return true;
     }
-    Object.assign(state, {
-      debugLocked: true, selectedTaskId: clickedTid, selectedUserSeq: clickedUserSeq,
-      selectedRequestId: clickedReqId, debugReqIndex: null,
-    });
-    debugSummaryEl.textContent = clickedUserSeq !== null
-      ? `Debug · 已锁定请求 #${clickedUserSeq}${clickedTid ? ` (${clickedTid})` : ''}`
-      : (clickedTid ? `Debug · 已锁定任务 ${clickedTid}` : 'Debug · 已锁定当前请求');
+    Object.assign(state, clickPlan.statePatch);
+    debugSummaryEl.textContent = clickPlan.debugSummaryText;
     const { agent } = findCurrentSelection();
     renderChat(agent);
     if (state.debug && agent) void renderDebugPane(debugPaneEl, agent, clickedTid);
@@ -1058,20 +979,21 @@ export function createTaskActionEvents(ctx, { autoGrowChatInput }) {
   });
 
   document.addEventListener('keydown', (e) => {
-    if (imageLightboxEl && !imageLightboxEl.classList.contains('hidden')) {
-      if (e.key === 'Escape') { closeImageLightbox(); return; }
-      if (e.key === 'ArrowLeft') { stepLightbox(-1); return; }
-      if (e.key === 'ArrowRight') { stepLightbox(1); return; }
+    const lightboxOpen = Boolean(imageLightboxEl && !imageLightboxEl.classList.contains('hidden'));
+    if (lightboxOpen && (e.key === 'ArrowLeft' || e.key === 'ArrowRight')) {
+      stepLightbox(e.key === 'ArrowLeft' ? -1 : 1);
+      return;
     }
     if (e.key === 'Escape') {
-      hideDiffPopover();
-      if (state.openPillTaskId || state.openTopDockTab) {
-        state.openPillTaskId = null;
-        state.openTopDockTab = null;
-        renderTaskPills();
-      }
-      closeChangesModal();
-      closeWorkspaceModal();
+      const escPlan = UiOverlayAndPopoverChip.evaluateEscape({
+        lightboxOpen,
+        openPillTaskId: state.openPillTaskId,
+        openTopDockTab: state.openTopDockTab,
+      });
+      if (escPlan.closeLightbox) { closeImageLightbox(); return; }
+      if (escPlan.hideDiffPopover) hideDiffPopover();
+      if (escPlan.closePillOverlays) applyPillOverlayTransition({ action: 'open_drawer_task' });
+      if (escPlan.closeModals) { closeChangesModal(); closeWorkspaceModal(); }
     }
   });
 
