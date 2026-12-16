@@ -1002,10 +1002,22 @@ pub const ORPHAN_TERMINAL_CLEANUP_TABLE: &[OrphanTerminalCleanupRule] = &[
         has_live_parent: Some(false),
         has_live_downstream_dependent: Some(false),
         has_live_children: Some(false),
-        is_stale_past_grace: None,
+        is_stale_past_grace: Some(true),
         has_pending_human_gate: Some(false),
         is_shared_main_session: Some(false),
         action: OrphanTerminalCleanupAction::AutoCloseOrphan,
+    },
+    OrphanTerminalCleanupRule {
+        is_unclosed_failed_or_stopped: Some(false),
+        is_unclosed_ready_for_review_child: Some(true),
+        has_parent_id: Some(true),
+        has_live_parent: Some(false),
+        has_live_downstream_dependent: Some(false),
+        has_live_children: Some(false),
+        is_stale_past_grace: Some(false),
+        has_pending_human_gate: Some(false),
+        is_shared_main_session: Some(false),
+        action: OrphanTerminalCleanupAction::Keep,
     },
     OrphanTerminalCleanupRule {
         is_unclosed_failed_or_stopped: Some(true),
@@ -2246,7 +2258,7 @@ mod tests {
                 OrphanTerminalCleanupAction::Keep
             } else if facts.has_parent_id
                 && (facts.is_unclosed_failed_or_stopped
-                    || facts.is_unclosed_ready_for_review_child)
+                    || (facts.is_unclosed_ready_for_review_child && facts.is_stale_past_grace))
             {
                 OrphanTerminalCleanupAction::AutoCloseOrphan
             } else if !facts.has_parent_id
