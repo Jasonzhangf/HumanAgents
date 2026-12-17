@@ -640,18 +640,6 @@ impl KernelRuntime {
         })
         .map_err(KernelError::Invalid)
     }
-
-    pub fn is_user_fifo_item_already_delivered(&self, agent_key: &str, prompt_id: &str) -> bool {
-        matches!(
-            self.evaluate_user_fifo_item_ack(
-                agent_key,
-                prompt_id,
-                intake_op::UserFifoAckPhase::PreDispatchCheck,
-            ),
-            Ok(intake_op::UserFifoAckAction::AckAlreadyDelivered)
-        )
-    }
-
     pub async fn promote_queued_prompt_to_steer(
         self: &Arc<Self>,
         id: &str,
@@ -1572,11 +1560,6 @@ impl KernelRuntime {
             }
         }
     }
-
-    pub fn build_intake_context_reference(&self, agent_key: &str) -> String {
-        self.build_intake_context_reference_with_cutoff(agent_key, None)
-    }
-
     pub fn build_intake_context_reference_with_cutoff(
         &self,
         agent_key: &str,
@@ -2195,7 +2178,7 @@ mod tests {
         )
         .unwrap();
 
-        let ctx_a = rt.build_intake_context_reference(&exp_a);
+        let ctx_a = rt.build_intake_context_reference_with_cutoff(&exp_a, None);
         assert!(ctx_a.contains(&p_a), "own project must be present");
         assert!(
             !ctx_a.contains(&p_b),
@@ -2206,7 +2189,7 @@ mod tests {
             "foreign project tasks must NOT leak into Explicit intake context"
         );
 
-        let ctx_ceo = rt.build_intake_context_reference(DEFAULT_CEO_AGENT_KEY);
+        let ctx_ceo = rt.build_intake_context_reference_with_cutoff(DEFAULT_CEO_AGENT_KEY, None);
         assert!(ctx_ceo.contains(&p_a) && ctx_ceo.contains(&p_b));
 
         let _ = std::fs::remove_dir_all(&dir);

@@ -13,7 +13,6 @@ use axum::extract::{Path as AxumPath, State};
 use axum::http::StatusCode;
 use axum::response::{IntoResponse, Response};
 use axum::Json;
-use ha_runtime::OrchestrationGateway;
 use ha_types::{ApprovalChannel, ApprovalOutcome};
 use pipeline_runtime::catalog::{checked, Catalog, Operation};
 use serde::de::DeserializeOwned;

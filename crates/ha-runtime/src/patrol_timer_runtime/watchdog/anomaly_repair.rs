@@ -25,7 +25,22 @@ impl KernelRuntime {
     /// Table-driven 5-phase watchdog state-anomaly & child-wave settlement sweep planned
     /// through `S7_WATCHDOG_SWEEP` + single-pass `S7WatchdogAnomalyRepairPlan`.
     pub fn inspect_task_anomalies(self: &Arc<Self>) -> Value {
-        let admitted = crate::subjects::s7_patrol_telemetry::admit_watchdog_sweep(None, true)
+        let admitted = {
+            use ha_operators::subjects::s7_patrol_telemetry::{s7_watchdog_sweep, WatchdogSweepRequest, DEFAULT_S7_WATCHDOG_SWEEP_POLICY_TABLE};
+            use pipeline_runtime::ontology::CompositeChip;
+            let __pid: Option<&str> = None;
+            s7_watchdog_sweep()
+                .run(
+                    &DEFAULT_S7_WATCHDOG_SWEEP_POLICY_TABLE,
+                    WatchdogSweepRequest {
+                        sweep_id: "watchdog-anomaly-sweep".to_string(),
+                        project_id: __pid.map(ToString::to_string),
+                        include_ticket_holders: true,
+                        persist_on_changes: true,
+                    },
+                )
+                .map_err(ha_types::KernelError::Invalid)
+        }
             .expect("S7_WATCHDOG_SWEEP must admit global watchdog anomaly sweep");
         let include_tickets = admitted
             .phase_plan

@@ -14,8 +14,8 @@ use ha_operators::review_op::{
 };
 use ha_operators::subjects::s4_execution::{
     s4_dead_upstream_audit_dispatch, s4_dead_upstream_cleanup_handoff, s4_task_close_turn,
-    s4_task_create_admission, s4_task_mutation, s4_task_wakeup, BoundTicketFacts,
-    TaskCreateAdmissionRequest, TaskMutationContext, TaskMutationRequest, TaskWakeupContext, TaskWakeupRequest,
+    s4_task_create_admission, s4_task_mutation, BoundTicketFacts,
+    TaskCreateAdmissionRequest, TaskMutationContext, TaskMutationRequest,
 };
 use ha_operators::task_ops::TaskCreateInput;
 use ha_types::{
@@ -97,49 +97,6 @@ pub fn create_task_via_chip(
 ) -> Result<ProjectedTask, KernelError> {
     let admitted = admit_task_create_via_chip(rt, &input, auto_dispatch, trust, false)?;
     rt.persist_admitted_task_create(input, &admitted)
-}
-
-/// Authoritative S4 runtime Task wakeup entrypoint backed by `S4_TASK_WAKEUP`.
-pub fn wake_task_via_chip(
-    rt: &Arc<KernelRuntime>,
-    task_id: &str,
-    input_text: &str,
-    reopen_reason: &str,
-    progress_note: Option<&str>,
-    source: &str,
-    delivery_event_id: Option<&str>,
-) -> Result<bool, KernelError> {
-    let clean_ev = delivery_event_id
-        .map(str::trim)
-        .filter(|s| !s.is_empty());
-    let task_exists = rt.read_state().tasks.contains_key(task_id);
-    let already_persisted_in_input = match clean_ev {
-        Some(ev_id) if task_exists => rt.has_persisted_task_input_event(task_id, ev_id),
-        _ => false,
-    };
-    let admitted = {
-        let st = rt.read_state();
-        let ctx = TaskWakeupContext {
-            snapshot: st.tasks.get(task_id),
-            is_active: st.active.contains(task_id),
-            already_persisted_in_input,
-            delivery_event_id: clean_ev,
-        };
-        let out = s4_task_wakeup()
-            .run(
-                &ctx,
-                TaskWakeupRequest {
-                    task_id,
-                    reopen_reason,
-                    progress_note,
-                    source,
-                },
-            )
-            .map_err(KernelError::Invalid)?;
-        out
-    };
-
-    rt.apply_admitted_task_wakeup(&admitted, input_text)
 }
 
 /// Authoritative S4 runtime Task mutation (`task.update`) entrypoint backed by `S4_TASK_MUTATION`.

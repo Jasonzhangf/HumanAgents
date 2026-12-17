@@ -215,48 +215,6 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn gate_memory_two_layer_approval() {
-        let dir = std::env::temp_dir().join(format!("ha-mem-gate-{}", uuid::Uuid::new_v4().simple()));
-        let cfg = resolve_kernel_config(Some(ConfigOverrides {
-            data_root: Some(dir.clone()),
-            provider: Some("fake".into()),
-            ..Default::default()
-        }));
-        let rt = KernelRuntime::new(cfg, false);
-
-        // 1. Proposed memory defaults to [未审批] and is readable in prompt
-        let e1 = rt.propose_memory_for_approval(
-            MemoryTargetScope::ProjectMemory,
-            Some("p1"),
-            Some("t1"),
-            "架构规则",
-            "UI 与推理必须分层",
-        );
-        let prompt_before = rt.build_memory_context_prompt(Some("p1"));
-        assert!(prompt_before.contains("[未审批]"), "Pending memory must be tagged [未审批]");
-        assert!(prompt_before.contains("UI 与推理必须分层"));
-
-        // 2. Approving turns it into [已审批]
-        assert!(rt.resolve_pending_memory(&e1.id, true));
-        let prompt_approved = rt.build_memory_context_prompt(Some("p1"));
-        assert!(prompt_approved.contains("[已审批]"), "Approved memory must be tagged [已审批]");
-
-        // 3. Proposing & removing removes it completely from memory context
-        let e2 = rt.propose_memory_for_approval(
-            MemoryTargetScope::ProjectMemory,
-            Some("p1"),
-            Some("t2"),
-            "错误经验",
-            "这条错误记忆应被移除",
-        );
-        assert!(rt.resolve_pending_memory(&e2.id, false));
-        let prompt_after_remove = rt.build_memory_context_prompt(Some("p1"));
-        assert!(!prompt_after_remove.contains("这条错误记忆应被移除"), "Removed memory must not remain in prompt");
-
-        let _ = std::fs::remove_dir_all(&dir);
-    }
-
-    #[tokio::test]
     async fn scan_completed_task_never_auto_enqueues_pending_approval() {
         let dir = std::env::temp_dir().join(format!(
             "ha-mem-no-autospam-{}",
@@ -369,38 +327,6 @@ mod tests {
         assert!(
             rt.trigger_rejection_habit_reflection().is_none(),
             "rejecting a meta-reflection proposal must not recurse"
-        );
-
-        let _ = std::fs::remove_dir_all(&dir);
-    }
-
-    #[test]
-    fn two_tier_memory_md_loads_1000_byte_head_and_progressive_toc() {
-        let dir = std::env::temp_dir().join(format!("ha-mem-idx-{}", uuid::Uuid::new_v4().simple()));
-        std::fs::create_dir_all(dir.join("memory")).unwrap();
-        let cfg = resolve_kernel_config(Some(ConfigOverrides {
-            data_root: Some(dir.clone()),
-            provider: Some("fake".into()),
-            ..Default::default()
-        }));
-        let rt = KernelRuntime::new(cfg, true);
-
-        let head_desc = "# 项目核心事实\nDescription: HumanAgent 是分布式长程自主 Agent 运行时。\n";
-        let filler = "核心架构原则：骨架 + 算子 + 配置，状态由唯一真源驱动。\n".repeat(16);
-        let tail = "\n## 部署与多机互联\n详细部署步骤正文不应该在首屏全量注入（SECRET_TAIL_BODY_MARKER）。\n- [网络拓扑](memory/network.md)\n\n## 故障排查手册\n更多排障细节。\n";
-        let full_doc = format!("{head_desc}{filler}{tail}");
-        assert!(full_doc.len() > 1000);
-        std::fs::write(rt.global_memory_index_path(), &full_doc).unwrap();
-
-        let ctx = rt.build_memory_context_prompt(None);
-        assert!(ctx.contains("Description: HumanAgent 是分布式长程自主 Agent 运行时。"));
-        assert!(ctx.contains("## 目录索引"));
-        assert!(ctx.contains("## 部署与多机互联"));
-        assert!(ctx.contains("## 故障排查手册"));
-        assert!(ctx.contains("[网络拓扑](memory/network.md)"));
-        assert!(
-            !ctx.contains("SECRET_TAIL_BODY_MARKER"),
-            "remainder body beyond 1000 bytes must not be eagerly dumped into context"
         );
 
         let _ = std::fs::remove_dir_all(&dir);

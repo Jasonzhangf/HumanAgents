@@ -6,8 +6,6 @@ mod agy_backend;
 mod ext_cli_common;
 mod pi_backend;
 use std::path::PathBuf;
-pub mod gateway;
-pub use gateway::OrchestrationGateway;
 mod boot_graph;
 mod boot_recovery;
 mod bugs;
@@ -427,3 +425,38 @@ impl KernelRuntime {
 #[cfg(test)]
 #[path = "runtime_tests.rs"]
 mod tests;
+
+pub use cluster::{ClusterReadGuard, LocalInfraState};
+
+impl KernelRuntime {
+    pub fn has_active_tasks(&self) -> bool {
+        !self.state.read().unwrap_or_else(|e| e.into_inner()).active.is_empty()
+    }
+    pub fn data_root(&self) -> &std::path::Path {
+        &self.config.data_root
+    }
+    pub fn gateway_port(&self) -> u16 {
+        self.config.port
+    }
+    pub fn context_window_tokens(&self) -> usize {
+        self.config.context_window_tokens
+    }
+    pub fn max_concurrent_tasks(&self) -> usize {
+        self.config.max_concurrent_tasks
+    }
+    pub fn advertised_endpoint(&self) -> Option<String> {
+        self.config.advertise_url.clone()
+    }
+    pub fn configured_ceo_url(&self) -> Option<String> {
+        self.config.ceo_url.clone()
+    }
+    pub fn replay_debug_trace_tail(
+        &self,
+        agent_key: &str,
+        max_entries: usize,
+        max_bytes: u64,
+    ) -> Vec<ha_types::JournalEntry> {
+        self.store
+            .replay_tail(&self.agent_debug_trace_path(agent_key), max_entries, max_bytes)
+    }
+}

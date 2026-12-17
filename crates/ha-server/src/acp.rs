@@ -10,7 +10,7 @@ use ha_operators::acp_op::{
     ACP_PROTOCOL_VERSION, HA_API_VERSION,
 };
 use ha_operators::cluster_op::ClusterNodeRole;
-use ha_runtime::{KernelRuntime, OrchestrationGateway};
+use ha_runtime::{KernelRuntime};
 use serde::Deserialize;
 use serde_json::{json, Value};
 use std::convert::Infallible;

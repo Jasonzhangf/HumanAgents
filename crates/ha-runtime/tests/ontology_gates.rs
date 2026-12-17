@@ -1975,7 +1975,7 @@ async fn gate_ceo_intake_routes_project_work_to_project_explicit_never_global_im
     );
 
     // 2. Intake context reference MUST include registered projectId, recent CEO conversation, and historical task projectId
-    let ctx_ref = rt.build_intake_context_reference(ha_types::DEFAULT_CEO_AGENT_KEY);
+    let ctx_ref = rt.build_intake_context_reference_with_cutoff(ha_types::DEFAULT_CEO_AGENT_KEY, None);
     assert!(
         ctx_ref.contains(&format!("projectId={proj_id}")),
         "intake context must expose projectId for both Available Projects and Historical Tasks: {ctx_ref}"
@@ -2237,9 +2237,9 @@ fn gate_single_status_projection_conservation() {
 #[test]
 fn gate_implicit_role_contract_and_skill_filtering_follow_native_execution() {
     // Exercise the public assembly entry used by live turns, with no workspace overlay.
-    let imp_prompt = ha_runtime::KernelRuntime::assemble_static_prompt_for_role(
-        ha_types::ConsoleAgentRole::Implicit, None, None,
-    );
+    let imp_prompt = { let __p = ha_config::prompt_profile(
+        ha_types::ConsoleAgentRole::Implicit, None); ha_operators::context_op::assemble_static_system_prompt_for_role_id(__p.id, __p.prompt.trim(), None, ha_config::routed_skills_for_agent(
+        ha_types::ConsoleAgentRole::Implicit, None)) };
     for required in [
         "Dispatch all ready independent slices",
         "swarm.spawn(role=\"worker\"",
@@ -2266,9 +2266,9 @@ fn gate_implicit_role_contract_and_skill_filtering_follow_native_execution() {
         (ha_types::SubagentRole::Auditor, "Independent Read-Only Deep Audit Agent"),
         (ha_types::SubagentRole::Reviewer, "reviewedDeliveryVersion"),
     ] {
-        let assembled = ha_runtime::KernelRuntime::assemble_static_prompt_for_role(
-            ha_types::ConsoleAgentRole::Implicit, Some(role), None,
-        );
+        let assembled = { let __p = ha_config::prompt_profile(
+            ha_types::ConsoleAgentRole::Implicit, Some(role)); ha_operators::context_op::assemble_static_system_prompt_for_role_id(__p.id, __p.prompt.trim(), None, ha_config::routed_skills_for_agent(
+            ha_types::ConsoleAgentRole::Implicit, Some(role))) };
         assert!(assembled.contains(required), "live role assembly lost {required}");
     }
 
@@ -4900,16 +4900,7 @@ async fn gate_direction_b_ticketless_review_version_outcomes_fifo_and_chat_isola
         )
         .await
         .unwrap();
-    assert!(rt
-        .update_bug(
-            &bug_plan.bug_id,
-            Some(ha_types::BugStatus::Resolved),
-            Some("try close"),
-            None,
-            Some("plan done"),
-            None,
-            &explicit_key,
-        )
+    assert!(ha_runtime::subjects::s2_archive::update_bug_via_chip(&rt, &bug_plan.bug_id, Some(ha_types::BugStatus::Resolved), Some("try close"), None, Some("plan done"), None, false, None, &explicit_key)
         .is_err());
 
     let chat_before = rt.read_chat_history(Some(&explicit_key)).len();
@@ -5051,16 +5042,7 @@ async fn gate_bug_reopen_clears_stale_resolution_and_zombie_reject_never_reverts
     rt.close_task_by_actor(&task.task_id, "user", Some("accepted"))
         .unwrap();
     // Resolve with closure note
-    let resolved = rt
-        .update_bug(
-            &bug.bug_id,
-            Some(ha_types::BugStatus::Resolved),
-            Some("fixed in commit 1"),
-            None,
-            Some("旧结案说明"),
-            None,
-            "gp-mvp:explicit",
-        )
+    let resolved = ha_runtime::subjects::s2_archive::update_bug_via_chip(&rt, &bug.bug_id, Some(ha_types::BugStatus::Resolved), Some("fixed in commit 1"), None, Some("旧结案说明"), None, false, None, "gp-mvp:explicit")
         .expect("resolve bug");
     assert_eq!(resolved.status, ha_types::BugStatus::Resolved);
     assert_eq!(resolved.resolution.as_deref(), Some("旧结案说明"));
@@ -5088,15 +5070,7 @@ async fn gate_bug_reopen_clears_stale_resolution_and_zombie_reject_never_reverts
     );
 
     assert!(
-        rt.update_bug(
-            &bug.bug_id,
-            Some(ha_types::BugStatus::Resolved),
-            Some("old delivery must not resolve reopened bug"),
-            None,
-            Some("stale"),
-            None,
-            "gp-mvp:explicit",
-        )
+        ha_runtime::subjects::s2_archive::update_bug_via_chip(&rt, &bug.bug_id, Some(ha_types::BugStatus::Resolved), Some("old delivery must not resolve reopened bug"), None, Some("stale"), None, false, None, "gp-mvp:explicit")
         .is_err(),
         "a verified delivery recorded before reopen must not resolve the reopened bug"
     );
@@ -5175,16 +5149,7 @@ async fn gate_bug_reopen_clears_stale_resolution_and_zombie_reject_never_reverts
             &[bug.bug_id.clone()],
         )
         .expect("create_structured_ticket_with_bugs");
-    let _ = rt
-        .update_bug(
-            &bug.bug_id,
-            Some(ha_types::BugStatus::Resolved),
-            Some("fixed in commit 2"),
-            None,
-            Some("最终结案说明"),
-            None,
-            "gp-mvp:explicit",
-        )
+    let _ = ha_runtime::subjects::s2_archive::update_bug_via_chip(&rt, &bug.bug_id, Some(ha_types::BugStatus::Resolved), Some("fixed in commit 2"), None, Some("最终结案说明"), None, false, None, "gp-mvp:explicit")
         .expect("re-resolve bug");
 
     let _ = rt
@@ -5204,16 +5169,7 @@ async fn gate_bug_reopen_clears_stale_resolution_and_zombie_reject_never_reverts
     assert_eq!(after.resolution.as_deref(), Some("最终结案说明"));
 
     // Requesting Open from a resolved Bug follows the authoritative reopen transition.
-    let back_open = rt
-        .update_bug(
-            &bug.bug_id,
-            Some(ha_types::BugStatus::Open),
-            Some("manual rollback to open"),
-            None,
-            None,
-            None,
-            "user",
-        )
+    let back_open = ha_runtime::subjects::s2_archive::update_bug_via_chip(&rt, &bug.bug_id, Some(ha_types::BugStatus::Open), Some("manual rollback to open"), None, None, None, false, None, "user")
         .expect("reopen resolved bug");
     assert_eq!(back_open.status, ha_types::BugStatus::Reopened);
     assert_eq!(back_open.reopen_count, 2);
@@ -5286,16 +5242,7 @@ fn gate_bug_global_state_reconciler_converges_zombie_tickets_and_orphaned_bugs()
             None,
         )
         .expect("mark ticket in_progress");
-    let _ = rt
-        .update_bug(
-            &bug.bug_id,
-            Some(ha_types::BugStatus::InProgress),
-            None,
-            None,
-            None,
-            Some(&tkt.ticket_id),
-            "gp-mvp:explicit",
-        )
+    let _ = ha_runtime::subjects::s2_archive::update_bug_via_chip(&rt, &bug.bug_id, Some(ha_types::BugStatus::InProgress), None, None, None, Some(&tkt.ticket_id), false, None, "gp-mvp:explicit")
         .expect("mark bug in_progress");
 
     // Pass 1 (PurgedOrMissing task on open Bug):
@@ -6191,7 +6138,7 @@ async fn p1_fifo_chat_projection_does_not_ack_unpersisted_approval_reply() {
     assert!(!rt.get_task(&second_id).unwrap().snapshot.consumed_delivery_ids.contains(&second_delivery),
         "second target cannot receive before the first target accepts");
     assert!(
-        !rt.is_user_fifo_item_already_delivered("fifo-approval:explicit", &queued.id),
+        !matches!(rt.evaluate_user_fifo_item_ack("fifo-approval:explicit", &queued.id, ha_operators::intake_op::UserFifoAckPhase::PreDispatchCheck), Ok(ha_operators::intake_op::UserFifoAckAction::AckAlreadyDelivered)),
         "chat projection alone must not acknowledge a reply for a still-pending approval"
     );
     assert!(rt.get_task(&task_id).unwrap().snapshot.pending_approval.is_some());
@@ -6268,7 +6215,7 @@ async fn business_chat_projection_is_not_task_receipt_and_free_text_is_not_permi
     rt.store.append(&dir.join("chat/business_explicit.jsonl"), "chat.message", std::collections::BTreeMap::from([
         ("deliveryEventId".into(), serde_json::json!(delivery)), ("taskId".into(), serde_json::json!(tid))
     ])).unwrap();
-    assert!(!rt.is_user_fifo_item_already_delivered(key, &queued.id));
+    assert!(!matches!(rt.evaluate_user_fifo_item_ack(key, &queued.id, ha_operators::intake_op::UserFifoAckPhase::PreDispatchCheck), Ok(ha_operators::intake_op::UserFifoAckAction::AckAlreadyDelivered)));
     assert!(rt.receive_chat("继续", Some(key), Some(&tid), Vec::new()).await.is_err());
     assert!(rt.get_task(&tid).unwrap().snapshot.pending_approval.is_some(), "free text cannot authorize permission");
     drop(rt);
@@ -6292,7 +6239,7 @@ async fn business_fifo_projection_without_task_acceptance_cannot_ack() {
         ("deliveryEventId".into(), serde_json::json!(ha_runtime::KernelRuntime::user_fifo_delivery_event_id(&queued.id))),
         ("taskId".into(), serde_json::json!(task.snapshot.task_id))
     ])).unwrap();
-    assert!(!rt.is_user_fifo_item_already_delivered(key, &queued.id), "chat projection is not a Task acknowledgment");
+    assert!(!matches!(rt.evaluate_user_fifo_item_ack(key, &queued.id, ha_operators::intake_op::UserFifoAckPhase::PreDispatchCheck), Ok(ha_operators::intake_op::UserFifoAckAction::AckAlreadyDelivered)), "chat projection is not a Task acknowledgment");
     drop(rt);
     std::fs::remove_dir_all(dir).unwrap();
 }

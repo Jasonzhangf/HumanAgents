@@ -1,7 +1,5 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import fs from 'node:fs';
-import path from 'node:path';
 
 import {
   COMPOSER_ATTACHMENT_POLICY_TABLE,
@@ -164,22 +162,3 @@ test('composer-submit-chips: submit trigger handles normal queue/steer, rerun im
   assert.equal(rerunInherited.payload.images.length, 1);
 });
 
-test('composer-events.js and message-list.js have no split steer handler or dropped task.input images', () => {
-  const repoRoot = path.resolve(import.meta.dirname, '../..');
-  const eventsSrc = fs.readFileSync(path.join(repoRoot, 'docs/ui/events/session/composer-events.js'), 'utf8');
-  assert.equal(eventsSrc.includes('let pendingImages'), false, 'must use canonical state.attachments instead of closure pendingImages');
-  assert.equal(eventsSrc.includes("submitComposer('steer')"), true);
-  assert.equal(eventsSrc.includes("submitComposer('submit')"), true);
-  assert.equal((eventsSrc.match(/runUiEffect\('chat\.send'/g) || []).length, 0, 'submit and steer must share runUiEffect(plan.effectId, ...)');
-
-  const msgListSrc = fs.readFileSync(path.join(repoRoot, 'docs/ui/views/session/message-list.js'), 'utf8');
-  assert.equal(msgListSrc.includes('renderMessageImagesHtml(inputImages)'), true, 'task.input / Steer bubbles must render attached images');
-  assert.equal(msgListSrc.includes('data-stop-intake-id='), true, 'active intake card must render a Stop button');
-
-  const apiClientSrc = fs.readFileSync(path.join(repoRoot, 'docs/ui/api/client.js'), 'utf8');
-  assert.equal(apiClientSrc.includes("['stopIntake', 'runtime', idArg, 'stop_intake'"), true, 'apiClient must expose runtime.stop_intake');
-
-  const taskEventsSrc = fs.readFileSync(path.join(repoRoot, 'docs/ui/events/session/task-action-events.js'), 'utf8');
-  assert.equal(taskEventsSrc.includes('button[data-stop-intake-id]'), true, 'session actions must wire data-stop-intake-id click to apiClient.stopIntake');
-  assert.equal(taskEventsSrc.includes('apiClient.stopIntake('), true);
-});

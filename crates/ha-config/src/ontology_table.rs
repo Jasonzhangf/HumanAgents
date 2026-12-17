@@ -172,27 +172,19 @@ const fn subject(
     OntologySubjectRow { id, layer, owner_module, responsibility }
 }
 
-const S1: OntologySubjectRow = subject("S1_WORKSPACE_GOVERNANCE", OntologyLayer::L0Base, "crates/ha-runtime/src/subjects/s1_governance.rs", "workspace scope, sandbox grants, kernel config and runtime policy authority");
+const S1: OntologySubjectRow = subject("S1_WORKSPACE_GOVERNANCE", OntologyLayer::L0Base, "crates/ha-operators/src/subjects/s1_governance.rs", "workspace scope, sandbox grants, kernel config and runtime policy authority");
 const S2: OntologySubjectRow = subject("S2_ARCHIVE", OntologyLayer::L1Ledger, "crates/ha-runtime/src/subjects/s2_archive.rs", "Bug/Feature business archive and final resolution");
 const S3: OntologySubjectRow = subject("S3_COMMITMENT", OntologyLayer::L1Ledger, "crates/ha-runtime/src/subjects/s3_commitment.rs", "cross-principal Ticket commitments and settlement");
 const S4: OntologySubjectRow = subject("S4_EXECUTION", OntologyLayer::L2Execution, "crates/ha-runtime/src/subjects/s4_execution.rs", "Task execution goal, owner, admission and lifecycle");
-const S5: OntologySubjectRow = subject("S5_TURN_VERIFICATION", OntologyLayer::L2Execution, "crates/ha-runtime/src/subjects/s5_turn_verification.rs", "inference turns, tool steps and delivery review evidence");
+const S5: OntologySubjectRow = subject("S5_TURN_VERIFICATION", OntologyLayer::L2Execution, "crates/ha-operators/src/subjects/s5_turn_verification.rs", "inference turns, tool steps and delivery review evidence");
 const S6: OntologySubjectRow = subject("S6_ESCALATION_INTAKE", OntologyLayer::L2Execution, "crates/ha-runtime/src/subjects/s6_escalation_intake.rs", "approvals, inbox intake and queued human/agent input");
-const S7: OntologySubjectRow = subject("S7_PATROL_TELEMETRY", OntologyLayer::L3Peripheral, "crates/ha-runtime/src/subjects/s7_patrol_telemetry.rs", "patrol jobs, timers, watchdogs and system telemetry");
+const S7: OntologySubjectRow = subject("S7_PATROL_TELEMETRY", OntologyLayer::L3Peripheral, "crates/ha-operators/src/subjects/s7_patrol_telemetry.rs", "patrol jobs, timers, watchdogs and system telemetry");
 const S8: OntologySubjectRow = subject("S8_KNOWLEDGE_DESIGN", OntologyLayer::L3Peripheral, "crates/ha-runtime/src/subjects/s8_knowledge_design.rs", "memory, design sessions and code/error knowledge");
 const S9: OntologySubjectRow = subject("S9_EDGE_CHANNELS", OntologyLayer::L3Peripheral, "crates/ha-runtime/src/subjects/s9_edge_channels.rs", "cluster nodes, gateways, browser and remote edge channels");
 
 // @table:decisions module=objects object=OntologySubject
 pub static ONTOLOGY_SUBJECTS_TABLE: &[OntologySubjectRow] = &[
-    subject("S1_WORKSPACE_GOVERNANCE", OntologyLayer::L0Base, "crates/ha-runtime/src/subjects/s1_governance.rs", "workspace scope, sandbox grants, kernel config and runtime policy authority"),
-    subject("S2_ARCHIVE", OntologyLayer::L1Ledger, "crates/ha-runtime/src/subjects/s2_archive.rs", "Bug/Feature business archive and final resolution"),
-    subject("S3_COMMITMENT", OntologyLayer::L1Ledger, "crates/ha-runtime/src/subjects/s3_commitment.rs", "cross-principal Ticket commitments and settlement"),
-    subject("S4_EXECUTION", OntologyLayer::L2Execution, "crates/ha-runtime/src/subjects/s4_execution.rs", "Task execution goal, owner, admission and lifecycle"),
-    subject("S5_TURN_VERIFICATION", OntologyLayer::L2Execution, "crates/ha-runtime/src/subjects/s5_turn_verification.rs", "inference turns, tool steps and delivery review evidence"),
-    subject("S6_ESCALATION_INTAKE", OntologyLayer::L2Execution, "crates/ha-runtime/src/subjects/s6_escalation_intake.rs", "approvals, inbox intake and queued human/agent input"),
-    subject("S7_PATROL_TELEMETRY", OntologyLayer::L3Peripheral, "crates/ha-runtime/src/subjects/s7_patrol_telemetry.rs", "patrol jobs, timers, watchdogs and system telemetry"),
-    subject("S8_KNOWLEDGE_DESIGN", OntologyLayer::L3Peripheral, "crates/ha-runtime/src/subjects/s8_knowledge_design.rs", "memory, design sessions and code/error knowledge"),
-    subject("S9_EDGE_CHANNELS", OntologyLayer::L3Peripheral, "crates/ha-runtime/src/subjects/s9_edge_channels.rs", "cluster nodes, gateways, browser and remote edge channels"),
+    S1, S2, S3, S4, S5, S6, S7, S8, S9,
     subject("S10_PROVIDER_ROUTING", OntologyLayer::L0Base, "crates/ha-runtime/src/subjects/s10_provider_routing.rs", "provider pool selection, wire protocol routing, circuit-breaker and failover probe policy"),
     subject("S11_PROJECTION", OntologyLayer::L3Peripheral, "crates/ha-runtime/src/subjects/s11_projection.rs", "read-model projection for board lanes, project center summaries and bug views"),
 ];

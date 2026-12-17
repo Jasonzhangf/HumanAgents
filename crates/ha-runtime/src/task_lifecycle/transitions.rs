@@ -517,7 +517,7 @@ impl KernelRuntime {
         source: &str,
         delivery_event_id: Option<&str>,
     ) -> Result<bool, KernelError> {
-        crate::subjects::s4_execution::wake_task_via_chip(
+        wake_task_via_chip(
             self,
             task_id,
             input_text,
@@ -2120,4 +2120,48 @@ mod tests {
         assert!(rt.read_task_journal_tail(id, 20).iter().any(|e| e.kind == "task.queued"));
         let _ = std::fs::remove_dir_all(&dir);
     }
+}
+
+fn wake_task_via_chip(
+    rt: &Arc<KernelRuntime>,
+    task_id: &str,
+    input_text: &str,
+    reopen_reason: &str,
+    progress_note: Option<&str>,
+    source: &str,
+    delivery_event_id: Option<&str>,
+) -> Result<bool, KernelError> {
+    use ha_operators::subjects::s4_execution::{s4_task_wakeup, TaskWakeupContext, TaskWakeupRequest};
+    use pipeline_runtime::ontology::CompositeChip;
+    let clean_ev = delivery_event_id
+        .map(str::trim)
+        .filter(|s| !s.is_empty());
+    let task_exists = rt.read_state().tasks.contains_key(task_id);
+    let already_persisted_in_input = match clean_ev {
+        Some(ev_id) if task_exists => rt.has_persisted_task_input_event(task_id, ev_id),
+        _ => false,
+    };
+    let admitted = {
+        let st = rt.read_state();
+        let ctx = TaskWakeupContext {
+            snapshot: st.tasks.get(task_id),
+            is_active: st.active.contains(task_id),
+            already_persisted_in_input,
+            delivery_event_id: clean_ev,
+        };
+        let out = s4_task_wakeup()
+            .run(
+                &ctx,
+                TaskWakeupRequest {
+                    task_id,
+                    reopen_reason,
+                    progress_note,
+                    source,
+                },
+            )
+            .map_err(KernelError::Invalid)?;
+        out
+    };
+
+    rt.apply_admitted_task_wakeup(&admitted, input_text)
 }

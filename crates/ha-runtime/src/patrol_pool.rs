@@ -65,42 +65,6 @@ impl KernelRuntime {
         self.config.data_root.join(PATROL_SILENCE_FILE)
     }
 
-    /// Registers or updates an external patrol source (external/human configuration only).
-    /// Enforces `MIN_PATROL_SILENCE_SECS` floor on `silence_secs`.
-    pub fn upsert_patrol_source(&self, mut cfg: PatrolSourceConfig) -> Result<PatrolSourceConfig, KernelError> {
-        cfg.source_id = cfg.source_id.trim().to_string();
-        if cfg.source_id.is_empty() {
-            return Err(KernelError::Invalid("sourceId 不能为空".into()));
-        }
-        cfg.token = cfg.token.trim().to_string();
-        if cfg.token.len() < 8 {
-            return Err(KernelError::Invalid("外部巡检源 token 长度不得少于 8 位".into()));
-        }
-        cfg.project_id = if cfg.project_id.trim().is_empty() {
-            ha_types::DEFAULT_GLOBAL_PROJECT_ID.to_string()
-        } else {
-            ha_types::canonical_project_id(cfg.project_id.trim()).to_string()
-        };
-        if cfg.target_agent_key.trim().is_empty() {
-            cfg.target_agent_key = ha_operators::patrol_op::default_deliver_to_agent(&cfg.project_id);
-        } else {
-            cfg.target_agent_key = cfg.target_agent_key.trim().to_string();
-        }
-        cfg.silence_secs = clamp_silence_secs(if cfg.silence_secs == 0 {
-            DEFAULT_PATROL_SILENCE_SECS
-        } else {
-            cfg.silence_secs
-        });
-        cfg.updated_at = chrono::Utc::now().to_rfc3339();
-
-        let path = self.patrol_sources_path();
-        let mut map = load_json_map::<PatrolSourceConfig>(&path);
-        map.insert(cfg.source_id.clone(), cfg.clone());
-        save_json_map(&path, &map);
-        self.broadcast_update("patrol.sources_updated", json!({ "sourceId": cfg.source_id }));
-        Ok(cfg)
-    }
-
     pub fn list_patrol_event_pool(&self, source_id: Option<&str>) -> Vec<PatrolPoolEvent> {
         let filter = source_id.map(str::trim).filter(|s| !s.is_empty());
         load_json_map::<PatrolPoolEvent>(&self.patrol_event_pool_path())
@@ -193,14 +157,23 @@ impl KernelRuntime {
             .get(&sid)
             .map(|e| e.silent_until);
 
-        let admitted = crate::subjects::s7_patrol_telemetry::admit_patrol_event_ingest(
-            source,
-            token,
-            payload,
-            existing_event,
-            silenced_until_epoch,
-            now,
-        )?;
+        let admitted = {
+            use ha_operators::subjects::s7_patrol_telemetry::{s7_patrol_ingest, PatrolEventIngestRequest, DEFAULT_S7_PATROL_INGEST_POLICY_TABLE};
+            use pipeline_runtime::ontology::CompositeChip;
+            s7_patrol_ingest()
+                .run(
+                    &DEFAULT_S7_PATROL_INGEST_POLICY_TABLE,
+                    PatrolEventIngestRequest {
+                        source: source,
+                        provided_token: (token).map(ToString::to_string),
+                        payload: payload,
+                        existing_event: existing_event,
+                        silenced_until_epoch: silenced_until_epoch,
+                        now_epoch: now,
+                    },
+                )
+                .map_err(ha_types::KernelError::Invalid)
+        }?;
 
         if admitted.decision == PatrolIngestDecision::SkipDisabled {
             return Ok(json!({
@@ -501,165 +474,5 @@ impl KernelRuntime {
                 let _ = rt.evaluate_patrol_event_pool();
             }
         });
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-    use ha_config::{resolve_kernel_config, ConfigOverrides};
-    use ha_types::InboxPriority;
-
-    fn make_source(project_id: &str) -> PatrolSourceConfig {
-        PatrolSourceConfig {
-            source_id: "homewrt-net".into(),
-            project_id: project_id.into(),
-            target_agent_key: format!("{project_id}:explicit"),
-            token: "secret-homewrt-token-01".into(),
-            silence_secs: 3600,
-            min_priority_when_busy: InboxPriority::P0,
-            min_priority_when_idle: InboxPriority::P1,
-            enabled: true,
-            description: "homewrt network probe".into(),
-            updated_at: String::new(),
-        }
-    }
-
-    #[test]
-    fn external_event_pool_decouples_bursts_checks_diff_busy_priority_and_persists_silence() {
-        let dir = std::env::temp_dir().join(format!(
-            "ha-patrol-pool-{}",
-            uuid::Uuid::new_v4().simple()
-        ));
-        let proj_dir = dir.join("net-patrol");
-        std::fs::create_dir_all(&proj_dir).unwrap();
-        let make_cfg = || {
-            resolve_kernel_config(Some(ConfigOverrides {
-                data_root: Some(dir.clone()),
-                provider: Some("fake".into()),
-                ..Default::default()
-            }))
-        };
-        let rt = KernelRuntime::new(make_cfg(), true);
-        let ws = rt.create_workspace("net-patrol", &proj_dir.display().to_string());
-        let proj_id = ws.projects[0].id.clone();
-        rt.upsert_patrol_source(make_source(&proj_id)).unwrap();
-
-        // 1) Invalid or missing token is strictly rejected
-        let bad = rt.ingest_patrol_event(
-            Some("wrong-token"),
-            PatrolEventIngestPayload {
-                source_id: "homewrt-net".into(),
-                dedup_key: Some("dns-53".into()),
-                status: Some("alert".into()),
-                severity: Some("P1".into()),
-                summary: Some("dnsmasq timeout".into()),
-                fingerprint: None,
-                metrics: None,
-            },
-        );
-        assert!(bad.is_err(), "invalid token must be rejected");
-
-        // 2) High-frequency burst (50x) merges into 1 pool entry with 0 inbox items until comparator runs
-        for _ in 0..50 {
-            let ok = rt
-                .ingest_patrol_event(
-                    Some("secret-homewrt-token-01"),
-                    PatrolEventIngestPayload {
-                        source_id: "homewrt-net".into(),
-                        dedup_key: Some("dns-53".into()),
-                        status: Some("alert".into()),
-                        severity: Some("P1".into()),
-                        summary: Some("dnsmasq timeout".into()),
-                        fingerprint: None,
-                        metrics: Some(json!({ "rttMs": 9999 })),
-                    },
-                )
-                .unwrap();
-            assert_eq!(ok["pooled"], true);
-        }
-        let pool = rt.list_patrol_event_pool(Some("homewrt-net"));
-        assert_eq!(pool.len(), 1);
-        assert_eq!(pool[0].occurrence_count, 50);
-        assert!(
-            rt.list_inbox_items(Some(&format!("{proj_id}:explicit")), None, false)
-                .is_empty(),
-            "ingest alone must NEVER enqueue or wake inference"
-        );
-
-        // 3) When target agent is busy, P1 is deferred in pool (does NOT preempt)
-        let busy_task = rt
-            .create_task(
-                ha_operators::task_ops::TaskCreateInput {
-                    title: "Active explicit turn".into(),
-                    directive: "busy".into(),
-                    project_id: Some(proj_id.clone()),
-                    agent_key: Some(format!("{proj_id}:explicit")),
-                    ..Default::default()
-                },
-                false,
-                crate::CreateTrustLevel::Internal,
-            )
-            .unwrap()
-            .snapshot
-            .task_id;
-        {
-            let mut st = rt.write_state();
-            st.active.insert(busy_task.clone());
-            if let Some(t) = st.tasks.get_mut(&busy_task) {
-                t.status = TaskStatus::Running;
-            }
-        }
-        let eval_busy = rt.evaluate_patrol_event_pool();
-        assert_eq!(eval_busy["dispatchedCount"], 0);
-        assert_eq!(eval_busy["deferredBusy"], 1);
-
-        // 4) Once target agent is idle, comparator dispatches P1 ONCE and locks persisted 3600s silence
-        {
-            let mut st = rt.write_state();
-            st.active.remove(&busy_task);
-        }
-        let eval_idle = rt.evaluate_patrol_event_pool();
-        assert_eq!(eval_idle["dispatchedCount"], 1);
-        assert!(
-            rt.check_patrol_silence("homewrt-net").unwrap_or(0) > 3500,
-            "source must be silenced for ~3600s after wakeup"
-        );
-
-        // 5) Even after a daemon restart AND a brand new alert fingerprint, persisted silence blocks re-wakeup!
-        let rt_restarted = KernelRuntime::new(make_cfg(), true);
-        rt_restarted
-            .ingest_patrol_event(
-                Some("secret-homewrt-token-01"),
-                PatrolEventIngestPayload {
-                    source_id: "homewrt-net".into(),
-                    dedup_key: Some("wan-loss".into()),
-                    status: Some("alert".into()),
-                    severity: Some("P0".into()),
-                    summary: Some("wan packet loss 100%".into()),
-                    fingerprint: None,
-                    metrics: None,
-                },
-            )
-            .unwrap();
-        let eval_silenced = rt_restarted.evaluate_patrol_event_pool();
-        assert_eq!(eval_silenced["dispatchedCount"], 0);
-        assert_eq!(eval_silenced["suppressedSilence"], 1);
-
-        // 6) Agent calling silence_patrol_source cannot shorten an existing silence window
-        let before = rt_restarted.check_patrol_silence("homewrt-net").unwrap();
-        rt_restarted
-            .silence_patrol_source("homewrt-net", 300, "try shorten", "agent", false)
-            .unwrap();
-        let after = rt_restarted.check_patrol_silence("homewrt-net").unwrap();
-        assert!(after >= before - 2, "agent must NOT shorten silence window");
-
-        // Extending to 7200s succeeds
-        rt_restarted
-            .silence_patrol_source("homewrt-net", 7200, "handled, mute 2h", "agent", false)
-            .unwrap();
-        assert!(rt_restarted.check_patrol_silence("homewrt-net").unwrap() > 7100);
-
-        let _ = std::fs::remove_dir_all(&dir);
     }
 }

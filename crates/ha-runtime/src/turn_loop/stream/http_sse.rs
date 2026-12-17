@@ -76,7 +76,7 @@ impl KernelRuntime {
                 let mut rotated_this_step = false;
                 let mut saw_tool_calls = false;
 
-                let entry_route = crate::subjects::s5_turn_verification::route_stream_step(
+                let entry_route = route_stream_step(
                     task_id,
                     turn,
                     StreamStepStage::Entry {
@@ -240,7 +240,7 @@ impl KernelRuntime {
                                 ControlFlow::Break(())
                             }
                             Ok(req) => {
-                                let prepared_route = crate::subjects::s5_turn_verification::route_stream_step(
+                                let prepared_route = route_stream_step(
                                     task_id, turn, StreamStepStage::Prepared, *abort_rx.borrow(),
                                 )?;
                                 match prepared_route.route {
@@ -307,7 +307,7 @@ impl KernelRuntime {
                     other => return Err(format!("unexpected entry stream route: {other:?}")),
                 };
 
-                let post_route = crate::subjects::s5_turn_verification::route_stream_step(
+                let post_route = route_stream_step(
                     task_id,
                     turn,
                     StreamStepStage::PostStep {
@@ -970,4 +970,25 @@ impl KernelRuntime {
             }
         })
     }
+}
+
+fn route_stream_step(
+    task_id: &str,
+    counters: &ha_operators::fsm::TurnStepCounters,
+    stage: ha_operators::subjects::s5_turn_verification::StreamStepStage,
+    aborted: bool,
+) -> Result<ha_types::AdmittedStreamStepRoute, String> {
+    use ha_operators::subjects::s5_turn_verification::{
+        s5_stream_step_route, StreamStepRouteRequest, DEFAULT_S5_STREAM_STEP_ROUTE_POLICY_TABLE,
+    };
+    use pipeline_runtime::ontology::CompositeChip;
+    s5_stream_step_route().run(
+        &DEFAULT_S5_STREAM_STEP_ROUTE_POLICY_TABLE,
+        StreamStepRouteRequest {
+            turn_step: ha_types::TurnStepRef::new(task_id, counters.step_index)?,
+            counters: *counters,
+            stage,
+            aborted,
+        },
+    )
 }

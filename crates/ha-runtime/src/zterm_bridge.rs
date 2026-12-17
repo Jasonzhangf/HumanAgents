@@ -1,4 +1,4 @@
-use crate::{KernelRuntime, OrchestrationGateway};
+use crate::{KernelRuntime};
 use ha_operators::acp_op::project_runtime_event_to_acp_notification;
 use ha_operators::zterm_bridge_op::{
     zterm_auth_login, zterm_auth_logout, zterm_auth_status, zterm_consume_message, zterm_directory,
@@ -14,7 +14,7 @@ use uuid::Uuid;
 
 impl KernelRuntime {
     pub(crate) fn build_zterm_app_metadata(&self) -> Value {
-        let reg = self.gateway_workspaces();
+        let reg = self.list_workspaces();
         let projects: Vec<Value> = reg
             .workspaces
             .iter()
@@ -38,7 +38,7 @@ impl KernelRuntime {
     }
 
     pub fn remote_machine_for_project(&self, project_id: &str) -> Option<(String, Option<String>)> {
-        let workspaces = self.gateway_workspaces();
+        let workspaces = self.list_workspaces();
         for w in &workspaces.workspaces {
             if let Some(ref mid) = w.machine_id {
                 if !mid.trim().is_empty() && w.projects.iter().any(|p| p.id == project_id) {
@@ -229,7 +229,7 @@ impl KernelRuntime {
             .await
             .map_err(KernelError::Invalid)?;
         *self.zterm_machines_cache.lock().await = None;
-        self.gateway_broadcast("zterm.auth_changed", json!({ "loggedIn": true }));
+        self.broadcast_update("zterm.auth_changed", json!({ "loggedIn": true }));
         Ok(res)
     }
 
@@ -241,7 +241,7 @@ impl KernelRuntime {
             .await
             .map_err(KernelError::Invalid)?;
         *self.zterm_machines_cache.lock().await = None;
-        self.gateway_broadcast("zterm.auth_changed", json!({ "loggedIn": false }));
+        self.broadcast_update("zterm.auth_changed", json!({ "loggedIn": false }));
         Ok(res)
     }
 
@@ -581,7 +581,7 @@ impl KernelRuntime {
         let session_filter = sub.session_id.clone();
         let sid_key = stream_id.clone();
         let handle = tokio::spawn(async move {
-            let mut rx = rt_clone.gateway_subscribe_events();
+            let mut rx = rt_clone.subscribe_events();
             let deadline = tokio::time::Instant::now() + std::time::Duration::from_secs(1800);
             let mut consecutive_errs = 0u8;
             loop {
@@ -785,7 +785,7 @@ fn zterm_on_comm_send(rt: &Arc<KernelRuntime>, sender_dev: &str, body: &Value) {
     let to_agent_raw = zterm_str(body, "toAgentKey").unwrap_or(ha_types::DEFAULT_CEO_AGENT_KEY);
     let to_agent_resolved = if let Some(ws_name) = to_agent_raw.strip_prefix("workspace:") {
         let q = ws_name.trim();
-        let reg = rt.gateway_workspaces();
+        let reg = rt.list_workspaces();
         let found_pid = reg.workspaces.iter().find_map(|w| {
             if w.name.eq_ignore_ascii_case(q) {
                 w.projects.first().map(|p| p.id.clone())
@@ -821,7 +821,7 @@ fn zterm_on_comm_send(rt: &Arc<KernelRuntime>, sender_dev: &str, body: &Value) {
         .unwrap_or("");
     let remote_from = format!("remote:{sender_dev}:{from_agent}");
     let _ = rt.send_agent_comm(&remote_from, &safe_target, subject, text);
-    rt.gateway_append_chat(
+    rt.append_chat(
         "user",
         &format!("[来自机器 {sender_dev} · {from_agent} · {subject}]\n{text}"),
         Some(&safe_target),

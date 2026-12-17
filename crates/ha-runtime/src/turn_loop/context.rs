@@ -94,23 +94,6 @@ impl KernelRuntime {
             is_active_ceo_node: self.is_active_ceo_node(),
         })
     }
-
-    pub fn assemble_static_prompt_for_role(
-        role: ConsoleAgentRole,
-        subagent_role: Option<ha_types::SubagentRole>,
-        workspace_cwd: Option<&str>,
-    ) -> String {
-        let profile = ha_config::prompt_profile(role, subagent_role);
-        let role_prompt = profile.prompt.trim();
-        let routed_skills = ha_config::routed_skills_for_agent(role, subagent_role);
-        ha_operators::context_op::assemble_static_system_prompt_for_role_id(
-            profile.id,
-            role_prompt,
-            workspace_cwd,
-            routed_skills,
-        )
-    }
-
     pub(crate) fn load_cached_workspace_instructions_scan(
         &self,
         workspace_cwd: Option<&str>,

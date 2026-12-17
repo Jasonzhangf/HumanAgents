@@ -561,14 +561,21 @@ impl KernelRuntime {
         )?;
         session.final_design_markdown = Some(body.draft_markdown);
         session.final_design_path = Some(final_path);
-        if let Some(admitted) = body.approve_transition {
-            session.status = admitted.to;
+        let approve_msg = "已人工确认定稿并生成会签变更单与最终设计文档。".to_string();
+        if let Some(ref admitted) = body.approve_transition {
+            crate::subjects::s8_knowledge_design::commit_admitted_design_transition(
+                self,
+                &mut session,
+                admitted,
+                approve_msg,
+            );
+        } else {
+            session.active_ticket_holder_id = None;
+            session.active_task_id = None;
+            session.status_message = Some(approve_msg);
+            session.updated_at = chrono::Utc::now().to_rfc3339();
+            self.persist_and_broadcast_design(&body.session_ref, &session, "design.approved");
         }
-        session.active_ticket_holder_id = None;
-        session.active_task_id = None;
-        session.status_message = Some("已人工确认定稿并生成会签变更单与最终设计文档。".to_string());
-        session.updated_at = chrono::Utc::now().to_rfc3339();
-        self.persist_and_broadcast_design(&body.session_ref, &session, "design.approved");
         if session.delivered_bug_id.is_some() {
             let sync_kind = session
                 .delivered_bug_kind

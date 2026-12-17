@@ -1,5 +1,4 @@
 use crate::AppState;
-use ha_runtime::OrchestrationGateway;
 use ha_runtime::CreateTrustLevel;
 use axum::extract::{Path as AxumPath, Query, State};
 use axum::http::{header, HeaderMap, HeaderValue, StatusCode};
@@ -322,7 +321,7 @@ fn compute_agent_context_budget(
     include_workspace_breakdown: bool,
 ) -> ComputedAgentContextBudget {
     use ha_operators::context_op::budget::{estimate, tool_tokens, usage_observation};
-    let proj = rt.gateway_debug_context_projection(key, latest);
+    let proj = rt.debug_context_projection(key, latest);
     let tools_tokens = tool_tokens(&proj.tools);
     let tools: Vec<Value> = proj
         .tools
@@ -521,9 +520,9 @@ pub async fn get_agent_debug_context(
     AxumPath(key): AxumPath<String>,
     Query(q): Query<DebugContextQuery>,
 ) -> Json<Value> {
-    let tasks = st.runtime.gateway_list_tasks_for_agent(Some(&key));
+    let tasks = st.runtime.list_tasks_for_agent(Some(&key));
     let latest = if let Some(tid) = q.task_id.as_deref().filter(|s| !s.trim().is_empty()) {
-        st.runtime.gateway_get_task(tid).filter(|task| {
+        st.runtime.get_task(tid).filter(|task| {
             task.snapshot.agent_key.as_deref() == Some(key.as_str())
                 || task.snapshot.current_owner.as_deref() == Some(key.as_str())
         })
@@ -539,7 +538,7 @@ pub async fn get_agent_debug_context(
     // load an unbounded multi-hundred-MB debug trace file into RAM on Tokio worker threads.
     let all_reqs_raw = st
         .runtime
-        .gateway_replay_debug_trace_tail(&key, 120, 4 * 1024 * 1024);
+        .replay_debug_trace_tail(&key, 120, 4 * 1024 * 1024);
     let selected_task_id = latest.as_ref().map(|t| t.snapshot.task_id.as_str());
     let filtered_reqs_raw: Vec<_> = if let Some(tid) = selected_task_id {
         all_reqs_raw

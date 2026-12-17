@@ -387,7 +387,7 @@ impl KernelRuntime {
 
         // Execute pre-dispatch gate through S5 Subject `S5_TOOL_EXEC_GATE`
         // (`AssembleEffectiveSandbox -> FilterAuthorizedToolCalls -> PlanToolBatchExecution`).
-        let admitted_batch = crate::subjects::s5_turn_verification::admit_tool_exec_gate(
+        let admitted_batch = admit_tool_exec_gate(
             self,
             task_id,
             snap.turn_count as usize,
@@ -457,7 +457,7 @@ impl KernelRuntime {
             } else {
                 let mut set = tokio::task::JoinSet::new();
                 for (idx, call) in batch.iter().cloned() {
-                    let admitted = match crate::subjects::s5_turn_verification::plan_tool_sandbox_execution_with_canonical_repo(
+                    let admitted = match plan_tool_sandbox_execution_with_canonical_repo(
                         ws_root,
                         ws_canon_str.clone(),
                         &effective_sandbox,
@@ -628,7 +628,7 @@ impl KernelRuntime {
                     }
                     kernel_tr
                 } else {
-                    match crate::subjects::s5_turn_verification::plan_tool_sandbox_execution_with_canonical_repo(
+                    match plan_tool_sandbox_execution_with_canonical_repo(
                         ws_root,
                         ws_canon_str.clone(),
                         &effective_sandbox,
@@ -2304,4 +2304,66 @@ mod tests {
         assert_eq!(after.stage, Some(ha_types::TaskStage::Closed));
         let _ = std::fs::remove_dir_all(&root);
     }
+}
+
+#[allow(clippy::too_many_arguments)]
+fn admit_tool_exec_gate(
+    rt: &crate::KernelRuntime,
+    task_id: &str,
+    step_index: usize,
+    snap: &ha_types::TaskSnapshot,
+    holder: &str,
+    role: ha_types::ConsoleAgentRole,
+    ws_root: &std::path::Path,
+    tool_policy: &ha_operators::fsm::TurnToolPolicy,
+    tool_calls: Vec<ha_types::ToolCall>,
+) -> Result<ha_types::AdmittedToolBatch, String> {
+    use ha_operators::subjects::s5_turn_verification::{
+        s5_tool_exec_gate, ToolExecGateRequest, DEFAULT_S5_TOOL_EXEC_GATE_POLICY_TABLE,
+    };
+    use pipeline_runtime::ontology::CompositeChip;
+    let view = rt.resolve_effective_permission_view(
+        snap.agent_key.as_deref().or(Some(holder)),
+        snap.project_id.as_deref(),
+        Some(ws_root),
+        snap.subagent_role,
+        tool_policy.is_design_agent,
+        &snap.write_scope,
+        &snap.approved_extra_paths,
+    );
+    s5_tool_exec_gate().run(
+        &DEFAULT_S5_TOOL_EXEC_GATE_POLICY_TABLE,
+        ToolExecGateRequest {
+            turn_step: ha_types::TurnStepRef::new(task_id, step_index)?,
+            role,
+            project_id: ha_types::ProjectScopeId::parse_optional(snap.project_id.as_deref()),
+            base_sandbox: view.effective_sandbox,
+            policy_overrides: rt.get_runtime_policy_overrides(),
+            tool_policy: tool_policy.clone(),
+            write_scope: snap.write_scope.clone(),
+            tool_calls,
+        },
+    )
+}
+
+fn plan_tool_sandbox_execution_with_canonical_repo(
+    ws_root: &std::path::Path,
+    canonical_ws_repo: String,
+    sandbox: &ha_types::SandboxConfig,
+    shell_timeout_ms: Option<u64>,
+    call: &ha_types::ToolCall,
+    call_index: usize,
+) -> Result<ha_operators::subjects::s5_turn_verification::AdmittedToolExecution, String> {
+    use ha_operators::subjects::s5_turn_verification::{
+        s5_tool_sandbox_plan, ToolSandboxContext, ToolSandboxRequest,
+    };
+    use pipeline_runtime::ontology::CompositeChip;
+    let ctx = ToolSandboxContext::from_runtime_with_canonical_repo(
+        ws_root,
+        canonical_ws_repo,
+        sandbox,
+        shell_timeout_ms,
+        call,
+    );
+    s5_tool_sandbox_plan().run(&ctx, ToolSandboxRequest { call_index })
 }

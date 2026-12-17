@@ -189,46 +189,6 @@ const BUILTIN_SKILL_MULTI_MACHINE_OTA: &str = include_str!("../skills/multi-mach
 const BUILTIN_SKILL_QQBOT_CHANNEL: &str = include_str!("../skills/qqbot-channel/SKILL.md");
 const BUILTIN_SKILL_SKILL_CREATOR: &str = include_str!("../skills/skill-creator/SKILL.md");
 const BUILTIN_SKILL_WEB_SEARCH: &str = include_str!("../skills/web-search/SKILL.md");
-
-pub fn compiled_role_prompt(role_id: &str) -> Option<&'static str> {
-    appsdk_table_engine::find_rule(PROMPT_PROFILES, |p| p.id == role_id).expect("unique table rule").map(|p| p.prompt)
-}
-
 pub fn role_system_prompt(role: ConsoleAgentRole) -> String {
     prompt_profile(role, None).prompt.trim().to_owned()
 }
-
-pub fn worker_system_prompt() -> String {
-    COMPILED_PROMPT_WORKER.trim().to_string()
-}
-
-pub fn reviewer_system_prompt() -> String {
-    COMPILED_PROMPT_REVIEWER.trim().to_string()
-}
-
-pub fn builtin_skill_for_role(skill_name: &str, role: ConsoleAgentRole) -> &'static str {
-    let role_id = prompt_profile(role, None).id;
-    if let Some(rule) = appsdk_table_engine::find_rule(crate::prompt_table::SKILL_ROLE_VARIANT_TABLE, |r| {
-        r.skill_name == skill_name && r.role_id == role_id
-    }).expect("unique table rule") {
-        match rule.rel_path {
-            "skills/internal-collaboration-ticket/explicit.md" => {
-                return BUILTIN_SKILL_INTERNAL_COLLABORATION_TICKET_EXPLICIT;
-            }
-            "skills/internal-collaboration-ticket/implicit.md" => {
-                return BUILTIN_SKILL_INTERNAL_COLLABORATION_TICKET_IMPLICIT;
-            }
-            "skills/internal-tools/explicit.md" => {
-                return BUILTIN_SKILL_INTERNAL_TOOLS_EXPLICIT;
-            }
-            "skills/internal-tools/implicit.md" => {
-                return BUILTIN_SKILL_INTERNAL_TOOLS_IMPLICIT;
-            }
-            _ => {}
-        }
-    }
-    appsdk_table_engine::find_rule(builtin_skill_entries(), |(name, _)| *name == skill_name).expect("unique table rule")
-        .map(|(_, content)| *content)
-        .unwrap_or("")
-}
-

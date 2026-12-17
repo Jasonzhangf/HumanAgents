@@ -29,7 +29,7 @@ async fn receive_chat_without_endpoint_rejects_and_keeps_fifo_unacknowledged() {
     rt.flush_queued_prompts_if_agent_idle(agent).await;
     assert!(result.is_err(), "endpoint failure became a chat success");
     assert_eq!(rt.list_queued_prompts(Some(agent)).len(), 1);
-    assert!(!rt.is_user_fifo_item_already_delivered(agent, &item.id));
+    assert!(!matches!(rt.evaluate_user_fifo_item_ack(agent, &item.id, ha_operators::intake_op::UserFifoAckPhase::PreDispatchCheck), Ok(ha_operators::intake_op::UserFifoAckAction::AckAlreadyDelivered)));
     assert!(rt.list_tasks(None).is_empty());
     assert!(rt.read_chat_history(Some(agent)).is_empty());
 }

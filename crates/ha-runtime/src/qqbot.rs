@@ -16,7 +16,7 @@ use serde_json::{json, Value};
 use std::path::PathBuf;
 use std::sync::Arc;
 
-use crate::{KernelRuntime, OrchestrationGateway};
+use crate::{KernelRuntime};
 
 pub(crate) use ha_types::base64_encode as encode_base64;
 
@@ -376,7 +376,7 @@ impl KernelRuntime {
 
     pub fn qqbot_list_targets(&self) -> Value {
         let local_node = self.local_node_id();
-        let reg = self.gateway_workspaces();
+        let reg = self.list_workspaces();
         let (active_tasks, peers) = {
             let (tasks, cluster) = self.task_and_cluster_snapshot();
             let tasks: Vec<ha_types::TaskSnapshot> = tasks
@@ -450,7 +450,7 @@ impl KernelRuntime {
 
     pub(crate) fn qqbot_route_views(&self) -> (String, Vec<QqWorkspaceRouteView>, Vec<String>) {
         let local_node = self.local_node_id();
-        let reg = self.gateway_workspaces();
+        let reg = self.list_workspaces();
         let ws_views: Vec<QqWorkspaceRouteView> = reg
             .workspaces
             .iter()
@@ -495,7 +495,7 @@ impl KernelRuntime {
             QqbotDispatchRoute::SlashCommand { command, .. } => {
                 let reply = self.format_qqbot_slash_reply(command).await;
                 let _ = self.qqbot_send(Some(&reply), None, None, None).await;
-                self.gateway_broadcast(
+                self.broadcast_update(
                     "qqbot.inbound",
                     json!({
                         "batchId": payload.batch_id,
@@ -617,7 +617,7 @@ impl KernelRuntime {
                 let res = self
                     .receive_chat(&assembled_prompt, Some(&agent_key), None, local_images)
                     .await?;
-                self.gateway_broadcast(
+                self.broadcast_update(
                     "qqbot.inbound",
                     json!({
                         "batchId": payload.batch_id,

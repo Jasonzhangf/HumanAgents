@@ -529,7 +529,17 @@ impl KernelRuntime {
             task_tkt_kind,
             latest_receipt,
         ) {
-            Ok(req) => crate::subjects::s5_turn_verification::adjudicate_review_acceptance(req),
+            Ok(req) => {
+            use ha_operators::review_op::{EngineeringAcceptanceFailureKind, EngineeringDeliveryAcceptanceVerdict};
+            use ha_operators::subjects::s5_turn_verification::{admitted_review_to_verdict, s5_review_acceptance, DEFAULT_S5_REVIEW_ACCEPTANCE_POLICY_TABLE};
+            use pipeline_runtime::ontology::CompositeChip;
+            (|req| match s5_review_acceptance().run(&DEFAULT_S5_REVIEW_ACCEPTANCE_POLICY_TABLE, req) {
+                Ok(admitted) => admitted_review_to_verdict(&admitted),
+                Err(reason) => EngineeringDeliveryAcceptanceVerdict::Deny {
+                    kind: EngineeringAcceptanceFailureKind::MissingReviewGateFacts,
+                    reason,
+                },
+            })( req) },
             Err(verdict) => verdict,
         }
     }
@@ -677,19 +687,6 @@ impl KernelRuntime {
         };
         verdict
     }
-
-    pub fn check_review_receipt_gate(
-        &self,
-        tid: &str,
-    ) -> Result<Option<ha_types::ReviewReceipt>, String> {
-        self.evaluate_task_delivery_acceptance(
-            tid,
-            ha_operators::review_op::AcceptanceConsumer::TaskCloseSucceeded,
-            Some(ha_types::DeliveryOutcome::VerifiedDelivered),
-        )
-        .into_result()
-    }
-
     pub fn return_ownership_to_creator(
         &self,
         task_id: &str,

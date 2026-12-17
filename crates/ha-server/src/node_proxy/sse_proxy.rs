@@ -3,7 +3,6 @@ use super::remote_mgmt::{
     default_true, post_daemon_upgrade, post_node_upgrade, DaemonUpgradeBody, PushNodeUpgradeBody,
 };
 use crate::AppState;
-use ha_runtime::OrchestrationGateway;
 use axum::body::{to_bytes, Body};
 use axum::extract::{Path as AxumPath, Query, Request, State};
 use axum::http::{header, HeaderName, HeaderValue, StatusCode};

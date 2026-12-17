@@ -1182,7 +1182,6 @@ mod tests {
     async fn debug_context_projects_task_scoped_usage_without_trace_and_live_tool_policy() {
         use axum::extract::{Path as AxumPath, Query, State};
         use axum::Json;
-        use ha_runtime::OrchestrationGateway;
 
         let dir = std::env::temp_dir().join(format!("ha-debug-context-{}", uuid::Uuid::new_v4().simple()));
         fs::create_dir_all(&dir).unwrap();
@@ -1194,7 +1193,7 @@ mod tests {
         let rt = KernelRuntime::new(cfg, false);
         let task_id = "task-debug-usage";
         let agent_key = "proj-debug:explicit";
-        rt.gateway_create_task(
+        rt.create_task(
             ha_operators::task_ops::TaskCreateInput {
                 task_id: Some(task_id.into()),
                 title: "debug usage".into(),

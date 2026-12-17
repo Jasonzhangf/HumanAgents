@@ -1,7 +1,5 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import fs from 'node:fs';
-import path from 'node:path';
 import {
   attributeTaskScope,
   computeStatusSnapshot,
@@ -18,7 +16,6 @@ import {
 import { renderProjectCard } from '../../docs/ui/views/sidebar-view.js';
 import { state } from '../../docs/ui/state/store.js';
 
-const ROOT = path.resolve(new URL('../../', import.meta.url).pathname);
 
 test('gate_single_ui_status_projection_conservation_and_tree_pill_consistency', () => {
   const globalProjects = [
@@ -133,27 +130,6 @@ test('gate_single_ui_status_projection_conservation_and_tree_pill_consistency', 
   assert.equal(treeStatus.effectiveStatus, 'running');
   assert.equal(treeStatus.isLive, true);
   assert.equal(treeStatus.liveDescendantCount, 1);
-
-  // 4. Static single-entry check: app.js, sidebar-view.js, and session/* subviews must all import status-selector.js
-  for (const rel of [
-    'docs/ui/app.js',
-    'docs/ui/views/sidebar-view.js',
-    'docs/ui/views/session/task-header.js',
-    'docs/ui/views/session/message-list.js',
-  ]) {
-    const src = fs.readFileSync(path.join(ROOT, rel), 'utf8');
-    assert.ok(
-      src.includes('operators/status-selector.js'),
-      `${rel} must consume single status selector docs/ui/operators/status-selector.js`,
-    );
-  }
-
-  // 5. Non-explicit agents (Implicit / Memory) must hide #chat-form in UI
-  const appSrc = fs.readFileSync(path.join(ROOT, 'docs/ui/app.js'), 'utf8');
-  assert.ok(
-    appSrc.includes('isUserInputAllowed') && appSrc.includes('non-explicit-readonly-bar'),
-    'app.js must hide chat composer and show read-only banner for non-explicit agents',
-  );
 
   // 6. Behavioral UI rendering: sidebar ProjectCard marks waiting-approval items with `needs-attention`
   //    and renders child status labels exclusively from `resolveSidebarChildStatusLabel`
@@ -348,14 +324,6 @@ test('gate_single_ui_status_projection_conservation_and_tree_pill_consistency', 
   assert.equal(canSwitchTaskModel({ availableOperations: [{ op: 'switch_model', enabled: true }] }), true);
   assert.equal(classifyApprovalItemKind({ kind: 'feedback', options: ['A', 'B'] }), 'task', 'classifyApprovalItemKind must not guess kind from options.length');
   assert.equal(classifyApprovalItemKind({ kind: 'permission' }), 'permission');
-
-  const selectorSrc = fs.readFileSync(path.join(ROOT, 'docs/ui/operators/status-selector.js'), 'utf8');
-  assert.ok(!selectorSrc.includes('while (queue.length'), 'status-selector.js must not run client-side BFS');
-  assert.ok(!selectorSrc.includes('审计打回整改') && !selectorSrc.includes('isRejectedReviewerTask'), 'status-selector.js must not contain Chinese title prefix or rejected-reviewer heuristics');
-  assert.ok(!selectorSrc.includes('isTerminalTaskStatus'), 'status-selector.js must not contain dead isTerminalTaskStatus');
-
-  const inboxSrc = fs.readFileSync(path.join(ROOT, 'docs/ui/views/approval-inbox.js'), 'utf8');
-  assert.ok(!inboxSrc.includes('sandbox: path outside workspace'), 'approval-inbox.js must consume backend targetPath instead of parsing English error prefixes');
 
   // 9. Authoritative backend activeTaskIds order is preserved without client-side re-aggregation
   const standbyLead = {

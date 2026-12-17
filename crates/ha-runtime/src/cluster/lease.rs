@@ -208,7 +208,7 @@ impl KernelRuntime {
             })
             .count();
 
-        let crate::gateway::LocalInfraState {
+        let crate::LocalInfraState {
             local_node_id, account_id, role, lease_epoch, sync_version,
             live_tasks, waiting_tasks, projects,
         } = self.publish_local_infra_state();
@@ -252,7 +252,7 @@ impl KernelRuntime {
         });
         self.persist_cluster_state();
         let env = self.build_local_infra_envelope(ClusterEnvelopeKind::CeoHandover, None);
-        self.gateway_broadcast("cluster.updated", json!({ "cluster": self.cluster_status() }));
+        self.broadcast_update("cluster.updated", json!({ "cluster": self.cluster_status() }));
         let rt = Arc::clone(self);
         let env_clone = env.clone();
         if tokio::runtime::Handle::try_current().is_ok() {
@@ -294,7 +294,7 @@ impl KernelRuntime {
                         rt.flush_cluster_outbox_for_peer(&pid).await;
                     });
                 }
-                self.gateway_broadcast("cluster.updated", json!({ "cluster": status }));
+                self.broadcast_update("cluster.updated", json!({ "cluster": status }));
                 Ok(json!({
                     "ok": true,
                     "accepted": true,

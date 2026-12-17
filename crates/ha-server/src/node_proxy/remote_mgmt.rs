@@ -1,6 +1,5 @@
 use super::http_proxy::proxy_http_client;
 use crate::AppState;
-use ha_runtime::OrchestrationGateway;
 use axum::extract::{Path as AxumPath, State};
 use axum::http::StatusCode;
 use axum::response::{IntoResponse, Response};

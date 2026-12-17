@@ -61,9 +61,9 @@ pub(super) fn op_policy_manage(ctx: &KernelToolCtx<'_>) -> Result<String, String
         }));
     }
 
-    let plan = crate::subjects::s1_governance::adjudicate_policy_mutation(
+    let plan = { use pipeline_runtime::ontology::CompositeChip; ha_operators::subjects::s1_governance::s1_policy_governance().run(&ha_operators::subjects::s1_governance::DEFAULT_S1_POLICY_GOVERNANCE_TABLE, 
         ha_types::PolicyMutationRequest::new(actor_role, actor_pid, requested_scope, target_pid, action),
-    )?;
+    ) }?;
     let plan_pid = plan.target_project.as_ref().map(|p| p.as_str());
 
     match plan.action {
@@ -675,7 +675,7 @@ pub(super) fn op_workspace_create(ctx: KernelToolCtx<'_>) -> BoxToolFuture<'_> {
                 (false, false, false)
             };
 
-        let admitted = crate::subjects::s1_governance::admit_workspace_create(
+        let admitted = { use pipeline_runtime::ontology::CompositeChip; ha_operators::subjects::s1_governance::s1_workspace_create().run(&ha_operators::subjects::s1_governance::DEFAULT_S1_WORKSPACE_CREATE_POLICY_TABLE, 
             ha_types::WorkspaceCreateRequest {
                 can_manage_global_workspace,
                 ceo_agent_key: ha_types::DEFAULT_CEO_AGENT_KEY.to_string(),
@@ -690,7 +690,7 @@ pub(super) fn op_workspace_create(ctx: KernelToolCtx<'_>) -> BoxToolFuture<'_> {
                 path_exists,
                 path_is_dir,
             },
-        )?;
+        ) }?;
 
         if admitted.need_mkdir_local {
             std::fs::create_dir_all(std::path::Path::new(&admitted.raw_cwd)).map_err(|e| {

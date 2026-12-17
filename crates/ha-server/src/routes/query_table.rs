@@ -6,7 +6,6 @@
 
 use super::api::compact_projected_task;
 use crate::AppState;
-use ha_runtime::OrchestrationGateway;
 use axum::extract::{Path as AxumPath, Query, State};
 use axum::response::{IntoResponse, Response};
 use axum::Json;

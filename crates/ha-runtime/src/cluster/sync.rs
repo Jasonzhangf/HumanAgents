@@ -214,7 +214,7 @@ impl KernelRuntime {
         })?;
 
         self.try_persist_cluster_state()?;
-        self.gateway_broadcast("cluster.updated", json!({ "cluster": self.cluster_status() }));
+        self.broadcast_update("cluster.updated", json!({ "cluster": self.cluster_status() }));
 
         if tokio::runtime::Handle::try_current().is_ok() {
             let rt = Arc::clone(self);
@@ -277,7 +277,7 @@ impl KernelRuntime {
                 })
                 .map_err(KernelError::Invalid)?;
             self.try_persist_cluster_state()?;
-            self.gateway_broadcast("cluster.updated", json!({ "cluster": self.cluster_status() }));
+            self.broadcast_update("cluster.updated", json!({ "cluster": self.cluster_status() }));
             Ok(json!({
                 "ok": true,
                 "accepted": newly_accepted,
@@ -334,7 +334,7 @@ impl KernelRuntime {
             Ok(report)
         })?;
         self.try_persist_cluster_state()?;
-        self.gateway_broadcast("cluster.updated", json!({ "cluster": self.cluster_status() }));
+        self.broadcast_update("cluster.updated", json!({ "cluster": self.cluster_status() }));
 
         if tokio::runtime::Handle::try_current().is_ok() {
             let rt = Arc::clone(self);
@@ -509,7 +509,7 @@ impl KernelRuntime {
                     self.drain_queue();
                 }
                 if notify_ceo_chat_and_comm {
-                    self.gateway_append_chat(
+                    self.append_chat(
                         "system",
                         &report_msg,
                         Some(ha_types::DEFAULT_CEO_AGENT_KEY),
@@ -523,7 +523,7 @@ impl KernelRuntime {
                         &report_msg,
                     )?;
                 }
-                self.gateway_broadcast(
+                self.broadcast_update(
                     "cluster.updated",
                     json!({ "cluster": self.cluster_status() }),
                 );
@@ -660,7 +660,7 @@ impl KernelRuntime {
                 existing_ceo_task_id,
                 ..
             } => {
-                self.gateway_broadcast(
+                self.broadcast_update(
                     "provider.error_reported",
                     json!({
                         "deduplicated": true,
@@ -687,7 +687,7 @@ impl KernelRuntime {
                 ..
             } => {
                 let _ = self.send_agent_comm(&from_sender, &agent_key, &title, &directive);
-                let created = self.gateway_create_task(
+                let created = self.create_task(
                     crate::TaskCreateInput {
                         title,
                         directive,
@@ -703,7 +703,7 @@ impl KernelRuntime {
                     true,
                     crate::CreateTrustLevel::Internal,
                 )?;
-                self.gateway_broadcast(
+                self.broadcast_update(
                     "provider.error_reported",
                     json!({
                         "deduplicated": false,

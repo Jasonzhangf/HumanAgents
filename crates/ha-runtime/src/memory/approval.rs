@@ -7,7 +7,7 @@ use ha_operators::memory_lifecycle_op::{
 use ha_operators::subjects::s8_memory_approval_plan::{
     build_completed_memory_review_advice_pure, build_daily_project_memory_audit_plan_pure,
     build_memory_proposal_entry_pure, compose_explicit_persona_and_user_prompt_pure,
-    compose_memory_context_prompt_pure, evaluate_memory_audit_trigger_mode,
+    evaluate_memory_audit_trigger_mode,
     fold_erp_friction_signals_pure, plan_complete_memory_independent_review_pure,
     plan_memory_independent_review_pure, plan_revise_pending_memory_pure,
     s8_memory_curation_activation_plan, s8_pending_memory_projection_plan,
@@ -509,38 +509,6 @@ impl KernelRuntime {
             raw_proactive.as_deref(),
         )
     }
-
-    pub fn build_memory_context_prompt(&self, project_id: Option<&str>) -> String {
-        let head_limit = DEFAULT_MEMORY_APPROVAL_POLICY_TABLE.core_memory_head_bytes;
-        let global_idx = self.global_memory_index_path();
-        let global_rendered = std::fs::read_to_string(&global_idx)
-            .ok()
-            .and_then(|raw| {
-                format_two_tier_memory_doc(&raw, &global_idx, "全局核心记忆 (memory.md)", head_limit)
-            });
-        let project_rendered = project_id
-            .filter(|s| !s.trim().is_empty() && *s != DEFAULT_GLOBAL_PROJECT_ID)
-            .and_then(|pid| {
-                let proj_doc =
-                    self.memory_target_file(&MemoryTargetScope::ProjectMemory, Some(pid));
-                std::fs::read_to_string(&proj_doc).ok().and_then(|raw| {
-                    format_two_tier_memory_doc(
-                        &raw,
-                        &proj_doc,
-                        &format!("项目核心记忆 ({pid})"),
-                        head_limit,
-                    )
-                })
-            });
-        let memories = self.list_active_memories(project_id);
-        compose_memory_context_prompt_pure(
-            &DEFAULT_MEMORY_APPROVAL_POLICY_TABLE,
-            global_rendered,
-            project_rendered,
-            &memories,
-        )
-    }
-
     pub fn list_pending_memories(&self) -> Vec<Value> {
         let active = self.list_active_memories(None);
         let out = {

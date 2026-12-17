@@ -68,6 +68,16 @@ pub(crate) fn apply_design_transition(
             },
         )
         .map_err(KernelError::Invalid)?;
+    commit_admitted_design_transition(rt, session, &admitted, status_message);
+    Ok(admitted)
+}
+
+pub(crate) fn commit_admitted_design_transition(
+    rt: &KernelRuntime,
+    session: &mut DesignSession,
+    admitted: &AdmittedDesignTransition,
+    status_message: String,
+) {
     session.status = admitted.to;
     if admitted.clears_active_holder {
         session.active_ticket_holder_id = None;
@@ -76,19 +86,5 @@ pub(crate) fn apply_design_transition(
     session.status_message = Some(status_message);
     session.updated_at = chrono::Utc::now().to_rfc3339();
     rt.persist_and_broadcast_design(&admitted.session, session, admitted.event_type);
-    Ok(admitted)
 }
 
-/// Authoritative S8 runtime design session transition entrypoint, delegating `designs/`
-/// persistence and SSE broadcast to `design.rs`.
-pub fn transition_design_via_chip(
-    rt: &KernelRuntime,
-    design_id: &str,
-    op: DesignOp,
-    has_draft: bool,
-    status_message: String,
-) -> Result<(DesignSession, AdmittedDesignTransition), KernelError> {
-    let mut session = rt.get_design_session(design_id)?;
-    let admitted = apply_design_transition(rt, &mut session, op, has_draft, status_message)?;
-    Ok((session, admitted))
-}

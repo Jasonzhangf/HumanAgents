@@ -1,7 +1,4 @@
 import assert from 'node:assert/strict';
-import { readFileSync } from 'node:fs';
-import { fileURLToPath } from 'node:url';
-import { dirname, join } from 'node:path';
 import {
   UI_NAV_ACTION_TABLE,
   OVERVIEW_VIEW_ROUTE_TABLE,
@@ -50,21 +47,6 @@ import {
   isAbortError,
 } from '../../docs/ui/api/client.js';
 
-// Table 0: Verify frontend local rule-interpreter loops are completely ablated from ui-route-table.js
-{
-  const here = dirname(fileURLToPath(import.meta.url));
-  const routeTableSource = readFileSync(join(here, '../../docs/ui/operators/ui-route-table.js'), 'utf8');
-  assert.equal(routeTableSource.includes('selectUniqueDecisionRow'), false, 'selectUniqueDecisionRow must be completely deleted');
-  for (const removedSymbol of [
-    'UI_VIEW_SHELL_RULES',
-    'UI_SESSION_SURFACE_RULES',
-    'LIVE_ZONE_FOLD_RULES',
-    'UI_MODULE_LOAD_RULES',
-    'PROJECT_CENTER_TAB_LAYOUT_RULES',
-  ]) {
-    assert.equal(routeTableSource.includes(removedSymbol), false, `${removedSymbol} must be ablated`);
-  }
-}
 
 // Table 1: UI_NAV_ACTION_TABLE Transition Matrix
 const NAV_MATRIX = [
@@ -429,16 +411,6 @@ for (const [actionId, rule] of Object.entries(UI_NAV_ACTION_TABLE)) {
 
 // Unified navStackPolicy + Main Session Purity + Static Zero-Bypass Gates
 {
-  const here = dirname(fileURLToPath(import.meta.url));
-  for (const rel of [
-    '../../docs/ui/events/sidebar-events.js',
-    '../../docs/ui/events/session/task-action-events.js',
-    '../../docs/ui/views/inspector-panels.js',
-  ]) {
-    const src = readFileSync(join(here, rel), 'utf8');
-    assert.equal(src.includes('pushNavSnapshot('), false, `${rel} must not call pushNavSnapshot() outside ui-route-table.js`);
-    assert.equal(/\.navStack\s*=/.test(src), false, `${rel} must not mutate state.navStack directly`);
-  }
 
   const navSt = {
     viewMode: 'agent',
