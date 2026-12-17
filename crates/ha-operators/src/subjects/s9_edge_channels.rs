@@ -34,21 +34,27 @@ pub struct QqbotInboundAttachmentMeta {
     pub size: u64,
 }
 
-/// Raw request entering `S9_QQBOT_INBOUND`.
+/// Cold routing views, attachments, quote metadata, and policy injected into `s9_qqbot_inbound`.
 #[derive(Debug, Clone)]
-pub struct QqbotInboundRequest {
-    pub channel: String,
-    pub batch_id: Option<String>,
-    pub sender_id: String,
-    pub text: String,
-    pub attachments: Vec<QqbotInboundAttachmentMeta>,
-    pub failed_attachments: Vec<QqbotFailedAttachment>,
+pub struct S9QqbotInboundContext<'a> {
+    pub policy: &'a S9QqbotInboundPolicyTable,
+    pub local_node_id: &'a str,
+    pub workspaces: &'a [QqWorkspaceRouteView],
+    pub peer_ids: &'a [String],
+    pub attachments: &'a [QqbotInboundAttachmentMeta],
+    pub failed_attachments: &'a [QqbotFailedAttachment],
     pub is_quote_reply: bool,
-    pub quoted_address: Option<String>,
-    pub quoted_text: Option<String>,
-    pub local_node_id: String,
-    pub workspaces: Vec<QqWorkspaceRouteView>,
-    pub peer_ids: Vec<String>,
+    pub quoted_address: Option<&'a str>,
+    pub quoted_text: Option<&'a str>,
+}
+
+/// Compact hot-port request (`<= 64B`) entering `S9_QQBOT_INBOUND`.
+#[derive(Debug, Clone, Copy)]
+pub struct QqbotInboundRequest<'a> {
+    pub channel: &'a str,
+    pub batch_id: Option<&'a str>,
+    pub sender_id: &'a str,
+    pub text: &'a str,
 }
 
 /// Port emitted after boundary validation of inbound identity, node scope, and non-empty payload.
@@ -56,14 +62,7 @@ pub struct QqbotInboundRequest {
 pub struct ValidatedQqbotInbound {
     pub inbound: EdgeInboundRef,
     pub text: String,
-    pub attachments: Vec<QqbotInboundAttachmentMeta>,
-    pub failed_attachments: Vec<QqbotFailedAttachment>,
-    pub is_quote_reply: bool,
-    pub quoted_address: Option<String>,
-    pub quoted_text: Option<String>,
     pub local_node_id: String,
-    pub workspaces: Vec<QqWorkspaceRouteView>,
-    pub peer_ids: Vec<String>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -127,33 +126,26 @@ pub const DEFAULT_S9_QQBOT_INBOUND_POLICY_TABLE: S9QqbotInboundPolicyTable =
 
 /// Step 1 (`s9_qqbot_inbound`): validates `EdgeInboundRef`, non-empty `local_node_id`,
 /// and ensures at least text, attachments, or failed-attachment notices exist.
-fn validate_qqbot_inbound_payload(
-    _policy: &S9QqbotInboundPolicyTable,
-    req: QqbotInboundRequest,
+fn validate_qqbot_inbound_payload<'a>(
+    ctx: &S9QqbotInboundContext<'a>,
+    req: QqbotInboundRequest<'a>,
 ) -> Result<ValidatedQqbotInbound, String> {
-    let inbound = EdgeInboundRef::new(&req.channel, &req.sender_id, req.batch_id.as_deref())?;
-    let local_node_id = req.local_node_id.trim();
+    let inbound = EdgeInboundRef::new(req.channel, req.sender_id, req.batch_id)?;
+    let local_node_id = ctx.local_node_id.trim();
     if local_node_id.is_empty() {
         return Err("localNodeId must not be empty".to_string());
     }
     if req.text.trim().is_empty()
-        && req.attachments.is_empty()
-        && req.failed_attachments.is_empty()
+        && ctx.attachments.is_empty()
+        && ctx.failed_attachments.is_empty()
     {
         return Err("qqbot inbound payload must contain text or attachments".to_string());
     }
 
     Ok(ValidatedQqbotInbound {
         inbound,
-        text: req.text,
-        attachments: req.attachments,
-        failed_attachments: req.failed_attachments,
-        is_quote_reply: req.is_quote_reply,
-        quoted_address: req.quoted_address,
-        quoted_text: req.quoted_text,
+        text: req.text.to_string(),
         local_node_id: local_node_id.to_string(),
-        workspaces: req.workspaces,
-        peer_ids: req.peer_ids,
     })
 }
 
@@ -165,17 +157,17 @@ fn to_slash_command(kind: QqSlashCommandKind) -> QqbotSlashCommand {
     }
 }
 
-fn assemble_local_qqbot_prompt(
+fn assemble_local_qqbot_prompt<'a>(
     sender_header: &str,
     body: &str,
-    validated: &ValidatedQqbotInbound,
+    ctx: &S9QqbotInboundContext<'a>,
     quoted_preview_max_chars: usize,
 ) -> Result<String, String> {
     let mut lines = vec![format!(
         "[QQBot 用户来信 · 等价用户输入通道 · 哪里入哪里出：必须使用 qqbot.send 原路回复，正文第一行必须写 {sender_header}]"
     )];
-    if validated.is_quote_reply {
-        if let Some(ref qt) = validated.quoted_text {
+    if ctx.is_quote_reply {
+        if let Some(qt) = ctx.quoted_text {
             if !qt.trim().is_empty() {
                 lines.push(format!(
                     "（引用消息：{}）",
@@ -190,13 +182,13 @@ fn assemble_local_qqbot_prompt(
     if !body.is_empty() {
         lines.push(body.to_string());
     }
-    for att in &validated.attachments {
+    for att in ctx.attachments {
         if !att.path.is_empty() {
             lines.push(format!("附件路径：{}", att.path));
         }
     }
-    if !validated.failed_attachments.is_empty() {
-        let serialized = serde_json::to_string(&validated.failed_attachments)
+    if !ctx.failed_attachments.is_empty() {
+        let serialized = serde_json::to_string(ctx.failed_attachments)
             .map_err(|e| format!("failed to serialize failedAttachments: {e}"))?;
         lines.push(format!("部分附件下载失败：{serialized}"));
     }
@@ -205,18 +197,19 @@ fn assemble_local_qqbot_prompt(
 
 /// Step 2 (`s9_qqbot_inbound`): resolves slash commands via `parse_qq_slash_command`, target
 /// addresses via `resolve_qqbot_route_pure`, and adjudicates dispatch via `QQBOT_INBOUND_DISPATCH_RULE_TABLE`.
-fn resolve_qqbot_inbound_route(
-    policy: &S9QqbotInboundPolicyTable,
+fn resolve_qqbot_inbound_route<'a>(
+    ctx: &S9QqbotInboundContext<'a>,
     validated: ValidatedQqbotInbound,
 ) -> Result<AdmittedQqbotInbound, String> {
+    let policy = ctx.policy;
     let slash_kind = parse_qq_slash_command(&validated.text);
     let resolved_route = if slash_kind.is_none() {
         Some(resolve_qqbot_route_pure(
             &validated.text,
-            validated.quoted_address.as_deref(),
+            ctx.quoted_address,
             &validated.local_node_id,
-            &validated.workspaces,
-            &validated.peer_ids,
+            ctx.workspaces,
+            ctx.peer_ids,
         ))
     } else {
         None
@@ -275,7 +268,7 @@ fn resolve_qqbot_inbound_route(
                 assemble_local_qqbot_prompt(
                     &sender_header,
                     &body,
-                    &validated,
+                    ctx,
                     policy.quoted_preview_max_chars,
                 )?;
             QqbotDispatchRoute::LocalChatDeliver {
@@ -307,8 +300,8 @@ fn resolve_qqbot_inbound_route(
 
 /// Single authoritative S9 QQ Bot inbound dispatch chip.
 #[compile_chips(typed)]
-pub fn s9_qqbot_inbound(
-) -> impl CompositeChip<S9QqbotInboundPolicyTable, QqbotInboundRequest, AdmittedQqbotInbound> {
+pub fn s9_qqbot_inbound<'a>(
+) -> impl CompositeChip<S9QqbotInboundContext<'a>, QqbotInboundRequest<'a>, AdmittedQqbotInbound> {
     StaticChain::bind_chips(
         "S9QqbotInbound",
         "qqbot_inbound_request",
@@ -628,20 +621,12 @@ mod tests {
         ]
     }
 
-    fn base_qq_req(text: &str) -> QqbotInboundRequest {
+    fn base_qq_req<'a>(text: &'a str) -> QqbotInboundRequest<'a> {
         QqbotInboundRequest {
-            channel: "qqbot".into(),
-            batch_id: Some("batch-1".into()),
-            sender_id: "qq-user-01".into(),
-            text: text.into(),
-            attachments: vec![],
-            failed_attachments: vec![],
-            is_quote_reply: false,
-            quoted_address: None,
-            quoted_text: None,
-            local_node_id: "mac-studio".into(),
-            workspaces: sample_workspaces(),
-            peer_ids: vec!["homewrt".into()],
+            channel: "qqbot",
+            batch_id: Some("batch-1"),
+            sender_id: "qq-user-01",
+            text,
         }
     }
 
@@ -715,8 +700,22 @@ mod tests {
 
     #[test]
     fn s9_qqbot_inbound_routes_slash_remote_local_and_rejects_invalid() {
+        let ws = sample_workspaces();
+        let peers = vec!["homewrt".to_string()];
+        let base_ctx = S9QqbotInboundContext {
+            policy: &DEFAULT_S9_QQBOT_INBOUND_POLICY_TABLE,
+            local_node_id: "mac-studio",
+            workspaces: &ws,
+            peer_ids: &peers,
+            attachments: &[],
+            failed_attachments: &[],
+            is_quote_reply: false,
+            quoted_address: None,
+            quoted_text: None,
+        };
+
         // 1. Slash command
-        let slash = s9_qqbot_inbound().run(&DEFAULT_S9_QQBOT_INBOUND_POLICY_TABLE, base_qq_req("/ls")).unwrap();
+        let slash = s9_qqbot_inbound().run(&base_ctx, base_qq_req("/ls")).unwrap();
         assert_eq!(
             slash.route,
             QqbotDispatchRoute::SlashCommand {
@@ -727,7 +726,7 @@ mod tests {
 
         // 2. Remote node forward
         let remote = s9_qqbot_inbound()
-            .run(&DEFAULT_S9_QQBOT_INBOUND_POLICY_TABLE, base_qq_req("[homewrt.net-patrol] check link"))
+            .run(&base_ctx, base_qq_req("[homewrt.net-patrol] check link"))
             .unwrap();
         assert_eq!(
             remote.route,
@@ -741,23 +740,27 @@ mod tests {
         );
 
         // 3. Local chat deliver (project + quote reply + attachment path)
-        let mut local_req = base_qq_req("continue");
-        local_req.is_quote_reply = true;
-        local_req.quoted_address = Some("humanagent".into());
-        local_req.quoted_text = Some("[humanagent] previous report".into());
-        local_req.attachments.push(QqbotInboundAttachmentMeta {
+        let local_atts = vec![QqbotInboundAttachmentMeta {
             path: "/tmp/qq/snap.png".into(),
             filename: "snap.png".into(),
             content_type: "image/png".into(),
             size: 1024,
-        });
-        local_req.failed_attachments.push(QqbotFailedAttachment {
+        }];
+        let local_failed = vec![QqbotFailedAttachment {
             ok: false,
             filename: "bad.png".into(),
             content_type: "image/png".into(),
             error: "HTTP_404".into(),
-        });
-        let local = s9_qqbot_inbound().run(&DEFAULT_S9_QQBOT_INBOUND_POLICY_TABLE, local_req).unwrap();
+        }];
+        let local_ctx = S9QqbotInboundContext {
+            attachments: &local_atts,
+            failed_attachments: &local_failed,
+            is_quote_reply: true,
+            quoted_address: Some("humanagent"),
+            quoted_text: Some("[humanagent] previous report"),
+            ..base_ctx.clone()
+        };
+        let local = s9_qqbot_inbound().run(&local_ctx, base_qq_req("continue")).unwrap();
         match local.route {
             QqbotDispatchRoute::LocalChatDeliver {
                 agent_key,
@@ -783,7 +786,7 @@ mod tests {
         }
 
         // 4. Default CEO when no bracket/quote
-        let ceo = s9_qqbot_inbound().run(&DEFAULT_S9_QQBOT_INBOUND_POLICY_TABLE, base_qq_req("hello ceo")).unwrap();
+        let ceo = s9_qqbot_inbound().run(&base_ctx, base_qq_req("hello ceo")).unwrap();
         match ceo.route {
             QqbotDispatchRoute::LocalChatDeliver { agent_key, .. } => {
                 assert_eq!(agent_key, DEFAULT_CEO_AGENT_KEY);
@@ -793,7 +796,7 @@ mod tests {
 
         // 5. RejectInvalid for unknown explicit target
         let not_found = s9_qqbot_inbound()
-            .run(&DEFAULT_S9_QQBOT_INBOUND_POLICY_TABLE, base_qq_req("[unknown.proj] hello"))
+            .run(&base_ctx, base_qq_req("[unknown.proj] hello"))
             .unwrap();
         assert!(matches!(
             not_found.route,
@@ -802,11 +805,11 @@ mod tests {
 
         // 6. Invalid boundary payloads fail closed before ResolveQqbotInboundRoute
         let empty_payload = base_qq_req("   ");
-        assert!(s9_qqbot_inbound().run(&DEFAULT_S9_QQBOT_INBOUND_POLICY_TABLE, empty_payload).is_err());
+        assert!(s9_qqbot_inbound().run(&base_ctx, empty_payload).is_err());
 
         let mut blank_sender = base_qq_req("hello");
-        blank_sender.sender_id = "  ".into();
-        assert!(s9_qqbot_inbound().run(&DEFAULT_S9_QQBOT_INBOUND_POLICY_TABLE, blank_sender).is_err());
+        blank_sender.sender_id = "  ";
+        assert!(s9_qqbot_inbound().run(&base_ctx, blank_sender).is_err());
     }
 
     #[test]

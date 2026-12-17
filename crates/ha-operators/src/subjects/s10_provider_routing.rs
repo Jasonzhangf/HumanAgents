@@ -301,9 +301,9 @@ fn lookup_pool_spec<'a>(
 
 /// Step 1 (`s10_provider_select`): validates mode-specific inputs, resolves `role_key`,
 /// and normalizes request fields.
-fn validate_provider_select_input(
+fn validate_provider_select_input<'a>(
     ctx: &ProviderRoutingContext,
-    req: ProviderSelectRequest,
+    req: ProviderSelectRequest<'a>,
 ) -> Result<ValidatedProviderSelect, String> {
     let (role_key, is_subagent, snap_provider_id, snap_model_override) = match req.mode {
         ProviderSelectMode::TaskTurn => {
@@ -314,12 +314,12 @@ fn validate_provider_select_input(
             (
                 rk,
                 req.is_subagent,
-                clean_opt(req.task_provider_id.as_deref()),
-                clean_opt(req.task_model_override.as_deref()),
+                clean_opt(req.provider_id),
+                clean_opt(req.model_override),
             )
         }
         ProviderSelectMode::Intake => {
-            let agent_key = clean_opt(req.agent_key.as_deref())
+            let agent_key = clean_opt(req.agent_key)
                 .ok_or_else(|| "agentKey must not be empty for Intake selection".to_string())?;
             let rk = if ConsoleAgentRole::from_agent_key(&agent_key) == ConsoleAgentRole::Ceo {
                 "ceo"
@@ -330,22 +330,21 @@ fn validate_provider_select_input(
         }
         ProviderSelectMode::DefaultPoolOnly => ("default".to_string(), false, None, None),
         ProviderSelectMode::ExplicitCandidate | ProviderSelectMode::RoutingValidation => {
-            let pid = clean_opt(req.explicit_provider_id.as_deref())
+            let pid = clean_opt(req.provider_id)
                 .ok_or_else(|| "providerId must not be empty".to_string())?;
             let rk = clean_opt(ctx.task_role_key.as_deref())
-                .or_else(|| clean_opt(req.agent_key.as_deref()))
+                .or_else(|| clean_opt(req.agent_key))
                 .unwrap_or_else(|| "explicit".to_string());
             (
                 rk,
                 false,
                 Some(pid),
-                clean_opt(req.explicit_model_override.as_deref()),
+                clean_opt(req.model_override),
             )
         }
     };
 
     let role_key = ValidatedProviderSelect::validate_role_key(&role_key)?;
-    let provider_mode = clean_opt(Some(&req.provider_mode)).unwrap_or_else(|| "rcc".to_string());
 
     Ok(ValidatedProviderSelect {
         mode: req.mode,
@@ -353,10 +352,6 @@ fn validate_provider_select_input(
         is_subagent,
         snap_provider_id,
         snap_model_override,
-        default_provider_id: clean_opt(req.default_provider_id.as_deref()),
-        default_model_id: clean_opt(req.default_model_id.as_deref()),
-        default_endpoint: req.default_endpoint,
-        provider_mode,
         allow_default_fallback: req.allow_default_fallback,
         require_enabled: req.require_enabled,
         require_auth_and_circuit: req.require_auth_and_circuit,
@@ -364,13 +359,15 @@ fn validate_provider_select_input(
 }
 
 fn build_admitted_for_pool_spec(
+    ctx: &ProviderRoutingContext,
     validated: &ValidatedProviderSelect,
     spec: &ProviderCandidateSpec,
     chosen_model: Option<String>,
     role_cfg: Option<&SubagentDefaultConfig>,
 ) -> Result<AdmittedProviderSelect, String> {
+    let provider_mode = ctx.effective_provider_mode();
     let transport_mode = resolve_provider_transport_mode(&spec.kind);
-    let routable = is_candidate_auth_and_probe_routable(spec, &validated.provider_mode);
+    let routable = is_candidate_auth_and_probe_routable(spec, provider_mode);
 
     if validated.mode == ProviderSelectMode::RoutingValidation {
         let canon = canonical_provider_id(&spec.id);
@@ -404,7 +401,7 @@ fn build_admitted_for_pool_spec(
             }
             ProviderTransportMode::HttpEndpoint => resolve_wire_protocol(
                 spec.protocol.as_deref(),
-                validated.default_endpoint.protocol,
+                ctx.default_protocol(),
             ),
         };
         return Ok(AdmittedProviderSelect {
@@ -539,17 +536,17 @@ fn build_admitted_for_pool_spec(
         ProviderTransportMode::HttpEndpoint => {
             let wire_protocol = resolve_wire_protocol(
                 spec.protocol.as_deref(),
-                validated.default_endpoint.protocol,
+                ctx.default_protocol(),
             );
             let base_url = clean_opt(spec.base_url.as_deref())
-                .unwrap_or_else(|| validated.default_endpoint.base_url.clone());
-            if base_url.trim().is_empty() && validated.provider_mode != "fake" {
+                .unwrap_or_else(|| ctx.default_base_url().to_string());
+            if base_url.trim().is_empty() && provider_mode != "fake" {
                 return Err(format!(
                     "Provider '{}' 未配置有效 baseUrl，请在系统设置中填写地址并通过 Probe 检测。",
                     spec.id
                 ));
             }
-            let model = primary_model.unwrap_or_else(|| validated.default_endpoint.model.clone());
+            let model = primary_model.unwrap_or_else(|| ctx.default_model().to_string());
             Ok(AdmittedProviderSelect {
                 mode: validated.mode,
                 role_key: validated.role_key.clone(),
@@ -572,11 +569,9 @@ fn build_admitted_for_pool_spec(
 
 fn select_default_pool_spec<'a>(
     ctx: &'a ProviderRoutingContext,
-    validated: &ValidatedProviderSelect,
+    _validated: &ValidatedProviderSelect,
 ) -> Result<Option<&'a ProviderCandidateSpec>, String> {
-    let configured_default = validated
-        .default_provider_id
-        .as_deref()
+    let configured_default = ctx.clean_default_provider_id()
         .map(canonical_provider_id);
     let facts: Vec<DefaultProviderCandidateFact> = ctx
         .pool
@@ -586,7 +581,7 @@ fn select_default_pool_spec<'a>(
             kind: spec.kind.clone(),
             is_configured_default: configured_default == Some(spec.id.as_str())
                 || configured_default == Some(canonical_provider_id(&spec.id)),
-            routable: is_candidate_auth_and_probe_routable(spec, &validated.provider_mode),
+            routable: is_candidate_auth_and_probe_routable(spec, ctx.effective_provider_mode()),
         })
         .collect();
     let selected_id = select_default_provider(&facts).map_err(str::to_string)?;
@@ -594,12 +589,13 @@ fn select_default_pool_spec<'a>(
 }
 
 fn admit_default_endpoint_fallback(
+    ctx: &ProviderRoutingContext,
     validated: &ValidatedProviderSelect,
     selected_provider_id: String,
     static_config_lookup_id: Option<String>,
 ) -> AdmittedProviderSelect {
     let (fallback_pid, fallback_kind) =
-        fallback_provider_meta_for_protocol(validated.default_endpoint.protocol);
+        fallback_provider_meta_for_protocol(ctx.default_protocol());
     let pid = if selected_provider_id.trim().is_empty() {
         fallback_pid.to_string()
     } else {
@@ -616,10 +612,10 @@ fn admit_default_endpoint_fallback(
         source,
         selected_provider_id: pid,
         transport_mode: resolve_provider_transport_mode(fallback_kind),
-        wire_protocol: validated.default_endpoint.protocol,
-        selected_model: Some(validated.default_endpoint.model.clone()),
-        effective_effort: validated.default_endpoint.reasoning_effort.clone(),
-        resolved_base_url: Some(validated.default_endpoint.base_url.clone()),
+        wire_protocol: ctx.default_protocol(),
+        selected_model: Some(ctx.default_model().to_string()),
+        effective_effort: ctx.default_reasoning_effort(),
+        resolved_base_url: Some(ctx.default_base_url().to_string()),
         requires_oauth_token: false,
         auth_and_probe_routable: true,
         static_config_lookup_id,
@@ -647,7 +643,7 @@ fn resolve_provider_endpoint_plan(
                 .ok_or_else(|| "no routable default provider in pool".to_string())?;
             let model = clean_opt(spec.model.as_deref())
                 .or_else(|| spec.models.first().cloned());
-            build_admitted_for_pool_spec(&validated, spec, model, role_cfg.as_ref())
+            build_admitted_for_pool_spec(ctx, &validated, spec, model, role_cfg.as_ref())
         }
         ProviderSelectMode::ExplicitCandidate | ProviderSelectMode::RoutingValidation => {
             let pid = validated
@@ -668,11 +664,11 @@ fn resolve_provider_endpoint_plan(
                 validated.snap_model_override.as_deref(),
                 role_model.as_deref(),
                 role_provider.as_deref(),
-                validated.default_provider_id.as_deref(),
-                validated.default_model_id.as_deref(),
+                ctx.clean_default_provider_id(),
+                ctx.clean_default_model_id(),
                 Some(pid),
             );
-            build_admitted_for_pool_spec(&validated, spec, chosen_model, role_cfg.as_ref())
+            build_admitted_for_pool_spec(ctx, &validated, spec, chosen_model, role_cfg.as_ref())
         }
         ProviderSelectMode::Intake => {
             let priority_rule = appsdk_table_engine::find_rule(PROVIDER_SELECT_PRIORITY_TABLE, |r| {
@@ -684,7 +680,7 @@ fn resolve_provider_endpoint_plan(
 
             let effective_pid = role_provider
                 .as_deref()
-                .or(validated.default_provider_id.as_deref());
+                .or(ctx.clean_default_provider_id());
             let candidate_with_model = effective_pid
                 .and_then(|pid| lookup_pool_spec(&ctx.pool, pid))
                 .map(|spec| {
@@ -694,8 +690,8 @@ fn resolve_provider_endpoint_plan(
                         None,
                         role_model.as_deref(),
                         role_provider.as_deref(),
-                        validated.default_provider_id.as_deref(),
-                        validated.default_model_id.as_deref(),
+                        ctx.clean_default_provider_id(),
+                        ctx.clean_default_model_id(),
                         None,
                     );
                     (spec, chosen)
@@ -710,6 +706,7 @@ fn resolve_provider_endpoint_plan(
 
             if let Some((spec, chosen_model)) = candidate_with_model {
                 match build_admitted_for_pool_spec(
+                    ctx,
                     &validated,
                     spec,
                     chosen_model,
@@ -736,14 +733,13 @@ fn resolve_provider_endpoint_plan(
                 }
             }
 
-            if validated.provider_mode == "fake"
-                || !validated.default_endpoint.base_url.trim().is_empty()
+            if ctx.effective_provider_mode() == "fake"
+                || !ctx.default_base_url().trim().is_empty()
             {
-                let fallback_pid = validated
-                    .default_provider_id
-                    .clone()
+                let fallback_pid = ctx.clean_default_provider_id().map(ToString::to_string)
                     .unwrap_or_else(|| "default".to_string());
                 return Ok(admit_default_endpoint_fallback(
+                    ctx,
                     &validated,
                     fallback_pid,
                     None,
@@ -770,7 +766,7 @@ fn resolve_provider_endpoint_plan(
                     .or(role_provider.as_deref()),
                 ProviderPrimarySource::RoleOnly => role_provider.as_deref(),
             }
-            .or(validated.default_provider_id.as_deref());
+            .or(ctx.clean_default_provider_id());
 
             if let Some(spec) = effective_pid.and_then(|pid| lookup_pool_spec(&ctx.pool, pid))
             {
@@ -780,11 +776,12 @@ fn resolve_provider_endpoint_plan(
                     validated.snap_model_override.as_deref(),
                     role_model.as_deref(),
                     role_provider.as_deref(),
-                    validated.default_provider_id.as_deref(),
-                    validated.default_model_id.as_deref(),
+                    ctx.clean_default_provider_id(),
+                    ctx.clean_default_model_id(),
                     validated.snap_provider_id.as_deref(),
                 );
                 return build_admitted_for_pool_spec(
+                    ctx,
                     &validated,
                     spec,
                     chosen_model,
@@ -792,8 +789,8 @@ fn resolve_provider_endpoint_plan(
                 );
             }
 
-            if validated.provider_mode != "fake"
-                && validated.default_endpoint.base_url.trim().is_empty()
+            if ctx.effective_provider_mode() != "fake"
+                && ctx.default_base_url().trim().is_empty()
             {
                 return Err(
                     "未配置全局默认 Provider，请在系统设置中配置全局默认 Provider。".to_string()
@@ -808,12 +805,13 @@ fn resolve_provider_endpoint_plan(
                     .cloned()
             });
             let (fallback_pid, _) =
-                fallback_provider_meta_for_protocol(validated.default_endpoint.protocol);
+                fallback_provider_meta_for_protocol(ctx.default_protocol());
             let selected_pid = effective_pid
                 .map(canonical_provider_id)
                 .map(ToString::to_string)
                 .unwrap_or_else(|| fallback_pid.to_string());
             Ok(admit_default_endpoint_fallback(
+                ctx,
                 &validated,
                 selected_pid,
                 static_lookup,
@@ -824,8 +822,8 @@ fn resolve_provider_endpoint_plan(
 
 /// Single authoritative S10 provider/model/protocol selection chip.
 #[compile_chips(typed)]
-pub fn s10_provider_select(
-) -> impl CompositeChip<ProviderRoutingContext, ProviderSelectRequest, AdmittedProviderSelect> {
+pub fn s10_provider_select<'a>(
+) -> impl CompositeChip<ProviderRoutingContext, ProviderSelectRequest<'a>, AdmittedProviderSelect> {
     StaticChain::bind_chips(
         "S10ProviderSelect",
         "provider_select_request",
@@ -856,9 +854,9 @@ pub fn s10_provider_select(
 
 /// Step 1 (`s10_provider_failover`): validates scope, resolves `role_key`, and enforces
 /// `design:` member isolation.
-fn validate_provider_failover_scope(
+fn validate_provider_failover_scope<'a>(
     ctx: &ProviderRoutingContext,
-    req: ProviderFailoverRequest,
+    req: ProviderFailoverRequest<'a>,
 ) -> Result<ValidatedProviderFailover, String> {
     let (role_key, design_member_blocked) = match req.mode {
         ProviderFailoverMode::TaskRoleFallback | ProviderFailoverMode::OrderedHealthyTaskChain => {
@@ -868,7 +866,7 @@ fn validate_provider_failover_scope(
             (rk, req.design_member_blocked)
         }
         ProviderFailoverMode::OrderedHealthyIntakeChain => {
-            let agent_key = clean_opt(req.agent_key.as_deref())
+            let agent_key = clean_opt(req.agent_key)
                 .ok_or_else(|| "agentKey must not be empty for intake failover".to_string())?;
             let rk = if ConsoleAgentRole::from_agent_key(&agent_key) == ConsoleAgentRole::Ceo {
                 "ceo"
@@ -879,15 +877,11 @@ fn validate_provider_failover_scope(
         }
     };
 
-    let provider_mode = clean_opt(Some(&req.provider_mode)).unwrap_or_else(|| "rcc".to_string());
     Ok(ValidatedProviderFailover {
         mode: req.mode,
         role_key,
         design_member_blocked,
-        exclude_providers: req.exclude_providers,
-        default_provider_id: clean_opt(req.default_provider_id.as_deref()),
-        default_model_id: clean_opt(req.default_model_id.as_deref()),
-        provider_mode,
+        exclude_providers: req.exclude_providers.to_vec(),
     })
 }
 
@@ -930,15 +924,15 @@ fn adjudicate_provider_failover_plan(
                     &tried,
                     &defaults_map,
                     &pool_map,
-                    validated.default_provider_id.as_deref(),
-                    validated.default_model_id.as_deref(),
+                    ctx.clean_default_provider_id(),
+                    ctx.clean_default_model_id(),
                 ) else {
                     break;
                 };
                 tried.insert(canonical_provider_id(&fb_provider).to_string());
                 let routable = lookup_pool_spec(&ctx.pool, &fb_provider)
                     .is_some_and(|spec| {
-                        is_candidate_auth_and_probe_routable(spec, &validated.provider_mode)
+                        is_candidate_auth_and_probe_routable(spec, ctx.effective_provider_mode())
                     });
                 list.push(ProviderFailoverCandidate {
                     provider_id: fb_provider,
@@ -968,8 +962,8 @@ fn adjudicate_provider_failover_plan(
                 &defaults_map,
                 &pool_map,
                 &ctx.global_fallback_providers,
-                validated.default_provider_id.as_deref(),
-                validated.default_model_id.as_deref(),
+                ctx.clean_default_provider_id(),
+                ctx.clean_default_model_id(),
                 &health_map,
                 SYNTHETIC_NOW_MS,
             );
@@ -978,7 +972,7 @@ fn adjudicate_provider_failover_plan(
                 .map(|(provider_id, model)| {
                     let routable = lookup_pool_spec(&ctx.pool, &provider_id)
                         .is_some_and(|spec| {
-                            is_candidate_auth_and_probe_routable(spec, &validated.provider_mode)
+                            is_candidate_auth_and_probe_routable(spec, ctx.effective_provider_mode())
                         });
                     ProviderFailoverCandidate {
                         provider_id,
@@ -1002,8 +996,8 @@ fn adjudicate_provider_failover_plan(
 
 /// Single authoritative S10 provider failover & probe-policy chip.
 #[compile_chips(typed)]
-pub fn s10_provider_failover(
-) -> impl CompositeChip<ProviderRoutingContext, ProviderFailoverRequest, AdmittedProviderFailover> {
+pub fn s10_provider_failover<'a>(
+) -> impl CompositeChip<ProviderRoutingContext, ProviderFailoverRequest<'a>, AdmittedProviderFailover> {
     StaticChain::bind_chips(
         "S10ProviderFailover",
         "provider_failover_request",
@@ -1649,20 +1643,18 @@ mod tests {
             }],
             pool: vec![codex.clone(), anth.clone(), agy.clone()],
             task_role_key: Some(role_routing_key_for_task(&review_snap).to_string()),
+            default_provider_id: Some("rcc-anthropic".into()),
+            default_model_id: Some("claude-sonnet-4".into()),
+            default_endpoint: Some(mk_default_endpoint()),
+            provider_mode: "rcc".into(),
             ..Default::default()
         };
         let req = ProviderSelectRequest {
             mode: ProviderSelectMode::TaskTurn,
             is_subagent: review_snap.subagent_role.is_some(),
-            task_provider_id: review_snap.provider_id.clone(),
-            task_model_override: review_snap.model_override.clone(),
+            provider_id: review_snap.provider_id.as_deref(),
+            model_override: review_snap.model_override.as_deref(),
             agent_key: None,
-            explicit_provider_id: None,
-            explicit_model_override: None,
-            default_provider_id: Some("rcc-anthropic".into()),
-            default_model_id: Some("claude-sonnet-4".into()),
-            default_endpoint: mk_default_endpoint(),
-            provider_mode: "rcc".into(),
             allow_default_fallback: false,
             require_enabled: true,
             require_auth_and_circuit: false,
@@ -1682,6 +1674,9 @@ mod tests {
         let agy_ctx = ProviderRoutingContext {
             pool: vec![agy],
             task_role_key: Some(role_routing_key_for_task(&worker_snap).to_string()),
+            default_provider_id: Some("agy-native".into()),
+            default_endpoint: Some(mk_default_endpoint()),
+            provider_mode: "rcc".into(),
             ..Default::default()
         };
         let agy_admitted = s10_provider_select()
@@ -1690,15 +1685,9 @@ mod tests {
                 ProviderSelectRequest {
                     mode: ProviderSelectMode::TaskTurn,
                     is_subagent: worker_snap.subagent_role.is_some(),
-                    task_provider_id: worker_snap.provider_id,
-                    task_model_override: worker_snap.model_override,
+                    provider_id: worker_snap.provider_id.as_deref(),
+                    model_override: worker_snap.model_override.as_deref(),
                     agent_key: None,
-                    explicit_provider_id: None,
-                    explicit_model_override: None,
-                    default_provider_id: Some("agy-native".into()),
-                    default_model_id: None,
-                    default_endpoint: mk_default_endpoint(),
-                    provider_mode: "rcc".into(),
                     allow_default_fallback: false,
                     require_enabled: true,
                     require_auth_and_circuit: false,
@@ -1715,6 +1704,8 @@ mod tests {
         // Anthropic wire protocol resolves cleanly.
         let anth_ctx = ProviderRoutingContext {
             pool: vec![anth],
+            default_endpoint: Some(mk_default_endpoint()),
+            provider_mode: "rcc".into(),
             ..Default::default()
         };
         let anth_admitted = s10_provider_select()
@@ -1723,15 +1714,9 @@ mod tests {
                 ProviderSelectRequest {
                     mode: ProviderSelectMode::ExplicitCandidate,
                     is_subagent: false,
-                    task_provider_id: None,
-                    task_model_override: None,
+                    provider_id: Some("rcc-anthropic"),
+                    model_override: None,
                     agent_key: None,
-                    explicit_provider_id: Some("rcc-anthropic".into()),
-                    explicit_model_override: None,
-                    default_provider_id: None,
-                    default_model_id: None,
-                    default_endpoint: mk_default_endpoint(),
-                    provider_mode: "rcc".into(),
                     allow_default_fallback: false,
                     require_enabled: true,
                     require_auth_and_circuit: true,
@@ -1754,6 +1739,8 @@ mod tests {
 
         let pool_ctx = ProviderRoutingContext {
             pool: vec![unauthed, disabled, rcc.clone()],
+            default_endpoint: Some(mk_default_endpoint()),
+            provider_mode: "rcc".into(),
             ..Default::default()
         };
 
@@ -1764,15 +1751,9 @@ mod tests {
                 ProviderSelectRequest {
                     mode: ProviderSelectMode::DefaultPoolOnly,
                     is_subagent: false,
-                    task_provider_id: None,
-                    task_model_override: None,
+                    provider_id: None,
+                    model_override: None,
                     agent_key: None,
-                    explicit_provider_id: None,
-                    explicit_model_override: None,
-                    default_provider_id: None,
-                    default_model_id: None,
-                    default_endpoint: mk_default_endpoint(),
-                    provider_mode: "rcc".into(),
                     allow_default_fallback: false,
                     require_enabled: true,
                     require_auth_and_circuit: true,
@@ -1788,15 +1769,9 @@ mod tests {
                 ProviderSelectRequest {
                     mode: ProviderSelectMode::RoutingValidation,
                     is_subagent: false,
-                    task_provider_id: None,
-                    task_model_override: None,
+                    provider_id: Some("codex-oauth"),
+                    model_override: None,
                     agent_key: None,
-                    explicit_provider_id: Some("codex-oauth".into()),
-                    explicit_model_override: None,
-                    default_provider_id: None,
-                    default_model_id: None,
-                    default_endpoint: mk_default_endpoint(),
-                    provider_mode: "rcc".into(),
                     allow_default_fallback: false,
                     require_enabled: true,
                     require_auth_and_circuit: false,
@@ -1807,6 +1782,8 @@ mod tests {
 
         let warn_ctx = ProviderRoutingContext {
             pool: vec![rcc],
+            default_endpoint: Some(mk_default_endpoint()),
+            provider_mode: "rcc".into(),
             ..Default::default()
         };
         let warn_ok = s10_provider_select()
@@ -1815,15 +1792,9 @@ mod tests {
                 ProviderSelectRequest {
                     mode: ProviderSelectMode::RoutingValidation,
                     is_subagent: false,
-                    task_provider_id: None,
-                    task_model_override: None,
+                    provider_id: Some("rcc-responses"),
+                    model_override: None,
                     agent_key: None,
-                    explicit_provider_id: Some("rcc-responses".into()),
-                    explicit_model_override: None,
-                    default_provider_id: None,
-                    default_model_id: None,
-                    default_endpoint: mk_default_endpoint(),
-                    provider_mode: "rcc".into(),
                     allow_default_fallback: false,
                     require_enabled: true,
                     require_auth_and_circuit: false,
@@ -1848,6 +1819,7 @@ mod tests {
         // CEO gets max_probes = 16 and SkipCandidateAndContinue.
         let mut ceo_snap = mk_task(None, Some("p1"));
         ceo_snap.agent_key = Some("global:ceo".into());
+        let excluded_p1 = vec!["p1".to_string()];
         let ceo_ctx = ProviderRoutingContext {
             role_defaults: vec![RoleRoutingSpec {
                 role_key: "ceo".into(),
@@ -1857,6 +1829,8 @@ mod tests {
             }],
             pool: vec![p1.clone(), p2.clone(), p3.clone()],
             task_role_key: Some(role_routing_key_for_task(&ceo_snap).to_string()),
+            default_provider_id: Some("p1".into()),
+            provider_mode: "rcc".into(),
             ..Default::default()
         };
         let ceo_fb = s10_provider_failover()
@@ -1866,10 +1840,7 @@ mod tests {
                     mode: ProviderFailoverMode::TaskRoleFallback,
                     design_member_blocked: ceo_snap.is_design_member(),
                     agent_key: None,
-                    exclude_providers: vec!["p1".into()],
-                    default_provider_id: Some("p1".into()),
-                    default_model_id: None,
-                    provider_mode: "rcc".into(),
+                    exclude_providers: &excluded_p1,
                 },
             )
             .unwrap();
@@ -1891,6 +1862,8 @@ mod tests {
             }],
             pool: vec![p1.clone(), p2.clone(), p3.clone()],
             task_role_key: Some(role_routing_key_for_task(&worker_snap).to_string()),
+            default_provider_id: Some("p1".into()),
+            provider_mode: "rcc".into(),
             ..Default::default()
         };
         let ordered = s10_provider_failover()
@@ -1900,10 +1873,7 @@ mod tests {
                     mode: ProviderFailoverMode::OrderedHealthyTaskChain,
                     design_member_blocked: worker_snap.is_design_member(),
                     agent_key: None,
-                    exclude_providers: vec!["p1".into()],
-                    default_provider_id: Some("p1".into()),
-                    default_model_id: None,
-                    provider_mode: "rcc".into(),
+                    exclude_providers: &excluded_p1,
                 },
             )
             .unwrap();
@@ -1934,10 +1904,7 @@ mod tests {
                     mode: ProviderFailoverMode::OrderedHealthyTaskChain,
                     design_member_blocked: design_snap.is_design_member(),
                     agent_key: None,
-                    exclude_providers: vec![],
-                    default_provider_id: None,
-                    default_model_id: None,
-                    provider_mode: "rcc".into(),
+                    exclude_providers: &[],
                 },
             )
             .unwrap();

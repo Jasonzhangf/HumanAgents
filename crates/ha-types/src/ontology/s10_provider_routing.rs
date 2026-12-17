@@ -81,49 +81,95 @@ pub struct RoleRoutingSpec {
     pub failover_strategy: Option<String>,
 }
 
-/// Cold read-only routing pool, role defaults, and precomputed task role key injected
-/// via `&ProviderRoutingContext` into `S10_PROVIDER_SELECT` and `S10_PROVIDER_FAILOVER`.
-#[derive(Debug, Clone, Default, PartialEq, Eq)]
+/// Cold read-only routing pool, role defaults, global defaults, and precomputed task role key
+/// injected via `&ProviderRoutingContext` into `S10_PROVIDER_SELECT` and `S10_PROVIDER_FAILOVER`.
+#[derive(Debug, Clone, Default, PartialEq)]
 pub struct ProviderRoutingContext {
     pub static_provider_ids: Vec<String>,
     pub global_fallback_providers: Vec<String>,
     pub role_defaults: Vec<RoleRoutingSpec>,
     pub pool: Vec<ProviderCandidateSpec>,
     pub task_role_key: Option<String>,
-}
-
-/// Raw request entering `S10_PROVIDER_SELECT`.
-#[derive(Debug, Clone, PartialEq)]
-pub struct ProviderSelectRequest {
-    pub mode: ProviderSelectMode,
-    pub is_subagent: bool,
-    pub task_provider_id: Option<String>,
-    pub task_model_override: Option<String>,
-    pub agent_key: Option<String>,
-    pub explicit_provider_id: Option<String>,
-    pub explicit_model_override: Option<String>,
     pub default_provider_id: Option<String>,
     pub default_model_id: Option<String>,
-    pub default_endpoint: ModelEndpointConfig,
+    pub default_endpoint: Option<ModelEndpointConfig>,
     pub provider_mode: String,
+}
+
+impl ProviderRoutingContext {
+    pub fn effective_provider_mode(&self) -> &str {
+        let trimmed = self.provider_mode.trim();
+        if trimmed.is_empty() {
+            "rcc"
+        } else {
+            trimmed
+        }
+    }
+
+    pub fn clean_default_provider_id(&self) -> Option<&str> {
+        self.default_provider_id
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+    }
+
+    pub fn clean_default_model_id(&self) -> Option<&str> {
+        self.default_model_id
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+    }
+
+    pub fn default_protocol(&self) -> ProviderProtocol {
+        self.default_endpoint
+            .as_ref()
+            .map(|e| e.protocol)
+            .unwrap_or(ProviderProtocol::Responses)
+    }
+
+    pub fn default_base_url(&self) -> &str {
+        self.default_endpoint
+            .as_ref()
+            .map(|e| e.base_url.as_str())
+            .unwrap_or("")
+    }
+
+    pub fn default_model(&self) -> &str {
+        self.default_endpoint
+            .as_ref()
+            .map(|e| e.model.as_str())
+            .unwrap_or("")
+    }
+
+    pub fn default_reasoning_effort(&self) -> Option<String> {
+        self.default_endpoint
+            .as_ref()
+            .and_then(|e| e.reasoning_effort.clone())
+    }
+}
+
+/// Compact hot-port request (`<= 64B`) entering `S10_PROVIDER_SELECT`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ProviderSelectRequest<'a> {
+    pub mode: ProviderSelectMode,
+    pub is_subagent: bool,
     pub allow_default_fallback: bool,
     pub require_enabled: bool,
     pub require_auth_and_circuit: bool,
+    pub provider_id: Option<&'a str>,
+    pub model_override: Option<&'a str>,
+    pub agent_key: Option<&'a str>,
 }
 
 /// Port emitted by `ValidateProviderSelectInput` after normalizing mode, role routing key,
 /// task/agent overrides, and boundary invariants.
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ValidatedProviderSelect {
     pub mode: ProviderSelectMode,
     pub role_key: String,
     pub is_subagent: bool,
     pub snap_provider_id: Option<String>,
     pub snap_model_override: Option<String>,
-    pub default_provider_id: Option<String>,
-    pub default_model_id: Option<String>,
-    pub default_endpoint: ModelEndpointConfig,
-    pub provider_mode: String,
     pub allow_default_fallback: bool,
     pub require_enabled: bool,
     pub require_auth_and_circuit: bool,
@@ -174,16 +220,13 @@ pub struct ProviderFailoverCandidate {
     pub auth_and_probe_routable: bool,
 }
 
-/// Raw request entering `S10_PROVIDER_FAILOVER`.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct ProviderFailoverRequest {
+/// Compact hot-port request (`<= 64B`) entering `S10_PROVIDER_FAILOVER`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ProviderFailoverRequest<'a> {
     pub mode: ProviderFailoverMode,
     pub design_member_blocked: bool,
-    pub agent_key: Option<String>,
-    pub exclude_providers: Vec<String>,
-    pub default_provider_id: Option<String>,
-    pub default_model_id: Option<String>,
-    pub provider_mode: String,
+    pub agent_key: Option<&'a str>,
+    pub exclude_providers: &'a [String],
 }
 
 /// Port emitted by `ValidateProviderFailoverScope` after validating target scope and role key.
@@ -193,9 +236,6 @@ pub struct ValidatedProviderFailover {
     pub role_key: String,
     pub design_member_blocked: bool,
     pub exclude_providers: Vec<String>,
-    pub default_provider_id: Option<String>,
-    pub default_model_id: Option<String>,
-    pub provider_mode: String,
 }
 
 /// Final admitted failover probe policy & ordered candidate list emitted by `S10_PROVIDER_FAILOVER`.
@@ -245,17 +285,13 @@ mod tests {
 
     #[test]
     fn hot_ports_are_compact_without_heavy_context_collections() {
-        let sel_req = std::mem::size_of::<ProviderSelectRequest>();
+        let sel_req = std::mem::size_of::<ProviderSelectRequest<'static>>();
         let sel_val = std::mem::size_of::<ValidatedProviderSelect>();
-        let fb_req = std::mem::size_of::<ProviderFailoverRequest>();
+        let fb_req = std::mem::size_of::<ProviderFailoverRequest<'static>>();
         let fb_val = std::mem::size_of::<ValidatedProviderFailover>();
-        let snap = std::mem::size_of::<crate::TaskSnapshot>();
-        println!(
-            "S10 sizes: ProviderSelectRequest={sel_req}, ValidatedProviderSelect={sel_val}, ProviderFailoverRequest={fb_req}, ValidatedProviderFailover={fb_val}, TaskSnapshot={snap}"
-        );
-        assert!(sel_req < snap);
-        assert!(sel_val < snap);
-        assert!(fb_req <= 128, "ProviderFailoverRequest={fb_req}");
-        assert!(fb_val <= 128, "ValidatedProviderFailover={fb_val}");
+        assert!(sel_req <= 64, "ProviderSelectRequest={sel_req}");
+        assert!(sel_val <= 128, "ValidatedProviderSelect={sel_val}");
+        assert!(fb_req <= 64, "ProviderFailoverRequest={fb_req}");
+        assert!(fb_val <= 64, "ValidatedProviderFailover={fb_val}");
     }
 }

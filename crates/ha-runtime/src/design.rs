@@ -352,8 +352,8 @@ impl KernelRuntime {
 
     pub fn delete_design_session(&self, design_id: &str) -> Result<(), KernelError> {
         if let Ok(sess) = self.get_design_session(design_id) {
-            if crate::subjects::s8_knowledge_design::admit_design_transition(
-                &sess,
+            if ha_operators::fsm::evaluate_design_transition(
+                sess.status,
                 ha_operators::fsm::DesignOp::Delete,
                 false,
             )

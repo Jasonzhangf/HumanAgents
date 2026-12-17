@@ -383,18 +383,24 @@ pub fn s3_ticket_dispatch(
 // S3 Settlement (`ticket.resolve` / `ticket.reject` / `system:reconcile`)
 // ---------------------------------------------------------------------------
 
-/// Raw request entering S3 Ticket settlement adjudication.
+/// Cold pre-collected runtime facts injected into `s3_ticket_settlement` via `&TicketSettlementContext`.
 #[derive(Debug, Clone)]
-pub struct TicketSettlementRequest {
-    pub actor: String,
-    pub rejected: bool,
-    pub resolution: String,
-    pub remote_report_idempotency_key: Option<String>,
+pub struct TicketSettlementContext<'a> {
+    pub ticket: &'a TicketRecord,
     pub delivery_outcome: Result<DeliveryOutcome, String>,
     pub acceptance_verdict: Option<EngineeringDeliveryAcceptanceVerdict>,
     pub has_other_active_ticket: bool,
     pub has_unclosed_live_tasks: bool,
     pub has_unresolved_linked_bug: bool,
+}
+
+/// Compact hot-port request (`<= 64B`) entering S3 Ticket settlement adjudication.
+#[derive(Debug, Clone, Copy)]
+pub struct TicketSettlementRequest<'a> {
+    pub actor: &'a str,
+    pub rejected: bool,
+    pub resolution: &'a str,
+    pub remote_report_idempotency_key: Option<&'a str>,
 }
 
 #[derive(Debug, Clone)]
@@ -403,11 +409,6 @@ pub struct ValidatedTicketSettlementRequest {
     pub actor: String,
     pub rejected: bool,
     pub resolution: String,
-    pub delivery_outcome: Result<DeliveryOutcome, String>,
-    pub acceptance_verdict: Option<EngineeringDeliveryAcceptanceVerdict>,
-    pub has_other_active_ticket: bool,
-    pub has_unclosed_live_tasks: bool,
-    pub has_unresolved_linked_bug: bool,
 }
 
 #[derive(Debug, Clone)]
@@ -417,15 +418,14 @@ pub struct VerifiedTicketSettlementAcceptance {
     pub resolution: String,
     pub delivery_outcome: DeliveryOutcome,
     pub has_valid_ok_review: bool,
-    pub has_other_active_ticket: bool,
-    pub has_unclosed_live_tasks: bool,
 }
 
 /// Settlement step 1: validates summary/resolution, remote idempotency key, and parses `TicketCommitmentRef`.
-fn validate_settlement_request(
-    ticket: &TicketRecord,
-    req: TicketSettlementRequest,
+fn validate_settlement_request<'a>(
+    ctx: &TicketSettlementContext<'a>,
+    req: TicketSettlementRequest<'a>,
 ) -> Result<ValidatedTicketSettlementRequest, String> {
+    let ticket = ctx.ticket;
     let project = ProjectScopeId::parse(&ticket.project_id)?;
     let ticket_ref = TicketCommitmentRef::new(&ticket.ticket_id, project)?;
     let resolution = req.resolution.trim().to_string();
@@ -435,29 +435,25 @@ fn validate_settlement_request(
             "交还 Ticket 必须携带非空 summary / resolution 字段，严禁空摘要结案。",
         ));
     }
-    if let Some(ref key) = req.remote_report_idempotency_key {
+    if let Some(key) = req.remote_report_idempotency_key {
         if key.trim().is_empty() {
             return Err("remote Ticket report requires a non-empty idempotency key".to_string());
         }
     }
     Ok(ValidatedTicketSettlementRequest {
         ticket_ref,
-        actor: req.actor,
+        actor: req.actor.to_string(),
         rejected: req.rejected,
         resolution,
-        delivery_outcome: req.delivery_outcome,
-        acceptance_verdict: req.acceptance_verdict,
-        has_other_active_ticket: req.has_other_active_ticket,
-        has_unclosed_live_tasks: req.has_unclosed_live_tasks,
-        has_unresolved_linked_bug: req.has_unresolved_linked_bug,
     })
 }
 
 /// Settlement step 2: verifies delivery acceptance (`resolve` vs `reject`) and Bug-Ticket conservation.
-fn verify_delivery_acceptance(
-    ticket: &TicketRecord,
+fn verify_delivery_acceptance<'a>(
+    ctx: &TicketSettlementContext<'a>,
     req: ValidatedTicketSettlementRequest,
 ) -> Result<VerifiedTicketSettlementAcceptance, String> {
+    let ticket = ctx.ticket;
     if req.rejected {
         return Ok(VerifiedTicketSettlementAcceptance {
             ticket_ref: req.ticket_ref,
@@ -465,15 +461,13 @@ fn verify_delivery_acceptance(
             resolution: req.resolution,
             delivery_outcome: DeliveryOutcome::Rejected,
             has_valid_ok_review: false,
-            has_other_active_ticket: req.has_other_active_ticket,
-            has_unclosed_live_tasks: req.has_unclosed_live_tasks,
         });
     }
 
-    match req.acceptance_verdict {
+    match ctx.acceptance_verdict.as_ref() {
         Some(EngineeringDeliveryAcceptanceVerdict::Allow { .. }) => {}
         Some(EngineeringDeliveryAcceptanceVerdict::Deny { reason, .. }) => {
-            return Err(reason);
+            return Err(reason.clone());
         }
         None => {
             return Err(format_agent_error(
@@ -486,7 +480,7 @@ fn verify_delivery_acceptance(
         }
     }
 
-    let delivery_outcome = req.delivery_outcome?;
+    let delivery_outcome = ctx.delivery_outcome.clone()?;
     if delivery_outcome == DeliveryOutcome::Rejected {
         return Err(format!(
             "Ticket {} 不能以 rejected 交付结果核销 resolve，请使用 ticket.reject。",
@@ -496,9 +490,9 @@ fn verify_delivery_acceptance(
 
     if !ticket.bug_ids.is_empty() && req.actor != "system:reconcile" {
         evaluate_bug_ticket_conservation(BugTicketConservationFacts {
-            has_unresolved_linked_bug: req.has_unresolved_linked_bug,
+            has_unresolved_linked_bug: ctx.has_unresolved_linked_bug,
             resolves_bug_with_delivery: delivery_outcome.resolves_business_archive(),
-            has_other_active_ticket_for_bug: req.has_other_active_ticket,
+            has_other_active_ticket_for_bug: ctx.has_other_active_ticket,
         })?;
     }
 
@@ -508,17 +502,16 @@ fn verify_delivery_acceptance(
         resolution: req.resolution,
         delivery_outcome,
         has_valid_ok_review: true,
-        has_other_active_ticket: req.has_other_active_ticket,
-        has_unclosed_live_tasks: req.has_unclosed_live_tasks,
     })
 }
 
 /// Settlement step 3: evaluates `evaluate_ticket_transition` / `evaluate_ticket_resolve_guard`
 /// and produces `AdmittedTicketSettlement`.
-fn evaluate_settlement_transition(
-    ticket: &TicketRecord,
+fn evaluate_settlement_transition<'a>(
+    ctx: &TicketSettlementContext<'a>,
     verified: VerifiedTicketSettlementAcceptance,
 ) -> Result<AdmittedTicketSettlement, String> {
+    let ticket = ctx.ticket;
     let next_status = if verified.rejected {
         evaluate_ticket_transition(ticket, TicketStatus::Rejected, false)?
     } else {
@@ -527,8 +520,8 @@ fn evaluate_settlement_transition(
             &TicketResolveGuardContext {
                 has_valid_ok_review: verified.has_valid_ok_review,
                 acceptance_denial_reason: None,
-                is_last_active_ticket_for_tasks: !verified.has_other_active_ticket,
-                has_unclosed_live_tasks: verified.has_unclosed_live_tasks,
+                is_last_active_ticket_for_tasks: !ctx.has_other_active_ticket,
+                has_unclosed_live_tasks: ctx.has_unclosed_live_tasks,
             },
         )?
     };
@@ -543,8 +536,8 @@ fn evaluate_settlement_transition(
 
 /// Full S3 Ticket settlement chip (`S3TicketSettlement`).
 #[compile_chips(typed)]
-pub fn s3_ticket_settlement(
-) -> impl CompositeChip<TicketRecord, TicketSettlementRequest, AdmittedTicketSettlement> {
+pub fn s3_ticket_settlement<'a>(
+) -> impl CompositeChip<TicketSettlementContext<'a>, TicketSettlementRequest<'a>, AdmittedTicketSettlement> {
     StaticChain::bind_chips(
         "S3TicketSettlement",
         "ticket_settlement_request",
@@ -776,17 +769,19 @@ mod tests {
         // Blank resolution fails in step 1 even before delivery acceptance is checked.
         let blank = s3_ticket_settlement()
             .run(
-                &active_ticket,
-                TicketSettlementRequest {
-                    actor: "proj-b:explicit".into(),
-                    rejected: false,
-                    resolution: "   ".into(),
-                    remote_report_idempotency_key: None,
+                &TicketSettlementContext {
+                    ticket: &active_ticket,
                     delivery_outcome: Err("missing".into()),
                     acceptance_verdict: None,
                     has_other_active_ticket: false,
                     has_unclosed_live_tasks: false,
                     has_unresolved_linked_bug: false,
+                },
+                TicketSettlementRequest {
+                    actor: "proj-b:explicit",
+                    rejected: false,
+                    resolution: "   ",
+                    remote_report_idempotency_key: None,
                 },
             )
             .unwrap_err();
@@ -795,12 +790,8 @@ mod tests {
         // Denied acceptance stops in step 2.
         let denied = s3_ticket_settlement()
             .run(
-                &active_ticket,
-                TicketSettlementRequest {
-                    actor: "proj-b:explicit".into(),
-                    rejected: false,
-                    resolution: "fixed".into(),
-                    remote_report_idempotency_key: None,
+                &TicketSettlementContext {
+                    ticket: &active_ticket,
                     delivery_outcome: Ok(DeliveryOutcome::VerifiedDelivered),
                     acceptance_verdict: Some(EngineeringDeliveryAcceptanceVerdict::Deny {
                         kind: EngineeringAcceptanceFailureKind::MissingReceipt,
@@ -810,6 +801,12 @@ mod tests {
                     has_unclosed_live_tasks: false,
                     has_unresolved_linked_bug: false,
                 },
+                TicketSettlementRequest {
+                    actor: "proj-b:explicit",
+                    rejected: false,
+                    resolution: "fixed",
+                    remote_report_idempotency_key: None,
+                },
             )
             .unwrap_err();
         assert!(denied.contains("missing ReviewReceipt"), "{denied}");
@@ -817,12 +814,8 @@ mod tests {
         // Valid resolve produces AdmittedTicketSettlement(Resolved).
         let ok_resolve = s3_ticket_settlement()
             .run(
-                &active_ticket,
-                TicketSettlementRequest {
-                    actor: "proj-b:explicit".into(),
-                    rejected: false,
-                    resolution: "verified and reviewed".into(),
-                    remote_report_idempotency_key: None,
+                &TicketSettlementContext {
+                    ticket: &active_ticket,
                     delivery_outcome: Ok(DeliveryOutcome::VerifiedDelivered),
                     acceptance_verdict: Some(EngineeringDeliveryAcceptanceVerdict::Allow {
                         verified_receipt: None,
@@ -830,6 +823,12 @@ mod tests {
                     has_other_active_ticket: false,
                     has_unclosed_live_tasks: false,
                     has_unresolved_linked_bug: false,
+                },
+                TicketSettlementRequest {
+                    actor: "proj-b:explicit",
+                    rejected: false,
+                    resolution: "verified and reviewed",
+                    remote_report_idempotency_key: None,
                 },
             )
             .unwrap();
@@ -841,17 +840,19 @@ mod tests {
         let resolved_ticket = sample_ticket("bug", TicketStatus::Resolved);
         let terminal_err = s3_ticket_settlement()
             .run(
-                &resolved_ticket,
-                TicketSettlementRequest {
-                    actor: "proj-b:explicit".into(),
-                    rejected: true,
-                    resolution: "late reject".into(),
-                    remote_report_idempotency_key: None,
+                &TicketSettlementContext {
+                    ticket: &resolved_ticket,
                     delivery_outcome: Ok(DeliveryOutcome::Rejected),
                     acceptance_verdict: None,
                     has_other_active_ticket: false,
                     has_unclosed_live_tasks: false,
                     has_unresolved_linked_bug: false,
+                },
+                TicketSettlementRequest {
+                    actor: "proj-b:explicit",
+                    rejected: true,
+                    resolution: "late reject",
+                    remote_report_idempotency_key: None,
                 },
             )
             .unwrap_err();

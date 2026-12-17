@@ -204,24 +204,24 @@ pub struct BoardProjectionContext {
     pub tasks: Vec<TaskSnapshot>,
     pub tickets: Vec<TicketRecord>,
     pub design_paused_count: usize,
-}
-
-/// Raw read-model request entering `S11_BOARD_PROJECTION`.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct BoardProjectionRequest {
-    pub mode: BoardProjectionMode,
     pub caller_agent_key: String,
     pub project_id: Option<String>,
     pub root_task_id: Option<String>,
     pub viewer_agent_key: Option<String>,
     pub section: Option<String>,
+}
+
+/// Compact hot-port read-model request (`<= 64B`) entering `S11_BOARD_PROJECTION`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct BoardProjectionRequest {
+    pub mode: BoardProjectionMode,
     pub boot_check: bool,
     pub include_tickets: bool,
-    pub history_limit: Option<usize>,
-    pub history_offset: usize,
-    pub done_limit: Option<usize>,
-    pub done_offset: usize,
-    pub deliverables_limit: Option<usize>,
+    pub history_limit: Option<u32>,
+    pub history_offset: u32,
+    pub done_limit: Option<u32>,
+    pub done_offset: u32,
+    pub deliverables_limit: Option<u32>,
 }
 
 /// Port emitted by `ValidateBoardProjectionScope` after validating caller scope,
@@ -361,16 +361,16 @@ pub struct BugViewProjectionContext {
     pub project_gates: Vec<BugProjectDispatchGateInput>,
 }
 
-/// Raw read-model request entering `S11_BUG_VIEW_PROJECTION`.
+/// Compact hot-port read-model request (`<= 64B`) entering `S11_BUG_VIEW_PROJECTION`.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub struct BugViewProjectionRequest {
-    pub project_id: Option<String>,
+pub struct BugViewProjectionRequest<'a> {
+    pub project_id: Option<&'a str>,
+    pub status_group: Option<&'a str>,
+    pub query: &'a str,
+    pub limit: Option<u32>,
+    pub offset: u32,
     pub kind_filter: Option<BugKind>,
     pub include_closed: bool,
-    pub status_group: Option<String>,
-    pub query: String,
-    pub limit: Option<usize>,
-    pub offset: usize,
 }
 
 /// Port emitted by `ValidateBugViewInputs` after normalizing scope, query, and pagination.
@@ -705,14 +705,11 @@ mod tests {
     fn hot_ports_are_compact_without_heavy_context_collections() {
         let board_req = std::mem::size_of::<BoardProjectionRequest>();
         let board_val = std::mem::size_of::<ValidatedBoardProjectionScope>();
-        let bug_req = std::mem::size_of::<BugViewProjectionRequest>();
+        let bug_req = std::mem::size_of::<BugViewProjectionRequest<'static>>();
         let bug_val = std::mem::size_of::<ValidatedBugViewInputs>();
-        println!(
-            "S11 sizes: BoardProjectionRequest={board_req}, ValidatedBoardProjectionScope={board_val}, BugViewProjectionRequest={bug_req}, ValidatedBugViewInputs={bug_val}"
-        );
-        assert!(board_req <= 200, "BoardProjectionRequest={board_req}");
+        assert!(board_req <= 64, "BoardProjectionRequest={board_req}");
         assert!(board_val <= 200, "ValidatedBoardProjectionScope={board_val}");
-        assert!(bug_req <= 128, "BugViewProjectionRequest={bug_req}");
+        assert!(bug_req <= 64, "BugViewProjectionRequest={bug_req}");
         assert!(bug_val <= 128, "ValidatedBugViewInputs={bug_val}");
         let dead_req = std::mem::size_of::<DeadUpstreamAuditProjectionRequest>();
         let dead_proj = std::mem::size_of::<DeadUpstreamAuditProjection>();

@@ -7,16 +7,15 @@
 //! `S11MemberDualStatus`, `S11ExecutionGraph`) in `ha_operators::subjects::s11_projection`.
 
 use super::*;
-use crate::subjects::s11_projection::{
-    admit_board_projection, admit_execution_graph, admit_member_dual_status,
-    admit_project_overview, build_board_projection_inputs,
-};
+use crate::subjects::s11_projection::build_board_projection_inputs;
 use ha_operators::project_center_op::ProjectCenterBoardColumn;
 use ha_operators::subjects::s11_projection::{
-    resolve_section_routing, ProjectCenterReadContext, ProjectCenterTaskEntry,
+    resolve_section_routing, s11_board_projection, s11_execution_graph, s11_member_dual_status,
+    s11_project_overview, ProjectCenterReadContext, ProjectCenterTaskEntry,
     ProjectExecutionGraphRequest, ProjectMemberStatusRequest, ProjectOverviewRequest,
 };
 use ha_types::{BoardProjectionMode, ProjectedCenterColumnKind};
+use pipeline_runtime::ontology::CompositeChip;
 use std::collections::hash_map::DefaultHasher;
 use std::collections::{HashMap, HashSet};
 use std::hash::{Hash, Hasher};
@@ -687,7 +686,7 @@ impl KernelRuntime {
             false,
             boot_check,
         );
-        let admitted = admit_board_projection(&board_ctx, board_req)
+        let admitted = s11_board_projection().run(&board_ctx, board_req)
             .expect("ProjectCenter projection admission must succeed");
         let s11_facts_by_id: HashMap<&str, &ha_types::ProjectedTaskBoardFacts> = admitted
             .projected_tasks
@@ -833,7 +832,7 @@ impl KernelRuntime {
         );
 
         if boot_check {
-            let boot_out = admit_execution_graph(
+            let boot_out = s11_execution_graph().run(
                 &read_ctx,
                 ProjectExecutionGraphRequest {
                     include_full_graph: false,
@@ -868,7 +867,7 @@ impl KernelRuntime {
 
         // Phase 3: Run pure compiled S11 read-model `CompositeChip` circuits.
         let (overview_val, board_val, leaders) = if need_overview || need_board {
-            let out = admit_project_overview(
+            let out = s11_project_overview().run(
                 &read_ctx,
                 ProjectOverviewRequest {
                     include_overview: need_overview,
@@ -914,7 +913,7 @@ impl KernelRuntime {
 
         let members_val = if need_members {
             Some(
-                admit_member_dual_status(&read_ctx, ProjectMemberStatusRequest::default())
+                s11_member_dual_status().run(&read_ctx, ProjectMemberStatusRequest::default())
                     .expect("S11MemberDualStatus")
                     .members,
             )
@@ -923,7 +922,7 @@ impl KernelRuntime {
         };
 
         let graph_val = if need_graph {
-            admit_execution_graph(
+            s11_execution_graph().run(
                 &read_ctx,
                 ProjectExecutionGraphRequest {
                     include_full_graph: true,

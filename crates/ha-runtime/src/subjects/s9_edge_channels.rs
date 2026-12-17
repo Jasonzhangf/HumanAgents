@@ -9,7 +9,7 @@ use crate::qqbot::QqbotInboundPayload;
 use crate::{KernelRuntime, OrchestrationGateway};
 use ha_operators::subjects::s9_edge_channels::{
     s9_cluster_route, s9_qqbot_inbound, ClusterRouteRequest, QqbotInboundAttachmentMeta,
-    QqbotInboundRequest, DEFAULT_S9_CLUSTER_ROUTE_POLICY_TABLE,
+    QqbotInboundRequest, S9QqbotInboundContext, DEFAULT_S9_CLUSTER_ROUTE_POLICY_TABLE,
     DEFAULT_S9_QQBOT_INBOUND_POLICY_TABLE,
 };
 use ha_types::{AdmittedClusterRoute, AdmittedQqbotInbound, KernelError, QqbotFailedAttachment};
@@ -30,33 +30,38 @@ pub fn admit_qqbot_inbound(
             })
         })
         .collect::<Result<Vec<_>, _>>()?;
-    let req = QqbotInboundRequest {
-        channel: "qqbot".to_string(),
-        batch_id: payload.batch_id.clone(),
-        sender_id: payload.sender_id.clone(),
-        text: payload.text.clone(),
-        attachments: payload
-            .attachments
-            .iter()
-            .map(|att| QqbotInboundAttachmentMeta {
-                path: att.path.clone(),
-                filename: att.filename.clone(),
-                content_type: att.content_type.clone(),
-                size: att.size,
-            })
-            .collect(),
-        failed_attachments,
+    let attachments: Vec<QqbotInboundAttachmentMeta> = payload
+        .attachments
+        .iter()
+        .map(|att| QqbotInboundAttachmentMeta {
+            path: att.path.clone(),
+            filename: att.filename.clone(),
+            content_type: att.content_type.clone(),
+            size: att.size,
+        })
+        .collect();
+    let ctx = S9QqbotInboundContext {
+        policy: &DEFAULT_S9_QQBOT_INBOUND_POLICY_TABLE,
+        local_node_id: &local_node_id,
+        workspaces: &workspaces,
+        peer_ids: &peer_ids,
+        attachments: &attachments,
+        failed_attachments: &failed_attachments,
         is_quote_reply: payload.is_quote_reply,
-        quoted_address: payload.quoted_address.clone(),
-        quoted_text: payload.quoted_text.clone(),
-        local_node_id,
-        workspaces,
-        peer_ids,
+        quoted_address: payload.quoted_address.as_deref(),
+        quoted_text: payload.quoted_text.as_deref(),
+    };
+    let req = QqbotInboundRequest {
+        channel: "qqbot",
+        batch_id: payload.batch_id.as_deref(),
+        sender_id: &payload.sender_id,
+        text: &payload.text,
     };
 
-    s9_qqbot_inbound()
-        .run(&DEFAULT_S9_QQBOT_INBOUND_POLICY_TABLE, req)
-        .map_err(KernelError::Invalid)
+    let res = s9_qqbot_inbound()
+        .run(&ctx, req)
+        .map_err(KernelError::Invalid);
+    res
 }
 
 /// Adjudicates one cluster target route through `S9_CLUSTER_ROUTE`.

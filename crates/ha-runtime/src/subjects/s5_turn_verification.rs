@@ -16,8 +16,8 @@ use ha_operators::subjects::s5_turn_verification::{
     DEFAULT_S5_TOOL_EXEC_GATE_POLICY_TABLE,
 };
 use ha_types::{
-    AdmittedReviewAcceptance, AdmittedStreamStepRoute, AdmittedToolBatch, ConsoleAgentRole,
-    ProjectScopeId, TaskSnapshot, ToolCall, TurnStepRef,
+    AdmittedStreamStepRoute, AdmittedToolBatch, ConsoleAgentRole, ProjectScopeId, TaskSnapshot,
+    ToolCall, TurnStepRef,
 };
 use pipeline_runtime::ontology::CompositeChip;
 use std::path::Path;
@@ -75,20 +75,12 @@ pub fn route_stream_step(
     s5_stream_step_route().run(&DEFAULT_S5_STREAM_STEP_ROUTE_POLICY_TABLE, req)
 }
 
-/// Adjudicates pre-collected delivery review facts through `S5_REVIEW_ACCEPTANCE`
-/// (`ValidateReviewSubject -> AdjudicateEngineeringDelivery`).
-pub fn admit_review_acceptance(
-    req: ReviewAcceptanceRequest,
-) -> Result<AdmittedReviewAcceptance, String> {
-    s5_review_acceptance().run(&DEFAULT_S5_REVIEW_ACCEPTANCE_POLICY_TABLE, req)
-}
-
 /// Evaluates `S5_REVIEW_ACCEPTANCE` and projects the result into
 /// `EngineeringDeliveryAcceptanceVerdict` for `review_gate.rs` callers.
 pub fn adjudicate_review_acceptance(
     req: ReviewAcceptanceRequest,
 ) -> EngineeringDeliveryAcceptanceVerdict {
-    match admit_review_acceptance(req) {
+    match s5_review_acceptance().run(&DEFAULT_S5_REVIEW_ACCEPTANCE_POLICY_TABLE, req) {
         Ok(admitted) => admitted_review_to_verdict(&admitted),
         Err(reason) => EngineeringDeliveryAcceptanceVerdict::Deny {
             kind: EngineeringAcceptanceFailureKind::MissingReviewGateFacts,

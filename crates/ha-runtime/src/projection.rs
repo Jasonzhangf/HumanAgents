@@ -760,7 +760,7 @@ impl KernelRuntime {
             false,
             false,
         );
-        let admitted = crate::subjects::s11_projection::admit_board_projection(&ctx, req)
+        let admitted = pipeline_runtime::ontology::CompositeChip::run(&ha_operators::subjects::s11_projection::s11_board_projection(), &ctx, req)
             .expect("ScopeStatus projection admission must succeed for non-empty caller");
         let scoped_project_id = admitted.scoped_project.as_ref().map(|p| p.as_str());
         let tasks = self.list_tasks(scoped_project_id);
@@ -867,7 +867,7 @@ impl KernelRuntime {
             include_tickets,
             false,
         );
-        let admitted = crate::subjects::s11_projection::admit_board_projection(&ctx, req)
+        let admitted = pipeline_runtime::ontology::CompositeChip::run(&ha_operators::subjects::s11_projection::s11_board_projection(), &ctx, req)
             .expect("UnifiedStateSnapshot projection admission must succeed");
         let scoped_project_id = admitted.scoped_project.as_ref().map(|p| p.as_str());
         let s11_by_id: HashMap<&str, &ha_types::ProjectedTaskBoardFacts> = admitted
@@ -1484,7 +1484,22 @@ impl KernelRuntime {
     pub fn authoritative_status_projection(
         &self,
     ) -> ha_operators::status_projection_op::AuthoritativeStatusProjection {
-        crate::subjects::s11_projection::project_authoritative_status(self)
+        let (ctx, req) = crate::subjects::s11_projection::build_board_projection_inputs(
+            self,
+            ha_types::BoardProjectionMode::AuthoritativeStatus,
+            "",
+            None,
+            None,
+            false,
+            false,
+        );
+        pipeline_runtime::ontology::CompositeChip::run(
+            &ha_operators::subjects::s11_projection::s11_board_projection(),
+            &ctx,
+            req,
+        )
+        .expect("AuthoritativeStatus projection admission must succeed")
+        .authoritative_status
     }
 }
 

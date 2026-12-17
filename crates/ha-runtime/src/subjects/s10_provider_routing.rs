@@ -25,15 +25,12 @@ use ha_types::{
 use pipeline_runtime::ontology::CompositeChip;
 use std::collections::{BTreeMap, HashSet};
 
-fn collect_routing_inputs(
+fn build_routing_context(
     rt: &KernelRuntime,
-) -> (
-    Option<String>,
-    Option<String>,
-    Vec<RoleRoutingSpec>,
-    Vec<ProviderCandidateSpec>,
-) {
-    let (default_provider_id, default_model_id, role_defaults, pool_with_health) = {
+    task_role_key: Option<String>,
+) -> ProviderRoutingContext {
+    let now = now_epoch_ms();
+    let (default_provider_id, default_model_id, role_defaults, mut pool) = {
         let st = rt.read_state();
         let role_defaults: Vec<RoleRoutingSpec> = st
             .subagent_defaults
@@ -49,83 +46,72 @@ fn collect_routing_inputs(
                 failover_strategy: cfg.failover_strategy.clone(),
             })
             .collect();
-        let pool_with_health: Vec<(ProviderPoolEntry, Option<_>)> = st
+        let pool: Vec<ProviderCandidateSpec> = st
             .provider_pool
             .values()
             .map(|entry| {
                 let canon = canonical_provider_id(&entry.id);
-                let health = st
+                let health_opt = st
                     .provider_health
                     .get(canon)
-                    .or_else(|| st.provider_health.get(&entry.id))
-                    .cloned();
-                (entry.clone(), health)
+                    .or_else(|| st.provider_health.get(&entry.id));
+                let (circuit_routable, consecutive_failures, circuit_open, last_error) =
+                    match health_opt {
+                        Some(h) => {
+                            let routable = is_provider_routable(h, now);
+                            let open =
+                                matches!(effective_circuit_state(h, now), Ok(CircuitState::Open));
+                            (routable, h.consecutive_failures, open, h.last_error.clone())
+                        }
+                        None => (true, 0, false, None),
+                    };
+                ProviderCandidateSpec {
+                    id: entry.id.clone(),
+                    kind: entry.kind.clone(),
+                    enabled: entry.enabled,
+                    protocol: entry.protocol.clone(),
+                    base_url: entry.base_url.clone(),
+                    model: entry.model.clone(),
+                    models: entry.models.clone(),
+                    effort: entry.effort.clone(),
+                    prompt_mode: entry.prompt_mode.clone(),
+                    has_api_key: entry
+                        .api_key
+                        .as_deref()
+                        .is_some_and(|s| !s.trim().is_empty()),
+                    oauth_authorized: true,
+                    circuit_routable,
+                    consecutive_failures,
+                    circuit_open,
+                    last_error,
+                }
             })
             .collect();
         (
             st.default_provider_id.clone(),
             st.default_model_id.clone(),
             role_defaults,
-            pool_with_health,
+            pool,
         )
     };
 
-    let now = now_epoch_ms();
-    let pool = pool_with_health
-        .into_iter()
-        .map(|(entry, health_opt)| {
-            let oauth_authorized = resolve_provider_transport_mode(&entry.kind)
-                != ProviderTransportMode::CodexOauth
-                || rt.load_codex_oauth_token(&entry.id).is_some();
-            let (circuit_routable, consecutive_failures, circuit_open, last_error) =
-                match health_opt {
-                    Some(h) => {
-                        let routable = is_provider_routable(&h, now);
-                        let open = matches!(effective_circuit_state(&h, now), Ok(CircuitState::Open));
-                        (routable, h.consecutive_failures, open, h.last_error)
-                    }
-                    None => (true, 0, false, None),
-                };
-            ProviderCandidateSpec {
-                id: entry.id,
-                kind: entry.kind,
-                enabled: entry.enabled,
-                protocol: entry.protocol,
-                base_url: entry.base_url,
-                model: entry.model,
-                models: entry.models,
-                effort: entry.effort,
-                prompt_mode: entry.prompt_mode,
-                has_api_key: entry
-                    .api_key
-                    .as_deref()
-                    .map(|s| !s.trim().is_empty())
-                    .unwrap_or(false),
-                oauth_authorized,
-                circuit_routable,
-                consecutive_failures,
-                circuit_open,
-                last_error,
-            }
-        })
-        .collect();
+    for spec in &mut pool {
+        if resolve_provider_transport_mode(&spec.kind) == ProviderTransportMode::CodexOauth {
+            spec.oauth_authorized = rt.load_codex_oauth_token(&spec.id).is_some();
+        }
+    }
 
-    (default_provider_id, default_model_id, role_defaults, pool)
-}
-
-fn build_routing_context(
-    rt: &KernelRuntime,
-    task_role_key: Option<String>,
-) -> (ProviderRoutingContext, Option<String>, Option<String>) {
-    let (default_provider_id, default_model_id, role_defaults, pool) = collect_routing_inputs(rt);
-    let ctx = ProviderRoutingContext {
+    ProviderRoutingContext {
         static_provider_ids: rt.config.providers.keys().cloned().collect(),
         global_fallback_providers: rt.config.global_fallback_providers.clone(),
         role_defaults,
         pool,
         task_role_key,
-    };
-    (ctx, default_provider_id, default_model_id)
+        default_provider_id,
+        default_model_id,
+        default_endpoint: Some(rt.config.default_endpoint.clone()),
+        provider_mode: rt.config.provider_mode.clone(),
+    }
 }
 
 /// Adjudicates one provider/model/protocol selection request through `S10_PROVIDER_SELECT`.
@@ -142,28 +128,29 @@ pub fn admit_provider_select(
     require_auth_and_circuit: bool,
 ) -> Result<AdmittedProviderSelect, String> {
     let task_role_key = task.map(|snap| role_routing_key_for_task(snap).to_string());
-    let (ctx, default_provider_id, default_model_id) = build_routing_context(rt, task_role_key);
+    let ctx = build_routing_context(rt, task_role_key);
+    let (provider_id, model_override) = match mode {
+        ProviderSelectMode::TaskTurn => (
+            task.and_then(|t| t.provider_id.as_deref()),
+            task.and_then(|t| t.model_override.as_deref()),
+        ),
+        _ => (explicit_provider_id, explicit_model_override),
+    };
     let req = ProviderSelectRequest {
         mode,
         is_subagent: task.is_some_and(|t| t.subagent_role.is_some()),
-        task_provider_id: task.and_then(|t| t.provider_id.clone()),
-        task_model_override: task.and_then(|t| t.model_override.clone()),
-        agent_key: agent_key.map(ToString::to_string),
-        explicit_provider_id: explicit_provider_id.map(ToString::to_string),
-        explicit_model_override: explicit_model_override.map(ToString::to_string),
-        default_provider_id,
-        default_model_id,
-        default_endpoint: rt.config.default_endpoint.clone(),
-        provider_mode: rt.config.provider_mode.clone(),
+        provider_id,
+        model_override,
+        agent_key,
         allow_default_fallback,
         require_enabled,
         require_auth_and_circuit,
     };
-    s10_provider_select().run(&ctx, req)
+    let res = s10_provider_select().run(&ctx, req);
+    res
 }
 
-/// Adjudicates one provider failover & probe-policy request through `S10_PROVIDER_FAILOVER`.
-pub fn admit_provider_failover(
+fn admit_provider_failover(
     rt: &KernelRuntime,
     mode: ProviderFailoverMode,
     task: Option<&TaskSnapshot>,
@@ -171,17 +158,15 @@ pub fn admit_provider_failover(
     exclude_providers: &[String],
 ) -> Result<AdmittedProviderFailover, String> {
     let task_role_key = task.map(|snap| role_routing_key_for_task(snap).to_string());
-    let (ctx, default_provider_id, default_model_id) = build_routing_context(rt, task_role_key);
+    let ctx = build_routing_context(rt, task_role_key);
     let req = ProviderFailoverRequest {
         mode,
         design_member_blocked: task.is_some_and(|t| t.is_design_member()),
-        agent_key: agent_key.map(ToString::to_string),
-        exclude_providers: exclude_providers.to_vec(),
-        default_provider_id,
-        default_model_id,
-        provider_mode: rt.config.provider_mode.clone(),
+        agent_key,
+        exclude_providers,
     };
-    s10_provider_failover().run(&ctx, req)
+    let res = s10_provider_failover().run(&ctx, req);
+    res
 }
 
 fn lookup_pool_entry_in_runtime(
@@ -404,21 +389,15 @@ async fn resolve_fallback_task_endpoint_via_chip(
         ha_operators::provider_routing_op::role_routing_key_for_task_with_subagent(snap, false)
             .to_string(),
     );
-    let (ctx, default_provider_id, default_model_id) = build_routing_context(rt, task_role_key);
+    let ctx = build_routing_context(rt, task_role_key);
     let admitted = s10_provider_select().run(
         &ctx,
         ProviderSelectRequest {
             mode: ProviderSelectMode::TaskTurn,
             is_subagent: false,
-            task_provider_id: Some(provider_id.to_string()),
-            task_model_override: model_override,
+            provider_id: Some(provider_id),
+            model_override: model_override.as_deref(),
             agent_key: None,
-            explicit_provider_id: None,
-            explicit_model_override: None,
-            default_provider_id,
-            default_model_id,
-            default_endpoint: rt.config.default_endpoint.clone(),
-            provider_mode: rt.config.provider_mode.clone(),
             allow_default_fallback: false,
             require_enabled: true,
             require_auth_and_circuit: false,

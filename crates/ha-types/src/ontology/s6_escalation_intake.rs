@@ -164,27 +164,27 @@ pub enum ChatIntakeDispatchKind {
     ClassifyNewOrSteer,
 }
 
-/// Cold read-only task snapshots supplied to `S6_CHAT_INTAKE_ROUTE` via `&C`.
+/// Cold read-only task snapshots and scope facts supplied to `S6_CHAT_INTAKE_ROUTE` via `&C`.
 #[derive(Debug, Clone, Default)]
 pub struct ChatIntakeContext {
     pub target_task: Option<TaskSnapshot>,
+    pub target_task_id: Option<String>,
+    pub target_task_belongs_to_agent_project: bool,
     pub active_tasks: Vec<TaskSnapshot>,
     pub agent_live_tasks: Vec<TaskSnapshot>,
     pub is_fake_provider: bool,
+    pub mode: Option<String>,
+    pub is_replay_cutoff: bool,
+    pub disable_slash_commands: bool,
 }
 
-/// Raw request entering `S6_CHAT_INTAKE_ROUTE`.
-#[derive(Debug, Clone)]
-pub struct ChatIntakeRouteRequest {
-    pub text: String,
-    pub raw_agent_key: Option<String>,
-    pub target_task_id: Option<String>,
-    pub target_task_belongs_to_agent_project: bool,
-    pub provider_id: Option<String>,
-    pub mode: Option<String>,
-    pub delivery_event_id: Option<String>,
-    pub is_replay_cutoff: bool,
-    pub allow_slash_commands: bool,
+/// Compact hot-port request (`<= 64B`) entering `S6_CHAT_INTAKE_ROUTE`.
+#[derive(Debug, Clone, Copy)]
+pub struct ChatIntakeRouteRequest<'a> {
+    pub text: &'a str,
+    pub raw_agent_key: Option<&'a str>,
+    pub provider_id: Option<&'a str>,
+    pub delivery_event_id: Option<&'a str>,
 }
 
 /// Port emitted after validating target agent identity, task scope, and slash-command detection.

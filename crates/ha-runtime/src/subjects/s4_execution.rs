@@ -15,13 +15,13 @@ use ha_operators::review_op::{
 use ha_operators::subjects::s4_execution::{
     s4_dead_upstream_audit_dispatch, s4_dead_upstream_cleanup_handoff, s4_task_close_turn,
     s4_task_create_admission, s4_task_mutation, s4_task_wakeup, BoundTicketFacts,
-    TaskCreateAdmissionRequest, TaskMutationRequest, TaskWakeupRequest,
+    TaskCreateAdmissionRequest, TaskMutationContext, TaskMutationRequest, TaskWakeupContext, TaskWakeupRequest,
 };
 use ha_operators::task_ops::TaskCreateInput;
 use ha_types::{
     AdmittedCloseTurn, AdmittedDeadUpstreamAuditDispatch, AdmittedDeadUpstreamCleanupHandoff,
     AdmittedTaskCreate, CloseTurnContext, CloseTurnDelegatedChildrenFact, CloseTurnDeliveryFacts,
-    CloseTurnMode, CloseTurnReportFileFact, CloseTurnRequest, CloseTurnReviewReportEvent,
+    CloseTurnMode, CloseTurnReportFileFact, CloseTurnRequest, CloseTurnRequestBody, CloseTurnReviewReportEvent,
     ConsoleAgentRole, DeadUpstreamAuditDispatchContext, DeadUpstreamAuditDispatchRequest,
     DeadUpstreamCleanupHandoffContext, DeadUpstreamCleanupHandoffRequest, DeliveryOutcome,
     KernelError, ReviewAcceptanceFailureKind, SubagentRole, TaskCreateTrust, TaskMutationMode,
@@ -112,29 +112,32 @@ pub fn wake_task_via_chip(
     let clean_ev = delivery_event_id
         .map(str::trim)
         .filter(|s| !s.is_empty());
-    let (snapshot, is_active) = {
-        let st = rt.read_state();
-        (st.tasks.get(task_id).cloned(), st.active.contains(task_id))
-    };
+    let task_exists = rt.read_state().tasks.contains_key(task_id);
     let already_persisted_in_input = match clean_ev {
-        Some(ev_id) if snapshot.is_some() => rt.has_persisted_task_input_event(task_id, ev_id),
+        Some(ev_id) if task_exists => rt.has_persisted_task_input_event(task_id, ev_id),
         _ => false,
     };
-
-    let admitted = s4_task_wakeup()
-        .run(
-            &snapshot,
-            TaskWakeupRequest {
-                task_id: task_id.to_string(),
-                is_active,
-                already_persisted_in_input,
-                reopen_reason: reopen_reason.to_string(),
-                progress_note: progress_note.map(ToString::to_string),
-                source: source.to_string(),
-                delivery_event_id: clean_ev.map(ToString::to_string),
-            },
-        )
-        .map_err(KernelError::Invalid)?;
+    let admitted = {
+        let st = rt.read_state();
+        let ctx = TaskWakeupContext {
+            snapshot: st.tasks.get(task_id),
+            is_active: st.active.contains(task_id),
+            already_persisted_in_input,
+            delivery_event_id: clean_ev,
+        };
+        let out = s4_task_wakeup()
+            .run(
+                &ctx,
+                TaskWakeupRequest {
+                    task_id,
+                    reopen_reason,
+                    progress_note,
+                    source,
+                },
+            )
+            .map_err(KernelError::Invalid)?;
+        out
+    };
 
     rt.apply_admitted_task_wakeup(&admitted, input_text)
 }
@@ -173,19 +176,22 @@ pub async fn mutate_task_via_chip(
         })
     });
 
+    let ctx = TaskMutationContext {
+        target_snapshot: target_snapshot.as_ref(),
+        target_task_id,
+        caller_task_id,
+        caller_agent_key,
+        origin_anchor: origin_anchor.as_deref(),
+        existing_queued_followup_id: existing_queued_followup_id.as_deref(),
+        delivery_mode,
+    };
     let admitted = s4_task_mutation().run(
-        &target_snapshot,
+        &ctx,
         TaskMutationRequest {
-            target_task_id: target_task_id.to_string(),
-            caller_task_id: caller_task_id.to_string(),
-            caller_agent_key: caller_agent_key.to_string(),
-            origin_anchor,
-            title: title.map(ToString::to_string),
-            progress_note: progress_note.map(ToString::to_string),
-            directive: directive.map(ToString::to_string),
-            stage: stage.map(ToString::to_string),
-            delivery_mode: delivery_mode.map(ToString::to_string),
-            existing_queued_followup_id,
+            title,
+            progress_note,
+            directive,
+            stage,
         },
     )?;
 
@@ -577,44 +583,33 @@ pub fn admit_task_close_via_chip(
         target_task: Some(target_snap.clone()),
         live_child_ids,
         live_outgoing_ticket_ids,
+        is_shared_main_session,
+        unsettled_inbound_ticket_id,
+        delivery_facts,
+        delivery_facts_error,
         ..Default::default()
     };
-    let req = CloseTurnRequest {
+    let req = CloseTurnRequest::new(CloseTurnRequestBody {
         mode: CloseTurnMode::AdmitClose,
-        target_task_id: tid.to_string(),
-        caller_task_id: if closing_self {
-            tid.to_string()
-        } else {
-            String::new()
-        },
-        holder: String::new(),
-        outcome: outcome.to_string(),
+        target_task_id: tid,
+        caller_task_id: if closing_self { tid } else { "" },
+        holder: "",
+        outcome,
         raw_summary: None,
         user_reply: None,
-        raw_delivery_outcome: delivery.map(|d| d.as_str().to_string()),
+        raw_delivery_outcome: delivery.map(|d| d.as_str()),
         checkpoint_title: None,
         should_rollback: false,
         explicit_verdict: None,
         raw_report_path: None,
-        report_event: None,
-        probed_report_file: None,
         wait_since_board_seq: None,
         raw_wake_on_board: None,
-        is_shared_main_session,
-        target_belongs_to_holder_project: false,
-        unsettled_inbound_ticket_id,
-        has_inflight_delegations: false,
-        requires_engineering_review: false,
-        has_valid_review_escalation_recipient: false,
-        delivery_facts,
-        delivery_facts_error,
-        parent_prior_valid_rejection_count: 0,
-        has_committed_review_handoff: false,
-    };
+    });
 
-    s4_task_close_turn()
+    let res = s4_task_close_turn()
         .run(&ctx, req)
-        .map_err(KernelError::Invalid)?
+        .map_err(KernelError::Invalid)?;
+    res
 }
 
 /// Authoritative S4 runtime `task.close` tool entrypoint backed by `S4_TASK_CLOSE_TURN`.
@@ -672,36 +667,29 @@ pub fn admit_task_close_tool_via_chip(
         target_task: target_snap,
         live_child_ids,
         live_outgoing_ticket_ids,
+        is_shared_main_session,
+        target_belongs_to_holder_project,
+        unsettled_inbound_ticket_id,
+        delivery_facts,
+        delivery_facts_error,
         ..Default::default()
     };
-    let req = CloseTurnRequest {
+    let req = CloseTurnRequest::new(CloseTurnRequestBody {
         mode: CloseTurnMode::TaskClose,
-        target_task_id: target_task_id.to_string(),
-        caller_task_id: caller_task_id.to_string(),
-        holder: holder.to_string(),
-        outcome: outcome.to_string(),
-        raw_summary: raw_summary.map(ToString::to_string),
-        user_reply: user_reply.map(ToString::to_string),
-        raw_delivery_outcome: raw_delivery_outcome.map(ToString::to_string),
+        target_task_id,
+        caller_task_id,
+        holder,
+        outcome,
+        raw_summary,
+        user_reply,
+        raw_delivery_outcome,
         checkpoint_title: None,
         should_rollback: false,
         explicit_verdict: None,
         raw_report_path: None,
-        report_event: None,
-        probed_report_file: None,
         wait_since_board_seq: None,
         raw_wake_on_board: None,
-        is_shared_main_session,
-        target_belongs_to_holder_project,
-        unsettled_inbound_ticket_id,
-        has_inflight_delegations: false,
-        requires_engineering_review: false,
-        has_valid_review_escalation_recipient: false,
-        delivery_facts,
-        delivery_facts_error,
-        parent_prior_valid_rejection_count: 0,
-        has_committed_review_handoff: false,
-    };
+    });
 
     let admitted = s4_task_close_turn()
         .run(&ctx, req)
@@ -846,10 +834,11 @@ pub fn admit_turn_end_via_chip(
                 .as_deref()
                 .map(str::trim)
                 .filter(|s| !s.is_empty());
-            let parent_is_open = parent_tid
-                .and_then(|pid| rt.read_state().tasks.get(pid).cloned())
-                .map(|p| !p.archived && p.stage != Some(TaskStage::Closed) && !p.status.is_terminal())
-                .unwrap_or(false);
+            let parent_is_open = parent_tid.is_some_and(|pid| {
+                rt.read_state().tasks.get(pid).is_some_and(|p| {
+                    !p.archived && p.stage != Some(TaskStage::Closed) && !p.status.is_terminal()
+                })
+            });
             let (reviewers, workers) = if parent_is_open {
                 let st = rt.read_state();
                 let revs: Vec<String> = if expected_snap.subagent_role == Some(SubagentRole::Worker) {
@@ -912,24 +901,8 @@ pub fn admit_turn_end_via_chip(
         live_outgoing_ticket_ids,
         peer_reviewer_matches,
         peer_worker_matches,
-    };
-    let req = CloseTurnRequest {
-        mode: CloseTurnMode::TurnEnd,
-        target_task_id: tid.to_string(),
-        caller_task_id: caller_task_id.to_string(),
-        holder: holder.to_string(),
-        outcome: outcome.to_string(),
-        raw_summary: raw_summary.map(ToString::to_string),
-        user_reply: user_summary.map(ToString::to_string),
-        raw_delivery_outcome: raw_delivery_outcome.map(ToString::to_string),
-        checkpoint_title: checkpoint_title.map(ToString::to_string),
-        should_rollback,
-        explicit_verdict: explicit_verdict.map(ToString::to_string),
-        raw_report_path: raw_report_path.map(ToString::to_string),
         report_event,
         probed_report_file,
-        wait_since_board_seq,
-        raw_wake_on_board: raw_wake_on_board.map(ToString::to_string),
         is_shared_main_session,
         target_belongs_to_holder_project: false,
         unsettled_inbound_ticket_id,
@@ -941,10 +914,27 @@ pub fn admit_turn_end_via_chip(
         parent_prior_valid_rejection_count,
         has_committed_review_handoff,
     };
+    let req = CloseTurnRequest::new(CloseTurnRequestBody {
+        mode: CloseTurnMode::TurnEnd,
+        target_task_id: tid,
+        caller_task_id,
+        holder,
+        outcome,
+        raw_summary,
+        user_reply: user_summary,
+        raw_delivery_outcome,
+        checkpoint_title,
+        should_rollback,
+        explicit_verdict,
+        raw_report_path,
+        wait_since_board_seq,
+        raw_wake_on_board,
+    });
 
-    s4_task_close_turn()
+    let res = s4_task_close_turn()
         .run(&ctx, req)
-        .map_err(KernelError::Invalid)?
+        .map_err(KernelError::Invalid)?;
+    res
 }
 
 /// Evaluates & plans a dead-upstream read-only audit dispatch via `S4_DEAD_UPSTREAM_AUDIT_DISPATCH`.

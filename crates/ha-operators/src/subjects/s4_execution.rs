@@ -614,23 +614,28 @@ pub fn s4_task_create_admission() -> impl CompositeChip<
 //    CheckWakeupIdempotency -> PlanTaskWakeupRoute -> AdmittedTaskWakeup
 // ---------------------------------------------------------------------------
 
-/// Raw request entering `S4_TASK_WAKEUP`.
-#[derive(Debug, Clone)]
-pub struct TaskWakeupRequest {
-    pub task_id: String,
+/// Cold task & persistence state supplied to `S4_TASK_WAKEUP` via `&TaskWakeupContext`.
+#[derive(Debug, Clone, Copy)]
+pub struct TaskWakeupContext<'a> {
+    pub snapshot: Option<&'a TaskSnapshot>,
     pub is_active: bool,
     pub already_persisted_in_input: bool,
-    pub reopen_reason: String,
-    pub progress_note: Option<String>,
-    pub source: String,
-    pub delivery_event_id: Option<String>,
+    pub delivery_event_id: Option<&'a str>,
+}
+
+/// Compact hot-port request (`<= 64B`) entering `S4_TASK_WAKEUP`.
+#[derive(Debug, Clone, Copy)]
+pub struct TaskWakeupRequest<'a> {
+    pub task_id: &'a str,
+    pub reopen_reason: &'a str,
+    pub progress_note: Option<&'a str>,
+    pub source: &'a str,
 }
 
 /// Intermediate port emitted after verifying correlated `deliveryEventId` idempotency and source policy.
 #[derive(Debug, Clone)]
 pub struct WakeupIdempotencyChecked {
     pub task_id: String,
-    pub is_active: bool,
     pub is_duplicate: bool,
     pub source: &'static str,
     pub reopen_reason: String,
@@ -639,45 +644,43 @@ pub struct WakeupIdempotencyChecked {
 }
 
 /// Step 1 of `s4_task_wakeup`: validates input source policy and detects duplicate delivery events.
-fn check_wakeup_idempotency(
-    snapshot: &Option<TaskSnapshot>,
-    req: TaskWakeupRequest,
+fn check_wakeup_idempotency<'a>(
+    ctx: &TaskWakeupContext<'a>,
+    req: TaskWakeupRequest<'a>,
 ) -> Result<WakeupIdempotencyChecked, String> {
     let spec = classify_task_input_source(
-        Some(req.source.as_str()),
+        Some(req.source),
         req.source == "steer",
         req.source == "answer",
     )
     .map_err(|e| e.to_string())?;
-    let clean_ev = req
+    let clean_ev = ctx
         .delivery_event_id
-        .as_deref()
         .map(str::trim)
         .filter(|s| !s.is_empty())
         .map(ToString::to_string);
     let is_duplicate = clean_ev.as_deref().is_some_and(|ev_id| {
-        req.already_persisted_in_input
-            || snapshot
-                .as_ref()
+        ctx.already_persisted_in_input
+            || ctx
+                .snapshot
                 .is_some_and(|s| s.consumed_delivery_ids.iter().any(|x| x == ev_id))
     });
     Ok(WakeupIdempotencyChecked {
-        task_id: req.task_id,
-        is_active: req.is_active,
+        task_id: req.task_id.to_string(),
         is_duplicate,
         source: spec.source,
-        reopen_reason: req.reopen_reason,
-        progress_note: req.progress_note,
+        reopen_reason: req.reopen_reason.to_string(),
+        progress_note: req.progress_note.map(ToString::to_string),
         delivery_event_id: clean_ev,
     })
 }
 
 /// Step 2 of `s4_task_wakeup`: evaluates Task FSM eligibility and chooses wakeup route.
-fn plan_task_wakeup_route(
-    snapshot: &Option<TaskSnapshot>,
+fn plan_task_wakeup_route<'a>(
+    ctx: &TaskWakeupContext<'a>,
     checked: WakeupIdempotencyChecked,
 ) -> Result<AdmittedTaskWakeup, String> {
-    let task_ref = snapshot.as_ref().and_then(|snap| {
+    let task_ref = ctx.snapshot.and_then(|snap| {
         TaskExecutionRef::new(
             &checked.task_id,
             ProjectScopeId::parse_optional(snap.project_id.as_deref()),
@@ -687,13 +690,13 @@ fn plan_task_wakeup_route(
 
     let route = if checked.is_duplicate {
         TaskWakeupRoute::SkipDuplicate
-    } else if let Some(ref snap) = snapshot {
+    } else if let Some(snap) = ctx.snapshot {
         if snap.archived || snap.stage == Some(TaskStage::Closed) {
             TaskWakeupRoute::SkipDuplicate
         } else if snap.status.is_terminal() {
             evaluate_task_transition(snap, TaskOp::Reopen, &TaskOpContext::default())?;
             TaskWakeupRoute::ReopenAndEnqueue
-        } else if checked.is_active {
+        } else if ctx.is_active {
             TaskWakeupRoute::DeferWhileActive
         } else {
             TaskWakeupRoute::EnqueueDirectly
@@ -714,8 +717,8 @@ fn plan_task_wakeup_route(
 
 /// Compile-time wired S4 Task wakeup routing chip (`S4TaskWakeup`).
 #[compile_chips(typed)]
-pub fn s4_task_wakeup(
-) -> impl CompositeChip<Option<TaskSnapshot>, TaskWakeupRequest, AdmittedTaskWakeup> {
+pub fn s4_task_wakeup<'a>(
+) -> impl CompositeChip<TaskWakeupContext<'a>, TaskWakeupRequest<'a>, AdmittedTaskWakeup> {
     StaticChain::bind_chips(
         "S4TaskWakeup",
         "task_wakeup_request",
@@ -744,55 +747,58 @@ pub fn s4_task_wakeup(
 //    ValidateTaskMutationTarget -> PlanRunningDeliveryOrPatch -> AdmittedTaskMutation
 // ---------------------------------------------------------------------------
 
-/// Raw request entering `S4_TASK_MUTATION`.
-#[derive(Debug, Clone)]
-pub struct TaskMutationRequest {
-    pub target_task_id: String,
-    pub caller_task_id: String,
-    pub caller_agent_key: String,
-    pub origin_anchor: Option<String>,
-    pub title: Option<String>,
-    pub progress_note: Option<String>,
-    pub directive: Option<String>,
-    pub stage: Option<String>,
-    pub delivery_mode: Option<String>,
-    pub existing_queued_followup_id: Option<String>,
+/// Cold target snapshot & caller/origin scope supplied to `S4_TASK_MUTATION` via `&TaskMutationContext`.
+#[derive(Debug, Clone, Copy)]
+pub struct TaskMutationContext<'a> {
+    pub target_snapshot: Option<&'a TaskSnapshot>,
+    pub target_task_id: &'a str,
+    pub caller_task_id: &'a str,
+    pub caller_agent_key: &'a str,
+    pub origin_anchor: Option<&'a str>,
+    pub existing_queued_followup_id: Option<&'a str>,
+    pub delivery_mode: Option<&'a str>,
+}
+
+/// Compact hot-port request (`<= 64B`) entering `S4_TASK_MUTATION`.
+#[derive(Debug, Clone, Copy)]
+pub struct TaskMutationRequest<'a> {
+    pub title: Option<&'a str>,
+    pub progress_note: Option<&'a str>,
+    pub directive: Option<&'a str>,
+    pub stage: Option<&'a str>,
 }
 
 /// Intermediate port emitted after confirming target existence and aligning directive with origin anchor.
 #[derive(Debug, Clone)]
 pub struct ValidatedTaskMutationTarget {
     pub task: TaskExecutionRef,
-    pub caller_task_id: String,
-    pub caller_agent_key: String,
     pub title: Option<String>,
     pub progress_note: Option<String>,
     pub raw_directive: Option<String>,
     pub aligned_directive: Option<String>,
     pub stage: Option<String>,
     pub delivery_mode: Option<String>,
-    pub existing_queued_followup_id: Option<String>,
 }
 
 /// Step 1 of `s4_task_mutation`: validates target task existence and aligns directive with origin anchor.
-fn validate_task_mutation_target(
-    target_snapshot: &Option<TaskSnapshot>,
-    req: TaskMutationRequest,
+fn validate_task_mutation_target<'a>(
+    ctx: &TaskMutationContext<'a>,
+    req: TaskMutationRequest<'a>,
 ) -> Result<ValidatedTaskMutationTarget, String> {
-    let Some(snap) = target_snapshot.as_ref() else {
+    let Some(snap) = ctx.target_snapshot else {
         return Err(format_agent_error(
             AgentErrorCode::ResourceNotFound,
-            &format!("unknown task: {}", req.target_task_id),
+            &format!("unknown task: {}", ctx.target_task_id),
         ));
     };
     let task = TaskExecutionRef::new(
         &snap.task_id,
         ProjectScopeId::parse_optional(snap.project_id.as_deref()),
     )?;
-    let aligned_directive = req.directive.as_deref().map(|d| {
+    let aligned_directive = req.directive.map(|d| {
         if d.contains("[原始需求锚点 · Origin Anchor") {
             d.to_string()
-        } else if let Some(anchor) = req.origin_anchor.as_deref() {
+        } else if let Some(anchor) = ctx.origin_anchor {
             format!(
                 "{anchor}\n【目标更新对齐校验】本次目标更新必须严格对齐上方「原始需求锚点」，不得偏离或擅自膨胀原始用户需求/Ticket 边界。\n\n---\n{d}"
             )
@@ -800,41 +806,37 @@ fn validate_task_mutation_target(
             d.to_string()
         }
     });
-    let delivery_mode = req
+    let delivery_mode = ctx
         .delivery_mode
-        .as_deref()
         .map(str::trim)
         .filter(|s| !s.is_empty())
         .map(str::to_ascii_lowercase);
 
     Ok(ValidatedTaskMutationTarget {
         task,
-        caller_task_id: req.caller_task_id,
-        caller_agent_key: req.caller_agent_key,
-        title: req.title,
-        progress_note: req.progress_note,
-        raw_directive: req.directive,
+        title: req.title.map(ToString::to_string),
+        progress_note: req.progress_note.map(ToString::to_string),
+        raw_directive: req.directive.map(ToString::to_string),
         aligned_directive,
-        stage: req.stage,
+        stage: req.stage.map(ToString::to_string),
         delivery_mode,
-        existing_queued_followup_id: req.existing_queued_followup_id,
     })
 }
 
 /// Step 2 of `s4_task_mutation`: plans running cross-task `queue`/`steer` delivery vs in-place
 /// patch and validates stage updates via `evaluate_task_stage_update`.
-fn plan_running_delivery_or_patch(
-    target_snapshot: &Option<TaskSnapshot>,
+fn plan_running_delivery_or_patch<'a>(
+    ctx: &TaskMutationContext<'a>,
     validated: ValidatedTaskMutationTarget,
 ) -> Result<AdmittedTaskMutation, String> {
-    let Some(snap) = target_snapshot.as_ref() else {
+    let Some(snap) = ctx.target_snapshot else {
         return Err(format_agent_error(
             AgentErrorCode::ResourceNotFound,
             &format!("unknown task: {}", validated.task.task_id()),
         ));
     };
     let is_currently_running = matches!(snap.status, TaskStatus::Running | TaskStatus::Waiting);
-    if is_currently_running && snap.task_id != validated.caller_task_id {
+    if is_currently_running && snap.task_id != ctx.caller_task_id {
         if let Some(ref dir_text) = validated.aligned_directive {
             if validated.delivery_mode.as_deref() == Some("queue") {
                 let raw_for_title = validated.raw_directive.as_deref().unwrap_or(dir_text);
@@ -862,7 +864,7 @@ fn plan_running_delivery_or_patch(
                     title: validated.title,
                     progress_note: validated.progress_note,
                     followup_title: Some(followup_title),
-                    dedupe_followup_task_id: validated.existing_queued_followup_id,
+                    dedupe_followup_task_id: ctx.existing_queued_followup_id.map(ToString::to_string),
                     patch_stage: None,
                     unarchive_before_patch: false,
                     reopen_before_patch: false,
@@ -891,7 +893,7 @@ fn plan_running_delivery_or_patch(
     let mut reopen_before_patch = false;
     if let Some(ref raw_stage) = validated.stage {
         let is_manager =
-            lookup_role_policy_for_key(&validated.caller_agent_key, None, false)
+            lookup_role_policy_for_key(ctx.caller_agent_key, None, false)
                 .can_force_reopen_or_resume;
         match evaluate_task_stage_update(snap, raw_stage) {
             Ok(Some(stage_str)) => patch_stage = Some(stage_str),
@@ -922,8 +924,8 @@ fn plan_running_delivery_or_patch(
 
 /// Compile-time wired S4 Task mutation planning chip (`S4TaskMutation`).
 #[compile_chips(typed)]
-pub fn s4_task_mutation(
-) -> impl CompositeChip<Option<TaskSnapshot>, TaskMutationRequest, AdmittedTaskMutation> {
+pub fn s4_task_mutation<'a>(
+) -> impl CompositeChip<TaskMutationContext<'a>, TaskMutationRequest<'a>, AdmittedTaskMutation> {
     StaticChain::bind_chips(
         "S4TaskMutation",
         "task_mutation_request",
@@ -1038,9 +1040,9 @@ fn map_turn_end_effect(effect: TurnEndEffect) -> CloseTurnEffectKind {
 
 /// Step 1 of `s4_task_close_turn`: validates target identity, turn ownership epoch,
 /// close authority (`can_actor_close_task`), and Reviewer report contracts.
-fn validate_close_turn_ownership(
+fn validate_close_turn_ownership<'a>(
     ctx: &CloseTurnContext,
-    req: CloseTurnRequest,
+    req: CloseTurnRequest<'a>,
 ) -> Result<Result<ValidatedCloseTurnOwnership, KernelError>, String> {
     Ok((|| -> Result<ValidatedCloseTurnOwnership, KernelError> {
         let target = match ctx.target_task.as_ref() {
@@ -1052,7 +1054,7 @@ fn validate_close_turn_ownership(
                         &format!("unknown task: {}", req.target_task_id),
                     )),
                     CloseTurnMode::AdmitClose | CloseTurnMode::TurnEnd => {
-                        KernelError::UnknownTask(req.target_task_id.clone())
+                        KernelError::UnknownTask(req.target_task_id.to_string())
                     }
                 });
             }
@@ -1060,7 +1062,7 @@ fn validate_close_turn_ownership(
 
         let closing_self = target.task_id == req.caller_task_id;
         if req.mode == CloseTurnMode::TurnEnd {
-            let allow_review_handoff_resume = req.has_committed_review_handoff
+            let allow_review_handoff_resume = ctx.has_committed_review_handoff
                 && closing_self
                 && target.subagent_role == Some(SubagentRole::Reviewer);
             if let Some(ref expected) = ctx.expected_turn_snapshot {
@@ -1107,9 +1109,7 @@ fn validate_close_turn_ownership(
                         &format!("非法 task.close outcome: {outcome}"),
                     )));
                 }
-                let summary = req
-                    .raw_summary
-                    .as_deref()
+                let summary = req.raw_summary
                     .map(str::trim)
                     .filter(|s| !s.is_empty())
                     .map(ToString::to_string)
@@ -1120,12 +1120,12 @@ fn validate_close_turn_ownership(
                         ))
                     })?;
 
-                let holder_policy = lookup_role_policy_for_key(&req.holder, None, false);
+                let holder_policy = lookup_role_policy_for_key(req.holder, None, false);
                 let has_manager_authority = match holder_policy.close_authority_scope {
                     TaskCloseAuthorityScope::GlobalAdmin => true,
                     TaskCloseAuthorityScope::ProjectAdmin => {
-                        !project_id_from_agent_key(&req.holder).is_empty()
-                            && req.target_belongs_to_holder_project
+                        !project_id_from_agent_key(req.holder).is_empty()
+                            && ctx.target_belongs_to_holder_project
                     }
                     TaskCloseAuthorityScope::SelfOrCreatorOnly => false,
                 };
@@ -1134,15 +1134,15 @@ fn validate_close_turn_ownership(
                 } else {
                     Vec::new()
                 };
-                if !can_actor_close_task(target, &req.holder, &close_roles) {
+                if !can_actor_close_task(target, req.holder, &close_roles) {
                     return Err(KernelError::TaskCloseForbidden {
                         task_id: target.task_id.clone(),
-                        caller_id: req.holder.clone(),
+                        caller_id: req.holder.to_string(),
                     });
                 }
 
                 let parsed_delivery_outcome =
-                    parse_close_turn_delivery_outcome(req.raw_delivery_outcome.as_deref())?;
+                    parse_close_turn_delivery_outcome(req.raw_delivery_outcome)?;
                 let effective_delivery_outcome = if outcome == "succeeded" {
                     parsed_delivery_outcome.or(target.delivery_outcome)
                 } else {
@@ -1153,81 +1153,73 @@ fn validate_close_turn_ownership(
                     mode: req.mode,
                     task,
                     closing_self,
-                    holder: req.holder,
+                    holder: req.holder.to_string(),
                     outcome,
                     summary: summary.clone(),
                     user_summary: summary,
-                    user_reply: req
-                        .user_reply
-                        .as_deref()
+                    user_reply: req.user_reply
                         .map(str::trim)
                         .filter(|s| !s.is_empty())
                         .map(ToString::to_string),
                     parsed_delivery_outcome,
                     effective_delivery_outcome,
-                    checkpoint_title: req.checkpoint_title,
+                    checkpoint_title: req.checkpoint_title.map(ToString::to_string),
                     should_rollback: false,
                     explicit_verdict: None,
                     verified_review_report_path: None,
                     reviewed_delivery_version: None,
                     wait_since_board_seq: None,
                     wake_on_board: None,
-                    is_shared_main_session: req.is_shared_main_session,
+                    is_shared_main_session: ctx.is_shared_main_session,
                     close_roles,
-                    unsettled_inbound_ticket_id: req.unsettled_inbound_ticket_id,
-                    has_inflight_delegations: req.has_inflight_delegations,
-                    requires_engineering_review: req.requires_engineering_review,
-                    has_valid_review_escalation_recipient: req
-                        .has_valid_review_escalation_recipient,
-                    delivery_facts: req.delivery_facts,
-                    delivery_facts_error: req.delivery_facts_error,
-                    parent_prior_valid_rejection_count: req.parent_prior_valid_rejection_count,
+                    unsettled_inbound_ticket_id: ctx.unsettled_inbound_ticket_id.clone(),
+                    has_inflight_delegations: ctx.has_inflight_delegations,
+                    requires_engineering_review: ctx.requires_engineering_review,
+                    has_valid_review_escalation_recipient: ctx.has_valid_review_escalation_recipient,
+                    delivery_facts: ctx.delivery_facts.clone(),
+                    delivery_facts_error: ctx.delivery_facts_error.clone(),
+                    parent_prior_valid_rejection_count: ctx.parent_prior_valid_rejection_count,
                 })
             }
             CloseTurnMode::AdmitClose => {
-                let summary = req
-                    .raw_summary
-                    .as_deref()
+                let summary = req.raw_summary
                     .map(str::trim)
                     .unwrap_or_default()
                     .to_string();
                 let parsed_delivery_outcome =
-                    parse_close_turn_delivery_outcome(req.raw_delivery_outcome.as_deref())?;
+                    parse_close_turn_delivery_outcome(req.raw_delivery_outcome)?;
                 let effective_delivery_outcome = parsed_delivery_outcome.or(target.delivery_outcome);
                 Ok(ValidatedCloseTurnOwnership {
                     mode: req.mode,
                     task,
                     closing_self,
-                    holder: req.holder,
+                    holder: req.holder.to_string(),
                     outcome,
                     summary: summary.clone(),
                     user_summary: summary,
-                    user_reply: req.user_reply,
+                    user_reply: req.user_reply.map(ToString::to_string),
                     parsed_delivery_outcome,
                     effective_delivery_outcome,
-                    checkpoint_title: req.checkpoint_title,
+                    checkpoint_title: req.checkpoint_title.map(ToString::to_string),
                     should_rollback: false,
                     explicit_verdict: None,
                     verified_review_report_path: None,
                     reviewed_delivery_version: None,
                     wait_since_board_seq: None,
                     wake_on_board: None,
-                    is_shared_main_session: req.is_shared_main_session,
+                    is_shared_main_session: ctx.is_shared_main_session,
                     close_roles: Vec::new(),
-                    unsettled_inbound_ticket_id: req.unsettled_inbound_ticket_id,
-                    has_inflight_delegations: req.has_inflight_delegations,
-                    requires_engineering_review: req.requires_engineering_review,
-                    has_valid_review_escalation_recipient: req
-                        .has_valid_review_escalation_recipient,
-                    delivery_facts: req.delivery_facts,
-                    delivery_facts_error: req.delivery_facts_error,
-                    parent_prior_valid_rejection_count: req.parent_prior_valid_rejection_count,
+                    unsettled_inbound_ticket_id: ctx.unsettled_inbound_ticket_id.clone(),
+                    has_inflight_delegations: ctx.has_inflight_delegations,
+                    requires_engineering_review: ctx.requires_engineering_review,
+                    has_valid_review_escalation_recipient: ctx.has_valid_review_escalation_recipient,
+                    delivery_facts: ctx.delivery_facts.clone(),
+                    delivery_facts_error: ctx.delivery_facts_error.clone(),
+                    parent_prior_valid_rejection_count: ctx.parent_prior_valid_rejection_count,
                 })
             }
             CloseTurnMode::TurnEnd => {
-                let explicit_verdict = req
-                    .explicit_verdict
-                    .as_deref()
+                let explicit_verdict = req.explicit_verdict
                     .map(str::trim)
                     .filter(|s| !s.is_empty())
                     .map(str::to_ascii_lowercase);
@@ -1251,7 +1243,7 @@ fn validate_close_turn_ownership(
                             "独立 Review 契约拒绝：Reviewer 调用 turn.end 必须显式传入 verdict=\"ok\" 或 verdict=\"rejected\"。",
                         )));
                     }
-                    let report_event = req.report_event.as_ref().ok_or_else(|| {
+                    let report_event = ctx.report_event.as_ref().ok_or_else(|| {
                         KernelError::Invalid(format_agent_error(
                             AgentErrorCode::ErpReviewReceiptMissing,
                             "独立 Review 契约拒绝：严禁内联文本或引用无关文档代替审查报告！请先调用 review.write_report(content=\"...\") 生成独立 .md 审查报告文件，再在 turn.end 中传入 reportPath。",
@@ -1272,7 +1264,7 @@ fn validate_close_turn_ownership(
                             "review.report_written 缺少与 Reviewer 父任务匹配的交付版本绑定。",
                         )));
                     }
-                    let verified = match req.probed_report_file {
+                    let verified = match ctx.probed_report_file.clone() {
                         Some(Ok(path)) => path,
                         Some(Err(err)) => {
                             return Err(KernelError::Invalid(format_agent_error(
@@ -1290,9 +1282,7 @@ fn validate_close_turn_ownership(
                     verified_review_report_path = Some(verified);
                 }
 
-                let summary = req
-                    .raw_summary
-                    .as_deref()
+                let summary = req.raw_summary
                     .map(str::trim)
                     .filter(|s| !s.is_empty())
                     .map(ToString::to_string)
@@ -1302,16 +1292,12 @@ fn validate_close_turn_ownership(
                             "交还 Ticket/任务时必须携带非空 summary 字段（包含目标、结果与证据），严禁空摘要交回。",
                         ))
                     })?;
-                let user_summary = req
-                    .user_reply
-                    .as_deref()
+                let user_summary = req.user_reply
                     .map(str::trim)
                     .filter(|s| !s.is_empty())
                     .unwrap_or(&summary)
                     .to_string();
-                let wake_on_board = match req
-                    .raw_wake_on_board
-                    .as_deref()
+                let wake_on_board = match req.raw_wake_on_board
                     .map(str::trim)
                     .filter(|s| !s.is_empty())
                 {
@@ -1328,37 +1314,36 @@ fn validate_close_turn_ownership(
                     None => None,
                 };
                 let parsed_delivery_outcome =
-                    parse_close_turn_delivery_outcome(req.raw_delivery_outcome.as_deref())?;
+                    parse_close_turn_delivery_outcome(req.raw_delivery_outcome)?;
                 let effective_delivery_outcome = parsed_delivery_outcome.or(target.delivery_outcome);
 
                 Ok(ValidatedCloseTurnOwnership {
                     mode: req.mode,
                     task,
                     closing_self,
-                    holder: req.holder,
+                    holder: req.holder.to_string(),
                     outcome,
                     summary,
                     user_summary,
-                    user_reply: req.user_reply,
+                    user_reply: req.user_reply.map(ToString::to_string),
                     parsed_delivery_outcome,
                     effective_delivery_outcome,
-                    checkpoint_title: req.checkpoint_title,
+                    checkpoint_title: req.checkpoint_title.map(ToString::to_string),
                     should_rollback: req.should_rollback,
                     explicit_verdict,
                     verified_review_report_path,
                     reviewed_delivery_version,
                     wait_since_board_seq: req.wait_since_board_seq,
                     wake_on_board,
-                    is_shared_main_session: req.is_shared_main_session,
+                    is_shared_main_session: ctx.is_shared_main_session,
                     close_roles: Vec::new(),
-                    unsettled_inbound_ticket_id: req.unsettled_inbound_ticket_id,
-                    has_inflight_delegations: req.has_inflight_delegations,
-                    requires_engineering_review: req.requires_engineering_review,
-                    has_valid_review_escalation_recipient: req
-                        .has_valid_review_escalation_recipient,
-                    delivery_facts: req.delivery_facts,
-                    delivery_facts_error: req.delivery_facts_error,
-                    parent_prior_valid_rejection_count: req.parent_prior_valid_rejection_count,
+                    unsettled_inbound_ticket_id: ctx.unsettled_inbound_ticket_id.clone(),
+                    has_inflight_delegations: ctx.has_inflight_delegations,
+                    requires_engineering_review: ctx.requires_engineering_review,
+                    has_valid_review_escalation_recipient: ctx.has_valid_review_escalation_recipient,
+                    delivery_facts: ctx.delivery_facts.clone(),
+                    delivery_facts_error: ctx.delivery_facts_error.clone(),
+                    parent_prior_valid_rejection_count: ctx.parent_prior_valid_rejection_count,
                 })
             }
         }
@@ -1954,8 +1939,8 @@ fn plan_close_turn_side_effects(
 
 /// Compile-time wired S4 Task close / turn-end / delegation-return chip (`S4TaskCloseTurn`).
 #[compile_chips(typed)]
-pub fn s4_task_close_turn(
-) -> impl CompositeChip<CloseTurnContext, CloseTurnRequest, Result<AdmittedCloseTurn, KernelError>> {
+pub fn s4_task_close_turn<'a>(
+) -> impl CompositeChip<CloseTurnContext, CloseTurnRequest<'a>, Result<AdmittedCloseTurn, KernelError>> {
     StaticChain::bind_chips(
         "S4TaskCloseTurn",
         "close_turn_request",
@@ -2599,81 +2584,96 @@ mod tests {
 
     #[test]
     fn wakeup_chip_covers_all_four_routes() {
+        let s_dup = snap("t-1", TaskStatus::Succeeded, None);
         let duplicate = s4_task_wakeup()
             .run(
-                &Some(snap("t-1", TaskStatus::Succeeded, None)),
-                TaskWakeupRequest {
-                    task_id: "t-1".into(),
+                &TaskWakeupContext {
+                    snapshot: Some(&s_dup),
                     is_active: false,
                     already_persisted_in_input: true,
-                    reopen_reason: "wakeup".into(),
+                    delivery_event_id: Some("ev-1"),
+                },
+                TaskWakeupRequest {
+                    task_id: "t-1",
+                    reopen_reason: "wakeup",
                     progress_note: None,
-                    source: "comm_send".into(),
-                    delivery_event_id: Some("ev-1".into()),
+                    source: "comm_send",
                 },
             )
             .unwrap();
         assert_eq!(duplicate.route, TaskWakeupRoute::SkipDuplicate);
 
+        let s_closed = snap("t-1", TaskStatus::Succeeded, Some(TaskStage::Closed));
         let closed = s4_task_wakeup()
             .run(
-                &Some(snap("t-1", TaskStatus::Succeeded, Some(TaskStage::Closed))),
-                TaskWakeupRequest {
-                    task_id: "t-1".into(),
+                &TaskWakeupContext {
+                    snapshot: Some(&s_closed),
                     is_active: false,
                     already_persisted_in_input: false,
-                    reopen_reason: "wakeup".into(),
-                    progress_note: None,
-                    source: "comm_send".into(),
                     delivery_event_id: None,
+                },
+                TaskWakeupRequest {
+                    task_id: "t-1",
+                    reopen_reason: "wakeup",
+                    progress_note: None,
+                    source: "comm_send",
                 },
             )
             .unwrap();
         assert_eq!(closed.route, TaskWakeupRoute::SkipDuplicate);
 
+        let s_reopen = snap("t-1", TaskStatus::Succeeded, Some(TaskStage::Executing));
         let reopen = s4_task_wakeup()
             .run(
-                &Some(snap("t-1", TaskStatus::Succeeded, Some(TaskStage::Executing))),
-                TaskWakeupRequest {
-                    task_id: "t-1".into(),
+                &TaskWakeupContext {
+                    snapshot: Some(&s_reopen),
                     is_active: false,
                     already_persisted_in_input: false,
-                    reopen_reason: "wakeup".into(),
-                    progress_note: Some("note".into()),
-                    source: "comm_send".into(),
                     delivery_event_id: None,
+                },
+                TaskWakeupRequest {
+                    task_id: "t-1",
+                    reopen_reason: "wakeup",
+                    progress_note: Some("note"),
+                    source: "comm_send",
                 },
             )
             .unwrap();
         assert_eq!(reopen.route, TaskWakeupRoute::ReopenAndEnqueue);
 
+        let s_defer = snap("t-1", TaskStatus::Running, Some(TaskStage::Executing));
         let defer = s4_task_wakeup()
             .run(
-                &Some(snap("t-1", TaskStatus::Running, Some(TaskStage::Executing))),
-                TaskWakeupRequest {
-                    task_id: "t-1".into(),
+                &TaskWakeupContext {
+                    snapshot: Some(&s_defer),
                     is_active: true,
                     already_persisted_in_input: false,
-                    reopen_reason: "wakeup".into(),
-                    progress_note: None,
-                    source: "comm_send".into(),
                     delivery_event_id: None,
+                },
+                TaskWakeupRequest {
+                    task_id: "t-1",
+                    reopen_reason: "wakeup",
+                    progress_note: None,
+                    source: "comm_send",
                 },
             )
             .unwrap();
         assert_eq!(defer.route, TaskWakeupRoute::DeferWhileActive);
 
+        let s_direct = snap("t-1", TaskStatus::Waiting, Some(TaskStage::Executing));
         let direct = s4_task_wakeup()
             .run(
-                &Some(snap("t-1", TaskStatus::Waiting, Some(TaskStage::Executing))),
-                TaskWakeupRequest {
-                    task_id: "t-1".into(),
+                &TaskWakeupContext {
+                    snapshot: Some(&s_direct),
                     is_active: false,
                     already_persisted_in_input: false,
-                    reopen_reason: "wakeup".into(),
-                    progress_note: None,
-                    source: "comm_send".into(),
                     delivery_event_id: None,
+                },
+                TaskWakeupRequest {
+                    task_id: "t-1",
+                    reopen_reason: "wakeup",
+                    progress_note: None,
+                    source: "comm_send",
                 },
             )
             .unwrap();
@@ -2682,21 +2682,23 @@ mod tests {
 
     #[test]
     fn mutation_chip_plans_steer_queue_and_rejects_terminal_revival() {
-        let running = Some(snap("t-run", TaskStatus::Running, Some(TaskStage::Executing)));
+        let running = snap("t-run", TaskStatus::Running, Some(TaskStage::Executing));
         let steer = s4_task_mutation()
             .run(
-                &running,
+                &TaskMutationContext {
+                    target_snapshot: Some(&running),
+                    target_task_id: "t-run",
+                    caller_task_id: "t-caller",
+                    caller_agent_key: "p1:explicit",
+                    origin_anchor: Some("[原始需求锚点 · Origin Anchor]"),
+                    existing_queued_followup_id: None,
+                    delivery_mode: None,
+                },
                 TaskMutationRequest {
-                    target_task_id: "t-run".into(),
-                    caller_task_id: "t-caller".into(),
-                    caller_agent_key: "p1:explicit".into(),
-                    origin_anchor: Some("[原始需求锚点 · Origin Anchor]".into()),
                     title: None,
                     progress_note: None,
-                    directive: Some("pivot now".into()),
+                    directive: Some("pivot now"),
                     stage: None,
-                    delivery_mode: None,
-                    existing_queued_followup_id: None,
                 },
             )
             .unwrap();
@@ -2705,18 +2707,20 @@ mod tests {
 
         let queued = s4_task_mutation()
             .run(
-                &running,
-                TaskMutationRequest {
-                    target_task_id: "t-run".into(),
-                    caller_task_id: "t-caller".into(),
-                    caller_agent_key: "p1:explicit".into(),
+                &TaskMutationContext {
+                    target_snapshot: Some(&running),
+                    target_task_id: "t-run",
+                    caller_task_id: "t-caller",
+                    caller_agent_key: "p1:explicit",
                     origin_anchor: None,
+                    existing_queued_followup_id: Some("t-dup"),
+                    delivery_mode: Some("queue"),
+                },
+                TaskMutationRequest {
                     title: None,
                     progress_note: None,
-                    directive: Some("next task".into()),
+                    directive: Some("next task"),
                     stage: None,
-                    delivery_mode: Some("queue".into()),
-                    existing_queued_followup_id: Some("t-dup".into()),
                 },
             )
             .unwrap();
@@ -2724,21 +2728,23 @@ mod tests {
         assert_eq!(queued.dedupe_followup_task_id.as_deref(), Some("t-dup"));
         assert_eq!(queued.followup_title.as_deref(), Some("后续排队：next task"));
 
-        let closed = Some(snap("t-closed", TaskStatus::Succeeded, Some(TaskStage::Closed)));
+        let closed = snap("t-closed", TaskStatus::Succeeded, Some(TaskStage::Closed));
         let revive_err = s4_task_mutation()
             .run(
-                &closed,
-                TaskMutationRequest {
-                    target_task_id: "t-closed".into(),
-                    caller_task_id: "t-closed".into(),
-                    caller_agent_key: "p1:implicit".into(),
+                &TaskMutationContext {
+                    target_snapshot: Some(&closed),
+                    target_task_id: "t-closed",
+                    caller_task_id: "t-closed",
+                    caller_agent_key: "p1:implicit",
                     origin_anchor: None,
+                    existing_queued_followup_id: None,
+                    delivery_mode: None,
+                },
+                TaskMutationRequest {
                     title: None,
                     progress_note: None,
                     directive: None,
-                    stage: Some("executing".into()),
-                    delivery_mode: None,
-                    existing_queued_followup_id: None,
+                    stage: Some("executing"),
                 },
             )
             .unwrap_err();
@@ -2764,35 +2770,25 @@ mod tests {
 
         let base_close_ctx = |target: TaskSnapshot| CloseTurnContext {
             target_task: Some(target),
+            is_shared_main_session: true,
+            target_belongs_to_holder_project: true,
             ..Default::default()
         };
-        let base_close_req = |task_id: &str| CloseTurnRequest {
+        let base_close_body = |task_id: &'static str| ha_types::CloseTurnRequestBody {
             mode: CloseTurnMode::TaskClose,
-            target_task_id: task_id.to_string(),
-            caller_task_id: task_id.to_string(),
-            holder: "p1:explicit".into(),
-            outcome: "succeeded".into(),
-            raw_summary: Some("Done cleanly".into()),
-            user_reply: Some("### 结论摘要\nDone cleanly".into()),
+            target_task_id: task_id,
+            caller_task_id: task_id,
+            holder: "p1:explicit",
+            outcome: "succeeded",
+            raw_summary: Some("Done cleanly"),
+            user_reply: Some("### 结论摘要\nDone cleanly"),
             raw_delivery_outcome: None,
             checkpoint_title: None,
             should_rollback: false,
             explicit_verdict: None,
             raw_report_path: None,
-            report_event: None,
-            probed_report_file: None,
             wait_since_board_seq: None,
             raw_wake_on_board: None,
-            is_shared_main_session: true,
-            target_belongs_to_holder_project: true,
-            unsettled_inbound_ticket_id: None,
-            has_inflight_delegations: false,
-            requires_engineering_review: false,
-            has_valid_review_escalation_recipient: false,
-            delivery_facts: None,
-            delivery_facts_error: None,
-            parent_prior_valid_rejection_count: 0,
-            has_committed_review_handoff: false,
         };
 
         // 1. Unauthorized actor yields exact KernelError::TaskCloseForbidden
@@ -2801,12 +2797,14 @@ mod tests {
         foreign_task.agent_key = Some("p2:implicit".into());
         let forbidden = s4_task_close_turn()
             .run(
-                &base_close_ctx(foreign_task),
-                CloseTurnRequest {
-                    holder: "p1:implicit".into(),
+                &CloseTurnContext {
                     target_belongs_to_holder_project: false,
-                    ..base_close_req("t-close-1")
+                    ..base_close_ctx(foreign_task)
                 },
+                CloseTurnRequest::new(ha_types::CloseTurnRequestBody {
+                    holder: "p1:implicit",
+                    ..base_close_body("t-close-1")
+                }),
             )
             .unwrap()
             .unwrap_err();
@@ -2819,10 +2817,10 @@ mod tests {
         let summary_close = s4_task_close_turn()
             .run(
                 &base_close_ctx(own_top.clone()),
-                CloseTurnRequest {
+                CloseTurnRequest::new(ha_types::CloseTurnRequestBody {
                     user_reply: None,
-                    ..base_close_req("t-top")
-                },
+                    ..base_close_body("t-top")
+                }),
             )
             .unwrap()
             .unwrap();
@@ -2835,7 +2833,7 @@ mod tests {
                     live_child_ids: vec!["child-1".into()],
                     ..base_close_ctx(own_top.clone())
                 },
-                base_close_req("t-top"),
+                CloseTurnRequest::new(base_close_body("t-top")),
             )
             .unwrap()
             .unwrap_err();
@@ -2847,11 +2845,11 @@ mod tests {
         // 4. Unsettled inbound ticket blocks shared main session close
         let ticket_err = s4_task_close_turn()
             .run(
-                &base_close_ctx(own_top.clone()),
-                CloseTurnRequest {
+                &CloseTurnContext {
                     unsettled_inbound_ticket_id: Some("tkt-9".into()),
-                    ..base_close_req("t-top")
+                    ..base_close_ctx(own_top.clone())
                 },
+                CloseTurnRequest::new(base_close_body("t-top")),
             )
             .unwrap()
             .unwrap_err();
@@ -2879,9 +2877,7 @@ mod tests {
         };
         let admitted_close = s4_task_close_turn()
             .run(
-                &base_close_ctx(own_top.clone()),
-                CloseTurnRequest {
-                    raw_delivery_outcome: Some("verified_delivered".into()),
+                &CloseTurnContext {
                     delivery_facts: Some(ha_types::CloseTurnDeliveryFacts {
                         requires_engineering_review: true,
                         ticket_kind: None,
@@ -2894,8 +2890,12 @@ mod tests {
                         },
                         delegated_children: ha_types::CloseTurnDelegatedChildrenFact::NotApplicable,
                     }),
-                    ..base_close_req("t-top")
+                    ..base_close_ctx(own_top.clone())
                 },
+                CloseTurnRequest::new(ha_types::CloseTurnRequestBody {
+                    raw_delivery_outcome: Some("verified_delivered"),
+                    ..base_close_body("t-top")
+                }),
             )
             .unwrap()
             .unwrap();
@@ -2914,10 +2914,10 @@ mod tests {
                     expected_turn_snapshot: Some(stale_expected),
                     ..base_close_ctx(own_top.clone())
                 },
-                CloseTurnRequest {
+                CloseTurnRequest::new(ha_types::CloseTurnRequestBody {
                     mode: CloseTurnMode::TurnEnd,
-                    ..base_close_req("t-top")
-                },
+                    ..base_close_body("t-top")
+                }),
             )
             .unwrap()
             .unwrap_err();
@@ -2930,10 +2930,10 @@ mod tests {
                     expected_turn_snapshot: Some(own_top.clone()),
                     ..base_close_ctx(own_top.clone())
                 },
-                CloseTurnRequest {
+                CloseTurnRequest::new(ha_types::CloseTurnRequestBody {
                     mode: CloseTurnMode::TurnEnd,
-                    ..base_close_req("t-top")
-                },
+                    ..base_close_body("t-top")
+                }),
             )
             .unwrap()
             .unwrap();
@@ -2944,13 +2944,13 @@ mod tests {
             .run(
                 &CloseTurnContext {
                     expected_turn_snapshot: Some(own_top.clone()),
+                    has_inflight_delegations: true,
                     ..base_close_ctx(own_top.clone())
                 },
-                CloseTurnRequest {
+                CloseTurnRequest::new(ha_types::CloseTurnRequestBody {
                     mode: CloseTurnMode::TurnEnd,
-                    has_inflight_delegations: true,
-                    ..base_close_req("t-top")
-                },
+                    ..base_close_body("t-top")
+                }),
             )
             .unwrap()
             .unwrap();
@@ -2966,12 +2966,12 @@ mod tests {
                     expected_turn_snapshot: Some(shared_idle_snap.clone()),
                     ..base_close_ctx(shared_idle_snap)
                 },
-                CloseTurnRequest {
+                CloseTurnRequest::new(ha_types::CloseTurnRequestBody {
                     mode: CloseTurnMode::TurnEnd,
-                    raw_wake_on_board: Some("mentions_only".into()),
+                    raw_wake_on_board: Some("mentions_only"),
                     wait_since_board_seq: Some(12),
-                    ..base_close_req("t-top")
-                },
+                    ..base_close_body("t-top")
+                }),
             )
             .unwrap()
             .unwrap();
@@ -2990,15 +2990,15 @@ mod tests {
             .run(
                 &CloseTurnContext {
                     peer_reviewer_matches: vec!["rev-peer".into()],
+                    is_shared_main_session: false,
                     ..base_close_ctx(worker)
                 },
-                CloseTurnRequest {
+                CloseTurnRequest::new(ha_types::CloseTurnRequestBody {
                     mode: CloseTurnMode::TurnEnd,
-                    holder: "p1:implicit".into(),
-                    is_shared_main_session: false,
-                    raw_delivery_outcome: Some("executed_pending_review".into()),
-                    ..base_close_req("wrk-1")
-                },
+                    holder: "p1:implicit",
+                    raw_delivery_outcome: Some("executed_pending_review"),
+                    ..base_close_body("wrk-1")
+                }),
             )
             .unwrap()
             .unwrap();
@@ -3034,15 +3034,17 @@ mod tests {
         two_rej_task.review_receipts = vec![mk_rej(1), mk_rej(2)];
         let under_limit = s4_task_close_turn()
             .run(
-                &base_close_ctx(two_rej_task.clone()),
-                CloseTurnRequest {
-                    mode: CloseTurnMode::TurnEnd,
-                    holder: "p1:implicit".into(),
+                &CloseTurnContext {
                     is_shared_main_session: false,
                     requires_engineering_review: true,
                     has_valid_review_escalation_recipient: true,
-                    ..base_close_req("imp-1")
+                    ..base_close_ctx(two_rej_task.clone())
                 },
+                CloseTurnRequest::new(ha_types::CloseTurnRequestBody {
+                    mode: CloseTurnMode::TurnEnd,
+                    holder: "p1:implicit",
+                    ..base_close_body("imp-1")
+                }),
             )
             .unwrap()
             .unwrap();
@@ -3055,15 +3057,17 @@ mod tests {
         }
         let breaker_escalated = s4_task_close_turn()
             .run(
-                &base_close_ctx(breaker_task),
-                CloseTurnRequest {
-                    mode: CloseTurnMode::TurnEnd,
-                    holder: "p1:implicit".into(),
+                &CloseTurnContext {
                     is_shared_main_session: false,
                     requires_engineering_review: true,
                     has_valid_review_escalation_recipient: true,
-                    ..base_close_req("imp-1")
+                    ..base_close_ctx(breaker_task)
                 },
+                CloseTurnRequest::new(ha_types::CloseTurnRequestBody {
+                    mode: CloseTurnMode::TurnEnd,
+                    holder: "p1:implicit",
+                    ..base_close_body("imp-1")
+                }),
             )
             .unwrap()
             .unwrap();

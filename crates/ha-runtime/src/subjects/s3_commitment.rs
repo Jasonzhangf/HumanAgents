@@ -19,7 +19,7 @@ use ha_operators::fsm::{
 use ha_operators::review_op::AcceptanceConsumer;
 use ha_operators::subjects::s3_commitment::{
     s3_ticket_dispatch, s3_ticket_settlement, TicketDelegationContext, TicketDispatchRequest,
-    TicketKindArchiveFacts, TicketSettlementRequest, DEFAULT_S3_TICKET_CREATE_POLICY_TABLE,
+    TicketKindArchiveFacts, TicketSettlementContext, TicketSettlementRequest, DEFAULT_S3_TICKET_CREATE_POLICY_TABLE,
 };
 use pipeline_runtime::ontology::CompositeChip;
 use ha_operators::task_ops::TaskCreateInput;
@@ -468,19 +468,22 @@ pub fn settle_ticket_via_chip(
         (Ok(DeliveryOutcome::Rejected), None, false, false, false)
     };
 
-    let req = TicketSettlementRequest {
-        actor: actor.to_string(),
-        rejected,
-        resolution: resolution.to_string(),
-        remote_report_idempotency_key: remote_report_idempotency_key.map(str::to_string),
+    let ctx = TicketSettlementContext {
+        ticket: &existing,
         delivery_outcome,
         acceptance_verdict,
         has_other_active_ticket,
         has_unclosed_live_tasks,
         has_unresolved_linked_bug,
     };
+    let req = TicketSettlementRequest {
+        actor,
+        rejected,
+        resolution,
+        remote_report_idempotency_key,
+    };
     let admitted = s3_ticket_settlement()
-        .run(&existing, req)
+        .run(&ctx, req)
         .map_err(KernelError::Invalid)?;
 
     let settled_rejected = admitted.to == TicketStatus::Rejected;

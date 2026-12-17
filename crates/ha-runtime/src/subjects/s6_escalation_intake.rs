@@ -8,9 +8,9 @@ use crate::inbox::InboxEnqueueInput;
 use crate::KernelRuntime;
 use ha_operators::intake_op;
 use ha_operators::subjects::s6_escalation_intake::{
-    evaluate_chat_preemption_for_agent, s6_chat_intake_route, s6_escalation_triage,
-    s6_inbox_intake, EscalationChainFacts, EscalationTriageRequest, ExistingInboxMatch,
-    InboxIntakeRequest, DEFAULT_S6_INBOX_INTAKE_POLICY_TABLE,
+    evaluate_chat_preemption_for_agent_iter, s6_chat_intake_route, s6_escalation_triage,
+    s6_inbox_intake, EscalationChainFacts, EscalationTriageContext, EscalationTriageRequest,
+    ExistingInboxMatch, InboxIntakeRequest, DEFAULT_S6_INBOX_INTAKE_POLICY_TABLE,
 };
 use ha_types::{
     AdmittedChatIntakeRoute, AdmittedEscalationTriage, AdmittedInboxIntake, ApprovalKind,
@@ -44,22 +44,28 @@ pub fn admit_escalation_triage(
         })
         .map_err(|e| e.to_string());
 
+    let approval_id = format!("apr-{}", &uuid::Uuid::new_v4().simple().to_string()[..8]);
+    let created_at = chrono::Utc::now().to_rfc3339();
+    let ctx = EscalationTriageContext {
+        task: snap,
+        resolved_chain,
+        approval_id: &approval_id,
+        created_at: &created_at,
+    };
     let req = EscalationTriageRequest {
         kind,
-        reason: reason.to_string(),
-        options: options.to_vec(),
-        requested_by: requested_by.to_string(),
+        reason,
+        options,
+        requested_by,
         multi_select,
         capability,
         agent_only,
-        resolved_chain,
-        approval_id: format!("apr-{}", &uuid::Uuid::new_v4().simple().to_string()[..8]),
-        created_at: chrono::Utc::now().to_rfc3339(),
     };
 
-    s6_escalation_triage()
-        .run(snap, req)
-        .map_err(KernelError::Invalid)
+    let res = s6_escalation_triage()
+        .run(&ctx, req)
+        .map_err(KernelError::Invalid);
+    res
 }
 
 /// Adjudicates one agent priority inbox intake request through `S6_INBOX_INTAKE`.
@@ -92,14 +98,11 @@ pub fn admit_chat_intake_preemption(
     rt: &KernelRuntime,
     agent_key: &str,
 ) -> ChatPreemptionDisposition {
-    let active_tasks: Vec<TaskSnapshot> = {
-        let st = rt.read_state();
-        st.active
-            .iter()
-            .filter_map(|aid| st.tasks.get(aid).cloned())
-            .collect()
-    };
-    evaluate_chat_preemption_for_agent(agent_key, &active_tasks)
+    let st = rt.read_state();
+    evaluate_chat_preemption_for_agent_iter(
+        agent_key,
+        st.active.iter().filter_map(|aid| st.tasks.get(aid)),
+    )
 }
 
 /// Adjudicates one incoming user chat turn (slash command vs preemption, waiting approval
@@ -141,25 +144,26 @@ pub fn admit_chat_intake_route(
 
     let ctx = ChatIntakeContext {
         target_task,
+        target_task_id: task_id.map(ToString::to_string),
+        target_task_belongs_to_agent_project,
         active_tasks,
         agent_live_tasks,
         is_fake_provider: rt.config.provider_mode == "fake",
+        mode: mode.map(ToString::to_string),
+        is_replay_cutoff,
+        disable_slash_commands: !allow_slash_commands,
     };
 
-    s6_chat_intake_route()
+    let res = s6_chat_intake_route()
         .run(
             &ctx,
             ChatIntakeRouteRequest {
-                text: text.to_string(),
-                raw_agent_key: agent_key.map(ToString::to_string),
-                target_task_id: task_id.map(ToString::to_string),
-                target_task_belongs_to_agent_project,
-                provider_id: provider_id.map(ToString::to_string),
-                mode: mode.map(ToString::to_string),
-                delivery_event_id: delivery_event_id.map(ToString::to_string),
-                is_replay_cutoff,
-                allow_slash_commands,
+                text,
+                raw_agent_key: agent_key,
+                provider_id,
+                delivery_event_id,
             },
         )
-        .map_err(KernelError::Invalid)
+        .map_err(KernelError::Invalid);
+    res
 }

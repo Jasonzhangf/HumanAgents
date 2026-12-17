@@ -86,15 +86,11 @@ mod tests {
     use core::mem::size_of;
     use ha_types::{
         BoardProjectionRequest, BugViewProjectionRequest, ChatIntakeRouteRequest,
-        CloseTurnRequest, ProviderFailoverRequest, ProviderSelectRequest, TaskSnapshot,
-        TicketRecord,
+        CloseTurnRequest, ProviderFailoverRequest, ProviderSelectRequest,
     };
 
     #[test]
     fn chip_spec_hot_port_size_bounds() {
-        let task_sz = size_of::<TaskSnapshot>();
-        let ticket_sz = size_of::<TicketRecord>();
-
         let sizes = [
             ("BugTransitionRequest", size_of::<super::s2_archive::BugTransitionRequest<'static>>(), 64),
             ("BugDispatchRequest", size_of::<super::s2_archive::BugDispatchRequest<'static>>(), 32),
@@ -104,13 +100,13 @@ mod tests {
             ("DesignRoundSettlementRequest", size_of::<super::s8_design_lifecycle::DesignRoundSettlementRequest>(), 64),
             ("MemoryCurationActivationRequest", size_of::<super::s8_memory_approval_plan::MemoryCurationActivationRequest>(), 64),
             ("PendingMemoryProjectionRequest", size_of::<super::s8_memory_approval_plan::PendingMemoryProjectionRequest>(), 64),
-            ("TicketSettlementRequest", size_of::<super::s3_commitment::TicketSettlementRequest>(), ticket_sz.min(448)),
+            ("TicketSettlementRequest", size_of::<super::s3_commitment::TicketSettlementRequest<'static>>(), 64),
             ("RemoteTicketRecoveryRequest", size_of::<super::s3_cluster_ticket_sync::RemoteTicketRecoveryRequest>(), 64),
             ("IncomingTicketReportRequest", size_of::<super::s3_cluster_ticket_sync::IncomingTicketReportRequest>(), 64),
             ("ProviderErrorIntakeRequest", size_of::<super::s3_cluster_ticket_sync::ProviderErrorIntakeRequest>(), 64),
-            ("TaskWakeupRequest", size_of::<super::s4_execution::TaskWakeupRequest>(), 192),
-            ("TaskMutationRequest", size_of::<super::s4_execution::TaskMutationRequest>(), 256),
-            ("CloseTurnRequest", size_of::<CloseTurnRequest>(), task_sz.min(1152)),
+            ("TaskWakeupRequest", size_of::<super::s4_execution::TaskWakeupRequest<'static>>(), 64),
+            ("TaskMutationRequest", size_of::<super::s4_execution::TaskMutationRequest<'static>>(), 64),
+            ("CloseTurnRequest", size_of::<CloseTurnRequest<'static>>(), 64),
             ("ToolSandboxRequest", size_of::<super::s5_tool_sandbox::ToolSandboxRequest>(), 64),
             ("OwnershipReturnSettlementRequest", size_of::<super::s5_turn_settlement::OwnershipReturnSettlementRequest>(), 64),
             ("HybridPeerHandoffRequest", size_of::<super::s5_turn_settlement::HybridPeerHandoffRequest>(), 64),
@@ -133,16 +129,16 @@ mod tests {
             ("UsageTelemetryPlanRequest", size_of::<super::s7_usage_telemetry_plan::UsageTelemetryPlanRequest>(), 64),
             ("TaskCloseSettlementRequest", size_of::<super::s4_archive_dag_settlement::TaskCloseSettlementRequest>(), 64),
             ("StorageRetentionSweepRequest", size_of::<super::s4_archive_dag_settlement::StorageRetentionSweepRequest>(), 64),
-            ("EscalationTriageRequest", size_of::<super::s6_escalation_intake::EscalationTriageRequest>(), 384),
-            ("ChatIntakeRouteRequest", size_of::<ChatIntakeRouteRequest>(), 256),
+            ("EscalationTriageRequest", size_of::<super::s6_escalation_intake::EscalationTriageRequest<'static>>(), 64),
+            ("ChatIntakeRouteRequest", size_of::<ChatIntakeRouteRequest<'static>>(), 64),
             ("SessionSlashPlanRequest", size_of::<super::s6_intake_settlement::SessionSlashPlanRequest>(), 128),
             ("IntakeSettlementRequest", size_of::<super::s6_intake_settlement::IntakeSettlementRequest>(), 64),
             ("SwarmTaskSpawnRequest", size_of::<super::s4_swarm_spawn::SwarmTaskSpawnRequest>(), 64),
-            ("QqbotInboundRequest", size_of::<super::s9_edge_channels::QqbotInboundRequest>(), 384),
-            ("ProviderSelectRequest", size_of::<ProviderSelectRequest>(), 384),
-            ("ProviderFailoverRequest", size_of::<ProviderFailoverRequest>(), 256),
-            ("BoardProjectionRequest", size_of::<BoardProjectionRequest>(), 256),
-            ("BugViewProjectionRequest", size_of::<BugViewProjectionRequest>(), 256),
+            ("QqbotInboundRequest", size_of::<super::s9_edge_channels::QqbotInboundRequest<'static>>(), 64),
+            ("ProviderSelectRequest", size_of::<ProviderSelectRequest<'static>>(), 64),
+            ("ProviderFailoverRequest", size_of::<ProviderFailoverRequest<'static>>(), 64),
+            ("BoardProjectionRequest", size_of::<BoardProjectionRequest>(), 64),
+            ("BugViewProjectionRequest", size_of::<BugViewProjectionRequest<'static>>(), 64),
             ("ProjectOverviewRequest", size_of::<super::s11_project_center::ProjectOverviewRequest>(), 64),
             ("ProjectMemberStatusRequest", size_of::<super::s11_project_center::ProjectMemberStatusRequest>(), 64),
             ("ProjectExecutionGraphRequest", size_of::<super::s11_project_center::ProjectExecutionGraphRequest>(), 64),
@@ -156,6 +152,10 @@ mod tests {
 
         for (name, sz, ceiling) in sizes {
             eprintln!("chip_spec_hot_port_size_bounds: {name} = {sz} bytes (ceiling <= {ceiling})");
+            assert!(
+                ceiling <= 128,
+                "{name} configured ceiling ({ceiling} bytes) must never exceed 128-byte Chip Spec hot-port bound"
+            );
             assert!(
                 sz <= ceiling,
                 "{name} ({sz} bytes) exceeded compact hot-port ceiling ({ceiling} bytes); move heavy snapshots/collections into &C"

@@ -295,13 +295,13 @@ pub fn resolve_section_routing(raw: Option<&str>) -> Result<BoardSectionRoutingR
 /// Step 1 (`s11_board_projection`): validates caller scope, enforces cross-project
 /// visibility via `lookup_scope_visibility`, and resolves section + pagination bounds.
 fn validate_board_projection_scope(
-    _: &BoardProjectionContext,
+    ctx: &BoardProjectionContext,
     req: BoardProjectionRequest,
 ) -> Result<ValidatedBoardProjectionScope, String> {
-    let requested_project = ProjectScopeId::parse_optional(req.project_id.as_deref());
+    let requested_project = ProjectScopeId::parse_optional(ctx.project_id.as_deref());
     let caller_raw = match req.mode {
         BoardProjectionMode::AuthoritativeStatus | BoardProjectionMode::ProjectCenter => {
-            let trimmed = req.caller_agent_key.trim();
+            let trimmed = ctx.caller_agent_key.trim();
             if trimmed.is_empty() {
                 if let Some(ref pid) = requested_project {
                     if is_global_project(pid.as_str()) {
@@ -317,7 +317,7 @@ fn validate_board_projection_scope(
             }
         }
         BoardProjectionMode::UnifiedStateSnapshot | BoardProjectionMode::ScopeStatus => {
-            req.caller_agent_key.clone()
+            ctx.caller_agent_key.clone()
         }
     };
 
@@ -333,8 +333,8 @@ fn validate_board_projection_scope(
         requested_project.clone()
     };
 
-    let section_row = resolve_section_routing(req.section.as_deref())?;
-    let root_task_id = req
+    let section_row = resolve_section_routing(ctx.section.as_deref())?;
+    let root_task_id = ctx
         .root_task_id
         .as_deref()
         .map(str::trim)
@@ -347,7 +347,7 @@ fn validate_board_projection_scope(
         }
         _ => DEFAULT_CEO_AGENT_KEY.to_string(),
     };
-    let viewer_agent_key = req
+    let viewer_agent_key = ctx
         .viewer_agent_key
         .as_deref()
         .map(str::trim)
@@ -370,11 +370,14 @@ fn validate_board_projection_scope(
         viewer_agent_key,
         boot_check: req.boot_check,
         include_tickets: req.include_tickets,
-        history_limit: req.history_limit.unwrap_or(12).min(200),
-        history_offset: req.history_offset,
-        done_limit: req.done_limit.map(|v| v.min(500)).unwrap_or(usize::MAX),
-        done_offset: req.done_offset,
-        deliverables_limit: req.deliverables_limit.unwrap_or(12).min(100),
+        history_limit: (req.history_limit.unwrap_or(12) as usize).min(200),
+        history_offset: req.history_offset as usize,
+        done_limit: req
+            .done_limit
+            .map(|v| (v as usize).min(500))
+            .unwrap_or(usize::MAX),
+        done_offset: req.done_offset as usize,
+        deliverables_limit: (req.deliverables_limit.unwrap_or(12) as usize).min(100),
     })
 }
 
@@ -738,19 +741,18 @@ const BUG_VIEW_FILTER_POLICY_TABLE: &[BugViewFilterPolicyRow] = &[
 
 /// Step 1 (`s11_bug_view_projection`): validates project filter, normalizes query, and bounds pagination.
 /// Persisted `BugStatus` on every input `BugRecord` is preserved untouched.
-fn validate_bug_view_inputs(
+fn validate_bug_view_inputs<'a>(
     _: &BugViewProjectionContext,
-    req: BugViewProjectionRequest,
+    req: BugViewProjectionRequest<'a>,
 ) -> Result<ValidatedBugViewInputs, String> {
-    let project = ProjectScopeId::parse_optional(req.project_id.as_deref());
+    let project = ProjectScopeId::parse_optional(req.project_id);
     let query = req.query.trim().to_string();
     let status_group = req
         .status_group
-        .as_deref()
         .map(str::trim)
         .filter(|s| !s.is_empty())
         .map(str::to_ascii_lowercase);
-    let limit = req.limit.map(|n| n.min(500));
+    let limit = req.limit.map(|n| (n as usize).min(500));
 
     Ok(ValidatedBugViewInputs {
         project,
@@ -759,7 +761,7 @@ fn validate_bug_view_inputs(
         status_group,
         query,
         limit,
-        offset: req.offset,
+        offset: req.offset as usize,
     })
 }
 
@@ -907,8 +909,8 @@ fn evaluate_bug_view_projection(
 
 /// Single authoritative S11 Bug/Feature view projection chip (`S11BugViewProjection`).
 #[compile_chips(typed)]
-pub fn s11_bug_view_projection(
-) -> impl CompositeChip<BugViewProjectionContext, BugViewProjectionRequest, AdmittedBugViewProjection> {
+pub fn s11_bug_view_projection<'a>(
+) -> impl CompositeChip<BugViewProjectionContext, BugViewProjectionRequest<'a>, AdmittedBugViewProjection> {
     StaticChain::bind_chips(
         "S11BugViewProjection",
         "bug_view_projection_request",
@@ -1267,17 +1269,17 @@ mod tests {
             tasks: vec![active_task, stale_running, review_task],
             tickets: vec![ticket],
             design_paused_count: 0,
+            caller_agent_key: "p-alpha:explicit".to_string(),
+            project_id: Some("p-other".to_string()),
+            root_task_id: None,
+            viewer_agent_key: None,
+            section: Some("board".to_string()),
         };
         let out = s11_board_projection()
             .run(
                 &ctx,
                 BoardProjectionRequest {
                     mode: BoardProjectionMode::UnifiedStateSnapshot,
-                    caller_agent_key: "p-alpha:explicit".to_string(),
-                    project_id: Some("p-other".to_string()),
-                    root_task_id: None,
-                    viewer_agent_key: None,
-                    section: Some("board".to_string()),
                     boot_check: false,
                     include_tickets: true,
                     history_limit: None,
@@ -1323,6 +1325,7 @@ mod tests {
         // Blank caller on non-ProjectCenter mode is rejected fail-closed.
         let empty_ctx = BoardProjectionContext {
             tasks_version: 1,
+            caller_agent_key: "   ".to_string(),
             ..Default::default()
         };
         assert!(s11_board_projection()
@@ -1330,11 +1333,6 @@ mod tests {
                 &empty_ctx,
                 BoardProjectionRequest {
                     mode: BoardProjectionMode::ScopeStatus,
-                    caller_agent_key: "   ".to_string(),
-                    project_id: None,
-                    root_task_id: None,
-                    viewer_agent_key: None,
-                    section: None,
                     boot_check: false,
                     include_tickets: false,
                     history_limit: None,
@@ -1370,11 +1368,11 @@ mod tests {
             .run(
                 &ctx,
                 BugViewProjectionRequest {
-                    project_id: Some(" p1 ".to_string()),
+                    project_id: Some(" p1 "),
                     kind_filter: Some(BugKind::Bug),
                     include_closed: false,
                     status_group: None,
-                    query: String::new(),
+                    query: "",
                     limit: Some(10),
                     offset: 0,
                 },
@@ -1411,11 +1409,11 @@ mod tests {
             .run(
                 &closed_ctx,
                 BugViewProjectionRequest {
-                    project_id: Some("p1".to_string()),
+                    project_id: Some("p1"),
                     kind_filter: Some(BugKind::Bug),
                     include_closed: true,
-                    status_group: Some("CLOSED".to_string()),
-                    query: String::new(),
+                    status_group: Some("CLOSED"),
+                    query: "",
                     limit: None,
                     offset: 0,
                 },

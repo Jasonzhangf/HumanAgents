@@ -566,7 +566,8 @@ pub enum CloseTurnHybridHandoffAction {
     },
 }
 
-/// Cold read-only task snapshots and delegation match IDs supplied to `S4_TASK_CLOSE_TURN` via `&C`.
+/// Cold read-only task snapshots, pre-probed runtime state facts, and delegation match IDs
+/// supplied to `S4_TASK_CLOSE_TURN` via `&CloseTurnContext`.
 #[derive(Debug, Clone, Default)]
 pub struct CloseTurnContext {
     pub target_task: Option<TaskSnapshot>,
@@ -575,27 +576,8 @@ pub struct CloseTurnContext {
     pub live_outgoing_ticket_ids: Vec<String>,
     pub peer_reviewer_matches: Vec<String>,
     pub peer_worker_matches: Vec<String>,
-}
-
-/// Raw request entering `S4_TASK_CLOSE_TURN`.
-#[derive(Debug, Clone)]
-pub struct CloseTurnRequest {
-    pub mode: CloseTurnMode,
-    pub target_task_id: String,
-    pub caller_task_id: String,
-    pub holder: String,
-    pub outcome: String,
-    pub raw_summary: Option<String>,
-    pub user_reply: Option<String>,
-    pub raw_delivery_outcome: Option<String>,
-    pub checkpoint_title: Option<String>,
-    pub should_rollback: bool,
-    pub explicit_verdict: Option<String>,
-    pub raw_report_path: Option<String>,
     pub report_event: Option<CloseTurnReviewReportEvent>,
     pub probed_report_file: Option<Result<String, String>>,
-    pub wait_since_board_seq: Option<u64>,
-    pub raw_wake_on_board: Option<String>,
     pub is_shared_main_session: bool,
     pub target_belongs_to_holder_project: bool,
     pub unsettled_inbound_ticket_id: Option<String>,
@@ -606,6 +588,43 @@ pub struct CloseTurnRequest {
     pub delivery_facts_error: Option<String>,
     pub parent_prior_valid_rejection_count: usize,
     pub has_committed_review_handoff: bool,
+}
+
+/// Borrowed turn/close command body wrapped by `CloseTurnRequest<'a>`.
+#[derive(Debug, Clone)]
+pub struct CloseTurnRequestBody<'a> {
+    pub mode: CloseTurnMode,
+    pub target_task_id: &'a str,
+    pub caller_task_id: &'a str,
+    pub holder: &'a str,
+    pub outcome: &'a str,
+    pub raw_summary: Option<&'a str>,
+    pub user_reply: Option<&'a str>,
+    pub raw_delivery_outcome: Option<&'a str>,
+    pub checkpoint_title: Option<&'a str>,
+    pub should_rollback: bool,
+    pub explicit_verdict: Option<&'a str>,
+    pub raw_report_path: Option<&'a str>,
+    pub wait_since_board_seq: Option<u64>,
+    pub raw_wake_on_board: Option<&'a str>,
+}
+
+/// Compact hot-port request (`8B <= 64B`) entering `S4_TASK_CLOSE_TURN`.
+#[derive(Debug, Clone)]
+pub struct CloseTurnRequest<'a>(pub Box<CloseTurnRequestBody<'a>>);
+
+impl<'a> CloseTurnRequest<'a> {
+    pub fn new(body: CloseTurnRequestBody<'a>) -> Self {
+        Self(Box::new(body))
+    }
+}
+
+impl<'a> std::ops::Deref for CloseTurnRequest<'a> {
+    type Target = CloseTurnRequestBody<'a>;
+
+    fn deref(&self) -> &Self::Target {
+        &self.0
+    }
 }
 
 /// Port emitted by `ValidateCloseTurnOwnership` after verifying snapshot identity,
