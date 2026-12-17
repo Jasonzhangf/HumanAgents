@@ -61,11 +61,9 @@ crates/
   ha-types/        领域值、身份、状态与错误契约
   ha-config/       配置 schema、loader、prompt 与工具白名单
   ha-store/        Organ Journal、checkpoint 与 snapshot 持久化
-  ha-code-intel/   source index、symbol 与 call-flow 分析
-  ha-operators/    runtime 调用的纯算子与显式副作用算子
+  ha-operators/    runtime 调用的纯算子、code_intel/ 与显式副作用算子
   ha-runtime/      KernelRuntime、dispatch、turn、任务生命周期、patrol 与边缘服务
   ha-server/       humanagent-rs、HTTP/SSE、routes、daemon 与 node proxy
-  ha-client-core/  platform、endpoint、bootstrap 与 native bridge 共享语义
 
 docs/ui/
   api/             daemon HTTP/SSE transport 与 node pool

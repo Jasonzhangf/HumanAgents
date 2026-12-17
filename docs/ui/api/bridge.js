@@ -1,6 +1,6 @@
 /**
  * Unified Native <-> Shared-UI Bridge Contract (protocolVersion = 1).
- * Mirrors `crates/ha-client-core` (`ClientBootstrapPayload` & `BridgeCommand`).
+ * Single source of truth for `window.__HA_CLIENT_BOOTSTRAP__` and native bridge commands.
  * Works identically across Web, macOS (`WKWebView`), Android (`JavascriptInterface`),
  * and Harmony (ArkWeb).
  */

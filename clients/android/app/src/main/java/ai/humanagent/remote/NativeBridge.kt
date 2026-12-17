@@ -13,7 +13,7 @@ class NativeBridge(
 ) {
     companion object {
         /**
-         * Injects `window.__HA_CLIENT_BOOTSTRAP__` matching `ha-client-core` protocol v1.
+         * Injects `window.__HA_CLIENT_BOOTSTRAP__` matching `docs/ui/api/bridge.js` protocol v1.
          * Android is strictly a remote-UI client (`remoteUiOnly: true`, `canHostLocalDaemon: false`).
          */
         fun bootstrapJs(activeEndpoint: String): String {

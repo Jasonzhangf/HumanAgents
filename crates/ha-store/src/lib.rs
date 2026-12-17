@@ -19,11 +19,49 @@ use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct FileMeta {
+    #[cfg(unix)]
+    pub dev: u64,
+    #[cfg(unix)]
+    pub ino: u64,
+    pub len: u64,
+    pub modified_ns: u128,
+}
+
+impl FileMeta {
+    pub fn from_metadata(meta: &fs::Metadata) -> Self {
+        #[cfg(unix)]
+        use std::os::unix::fs::MetadataExt;
+        #[cfg(unix)]
+        let (dev, ino) = (meta.dev(), meta.ino());
+        #[cfg(not(unix))]
+        let (dev, ino) = (0u64, 0u64);
+
+        let modified_ns = meta
+            .modified()
+            .ok()
+            .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
+            .map(|d| d.as_nanos())
+            .unwrap_or(0);
+
+        FileMeta {
+            #[cfg(unix)]
+            dev,
+            #[cfg(unix)]
+            ino,
+            len: meta.len(),
+            modified_ns,
+        }
+    }
+}
+
 pub struct JsonlStore {
     root_dir: PathBuf,
     path_locks: ha_types::WeakPathLockMap,
     seq_cache: Mutex<HashMap<PathBuf, u64>>,
     pub(crate) snapshot_cache: Mutex<HashMap<PathBuf, snapshot::CachedTaskSnapshotAcc>>,
+    file_meta_cache: Mutex<HashMap<PathBuf, FileMeta>>,
 }
 
 impl JsonlStore {
@@ -35,6 +73,7 @@ impl JsonlStore {
             path_locks: ha_types::WeakPathLockMap::new(),
             seq_cache: Mutex::new(HashMap::new()),
             snapshot_cache: Mutex::new(HashMap::new()),
+            file_meta_cache: Mutex::new(HashMap::new()),
         }
     }
 

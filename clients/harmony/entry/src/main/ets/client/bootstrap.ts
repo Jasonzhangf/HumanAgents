@@ -1,4 +1,4 @@
-/** Document-start projection of ha-client-core's Harmony bootstrap contract. */
+/** Document-start projection of `docs/ui/api/bridge.js` protocol v1 Harmony bootstrap contract. */
 export function bootstrapScript(endpoint: string, endpoints: string[] = [endpoint]): string {
   const profiles = endpoints.map((address: string): string =>
     `{ id: ${JSON.stringify(address)}, label: ${JSON.stringify(address)}, baseUrl: ${JSON.stringify(address)},

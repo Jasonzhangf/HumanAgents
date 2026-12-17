@@ -1,4 +1,4 @@
-/** Text conversion for the ha-client-core normalize_daemon_url contract. */
+/** Normalizes a remote daemon endpoint URL (port 10086 default). */
 export function normalizeEndpoint(raw: string): string {
   const trimmed = raw.trim().replace(/\/+$/, '');
   if (!trimmed) {

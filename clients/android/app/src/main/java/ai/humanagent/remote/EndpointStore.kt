@@ -10,7 +10,7 @@ object EndpointStore {
     const val DEFAULT_PORT = 10086
 
     /**
-     * Mirrors `ha_client_core::normalize_daemon_url`:
+     * Normalizes a remote daemon endpoint URL:
      * - `100.64.1.5` -> `http://100.64.1.5:10086`
      * - `192.168.1.8:10086/` -> `http://192.168.1.8:10086`
      * - `https://ha.example.com/` -> `https://ha.example.com`

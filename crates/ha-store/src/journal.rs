@@ -53,12 +53,12 @@ impl JsonlStore {
         self.path_locks.get(path)
     }
 
-    fn insert_seq_cache(&self, file_path: &Path, seq: u64) {
-        let mut map = self.seq_cache.lock().unwrap_or_else(|e| e.into_inner());
-        if !map.contains_key(file_path) && map.len() >= MAX_SEQ_CACHE_ENTRIES {
-            map.clear();
+    fn refresh_file_meta(&self, file_path: &Path, file: &fs::File) {
+        if let Ok(meta) = file.metadata() {
+            let fm = crate::FileMeta::from_metadata(&meta);
+            let mut meta_map = self.file_meta_cache.lock().unwrap_or_else(|e| e.into_inner());
+            meta_map.insert(file_path.to_path_buf(), fm);
         }
-        map.insert(file_path.to_path_buf(), seq);
     }
 
     pub fn journal_path(&self, task_id: &str) -> PathBuf {
@@ -423,6 +423,14 @@ impl JsonlStore {
         self.with_path_lock(file_path, || self.append_unlocked(file_path, kind, data))
     }
 
+    fn insert_seq_cache(&self, file_path: &Path, seq: u64) {
+        let mut cache = self.seq_cache.lock().unwrap_or_else(|e| e.into_inner());
+        if cache.len() >= MAX_SEQ_CACHE_ENTRIES && !cache.contains_key(file_path) {
+            cache.clear();
+        }
+        cache.insert(file_path.to_path_buf(), seq);
+    }
+
     // The per-store mutex alone cannot serialize two handles on the same root.
     // Hold the OS lock across the read, CAS and dependent writes. Another
     // handle may have advanced the tail since our previous transaction.
@@ -433,9 +441,31 @@ impl JsonlStore {
             }
             let file = OpenOptions::new().create(true).read(true).append(true).open(path)?;
             file.lock()?;
-            self.seq_cache.lock().unwrap_or_else(|e| e.into_inner()).remove(path);
-            self.snapshot_cache.lock().unwrap_or_else(|e| e.into_inner()).remove(path);
-            Ok(operation())
+
+            let mut external_modified = true;
+            if let Ok(meta) = file.metadata() {
+                let current_meta = crate::FileMeta::from_metadata(&meta);
+                let meta_map = self.file_meta_cache.lock().unwrap_or_else(|e| e.into_inner());
+                if let Some(cached_meta) = meta_map.get(path) {
+                    if *cached_meta == current_meta {
+                        external_modified = false;
+                    }
+                }
+            }
+
+            if external_modified {
+                self.seq_cache.lock().unwrap_or_else(|e| e.into_inner()).remove(path);
+                self.snapshot_cache.lock().unwrap_or_else(|e| e.into_inner()).remove(path);
+                if let Ok(meta) = file.metadata() {
+                    let current_meta = crate::FileMeta::from_metadata(&meta);
+                    let mut meta_map = self.file_meta_cache.lock().unwrap_or_else(|e| e.into_inner());
+                    meta_map.insert(path.to_path_buf(), current_meta);
+                }
+            }
+
+            let res = operation();
+            self.refresh_file_meta(path, &file);
+            Ok(res)
         })
     }
 
@@ -498,6 +528,53 @@ impl JsonlStore {
         Ok((entry, snap))
     }
 
+    #[cfg(test)]
+    pub(crate) fn get_file_meta(&self, path: &Path) -> Option<crate::FileMeta> {
+        let meta_map = self.file_meta_cache.lock().unwrap_or_else(|e| e.into_inner());
+        meta_map.get(path).copied()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+    use tempfile::TempDir;
+
+    #[test]
+    fn test_journal_hot_cache_and_external_mutation_invalidation() {
+        let tmp = TempDir::new().unwrap();
+        let store = JsonlStore::new(tmp.path());
+        let path = store.journal_path("task-hot-test");
+
+        let mut data1 = BTreeMap::new();
+        data1.insert("message".into(), json!("first"));
+        let entry1 = store.append(&path, "test.event", data1).unwrap();
+        assert_eq!(entry1.seq, 1);
+
+        // Verify seq_cache and file_meta are populated
+        {
+            let seq_map = store.seq_cache.lock().unwrap_or_else(|e| e.into_inner());
+            assert_eq!(seq_map.get(&path), Some(&1));
+        }
+        let meta_before = store.get_file_meta(&path);
+        assert!(meta_before.is_some());
+
+        // Subsequent append should hit hot cache (seq becomes 2)
+        let mut data2 = BTreeMap::new();
+        data2.insert("message".into(), json!("second"));
+        let entry2 = store.append(&path, "test.event", data2).unwrap();
+        assert_eq!(entry2.seq, 2);
+
+        // Simulate external process modification (truncate & write different content)
+        std::fs::write(&path, "{\"seq\":99,\"ts\":\"2026-01-01T00:00:00.000Z\",\"kind\":\"external\",\"data\":{}}\n").unwrap();
+
+        // Next append should detect file meta change, invalidate cache, and resolve new seq from file
+        let mut data3 = BTreeMap::new();
+        data3.insert("message".into(), json!("third"));
+        let entry3 = store.append(&path, "test.event", data3).unwrap();
+        assert_eq!(entry3.seq, 100); // 99 + 1
+    }
 }
 
 impl ha_types::JournalSink for JsonlStore {

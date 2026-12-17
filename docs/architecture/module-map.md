@@ -18,20 +18,17 @@ flowchart TD
   Browser[browser / docs/ui] --> Server[ha-server]
   NativeClient[macOS / Android] --> DocsUI[docs/ui]
   DocsUI --> Server
-  NativeClient --> ClientCore[ha-client-core]
   Server --> Runtime[ha-runtime]
   Runtime --> Operators[ha-operators]
   Runtime --> Store[ha-store]
   Operators --> Config[ha-config]
-  Operators --> CodeIntel[ha-code-intel]
   Runtime --> Types[ha-types]
   Runtime --> Config
   Store --> Types
   Config --> Types
-  ClientCore[ha-client-core] --> Types
 ```
 
-图中是 crate 与客户端外壳的语义方向。`ha-client-core` 是客户端语义面，当前没有 server crate 依赖它，也不进入服务端运行时 DAG。`ha-server` 可直接使用其 Cargo 声明允许的下层 crate 完成入口适配，但任务、轮次和持久状态仍只经 `ha-runtime`/`ha-store` 的 owner 能力取得。依赖方向以各 crate 的实际 `Cargo.toml` 为准；边界判断不得仅靠目录名推断未声明的模块依赖。
+图中是 crate 与客户端外壳的语义方向。`ha-server` 可直接使用其 Cargo 声明允许的下层 crate 完成入口适配，但任务、轮次和持久状态仍只经 `ha-runtime`/`ha-store` 的 owner 能力取得。依赖方向以各 crate 的实际 `Cargo.toml` 为准；边界判断不得仅靠目录名推断未声明的模块依赖。
 
 ## Crate inventory
 
@@ -40,11 +37,9 @@ flowchart TD
 | `ha-types` | 领域值类型、身份常量、生命周期值、错误契约 | `ha_types::*`，由 `src/lib.rs` re-export 私有类型模块 | 只依赖通用序列化库 | 不得依赖任何 `ha-*` crate；不得含 IO 或运行时编排 |
 | `ha-config` | 配置 schema、加载/持久化、角色 prompt 和工具白名单 | `ha_config::*`，由 `src/lib.rs` 导出 loader、schema、skills、tools | `ha-types` 与外部配置库 | 不得依赖 runtime、server、operators 或 store |
 | `ha-store` | 权威 Journal 追加、Checkpoint 索引和 snapshot 重建 | `JsonlStore` | `ha-types` | 不得依赖 runtime、operators、config、server；不得包含控制决策 |
-| `ha-code-intel` | 源码索引、符号与调用流分析 | `execute_with_logging`、`execute_raw`；目录入口为 `engine` | 标准库与序列化库 | 不得依赖 runtime、server、operators、store、config |
-| `ha-operators` | 纯算子和显式副作用算子，服务 runtime 的领域动作 | `lib.rs` 模块导出；协议模型统一经 `invoke_model_codec`，工具执行经 `tool_ops` | `ha-types`、`ha-config`、`ha-code-intel`；仅 dev-dependency 使用 `ha-store` | production 代码不得依赖 runtime/server；不得持有 runtime state 或 HTTP 路由 |
-| `ha-runtime` | `KernelRuntime` 状态机、队列、turn、任务生命周期和可替换执行后端 | `KernelRuntime`；边缘适配器经 `OrchestrationGateway` | `ha-types`、`ha-config`、`ha-store`、`ha-operators` | 不得依赖 server；边缘适配器不得直接访问私有 runtime state、store 或 config |
+| `ha-operators` | 纯算子、源码分析算子（`code_intel/`）和显式副作用算子，服务 runtime 的领域动作 | `lib.rs` 模块导出；协议模型统一经 `invoke_model_codec`，工具执行经 `tool_ops`，源码分析经 `code_intel` | `ha-types`、`ha-config`；仅 dev-dependency 使用 `ha-store` | production 代码不得依赖 runtime/server；不得持有 runtime state 或 HTTP 路由 |
+| `ha-runtime` | `KernelRuntime` 状态机、队列、turn、任务生命周期和可替换执行后端 | `KernelRuntime` | `ha-types`、`ha-config`、`ha-store`、`ha-operators` | 不得依赖 server；边缘适配器不得直接访问私有 runtime state、store 或 config |
 | `ha-server` | HTTP/SSE、路由、静态 UI、daemon、节点代理与二进制入口 | `build_router` / `build_router_with_options` / `build_headless_router`；进程入口 `main.rs` | `ha-runtime`、`ha-config`、`ha-operators`、`ha-types` 与 HTTP 库；route 可调用声明允许的下层算子做协议适配 | 不得让更下层依赖它；route 与 proxy 不得成为任务状态或生命周期 owner |
-| `ha-client-core` | macOS、Android 及其他原生客户端共享的 platform、endpoint、bootstrap 与 native bridge 语义 | `ha_client_core::*` | `ha-types` 与序列化库 | 不得依赖 runtime、server、UI 或具体平台实现 |
 
 ### `ha-types`
 
@@ -80,17 +75,6 @@ flowchart TD
 | `checkpoint.rs` | Checkpoint append、分层索引与压缩 | 经 `JsonlStore` 方法提供 |
 | `snapshot.rs` | Journal 到 TaskSnapshot 的重建 | 经 `JsonlStore` 方法提供 |
 
-### `ha-code-intel`
-
-| Module | Sole responsibility | Entry / boundary |
-|---|---|---|
-| `lib.rs` | 命令分派、审计日志和 engine 组合 | `execute_with_logging`、`execute_raw` |
-| `main.rs` | `humanagent-code-intel` 二进制封装 | CLI 调用 `execute_with_logging` |
-| `engine/` | 源码查询分析组合根 | crate-private `engine`；只经 `lib.rs` 的 `execute_with_logging`/`execute_raw` 使用 |
-| `engine/calls_flow.rs` | 调用边、引用与值流遍历 | `engine/mod.rs` 内部 |
-| `engine/index.rs` | 文件索引与查询数据 | 私有；由 engine 公开必要结果 |
-| `engine/symbols.rs` | 符号分类和语言词汇解析 | `engine/mod.rs` 内部 |
-
 ### `ha-operators`
 
 `src/lib.rs` 公开独立算子模块，并以 `pure`、`effects` 给出副作用分类视图。`invoke_model_codec` 是协议模型调用的统一入口；Responses 与 Anthropic 保留独立 codec。每个 `*_op` 文件或目录是 sibling operator 的单一职责入口，内部实现模块不对 runtime 开放。
@@ -103,6 +87,7 @@ flowchart TD
 | `checkpoint_op` | Checkpoint commit 与 checkpoint payload 构造 |
 | `chrome_cdp_op` | Chrome CDP 帧、输入和浏览器操作适配 |
 | `cluster_op` | 集群节点、lease、envelope 与 remote project 值 |
+| `code_intel/` | 源码索引、符号与调用流分析算子 |
 | `codec_anthropic` | Anthropic 请求、流事件与工具调用编码 |
 | `codec_responses` | Responses / Codex Responses 编码与流解析 |
 | `codex_oauth_op` | Codex OAuth PKCE、token/模型发现协议辅助 |
@@ -131,12 +116,13 @@ flowchart TD
 
 | Directory module | Sole responsibility | Single entry | Private implementation modules |
 |---|---|---|---|
+| `code_intel/` | 源码索引、符号与调用流分析 | `execute_with_logging`、`execute_raw` | `engine`（`calls_flow`、`index`、`symbols`） |
 | `tool_ops/` | 工具调用执行、policy 检查和只读 exec 预规划 | `run_tool_operator`、`run_tool_operator_with_cancel`、`plan_readonly_exec` | `fs_sandbox`, `readonly_plan`, `registry`, `safety_guard`, `shell_semantic` |
 | `web_search_op/` | 搜索计划、HTML 提取和 route memory | `web_search_op/mod.rs` re-export surface；经 `ha_operators::web_search_op::*` 使用 | `extract`, `query`, `routing` |
 
 ### `ha-runtime`
 
-`KernelRuntime` 是 crate 公开状态机入口。`gateway.rs::OrchestrationGateway` 是边缘适配器读取 runtime 基础状态与提交 gateway 操作的唯一服务面；cluster、browser、QQ Bot 与 ZTerm 的领域方法仍收束在各自 module 的 `KernelRuntime` 实现中，边缘不得直接读取它们背后的 runtime state。`lib.rs` 只导出必要的 projection、patrol 与 gateway 类型。`lib.rs` 声明 28 个 sibling module；其中 11 个是目录 module，17 个是 flat module。下表另列 `dispatch/task`、`turn_loop/stream`、`patrol_timer_runtime/watchdog` 三个嵌套目录边界。`KernelRuntime` 方法把 sibling 能力收束为调用面。
+`KernelRuntime` 是 crate 公开状态机入口；cluster、browser、QQ Bot 与 ZTerm 的领域方法收束在各自 module 的 `KernelRuntime` 实现中，边缘不得直接读取它们背后的 runtime state。`lib.rs` 只导出必要的 projection 与 patrol 类型。下表另列 `dispatch/task`、`turn_loop/stream`、`patrol_timer_runtime/watchdog` 三个嵌套目录边界。`KernelRuntime` 方法把 sibling 能力收束为调用面。
 
 #### Directory modules
 
@@ -150,8 +136,8 @@ flowchart TD
 | `escalation/` | Pending approval、inbox 和 escalation 决议路径 | `KernelRuntime` approval methods | 通过 operators 与 gateway 更新；不另建审批真源 |
 | `patrol_timer_runtime/` | Timed wake、subscription 和 watchdog 运行面 | `PatrolTickOutcome`/订阅记录由 `lib.rs` re-export，运行方法在 `KernelRuntime` | 调度 runtime patrol；tool payload 的解析留在 `dispatch` |
 | `patrol_timer_runtime/watchdog/` | Scope diagnosis、anomaly repair 与 stall detection | `KernelRuntime` diagnosis/watchdog methods | 产出诊断和恢复请求；执行仍在 dispatch |
-| `browser_bridge/` | 浏览器 session、takeover、frame/input 操作 | `KernelRuntime` browser methods（crate 公开）；边缘适配器经 `OrchestrationGateway` | 调用 CDP/browser operators；不得让边缘直读 runtime state |
-| `cluster/` | Cluster lease、envelope、ticket routing、peer liveness | `KernelRuntime` cluster methods（该 module 公开）；边缘适配器经 `OrchestrationGateway` | 使用 operators 与 workspace atomic writes；不另立 task store |
+| `browser_bridge/` | 浏览器 session、takeover、frame/input 操作 | `KernelRuntime` browser methods（crate 公开） | 调用 CDP/browser operators；不得让边缘直读 runtime state |
+| `cluster/` | Cluster lease、envelope、ticket routing、peer liveness | `KernelRuntime` cluster methods（该 module 公开） | 使用 operators 与 workspace atomic writes；不另立 task store |
 | `memory/` | Memory 审批、scan、分层文档、ontology reconcile 与冲突裁决 | `KernelRuntime` memory methods | 消费 projection/path；reconcile 可生成修复 Bug 或记忆更新任务，不替代 Journal 或 memory agent |
 | `agy_backend/` | AGY CLI 单轮执行与输出映射 | crate-private `KernelRuntime::run_agy_turn` | 接收 task context 并返回 turn result；不拥有 queue |
 | `web_search/` | 搜索路由、页面抓取与 browser resource cleanup | 公开 `KernelRuntime::execute_web_search` | 使用 search operators/network；不拥有 task lifecycle |
@@ -162,7 +148,6 @@ flowchart TD
 | Module | Sole responsibility |
 |---|---|
 | `lib.rs` | `KernelRuntime` state、queue、共享初始化、模型与 UI 增量 `VERSION` 常量、恢复和 crate 导出；不含业务配置 owner |
-| `gateway.rs` | `OrchestrationGateway`、cluster guard 与 local infra projection；边缘适配器访问 runtime 基础状态与 gateway 操作的唯一服务面 |
 | `intake.rs` | 用户/显式输入路由、queued prompt promotion、显式 intake |
 | `projection.rs` | Runtime task/project/agent projection 和 SSE event facade |
 | `task_archive.rs` | Archived task 检索、plan steps、retention 和 terminal archive 操作 |
@@ -211,12 +196,6 @@ flowchart TD
 | `macos_tcc.rs` | macOS TCC helper 边界 | 公开 `macos_tcc` module，平台条件编译 |
 
 `main.rs` 还承载 `doctor`、`projects`、`status`、`send`、`history`、`acp` 与 `daemon` 命令分派；CLI 对 Runtime API 的客户端能力由 `cli_client.rs` 提供。`routes/` 是 crate 私有模块；其中的 `api` 与 `ui` 虽声明为 `pub`，也只对 crate 其他 sibling 可见。`lib.rs` 仍是整个 crate 的单一 HTTP 组装入口。
-
-### `ha-client-core`
-
-当前没有目录 module。`src/lib.rs` 是唯一入口，拥有 `ClientPlatform`、`ClientMode`、`ClientCapabilities`、`EndpointProfile`、`ClientBootstrapPayload`、`BridgeCommand`、`EndpointError` 和 `normalize_daemon_url`。
-
-Web 外壳是 `docs/ui/`，由 `humanagent-rs` 直接托管，没有 `clients/web/`。`clients/macos/` 与 `clients/android/` 是原生平台外壳；它们加载同一份 `docs/ui/`，并注入与 `ClientBootstrapPayload` 对应的 `window.__HA_CLIENT_BOOTSTRAP__`。`clients/shared-bridge/bridge.js` 把这部分 bootstrap 与平台 native handler 归一为 `window.__HA_CLIENT__`。Android 是 `remoteUiOnly`；macOS 可连接本机或远端 daemon。
 
 ## Frontend layered architecture
 

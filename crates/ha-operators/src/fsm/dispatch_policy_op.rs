@@ -194,7 +194,7 @@ pub struct SwarmDispatchAdmissionRow {
     pub review_policy: DispatchReviewPolicy,
 }
 
-// Nonstandard field mapping: scripts/generate-dispatch-mapping.py -> .tables/modules/swarm-dispatch-admission.md
+// Single-source declarative dispatch admission table.
 pub const SWARM_DISPATCH_ADMISSION_TABLE: &[SwarmDispatchAdmissionRow] = &[
     SwarmDispatchAdmissionRow {
         canonical_kind: CanonicalDispatchKind::Simple,

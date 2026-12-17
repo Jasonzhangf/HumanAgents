@@ -11,11 +11,10 @@ HumanAgent 是独立的长程器官式 Harness。它拥有器官、任务、指�
 - 领域类型、身份常量、状态生命周期与错误契约：`crates/ha-types`。
 - 配置解析与外部化配置资源（`loader/`、`schema.rs`、`skills.rs`）、角色 Prompt 模板与工具白名单：`crates/ha-config`（`prompts/*.md`）。
 - 权威 Organ Journal（JSONL）与分层 Checkpoint 索引：`crates/ha-store`。
-- 代码智能检索算子与源码分析引擎（`engine/`）：`crates/ha-code-intel`。
-- 纯算子层（`checkpoint_op`、`context_op`、`projection_op`、`intake_op`、`retry_op`、`task_ops`、`tool_ops/`、`web_search_op/`、`codec_responses`、`codec_anthropic`）：`crates/ha-operators`；Responses 与 Anthropic 保持独立协议实现。
-- 运行时核心状态机与编排骨架（`dispatch/`、`turn_loop/`、`task_lifecycle/`、`escalation/`、`patrol_timer_runtime/`、`gateway.rs::OrchestrationGateway`、`browser_bridge/`、`cluster/`、`memory/`、`agy_backend/`、`web_search/`、`workspace/`）：`crates/ha-runtime`。
+- 纯算子层（`checkpoint_op`、`code_intel/`、`context_op`、`projection_op`、`intake_op`、`retry_op`、`task_ops`、`tool_ops/`、`web_search_op/`、`codec_responses`、`codec_anthropic`）：`crates/ha-operators`；Responses 与 Anthropic 保持独立协议实现（`code_intel/` 承载代码智能检索算子与源码分析引擎）。
+- 运行时核心状态机与编排骨架（`dispatch/`、`turn_loop/`、`task_lifecycle/`、`escalation/`、`patrol_timer_runtime/`、`browser_bridge/`、`cluster/`、`memory/`、`agy_backend/`、`web_search/`、`workspace/`）：`crates/ha-runtime`。
 - HTTP/SSE 入口与静态前端资源托管、路由、Daemon 生命周期与远端节点代理（`routes/`、`daemon/`、`node_proxy/`；`lib.rs` 的 router builder 为唯一 HTTP 组装入口）：`crates/ha-server`（二进制 `humanagent-rs`）。
-- 多客户端共享的 platform、endpoint、bootstrap 与 native bridge 语义：`crates/ha-client-core`。
+- 多端共享协议 v1（bootstrap 与 native bridge 语义）：由 `docs/ui/api/bridge.js` 与各端原生薄桥对齐。
 - 前端呈现与交互（仅消费后端 API 投影，无直接推理逻辑）：`docs/ui/`（部署运行时目录 `~/.humanagent/ui/`）。
 - 原生平台外壳：`clients/macos/`、`clients/android/`；平台共用的 JS/native bridge：`clients/shared-bridge/`。
 

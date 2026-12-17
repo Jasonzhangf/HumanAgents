@@ -4,8 +4,7 @@
 //! `design`, `memory`, `memory_conflict`, `approval_inbox`, `patrol`, `project`, `agent`,
 //! `chat_queue`, `node`, `vault`, `daemon`, `cluster`, `qqbot`, `provider`, `stats`, `runtime`,
 //! `config`, `fs`, `zterm`), driven by the compile-time checked `RESOURCE_OP_CATALOG_ROWS`
-//! bound once against `ha_ontology()` via `pipeline_runtime::catalog::{Catalog, Operation}` and
-//! verified byte-for-byte against `.tables/permissions.md`.
+//! bound once against `ha_ontology()` via `pipeline_runtime::catalog::{Catalog, Operation}`.
 
 use super::api::compact_projected_task;
 use crate::AppState;

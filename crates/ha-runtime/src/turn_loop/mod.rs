@@ -61,15 +61,26 @@ impl KernelRuntime {
         abort: &watch::Receiver<bool>,
     ) -> Result<Option<(TaskSnapshot, String)>, (StartFailure, KernelError)> {
         let has_new_input = self.has_unconsumed_midturn_input(id);
-        let mut st = self.write_state();
-        if *abort.borrow() || !st.abort_txs.contains_key(id) || self.is_restarting_freeze() {
-            return Ok(None);
-        }
-        let cached = st.tasks.get(id)
-            .ok_or_else(|| (StartFailure::Admission, KernelError::UnknownTask(id.into())))?;
-        let mut history = st.recent_turn_starts.get(id).cloned().unwrap_or_default();
         let live = self.config.provider_mode != "fake";
-        let result = self.store.with_task_journal(id, |journal| {
+
+        // Step 1: Short write-lock pre-check and active reservation/validation
+        let cached_approved_paths = {
+            let mut st = self.write_state();
+            if *abort.borrow() || !st.abort_txs.contains_key(id) || self.is_restarting_freeze() {
+                return Ok(None);
+            }
+            let cached = st.tasks.get(id)
+                .ok_or_else(|| (StartFailure::Admission, KernelError::UnknownTask(id.into())))?;
+            cached.approved_extra_paths.clone()
+        };
+
+        let mut history = {
+            let st = self.state.read().unwrap_or_else(|e| e.into_inner());
+            st.recent_turn_starts.get(id).cloned().unwrap_or_default()
+        };
+
+        // Step 2: Unlocked task journal I/O, rebuild snapshot, anti-spin check, and start op
+        let journal_result = self.store.with_task_journal(id, |journal| {
             let current = journal.rebuild_task_snapshot(id)
                 .ok_or_else(|| (StartFailure::Admission, KernelError::UnknownTask(id.into())))?;
             if current.owner_epoch != epoch {
@@ -88,8 +99,12 @@ impl KernelRuntime {
                     ))));
                 }
             }
+            let is_paused_val = {
+                let st = self.state.read().unwrap_or_else(|e| e.into_inner());
+                Self::is_task_inference_paused_in_state(&st, &current)
+            };
             let ctx = TaskOpContext {
-                is_paused: Self::is_task_inference_paused_in_state(&st, &current),
+                is_paused: is_paused_val,
                 ..Default::default()
             };
             let plan = evaluate_task_transition(&current, TaskOp::StartExecution, &ctx)
@@ -100,17 +115,24 @@ impl KernelRuntime {
             if *abort.borrow() {
                 return Ok(None);
             }
-            // The stream clock and cache both use the persisted start.
             let mut started = task_start_op(journal, &current, &holder, &plan)?;
-            started.approved_extra_paths.clone_from(&cached.approved_extra_paths);
+            started.approved_extra_paths = cached_approved_paths;
             Ok(Some((holder, started)))
         }).map_err(|err| (StartFailure::Started, err))?;
-        match result {
+
+        // Step 3: Short write-lock state commit and error handling
+        let mut st = self.write_state();
+        if *abort.borrow() || !st.abort_txs.contains_key(id) || self.is_restarting_freeze() {
+            return Ok(None);
+        }
+
+        match journal_result {
             Ok(Some((holder, started))) => {
                 st.tasks.insert(id.into(), started.clone());
                 if live {
                     st.recent_turn_starts.insert(id.into(), history);
                 }
+                drop(st);
                 self.broadcast_update("task.started", json!({ "taskId": id }));
                 Ok(Some((started, holder)))
             }
@@ -123,10 +145,20 @@ impl KernelRuntime {
                         ("message".into(), json!(err.to_string())),
                         ("reason".into(), json!(err.to_string())),
                     ]);
-                    let (_, failed) = self.store.cas_task_transition(id, epoch, "task.failed", |_, _| data)
-                        .map_err(|write| (failure, KernelError::Invalid(format!("{err}; {write}"))))?;
-                    st.tasks.insert(id.into(), failed);
-                    st.recent_turn_starts.remove(id);
+                    // Release state write lock while doing the failure CAS transition on store
+                    drop(st);
+                    let fail_res = self.store.cas_task_transition(id, epoch, "task.failed", |_, _| data);
+                    let mut st = self.write_state();
+                    match fail_res {
+                        Ok((_, failed)) => {
+                            st.tasks.insert(id.into(), failed);
+                            st.recent_turn_starts.remove(id);
+                        }
+                        Err(write) => {
+                            return Err((failure, KernelError::Invalid(format!("{err}; {write}"))));
+                        }
+                    }
+                    drop(st);
                     self.broadcast_update("task.updated", json!({
                         "taskId": id, "status": "failed", "reason": code,
                     }));

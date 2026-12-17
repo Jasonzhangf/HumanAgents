@@ -1,7 +1,7 @@
 //! Single-source declarative Ontology, Event Bus, Resource Lease, and Config Schema tables.
 //!
-//! Drives runtime SSE event routing (`bumps_tasks_version`, `ui_delta_action`), `/api/system/ui-schema`
-//! introspection, and deterministic zero-drift generation of `.tables/{objects,relations,events,resources}.md`.
+//! Drives runtime SSE event routing (`bumps_tasks_version`, `ui_delta_action`) and `/api/system/ui-schema`
+//! introspection directly from this Rust table source.
 use pipeline_runtime::ontology::{ObjectRule, Ontology, RelationRule};
 use serde_json::{json, Value};
 use std::sync::OnceLock;

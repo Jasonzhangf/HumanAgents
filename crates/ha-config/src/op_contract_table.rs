@@ -6,7 +6,7 @@
 //! 2. Role, subagent, and design-profile allowlist bitmasks (`RoleSurfaceMask`)
 //! 3. Execution backend (`WorkspaceToolOp` vs `KernelRuntime`) & batching purity (`OpExecClass`)
 //! 4. Turn-loop termination semantics (`TurnExitMode`) & active-CEO-node gating
-//! 5. Role x Channel permission matrix metadata (`PermissionMeta`) for `.tables/permissions.md`
+//! 5. Role x Channel permission matrix metadata (`PermissionMeta`)
 
 
 #[inline]
