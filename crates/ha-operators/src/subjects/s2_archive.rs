@@ -169,6 +169,7 @@ pub struct BugTransitionRequest {
     pub active_ticket_ids: Vec<String>,
     pub live_task_ids: Vec<String>,
     pub has_verified_delivery_after_reopen: bool,
+    pub has_unverified_code_delivery: bool,
     pub from_zombie_ticket_reject: bool,
 }
 
@@ -201,12 +202,22 @@ fn check_bug_close_guard(
 ) -> Result<BugCloseChecked, String> {
     let project = ProjectScopeId::parse(&existing.project_id)?;
     let bug_ref = BugArchiveRef::new(&existing.bug_id, project)?;
+    let has_explicit_resolution = request
+        .resolution
+        .as_deref()
+        .is_some_and(|r| !r.trim().is_empty())
+        || existing
+            .resolution
+            .as_deref()
+            .is_some_and(|r| !r.trim().is_empty());
     let action = adjudicate_bug_close(BugCloseAdjudicationFacts {
         target_kind: BugCloseTargetKind::from_status(request.target_status),
         discard: request.discard,
         has_active_tickets: !request.active_ticket_ids.is_empty(),
         has_live_tasks: !request.live_task_ids.is_empty(),
         has_verified_delivery_after_reopen: request.has_verified_delivery_after_reopen,
+        has_unverified_code_delivery: request.has_unverified_code_delivery,
+        has_explicit_resolution,
     })?;
     match action {
         BugCloseAdjudicationAction::DenyDiscardRequiresClosed => {
@@ -656,6 +667,7 @@ mod tests {
                     active_ticket_ids: vec!["TKT-1".into()],
                     live_task_ids: vec![],
                     has_verified_delivery_after_reopen: true,
+                    has_unverified_code_delivery: false,
                     from_zombie_ticket_reject: false,
                 },
             )
@@ -672,11 +684,34 @@ mod tests {
                     active_ticket_ids: vec![],
                     live_task_ids: vec![],
                     has_verified_delivery_after_reopen: false,
+                    has_unverified_code_delivery: true,
                     from_zombie_ticket_reject: false,
                 },
             )
             .unwrap_err();
         assert!(err_unverified.contains("verified_delivered"), "{err_unverified}");
+
+        // Zero-write / external-merge closure with explicit resolution succeeds without verified_delivered.
+        let external_closed = s2_bug_transition()
+            .run(
+                &in_progress,
+                BugTransitionRequest {
+                    target_status: Some(BugStatus::Resolved),
+                    discard: false,
+                    resolution: Some("already fixed on origin/main".into()),
+                    active_ticket_ids: vec![],
+                    live_task_ids: vec![],
+                    has_verified_delivery_after_reopen: false,
+                    has_unverified_code_delivery: false,
+                    from_zombie_ticket_reject: false,
+                },
+            )
+            .unwrap();
+        assert_eq!(external_closed.to, BugStatus::Resolved);
+        assert_eq!(
+            external_closed.resolution.as_deref(),
+            Some("already fixed on origin/main")
+        );
 
         // Closing via discard strips resolution and succeeds without verified delivery.
         let discarded = s2_bug_transition()
@@ -689,6 +724,7 @@ mod tests {
                     active_ticket_ids: vec![],
                     live_task_ids: vec![],
                     has_verified_delivery_after_reopen: false,
+                    has_unverified_code_delivery: false,
                     from_zombie_ticket_reject: false,
                 },
             )
@@ -708,6 +744,7 @@ mod tests {
                 active_ticket_ids: vec![],
                 live_task_ids: vec![],
                 has_verified_delivery_after_reopen: false,
+                has_unverified_code_delivery: false,
                 from_zombie_ticket_reject: false,
             },
         )
@@ -727,6 +764,7 @@ mod tests {
                     active_ticket_ids: vec![],
                     live_task_ids: vec![],
                     has_verified_delivery_after_reopen: false,
+                    has_unverified_code_delivery: false,
                     from_zombie_ticket_reject: false,
                 },
             )

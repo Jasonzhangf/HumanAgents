@@ -2842,7 +2842,7 @@
                 CreateTrustLevel::Internal,
             )
             .unwrap();
-        assert!(rt.task_requires_plan_and_review(&complex_parent.snapshot.task_id).unwrap());
+        assert!(!rt.task_requires_plan_and_review(&complex_parent.snapshot.task_id).unwrap());
         let blocked_worker = rt
             .handle_kernel_tool(
                 &complex_parent.snapshot.task_id,
@@ -2864,6 +2864,7 @@
             .unwrap();
         // Planner contract gate was intentionally ablated from a hard rejection to soft guidance.
         assert!(blocked_worker.ok, "worker dispatch should succeed under soft Planner guidance");
+        assert!(rt.task_requires_plan_and_review(&complex_parent.snapshot.task_id).unwrap());
 
         let cross_res = rt
             .handle_kernel_tool(

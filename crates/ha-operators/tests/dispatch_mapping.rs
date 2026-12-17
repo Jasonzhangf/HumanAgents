@@ -41,7 +41,11 @@ fn governance_rows_match_real_dispatch_decisions() {
         .expect("each TaskKind must have one declared default admission row");
         assert_eq!(lookup_admission_by_task_kind(decision.task_kind), declared_default);
     }
-    for input in [None, Some("task"), Some("unknown")] {
+    let defaulted = evaluate_dispatch_kind_admission(None, None, None, None, None)
+        .expect("missing taskKind must default to work");
+    assert_eq!(defaulted.task_kind, ha_types::TaskKind::Work);
+
+    for input in [Some("task"), Some("unknown")] {
         assert!(evaluate_dispatch_kind_admission(input, None, None, None, None).is_err());
     }
 }

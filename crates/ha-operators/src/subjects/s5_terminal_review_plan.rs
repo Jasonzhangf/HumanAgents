@@ -191,13 +191,13 @@ where
         .map(|k| k.requires_plan_and_review())
         .unwrap_or(false);
     let has_own_write_scope_or_file_changes =
-        pending_edits || !task.write_scope.is_empty() || has_own_edits_pure(task);
+        pending_edits || snapshot_has_file_changes_pure(task);
     let mut has_non_exempt_engineering_child = false;
     for child in direct_children {
         let classified = classify_non_exempt_engineering_child(
             child,
             &task.task_id,
-            has_own_edits_pure(child),
+            snapshot_has_file_changes_pure(child),
         )?;
         has_non_exempt_engineering_child |= classified;
     }

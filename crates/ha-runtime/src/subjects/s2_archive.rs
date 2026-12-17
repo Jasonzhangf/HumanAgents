@@ -10,15 +10,16 @@ use ha_operators::fsm::bug_fsm_op::{
 };
 use ha_operators::fsm::{format_agent_error, AgentErrorCode};
 use ha_operators::review_op::AcceptanceConsumer;
+use ha_operators::subjects::s5_terminal_review_plan::snapshot_has_file_changes_pure;
 use ha_operators::subjects::s2_archive::{
     run_bug_dispatch_with_plan, run_bug_transition_with_plan, s2_bug_create, BugCreateRequest,
     BugDispatchRequest, BugTransitionRequest, DEFAULT_S2_BUG_CREATE_POLICY_TABLE,
 };
 use ha_operators::task_ops::TaskCreateInput;
 use ha_types::{
-    default_explicit_agent_for_project, BugArchiveRef, BugKind, BugRecord, BugStatus, KernelError,
-    ProjectScopeId, TaskExecutionRef, TaskStage, TaskStatus, TicketCommitmentRef,
-    DEFAULT_GLOBAL_PROJECT_ID,
+    default_explicit_agent_for_project, BugArchiveRef, BugKind, BugRecord, BugStatus,
+    DeliveryOutcome, KernelError, ProjectScopeId, TaskExecutionRef, TaskStage, TaskStatus,
+    TicketCommitmentRef, DEFAULT_GLOBAL_PROJECT_ID,
 };
 use pipeline_runtime::ontology::CompositeChip;
 use serde_json::{json, Value};
@@ -208,25 +209,54 @@ fn update_bug_with_existing_and_ref(
         })
         .map(|t| t.snapshot.task_id.clone())
         .collect();
-    let has_verified_delivery_after_reopen = if closes_record && !discard {
-        proj_tasks.iter().map(|t| &t.snapshot).any(|s| {
-            is_task_eligible_for_bug_delivery_evidence(
+    let (has_verified_delivery_after_reopen, has_unverified_code_delivery) = if closes_record
+        && !discard
+    {
+        let mut verified = false;
+        let mut unverified_code = false;
+        for s in proj_tasks.iter().map(|t| &t.snapshot) {
+            if s.archived
+                || !s
+                    .bug_ids
+                    .iter()
+                    .any(|b| b.eq_ignore_ascii_case(bug_ref.bug_id()))
+            {
+                continue;
+            }
+            let eligible_for_evidence = is_task_eligible_for_bug_delivery_evidence(
                 s,
                 bug_ref.bug_id(),
                 existing.reopened_at.as_deref(),
-            ) && s.delivery_outcome.is_some_and(|outcome| {
-                outcome.resolves_business_archive()
-                    && rt
-                        .evaluate_task_delivery_acceptance(
-                            &s.task_id,
-                            AcceptanceConsumer::TaskCloseSucceeded,
-                            Some(outcome),
-                        )
-                        .is_allowed()
-            })
-        })
+            );
+            let is_verified = eligible_for_evidence
+                && s.delivery_outcome.is_some_and(|outcome| {
+                    outcome.resolves_business_archive()
+                        && rt
+                            .evaluate_task_delivery_acceptance(
+                                &s.task_id,
+                                AcceptanceConsumer::TaskCloseSucceeded,
+                                Some(outcome),
+                            )
+                            .is_allowed()
+                });
+            if is_verified {
+                verified = true;
+            } else if snapshot_has_file_changes_pure(s)
+                || matches!(
+                    s.delivery_outcome,
+                    Some(
+                        DeliveryOutcome::PlanProposed
+                            | DeliveryOutcome::ExecutedPendingReview
+                            | DeliveryOutcome::Rejected
+                    )
+                )
+            {
+                unverified_code = true;
+            }
+        }
+        (verified, unverified_code)
     } else {
-        false
+        (false, false)
     };
 
     let (admitted, plan) = run_bug_transition_with_plan(
@@ -238,6 +268,7 @@ fn update_bug_with_existing_and_ref(
             active_ticket_ids: active_tkt_ids,
             live_task_ids: live_ticketless,
             has_verified_delivery_after_reopen,
+            has_unverified_code_delivery,
             from_zombie_ticket_reject: false,
         },
     )

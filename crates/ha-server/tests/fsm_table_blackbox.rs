@@ -163,6 +163,7 @@ async fn http_engineering_close_requires_delivery_before_any_success_write() {
                 bug_ids: vec![bug.bug_id],
                 canonical_dispatch_kind: Some("debug".into()),
                 task_kind: Some(ha_types::TaskKind::Debug),
+                write_scope: vec!["src/bug.rs".into()],
                 creator_id: Some(explicit.clone()),
                 initial_owner: Some(implicit.clone()),
                 agent_key: Some(implicit),
@@ -364,7 +365,7 @@ async fn http_bug_update_requires_explicit_discard_and_reopen_invalidates_old_re
         "bug",
         &bug.bug_id,
         "update",
-        json!({ "status": "closed", "resolution": "obsolete: duplicate" }),
+        json!({ "status": "closed", "note": "obsolete: duplicate" }),
     )
     .await;
     assert_eq!(text_close, StatusCode::BAD_REQUEST);
@@ -401,7 +402,7 @@ async fn http_bug_update_requires_explicit_discard_and_reopen_invalidates_old_re
         "bug",
         &bug.bug_id,
         "update",
-        json!({ "status": "resolved", "resolution": "obsolete: duplicate" }),
+        json!({ "status": "resolved", "note": "obsolete: duplicate" }),
     )
     .await;
     assert_eq!(old_resolution, StatusCode::BAD_REQUEST);
@@ -411,7 +412,7 @@ async fn http_bug_update_requires_explicit_discard_and_reopen_invalidates_old_re
         "bug",
         &bug.bug_id,
         "update",
-        json!({ "status": "closed", "resolution": "obsolete: duplicate" }),
+        json!({ "status": "closed", "note": "obsolete: duplicate" }),
     )
     .await;
     assert_eq!(text_close_after_reopen, StatusCode::BAD_REQUEST);
@@ -580,14 +581,14 @@ async fn blackbox_http_task_and_bug_fsm_tables_enforce_legal_illegal_and_unknown
             label: "resolution prose alone cannot establish delivery",
             resource: "bug",
             op: "update",
-            payload: json!({ "status": "resolved", "resolution": "fixed in blackbox" }),
+            payload: json!({ "status": "resolved", "note": "fixed in blackbox" }),
             expect_http: StatusCode::BAD_REQUEST,
         },
         OpStep {
             label: "resolution text cannot mark an issue as discarded",
             resource: "bug",
             op: "update",
-            payload: json!({ "status": "closed", "resolution": "obsolete: invalid sample" }),
+            payload: json!({ "status": "closed", "note": "obsolete: invalid sample" }),
             expect_http: StatusCode::BAD_REQUEST,
         },
         OpStep {

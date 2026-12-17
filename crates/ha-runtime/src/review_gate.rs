@@ -1445,12 +1445,9 @@ mod contract_gate_tests {
             );
         }
 
-        // 2) ticket.create: omitted kind, legacy kind="task", or engineering kind without bugIds MUST fail closed
+        // 2) ticket.create: legacy kind="task" MUST fail closed; omitted kind defaults to "work" and explicit engineering kinds no longer force upfront bugIds
         for bad_args in [
-            json!({ "projectId": proj_id, "title": "missing kind", "description": "auto work", "assigneeAgentKey": explicit_key }),
             json!({ "projectId": proj_id, "kind": "task", "title": "task kind", "description": "lightweight task", "assigneeAgentKey": explicit_key }),
-            json!({ "projectId": proj_id, "kind": "debug", "title": "debug without upfront bugIds", "description": "missing bugIds", "assigneeAgentKey": explicit_key }),
-            json!({ "projectId": proj_id, "kind": "dev", "title": "dev without upfront bugIds", "description": "missing bugIds", "assigneeAgentKey": explicit_key }),
         ] {
             let tickets_before = rt.list_structured_tickets(None);
             let tasks_before = rt.read_state().tasks.len();
@@ -1559,7 +1556,7 @@ mod contract_gate_tests {
             );
         }
 
-        // 5) top-level task.create / swarm.spawn: omitted taskKind MUST fail; fast succeeds without bugIds; dev without bugIds MUST fail
+        // 5) top-level task.create / swarm.spawn: omitted taskKind defaults to work; fuzzy taskKind="task" fails; fast and dev succeed without bugIds
         let no_kind = rt
             .handle_kernel_tool(
                 &exp_tid,
@@ -1578,9 +1575,35 @@ mod contract_gate_tests {
             .await
             .unwrap();
         assert!(
-            !no_kind.ok,
-            "top-level swarm.spawn without taskKind MUST fail: {}",
+            no_kind.ok,
+            "top-level swarm.spawn without taskKind MUST default to work: {}",
             no_kind.output
+        );
+        let no_kind_val: Value = serde_json::from_str(&no_kind.output).unwrap();
+        assert_eq!(no_kind_val["taskKind"], "work");
+
+        let fuzzy_task = rt
+            .handle_kernel_tool(
+                &exp_tid,
+                &exp_snap,
+                &explicit_key,
+                &ToolCall {
+                    call_id: "tc-fuzzy-task".into(),
+                    name: "swarm.spawn".into(),
+                    arguments: mk_args(json!({
+                        "title": "模糊分类派发",
+                        "directive": "测试 task 拒绝",
+                        "taskKind": "task",
+                    })),
+                },
+                &[],
+            )
+            .await
+            .unwrap();
+        assert!(
+            !fuzzy_task.ok,
+            "top-level swarm.spawn with fuzzy taskKind=\"task\" MUST fail: {}",
+            fuzzy_task.output
         );
 
         let fast_ok = rt
@@ -1628,8 +1651,8 @@ mod contract_gate_tests {
             .await
             .unwrap();
         assert!(
-            !dev_no_bug.ok,
-            "top-level swarm.spawn(taskKind=dev) without bugIds MUST fail: {}",
+            dev_no_bug.ok,
+            "top-level swarm.spawn(taskKind=dev) without bugIds succeeds under Cut 3: {}",
             dev_no_bug.output
         );
 
@@ -2308,7 +2331,7 @@ mod contract_gate_tests {
             .unwrap()
             .to_string();
 
-        // 2) Brand-new debug dispatch without upfront bugIds MUST fail closed
+        // 2) Invalid classification or invalid explicit bugIds MUST still fail closed
         let fresh_fail = rt
             .handle_kernel_tool(
                 &exp_task.snapshot.task_id,
@@ -2318,10 +2341,11 @@ mod contract_gate_tests {
                     call_id: "mig-fresh-fail".into(),
                     name: "swarm.spawn".into(),
                     arguments: mk_args(json!({
-                        "title": "新建无前置单号排障",
-                        "directive": "缺少 bugId",
+                        "title": "无效显式单号排障",
+                        "directive": "无效 bugId",
                         "role": "lead",
                         "taskKind": "debug",
+                        "bugIds": ["BUG-nonexistent-999"],
                     })),
                 },
                 &[],
@@ -2330,7 +2354,7 @@ mod contract_gate_tests {
             .unwrap();
         assert!(
             !fresh_fail.ok,
-            "brand-new debug dispatch without upfront bugIds MUST fail: {}",
+            "dispatch with nonexistent explicit bugIds MUST fail: {}",
             fresh_fail.output
         );
 

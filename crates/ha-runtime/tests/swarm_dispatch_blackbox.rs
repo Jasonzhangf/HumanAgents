@@ -332,10 +332,7 @@ async fn sample_04_invalid_role_kind_or_archive_rejected_with_zero_residue_and_z
 
     // Invalid top-level dispatches from `a_explicit` (via both `swarm.spawn` and legacy `task.create`)
     let bad_top_cases = vec![
-        ("missing-kind", "swarm.spawn", json!({ "title": "缺类型", "directive": "无 taskKind" })),
         ("fuzzy-task-kind", "task.create", json!({ "title": "模糊 task", "directive": "模糊类型", "taskKind": "task" })),
-        ("debug-no-bug", "swarm.spawn", json!({ "title": "无档案 debug", "directive": "缺 bugIds", "taskKind": "debug" })),
-        ("dev-no-archive", "swarm.spawn", json!({ "title": "无档案 dev", "directive": "缺 bugIds", "taskKind": "dev" })),
         ("debug-foreign-bug", "swarm.spawn", json!({ "title": "跨项目档案", "directive": "ProjA 挂 ProjB BUG", "taskKind": "debug", "bugIds": [foreign_bug_b.bug_id] })),
         ("debug-nonexistent-bug", "swarm.spawn", json!({ "title": "不存在档案", "directive": "假单号", "taskKind": "debug", "bugIds": ["BUG-999999"] })),
         ("cross-proj-bad-archive", "swarm.spawn", json!({
@@ -3749,5 +3746,111 @@ async fn explicit_shared_session_dispatches_detached_parallel_peers_and_clarifie
         .await
         .unwrap();
     assert!(lead_2_fail_end.ok, "lead 2 turn.end(failed) failed: {}", lead_2_fail_end.output);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[tokio::test]
+async fn swarm_spawn_defaults_missing_task_kind_to_work_without_bug_ids() {
+    let dir = std::env::temp_dir().join(format!(
+        "ha-cut3-swarm-default-{}",
+        uuid::Uuid::new_v4().simple()
+    ));
+    let proj_dir = dir.join("ws-cut3");
+    std::fs::create_dir_all(&proj_dir).unwrap();
+    let cfg = resolve_kernel_config(Some(ConfigOverrides {
+        data_root: Some(dir.clone()),
+        provider: Some("fake".into()),
+        ..Default::default()
+    }));
+    let rt = KernelRuntime::new(cfg, true);
+    let ws = rt.create_workspace("Cut3WS", &proj_dir.to_string_lossy());
+    let proj_id = ws.projects[0].id.clone();
+    let explicit_key = ha_types::default_explicit_agent_for_project(&proj_id);
+
+    let root = rt
+        .create_task(
+            TaskCreateInput {
+                title: "Explicit Cut3 Session".into(),
+                directive: "Dispatch task without upfront taskKind or bugIds".into(),
+                project_id: Some(proj_id.clone()),
+                creator_id: Some("user".into()),
+                initial_owner: Some(explicit_key.clone()),
+                agent_key: Some(explicit_key.clone()),
+                ..Default::default()
+            },
+            true,
+            CreateTrustLevel::External,
+        )
+        .unwrap()
+        .snapshot;
+
+    let ok_default = rt
+        .handle_kernel_tool(
+            &root.task_id,
+            &root,
+            &explicit_key,
+            &ToolCall {
+                call_id: "cut3-default-work".into(),
+                name: "swarm.spawn".into(),
+                arguments: mk_args(json!({
+                    "title": "免表单直派执行任务",
+                    "directive": "省略 taskKind 与 bugIds 直接派发"
+                })),
+            },
+            &[],
+        )
+        .await
+        .unwrap();
+    assert!(
+        ok_default.ok,
+        "swarm.spawn without taskKind or bugIds MUST succeed by defaulting to work: {}",
+        ok_default.output
+    );
+    let parsed: Value = serde_json::from_str(&ok_default.output).unwrap();
+    assert_eq!(parsed["taskKind"], "work");
+    assert_eq!(parsed["canonicalDispatchKind"], "work");
+
+    // Explicit invalid bugIds and legacy fuzzy kind="task" MUST still fail closed.
+    let bad_bug = rt
+        .handle_kernel_tool(
+            &root.task_id,
+            &root,
+            &explicit_key,
+            &ToolCall {
+                call_id: "cut3-bad-bug".into(),
+                name: "swarm.spawn".into(),
+                arguments: mk_args(json!({
+                    "title": "非法单号",
+                    "directive": "显式传入不存在单号必须拒绝",
+                    "taskKind": "debug",
+                    "bugIds": ["BUG-nonexistent-404"]
+                })),
+            },
+            &[],
+        )
+        .await
+        .unwrap();
+    assert!(!bad_bug.ok, "invalid explicit bugIds MUST still fail closed");
+
+    let bad_fuzzy = rt
+        .handle_kernel_tool(
+            &root.task_id,
+            &root,
+            &explicit_key,
+            &ToolCall {
+                call_id: "cut3-bad-fuzzy".into(),
+                name: "swarm.spawn".into(),
+                arguments: mk_args(json!({
+                    "title": "禁止模糊类型",
+                    "directive": "taskKind=task 仍须拒绝",
+                    "taskKind": "task"
+                })),
+            },
+            &[],
+        )
+        .await
+        .unwrap();
+    assert!(!bad_fuzzy.ok, "fuzzy taskKind=\"task\" MUST still fail closed");
+
     let _ = std::fs::remove_dir_all(&dir);
 }

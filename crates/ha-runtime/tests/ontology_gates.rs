@@ -3583,7 +3583,7 @@ async fn gate_cluster_cross_machine_ticket_routing_and_reconnect_reconcile() {
     // Invalid classification, archive, protocol, and epoch must reject before any write.
     for invalid in [
         ha_operators::cluster_op::ClusterTicketDispatch { kind: "task".into(), ..dispatch.clone() },
-        ha_operators::cluster_op::ClusterTicketDispatch { bug_ids: vec![], ..dispatch.clone() },
+        ha_operators::cluster_op::ClusterTicketDispatch { bug_ids: vec!["BUG-nonexistent-999".into()], ..dispatch.clone() },
         ha_operators::cluster_op::ClusterTicketDispatch { target_node_id: "other-node".into(), ..dispatch.clone() },
         ha_operators::cluster_op::ClusterTicketDispatch { lease_epoch: 1, ..dispatch.clone() },
     ] {
@@ -5009,6 +5009,7 @@ async fn gate_bug_reopen_clears_stale_resolution_and_zombie_reject_never_reverts
                 project_id: Some(bug.project_id.clone()),
                 task_kind: Some(ha_types::TaskKind::Debug),
                 canonical_dispatch_kind: Some("debug".into()),
+                write_scope: vec!["src/reopen_fix.rs".into()],
                 creator_id: Some("user".into()),
                 agent_key: Some("gp-mvp:implicit".into()),
                 initial_owner: Some("gp-mvp:implicit".into()),
@@ -5100,6 +5101,7 @@ async fn gate_bug_reopen_clears_stale_resolution_and_zombie_reject_never_reverts
                 project_id: Some(bug.project_id.clone()),
                 task_kind: Some(ha_types::TaskKind::Debug),
                 canonical_dispatch_kind: Some("debug".into()),
+                write_scope: vec!["src/reopen_fix.rs".into()],
                 creator_id: Some("user".into()),
                 agent_key: Some("gp-mvp:implicit".into()),
                 initial_owner: Some("gp-mvp:implicit".into()),
@@ -5424,7 +5426,37 @@ async fn gate_swarm_leader_worker_multi_swarm_and_unified_tables() {
         )
         .await
         .unwrap();
-    assert!(!missing_kind.ok, "Explicit swarm.spawn without taskKind must fail closed: {}", missing_kind.output);
+    assert!(
+        missing_kind.ok,
+        "Explicit swarm.spawn without taskKind must default to work: {}",
+        missing_kind.output
+    );
+    let missing_kind_val: serde_json::Value = serde_json::from_str(&missing_kind.output).unwrap();
+    assert_eq!(missing_kind_val["taskKind"], "work");
+    assert_eq!(missing_kind_val["canonicalDispatchKind"], "work");
+    let fuzzy_kind = rt
+        .handle_kernel_tool(
+            &root.snapshot.task_id,
+            &root.snapshot,
+            &explicit_key,
+            &ha_types::ToolCall {
+                call_id: "sw-fuzzy-kind".into(),
+                name: "swarm.spawn".into(),
+                arguments: mk_args(serde_json::json!({
+                    "title": "Fuzzy Worker",
+                    "directive": "Reject fuzzy task kind",
+                    "taskKind": "task",
+                })),
+            },
+            &[],
+        )
+        .await
+        .unwrap();
+    assert!(
+        !fuzzy_kind.ok,
+        "Explicit swarm.spawn with fuzzy taskKind=\"task\" must fail closed: {}",
+        fuzzy_kind.output
+    );
 
     // 2) Explicit files Feature archive and hands off engineering task (`taskKind="dev"`) to single Implicit Leader
     let feat = rt
@@ -5525,7 +5557,7 @@ async fn gate_swarm_leader_worker_multi_swarm_and_unified_tables() {
         .unwrap();
     assert!(list_res.ok, "swarm.list failed: {}", list_res.output);
     let list_val: serde_json::Value = serde_json::from_str(&list_res.output).unwrap();
-    assert_eq!(list_val["subagentCount"], 1);
+    assert_eq!(list_val["subagentCount"], 2);
 
     let read_res = rt
         .handle_kernel_tool(

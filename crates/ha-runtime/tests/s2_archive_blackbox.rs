@@ -145,23 +145,37 @@ async fn s2_archive_full_lifecycle_through_chips_and_runtime() {
     assert_eq!(second_dispatch["reused"], true);
     assert_eq!(second_dispatch["taskId"], task_id);
 
-    // 4. Close without verified delivery blocks; self-close with verified delivery succeeds.
-    let blocked = update_bug_via_chip(
+    // 4. Zero-write external-merge closure with explicit resolution succeeds without a fake ReviewReceipt,
+    //    whereas unverified local code edits MUST still block close until independent review passes.
+    let zero_write_bug = rt
+        .create_bug(
+            Some(&proj_id),
+            BugKind::Bug,
+            "Zero-write external merge bug",
+            "Already fixed on upstream main",
+            Some("p1"),
+            None,
+            vec!["s2".into()],
+            vec![],
+            "user",
+        )
+        .unwrap();
+    let zero_write_closed = update_bug_via_chip(
         &rt,
-        &bug1.bug_id,
+        &zero_write_bug.bug_id,
         Some(BugStatus::Resolved),
         None,
         None,
-        Some("fix"),
+        Some("already merged externally on origin/main"),
         None,
         false,
-        Some(&task_id),
+        None,
         &explicit_key,
     )
-    .unwrap_err();
-    assert!(blocked.to_string().contains("verified_delivered"));
+    .unwrap();
+    assert_eq!(zero_write_closed.status, BugStatus::Resolved);
 
-    // Record a real Worker edit, independent Reviewer receipt, and VerifiedDelivered outcome.
+    // Record a real Worker edit, verify unreviewed code blocks bug close, then pass Reviewer receipt.
     let worker = rt
         .create_task(
             TaskCreateInput {
@@ -201,6 +215,21 @@ async fn s2_archive_full_lifecycle_through_chips_and_runtime() {
         .unwrap();
     assert!(w_end.ok, "{}", w_end.output);
     let _ = rt.stop_task(&worker.task_id, "worker finished").await;
+
+    let blocked = update_bug_via_chip(
+        &rt,
+        &bug1.bug_id,
+        Some(BugStatus::Resolved),
+        None,
+        None,
+        Some("fix"),
+        None,
+        false,
+        Some(&task_id),
+        &explicit_key,
+    )
+    .unwrap_err();
+    assert!(blocked.to_string().contains("verified_delivered"));
 
     let reviewer = rt
         .create_task(
@@ -378,4 +407,160 @@ async fn s2_archive_full_lifecycle_through_chips_and_runtime() {
     assert_eq!(discarded.status, BugStatus::Closed);
     assert!(discarded.discarded);
     assert_eq!(discarded.resolution, None);
+}
+
+#[tokio::test]
+async fn zero_write_task_closes_without_fake_review_while_code_edits_stay_gated() {
+    let dir = std::env::temp_dir().join(format!("ha-cut2-zero-write-{}", uuid::Uuid::new_v4().simple()));
+    let ws_dir = dir.join("ws");
+    std::fs::create_dir_all(&ws_dir).unwrap();
+    let _cleanup = RemoveOnDrop(dir.clone());
+
+    let cfg = resolve_kernel_config(Some(ConfigOverrides {
+        data_root: Some(dir.clone()),
+        provider: Some("fake".into()),
+        ..Default::default()
+    }));
+    let rt = KernelRuntime::new(cfg, true);
+    let ws = rt.create_workspace("cut2-ws", ws_dir.to_str().unwrap());
+    let proj_id = ws.projects[0].id.clone();
+    let explicit_key = ha_types::default_explicit_agent_for_project(&proj_id);
+    let implicit_key = ha_types::default_implicit_agent_for_project(&proj_id);
+
+    // 1) Zero-write Debug task completes cleanly via task.close(outcome="succeeded") with zero ReviewReceipt,
+    //    and its linked Bug resolves with explicit external-merge resolution.
+    let zero_bug = create_bug_via_chip(
+        &rt,
+        Some(&proj_id),
+        BugKind::Bug,
+        "Already fixed upstream bug",
+        "Check if upstream fix already landed",
+        Some("p2"),
+        None,
+        vec![],
+        vec![],
+        "user",
+    )
+    .unwrap();
+    let zero_task = rt
+        .create_task(
+            TaskCreateInput {
+                title: "Verify upstream merge".into(),
+                directive: "Confirm zero local edits required".into(),
+                project_id: Some(proj_id.clone()),
+                bug_ids: vec![zero_bug.bug_id.clone()],
+                creator_id: Some(explicit_key.clone()),
+                initial_owner: Some(implicit_key.clone()),
+                agent_key: Some(implicit_key.clone()),
+                task_kind: Some(TaskKind::Debug),
+                ..Default::default()
+            },
+            false,
+            CreateTrustLevel::Internal,
+        )
+        .unwrap()
+        .snapshot;
+    let close_zero = rt
+        .handle_kernel_tool(
+            &zero_task.task_id,
+            &zero_task,
+            &explicit_key,
+            &call(
+                "task.close",
+                vec![
+                    ("taskId", json!(zero_task.task_id)),
+                    ("outcome", json!("succeeded")),
+                    ("summary", json!("Confirmed already merged on main with zero local writes")),
+                ],
+            ),
+            &[],
+        )
+        .await
+        .unwrap();
+    assert!(close_zero.ok, "zero-write task must close without ReviewReceipt: {}", close_zero.output);
+    let resolved_zero_bug = update_bug_via_chip(
+        &rt,
+        &zero_bug.bug_id,
+        Some(BugStatus::Resolved),
+        None,
+        None,
+        Some("verified already merged on origin/main"),
+        None,
+        false,
+        None,
+        &explicit_key,
+    )
+    .unwrap();
+    assert_eq!(resolved_zero_bug.status, BugStatus::Resolved);
+
+    // 2) A Work task carrying local writeScope edits STILL blocks both task.close and bug.update(Resolved)
+    //    until an independent Reviewer issues a ReviewReceipt.
+    let code_bug = create_bug_via_chip(
+        &rt,
+        Some(&proj_id),
+        BugKind::Bug,
+        "Local code bug",
+        "Requires real edit and review",
+        Some("p1"),
+        None,
+        vec![],
+        vec![],
+        "user",
+    )
+    .unwrap();
+    let code_task = rt
+        .create_task(
+            TaskCreateInput {
+                title: "Edit core module".into(),
+                directive: "Modify src/core.rs".into(),
+                project_id: Some(proj_id.clone()),
+                bug_ids: vec![code_bug.bug_id.clone()],
+                creator_id: Some(explicit_key.clone()),
+                initial_owner: Some(implicit_key.clone()),
+                agent_key: Some(implicit_key.clone()),
+                task_kind: Some(TaskKind::Work),
+                write_scope: vec!["src/core.rs".into()],
+                ..Default::default()
+            },
+            false,
+            CreateTrustLevel::Internal,
+        )
+        .unwrap()
+        .snapshot;
+    let close_code_blocked = rt
+        .handle_kernel_tool(
+            &code_task.task_id,
+            &code_task,
+            &explicit_key,
+            &call(
+                "task.close",
+                vec![
+                    ("taskId", json!(code_task.task_id)),
+                    ("outcome", json!("succeeded")),
+                    ("summary", json!("Attempt close without review")),
+                ],
+            ),
+            &[],
+        )
+        .await
+        .unwrap();
+    assert!(
+        !close_code_blocked.ok,
+        "code-scoped task without ReviewReceipt MUST stay blocked: {}",
+        close_code_blocked.output
+    );
+    let close_bug_blocked = update_bug_via_chip(
+        &rt,
+        &code_bug.bug_id,
+        Some(BugStatus::Resolved),
+        None,
+        None,
+        Some("fix"),
+        None,
+        false,
+        Some(&code_task.task_id),
+        &explicit_key,
+    )
+    .unwrap_err();
+    assert!(close_bug_blocked.to_string().contains("verified_delivered"));
 }

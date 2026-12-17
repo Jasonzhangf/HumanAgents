@@ -467,8 +467,14 @@ async fn report_version_is_captured_at_reviewer_creation_and_preserved_after_cha
         .as_str().unwrap().to_string();
     let readonly_created = rt.store.replay(&rt.store.journal_path(&readonly_id)).into_iter()
         .find(|event| event.kind == "task.created").unwrap();
-    assert!(readonly_created.data.get("reviewedDeliveryVersion").is_none(),
-        "read-only Search review must not receive an engineering version binding");
+    assert_eq!(
+        readonly_created
+            .data
+            .get("reviewedDeliveryVersion")
+            .and_then(|v| v.as_u64()),
+        Some(0),
+        "Search Reviewer must still bind parent.delivery_version (0) so review.write_report never fails with HA-ERR-EXEC-001"
+    );
     assert!(readonly_created.data.get("writeScope").is_none(),
         "read-only Reviewer must not gain write authority from a requested writeScope");
 }
@@ -672,4 +678,84 @@ async fn failed_reviewer_turn_returns_without_review_rejection_receipt() {
         "a provider failure is not an independent reviewer verdict and must not count toward the rejection circuit breaker");
     assert_eq!(parent_after.current_owner.as_deref(), Some(owner),
         "failed review must preserve the creator as recovery owner");
+}
+
+// Cut 1 regression (`novelmobile` HA-ERR-EXEC-001 deadlock): a zero-write parent (`deliveryVersion=0`,
+// whether `Work` or `Search`) spawning a Reviewer MUST bind `reviewedDeliveryVersion=0` so
+// `review.write_report` and `turn.end(verdict="ok")` complete cleanly and issue a valid ReviewReceipt.
+#[tokio::test]
+async fn zero_write_parent_reviewer_binds_version_zero_and_completes_report_without_exec_001() {
+    struct TestRoot(std::path::PathBuf);
+    impl Drop for TestRoot {
+        fn drop(&mut self) { let _ = std::fs::remove_dir_all(&self.0); }
+    }
+    let root = TestRoot(std::env::temp_dir().join(format!("ha-cut1-rev-zero-{}", uuid::Uuid::new_v4())));
+    std::fs::create_dir_all(&root.0).unwrap();
+    let rt = KernelRuntime::new(resolve_kernel_config(Some(ConfigOverrides {
+        data_root: Some(root.0.clone()), provider: Some("fake".into()), ..Default::default()
+    })), false);
+    let owner = "cut1:implicit";
+    for (label, kind) in [("work", TaskKind::Work), ("search", TaskKind::Search)] {
+        let parent = task_create_op(&rt.store, TaskCreateInput {
+            title: format!("零写盘父任务-{label}"), directive: "只读核验后请 Reviewer 复核".into(),
+            project_id: Some("cut1".into()), creator_id: Some(owner.into()),
+            agent_key: Some(owner.into()), initial_owner: Some(owner.into()),
+            task_kind: Some(kind), ..Default::default()
+        }).unwrap();
+        assert_eq!(parent.delivery_version, 0);
+
+        let spawned = rt.handle_kernel_tool(&parent.task_id, &parent, owner, &ToolCall {
+            call_id: format!("spawn-rev-{label}"), name: "task.create".into(),
+            arguments: args(json!({
+                "title": format!("独立只读复核-{label}"),
+                "directive": "核验交付内容并出具独立审查结论",
+                "subagentRole": "reviewer"
+            })),
+        }, &[]).await.unwrap();
+        assert!(spawned.ok, "reviewer spawn failed for {label}: {}", spawned.output);
+        let rev_id = serde_json::from_str::<Value>(&spawned.output).unwrap()["taskId"]
+            .as_str().unwrap().to_string();
+        let rev_created = rt
+            .store
+            .replay(&rt.store.journal_path(&rev_id))
+            .into_iter()
+            .find(|event| event.kind == "task.created")
+            .unwrap();
+        assert_eq!(
+            rev_created
+                .data
+                .get("reviewedDeliveryVersion")
+                .and_then(|v| v.as_u64()),
+            Some(0)
+        );
+        let rev_snap = rt.store.rebuild_task_snapshot(&rev_id).unwrap();
+
+        let wrote = rt.handle_kernel_tool(&rev_id, &rev_snap, owner, &ToolCall {
+            call_id: format!("write-report-{label}"), name: "review.write_report".into(),
+            arguments: args(json!({
+                "title": "独立复核报告",
+                "content": "# 独立审查结论\n\n- 核验全部只读证据均成立。\n- Verdict: ok\n"
+            })),
+        }, &[]).await.unwrap();
+        assert!(wrote.ok, "review.write_report must not hit HA-ERR-EXEC-001 ({label}): {}", wrote.output);
+        let report_path = serde_json::from_str::<Value>(&wrote.output).unwrap()["reportPath"]
+            .as_str().unwrap().to_string();
+
+        let rev_after_write = rt.store.rebuild_task_snapshot(&rev_id).unwrap();
+        let ended = rt.handle_kernel_tool(&rev_id, &rev_after_write, owner, &ToolCall {
+            call_id: format!("end-rev-{label}"), name: "turn.end".into(),
+            arguments: args(json!({
+                "outcome": "succeeded",
+                "verdict": "ok",
+                "summary": "独立复核通过",
+                "reportPath": report_path
+            })),
+        }, &[]).await.unwrap();
+        assert!(ended.ok, "reviewer turn.end must succeed for {label}: {}", ended.output);
+
+        let updated_parent = rt.store.rebuild_task_snapshot(&parent.task_id).unwrap();
+        let receipt = updated_parent.review_receipts.last().expect("receipt must be minted");
+        assert_eq!(receipt.verdict, "ok");
+        assert_eq!(receipt.reviewed_delivery_version, Some(0));
+    }
 }

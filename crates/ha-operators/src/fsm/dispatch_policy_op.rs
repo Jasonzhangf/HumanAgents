@@ -234,7 +234,7 @@ pub const SWARM_DISPATCH_ADMISSION_TABLE: &[SwarmDispatchAdmissionRow] = &[
         wire_name: "bug",
         task_kind: TaskKind::Debug,
         default_for_task_kind: false,
-        archive_requirement: ArchiveRequirement::ActiveBug,
+        archive_requirement: ArchiveRequirement::None,
         review_policy: DispatchReviewPolicy::RequiredOnEngineeringDelivery,
     },
     SwarmDispatchAdmissionRow {
@@ -242,15 +242,15 @@ pub const SWARM_DISPATCH_ADMISSION_TABLE: &[SwarmDispatchAdmissionRow] = &[
         wire_name: "debug",
         task_kind: TaskKind::Debug,
         default_for_task_kind: true,
-        archive_requirement: ArchiveRequirement::ActiveBug,
-        review_policy: DispatchReviewPolicy::RequiredAlways,
+        archive_requirement: ArchiveRequirement::None,
+        review_policy: DispatchReviewPolicy::RequiredOnEngineeringDelivery,
     },
     SwarmDispatchAdmissionRow {
         canonical_kind: CanonicalDispatchKind::Feature,
         wire_name: "feature",
         task_kind: TaskKind::Coding,
         default_for_task_kind: false,
-        archive_requirement: ArchiveRequirement::ActiveFeature,
+        archive_requirement: ArchiveRequirement::None,
         review_policy: DispatchReviewPolicy::RequiredOnEngineeringDelivery,
     },
     SwarmDispatchAdmissionRow {
@@ -258,16 +258,16 @@ pub const SWARM_DISPATCH_ADMISSION_TABLE: &[SwarmDispatchAdmissionRow] = &[
         wire_name: "dev",
         task_kind: TaskKind::Coding,
         default_for_task_kind: true,
-        archive_requirement: ArchiveRequirement::ActiveBugOrFeature,
-        review_policy: DispatchReviewPolicy::RequiredAlways,
+        archive_requirement: ArchiveRequirement::None,
+        review_policy: DispatchReviewPolicy::RequiredOnEngineeringDelivery,
     },
     SwarmDispatchAdmissionRow {
         canonical_kind: CanonicalDispatchKind::Work,
         wire_name: "work",
         task_kind: TaskKind::Work,
         default_for_task_kind: true,
-        archive_requirement: ArchiveRequirement::ActiveBugOrFeature,
-        review_policy: DispatchReviewPolicy::RequiredAlways,
+        archive_requirement: ArchiveRequirement::None,
+        review_policy: DispatchReviewPolicy::RequiredOnEngineeringDelivery,
     },
 ];
 
@@ -476,13 +476,12 @@ pub enum TaskKindSource {
     SubagentRoleDefault,
     ParentTaskKind,
     BoundTicketKind,
+    DefaultWork,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum TaskKindRejectReason {
     ExplicitConflictsWithParentOrRole,
-    TopLevelMissingKind,
-    WorkerMissingParentAndKind,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -559,7 +558,7 @@ pub const TASK_KIND_SOURCE_TABLE: &[TaskKindSourceRule] = &[
         explicit_via_gate_tier: None,
         has_parent_kind: None,
         has_bound_ticket_kind: Some(false),
-        verdict: TaskKindSourceVerdict::Reject(TaskKindRejectReason::TopLevelMissingKind),
+        verdict: TaskKindSourceVerdict::Use(TaskKindSource::DefaultWork),
     },
     TaskKindSourceRule {
         scope: Some(DispatchKindScope::ReadonlySubagent),
@@ -591,7 +590,7 @@ pub const TASK_KIND_SOURCE_TABLE: &[TaskKindSourceRule] = &[
         explicit_via_gate_tier: None,
         has_parent_kind: Some(false),
         has_bound_ticket_kind: Some(false),
-        verdict: TaskKindSourceVerdict::Reject(TaskKindRejectReason::WorkerMissingParentAndKind),
+        verdict: TaskKindSourceVerdict::Use(TaskKindSource::DefaultWork),
     },
 ];
 
@@ -772,6 +771,7 @@ pub fn evaluate_dispatch_kind_admission_with_source_using_table(
                 TaskKindSource::BoundTicketKind => {
                     parsed_bound_ticket.expect("BoundTicketKind requires parsed_bound_ticket")
                 }
+                TaskKindSource::DefaultWork => lookup_admission_by_task_kind(TaskKind::Work),
             };
             Ok(ResolvedDispatchKindAdmission { admission, source })
         }
@@ -822,18 +822,6 @@ pub fn evaluate_dispatch_kind_admission_with_source_using_table(
                     unreachable!("top-level scope has no parent/role kind conflict");
                 }
             }
-        }
-        TaskKindSourceVerdict::Reject(TaskKindRejectReason::WorkerMissingParentAndKind) => {
-            Err(format_agent_error(
-                AgentErrorCode::InvalidInput,
-                "派发准入拒绝：Worker 子任务未指定 `taskKind` 且父任务不存在有效类型关联，拒绝无类型裸派发。",
-            ))
-        }
-        TaskKindSourceVerdict::Reject(TaskKindRejectReason::TopLevelMissingKind) => {
-            Err(format_agent_error(
-                AgentErrorCode::InvalidInput,
-                "派发准入拒绝：顶层派发严禁省略 `taskKind`；请明确指定 `simple` / `fast` / `search` / `discussion` 或工程类型 `bug` / `debug` / `feature` / `dev` / `work`。",
-            ))
         }
     }
 }
@@ -2385,14 +2373,20 @@ mod tests {
                 .expect("lightweight kind must be admitted");
             assert!(!row.archive_requirement.requires_archive());
         }
-        // Engineering kinds require matching open archive
+        // Engineering kinds default to optional archive association and conditional review
         for k in ["bug", "debug", "feature", "dev", "work", "coding"] {
             let row = evaluate_dispatch_kind_admission(Some(k), None, None, None, None)
                 .expect("engineering kind must parse");
-            assert!(row.archive_requirement.requires_archive());
+            assert!(!row.archive_requirement.requires_archive());
+            assert_eq!(
+                row.review_policy,
+                DispatchReviewPolicy::RequiredOnEngineeringDelivery
+            );
         }
-        // Missing top-level kind, fuzzy "task", and legacy synonyms MUST fail closed
-        assert!(evaluate_dispatch_kind_admission(None, None, None, None, None).is_err());
+        // Missing top-level kind defaults to work; fuzzy "task" and legacy synonyms MUST fail closed
+        let defaulted = evaluate_dispatch_kind_admission(None, None, None, None, None)
+            .expect("missing taskKind must default to work");
+        assert_eq!(defaulted.task_kind, TaskKind::Work);
         assert!(evaluate_dispatch_kind_admission(Some("task"), None, None, None, None).is_err());
         assert!(evaluate_dispatch_kind_admission(Some("unknown"), None, None, None, None).is_err());
         assert_eq!(resolve_gate_tier_task_kind(Some("small")), None);

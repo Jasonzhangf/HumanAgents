@@ -981,7 +981,7 @@ mod tests {
         let mut ticket_body = json!({
             "projectId": "proj-z", "kind": "dev", "title": "Remote feature work",
             "description": "Implement the explicitly filed feature", "fromAgentKey": "global:ceo",
-            "originTicketId": "tkt-remote-1", "bugIds": []
+            "originTicketId": "tkt-remote-1", "bugIds": ["BUG-nonexistent-999"]
         });
         assert!(rt.dispatch_zterm_topic_message("ticket.create", "dev-remote", &ticket_body).is_err());
         assert!(rt.list_structured_tickets(Some("proj-z")).is_empty());

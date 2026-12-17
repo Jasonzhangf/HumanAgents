@@ -58,21 +58,21 @@ pub const REVIEW_GATE_POLICY_TABLE: &[ReviewGatePolicyRule] = &[
     },
     ReviewGatePolicyRule {
         skips_gate_by_kind: Some(false),
-        requires_gate_by_kind: Some(true),
-        is_explicit_or_ceo_root: None,
-        has_own_write_scope_or_file_changes: None,
-        has_non_exempt_engineering_child: None,
-        requirement: ReviewGateRequirement::RequireStandaloneMdReview,
-        reason: "coding/debug/work 工程任务必须经独立 Reviewer 签发 .md 审查回执",
-    },
-    ReviewGatePolicyRule {
-        skips_gate_by_kind: Some(false),
-        requires_gate_by_kind: Some(false),
+        requires_gate_by_kind: None,
         is_explicit_or_ceo_root: None,
         has_own_write_scope_or_file_changes: None,
         has_non_exempt_engineering_child: Some(true),
         requirement: ReviewGateRequirement::RequireStandaloneMdReview,
-        reason: "存在非豁免工程子任务，必须校验其独立 .md 审查回执",
+        reason: "存在实际产生代码或写域变更的非豁免工程子任务，必须校验其独立 .md 审查回执",
+    },
+    ReviewGatePolicyRule {
+        skips_gate_by_kind: Some(false),
+        requires_gate_by_kind: Some(true),
+        is_explicit_or_ceo_root: None,
+        has_own_write_scope_or_file_changes: Some(true),
+        has_non_exempt_engineering_child: Some(false),
+        requirement: ReviewGateRequirement::RequireStandaloneMdReview,
+        reason: "coding/debug/work 工程任务存在真实写域或文件改动，必须经独立 Reviewer 签发 .md 审查回执",
     },
     ReviewGatePolicyRule {
         skips_gate_by_kind: Some(false),
@@ -81,16 +81,25 @@ pub const REVIEW_GATE_POLICY_TABLE: &[ReviewGatePolicyRule] = &[
         has_own_write_scope_or_file_changes: Some(true),
         has_non_exempt_engineering_child: Some(false),
         requirement: ReviewGateRequirement::RequireStandaloneMdReview,
-        reason: "执行层任务存在写域或文件改动，必须经独立 Reviewer 签发 .md 审查回执",
+        reason: "执行层任务存在真实写域或文件改动，必须经独立 Reviewer 签发 .md 审查回执",
     },
     ReviewGatePolicyRule {
         skips_gate_by_kind: Some(false),
         requires_gate_by_kind: Some(false),
-        is_explicit_or_ceo_root: None,
-        has_own_write_scope_or_file_changes: None,
+        is_explicit_or_ceo_root: Some(true),
+        has_own_write_scope_or_file_changes: Some(true),
         has_non_exempt_engineering_child: Some(false),
         requirement: ReviewGateRequirement::Exempt,
-        reason: "只读核验、显式编排根任务或仅含 fast/simple 子任务，无需独立 .md 审查报告",
+        reason: "显式编排根任务且无非豁免工程子任务，无需独立 .md 审查报告",
+    },
+    ReviewGatePolicyRule {
+        skips_gate_by_kind: Some(false),
+        requires_gate_by_kind: None,
+        is_explicit_or_ceo_root: None,
+        has_own_write_scope_or_file_changes: Some(false),
+        has_non_exempt_engineering_child: Some(false),
+        requirement: ReviewGateRequirement::Exempt,
+        reason: "零写盘且无变更工程子任务的核验/记录/协调任务，免除冗余独立 .md 审查门禁",
     },
 ];
 
@@ -232,7 +241,7 @@ pub struct EngineeringChildRule {
 }
 
 // @table:decisions object=EngineeringChildGate module=review_op
-// Rows use explicit precedence: unrelated child, write-scoped Worker, dispatch kind, file-changing executor, then exemption.
+// Rows classify children as engineering only when non-exempt AND carrying real write scope or file changes.
 pub const ENGINEERING_CHILD_CLASSIFICATION_TABLE: &[EngineeringChildRule] = &[
     EngineeringChildRule {
         is_archived_or_unrelated: Some(true),
@@ -262,15 +271,7 @@ pub const ENGINEERING_CHILD_CLASSIFICATION_TABLE: &[EngineeringChildRule] = &[
         is_archived_or_unrelated: Some(false),
         is_write_scoped_worker: Some(false),
         skips_gate_by_kind: Some(false),
-        requires_gate_by_kind: Some(true),
-        is_non_subagent_with_file_changes: None,
-        is_engineering_child: true,
-    },
-    EngineeringChildRule {
-        is_archived_or_unrelated: Some(false),
-        is_write_scoped_worker: Some(false),
-        skips_gate_by_kind: Some(false),
-        requires_gate_by_kind: Some(false),
+        requires_gate_by_kind: None,
         is_non_subagent_with_file_changes: Some(true),
         is_engineering_child: true,
     },
@@ -293,7 +294,7 @@ pub fn classify_non_exempt_engineering_child(
         is_archived_or_unrelated: child.archived
             || child.parent_task_id.as_deref() != Some(parent_tid),
         is_write_scoped_worker: child.subagent_role == Some(SubagentRole::Worker)
-            && !child.write_scope.is_empty(),
+            && (!child.write_scope.is_empty() || child_has_file_changes),
         skips_gate_by_kind: child
             .task_kind
             .map(|k| k.skips_plan_and_review_gate())
@@ -302,7 +303,7 @@ pub fn classify_non_exempt_engineering_child(
             .task_kind
             .map(|k| k.requires_plan_and_review())
             .unwrap_or(false),
-        is_non_subagent_with_file_changes: child.subagent_role.is_none() && child_has_file_changes,
+        is_non_subagent_with_file_changes: child_has_file_changes,
     };
     let m = |opt: Option<bool>, actual: bool| opt.map_or(true, |v| v == actual);
     ordered(ENGINEERING_CHILD_CLASSIFICATION_TABLE, |r| {

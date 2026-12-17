@@ -1547,13 +1547,16 @@ mod tests {
 
     #[test]
     fn ticket_dispatch_consumes_direction_a_admission_table_and_enforces_exit_review_gate() {
-        assert!(classify_ticket_dispatch_kind("").is_err());
+        let defaulted = classify_ticket_dispatch_kind("").expect("omitted kind defaults to work");
+        assert_eq!(defaulted.canonical_kind, "work");
+        assert!(!defaulted.require_bug_ids);
+        assert!(defaulted.requires_review);
         assert!(classify_ticket_dispatch_kind("task").is_err());
         assert!(classify_ticket_dispatch_kind("review").is_err());
         assert!(classify_ticket_dispatch_kind("subticket").is_err());
         assert!(classify_ticket_dispatch_kind("small").is_err());
         assert!(!classify_ticket_dispatch_kind("simple").unwrap().require_bug_ids);
-        assert!(classify_ticket_dispatch_kind("debug").unwrap().require_bug_ids);
+        assert!(!classify_ticket_dispatch_kind("debug").unwrap().require_bug_ids);
         assert!(classify_ticket_dispatch_kind("debug").unwrap().requires_review);
         assert!(classify_ticket_dispatch_kind("bogus_unknown").is_err());
 

@@ -195,12 +195,7 @@ fn normalize_task_identity_and_lineage(
                 let parent = validated.reviewer_parent_snapshot.as_ref().ok_or_else(|| {
                     KernelError::Invalid(format!("Reviewer parent task `{parent_id}` is unavailable"))
                 })?;
-                if matches!(
-                    parent.task_kind,
-                    Some(TaskKind::Coding | TaskKind::Debug | TaskKind::Work)
-                ) {
-                    inp.reviewed_delivery_version = Some(parent.delivery_version);
-                }
+                inp.reviewed_delivery_version = Some(parent.delivery_version);
             } else if matches!(
                 inp.task_kind,
                 Some(TaskKind::Coding | TaskKind::Debug | TaskKind::Work)

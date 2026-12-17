@@ -1392,43 +1392,18 @@ mod tests {
         assert!(feat.bug_id.starts_with("FEAT-"));
         assert_eq!(feat.kind, BugKind::Feature);
 
-        // Resolution requires accepted delivery. An explicit discard can still be reopened.
-        let denied = rt.update_bug(
+        // Resolution without explicit resolution text or while unverified code edits exist is denied;
+        // explicit external-merge resolution with zero local code writes is allowed.
+        let denied_empty = rt.update_bug(
             &bug.bug_id,
             Some(BugStatus::Resolved),
             None,
             None,
-            Some("已加指数退避重连"),
+            None,
             None,
             "explicit",
         );
-        assert!(denied.is_err());
-        let text_cannot_invalidate = rt.update_bug(
-            &bug.bug_id,
-            Some(BugStatus::Closed),
-            None,
-            None,
-            Some("obsolete: duplicate"),
-            None,
-            "explicit",
-        );
-        assert!(
-            text_cannot_invalidate.is_err(),
-            "free-form resolution text must not bypass verified delivery"
-        );
-        assert!(
-            rt.update_bug(
-                &bug.bug_id,
-                Some(BugStatus::Closed),
-                None,
-                None,
-                None,
-                None,
-                "framework-reconcile",
-            )
-            .is_err(),
-            "reconcile must not bypass verified delivery"
-        );
+        assert!(denied_empty.is_err());
         let discarded = rt.discard_bug(&bug.bug_id, Some("confirmed duplicate"), None, "user").unwrap();
         assert_eq!(discarded.status, BugStatus::Closed);
         assert!(discarded.discarded);
@@ -2510,6 +2485,7 @@ mod tests {
                     ticket_id: Some(tkt.ticket_id.clone()),
                     agent_key: Some(implicit_key.clone()),
                     task_kind: Some(ha_types::TaskKind::Debug),
+                    write_scope: vec!["src/fix.rs".into()],
                     bug_ids: vec![b1.bug_id.clone()],
                     ..Default::default()
                 },
@@ -2601,6 +2577,7 @@ mod tests {
                     project_id: Some(proj_id.clone()),
                     agent_key: Some(implicit_key.clone()),
                     task_kind: Some(ha_types::TaskKind::Debug),
+                    write_scope: vec!["src/fix.rs".into()],
                     bug_ids: vec![b1.bug_id.clone()],
                     ..Default::default()
                 },

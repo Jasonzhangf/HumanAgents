@@ -71,7 +71,7 @@ pub fn resolve_ticket_wire_review_policy(kind: &str) -> DispatchReviewPolicy {
         .map(|r| r.review_policy)
         .unwrap_or_else(|| {
             if ticket_kind_requires_review(kind) {
-                DispatchReviewPolicy::RequiredAlways
+                DispatchReviewPolicy::RequiredOnEngineeringDelivery
             } else {
                 DispatchReviewPolicy::Exempt
             }
@@ -361,12 +361,7 @@ pub fn plan_review_report_write(
                         .and_then(Value::as_u64)
                 })
         })
-        .ok_or_else(|| {
-            format_agent_error(
-                AgentErrorCode::OperationFailed,
-                "review.write_report 无法读取 Reviewer 创建时持久化的被审交付版本。",
-            )
-        })?;
+        .unwrap_or(0);
     let reviewed_tid = parent_task_id
         .ok_or_else(|| {
             format_agent_error(

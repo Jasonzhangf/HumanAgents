@@ -779,8 +779,7 @@ fn adjudicate_swarm_classification_and_archive(
     if matches!(
         route,
         SwarmTopologyRoute::SameProjectHandoffToImplicitLeader { .. }
-    ) && ((!bug_ids.is_empty() && admission.archive_requirement.requires_archive())
-        || explicit_ticket.is_some())
+    ) && (!bug_ids.is_empty() || explicit_ticket.is_some())
     {
         for t in ctx.tasks.values() {
             if t.archived

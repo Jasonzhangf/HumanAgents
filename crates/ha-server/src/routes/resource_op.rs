@@ -1603,7 +1603,8 @@ mod tests {
                 Json(json!({
                     "op": "add_ticket",
                     "kind": "feature",
-                    "title": "Unanchored feature rejected before persistence",
+                    "bugIds": ["BUG-nonexistent-999"],
+                    "title": "Invalid explicit bugIds rejected before persistence",
                     "assigneeAgentKey": explicit_key
                 })),
             )
@@ -1675,7 +1676,7 @@ mod tests {
             post_resource_op(
                 State(st.clone()),
                 AxumPath(("bug".into(), bug.bug_id.clone())),
-                Json(json!({ "op": "update", "status": "closed", "resolution": "done" })),
+                Json(json!({ "op": "update", "status": "closed", "note": "done" })),
             )
             .await,
         )
@@ -1906,7 +1907,7 @@ mod tests {
                 Json(json!({
                     "op": "update",
                     "status": "resolved",
-                    "resolution": "obsolete: issue no longer exists"
+                    "note": "obsolete: issue no longer exists"
                 })),
             )
             .await,
@@ -1915,7 +1916,7 @@ mod tests {
         assert_eq!(
             st_false_res,
             StatusCode::BAD_REQUEST,
-            "Scenario 10 & bug_0024: HTTP bug/update must reject obsolete issue claiming status=resolved: {body_false_res}"
+            "Scenario 10 & bug_0024: HTTP bug/update must reject empty resolution claiming status=resolved: {body_false_res}"
         );
 
         let (st_text_close, body_text_close) = decode_resp(

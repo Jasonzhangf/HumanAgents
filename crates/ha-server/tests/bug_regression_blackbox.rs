@@ -591,7 +591,7 @@ async fn blackbox_bug_0024_debug_context_matches_runtime_role_tools_and_prompt()
         .json(&json!({
             "op": "update",
             "status": "resolved",
-            "resolution": "obsolete: issue no longer reproduces"
+            "note": "obsolete: issue no longer reproduces"
         }))
         .send()
         .await
@@ -608,7 +608,7 @@ async fn blackbox_bug_0024_debug_context_matches_runtime_role_tools_and_prompt()
         .json(&json!({
             "op": "update",
             "status": "closed",
-            "resolution": "obsolete: issue no longer reproduces"
+            "note": "obsolete: issue no longer reproduces"
         }))
         .send()
         .await
@@ -1699,7 +1699,7 @@ async fn blackbox_business_archive_admission_before_ticket_effects() {
     let foreign = rt.create_bug(Some(ha_types::DEFAULT_GLOBAL_PROJECT_ID), ha_types::BugKind::Feature, "foreign", "desc", None, None, vec![], vec![], "user").unwrap();
     let client = reqwest::Client::new();
     let before_tasks = rt.list_tasks(None).len();
-    for ids in [vec![], vec!["missing-archive".to_string()], vec![closed.bug_id.clone()], vec![foreign.bug_id.clone()]] {
+    for ids in [vec!["missing-archive".to_string()], vec![closed.bug_id.clone()], vec![foreign.bug_id.clone()]] {
         let response = client.post(format!("{base}/api/op/agent/{key}")).json(&json!({
             "op": "add_ticket", "kind": "feature", "title": "Invalid feature", "bugIds": ids
         })).send().await.unwrap();

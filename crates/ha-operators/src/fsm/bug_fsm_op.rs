@@ -210,6 +210,8 @@ pub struct BugCloseAdjudicationFacts {
     pub has_active_tickets: bool,
     pub has_live_tasks: bool,
     pub has_verified_delivery_after_reopen: bool,
+    pub has_unverified_code_delivery: bool,
+    pub has_explicit_resolution: bool,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
@@ -231,12 +233,16 @@ pub struct BugCloseAdjudicationRule {
     pub has_active_tickets: Option<bool>,
     pub has_live_tasks: Option<bool>,
     pub has_verified_delivery_after_reopen: Option<bool>,
+    pub has_unverified_code_delivery: Option<bool>,
+    pub has_explicit_resolution: Option<bool>,
     pub action: BugCloseAdjudicationAction,
 }
 
 // Mutually-exclusive partition evaluated via appsdk_table_engine::find_rule (Mode::Unique).
-// Enforces: discard != resolved (requires Closed), active tickets/tasks block non-discard close,
-// and non-discard close requires verified engineering delivery after the reopen boundary.
+// Enforces: discard != resolved (requires Closed), active tickets/tasks block non-discard close;
+// when unverified local code changes exist, non-discard close requires verified_delivered;
+// when zero local code edits exist (e.g. external merge / pure record closure), explicit non-empty
+// resolution is sufficient to close/resolve.
 // @table:decisions object=BugCloseAdjudication module=bug_fsm_op
 pub const BUG_CLOSE_ADJUDICATION_TABLE: &[BugCloseAdjudicationRule] = &[
     BugCloseAdjudicationRule {
@@ -245,6 +251,8 @@ pub const BUG_CLOSE_ADJUDICATION_TABLE: &[BugCloseAdjudicationRule] = &[
         has_active_tickets: None,
         has_live_tasks: None,
         has_verified_delivery_after_reopen: None,
+        has_unverified_code_delivery: None,
+        has_explicit_resolution: None,
         action: BugCloseAdjudicationAction::DenyDiscardRequiresClosed,
     },
     BugCloseAdjudicationRule {
@@ -253,6 +261,8 @@ pub const BUG_CLOSE_ADJUDICATION_TABLE: &[BugCloseAdjudicationRule] = &[
         has_active_tickets: None,
         has_live_tasks: None,
         has_verified_delivery_after_reopen: None,
+        has_unverified_code_delivery: None,
+        has_explicit_resolution: None,
         action: BugCloseAdjudicationAction::DenyDiscardRequiresClosed,
     },
     BugCloseAdjudicationRule {
@@ -261,6 +271,8 @@ pub const BUG_CLOSE_ADJUDICATION_TABLE: &[BugCloseAdjudicationRule] = &[
         has_active_tickets: None,
         has_live_tasks: None,
         has_verified_delivery_after_reopen: None,
+        has_unverified_code_delivery: None,
+        has_explicit_resolution: None,
         action: BugCloseAdjudicationAction::AllowDiscardClose,
     },
     BugCloseAdjudicationRule {
@@ -269,6 +281,8 @@ pub const BUG_CLOSE_ADJUDICATION_TABLE: &[BugCloseAdjudicationRule] = &[
         has_active_tickets: None,
         has_live_tasks: None,
         has_verified_delivery_after_reopen: None,
+        has_unverified_code_delivery: None,
+        has_explicit_resolution: None,
         action: BugCloseAdjudicationAction::AllowNonClosing,
     },
     BugCloseAdjudicationRule {
@@ -277,6 +291,8 @@ pub const BUG_CLOSE_ADJUDICATION_TABLE: &[BugCloseAdjudicationRule] = &[
         has_active_tickets: Some(true),
         has_live_tasks: None,
         has_verified_delivery_after_reopen: None,
+        has_unverified_code_delivery: None,
+        has_explicit_resolution: None,
         action: BugCloseAdjudicationAction::DenyActiveTickets,
     },
     BugCloseAdjudicationRule {
@@ -285,6 +301,8 @@ pub const BUG_CLOSE_ADJUDICATION_TABLE: &[BugCloseAdjudicationRule] = &[
         has_active_tickets: Some(true),
         has_live_tasks: None,
         has_verified_delivery_after_reopen: None,
+        has_unverified_code_delivery: None,
+        has_explicit_resolution: None,
         action: BugCloseAdjudicationAction::DenyActiveTickets,
     },
     BugCloseAdjudicationRule {
@@ -293,6 +311,8 @@ pub const BUG_CLOSE_ADJUDICATION_TABLE: &[BugCloseAdjudicationRule] = &[
         has_active_tickets: Some(false),
         has_live_tasks: Some(true),
         has_verified_delivery_after_reopen: None,
+        has_unverified_code_delivery: None,
+        has_explicit_resolution: None,
         action: BugCloseAdjudicationAction::DenyLiveTasks,
     },
     BugCloseAdjudicationRule {
@@ -301,6 +321,8 @@ pub const BUG_CLOSE_ADJUDICATION_TABLE: &[BugCloseAdjudicationRule] = &[
         has_active_tickets: Some(false),
         has_live_tasks: Some(true),
         has_verified_delivery_after_reopen: None,
+        has_unverified_code_delivery: None,
+        has_explicit_resolution: None,
         action: BugCloseAdjudicationAction::DenyLiveTasks,
     },
     BugCloseAdjudicationRule {
@@ -308,7 +330,29 @@ pub const BUG_CLOSE_ADJUDICATION_TABLE: &[BugCloseAdjudicationRule] = &[
         discard: Some(false),
         has_active_tickets: Some(false),
         has_live_tasks: Some(false),
+        has_verified_delivery_after_reopen: Some(true),
+        has_unverified_code_delivery: None,
+        has_explicit_resolution: None,
+        action: BugCloseAdjudicationAction::AllowVerifiedClose,
+    },
+    BugCloseAdjudicationRule {
+        target_kind: Some(BugCloseTargetKind::Closed),
+        discard: Some(false),
+        has_active_tickets: Some(false),
+        has_live_tasks: Some(false),
+        has_verified_delivery_after_reopen: Some(true),
+        has_unverified_code_delivery: None,
+        has_explicit_resolution: None,
+        action: BugCloseAdjudicationAction::AllowVerifiedClose,
+    },
+    BugCloseAdjudicationRule {
+        target_kind: Some(BugCloseTargetKind::Resolved),
+        discard: Some(false),
+        has_active_tickets: Some(false),
+        has_live_tasks: Some(false),
         has_verified_delivery_after_reopen: Some(false),
+        has_unverified_code_delivery: Some(true),
+        has_explicit_resolution: None,
         action: BugCloseAdjudicationAction::DenyMissingVerifiedDelivery,
     },
     BugCloseAdjudicationRule {
@@ -317,6 +361,8 @@ pub const BUG_CLOSE_ADJUDICATION_TABLE: &[BugCloseAdjudicationRule] = &[
         has_active_tickets: Some(false),
         has_live_tasks: Some(false),
         has_verified_delivery_after_reopen: Some(false),
+        has_unverified_code_delivery: Some(true),
+        has_explicit_resolution: None,
         action: BugCloseAdjudicationAction::DenyMissingVerifiedDelivery,
     },
     BugCloseAdjudicationRule {
@@ -324,7 +370,9 @@ pub const BUG_CLOSE_ADJUDICATION_TABLE: &[BugCloseAdjudicationRule] = &[
         discard: Some(false),
         has_active_tickets: Some(false),
         has_live_tasks: Some(false),
-        has_verified_delivery_after_reopen: Some(true),
+        has_verified_delivery_after_reopen: Some(false),
+        has_unverified_code_delivery: Some(false),
+        has_explicit_resolution: Some(true),
         action: BugCloseAdjudicationAction::AllowVerifiedClose,
     },
     BugCloseAdjudicationRule {
@@ -332,8 +380,30 @@ pub const BUG_CLOSE_ADJUDICATION_TABLE: &[BugCloseAdjudicationRule] = &[
         discard: Some(false),
         has_active_tickets: Some(false),
         has_live_tasks: Some(false),
-        has_verified_delivery_after_reopen: Some(true),
+        has_verified_delivery_after_reopen: Some(false),
+        has_unverified_code_delivery: Some(false),
+        has_explicit_resolution: Some(true),
         action: BugCloseAdjudicationAction::AllowVerifiedClose,
+    },
+    BugCloseAdjudicationRule {
+        target_kind: Some(BugCloseTargetKind::Resolved),
+        discard: Some(false),
+        has_active_tickets: Some(false),
+        has_live_tasks: Some(false),
+        has_verified_delivery_after_reopen: Some(false),
+        has_unverified_code_delivery: Some(false),
+        has_explicit_resolution: Some(false),
+        action: BugCloseAdjudicationAction::DenyMissingVerifiedDelivery,
+    },
+    BugCloseAdjudicationRule {
+        target_kind: Some(BugCloseTargetKind::Closed),
+        discard: Some(false),
+        has_active_tickets: Some(false),
+        has_live_tasks: Some(false),
+        has_verified_delivery_after_reopen: Some(false),
+        has_unverified_code_delivery: Some(false),
+        has_explicit_resolution: Some(false),
+        action: BugCloseAdjudicationAction::DenyMissingVerifiedDelivery,
     },
 ];
 
@@ -370,6 +440,11 @@ pub fn adjudicate_bug_close(
                 r.has_verified_delivery_after_reopen,
                 facts.has_verified_delivery_after_reopen,
             )
+            && m_bool(
+                r.has_unverified_code_delivery,
+                facts.has_unverified_code_delivery,
+            )
+            && m_bool(r.has_explicit_resolution, facts.has_explicit_resolution)
     })
     .map_err(|code| format!("BUG_CLOSE_ADJUDICATION_TABLE conflict ({code})"))?
     .ok_or_else(|| "BUG_CLOSE_ADJUDICATION_TABLE no matching row".to_string())?;
@@ -390,6 +465,8 @@ pub fn validate_bug_close_no_active_tickets(
         has_active_tickets: !active_ticket_ids.is_empty(),
         has_live_tasks: false,
         has_verified_delivery_after_reopen: true,
+        has_unverified_code_delivery: false,
+        has_explicit_resolution: true,
     })?;
     match action {
         BugCloseAdjudicationAction::DenyActiveTickets => Err(super::error_catalog::format_agent_error(
@@ -900,36 +977,64 @@ mod tests {
                 for has_active_tickets in [false, true] {
                     for has_live_tasks in [false, true] {
                         for has_verified_delivery_after_reopen in [false, true] {
-                            let action = adjudicate_bug_close(BugCloseAdjudicationFacts {
-                                target_kind,
-                                discard,
-                                has_active_tickets,
-                                has_live_tasks,
-                                has_verified_delivery_after_reopen,
-                            })
-                            .expect("unique match required");
-                            if discard {
-                                if target_kind == BugCloseTargetKind::Closed {
-                                    assert_eq!(action, BugCloseAdjudicationAction::AllowDiscardClose);
-                                } else {
-                                    assert_eq!(
-                                        action,
-                                        BugCloseAdjudicationAction::DenyDiscardRequiresClosed
-                                    );
+                            for has_unverified_code_delivery in [false, true] {
+                                for has_explicit_resolution in [false, true] {
+                                    let action = adjudicate_bug_close(BugCloseAdjudicationFacts {
+                                        target_kind,
+                                        discard,
+                                        has_active_tickets,
+                                        has_live_tasks,
+                                        has_verified_delivery_after_reopen,
+                                        has_unverified_code_delivery,
+                                        has_explicit_resolution,
+                                    })
+                                    .expect("unique match required");
+                                    if discard {
+                                        if target_kind == BugCloseTargetKind::Closed {
+                                            assert_eq!(
+                                                action,
+                                                BugCloseAdjudicationAction::AllowDiscardClose
+                                            );
+                                        } else {
+                                            assert_eq!(
+                                                action,
+                                                BugCloseAdjudicationAction::DenyDiscardRequiresClosed
+                                            );
+                                        }
+                                    } else if target_kind == BugCloseTargetKind::NonClosing {
+                                        assert_eq!(
+                                            action,
+                                            BugCloseAdjudicationAction::AllowNonClosing
+                                        );
+                                    } else if has_active_tickets {
+                                        assert_eq!(
+                                            action,
+                                            BugCloseAdjudicationAction::DenyActiveTickets
+                                        );
+                                    } else if has_live_tasks {
+                                        assert_eq!(
+                                            action,
+                                            BugCloseAdjudicationAction::DenyLiveTasks
+                                        );
+                                    } else if has_verified_delivery_after_reopen {
+                                        assert_eq!(
+                                            action,
+                                            BugCloseAdjudicationAction::AllowVerifiedClose
+                                        );
+                                    } else if has_unverified_code_delivery
+                                        || !has_explicit_resolution
+                                    {
+                                        assert_eq!(
+                                            action,
+                                            BugCloseAdjudicationAction::DenyMissingVerifiedDelivery
+                                        );
+                                    } else {
+                                        assert_eq!(
+                                            action,
+                                            BugCloseAdjudicationAction::AllowVerifiedClose
+                                        );
+                                    }
                                 }
-                            } else if target_kind == BugCloseTargetKind::NonClosing {
-                                assert_eq!(action, BugCloseAdjudicationAction::AllowNonClosing);
-                            } else if has_active_tickets {
-                                assert_eq!(action, BugCloseAdjudicationAction::DenyActiveTickets);
-                            } else if has_live_tasks {
-                                assert_eq!(action, BugCloseAdjudicationAction::DenyLiveTasks);
-                            } else if !has_verified_delivery_after_reopen {
-                                assert_eq!(
-                                    action,
-                                    BugCloseAdjudicationAction::DenyMissingVerifiedDelivery
-                                );
-                            } else {
-                                assert_eq!(action, BugCloseAdjudicationAction::AllowVerifiedClose);
                             }
                         }
                     }
