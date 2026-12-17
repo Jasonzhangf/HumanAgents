@@ -111,6 +111,56 @@ impl KernelRuntime {
         )
     }
 
+    pub(crate) fn load_cached_workspace_instructions_scan(
+        &self,
+        workspace_cwd: Option<&str>,
+    ) -> ha_operators::context_op::RawWorkspaceInstructionsScan {
+        let home_str = std::env::var("HOME").unwrap_or_default();
+        let cwd_str = workspace_cwd.map(str::trim).unwrap_or("").to_string();
+        let cache_key = (home_str, cwd_str);
+        if let Some(hit) = self
+            .projection_caches
+            .workspace_instructions_cache
+            .read()
+            .unwrap_or_else(|e| e.into_inner())
+            .get(&cache_key)
+            .filter(|scan| ha_operators::context_op::is_raw_workspace_scan_fresh(scan))
+            .cloned()
+        {
+            return hit;
+        }
+        let fresh = ha_operators::context_op::scan_workspace_instructions_from_disk(workspace_cwd);
+        let mut guard = self
+            .projection_caches
+            .workspace_instructions_cache
+            .write()
+            .unwrap_or_else(|e| e.into_inner());
+        if guard.len() >= 64 && !guard.contains_key(&cache_key) {
+            guard.clear();
+        }
+        guard.insert(cache_key, fresh.clone());
+        fresh
+    }
+
+    pub(crate) fn assemble_static_prompt_for_role_cached(
+        &self,
+        role: ConsoleAgentRole,
+        subagent_role: Option<ha_types::SubagentRole>,
+        workspace_cwd: Option<&str>,
+    ) -> String {
+        let profile = ha_config::prompt_profile(role, subagent_role);
+        let role_prompt = profile.prompt.trim();
+        let routed_skills = ha_config::routed_skills_for_agent(role, subagent_role);
+        let raw_scan = self.load_cached_workspace_instructions_scan(workspace_cwd);
+        ha_operators::context_op::assemble_static_system_prompt_from_scan(
+            profile.id,
+            role_prompt,
+            &raw_scan,
+            routed_skills,
+        )
+        .expect("S5StaticSystemPromptPlan is infallible over static policy rows")
+    }
+
     pub fn debug_context_projection(
         &self,
         agent_key: &str,
@@ -122,7 +172,8 @@ impl KernelRuntime {
             .and_then(|t| t.snapshot.workspace_cwd.clone())
             .or_else(|| Some(self.config.agent_cwd.display().to_string()));
         let role_prompt = ha_config::prompt_profile(role, subagent_role).prompt.trim().to_owned();
-        let system_prompt = Self::assemble_static_prompt_for_role(role, subagent_role, effective_cwd.as_deref());
+        let system_prompt =
+            self.assemble_static_prompt_for_role_cached(role, subagent_role, effective_cwd.as_deref());
         let tools = self.turn_tool_policy(role, latest_task.map(|t| &t.snapshot)).tools;
         AgentDebugContextProjection { role, system_prompt, role_prompt, tools, effective_cwd }
     }
@@ -152,8 +203,11 @@ impl KernelRuntime {
         } else {
             Vec::new()
         };
-        let static_system_prompt =
-            Self::assemble_static_prompt_for_role(role, snap.subagent_role, snap.workspace_cwd.as_deref());
+        let static_system_prompt = self.assemble_static_prompt_for_role_cached(
+            role,
+            snap.subagent_role,
+            snap.workspace_cwd.as_deref(),
+        );
         let (memory_prompt, persona_prompt) = if snap.subagent_role.is_none() {
             (
                 Some(self.build_scoped_core_memory_prompt(role, snap.project_id.as_deref())),

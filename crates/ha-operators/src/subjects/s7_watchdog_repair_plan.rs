@@ -68,6 +68,54 @@ pub struct WatchdogRepairContext<'a> {
     pub resolve_fallback_explicit_hub: &'a dyn Fn(&TaskSnapshot) -> String,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct TicketHolderCandidateEligibilityRow {
+    pub is_terminal: Option<bool>,
+    pub has_active_parent_ticket: Option<bool>,
+    pub is_bug_bound: Option<bool>,
+    pub has_live_linked_task: Option<bool>,
+    pub eligible: bool,
+}
+
+// @table:decisions object=TicketHolderCandidateEligibility module=s7_watchdog_repair_plan
+pub const TICKET_HOLDER_CANDIDATE_ELIGIBILITY_TABLE: &[TicketHolderCandidateEligibilityRow] = &[
+    TicketHolderCandidateEligibilityRow {
+        is_terminal: Some(true),
+        has_active_parent_ticket: None,
+        is_bug_bound: None,
+        has_live_linked_task: None,
+        eligible: false,
+    },
+    TicketHolderCandidateEligibilityRow {
+        is_terminal: Some(false),
+        has_active_parent_ticket: Some(true),
+        is_bug_bound: None,
+        has_live_linked_task: None,
+        eligible: false,
+    },
+    TicketHolderCandidateEligibilityRow {
+        is_terminal: Some(false),
+        has_active_parent_ticket: Some(false),
+        is_bug_bound: Some(true),
+        has_live_linked_task: None,
+        eligible: false,
+    },
+    TicketHolderCandidateEligibilityRow {
+        is_terminal: Some(false),
+        has_active_parent_ticket: Some(false),
+        is_bug_bound: Some(false),
+        has_live_linked_task: Some(true),
+        eligible: false,
+    },
+    TicketHolderCandidateEligibilityRow {
+        is_terminal: Some(false),
+        has_active_parent_ticket: Some(false),
+        is_bug_bound: Some(false),
+        has_live_linked_task: Some(false),
+        eligible: true,
+    },
+];
+
 /// Compact hot-port input (`16B`) for `S7WatchdogAnomalyRepairPlan`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct WatchdogRepairPlanRequest {
@@ -1099,13 +1147,9 @@ fn fold_ticket_holder_watchdog_plans(
     let mut wake_grouped: BTreeMap<String, (String, Vec<(&TicketRecord, u8)>)> = BTreeMap::new();
 
     for tkt in ctx.all_tickets {
-        if is_ticket_terminal(tkt.status)
-            || active_parent_ticket_ids.contains(tkt.ticket_id.as_str())
-            || (!tkt.bug_ids.is_empty()
-                && ctx.auto_dispatch_enabled_projects.contains(&tkt.project_id))
-        {
-            continue;
-        }
+        let is_terminal = is_ticket_terminal(tkt.status);
+        let has_active_parent_ticket = active_parent_ticket_ids.contains(tkt.ticket_id.as_str());
+        let is_bug_bound = !tkt.bug_ids.is_empty();
         let has_live_linked_task = tkt.linked_task_id.as_deref().is_some_and(|ltid| {
             tasks.get(ltid).is_some_and(|snap| {
                 !snap.archived
@@ -1114,7 +1158,20 @@ fn fold_ticket_holder_watchdog_plans(
                     && snap.status.is_live()
             })
         });
-        if has_live_linked_task {
+        let eligibility = appsdk_table_engine::find_rule(
+            TICKET_HOLDER_CANDIDATE_ELIGIBILITY_TABLE,
+            |r| {
+                r.is_terminal.is_none_or(|v| v == is_terminal)
+                    && r.has_active_parent_ticket
+                        .is_none_or(|v| v == has_active_parent_ticket)
+                    && r.is_bug_bound.is_none_or(|v| v == is_bug_bound)
+                    && r.has_live_linked_task
+                        .is_none_or(|v| v == has_live_linked_task)
+            },
+        )
+        .map_err(|code| format!("TICKET_HOLDER_CANDIDATE_ELIGIBILITY_TABLE conflict: {code}"))?
+        .ok_or_else(|| "TICKET_HOLDER_CANDIDATE_ELIGIBILITY_TABLE missing rule".to_string())?;
+        if !eligibility.eligible {
             continue;
         }
 

@@ -315,3 +315,167 @@ async fn only_a_valid_turn_can_refresh_its_header() {
     );
     assert!(!headers.contains("x-codex-turn-state:"));
 }
+
+async fn serve_truncated_chunked_sse(listener: &TcpListener, raw_sse: &str) -> String {
+    let (mut socket, _) = listener.accept().await.unwrap();
+    let mut request = vec![0; 8192];
+    let mut n = 0;
+    while !request[..n].windows(4).any(|s| s == b"\r\n\r\n") {
+        let read = socket.read(&mut request[n..]).await.unwrap();
+        assert!(read > 0);
+        n += read;
+    }
+    let head = "HTTP/1.1 200 OK\r\nContent-Type: TEXT/EVENT-STREAM; charset=utf-8\r\nTransfer-Encoding: chunked\r\nConnection: close\r\n\r\n";
+    let mut reply = head.as_bytes().to_vec();
+    let bytes = raw_sse.as_bytes();
+    reply.extend(format!("{:x}\r\n", bytes.len()).as_bytes());
+    reply.extend(bytes);
+    reply.extend(b"\r\n");
+    // Intentionally omit terminating `0\r\n\r\n` chunk and drop socket so reqwest emits
+    // hyper chunked EOF (`error decoding response body`).
+    socket.write_all(&reply).await.unwrap();
+    socket.flush().await.unwrap();
+    drop(socket);
+    String::from_utf8(request[..n].to_vec())
+        .unwrap()
+        .to_lowercase()
+}
+
+async fn serve_raw_eof_sse(listener: &TcpListener, content_type: &str, body: &str) -> String {
+    let (mut socket, _) = listener.accept().await.unwrap();
+    let mut request = vec![0; 8192];
+    let mut n = 0;
+    while !request[..n].windows(4).any(|s| s == b"\r\n\r\n") {
+        let read = socket.read(&mut request[n..]).await.unwrap();
+        assert!(read > 0);
+        n += read;
+    }
+    let head = format!(
+        "HTTP/1.1 200 OK\r\nContent-Type: {content_type}\r\nConnection: close\r\n\r\n{body}"
+    );
+    socket.write_all(head.as_bytes()).await.unwrap();
+    socket.flush().await.unwrap();
+    drop(socket);
+    String::from_utf8(request[..n].to_vec())
+        .unwrap()
+        .to_lowercase()
+}
+
+#[tokio::test]
+async fn chunked_eof_after_validated_terminal_frame_recovers_across_protocols() {
+    let client = Client::builder().no_proxy().build().unwrap();
+    let cases = [
+        (Responses, format!("{TEXT}{END}")),
+        (Anthropic, format!("{ANT_TEXT}{STOP}")),
+        (OpenAiChat, format!("{CHAT_TEXT}{CHAT_STOP}")),
+    ];
+    for (protocol, body) in cases {
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let req = request(protocol, &listener);
+        let mut events = vec![];
+        let (headers, ()) = tokio::join!(
+            serve_truncated_chunked_sse(&listener, &body),
+            invoke_model_codec(&client, &req, |e| events.push(e))
+        );
+        assert!(
+            headers.contains("accept-encoding: identity")
+                && headers.contains("cache-control: no-cache"),
+            "{protocol:?} streaming request missing anti-proxy-buffering headers:\n{headers}"
+        );
+        assert!(
+            matches!(events.last(), Some(ModelEvent::Completed { .. })),
+            "{protocol:?} must recover when chunked EOF occurs after terminal frame: {events:?}"
+        );
+    }
+}
+
+#[tokio::test]
+async fn chunked_eof_without_terminal_frame_fails_atomically_with_cause_chain_and_no_payload_leak() {
+    let client = Client::builder().no_proxy().build().unwrap();
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let req = request(Responses, &listener);
+    let partial = ": keepalive\n\ndata: {\"type\":\"response.output_text.delta\",\"delta\":\"SECRET_PARTIAL_PAYLOAD_999\"}\n\n";
+    let mut events = vec![];
+    tokio::join!(
+        serve_truncated_chunked_sse(&listener, partial),
+        invoke_model_codec(&client, &req, |e| events.push(e))
+    );
+    match events.last() {
+        Some(ModelEvent::Error {
+            code,
+            message,
+            retryable,
+        }) => {
+            assert_eq!(code, "provider.stream_error");
+            assert!(*retryable);
+            assert!(
+                message.starts_with("SSE stream read error")
+                    && message.contains("frames=1")
+                    && message.contains("heartbeats=1"),
+                "unexpected diagnostics in error message: {message}"
+            );
+            assert!(
+                !message.contains("SECRET_PARTIAL_PAYLOAD_999"),
+                "error message must never leak buffered payload: {message}"
+            );
+        }
+        other => panic!("expected atomic stream error, got {other:?} (all events: {events:?})"),
+    }
+}
+
+#[tokio::test]
+async fn clean_eof_accepts_complete_unterminated_json_frame_but_rejects_truncated_frame() {
+    let client = Client::builder().no_proxy().build().unwrap();
+
+    // Complete JSON data: line without trailing newline on clean EOF must succeed.
+    let complete_no_nl = format!(
+        "{TEXT}data: {{\"type\":\"response.completed\",\"response\":{{\"usage\":{{\"input_tokens\":1,\"output_tokens\":2,\"total_tokens\":3}}}}}}"
+    );
+    let listener_ok = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let req_ok = request(Responses, &listener_ok);
+    let mut events_ok = vec![];
+    tokio::join!(
+        serve_raw_eof_sse(&listener_ok, "text/event-stream", &complete_no_nl),
+        invoke_model_codec(&client, &req_ok, |e| events_ok.push(e))
+    );
+    assert!(
+        matches!(events_ok.last(), Some(ModelEvent::Completed { .. })),
+        "complete trailing JSON SSE line without newline should succeed: {events_ok:?}"
+    );
+
+    // Truncated JSON data: line without trailing newline must still fail atomically.
+    let truncated_no_nl = format!("{TEXT}data: {{\"type\":\"response.output_text");
+    let listener_bad = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let req_bad = request(Responses, &listener_bad);
+    let mut events_bad = vec![];
+    tokio::join!(
+        serve_raw_eof_sse(&listener_bad, "text/event-stream", &truncated_no_nl),
+        invoke_model_codec(&client, &req_bad, |e| events_bad.push(e))
+    );
+    assert!(
+        matches!(events_bad.last(), Some(ModelEvent::Error { .. })),
+        "truncated trailing SSE line must fail atomically: {events_bad:?}"
+    );
+}
+
+#[tokio::test]
+async fn raw_json_error_under_event_stream_content_type_decodes_provider_error() {
+    let client = Client::builder().no_proxy().build().unwrap();
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let req = request(Responses, &listener);
+    let raw_json_err = r#"{"error":{"type":"rate_limit_error","message":"Concurrency limit exceeded for user"}}"#;
+    let mut events = vec![];
+    tokio::join!(
+        serve_raw_eof_sse(&listener, "text/event-stream; charset=utf-8", raw_json_err),
+        invoke_model_codec(&client, &req, |e| events.push(e))
+    );
+    match events.last() {
+        Some(ModelEvent::Error { message, .. }) => {
+            assert!(
+                message.contains("Concurrency limit exceeded for user"),
+                "must surface structured proxy error message instead of opaque EOF: {message}"
+            );
+        }
+        other => panic!("expected structured error event, got {other:?}"),
+    }
+}

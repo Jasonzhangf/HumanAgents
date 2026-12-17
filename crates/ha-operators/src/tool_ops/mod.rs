@@ -84,6 +84,7 @@ pub struct ToolOutputInlineLimitRule {
 /// - Standard file read and structured query tools cap at 12,000 chars.
 /// - All remaining tools fall back to the 12,000 char default.
 /// Overflowing outputs are spilled to disk with file pointer and line-range summary.
+// @table:decisions object=ToolOutputInlineLimit module=tool_ops
 pub const TOOL_OUTPUT_INLINE_LIMIT_TABLE: &[ToolOutputInlineLimitRule] = &[
     // High-noise search / shell / terminal / web / browser tools: 8,000 chars
     ToolOutputInlineLimitRule {
@@ -241,7 +242,7 @@ pub fn tool_output_inline_char_limit(tool_name: &str) -> usize {
         }
     })
     .map(|rule| rule.max_inline_chars)
-    .unwrap_or(DEFAULT_TOOL_OUTPUT_INLINE_CHAR_LIMIT)
+    .expect("TOOL_OUTPUT_INLINE_LIMIT_TABLE has terminal Any rule")
 }
 
 async fn read_pipe_bounded<R: tokio::io::AsyncRead + Unpin>(

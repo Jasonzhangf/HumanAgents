@@ -147,7 +147,7 @@ pub(crate) async fn invoke(
         .headers()
         .get("content-type")
         .and_then(|v| v.to_str().ok())
-        .is_some_and(|s| s.contains("application/json"));
+        .is_some_and(|s| s.to_ascii_lowercase().contains("application/json"));
     let result = if json {
         decode_json_response(
             resp,

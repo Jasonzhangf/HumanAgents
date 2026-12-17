@@ -271,7 +271,7 @@ impl KernelRuntime {
         let is_broadcast_all = mentions.iter().any(|m| m == "all");
         let mut woken_task_ids = Vec::new();
         let mut queued_task_ids = Vec::new();
-        let mut cursor_updates: Vec<(String, TaskSnapshot)> = Vec::new();
+        let mut cursor_updates: Vec<(String, u64)> = Vec::new();
 
         for member in &members {
             let is_self_author = from_task_id.is_some_and(|fid| fid == member.task_id);
@@ -312,8 +312,8 @@ impl KernelRuntime {
                     ) {
                         let _deferred = self.defer_requeue_if_active(&member.task_id);
                         match self.append_task_board_cursor_journal(&member.task_id, entry.seq) {
-                            Ok(Some(snap)) => cursor_updates.push((member.task_id.clone(), snap)),
-                            Ok(None) => {}
+                            Ok(true) => cursor_updates.push((member.task_id.clone(), entry.seq)),
+                            Ok(false) => {}
                             Err(err) => eprintln!("[swarm-board] record_task_board_cursor {}: {err}", member.task_id),
                         }
                         queued_task_ids.push(member.task_id.clone());
@@ -329,8 +329,8 @@ impl KernelRuntime {
                         Some(&ev_id),
                     ) {
                         match self.append_task_board_cursor_journal(&member.task_id, entry.seq) {
-                            Ok(Some(snap)) => cursor_updates.push((member.task_id.clone(), snap)),
-                            Ok(None) => {}
+                            Ok(true) => cursor_updates.push((member.task_id.clone(), entry.seq)),
+                            Ok(false) => {}
                             Err(err) => eprintln!("[swarm-board] record_task_board_cursor {}: {err}", member.task_id),
                         }
                         woken_task_ids.push(member.task_id.clone());
@@ -341,15 +341,17 @@ impl KernelRuntime {
 
         if let Some(ftid) = from_task_id.map(str::trim).filter(|s| !s.is_empty()) {
             match self.append_task_board_cursor_journal(ftid, entry.seq) {
-                Ok(Some(snap)) => cursor_updates.push((ftid.to_string(), snap)),
-                Ok(None) => {}
+                Ok(true) => cursor_updates.push((ftid.to_string(), entry.seq)),
+                Ok(false) => {}
                 Err(err) => eprintln!("[swarm-board] record_task_board_cursor sender {ftid}: {err}"),
             }
         }
         if !cursor_updates.is_empty() {
             let mut st = self.write_state();
-            for (tid, snap) in cursor_updates {
-                st.tasks.insert(tid, snap);
+            for (tid, seq) in cursor_updates {
+                if let Some(snap) = st.tasks.get_mut(&tid) {
+                    snap.last_board_seq = Some(snap.last_board_seq.map_or(seq, |prev| prev.max(seq)));
+                }
             }
         }
 
@@ -386,15 +388,15 @@ impl KernelRuntime {
         &self,
         task_id: &str,
         board_seq: u64,
-    ) -> Result<Option<TaskSnapshot>, KernelError> {
+    ) -> Result<bool, KernelError> {
         let jpath = self.store.journal_path(task_id);
         if !jpath.exists() {
-            return Ok(None);
+            return Ok(false);
         }
         let mut upd = BTreeMap::new();
         upd.insert("lastBoardSeq".into(), Value::from(board_seq));
         self.store.append(&jpath, "task.updated", upd)?;
-        Ok(self.store.rebuild_task_snapshot(task_id))
+        Ok(true)
     }
 
     pub(crate) fn record_task_board_cursor(
@@ -402,10 +404,12 @@ impl KernelRuntime {
         task_id: &str,
         board_seq: u64,
     ) -> Result<(), KernelError> {
-        if let Some(rebuilt) = self.append_task_board_cursor_journal(task_id, board_seq)? {
-            self.write_state()
-                .tasks
-                .insert(task_id.to_string(), rebuilt);
+        if self.append_task_board_cursor_journal(task_id, board_seq)? {
+            let mut st = self.write_state();
+            if let Some(snap) = st.tasks.get_mut(task_id) {
+                snap.last_board_seq =
+                    Some(snap.last_board_seq.map_or(board_seq, |prev| prev.max(board_seq)));
+            }
         }
         Ok(())
     }

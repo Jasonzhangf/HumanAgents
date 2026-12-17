@@ -194,6 +194,98 @@ fn emit_error(err: RetryError, mut on_event: impl FnMut(ModelEvent)) {
     });
 }
 
+pub(crate) struct SseStreamReadOutcome {
+    pub stream_read_error: Option<String>,
+    pub raw_non_sse_body: Option<String>,
+    pub frame_count: usize,
+    pub heartbeat_count: usize,
+    pub bytes_read: usize,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SseEofTailAction {
+    HeartbeatAndAccept,
+    IgnoreControl,
+    FlushData,
+    BufferRawNonSse,
+    RejectUnterminated,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct SseEofTailPolicyRow {
+    pub is_comment: Option<bool>,
+    pub is_sse_control: Option<bool>,
+    pub is_data_done: Option<bool>,
+    pub is_data_complete_json: Option<bool>,
+    pub is_raw_json_no_sse: Option<bool>,
+    pub action: SseEofTailAction,
+}
+
+// @table:decisions object=SseEofTailPolicy module=ha_operators_sse
+pub const SSE_EOF_TAIL_POLICY_TABLE: &[SseEofTailPolicyRow] = &[
+    SseEofTailPolicyRow {
+        is_comment: Some(true),
+        is_sse_control: None,
+        is_data_done: None,
+        is_data_complete_json: None,
+        is_raw_json_no_sse: None,
+        action: SseEofTailAction::HeartbeatAndAccept,
+    },
+    SseEofTailPolicyRow {
+        is_comment: Some(false),
+        is_sse_control: Some(true),
+        is_data_done: None,
+        is_data_complete_json: None,
+        is_raw_json_no_sse: None,
+        action: SseEofTailAction::IgnoreControl,
+    },
+    SseEofTailPolicyRow {
+        is_comment: Some(false),
+        is_sse_control: Some(false),
+        is_data_done: Some(true),
+        is_data_complete_json: None,
+        is_raw_json_no_sse: None,
+        action: SseEofTailAction::FlushData,
+    },
+    SseEofTailPolicyRow {
+        is_comment: Some(false),
+        is_sse_control: Some(false),
+        is_data_done: Some(false),
+        is_data_complete_json: Some(true),
+        is_raw_json_no_sse: None,
+        action: SseEofTailAction::FlushData,
+    },
+    SseEofTailPolicyRow {
+        is_comment: Some(false),
+        is_sse_control: Some(false),
+        is_data_done: Some(false),
+        is_data_complete_json: Some(false),
+        is_raw_json_no_sse: Some(true),
+        action: SseEofTailAction::BufferRawNonSse,
+    },
+    SseEofTailPolicyRow {
+        is_comment: Some(false),
+        is_sse_control: Some(false),
+        is_data_done: Some(false),
+        is_data_complete_json: Some(false),
+        is_raw_json_no_sse: Some(false),
+        action: SseEofTailAction::RejectUnterminated,
+    },
+];
+
+pub(crate) fn format_error_source_chain(err: &(dyn std::error::Error + 'static)) -> String {
+    let mut parts: Vec<String> = Vec::new();
+    let mut cur: Option<&(dyn std::error::Error + 'static)> = Some(err);
+    while let Some(e) = cur {
+        let s = e.to_string().trim().to_string();
+        if !s.is_empty() && !parts.iter().any(|p| p == &s) {
+            parts.push(s);
+        }
+        cur = e.source();
+    }
+    parts.join(": ")
+}
+
 /// HTTP framing is shared. Protocol-specific events stay provisional until EOF
 /// and terminal validation. Only TTFT can be observed on a rejected attempt.
 async fn read_sse(
@@ -202,19 +294,23 @@ async fn read_sse(
     first_response: &crate::first_response_timeout_op::FirstResponseSignal,
     mut fold: impl FnMut(&str) -> Result<Vec<ModelEvent>, RetryError>,
     mut on_event: impl FnMut(ModelEvent),
-) -> Result<Vec<ModelEvent>, RetryError> {
+) -> Result<SseStreamReadOutcome, RetryError> {
     let mut stream = response.bytes_stream();
-    let mut events = Vec::new();
     let mut line = Vec::new();
     let mut data = String::new();
-    let mut dispatch = |data: &mut String| -> Result<(), RetryError> {
+    let mut frame_count = 0usize;
+    let mut heartbeat_count = 0usize;
+    let mut bytes_read = 0usize;
+    let mut raw_non_sse_lines = String::new();
+    let mut stream_read_error: Option<String> = None;
+
+    let mut dispatch = |data: &mut String, frame_count: &mut usize| -> Result<(), RetryError> {
         let raw = data.trim();
         if !raw.is_empty() && raw != "[DONE]" {
+            *frame_count += 1;
             for event in fold(raw)? {
                 if matches!(event, ModelEvent::FirstToken) {
                     on_event(event);
-                } else {
-                    events.push(event);
                 }
             }
         }
@@ -222,11 +318,16 @@ async fn read_sse(
         Ok(())
     };
     while let Some(chunk) = stream.next().await {
-        let bytes = chunk.map_err(|err| RetryError {
-            code: "provider.stream_error".into(),
-            message: format!("SSE stream read error: {err}"),
-            retryable: true,
-        })?;
+        let bytes = match chunk {
+            Ok(b) => {
+                bytes_read += b.len();
+                b
+            }
+            Err(err) => {
+                stream_read_error = Some(format_error_source_chain(&err));
+                break;
+            }
+        };
         for part in bytes.split_inclusive(|b| *b == b'\n') {
             line.extend_from_slice(part);
             if !line.ends_with(b"\n") {
@@ -236,36 +337,97 @@ async fn read_sse(
                 .map_err(|e| wasm_chips::sse_decode::invalid(e.to_string()))?
                 .trim_end_matches(['\r', '\n']);
             if text.is_empty() {
-                dispatch(&mut data)?;
+                dispatch(&mut data, &mut frame_count)?;
             } else if text.starts_with(':') {
+                heartbeat_count += 1;
                 first_response.heartbeat();
             } else if let Some(raw) = text.strip_prefix("data:") {
                 data.push_str(raw.strip_prefix(' ').unwrap_or(raw));
                 data.push('\n');
+            } else if text.starts_with("event:") || text.starts_with("id:") || text.starts_with("retry:") {
+                // Standard SSE framing metadata handled cleanly without failing stream framing.
+            } else if frame_count == 0 && heartbeat_count == 0 && raw_non_sse_lines.len() < 64 * 1024 {
+                raw_non_sse_lines.push_str(text);
+                raw_non_sse_lines.push('\n');
             }
             line.clear();
         }
     }
     if !line.is_empty() {
-        let tail = std::str::from_utf8(&line)
-            .map_err(|e| wasm_chips::sse_decode::invalid(e.to_string()))?
-            .trim_end_matches('\r');
-        if tail.starts_with(':') {
-            first_response.heartbeat();
-        } else if let Some(raw) = tail.strip_prefix("data:") {
-            let trimmed = raw.strip_prefix(' ').unwrap_or(raw).trim();
-            if trimmed == "[DONE]" {
-                data.push_str(trimmed);
-                data.push('\n');
+        if let Ok(tail_raw) = std::str::from_utf8(&line) {
+            let tail = tail_raw.trim_end_matches('\r');
+            let is_comment = tail.starts_with(':');
+            let is_sse_control =
+                tail.starts_with("event:") || tail.starts_with("id:") || tail.starts_with("retry:");
+            let raw_data_payload = tail
+                .strip_prefix("data:")
+                .map(|r| r.strip_prefix(' ').unwrap_or(r).trim());
+            let is_data_done = raw_data_payload == Some("[DONE]");
+            let is_data_complete_json = raw_data_payload
+                .is_some_and(|p| !p.is_empty() && serde_json::from_str::<serde_json::Value>(p).is_ok());
+            let candidate_raw = if raw_data_payload.is_none()
+                && !is_comment
+                && !is_sse_control
+                && frame_count == 0
+                && heartbeat_count == 0
+                && raw_non_sse_lines.len() < 64 * 1024
+            {
+                Some(format!("{raw_non_sse_lines}{tail}"))
             } else {
-                return Err(wasm_chips::sse_decode::invalid("unterminated SSE line"));
+                None
+            };
+            let is_raw_json_no_sse = candidate_raw
+                .as_deref()
+                .is_some_and(|c| serde_json::from_str::<serde_json::Value>(c.trim()).is_ok());
+            let row = appsdk_table_engine::find_rule(SSE_EOF_TAIL_POLICY_TABLE, |r| {
+                r.is_comment.is_none_or(|v| v == is_comment)
+                    && r.is_sse_control.is_none_or(|v| v == is_sse_control)
+                    && r.is_data_done.is_none_or(|v| v == is_data_done)
+                    && r.is_data_complete_json.is_none_or(|v| v == is_data_complete_json)
+                    && r.is_raw_json_no_sse.is_none_or(|v| v == is_raw_json_no_sse)
+            })
+            .map_err(|code| wasm_chips::sse_decode::invalid(code.to_string()))?
+            .ok_or_else(|| wasm_chips::sse_decode::invalid("missing SSE EOF tail rule"))?;
+            match row.action {
+                SseEofTailAction::HeartbeatAndAccept => {
+                    heartbeat_count += 1;
+                    first_response.heartbeat();
+                }
+                SseEofTailAction::IgnoreControl => {}
+                SseEofTailAction::FlushData => {
+                    if let Some(payload) = raw_data_payload {
+                        data.push_str(payload);
+                        data.push('\n');
+                    }
+                }
+                SseEofTailAction::BufferRawNonSse => {
+                    if let Some(c) = candidate_raw {
+                        raw_non_sse_lines = c;
+                    }
+                }
+                SseEofTailAction::RejectUnterminated => {
+                    if stream_read_error.is_none() {
+                        return Err(wasm_chips::sse_decode::invalid("unterminated SSE line"));
+                    }
+                }
             }
-        } else {
-            return Err(wasm_chips::sse_decode::invalid("unterminated SSE line"));
+        } else if stream_read_error.is_none() {
+            let err = std::str::from_utf8(&line).unwrap_err();
+            return Err(wasm_chips::sse_decode::invalid(err.to_string()));
         }
     }
-    dispatch(&mut data)?;
-    Ok(events)
+    dispatch(&mut data, &mut frame_count)?;
+    let raw_non_sse_body = (frame_count == 0
+        && heartbeat_count == 0
+        && !raw_non_sse_lines.trim().is_empty())
+    .then_some(raw_non_sse_lines);
+    Ok(SseStreamReadOutcome {
+        stream_read_error,
+        raw_non_sse_body,
+        frame_count,
+        heartbeat_count,
+        bytes_read,
+    })
 }
 
 #[cfg(test)]

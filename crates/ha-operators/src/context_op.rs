@@ -306,25 +306,17 @@ pub const ROLE_WORKSPACE_INSTRUCTION_POLICY_TABLE: &[RoleWorkspaceInstructionPol
 pub fn lookup_role_workspace_instruction_policy(
     table: &[RoleWorkspaceInstructionPolicyRow],
     role_id: &str,
-) -> RoleWorkspaceInstructionPolicyRow {
+) -> Result<RoleWorkspaceInstructionPolicyRow, String> {
     let key = role_id.trim();
-    appsdk_table_engine::find_rule(table, |r| r.role_id == key)
-        .ok()
-        .flatten()
-        .or_else(|| {
-            appsdk_table_engine::find_rule(table, |r| r.role_id.is_empty())
-                .ok()
-                .flatten()
-        })
+    if let Some(row) = appsdk_table_engine::find_rule(table, |r| r.role_id == key)
+        .map_err(|code| format!("ROLE_WORKSPACE_INSTRUCTION_POLICY_TABLE conflict: {code}"))?
+    {
+        return Ok(*row);
+    }
+    appsdk_table_engine::find_rule(table, |r| r.role_id.is_empty())
+        .map_err(|code| format!("ROLE_WORKSPACE_INSTRUCTION_POLICY_TABLE conflict: {code}"))?
         .copied()
-        .unwrap_or(RoleWorkspaceInstructionPolicyRow {
-            role_id: "",
-            inject_global_agents_md: true,
-            inject_project_agents_md: true,
-            agents_md_max_chars: 16_000,
-            filter_global_skills_by_routed: false,
-            max_skills: 24,
-        })
+        .ok_or_else(|| "ROLE_WORKSPACE_INSTRUCTION_POLICY_TABLE_NO_MATCH".to_string())
 }
 
 fn path_stamp_sig(path: &std::path::Path) -> (u64, u128) {
@@ -341,49 +333,48 @@ fn path_stamp_sig(path: &std::path::Path) -> (u64, u128) {
     }
 }
 
-#[derive(Clone)]
-struct RawWorkspaceScan {
-    stamp: Vec<(u64, u128)>,
-    global_agents: Option<(String, String)>,
-    project_agents: Option<(String, String)>,
-    all_skills: Vec<SkillSummaryItem>,
+#[derive(Debug, Clone, Default)]
+pub struct RawWorkspaceInstructionsScan {
+    pub tracked_stamps: Vec<(std::path::PathBuf, u64, u128)>,
+    pub global_agents: Option<(String, String)>,
+    pub project_agents: Option<(String, String)>,
+    pub all_skills: Vec<SkillSummaryItem>,
 }
 
-fn load_cached_raw_workspace_scan(workspace_cwd: Option<&str>) -> RawWorkspaceScan {
-    use std::collections::HashMap;
-    use std::sync::{Mutex, OnceLock};
+/// Pure freshness predicate verifying every stamped file and directory (including individual
+/// `<skill>/SKILL.md` files) still matches its cached `(len, mtime_ns)`.
+pub fn is_raw_workspace_scan_fresh(scan: &RawWorkspaceInstructionsScan) -> bool {
+    scan.tracked_stamps
+        .iter()
+        .all(|(path, len, mtime_ns)| path_stamp_sig(path) == (*len, *mtime_ns))
+}
 
-    static SCAN_CACHE: OnceLock<Mutex<HashMap<(String, String), RawWorkspaceScan>>> =
-        OnceLock::new();
-
+/// Effectful disk scanner owned outside `S5StaticSystemPromptPlan`.
+/// Stamps global/project `AGENTS.md`, skills root directories, AND every discovered `SKILL.md`
+/// so adding, removing, or editing any `SKILL.md` invalidates cached runtime scans immediately.
+pub fn scan_workspace_instructions_from_disk(
+    workspace_cwd: Option<&str>,
+) -> RawWorkspaceInstructionsScan {
     let home_str = std::env::var("HOME").unwrap_or_default();
-    let cwd_str = workspace_cwd.map(str::trim).unwrap_or("").to_string();
+    let cwd_str = workspace_cwd.map(str::trim).unwrap_or("");
     let home = (!home_str.is_empty()).then(|| std::path::PathBuf::from(&home_str));
 
-    let mut tracked_paths: Vec<std::path::PathBuf> = Vec::with_capacity(6);
+    let mut tracked_stamps: Vec<(std::path::PathBuf, u64, u128)> = Vec::with_capacity(32);
+    let mut record_stamp = |p: std::path::PathBuf| {
+        let (len, ns) = path_stamp_sig(&p);
+        tracked_stamps.push((p, len, ns));
+    };
+
     if let Some(ref h) = home {
-        tracked_paths.push(h.join(".agents").join("AGENTS.md"));
-        tracked_paths.push(h.join(".humanagent").join("skills"));
-        tracked_paths.push(h.join(".agents").join("skills"));
+        record_stamp(h.join(".agents").join("AGENTS.md"));
+        record_stamp(h.join(".humanagent").join("skills"));
+        record_stamp(h.join(".agents").join("skills"));
     }
     if !cwd_str.is_empty() {
-        let p = std::path::Path::new(&cwd_str);
-        tracked_paths.push(p.join("AGENTS.md"));
-        tracked_paths.push(p.join(".agents").join("skills"));
-        tracked_paths.push(p.join("skills"));
-    }
-    let current_stamp: Vec<(u64, u128)> = tracked_paths.iter().map(|p| path_stamp_sig(p)).collect();
-    let cache_key = (home_str, cwd_str.clone());
-
-    let mutex = SCAN_CACHE.get_or_init(|| Mutex::new(HashMap::new()));
-    if let Some(hit) = mutex
-        .lock()
-        .unwrap_or_else(|e| e.into_inner())
-        .get(&cache_key)
-        .filter(|entry| entry.stamp == current_stamp)
-        .cloned()
-    {
-        return hit;
+        let p = std::path::Path::new(cwd_str);
+        record_stamp(p.join("AGENTS.md"));
+        record_stamp(p.join(".agents").join("skills"));
+        record_stamp(p.join("skills"));
     }
 
     let read_trimmed = |p: &std::path::Path| -> Option<(String, String)> {
@@ -396,7 +387,7 @@ fn load_cached_raw_workspace_scan(workspace_cwd: Option<&str>) -> RawWorkspaceSc
         .as_ref()
         .and_then(|h| read_trimmed(&h.join(".agents").join("AGENTS.md")));
     let project_agents = (!cwd_str.is_empty())
-        .then(|| std::path::Path::new(&cwd_str).join("AGENTS.md"))
+        .then(|| std::path::Path::new(cwd_str).join("AGENTS.md"))
         .and_then(|p| read_trimmed(&p));
 
     let mut seen_skills = std::collections::HashSet::new();
@@ -410,6 +401,8 @@ fn load_cached_raw_workspace_scan(workspace_cwd: Option<&str>) -> RawWorkspaceSc
                 if !skill_md.is_file() {
                     continue;
                 }
+                let (len, ns) = path_stamp_sig(&skill_md);
+                tracked_stamps.push((skill_md.clone(), len, ns));
                 if let Ok(raw) = std::fs::read_to_string(&skill_md) {
                     let name = ent.file_name().to_string_lossy().to_string();
                     if scope_label == "global" && is_external_orchestration_skill(&name) {
@@ -439,7 +432,7 @@ fn load_cached_raw_workspace_scan(workspace_cwd: Option<&str>) -> RawWorkspaceSc
         }
     };
     if !cwd_str.is_empty() {
-        let p = std::path::Path::new(&cwd_str);
+        let p = std::path::Path::new(cwd_str);
         scan_skills(p.join(".agents").join("skills"), "workspace");
         scan_skills(p.join("skills"), "workspace");
     }
@@ -448,18 +441,12 @@ fn load_cached_raw_workspace_scan(workspace_cwd: Option<&str>) -> RawWorkspaceSc
         scan_skills(h.join(".agents").join("skills"), "global");
     }
 
-    let fresh = RawWorkspaceScan {
-        stamp: current_stamp,
+    RawWorkspaceInstructionsScan {
+        tracked_stamps,
         global_agents,
         project_agents,
         all_skills,
-    };
-    let mut guard = mutex.lock().unwrap_or_else(|e| e.into_inner());
-    if guard.len() >= 64 {
-        guard.clear();
     }
-    guard.insert(cache_key, fresh.clone());
-    fresh
 }
 
 fn cap_text(raw: &str, max_chars: usize) -> Option<String> {
@@ -475,14 +462,14 @@ fn cap_text(raw: &str, max_chars: usize) -> Option<String> {
     }
 }
 
-pub fn inspect_workspace_instructions_for_role(
+/// Strictly zero-IO pure instruction selector over a pre-scanned `RawWorkspaceInstructionsScan`.
+pub fn inspect_workspace_instructions_from_scan(
     table: &[RoleWorkspaceInstructionPolicyRow],
     role_id: &str,
-    workspace_cwd: Option<&str>,
+    raw: &RawWorkspaceInstructionsScan,
     routed_skills: Option<&[&str]>,
-) -> WorkspaceInstructionsBreakdown {
-    let policy = lookup_role_workspace_instruction_policy(table, role_id);
-    let raw = load_cached_raw_workspace_scan(workspace_cwd);
+) -> Result<WorkspaceInstructionsBreakdown, String> {
+    let policy = lookup_role_workspace_instruction_policy(table, role_id)?;
     let mut out = WorkspaceInstructionsBreakdown::default();
 
     if policy.inject_global_agents_md {
@@ -515,7 +502,7 @@ pub fn inspect_workspace_instructions_for_role(
         }
     }
 
-    for skill in raw.all_skills {
+    for skill in &raw.all_skills {
         let keep = match (skill.scope.as_str(), routed_skills) {
             ("workspace", _) => true,
             ("humanagent", Some(allowed)) => allowed.iter().any(|n| *n == skill.name.as_str()),
@@ -526,13 +513,24 @@ pub fn inspect_workspace_instructions_for_role(
         };
         if keep {
             out.skills_tokens += skill.tokens;
-            out.skills.push(skill);
+            out.skills.push(skill.clone());
             if out.skills.len() >= policy.max_skills {
                 break;
             }
         }
     }
-    out
+    Ok(out)
+}
+
+pub fn inspect_workspace_instructions_for_role(
+    table: &[RoleWorkspaceInstructionPolicyRow],
+    role_id: &str,
+    workspace_cwd: Option<&str>,
+    routed_skills: Option<&[&str]>,
+) -> WorkspaceInstructionsBreakdown {
+    let raw = scan_workspace_instructions_from_disk(workspace_cwd);
+    inspect_workspace_instructions_from_scan(table, role_id, &raw, routed_skills)
+        .expect("static role workspace instruction policy lookup must succeed")
 }
 
 pub fn inspect_workspace_instructions(workspace_cwd: Option<&str>) -> WorkspaceInstructionsBreakdown {
@@ -579,7 +577,7 @@ pub fn assemble_static_system_prompt(role_prompt: &str, workspace_cwd: Option<&s
 pub struct StaticPromptAssembleRequest<'a> {
     pub role_id: &'a str,
     pub role_prompt: &'a str,
-    pub workspace_cwd: Option<&'a str>,
+    pub raw_scan: &'a RawWorkspaceInstructionsScan,
     pub routed_skills: Option<&'a [&'a str]>,
 }
 
@@ -602,12 +600,12 @@ fn select_role_workspace_breakdown<'a>(
     table: &WorkspaceInstructionPolicyTable,
     req: StaticPromptAssembleRequest<'a>,
 ) -> Result<ResolvedRoleInstructionPort<'a>, String> {
-    let breakdown = inspect_workspace_instructions_for_role(
+    let breakdown = inspect_workspace_instructions_from_scan(
         table.rows,
         req.role_id,
-        req.workspace_cwd,
+        req.raw_scan,
         req.routed_skills,
-    );
+    )?;
     Ok(ResolvedRoleInstructionPort {
         role_prompt: req.role_prompt,
         breakdown,
@@ -707,23 +705,32 @@ pub fn s5_static_system_prompt_plan<'a>() -> impl pipeline_runtime::ontology::Co
     )
 }
 
+pub fn assemble_static_system_prompt_from_scan(
+    role_id: &str,
+    role_prompt: &str,
+    raw_scan: &RawWorkspaceInstructionsScan,
+    routed_skills: Option<&[&str]>,
+) -> Result<String, String> {
+    use pipeline_runtime::ontology::CompositeChip;
+    s5_static_system_prompt_plan().run(
+        &DEFAULT_WORKSPACE_INSTRUCTION_POLICY_TABLE,
+        StaticPromptAssembleRequest {
+            role_id,
+            role_prompt,
+            raw_scan,
+            routed_skills,
+        },
+    )
+}
+
 pub fn assemble_static_system_prompt_for_role_id(
     role_id: &str,
     role_prompt: &str,
     workspace_cwd: Option<&str>,
     routed_skills: Option<&[&str]>,
 ) -> String {
-    use pipeline_runtime::ontology::CompositeChip;
-    s5_static_system_prompt_plan()
-        .run(
-            &DEFAULT_WORKSPACE_INSTRUCTION_POLICY_TABLE,
-            StaticPromptAssembleRequest {
-                role_id,
-                role_prompt,
-                workspace_cwd,
-                routed_skills,
-            },
-        )
+    let raw_scan = scan_workspace_instructions_from_disk(workspace_cwd);
+    assemble_static_system_prompt_from_scan(role_id, role_prompt, &raw_scan, routed_skills)
         .expect("S5StaticSystemPromptPlan is infallible over static policy rows")
 }
 
@@ -1523,5 +1530,63 @@ mod tests {
             );
         }
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn skill_md_edit_invalidates_scan_stamp_and_updates_description() {
+        let dir = std::env::temp_dir().join(format!("ha-ctx-skill-stamp-{}", uuid::Uuid::new_v4().simple()));
+        let skill_dir = dir.join(".agents").join("skills").join("demo-skill");
+        std::fs::create_dir_all(&skill_dir).unwrap();
+        let skill_md = skill_dir.join("SKILL.md");
+        std::fs::write(&skill_md, "---\ndescription: v1 description\n---\nbody\n").unwrap();
+        let cwd = dir.to_str().unwrap();
+
+        let scan1 = scan_workspace_instructions_from_disk(Some(cwd));
+        assert!(is_raw_workspace_scan_fresh(&scan1));
+        assert!(scan1
+            .all_skills
+            .iter()
+            .any(|s| s.name == "demo-skill" && s.description == "v1 description"));
+
+        // Edit SKILL.md without adding/removing directory entries in parent dir.
+        std::thread::sleep(std::time::Duration::from_millis(20));
+        std::fs::write(&skill_md, "---\ndescription: v2 updated description\n---\nbody\n").unwrap();
+        assert!(
+            !is_raw_workspace_scan_fresh(&scan1),
+            "editing an existing SKILL.md must invalidate scan stamp even when parent dir entries are unchanged"
+        );
+
+        let scan2 = scan_workspace_instructions_from_disk(Some(cwd));
+        assert!(is_raw_workspace_scan_fresh(&scan2));
+        assert!(scan2
+            .all_skills
+            .iter()
+            .any(|s| s.name == "demo-skill" && s.description == "v2 updated description"));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn duplicate_role_workspace_policy_row_fails_closed() {
+        let conflict_table = &[
+            RoleWorkspaceInstructionPolicyRow {
+                role_id: "worker",
+                inject_global_agents_md: false,
+                inject_project_agents_md: true,
+                agents_md_max_chars: 16_000,
+                filter_global_skills_by_routed: true,
+                max_skills: 12,
+            },
+            RoleWorkspaceInstructionPolicyRow {
+                role_id: "worker",
+                inject_global_agents_md: true,
+                inject_project_agents_md: true,
+                agents_md_max_chars: 8_000,
+                filter_global_skills_by_routed: true,
+                max_skills: 12,
+            },
+        ];
+        let err = lookup_role_workspace_instruction_policy(conflict_table, "worker")
+            .expect_err("duplicate role_id rows must fail closed");
+        assert!(err.contains("conflict"), "unexpected error: {err}");
     }
 }

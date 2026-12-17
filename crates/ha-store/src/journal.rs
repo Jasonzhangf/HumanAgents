@@ -483,6 +483,7 @@ impl JsonlStore {
             let file = OpenOptions::new().create(true).read(true).append(true).open(path)?;
             file.lock()?;
             self.seq_cache.lock().unwrap_or_else(|e| e.into_inner()).remove(path);
+            self.snapshot_cache.lock().unwrap_or_else(|e| e.into_inner()).remove(path);
             Ok(operation())
         })
     }

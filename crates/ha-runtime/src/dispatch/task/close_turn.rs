@@ -260,7 +260,28 @@ pub(super) fn op_turn_end(ctx: &KernelToolCtx<'_>) -> Result<String, String> {
             st.queue.retain(|id| id != ctx.task_id);
         }
         if update_in_memory_task {
-            st.tasks.insert(ctx.task_id.into(), committed.clone());
+            let mut next_snap = committed.clone();
+            let should_insert = match st.tasks.get(ctx.task_id) {
+                Some(existing) if existing.owner_epoch > next_snap.owner_epoch => false,
+                Some(existing)
+                    if existing.owner_epoch == next_snap.owner_epoch
+                        && existing.updated_at > next_snap.updated_at =>
+                {
+                    false
+                }
+                Some(existing) if existing.owner_epoch == next_snap.owner_epoch => {
+                    next_snap.last_board_seq = match (existing.last_board_seq, next_snap.last_board_seq) {
+                        (Some(a), Some(b)) => Some(a.max(b)),
+                        (Some(a), None) => Some(a),
+                        (None, b) => b,
+                    };
+                    true
+                }
+                _ => true,
+            };
+            if should_insert {
+                st.tasks.insert(ctx.task_id.into(), next_snap);
+            }
         }
     }
 

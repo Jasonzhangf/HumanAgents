@@ -176,6 +176,8 @@ pub(crate) struct ProjectionCaches {
     pub(crate) deliverable_cache: RwLock<HashMap<String, projection::DeliverableMemoEntry>>,
     pub(crate) candidate_endpoints_cache:
         RwLock<Option<(Instant, Option<String>, u16, Vec<String>)>>,
+    pub(crate) workspace_instructions_cache:
+        RwLock<HashMap<(String, String), ha_operators::context_op::RawWorkspaceInstructionsScan>>,
 }
 
 /// Event & stream relay handles owned by `KernelRuntime`.
@@ -264,7 +266,9 @@ impl KernelRuntime {
         let sandbox_mode = saved_sandbox.unwrap_or(config.sandbox.mode);
         let client = Client::builder()
             .connect_timeout(std::time::Duration::from_secs(15))
+            .pool_idle_timeout(std::time::Duration::from_secs(15))
             .tcp_keepalive(std::time::Duration::from_secs(30))
+            .tcp_nodelay(true)
             .build()
             .unwrap_or_else(|_| Client::new());
         let initial_playground_dir = config.playground_dir.clone();
@@ -339,6 +343,7 @@ impl KernelRuntime {
                 chat_cache: RwLock::new(HashMap::new()),
                 deliverable_cache: RwLock::new(HashMap::new()),
                 candidate_endpoints_cache: RwLock::new(None),
+                workspace_instructions_cache: RwLock::new(HashMap::new()),
             },
             relay_handles: RelayHandles { event_tx },
             counters: RuntimeCounters {

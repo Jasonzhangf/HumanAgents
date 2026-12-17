@@ -821,4 +821,194 @@ mod boot_recovery_handoff_tests {
 
         let _ = std::fs::remove_dir_all(&dir);
     }
+
+    #[tokio::test]
+    async fn boot_recovery_resumes_only_running_tasks_and_never_wakes_for_undispatched_bugs() {
+        let dir = std::env::temp_dir().join(format!(
+            "ha-boot-only-running-no-bug-wake-{}",
+            uuid::Uuid::new_v4().simple()
+        ));
+        let cfg = resolve_kernel_config(Some(ConfigOverrides {
+            data_root: Some(dir.clone()),
+            provider: Some("fake".into()),
+            ..Default::default()
+        }));
+
+        let (project_id, bug_id, running_id, created_id, stopped_id, failed_id, succeeded_id) = {
+            let rt = KernelRuntime::new(cfg.clone(), true);
+            let ws = rt.create_workspace("Boot Guard Workspace", &dir.to_string_lossy());
+            let project_id = ws.projects[0].id.clone();
+            let explicit = ha_types::default_explicit_agent_for_project(&project_id);
+            let implicit = ha_types::default_implicit_agent_for_project(&project_id);
+
+            let make_task = |title: &str| -> String {
+                rt.create_task(
+                    TaskCreateInput {
+                        title: title.into(),
+                        directive: title.into(),
+                        project_id: Some(project_id.clone()),
+                        creator_id: Some(explicit.clone()),
+                        agent_key: Some(implicit.clone()),
+                        initial_owner: Some(implicit.clone()),
+                        ..Default::default()
+                    },
+                    false,
+                    CreateTrustLevel::Internal,
+                )
+                .unwrap()
+                .snapshot
+                .task_id
+            };
+
+            let running_id = make_task("Running task");
+            rt.store
+                .append(&rt.store.journal_path(&running_id), "task.started", BTreeMap::new())
+                .unwrap();
+
+            let created_id = make_task("Created task");
+
+            let stopped_id = make_task("Stopped task");
+            rt.store
+                .append(&rt.store.journal_path(&stopped_id), "task.started", BTreeMap::new())
+                .unwrap();
+            ha_operators::checkpoint_op::commit_checkpoint_with_task_status(
+                &rt.store,
+                &stopped_id,
+                ha_operators::checkpoint_op::CommitCheckpointInput {
+                    outcome: "stopped".into(),
+                    summary: "stopped by user".into(),
+                    turn_count: 1,
+                    compressed: None,
+                    recovery_state: None,
+                },
+                Some(TaskStatus::Stopped),
+            )
+            .unwrap();
+
+            let failed_id = make_task("Failed task");
+            rt.store
+                .append(&rt.store.journal_path(&failed_id), "task.started", BTreeMap::new())
+                .unwrap();
+            rt.store
+                .append(
+                    &rt.store.journal_path(&failed_id),
+                    "task.failed",
+                    BTreeMap::from([("error".into(), Value::String("prior failure".into()))]),
+                )
+                .unwrap();
+
+            let succeeded_id = make_task("Succeeded task");
+            rt.store
+                .append(&rt.store.journal_path(&succeeded_id), "task.started", BTreeMap::new())
+                .unwrap();
+            task_close_op(
+                &rt.store,
+                &succeeded_id,
+                &explicit,
+                &[ha_types::TaskAuthorityRole::Admin],
+                "succeeded",
+                Some("done"),
+            )
+            .unwrap();
+
+            let bug = rt
+                .create_bug(
+                    Some(&project_id),
+                    ha_types::BugKind::Bug,
+                    "Undispatched bug",
+                    "Should never auto-dispatch on restart",
+                    None,
+                    None,
+                    vec![],
+                    vec![],
+                    "user",
+                )
+                .unwrap();
+
+            let stale_ts = (chrono::Utc::now() - chrono::Duration::minutes(10))
+                .to_rfc3339_opts(chrono::SecondsFormat::Millis, true);
+            rt.store
+                .append(
+                    &dir.join("tickets.jsonl"),
+                    "ticket.created",
+                    BTreeMap::from([
+                        ("ticketId".into(), Value::String("tkt-bug-undispatched-01".into())),
+                        ("projectId".into(), Value::String(project_id.clone())),
+                        ("kind".into(), Value::String("bug".into())),
+                        ("title".into(), Value::String("Undispatched bug-bound ticket".into())),
+                        ("description".into(), Value::String("Must never wake holder on restart".into())),
+                        ("status".into(), Value::String("open".into())),
+                        ("assigneeAgentKey".into(), Value::String(explicit.clone())),
+                        ("fromAgentKey".into(), Value::String("user".into())),
+                        ("bugIds".into(), Value::Array(vec![Value::String(bug.bug_id.clone())])),
+                        ("createdAt".into(), Value::String(stale_ts.clone())),
+                        ("updatedAt".into(), Value::String(stale_ts)),
+                    ]),
+                )
+                .unwrap();
+
+            (
+                project_id,
+                bug.bug_id,
+                running_id,
+                created_id,
+                stopped_id,
+                failed_id,
+                succeeded_id,
+            )
+        };
+
+        crate::pause_control::write_planned_restart_marker(&dir, "test_boot_only_running_no_bug_wake");
+        let rt_boot = KernelRuntime::new(cfg, false);
+
+        // 1. Only the Running task was re-queued/resumed by boot recovery.
+        let running_entries = rt_boot.store.replay(&rt_boot.store.journal_path(&running_id));
+        assert!(
+            running_entries.iter().any(|e| e.kind == "task.queued"),
+            "Running task must be re-queued on boot recovery: {running_entries:?}"
+        );
+        for (label, tid, expected_status) in [
+            ("Created", &created_id, TaskStatus::Created),
+            ("Stopped", &stopped_id, TaskStatus::Stopped),
+            ("Failed", &failed_id, TaskStatus::Failed),
+            ("Succeeded", &succeeded_id, TaskStatus::Succeeded),
+        ] {
+            let snap = rt_boot.get_task(tid).expect(label).snapshot;
+            assert_eq!(snap.status, expected_status, "{label} task must not change status on restart");
+            let queued_count = rt_boot
+                .store
+                .replay(&rt_boot.store.journal_path(tid))
+                .into_iter()
+                .filter(|e| e.kind == "task.queued")
+                .count();
+            assert_eq!(queued_count, 0, "{label} task must never be re-queued on restart");
+        }
+
+        // 2. Post-boot anomaly sweep must NOT wake Explicit/CEO for the undispatched bug or bug-bound ticket.
+        let anomaly_report = rt_boot.inspect_task_anomalies();
+        assert!(
+            anomaly_report["wokenOrphanTickets"]
+                .as_array()
+                .unwrap()
+                .is_empty(),
+            "undispatched bug-bound ticket must never wake any agent on restart: {anomaly_report}"
+        );
+
+        // 3. The undispatched Open Bug stays Open with zero tasks spawned for it.
+        let bug_after = rt_boot
+            .list_bugs(Some(&project_id), Some(ha_types::BugKind::Bug), true)
+            .into_iter()
+            .find(|b| b.bug_id == bug_id)
+            .expect("bug must still exist");
+        assert_eq!(bug_after.status, ha_types::BugStatus::Open);
+        assert!(
+            rt_boot
+                .list_tasks(Some(&project_id))
+                .into_iter()
+                .all(|t| !t.snapshot.bug_ids.iter().any(|b| b.contains(&bug_id))),
+            "no tasks may be spawned on restart for an undispatched bug"
+        );
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 }

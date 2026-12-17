@@ -149,7 +149,8 @@ pub enum WarmPrefixLockStrategy {
 pub struct WarmPrefixLockPolicyRow {
     pub exact_prefix_match: bool,
     pub shared_main: Option<bool>,
-    pub has_inbox_and_same_system: Option<bool>,
+    pub has_inbox: Option<bool>,
+    pub same_system: Option<bool>,
     pub strategy: WarmPrefixLockStrategy,
 }
 
@@ -158,25 +159,36 @@ pub const WARM_PREFIX_LOCK_POLICY_TABLE: &[WarmPrefixLockPolicyRow] = &[
     WarmPrefixLockPolicyRow {
         exact_prefix_match: true,
         shared_main: None,
-        has_inbox_and_same_system: None,
+        has_inbox: None,
+        same_system: None,
         strategy: WarmPrefixLockStrategy::ExactPrefix,
     },
     WarmPrefixLockPolicyRow {
         exact_prefix_match: false,
         shared_main: Some(true),
-        has_inbox_and_same_system: None,
+        has_inbox: None,
+        same_system: None,
         strategy: WarmPrefixLockStrategy::DetectLockedBase,
     },
     WarmPrefixLockPolicyRow {
         exact_prefix_match: false,
         shared_main: Some(false),
-        has_inbox_and_same_system: Some(true),
+        has_inbox: Some(true),
+        same_system: Some(true),
         strategy: WarmPrefixLockStrategy::DetectLockedBase,
     },
     WarmPrefixLockPolicyRow {
         exact_prefix_match: false,
         shared_main: Some(false),
-        has_inbox_and_same_system: Some(false),
+        has_inbox: Some(true),
+        same_system: Some(false),
+        strategy: WarmPrefixLockStrategy::NoMatch,
+    },
+    WarmPrefixLockPolicyRow {
+        exact_prefix_match: false,
+        shared_main: Some(false),
+        has_inbox: Some(false),
+        same_system: None,
         strategy: WarmPrefixLockStrategy::NoMatch,
     },
 ];
@@ -1030,13 +1042,13 @@ fn reconcile_cached_live_resume_prefix(
                 .map_err(|e| e.to_string())?
                 .unwrap_or(false);
             let exact_prefix_match = cached.messages.starts_with(&prefix.messages);
-            let has_inbox_and_same_system =
-                cached.inbox.is_some() && cached.messages.first() == prefix.messages.first();
+            let has_inbox = cached.inbox.is_some();
+            let same_system = cached.messages.first() == prefix.messages.first();
             let lock_strategy = appsdk_table_engine::find_rule(WARM_PREFIX_LOCK_POLICY_TABLE, |r| {
                 r.exact_prefix_match == exact_prefix_match
                     && r.shared_main.is_none_or(|v| v == shared_main)
-                    && r.has_inbox_and_same_system
-                        .is_none_or(|v| v == has_inbox_and_same_system)
+                    && r.has_inbox.is_none_or(|v| v == has_inbox)
+                    && r.same_system.is_none_or(|v| v == same_system)
             })
             .map_err(|code| code.to_string())?
             .ok_or_else(|| "missing warm prefix lock policy rule".to_string())?
@@ -3204,5 +3216,96 @@ mod tests {
                 HISTORY.recent
             );
         }
+    }
+
+    #[test]
+    fn non_shared_task_with_inbox_and_changed_system_prompt_refreshes_instead_of_locking_stale_system() {
+        let snap: TaskSnapshot = serde_json::from_value(json!({
+            "taskId": "task-child-1",
+            "title": "Child Task",
+            "directive": "执行子任务",
+            "agentKey": "proj:implicit",
+            "currentOwner": "proj:implicit",
+            "parentTaskId": "task-main-1",
+            "ownerEpoch": 1,
+            "status": "running",
+            "checkpoints": [],
+            "createdAt": "2026-12-16T00:00:00Z",
+            "updatedAt": "2026-12-16T00:00:02Z",
+        }))
+        .expect("sample child TaskSnapshot");
+        let entries = vec![
+            JournalEntry {
+                seq: 1,
+                ts: "2026-12-16T00:00:01Z".into(),
+                kind: "task.created".into(),
+                data: BTreeMap::from([("directive".into(), json!("执行子任务"))]),
+            },
+            JournalEntry {
+                seq: 2,
+                ts: "2026-12-16T00:00:02Z".into(),
+                kind: "task.input".into(),
+                data: BTreeMap::from([
+                    ("text".into(), json!("补充输入")),
+                    ("source".into(), json!("parent")),
+                ]),
+            },
+        ];
+        let cached = CachedLiveTurnContext {
+            inbox: Some(InboxNotices::default()),
+            holder: "proj:implicit".into(),
+            role: ConsoleAgentRole::Implicit,
+            workspace_cwd: None,
+            checkpoint_count: 0,
+            seen_journal_len: 1,
+            messages: vec![
+                ModelMessage {
+                    role: MessageRole::System,
+                    content: "SYS-OLD".into(),
+                    images: vec![],
+                    tool_calls: vec![],
+                    tool_call_id: None,
+                },
+                ModelMessage {
+                    role: MessageRole::User,
+                    content: "执行子任务".into(),
+                    images: vec![],
+                    tool_calls: vec![],
+                    tool_call_id: None,
+                },
+                ModelMessage {
+                    role: MessageRole::Assistant,
+                    content: "开始处理".into(),
+                    images: vec![],
+                    tool_calls: vec![],
+                    tool_call_id: None,
+                },
+            ],
+        };
+        let prefix_ctx = TurnContextPrefixContext {
+            policy: &DEFAULT_TURN_CONTEXT_POLICY_TABLE,
+            snap: &snap,
+            holder: "proj:implicit",
+            role: ConsoleAgentRole::Implicit,
+            journal_entries: &entries,
+            static_system_prompt: "SYS-NEW-UPGRADED".into(),
+            memory_prompt: None,
+            persona_prompt: None,
+            mail_history: &[],
+            cached_live: Some(cached),
+        };
+        let prefix = s5_turn_context_prefix_and_resume_plan()
+            .run(
+                &prefix_ctx,
+                TurnContextPrefixRequest {
+                    has_candidate_tail: false,
+                },
+            )
+            .unwrap();
+        assert!(
+            !prefix.resumed_live,
+            "non-shared-main task with changed system prompt must refresh instead of warm-locking SYS-OLD"
+        );
+        assert_eq!(prefix.messages[0].content, "SYS-NEW-UPGRADED");
     }
 }

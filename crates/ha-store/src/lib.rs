@@ -288,4 +288,56 @@ mod tests {
         assert_eq!(s3.last_board_seq, None);
         let _ = fs::remove_dir_all(&dir);
     }
+
+    #[test]
+    fn incremental_snapshot_cache_handles_trailing_partial_line_and_eviction() {
+        let dir = std::env::temp_dir().join(format!("ha-store-tail-{}", Uuid::new_v4().simple()));
+        let store = JsonlStore::new(&dir);
+        let tid = "task-tail-1";
+        let jpath = store.journal_path(tid);
+        store
+            .append(
+                &jpath,
+                "task.created",
+                BTreeMap::from([
+                    ("title".into(), Value::String("init".into())),
+                    ("directive".into(), Value::String("dir".into())),
+                ]),
+            )
+            .unwrap();
+        // Append an unterminated partial line and verify rebuild does not advance committed_offset past it
+        {
+            let mut f = OpenOptions::new().append(true).open(&jpath).unwrap();
+            write!(f, "{{\"seq\":2,\"ts\":\"2026-12-16T00:00:00Z\",\"kind\":\"task.updated\",\"data\":{{\"lastBoardSeq\":7}}}}").unwrap();
+        }
+        let s1 = store.rebuild_task_snapshot(tid).unwrap();
+        assert_eq!(s1.last_board_seq, Some(7));
+
+        // Finish that line with newline and append one more update
+        {
+            let mut f = OpenOptions::new().append(true).open(&jpath).unwrap();
+            writeln!(f).unwrap();
+            writeln!(f, "{{\"seq\":3,\"ts\":\"2026-12-16T00:00:01Z\",\"kind\":\"task.updated\",\"data\":{{\"lastBoardSeq\":9}}}}").unwrap();
+        }
+        let s2 = store.rebuild_task_snapshot(tid).unwrap();
+        assert_eq!(s2.last_board_seq, Some(9));
+
+        // Fill cache past 2048 entries to verify bounded eviction clears and re-reads cleanly
+        for i in 0..2050 {
+            let synthetic_tid = format!("task-evict-{i}");
+            let synthetic_path = store.journal_path(&synthetic_tid);
+            if let Some(parent) = synthetic_path.parent() {
+                fs::create_dir_all(parent).unwrap();
+            }
+            fs::write(
+                &synthetic_path,
+                "{\"seq\":1,\"ts\":\"2026-12-16T00:00:00Z\",\"kind\":\"task.created\",\"data\":{\"title\":\"e\",\"directive\":\"d\"}}\n",
+            )
+            .unwrap();
+            assert!(store.rebuild_task_snapshot(&synthetic_tid).is_some());
+        }
+        let s2_after_evict = store.rebuild_task_snapshot(tid).unwrap();
+        assert_eq!(s2_after_evict.last_board_seq, Some(9));
+        let _ = fs::remove_dir_all(&dir);
+    }
 }

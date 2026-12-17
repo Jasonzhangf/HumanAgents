@@ -1304,8 +1304,8 @@ impl JsonlStore {
         use std::os::unix::fs::MetadataExt;
 
         let path = self.journal_path(task_id);
-        let meta = match std::fs::metadata(&path) {
-            Ok(m) => m,
+        let mut file = match std::fs::File::open(&path) {
+            Ok(f) => f,
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
                 self.snapshot_cache
                     .lock()
@@ -1313,11 +1313,17 @@ impl JsonlStore {
                     .remove(&path);
                 return None;
             }
-            Err(_) => {
-                let mut acc = TaskSnapshotAcc::new(task_id);
-                self.replay_jsonl_lines(&path, |trimmed| Self::fold_snapshot_line(&mut acc, trimmed));
-                return acc.into_output();
+            Err(e) => {
+                eprintln!(
+                    "[ha-store] snapshot open error on {}: {e}",
+                    path.display()
+                );
+                return None;
             }
+        };
+        let meta = match file.metadata() {
+            Ok(m) => m,
+            Err(_) => return None,
         };
 
         #[cfg(unix)]
@@ -1326,12 +1332,15 @@ impl JsonlStore {
         let (dev, ino) = (0u64, 0u64);
         let file_len = meta.len();
 
+        #[cfg(unix)]
         let cached_opt = self
             .snapshot_cache
             .lock()
             .unwrap_or_else(|e| e.into_inner())
             .get(&path)
             .cloned();
+        #[cfg(not(unix))]
+        let cached_opt: Option<CachedTaskSnapshotAcc> = None;
 
         let (mut acc, mut committed_offset) = match cached_opt {
             Some(c) if c.dev == dev && c.ino == ino && c.committed_offset == file_len => {
@@ -1343,26 +1352,25 @@ impl JsonlStore {
             _ => (TaskSnapshotAcc::new(task_id), 0u64),
         };
 
-        let mut file = match std::fs::File::open(&path) {
-            Ok(f) => f,
-            Err(_) => return acc.into_output(),
-        };
         if committed_offset > 0 && file.seek(SeekFrom::Start(committed_offset)).is_err() {
             acc = TaskSnapshotAcc::new(task_id);
             committed_offset = 0;
-            let _ = file.seek(SeekFrom::Start(0));
+            if file.seek(SeekFrom::Start(0)).is_err() {
+                return None;
+            }
         }
 
         let mut reader = std::io::BufReader::with_capacity(64 * 1024, file);
         let mut line = String::new();
         let mut trailing_unterminated: Option<String> = None;
+        let mut read_error = false;
         loop {
             line.clear();
             match reader.read_line(&mut line) {
                 Ok(0) => break,
                 Ok(n) => {
                     if line.ends_with('\n') {
-                        committed_offset += n as u64;
+                        committed_offset = committed_offset.saturating_add(n as u64);
                         let trimmed = line.trim();
                         if !trimmed.is_empty() {
                             if let Err(err) = Self::fold_snapshot_line(&mut acc, trimmed) {
@@ -1385,25 +1393,32 @@ impl JsonlStore {
                 }
                 Err(e) => {
                     eprintln!("[ha-store] incremental replay read error on {}: {e}", path.display());
+                    read_error = true;
                     break;
                 }
             }
         }
 
-        {
+        #[cfg(unix)]
+        if !read_error {
             let mut cache = self.snapshot_cache.lock().unwrap_or_else(|e| e.into_inner());
-            if cache.len() >= 2048 && !cache.contains_key(&path) {
-                cache.clear();
+            let already_newer = cache
+                .get(&path)
+                .is_some_and(|c| c.dev == dev && c.ino == ino && c.committed_offset > committed_offset);
+            if !already_newer {
+                if cache.len() >= 2048 && !cache.contains_key(&path) {
+                    cache.clear();
+                }
+                cache.insert(
+                    path,
+                    CachedTaskSnapshotAcc {
+                        dev,
+                        ino,
+                        committed_offset,
+                        acc: acc.clone(),
+                    },
+                );
             }
-            cache.insert(
-                path,
-                CachedTaskSnapshotAcc {
-                    dev,
-                    ino,
-                    committed_offset,
-                    acc: acc.clone(),
-                },
-            );
         }
 
         if let Some(tail) = trailing_unterminated {

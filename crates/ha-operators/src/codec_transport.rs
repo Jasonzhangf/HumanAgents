@@ -36,6 +36,76 @@ pub(crate) fn emit_codec_result(
     }
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SseReadTerminationAction {
+    DecodeSse,
+    AcceptRecoveredSse,
+    DecodeRawJson,
+    FailStreamReadError,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct SseReadTerminationPolicyRow {
+    pub has_read_error: Option<bool>,
+    pub has_frames: Option<bool>,
+    pub sse_decode_ok: Option<bool>,
+    pub has_raw_json_body: Option<bool>,
+    pub action: SseReadTerminationAction,
+}
+
+// @table:decisions object=SseReadTerminationPolicy module=codec_transport
+pub const SSE_READ_TERMINATION_POLICY_TABLE: &[SseReadTerminationPolicyRow] = &[
+    SseReadTerminationPolicyRow {
+        has_read_error: Some(false),
+        has_frames: Some(true),
+        sse_decode_ok: None,
+        has_raw_json_body: None,
+        action: SseReadTerminationAction::DecodeSse,
+    },
+    SseReadTerminationPolicyRow {
+        has_read_error: Some(false),
+        has_frames: Some(false),
+        sse_decode_ok: None,
+        has_raw_json_body: Some(true),
+        action: SseReadTerminationAction::DecodeRawJson,
+    },
+    SseReadTerminationPolicyRow {
+        has_read_error: Some(false),
+        has_frames: Some(false),
+        sse_decode_ok: None,
+        has_raw_json_body: Some(false),
+        action: SseReadTerminationAction::DecodeSse,
+    },
+    SseReadTerminationPolicyRow {
+        has_read_error: Some(true),
+        has_frames: Some(true),
+        sse_decode_ok: Some(true),
+        has_raw_json_body: None,
+        action: SseReadTerminationAction::AcceptRecoveredSse,
+    },
+    SseReadTerminationPolicyRow {
+        has_read_error: Some(true),
+        has_frames: Some(true),
+        sse_decode_ok: Some(false),
+        has_raw_json_body: None,
+        action: SseReadTerminationAction::FailStreamReadError,
+    },
+    SseReadTerminationPolicyRow {
+        has_read_error: Some(true),
+        has_frames: Some(false),
+        sse_decode_ok: None,
+        has_raw_json_body: Some(true),
+        action: SseReadTerminationAction::DecodeRawJson,
+    },
+    SseReadTerminationPolicyRow {
+        has_read_error: Some(true),
+        has_frames: Some(false),
+        sse_decode_ok: None,
+        has_raw_json_body: Some(false),
+        action: SseReadTerminationAction::FailStreamReadError,
+    },
+];
+
 pub(crate) async fn send_http_request(
     client: &Client,
     req: &ModelRequest,
@@ -48,6 +118,22 @@ pub(crate) async fn send_http_request(
     let mut builder = client.post(url);
     for (hk, hv) in headers {
         builder = builder.header(hk, hv);
+    }
+    if req.stream {
+        let has_header = |target: &str| {
+            headers
+                .iter()
+                .any(|(hk, _)| hk.eq_ignore_ascii_case(target))
+        };
+        if !has_header("accept-encoding") {
+            builder = builder.header("Accept-Encoding", "identity");
+        }
+        if !has_header("cache-control") {
+            builder = builder.header("Cache-Control", "no-cache");
+        }
+        if !has_header("accept") {
+            builder = builder.header("Accept", "text/event-stream");
+        }
     }
     // For SSE streaming (`req.stream == true`), NEVER attach reqwest's total-request `.timeout(...)`
     // because reqwest enforces it across the entire response body lifetime and forcibly truncates
@@ -124,7 +210,7 @@ pub(crate) async fn decode_sse_response(
     let started = Instant::now();
     let mut lines: Vec<String> = Vec::new();
     let mut emitted_first_token = false;
-    crate::read_sse(
+    let outcome = crate::read_sse(
         resp,
         req,
         first_response,
@@ -146,19 +232,97 @@ pub(crate) async fn decode_sse_response(
         },
         &mut *on_event,
     )
-    .await
-    .and_then(|_| {
+    .await?;
+
+    let has_read_error = outcome.stream_read_error.is_some();
+    let has_frames = !lines.is_empty();
+    let tentative_decode = if has_read_error && has_frames {
         let dur = started.elapsed().as_millis() as u64;
-        let decoded = crate::wasm_chips::sse_decode::decode_sse_batch_wasm(
-            protocol,
-            &req.endpoint.model,
-            &lines,
-            wire_to_internal,
-            dur,
-            Some(dur),
-        )?;
-        Ok(crate::wasm_chips::sse_decode::decoded_to_model_events(decoded))
+        Some(
+            crate::wasm_chips::sse_decode::decode_sse_batch_wasm(
+                protocol,
+                &req.endpoint.model,
+                &lines,
+                wire_to_internal,
+                dur,
+                Some(dur),
+            )
+            .map(crate::wasm_chips::sse_decode::decoded_to_model_events),
+        )
+    } else {
+        None
+    };
+    let sse_decode_ok = tentative_decode.as_ref().is_some_and(Result::is_ok);
+    let has_raw_json_body = outcome
+        .raw_non_sse_body
+        .as_deref()
+        .is_some_and(|raw| serde_json::from_str::<serde_json::Value>(raw.trim()).is_ok());
+
+    let row = appsdk_table_engine::find_rule(SSE_READ_TERMINATION_POLICY_TABLE, |r| {
+        r.has_read_error.is_none_or(|v| v == has_read_error)
+            && r.has_frames.is_none_or(|v| v == has_frames)
+            && r.sse_decode_ok.is_none_or(|v| v == sse_decode_ok)
+            && r.has_raw_json_body.is_none_or(|v| v == has_raw_json_body)
     })
+    .map_err(|code| crate::wasm_chips::sse_decode::invalid(code.to_string()))?
+    .ok_or_else(|| crate::wasm_chips::sse_decode::invalid("missing SSE read termination rule"))?;
+
+    match row.action {
+        SseReadTerminationAction::AcceptRecoveredSse => {
+            tentative_decode.expect("sse_decode_ok requires tentative_decode")
+        }
+        SseReadTerminationAction::DecodeRawJson => {
+            let raw = outcome
+                .raw_non_sse_body
+                .expect("has_raw_json_body requires raw_non_sse_body");
+            let json_res = match serde_json::value::RawValue::from_string(raw.trim().to_string()) {
+                Ok(raw_json) => crate::wasm_chips::sse_decode::decode_raw_json_response_via_wasm(
+                    protocol,
+                    &req.endpoint.model,
+                    &raw_json,
+                    wire_to_internal,
+                ),
+                Err(e) => Err(crate::wasm_chips::sse_decode::invalid(e.to_string())),
+            };
+            match (json_res, outcome.stream_read_error) {
+                (Ok(events), _) => Ok(events),
+                (Err(err), None) => Err(err),
+                (Err(_), Some(detail)) => Err(RetryError {
+                    code: "provider.stream_error".into(),
+                    message: format!(
+                        "SSE stream read error (frames={}, heartbeats={}, bytes={}): {}",
+                        outcome.frame_count, outcome.heartbeat_count, outcome.bytes_read, detail
+                    ),
+                    retryable: true,
+                }),
+            }
+        }
+        SseReadTerminationAction::DecodeSse => {
+            let dur = started.elapsed().as_millis() as u64;
+            let decoded = crate::wasm_chips::sse_decode::decode_sse_batch_wasm(
+                protocol,
+                &req.endpoint.model,
+                &lines,
+                wire_to_internal,
+                dur,
+                Some(dur),
+            )?;
+            Ok(crate::wasm_chips::sse_decode::decoded_to_model_events(decoded))
+        }
+        SseReadTerminationAction::FailStreamReadError => {
+            let detail = outcome
+                .stream_read_error
+                .unwrap_or_else(|| "unknown stream read error".to_string());
+            Err(RetryError {
+                code: "provider.stream_error".into(),
+                message: format!(
+                    "SSE stream read error (frames={}, heartbeats={}, bytes={}): {}",
+                    outcome.frame_count, outcome.heartbeat_count, outcome.bytes_read, detail
+                ),
+                retryable: true,
+            })
+        }
+    }
 }
 
 pub(crate) async fn execute_encoded_http_sse(
@@ -200,7 +364,7 @@ pub(crate) async fn execute_encoded_http_sse(
         .headers()
         .get("content-type")
         .and_then(|v| v.to_str().ok())
-        .is_some_and(|ct| ct.contains("text/event-stream"));
+        .is_some_and(|ct| ct.to_ascii_lowercase().contains("text/event-stream"));
 
     let result = if !is_sse {
         decode_json_response(resp, protocol, &req.endpoint.model, &wire_to_internal).await
