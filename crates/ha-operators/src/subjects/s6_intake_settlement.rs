@@ -910,7 +910,7 @@ pub fn effective_intake_first_response_timeout_ms(
     let step = (base_timeout_ms / 2).max(1);
     let max_cap = base_timeout_ms
         .saturating_mul(2)
-        .min(120_000)
+        .min(180_000)
         .max(base_timeout_ms);
     base_timeout_ms
         .saturating_add(step.saturating_mul(timeout_streak as u64))

@@ -3,8 +3,9 @@ use crate::fsm::{
     AgentErrorCode, DispatchReviewPolicy,
 };
 use appsdk_table_engine::{decide, find_rule, Mode};
+pub use ha_types::ReviewTier;
 use ha_types::{
-    DeliveryOutcome, ReviewReceipt, SubagentRole, TaskKind, TaskSnapshot, TaskStage,
+    DeliveryOutcome, JournalEntry, ReviewReceipt, SubagentRole, TaskKind, TaskSnapshot, TaskStage,
     MAX_REVIEW_REJECT_ROUNDS,
 };
 use serde::{Deserialize, Serialize};
@@ -863,6 +864,324 @@ pub enum AcceptanceConsumer {
     AvailableOperations,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ReviewTierFacts {
+    pub has_recorded_paths: bool,
+    pub touches_high_risk_surface: bool,
+    pub is_docs_or_config_only: bool,
+    pub changed_file_count_le_3: bool,
+    pub has_mechanical_verification: bool,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ReviewTierPolicyRule {
+    pub touches_high_risk_surface: Option<bool>,
+    pub has_recorded_paths: Option<bool>,
+    pub is_docs_or_config_only: Option<bool>,
+    pub changed_file_count_le_3: Option<bool>,
+    pub has_mechanical_verification: Option<bool>,
+    pub tier: ReviewTier,
+}
+
+// @table:decisions object=ReviewTierPolicy module=review_op
+// Single authoritative risk-based review tier classifier:
+// - High-risk surfaces (chips, rule tables, store, security/auth/permission, cross-machine/OTA, Cargo/build) -> L2MandatoryFull
+// - <= 3 non-high-risk docs/minor config OR mechanically verified code files -> L0MechanicalExempt
+// - Missing paths, >3 files, or unverified non-doc changes -> L1ConsolidatedRoot
+pub const REVIEW_TIER_POLICY_TABLE: &[ReviewTierPolicyRule] = &[
+    ReviewTierPolicyRule {
+        touches_high_risk_surface: Some(true),
+        has_recorded_paths: None,
+        is_docs_or_config_only: None,
+        changed_file_count_le_3: None,
+        has_mechanical_verification: None,
+        tier: ReviewTier::L2MandatoryFull,
+    },
+    ReviewTierPolicyRule {
+        touches_high_risk_surface: Some(false),
+        has_recorded_paths: Some(true),
+        is_docs_or_config_only: Some(true),
+        changed_file_count_le_3: Some(true),
+        has_mechanical_verification: None,
+        tier: ReviewTier::L0MechanicalExempt,
+    },
+    ReviewTierPolicyRule {
+        touches_high_risk_surface: Some(false),
+        has_recorded_paths: Some(true),
+        is_docs_or_config_only: Some(false),
+        changed_file_count_le_3: Some(true),
+        has_mechanical_verification: Some(true),
+        tier: ReviewTier::L0MechanicalExempt,
+    },
+    ReviewTierPolicyRule {
+        touches_high_risk_surface: Some(false),
+        has_recorded_paths: Some(false),
+        is_docs_or_config_only: None,
+        changed_file_count_le_3: None,
+        has_mechanical_verification: None,
+        tier: ReviewTier::L1ConsolidatedRoot,
+    },
+    ReviewTierPolicyRule {
+        touches_high_risk_surface: Some(false),
+        has_recorded_paths: Some(true),
+        is_docs_or_config_only: None,
+        changed_file_count_le_3: Some(false),
+        has_mechanical_verification: None,
+        tier: ReviewTier::L1ConsolidatedRoot,
+    },
+    ReviewTierPolicyRule {
+        touches_high_risk_surface: Some(false),
+        has_recorded_paths: Some(true),
+        is_docs_or_config_only: Some(false),
+        changed_file_count_le_3: Some(true),
+        has_mechanical_verification: Some(false),
+        tier: ReviewTier::L1ConsolidatedRoot,
+    },
+];
+
+fn normalize_review_path(path: &str) -> String {
+    let replaced = path.trim().replace('\\', "/");
+    replaced.trim_start_matches("./").to_string()
+}
+
+/// Returns `true` when `path` touches chips, declarative rule tables, persistence store,
+/// security/permission boundaries, cross-machine/OTA protocols, or build/lock manifests.
+pub fn path_is_high_risk_review_surface(path: &str) -> bool {
+    let norm = normalize_review_path(path).to_ascii_lowercase();
+    if norm.is_empty() {
+        return false;
+    }
+    let file_name = norm.rsplit('/').next().unwrap_or(norm.as_str());
+    norm.contains("crates/ha-operators/src/subjects/")
+        || norm.contains("crates/ha-store/")
+        || norm.contains(".appsdk/")
+        || norm.contains("scripts/chip-freeze-gate")
+        || norm.contains("node_proxy")
+        || norm.contains("cluster/")
+        || norm.contains("ota")
+        || norm.contains("security")
+        || norm.contains("auth")
+        || norm.contains("permission")
+        || file_name == "build.rs"
+        || file_name == "op_contract_table.rs"
+        || file_name.ends_with("_table.rs")
+        || file_name == "cargo.toml"
+        || file_name == "cargo.lock"
+}
+
+/// Returns `true` when `path` is a non-high-risk documentation or minor configuration file.
+pub fn path_is_docs_or_minor_config(path: &str) -> bool {
+    if path_is_high_risk_review_surface(path) {
+        return false;
+    }
+    let norm = normalize_review_path(path).to_ascii_lowercase();
+    if norm.is_empty() {
+        return false;
+    }
+    let file_name = norm.rsplit('/').next().unwrap_or(norm.as_str());
+    if matches!(file_name, "cargo.toml" | "package.json" | "package-lock.json") {
+        return false;
+    }
+    let Some((_, ext)) = file_name.rsplit_once('.') else {
+        return false;
+    };
+    matches!(
+        ext,
+        "md" | "txt" | "rst" | "yaml" | "yml" | "css" | "toml" | "json"
+    )
+}
+
+pub fn evaluate_review_tier(facts: ReviewTierFacts) -> Result<ReviewTier, String> {
+    let m = |expected: Option<bool>, actual: bool| expected.is_none_or(|v| v == actual);
+    let row = find_rule(REVIEW_TIER_POLICY_TABLE, |rule| {
+        m(rule.touches_high_risk_surface, facts.touches_high_risk_surface)
+            && m(rule.has_recorded_paths, facts.has_recorded_paths)
+            && m(rule.is_docs_or_config_only, facts.is_docs_or_config_only)
+            && m(rule.changed_file_count_le_3, facts.changed_file_count_le_3)
+            && m(
+                rule.has_mechanical_verification,
+                facts.has_mechanical_verification,
+            )
+    })
+    .map_err(|code| format!("REVIEW_TIER_POLICY_TABLE error ({code})"))?
+    .ok_or_else(|| "REVIEW_TIER_POLICY_TABLE returned no matching rule".to_string())?;
+    Ok(row.tier)
+}
+
+pub fn classify_review_tier_from_paths(
+    paths: &[String],
+    has_mechanical_verification: bool,
+) -> Result<ReviewTier, String> {
+    let mut unique = std::collections::BTreeSet::new();
+    for p in paths {
+        let norm = normalize_review_path(p);
+        if !norm.is_empty() {
+            unique.insert(norm);
+        }
+    }
+    let has_recorded_paths = !unique.is_empty();
+    let touches_high_risk_surface = unique.iter().any(|p| path_is_high_risk_review_surface(p));
+    let is_docs_or_config_only =
+        has_recorded_paths && unique.iter().all(|p| path_is_docs_or_minor_config(p));
+    let changed_file_count_le_3 = unique.len() <= 3;
+    evaluate_review_tier(ReviewTierFacts {
+        has_recorded_paths,
+        touches_high_risk_surface,
+        is_docs_or_config_only,
+        changed_file_count_le_3,
+        has_mechanical_verification,
+    })
+}
+
+/// Collects deduplicated changed file paths from `task` and non-reviewer `children`.
+/// Prefers `file_changes` recorded on checkpoints; falls back to `write_scope` only for
+/// snapshots that have no checkpoint `file_changes`.
+pub fn collect_task_changed_paths_pure<'a, I>(task: &'a TaskSnapshot, children: I) -> Vec<String>
+where
+    I: IntoIterator<Item = &'a TaskSnapshot>,
+{
+    let mut seen = std::collections::BTreeSet::new();
+    let mut out = Vec::new();
+    let mut push = |raw: &str| {
+        let norm = normalize_review_path(raw);
+        if !norm.is_empty() && seen.insert(norm.clone()) {
+            out.push(norm);
+        }
+    };
+    for snap in std::iter::once(task).chain(
+        children
+            .into_iter()
+            .filter(|c| c.subagent_role != Some(SubagentRole::Reviewer)),
+    ) {
+        let mut snap_has_file_changes = false;
+        for ckpt in snap.checkpoint.iter().chain(snap.checkpoints.iter()) {
+            if let Some(compressed) = ckpt.compressed.as_ref() {
+                for fc in &compressed.file_changes {
+                    let norm = normalize_review_path(&fc.path);
+                    if !norm.is_empty() {
+                        snap_has_file_changes = true;
+                        push(&norm);
+                    }
+                }
+            }
+        }
+        if !snap_has_file_changes {
+            for scope_path in &snap.write_scope {
+                push(scope_path);
+            }
+        }
+    }
+    out
+}
+
+fn command_looks_like_verification(cmd: &str) -> bool {
+    let lower = cmd.to_ascii_lowercase();
+    [
+        "cargo check",
+        "cargo test",
+        "cargo clippy",
+        "cargo build",
+        "appsdk verify",
+        "pytest",
+        "vitest",
+        "jest",
+        "npm test",
+        "pnpm test",
+        "bun test",
+        "node --test",
+        "swift test",
+        "go test",
+        "tsc",
+        "eslint",
+        "ruff",
+        "mypy",
+        "unittest",
+    ]
+    .iter()
+    .any(|kw| lower.contains(kw))
+}
+
+/// Scans chronological journal entries and extracts `(ok, summary)` for the latest verification
+/// command executed *after* the most recent file edit. Any subsequent edit clears earlier proof.
+pub fn extract_latest_verification_from_events(events: &[JournalEntry]) -> Option<(bool, String)> {
+    let mut pending_cmds: std::collections::HashMap<String, String> =
+        std::collections::HashMap::new();
+    let mut latest: Option<(bool, String)> = None;
+
+    for ev in events {
+        match ev.kind.as_str() {
+            "tool.call" => {
+                let name = ev.data.get("name").and_then(|v| v.as_str()).unwrap_or("");
+                if matches!(
+                    name,
+                    "exec_command" | "run_command" | "shell" | "remote.exec" | "bash"
+                ) {
+                    let args = ev.data.get("arguments");
+                    let raw_cmd = args
+                        .and_then(|a| {
+                            a.get("cmd")
+                                .or_else(|| a.get("command"))
+                                .or_else(|| a.get("script"))
+                                .and_then(|v| v.as_str())
+                        })
+                        .or_else(|| {
+                            ev.data
+                                .get("shellTool")
+                                .and_then(|s| s.get("rawCommand").or_else(|| s.get("command")))
+                                .and_then(|v| v.as_str())
+                        })
+                        .unwrap_or("");
+                    let purpose = args
+                        .and_then(|a| a.get("purpose").and_then(|v| v.as_str()))
+                        .unwrap_or("");
+                    if command_looks_like_verification(raw_cmd)
+                        || command_looks_like_verification(purpose)
+                    {
+                        if let Some(call_id) = ev.data.get("callId").and_then(|v| v.as_str()) {
+                            let label = if !raw_cmd.trim().is_empty() {
+                                raw_cmd.trim().to_string()
+                            } else {
+                                purpose.trim().to_string()
+                            };
+                            pending_cmds.insert(call_id.to_string(), label);
+                        }
+                    }
+                }
+            }
+            "tool.result" => {
+                let name = ev.data.get("name").and_then(|v| v.as_str()).unwrap_or("");
+                let ok = ev.data.get("ok").and_then(|v| v.as_bool()).unwrap_or(false);
+                let has_file_changes = ev
+                    .data
+                    .get("semantic")
+                    .and_then(|s| s.get("file_changes").or_else(|| s.get("fileChanges")))
+                    .and_then(|v| v.as_array())
+                    .is_some_and(|arr| !arr.is_empty())
+                    || ev.data.get("fileChange").is_some();
+                if has_file_changes
+                    || (ok
+                        && matches!(
+                            name,
+                            "edit_file" | "write_file" | "file.write" | "file.edit" | "apply_patch"
+                        ))
+                {
+                    latest = None;
+                }
+                if let Some(call_id) = ev.data.get("callId").and_then(|v| v.as_str()) {
+                    if let Some(cmd) = pending_cmds.remove(call_id) {
+                        let status = if ok { "通过" } else { "失败" };
+                        let preview: String = cmd.chars().take(180).collect();
+                        latest = Some((ok, format!("{status}: {preview}")));
+                    }
+                }
+            }
+            _ => {}
+        }
+    }
+    latest
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct EngineeringDeliveryAcceptanceFacts<'a> {
     pub consumer: AcceptanceConsumer,
@@ -871,6 +1190,8 @@ pub struct EngineeringDeliveryAcceptanceFacts<'a> {
     pub target_task_id: Option<&'a str>,
     /// True when dispatch classification / file changes require engineering delivery verification.
     pub requires_engineering_review: bool,
+    /// Risk-based review tier evaluated from touched file paths and verification proof.
+    pub review_tier: ReviewTier,
     /// Review policy from Direction A's `SWARM_DISPATCH_ADMISSION_TABLE`.
     pub dispatch_review_policy: DispatchReviewPolicy,
     /// Structured delivery outcome supplied by the caller or recorded on the task.
@@ -1263,7 +1584,9 @@ const ENGINEERING_DELIVERY_ACCEPTANCE_TABLE: &[AcceptanceDecisionRow] = &[
 pub fn adjudicate_engineering_delivery_acceptance(
     facts: &EngineeringDeliveryAcceptanceFacts<'_>,
 ) -> EngineeringDeliveryAcceptanceVerdict {
-    let requires_review_now = facts.requires_engineering_review;
+    let l0_exempt = facts.review_tier == ReviewTier::L0MechanicalExempt
+        && facts.dispatch_review_policy != DispatchReviewPolicy::RequiredAlways;
+    let requires_review_now = facts.requires_engineering_review && !l0_exempt;
     let delegated_state = facts.delegated_children.state();
     let has_receipt = facts.latest_receipt.is_some();
     let (is_self_signed, target_matches, verdict_is_ok, version_fresh, report_valid) =
@@ -1498,6 +1821,7 @@ pub fn adjudicate_remote_engineering_delivery(
         subject_label: "跨机器工程 Ticket",
         target_task_id: Some(proof.task_id.as_str()),
         requires_engineering_review: true,
+        review_tier: ReviewTier::L2MandatoryFull,
         dispatch_review_policy: admission.admission.review_policy,
         delivery_outcome: Some(outcome),
         has_code_or_file_changes: true,
@@ -1929,6 +2253,7 @@ mod tests {
                 subject_label: "task-eng-1",
                 target_task_id: Some("task-eng-1"),
                 requires_engineering_review: true,
+                review_tier: ReviewTier::L1ConsolidatedRoot,
                 dispatch_review_policy: DispatchReviewPolicy::RequiredAlways,
                 delivery_outcome: Some(DeliveryOutcome::VerifiedDelivered),
                 has_code_or_file_changes: true,
@@ -1951,6 +2276,7 @@ mod tests {
                     subject_label: "tkt-p1-0001",
                     target_task_id: Some("task-eng-1"),
                     requires_engineering_review: true,
+                    review_tier: ReviewTier::L1ConsolidatedRoot,
                     dispatch_review_policy: DispatchReviewPolicy::RequiredAlways,
                     delivery_outcome: Some(DeliveryOutcome::VerifiedDelivered),
                     has_code_or_file_changes: true,
@@ -1978,6 +2304,7 @@ mod tests {
                 subject_label: "task-eng-1",
                 target_task_id: Some("task-eng-1"),
                 requires_engineering_review: true,
+                review_tier: ReviewTier::L1ConsolidatedRoot,
                 dispatch_review_policy: DispatchReviewPolicy::RequiredAlways,
                 delivery_outcome: Some(DeliveryOutcome::VerifiedDelivered),
                 has_code_or_file_changes: true,
@@ -2013,6 +2340,7 @@ mod tests {
                     subject_label: "tkt-p1-0001",
                     target_task_id: Some("task-eng-1"),
                     requires_engineering_review: true,
+                    review_tier: ReviewTier::L1ConsolidatedRoot,
                     dispatch_review_policy: DispatchReviewPolicy::RequiredOnEngineeringDelivery,
                     delivery_outcome: Some(non_deliv),
                     has_code_or_file_changes: false,
@@ -2042,6 +2370,7 @@ mod tests {
                 subject_label: "tkt-p1-0002",
                 target_task_id: Some("task-eng-2"),
                 requires_engineering_review: true,
+                review_tier: ReviewTier::L1ConsolidatedRoot,
                 dispatch_review_policy: DispatchReviewPolicy::RequiredAlways,
                 delivery_outcome: Some(DeliveryOutcome::VerifiedDelivered),
                 has_code_or_file_changes: true,
@@ -2336,6 +2665,7 @@ mod tests {
                 subject_label: "task-1",
                 target_task_id: Some("task-1"),
                 requires_engineering_review: true,
+                review_tier: ReviewTier::L1ConsolidatedRoot,
                 dispatch_review_policy: DispatchReviewPolicy::RequiredAlways,
                 delivery_outcome: Some(DeliveryOutcome::VerifiedDelivered),
                 has_code_or_file_changes: true,
@@ -2382,6 +2712,7 @@ mod tests {
                 subject_label: "task-parent",
                 target_task_id: Some("task-parent"),
                 requires_engineering_review: true,
+                review_tier: ReviewTier::L1ConsolidatedRoot,
                 dispatch_review_policy: DispatchReviewPolicy::RequiredOnEngineeringDelivery,
                 delivery_outcome: Some(DeliveryOutcome::InvestigatedOnly),
                 has_code_or_file_changes: true,
@@ -2404,6 +2735,7 @@ mod tests {
                 subject_label: "task-parent",
                 target_task_id: Some("task-parent"),
                 requires_engineering_review: true,
+                review_tier: ReviewTier::L1ConsolidatedRoot,
                 dispatch_review_policy: DispatchReviewPolicy::RequiredOnEngineeringDelivery,
                 delivery_outcome: Some(DeliveryOutcome::InvestigatedOnly),
                 has_code_or_file_changes: true,
@@ -2430,6 +2762,7 @@ mod tests {
                 subject_label: "task-parent",
                 target_task_id: Some("task-parent"),
                 requires_engineering_review: true,
+                review_tier: ReviewTier::L1ConsolidatedRoot,
                 dispatch_review_policy: DispatchReviewPolicy::RequiredAlways,
                 delivery_outcome: Some(DeliveryOutcome::VerifiedDelivered),
                 has_code_or_file_changes: true,
@@ -2455,6 +2788,7 @@ mod tests {
                 subject_label: "task-simple",
                 target_task_id: Some("task-simple"),
                 requires_engineering_review: false,
+                review_tier: ReviewTier::L1ConsolidatedRoot,
                 dispatch_review_policy: DispatchReviewPolicy::Exempt,
                 delivery_outcome: None,
                 has_code_or_file_changes: false,
@@ -2465,5 +2799,184 @@ mod tests {
                 delegated_children: DelegatedChildrenAcceptanceFact::NotApplicable,
             });
         assert!(exempt_close.is_allowed());
+    }
+
+    #[test]
+    fn review_tier_policy_table_and_l0_l1_l2_acceptance_rules_work_uniformly() {
+        // 1) Exhaustive completeness & disjointness over all 32 boolean combinations.
+        for touches_high_risk_surface in [false, true] {
+            for has_recorded_paths in [false, true] {
+                for is_docs_or_config_only in [false, true] {
+                    for changed_file_count_le_3 in [false, true] {
+                        for has_mechanical_verification in [false, true] {
+                            let res = evaluate_review_tier(ReviewTierFacts {
+                                has_recorded_paths,
+                                touches_high_risk_surface,
+                                is_docs_or_config_only,
+                                changed_file_count_le_3,
+                                has_mechanical_verification,
+                            });
+                            assert!(res.is_ok(), "unique rule required for combination: {res:?}");
+                        }
+                    }
+                }
+            }
+        }
+
+        // 2) Path classification cases.
+        assert_eq!(
+            classify_review_tier_from_paths(&[], true).unwrap(),
+            ReviewTier::L1ConsolidatedRoot
+        );
+        assert_eq!(
+            classify_review_tier_from_paths(
+                &["docs/guide.md".into(), "docs/notes.txt".into()],
+                false
+            )
+            .unwrap(),
+            ReviewTier::L0MechanicalExempt
+        );
+        assert_eq!(
+            classify_review_tier_from_paths(&["crates/ha-runtime/src/inbox.rs".into()], true)
+                .unwrap(),
+            ReviewTier::L0MechanicalExempt
+        );
+        assert_eq!(
+            classify_review_tier_from_paths(&["crates/ha-runtime/src/inbox.rs".into()], false)
+                .unwrap(),
+            ReviewTier::L1ConsolidatedRoot
+        );
+        assert_eq!(
+            classify_review_tier_from_paths(
+                &[
+                    "a.rs".into(),
+                    "b.rs".into(),
+                    "c.rs".into(),
+                    "d.rs".into(),
+                ],
+                true
+            )
+            .unwrap(),
+            ReviewTier::L1ConsolidatedRoot
+        );
+        assert_eq!(
+            classify_review_tier_from_paths(
+                &["crates/ha-operators/src/subjects/s5_turn_verification.rs".into()],
+                true
+            )
+            .unwrap(),
+            ReviewTier::L2MandatoryFull
+        );
+        assert_eq!(
+            classify_review_tier_from_paths(&["crates/ha-config/src/op_contract_table.rs".into()], true)
+                .unwrap(),
+            ReviewTier::L2MandatoryFull
+        );
+        assert_eq!(
+            classify_review_tier_from_paths(&["crates/ha-store/src/lib.rs".into()], true).unwrap(),
+            ReviewTier::L2MandatoryFull
+        );
+        assert_eq!(
+            classify_review_tier_from_paths(&["Cargo.toml".into()], true).unwrap(),
+            ReviewTier::L2MandatoryFull
+        );
+
+        // 3) L0 exempts RequiredOnEngineeringDelivery without receipt; L1 & L2 require receipt.
+        let l0_allowed =
+            adjudicate_engineering_delivery_acceptance(&EngineeringDeliveryAcceptanceFacts {
+                consumer: AcceptanceConsumer::TaskCloseSucceeded,
+                subject_label: "task-l0",
+                target_task_id: Some("task-l0"),
+                requires_engineering_review: true,
+                review_tier: ReviewTier::L0MechanicalExempt,
+                dispatch_review_policy: DispatchReviewPolicy::RequiredOnEngineeringDelivery,
+                delivery_outcome: Some(DeliveryOutcome::VerifiedDelivered),
+                has_code_or_file_changes: true,
+                has_live_children_or_delegations: false,
+                current_delivery_version: 1,
+                rejected_rounds: 0,
+                latest_receipt: None,
+                delegated_children: DelegatedChildrenAcceptanceFact::NotApplicable,
+            });
+        assert!(l0_allowed.is_allowed(), "{l0_allowed:?}");
+
+        for tier in [ReviewTier::L1ConsolidatedRoot, ReviewTier::L2MandatoryFull] {
+            let denied =
+                adjudicate_engineering_delivery_acceptance(&EngineeringDeliveryAcceptanceFacts {
+                    consumer: AcceptanceConsumer::TaskCloseSucceeded,
+                    subject_label: "task-needs-rev",
+                    target_task_id: Some("task-needs-rev"),
+                    requires_engineering_review: true,
+                    review_tier: tier,
+                    dispatch_review_policy: DispatchReviewPolicy::RequiredOnEngineeringDelivery,
+                    delivery_outcome: Some(DeliveryOutcome::VerifiedDelivered),
+                    has_code_or_file_changes: true,
+                    has_live_children_or_delegations: false,
+                    current_delivery_version: 1,
+                    rejected_rounds: 0,
+                    latest_receipt: None,
+                    delegated_children: DelegatedChildrenAcceptanceFact::NotApplicable,
+                });
+            assert!(matches!(
+                denied,
+                EngineeringDeliveryAcceptanceVerdict::Deny {
+                    kind: EngineeringAcceptanceFailureKind::MissingReceipt,
+                    ..
+                }
+            ));
+        }
+
+        // 4) Journal verification extraction: edit -> verify -> checkpoint preserves proof;
+        //    subsequent edit invalidates earlier verification proof.
+        use serde_json::json;
+        use std::collections::BTreeMap;
+        let mk_ev = |seq: u64, kind: &str, pairs: Vec<(&str, serde_json::Value)>| JournalEntry {
+            seq,
+            ts: "2026-12-17T00:00:00Z".into(),
+            kind: kind.into(),
+            data: pairs
+                .into_iter()
+                .map(|(k, v)| (k.to_string(), v))
+                .collect::<BTreeMap<_, _>>(),
+        };
+        let verified_then_ckpt = vec![
+            mk_ev(
+                1,
+                "tool.result",
+                vec![("callId", json!("c1")), ("name", json!("edit_file")), ("ok", json!(true))],
+            ),
+            mk_ev(
+                2,
+                "tool.call",
+                vec![
+                    ("callId", json!("c2")),
+                    ("name", json!("exec_command")),
+                    ("arguments", json!({"command": "cargo check && cargo test -p ha-operators"})),
+                ],
+            ),
+            mk_ev(
+                3,
+                "tool.result",
+                vec![("callId", json!("c2")), ("name", json!("exec_command")), ("ok", json!(true))],
+            ),
+            mk_ev(
+                4,
+                "checkpoint",
+                vec![("compressed", json!({"fileChanges": [{"path": "crates/a.rs"}]}))],
+            ),
+        ];
+        let ext_ok = extract_latest_verification_from_events(&verified_then_ckpt);
+        assert!(matches!(ext_ok, Some((true, ref s)) if s.contains("cargo check")), "{ext_ok:?}");
+
+        let edited_after_verify = vec![
+            verified_then_ckpt[1].clone(),
+            verified_then_ckpt[2].clone(),
+            mk_ev(
+                5,
+                "tool.result",
+                vec![("callId", json!("c3")), ("name", json!("write_file")), ("ok", json!(true))],
+            ),
+        ];
+        assert_eq!(extract_latest_verification_from_events(&edited_after_verify), None);
     }
 }

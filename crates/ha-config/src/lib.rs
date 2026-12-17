@@ -520,7 +520,7 @@ model = "claude-sonnet-4-6"
             ..Default::default()
         }));
         let provider = cfg.provider_pool.get("legacy").unwrap();
-        assert_eq!(provider.first_response_timeout_ms, 60_000);
+        assert_eq!(provider.first_response_timeout_ms, 90_000);
         assert_eq!(provider.timeout_ms, None);
 
         let _ = fs::remove_dir_all(&dir);

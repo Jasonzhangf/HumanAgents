@@ -496,7 +496,7 @@ pub struct ModelEndpointConfig {
 }
 
 fn default_first_response_timeout_ms() -> u64 {
-    60_000
+    90_000
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]

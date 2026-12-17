@@ -69,6 +69,9 @@ pub struct InboxNotices {
     pub comm_seq: u64,
     #[serde(default)]
     pub queued: BTreeMap<String, String>,
+    /// Queued inbox item IDs presented to the model in the active turn; auto-claimed on model confirm.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub presented_queued_ids: Vec<String>,
     /// Generated notices preceding the first assistant message belong to the
     /// live suffix too, even if a refreshed prompt changes the prefix length.
     #[serde(default)]

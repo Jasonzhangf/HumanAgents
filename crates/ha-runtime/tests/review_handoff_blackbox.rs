@@ -1443,3 +1443,365 @@ async fn scheduled_reopened_turn_does_not_leak_prior_turn_model_text_or_stale_ou
         "leaked stale output: {posted}"
     );
 }
+
+#[tokio::test]
+async fn l0_mechanical_exempt_and_l2_mandatory_full_acceptance_blackbox() {
+    use ha_operators::review_op::{
+        AcceptanceConsumer, EngineeringAcceptanceFailureKind, EngineeringDeliveryAcceptanceVerdict,
+    };
+    use ha_types::DeliveryOutcome;
+
+    struct TestRoot(std::path::PathBuf);
+    impl Drop for TestRoot {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(&self.0);
+        }
+    }
+    let root = TestRoot(std::env::temp_dir().join(format!(
+        "ha-review-tier-blackbox-{}",
+        uuid::Uuid::new_v4().simple()
+    )));
+    std::fs::create_dir_all(&root.0).unwrap();
+    let rt = KernelRuntime::new(
+        resolve_kernel_config(Some(ConfigOverrides {
+            data_root: Some(root.0.clone()),
+            provider: Some("fake".into()),
+            ..Default::default()
+        })),
+        false,
+    );
+    let ws = rt.create_workspace_with_machine("tier-bb", &root.0.display().to_string(), None, None);
+    let proj_id = ws.projects[0].id.clone();
+    let explicit = ha_types::default_explicit_agent_for_project(&proj_id);
+    let implicit = ha_types::default_implicit_agent_for_project(&proj_id);
+
+    // Helper to create an engineering task with checkpoint fileChanges + optional tool verification events.
+    let create_eng_task = |title: &str, files: Vec<&str>, verified: bool| -> String {
+        let task = rt
+            .create_task(
+                TaskCreateInput {
+                    title: title.into(),
+                    directive: title.into(),
+                    project_id: Some(proj_id.clone()),
+                    creator_id: Some(explicit.clone()),
+                    agent_key: Some(implicit.clone()),
+                    initial_owner: Some(implicit.clone()),
+                    task_kind: Some(TaskKind::Coding),
+                    ..Default::default()
+                },
+                false,
+                CreateTrustLevel::Internal,
+            )
+            .unwrap()
+            .snapshot;
+        let jp = rt.store.journal_path(&task.task_id);
+        rt.store
+            .append(
+                &jp,
+                "task.started",
+                BTreeMap::from([("owner".into(), json!(implicit))]),
+            )
+            .unwrap();
+        rt.store
+            .append(
+                &jp,
+                "tool.result",
+                BTreeMap::from([
+                    ("callId".into(), json!("c-edit")),
+                    ("name".into(), json!("edit_file")),
+                    ("ok".into(), json!(true)),
+                ]),
+            )
+            .unwrap();
+        if verified {
+            rt.store
+                .append(
+                    &jp,
+                    "tool.call",
+                    BTreeMap::from([
+                        ("callId".into(), json!("c-verify")),
+                        ("name".into(), json!("exec_command")),
+                        ("arguments".into(), json!({ "command": "cargo test -p ha-runtime" })),
+                    ]),
+                )
+                .unwrap();
+            rt.store
+                .append(
+                    &jp,
+                    "tool.result",
+                    BTreeMap::from([
+                        ("callId".into(), json!("c-verify")),
+                        ("name".into(), json!("exec_command")),
+                        ("ok".into(), json!(true)),
+                    ]),
+                )
+                .unwrap();
+        }
+        let fc_json: Vec<Value> = files
+            .into_iter()
+            .map(|p| json!({ "path": p, "added": 5, "removed": 1 }))
+            .collect();
+        rt.store
+            .append(
+                &jp,
+                "checkpoint",
+                BTreeMap::from([
+                    ("checkpointId".into(), json!(format!("ckpt-{}", task.task_id))),
+                    ("outcome".into(), json!("succeeded")),
+                    ("summary".into(), json!("done")),
+                    ("compressed".into(), json!({ "summary": "done", "fileChanges": fc_json })),
+                ]),
+            )
+            .unwrap();
+        rt.store
+            .append(
+                &jp,
+                "task.updated",
+                BTreeMap::from([
+                    ("deliveryVersion".into(), json!(1)),
+                    ("deliveryOutcome".into(), json!("verified_delivered")),
+                ]),
+            )
+            .unwrap();
+        task.task_id
+    };
+
+    // Case 1: L0 <= 3 non-high-risk code files WITH passing compound test -> Allow without ReviewReceipt.
+    let l0_code_tid = create_eng_task("L0 verified fix", vec!["crates/ha-runtime/src/inbox.rs"], true);
+    // Case 2: L0 <= 3 docs-only files WITHOUT shell test -> Allow without ReviewReceipt.
+    let l0_docs_tid = create_eng_task("L0 docs tweak", vec!["docs/guide.md"], false);
+    // Case 3: L1 unverified code -> Denied (MissingReceipt).
+    let l1_unverified_tid = create_eng_task("L1 unverified fix", vec!["crates/ha-runtime/src/inbox.rs"], false);
+    // Case 4: L2 high-risk surface (subjects/ or *_table.rs) EVEN WITH passing test -> Denied (MissingReceipt).
+    let l2_chip_tid = create_eng_task(
+        "L2 chip fix",
+        vec!["crates/ha-operators/src/subjects/s5_turn_verification.rs"],
+        true,
+    );
+
+    let rt_rehydrated = KernelRuntime::new(
+        resolve_kernel_config(Some(ConfigOverrides {
+            data_root: Some(root.0.clone()),
+            provider: Some("fake".into()),
+            ..Default::default()
+        })),
+        false,
+    );
+
+    let l0_code_verdict = rt_rehydrated.evaluate_task_delivery_acceptance(
+        &l0_code_tid,
+        AcceptanceConsumer::TaskCloseSucceeded,
+        Some(DeliveryOutcome::VerifiedDelivered),
+    );
+    assert!(l0_code_verdict.is_allowed(), "L0 verified code must pass: {l0_code_verdict:?}");
+
+    let l0_docs_verdict = rt_rehydrated.evaluate_task_delivery_acceptance(
+        &l0_docs_tid,
+        AcceptanceConsumer::TaskCloseSucceeded,
+        Some(DeliveryOutcome::VerifiedDelivered),
+    );
+    assert!(l0_docs_verdict.is_allowed(), "L0 docs-only must pass: {l0_docs_verdict:?}");
+
+    let l1_unverified_verdict = rt_rehydrated.evaluate_task_delivery_acceptance(
+        &l1_unverified_tid,
+        AcceptanceConsumer::TaskCloseSucceeded,
+        Some(DeliveryOutcome::VerifiedDelivered),
+    );
+    assert!(
+        matches!(
+            l1_unverified_verdict,
+            EngineeringDeliveryAcceptanceVerdict::Deny {
+                kind: EngineeringAcceptanceFailureKind::MissingReceipt,
+                ..
+            }
+        ),
+        "L1 unverified code must require review: {l1_unverified_verdict:?}"
+    );
+
+    let l2_verdict = rt_rehydrated.evaluate_task_delivery_acceptance(
+        &l2_chip_tid,
+        AcceptanceConsumer::TaskCloseSucceeded,
+        Some(DeliveryOutcome::VerifiedDelivered),
+    );
+    assert!(
+        matches!(
+            l2_verdict,
+            EngineeringDeliveryAcceptanceVerdict::Deny {
+                kind: EngineeringAcceptanceFailureKind::MissingReceipt,
+                ..
+            }
+        ),
+        "L2 high-risk chip must require ReviewReceipt: {l2_verdict:?}"
+    );
+}
+
+#[tokio::test]
+async fn kernel_auto_claims_and_completes_inbox_items_without_manual_calls() {
+    use ha_runtime::inbox::InboxEnqueueInput;
+    use ha_types::{InboxCategory, InboxPriority};
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    use tokio::net::TcpListener;
+
+    struct TestRoot(std::path::PathBuf);
+    impl Drop for TestRoot {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(&self.0);
+        }
+    }
+    let root = TestRoot(std::env::temp_dir().join(format!(
+        "ha-inbox-auto-blackbox-{}",
+        uuid::Uuid::new_v4().simple()
+    )));
+    std::fs::create_dir_all(&root.0).unwrap();
+
+    // Minimal mock OpenAI Responses HTTP server so the real `run_stream_loop` runs
+    // `append_inbox_notices` -> `confirm_inbox_notices` -> `finalize_turn`.
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let base_url = format!("http://{}", listener.local_addr().unwrap());
+    let saw_inline_inbox = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let saw_inline_inbox_srv = saw_inline_inbox.clone();
+    let server = tokio::spawn(async move {
+        while let Ok((mut socket, _)) = listener.accept().await {
+            let saw_inline_inbox_srv = saw_inline_inbox_srv.clone();
+            tokio::spawn(async move {
+                let mut buf = Vec::new();
+                let mut tmp = [0u8; 8192];
+                let mut header_end = None;
+                let mut content_len = 0usize;
+                loop {
+                    let Ok(n) = socket.read(&mut tmp).await else { return };
+                    if n == 0 { return; }
+                    buf.extend_from_slice(&tmp[..n]);
+                    if header_end.is_none() {
+                        if let Some(pos) = buf.windows(4).position(|w| w == b"\r\n\r\n") {
+                            let headers = String::from_utf8_lossy(&buf[..pos]);
+                            for line in headers.lines() {
+                                if let Some((k, v)) = line.split_once(':') {
+                                    if k.eq_ignore_ascii_case("content-length") {
+                                        content_len = v.trim().parse().unwrap_or(0);
+                                    }
+                                }
+                            }
+                            header_end = Some(pos + 4);
+                        }
+                    }
+                    if header_end.is_some_and(|end| buf.len() >= end + content_len) {
+                        break;
+                    }
+                }
+                let req_text = String::from_utf8_lossy(&buf);
+                if req_text.contains("Auto claim & complete item") {
+                    saw_inline_inbox_srv.store(true, std::sync::atomic::Ordering::SeqCst);
+                }
+                let item = json!({
+                    "type": "response.output_item.done",
+                    "item": {
+                        "type": "function_call",
+                        "call_id": "call_close_1",
+                        "name": "task.close",
+                        "arguments": serde_json::to_string(&json!({
+                            "taskId": "",
+                            "outcome": "succeeded",
+                            "summary": "已收到内联待办并完成确认。",
+                            "userReply": "已收到内联待办并完成确认。"
+                        })).unwrap()
+                    }
+                });
+                let completed = json!({
+                    "type": "response.completed",
+                    "response": {
+                        "id": "resp_inbox_auto_1",
+                        "status": "completed",
+                        "usage": { "input_tokens": 10, "output_tokens": 10, "total_tokens": 20 }
+                    }
+                });
+                let sse = format!(
+                    "event: response.output_item.done\ndata: {item}\n\nevent: response.completed\ndata: {completed}\n\n"
+                );
+                let resp = format!(
+                    "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+                    sse.len(),
+                    sse
+                );
+                let _ = socket.write_all(resp.as_bytes()).await;
+                let _ = socket.shutdown().await;
+            });
+        }
+    });
+
+    let rt = KernelRuntime::new(
+        resolve_kernel_config(Some(ConfigOverrides {
+            data_root: Some(root.0.clone()),
+            provider: Some("rcc".into()),
+            rcc_base_url: Some(base_url),
+            model: Some("gpt-inbox-auto-test".into()),
+            ..Default::default()
+        })),
+        false,
+    );
+    let ws = rt.create_workspace_with_machine("inbox-auto", &root.0.display().to_string(), None, None);
+    let proj_id = ws.projects[0].id.clone();
+    let explicit = ha_types::default_explicit_agent_for_project(&proj_id);
+
+    let (enqueued_item, created_new) = rt
+        .enqueue_inbox_item(InboxEnqueueInput {
+            target_agent_key: explicit.clone(),
+            project_id: Some(proj_id.clone()),
+            category: InboxCategory::Task,
+            priority: InboxPriority::P1,
+            title: "Auto claim & complete item".into(),
+            summary: "Kernel should present, claim, and complete this automatically.".into(),
+            source: "test_auto_inbox".into(),
+            dedupe_key: Some("auto-claim-1".into()),
+            ref_task_id: None,
+            ref_ticket_id: None,
+        })
+        .unwrap();
+    assert!(created_new);
+
+    let task = rt
+        .create_task(
+            TaskCreateInput {
+                title: "Explicit turn consumes inbox".into(),
+                directive: "总结当前待办".into(),
+                project_id: Some(proj_id),
+                creator_id: Some("user".into()),
+                agent_key: Some(explicit.clone()),
+                initial_owner: Some(explicit.clone()),
+                task_kind: Some(TaskKind::Simple),
+                ..Default::default()
+            },
+            false,
+            CreateTrustLevel::Internal,
+        )
+        .unwrap()
+        .snapshot;
+    rt.enqueue(&task.task_id).unwrap();
+
+    tokio::time::timeout(Duration::from_secs(10), async {
+        loop {
+            let active = rt.list_inbox_items(Some(&explicit), None, false);
+            let done_present = rt
+                .list_inbox_items(Some(&explicit), None, true)
+                .into_iter()
+                .any(|it| {
+                    it.id == enqueued_item.id && it.status == ha_types::InboxItemStatus::Done
+                });
+            let snap = rt.store.rebuild_task_snapshot(&task.task_id);
+            if active.is_empty()
+                && done_present
+                && snap.is_some_and(|s| s.status == TaskStatus::Succeeded || s.status == TaskStatus::ReadyForReview)
+            {
+                break;
+            }
+            tokio::task::yield_now().await;
+        }
+    })
+    .await
+    .expect("kernel must auto-claim and auto-complete queued inbox item without manual calls");
+    server.abort();
+    assert!(
+        saw_inline_inbox.load(std::sync::atomic::Ordering::SeqCst),
+        "model request must receive inlined <unread-inbox> summary"
+    );
+}

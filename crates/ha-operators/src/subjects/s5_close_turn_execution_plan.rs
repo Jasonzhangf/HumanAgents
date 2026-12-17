@@ -813,6 +813,9 @@ pub struct DelegatedOutcomeNoticeContext<'a> {
     pub detail: &'a str,
     pub current_delivery_version: Option<u64>,
     pub receipt: Option<&'a ReviewReceipt>,
+    pub changed_files: &'a [String],
+    pub latest_verification: Option<&'a str>,
+    pub review_tier_label: Option<&'a str>,
 }
 
 pub fn evaluate_delegated_outcome_notice_kind(
@@ -839,10 +842,49 @@ fn adjudicate_delegated_outcome_notice_kind(
     Ok(evaluate_delegated_outcome_notice_kind(req))
 }
 
+fn format_inline_child_telemetry(ctx: &DelegatedOutcomeNoticeContext<'_>) -> String {
+    let mut sections = Vec::new();
+    if !ctx.changed_files.is_empty() {
+        let shown: Vec<&str> = ctx.changed_files.iter().take(15).map(String::as_str).collect();
+        let extra = ctx.changed_files.len().saturating_sub(shown.len());
+        let suffix = if extra > 0 {
+            format!("（另有 {} 个文件未展开）", extra)
+        } else {
+            String::new()
+        };
+        sections.push(format!(
+            "变更文件（共 {} 个）：{}{}",
+            ctx.changed_files.len(),
+            shown.join(", "),
+            suffix
+        ));
+    }
+    if let Some(ver) = ctx
+        .latest_verification
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+    {
+        sections.push(format!("最近验证回执：{}", ver));
+    }
+    if let Some(tier) = ctx
+        .review_tier_label
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+    {
+        sections.push(format!("建议审查分级：{}", tier));
+    }
+    if sections.is_empty() {
+        String::new()
+    } else {
+        format!("\n{}", sections.join("\n"))
+    }
+}
+
 fn format_delegated_outcome_notice(
     ctx: &DelegatedOutcomeNoticeContext<'_>,
     kind: DelegatedOutcomeNoticeKind,
 ) -> Result<String, String> {
+    let inline_meta = format_inline_child_telemetry(ctx);
     let text = match kind {
         DelegatedOutcomeNoticeKind::ReviewerReceiptJson => json!({
             "kind": "review_handoff",
@@ -857,16 +899,16 @@ fn format_delegated_outcome_notice(
             ctx.task_title, ctx.task_id, ctx.holder, ctx.status_label, ctx.detail
         ),
         DelegatedOutcomeNoticeKind::InternalLeaderChildReturn => format!(
-            "[子任务结果回报]\n子任务「{}」（{}，执行方 {}）已进入「{}」状态。\n交付结果：\n{}\n\n请核对以上结果并推进下一步拆解、独立审查，或通过 turn.end 将完整结果交回上游。",
-            ctx.task_title, ctx.task_id, ctx.holder, ctx.status_label, ctx.detail
+            "[子任务结果回报]\n子任务「{}」（{}，执行方 {}）已进入「{}」状态。\n交付结果：\n{}{}\n\n以上摘要、变更文件与验证回执已由内核内联，请直接决策下一步（如 L0 可直接收口、L1 等全部切片完再派 1 次汇总 Reviewer、L2 必派 Reviewer），无需重复调用 swarm.list / swarm.read / comm.inbox。",
+            ctx.task_title, ctx.task_id, ctx.holder, ctx.status_label, ctx.detail, inline_meta
         ),
         DelegatedOutcomeNoticeKind::UserFacingChildCloseout => format!(
-            "[派发任务结果通知 · 必须向用户交代]\n子任务「{}」（{}，执行方 {}）已进入「{}」状态。\n执行方完整交付结果：\n{}\n\n请立即核对以上结果并推进父任务收口：\n1. 若已可向用户交付，请直接调用当前主会话的 `task.close(taskId=\"\", outcome=\"succeeded\", summary=\"一句简短总结\", userReply=\"...\")` 一次性关闭主会话（框架会自动级联关闭已交付下级任务；严禁把 `userReply` 传给子任务 ID）；\n2. `userReply` 将与终结 checkpoint 同步生成唯一一张结构化 Summary 卡片，必须直接呈现最终结论/核心产物或报告路径、验证证据与待定决策，按【结论摘要】【执行来龙去脉】【核心结果与证据】【遗留问题与下一步】写全，严禁只回「已在上一条回复交付」等空话。\n3. 若子任务失败/受阻/停止，请决定重试改派或向用户清晰说明原因与下一步。",
-            ctx.task_title, ctx.task_id, ctx.holder, ctx.status_label, ctx.detail
+            "[派发任务结果通知 · 必须向用户交代]\n子任务「{}」（{}，执行方 {}）已进入「{}」状态。\n执行方完整交付结果：\n{}{}\n\n请立即核对以上结果并推进父任务收口：\n1. 若已可向用户交付，请直接调用当前主会话的 `task.close(taskId=\"\", outcome=\"succeeded\", summary=\"一句简短总结\", userReply=\"...\")` 一次性关闭主会话（框架会自动级联关闭已交付下级任务；严禁把 `userReply` 传给子任务 ID）；\n2. `userReply` 将与终结 checkpoint 同步生成唯一一张结构化 Summary 卡片，必须直接呈现最终结论/核心产物或报告路径、验证证据与待定决策，按【结论摘要】【执行来龙去脉】【核心结果与证据】【遗留问题与下一步】写全，严禁只回「已在上一条回复交付」等空话。\n3. 若子任务失败/受阻/停止，请决定重试改派或向用户清晰说明原因与下一步。",
+            ctx.task_title, ctx.task_id, ctx.holder, ctx.status_label, ctx.detail, inline_meta
         ),
         DelegatedOutcomeNoticeKind::UserFacingDetachedCloseout => format!(
-            "[派发任务结果通知 · 必须向用户交代]\n你派发的并行任务「{}」（{}，执行方 {}）已进入「{}」状态。\n执行方完整交付结果：\n{}\n\n请向用户汇报结论并按需收口：\n1. 若已可向用户交付，请直接调用当前主会话的 `task.close(taskId=\"\", outcome=\"succeeded\", summary=\"一句简短总结\", userReply=\"...\")` 一次性完成本轮交付（框架会自动级联收口已交付的派生任务；严禁把 `userReply` 传给子任务 ID）；\n2. `userReply` 将与终结 checkpoint 同步生成唯一一张结构化 Summary 卡片，必须直接呈现最终结论/核心产物或报告路径、验证证据与待定决策，按【结论摘要】【执行来龙去脉】【核心结果与证据】【遗留问题与下一步】写全，严禁只回「已在上一条回复交付」等空话。\n3. 若任务失败/受阻/停止，请决定重试改派或向用户清晰说明原因与下一步。",
-            ctx.task_title, ctx.task_id, ctx.holder, ctx.status_label, ctx.detail
+            "[派发任务结果通知 · 必须向用户交代]\n你派发的并行任务「{}」（{}，执行方 {}）已进入「{}」状态。\n执行方完整交付结果：\n{}{}\n\n请向用户汇报结论并按需收口：\n1. 若已可向用户交付，请直接调用当前主会话的 `task.close(taskId=\"\", outcome=\"succeeded\", summary=\"一句简短总结\", userReply=\"...\")` 一次性完成本轮交付（框架会自动级联收口已交付的派生任务；严禁把 `userReply` 传给子任务 ID）；\n2. `userReply` 将与终结 checkpoint 同步生成唯一一张结构化 Summary 卡片，必须直接呈现最终结论/核心产物或报告路径、验证证据与待定决策，按【结论摘要】【执行来龙去脉】【核心结果与证据】【遗留问题与下一步】写全，严禁只回「已在上一条回复交付」等空话。\n3. 若任务失败/受阻/停止，请决定重试改派或向用户清晰说明原因与下一步。",
+            ctx.task_title, ctx.task_id, ctx.holder, ctx.status_label, ctx.detail, inline_meta
         ),
     };
     Ok(text)
@@ -1126,6 +1168,7 @@ mod tests {
 
     #[test]
     fn delegated_outcome_notice_table_and_chip_cover_all_16_combinations() {
+        let changed_files = vec!["crates/ha-runtime/src/inbox.rs".to_string()];
         let ctx = DelegatedOutcomeNoticeContext {
             task_id: "t-child",
             task_title: "子任务",
@@ -1134,6 +1177,9 @@ mod tests {
             detail: "调研正文",
             current_delivery_version: Some(1),
             receipt: None,
+            changed_files: &changed_files,
+            latest_verification: Some("通过: cargo test -p ha-runtime"),
+            review_tier_label: Some("L0 机械可证免独立审"),
         };
         for is_reviewer in [false, true] {
             for has_current_receipt in [false, true] {
@@ -1170,6 +1216,10 @@ mod tests {
                             .expect("notice plan");
                         if kind == DelegatedOutcomeNoticeKind::InternalLeaderChildReturn {
                             assert!(text.contains("[子任务结果回报]"));
+                            assert!(text.contains("变更文件（共 1 个）：crates/ha-runtime/src/inbox.rs"));
+                            assert!(text.contains("最近验证回执：通过: cargo test -p ha-runtime"));
+                            assert!(text.contains("建议审查分级：L0 机械可证免独立审"));
+                            assert!(text.contains("无需重复调用 swarm.list / swarm.read / comm.inbox"));
                             assert!(!text.contains("必须向用户交代"));
                             assert!(!text.contains("task.close"));
                             assert!(!text.contains("userReply"));

@@ -654,15 +654,15 @@ pub const OPERATION_CONTRACT_TABLE: &[OpContractRow] = &[
         "Switch a non-running task's providerId / model.",
         &[req("taskId", Str, "Target taskId."), opt("providerId", Str, "New providerId."), opt("model", Str, "New model."), opt("reason", Str, "Reason."), opt("resume", Bool, "Resume immediately.")]),
 
-    // 3. Read inbox details on demand. Claim and completion remain explicit operations.
+    // 3. Read inbox details on demand. Inbox claim/complete are kernel-automated and compat-only.
     kr_ro("inbox.list", R::ORCH.or(R::MEMORY), perm("all_agents", "readonly_query", SRC),
         "Read priority inbox details and item IDs on demand. Listing does not claim or complete items.",
         &[opt("category", StrEnum(&["resource", "approval", "task", "memory", "watchdog"]), ""), opt("includeDone", Bool, "")]),
-    kr_mut("inbox.claim", R::ORCH.or(R::MEMORY), perm("explicit", "inbox_fsm_claim", "crates/ha-operators/src/fsm/inbox_fsm_op.rs:20"),
-        "Claim selected priority inbox items by IDs from inbox.list.",
+    kr_mut_compat("inbox.claim", R::ORCH.or(R::MEMORY), perm("explicit", "inbox_fsm_claim", "crates/ha-operators/src/fsm/inbox_fsm_op.rs:20"),
+        "Compat: kernel auto-claims presented queued inbox items.",
         &[req("ids", StrArray, "")]),
-    kr_mut("inbox.complete", R::ORCH.or(R::MEMORY), perm("explicit", "inbox_fsm_complete", "crates/ha-operators/src/fsm/inbox_fsm_op.rs:20"),
-        "Complete handled priority items by ID, or dismiss them explicitly.",
+    kr_mut_compat("inbox.complete", R::ORCH.or(R::MEMORY), perm("explicit", "inbox_fsm_complete", "crates/ha-operators/src/fsm/inbox_fsm_op.rs:20"),
+        "Compat: kernel auto-completes handled inbox items on turn settle.",
         &[req("ids", StrArray, ""), opt("dismiss", Bool, "")]),
     kr_ro_compat("session.list", R::MGR_PATROL.or(R::MEMORY).or(R::AUDITOR), perm("all_agents", "readonly_query", SRC),
         "Compat: swarm.list(includeHistory=true).",

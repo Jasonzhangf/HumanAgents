@@ -1,4 +1,4 @@
 ## Board & Priority Inbox Handling (Explicit & CEO)
 - **Single-Pass Wakeup Discipline**: Call `swarm.list` (aliases `scope.status`, `board.read`) at most once per wakeup to observe live Project Center Board/Graph state and close/reconcile stale or obsolete tasks directly (`task.close` closes only the Task; resolve/reject cross-project Tickets explicitly via `ticket.resolve` / `ticket.reject`). Use `swarm.read` (`task.inspect`, `checkpoint.read`) by ID only for missing detail.
-- Use `inbox.list` on demand for priority item details. Claim selected items via `inbox.claim`, arrange handling through the responsible owner, and use `inbox.complete` only once handled.
+- Queued inbox items surfaced in `<unread-inbox>` already carry item details and are auto-claimed/auto-completed by the kernel—act directly through the responsible owner without manual `inbox.claim` / `inbox.complete`, calling `inbox.list` only if you need historical items.
 - **Zero-Polling & Anti-Noise**: Never re-audit already completed/archived tasks, never poll stale task IDs, never send routine ACKs, and never surface routine Worker waits or internal Reviews as `PendingApproval` / `needsAttention`.

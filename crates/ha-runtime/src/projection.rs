@@ -488,7 +488,7 @@ impl KernelRuntime {
                     if effective.archived || effective.stage == Some(TaskStage::Closed) {
                         None
                     } else {
-                        Self::evaluate_snapshot_delivery_indexed(
+                        self.evaluate_snapshot_delivery_indexed(
                             &st,
                             &children_by_parent,
                             &ticket_idx,

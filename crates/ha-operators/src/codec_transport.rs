@@ -152,7 +152,7 @@ pub(crate) async fn send_http_request(
     body_bytes: Vec<u8>,
     protocol_label: &str,
 ) -> Result<reqwest::Response, RetryError> {
-    let header_timeout = Duration::from_millis(req.endpoint.timeout_ms.unwrap_or(120_000));
+    let header_timeout = Duration::from_millis(req.endpoint.timeout_ms.unwrap_or(150_000));
     let mut builder = client.post(url);
     for (hk, hv) in headers {
         builder = builder.header(hk, hv);

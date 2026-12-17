@@ -484,6 +484,38 @@ impl DeliveryOutcome {
     }
 }
 
+/// Three-tier risk-based review policy level decided via `REVIEW_TIER_POLICY_TABLE`:
+/// - `L0MechanicalExempt`: `<= 3` files, no high-risk chip/table/store/security/protocol surfaces,
+///   and either docs/minor config only or mechanically verified via compile + test pass receipt.
+/// - `L1ConsolidatedRoot`: routine multi-file feature/fix -> single consolidated Reviewer at root closeout.
+/// - `L2MandatoryFull`: high-risk surfaces -> mandatory full standalone Reviewer + `ReviewReceipt`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ReviewTier {
+    L0MechanicalExempt,
+    #[default]
+    L1ConsolidatedRoot,
+    L2MandatoryFull,
+}
+
+impl ReviewTier {
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::L0MechanicalExempt => "l0_mechanical_exempt",
+            Self::L1ConsolidatedRoot => "l1_consolidated_root",
+            Self::L2MandatoryFull => "l2_mandatory_full",
+        }
+    }
+
+    pub const fn label(self) -> &'static str {
+        match self {
+            Self::L0MechanicalExempt => "L0 机械可证免独立审",
+            Self::L1ConsolidatedRoot => "L1 根任务单次汇总审",
+            Self::L2MandatoryFull => "L2 高风险强制独审",
+        }
+    }
+}
+
 /// Runtime-minted, unforgeable receipt issued ONLY when an independent `reviewer`
 /// subagent finishes its turn with a verified standalone `.md` review report.
 /// Intra-project reviews bind directly to `(reviewer_task_id, reviewed_task_id, reviewed_delivery_version)`

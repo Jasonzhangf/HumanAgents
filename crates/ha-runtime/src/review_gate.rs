@@ -386,7 +386,84 @@ impl KernelRuntime {
         self.evaluate_snapshot_delivery(&task, consumer, delivery_outcome, false)
     }
 
+    pub(crate) fn compute_task_review_tier_in_state(
+        &self,
+        children_by_parent: &HashMap<&str, Vec<&TaskSnapshot>>,
+        task: &TaskSnapshot,
+    ) -> ha_operators::review_op::ReviewTier {
+        use ha_operators::review_op::{
+            classify_review_tier_from_paths, collect_task_changed_paths_pure,
+            extract_latest_verification_from_events, path_is_docs_or_minor_config,
+            path_is_high_risk_review_surface, ReviewTier,
+        };
+        let mut descendants: Vec<&TaskSnapshot> = Vec::new();
+        let mut visited: std::collections::HashSet<&str> =
+            std::collections::HashSet::from([task.task_id.as_str()]);
+        let mut queue: std::collections::VecDeque<&str> =
+            std::collections::VecDeque::from([task.task_id.as_str()]);
+        while let Some(cur) = queue.pop_front() {
+            if let Some(kids) = children_by_parent.get(cur) {
+                for &k in kids {
+                    if !k.archived
+                        && k.subagent_role != Some(ha_types::SubagentRole::Reviewer)
+                        && visited.insert(k.task_id.as_str())
+                    {
+                        descendants.push(k);
+                        queue.push_back(k.task_id.as_str());
+                    }
+                }
+            }
+        }
+        let mut changed_paths = collect_task_changed_paths_pure(task, descendants.iter().copied());
+        if changed_paths.is_empty()
+            && (task.delivery_version > 0 || descendants.iter().any(|d| d.delivery_version > 0))
+        {
+            let rebuilt_root = self
+                .store
+                .rebuild_task_snapshot(&task.task_id)
+                .unwrap_or_else(|| task.clone());
+            let rebuilt_desc: Vec<TaskSnapshot> = descendants
+                .iter()
+                .filter(|d| d.delivery_version > 0)
+                .filter_map(|d| self.store.rebuild_task_snapshot(&d.task_id))
+                .collect();
+            changed_paths = collect_task_changed_paths_pure(&rebuilt_root, rebuilt_desc.iter());
+        }
+        if changed_paths.is_empty() {
+            return ReviewTier::L1ConsolidatedRoot;
+        }
+        if changed_paths
+            .iter()
+            .any(|p| path_is_high_risk_review_surface(p))
+        {
+            return ReviewTier::L2MandatoryFull;
+        }
+        if changed_paths.len() > 3 {
+            return ReviewTier::L1ConsolidatedRoot;
+        }
+        if changed_paths
+            .iter()
+            .all(|p| path_is_docs_or_minor_config(p))
+        {
+            return ReviewTier::L0MechanicalExempt;
+        }
+        let mut has_pass = false;
+        let mut has_fail = false;
+        for snap in std::iter::once(task).chain(descendants.into_iter()) {
+            let events = self.store.replay(&self.store.journal_path(&snap.task_id));
+            match extract_latest_verification_from_events(&events) {
+                Some((true, _)) => has_pass = true,
+                Some((false, _)) => has_fail = true,
+                None => {}
+            }
+        }
+        let has_mechanical_verification = has_pass && !has_fail;
+        classify_review_tier_from_paths(&changed_paths, has_mechanical_verification)
+            .unwrap_or(ReviewTier::L1ConsolidatedRoot)
+    }
+
     pub(crate) fn evaluate_snapshot_delivery_indexed(
+        &self,
         st: &crate::RuntimeState,
         children_by_parent: &HashMap<&str, Vec<&TaskSnapshot>>,
         ticket_idx: &crate::tickets::TicketLedgerIndex,
@@ -472,7 +549,7 @@ impl KernelRuntime {
             let mut last_verified = None;
             let mut failed = None;
             for (child_snap, child_delivery_outcome) in &direct_eng_children {
-                match Self::evaluate_snapshot_delivery_indexed(
+                match self.evaluate_snapshot_delivery_indexed(
                     st,
                     children_by_parent,
                     ticket_idx,
@@ -516,6 +593,11 @@ impl KernelRuntime {
                 report_fact: probe_review_report_file(r.report_path.as_deref()),
                 receipt: r,
             });
+        let review_tier = if pending_edits {
+            ha_operators::review_op::ReviewTier::L1ConsolidatedRoot
+        } else {
+            self.compute_task_review_tier_in_state(children_by_parent, task)
+        };
         match assemble_task_review_acceptance_request_pure(
             task,
             consumer,
@@ -528,6 +610,7 @@ impl KernelRuntime {
             delegated_children,
             task_tkt_kind,
             latest_receipt,
+            review_tier,
         ) {
             Ok(req) => {
             use ha_operators::review_op::{EngineeringAcceptanceFailureKind, EngineeringDeliveryAcceptanceVerdict};
@@ -559,7 +642,7 @@ impl KernelRuntime {
                 children_by_parent.entry(pid).or_default().push(c);
             }
         }
-        Self::evaluate_snapshot_delivery_indexed(
+        self.evaluate_snapshot_delivery_indexed(
             &st,
             &children_by_parent,
             &ticket_idx,
@@ -664,6 +747,20 @@ impl KernelRuntime {
             }
         }
 
+        let review_tier = if remote_receipt {
+            ha_operators::review_op::ReviewTier::L2MandatoryFull
+        } else if let Some(linked) = local_linked_snap.as_ref() {
+            let st = self.read_state();
+            let mut children_by_parent: HashMap<&str, Vec<&TaskSnapshot>> = HashMap::new();
+            for c in st.tasks.values() {
+                if let Some(pid) = c.parent_task_id.as_deref().filter(|s| !s.is_empty()) {
+                    children_by_parent.entry(pid).or_default().push(c);
+                }
+            }
+            self.compute_task_review_tier_in_state(&children_by_parent, linked)
+        } else {
+            ha_operators::review_op::ReviewTier::L1ConsolidatedRoot
+        };
         let ctx = TicketAcceptancePlanContext {
             rec,
             remote_receipt_project_id: remote_receipt_project_id.as_deref(),
@@ -671,6 +768,7 @@ impl KernelRuntime {
             local_linked_has_live_kids,
             parent_confirmed_ticket_receipts: &parent_confirmed_ticket_receipts,
             preprobed_report_facts: &preprobed_report_facts,
+            review_tier,
         };
         let verdict = match s5_ticket_delivery_acceptance_plan().run(
             &ctx,

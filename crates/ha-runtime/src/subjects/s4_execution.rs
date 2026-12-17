@@ -340,6 +340,7 @@ fn collect_close_turn_delivery_facts(
     let ticket_idx = rt.load_ticket_ledger_index();
     let (
         requires_engineering_review,
+        review_tier,
         ticket_kind,
         has_code_or_file_changes,
         has_live_children_or_delegations,
@@ -410,7 +411,7 @@ fn collect_close_turn_delivery_facts(
             let mut last_verified = None;
             let mut failed = None;
             for (child_snap, child_delivery_outcome) in &direct_eng_children {
-                match KernelRuntime::evaluate_snapshot_delivery_indexed(
+                match rt.evaluate_snapshot_delivery_indexed(
                     &st,
                     &children_by_parent,
                     &ticket_idx,
@@ -453,8 +454,15 @@ fn collect_close_turn_delivery_facts(
             .filter(|_| !pending_edits)
             .cloned();
 
+        let review_tier = if pending_edits {
+            ha_operators::review_op::ReviewTier::L1ConsolidatedRoot
+        } else {
+            rt.compute_task_review_tier_in_state(&children_by_parent, target_snap)
+        };
+
         (
             scope != ReviewReceiptGateScope::Exempt,
+            review_tier,
             ticket_kind,
             has_code_or_file_changes,
             has_live_children_or_delegations,
@@ -470,6 +478,7 @@ fn collect_close_turn_delivery_facts(
 
     Ok(CloseTurnDeliveryFacts {
         requires_engineering_review,
+        review_tier,
         ticket_kind,
         has_code_or_file_changes,
         has_live_children_or_delegations,

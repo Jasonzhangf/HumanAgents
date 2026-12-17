@@ -31,7 +31,10 @@ pub fn compact_checkpoint(mut ckpt: CheckpointData) -> CheckpointData {
         comp.key_facts.shrink_to_fit();
         comp.artifacts.clear();
         comp.artifacts.shrink_to_fit();
-        comp.file_changes.clear();
+        comp.file_changes.truncate(32);
+        for fc in &mut comp.file_changes {
+            fc.diff = None;
+        }
         comp.file_changes.shrink_to_fit();
     }
     ckpt

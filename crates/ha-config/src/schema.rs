@@ -13,7 +13,7 @@ pub const DEFAULT_PROJECT_MAX_CONCURRENCY: usize = 8;
 pub const DEFAULT_MAX_SESSIONS_MB: u64 = 10240;
 pub const DEFAULT_HEADLESS_MAX_SESSIONS_MB: u64 = 1024;
 pub const DEFAULT_AUTO_ARCHIVE_AFTER_DAYS: u64 = 7;
-pub const DEFAULT_FIRST_RESPONSE_TIMEOUT_MS: u64 = 60_000;
+pub const DEFAULT_FIRST_RESPONSE_TIMEOUT_MS: u64 = 90_000;
 pub const DEFAULT_STOP_TIMEOUT_MS: u64 = 30_000;
 
 fn default_max_sessions_mb() -> u64 {
@@ -210,14 +210,14 @@ mod tests {
     use super::*;
 
     #[test]
-    fn provider_pool_entry_uses_authoritative_60s_default_and_preserves_explicit_values() {
-        assert_eq!(DEFAULT_FIRST_RESPONSE_TIMEOUT_MS, 60_000);
+    fn provider_pool_entry_uses_authoritative_90s_default_and_preserves_explicit_values() {
+        assert_eq!(DEFAULT_FIRST_RESPONSE_TIMEOUT_MS, 90_000);
 
         let defaulted: ProviderPoolEntry = serde_json::from_str(
             r#"{"id":"rcc-responses","kind":"http","enabled":true}"#,
         )
         .expect("omitted firstResponseTimeoutMs must deserialize using schema default");
-        assert_eq!(defaulted.first_response_timeout_ms, 60_000);
+        assert_eq!(defaulted.first_response_timeout_ms, 90_000);
 
         let disabled_timer: ProviderPoolEntry = serde_json::from_str(
             r#"{"id":"local-ollama","kind":"http","enabled":true,"firstResponseTimeoutMs":0}"#,

@@ -542,6 +542,7 @@ pub enum CloseTurnReportFileFact {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct CloseTurnDeliveryFacts {
     pub requires_engineering_review: bool,
+    pub review_tier: crate::ReviewTier,
     pub ticket_kind: Option<String>,
     pub has_code_or_file_changes: bool,
     pub has_live_children_or_delegations: bool,

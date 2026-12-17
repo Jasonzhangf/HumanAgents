@@ -105,7 +105,7 @@ impl KernelRuntime {
         let threshold_secs = std::env::var("HA_SUBAGENT_STALL_SECS")
             .ok()
             .and_then(|v| v.parse::<u64>().ok())
-            .unwrap_or(300)
+            .unwrap_or(420)
             .max(30);
         let rt = Arc::clone(self);
         tokio::spawn(async move {

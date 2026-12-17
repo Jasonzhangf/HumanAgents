@@ -362,7 +362,7 @@ mod tests {
             is_active_ceo_node: true,
         });
         for canonical in ["swarm.spawn", "swarm.send", "swarm.list", "swarm.read",
-                          "comm.inbox", "inbox.list", "inbox.claim", "inbox.complete"] {
+                          "comm.inbox", "inbox.list"] {
             assert!(
                 explicit_pol.tools.iter().any(|t| t.name == canonical),
                 "Explicit LLM schema must expose `{canonical}`"
@@ -372,6 +372,8 @@ mod tests {
             "task.create",
             "comm.send",
             "scope.status",
+            "inbox.claim",
+            "inbox.complete",
         ] {
             assert!(
                 !explicit_pol.tools.iter().any(|t| t.name == hidden),

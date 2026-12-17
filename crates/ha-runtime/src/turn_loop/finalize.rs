@@ -168,6 +168,19 @@ impl KernelRuntime {
             let _ = self.scan_completed_task_for_memory(task_id);
         }
         if let Some(snap) = final_snap_for_notify {
+            if snap.stage == Some(ha_types::TaskStage::Closed)
+                || matches!(
+                    snap.status,
+                    ha_types::TaskStatus::Succeeded | ha_types::TaskStatus::ReadyForReview
+                )
+            {
+                if let Err(err) = self.complete_inbox_items_claimed_by(&snap.task_id) {
+                    eprintln!(
+                        "[finalize] auto complete claimed inbox items failed task={}: {err}",
+                        snap.task_id
+                    );
+                }
+            }
             self.maybe_handoff_dead_upstream_audit_cleanup(&snap);
             self.dispatch_table_driven_outcome_notification(&snap);
         }
@@ -443,6 +456,26 @@ impl KernelRuntime {
                 } else {
                     None
                 };
+                let child_snap_ref = full_snap.as_ref().unwrap_or(snap);
+                let changed_files = ha_operators::review_op::collect_task_changed_paths_pure(
+                    child_snap_ref,
+                    std::iter::empty::<&TaskSnapshot>(),
+                );
+                let child_events = (!is_reviewer)
+                    .then(|| self.store.replay(&self.store.journal_path(&snap.task_id)));
+                let latest_verification_pair = child_events
+                    .as_deref()
+                    .and_then(ha_operators::review_op::extract_latest_verification_from_events);
+                let review_tier_label = if !is_reviewer && !changed_files.is_empty() {
+                    ha_operators::review_op::classify_review_tier_from_paths(
+                        &changed_files,
+                        latest_verification_pair.as_ref().is_some_and(|(ok, _)| *ok),
+                    )
+                    .ok()
+                    .map(|tier| tier.label())
+                } else {
+                    None
+                };
                 let notice_ctx = ha_operators::subjects::s5_close_turn_execution_plan::DelegatedOutcomeNoticeContext {
                     task_id: &snap.task_id,
                     task_title: &snap.title,
@@ -451,6 +484,9 @@ impl KernelRuntime {
                     detail,
                     current_delivery_version: current_receipt.as_ref().map(|(ver, _)| *ver),
                     receipt: current_receipt.as_ref().map(|(_, rec)| rec),
+                    changed_files: &changed_files,
+                    latest_verification: latest_verification_pair.as_ref().map(|(_, s)| s.as_str()),
+                    review_tier_label,
                 };
                 let notice = ha_operators::subjects::s5_close_turn_execution_plan::s5_delegated_outcome_notice_plan()
                     .run(

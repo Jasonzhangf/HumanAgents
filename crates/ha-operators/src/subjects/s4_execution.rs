@@ -1589,6 +1589,7 @@ fn evaluate_close_conservation(
         subject_label: &label,
         target_task_id: Some(target.task_id.as_str()),
         requires_engineering_review: facts.requires_engineering_review,
+        review_tier: facts.review_tier,
         dispatch_review_policy,
         delivery_outcome: effective_delivery_outcome,
         has_code_or_file_changes: facts.has_code_or_file_changes,
@@ -3066,6 +3067,7 @@ mod tests {
                 &CloseTurnContext {
                     delivery_facts: Some(ha_types::CloseTurnDeliveryFacts {
                         requires_engineering_review: true,
+                        review_tier: ha_types::ReviewTier::L1ConsolidatedRoot,
                         ticket_kind: None,
                         has_code_or_file_changes: true,
                         has_live_children_or_delegations: false,

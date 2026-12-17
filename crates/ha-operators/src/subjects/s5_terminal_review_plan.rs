@@ -28,7 +28,7 @@ use crate::review_op::{
     summarize_valid_review_round, AcceptanceConsumer, DelegatedChildrenAcceptanceFact,
     EngineeringAcceptanceFailureKind, EngineeringDeliveryAcceptanceVerdict,
     ReceiptVerificationFact, ReviewGateFacts, ReviewGateRequirement, ReviewReceiptGateScope,
-    ReviewReceiptGateScopeFacts, ReviewReportFileFact,
+    ReviewReceiptGateScopeFacts, ReviewReportFileFact, ReviewTier,
 };
 use crate::status_projection_op::{
     classify_task_status, classify_ticket_status, resolve_project_scoped_explicit_hub,
@@ -227,6 +227,7 @@ pub fn assemble_task_review_acceptance_request_pure(
     delegated_children: DelegatedChildrenAcceptanceFact,
     task_ticket_kind: Option<&str>,
     latest_receipt: Option<ReceiptVerificationFact>,
+    review_tier: ReviewTier,
 ) -> Result<ReviewAcceptanceRequest, EngineeringDeliveryAcceptanceVerdict> {
     let scope = evaluate_review_receipt_gate_scope(ReviewReceiptGateScopeFacts {
         requires_plan_and_review,
@@ -255,6 +256,7 @@ pub fn assemble_task_review_acceptance_request_pure(
         subject_label: format!("任务 `{}`", task.task_id),
         target_task_id: Some(task.task_id.clone()),
         requires_engineering_review: scope != ReviewReceiptGateScope::Exempt,
+        review_tier,
         dispatch_review_policy,
         delivery_outcome,
         has_code_or_file_changes,
@@ -600,6 +602,7 @@ pub struct TicketAcceptancePlanContext<'a> {
     pub local_linked_has_live_kids: bool,
     pub parent_confirmed_ticket_receipts: &'a [ReviewReceipt],
     pub preprobed_report_facts: &'a BTreeMap<String, ReviewReportFileFact>,
+    pub review_tier: ReviewTier,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -787,6 +790,7 @@ fn verify_ticket_authoritative_receipts(
             subject_label: label,
             target_task_id: target_tid.map(str::to_string),
             requires_engineering_review,
+            review_tier: ctx.review_tier,
             dispatch_review_policy,
             delivery_outcome: effective_outcome,
             has_code_or_file_changes: has_code_or_file_changes || remote_receipt,
@@ -1343,6 +1347,7 @@ mod tests {
             local_linked_has_live_kids: false,
             parent_confirmed_ticket_receipts: &[],
             preprobed_report_facts: &empty_facts,
+            review_tier: ReviewTier::L1ConsolidatedRoot,
         };
         let verdict_simple = s5_ticket_delivery_acceptance_plan()
             .run(
@@ -1367,6 +1372,7 @@ mod tests {
             local_linked_has_live_kids: false,
             parent_confirmed_ticket_receipts: &[],
             preprobed_report_facts: &empty_facts,
+            review_tier: ReviewTier::L1ConsolidatedRoot,
         };
         let verdict_coding = s5_ticket_delivery_acceptance_plan()
             .run(
