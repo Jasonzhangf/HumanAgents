@@ -30,15 +30,7 @@ use tokio::net::{TcpListener, TcpStream};
 use tokio::process::Command;
 use tokio::sync::{watch, Mutex};
 
-struct TempPromptFileGuard(Option<PathBuf>);
-
-impl Drop for TempPromptFileGuard {
-    fn drop(&mut self) {
-        if let Some(p) = self.0.take() {
-            let _ = std::fs::remove_file(p);
-        }
-    }
-}
+use crate::ext_cli_common::{spawn_stderr_collector, TempPathGuard};
 
 #[derive(Debug, Clone)]
 struct StepEntryAnchor {
@@ -778,20 +770,8 @@ impl KernelRuntime {
     ) -> Result<(PiTurnOutput, u64), KernelError> {
         let cwd = &request.cwd;
         let role = ConsoleAgentRole::from_agent_key(holder);
-        let effective_sandbox = self
-            .resolve_effective_permission_view(
-                snap.agent_key.as_deref().or(Some(holder)),
-                snap.project_id.as_deref(),
-                Some(cwd),
-                snap.subagent_role,
-                snap.is_design_member(),
-                &snap.write_scope,
-                &snap.approved_extra_paths,
-            )
-            .effective_sandbox;
-        let before_snapshot =
-            ha_operators::tool_ops::snapshot_workspace(cwd, &effective_sandbox)
-                .map_err(KernelError::Invalid)?;
+        let (effective_sandbox, before_snapshot) =
+            self.prepare_ext_cli_workspace_snapshot(snap, holder, cwd)?;
 
         let controller_ext_path = ensure_pi_step_controller_extension(&self.config.data_root)
             .map_err(KernelError::Invalid)?;
@@ -811,7 +791,7 @@ impl KernelRuntime {
         ha_types::atomic_write_str(&sys_file_path, &system_prompt_text).map_err(|e| {
             KernelError::Invalid(format!("写入 Pi 系统提示词临时文件失败：{e}"))
         })?;
-        let _sys_guard = TempPromptFileGuard(Some(sys_file_path.clone()));
+        let _sys_guard = TempPathGuard::file(sys_file_path.clone());
 
         if let Some(dir) = &request.session_dir {
             std::fs::create_dir_all(dir)
@@ -920,14 +900,7 @@ impl KernelRuntime {
             .stdout
             .take()
             .ok_or_else(|| KernelError::Invalid("Pi RPC stdout pipe 不可用".into()))?;
-        let stderr = child.stderr.take();
-        let stderr_handle = tokio::spawn(async move {
-            let mut buf = String::new();
-            if let Some(mut err_pipe) = stderr {
-                let _ = err_pipe.read_to_string(&mut buf).await;
-            }
-            buf
-        });
+        let stderr_handle = spawn_stderr_collector(child.stderr.take());
 
         let init_cmds = [
             json!({ "id": "ha-init-1", "type": "set_auto_compaction", "enabled": false }),

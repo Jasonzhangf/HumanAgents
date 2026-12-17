@@ -8,7 +8,7 @@
 
 import { apiClient } from '../api/client.js';
 
-export const POST_EFFECT_HANDLERS = Object.freeze({
+const POST_EFFECT_HANDLERS = Object.freeze({
   none: async () => {},
   refresh_all: async (ctx) => {
     if (typeof ctx?.refreshAll === 'function') await ctx.refreshAll();

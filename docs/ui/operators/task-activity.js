@@ -17,7 +17,7 @@ import {
 } from './op-table.js';
 
 
-export const STALL_SUSPECT_SECS = 300;
+const STALL_SUSPECT_SECS = 300;
 
 function parseTsMs(iso) {
   if (!iso) return NaN;
@@ -25,7 +25,7 @@ function parseTsMs(iso) {
   return Number.isFinite(ms) ? ms : NaN;
 }
 
-export function formatClockHHMM(iso) {
+function formatClockHHMM(iso) {
   const ms = parseTsMs(iso);
   if (!Number.isFinite(ms)) return '';
   const d = new Date(ms);
@@ -34,7 +34,7 @@ export function formatClockHHMM(iso) {
   return `${hh}:${mm}`;
 }
 
-export function formatIdleDuration(idleSecs) {
+function formatIdleDuration(idleSecs) {
   const sec = Math.max(0, Math.floor(Number(idleSecs || 0)));
   if (sec < 60) return `${sec}s`;
   const m = Math.floor(sec / 60);
@@ -131,15 +131,11 @@ export function resolveOwnTaskLastActivityAt(task) {
   return ownActivityIso(task);
 }
 
-export function resolveOwnTaskLastExecutionAt(task) {
-  return ownExecutionIso(task);
-}
-
 export function resolveTaskLastActivityAt(task, allTasks = []) {
   return resolveCallChainMaxIso(task, allTasks, ownActivityIso);
 }
 
-export function resolveTaskLastExecutionAt(task, allTasks = []) {
+function resolveTaskLastExecutionAt(task, allTasks = []) {
   return resolveCallChainMaxIso(task, allTasks, ownExecutionIso);
 }
 

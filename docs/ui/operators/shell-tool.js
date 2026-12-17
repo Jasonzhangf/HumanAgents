@@ -301,7 +301,7 @@ function parseSegmentIntoShellTool(tokens) {
   return { tool, subcommand, flags, args, displayName, argsPreview, displayCommand, chain: [] };
 }
 
-export function parseShellCommand(rawCmd) {
+function parseShellCommand(rawCmd) {
   const text = String(rawCmd || '').trim();
   if (!text) return null;
   const segments = splitShellSegments(stripHeredocBodies(text));
@@ -330,7 +330,7 @@ export function parseShellCommand(rawCmd) {
   return parsed;
 }
 
-export function shortenFilePath(rawPath) {
+function shortenFilePath(rawPath) {
   const p = String(rawPath || '').trim();
   if (!p) return '';
   const parts = p.split('/').filter(Boolean);

@@ -47,7 +47,7 @@ export function isMemoryBackgroundTask(t) {
   return /:memory$/i.test(String(t.agentKey || ''));
 }
 
-export function isAttentionTaskStatus(status) {
+function isAttentionTaskStatus(status) {
   return isTaskWaitingOrBlocked(status);
 }
 
@@ -223,7 +223,7 @@ export function selectAgentStatus(snap, agent) {
 }
 
 // @table:ui object=ExecutionPhase kind=execution_phase_meta module=ui
-export const EXECUTION_PHASE_META = Object.freeze({
+const EXECUTION_PHASE_META = Object.freeze({
   planning:  Object.freeze({ phase: 'planning',  label: '计划中',     icon: '✎', badgeClass: 'track-planning' }),
   auditing:  Object.freeze({ phase: 'auditing',  label: '深度审计中', icon: '◎', badgeClass: 'track-reviewing' }),
   reviewing: Object.freeze({ phase: 'reviewing', label: 'Review 中',  icon: '◎', badgeClass: 'track-reviewing' }),

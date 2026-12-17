@@ -364,7 +364,7 @@ export const UI_PROJECT_CENTER_PAGE_CONFIG_TABLE = Object.freeze({
   ]),
 });
 
-export function evaluateTraceSemantic(entry, coldOverride = null) {
+function evaluateTraceSemantic(entry, coldOverride = null) {
   const kindTable = coldOverride?.traceKindTable || UI_TRACE_KIND_SEMANTIC_TABLE;
   const d = entry?.data || {};
   const resolved = d.name
@@ -405,7 +405,7 @@ export function evaluateTraceSemantic(entry, coldOverride = null) {
   return { title: '运行记录', action: JSON.stringify(d) };
 }
 
-export function parseDocPathLineRange(rawDocPath = '') {
+function parseDocPathLineRange(rawDocPath = '') {
   const docPath = String(rawDocPath || '');
   const lineMatch = docPath.match(/(?::|#L)(\d+)(?:-(?:L)?(\d+))?$/);
   const hlStart = lineMatch ? Number(lineMatch[1]) : null;
@@ -425,7 +425,7 @@ export function parseDocPathLineRange(rawDocPath = '') {
 /**
  * Pure evaluator for `UiPanelOpenTransitionChip` (`openPanel` / `closePanel`).
  */
-export function evaluatePanelOpenPlan(hotInput = {}, coldOverride = null) {
+function evaluatePanelOpenPlan(hotInput = {}, coldOverride = null) {
   const policyTable = coldOverride?.panelPolicyTable || UI_INSPECTOR_PANEL_POLICY_TABLE;
   const pageCfg = coldOverride?.pageConfig || UI_PROJECT_CENTER_PAGE_CONFIG_TABLE;
   const kind = String(hotInput.kind || '');
@@ -533,7 +533,7 @@ export function evaluatePanelOpenPlan(hotInput = {}, coldOverride = null) {
   });
 }
 
-export function evaluatePanelClosePlan(hotInput = {}, coldOverride = null) {
+function evaluatePanelClosePlan(hotInput = {}, coldOverride = null) {
   const policyTable = coldOverride?.panelPolicyTable || UI_INSPECTOR_PANEL_POLICY_TABLE;
   const activePolicy = hotInput.activePanel ? policyTable[hotInput.activePanel] : null;
   if (activePolicy?.isMainTab && hotInput.sidePanelVisible) {
@@ -557,7 +557,7 @@ export function evaluatePanelClosePlan(hotInput = {}, coldOverride = null) {
 /**
  * Pure evaluator for `UiTicketsLedgerChip`.
  */
-export function evaluateTicketsLedgerPlan(hotInput = {}, coldOverride = null) {
+function evaluateTicketsLedgerPlan(hotInput = {}, coldOverride = null) {
   const cfg = coldOverride?.ticketConfig || UI_TICKET_LEDGER_CONFIG_TABLE;
   const kindLabels = coldOverride?.ticketKindLabels || UI_TICKET_KIND_LABEL_TABLE;
   const verdictBadges = coldOverride?.verdictBadges || UI_REVIEW_VERDICT_BADGE_TABLE;
@@ -650,7 +650,7 @@ export function evaluateTicketsLedgerPlan(hotInput = {}, coldOverride = null) {
   });
 }
 
-export function resolveBugSeverityCode(bug, severityCfg = UI_BUG_SEVERITY_RANK_TABLE) {
+function resolveBugSeverityCode(bug, severityCfg = UI_BUG_SEVERITY_RANK_TABLE) {
   const raw = String(bug?.severity || '').trim().toLowerCase();
   if (Object.prototype.hasOwnProperty.call(severityCfg.ranks, raw)) return raw;
   const upper = String(bug?.title || '').toUpperCase();
@@ -658,7 +658,7 @@ export function resolveBugSeverityCode(bug, severityCfg = UI_BUG_SEVERITY_RANK_T
   return matched || severityCfg.fallbackSeverity;
 }
 
-export function normalizeBugAutomationPayload(raw = {}, coldOverride = null) {
+function normalizeBugAutomationPayload(raw = {}, coldOverride = null) {
   const bounds = coldOverride?.automationBounds || UI_BUG_AUTOMATION_BOUNDS_TABLE;
   const parseClamped = (val, fallback, min, max) => {
     const parsed = Number.parseInt(String(val ?? ''), 10);
@@ -690,7 +690,7 @@ export function normalizeBugAutomationPayload(raw = {}, coldOverride = null) {
   });
 }
 
-export function formatAutoDispatchCountdownText({
+function formatAutoDispatchCountdownText({
   nextEligibleMs = 0,
   nowMs = Date.now(),
   inProgress = 0,
@@ -727,7 +727,7 @@ export function parseBugAutomationDetailToken(rawToken = '', fallbackProjectId =
 /**
  * Pure evaluator for `UiBugsLedgerChip`.
  */
-export function evaluateBugsLedgerPlan(hotInput = {}, coldOverride = null) {
+function evaluateBugsLedgerPlan(hotInput = {}, coldOverride = null) {
   const sevCfg = coldOverride?.severityTable || UI_BUG_SEVERITY_RANK_TABLE;
   const allLedgerBugs = Array.isArray(hotInput.allLedgerBugs) ? hotInput.allLedgerBugs : [];
   const allTasks = Array.isArray(hotInput.allTasks) ? hotInput.allTasks : [];
@@ -838,7 +838,7 @@ export function buildProjectCenterCacheKey({
   return `${activeNodeId || 'local'}::${projectId || 'global'}::${section || 'all'}::${rootTaskId || ''}::${viewerAgentKey || ''}`;
 }
 
-export function evaluateProjectCenterCacheDecision(hotInput = {}) {
+function evaluateProjectCenterCacheDecision(hotInput = {}) {
   const pid = hotInput.projectId || 'global';
   const sec = hotInput.section || 'all';
   const historyOffset = Number(hotInput.historyOffset || 0);
@@ -877,7 +877,7 @@ export function evaluateProjectCenterCacheDecision(hotInput = {}) {
   });
 }
 
-export function mergeHistoricalGoalsPage(curCenter, nextCenter) {
+function mergeHistoricalGoalsPage(curCenter, nextCenter) {
   const curHist = Array.isArray(curCenter?.overview?.historicalGoals) ? curCenter.overview.historicalGoals : [];
   const nextHist = Array.isArray(nextCenter?.overview?.historicalGoals) ? nextCenter.overview.historicalGoals : [];
   const seen = new Set(curHist.map((g) => g?.rootTaskId).filter(Boolean));
@@ -903,7 +903,7 @@ export function mergeHistoricalGoalsPage(curCenter, nextCenter) {
   };
 }
 
-export function mergeDoneBoardTasksPage(curCenter, nextCenter) {
+function mergeDoneBoardTasksPage(curCenter, nextCenter) {
   const curDone = Array.isArray(curCenter?.board?.columns?.done) ? curCenter.board.columns.done : [];
   const nextDone = Array.isArray(nextCenter?.board?.columns?.done) ? nextCenter.board.columns.done : [];
   const seen = new Set(curDone.map((t) => t?.taskId).filter(Boolean));
@@ -928,7 +928,7 @@ export function mergeDoneBoardTasksPage(curCenter, nextCenter) {
   };
 }
 
-export function evaluateCallchainGraphPlan({ targetTaskId = '', poolMap = new Map() } = {}) {
+function evaluateCallchainGraphPlan({ targetTaskId = '', poolMap = new Map() } = {}) {
   const cur = poolMap.get(targetTaskId);
   if (!cur) return Object.freeze({ found: false });
 
@@ -976,7 +976,7 @@ export function formatPatrolScheduleLabel(sched) {
   return mins >= 60 && mins % 60 === 0 ? `每 ${mins / 60} 小时` : `每 ${mins} 分钟`;
 }
 
-export function evaluatePatrolPanelPlan({
+function evaluatePatrolPanelPlan({
   proj = null,
   agent = null,
   globalProjects = [],
@@ -1021,7 +1021,7 @@ export function evaluatePatrolPanelPlan({
 }
 
 
-export function evaluateBugBatchSelectionState({ checkboxEntries = [], prevSelectedIds = [] } = {}) {
+function evaluateBugBatchSelectionState({ checkboxEntries = [], prevSelectedIds = [] } = {}) {
   const nextSet = new Set(Array.isArray(prevSelectedIds) ? prevSelectedIds : []);
   const entries = Array.isArray(checkboxEntries) ? checkboxEntries : [];
   const checkedIds = [];
@@ -1048,7 +1048,7 @@ export function evaluateBugBatchSelectionState({ checkboxEntries = [], prevSelec
   });
 }
 
-export function evaluateInboxPanelPlan({
+function evaluateInboxPanelPlan({
   agentKey = '',
   machine = '',
   globalProjects = [],
@@ -1089,7 +1089,7 @@ export function evaluateInboxPanelPlan({
   });
 }
 
-export function evaluateProjectScopeSelectionPlan({
+function evaluateProjectScopeSelectionPlan({
   targetProjId = '',
   panelKind = 'overview',
   explicitAgentOverride = '',

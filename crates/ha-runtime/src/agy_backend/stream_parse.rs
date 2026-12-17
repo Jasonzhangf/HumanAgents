@@ -7,7 +7,7 @@ pub use ha_operators::stream_fold_op::{
 use ha_types::{KernelError, MessageRole, ModelRequest, ModelUsage};
 use serde_json::{json, Value};
 use std::collections::{BTreeMap, HashSet};
-use std::path::{Path, PathBuf};
+use std::path::Path;
 use std::process::Stdio;
 use tokio::io::{AsyncBufReadExt, BufReader};
 use tokio::process::Command;
@@ -277,21 +277,13 @@ async fn wait_for_abort(rx: &mut tokio::sync::watch::Receiver<bool>) {
     }
 }
 
-struct TempAgyImageDirGuard(Option<PathBuf>);
-
-impl Drop for TempAgyImageDirGuard {
-    fn drop(&mut self) {
-        if let Some(dir) = self.0.take() {
-            let _ = std::fs::remove_dir_all(dir);
-        }
-    }
-}
+use crate::ext_cli_common::{spawn_stderr_collector, TempPathGuard};
 
 fn compose_single_turn_agy_prompt(
     data_root: &Path,
     staging_scope_id: &str,
     req: &ModelRequest,
-) -> Result<(String, TempAgyImageDirGuard), RetryError> {
+) -> Result<(String, TempPathGuard), RetryError> {
     let mut has_staged = false;
     let mut parts: Vec<String> = Vec::new();
     for (idx, msg) in req.messages.iter().enumerate() {
@@ -341,12 +333,16 @@ fn compose_single_turn_agy_prompt(
             parts.push(block);
         }
     }
-    let guard = TempAgyImageDirGuard(has_staged.then(|| {
-        data_root
-            .join("artifacts")
-            .join("agy-images")
-            .join(staging_scope_id)
-    }));
+    let guard = if has_staged {
+        TempPathGuard::dir(
+            data_root
+                .join("artifacts")
+                .join("agy-images")
+                .join(staging_scope_id),
+        )
+    } else {
+        TempPathGuard::none()
+    };
     Ok((parts.join("\n\n"), guard))
 }
 
@@ -432,15 +428,7 @@ impl crate::KernelRuntime {
             message: "agy stdout pipe 不可用".into(),
             retryable: false,
         })?;
-        let stderr = child.stderr.take();
-        let stderr_handle = tokio::spawn(async move {
-            let mut buf = String::new();
-            if let Some(mut err_pipe) = stderr {
-                use tokio::io::AsyncReadExt;
-                let _ = err_pipe.read_to_string(&mut buf).await;
-            }
-            buf
-        });
+        let stderr_handle = spawn_stderr_collector(child.stderr.take());
 
         let mut reader = BufReader::new(stdout).lines();
         let mut final_response: Option<String> = None;

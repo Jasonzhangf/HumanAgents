@@ -7,71 +7,32 @@ use ha_types::{
     KernelError, SandboxMode, TaskSnapshot,
 };
 use serde_json::{json, Value};
+use crate::ext_cli_common::{
+    create_unlinked_stdin_stdio, ext_cli_stop_failure_error, spawn_stderr_collector,
+    unregistered_changes_note, unsettled_difference_error,
+};
+#[cfg(test)]
+use crate::ext_cli_common::take_flushed_step_text_entry;
 use std::collections::{BTreeMap, HashSet};
-use std::io::{Seek, SeekFrom, Write};
 use std::path::PathBuf;
 use std::process::Stdio;
 use std::sync::Arc;
 use tokio::io::{AsyncBufReadExt, BufReader};
 use tokio::process::Command;
 
-/// Creates an unlinked temporary file pre-populated with `line\n` and rewound to offset 0,
-/// returning it as `Stdio` for child `stdin`.
-///
-/// Why not `Stdio::piped()` + `tokio::io::AsyncWriteExt::write_all`?
-/// On macOS, POSIX pipes have a 16KB buffer and `tokio::process::ChildStdin` (`O_NONBLOCK` +
-/// `kqueue` `EVFILT_WRITE`) enters a 100% CPU `write()` -> `EAGAIN` busy-spin whenever a large
-/// (>16KB) prompt payload is written before `agy` drains stdin, and writing stdin before spawning
-/// stdout/stderr readers can also deadlock the child process. Passing a pre-populated unlinked
-/// file as `stdin` gives zero CPU overhead, arbitrary payload size, clean EOF, and zero leftover
-/// temp files on disk.
 pub(super) fn create_stdin_stdio_for_line(line: &str) -> Result<Stdio, String> {
-    let fname = format!("ha-agy-stdin-{}.jsonl", uuid::Uuid::new_v4().simple());
-    let path = std::env::temp_dir().join(fname);
-    let mut file = std::fs::OpenOptions::new()
-        .read(true)
-        .write(true)
-        .create_new(true)
-        .open(&path)
-        .map_err(|e| format!("创建 agy stdin 临时文件失败：{e}"))?;
-    #[cfg(unix)]
-    let _ = std::fs::remove_file(&path);
-    file.write_all(line.as_bytes())
-        .and_then(|_| file.write_all(b"\n"))
-        .and_then(|_| file.flush())
-        .and_then(|_| file.seek(SeekFrom::Start(0)))
-        .map_err(|e| format!("写入 agy stdin 临时文件失败：{e}"))?;
-    Ok(Stdio::from(file))
+    create_unlinked_stdin_stdio("ha-agy-stdin", "jsonl", "agy", line)
 }
 
 mod cli_args;
 mod stream_parse;
 pub use cli_args::*;
 pub use stream_parse::*;
-/// The single failure exit for any turn whose directory bytes cannot be proven settled.
-/// The reason keeps the original error; the note always states that the observed
-/// differences were deliberately left out of this turn's delivery source.
-fn unsettled_difference_error(reason: &str, note: &str) -> KernelError {
-    KernelError::Invalid(format!("{reason}；文件差异不确定，未登记（{note}）"))
-}
 
-fn unregistered_changes_note(observed: &Result<Vec<ha_types::FileChangeRecord>, String>) -> String {
-    match observed {
-        Ok(changes) => format!("{} changed path(s) left unregistered", changes.len()),
-        Err(e) => format!("observation failed: {e}"),
-    }
-}
-
-/// The one cancellation reason. Classification and delivery both key off this text.
 const CANCELLED_REASON: &str = "AGY 任务已被用户取消";
 
-/// Stopping the CLI is a failure exit too: the original reason must survive, together with the
-/// fact that the turn's file differences were never registered.
 fn stop_failure_error(reason: &str, err: &std::io::Error) -> KernelError {
-    unsettled_difference_error(
-        &format!("{reason}；停止 AGY 失败: {err}"),
-        "过程已被杀死，无法观测最后一次快照",
-    )
+    ext_cli_stop_failure_error("AGY", reason, err)
 }
 
 /// One admitted CLI invocation. Retries keep the same payload and conversation.
@@ -83,21 +44,12 @@ pub(crate) struct AgyRequest {
     pub resume: Option<AgySessionRecord>,
 }
 
+#[cfg(test)]
 fn take_flushed_agy_text(
     buf: &mut String,
     pending_model_timing: &mut Option<Value>,
 ) -> Option<BTreeMap<String, Value>> {
-    if buf.trim().is_empty() {
-        buf.clear();
-        return None;
-    }
-    let text = std::mem::take(buf);
-    let mut m = BTreeMap::new();
-    m.insert("text".into(), Value::String(text));
-    if let Some(mt) = pending_model_timing.take() {
-        m.insert("modelTiming".into(), mt);
-    }
-    Some(m)
+    take_flushed_step_text_entry(buf, pending_model_timing)
 }
 
 impl KernelRuntime {
@@ -107,15 +59,7 @@ impl KernelRuntime {
         buf: &mut String,
         pending_model_timing: &mut Option<Value>,
     ) {
-        if let Some(entry) = take_flushed_agy_text(buf, pending_model_timing) {
-            if let Err(err) = self
-                .store
-                .append(&self.store.journal_path(task_id), "model.text", entry)
-            {
-                eprintln!("[ha-runtime][agy] failed to append model.text for {task_id}: {err}");
-            }
-            self.broadcast_update("model.text", json!({ "taskId": task_id }));
-        }
+        self.flush_ext_cli_step_text("agy", task_id, buf, pending_model_timing);
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -180,42 +124,20 @@ impl KernelRuntime {
         abort_rx: &mut tokio::sync::watch::Receiver<bool>,
     ) -> Result<(AgyTurnOutput, u64), KernelError> {
         let started = std::time::Instant::now();
-        let (agy_agent_cat, agy_work_role) = crate::stats::classify_task_agent_and_role(holder, snap);
-        let holder_proj = ha_types::project_id_from_agent_key(holder);
-        let agy_project_id = if !holder_proj.is_empty()
-            && !ha_types::is_global_project(holder_proj)
-            && holder_proj != "framework-monitor"
-        {
-            holder_proj.to_string()
-        } else {
-            snap.project_id
-                .as_deref()
-                .map(str::trim)
-                .filter(|s| !s.is_empty())
-                .map(|s| ha_types::canonical_project_id(s).to_string())
-                .unwrap_or_else(|| holder_proj.to_string())
-        };
         let emit_usage_record = |eff_model: &str, u: &AgyUsage, latency_ms: u64| {
-            let now_utc = chrono::Utc::now();
-            self.record_model_usage(&ha_operators::stats_op::UsageLedgerRecord {
-                ts: now_utc.to_rfc3339_opts(chrono::SecondsFormat::Secs, true),
-                ts_ms: now_utc.timestamp_millis(),
-                provider_id: provider_id.to_string(),
-                key_id: "agy-cli".to_string(),
-                model: eff_model.to_string(),
-                project_id: agy_project_id.clone(),
-                agent_key: holder.to_string(),
-                agent_category: agy_agent_cat.to_string(),
-                work_role: agy_work_role.to_string(),
-                task_id: Some(task_id.to_string()),
-                ok: true,
-                error_code: None,
-                input_tokens: u.input_tokens,
-                output_tokens: u.output_tokens,
-                cached_input_tokens: u.cached_input_tokens,
-                total_tokens: u.total_tokens,
+            self.record_ext_cli_step_usage(
+                provider_id,
+                "agy-cli",
+                eff_model,
+                holder,
+                snap,
+                task_id,
+                u.input_tokens,
+                u.output_tokens,
+                u.cached_input_tokens,
+                u.total_tokens,
                 latency_ms,
-            });
+            );
         };
         let line = json!({
             "event": "user",
@@ -223,22 +145,8 @@ impl KernelRuntime {
         })
         .to_string();
         let stdin_stdio = create_stdin_stdio_for_line(&line).map_err(KernelError::Invalid)?;
-        // Real delivery sources come from observed filesystem state around the subprocess run,
-        // through the same snapshot operator the shell tools use. AGY's own `file_change_path`
-        // report is never used as evidence: a path hint is not a proven change.
-        let effective_sandbox = self
-            .resolve_effective_permission_view(
-                snap.agent_key.as_deref().or(Some(holder)),
-                snap.project_id.as_deref(),
-                Some(cwd),
-                snap.subagent_role,
-                snap.is_design_member(),
-                &snap.write_scope,
-                &snap.approved_extra_paths,
-            )
-            .effective_sandbox;
-        let before_snapshot =
-            ha_operators::tool_ops::snapshot_workspace(cwd, &effective_sandbox).map_err(KernelError::Invalid)?;
+        let (effective_sandbox, before_snapshot) =
+            self.prepare_ext_cli_workspace_snapshot(snap, holder, cwd)?;
 
         let mut cmd = Command::new(bin);
         cmd.current_dir(cwd)
@@ -263,15 +171,7 @@ impl KernelRuntime {
             .stdout
             .take()
             .ok_or_else(|| KernelError::Invalid("agy stdout pipe 不可用".into()))?;
-        let stderr = child.stderr.take();
-        let stderr_handle = tokio::spawn(async move {
-            let mut buf = String::new();
-            if let Some(mut err_pipe) = stderr {
-                use tokio::io::AsyncReadExt;
-                let _ = err_pipe.read_to_string(&mut buf).await;
-            }
-            buf
-        });
+        let stderr_handle = spawn_stderr_collector(child.stderr.take());
 
         let mut reader = BufReader::new(stdout).lines();
         let mut conversation_id: Option<String> = resume_conversation_id.map(ToString::to_string);

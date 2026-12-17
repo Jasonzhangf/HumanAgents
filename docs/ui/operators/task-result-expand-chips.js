@@ -4,9 +4,9 @@
  * 2. Preserving already-hydrated full task payloads across subsequent compact SSE/snapshot patches.
  */
 
-export const TRUNCATED_SUFFIX_RE = /(?:\u2026|\.\.\.)\(truncated\)\s*$/;
-export const DEFAULT_RESULT_PREVIEW_CHARS = 420;
-export const DEFAULT_RESULT_PREVIEW_LINES = 8;
+const TRUNCATED_SUFFIX_RE = /(?:\u2026|\.\.\.)\(truncated\)\s*$/;
+const DEFAULT_RESULT_PREVIEW_CHARS = 420;
+const DEFAULT_RESULT_PREVIEW_LINES = 8;
 
 /**
  * @table:decisions object=TaskResultDisplayPolicy module=task_result_expand_chips
@@ -123,7 +123,7 @@ export function hasBackendTruncatedSuffix(text) {
   return TRUNCATED_SUFFIX_RE.test(String(text || ''));
 }
 
-export function stripTruncatedSuffix(text) {
+function stripTruncatedSuffix(text) {
   const s = String(text || '');
   return TRUNCATED_SUFFIX_RE.test(s) ? s.replace(TRUNCATED_SUFFIX_RE, '…') : s;
 }

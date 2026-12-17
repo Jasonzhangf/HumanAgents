@@ -3,6 +3,7 @@
 //! Domain contracts, pure operators, and journal storage remain in their own crates;
 //! edge adapters reach orchestration through `OrchestrationGateway`.
 mod agy_backend;
+mod ext_cli_common;
 mod pi_backend;
 use std::path::PathBuf;
 pub mod gateway;

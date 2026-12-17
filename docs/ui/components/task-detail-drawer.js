@@ -24,6 +24,7 @@ import {
   hasBackendTruncatedSuffix,
 } from '../operators/task-result-expand-chips.js';
 import { commitUiStateDelta } from '../operators/ui-state-dag.js';
+import { getTaskOpDisabledReason } from '../operators/task-activity.js';
 import { renderPlanChecklistHtml } from './win-tree.js';
 import { formatTaskTrackingBadge } from './status-badge.js';
 import {
@@ -284,7 +285,9 @@ export function renderTaskDetailDrawerHtml(task, opts = {}) {
           <div data-drawer-model-msg="1" style="display:none;font-size:11.5px;margin-top:6px;"></div>
         </form>
       </section>`
-    : '';
+    : (!opts.readOnly && getTaskOpDisabledReason(task, 'switch_model')
+      ? `<section class="pc-drawer-section drawer-model-switch-disabled" data-drawer-model-disabled="1"><div class="muted" style="font-size:11.5px;">模型切换暂不可用：${esc(getTaskOpDisabledReason(task, 'switch_model'))}</div></section>`
+      : '');
 
   const summarySectionHtml = `
     <section class="pc-drawer-section" data-drawer-section="summary">

@@ -11,9 +11,11 @@ use ha_types::{
     KernelError, MessageRole, ModelEndpointConfig, ModelMessage, ModelRequest, ModelUsage,
     TaskSnapshot, ToolDefinition,
 };
-use serde_json::{json, Value};
-use std::collections::BTreeMap;
-use std::io::{Seek, SeekFrom, Write};
+use crate::ext_cli_common::{
+    create_unlinked_stdin_stdio, ext_cli_stop_failure_error, spawn_stderr_collector, TempPathGuard,
+};
+pub(super) use crate::ext_cli_common::{unregistered_changes_note, unsettled_difference_error};
+use serde_json::Value;
 use std::path::PathBuf;
 use std::process::Stdio;
 use std::sync::Arc;
@@ -28,22 +30,7 @@ mod native_json;
 pub use cli_args::*;
 
 pub(super) fn create_stdin_stdio_for_text(text: &str) -> Result<Stdio, String> {
-    let fname = format!("ha-pi-stdin-{}.txt", uuid::Uuid::new_v4().simple());
-    let path = std::env::temp_dir().join(fname);
-    let mut file = std::fs::OpenOptions::new()
-        .read(true)
-        .write(true)
-        .create_new(true)
-        .open(&path)
-        .map_err(|e| format!("创建 pi stdin 临时文件失败：{e}"))?;
-    #[cfg(unix)]
-    let _ = std::fs::remove_file(&path);
-    file.write_all(text.as_bytes())
-        .and_then(|_| file.write_all(b"\n"))
-        .and_then(|_| file.flush())
-        .and_then(|_| file.seek(SeekFrom::Start(0)))
-        .map_err(|e| format!("写入 pi stdin 临时文件失败：{e}"))?;
-    Ok(Stdio::from(file))
+    create_unlinked_stdin_stdio("ha-pi-stdin", "txt", "pi", text)
 }
 
 pub(super) fn extract_pi_tool_result_preview(result: Option<&Value>) -> String {
@@ -67,26 +54,10 @@ pub(super) fn extract_pi_tool_result_preview(result: Option<&Value>) -> String {
     res.to_string().chars().take(1000).collect()
 }
 
-pub(super) fn unsettled_difference_error(reason: &str, note: &str) -> KernelError {
-    KernelError::Invalid(format!("{reason}；文件差异不确定，未登记（{note}）"))
-}
-
-pub(super) fn unregistered_changes_note(
-    observed: &Result<Vec<ha_types::FileChangeRecord>, String>,
-) -> String {
-    match observed {
-        Ok(changes) => format!("{} changed path(s) left unregistered", changes.len()),
-        Err(e) => format!("observation failed: {e}"),
-    }
-}
-
 pub(super) const CANCELLED_REASON: &str = "Pi 任务已被用户取消";
 
 pub(super) fn stop_failure_error(reason: &str, err: &std::io::Error) -> KernelError {
-    unsettled_difference_error(
-        &format!("{reason}；停止 Pi 失败: {err}"),
-        "过程已被杀死，无法观测最后一次快照",
-    )
+    ext_cli_stop_failure_error("Pi", reason, err)
 }
 
 pub(crate) struct PiRequest {
@@ -115,23 +86,7 @@ impl KernelRuntime {
         buf: &mut String,
         pending_model_timing: &mut Option<Value>,
     ) {
-        if buf.trim().is_empty() {
-            buf.clear();
-            return;
-        }
-        let text = std::mem::take(buf);
-        let mut entry = BTreeMap::new();
-        entry.insert("text".into(), Value::String(text));
-        if let Some(mt) = pending_model_timing.take() {
-            entry.insert("modelTiming".into(), mt);
-        }
-        if let Err(err) = self
-            .store
-            .append(&self.store.journal_path(task_id), "model.text", entry)
-        {
-            eprintln!("[ha-runtime][pi] failed to append model.text for {task_id}: {err}");
-        }
-        self.broadcast_update("model.text", json!({ "taskId": task_id }));
+        self.flush_ext_cli_step_text("pi", task_id, buf, pending_model_timing);
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -220,15 +175,6 @@ impl KernelRuntime {
             message: msg,
             retryable: false,
         })?;
-        struct TempFileGuard(Option<PathBuf>);
-        impl Drop for TempFileGuard {
-            fn drop(&mut self) {
-                if let Some(p) = self.0.take() {
-                    let _ = std::fs::remove_file(p);
-                }
-            }
-        }
-
         let mut sys_parts = Vec::new();
         let mut parts = Vec::new();
         for msg in &req.messages {
@@ -243,7 +189,7 @@ impl KernelRuntime {
             }
         }
         let sys_guard = if sys_parts.is_empty() {
-            TempFileGuard(None)
+            TempPathGuard::none()
         } else {
             let sys_path = std::env::temp_dir().join(format!(
                 "ha-pi-single-sys-{}.md",
@@ -254,7 +200,7 @@ impl KernelRuntime {
                 message: format!("写入 Pi 单轮 system prompt 失败：{e}"),
                 retryable: false,
             })?;
-            TempFileGuard(Some(sys_path))
+            TempPathGuard::file(sys_path)
         };
         let prompt_text = if parts.is_empty() {
             "请按系统要求输出结果。".to_string()
@@ -266,7 +212,7 @@ impl KernelRuntime {
             message: msg,
             retryable: false,
         })?;
-        let sys_path_str = sys_guard.0.as_ref().map(|p| p.to_string_lossy().to_string());
+        let sys_path_str = sys_guard.path.as_ref().map(|p| p.to_string_lossy().to_string());
         let args = build_pi_single_turn_args(
             &req.endpoint.model,
             req.endpoint.reasoning_effort.as_deref(),
@@ -290,15 +236,7 @@ impl KernelRuntime {
             message: "Pi 单轮 stdout 不可用".into(),
             retryable: true,
         })?;
-        let stderr = child.stderr.take();
-        let stderr_handle = tokio::spawn(async move {
-            let mut buf = String::new();
-            if let Some(mut err) = stderr {
-                use tokio::io::AsyncReadExt;
-                let _ = err.read_to_string(&mut buf).await;
-            }
-            buf
-        });
+        let stderr_handle = spawn_stderr_collector(child.stderr.take());
 
         let mut reader = BufReader::new(stdout).lines();
         let mut streamed_text = String::new();

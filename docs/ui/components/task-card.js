@@ -434,12 +434,10 @@ export function renderTaskCardHtml(t, hasSpokenConclusion = false, opts = {}) {
     : '';
   const isLiveTask = isTaskLive(t);
   const subtasks = getSubtasksForRoot(t.taskId, opts.taskPool);
-  // Consume backend FSM `availableOperations` strictly (Fail-Closed; zero local status inference or override).
+  // Consume backend FSM `availableOperations` strictly via declarative op tables (`renderOpButtons`).
   const canStop = allowUserAction && isTaskOpEnabled(t, 'stop');
-  const canResume = allowUserAction && isTaskOpEnabled(t, 'resume');
-  const canReopen = allowUserAction && isTaskOpEnabled(t, 'reopen');
-  const canUserClose = allowUserAction && isTaskOpEnabled(t, 'close');
-  const canArchive = allowUserAction && isTaskOpEnabled(t, 'archive');
+  const finishedOpBtnsHtml = allowUserAction ? renderSessionTaskOpButtons(t, SESSION_FINISHED_OP_TABLE) : '';
+  const fallbackOpBtnsHtml = allowUserAction ? renderSessionTaskOpButtons(t, SESSION_FALLBACK_OP_TABLE) : '';
   const stageDot = isActivelyRunning ? '<span class="pulse-dot"></span>' : (statusMeta.dot === '<span class="step-dot"></span>' ? '' : statusMeta.dot);
   const stageTimer = isActivelyRunning ? `<span class="live-timer" data-started-at="${esc(t.createdAt)}" title="任务累计耗时">${formatElapsed(t.createdAt)}</span>` : '';
   const subtasksHtml = renderSubtasksHtml(subtasks, { readOnly });
@@ -492,7 +490,7 @@ export function renderTaskCardHtml(t, hasSpokenConclusion = false, opts = {}) {
           <button type="button" class="subtle-btn" data-ckpt-task="${esc(t.taskId)}">Checkpoint</button>
           <button type="button" class="subtle-btn" data-trace-task="${esc(t.taskId)}">轨迹</button>`
       : '';
-    const hasActions = Boolean(debugBtns || canUserClose || canResume || canReopen || canArchive);
+    const hasActions = Boolean(debugBtns || finishedOpBtnsHtml);
     return `
       <article class="task-card ${borderClass}${isFocus} codex-finished-card" data-task-id="${esc(t.taskId)}">
         <div class="task-head" ${canEnterDirect ? `data-enter-task="${esc(t.taskId)}" data-agent-key="${esc(t.agentKey || state.agentKey || '')}" data-proj-id="${esc(t.projectId || state.projId || '')}" title="点击查看任务详情"` : ''}>
@@ -506,10 +504,7 @@ export function renderTaskCardHtml(t, hasSpokenConclusion = false, opts = {}) {
         ${collapsibleFooter}
         ${hasActions ? `<div class="task-actions" style="margin-top:8px;">
           ${debugBtns}
-          ${canUserClose ? `<button type="button" class="send-btn" data-close-task="${esc(t.taskId)}">验收关闭</button>` : ''}
-          ${canResume ? `<button type="button" class="subtle-btn" data-resume-task="${esc(t.taskId)}">继续执行</button>` : ''}
-          ${canReopen ? `<button type="button" class="subtle-btn" data-reopen-task="${esc(t.taskId)}">重新打开执行</button>` : ''}
-          ${canArchive ? `<button type="button" class="subtle-btn" data-archive-task="${esc(t.taskId)}">归档</button>` : ''}
+          ${finishedOpBtnsHtml}
         </div>` : ''}
       </article>
     `;
@@ -660,15 +655,38 @@ export function renderTaskCardHtml(t, hasSpokenConclusion = false, opts = {}) {
         <button type="button" class="subtle-btn" data-open-callchain-task="${esc(t.taskId)}">调用链</button>
         <button type="button" class="subtle-btn" data-trace-task="${esc(t.taskId)}">只读观测</button>
         <button type="button" class="subtle-btn" data-ckpt-task="${esc(t.taskId)}">Checkpoint</button>
-        ${canUserClose ? `<button type="button" class="send-btn" data-close-task="${esc(t.taskId)}">验收关闭</button>` : ''}
-        ${canStop ? `<button type="button" class="subtle-btn" data-stop-task="${esc(t.taskId)}">停止任务</button>` : ''}
-        ${canResume ? `<button type="button" class="subtle-btn" data-resume-task="${esc(t.taskId)}">继续执行</button>` : ''}
-        ${canReopen ? `<button type="button" class="subtle-btn" data-reopen-task="${esc(t.taskId)}">重新打开执行</button>` : ''}
-        ${canArchive ? `<button type="button" class="subtle-btn" data-archive-task="${esc(t.taskId)}">归档</button>` : ''}
+        ${fallbackOpBtnsHtml}
         <button type="button" class="subtle-btn" data-remove-task="${esc(t.taskId)}">移除</button>
       </div>`}
     </article>
   `;
+}
+
+const SESSION_FINISHED_OP_TABLE = Object.freeze([
+  Object.freeze({ op: 'close',   label: '验收关闭',     cls: 'send-btn',   attrName: 'data-close-task' }),
+  Object.freeze({ op: 'resume',  label: '继续执行',     cls: 'subtle-btn', attrName: 'data-resume-task' }),
+  Object.freeze({ op: 'reopen',  label: '重新打开执行', cls: 'subtle-btn', attrName: 'data-reopen-task' }),
+  Object.freeze({ op: 'archive', label: '归档',         cls: 'subtle-btn', attrName: 'data-archive-task' }),
+]);
+
+const SESSION_FALLBACK_OP_TABLE = Object.freeze([
+  Object.freeze({ op: 'close',   label: '验收关闭',     cls: 'send-btn',   attrName: 'data-close-task' }),
+  Object.freeze({ op: 'stop',    label: '停止任务',     cls: 'subtle-btn', attrName: 'data-stop-task' }),
+  Object.freeze({ op: 'resume',  label: '继续执行',     cls: 'subtle-btn', attrName: 'data-resume-task' }),
+  Object.freeze({ op: 'reopen',  label: '重新打开执行', cls: 'subtle-btn', attrName: 'data-reopen-task' }),
+  Object.freeze({ op: 'archive', label: '归档',         cls: 'subtle-btn', attrName: 'data-archive-task' }),
+]);
+
+function renderSessionTaskOpButtons(task, table) {
+  return renderOpButtons(
+    task,
+    table.map((spec) => ({
+      op: spec.op,
+      label: spec.label,
+      cls: spec.cls,
+      attrs: `${spec.attrName}="${esc(task.taskId)}"`,
+    })),
+  );
 }
 
 export const BOARD_CARD_OP_TABLE = Object.freeze([

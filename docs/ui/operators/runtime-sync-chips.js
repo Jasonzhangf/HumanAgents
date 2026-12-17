@@ -148,7 +148,7 @@ export const UI_TIER1_PRELOAD_PLAN_TABLE = Object.freeze([
  * @table:ui object=UiPostRefreshTrailing kind=ui_post_refresh_trailing module=runtime_sync_chips
  * Trailing-edge recovery parameters when an admitted `refreshAll` finishes.
  */
-export const UI_POST_REFRESH_TRAILING_TABLE = Object.freeze({
+const UI_POST_REFRESH_TRAILING_TABLE = Object.freeze({
   crossEpochRefreshDelayMs: 10,
   sameEpochRefreshDelayMs: 350,
   pendingSseCatchupDelayMs: 60,
@@ -453,7 +453,7 @@ export function applySseIntakePlanToLedger(ledger, plan) {
 /**
  * Pure evaluator for `UiBootTierPlanChip`.
  */
-export function evaluateBootTierPlan(hotInput = {}, coldOverride = null) {
+function evaluateBootTierPlan(hotInput = {}, coldOverride = null) {
   const admissionTable = coldOverride?.admissionTable || UI_REFRESH_ADMISSION_TABLE;
   const preloadTable = coldOverride?.preloadTable || UI_TIER1_PRELOAD_PLAN_TABLE;
 
@@ -487,7 +487,7 @@ export function evaluateBootTierPlan(hotInput = {}, coldOverride = null) {
   });
 }
 
-export function evaluatePostRefreshTrailing(hotInput = {}, coldOverride = null) {
+function evaluatePostRefreshTrailing(hotInput = {}, coldOverride = null) {
   const trailingCfg = coldOverride?.trailingTable || UI_POST_REFRESH_TRAILING_TABLE;
   const refreshQueued = Boolean(hotInput.refreshQueued);
   const currentEpoch = Number(hotInput.currentEpoch ?? 0);
@@ -519,7 +519,7 @@ export function evaluatePostRefreshTrailing(hotInput = {}, coldOverride = null) 
 /**
  * Pure active-module relevance lookup against `UI_SSE_ACTIVE_MODULE_RELEVANCE_TABLE`.
  */
-export function resolveActiveModuleRelevance({
+function resolveActiveModuleRelevance({
   kind = '',
   eventProjectId = '',
   activeProjectId = 'global',
@@ -568,7 +568,7 @@ export function resolveActiveModuleRelevance({
 /**
  * Pure evaluator for `UiSseIntakeChip` (delta events).
  */
-export function evaluateSseDeltaIntake(hotInput = {}, coldOverride = null) {
+function evaluateSseDeltaIntake(hotInput = {}, coldOverride = null) {
   const routeTable = coldOverride?.deltaRouteTable || UI_SSE_DELTA_ROUTE_TABLE;
   const relevanceTable = coldOverride?.relevanceTable || UI_SSE_ACTIVE_MODULE_RELEVANCE_TABLE;
 
@@ -696,7 +696,7 @@ export function evaluateSseDeltaIntake(hotInput = {}, coldOverride = null) {
 /**
  * Pure evaluator for `UiSseIntakeChip` lifecycle & watchdog signals.
  */
-export function evaluateSseLifecycleIntake(hotInput = {}, coldOverride = null) {
+function evaluateSseLifecycleIntake(hotInput = {}, coldOverride = null) {
   const lifecycleTable = coldOverride?.lifecycleTable || UI_SSE_LIFECYCLE_INTAKE_TABLE;
   const cfg = coldOverride?.flushConfig || UI_SSE_FLUSH_CONFIG_TABLE;
   const signal = String(hotInput.signal || '');
@@ -784,7 +784,7 @@ export function evaluateSseLifecycleIntake(hotInput = {}, coldOverride = null) {
 /**
  * Pure evaluator for `UiSseFlushBatchChip`.
  */
-export function evaluateSseFlushBatch(hotInput = {}, coldOverride = null) {
+function evaluateSseFlushBatch(hotInput = {}, coldOverride = null) {
   const cfg = coldOverride?.flushConfig || UI_SSE_FLUSH_CONFIG_TABLE;
   const modeTable = coldOverride?.flushModeTable || UI_SSE_FLUSH_MODE_TABLE;
 

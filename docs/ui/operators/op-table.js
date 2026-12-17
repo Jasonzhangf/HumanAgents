@@ -297,7 +297,7 @@ export const TASK_STATUS_META = Object.freeze({
 });
 
 // @table:ui object=CircuitBreaker kind=circuit_status_meta module=ui
-export const CIRCUIT_STATUS_META = Object.freeze({
+const CIRCUIT_STATUS_META = Object.freeze({
   healthy:   { label: '健康',     color: '#4ade80', border: 'rgba(74,222,128,0.4)' },
   degraded:  { label: '降级',     color: '#fbbf24', border: 'rgba(251,191,36,0.4)' },
   open:      { label: '熔断',     color: '#f87171', border: 'rgba(248,113,113,0.45)' },
@@ -329,7 +329,7 @@ export const TICKET_STATUS_META = Object.freeze({
 });
 
 // @table:ui object=PlanStep kind=plan_step_status_meta module=ui
-export const PLAN_STEP_STATUS_META = Object.freeze({
+const PLAN_STEP_STATUS_META = Object.freeze({
   pending:     { openOnTerminal: true,  inProgress: false, icon: '<span class="plan-icon pending" aria-label="待执行">○</span>', badge: '' },
   in_progress: { openOnTerminal: true,  inProgress: true,  icon: '<span class="plan-icon spinner" aria-label="执行中"><i></i><i></i><i></i><i></i></span>', badge: '' },
   edited:      { openOnTerminal: true,  inProgress: false, icon: '<span class="plan-icon pending" aria-label="待执行">○</span>', badge: '' },
@@ -340,7 +340,7 @@ export const PLAN_STEP_STATUS_META = Object.freeze({
 });
 
 // @table:ui object=Approval kind=approval_item_meta module=ui
-export const APPROVAL_ITEM_META = Object.freeze({
+const APPROVAL_ITEM_META = Object.freeze({
   permission: { category: 'permission', label: '权限申请' },
   decision:   { category: 'decision',   label: '方案裁决' },
   feedback:   { category: 'task',       label: '任务确认' },
@@ -353,7 +353,7 @@ export function classifyApprovalItemKind(item) {
 }
 
 // @table:ui object=AgentRole kind=agent_role_meta module=ui
-export const AGENT_ROLE_META = Object.freeze({
+const AGENT_ROLE_META = Object.freeze({
   ceo:      Object.freeze({ shortLabel: 'CEO',  isUserFacing: true,  isUserFacingSession: true,  isSingleSession: true,  pinnedModel: false }),
   explicit: Object.freeze({ shortLabel: '显式', isUserFacing: true,  isUserFacingSession: true,  isSingleSession: true,  pinnedModel: false }),
   implicit: Object.freeze({ shortLabel: '隐式', isUserFacing: false, isUserFacingSession: false, isSingleSession: false, pinnedModel: false }),
@@ -369,7 +369,7 @@ function roleKeyOf(agentOrRole) {
   return String(agentOrRole.role || agentOrRole.ownerRole || '').trim().toLowerCase();
 }
 
-export function resolveAgentRoleMeta(agentOrRole) {
+function resolveAgentRoleMeta(agentOrRole) {
   const key = roleKeyOf(agentOrRole);
   return AGENT_ROLE_META[key] || AGENT_ROLE_META.memory;
 }
@@ -395,7 +395,7 @@ export function resolveAgentRoleShortLabel(agentOrRole) {
 }
 
 // @table:ui object=ClusterRole kind=cluster_role_meta module=ui
-export const CLUSTER_ROLE_META = Object.freeze({
+const CLUSTER_ROLE_META = Object.freeze({
   active_ceo:      Object.freeze({ isActiveCeo: true,  label: '全局主节点', shortLabel: '主节点' }),
   local_president: Object.freeze({ isActiveCeo: false, label: '本地节点',   shortLabel: '本地节点' }),
 });
@@ -414,7 +414,7 @@ export function resolveClusterRoleLabel(roleOrCluster, { short = false, emptyOnU
 }
 
 // @table:ui object=RoleScope kind=role_visibility_meta module=ui
-export const ROLE_VISIBILITY_META = Object.freeze({
+const ROLE_VISIBILITY_META = Object.freeze({
   ceo:      { canSeeForeignProjects: true,  canRouteCrossProject: true,  canQueryForeignProjectScope: true,  crossProjectCoordPolicy: 'unrestricted' },
   explicit: { canSeeForeignProjects: false, canRouteCrossProject: false, canQueryForeignProjectScope: false, crossProjectCoordPolicy: 'resource_conflict_or_explicit_user_request_only' },
   implicit: { canSeeForeignProjects: false, canRouteCrossProject: false, canQueryForeignProjectScope: false, crossProjectCoordPolicy: 'forbidden' },
@@ -690,7 +690,7 @@ export function isBugInProgress(bugOrStatus) {
 }
 
 // @table:ui object=SystemPermission kind=permission_status_meta module=ui
-export const SYSTEM_PERMISSION_STATUS_META = Object.freeze({
+const SYSTEM_PERMISSION_STATUS_META = Object.freeze({
   granted:     { granted: true,  label: '已授权' },
   unavailable: { granted: false, label: '未就绪' },
   denied:      { granted: false, label: '未授权' },
@@ -707,7 +707,7 @@ export function isSystemPermissionGranted(itemOrStatus) {
 }
 
 // @table:ui object=RemoteDispatch kind=remote_dispatch_status_meta module=ui
-export const REMOTE_DISPATCH_STATUS_META = Object.freeze({
+const REMOTE_DISPATCH_STATUS_META = Object.freeze({
   completed: { label: '已完成', pillCls: 'muted' },
   blocked:   { label: '受阻',   pillCls: 'warn'  },
   accepted:  { label: '执行中', pillCls: 'muted' },
@@ -719,7 +719,7 @@ export function resolveRemoteDispatchMeta(itemOrStatus) {
 }
 
 // @table:ui object=QrSession kind=qr_session_status_meta module=ui
-export const QR_SESSION_STATUS_META = Object.freeze({
+const QR_SESSION_STATUS_META = Object.freeze({
   waiting_scan: { waitingScan: true,  polling: true,  scanned: false, failed: false },
   starting:     { waitingScan: false, polling: true,  scanned: false, failed: false },
   scanned:      { waitingScan: false, polling: false, scanned: true,  failed: false },
@@ -732,7 +732,7 @@ export function resolveQrSessionMeta(qrOrStatus) {
 }
 
 // @table:ui object=HealthReport kind=health_report_status_meta module=ui
-export const HEALTH_REPORT_STATUS_META = Object.freeze({
+const HEALTH_REPORT_STATUS_META = Object.freeze({
   critical: { critical: true,  warning: false, borderStyle: 'border-color:rgba(248,113,113,0.55);', color: '#f87171' },
   warning:  { critical: false, warning: true,  borderStyle: 'border-color:rgba(251,191,36,0.5);',   color: '#fbbf24' },
   ok:       { critical: false, warning: false, borderStyle: '',                                      color: '#4ade80' },
@@ -782,7 +782,7 @@ export function resolvePlanStepDisplayMeta(status) {
 }
 
 // @table:ui object=AgentRuntime kind=agent_runtime_status_meta module=ui
-export const AGENT_RUNTIME_STATUS_META = Object.freeze({
+const AGENT_RUNTIME_STATUS_META = Object.freeze({
   busy:    { isBusy: true,  label: '忙碌' },
   idle:    { isBusy: false, label: '空闲' },
   offline: { isBusy: false, label: '离线' },
@@ -796,7 +796,7 @@ export function isAgentRuntimeBusy(agentOrStatus) {
 }
 
 // @table:ui object=TaskRuntimeExecution kind=task_runtime_execution_meta module=ui
-export const TASK_RUNTIME_EXECUTION_META = Object.freeze({
+const TASK_RUNTIME_EXECUTION_META = Object.freeze({
   busy:        Object.freeze({ isExecuting: true }),
   running:     Object.freeze({ isExecuting: true }),
   live:        Object.freeze({ isExecuting: true }),
@@ -828,7 +828,7 @@ export function isTaskRuntimeBusy(taskOrStatus) {
 }
 
 // @table:ui object=JournalStreamState kind=journal_stream_state_meta module=ui
-export const JOURNAL_STREAM_STATE_TABLE = Object.freeze({
+const JOURNAL_STREAM_STATE_TABLE = Object.freeze({
   executing: Object.freeze({
     key: 'executing',
     isStreaming: true,
@@ -881,7 +881,7 @@ export function resolveJournalStreamState(task) {
 }
 
 // @table:ui object=TaskTimelineBanner kind=task_timeline_banner_meta module=ui
-export const TASK_TIMELINE_BANNER_TABLE = Object.freeze({
+const TASK_TIMELINE_BANNER_TABLE = Object.freeze({
   executing: Object.freeze({
     key: 'executing',
     dotHtml: '<span class="pulse-dot"></span>',
@@ -923,7 +923,7 @@ export function resolveTaskTimelineBannerMeta(task, requiresHuman = false) {
 }
 
 // @table:ui object=AgentRuntimeLabel kind=agent_runtime_label_table module=ui
-export const AGENT_RUNTIME_LABEL_TABLE = Object.freeze([
+const AGENT_RUNTIME_LABEL_TABLE = Object.freeze([
   {
     id: 'busy_waiting_single',
     isBusy: true,
@@ -988,7 +988,7 @@ export function resolveAgentRuntimeLabels(isBusy, waitingCount, reasoningCount, 
 }
 
 // @table:ui object=BoardLane kind=board_lane_bucket module=ui
-export const BOARD_LANE_BUCKET_TABLE = Object.freeze({
+const BOARD_LANE_BUCKET_TABLE = Object.freeze({
   running:          { inProgress: true,  pending: false, waitCheck: null },
   ready_for_review: { inProgress: false, pending: true,  waitCheck: null },
   waiting:          { inProgress: false, pending: false, waitCheck: 'waiting' },
@@ -1018,7 +1018,7 @@ export function isBoardLanePending(task) {
 }
 
 // @table:ui object=SessionTimeline kind=item_order_meta module=ui
-export const TIMELINE_ITEM_ORDER_TABLE = Object.freeze({
+const TIMELINE_ITEM_ORDER_TABLE = Object.freeze({
   user:        Object.freeze({ tieRank: 0 }),
   task_stable: Object.freeze({ tieRank: 1 }),
   system:      Object.freeze({ tieRank: 2 }),

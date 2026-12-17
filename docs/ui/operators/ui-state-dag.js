@@ -20,7 +20,7 @@ import { mergeTaskPreservingFullPayload } from './task-result-expand-chips.js';
  *   - which normalized store slices it updates
  *   - which UI regions become dirty and must be repainted by the single exit renderer
  */
-export const UI_STATE_DELTA_DAG_TABLE = Object.freeze({
+const UI_STATE_DELTA_DAG_TABLE = Object.freeze({
   state_snapshot: Object.freeze({
     replacesActiveTasks: true,
     updatesActiveIntakes: true,

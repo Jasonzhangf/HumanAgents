@@ -142,7 +142,7 @@ function issueKeyOf(issue) {
   return `${issue?.kind || 'unknown'}|${issue?.targetUrl || ''}`;
 }
 
-export function closeRemoteAuthModal({ suppressMs = 0 } = {}) {
+function closeRemoteAuthModal({ suppressMs = 0 } = {}) {
   if (suppressMs > 0 && modalRuntime.activeIssueKey) {
     modalRuntime.dismissedUntilByKey.set(modalRuntime.activeIssueKey, Date.now() + suppressMs);
   }

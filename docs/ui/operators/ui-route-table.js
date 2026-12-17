@@ -13,7 +13,7 @@
 import { isLiveSessionStatus } from './status-selector.js';
 import { deriveScopedTasks } from './ui-state-dag.js';
 
-export const TAB_PANEL_KINDS = Object.freeze([
+const TAB_PANEL_KINDS = Object.freeze([
   'overview',
   'board',
   'members',
@@ -44,7 +44,7 @@ export const PROJECT_CENTER_TAB_TABLE = Object.freeze([
   Object.freeze({ id: 'browser', label: 'Browser', group: 'secondary', mobilePrimary: false, default: false }),
 ]);
 
-export const PROJECT_CENTER_TAB_LAYOUT_TABLE = Object.freeze({
+const PROJECT_CENTER_TAB_LAYOUT_TABLE = Object.freeze({
   desktop_full: Object.freeze({
     layout: 'desktop_full',
     collapseSecondary: false,
@@ -76,13 +76,13 @@ export const OVERVIEW_VIEW_MODES = Object.freeze([
   'project',
 ]);
 
-export function resolveAgentRoleFromKey(agentKey) {
+function resolveAgentRoleFromKey(agentKey) {
   const s = String(agentKey || '').trim();
   const idx = s.lastIndexOf(':');
   return idx >= 0 ? s.slice(idx + 1).toLowerCase() : '';
 }
 
-export function isUserFacingMainSessionRole(role) {
+function isUserFacingMainSessionRole(role) {
   const key = String(role || '').trim().toLowerCase();
   return Boolean(key && UI_AGENT_ROLE_SURFACE_TABLE[key]?.userFacingSession);
 }
@@ -163,7 +163,7 @@ export function deriveNavLabel(stateObj) {
   return 'CEO';
 }
 
-export function captureNavSnapshotFromState(stateObj, labelOverride = '') {
+function captureNavSnapshotFromState(stateObj, labelOverride = '') {
   return {
     label: String(labelOverride || '').trim() || deriveNavLabel(stateObj),
     activeNodeId: stateObj?.activeNodeId || null,
@@ -177,7 +177,7 @@ export function captureNavSnapshotFromState(stateObj, labelOverride = '') {
   };
 }
 
-export function isSameNavSnapshot(a, b) {
+function isSameNavSnapshot(a, b) {
   if (!a || !b) return false;
   return (a.activeNodeId || null) === (b.activeNodeId || null)
     && (a.viewMode || 'agent') === (b.viewMode || 'agent')
@@ -641,7 +641,7 @@ export function isNavGuardCurrent(stateObj, guard, {
   return true;
 }
 
-export const UI_AGENT_ROLE_SURFACE_TABLE = Object.freeze({
+const UI_AGENT_ROLE_SURFACE_TABLE = Object.freeze({
   ceo: Object.freeze({ interactiveComposer: true, userFacingSession: true }),
   explicit: Object.freeze({ interactiveComposer: true, userFacingSession: true }),
   auditor: Object.freeze({ interactiveComposer: true, userFacingSession: false }),
@@ -958,17 +958,10 @@ export function canEnterTaskFromSession(task, { selectedTaskId = null, currentAg
 }
 
 /**
- * Deprecated synthetic root crumb predicate (always false: only genuine navStack entries render).
- */
-export function shouldShowExplicitRootCrumb() {
-  return false;
-}
-
-/**
  * @table:ui object=UiLiveZoneFold kind=ui_live_zone_fold module=ui_route_table
  * Declarative default fold state for Session `.live-zone` across viewport widths.
  */
-export const LIVE_ZONE_FOLD_TABLE = Object.freeze({
+const LIVE_ZONE_FOLD_TABLE = Object.freeze({
   has_waiting_approval: Object.freeze({ defaultOpen: true }),
   has_active_intake: Object.freeze({ defaultOpen: true }),
   narrow_running_only: Object.freeze({ defaultOpen: false }),
@@ -987,7 +980,7 @@ export function resolveLiveZoneDefaultOpen({ waitingCount = 0, intakeCount = 0, 
  * @table:ui object=UiChildKindLabel kind=ui_child_kind_labels module=ui_route_table
  * Distinguishes spawned `SubWorker` (`worker`/`planner`/`reviewer`) from implicit `子分支`.
  */
-export const CHILD_KIND_LABEL_TABLE = Object.freeze({
+const CHILD_KIND_LABEL_TABLE = Object.freeze({
   subworker: Object.freeze({ unit: 'SubWorker' }),
   branch: Object.freeze({ unit: '子分支' }),
 });
@@ -1016,7 +1009,7 @@ export const TOP_DOCK_TAB_TABLE = Object.freeze([
  * Modular, sliced first-paint loading policy per active view/panel.
  * Prevents mobile/remote cold-start from blocking on full 1,500+ task history payloads.
  */
-export const UI_MODULE_LOAD_TABLE = Object.freeze({
+const UI_MODULE_LOAD_TABLE = Object.freeze({
   session: Object.freeze({
     fetchChatHistory: true,
     taskStatusGroup: 'active',
@@ -1324,7 +1317,7 @@ export function resolveSseWindowEvent(eventKind) {
  * @table:ui object=UiSessionScroll kind=ui_session_scroll_policy module=ui_route_table
  * Single declarative policy for Session scroll anchoring. First matching row wins.
  */
-export const SESSION_SCROLL_POLICY_TABLE = Object.freeze({
+const SESSION_SCROLL_POLICY_TABLE = Object.freeze({
   enter_session: Object.freeze({
     id: 'enter_session',
     setAnchor: false,

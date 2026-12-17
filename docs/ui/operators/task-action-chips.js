@@ -107,7 +107,7 @@ export const UI_SESSION_CARD_CLICK_POLICY_TABLE = Object.freeze([
 /**
  * Pure evaluator for `UiWaitingAnswerRouteChip`.
  */
-export function evaluateWaitingAnswerPlan(hotInput = {}, coldOverride = null) {
+function evaluateWaitingAnswerPlan(hotInput = {}, coldOverride = null) {
   const cfg = coldOverride?.waitingRouteTable || UI_WAITING_ANSWER_ROUTE_TABLE;
   const taskId = String(hotInput.taskId || '').trim();
   const rawInput = String(hotInput.rawInput || '').trim();
@@ -180,7 +180,7 @@ export function evaluateWaitingAnswerPlan(hotInput = {}, coldOverride = null) {
   });
 }
 
-export function evaluateAskOptionTogglePlan({
+function evaluateAskOptionTogglePlan({
   currentSelected = [],
   optionLabel = '',
 } = {}, coldOverride = null) {
@@ -205,7 +205,7 @@ export function evaluateAskOptionTogglePlan({
 /**
  * Pure evaluators for `UiOverlayAndPopoverChip`.
  */
-export function decodeUriJsonPayload(raw = '') {
+function decodeUriJsonPayload(raw = '') {
   if (!raw) return null;
   try {
     return JSON.parse(decodeURIComponent(String(raw)));
@@ -214,7 +214,7 @@ export function decodeUriJsonPayload(raw = '') {
   }
 }
 
-export function parseEditedCardFilesAttrs({ changesPayloadAttr = '', filesJsonAttr = '' } = {}) {
+function parseEditedCardFilesAttrs({ changesPayloadAttr = '', filesJsonAttr = '' } = {}) {
   for (const [raw, decode] of [
     [changesPayloadAttr, decodeURIComponent],
     [filesJsonAttr, (x) => x],
@@ -228,7 +228,7 @@ export function parseEditedCardFilesAttrs({ changesPayloadAttr = '', filesJsonAt
   return [];
 }
 
-export function evaluateDiffPopoverPlacement(hotInput = {}, coldOverride = null) {
+function evaluateDiffPopoverPlacement(hotInput = {}, coldOverride = null) {
   const cfg = coldOverride?.popoverConfig || UI_POPOVER_LAYOUT_CONFIG_TABLE;
   const vw = Number(hotInput.viewportWidth || 1280);
   const vh = Number(hotInput.viewportHeight || 800);
@@ -260,7 +260,7 @@ export function evaluateDiffPopoverPlacement(hotInput = {}, coldOverride = null)
   });
 }
 
-export function evaluateLightboxStepPlan({
+function evaluateLightboxStepPlan({
   src = '',
   name = 'image',
   gallery = null,
@@ -294,7 +294,7 @@ export function evaluateLightboxStepPlan({
   });
 }
 
-export function evaluateTopDockAndPillPlan(hotInput = {}) {
+function evaluateTopDockAndPillPlan(hotInput = {}) {
   const action = String(hotInput.action || '');
   const curTopDock = hotInput.openTopDockTab || null;
   const curExpanded = Boolean(hotInput.taskPillBarExpanded);
@@ -376,7 +376,7 @@ export function evaluateTopDockAndPillPlan(hotInput = {}) {
   });
 }
 
-export function evaluateEscapeDismissPlan(hotInput = {}) {
+function evaluateEscapeDismissPlan(hotInput = {}) {
   if (hotInput.lightboxOpen) {
     return Object.freeze({
       mode: 'close_lightbox_only',
@@ -398,7 +398,7 @@ export function evaluateEscapeDismissPlan(hotInput = {}) {
 /**
  * Pure evaluators for `UiSessionCardFocusAndBatchChip`.
  */
-export function evaluateBoardBatchAuditTokens(tokens = [], coldOverride = null) {
+function evaluateBoardBatchAuditTokens(tokens = [], coldOverride = null) {
   const prefixes = coldOverride?.batchPrefixes || UI_BOARD_BATCH_TOKEN_PREFIX_TABLE;
   const clean = (Array.isArray(tokens) ? tokens : []).map((t) => String(t || '').trim()).filter(Boolean);
   const taskIds = clean
@@ -419,7 +419,7 @@ export function evaluateBoardBatchAuditTokens(tokens = [], coldOverride = null) 
   });
 }
 
-export function formatBoardBatchAuditSummary({
+function formatBoardBatchAuditSummary({
   bugAnchored = [],
   unlinkedTasks = [],
   failedCount = 0,
@@ -448,7 +448,7 @@ export function formatBoardBatchAuditSummary({
     : '已派发独立 Review，请在左侧「深度审计 Auditor」查看进度。';
 }
 
-export function buildLiveExplicitComposerRef({
+function buildLiveExplicitComposerRef({
   mode = 'ask',
   taskId = '',
   rootTaskId = '',
@@ -468,7 +468,7 @@ export function buildLiveExplicitComposerRef({
   });
 }
 
-export function evaluateTaskNavPayload({
+function evaluateTaskNavPayload({
   navAction = 'enter_implicit_session',
   taskId = null,
   targetProjId = '',
@@ -496,7 +496,7 @@ export function evaluateTaskNavPayload({
   });
 }
 
-export function evaluateAuditCreatedTaskNav({ createdTask = null, activeNodeId = '' } = {}) {
+function evaluateAuditCreatedTaskNav({ createdTask = null, activeNodeId = '' } = {}) {
   if (!createdTask?.taskId) return Object.freeze({ shouldNavigate: false });
   return Object.freeze({
     shouldNavigate: true,
@@ -511,7 +511,7 @@ export function evaluateAuditCreatedTaskNav({ createdTask = null, activeNodeId =
   });
 }
 
-export function evaluateCallchainAgentDrillNav({
+function evaluateCallchainAgentDrillNav({
   targetAgentKey = '',
   globalProjectIds = [],
   activeNodeId = '',
@@ -532,7 +532,7 @@ export function evaluateCallchainAgentDrillNav({
   });
 }
 
-export function evaluateSessionCardClickPlan(hotInput = {}, coldOverride = null) {
+function evaluateSessionCardClickPlan(hotInput = {}, coldOverride = null) {
   const policyTable = coldOverride?.clickPolicyTable || UI_SESSION_CARD_CLICK_POLICY_TABLE;
   const row = policyTable.find((r) => r.when(hotInput)) || policyTable[policyTable.length - 1];
 
@@ -588,7 +588,7 @@ export function evaluateSessionCardClickPlan(hotInput = {}, coldOverride = null)
   });
 }
 
-export function evaluateRerunBannerPlan({ seq = 0, message = null, currentAgentKey = '' } = {}) {
+function evaluateRerunBannerPlan({ seq = 0, message = null, currentAgentKey = '' } = {}) {
   const numSeq = Number(seq);
   if (!message || !Number.isFinite(numSeq)) {
     return Object.freeze({ admitted: false });

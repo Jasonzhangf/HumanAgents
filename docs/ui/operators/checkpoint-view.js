@@ -65,7 +65,7 @@ function renderDocChipHtml(pathStr, labelOverride = null) {
   return `<a href="#" class="file-preview-link" data-open-doc-path="${esc(cleanTarget)}" title="点击预览文件：${esc(cleanTarget)}">${fileLinkIconSvg(cleanTarget)}<span class="file-link-text">${esc(labelText)}</span></a>`;
 }
 
-export function formatInlineMd(escapedText) {
+function formatInlineMd(escapedText) {
   const tokens = [];
   const stash = (html) => {
     const idx = tokens.length;

@@ -362,7 +362,7 @@ export function filterGraphByLeader(graph, rootTaskId) {
   };
 }
 
-export function estimateGraphNodeHeight(node, policyOverride = null) {
+function estimateGraphNodeHeight(node, policyOverride = null) {
   const p = policyOverride || UI_GRAPH_VIEW_POLICY_TABLE;
   let h = p.baseNodeHeight ?? 160;
   if (node?.semanticSummary) h += (p.semanticSummaryAddH ?? 24);
@@ -525,7 +525,7 @@ export function computeDagLayout(nodes, edges, tablesOverride = null) {
   };
 }
 
-export function evaluateGraphNodeCardPlan(box, opts = {}, tablesOverride = null) {
+function evaluateGraphNodeCardPlan(box, opts = {}, tablesOverride = null) {
   const { node, x, y, width, height } = box;
   const critTable = tablesOverride?.GRAPH_CRITICAL_ROLE_CHIP_TABLE || GRAPH_CRITICAL_ROLE_CHIP_TABLE;
   const depTable = tablesOverride?.GRAPH_LOCAL_DEP_STYLE_TABLE || GRAPH_LOCAL_DEP_STYLE_TABLE;
@@ -581,7 +581,7 @@ export function evaluateGraphNodeCardPlan(box, opts = {}, tablesOverride = null)
   };
 }
 
-export function buildFallbackTreesFromGraph(filtered, statusTableOverride = null) {
+function buildFallbackTreesFromGraph(filtered, statusTableOverride = null) {
   const statusTable = statusTableOverride || GRAPH_GLOBAL_STATUS_STYLE_TABLE;
   const nodes = Array.isArray(filtered?.nodes) ? filtered.nodes : [];
   const edges = Array.isArray(filtered?.edges) ? filtered.edges : [];
@@ -651,7 +651,7 @@ export function buildFallbackTreesFromGraph(filtered, statusTableOverride = null
   return trees;
 }
 
-export function evaluateGraphOverviewPlan(graphData, opts = {}, tablesOverride = null) {
+function evaluateGraphOverviewPlan(graphData, opts = {}, tablesOverride = null) {
   const statusTable = tablesOverride?.GRAPH_GLOBAL_STATUS_STYLE_TABLE || GRAPH_GLOBAL_STATUS_STYLE_TABLE;
   const policy = tablesOverride?.UI_GRAPH_VIEW_POLICY_TABLE || UI_GRAPH_VIEW_POLICY_TABLE;
   const activeRootTaskId = String(opts.rootTaskId || '').trim();
@@ -749,7 +749,7 @@ export function evaluateGraphOverviewPlan(graphData, opts = {}, tablesOverride =
   };
 }
 
-export function extractEnabledProviders(cfg) {
+function extractEnabledProviders(cfg) {
   return (Array.isArray(cfg?.pool) ? cfg.pool : []).filter((p) => p && p.enabled !== false);
 }
 
@@ -779,7 +779,7 @@ export function buildDefaultParticipants(providers = [], policyOverride = null) 
   });
 }
 
-export function buildNextDraftParticipant(providers = [], nextIdx = 0, policyOverride = null) {
+function buildNextDraftParticipant(providers = [], nextIdx = 0, policyOverride = null) {
   const policy = policyOverride || UI_DESIGN_VIEW_POLICY_TABLE;
   const prov = providers[nextIdx % Math.max(1, providers.length)] || providers[0];
   return {
@@ -827,7 +827,7 @@ export function resolveDesignMessageSubmitPlan(session, tablesOverride = null) {
   return submitTable.unavailable;
 }
 
-export function resolveDesignControlBarMode(session, barMetaOverride = null) {
+function resolveDesignControlBarMode(session, barMetaOverride = null) {
   const barTable = barMetaOverride || DESIGN_CONTROL_BAR_META_TABLE;
   const hasStart = isOpEnabled(session, 'start');
   const hasResume = isOpEnabled(session, 'resume');
@@ -848,7 +848,7 @@ export function resolveDesignControlBarMode(session, barMetaOverride = null) {
   return null;
 }
 
-export function evaluateDesignControlBarPlan(session, completedRounds = 0, barMetaOverride = null) {
+function evaluateDesignControlBarPlan(session, completedRounds = 0, barMetaOverride = null) {
   const barTable = barMetaOverride || DESIGN_CONTROL_BAR_META_TABLE;
   const mode = resolveDesignControlBarMode(session, barTable);
   if (!mode) return null;
@@ -881,7 +881,7 @@ export function evaluateDesignControlBarPlan(session, completedRounds = 0, barMe
   };
 }
 
-export function evaluateDesignSelectionState({
+function evaluateDesignSelectionState({
   designs = [],
   activeDesignId = null,
   pendingDesignId = '',
@@ -929,7 +929,7 @@ export function evaluateDesignSelectionState({
   };
 }
 
-export function resolveParticipantLatestTraceTaskId(session, participantId, roundNum = null) {
+function resolveParticipantLatestTraceTaskId(session, participantId, roundNum = null) {
   if (!session || !participantId) return null;
   if (isDesignRunning(session) && session.activeTicketHolderId === participantId && session.activeTaskId) {
     return session.activeTaskId;
@@ -956,7 +956,7 @@ export function formatDesignElapsedSince(isoStr, nowMs = Date.now()) {
   return secs < 60 ? `已思考 ${secs}s` : `已思考 ${Math.floor(secs / 60)}m ${secs % 60}s`;
 }
 
-export function evaluateDesignMemberBarPlan(session, verdictTableOverride = null) {
+function evaluateDesignMemberBarPlan(session, verdictTableOverride = null) {
   const verdictTable = verdictTableOverride || DESIGN_VERDICT_META_TABLE;
   const activeHolder = session?.activeTicketHolderId || null;
   const rounds = session?.rounds || [];
@@ -995,7 +995,7 @@ export function evaluateDesignMemberBarPlan(session, verdictTableOverride = null
   });
 }
 
-export function evaluateDesignGroupChatFeedPlan(session, tablesOverride = null) {
+function evaluateDesignGroupChatFeedPlan(session, tablesOverride = null) {
   const sectionSpecs = tablesOverride?.DESIGN_REVIEW_SECTION_TABLE || DESIGN_REVIEW_SECTION_TABLE;
   const verdictTable = tablesOverride?.DESIGN_VERDICT_META_TABLE || DESIGN_VERDICT_META_TABLE;
   const policy = tablesOverride?.UI_DESIGN_VIEW_POLICY_TABLE || UI_DESIGN_VIEW_POLICY_TABLE;
@@ -1156,7 +1156,7 @@ export function evaluateDesignGroupChatFeedPlan(session, tablesOverride = null) 
   return { turns, emptyHint };
 }
 
-export function evaluateDesignApprovedResultPlan(session, policyOverride = null) {
+function evaluateDesignApprovedResultPlan(session, policyOverride = null) {
   const policy = policyOverride || UI_DESIGN_VIEW_POLICY_TABLE;
   const docPath = session?.finalDesignPath || session?.docPath || '';
   const docFileName = docPath

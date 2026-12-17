@@ -3,7 +3,7 @@
  * Single source of truth consumed by provider-tab, pool-list, oauth-panel, and role-defaults.
  */
 
-export const EFFORT_LEVEL_TABLE = Object.freeze([
+const EFFORT_LEVEL_TABLE = Object.freeze([
   Object.freeze({ value: 'off', label: 'off', codexLabel: 'off（关闭）' }),
   Object.freeze({ value: 'low', label: 'low', codexLabel: 'low' }),
   Object.freeze({ value: 'medium', label: 'medium', codexLabel: 'medium' }),
@@ -32,7 +32,7 @@ export const PROVIDER_ROLE_SLOT_TABLE = Object.freeze([
   Object.freeze({ key: 'patrol', title: '巡检 Patrol（专用模型）', builtInEffort: '默认' }),
 ]);
 
-export function canonicalProviderKind(kind) {
+function canonicalProviderKind(kind) {
   if (kind === 'codex' || kind === 'codex-oauth') return 'codex-oauth';
   if (kind === 'agy') return 'agy';
   if (kind === 'pi') return 'pi';

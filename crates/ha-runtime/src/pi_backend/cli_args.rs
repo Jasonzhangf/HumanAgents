@@ -13,26 +13,10 @@ use std::process::Stdio;
 use tokio::process::Command;
 
 /// Persistence scope for Pi CLI session reuse resolved via `PI_SESSION_SCOPE_TABLE`.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum PiSessionScope<'a> {
-    Agent(&'a str),
-    Task(&'a str),
-}
-
-#[derive(Clone, Copy)]
-pub(crate) enum PiSessionPolicy {
-    Reusable,
-    Isolated,
-}
-
-pub(crate) fn pi_session_policy(has_transient_prompt: bool) -> PiSessionPolicy {
-    use PiSessionPolicy::*;
-    const POLICY: &[(bool, PiSessionPolicy)] = &[(false, Reusable), (true, Isolated)];
-    appsdk_table_engine::find_rule(POLICY, |r| r.0 == has_transient_prompt)
-        .expect("unique PI session policy")
-        .expect("both prompt modes")
-        .1
-}
+pub type PiSessionScope<'a> = crate::ext_cli_common::ExtCliSessionScope<'a>;
+pub(crate) use crate::ext_cli_common::{
+    ext_cli_session_policy as pi_session_policy, ExtCliSessionPolicy as PiSessionPolicy,
+};
 
 pub fn resolve_pi_session_scope<'a>(
     holder: &'a str,
@@ -49,25 +33,6 @@ pub fn resolve_pi_session_scope<'a>(
         PiSessionScope::Agent(holder)
     } else {
         PiSessionScope::Task(task_id)
-    }
-}
-
-fn sanitize_agent_dir_key(agent_key: &str) -> String {
-    let cleaned: String = agent_key
-        .trim()
-        .chars()
-        .map(|c| {
-            if c.is_ascii_alphanumeric() || matches!(c, '-' | '_' | '.') {
-                c
-            } else {
-                '_'
-            }
-        })
-        .collect();
-    if cleaned.is_empty() {
-        "default".to_string()
-    } else {
-        cleaned
     }
 }
 
@@ -93,27 +58,11 @@ pub struct PiSessionRecord {
 }
 
 pub fn pi_session_dir(data_root: &Path, scope: PiSessionScope<'_>) -> PathBuf {
-    match scope {
-        PiSessionScope::Agent(agent_key) => data_root
-            .join("agents")
-            .join(sanitize_agent_dir_key(agent_key))
-            .join("pi-sessions"),
-        PiSessionScope::Task(task_id) => {
-            data_root.join("tasks").join(task_id).join("pi-sessions")
-        }
-    }
+    crate::ext_cli_common::scoped_ext_cli_path(data_root, scope, "pi-sessions")
 }
 
 pub fn pi_session_meta_path(data_root: &Path, scope: PiSessionScope<'_>) -> PathBuf {
-    match scope {
-        PiSessionScope::Agent(agent_key) => data_root
-            .join("agents")
-            .join(sanitize_agent_dir_key(agent_key))
-            .join("pi-session.json"),
-        PiSessionScope::Task(task_id) => {
-            data_root.join("tasks").join(task_id).join("pi-session.json")
-        }
-    }
+    crate::ext_cli_common::scoped_ext_cli_path(data_root, scope, "pi-session.json")
 }
 
 pub fn load_reusable_pi_session(
@@ -179,33 +128,12 @@ pub struct PiTurnOutput {
 }
 
 pub fn resolve_pi_binary() -> Result<PathBuf, String> {
-    if let Ok(explicit) = std::env::var("HUMANAGENT_PI_BIN") {
-        let p = PathBuf::from(explicit.trim());
-        if p.is_file() {
-            return Ok(p);
-        }
-    }
-    if let Ok(home) = std::env::var("HOME") {
-        for rel in [
-            PathBuf::from(&home).join("bin").join("pi"),
-            PathBuf::from(&home)
-                .join(".pi")
-                .join("agent")
-                .join("bin")
-                .join("pi"),
-        ] {
-            if rel.is_file() {
-                return Ok(rel);
-            }
-        }
-    }
-    for cand in ["/opt/homebrew/bin/pi", "/usr/local/bin/pi"] {
-        let p = PathBuf::from(cand);
-        if p.is_file() {
-            return Ok(p);
-        }
-    }
-    Err("未找到本机 pi CLI 可执行文件（期望 ~/bin/pi、~/.pi/agent/bin/pi、/opt/homebrew/bin/pi、/usr/local/bin/pi 或设置 HUMANAGENT_PI_BIN）".to_string())
+    crate::ext_cli_common::resolve_ext_cli_binary(
+        "HUMANAGENT_PI_BIN",
+        &[&["bin", "pi"], &[".pi", "agent", "bin", "pi"]],
+        &["/opt/homebrew/bin/pi", "/usr/local/bin/pi"],
+        "未找到本机 pi CLI 可执行文件（期望 ~/bin/pi、~/.pi/agent/bin/pi、/opt/homebrew/bin/pi、/usr/local/bin/pi 或设置 HUMANAGENT_PI_BIN）",
+    )
 }
 
 /// Calls `pi --offline --no-extensions --no-mcp --list-models` and parses `<provider>/<model>` IDs.

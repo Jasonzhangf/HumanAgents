@@ -36,7 +36,7 @@ const deferredByContainer = new Map();
 /** @type {Set<() => void>} */
 const globalIdleCallbacks = new Set();
 
-export function isEditableControl(el) {
+function isEditableControl(el) {
   if (!el || el.nodeType !== 1) return false;
   if (el.isContentEditable) return true;
   const tag = el.tagName;
@@ -48,15 +48,15 @@ export function isEditableControl(el) {
   return false;
 }
 
-export function isImeComposing() {
+function isImeComposing() {
   return imeComposing || Date.now() < imeSettleUntil;
 }
 
-export function isSelectSheetOpen() {
+function isSelectSheetOpen() {
   return Boolean(typeof document !== 'undefined' && document.querySelector('.ha-select-sheet-overlay'));
 }
 
-export function isContainerEditing(containerEl) {
+function isContainerEditing(containerEl) {
   if (typeof document === 'undefined') return false;
   if (isSelectSheetOpen()) return true;
   const ae = document.activeElement;

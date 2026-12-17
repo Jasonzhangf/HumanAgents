@@ -1,6 +1,5 @@
 use super::cli_args::{
-    build_pi_native_turn_args, extract_pi_message_text, normalize_pi_usage, PiStepUsage,
-    PiTurnOutput,
+    build_pi_native_turn_args, extract_pi_message_text, normalize_pi_usage, PiTurnOutput,
 };
 use super::{
     create_stdin_stdio_for_text, stop_failure_error, unregistered_changes_note,
@@ -31,60 +30,8 @@ impl KernelRuntime {
     ) -> Result<(PiTurnOutput, u64), KernelError> {
         let started = std::time::Instant::now();
         let cwd = &request.cwd;
-        let (pi_agent_cat, pi_work_role) =
-            crate::stats::classify_task_agent_and_role(holder, snap);
-        let holder_proj = ha_types::project_id_from_agent_key(holder);
-        let pi_project_id = if !holder_proj.is_empty()
-            && !ha_types::is_global_project(holder_proj)
-            && holder_proj != "framework-monitor"
-        {
-            holder_proj.to_string()
-        } else {
-            snap.project_id
-                .as_deref()
-                .map(str::trim)
-                .filter(|s| !s.is_empty())
-                .map(|s| ha_types::canonical_project_id(s).to_string())
-                .unwrap_or_else(|| holder_proj.to_string())
-        };
-
-        let emit_usage_record = |eff_model: &str, u: &PiStepUsage, latency_ms: u64| {
-            let now_utc = chrono::Utc::now();
-            self.record_model_usage(&ha_operators::stats_op::UsageLedgerRecord {
-                ts: now_utc.to_rfc3339_opts(chrono::SecondsFormat::Secs, true),
-                ts_ms: now_utc.timestamp_millis(),
-                provider_id: provider_id.to_string(),
-                key_id: "pi-cli-native".to_string(),
-                model: eff_model.to_string(),
-                project_id: pi_project_id.clone(),
-                agent_key: holder.to_string(),
-                agent_category: pi_agent_cat.to_string(),
-                work_role: pi_work_role.to_string(),
-                task_id: Some(task_id.to_string()),
-                ok: true,
-                error_code: None,
-                input_tokens: u.input_tokens,
-                output_tokens: u.output_tokens,
-                cached_input_tokens: u.cached_input_tokens,
-                total_tokens: u.total_tokens,
-                latency_ms,
-            });
-        };
-
-        let effective_sandbox = self
-            .resolve_effective_permission_view(
-                snap.agent_key.as_deref().or(Some(holder)),
-                snap.project_id.as_deref(),
-                Some(cwd),
-                snap.subagent_role,
-                snap.is_design_member(),
-                &snap.write_scope,
-                &snap.approved_extra_paths,
-            )
-            .effective_sandbox;
-        let before_snapshot =
-            ha_operators::tool_ops::snapshot_workspace(cwd, &effective_sandbox)
-                .map_err(KernelError::Invalid)?;
+        let (effective_sandbox, before_snapshot) =
+            self.prepare_ext_cli_workspace_snapshot(snap, holder, cwd)?;
 
         let stdin_stdio =
             create_stdin_stdio_for_text(&request.native_payload).map_err(KernelError::Invalid)?;
@@ -119,15 +66,7 @@ impl KernelRuntime {
             .stdout
             .take()
             .ok_or_else(|| KernelError::Invalid("pi stdout pipe 不可用".into()))?;
-        let stderr = child.stderr.take();
-        let stderr_handle = tokio::spawn(async move {
-            let mut buf = String::new();
-            if let Some(mut err_pipe) = stderr {
-                use tokio::io::AsyncReadExt;
-                let _ = err_pipe.read_to_string(&mut buf).await;
-            }
-            buf
-        });
+        let stderr_handle = crate::ext_cli_common::spawn_stderr_collector(child.stderr.take());
 
         let mut reader = BufReader::new(stdout).lines();
         let mut session_id = request.session_id.clone();
@@ -274,19 +213,33 @@ impl KernelRuntime {
                                                         "cacheHitRate": u.cache_hit_rate,
                                                         "model": effective_model,
                                                     }));
-                                                    emit_usage_record(&effective_model, &u, step_ms);
+                                                    self.record_ext_cli_step_usage(
+                                                        provider_id,
+                                                        "pi-cli-native",
+                                                        &effective_model,
+                                                        holder,
+                                                        snap,
+                                                        task_id,
+                                                        u.input_tokens,
+                                                        u.output_tokens,
+                                                        u.cached_input_tokens,
+                                                        u.total_tokens,
+                                                        step_ms,
+                                                    );
                                                 } else {
-                                                    let zero_usage = PiStepUsage {
-                                                        uncached_input_tokens: 0,
-                                                        cache_read_tokens: 0,
-                                                        cache_write_tokens: 0,
-                                                        input_tokens: 0,
-                                                        output_tokens: 0,
-                                                        cached_input_tokens: 0,
-                                                        total_tokens: 0,
-                                                        cache_hit_rate: None,
-                                                    };
-                                                    emit_usage_record(&effective_model, &zero_usage, step_ms);
+                                                    self.record_ext_cli_step_usage(
+                                                        provider_id,
+                                                        "pi-cli-native",
+                                                        &effective_model,
+                                                        holder,
+                                                        snap,
+                                                        task_id,
+                                                        0,
+                                                        0,
+                                                        0,
+                                                        0,
+                                                        step_ms,
+                                                    );
                                                 }
                                             }
                                             self.flush_pi_step_text(task_id, &mut step_text_buf, &mut pending_model_timing);

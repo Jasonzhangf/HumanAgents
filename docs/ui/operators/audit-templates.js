@@ -35,7 +35,7 @@ export const AUDIT_SCOPES = [
   },
 ];
 
-export const DEFAULT_AUDIT_ITEMS = [
+const DEFAULT_AUDIT_ITEMS = [
   {
     id: 'arch_sanity',
     title: '架构是否合理',

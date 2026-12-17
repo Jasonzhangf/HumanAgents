@@ -13,7 +13,7 @@
 const DETACH_THRESHOLD_PX = 72;
 const REATTACH_THRESHOLD_PX = 48;
 
-export function resolveScrollableContainer(el) {
+function resolveScrollableContainer(el) {
   if (!el) return null;
   if (el.scrollHeight > el.clientHeight + 2) return el;
   let cur = el.parentElement;

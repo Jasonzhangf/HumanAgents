@@ -205,7 +205,7 @@ export const UI_JOURNAL_PROGRESS_KIND_TABLE = Object.freeze([
 /**
  * @table:ui object=UiJournalExecutionEventKind kind=ui_journal_execution_event_kind module=session_stream_chips
  */
-export const UI_JOURNAL_EXECUTION_EVENT_KIND_TABLE = Object.freeze([
+const UI_JOURNAL_EXECUTION_EVENT_KIND_TABLE = Object.freeze([
   'model.text',
   'model.reasoning',
   'tool.call',
@@ -286,7 +286,7 @@ export function isInternalAgentSystemMessage(m, prefixTableOverride = null) {
   return prefixes.some((prefix) => content.startsWith(prefix));
 }
 
-export function resolveSourceMetaFromTopology(rawSender, topology = {}) {
+function resolveSourceMetaFromTopology(rawSender, topology = {}) {
   const key = String(rawSender || '').trim();
   if (!key) return null;
   const globalProjects = Array.isArray(topology.globalProjects) ? topology.globalProjects : [];
@@ -341,7 +341,7 @@ export function resolveSourceMetaFromTopology(rawSender, topology = {}) {
   };
 }
 
-export function parseIncomingAgentMessagePure(rawContent, topology = {}) {
+function parseIncomingAgentMessagePure(rawContent, topology = {}) {
   const src = String(rawContent || '').trimStart();
   if (!src.startsWith('[来自 ')) return null;
   const closeIdx = src.indexOf(']');
@@ -364,7 +364,7 @@ export function parseIncomingAgentMessagePure(rawContent, topology = {}) {
   return { meta, subject, body };
 }
 
-export function classifyTaskDispatchSourcePure(t, isImplicitView = false, ruleTableOverride = null) {
+function classifyTaskDispatchSourcePure(t, isImplicitView = false, ruleTableOverride = null) {
   const rules = ruleTableOverride || UI_DISPATCH_SOURCE_RULE_TABLE;
   const directive = String(t?.directive || '').trim();
   const title = String(t?.title || '').trim();
@@ -401,7 +401,7 @@ export function classifyTaskDispatchSourcePure(t, isImplicitView = false, ruleTa
   };
 }
 
-export function resolveMessageChannelMetaPure(m, role, selection = {}, tablesOverride = null) {
+function resolveMessageChannelMetaPure(m, role, selection = {}, tablesOverride = null) {
   const userChannelRules = tablesOverride?.UI_USER_CHANNEL_RULE_TABLE || UI_USER_CHANNEL_RULE_TABLE;
   const dispatchRules = tablesOverride?.UI_DISPATCH_SOURCE_RULE_TABLE || UI_DISPATCH_SOURCE_RULE_TABLE;
   const { proj, agent } = selection;
@@ -450,7 +450,7 @@ export function resolveMessageChannelMetaPure(m, role, selection = {}, tablesOve
   return { side: 'left', channel: '系统', actor: selfLabel, isBugCenter: false };
 }
 
-export function buildHistoryDeliveryPreview(content, policyOverride = null) {
+function buildHistoryDeliveryPreview(content, policyOverride = null) {
   const policy = policyOverride || UI_SESSION_STREAM_POLICY_TABLE;
   const maxLen = typeof policy === 'number' ? policy : (policy.historyPreviewMaxChars ?? 400);
   const breakFloor = typeof policy === 'object' && policy !== null
@@ -464,7 +464,7 @@ export function buildHistoryDeliveryPreview(content, policyOverride = null) {
   return `${cut.trimEnd()}…`;
 }
 
-export function formatTimeGapLabel(prevMs, curMs, policyOverride = null) {
+function formatTimeGapLabel(prevMs, curMs, policyOverride = null) {
   if (!curMs || curMs <= 0) return '';
   const policy = policyOverride || UI_SESSION_STREAM_POLICY_TABLE;
   const minGap = policy.timeGapSameDayMinMinutes ?? 10;
@@ -479,7 +479,7 @@ export function formatTimeGapLabel(prevMs, curMs, policyOverride = null) {
   return `${stamp} · 间隔 ${Math.max(1, diffMin)} 分钟`;
 }
 
-export function evaluateActiveIntakePlan(intake, tablesOverride = null) {
+function evaluateActiveIntakePlan(intake, tablesOverride = null) {
   const stageTable = tablesOverride?.UI_INTAKE_STAGE_META_TABLE || UI_INTAKE_STAGE_META_TABLE;
   const policy = tablesOverride?.UI_SESSION_STREAM_POLICY_TABLE || UI_SESSION_STREAM_POLICY_TABLE;
   const stageKey = String(intake?.stage || 'routing').trim().toLowerCase();
@@ -505,7 +505,7 @@ export function evaluateActiveIntakePlan(intake, tablesOverride = null) {
   };
 }
 
-export function evaluateTaskConclusionPlan(m, linkedTask, tablesOverride = null) {
+function evaluateTaskConclusionPlan(m, linkedTask, tablesOverride = null) {
   const outcomeTable = tablesOverride?.UI_CONCLUSION_OUTCOME_META_TABLE || UI_CONCLUSION_OUTCOME_META_TABLE;
   const deliveryTable = tablesOverride?.UI_DELIVERY_OUTCOME_LABEL_TABLE || UI_DELIVERY_OUTCOME_LABEL_TABLE;
   const taskId = m?.data?.taskId || linkedTask?.taskId || '';
@@ -552,7 +552,7 @@ function formatMonthDayMinute(rawTs, withSeconds = false) {
   return withSeconds ? `${base}:${pad(d.getSeconds())}` : base;
 }
 
-export function evaluateMessagePresentationPlan(input = {}, tablesOverride = null) {
+function evaluateMessagePresentationPlan(input = {}, tablesOverride = null) {
   const {
     message: m,
     isLatestAssistant = true,
@@ -720,7 +720,7 @@ export function evaluateMessagePresentationPlan(input = {}, tablesOverride = nul
   };
 }
 
-export function isMemoryAgentTaskPure(t, topology = {}) {
+function isMemoryAgentTaskPure(t, topology = {}) {
   if (!t) return false;
   if (t.taskCategory === 'memory_audit' || t.dispatchPurpose?.kind === 'memory_audit' || t.agentRole === 'memory') {
     return true;
@@ -738,7 +738,7 @@ export function isMemoryAgentTaskPure(t, topology = {}) {
   return false;
 }
 
-export function collectUserFacingScopedTasksPure({
+function collectUserFacingScopedTasksPure({
   agent,
   proj,
   allTasks = [],
@@ -799,7 +799,7 @@ export function collectUserFacingScopedTasksPure({
   };
 }
 
-export function evaluateTopDockPlan(input = {}, tablesOverride = null) {
+function evaluateTopDockPlan(input = {}, tablesOverride = null) {
   const policy = tablesOverride?.UI_SESSION_STREAM_POLICY_TABLE || UI_SESSION_STREAM_POLICY_TABLE;
   const laneSpecs = tablesOverride?.UI_TOP_DOCK_LANE_SPEC_TABLE || UI_TOP_DOCK_LANE_SPEC_TABLE;
   const {
@@ -880,7 +880,7 @@ export function evaluateTopDockPlan(input = {}, tablesOverride = null) {
   };
 }
 
-export function evaluateTaskPillBarPlan(input = {}, tablesOverride = null) {
+function evaluateTaskPillBarPlan(input = {}, tablesOverride = null) {
   const policy = tablesOverride?.UI_SESSION_STREAM_POLICY_TABLE || UI_SESSION_STREAM_POLICY_TABLE;
   const {
     agent,
@@ -1098,7 +1098,7 @@ export function coalesceLiveJournalEntries(entries = []) {
   return out;
 }
 
-export function compactShellToolBadge(resolved, rawName, noiseTableOverride = null) {
+function compactShellToolBadge(resolved, rawName, noiseTableOverride = null) {
   if (!resolved?.isShell) return resolved?.displayName || rawName || 'tool';
   const noiseSet = new Set(
     (Array.isArray(noiseTableOverride) ? noiseTableOverride : UI_SHELL_NOISE_CMD_TABLE)
@@ -1112,14 +1112,14 @@ export function compactShellToolBadge(resolved, rawName, noiseTableOverride = nu
   return `${meaningful[0]} · ${meaningful[1]} (+${chain.length - 2})`;
 }
 
-export function formatCompactTokenCount(n) {
+function formatCompactTokenCount(n) {
   const num = Number(n || 0);
   if (num >= 1_000_000) return `${(num / 1_000_000).toFixed(2)}M`;
   if (num >= 1_000) return `${(num / 1_000).toFixed(1)}K`;
   return String(num);
 }
 
-export function evaluateJournalStreamFoldPlan(focusedTask, entries = [], opts = {}, tablesOverride = null) {
+function evaluateJournalStreamFoldPlan(focusedTask, entries = [], opts = {}, tablesOverride = null) {
   const policy = tablesOverride?.UI_SESSION_STREAM_POLICY_TABLE || UI_SESSION_STREAM_POLICY_TABLE;
   const noiseCmds = tablesOverride?.UI_SHELL_NOISE_CMD_TABLE || UI_SHELL_NOISE_CMD_TABLE;
   const executionKinds = new Set(
@@ -1302,7 +1302,7 @@ export function evaluateJournalStreamFoldPlan(focusedTask, entries = [], opts = 
   };
 }
 
-export function evaluateSessionTimelineAndLiveZonePlan(input = {}, tablesOverride = null) {
+function evaluateSessionTimelineAndLiveZonePlan(input = {}, tablesOverride = null) {
   const policy = tablesOverride?.UI_SESSION_STREAM_POLICY_TABLE || UI_SESSION_STREAM_POLICY_TABLE;
   const titlePolicy = tablesOverride?.UI_LIVE_ZONE_TITLE_POLICY_TABLE || UI_LIVE_ZONE_TITLE_POLICY_TABLE;
   const prefixTable = tablesOverride?.UI_INTERNAL_SYSTEM_PREFIX_TABLE || UI_INTERNAL_SYSTEM_PREFIX_TABLE;

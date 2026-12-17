@@ -78,6 +78,14 @@ fn str_vec(body: &Value, key: &str) -> Vec<String> {
     ha_config::JsonOpArgs(body).trimmed_str_vec(key)
 }
 
+fn opt_bool(body: &Value, key: &str, default: bool) -> bool {
+    body.get(key).and_then(Value::as_bool).unwrap_or(default)
+}
+
+fn opt_u64(body: &Value, key: &str) -> Option<u64> {
+    body.get(key).and_then(Value::as_u64)
+}
+
 fn parse_body<T: DeserializeOwned>(body: &Value) -> Result<T, String> {
     ha_config::JsonOpArgs(body).parse_body()
 }
@@ -207,10 +215,7 @@ fn op_task_switch_model((st, id, body): ResourceOpCall) -> ResourceOpOutcome {
     let provider_id = opt_str(&body, "providerId");
     let model = opt_str(&body, "model").or_else(|| opt_str(&body, "modelOverride"));
     let reason = opt_str(&body, "reason");
-    let resume = body
-        .get("resume")
-        .and_then(Value::as_bool)
-        .unwrap_or(false);
+    let resume = opt_bool(&body, "resume", false);
     sync_ok(
         st.runtime
             .switch_task_model(&id, "human:console", provider_id, model, reason, resume),
@@ -362,7 +367,7 @@ fn op_bug_update((st, id, body): ResourceOpCall) -> ResourceOpOutcome {
             Some(raw) => Some(ha_types::BugStatus::parse_loose(raw).ok_or_else(|| format!("unknown bug status: `{raw}`"))?),
             None => None,
         };
-        let discard = body.get("discard").and_then(Value::as_bool).unwrap_or(false);
+        let discard = opt_bool(&body, "discard", false);
         ha_runtime::subjects::s2_archive::update_bug_via_chip(
             &st.runtime,
             &id,
@@ -397,7 +402,7 @@ fn op_design_finalize((st, id, _): ResourceOpCall) -> ResourceOpOutcome {
 }
 
 fn op_design_continue((st, id, body): ResourceOpCall) -> ResourceOpOutcome {
-    let extra = body.get("extraRounds").and_then(Value::as_u64).map(|n| n as u32);
+    let extra = opt_u64(&body, "extraRounds").map(|n| n as u32);
     sync_ok(st.runtime.continue_design_session(&id, extra, opt_str(&body, "guidance")).map(wrap_design))
 }
 
@@ -450,7 +455,7 @@ fn op_memory_revise((st, id, body): ResourceOpCall) -> ResourceOpOutcome {
 }
 
 fn op_memory_review((st, id, body): ResourceOpCall) -> ResourceOpOutcome {
-    let auto_reject = body.get("autoReject").and_then(Value::as_bool).unwrap_or(false);
+    let auto_reject = opt_bool(&body, "autoReject", false);
     sync_resp(not_found_or_ok(
         st.runtime.request_memory_independent_review(&id, auto_reject),
         format!("pending memory not found: {id}"),
@@ -518,7 +523,7 @@ fn op_patrol_create((st, _, body): ResourceOpCall) -> ResourceOpOutcome {
                 deliver_to_agent_key: opt_str(&body, "deliverToAgentKey").map(String::from),
                 runner_agent_key,
                 created_by_agent: opt_str(&body, "createdByAgent").unwrap_or("user:console").to_string(),
-                enabled: body.get("enabled").and_then(Value::as_bool).unwrap_or(true),
+                enabled: opt_bool(&body, "enabled", true),
             })
             .map(|job| json!({ "ok": true, "job": job }))
             .map_err(err_str)
@@ -615,7 +620,7 @@ fn op_project_swarm_post((st, id, body): ResourceOpCall) -> ResourceOpOutcome {
 
 fn op_project_pause((st, id, body): ResourceOpCall) -> ResourceOpOutcome {
     async_op(async move {
-        let paused = body.get("paused").and_then(Value::as_bool).unwrap_or(false);
+        let paused = opt_bool(&body, "paused", false);
         let res = if paused { st.runtime.pause_project(&id).await } else { st.runtime.resume_project(&id) };
         Json(res).into_response()
     })
@@ -623,7 +628,7 @@ fn op_project_pause((st, id, body): ResourceOpCall) -> ResourceOpOutcome {
 
 fn op_agent_pause((st, id, body): ResourceOpCall) -> ResourceOpOutcome {
     async_op(async move {
-        let paused = body.get("paused").and_then(Value::as_bool).unwrap_or(false);
+        let paused = opt_bool(&body, "paused", false);
         let res = if paused { st.runtime.pause_agent(&id).await } else { st.runtime.resume_agent(&id) };
         Json(res).into_response()
     })
@@ -661,18 +666,18 @@ fn op_agent_remove_path((st, id, body): ResourceOpCall) -> ResourceOpOutcome {
 }
 
 fn op_agent_session_remove((st, id, body): ResourceOpCall) -> ResourceOpOutcome {
-    let seq = body.get("seq").and_then(Value::as_u64).unwrap_or(0);
+    let seq = opt_u64(&body, "seq").unwrap_or(0);
     sync_resp(Json(json!({ "ok": st.runtime.remove_chat_seq(&id, seq), "seq": seq })).into_response())
 }
 
 fn op_agent_session_fork((st, id, body): ResourceOpCall) -> ResourceOpOutcome {
-    let seq = body.get("seq").and_then(Value::as_u64).unwrap_or(0);
+    let seq = opt_u64(&body, "seq").unwrap_or(0);
     sync_resp(Json(json!({ "ok": st.runtime.fork_chat_from_seq(&id, seq), "seq": seq })).into_response())
 }
 
 fn op_agent_session_rerun((st, id, body): ResourceOpCall) -> ResourceOpOutcome {
     async_op(async move {
-        let seq = body.get("seq").and_then(Value::as_u64).unwrap_or(0);
+        let seq = opt_u64(&body, "seq").unwrap_or(0);
         let input = opt_str(&body, "input").unwrap_or("").to_string();
         let provider_id = opt_trimmed(&body, "providerId").map(ToString::to_string);
         let images: Vec<ha_types::ImageAttachment> = match body.get("images") {
@@ -1006,7 +1011,7 @@ fn op_runtime_set_memory_audit_trigger_mode((st, _, body): ResourceOpCall) -> Re
 }
 
 fn op_runtime_resolve_startup_gate((st, _, body): ResourceOpCall) -> ResourceOpOutcome {
-    let allow_inference = body.get("allowInference").and_then(Value::as_bool).unwrap_or(false);
+    let allow_inference = opt_bool(&body, "allowInference", false);
     let gate = st.runtime.resolve_startup_inference_gate(allow_inference);
     sync_resp(Json(json!({ "ok": true, "allowInference": allow_inference, "gate": gate })).into_response())
 }

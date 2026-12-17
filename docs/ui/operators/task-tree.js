@@ -36,7 +36,7 @@ const ROLE_SUFFIX_LABELS = {
 };
 
 // @table:ui object=MemberRole kind=member_role_meta module=ui
-export const MEMBER_ROLE_META = Object.freeze({
+const MEMBER_ROLE_META = Object.freeze({
   ceo:      Object.freeze({ label: 'CEO 总控',          shortLabel: 'CEO',      tagLabel: 'ceo',      group: 'management', badgeCls: 'pc-role-mgmt',   chipCls: 'role-chip-ceo' }),
   explicit: Object.freeze({ label: '项目经理 (Explicit)', shortLabel: 'Explicit', tagLabel: 'explicit', group: 'management', badgeCls: 'pc-role-mgmt',   chipCls: 'role-chip-explicit' }),
   lead:     { label: '执行负责人 (Lead)',  shortLabel: 'Lead',     tagLabel: 'lead',     group: 'management', badgeCls: 'pc-role-leader', chipCls: 'role-chip-lead' },
@@ -68,7 +68,7 @@ export const MEMBER_RUNTIME_STATUS_META = Object.freeze({
 });
 
 // @table:ui object=DeliveryOutcome kind=delivery_outcome_meta module=ui
-export const DELIVERY_OUTCOME_META = Object.freeze({
+const DELIVERY_OUTCOME_META = Object.freeze({
   verified_delivered:      Object.freeze({ label: '已验收交付', badgeCls: 'pc-deliv-verified' }),
   executed_pending_review: Object.freeze({ label: '已执行待审查', badgeCls: 'pc-deliv-review' }),
   plan_proposed:           Object.freeze({ label: '已提交方案', badgeCls: 'pc-deliv-info' }),
@@ -78,7 +78,7 @@ export const DELIVERY_OUTCOME_META = Object.freeze({
 });
 
 // @table:ui object=ActivityKind kind=activity_kind_label_meta module=ui
-export const ACTIVITY_KIND_LABEL_META = Object.freeze({
+const ACTIVITY_KIND_LABEL_META = Object.freeze({
   'task.created':     '创建任务',
   'task.queued':      '进入执行队列',
   'task.started':     '开始执行',
@@ -295,22 +295,6 @@ export function buildTaskHierarchy(tasks) {
   }
   const roots = list.filter((t) => !t.parentTaskId || !idSet.has(t.parentTaskId));
   return { roots, childrenByParent, idSet };
-}
-
-export function computeProjectStats(tasks, serverStats = {}) {
-  const list = Array.isArray(tasks) ? tasks : [];
-  const total = list.length;
-  const succeeded = list.filter((t) => isTaskSucceeded(t)).length;
-  const blocked = list.filter((t) => isTaskWaitingOrBlocked(t)).length;
-  const failed = list.filter((t) => isTaskFailed(t)).length;
-  const activeAgents = list.filter((t) => isTaskActiveRun(t)).length;
-  return {
-    total: total > 0 ? total : (serverStats.total || 0),
-    succeeded: total > 0 ? succeeded : (serverStats.succeeded || 0),
-    blocked: blocked > 0 ? blocked : (serverStats.blocked || 0),
-    failed: total > 0 ? failed : (serverStats.failed || 0),
-    activeAgents: activeAgents > 0 ? activeAgents : (serverStats.activeAgents || 0),
-  };
 }
 
 export function formatTimelineTime(iso) {
