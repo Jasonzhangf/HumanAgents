@@ -464,7 +464,19 @@ export function buildTaskJournalStreamView(focusedTask, entries = [], opts = {})
       const bodyHtml = r.rawText ? `<div class="md-body">${renderMarkdown(r.rawText)}</div>` : '';
       return `<div class="${r.bubbleMeta.bubbleCls}"><span class="${r.bubbleMeta.tagCls}">${esc(r.uiTagLabel)}${r.steerTime ? ` · ${esc(r.steerTime)}` : ''}</span>${imgsHtml}${bodyHtml}</div>`;
     }
-    return `<div class="live-stream-alert">${esc(r.kind)}：${esc(r.message)}</div>`;
+    const detailsText = Array.isArray(r.details) ? r.details.filter(Boolean).join('\n') : '';
+    const detailHtml = detailsText ? `<pre class="live-stream-alert-detail">${esc(detailsText)}</pre>` : '';
+    const metaHtml = r.metaText ? `<span class="live-stream-alert-meta">${esc(r.metaText)}</span>` : '';
+    const cls = r.variant === 'retry-recovered'
+      ? 'live-stream-retry-recovered'
+      : `live-stream-alert ${r.variant === 'error' ? 'is-error' : 'is-retrying'}`;
+    const tag = r.variant === 'retry-recovered'
+      ? '已恢复'
+      : (r.variant === 'error' ? '异常' : '重试');
+    return `<details class="${cls}" data-fold-key="${esc(r.foldKey || '')}"${openFolds.has(r.foldKey) ? ' open' : ''}>
+      <summary><span class="live-stream-alert-tag">${esc(tag)}</span><span class="live-stream-alert-title">${esc(r.headline || r.kind)}</span>${metaHtml}</summary>
+      ${detailHtml}
+    </details>`;
   };
 
   const emptyFallback = plan.emptyMode === 'queued'

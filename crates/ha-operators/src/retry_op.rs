@@ -319,6 +319,10 @@ impl RetryBudget {
         self.used += 1;
         Some(self.used)
     }
+
+    pub fn reset(&mut self) {
+        self.used = 0;
+    }
 }
 
 pub fn compute_backoff_delay_ms(

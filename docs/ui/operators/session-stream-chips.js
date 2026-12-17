@@ -230,6 +230,51 @@ export const UI_LIVE_ZONE_TITLE_POLICY_TABLE = {
   fallbackIdleTitle: '执行中',
 };
 
+/**
+ * @table:ui object=UiStreamAlertReason kind=ui_stream_alert_reason module=session_stream_chips
+ */
+export const UI_STREAM_ALERT_REASON_TABLE = [
+  { kind: 'task.empty_response_retry', label: '模型返回空响应' },
+  {
+    errorKinds: ['stream_decode'],
+    rawTokens: ['SSE stream read error', 'unexpected EOF', 'chunk size line'],
+    label: '上游流式连接中断',
+  },
+  {
+    errorKinds: ['header_timeout'],
+    rawTokens: ['header timeout', 'first-frame timeout', 'response headers'],
+    label: '模型首字响应超时',
+  },
+  {
+    errorKinds: ['stream_idle_timeout'],
+    rawTokens: ['idle timeout'],
+    label: '模型响应空闲超时',
+  },
+  {
+    errorKinds: ['rate_limited'],
+    errorCodes: ['429', 'provider.rate_limit'],
+    rawTokens: ['429', 'rate limit'],
+    label: '上游触发限流',
+  },
+  {
+    errorKinds: ['upstream5xx', 'upstream_5xx'],
+    rawTokens: ['HTTP 5', '502', '503', '504'],
+    label: '上游服务暂时异常',
+  },
+  {
+    errorKinds: ['network'],
+    rawTokens: ['connection', 'ECONNREFUSED', 'ECONNRESET', 'timed out'],
+    label: '网络连接异常',
+  },
+  { errorKinds: ['client4xx', 'client_4xx'], label: '请求参数或权限异常' },
+  { errorKinds: ['non_retryable_config'], label: '模型配置异常' },
+  { errorKinds: ['tool_failure'], label: '工具执行异常' },
+  { errorKinds: ['aborted'], label: '请求已中止' },
+  { rawTokens: ['consecutive_error_backoff'], label: '连续异常冷却等待' },
+  { kind: 'task.retry', isDefault: true, label: '上游连接临时波动' },
+  { kind: 'task.error', isDefault: true, label: '执行异常' },
+];
+
 function pickLatestIsoPure(candidates) {
   let bestMs = -1;
   let bestIso = '';
@@ -1119,6 +1164,134 @@ function formatCompactTokenCount(n) {
   return String(num);
 }
 
+function resolveStreamAlertReasonLabel(entry, reasonTable) {
+  const kind = String(entry?.kind || '').trim();
+  const errorKind = String(entry?.data?.errorKind || '').trim().toLowerCase();
+  const errorCode = String(entry?.data?.errorCode || '').trim().toLowerCase();
+  const rawMessage = String(entry?.data?.message || entry?.data?.error || entry?.data?.reason || '').trim();
+  const rawLower = rawMessage.toLowerCase();
+
+  for (const row of reasonTable) {
+    if (row.isDefault) continue;
+    if (row.kind && row.kind === kind) return row.label;
+    if (errorKind && Array.isArray(row.errorKinds) && row.errorKinds.includes(errorKind)) {
+      return row.label;
+    }
+    if (errorCode && Array.isArray(row.errorCodes) && row.errorCodes.includes(errorCode)) {
+      return row.label;
+    }
+  }
+  if (rawLower) {
+    for (const row of reasonTable) {
+      if (row.isDefault || !Array.isArray(row.rawTokens)) continue;
+      if (row.rawTokens.some((tok) => rawLower.includes(String(tok).toLowerCase()))) {
+        return row.label;
+      }
+    }
+  }
+  const fallback = reasonTable.find((row) => row.isDefault && row.kind === kind);
+  return fallback?.label || (kind === 'task.error' ? '执行异常' : '上游连接临时波动');
+}
+
+function formatRetryDetailLine(r) {
+  const parts = [];
+  if (r.timeLabel) parts.push(`[${r.timeLabel}]`);
+  if (r.attempt > 0) {
+    parts.push(r.maxRetries > 0 ? `第 ${r.attempt}/${r.maxRetries} 次` : `第 ${r.attempt} 次`);
+  }
+  if (r.delayMs > 0) {
+    parts.push(`退避 ${(r.delayMs / 1000).toFixed(1).replace(/\.0$/, '')}s`);
+  }
+  if (r.rawMessage) parts.push(r.rawMessage);
+  return parts.join(' · ') || r.reasonLabel;
+}
+
+function coalesceStreamAlertRows(rawRows) {
+  const progressKinds = new Set(['tool', 'text', 'reasoning', 'waiting', 'input']);
+  let lastProgressIdx = -1;
+  for (let i = rawRows.length - 1; i >= 0; i -= 1) {
+    if (progressKinds.has(rawRows[i]?.rowKind)) {
+      lastProgressIdx = i;
+      break;
+    }
+  }
+
+  const out = [];
+  for (let i = 0; i < rawRows.length; i += 1) {
+    const row = rawRows[i];
+    if (row.rowKind !== 'alert') {
+      out.push(row);
+      continue;
+    }
+    if (row.kind === 'task.error') {
+      out.push({
+        rowKind: 'alert',
+        variant: 'error',
+        kind: row.kind,
+        foldKey: `jerr:${String(row.seq ?? i)}`,
+        headline: row.reasonLabel === '执行异常' ? '执行异常' : `执行异常 · ${row.reasonLabel}`,
+        metaText: row.timeLabel || '',
+        details: row.rawMessage ? [row.rawMessage] : [],
+      });
+      continue;
+    }
+
+    const burst = [row];
+    let burstEnd = i;
+    while (
+      burstEnd + 1 < rawRows.length
+      && rawRows[burstEnd + 1].rowKind === 'alert'
+      && rawRows[burstEnd + 1].kind !== 'task.error'
+    ) {
+      burstEnd += 1;
+      burst.push(rawRows[burstEnd]);
+    }
+    i = burstEnd;
+
+    const last = burst[burst.length - 1];
+    const count = burst.length;
+    const recovered = burstEnd < lastProgressIdx;
+    const details = burst.map(formatRetryDetailLine);
+    if (recovered) {
+      out.push({
+        rowKind: 'alert',
+        variant: 'retry-recovered',
+        kind: last.kind,
+        foldKey: `jretry:${String(last.seq ?? burstEnd)}`,
+        count,
+        reasonLabel: last.reasonLabel,
+        headline: count === 1
+          ? `已自动恢复 · 自动重试 1 次（${last.reasonLabel}）`
+          : `已自动恢复 · 重试 ${count} 次（${last.reasonLabel}）`,
+        metaText: last.timeLabel || '',
+        details,
+      });
+    } else {
+      const attemptPart = last.attempt > 0
+        ? (last.maxRetries > 0 ? `第 ${last.attempt}/${last.maxRetries} 次` : `第 ${last.attempt} 次`)
+        : (count > 1 ? `已重试 ${count} 次` : '');
+      const delayPart = last.delayMs > 0
+        ? `退避 ${(last.delayMs / 1000).toFixed(1).replace(/\.0$/, '')}s`
+        : '';
+      out.push({
+        rowKind: 'alert',
+        variant: 'retry-active',
+        kind: last.kind,
+        foldKey: `jretry:${String(last.seq ?? burstEnd)}`,
+        count,
+        attempt: last.attempt,
+        maxRetries: last.maxRetries,
+        delayMs: last.delayMs,
+        reasonLabel: last.reasonLabel,
+        headline: `${last.reasonLabel}，正在自动重试`,
+        metaText: [attemptPart, delayPart, last.timeLabel].filter(Boolean).join(' · '),
+        details,
+      });
+    }
+  }
+  return out;
+}
+
 function evaluateJournalStreamFoldPlan(focusedTask, entries = [], opts = {}, tablesOverride = null) {
   const policy = tablesOverride?.UI_SESSION_STREAM_POLICY_TABLE || UI_SESSION_STREAM_POLICY_TABLE;
   const noiseCmds = tablesOverride?.UI_SHELL_NOISE_CMD_TABLE || UI_SHELL_NOISE_CMD_TABLE;
@@ -1153,12 +1326,12 @@ function evaluateJournalStreamFoldPlan(focusedTask, entries = [], opts = {}, tab
   const secondaryMax = policy.toolSecondaryTargetChars ?? 60;
   const outSlice = policy.toolOutputSliceChars ?? 1200;
 
-  const rowPlans = [];
+  const rawRows = [];
   for (const e of normalizedEntries) {
     if (e.kind === 'model.reasoning' && stripZeroWidth(e.data?.text).trim()) {
       const reasonText = stripZeroWidth(e.data.text).trim();
       const flat = reasonText.replace(/\s+/g, ' ');
-      rowPlans.push({
+      rawRows.push({
         rowKind: 'reasoning',
         foldKey: `jreason:${String(e.seq)}`,
         reasonText,
@@ -1166,7 +1339,7 @@ function evaluateJournalStreamFoldPlan(focusedTask, entries = [], opts = {}, tab
         truncated: reasonText.length > reasonMax,
       });
     } else if (e.kind === 'model.text' && stripZeroWidth(e.data?.text).trim()) {
-      rowPlans.push({
+      rawRows.push({
         rowKind: 'text',
         text: stripZeroWidth(e.data.text),
         modelTiming: e.data?.modelTiming || null,
@@ -1204,7 +1377,7 @@ function evaluateJournalStreamFoldPlan(focusedTask, entries = [], opts = {}, tab
         ? formatParsedShellPayload(resolved.parsed, resolved.rawCommand)
         : JSON.stringify(e.data?.arguments ?? {}, null, 2);
       const outStr = resEntry ? String(resEntry.data?.output ?? '').slice(0, outSlice) : '';
-      rowPlans.push({
+      rawRows.push({
         rowKind: 'tool',
         foldKey: `jcall:${String(e.seq)}`,
         okFlag,
@@ -1226,7 +1399,7 @@ function evaluateJournalStreamFoldPlan(focusedTask, entries = [], opts = {}, tab
         outStr,
       });
     } else if (e.kind === 'task.waiting' && String(e.data?.question || e.data?.reason || '').trim()) {
-      rowPlans.push({
+      rawRows.push({
         rowKind: 'waiting',
         questionText: String(e.data.question || e.data.reason).trim(),
         askTime: formatTimelineTimestamp(e.ts, 'time24'),
@@ -1236,7 +1409,7 @@ function evaluateJournalStreamFoldPlan(focusedTask, entries = [], opts = {}, tab
       const rawText = String(e.data?.rawUserText || e.data?.text || e.data?.input || e.data?.directive || '').trim();
       const inputImages = Array.isArray(e.data?.images) ? e.data.images : [];
       if (rawText || inputImages.length > 0) {
-        rowPlans.push({
+        rawRows.push({
           rowKind: 'input',
           rawText,
           inputImages,
@@ -1246,13 +1419,24 @@ function evaluateJournalStreamFoldPlan(focusedTask, entries = [], opts = {}, tab
         });
       }
     } else if (e.kind === 'task.retry' || e.kind === 'task.empty_response_retry' || e.kind === 'task.error') {
-      rowPlans.push({
+      const reasonTable = tablesOverride?.UI_STREAM_ALERT_REASON_TABLE || UI_STREAM_ALERT_REASON_TABLE;
+      rawRows.push({
         rowKind: 'alert',
+        seq: e.seq,
+        ts: e.ts || '',
+        timeLabel: formatTimelineTimestamp(e.ts, 'time24'),
         kind: e.kind,
-        message: String(e.data?.message || e.data?.error || e.data?.reason || e.kind),
+        attempt: Number(e.data?.attempt || 0),
+        maxRetries: Number(e.data?.maxRetries || 0),
+        delayMs: Number(e.data?.delayMs || 0),
+        errorKind: String(e.data?.errorKind || '').trim(),
+        errorCode: String(e.data?.errorCode || '').trim(),
+        rawMessage: String(e.data?.message || e.data?.error || e.data?.reason || '').trim(),
+        reasonLabel: resolveStreamAlertReasonLabel(e, reasonTable),
       });
     }
   }
+  const rowPlans = coalesceStreamAlertRows(rawRows);
 
   const ls = focusedTask?.liveStats || {};
   const liveModel = String(ls.model || focusedTask?.modelOverride || '').trim();

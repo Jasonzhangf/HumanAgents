@@ -308,3 +308,107 @@ test('UiJournalStreamFoldChip & UiSessionLiveZoneAndTimelineChip: stream coalesc
   assert.equal(livePlan.intakeCount, 1);
   assert.equal(livePlan.liveZoneTitle, '热运行中 2');
 });
+
+test('UiJournalStreamFoldChip: semantic Chinese retry projection & collapsed recovered bursts', () => {
+  const plan = UiJournalStreamFoldChip.evaluate(
+    { taskId: 't-retry', status: 'running' },
+    [
+      {
+        seq: 1,
+        kind: 'task.retry',
+        ts: '2026-12-17T08:47:43Z',
+        data: {
+          attempt: 1,
+          maxRetries: 10,
+          delayMs: 3560,
+          errorKind: 'stream_decode',
+          error: 'SSE stream read error (frames=0, heartbeats=21, bytes=263): unexpected EOF during chunk size line',
+        },
+      },
+      {
+        seq: 2,
+        kind: 'task.retry',
+        ts: '2026-12-17T08:48:00Z',
+        data: {
+          attempt: 2,
+          maxRetries: 10,
+          delayMs: 8320,
+          error: 'SSE stream read error (frames=0, heartbeats=21, bytes=263): unexpected EOF during chunk size line',
+        },
+      },
+      {
+        seq: 3,
+        kind: 'tool.call',
+        ts: '2026-12-17T08:48:20Z',
+        data: { callId: 'c1', name: 'bash', arguments: { command: 'ls' } },
+      },
+      {
+        seq: 4,
+        kind: 'tool.result',
+        ts: '2026-12-17T08:48:21Z',
+        data: { callId: 'c1', ok: true, durationMs: 120, output: 'ok' },
+      },
+      {
+        seq: 5,
+        kind: 'task.retry',
+        ts: '2026-12-17T08:50:00Z',
+        data: {
+          attempt: 1,
+          maxRetries: 10,
+          delayMs: 3560,
+          errorKind: 'stream_decode',
+          error: 'SSE stream read error: unexpected EOF',
+        },
+      },
+      {
+        seq: 6,
+        kind: 'task.retry',
+        ts: '2026-12-17T08:50:15Z',
+        data: {
+          attempt: 2,
+          maxRetries: 10,
+          delayMs: 8320,
+          errorKind: 'header_timeout',
+          error: 'upstream header timeout',
+        },
+      },
+    ],
+  );
+  assert.equal(plan.rowPlans.length, 3);
+  const recovered = plan.rowPlans[0];
+  assert.equal(recovered.rowKind, 'alert');
+  assert.equal(recovered.variant, 'retry-recovered');
+  assert.ok(recovered.headline.includes('已自动恢复'));
+  assert.ok(recovered.headline.includes('重试 2 次'));
+  assert.ok(recovered.headline.includes('上游流式连接中断'));
+  assert.ok(!recovered.headline.includes('task.retry'));
+  assert.ok(!recovered.headline.includes('SSE stream read error'));
+  assert.equal(recovered.details.length, 2);
+
+  assert.equal(plan.rowPlans[1].rowKind, 'tool');
+
+  const active = plan.rowPlans[2];
+  assert.equal(active.rowKind, 'alert');
+  assert.equal(active.variant, 'retry-active');
+  assert.ok(active.headline.includes('模型首字响应超时'));
+  assert.ok(active.headline.includes('正在自动重试'));
+  assert.ok(active.metaText.includes('第 2/10 次'));
+  assert.ok(active.metaText.includes('退避 8.3s'));
+
+  const errPlan = UiJournalStreamFoldChip.evaluate(
+    { taskId: 't-err', status: 'failed' },
+    [
+      {
+        seq: 1,
+        kind: 'task.error',
+        ts: '2026-12-17T08:55:00Z',
+        data: { errorKind: 'upstream5xx', message: 'HTTP 502 Bad Gateway' },
+      },
+    ],
+  );
+  assert.equal(errPlan.rowPlans.length, 1);
+  assert.equal(errPlan.rowPlans[0].variant, 'error');
+  assert.ok(errPlan.rowPlans[0].headline.includes('执行异常'));
+  assert.ok(errPlan.rowPlans[0].headline.includes('上游服务暂时异常'));
+  assert.ok(!errPlan.rowPlans[0].headline.includes('task.error'));
+});

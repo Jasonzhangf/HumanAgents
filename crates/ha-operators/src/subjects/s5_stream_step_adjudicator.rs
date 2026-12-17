@@ -718,7 +718,7 @@ fn synthesize_stream_error_settlement_plan(
     )
     .then(|| {
         (
-            resolved.next_counters.retry_budget.used(),
+            resolved.next_counters.step_retries.max(1),
             ctx.policy.default_retry_base_delay_ms,
         )
     });
@@ -1042,5 +1042,92 @@ mod tests {
         );
         let dbg = plan.debug_exchange_data.expect("debug exchange");
         assert_eq!(dbg["response"]["toolCalls"], json!([]));
+    }
+
+    #[test]
+    fn step_progress_and_failover_reset_backoff_attempt_to_one() {
+        let mut c = TurnStepCounters::default();
+        c.transition(TurnOp::CallModel).unwrap();
+        c.transition(TurnOp::Retry).unwrap();
+        c.transition(TurnOp::CallModel).unwrap();
+        c.transition(TurnOp::Retry).unwrap();
+        c.transition(TurnOp::CallModel).unwrap();
+        c.transition(TurnOp::Retry).unwrap();
+        assert_eq!((c.retry_budget.used(), c.step_retries), (3, 3));
+
+        // Failover uses attempt 1 (base delay) rather than cumulative retry_budget.
+        c.transition(TurnOp::CallModel).unwrap();
+        let err_ctx_failover = StreamStepErrorContext {
+            policy: &DEFAULT_STREAM_STEP_POLICY_TABLE,
+            counters_before: c,
+            is_design_member: false,
+            error_code: "provider.stream_error",
+            error_message: "unexpected EOF",
+            error_retryable: true,
+            task_id: "task-reset",
+            holder: "proj-a:implicit",
+            stat_project_id: "proj-a",
+            stat_agent_cat: "implicit",
+            stat_work_role: "orchestration",
+            resolved_provider_id: "p1",
+            resolved_key_id: "k1",
+            model_name: "minimax-m4",
+            base_url: "http://127.0.0.1:4444/v1",
+            message_count: 3,
+            tools: &[],
+            tried_providers_after_insert: &["p1".into()],
+            sample_id_suffix: "fo1",
+            failover_target: Some(("p2", "backup-model")),
+        };
+        let fo_plan = s5_stream_step_error_adjudicator()
+            .run(
+                &err_ctx_failover,
+                StreamStepErrorRequest {
+                    call_latency_ms: 60_000,
+                    now_epoch_ms: 1_760_000_000_000,
+                    has_backup_candidate: true,
+                    aborted: false,
+                },
+            )
+            .expect("failover plan");
+        assert_eq!(fo_plan.turn_op, TurnOp::Failover);
+        assert_eq!(
+            fo_plan.retry_backoff_attempt_and_base_ms,
+            Some((1, DEFAULT_STREAM_STEP_POLICY_TABLE.default_retry_base_delay_ms))
+        );
+        assert_eq!(fo_plan.next_counters.step_retries, 0);
+
+        // ExecuteTools progress on step 1 resets both retry_budget and step_retries for step 2.
+        let mut after_exec = fo_plan.next_counters;
+        after_exec.transition(TurnOp::CallModel).unwrap();
+        after_exec.transition(TurnOp::ExecuteTools).unwrap();
+        after_exec.after_output(false, false).unwrap();
+        after_exec.transition(TurnOp::CallModel).unwrap();
+        assert_eq!((after_exec.retry_budget.used(), after_exec.step_retries), (0, 0));
+
+        let step2_ctx = StreamStepErrorContext {
+            counters_before: after_exec,
+            tried_providers_after_insert: &["p2".into()],
+            failover_target: None,
+            ..err_ctx_failover
+        };
+        let step2_plan = s5_stream_step_error_adjudicator()
+            .run(
+                &step2_ctx,
+                StreamStepErrorRequest {
+                    call_latency_ms: 60_000,
+                    now_epoch_ms: 1_760_000_001_000,
+                    has_backup_candidate: false,
+                    aborted: false,
+                },
+            )
+            .expect("step 2 retry plan");
+        assert_eq!(step2_plan.turn_op, TurnOp::Retry);
+        assert_eq!(step2_plan.next_counters.retry_budget.used(), 1);
+        assert_eq!(step2_plan.next_counters.step_retries, 1);
+        assert_eq!(
+            step2_plan.retry_backoff_attempt_and_base_ms,
+            Some((1, DEFAULT_STREAM_STEP_POLICY_TABLE.default_retry_base_delay_ms))
+        );
     }
 }

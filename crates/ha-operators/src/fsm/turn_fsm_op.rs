@@ -384,6 +384,151 @@ impl TurnErrorPlan {
 }
 
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum RetryBudgetEffect {
+    Keep,
+    Consume,
+    Reset,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum StepCounterEffect {
+    Keep,
+    Reset,
+    Increment,
+}
+
+#[derive(Clone, Copy)]
+pub struct TurnOpCounterEffectRule {
+    pub op: TurnOp,
+    retry_budget: RetryBudgetEffect,
+    step_retries: StepCounterEffect,
+    empty_nudge: StepCounterEffect,
+    authority_nudge: StepCounterEffect,
+    set_used_failover: bool,
+    advance_step_index: bool,
+}
+
+pub const TURN_OP_COUNTER_EFFECT_TABLE: &[TurnOpCounterEffectRule] = &[
+    TurnOpCounterEffectRule {
+        op: TurnOp::Retry,
+        retry_budget: RetryBudgetEffect::Consume,
+        step_retries: StepCounterEffect::Increment,
+        empty_nudge: StepCounterEffect::Keep,
+        authority_nudge: StepCounterEffect::Keep,
+        set_used_failover: false,
+        advance_step_index: false,
+    },
+    TurnOpCounterEffectRule {
+        op: TurnOp::Failover,
+        retry_budget: RetryBudgetEffect::Consume,
+        step_retries: StepCounterEffect::Reset,
+        empty_nudge: StepCounterEffect::Keep,
+        authority_nudge: StepCounterEffect::Keep,
+        set_used_failover: true,
+        advance_step_index: false,
+    },
+    TurnOpCounterEffectRule {
+        op: TurnOp::SwitchEmpty,
+        retry_budget: RetryBudgetEffect::Keep,
+        step_retries: StepCounterEffect::Keep,
+        empty_nudge: StepCounterEffect::Reset,
+        authority_nudge: StepCounterEffect::Keep,
+        set_used_failover: true,
+        advance_step_index: false,
+    },
+    TurnOpCounterEffectRule {
+        op: TurnOp::Empty,
+        retry_budget: RetryBudgetEffect::Keep,
+        step_retries: StepCounterEffect::Keep,
+        empty_nudge: StepCounterEffect::Increment,
+        authority_nudge: StepCounterEffect::Keep,
+        set_used_failover: false,
+        advance_step_index: false,
+    },
+    TurnOpCounterEffectRule {
+        op: TurnOp::RotateCheckpoint,
+        retry_budget: RetryBudgetEffect::Reset,
+        step_retries: StepCounterEffect::Reset,
+        empty_nudge: StepCounterEffect::Reset,
+        authority_nudge: StepCounterEffect::Keep,
+        set_used_failover: false,
+        advance_step_index: false,
+    },
+    TurnOpCounterEffectRule {
+        op: TurnOp::ExecuteTools,
+        retry_budget: RetryBudgetEffect::Reset,
+        step_retries: StepCounterEffect::Reset,
+        empty_nudge: StepCounterEffect::Reset,
+        authority_nudge: StepCounterEffect::Reset,
+        set_used_failover: false,
+        advance_step_index: false,
+    },
+    TurnOpCounterEffectRule {
+        op: TurnOp::Nudge,
+        retry_budget: RetryBudgetEffect::Keep,
+        step_retries: StepCounterEffect::Reset,
+        empty_nudge: StepCounterEffect::Reset,
+        authority_nudge: StepCounterEffect::Increment,
+        set_used_failover: false,
+        advance_step_index: false,
+    },
+    TurnOpCounterEffectRule {
+        op: TurnOp::Finish,
+        retry_budget: RetryBudgetEffect::Keep,
+        step_retries: StepCounterEffect::Reset,
+        empty_nudge: StepCounterEffect::Reset,
+        authority_nudge: StepCounterEffect::Reset,
+        set_used_failover: false,
+        advance_step_index: false,
+    },
+    TurnOpCounterEffectRule {
+        op: TurnOp::CallModel,
+        retry_budget: RetryBudgetEffect::Keep,
+        step_retries: StepCounterEffect::Keep,
+        empty_nudge: StepCounterEffect::Keep,
+        authority_nudge: StepCounterEffect::Keep,
+        set_used_failover: false,
+        advance_step_index: true,
+    },
+    TurnOpCounterEffectRule {
+        op: TurnOp::CompactContext,
+        retry_budget: RetryBudgetEffect::Keep,
+        step_retries: StepCounterEffect::Keep,
+        empty_nudge: StepCounterEffect::Keep,
+        authority_nudge: StepCounterEffect::Keep,
+        set_used_failover: false,
+        advance_step_index: false,
+    },
+    TurnOpCounterEffectRule {
+        op: TurnOp::Abort,
+        retry_budget: RetryBudgetEffect::Keep,
+        step_retries: StepCounterEffect::Keep,
+        empty_nudge: StepCounterEffect::Keep,
+        authority_nudge: StepCounterEffect::Keep,
+        set_used_failover: false,
+        advance_step_index: false,
+    },
+    TurnOpCounterEffectRule {
+        op: TurnOp::Fail,
+        retry_budget: RetryBudgetEffect::Keep,
+        step_retries: StepCounterEffect::Keep,
+        empty_nudge: StepCounterEffect::Keep,
+        authority_nudge: StepCounterEffect::Keep,
+        set_used_failover: false,
+        advance_step_index: false,
+    },
+    TurnOpCounterEffectRule {
+        op: TurnOp::Finalize,
+        retry_budget: RetryBudgetEffect::Keep,
+        step_retries: StepCounterEffect::Keep,
+        empty_nudge: StepCounterEffect::Keep,
+        authority_nudge: StepCounterEffect::Keep,
+        set_used_failover: false,
+        advance_step_index: false,
+    },
+];
+
 impl TurnStepCounters {
     pub fn request_index(&self) -> usize {
         self.step_index + usize::from(matches!(self.phase, TurnLoopState::Preparing | TurnLoopState::NudgingExitContract))
@@ -479,40 +624,39 @@ impl TurnStepCounters {
             Err(e) => return Err(format!("TURN_TRANSITIONS conflict: {e}")),
         };
 
-        match op {
-            TurnOp::Retry => {
+        let rule = appsdk_table_engine::find_rule(TURN_OP_COUNTER_EFFECT_TABLE, |r| r.op == op)
+            .map_err(|e| format!("TURN_OP_COUNTER_EFFECT_TABLE conflict: {e}"))?
+            .ok_or_else(|| format!("TURN_OP_COUNTER_EFFECT_TABLE missing rule for {op:?}"))?;
+
+        match rule.retry_budget {
+            RetryBudgetEffect::Consume => {
                 if self.retry_budget.admit(true).is_none() {
                     return Err("本次提交的暂态重试额度已用完".to_string());
                 }
-                self.step_retries += 1;
             }
-            TurnOp::Failover => {
-                if self.retry_budget.admit(true).is_none() {
-                    return Err("本次提交的暂态重试额度已用完".to_string());
-                }
-                self.used_failover = true;
-                self.step_retries = 0;
-            }
-            TurnOp::SwitchEmpty => {
-                self.used_failover = true;
-                self.empty_nudge_count = 0;
-            }
-            TurnOp::Empty => self.empty_nudge_count += 1,
-            TurnOp::RotateCheckpoint => {
-                self.step_retries = 0;
-                self.empty_nudge_count = 0;
-            }
-            TurnOp::ExecuteTools | TurnOp::Nudge | TurnOp::Finish => {
-                self.empty_nudge_count = 0;
-                self.step_retries = 0;
-                self.authority_nudge_count = if op == TurnOp::Nudge {
-                    self.authority_nudge_count + 1
-                } else {
-                    0
-                };
-            }
-            TurnOp::CallModel => self.step_index = self.request_index(),
-            TurnOp::CompactContext | TurnOp::Abort | TurnOp::Fail | TurnOp::Finalize => {}
+            RetryBudgetEffect::Reset => self.retry_budget.reset(),
+            RetryBudgetEffect::Keep => {}
+        }
+        match rule.step_retries {
+            StepCounterEffect::Reset => self.step_retries = 0,
+            StepCounterEffect::Increment => self.step_retries += 1,
+            StepCounterEffect::Keep => {}
+        }
+        match rule.empty_nudge {
+            StepCounterEffect::Reset => self.empty_nudge_count = 0,
+            StepCounterEffect::Increment => self.empty_nudge_count += 1,
+            StepCounterEffect::Keep => {}
+        }
+        match rule.authority_nudge {
+            StepCounterEffect::Reset => self.authority_nudge_count = 0,
+            StepCounterEffect::Increment => self.authority_nudge_count += 1,
+            StepCounterEffect::Keep => {}
+        }
+        if rule.set_used_failover {
+            self.used_failover = true;
+        }
+        if rule.advance_step_index {
+            self.step_index = self.request_index();
         }
         self.phase = next;
         Ok(())
@@ -775,6 +919,64 @@ mod tests {
             evaluate_turn_model_output(&c, &implicit_ctx),
             TurnStepDecision::CompletePlainText(OutputEffect::WaitForTimer)
         );
+    }
+
+    #[test]
+    fn turn_op_counter_effect_table_covers_every_op_and_resets_only_on_real_progress() {
+        let all_ops = [
+            TurnOp::Empty,
+            TurnOp::SwitchEmpty,
+            TurnOp::Retry,
+            TurnOp::Finish,
+            TurnOp::Abort,
+            TurnOp::Fail,
+            TurnOp::CompactContext,
+            TurnOp::RotateCheckpoint,
+            TurnOp::CallModel,
+            TurnOp::ExecuteTools,
+            TurnOp::Nudge,
+            TurnOp::Failover,
+            TurnOp::Finalize,
+        ];
+        for op in all_ops {
+            let row = appsdk_table_engine::find_rule(TURN_OP_COUNTER_EFFECT_TABLE, |r| r.op == op)
+                .expect("unique table rule");
+            assert!(row.is_some(), "missing TURN_OP_COUNTER_EFFECT_TABLE row for {op:?}");
+        }
+
+        // ExecuteTools and RotateCheckpoint reset retry_budget and step_retries.
+        let mut c = TurnStepCounters::default();
+        c.transition(TurnOp::CallModel).unwrap();
+        c.transition(TurnOp::Retry).unwrap();
+        c.transition(TurnOp::CallModel).unwrap();
+        c.transition(TurnOp::Retry).unwrap();
+        assert_eq!((c.retry_budget.used(), c.step_retries), (2, 2));
+        c.transition(TurnOp::ExecuteTools).unwrap();
+        assert_eq!((c.retry_budget.used(), c.step_retries), (0, 0));
+
+        c.after_output(false, false).unwrap();
+        c.transition(TurnOp::CallModel).unwrap();
+        c.transition(TurnOp::Retry).unwrap();
+        c.transition(TurnOp::CompactContext).unwrap();
+        c.transition(TurnOp::CallModel).unwrap();
+        c.transition(TurnOp::RotateCheckpoint).unwrap();
+        assert_eq!((c.retry_budget.used(), c.step_retries), (0, 0));
+
+        // Failover, Empty, Nudge, Finish must NOT reset retry_budget.
+        c.transition(TurnOp::CallModel).unwrap();
+        c.transition(TurnOp::Retry).unwrap();
+        c.transition(TurnOp::CallModel).unwrap();
+        c.transition(TurnOp::Failover).unwrap();
+        assert_eq!((c.retry_budget.used(), c.step_retries), (2, 0));
+        c.transition(TurnOp::CallModel).unwrap();
+        c.transition(TurnOp::Empty).unwrap();
+        assert_eq!(c.retry_budget.used(), 2);
+        c.transition(TurnOp::CallModel).unwrap();
+        c.transition(TurnOp::Nudge).unwrap();
+        assert_eq!(c.retry_budget.used(), 2);
+        c.transition(TurnOp::CallModel).unwrap();
+        c.transition(TurnOp::Finish).unwrap();
+        assert_eq!(c.retry_budget.used(), 2);
     }
 
 }
