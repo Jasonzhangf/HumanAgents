@@ -391,13 +391,6 @@ pub fn resolve_gate_tier_task_kind(raw_gate_tier: Option<&str>) -> Option<TaskKi
         .map(|row| row.task_kind)
 }
 
-#[derive(Debug, Clone)]
-pub struct TaskKindDispatchRow {
-    pub task_kind: TaskKind,
-    pub require_bug_ids: bool,
-    pub expected_bug_kind: Option<BugKind>,
-    pub kind_label: &'static str,
-}
 
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

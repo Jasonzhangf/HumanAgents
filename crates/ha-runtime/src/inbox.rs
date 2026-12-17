@@ -167,7 +167,7 @@ impl KernelRuntime {
                         }
                     })
             });
-            let admitted = crate::subjects::s6_escalation_intake::admit_inbox_intake(
+            let admitted = admit_inbox_intake(
                 &input,
                 existing_active_match,
             )?;
@@ -639,3 +639,32 @@ impl KernelRuntime {
     }
 }
 
+
+fn admit_inbox_intake(
+    input: &InboxEnqueueInput,
+    existing_active_match: Option<ha_operators::subjects::s6_escalation_intake::ExistingInboxMatch>,
+) -> Result<ha_types::AdmittedInboxIntake, ha_types::KernelError> {
+    use ha_operators::subjects::s6_escalation_intake::{
+        s6_inbox_intake, InboxIntakeRequest, DEFAULT_S6_INBOX_INTAKE_POLICY_TABLE,
+    };
+    use pipeline_runtime::ontology::CompositeChip;
+
+    s6_inbox_intake()
+        .run(
+            &DEFAULT_S6_INBOX_INTAKE_POLICY_TABLE,
+            InboxIntakeRequest {
+                target_agent_key: input.target_agent_key.clone(),
+                project_id: input.project_id.clone(),
+                category: input.category,
+                priority: input.priority,
+                title: input.title.clone(),
+                summary: input.summary.clone(),
+                source: input.source.clone(),
+                dedupe_key: input.dedupe_key.clone(),
+                ref_task_id: input.ref_task_id.clone(),
+                ref_ticket_id: input.ref_ticket_id.clone(),
+                existing_active_match,
+            },
+        )
+        .map_err(ha_types::KernelError::Invalid)
+}

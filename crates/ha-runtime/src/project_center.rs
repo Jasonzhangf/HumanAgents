@@ -7,7 +7,6 @@
 //! `S11MemberDualStatus`, `S11ExecutionGraph`) in `ha_operators::subjects::s11_projection`.
 
 use super::*;
-use crate::subjects::s11_projection::build_board_projection_inputs;
 use ha_operators::project_center_op::ProjectCenterBoardColumn;
 use ha_operators::subjects::s11_projection::{
     resolve_section_routing, s11_board_projection, s11_execution_graph, s11_member_dual_status,
@@ -592,8 +591,7 @@ impl KernelRuntime {
         }
 
         // Phase 2: Project-scoped `S11BoardProjection` + single-pass cold context assembly.
-        let (board_ctx, board_req) = build_board_projection_inputs(
-            self,
+        let (board_ctx, board_req) = self.build_board_projection_inputs(
             BoardProjectionMode::ProjectCenter,
             opts.viewer_agent_key.unwrap_or(""),
             Some(pid),
@@ -964,8 +962,7 @@ impl KernelRuntime {
                         "deadUpstreamAuditTaskId": created.snapshot.task_id,
                     }),
                 );
-                let projection = crate::subjects::s11_projection::project_single_dead_upstream_audit(
-                    self,
+                let projection = self.project_single_dead_upstream_audit(
                     &created.snapshot,
                     &plan.audited_task_ids,
                 )?;
@@ -982,3 +979,24 @@ impl KernelRuntime {
     }
 }
 
+
+impl KernelRuntime {
+    fn project_single_dead_upstream_audit(
+        &self,
+        audit_snap: &ha_types::TaskSnapshot,
+        covered_task_ids: &[String],
+    ) -> Result<ha_types::DeadUpstreamAuditProjection, ha_types::KernelError> {
+        let st = self.read_state();
+        let cleanup_snap = ha_operators::project_center_op::find_cleanup_task_for_dead_audit(
+            &st.tasks,
+            &audit_snap.task_id,
+        );
+        ha_operators::project_center_op::project_dead_upstream_audit_entry(
+            audit_snap,
+            cleanup_snap,
+            &st.active,
+            covered_task_ids,
+        )
+        .map_err(ha_types::KernelError::Invalid)
+    }
+}

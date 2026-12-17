@@ -87,8 +87,7 @@ pub use dispatch_policy_op::{
     resolve_collab_delivery_event_id, resolve_gate_tier_task_kind, validate_dispatch_archive_facts,
     ArchiveRequirement, CanonicalDispatchKind, DispatchBugFact, DispatchPurposePolicyRow,
     DispatchResponseRow, DispatchReviewPolicy, RequestedSwarmRole, SubagentRoleDispatchRow,
-    SwarmDispatchAdmissionRow, SwarmSendTaskAction, SwarmTopologyRoute, TaskKindDispatchRow,
-    DISPATCH_PURPOSE_POLICY_TABLE, DISPATCH_RESPONSE_TABLE, SUBAGENT_ROLE_DISPATCH_TABLE,
+    SwarmDispatchAdmissionRow, SwarmSendTaskAction, SwarmTopologyRoute, DISPATCH_PURPOSE_POLICY_TABLE, DISPATCH_RESPONSE_TABLE, SUBAGENT_ROLE_DISPATCH_TABLE,
     SWARM_DISPATCH_ADMISSION_TABLE,
 };
 pub use edge_state_fsm_op::{

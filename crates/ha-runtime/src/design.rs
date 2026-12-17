@@ -482,8 +482,7 @@ impl KernelRuntime {
         let cont = plan_design_continue(&session, extra_rounds);
         session.current_round = cont.next_current_round;
         session.round_budget = cont.next_round_budget;
-        crate::subjects::s8_knowledge_design::apply_design_transition(
-            self,
+        self.apply_design_transition(
             &mut session,
             cont.design_op,
             cont.was_approved,
@@ -507,8 +506,7 @@ impl KernelRuntime {
                 }
             }
         }
-        if let Err(err) = crate::subjects::s8_knowledge_design::apply_design_transition(
-            self,
+        if let Err(err) = self.apply_design_transition(
             &mut session,
             ha_operators::fsm::DesignOp::Stop,
             false,
@@ -563,8 +561,7 @@ impl KernelRuntime {
         session.final_design_path = Some(final_path);
         let approve_msg = "已人工确认定稿并生成会签变更单与最终设计文档。".to_string();
         if let Some(ref admitted) = body.approve_transition {
-            crate::subjects::s8_knowledge_design::commit_admitted_design_transition(
-                self,
+            self.commit_admitted_design_transition(
                 &mut session,
                 admitted,
                 approve_msg,
@@ -986,8 +983,7 @@ impl KernelRuntime {
             if loop_plan.action
                 == ha_operators::subjects::s8_design_lifecycle::DesignRoundLoopAction::PauseBudgetExhausted
             {
-                if let Err(err) = crate::subjects::s8_knowledge_design::apply_design_transition(
-                    self,
+                if let Err(err) = self.apply_design_transition(
                     &mut session,
                     ha_operators::fsm::DesignOp::Pause,
                     false,
@@ -1191,8 +1187,7 @@ impl KernelRuntime {
                             r.finished_at = Some(chrono::Utc::now().to_rfc3339());
                         }
                         if let Err(err) =
-                            crate::subjects::s8_knowledge_design::apply_design_transition(
-                                self,
+                            self.apply_design_transition(
                                 &mut sess_after_author,
                                 ha_operators::fsm::DesignOp::Fail,
                                 false,
@@ -1397,8 +1392,7 @@ impl KernelRuntime {
                         r.error = Some(err_summary);
                         r.finished_at = Some(now_done);
                     }
-                    if let Err(err) = crate::subjects::s8_knowledge_design::apply_design_transition(
-                        self,
+                    if let Err(err) = self.apply_design_transition(
                         &mut session,
                         ha_operators::fsm::DesignOp::Fail,
                         false,
@@ -1432,8 +1426,7 @@ impl KernelRuntime {
                     });
                     session.final_design_markdown = Some(final_doc_body);
                     session.final_design_path = final_path;
-                    if let Err(err) = crate::subjects::s8_knowledge_design::apply_design_transition(
-                        self,
+                    if let Err(err) = self.apply_design_transition(
                         &mut session,
                         ha_operators::fsm::DesignOp::Approve,
                         true,
@@ -1465,8 +1458,7 @@ impl KernelRuntime {
                     }
                     session.current_round = next_round;
                     session.active_task_id = None;
-                    if let Err(err) = crate::subjects::s8_knowledge_design::apply_design_transition(
-                        self,
+                    if let Err(err) = self.apply_design_transition(
                         &mut session,
                         ha_operators::fsm::DesignOp::Pause,
                         true,
@@ -1500,3 +1492,49 @@ impl KernelRuntime {
     }
 }
 
+
+impl KernelRuntime {
+    pub(crate) fn apply_design_transition(
+        &self,
+        session: &mut ha_types::DesignSession,
+        op: ha_operators::fsm::DesignOp,
+        has_draft: bool,
+        status_message: String,
+    ) -> Result<ha_types::AdmittedDesignTransition, ha_types::KernelError> {
+        use ha_operators::subjects::s8_knowledge_design::{
+            s8_design_admission, DesignAdmissionRequest, DEFAULT_S8_DESIGN_ADMISSION_POLICY_TABLE,
+        };
+        use pipeline_runtime::ontology::CompositeChip;
+
+        let admitted = s8_design_admission()
+            .run(
+                &DEFAULT_S8_DESIGN_ADMISSION_POLICY_TABLE,
+                DesignAdmissionRequest {
+                    design_id: session.design_id.clone(),
+                    project_id: session.project_id.clone(),
+                    current_status: session.status,
+                    op,
+                    has_draft,
+                },
+            )
+            .map_err(ha_types::KernelError::Invalid)?;
+        self.commit_admitted_design_transition(session, &admitted, status_message);
+        Ok(admitted)
+    }
+
+    pub(crate) fn commit_admitted_design_transition(
+        &self,
+        session: &mut ha_types::DesignSession,
+        admitted: &ha_types::AdmittedDesignTransition,
+        status_message: String,
+    ) {
+        session.status = admitted.to;
+        if admitted.clears_active_holder {
+            session.active_ticket_holder_id = None;
+            session.active_task_id = None;
+        }
+        session.status_message = Some(status_message);
+        session.updated_at = chrono::Utc::now().to_rfc3339();
+        self.persist_and_broadcast_design(&admitted.session, session, admitted.event_type);
+    }
+}

@@ -4,7 +4,6 @@ members = [
   "crates/ha-types",
   "crates/ha-config",
   "crates/ha-store",
-  "crates/ha-code-intel",
   "crates/ha-operators",
   "crates/ha-runtime",
   "crates/ha-server",

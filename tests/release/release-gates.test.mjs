@@ -10,7 +10,6 @@ test('release gate: Rust workspace crates and externalized prompts exist', () =>
     'crates/ha-types/Cargo.toml',
     'crates/ha-config/Cargo.toml',
     'crates/ha-store/Cargo.toml',
-    'crates/ha-code-intel/Cargo.toml',
     'crates/ha-operators/Cargo.toml',
     'crates/ha-runtime/Cargo.toml',
     'crates/ha-server/Cargo.toml',

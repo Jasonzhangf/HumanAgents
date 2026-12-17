@@ -3,8 +3,4 @@
 pub mod s2_archive;
 pub mod s3_commitment;
 pub mod s4_execution;
-pub mod s6_escalation_intake;
-pub mod s8_knowledge_design;
-pub mod s9_edge_channels;
 pub mod s10_provider_routing;
-pub mod s11_projection;

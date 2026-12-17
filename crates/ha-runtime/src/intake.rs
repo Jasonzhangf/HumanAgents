@@ -583,7 +583,7 @@ impl KernelRuntime {
     }
 
     pub fn is_agent_busy_for_user_input(&self, agent_key: &str) -> bool {
-        if crate::subjects::s6_escalation_intake::admit_chat_intake_preemption(self, agent_key)
+        if self.admit_chat_intake_preemption(agent_key)
             == ha_types::ChatPreemptionDisposition::SerializeWait
         {
             return true;
@@ -1048,8 +1048,7 @@ impl KernelRuntime {
             }
         }
 
-        let admitted = crate::subjects::s6_escalation_intake::admit_chat_intake_route(
-            self,
+        let admitted = self.admit_chat_intake_route(
             text,
             agent_key,
             task_id,
@@ -2013,5 +2012,78 @@ impl KernelRuntime {
             }
         }
         Ok(parsed)
+    }
+}
+
+impl KernelRuntime {
+    fn admit_chat_intake_preemption(&self, agent_key: &str) -> ha_types::ChatPreemptionDisposition {
+        let st = self.read_state();
+        ha_operators::subjects::s6_escalation_intake::evaluate_chat_preemption_for_agent_iter(
+            agent_key,
+            st.active.iter().filter_map(|aid| st.tasks.get(aid)),
+        )
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn admit_chat_intake_route(
+        &self,
+        text: &str,
+        agent_key: Option<&str>,
+        task_id: Option<&str>,
+        provider_id: Option<&str>,
+        mode: Option<&str>,
+        delivery_event_id: Option<&str>,
+        is_replay_cutoff: bool,
+        allow_slash_commands: bool,
+    ) -> Result<ha_types::AdmittedChatIntakeRoute, ha_types::KernelError> {
+        use pipeline_runtime::ontology::CompositeChip;
+
+        let parsed_agent = ha_operators::intake_op::chat_agent(
+            agent_key.unwrap_or(ha_types::DEFAULT_CEO_AGENT_KEY),
+        )
+        .ok();
+        let target_task = task_id.and_then(|id| self.get_task(id)).map(|t| t.snapshot);
+        let target_task_belongs_to_agent_project = match (&target_task, &parsed_agent) {
+            (Some(t), Some(a)) => self.task_belongs_to_project(t, &a.project_id),
+            _ => false,
+        };
+        let active_tasks: Vec<ha_types::TaskSnapshot> = {
+            let st = self.read_state();
+            st.active
+                .iter()
+                .filter_map(|aid| st.tasks.get(aid).cloned())
+                .collect()
+        };
+        let agent_live_tasks = match parsed_agent.as_ref() {
+            Some(a) if !is_replay_cutoff && task_id.is_none() => self
+                .list_tasks_for_agent(Some(a.canonical.as_str()))
+                .into_iter()
+                .map(|t| t.snapshot)
+                .collect(),
+            _ => Vec::new(),
+        };
+        let ctx = ha_types::ChatIntakeContext {
+            target_task,
+            target_task_id: task_id.map(ToString::to_string),
+            target_task_belongs_to_agent_project,
+            active_tasks,
+            agent_live_tasks,
+            is_fake_provider: self.config.provider_mode == "fake",
+            mode: mode.map(ToString::to_string),
+            is_replay_cutoff,
+            disable_slash_commands: !allow_slash_commands,
+        };
+        let res = ha_operators::subjects::s6_escalation_intake::s6_chat_intake_route()
+            .run(
+                &ctx,
+                ha_types::ChatIntakeRouteRequest {
+                    text,
+                    raw_agent_key: agent_key,
+                    provider_id,
+                    delivery_event_id,
+                },
+            )
+            .map_err(ha_types::KernelError::Invalid);
+        res
     }
 }

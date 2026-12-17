@@ -490,7 +490,7 @@ impl KernelRuntime {
         self: &Arc<Self>,
         payload: QqbotInboundPayload,
     ) -> Result<Value, KernelError> {
-        let admitted = crate::subjects::s9_edge_channels::admit_qqbot_inbound(self, &payload)?;
+        let admitted = self.admit_qqbot_inbound(&payload)?;
         match admitted.route {
             QqbotDispatchRoute::SlashCommand { command, .. } => {
                 let reply = self.format_qqbot_slash_reply(command).await;
@@ -526,8 +526,7 @@ impl KernelRuntime {
                 forwarded_text,
                 ..
             } => {
-                let cluster_route = crate::subjects::s9_edge_channels::admit_cluster_route(
-                    self,
+                let cluster_route = self.admit_cluster_route(
                     &machine_id,
                     "qqbot.inbound",
                     false,
@@ -639,3 +638,61 @@ impl KernelRuntime {
     }
 }
 
+
+impl KernelRuntime {
+    /// Adjudicates one inbound QQ Bot payload through `S9_QQBOT_INBOUND`.
+    pub fn admit_qqbot_inbound(
+        &self,
+        payload: &QqbotInboundPayload,
+    ) -> Result<ha_types::AdmittedQqbotInbound, ha_types::KernelError> {
+        use ha_operators::subjects::s9_edge_channels::{
+            s9_qqbot_inbound, QqbotInboundAttachmentMeta, QqbotInboundRequest,
+            S9QqbotInboundContext, DEFAULT_S9_QQBOT_INBOUND_POLICY_TABLE,
+        };
+        use pipeline_runtime::ontology::CompositeChip;
+
+        let (local_node_id, workspaces, peer_ids) = self.qqbot_route_views();
+        let failed_attachments = payload
+            .failed_attachments
+            .iter()
+            .map(|v| {
+                serde_json::from_value::<ha_types::QqbotFailedAttachment>(v.clone()).map_err(|e| {
+                    ha_types::KernelError::Invalid(format!("invalid failedAttachments entry: {e}"))
+                })
+            })
+            .collect::<Result<Vec<_>, _>>()?;
+        let attachments: Vec<QqbotInboundAttachmentMeta> = payload
+            .attachments
+            .iter()
+            .map(|att| QqbotInboundAttachmentMeta {
+                path: att.path.clone(),
+                filename: att.filename.clone(),
+                content_type: att.content_type.clone(),
+                size: att.size,
+            })
+            .collect();
+        let ctx = S9QqbotInboundContext {
+            policy: &DEFAULT_S9_QQBOT_INBOUND_POLICY_TABLE,
+            local_node_id: &local_node_id,
+            workspaces: &workspaces,
+            peer_ids: &peer_ids,
+            attachments: &attachments,
+            failed_attachments: &failed_attachments,
+            is_quote_reply: payload.is_quote_reply,
+            quoted_address: payload.quoted_address.as_deref(),
+            quoted_text: payload.quoted_text.as_deref(),
+        };
+        let res = s9_qqbot_inbound()
+            .run(
+                &ctx,
+                QqbotInboundRequest {
+                    channel: "qqbot",
+                    batch_id: payload.batch_id.as_deref(),
+                    sender_id: &payload.sender_id,
+                    text: &payload.text,
+                },
+            )
+            .map_err(ha_types::KernelError::Invalid);
+        res
+    }
+}

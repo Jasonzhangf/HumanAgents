@@ -64,9 +64,6 @@ pub fn execute_with_logging(
     result
 }
 
-pub fn execute_raw(raw_args: &[String]) -> Result<String, String> {
-    engine::execute_raw(raw_args)
-}
 
 #[cfg(test)]
 mod tests {

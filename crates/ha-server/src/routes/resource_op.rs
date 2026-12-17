@@ -431,12 +431,12 @@ fn op_design_update_participants((st, id, body): ResourceOpCall) -> ResourceOpOu
 // --- Memory & Approval Inbox operations ---
 
 fn op_memory_approve((st, id, _): ResourceOpCall) -> ResourceOpOutcome {
-    let ok = ha_runtime::subjects::s8_knowledge_design::settle_memory_via_chip(&st.runtime, &id, true, true).is_ok();
+    let ok = st.runtime.settle_memory_via_chip(&id, true, true).is_ok();
     sync_resp(Json(json!({ "ok": ok, "id": id, "status": "approved" })).into_response())
 }
 
 fn op_memory_remove((st, id, _): ResourceOpCall) -> ResourceOpOutcome {
-    let ok = ha_runtime::subjects::s8_knowledge_design::settle_memory_via_chip(&st.runtime, &id, false, true).is_ok();
+    let ok = st.runtime.settle_memory_via_chip(&id, false, true).is_ok();
     if ok {
         st.runtime.schedule_rejection_habit_reflection(45);
     }

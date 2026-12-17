@@ -123,16 +123,28 @@ impl KernelRuntime {
         limit: Option<usize>,
         offset: usize,
     ) -> Result<ha_types::AdmittedBugViewProjection, KernelError> {
-        crate::subjects::s11_projection::project_bug_view(
-            self,
-            project_id,
-            kind_filter,
-            include_closed,
-            status_group,
-            query,
-            limit,
-            offset,
-        )
+        {
+            use pipeline_runtime::ontology::CompositeChip;
+            let ctx = ha_types::BugViewProjectionContext {
+                bugs: self.list_bugs(None, None, true),
+                project_gates: Vec::new(),
+            };
+            let res = ha_operators::subjects::s11_projection::s11_bug_view_projection()
+                .run(
+                    &ctx,
+                    ha_types::BugViewProjectionRequest {
+                        project_id,
+                        kind_filter,
+                        include_closed,
+                        status_group,
+                        query,
+                        limit: limit.map(|n| n.min(u32::MAX as usize) as u32),
+                        offset: offset.min(u32::MAX as usize) as u32,
+                    },
+                )
+                .map_err(ha_types::KernelError::Invalid);
+            res
+        }
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -1119,4 +1131,5 @@ impl KernelRuntime {
         })
     }
 }
+
 

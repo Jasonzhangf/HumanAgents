@@ -15,9 +15,6 @@ use ha_operators::cluster_op::{
     ClusterEnvelope, ClusterEnvelopeKind, ClusterNodeRole, CLUSTER_PROTOCOL_VERSION,
 };
 use ha_runtime::qqbot::{QqbotInboundAttachment, QqbotInboundPayload};
-use ha_runtime::subjects::s9_edge_channels::{
-    admit_cluster_route, admit_cluster_route_with_options,
-};
 use ha_runtime::KernelRuntime;
 use ha_types::{
     default_explicit_agent_for_project, ClusterTransportPlan, DEFAULT_CEO_AGENT_KEY,
@@ -335,7 +332,7 @@ fn s9_cluster_route_adjudicates_peers_outbox_and_rejects_self_routing() {
     })
     .unwrap();
 
-    let http_route = admit_cluster_route(&rt, "peer-http", "qqbot.inbound", true).unwrap();
+    let http_route = rt.admit_cluster_route( "peer-http", "qqbot.inbound", true).unwrap();
     assert_eq!(
         http_route.transport,
         ClusterTransportPlan::DirectHttpWithZtermFallback {
@@ -346,7 +343,7 @@ fn s9_cluster_route_adjudicates_peers_outbox_and_rejects_self_routing() {
     assert!(http_route.peer_known);
     assert!(http_route.peer_online);
 
-    let zterm_route = admit_cluster_route(&rt, "peer-zterm", "ha.ticket.dispatch.v1", true).unwrap();
+    let zterm_route = rt.admit_cluster_route( "peer-zterm", "ha.ticket.dispatch.v1", true).unwrap();
     assert_eq!(
         zterm_route.transport,
         ClusterTransportPlan::ZtermRelay {
@@ -356,8 +353,7 @@ fn s9_cluster_route_adjudicates_peers_outbox_and_rejects_self_routing() {
     assert!(zterm_route.peer_known);
     assert!(zterm_route.peer_online);
 
-    let outbox_route = admit_cluster_route_with_options(
-        &rt,
+    let outbox_route = rt.admit_cluster_route_with_options(
         "peer-offline",
         "ha.ticket.dispatch.v1",
         false,
@@ -369,10 +365,10 @@ fn s9_cluster_route_adjudicates_peers_outbox_and_rejects_self_routing() {
     assert!(!outbox_route.peer_online);
 
     let local_id = rt.local_node_id();
-    let self_err = admit_cluster_route(&rt, &local_id, "qqbot.inbound", false).unwrap_err();
+    let self_err = rt.admit_cluster_route( &local_id, "qqbot.inbound", false).unwrap_err();
     assert!(self_err.to_string().contains("local node"), "{self_err}");
 
-    let unknown_err = admit_cluster_route(&rt, "ghost-node", "qqbot.inbound", true).unwrap_err();
+    let unknown_err = rt.admit_cluster_route( "ghost-node", "qqbot.inbound", true).unwrap_err();
     assert!(
         unknown_err.to_string().contains("unknown cluster target node"),
         "{unknown_err}"

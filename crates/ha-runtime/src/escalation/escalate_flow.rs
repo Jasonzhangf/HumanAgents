@@ -262,8 +262,7 @@ impl KernelRuntime {
         let Some(snap) = self.read_state().tasks.get(task_id).cloned() else {
             return Err(KernelError::UnknownTask(task_id.to_string()));
         };
-        let admitted = crate::subjects::s6_escalation_intake::admit_escalation_triage(
-            self,
+        let admitted = self.admit_escalation_triage(
             &snap,
             kind,
             reason,
@@ -456,3 +455,56 @@ impl KernelRuntime {
     }
 }
 
+
+impl KernelRuntime {
+    #[allow(clippy::too_many_arguments)]
+    fn admit_escalation_triage(
+        &self,
+        snap: &ha_types::TaskSnapshot,
+        kind: ha_types::ApprovalKind,
+        reason: &str,
+        options: &[String],
+        requested_by: &str,
+        multi_select: bool,
+        capability: Option<ha_types::BlockedCapability>,
+        agent_only: bool,
+    ) -> Result<ha_types::AdmittedEscalationTriage, ha_types::KernelError> {
+        use ha_operators::subjects::s6_escalation_intake::{
+            s6_escalation_triage, EscalationChainFacts, EscalationTriageContext,
+            EscalationTriageRequest,
+        };
+        use pipeline_runtime::ontology::CompositeChip;
+
+        let resolved_chain = self
+            .try_build_escalation_chain(snap, requested_by, &kind)
+            .map(|(chain, origin_initiator, raw_approver, _)| EscalationChainFacts {
+                chain,
+                origin_initiator,
+                raw_approver,
+            })
+            .map_err(|e| e.to_string());
+        let approval_id = format!("apr-{}", &uuid::Uuid::new_v4().simple().to_string()[..8]);
+        let created_at = chrono::Utc::now().to_rfc3339();
+        let ctx = EscalationTriageContext {
+            task: snap,
+            resolved_chain,
+            approval_id: &approval_id,
+            created_at: &created_at,
+        };
+        let res = s6_escalation_triage()
+            .run(
+                &ctx,
+                EscalationTriageRequest {
+                    kind,
+                    reason,
+                    options,
+                    requested_by,
+                    multi_select,
+                    capability,
+                    agent_only,
+                },
+            )
+            .map_err(ha_types::KernelError::Invalid);
+        res
+    }
+}

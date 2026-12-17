@@ -147,8 +147,7 @@ impl KernelRuntime {
                 "only active_ceo can originate cross-machine ticket dispatch".into(),
             ));
         }
-        let _admitted_route = crate::subjects::s9_edge_channels::admit_cluster_route_with_options(
-            self,
+        let _admitted_route = self.admit_cluster_route_with_options(
             target,
             CLUSTER_TICKET_DISPATCH_PROTOCOL,
             false,
@@ -843,3 +842,63 @@ impl KernelRuntime {
     }
 }
 
+
+impl KernelRuntime {
+    /// Adjudicates one cluster target route through `S9_CLUSTER_ROUTE`.
+    pub fn admit_cluster_route(
+        &self,
+        target_node_id: &str,
+        topic: &str,
+        require_known_peer: bool,
+    ) -> Result<ha_types::AdmittedClusterRoute, ha_types::KernelError> {
+        self.admit_cluster_route_with_options(target_node_id, topic, require_known_peer, false)
+    }
+
+    /// Adjudicates one cluster target route through `S9_CLUSTER_ROUTE` with explicit offline-outbox policy.
+    pub fn admit_cluster_route_with_options(
+        &self,
+        target_node_id: &str,
+        topic: &str,
+        require_known_peer: bool,
+        durable_outbox_on_offline: bool,
+    ) -> Result<ha_types::AdmittedClusterRoute, ha_types::KernelError> {
+        use ha_operators::subjects::s9_edge_channels::{
+            s9_cluster_route, ClusterRouteRequest, DEFAULT_S9_CLUSTER_ROUTE_POLICY_TABLE,
+        };
+        use pipeline_runtime::ontology::CompositeChip;
+
+        let target_trimmed = target_node_id.trim();
+        let (local_node_id, endpoint_url, peer_known, peer_online) = {
+            let cluster = self.read_cluster();
+            let peer = cluster.peers.get(target_trimmed);
+            let endpoint = peer.and_then(|p| p.endpoint_url.clone()).or_else(|| {
+                if cluster.active_ceo_node_id.as_deref() == Some(target_trimmed) {
+                    self.configured_ceo_url()
+                } else {
+                    None
+                }
+            });
+            (
+                cluster.local_node_id.clone(),
+                endpoint,
+                peer.is_some(),
+                peer.is_some_and(|p| p.online),
+            )
+        };
+        s9_cluster_route()
+            .run(
+                &DEFAULT_S9_CLUSTER_ROUTE_POLICY_TABLE,
+                ClusterRouteRequest {
+                    local_node_id,
+                    target_node_id: target_trimmed.to_string(),
+                    topic: topic.to_string(),
+                    endpoint_url,
+                    peer_known,
+                    peer_online,
+                    require_known_peer,
+                    durable_outbox_on_offline,
+                },
+            )
+            .map_err(ha_types::KernelError::Invalid)
+    }
+}

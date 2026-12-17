@@ -141,10 +141,9 @@ function buildAppsdkVerifyStep(projectRoot) {
 }
 
 const CRATE_REVERSE_DEPS = {
-  'ha-types': ['ha-types', 'ha-config', 'ha-store', 'ha-code-intel', 'ha-operators', 'ha-runtime', 'ha-server'],
+  'ha-types': ['ha-types', 'ha-config', 'ha-store', 'ha-operators', 'ha-runtime', 'ha-server'],
   'ha-config': ['ha-config', 'ha-operators', 'ha-runtime', 'ha-server'],
   'ha-store': ['ha-store', 'ha-operators', 'ha-runtime', 'ha-server'],
-  'ha-code-intel': ['ha-code-intel', 'ha-operators', 'ha-runtime', 'ha-server'],
   'ha-operators': ['ha-operators', 'ha-runtime', 'ha-server'],
   'ha-runtime': ['ha-runtime', 'ha-server'],
   'ha-server': ['ha-server'],

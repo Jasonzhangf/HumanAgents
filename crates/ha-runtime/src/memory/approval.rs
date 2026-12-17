@@ -687,7 +687,7 @@ impl KernelRuntime {
     }
 
     pub fn resolve_pending_memory(&self, id: &str, approved: bool) -> bool {
-        crate::subjects::s8_knowledge_design::settle_memory_via_chip(self, id, approved, true)
+        self.settle_memory_via_chip(id, approved, true)
             .is_ok()
     }
 
@@ -846,5 +846,45 @@ impl KernelRuntime {
                 let _ = rt.trigger_rejection_habit_reflection();
             }
         });
+    }
+}
+
+impl KernelRuntime {
+    /// Authoritative S8 runtime memory approval settlement entrypoint (`S8_MEMORY_SETTLEMENT`).
+    pub fn settle_memory_via_chip(
+        &self,
+        memory_id: &str,
+        approved: bool,
+        is_human_actor: bool,
+    ) -> Result<ha_types::AdmittedMemorySettlement, ha_types::KernelError> {
+        use ha_operators::subjects::s8_knowledge_design::{
+            s8_memory_settlement, MemorySettlementRequest,
+            DEFAULT_S8_MEMORY_SETTLEMENT_POLICY_TABLE,
+        };
+        use pipeline_runtime::ontology::CompositeChip;
+
+        let clean_id = memory_id.trim();
+        let entry = self
+            .list_active_memories(None)
+            .into_iter()
+            .find(|m| m.id == clean_id);
+        let admitted = s8_memory_settlement()
+            .run(
+                &DEFAULT_S8_MEMORY_SETTLEMENT_POLICY_TABLE,
+                MemorySettlementRequest {
+                    memory_id: memory_id.to_string(),
+                    approved,
+                    is_human_actor,
+                    entry,
+                },
+            )
+            .map_err(ha_types::KernelError::Invalid)?;
+        if !self.persist_admitted_memory_settlement(&admitted) {
+            return Err(ha_types::KernelError::Invalid(format!(
+                "failed to persist memory settlement for `{}`",
+                admitted.memory
+            )));
+        }
+        Ok(admitted)
     }
 }

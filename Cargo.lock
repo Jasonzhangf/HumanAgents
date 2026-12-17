@@ -691,14 +691,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "ha-code-intel"
-version = "0.1.0"
-dependencies = [
- "chrono",
- "serde_json",
-]
-
-[[package]]
 name = "ha-config"
 version = "0.1.0"
 dependencies = [
@@ -717,7 +709,6 @@ dependencies = [
  "appsdk-table-engine",
  "chrono",
  "futures-util",
- "ha-code-intel",
  "ha-config",
  "ha-store",
  "ha-types",

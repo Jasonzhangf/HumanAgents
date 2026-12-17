@@ -10,7 +10,6 @@ appsdk-chip-compiler.workspace = true
 wasmtime.workspace = true
 ha-types = { path = "../ha-types" }
 ha-config = { path = "../ha-config" }
-ha-code-intel = { path = "../ha-code-intel" }
 serde.workspace = true
 serde_json.workspace = true
 chrono.workspace = true

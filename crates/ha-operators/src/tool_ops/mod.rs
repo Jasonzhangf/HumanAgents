@@ -581,7 +581,7 @@ pub async fn execute_admitted_tool_operator_with_cancel(
             let task_id_owned = ctx.task_id.to_string();
             let agent_key_owned = ctx.agent_key.map(|s| s.to_string());
             let mut handle = tokio::task::spawn_blocking(move || {
-                ha_code_intel::execute_with_logging(
+                crate::code_intel::execute_with_logging(
                     &cli_args,
                     logs_root_owned.as_deref(),
                     Some(&task_id_owned),
