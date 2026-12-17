@@ -28,6 +28,10 @@ impl KernelRuntime {
             .write()
             .unwrap_or_else(|e| e.into_inner())
             .remove(task_id);
+        self.latest_usage_input_tokens
+            .write()
+            .unwrap_or_else(|e| e.into_inner())
+            .retain(|(tid, _), _| tid != task_id);
         self.live_turn_contexts
             .lock()
             .unwrap_or_else(|e| e.into_inner())
@@ -473,7 +477,14 @@ impl KernelRuntime {
                 Some(backup_root) => match ensure_backup_mount_ready(backup_root) {
                     Ok(()) => true,
                     Err(err_msg) => {
-                        eprintln!("[ha-runtime] {err_msg}");
+                        use std::sync::atomic::Ordering;
+                        let now_secs = now.timestamp();
+                        let prev = self.last_backup_mount_warn_epoch.load(Ordering::Relaxed);
+                        if prev == 0 || now_secs.saturating_sub(prev) >= 3600 {
+                            self.last_backup_mount_warn_epoch
+                                .store(now_secs, Ordering::Relaxed);
+                            eprintln!("[ha-runtime] {err_msg}");
+                        }
                         self.report_storage_alert_to_ceo("重型日志备份挂载异常告警", &err_msg);
                         false
                     }

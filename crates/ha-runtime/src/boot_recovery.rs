@@ -293,6 +293,14 @@ impl KernelRuntime {
             let slots: Vec<std::sync::Mutex<Option<LoadedBootTask>>> =
                 (0..task_ids.len()).map(|_| std::sync::Mutex::new(None)).collect();
             std::thread::scope(|scope| {
+                if !skip_recovery {
+                    scope.spawn(|| {
+                        let _ = self.load_ticket_ledger_index();
+                    });
+                    scope.spawn(|| {
+                        let _ = self.load_bug_ledger();
+                    });
+                }
                 for _ in 0..workers {
                     scope.spawn(|| loop {
                         let idx = cursor.fetch_add(1, std::sync::atomic::Ordering::Relaxed);

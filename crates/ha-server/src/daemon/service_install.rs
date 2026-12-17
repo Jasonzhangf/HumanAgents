@@ -609,6 +609,45 @@ pub fn macos_plist_path() -> PathBuf {
         .join(format!("{LAUNCHD_LABEL}.plist"))
 }
 
+/// Ensures an existing macOS LaunchAgent plist on disk carries `<key>ThrottleInterval</key><integer>1</integer>`
+/// and `<key>ExitTimeOut</key><integer>2</integer>` so `launchd` does not impose a 10s throttle penalty
+/// or 20s exit timeout across restarts. Never runs `launchctl bootout`; purely updates the plist atomically.
+pub fn sync_macos_plist_tuning_on_disk() -> Result<bool, String> {
+    if !cfg!(target_os = "macos") {
+        return Ok(false);
+    }
+    let plist = macos_plist_path();
+    if !plist.is_file() {
+        return Ok(false);
+    }
+    let raw = std::fs::read_to_string(&plist)
+        .map_err(|e| format!("failed to read {}: {e}", plist.display()))?;
+    let has_throttle = raw.contains("<key>ThrottleInterval</key>");
+    let has_exit_timeout = raw.contains("<key>ExitTimeOut</key>");
+    if has_throttle && has_exit_timeout {
+        return Ok(false);
+    }
+    let mut additions = String::new();
+    if !has_throttle {
+        additions.push_str("  <key>ThrottleInterval</key>\n  <integer>1</integer>\n");
+    }
+    if !has_exit_timeout {
+        additions.push_str("  <key>ExitTimeOut</key>\n  <integer>2</integer>\n");
+    }
+    let patched = if let Some(idx) = raw.rfind("</dict>") {
+        let mut out = String::with_capacity(raw.len() + additions.len());
+        out.push_str(&raw[..idx]);
+        out.push_str(&additions);
+        out.push_str(&raw[idx..]);
+        out
+    } else {
+        return Ok(false);
+    };
+    ha_types::atomic_write_str(&plist, &patched)
+        .map_err(|e| format!("failed to update {}: {e}", plist.display()))?;
+    Ok(true)
+}
+
 pub fn render_macos_plist(bin_path: &Path, data_root: &Path, ui_root: &Path, port: u16) -> String {
     let log_path = data_root.join("humanagent-rs.log");
     let err_path = data_root.join("daemon.err.log");

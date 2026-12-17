@@ -315,22 +315,21 @@ impl KernelRuntime {
     pub(crate) fn load_ticket_ledger_index(&self) -> Arc<TicketLedgerIndex> {
         let path = self.tickets_journal_path();
         self.tickets_cache
-            .read_or_load_map(
+            .read_or_fold(
                 &path,
-                |p| {
-                    let by_id: HashMap<String, TicketRecord> =
-                        self.store.replay_fold(p, HashMap::new(), |by_id, e| {
-                            apply_ticket_journal_entry(by_id, &e);
-                        });
-                    let mut all: Vec<TicketRecord> = by_id.into_values().collect();
+                HashMap::new,
+                |by_id, e| {
+                    apply_ticket_journal_entry(by_id, &e);
+                },
+                |by_id| {
+                    let mut all: Vec<TicketRecord> = by_id.values().cloned().collect();
                     all.sort_by(|a, b| {
                         b.updated_at
                             .cmp(&a.updated_at)
                             .then_with(|| a.ticket_id.cmp(&b.ticket_id))
                     });
-                    Arc::new(TicketLedgerIndex::from_sorted_tickets(all))
+                    TicketLedgerIndex::from_sorted_tickets(all)
                 },
-                Arc::clone,
             )
             .unwrap_or_default()
     }
@@ -388,9 +387,9 @@ impl KernelRuntime {
             }
         };
         let prefix = format!("tkt-{origin_seg}-");
-        let existing = self.list_structured_tickets(None);
+        let idx = self.load_ticket_ledger_index();
         let mut max_seq: usize = 0;
-        for t in existing {
+        for t in &idx.all {
             if t.parent_ticket_id.is_none() {
                 if let Some(rest) = t.ticket_id.strip_prefix(&prefix) {
                     if !rest.contains('.') {
@@ -410,9 +409,9 @@ impl KernelRuntime {
     /// under an existing parent ticket ID so every sub-agent dispatch follows `ticket.subticket` coding.
     pub fn next_sub_ticket_id(&self, parent_ticket_id: &str) -> String {
         let prefix = format!("{parent_ticket_id}.");
-        let existing = self.list_structured_tickets(None);
+        let idx = self.load_ticket_ledger_index();
         let mut max_seq: usize = 0;
-        for t in existing {
+        for t in &idx.all {
             if t.parent_ticket_id.as_deref() == Some(parent_ticket_id) {
                 if let Some(rest) = t.ticket_id.strip_prefix(&prefix) {
                     if let Ok(n) = rest.parse::<usize>() {
@@ -736,9 +735,15 @@ impl KernelRuntime {
         if needle.is_empty() {
             return None;
         }
-        self.list_structured_tickets(Some(project_id))
-            .into_iter()
-            .find(|t| !t.status.is_terminal() && t.bug_ids.iter().any(|b| b.eq_ignore_ascii_case(needle)))
+        let idx = self.load_ticket_ledger_index();
+        idx.by_project.get(project_id).and_then(|indices| {
+            indices.iter().find_map(|&i| {
+                let t = idx.all.get(i)?;
+                (!t.status.is_terminal()
+                    && t.bug_ids.iter().any(|b| b.eq_ignore_ascii_case(needle)))
+                .then(|| t.clone())
+            })
+        })
     }
 
     /// Creates a structured Ticket; when `suppress_explicit_wakeup` is `true` (used by batch
@@ -889,16 +894,12 @@ impl KernelRuntime {
         linked_task_id: Option<&str>,
         note: Option<&str>,
     ) -> Result<TicketRecord, KernelError> {
-        let existing = self
-            .list_structured_tickets(None)
-            .into_iter()
-            .find(|t| t.ticket_id == ticket_id)
-            .ok_or_else(|| {
-                KernelError::Invalid(ha_operators::fsm::format_agent_error(
-                    ha_operators::fsm::AgentErrorCode::ResourceNotFound,
-                    &format!("unknown ticket: {ticket_id}"),
-                ))
-            })?;
+        let existing = self.get_structured_ticket(ticket_id).ok_or_else(|| {
+            KernelError::Invalid(ha_operators::fsm::format_agent_error(
+                ha_operators::fsm::AgentErrorCode::ResourceNotFound,
+                &format!("unknown ticket: {ticket_id}"),
+            ))
+        })?;
         self.update_structured_ticket_inner(existing, ticket_id, actor, status, linked_task_id, note)
     }
 
@@ -942,11 +943,7 @@ impl KernelRuntime {
         }
         self.store
             .append(&self.tickets_journal_path(), "ticket.updated", data)?;
-        let updated = self
-            .list_structured_tickets(None)
-            .into_iter()
-            .find(|t| t.ticket_id == ticket_id)
-            .unwrap_or(existing);
+        let updated = self.get_structured_ticket(ticket_id).unwrap_or(existing);
         self.broadcast_update("ticket.updated", json!({ "ticket": updated }));
         Ok(updated)
     }
@@ -963,9 +960,7 @@ impl KernelRuntime {
         if start.is_empty() {
             return Ok(());
         }
-        let all = self.list_structured_tickets(None);
-        let by_id: HashMap<&str, &TicketRecord> =
-            all.iter().map(|t| (t.ticket_id.as_str(), t)).collect();
+        let idx = self.load_ticket_ledger_index();
         let receipt_val = serde_json::to_value(receipt)?;
         let mut visited: std::collections::HashSet<String> = std::collections::HashSet::new();
         let mut updated_ids: Vec<String> = Vec::new();
@@ -977,7 +972,7 @@ impl KernelRuntime {
             if !visited.insert(cid.clone()) {
                 break;
             }
-            let Some(rec) = by_id.get(cid.as_str()) else {
+            let Some(rec) = idx.get(cid.as_str()) else {
                 break;
             };
             let already_attached = rec
@@ -1000,9 +995,9 @@ impl KernelRuntime {
                 .map(ToString::to_string);
         }
         if !updated_ids.is_empty() {
-            let fresh = self.list_structured_tickets(None);
+            let fresh = self.load_ticket_ledger_index();
             for uid in updated_ids {
-                if let Some(t) = fresh.iter().find(|t| t.ticket_id == uid) {
+                if let Some(t) = fresh.get(&uid) {
                     self.broadcast_update("ticket.updated", json!({ "ticket": t }));
                 }
             }

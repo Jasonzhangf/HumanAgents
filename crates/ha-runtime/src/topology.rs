@@ -65,6 +65,10 @@ impl KernelRuntime {
             .map(|t| t.ticket_id.clone())
             .collect();
 
+        let _inbox_guard = self
+            .inbox_write_lock
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
         let (snapshot, inbox_dirty, inbox_to_save) = {
             let mut st = self.write_state();
 

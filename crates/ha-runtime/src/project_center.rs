@@ -626,17 +626,23 @@ impl KernelRuntime {
             .map(|a| (a.key.clone(), a.live))
             .collect();
 
-        let list_filter_pid = (!is_global_ceo_scope).then_some(pid);
-        let projected_tasks: Vec<ProjectedTask> = self
-            .list_tasks(list_filter_pid)
+        let mut raw_snaps: Vec<TaskSnapshot> = board_ctx
+            .tasks
             .into_iter()
-            .filter(|pt| {
-                !pt.snapshot.archived
-                    && !pt.snapshot.is_design_member()
-                    && !pt.snapshot.is_memory_background()
-                    && !pt.snapshot.is_system_wakeup_or_diagnostic()
+            .filter(|snap| {
+                !snap.archived
+                    && !snap.is_design_member()
+                    && !snap.is_memory_background()
+                    && !snap.is_system_wakeup_or_diagnostic()
             })
             .collect();
+        raw_snaps.sort_by(|a, b| {
+            b.updated_at
+                .cmp(&a.updated_at)
+                .then_with(|| a.task_id.cmp(&b.task_id))
+        });
+        let mut projected_tasks: Vec<ProjectedTask> = self.project_tasks_batch(raw_snaps);
+        projected_tasks.sort_by(|a, b| b.snapshot.updated_at.cmp(&a.snapshot.updated_at));
 
         let entries: Vec<ProjectCenterTaskEntry> = {
             let st = self.read_state();

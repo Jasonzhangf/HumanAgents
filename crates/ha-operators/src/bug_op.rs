@@ -151,6 +151,27 @@ pub fn apply_bug_journal_entry(by_id: &mut HashMap<String, BugRecord>, e: Journa
     }
 }
 
+pub fn finalize_bug_ledger_ref(
+    by_id: &HashMap<String, BugRecord>,
+    project_id: Option<&str>,
+    kind: Option<BugKind>,
+    include_closed: bool,
+) -> Vec<BugRecord> {
+    let mut out: Vec<BugRecord> = by_id
+        .values()
+        .filter(|b| project_id.map(|p| b.project_id == p).unwrap_or(true))
+        .filter(|b| kind.as_ref().map(|k| &b.kind == k).unwrap_or(true))
+        .filter(|b| include_closed || !b.status.is_closed_like())
+        .cloned()
+        .collect();
+    out.sort_by(|a, b| {
+        bug_severity_rank(a.severity.as_deref(), &a.title)
+            .cmp(&bug_severity_rank(b.severity.as_deref(), &b.title))
+            .then_with(|| b.updated_at.cmp(&a.updated_at))
+    });
+    out
+}
+
 pub fn finalize_bug_ledger(
     by_id: HashMap<String, BugRecord>,
     project_id: Option<&str>,

@@ -934,181 +934,281 @@ impl KernelRuntime {
             },
         }
 
-        let plan = {
-            let mut st = self.write_state();
-            let mut batch: Vec<ManagedExecJobRecord> = st
+        let _delivery_guard = self
+            .managed_exec_delivery_lock
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+
+        let (mut batch, remaining_running, wait_all_policy, task_active_running, cached_snap, has_timer) = {
+            let st = self.read_state();
+            let batch: Vec<ManagedExecJobRecord> = st
                 .managed_exec_jobs
                 .values()
                 .filter(|j| j.task_id == task_id && j.status.is_terminal() && !j.delivered)
                 .cloned()
                 .collect();
-            if batch.is_empty() {
-                if let Some(h) = st.managed_exec_coalesce_timers.remove(task_id) {
-                    h.abort();
-                }
-                return false;
-            }
-            batch.sort_by(|a, b| {
-                a.started_at
-                    .cmp(&b.started_at)
-                    .then_with(|| a.job_id.cmp(&b.job_id))
-            });
-
             let remaining_running = st
                 .managed_exec_jobs
                 .values()
                 .filter(|j| j.task_id == task_id && j.status == ManagedExecStatus::Running)
                 .count();
-            let has_other_running_jobs = remaining_running > 0;
             let wait_all_policy = st.managed_exec_jobs.values().any(|j| {
                 j.task_id == task_id
                     && (j.status == ManagedExecStatus::Running || !j.delivered)
                     && j.wake_policy == ManagedExecWakePolicy::All
             });
+            let active = st.active.contains(task_id);
+            let snap = st.tasks.get(task_id).cloned();
+            let has_timer = st.managed_exec_coalesce_timers.contains_key(task_id);
+            (batch, remaining_running, wait_all_policy, active, snap, has_timer)
+        };
 
-            let rebuilt_snap = self.store.rebuild_task_snapshot(task_id);
-            let task_terminal_or_archived = rebuilt_snap.as_ref().is_none_or(|s| {
-                s.archived || s.stage == Some(TaskStage::Closed) || s.status.is_terminal()
-            });
-            let task_active_running = st.active.contains(task_id);
-            let task_paused = rebuilt_snap
-                .as_ref()
-                .is_some_and(|s| Self::is_task_inference_paused_in_state(&st, s));
+        if batch.is_empty() {
+            if has_timer {
+                if let Some(h) = self
+                    .write_state()
+                    .managed_exec_coalesce_timers
+                    .remove(task_id)
+                {
+                    h.abort();
+                }
+            }
+            return false;
+        }
+        batch.sort_by(|a, b| {
+            a.started_at
+                .cmp(&b.started_at)
+                .then_with(|| a.job_id.cmp(&b.job_id))
+        });
 
-            let facts = ManagedExecDeliveryFacts {
-                task_terminal_or_archived,
-                task_active_running,
-                task_paused,
-                has_other_running_jobs,
-                wait_all_policy,
-                coalesce_window_elapsed,
-            };
-            let action = match evaluate_managed_exec_delivery(facts) {
-                Ok(a) => a,
-                Err(err) => {
-                    eprintln!("[managed_exec] delivery table error for {task_id}: {err}");
-                    return false;
-                }
-            };
+        let base_snap = match cached_snap {
+            Some(s) => Some(s),
+            None => self.store.rebuild_task_snapshot(task_id),
+        };
+        let task_terminal_or_archived = base_snap.as_ref().is_none_or(|s| {
+            s.archived || s.stage == Some(TaskStage::Closed) || s.status.is_terminal()
+        });
+        let task_paused = base_snap.as_ref().is_some_and(|s| {
+            let st = self.read_state();
+            Self::is_task_inference_paused_in_state(&st, s)
+        });
 
-            match action {
-                ManagedExecDeliveryAction::DropTaskTerminal => {
-                    if let Some(h) = st.managed_exec_coalesce_timers.remove(task_id) {
-                        h.abort();
-                    }
-                    for rec in &batch {
-                        if let Some(j) = st.managed_exec_jobs.get_mut(&rec.job_id) {
-                            j.delivered = true;
-                        }
-                    }
-                    DeliveryCommitPlan::Dropped
+        let facts = ManagedExecDeliveryFacts {
+            task_terminal_or_archived,
+            task_active_running,
+            task_paused,
+            has_other_running_jobs: remaining_running > 0,
+            wait_all_policy,
+            coalesce_window_elapsed,
+        };
+        let action = match evaluate_managed_exec_delivery(facts) {
+            Ok(a) => a,
+            Err(err) => {
+                eprintln!("[managed_exec] delivery table error for {task_id}: {err}");
+                return false;
+            }
+        };
+
+        let plan = match action {
+            ManagedExecDeliveryAction::BufferWaitAll => DeliveryCommitPlan::None,
+            ManagedExecDeliveryAction::DropTaskTerminal => {
+                let mut st = self.write_state();
+                if let Some(h) = st.managed_exec_coalesce_timers.remove(task_id) {
+                    h.abort();
                 }
-                ManagedExecDeliveryAction::BufferWaitAll => DeliveryCommitPlan::None,
-                ManagedExecDeliveryAction::BufferCoalesceWindow => {
-                    if !st.managed_exec_coalesce_timers.contains_key(task_id) {
-                        if let Ok(handle) = tokio::runtime::Handle::try_current() {
-                            let delay_ms =
-                                self.managed_exec_coalesce_window_ms.load(Ordering::Relaxed);
-                            let rt = Arc::clone(self);
-                            let tid = task_id.to_string();
-                            let timer_handle = handle.spawn(async move {
-                                if delay_ms > 0 {
-                                    tokio::time::sleep(std::time::Duration::from_millis(delay_ms))
-                                        .await;
-                                }
-                                {
-                                    let mut st = rt.write_state();
-                                    st.managed_exec_coalesce_timers.remove(&tid);
-                                }
-                                rt.evaluate_and_dispatch_managed_exec_delivery(&tid, true, true);
-                            });
-                            st.managed_exec_coalesce_timers
-                                .insert(task_id.to_string(), timer_handle.abort_handle());
-                        }
+                for rec in &batch {
+                    if let Some(j) = st.managed_exec_jobs.get_mut(&rec.job_id) {
+                        j.delivered = true;
                     }
-                    DeliveryCommitPlan::None
                 }
-                ManagedExecDeliveryAction::DeliverMidturnInput
-                | ManagedExecDeliveryAction::DeliverAndHoldPaused
-                | ManagedExecDeliveryAction::DeliverAndWakeNow => {
-                    if let Some(h) = st.managed_exec_coalesce_timers.remove(task_id) {
-                        h.abort();
-                    }
-                    let (event_id, notice) =
-                        format_managed_exec_batch_notice(&batch, remaining_running);
-                    let batch_ids: Vec<String> =
-                        batch.iter().map(|j| j.job_id.clone()).collect();
-                    let write_res = self.store.with_task_journal(task_id, |journal| {
-                        let task = journal
-                            .rebuild_task_snapshot(task_id)
-                            .ok_or_else(|| ha_types::KernelError::UnknownTask(task_id.into()))?;
-                        if !task.consumed_delivery_ids.iter().any(|ev| ev == &event_id) {
-                            let (input, _) = crate::task_lifecycle::task_input_fields(
-                                &notice,
-                                "managed_exec",
-                                false,
-                                Some(&event_id),
-                            )?;
-                            journal.append(&journal.journal_path(task_id), "task.input", input)?;
-                        }
-                        if action == ManagedExecDeliveryAction::DeliverAndWakeNow {
-                            let already_queued = st.queue.iter().any(|q| q == task_id);
-                            if !already_queued {
-                                let fresh = journal
-                                    .rebuild_task_snapshot(task_id)
-                                    .ok_or_else(|| ha_types::KernelError::UnknownTask(task_id.into()))?;
-                                let is_shared = Self::is_shared_main_session_task(&fresh);
-                                if let Some(plan) = ha_operators::fsm::task_fsm_op::pending_wake_plan(
-                                    &fresh,
-                                    is_shared,
-                                    true,
-                                    false,
-                                )
-                                .map_err(ha_types::KernelError::Invalid)?
-                                {
-                                    let queued = crate::task_lifecycle::append_queue_plan(
-                                        journal, task_id, plan, &event_id,
-                                    )?;
-                                    crate::task_lifecycle::publish_queued(&mut st, task_id, queued);
-                                    return Ok::<_, ha_types::KernelError>(true);
-                                }
+                DeliveryCommitPlan::Dropped
+            }
+            ManagedExecDeliveryAction::BufferCoalesceWindow => {
+                let mut st = self.write_state();
+                if !st.managed_exec_coalesce_timers.contains_key(task_id) {
+                    if let Ok(handle) = tokio::runtime::Handle::try_current() {
+                        let delay_ms =
+                            self.managed_exec_coalesce_window_ms.load(Ordering::Relaxed);
+                        let rt = Arc::clone(self);
+                        let tid = task_id.to_string();
+                        let timer_handle = handle.spawn(async move {
+                            if delay_ms > 0 {
+                                tokio::time::sleep(std::time::Duration::from_millis(delay_ms))
+                                    .await;
                             }
-                        } else if let Some(fresh) = journal.rebuild_task_snapshot(task_id) {
-                            st.tasks.insert(task_id.to_string(), fresh);
+                            {
+                                let mut st = rt.write_state();
+                                st.managed_exec_coalesce_timers.remove(&tid);
+                            }
+                            rt.evaluate_and_dispatch_managed_exec_delivery(&tid, true, true);
+                        });
+                        st.managed_exec_coalesce_timers
+                            .insert(task_id.to_string(), timer_handle.abort_handle());
+                    }
+                }
+                DeliveryCommitPlan::None
+            }
+            ManagedExecDeliveryAction::DeliverMidturnInput
+            | ManagedExecDeliveryAction::DeliverAndHoldPaused
+            | ManagedExecDeliveryAction::DeliverAndWakeNow => {
+                let (event_id, notice) =
+                    format_managed_exec_batch_notice(&batch, remaining_running);
+                let batch_ids: Vec<String> =
+                    batch.iter().map(|j| j.job_id.clone()).collect();
+
+                // Step 1: Append durable `task.input` outside `RuntimeState` write lock so external-disk
+                // journal replay + fsync never blocks unrelated tasks, SSE reads, or UI polling.
+                let input_res = self.store.with_task_journal(task_id, |journal| {
+                    let task = journal
+                        .rebuild_task_snapshot(task_id)
+                        .ok_or_else(|| ha_types::KernelError::UnknownTask(task_id.into()))?;
+                    if task.archived
+                        || task.stage == Some(TaskStage::Closed)
+                        || task.status.is_terminal()
+                    {
+                        return Ok::<Option<ha_types::TaskSnapshot>, ha_types::KernelError>(None);
+                    }
+                    if !task.consumed_delivery_ids.iter().any(|ev| ev == &event_id) {
+                        let (input, _) = crate::task_lifecycle::task_input_fields(
+                            &notice,
+                            "managed_exec",
+                            false,
+                            Some(&event_id),
+                        )?;
+                        journal.append(&journal.journal_path(task_id), "task.input", input)?;
+                    }
+                    Ok(journal.rebuild_task_snapshot(task_id))
+                });
+
+                match input_res {
+                    Ok(Ok(None)) => {
+                        let mut st = self.write_state();
+                        if let Some(h) = st.managed_exec_coalesce_timers.remove(task_id) {
+                            h.abort();
                         }
-                        Ok::<_, ha_types::KernelError>(false)
-                    });
-                    match write_res {
-                        Ok(Ok(queued_now)) => {
+                        for jid in &batch_ids {
+                            if let Some(j) = st.managed_exec_jobs.get_mut(jid) {
+                                j.delivered = true;
+                            }
+                        }
+                        DeliveryCommitPlan::Dropped
+                    }
+                    Ok(Ok(Some(fresh_after_input))) => {
+                        // Step 2: Commit in-memory state (and atomic queue transition when waking)
+                        // in strict scheduler lock order (`write_state` -> `with_task_journal`).
+                        let mut st = self.write_state();
+                        if let Some(h) = st.managed_exec_coalesce_timers.remove(task_id) {
+                            h.abort();
+                        }
+                        let became_terminal = st.tasks.get(task_id).is_some_and(|s| {
+                            s.archived || s.stage == Some(TaskStage::Closed) || s.status.is_terminal()
+                        });
+                        if became_terminal {
                             for jid in &batch_ids {
                                 if let Some(j) = st.managed_exec_jobs.get_mut(jid) {
                                     j.delivered = true;
-                                    j.delivery_event_id = Some(event_id.clone());
                                 }
                             }
-                            if action == ManagedExecDeliveryAction::DeliverMidturnInput
-                                && rebuilt_snap
-                                    .as_ref()
-                                    .is_some_and(|s| s.status == TaskStatus::Waiting)
+                            DeliveryCommitPlan::Dropped
+                        } else {
+                            let now_active = st.active.contains(task_id);
+                            let now_paused =
+                                Self::is_task_inference_paused_in_state(&st, &fresh_after_input);
+                            let mut queued_now = false;
+                            let mut commit_failed = false;
+
+                            if action == ManagedExecDeliveryAction::DeliverAndWakeNow
+                                && !now_active
+                                && !now_paused
                             {
-                                st.pending_requeue.insert(task_id.to_string());
-                            }
-                            if queued_now {
-                                DeliveryCommitPlan::Queued {
-                                    batch_ids,
-                                    event_id,
-                                    should_drain: drain_if_queued,
+                                let already_queued = st.queue.iter().any(|q| q == task_id);
+                                if !already_queued {
+                                    let is_shared =
+                                        Self::is_shared_main_session_task(&fresh_after_input);
+                                    match ha_operators::fsm::task_fsm_op::pending_wake_plan(
+                                        &fresh_after_input,
+                                        is_shared,
+                                        true,
+                                        false,
+                                    ) {
+                                        Ok(Some(wake_plan)) => {
+                                            match self.store.with_task_journal(task_id, |journal| {
+                                                crate::task_lifecycle::append_queue_plan(
+                                                    journal,
+                                                    task_id,
+                                                    wake_plan,
+                                                    &event_id,
+                                                )
+                                            }) {
+                                                Ok(Ok(queued_snap)) => {
+                                                    crate::task_lifecycle::publish_queued(
+                                                        &mut st,
+                                                        task_id,
+                                                        queued_snap,
+                                                    );
+                                                    queued_now = true;
+                                                }
+                                                Ok(Err(err)) | Err(err) => {
+                                                    eprintln!(
+                                                        "[managed_exec] failed to queue task {task_id}: {err}"
+                                                    );
+                                                    commit_failed = true;
+                                                }
+                                            }
+                                        }
+                                        Ok(None) => {
+                                            st.tasks.insert(task_id.to_string(), fresh_after_input);
+                                        }
+                                        Err(err) => {
+                                            eprintln!(
+                                                "[managed_exec] wake plan error for {task_id}: {err}"
+                                            );
+                                            commit_failed = true;
+                                        }
+                                    }
+                                } else {
+                                    st.tasks.insert(task_id.to_string(), fresh_after_input);
                                 }
                             } else {
-                                DeliveryCommitPlan::AppendedOnly { batch_ids, event_id }
+                                let prev_waiting = st
+                                    .tasks
+                                    .get(task_id)
+                                    .is_some_and(|s| s.status == TaskStatus::Waiting);
+                                st.tasks.insert(task_id.to_string(), fresh_after_input);
+                                if now_active
+                                    || (action == ManagedExecDeliveryAction::DeliverMidturnInput
+                                        && prev_waiting)
+                                {
+                                    st.pending_requeue.insert(task_id.to_string());
+                                }
+                            }
+
+                            if commit_failed {
+                                DeliveryCommitPlan::None
+                            } else {
+                                for jid in &batch_ids {
+                                    if let Some(j) = st.managed_exec_jobs.get_mut(jid) {
+                                        j.delivered = true;
+                                        j.delivery_event_id = Some(event_id.clone());
+                                    }
+                                }
+                                if queued_now {
+                                    DeliveryCommitPlan::Queued {
+                                        batch_ids,
+                                        event_id,
+                                        should_drain: drain_if_queued,
+                                    }
+                                } else {
+                                    DeliveryCommitPlan::AppendedOnly { batch_ids, event_id }
+                                }
                             }
                         }
-                        Ok(Err(err)) | Err(err) => {
-                            eprintln!(
-                                "[managed_exec] failed to deliver batch for {task_id}: {err}"
-                            );
-                            DeliveryCommitPlan::None
-                        }
+                    }
+                    Ok(Err(err)) | Err(err) => {
+                        eprintln!(
+                            "[managed_exec] failed to deliver batch for {task_id}: {err}"
+                        );
+                        DeliveryCommitPlan::None
                     }
                 }
             }
@@ -1369,12 +1469,22 @@ mod tests {
 
     impl TempExtDir {
         fn new(prefix: &str) -> Self {
-            let path = PathBuf::from("/Volumes/extension/tmp/humanagent").join(format!(
+            let suffix = format!(
                 "{prefix}-{}",
                 &uuid::Uuid::new_v4().simple().to_string()[..10]
-            ));
-            let _ = std::fs::remove_dir_all(&path);
-            std::fs::create_dir_all(&path).expect("create temp test dir under extension tmp");
+            );
+            let preferred = PathBuf::from("/Volumes/extension/tmp/humanagent").join(&suffix);
+            let _ = std::fs::remove_dir_all(&preferred);
+            let path = if std::fs::create_dir_all(&preferred).is_ok() {
+                preferred
+            } else {
+                let fallback = std::env::temp_dir()
+                    .join("humanagent-managed-exec-tests")
+                    .join(&suffix);
+                let _ = std::fs::remove_dir_all(&fallback);
+                std::fs::create_dir_all(&fallback).expect("create temp test dir");
+                fallback
+            };
             Self { path }
         }
     }

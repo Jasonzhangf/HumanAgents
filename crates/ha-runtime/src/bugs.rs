@@ -21,20 +21,18 @@ impl KernelRuntime {
         self.config.data_root.join("bugs.jsonl")
     }
 
-    fn read_bugs_map<R>(&self, f: impl FnOnce(&[BugRecord]) -> R) -> Option<R> {
+    pub(crate) fn load_bug_ledger(&self) -> Option<std::sync::Arc<Vec<BugRecord>>> {
         let path = self.bugs_journal_path();
-        self.bugs_cache.read_or_load_map(
+        self.bugs_cache.read_or_fold(
             &path,
-            |p| {
-                let by_id = self.store.replay_fold(
-                    p,
-                    std::collections::HashMap::new(),
-                    |acc, entry| ha_operators::bug_op::apply_bug_journal_entry(acc, entry),
-                );
-                ha_operators::bug_op::finalize_bug_ledger(by_id, None, None, true)
-            },
-            |all| f(all.as_slice()),
+            std::collections::HashMap::new,
+            |acc, entry| ha_operators::bug_op::apply_bug_journal_entry(acc, entry),
+            |by_id| ha_operators::bug_op::finalize_bug_ledger_ref(by_id, None, None, true),
         )
+    }
+
+    fn read_bugs_map<R>(&self, f: impl FnOnce(&[BugRecord]) -> R) -> Option<R> {
+        self.load_bug_ledger().map(|all| f(all.as_slice()))
     }
 
     pub(crate) fn closed_like_bug_ids_lower(&self) -> std::collections::HashSet<String> {
@@ -447,7 +445,9 @@ impl KernelRuntime {
         if bugs.is_empty() {
             return String::new();
         }
-        let all = self.list_bugs_raw(None, None, true);
+        let Some(all) = self.load_bug_ledger() else {
+            return String::new();
+        };
         let matched: Vec<BugRecord> = bugs
             .iter()
             .filter_map(|bug_ref| {
@@ -468,7 +468,9 @@ impl KernelRuntime {
         if bug_ids.is_empty() {
             return String::new();
         }
-        let all = self.list_bugs(None, None, true);
+        let Some(all) = self.load_bug_ledger() else {
+            return String::new();
+        };
         let matched: Vec<BugRecord> = bug_ids
             .iter()
             .filter_map(|bid| all.iter().find(|b| b.bug_id.eq_ignore_ascii_case(bid.trim())).cloned())
@@ -659,9 +661,9 @@ impl KernelRuntime {
                 ancestry.push(snap);
             }
         }
-        let tickets = self.list_structured_tickets(None);
-        let all_bugs = self.list_bugs_raw(None, None, true);
-        resolve_bug_ids_for_task_ancestry(&ancestry, &tickets, &all_bugs)
+        let ticket_idx = self.load_ticket_ledger_index();
+        let bug_ledger = self.load_bug_ledger().unwrap_or_default();
+        resolve_bug_ids_for_task_ancestry(&ancestry, &ticket_idx.all, &bug_ledger)
     }
 
     pub fn create_task_audit(
@@ -767,16 +769,18 @@ impl KernelRuntime {
         focus: Option<&str>,
     ) -> Result<crate::ProjectedTask, KernelError> {
         let ticket = self
-            .list_structured_tickets(None)
-            .into_iter()
-            .find(|t| t.ticket_id == ticket_id)
+            .get_structured_ticket(ticket_id)
             .ok_or_else(|| KernelError::Invalid(format!("未找到目标 Ticket {ticket_id}")))?;
-        if let Some(existing) = self
-            .list_tasks(None)
-            .into_iter()
-            .find(|t| t.snapshot.ticket_id.as_deref() == Some(ticket_id))
-        {
-            return self.create_task_audit(&existing.snapshot.task_id, focus);
+        let existing_tid = {
+            let st = self.read_state();
+            st.tasks
+                .values()
+                .filter(|t| !t.archived && t.ticket_id.as_deref() == Some(ticket_id))
+                .max_by(|a, b| a.updated_at.cmp(&b.updated_at))
+                .map(|t| t.task_id.clone())
+        };
+        if let Some(tid) = existing_tid {
+            return self.create_task_audit(&tid, focus);
         }
         let workspace_cwd = (!ticket.project_id.trim().is_empty())
             .then(|| self.find_project_cwd(&ticket.project_id))
@@ -993,8 +997,8 @@ impl KernelRuntime {
             .and_then(|s| s.parse::<u64>().ok());
         let projects = self.collect_auto_dispatch_project_specs(false, 0);
         let active_bugs = self.list_bugs(None, None, false);
-        let tickets = self.list_structured_tickets(None);
-        let in_flight_ticket_ids = self.compute_in_flight_ticket_ids(&tickets);
+        let ticket_idx = self.load_ticket_ledger_index();
+        let in_flight_ticket_ids = self.compute_in_flight_ticket_ids(&ticket_idx.all);
         let persisted_states = self.load_auto_dispatch_state();
         let now_ms = chrono::Utc::now().timestamp_millis();
 
@@ -1002,7 +1006,7 @@ impl KernelRuntime {
             let ctx = BugAutoDispatchContext {
                 projects: &projects,
                 active_bugs: &active_bugs,
-                tickets: &tickets,
+                tickets: &ticket_idx.all,
                 in_flight_ticket_ids: &in_flight_ticket_ids,
                 persisted_states: &persisted_states,
             };
@@ -1043,8 +1047,8 @@ impl KernelRuntime {
 
         let pool_tier = self.effective_dispatch_pool_health_tier();
         let active_bugs = self.list_bugs(None, None, false);
-        let tickets = self.list_structured_tickets(None);
-        let in_flight_ticket_ids = self.compute_in_flight_ticket_ids(&tickets);
+        let ticket_idx = self.load_ticket_ledger_index();
+        let in_flight_ticket_ids = self.compute_in_flight_ticket_ids(&ticket_idx.all);
         let persisted_states = self.load_auto_dispatch_state();
         let now_ms = chrono::Utc::now().timestamp_millis();
 
@@ -1052,7 +1056,7 @@ impl KernelRuntime {
             let ctx = BugAutoDispatchContext {
                 projects: &projects,
                 active_bugs: &active_bugs,
-                tickets: &tickets,
+                tickets: &ticket_idx.all,
                 in_flight_ticket_ids: &in_flight_ticket_ids,
                 persisted_states: &persisted_states,
             };

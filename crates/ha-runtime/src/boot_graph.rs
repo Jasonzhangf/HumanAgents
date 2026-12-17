@@ -132,14 +132,67 @@ fn split_batch(mut first: Value) -> Option<[Value; 2]> {
     Some([first, second])
 }
 
+fn extract_json_object_reply(raw: &str) -> Result<Value, String> {
+    let trimmed = raw.trim();
+    if let Ok(v) = serde_json::from_str::<Value>(trimmed) {
+        if v.is_object() {
+            return Ok(v);
+        }
+    }
+    let unfenced = if let Some(rest) = trimmed.strip_prefix("```") {
+        let after_lang = rest
+            .find('\n')
+            .map(|idx| &rest[idx + 1..])
+            .unwrap_or(rest)
+            .trim();
+        after_lang
+            .rfind("```")
+            .map(|end| after_lang[..end].trim())
+            .unwrap_or(after_lang)
+    } else {
+        trimmed
+    };
+    let candidate = unfenced
+        .find('{')
+        .map(|idx| &unfenced[idx..])
+        .unwrap_or(unfenced);
+    match serde_json::Deserializer::from_str(candidate)
+        .into_iter::<Value>()
+        .next()
+    {
+        Some(Ok(v)) if v.is_object() => Ok(v),
+        Some(Ok(_)) => Err("expected JSON object reply with `issue` field".into()),
+        Some(Err(err)) => Err(err.to_string()),
+        None => Err("empty boot-graph reply".into()),
+    }
+}
+
 fn parse_issue(raw: &str) -> Result<Option<String>, String> {
-    let reply: Value = serde_json::from_str(raw).map_err(|err| err.to_string())?;
+    let reply = extract_json_object_reply(raw)?;
     match reply.get("issue") {
         Some(Value::Null) => Ok(None),
         Some(Value::String(text)) if !KernelRuntime::strip_zero_width_and_trim(text).is_empty() => {
             Ok(Some(text.clone()))
         }
         _ => Err("expected issue to be null or a non-empty string".into()),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::parse_issue;
+
+    #[test]
+    fn parse_issue_accepts_plain_fenced_and_trailing_prose_json() {
+        assert_eq!(parse_issue(r#"{"issue": null}"#).unwrap(), None);
+        assert_eq!(
+            parse_issue("```json\n{\"issue\": \"任务 T-1 上游死锁\"}\n```").unwrap(),
+            Some("任务 T-1 上游死锁".to_string())
+        );
+        assert_eq!(
+            parse_issue("检查结果如下：\n{\"issue\": null}\n以上为只读诊断。").unwrap(),
+            None
+        );
     }
 }
 

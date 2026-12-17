@@ -209,8 +209,17 @@ pub struct KernelRuntime {
     pub(crate) live_turn_contexts: std::sync::Mutex<HashMap<String, LiveTurnContext>>,
     pub(crate) live_turn_cache_cap: usize,
     pub(crate) task_live_stats: RwLock<HashMap<String, TaskLiveStats>>,
-    pub(crate) tickets_cache: ha_store::StampedFileCache<Arc<tickets::TicketLedgerIndex>>,
-    pub(crate) bugs_cache: ha_store::StampedFileCache<Vec<ha_types::BugRecord>>,
+    pub(crate) latest_usage_input_tokens: RwLock<HashMap<(String, String), u64>>,
+    pub(crate) tickets_cache: ha_store::IncrementalJsonlFoldCache<
+        HashMap<String, ha_types::TicketRecord>,
+        tickets::TicketLedgerIndex,
+    >,
+    pub(crate) bugs_cache: ha_store::IncrementalJsonlFoldCache<
+        HashMap<String, ha_types::BugRecord>,
+        Vec<ha_types::BugRecord>,
+    >,
+    pub(crate) inbox_write_lock: std::sync::Mutex<()>,
+    pub(crate) managed_exec_delivery_lock: std::sync::Mutex<()>,
     pub(crate) usage_ledger_cache: std::sync::Mutex<stats::UsageLedgerIncrementalCache>,
     pub(crate) zterm_machines_cache: tokio::sync::Mutex<Option<(Instant, Value)>>,
     pub(crate) pending_http_tunnels: std::sync::Mutex<
@@ -227,6 +236,7 @@ pub struct KernelRuntime {
     pub(crate) restarting_freeze: std::sync::atomic::AtomicBool,
     pub(crate) last_auto_audit: std::sync::Mutex<HashMap<String, Instant>>,
     pub(crate) last_storage_alert_epoch: std::sync::atomic::AtomicI64,
+    pub(crate) last_backup_mount_warn_epoch: std::sync::atomic::AtomicI64,
     pub(crate) notification_coalesce_window_ms: std::sync::atomic::AtomicU64,
     pub(crate) managed_exec_coalesce_window_ms: std::sync::atomic::AtomicU64,
     pub(crate) provider_gate_notify: Arc<tokio::sync::Notify>,
@@ -368,8 +378,11 @@ impl KernelRuntime {
             live_turn_contexts: std::sync::Mutex::new(HashMap::new()),
             live_turn_cache_cap,
             task_live_stats: RwLock::new(HashMap::new()),
-            tickets_cache: ha_store::StampedFileCache::new(),
-            bugs_cache: ha_store::StampedFileCache::new(),
+            latest_usage_input_tokens: RwLock::new(HashMap::new()),
+            tickets_cache: ha_store::IncrementalJsonlFoldCache::new(),
+            bugs_cache: ha_store::IncrementalJsonlFoldCache::new(),
+            inbox_write_lock: std::sync::Mutex::new(()),
+            managed_exec_delivery_lock: std::sync::Mutex::new(()),
             usage_ledger_cache: std::sync::Mutex::new(stats::UsageLedgerIncrementalCache::default()),
             zterm_machines_cache: tokio::sync::Mutex::new(None),
             pending_http_tunnels: std::sync::Mutex::new(HashMap::new()),
@@ -381,6 +394,7 @@ impl KernelRuntime {
             restarting_freeze: std::sync::atomic::AtomicBool::new(false),
             last_auto_audit: std::sync::Mutex::new(HashMap::new()),
             last_storage_alert_epoch: std::sync::atomic::AtomicI64::new(0),
+            last_backup_mount_warn_epoch: std::sync::atomic::AtomicI64::new(0),
             notification_coalesce_window_ms: std::sync::atomic::AtomicU64::new(if skip_recovery {
                 0
             } else {

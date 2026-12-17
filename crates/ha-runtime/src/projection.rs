@@ -80,11 +80,50 @@ pub struct ProjectedTask {
     pub attributed_agent_key: Option<String>,
 }
 
-fn collect_descendants_bfs<'a>(
+#[derive(Debug, Clone, Copy, Default)]
+struct DescendantSummary {
+    total: usize,
+    live: usize,
+    has_waiting_human: bool,
+    has_blocked_waiting_human: bool,
+    has_live_auditor: bool,
+    has_live_reviewer: bool,
+    has_rejected_reviewer: bool,
+}
+
+impl DescendantSummary {
+    #[inline]
+    fn fold_child(
+        &mut self,
+        st: &crate::RuntimeState,
+        child: &TaskSnapshot,
+        child_sub: DescendantSummary,
+    ) {
+        let eff = KernelRuntime::effective_task_status_in_state(st, child);
+        let is_live = ha_operators::status_projection_op::is_live_task_status(eff);
+        let waiting_human = is_human_approval_required_in_state(st, child);
+        self.total += 1 + child_sub.total;
+        self.live += usize::from(is_live) + child_sub.live;
+        self.has_waiting_human |= waiting_human || child_sub.has_waiting_human;
+        self.has_blocked_waiting_human |=
+            (waiting_human && eff == TaskStatus::Blocked) || child_sub.has_blocked_waiting_human;
+        self.has_live_auditor |= (is_live
+            && child.subagent_role == Some(ha_types::SubagentRole::Auditor))
+            || child_sub.has_live_auditor;
+        self.has_live_reviewer |= (is_live
+            && child.subagent_role == Some(ha_types::SubagentRole::Reviewer))
+            || child_sub.has_live_reviewer;
+        self.has_rejected_reviewer |=
+            is_rejected_reviewer_task_in_state(st, child) || child_sub.has_rejected_reviewer;
+    }
+}
+
+fn summarize_descendants_bfs(
+    st: &crate::RuntimeState,
     root_id: &str,
-    children_by_parent: &HashMap<&str, Vec<&'a TaskSnapshot>>,
-) -> Vec<&'a TaskSnapshot> {
-    let mut descendants = Vec::new();
+    children_by_parent: &HashMap<&str, Vec<&TaskSnapshot>>,
+) -> DescendantSummary {
+    let mut summary = DescendantSummary::default();
     let mut queue = std::collections::VecDeque::new();
     let mut seen: HashSet<&str> = HashSet::new();
     seen.insert(root_id);
@@ -93,13 +132,59 @@ fn collect_descendants_bfs<'a>(
         if let Some(children) = children_by_parent.get(cur) {
             for child in children {
                 if seen.insert(child.task_id.as_str()) {
-                    descendants.push(*child);
+                    summary.fold_child(st, child, DescendantSummary::default());
                     queue.push_back(child.task_id.as_str());
                 }
             }
         }
     }
-    descendants
+    summary
+}
+
+fn compute_descendant_summary_memo<'a>(
+    st: &crate::RuntimeState,
+    node_id: &'a str,
+    children_by_parent: &HashMap<&'a str, Vec<&'a TaskSnapshot>>,
+    state: &mut HashMap<&'a str, u8>,
+    memo: &mut HashMap<&'a str, Option<DescendantSummary>>,
+) -> Option<DescendantSummary> {
+    match state.get(node_id).copied() {
+        Some(2) => return memo.get(node_id).copied().flatten(),
+        Some(1) => return None, // Cycle detected: caller falls back to cycle-safe BFS
+        _ => {}
+    }
+    state.insert(node_id, 1);
+    let mut summary = DescendantSummary::default();
+    if let Some(children) = children_by_parent.get(node_id) {
+        for child in children {
+            let cid = child.task_id.as_str();
+            let Some(child_sub) =
+                compute_descendant_summary_memo(st, cid, children_by_parent, state, memo)
+            else {
+                state.insert(node_id, 2);
+                memo.insert(node_id, None);
+                return None;
+            };
+            summary.fold_child(st, child, child_sub);
+        }
+    }
+    state.insert(node_id, 2);
+    memo.insert(node_id, Some(summary));
+    Some(summary)
+}
+
+fn resolve_descendant_summary<'a>(
+    st: &crate::RuntimeState,
+    node_id: &'a str,
+    children_by_parent: &HashMap<&'a str, Vec<&'a TaskSnapshot>>,
+    state: &mut HashMap<&'a str, u8>,
+    memo: &mut HashMap<&'a str, Option<DescendantSummary>>,
+) -> DescendantSummary {
+    if !children_by_parent.contains_key(node_id) {
+        return DescendantSummary::default();
+    }
+    compute_descendant_summary_memo(st, node_id, children_by_parent, state, memo)
+        .unwrap_or_else(|| summarize_descendants_bfs(st, node_id, children_by_parent))
 }
 
 fn is_human_approval_required_in_state(st: &crate::RuntimeState, snap: &TaskSnapshot) -> bool {
@@ -146,7 +231,7 @@ fn is_rejected_reviewer_task_in_state(st: &crate::RuntimeState, snap: &TaskSnaps
 fn resolve_projected_execution_phase(
     st: &crate::RuntimeState,
     snap: &TaskSnapshot,
-    descendants: &[&TaskSnapshot],
+    desc_summary: &DescendantSummary,
     children_by_parent: &HashMap<&str, Vec<&TaskSnapshot>>,
 ) -> &'static str {
     match snap.subagent_role {
@@ -155,23 +240,10 @@ fn resolve_projected_execution_phase(
         _ => {}
     }
 
-    let mut has_live_auditor = false;
-    let mut has_live_reviewer = false;
-    for d in descendants {
-        let eff_d = KernelRuntime::effective_task_status_in_state(st, d);
-        if !ha_operators::status_projection_op::is_live_task_status(eff_d) {
-            continue;
-        }
-        match d.subagent_role {
-            Some(ha_types::SubagentRole::Auditor) => has_live_auditor = true,
-            Some(ha_types::SubagentRole::Reviewer) => has_live_reviewer = true,
-            _ => {}
-        }
-    }
-    if has_live_auditor {
+    if desc_summary.has_live_auditor {
         return "auditing";
     }
-    if has_live_reviewer {
+    if desc_summary.has_live_reviewer {
         return "reviewing";
     }
 
@@ -196,14 +268,11 @@ fn resolve_projected_execution_phase(
                             || s.created_at <= snap.created_at)
                 })
             });
-    let descendant_rejected = descendants
-        .iter()
-        .any(|d| is_rejected_reviewer_task_in_state(st, d));
 
     if has_rejected_review_receipt(snap)
         || parent_rejected
         || prior_sibling_rejected
-        || descendant_rejected
+        || desc_summary.has_rejected_reviewer
     {
         return "rework";
     }
@@ -283,9 +352,9 @@ impl KernelRuntime {
             .expect("project_tasks_batch preserves input length")
     }
 
-    /// Single-pass $O(N)$ batch task projection: acquires `task_live_stats` + `state` read locks
-    /// and loads `TicketLedgerIndex` ONCE across the entire batch, delegating per-task live-stats,
-    /// callchain stall diagnosis, owner normalization, and semantic stage to `S11CallChainStallAndLiveStatsPlan`.
+    /// Single-pass $O(N)$ batch task projection: acquires `task_live_stats` + `state` read locks,
+    /// loads `TicketLedgerIndex` ONCE, and memoizes descendant tree aggregations in $O(N)$ across
+    /// the entire batch without per-task BFS allocations.
     pub(crate) fn project_tasks_batch(&self, snaps: Vec<TaskSnapshot>) -> Vec<ProjectedTask> {
         if snaps.is_empty() {
             return Vec::new();
@@ -342,6 +411,20 @@ impl KernelRuntime {
                 entry.0 = true;
                 entry.1 |= child.subagent_role == Some(ha_types::SubagentRole::Reviewer);
             }
+        }
+
+        let mut desc_visit_state: HashMap<&str, u8> =
+            HashMap::with_capacity(children_by_parent.len());
+        let mut desc_memo: HashMap<&str, Option<DescendantSummary>> =
+            HashMap::with_capacity(children_by_parent.len());
+        for &parent_id in children_by_parent.keys() {
+            let _ = compute_descendant_summary_memo(
+                &st,
+                parent_id,
+                &children_by_parent,
+                &mut desc_visit_state,
+                &mut desc_memo,
+            );
         }
 
         snaps
@@ -443,45 +526,44 @@ impl KernelRuntime {
                         engineering_delivery_blocked_reason,
                     },
                 );
-                let descendants =
-                    collect_descendants_bfs(&effective.task_id, &children_by_parent);
-                let tree_descendant_count = descendants.len();
-                let tree_live_descendant_count = descendants
-                    .iter()
-                    .filter(|d| {
-                        let d_eff = Self::effective_task_status_in_state(&st, d);
-                        ha_operators::status_projection_op::is_live_task_status(d_eff)
-                    })
-                    .count();
-                let waiting_descendants: Vec<&TaskSnapshot> = descendants
-                    .iter()
-                    .copied()
-                    .filter(|d| is_human_approval_required_in_state(&st, d))
-                    .collect();
-                let tree_effective_status = if ha_operators::status_projection_op::is_live_task_status(
-                    effective.status,
-                ) || tree_live_descendant_count > 0
+                let desc_summary = if let Some(parent_key) = children_by_parent
+                    .get_key_value(effective.task_id.as_str())
+                    .map(|(&k, _)| k)
                 {
-                    TaskStatus::Running
-                } else if is_human_approval_required_in_state(&st, &effective)
-                    || !waiting_descendants.is_empty()
-                {
-                    if effective.status == TaskStatus::Blocked
-                        || waiting_descendants.iter().any(|d| {
-                            Self::effective_task_status_in_state(&st, d) == TaskStatus::Blocked
-                        })
-                    {
-                        TaskStatus::Blocked
-                    } else {
-                        TaskStatus::Waiting
-                    }
+                    resolve_descendant_summary(
+                        &st,
+                        parent_key,
+                        &children_by_parent,
+                        &mut desc_visit_state,
+                        &mut desc_memo,
+                    )
                 } else {
-                    effective.status
+                    DescendantSummary::default()
                 };
+                let tree_descendant_count = desc_summary.total;
+                let tree_live_descendant_count = desc_summary.live;
+                let tree_effective_status =
+                    if ha_operators::status_projection_op::is_live_task_status(effective.status)
+                        || tree_live_descendant_count > 0
+                    {
+                        TaskStatus::Running
+                    } else if is_human_approval_required_in_state(&st, &effective)
+                        || desc_summary.has_waiting_human
+                    {
+                        if effective.status == TaskStatus::Blocked
+                            || desc_summary.has_blocked_waiting_human
+                        {
+                            TaskStatus::Blocked
+                        } else {
+                            TaskStatus::Waiting
+                        }
+                    } else {
+                        effective.status
+                    };
                 let execution_phase = resolve_projected_execution_phase(
                     &st,
                     &effective,
-                    &descendants,
+                    &desc_summary,
                     &children_by_parent,
                 )
                 .to_string();

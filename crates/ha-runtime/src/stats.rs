@@ -101,9 +101,18 @@ impl KernelRuntime {
         self.config.data_root.join("stats").join("usage.jsonl")
     }
 
-    /// Read the newest successful usage record for one exact task and agent from a bounded
-    /// ledger tail. The ledger is append-only; this avoids replaying the full history on debug refresh.
+    /// Read the newest successful usage record for one exact task and agent: O(1) in-memory
+    /// hot lookup first, falling back to a bounded 4 MiB ledger tail scan only on cold miss.
     pub fn latest_task_usage_input_tokens(&self, task_id: &str, agent_key: &str) -> Option<u64> {
+        let key = (task_id.to_string(), agent_key.to_string());
+        if let Some(&cached) = self
+            .latest_usage_input_tokens
+            .read()
+            .unwrap_or_else(|e| e.into_inner())
+            .get(&key)
+        {
+            return Some(cached);
+        }
         use std::io::{Read, Seek, SeekFrom};
         const TAIL_BYTES: u64 = 4 * 1024 * 1024;
         let mut file = std::fs::File::open(self.usage_ledger_path()).ok()?;
@@ -113,13 +122,29 @@ impl KernelRuntime {
         let mut bytes = Vec::with_capacity((len - start) as usize);
         file.take(len - start).read_to_end(&mut bytes).ok()?;
         let text = String::from_utf8_lossy(&bytes);
-        text.lines().rev().find_map(|line| {
-            let record: ha_operators::stats_op::UsageLedgerRecord = serde_json::from_str(line).ok()?;
-            (record.ok && record.input_tokens > 0
-                && record.task_id.as_deref() == Some(task_id)
-                && record.agent_key == agent_key)
-                .then_some(record.input_tokens)
-        })
+        let found = text.lines().rev().find_map(|line| {
+            let mut matched = None;
+            for record in serde_json::Deserializer::from_str(line)
+                .into_iter::<ha_operators::stats_op::UsageLedgerRecord>()
+                .flatten()
+            {
+                if record.ok
+                    && record.input_tokens > 0
+                    && record.task_id.as_deref() == Some(task_id)
+                    && record.agent_key == agent_key
+                {
+                    matched = Some(record.input_tokens);
+                }
+            }
+            matched
+        });
+        if let Some(tokens) = found {
+            self.latest_usage_input_tokens
+                .write()
+                .unwrap_or_else(|e| e.into_inner())
+                .insert(key, tokens);
+        }
+        found
     }
 
     pub fn known_cache_patterns_path(&self) -> PathBuf {
@@ -193,6 +218,12 @@ impl KernelRuntime {
             let _ = self.record_successful_request();
         }
         if let Some(tid) = rec.task_id.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+            if rec.ok && rec.input_tokens > 0 {
+                self.latest_usage_input_tokens
+                    .write()
+                    .unwrap_or_else(|e| e.into_inner())
+                    .insert((tid.to_string(), rec.agent_key.clone()), rec.input_tokens);
+            }
             {
                 let mut stats_map = self.task_live_stats.write().unwrap_or_else(|e| e.into_inner());
                 let entry = stats_map.entry(tid.to_string()).or_default();
@@ -422,7 +453,10 @@ impl KernelRuntime {
             {
                 let vec = std::sync::Arc::make_mut(&mut cache.records);
                 for line in text.lines() {
-                    if let Ok(rec) = serde_json::from_str::<UsageLedgerRecord>(line) {
+                    for rec in serde_json::Deserializer::from_str(line)
+                        .into_iter::<UsageLedgerRecord>()
+                        .flatten()
+                    {
                         if rec.ts_ms < earliest {
                             earliest = rec.ts_ms;
                         }
@@ -439,7 +473,10 @@ impl KernelRuntime {
             let mut vec = Vec::new();
             let mut earliest = i64::MAX;
             for line in text.lines() {
-                if let Ok(rec) = serde_json::from_str::<UsageLedgerRecord>(line) {
+                for rec in serde_json::Deserializer::from_str(line)
+                    .into_iter::<UsageLedgerRecord>()
+                    .flatten()
+                {
                     if rec.ts_ms < earliest {
                         earliest = rec.ts_ms;
                     }

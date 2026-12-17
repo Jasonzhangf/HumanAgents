@@ -5,8 +5,8 @@ use super::ota_upgrade::{
 use super::service_install::{
     ensure_macos_app_bundle, is_openwrt_host, macos_app_bundle_path, macos_plist_path,
     probe_daemon_permissions, read_permissions_setup, reconcile_auto_permissions,
-    render_linux_systemd_unit, render_macos_plist, write_permissions_setup, LAUNCHD_LABEL,
-    SYSTEMD_SERVICE,
+    render_linux_systemd_unit, render_macos_plist, sync_macos_plist_tuning_on_disk,
+    write_permissions_setup, LAUNCHD_LABEL, SYSTEMD_SERVICE,
 };
 use super::{
     current_uid, linux_is_root, linux_service_path, probe_health, releases_dir, unix_now_string,
@@ -491,7 +491,23 @@ pub fn run_daemon_subcommand(
         "restart" => {
             if cfg!(target_os = "macos") {
                 let uid = current_uid();
-                let target = format!("gui/{uid}/{LAUNCHD_LABEL}");
+                let domain = format!("gui/{uid}");
+                let target = format!("{domain}/{LAUNCHD_LABEL}");
+                let plist = macos_plist_path();
+                let plist_upgraded = sync_macos_plist_tuning_on_disk().unwrap_or(false);
+                let daemon_pid = std::fs::read_to_string(data_root.join("runtime.lock"))
+                    .ok()
+                    .and_then(|s| s.lines().next()?.trim().parse::<u32>().ok());
+                let is_external_cli = daemon_pid != Some(std::process::id());
+                if plist_upgraded && is_external_cli && plist.is_file() {
+                    let _ = Command::new("launchctl")
+                        .args(["bootout", &target])
+                        .output();
+                    std::thread::sleep(std::time::Duration::from_millis(450));
+                    let _ = Command::new("launchctl")
+                        .args(["bootstrap", &domain, &plist.display().to_string()])
+                        .output();
+                }
                 let out = Command::new("launchctl")
                     .args(["kickstart", "-k", &target])
                     .output()
@@ -500,6 +516,7 @@ pub fn run_daemon_subcommand(
                 Ok(json!({
                     "ok": out.status.success(),
                     "platform": "macos-launchd",
+                    "plistUpgraded": plist_upgraded,
                     "health": probe_health(port),
                 }))
             } else if cfg!(target_os = "linux") {

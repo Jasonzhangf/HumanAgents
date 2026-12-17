@@ -524,6 +524,10 @@ pub fn stage_pending_release(
         }
     }
 
+    if cfg!(target_os = "macos") {
+        let _ = super::service_install::sync_macos_plist_tuning_on_disk();
+    }
+
     Ok(entry)
 }
 
@@ -560,6 +564,7 @@ pub fn apply_pending_release(
     let mut macos_bundle_bin: Option<String> = None;
     if cfg!(target_os = "macos") {
         let bundled = super::service_install::ensure_macos_app_bundle(&activated_bin)?;
+        let _ = super::service_install::sync_macos_plist_tuning_on_disk();
         macos_bundle_bin = Some(bundled.display().to_string());
     }
 

@@ -12,6 +12,7 @@ use std::path::Path;
 
 const AGENT_INBOX_FILE: &str = "agent-inbox.json";
 const MAX_STORED_INBOX_ITEMS: usize = 500;
+const MAX_TERMINAL_INBOX_ITEMS: usize = 64;
 
 pub use ha_types::{committed_input_seq, committed_notice_seq, InboxNotices, INBOX_PRESENTED};
 
@@ -51,11 +52,50 @@ pub(crate) fn try_save_agent_inbox(data_root: &Path, items: &[AgentInboxItem]) -
     })
 }
 
+/// Retains at most `MAX_TERMINAL_INBOX_ITEMS` most-recently-updated terminal (`done` / `dismissed`)
+/// items while preserving active (`queued` / `claimed`) items, and enforces `MAX_STORED_INBOX_ITEMS`.
+/// Returns `true` if any item was pruned.
+pub(crate) fn trim_terminal_inbox_items(items: &mut Vec<AgentInboxItem>) -> bool {
+    let before_len = items.len();
+    let mut terminal_indices: Vec<usize> = items
+        .iter()
+        .enumerate()
+        .filter_map(|(idx, it)| ha_operators::fsm::is_inbox_terminal(it.status).then_some(idx))
+        .collect();
+    if terminal_indices.len() > MAX_TERMINAL_INBOX_ITEMS {
+        terminal_indices.sort_by(|&a, &b| {
+            items[a]
+                .updated_at
+                .cmp(&items[b].updated_at)
+                .then_with(|| a.cmp(&b))
+        });
+        let drop_count = terminal_indices.len() - MAX_TERMINAL_INBOX_ITEMS;
+        let drop_ids: HashSet<String> = terminal_indices[..drop_count]
+            .iter()
+            .map(|&idx| items[idx].id.clone())
+            .collect();
+        items.retain(|it| !drop_ids.contains(&it.id));
+    }
+    if items.len() > MAX_STORED_INBOX_ITEMS {
+        let excess = items.len() - MAX_STORED_INBOX_ITEMS;
+        let mut removed = 0usize;
+        items.retain(|it| {
+            if removed < excess && ha_operators::fsm::is_inbox_terminal(it.status) {
+                removed += 1;
+                false
+            } else {
+                true
+            }
+        });
+    }
+    items.len() != before_len
+}
+
 /// Single-owner InboxItem boot rehydration transition helper (`crates/ha-runtime/src/inbox.rs`):
-/// auto-completes items whose referenced task/ticket reached terminal state and releases orphaned
-/// `Claimed` items back to `Queued`.
+/// auto-completes items whose referenced task/ticket reached terminal state, releases orphaned
+/// `Claimed` items back to `Queued`, and trims excess historical terminal items.
 pub(crate) fn rehydrate_boot_inbox_items(
-    items: &mut [AgentInboxItem],
+    items: &mut Vec<AgentInboxItem>,
     terminal_task_ids: &HashSet<String>,
     terminal_ticket_ids: &HashSet<String>,
     live_or_resuming_task_ids: &HashSet<String>,
@@ -66,7 +106,7 @@ pub(crate) fn rehydrate_boot_inbox_items(
     let mut inbox_auto_completed = 0usize;
     let mut inbox_requeued_orphan_claims = 0usize;
     let mut dirty = false;
-    for it in items {
+    for it in items.iter_mut() {
         if !matches!(it.status, InboxItemStatus::Queued | InboxItemStatus::Claimed) {
             continue;
         }
@@ -126,6 +166,9 @@ pub(crate) fn rehydrate_boot_inbox_items(
             }
         }
     }
+    if trim_terminal_inbox_items(items) {
+        dirty = true;
+    }
     (inbox_auto_completed, inbox_requeued_orphan_claims, dirty)
 }
 
@@ -134,8 +177,8 @@ use ha_operators::inbox_op::sort_inbox_items;
 impl KernelRuntime {
     /// Single authoritative inbox write entry: adjudicates target & dedupe policy through
     /// `S6_INBOX_INTAKE` (`subjects::s6_escalation_intake`) and persists `agent-inbox.json`
-    /// BEFORE committing in-memory `st.agent_inbox` mutation, propagating real disk failures
-    /// (never fabricating unpersisted `ibx-err-*` queued items).
+    /// outside the global `RuntimeState` write lock BEFORE committing `st.agent_inbox`,
+    /// propagating real disk failures (never fabricating unpersisted `ibx-err-*` queued items).
     pub fn enqueue_inbox_item(
         &self,
         input: InboxEnqueueInput,
@@ -150,29 +193,32 @@ impl KernelRuntime {
             .map(ToString::to_string);
 
         let (item, created_new) = {
-            let mut st = self.write_state();
-            let existing_active_match = dedupe.as_deref().and_then(|dk| {
-                st.agent_inbox
-                    .iter()
-                    .find(|it| {
-                        it.target_agent_key == target
-                            && it.dedupe_key.as_deref() == Some(dk)
-                            && ha_operators::fsm::is_inbox_active(it.status)
-                    })
-                    .map(|it| {
-                        ha_operators::subjects::s6_escalation_intake::ExistingInboxMatch {
-                            item_id: it.id.clone(),
-                            status: it.status,
-                            priority: it.priority,
-                        }
-                    })
-            });
-            let admitted = admit_inbox_intake(
-                &input,
-                existing_active_match,
-            )?;
+            let _inbox_guard = self
+                .inbox_write_lock
+                .lock()
+                .unwrap_or_else(|e| e.into_inner());
+            let (mut next_inbox, existing_active_match) = {
+                let st = self.read_state();
+                let existing = dedupe.as_deref().and_then(|dk| {
+                    st.agent_inbox
+                        .iter()
+                        .find(|it| {
+                            it.target_agent_key == target
+                                && it.dedupe_key.as_deref() == Some(dk)
+                                && ha_operators::fsm::is_inbox_active(it.status)
+                        })
+                        .map(|it| {
+                            ha_operators::subjects::s6_escalation_intake::ExistingInboxMatch {
+                                item_id: it.id.clone(),
+                                status: it.status,
+                                priority: it.priority,
+                            }
+                        })
+                });
+                (st.agent_inbox.clone(), existing)
+            };
+            let admitted = admit_inbox_intake(&input, existing_active_match)?;
 
-            let mut next_inbox = st.agent_inbox.clone();
             let (item, created_new) = match admitted.action {
                 ha_types::InboxIntakeAction::UpdateExistingActive {
                     existing_id,
@@ -218,12 +264,12 @@ impl KernelRuntime {
                         updated_at: now,
                     };
                     next_inbox.push(item.clone());
-                    Self::trim_terminal_inbox_items(&mut next_inbox);
+                    trim_terminal_inbox_items(&mut next_inbox);
                     (item, true)
                 }
             };
             try_save_agent_inbox(&self.config.data_root, &next_inbox)?;
-            st.agent_inbox = next_inbox;
+            self.write_state().agent_inbox = next_inbox;
             (item, created_new)
         };
 
@@ -239,22 +285,6 @@ impl KernelRuntime {
             }),
         );
         Ok((item, created_new))
-    }
-
-    fn trim_terminal_inbox_items(items: &mut Vec<AgentInboxItem>) {
-        if items.len() <= MAX_STORED_INBOX_ITEMS {
-            return;
-        }
-        let excess = items.len() - MAX_STORED_INBOX_ITEMS;
-        let mut removed = 0usize;
-        items.retain(|it| {
-            if removed < excess && ha_operators::fsm::is_inbox_terminal(it.status) {
-                removed += 1;
-                false
-            } else {
-                true
-            }
-        });
     }
 
     /// Lists inbox items sorted by `(status, priority P0..P3, category, created_at)`.
@@ -309,8 +339,11 @@ impl KernelRuntime {
         }
         let now = chrono::Utc::now().to_rfc3339_opts(chrono::SecondsFormat::Millis, true);
         let claimed = {
-            let mut st = self.write_state();
-            let mut next_inbox = st.agent_inbox.clone();
+            let _inbox_guard = self
+                .inbox_write_lock
+                .lock()
+                .unwrap_or_else(|e| e.into_inner());
+            let mut next_inbox = self.read_state().agent_inbox.clone();
             let mut claimed = Vec::new();
             for it in &mut next_inbox {
                 if !wanted.contains(it.id.as_str()) {
@@ -340,7 +373,7 @@ impl KernelRuntime {
                 ));
             }
             try_save_agent_inbox(&self.config.data_root, &next_inbox)?;
-            st.agent_inbox = next_inbox;
+            self.write_state().agent_inbox = next_inbox;
             claimed
         };
 
@@ -360,12 +393,11 @@ impl KernelRuntime {
                     enqueued_any |= self.enqueue_without_drain(tid)?;
                 }
             }
-            // Bridge 2: Mark referenced `Open` Ticket as `Triaged` on claim.
+            // Bridge 2: Mark referenced `Open` Ticket as `Triaged` on claim (`O(1)` index lookup).
             if let Some(ref tkt_id) = it.ref_ticket_id {
                 let is_open = self
-                    .list_structured_tickets(None)
-                    .into_iter()
-                    .any(|t| t.ticket_id == *tkt_id && t.status == ha_types::TicketStatus::Open);
+                    .get_structured_ticket(tkt_id)
+                    .is_some_and(|t| t.status == ha_types::TicketStatus::Open);
                 if is_open {
                     let actor = agent_key.unwrap_or(it.target_agent_key.as_str());
                     self.update_structured_ticket(
@@ -404,8 +436,11 @@ impl KernelRuntime {
         }
         let now = chrono::Utc::now().to_rfc3339_opts(chrono::SecondsFormat::Millis, true);
         let closed_ids = {
-            let mut st = self.write_state();
-            let mut next_inbox = st.agent_inbox.clone();
+            let _inbox_guard = self
+                .inbox_write_lock
+                .lock()
+                .unwrap_or_else(|e| e.into_inner());
+            let mut next_inbox = self.read_state().agent_inbox.clone();
             let mut closed_ids = Vec::new();
             for it in &mut next_inbox {
                 if !ha_operators::fsm::is_inbox_active(it.status) {
@@ -434,11 +469,12 @@ impl KernelRuntime {
             if closed_ids.is_empty() {
                 return 0;
             }
+            trim_terminal_inbox_items(&mut next_inbox);
             if let Err(err) = try_save_agent_inbox(&self.config.data_root, &next_inbox) {
                 eprintln!("[ha-runtime] complete_inbox_items_by_ref persist failed: {err}");
                 return 0;
             }
-            st.agent_inbox = next_inbox;
+            self.write_state().agent_inbox = next_inbox;
             closed_ids
         };
         self.broadcast_update(
@@ -470,8 +506,11 @@ impl KernelRuntime {
             ha_operators::fsm::InboxOp::Complete
         };
         let updated = {
-            let mut st = self.write_state();
-            let mut next_inbox = st.agent_inbox.clone();
+            let _inbox_guard = self
+                .inbox_write_lock
+                .lock()
+                .unwrap_or_else(|e| e.into_inner());
+            let mut next_inbox = self.read_state().agent_inbox.clone();
             let mut updated = Vec::new();
             for it in &mut next_inbox {
                 if it.target_agent_key == agent_key && wanted.contains(it.id.as_str()) {
@@ -487,8 +526,9 @@ impl KernelRuntime {
             if updated.is_empty() {
                 return Err(KernelError::Invalid("未找到可完成或忽略的待办项".into()));
             }
+            trim_terminal_inbox_items(&mut next_inbox);
             try_save_agent_inbox(&self.config.data_root, &next_inbox)?;
-            st.agent_inbox = next_inbox;
+            self.write_state().agent_inbox = next_inbox;
             updated
         };
         self.broadcast_update(
@@ -505,29 +545,36 @@ impl KernelRuntime {
     /// is no longer live back to `Queued` so items never become permanent zombies after restarts.
     pub fn reclaim_stale_claimed_inbox_items(&self) -> usize {
         let now = chrono::Utc::now().to_rfc3339_opts(chrono::SecondsFormat::Millis, true);
-        let (reclaimed_ids, snapshot) = {
-            let mut st = self.write_state();
-            let live_ids: std::collections::HashSet<String> = st
-                .tasks
-                .values()
-                .filter(|t| {
-                    !t.archived
-                        && t.stage != Some(ha_types::TaskStage::Closed)
-                        && matches!(
-                            t.status,
-                            ha_types::TaskStatus::Running
-                                | ha_types::TaskStatus::Queued
-                                | ha_types::TaskStatus::Waiting
-                                | ha_types::TaskStatus::Blocked
-                        )
-                })
-                .map(|t| t.task_id.clone())
-                .chain(st.active.iter().cloned())
-                .chain(st.queue.iter().cloned())
-                .collect();
+        let reclaimed_ids = {
+            let _inbox_guard = self
+                .inbox_write_lock
+                .lock()
+                .unwrap_or_else(|e| e.into_inner());
+            let (mut next_inbox, live_ids) = {
+                let st = self.read_state();
+                let live_ids: std::collections::HashSet<String> = st
+                    .tasks
+                    .values()
+                    .filter(|t| {
+                        !t.archived
+                            && t.stage != Some(ha_types::TaskStage::Closed)
+                            && matches!(
+                                t.status,
+                                ha_types::TaskStatus::Running
+                                    | ha_types::TaskStatus::Queued
+                                    | ha_types::TaskStatus::Waiting
+                                    | ha_types::TaskStatus::Blocked
+                            )
+                    })
+                    .map(|t| t.task_id.clone())
+                    .chain(st.active.iter().cloned())
+                    .chain(st.queue.iter().cloned())
+                    .collect();
+                (st.agent_inbox.clone(), live_ids)
+            };
 
             let mut reclaimed_ids = Vec::new();
-            for it in &mut st.agent_inbox {
+            for it in &mut next_inbox {
                 let claiming_live = it
                     .claimed_by_task_id
                     .as_deref()
@@ -549,11 +596,13 @@ impl KernelRuntime {
             if reclaimed_ids.is_empty() {
                 return 0;
             }
-            (reclaimed_ids, st.agent_inbox.clone())
+            if let Err(err) = try_save_agent_inbox(&self.config.data_root, &next_inbox) {
+                eprintln!("[ha-runtime] reclaim_stale_claimed_inbox_items persist failed: {err}");
+                return 0;
+            }
+            self.write_state().agent_inbox = next_inbox;
+            reclaimed_ids
         };
-        if let Err(err) = try_save_agent_inbox(&self.config.data_root, &snapshot) {
-            eprintln!("[ha-runtime] reclaim_stale_claimed_inbox_items persist failed: {err}");
-        }
         self.broadcast_update(
             "inbox.updated",
             json!({ "action": "reclaimed_stale", "ids": reclaimed_ids }),
@@ -667,4 +716,62 @@ fn admit_inbox_intake(
             },
         )
         .map_err(ha_types::KernelError::Invalid)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn mk_item(id: &str, status: InboxItemStatus, updated_at: &str) -> AgentInboxItem {
+        AgentInboxItem {
+            id: id.to_string(),
+            target_agent_key: "global:ceo".to_string(),
+            project_id: Some("global".to_string()),
+            category: InboxCategory::Watchdog,
+            priority: InboxPriority::P2,
+            title: format!("Item {id}"),
+            summary: "summary".to_string(),
+            source: "test".to_string(),
+            dedupe_key: None,
+            ref_task_id: None,
+            ref_ticket_id: None,
+            status,
+            claimed_by_task_id: None,
+            claimed_at: None,
+            created_at: updated_at.to_string(),
+            updated_at: updated_at.to_string(),
+        }
+    }
+
+    #[test]
+    fn trim_terminal_inbox_items_retains_all_active_and_64_newest_terminal_items() {
+        let mut items = Vec::new();
+        for i in 0..8 {
+            items.push(mk_item(
+                &format!("q-{i}"),
+                InboxItemStatus::Queued,
+                &format!("2026-12-17T00:00:{i:02}Z"),
+            ));
+        }
+        for i in 0..492 {
+            items.push(mk_item(
+                &format!("d-{i:03}"),
+                InboxItemStatus::Done,
+                &format!("2026-12-17T01:{:02}:{:02}Z", i / 60, i % 60),
+            ));
+        }
+        assert!(trim_terminal_inbox_items(&mut items));
+        let active_cnt = items
+            .iter()
+            .filter(|it| it.status == InboxItemStatus::Queued)
+            .count();
+        let term_cnt = items
+            .iter()
+            .filter(|it| it.status == InboxItemStatus::Done)
+            .count();
+        assert_eq!(active_cnt, 8);
+        assert_eq!(term_cnt, MAX_TERMINAL_INBOX_ITEMS);
+        assert!(items.iter().any(|it| it.id == "d-491"));
+        assert!(!items.iter().any(|it| it.id == "d-000"));
+    }
 }
