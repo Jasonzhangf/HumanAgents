@@ -140,18 +140,36 @@ impl Drop for ActiveTaskGuard {
                 .get(&self.task_id)
                 .and_then(|t| t.agent_key.clone());
             let had_pending_requeue = st.pending_requeue.contains(&self.task_id);
-            let turn_ended_cleanly = st
-                .tasks
-                .get(&self.task_id)
-                .is_some_and(|t| t.status.is_terminal() || t.stage == Some(TaskStage::Closed));
+            let turn_yielded_or_closed = st.tasks.get(&self.task_id).is_some_and(|t| {
+                t.status == TaskStatus::Waiting
+                    || t.status.is_terminal()
+                    || t.stage == Some(TaskStage::Closed)
+            });
+            let (has_unconsumed_any, has_unconsumed_immediate) =
+                if had_pending_requeue && turn_yielded_or_closed {
+                    let any = self.rt.has_unconsumed_midturn_input(&self.task_id);
+                    let immediate = any && self.rt.has_unconsumed_immediate_input(&self.task_id);
+                    (any, immediate)
+                } else {
+                    (false, false)
+                };
+            let requeue_action = ha_operators::fsm::task_fsm_op::evaluate_post_turn_requeue_policy(
+                ha_operators::fsm::task_fsm_op::PostTurnRequeueFacts {
+                    had_pending_requeue,
+                    turn_yielded_or_closed,
+                    has_unconsumed_any,
+                    has_unconsumed_immediate,
+                },
+            )
+            .unwrap_or(ha_operators::fsm::task_fsm_op::PostTurnRequeueAction::WakeNow);
             // Keep the pending signal on IO failure for a later enqueue retry.
-            let (requeued, coalesce_delay) = if had_pending_requeue {
-                if turn_ended_cleanly && !self.rt.has_unconsumed_midturn_input(&self.task_id) {
+            let (requeued, coalesce_delay) = match requeue_action {
+                ha_operators::fsm::task_fsm_op::PostTurnRequeueAction::Drop => (false, None),
+                ha_operators::fsm::task_fsm_op::PostTurnRequeueAction::ClearPendingAndDrop => {
                     st.pending_requeue.remove(&self.task_id);
                     (false, None)
-                } else if turn_ended_cleanly
-                    && !self.rt.has_unconsumed_immediate_input(&self.task_id)
-                {
+                }
+                ha_operators::fsm::task_fsm_op::PostTurnRequeueAction::CoalesceOrWake => {
                     let window_ms = self
                         .rt
                         .notification_coalesce_window_ms
@@ -181,7 +199,8 @@ impl Drop for ActiveTaskGuard {
                             }
                         }
                     }
-                } else {
+                }
+                ha_operators::fsm::task_fsm_op::PostTurnRequeueAction::WakeNow => {
                     KernelRuntime::cancel_coalesced_notification_wake_in_state(
                         &mut st,
                         &self.task_id,
@@ -198,8 +217,6 @@ impl Drop for ActiveTaskGuard {
                         }
                     }
                 }
-            } else {
-                (false, None)
             };
             let idle_agent = if let Some(ak) = agent_key_opt {
                 let is_user_facing =
@@ -2356,6 +2373,101 @@ mod sese_sched_recovery_ticket_regression_tests {
             .filter(|e| e.kind == "task.reopened")
             .count();
         assert_eq!(reopens_b, 0, "consumed notification timer must auto-clear with zero wakes");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[tokio::test]
+    async fn consumed_ticket_wakeup_clears_pending_requeue_on_waiting_guard_drop() {
+        let (rt, dir) = mk_runtime("consumed-ticket-wake");
+        rt.notification_coalesce_window_ms
+            .store(0, std::sync::atomic::Ordering::Relaxed);
+        let ceo_key = ha_types::DEFAULT_CEO_AGENT_KEY.to_string();
+        let ceo_task = rt
+            .create_task(
+                TaskCreateInput {
+                    title: "CEO shared control loop".into(),
+                    directive: "coordinate".into(),
+                    project_id: Some(ha_types::DEFAULT_GLOBAL_PROJECT_ID.into()),
+                    creator_id: Some("user".into()),
+                    agent_key: Some(ceo_key.clone()),
+                    initial_owner: Some(ceo_key.clone()),
+                    ..Default::default()
+                },
+                false,
+                crate::CreateTrustLevel::Internal,
+            )
+            .unwrap()
+            .snapshot;
+        let tid = ceo_task.task_id.clone();
+        let jpath = rt.store.journal_path(&tid);
+        rt.store
+            .append(
+                &jpath,
+                "task.started",
+                BTreeMap::from([("holder".into(), Value::String(ceo_key.clone()))]),
+            )
+            .unwrap();
+        rt.write_state().active.insert(tid.clone());
+        let active_guard = ActiveTaskGuard {
+            rt: Arc::clone(&rt),
+            task_id: tid.clone(),
+            done: Arc::new(Notify::new()),
+        };
+
+        // While turn is active, a ticket_wakeup arrives and marks pending_requeue.
+        let woke = rt
+            .wake_task_with_correlated_input(
+                &tid,
+                "[Ticket 结案回执 tkt-1 · 已退回 · 作用域仅限项目「proj-a」]",
+                "ticket.callback: tkt-1",
+                None,
+                "ticket_wakeup",
+                Some("ev:ticket_wakeup:proj-a:explicit:tkt-1:99"),
+            )
+            .unwrap();
+        assert!(woke);
+        assert!(rt.read_state().pending_requeue.contains(&tid));
+
+        // During the same turn, context presentation confirms that the wakeup notice was already seen.
+        let snap_now = rt.get_task(&tid).unwrap().snapshot;
+        let (mut msgs, mut layout) = rt
+            .assemble_turn_context(&tid, &snap_now, &ceo_key, ConsoleAgentRole::Ceo)
+            .unwrap();
+        let budget = ha_operators::context_op::budget::Budget::for_window(131072, 0, &[]);
+        rt.append_pending_swarm_inputs(&tid, &mut layout, &mut msgs, &budget, None)
+            .unwrap();
+        rt.confirm_inbox_notices(&tid, &ceo_key, &mut layout.inbox)
+            .unwrap();
+
+        // Task yields cleanly to Waiting -> guard drop must NOT re-wake CEO.
+        rt.store
+            .append(
+                &jpath,
+                "checkpoint",
+                BTreeMap::from([
+                    ("checkpointId".into(), Value::String("ckpt-wait-ceo".into())),
+                    ("outcome".into(), Value::String("waiting".into())),
+                    ("title".into(), Value::String("yielded".into())),
+                    ("summary".into(), Value::String("waiting".into())),
+                    ("taskStatus".into(), json!(TaskStatus::Waiting)),
+                    ("taskStage".into(), json!(TaskStage::Executing)),
+                ]),
+            )
+            .unwrap();
+        let waited_snap = rt.store.rebuild_task_snapshot(&tid).unwrap();
+        assert_eq!(waited_snap.status, TaskStatus::Waiting);
+        rt.write_state().tasks.insert(tid.clone(), waited_snap);
+
+        drop(active_guard);
+
+        assert!(
+            !rt.read_state().pending_requeue.contains(&tid),
+            "already-consumed ticket_wakeup MUST clear pending_requeue when yielding to Waiting"
+        );
+        assert!(
+            !rt.read_state().queue.iter().any(|q| q == &tid),
+            "already-consumed ticket_wakeup MUST NOT re-enqueue Waiting CEO task"
+        );
         let _ = std::fs::remove_dir_all(&dir);
     }
 }

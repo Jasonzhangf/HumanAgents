@@ -461,7 +461,7 @@ mod root_delegated_acceptance_tests {
     async fn root_accepts_current_delegated_review_without_duplicate_review() {
         struct TestRoot(std::path::PathBuf);
         impl Drop for TestRoot {
-            fn drop(&mut self) { std::fs::remove_dir_all(&self.0).expect("remove delegated review runtime"); }
+            fn drop(&mut self) { let _ = std::fs::remove_dir_all(&self.0); }
         }
         let dir = TestRoot(std::env::temp_dir().join(format!("ha-delegated-close-{}", uuid::Uuid::new_v4())));
         std::fs::create_dir_all(&dir.0).unwrap();

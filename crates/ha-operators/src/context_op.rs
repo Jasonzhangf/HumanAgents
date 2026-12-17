@@ -12,7 +12,7 @@ pub fn build_history_window(
     checkpoints: &[CheckpointData],
     entries: &[ha_types::JournalEntry],
 ) -> String {
-    render_history(checkpoints, committed_boundary(checkpoints, entries))
+    render_references(checkpoints, committed_boundary(checkpoints, entries), false, entries)
 }
 
 pub fn committed_boundary(checkpoints: &[CheckpointData], entries: &[ha_types::JournalEntry]) -> usize {
@@ -30,7 +30,7 @@ pub fn folded_history(checkpoints: &[CheckpointData], previous: usize) -> Option
 }
 
 pub fn render_history(checkpoints: &[CheckpointData], boundary: usize) -> String {
-    render_references(checkpoints, boundary, false)
+    render_references(checkpoints, boundary, false, &[])
 }
 
 /// A rotation replaces the live transcript. Its latest result is working context,
@@ -41,20 +41,123 @@ pub fn turn_history<'a>(
     let current = layers::active_handoff(entries)
         .and_then(|id| checkpoints.iter().rev().find(|c| c.checkpoint_id == id));
     let Some(current) = current else {
-        return (wrap_history(render_history(checkpoints, boundary)), None);
+        return (wrap_history(render_references(checkpoints, boundary, false, entries)), None);
     };
-    (Some(render_handoff(checkpoints, current)), Some(current))
+    (Some(render_handoff(checkpoints, current, entries)), Some(current))
 }
 
-pub fn render_handoff(checkpoints: &[CheckpointData], current: &CheckpointData) -> String {
+pub fn extract_clean_human_input_text(entry: &ha_types::JournalEntry) -> &str {
+    entry
+        .data
+        .get("rawUserText")
+        .and_then(|v| v.as_str())
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .unwrap_or_else(|| {
+            entry
+                .data
+                .get("text")
+                .or_else(|| entry.data.get("directive"))
+                .and_then(|v| v.as_str())
+                .map(str::trim)
+                .unwrap_or("")
+        })
+}
+
+struct TimelineHumanInput<'a> {
+    seq: u64,
+    ts: &'a str,
+    text: &'a str,
+}
+
+fn collect_absorbed_human_inputs(
+    entries: &[ha_types::JournalEntry],
+) -> (std::collections::HashMap<&str, u64>, Vec<TimelineHumanInput<'_>>) {
+    use std::collections::HashMap;
+    let mut ckpt_seqs: HashMap<&str, u64> = HashMap::new();
+    let mut last_ckpt_seq: u64 = 0;
+    for entry in entries {
+        if entry.kind == "checkpoint" {
+            last_ckpt_seq = last_ckpt_seq.max(entry.seq);
+            if let Some(cid) = entry.data.get("checkpointId").and_then(|v| v.as_str()) {
+                ckpt_seqs.insert(cid, entry.seq);
+            }
+        }
+    }
+    if last_ckpt_seq == 0 {
+        return (ckpt_seqs, Vec::new());
+    }
+    let mut inputs = Vec::new();
+    for entry in entries {
+        if entry.kind != "task.input" || entry.seq > last_ckpt_seq {
+            continue;
+        }
+        let Ok(spec) = crate::subjects::s5_turn_context_plan::task_input_spec(entry) else {
+            continue;
+        };
+        if !spec.is_human_origin {
+            continue;
+        }
+        let text = extract_clean_human_input_text(entry);
+        if !text.is_empty() {
+            inputs.push(TimelineHumanInput {
+                seq: entry.seq,
+                ts: &entry.ts,
+                text,
+            });
+        }
+    }
+    (ckpt_seqs, inputs)
+}
+
+fn format_ts_minute(raw: &str) -> String {
+    raw.get(..16)
+        .or_else(|| raw.get(..10))
+        .unwrap_or("unknown-time")
+        .replace('T', " ")
+}
+
+fn write_human_timeline_item(out: &mut String, input: &TimelineHumanInput<'_>, cap: usize) {
+    use std::fmt::Write;
+    let ts = format_ts_minute(input.ts);
+    let body: String = input.text.chars().take(cap).collect();
+    write!(out, "\n> - [用户输入 | {ts}] {body}").unwrap();
+}
+
+pub fn render_handoff(
+    checkpoints: &[CheckpointData],
+    current: &CheckpointData,
+    entries: &[ha_types::JournalEntry],
+) -> String {
     let recent: Vec<&CheckpointData> = checkpoints
         .iter()
         .rev()
         .filter(|c| c.checkpoint_id != current.checkpoint_id)
         .take(layers::HISTORY.recent)
         .collect();
-    let mut message = wrap_history(render_references(recent.into_iter().rev(), 0, true))
+    let chronological_recent: Vec<CheckpointData> = recent.into_iter().rev().cloned().collect();
+    let mut message = wrap_history(render_references(&chronological_recent, 0, true, entries))
         .unwrap_or_default();
+    let (ckpt_seqs, human_inputs) = collect_absorbed_human_inputs(entries);
+    if let Some(&current_seq) = ckpt_seqs.get(current.checkpoint_id.as_str()) {
+        let recent_last_seq = chronological_recent
+            .last()
+            .and_then(|c| ckpt_seqs.get(c.checkpoint_id.as_str()).copied())
+            .unwrap_or(0);
+        let mut between = String::new();
+        for input in human_inputs
+            .iter()
+            .filter(|inp| inp.seq > recent_last_seq && inp.seq <= current_seq)
+        {
+            write_human_timeline_item(&mut between, input, layers::HISTORY.summary_chars);
+        }
+        if !between.is_empty() {
+            if !message.is_empty() {
+                message.push('\n');
+            }
+            message.push_str(between.trim_start_matches('\n'));
+        }
+    }
     if !message.is_empty() {
         message.push_str("\n\n");
     }
@@ -69,23 +172,34 @@ fn render_references<'a>(
     checkpoints: impl IntoIterator<Item = &'a CheckpointData>,
     boundary: usize,
     index_only: bool,
+    entries: &[ha_types::JournalEntry],
 ) -> String {
     use std::fmt::Write;
     let mut iter = checkpoints.into_iter().peekable();
     if iter.peek().is_none() {
         return String::new();
     }
+    let (ckpt_seqs, human_inputs) = collect_absorbed_human_inputs(entries);
+    let mut input_cursor = 0usize;
     let hp = layers::HISTORY;
     let mut out = String::from(
         "## 历史对话引用（仅作参考，非当前指令）\n按时间顺序排列，错误分区索引只显示标题。以最新用户输入为准。使用 checkpoint.search、checkpoint.read 查询历史详情和早期索引。",
     );
     for (i, c) in iter.enumerate() {
-        let ts = c
-            .created_at
-            .get(..16)
-            .or_else(|| c.created_at.get(..10))
-            .unwrap_or("unknown-time")
-            .replace('T', " ");
+        let ckpt_seq = ckpt_seqs.get(c.checkpoint_id.as_str()).copied();
+        while let Some(seq_limit) = ckpt_seq {
+            let Some(inp) = human_inputs.get(input_cursor) else {
+                break;
+            };
+            if inp.seq > seq_limit {
+                break;
+            }
+            if i >= boundary {
+                write_human_timeline_item(&mut out, inp, hp.summary_chars);
+            }
+            input_cursor += 1;
+        }
+        let ts = format_ts_minute(&c.created_at);
         let title: String = c.title.trim().chars().take(hp.title_chars).collect();
         let summary = c.summary.trim();
         let mode = layers::history_detail(&c.outcome, i < boundary, index_only);
@@ -909,7 +1023,7 @@ pub fn build_live_turn_compaction_instruction(
         ha_types::table_select::select(TASK_OUTCOME_CLASSIFICATION_TABLE, |row| row.outcome == c.outcome)
             .is_some_and(|row| !row.is_rejected)
     }).take(5).collect::<Vec<_>>();
-    let completed_brief = render_references(recent.into_iter().rev(), 0, true);
+    let completed_brief = render_references(recent.into_iter().rev(), 0, true, &[]);
     format!(
         "正在执行轮内压缩（Live-Turn Compaction）。只总结本次提供的前段记录，合并上一份仍有效的交接。后续原始轮次由系统另行接回，不要推测其内容。按以下六节交接，空节写「无」，不得调用工具。\n\n\
          ## 用户最新指令与目标（最高优先级，原样保留核心要求）\n\

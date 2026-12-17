@@ -1175,6 +1175,91 @@ pub fn format_manager_handoff_deny_message(
     }
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum PostTurnRequeueAction {
+    Drop,
+    ClearPendingAndDrop,
+    CoalesceOrWake,
+    WakeNow,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct PostTurnRequeueFacts {
+    pub had_pending_requeue: bool,
+    pub turn_yielded_or_closed: bool,
+    pub has_unconsumed_any: bool,
+    pub has_unconsumed_immediate: bool,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct PostTurnRequeuePolicyRow {
+    pub had_pending_requeue: bool,
+    pub turn_yielded_or_closed: Option<bool>,
+    pub has_unconsumed_any: Option<bool>,
+    pub has_unconsumed_immediate: Option<bool>,
+    pub action: PostTurnRequeueAction,
+    pub rationale: &'static str,
+}
+
+// @table:decisions object=Task module=fsm
+pub const POST_TURN_REQUEUE_POLICY_TABLE: &[PostTurnRequeuePolicyRow] = &[
+    PostTurnRequeuePolicyRow {
+        had_pending_requeue: false,
+        turn_yielded_or_closed: None,
+        has_unconsumed_any: None,
+        has_unconsumed_immediate: None,
+        action: PostTurnRequeueAction::Drop,
+        rationale: "无 pending_requeue 标记，正常退出",
+    },
+    PostTurnRequeuePolicyRow {
+        had_pending_requeue: true,
+        turn_yielded_or_closed: Some(true),
+        has_unconsumed_any: Some(false),
+        has_unconsumed_immediate: None,
+        action: PostTurnRequeueAction::ClearPendingAndDrop,
+        rationale: "轮次已让出槽位或关闭且所有通知与回执均已消费，清除陈旧 pending_requeue 不再重唤",
+    },
+    PostTurnRequeuePolicyRow {
+        had_pending_requeue: true,
+        turn_yielded_or_closed: Some(true),
+        has_unconsumed_any: Some(true),
+        has_unconsumed_immediate: Some(false),
+        action: PostTurnRequeueAction::CoalesceOrWake,
+        rationale: "轮次已让出或关闭且仅剩可合并后台通知时，按唤醒合并窗口处理",
+    },
+    PostTurnRequeuePolicyRow {
+        had_pending_requeue: true,
+        turn_yielded_or_closed: Some(true),
+        has_unconsumed_any: Some(true),
+        has_unconsumed_immediate: Some(true),
+        action: PostTurnRequeueAction::WakeNow,
+        rationale: "轮次已让出或关闭且存在未消费的立即输入或定向指令时，立即重入队",
+    },
+    PostTurnRequeuePolicyRow {
+        had_pending_requeue: true,
+        turn_yielded_or_closed: Some(false),
+        has_unconsumed_any: None,
+        has_unconsumed_immediate: None,
+        action: PostTurnRequeueAction::WakeNow,
+        rationale: "轮次仍在活跃运行态中断，保持立即重入队衔接",
+    },
+];
+
+pub fn evaluate_post_turn_requeue_policy(
+    facts: PostTurnRequeueFacts,
+) -> Result<PostTurnRequeueAction, String> {
+    let opt = |expected: Option<bool>, actual: bool| expected.is_none_or(|v| v == actual);
+    let row = appsdk_table_engine::find_rule(POST_TURN_REQUEUE_POLICY_TABLE, |rule| {
+        rule.had_pending_requeue == facts.had_pending_requeue
+            && opt(rule.turn_yielded_or_closed, facts.turn_yielded_or_closed)
+            && opt(rule.has_unconsumed_any, facts.has_unconsumed_any)
+            && opt(rule.has_unconsumed_immediate, facts.has_unconsumed_immediate)
+    })
+    .map_err(|code| code.to_string())?
+    .ok_or_else(|| "missing post turn requeue policy rule".to_string())?;
+    Ok(row.action)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1635,5 +1720,65 @@ mod tests {
             assert_eq!(resolve_stop_timeout_ms(250_000, is_steer).unwrap(), 120_000);
             assert_eq!(resolve_stop_timeout_ms(45_000, is_steer).unwrap(), 45_000);
         }
+    }
+
+    #[test]
+    fn post_turn_requeue_policy_covers_all_five_rows() {
+        for yielded in [false, true] {
+            for any in [false, true] {
+                for imm in [false, true] {
+                    assert_eq!(
+                        evaluate_post_turn_requeue_policy(PostTurnRequeueFacts {
+                            had_pending_requeue: false,
+                            turn_yielded_or_closed: yielded,
+                            has_unconsumed_any: any,
+                            has_unconsumed_immediate: imm,
+                        })
+                        .unwrap(),
+                        PostTurnRequeueAction::Drop
+                    );
+                }
+            }
+        }
+        assert_eq!(
+            evaluate_post_turn_requeue_policy(PostTurnRequeueFacts {
+                had_pending_requeue: true,
+                turn_yielded_or_closed: true,
+                has_unconsumed_any: false,
+                has_unconsumed_immediate: false,
+            })
+            .unwrap(),
+            PostTurnRequeueAction::ClearPendingAndDrop
+        );
+        assert_eq!(
+            evaluate_post_turn_requeue_policy(PostTurnRequeueFacts {
+                had_pending_requeue: true,
+                turn_yielded_or_closed: true,
+                has_unconsumed_any: true,
+                has_unconsumed_immediate: false,
+            })
+            .unwrap(),
+            PostTurnRequeueAction::CoalesceOrWake
+        );
+        assert_eq!(
+            evaluate_post_turn_requeue_policy(PostTurnRequeueFacts {
+                had_pending_requeue: true,
+                turn_yielded_or_closed: true,
+                has_unconsumed_any: true,
+                has_unconsumed_immediate: true,
+            })
+            .unwrap(),
+            PostTurnRequeueAction::WakeNow
+        );
+        assert_eq!(
+            evaluate_post_turn_requeue_policy(PostTurnRequeueFacts {
+                had_pending_requeue: true,
+                turn_yielded_or_closed: false,
+                has_unconsumed_any: false,
+                has_unconsumed_immediate: false,
+            })
+            .unwrap(),
+            PostTurnRequeueAction::WakeNow
+        );
     }
 }

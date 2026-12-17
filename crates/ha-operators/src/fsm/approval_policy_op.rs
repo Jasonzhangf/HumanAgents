@@ -369,7 +369,7 @@ pub const SWARM_ROLE_POLICY_TABLE: &[SwarmRolePolicyRow] = &[
             normalizes_local_manager_target_to_implicit: true,
             default_local_subagent_role: None,
             checks_review_rejection_circuit_breaker: false,
-            can_forward_cross_project_parent_ticket: true,
+            can_forward_cross_project_parent_ticket: false,
         },
         visibility: VIS_CEO,
         approval_routes: ROUTES_CEO,

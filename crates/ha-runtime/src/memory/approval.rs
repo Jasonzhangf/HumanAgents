@@ -128,6 +128,9 @@ impl KernelRuntime {
                 let closed_clone = closed;
                 let outcome_clone = outcome;
                 handle.spawn_blocking(move || {
+                    if !rt_mem.config.data_root.exists() {
+                        return;
+                    }
                     let _ = rt_mem.activate_memory_agent_for_closed_task(&closed_clone, &outcome_clone);
                 });
             }
@@ -146,6 +149,9 @@ impl KernelRuntime {
                     rt_sweep
                         .post_close_anomaly_sweep_scheduled
                         .store(false, std::sync::atomic::Ordering::Release);
+                    if !rt_sweep.config.data_root.exists() {
+                        return;
+                    }
                     let _ = rt_sweep.inspect_task_anomalies();
                 });
             }

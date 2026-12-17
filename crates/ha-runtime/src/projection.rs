@@ -799,12 +799,22 @@ impl KernelRuntime {
             .iter()
             .map(|t| (t.snapshot.task_id.clone(), t.snapshot.clone()))
             .collect();
+        let scoped_active: HashSet<String> = active_snapshot
+            .iter()
+            .filter(|id| scoped.contains_key(*id))
+            .cloned()
+            .collect();
+        let scoped_qset: HashSet<String> = qset
+            .iter()
+            .filter(|id| scoped.contains_key(*id))
+            .cloned()
+            .collect();
         let dag_summary =
-            json!(ha_operators::dag_sched_op::summarize_dag_state(&scoped, &active_snapshot));
+            json!(ha_operators::dag_sched_op::summarize_dag_state(&scoped, &scoped_active));
         let diagnosis = json!(ha_operators::dag_sched_op::diagnose_manager_scope(
             &scoped,
-            &active_snapshot,
-            &qset,
+            &scoped_active,
+            &scoped_qset,
             available_slots,
         ));
         let refs: Vec<ScopeProjectedTaskRef<'_>> = tasks
@@ -2306,6 +2316,69 @@ mod tests {
         assert_eq!(
             projected[1].target_path.as_deref(),
             Some("/tmp/outside-dir/file.txt")
+        );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn scope_status_for_ceo_isolates_active_ids_from_foreign_projects() {
+        let dir = std::env::temp_dir().join(format!(
+            "ha-scope-iso-{}",
+            uuid::Uuid::new_v4().simple()
+        ));
+        let cfg = resolve_kernel_config(Some(ConfigOverrides {
+            data_root: Some(dir.clone()),
+            provider: Some("fake".into()),
+            ..Default::default()
+        }));
+        let rt = KernelRuntime::new(cfg, true);
+
+        let global_task = task_snapshot(serde_json::json!({
+            "taskId": "task-global-1",
+            "title": "CEO global task",
+            "directive": "global",
+            "projectId": ha_types::DEFAULT_GLOBAL_PROJECT_ID,
+            "agentKey": ha_types::DEFAULT_CEO_AGENT_KEY,
+            "ownerEpoch": 1,
+            "status": "running",
+            "createdAt": "2026-12-17T00:00:00Z",
+            "updatedAt": "2026-12-17T00:00:00Z"
+        }));
+        let foreign_task = task_snapshot(serde_json::json!({
+            "taskId": "task-foreign-1",
+            "title": "Foreign project task",
+            "directive": "foreign",
+            "projectId": "proj-other",
+            "agentKey": "proj-other:implicit",
+            "ownerEpoch": 1,
+            "status": "running",
+            "createdAt": "2026-12-17T00:01:00Z",
+            "updatedAt": "2026-12-17T00:01:00Z"
+        }));
+        {
+            let mut st = rt.write_state();
+            st.tasks.insert(global_task.task_id.clone(), global_task.clone());
+            st.tasks
+                .insert(foreign_task.task_id.clone(), foreign_task.clone());
+            st.active.insert("task-global-1".to_string());
+            st.active.insert("task-foreign-1".to_string());
+            st.queue.push_back("task-foreign-1".to_string());
+        }
+
+        let ceo_scope = rt.scope_status(
+            ha_types::DEFAULT_CEO_AGENT_KEY,
+            Some(ha_types::DEFAULT_GLOBAL_PROJECT_ID),
+        );
+        let active_ids = ceo_scope["dagSummary"]["activeIds"]
+            .as_array()
+            .expect("dagSummary.activeIds");
+        assert!(
+            active_ids.iter().any(|v| v.as_str() == Some("task-global-1")),
+            "CEO own global task should appear in CEO dagSummary.activeIds"
+        );
+        assert!(
+            !active_ids.iter().any(|v| v.as_str() == Some("task-foreign-1")),
+            "foreign project active task MUST NOT leak into CEO dagSummary.activeIds: {active_ids:?}"
         );
         let _ = std::fs::remove_dir_all(&dir);
     }

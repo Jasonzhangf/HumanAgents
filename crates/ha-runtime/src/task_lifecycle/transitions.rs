@@ -1027,10 +1027,6 @@ impl KernelRuntime {
         }
         let mut upd = BTreeMap::new();
         upd.insert(
-            "directive".into(),
-            Value::String(corrected_directive.to_string()),
-        );
-        upd.insert(
             "progressNote".into(),
             Value::String(format!(
                 "Steer 纠偏：{}",
@@ -1044,16 +1040,9 @@ impl KernelRuntime {
         self.store
             .append(&self.store.journal_path(task_id), "task.updated", upd)?;
 
-        let steer_directive = if human {
-            format!(
-            "[用户 Steer 转向指令 · 立即生效]\n用户在任务执行中途发来新的纠偏/转向要求：\n{corrected_directive}\n\n你必须立即：\n1. 停止此前与新要求冲突的探索、工具调用或执行路径（严禁忽略本次用户输入继续跑旧步骤）；\n2. 优先调用 `plan.update` 按新要求重写或调整后续执行计划；\n3. 按更新后的计划重新推理并执行。"
-        )
-        } else {
-            corrected_directive.to_owned()
-        };
         self.record_task_input_with_event_id(
             task_id,
-            &steer_directive,
+            corrected_directive,
             input_source,
             human.then_some(corrected_directive),
             &images,

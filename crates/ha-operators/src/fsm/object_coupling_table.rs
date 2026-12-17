@@ -1403,6 +1403,26 @@ mod tests {
             }),
             TicketParentInheritAction::Inherit
         );
+        assert_eq!(
+            evaluate_ticket_parent_inheritance(TicketParentInheritFacts {
+                has_inherited_parent: true,
+                parent_is_active: true,
+                parent_same_target_project: true,
+                is_cross_project: true,
+                can_forward_cross_project_parent: true,
+            }),
+            TicketParentInheritAction::ClearToRoot
+        );
+        assert_eq!(
+            evaluate_ticket_parent_inheritance(TicketParentInheritFacts {
+                has_inherited_parent: true,
+                parent_is_active: true,
+                parent_same_target_project: false,
+                is_cross_project: true,
+                can_forward_cross_project_parent: false,
+            }),
+            TicketParentInheritAction::ClearToRoot
+        );
     }
 
     #[test]
@@ -1808,30 +1828,41 @@ pub struct TicketParentInheritRule {
 }
 
 /// @table:decisions object=Ticket kind=parent_inheritance module=fsm
-/// Prevents `ticket.create` from inheriting a terminal (`Resolved`/`Rejected`) or foreign-project
-/// `parentTicketId` from the caller's host task.
+/// Prevents `ticket.create` from inheriting a terminal (`Resolved`/`Rejected`), foreign-project,
+/// or cross-project `parentTicketId` from the caller's host task: cross-project / upward tickets
+/// are ALWAYS independent root tickets ("哪里来哪里去").
 pub const TICKET_PARENT_INHERITANCE_TABLE: &[TicketParentInheritRule] = &[
     TicketParentInheritRule {
         guard: [Some(true); 4],
-        condition: "has_parent && parent_is_active && same_target_project && (!cross_project || can_forward)",
+        condition: "has_parent && parent_is_active && same_target_project && !is_cross_project",
         action: TicketParentInheritAction::Inherit,
-        rationale: "仅当父 Ticket 仍未结案且属于同一目标项目时，才继承为子 Ticket",
+        rationale: "仅当同一项目内复用活跃父 Ticket 时才继承，跨项目或向上上报一律作为发起方独立根票创建",
     },
     TicketParentInheritRule {
         guard: [None; 4],
-        condition: "!has_parent || !parent_is_active || !same_target_project || (cross_project && !can_forward)",
+        condition: "!has_parent || !parent_is_active || !same_target_project || is_cross_project",
         action: TicketParentInheritAction::ClearToRoot,
-        rationale: "已结案父票、异项目父票或无转发权限的跨项目调用一律清空 parentTicketId，按顶层根票创建",
+        rationale: "跨项目协作、向上发起独立 Ticket、已结案父票或异项目父票一律清空 parentTicketId",
     },
 ];
 
 pub fn evaluate_ticket_parent_inheritance(
     facts: TicketParentInheritFacts,
 ) -> TicketParentInheritAction {
-    let fields = [facts.has_inherited_parent, facts.parent_is_active, facts.parent_same_target_project,
-        !facts.is_cross_project || facts.can_forward_cross_project_parent];
-    ordered(TICKET_PARENT_INHERITANCE_TABLE, |r| r.guard.into_iter().zip(fields)
-        .all(|(required, actual)| matches_opt(required, actual))).expect("parent inheritance").action
+    let fields = [
+        facts.has_inherited_parent,
+        facts.parent_is_active,
+        facts.parent_same_target_project,
+        !facts.is_cross_project,
+    ];
+    ordered(TICKET_PARENT_INHERITANCE_TABLE, |r| {
+        r.guard
+            .into_iter()
+            .zip(fields)
+            .all(|(required, actual)| matches_opt(required, actual))
+    })
+    .expect("parent inheritance")
+    .action
 }
 
 // ---------------------------------------------------------------------------

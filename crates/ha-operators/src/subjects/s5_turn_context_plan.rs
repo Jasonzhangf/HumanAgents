@@ -25,8 +25,8 @@ use crate::context_op::layers::{
 };
 use crate::context_op::{
     build_compaction_resume_instruction, build_live_turn_compaction_instruction,
-    build_memory_reference_message, committed_boundary, folded_history, render_handoff,
-    sanitize_tool_call_pairing, turn_history,
+    build_memory_reference_message, committed_boundary, extract_clean_human_input_text,
+    folded_history, render_handoff, sanitize_tool_call_pairing, turn_history,
 };
 use crate::dag_sched_op::ManagerScopeDiagnosis;
 use crate::fsm::approval_policy_op::{
@@ -108,6 +108,41 @@ pub const ROTATION_REASON_LABEL_TABLE: &[RotationReasonLabelRow] = &[
 pub struct AgyExecutionScopeReadonlyRow {
     pub scope: ExecutionScopeKind,
     pub is_readonly: bool,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum HumanInputPlacement {
+    FoldIntoCheckpointTimeline,
+    AppendToLiveTail,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct HumanInputPlacementRow {
+    pub is_absorbed_by_checkpoint: bool,
+    pub placement: HumanInputPlacement,
+}
+
+// @table:decisions object=TurnContext module=s5_turn_context
+pub const HUMAN_INPUT_TIMELINE_PLACEMENT_TABLE: &[HumanInputPlacementRow] = &[
+    HumanInputPlacementRow {
+        is_absorbed_by_checkpoint: true,
+        placement: HumanInputPlacement::FoldIntoCheckpointTimeline,
+    },
+    HumanInputPlacementRow {
+        is_absorbed_by_checkpoint: false,
+        placement: HumanInputPlacement::AppendToLiveTail,
+    },
+];
+
+pub fn evaluate_human_input_timeline_placement(
+    is_absorbed_by_checkpoint: bool,
+) -> Result<HumanInputPlacement, String> {
+    Ok(appsdk_table_engine::find_rule(HUMAN_INPUT_TIMELINE_PLACEMENT_TABLE, |row| {
+        row.is_absorbed_by_checkpoint == is_absorbed_by_checkpoint
+    })
+    .map_err(|code| code.to_string())?
+    .ok_or_else(|| "missing human input timeline placement rule".to_string())?
+    .placement)
 }
 
 // @table:decisions object=AgyExecutionScopeReadonly module=s5_turn_context_plan
@@ -937,7 +972,7 @@ fn compose_frozen_prefix_and_handoff(
             .as_ref()
             .ok_or_else(|| "prepared handoff missing checkpoint".to_string())?;
         (
-            Some(render_handoff(&ctx.snap.checkpoints, current)),
+            Some(render_handoff(&ctx.snap.checkpoints, current, ctx.journal_entries)),
             Some(current.clone()),
         )
     } else {
@@ -1320,6 +1355,13 @@ fn fold_journal_followup_and_runtime_notices(
     mut state: HandoffTailAppliedPort,
 ) -> Result<FoldedJournalTailInputsPort, String> {
     let recipient = ctx.snap.agent_key.as_deref().unwrap_or(ctx.holder);
+    let last_checkpoint_seq = ctx
+        .journal_entries
+        .iter()
+        .rev()
+        .find(|e| e.kind == "checkpoint")
+        .map(|e| e.seq)
+        .unwrap_or(0);
     let mut followup_inputs = Vec::new();
     let mut internal_inputs = Vec::new();
     let mut active_provider_notices = Vec::new();
@@ -1340,13 +1382,25 @@ fn fold_journal_followup_and_runtime_notices(
                 if !spec.is_human_origin && entry.seq <= state.layout.inbox.notice_seq {
                     continue;
                 }
-                let text = entry
-                    .data
-                    .get("text")
-                    .or_else(|| entry.data.get("directive"))
-                    .and_then(Value::as_str)
-                    .unwrap_or("")
-                    .trim();
+                let text = if spec.is_human_origin {
+                    extract_clean_human_input_text(entry)
+                } else {
+                    entry
+                        .data
+                        .get("text")
+                        .or_else(|| entry.data.get("directive"))
+                        .and_then(Value::as_str)
+                        .unwrap_or("")
+                        .trim()
+                };
+                if spec.is_human_origin
+                    && matches!(
+                        evaluate_human_input_timeline_placement(entry.seq <= last_checkpoint_seq)?,
+                        HumanInputPlacement::FoldIntoCheckpointTimeline
+                    )
+                {
+                    continue;
+                }
                 if spec.is_human_origin && !text.is_empty() {
                     state.layout.latest_instruction = text.to_string();
                 }
@@ -2712,6 +2766,164 @@ mod tests {
         assert!(!last.content.contains("第一条补充"));
         assert!(last.content.contains("第二条补充"));
         assert_eq!(assembled.layout.latest_instruction, "第二条补充");
+    }
+
+    #[test]
+    fn absorbed_human_steer_interleaves_with_checkpoints_and_never_rehoists_on_cold_restart() {
+        assert_eq!(
+            evaluate_human_input_timeline_placement(true).unwrap(),
+            HumanInputPlacement::FoldIntoCheckpointTimeline
+        );
+        assert_eq!(
+            evaluate_human_input_timeline_placement(false).unwrap(),
+            HumanInputPlacement::AppendToLiveTail
+        );
+
+        let snap: TaskSnapshot = serde_json::from_value(json!({
+            "taskId": "task-chrono-1",
+            "title": "Chronological Steer Test",
+            "directive": "初始总控任务",
+            "ownerEpoch": 1,
+            "status": "running",
+            "createdAt": "2026-12-16T00:00:00Z",
+            "updatedAt": "2026-12-16T15:00:00Z",
+            "checkpoints": [
+                {
+                    "checkpointId": "ckpt-1",
+                    "title": "阶段一完成",
+                    "summary": "完成目录扫描",
+                    "detail": "详细阶段一结果",
+                    "outcome": "running",
+                    "turnCount": 1,
+                    "createdAt": "2026-12-16T10:00:00Z"
+                },
+                {
+                    "checkpointId": "ckpt-2",
+                    "title": "阶段二完成",
+                    "summary": "完成迁移",
+                    "detail": "详细阶段二结果",
+                    "outcome": "running",
+                    "turnCount": 2,
+                    "createdAt": "2026-12-16T14:30:00Z"
+                }
+            ]
+        }))
+        .expect("sample TaskSnapshot");
+        let entries = vec![
+            JournalEntry {
+                seq: 1,
+                ts: "2026-12-16T00:00:01Z".into(),
+                kind: "task.created".into(),
+                data: BTreeMap::from([("directive".into(), json!("初始总控任务"))]),
+            },
+            JournalEntry {
+                seq: 2,
+                ts: "2026-12-16T10:00:00Z".into(),
+                kind: "checkpoint".into(),
+                data: BTreeMap::from([("checkpointId".into(), json!("ckpt-1"))]),
+            },
+            JournalEntry {
+                seq: 3,
+                ts: "2026-12-16T13:58:28Z".into(),
+                kind: "task.input".into(),
+                data: BTreeMap::from([
+                    (
+                        "text".into(),
+                        json!("[用户 Steer 转向指令 · 立即生效]\n旧的转向内容"),
+                    ),
+                    ("rawUserText".into(), json!("历史Steer：迁移到extension")),
+                    ("source".into(), json!("steer")),
+                    ("isSteer".into(), json!(true)),
+                    ("isHumanOrigin".into(), json!(true)),
+                ]),
+            },
+            JournalEntry {
+                seq: 4,
+                ts: "2026-12-16T14:30:00Z".into(),
+                kind: "checkpoint".into(),
+                data: BTreeMap::from([("checkpointId".into(), json!("ckpt-2"))]),
+            },
+            JournalEntry {
+                seq: 5,
+                ts: "2026-12-16T19:44:38Z".into(),
+                kind: "task.input".into(),
+                data: BTreeMap::from([
+                    ("text".into(), json!("最新实时指令：不要停止无关项目")),
+                    ("rawUserText".into(), json!("最新实时指令：不要停止无关项目")),
+                    ("source".into(), json!("steer")),
+                    ("isSteer".into(), json!(true)),
+                    ("isHumanOrigin".into(), json!(true)),
+                ]),
+            },
+        ];
+
+        let prefix_ctx = TurnContextPrefixContext {
+            policy: &DEFAULT_TURN_CONTEXT_POLICY_TABLE,
+            snap: &snap,
+            holder: "global:ceo",
+            role: ConsoleAgentRole::Ceo,
+            journal_entries: &entries,
+            static_system_prompt: "SYS".into(),
+            memory_prompt: None,
+            persona_prompt: None,
+            mail_history: &[],
+            cached_live: None,
+        };
+        let prefix = s5_turn_context_prefix_and_resume_plan()
+            .run(
+                &prefix_ctx,
+                TurnContextPrefixRequest {
+                    has_candidate_tail: false,
+                },
+            )
+            .unwrap();
+        let empty_failed = HashSet::new();
+        let tail_ctx = TurnContextTailContext {
+            policy: &DEFAULT_TURN_CONTEXT_POLICY_TABLE,
+            snap: &snap,
+            holder: "global:ceo",
+            journal_entries: &entries,
+            mail_history: &[],
+            active_failed_provider_children: &empty_failed,
+            manager_diagnosis: None,
+            prefix_plan: prefix,
+            saved_tail: None,
+        };
+        let assembled = s5_turn_context_tail_projection_plan()
+            .run(
+                &tail_ctx,
+                TurnContextTailRequest {
+                    include_manager_diagnosis: false,
+                },
+            )
+            .unwrap();
+
+        let ckpt_layer = assembled
+            .messages
+            .iter()
+            .find(|m| m.content.contains("## 历史对话引用"))
+            .expect("checkpoint history layer");
+        let pos_ckpt1 = ckpt_layer.content.find("阶段一完成").unwrap();
+        let pos_hist_steer = ckpt_layer.content.find("历史Steer：迁移到extension").unwrap();
+        let pos_ckpt2 = ckpt_layer.content.find("阶段二完成").unwrap();
+        assert!(
+            pos_ckpt1 < pos_hist_steer && pos_hist_steer < pos_ckpt2,
+            "absorbed human steer must interleave chronologically between ckpt-1 and ckpt-2:\n{}",
+            ckpt_layer.content
+        );
+        assert!(
+            !ckpt_layer.content.contains("用户 Steer 转向指令 · 立即生效"),
+            "legacy steer wrapper must be stripped in favor of rawUserText"
+        );
+
+        let last = assembled.messages.last().unwrap();
+        assert!(last.content.starts_with("<latest-user-decisions"));
+        assert!(!last.content.contains("历史Steer：迁移到extension"));
+        assert!(last.content.contains("最新实时指令：不要停止无关项目"));
+        assert_eq!(
+            assembled.layout.latest_instruction,
+            "最新实时指令：不要停止无关项目"
+        );
     }
 
     #[test]
