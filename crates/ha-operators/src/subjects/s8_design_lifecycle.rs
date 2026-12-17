@@ -814,6 +814,232 @@ pub fn project_design_control(
     })
 }
 
+// ---------------------------------------------------------------------------
+// 5. Declarative Design Round Loop & Doc Materialization Policy Tables
+// ---------------------------------------------------------------------------
+
+fn opt_eq_bool(rule: Option<bool>, actual: bool) -> bool {
+    rule.map_or(true, |expected| expected == actual)
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum DesignRoundLoopAction {
+    PauseBudgetExhausted,
+    ResumeReviewFromCheckpoint,
+    RunAuthoringPhase,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct DesignRoundLoopDecisionRow {
+    pub budget_exhausted: bool,
+    pub has_preserved_author: Option<bool>,
+    pub action: DesignRoundLoopAction,
+}
+
+// @table:fsm module=design object=DesignRoundLoop
+pub static DESIGN_ROUND_LOOP_DECISION_TABLE: &[DesignRoundLoopDecisionRow] = &[
+    DesignRoundLoopDecisionRow {
+        budget_exhausted: true,
+        has_preserved_author: None,
+        action: DesignRoundLoopAction::PauseBudgetExhausted,
+    },
+    DesignRoundLoopDecisionRow {
+        budget_exhausted: false,
+        has_preserved_author: Some(true),
+        action: DesignRoundLoopAction::ResumeReviewFromCheckpoint,
+    },
+    DesignRoundLoopDecisionRow {
+        budget_exhausted: false,
+        has_preserved_author: Some(false),
+        action: DesignRoundLoopAction::RunAuthoringPhase,
+    },
+];
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct DesignRoundLoopPlan {
+    pub round_num: u32,
+    pub action: DesignRoundLoopAction,
+    pub author_idx: usize,
+    pub status_message: String,
+    pub legacy_draft_fallback: Option<String>,
+    pub preserved_author_summary: Option<String>,
+    pub preserved_diff_path: Option<String>,
+    pub preserved_diff_preview: Option<String>,
+    pub preserved_reviews: Vec<DesignReviewEntry>,
+}
+
+/// Pure table-driven round-loop orchestration planner for `run_design_session_loop`.
+pub fn plan_design_round_loop_step(session: &DesignSession) -> DesignRoundLoopPlan {
+    let round_num = session.current_round.max(1);
+    let budget_exhausted = round_num > session.round_budget;
+    let existing_round = session.rounds.iter().find(|r| r.round == round_num);
+    let has_preserved_author = existing_round
+        .map(|r| {
+            !r.draft_markdown.trim().is_empty()
+                || r.revision_summary
+                    .as_deref()
+                    .map(|s| !s.trim().is_empty())
+                    .unwrap_or(false)
+        })
+        .unwrap_or(false);
+
+    let row = appsdk_table_engine::find_rule(DESIGN_ROUND_LOOP_DECISION_TABLE, |r| {
+        r.budget_exhausted == budget_exhausted
+            && opt_eq_bool(r.has_preserved_author, has_preserved_author)
+    })
+    .expect("DESIGN_ROUND_LOOP_DECISION_TABLE must be conflict-free")
+    .expect("DESIGN_ROUND_LOOP_DECISION_TABLE must cover all round loop states");
+
+    let author_idx = select_round_author_index(round_num, session.participants.len());
+    let status_message = match row.action {
+        DesignRoundLoopAction::PauseBudgetExhausted => format!(
+            "已完成 {} 轮讨论，尚未全票通过；可补充意见后继续讨论，或直接定稿。",
+            session.rounds.len()
+        ),
+        DesignRoundLoopAction::ResumeReviewFromCheckpoint => String::new(),
+        DesignRoundLoopAction::RunAuthoringPhase => {
+            let author = &session.participants[author_idx];
+            format!(
+                "第 {} 轮：构建权已交由主笔 {} ({}) 编辑共享文档 design.md（其余成员静默等待）…",
+                round_num, author.name, author.model
+            )
+        }
+    };
+
+    let legacy_draft_fallback = session
+        .rounds
+        .iter()
+        .rev()
+        .find(|r| !r.draft_markdown.trim().is_empty())
+        .map(|r| r.draft_markdown.clone());
+
+    let preserved_reviews = existing_round
+        .map(|r| {
+            r.reviews
+                .iter()
+                .filter(|rev| rev.error.is_none())
+                .cloned()
+                .collect()
+        })
+        .unwrap_or_default();
+
+    let (preserved_author_summary, preserved_diff_path, preserved_diff_preview) =
+        if row.action == DesignRoundLoopAction::ResumeReviewFromCheckpoint {
+            let er = existing_round.expect("ResumeReviewFromCheckpoint requires existing_round");
+            (
+                Some(
+                    er.revision_summary
+                        .clone()
+                        .unwrap_or_else(|| er.draft_markdown.clone()),
+                ),
+                er.diff_path.clone(),
+                er.diff_preview.clone(),
+            )
+        } else {
+            (None, None, None)
+        };
+
+    DesignRoundLoopPlan {
+        round_num,
+        action: row.action,
+        author_idx,
+        status_message,
+        legacy_draft_fallback,
+        preserved_author_summary,
+        preserved_diff_path,
+        preserved_diff_preview,
+        preserved_reviews,
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum DesignDocMaterializePhase {
+    LegacyPreRound,
+    AuthorPostTurnFailSafe,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum DesignDocMaterializeAction {
+    Skip,
+    WriteContent,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct DesignDocMaterializeRow {
+    pub phase: DesignDocMaterializePhase,
+    pub doc_is_empty_or_missing: bool,
+    pub fallback_non_empty: bool,
+    pub action: DesignDocMaterializeAction,
+}
+
+// @table:policies module=design object=DesignDocMaterialize
+pub static DESIGN_DOC_MATERIALIZE_POLICY_TABLE: &[DesignDocMaterializeRow] = &[
+    DesignDocMaterializeRow {
+        phase: DesignDocMaterializePhase::LegacyPreRound,
+        doc_is_empty_or_missing: true,
+        fallback_non_empty: true,
+        action: DesignDocMaterializeAction::WriteContent,
+    },
+    DesignDocMaterializeRow {
+        phase: DesignDocMaterializePhase::LegacyPreRound,
+        doc_is_empty_or_missing: false,
+        fallback_non_empty: true,
+        action: DesignDocMaterializeAction::Skip,
+    },
+    DesignDocMaterializeRow {
+        phase: DesignDocMaterializePhase::LegacyPreRound,
+        doc_is_empty_or_missing: true,
+        fallback_non_empty: false,
+        action: DesignDocMaterializeAction::Skip,
+    },
+    DesignDocMaterializeRow {
+        phase: DesignDocMaterializePhase::LegacyPreRound,
+        doc_is_empty_or_missing: false,
+        fallback_non_empty: false,
+        action: DesignDocMaterializeAction::Skip,
+    },
+    DesignDocMaterializeRow {
+        phase: DesignDocMaterializePhase::AuthorPostTurnFailSafe,
+        doc_is_empty_or_missing: true,
+        fallback_non_empty: true,
+        action: DesignDocMaterializeAction::WriteContent,
+    },
+    DesignDocMaterializeRow {
+        phase: DesignDocMaterializePhase::AuthorPostTurnFailSafe,
+        doc_is_empty_or_missing: false,
+        fallback_non_empty: true,
+        action: DesignDocMaterializeAction::Skip,
+    },
+    DesignDocMaterializeRow {
+        phase: DesignDocMaterializePhase::AuthorPostTurnFailSafe,
+        doc_is_empty_or_missing: true,
+        fallback_non_empty: false,
+        action: DesignDocMaterializeAction::Skip,
+    },
+    DesignDocMaterializeRow {
+        phase: DesignDocMaterializePhase::AuthorPostTurnFailSafe,
+        doc_is_empty_or_missing: false,
+        fallback_non_empty: false,
+        action: DesignDocMaterializeAction::Skip,
+    },
+];
+
+/// Pure table-driven decision for materializing legacy drafts or empty-doc author fail-safes.
+pub fn decide_design_doc_materialize(
+    phase: DesignDocMaterializePhase,
+    doc_is_empty_or_missing: bool,
+    fallback_non_empty: bool,
+) -> DesignDocMaterializeAction {
+    appsdk_table_engine::find_rule(DESIGN_DOC_MATERIALIZE_POLICY_TABLE, |r| {
+        r.phase == phase
+            && r.doc_is_empty_or_missing == doc_is_empty_or_missing
+            && r.fallback_non_empty == fallback_non_empty
+    })
+    .expect("DESIGN_DOC_MATERIALIZE_POLICY_TABLE must be conflict-free")
+    .expect("DESIGN_DOC_MATERIALIZE_POLICY_TABLE must cover all combinations")
+    .action
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -960,5 +1186,87 @@ mod tests {
                 ..
             }
         ));
+    }
+
+    #[test]
+    fn round_loop_and_doc_materialize_tables_cover_budget_resume_and_failsafe() {
+        let mut sess = sample_session();
+        sess.current_round = 4;
+        sess.round_budget = 3;
+        let p_pause = plan_design_round_loop_step(&sess);
+        assert_eq!(p_pause.action, DesignRoundLoopAction::PauseBudgetExhausted);
+        assert!(p_pause.status_message.contains("尚未全票通过"));
+
+        sess.current_round = 1;
+        let p_author = plan_design_round_loop_step(&sess);
+        assert_eq!(p_author.action, DesignRoundLoopAction::RunAuthoringPhase);
+        assert!(p_author.status_message.contains("第 1 轮"));
+
+        sess.rounds.push(ha_types::DesignRound {
+            round: 1,
+            author_id: "p1".into(),
+            author_name: "Architect".into(),
+            author_provider_id: "fake".into(),
+            author_model: "m1".into(),
+            author_task_id: None,
+            draft_markdown: "# Draft".into(),
+            revision_summary: Some("Summary".into()),
+            diff_path: None,
+            diff_preview: None,
+            diff_added: 0,
+            diff_removed: 0,
+            reviews: vec![DesignReviewEntry {
+                round: 1,
+                reviewer_id: "p2".into(),
+                reviewer_name: "Reviewer".into(),
+                provider_id: "fake".into(),
+                model: "m2".into(),
+                verdict: DesignVerdict::Approve,
+                pros: "ok".into(),
+                cons: String::new(),
+                alternative_proposal: String::new(),
+                raw_markdown: "ok".into(),
+                error: None,
+                task_id: None,
+                created_at: "t".into(),
+            }],
+            unanimous_approved: false,
+            status: DesignRoundStatus::Authoring,
+            error: None,
+            started_at: "t".into(),
+            finished_at: None,
+        });
+        let p_resume = plan_design_round_loop_step(&sess);
+        assert_eq!(
+            p_resume.action,
+            DesignRoundLoopAction::ResumeReviewFromCheckpoint
+        );
+        assert_eq!(p_resume.preserved_author_summary.as_deref(), Some("Summary"));
+        assert_eq!(p_resume.preserved_reviews.len(), 1);
+
+        assert_eq!(
+            decide_design_doc_materialize(DesignDocMaterializePhase::LegacyPreRound, true, true),
+            DesignDocMaterializeAction::WriteContent
+        );
+        assert_eq!(
+            decide_design_doc_materialize(DesignDocMaterializePhase::LegacyPreRound, false, true),
+            DesignDocMaterializeAction::Skip
+        );
+        assert_eq!(
+            decide_design_doc_materialize(
+                DesignDocMaterializePhase::AuthorPostTurnFailSafe,
+                true,
+                true
+            ),
+            DesignDocMaterializeAction::WriteContent
+        );
+        assert_eq!(
+            decide_design_doc_materialize(
+                DesignDocMaterializePhase::AuthorPostTurnFailSafe,
+                true,
+                false
+            ),
+            DesignDocMaterializeAction::Skip
+        );
     }
 }

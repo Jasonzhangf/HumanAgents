@@ -38,105 +38,20 @@ fn probe_project_requirements_goal(project_cwd: Option<&str>) -> Option<(String,
     let cwd = project_cwd.map(str::trim).filter(|s| !s.is_empty())?;
     let base = Path::new(cwd);
 
-    let appsdk_req = base.join(".appsdk").join("requirements.json");
-    if appsdk_req.is_file() {
-        if let Ok(raw) = std::fs::read_to_string(&appsdk_req) {
-            if let Ok(val) = serde_json::from_str::<Value>(&raw) {
-                let title = val
-                    .get("title")
-                    .or_else(|| val.get("goal"))
-                    .or_else(|| val.get("name"))
-                    .and_then(Value::as_str)
-                    .map(str::trim)
-                    .filter(|s| !s.is_empty())
-                    .map(ToString::to_string)
-                    .or_else(|| {
-                        val.get("requirements")
-                            .and_then(Value::as_array)
-                            .and_then(|arr| arr.first())
-                            .and_then(|item| {
-                                item.get("title")
-                                    .or_else(|| item.get("summary"))
-                                    .or_else(|| item.get("id"))
-                                    .and_then(Value::as_str)
-                            })
-                            .map(str::trim)
-                            .filter(|s| !s.is_empty())
-                            .map(ToString::to_string)
-                    })
-                    .or_else(|| {
-                        let changes = val.get("changes").and_then(Value::as_array)?;
-                        changes
-                            .iter()
-                            .rev()
-                            .filter_map(|chg| chg.get("result"))
-                            .find(|res| {
-                                res.get("status")
-                                    .and_then(Value::as_str)
-                                    .map(|s| s.eq_ignore_ascii_case("active"))
-                                    .unwrap_or(false)
-                            })
-                            .and_then(|res| {
-                                res.get("text")
-                                    .and_then(Value::as_str)
-                                    .and_then(|txt| {
-                                        txt.lines()
-                                            .map(str::trim)
-                                            .find(|l| !l.is_empty())
-                                            .map(|l| l.chars().take(120).collect::<String>())
-                                    })
-                                    .or_else(|| {
-                                        res.get("requirement_id")
-                                            .and_then(Value::as_str)
-                                            .map(str::trim)
-                                            .filter(|s| !s.is_empty())
-                                            .map(ToString::to_string)
-                                    })
-                            })
-                            .or_else(|| {
-                                changes
-                                    .iter()
-                                    .rev()
-                                    .filter_map(|chg| {
-                                        chg.get("request")
-                                            .and_then(|req| req.get("project_id"))
-                                            .and_then(Value::as_str)
-                                    })
-                                    .map(str::trim)
-                                    .find(|s| !s.is_empty())
-                                    .map(ToString::to_string)
-                            })
-                    })
-                    .or_else(|| {
-                        val.get("project_id")
-                            .or_else(|| val.get("projectId"))
-                            .and_then(Value::as_str)
-                            .map(str::trim)
-                            .filter(|s| !s.is_empty())
-                            .map(ToString::to_string)
-                    });
-                if let Some(t) = title {
-                    return Some((t, appsdk_req.display().to_string()));
-                }
-            }
-        }
-    }
-
-    for rel in ["docs/requirements.md", "REQUIREMENTS.md"] {
-        let cand = base.join(rel);
-        if cand.is_file() {
-            if let Ok(raw) = std::fs::read_to_string(&cand) {
-                if let Some(heading) = raw
-                    .lines()
-                    .map(str::trim)
-                    .find(|l| !l.is_empty())
-                    .map(|l| l.trim_start_matches('#').trim())
-                    .filter(|s| !s.is_empty())
-                {
-                    return Some((
-                        heading.chars().take(120).collect(),
-                        cand.display().to_string(),
-                    ));
+    for priority in 1..=ha_operators::project_center_op::requirements_doc_candidate_count() {
+        let Some(cand_row) =
+            ha_operators::project_center_op::requirements_doc_candidate(priority)
+        else {
+            continue;
+        };
+        let cand_path = base.join(cand_row.rel_path);
+        if cand_path.is_file() {
+            if let Ok(raw) = std::fs::read_to_string(&cand_path) {
+                if let Some(goal) = ha_operators::project_center_op::extract_requirements_goal_from_doc(
+                    cand_row.format,
+                    &raw,
+                ) {
+                    return Some((goal, cand_path.display().to_string()));
                 }
             }
         }

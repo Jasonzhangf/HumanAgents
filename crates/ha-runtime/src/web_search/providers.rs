@@ -1,4 +1,5 @@
 use super::*;
+use ha_operators::web_search_op::{decide_remote_route_attempt, RemoteAttemptDecision};
 impl KernelRuntime {
     pub async fn execute_web_search(
         &self,
@@ -165,7 +166,9 @@ impl KernelRuntime {
                         reason: route_reason,
                         ..
                     } => {
-                        if remote_tried >= 2 {
+                        if decide_remote_route_attempt(remote_tried)
+                            == RemoteAttemptDecision::SkipBudgetExhausted
+                        {
                             continue;
                         }
                         remote_tried += 1;

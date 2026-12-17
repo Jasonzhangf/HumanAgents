@@ -19,6 +19,7 @@ import { captureScrollState, restoreScrollState } from '../../operators/scroll-p
 import { createStickyScrollController } from '../../operators/chat-scroll.js';
 import { deferIfEditing } from '../../operators/render-guard.js';
 import {
+  canRerunSessionMessage,
   isTaskSucceeded,
   resolveTaskTimelineBannerMeta,
   SESSION_HISTORY_WINDOW_POLICY,
@@ -212,7 +213,7 @@ export function renderMessageHtml(m, { isLatestAssistant = true } = {}) {
     ? `<div class="msg-actions">
         <button type="button" class="subtle-btn" data-copy-seq="${plan.seq}">复制</button>
         <button type="button" class="subtle-btn" data-fork-seq="${plan.seq}">分叉</button>
-        ${plan.role === 'user' ? `<button type="button" class="subtle-btn" data-rerun-seq="${plan.seq}">重跑</button>` : ''}
+        ${canRerunSessionMessage(plan) ? `<button type="button" class="subtle-btn" data-rerun-seq="${plan.seq}">重跑</button>` : ''}
         <button type="button" class="subtle-btn" data-remove-seq="${plan.seq}">移除</button>
       </div>`
     : '';

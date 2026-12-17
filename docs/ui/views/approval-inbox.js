@@ -7,7 +7,7 @@
 import { apiClient } from '../api/client.js';
 import { state } from '../state/store.js';
 import { esc, formatOwnerLabel } from '../operators/task-tree.js';
-import { classifyApprovalItemKind, isTaskRunning, isOpEnabled, resolveStatusMeta, REVIEW_ADVICE_META } from '../operators/op-table.js';
+import { classifyApprovalItemKind, isTaskRunning, isOpEnabled, renderReviewAdviceHtml } from '../operators/op-table.js';
 import { renderMarkdown } from '../operators/checkpoint-view.js';
 import { withPreservedScroll } from '../operators/scroll-preserve.js';
 import { deferIfEditing } from '../operators/render-guard.js';
@@ -209,21 +209,18 @@ export async function renderApprovalInboxView(containerEl, forceRedraw = false) 
           const audit = item.auditAdvice || null;
           const isAuditRunning = isTaskRunning(audit);
           const auditBtnHtml = `<button type="button" class="subtle-btn" data-inbox-audit-task="${esc(item.taskId)}" ${isAuditRunning ? 'disabled' : ''} title="派发项目独立只读 Reviewer 核查事实并给出建议">${isAuditRunning ? '独立审计中...' : '独立审计'}</button>`;
-          const auditCardHtml = audit ? (() => {
-            const verdictKey = isAuditRunning ? 'running' : (audit.verdict || 'approve');
-            const meta = resolveStatusMeta(verdictKey, REVIEW_ADVICE_META, REVIEW_ADVICE_META.approve);
-            const canApply = !isAuditRunning && Boolean(String(audit.advice || '').trim());
-            const encodedAdvice = canApply ? encodeURIComponent(String(audit.advice || '').trim()) : '';
-            return `
-              <div class="mem-review-advice ${meta.cls || meta.listCls || ''}" style="margin:8px 0;">
-                <div class="mem-review-head" style="display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap;">
-                  <span class="mem-review-badge">${meta.badge}</span>
-                  ${canApply ? `<button type="button" class="send-btn" style="padding:3px 10px;font-size:11.5px;" data-inbox-apply-audit="${esc(item.taskId)}" data-audit-advice="${esc(encodedAdvice)}" title="将独立审计建议自动填入「其他」补充说明框以便直接打回">填入「其他」并打回</button>` : ''}
-                </div>
-                ${audit.advice ? `<div class="mem-review-body md-body" style="margin-top:6px;">${renderMarkdown(String(audit.advice))}</div>` : ''}
-              </div>
-            `;
-          })() : '';
+          const canApply = Boolean(audit) && !isAuditRunning && Boolean(String(audit.advice || '').trim());
+          const encodedAdvice = canApply ? encodeURIComponent(String(audit.advice || '').trim()) : '';
+          const auditCardHtml = renderReviewAdviceHtml(audit, {
+            isRunning: isAuditRunning,
+            style: 'margin:8px 0;',
+            headStyle: 'display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap;',
+            headActionsHtml: canApply
+              ? `<button type="button" class="send-btn" style="padding:3px 10px;font-size:11.5px;" data-inbox-apply-audit="${esc(item.taskId)}" data-audit-advice="${esc(encodedAdvice)}" title="将独立审计建议自动填入「其他」补充说明框以便直接打回">填入「其他」并打回</button>`
+              : '',
+            bodyHtml: audit?.advice ? renderMarkdown(String(audit.advice)) : '',
+            bodyStyle: 'margin-top:6px;',
+          });
 
           const directActionButtons = isPerm
             ? `

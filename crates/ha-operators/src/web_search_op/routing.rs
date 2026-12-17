@@ -405,3 +405,242 @@ pub fn plan_execution_routes(
     }
     routes
 }
+
+// ---------------------------------------------------------------------------
+// Declarative Local Fallback Chain, Remote Retry Budget, & Content Length Tables
+// ---------------------------------------------------------------------------
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum LocalFallbackMode {
+    Search,
+    FetchTier2,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum LocalFallbackKind {
+    EgoBrowser,
+    SystemChrome,
+    HttpReader,
+    DirectHttp,
+}
+
+impl LocalFallbackKind {
+    pub const fn route_kind(self) -> &'static str {
+        match self {
+            Self::EgoBrowser => "local_ego_browser",
+            Self::SystemChrome => "local_system_chrome",
+            Self::HttpReader => "local_http_reader",
+            Self::DirectHttp => "local_direct_http",
+        }
+    }
+
+    pub const fn err_prefix(self) -> &'static str {
+        match self {
+            Self::EgoBrowser => "ego",
+            Self::SystemChrome => "chrome",
+            Self::HttpReader => "reader",
+            Self::DirectHttp => "direct",
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct LocalFallbackChainRow {
+    pub mode: LocalFallbackMode,
+    pub priority: u8,
+    pub kind: LocalFallbackKind,
+    pub requires_ego: bool,
+    pub requires_system_chrome: bool,
+}
+
+// @table:policies module=web_search_op object=LocalFallbackChain
+pub const LOCAL_FALLBACK_CHAIN_TABLE: &[LocalFallbackChainRow] = &[
+    LocalFallbackChainRow {
+        mode: LocalFallbackMode::Search,
+        priority: 1,
+        kind: LocalFallbackKind::EgoBrowser,
+        requires_ego: true,
+        requires_system_chrome: false,
+    },
+    LocalFallbackChainRow {
+        mode: LocalFallbackMode::Search,
+        priority: 2,
+        kind: LocalFallbackKind::SystemChrome,
+        requires_ego: false,
+        requires_system_chrome: true,
+    },
+    LocalFallbackChainRow {
+        mode: LocalFallbackMode::Search,
+        priority: 3,
+        kind: LocalFallbackKind::HttpReader,
+        requires_ego: false,
+        requires_system_chrome: false,
+    },
+    LocalFallbackChainRow {
+        mode: LocalFallbackMode::Search,
+        priority: 4,
+        kind: LocalFallbackKind::DirectHttp,
+        requires_ego: false,
+        requires_system_chrome: false,
+    },
+    LocalFallbackChainRow {
+        mode: LocalFallbackMode::FetchTier2,
+        priority: 1,
+        kind: LocalFallbackKind::EgoBrowser,
+        requires_ego: true,
+        requires_system_chrome: false,
+    },
+    LocalFallbackChainRow {
+        mode: LocalFallbackMode::FetchTier2,
+        priority: 2,
+        kind: LocalFallbackKind::SystemChrome,
+        requires_ego: false,
+        requires_system_chrome: true,
+    },
+    LocalFallbackChainRow {
+        mode: LocalFallbackMode::FetchTier2,
+        priority: 3,
+        kind: LocalFallbackKind::DirectHttp,
+        requires_ego: false,
+        requires_system_chrome: false,
+    },
+];
+
+pub fn plan_local_fallback_chain(
+    mode: LocalFallbackMode,
+    has_ego: bool,
+    has_system_chrome: bool,
+) -> Vec<LocalFallbackKind> {
+    let mut chain = Vec::new();
+    for priority in 1..=LOCAL_FALLBACK_CHAIN_TABLE.len() as u8 {
+        let Some(row) = appsdk_table_engine::find_rule(LOCAL_FALLBACK_CHAIN_TABLE, |r| {
+            r.mode == mode && r.priority == priority
+        })
+        .expect("LOCAL_FALLBACK_CHAIN_TABLE must have unique (mode, priority)") else {
+            break;
+        };
+        if (!row.requires_ego || has_ego) && (!row.requires_system_chrome || has_system_chrome) {
+            chain.push(row.kind);
+        }
+    }
+    chain
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct WebSearchPolicyThresholdsRow {
+    pub policy_id: &'static str,
+    pub max_remote_attempts_per_step: usize,
+    pub min_http_reader_chars: usize,
+    pub min_extracted_page_chars: usize,
+}
+
+// @table:policies module=web_search_op object=WebSearchPolicyThresholds
+pub const WEB_SEARCH_POLICY_THRESHOLDS_TABLE: &[WebSearchPolicyThresholdsRow] = &[
+    WebSearchPolicyThresholdsRow {
+        policy_id: "default",
+        max_remote_attempts_per_step: 2,
+        min_http_reader_chars: 80,
+        min_extracted_page_chars: 40,
+    },
+];
+
+fn default_web_search_thresholds() -> &'static WebSearchPolicyThresholdsRow {
+    appsdk_table_engine::find_rule(WEB_SEARCH_POLICY_THRESHOLDS_TABLE, |r| {
+        r.policy_id == "default"
+    })
+    .expect("WEB_SEARCH_POLICY_THRESHOLDS_TABLE must be conflict-free")
+    .expect("WEB_SEARCH_POLICY_THRESHOLDS_TABLE must define default row")
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum RemoteAttemptDecision {
+    Attempt,
+    SkipBudgetExhausted,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct RemoteAttemptDecisionRow {
+    pub within_budget: bool,
+    pub decision: RemoteAttemptDecision,
+}
+
+// @table:policies module=web_search_op object=RemoteAttemptDecision
+pub const REMOTE_ATTEMPT_DECISION_TABLE: &[RemoteAttemptDecisionRow] = &[
+    RemoteAttemptDecisionRow {
+        within_budget: true,
+        decision: RemoteAttemptDecision::Attempt,
+    },
+    RemoteAttemptDecisionRow {
+        within_budget: false,
+        decision: RemoteAttemptDecision::SkipBudgetExhausted,
+    },
+];
+
+pub fn decide_remote_route_attempt(remote_tried: usize) -> RemoteAttemptDecision {
+    let thresholds = default_web_search_thresholds();
+    let within_budget = remote_tried < thresholds.max_remote_attempts_per_step;
+    appsdk_table_engine::find_rule(REMOTE_ATTEMPT_DECISION_TABLE, |r| {
+        r.within_budget == within_budget
+    })
+    .expect("REMOTE_ATTEMPT_DECISION_TABLE must be conflict-free")
+    .expect("REMOTE_ATTEMPT_DECISION_TABLE must cover both booleans")
+    .decision
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum WebContentKind {
+    HttpReader,
+    ExtractedPage,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum WebContentLengthVerdict {
+    Accept,
+    TooShort,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct WebContentLengthRuleRow {
+    pub kind: WebContentKind,
+    pub meets_min_chars: bool,
+    pub verdict: WebContentLengthVerdict,
+}
+
+// @table:policies module=web_search_op object=WebContentLengthRule
+pub const WEB_CONTENT_LENGTH_RULE_TABLE: &[WebContentLengthRuleRow] = &[
+    WebContentLengthRuleRow {
+        kind: WebContentKind::HttpReader,
+        meets_min_chars: true,
+        verdict: WebContentLengthVerdict::Accept,
+    },
+    WebContentLengthRuleRow {
+        kind: WebContentKind::HttpReader,
+        meets_min_chars: false,
+        verdict: WebContentLengthVerdict::TooShort,
+    },
+    WebContentLengthRuleRow {
+        kind: WebContentKind::ExtractedPage,
+        meets_min_chars: true,
+        verdict: WebContentLengthVerdict::Accept,
+    },
+    WebContentLengthRuleRow {
+        kind: WebContentKind::ExtractedPage,
+        meets_min_chars: false,
+        verdict: WebContentLengthVerdict::TooShort,
+    },
+];
+
+pub fn validate_web_content_length(kind: WebContentKind, text: &str) -> WebContentLengthVerdict {
+    let thresholds = default_web_search_thresholds();
+    let min_chars = match kind {
+        WebContentKind::HttpReader => thresholds.min_http_reader_chars,
+        WebContentKind::ExtractedPage => thresholds.min_extracted_page_chars,
+    };
+    let meets_min_chars = text.trim().chars().count() >= min_chars;
+    appsdk_table_engine::find_rule(WEB_CONTENT_LENGTH_RULE_TABLE, |r| {
+        r.kind == kind && r.meets_min_chars == meets_min_chars
+    })
+    .expect("WEB_CONTENT_LENGTH_RULE_TABLE must be conflict-free")
+    .expect("WEB_CONTENT_LENGTH_RULE_TABLE must cover all combinations")
+    .verdict
+}

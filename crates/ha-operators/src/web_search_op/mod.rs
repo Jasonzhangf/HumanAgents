@@ -183,4 +183,55 @@ mod tests {
 
         let _ = fs::remove_dir_all(&dir);
     }
+
+    #[test]
+    fn local_fallback_chain_remote_budget_and_content_length_tables_work() {
+        assert_eq!(
+            plan_local_fallback_chain(LocalFallbackMode::Search, true, true),
+            vec![
+                LocalFallbackKind::EgoBrowser,
+                LocalFallbackKind::SystemChrome,
+                LocalFallbackKind::HttpReader,
+                LocalFallbackKind::DirectHttp,
+            ]
+        );
+        assert_eq!(
+            plan_local_fallback_chain(LocalFallbackMode::Search, false, false),
+            vec![LocalFallbackKind::HttpReader, LocalFallbackKind::DirectHttp]
+        );
+        assert_eq!(
+            plan_local_fallback_chain(LocalFallbackMode::FetchTier2, true, false),
+            vec![LocalFallbackKind::EgoBrowser, LocalFallbackKind::DirectHttp]
+        );
+
+        assert_eq!(
+            decide_remote_route_attempt(0),
+            RemoteAttemptDecision::Attempt
+        );
+        assert_eq!(
+            decide_remote_route_attempt(1),
+            RemoteAttemptDecision::Attempt
+        );
+        assert_eq!(
+            decide_remote_route_attempt(2),
+            RemoteAttemptDecision::SkipBudgetExhausted
+        );
+
+        assert_eq!(
+            validate_web_content_length(WebContentKind::HttpReader, &"a".repeat(79)),
+            WebContentLengthVerdict::TooShort
+        );
+        assert_eq!(
+            validate_web_content_length(WebContentKind::HttpReader, &"a".repeat(80)),
+            WebContentLengthVerdict::Accept
+        );
+        assert_eq!(
+            validate_web_content_length(WebContentKind::ExtractedPage, &"a".repeat(39)),
+            WebContentLengthVerdict::TooShort
+        );
+        assert_eq!(
+            validate_web_content_length(WebContentKind::ExtractedPage, &"a".repeat(40)),
+            WebContentLengthVerdict::Accept
+        );
+    }
 }

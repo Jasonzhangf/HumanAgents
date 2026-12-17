@@ -1183,3 +1183,97 @@ export const SESSION_HISTORY_WINDOW_POLICY = Object.freeze({
   scrollTopTriggerPx: 140,
   maxCachedMessages: 240,
 });
+
+// @table:ui object=MemoryScope kind=memory_scope_approve_label_meta module=ui
+export const MEMORY_SCOPE_APPROVE_LABEL_META = Object.freeze({
+  erp_skill:       Object.freeze({ approveLabel: '批准并更新 Skill 文档', showTargetFile: true }),
+  global_memory:   Object.freeze({ approveLabel: '批准入库',              showTargetFile: false }),
+  user_preference: Object.freeze({ approveLabel: '批准入库',              showTargetFile: false }),
+  project_memory:  Object.freeze({ approveLabel: '批准入库',              showTargetFile: false }),
+});
+
+export function resolveMemoryScopeApproveMeta(scope) {
+  const key = String(scope || '').trim().toLowerCase();
+  if (key && Object.prototype.hasOwnProperty.call(MEMORY_SCOPE_APPROVE_LABEL_META, key)) {
+    return MEMORY_SCOPE_APPROVE_LABEL_META[key];
+  }
+  return MEMORY_SCOPE_APPROVE_LABEL_META.global_memory;
+}
+
+// @table:ui object=SessionMessage kind=session_message_action_meta module=ui
+const SESSION_MESSAGE_ACTION_META = Object.freeze({
+  user:      Object.freeze({ canRerun: true }),
+  assistant: Object.freeze({ canRerun: false }),
+  system:    Object.freeze({ canRerun: false }),
+});
+
+export function canRerunSessionMessage(planOrRole) {
+  const role = typeof planOrRole === 'string'
+    ? planOrRole.trim().toLowerCase()
+    : String(planOrRole?.role || '').trim().toLowerCase();
+  return Boolean(SESSION_MESSAGE_ACTION_META[role]?.canRerun);
+}
+
+/**
+ * Shared `.mem-review-advice` card renderer for approval-inbox and memory-approvals.
+ */
+export function renderReviewAdviceHtml(advice, {
+  isRunning = false,
+  cls = '',
+  style = '',
+  headStyle = '',
+  headActionsHtml = '',
+  bodyHtml = '',
+  bodyStyle = '',
+  extraHtml = '',
+} = {}) {
+  if (!advice) return '';
+  const verdictKey = isRunning ? 'running' : (advice.verdict || 'approve');
+  const resolved = resolveStatusMeta(verdictKey, REVIEW_ADVICE_META);
+  const meta = resolved.unknown ? REVIEW_ADVICE_META.approve : resolved;
+  const cardCls = cls || meta.cls || meta.listCls || '';
+  const styleAttr = style ? ` style="${escapeAttr(style)}"` : '';
+  const headStyleAttr = headStyle ? ` style="${escapeAttr(headStyle)}"` : '';
+  const bodyStyleAttr = bodyStyle ? ` style="${escapeAttr(bodyStyle)}"` : '';
+  return `
+    <div class="mem-review-advice ${escapeAttr(cardCls)}"${styleAttr}>
+      <div class="mem-review-head"${headStyleAttr}>
+        <span class="mem-review-badge">${meta.badge}</span>
+        ${headActionsHtml}
+      </div>
+      ${bodyHtml ? `<div class="mem-review-body md-body"${bodyStyleAttr}>${bodyHtml}</div>` : ''}
+      ${extraHtml}
+    </div>`;
+}
+
+/**
+ * Shared `.changes-modal` shell renderer (backdrop + dialog + header + body).
+ */
+export function renderModalShellHtml({
+  backdropAttrs = '',
+  dialogCls = 'ws-modal-dialog',
+  dialogStyle = '',
+  headerStyle = '',
+  title = '',
+  titleHtml = '',
+  headerActionsHtml = '',
+  closeAttrs = '',
+  closeLabel = '关闭',
+  bodyHtml = '',
+} = {}) {
+  const backdropAttrStr = backdropAttrs ? ` ${backdropAttrs}` : '';
+  const dialogStyleAttr = dialogStyle ? ` style="${escapeAttr(dialogStyle)}"` : '';
+  const headerStyleAttr = headerStyle ? ` style="${escapeAttr(headerStyle)}"` : '';
+  const resolvedTitleHtml = titleHtml || `<strong>${esc(title)}</strong>`;
+  const resolvedActionsHtml = headerActionsHtml
+    || (closeAttrs ? `<button type="button" class="subtle-btn" ${closeAttrs}>${esc(closeLabel)}</button>` : '');
+  return `
+    <div class="changes-modal-backdrop"${backdropAttrStr}></div>
+    <div class="${escapeAttr(dialogCls)}"${dialogStyleAttr}>
+      <div class="changes-modal-header"${headerStyleAttr}>
+        ${resolvedTitleHtml}
+        ${resolvedActionsHtml}
+      </div>
+      ${bodyHtml}
+    </div>`;
+}

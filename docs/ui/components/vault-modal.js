@@ -5,6 +5,7 @@
 
 import { apiClient } from '../api/client.js';
 import { esc } from '../operators/task-tree.js';
+import { renderModalShellHtml } from '../operators/op-table.js';
 
 export function closeVaultModal() {
   const modal = document.getElementById('ws-modal');
@@ -99,13 +100,13 @@ export async function openVaultModal({
         }).join('')
       : '<div class="muted" style="font-size:12px;">本地保险箱暂无已保存的机器密码。</div>';
 
-    modal.innerHTML = `
-      <div class="changes-modal-backdrop" data-close-vault-modal="1"></div>
-      <div class="ws-modal-dialog" style="max-width:560px;">
-        <div class="changes-modal-header">
-          <strong>本地机器密码保险箱</strong>
-          <button type="button" class="subtle-btn" data-close-vault-modal="1">关闭</button>
-        </div>
+    modal.innerHTML = renderModalShellHtml({
+      backdropAttrs: 'data-close-vault-modal="1"',
+      dialogCls: 'ws-modal-dialog',
+      dialogStyle: 'max-width:560px;',
+      title: '本地机器密码保险箱',
+      closeAttrs: 'data-close-vault-modal="1"',
+      bodyHtml: `
         <div class="ws-modal-form">
           <div class="muted" style="font-size:11.5px;">
             密码仅保存在本机 <code>~/.humanagent/security/machine-vault.json</code>（0600 权限），绝不回传明文或写入日志；保存后下次远端执行 / 登录将自动调用。
@@ -161,9 +162,8 @@ export async function openVaultModal({
             <span>已保存机器凭证（${entries.length}）</span>
           </div>
           <div class="acct-machines-list">${savedRowsHtml}</div>
-        </div>
-      </div>
-    `;
+        </div>`,
+    });
     modal.classList.remove('hidden');
 
     modal.querySelectorAll('[data-close-vault-modal]').forEach((b) => b.addEventListener('click', closeVaultModal));

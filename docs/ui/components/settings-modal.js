@@ -4,6 +4,7 @@
  */
 
 import { esc } from '../operators/task-tree.js';
+import { renderModalShellHtml } from '../operators/op-table.js';
 import { captureScrollState, restoreScrollState } from '../operators/scroll-preserve.js';
 import { createProviderTab } from './settings/provider-tab.js';
 import { createClusterTab } from './settings/cluster-tab.js';
@@ -91,19 +92,19 @@ export async function openSettingsModal({ tab = 'providers', initialPerms = null
     const sameSettingsTab = !modal.classList.contains('hidden') && prevSettingsTab === shared.activeTab;
     const prevSettingsScroll = sameSettingsTab ? captureScrollState(modal) : null;
     modal.dataset.activeSettingsTab = shared.activeTab;
-    modal.innerHTML = `
-      <div class="changes-modal-backdrop" data-close-settings-modal="1"></div>
-      <div class="ws-modal-dialog settings-modal-dialog" style="width:min(94vw, 840px);max-width:840px;">
-        <div class="changes-modal-header" style="flex-shrink:0;">
-          <strong>系统设置</strong>
-          <div style="display:flex;gap:6px;align-items:center;">${headerActionBtns}</div>
-        </div>
+    modal.innerHTML = renderModalShellHtml({
+      backdropAttrs: 'data-close-settings-modal="1"',
+      dialogCls: 'ws-modal-dialog settings-modal-dialog',
+      dialogStyle: 'width:min(94vw, 840px);max-width:840px;',
+      headerStyle: 'flex-shrink:0;',
+      title: '系统设置',
+      headerActionsHtml: `<div style="display:flex;gap:6px;align-items:center;">${headerActionBtns}</div>`,
+      bodyHtml: `
         ${renderTabBar()}
         <div class="ws-modal-form settings-modal-body" style="gap:10px;">
           ${result.bodyHtml}
-        </div>
-      </div>
-    `;
+        </div>`,
+    });
     modal.classList.remove('hidden');
     if (prevSettingsScroll) {
       restoreScrollState(modal, prevSettingsScroll);

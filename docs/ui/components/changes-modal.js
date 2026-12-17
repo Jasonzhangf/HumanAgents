@@ -4,6 +4,7 @@
  */
 
 import { esc } from '../operators/task-tree.js';
+import { renderModalShellHtml } from '../operators/op-table.js';
 
 export function renderDiffLines(diff) {
   return String(diff).split('\n').map((line) => {
@@ -62,16 +63,16 @@ export function renderChangesModalContent() {
       </button>
     `;
   }).join('');
-  modal.innerHTML = `
-    <div class="changes-modal-backdrop" data-close-changes-modal></div>
-    <div class="changes-modal-dialog">
-      <div class="changes-modal-header">
+  modal.innerHTML = renderModalShellHtml({
+    backdropAttrs: 'data-close-changes-modal',
+    dialogCls: 'changes-modal-dialog',
+    titleHtml: `
         <div class="changes-modal-title">
           <span>文件变更详情</span>
           <span class="changes-modal-summary">${files.length} 个文件 <span class="stat-add">+${totalAdd}</span><span class="stat-del">-${totalDel}</span></span>
-        </div>
-        <button type="button" class="subtle-btn" data-close-changes-modal>关闭</button>
-      </div>
+        </div>`,
+    closeAttrs: 'data-close-changes-modal',
+    bodyHtml: `
       <div class="changes-modal-body">
         <div class="changes-file-list">${fileListHtml}</div>
         <div class="changes-diff-pane">
@@ -81,9 +82,8 @@ export function renderChangesModalContent() {
           </div>
           <div class="changes-diff-scroll">${renderDiffWithLineNumbers(selected?.diff || '')}</div>
         </div>
-      </div>
-    </div>
-  `;
+      </div>`,
+  });
 }
 
 export function openChangesModal(files, selectedPath) {

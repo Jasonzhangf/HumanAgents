@@ -15,6 +15,8 @@ import {
   isTaskRunning,
   isTaskStatus,
   REVIEW_ADVICE_META,
+  resolveMemoryScopeApproveMeta,
+  renderReviewAdviceHtml,
 } from '../operators/op-table.js';
 
 // Single source of truth for memory scopes, labels, grouping, and global tree hierarchy
@@ -328,10 +330,11 @@ function renderMemoryPreviewPaneHtml(flatItems, selectedIdx, activeTab) {
   const projLabel = item.projectId ? resolveProjectName(item.projectId) : '';
   const isPending = activeTab === 'pending';
 
+  const scopeApproveMeta = resolveMemoryScopeApproveMeta(item.scope);
   const metaPills = [
     `<span class="mem-meta-chip is-scope">${esc(scopeLabel(item.scope))}</span>`,
     item.targetSkill ? `<span class="mem-meta-chip is-mono">目标 Skill：${esc(item.targetSkill)}</span>` : '',
-    item.scope === 'erp_skill' && item.targetFile ? `<span class="mem-meta-chip is-mono">审批后更新：${esc(item.targetFile)}</span>` : '',
+    scopeApproveMeta.showTargetFile && item.targetFile ? `<span class="mem-meta-chip is-mono">审批后更新：${esc(item.targetFile)}</span>` : '',
     projLabel ? `<span class="mem-meta-chip">项目：${esc(projLabel)}</span>` : '',
     isPending ? '<span class="mem-meta-chip is-pending">等待入库</span>' : '<span class="mem-meta-chip is-stored">已入库</span>',
     item.sourceFile ? `<span class="mem-meta-chip is-mono">${esc(item.sourceFile)}</span>` : '',
@@ -341,19 +344,16 @@ function renderMemoryPreviewPaneHtml(flatItems, selectedIdx, activeTab) {
 
   const ra = isPending ? (item.reviewAdvice || null) : null;
   const isReviewRunning = isTaskRunning(ra);
-  const canApproveMem = isOpEnabled(item, 'human_approve');
-  const canRejectMem = isOpEnabled(item, 'human_reject');
-  let reviewAdviceHtml = '';
-  if (ra) {
-    const { cls, badge } = resolveStatusMeta(isReviewRunning ? 'running' : (ra.verdict || 'approve'), REVIEW_ADVICE_META, REVIEW_ADVICE_META.approve);
-    reviewAdviceHtml = `
-      <div class="mem-review-advice ${cls}">
-        <div class="mem-review-head"><span class="mem-review-badge">${badge}</span></div>
-        ${ra.reason ? `<div class="mem-review-body md-body">${renderMarkdown(String(ra.reason))}</div>` : ''}
-        <textarea class="mem-audit-reason-source" hidden readonly aria-hidden="true">${esc(String(ra.reason || ''))}</textarea>
-        ${isReviewRunning ? '' : renderReviewQuickActionsHtml(ra.verdict, cid, canApproveMem, canRejectMem)}
-      </div>`;
-  }
+  const hasAvailOps = Array.isArray(item?.availableOperations);
+  const canApproveMem = hasAvailOps ? isOpEnabled(item, 'human_approve') : true;
+  const canRejectMem = hasAvailOps ? isOpEnabled(item, 'human_reject') : true;
+  const reviewAdviceHtml = renderReviewAdviceHtml(ra, {
+    isRunning: isReviewRunning,
+    bodyHtml: ra?.reason ? renderMarkdown(String(ra.reason)) : '',
+    extraHtml: ra
+      ? `<textarea class="mem-audit-reason-source" hidden readonly aria-hidden="true">${esc(String(ra.reason || ''))}</textarea>${isReviewRunning ? '' : renderReviewQuickActionsHtml(ra.verdict, cid, canApproveMem, canRejectMem)}`
+      : '',
+  });
 
   const pendingActionsHtml = isPending
     ? `<footer class="mem-actions mem-preview-actions">
@@ -362,7 +362,7 @@ function renderMemoryPreviewPaneHtml(flatItems, selectedIdx, activeTab) {
           <button type="button" class="subtle-btn mem-btn" data-revise-mem="${esc(cid)}">打回重整</button>
         </div>
         <div class="mem-decision-row">
-          ${canApproveMem ? `<button type="button" class="send-btn mem-btn" data-approve-mem="${esc(cid)}">${item.scope === 'erp_skill' ? '批准并更新 Skill 文档' : '批准入库'}</button>` : ''}
+          ${canApproveMem ? `<button type="button" class="send-btn mem-btn" data-approve-mem="${esc(cid)}">${esc(scopeApproveMeta.approveLabel)}</button>` : ''}
           ${canRejectMem ? `<button type="button" class="subtle-btn danger-btn mem-btn" data-remove-mem="${esc(cid)}">拒绝</button>` : ''}
           <button type="button" class="subtle-btn mem-btn" data-review-mem="${esc(cid)}" ${isReviewRunning ? 'disabled' : ''} title="在目标项目内启动独立只读 Reviewer 核查事实与价值">${isReviewRunning ? '审计中...' : '独立审计'}</button>
           <button type="button" class="subtle-btn mem-btn" data-copy-mem="${esc(cid)}" title="复制完整记忆文本">复制</button>

@@ -8,7 +8,7 @@
 use super::*;
 use ha_operators::design_op::{
     build_author_prompts, build_reviewer_prompts, normalize_round_budget,
-    parse_design_review_output, select_round_author_index, validate_and_normalize_participants,
+    parse_design_review_output, validate_and_normalize_participants,
 };
 use ha_operators::subjects::s8_design_lifecycle::{
     adjudicate_design_member_turn_output, compose_final_design_deliverable_markdown,
@@ -973,18 +973,18 @@ impl KernelRuntime {
             {
                 return;
             }
-            let round_num = session.current_round.max(1);
-            if round_num > session.round_budget {
-                let msg = format!(
-                    "已完成 {} 轮讨论，尚未全票通过；可补充意见后继续讨论，或直接定稿。",
-                    session.rounds.len()
-                );
+            let loop_plan =
+                ha_operators::subjects::s8_design_lifecycle::plan_design_round_loop_step(&session);
+            let round_num = loop_plan.round_num;
+            if loop_plan.action
+                == ha_operators::subjects::s8_design_lifecycle::DesignRoundLoopAction::PauseBudgetExhausted
+            {
                 if let Err(err) = crate::subjects::s8_knowledge_design::apply_design_transition(
                     self,
                     &mut session,
                     ha_operators::fsm::DesignOp::Pause,
                     false,
-                    msg,
+                    loop_plan.status_message,
                 ) {
                     eprintln!(
                         "[ha-runtime][design] failed to apply Pause transition for {design_id} when round budget exhausted: {err}"
@@ -1005,18 +1005,22 @@ impl KernelRuntime {
                     Err(_) => return,
                 },
             };
-            if !doc_path.is_file() {
-                if let Some(legacy_draft) = session
-                    .rounds
-                    .iter()
-                    .rev()
-                    .find(|r| !r.draft_markdown.trim().is_empty())
-                    .map(|r| r.draft_markdown.clone())
-                {
+            if ha_operators::subjects::s8_design_lifecycle::decide_design_doc_materialize(
+                ha_operators::subjects::s8_design_lifecycle::DesignDocMaterializePhase::LegacyPreRound,
+                !doc_path.is_file(),
+                loop_plan.legacy_draft_fallback.is_some(),
+            ) == ha_operators::subjects::s8_design_lifecycle::DesignDocMaterializeAction::WriteContent
+            {
+                if let Some(legacy_draft) = loop_plan.legacy_draft_fallback.as_deref() {
                     if let Some(parent) = doc_path.parent() {
-                        let _ = std::fs::create_dir_all(parent.join("revisions"));
+                        if let Err(err) = std::fs::create_dir_all(parent.join("revisions")) {
+                            eprintln!(
+                                "[ha-runtime][design] failed to create revisions dir for {}: {err}",
+                                doc_path.display()
+                            );
+                        }
                     }
-                    if let Err(err) = write_file_atomic(&doc_path, &legacy_draft) {
+                    if let Err(err) = write_file_atomic(&doc_path, legacy_draft) {
                         eprintln!(
                             "[ha-runtime][design] failed to materialize legacy draft into {} for {design_id}: {err}",
                             doc_path.display()
@@ -1025,39 +1029,14 @@ impl KernelRuntime {
                 }
             }
 
-            let author_idx = select_round_author_index(round_num, session.participants.len());
+            let author_idx = loop_plan.author_idx;
             let author = session.participants[author_idx].clone();
             let now = chrono::Utc::now().to_rfc3339();
+            let preserved_reviews = loop_plan.preserved_reviews;
 
-            // Checkpoint-preserving resume: preserve already-finished author output and succeeded reviews
-            let existing_round = session
-                .rounds
-                .iter()
-                .find(|r| r.round == round_num)
-                .cloned();
-            let has_preserved_author = existing_round
-                .as_ref()
-                .map(|r| {
-                    !r.draft_markdown.trim().is_empty()
-                        || r.revision_summary
-                            .as_deref()
-                            .map(|s| !s.trim().is_empty())
-                            .unwrap_or(false)
-                })
-                .unwrap_or(false);
-            let preserved_reviews: Vec<DesignReviewEntry> = existing_round
-                .as_ref()
-                .map(|r| {
-                    r.reviews
-                        .iter()
-                        .filter(|rev| rev.error.is_none())
-                        .cloned()
-                        .collect()
-                })
-                .unwrap_or_default();
-
-            let (round_summary, diff_path_opt, diff_preview_opt) = if has_preserved_author {
-                let er = existing_round.unwrap();
+            let (round_summary, diff_path_opt, diff_preview_opt) = if loop_plan.action
+                == ha_operators::subjects::s8_design_lifecycle::DesignRoundLoopAction::ResumeReviewFromCheckpoint
+            {
                 if let Some(r) = session.rounds.iter_mut().find(|r| r.round == round_num) {
                     if let Ok(next_rs) = ha_operators::fsm::evaluate_design_round_transition(
                         r.status,
@@ -1071,9 +1050,9 @@ impl KernelRuntime {
                 session.updated_at = now.clone();
                 self.persist_and_broadcast_design_session(&session, "design.updated");
                 (
-                    er.revision_summary.unwrap_or(er.draft_markdown),
-                    er.diff_path,
-                    er.diff_preview,
+                    loop_plan.preserved_author_summary.unwrap_or_default(),
+                    loop_plan.preserved_diff_path,
+                    loop_plan.preserved_diff_preview,
                 )
             } else {
                 let doc_before = std::fs::read_to_string(&doc_path).unwrap_or_default();
@@ -1100,10 +1079,7 @@ impl KernelRuntime {
                     finished_at: None,
                 });
                 session.active_ticket_holder_id = Some(author.id.clone());
-                session.status_message = Some(format!(
-                    "第 {} 轮：构建权已交由主笔 {} ({}) 编辑共享文档 design.md（其余成员静默等待）…",
-                    round_num, author.name, author.model
-                ));
+                session.status_message = Some(loop_plan.status_message);
                 session.updated_at = now;
                 self.persist_and_broadcast_design_session(&session, "design.updated");
 
@@ -1133,7 +1109,12 @@ impl KernelRuntime {
                         let mut doc_after = std::fs::read_to_string(&doc_path).unwrap_or_default();
                         // Fail-safe: if Round 1 author output the spec directly in text without calling write_file,
                         // persist it into the shared `design.md` so reviewers always have a real shared file!
-                        if doc_after.trim().is_empty() && !author_reply.trim().is_empty() {
+                        if ha_operators::subjects::s8_design_lifecycle::decide_design_doc_materialize(
+                            ha_operators::subjects::s8_design_lifecycle::DesignDocMaterializePhase::AuthorPostTurnFailSafe,
+                            doc_after.trim().is_empty(),
+                            !author_reply.trim().is_empty(),
+                        ) == ha_operators::subjects::s8_design_lifecycle::DesignDocMaterializeAction::WriteContent
+                        {
                             if let Err(err) = write_file_atomic(&doc_path, author_reply.trim()) {
                                 eprintln!(
                                     "[ha-runtime][design] failed to persist author draft into {} for {design_id}: {err}",

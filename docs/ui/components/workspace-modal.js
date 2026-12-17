@@ -5,6 +5,7 @@
 
 import { apiClient } from '../api/client.js';
 import { esc } from '../operators/task-tree.js';
+import { renderModalShellHtml } from '../operators/op-table.js';
 
 function basenameFromCwd(cwd) {
   const cleaned = String(cwd || '').trim().replace(/[\\/]+$/, '');
@@ -91,13 +92,12 @@ export function openWorkspaceModal({ mode, ws = null, proj = null, wsId = null, 
        </label>
        ${cwdFieldHtml}`;
 
-  modal.innerHTML = `
-    <div class="changes-modal-backdrop" data-close-ws-modal="1"></div>
-    <div class="ws-modal-dialog">
-      <div class="changes-modal-header">
-        <strong>${esc(title)}</strong>
-        <button type="button" class="subtle-btn" data-close-ws-modal="1">关闭</button>
-      </div>
+  modal.innerHTML = renderModalShellHtml({
+    backdropAttrs: 'data-close-ws-modal="1"',
+    dialogCls: 'ws-modal-dialog',
+    title,
+    closeAttrs: 'data-close-ws-modal="1"',
+    bodyHtml: `
       <form id="ws-modal-form" class="ws-modal-form">
         ${fieldsHtml}
         <div id="ws-modal-error" class="modal-error hidden"></div>
@@ -105,9 +105,8 @@ export function openWorkspaceModal({ mode, ws = null, proj = null, wsId = null, 
           <button type="button" class="subtle-btn" data-close-ws-modal="1">取消</button>
           <button type="submit" class="send-btn">保存</button>
         </div>
-      </form>
-    </div>
-  `;
+      </form>`,
+  });
   modal.classList.remove('hidden');
 
   const cwdInput = document.getElementById('ws-modal-cwd');

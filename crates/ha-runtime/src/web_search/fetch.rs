@@ -1,4 +1,9 @@
 use super::*;
+use ha_operators::web_search_op::{
+    decide_remote_route_attempt, plan_local_fallback_chain, validate_web_content_length,
+    LocalFallbackKind, LocalFallbackMode, RemoteAttemptDecision, WebContentKind,
+    WebContentLengthVerdict,
+};
 impl KernelRuntime {
     pub(crate) async fn discover_online_remote_search_nodes(&self) -> Vec<OnlineRemoteNode> {
         let Some(rt) = load_zterm_daemon_runtime() else {
@@ -94,7 +99,9 @@ impl KernelRuntime {
                     match resp.text().await {
                         Ok(body) => {
                             let trimmed = body.trim();
-                            if trimmed.chars().count() < 80 {
+                            if validate_web_content_length(WebContentKind::HttpReader, trimmed)
+                                == WebContentLengthVerdict::TooShort
+                            {
                                 last_err = format!("{label} returned short content");
                                 continue;
                             }
@@ -149,7 +156,9 @@ impl KernelRuntime {
             .await
             .map_err(|e| format!("direct_http read error: {e}"))?;
         let extracted = extract_readable_from_html(&body);
-        if extracted.text.trim().chars().count() < 40 {
+        if validate_web_content_length(WebContentKind::ExtractedPage, &extracted.text)
+            == WebContentLengthVerdict::TooShort
+        {
             return Err("direct_http extracted empty or too short content".into());
         }
         let links: Vec<Value> = extracted
@@ -175,26 +184,28 @@ impl KernelRuntime {
         has_system_chrome: bool,
     ) -> Result<(ExtractedPage, &'static str), String> {
         let mut errors = Vec::new();
+        let chain =
+            plan_local_fallback_chain(LocalFallbackMode::Search, has_ego, has_system_chrome);
 
-        if has_ego {
-            match run_local_ego_extract(url, wait_selector, timeout_ms).await {
-                Ok(page) => return Ok((page, "local_ego_browser")),
-                Err(e) => errors.push(format!("ego:{e}")),
+        for kind in chain {
+            let res = match kind {
+                LocalFallbackKind::EgoBrowser => {
+                    run_local_ego_extract(url, wait_selector, timeout_ms).await
+                }
+                LocalFallbackKind::SystemChrome => {
+                    run_local_system_chrome_extract(url, timeout_ms).await
+                }
+                LocalFallbackKind::HttpReader => {
+                    self.fetch_via_local_http_readers(url, timeout_ms).await
+                }
+                LocalFallbackKind::DirectHttp => {
+                    self.fetch_via_local_direct_http(url, timeout_ms).await
+                }
+            };
+            match res {
+                Ok(page) => return Ok((page, kind.route_kind())),
+                Err(e) => errors.push(format!("{}:{e}", kind.err_prefix())),
             }
-        }
-        if has_system_chrome {
-            match run_local_system_chrome_extract(url, timeout_ms).await {
-                Ok(page) => return Ok((page, "local_system_chrome")),
-                Err(e) => errors.push(format!("chrome:{e}")),
-            }
-        }
-        match self.fetch_via_local_http_readers(url, timeout_ms).await {
-            Ok(page) => return Ok((page, "local_http_reader")),
-            Err(e) => errors.push(format!("reader:{e}")),
-        }
-        match self.fetch_via_local_direct_http(url, timeout_ms).await {
-            Ok(page) => return Ok((page, "local_direct_http")),
-            Err(e) => errors.push(format!("direct:{e}")),
         }
 
         Err(errors.join(" | "))
@@ -311,20 +322,27 @@ impl KernelRuntime {
                         }
                     }
                     // Tier 2: local ego-browser -> Tier 3: system headless Chrome -> Tier 4: zero-dep direct HTTP
-                    let mut local_candidates: Vec<&'static str> = Vec::new();
-                    if has_ego {
-                        local_candidates.push("local_ego_browser");
-                    }
-                    if has_system_chrome {
-                        local_candidates.push("local_system_chrome");
-                    }
-                    local_candidates.push("local_direct_http");
+                    let local_candidates = plan_local_fallback_chain(
+                        LocalFallbackMode::FetchTier2,
+                        has_ego,
+                        has_system_chrome,
+                    );
 
-                    for kind in local_candidates {
-                        let res = match kind {
-                            "local_ego_browser" => run_local_ego_extract(&url, None, timeout_ms).await,
-                            "local_system_chrome" => run_local_system_chrome_extract(&url, timeout_ms).await,
-                            _ => self.fetch_via_local_direct_http(&url, timeout_ms).await,
+                    for kind_enum in local_candidates {
+                        let kind = kind_enum.route_kind();
+                        let res = match kind_enum {
+                            LocalFallbackKind::EgoBrowser => {
+                                run_local_ego_extract(&url, None, timeout_ms).await
+                            }
+                            LocalFallbackKind::SystemChrome => {
+                                run_local_system_chrome_extract(&url, timeout_ms).await
+                            }
+                            LocalFallbackKind::DirectHttp => {
+                                self.fetch_via_local_direct_http(&url, timeout_ms).await
+                            }
+                            LocalFallbackKind::HttpReader => {
+                                self.fetch_via_local_http_readers(&url, timeout_ms).await
+                            }
                         };
                         match res {
                             Ok(page) => {
@@ -337,7 +355,11 @@ impl KernelRuntime {
                                         "ok": false,
                                         "reason": blocked,
                                     }));
-                                } else if page.text.trim().chars().count() >= 40 {
+                                } else if validate_web_content_length(
+                                    WebContentKind::ExtractedPage,
+                                    &page.text,
+                                ) == WebContentLengthVerdict::Accept
+                                {
                                     record_local_success(&mut mem, &domain, kind, now_ms());
                                     let _ = save_search_route_memory(&self.config.data_root, &mem);
                                     return json!({
@@ -381,7 +403,9 @@ impl KernelRuntime {
                     reason: route_reason,
                     ..
                 } => {
-                    if remote_tried >= 2 {
+                    if decide_remote_route_attempt(remote_tried)
+                        == RemoteAttemptDecision::SkipBudgetExhausted
+                    {
                         continue;
                     }
                     remote_tried += 1;
@@ -408,7 +432,11 @@ impl KernelRuntime {
                                 }));
                                 continue;
                             }
-                            if page.text.trim().chars().count() < 40 {
+                            if validate_web_content_length(
+                                WebContentKind::ExtractedPage,
+                                &page.text,
+                            ) == WebContentLengthVerdict::TooShort
+                            {
                                 record_remote_failure(&mut mem, &device_id, &device_name, "empty_page_content", now_ms());
                                 memory_dirty = true;
                                 attempts.push(json!({

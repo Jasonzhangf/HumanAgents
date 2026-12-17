@@ -9,6 +9,7 @@
  */
 
 import { apiClient, buildDaemonUrl, createNodeClient } from '../api/client.js';
+import { renderModalShellHtml } from './op-table.js';
 
 let _bound = false;
 let _applying = false;
@@ -96,18 +97,18 @@ function showOtaDialog(title, message, confirm = false) {
   modal.setAttribute('role', 'dialog');
   modal.setAttribute('aria-modal', 'true');
   modal.setAttribute('aria-label', title);
-  modal.innerHTML = `
-    <div class="changes-modal-backdrop"></div>
-    <div class="ws-modal-dialog">
-      <div class="changes-modal-header"><strong></strong></div>
+  modal.innerHTML = renderModalShellHtml({
+    dialogCls: 'ws-modal-dialog',
+    titleHtml: '<strong></strong>',
+    bodyHtml: `
       <div class="ws-modal-form">
         <div role="status"></div>
         <div class="ws-modal-row">
           <button type="button" class="subtle-btn">${confirm ? '取消' : '关闭'}</button>
           ${confirm ? '<button type="button" class="send-btn">重启并更新</button>' : ''}
         </div>
-      </div>
-    </div>`;
+      </div>`,
+  });
   modal.querySelector('strong').textContent = title;
   modal.querySelector('[role="status"]').textContent = message;
   document.body.appendChild(modal);

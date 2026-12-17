@@ -7,7 +7,7 @@
  * so the user immediately knows the page is NOT frozen — it is waiting on authorization.
  */
 
-import { esc } from './op-table.js';
+import { esc, renderModalShellHtml } from './op-table.js';
 
 export const REMOTE_AUTH_ISSUE_TABLE = Object.freeze({
   http_401: Object.freeze({
@@ -194,13 +194,14 @@ export function reportRemoteAuthFailure(params) {
   const openUrl = resolveReauthOpenUrl(issue.targetUrl);
   const currentToken = modalRuntime.getToken ? String(modalRuntime.getToken() || '') : '';
 
-  modal.innerHTML = `
-    <div class="changes-modal-backdrop" data-close-remote-auth="1"></div>
-    <div class="ws-modal-dialog" style="max-width:520px;">
-      <div class="changes-modal-header">
-        <strong>⚠ ${esc(issue.title)}</strong>
-        <button type="button" class="subtle-btn" data-close-remote-auth="1">暂忽略</button>
-      </div>
+  modal.innerHTML = renderModalShellHtml({
+    backdropAttrs: 'data-close-remote-auth="1"',
+    dialogCls: 'ws-modal-dialog',
+    dialogStyle: 'max-width:520px;',
+    title: `⚠ ${issue.title}`,
+    closeAttrs: 'data-close-remote-auth="1"',
+    closeLabel: '暂忽略',
+    bodyHtml: `
       <div class="ws-modal-form" style="gap:10px;">
         <div class="msg system" style="margin:0;padding:9px 11px;font-size:12.5px;line-height:1.55;">
           ${esc(issue.summary)}
@@ -223,9 +224,8 @@ export function reportRemoteAuthFailure(params) {
           ${issue.canSetToken ? '<button type="button" class="subtle-btn" id="ha-remote-auth-save-btn">保存令牌并重试</button>' : ''}
           <button type="button" class="send-btn" id="ha-remote-auth-retry-btn">立即重试刷新</button>
         </div>
-      </div>
-    </div>
-  `;
+      </div>`,
+  });
 
   modal.addEventListener('click', (e) => {
     if (e.target.closest('[data-close-remote-auth]')) {
