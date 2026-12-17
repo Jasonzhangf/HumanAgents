@@ -65,7 +65,7 @@ impl KernelRuntime {
 
         // Step 1: Short write-lock pre-check and active reservation/validation
         let cached_approved_paths = {
-            let mut st = self.write_state();
+            let st = self.write_state();
             if *abort.borrow() || !st.abort_txs.contains_key(id) || self.is_restarting_freeze() {
                 return Ok(None);
             }

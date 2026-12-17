@@ -17,6 +17,7 @@ import {
   REVIEW_ADVICE_META,
   resolveMemoryScopeApproveMeta,
   renderReviewAdviceHtml,
+  formatRelativeTime,
 } from '../operators/op-table.js';
 
 // Single source of truth for memory scopes, labels, grouping, and global tree hierarchy
@@ -98,16 +99,6 @@ function normalizeStoredMemoryGroups(data, query = '') {
       .some((v) => String(v || '').toLowerCase().includes(q)))
     : rawItems;
   return groupMemoryItemsByScope(filtered);
-}
-
-function formatRelativeTime(iso) {
-  const ts = Date.parse(iso || '');
-  if (!Number.isFinite(ts)) return '';
-  const diffSec = Math.max(0, Math.round((Date.now() - ts) / 1000));
-  if (diffSec < 60) return '刚刚';
-  if (diffSec < 3600) return `${Math.floor(diffSec / 60)} 分钟前`;
-  if (diffSec < 86400) return `${Math.floor(diffSec / 3600)} 小时前`;
-  return `${Math.floor(diffSec / 86400)} 天前`;
 }
 
 function computeMemoryRenderSignature(scopeKey, activeTab, selectedId, searchQuery, pendingGroups, storedGroups, autoReject, reconcileData, checkedIds = []) {

@@ -200,8 +200,29 @@ impl KernelRuntime {
             let default_open = default_pid
                 .as_deref()
                 .is_some_and(|pid| Self::is_provider_circuit_open_in_state(&st, pid));
+            let mut tasks_snap: HashMap<String, TaskSnapshot> = st
+                .tasks
+                .iter()
+                .filter(|(_, t)| !t.archived)
+                .map(|(k, v)| (k.clone(), v.clone()))
+                .collect();
+            let referenced_ids: Vec<String> = tasks_snap
+                .values()
+                .flat_map(|t| {
+                    t.parent_task_id
+                        .iter()
+                        .chain(t.depends_on.iter())
+                        .map(|s| s.trim().to_string())
+                })
+                .filter(|id| !id.is_empty() && !tasks_snap.contains_key(id))
+                .collect();
+            for id in referenced_ids {
+                if let Some(t) = st.tasks.get(&id) {
+                    tasks_snap.insert(id, t.clone());
+                }
+            }
             (
-                st.tasks.clone(),
+                tasks_snap,
                 st.active.clone(),
                 st.queue.iter().cloned().collect::<Vec<_>>(),
                 st.patrol_woken_parents.clone(),

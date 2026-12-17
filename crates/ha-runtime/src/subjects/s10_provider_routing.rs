@@ -146,8 +146,7 @@ pub fn admit_provider_select(
         require_enabled,
         require_auth_and_circuit,
     };
-    let res = s10_provider_select().run(&ctx, req);
-    res
+    s10_provider_select().run(&ctx, req)
 }
 
 fn admit_provider_failover(
@@ -165,8 +164,7 @@ fn admit_provider_failover(
         agent_key,
         exclude_providers,
     };
-    let res = s10_provider_failover().run(&ctx, req);
-    res
+    s10_provider_failover().run(&ctx, req)
 }
 
 fn lookup_pool_entry_in_runtime(

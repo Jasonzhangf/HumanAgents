@@ -7,7 +7,7 @@
 import { apiClient } from '../api/client.js';
 import { state } from '../state/store.js';
 import { esc, formatOwnerLabel } from '../operators/task-tree.js';
-import { classifyApprovalItemKind, isTaskRunning, isOpEnabled, renderReviewAdviceHtml } from '../operators/op-table.js';
+import { classifyApprovalItemKind, isTaskRunning, isOpEnabled, renderReviewAdviceHtml, formatShortClockTime } from '../operators/op-table.js';
 import { renderMarkdown } from '../operators/checkpoint-view.js';
 import { withPreservedScroll } from '../operators/scroll-preserve.js';
 import { deferIfEditing } from '../operators/render-guard.js';
@@ -131,7 +131,7 @@ export async function renderApprovalInboxView(containerEl, forceRedraw = false) 
           </div>
           ${(proj.tickets || []).map((tk) => {
             const isSel = selectedTicket && selectedTicket.ticketKey === tk.ticketKey;
-            const timeText = tk.createdAt ? new Date(tk.createdAt).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }) : '';
+            const timeText = formatShortClockTime(tk.createdAt);
             const issuedLabel = tk.issuedByLabel || formatOwnerLabel(tk.issuedBy || tk.originInitiator);
             const hasPerm = (tk.items || []).some((it) => classifyApprovalItem(it) === 'permission');
             const hasTask = (tk.items || []).some((it) => classifyApprovalItem(it) !== 'permission');

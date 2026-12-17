@@ -1185,12 +1185,12 @@ impl KernelRuntime {
             }
         };
 
-        let mut tasks_map = self.read_state().tasks.clone();
+        let mut tasks_map = std::collections::HashMap::new();
         if let ExplicitIntakeDecision::RouteTask { ref task_id, .. } = parsed.decision {
-            if !tasks_map.contains_key(task_id) {
-                if let Some(t) = self.get_task(task_id) {
-                    tasks_map.insert(task_id.clone(), t.snapshot);
-                }
+            if let Some(t) = self.read_state().tasks.get(task_id).cloned() {
+                tasks_map.insert(task_id.clone(), t);
+            } else if let Some(t) = self.get_task(task_id) {
+                tasks_map.insert(task_id.clone(), t.snapshot);
             }
         }
         let project_cwds = self.collect_project_cwds_map();
@@ -1929,12 +1929,12 @@ impl KernelRuntime {
         let mut parsed = ha_operators::intake_op::parse_intake_result(&raw_text, text);
         let chat_agent_ok = intake_op::chat_agent(agent_key).ok();
         let repair_reason = {
-            let mut tasks_for_repair = self.read_state().tasks.clone();
+            let mut tasks_for_repair = std::collections::HashMap::new();
             if let ExplicitIntakeDecision::RouteTask { ref task_id, .. } = parsed.decision {
-                if !tasks_for_repair.contains_key(task_id) {
-                    if let Some(t) = self.get_task(task_id) {
-                        tasks_for_repair.insert(task_id.clone(), t.snapshot);
-                    }
+                if let Some(t) = self.read_state().tasks.get(task_id).cloned() {
+                    tasks_for_repair.insert(task_id.clone(), t);
+                } else if let Some(t) = self.get_task(task_id) {
+                    tasks_for_repair.insert(task_id.clone(), t.snapshot);
                 }
             }
             evaluate_intake_repair_need(chat_agent_ok.as_ref(), &parsed, &tasks_for_repair)

@@ -1072,6 +1072,38 @@ export function formatTimelineTimestamp(ts, mode = 'time24') {
   return `${hh}:${min}:${sec}`;
 }
 
+export function formatRelativeTime(iso) {
+  const ts = Date.parse(iso || '');
+  if (!Number.isFinite(ts)) return '';
+  const diffSec = Math.max(0, Math.round((Date.now() - ts) / 1000));
+  if (diffSec < 60) return '刚刚';
+  if (diffSec < 3600) return `${Math.floor(diffSec / 60)} 分钟前`;
+  if (diffSec < 86400) return `${Math.floor(diffSec / 3600)} 小时前`;
+  return `${Math.floor(diffSec / 86400)} 天前`;
+}
+
+export function formatShortClockTime(ts) {
+  if (!ts) return '';
+  const d = ts instanceof Date ? ts : new Date(ts);
+  if (Number.isNaN(d.getTime())) return '';
+  try {
+    return d.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
+  } catch {
+    return formatTimelineTimestamp(d, 'time24').slice(0, 5);
+  }
+}
+
+export function formatLocaleDateTime(iso, fallback = '—') {
+  if (!iso) return fallback;
+  const d = iso instanceof Date ? iso : new Date(iso);
+  if (Number.isNaN(d.getTime())) return String(iso);
+  try {
+    return d.toLocaleString();
+  } catch {
+    return String(iso);
+  }
+}
+
 export function filterTimelineMessages(messages, focusedTask, { isInternal, isBlank } = {}) {
   const base = (messages || []).filter((m) => {
     if (typeof isInternal === 'function' && isInternal(m)) return false;

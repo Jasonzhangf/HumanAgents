@@ -40,7 +40,59 @@ pub(super) fn op_task_create(ctx: KernelToolCtx<'_>) -> BoxToolFuture<'_> {
 async fn execute_single_swarm_spawn(ctx: KernelToolCtx<'_>) -> Result<Value, String> {
     let candidate_new_tid = format!("task-{}", &uuid::Uuid::new_v4().simple().to_string()[..8]);
     let admitted_plan = {
-        let tasks_snap = ctx.rt.read_state().tasks.clone();
+        let tasks_snap: std::collections::HashMap<String, ha_types::TaskSnapshot> = {
+            let st = ctx.rt.read_state();
+            let mut map: std::collections::HashMap<String, ha_types::TaskSnapshot> = st
+                .tasks
+                .iter()
+                .filter(|(_, t)| !t.archived)
+                .map(|(k, v)| (k.clone(), v.clone()))
+                .collect();
+            let mut include_id = |id: &str| {
+                let trimmed = id.trim();
+                if !trimmed.is_empty() && !map.contains_key(trimmed) {
+                    if let Some(t) = st.tasks.get(trimmed) {
+                        map.insert(trimmed.to_string(), t.clone());
+                    }
+                }
+            };
+            include_id(ctx.task_id);
+            for key in [
+                "parentTaskId",
+                "parent_task_id",
+                "forkFromTaskId",
+                "fork_from_task_id",
+                "targetTaskId",
+                "target_task_id",
+            ] {
+                if let Some(id) = ctx.call.arguments.get(key).and_then(Value::as_str) {
+                    include_id(id);
+                }
+            }
+            for key in ["dependsOn", "depends_on"] {
+                if let Some(arr) = ctx.call.arguments.get(key).and_then(Value::as_array) {
+                    for item in arr {
+                        if let Some(id) = item.as_str() {
+                            include_id(id);
+                        }
+                    }
+                }
+            }
+            for key in ["dependencyRequirements", "dependency_requirements"] {
+                if let Some(arr) = ctx.call.arguments.get(key).and_then(Value::as_array) {
+                    for item in arr {
+                        if let Some(obj) = item.as_object() {
+                            for id_key in ["taskId", "task_id"] {
+                                if let Some(id) = obj.get(id_key).and_then(Value::as_str) {
+                                    include_id(id);
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+            map
+        };
         let project_exists = |pid: &str| ctx.rt.project_exists(pid);
         let find_project_cwd = |pid: &str| ctx.rt.find_project_cwd(pid);
         let lookup_ticket = |tid: &str| ctx.rt.get_structured_ticket(tid);
