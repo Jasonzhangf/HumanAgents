@@ -17,6 +17,62 @@ import {
 let lastQuotaPillProviderId = '';
 let lastQuotaPillFetchedAt = 0;
 
+const CONTEXT_RING_CIRCUMFERENCE = 43.98;
+const CONTEXT_RING_LEVEL_TABLE = Object.freeze([
+  Object.freeze({ minPct: 85, warn: false, danger: true }),
+  Object.freeze({ minPct: 70, warn: true, danger: false }),
+  Object.freeze({ minPct: 0, warn: false, danger: false }),
+]);
+
+function formatContextTokensK(n) {
+  const v = Math.max(0, Number(n) || 0);
+  if (v >= 1000) return `${(v / 1000).toFixed(v >= 100_000 ? 0 : 1)}K`;
+  return String(Math.round(v));
+}
+
+export function renderComposerContextIndicator(agent = null) {
+  if (typeof document === 'undefined') return;
+  const ctxPill = document.getElementById('composer-context-indicator');
+  const ctxRing = document.getElementById('composer-ctx-ring');
+  const ctxText = document.getElementById('composer-ctx-text');
+  if (!ctxPill || !ctxRing || !ctxText) return;
+  const agentKey = agent?.key || findCurrentSelection()?.agent?.key || state.agentKey || '';
+  const budget = (agentKey && state.contextBudgetByAgent instanceof Map)
+    ? state.contextBudgetByAgent.get(agentKey) || null
+    : null;
+  const win = Math.max(1, Number(budget?.windowTokens || state.contextWindowTokens || 262144) || 262144);
+  const used = Math.max(0, Number(budget?.usedTokens || 0) || 0);
+  const rawPct = budget
+    ? (typeof budget.usedPercent === 'number' && Number.isFinite(budget.usedPercent)
+      ? budget.usedPercent
+      : (used / win) * 100)
+    : 0;
+  const pct = Math.min(100, Math.max(0, rawPct));
+  const pctLabel = pct === 0 || pct >= 10 ? String(Math.round(pct)) : pct.toFixed(1);
+  const offset = (CONTEXT_RING_CIRCUMFERENCE * (1 - pct / 100)).toFixed(2);
+  ctxRing.setAttribute('stroke-dashoffset', String(offset));
+  ctxText.textContent = budget
+    ? `${pctLabel}% · ${formatContextTokensK(used)}/${formatContextTokensK(win)}`
+    : `0% · ${formatContextTokensK(win)}`;
+  const level = CONTEXT_RING_LEVEL_TABLE.find((row) => pct >= row.minPct)
+    || CONTEXT_RING_LEVEL_TABLE[CONTEXT_RING_LEVEL_TABLE.length - 1];
+  ctxPill.classList.toggle('warn', Boolean(level.warn));
+  ctxPill.classList.toggle('danger', Boolean(level.danger));
+  if (budget) {
+    const modeLabel = budget.isEstimated ? '估算' : '实测';
+    const parts = [
+      `上下文占用 ${pctLabel}%（${used} / ${win} tokens · ${modeLabel}）`,
+      Number.isFinite(budget.systemPromptTokens) ? `系统 ${budget.systemPromptTokens}` : '',
+      Number.isFinite(budget.toolsTokens) ? `工具 ${budget.toolsTokens}` : '',
+      Number.isFinite(budget.checkpointsTotalTokens) ? `Checkpoints ${budget.checkpointsTotalTokens}` : '',
+      Number.isFinite(budget.liveTurnTokens) && budget.liveTurnTokens > 0 ? `实测输入 ${budget.liveTurnTokens}` : '',
+    ].filter(Boolean);
+    ctxPill.title = parts.join(' · ');
+  } else {
+    ctxPill.title = `当前上下文窗口 ${formatContextTokensK(win)} tokens`;
+  }
+}
+
 function formatCompactQuotaText(q) {
   if (!q || !q.supported) return '';
   const parts = [];
@@ -150,6 +206,7 @@ export function syncProviderSelector(rtStatusRes = null) {
     selEl.value = '';
   }
   void refreshComposerQuotaPill(selEl.value || roleDefaultPid || state.defaultProvider, false);
+  renderComposerContextIndicator(agent);
 }
 export function renderComposerQueueBar(agent) {
   const bar = document.getElementById('composer-queue-bar');

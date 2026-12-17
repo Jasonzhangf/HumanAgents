@@ -50,6 +50,7 @@ import { renderEventCardHtml, renderNavBreadcrumbBar } from './task-header.js';
 import {
   captureWaitingInputFocus,
   restoreWaitingInputFocus,
+  renderComposerContextIndicator,
   renderComposerQueueBar,
   renderComposerTargetRef,
 } from './composer-bar.js';
@@ -1106,5 +1107,6 @@ export function renderChat(agent, { chatFeedEl, activeTasksEl }) {
   }
   if (activeTasksEl) activeTasksEl.innerHTML = '';
   renderComposerQueueBar(agent);
+  renderComposerContextIndicator(agent);
   renderComposerTargetRef();
 }

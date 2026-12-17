@@ -28,6 +28,7 @@ import { computeStatusSnapshot, selectAgentStatus } from './operators/status-sel
 import {
   refreshFocusedTaskJournalStream,
   renderChat,
+  renderComposerContextIndicator,
   renderTaskPills,
   syncProjectCenterTabBar,
   syncProviderSelector,
@@ -227,6 +228,7 @@ runtimeSync = createRuntimeSyncController({
   els,
   appRenderer,
   syncProviderSelector,
+  renderComposerContextIndicator,
   renderChat: (agent) => renderChat(agent, { chatFeedEl: els.chatFeedEl, activeTasksEl: els.activeTasksEl }),
   refreshLiveJournal: refreshFocusedTaskJournalStream,
   syncStartupGateModal,

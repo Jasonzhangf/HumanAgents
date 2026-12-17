@@ -278,6 +278,112 @@ fn is_closed_ticket_json(v: &Value) -> bool {
     )
 }
 
+struct ComputedAgentContextBudget {
+    context_budget: Value,
+    proj: ha_runtime::AgentDebugContextProjection,
+    ws_bd: Option<ha_operators::context_op::WorkspaceInstructionsBreakdown>,
+    tools: Vec<Value>,
+    tools_tokens: usize,
+    history: String,
+    used_tokens: usize,
+}
+
+fn select_latest_own_task_for_context(
+    rt: &ha_runtime::KernelRuntime,
+    key: &str,
+) -> Option<ha_runtime::ProjectedTask> {
+    let tasks = rt
+        .list_tasks_for_agent_sliced(Some(key), false, Some(8), Some(16))
+        .0;
+    let own: Vec<&ha_runtime::ProjectedTask> = tasks
+        .iter()
+        .filter(|t| {
+            t.snapshot.agent_key.as_deref() == Some(key)
+                || t.snapshot.current_owner.as_deref() == Some(key)
+        })
+        .collect();
+    own.iter()
+        .copied()
+        .find(|t| {
+            !t.snapshot.status.is_terminal()
+                && t.snapshot.stage != Some(ha_types::TaskStage::Closed)
+        })
+        .or_else(|| own.first().copied())
+        .or_else(|| tasks.first())
+        .cloned()
+}
+
+fn compute_agent_context_budget(
+    rt: &ha_runtime::KernelRuntime,
+    key: &str,
+    latest: Option<&ha_runtime::ProjectedTask>,
+    has_req_override: bool,
+    requested_usage: Option<usize>,
+    include_workspace_breakdown: bool,
+) -> ComputedAgentContextBudget {
+    use ha_operators::context_op::budget::{estimate, tool_tokens, usage_observation};
+    let proj = rt.gateway_debug_context_projection(key, latest);
+    let tools_tokens = tool_tokens(&proj.tools);
+    let tools: Vec<Value> = proj
+        .tools
+        .iter()
+        .map(|t| json!({ "name": t.name, "description": t.description }))
+        .collect();
+    let sys_tokens = estimate(&proj.system_prompt);
+    let role_tokens = estimate(&proj.role_prompt);
+    let history = latest
+        .filter(|t| !t.snapshot.checkpoints.is_empty())
+        .map(|t| rt.build_task_checkpoints_context(&t.snapshot))
+        .unwrap_or_default();
+    let ckpt_tokens = estimate(&history);
+    let matching_ledger_usage = latest
+        .filter(|_| !has_req_override)
+        .and_then(|t| rt.latest_task_usage_input_tokens(&t.snapshot.task_id, key))
+        .map(|v| v as usize);
+    let (usage_source, observed) =
+        usage_observation(has_req_override, requested_usage, matching_ledger_usage);
+    let live_turn_tokens = observed.unwrap_or(0);
+    let ws_bd = include_workspace_breakdown
+        .then(|| rt.inspect_workspace_instructions(proj.effective_cwd.as_deref()));
+    let (agents_md_tokens, skills_tokens) = ws_bd
+        .as_ref()
+        .map(|b| (b.agents_md_tokens, b.skills_tokens))
+        .unwrap_or((0, 0));
+    let window_tokens = rt.context_window_tokens().max(1);
+    // The rendered system prompt already includes role and workspace instructions.
+    let estimate_tokens = sys_tokens
+        + tools_tokens
+        + ckpt_tokens
+        + latest.map_or(0, |t| estimate(&t.snapshot.directive));
+    let used_tokens = observed.unwrap_or(estimate_tokens);
+    let used_percent = ((used_tokens as f64 / window_tokens as f64) * 1000.0).round() / 10.0;
+    let context_budget = json!({
+        "taskId": latest.map(|t| t.snapshot.task_id.as_str()),
+        "windowTokens": window_tokens,
+        "usedTokens": used_tokens,
+        "usedPercent": used_percent,
+        "systemPromptTokens": sys_tokens,
+        "rolePromptTokens": role_tokens,
+        "agentsMdTokens": agents_md_tokens,
+        "skillsTokens": skills_tokens,
+        "toolsTokens": tools_tokens,
+        "checkpointsTotalTokens": ckpt_tokens,
+        "liveTurnTokens": live_turn_tokens,
+        "usageSource": usage_source,
+        "isEstimated": live_turn_tokens == 0,
+        "estimatedTokens": estimate_tokens,
+    });
+    ComputedAgentContextBudget {
+        context_budget,
+        proj,
+        ws_bd,
+        tools,
+        tools_tokens,
+        history,
+        used_tokens,
+    }
+}
+
 pub async fn get_agent_state(
     State(st): State<AppState>,
     AxumPath(key): AxumPath<String>,
@@ -367,6 +473,11 @@ pub async fn get_agent_state(
         } else {
             Vec::new()
         };
+        let context_budget = {
+            let own_latest = select_latest_own_task_for_context(&rt, &key);
+            compute_agent_context_budget(&rt, &key, own_latest.as_ref(), false, None, false)
+                .context_budget
+        };
 
         json!({
             "ok": true,
@@ -389,6 +500,7 @@ pub async fn get_agent_state(
             "hasMoreCompleted": has_more_completed,
             "tasksVersion": rt.tasks_version(),
             "approvals": approvals,
+            "contextBudget": context_budget,
         })
     })
     .await
@@ -418,17 +530,6 @@ pub async fn get_agent_debug_context(
     } else {
         tasks.first().cloned()
     };
-    let proj = st
-        .runtime
-        .gateway_debug_context_projection(&key, latest.as_ref());
-    let role_prompt = proj.role_prompt;
-    let system_prompt = proj.system_prompt;
-    use ha_operators::context_op::budget::{estimate, tool_tokens, usage_observation};
-    let tools_tokens = tool_tokens(&proj.tools);
-    let tools: Vec<Value> = proj.tools
-        .into_iter()
-        .map(|t| json!({ "name": t.name, "description": t.description }))
-        .collect();
     let ckpts = latest
         .as_ref()
         .map(|t| t.snapshot.checkpoints.clone())
@@ -475,11 +576,6 @@ pub async fn get_agent_debug_context(
         .and_then(|idx| idx.checked_sub(1))
         .and_then(|idx| filtered_reqs_raw.get(idx))
         .map(|entry| compact_debug_request(entry, false));
-    let sys_tokens = estimate(&system_prompt);
-    let role_tokens = estimate(&role_prompt);
-    let history = latest.as_ref().filter(|t| !t.snapshot.checkpoints.is_empty())
-        .map(|t| st.runtime.build_task_checkpoints_context(&t.snapshot)).unwrap_or_default();
-    let ckpt_tokens = estimate(&history);
     let requested_usage = active_idx_opt
         .and_then(|idx| filtered_reqs_raw.get(idx))
         .and_then(|r| r.data.get("response"))
@@ -487,11 +583,20 @@ pub async fn get_agent_debug_context(
         .and_then(|u| u.get("inputTokens"))
         .and_then(|v| v.as_u64())
         .map(|v| v as usize);
-    let matching_ledger_usage = selected_task_id.filter(|_| q.req_index.is_none())
-        .and_then(|tid| st.runtime.latest_task_usage_input_tokens(tid, &key))
-        .map(|v| v as usize);
-    let (usage_source, observed) = usage_observation(q.req_index.is_some(), requested_usage, matching_ledger_usage);
-    let live_turn_tokens = observed.unwrap_or(0);
+    let computed = compute_agent_context_budget(
+        &st.runtime,
+        &key,
+        latest.as_ref(),
+        q.req_index.is_some(),
+        requested_usage,
+        true,
+    );
+    let role_prompt = computed.proj.role_prompt;
+    let system_prompt = computed.proj.system_prompt;
+    let tools = computed.tools;
+    let tools_tokens = computed.tools_tokens;
+    let history = computed.history;
+    let ws_bd = computed.ws_bd.expect("workspace breakdown requested");
     let recent_reqs: Vec<Value> = [prev_request.clone(), active_request.clone()]
         .into_iter()
         .flatten()
@@ -506,19 +611,11 @@ pub async fn get_agent_debug_context(
         .into_iter()
         .rev()
         .collect();
-    let eff_cwd = proj.effective_cwd;
-    let ws_bd = st.runtime.inspect_workspace_instructions(eff_cwd.as_deref());
-    let window_tokens = st.runtime.context_window_tokens().max(1);
-    // The rendered system prompt already includes role and workspace instructions.
-    let estimate_tokens = sys_tokens + tools_tokens + ckpt_tokens
-        + latest.as_ref().map_or(0, |t| estimate(&t.snapshot.directive));
-    let used_tokens = observed.unwrap_or(estimate_tokens);
-    let used_percent = ((used_tokens as f64 / window_tokens as f64) * 1000.0).round() / 10.0;
 
     let task_layers = json!([
         { "order": 1, "layer": "系统骨架提示词", "role": "system", "bytes": system_prompt.len(), "summary": "HumanAgent Rust Skeleton+Operators+Config", "content": system_prompt },
         { "order": 2, "layer": "角色提示词与规则", "role": "system", "bytes": role_prompt.len(), "summary": format!("agent={key}"), "content": role_prompt },
-        { "order": 3, "layer": "工具与能力清单", "role": "tools", "bytes": tools.len() * 64, "summary": format!("{} tools", tools.len()), "content": tools.iter().filter_map(|t| t["name"].as_str()).collect::<Vec<_>>().join(", ") },
+        { "order": 3, "layer": "工具与能力清单", "role": "tools", "bytes": tools_tokens * 4, "summary": format!("{} tools", tools.len()), "content": tools.iter().filter_map(|t| t["name"].as_str()).collect::<Vec<_>>().join(", ") },
         { "order": 4, "layer": "已提交 Checkpoints", "role": "checkpoints", "bytes": history.len(), "summary": format!("{ckpt_count} checkpoints"), "content": format!("Committed checkpoints: {ckpt_count}") },
         { "order": 5, "layer": "当前活动轮次", "role": "live", "bytes": 64, "summary": latest.as_ref().map(|t| t.snapshot.title.clone()).unwrap_or_else(|| "空闲".into()), "content": latest.as_ref().map(|t| t.snapshot.directive.clone()).unwrap_or_default() },
     ]);
@@ -539,21 +636,7 @@ pub async fn get_agent_debug_context(
                 "skills": ws_bd.skills,
                 "tools": tools,
             },
-            "contextBudget": {
-                "windowTokens": window_tokens,
-                "usedTokens": used_tokens,
-                "usedPercent": used_percent,
-                "systemPromptTokens": sys_tokens,
-                "rolePromptTokens": role_tokens,
-                "agentsMdTokens": ws_bd.agents_md_tokens,
-                "skillsTokens": ws_bd.skills_tokens,
-                "toolsTokens": tools_tokens,
-                "checkpointsTotalTokens": ckpt_tokens,
-                "liveTurnTokens": live_turn_tokens,
-                "usageSource": usage_source,
-                "isEstimated": live_turn_tokens == 0,
-                "estimatedTokens": estimate_tokens,
-            },
+            "contextBudget": computed.context_budget,
             "checkpoints": compact_ckpts,
             "failedAttempts": latest.as_ref().map(|t| t.snapshot.failed_attempts.clone()).unwrap_or_default(),
             "liveTurn": [],
@@ -654,12 +737,28 @@ pub async fn get_chat_history(
         let latest_seq = folded.latest_seq;
         let first_seq = folded.first_seq;
         let latest_rollback_seq = folded.latest_rollback_seq;
+        let context_budget = if q.before_seq.is_none() {
+            q.agent_key
+                .as_deref()
+                .map(str::trim)
+                .filter(|k| !k.is_empty())
+                .map(|ak| {
+                    let own_latest = select_latest_own_task_for_context(&rt, ak);
+                    compute_agent_context_budget(&rt, ak, own_latest.as_ref(), false, None, false)
+                })
+        } else {
+            None
+        };
         let mut hasher = DefaultHasher::new();
         q.agent_key.hash(&mut hasher);
         q.before_seq.hash(&mut hasher);
         limit.hash(&mut hasher);
         folded.entries_fingerprint_hash.hash(&mut hasher);
         hash_tasks_fingerprint(&raw_tasks, &mut hasher);
+        if let Some(ref cb) = context_budget {
+            cb.used_tokens.hash(&mut hasher);
+            rt.context_window_tokens().hash(&mut hasher);
+        }
         let etag = format!("\"chat-{:016x}\"", hasher.finish());
         if etag_matches(&headers_clone, &etag) {
             return (None, etag);
@@ -725,7 +824,7 @@ pub async fn get_chat_history(
             })
             .collect();
         (
-            Some((incremental, latest_seq, oldest_seq, has_more_before, folded.total_effective_len, timeline_cutoff_ts, messages, tasks)),
+            Some((incremental, latest_seq, oldest_seq, has_more_before, folded.total_effective_len, timeline_cutoff_ts, messages, tasks, context_budget.map(|cb| cb.context_budget))),
             etag,
         )
     })
@@ -733,7 +832,7 @@ pub async fn get_chat_history(
     let Ok((maybe_payload, etag)) = res else {
         return Json(json!({ "ok": false, "error": "chat history worker failed" })).into_response();
     };
-    let Some((incremental, latest_seq, oldest_seq, has_more_before, total_messages, timeline_cutoff_ts, messages, tasks)) = maybe_payload else {
+    let Some((incremental, latest_seq, oldest_seq, has_more_before, total_messages, timeline_cutoff_ts, messages, tasks, context_budget)) = maybe_payload else {
         return not_modified_with_etag(&etag);
     };
     json_with_etag(
@@ -746,6 +845,7 @@ pub async fn get_chat_history(
             "sessionBoundaryTs": timeline_cutoff_ts,
             "messages": messages,
             "tasks": tasks,
+            "contextBudget": context_budget,
         }),
         &etag,
     )
@@ -954,6 +1054,17 @@ mod tests {
             "incremental must be disabled when chat_has_rollback_after(since) is true"
         );
         assert_eq!(body_after["messages"].as_array().unwrap().len(), 2);
+        let budget = &body_after["contextBudget"];
+        assert!(
+            budget["windowTokens"].as_u64().unwrap_or(0) > 0,
+            "chat history must include non-zero windowTokens in contextBudget: {body_after}"
+        );
+        assert!(
+            budget["usedTokens"].as_u64().unwrap_or(0) > 0,
+            "chat history must include estimated usedTokens even when agent has no running task: {budget}"
+        );
+        assert!(budget["usedPercent"].as_f64().is_some());
+        assert_eq!(budget["isEstimated"], json!(true));
 
         let _ = std::fs::remove_dir_all(&dir);
     }

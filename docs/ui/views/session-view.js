@@ -7,6 +7,7 @@ export {
   refreshComposerQuotaPill,
   syncProviderSelector,
   renderComposerQueueBar,
+  renderComposerContextIndicator,
   captureWaitingInputFocus,
   restoreWaitingInputFocus,
 } from './session/composer-bar.js';

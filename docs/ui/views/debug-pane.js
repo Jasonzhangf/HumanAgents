@@ -23,6 +23,7 @@ import {
 } from '../operators/shell-tool.js';
 import { renderCheckpoint3LayerItem } from '../components/win-tree.js';
 import { formatTaskTrackingBadge } from '../components/status-badge.js';
+import { renderComposerContextIndicator } from './session-view.js';
 import {
   isTaskCreated,
   isTaskLive,
@@ -392,6 +393,13 @@ export async function renderDebugPane(debugPaneEl, _agent, _taskId) {
   } else if (data?.view) {
     const { staticSections, checkpoints, liveTurn, contextBudget } = data.view;
     const budget = contextBudget || null;
+    if (budget && selectedAgentKey) {
+      if (!(state.contextBudgetByAgent instanceof Map)) state.contextBudgetByAgent = new Map();
+      state.contextBudgetByAgent.set(selectedAgentKey, budget);
+      if (selectedAgentKey === state.agentKey) {
+        renderComposerContextIndicator({ key: selectedAgentKey });
+      }
+    }
     const activeReqData = data.activeRequest?.data || null;
     const reqIdLabel = activeReqData?.requestId ? `${activeReqData.requestId}` : (activeReqData ? `#${activeIdx + 1}` : '');
     const reqStruct = activeReqData?.request || null;

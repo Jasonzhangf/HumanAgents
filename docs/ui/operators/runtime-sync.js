@@ -40,6 +40,7 @@ export function createRuntimeSyncController({
   els,
   appRenderer,
   syncProviderSelector,
+  renderComposerContextIndicator,
   refreshLiveJournal,
   syncStartupGateModal,
   openVaultModal,
@@ -127,6 +128,13 @@ export function createRuntimeSyncController({
       });
       if (dirtySet) {
         for (const r of res.dirtyRegions) dirtySet.add(r);
+      }
+    }
+    if (chatRes.contextBudget && typeof chatRes.contextBudget === 'object') {
+      if (!(state.contextBudgetByAgent instanceof Map)) state.contextBudgetByAgent = new Map();
+      state.contextBudgetByAgent.set(agentKey, chatRes.contextBudget);
+      if (agentKey === state.agentKey && typeof renderComposerContextIndicator === 'function') {
+        renderComposerContextIndicator({ key: agentKey });
       }
     }
   }
