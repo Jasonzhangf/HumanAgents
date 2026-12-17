@@ -2244,31 +2244,31 @@ pub const TASK_CONCLUSION_CHAT_DEDUPE_TABLE: &[TaskConclusionChatDedupeRule] = &
         action: TaskConclusionChatDedupeAction::SkipDuplicate,
     },
     TaskConclusionChatDedupeRule {
-        same_checkpoint_id: None,
+        same_checkpoint_id: Some(false),
         same_owner_epoch: Some(true),
         same_trimmed_body: None,
         legacy_both_unversioned_same_task_conclusion: None,
         action: TaskConclusionChatDedupeAction::SkipDuplicate,
     },
     TaskConclusionChatDedupeRule {
-        same_checkpoint_id: None,
-        same_owner_epoch: None,
+        same_checkpoint_id: Some(false),
+        same_owner_epoch: Some(false),
         same_trimmed_body: Some(true),
         legacy_both_unversioned_same_task_conclusion: None,
         action: TaskConclusionChatDedupeAction::SkipDuplicate,
     },
     TaskConclusionChatDedupeRule {
-        same_checkpoint_id: None,
-        same_owner_epoch: None,
-        same_trimmed_body: None,
+        same_checkpoint_id: Some(false),
+        same_owner_epoch: Some(false),
+        same_trimmed_body: Some(false),
         legacy_both_unversioned_same_task_conclusion: Some(true),
         action: TaskConclusionChatDedupeAction::SkipDuplicate,
     },
     TaskConclusionChatDedupeRule {
-        same_checkpoint_id: None,
-        same_owner_epoch: None,
-        same_trimmed_body: None,
-        legacy_both_unversioned_same_task_conclusion: None,
+        same_checkpoint_id: Some(false),
+        same_owner_epoch: Some(false),
+        same_trimmed_body: Some(false),
+        legacy_both_unversioned_same_task_conclusion: Some(false),
         action: TaskConclusionChatDedupeAction::Emit,
     },
 ];
@@ -2277,25 +2277,18 @@ pub fn evaluate_task_conclusion_chat_dedupe(
     facts: TaskConclusionChatDedupeFacts,
 ) -> TaskConclusionChatDedupeAction {
     let m = |opt: Option<bool>, actual: bool| opt.is_none_or(|v| v == actual);
-    let matched = appsdk_table_engine::decide(
-        TASK_CONCLUSION_CHAT_DEDUPE_TABLE,
-        appsdk_table_engine::Mode::Ordered,
-        |r| {
-            m(r.same_checkpoint_id, facts.same_checkpoint_id)
-                && m(r.same_owner_epoch, facts.same_owner_epoch)
-                && m(r.same_trimmed_body, facts.same_trimmed_body)
-                && m(
-                    r.legacy_both_unversioned_same_task_conclusion,
-                    facts.legacy_both_unversioned_same_task_conclusion,
-                )
-        },
-        |r| Ok(r.action),
-    )
-    .expect("complete task conclusion chat dedupe table");
-    matched
-        .into_iter()
-        .next()
-        .expect("catch-all rule in TASK_CONCLUSION_CHAT_DEDUPE_TABLE")
+    appsdk_table_engine::find_rule(TASK_CONCLUSION_CHAT_DEDUPE_TABLE, |r| {
+        m(r.same_checkpoint_id, facts.same_checkpoint_id)
+            && m(r.same_owner_epoch, facts.same_owner_epoch)
+            && m(r.same_trimmed_body, facts.same_trimmed_body)
+            && m(
+                r.legacy_both_unversioned_same_task_conclusion,
+                facts.legacy_both_unversioned_same_task_conclusion,
+            )
+    })
+    .expect("TASK_CONCLUSION_CHAT_DEDUPE_TABLE rules must be disjoint")
+    .expect("TASK_CONCLUSION_CHAT_DEDUPE_TABLE must be exhaustive")
+    .action
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
@@ -2352,20 +2345,13 @@ pub const REVIEW_WAKEUP_COMMIT_POLICY_TABLE: &[ReviewWakeupCommitPolicyRule] = &
 pub fn evaluate_review_wakeup_commit_policy(
     facts: ReviewWakeupCommitFacts,
 ) -> ReviewWakeupCommitDecision {
-    let matched = appsdk_table_engine::decide(
-        REVIEW_WAKEUP_COMMIT_POLICY_TABLE,
-        appsdk_table_engine::Mode::Ordered,
-        |r| {
-            r.delivery_succeeded == facts.delivery_succeeded
-                && r.route_action.is_none_or(|a| a == facts.route_action)
-        },
-        |r| Ok(r.decision),
-    )
-    .expect("complete review wakeup commit policy table");
-    matched
-        .into_iter()
-        .next()
-        .expect("catch-all rule in REVIEW_WAKEUP_COMMIT_POLICY_TABLE")
+    appsdk_table_engine::find_rule(REVIEW_WAKEUP_COMMIT_POLICY_TABLE, |r| {
+        r.delivery_succeeded == facts.delivery_succeeded
+            && r.route_action.is_none_or(|a| a == facts.route_action)
+    })
+    .expect("REVIEW_WAKEUP_COMMIT_POLICY_TABLE rules must be disjoint")
+    .expect("REVIEW_WAKEUP_COMMIT_POLICY_TABLE must be exhaustive")
+    .decision
 }
 
 #[cfg(test)]

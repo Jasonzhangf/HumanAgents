@@ -6,7 +6,7 @@
 use super::EnabledOp;
 use ha_types::{TaskStage, TaskStatus};
 use serde::{Deserialize, Serialize};
-use ha_types::table_select::{matching, ordered, select};
+use ha_types::table_select::matching;
 
 pub const ZOMBIE_COORD_MAX_WAKES: u32 = 2;
 pub const ANOMALY_WAVE_FRESHNESS_SECS: i64 = 86_400;
@@ -70,7 +70,7 @@ const STALL_WATCHDOG_TABLE: &[StallWatchdogRule] = &[
     },
     StallWatchdogRule {
         fact: StallWatchdogThreshold::Reached,
-        retry_backoff_pending: None,
+        retry_backoff_pending: Some(false),
         restart_already_recorded: Some(true),
         state: StallWatchdogState::Stalled,
         op: StallWatchdogOp::Noop,
@@ -89,7 +89,7 @@ fn select_stall_watchdog_rule(
     retry_backoff_pending: bool,
     restart_already_recorded: bool,
 ) -> Option<&'static StallWatchdogRule> {
-    ordered(STALL_WATCHDOG_TABLE, |rule| {
+    appsdk_table_engine::find_rule(STALL_WATCHDOG_TABLE, |rule| {
         let threshold_matches = match rule.fact {
             StallWatchdogThreshold::Below => {
                 i128::from(facts.idle_secs) < i128::from(facts.threshold_secs)
@@ -101,11 +101,12 @@ fn select_stall_watchdog_rule(
         threshold_matches
             && rule
                 .retry_backoff_pending
-                .map_or(true, |expected| expected == retry_backoff_pending)
+                .is_none_or(|expected| expected == retry_backoff_pending)
             && rule
                 .restart_already_recorded
-                .map_or(true, |expected| expected == restart_already_recorded)
+                .is_none_or(|expected| expected == restart_already_recorded)
     })
+    .expect("STALL_WATCHDOG_TABLE rules must be disjoint")
 }
 
 fn stall_watchdog_deny_reason(state: StallWatchdogState, op: StallWatchdogOp) -> &'static str {
@@ -206,9 +207,10 @@ pub fn evaluate_stall_candidate_eligibility(
             && rule.callchain_stalled_leaf_is_self
                 .map_or(true, |v| v == facts.callchain_stalled_leaf_is_self)
     };
-    select(STALL_CANDIDATE_ELIGIBILITY_TABLE, matches_facts)
-        .map(|rule| rule.disposition)
-        .unwrap_or(StallCandidateDisposition::EvaluateLeafStall)
+    appsdk_table_engine::find_rule(STALL_CANDIDATE_ELIGIBILITY_TABLE, matches_facts)
+        .expect("STALL_CANDIDATE_ELIGIBILITY_TABLE rules must be disjoint")
+        .expect("STALL_CANDIDATE_ELIGIBILITY_TABLE must be exhaustive")
+        .disposition
 }
 
 pub fn evaluate_stall_watchdog_step(
@@ -247,9 +249,10 @@ pub const STALL_PROGRESS_EVENT_TABLE: &[StallProgressEventRule] = &[
 ];
 
 pub fn is_stall_progress_event(event_kind: &str, succeeded: Option<bool>) -> bool {
-    select(STALL_PROGRESS_EVENT_TABLE, |rule| {
+    appsdk_table_engine::find_rule(STALL_PROGRESS_EVENT_TABLE, |rule| {
         rule.fact == event_kind && (!rule.requires_success || succeeded == Some(true))
     })
+    .expect("STALL_PROGRESS_EVENT_TABLE rules must be disjoint")
     .is_some()
 }
 
@@ -431,9 +434,12 @@ fn zombie_coord_deny_reason(state: ZombieCoordState, op: ZombieCoordOp) -> &'sta
 }
 
 pub fn classify_zombie_coord_state(facts: &ZombieCoordFacts) -> ZombieCoordState {
-    select(ZOMBIE_COORD_TABLE, |rule| zombie_coord_rule_matches(rule, facts))
-        .map(|rule| rule.state)
-        .unwrap_or(ZombieCoordState::FreshOrHumanWait)
+    appsdk_table_engine::find_rule(ZOMBIE_COORD_TABLE, |rule| {
+        zombie_coord_rule_matches(rule, facts)
+    })
+    .expect("ZOMBIE_COORD_TABLE rules must be disjoint")
+    .expect("ZOMBIE_COORD_TABLE must be exhaustive")
+    .state
 }
 
 pub fn enabled_zombie_coord_ops(state: ZombieCoordState) -> Vec<EnabledOp<ZombieCoordOp>> {
@@ -457,13 +463,12 @@ pub fn enabled_zombie_coord_ops(state: ZombieCoordState) -> Vec<EnabledOp<Zombie
 pub fn evaluate_zombie_coord_step(
     facts: &ZombieCoordFacts,
 ) -> (ZombieCoordState, ZombieCoordOp, ZombieCoordState) {
-    select(ZOMBIE_COORD_TABLE, |rule| zombie_coord_rule_matches(rule, facts))
-        .map(|rule| (rule.state, rule.op, rule.next))
-        .unwrap_or((
-            ZombieCoordState::FreshOrHumanWait,
-            ZombieCoordOp::Noop,
-            ZombieCoordState::FreshOrHumanWait,
-        ))
+    let rule = appsdk_table_engine::find_rule(ZOMBIE_COORD_TABLE, |rule| {
+        zombie_coord_rule_matches(rule, facts)
+    })
+    .expect("ZOMBIE_COORD_TABLE rules must be disjoint")
+    .expect("ZOMBIE_COORD_TABLE must be exhaustive");
+    (rule.state, rule.op, rule.next)
 }
 
 // ---------------------------------------------------------------------------
@@ -583,34 +588,24 @@ pub const ZOMBIE_NON_BLOCKED_RECOVERY_TABLE: &[ZombieNonBlockedRule] = &[
         in_queue: Some(false),
         action: ZombieNonBlockedAction::ReEnqueueDroppedQueuedTask,
     },
-    // Default -> Skip.
-    ZombieNonBlockedRule {
-        is_ready_for_review: None,
-        is_queued: None,
-        has_live_children: None,
-        already_deduped: None,
-        has_alive_parent: None,
-        has_failed_deps: None,
-        in_queue: None,
-        action: ZombieNonBlockedAction::Skip,
-    },
 ];
 
 pub fn evaluate_zombie_non_blocked_recovery(
     facts: ZombieNonBlockedFacts,
 ) -> ZombieNonBlockedAction {
-    let m = |opt: Option<bool>, actual: bool| opt.map_or(true, |v| v == actual);
-    ordered(ZOMBIE_NON_BLOCKED_RECOVERY_TABLE, |r| {
-            m(r.is_ready_for_review, facts.is_ready_for_review)
-                && m(r.is_queued, facts.is_queued)
-                && m(r.has_live_children, facts.has_live_children)
-                && m(r.already_deduped, facts.already_deduped)
-                && m(r.has_alive_parent, facts.has_alive_parent)
-                && m(r.has_failed_deps, facts.has_failed_deps)
-                && m(r.in_queue, facts.in_queue)
-        })
-        .map(|r| r.action)
-        .unwrap_or(ZombieNonBlockedAction::Skip)
+    let m = |opt: Option<bool>, actual: bool| opt.is_none_or(|v| v == actual);
+    appsdk_table_engine::find_rule(ZOMBIE_NON_BLOCKED_RECOVERY_TABLE, |r| {
+        m(r.is_ready_for_review, facts.is_ready_for_review)
+            && m(r.is_queued, facts.is_queued)
+            && m(r.has_live_children, facts.has_live_children)
+            && m(r.already_deduped, facts.already_deduped)
+            && m(r.has_alive_parent, facts.has_alive_parent)
+            && m(r.has_failed_deps, facts.has_failed_deps)
+            && m(r.in_queue, facts.in_queue)
+    })
+    .expect("ZOMBIE_NON_BLOCKED_RECOVERY_TABLE rules must be disjoint")
+    .map(|r| r.action)
+    .unwrap_or(ZombieNonBlockedAction::Skip)
 }
 
 // ---------------------------------------------------------------------------
@@ -667,29 +662,21 @@ pub const ORPHAN_LIVE_POOL_ANOMALY_TABLE: &[OrphanLivePoolRule] = &[
         has_distinct_creator: Some(false),
         action: OrphanLivePoolAction::NotifyHolderOnly,
     },
-    OrphanLivePoolRule {
-        archived: None,
-        is_stage_closed: None,
-        is_orphan_live_candidate: None,
-        in_active_or_queue: None,
-        already_notified: None,
-        has_distinct_creator: None,
-        action: OrphanLivePoolAction::Skip,
-    },
 ];
 
 pub fn evaluate_orphan_live_pool_anomaly(facts: OrphanLivePoolFacts) -> OrphanLivePoolAction {
-    let m = |opt: Option<bool>, actual: bool| opt.map_or(true, |v| v == actual);
-    ordered(ORPHAN_LIVE_POOL_ANOMALY_TABLE, |r| {
-            m(r.archived, facts.archived)
-                && m(r.is_stage_closed, facts.is_stage_closed)
-                && m(r.is_orphan_live_candidate, facts.is_orphan_live_candidate)
-                && m(r.in_active_or_queue, facts.in_active_or_queue)
-                && m(r.already_notified, facts.already_notified)
-                && m(r.has_distinct_creator, facts.has_distinct_creator)
-        })
-        .map(|r| r.action)
-        .unwrap_or(OrphanLivePoolAction::Skip)
+    let m = |opt: Option<bool>, actual: bool| opt.is_none_or(|v| v == actual);
+    appsdk_table_engine::find_rule(ORPHAN_LIVE_POOL_ANOMALY_TABLE, |r| {
+        m(r.archived, facts.archived)
+            && m(r.is_stage_closed, facts.is_stage_closed)
+            && m(r.is_orphan_live_candidate, facts.is_orphan_live_candidate)
+            && m(r.in_active_or_queue, facts.in_active_or_queue)
+            && m(r.already_notified, facts.already_notified)
+            && m(r.has_distinct_creator, facts.has_distinct_creator)
+    })
+    .expect("ORPHAN_LIVE_POOL_ANOMALY_TABLE rules must be disjoint")
+    .map(|r| r.action)
+    .unwrap_or(OrphanLivePoolAction::Skip)
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
@@ -726,25 +713,19 @@ pub const ABNORMAL_CHILD_ALERT_TABLE: &[AbnormalChildAlertRule] = &[
         already_notified: Some(false),
         action: AbnormalChildAlertAction::AlertParentImmediate,
     },
-    AbnormalChildAlertRule {
-        child_archived: None,
-        is_abnormal_child_status: None,
-        has_open_parent: None,
-        already_notified: None,
-        action: AbnormalChildAlertAction::Skip,
-    },
 ];
 
 pub fn evaluate_abnormal_child_alert(facts: AbnormalChildAlertFacts) -> AbnormalChildAlertAction {
-    let m = |opt: Option<bool>, actual: bool| opt.map_or(true, |v| v == actual);
-    ordered(ABNORMAL_CHILD_ALERT_TABLE, |r| {
-            m(r.child_archived, facts.child_archived)
-                && m(r.is_abnormal_child_status, facts.is_abnormal_child_status)
-                && m(r.has_open_parent, facts.has_open_parent)
-                && m(r.already_notified, facts.already_notified)
-        })
-        .map(|r| r.action)
-        .unwrap_or(AbnormalChildAlertAction::Skip)
+    let m = |opt: Option<bool>, actual: bool| opt.is_none_or(|v| v == actual);
+    appsdk_table_engine::find_rule(ABNORMAL_CHILD_ALERT_TABLE, |r| {
+        m(r.child_archived, facts.child_archived)
+            && m(r.is_abnormal_child_status, facts.is_abnormal_child_status)
+            && m(r.has_open_parent, facts.has_open_parent)
+            && m(r.already_notified, facts.already_notified)
+    })
+    .expect("ABNORMAL_CHILD_ALERT_TABLE rules must be disjoint")
+    .map(|r| r.action)
+    .unwrap_or(AbnormalChildAlertAction::Skip)
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
@@ -801,16 +782,6 @@ pub const CHILD_WAVE_SETTLEMENT_TABLE: &[ChildWaveSettlementRule] = &[
         parent_in_queue: Some(false),
         action: ChildWaveSettlementAction::WakeAndEnqueueParent,
     },
-    ChildWaveSettlementRule {
-        parent_eligible: None,
-        all_children_settled: None,
-        within_freshness_window: None,
-        has_newly_settled_children: None,
-        wave_already_woken: None,
-        parent_in_active: None,
-        parent_in_queue: None,
-        action: ChildWaveSettlementAction::Skip,
-    },
 ];
 
 pub fn is_parent_eligible_for_child_wave_wakeup(
@@ -841,21 +812,22 @@ pub fn is_child_status_settled_for_wave(status: TaskStatus) -> bool {
 pub fn evaluate_child_wave_settlement(
     facts: ChildWaveSettlementFacts,
 ) -> ChildWaveSettlementAction {
-    let m = |opt: Option<bool>, actual: bool| opt.map_or(true, |v| v == actual);
-    ordered(CHILD_WAVE_SETTLEMENT_TABLE, |r| {
-            m(r.parent_eligible, facts.parent_eligible)
-                && m(r.all_children_settled, facts.all_children_settled)
-                && m(r.within_freshness_window, facts.within_freshness_window)
-                && m(
-                    r.has_newly_settled_children,
-                    facts.has_newly_settled_children,
-                )
-                && m(r.wave_already_woken, facts.wave_already_woken)
-                && m(r.parent_in_active, facts.parent_in_active)
-                && m(r.parent_in_queue, facts.parent_in_queue)
-        })
-        .map(|r| r.action)
-        .unwrap_or(ChildWaveSettlementAction::Skip)
+    let m = |opt: Option<bool>, actual: bool| opt.is_none_or(|v| v == actual);
+    appsdk_table_engine::find_rule(CHILD_WAVE_SETTLEMENT_TABLE, |r| {
+        m(r.parent_eligible, facts.parent_eligible)
+            && m(r.all_children_settled, facts.all_children_settled)
+            && m(r.within_freshness_window, facts.within_freshness_window)
+            && m(
+                r.has_newly_settled_children,
+                facts.has_newly_settled_children,
+            )
+            && m(r.wave_already_woken, facts.wave_already_woken)
+            && m(r.parent_in_active, facts.parent_in_active)
+            && m(r.parent_in_queue, facts.parent_in_queue)
+    })
+    .expect("CHILD_WAVE_SETTLEMENT_TABLE rules must be disjoint")
+    .map(|r| r.action)
+    .unwrap_or(ChildWaveSettlementAction::Skip)
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
@@ -891,21 +863,21 @@ pub const CHILD_WAVE_CONTINUATION_ITEM_TABLE: &[ChildWaveContinuationItemRule] =
         action: ChildWaveContinuationItemAction::SkipNeverExecutedDead,
     },
     ChildWaveContinuationItemRule {
-        is_zero_turn_dead: None,
+        is_zero_turn_dead: Some(false),
         already_reported_in_prev_wave: Some(true),
         delivery_consumed_by_parent: None,
         action: ChildWaveContinuationItemAction::SkipAlreadyReported,
     },
     ChildWaveContinuationItemRule {
-        is_zero_turn_dead: None,
-        already_reported_in_prev_wave: None,
+        is_zero_turn_dead: Some(false),
+        already_reported_in_prev_wave: Some(false),
         delivery_consumed_by_parent: Some(true),
         action: ChildWaveContinuationItemAction::SkipAlreadyReported,
     },
     ChildWaveContinuationItemRule {
-        is_zero_turn_dead: None,
-        already_reported_in_prev_wave: None,
-        delivery_consumed_by_parent: None,
+        is_zero_turn_dead: Some(false),
+        already_reported_in_prev_wave: Some(false),
+        delivery_consumed_by_parent: Some(false),
         action: ChildWaveContinuationItemAction::Include,
     },
 ];
@@ -913,8 +885,8 @@ pub const CHILD_WAVE_CONTINUATION_ITEM_TABLE: &[ChildWaveContinuationItemRule] =
 pub fn evaluate_child_wave_continuation_item(
     facts: ChildWaveContinuationItemFacts,
 ) -> ChildWaveContinuationItemAction {
-    let m = |opt: Option<bool>, actual: bool| opt.map_or(true, |v| v == actual);
-    ordered(CHILD_WAVE_CONTINUATION_ITEM_TABLE, |r| {
+    let m = |opt: Option<bool>, actual: bool| opt.is_none_or(|v| v == actual);
+    appsdk_table_engine::find_rule(CHILD_WAVE_CONTINUATION_ITEM_TABLE, |r| {
         m(r.is_zero_turn_dead, facts.is_zero_turn_dead)
             && m(
                 r.already_reported_in_prev_wave,
@@ -925,8 +897,9 @@ pub fn evaluate_child_wave_continuation_item(
                 facts.delivery_consumed_by_parent,
             )
     })
-    .map(|r| r.action)
-    .unwrap_or(ChildWaveContinuationItemAction::Include)
+    .expect("CHILD_WAVE_CONTINUATION_ITEM_TABLE rules must be disjoint")
+    .expect("CHILD_WAVE_CONTINUATION_ITEM_TABLE must be exhaustive")
+    .action
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
@@ -975,44 +948,35 @@ pub const WATCHDOG_ORPHAN_CHILD_PRUNE_TABLE: &[WatchdogOrphanChildPruneRule] = &
         parent_missing_or_archived: Some(true),
         parent_is_terminal_or_closed: None,
         child_is_unsettled_execution: None,
-        child_is_zero_turn_prespawned_dead: None,
+        child_is_zero_turn_prespawned_dead: Some(false),
         is_stale_past_grace: None,
         action: WatchdogOrphanChildPruneAction::PruneOrphanChild,
     },
     WatchdogOrphanChildPruneRule {
         is_child_task: Some(true),
-        parent_missing_or_archived: None,
+        parent_missing_or_archived: Some(false),
         parent_is_terminal_or_closed: Some(true),
         child_is_unsettled_execution: Some(true),
-        child_is_zero_turn_prespawned_dead: None,
+        child_is_zero_turn_prespawned_dead: Some(false),
         is_stale_past_grace: Some(true),
         action: WatchdogOrphanChildPruneAction::PruneOrphanChild,
     },
     WatchdogOrphanChildPruneRule {
         is_child_task: Some(true),
-        parent_missing_or_archived: None,
+        parent_missing_or_archived: Some(false),
         parent_is_terminal_or_closed: Some(true),
         child_is_unsettled_execution: Some(true),
-        child_is_zero_turn_prespawned_dead: None,
+        child_is_zero_turn_prespawned_dead: Some(false),
         is_stale_past_grace: Some(false),
         action: WatchdogOrphanChildPruneAction::SuppressOrphanAlerts,
-    },
-    WatchdogOrphanChildPruneRule {
-        is_child_task: None,
-        parent_missing_or_archived: None,
-        parent_is_terminal_or_closed: None,
-        child_is_unsettled_execution: None,
-        child_is_zero_turn_prespawned_dead: None,
-        is_stale_past_grace: None,
-        action: WatchdogOrphanChildPruneAction::Keep,
     },
 ];
 
 pub fn evaluate_watchdog_orphan_child_prune(
     facts: WatchdogOrphanChildPruneFacts,
 ) -> WatchdogOrphanChildPruneAction {
-    let m = |opt: Option<bool>, actual: bool| opt.map_or(true, |v| v == actual);
-    ordered(WATCHDOG_ORPHAN_CHILD_PRUNE_TABLE, |r| {
+    let m = |opt: Option<bool>, actual: bool| opt.is_none_or(|v| v == actual);
+    appsdk_table_engine::find_rule(WATCHDOG_ORPHAN_CHILD_PRUNE_TABLE, |r| {
         m(r.is_child_task, facts.is_child_task)
             && m(
                 r.parent_missing_or_archived,
@@ -1032,6 +996,7 @@ pub fn evaluate_watchdog_orphan_child_prune(
             )
             && m(r.is_stale_past_grace, facts.is_stale_past_grace)
     })
+    .expect("WATCHDOG_ORPHAN_CHILD_PRUNE_TABLE rules must be disjoint")
     .map(|r| r.action)
     .unwrap_or(WatchdogOrphanChildPruneAction::Keep)
 }
@@ -1090,35 +1055,26 @@ pub const REVIEW_WAKEUP_CANDIDATE_TABLE: &[ReviewWakeupCandidateRule] = &[
         already_woken_for_epoch: Some(false),
         action: ReviewWakeupCandidateAction::HandoffAndWakeFallbackExplicitHub,
     },
-    ReviewWakeupCandidateRule {
-        eligible_orphan_review_status: None,
-        parent_cannot_wake: None,
-        in_active_or_queue: None,
-        owner_is_user_facing: None,
-        is_top_level_empty_owner: None,
-        within_freshness_window: None,
-        already_woken_for_epoch: None,
-        action: ReviewWakeupCandidateAction::Skip,
-    },
 ];
 
 pub fn evaluate_review_wakeup_candidate(
     facts: ReviewWakeupCandidateFacts,
 ) -> ReviewWakeupCandidateAction {
-    let m = |opt: Option<bool>, actual: bool| opt.map_or(true, |v| v == actual);
-    ordered(REVIEW_WAKEUP_CANDIDATE_TABLE, |r| {
-            m(
-                r.eligible_orphan_review_status,
-                facts.eligible_orphan_review_status,
-            ) && m(r.parent_cannot_wake, facts.parent_cannot_wake)
-                && m(r.in_active_or_queue, facts.in_active_or_queue)
-                && m(r.owner_is_user_facing, facts.owner_is_user_facing)
-                && m(r.is_top_level_empty_owner, facts.is_top_level_empty_owner)
-                && m(r.within_freshness_window, facts.within_freshness_window)
-                && m(r.already_woken_for_epoch, facts.already_woken_for_epoch)
-        })
-        .map(|r| r.action)
-        .unwrap_or(ReviewWakeupCandidateAction::Skip)
+    let m = |opt: Option<bool>, actual: bool| opt.is_none_or(|v| v == actual);
+    appsdk_table_engine::find_rule(REVIEW_WAKEUP_CANDIDATE_TABLE, |r| {
+        m(
+            r.eligible_orphan_review_status,
+            facts.eligible_orphan_review_status,
+        ) && m(r.parent_cannot_wake, facts.parent_cannot_wake)
+            && m(r.in_active_or_queue, facts.in_active_or_queue)
+            && m(r.owner_is_user_facing, facts.owner_is_user_facing)
+            && m(r.is_top_level_empty_owner, facts.is_top_level_empty_owner)
+            && m(r.within_freshness_window, facts.within_freshness_window)
+            && m(r.already_woken_for_epoch, facts.already_woken_for_epoch)
+    })
+    .expect("REVIEW_WAKEUP_CANDIDATE_TABLE rules must be disjoint")
+    .map(|r| r.action)
+    .unwrap_or(ReviewWakeupCandidateAction::Skip)
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
@@ -1161,7 +1117,7 @@ pub const REVIEW_WAKEUP_RETRY_POLICY_TABLE: &[ReviewWakeupRetryRule] = &[
         action: ReviewWakeupRetryAction::Skip,
     },
     ReviewWakeupRetryRule {
-        target_owner_is_busy: None,
+        target_owner_is_busy: Some(false),
         target_owner_waits_for_human: Some(true),
         first_attempt_only: None,
         retry_budget_available: None,
@@ -1185,11 +1141,19 @@ pub const REVIEW_WAKEUP_RETRY_POLICY_TABLE: &[ReviewWakeupRetryRule] = &[
         action: ReviewWakeupRetryAction::Deliver,
     },
     ReviewWakeupRetryRule {
-        target_owner_is_busy: None,
-        target_owner_waits_for_human: None,
-        first_attempt_only: None,
-        retry_budget_available: None,
+        target_owner_is_busy: Some(false),
+        target_owner_waits_for_human: Some(false),
+        first_attempt_only: Some(false),
+        retry_budget_available: Some(false),
         cooldown_elapsed: None,
+        action: ReviewWakeupRetryAction::Skip,
+    },
+    ReviewWakeupRetryRule {
+        target_owner_is_busy: Some(false),
+        target_owner_waits_for_human: Some(false),
+        first_attempt_only: Some(false),
+        retry_budget_available: Some(true),
+        cooldown_elapsed: Some(false),
         action: ReviewWakeupRetryAction::Skip,
     },
 ];
@@ -1225,23 +1189,16 @@ pub fn evaluate_review_wakeup_retry_policy(facts: ReviewWakeupRetryFacts) -> Rev
     let first_attempt_only = facts.attempt_count == 0;
     let retry_budget_available = facts.attempt_count < MAX_REVIEW_WAKEUP_ATTEMPTS;
     let m = |opt: Option<bool>, actual: bool| opt.is_none_or(|v| v == actual);
-    let matched = appsdk_table_engine::decide(
-        REVIEW_WAKEUP_RETRY_POLICY_TABLE,
-        appsdk_table_engine::Mode::Ordered,
-        |r| {
-            m(r.target_owner_is_busy, facts.target_owner_is_busy)
-                && m(r.target_owner_waits_for_human, facts.target_owner_waits_for_human)
-                && m(r.first_attempt_only, first_attempt_only)
-                && m(r.retry_budget_available, retry_budget_available)
-                && m(r.cooldown_elapsed, facts.cooldown_elapsed)
-        },
-        |r| Ok(r.action),
-    )
-    .expect("complete review wakeup retry policy table");
-    matched
-        .into_iter()
-        .next()
-        .expect("catch-all rule in REVIEW_WAKEUP_RETRY_POLICY_TABLE")
+    appsdk_table_engine::find_rule(REVIEW_WAKEUP_RETRY_POLICY_TABLE, |r| {
+        m(r.target_owner_is_busy, facts.target_owner_is_busy)
+            && m(r.target_owner_waits_for_human, facts.target_owner_waits_for_human)
+            && m(r.first_attempt_only, first_attempt_only)
+            && m(r.retry_budget_available, retry_budget_available)
+            && m(r.cooldown_elapsed, facts.cooldown_elapsed)
+    })
+    .expect("REVIEW_WAKEUP_RETRY_POLICY_TABLE rules must be disjoint")
+    .expect("REVIEW_WAKEUP_RETRY_POLICY_TABLE must be exhaustive")
+    .action
 }
 
 #[cfg(test)]

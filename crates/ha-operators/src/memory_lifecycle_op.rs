@@ -231,16 +231,17 @@ pub fn decide_memory_scope_and_project(
     let has_lineage = single_lineage_project.is_some();
     let has_content = single_content_project.is_some();
 
-    let m = |opt: Option<bool>, actual: bool| opt.map_or(true, |v| v == actual);
-    let action = ha_types::table_select::ordered(MEMORY_SCOPE_RESOLUTION_TABLE, |r| {
+    let m = |opt: Option<bool>, actual: bool| opt.is_none_or(|v| v == actual);
+    let action = appsdk_table_engine::find_rule(MEMORY_SCOPE_RESOLUTION_TABLE, |r| {
         m(r.is_user_preference, is_user_pref)
             && m(r.is_erp_skill, is_erp)
             && m(r.has_valid_explicit_project, has_valid_explicit)
             && m(r.has_single_lineage_project, has_lineage)
             && m(r.has_single_content_project, has_content)
     })
-    .map(|r| r.action)
-    .unwrap_or(MemoryScopeResolutionAction::KeepRequestedWithFallbackProject);
+    .expect("MEMORY_SCOPE_RESOLUTION_TABLE rules must be disjoint")
+    .expect("MEMORY_SCOPE_RESOLUTION_TABLE must be exhaustive")
+    .action;
 
     match action {
         MemoryScopeResolutionAction::KeepUserPreference => {
@@ -702,13 +703,13 @@ pub fn evaluate_memory_review_verdict(
 ) -> (&'static MemoryReviewVerdictRule, String) {
     let outcome_failed = outcome.eq_ignore_ascii_case("failed");
     let token = parse_memory_review_token(summary_note);
-    let rule = ha_types::table_select::ordered(MEMORY_REVIEW_VERDICT_DECISION_TABLE, |r| {
-        r.outcome_failed.map_or(true, |v| v == outcome_failed)
-            && r.parsed_token.map_or(true, |v| v == token)
-            && r.auto_reject_enabled
-                .map_or(true, |v| v == auto_reject_enabled)
+    let rule = appsdk_table_engine::find_rule(MEMORY_REVIEW_VERDICT_DECISION_TABLE, |r| {
+        r.outcome_failed.is_none_or(|v| v == outcome_failed)
+            && r.parsed_token.is_none_or(|v| v == token)
+            && r.auto_reject_enabled.is_none_or(|v| v == auto_reject_enabled)
     })
-    .expect("MEMORY_REVIEW_VERDICT_DECISION_TABLE is exhaustive");
+    .expect("MEMORY_REVIEW_VERDICT_DECISION_TABLE rules must be disjoint")
+    .expect("MEMORY_REVIEW_VERDICT_DECISION_TABLE must be exhaustive");
     let trimmed = summary_note.trim();
     let reason = if trimmed.is_empty() {
         rule.empty_fallback_reason.to_string()

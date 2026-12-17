@@ -233,19 +233,35 @@ pub const QQ_PAIRING_BIND_DECISION_TABLE: &[QqPairingBindRule] = &[
             ack_text: "[CEO] 重新配对成功！已绑定到当前 QQ 账号。",
         },
     },
-    // Already bound + (no pair code OR content didn't match pair code) + sender matches bound -> allow
+    // Already bound + no active pair code + sender matches bound -> allow
     QqPairingBindRule {
         has_bound_target: Some(true),
-        has_active_pair_code: None,
+        has_active_pair_code: Some(false),
         content_matches_pair_code: None,
         sender_matches_bound: Some(true),
         action: QqPairingBindAction::AllowBoundSender,
     },
-    // Already bound + sender does not match bound (and didn't match active pair code) -> drop
+    // Already bound + active pair code mismatch + sender matches bound -> allow
     QqPairingBindRule {
         has_bound_target: Some(true),
-        has_active_pair_code: None,
+        has_active_pair_code: Some(true),
+        content_matches_pair_code: Some(false),
+        sender_matches_bound: Some(true),
+        action: QqPairingBindAction::AllowBoundSender,
+    },
+    // Already bound + no active pair code + sender does not match bound -> drop
+    QqPairingBindRule {
+        has_bound_target: Some(true),
+        has_active_pair_code: Some(false),
         content_matches_pair_code: None,
+        sender_matches_bound: Some(false),
+        action: QqPairingBindAction::DropUnauthorizedOrUnpaired,
+    },
+    // Already bound + active pair code mismatch + sender does not match bound -> drop
+    QqPairingBindRule {
+        has_bound_target: Some(true),
+        has_active_pair_code: Some(true),
+        content_matches_pair_code: Some(false),
         sender_matches_bound: Some(false),
         action: QqPairingBindAction::DropUnauthorizedOrUnpaired,
     },
@@ -259,15 +275,16 @@ pub fn evaluate_qq_pairing_bind_decision(
 ) -> QqPairingBindAction {
     let has_code = active_pair_code.is_some();
     let code_matches = active_pair_code.is_some_and(|c| c == content);
-    let m = |opt: Option<bool>, actual: bool| opt.map_or(true, |v| v == actual);
-    ha_types::table_select::ordered(QQ_PAIRING_BIND_DECISION_TABLE, |r| {
+    let m = |opt: Option<bool>, actual: bool| opt.is_none_or(|v| v == actual);
+    appsdk_table_engine::find_rule(QQ_PAIRING_BIND_DECISION_TABLE, |r| {
         m(r.has_bound_target, has_bound_target)
             && m(r.has_active_pair_code, has_code)
             && m(r.content_matches_pair_code, code_matches)
             && m(r.sender_matches_bound, sender_matches_bound)
     })
-    .map(|r| r.action)
-    .unwrap_or(QqPairingBindAction::DropUnauthorizedOrUnpaired)
+    .expect("QQ_PAIRING_BIND_DECISION_TABLE rules must be disjoint")
+    .expect("QQ_PAIRING_BIND_DECISION_TABLE must be exhaustive")
+    .action
 }
 
 // ---------------------------------------------------------------------------
@@ -531,22 +548,43 @@ pub const QQ_OUTBOUND_DELIVERY_DECISION_TABLE: &[QqOutboundDeliveryRule] = &[
         plan: QqOutboundDeliveryPlan::RelayToActiveCeo,
     },
     QqOutboundDeliveryRule {
-        has_local_creds: None,
+        has_local_creds: Some(true),
         is_active_ceo_node: None,
         has_image_path: Some(true),
         has_file_path: None,
         plan: QqOutboundDeliveryPlan::LocalSendImage,
     },
     QqOutboundDeliveryRule {
-        has_local_creds: None,
+        has_local_creds: Some(false),
+        is_active_ceo_node: Some(true),
+        has_image_path: Some(true),
+        has_file_path: None,
+        plan: QqOutboundDeliveryPlan::LocalSendImage,
+    },
+    QqOutboundDeliveryRule {
+        has_local_creds: Some(true),
         is_active_ceo_node: None,
         has_image_path: Some(false),
         has_file_path: Some(true),
         plan: QqOutboundDeliveryPlan::LocalSendFile,
     },
     QqOutboundDeliveryRule {
-        has_local_creds: None,
+        has_local_creds: Some(false),
+        is_active_ceo_node: Some(true),
+        has_image_path: Some(false),
+        has_file_path: Some(true),
+        plan: QqOutboundDeliveryPlan::LocalSendFile,
+    },
+    QqOutboundDeliveryRule {
+        has_local_creds: Some(true),
         is_active_ceo_node: None,
+        has_image_path: Some(false),
+        has_file_path: Some(false),
+        plan: QqOutboundDeliveryPlan::LocalSendText,
+    },
+    QqOutboundDeliveryRule {
+        has_local_creds: Some(false),
+        is_active_ceo_node: Some(true),
         has_image_path: Some(false),
         has_file_path: Some(false),
         plan: QqOutboundDeliveryPlan::LocalSendText,
@@ -559,15 +597,16 @@ pub fn decide_qq_outbound_delivery_plan(
     has_image_path: bool,
     has_file_path: bool,
 ) -> QqOutboundDeliveryPlan {
-    let m = |opt: Option<bool>, actual: bool| opt.map_or(true, |v| v == actual);
-    ha_types::table_select::ordered(QQ_OUTBOUND_DELIVERY_DECISION_TABLE, |r| {
+    let m = |opt: Option<bool>, actual: bool| opt.is_none_or(|v| v == actual);
+    appsdk_table_engine::find_rule(QQ_OUTBOUND_DELIVERY_DECISION_TABLE, |r| {
         m(r.has_local_creds, has_local_creds)
             && m(r.is_active_ceo_node, is_active_ceo_node)
             && m(r.has_image_path, has_image_path)
             && m(r.has_file_path, has_file_path)
     })
-    .map(|r| r.plan)
-    .unwrap_or(QqOutboundDeliveryPlan::LocalSendText)
+    .expect("QQ_OUTBOUND_DELIVERY_DECISION_TABLE rules must be disjoint")
+    .expect("QQ_OUTBOUND_DELIVERY_DECISION_TABLE must be exhaustive")
+    .plan
 }
 
 // ---------------------------------------------------------------------------
@@ -879,5 +918,32 @@ mod tests {
                 body: "ok".into(),
             }
         );
+    }
+}
+
+#[cfg(test)]
+mod wave3_qqbot_cartesian_uniqueness_tests {
+    use super::*;
+
+    #[test]
+    fn qq_pairing_and_outbound_tables_are_complete_and_disjoint_over_all_16_states() {
+        for bound in [false, true] {
+            for code in [None, Some("123456")] {
+                for msg in ["hello", "123456"] {
+                    for sender_ok in [false, true] {
+                        let _ = evaluate_qq_pairing_bind_decision(bound, code, msg, sender_ok);
+                    }
+                }
+            }
+        }
+        for creds in [false, true] {
+            for ceo in [false, true] {
+                for img in [false, true] {
+                    for file in [false, true] {
+                        let _ = decide_qq_outbound_delivery_plan(creds, ceo, img, file);
+                    }
+                }
+            }
+        }
     }
 }

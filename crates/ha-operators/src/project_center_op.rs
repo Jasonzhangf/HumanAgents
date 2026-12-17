@@ -3746,7 +3746,7 @@ pub const FAILED_TASK_OVERVIEW_VISIBILITY_TABLE: &[FailedTaskOverviewVisibilityR
         visibility: FailedTaskOverviewVisibility::Hide,
     },
     FailedTaskOverviewVisibilityRule {
-        is_failed_or_stopped_unclosed: None,
+        is_failed_or_stopped_unclosed: Some(true),
         has_dead_ancestor: Some(true),
         superseded_by_newer_sibling: None,
         parent_is_actively_handling: None,
@@ -3767,10 +3767,10 @@ pub const FAILED_TASK_OVERVIEW_VISIBILITY_TABLE: &[FailedTaskOverviewVisibilityR
         visibility: FailedTaskOverviewVisibility::ShowWithLiveHandling,
     },
     FailedTaskOverviewVisibilityRule {
-        is_failed_or_stopped_unclosed: None,
-        has_dead_ancestor: None,
-        superseded_by_newer_sibling: None,
-        parent_is_actively_handling: None,
+        is_failed_or_stopped_unclosed: Some(true),
+        has_dead_ancestor: Some(false),
+        superseded_by_newer_sibling: Some(false),
+        parent_is_actively_handling: Some(false),
         visibility: FailedTaskOverviewVisibility::ShowNeedsInternalRecovery,
     },
 ];
@@ -3779,30 +3779,23 @@ pub fn evaluate_failed_task_overview_visibility(
     facts: FailedTaskOverviewVisibilityFacts,
 ) -> Result<FailedTaskOverviewVisibility, String> {
     let m = |opt: Option<bool>, actual: bool| opt.is_none_or(|v| v == actual);
-    let matched = appsdk_table_engine::decide(
-        FAILED_TASK_OVERVIEW_VISIBILITY_TABLE,
-        appsdk_table_engine::Mode::Ordered,
-        |r| {
-            m(
-                r.is_failed_or_stopped_unclosed,
-                facts.is_failed_or_stopped_unclosed,
-            ) && m(r.has_dead_ancestor, facts.has_dead_ancestor)
-                && m(
-                    r.superseded_by_newer_sibling,
-                    facts.superseded_by_newer_sibling,
-                )
-                && m(
-                    r.parent_is_actively_handling,
-                    facts.parent_is_actively_handling,
-                )
-        },
-        |r| Ok(r.visibility),
-    )
-    .map_err(|code| format!("FAILED_TASK_OVERVIEW_VISIBILITY_TABLE conflict: {code}"))?;
-    matched
-        .into_iter()
-        .next()
-        .ok_or_else(|| "FAILED_TASK_OVERVIEW_VISIBILITY_TABLE missing catch-all rule".to_string())
+    appsdk_table_engine::find_rule(FAILED_TASK_OVERVIEW_VISIBILITY_TABLE, |r| {
+        m(
+            r.is_failed_or_stopped_unclosed,
+            facts.is_failed_or_stopped_unclosed,
+        ) && m(r.has_dead_ancestor, facts.has_dead_ancestor)
+            && m(
+                r.superseded_by_newer_sibling,
+                facts.superseded_by_newer_sibling,
+            )
+            && m(
+                r.parent_is_actively_handling,
+                facts.parent_is_actively_handling,
+            )
+    })
+    .map_err(|code| format!("FAILED_TASK_OVERVIEW_VISIBILITY_TABLE conflict: {code}"))?
+    .map(|r| r.visibility)
+    .ok_or_else(|| "FAILED_TASK_OVERVIEW_VISIBILITY_TABLE non-exhaustive".to_string())
 }
 
 #[cfg(test)]
@@ -3861,5 +3854,31 @@ mod failed_task_overview_visibility_tests {
             .unwrap(),
             FailedTaskOverviewVisibility::ShowNeedsInternalRecovery
         );
+    }
+}
+
+#[cfg(test)]
+mod wave3_cartesian_uniqueness_tests {
+    use super::*;
+
+    #[test]
+    fn failed_task_overview_visibility_table_is_complete_and_disjoint_over_all_16_states() {
+        for a in [false, true] {
+            for b in [false, true] {
+                for c in [false, true] {
+                    for d in [false, true] {
+                        let res = evaluate_failed_task_overview_visibility(
+                            FailedTaskOverviewVisibilityFacts {
+                                is_failed_or_stopped_unclosed: a,
+                                has_dead_ancestor: b,
+                                superseded_by_newer_sibling: c,
+                                parent_is_actively_handling: d,
+                            },
+                        );
+                        assert!(res.is_ok(), "failed for ({a},{b},{c},{d}): {res:?}");
+                    }
+                }
+            }
+        }
     }
 }

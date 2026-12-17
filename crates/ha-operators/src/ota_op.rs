@@ -174,13 +174,15 @@ pub fn resolve_platform_update_policy(
     is_root: bool,
 ) -> PlatformUpdatePolicy {
     let norm = os.trim().to_ascii_lowercase();
-    let m = |opt: Option<bool>, actual: bool| opt.map_or(true, |v| v == actual);
-    if let Some(row) = ha_types::table_select::ordered(PLATFORM_OTA_POLICY_TABLE, |r| {
+    let m = |opt: Option<bool>, actual: bool| opt.is_none_or(|v| v == actual);
+    if let Some(row) = appsdk_table_engine::find_rule(PLATFORM_OTA_POLICY_TABLE, |r| {
         r.os_aliases.contains(&norm.as_str())
             && m(r.is_openwrt, is_openwrt)
             && m(r.has_systemd, has_systemd)
             && m(r.is_root, is_root)
-    }) {
+    })
+    .expect("PLATFORM_OTA_POLICY_TABLE rules must be disjoint")
+    {
         return PlatformUpdatePolicy {
             platform_family: row.platform_family.to_string(),
             supports_silent_update: row.supports_silent_update,
@@ -251,14 +253,15 @@ pub fn evaluate_ota_decision(
         .map(str::trim)
         .filter(|s| !s.is_empty())
         .is_some_and(|av| av == cur);
-    let m = |opt: Option<bool>, actual: bool| opt.map_or(true, |v| v == actual);
-    ha_types::table_select::ordered(OTA_DECISION_TABLE, |r| {
+    let m = |opt: Option<bool>, actual: bool| opt.is_none_or(|v| v == actual);
+    appsdk_table_engine::find_rule(OTA_DECISION_TABLE, |r| {
         m(r.force, force)
             && m(r.is_same_version, is_same_version)
             && m(r.supports_silent_update, policy.supports_silent_update)
     })
-    .map(|r| r.decision)
-    .unwrap_or(OtaDecision::RequiresManualConsent)
+    .expect("OTA_DECISION_TABLE rules must be disjoint")
+    .expect("OTA_DECISION_TABLE must be exhaustive")
+    .decision
 }
 
 /// Renders an OpenWrt `procd` init script (`/etc/init.d/humanagent`) with automatic crash respawn.
@@ -385,10 +388,10 @@ pub const LKG_PROMOTION_TABLE: &[LkgPromotionRule] = &[
         },
     },
     LkgPromotionRule {
-        has_release_id: None,
-        is_already_latest_lkg: None,
-        meets_uptime_threshold: None,
-        meets_request_threshold: None,
+        has_release_id: Some(true),
+        is_already_latest_lkg: Some(false),
+        meets_uptime_threshold: Some(false),
+        meets_request_threshold: Some(false),
         eligibility: LkgEligibility {
             eligible: false,
             reason: None,
@@ -410,18 +413,16 @@ pub fn evaluate_lkg_promotion(
         has_release_id && existing_lkg.first().map(|e| e.release_id.as_str()) == Some(cur);
     let meets_uptime = uptime_secs >= LKG_MIN_UPTIME_SECS;
     let meets_reqs = ok_requests >= LKG_MIN_OK_REQUESTS;
-    let m = |opt: Option<bool>, actual: bool| opt.map_or(true, |v| v == actual);
-    ha_types::table_select::ordered(LKG_PROMOTION_TABLE, |r| {
+    let m = |opt: Option<bool>, actual: bool| opt.is_none_or(|v| v == actual);
+    appsdk_table_engine::find_rule(LKG_PROMOTION_TABLE, |r| {
         m(r.has_release_id, has_release_id)
             && m(r.is_already_latest_lkg, is_already_latest_lkg)
             && m(r.meets_uptime_threshold, meets_uptime)
             && m(r.meets_request_threshold, meets_reqs)
     })
-    .map(|r| r.eligibility)
-    .unwrap_or(LkgEligibility {
-        eligible: false,
-        reason: None,
-    })
+    .expect("LKG_PROMOTION_TABLE rules must be disjoint")
+    .expect("LKG_PROMOTION_TABLE must be exhaustive")
+    .eligibility
 }
 
 /// Inserts a verified LKG backup at the front (newest first), deduplicates by `release_id`,
@@ -977,6 +978,52 @@ mod tests {
             NetworkTransportKind::Unknown,
         ] {
             assert!(OTA_AUTO_DOWNLOAD_GATE_TABLE.iter().any(|r| r.transport == net));
+        }
+    }
+}
+
+#[cfg(test)]
+mod wave3_ota_cartesian_uniqueness_tests {
+    use super::*;
+
+    #[test]
+    fn ota_tables_are_complete_and_disjoint_over_all_states() {
+        for os in ["macos", "darwin", "android", "openwrt", "linux", "windows", "freebsd"] {
+            for is_openwrt in [false, true] {
+                for has_systemd in [false, true] {
+                    for is_root in [false, true] {
+                        let policy =
+                            resolve_platform_update_policy(os, is_openwrt, has_systemd, is_root);
+                        for force in [false, true] {
+                            for av in [None, Some("1.0.0"), Some("1.0.1")] {
+                                let _ = evaluate_ota_decision(
+                                    "1.0.0",
+                                    av,
+                                    UpdateTriggerMode::ClientPull,
+                                    force,
+                                    &policy,
+                                );
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        let sample_lkg = vec![LkgBackupEntry {
+            release_id: "r1".into(),
+            version: "1.0.0".into(),
+            binary_path: "/tmp/b".into(),
+            promoted_at: "2026-12-16T00:00:00Z".into(),
+            reason: "manual".into(),
+            uptime_secs: 100,
+            ok_requests: 10,
+        }];
+        for rel in ["", "r1", "r2"] {
+            for up in [0, LKG_MIN_UPTIME_SECS] {
+                for reqs in [0, LKG_MIN_OK_REQUESTS] {
+                    let _ = evaluate_lkg_promotion(up, reqs, rel, &sample_lkg);
+                }
+            }
         }
     }
 }

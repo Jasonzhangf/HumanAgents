@@ -397,9 +397,9 @@ const KEY_REDACTION_RULE_TABLE: &[KeyRedactionRule] = &[
     },
     KeyRedactionRule {
         id: "no_key",
-        is_oauth_kind: None,
+        is_oauth_kind: Some(false),
         has_account_id: None,
-        has_api_key: None,
+        has_api_key: Some(false),
         api_key_at_least_10_chars: None,
         strategy: KeyRedactionStrategy::NoKey,
     },
@@ -436,15 +436,16 @@ pub fn redact_key_identifier(
     let acct = account_id.map(str::trim).filter(|s| !s.is_empty());
     let key = api_key.map(str::trim).filter(|s| !s.is_empty());
     let key_chars: Vec<char> = key.map(|s| s.chars().collect()).unwrap_or_default();
-    let m = |opt: Option<bool>, actual: bool| opt.map_or(true, |v| v == actual);
-    let strategy = ha_types::table_select::ordered(KEY_REDACTION_RULE_TABLE, |r| {
+    let m = |opt: Option<bool>, actual: bool| opt.is_none_or(|v| v == actual);
+    let strategy = appsdk_table_engine::find_rule(KEY_REDACTION_RULE_TABLE, |r| {
         m(r.is_oauth_kind, is_oauth)
             && m(r.has_account_id, acct.is_some())
             && m(r.has_api_key, key.is_some())
             && m(r.api_key_at_least_10_chars, key_chars.len() >= 10)
     })
-    .map(|r| r.strategy)
-    .unwrap_or(KeyRedactionStrategy::NoKey);
+    .expect("KEY_REDACTION_RULE_TABLE rules must be disjoint")
+    .expect("KEY_REDACTION_RULE_TABLE must be exhaustive")
+    .strategy;
 
     match strategy {
         KeyRedactionStrategy::OauthAccountPrefix8 => {
@@ -619,12 +620,12 @@ pub const CACHE_DROP_CAUSE_SPEC_TABLE: &[CacheDropCauseSpecRow] = &[
         detail: "输入持续增长但命中 Token 精确停留在同一数值不随新轮次前进，常见于上游固定缓存断点未滚动或前缀变动",
     },
     CacheDropCauseSpecRow {
-        is_first_step: None,
-        provider_or_model_changed: None,
-        is_compaction: None,
-        is_idle_ttl_expiry: None,
-        is_route_bounce: None,
-        is_prefix_floor_stuck: None,
+        is_first_step: Some(false),
+        provider_or_model_changed: Some(false),
+        is_compaction: Some(false),
+        is_idle_ttl_expiry: Some(false),
+        is_route_bounce: Some(false),
+        is_prefix_floor_stuck: Some(false),
         code: "other_prefix_miss",
         label: "新增上下文 / 其他前缀未命中",
         detail: "单步新增大块文件读取或未归类的上游缓存淘汰",
@@ -632,8 +633,8 @@ pub const CACHE_DROP_CAUSE_SPEC_TABLE: &[CacheDropCauseSpecRow] = &[
 ];
 
 pub fn evaluate_cache_drop_cause_row(facts: CacheDropStepFacts) -> &'static CacheDropCauseSpecRow {
-    let m = |opt: Option<bool>, actual: bool| opt.map_or(true, |v| v == actual);
-    ha_types::table_select::ordered(CACHE_DROP_CAUSE_SPEC_TABLE, |r| {
+    let m = |opt: Option<bool>, actual: bool| opt.is_none_or(|v| v == actual);
+    appsdk_table_engine::find_rule(CACHE_DROP_CAUSE_SPEC_TABLE, |r| {
         m(r.is_first_step, facts.is_first_step)
             && m(r.provider_or_model_changed, facts.provider_or_model_changed)
             && m(r.is_compaction, facts.is_compaction)
@@ -641,7 +642,8 @@ pub fn evaluate_cache_drop_cause_row(facts: CacheDropStepFacts) -> &'static Cach
             && m(r.is_route_bounce, facts.is_route_bounce)
             && m(r.is_prefix_floor_stuck, facts.is_prefix_floor_stuck)
     })
-    .expect("CACHE_DROP_CAUSE_SPEC_TABLE must end with catch-all fallback row")
+    .expect("CACHE_DROP_CAUSE_SPEC_TABLE rules must be disjoint")
+    .expect("CACHE_DROP_CAUSE_SPEC_TABLE must be exhaustive")
 }
 
 #[cfg(test)]

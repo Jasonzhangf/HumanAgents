@@ -33,36 +33,105 @@ use std::collections::{BTreeMap, HashSet};
 // Pure review-gate & close-turn helpers
 // ---------------------------------------------------------------------------
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum TicketDeliveryOutcomeDecision {
+    RejectConflict,
+    UseExplicit,
+    UseRecorded,
+    DefaultExemptVerified,
+    MissingStructuredOutcome,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct TicketDeliveryOutcomeRule {
+    pub has_rejected_conflict: Option<bool>,
+    pub has_explicit: Option<bool>,
+    pub has_recorded: Option<bool>,
+    pub wire_kind_exempt: Option<bool>,
+    pub decision: TicketDeliveryOutcomeDecision,
+}
+
+// @table:decisions object=TicketDeliveryOutcomeDecision module=s5_turn_settlement
+pub const TICKET_DELIVERY_OUTCOME_DECISION_TABLE: &[TicketDeliveryOutcomeRule] = &[
+    TicketDeliveryOutcomeRule {
+        has_rejected_conflict: Some(true),
+        has_explicit: None,
+        has_recorded: None,
+        wire_kind_exempt: None,
+        decision: TicketDeliveryOutcomeDecision::RejectConflict,
+    },
+    TicketDeliveryOutcomeRule {
+        has_rejected_conflict: Some(false),
+        has_explicit: Some(true),
+        has_recorded: None,
+        wire_kind_exempt: None,
+        decision: TicketDeliveryOutcomeDecision::UseExplicit,
+    },
+    TicketDeliveryOutcomeRule {
+        has_rejected_conflict: Some(false),
+        has_explicit: Some(false),
+        has_recorded: Some(true),
+        wire_kind_exempt: None,
+        decision: TicketDeliveryOutcomeDecision::UseRecorded,
+    },
+    TicketDeliveryOutcomeRule {
+        has_rejected_conflict: Some(false),
+        has_explicit: Some(false),
+        has_recorded: Some(false),
+        wire_kind_exempt: Some(true),
+        decision: TicketDeliveryOutcomeDecision::DefaultExemptVerified,
+    },
+    TicketDeliveryOutcomeRule {
+        has_rejected_conflict: Some(false),
+        has_explicit: Some(false),
+        has_recorded: Some(false),
+        wire_kind_exempt: Some(false),
+        decision: TicketDeliveryOutcomeDecision::MissingStructuredOutcome,
+    },
+];
+
 /// Pure evaluation of a `Ticket`'s authoritative `DeliveryOutcome` from explicit caller input,
-/// recorded remote/linked-task outcome, and wire-kind review policy.
+/// recorded remote/linked-task outcome, and wire-kind review policy via `TICKET_DELIVERY_OUTCOME_DECISION_TABLE`.
 pub fn evaluate_ticket_delivery_outcome_pure(
     rec: &TicketRecord,
     linked_task_outcome: Option<DeliveryOutcome>,
     explicit: Option<DeliveryOutcome>,
 ) -> Result<DeliveryOutcome, String> {
     let recorded = rec.remote_delivery_outcome.or(linked_task_outcome);
-    if let (Some(requested), Some(current)) = (explicit, recorded) {
-        if (requested == DeliveryOutcome::Rejected || current == DeliveryOutcome::Rejected)
-            && requested != current
-        {
-            return Err(format!(
-                "Ticket {} deliveryOutcome 与当前绑定 Task 的结构化结果不一致",
-                rec.ticket_id
-            ));
-        }
-    }
-    if let Some(outcome) = explicit.or(recorded) {
-        return Ok(outcome);
-    }
+    let has_rejected_conflict = matches!(
+        (explicit, recorded),
+        (Some(requested), Some(current))
+            if (requested == DeliveryOutcome::Rejected || current == DeliveryOutcome::Rejected)
+                && requested != current
+    );
     let exempt = lookup_admission_by_wire_kind(&rec.kind)
         .is_some_and(|row| row.review_policy == DispatchReviewPolicy::Exempt);
-    if exempt {
-        return Ok(DeliveryOutcome::VerifiedDelivered);
+    let m = |opt: Option<bool>, actual: bool| opt.is_none_or(|v| v == actual);
+    let decision = appsdk_table_engine::find_rule(TICKET_DELIVERY_OUTCOME_DECISION_TABLE, |r| {
+        m(r.has_rejected_conflict, has_rejected_conflict)
+            && m(r.has_explicit, explicit.is_some())
+            && m(r.has_recorded, recorded.is_some())
+            && m(r.wire_kind_exempt, exempt)
+    })
+    .expect("TICKET_DELIVERY_OUTCOME_DECISION_TABLE rules must be disjoint")
+    .expect("TICKET_DELIVERY_OUTCOME_DECISION_TABLE must be exhaustive")
+    .decision;
+
+    match decision {
+        TicketDeliveryOutcomeDecision::RejectConflict => Err(format!(
+            "Ticket {} deliveryOutcome 与当前绑定 Task 的结构化结果不一致",
+            rec.ticket_id
+        )),
+        TicketDeliveryOutcomeDecision::UseExplicit => Ok(explicit.expect("checked has_explicit")),
+        TicketDeliveryOutcomeDecision::UseRecorded => Ok(recorded.expect("checked has_recorded")),
+        TicketDeliveryOutcomeDecision::DefaultExemptVerified => {
+            Ok(DeliveryOutcome::VerifiedDelivered)
+        }
+        TicketDeliveryOutcomeDecision::MissingStructuredOutcome => Err(format!(
+            "Ticket {} 缺少结构化 deliveryOutcome，不能凭摘要或 ReviewReceipt 核销",
+            rec.ticket_id
+        )),
     }
-    Err(format!(
-        "Ticket {} 缺少结构化 deliveryOutcome，不能凭摘要或 ReviewReceipt 核销",
-        rec.ticket_id
-    ))
 }
 
 /// Resolves `DispatchReviewPolicy` for a ticket wire `kind`.
@@ -101,33 +170,141 @@ pub fn filter_valid_remote_ticket_receipts(
         .collect()
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum RemoteReportProofVerdict {
+    MissingPath,
+    PathMismatch,
+    TooShort,
+    Valid,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct RemoteReportProofRule {
+    pub has_proof: Option<bool>,
+    pub path_matches: Option<bool>,
+    pub meets_min_bytes: Option<bool>,
+    pub verdict: RemoteReportProofVerdict,
+}
+
+// @table:decisions object=RemoteReportProofDecision module=s5_turn_settlement
+pub const REMOTE_REPORT_PROOF_DECISION_TABLE: &[RemoteReportProofRule] = &[
+    RemoteReportProofRule {
+        has_proof: Some(false),
+        path_matches: None,
+        meets_min_bytes: None,
+        verdict: RemoteReportProofVerdict::MissingPath,
+    },
+    RemoteReportProofRule {
+        has_proof: Some(true),
+        path_matches: Some(false),
+        meets_min_bytes: None,
+        verdict: RemoteReportProofVerdict::PathMismatch,
+    },
+    RemoteReportProofRule {
+        has_proof: Some(true),
+        path_matches: Some(true),
+        meets_min_bytes: Some(false),
+        verdict: RemoteReportProofVerdict::TooShort,
+    },
+    RemoteReportProofRule {
+        has_proof: Some(true),
+        path_matches: Some(true),
+        meets_min_bytes: Some(true),
+        verdict: RemoteReportProofVerdict::Valid,
+    },
+];
+
 /// Derives `ReviewReportFileFact` for a remote ticket receipt from its authenticated cluster proof.
 pub fn verify_remote_ticket_report_fact(
     rec: &TicketRecord,
     receipt: &ReviewReceipt,
 ) -> ReviewReportFileFact {
-    rec.remote_delivery_proof
-        .as_ref()
-        .map(|proof| {
-            if receipt.report_path.as_deref() != Some(proof.review_report_path.as_str()) {
-                ReviewReportFileFact::PathMismatch {
-                    path: proof.review_report_path.clone(),
-                    receipt_path: receipt.report_path.clone().unwrap_or_default(),
-                }
-            } else if proof.review_report_bytes < MIN_REVIEW_REPORT_BYTES {
-                ReviewReportFileFact::TooShort {
-                    path: proof.review_report_path.clone(),
-                    bytes: proof.review_report_bytes,
-                }
-            } else {
-                ReviewReportFileFact::Valid {
-                    path: proof.review_report_path.clone(),
-                    bytes: proof.review_report_bytes,
-                }
-            }
-        })
-        .unwrap_or(ReviewReportFileFact::MissingPath)
+    let proof = rec.remote_delivery_proof.as_ref();
+    let path_matches = proof
+        .is_some_and(|p| receipt.report_path.as_deref() == Some(p.review_report_path.as_str()));
+    let meets_min_bytes = proof.is_some_and(|p| p.review_report_bytes >= MIN_REVIEW_REPORT_BYTES);
+    let m = |opt: Option<bool>, actual: bool| opt.is_none_or(|v| v == actual);
+    let verdict = appsdk_table_engine::find_rule(REMOTE_REPORT_PROOF_DECISION_TABLE, |r| {
+        m(r.has_proof, proof.is_some())
+            && m(r.path_matches, path_matches)
+            && m(r.meets_min_bytes, meets_min_bytes)
+    })
+    .expect("REMOTE_REPORT_PROOF_DECISION_TABLE rules must be disjoint")
+    .expect("REMOTE_REPORT_PROOF_DECISION_TABLE must be exhaustive")
+    .verdict;
+
+    match (verdict, proof) {
+        (RemoteReportProofVerdict::MissingPath, _) | (_, None) => ReviewReportFileFact::MissingPath,
+        (RemoteReportProofVerdict::PathMismatch, Some(p)) => ReviewReportFileFact::PathMismatch {
+            path: p.review_report_path.clone(),
+            receipt_path: receipt.report_path.clone().unwrap_or_default(),
+        },
+        (RemoteReportProofVerdict::TooShort, Some(p)) => ReviewReportFileFact::TooShort {
+            path: p.review_report_path.clone(),
+            bytes: p.review_report_bytes,
+        },
+        (RemoteReportProofVerdict::Valid, Some(p)) => ReviewReportFileFact::Valid {
+            path: p.review_report_path.clone(),
+            bytes: p.review_report_bytes,
+        },
+    }
 }
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct DelegatedStepRoleLabelRule {
+    pub subagent_role: Option<SubagentRole>,
+    pub console_role: Option<ConsoleAgentRole>,
+    pub label: &'static str,
+}
+
+// @table:decisions object=DelegatedStepRoleLabel module=s5_turn_settlement
+pub const DELEGATED_STEP_ROLE_LABEL_TABLE: &[DelegatedStepRoleLabelRule] = &[
+    DelegatedStepRoleLabelRule {
+        subagent_role: Some(SubagentRole::Worker),
+        console_role: None,
+        label: "Worker",
+    },
+    DelegatedStepRoleLabelRule {
+        subagent_role: Some(SubagentRole::Reviewer),
+        console_role: None,
+        label: "Reviewer",
+    },
+    DelegatedStepRoleLabelRule {
+        subagent_role: Some(SubagentRole::Auditor),
+        console_role: None,
+        label: "Auditor",
+    },
+    DelegatedStepRoleLabelRule {
+        subagent_role: None,
+        console_role: Some(ConsoleAgentRole::Implicit),
+        label: "隐式执行",
+    },
+    DelegatedStepRoleLabelRule {
+        subagent_role: None,
+        console_role: Some(ConsoleAgentRole::Explicit),
+        label: "显式协调",
+    },
+    DelegatedStepRoleLabelRule {
+        subagent_role: None,
+        console_role: Some(ConsoleAgentRole::Ceo),
+        label: "CEO",
+    },
+    DelegatedStepRoleLabelRule {
+        subagent_role: None,
+        console_role: Some(ConsoleAgentRole::Patrol),
+        label: "巡检",
+    },
+    DelegatedStepRoleLabelRule {
+        subagent_role: None,
+        console_role: Some(ConsoleAgentRole::Auditor),
+        label: "审计",
+    },
+    DelegatedStepRoleLabelRule {
+        subagent_role: None,
+        console_role: Some(ConsoleAgentRole::Memory),
+        label: "记忆",
+    },
+];
 
 /// Folds direct standard child tasks into deterministic `delegated_steps` JSON summaries
 /// for `TaskConclusionMeta`.
@@ -156,19 +333,14 @@ where
                 .as_deref()
                 .or(c.current_owner.as_deref())
                 .unwrap_or("");
-            let role_label = match c.subagent_role {
-                Some(SubagentRole::Worker) => "Worker",
-                Some(SubagentRole::Reviewer) => "Reviewer",
-                Some(SubagentRole::Auditor) => "Auditor",
-                None => match ConsoleAgentRole::from_agent_key(agent_key) {
-                    ConsoleAgentRole::Implicit => "隐式执行",
-                    ConsoleAgentRole::Explicit => "显式协调",
-                    ConsoleAgentRole::Ceo => "CEO",
-                    ConsoleAgentRole::Patrol => "巡检",
-                    ConsoleAgentRole::Auditor => "审计",
-                    ConsoleAgentRole::Memory => "记忆",
-                },
-            };
+            let console_role = ConsoleAgentRole::from_agent_key(agent_key);
+            let role_label = appsdk_table_engine::find_rule(DELEGATED_STEP_ROLE_LABEL_TABLE, |r| {
+                r.subagent_role == c.subagent_role
+                    && r.console_role.is_none_or(|cr| cr == console_role)
+            })
+            .expect("DELEGATED_STEP_ROLE_LABEL_TABLE rules must be disjoint")
+            .expect("DELEGATED_STEP_ROLE_LABEL_TABLE must be exhaustive")
+            .label;
             let step_outcome = c
                 .checkpoint
                 .as_ref()

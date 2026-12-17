@@ -49,14 +49,68 @@ fn is_active_ticket_status(status: TicketStatus) -> bool {
     )
 }
 
+// @table:decisions object=SwarmRoleLabel module=s4_swarm_spawn
+pub const SWARM_ROLE_LABEL_TABLE: &[(Option<SubagentRole>, &'static str)] = &[
+    (Some(SubagentRole::Worker), "worker"),
+    (Some(SubagentRole::Reviewer), "reviewer"),
+    (Some(SubagentRole::Auditor), "auditor"),
+    (None, "lead"),
+];
+
 pub fn swarm_role_label_for(subagent_role: Option<SubagentRole>) -> &'static str {
-    match subagent_role {
-        Some(SubagentRole::Worker) => "worker",
-        Some(SubagentRole::Reviewer) => "reviewer",
-        Some(SubagentRole::Auditor) => "auditor",
-        None => "lead",
-    }
+    appsdk_table_engine::find_rule(SWARM_ROLE_LABEL_TABLE, |(role, _)| *role == subagent_role)
+        .expect("SWARM_ROLE_LABEL_TABLE rules must be disjoint")
+        .expect("SWARM_ROLE_LABEL_TABLE must be exhaustive")
+        .1
 }
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ImplicitLeaderConflictRule {
+    pub is_same_project_implicit_handoff: Option<bool>,
+    pub candidate_is_live_implicit_for_assignee: Option<bool>,
+    pub matches_explicit_ticket: Option<bool>,
+    pub has_overlapping_bug: Option<bool>,
+    pub should_coalesce: bool,
+}
+
+// @table:decisions object=ImplicitLeaderConflictDecision module=s4_swarm_spawn
+pub const IMPLICIT_LEADER_CONFLICT_DECISION_TABLE: &[ImplicitLeaderConflictRule] = &[
+    ImplicitLeaderConflictRule {
+        is_same_project_implicit_handoff: Some(false),
+        candidate_is_live_implicit_for_assignee: None,
+        matches_explicit_ticket: None,
+        has_overlapping_bug: None,
+        should_coalesce: false,
+    },
+    ImplicitLeaderConflictRule {
+        is_same_project_implicit_handoff: Some(true),
+        candidate_is_live_implicit_for_assignee: Some(false),
+        matches_explicit_ticket: None,
+        has_overlapping_bug: None,
+        should_coalesce: false,
+    },
+    ImplicitLeaderConflictRule {
+        is_same_project_implicit_handoff: Some(true),
+        candidate_is_live_implicit_for_assignee: Some(true),
+        matches_explicit_ticket: Some(true),
+        has_overlapping_bug: None,
+        should_coalesce: false,
+    },
+    ImplicitLeaderConflictRule {
+        is_same_project_implicit_handoff: Some(true),
+        candidate_is_live_implicit_for_assignee: Some(true),
+        matches_explicit_ticket: Some(false),
+        has_overlapping_bug: Some(false),
+        should_coalesce: false,
+    },
+    ImplicitLeaderConflictRule {
+        is_same_project_implicit_handoff: Some(true),
+        candidate_is_live_implicit_for_assignee: Some(true),
+        matches_explicit_ticket: Some(false),
+        has_overlapping_bug: Some(true),
+        should_coalesce: true,
+    },
+];
 
 /// Pure shard expander for `task.create` / `swarm.spawn` (`shards` batch fan-out, capped at 16).
 pub fn expand_swarm_spawn_shards(call: &ToolCall) -> Result<Option<Vec<ToolCall>>, String> {
@@ -477,6 +531,210 @@ fn resolve_swarm_route_and_replay(
 /// Step 2 (`s4_swarm_task_spawn`): validates explicit/inherited Tickets, classifies `TaskKind` via
 /// `SWARM_DISPATCH_ADMISSION_TABLE`, evaluates `evaluate_task_create_dispatch_plan`, validates
 /// Bug/Feature archive coupling, and enforces Contract 2 (Single Implicit Swarm Leader Guard).
+fn resolve_explicit_and_inherited_tickets(
+    ctx: &SwarmSpawnContext<'_>,
+    args: &JsonOpArgs<'_, BTreeMap<String, Value>>,
+    dispatch_proj: &str,
+    is_cross_project: bool,
+    explicit_caller_has_bugs: bool,
+) -> Result<(Option<TicketRecord>, Option<TicketRecord>), String> {
+    let explicit_ticket_arg = args
+        .alias_trimmed(&["ticketId", "ticket_id"])
+        .filter(|s| !s.is_empty());
+    let explicit_ticket = if let Some(req_tid) = explicit_ticket_arg {
+        let t = (ctx.lookup_ticket)(req_tid).ok_or_else(|| {
+            format_agent_error(
+                AgentErrorCode::ResourceNotFound,
+                &format!("派发契约拒绝：指定的 ticketId `{req_tid}` 不存在。"),
+            )
+        })?;
+        if canonical_project_id(&t.project_id) != canonical_project_id(dispatch_proj) {
+            return Err(format_agent_error(
+                AgentErrorCode::InvalidInput,
+                &format!(
+                    "派发契约拒绝：ticketId `{req_tid}` 归属项目 `{}`，与目标项目 `{dispatch_proj}` 不一致。",
+                    t.project_id
+                ),
+            ));
+        }
+        if !is_active_ticket_status(t.status) {
+            return Err(format_agent_error(
+                AgentErrorCode::InvalidInput,
+                &format!(
+                    "派发契约拒绝：ticketId `{req_tid}` 已处于终态（{:?}），禁止继续绑定新派发任务。",
+                    t.status
+                ),
+            ));
+        }
+        Some(t)
+    } else {
+        None
+    };
+
+    let inheritable_parent_ticket = if !is_cross_project && !explicit_caller_has_bugs {
+        ctx.caller_snap.ticket_id.as_deref().and_then(|ptid| {
+            (ctx.lookup_ticket)(ptid).filter(|t| {
+                is_active_ticket_status(t.status)
+                    && canonical_project_id(&t.project_id) == canonical_project_id(dispatch_proj)
+            })
+        })
+    } else {
+        None
+    };
+    Ok((explicit_ticket, inheritable_parent_ticket))
+}
+
+fn parse_swarm_dependency_requirements(
+    args: &JsonOpArgs<'_, BTreeMap<String, Value>>,
+    arguments: &BTreeMap<String, Value>,
+) -> Result<(Vec<String>, BTreeMap<String, DependencyRequirement>), String> {
+    let depends_on = args.str_vec("dependsOn");
+    let mut dependency_requirements = BTreeMap::new();
+    if let Some(requirements) = arguments
+        .get("dependencyRequirements")
+        .and_then(Value::as_object)
+    {
+        for (dependency_id, raw_requirement) in requirements {
+            let requirement = match raw_requirement.as_str() {
+                Some("submitted") => DependencyRequirement::Submitted,
+                Some("accepted") => DependencyRequirement::Accepted,
+                Some("verified") => DependencyRequirement::Verified,
+                _ => {
+                    return Err(format_agent_error(
+                        AgentErrorCode::InvalidInput,
+                        &format!(
+                            "dependencyRequirements[{dependency_id}] must be submitted, accepted, or verified"
+                        ),
+                    ))
+                }
+            };
+            if !depends_on.iter().any(|id| id == dependency_id) {
+                return Err(format_agent_error(
+                    AgentErrorCode::InvalidInput,
+                    &format!(
+                        "dependencyRequirements references `{dependency_id}` outside dependsOn"
+                    ),
+                ));
+            }
+            dependency_requirements.insert(dependency_id.clone(), requirement);
+        }
+    }
+    Ok((depends_on, dependency_requirements))
+}
+
+fn resolve_and_validate_dispatch_bugs(
+    ctx: &SwarmSpawnContext<'_>,
+    dispatch_proj: &str,
+    admission: &'static SwarmDispatchAdmissionRow,
+    candidate_bug_ids: &[String],
+    explicit_caller_has_bugs: bool,
+) -> Result<(Vec<String>, Vec<String>), String> {
+    let mut resolved_bug_facts = Vec::new();
+    let mut missing_bug_ids = Vec::new();
+    let mut auto_reopen_bug_ids = Vec::new();
+    let canon_dispatch_proj = canonical_project_id(dispatch_proj);
+    for bid in candidate_bug_ids {
+        match (ctx.lookup_bug)(bid) {
+            Some(b) => {
+                let mut is_closed_like = b.status.is_closed_like();
+                if is_closed_like && canonical_project_id(&b.project_id) == canon_dispatch_proj {
+                    auto_reopen_bug_ids.push(b.bug_id.clone());
+                    is_closed_like = false;
+                }
+                resolved_bug_facts.push(DispatchBugFact {
+                    bug_id: b.bug_id,
+                    project_id: b.project_id,
+                    kind: b.kind,
+                    is_closed_like,
+                });
+            }
+            None if explicit_caller_has_bugs => {
+                missing_bug_ids.push(bid.clone());
+            }
+            None => {}
+        }
+    }
+    let bug_ids = validate_dispatch_archive_facts(
+        dispatch_proj,
+        admission,
+        &resolved_bug_facts,
+        &missing_bug_ids,
+    )?;
+    Ok((bug_ids, auto_reopen_bug_ids))
+}
+
+#[allow(clippy::too_many_arguments)]
+fn find_coalescing_live_implicit_leader(
+    ctx: &SwarmSpawnContext<'_>,
+    route: &SwarmTopologyRoute,
+    assignee_agent_key: &str,
+    explicit_ticket: Option<&TicketRecord>,
+    bug_ids: &[String],
+    title: &str,
+    effective_directive: &str,
+    auto_reopen_bug_ids: &[String],
+) -> Option<CoalesceIntoLiveLeaderPlan> {
+    let is_same_project_implicit_handoff = matches!(
+        route,
+        SwarmTopologyRoute::SameProjectHandoffToImplicitLeader { .. }
+    );
+    if !is_same_project_implicit_handoff || bug_ids.is_empty() {
+        return None;
+    }
+    let m = |opt: Option<bool>, actual: bool| opt.is_none_or(|v| v == actual);
+    for t in ctx.tasks.values() {
+        let candidate_is_live_implicit = !t.archived
+            && t.subagent_role.is_none()
+            && t.agent_key.as_deref() == Some(assignee_agent_key)
+            && t.stage != Some(TaskStage::Closed)
+            && !(ctx.is_task_effectively_terminal)(t);
+        let matches_explicit_ticket = explicit_ticket
+            .is_some_and(|req_tkt| t.ticket_id.as_deref() == Some(req_tkt.ticket_id.as_str()));
+        let conflict_bid = (candidate_is_live_implicit && !matches_explicit_ticket)
+            .then(|| {
+                let live_bugs = (ctx.resolve_task_bug_ids)(&t.task_id);
+                bug_ids
+                    .iter()
+                    .find(|bid| live_bugs.iter().any(|lb| lb.eq_ignore_ascii_case(bid.as_str())))
+            })
+            .flatten();
+        let should_coalesce = appsdk_table_engine::find_rule(
+            IMPLICIT_LEADER_CONFLICT_DECISION_TABLE,
+            |r| {
+                m(
+                    r.is_same_project_implicit_handoff,
+                    is_same_project_implicit_handoff,
+                ) && m(
+                    r.candidate_is_live_implicit_for_assignee,
+                    candidate_is_live_implicit,
+                ) && m(r.matches_explicit_ticket, matches_explicit_ticket)
+                    && m(r.has_overlapping_bug, conflict_bid.is_some())
+            },
+        )
+        .expect("IMPLICIT_LEADER_CONFLICT_DECISION_TABLE rules must be disjoint")
+        .expect("IMPLICIT_LEADER_CONFLICT_DECISION_TABLE must be exhaustive")
+        .should_coalesce;
+
+        if should_coalesce {
+            let conflict_bug_id = conflict_bid.expect("checked overlapping bug").clone();
+            let trimmed = effective_directive.trim();
+            let coalesced_text = if trimmed.is_empty() {
+                title.to_string()
+            } else {
+                trimmed.to_string()
+            };
+            return Some(CoalesceIntoLiveLeaderPlan {
+                live_task_id: t.task_id.clone(),
+                conflict_bug_id,
+                assignee_agent_key: assignee_agent_key.to_string(),
+                coalesced_text,
+                auto_reopen_bug_ids: auto_reopen_bug_ids.to_vec(),
+            });
+        }
+    }
+    None
+}
+
 fn adjudicate_swarm_classification_and_archive(
     ctx: &SwarmSpawnContext<'_>,
     resolved_box: ResolvedSwarmRoutePort,
@@ -535,58 +793,6 @@ fn adjudicate_swarm_classification_and_archive(
     };
 
     let args = JsonOpArgs(&arguments);
-
-    // Explicit Ticket validation
-    let explicit_ticket_arg = args
-        .alias_trimmed(&["ticketId", "ticket_id"])
-        .filter(|s| !s.is_empty());
-    let explicit_ticket = if let Some(req_tid) = explicit_ticket_arg {
-        let t = (ctx.lookup_ticket)(req_tid).ok_or_else(|| {
-            format_agent_error(
-                AgentErrorCode::ResourceNotFound,
-                &format!("派发契约拒绝：指定的 ticketId `{req_tid}` 不存在。"),
-            )
-        })?;
-        if canonical_project_id(&t.project_id) != canonical_project_id(&dispatch_proj) {
-            return Err(format_agent_error(
-                AgentErrorCode::InvalidInput,
-                &format!(
-                    "派发契约拒绝：ticketId `{req_tid}` 归属项目 `{}`，与目标项目 `{dispatch_proj}` 不一致。",
-                    t.project_id
-                ),
-            ));
-        }
-        if !is_active_ticket_status(t.status) {
-            return Err(format_agent_error(
-                AgentErrorCode::InvalidInput,
-                &format!(
-                    "派发契约拒绝：ticketId `{req_tid}` 已处于终态（{:?}），禁止继续绑定新派发任务。",
-                    t.status
-                ),
-            ));
-        }
-        Some(t)
-    } else {
-        None
-    };
-
-    let scope = DispatchScopeKind::from_route(&route)?;
-    let raw_task_kind = args.alias_trimmed(&["taskKind", "kind"]);
-    let raw_gate_tier = args.alias_trimmed(&["gateTier", "taskTier", "complexity"]);
-    let inherited_parent_kind = if parsed_subagent_role.is_some() {
-        ctx.caller_snap.task_kind
-    } else {
-        None
-    };
-    let resolved_kind = evaluate_dispatch_kind_admission_with_source(
-        raw_task_kind,
-        raw_gate_tier,
-        parsed_subagent_role,
-        inherited_parent_kind,
-        explicit_ticket.as_ref().map(|t| t.kind.as_str()),
-    )?;
-    let admission = resolved_kind.admission;
-
     let raw_bug_ids: Vec<String> = args
         .str_vec("bugIds")
         .into_iter()
@@ -594,46 +800,27 @@ fn adjudicate_swarm_classification_and_archive(
         .filter(|s| !s.is_empty())
         .collect();
     let explicit_caller_has_bugs = !raw_bug_ids.is_empty();
-    let inheritable_parent_ticket = if !is_cross_project && !explicit_caller_has_bugs {
-        ctx.caller_snap.ticket_id.as_deref().and_then(|ptid| {
-            (ctx.lookup_ticket)(ptid).filter(|t| {
-                is_active_ticket_status(t.status)
-                    && canonical_project_id(&t.project_id) == canonical_project_id(&dispatch_proj)
-            })
-        })
-    } else {
-        None
-    };
+    let (explicit_ticket, inheritable_parent_ticket) = resolve_explicit_and_inherited_tickets(
+        ctx,
+        &args,
+        &dispatch_proj,
+        is_cross_project,
+        explicit_caller_has_bugs,
+    )?;
 
-    let depends_on = args.str_vec("dependsOn");
-    let mut dependency_requirements = BTreeMap::new();
-    if let Some(requirements) = arguments
-        .get("dependencyRequirements")
-        .and_then(Value::as_object)
-    {
-        for (dependency_id, raw_requirement) in requirements {
-            let requirement = match raw_requirement.as_str() {
-                Some("submitted") => DependencyRequirement::Submitted,
-                Some("accepted") => DependencyRequirement::Accepted,
-                Some("verified") => DependencyRequirement::Verified,
-                _ => {
-                    return Err(format_agent_error(
-                        AgentErrorCode::InvalidInput,
-                        &format!(
-                            "dependencyRequirements[{dependency_id}] must be submitted, accepted, or verified"
-                        ),
-                    ))
-                }
-            };
-            if !depends_on.iter().any(|id| id == dependency_id) {
-                return Err(format_agent_error(
-                    AgentErrorCode::InvalidInput,
-                    &format!("dependencyRequirements references `{dependency_id}` outside dependsOn"),
-                ));
-            }
-            dependency_requirements.insert(dependency_id.clone(), requirement);
-        }
-    }
+    let scope = DispatchScopeKind::from_route(&route)?;
+    let inherited_parent_kind = parsed_subagent_role.and(ctx.caller_snap.task_kind);
+    let resolved_kind = evaluate_dispatch_kind_admission_with_source(
+        args.alias_trimmed(&["taskKind", "kind"]),
+        args.alias_trimmed(&["gateTier", "taskTier", "complexity"]),
+        parsed_subagent_role,
+        inherited_parent_kind,
+        explicit_ticket.as_ref().map(|t| t.kind.as_str()),
+    )?;
+    let admission = resolved_kind.admission;
+
+    let (depends_on, dependency_requirements) =
+        parse_swarm_dependency_requirements(&args, &arguments)?;
 
     let requires_manager_acceptance = args.bool_or("requiresManagerAcceptance", false);
     let write_scope = args.str_vec("writeScope");
@@ -742,85 +929,27 @@ fn adjudicate_swarm_classification_and_archive(
         )?;
     }
 
-    let mut resolved_bug_facts = Vec::new();
-    let mut missing_bug_ids = Vec::new();
-    let mut auto_reopen_bug_ids = Vec::new();
-    let canon_dispatch_proj = canonical_project_id(&dispatch_proj);
-    for bid in &candidate_bug_ids {
-        match (ctx.lookup_bug)(bid) {
-            Some(b) => {
-                let mut is_closed_like = b.status.is_closed_like();
-                if is_closed_like && canonical_project_id(&b.project_id) == canon_dispatch_proj {
-                    auto_reopen_bug_ids.push(b.bug_id.clone());
-                    is_closed_like = false;
-                }
-                resolved_bug_facts.push(DispatchBugFact {
-                    bug_id: b.bug_id,
-                    project_id: b.project_id,
-                    kind: b.kind,
-                    is_closed_like,
-                });
-            }
-            None => {
-                if explicit_caller_has_bugs {
-                    missing_bug_ids.push(bid.clone());
-                }
-            }
-        }
-    }
-    let bug_ids = validate_dispatch_archive_facts(
+    let (bug_ids, auto_reopen_bug_ids) = resolve_and_validate_dispatch_bugs(
+        ctx,
         &dispatch_proj,
         admission,
-        &resolved_bug_facts,
-        &missing_bug_ids,
+        &candidate_bug_ids,
+        explicit_caller_has_bugs,
     )?;
 
-    // Contract 2: Single Implicit Swarm Leader Coalescing
-    if matches!(
-        route,
-        SwarmTopologyRoute::SameProjectHandoffToImplicitLeader { .. }
-    ) && (!bug_ids.is_empty() || explicit_ticket.is_some())
-    {
-        for t in ctx.tasks.values() {
-            if t.archived
-                || t.subagent_role.is_some()
-                || t.agent_key.as_deref() != Some(assignee_agent_key.as_str())
-                || t.stage == Some(TaskStage::Closed)
-                || (ctx.is_task_effectively_terminal)(t)
-            {
-                continue;
-            }
-            if let Some(ref req_tkt) = explicit_ticket {
-                if t.ticket_id.as_deref() == Some(req_tkt.ticket_id.as_str()) {
-                    continue;
-                }
-            }
-            if !bug_ids.is_empty() {
-                let live_bugs = (ctx.resolve_task_bug_ids)(&t.task_id);
-                if let Some(conflict_bid) = bug_ids
-                    .iter()
-                    .find(|bid| live_bugs.iter().any(|lb| lb.eq_ignore_ascii_case(bid.as_str())))
-                {
-                    let trimmed = effective_directive.trim();
-                    let coalesced_text = if trimmed.is_empty() {
-                        title.clone()
-                    } else {
-                        trimmed.to_string()
-                    };
-                    return Ok(AdjudicatedSwarmArchivePort(Box::new(
-                        AdjudicatedSwarmArchiveBody::CoalesceIntoLiveLeader(Box::new(
-                            CoalesceIntoLiveLeaderPlan {
-                                live_task_id: t.task_id.clone(),
-                                conflict_bug_id: conflict_bid.clone(),
-                                assignee_agent_key,
-                                coalesced_text,
-                                auto_reopen_bug_ids,
-                            },
-                        )),
-                    )));
-                }
-            }
-        }
+    if let Some(coalesce_plan) = find_coalescing_live_implicit_leader(
+        ctx,
+        &route,
+        &assignee_agent_key,
+        explicit_ticket.as_ref(),
+        &bug_ids,
+        &title,
+        &effective_directive,
+        &auto_reopen_bug_ids,
+    ) {
+        return Ok(AdjudicatedSwarmArchivePort(Box::new(
+            AdjudicatedSwarmArchiveBody::CoalesceIntoLiveLeader(Box::new(coalesce_plan)),
+        )));
     }
 
     Ok(AdjudicatedSwarmArchivePort(Box::new(

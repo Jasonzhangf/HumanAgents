@@ -801,20 +801,12 @@ fn build_indexed_project_topology(ctx: &ProjectCenterReadContext) -> IndexedProj
             }
         }
 
-        if waiting_reason.is_none() && s.status == TaskStatus::Waiting {
-            if has_live_reviewer_child {
-                waiting_reason = Some("等待独立审查结果".to_string());
-            } else if has_live_non_reviewer_child {
-                waiting_reason = Some("等待子任务交付结果".to_string());
-            } else if let Some(ref ap) = s.pending_approval {
-                waiting_reason = Some(ap.reason.clone());
-            }
-        } else if waiting_reason.is_none() && s.status == TaskStatus::Blocked {
-            waiting_reason = s
-                .pending_approval
-                .as_ref()
-                .map(|a| a.reason.clone())
-                .or_else(|| s.error.as_ref().map(|e| e.message.clone()));
+        if waiting_reason.is_none() {
+            waiting_reason = resolve_fallback_waiting_reason(
+                s,
+                has_live_reviewer_child,
+                has_live_non_reviewer_child,
+            );
         }
 
         let is_closed = s.stage == Some(TaskStage::Closed);
@@ -1041,6 +1033,240 @@ fn build_urgent_action_guidance_json(
     Ok((handler_kind, guidance))
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum FallbackWaitingReasonKind {
+    None,
+    WaitingForReviewerChild,
+    WaitingForSubtaskChild,
+    PendingApprovalReason,
+    ErrorMessage,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct TaskFallbackWaitingReasonRule {
+    pub is_waiting: Option<bool>,
+    pub is_blocked: Option<bool>,
+    pub has_live_reviewer_child: Option<bool>,
+    pub has_live_non_reviewer_child: Option<bool>,
+    pub has_pending_approval: Option<bool>,
+    pub has_error: Option<bool>,
+    pub kind: FallbackWaitingReasonKind,
+}
+
+// @table:decisions object=TaskFallbackWaitingReason module=s11_project_center
+pub const TASK_FALLBACK_WAITING_REASON_TABLE: &[TaskFallbackWaitingReasonRule] = &[
+    TaskFallbackWaitingReasonRule {
+        is_waiting: Some(true),
+        is_blocked: None,
+        has_live_reviewer_child: Some(true),
+        has_live_non_reviewer_child: None,
+        has_pending_approval: None,
+        has_error: None,
+        kind: FallbackWaitingReasonKind::WaitingForReviewerChild,
+    },
+    TaskFallbackWaitingReasonRule {
+        is_waiting: Some(true),
+        is_blocked: None,
+        has_live_reviewer_child: Some(false),
+        has_live_non_reviewer_child: Some(true),
+        has_pending_approval: None,
+        has_error: None,
+        kind: FallbackWaitingReasonKind::WaitingForSubtaskChild,
+    },
+    TaskFallbackWaitingReasonRule {
+        is_waiting: Some(true),
+        is_blocked: None,
+        has_live_reviewer_child: Some(false),
+        has_live_non_reviewer_child: Some(false),
+        has_pending_approval: Some(true),
+        has_error: None,
+        kind: FallbackWaitingReasonKind::PendingApprovalReason,
+    },
+    TaskFallbackWaitingReasonRule {
+        is_waiting: Some(false),
+        is_blocked: Some(true),
+        has_live_reviewer_child: None,
+        has_live_non_reviewer_child: None,
+        has_pending_approval: Some(true),
+        has_error: None,
+        kind: FallbackWaitingReasonKind::PendingApprovalReason,
+    },
+    TaskFallbackWaitingReasonRule {
+        is_waiting: Some(false),
+        is_blocked: Some(true),
+        has_live_reviewer_child: None,
+        has_live_non_reviewer_child: None,
+        has_pending_approval: Some(false),
+        has_error: Some(true),
+        kind: FallbackWaitingReasonKind::ErrorMessage,
+    },
+];
+
+fn resolve_fallback_waiting_reason(
+    s: &TaskSnapshot,
+    has_live_reviewer_child: bool,
+    has_live_non_reviewer_child: bool,
+) -> Option<String> {
+    let is_waiting = s.status == TaskStatus::Waiting;
+    let is_blocked = s.status == TaskStatus::Blocked;
+    if !is_waiting && !is_blocked {
+        return None;
+    }
+    let m = |opt: Option<bool>, actual: bool| opt.is_none_or(|v| v == actual);
+    let kind = appsdk_table_engine::find_rule(TASK_FALLBACK_WAITING_REASON_TABLE, |r| {
+        m(r.is_waiting, is_waiting)
+            && m(r.is_blocked, is_blocked)
+            && m(r.has_live_reviewer_child, has_live_reviewer_child)
+            && m(r.has_live_non_reviewer_child, has_live_non_reviewer_child)
+            && m(r.has_pending_approval, s.pending_approval.is_some())
+            && m(r.has_error, s.error.is_some())
+    })
+    .expect("TASK_FALLBACK_WAITING_REASON_TABLE rules must be disjoint")
+    .map(|r| r.kind)
+    .unwrap_or(FallbackWaitingReasonKind::None);
+
+    match kind {
+        FallbackWaitingReasonKind::None => None,
+        FallbackWaitingReasonKind::WaitingForReviewerChild => {
+            Some("等待独立审查结果".to_string())
+        }
+        FallbackWaitingReasonKind::WaitingForSubtaskChild => {
+            Some("等待子任务交付结果".to_string())
+        }
+        FallbackWaitingReasonKind::PendingApprovalReason => {
+            s.pending_approval.as_ref().map(|a| a.reason.clone())
+        }
+        FallbackWaitingReasonKind::ErrorMessage => s.error.as_ref().map(|e| e.message.clone()),
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum OverviewGoalSourceKind {
+    RequirementsFile,
+    ActiveRootTask,
+    ProjectWorkspace,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct OverviewGoalSourceRule {
+    pub has_requirements_probe: Option<bool>,
+    pub has_active_root_task: Option<bool>,
+    pub source_kind: OverviewGoalSourceKind,
+    pub source_code: &'static str,
+}
+
+// @table:decisions object=OverviewGoalSourceDecision module=s11_project_center
+pub const OVERVIEW_GOAL_SOURCE_DECISION_TABLE: &[OverviewGoalSourceRule] = &[
+    OverviewGoalSourceRule {
+        has_requirements_probe: Some(true),
+        has_active_root_task: None,
+        source_kind: OverviewGoalSourceKind::RequirementsFile,
+        source_code: "requirements_file",
+    },
+    OverviewGoalSourceRule {
+        has_requirements_probe: Some(false),
+        has_active_root_task: Some(true),
+        source_kind: OverviewGoalSourceKind::ActiveRootTask,
+        source_code: "active_root_task",
+    },
+    OverviewGoalSourceRule {
+        has_requirements_probe: Some(false),
+        has_active_root_task: Some(false),
+        source_kind: OverviewGoalSourceKind::ProjectWorkspace,
+        source_code: "project_workspace",
+    },
+];
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct UrgentInternalProgressRule {
+    pub is_pending_review: Option<bool>,
+    pub is_failed_or_dead_upstream: Option<bool>,
+    pub has_live_owner_task: Option<bool>,
+    pub has_open_parent: Option<bool>,
+    pub parent_is_running: Option<bool>,
+    pub parent_is_waiting: Option<bool>,
+    pub state_code: &'static str,
+    pub label: &'static str,
+    pub use_parent_actor: bool,
+    pub include_handler_task_id: bool,
+}
+
+// @table:decisions object=UrgentInternalProgressState module=s11_project_center
+pub const URGENT_INTERNAL_PROGRESS_STATE_TABLE: &[UrgentInternalProgressRule] = &[
+    UrgentInternalProgressRule {
+        is_pending_review: Some(true),
+        is_failed_or_dead_upstream: Some(false),
+        has_live_owner_task: Some(true),
+        has_open_parent: None,
+        parent_is_running: None,
+        parent_is_waiting: None,
+        state_code: "in_progress",
+        label: "验收处理中（运行中）",
+        use_parent_actor: false,
+        include_handler_task_id: true,
+    },
+    UrgentInternalProgressRule {
+        is_pending_review: Some(true),
+        is_failed_or_dead_upstream: Some(false),
+        has_live_owner_task: Some(false),
+        has_open_parent: None,
+        parent_is_running: None,
+        parent_is_waiting: None,
+        state_code: "awaiting_handler",
+        label: "等待接收方验收",
+        use_parent_actor: false,
+        include_handler_task_id: false,
+    },
+    UrgentInternalProgressRule {
+        is_pending_review: Some(false),
+        is_failed_or_dead_upstream: Some(true),
+        has_live_owner_task: None,
+        has_open_parent: Some(true),
+        parent_is_running: Some(true),
+        parent_is_waiting: None,
+        state_code: "in_progress",
+        label: "父任务正在检查处置",
+        use_parent_actor: true,
+        include_handler_task_id: true,
+    },
+    UrgentInternalProgressRule {
+        is_pending_review: Some(false),
+        is_failed_or_dead_upstream: Some(true),
+        has_live_owner_task: None,
+        has_open_parent: Some(true),
+        parent_is_running: Some(false),
+        parent_is_waiting: Some(true),
+        state_code: "waiting_parent",
+        label: "等待父任务核查",
+        use_parent_actor: true,
+        include_handler_task_id: true,
+    },
+    UrgentInternalProgressRule {
+        is_pending_review: Some(false),
+        is_failed_or_dead_upstream: Some(true),
+        has_live_owner_task: None,
+        has_open_parent: Some(true),
+        parent_is_running: Some(false),
+        parent_is_waiting: Some(false),
+        state_code: "orphan_pending",
+        label: "无活跃父任务 · 等待显式 Agent 核查",
+        use_parent_actor: false,
+        include_handler_task_id: false,
+    },
+    UrgentInternalProgressRule {
+        is_pending_review: Some(false),
+        is_failed_or_dead_upstream: Some(true),
+        has_live_owner_task: None,
+        has_open_parent: Some(false),
+        parent_is_running: None,
+        parent_is_waiting: None,
+        state_code: "orphan_pending",
+        label: "无活跃父任务 · 等待显式 Agent 核查",
+        use_parent_actor: false,
+        include_handler_task_id: false,
+    },
+];
+
 fn index_project_task_topology(
     ctx: &ProjectCenterReadContext,
     req: ProjectOverviewRequest,
@@ -1053,13 +1279,9 @@ fn index_project_task_topology(
     })
 }
 
-fn adjudicate_overview_and_deliverables(
+fn collect_overview_needs_attention(
     ctx: &ProjectCenterReadContext,
-    scope: IndexedOverviewScope,
-) -> Result<AdmittedProjectOverview, String> {
-    let topo = ctx.indexed_topology();
-
-    let overview = if scope.include_overview {
+) -> Result<(Vec<Value>, HashSet<String>), String> {
         let mut needs_attention: Vec<Value> = Vec::new();
         let mut needs_attention_task_ids: HashSet<String> = HashSet::new();
         for pt in &ctx.tasks {
@@ -1261,6 +1483,14 @@ fn adjudicate_overview_and_deliverables(
             }
         }
 
+        Ok((needs_attention, needs_attention_task_ids))
+}
+
+fn build_project_overview_json(
+    ctx: &ProjectCenterReadContext,
+    topo: &IndexedProjectTopology,
+) -> Result<Value, String> {
+        let (needs_attention, needs_attention_task_ids) = collect_overview_needs_attention(ctx)?;
         let mut kpi_in_progress = 0usize;
         let mut kpi_pending_review = 0usize;
         let mut kpi_waiting = 0usize;
@@ -1283,18 +1513,34 @@ fn adjudicate_overview_and_deliverables(
             has_done: kpi_done > 0,
         })?;
 
-        let (goal_title, goal_source, requirements_path) =
-            if let Some((ref req_title, ref req_path)) = ctx.requirements_goal_probe {
-                (req_title.clone(), "requirements_file", Some(req_path.clone()))
-            } else if let Some(&first_act_idx) = topo.active_root_indices.first() {
+        let goal_rule = appsdk_table_engine::find_rule(OVERVIEW_GOAL_SOURCE_DECISION_TABLE, |r| {
+            r.has_requirements_probe
+                .is_none_or(|v| v == ctx.requirements_goal_probe.is_some())
+                && r.has_active_root_task
+                    .is_none_or(|v| v == !topo.active_root_indices.is_empty())
+        })
+        .expect("OVERVIEW_GOAL_SOURCE_DECISION_TABLE rules must be disjoint")
+        .expect("OVERVIEW_GOAL_SOURCE_DECISION_TABLE must be exhaustive");
+        let (goal_title, goal_source, requirements_path) = match goal_rule.source_kind {
+            OverviewGoalSourceKind::RequirementsFile => {
+                let (req_title, req_path) = ctx
+                    .requirements_goal_probe
+                    .as_ref()
+                    .expect("checked requirements_goal_probe");
+                (req_title.clone(), goal_rule.source_code, Some(req_path.clone()))
+            }
+            OverviewGoalSourceKind::ActiveRootTask => {
+                let first_act_idx = topo.active_root_indices[0];
                 (
                     ctx.tasks[first_act_idx].snapshot.title.clone(),
-                    "active_root_task",
+                    goal_rule.source_code,
                     None,
                 )
-            } else {
-                (ctx.project_name.clone(), "project_workspace", None)
-            };
+            }
+            OverviewGoalSourceKind::ProjectWorkspace => {
+                (ctx.project_name.clone(), goal_rule.source_code, None)
+            }
+        };
 
         let mut executing_now: Vec<Value> = ctx
             .tasks
@@ -1697,9 +1943,9 @@ fn adjudicate_overview_and_deliverables(
                     &target_agent,
                     Some(&s.task_id),
                 )?;
-                let internal_progress = match urgent_kind_enum {
-                    UrgentItemKind::PendingReview => {
-                        let live_owner_task = ctx.tasks.iter().find(|cand| {
+                let live_owner_task = (urgent_kind_enum == UrgentItemKind::PendingReview)
+                    .then(|| {
+                        ctx.tasks.iter().find(|cand| {
                             let cs = &cand.snapshot;
                             !cs.archived
                                 && cs.stage != Some(TaskStage::Closed)
@@ -1707,62 +1953,67 @@ fn adjudicate_overview_and_deliverables(
                                     || cs.agent_key.as_deref() == Some(owner))
                                 && (matches!(cs.status, TaskStatus::Running | TaskStatus::Queued)
                                     || cand.runtime_status == AgentRuntimeStatus::Busy)
-                        });
-                        if let Some(live_t) = live_owner_task {
-                            json!({
-                                "state": "in_progress",
-                                "label": "验收处理中（运行中）",
-                                "actorLabel": owner,
-                                "lastActivityAt": live_t.effective_last_activity_at(),
-                                "handlerTaskId": live_t.snapshot.task_id,
-                            })
+                        })
+                    })
+                    .flatten();
+                let is_pr_kind = urgent_kind_enum == UrgentItemKind::PendingReview;
+                let is_fail_or_dead = matches!(
+                    urgent_kind_enum,
+                    UrgentItemKind::Failed | UrgentItemKind::DeadUpstream
+                );
+                let m = |opt: Option<bool>, actual: bool| opt.is_none_or(|v| v == actual);
+                let internal_progress = appsdk_table_engine::find_rule(
+                    URGENT_INTERNAL_PROGRESS_STATE_TABLE,
+                    |r| {
+                        m(r.is_pending_review, is_pr_kind)
+                            && m(r.is_failed_or_dead_upstream, is_fail_or_dead)
+                            && m(r.has_live_owner_task, live_owner_task.is_some())
+                            && m(r.has_open_parent, parent_entry.is_some())
+                            && m(r.parent_is_running, parent_is_running)
+                            && m(r.parent_is_waiting, parent_is_waiting)
+                    },
+                )
+                .expect("URGENT_INTERNAL_PROGRESS_STATE_TABLE rules must be disjoint")
+                .map(|rule| {
+                    let actor_label = if is_pr_kind {
+                        owner.to_string()
+                    } else if rule.use_parent_actor {
+                        parent_entry
+                            .map(|pe| clean_display_title(&pe.snapshot.title))
+                            .unwrap_or_else(|| target_agent.clone())
+                    } else {
+                        target_agent.clone()
+                    };
+                    let last_act = if is_pr_kind {
+                        live_owner_task
+                            .map(|lt| lt.effective_last_activity_at())
+                            .unwrap_or_else(|| pt.effective_last_activity_at())
+                    } else if rule.use_parent_actor {
+                        parent_entry
+                            .map(|pe| pe.effective_last_activity_at())
+                            .unwrap_or_else(|| pt.effective_last_activity_at())
+                    } else {
+                        pt.effective_last_activity_at()
+                    };
+                    let mut obj = json!({
+                        "state": rule.state_code,
+                        "label": rule.label,
+                        "actorLabel": actor_label,
+                        "lastActivityAt": last_act,
+                    });
+                    if rule.include_handler_task_id {
+                        let handler_tid = if is_pr_kind {
+                            live_owner_task.map(|lt| lt.snapshot.task_id.as_str())
                         } else {
-                            json!({
-                                "state": "awaiting_handler",
-                                "label": "等待接收方验收",
-                                "actorLabel": owner,
-                                "lastActivityAt": pt.effective_last_activity_at(),
-                            })
+                            parent_entry.map(|pe| pe.snapshot.task_id.as_str())
+                        };
+                        if let (Some(map), Some(htid)) = (obj.as_object_mut(), handler_tid) {
+                            map.insert("handlerTaskId".into(), Value::String(htid.to_string()));
                         }
                     }
-                    UrgentItemKind::Failed | UrgentItemKind::DeadUpstream => {
-                        if let Some(pe) = parent_entry {
-                            let p_title = clean_display_title(&pe.snapshot.title);
-                            if parent_is_running {
-                                json!({
-                                    "state": "in_progress",
-                                    "label": "父任务正在检查处置",
-                                    "actorLabel": p_title,
-                                    "lastActivityAt": pe.effective_last_activity_at(),
-                                    "handlerTaskId": pe.snapshot.task_id,
-                                })
-                            } else if parent_is_waiting {
-                                json!({
-                                    "state": "waiting_parent",
-                                    "label": "等待父任务核查",
-                                    "actorLabel": p_title,
-                                    "lastActivityAt": pe.effective_last_activity_at(),
-                                    "handlerTaskId": pe.snapshot.task_id,
-                                })
-                            } else {
-                                json!({
-                                    "state": "orphan_pending",
-                                    "label": "无活跃父任务 · 等待显式 Agent 核查",
-                                    "actorLabel": target_agent,
-                                    "lastActivityAt": pt.effective_last_activity_at(),
-                                })
-                            }
-                        } else {
-                            json!({
-                                "state": "orphan_pending",
-                                "label": "无活跃父任务 · 等待显式 Agent 核查",
-                                "actorLabel": target_agent,
-                                "lastActivityAt": pt.effective_last_activity_at(),
-                            })
-                        }
-                    }
-                    _ => Value::Null,
-                };
+                    obj
+                })
+                .unwrap_or(Value::Null);
                 urgent_candidates.push((
                     sort_rank,
                     s.updated_at.clone(),
@@ -1947,7 +2198,7 @@ fn adjudicate_overview_and_deliverables(
             .count()
             .max(1);
 
-        Some(json!({
+        Ok(json!({
             "goal": {
                 "title": goal_title,
                 "currentStage": goal_stage,
@@ -1992,11 +2243,12 @@ fn adjudicate_overview_and_deliverables(
                 "clusterNodes": ctx.cluster_nodes,
             },
         }))
-    } else {
-        None
-    };
+}
 
-    let board = if scope.include_board {
+fn build_project_board_json(
+    ctx: &ProjectCenterReadContext,
+    topo: &IndexedProjectTopology,
+) -> Value {
         let fallback_leader = topo
             .active_root_indices
             .first()
@@ -2218,7 +2470,7 @@ fn adjudicate_overview_and_deliverables(
             .collect();
         let done_has_more = ctx.done_offset.saturating_add(col_done.len()) < done_total;
 
-        Some(json!({
+        json!({
             "scope": board_scope,
             "rootTaskId": ctx.root_filter,
             "goalTitle": board_goal_title,
@@ -2240,11 +2492,22 @@ fn adjudicate_overview_and_deliverables(
                 "pending_review": col_pending_review,
                 "done": col_done,
             },
-        }))
+        })
+}
+
+fn adjudicate_overview_and_deliverables(
+    ctx: &ProjectCenterReadContext,
+    scope: IndexedOverviewScope,
+) -> Result<AdmittedProjectOverview, String> {
+    let topo = ctx.indexed_topology();
+    let overview = if scope.include_overview {
+        Some(build_project_overview_json(ctx, topo)?)
     } else {
         None
     };
-
+    let board = scope
+        .include_board
+        .then(|| build_project_board_json(ctx, topo));
     Ok(AdmittedProjectOverview {
         overview,
         board,

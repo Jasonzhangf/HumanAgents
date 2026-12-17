@@ -49,23 +49,137 @@ pub struct AutoDispatchProjectSpec {
     pub auto_dispatch_cooldown_secs: u64,
 }
 
-/// Pure effective dispatch pool health tier resolver.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct DispatchPoolHealthTierRule {
+    pub global_is_outage: Option<bool>,
+    pub explicit_role_tier: Option<ProviderPoolHealthTier>,
+    pub effective_tier: ProviderPoolHealthTier,
+}
+
+// @table:decisions object=DispatchPoolHealthTier module=s2_bug_automation
+pub const DISPATCH_POOL_HEALTH_TIER_TABLE: &[DispatchPoolHealthTierRule] = &[
+    DispatchPoolHealthTierRule {
+        global_is_outage: Some(true),
+        explicit_role_tier: None,
+        effective_tier: ProviderPoolHealthTier::Outage,
+    },
+    DispatchPoolHealthTierRule {
+        global_is_outage: Some(false),
+        explicit_role_tier: Some(ProviderPoolHealthTier::Healthy),
+        effective_tier: ProviderPoolHealthTier::Healthy,
+    },
+    DispatchPoolHealthTierRule {
+        global_is_outage: Some(false),
+        explicit_role_tier: Some(ProviderPoolHealthTier::Degraded),
+        effective_tier: ProviderPoolHealthTier::Degraded,
+    },
+    DispatchPoolHealthTierRule {
+        global_is_outage: Some(false),
+        explicit_role_tier: Some(ProviderPoolHealthTier::Outage),
+        effective_tier: ProviderPoolHealthTier::Outage,
+    },
+];
+
+// @table:decisions object=PoolHealthTierLabel module=s2_bug_automation
+pub const POOL_HEALTH_TIER_LABEL_TABLE: &[(ProviderPoolHealthTier, &'static str)] = &[
+    (ProviderPoolHealthTier::Healthy, "healthy"),
+    (ProviderPoolHealthTier::Degraded, "degraded"),
+    (ProviderPoolHealthTier::Outage, "outage"),
+];
+
+/// Pure effective dispatch pool health tier resolver via `DISPATCH_POOL_HEALTH_TIER_TABLE`.
 pub fn resolve_effective_dispatch_pool_tier(
     global_pool_tier: ProviderPoolHealthTier,
     explicit_role_tier: ProviderPoolHealthTier,
 ) -> ProviderPoolHealthTier {
-    if global_pool_tier == ProviderPoolHealthTier::Outage {
-        ProviderPoolHealthTier::Outage
-    } else {
-        explicit_role_tier
-    }
+    let global_is_outage = global_pool_tier == ProviderPoolHealthTier::Outage;
+    appsdk_table_engine::find_rule(DISPATCH_POOL_HEALTH_TIER_TABLE, |r| {
+        r.global_is_outage.is_none_or(|v| v == global_is_outage)
+            && r.explicit_role_tier
+                .is_none_or(|v| v == explicit_role_tier)
+    })
+    .expect("DISPATCH_POOL_HEALTH_TIER_TABLE rules must be disjoint")
+    .expect("DISPATCH_POOL_HEALTH_TIER_TABLE must be exhaustive")
+    .effective_tier
 }
 
 pub fn pool_health_tier_label(tier: ProviderPoolHealthTier) -> &'static str {
-    match tier {
-        ProviderPoolHealthTier::Healthy => "healthy",
-        ProviderPoolHealthTier::Degraded => "degraded",
-        ProviderPoolHealthTier::Outage => "outage",
+    appsdk_table_engine::find_rule(POOL_HEALTH_TIER_LABEL_TABLE, |(t, _)| *t == tier)
+        .expect("POOL_HEALTH_TIER_LABEL_TABLE rules must be disjoint")
+        .expect("POOL_HEALTH_TIER_LABEL_TABLE must be exhaustive")
+        .1
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct AutoAuditTriggerRule {
+    pub evaluate_automations: Option<bool>,
+    pub is_paused: Option<bool>,
+    pub auto_audit_enabled: Option<bool>,
+    pub within_bug_threshold: Option<bool>,
+    pub has_live_audit: Option<bool>,
+    pub audit_within_cooldown: Option<bool>,
+    pub should_schedule: bool,
+}
+
+// @table:decisions object=AutoAuditTriggerDecision module=s2_bug_automation
+pub const AUTO_AUDIT_TRIGGER_DECISION_TABLE: &[AutoAuditTriggerRule] = &[
+    AutoAuditTriggerRule {
+        evaluate_automations: Some(true),
+        is_paused: Some(false),
+        auto_audit_enabled: Some(true),
+        within_bug_threshold: Some(true),
+        has_live_audit: Some(false),
+        audit_within_cooldown: Some(false),
+        should_schedule: true,
+    },
+];
+
+fn should_schedule_project_auto_audit(
+    evaluate_automations: bool,
+    proj: &AutoDispatchProjectSpec,
+    active_bug_only_count: usize,
+) -> bool {
+    let within_threshold = active_bug_only_count <= proj.auto_audit_bug_threshold;
+    let m = |opt: Option<bool>, actual: bool| opt.is_none_or(|v| v == actual);
+    appsdk_table_engine::find_rule(AUTO_AUDIT_TRIGGER_DECISION_TABLE, |r| {
+        m(r.evaluate_automations, evaluate_automations)
+            && m(r.is_paused, proj.is_paused)
+            && m(r.auto_audit_enabled, proj.auto_audit_enabled)
+            && m(r.within_bug_threshold, within_threshold)
+            && m(r.has_live_audit, proj.has_live_audit)
+            && m(r.audit_within_cooldown, proj.audit_within_cooldown)
+    })
+    .expect("AUTO_AUDIT_TRIGGER_DECISION_TABLE rules must be disjoint")
+    .is_some_and(|r| r.should_schedule)
+}
+
+fn build_planned_auto_audit_task(
+    proj: &AutoDispatchProjectSpec,
+    active_bug_only_count: usize,
+) -> PlannedAutoAuditTask {
+    let base_title = format!("{} 框架架构与功能合规自动审计", proj.name);
+    let directive = format!(
+        "你是项目「{}」（{}）的独立只读审计员（触发原因：当前活跃 Bug 数为 {}，已低于/等于自动审计阈值 {}）。\n\
+         请对本项目执行框架架构合规性审计与核心功能缺陷审计：\n\
+         1. 检查是否违反项目 AGENTS.md 硬红线、唯一 owner、分层收口、状态机不变量及控制面/业务面隔离；\n\
+         2. 检查核心功能路径是否存在真实 Bug、竞态、静默吞错或资源泄漏；\n\
+         3. 对每项有源码/日志实证确认的违规或缺陷，直接调用 `bug.create`（projectId=\"{}\"）入账登记，严禁猜测或空报；\n\
+         4. 仅做只读排查与建单，不直接改代码，最后通过 `turn.end` 汇总本轮审计结论。",
+        proj.name, proj.id, active_bug_only_count, proj.auto_audit_bug_threshold, proj.id
+    );
+    let canonical_pid = canonical_project_id(&proj.id).to_string();
+    let resolved_cwd = (!proj.cwd.trim().is_empty())
+        .then(|| proj.cwd.trim().to_string())
+        .or_else(|| proj.resolved_cwd.clone());
+    PlannedAutoAuditTask {
+        project_id: proj.id.clone(),
+        canonical_project_id: canonical_pid,
+        title: format!("[深度审计] {base_title}"),
+        directive,
+        workspace_cwd: resolved_cwd,
+        auditor_agent_key: resolve_auditor_agent_key(Some(&proj.id)),
+        active_bug_count: active_bug_only_count,
+        threshold: proj.auto_audit_bug_threshold,
     }
 }
 
@@ -385,35 +499,12 @@ fn evaluate_auto_dispatch_gates(
             continue;
         }
 
-        if proj.auto_audit_enabled
-            && active_bug_only_count <= proj.auto_audit_bug_threshold
-            && !proj.has_live_audit
-            && !proj.audit_within_cooldown
-        {
-            let base_title = format!("{} 框架架构与功能合规自动审计", proj.name);
-            let directive = format!(
-                "你是项目「{}」（{}）的独立只读审计员（触发原因：当前活跃 Bug 数为 {}，已低于/等于自动审计阈值 {}）。\n\
-                 请对本项目执行框架架构合规性审计与核心功能缺陷审计：\n\
-                 1. 检查是否违反项目 AGENTS.md 硬红线、唯一 owner、分层收口、状态机不变量及控制面/业务面隔离；\n\
-                 2. 检查核心功能路径是否存在真实 Bug、竞态、静默吞错或资源泄漏；\n\
-                 3. 对每项有源码/日志实证确认的违规或缺陷，直接调用 `bug.create`（projectId=\"{}\"）入账登记，严禁猜测或空报；\n\
-                 4. 仅做只读排查与建单，不直接改代码，最后通过 `turn.end` 汇总本轮审计结论。",
-                proj.name, proj.id, active_bug_only_count, proj.auto_audit_bug_threshold, proj.id
-            );
-            let canonical_pid = canonical_project_id(&proj.id).to_string();
-            let resolved_cwd = (!proj.cwd.trim().is_empty())
-                .then(|| proj.cwd.trim().to_string())
-                .or_else(|| proj.resolved_cwd.clone());
-            auto_audit_plans.push(PlannedAutoAuditTask {
-                project_id: proj.id.clone(),
-                canonical_project_id: canonical_pid,
-                title: format!("[深度审计] {base_title}"),
-                directive,
-                workspace_cwd: resolved_cwd,
-                auditor_agent_key: resolve_auditor_agent_key(Some(&proj.id)),
-                active_bug_count: active_bug_only_count,
-                threshold: proj.auto_audit_bug_threshold,
-            });
+        if should_schedule_project_auto_audit(
+            req.evaluate_automations,
+            proj,
+            active_bug_only_count,
+        ) {
+            auto_audit_plans.push(build_planned_auto_audit_task(proj, active_bug_only_count));
         }
 
         if proj.auto_dispatch_bugs_enabled

@@ -675,7 +675,70 @@ fn check_wakeup_idempotency<'a>(
     })
 }
 
-/// Step 2 of `s4_task_wakeup`: evaluates Task FSM eligibility and chooses wakeup route.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct TaskWakeupRouteRule {
+    pub is_duplicate: Option<bool>,
+    pub has_snapshot: Option<bool>,
+    pub is_archived_or_closed: Option<bool>,
+    pub is_terminal: Option<bool>,
+    pub is_active: Option<bool>,
+    pub route: TaskWakeupRoute,
+}
+
+// @table:decisions object=TaskWakeupRouteDecision module=s4_execution
+pub const TASK_WAKEUP_ROUTE_DECISION_TABLE: &[TaskWakeupRouteRule] = &[
+    TaskWakeupRouteRule {
+        is_duplicate: Some(true),
+        has_snapshot: None,
+        is_archived_or_closed: None,
+        is_terminal: None,
+        is_active: None,
+        route: TaskWakeupRoute::SkipDuplicate,
+    },
+    TaskWakeupRouteRule {
+        is_duplicate: Some(false),
+        has_snapshot: Some(false),
+        is_archived_or_closed: None,
+        is_terminal: None,
+        is_active: None,
+        route: TaskWakeupRoute::SkipDuplicate,
+    },
+    TaskWakeupRouteRule {
+        is_duplicate: Some(false),
+        has_snapshot: Some(true),
+        is_archived_or_closed: Some(true),
+        is_terminal: None,
+        is_active: None,
+        route: TaskWakeupRoute::SkipDuplicate,
+    },
+    TaskWakeupRouteRule {
+        is_duplicate: Some(false),
+        has_snapshot: Some(true),
+        is_archived_or_closed: Some(false),
+        is_terminal: Some(true),
+        is_active: None,
+        route: TaskWakeupRoute::ReopenAndEnqueue,
+    },
+    TaskWakeupRouteRule {
+        is_duplicate: Some(false),
+        has_snapshot: Some(true),
+        is_archived_or_closed: Some(false),
+        is_terminal: Some(false),
+        is_active: Some(true),
+        route: TaskWakeupRoute::DeferWhileActive,
+    },
+    TaskWakeupRouteRule {
+        is_duplicate: Some(false),
+        has_snapshot: Some(true),
+        is_archived_or_closed: Some(false),
+        is_terminal: Some(false),
+        is_active: Some(false),
+        route: TaskWakeupRoute::EnqueueDirectly,
+    },
+];
+
+/// Step 2 of `s4_task_wakeup`: evaluates Task FSM eligibility and chooses wakeup route
+/// strictly via `TASK_WAKEUP_ROUTE_DECISION_TABLE`.
 fn plan_task_wakeup_route<'a>(
     ctx: &TaskWakeupContext<'a>,
     checked: WakeupIdempotencyChecked,
@@ -687,23 +750,27 @@ fn plan_task_wakeup_route<'a>(
         )
         .ok()
     });
+    let is_archived_or_closed = ctx
+        .snapshot
+        .is_some_and(|s| s.archived || s.stage == Some(TaskStage::Closed));
+    let is_terminal = ctx.snapshot.is_some_and(|s| s.status.is_terminal());
+    let m = |opt: Option<bool>, actual: bool| opt.is_none_or(|v| v == actual);
+    let route = appsdk_table_engine::find_rule(TASK_WAKEUP_ROUTE_DECISION_TABLE, |r| {
+        m(r.is_duplicate, checked.is_duplicate)
+            && m(r.has_snapshot, ctx.snapshot.is_some())
+            && m(r.is_archived_or_closed, is_archived_or_closed)
+            && m(r.is_terminal, is_terminal)
+            && m(r.is_active, ctx.is_active)
+    })
+    .expect("TASK_WAKEUP_ROUTE_DECISION_TABLE rules must be disjoint")
+    .expect("TASK_WAKEUP_ROUTE_DECISION_TABLE must be exhaustive")
+    .route;
 
-    let route = if checked.is_duplicate {
-        TaskWakeupRoute::SkipDuplicate
-    } else if let Some(snap) = ctx.snapshot {
-        if snap.archived || snap.stage == Some(TaskStage::Closed) {
-            TaskWakeupRoute::SkipDuplicate
-        } else if snap.status.is_terminal() {
+    if route == TaskWakeupRoute::ReopenAndEnqueue {
+        if let Some(snap) = ctx.snapshot {
             evaluate_task_transition(snap, TaskOp::Reopen, &TaskOpContext::default())?;
-            TaskWakeupRoute::ReopenAndEnqueue
-        } else if ctx.is_active {
-            TaskWakeupRoute::DeferWhileActive
-        } else {
-            TaskWakeupRoute::EnqueueDirectly
         }
-    } else {
-        TaskWakeupRoute::SkipDuplicate
-    };
+    }
 
     Ok(AdmittedTaskWakeup {
         task: task_ref,
@@ -823,8 +890,56 @@ fn validate_task_mutation_target<'a>(
     })
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct TaskMutationDeliveryRule {
+    pub is_currently_running: Option<bool>,
+    pub is_cross_task: Option<bool>,
+    pub has_aligned_directive: Option<bool>,
+    pub is_queue_mode: Option<bool>,
+    pub mode: TaskMutationMode,
+}
+
+// @table:decisions object=TaskMutationDeliveryDecision module=s4_execution
+pub const TASK_MUTATION_DELIVERY_DECISION_TABLE: &[TaskMutationDeliveryRule] = &[
+    TaskMutationDeliveryRule {
+        is_currently_running: Some(false),
+        is_cross_task: None,
+        has_aligned_directive: None,
+        is_queue_mode: None,
+        mode: TaskMutationMode::PatchInPlace,
+    },
+    TaskMutationDeliveryRule {
+        is_currently_running: Some(true),
+        is_cross_task: Some(false),
+        has_aligned_directive: None,
+        is_queue_mode: None,
+        mode: TaskMutationMode::PatchInPlace,
+    },
+    TaskMutationDeliveryRule {
+        is_currently_running: Some(true),
+        is_cross_task: Some(true),
+        has_aligned_directive: Some(false),
+        is_queue_mode: None,
+        mode: TaskMutationMode::PatchInPlace,
+    },
+    TaskMutationDeliveryRule {
+        is_currently_running: Some(true),
+        is_cross_task: Some(true),
+        has_aligned_directive: Some(true),
+        is_queue_mode: Some(true),
+        mode: TaskMutationMode::QueueFollowup,
+    },
+    TaskMutationDeliveryRule {
+        is_currently_running: Some(true),
+        is_cross_task: Some(true),
+        has_aligned_directive: Some(true),
+        is_queue_mode: Some(false),
+        mode: TaskMutationMode::SteerActive,
+    },
+];
+
 /// Step 2 of `s4_task_mutation`: plans running cross-task `queue`/`steer` delivery vs in-place
-/// patch and validates stage updates via `evaluate_task_stage_update`.
+/// patch via `TASK_MUTATION_DELIVERY_DECISION_TABLE` and validates stage updates via `evaluate_task_stage_update`.
 fn plan_running_delivery_or_patch<'a>(
     ctx: &TaskMutationContext<'a>,
     validated: ValidatedTaskMutationTarget,
@@ -836,41 +951,55 @@ fn plan_running_delivery_or_patch<'a>(
         ));
     };
     let is_currently_running = matches!(snap.status, TaskStatus::Running | TaskStatus::Waiting);
-    if is_currently_running && snap.task_id != ctx.caller_task_id {
-        if let Some(ref dir_text) = validated.aligned_directive {
-            if validated.delivery_mode.as_deref() == Some("queue") {
-                let raw_for_title = validated.raw_directive.as_deref().unwrap_or(dir_text);
-                let followup_title = validated
-                    .title
-                    .as_deref()
-                    .map(str::trim)
-                    .filter(|s| !s.is_empty())
-                    .map(ToString::to_string)
-                    .unwrap_or_else(|| {
-                        let clean_line = raw_for_title
-                            .lines()
-                            .map(str::trim)
-                            .find(|l| !l.is_empty() && !l.starts_with("[原始需求锚点"))
-                            .unwrap_or(raw_for_title);
-                        format!(
-                            "后续排队：{}",
-                            clean_line.chars().take(48).collect::<String>()
-                        )
-                    });
-                return Ok(AdmittedTaskMutation {
-                    task: validated.task,
-                    mode: TaskMutationMode::QueueFollowup,
-                    aligned_directive: validated.aligned_directive,
-                    title: validated.title,
-                    progress_note: validated.progress_note,
-                    followup_title: Some(followup_title),
-                    dedupe_followup_task_id: ctx.existing_queued_followup_id.map(ToString::to_string),
-                    patch_stage: None,
-                    unarchive_before_patch: false,
-                    reopen_before_patch: false,
-                    edited_in_queue: false,
+    let is_cross_task = snap.task_id != ctx.caller_task_id;
+    let is_queue_mode = validated.delivery_mode.as_deref() == Some("queue");
+    let m = |opt: Option<bool>, actual: bool| opt.is_none_or(|v| v == actual);
+    let delivery_mode = appsdk_table_engine::find_rule(TASK_MUTATION_DELIVERY_DECISION_TABLE, |r| {
+        m(r.is_currently_running, is_currently_running)
+            && m(r.is_cross_task, is_cross_task)
+            && m(r.has_aligned_directive, validated.aligned_directive.is_some())
+            && m(r.is_queue_mode, is_queue_mode)
+    })
+    .expect("TASK_MUTATION_DELIVERY_DECISION_TABLE rules must be disjoint")
+    .expect("TASK_MUTATION_DELIVERY_DECISION_TABLE must be exhaustive")
+    .mode;
+
+    match delivery_mode {
+        TaskMutationMode::QueueFollowup => {
+            let dir_text = validated.aligned_directive.as_deref().unwrap_or("");
+            let raw_for_title = validated.raw_directive.as_deref().unwrap_or(dir_text);
+            let followup_title = validated
+                .title
+                .as_deref()
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .map(ToString::to_string)
+                .unwrap_or_else(|| {
+                    let clean_line = raw_for_title
+                        .lines()
+                        .map(str::trim)
+                        .find(|l| !l.is_empty() && !l.starts_with("[原始需求锚点"))
+                        .unwrap_or(raw_for_title);
+                    format!(
+                        "后续排队：{}",
+                        clean_line.chars().take(48).collect::<String>()
+                    )
                 });
-            }
+            return Ok(AdmittedTaskMutation {
+                task: validated.task,
+                mode: TaskMutationMode::QueueFollowup,
+                aligned_directive: validated.aligned_directive,
+                title: validated.title,
+                progress_note: validated.progress_note,
+                followup_title: Some(followup_title),
+                dedupe_followup_task_id: ctx.existing_queued_followup_id.map(ToString::to_string),
+                patch_stage: None,
+                unarchive_before_patch: false,
+                reopen_before_patch: false,
+                edited_in_queue: false,
+            });
+        }
+        TaskMutationMode::SteerActive => {
             return Ok(AdmittedTaskMutation {
                 task: validated.task,
                 mode: TaskMutationMode::SteerActive,
@@ -885,6 +1014,7 @@ fn plan_running_delivery_or_patch<'a>(
                 edited_in_queue: false,
             });
         }
+        TaskMutationMode::PatchInPlace => {}
     }
 
     let edited_in_queue = matches!(snap.status, TaskStatus::Queued | TaskStatus::Created);
