@@ -104,6 +104,7 @@ impl ActiveIntakeGuard {
             let mut st = self.rt.write_state();
             st.active_intakes.remove(&self.request_id);
             st.active_intake_aborts.remove(&self.request_id);
+            KernelRuntime::refresh_agent_idle_since_in_state(&mut st, &self.agent_key, None);
             if st.completed_intake_results.len() >= 512 {
                 if let Some(oldest_key) = st.completed_intake_results.keys().next().cloned() {
                     st.completed_intake_results.remove(&oldest_key);
@@ -159,6 +160,7 @@ impl ActiveIntakeGuard {
             let mut st = self.rt.write_state();
             st.active_intakes.remove(&self.request_id);
             st.active_intake_aborts.remove(&self.request_id);
+            KernelRuntime::refresh_agent_idle_since_in_state(&mut st, &self.agent_key, None);
         }
         let mut entry = BTreeMap::new();
         entry.insert("requestId".into(), Value::String(self.request_id.clone()));
@@ -200,6 +202,7 @@ impl Drop for ActiveIntakeGuard {
             let mut st = self.rt.write_state();
             st.active_intakes.remove(&self.request_id);
             st.active_intake_aborts.remove(&self.request_id);
+            KernelRuntime::refresh_agent_idle_since_in_state(&mut st, &self.agent_key, None);
         }
         let mut entry = BTreeMap::new();
         entry.insert("requestId".into(), Value::String(self.request_id.clone()));
@@ -434,12 +437,14 @@ impl KernelRuntime {
                     );
                     st.active_intakes.insert(request_id.clone(), rec);
                     st.active_intake_aborts.insert(request_id.clone(), abort_tx);
+                    Self::mark_agent_busy_in_state(&mut st, &agent_key);
                     aborted
                 }
                 IntakeConcurrencyAction::AllowWithoutIntakeSlot
                 | IntakeConcurrencyAction::AcquireExclusiveIntakeSlot => {
                     st.active_intakes.insert(request_id.clone(), rec);
                     st.active_intake_aborts.insert(request_id.clone(), abort_tx);
+                    Self::mark_agent_busy_in_state(&mut st, &agent_key);
                     Vec::new()
                 }
             }

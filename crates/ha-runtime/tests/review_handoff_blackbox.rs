@@ -759,3 +759,109 @@ async fn zero_write_parent_reviewer_binds_version_zero_and_completes_report_with
         assert_eq!(receipt.reviewed_delivery_version, Some(0));
     }
 }
+
+#[tokio::test]
+async fn explicit_close_with_empty_task_id_cascades_detached_ready_for_review_and_suppresses_watchdog_reopen() {
+    struct TestRoot(std::path::PathBuf);
+    impl Drop for TestRoot {
+        fn drop(&mut self) { let _ = std::fs::remove_dir_all(&self.0); }
+    }
+    let root = TestRoot(std::env::temp_dir().join(format!("ha-close-cascade-{}", uuid::Uuid::new_v4())));
+    let ws_dir = root.0.join("ws");
+    std::fs::create_dir_all(&ws_dir).unwrap();
+    let rt = KernelRuntime::new(resolve_kernel_config(Some(ConfigOverrides {
+        data_root: Some(root.0.clone()),
+        provider: Some("fake".into()),
+        ..Default::default()
+    })), false);
+    let proj_id = rt.create_workspace("cascade-ws", ws_dir.to_str().unwrap()).projects[0].id.clone();
+    let explicit = ha_types::default_explicit_agent_for_project(&proj_id);
+    let implicit = ha_types::default_implicit_agent_for_project(&proj_id);
+
+    let root_session = rt.create_task(TaskCreateInput {
+        title: "Explicit main session".into(),
+        directive: "Deliver and close once".into(),
+        project_id: Some(proj_id.clone()),
+        creator_id: Some("user".into()),
+        agent_key: Some(explicit.clone()),
+        initial_owner: Some(explicit.clone()),
+        ..Default::default()
+    }, true, CreateTrustLevel::External).unwrap().snapshot;
+
+    let detached_implicit = rt.create_task(TaskCreateInput {
+        title: "Detached implicit lead".into(),
+        directive: "Execute task and hand back".into(),
+        project_id: Some(proj_id.clone()),
+        creator_id: Some(explicit.clone()),
+        manager_id: Some(explicit.clone()),
+        agent_key: Some(implicit.clone()),
+        initial_owner: Some(implicit.clone()),
+        task_kind: Some(TaskKind::Simple),
+        ..Default::default()
+    }, false, CreateTrustLevel::Internal).unwrap().snapshot;
+
+    let sub_worker = rt.create_task(TaskCreateInput {
+        title: "Leaf worker".into(),
+        directive: "Finish work".into(),
+        project_id: Some(proj_id.clone()),
+        parent_task_id: Some(detached_implicit.task_id.clone()),
+        creator_id: Some(implicit.clone()),
+        agent_key: Some(implicit.clone()),
+        initial_owner: Some(implicit.clone()),
+        subagent_role: Some(SubagentRole::Worker),
+        task_kind: Some(TaskKind::Simple),
+        ..Default::default()
+    }, false, CreateTrustLevel::Internal).unwrap().snapshot;
+
+    rt.schedule_timer(&implicit, Some(detached_implicit.task_id.clone()), 60, "stale wait");
+    assert!(rt.has_pending_timer(&detached_implicit.task_id));
+
+    let end_worker = rt.handle_kernel_tool(
+        &sub_worker.task_id, &sub_worker, &implicit,
+        &ToolCall {
+            call_id: "c-worker-end".into(),
+            name: "turn.end".into(),
+            arguments: args(json!({"outcome": "succeeded", "deliveryOutcome": "verified_delivered", "summary": "worker done"})),
+        },
+        &[],
+    ).await.unwrap();
+    assert!(end_worker.ok, "{}", end_worker.output);
+
+    let detached_latest = rt.store.rebuild_task_snapshot(&detached_implicit.task_id).unwrap();
+    let end_detached = rt.handle_kernel_tool(
+        &detached_implicit.task_id, &detached_latest, &implicit,
+        &ToolCall {
+            call_id: "c-imp-end".into(),
+            name: "turn.end".into(),
+            arguments: args(json!({"outcome": "succeeded", "deliveryOutcome": "verified_delivered", "summary": "implicit delivered"})),
+        },
+        &[],
+    ).await.unwrap();
+    assert!(end_detached.ok, "{}", end_detached.output);
+    assert!(!rt.has_pending_timer(&detached_implicit.task_id));
+
+    // Closing the Explicit root session once (`taskId=""`) must cascade-close the detached
+    // `ReadyForReview` implicit task + its subworker in one shot.
+    let close_root = rt.handle_kernel_tool(
+        &root_session.task_id, &root_session, &explicit,
+        &ToolCall {
+            call_id: "c-root-close".into(),
+            name: "task.close".into(),
+            arguments: args(json!({
+                "taskId": "",
+                "outcome": "succeeded",
+                "summary": "全部交付完成",
+                "userReply": "### 结论摘要\n完成。\n### 执行来龙去脉\n完成。\n### 核心结果与证据\n完成。\n### 遗留问题与下一步\n无。"
+            })),
+        },
+        &[],
+    ).await.unwrap();
+    assert!(close_root.ok, "{}", close_root.output);
+
+    let root_after = rt.store.rebuild_task_snapshot(&root_session.task_id).unwrap();
+    let detached_after = rt.store.rebuild_task_snapshot(&detached_implicit.task_id).unwrap();
+    let worker_after = rt.store.rebuild_task_snapshot(&sub_worker.task_id).unwrap();
+    assert_eq!(root_after.stage, Some(ha_types::TaskStage::Closed));
+    assert_eq!(detached_after.stage, Some(ha_types::TaskStage::Closed), "detached ReadyForReview implicit lead must cascade-close when Explicit parent closes");
+    assert_eq!(worker_after.stage, Some(ha_types::TaskStage::Closed), "sub-worker under detached lead must cascade-close too");
+}

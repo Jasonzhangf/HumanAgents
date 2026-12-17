@@ -971,17 +971,39 @@ fn fold_ready_for_review_wake_plans(
                 })
                 .unwrap_or(true),
         };
-        let eligible_orphan_review_status = !t.archived
-            && t.stage != Some(TaskStage::Closed)
-            && classify_task_status(t.status).is_orphan_review_candidate;
-        let in_active_or_queue = (ctx.active.contains(&t.task_id)
-            && !body.planned_closed_outcomes.contains_key(&t.task_id))
-            || queue_set.contains(t.task_id.as_str());
         let raw_owner = t.current_owner.as_deref().unwrap_or("");
         let owner_is_user_facing = matches!(
             ConsoleAgentRole::from_agent_key(raw_owner),
             ConsoleAgentRole::Ceo | ConsoleAgentRole::Explicit
         );
+        let fallback_target = (ctx.resolve_fallback_explicit_hub)(t);
+        let prospective_target_owner = if owner_is_user_facing {
+            raw_owner
+        } else {
+            fallback_target.as_str()
+        };
+        let delivery_already_consumed_by_closed_owner = t
+            .checkpoint
+            .as_ref()
+            .map(|c| c.checkpoint_id.as_str())
+            .is_some_and(|ckpt_id| {
+                tasks.values().any(|owner_task| {
+                    !owner_task.archived
+                        && owner_task.stage == Some(TaskStage::Closed)
+                        && owner_task.agent_key.as_deref() == Some(prospective_target_owner)
+                        && owner_task
+                            .consumed_delivery_ids
+                            .iter()
+                            .any(|cid| cid == ckpt_id)
+                })
+            });
+        let eligible_orphan_review_status = !t.archived
+            && t.stage != Some(TaskStage::Closed)
+            && !delivery_already_consumed_by_closed_owner
+            && classify_task_status(t.status).is_orphan_review_candidate;
+        let in_active_or_queue = (ctx.active.contains(&t.task_id)
+            && !body.planned_closed_outcomes.contains_key(&t.task_id))
+            || queue_set.contains(t.task_id.as_str());
         let within_freshness_window = DateTime::parse_from_rfc3339(&t.updated_at)
             .map(|parsed_ts| {
                 (now_utc - parsed_ts.with_timezone(&Utc)).num_seconds()
@@ -989,12 +1011,6 @@ fn fold_ready_for_review_wake_plans(
             })
             .unwrap_or(true);
         let sig = format!("review:{}:{}", t.task_id, t.owner_epoch);
-        let fallback_target = (ctx.resolve_fallback_explicit_hub)(t);
-        let prospective_target_owner = if owner_is_user_facing {
-            raw_owner
-        } else {
-            fallback_target.as_str()
-        };
         let target_owner_is_busy = ctx
             .active
             .iter()

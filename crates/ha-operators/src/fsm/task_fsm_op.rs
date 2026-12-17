@@ -245,6 +245,105 @@ pub fn automatic_wake_op(snap: &TaskSnapshot, wake: AutomaticWake, paused: bool)
     automatic_wake_plan(snap, wake, paused).ok().flatten().map(|plan| plan.op)
 }
 
+pub const TIMER_IDLE_DEBOUNCE_SECS: u64 = 30;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct TimerFireAdmissionFacts {
+    pub timer_present: bool,
+    pub target_inactive_or_delivered: bool,
+    pub agent_paused: bool,
+    pub agent_busy: bool,
+    pub idle_debounce_satisfied: bool,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum TimerFireAdmissionAction {
+    DropInactive,
+    DeferBusyOrJitter,
+    FireNow,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct TimerFireAdmissionRule {
+    pub timer_present: Option<bool>,
+    pub target_inactive_or_delivered: Option<bool>,
+    pub agent_paused: Option<bool>,
+    pub agent_busy: Option<bool>,
+    pub idle_debounce_satisfied: Option<bool>,
+    pub action: TimerFireAdmissionAction,
+}
+
+// @table:decisions module=task-lifecycle object=TimerFireAdmission
+pub const TIMER_FIRE_ADMISSION_TABLE: &[TimerFireAdmissionRule] = &[
+    TimerFireAdmissionRule {
+        timer_present: Some(false),
+        target_inactive_or_delivered: None,
+        agent_paused: None,
+        agent_busy: None,
+        idle_debounce_satisfied: None,
+        action: TimerFireAdmissionAction::DropInactive,
+    },
+    TimerFireAdmissionRule {
+        timer_present: Some(true),
+        target_inactive_or_delivered: Some(true),
+        agent_paused: None,
+        agent_busy: None,
+        idle_debounce_satisfied: None,
+        action: TimerFireAdmissionAction::DropInactive,
+    },
+    TimerFireAdmissionRule {
+        timer_present: Some(true),
+        target_inactive_or_delivered: Some(false),
+        agent_paused: Some(true),
+        agent_busy: None,
+        idle_debounce_satisfied: None,
+        action: TimerFireAdmissionAction::DeferBusyOrJitter,
+    },
+    TimerFireAdmissionRule {
+        timer_present: Some(true),
+        target_inactive_or_delivered: Some(false),
+        agent_paused: Some(false),
+        agent_busy: Some(true),
+        idle_debounce_satisfied: None,
+        action: TimerFireAdmissionAction::DeferBusyOrJitter,
+    },
+    TimerFireAdmissionRule {
+        timer_present: Some(true),
+        target_inactive_or_delivered: Some(false),
+        agent_paused: Some(false),
+        agent_busy: Some(false),
+        idle_debounce_satisfied: Some(false),
+        action: TimerFireAdmissionAction::DeferBusyOrJitter,
+    },
+    TimerFireAdmissionRule {
+        timer_present: Some(true),
+        target_inactive_or_delivered: Some(false),
+        agent_paused: Some(false),
+        agent_busy: Some(false),
+        idle_debounce_satisfied: Some(true),
+        action: TimerFireAdmissionAction::FireNow,
+    },
+];
+
+pub fn evaluate_timer_fire_admission(
+    facts: TimerFireAdmissionFacts,
+) -> Result<TimerFireAdmissionAction, String> {
+    let m = |opt: Option<bool>, actual: bool| opt.map_or(true, |v| v == actual);
+    let rule = appsdk_table_engine::find_rule(TIMER_FIRE_ADMISSION_TABLE, |r| {
+        m(r.timer_present, facts.timer_present)
+            && m(
+                r.target_inactive_or_delivered,
+                facts.target_inactive_or_delivered,
+            )
+            && m(r.agent_paused, facts.agent_paused)
+            && m(r.agent_busy, facts.agent_busy)
+            && m(r.idle_debounce_satisfied, facts.idle_debounce_satisfied)
+    })
+    .map_err(|code| format!("TIMER_FIRE_ADMISSION_TABLE conflict ({code})"))?
+    .ok_or_else(|| "TIMER_FIRE_ADMISSION_TABLE no matching row".to_string())?;
+    Ok(rule.action)
+}
+
 pub fn timer_wake_plan(snap: &TaskSnapshot) -> Result<Option<TaskTransitionPlan>, String> {
     let awaits_reply = task_waits_for_approval(snap) || snap.stage == Some(TaskStage::WaitingUser);
     automatic_wake_plan(snap, AutomaticWake::Timer { awaits_reply }, false)
@@ -1780,5 +1879,36 @@ mod tests {
             .unwrap(),
             PostTurnRequeueAction::WakeNow
         );
+    }
+
+    #[test]
+    fn timer_fire_admission_table_exhaustively_covers_idle_and_30s_debounce() {
+        assert_eq!(TIMER_IDLE_DEBOUNCE_SECS, 30);
+        for timer_present in [false, true] {
+            for target_inactive_or_delivered in [false, true] {
+                for agent_paused in [false, true] {
+                    for agent_busy in [false, true] {
+                        for idle_debounce_satisfied in [false, true] {
+                            let got = evaluate_timer_fire_admission(TimerFireAdmissionFacts {
+                                timer_present,
+                                target_inactive_or_delivered,
+                                agent_paused,
+                                agent_busy,
+                                idle_debounce_satisfied,
+                            })
+                            .expect("unique rule match required");
+                            let expected = if !timer_present || target_inactive_or_delivered {
+                                TimerFireAdmissionAction::DropInactive
+                            } else if agent_paused || agent_busy || !idle_debounce_satisfied {
+                                TimerFireAdmissionAction::DeferBusyOrJitter
+                            } else {
+                                TimerFireAdmissionAction::FireNow
+                            };
+                            assert_eq!(got, expected);
+                        }
+                    }
+                }
+            }
+        }
     }
 }

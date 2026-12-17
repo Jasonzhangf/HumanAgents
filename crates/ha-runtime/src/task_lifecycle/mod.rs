@@ -192,6 +192,7 @@ impl Drop for ActiveTaskGuard {
                 }
             };
             let idle_agent = if let Some(ak) = agent_key_opt {
+                KernelRuntime::refresh_agent_idle_since_in_state(&mut st, &ak, None);
                 let is_user_facing =
                     ha_operators::fsm::lookup_role_policy_for_key(&ak, None, false)
                         .can_emit_user_chat;
@@ -334,6 +335,9 @@ impl KernelRuntime {
             .ok_or_else(|| KernelError::UnknownTask(task_id.into()))?.owner_epoch;
         if st.done_notifies.contains_key(task_id) || !st.active.insert(task_id.into()) {
             return Err(KernelError::Invalid(format!("task {task_id} already active")));
+        }
+        if let Some(ak) = st.tasks.get(task_id).and_then(|t| t.agent_key.clone()) {
+            Self::mark_agent_busy_in_state(&mut st, &ak);
         }
         let (tx, rx) = watch::channel(false);
         let done = Arc::new(Notify::new());
@@ -613,6 +617,9 @@ impl KernelRuntime {
                         st.active.insert(tid.clone());
                         st.abort_txs.insert(tid.clone(), abort_tx);
                         st.done_notifies.insert(tid.clone(), Arc::clone(&done_notify));
+                        if let Some(ak) = st.tasks.get(&tid).and_then(|t| t.agent_key.clone()) {
+                            Self::mark_agent_busy_in_state(&mut st, &ak);
+                        }
                         Some((tid, epoch, abort_rx, done_notify))
                     });
                     (picked, failed_dep_blocks, preempt_txs)

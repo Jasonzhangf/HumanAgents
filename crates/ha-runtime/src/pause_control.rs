@@ -186,14 +186,17 @@ impl KernelRuntime {
             .contains_key(pid)
     }
 
-    pub fn is_agent_paused(&self, agent_key: &str) -> bool {
+    pub(crate) fn is_agent_paused_in_state(st: &RuntimeState, agent_key: &str) -> bool {
         let ak = agent_key.trim();
-        let st = self.read_state();
         if st.inference_pause.paused_agents.contains_key(ak) {
             return true;
         }
         let pid = ha_types::project_id_from_agent_key(ak);
         !pid.is_empty() && st.inference_pause.paused_projects.contains_key(pid)
+    }
+
+    pub fn is_agent_paused(&self, agent_key: &str) -> bool {
+        Self::is_agent_paused_in_state(&self.read_state(), agent_key)
     }
 
     pub(crate) fn is_task_inference_paused_in_state(

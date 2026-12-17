@@ -370,6 +370,15 @@ pub(super) fn op_turn_end(ctx: &KernelToolCtx<'_>) -> Result<String, String> {
         ctx.rt.append_chat("assistant", &admitted.user_summary, Some(ctx.holder), Some(ctx.task_id), &[]);
     }
     let submitted_delivery = ctx.rt.get_task(ctx.task_id).map(|t| t.snapshot);
+    let latest_snap = submitted_delivery.as_ref().unwrap_or(&committed);
+    if actual_returned_to.is_some()
+        || latest_snap.status == ha_types::TaskStatus::ReadyForReview
+        || latest_snap.stage == Some(TaskStage::ReadyForReview)
+        || latest_snap.stage == Some(TaskStage::Closed)
+        || latest_snap.status.is_terminal()
+    {
+        ctx.rt.cancel_timers_for_task(ctx.task_id);
+    }
     ok_json(build_turn_end_ack_json_pure(
         &admitted, actual_returned_to.as_deref(), submitted_delivery.as_ref(), peer_handoff_receipt,
     ))

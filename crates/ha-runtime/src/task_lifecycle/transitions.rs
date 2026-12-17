@@ -32,36 +32,70 @@ impl KernelRuntime {
     pub(crate) fn commit_timer_wake(
         &self, id: &str, timer_id: &str, notice: &str,
     ) -> Result<PatrolTickOutcome, KernelError> {
+        use ha_operators::fsm::{
+            evaluate_timer_fire_admission, TimerFireAdmissionAction, TimerFireAdmissionFacts,
+            TIMER_IDLE_DEBOUNCE_SECS,
+        };
         use PatrolTickOutcome::*;
-        let mut st = self.write_state();
-        if !st.pending_timers.contains_key(timer_id) {
-            return Ok(Inactive);
-        }
-        // The write lock opens its journal with create=true. A timer is never a Task creator.
-        if !self.store.journal_path(id).try_exists()? {
-            return Err(KernelError::UnknownTask(id.into()));
-        }
-        self.store.with_task_journal(id, |journal| {
-            let task = journal.rebuild_task_snapshot(id)
-                .ok_or_else(|| KernelError::UnknownTask(id.into()))?;
-            if st.active.contains(id) || Self::is_task_inference_paused_in_state(&st, &task) {
-                return Ok(DeferredBusy);
+        let mut drop_persist = false;
+        let outcome = {
+            let mut st = self.write_state();
+            let Some(holder_agent) = st.pending_timers.get(timer_id).map(|r| r.holder_agent.clone()) else {
+                return Ok(Inactive);
+            };
+            // The write lock opens its journal with create=true. A timer is never a Task creator.
+            if !self.store.journal_path(id).try_exists()? {
+                return Err(KernelError::UnknownTask(id.into()));
             }
-            let Some(plan) = ha_operators::fsm::task_fsm_op::timer_wake_plan(&task)
-                .map_err(KernelError::Invalid)? else { return Ok(Inactive) };
-            if task.consumed_delivery_ids.iter().any(|ev| ev == timer_id) {
-                if !self.has_unconsumed_midturn_input(id) {
-                    return Ok(Inactive);
+            self.store.with_task_journal(id, |journal| {
+                let task = journal.rebuild_task_snapshot(id)
+                    .ok_or_else(|| KernelError::UnknownTask(id.into()))?;
+                let plan_opt = ha_operators::fsm::task_fsm_op::timer_wake_plan(&task)
+                    .map_err(KernelError::Invalid)?;
+                let target_inactive_or_delivered = plan_opt.is_none()
+                    || (task.consumed_delivery_ids.iter().any(|ev| ev == timer_id)
+                        && !self.has_unconsumed_midturn_input(id));
+                let agent_paused = Self::is_task_inference_paused_in_state(&st, &task)
+                    || Self::is_agent_paused_in_state(&st, &holder_agent);
+                let (holder_busy, idle_secs) =
+                    Self::refresh_agent_idle_since_in_state(&mut st, &holder_agent, Some(id));
+                let task_active = st.active.contains(id);
+                let agent_busy = holder_busy || task_active;
+                if task_active {
+                    Self::mark_agent_busy_in_state(&mut st, &holder_agent);
                 }
-            } else {
-                let (input, _) = task_input_fields(notice, "timer", false, Some(timer_id))?;
-                journal.append(&journal.journal_path(id), "task.input", input)?;
-            }
-            let queued = append_queue_plan(journal, id, plan, timer_id)?;
-            publish_queued(&mut st, id, queued);
-            st.pending_timers.remove(timer_id);
-            Ok(Sent)
-        })?
+                let action = evaluate_timer_fire_admission(TimerFireAdmissionFacts {
+                    timer_present: true,
+                    target_inactive_or_delivered,
+                    agent_paused,
+                    agent_busy,
+                    idle_debounce_satisfied: idle_secs >= TIMER_IDLE_DEBOUNCE_SECS,
+                })
+                .map_err(KernelError::Invalid)?;
+                match action {
+                    TimerFireAdmissionAction::DropInactive => {
+                        drop_persist = st.pending_timers.remove(timer_id).is_some();
+                        Ok(Inactive)
+                    }
+                    TimerFireAdmissionAction::DeferBusyOrJitter => Ok(DeferredBusy),
+                    TimerFireAdmissionAction::FireNow => {
+                        let Some(plan) = plan_opt else { return Ok(Inactive) };
+                        if !task.consumed_delivery_ids.iter().any(|ev| ev == timer_id) {
+                            let (input, _) = task_input_fields(notice, "timer", false, Some(timer_id))?;
+                            journal.append(&journal.journal_path(id), "task.input", input)?;
+                        }
+                        let queued = append_queue_plan(journal, id, plan, timer_id)?;
+                        publish_queued(&mut st, id, queued);
+                        drop_persist = st.pending_timers.remove(timer_id).is_some();
+                        Ok(Sent)
+                    }
+                }
+            })?
+        };
+        if drop_persist {
+            self.save_pending_timers();
+        }
+        outcome
     }
 
     /// Re-evaluates queued successors after a prerequisite Journal fact changes. Queue admission
@@ -1254,19 +1288,28 @@ impl KernelRuntime {
         snapshot: TaskSnapshot,
         abort_active: bool,
     ) {
-        let abort_tx = {
+        let agent_key_opt = snapshot.agent_key.clone();
+        let (abort_tx, timer_removed) = {
             let mut st = self.state.write().unwrap_or_else(|e| e.into_inner());
             st.tasks.insert(task_id.to_string(), snapshot);
             st.queue.retain(|id| id != task_id);
             st.pending_requeue.remove(task_id);
             Self::cancel_coalesced_notification_wake_in_state(&mut st, task_id);
-            if abort_active {
+            let timer_removed = Self::cancel_timers_for_task_in_state(&mut st, task_id);
+            let tx = if abort_active {
                 st.active.remove(task_id);
                 st.abort_txs.remove(task_id)
             } else {
                 None
+            };
+            if let Some(ref ak) = agent_key_opt {
+                Self::refresh_agent_idle_since_in_state(&mut st, ak, None);
             }
+            (tx, timer_removed)
         };
+        if timer_removed {
+            self.save_pending_timers();
+        }
         if let Some(tx) = abort_tx {
             let _ = tx.send(true);
         }
@@ -1553,6 +1596,10 @@ mod tests {
         tokio::task::yield_now().await;
         tokio::time::advance(std::time::Duration::from_secs(6)).await;
         tokio::task::yield_now().await;
+        // 30s continuous idle debounce: at 6s idle, parked timer has not fired yet.
+        assert!(rt.has_pending_timer("parked"));
+        tokio::time::advance(std::time::Duration::from_secs(25)).await;
+        tokio::task::yield_now().await;
         assert!(rt.read_task_journal_tail("parked", 20).iter().any(|e| e.kind == "task.queued"));
         assert!(!rt.has_pending_timer("parked"));
         for id in ["parked", "human", "blocked", "stopped"] {
@@ -1610,7 +1657,7 @@ mod tests {
         assert!(rt.read_state().queue.contains(&downstream));
         assert!(rt.is_agent_busy(&timer.holder_agent));
         let mut events = rt.subscribe_events();
-        advance_timer(6).await;
+        advance_timer(31).await;
         let starts = tokio::time::timeout(std::time::Duration::from_secs(10), async {
             let mut starts = Vec::new();
             while starts.len() < 2 {
@@ -1642,7 +1689,7 @@ mod tests {
         assert!(rt.has_pending_timer(id));
         assert!(!rt.read_task_journal_tail(id, 20).iter().any(|e| e.kind == "task.input"));
         rt.resume_project("p-gate");
-        advance_timer(16).await;
+        advance_timer(26).await;
         let journal = rt.read_task_journal_tail(id, 20);
         assert!(journal.iter().any(|e| e.kind == "task.input" && e.data["deliveryEventId"] == rec.timer_id));
         assert_eq!(journal.iter().filter(|e| e.kind == "task.queued").count(), 1);
@@ -1664,11 +1711,11 @@ mod tests {
         let mut readonly = original.clone();
         readonly.set_readonly(true);
         std::fs::set_permissions(&path, readonly).unwrap();
-        advance_timer(6).await;
+        advance_timer(30).await;
         std::fs::set_permissions(&path, original).unwrap();
         assert!(rt.read_state().pending_timers.contains_key(&rec.timer_id));
         assert_eq!(events("task.queued"), 0);
-        advance_timer(16).await;
+        advance_timer(6).await;
         assert_eq!(events("task.input"), 1);
         assert_eq!(events("task.queued"), 1);
         assert!(!rt.read_state().pending_timers.contains_key(&rec.timer_id));
@@ -1924,6 +1971,119 @@ mod tests {
         assert_eq!(stopped, vec![task.task_id.clone()]);
         assert!(!rt.read_state().abort_txs.contains_key(&task.task_id));
 
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn timer_defers_while_busy_resets_30s_idle_debounce_and_fires_after_continuous_idle() {
+        let (rt, dir) = isolated_runtime();
+        let id = "timer-idle-debounce";
+        let rec = park_for_timer(&rt, id);
+
+        // Advance 15s idle, then mark agent busy via another active task -> resets idle timer!
+        advance_timer(15).await;
+        assert!(rt.has_pending_timer(id));
+        let busy_task = rt.create_task(ha_operators::task_ops::TaskCreateInput {
+            title: "busy sibling".into(),
+            directive: "keep agent busy".into(),
+            project_id: Some("p-gate".into()),
+            agent_key: Some(rec.holder_agent.clone()),
+            initial_owner: Some(rec.holder_agent.clone()),
+            task_kind: Some(ha_types::TaskKind::Fast),
+            ..Default::default()
+        }, false, CreateTrustLevel::Internal).unwrap().snapshot;
+        {
+            let mut st = rt.write_state();
+            st.active.insert(busy_task.task_id.clone());
+            KernelRuntime::mark_agent_busy_in_state(&mut st, &rec.holder_agent);
+        }
+
+        // At t = 25s (still busy): must NOT fire.
+        advance_timer(10).await;
+        assert!(rt.has_pending_timer(id));
+        assert!(!rt.read_task_journal_tail(id, 20).iter().any(|e| e.kind == "task.queued"));
+
+        // Finish busy work at t = 25s -> idle clock starts from t = 25s.
+        {
+            let mut st = rt.write_state();
+            st.active.remove(&busy_task.task_id);
+            let closed = ha_operators::task_ops::task_close_with_delivery_op(
+                &rt.store,
+                &busy_task.task_id,
+                "admin",
+                &[],
+                "succeeded",
+                Some("done"),
+                None,
+            ).unwrap();
+            st.tasks.insert(busy_task.task_id.clone(), closed);
+            KernelRuntime::refresh_agent_idle_since_in_state(&mut st, &rec.holder_agent, None);
+        }
+
+        // Advance 20s (t = 45s, only 20s idle since busy ended < 30s): MUST STILL DEFER!
+        advance_timer(20).await;
+        assert!(rt.has_pending_timer(id));
+        assert!(!rt.read_task_journal_tail(id, 20).iter().any(|e| e.kind == "task.queued"));
+
+        // Advance 11s more (31s continuous idle >= 30s): now FIRES!
+        advance_timer(11).await;
+        assert!(!rt.has_pending_timer(id));
+        assert!(rt.read_task_journal_tail(id, 20).iter().any(|e| e.kind == "task.queued"));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn turn_end_handoff_cancels_bound_pending_timer_so_delivered_task_is_never_rewoken() {
+        let (rt, dir) = isolated_runtime();
+        let explicit = "p-gate:explicit".to_string();
+        let implicit = "p-gate:implicit".to_string();
+        let parent = rt.create_task(ha_operators::task_ops::TaskCreateInput {
+            title: "Parent".into(),
+            directive: "Delegate".into(),
+            project_id: Some("p-gate".into()),
+            agent_key: Some(explicit.clone()),
+            initial_owner: Some(explicit.clone()),
+            creator_id: Some("user".into()),
+            ..Default::default()
+        }, false, CreateTrustLevel::Internal).unwrap().snapshot;
+        let child = rt.create_task(ha_operators::task_ops::TaskCreateInput {
+            title: "Child with stale timer".into(),
+            directive: "Finish and hand off".into(),
+            project_id: Some("p-gate".into()),
+            parent_task_id: Some(parent.task_id.clone()),
+            agent_key: Some(implicit.clone()),
+            initial_owner: Some(implicit.clone()),
+            creator_id: Some(explicit.clone()),
+            task_kind: Some(ha_types::TaskKind::Simple),
+            ..Default::default()
+        }, false, CreateTrustLevel::Internal).unwrap().snapshot;
+        rt.schedule_timer(&implicit, Some(child.task_id.clone()), 5, "stale wait");
+        assert!(rt.has_pending_timer(&child.task_id));
+
+        let end_res = rt.handle_kernel_tool(
+            &child.task_id,
+            &child,
+            &implicit,
+            &ha_types::ToolCall {
+                call_id: "c-end".into(),
+                name: "turn.end".into(),
+                arguments: BTreeMap::from([
+                    ("outcome".into(), json!("succeeded")),
+                    ("deliveryOutcome".into(), json!("verified_delivered")),
+                    ("summary".into(), json!("Delivered")),
+                ]),
+            },
+            &[],
+        ).await.unwrap();
+        assert!(end_res.ok, "{}", end_res.output);
+        assert!(!rt.has_pending_timer(&child.task_id), "turn.end must cancel bound timers");
+
+        advance_timer(40).await;
+        let child_after = rt.store.rebuild_task_snapshot(&child.task_id).unwrap();
+        assert_eq!(child_after.status, TaskStatus::ReadyForReview);
+        assert!(!rt.read_task_journal_tail(&child.task_id, 20).iter().any(|e| {
+            e.kind == "task.input" && e.data.get("source").and_then(|v| v.as_str()) == Some("timer")
+        }));
         let _ = std::fs::remove_dir_all(&dir);
     }
 }

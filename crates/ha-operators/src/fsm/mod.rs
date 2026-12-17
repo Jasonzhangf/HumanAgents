@@ -222,8 +222,10 @@ pub use table_engine::{
 pub use task_fsm_op::{
     classify_task_lifecycle_state, effective_execution_holder, effective_runtime_slot,
     enabled_task_operations, evaluate_task_stage_update, evaluate_task_transition,
-    is_task_op_enabled, resolve_execution_holder_authority, validate_write_scope_authority,
-    ExecutionHolderAuthority, TaskLifecycleState, TaskOp, TaskOpContext, TaskTransitionPlan,
+    evaluate_timer_fire_admission, is_task_op_enabled, resolve_execution_holder_authority,
+    validate_write_scope_authority, ExecutionHolderAuthority, TaskLifecycleState, TaskOp,
+    TaskOpContext, TaskTransitionPlan, TimerFireAdmissionAction, TimerFireAdmissionFacts,
+    TimerFireAdmissionRule, TIMER_FIRE_ADMISSION_TABLE, TIMER_IDLE_DEBOUNCE_SECS,
 };
 pub use ticket_fsm_op::{
     apply_ticket_journal_entry, classify_ticket_dispatch_kind, default_task_kind_for_ticket,

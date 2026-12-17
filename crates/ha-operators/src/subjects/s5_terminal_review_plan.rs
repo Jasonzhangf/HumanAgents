@@ -901,6 +901,34 @@ fn collect_deepest_first_descendants(
     let mut bfs: VecDeque<(usize, String)> =
         VecDeque::from([(0usize, ctx.parent_task_id.to_string())]);
     let mut found: Vec<(usize, String)> = Vec::new();
+    let parent_top_level_orchestrator = ctx.tasks.get(ctx.parent_task_id).filter(|p| {
+        p.parent_task_id.is_none()
+            && p.agent_key.as_deref().is_some_and(|k| {
+                matches!(
+                    ConsoleAgentRole::from_agent_key(k),
+                    ConsoleAgentRole::Explicit | ConsoleAgentRole::Ceo
+                )
+            })
+    });
+    if let Some(parent) = parent_top_level_orchestrator {
+        for t in ctx.tasks.values() {
+            let owned_detached = !t.archived
+                && t.task_id != ctx.parent_task_id
+                && t.parent_task_id.is_none()
+                && t.stage != Some(TaskStage::Closed)
+                && t.project_id == parent.project_id
+                && (t.creator_id.as_deref() == parent.agent_key.as_deref()
+                    || t.manager_id.as_deref() == parent.agent_key.as_deref())
+                && (t.status == TaskStatus::ReadyForReview
+                    || t.stage == Some(TaskStage::ReadyForReview)
+                    || t.status.is_terminal()
+                    || (!req.parent_outcome_succeeded && t.created_at >= parent.created_at));
+            if owned_detached && visited.insert(t.task_id.clone()) {
+                found.push((1, t.task_id.clone()));
+                bfs.push_back((1, t.task_id.clone()));
+            }
+        }
+    }
     while let Some((depth, pid)) = bfs.pop_front() {
         for t in ctx.tasks.values() {
             if t.archived || t.parent_task_id.as_deref() != Some(pid.as_str()) {
@@ -1138,6 +1166,54 @@ mod tests {
         assert_eq!(plan.directives[1].child_task_id, "t-mid");
         assert_eq!(plan.directives[0].outcome, "succeeded");
         assert_eq!(plan.directives[0].delivery_outcome, None);
+    }
+
+    #[test]
+    fn cascade_close_plan_closes_detached_ready_for_review_and_skips_unrelated_running_peers() {
+        let mut root = sample_task("t-explicit", None, "proj-a:explicit", TaskStatus::Succeeded);
+        root.project_id = Some("proj-a".into());
+        let mut detached_done =
+            sample_task("t-implicit-done", None, "proj-a:implicit", TaskStatus::ReadyForReview);
+        detached_done.project_id = Some("proj-a".into());
+        detached_done.creator_id = Some("proj-a:explicit".into());
+        let mut detached_sub = sample_task(
+            "t-subworker-done",
+            Some("t-implicit-done"),
+            "proj-a:implicit",
+            TaskStatus::ReadyForReview,
+        );
+        detached_sub.project_id = Some("proj-a".into());
+        let mut unrelated_running =
+            sample_task("t-parallel-running", None, "proj-a:implicit", TaskStatus::Running);
+        unrelated_running.project_id = Some("proj-a".into());
+        unrelated_running.creator_id = Some("proj-a:explicit".into());
+
+        let tasks = HashMap::from([
+            ("t-explicit".to_string(), root),
+            ("t-implicit-done".to_string(), detached_done),
+            ("t-subworker-done".to_string(), detached_sub),
+            ("t-parallel-running".to_string(), unrelated_running),
+        ]);
+        let active = HashSet::from(["t-parallel-running".to_string()]);
+        let queue = VecDeque::new();
+        let ctx = CascadeCloseContext {
+            parent_task_id: "t-explicit",
+            parent_outcome: "succeeded",
+            tasks: &tasks,
+            active: &active,
+            queue: &queue,
+        };
+        let plan = s5_cascade_close_children_plan()
+            .run(
+                &ctx,
+                CascadeCloseRequest {
+                    parent_outcome_succeeded: true,
+                },
+            )
+            .expect("cascade plan");
+        assert_eq!(plan.directives.len(), 2);
+        assert_eq!(plan.directives[0].child_task_id, "t-subworker-done");
+        assert_eq!(plan.directives[1].child_task_id, "t-implicit-done");
     }
 
     #[test]

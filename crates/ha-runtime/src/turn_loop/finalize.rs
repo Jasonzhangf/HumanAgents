@@ -151,6 +151,12 @@ impl KernelRuntime {
             let mut st = self.write_state();
             st.active.remove(task_id);
             st.abort_txs.remove(task_id);
+            if let Some(ak) = final_snap_for_notify
+                .as_ref()
+                .and_then(|s| s.agent_key.clone())
+            {
+                Self::refresh_agent_idle_since_in_state(&mut st, &ak, None);
+            }
         }
         let is_patrol_job_task = final_snap_for_notify
             .as_ref()
@@ -439,12 +445,12 @@ impl KernelRuntime {
                     .is_some()
                 {
                     format!(
-                        "[派发任务结果通知 · 必须向用户交代]\n子任务「{}」（{}，执行方 {}）已进入「{}」状态。\n执行方完整交付结果：\n{}\n\n请立即核对以上结果并推进父任务收口：\n1. 若已可向用户交付，请先调用 `task.close(outcome=\"succeeded\", summary=\"一句简短总结\", userReply=\"...\")` 正式结束用户任务；\n2. `userReply` 必须按【结论摘要】【执行来龙去脉（说明谁承接执行、做了什么、审查/验证情况）】【核心结果与证据】【遗留问题与下一步】写全，严禁只回一句简短摘要。\n3. 若子任务失败/受阻/停止，请决定重试改派或向用户清晰说明原因与下一步。",
+                        "[派发任务结果通知 · 必须向用户交代]\n子任务「{}」（{}，执行方 {}）已进入「{}」状态。\n执行方完整交付结果：\n{}\n\n请立即核对以上结果并推进父任务收口：\n1. 若已可向用户交付，请直接调用当前主会话的 `task.close(taskId=\"\", outcome=\"succeeded\", summary=\"一句简短总结\", userReply=\"...\")` 一次性关闭主会话（框架会自动级联关闭已交付下级任务，无需先单独关子任务）；\n2. `userReply` 必须按【结论摘要】【执行来龙去脉（说明谁承接执行、做了什么、审查/验证情况）】【核心结果与证据】【遗留问题与下一步】写全，严禁只回一句简短摘要。\n3. 若子任务失败/受阻/停止，请决定重试改派或向用户清晰说明原因与下一步。",
                         snap.title, snap.task_id, holder, status_label, detail
                     )
                 } else {
                     format!(
-                        "[派发任务结果通知 · 必须向用户交代]\n你派发的并行任务「{}」（{}，执行方 {}）已进入「{}」状态。\n执行方完整交付结果：\n{}\n\n请向用户汇报结论并按需收口：\n1. 若已可向用户交付，请先调用 `task.close(outcome=\"succeeded\", summary=\"一句简短总结\", userReply=\"...\")` 完成本轮交付；\n2. `userReply` 必须按【结论摘要】【执行来龙去脉（说明谁承接执行、做了什么、审查/验证情况）】【核心结果与证据】【遗留问题与下一步】写全，严禁只回一句简短摘要。\n3. 若任务失败/受阻/停止，请决定重试改派或向用户清晰说明原因与下一步。",
+                        "[派发任务结果通知 · 必须向用户交代]\n你派发的并行任务「{}」（{}，执行方 {}）已进入「{}」状态。\n执行方完整交付结果：\n{}\n\n请向用户汇报结论并按需收口：\n1. 若已可向用户交付，请直接调用当前主会话的 `task.close(taskId=\"\", outcome=\"succeeded\", summary=\"一句简短总结\", userReply=\"...\")` 一次性完成本轮交付（框架会自动级联收口已交付的派生任务，无需分两步关）；\n2. `userReply` 必须按【结论摘要】【执行来龙去脉（说明谁承接执行、做了什么、审查/验证情况）】【核心结果与证据】【遗留问题与下一步】写全，严禁只回一句简短摘要。\n3. 若任务失败/受阻/停止，请决定重试改派或向用户清晰说明原因与下一步。",
                         snap.title, snap.task_id, holder, status_label, detail
                     )
                 };

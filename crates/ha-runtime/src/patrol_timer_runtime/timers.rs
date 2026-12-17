@@ -1,12 +1,92 @@
 use super::*;
 
 impl KernelRuntime {
+    pub(crate) fn mark_agent_busy_in_state(st: &mut RuntimeState, agent_key: &str) {
+        st.agent_idle_since.remove(agent_key.trim());
+    }
+
+    pub(crate) fn is_agent_busy_for_timer_in_state(
+        st: &RuntimeState,
+        agent_key: &str,
+        excluded_timer_task_id: Option<&str>,
+    ) -> bool {
+        let ak = agent_key.trim();
+        if st.active_intakes.values().any(|r| r.agent_key == ak) {
+            return true;
+        }
+        st.tasks.values().any(|t| {
+            if t.archived || t.stage == Some(TaskStage::Closed) {
+                return false;
+            }
+            let owned = t.agent_key.as_deref() == Some(ak)
+                || t.current_owner.as_deref() == Some(ak);
+            if !owned {
+                return false;
+            }
+            if st.active.contains(&t.task_id) {
+                return true;
+            }
+            let is_excluded_target = excluded_timer_task_id == Some(t.task_id.as_str());
+            let depends_on_excluded = excluded_timer_task_id
+                .is_some_and(|ex| t.depends_on.iter().any(|d| d == ex));
+            if (st.queue.iter().any(|q| q == &t.task_id) || t.status == TaskStatus::Queued)
+                && !is_excluded_target
+                && !depends_on_excluded
+            {
+                return true;
+            }
+            let waiting_on_timer = st
+                .pending_timers
+                .values()
+                .any(|tmr| tmr.task_id.as_deref() == Some(t.task_id.as_str()));
+            if waiting_on_timer {
+                return false;
+            }
+            t.status == TaskStatus::Running
+        })
+    }
+
+    pub(crate) fn refresh_agent_idle_since_in_state(
+        st: &mut RuntimeState,
+        agent_key: &str,
+        excluded_timer_task_id: Option<&str>,
+    ) -> (bool, u64) {
+        let ak = agent_key.trim();
+        if ak.is_empty() {
+            return (false, ha_operators::fsm::TIMER_IDLE_DEBOUNCE_SECS);
+        }
+        if Self::is_agent_busy_for_timer_in_state(st, ak, excluded_timer_task_id) {
+            st.agent_idle_since.remove(ak);
+            return (true, 0);
+        }
+        let now = tokio::time::Instant::now();
+        let since = *st.agent_idle_since.entry(ak.to_string()).or_insert(now);
+        (false, now.saturating_duration_since(since).as_secs())
+    }
+
+    pub(crate) fn cancel_timers_for_task_in_state(st: &mut RuntimeState, task_id: &str) -> bool {
+        let before = st.pending_timers.len();
+        st.pending_timers
+            .retain(|_, existing| existing.task_id.as_deref() != Some(task_id));
+        st.pending_timers.len() != before
+    }
+
+    pub(crate) fn cancel_timers_for_task(&self, task_id: &str) {
+        let removed = {
+            let mut st = self.write_state();
+            Self::cancel_timers_for_task_in_state(&mut st, task_id)
+        };
+        if removed {
+            self.save_pending_timers();
+        }
+    }
+
     /// Returns `true` if `task_id` currently has an active built-in timer scheduled.
     pub fn has_pending_timer(&self, task_id: &str) -> bool {
         self.read_state().pending_timers.values().any(|tmr| tmr.task_id.as_deref() == Some(task_id))
     }
 
-    fn save_pending_timers(&self) {
+    pub(crate) fn save_pending_timers(&self) {
         let items: Vec<TimerScheduleRecord> = self
             .state
             .read()
@@ -42,11 +122,18 @@ impl KernelRuntime {
                         .max(1) as u64
                 })
                 .unwrap_or(1);
-            self.state
-                .write()
-                .unwrap_or_else(|e| e.into_inner())
-                .pending_timers
-                .insert(rec.timer_id.clone(), rec.clone());
+            {
+                let mut st = self
+                    .state
+                    .write()
+                    .unwrap_or_else(|e| e.into_inner());
+                st.pending_timers.insert(rec.timer_id.clone(), rec.clone());
+                Self::refresh_agent_idle_since_in_state(
+                    &mut st,
+                    &rec.holder_agent,
+                    rec.task_id.as_deref(),
+                );
+            }
             self.spawn_timer_task(rec, remaining_secs);
         }
     }
@@ -73,14 +160,42 @@ impl KernelRuntime {
                     // decides when a bound wake can run alongside other work.
                     let outcome = if let Some(tid) = &rec.task_id {
                         rt.commit_timer_wake(tid, &rec.timer_id, &notice)
-                    } else if rt.is_agent_busy(&rec.holder_agent) || rt.is_agent_paused(&rec.holder_agent) {
-                        Ok(DeferredBusy)
                     } else {
-                        rt.send_agent_comm("timer-wakeup", &rec.holder_agent, "内置定时器到期唤醒", &notice)
-                            .map(|()| Sent)
+                        let admission = {
+                            let mut st = rt.write_state();
+                            if !st.pending_timers.contains_key(&rec.timer_id) {
+                                Ok(ha_operators::fsm::TimerFireAdmissionAction::DropInactive)
+                            } else {
+                                let agent_paused = KernelRuntime::is_agent_paused_in_state(&st, &rec.holder_agent);
+                                let (agent_busy, idle_secs) = KernelRuntime::refresh_agent_idle_since_in_state(
+                                    &mut st,
+                                    &rec.holder_agent,
+                                    None,
+                                );
+                                ha_operators::fsm::evaluate_timer_fire_admission(
+                                    ha_operators::fsm::TimerFireAdmissionFacts {
+                                        timer_present: true,
+                                        target_inactive_or_delivered: false,
+                                        agent_paused,
+                                        agent_busy,
+                                        idle_debounce_satisfied: idle_secs
+                                            >= ha_operators::fsm::TIMER_IDLE_DEBOUNCE_SECS,
+                                    },
+                                )
+                                .map_err(KernelError::Invalid)
+                            }
+                        };
+                        match admission {
+                            Ok(ha_operators::fsm::TimerFireAdmissionAction::DropInactive) => Ok(Inactive),
+                            Ok(ha_operators::fsm::TimerFireAdmissionAction::DeferBusyOrJitter) => Ok(DeferredBusy),
+                            Ok(ha_operators::fsm::TimerFireAdmissionAction::FireNow) => rt
+                                .send_agent_comm("timer-wakeup", &rec.holder_agent, "内置定时器到期唤醒", &notice)
+                                .map(|()| Sent),
+                            Err(err) => Err(err),
+                        }
                     };
                     match outcome {
-                        Ok(DeferredBusy) => tokio::time::sleep(std::time::Duration::from_secs(15)).await,
+                        Ok(DeferredBusy) => tokio::time::sleep(std::time::Duration::from_secs(5)).await,
                         result => return result.map_err(|err| RetryError {
                             code: "timer.delivery".into(),
                             retryable: matches!(err, KernelError::Io(_)),
@@ -171,6 +286,7 @@ impl KernelRuntime {
                 !(existing.holder_agent == holder_agent && existing.task_id == task_id)
             });
             st.pending_timers.insert(timer_id, rec.clone());
+            Self::refresh_agent_idle_since_in_state(&mut st, holder_agent, task_id.as_deref());
         }
         self.save_pending_timers();
         self.spawn_timer_task(rec.clone(), clamped_secs);

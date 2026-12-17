@@ -614,11 +614,17 @@ impl KernelRuntime {
                         .arguments
                         .get("taskId")
                         .and_then(|v| v.as_str())
+                        .map(str::trim)
+                        .filter(|s| !s.is_empty())
                         .unwrap_or(task_id)
                         == task_id;
+                    let turn_no_longer_running = !self
+                        .turn_return_snapshot(task_id, snap)
+                        .is_ok_and(|current| tool_turn_still_running(&current));
                     if ha_config::should_tool_end_turn(&call.name, target_is_self) {
-                        turn_ended = kernel_tr.ok || !self.turn_return_snapshot(task_id, snap)
-                            .is_ok_and(|current| tool_turn_still_running(&current));
+                        turn_ended = kernel_tr.ok || turn_no_longer_running;
+                    } else if turn_no_longer_running {
+                        turn_ended = true;
                     }
                     kernel_tr
                 } else {
@@ -2230,5 +2236,72 @@ mod tests {
                 .is_none(),
             "diffs beyond MAX_PERSISTED_FILE_CHANGES_WITH_DIFF must be stripped"
         );
+    }
+
+    #[tokio::test]
+    async fn task_close_with_empty_task_id_ends_turn_immediately() {
+        let root = std::env::temp_dir().join(format!("ha-empty-close-{}", uuid::Uuid::new_v4()));
+        let ws = root.join("ws");
+        std::fs::create_dir_all(&ws).unwrap();
+        let rt = KernelRuntime::new(
+            resolve_kernel_config(Some(ConfigOverrides {
+                data_root: Some(root.join("data")),
+                provider: Some("fake".into()),
+                ..Default::default()
+            })),
+            false,
+        );
+        let project = rt.create_workspace("empty-close", ws.to_str().unwrap()).projects[0].id.clone();
+        let explicit = ha_types::default_explicit_agent_for_project(&project);
+        let snap = rt.create_task(
+            ha_operators::task_ops::TaskCreateInput {
+                title: "Explicit main session".into(),
+                directive: "Close myself with empty taskId".into(),
+                project_id: Some(project),
+                creator_id: Some("user".into()),
+                agent_key: Some(explicit.clone()),
+                initial_owner: Some(explicit.clone()),
+                ..Default::default()
+            },
+            true,
+            CreateTrustLevel::External,
+        ).unwrap().snapshot;
+        let (_tx, mut rx) = watch::channel(false);
+        let calls = vec![ToolCall {
+            call_id: "c-close-empty".into(),
+            name: "task.close".into(),
+            arguments: BTreeMap::from([
+                ("taskId".into(), json!("")),
+                ("outcome".into(), json!("succeeded")),
+                ("summary".into(), json!("已完成。")),
+                ("userReply".into(), json!("### 结论摘要\n已完成。\n### 执行来龙去脉\n已完成。\n### 核心结果与证据\n已完成。\n### 遗留问题与下一步\n无。")),
+            ]),
+        }];
+        let outcome = rt.execute_turn_tools(
+            &snap.task_id,
+            &snap,
+            &explicit,
+            ConsoleAgentRole::Explicit,
+            &ws,
+            &test_tool_policy(&["task.close"]),
+            calls,
+            &json!({}),
+            &mut rx,
+            TurnToolState {
+                messages: vec![],
+                turn_file_changes: vec![],
+                turn_tool_trace: vec![],
+                progress: vec![],
+                last_failed_tool: None,
+                consecutive_tool_failures: 0,
+                consumed_journal_len: 0,
+                checkpoint_count: 0,
+                inbox: Default::default(),
+            },
+        ).await;
+        assert!(outcome.turn_ended, "task.close(taskId=\"\") MUST end the turn immediately without another LLM call");
+        let after = rt.store.rebuild_task_snapshot(&snap.task_id).unwrap();
+        assert_eq!(after.stage, Some(ha_types::TaskStage::Closed));
+        let _ = std::fs::remove_dir_all(&root);
     }
 }

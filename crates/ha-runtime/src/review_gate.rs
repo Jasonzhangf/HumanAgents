@@ -1138,11 +1138,14 @@ impl KernelRuntime {
         )
     }
 
-    pub(crate) fn has_inflight_delegations(&self, task_id: &str) -> bool {
+    pub(crate) fn has_live_delegation_work(&self, task_id: &str) -> bool {
         self.has_live_children(task_id)
             || !self.live_delegated_peer_ids(task_id).is_empty()
             || !self.live_outgoing_ticket_ids(task_id).is_empty()
-            || self.has_pending_timer(task_id)
+    }
+
+    pub(crate) fn has_inflight_delegations(&self, task_id: &str) -> bool {
+        self.has_live_delegation_work(task_id) || self.has_pending_timer(task_id)
     }
 
     pub(crate) fn cascade_close_reviewed_children(&self, parent_task_id: &str, outcome: &str) {
@@ -1167,6 +1170,7 @@ impl KernelRuntime {
             return;
         };
         let mut failed_children: HashSet<String> = HashSet::new();
+        let mut removed_any_timer = false;
         for dir in plan.directives {
             if !failed_children.is_empty() && self.has_live_children(&dir.child_task_id) {
                 failed_children.insert(dir.child_task_id);
@@ -1186,6 +1190,7 @@ impl KernelRuntime {
                     st.queue.retain(|id| id != &dir.child_task_id);
                     st.pending_requeue.remove(&dir.child_task_id);
                     Self::cancel_coalesced_notification_wake_in_state(&mut st, &dir.child_task_id);
+                    removed_any_timer |= Self::cancel_timers_for_task_in_state(&mut st, &dir.child_task_id);
                     st.tasks.insert(dir.child_task_id.clone(), closed);
                 }
                 self.broadcast_update(
@@ -1199,6 +1204,9 @@ impl KernelRuntime {
             } else {
                 failed_children.insert(dir.child_task_id);
             }
+        }
+        if removed_any_timer {
+            self.save_pending_timers();
         }
     }
 

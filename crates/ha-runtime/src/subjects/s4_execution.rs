@@ -769,7 +769,15 @@ pub fn admit_turn_end_via_chip(
         (None, None)
     };
 
-    let has_inflight_delegations = rt.has_inflight_delegations(tid);
+    let explicit_non_handoff_delivery = raw_delivery_outcome
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .is_some_and(|d| !d.eq_ignore_ascii_case("handed_off"));
+    let has_inflight_delegations = if explicit_non_handoff_delivery || outcome != "succeeded" {
+        rt.has_live_delegation_work(tid)
+    } else {
+        rt.has_inflight_delegations(tid)
+    };
     let subject_to_breaker = !should_rollback && outcome == "succeeded" && !has_inflight_delegations;
     let requires_engineering_review = if subject_to_breaker {
         rt.task_requires_plan_and_review(tid)
