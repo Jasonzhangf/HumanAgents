@@ -114,7 +114,7 @@ pub fn can_actor_close_task(
         .iter()
         .any(|p| p.actor_id == caller_id && is_close_authority_role(p.role));
 
-    crate::table_rows::ordered(TASK_CLOSE_AUTHORITY_TABLE, |rule| {
+    ha_types::table_select::ordered(TASK_CLOSE_AUTHORITY_TABLE, |rule| {
         rule.caller_non_empty.is_none_or(|v| v == caller_non_empty)
             && rule.is_creator.is_none_or(|v| v == is_creator)
             && rule.is_manager.is_none_or(|v| v == is_manager)
@@ -310,7 +310,7 @@ pub const SESSION_DELIVERY_WAKE_TABLE: &[SessionDeliveryWakeRule] = &[
 pub fn evaluate_session_delivery_wake(
     facts: SessionDeliveryWakeFacts,
 ) -> SessionDeliveryWakeAction {
-    crate::table_rows::ordered(SESSION_DELIVERY_WAKE_TABLE, |rule| {
+    ha_types::table_select::ordered(SESSION_DELIVERY_WAKE_TABLE, |rule| {
         rule.already_consumed
             .is_none_or(|v| v == facts.already_consumed)
             && rule.status.is_none_or(|v| v == facts.status)

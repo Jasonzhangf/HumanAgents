@@ -22,7 +22,7 @@ use ha_types::{
     ConsoleAgentRole, DispatchPurpose, DispatchPurposeKind, SubagentRole, TaskKind,
     TaskSnapshot, TaskStage, TaskStatus, DEFAULT_GLOBAL_PROJECT_ID,
 };
-use crate::table_rows::select;
+use ha_types::table_select::select;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct DispatchPurposePolicyRow {
@@ -2368,7 +2368,7 @@ mod tests {
             TaskKind::Coding,
             TaskKind::Work,
         ] {
-            let defaults = crate::table_rows::matching(SWARM_DISPATCH_ADMISSION_TABLE, |row| {
+            let defaults = ha_types::table_select::matching(SWARM_DISPATCH_ADMISSION_TABLE, |row| {
                 row.task_kind == task_kind && row.default_for_task_kind
             });
             assert_eq!(

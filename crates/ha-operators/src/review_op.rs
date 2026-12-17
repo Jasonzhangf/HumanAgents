@@ -9,7 +9,7 @@ use ha_types::{
 };
 use serde::{Deserialize, Serialize};
 use std::path::Path;
-use crate::table_rows::{ordered, try_select};
+use ha_types::table_select::{ordered, try_select};
 
 /// Minimum byte length of a real standalone Markdown review report file (rejects empty/stub files).
 pub const MIN_REVIEW_REPORT_BYTES: usize = 1;
@@ -1844,13 +1844,16 @@ pub fn build_review_receipt_versioned(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::table_rows::select;
+    use ha_types::table_select::{select_unique, TableSelectError};
 
     #[test]
     fn shared_select_rejects_missing_and_ambiguous_policy_rows() {
         let rows = [("same", 1), ("same", 2)];
         assert_eq!(try_select(&rows, |row| row.0 == "absent"), Ok(None));
-        assert_eq!(select(&rows, |row| row.0 == "same"), None);
+        assert_eq!(
+            select_unique(&rows, |row| row.0 == "same"),
+            Err(TableSelectError::Conflict("TABLE_RULE_AMBIGUOUS"))
+        );
         assert_eq!(
             try_select(&rows, |row| row.0 == "same").unwrap_err(),
             "TABLE_RULE_AMBIGUOUS"

@@ -125,7 +125,7 @@ fn commit_with_outcomes(
     let snapshot = store.rebuild_task_snapshot(task_id);
     let turn_count = snapshot.as_ref().map_or(input.turn_count, |s| s.turn_count);
     if let Some(snap) = snapshot.as_ref() {
-        use crate::table_rows::ordered;
+        use ha_types::table_select::ordered;
         use crate::status_projection_op::classify_task_status;
         enum Action { Reuse, Edit, Reject, Append }
         struct Facts {

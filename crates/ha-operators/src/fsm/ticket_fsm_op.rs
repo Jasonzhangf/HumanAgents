@@ -1064,6 +1064,116 @@ pub enum TicketLinkedTaskFact {
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum LinkedTaskTerminalCategory {
+    Missing,
+    Succeeded,
+    FailedOrStopped,
+    OtherNonLive,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct TicketLinkedTaskFactRule {
+    pub has_linked_id: bool,
+    pub is_live: Option<bool>,
+    pub task_exists: Option<bool>,
+    pub is_misbound_shared_or_foreign: Option<bool>,
+    pub terminal_cat: Option<LinkedTaskTerminalCategory>,
+    pub fact: TicketLinkedTaskFact,
+}
+
+// @table:decisions object=TicketLinkedTaskFact module=ticket_fsm_op
+pub const TICKET_LINKED_TASK_FACT_TABLE: &[TicketLinkedTaskFactRule] = &[
+    TicketLinkedTaskFactRule {
+        has_linked_id: false,
+        is_live: None,
+        task_exists: None,
+        is_misbound_shared_or_foreign: None,
+        terminal_cat: None,
+        fact: TicketLinkedTaskFact::None,
+    },
+    TicketLinkedTaskFactRule {
+        has_linked_id: true,
+        is_live: Some(true),
+        task_exists: None,
+        is_misbound_shared_or_foreign: None,
+        terminal_cat: None,
+        fact: TicketLinkedTaskFact::Live,
+    },
+    TicketLinkedTaskFactRule {
+        has_linked_id: true,
+        is_live: Some(false),
+        task_exists: Some(false),
+        is_misbound_shared_or_foreign: None,
+        terminal_cat: None,
+        fact: TicketLinkedTaskFact::PurgedOrMissing,
+    },
+    TicketLinkedTaskFactRule {
+        has_linked_id: true,
+        is_live: Some(false),
+        task_exists: Some(true),
+        is_misbound_shared_or_foreign: Some(true),
+        terminal_cat: None,
+        fact: TicketLinkedTaskFact::MisboundSharedOrForeign,
+    },
+    TicketLinkedTaskFactRule {
+        has_linked_id: true,
+        is_live: Some(false),
+        task_exists: Some(true),
+        is_misbound_shared_or_foreign: Some(false),
+        terminal_cat: Some(LinkedTaskTerminalCategory::Succeeded),
+        fact: TicketLinkedTaskFact::Succeeded,
+    },
+    TicketLinkedTaskFactRule {
+        has_linked_id: true,
+        is_live: Some(false),
+        task_exists: Some(true),
+        is_misbound_shared_or_foreign: Some(false),
+        terminal_cat: Some(LinkedTaskTerminalCategory::FailedOrStopped),
+        fact: TicketLinkedTaskFact::FailedOrStopped,
+    },
+    TicketLinkedTaskFactRule {
+        has_linked_id: true,
+        is_live: Some(false),
+        task_exists: Some(true),
+        is_misbound_shared_or_foreign: Some(false),
+        terminal_cat: Some(LinkedTaskTerminalCategory::OtherNonLive),
+        fact: TicketLinkedTaskFact::OtherNonLive,
+    },
+];
+
+pub fn classify_ticket_linked_task_fact(
+    ticket_id: &str,
+    linked_task_id: Option<&str>,
+    is_live: bool,
+    linked_meta: Option<(&ha_types::TaskStatus, Option<&str>, bool)>,
+) -> TicketLinkedTaskFact {
+    let has_linked_id = linked_task_id.is_some();
+    let task_exists = linked_meta.is_some();
+    let is_misbound = linked_meta.is_some_and(|(_, bound_tid, is_shared_main)| {
+        is_shared_main || bound_tid.is_some_and(|bt| !bt.is_empty() && bt != ticket_id)
+    });
+    let terminal_cat = match linked_meta {
+        None => LinkedTaskTerminalCategory::Missing,
+        Some((ha_types::TaskStatus::Succeeded, _, _)) => LinkedTaskTerminalCategory::Succeeded,
+        Some((ha_types::TaskStatus::Failed | ha_types::TaskStatus::Stopped, _, _)) => {
+            LinkedTaskTerminalCategory::FailedOrStopped
+        }
+        Some(_) => LinkedTaskTerminalCategory::OtherNonLive,
+    };
+    let m_bool = |opt: Option<bool>, actual: bool| opt.is_none_or(|v| v == actual);
+    appsdk_table_engine::find_rule(TICKET_LINKED_TASK_FACT_TABLE, |r| {
+        r.has_linked_id == has_linked_id
+            && m_bool(r.is_live, is_live)
+            && m_bool(r.task_exists, task_exists)
+            && m_bool(r.is_misbound_shared_or_foreign, is_misbound)
+            && r.terminal_cat.is_none_or(|c| c == terminal_cat)
+    })
+    .expect("unambiguous TICKET_LINKED_TASK_FACT_TABLE rule")
+    .expect("exhaustive TICKET_LINKED_TASK_FACT_TABLE coverage")
+    .fact
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct TicketReconcileFacts {
     pub is_active_ticket: bool,
     pub is_reconcilable_active: bool,
@@ -1378,7 +1488,7 @@ pub const TICKET_RECONCILE_TABLE: &[TicketReconcileRule] = &[
 
 /// Pure zero-IO table evaluator for global Ticket state convergence.
 pub fn evaluate_ticket_reconcile(facts: &TicketReconcileFacts) -> TicketReconcileAction {
-    crate::table_rows::ordered(TICKET_RECONCILE_TABLE, |r| {
+    ha_types::table_select::ordered(TICKET_RECONCILE_TABLE, |r| {
         r.is_active_ticket
             .map_or(true, |v| v == facts.is_active_ticket)
             && r.linked_task.map_or(true, |v| v == facts.linked_task)

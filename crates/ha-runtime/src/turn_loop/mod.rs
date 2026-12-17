@@ -10,7 +10,7 @@ use ha_operators::fsm::task_fsm_op::StartFailure;
 use ha_operators::fsm::{evaluate_task_transition, resolve_execution_holder_authority, TaskOp, TaskOpContext};
 use ha_operators::task_ops::{task_start_op, task_close_op};
 use ha_operators::tool_ops::{
-    parse_shell_tool_call, run_tool_operator, ToolContext,
+    parse_shell_tool_call, ToolContext,
 };
 use ha_types::{KernelError, TaskSnapshot};
 use ha_types::{

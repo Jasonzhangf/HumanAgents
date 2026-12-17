@@ -2,7 +2,7 @@ use crate::codec_transport::{
     decode_json_response, decode_sse_response, emit_codec_result, emit_encode_error,
     read_http_status_error, send_http_request, SseFrameSignal,
 };
-use crate::table_rows::select;
+use ha_types::table_select::select;
 use ha_types::{ModelEvent, ModelRequest, ProviderProtocol};
 use reqwest::Client;
 use serde_json::Value;

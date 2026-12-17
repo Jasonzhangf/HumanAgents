@@ -64,7 +64,7 @@ fn resolve_tool_surface(
         ),
     ];
     let id = super::resolve_role_profile_id(role, subagent_role, is_design_agent, has_write_scope);
-    let &(_, profile, mask) = crate::table_rows::select(SURFACES, |row| row.0 == id)
+    let &(_, profile, mask) = ha_types::table_select::select(SURFACES, |row| row.0 == id)
         .expect("each role profile has a tool contract surface");
     (profile, mask)
 }
@@ -127,7 +127,7 @@ impl ToolJournalFailure {
     ];
 
     pub fn policy(self) -> (&'static str, &'static str, bool) {
-        let &(_, code, description, may_fail) = crate::table_rows::select(Self::POLICY, |row| row.0 == self)
+        let &(_, code, description, may_fail) = ha_types::table_select::select(Self::POLICY, |row| row.0 == self)
             .expect("every tool journal failure has a policy");
         (code, description, may_fail)
     }
@@ -166,8 +166,9 @@ pub fn resolve_turn_tool_policy(input: &TurnToolPolicyInput<'_>) -> TurnToolPoli
     let model_visible = model_exposed_tools_for_mask(mask);
     let allow_ask_user = input.is_active_ceo_node && allowed_names.contains(&"ask.user");
 
-    let definitions = core_tool_definitions_slice();
-    let tools = crate::table_rows::matching(definitions, |t| {
+    let tools = core_tool_definitions_slice()
+        .iter()
+        .filter(|t| {
             model_visible.contains(&t.name.as_str())
                 && (input.is_active_ceo_node
                     || !lookup_op_contract(&t.name).is_some_and(|r| r.requires_active_ceo_node))
@@ -207,7 +208,7 @@ pub fn authorize_turn_tool_calls(
         .enumerate()
         .map(|(idx, call)| {
             use super::error_catalog::{format_agent_error, AgentErrorCode};
-            use crate::table_rows::ordered;
+            use ha_types::table_select::ordered;
             struct Facts {
                 design: bool,
                 writer: bool,
@@ -232,9 +233,9 @@ pub fn authorize_turn_tool_calls(
                         && row.exec_class == ha_config::OpExecClass::Mutating
                         && row.roles.contains(RoleSurfaceMask::DESIGN_AUTHOR)
                 }),
-                in_scope: ordered(write_scope, |p| p == target).is_some(),
-                listed: ordered(policy.allowed_names, |s| *s == call.name).is_some(),
-                excluded: ordered(policy.denied_names, |s| *s == call.name).is_some(),
+                in_scope: write_scope.iter().any(|p| p == target),
+                listed: policy.allowed_names.contains(&call.name.as_str()),
+                excluded: policy.denied_names.contains(&call.name.as_str()),
                 requires_ceo: contract.is_some_and(|r| r.requires_active_ceo_node),
                 allow_ask_user: policy.allow_ask_user,
             };

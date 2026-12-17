@@ -1,6 +1,6 @@
 //! Ordered presentation policy. Storage, prompt loading and inbox IO stay in the runtime.
 use ha_types::{MessageRole, ModelMessage, TaskStage, TaskStatus};
-use crate::table_rows::{position, select};
+use ha_types::table_select::select;
 
 /// A decision for one inference request. Never a layer of resumable history.
 pub enum TransientPrompt {
@@ -588,7 +588,7 @@ pub const INTAKE_CHARS: usize = 240;
 
 pub fn turn_sections() -> (&'static [LayerRule], &'static [LayerRule]) {
     TURN_LAYERS.split_at(
-        position(TURN_LAYERS, |r| r.layer == Active)
+        TURN_LAYERS.iter().position(|r| r.layer == Active)
             .expect("live boundary"),
     )
 }

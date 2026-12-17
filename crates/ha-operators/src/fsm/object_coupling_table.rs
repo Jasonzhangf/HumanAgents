@@ -12,7 +12,7 @@
 use super::approval_policy_op::{
     lookup_approval_policy, lookup_role_policy, ApprovalRouteTarget, ApprovalTrigger,
 };
-use crate::table_rows::{ordered, select};
+use ha_types::table_select::{ordered, select};
 use ha_types::ConsoleAgentRole;
 #[cfg(test)]
 use pipeline_runtime::ontology::Ownership;

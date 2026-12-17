@@ -152,15 +152,6 @@ pub fn prune_resolved_error_context(
     before_len.saturating_sub(messages.len())
 }
 
-/// Fast read-only check: returns `true` iff `messages` contains any unpaired `Assistant`
-/// `ToolCall.call_id` (lacking a matching `MessageRole::Tool` output in the immediately following
-/// tool-result block) OR any orphan `MessageRole::Tool` without a preceding matching `Assistant`
-/// `ToolCall`.
-pub fn has_unpaired_tool_calls(messages: &[ModelMessage]) -> bool {
-    crate::wasm_chips::hygiene::has_unpaired_tool_calls_wasm(messages)
-        .expect("inference-hygiene-chip unpaired check succeeds")
-}
-
 /// Guarantees strict 1:1 pairing between every `Assistant` `ToolCall.call_id` and its
 /// corresponding `MessageRole::Tool` (`tool_call_id`) immediately following it.
 pub fn sanitize_tool_call_pairing(messages: &mut Vec<ModelMessage>) -> (usize, usize) {
@@ -566,11 +557,7 @@ pub fn load_workspace_instructions(workspace_cwd: Option<&str>) -> String {
 ///      zero host-disk churn can ever invalidate byte 0!)
 ///   2. Global cwd-independent instructions (`Global AGENTS.md` + role-routed `Available Skills`)
 ///   3. Project/workspace-specific trailing block (`Project AGENTS.md` + `Workspace Skills`)
-pub fn assemble_static_system_prompt(role_prompt: &str, workspace_cwd: Option<&str>) -> String {
-    assemble_static_system_prompt_with_skills(role_prompt, workspace_cwd, None)
-}
-
-/// Role-routed variant of [`assemble_static_system_prompt`]: filters built-in `"humanagent"` skills
+/// Role-routed static system prompt request: filters built-in `"humanagent"` skills
 /// strictly to `routed_skills` declared in `PROMPT_ROLE_COMPOSITION_TABLE`, eliminating ~600-1000
 /// tokens of irrelevant skill descriptions per leaf Worker/Planner/Reviewer/Auditor call while
 /// keeping byte-0 prefix stability.
@@ -732,14 +719,6 @@ pub fn assemble_static_system_prompt_for_role_id(
     let raw_scan = scan_workspace_instructions_from_disk(workspace_cwd);
     assemble_static_system_prompt_from_scan(role_id, role_prompt, &raw_scan, routed_skills)
         .expect("S5StaticSystemPromptPlan is infallible over static policy rows")
-}
-
-pub fn assemble_static_system_prompt_with_skills(
-    role_prompt: &str,
-    workspace_cwd: Option<&str>,
-    routed_skills: Option<&[&str]>,
-) -> String {
-    return assemble_static_system_prompt_for_role_id("", role_prompt, workspace_cwd, routed_skills);
 }
 
 /// Deterministic 64-character clamp for OpenAI Responses / Codex `prompt_cache_key`
@@ -927,7 +906,7 @@ pub fn build_live_turn_compaction_instruction(
 ) -> String {
     use crate::status_projection_op::TASK_OUTCOME_CLASSIFICATION_TABLE;
     let recent = completed_checkpoints.iter().rev().filter(|c| {
-        crate::table_rows::select(TASK_OUTCOME_CLASSIFICATION_TABLE, |row| row.outcome == c.outcome)
+        ha_types::table_select::select(TASK_OUTCOME_CLASSIFICATION_TABLE, |row| row.outcome == c.outcome)
             .is_some_and(|row| !row.is_rejected)
     }).take(5).collect::<Vec<_>>();
     let completed_brief = render_references(recent.into_iter().rev(), 0, true);
@@ -956,7 +935,7 @@ pub fn assemble_turn_system_prompt(
     memory_context: &str,
     snap: &TaskSnapshot,
 ) -> String {
-    let base = assemble_static_system_prompt(role_prompt, snap.workspace_cwd.as_deref());
+    let base = assemble_static_system_prompt_for_role_id("", role_prompt, snap.workspace_cwd.as_deref(), None);
     let mut parts = vec![base];
     if let Some(hist) = build_historical_reference_message(memory_context, &snap.checkpoints) {
         parts.push(hist);
@@ -1057,7 +1036,10 @@ mod tests {
         let split_idx = periodic.retain_from_idx.unwrap();
         assert_eq!(split_idx, 321);
         let (summary, retained) = live.split_at(split_idx);
-        assert!(!has_unpaired_tool_calls(summary) && !has_unpaired_tool_calls(retained));
+        let mut summary_probe = summary.to_vec();
+        let mut retained_probe = retained.to_vec();
+        assert_eq!(sanitize_tool_call_pairing(&mut summary_probe), (0, 0));
+        assert_eq!(sanitize_tool_call_pairing(&mut retained_probe), (0, 0));
         assert_eq!(retained[0].content, "step-81");
         assert_eq!(
             retained.iter().filter(|m| m.role == MessageRole::Assistant).count(),
@@ -1281,8 +1263,8 @@ mod tests {
         let _ = std::fs::write(tmp_a.join("AGENTS.md"), "PROJECT_A_ONLY_RULES");
         let _ = std::fs::write(tmp_b.join("AGENTS.md"), "PROJECT_B_ONLY_RULES");
 
-        let p_a = assemble_static_system_prompt("ROLE_PROMPT_PLANNER", Some(tmp_a.to_str().unwrap()));
-        let p_b = assemble_static_system_prompt("ROLE_PROMPT_PLANNER", Some(tmp_b.to_str().unwrap()));
+        let p_a = assemble_static_system_prompt_for_role_id("", "ROLE_PROMPT_PLANNER", Some(tmp_a.to_str().unwrap()), None);
+        let p_b = assemble_static_system_prompt_for_role_id("", "ROLE_PROMPT_PLANNER", Some(tmp_b.to_str().unwrap()), None);
         let _ = std::fs::remove_dir_all(&tmp_a);
         let _ = std::fs::remove_dir_all(&tmp_b);
 
@@ -1481,11 +1463,9 @@ mod tests {
             },
         ];
 
-        assert!(has_unpaired_tool_calls(&msgs));
         let (synthesized, dropped) = sanitize_tool_call_pairing(&mut msgs);
         assert_eq!(synthesized, 2, "must synthesize missing outputs for call_2 and call_3");
         assert_eq!(dropped, 1, "must drop orphan call_ghost output");
-        assert!(!has_unpaired_tool_calls(&msgs));
         // Second pass must be a 0-mutation no-op
         assert_eq!(sanitize_tool_call_pairing(&mut msgs), (0, 0));
         // Verify exact message order: User, Assistant, Tool(1), Tool(2), Tool(3), User

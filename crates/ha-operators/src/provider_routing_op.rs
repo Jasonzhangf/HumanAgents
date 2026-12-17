@@ -57,7 +57,7 @@ pub fn role_routing_key_for_task_with_subagent(
     include_subagent: bool,
 ) -> &'static str {
     if let Some(dp) = snap.dispatch_purpose.as_ref() {
-        if let Some(rk) = crate::table_rows::select(DISPATCH_PURPOSE_ROUTING_TABLE, |r| r.purpose_kind == dp.kind)
+        if let Some(rk) = ha_types::table_select::select(DISPATCH_PURPOSE_ROUTING_TABLE, |r| r.purpose_kind == dp.kind)
             .and_then(|r| r.role_routing_key)
         {
             return rk;
@@ -165,7 +165,7 @@ pub fn resolve_model_for_provider_entry(
         Source::Provider => clean(entry.model.as_deref()),
         Source::Catalog => entry.models.first().map(String::as_str),
     };
-    crate::table_rows::ordered(ORDER, |s| value(s).is_some()).and_then(value).map(str::to_owned)
+    ORDER.iter().find_map(|s| value(s)).map(str::to_owned)
 }
 
 /// Normalizes a configured thinking effort string into the canonical 1:1 slot set:

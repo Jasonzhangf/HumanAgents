@@ -13,7 +13,7 @@ use super::EnabledOp;
 use ha_types::{
     ApprovalChannel, ConsoleAgentRole, SubagentRole, TaskSnapshot, TaskStage, TaskStatus,
 };
-use crate::table_rows::{ordered, select};
+use ha_types::table_select::{ordered, select};
 use ha_config::ha_ontology;
 use pipeline_runtime::ontology::{TransitionRule as OntologyTransitionRule, Transitions};
 use serde::{Deserialize, Serialize};

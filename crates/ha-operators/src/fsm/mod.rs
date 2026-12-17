@@ -234,7 +234,7 @@ pub use ticket_fsm_op::{
     should_upgrade_ticket_kind_on_reuse, ticket_binding_reject_reason, ticket_kind_requires_review,
     validate_task_ticket_kind_coupling, TicketBindingAction, TicketBindingDecisionRow,
     TicketBindingSource, TicketJournalFoldOutcome, TicketKindPolicy, TicketKindSpecView,
-    TicketLinkedTaskFact, TicketOp, TicketProjection, TicketReconcileAction, TicketReconcileFacts,
+    classify_ticket_linked_task_fact, TicketLinkedTaskFact, TicketOp, TicketProjection, TicketReconcileAction, TicketReconcileFacts,
     TicketReconcileRule, TicketResolveGuardContext, TICKET_BINDING_POLICY_TABLE,
     TICKET_RECONCILE_TABLE,
 };

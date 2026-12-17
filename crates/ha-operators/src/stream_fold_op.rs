@@ -1,7 +1,7 @@
 //! AGY CLI subprocess policy tables.
 
 use crate::retry_op::RetryError;
-use crate::table_rows::{ordered, position, select};
+use ha_types::table_select::{ordered, select};
 use ha_types::{ConsoleAgentRole, SubagentRole};
 use serde_json::{json, Value};
 
@@ -550,9 +550,10 @@ pub fn parse_agy_usage_output(raw: &str, model: Option<&str>) -> Value {
             continue;
         }
         let lower = line.to_ascii_lowercase();
-        let Some(fam_idx) = position(AGY_QUOTA_FAMILY_SPEC_TABLE, |spec| {
-            ordered(spec.line_tokens, |tok| lower.contains(tok)).is_some()
-        }) else {
+        let Some(fam_idx) = AGY_QUOTA_FAMILY_SPEC_TABLE
+            .iter()
+            .position(|spec| spec.line_tokens.iter().any(|tok| lower.contains(tok)))
+        else {
             continue;
         };
         const WINDOWS: &[(&str, bool)] = &[
@@ -561,7 +562,7 @@ pub fn parse_agy_usage_output(raw: &str, model: Option<&str>) -> Value {
             ("5 hour", false),
             ("5h", false),
         ];
-        let Some(&(_, is_weekly)) = ordered(WINDOWS, |r| lower.contains(r.0)) else {
+        let Some(&(_, is_weekly)) = WINDOWS.iter().find(|r| lower.contains(r.0)) else {
             continue;
         };
         let Some(pct_idx) = line.find('%') else {
@@ -601,9 +602,9 @@ pub fn parse_agy_usage_output(raw: &str, model: Option<&str>) -> Value {
     let preferred_idx = model
         .and_then(|m| {
             let l = m.to_ascii_lowercase();
-            position(AGY_QUOTA_FAMILY_SPEC_TABLE, |spec| {
-                ordered(spec.model_tokens, |tok| l.contains(tok)).is_some()
-            })
+            AGY_QUOTA_FAMILY_SPEC_TABLE
+                .iter()
+                .position(|spec| spec.model_tokens.iter().any(|tok| l.contains(tok)))
         })
         .filter(|&idx| buckets[idx].five_h_rem.is_some() || buckets[idx].weekly_rem.is_some())
         .unwrap_or(0);

@@ -6799,3 +6799,18 @@ fn gate_no_table_engine_bypass_via_iter_find_or_any() {
         violations.join("\n")
     );
 }
+
+#[test]
+fn gate_no_private_table_rows_shim() {
+    let manifest_dir = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"));
+    let root = manifest_dir
+        .parent()
+        .and_then(|p| p.parent())
+        .expect("workspace root");
+    let legacy_shim = root.join("crates/ha-operators/src/table_rows.rs");
+    assert!(
+        !legacy_shim.exists(),
+        "Legacy conflict-swallowing shim {} must stay physically deleted",
+        legacy_shim.display()
+    );
+}

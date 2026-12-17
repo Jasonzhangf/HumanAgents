@@ -1,5 +1,5 @@
 use crate::context_op::{
-    assemble_static_system_prompt, build_checkpoints_reference_message,
+    assemble_static_system_prompt_for_role_id, build_checkpoints_reference_message,
     build_memory_reference_message, build_prompt_cache_key,
 };
 use crate::error_sample_op::redact_secret_text;
@@ -469,7 +469,8 @@ pub fn run_synthetic_cache_dryrun(out_dir: &Path) -> SampleCacheAuditReport {
         "turn",
         Some("task-dryrun"),
     );
-    let static_sys = assemble_static_system_prompt(
+    let static_sys = assemble_static_system_prompt_for_role_id(
+        "explicit",
         &"# HumanAgent Runtime Prompt\n\n\
           You are HumanAgent (`Project Explicit Agent`), an autonomous always-on agent running on the native Rust runtime.\n\n\
           ## Core Principles\n\
@@ -481,6 +482,7 @@ pub fn run_synthetic_cache_dryrun(out_dir: &Path) -> SampleCacheAuditReport {
           - Autonomous Adjudication: Verify facts directly via read-only tools and decide internal engineering escalations without punting to the user.\n\
           - Clean Human Communication: Reply in concise natural language on the same channel without leaking internal IDs or protocol jargon.\n"
             .repeat(3),
+        None,
         None,
     );
     let mem_msg = build_memory_reference_message("# Project Memory\n- Rule 1: Keep prefix stable.")

@@ -16,7 +16,7 @@ use super::table_engine::{
 };
 use super::EnabledOp;
 use crate::retry_op::{MAX_TRANSIENT_RETRIES, TRANSIENT_RETRIES_BEFORE_FAILOVER};
-use crate::table_rows::{ordered, select};
+use ha_types::table_select::select;
 use serde::{Deserialize, Serialize};
 use std::collections::VecDeque;
 
@@ -380,7 +380,7 @@ impl TurnErrorPlan {
             (self.needs_backup() && available, Failover { delay_secs: 2 }),
             (true, original),
         ];
-        ordered(&outcomes, |r| r.0).expect("provider lookup outcome").1
+        outcomes.into_iter().find(|r| r.0).expect("provider lookup outcome").1
     }
 }
 
@@ -585,7 +585,7 @@ pub struct ToolExecution {
 impl ToolExecution {
     pub fn participates(name: &str) -> bool {
         ha_config::lookup_op_contract(name)
-            .is_some_and(|row| ordered(SPIN_PAIRS, |pair| pair.0 == row.name).is_some())
+            .is_some_and(|row| SPIN_PAIRS.iter().any(|pair| pair.0 == row.name))
     }
 
     pub fn from_call(call: &ha_types::ToolCall, ok: bool) -> Option<Self> {

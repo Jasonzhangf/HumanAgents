@@ -48,7 +48,7 @@ const EXECUTION_SCOPE_WRITE_AUTHORITY: &[(ExecutionScopeKind, bool)] = &[
 
 impl ExecutionScopeKind {
     pub fn allows_write_authority(self) -> bool {
-        crate::table_rows::select(EXECUTION_SCOPE_WRITE_AUTHORITY, |r| r.0 == self)
+        ha_types::table_select::select(EXECUTION_SCOPE_WRITE_AUTHORITY, |r| r.0 == self)
             .expect("EXECUTION_SCOPE_WRITE_AUTHORITY covers every ExecutionScopeKind")
             .1
     }
@@ -711,7 +711,7 @@ pub fn resolve_role_profile_id(
 }
 
 pub fn lookup_swarm_role_policy(profile: RoleProfileId) -> &'static SwarmRolePolicyRow {
-    crate::table_rows::select(SWARM_ROLE_POLICY_TABLE, |r| r.profile == profile)
+    ha_types::table_select::select(SWARM_ROLE_POLICY_TABLE, |r| r.profile == profile)
         .expect("SWARM_ROLE_POLICY_TABLE covers every RoleProfileId")
 }
 
@@ -1036,7 +1036,7 @@ pub const SANDBOX_MODE_POLICY_TABLE: &[SandboxModePolicyRule] = &[
 ];
 
 pub fn lookup_sandbox_mode_policy(mode: SandboxMode) -> &'static SandboxModePolicyRule {
-    crate::table_rows::select(SANDBOX_MODE_POLICY_TABLE, |r| r.mode == mode)
+    ha_types::table_select::select(SANDBOX_MODE_POLICY_TABLE, |r| r.mode == mode)
         .expect("SANDBOX_MODE_POLICY_TABLE covers every SandboxMode")
 }
 
@@ -1063,7 +1063,7 @@ pub const APPROVAL_KIND_EVENT_TABLE: &[ApprovalKindEventRow] = &[
 ];
 
 pub fn lookup_approval_kind_event(kind: ha_types::ApprovalKind) -> &'static ApprovalKindEventRow {
-    crate::table_rows::select(APPROVAL_KIND_EVENT_TABLE, |r| r.kind == kind)
+    ha_types::table_select::select(APPROVAL_KIND_EVENT_TABLE, |r| r.kind == kind)
         .expect("APPROVAL_KIND_EVENT_TABLE must cover all ApprovalKind variants")
 }
 

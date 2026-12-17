@@ -15,7 +15,7 @@ use crate::checkpoint_op::CommitCheckpointInput;
 use crate::fsm::{format_agent_error, AgentErrorCode};
 use crate::stream_fold_op::parse_explicit_delegated_review_verdict;
 use crate::subjects::s5_turn_settlement::AdmittedReviewReportWritePlan;
-use crate::table_rows::select;
+use ha_types::table_select::select;
 use appsdk_chip_compiler::compile_chips;
 use ha_types::{
     AdmittedCloseTurn, CloseTurnEffectKind, CompressedCheckpoint, FileChangeRecord, KernelError,

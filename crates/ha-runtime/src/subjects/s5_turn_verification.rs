@@ -107,9 +107,37 @@ pub fn plan_tool_sandbox_execution(
     call: &ToolCall,
     call_index: usize,
 ) -> Result<ha_operators::subjects::s5_turn_verification::AdmittedToolExecution, String> {
+    let canonical_ws_repo = std::fs::canonicalize(ws_root)
+        .unwrap_or_else(|_| ws_root.to_path_buf())
+        .display()
+        .to_string();
+    plan_tool_sandbox_execution_with_canonical_repo(
+        ws_root,
+        canonical_ws_repo,
+        sandbox,
+        shell_timeout_ms,
+        call,
+        call_index,
+    )
+}
+
+pub fn plan_tool_sandbox_execution_with_canonical_repo(
+    ws_root: &Path,
+    canonical_ws_repo: String,
+    sandbox: &ha_types::SandboxConfig,
+    shell_timeout_ms: Option<u64>,
+    call: &ToolCall,
+    call_index: usize,
+) -> Result<ha_operators::subjects::s5_turn_verification::AdmittedToolExecution, String> {
     use ha_operators::subjects::s5_turn_verification::{
         s5_tool_sandbox_plan, ToolSandboxContext, ToolSandboxRequest,
     };
-    let ctx = ToolSandboxContext::from_runtime(ws_root, sandbox, shell_timeout_ms, call);
+    let ctx = ToolSandboxContext::from_runtime_with_canonical_repo(
+        ws_root,
+        canonical_ws_repo,
+        sandbox,
+        shell_timeout_ms,
+        call,
+    );
     s5_tool_sandbox_plan().run(&ctx, ToolSandboxRequest { call_index })
 }

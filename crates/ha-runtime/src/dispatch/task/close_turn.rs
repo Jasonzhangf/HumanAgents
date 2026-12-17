@@ -380,6 +380,9 @@ fn execute_hybrid_board_peer_handoff(
     committed: &ha_types::TaskSnapshot,
     admitted: &ha_types::AdmittedCloseTurn,
 ) -> Result<Option<Value>, String> {
+    if matches!(admitted.hybrid_handoff, ha_types::CloseTurnHybridHandoffAction::NotApplicable) {
+        return Ok(None);
+    }
     let parent_tid = committed.parent_task_id.as_deref().map(str::trim).filter(|s| !s.is_empty());
     let target_peer_tid = match &admitted.hybrid_handoff {
         ha_types::CloseTurnHybridHandoffAction::WakeReviewerPeer { target_task_id }

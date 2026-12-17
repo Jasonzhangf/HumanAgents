@@ -121,7 +121,7 @@ pub const META_REFLECTION_TITLE_PREFIX_TABLE: &[&str] =
 
 pub fn has_meta_reflection_title_prefix(title: &str) -> bool {
     let trimmed = title.trim();
-    crate::table_rows::ordered(META_REFLECTION_TITLE_PREFIX_TABLE, |prefix| {
+    ha_types::table_select::ordered(META_REFLECTION_TITLE_PREFIX_TABLE, |prefix| {
         trimmed.starts_with(prefix)
     })
     .is_some()
@@ -232,7 +232,7 @@ pub fn decide_memory_scope_and_project(
     let has_content = single_content_project.is_some();
 
     let m = |opt: Option<bool>, actual: bool| opt.map_or(true, |v| v == actual);
-    let action = crate::table_rows::ordered(MEMORY_SCOPE_RESOLUTION_TABLE, |r| {
+    let action = ha_types::table_select::ordered(MEMORY_SCOPE_RESOLUTION_TABLE, |r| {
         m(r.is_user_preference, is_user_pref)
             && m(r.is_erp_skill, is_erp)
             && m(r.has_valid_explicit_project, has_valid_explicit)
@@ -702,7 +702,7 @@ pub fn evaluate_memory_review_verdict(
 ) -> (&'static MemoryReviewVerdictRule, String) {
     let outcome_failed = outcome.eq_ignore_ascii_case("failed");
     let token = parse_memory_review_token(summary_note);
-    let rule = crate::table_rows::ordered(MEMORY_REVIEW_VERDICT_DECISION_TABLE, |r| {
+    let rule = ha_types::table_select::ordered(MEMORY_REVIEW_VERDICT_DECISION_TABLE, |r| {
         r.outcome_failed.map_or(true, |v| v == outcome_failed)
             && r.parsed_token.map_or(true, |v| v == token)
             && r.auto_reject_enabled

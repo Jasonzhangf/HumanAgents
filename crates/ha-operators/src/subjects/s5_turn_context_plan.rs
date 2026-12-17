@@ -42,7 +42,7 @@ use crate::subjects::s5_turn_verification::{
     classify_board_delivery, evaluate_board_delivery_resolution, BoardBatchOutcome,
     BoardDeliveryResolutionRequest,
 };
-use crate::table_rows::select;
+use ha_types::table_select::select;
 use appsdk_chip_compiler::compile_chips;
 use ha_types::{
     committed_input_seq, committed_notice_seq, CachedLiveTurnContext, CheckpointData,
@@ -484,23 +484,37 @@ pub fn journal_needs_legacy_mail_history(
         };
         envelope.starts_with("[来自 ") && envelope.contains("]\n")
     };
-    journal_entries.iter().any(|entry| {
-        let field = |key: &str| entry.data.get(key).and_then(Value::as_str);
-        if entry.kind == "task.created" {
-            field("agentKey") == Some(recipient)
-                && field("creatorId") != Some("user")
-                && field("title").is_some_and(|t| t.starts_with("收到消息唤醒："))
-                && looks_like_envelope(snap_directive, true)
-        } else if entry.kind == "task.input" {
-            field("source") == Some("comm_send")
-                && entry.data.get("isHumanOrigin") != Some(&Value::Bool(true))
-                && field("text")
-                    .or_else(|| field("directive"))
-                    .is_some_and(|t| looks_like_envelope(t, false))
-        } else {
-            false
+    let directive_is_envelope = looks_like_envelope(snap_directive, true);
+    for entry in journal_entries {
+        match entry.kind.as_str() {
+            "task.created" if directive_is_envelope => {
+                if entry.data.get("agentKey").and_then(Value::as_str) == Some(recipient)
+                    && entry.data.get("creatorId").and_then(Value::as_str) != Some("user")
+                    && entry
+                        .data
+                        .get("title")
+                        .and_then(Value::as_str)
+                        .is_some_and(|t| t.starts_with("收到消息唤醒："))
+                {
+                    return true;
+                }
+            }
+            "task.input" => {
+                if entry.data.get("source").and_then(Value::as_str) == Some("comm_send")
+                    && entry.data.get("isHumanOrigin") != Some(&Value::Bool(true))
+                    && entry
+                        .data
+                        .get("text")
+                        .and_then(Value::as_str)
+                        .is_some_and(|text| looks_like_envelope(text, false))
+                {
+                    return true;
+                }
+            }
+            _ => {}
         }
-    })
+    }
+    false
 }
 
 /// Old wakeups did not persist a mail ID. Require an exact reconstruction from a prior inbound message.

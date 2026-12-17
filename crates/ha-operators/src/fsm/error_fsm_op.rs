@@ -11,7 +11,7 @@
 use super::table_engine::{declare_ontology_transitions, ontology_enabled_operations, TransitionRule};
 use super::EnabledOp;
 use ha_types::ConsoleAgentRole;
-use crate::table_rows::{ordered, select};
+use ha_types::table_select::{ordered, select};
 use serde::{Deserialize, Serialize};
 
 pub const MAX_CONSECUTIVE_TOOL_FAILURES: u8 = 3;
@@ -156,18 +156,11 @@ pub fn enabled_error_operations(state: ErrorHandlingState) -> Vec<EnabledOp<Erro
 
 /// Pure deterministic error classifier mapping any provider/runtime/design/tool error
 /// into a canonical `ErrorKind`. Unrecognized codes/messages explicitly map to `ErrorKind::Unknown`.
-pub fn classify_error_kind(code: &str, message: &str) -> ErrorKind {
+pub fn classify_error_kind(code: &str, _message: &str) -> ErrorKind {
     use ErrorKind::*;
     let code = code.trim().to_ascii_lowercase();
-    // Historical Design diagnostics had no code. No internal control decision reads prose.
     if code.is_empty() {
-        const LEGACY: &[(&str, ErrorKind)] = &[
-            ("未找到 Provider", NonRetryableConfig),
-            ("Responses HTTP 404", Client4xx),
-            ("Responses SSE stream read error", StreamDecode),
-        ];
-        return ordered(LEGACY, |(prefix, _)| message.starts_with(prefix))
-            .map_or(Unknown, |&(_, kind)| kind);
+        return Unknown;
     }
     const CODES: &[(&str, ErrorKind)] = &[
         ("task.aborted", Aborted),
@@ -402,6 +395,10 @@ mod tests {
         );
         assert_eq!(
             classify_error_kind("", "未找到 Provider foo"),
+            ErrorKind::Unknown
+        );
+        assert_eq!(
+            classify_error_kind("provider.resolve_failed", "未找到 Provider foo"),
             ErrorKind::NonRetryableConfig
         );
         assert_eq!(

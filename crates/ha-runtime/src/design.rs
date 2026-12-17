@@ -1665,8 +1665,12 @@ mod tests {
     #[tokio::test]
     async fn design_session_pauses_at_budget_and_continues_to_approval() {
         assert_eq!(
+            ha_operators::fsm::classify_error_kind("", "Responses HTTP 404"),
+            ha_operators::fsm::ErrorKind::Unknown
+        );
+        assert_eq!(
             ha_operators::fsm::evaluate_retry_policy(
-                ha_operators::fsm::classify_error_kind("", "Responses HTTP 404"),
+                ha_operators::fsm::classify_error_kind("provider.404", "Responses HTTP 404"),
                 1,
                 false,
                 true,
@@ -1678,7 +1682,7 @@ mod tests {
         );
         assert_eq!(
             ha_operators::fsm::evaluate_retry_policy(
-                ha_operators::fsm::classify_error_kind("", "Responses SSE stream read error"),
+                ha_operators::fsm::classify_error_kind("provider.stream_error", "Responses SSE stream read error"),
                 1,
                 false,
                 true,

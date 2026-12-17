@@ -323,6 +323,18 @@ pub struct ToolSandboxContext {
     pub call: ToolCall,
 }
 
+fn cached_macos_seatbelt_available() -> bool {
+    #[cfg(target_os = "macos")]
+    {
+        static SEATBELT_AVAILABLE: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+        *SEATBELT_AVAILABLE.get_or_init(|| Path::new("/usr/bin/sandbox-exec").exists())
+    }
+    #[cfg(not(target_os = "macos"))]
+    {
+        false
+    }
+}
+
 impl ToolSandboxContext {
     pub fn from_runtime(
         workspace_root: &Path,
@@ -334,17 +346,28 @@ impl ToolSandboxContext {
             .unwrap_or_else(|_| workspace_root.to_path_buf())
             .display()
             .to_string();
-        #[cfg(target_os = "macos")]
-        let macos_seatbelt_available = Path::new("/usr/bin/sandbox-exec").exists();
-        #[cfg(not(target_os = "macos"))]
-        let macos_seatbelt_available = false;
+        Self::from_runtime_with_canonical_repo(
+            workspace_root,
+            canonical_workspace_repo,
+            sandbox,
+            shell_timeout_ms,
+            call,
+        )
+    }
 
+    pub fn from_runtime_with_canonical_repo(
+        workspace_root: &Path,
+        canonical_workspace_repo: String,
+        sandbox: &SandboxConfig,
+        shell_timeout_ms: Option<u64>,
+        call: &ToolCall,
+    ) -> Self {
         Self {
             workspace_root: workspace_root.to_path_buf(),
             canonical_workspace_repo,
             sandbox: sandbox.clone(),
             shell_timeout_ms,
-            macos_seatbelt_available,
+            macos_seatbelt_available: cached_macos_seatbelt_available(),
             call: call.clone(),
         }
     }
@@ -1125,5 +1148,40 @@ mod tests {
 
         let _ = std::fs::remove_dir_all(&ws);
         let _ = std::fs::remove_dir_all(&victim);
+    }
+}
+
+#[cfg(test)]
+mod tool_surface_contract_parity_tests {
+    use super::TOOL_SURFACE_ROUTE_TABLE;
+    use std::collections::BTreeSet;
+
+    #[test]
+    fn tool_surface_route_table_is_exact_bijection_with_workspace_tool_op_contracts() {
+        let surface_names: BTreeSet<&str> = TOOL_SURFACE_ROUTE_TABLE
+            .iter()
+            .map(|r| r.wire_name)
+            .collect();
+        assert_eq!(
+            surface_names.len(),
+            TOOL_SURFACE_ROUTE_TABLE.len(),
+            "TOOL_SURFACE_ROUTE_TABLE must contain zero duplicate wire names"
+        );
+        let mut contract_names: BTreeSet<&str> = ha_config::OPERATION_CONTRACT_TABLE
+            .iter()
+            .filter(|op| op.backend == ha_config::OpBackend::WorkspaceToolOp)
+            .flat_map(|op| {
+                std::iter::once(op.name).chain(op.aliases.iter().copied())
+            })
+            .collect();
+        contract_names.extend(
+            crate::pi_cli_op::PI_GUARD_TOOL_MAPPING_TABLE
+                .iter()
+                .map(|row| row.ha_wire_name),
+        );
+        assert_eq!(
+            surface_names, contract_names,
+            "TOOL_SURFACE_ROUTE_TABLE must stay 1:1 with OPERATION_CONTRACT_TABLE WorkspaceToolOp + PI_GUARD_TOOL_MAPPING_TABLE"
+        );
     }
 }

@@ -1029,17 +1029,6 @@ impl KernelRuntime {
             .map(|p| p.cwd.clone())
     }
 
-    pub fn list_project_tickets(&self, project_id: &str) -> Vec<String> {
-        let st = self.read_state();
-        st.workspaces
-            .global_projects
-            .iter()
-            .chain(st.workspaces.workspaces.iter().flat_map(|w| w.projects.iter()))
-            .find(|p| p.id == project_id)
-            .map(|p| p.tickets.clone())
-            .unwrap_or_default()
-    }
-
     pub fn add_project_board_item(&self, agent_key: &str, item: &str, is_ticket: bool) -> bool {
         let proj_id = agent_key
             .split(':')

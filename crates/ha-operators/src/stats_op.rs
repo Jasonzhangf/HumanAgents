@@ -437,7 +437,7 @@ pub fn redact_key_identifier(
     let key = api_key.map(str::trim).filter(|s| !s.is_empty());
     let key_chars: Vec<char> = key.map(|s| s.chars().collect()).unwrap_or_default();
     let m = |opt: Option<bool>, actual: bool| opt.map_or(true, |v| v == actual);
-    let strategy = crate::table_rows::ordered(KEY_REDACTION_RULE_TABLE, |r| {
+    let strategy = ha_types::table_select::ordered(KEY_REDACTION_RULE_TABLE, |r| {
         m(r.is_oauth_kind, is_oauth)
             && m(r.has_account_id, acct.is_some())
             && m(r.has_api_key, key.is_some())
@@ -642,7 +642,7 @@ pub const CACHE_DROP_CAUSE_SPEC_TABLE: &[CacheDropCauseSpecRow] = &[
 
 pub fn evaluate_cache_drop_cause_row(facts: CacheDropStepFacts) -> &'static CacheDropCauseSpecRow {
     let m = |opt: Option<bool>, actual: bool| opt.map_or(true, |v| v == actual);
-    crate::table_rows::ordered(CACHE_DROP_CAUSE_SPEC_TABLE, |r| {
+    ha_types::table_select::ordered(CACHE_DROP_CAUSE_SPEC_TABLE, |r| {
         m(r.is_first_step, facts.is_first_step)
             && m(r.provider_or_model_changed, facts.provider_or_model_changed)
             && m(r.is_compaction, facts.is_compaction)

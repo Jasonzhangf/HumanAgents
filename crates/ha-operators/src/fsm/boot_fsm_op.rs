@@ -6,7 +6,7 @@ use super::task_fsm_op::{
 };
 #[cfg(test)]
 use super::task_fsm_op::{evaluate_task_transition, TaskOp, TaskOpContext};
-use crate::table_rows::select;
+use ha_types::table_select::select;
 #[cfg(test)]
 use ha_types::TicketStatus;
 use ha_types::{

@@ -682,9 +682,11 @@ async fn tool_failure_prompt_stays_out_of_warm_history_and_keeps_pairs() {
     assert_eq!(count(&requests[1], &nudge_text), 1);
     assert_eq!(snapshots.len(), 2);
     for messages in snapshots {
-        assert!(!ha_operators::context_op::has_unpaired_tool_calls(
-            &messages
-        ));
+        let mut probe = messages.clone();
+        assert_eq!(
+            ha_operators::context_op::sanitize_tool_call_pairing(&mut probe),
+            (0, 0)
+        );
         assert!(messages
             .iter()
             .any(|m| m.tool_call_id.as_deref() == Some("failed-0")));

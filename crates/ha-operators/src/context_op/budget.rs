@@ -52,7 +52,7 @@ pub fn usage_observation(
             |_, trace, _| trace,
         ),
     ];
-    crate::table_rows::select(SOURCES, |(_, pred, _)| pred(selected, trace, ledger))
+    ha_types::table_select::select(SOURCES, |(_, pred, _)| pred(selected, trace, ledger))
         .map_or(("unavailable", None), |(name, _, read)| {
             (*name, read(selected, trace, ledger))
         })
@@ -331,7 +331,7 @@ pub fn excerpt_work(
     ];
     for msg in messages
         .iter_mut()
-        .filter(|m| crate::table_rows::select(EXCERPT, |role| *role == m.role).is_some())
+        .filter(|m| ha_types::table_select::select(EXCERPT, |role| *role == m.role).is_some())
     {
         if msg.content.chars().nth(chars).is_some() {
             msg.content = crate::wasm_chips::hygiene::excerpt_text_wasm(&msg.content, chars)?;

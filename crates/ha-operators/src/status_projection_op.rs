@@ -8,7 +8,7 @@ pub use ha_types::{
 };
 pub use crate::stats_op::is_user_facing_role;
 use std::collections::{BTreeMap, HashMap, HashSet};
-use crate::table_rows::{matching, ordered, select};
+use ha_types::table_select::{ordered, select};
 
 #[derive(Debug, Clone, Default)]
 pub struct RegistryStatusSummary {
@@ -511,16 +511,20 @@ pub fn attribute_task_scope(
         task.current_owner.as_deref(),
         task.creator_id.as_deref(),
     ];
-    let effective_agent = ordered(&candidate_agents, |candidate|
-        candidate.map(str::trim).is_some_and(|k| !k.is_empty() && k != "user" && known_agent_keys.contains(k)))
-        .and_then(|candidate| candidate.map(str::trim))
+    let effective_agent = candidate_agents
+        .into_iter()
+        .flatten()
+        .map(str::trim)
+        .find(|k| !k.is_empty() && *k != "user" && known_agent_keys.contains(*k))
         .unwrap_or(DEFAULT_CEO_AGENT_KEY)
         .to_string();
 
     let agent_proj = project_id_from_agent_key(&effective_agent);
-    let effective_project = ordered(&[task.project_id.as_deref(), Some(agent_proj)], |candidate|
-        candidate.map(str::trim).is_some_and(|pid| !pid.is_empty() && known_project_ids.contains(pid)))
-        .and_then(|candidate| candidate.map(str::trim))
+    let effective_project = [task.project_id.as_deref(), Some(agent_proj)]
+        .into_iter()
+        .flatten()
+        .map(str::trim)
+        .find(|pid| !pid.is_empty() && known_project_ids.contains(*pid))
         .unwrap_or(DEFAULT_GLOBAL_PROJECT_ID)
         .to_string();
 
@@ -612,7 +616,7 @@ pub fn project_authoritative_status_snapshot(
     known_agent_keys: &HashSet<String>,
     tasks_version: u64,
 ) -> AuthoritativeStatusProjection {
-    let active_running: HashSet<String> = matching(tasks, |t| !t.archived && t.status == ha_types::TaskStatus::Running)
+    let active_running: HashSet<String> = tasks.iter().filter(|t| !t.archived && t.status == ha_types::TaskStatus::Running)
         .map(|t| t.task_id.clone())
         .collect();
     project_authoritative_status_snapshot_with_active(
@@ -631,7 +635,7 @@ pub fn project_authoritative_status_snapshot_with_active(
     active_task_ids: &HashSet<String>,
     tasks_version: u64,
 ) -> AuthoritativeStatusProjection {
-    let parents_with_open_child: HashSet<&str> = matching(tasks, |t| !t.archived && !t.status.is_terminal())
+    let parents_with_open_child: HashSet<&str> = tasks.iter().filter(|t| !t.archived && !t.status.is_terminal())
         .filter_map(|t| t.parent_task_id.as_deref())
         .collect();
 

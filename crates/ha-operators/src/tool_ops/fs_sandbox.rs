@@ -560,7 +560,7 @@ const WORKSPACE_BOUNDARY_DECISION_TABLE: &[WorkspaceBoundaryRule] = &[
 
 fn evaluate_workspace_boundary_table(facts: WorkspaceBoundaryFacts) -> WorkspaceBoundaryVerdict {
     let m = |opt: Option<bool>, actual: bool| opt.map_or(true, |v| v == actual);
-    crate::table_rows::ordered(WORKSPACE_BOUNDARY_DECISION_TABLE, |r| {
+    ha_types::table_select::ordered(WORKSPACE_BOUNDARY_DECISION_TABLE, |r| {
         m(r.is_unrestricted_mode, facts.is_unrestricted_mode)
             && m(r.is_sensitive_credential, facts.is_sensitive_credential)
             && m(r.is_write, facts.is_write)
@@ -670,7 +670,7 @@ fn has_parent_traversal_token(s: &str) -> bool {
 }
 
 fn is_bare_home_token(s: &str) -> bool {
-    crate::table_rows::ordered(HOME_TOKEN_RULE_TABLE, |r| {
+    ha_types::table_select::ordered(HOME_TOKEN_RULE_TABLE, |r| {
         r.trailing_sep.is_none()
             && if r.case_insensitive {
                 s.eq_ignore_ascii_case(r.token)
@@ -682,7 +682,7 @@ fn is_bare_home_token(s: &str) -> bool {
 }
 
 fn is_home_expression(s: &str) -> bool {
-    crate::table_rows::ordered(HOME_TOKEN_RULE_TABLE, |r| match r.trailing_sep {
+    ha_types::table_select::ordered(HOME_TOKEN_RULE_TABLE, |r| match r.trailing_sep {
         None => {
             if r.case_insensitive {
                 s.eq_ignore_ascii_case(r.token)
@@ -813,7 +813,7 @@ fn lookup_destructive_signature(
     bin: &str,
     args: &[&str],
 ) -> Option<&'static DestructiveShellSignatureRow> {
-    crate::table_rows::ordered(DESTRUCTIVE_SHELL_SIGNATURE_TABLE, |row| {
+    ha_types::table_select::ordered(DESTRUCTIVE_SHELL_SIGNATURE_TABLE, |row| {
         if !row.binaries.contains(&bin) {
             return false;
         }
@@ -1274,7 +1274,7 @@ pub(crate) fn check_workspace_boundary(
 }
 
 fn is_system_toolchain_or_device_path(p: &str) -> bool {
-    crate::table_rows::ordered(FILESYSTEM_PATH_ZONE_TABLE, |row| {
+    ha_types::table_select::ordered(FILESYSTEM_PATH_ZONE_TABLE, |row| {
         row.safe_toolchain_or_device_prefix && p.starts_with(row.subtree_prefix)
     })
     .is_some()
@@ -1294,7 +1294,7 @@ fn shell_command_may_write(cmd: &str) -> bool {
         let Some((bin, _)) = strip_shell_command_wrappers(&tokens) else {
             continue;
         };
-        let is_write = crate::table_rows::ordered(SHELL_WRITE_BINARY_TABLE, |row| {
+        let is_write = ha_types::table_select::ordered(SHELL_WRITE_BINARY_TABLE, |row| {
             row.binaries.contains(&bin.as_str())
                 && row
                     .required_flag_substr
@@ -1439,7 +1439,7 @@ fn is_critical_filesystem_path(raw: &str, workspace_root: &Path, sandbox: &Sandb
         }
     }
     let s = canon.to_string_lossy();
-    crate::table_rows::ordered(FILESYSTEM_PATH_ZONE_TABLE, |row| {
+    ha_types::table_select::ordered(FILESYSTEM_PATH_ZONE_TABLE, |row| {
         (row.critical_exact && s.as_ref() == row.path)
             || (row.critical_subtree && s.starts_with(row.subtree_prefix))
     })
@@ -1606,14 +1606,49 @@ pub fn extract_outside_workspace_path(reason: &str) -> Option<String> {
     None
 }
 
+fn path_mtime_nanos(p: &Path) -> Option<u128> {
+    fs::metadata(p)
+        .ok()
+        .and_then(|m| m.modified().ok())
+        .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
+        .map(|d| d.as_nanos())
+}
+
 /// Discovers all registered linked Git worktree roots belonging to `ws_root` by reading
-/// `<git_common_dir>/worktrees/*/gitdir` directly (zero subprocess, ~0.1ms).
+/// `<git_common_dir>/worktrees/*/gitdir` directly, memoized by `(.git mtime, worktrees mtime)`.
 pub fn discover_linked_git_worktree_roots(ws_root: &Path) -> Vec<String> {
-    let mut out: Vec<String> = Vec::new();
+    type WorktreeCacheEntry = (Option<u128>, Option<u128>, Vec<String>);
+    static WORKTREE_CACHE: std::sync::OnceLock<
+        std::sync::RwLock<std::collections::HashMap<PathBuf, WorktreeCacheEntry>>,
+    > = std::sync::OnceLock::new();
+
     let dot_git = ws_root.join(".git");
-    let git_common_dir = if dot_git.is_dir() {
+    let dot_git_meta = fs::metadata(&dot_git).ok();
+    let Some(ref meta) = dot_git_meta else {
+        return Vec::new();
+    };
+    let dot_git_mtime = meta
+        .modified()
+        .ok()
+        .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
+        .map(|d| d.as_nanos());
+
+    if meta.is_dir() {
+        let worktrees_mtime = path_mtime_nanos(&dot_git.join("worktrees"));
+        let cache = WORKTREE_CACHE.get_or_init(|| std::sync::RwLock::new(std::collections::HashMap::new()));
+        if let Ok(guard) = cache.read() {
+            if let Some((m1, m2, cached)) = guard.get(ws_root) {
+                if *m1 == dot_git_mtime && *m2 == worktrees_mtime {
+                    return cached.clone();
+                }
+            }
+        }
+    }
+
+    let mut out: Vec<String> = Vec::new();
+    let git_common_dir = if meta.is_dir() {
         dot_git
-    } else if dot_git.is_file() {
+    } else if meta.is_file() {
         let Ok(raw) = fs::read_to_string(&dot_git) else {
             return out;
         };
@@ -1645,34 +1680,48 @@ pub fn discover_linked_git_worktree_roots(ws_root: &Path) -> Vec<String> {
     };
 
     let worktrees_dir = git_common_dir.join("worktrees");
-    let Ok(entries) = fs::read_dir(&worktrees_dir) else {
-        return out;
-    };
-    for entry in entries.flatten() {
-        let gitdir_file = entry.path().join("gitdir");
-        let Ok(raw) = fs::read_to_string(&gitdir_file) else {
-            continue;
-        };
-        let line = raw.lines().next().unwrap_or("").trim();
-        if line.is_empty() {
-            continue;
+    let worktrees_mtime = path_mtime_nanos(&worktrees_dir);
+    if meta.is_file() {
+        let cache = WORKTREE_CACHE.get_or_init(|| std::sync::RwLock::new(std::collections::HashMap::new()));
+        if let Ok(guard) = cache.read() {
+            if let Some((m1, m2, cached)) = guard.get(ws_root) {
+                if *m1 == dot_git_mtime && *m2 == worktrees_mtime {
+                    return cached.clone();
+                }
+            }
         }
-        let wt_git = Path::new(line);
-        let wt_root = if wt_git.file_name().and_then(|n| n.to_str()) == Some(".git") {
-            wt_git.parent()
-        } else {
-            Some(wt_git)
-        };
-        let Some(root_dir) = wt_root.filter(|p| p.is_dir()) else {
-            continue;
-        };
-        let canon = fs::canonicalize(root_dir)
-            .unwrap_or_else(|_| root_dir.to_path_buf())
-            .to_string_lossy()
-            .to_string();
-        if !out.iter().any(|x| x == &canon) {
-            out.push(canon);
+    }
+    if let Ok(entries) = fs::read_dir(&worktrees_dir) {
+        for entry in entries.flatten() {
+            let gitdir_file = entry.path().join("gitdir");
+            let Ok(raw) = fs::read_to_string(&gitdir_file) else {
+                continue;
+            };
+            let line = raw.lines().next().unwrap_or("").trim();
+            if line.is_empty() {
+                continue;
+            }
+            let wt_git = Path::new(line);
+            let wt_root = if wt_git.file_name().and_then(|n| n.to_str()) == Some(".git") {
+                wt_git.parent()
+            } else {
+                Some(wt_git)
+            };
+            let Some(root_dir) = wt_root.filter(|p| p.is_dir()) else {
+                continue;
+            };
+            let canon = fs::canonicalize(root_dir)
+                .unwrap_or_else(|_| root_dir.to_path_buf())
+                .to_string_lossy()
+                .to_string();
+            if !out.iter().any(|x| x == &canon) {
+                out.push(canon);
+            }
         }
+    }
+    let cache = WORKTREE_CACHE.get_or_init(|| std::sync::RwLock::new(std::collections::HashMap::new()));
+    if let Ok(mut guard) = cache.write() {
+        guard.insert(ws_root.to_path_buf(), (dot_git_mtime, worktrees_mtime, out.clone()));
     }
     out
 }

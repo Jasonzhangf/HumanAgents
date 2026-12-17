@@ -79,7 +79,7 @@ pub struct ToolOutputInlineLimitRule {
 
 /// Declarative per-tool inline output character limit table (CTX-4).
 ///
-/// Evaluated in order via `crate::table_rows::ordered` (`appsdk_table_engine`):
+/// Evaluated in order via `ha_types::table_select::ordered` (`appsdk_table_engine`):
 /// - High-noise search, shell, terminal, web, and browser tools cap at 8,000 chars.
 /// - Standard file read and structured query tools cap at 12,000 chars.
 /// - All remaining tools fall back to the 12,000 char default.
@@ -234,7 +234,7 @@ pub const TOOL_OUTPUT_INLINE_LIMIT_TABLE: &[ToolOutputInlineLimitRule] = &[
 /// Returns the tiered inline model-context character limit for a tool's output.
 pub fn tool_output_inline_char_limit(tool_name: &str) -> usize {
     let normalized = tool_name.trim();
-    crate::table_rows::ordered(TOOL_OUTPUT_INLINE_LIMIT_TABLE, |rule| {
+    ha_types::table_select::ordered(TOOL_OUTPUT_INLINE_LIMIT_TABLE, |rule| {
         match rule.match_kind {
             ToolOutputLimitMatch::Exact => normalized == rule.pattern,
             ToolOutputLimitMatch::Prefix => normalized.starts_with(rule.pattern),
@@ -342,7 +342,7 @@ pub async fn run_tool_operator(ctx: &ToolContext<'_>, call: &ToolCall) -> ToolRe
 pub async fn run_tool_operator_with_cancel(
     ctx: &ToolContext<'_>,
     call: &ToolCall,
-    mut abort_rx: Option<watch::Receiver<bool>>,
+    abort_rx: Option<watch::Receiver<bool>>,
     shell_timeout_ms: Option<u64>,
 ) -> ToolResult {
     let plan_ctx =
@@ -351,6 +351,16 @@ pub async fn run_tool_operator_with_cancel(
         Ok(admitted) => admitted,
         Err(err) => return fail_result(call, &err),
     };
+    execute_admitted_tool_operator_with_cancel(ctx, call, admitted, abort_rx).await
+}
+
+/// Executes an already-admitted [`AdmittedToolExecution`] without re-running `S5ToolSandboxPlan`.
+pub async fn execute_admitted_tool_operator_with_cancel(
+    ctx: &ToolContext<'_>,
+    call: &ToolCall,
+    admitted: AdmittedToolExecution,
+    mut abort_rx: Option<watch::Receiver<bool>>,
+) -> ToolResult {
     let (action, semantic_meta) = match admitted {
         AdmittedToolExecution::ImmediateResult(res) => return res,
         AdmittedToolExecution::Execute {

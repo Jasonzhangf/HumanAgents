@@ -2,7 +2,6 @@ use super::*;
 use ha_operators::context_op::layers::TransientPrompt;
 use ha_operators::fsm::turn_fsm_op::ToolExecution;
 use ha_operators::fsm::turn_tool_policy_op::{tool_turn_still_running, ToolJournalFailure};
-use ha_operators::tool_ops::run_tool_operator_with_cancel;
 
 /// Waits until `abort_rx` observes `true`. If the sender is dropped before signalling `true`,
 /// parks cleanly (`pending()`) instead of busy-spinning or falsely cancelling an active tool.
@@ -141,11 +140,11 @@ pub(crate) fn reduce_single_tool_result(
     const MAX_JOURNAL_TOOL_CHARS: usize = 2048;
     let max_tool_model_chars = ha_operators::tool_ops::tool_output_inline_char_limit(&tr.name);
 
-    let parsed_shell = tr
-        .semantic
-        .as_ref()
-        .and_then(|s| s.shell_tool.clone())
-        .or_else(|| parse_shell_tool_call(call));
+    let parsed_shell = if let Some(sem) = tr.semantic.as_ref() {
+        sem.shell_tool.clone()
+    } else {
+        parse_shell_tool_call(call)
+    };
     let display_tool_name = parsed_shell
         .as_ref()
         .map(|sh| sh.display_name.clone())
@@ -410,8 +409,9 @@ impl KernelRuntime {
                 .collect();
         let parallel = admitted_batch.mode == ha_types::ToolBatchExecutionMode::ParallelReadonly;
         let parallel_batch = parallel.then_some(admitted_batch.authorized_calls);
+        let ws_canon = std::fs::canonicalize(ws_root).unwrap_or_else(|_| ws_root.to_path_buf());
+        let ws_canon_str = ws_canon.display().to_string();
         let is_runtime_data_root = {
-            let ws_canon = std::fs::canonicalize(ws_root).unwrap_or_else(|_| ws_root.clone());
             let data_canon = std::fs::canonicalize(&self.config.data_root)
                 .unwrap_or_else(|_| self.config.data_root.clone());
             ws_canon == data_canon
@@ -457,9 +457,39 @@ impl KernelRuntime {
             } else {
                 let mut set = tokio::task::JoinSet::new();
                 for (idx, call) in batch.iter().cloned() {
+                    let admitted = match crate::subjects::s5_turn_verification::plan_tool_sandbox_execution_with_canonical_repo(
+                        ws_root,
+                        ws_canon_str.clone(),
+                        &effective_sandbox,
+                        None,
+                        &call,
+                        idx,
+                    ) {
+                        Ok(ha_operators::subjects::s5_turn_verification::AdmittedToolExecution::ImmediateResult(res)) => {
+                            results_by_idx.insert(idx, (res, 0));
+                            continue;
+                        }
+                        Ok(admitted) => admitted,
+                        Err(err) => {
+                            results_by_idx.insert(
+                                idx,
+                                (
+                                    ha_types::ToolResult {
+                                        call_id: call.call_id.clone(),
+                                        name: call.name.clone(),
+                                        ok: false,
+                                        output: err,
+                                        semantic: None,
+                                    },
+                                    0,
+                                ),
+                            );
+                            continue;
+                        }
+                    };
                     let tid_owned = task_id.to_string();
                     let akey_owned = snap.agent_key.clone();
-                    let ws_owned = ws_root.clone();
+                    let ws_owned = ws_root.to_path_buf();
                     let logs_owned = if save_success_logs {
                         Some(self.config.logs_root.clone())
                     } else {
@@ -476,7 +506,13 @@ impl KernelRuntime {
                             sandbox: &sb_owned,
                             is_runtime_data_root,
                         };
-                        let res = run_tool_operator(&ctx, &call).await;
+                        let res = ha_operators::tool_ops::execute_admitted_tool_operator_with_cancel(
+                            &ctx,
+                            &call,
+                            admitted,
+                            None,
+                        )
+                        .await;
                         (idx, res, t0.elapsed().as_millis())
                     });
                 }
@@ -586,14 +622,33 @@ impl KernelRuntime {
                     }
                     kernel_tr
                 } else {
-                    let tool_abort_rx = abort_rx.clone();
-                    tokio::select! {
-                        biased;
-                        _ = wait_for_abort(abort_rx) => {
-                            turn_ended = true;
-                            skipped("[tool skipped: task aborted or steered during execution]")
+                    match crate::subjects::s5_turn_verification::plan_tool_sandbox_execution_with_canonical_repo(
+                        ws_root,
+                        ws_canon_str.clone(),
+                        &effective_sandbox,
+                        None,
+                        call,
+                        idx,
+                    ) {
+                        Ok(ha_operators::subjects::s5_turn_verification::AdmittedToolExecution::ImmediateResult(res)) => res,
+                        Ok(admitted) => {
+                            let tool_abort_rx = abort_rx.clone();
+                            tokio::select! {
+                                biased;
+                                _ = wait_for_abort(abort_rx) => {
+                                    turn_ended = true;
+                                    skipped("[tool skipped: task aborted or steered during execution]")
+                                }
+                                r = ha_operators::tool_ops::execute_admitted_tool_operator_with_cancel(&tctx, call, admitted, Some(tool_abort_rx)) => r,
+                            }
                         }
-                        r = run_tool_operator_with_cancel(&tctx, call, Some(tool_abort_rx), None) => r,
+                        Err(err) => ha_types::ToolResult {
+                            call_id: call.call_id.clone(),
+                            name: call.name.clone(),
+                            ok: false,
+                            output: err,
+                            semantic: None,
+                        },
                     }
                 };
                 (tr, t0.elapsed().as_millis())

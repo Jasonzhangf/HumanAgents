@@ -1262,31 +1262,14 @@ impl KernelRuntime {
                 .map(str::trim)
                 .filter(|s| !s.is_empty());
 
-            let linked_task_fact = match valid_linked {
-                None => ha_operators::fsm::TicketLinkedTaskFact::None,
-                Some(ltid) if live_task_ids.contains(ltid) => {
-                    ha_operators::fsm::TicketLinkedTaskFact::Live
-                }
-                Some(ltid) => match task_meta_by_id.get(ltid) {
-                    Some((_, bound_tid, is_shared_main))
-                        if *is_shared_main
-                            || bound_tid
-                                .as_deref()
-                                .map(|bt| !bt.is_empty() && bt != t.ticket_id.as_str())
-                                .unwrap_or(false) =>
-                    {
-                        ha_operators::fsm::TicketLinkedTaskFact::MisboundSharedOrForeign
-                    }
-                    Some((TaskStatus::Succeeded, _, _)) => {
-                        ha_operators::fsm::TicketLinkedTaskFact::Succeeded
-                    }
-                    Some((TaskStatus::Failed | TaskStatus::Stopped, _, _)) => {
-                        ha_operators::fsm::TicketLinkedTaskFact::FailedOrStopped
-                    }
-                    Some(_) => ha_operators::fsm::TicketLinkedTaskFact::OtherNonLive,
-                    None => ha_operators::fsm::TicketLinkedTaskFact::PurgedOrMissing,
-                },
-            };
+            let linked_task_fact = ha_operators::fsm::classify_ticket_linked_task_fact(
+                &t.ticket_id,
+                valid_linked,
+                valid_linked.is_some_and(|ltid| live_task_ids.contains(ltid)),
+                valid_linked
+                    .and_then(|ltid| task_meta_by_id.get(ltid))
+                    .map(|(st, btid, shared)| (st, btid.as_deref(), *shared)),
+            );
 
             let (has_children, has_live_child, all_children_terminal_or_dead, any_child_resolved) =
                 if linked_task_fact == ha_operators::fsm::TicketLinkedTaskFact::None {

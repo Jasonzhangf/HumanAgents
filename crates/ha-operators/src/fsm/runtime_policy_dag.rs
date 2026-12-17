@@ -705,9 +705,7 @@ fn project_policy<'a>(
 }
 
 fn policy_flag(project: Option<&bool>, global: Option<&bool>, baseline: bool) -> bool {
-    let layers = [project, global, Some(&baseline)];
-    *crate::table_rows::ordered(&layers, |value| value.is_some())
-        .copied().flatten().expect("compiled policy baseline")
+    project.or(global).copied().unwrap_or(baseline)
 }
 
 /// Resolves whether a role bypasses workspace path sandbox, applying project override ->
@@ -788,7 +786,9 @@ pub fn resolve_effective_approval_route_for_project(
         lookup(&overrides.approval_route_overrides),
         Ok(lookup_approval_policy(role, trigger).map(|r| (r.route, r.requires_human))),
     ];
-    crate::table_rows::ordered(&layers, |layer| !matches!(layer, Ok(None)))
+    layers
+        .into_iter()
+        .find(|layer| !matches!(layer, Ok(None)))
         .and_then(|layer| layer.ok().flatten())
         .unwrap_or((ApprovalRouteTarget::Forbidden, false))
 }

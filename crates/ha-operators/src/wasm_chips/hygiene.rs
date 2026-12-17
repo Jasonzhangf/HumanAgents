@@ -333,18 +333,6 @@ fn sanitize_pairing_inner(
     Ok((syn, dropped, dropped_failed))
 }
 
-pub fn has_unpaired_tool_calls_wasm(messages: &[ModelMessage]) -> Result<bool, WasmChipError> {
-    if !messages
-        .iter()
-        .any(|m| m.role == MessageRole::Tool || !m.tool_calls.is_empty())
-    {
-        return Ok(false);
-    }
-    let mut probe = messages.to_vec();
-    let (synthesized, dropped, _) = sanitize_pairing_wasm(&mut probe, &[])?;
-    Ok(synthesized > 0 || dropped > 0)
-}
-
 pub fn reduce_tool_batch_with_policy_wasm(
     policy: &HygienePolicyTable,
     items: Vec<ToolBatchItem>,

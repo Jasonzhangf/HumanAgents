@@ -260,7 +260,7 @@ pub fn evaluate_qq_pairing_bind_decision(
     let has_code = active_pair_code.is_some();
     let code_matches = active_pair_code.is_some_and(|c| c == content);
     let m = |opt: Option<bool>, actual: bool| opt.map_or(true, |v| v == actual);
-    crate::table_rows::ordered(QQ_PAIRING_BIND_DECISION_TABLE, |r| {
+    ha_types::table_select::ordered(QQ_PAIRING_BIND_DECISION_TABLE, |r| {
         m(r.has_bound_target, has_bound_target)
             && m(r.has_active_pair_code, has_code)
             && m(r.content_matches_pair_code, code_matches)
@@ -560,7 +560,7 @@ pub fn decide_qq_outbound_delivery_plan(
     has_file_path: bool,
 ) -> QqOutboundDeliveryPlan {
     let m = |opt: Option<bool>, actual: bool| opt.map_or(true, |v| v == actual);
-    crate::table_rows::ordered(QQ_OUTBOUND_DELIVERY_DECISION_TABLE, |r| {
+    ha_types::table_select::ordered(QQ_OUTBOUND_DELIVERY_DECISION_TABLE, |r| {
         m(r.has_local_creds, has_local_creds)
             && m(r.is_active_ceo_node, is_active_ceo_node)
             && m(r.has_image_path, has_image_path)
@@ -774,7 +774,7 @@ pub fn resolve_qqbot_route_pure(
 
     // 3. Fallback via `QQ_TARGET_ROUTE_DECISION_TABLE`
     let m = |opt: Option<bool>, actual: bool| opt.map_or(true, |v| v == actual);
-    let outcome = crate::table_rows::ordered(QQ_TARGET_ROUTE_DECISION_TABLE, |r| {
+    let outcome = ha_types::table_select::ordered(QQ_TARGET_ROUTE_DECISION_TABLE, |r| {
         m(r.has_candidate_addr, true)
             && m(r.is_ceo_keyword, false)
             && m(r.is_explicit_header, is_explicit)

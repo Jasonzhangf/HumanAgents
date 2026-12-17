@@ -49,7 +49,7 @@ pub fn is_openwrt_os_release(
         return false;
     };
     let lower = raw.to_ascii_lowercase();
-    crate::table_rows::ordered(OPENWRT_OS_MARKER_TABLE, |m| lower.contains(m)).is_some()
+    ha_types::table_select::ordered(OPENWRT_OS_MARKER_TABLE, |m| lower.contains(m)).is_some()
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -175,7 +175,7 @@ pub fn resolve_platform_update_policy(
 ) -> PlatformUpdatePolicy {
     let norm = os.trim().to_ascii_lowercase();
     let m = |opt: Option<bool>, actual: bool| opt.map_or(true, |v| v == actual);
-    if let Some(row) = crate::table_rows::ordered(PLATFORM_OTA_POLICY_TABLE, |r| {
+    if let Some(row) = ha_types::table_select::ordered(PLATFORM_OTA_POLICY_TABLE, |r| {
         r.os_aliases.contains(&norm.as_str())
             && m(r.is_openwrt, is_openwrt)
             && m(r.has_systemd, has_systemd)
@@ -252,7 +252,7 @@ pub fn evaluate_ota_decision(
         .filter(|s| !s.is_empty())
         .is_some_and(|av| av == cur);
     let m = |opt: Option<bool>, actual: bool| opt.map_or(true, |v| v == actual);
-    crate::table_rows::ordered(OTA_DECISION_TABLE, |r| {
+    ha_types::table_select::ordered(OTA_DECISION_TABLE, |r| {
         m(r.force, force)
             && m(r.is_same_version, is_same_version)
             && m(r.supports_silent_update, policy.supports_silent_update)
@@ -411,7 +411,7 @@ pub fn evaluate_lkg_promotion(
     let meets_uptime = uptime_secs >= LKG_MIN_UPTIME_SECS;
     let meets_reqs = ok_requests >= LKG_MIN_OK_REQUESTS;
     let m = |opt: Option<bool>, actual: bool| opt.map_or(true, |v| v == actual);
-    crate::table_rows::ordered(LKG_PROMOTION_TABLE, |r| {
+    ha_types::table_select::ordered(LKG_PROMOTION_TABLE, |r| {
         m(r.has_release_id, has_release_id)
             && m(r.is_already_latest_lkg, is_already_latest_lkg)
             && m(r.meets_uptime_threshold, meets_uptime)

@@ -3,7 +3,7 @@
 
 use crate::provider_routing_op::normalize_thinking_effort;
 use crate::retry_op::RetryError;
-use crate::table_rows::{ordered, select};
+use ha_types::table_select::{ordered, select};
 use ha_types::{ConsoleAgentRole, SubagentRole};
 use serde_json::Value;
 

@@ -789,7 +789,7 @@ fn is_readonly_forbidden_wrapper(base: &str) -> bool {
 
 fn is_readonly_forbidden_tool_flag(base: &str, tok: &str) -> bool {
     let flag = tok.split('=').next().unwrap_or(tok);
-    crate::table_rows::ordered(TOOL_FORBIDDEN_FLAG_TABLE, |(tools, flags)| {
+    ha_types::table_select::ordered(TOOL_FORBIDDEN_FLAG_TABLE, |(tools, flags)| {
         tools.contains(&base) && flags.contains(&flag)
     })
     .is_some()

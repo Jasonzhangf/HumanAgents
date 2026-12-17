@@ -87,7 +87,7 @@ fn valid_field(text: &str) -> bool {
         && !LEGACY_MARKERS.iter().any(|pattern| lower.contains(pattern))
         && !lower.match_indices('(').any(|(index, _)| {
             let prefix = &lower[..index];
-            crate::table_rows::ordered(ha_config::OPERATION_CONTRACT_TABLE, |op| {
+            ha_types::table_select::ordered(ha_config::OPERATION_CONTRACT_TABLE, |op| {
                 prefix.ends_with(op.name) || op.aliases.iter().any(|alias| prefix.ends_with(alias))
             })
             .is_some()
@@ -762,7 +762,7 @@ pub fn parse_session_slash_command(input: &str) -> Option<ParsedSessionSlashComm
         return None;
     }
     let token_lower = token.to_ascii_lowercase();
-    let rule = crate::table_rows::select(SESSION_SLASH_COMMAND_TABLE, |r| {
+    let rule = ha_types::table_select::select(SESSION_SLASH_COMMAND_TABLE, |r| {
         r.literal == token_lower
     })?;
     let args = trimmed[split_idx..].trim().to_string();

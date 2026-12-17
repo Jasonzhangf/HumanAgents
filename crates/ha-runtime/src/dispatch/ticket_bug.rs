@@ -340,13 +340,9 @@ pub(super) fn op_ticket_list(ctx: &KernelToolCtx<'_>) -> Result<String, String> 
         .iter()
         .map(|t| ctx.rt.project_single_ticket(t))
         .collect();
-    let legacy = target_proj
-        .map(|p| ctx.rt.list_project_tickets(p))
-        .unwrap_or_default();
     ok_json(json!({
         "projectId": target_proj,
         "tickets": projected_tickets,
-        "boardTickets": legacy
     }))
 }
 
