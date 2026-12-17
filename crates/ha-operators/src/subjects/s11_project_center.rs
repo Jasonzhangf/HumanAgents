@@ -14,7 +14,7 @@ use crate::dag_sched_op::evaluate_dependency_wait_edge_in_scope;
 use crate::fsm::{lookup_dispatch_purpose_policy, EnabledOp, TaskOp};
 use crate::subjects::s11_projection::s11_dead_upstream_audit_projection;
 use crate::project_center_op::{
-    abstract_graph_semantic_summary, abstract_graph_semantic_title, compute_graph_critical_path,
+    compute_graph_critical_path,
     evaluate_graph_critical_node_weight, evaluate_graph_edge_visual_kind,
     evaluate_graph_local_dep_status, evaluate_graph_socket_state,
     evaluate_graph_tree_global_status, evaluate_member_business_status,
@@ -2851,13 +2851,27 @@ fn synthesize_decomposition_and_dep_edges(
         let s = &pt.snapshot;
         let cf = &topo.computed[&s.task_id];
         let (tree_root, depth) = resolve_tree_root_and_depth(&s.task_id);
-        let (sem_title, badges) = abstract_graph_semantic_title(&s.title, &s.bug_ids);
         let ckpt_summary = s.checkpoint.as_ref().map(|c| c.summary.as_str());
-        let sem_summary = abstract_graph_semantic_summary(
-            cf.waiting_reason.as_deref(),
-            ckpt_summary,
-            s.delivery_outcome,
-            &s.directive,
+        let sem_ctx = crate::subjects::s11_graph_semantic_plan::GraphSemanticAbstractionContext {
+            raw_title: &s.title,
+            bug_ids: &s.bug_ids,
+            waiting_reason: cf.waiting_reason.as_deref(),
+            checkpoint_summary: ckpt_summary,
+            directive: &s.directive,
+            policy: &crate::subjects::s11_graph_semantic_plan::DEFAULT_GRAPH_SEMANTIC_POLICY_TABLE,
+        };
+        let sem_out = crate::subjects::s11_graph_semantic_plan::s11_graph_semantic_abstraction_plan()
+            .run(
+                &sem_ctx,
+                crate::subjects::s11_graph_semantic_plan::GraphSemanticAbstractionRequest {
+                    delivery_outcome: s.delivery_outcome,
+                },
+            )
+            .expect("S11GraphSemanticAbstractionPlan is infallible");
+        let (sem_title, badges, sem_summary) = (
+            sem_out.semantic_title,
+            sem_out.record_badges,
+            sem_out.semantic_summary,
         );
         let sem_role = resolve_graph_semantic_role(role_label_for_task(s)).unwrap_or("任务执行");
 

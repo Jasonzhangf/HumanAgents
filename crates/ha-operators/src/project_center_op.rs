@@ -2789,11 +2789,23 @@ pub fn evaluate_graph_edge_visual_kind(
 }
 
 pub fn abstract_graph_semantic_title(raw_title: &str, bug_ids: &[String]) -> (String, Vec<String>) {
-    crate::subjects::s11_graph_semantic_plan::abstract_graph_semantic_title_with_policy(
+    use crate::subjects::s11_graph_semantic_plan::{
+        s11_graph_semantic_abstraction_plan, GraphSemanticAbstractionContext,
+        GraphSemanticAbstractionRequest, DEFAULT_GRAPH_SEMANTIC_POLICY_TABLE,
+    };
+    use pipeline_runtime::ontology::CompositeChip;
+    let ctx = GraphSemanticAbstractionContext {
         raw_title,
         bug_ids,
-        &crate::subjects::s11_graph_semantic_plan::DEFAULT_GRAPH_SEMANTIC_POLICY_TABLE,
-    )
+        waiting_reason: None,
+        checkpoint_summary: None,
+        directive: "",
+        policy: &DEFAULT_GRAPH_SEMANTIC_POLICY_TABLE,
+    };
+    let out = s11_graph_semantic_abstraction_plan()
+        .run(&ctx, GraphSemanticAbstractionRequest { delivery_outcome: None })
+        .expect("S11GraphSemanticAbstractionPlan is infallible");
+    (out.semantic_title, out.record_badges)
 }
 
 pub fn abstract_graph_semantic_summary(
@@ -2802,13 +2814,23 @@ pub fn abstract_graph_semantic_summary(
     delivery_outcome: Option<DeliveryOutcome>,
     directive: &str,
 ) -> String {
-    crate::subjects::s11_graph_semantic_plan::abstract_graph_semantic_summary_with_policy(
+    use crate::subjects::s11_graph_semantic_plan::{
+        s11_graph_semantic_abstraction_plan, GraphSemanticAbstractionContext,
+        GraphSemanticAbstractionRequest, DEFAULT_GRAPH_SEMANTIC_POLICY_TABLE,
+    };
+    use pipeline_runtime::ontology::CompositeChip;
+    let ctx = GraphSemanticAbstractionContext {
+        raw_title: "",
+        bug_ids: &[],
         waiting_reason,
         checkpoint_summary,
-        delivery_outcome,
         directive,
-        &crate::subjects::s11_graph_semantic_plan::DEFAULT_GRAPH_SEMANTIC_POLICY_TABLE,
-    )
+        policy: &DEFAULT_GRAPH_SEMANTIC_POLICY_TABLE,
+    };
+    s11_graph_semantic_abstraction_plan()
+        .run(&ctx, GraphSemanticAbstractionRequest { delivery_outcome })
+        .expect("S11GraphSemanticAbstractionPlan is infallible")
+        .semantic_summary
 }
 
 /// Pure cycle-safe DAG longest-weighted-path operator delegated to `S11GraphCriticalPathPlan`.

@@ -4,6 +4,7 @@
  */
 
 import { state } from '../state/store.js';
+import { renderWinTreeNode } from './win-tree.js';
 import { canEnterTaskFromSession, formatChildGroupBadge } from '../operators/ui-route-table.js';
 import {
   esc,
@@ -260,27 +261,15 @@ export function renderSubtasksHtml(subtasks, opts = {}) {
       </span>
     `;
     const bodyMeta = ckptTitle50 ? `<div class="muted" style="font-size:11px;padding-left:22px;">${esc(ckptTitle50)}</div>` : '';
-    if (kids.length > 0) {
-      return `
-        <li class="win-tree-item" data-subtask-id="${esc(sub.taskId)}">
-          <div class="board-tree-child">
-            <details class="win-tree-fold" open>
-              <summary class="win-tree-summary">${headContent}</summary>
-              ${bodyMeta}
-              <ul class="win-tree-children">${kids.map((k) => renderNode(k, nextSeen)).join('')}</ul>
-            </details>
-          </div>
-        </li>
-      `;
-    }
-    return `
-      <li class="win-tree-item" data-subtask-id="${esc(sub.taskId)}">
-        <div class="board-tree-child">
-          <div class="win-tree-leaf-row"><span class="win-tree-leaf-dot">·</span>${headContent}</div>
-          ${bodyMeta}
-        </div>
-      </li>
-    `;
+    const childrenHtml = kids.map((k) => renderNode(k, nextSeen)).join('');
+    return renderWinTreeNode({
+      cardClass: 'board-tree-child',
+      dataAttr: `data-subtask-id="${esc(sub.taskId)}"`,
+      headHtml: headContent,
+      bodyHtml: bodyMeta,
+      childrenHtml,
+      open: true,
+    });
   };
   const topSubs = byParent.get('__root__') || subtasks;
   return `
@@ -341,7 +330,7 @@ export function renderTaskCardHtml(t, hasSpokenConclusion = false, opts = {}) {
   const askOptsHtml = hasAskMenu
     ? `<div class="ask-choice-menu" role="menu" aria-label="${isMultiSelect ? '可多选操作' : '请选择操作'}">${askOpts.map((o, idx) => {
         const label = String(o.label || '');
-        const isCustom = label.includes('自定义') || label.startsWith('其他');
+        const isCustom = o?.kind === 'custom' || o?.isCustom || label.includes('自定义') || label.startsWith('其他');
         if (isMultiSelect && !isCustom) {
           const checked = multiSelSet.has(label);
           return `<button type="button" class="ask-choice-item${checked ? ' is-selected' : ''}" data-ask-task="${esc(t.taskId)}" data-ask-opt="${esc(label)}" data-ask-multi-toggle="true" aria-pressed="${checked ? 'true' : 'false'}">

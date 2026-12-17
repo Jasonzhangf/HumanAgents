@@ -1101,7 +1101,33 @@ export function resolveAutoDispatchPhaseMeta(phase) {
   return AUTO_DISPATCH_PHASE_META.no_candidates;
 }
 
-// @table:ui object=TicketForm kind=ticket_kind_form_meta module=ui
+export const REVIEW_ADVICE_META = Object.freeze({
+  running: { cls: 'is-running', listCls: 'is-running', listTag: '审计中', badge: '<span class="mem-review-dot"></span>独立 Reviewer 并发审计中...' },
+  reject: { cls: 'is-reject', listCls: 'is-reject', listTag: '建议拒绝', badge: '独立审计建议：直接拒绝（无价值 / 流水账）' },
+  revise: { cls: 'is-running', listCls: 'is-running', listTag: '建议重整', badge: '独立审计建议：打回记忆 Agent 重整' },
+  approve: { cls: 'is-approve', listCls: 'is-approve', listTag: '建议通过', badge: '独立审计建议：通过（待人工确认入库）' },
+});
+
+export function fmtBytesGB(bytes) {
+  const n = Number(bytes || 0);
+  if (!Number.isFinite(n) || n <= 0) return '0 GB';
+  return `${(n / (1024 ** 3)).toFixed(1)} GB`;
+}
+
+export function fmtPct(v) {
+  const n = Number(v);
+  if (!Number.isFinite(n)) return '—';
+  return `${n.toFixed(1)}%`;
+}
+
+export function renderGaugeBar(pct, warnAt = 75, critAt = 90) {
+  const v = Math.max(0, Math.min(100, Number(pct || 0)));
+  const color = v >= critAt ? '#f87171' : (v >= warnAt ? '#fbbf24' : '#22c55e');
+  return `<div style="width:100%;height:6px;border-radius:999px;background:rgba(255,255,255,0.08);overflow:hidden;">
+    <div style="width:${v > 0 ? Math.max(2, v) : 0}%;height:100%;background:${color};transition:width 0.3s ease;"></div>
+  </div>`;
+}
+
 export const TICKET_KIND_FORM_META = Object.freeze({
   simple:     Object.freeze({ kind: 'simple',     label: '简单任务（免挂单）',       requireBugIds: false }),
   fast:       Object.freeze({ kind: 'fast',       label: '快速执行（免挂单）',       requireBugIds: false }),

@@ -225,9 +225,7 @@ fn relay_valid(args: &std::collections::BTreeMap<String, serde_json::Value>) -> 
         && crate::escalation_op::validate_and_format_human_approval_brief(args).is_ok()
 }
 
-pub fn parse_intake_decision(raw: &str, original: &str) -> ExplicitIntakeDecision {
-    parse_intake_result(raw, original).decision
-}
+
 
 pub fn chat_agent(key: &str) -> Result<CanonicalAgentKey, IntakeFailure> {
     let agent = ha_types::parse_canonical_agent_key(key).map_err(|_| IntakeFailure::InvalidAgent)?;
@@ -545,7 +543,7 @@ mod tests {
     #[test]
     fn parses_steer_route_task_and_fenced_json() {
         let raw = "```json\n{\"kind\":\"route_task\",\"taskId\":\"task-123\",\"action\":\"steer\",\"directive\":\"审计算子化进度\"}\n```";
-        let dec = parse_intake_decision(raw, "fallback");
+        let dec = parse_intake_result(raw, "fallback").decision;
         assert_eq!(
             dec,
             ExplicitIntakeDecision::RouteTask {
@@ -610,11 +608,11 @@ mod tests {
     #[test]
     fn valid_decisions_keep_their_explicit_action() {
         assert_eq!(
-            parse_intake_decision(r#"{"kind":"answer","answer":"ok"}"#, ""),
+            parse_intake_result(r#"{"kind":"answer","answer":"ok"}"#, "").decision,
             ExplicitIntakeDecision::Answer { answer: "ok".into() }
         );
         let relay = r#"{"question":"q","approvalItem":"a","background":"b","doneSoFar":"c","blocker":"d","whyHumanRequired":"e","whyAgentCannotDo":"f","options":["x","y"]}"#;
-        let request = parse_intake_decision(&format!(r#"{{"kind":"relay","ask.user":{relay}}}"#), "");
+        let request = parse_intake_result(&format!(r#"{{"kind":"relay","ask.user":{relay}}}"#), "").decision;
         assert_eq!(
             request,
             ExplicitIntakeDecision::Relay {

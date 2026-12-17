@@ -27,14 +27,15 @@ import {
 } from '../operators/op-table.js';
 
 export function taskBelongsToProject(t, p, isGlobal) {
+  const tid = t.attributedProjectId || t.projectId;
   if (isGlobal) {
-    if (!t.projectId) return true;
-    if (t.projectId === p.id) return true;
+    if (!tid) return true;
+    if (tid === p.id) return true;
     if (t.agentKey && t.agentKey.startsWith(`${p.id}:`)) return true;
     if (t.currentOwner && t.currentOwner.startsWith(`${p.id}:`)) return true;
     return false;
   }
-  if (t.projectId) return t.projectId === p.id;
+  if (tid) return tid === p.id;
   if (t.agentKey && t.agentKey.startsWith(`${p.id}:`)) return true;
   if (t.currentOwner && t.currentOwner.startsWith(`${p.id}:`)) return true;
   if (p.cwd && t.workspaceCwd && t.workspaceCwd === p.cwd) return true;

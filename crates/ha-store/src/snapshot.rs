@@ -125,8 +125,6 @@ impl<'de> Deserialize<'de> for LightJournalDataMeta {
 
 #[derive(Deserialize)]
 struct LightJournalLine<'a> {
-    #[allow(dead_code)]
-    seq: u64,
     #[serde(borrow)]
     ts: Cow<'a, str>,
     #[serde(borrow)]

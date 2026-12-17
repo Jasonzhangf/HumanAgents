@@ -28,8 +28,8 @@ use ha_operators::qqbot_op::{
     build_qq_scope_endpoint, classify_qq_dispatch_event, classify_qq_gateway_opcode,
     classify_ws_frame_opcode, decide_ws_close_recovery, evaluate_qq_pairing_bind_decision,
     format_qq_targets_reply, lookup_qq_media_upload_kind, parse_qq_leading_bracket_header,
-    parse_qq_slash_command, qq_reconnect_delay_ms, resolve_qq_attachment_ext,
-    sanitize_qq_path_segment, QqDispatchEventKind, QqGatewayOpcodeKind, QqPairingBindAction,
+    parse_qq_slash_command, qq_reconnect_delay_ms,
+    QqDispatchEventKind, QqGatewayOpcodeKind, QqPairingBindAction,
     QqSlashCommandKind, QqWsFrameKind, QQ_FULL_INTENTS, QQ_HELP_TEXT, QQ_OP_HEARTBEAT,
     QQ_OP_IDENTIFY, QQ_OP_RESUME,
 };
@@ -997,13 +997,7 @@ struct PendingBatch {
     max_deadline: Instant,
 }
 
-fn sanitize_seg(v: &str, fallback: &str) -> String {
-    sanitize_qq_path_segment(v, fallback)
-}
 
-fn resolve_attachment_ext(content_type: &str, filename: &str) -> &'static str {
-    resolve_qq_attachment_ext(content_type, filename)
-}
 
 async fn download_inbound_attachment(
     client: &reqwest::Client,
@@ -1019,10 +1013,10 @@ async fn download_inbound_attachment(
     let Some(url) = att.get("url").and_then(Value::as_str).filter(|s| !s.is_empty()) else {
         return Err(fail("ATTACHMENT_URL_MISSING".into()));
     };
-    let dir = state_dir.join("attachments").join(sanitize_seg(conv_id, "conv")).join(sanitize_seg(msg_id, "msg"));
+    let dir = state_dir.join("attachments").join(ha_operators::qqbot_op::sanitize_qq_path_segment(conv_id, "conv")).join(ha_operators::qqbot_op::sanitize_qq_path_segment(msg_id, "msg"));
     let _ = std::fs::create_dir_all(&dir);
-    let ext = resolve_attachment_ext(&content_type, filename);
-    let safe_name = sanitize_seg(filename, &format!("att-{index}"));
+    let ext = ha_operators::qqbot_op::resolve_qq_attachment_ext(&content_type, filename);
+    let safe_name = ha_operators::qqbot_op::sanitize_qq_path_segment(filename, &format!("att-{index}"));
     let final_name = if ext.is_empty() || safe_name.ends_with(ext) {
         format!("{index:02}-{safe_name}")
     } else {

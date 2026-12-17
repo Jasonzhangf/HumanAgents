@@ -1077,7 +1077,7 @@ impl KernelRuntime {
     pub fn fold_effective_chat_entries(
         entries: Vec<ha_types::JournalEntry>,
     ) -> Vec<ha_types::JournalEntry> {
-        fold_effective_chat_entries_pure(entries)
+        ha_operators::subjects::s11_runtime_projection_plan::fold_effective_chat_entries(entries)
     }
 
     pub fn load_folded_chat_snapshot(&self, agent_key: Option<&str>) -> Arc<FoldedChatSnapshot> {

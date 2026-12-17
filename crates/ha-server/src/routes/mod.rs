@@ -1,6 +1,5 @@
 //! Owns domain HTTP handlers and static-UI responses for the server router.
 //! `resource_op` and `query_table` provide unified declarative command/query dispatch tables.
-pub mod api;
 mod design;
 mod memory;
 mod patrol_cluster;
@@ -12,11 +11,32 @@ mod tasks;
 mod tickets_bugs;
 pub mod ui;
 
+pub use design::*;
+pub use memory::*;
+pub use patrol_cluster::*;
+pub use providers::*;
+pub use query_table::*;
+pub use resource_op::*;
+pub use system::*;
+pub use tasks::*;
+pub use tickets_bugs::*;
+
+pub mod api {
+    pub use super::*;
+}
+
+use ha_operators::projection_op::{compact_snapshot_for_list, enrich_task_projection_json};
 use axum::http::StatusCode;
 use axum::response::{IntoResponse, Response};
 use axum::Json;
 use serde::Serialize;
 use serde_json::{json, Value};
+
+pub fn compact_projected_task(mut t: ha_runtime::ProjectedTask) -> Value {
+    compact_snapshot_for_list(&mut t.snapshot);
+    let v = json!(t);
+    enrich_task_projection_json(v, &t.snapshot)
+}
 
 pub(crate) fn attach_available_ops<T: Serialize>(mut val: Value, ops: T) -> Value {
     if let Some(obj) = val.as_object_mut() {

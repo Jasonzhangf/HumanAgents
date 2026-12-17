@@ -75,9 +75,7 @@ export function isRemoteUiClient() {
   return getClientBootstrap().capabilities.remoteUiOnly;
 }
 
-export function notifyNative(title, body) {
-  return postBridgeCommand({ action: 'notify', title: String(title || 'HumanAgent'), body: String(body || '') });
-}
+
 
 export function openNativeEndpointPicker() {
   return postBridgeCommand({ action: 'openEndpointPicker' });

@@ -507,31 +507,7 @@ pub fn decode_raw_json_response_via_wasm(
     Ok(decoded_to_model_events(decoded))
 }
 
-/// Decodes a non-streaming Anthropic, Responses/Codex, or OpenAI Chat JSON value directly through
-/// `inference-sse-decode-chip` (`json_response` input) via borrowed view (zero `.clone()`).
-pub fn decode_json_response_via_wasm(
-    protocol: ProviderProtocol,
-    model: &str,
-    data: &Value,
-    wire_to_internal_tools: &BTreeMap<String, String>,
-) -> Result<Vec<ModelEvent>, RetryError> {
-    let model_ref = if model.trim().is_empty() {
-        "unknown"
-    } else {
-        model
-    };
-    let req = SseDecodeRequestRef {
-        model: model_ref,
-        sse_data_lines: None,
-        json_response: Some(data),
-        wire_to_internal_tools,
-        duration_ms: 1,
-        first_token_ms: Some(1),
-        preserve_chunk_boundaries: None,
-    };
-    let decoded = eval_decode_request_ref(protocol, &req)?;
-    Ok(decoded_to_model_events(decoded))
-}
+
 
 #[derive(Serialize)]
 struct TimingTextPartRef<'a> {
@@ -742,10 +718,11 @@ mod tests {
             "type": "error",
             "error": { "message": "Too many pending requests, please retry later" }
         });
-        let non_stream_err = decode_json_response_via_wasm(
+        let raw_429 = serde_json::value::RawValue::from_string(non_stream_429.to_string()).unwrap();
+        let non_stream_err = decode_raw_json_response_via_wasm(
             ProviderProtocol::Responses,
             "deepseek-v4.1-flash",
-            &non_stream_429,
+            &raw_429,
             &BTreeMap::new(),
         )
         .unwrap_err();
@@ -845,10 +822,11 @@ mod tests {
                 "total_tokens": 50
             }
         });
-        let json_events = decode_json_response_via_wasm(
+        let raw_chat = serde_json::value::RawValue::from_string(non_stream_chat.to_string()).unwrap();
+        let json_events = decode_raw_json_response_via_wasm(
             ProviderProtocol::OpenAiChat,
             "gpt-5.4",
-            &non_stream_chat,
+            &raw_chat,
             &wire_tools,
         )
         .expect("openai-chat json decode");

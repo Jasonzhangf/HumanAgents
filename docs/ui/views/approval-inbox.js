@@ -7,7 +7,7 @@
 import { apiClient } from '../api/client.js';
 import { state } from '../state/store.js';
 import { esc, formatOwnerLabel } from '../operators/task-tree.js';
-import { classifyApprovalItemKind, isTaskRunning } from '../operators/op-table.js';
+import { classifyApprovalItemKind, isTaskRunning, isOpEnabled, resolveStatusMeta, REVIEW_ADVICE_META } from '../operators/op-table.js';
 import { renderMarkdown } from '../operators/checkpoint-view.js';
 import { withPreservedScroll } from '../operators/scroll-preserve.js';
 import { deferIfEditing } from '../operators/render-guard.js';
@@ -210,20 +210,14 @@ export async function renderApprovalInboxView(containerEl, forceRedraw = false) 
           const isAuditRunning = isTaskRunning(audit);
           const auditBtnHtml = `<button type="button" class="subtle-btn" data-inbox-audit-task="${esc(item.taskId)}" ${isAuditRunning ? 'disabled' : ''} title="派发项目独立只读 Reviewer 核查事实并给出建议">${isAuditRunning ? '独立审计中...' : '独立审计'}</button>`;
           const auditCardHtml = audit ? (() => {
-            const clsName = isAuditRunning
-              ? 'is-running'
-              : (audit.verdict === 'reject' ? 'is-reject' : (audit.verdict === 'approve' ? 'is-approve' : 'is-running'));
-            const badgeLabel = isAuditRunning
-              ? '<span class="mem-review-dot"></span>独立 Reviewer 审计中...'
-              : (audit.verdict === 'reject'
-                ? '独立审计 · 建议拒绝'
-                : (audit.verdict === 'approve' ? '独立审计 · 建议通过' : '独立审计 · 建议修订/打回'));
+            const verdictKey = isAuditRunning ? 'running' : (audit.verdict || 'approve');
+            const meta = resolveStatusMeta(verdictKey, REVIEW_ADVICE_META, REVIEW_ADVICE_META.approve);
             const canApply = !isAuditRunning && Boolean(String(audit.advice || '').trim());
             const encodedAdvice = canApply ? encodeURIComponent(String(audit.advice || '').trim()) : '';
             return `
-              <div class="mem-review-advice ${clsName}" style="margin:8px 0;">
+              <div class="mem-review-advice ${meta.cls || meta.listCls || ''}" style="margin:8px 0;">
                 <div class="mem-review-head" style="display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap;">
-                  <span class="mem-review-badge">${badgeLabel}</span>
+                  <span class="mem-review-badge">${meta.badge}</span>
                   ${canApply ? `<button type="button" class="send-btn" style="padding:3px 10px;font-size:11.5px;" data-inbox-apply-audit="${esc(item.taskId)}" data-audit-advice="${esc(encodedAdvice)}" title="将独立审计建议自动填入「其他」补充说明框以便直接打回">填入「其他」并打回</button>` : ''}
                 </div>
                 ${audit.advice ? `<div class="mem-review-body md-body" style="margin-top:6px;">${renderMarkdown(String(audit.advice))}</div>` : ''}

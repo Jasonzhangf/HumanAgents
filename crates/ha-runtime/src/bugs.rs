@@ -309,6 +309,8 @@ impl KernelRuntime {
             self,
             bug,
             status,
+            None,
+            None,
             note,
             evidence,
             resolution,
@@ -468,15 +470,20 @@ impl KernelRuntime {
         evidence: Option<&str>,
         updated_by: &str,
     ) -> Result<BugRecord, KernelError> {
-        if self.get_bug_by_ref(bug).is_none() {
-            return Err(KernelError::Invalid(format!("bug not found: {bug}")));
-        }
-        let mut data = BTreeMap::new();
-        Self::insert_non_empty(&mut data, "title", title);
-        Self::insert_non_empty(&mut data, "description", description);
-        Self::insert_non_empty(&mut data, "note", note);
-        Self::insert_non_empty(&mut data, "evidence", evidence);
-        self.append_bug_event_and_broadcast(bug, "bug.updated", data, updated_by)
+        crate::subjects::s2_archive::update_bug_via_chip_ref(
+            self,
+            bug,
+            None,
+            title,
+            description,
+            note,
+            evidence,
+            None,
+            None,
+            false,
+            None,
+            updated_by,
+        )
     }
 
     /// Build a compact structured truth block from typed `BugArchiveRef`s to inject into a

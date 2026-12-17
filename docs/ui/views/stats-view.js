@@ -6,7 +6,7 @@
 import { apiClient } from '../api/client.js';
 import { state } from '../state/store.js';
 import { esc } from '../operators/task-tree.js';
-import { resolveHealthReportMeta, resolveCircuitStatusMeta } from '../operators/op-table.js';
+import { resolveHealthReportMeta, resolveCircuitStatusMeta, fmtBytesGB, renderGaugeBar as gaugeBar } from '../operators/op-table.js';
 
 const STATS_TIMEZONE_OPTIONS = [
   ['Asia/Shanghai', '北京时间 (UTC+8)'],
@@ -41,19 +41,7 @@ function stopMetricsRefresh() {
   }
 }
 
-function fmtBytesGB(bytes) {
-  const n = Number(bytes || 0);
-  if (!Number.isFinite(n) || n <= 0) return '0 GB';
-  return `${(n / (1024 ** 3)).toFixed(1)} GB`;
-}
 
-function gaugeBar(pct, warnAt = 75, critAt = 90) {
-  const v = Math.max(0, Math.min(100, Number(pct || 0)));
-  const color = v >= critAt ? '#f87171' : (v >= warnAt ? '#fbbf24' : '#22c55e');
-  return `<div style="width:100%;height:6px;border-radius:999px;background:rgba(255,255,255,0.08);overflow:hidden;">
-    <div style="width:${v > 0 ? Math.max(2, v) : 0}%;height:100%;background:${color};transition:width 0.3s ease;"></div>
-  </div>`;
-}
 
 function circuitBadge(circuit) {
   const m = resolveCircuitStatusMeta(circuit);

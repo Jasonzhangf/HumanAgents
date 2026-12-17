@@ -14,6 +14,7 @@ import {
   resolveStatusMeta,
   isTaskRunning,
   isTaskStatus,
+  REVIEW_ADVICE_META,
 } from '../operators/op-table.js';
 
 // Single source of truth for memory scopes, labels, grouping, and global tree hierarchy
@@ -25,12 +26,7 @@ const MEMORY_SCOPE_TABLE = Object.freeze([
 ]);
 const MEMORY_SCOPE_BY_KEY = Object.freeze(Object.fromEntries(MEMORY_SCOPE_TABLE.map((r) => [r.scope, r])));
 
-const REVIEW_ADVICE_META = Object.freeze({
-  running: { cls: 'is-running', listCls: 'is-running', listTag: '审计中', badge: '<span class="mem-review-dot"></span>独立 Reviewer 并发审计中...' },
-  reject: { cls: 'is-reject', listCls: 'is-reject', listTag: '建议拒绝', badge: '独立审计建议：直接拒绝（无价值 / 流水账）' },
-  revise: { cls: 'is-running', listCls: 'is-running', listTag: '建议重整', badge: '独立审计建议：打回记忆 Agent 重整' },
-  approve: { cls: 'is-approve', listCls: 'is-approve', listTag: '建议通过', badge: '独立审计建议：通过（待人工确认入库）' },
-});
+
 
 const RECONCILE_SEVERITY_META = Object.freeze({
   high: { cls: 'is-high', label: '高冲突' },

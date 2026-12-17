@@ -484,7 +484,7 @@ fn truncate_semantic_chars(s: &str, max_chars: usize) -> String {
     format!("{}…", head.trim_end())
 }
 
-pub fn abstract_graph_semantic_title_with_policy(
+fn abstract_graph_semantic_title_with_policy(
     raw_title: &str,
     bug_ids: &[String],
     policy: &GraphSemanticPolicyTable,
@@ -533,7 +533,7 @@ pub fn abstract_graph_semantic_title_with_policy(
     (truncate_semantic_chars(chosen, policy.title_max_chars), badges)
 }
 
-pub fn abstract_graph_semantic_summary_with_policy(
+fn abstract_graph_semantic_summary_with_policy(
     waiting_reason: Option<&str>,
     checkpoint_summary: Option<&str>,
     delivery_outcome: Option<DeliveryOutcome>,

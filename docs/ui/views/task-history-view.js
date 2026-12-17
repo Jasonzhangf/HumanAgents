@@ -9,7 +9,7 @@ import { esc, formatOwnerLabel, buildTaskHierarchy, isTerminalTaskStatus } from 
 import { formatTaskTrackingBadge } from '../components/status-badge.js';
 import { renderWinTreeNode } from '../components/win-tree.js';
 import { captureFoldState, restoreFoldState } from '../operators/fold-state.js';
-import { isTaskBlocked, isTaskFailed } from '../operators/op-table.js';
+import { isTaskBlocked, isTaskFailed, isOpEnabled } from '../operators/op-table.js';
 import { captureNavGuard, isNavGuardCurrent } from '../operators/ui-route-table.js';
 
 let historyRenderSeq = 0;
@@ -43,6 +43,8 @@ export function renderTaskHistoryTreeNode(t, childrenByParent, depth = 0, seen =
     </span>
     ${formatTaskTrackingBadge(t)}
   `;
+  const canArchive = t.availableOperations ? isOpEnabled(t, 'archive') : true;
+  const canRemove = t.availableOperations ? isOpEnabled(t, 'remove') : true;
   const bodyHtml = `
     <div class="track-row-meta" style="padding-left:22px;">
       <span>派发：${esc(creatorLabel)} → 责任人：${esc(ownerLabel)}</span>
@@ -53,8 +55,8 @@ export function renderTaskHistoryTreeNode(t, childrenByParent, depth = 0, seen =
     <div class="task-actions" style="margin-top:4px;padding-left:22px;">
       <button type="button" class="subtle-btn" data-enter-task="${esc(t.taskId)}" data-agent-key="${esc(targetAgentKey)}" data-proj-id="${esc(targetProjId)}">查看关联 Session →</button>
       <button type="button" class="subtle-btn" data-trace-task="${esc(t.taskId)}">轨迹</button>
-      <button type="button" class="subtle-btn" data-archive-task="${esc(t.taskId)}">归档</button>
-      <button type="button" class="subtle-btn" data-remove-task="${esc(t.taskId)}">移除</button>
+      ${canArchive ? `<button type="button" class="subtle-btn" data-archive-task="${esc(t.taskId)}">归档</button>` : ''}
+      ${canRemove ? `<button type="button" class="subtle-btn" data-remove-task="${esc(t.taskId)}">移除</button>` : ''}
     </div>
   `;
   const childrenHtml = kids.map((c) => renderTaskHistoryTreeNode(c, childrenByParent, depth + 1, nextSeen)).join('');
@@ -69,7 +71,7 @@ export function renderTaskHistoryTreeNode(t, childrenByParent, depth = 0, seen =
 }
 
 function belongsToCeoScope(t) {
-  const pid = String(t?.projectId || '');
+  const pid = String(t?.attributedProjectId || t?.projectId || '');
   const ak = String(t?.agentKey || '');
   const globalIds = new Set((state.globalProjects || []).map((gp) => gp.id));
   if (!pid || globalIds.has(pid)) return true;

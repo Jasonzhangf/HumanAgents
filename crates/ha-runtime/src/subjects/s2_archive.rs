@@ -97,6 +97,8 @@ pub fn update_bug_via_chip(
         existing,
         &bug_ref,
         status,
+        None,
+        None,
         note,
         evidence,
         resolution,
@@ -113,6 +115,8 @@ pub(crate) fn update_bug_via_chip_ref(
     rt: &KernelRuntime,
     bug: &BugArchiveRef,
     status: Option<BugStatus>,
+    title: Option<&str>,
+    description: Option<&str>,
     note: Option<&str>,
     evidence: Option<&str>,
     resolution: Option<&str>,
@@ -132,6 +136,8 @@ pub(crate) fn update_bug_via_chip_ref(
         existing,
         bug,
         status,
+        title,
+        description,
         note,
         evidence,
         resolution,
@@ -148,6 +154,8 @@ fn update_bug_with_existing_and_ref(
     existing: BugRecord,
     bug_ref: &BugArchiveRef,
     status: Option<BugStatus>,
+    title: Option<&str>,
+    description: Option<&str>,
     note: Option<&str>,
     evidence: Option<&str>,
     resolution: Option<&str>,
@@ -278,6 +286,8 @@ fn update_bug_with_existing_and_ref(
     if plan.emit_status {
         data.insert("status".into(), json!(admitted.to));
     }
+    KernelRuntime::insert_non_empty(&mut data, "title", title);
+    KernelRuntime::insert_non_empty(&mut data, "description", description);
     KernelRuntime::insert_non_empty(&mut data, "note", note);
     KernelRuntime::insert_non_empty(&mut data, "evidence", evidence);
     if let Some(res) = &admitted.resolution {
@@ -460,6 +470,8 @@ pub fn dispatch_bug_via_chip(
                 rt,
                 &bug_ref,
                 Some(BugStatus::InProgress),
+                None,
+                None,
                 None,
                 None,
                 None,

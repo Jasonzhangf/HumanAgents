@@ -1158,11 +1158,6 @@ pub fn detect_bulk_delete_shell_command_for_sandbox(
     None
 }
 
-/// Backward-compatible strict detector (without preset sandbox exemptions).
-pub fn detect_bulk_delete_shell_command(cmd: &str) -> Option<String> {
-    detect_bulk_delete_shell_command_for_sandbox(cmd, None, None)
-}
-
 /// Enforces project workspace boundary for both file tools and shell commands,
 /// driven strictly by `WORKSPACE_BOUNDARY_DECISION_TABLE`.
 pub(crate) fn check_workspace_boundary(

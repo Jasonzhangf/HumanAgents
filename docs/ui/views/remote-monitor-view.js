@@ -6,7 +6,7 @@
 import { apiClient } from '../api/client.js';
 import { state } from '../state/store.js';
 import { esc } from '../operators/task-tree.js';
-import { resolveClusterRoleLabel } from '../operators/op-table.js';
+import { resolveClusterRoleLabel, fmtPct, fmtBytesGB, renderGaugeBar } from '../operators/op-table.js';
 import { captureScrollState, restoreScrollState } from '../operators/scroll-preserve.js';
 
 let refreshTimer = null;
@@ -19,17 +19,7 @@ function stopAutoRefresh() {
   }
 }
 
-function fmtPct(v) {
-  const n = Number(v);
-  if (!Number.isFinite(n)) return '—';
-  return `${n.toFixed(1)}%`;
-}
 
-function fmtBytesGB(bytes) {
-  const n = Number(bytes || 0);
-  if (!Number.isFinite(n) || n <= 0) return '0 GB';
-  return `${(n / (1024 ** 3)).toFixed(1)} GB`;
-}
 
 function fmtUptime(secs) {
   const s = Number(secs);
@@ -48,12 +38,7 @@ function barColor(pct, softLimit = 85) {
   return '#22c55e';
 }
 
-function renderGaugeBar(pct, color) {
-  const clamped = Math.max(0, Math.min(100, Number(pct || 0)));
-  return `<div style="width:100%;height:7px;border-radius:999px;background:rgba(255,255,255,0.08);overflow:hidden;">
-    <div style="width:${clamped > 0 ? Math.max(2, clamped) : 0}%;height:100%;background:${color};transition:width 0.3s ease;"></div>
-  </div>`;
-}
+
 
 function renderGpuBlock(gpus, gpuSoftLimit) {
   if (!Array.isArray(gpus) || gpus.length === 0) {

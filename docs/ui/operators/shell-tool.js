@@ -4,6 +4,9 @@
  * (`shellGrammar`) and verified 1:1 against Rust `shell_semantic.rs` in `arch-gates`.
  */
 
+import { esc } from './op-table.js';
+const escHtml = esc;
+
 const liveShellGrammar = {
   wrapperTools: new Set(['exec_command', 'shell', 'run_command', 'bash', 'sh', 'zsh', 'exec']),
   setupBuiltins: new Set(['cd', 'pushd', 'popd', 'export', 'unset', 'set', 'source', '.', 'true', ':', 'umask']),
@@ -347,13 +350,7 @@ function parseArgumentsObject(args) {
   return typeof args === 'object' ? args : {};
 }
 
-function escHtml(s) {
-  return String(s ?? '')
-    .replace(/&/g, '&amp;')
-    .replace(/</g, '&lt;')
-    .replace(/>/g, '&gt;')
-    .replace(/"/g, '&quot;');
-}
+
 
 function pickStr(obj, ...keys) {
   for (const k of keys) {

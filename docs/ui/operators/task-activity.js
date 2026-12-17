@@ -15,7 +15,7 @@ import {
   isTaskTerminal,
   resolveBoardLane,
 } from './op-table.js';
-export { resolveBoardLane };
+
 
 export const STALL_SUSPECT_SECS = 300;
 

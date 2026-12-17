@@ -5,7 +5,7 @@
 
 import { esc } from '../operators/task-tree.js';
 import { projectCheckpoint3Layers, renderMarkdown } from '../operators/checkpoint-view.js';
-import { isTaskLive, resolvePlanStepStatus, resolvePlanStepDisplayMeta } from '../operators/op-table.js';
+import { isTaskLive, isTaskLiveOrReview, resolvePlanStepStatus, resolvePlanStepDisplayMeta } from '../operators/op-table.js';
 
 export function renderWinTreeNode({ cardClass = '', dataAttr = '', foldKey = '', headHtml = '', bodyHtml = '', childrenHtml = '', open = true }) {
   const hasChildren = Boolean(childrenHtml && childrenHtml.trim());
@@ -35,7 +35,7 @@ export function renderWinTreeNode({ cardClass = '', dataAttr = '', foldKey = '',
 
 export function renderPlanChecklistHtml(planSteps, taskLiveFlag = true, taskStatus = '') {
   if (!Array.isArray(planSteps) || planSteps.length === 0) return '';
-  const isTerminalTask = !taskLiveFlag || (!isTaskLive(taskStatus) && taskStatus !== 'ready_for_review' && Boolean(taskStatus));
+  const isTerminalTask = !taskLiveFlag || (!isTaskLiveOrReview(taskStatus) && Boolean(taskStatus));
   const renderStepRow = (s) => {
     const rawSt = s.status || 'pending';
     // When a task has already terminated, any historical open step (pending/in_progress/edited)
