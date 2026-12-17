@@ -5,6 +5,46 @@ use super::*;
 pub(crate) const STARTUP_STORM_WINDOW_SECS: i64 = 300; // 5 minutes
 pub(crate) const STARTUP_STORM_THRESHOLD: usize = 10; // >= 10 starts within 5 minutes -> single global gate
 
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct PendingWakeupItem {
+    pub project_id: Option<String>,
+    pub category: ha_types::InboxCategory,
+    pub dedupe_key: String,
+    pub inbox_title: String,
+    pub summary: String,
+}
+
+impl From<&ha_operators::fsm::HolderWakeupItem> for PendingWakeupItem {
+    fn from(item: &ha_operators::fsm::HolderWakeupItem) -> Self {
+        Self {
+            project_id: item.project_id.clone(),
+            category: item.category,
+            dedupe_key: item.dedupe_key.clone(),
+            inbox_title: item.inbox_title.clone(),
+            summary: item.summary.clone(),
+        }
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct PendingWakeHolder {
+    pub holder: String,
+    pub project_id: Option<String>,
+    pub items: Vec<PendingWakeupItem>,
+}
+
+impl From<&ha_operators::fsm::BootWakeHolder> for PendingWakeHolder {
+    fn from(wh: &ha_operators::fsm::BootWakeHolder) -> Self {
+        Self {
+            holder: wh.holder.clone(),
+            project_id: wh.project_id.clone(),
+            items: wh.items.iter().map(PendingWakeupItem::from).collect(),
+        }
+    }
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize, Default)]
 #[serde(rename_all = "camelCase")]
 pub struct StartupInferenceGateState {
@@ -12,6 +52,8 @@ pub struct StartupInferenceGateState {
     pub recent_restarts: usize,
     pub window_minutes: u64,
     pub pending_task_ids: Vec<String>,
+    #[serde(default)]
+    pub pending_wake_holders: Vec<PendingWakeHolder>,
     pub reason: Option<String>,
     pub triggered_at: Option<String>,
 }
@@ -481,6 +523,11 @@ impl KernelRuntime {
                 pending_ids.len(),
                 plan.wake_holders.len()
             );
+            let pending_wake_holders: Vec<PendingWakeHolder> = plan
+                .wake_holders
+                .iter()
+                .map(PendingWakeHolder::from)
+                .collect();
             {
                 let mut st = self.state.write().unwrap_or_else(|e| e.into_inner());
                 st.startup_inference_gate = StartupInferenceGateState {
@@ -488,6 +535,7 @@ impl KernelRuntime {
                     recent_restarts,
                     window_minutes: (STARTUP_STORM_WINDOW_SECS / 60) as u64,
                     pending_task_ids: pending_ids,
+                    pending_wake_holders,
                     reason: Some(reason),
                     triggered_at: Some(chrono::Utc::now().to_rfc3339()),
                 };
@@ -534,45 +582,13 @@ impl KernelRuntime {
 
             // Phase 2: ReadyForReview Handoff & Dying-Waiting Inspection Recovery.
             // Strictly at most ONE merged wakeup per holder agent (Zero-Storm Guarantee).
-            let boot_run_id = uuid::Uuid::new_v4().simple().to_string();
-            for wh in &plan.wake_holders {
-                let mut lines = Vec::with_capacity(wh.items.len() + 2);
-                lines.push(format!(
-                    "[重启恢复·未结案交接与待核查任务] 服务已完成重启，你名下仍有 {} 项未结案交接或卡滞事项等待处理：",
-                    wh.items.len()
-                ));
-                for (idx, item) in wh.items.iter().enumerate() {
-                    if let Err(err) = self.enqueue_inbox_item(crate::inbox::InboxEnqueueInput {
-                        target_agent_key: wh.holder.clone(),
-                        project_id: item.project_id.clone().or_else(|| wh.project_id.clone()),
-                        category: item.category,
-                        priority: ha_types::InboxPriority::P1,
-                        title: item.inbox_title.clone(),
-                        summary: item.summary.clone(),
-                        source: "boot-authority-recovery".into(),
-                        dedupe_key: Some(item.dedupe_key.clone()),
-                        ref_task_id: None,
-                        ref_ticket_id: None,
-                    }) {
-                        eprintln!(
-                            "[ha-runtime][boot] failed to enqueue boot recovery inbox item for {} ({}): {err}",
-                            wh.holder, item.dedupe_key
-                        );
-                    }
-                    lines.push(format!("{}. {} — {}", idx + 1, item.inbox_title, item.summary));
-                }
-                lines.push("请基于当前持久化状态逐项核查后自主决定：继续执行（task.resume）、正式关闭（task.close）或向用户询问（ask.user）。".to_string());
-                let wakeup_msg = lines.join("\n");
-                let boot_delivery_id = format!("boot-recovery:{}:{boot_run_id}", wh.holder);
-                if self.wake_idle_ticket_holder_for_delivery(
-                    &wh.holder,
-                    wh.project_id.as_deref(),
-                    "boot_authority_recovery",
-                    &wakeup_msg,
-                    Some(&boot_delivery_id),
-                ) {
-                    enqueued_any = true;
-                }
+            let wake_holders: Vec<PendingWakeHolder> = plan
+                .wake_holders
+                .iter()
+                .map(PendingWakeHolder::from)
+                .collect();
+            if self.execute_boot_wake_holders(&wake_holders) {
+                enqueued_any = true;
             }
 
             // Phase 3: Flush restart-interrupted managed exec notices, then single unified queue drain.
@@ -611,21 +627,70 @@ impl KernelRuntime {
             .clone()
     }
 
+    fn execute_boot_wake_holders(
+        self: &Arc<Self>,
+        wake_holders: &[PendingWakeHolder],
+    ) -> bool {
+        let mut enqueued_any = false;
+        let boot_run_id = uuid::Uuid::new_v4().simple().to_string();
+        for wh in wake_holders {
+            let mut lines = Vec::with_capacity(wh.items.len() + 2);
+            lines.push(format!(
+                "[重启恢复·未结案交接与待核查任务] 服务已完成重启，你名下仍有 {} 项未结案交接或卡滞事项等待处理：",
+                wh.items.len()
+            ));
+            for (idx, item) in wh.items.iter().enumerate() {
+                if let Err(err) = self.enqueue_inbox_item(crate::inbox::InboxEnqueueInput {
+                    target_agent_key: wh.holder.clone(),
+                    project_id: item.project_id.clone().or_else(|| wh.project_id.clone()),
+                    category: item.category,
+                    priority: ha_types::InboxPriority::P1,
+                    title: item.inbox_title.clone(),
+                    summary: item.summary.clone(),
+                    source: "boot-authority-recovery".into(),
+                    dedupe_key: Some(item.dedupe_key.clone()),
+                    ref_task_id: None,
+                    ref_ticket_id: None,
+                }) {
+                    eprintln!(
+                        "[ha-runtime][boot] failed to enqueue boot recovery inbox item for {} ({}): {err}",
+                        wh.holder, item.dedupe_key
+                    );
+                }
+                lines.push(format!("{}. {} — {}", idx + 1, item.inbox_title, item.summary));
+            }
+            lines.push("请基于当前持久化状态逐项核查后自主决定：继续执行（task.resume）、正式关闭（task.close）或向用户询问（ask.user）。".to_string());
+            let wakeup_msg = lines.join("\n");
+            let boot_delivery_id = format!("boot-recovery:{}:{boot_run_id}", wh.holder);
+            if self.wake_idle_ticket_holder_for_delivery(
+                &wh.holder,
+                wh.project_id.as_deref(),
+                "boot_authority_recovery",
+                &wakeup_msg,
+                Some(&boot_delivery_id),
+            ) {
+                enqueued_any = true;
+            }
+        }
+        enqueued_any
+    }
+
     /// Resolve the single global startup restart-storm inference gate (works for both headless API & UI modal).
     pub fn resolve_startup_inference_gate(
         self: &Arc<Self>,
         allow_inference: bool,
     ) -> StartupInferenceGateState {
-        let pending_ids = {
+        let (pending_ids, pending_wake_holders) = {
             let mut st = self.state.write().unwrap_or_else(|e| e.into_inner());
             if !st.startup_inference_gate.paused {
                 return st.startup_inference_gate.clone();
             }
             let ids = std::mem::take(&mut st.startup_inference_gate.pending_task_ids);
+            let wake_holders = std::mem::take(&mut st.startup_inference_gate.pending_wake_holders);
             st.startup_inference_gate.paused = false;
             st.startup_inference_gate.reason = None;
             st.startup_inference_gate.triggered_at = None;
-            ids
+            (ids, wake_holders)
         };
         let path = self.config.data_root.join("startup-history.json");
         if let Err(e) = ha_store::write_json_document(&path, &vec![chrono::Utc::now().timestamp()]) {
@@ -635,25 +700,45 @@ impl KernelRuntime {
             let rt = Arc::clone(self);
             if let Ok(handle) = tokio::runtime::Handle::try_current() {
                 handle.spawn(async move {
+                    let mut enqueued_any = false;
                     for tid in pending_ids {
-                        if let Err(err) = rt.enqueue_without_drain(&tid) {
+                        match rt.enqueue_without_drain(&tid) {
+                            Ok(true) => enqueued_any = true,
+                            Ok(false) => {}
+                            Err(err) => {
+                                eprintln!(
+                                    "[ha-runtime][boot] failed to enqueue pending task {tid} after startup gate release: {err}"
+                                );
+                            }
+                        }
+                    }
+                    if rt.execute_boot_wake_holders(&pending_wake_holders) {
+                        enqueued_any = true;
+                    }
+                    if enqueued_any {
+                        rt.drain_queue();
+                    }
+                    rt.check_boot_projects().await;
+                });
+            } else {
+                let mut enqueued_any = false;
+                for tid in pending_ids {
+                    match self.enqueue_without_drain(&tid) {
+                        Ok(true) => enqueued_any = true,
+                        Ok(false) => {}
+                        Err(err) => {
                             eprintln!(
                                 "[ha-runtime][boot] failed to enqueue pending task {tid} after startup gate release: {err}"
                             );
                         }
                     }
-                    rt.drain_queue();
-                    rt.check_boot_projects().await;
-                });
-            } else {
-                for tid in pending_ids {
-                    if let Err(err) = self.enqueue_without_drain(&tid) {
-                        eprintln!(
-                            "[ha-runtime][boot] failed to enqueue pending task {tid} after startup gate release: {err}"
-                        );
-                    }
                 }
-                self.drain_queue();
+                if self.execute_boot_wake_holders(&pending_wake_holders) {
+                    enqueued_any = true;
+                }
+                if enqueued_any {
+                    self.drain_queue();
+                }
             }
         }
         let updated = self.get_startup_inference_gate();

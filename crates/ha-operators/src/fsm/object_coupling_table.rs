@@ -2027,6 +2027,7 @@ pub struct NotificationCoalesceRule {
     pub coalesce_enabled: Option<bool>,
     pub window_active: Option<bool>,
     pub within_window: Option<bool>,
+    pub has_other_live_children: Option<bool>,
     pub verdict: NotificationCoalesceVerdict,
 }
 
@@ -2036,24 +2037,35 @@ pub const NOTIFICATION_COALESCE_TABLE: &[NotificationCoalesceRule] = &[
         coalesce_enabled: Some(false),
         window_active: None,
         within_window: None,
+        has_other_live_children: None,
         verdict: NotificationCoalesceVerdict::WakeNow,
     },
     NotificationCoalesceRule {
         coalesce_enabled: Some(true),
         window_active: Some(false),
         within_window: None,
+        has_other_live_children: None,
         verdict: NotificationCoalesceVerdict::WakeNow,
     },
     NotificationCoalesceRule {
         coalesce_enabled: Some(true),
         window_active: Some(true),
         within_window: Some(false),
+        has_other_live_children: None,
         verdict: NotificationCoalesceVerdict::WakeNow,
     },
     NotificationCoalesceRule {
         coalesce_enabled: Some(true),
         window_active: Some(true),
         within_window: Some(true),
+        has_other_live_children: Some(false),
+        verdict: NotificationCoalesceVerdict::WakeNow,
+    },
+    NotificationCoalesceRule {
+        coalesce_enabled: Some(true),
+        window_active: Some(true),
+        within_window: Some(true),
+        has_other_live_children: Some(true),
         verdict: NotificationCoalesceVerdict::CoalesceRemainingWindow,
     },
 ];
@@ -2062,6 +2074,7 @@ pub fn evaluate_notification_wakeup_coalesce(
     coalesce_enabled: bool,
     window_ms: u64,
     elapsed_since_last_wake_ms: Option<u64>,
+    has_other_live_children: bool,
 ) -> NotificationWakeDecision {
     let window_active = window_ms > 0;
     let within_window = window_active
@@ -2070,6 +2083,7 @@ pub fn evaluate_notification_wakeup_coalesce(
         matches_opt(r.coalesce_enabled, coalesce_enabled)
             && matches_opt(r.window_active, window_active)
             && matches_opt(r.within_window, within_window)
+            && matches_opt(r.has_other_live_children, has_other_live_children)
     }).expect("unique table rule")
     .expect("NOTIFICATION_COALESCE_TABLE is complete and disjoint");
     match rule.verdict {
@@ -2090,25 +2104,54 @@ mod notification_coalesce_table_tests {
     #[test]
     fn notification_coalesce_table_covers_all_cases() {
         assert_eq!(
-            evaluate_notification_wakeup_coalesce(false, 60_000, Some(100)),
+            evaluate_notification_wakeup_coalesce(false, 60_000, Some(100), true),
             NotificationWakeDecision::WakeNow
         );
         assert_eq!(
-            evaluate_notification_wakeup_coalesce(true, 0, Some(100)),
+            evaluate_notification_wakeup_coalesce(true, 0, Some(100), true),
             NotificationWakeDecision::WakeNow
         );
         assert_eq!(
-            evaluate_notification_wakeup_coalesce(true, 60_000, None),
+            evaluate_notification_wakeup_coalesce(true, 60_000, None, true),
             NotificationWakeDecision::WakeNow
         );
         assert_eq!(
-            evaluate_notification_wakeup_coalesce(true, 60_000, Some(60_000)),
+            evaluate_notification_wakeup_coalesce(true, 60_000, Some(60_000), true),
             NotificationWakeDecision::WakeNow
         );
         assert_eq!(
-            evaluate_notification_wakeup_coalesce(true, 60_000, Some(15_000)),
+            evaluate_notification_wakeup_coalesce(true, 60_000, Some(15_000), false),
+            NotificationWakeDecision::WakeNow
+        );
+        assert_eq!(
+            evaluate_notification_wakeup_coalesce(true, 60_000, Some(15_000), true),
             NotificationWakeDecision::CoalesceUntil { delay_ms: 45_000 }
         );
+        for coalesce_enabled in [false, true] {
+            for window_active in [false, true] {
+                for within_window in [false, true] {
+                    for has_other_live_children in [false, true] {
+                        let matched = appsdk_table_engine::find_rule(
+                            NOTIFICATION_COALESCE_TABLE,
+                            |r| {
+                                matches_opt(r.coalesce_enabled, coalesce_enabled)
+                                    && matches_opt(r.window_active, window_active)
+                                    && matches_opt(r.within_window, within_window)
+                                    && matches_opt(
+                                        r.has_other_live_children,
+                                        has_other_live_children,
+                                    )
+                            },
+                        )
+                        .expect("disjoint rule");
+                        assert!(
+                            matched.is_some(),
+                            "missing rule for ({coalesce_enabled}, {window_active}, {within_window}, {has_other_live_children})"
+                        );
+                    }
+                }
+            }
+        }
         let outcome = classify_task_input_source(Some("task_outcome"), false, false).unwrap();
         assert!(outcome.live_delivery);
         assert!(outcome.coalesce_notification);

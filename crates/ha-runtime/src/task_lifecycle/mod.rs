@@ -148,10 +148,20 @@ impl Drop for ActiveTaskGuard {
                         .rt
                         .notification_coalesce_window_ms
                         .load(std::sync::atomic::Ordering::Relaxed);
+                    let has_other_live_children = st.tasks.values().any(|child| {
+                        !child.archived
+                            && child.parent_task_id.as_deref() == Some(self.task_id.as_str())
+                            && !matches!(
+                                child.stage,
+                                Some(TaskStage::Closed | TaskStage::ReadyForReview)
+                            )
+                            && !child.status.is_terminal()
+                    });
                     match ha_operators::fsm::evaluate_notification_wakeup_coalesce(
                         true,
                         window_ms,
                         Some(0),
+                        has_other_live_children,
                     ) {
                         ha_operators::fsm::NotificationWakeDecision::CoalesceUntil {
                             delay_ms,

@@ -410,10 +410,20 @@ impl KernelRuntime {
                     .last_notification_wake_at
                     .get(task_id)
                     .map(|t| t.elapsed().as_millis().min(u64::MAX as u128) as u64);
+                let has_other_live_children = st.tasks.values().any(|child| {
+                    !child.archived
+                        && child.parent_task_id.as_deref() == Some(task_id)
+                        && !matches!(
+                            child.stage,
+                            Some(TaskStage::Closed | TaskStage::ReadyForReview)
+                        )
+                        && !child.status.is_terminal()
+                });
                 ha_operators::fsm::evaluate_notification_wakeup_coalesce(
                     true,
                     window_ms,
                     elapsed_ms,
+                    has_other_live_children,
                 )
             };
             (active, queued, decision)

@@ -66,23 +66,145 @@ impl KernelRuntime {
         .await
     }
 
-    fn apply_approval_executor_handoff(
+    fn build_task_input_fields(
+        text: &str,
+        source: &str,
+        raw_user_text: Option<&str>,
+        images: &[ImageAttachment],
+        use_directive_field: bool,
+        delivery_event_id: Option<&str>,
+    ) -> Result<(BTreeMap<String, Value>, bool), KernelError> {
+        let spec = ha_operators::fsm::classify_task_input_source(
+            Some(source),
+            source == "steer",
+            source == "answer",
+        )?;
+        let text_key = if use_directive_field { "directive" } else { "text" };
+        let mut fields = BTreeMap::from([
+            (text_key.into(), json!(text)),
+            ("source".into(), json!(spec.source)),
+            ("isHumanOrigin".into(), json!(spec.is_human_origin)),
+        ]);
+        if let Some(id) = delivery_event_id {
+            fields.insert("deliveryEventId".into(), json!(id));
+        }
+        if spec.source == "steer" {
+            fields.insert("isSteer".into(), json!(true));
+        } else if spec.source == "answer" {
+            fields.insert("isAnswer".into(), json!(true));
+        }
+        if let Some(raw) = raw_user_text.map(str::trim).filter(|s| !s.is_empty()) {
+            fields.insert("rawUserText".into(), Value::String(raw.to_string()));
+        }
+        if !images.is_empty() {
+            if let Ok(v) = serde_json::to_value(images) {
+                fields.insert("images".into(), v);
+            }
+        }
+        Ok((fields, spec.mirror_to_chat))
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn append_task_input_in_journal(
+        &self,
+        journal: &dyn ha_types::JournalSink,
+        task_id: &str,
+        snap: &TaskSnapshot,
+        text: &str,
+        source: &str,
+        raw_user_text: Option<&str>,
+        images: &[ImageAttachment],
+        use_directive_field: bool,
+        delivery_event_id: Option<&str>,
+    ) -> Result<Option<(ha_types::JournalEntry, bool)>, KernelError> {
+        let jpath = journal.journal_path(task_id);
+        let clean_ev = delivery_event_id.map(str::trim).filter(|s| !s.is_empty());
+        if let Some(ev_id) = clean_ev {
+            let already_consumed = snap.consumed_delivery_ids.iter().any(|x| x == ev_id);
+            let already_persisted = self.store.replay(&jpath).iter().any(|entry| {
+                entry.kind == "task.input"
+                    && entry.data.get("deliveryEventId").and_then(Value::as_str) == Some(ev_id)
+            });
+            if already_consumed || already_persisted {
+                return Ok(None);
+            }
+        }
+        let (fields, mirror_to_chat) = Self::build_task_input_fields(
+            text,
+            source,
+            raw_user_text,
+            images,
+            use_directive_field,
+            clean_ev,
+        )?;
+        let entry = journal.append(&jpath, "task.input", fields)?;
+        Ok(Some((entry, mirror_to_chat)))
+    }
+
+    fn mirror_task_input_to_chat(
         &self,
         task_id: &str,
-        fallback_epoch: u64,
-        handoff: Option<&ApprovalExecutorHandoffPlan>,
-        log_tag: &str,
+        snap: &TaskSnapshot,
+        text: &str,
+        raw_user_text: Option<&str>,
+        images: &[ImageAttachment],
     ) {
-        let Some(h) = handoff else {
+        let mirror_text = raw_user_text
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .unwrap_or_else(|| text.trim());
+        if mirror_text.is_empty() && images.is_empty() {
             return;
+        }
+        let target_agent = snap
+            .agent_key
+            .as_deref()
+            .or(snap.current_owner.as_deref())
+            .filter(|s| !s.trim().is_empty());
+        if let Some(agent_key) = target_agent {
+            let recent = self.read_chat_history(Some(agent_key));
+            let already = recent.iter().rev().take(6).any(|m| {
+                m.data.get("role").and_then(|v| v.as_str()) == Some("user")
+                    && m.data
+                        .get("content")
+                        .and_then(|v| v.as_str())
+                        .map(|c| c.trim() == mirror_text)
+                        .unwrap_or(false)
+            });
+            if !already {
+                self.append_chat(
+                    "user",
+                    mirror_text,
+                    Some(agent_key),
+                    Some(task_id),
+                    images,
+                );
+            }
+        }
+    }
+
+    fn apply_approval_executor_handoff(
+        journal: &dyn ha_types::JournalSink,
+        task_id: &str,
+        expected_epoch: u64,
+        handoff: Option<&ApprovalExecutorHandoffPlan>,
+    ) -> Result<Option<TaskSnapshot>, KernelError> {
+        let Some(h) = handoff else {
+            return Ok(None);
         };
-        let cur_epoch = self
-            .store
+        let cur_epoch = journal
             .rebuild_task_snapshot(task_id)
             .map(|s| s.owner_epoch)
-            .unwrap_or(fallback_epoch);
-        if let Err(err) = ha_operators::task_ops::task_handoff_op(
-            &self.store,
+            .unwrap_or(expected_epoch);
+        if cur_epoch != expected_epoch {
+            return Err(KernelError::CasConflict {
+                task_id: task_id.to_string(),
+                expected: expected_epoch,
+                actual: cur_epoch,
+            });
+        }
+        let handoff_snap = ha_operators::task_ops::task_handoff_op(
+            journal,
             task_id,
             &h.from_owner,
             &h.to_executor,
@@ -90,9 +212,8 @@ impl KernelRuntime {
             ha_types::TaskStage::Executing,
             Some(h.reason),
             Some(&h.note),
-        ) {
-            eprintln!("[{log_tag}] task_handoff_op failed for {task_id}: {err}");
-        }
+        )?;
+        Ok(Some(handoff_snap))
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -106,40 +227,277 @@ impl KernelRuntime {
         channel: ApprovalChannel,
         delivery_event_id: Option<&str>,
     ) -> Result<ApprovalResolution, KernelError> {
-        let snap = self
+        enum JournalCommitEffect {
+            EscalateChain {
+                snap: TaskSnapshot,
+                rebuilt: Option<TaskSnapshot>,
+                next_approval: ha_types::PendingApproval,
+                reason: String,
+                actor_label: String,
+                requires_human: bool,
+                wake_internal_approver: bool,
+            },
+            RejectPermissionResume {
+                snap: TaskSnapshot,
+                input_entry: Option<(ha_types::JournalEntry, bool)>,
+                deny_note: String,
+            },
+            RejectAndCloseTask {
+                snap: TaskSnapshot,
+                closed: TaskSnapshot,
+                reject_reason: String,
+            },
+            RefuseAgentCapabilityHandoverToHuman {
+                capability: ha_types::BlockedCapability,
+            },
+            ApproveExecution {
+                snap: TaskSnapshot,
+                rebuilt: Option<TaskSnapshot>,
+                input_entry: Option<(ha_types::JournalEntry, bool)>,
+                approve_note: String,
+                human_raw_note: Option<String>,
+                granted_outside_path: Option<String>,
+                auto_completed_closed: Option<TaskSnapshot>,
+            },
+        }
+
+        let initial_snap = self
             .read_state()
             .tasks
             .get(task_id)
             .cloned()
             .ok_or_else(|| KernelError::UnknownTask(task_id.to_string()))?;
+        let initial_epoch = initial_snap.owner_epoch;
+        let initial_approval_id = initial_snap
+            .pending_approval
+            .as_ref()
+            .map(|a| a.approval_id.clone());
 
-        let plan = s6_approval_resolution_plan()
-            .run(
-                &DEFAULT_S6_APPROVAL_RESOLUTION_POLICY_TABLE,
-                ApprovalResolutionRequest(Box::new(ApprovalResolutionRequestBody {
-                    snap: snap.clone(),
-                    raw_decision: decision.to_string(),
-                    actor: actor.to_string(),
-                    note: note.map(ToString::to_string),
-                    channel,
-                    delivery_event_id: delivery_event_id.map(ToString::to_string),
-                    is_fake_provider: self.config.provider_mode == "fake",
-                })),
-            )
-            .map_err(KernelError::Invalid)?;
+        let effect = self.store.with_task_journal(task_id, |journal| {
+            let snap = journal
+                .rebuild_task_snapshot(task_id)
+                .ok_or_else(|| KernelError::UnknownTask(task_id.to_string()))?;
+            if snap.owner_epoch != initial_epoch {
+                return Err(KernelError::CasConflict {
+                    task_id: task_id.to_string(),
+                    expected: initial_epoch,
+                    actual: snap.owner_epoch,
+                });
+            }
+            let current_approval_id = snap
+                .pending_approval
+                .as_ref()
+                .map(|a| a.approval_id.as_str());
+            if initial_approval_id.as_deref() != current_approval_id {
+                return Err(KernelError::Invalid(
+                    "pending approval state changed concurrently".into(),
+                ));
+            }
 
-        let journal_path = self.store.journal_path(task_id);
-        let outcome = match plan {
-            AdmittedApprovalResolutionPlan::EscalateChain {
+            let plan = s6_approval_resolution_plan()
+                .run(
+                    &DEFAULT_S6_APPROVAL_RESOLUTION_POLICY_TABLE,
+                    ApprovalResolutionRequest(Box::new(ApprovalResolutionRequestBody {
+                        snap: snap.clone(),
+                        raw_decision: decision.to_string(),
+                        actor: actor.to_string(),
+                        note: note.map(ToString::to_string),
+                        channel,
+                        delivery_event_id: delivery_event_id.map(ToString::to_string),
+                        is_fake_provider: self.config.provider_mode == "fake",
+                    })),
+                )
+                .map_err(KernelError::Invalid)?;
+
+            let journal_path = journal.journal_path(task_id);
+            match plan {
+                AdmittedApprovalResolutionPlan::EscalateChain {
+                    next_approval,
+                    reason,
+                    actor_label,
+                    blocked_event_data,
+                    requires_human,
+                    wake_internal_approver,
+                } => {
+                    journal.append(&journal_path, "task.blocked", blocked_event_data)?;
+                    let rebuilt = journal.rebuild_task_snapshot(task_id);
+                    Ok(JournalCommitEffect::EscalateChain {
+                        snap,
+                        rebuilt,
+                        next_approval,
+                        reason,
+                        actor_label,
+                        requires_human,
+                        wake_internal_approver,
+                    })
+                }
+                AdmittedApprovalResolutionPlan::RejectPermissionResume {
+                    deny_note,
+                    resolved_event_data,
+                    executor_handoff,
+                } => {
+                    journal.append(&journal_path, "task.approval_resolved", resolved_event_data)?;
+                    let input_entry = self.append_task_input_in_journal(
+                        journal,
+                        task_id,
+                        &snap,
+                        &deny_note,
+                        "approval_rejected",
+                        None,
+                        &[],
+                        true,
+                        None,
+                    )?;
+                    Self::apply_approval_executor_handoff(
+                        journal,
+                        task_id,
+                        snap.owner_epoch,
+                        executor_handoff.as_ref(),
+                    )?;
+                    Ok(JournalCommitEffect::RejectPermissionResume {
+                        snap,
+                        input_entry,
+                        deny_note,
+                    })
+                }
+                AdmittedApprovalResolutionPlan::RejectAndCloseTask {
+                    reject_reason,
+                    resolved_event_data,
+                } => {
+                    journal.append(&journal_path, "task.approval_resolved", resolved_event_data)?;
+                    commit_checkpoint(
+                        journal,
+                        task_id,
+                        CommitCheckpointInput {
+                            outcome: "failed".into(),
+                            summary: reject_reason.clone(),
+                            turn_count: snap.turn_count,
+                            compressed: Some(CompressedCheckpoint {
+                                summary: reject_reason.clone(),
+                                purpose: Some(snap.title.clone()),
+                                process: Some("审批被明确拒绝".into()),
+                                result: Some(reject_reason.clone()),
+                                key_facts: Vec::new(),
+                                artifacts: Vec::new(),
+                                file_changes: Vec::new(),
+                            }),
+                            recovery_state: None,
+                        },
+                    )?;
+                    let closed = task_close_op(
+                        journal,
+                        task_id,
+                        "admin",
+                        &[],
+                        "failed",
+                        Some(&reject_reason),
+                    )?;
+                    Ok(JournalCommitEffect::RejectAndCloseTask {
+                        snap,
+                        closed,
+                        reject_reason,
+                    })
+                }
+                AdmittedApprovalResolutionPlan::RefuseAgentCapabilityHandoverToHuman {
+                    capability,
+                    blocked_event_data,
+                } => {
+                    journal.append(&journal_path, "task.blocked", blocked_event_data)?;
+                    Ok(JournalCommitEffect::RefuseAgentCapabilityHandoverToHuman { capability })
+                }
+                AdmittedApprovalResolutionPlan::ApproveExecution {
+                    actor_label,
+                    approve_note,
+                    approve_source,
+                    human_raw_note,
+                    granted_outside_path,
+                    resolved_event_data,
+                    auto_complete_fake_summary,
+                    executor_handoff,
+                } => {
+                    let input_entry = self.append_task_input_in_journal(
+                        journal,
+                        task_id,
+                        &snap,
+                        &approve_note,
+                        approve_source,
+                        human_raw_note.as_deref(),
+                        &images,
+                        false,
+                        delivery_event_id,
+                    )?;
+                    journal.append(&journal_path, "task.approval_resolved", resolved_event_data)?;
+
+                    if let Some(summary) = auto_complete_fake_summary {
+                        commit_checkpoint(
+                            journal,
+                            task_id,
+                            CommitCheckpointInput {
+                                outcome: "succeeded".into(),
+                                summary: summary.clone(),
+                                turn_count: snap.turn_count,
+                                compressed: Some(CompressedCheckpoint {
+                                    summary: summary.clone(),
+                                    purpose: Some(snap.title.clone()),
+                                    process: Some(format!("经 {actor_label} 审批放行后完成")),
+                                    result: Some(summary.clone()),
+                                    key_facts: Vec::new(),
+                                    artifacts: Vec::new(),
+                                    file_changes: Vec::new(),
+                                }),
+                                recovery_state: None,
+                            },
+                        )?;
+                        let closed = task_close_op(
+                            journal,
+                            task_id,
+                            "admin",
+                            &[],
+                            "succeeded",
+                            Some(&summary),
+                        )?;
+                        Ok(JournalCommitEffect::ApproveExecution {
+                            snap,
+                            rebuilt: None,
+                            input_entry,
+                            approve_note,
+                            human_raw_note,
+                            granted_outside_path,
+                            auto_completed_closed: Some(closed),
+                        })
+                    } else {
+                        Self::apply_approval_executor_handoff(
+                            journal,
+                            task_id,
+                            snap.owner_epoch,
+                            executor_handoff.as_ref(),
+                        )?;
+                        let rebuilt = journal.rebuild_task_snapshot(task_id);
+                        Ok(JournalCommitEffect::ApproveExecution {
+                            snap,
+                            rebuilt,
+                            input_entry,
+                            approve_note,
+                            human_raw_note,
+                            granted_outside_path,
+                            auto_completed_closed: None,
+                        })
+                    }
+                }
+            }
+        })??;
+
+        let outcome = match effect {
+            JournalCommitEffect::EscalateChain {
+                snap,
+                rebuilt,
                 next_approval,
                 reason,
                 actor_label,
-                blocked_event_data,
                 requires_human,
                 wake_internal_approver,
             } => {
-                self.store.append(&journal_path, "task.blocked", blocked_event_data)?;
-                if let Some(rebuilt) = self.store.rebuild_task_snapshot(task_id) {
+                if let Some(rebuilt) = rebuilt {
                     self.write_state().tasks.insert(task_id.to_string(), rebuilt);
                 }
                 if requires_human {
@@ -166,26 +524,17 @@ impl KernelRuntime {
                 self.broadcast_update("task.escalation", json!({ "taskId": task_id }));
                 ApprovalOutcome::Escalated
             }
-            AdmittedApprovalResolutionPlan::RejectPermissionResume {
+            JournalCommitEffect::RejectPermissionResume {
+                snap,
+                input_entry,
                 deny_note,
-                resolved_event_data,
-                executor_handoff,
             } => {
-                self.store.append(&journal_path, "task.approval_resolved", resolved_event_data)?;
-                self.record_task_input(
-                    task_id,
-                    &deny_note,
-                    "approval_rejected",
-                    None,
-                    &[],
-                    true,
-                )?;
-                self.apply_approval_executor_handoff(
-                    task_id,
-                    snap.owner_epoch,
-                    executor_handoff.as_ref(),
-                    "approval.reject",
-                );
+                if let Some((entry, mirror_to_chat)) = input_entry {
+                    self.record_task_real_progress(task_id, "task.input", None, &entry.ts, None);
+                    if mirror_to_chat {
+                        self.mirror_task_input_to_chat(task_id, &snap, &deny_note, None, &[]);
+                    }
+                }
                 self.commit_task_state_and_broadcast(
                     task_id,
                     "task.updated",
@@ -194,9 +543,10 @@ impl KernelRuntime {
                 self.enqueue(task_id)?;
                 ApprovalOutcome::Rejected
             }
-            AdmittedApprovalResolutionPlan::RejectAndCloseTask {
+            JournalCommitEffect::RejectAndCloseTask {
+                snap,
+                closed,
                 reject_reason,
-                resolved_event_data,
             } => {
                 let tx_opt = {
                     let mut st = self.write_state();
@@ -207,34 +557,6 @@ impl KernelRuntime {
                 if let Some(tx) = tx_opt {
                     let _ = tx.send(true);
                 }
-                self.store.append(&journal_path, "task.approval_resolved", resolved_event_data)?;
-                commit_checkpoint(
-                    &self.store,
-                    task_id,
-                    CommitCheckpointInput {
-                        outcome: "failed".into(),
-                        summary: reject_reason.clone(),
-                        turn_count: snap.turn_count,
-                        compressed: Some(CompressedCheckpoint {
-                            summary: reject_reason.clone(),
-                            purpose: Some(snap.title.clone()),
-                            process: Some("审批被明确拒绝".into()),
-                            result: Some(reject_reason.clone()),
-                            key_facts: Vec::new(),
-                            artifacts: Vec::new(),
-                            file_changes: Vec::new(),
-                        }),
-                        recovery_state: None,
-                    },
-                )?;
-                let closed = task_close_op(
-                    &self.store,
-                    task_id,
-                    "admin",
-                    &[],
-                    "failed",
-                    Some(&reject_reason),
-                )?;
                 self.cache_task_snapshot(task_id, closed);
                 let origin = match snap.pending_approval.as_ref() {
                     Some(a) => a.origin_initiator.clone(),
@@ -252,15 +574,11 @@ impl KernelRuntime {
                     json!({ "taskId": task_id, "decision": "rejected" }),
                 );
                 self.notify_dag_reevaluation(task_id, "approval_rejected");
-                let _ = self.inspect_task_anomalies();
+                self.inspect_task_anomalies();
                 self.drain_queue();
                 ApprovalOutcome::Rejected
             }
-            AdmittedApprovalResolutionPlan::RefuseAgentCapabilityHandoverToHuman {
-                capability,
-                blocked_event_data,
-            } => {
-                self.store.append(&journal_path, "task.blocked", blocked_event_data)?;
+            JournalCommitEffect::RefuseAgentCapabilityHandoverToHuman { capability } => {
                 self.commit_task_state_and_broadcast(
                     task_id,
                     "task.updated",
@@ -268,15 +586,14 @@ impl KernelRuntime {
                 );
                 ApprovalOutcome::ApproveRefusedCapability(capability)
             }
-            AdmittedApprovalResolutionPlan::ApproveExecution {
-                actor_label,
+            JournalCommitEffect::ApproveExecution {
+                snap,
+                rebuilt,
+                input_entry,
                 approve_note,
-                approve_source,
                 human_raw_note,
                 granted_outside_path,
-                resolved_event_data,
-                auto_complete_fake_summary,
-                executor_handoff,
+                auto_completed_closed,
             } => {
                 if let (Some(pid), Some(gp)) =
                     (snap.project_id.as_deref(), granted_outside_path.as_deref())
@@ -287,45 +604,20 @@ impl KernelRuntime {
                         );
                     }
                 }
-                self.record_task_input_with_event_id(
-                    task_id,
-                    &approve_note,
-                    approve_source,
-                    human_raw_note.as_deref(),
-                    &images,
-                    false,
-                    delivery_event_id,
-                )?;
-                self.store.append(&journal_path, "task.approval_resolved", resolved_event_data)?;
+                if let Some((entry, mirror_to_chat)) = input_entry {
+                    self.record_task_real_progress(task_id, "task.input", None, &entry.ts, None);
+                    if mirror_to_chat {
+                        self.mirror_task_input_to_chat(
+                            task_id,
+                            &snap,
+                            &approve_note,
+                            human_raw_note.as_deref(),
+                            &images,
+                        );
+                    }
+                }
 
-                if let Some(summary) = auto_complete_fake_summary {
-                    commit_checkpoint(
-                        &self.store,
-                        task_id,
-                        CommitCheckpointInput {
-                            outcome: "succeeded".into(),
-                            summary: summary.clone(),
-                            turn_count: snap.turn_count,
-                            compressed: Some(CompressedCheckpoint {
-                                summary: summary.clone(),
-                                purpose: Some(snap.title.clone()),
-                                process: Some(format!("经 {actor_label} 审批放行后完成")),
-                                result: Some(summary.clone()),
-                                key_facts: Vec::new(),
-                                artifacts: Vec::new(),
-                                file_changes: Vec::new(),
-                            }),
-                            recovery_state: None,
-                        },
-                    )?;
-                    let closed = task_close_op(
-                        &self.store,
-                        task_id,
-                        "admin",
-                        &[],
-                        "succeeded",
-                        Some(&summary),
-                    )?;
+                if let Some(closed) = auto_completed_closed {
                     self.write_state()
                         .tasks
                         .insert(task_id.to_string(), closed.clone());
@@ -335,16 +627,10 @@ impl KernelRuntime {
                         json!({ "taskId": task_id, "decision": "approved" }),
                     );
                     self.notify_dag_reevaluation(task_id, "approval_approved");
-                    let _ = self.inspect_task_anomalies();
+                    self.inspect_task_anomalies();
                     self.drain_queue();
                 } else {
-                    self.apply_approval_executor_handoff(
-                        task_id,
-                        snap.owner_epoch,
-                        executor_handoff.as_ref(),
-                        "approval.approve",
-                    );
-                    if let Some(rebuilt) = self.store.rebuild_task_snapshot(task_id) {
+                    if let Some(rebuilt) = rebuilt {
                         self.write_state().tasks.insert(task_id.to_string(), rebuilt);
                     }
                     self.enqueue(task_id)?;
@@ -357,9 +643,9 @@ impl KernelRuntime {
             }
         };
 
-        Ok(ApprovalResolution {
-            task: self.get_task(task_id).unwrap(),
-            outcome,
-        })
+        let task = self
+            .get_task(task_id)
+            .ok_or_else(|| KernelError::UnknownTask(task_id.to_string()))?;
+        Ok(ApprovalResolution { task, outcome })
     }
 }
