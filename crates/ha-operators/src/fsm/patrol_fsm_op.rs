@@ -589,6 +589,181 @@ pub fn classify_patrol_overview_card(
     rule.projection
 }
 
+#[derive(Clone, Copy)]
+struct PatrolRunnerRoleRule {
+    role: ha_types::ConsoleAgentRole,
+}
+
+// @table:decisions object=PatrolRunnerRole module=patrol_fsm_op
+const PATROL_RUNNER_ROLE_WHITELIST_TABLE: &[PatrolRunnerRoleRule] = &[
+    PatrolRunnerRoleRule {
+        role: ha_types::ConsoleAgentRole::Patrol,
+    },
+    PatrolRunnerRoleRule {
+        role: ha_types::ConsoleAgentRole::Explicit,
+    },
+    PatrolRunnerRoleRule {
+        role: ha_types::ConsoleAgentRole::Ceo,
+    },
+];
+
+pub fn is_allowed_patrol_runner_role(role: ha_types::ConsoleAgentRole) -> bool {
+    appsdk_table_engine::find_rule(PATROL_RUNNER_ROLE_WHITELIST_TABLE, |r| r.role == role)
+        .expect("PATROL_RUNNER_ROLE_WHITELIST_TABLE unique")
+        .is_some()
+}
+
+#[derive(Clone, Copy)]
+struct PatrolTaskStatusActivityRule {
+    status: ha_types::TaskStatus,
+    active_for_slot: bool,
+    live_running: bool,
+}
+
+// @table:decisions object=PatrolTaskActivity module=patrol_fsm_op
+const PATROL_TASK_STATUS_ACTIVITY_TABLE: &[PatrolTaskStatusActivityRule] = &[
+    PatrolTaskStatusActivityRule {
+        status: ha_types::TaskStatus::Created,
+        active_for_slot: true,
+        live_running: false,
+    },
+    PatrolTaskStatusActivityRule {
+        status: ha_types::TaskStatus::Queued,
+        active_for_slot: true,
+        live_running: true,
+    },
+    PatrolTaskStatusActivityRule {
+        status: ha_types::TaskStatus::Running,
+        active_for_slot: true,
+        live_running: true,
+    },
+    PatrolTaskStatusActivityRule {
+        status: ha_types::TaskStatus::Waiting,
+        active_for_slot: true,
+        live_running: false,
+    },
+    PatrolTaskStatusActivityRule {
+        status: ha_types::TaskStatus::Blocked,
+        active_for_slot: true,
+        live_running: false,
+    },
+];
+
+pub fn is_patrol_task_active_status(
+    archived: bool,
+    stage: Option<ha_types::TaskStage>,
+    status: ha_types::TaskStatus,
+) -> bool {
+    if archived || stage == Some(ha_types::TaskStage::Closed) {
+        return false;
+    }
+    appsdk_table_engine::find_rule(PATROL_TASK_STATUS_ACTIVITY_TABLE, |r| r.status == status)
+        .expect("PATROL_TASK_STATUS_ACTIVITY_TABLE unique")
+        .is_some_and(|r| r.active_for_slot)
+}
+
+pub fn is_patrol_task_live_running(
+    archived: bool,
+    stage: Option<ha_types::TaskStage>,
+    status: ha_types::TaskStatus,
+) -> bool {
+    if archived || stage == Some(ha_types::TaskStage::Closed) {
+        return false;
+    }
+    appsdk_table_engine::find_rule(PATROL_TASK_STATUS_ACTIVITY_TABLE, |r| r.status == status)
+        .expect("PATROL_TASK_STATUS_ACTIVITY_TABLE unique")
+        .is_some_and(|r| r.live_running)
+}
+
+#[derive(Clone, Copy)]
+struct PatrolTaskOutcomeClassRule {
+    stage_is_closed: Option<bool>,
+    status: ha_types::TaskStatus,
+    outcome: PatrolRunOutcomeClass,
+}
+
+// @table:decisions object=PatrolTaskOutcome module=patrol_fsm_op
+const PATROL_TASK_OUTCOME_CLASS_TABLE: &[PatrolTaskOutcomeClassRule] = &[
+    PatrolTaskOutcomeClassRule {
+        stage_is_closed: None,
+        status: ha_types::TaskStatus::Failed,
+        outcome: PatrolRunOutcomeClass::Failed,
+    },
+    PatrolTaskOutcomeClassRule {
+        stage_is_closed: None,
+        status: ha_types::TaskStatus::Stopped,
+        outcome: PatrolRunOutcomeClass::Stopped,
+    },
+    PatrolTaskOutcomeClassRule {
+        stage_is_closed: None,
+        status: ha_types::TaskStatus::Succeeded,
+        outcome: PatrolRunOutcomeClass::Succeeded,
+    },
+    PatrolTaskOutcomeClassRule {
+        stage_is_closed: Some(true),
+        status: ha_types::TaskStatus::Created,
+        outcome: PatrolRunOutcomeClass::Succeeded,
+    },
+    PatrolTaskOutcomeClassRule {
+        stage_is_closed: Some(true),
+        status: ha_types::TaskStatus::Queued,
+        outcome: PatrolRunOutcomeClass::Succeeded,
+    },
+    PatrolTaskOutcomeClassRule {
+        stage_is_closed: Some(true),
+        status: ha_types::TaskStatus::Running,
+        outcome: PatrolRunOutcomeClass::Succeeded,
+    },
+    PatrolTaskOutcomeClassRule {
+        stage_is_closed: Some(true),
+        status: ha_types::TaskStatus::Waiting,
+        outcome: PatrolRunOutcomeClass::Succeeded,
+    },
+    PatrolTaskOutcomeClassRule {
+        stage_is_closed: Some(true),
+        status: ha_types::TaskStatus::Blocked,
+        outcome: PatrolRunOutcomeClass::Succeeded,
+    },
+    PatrolTaskOutcomeClassRule {
+        stage_is_closed: Some(false),
+        status: ha_types::TaskStatus::Created,
+        outcome: PatrolRunOutcomeClass::NonTerminal,
+    },
+    PatrolTaskOutcomeClassRule {
+        stage_is_closed: Some(false),
+        status: ha_types::TaskStatus::Queued,
+        outcome: PatrolRunOutcomeClass::NonTerminal,
+    },
+    PatrolTaskOutcomeClassRule {
+        stage_is_closed: Some(false),
+        status: ha_types::TaskStatus::Running,
+        outcome: PatrolRunOutcomeClass::NonTerminal,
+    },
+    PatrolTaskOutcomeClassRule {
+        stage_is_closed: Some(false),
+        status: ha_types::TaskStatus::Waiting,
+        outcome: PatrolRunOutcomeClass::NonTerminal,
+    },
+    PatrolTaskOutcomeClassRule {
+        stage_is_closed: Some(false),
+        status: ha_types::TaskStatus::Blocked,
+        outcome: PatrolRunOutcomeClass::NonTerminal,
+    },
+];
+
+pub fn classify_patrol_task_outcome(
+    stage: Option<ha_types::TaskStage>,
+    status: ha_types::TaskStatus,
+) -> PatrolRunOutcomeClass {
+    let stage_is_closed = stage == Some(ha_types::TaskStage::Closed);
+    let rule = appsdk_table_engine::find_rule(PATROL_TASK_OUTCOME_CLASS_TABLE, |r| {
+        r.status == status && r.stage_is_closed.is_none_or(|c| c == stage_is_closed)
+    })
+    .expect("PATROL_TASK_OUTCOME_CLASS_TABLE unique")
+    .expect("PATROL_TASK_OUTCOME_CLASS_TABLE total");
+    rule.outcome
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

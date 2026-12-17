@@ -1,11 +1,5 @@
 use super::*;
 
-fn is_delegated_contract_error(err: &str) -> bool {
-    err.contains("HA-ERR-INPUT-002")
-        || err.contains("独立 Review 契约拒绝")
-        || err.contains("缺少执行权接收方")
-}
-
 impl KernelRuntime {
     fn count_self_repair_submit_attempts(&self, task_id: &str) -> u32 {
         self.store
@@ -27,7 +21,8 @@ impl KernelRuntime {
         changes: &[FileChangeRecord],
     ) -> bool {
         use ha_operators::stream_fold_op::{
-            evaluate_delegated_turn_return_recovery, DelegatedTurnReturnRecoveryAction,
+            build_delegated_repair_prompt, evaluate_delegated_turn_return_recovery,
+            is_delegated_contract_error, DelegatedTurnReturnRecoveryAction,
             DelegatedTurnReturnRecoveryFacts, MAX_DELEGATED_SELF_REPAIR_ATTEMPTS,
         };
         let is_contract_error = is_delegated_contract_error(err);
@@ -70,15 +65,8 @@ impl KernelRuntime {
             eprintln!("[backend_dispatch] failed intermediate checkpoint before self-repair {id}: {e}");
             return false;
         }
-        let repair_prompt = if authorized.subagent_role == Some(ha_types::SubagentRole::Reviewer) {
-            format!(
-                "[契约补交续推 · 第 {next_attempt}/{MAX_DELEGATED_SELF_REPAIR_ATTEMPTS} 次 · 请直接提交结论]\n上一轮已完成审查推理，但未按契约提交导致交回被拒：{err}\n请直接基于当前上下文保留的既有审查结论完成提交，禁止从头重读源码：\n- 若你在只读 AGY 模式（无内核工具）：请在回答第一行非空文本精确输出 `HA_REVIEW_VERDICT: ok` 或 `HA_REVIEW_VERDICT: rejected`，随后附上完整 Markdown 审查正文。\n- 若你可调用工具：请先调用 `review.write_report(content=\"...\")` 写独立报告，再调用 `turn.end(outcome=\"succeeded\", verdict=\"ok|rejected\", reportPath=\"...\", summary=\"...\")`。"
-            )
-        } else {
-            format!(
-                "[契约补交续推 · 第 {next_attempt}/{MAX_DELEGATED_SELF_REPAIR_ATTEMPTS} 次 · 请直接交回结果]\n上一轮产出尚未按执行权契约完成提交：{err}\n请直接基于已有成果完成合规收口/交回，不要重头重做。"
-            )
-        };
+        let repair_prompt =
+            build_delegated_repair_prompt(authorized.subagent_role, next_attempt, err);
         if let Err(e) = self.record_task_input(
             id,
             &repair_prompt,

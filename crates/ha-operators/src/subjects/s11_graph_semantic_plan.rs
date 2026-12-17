@@ -480,8 +480,14 @@ fn truncate_semantic_chars(s: &str, max_chars: usize) -> String {
     if trimmed.chars().count() <= max_chars {
         return trimmed;
     }
-    let head: String = trimmed.chars().take(max_chars.saturating_sub(1)).collect();
-    format!("{}…", head.trim_end())
+    let head_trimmed_len = trimmed
+        .chars()
+        .take(max_chars.saturating_sub(1))
+        .collect::<String>()
+        .trim_end()
+        .chars()
+        .count();
+    crate::projection_op::truncate_chars_with_suffix(&trimmed, head_trimmed_len, "…")
 }
 
 fn abstract_graph_semantic_title_with_policy(

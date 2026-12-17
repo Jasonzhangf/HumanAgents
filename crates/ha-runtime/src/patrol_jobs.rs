@@ -1,6 +1,10 @@
 use crate::CreateTrustLevel;
 use crate::KernelRuntime;
 use chrono::{DateTime, Utc};
+use ha_operators::fsm::patrol_fsm_op::{
+    classify_patrol_task_outcome, is_allowed_patrol_runner_role, is_patrol_task_active_status,
+    is_patrol_task_live_running,
+};
 use ha_operators::fsm::{
     classify_patrol_overview_card, enabled_patrol_operations, evaluate_patrol_run_finalization,
     evaluate_patrol_schedule_gate, PatrolOverviewCardFacts, PatrolRunFinalizationFacts,
@@ -8,20 +12,19 @@ use ha_operators::fsm::{
 };
 use ha_operators::patrol_op::{
     build_patrol_execution_directive_with_playbook, build_patrol_playbook_template,
-    compute_next_run_at, default_deliver_to_agent, format_schedule_human, validate_schedule,
+    compute_next_run_at, default_deliver_to_agent, format_schedule_human, is_meaningful_delta_text,
+    stale_run_timeout_secs_for_schedule, validate_schedule,
 };
 use ha_operators::task_ops::TaskCreateInput;
 use ha_types::{
     KernelError, PatrolActionItem, PatrolCheckState, PatrolCheckStatus, PatrolDeltaEntry,
-    PatrolJob, PatrolSchedule, PatrolScheduleKind, TaskSnapshot, TaskStage, TaskStatus,
+    PatrolJob, PatrolSchedule, PatrolScheduleKind, TaskSnapshot,
 };
 use serde_json::{json, Value};
 use std::path::PathBuf;
 use std::sync::Arc;
 
 const MAX_PATROL_DELTA_LOG: usize = 30;
-const MIN_STALE_RUN_TIMEOUT_SECS: i64 = 300;
-const MAX_STALE_RUN_TIMEOUT_SECS: i64 = 1_800;
 
 fn sanitize_patrol_id_segment(raw: &str) -> String {
     let cleaned: String = raw
@@ -39,28 +42,6 @@ fn sanitize_patrol_id_segment(raw: &str) -> String {
         "default".to_string()
     } else {
         cleaned
-    }
-}
-
-fn is_meaningful_delta_text(raw: &str) -> bool {
-    let trimmed = raw.trim();
-    if trimmed.is_empty() {
-        return false;
-    }
-    let lower = trimmed.to_ascii_lowercase();
-    !matches!(
-        lower.as_str(),
-        "无变化" | "无变更" | "暂无变化" | "暂无变更" | "no_change" | "no change" | "unchanged" | "none" | "-"
-    )
-}
-
-fn stale_run_timeout_secs_for_schedule(schedule: &PatrolSchedule) -> i64 {
-    match schedule.kind {
-        PatrolScheduleKind::Interval => {
-            let interval_secs = (schedule.interval_minutes.unwrap_or(30) as i64).saturating_mul(60);
-            interval_secs.clamp(MIN_STALE_RUN_TIMEOUT_SECS, MAX_STALE_RUN_TIMEOUT_SECS)
-        }
-        PatrolScheduleKind::Daily => MAX_STALE_RUN_TIMEOUT_SECS,
     }
 }
 
@@ -256,12 +237,7 @@ impl KernelRuntime {
             .map(ToString::to_string);
         if let Some(ref rk) = runner_agent_key {
             let role = ha_types::ConsoleAgentRole::from_agent_key(rk);
-            if !matches!(
-                role,
-                ha_types::ConsoleAgentRole::Patrol
-                    | ha_types::ConsoleAgentRole::Explicit
-                    | ha_types::ConsoleAgentRole::Ceo
-            ) {
+            if !is_allowed_patrol_runner_role(role) {
                 return Err(KernelError::Invalid(format!(
                     "巡检执行体 runnerAgentKey 必须为 Patrol (:patrol) 或 Explicit/CEO 角色，禁止使用：{rk}"
                 )));
@@ -371,12 +347,7 @@ impl KernelRuntime {
                 .filter(|s| !s.is_empty())
             {
                 let role = ha_types::ConsoleAgentRole::from_agent_key(&runner);
-                if !matches!(
-                    role,
-                    ha_types::ConsoleAgentRole::Patrol
-                        | ha_types::ConsoleAgentRole::Explicit
-                        | ha_types::ConsoleAgentRole::Ceo
-                ) {
+                if !is_allowed_patrol_runner_role(role) {
                     return Err(KernelError::Invalid(format!(
                         "巡检执行体 runnerAgentKey 必须为 Patrol (:patrol) 或 Explicit/CEO 角色，禁止使用：{runner}"
                     )));
@@ -485,17 +456,7 @@ impl KernelRuntime {
                 .as_deref()
                 .and_then(|tid| st.tasks.get(tid))
                 .and_then(|t| {
-                    let is_open = !t.archived
-                        && t.stage != Some(TaskStage::Closed)
-                        && matches!(
-                            t.status,
-                            TaskStatus::Created
-                                | TaskStatus::Queued
-                                | TaskStatus::Running
-                                | TaskStatus::Waiting
-                                | TaskStatus::Blocked
-                        );
-                    if is_open {
+                    if is_patrol_task_active_status(t.archived, t.stage, t.status) {
                         Some(t.task_id.clone())
                     } else {
                         None
@@ -760,22 +721,7 @@ impl KernelRuntime {
             return false;
         };
 
-        let outcome = if snap.stage == Some(TaskStage::Closed)
-            || matches!(snap.status, TaskStatus::Succeeded)
-        {
-            match snap.status {
-                TaskStatus::Failed => PatrolRunOutcomeClass::Failed,
-                TaskStatus::Stopped => PatrolRunOutcomeClass::Stopped,
-                TaskStatus::Succeeded => PatrolRunOutcomeClass::Succeeded,
-                _ => PatrolRunOutcomeClass::Succeeded,
-            }
-        } else {
-            match snap.status {
-                TaskStatus::Failed => PatrolRunOutcomeClass::Failed,
-                TaskStatus::Stopped => PatrolRunOutcomeClass::Stopped,
-                _ => PatrolRunOutcomeClass::NonTerminal,
-            }
-        };
+        let outcome = classify_patrol_task_outcome(snap.stage, snap.status);
 
         let journal_path = self.store.journal_path(&snap.task_id);
         let memory_already_committed = self.store.replay_fold(&journal_path, false, |seen, entry| {
@@ -967,7 +913,7 @@ impl KernelRuntime {
                     .is_some_and(|tid| active_ids.contains(tid))
                     || job.last_status.as_deref() == Some("running") && job.last_task_id.as_deref().is_some_and(|tid| {
                         self.state.read().unwrap_or_else(|e| e.into_inner()).tasks.get(tid).is_some_and(|t| {
-                            !t.archived && t.stage != Some(TaskStage::Closed) && matches!(t.status, TaskStatus::Queued | TaskStatus::Running)
+                            is_patrol_task_live_running(t.archived, t.stage, t.status)
                         })
                     });
                 let check_status_alert = job.check_state.as_ref().is_some_and(|cs| {
@@ -1250,6 +1196,7 @@ pub fn parse_schedule_from_json(args: &Value) -> Result<PatrolSchedule, String> 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use ha_types::{TaskStage, TaskStatus};
 
     #[tokio::test]
     async fn patrol_defaults_to_explicit_and_allows_parallel_patrol_runtime_when_defined() {

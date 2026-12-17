@@ -12,7 +12,6 @@ use chrono::Utc;
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use std::collections::{HashMap, HashSet, VecDeque};
-use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, OnceLock};
 use std::time::{Duration, Instant};
@@ -124,38 +123,16 @@ fn read_json_safe(path: &Path) -> Option<Value> {
 }
 
 fn write_json_0600(path: &Path, val: &Value) -> Result<(), String> {
-    if let Some(parent) = path.parent() {
-        let _ = std::fs::create_dir_all(parent);
-    }
     let body = serde_json::to_string_pretty(val)
         .map_err(|e| format!("serialize json failed: {e}"))?
         + "\n";
-    ha_store::write_file_atomic(path, &body).map_err(|e| e.to_string())?;
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::PermissionsExt;
-        let _ = std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o600));
-    }
-    Ok(())
+    ha_types::atomic_write_bytes_with_mode(path, body.as_bytes(), Some(0o600))
+        .map_err(|e| e.to_string())
 }
 
 fn append_jsonl_0600(path: &Path, val: &Value) {
-    if let Some(parent) = path.parent() {
-        let _ = std::fs::create_dir_all(parent);
-    }
-    if let Ok(line) = serde_json::to_string(val) {
-        if let Ok(mut f) = std::fs::OpenOptions::new()
-            .create(true)
-            .append(true)
-            .open(path)
-        {
-            let _ = writeln!(f, "{line}");
-        }
-        #[cfg(unix)]
-        {
-            use std::os::unix::fs::PermissionsExt;
-            let _ = std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o600));
-        }
+    if let Err(e) = ha_types::append_jsonl_line_with_mode(path, val, Some(0o600)) {
+        eprintln!("[qqbot-rust] append_jsonl_0600 error: {e}");
     }
 }
 

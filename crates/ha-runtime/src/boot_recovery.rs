@@ -63,28 +63,8 @@ impl KernelRuntime {
         wakeup_msg: &str,
         delivery_event_id: Option<&str>,
     ) -> bool {
-        // Never spawn ticketless long-lived WakeupRelay tasks on `:implicit` — orphan ticket wakeups
-        // route strictly to the project's `:explicit` main session (or global CEO) so execution stays
-        // single-ticket, single-clean-context.
-        let routed_holder: std::borrow::Cow<'_, str> =
-            if ha_types::ConsoleAgentRole::from_agent_key(holder)
-                == ha_types::ConsoleAgentRole::Implicit
-            {
-                let pid = project_id
-                    .filter(|p| !p.trim().is_empty())
-                    .map(str::to_string)
-                    .unwrap_or_else(|| ha_types::project_id_from_agent_key(holder).to_string());
-                if !pid.is_empty() && !ha_types::is_global_project(&pid) {
-                    std::borrow::Cow::Owned(ha_types::agent_key_for_project(
-                        &pid,
-                        ha_types::ConsoleAgentRole::Explicit,
-                    ))
-                } else {
-                    std::borrow::Cow::Borrowed(ha_types::DEFAULT_CEO_AGENT_KEY)
-                }
-            } else {
-                std::borrow::Cow::Borrowed(holder)
-            };
+        let routed_holder =
+            ha_operators::fsm::boot_fsm_op::resolve_wakeup_holder_route(holder, project_id);
         let holder = routed_holder.as_ref();
         let clean_event_id = delivery_event_id
             .map(str::trim)
@@ -415,9 +395,15 @@ impl KernelRuntime {
             self.record_and_count_recent_startups()
         };
         let has_boot_work = !plan.resume_tasks.is_empty() || !plan.wake_holders.is_empty();
-        let storm_gate_triggered =
-            !is_planned_restart && recent_restarts >= STARTUP_STORM_THRESHOLD && has_boot_work;
-        if storm_gate_triggered {
+        let storm_gate_decision = ha_operators::fsm::boot_fsm_op::evaluate_startup_storm_gate(
+            is_planned_restart,
+            recent_restarts,
+            STARTUP_STORM_THRESHOLD,
+            has_boot_work,
+        );
+        if storm_gate_decision
+            == ha_operators::fsm::boot_fsm_op::StartupStormGateDecision::TriggerGatePause
+        {
             let pending_ids: Vec<String> = plan
                 .resume_tasks
                 .iter()

@@ -218,7 +218,7 @@ pub async fn proxy_to_node(
         }
     }
     let tunnel_req = ZTermHttpTunnelRequest {
-        request_id: format!("hreq-{}", &uuid::Uuid::new_v4().simple().to_string()[..12]),
+        request_id: super::new_short_request_id("hreq"),
         method: method.as_str().to_string(),
         path: format!("/{clean_rest}"),
         query: query_raw,

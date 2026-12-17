@@ -128,23 +128,6 @@ pub struct ZTermInboundRecord {
     pub received_at: String,
 }
 
-fn canonicalize_or_lexical(path: &std::path::Path) -> PathBuf {
-    if let Ok(canon) = std::fs::canonicalize(path) {
-        return canon;
-    }
-    let mut out = PathBuf::new();
-    for comp in path.components() {
-        match comp {
-            std::path::Component::CurDir => {}
-            std::path::Component::ParentDir => {
-                out.pop();
-            }
-            other => out.push(other),
-        }
-    }
-    out
-}
-
 pub fn resolve_zterm_runtime_path_with_env(
     data_root: Option<&std::path::Path>,
     explicit_env_file: Option<&str>,
@@ -166,7 +149,9 @@ pub fn resolve_zterm_runtime_path_with_env(
         }
         let home = home_dir?;
         let primary_ha_root = home.join(".humanagent");
-        if canonicalize_or_lexical(root) != canonicalize_or_lexical(&primary_ha_root) {
+        if crate::tool_ops::fs_sandbox::canonicalize_or_normalize(root)
+            != crate::tool_ops::fs_sandbox::canonicalize_or_normalize(&primary_ha_root)
+        {
             // Isolated `--data-root` instances must never attach to or consume cross-machine
             // messages from the host user's live `~/.humanagent` ZTerm registration.
             return None;
@@ -528,3 +513,110 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
     }
 }
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum ZTermTopicHandler {
+    Notification,
+    Receipt,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum ZTermTopicAction {
+    ClusterEnvelope,
+    TicketDispatch,
+    TicketReport,
+    QqbotSend,
+    QqbotInbound,
+    ProviderError,
+    WorkspaceSync,
+    TicketCreate,
+    TicketResolved,
+    TicketRejected,
+    CommSend,
+    HttpTunnelReq,
+    HttpTunnelResp,
+    SseSubscribe,
+    SseEvent,
+}
+
+#[derive(Clone, Copy)]
+pub struct ZTermTopicRouteRow {
+    pub topic: &'static str,
+    pub guard: &'static str,
+    pub handler: ZTermTopicHandler,
+    pub action: ZTermTopicAction,
+}
+
+pub const fn zterm_topic(
+    topic: &'static str,
+    guard: &'static str,
+    action: ZTermTopicAction,
+) -> ZTermTopicRouteRow {
+    ZTermTopicRouteRow {
+        topic,
+        guard,
+        handler: ZTermTopicHandler::Notification,
+        action,
+    }
+}
+
+pub const fn zterm_receipt_topic(
+    topic: &'static str,
+    guard: &'static str,
+    action: ZTermTopicAction,
+) -> ZTermTopicRouteRow {
+    ZTermTopicRouteRow {
+        topic,
+        guard,
+        handler: ZTermTopicHandler::Receipt,
+        action,
+    }
+}
+
+// @table:routes protocol=zterm_envelope module=zterm_bridge_op
+pub static ZTERM_TOPIC_ROUTE_TABLE: &[ZTermTopicRouteRow] = &[
+    zterm_topic(
+        crate::cluster_op::CLUSTER_PROTOCOL_VERSION,
+        "zterm_cluster_lease_fence",
+        ZTermTopicAction::ClusterEnvelope,
+    ),
+    zterm_receipt_topic(
+        crate::cluster_op::CLUSTER_TICKET_DISPATCH_PROTOCOL,
+        "zterm_cluster_lease_fence",
+        ZTermTopicAction::TicketDispatch,
+    ),
+    zterm_receipt_topic(
+        crate::cluster_op::CLUSTER_TICKET_REPORT_PROTOCOL,
+        "zterm_cluster_lease_fence",
+        ZTermTopicAction::TicketReport,
+    ),
+    zterm_topic("qqbot.send", "zterm_authenticated_peer", ZTermTopicAction::QqbotSend),
+    zterm_topic("qqbot.inbound", "zterm_authenticated_peer", ZTermTopicAction::QqbotInbound),
+    zterm_topic("provider.error", "zterm_authenticated_peer", ZTermTopicAction::ProviderError),
+    zterm_topic("workspace.sync", "zterm_authenticated_peer", ZTermTopicAction::WorkspaceSync),
+    zterm_receipt_topic("ticket.create", "zterm_project_scope_gate", ZTermTopicAction::TicketCreate),
+    zterm_receipt_topic("ticket.resolved", "zterm_origin_ticket_gate", ZTermTopicAction::TicketResolved),
+    zterm_receipt_topic("ticket.rejected", "zterm_origin_ticket_gate", ZTermTopicAction::TicketRejected),
+    zterm_topic("comm.send", "zterm_explicit_target_coercion", ZTermTopicAction::CommSend),
+    zterm_topic("remote.ask_ceo", "zterm_explicit_target_coercion", ZTermTopicAction::CommSend),
+    zterm_topic(ZTERM_HTTP_REQ_TOPIC, "zterm_local_bearer_tunnel", ZTermTopicAction::HttpTunnelReq),
+    zterm_topic(ZTERM_HTTP_RESP_TOPIC, "zterm_local_bearer_tunnel", ZTermTopicAction::HttpTunnelResp),
+    zterm_topic(ZTERM_SSE_SUB_TOPIC, "zterm_local_bearer_tunnel", ZTermTopicAction::SseSubscribe),
+    zterm_topic(ZTERM_SSE_EVENT_TOPIC, "zterm_local_bearer_tunnel", ZTermTopicAction::SseEvent),
+];
+
+pub fn lookup_zterm_topic_route(topic: &str) -> Option<&'static ZTermTopicRouteRow> {
+    appsdk_table_engine::find_rule(ZTERM_TOPIC_ROUTE_TABLE, |r| r.topic == topic)
+        .expect("ZTERM_TOPIC_ROUTE_TABLE must be conflict-free")
+}
+
+
+
+
+
+
+
+
+
+
+

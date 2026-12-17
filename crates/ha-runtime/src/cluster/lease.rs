@@ -184,21 +184,10 @@ impl KernelRuntime {
             .split_once('.')
             .map(|(a, b)| (a.trim(), Some(b.trim())))
             .unwrap_or((target_part, None));
-        let ws_lower = ws_or_proj.to_ascii_lowercase();
-        let target_key = if matches!(ws_lower.as_str(), "ceo" | "全局" | "总控") {
-            ha_types::DEFAULT_CEO_AGENT_KEY.to_string()
-        } else if let Some(peer) = cluster.peers.get(&node_id) {
-            if let Some(proj) = peer.projects.iter().find(|p| {
-                p.project_id.eq_ignore_ascii_case(ws_or_proj)
-                    || p.name.eq_ignore_ascii_case(ws_or_proj)
-            }) {
-                ha_types::agent_key_for_project(&proj.project_id, ha_types::ConsoleAgentRole::Explicit)
-            } else {
-                format!("workspace:{ws_or_proj}")
-            }
-        } else {
-            format!("workspace:{ws_or_proj}")
-        };
+        let target_key = ha_operators::cluster_op::classify_cluster_target_agent_key(
+            ws_or_proj,
+            cluster.peers.get(&node_id),
+        );
         Some((node_id, display_name, target_key))
     }
 

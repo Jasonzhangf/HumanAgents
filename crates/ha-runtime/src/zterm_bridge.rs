@@ -367,10 +367,7 @@ impl KernelRuntime {
         sender_dev: &str,
         body: &Value,
     ) -> Result<bool, KernelError> {
-        let Some(row) =
-            appsdk_table_engine::find_rule(ZTERM_TOPIC_ROUTE_TABLE, |r| r.topic == topic)
-                .expect("ZTERM_TOPIC_ROUTE_TABLE must be conflict-free")
-        else {
+        let Some(row) = ha_operators::zterm_bridge_op::lookup_zterm_topic_route(topic) else {
             return Ok(false);
         };
         if row.guard.is_empty() {
@@ -378,9 +375,52 @@ impl KernelRuntime {
                 "zterm topic `{topic}` missing guard"
             )));
         }
-        match row.handler {
-            ZTermTopicHandler::Notification(handler) => handler(self, sender_dev, body),
-            ZTermTopicHandler::Receipt(handler) => handler(self, sender_dev, body)?,
+        match row.action {
+            ha_operators::zterm_bridge_op::ZTermTopicAction::ClusterEnvelope => {
+                zterm_on_cluster_envelope(self, sender_dev, body);
+            }
+            ha_operators::zterm_bridge_op::ZTermTopicAction::TicketDispatch => {
+                zterm_on_ticket_dispatch(self, sender_dev, body)?;
+            }
+            ha_operators::zterm_bridge_op::ZTermTopicAction::TicketReport => {
+                zterm_on_ticket_report(self, sender_dev, body)?;
+            }
+            ha_operators::zterm_bridge_op::ZTermTopicAction::QqbotSend => {
+                zterm_on_qqbot_send(self, sender_dev, body);
+            }
+            ha_operators::zterm_bridge_op::ZTermTopicAction::QqbotInbound => {
+                zterm_on_qqbot_inbound(self, sender_dev, body);
+            }
+            ha_operators::zterm_bridge_op::ZTermTopicAction::ProviderError => {
+                zterm_on_provider_error(self, sender_dev, body);
+            }
+            ha_operators::zterm_bridge_op::ZTermTopicAction::WorkspaceSync => {
+                zterm_on_workspace_sync(self, sender_dev, body);
+            }
+            ha_operators::zterm_bridge_op::ZTermTopicAction::TicketCreate => {
+                zterm_on_ticket_create(self, sender_dev, body)?;
+            }
+            ha_operators::zterm_bridge_op::ZTermTopicAction::TicketResolved => {
+                zterm_on_ticket_resolved(self, sender_dev, body)?;
+            }
+            ha_operators::zterm_bridge_op::ZTermTopicAction::TicketRejected => {
+                zterm_on_ticket_rejected(self, sender_dev, body)?;
+            }
+            ha_operators::zterm_bridge_op::ZTermTopicAction::CommSend => {
+                zterm_on_comm_send(self, sender_dev, body);
+            }
+            ha_operators::zterm_bridge_op::ZTermTopicAction::HttpTunnelReq => {
+                zterm_on_http_tunnel_req(self, sender_dev, body);
+            }
+            ha_operators::zterm_bridge_op::ZTermTopicAction::HttpTunnelResp => {
+                zterm_on_http_tunnel_resp(self, sender_dev, body);
+            }
+            ha_operators::zterm_bridge_op::ZTermTopicAction::SseSubscribe => {
+                zterm_on_sse_subscribe(self, sender_dev, body);
+            }
+            ha_operators::zterm_bridge_op::ZTermTopicAction::SseEvent => {
+                zterm_on_sse_event(self, sender_dev, body);
+            }
         }
         Ok(true)
     }
@@ -613,32 +653,7 @@ impl KernelRuntime {
     }
 }
 
-pub struct ZTermTopicRouteRow {
-    pub topic: &'static str,
-    pub guard: &'static str,
-    pub handler: ZTermTopicHandler,
-}
-
-pub enum ZTermTopicHandler {
-    Notification(fn(&Arc<KernelRuntime>, &str, &Value)),
-    Receipt(fn(&Arc<KernelRuntime>, &str, &Value) -> Result<(), KernelError>),
-}
-
-const fn zterm_topic(
-    topic: &'static str,
-    guard: &'static str,
-    handler: fn(&Arc<KernelRuntime>, &str, &Value),
-) -> ZTermTopicRouteRow {
-    ZTermTopicRouteRow { topic, guard, handler: ZTermTopicHandler::Notification(handler) }
-}
-
-const fn zterm_receipt_topic(
-    topic: &'static str,
-    guard: &'static str,
-    handler: fn(&Arc<KernelRuntime>, &str, &Value) -> Result<(), KernelError>,
-) -> ZTermTopicRouteRow {
-    ZTermTopicRouteRow { topic, guard, handler: ZTermTopicHandler::Receipt(handler) }
-}
+// Removed local route table definitions; migrated to ha_operators::zterm_bridge_op
 
 fn zterm_str<'a>(body: &'a Value, key: &str) -> Option<&'a str> {
     body.get(key).and_then(Value::as_str)
@@ -854,29 +869,10 @@ fn zterm_on_sse_event(rt: &Arc<KernelRuntime>, _: &str, body: &Value) {
     }
 }
 
-// @table:routes protocol=zterm_envelope module=zterm_bridge
-pub static ZTERM_TOPIC_ROUTE_TABLE: &[ZTermTopicRouteRow] = &[
-    zterm_topic(ha_operators::cluster_op::CLUSTER_PROTOCOL_VERSION, "zterm_cluster_lease_fence", zterm_on_cluster_envelope),
-    zterm_receipt_topic(ha_operators::cluster_op::CLUSTER_TICKET_DISPATCH_PROTOCOL, "zterm_cluster_lease_fence", zterm_on_ticket_dispatch),
-    zterm_receipt_topic(ha_operators::cluster_op::CLUSTER_TICKET_REPORT_PROTOCOL, "zterm_cluster_lease_fence", zterm_on_ticket_report),
-    zterm_topic("qqbot.send", "zterm_authenticated_peer", zterm_on_qqbot_send),
-    zterm_topic("qqbot.inbound", "zterm_authenticated_peer", zterm_on_qqbot_inbound),
-    zterm_topic("provider.error", "zterm_authenticated_peer", zterm_on_provider_error),
-    zterm_topic("workspace.sync", "zterm_authenticated_peer", zterm_on_workspace_sync),
-    zterm_receipt_topic("ticket.create", "zterm_project_scope_gate", zterm_on_ticket_create),
-    zterm_receipt_topic("ticket.resolved", "zterm_origin_ticket_gate", zterm_on_ticket_resolved),
-    zterm_receipt_topic("ticket.rejected", "zterm_origin_ticket_gate", zterm_on_ticket_rejected),
-    zterm_topic("comm.send", "zterm_explicit_target_coercion", zterm_on_comm_send),
-    zterm_topic("remote.ask_ceo", "zterm_explicit_target_coercion", zterm_on_comm_send),
-    zterm_topic(ZTERM_HTTP_REQ_TOPIC, "zterm_local_bearer_tunnel", zterm_on_http_tunnel_req),
-    zterm_topic(ZTERM_HTTP_RESP_TOPIC, "zterm_local_bearer_tunnel", zterm_on_http_tunnel_resp),
-    zterm_topic(ZTERM_SSE_SUB_TOPIC, "zterm_local_bearer_tunnel", zterm_on_sse_subscribe),
-    zterm_topic(ZTERM_SSE_EVENT_TOPIC, "zterm_local_bearer_tunnel", zterm_on_sse_event),
-];
-
 #[cfg(test)]
 mod tests {
     use super::*;
+    use ha_operators::zterm_bridge_op::ZTERM_TOPIC_ROUTE_TABLE;
     use ha_config::{resolve_kernel_config, ConfigOverrides};
     use std::collections::BTreeSet;
 

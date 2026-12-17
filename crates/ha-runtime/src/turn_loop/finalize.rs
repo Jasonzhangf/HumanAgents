@@ -114,74 +114,12 @@ impl KernelRuntime {
             let ended_terminally = rebuilt.stage == Some(ha_types::TaskStage::Closed)
                 || status_row.ended_terminally_by_status;
             let is_shared_main = Self::is_shared_main_session_task(&rebuilt);
-            let retain_warm_main_ctx = {
-                #[derive(Clone, Copy)]
-                struct WarmRetentionRule {
-                    shared_main: bool,
-                    archived: bool,
-                    failed: bool,
-                    retain: bool,
-                }
-                const WARM_CONTEXT_RETENTION_TABLE: &[WarmRetentionRule] = &[
-                    WarmRetentionRule {
-                        shared_main: true,
-                        archived: false,
-                        failed: false,
-                        retain: true,
-                    },
-                    WarmRetentionRule {
-                        shared_main: true,
-                        archived: false,
-                        failed: true,
-                        retain: false,
-                    },
-                    WarmRetentionRule {
-                        shared_main: true,
-                        archived: true,
-                        failed: false,
-                        retain: false,
-                    },
-                    WarmRetentionRule {
-                        shared_main: true,
-                        archived: true,
-                        failed: true,
-                        retain: false,
-                    },
-                    WarmRetentionRule {
-                        shared_main: false,
-                        archived: false,
-                        failed: false,
-                        retain: false,
-                    },
-                    WarmRetentionRule {
-                        shared_main: false,
-                        archived: false,
-                        failed: true,
-                        retain: false,
-                    },
-                    WarmRetentionRule {
-                        shared_main: false,
-                        archived: true,
-                        failed: false,
-                        retain: false,
-                    },
-                    WarmRetentionRule {
-                        shared_main: false,
-                        archived: true,
-                        failed: true,
-                        retain: false,
-                    },
-                ];
-                let failed = rebuilt.status == ha_types::TaskStatus::Failed;
-                appsdk_table_engine::find_rule(WARM_CONTEXT_RETENTION_TABLE, |r| {
-                    r.shared_main == is_shared_main
-                        && r.archived == rebuilt.archived
-                        && r.failed == failed
-                })
-                .expect("WARM_CONTEXT_RETENTION_TABLE is mutually exclusive and total")
-                .map(|r| r.retain)
-                .expect("WARM_CONTEXT_RETENTION_TABLE covers all combinations")
-            };
+            let retain_warm_main_ctx =
+                ha_operators::subjects::s5_turn_settlement::should_retain_warm_context(
+                    is_shared_main,
+                    rebuilt.archived,
+                    rebuilt.status == ha_types::TaskStatus::Failed,
+                );
             // Result producers own the commit. Cleanup must never manufacture
             // a result for a wait, rollback, interrupted or already closed turn.
             let rebuilt_ckpt_count = rebuilt.checkpoints.len();

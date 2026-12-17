@@ -1,0 +1,148 @@
+//! Shared pure operators for CLI-backed execution backends (`agy`, `pi`).
+//! All discrete rule tables are evaluated via `ha_types::table_select` (`appsdk_table_engine`).
+
+use crate::retry_op::RetryError;
+use ha_types::table_select::{ordered, select};
+use ha_types::ConsoleAgentRole;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct CliSessionScopeRule {
+    pub is_design_agent: Option<bool>,
+    pub has_parent_task: Option<bool>,
+    pub has_subagent_role: Option<bool>,
+    pub is_user_facing_role: Option<bool>,
+    pub use_agent_scope: bool,
+}
+
+// @table:decisions object=CliSessionScopeRule module=cli_backend_op
+pub const CLI_SESSION_SCOPE_TABLE: &[CliSessionScopeRule] = &[
+    CliSessionScopeRule {
+        is_design_agent: Some(true),
+        has_parent_task: None,
+        has_subagent_role: None,
+        is_user_facing_role: None,
+        use_agent_scope: true,
+    },
+    CliSessionScopeRule {
+        is_design_agent: Some(false),
+        has_parent_task: Some(false),
+        has_subagent_role: Some(false),
+        is_user_facing_role: Some(true),
+        use_agent_scope: true,
+    },
+    CliSessionScopeRule {
+        is_design_agent: None,
+        has_parent_task: None,
+        has_subagent_role: None,
+        is_user_facing_role: None,
+        use_agent_scope: false,
+    },
+];
+
+pub fn should_use_agent_cli_session_scope(
+    is_design_agent: bool,
+    has_parent_task: bool,
+    has_subagent_role: bool,
+    role: ConsoleAgentRole,
+) -> bool {
+    let is_user_facing = matches!(role, ConsoleAgentRole::Ceo | ConsoleAgentRole::Explicit);
+    let m = |opt: Option<bool>, actual: bool| opt.is_none_or(|v| v == actual);
+    ordered(CLI_SESSION_SCOPE_TABLE, |r| {
+        m(r.is_design_agent, is_design_agent)
+            && m(r.has_parent_task, has_parent_task)
+            && m(r.has_subagent_role, has_subagent_role)
+            && m(r.is_user_facing_role, is_user_facing)
+    })
+    .expect("CLI session scope includes a catch-all row")
+    .use_agent_scope
+}
+
+pub fn parse_cli_endpoint_marker(scheme: &str, url: &str) -> Option<(String, Option<String>)> {
+    let prefix = format!("{scheme}://");
+    let rest = url.trim().strip_prefix(&prefix)?;
+    let (mode_raw, qs) = rest.split_once('?').unwrap_or((rest, ""));
+    let prompt_mode = if mode_raw.eq_ignore_ascii_case("native") {
+        "native".to_string()
+    } else {
+        "humanagent".to_string()
+    };
+    let effort = qs.split('&').find_map(|pair| {
+        let (k, v) = pair.split_once('=')?;
+        if k == "effort" && !v.trim().is_empty() {
+            Some(v.trim().to_string())
+        } else {
+            None
+        }
+    });
+    Some((prompt_mode, effort))
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct CliErrorMarkerRow {
+    pub pattern: &'static str,
+    pub case_insensitive_ascii: bool,
+}
+
+// @table:decisions object=CliErrorMarker module=cli_backend_op
+pub const SHARED_CLI_NON_RETRYABLE_ERROR_MARKER_TABLE: &[CliErrorMarkerRow] = &[
+    CliErrorMarkerRow {
+        pattern: "invalid_api_key",
+        case_insensitive_ascii: true,
+    },
+    CliErrorMarkerRow {
+        pattern: "unauthorized",
+        case_insensitive_ascii: true,
+    },
+    CliErrorMarkerRow {
+        pattern: "authentication failed",
+        case_insensitive_ascii: true,
+    },
+    CliErrorMarkerRow {
+        pattern: "status 401",
+        case_insensitive_ascii: true,
+    },
+    CliErrorMarkerRow {
+        pattern: "status 403",
+        case_insensitive_ascii: true,
+    },
+];
+
+pub fn classify_cli_error_message(
+    msg: &str,
+    aborted: bool,
+    backend_markers: &[CliErrorMarkerRow],
+    non_retryable_code: &str,
+    transient_code: &str,
+) -> RetryError {
+    const DISPOSITION_TABLE: &[(bool, bool, bool, bool)] = &[
+        (true, true, false, false),
+        (true, false, false, false),
+        (false, true, true, false),
+        (false, false, false, true),
+    ];
+    let lower = msg.to_ascii_lowercase();
+    let matches_row = |row: &CliErrorMarkerRow| {
+        if row.case_insensitive_ascii {
+            lower.contains(row.pattern)
+        } else {
+            msg.contains(row.pattern)
+        }
+    };
+    let has_marker = ordered(backend_markers, matches_row).is_some()
+        || ordered(SHARED_CLI_NON_RETRYABLE_ERROR_MARKER_TABLE, matches_row).is_some();
+    let &(_, _, use_non_retryable, retryable) =
+        select(DISPOSITION_TABLE, |r| r.0 == aborted && r.1 == has_marker)
+            .expect("one CLI error disposition per abort and marker state");
+    let code = if aborted {
+        "task.aborted"
+    } else if use_non_retryable {
+        non_retryable_code
+    } else {
+        transient_code
+    };
+    RetryError {
+        code: code.into(),
+        message: msg.into(),
+        retryable,
+    }
+}

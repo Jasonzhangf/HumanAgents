@@ -217,16 +217,11 @@ pub(crate) async fn invoke(
 }
 
 fn classify_responses_sse_frame(raw: &str) -> SseFrameSignal {
-    let Ok(event) = serde_json::from_str::<Value>(raw) else {
-        return SseFrameSignal::None;
-    };
-    if raw_responses_event_is_heartbeat(&event) {
-        SseFrameSignal::Heartbeat
-    } else if raw_responses_event_is_first_response(&event) {
-        SseFrameSignal::FirstResponse
-    } else {
-        SseFrameSignal::None
-    }
+    crate::codec_transport::classify_json_sse_frame(
+        raw,
+        raw_responses_event_is_heartbeat,
+        raw_responses_event_is_first_response,
+    )
 }
 
 fn raw_responses_event_is_heartbeat(event: &Value) -> bool {

@@ -199,13 +199,12 @@ impl KernelRuntime {
             let mut sessions = self.browser_bridge.sessions.lock().unwrap_or_else(|e| e.into_inner());
             let was_new = !sessions.contains_key(&req.session_id);
             let rec = sessions.entry(req.session_id.clone()).or_insert_with(|| {
-                let backend = if valid_cdp_port.is_some() {
-                    "chrome-cdp".to_string()
-                } else if ego_browser_available() {
-                    "ego-browser".to_string()
-                } else {
-                    "chrome-cdp".to_string()
-                };
+                let backend = ha_operators::browser_bridge_op::select_browser_backend(
+                    valid_cdp_port.is_some(),
+                    ego_browser_available(),
+                )
+                .as_str()
+                .to_string();
                 BrowserSessionRecord {
                     session_id: req.session_id.clone(),
                     space_name: req
@@ -225,12 +224,17 @@ impl KernelRuntime {
             });
             if let Some(port) = valid_cdp_port {
                 rec.cdp_port = Some(port);
-                rec.backend = "chrome-cdp".to_string();
+                rec.backend = ha_operators::browser_bridge_op::BrowserBackendKind::ChromeCdp
+                    .as_str()
+                    .to_string();
             } else if rec.cdp_port == Some(0) {
                 rec.cdp_port = None;
-                if ego_browser_available() {
-                    rec.backend = "ego-browser".to_string();
-                }
+                rec.backend = ha_operators::browser_bridge_op::select_browser_backend(
+                    false,
+                    ego_browser_available(),
+                )
+                .as_str()
+                .to_string();
             }
             if req.requester_device_id.is_some() {
                 rec.requester_device_id = req.requester_device_id.clone();
@@ -396,17 +400,20 @@ impl KernelRuntime {
         };
 
         // Execute atomic browser operation
-        let exec_res = if backend == "ego-browser" {
-            run_ego_browser_op(&space_name, &req, shot_path.as_deref()).await
-        } else {
-            run_chrome_cdp_op(
-                &self.client,
-                cdp_port,
-                cdp_target_id.as_deref(),
-                &req,
-                shot_path.as_deref(),
-            )
-            .await
+        let exec_res = match ha_operators::browser_bridge_op::BrowserBackendKind::from_backend_str(&backend) {
+            ha_operators::browser_bridge_op::BrowserBackendKind::EgoBrowser => {
+                run_ego_browser_op(&space_name, &req, shot_path.as_deref()).await
+            }
+            ha_operators::browser_bridge_op::BrowserBackendKind::ChromeCdp => {
+                run_chrome_cdp_op(
+                    &self.client,
+                    cdp_port,
+                    cdp_target_id.as_deref(),
+                    &req,
+                    shot_path.as_deref(),
+                )
+                .await
+            }
         };
 
         // Re-check streamTargetId after Open in case browser window just appeared

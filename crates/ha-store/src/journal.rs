@@ -7,7 +7,6 @@ use std::fs::{self, OpenOptions};
 use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
-use uuid::Uuid;
 
 const MAX_SEQ_CACHE_ENTRIES: usize = 4096;
 
@@ -400,25 +399,12 @@ impl JsonlStore {
         let lock = self.lock_for_path(file_path);
         let _guard = lock.lock().unwrap_or_else(|e| e.into_inner());
         let kept = transform(self.replay(file_path));
-        if let Some(parent) = file_path.parent() {
-            fs::create_dir_all(parent)?;
-        }
         let mut buf = String::new();
         for e in &kept {
             buf.push_str(&serde_json::to_string(e)?);
             buf.push('\n');
         }
-        let tmp = file_path.with_extension(format!("tmp-{}", Uuid::new_v4().simple()));
-        let mut f = fs::File::create(&tmp)?;
-        if let Err(e) = f.write_all(buf.as_bytes()).and_then(|_| f.sync_data()) {
-            let _ = fs::remove_file(&tmp);
-            return Err(e.into());
-        }
-        drop(f);
-        if let Err(e) = fs::rename(&tmp, file_path) {
-            let _ = fs::remove_file(&tmp);
-            return Err(e.into());
-        }
+        ha_types::atomic_write_bytes(file_path, buf.as_bytes())?;
         let max_seq = kept.iter().map(|e| e.seq).max().unwrap_or(0);
         self.insert_seq_cache(file_path, max_seq);
         self.snapshot_cache.lock().unwrap_or_else(|e| e.into_inner()).remove(file_path);

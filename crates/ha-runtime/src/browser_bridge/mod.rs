@@ -89,23 +89,7 @@ fn pick_browser_stream_target(
     targets: &[ha_operators::browser_bridge_op::RemoteWindowTargetSummary],
     preferred_backend: &str,
 ) -> Option<String> {
-    // 1. Prefer targets with explicit browserMeta matching backend hint
-    for t in targets {
-        if let Some(ref meta) = t.browser_meta {
-            let lower = meta.app_bundle_id.to_ascii_lowercase();
-            if preferred_backend == "ego-browser" && lower.contains("ego") {
-                return Some(t.stream_target_id.clone());
-            }
-            if preferred_backend == "chrome-cdp" && (lower.contains("chrome") || lower.contains("chromium")) {
-                return Some(t.stream_target_id.clone());
-            }
-        }
-    }
-    // 2. Fallback to any known browser window with browserMeta
-    targets
-        .iter()
-        .find(|t| t.browser_meta.is_some())
-        .map(|t| t.stream_target_id.clone())
+    ha_operators::browser_bridge_op::pick_browser_stream_target(targets, preferred_backend)
 }
 
 fn build_ego_script(space_name: &str, req: &BrowserOpRequest, screenshot_path: Option<&str>) -> String {

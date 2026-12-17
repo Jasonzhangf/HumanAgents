@@ -31,16 +31,11 @@ pub(crate) async fn openai_chat_codec_op(
 }
 
 fn classify_openai_chat_sse_frame(raw: &str) -> SseFrameSignal {
-    let Ok(evt) = serde_json::from_str::<Value>(raw) else {
-        return SseFrameSignal::None;
-    };
-    if raw_openai_chat_event_is_heartbeat(&evt) {
-        SseFrameSignal::Heartbeat
-    } else if raw_openai_chat_event_is_first_response(&evt) {
-        SseFrameSignal::FirstResponse
-    } else {
-        SseFrameSignal::None
-    }
+    crate::codec_transport::classify_json_sse_frame(
+        raw,
+        raw_openai_chat_event_is_heartbeat,
+        raw_openai_chat_event_is_first_response,
+    )
 }
 
 fn raw_openai_chat_event_is_heartbeat(event: &Value) -> bool {

@@ -97,13 +97,7 @@ pub fn is_round_unanimously_approved(
 }
 
 fn truncate_chars(s: &str, max_chars: usize) -> String {
-    let trimmed = s.trim();
-    if trimmed.chars().count() <= max_chars {
-        trimmed.to_string()
-    } else {
-        let head: String = trimmed.chars().take(max_chars).collect();
-        format!("{head}…")
-    }
+    crate::projection_op::truncate_chars_with_suffix(s.trim(), max_chars, "…")
 }
 
 /// Builds the static, KV-cache-friendly prefix shared across all rounds of a Design session.

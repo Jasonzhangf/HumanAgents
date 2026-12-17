@@ -358,6 +358,81 @@ pub fn build_patrol_execution_directive_with_playbook(
     )
 }
 
+#[derive(Clone, Copy)]
+struct PatrolNoChangePhraseRule {
+    phrase: &'static str,
+}
+
+// @table:decisions object=PatrolDeltaNoise module=patrol_op
+const PATROL_NO_CHANGE_PHRASES_TABLE: &[PatrolNoChangePhraseRule] = &[
+    PatrolNoChangePhraseRule { phrase: "无变化" },
+    PatrolNoChangePhraseRule { phrase: "无变更" },
+    PatrolNoChangePhraseRule { phrase: "暂无变化" },
+    PatrolNoChangePhraseRule { phrase: "暂无变更" },
+    PatrolNoChangePhraseRule { phrase: "no_change" },
+    PatrolNoChangePhraseRule { phrase: "no change" },
+    PatrolNoChangePhraseRule { phrase: "unchanged" },
+    PatrolNoChangePhraseRule { phrase: "none" },
+    PatrolNoChangePhraseRule { phrase: "-" },
+];
+
+pub fn is_meaningful_delta_text(raw: &str) -> bool {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return false;
+    }
+    let lower = trimmed.to_ascii_lowercase();
+    appsdk_table_engine::find_rule(PATROL_NO_CHANGE_PHRASES_TABLE, |r| {
+        r.phrase == lower.as_str()
+    })
+    .expect("PATROL_NO_CHANGE_PHRASES_TABLE unique")
+    .is_none()
+}
+
+#[derive(Clone, Copy)]
+struct PatrolStaleTimeoutPolicyRule {
+    kind: PatrolScheduleKind,
+    min_secs: i64,
+    max_secs: i64,
+    default_interval_minutes: u64,
+    use_interval: bool,
+}
+
+// @table:decisions object=PatrolStaleTimeoutPolicy module=patrol_op
+const PATROL_STALE_TIMEOUT_POLICY_TABLE: &[PatrolStaleTimeoutPolicyRule] = &[
+    PatrolStaleTimeoutPolicyRule {
+        kind: PatrolScheduleKind::Interval,
+        min_secs: 300,
+        max_secs: 1_800,
+        default_interval_minutes: 30,
+        use_interval: true,
+    },
+    PatrolStaleTimeoutPolicyRule {
+        kind: PatrolScheduleKind::Daily,
+        min_secs: 1_800,
+        max_secs: 1_800,
+        default_interval_minutes: 0,
+        use_interval: false,
+    },
+];
+
+pub fn stale_run_timeout_secs_for_schedule(schedule: &PatrolSchedule) -> i64 {
+    let rule = appsdk_table_engine::find_rule(PATROL_STALE_TIMEOUT_POLICY_TABLE, |r| {
+        r.kind == schedule.kind
+    })
+    .expect("PATROL_STALE_TIMEOUT_POLICY_TABLE unique")
+    .expect("PATROL_STALE_TIMEOUT_POLICY_TABLE total");
+    if rule.use_interval {
+        let interval_secs = (schedule
+            .interval_minutes
+            .unwrap_or(rule.default_interval_minutes) as i64)
+            .saturating_mul(60);
+        interval_secs.clamp(rule.min_secs, rule.max_secs)
+    } else {
+        rule.max_secs
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

@@ -66,12 +66,11 @@ pub const STATUS_GROUP_MATCH_TABLE: &[StatusGroupMatchRow] = &[
     StatusGroupMatchRow { group: "completed", lane: BoardLane::Archived, matches: false },
 ];
 
-/// Single authoritative table-driven status-group filter for tasks.
-pub fn task_matches_status_group(snap: &TaskSnapshot, group: Option<&str>) -> bool {
+/// Single authoritative table-driven status-group filter for a pre-classified `BoardLane`.
+pub fn lane_matches_status_group(lane: BoardLane, group: Option<&str>) -> bool {
     let Some(g) = group.map(|s| s.trim().to_ascii_lowercase()) else {
         return true;
     };
-    let lane = classify_board_lane(snap);
     match appsdk_table_engine::find_rule(STATUS_GROUP_MATCH_TABLE, |r| {
         r.group == g.as_str() && r.lane == lane
     })
@@ -80,6 +79,11 @@ pub fn task_matches_status_group(snap: &TaskSnapshot, group: Option<&str>) -> bo
         Some(row) => row.matches,
         None => true,
     }
+}
+
+/// Single authoritative table-driven status-group filter for tasks.
+pub fn task_matches_status_group(snap: &TaskSnapshot, group: Option<&str>) -> bool {
+    lane_matches_status_group(classify_board_lane(snap), group)
 }
 
 #[cfg(test)]

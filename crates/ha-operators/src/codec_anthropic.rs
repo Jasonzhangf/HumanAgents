@@ -32,16 +32,11 @@ pub(crate) async fn anthropic_codec_op(
 }
 
 fn classify_anthropic_sse_frame(raw: &str) -> SseFrameSignal {
-    let Ok(evt) = serde_json::from_str::<Value>(raw) else {
-        return SseFrameSignal::None;
-    };
-    if evt.get("type").and_then(Value::as_str) == Some("ping") {
-        SseFrameSignal::Heartbeat
-    } else if raw_anthropic_event_is_first_response(&evt) {
-        SseFrameSignal::FirstResponse
-    } else {
-        SseFrameSignal::None
-    }
+    crate::codec_transport::classify_json_sse_frame(
+        raw,
+        |evt| evt.get("type").and_then(Value::as_str) == Some("ping"),
+        raw_anthropic_event_is_first_response,
+    )
 }
 
 fn raw_anthropic_event_is_first_response(event: &Value) -> bool {

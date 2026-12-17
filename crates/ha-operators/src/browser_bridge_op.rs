@@ -806,3 +806,143 @@ mod tests {
         server.await.unwrap();
     }
 }
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum BrowserBackendKind {
+    EgoBrowser,
+    ChromeCdp,
+}
+
+impl BrowserBackendKind {
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::EgoBrowser => "ego-browser",
+            Self::ChromeCdp => "chrome-cdp",
+        }
+    }
+
+    pub fn from_backend_str(raw: &str) -> Self {
+        if raw == "ego-browser" {
+            Self::EgoBrowser
+        } else {
+            Self::ChromeCdp
+        }
+    }
+}
+
+#[derive(Clone, Copy)]
+struct BrowserBackendSelectionRule {
+    has_valid_cdp_port: Option<bool>,
+    ego_available: Option<bool>,
+    backend: BrowserBackendKind,
+}
+
+// @table:decisions object=BrowserBackendSelection module=browser_bridge_op
+const BROWSER_BACKEND_SELECTION_TABLE: &[BrowserBackendSelectionRule] = &[
+    BrowserBackendSelectionRule {
+        has_valid_cdp_port: Some(true),
+        ego_available: None,
+        backend: BrowserBackendKind::ChromeCdp,
+    },
+    BrowserBackendSelectionRule {
+        has_valid_cdp_port: Some(false),
+        ego_available: Some(true),
+        backend: BrowserBackendKind::EgoBrowser,
+    },
+    BrowserBackendSelectionRule {
+        has_valid_cdp_port: Some(false),
+        ego_available: Some(false),
+        backend: BrowserBackendKind::ChromeCdp,
+    },
+];
+
+pub fn select_browser_backend(has_valid_cdp_port: bool, ego_available: bool) -> BrowserBackendKind {
+    let opt_eq = |rule_val: Option<bool>, fact_val: bool| rule_val.is_none_or(|v| v == fact_val);
+    let rule = appsdk_table_engine::find_rule(BROWSER_BACKEND_SELECTION_TABLE, |r| {
+        opt_eq(r.has_valid_cdp_port, has_valid_cdp_port) && opt_eq(r.ego_available, ego_available)
+    })
+    .expect("BROWSER_BACKEND_SELECTION_TABLE unique")
+    .expect("BROWSER_BACKEND_SELECTION_TABLE total");
+    rule.backend
+}
+
+#[derive(Clone, Copy)]
+struct BrowserStreamTargetMatchRule {
+    preferred_backend: BrowserBackendKind,
+    app_bundle_contains_ego: Option<bool>,
+    app_bundle_contains_chrome: Option<bool>,
+}
+
+// @table:decisions object=BrowserStreamTarget module=browser_bridge_op
+const BROWSER_STREAM_TARGET_MATCH_TABLE: &[BrowserStreamTargetMatchRule] = &[
+    BrowserStreamTargetMatchRule {
+        preferred_backend: BrowserBackendKind::EgoBrowser,
+        app_bundle_contains_ego: Some(true),
+        app_bundle_contains_chrome: None,
+    },
+    BrowserStreamTargetMatchRule {
+        preferred_backend: BrowserBackendKind::ChromeCdp,
+        app_bundle_contains_ego: None,
+        app_bundle_contains_chrome: Some(true),
+    },
+];
+
+pub fn pick_browser_stream_target(
+    targets: &[RemoteWindowTargetSummary],
+    preferred_backend: &str,
+) -> Option<String> {
+    let preferred = BrowserBackendKind::from_backend_str(preferred_backend);
+    let opt_eq = |rule_val: Option<bool>, fact_val: bool| rule_val.is_none_or(|v| v == fact_val);
+    // 1. Prefer targets with explicit browserMeta matching backend hint
+    for t in targets {
+        if let Some(ref meta) = t.browser_meta {
+            let lower = meta.app_bundle_id.to_ascii_lowercase();
+            let is_ego = lower.contains("ego");
+            let is_chrome = lower.contains("chrome") || lower.contains("chromium");
+            let matched = appsdk_table_engine::find_rule(BROWSER_STREAM_TARGET_MATCH_TABLE, |r| {
+                r.preferred_backend == preferred
+                    && opt_eq(r.app_bundle_contains_ego, is_ego)
+                    && opt_eq(r.app_bundle_contains_chrome, is_chrome)
+            })
+            .expect("BROWSER_STREAM_TARGET_MATCH_TABLE unique")
+            .is_some();
+            if matched {
+                return Some(t.stream_target_id.clone());
+            }
+        }
+    }
+    // 2. Fallback to any known browser window with browserMeta
+    targets
+        .iter()
+        .find(|t| t.browser_meta.is_some())
+        .map(|t| t.stream_target_id.clone())
+}
+
+#[derive(Clone, Copy)]
+struct BrowserControlModeReasonRule {
+    mode: BrowserControlMode,
+    reason: &'static str,
+}
+
+// @table:decisions object=BrowserControlModeReason module=browser_bridge_op
+const BROWSER_CONTROL_MODE_REASON_TABLE: &[BrowserControlModeReasonRule] = &[
+    BrowserControlModeReasonRule {
+        mode: BrowserControlMode::HumanControl,
+        reason: "人工接管中",
+    },
+    BrowserControlModeReasonRule {
+        mode: BrowserControlMode::AgentActive,
+        reason: "Agent 已恢复控制",
+    },
+    BrowserControlModeReasonRule {
+        mode: BrowserControlMode::TakeoverPending,
+        reason: "等待当前操作完成",
+    },
+];
+
+pub fn browser_control_mode_reason(mode: BrowserControlMode) -> Option<&'static str> {
+    appsdk_table_engine::find_rule(BROWSER_CONTROL_MODE_REASON_TABLE, |r| r.mode == mode)
+        .expect("BROWSER_CONTROL_MODE_REASON_TABLE unique")
+        .map(|r| r.reason)
+}
+

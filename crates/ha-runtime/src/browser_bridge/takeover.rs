@@ -351,11 +351,7 @@ impl KernelRuntime {
                 session_snap.stream_target_id.as_deref(),
                 &session_snap.arbitrator.lease_id,
                 action,
-                match mode {
-                    BrowserControlMode::HumanControl => Some("人工接管中"),
-                    BrowserControlMode::AgentActive => Some("Agent 已恢复控制"),
-                    BrowserControlMode::TakeoverPending => Some("等待当前操作完成"),
-                },
+                ha_operators::browser_bridge_op::browser_control_mode_reason(mode),
             )
             .await
             .unwrap_or(session_snap.arbitrator.lease_revision);

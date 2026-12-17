@@ -13,33 +13,6 @@ mod transitions;
 pub use create::CreateTrustLevel;
 pub(crate) use create::{SessionDeliveryRequest, SessionDeliveryWakeMode};
 
-#[derive(Clone, Copy)]
-enum QueueCandidateChoice {
-    TakeCandidate,
-    KeepEarlier,
-}
-
-#[derive(Clone, Copy)]
-struct QueueCandidateComparisonRule {
-    ordering: std::cmp::Ordering,
-    choice: QueueCandidateChoice,
-}
-
-const QUEUE_CANDIDATE_COMPARISON_TABLE: &[QueueCandidateComparisonRule] = &[
-    QueueCandidateComparisonRule {
-        ordering: std::cmp::Ordering::Greater,
-        choice: QueueCandidateChoice::TakeCandidate,
-    },
-    QueueCandidateComparisonRule {
-        ordering: std::cmp::Ordering::Equal,
-        choice: QueueCandidateChoice::KeepEarlier,
-    },
-    QueueCandidateComparisonRule {
-        ordering: std::cmp::Ordering::Less,
-        choice: QueueCandidateChoice::KeepEarlier,
-    },
-];
-
 pub(crate) struct ActiveTaskGuard {
     rt: Arc<KernelRuntime>,
     task_id: String,
@@ -453,11 +426,14 @@ impl KernelRuntime {
                         );
                         let is_control_plane = eff_policy.is_control_plane_slot;
                         let is_direct_user_input = snap.last_input_is_human_origin;
-                        // Startup crash-storm gate pauses recovered background tasks, NEVER live
-                        // human-origin Explicit/CEO foreground conversations (`P0_USER_FOREGROUND`).
-                        let is_paused = (startup_gate_paused
-                            && !(is_control_plane && is_direct_user_input))
-                            || Self::is_task_inference_paused_in_state(&st, snap);
+                        let is_paused = ha_operators::fsm::queue_admission_op::evaluate_queue_pause(
+                            ha_operators::fsm::queue_admission_op::QueuePauseFacts {
+                                task_inference_paused: Self::is_task_inference_paused_in_state(&st, snap),
+                                startup_gate_paused,
+                                is_control_plane,
+                                is_direct_user_input,
+                            },
+                        );
                         let mut failed_deps: Vec<String> = Vec::new();
                         let mut has_dead_producer_dep = false;
                         let mut recovery_owner: Option<String> = None;
@@ -619,19 +595,9 @@ impl KernelRuntime {
                             .saturating_add(priority_rule.priority_bonus);
                         scored_candidates.push((idx, score));
                     }
-                    let best = scored_candidates.into_iter().reduce(|earlier, candidate| {
-                        let ordering = candidate.1.cmp(&earlier.1);
-                        let rule = appsdk_table_engine::find_rule(
-                            QUEUE_CANDIDATE_COMPARISON_TABLE,
-                            |rule| rule.ordering == ordering,
-                        )
-                        .expect("queue candidate comparison table must have unique rows")
-                        .expect("queue candidate comparison table must cover every ordering");
-                        match rule.choice {
-                            QueueCandidateChoice::TakeCandidate => candidate,
-                            QueueCandidateChoice::KeepEarlier => earlier,
-                        }
-                    });
+                    let best = scored_candidates
+                        .into_iter()
+                        .reduce(ha_operators::fsm::queue_admission_op::choose_queue_candidate);
                     let mut preempt_txs = Vec::new();
                     for bid in preempt_bg_ids {
                         st.pending_requeue.insert(bid.clone());
@@ -659,23 +625,12 @@ impl KernelRuntime {
             for (blocked_tid, failed_deps, has_dead_producer_dep, recovery_owner) in failed_dep_blocks {
                 // Passive Framework Invariant: an upstream dependency failure (or terminal upstream
                 // with no future producer) is a real failure, NOT a synthetic human approval.
-                let (code, reason) = if has_dead_producer_dep {
-                    (
-                        "upstream_dependency_unrecoverable_no_producer",
-                        format!(
-                            "上游依赖任务已终结且无后续事实生产者（{}），下游任务无法继续等待并显式失败；恢复责任人：{recovery_owner}",
-                            failed_deps.join(", ")
-                        ),
-                    )
-                } else {
-                    (
-                        "upstream_dependency_failed",
-                        format!(
-                            "上游依赖任务已失败或停止（{}），下游任务无法继续执行并显式失败；恢复责任人：{recovery_owner}",
-                            failed_deps.join(", ")
-                        ),
-                    )
-                };
+                let (code, reason) =
+                    ha_operators::fsm::queue_admission_op::format_dependency_failure(
+                        has_dead_producer_dep,
+                        &failed_deps,
+                        &recovery_owner,
+                    );
                 let mut fm = BTreeMap::new();
                 fm.insert("code".into(), Value::String(code.into()));
                 fm.insert("message".into(), Value::String(reason.clone()));

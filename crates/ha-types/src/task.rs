@@ -144,6 +144,10 @@ impl TaskStatus {
             Self::Queued | Self::Running | Self::Waiting | Self::Blocked | Self::ReadyForReview
         )
     }
+
+    pub fn is_failed_or_stopped(self) -> bool {
+        matches!(self, Self::Failed | Self::Stopped)
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]

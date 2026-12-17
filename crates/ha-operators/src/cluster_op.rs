@@ -887,3 +887,88 @@ mod tests {
         assert_eq!(studio.pending_outbox.len(), 1);
     }
 }
+
+#[derive(Clone, Copy)]
+struct ClusterWorkspaceAliasRule {
+    alias: &'static str,
+}
+
+// @table:decisions object=ClusterWorkspaceAlias module=cluster_op
+const CLUSTER_WORKSPACE_ALIAS_TABLE: &[ClusterWorkspaceAliasRule] = &[
+    ClusterWorkspaceAliasRule { alias: "ceo" },
+    ClusterWorkspaceAliasRule { alias: "全局" },
+    ClusterWorkspaceAliasRule { alias: "总控" },
+];
+
+pub fn is_cluster_ceo_workspace_alias(alias: &str) -> bool {
+    let lower = alias.to_ascii_lowercase();
+    appsdk_table_engine::find_rule(CLUSTER_WORKSPACE_ALIAS_TABLE, |r| r.alias == lower.as_str())
+        .expect("CLUSTER_WORKSPACE_ALIAS_TABLE unique")
+        .is_some()
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum ClusterTargetKind {
+    GlobalCeo,
+    ProjectExplicit,
+    WorkspaceRef,
+}
+
+#[derive(Clone, Copy)]
+struct ClusterTargetKindRule {
+    is_ceo_alias: Option<bool>,
+    has_matched_project: Option<bool>,
+    kind: ClusterTargetKind,
+}
+
+// @table:decisions object=ClusterTargetAddressKind module=cluster_op
+const CLUSTER_TARGET_KIND_TABLE: &[ClusterTargetKindRule] = &[
+    ClusterTargetKindRule {
+        is_ceo_alias: Some(true),
+        has_matched_project: None,
+        kind: ClusterTargetKind::GlobalCeo,
+    },
+    ClusterTargetKindRule {
+        is_ceo_alias: Some(false),
+        has_matched_project: Some(true),
+        kind: ClusterTargetKind::ProjectExplicit,
+    },
+    ClusterTargetKindRule {
+        is_ceo_alias: Some(false),
+        has_matched_project: Some(false),
+        kind: ClusterTargetKind::WorkspaceRef,
+    },
+];
+
+pub fn classify_cluster_target_agent_key(
+    ws_or_proj: &str,
+    peer: Option<&ClusterPeerState>,
+) -> String {
+    let is_ceo_alias = is_cluster_ceo_workspace_alias(ws_or_proj);
+    let matched_project = if is_ceo_alias {
+        None
+    } else {
+        peer.and_then(|p| {
+            p.projects.iter().find(|proj| {
+                proj.project_id.eq_ignore_ascii_case(ws_or_proj)
+                    || proj.name.eq_ignore_ascii_case(ws_or_proj)
+            })
+        })
+    };
+    let opt_eq = |rule_val: Option<bool>, fact_val: bool| rule_val.is_none_or(|v| v == fact_val);
+    let rule = appsdk_table_engine::find_rule(CLUSTER_TARGET_KIND_TABLE, |r| {
+        opt_eq(r.is_ceo_alias, is_ceo_alias)
+            && opt_eq(r.has_matched_project, matched_project.is_some())
+    })
+    .expect("CLUSTER_TARGET_KIND_TABLE unique")
+    .expect("CLUSTER_TARGET_KIND_TABLE total");
+    match rule.kind {
+        ClusterTargetKind::GlobalCeo => ha_types::DEFAULT_CEO_AGENT_KEY.to_string(),
+        ClusterTargetKind::ProjectExplicit => ha_types::agent_key_for_project(
+            &matched_project.expect("matched project").project_id,
+            ha_types::ConsoleAgentRole::Explicit,
+        ),
+        ClusterTargetKind::WorkspaceRef => format!("workspace:{ws_or_proj}"),
+    }
+}
+

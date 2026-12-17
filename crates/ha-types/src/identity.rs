@@ -221,6 +221,26 @@ pub fn default_implicit_agent_for_project(project_id: &str) -> String {
     format!("{pid}:implicit")
 }
 
+/// Sanitizes an agent key into a safe single directory name segment for per-agent CLI state.
+pub fn sanitize_agent_dir_key(agent_key: &str) -> String {
+    let cleaned: String = agent_key
+        .trim()
+        .chars()
+        .map(|c| {
+            if c.is_ascii_alphanumeric() || matches!(c, '-' | '_' | '.') {
+                c
+            } else {
+                '_'
+            }
+        })
+        .collect();
+    if cleaned.is_empty() {
+        "default".to_string()
+    } else {
+        cleaned
+    }
+}
+
 pub fn display_name_for_agent_key(agent_key: &str) -> String {
     if agent_key.is_empty() {
         return "默认执行器".to_string();

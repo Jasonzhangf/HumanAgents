@@ -2,8 +2,12 @@
 //! Pure deterministic operators with zero filesystem or network side effects.
 
 use crate::provider_routing_op::normalize_thinking_effort;
+use crate::cli_backend_op::{
+    classify_cli_error_message, parse_cli_endpoint_marker, should_use_agent_cli_session_scope,
+    CliErrorMarkerRow,
+};
 use crate::retry_op::RetryError;
-use ha_types::table_select::{ordered, select};
+use ha_types::table_select::select;
 use ha_types::{ConsoleAgentRole, SubagentRole};
 use serde_json::Value;
 
@@ -124,56 +128,13 @@ pub fn encode_pi_kernel_tool_name(kernel_name: &str) -> String {
     out
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct PiSessionScopeRule {
-    pub is_design_agent: Option<bool>,
-    pub has_parent_task: Option<bool>,
-    pub has_subagent_role: Option<bool>,
-    pub is_user_facing_role: Option<bool>,
-    pub use_agent_scope: bool,
-}
-
-// @table:decisions object=PiSessionScopeRule module=pi_cli_op
-pub const PI_SESSION_SCOPE_TABLE: &[PiSessionScopeRule] = &[
-    PiSessionScopeRule {
-        is_design_agent: Some(true),
-        has_parent_task: None,
-        has_subagent_role: None,
-        is_user_facing_role: None,
-        use_agent_scope: true,
-    },
-    PiSessionScopeRule {
-        is_design_agent: Some(false),
-        has_parent_task: Some(false),
-        has_subagent_role: Some(false),
-        is_user_facing_role: Some(true),
-        use_agent_scope: true,
-    },
-    PiSessionScopeRule {
-        is_design_agent: None,
-        has_parent_task: None,
-        has_subagent_role: None,
-        is_user_facing_role: None,
-        use_agent_scope: false,
-    },
-];
-
 pub fn should_use_agent_pi_session_scope(
     is_design_agent: bool,
     has_parent_task: bool,
     has_subagent_role: bool,
     role: ConsoleAgentRole,
 ) -> bool {
-    let is_user_facing = matches!(role, ConsoleAgentRole::Ceo | ConsoleAgentRole::Explicit);
-    let m = |opt: Option<bool>, actual: bool| opt.is_none_or(|v| v == actual);
-    ordered(PI_SESSION_SCOPE_TABLE, |r| {
-        m(r.is_design_agent, is_design_agent)
-            && m(r.has_parent_task, has_parent_task)
-            && m(r.has_subagent_role, has_subagent_role)
-            && m(r.is_user_facing_role, is_user_facing)
-    })
-    .expect("PI session scope includes a catch-all row")
-    .use_agent_scope
+    should_use_agent_cli_session_scope(is_design_agent, has_parent_task, has_subagent_role, role)
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -289,22 +250,7 @@ pub fn build_pi_prompt_payload(
 }
 
 pub fn parse_pi_endpoint_marker(base_url: &str) -> Option<(String, Option<String>)> {
-    let rest = base_url.trim().strip_prefix("pi://")?;
-    let (mode_raw, qs) = rest.split_once('?').unwrap_or((rest, ""));
-    let prompt_mode = if mode_raw.eq_ignore_ascii_case("native") {
-        "native".to_string()
-    } else {
-        "humanagent".to_string()
-    };
-    let effort = qs.split('&').find_map(|pair| {
-        let (k, v) = pair.split_once('=')?;
-        if k == "effort" && !v.trim().is_empty() {
-            Some(v.trim().to_string())
-        } else {
-            None
-        }
-    });
-    Some((prompt_mode, effort))
+    parse_cli_endpoint_marker("pi", base_url)
 }
 
 fn push_model_and_thinking(args: &mut Vec<String>, model: &str, effort: Option<&str>) {
@@ -472,96 +418,54 @@ pub fn normalize_pi_usage(u: &Value) -> Option<PiStepUsage> {
     })
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct PiErrorMarkerRow {
-    pub pattern: &'static str,
-    pub case_insensitive_ascii: bool,
-}
-
 // @table:decisions object=PiErrorMarker module=pi_cli_op
-pub const PI_NON_RETRYABLE_ERROR_MARKER_TABLE: &[PiErrorMarkerRow] = &[
-    PiErrorMarkerRow {
+pub const PI_NON_RETRYABLE_ERROR_MARKER_TABLE: &[CliErrorMarkerRow] = &[
+    CliErrorMarkerRow {
         pattern: "未找到本机 pi CLI",
         case_insensitive_ascii: false,
     },
-    PiErrorMarkerRow {
+    CliErrorMarkerRow {
         pattern: "Pi 任务已被",
         case_insensitive_ascii: false,
     },
-    PiErrorMarkerRow {
+    CliErrorMarkerRow {
         pattern: "停止 Pi 失败",
         case_insensitive_ascii: false,
     },
-    PiErrorMarkerRow {
+    CliErrorMarkerRow {
         pattern: "Pi 输出流缺少 agent_settled 结束事件",
         case_insensitive_ascii: false,
     },
-    PiErrorMarkerRow {
+    CliErrorMarkerRow {
         pattern: "Pi 未返回有效正文结果",
         case_insensitive_ascii: false,
     },
-    PiErrorMarkerRow {
+    CliErrorMarkerRow {
         pattern: "model not found",
         case_insensitive_ascii: true,
     },
-    PiErrorMarkerRow {
+    CliErrorMarkerRow {
         pattern: "unknown option",
         case_insensitive_ascii: true,
     },
-    PiErrorMarkerRow {
-        pattern: "invalid_api_key",
-        case_insensitive_ascii: true,
-    },
-    PiErrorMarkerRow {
-        pattern: "unauthorized",
-        case_insensitive_ascii: true,
-    },
-    PiErrorMarkerRow {
-        pattern: "authentication failed",
-        case_insensitive_ascii: true,
-    },
-    PiErrorMarkerRow {
-        pattern: "status 401",
-        case_insensitive_ascii: true,
-    },
-    PiErrorMarkerRow {
-        pattern: "status 403",
-        case_insensitive_ascii: true,
-    },
-    PiErrorMarkerRow {
+    CliErrorMarkerRow {
         pattern: "no credentials",
         case_insensitive_ascii: true,
     },
-    PiErrorMarkerRow {
+    CliErrorMarkerRow {
         pattern: "context.budget",
         case_insensitive_ascii: true,
     },
 ];
 
 pub fn classify_pi_error_message(msg: &str, aborted: bool) -> RetryError {
-    const ERRORS: &[(bool, bool, &str, bool)] = &[
-        (true, true, "task.aborted", false),
-        (true, false, "task.aborted", false),
-        (false, true, "pi.non_retryable", false),
-        (false, false, "pi.transient", true),
-    ];
-    let lower = msg.to_ascii_lowercase();
-    let marker = ordered(PI_NON_RETRYABLE_ERROR_MARKER_TABLE, |row| {
-        if row.case_insensitive_ascii {
-            lower.contains(row.pattern)
-        } else {
-            msg.contains(row.pattern)
-        }
-    });
-    let (_, _, code, retryable) = *select(ERRORS, |r| {
-        r.0 == aborted && r.1 == marker.is_some()
-    })
-    .expect("one PI error disposition per abort and marker state");
-    RetryError {
-        code: code.into(),
-        message: msg.into(),
-        retryable,
-    }
+    classify_cli_error_message(
+        msg,
+        aborted,
+        PI_NON_RETRYABLE_ERROR_MARKER_TABLE,
+        "pi.non_retryable",
+        "pi.transient",
+    )
 }
 
 #[cfg(test)]

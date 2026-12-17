@@ -29,6 +29,7 @@ mod stream_parse;
 pub use cli_args::*;
 pub use stream_parse::*;
 
+/// The one cancellation reason. Classification and delivery both key off this text.
 const CANCELLED_REASON: &str = "AGY 任务已被用户取消";
 
 fn stop_failure_error(reason: &str, err: &std::io::Error) -> KernelError {

@@ -251,6 +251,128 @@ pub fn evaluate_boot_holder_recovery(facts: BootHolderRecoveryFacts) -> BootHold
         .expect("catch-all rule in BOOT_HOLDER_RECOVERY_TABLE")
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum WakeupHolderTargetKind {
+    KeepOriginal,
+    ProjectExplicit,
+    GlobalCeo,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct WakeupHolderRouteRule {
+    pub is_implicit_holder: Option<bool>,
+    pub has_non_global_project: Option<bool>,
+    pub target: WakeupHolderTargetKind,
+}
+
+// @table:decisions object=BootWakeHolder module=boot_fsm_op
+pub const WAKEUP_HOLDER_ROUTE_TABLE: &[WakeupHolderRouteRule] = &[
+    WakeupHolderRouteRule {
+        is_implicit_holder: Some(false),
+        has_non_global_project: None,
+        target: WakeupHolderTargetKind::KeepOriginal,
+    },
+    WakeupHolderRouteRule {
+        is_implicit_holder: Some(true),
+        has_non_global_project: Some(true),
+        target: WakeupHolderTargetKind::ProjectExplicit,
+    },
+    WakeupHolderRouteRule {
+        is_implicit_holder: Some(true),
+        has_non_global_project: Some(false),
+        target: WakeupHolderTargetKind::GlobalCeo,
+    },
+];
+
+/// Routes orphan ticket wakeups from `:implicit` strictly to the project's `:explicit`
+/// main session (or global CEO) so execution stays single-ticket, single-clean-context.
+pub fn resolve_wakeup_holder_route<'a>(
+    holder: &'a str,
+    project_id: Option<&str>,
+) -> std::borrow::Cow<'a, str> {
+    let is_implicit = ConsoleAgentRole::from_agent_key(holder) == ConsoleAgentRole::Implicit;
+    let pid = project_id
+        .map(str::trim)
+        .filter(|p| !p.is_empty())
+        .map(str::to_string)
+        .unwrap_or_else(|| ha_types::project_id_from_agent_key(holder).to_string());
+    let has_non_global_project = !pid.is_empty() && !is_global_project(&pid);
+    let m = |opt: Option<bool>, actual: bool| opt.is_none_or(|v| v == actual);
+    let rule = appsdk_table_engine::find_rule(WAKEUP_HOLDER_ROUTE_TABLE, |r| {
+        m(r.is_implicit_holder, is_implicit)
+            && m(r.has_non_global_project, has_non_global_project)
+    })
+    .expect("WAKEUP_HOLDER_ROUTE_TABLE must be mutually exclusive")
+    .expect("WAKEUP_HOLDER_ROUTE_TABLE must cover all combinations");
+    match rule.target {
+        WakeupHolderTargetKind::KeepOriginal => std::borrow::Cow::Borrowed(holder),
+        WakeupHolderTargetKind::ProjectExplicit => {
+            std::borrow::Cow::Owned(agent_key_for_project(&pid, ConsoleAgentRole::Explicit))
+        }
+        WakeupHolderTargetKind::GlobalCeo => std::borrow::Cow::Borrowed(DEFAULT_CEO_AGENT_KEY),
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum StartupStormGateDecision {
+    TriggerGatePause,
+    ProceedNormalBoot,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct StartupStormGateRule {
+    pub is_planned_restart: Option<bool>,
+    pub threshold_reached: Option<bool>,
+    pub has_boot_work: Option<bool>,
+    pub decision: StartupStormGateDecision,
+}
+
+// @table:decisions object=StartupStormGate module=boot_fsm_op
+pub const STARTUP_STORM_GATE_TABLE: &[StartupStormGateRule] = &[
+    StartupStormGateRule {
+        is_planned_restart: Some(true),
+        threshold_reached: None,
+        has_boot_work: None,
+        decision: StartupStormGateDecision::ProceedNormalBoot,
+    },
+    StartupStormGateRule {
+        is_planned_restart: Some(false),
+        threshold_reached: Some(true),
+        has_boot_work: Some(true),
+        decision: StartupStormGateDecision::TriggerGatePause,
+    },
+    StartupStormGateRule {
+        is_planned_restart: Some(false),
+        threshold_reached: Some(false),
+        has_boot_work: None,
+        decision: StartupStormGateDecision::ProceedNormalBoot,
+    },
+    StartupStormGateRule {
+        is_planned_restart: Some(false),
+        threshold_reached: Some(true),
+        has_boot_work: Some(false),
+        decision: StartupStormGateDecision::ProceedNormalBoot,
+    },
+];
+
+pub fn evaluate_startup_storm_gate(
+    is_planned_restart: bool,
+    recent_restarts: usize,
+    threshold: usize,
+    has_boot_work: bool,
+) -> StartupStormGateDecision {
+    let threshold_reached = recent_restarts >= threshold;
+    let m = |opt: Option<bool>, actual: bool| opt.is_none_or(|v| v == actual);
+    appsdk_table_engine::find_rule(STARTUP_STORM_GATE_TABLE, |r| {
+        m(r.is_planned_restart, is_planned_restart)
+            && m(r.threshold_reached, threshold_reached)
+            && m(r.has_boot_work, has_boot_work)
+    })
+    .expect("STARTUP_STORM_GATE_TABLE must be mutually exclusive")
+    .map(|r| r.decision)
+    .expect("STARTUP_STORM_GATE_TABLE must cover all combinations")
+}
+
 /// Computes the deterministic, idempotent SESE Boot Recovery Plan:
 /// - Phase 1 (`resume_tasks`): resumes tasks whose persisted pre-restart FSM state was
 ///   `TaskLifecycleState::Running` (and not paused, `MemoryAudit`, `DesignMember`, or idle shared

@@ -167,7 +167,7 @@ async fn fetch_remote_node_metrics(
         }
     }
     let tunnel_req = ZTermHttpTunnelRequest {
-        request_id: format!("hreq-{}", &uuid::Uuid::new_v4().simple().to_string()[..12]),
+        request_id: super::new_short_request_id("hreq"),
         method: "GET".into(),
         path: "/api/system/metrics".into(),
         query: None,

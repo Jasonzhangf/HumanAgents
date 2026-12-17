@@ -1,5 +1,9 @@
 //! AGY CLI subprocess policy tables.
 
+use crate::cli_backend_op::{
+    classify_cli_error_message, parse_cli_endpoint_marker, should_use_agent_cli_session_scope,
+    CliErrorMarkerRow,
+};
 use crate::retry_op::RetryError;
 use ha_types::table_select::{ordered, select};
 use ha_types::{ConsoleAgentRole, SubagentRole};
@@ -24,56 +28,13 @@ pub fn agy_model_has_embedded_effort(model: &str) -> bool {
     select(AGY_EMBEDDED_EFFORT_SUFFIX_TABLE, |suf| m.ends_with(suf)).is_some()
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct AgySessionScopeRule {
-    pub is_design_agent: Option<bool>,
-    pub has_parent_task: Option<bool>,
-    pub has_subagent_role: Option<bool>,
-    pub is_user_facing_role: Option<bool>,
-    pub use_agent_scope: bool,
-}
-
-// @table:decisions object=AgySessionScopeRule module=stream_fold_op
-pub const AGY_SESSION_SCOPE_TABLE: &[AgySessionScopeRule] = &[
-    AgySessionScopeRule {
-        is_design_agent: Some(true),
-        has_parent_task: None,
-        has_subagent_role: None,
-        is_user_facing_role: None,
-        use_agent_scope: true,
-    },
-    AgySessionScopeRule {
-        is_design_agent: Some(false),
-        has_parent_task: Some(false),
-        has_subagent_role: Some(false),
-        is_user_facing_role: Some(true),
-        use_agent_scope: true,
-    },
-    AgySessionScopeRule {
-        is_design_agent: None,
-        has_parent_task: None,
-        has_subagent_role: None,
-        is_user_facing_role: None,
-        use_agent_scope: false,
-    },
-];
-
 pub fn should_use_agent_agy_session_scope(
     is_design_agent: bool,
     has_parent_task: bool,
     has_subagent_role: bool,
     role: ConsoleAgentRole,
 ) -> bool {
-    let is_user_facing = matches!(role, ConsoleAgentRole::Ceo | ConsoleAgentRole::Explicit);
-    let m = |opt: Option<bool>, actual: bool| opt.map_or(true, |v| v == actual);
-    ordered(AGY_SESSION_SCOPE_TABLE, |r| {
-        m(r.is_design_agent, is_design_agent)
-            && m(r.has_parent_task, has_parent_task)
-            && m(r.has_subagent_role, has_subagent_role)
-            && m(r.is_user_facing_role, is_user_facing)
-    })
-    .expect("session scope includes a catch-all row")
-    .use_agent_scope
+    should_use_agent_cli_session_scope(is_design_agent, has_parent_task, has_subagent_role, role)
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -405,104 +366,60 @@ pub fn extract_agy_tool_step_event(su: &Value) -> Option<AgyToolStepEvent> {
     })
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct AgyErrorMarkerRow {
-    pub pattern: &'static str,
-    pub case_insensitive_ascii: bool,
-}
-
 // @table:decisions object=AgyErrorMarker module=stream_fold_op
-pub const AGY_NON_RETRYABLE_ERROR_MARKER_TABLE: &[AgyErrorMarkerRow] = &[
-    AgyErrorMarkerRow {
+pub const AGY_NON_RETRYABLE_ERROR_MARKER_TABLE: &[CliErrorMarkerRow] = &[
+    CliErrorMarkerRow {
         pattern: "未找到本机 agy CLI",
         case_insensitive_ascii: false,
     },
-    AgyErrorMarkerRow {
+    CliErrorMarkerRow {
         pattern: "AGY init.model 不一致",
         case_insensitive_ascii: false,
     },
-    AgyErrorMarkerRow {
+    CliErrorMarkerRow {
         pattern: "AGY 任务已被中止",
         case_insensitive_ascii: false,
     },
     // An AGY process that already wrote files but never proved its completion must not be
     // replayed: a second run would duplicate the tool effects instead of settling them.
-    AgyErrorMarkerRow {
+    CliErrorMarkerRow {
         pattern: "AGY 输出流缺少成功结束事件",
         case_insensitive_ascii: false,
     },
-    AgyErrorMarkerRow {
+    CliErrorMarkerRow {
         pattern: "AGY 未返回有效正文结果",
         case_insensitive_ascii: false,
     },
-    AgyErrorMarkerRow {
+    CliErrorMarkerRow {
         pattern: "停止 AGY 失败",
         case_insensitive_ascii: false,
     },
-    AgyErrorMarkerRow {
+    CliErrorMarkerRow {
         pattern: "invalid value",
         case_insensitive_ascii: true,
     },
-    AgyErrorMarkerRow {
+    CliErrorMarkerRow {
         pattern: "flag provided but not defined",
         case_insensitive_ascii: true,
     },
-    AgyErrorMarkerRow {
+    CliErrorMarkerRow {
         pattern: "unknown model",
         case_insensitive_ascii: true,
     },
-    AgyErrorMarkerRow {
-        pattern: "invalid_api_key",
-        case_insensitive_ascii: true,
-    },
-    AgyErrorMarkerRow {
-        pattern: "unauthorized",
-        case_insensitive_ascii: true,
-    },
-    AgyErrorMarkerRow {
-        pattern: "authentication failed",
-        case_insensitive_ascii: true,
-    },
-    AgyErrorMarkerRow {
+    CliErrorMarkerRow {
         pattern: "not logged in",
-        case_insensitive_ascii: true,
-    },
-    AgyErrorMarkerRow {
-        pattern: "status 401",
-        case_insensitive_ascii: true,
-    },
-    AgyErrorMarkerRow {
-        pattern: "status 403",
         case_insensitive_ascii: true,
     },
 ];
 
 pub fn classify_agy_error_message(msg: &str, aborted: bool) -> RetryError {
-    const ERRORS: &[(bool, bool, &str, Option<&str>, bool)] = &[
-        // A cancelled run keeps the backend's own detail: which stop failed and whether the
-        // observed file differences were registered. Only the code and the non-retryable
-        // property are fixed here.
-        (true, true, "task.aborted", None, false),
-        (true, false, "task.aborted", None, false),
-        (false, true, "agy.non_retryable", None, false),
-        (false, false, "agy.transient", None, true),
-    ];
-    let lower = msg.to_ascii_lowercase();
-    let marker = ordered(AGY_NON_RETRYABLE_ERROR_MARKER_TABLE, |row| {
-        if row.case_insensitive_ascii {
-            lower.contains(row.pattern)
-        } else {
-            msg.contains(row.pattern)
-        }
-    });
-    let (_, _, code, message, retryable) =
-        *select(ERRORS, |r| r.0 == aborted && r.1 == marker.is_some())
-            .expect("one AGY error disposition per abort and marker state");
-    RetryError {
-        code: code.into(),
-        message: message.unwrap_or(msg).into(),
-        retryable,
-    }
+    classify_cli_error_message(
+        msg,
+        aborted,
+        AGY_NON_RETRYABLE_ERROR_MARKER_TABLE,
+        "agy.non_retryable",
+        "agy.transient",
+    )
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -656,22 +573,7 @@ pub fn parse_agy_usage_output(raw: &str, model: Option<&str>) -> Value {
 }
 
 pub fn parse_agy_endpoint_marker(base_url: &str) -> Option<(String, Option<String>)> {
-    let rest = base_url.strip_prefix("agy://")?;
-    let (mode_raw, qs) = rest.split_once('?').unwrap_or((rest, ""));
-    let prompt_mode = if mode_raw.eq_ignore_ascii_case("native") {
-        "native".to_string()
-    } else {
-        "humanagent".to_string()
-    };
-    let effort = qs.split('&').find_map(|pair| {
-        let (k, v) = pair.split_once('=')?;
-        if k == "effort" && !v.trim().is_empty() {
-            Some(v.trim().to_string())
-        } else {
-            None
-        }
-    });
-    Some((prompt_mode, effort))
+    parse_cli_endpoint_marker("agy", base_url)
 }
 
 pub const MAX_DELEGATED_SELF_REPAIR_ATTEMPTS: u32 = 2;
@@ -764,6 +666,65 @@ pub fn evaluate_delegated_turn_return_recovery(
         .into_iter()
         .next()
         .expect("catch-all rule in DELEGATED_TURN_RETURN_RECOVERY_TABLE")
+}
+
+// @table:decisions object=DelegatedTurnReturnRecovery module=stream_fold_op
+pub const DELEGATED_CONTRACT_ERROR_MARKER_TABLE: &[&str] = &[
+    "HA-ERR-INPUT-002",
+    "独立 Review 契约拒绝",
+    "缺少执行权接收方",
+];
+
+pub fn is_delegated_contract_error(err: &str) -> bool {
+    ha_types::table_select::ordered(DELEGATED_CONTRACT_ERROR_MARKER_TABLE, |marker| {
+        err.contains(*marker)
+    })
+    .is_some()
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum DelegatedRepairPromptKind {
+    ReviewerContractSubmit,
+    GenericDelegatedReturn,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct DelegatedRepairPromptRule {
+    pub is_reviewer: bool,
+    pub kind: DelegatedRepairPromptKind,
+}
+
+// @table:decisions object=DelegatedTurnReturnRecovery module=stream_fold_op
+pub const DELEGATED_REPAIR_PROMPT_TABLE: &[DelegatedRepairPromptRule] = &[
+    DelegatedRepairPromptRule {
+        is_reviewer: true,
+        kind: DelegatedRepairPromptKind::ReviewerContractSubmit,
+    },
+    DelegatedRepairPromptRule {
+        is_reviewer: false,
+        kind: DelegatedRepairPromptKind::GenericDelegatedReturn,
+    },
+];
+
+pub fn build_delegated_repair_prompt(
+    subagent_role: Option<SubagentRole>,
+    next_attempt: u32,
+    err: &str,
+) -> String {
+    let is_reviewer = subagent_role == Some(SubagentRole::Reviewer);
+    let rule = appsdk_table_engine::find_rule(DELEGATED_REPAIR_PROMPT_TABLE, |r| {
+        r.is_reviewer == is_reviewer
+    })
+    .expect("DELEGATED_REPAIR_PROMPT_TABLE must be mutually exclusive")
+    .expect("DELEGATED_REPAIR_PROMPT_TABLE must cover all booleans");
+    match rule.kind {
+        DelegatedRepairPromptKind::ReviewerContractSubmit => format!(
+            "[契约补交续推 · 第 {next_attempt}/{MAX_DELEGATED_SELF_REPAIR_ATTEMPTS} 次 · 请直接提交结论]\n上一轮已完成审查推理，但未按契约提交导致交回被拒：{err}\n请直接基于当前上下文保留的既有审查结论完成提交，禁止从头重读源码：\n- 若你在只读 AGY 模式（无内核工具）：请在回答第一行非空文本精确输出 `HA_REVIEW_VERDICT: ok` 或 `HA_REVIEW_VERDICT: rejected`，随后附上完整 Markdown 审查正文。\n- 若你可调用工具：请先调用 `review.write_report(content=\"...\")` 写独立报告，再调用 `turn.end(outcome=\"succeeded\", verdict=\"ok|rejected\", reportPath=\"...\", summary=\"...\")`。"
+        ),
+        DelegatedRepairPromptKind::GenericDelegatedReturn => format!(
+            "[契约补交续推 · 第 {next_attempt}/{MAX_DELEGATED_SELF_REPAIR_ATTEMPTS} 次 · 请直接交回结果]\n上一轮产出尚未按执行权契约完成提交：{err}\n请直接基于已有成果完成合规收口/交回，不要重头重做。"
+        ),
+    }
 }
 
 #[cfg(test)]

@@ -2,29 +2,20 @@ use super::*;
 
 impl KernelRuntime {
     pub fn task_belongs_to_project(&self, task: &TaskSnapshot, project_id: &str) -> bool {
-        if let Some(pid) = task.project_id.as_deref() {
-            return pid == project_id;
-        }
         let prefix = format!("{project_id}:");
-        if task
-            .agent_key
-            .as_deref()
-            .map(|k| k.starts_with(&prefix))
-            .unwrap_or(false)
-            || task
-                .current_owner
-                .as_deref()
-                .map(|k| k.starts_with(&prefix))
-                .unwrap_or(false)
-        {
+        if Self::task_matches_project_in_state(task, Some(project_id), Some(prefix.as_str()), None) {
             return true;
         }
-        if let Some(proj_cwd) = self.find_project_cwd(project_id) {
-            if !proj_cwd.is_empty() && task.workspace_cwd.as_deref() == Some(proj_cwd.as_str()) {
-                return true;
-            }
+        if task.project_id.is_some() {
+            return false;
         }
-        false
+        let proj_cwd = self.find_project_cwd(project_id);
+        Self::task_matches_project_in_state(
+            task,
+            Some(project_id),
+            Some(prefix.as_str()),
+            proj_cwd.as_deref().filter(|c| !c.is_empty()),
+        )
     }
 
     pub fn list_tasks(&self, project_id: Option<&str>) -> Vec<ProjectedTask> {
@@ -51,19 +42,13 @@ impl KernelRuntime {
             .tasks
             .values()
             .filter(|t| !t.archived)
-            .filter(|t| match project_id {
-                None => true,
-                Some(pid) => {
-                    if let Some(tp) = t.project_id.as_deref() {
-                        tp == pid
-                    } else if let Some(ref pfx) = prefix {
-                        t.agent_key.as_deref().map(|k| k.starts_with(pfx)).unwrap_or(false)
-                            || t.current_owner.as_deref().map(|k| k.starts_with(pfx)).unwrap_or(false)
-                            || proj_cwd.map(|c| t.workspace_cwd.as_deref() == Some(c)).unwrap_or(false)
-                    } else {
-                        false
-                    }
-                }
+            .filter(|t| {
+                Self::task_matches_project_in_state(
+                    t,
+                    project_id,
+                    prefix.as_deref(),
+                    proj_cwd,
+                )
             })
             .collect();
         refs.sort_by(|a, b| b.updated_at.cmp(&a.updated_at).then_with(|| a.task_id.cmp(&b.task_id)));
@@ -128,18 +113,10 @@ impl KernelRuntime {
         eff: TaskStatus,
         group_lower: Option<&str>,
     ) -> bool {
-        use ha_operators::fsm::board_fsm_op::BoardLane;
-        match group_lower {
-            Some("active") => !matches!(
-                Self::effective_board_lane(snap, eff),
-                BoardLane::Completed | BoardLane::Archived
-            ),
-            Some("completed") => matches!(
-                Self::effective_board_lane(snap, eff),
-                BoardLane::Completed
-            ),
-            _ => true,
-        }
+        ha_operators::fsm::board_fsm_op::lane_matches_status_group(
+            Self::effective_board_lane(snap, eff),
+            group_lower,
+        )
     }
 
     /// O(1)-clone count of non-archived tasks (`GET /api/health`).

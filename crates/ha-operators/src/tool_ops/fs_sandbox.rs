@@ -599,7 +599,7 @@ fn normalize_lexical_path(path: &Path) -> PathBuf {
     out
 }
 
-pub(super) fn canonicalize_or_normalize(path: &Path) -> PathBuf {
+pub(crate) fn canonicalize_or_normalize(path: &Path) -> PathBuf {
     if let Ok(canon) = fs::canonicalize(path) {
         return canon;
     }

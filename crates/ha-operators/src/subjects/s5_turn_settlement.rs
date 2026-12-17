@@ -29,6 +29,75 @@ use pipeline_runtime::ontology::{Chip, CompositeChip, Effect, StaticChain};
 use serde_json::{json, Value};
 use std::collections::{BTreeMap, HashSet};
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct WarmContextRetentionRule {
+    pub shared_main: bool,
+    pub archived: bool,
+    pub failed: bool,
+    pub retain: bool,
+}
+
+// @table:decisions object=WarmContextRetention module=s5_turn_settlement
+pub const WARM_CONTEXT_RETENTION_TABLE: &[WarmContextRetentionRule] = &[
+    WarmContextRetentionRule {
+        shared_main: true,
+        archived: false,
+        failed: false,
+        retain: true,
+    },
+    WarmContextRetentionRule {
+        shared_main: true,
+        archived: false,
+        failed: true,
+        retain: false,
+    },
+    WarmContextRetentionRule {
+        shared_main: true,
+        archived: true,
+        failed: false,
+        retain: false,
+    },
+    WarmContextRetentionRule {
+        shared_main: true,
+        archived: true,
+        failed: true,
+        retain: false,
+    },
+    WarmContextRetentionRule {
+        shared_main: false,
+        archived: false,
+        failed: false,
+        retain: false,
+    },
+    WarmContextRetentionRule {
+        shared_main: false,
+        archived: false,
+        failed: true,
+        retain: false,
+    },
+    WarmContextRetentionRule {
+        shared_main: false,
+        archived: true,
+        failed: false,
+        retain: false,
+    },
+    WarmContextRetentionRule {
+        shared_main: false,
+        archived: true,
+        failed: true,
+        retain: false,
+    },
+];
+
+pub fn should_retain_warm_context(shared_main: bool, archived: bool, failed: bool) -> bool {
+    appsdk_table_engine::find_rule(WARM_CONTEXT_RETENTION_TABLE, |r| {
+        r.shared_main == shared_main && r.archived == archived && r.failed == failed
+    })
+    .expect("WARM_CONTEXT_RETENTION_TABLE is mutually exclusive and total")
+    .map(|r| r.retain)
+    .expect("WARM_CONTEXT_RETENTION_TABLE covers all combinations")
+}
+
 // ---------------------------------------------------------------------------
 // Pure review-gate & close-turn helpers
 // ---------------------------------------------------------------------------

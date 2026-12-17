@@ -40,25 +40,6 @@ pub(crate) fn ext_cli_session_policy(has_transient_prompt: bool) -> ExtCliSessio
     .1
 }
 
-pub(crate) fn sanitize_agent_dir_key(agent_key: &str) -> String {
-    let cleaned: String = agent_key
-        .trim()
-        .chars()
-        .map(|c| {
-            if c.is_ascii_alphanumeric() || matches!(c, '-' | '_' | '.') {
-                c
-            } else {
-                '_'
-            }
-        })
-        .collect();
-    if cleaned.is_empty() {
-        "default".to_string()
-    } else {
-        cleaned
-    }
-}
-
 pub(crate) fn scoped_ext_cli_path(
     data_root: &Path,
     scope: ExtCliSessionScope<'_>,
@@ -67,7 +48,7 @@ pub(crate) fn scoped_ext_cli_path(
     match scope {
         ExtCliSessionScope::Agent(agent_key) => data_root
             .join("agents")
-            .join(sanitize_agent_dir_key(agent_key))
+            .join(ha_types::sanitize_agent_dir_key(agent_key))
             .join(leaf_name),
         ExtCliSessionScope::Task(task_id) => data_root.join("tasks").join(task_id).join(leaf_name),
     }

@@ -18,6 +18,27 @@ pub(crate) enum SseFrameSignal {
     FirstResponse,
 }
 
+pub(crate) fn classify_json_sse_frame<FH, FF>(
+    raw: &str,
+    is_heartbeat: FH,
+    is_first_response: FF,
+) -> SseFrameSignal
+where
+    FH: FnOnce(&serde_json::Value) -> bool,
+    FF: FnOnce(&serde_json::Value) -> bool,
+{
+    let Ok(event) = serde_json::from_str::<serde_json::Value>(raw) else {
+        return SseFrameSignal::None;
+    };
+    if is_heartbeat(&event) {
+        SseFrameSignal::Heartbeat
+    } else if is_first_response(&event) {
+        SseFrameSignal::FirstResponse
+    } else {
+        SseFrameSignal::None
+    }
+}
+
 pub(crate) fn emit_encode_error(err: impl Display, mut on_event: impl FnMut(ModelEvent)) {
     on_event(ModelEvent::Error {
         code: "provider.encode".into(),
