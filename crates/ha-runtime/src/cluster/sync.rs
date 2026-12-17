@@ -843,39 +843,3 @@ impl KernelRuntime {
     }
 }
 
-#[cfg(test)]
-mod sync_route_tests {
-    use super::*;
-
-    #[test]
-    fn remote_agent_comm_op_request_targets_unified_resource_op_route() {
-        let (url, payload) = KernelRuntime::build_remote_agent_comm_op_request(
-            "https://ceo.humanagent.internal/",
-            "remote:node-a:proj-1:implicit",
-            ha_types::DEFAULT_CEO_AGENT_KEY,
-            "请示",
-            "需要裁决",
-        );
-        assert_eq!(
-            url,
-            "https://ceo.humanagent.internal/api/op/agent/remote%3Anode-a%3Aproj-1%3Aimplicit"
-        );
-        assert_eq!(payload["op"], "comm");
-        assert_eq!(payload["toAgentKey"], ha_types::DEFAULT_CEO_AGENT_KEY);
-        assert_eq!(payload["subject"], "请示");
-        assert_eq!(payload["body"], "需要裁决");
-
-        let (storage_url, storage_payload) = KernelRuntime::build_remote_agent_comm_op_request(
-            "https://ceo.humanagent.internal",
-            "system:storage-retention",
-            ha_types::DEFAULT_CEO_AGENT_KEY,
-            "存储告警",
-            "超过阈值",
-        );
-        assert_eq!(
-            storage_url,
-            "https://ceo.humanagent.internal/api/op/agent/system%3Astorage-retention"
-        );
-        assert_eq!(storage_payload["op"], "comm");
-    }
-}

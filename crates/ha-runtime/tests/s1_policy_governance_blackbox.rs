@@ -54,7 +54,7 @@ async fn policy_manage_applies_only_s1_authorized_plans() {
         ..Default::default()
     }));
     let rt = KernelRuntime::new(cfg, true);
-    let ws = rt.create_workspace("S1Governance", &data_root.to_string_lossy());
+    let ws = rt.create_workspace_with_machine("S1Governance", &data_root.to_string_lossy(), None, None);
     let project_id = ws.projects[0].id.clone();
     let explicit_key = ha_types::default_explicit_agent_for_project(&project_id);
     let explicit = agent_task(&rt, Some(&project_id), &explicit_key);
@@ -121,7 +121,7 @@ async fn workspace_create_applies_only_s1_admitted_requests() {
         ..Default::default()
     }));
     let rt = KernelRuntime::new(cfg, true);
-    let seed_ws = rt.create_workspace("Seed", &data_root.to_string_lossy());
+    let seed_ws = rt.create_workspace_with_machine("Seed", &data_root.to_string_lossy(), None, None);
     let pid = seed_ws.projects[0].id.clone();
     let explicit_key = ha_types::default_explicit_agent_for_project(&pid);
     let explicit_snap = agent_task(&rt, Some(&pid), &explicit_key);

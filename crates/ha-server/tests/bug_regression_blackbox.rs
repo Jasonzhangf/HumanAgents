@@ -12,7 +12,6 @@
 use ha_config::{resolve_kernel_config, ConfigOverrides};
 use ha_runtime::KernelRuntime;
 use ha_runtime::CreateTrustLevel;
-use ha_server::build_router;
 use serde_json::{json, Value};
 use std::fs;
 use std::sync::Arc;
@@ -32,7 +31,7 @@ async fn spawn_test_server() -> (String, Arc<KernelRuntime>, std::path::PathBuf,
         ..Default::default()
     }));
     let rt = KernelRuntime::new(cfg, false);
-    let app = build_router(Arc::clone(&rt), ui_dir);
+    let app = ha_server::build_router_with_options(Arc::clone(&rt), Some(ui_dir), std::sync::Arc::new(ha_server::auth::AllowAllPolicy));
 
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let addr = listener.local_addr().unwrap();
@@ -53,7 +52,7 @@ const TERMINAL_STATE_POLL_INTERVAL: std::time::Duration = std::time::Duration::f
 #[tokio::test]
 async fn blackbox_bug_center_user_dispatch_is_ticketless_and_idempotent() {
     let (base, rt, dir, handle) = spawn_test_server().await;
-    let workspace = rt.create_workspace("Bug Center", &dir.display().to_string());
+    let workspace = rt.create_workspace_with_machine("Bug Center", &dir.display().to_string(), None, None);
     let project = &workspace.projects[0].id;
     rt.pause_project(project).await;
     let client = reqwest::Client::new();
@@ -496,7 +495,7 @@ async fn blackbox_bug_0024_debug_context_matches_runtime_role_tools_and_prompt()
             .iter()
             .filter_map(|t| t["name"].as_str().map(String::from))
             .collect();
-        let expected_tools: Vec<String> = KernelRuntime::resolve_tools_for_role(role, None)
+        let expected_tools: Vec<String> = ha_operators::fsm::resolve_role_tool_definitions(role, None)
             .into_iter()
             .map(|t| t.name)
             .collect();
@@ -1556,7 +1555,7 @@ async fn blackbox_stage2a_approval_inbox_narrow_port_ticket_issuer_and_auth() {
         ..Default::default()
     }));
     let rt = KernelRuntime::new(cfg, false);
-    let ws = rt.create_workspace("ws-stage2a", dir.to_str().unwrap());
+    let ws = rt.create_workspace_with_machine("ws-stage2a", dir.to_str().unwrap(), None, None);
     let proj_id = ws.projects[0].id.clone();
     let proj_explicit = ha_types::default_explicit_agent_for_project(&proj_id);
 
@@ -1567,16 +1566,7 @@ async fn blackbox_stage2a_approval_inbox_narrow_port_ticket_issuer_and_auth() {
     let archive = rt.create_bug(Some(&proj_id), ha_types::BugKind::Feature,
         "Inbox fixture", "Verify issuer projection", None, None, vec![], vec![], "user").unwrap();
     let ticket = rt
-        .create_structured_ticket_with_bugs(
-            &proj_id,
-            "feature",
-            "Stage 2A Inbox Slice Verification",
-            "verify ticket ledger issuer projection through narrow inbox handle",
-            None,
-            &ledger_issuer,
-            None,
-            &[archive.bug_id],
-        )
+        .create_structured_ticket_with_wakeup_status_admitted(&proj_id, "feature", "Stage 2A Inbox Slice Verification", "verify ticket ledger issuer projection through narrow inbox handle", None, &ledger_issuer, None, &[archive.bug_id], None, false, None).map(|(rec, _)| rec)
         .unwrap();
 
     let created = rt
@@ -1622,7 +1612,7 @@ async fn blackbox_stage2a_approval_inbox_narrow_port_ticket_issuer_and_auth() {
     assert_ne!(ledger_issuer.as_str(), approval_origin_initiator);
 
     // 1. Allowed server: GET /api/approvals/inbox returns HTTP 200 with exact ticket issuer & item match
-    let app_allowed = build_router(rt.clone(), ui_dir.clone());
+    let app_allowed = ha_server::build_router_with_options(rt.clone(), Some(ui_dir.clone()), std::sync::Arc::new(ha_server::auth::AllowAllPolicy));
     let listener_ok = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let addr_ok = listener_ok.local_addr().unwrap();
     let h_ok = tokio::spawn(async move {
@@ -1690,12 +1680,12 @@ async fn blackbox_stage2a_approval_inbox_narrow_port_ticket_issuer_and_auth() {
 #[tokio::test]
 async fn blackbox_business_archive_admission_before_ticket_effects() {
     let (base, rt, dir, handle) = spawn_test_server().await;
-    let ws = rt.create_workspace("Business admission", dir.to_str().unwrap());
+    let ws = rt.create_workspace_with_machine("Business admission", dir.to_str().unwrap(), None, None);
     let project = &ws.projects[0].id;
     let key = ha_types::default_explicit_agent_for_project(project);
     let bug = rt.create_bug(Some(project), ha_types::BugKind::Bug, "wrong kind", "desc", None, None, vec![], vec![], "user").unwrap();
     let closed = rt.create_bug(Some(project), ha_types::BugKind::Feature, "closed", "desc", None, None, vec![], vec![], "user").unwrap();
-    rt.discard_bug(&closed.bug_id, Some("no work"), None, "user").unwrap();
+    ha_runtime::subjects::s2_archive::update_bug_via_chip(&rt, &closed.bug_id, Some(ha_types::BugStatus::Closed), Some("no work"), None, None, None, true, None, "user").unwrap();
     let foreign = rt.create_bug(Some(ha_types::DEFAULT_GLOBAL_PROJECT_ID), ha_types::BugKind::Feature, "foreign", "desc", None, None, vec![], vec![], "user").unwrap();
     let client = reqwest::Client::new();
     let before_tasks = rt.list_tasks(None).len();
@@ -1724,7 +1714,7 @@ async fn blackbox_business_archive_admission_before_ticket_effects() {
 #[tokio::test]
 async fn blackbox_project_audit_dead_upstream_dispatches_explicit_and_dedupes() {
     let (base, rt, dir, handle) = spawn_test_server().await;
-    let ws = rt.create_workspace("Dead upstream audit", dir.to_str().unwrap());
+    let ws = rt.create_workspace_with_machine("Dead upstream audit", dir.to_str().unwrap(), None, None);
     let project = ws.projects[0].id.clone();
     let client = reqwest::Client::new();
 

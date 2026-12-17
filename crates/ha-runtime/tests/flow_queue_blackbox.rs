@@ -38,7 +38,7 @@ fn task(title: &str, project_id: &str, depends_on: Vec<String>) -> TaskCreateInp
 #[tokio::test]
 async fn dependent_waits_without_a_runtime_then_runs_once_and_failed_dependency_fails() {
     let (rt, data_root) = runtime("resume");
-    let workspace = rt.create_workspace("FlowQueue", &data_root.to_string_lossy());
+    let workspace = rt.create_workspace_with_machine("FlowQueue", &data_root.to_string_lossy(), None, None);
     let project_id = workspace.projects[0].id.clone();
     let upstream = rt
         .create_task(
@@ -85,7 +85,7 @@ async fn dependent_waits_without_a_runtime_then_runs_once_and_failed_dependency_
     fs::remove_dir_all(&data_root).unwrap();
 
     let (rt, data_root) = runtime("failed");
-    let workspace = rt.create_workspace("FlowQueueFailure", &data_root.to_string_lossy());
+    let workspace = rt.create_workspace_with_machine("FlowQueueFailure", &data_root.to_string_lossy(), None, None);
     let project_id = workspace.projects[0].id.clone();
     let upstream = rt
         .create_task(

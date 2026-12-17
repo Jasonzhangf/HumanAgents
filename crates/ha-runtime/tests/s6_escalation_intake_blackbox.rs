@@ -73,7 +73,7 @@ async fn s6_escalation_triage_routes_implicit_explicit_and_capability_end_to_end
         ..Default::default()
     }));
     let rt = KernelRuntime::new(cfg, true);
-    let ws = rt.create_workspace("s6-proj", ws_dir.to_str().unwrap());
+    let ws = rt.create_workspace_with_machine("s6-proj", ws_dir.to_str().unwrap(), None, None);
     let proj_id = ws.projects[0].id.clone();
     rt.pause_project(&proj_id).await;
 
@@ -279,7 +279,7 @@ async fn s6_inbox_intake_enforces_target_validation_dedupe_and_terminal_rollover
         ..Default::default()
     }));
     let rt = KernelRuntime::new(cfg, true);
-    let ws = rt.create_workspace("s6-inbox", ws_dir.to_str().unwrap());
+    let ws = rt.create_workspace_with_machine("s6-inbox", ws_dir.to_str().unwrap(), None, None);
     let proj_id = ws.projects[0].id.clone();
     let explicit_key = default_explicit_agent_for_project(&proj_id);
 

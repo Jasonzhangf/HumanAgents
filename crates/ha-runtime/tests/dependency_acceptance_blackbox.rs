@@ -34,7 +34,7 @@ async fn manager_acceptance_intent_persists_and_unsatisfied_dependency_waits() {
         ..Default::default()
     }));
     let rt = KernelRuntime::new(cfg, true);
-    let ws = rt.create_workspace("DependencyAcceptance", &data_root.to_string_lossy());
+    let ws = rt.create_workspace_with_machine("DependencyAcceptance", &data_root.to_string_lossy(), None, None);
     let project_id = ws.projects[0].id.clone();
     let manager_key = ha_types::default_implicit_agent_for_project(&project_id);
     let manager = rt
@@ -54,7 +54,7 @@ async fn manager_acceptance_intent_persists_and_unsatisfied_dependency_waits() {
         )
         .unwrap()
         .snapshot;
-    let implicit_manager_tools = KernelRuntime::resolve_tools_for_role(ha_types::ConsoleAgentRole::Implicit, None);
+    let implicit_manager_tools = ha_operators::fsm::resolve_role_tool_definitions(ha_types::ConsoleAgentRole::Implicit, None);
     assert!(implicit_manager_tools.iter().any(|tool| tool.name == "task.accept"));
     assert!(implicit_manager_tools.iter().any(|tool| tool.name == "task.reject"));
     let implicit_manager_policy = resolve_turn_tool_policy(&TurnToolPolicyInput {
@@ -548,7 +548,7 @@ async fn replaying_an_old_rejection_preserves_a_new_submission_and_terminal_stat
         provider: Some("fake".into()),
         ..Default::default()
     })), true);
-    let workspace = rt.create_workspace("OldRejectionReplay", &data_root.to_string_lossy());
+    let workspace = rt.create_workspace_with_machine("OldRejectionReplay", &data_root.to_string_lossy(), None, None);
     let project_id = workspace.projects[0].id.clone();
     let manager_key = ha_types::default_implicit_agent_for_project(&project_id);
     let manager = rt.create_task(TaskCreateInput {
@@ -740,7 +740,7 @@ async fn boot_recovers_a_durable_rejection_that_crashed_before_queue_admission()
         ..Default::default()
     }));
     let rt = KernelRuntime::new(cfg(), true);
-    let workspace = rt.create_workspace("RejectionRecovery", &data_root.to_string_lossy());
+    let workspace = rt.create_workspace_with_machine("RejectionRecovery", &data_root.to_string_lossy(), None, None);
     let project_id = workspace.projects[0].id.clone();
     let manager_key = ha_types::default_implicit_agent_for_project(&project_id);
     let manager = rt.create_task(

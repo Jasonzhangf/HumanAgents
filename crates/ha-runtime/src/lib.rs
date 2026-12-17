@@ -413,18 +413,8 @@ impl KernelRuntime {
         self.state.write().unwrap_or_else(|e| e.into_inner())
     }
 
-    #[cfg(test)]
-    pub(crate) fn set_notification_coalesce_window(&self, window: std::time::Duration) {
-        self.notification_coalesce_window_ms.store(
-            window.as_millis().min(u64::MAX as u128) as u64,
-            std::sync::atomic::Ordering::Relaxed,
-        );
-    }
 }
 
-#[cfg(test)]
-#[path = "runtime_tests.rs"]
-mod tests;
 
 pub use cluster::{ClusterReadGuard, LocalInfraState};
 

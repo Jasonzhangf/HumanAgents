@@ -38,7 +38,7 @@ async fn worker_reviewer_peer_handoff_loop_skips_leader_until_ok_and_respects_tw
         ..Default::default()
     }));
     let rt = KernelRuntime::new(cfg, false);
-    let ws = rt.create_workspace("hybrid-peer", &root.0.to_string_lossy());
+    let ws = rt.create_workspace_with_machine("hybrid-peer", &root.0.to_string_lossy(), None, None);
     let project_id = ws.projects[0].id.clone();
     let explicit = ha_types::default_explicit_agent_for_project(&project_id);
     let implicit = ha_types::default_implicit_agent_for_project(&project_id);
@@ -357,7 +357,7 @@ async fn reviewer_second_rejection_trips_two_round_breaker_and_wakes_leader() {
         ..Default::default()
     }));
     let rt = KernelRuntime::new(cfg, false);
-    let ws = rt.create_workspace("hybrid-breaker", &root.0.to_string_lossy());
+    let ws = rt.create_workspace_with_machine("hybrid-breaker", &root.0.to_string_lossy(), None, None);
     let project_id = ws.projects[0].id.clone();
     let explicit = ha_types::default_explicit_agent_for_project(&project_id);
     let implicit = ha_types::default_implicit_agent_for_project(&project_id);
@@ -513,7 +513,7 @@ async fn unbound_or_ambiguous_sibling_peer_escalates_to_leader_without_guessing(
         ..Default::default()
     }));
     let rt = KernelRuntime::new(cfg, false);
-    let ws = rt.create_workspace("hybrid-ambig", &root.0.to_string_lossy());
+    let ws = rt.create_workspace_with_machine("hybrid-ambig", &root.0.to_string_lossy(), None, None);
     let project_id = ws.projects[0].id.clone();
     let explicit = ha_types::default_explicit_agent_for_project(&project_id);
     let implicit = ha_types::default_implicit_agent_for_project(&project_id);
@@ -616,13 +616,13 @@ async fn parallel_disjoint_reviewers_shards_fork_context_and_lost_wakeup_guard_w
         })),
         false,
     );
-    let ws1 = rt.create_workspace("swarm-alpha", &root.0.to_string_lossy());
+    let ws1 = rt.create_workspace_with_machine("swarm-alpha", &root.0.to_string_lossy(), None, None);
     let proj1 = ws1.projects[0].id.clone();
     let imp1 = ha_types::default_implicit_agent_for_project(&proj1);
 
     let other_dir = root.0.join("other-ws");
     std::fs::create_dir_all(&other_dir).unwrap();
-    let ws2 = rt.create_workspace("swarm-beta", &other_dir.to_string_lossy());
+    let ws2 = rt.create_workspace_with_machine("swarm-beta", &other_dir.to_string_lossy(), None, None);
     let proj2 = ws2.projects[0].id.clone();
     let imp2 = ha_types::default_implicit_agent_for_project(&proj2);
 

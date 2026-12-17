@@ -12,7 +12,6 @@ use axum::http::StatusCode;
 use ha_config::{resolve_kernel_config, ConfigOverrides};
 use ha_operators::task_ops::TaskCreateInput;
 use ha_runtime::{CreateTrustLevel, KernelRuntime};
-use ha_server::build_router;
 use serde_json::{json, Value};
 use std::collections::BTreeMap;
 use std::fs;
@@ -45,7 +44,7 @@ async fn boot_real_server() -> TestServer {
         ..Default::default()
     }));
     let rt = KernelRuntime::new(cfg, true);
-    let app = build_router(Arc::clone(&rt), ui_dir);
+    let app = ha_server::build_router_with_options(Arc::clone(&rt), Some(ui_dir), std::sync::Arc::new(ha_server::auth::AllowAllPolicy));
 
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let addr = listener.local_addr().unwrap();
@@ -135,7 +134,7 @@ async fn http_engineering_close_requires_delivery_before_any_success_write() {
     fs::create_dir_all(&root).unwrap();
     let ws = srv
         .rt
-        .create_workspace("close-test", root.to_str().unwrap());
+        .create_workspace_with_machine("close-test", root.to_str().unwrap(), None, None);
     let pid = &ws.projects[0].id;
     let explicit = ha_types::default_explicit_agent_for_project(pid);
     let implicit = ha_types::default_implicit_agent_for_project(pid);
@@ -243,7 +242,7 @@ async fn http_task_list_preserves_current_review_and_rejects_missing_proof() {
     let srv = boot_real_server().await;
     let root = srv.dir.join("review-projection-project");
     fs::create_dir_all(&root).unwrap();
-    let workspace = srv.rt.create_workspace("review projection", root.to_str().unwrap());
+    let workspace = srv.rt.create_workspace_with_machine("review projection", root.to_str().unwrap(), None, None);
     let project_id = workspace.projects[0].id.clone();
     let owner = ha_types::default_implicit_agent_for_project(&project_id);
     let explicit = ha_types::default_explicit_agent_for_project(&project_id);

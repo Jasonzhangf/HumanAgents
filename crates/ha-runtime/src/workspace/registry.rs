@@ -127,9 +127,6 @@ impl KernelRuntime {
         target_canon == root_canon || target_canon.starts_with(&root_canon)
     }
 
-    pub fn create_workspace(&self, name: &str, cwd: &str) -> WorkspaceNode {
-        self.create_workspace_with_machine(name, cwd, None, None)
-    }
 
     pub fn create_workspace_with_machine(
         &self,

@@ -80,11 +80,11 @@ async fn s3_commitment_blackbox_enforces_boundary_truthful_reuse_and_settlement(
     }));
     let rt = KernelRuntime::new(cfg, false);
 
-    let ws_a = rt.create_workspace("Alpha", &dir.join("alpha").to_string_lossy());
+    let ws_a = rt.create_workspace_with_machine("Alpha", &dir.join("alpha").to_string_lossy(), None, None);
     let proj_a = ws_a.projects[0].id.clone();
     let explicit_a = default_explicit_agent_for_project(&proj_a);
 
-    let ws_b = rt.create_workspace("Beta", &dir.join("beta").to_string_lossy());
+    let ws_b = rt.create_workspace_with_machine("Beta", &dir.join("beta").to_string_lossy(), None, None);
     let proj_b = ws_b.projects[0].id.clone();
     let explicit_b = default_explicit_agent_for_project(&proj_b);
     let implicit_b = default_implicit_agent_for_project(&proj_b);

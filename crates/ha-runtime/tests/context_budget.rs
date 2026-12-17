@@ -44,7 +44,7 @@ async fn http_task(window: usize, backup: bool) -> (Root, TcpListener, std::sync
     }
     let rt = KernelRuntime::new(cfg, true);
     let cwd = root.0.to_str().unwrap();
-    let ws = rt.create_workspace("budget", cwd);
+    let ws = rt.create_workspace_with_machine("budget", cwd, None, None);
     let project = ws.projects[0].id.clone();
     let key = ha_types::default_explicit_agent_for_project(&project);
     let task = rt
@@ -830,7 +830,7 @@ async fn periodic_checkpoint_interval_rotates_via_streaming_summary_checkpoint()
     cfg.compact_keep_recent_steps = 0;
     let rt = KernelRuntime::new(cfg, true);
     let cwd = root.0.to_str().unwrap();
-    let ws = rt.create_workspace("periodic", cwd);
+    let ws = rt.create_workspace_with_machine("periodic", cwd, None, None);
     let project = ws.projects[0].id.clone();
     let key = ha_types::default_explicit_agent_for_project(&project);
     let task = rt
@@ -953,7 +953,7 @@ async fn run_periodic_rotation_http(
     }
     let rt = KernelRuntime::new(cfg, true);
     let cwd = root.0.to_str().unwrap();
-    let ws = rt.create_workspace("periodic-empty", cwd);
+    let ws = rt.create_workspace_with_machine("periodic-empty", cwd, None, None);
     let project = ws.projects[0].id.clone();
     let key = ha_types::default_explicit_agent_for_project(&project);
     let task = rt

@@ -27,7 +27,7 @@ impl Drop for Workspace {
 #[test]
 fn memory_role_cannot_gain_writes_from_a_worker_hint() {
     let tools =
-        KernelRuntime::resolve_tools_for_role(ConsoleAgentRole::Memory, Some(SubagentRole::Worker));
+        ha_operators::fsm::resolve_role_tool_definitions(ConsoleAgentRole::Memory, Some(SubagentRole::Worker));
     assert!(!tools.iter().any(|t| t.name == "write_file"));
 }
 
@@ -102,7 +102,7 @@ async fn journal_failure(phase: &str) {
         ..Default::default()
     }));
     let rt = KernelRuntime::new(cfg, true);
-    let ws = rt.create_workspace("progress", dir.0.to_str().unwrap());
+    let ws = rt.create_workspace_with_machine("progress", dir.0.to_str().unwrap(), None, None);
     let project = &ws.projects[0].id;
     let task = rt
         .create_task(
@@ -194,7 +194,7 @@ async fn repeated_target_trips_across_steps_but_distinct_targets_continue() {
             })),
             true,
         );
-        let ws = rt.create_workspace("progress", dir.0.to_str().unwrap());
+        let ws = rt.create_workspace_with_machine("progress", dir.0.to_str().unwrap(), None, None);
         let project = &ws.projects[0].id;
         let task = rt
             .create_task(

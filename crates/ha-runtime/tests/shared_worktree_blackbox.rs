@@ -276,7 +276,7 @@ async fn two_workers_share_worktree_run_concurrently_and_write_outside_declared_
         ));
     cleanup.track(root.clone());
     std::fs::create_dir_all(&root).unwrap();
-    let ws = rt.create_workspace("shared-worktree", root.to_str().unwrap());
+    let ws = rt.create_workspace_with_machine("shared-worktree", root.to_str().unwrap(), None, None);
     let project = ws.projects[0].id.clone();
     let agent = ha_types::default_implicit_agent_for_project(&project);
     let parent = rt
@@ -391,7 +391,7 @@ async fn same_scope_handoff_reads_and_preserves_prior_worker_result() {
         ));
     cleanup.track(root.clone());
     std::fs::create_dir_all(&root).unwrap();
-    let ws = rt.create_workspace("handoff-tree", root.to_str().unwrap());
+    let ws = rt.create_workspace_with_machine("handoff-tree", root.to_str().unwrap(), None, None);
     let project = ws.projects[0].id.clone();
     let agent = ha_types::default_implicit_agent_for_project(&project);
     let parent = rt

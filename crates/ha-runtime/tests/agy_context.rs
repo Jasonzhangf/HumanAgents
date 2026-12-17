@@ -46,7 +46,7 @@ echo '{"event":"result","conversation_id":"fixture","result":{"status":"SUCCESS"
         cfg.context_window_tokens = window;
         let rt = KernelRuntime::new(cfg, true);
         let cwd = root.0.to_str().unwrap();
-        let project = rt.create_workspace("agy-budget", cwd).projects[0]
+        let project = rt.create_workspace_with_machine("agy-budget", cwd, None, None).projects[0]
             .id
             .clone();
         let key = ha_types::default_explicit_agent_for_project(&project);

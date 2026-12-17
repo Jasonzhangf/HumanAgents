@@ -46,7 +46,7 @@ async fn intake_project_routes_and_task_ids_cannot_bypass_scope() {
         })),
         true,
     );
-    let ws = rt.create_workspace("local", root.0.to_str().unwrap());
+    let ws = rt.create_workspace_with_machine("local", root.0.to_str().unwrap(), None, None);
     let pid = &ws.projects[0].id;
     let local = ha_types::default_explicit_agent_for_project(pid);
     for sender in ["other:explicit", "other:ceo", "other:unknown"] {

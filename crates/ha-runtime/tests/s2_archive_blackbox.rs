@@ -42,7 +42,7 @@ async fn s2_archive_full_lifecycle_through_chips_and_runtime() {
         ..Default::default()
     }));
     let rt = KernelRuntime::new(cfg, true);
-    let ws = rt.create_workspace("s2-archive", ws_dir.to_str().unwrap());
+    let ws = rt.create_workspace_with_machine("s2-archive", ws_dir.to_str().unwrap(), None, None);
     let proj_id = ws.projects[0].id.clone();
     rt.pause_project(&proj_id).await;
 
@@ -391,8 +391,7 @@ async fn s2_archive_full_lifecycle_through_chips_and_runtime() {
     let bad_discard = update_bug_via_chip(&rt, &bug2.bug_id, Some(BugStatus::Resolved), None, None, None, None, true, None, "user")
         .unwrap_err();
     assert!(bad_discard.to_string().contains("status=\"closed\""));
-    let discarded = rt
-        .discard_bug(&bug2.bug_id, Some("duplicate"), None, "user")
+    let discarded = ha_runtime::subjects::s2_archive::update_bug_via_chip(&rt, &bug2.bug_id, Some(ha_types::BugStatus::Closed), Some("duplicate"), None, None, None, true, None, "user")
         .unwrap();
     assert_eq!(discarded.status, BugStatus::Closed);
     assert!(discarded.discarded);
@@ -412,7 +411,7 @@ async fn zero_write_task_closes_without_fake_review_while_code_edits_stay_gated(
         ..Default::default()
     }));
     let rt = KernelRuntime::new(cfg, true);
-    let ws = rt.create_workspace("cut2-ws", ws_dir.to_str().unwrap());
+    let ws = rt.create_workspace_with_machine("cut2-ws", ws_dir.to_str().unwrap(), None, None);
     let proj_id = ws.projects[0].id.clone();
     let explicit_key = ha_types::default_explicit_agent_for_project(&proj_id);
     let implicit_key = ha_types::default_implicit_agent_for_project(&proj_id);

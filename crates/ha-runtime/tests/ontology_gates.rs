@@ -152,7 +152,7 @@ fn gate_project_auto_naming_respects_manual_lock() {
         ..Default::default()
     }));
     let rt = ha_runtime::KernelRuntime::new(cfg, true);
-    let ws = rt.create_workspace("", "/Volumes/extension/code/my-demo-repo");
+    let ws = rt.create_workspace_with_machine("", "/Volumes/extension/code/my-demo-repo", None, None);
     assert_eq!(ws.name, "my-demo-repo");
     assert_eq!(ws.projects.len(), 1);
     let pid = ws.projects[0].id.clone();
@@ -662,21 +662,13 @@ async fn gate_cross_project_explicit_encapsulation_and_ticket_lifecycle() {
         ..Default::default()
     }));
     let rt = ha_runtime::KernelRuntime::new(cfg.clone(), true);
-    let ws_b = rt.create_workspace("ws-b", dir.to_str().unwrap());
+    let ws_b = rt.create_workspace_with_machine("ws-b", dir.to_str().unwrap(), None, None);
     let proj_b = ws_b.projects[0].id.clone();
     let proj_b_explicit = format!("{proj_b}:explicit");
     let proj_b_implicit = format!("{proj_b}:implicit");
 
     // 1. Cross-project ticket to :implicit is rejected; ticket to :explicit succeeds and creates linked triage task
-    let err = rt.create_structured_ticket(
-        &proj_b,
-        "bug",
-        "forbidden implicit target",
-        "must fail",
-        Some(&proj_b_implicit),
-        "gp-mvp:implicit",
-        None,
-    );
+    let err = rt.create_structured_ticket_with_wakeup_status_admitted(&proj_b, "bug", "forbidden implicit target", "must fail", Some(&proj_b_implicit), "gp-mvp:implicit", None, &[], None, false, None).map(|(rec, _)| rec);
     assert!(err.is_err());
 
     let origin_task = rt
@@ -697,16 +689,7 @@ async fn gate_cross_project_explicit_encapsulation_and_ticket_lifecycle() {
 
     let archive = rt.create_bug(Some(&proj_b), ha_types::BugKind::Bug, "Cross-project API", "Endpoint returns 500", None, None, vec![], vec![], "user").unwrap();
     let ticket = rt
-        .create_structured_ticket_with_bugs(
-            &proj_b,
-            "bug",
-            "Fix cross-project API",
-            "Endpoint returns 500",
-            None,
-            "gp-mvp:implicit",
-            Some(&origin_task.snapshot.task_id),
-            &[archive.bug_id],
-        )
+        .create_structured_ticket_with_wakeup_status_admitted(&proj_b, "bug", "Fix cross-project API", "Endpoint returns 500", None, "gp-mvp:implicit", Some(&origin_task.snapshot.task_id), &[archive.bug_id], None, false, None).map(|(rec, _)| rec)
         .unwrap();
     assert_eq!(ticket.assignee_agent_key, proj_b_explicit);
     // Cross-project tickets routed to a shared Explicit Main Session must NOT bind the shared
@@ -1119,8 +1102,8 @@ async fn gate_startup_storm_cap_and_dag_failure_and_scoped_waiting() {
     assert_ne!(after_storm6.snapshot.status, ha_types::TaskStatus::Waiting, "6th restart must NOT create per-task Waiting storm");
 
     // 2. Scoped Waiting reply: Waiting task in proj-a is NOT hijacked by chat in proj-b
-    let ws_a = rt2.create_workspace("ws-a", dir.to_str().unwrap());
-    let ws_b = rt2.create_workspace("ws-b", dir.to_str().unwrap());
+    let ws_a = rt2.create_workspace_with_machine("ws-a", dir.to_str().unwrap(), None, None);
+    let ws_b = rt2.create_workspace_with_machine("ws-b", dir.to_str().unwrap(), None, None);
     let proj_a = ws_a.projects[0].id.clone();
     let proj_b = ws_b.projects[0].id.clone();
     let wait_a = rt2
@@ -1483,7 +1466,7 @@ async fn gate_manager_startup_diagnostics_and_repair_authority() {
         ..Default::default()
     }));
     let rt = ha_runtime::KernelRuntime::new(cfg.clone(), true);
-    let ws = rt.create_workspace("TestWS", ws_dir.to_str().unwrap());
+    let ws = rt.create_workspace_with_machine("TestWS", ws_dir.to_str().unwrap(), None, None);
     let proj = rt.create_project(&ws.id, "TestProj").unwrap();
     let explicit_key = ha_types::agent_key_for_project(&proj.id, ha_types::ConsoleAgentRole::Explicit);
     let implicit_key = ha_types::agent_key_for_project(&proj.id, ha_types::ConsoleAgentRole::Implicit);
@@ -1618,7 +1601,7 @@ async fn gate_explicit_forbids_write_tools_and_subagent_spawn() {
         ..Default::default()
     }));
     let rt = ha_runtime::KernelRuntime::new(cfg, true);
-    let ws = rt.create_workspace("WS", ws_dir.to_str().unwrap());
+    let ws = rt.create_workspace_with_machine("WS", ws_dir.to_str().unwrap(), None, None);
     let proj = rt.create_project(&ws.id, "Proj").unwrap();
     let explicit_key = ha_types::agent_key_for_project(&proj.id, ha_types::ConsoleAgentRole::Explicit);
     let implicit_key = ha_types::agent_key_for_project(&proj.id, ha_types::ConsoleAgentRole::Implicit);
@@ -1720,7 +1703,7 @@ async fn gate_task_close_blocks_while_children_live_and_phase3_wakes_orphan_revi
         ..Default::default()
     }));
     let rt = ha_runtime::KernelRuntime::new(cfg, true);
-    let ws = rt.create_workspace("WS", ws_dir.to_str().unwrap());
+    let ws = rt.create_workspace_with_machine("WS", ws_dir.to_str().unwrap(), None, None);
     let proj = rt.create_project(&ws.id, "Proj").unwrap();
     let explicit_key = ha_types::agent_key_for_project(&proj.id, ha_types::ConsoleAgentRole::Explicit);
     let implicit_key = ha_types::agent_key_for_project(&proj.id, ha_types::ConsoleAgentRole::Implicit);
@@ -1884,15 +1867,7 @@ async fn gate_task_close_blocks_while_children_live_and_phase3_wakes_orphan_revi
         )
         .unwrap();
     let tkt = rt
-        .create_structured_ticket(
-            &proj.id,
-            "simple",
-            "Cross-project work",
-            "Execute and resolve",
-            None,
-            "gp-mvp:ceo",
-            Some(&ceo_t.snapshot.task_id),
-        )
+        .create_structured_ticket_with_wakeup_status_admitted(&proj.id, "simple", "Cross-project work", "Execute and resolve", None, "gp-mvp:ceo", Some(&ceo_t.snapshot.task_id), &[], None, false, None).map(|(rec, _)| rec)
         .unwrap();
     assert!(
         !ha_operators::fsm::is_task_op_enabled(
@@ -1946,7 +1921,7 @@ async fn gate_ceo_intake_routes_project_work_to_project_explicit_never_global_im
         ..Default::default()
     }));
     let rt = ha_runtime::KernelRuntime::new(cfg, true);
-    let ws = rt.create_workspace("routecodex", rc_dir.to_str().unwrap());
+    let ws = rt.create_workspace_with_machine("routecodex", rc_dir.to_str().unwrap(), None, None);
     let proj_id = ws.projects[0].id.clone();
     let expected_explicit = ha_types::agent_key_for_project(&proj_id, ha_types::ConsoleAgentRole::Explicit);
 
@@ -2035,7 +2010,7 @@ async fn gate_memory_agent_activates_on_task_close_and_self_closes_without_recur
     }));
     let rt = ha_runtime::KernelRuntime::new(cfg, true);
     rt.set_memory_audit_trigger_mode(ha_types::MemoryAuditTriggerMode::PerTask);
-    let ws = rt.create_workspace("DemoProj", ws_dir.to_str().unwrap());
+    let ws = rt.create_workspace_with_machine("DemoProj", ws_dir.to_str().unwrap(), None, None);
     let proj_id = ws.projects[0].id.clone();
     let explicit_key = ha_types::agent_key_for_project(&proj_id, ha_types::ConsoleAgentRole::Explicit);
     let memory_key = ha_types::agent_key_for_project(&proj_id, ha_types::ConsoleAgentRole::Memory);
@@ -2146,7 +2121,7 @@ fn gate_single_status_projection_conservation() {
         ..Default::default()
     }));
     let rt = ha_runtime::KernelRuntime::new(cfg, true);
-    let ws = rt.create_workspace("ProjA", ws_dir.to_str().unwrap());
+    let ws = rt.create_workspace_with_machine("ProjA", ws_dir.to_str().unwrap(), None, None);
     let proj_id = ws.projects[0].id.clone();
 
     // Create a running task with an unregistered/deleted projectId (the exact bug that previously
@@ -2305,7 +2280,7 @@ async fn gate_explicit_and_ceo_strictly_single_runtime_concurrency_one() {
         ..Default::default()
     }));
     let rt = ha_runtime::KernelRuntime::new(cfg, true);
-    let ws = rt.create_workspace("RC", ws_dir.to_str().unwrap());
+    let ws = rt.create_workspace_with_machine("RC", ws_dir.to_str().unwrap(), None, None);
     let proj_id = ws.projects[0].id.clone();
     let explicit_key = ha_types::agent_key_for_project(&proj_id, ha_types::ConsoleAgentRole::Explicit);
     let implicit_key = ha_types::agent_key_for_project(&proj_id, ha_types::ConsoleAgentRole::Implicit);
@@ -2460,7 +2435,7 @@ async fn gate_non_explicit_forbids_direct_user_chat_and_blocks_duplicate_dispatc
         ..Default::default()
     }));
     let rt = ha_runtime::KernelRuntime::new(cfg, true);
-    let ws = rt.create_workspace("RC", ws_dir.to_str().unwrap());
+    let ws = rt.create_workspace_with_machine("RC", ws_dir.to_str().unwrap(), None, None);
     let proj_id = ws.projects[0].id.clone();
     let explicit_key = ha_types::agent_key_for_project(&proj_id, ha_types::ConsoleAgentRole::Explicit);
     let implicit_key = ha_types::agent_key_for_project(&proj_id, ha_types::ConsoleAgentRole::Implicit);
@@ -2493,10 +2468,10 @@ async fn gate_non_explicit_forbids_direct_user_chat_and_blocks_duplicate_dispatc
         .unwrap();
     // 2. Two distinct delegations with the same Ticket title in the same project MUST succeed
     let t1 = rt
-        .create_structured_ticket(&proj_id, "simple", "修复 SSE 帧投影", "desc", None, "gp-mvp:ceo", None)
+        .create_structured_ticket_with_wakeup_status_admitted(&proj_id, "simple", "修复 SSE 帧投影", "desc", None, "gp-mvp:ceo", None, &[], None, false, None).map(|(rec, _)| rec)
         .unwrap();
     let t2 = rt
-        .create_structured_ticket(&proj_id, "simple", "修复 SSE 帧投影", "desc 2", None, "gp-mvp:ceo", None)
+        .create_structured_ticket_with_wakeup_status_admitted(&proj_id, "simple", "修复 SSE 帧投影", "desc 2", None, "gp-mvp:ceo", None, &[], None, false, None).map(|(rec, _)| rec)
         .unwrap();
     assert_ne!(t1.ticket_id, t2.ticket_id, "Same-title distinct delegations must mint distinct Tickets");
 
@@ -2518,7 +2493,7 @@ async fn gate_comm_send_coalesces_into_single_explicit_runtime() {
         ..Default::default()
     }));
     let rt = ha_runtime::KernelRuntime::new(cfg, true);
-    let ws = rt.create_workspace("RC", ws_dir.to_str().unwrap());
+    let ws = rt.create_workspace_with_machine("RC", ws_dir.to_str().unwrap(), None, None);
     let proj_id = ws.projects[0].id.clone();
     let explicit_key = ha_types::agent_key_for_project(&proj_id, ha_types::ConsoleAgentRole::Explicit);
 
@@ -2677,7 +2652,7 @@ async fn gate_hierarchical_ticket_chain_mandatory_summary_and_issuer_only_displa
         ..Default::default()
     }));
     let rt = ha_runtime::KernelRuntime::new(cfg, true);
-    let ws = rt.create_workspace("RC", ws_dir.to_str().unwrap());
+    let ws = rt.create_workspace_with_machine("RC", ws_dir.to_str().unwrap(), None, None);
     let proj_id = ws.projects[0].id.clone();
     let explicit_key =
         ha_types::agent_key_for_project(&proj_id, ha_types::ConsoleAgentRole::Explicit);
@@ -2867,15 +2842,7 @@ async fn gate_hierarchical_ticket_chain_mandatory_summary_and_issuer_only_displa
     //    misbinding the shared Explicit Main Session as a 1:1 `linked_task_id`, and any wakeup
     //    task carrying `ticket_id == ceo_tkt.ticket_id` routes back to CEO.
     let ceo_tkt = rt
-        .create_structured_ticket(
-            &proj_id,
-            "search",
-            "CEO cross-project audit",
-            "Inspect and report",
-            None,
-            ha_types::DEFAULT_CEO_AGENT_KEY,
-            None,
-        )
+        .create_structured_ticket_with_wakeup_status_admitted(&proj_id, "search", "CEO cross-project audit", "Inspect and report", None, ha_types::DEFAULT_CEO_AGENT_KEY, None, &[], None, false, None).map(|(rec, _)| rec)
         .unwrap();
     assert_eq!(ceo_tkt.ticket_id, "tkt-ceo-0001");
     assert!(ceo_tkt.linked_task_id.is_none());
@@ -2908,7 +2875,7 @@ async fn gate_single_explicit_main_session_and_implicit_reuse_max_8() {
         ..Default::default()
     }));
     let rt = ha_runtime::KernelRuntime::new(cfg, true);
-    let ws = rt.create_workspace("RC", ws_dir.to_str().unwrap());
+    let ws = rt.create_workspace_with_machine("RC", ws_dir.to_str().unwrap(), None, None);
     let proj_id = ws.projects[0].id.clone();
     let explicit_key =
         ha_types::agent_key_for_project(&proj_id, ha_types::ConsoleAgentRole::Explicit);
@@ -2958,9 +2925,7 @@ async fn gate_single_explicit_main_session_and_implicit_reuse_max_8() {
     let archive = rt.create_bug(Some(&proj_id), ha_types::BugKind::Bug,
         "Session restart", "Preserve unresolved execution identity", None, None,
         vec![], vec![], "user").unwrap();
-    let ticket = rt.create_structured_ticket_with_bugs(&proj_id, "bug",
-        "Session restart", "Preserve unresolved execution identity", None,
-        "source:explicit", None, &[archive.bug_id.clone()]).unwrap();
+    let ticket = rt.create_structured_ticket_with_wakeup_status_admitted(&proj_id, "bug", "Session restart", "Preserve unresolved execution identity", None, "source:explicit", None, &[archive.bug_id.clone()], None, false, None).map(|(rec, _)| rec).unwrap();
     let tkt_id = ticket.ticket_id;
     assert_eq!(ticket.status, ha_types::TicketStatus::Open);
     let imp1 = rt
@@ -3117,7 +3082,7 @@ async fn gate_cluster_single_active_ceo_fencing_and_infra_sync() {
     );
 
     // 1) Local President (macbookair) registers a project and pushes InfraSyncSnapshot to Active CEO (mac-studio)
-    let _ = rt_air.create_workspace("AirWS", ws_b.to_str().unwrap());
+    let _ = rt_air.create_workspace_with_machine("AirWS", ws_b.to_str().unwrap(), None, None);
     let snap_env = rt_air.build_local_infra_envelope(
         ha_operators::cluster_op::ClusterEnvelopeKind::InfraSyncSnapshot,
         Some("mac-studio".into()),
@@ -3194,7 +3159,7 @@ async fn gate_explicit_delegated_idle_and_implicit_ask_agent_issuer_only() {
         ..Default::default()
     }));
     let rt = ha_runtime::KernelRuntime::new(cfg, true);
-    let ws = rt.create_workspace("DemoProj", ws_dir.to_str().unwrap());
+    let ws = rt.create_workspace_with_machine("DemoProj", ws_dir.to_str().unwrap(), None, None);
     let proj_id = ws.projects[0].id.clone();
     let explicit_key =
         ha_types::agent_key_for_project(&proj_id, ha_types::ConsoleAgentRole::Explicit);
@@ -3380,7 +3345,7 @@ async fn gate_unified_state_single_role_chain_and_approval_inbox_batch() {
         ..Default::default()
     }));
     let rt = ha_runtime::KernelRuntime::new(cfg, true);
-    let ws = rt.create_workspace("InboxProj", ws_dir.to_str().unwrap());
+    let ws = rt.create_workspace_with_machine("InboxProj", ws_dir.to_str().unwrap(), None, None);
     let proj_id = ws.projects[0].id.clone();
     let explicit_key =
         ha_types::agent_key_for_project(&proj_id, ha_types::ConsoleAgentRole::Explicit);
@@ -3535,7 +3500,7 @@ async fn gate_cluster_cross_machine_ticket_routing_and_reconnect_reconcile() {
         })),
         true,
     );
-    let ws = rt_pres.create_workspace("air-ws", proj_dir.to_str().unwrap());
+    let ws = rt_pres.create_workspace_with_machine("air-ws", proj_dir.to_str().unwrap(), None, None);
     let proj_id = ws.projects[0].id.clone();
     let feature = rt_pres.create_bug(Some(&proj_id), ha_types::BugKind::Feature,
         "Remote build verification", "Verify local build on macbookair", None, None,
@@ -3721,7 +3686,7 @@ async fn gate_delegated_standby_turn_end_and_project_rule_dispatch_injection() {
         ..Default::default()
     }));
     let rt = ha_runtime::KernelRuntime::new(cfg, true);
-    let ws = rt.create_workspace("ws-rules", ws_dir.to_str().unwrap());
+    let ws = rt.create_workspace_with_machine("ws-rules", ws_dir.to_str().unwrap(), None, None);
     let proj_id = ws.projects[0].id.clone();
     let explicit_key = ha_types::agent_key_for_project(&proj_id, ha_types::ConsoleAgentRole::Explicit);
     let implicit_key = ha_types::agent_key_for_project(&proj_id, ha_types::ConsoleAgentRole::Implicit);
@@ -3900,7 +3865,7 @@ async fn gate_framework_stall_watchdog_and_patrol_busy_deferral() {
         ..Default::default()
     }));
     let rt = ha_runtime::KernelRuntime::new(cfg, true);
-    let ws = rt.create_workspace("proj", ws_dir.to_str().unwrap());
+    let ws = rt.create_workspace_with_machine("proj", ws_dir.to_str().unwrap(), None, None);
     let proj_id = ws.projects[0].id.clone();
     let implicit_key =
         ha_types::agent_key_for_project(&proj_id, ha_types::ConsoleAgentRole::Implicit);
@@ -4104,7 +4069,7 @@ exit 1
         ..Default::default()
     }));
     let rt = ha_runtime::KernelRuntime::new(cfg, true);
-    let ws = rt.create_workspace("ws", ws_dir.to_str().unwrap());
+    let ws = rt.create_workspace_with_machine("ws", ws_dir.to_str().unwrap(), None, None);
     let proj_id = ws.projects[0].id.clone();
     let implicit_key =
         ha_types::agent_key_for_project(&proj_id, ha_types::ConsoleAgentRole::Implicit);
@@ -4462,7 +4427,7 @@ async fn gate_direction_b_ticketless_review_version_outcomes_fifo_and_chat_isola
         ..Default::default()
     }));
     let rt = ha_runtime::KernelRuntime::new(cfg, true);
-    let ws = rt.create_workspace("ConvWS", ws_dir.to_str().unwrap());
+    let ws = rt.create_workspace_with_machine("ConvWS", ws_dir.to_str().unwrap(), None, None);
     let proj_id = ws.projects[0].id.clone();
     let explicit_key = ha_types::default_explicit_agent_for_project(&proj_id);
     let implicit_key = ha_types::default_implicit_agent_for_project(&proj_id);
@@ -5022,7 +4987,7 @@ async fn gate_bug_reopen_clears_stale_resolution_and_zombie_reject_never_reverts
         .snapshot;
     let journal = rt.store.journal_path(&task.task_id);
     let before = std::fs::read(&journal).unwrap();
-    assert!(rt.close_task_by_actor(&task.task_id, "user", Some("accepted")).is_err());
+    assert!(rt.close_task_by_actor_with_outcome(&task.task_id, "user", Some("accepted"), None).is_err());
     assert_eq!(std::fs::read(&journal).unwrap(), before);
     let receipt = serde_json::json!({
         "receiptId":"receipt-reopen", "reviewerTaskId":"reviewer-reopen",
@@ -5039,7 +5004,7 @@ async fn gate_bug_reopen_clears_stale_resolution_and_zombie_reject_never_reverts
         .unwrap();
     rt.commit_task_state_and_broadcast(&task.task_id, "task.updated", serde_json::json!({}))
         .unwrap();
-    rt.close_task_by_actor(&task.task_id, "user", Some("accepted"))
+    rt.close_task_by_actor_with_outcome(&task.task_id, "user", Some("accepted"), None)
         .unwrap();
     // Resolve with closure note
     let resolved = ha_runtime::subjects::s2_archive::update_bug_via_chip(&rt, &bug.bug_id, Some(ha_types::BugStatus::Resolved), Some("fixed in commit 1"), None, Some("旧结案说明"), None, false, None, "gp-mvp:explicit")
@@ -5138,16 +5103,7 @@ async fn gate_bug_reopen_clears_stale_resolution_and_zombie_reject_never_reverts
     // Re-resolve from the new post-reopen delivery, then verify rejecting an obsolete ticket
     // does NOT revert the resolved bug.
     let tkt = rt
-        .create_structured_ticket_with_bugs(
-            ha_types::DEFAULT_GLOBAL_PROJECT_ID,
-            "debug",
-            "obsolete sibling ticket",
-            "old attempt",
-            Some(ha_types::DEFAULT_CEO_AGENT_KEY),
-            "user",
-            None,
-            &[bug.bug_id.clone()],
-        )
+        .create_structured_ticket_with_wakeup_status_admitted(ha_types::DEFAULT_GLOBAL_PROJECT_ID, "debug", "obsolete sibling ticket", "old attempt", Some(ha_types::DEFAULT_CEO_AGENT_KEY), "user", None, &[bug.bug_id.clone()], None, false, None).map(|(rec, _)| rec)
         .expect("create_structured_ticket_with_bugs");
     let _ = ha_runtime::subjects::s2_archive::update_bug_via_chip(&rt, &bug.bug_id, Some(ha_types::BugStatus::Resolved), Some("fixed in commit 2"), None, Some("最终结案说明"), None, false, None, "gp-mvp:explicit")
         .expect("re-resolve bug");
@@ -5226,11 +5182,7 @@ fn gate_bug_global_state_reconciler_converges_zombie_tickets_and_orphaned_bugs()
         )
         .expect("create_bug");
     let tkt = rt
-        .mint_engineering_ticket_with_bugs(
-            ha_types::DEFAULT_GLOBAL_PROJECT_ID, "debug", "zombie in_progress ticket",
-            "linked to vanished task", "remote-source:explicit", None,
-            ha_types::DEFAULT_CEO_AGENT_KEY, None, &[bug.bug_id.clone()],
-        )
+        .mint_dispatch_ticket_with_kind_and_bugs(ha_types::DEFAULT_GLOBAL_PROJECT_ID, None, Some("debug"), "zombie in_progress ticket", "linked to vanished task", "remote-source:explicit", None, ha_types::DEFAULT_CEO_AGENT_KEY, None, &[bug.bug_id.clone()])
         .expect("create_structured_ticket_with_bugs");
     // Bind ticket to a non-existent (purged) task and mark InProgress, and mark Bug InProgress
     let _ = rt
@@ -5304,7 +5256,7 @@ fn gate_bug_global_state_reconciler_converges_zombie_tickets_and_orphaned_bugs()
 
     // Distinct attribution check: once linked Bug is explicitly Closed (`obsolete`), an InProgress
     // ticket with PurgedOrMissing task converges to `Rejected`!
-    rt.discard_bug(&bug.bug_id, Some("superseded"), None, "user")
+    ha_runtime::subjects::s2_archive::update_bug_via_chip(&rt, &bug.bug_id, Some(ha_types::BugStatus::Closed), Some("superseded"), None, None, None, true, None, "user")
         .unwrap();
     rt.update_structured_ticket(
         &tkt.ticket_id,
@@ -5337,7 +5289,7 @@ async fn gate_swarm_leader_worker_multi_swarm_and_unified_tables() {
         ..Default::default()
     }));
     let rt = ha_runtime::KernelRuntime::new(cfg, true);
-    let ws = rt.create_workspace("SwarmWS", ws_dir.to_str().unwrap());
+    let ws = rt.create_workspace_with_machine("SwarmWS", ws_dir.to_str().unwrap(), None, None);
     let proj_id = ws.projects[0].id.clone();
     let explicit_key = ha_types::agent_key_for_project(&proj_id, ha_types::ConsoleAgentRole::Explicit);
     let implicit_key = ha_types::agent_key_for_project(&proj_id, ha_types::ConsoleAgentRole::Implicit);
@@ -5595,7 +5547,7 @@ async fn p1_deterministic_user_fifo_write_failure_restart_concurrent_flush_and_l
         }))
     };
     let rt = ha_runtime::KernelRuntime::new(make_cfg(), true);
-    let ws = rt.create_workspace("FifoWS", ws_dir.to_str().unwrap());
+    let ws = rt.create_workspace_with_machine("FifoWS", ws_dir.to_str().unwrap(), None, None);
     let proj_id = ws.projects[0].id.clone();
     let explicit_key = ha_types::default_explicit_agent_for_project(&proj_id);
     let implicit_key = ha_types::default_implicit_agent_for_project(&proj_id);
@@ -5766,16 +5718,7 @@ async fn p1_deterministic_user_fifo_write_failure_restart_concurrent_flush_and_l
         )
         .unwrap();
     let inbound_tkt = rt2
-        .create_structured_ticket_with_bugs(
-            &proj_id,
-            "debug",
-            "Inbound engineering ticket",
-            "fix and verify",
-            Some(&explicit_key),
-            "user",
-            None,
-            &[bug.bug_id.clone()],
-        )
+        .create_structured_ticket_with_wakeup_status_admitted(&proj_id, "debug", "Inbound engineering ticket", "fix and verify", Some(&explicit_key), "user", None, &[bug.bug_id.clone()], None, false, None).map(|(rec, _)| rec)
         .unwrap();
     assert!(inbound_tkt.linked_task_id.is_none(), "cross-project triage is not execution ownership");
     let imp_snap = rt2
@@ -5980,7 +5923,7 @@ async fn p1_deterministic_user_fifo_write_failure_restart_concurrent_flush_and_l
             .await
             .unwrap();
         assert!(leaf_end.ok, "leaf {role:?} turn.end failed: {}", leaf_end.output);
-        let _ = rt2.close_task_by_actor(&leaf.task_id, &implicit_key, Some("leaf closed"));
+        let _ = rt2.close_task_by_actor_with_outcome(&leaf.task_id, &implicit_key, Some("leaf closed"), None);
 
         let cur_tkt = rt2
             .list_structured_tickets(Some(&proj_id))
@@ -6251,22 +6194,22 @@ async fn business_ticket_receive_failure_is_retryable_on_original_ticket() {
         data_root: Some(dir.clone()), provider: Some("fake".into()), ..Default::default()
     }));
     let rt = ha_runtime::KernelRuntime::new(cfg(), false);
-    let ws = rt.create_workspace("Ticket retry", dir.to_str().unwrap());
+    let ws = rt.create_workspace_with_machine("Ticket retry", dir.to_str().unwrap(), None, None);
     let project = &ws.projects[0].id;
     let bug = rt.create_bug(Some(project), ha_types::BugKind::Bug, "Retry original", "desc", None, None, vec![], vec![], "user").unwrap();
     let tasks = dir.join("tasks");
     std::fs::write(&tasks, "injected task storage failure").unwrap();
-    let result = rt.create_structured_ticket_with_bugs(project, "debug", "Retry original", "desc", None, "source:explicit", None, &[bug.bug_id.clone()]);
+    let result = rt.create_structured_ticket_with_wakeup_status_admitted(project, "debug", "Retry original", "desc", None, "source:explicit", None, &[bug.bug_id.clone()], None, false, None).map(|(rec, _)| rec);
     assert!(result.is_err(), "target Task acceptance failure must propagate");
     let tickets = rt.list_structured_tickets(Some(project));
     assert_eq!(tickets.len(), 1, "original Ticket remains durable for recovery");
     let original = tickets[0].ticket_id.clone();
     // Both new-ticket and reused-ticket acceptance failures must be visible.
-    assert!(rt.create_structured_ticket_with_bugs(project, "debug", "Retry original", "desc", None, "source:explicit", None, &[bug.bug_id.clone()]).is_err());
+    assert!(rt.create_structured_ticket_with_wakeup_status_admitted(project, "debug", "Retry original", "desc", None, "source:explicit", None, &[bug.bug_id.clone()], None, false, None).map(|(rec, _)| rec).is_err());
     std::fs::remove_file(&tasks).unwrap();
-    let recovered = rt.create_structured_ticket_with_bugs(project, "debug", "Retry original", "desc", None, "source:explicit", None, &[bug.bug_id.clone()]).unwrap();
+    let recovered = rt.create_structured_ticket_with_wakeup_status_admitted(project, "debug", "Retry original", "desc", None, "source:explicit", None, &[bug.bug_id.clone()], None, false, None).map(|(rec, _)| rec).unwrap();
     assert_eq!(recovered.ticket_id, original);
-    rt.create_structured_ticket_with_bugs(project, "debug", "Retry original", "desc", None, "source:explicit", None, &[bug.bug_id]).unwrap();
+    rt.create_structured_ticket_with_wakeup_status_admitted(project, "debug", "Retry original", "desc", None, "source:explicit", None, &[bug.bug_id], None, false, None).map(|(rec, _)| rec).unwrap();
     assert_eq!(rt.list_structured_tickets(Some(project)).len(), 1);
     let delivery = format!("event:ticket_received:{original}");
     assert_eq!(rt.list_tasks(Some(project)).iter().flat_map(|t| &t.snapshot.consumed_delivery_ids).filter(|id| **id == delivery).count(), 1);
@@ -6285,10 +6228,10 @@ async fn business_targeted_question_keeps_label_as_answer_and_local_ticket_is_re
         data_root: Some(dir.clone()), provider: Some("fake".into()), ..Default::default()
     }));
     let rt = ha_runtime::KernelRuntime::new(cfg, false);
-    let ws = rt.create_workspace("Question", dir.to_str().unwrap());
+    let ws = rt.create_workspace_with_machine("Question", dir.to_str().unwrap(), None, None);
     let project = &ws.projects[0].id;
     let key = ha_types::default_explicit_agent_for_project(project);
-    assert!(rt.create_structured_ticket(project, "simple", "Local handoff", "use Task", None, &key, None).is_err());
+    assert!(rt.create_structured_ticket_with_wakeup_status_admitted(project, "simple", "Local handoff", "use Task", None, &key, None, &[], None, false, None).map(|(rec, _)| rec).is_err());
     assert!(rt.list_structured_tickets(Some(project)).is_empty());
     let task = rt.create_task(TaskCreateInput {
         title: "Explicit question".into(), directive: "wait".into(), project_id: Some(project.clone()),
@@ -6316,7 +6259,7 @@ async fn gate_local_bug_dispatch_preserves_ticketless_lineage_and_restart_respon
         data_root: Some(dir.clone()), provider: Some("fake".into()), ..Default::default()
     }));
     let rt = ha_runtime::KernelRuntime::new(config(), true);
-    let ws = rt.create_workspace("Local Bug", &dir.display().to_string());
+    let ws = rt.create_workspace_with_machine("Local Bug", &dir.display().to_string(), None, None);
     let project = &ws.projects[0].id;
     rt.pause_project(project).await;
     let bug = rt.create_bug(Some(project), ha_types::BugKind::Bug, "Recover local ownership", "Do not lose the original archive", Some("p1"), None, vec![], vec![], "user").unwrap();
@@ -6388,10 +6331,10 @@ async fn gate_ticket_reused_ticket_not_rolled_back_on_downstream_task_failure() 
         ..Default::default()
     }));
     let rt = ha_runtime::KernelRuntime::new(cfg, true);
-    let src_proj = rt.create_workspace("Src", src_ws.to_str().unwrap()).projects[0]
+    let src_proj = rt.create_workspace_with_machine("Src", src_ws.to_str().unwrap(), None, None).projects[0]
         .id
         .clone();
-    let dst_proj = rt.create_workspace("Dst", dst_ws.to_str().unwrap()).projects[0]
+    let dst_proj = rt.create_workspace_with_machine("Dst", dst_ws.to_str().unwrap(), None, None).projects[0]
         .id
         .clone();
     let src_explicit = ha_types::default_explicit_agent_for_project(&src_proj);
@@ -6426,16 +6369,7 @@ async fn gate_ticket_reused_ticket_not_rolled_back_on_downstream_task_failure() 
 
     // Seed an existing active cross-project Ticket from `src_explicit` to `dst_proj` for `reused_bug`.
     let existing_tkt = rt
-        .create_structured_ticket_with_bugs(
-            &dst_proj,
-            "bug",
-            "Existing delegation",
-            "existing desc",
-            Some(&dst_explicit),
-            &src_explicit,
-            None,
-            &[reused_bug.bug_id.clone()],
-        )
+        .create_structured_ticket_with_wakeup_status_admitted(&dst_proj, "bug", "Existing delegation", "existing desc", Some(&dst_explicit), &src_explicit, None, &[reused_bug.bug_id.clone()], None, false, None).map(|(rec, _)| rec)
         .unwrap();
 
     // Create a host task in `src_explicit` so `task.create` runs through the real Agent tool path.

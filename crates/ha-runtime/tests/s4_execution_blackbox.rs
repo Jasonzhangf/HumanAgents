@@ -45,7 +45,7 @@ fn isolated_runtime(tag: &str) -> (Arc<KernelRuntime>, PathBuf, RemoveOnDrop) {
 #[tokio::test]
 async fn s4_create_admission_enforces_trust_normalization_wait_graph_and_replay() {
     let (rt, dir, _cleanup) = isolated_runtime("create");
-    let ws = rt.create_workspace("S4Create", dir.join("ws").to_str().unwrap());
+    let ws = rt.create_workspace_with_machine("S4Create", dir.join("ws").to_str().unwrap(), None, None);
     let proj_id = ws.projects[0].id.clone();
     rt.pause_project(&proj_id).await;
     let explicit = default_explicit_agent_for_project(&proj_id);
@@ -196,7 +196,7 @@ async fn s4_create_admission_enforces_trust_normalization_wait_graph_and_replay(
 #[tokio::test]
 async fn s4_mutation_handles_patch_queue_followup_dedupe_and_steer() {
     let (rt, dir, _cleanup) = isolated_runtime("mutate");
-    let ws = rt.create_workspace("S4Mutate", dir.join("ws").to_str().unwrap());
+    let ws = rt.create_workspace_with_machine("S4Mutate", dir.join("ws").to_str().unwrap(), None, None);
     let proj_id = ws.projects[0].id.clone();
     rt.pause_project(&proj_id).await;
     let explicit = default_explicit_agent_for_project(&proj_id);

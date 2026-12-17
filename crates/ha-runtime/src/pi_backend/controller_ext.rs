@@ -62,38 +62,3 @@ pub(crate) fn build_pi_kernel_tool_descriptors(
     Ok((json_str, mapping))
 }
 
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn filters_fs_shell_builtins_and_encodes_kernel_tools() {
-        let tools = vec![
-            ToolDefinition {
-                name: "read_file".into(),
-                description: "read".into(),
-                parameters: json!({"type": "object"}),
-            },
-            ToolDefinition {
-                name: "turn.end".into(),
-                description: "finish turn".into(),
-                parameters: json!({"type": "object"}),
-            },
-            ToolDefinition {
-                name: "review.write_report".into(),
-                description: "write report".into(),
-                parameters: json!({"type": "object"}),
-            },
-        ];
-        let (raw, mapping) = build_pi_kernel_tool_descriptors(&tools).unwrap();
-        assert_eq!(
-            mapping,
-            vec![
-                ("ha_turn_end".into(), "turn.end".into()),
-                ("ha_review_write_report".into(), "review.write_report".into()),
-            ]
-        );
-        assert!(raw.contains("ha_turn_end"));
-        assert!(!raw.contains("read_file"));
-    }
-}

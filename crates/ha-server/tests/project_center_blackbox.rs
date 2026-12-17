@@ -8,7 +8,6 @@
 use ha_config::{resolve_kernel_config, ConfigOverrides};
 use ha_operators::task_ops::TaskCreateInput;
 use ha_runtime::{CreateTrustLevel, KernelRuntime};
-use ha_server::build_headless_router;
 use ha_types::{
     ApprovalKind, DeliveryOutcome, DesignSession, DesignSessionStatus, SubagentRole, TaskKind,
     TaskStage, TaskStatus,
@@ -59,7 +58,7 @@ async fn project_center_api_projects_overview_board_members_graph_and_strict_nee
         ..Default::default()
     }));
     let rt = KernelRuntime::new(cfg, false);
-    let ws = rt.create_workspace("CenterDemo", &ws_dir.display().to_string());
+    let ws = rt.create_workspace_with_machine("CenterDemo", &ws_dir.display().to_string(), None, None);
     let proj_id = ws.projects[0].id.clone();
     let _ = rt.update_project(&proj_id, Some("CenterDemo"), None).unwrap();
     let explicit = ha_types::default_explicit_agent_for_project(&proj_id);
@@ -571,7 +570,7 @@ async fn project_center_api_projects_overview_board_members_graph_and_strict_nee
         DesignSessionStatus::PausedForHuman
     );
 
-    let app = build_headless_router(rt);
+    let app = ha_server::build_router_with_options(rt, None, std::sync::Arc::new(ha_server::auth::AllowAllPolicy));
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let addr = listener.local_addr().unwrap();
     let handle = tokio::spawn(async move {
@@ -859,7 +858,7 @@ async fn idle_project_reports_empty_work_goals_and_dynamic_leader_override_unifi
         ..Default::default()
     }));
     let rt = KernelRuntime::new(cfg, false);
-    let ws = rt.create_workspace("IdleLeaderDemo", &root.0.to_string_lossy());
+    let ws = rt.create_workspace_with_machine("IdleLeaderDemo", &root.0.to_string_lossy(), None, None);
     let proj_id = ws.projects[0].id.clone();
     let explicit = ha_types::default_explicit_agent_for_project(&proj_id);
     let implicit = ha_types::default_implicit_agent_for_project(&proj_id);
@@ -946,14 +945,14 @@ async fn idle_project_reports_empty_work_goals_and_dynamic_leader_override_unifi
         )
         .unwrap();
 
-    let app = build_headless_router(KernelRuntime::new(
+    let app = ha_server::build_router_with_options(KernelRuntime::new(
         resolve_kernel_config(Some(ConfigOverrides {
             data_root: Some(root.0.clone()),
             provider: Some("fake".into()),
             ..Default::default()
         })),
         false,
-    ));
+    ), None, std::sync::Arc::new(ha_server::auth::AllowAllPolicy));
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let addr = listener.local_addr().unwrap();
     let handle = tokio::spawn(async move {
@@ -997,7 +996,7 @@ async fn project_center_swarm_board_endpoints_and_task_switch_model_work_end_to_
         })),
         false,
     );
-    let ws = rt.create_workspace("pc-swarm", &root.0.to_string_lossy());
+    let ws = rt.create_workspace_with_machine("pc-swarm", &root.0.to_string_lossy(), None, None);
     let proj_id = ws.projects[0].id.clone();
     let implicit = ha_types::default_implicit_agent_for_project(&proj_id);
 
@@ -1037,7 +1036,7 @@ async fn project_center_swarm_board_endpoints_and_task_switch_model_work_end_to_
         .unwrap()
         .snapshot;
 
-    let app = build_headless_router(std::sync::Arc::clone(&rt));
+    let app = ha_server::build_router_with_options(std::sync::Arc::clone(&rt), None, std::sync::Arc::new(ha_server::auth::AllowAllPolicy));
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let addr = listener.local_addr().unwrap();
     let handle = tokio::spawn(async move {
@@ -1161,7 +1160,7 @@ async fn memory_audit_tasks_remain_isolated_from_explicit_state_and_project_cent
         })),
         false,
     );
-    let ws = rt.create_workspace("mem-iso-ws", &root.0.to_string_lossy());
+    let ws = rt.create_workspace_with_machine("mem-iso-ws", &root.0.to_string_lossy(), None, None);
     let proj_id = ws.projects[0].id.clone();
     let explicit = ha_types::default_explicit_agent_for_project(&proj_id);
     let memory_agent = ha_types::agent_key_for_project(&proj_id, ha_types::ConsoleAgentRole::Memory);
@@ -1189,7 +1188,7 @@ async fn memory_audit_tasks_remain_isolated_from_explicit_state_and_project_cent
         .unwrap()
         .snapshot;
 
-    let app = build_headless_router(std::sync::Arc::clone(&rt));
+    let app = ha_server::build_router_with_options(std::sync::Arc::clone(&rt), None, std::sync::Arc::new(ha_server::auth::AllowAllPolicy));
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let addr = listener.local_addr().unwrap();
     let handle = tokio::spawn(async move {
@@ -1262,12 +1261,12 @@ async fn http_session_slash_commands_compact_clear_new_and_cache_invalidation() 
         ..Default::default()
     }));
     let rt = KernelRuntime::new(cfg, false);
-    let ws = rt.create_workspace("SlashHttpDemo", &root.0.to_string_lossy());
+    let ws = rt.create_workspace_with_machine("SlashHttpDemo", &root.0.to_string_lossy(), None, None);
     let proj_id = ws.projects[0].id.clone();
     let explicit = ha_types::default_explicit_agent_for_project(&proj_id);
     let encoded_explicit = explicit.replace(':', "%3A");
 
-    let app = build_headless_router(std::sync::Arc::clone(&rt));
+    let app = ha_server::build_router_with_options(std::sync::Arc::clone(&rt), None, std::sync::Arc::new(ha_server::auth::AllowAllPolicy));
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let addr = listener.local_addr().unwrap();
     let handle = tokio::spawn(async move {
@@ -1383,7 +1382,7 @@ async fn project_center_incremental_sections_pagination_wakeup_filter_and_memory
         ..Default::default()
     }));
     let rt = KernelRuntime::new(cfg, false);
-    let ws = rt.create_workspace("IncrWs", &root.0.to_string_lossy());
+    let ws = rt.create_workspace_with_machine("IncrWs", &root.0.to_string_lossy(), None, None);
     let proj_id = ws.projects[0].id.clone();
     let explicit = ha_types::default_explicit_agent_for_project(&proj_id);
 
@@ -1488,22 +1487,10 @@ async fn project_center_incremental_sections_pagination_wakeup_filter_and_memory
         })),
         false,
     );
-    rt.propose_memory_for_approval(
-        ha_types::MemoryTargetScope::GlobalMemory,
-        None,
-        None,
-        "全局记忆建议",
-        "全局记忆内容",
-    );
-    rt.propose_memory_for_approval(
-        ha_types::MemoryTargetScope::ProjectMemory,
-        Some(&proj_id),
-        None,
-        "项目记忆建议",
-        "项目记忆内容",
-    );
+    rt.propose_memory_for_approval_with_skill(ha_types::MemoryTargetScope::GlobalMemory, None, None, "全局记忆建议", "全局记忆内容", None);
+    rt.propose_memory_for_approval_with_skill(ha_types::MemoryTargetScope::ProjectMemory, Some(&proj_id), None, "项目记忆建议", "项目记忆内容", None);
 
-    let app = build_headless_router(std::sync::Arc::clone(&rt));
+    let app = ha_server::build_router_with_options(std::sync::Arc::clone(&rt), None, std::sync::Arc::new(ha_server::auth::AllowAllPolicy));
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let addr = listener.local_addr().unwrap();
     let handle = tokio::spawn(async move {
@@ -1642,8 +1629,8 @@ async fn global_ceo_project_center_aggregates_projects_with_source_attribution_a
         ..Default::default()
     }));
     let rt = KernelRuntime::new(cfg, false);
-    let ws_alpha = rt.create_workspace("AlphaApp", &alpha_dir.display().to_string());
-    let ws_beta = rt.create_workspace("BetaService", &beta_dir.display().to_string());
+    let ws_alpha = rt.create_workspace_with_machine("AlphaApp", &alpha_dir.display().to_string(), None, None);
+    let ws_beta = rt.create_workspace_with_machine("BetaService", &beta_dir.display().to_string(), None, None);
     let alpha_id = ws_alpha.projects[0].id.clone();
     let beta_id = ws_beta.projects[0].id.clone();
     let alpha_explicit = ha_types::default_explicit_agent_for_project(&alpha_id);
@@ -1780,7 +1767,7 @@ async fn global_ceo_project_center_aggregates_projects_with_source_attribution_a
         true,
     );
 
-    let app = build_headless_router(std::sync::Arc::clone(&rt));
+    let app = ha_server::build_router_with_options(std::sync::Arc::clone(&rt), None, std::sync::Arc::new(ha_server::auth::AllowAllPolicy));
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let addr = listener.local_addr().unwrap();
     let handle = tokio::spawn(async move {
@@ -1862,7 +1849,7 @@ async fn overview_and_dashboard_expose_patrol_cards_and_playbooks_http_blackbox(
         ..Default::default()
     }));
     let rt = KernelRuntime::new(cfg, false);
-    let ws = rt.create_workspace("AlphaOps", &alpha_dir.display().to_string());
+    let ws = rt.create_workspace_with_machine("AlphaOps", &alpha_dir.display().to_string(), None, None);
     let alpha_id = ws.projects[0].id.clone();
     let alpha_name = ws.projects[0].name.clone();
 
@@ -1901,7 +1888,7 @@ async fn overview_and_dashboard_expose_patrol_cards_and_playbooks_http_blackbox(
     )
     .unwrap();
 
-    let app = build_headless_router(std::sync::Arc::clone(&rt));
+    let app = ha_server::build_router_with_options(std::sync::Arc::clone(&rt), None, std::sync::Arc::new(ha_server::auth::AllowAllPolicy));
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let addr = listener.local_addr().unwrap();
     let handle = tokio::spawn(async move {

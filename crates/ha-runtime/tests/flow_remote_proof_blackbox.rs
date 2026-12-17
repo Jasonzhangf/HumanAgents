@@ -63,11 +63,11 @@ async fn remote_engineering_delivery_returns_to_origin_once_and_recovers_report_
         true,
     );
     let origin_project = origin
-        .create_workspace("origin-work", origin_root.to_str().unwrap())
+        .create_workspace_with_machine("origin-work", origin_root.to_str().unwrap(), None, None)
         .projects[0]
         .id
         .clone();
-    let workspace = remote.create_workspace("remote-work", remote_root.to_str().unwrap());
+    let workspace = remote.create_workspace_with_machine("remote-work", remote_root.to_str().unwrap(), None, None);
     let project_id = workspace.projects[0].id.clone();
     let peer_snapshot = remote.build_local_infra_envelope(
         ha_operators::cluster_op::ClusterEnvelopeKind::InfraSyncSnapshot,

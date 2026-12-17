@@ -1,7 +1,6 @@
 //! Pure FSM Operator for Provider Circuit Breaker (`CircuitState`: `Unknown | Healthy | Degraded | Open | HalfOpen`).
 
 use super::table_engine::ontology_guard_allow;
-use super::EnabledOp;
 use crate::provider_health_op::CircuitState;
 use ha_config::ha_ontology;
 use pipeline_runtime::ontology::{TransitionRule as OntologyTransitionRule, Transitions};
@@ -331,20 +330,6 @@ pub fn check_circuit_op_enabled_with_rules(
     Ok(any_match)
 }
 
-/// Pure table-driven operation-enablement query for a Provider's `CircuitState` against custom `rules`.
-pub fn enabled_circuit_operations_with_rules(
-    rules: &[CircuitTransitionRule],
-    state: CircuitState,
-) -> Vec<EnabledOp<CircuitOp>> {
-    ALL_CIRCUIT_OPS
-        .iter()
-        .map(|&op| match check_circuit_op_enabled_with_rules(rules, state, op) {
-            Ok(true) => EnabledOp::allow(op),
-            Ok(false) => EnabledOp::deny(op, circuit_deny_reason(state, op)),
-            Err(conflict_code) => EnabledOp::deny(op, conflict_code),
-        })
-        .collect()
-}
 
 
 /// Pure table-driven deterministic transition evaluator using explicit `rules` and `facts`.

@@ -63,7 +63,7 @@ async fn sample_03_engineering_dispatch_requires_archive_and_single_implicit_lea
     let (rt, dir) = boot_isolated_runtime("s03");
     let ws_dir = dir.join("ws-s03");
     std::fs::create_dir_all(&ws_dir).unwrap();
-    let ws = rt.create_workspace("ProjS03", &ws_dir.to_string_lossy());
+    let ws = rt.create_workspace_with_machine("ProjS03", &ws_dir.to_string_lossy(), None, None);
     let proj_id = ws.projects[0].id.clone();
     let explicit_key = default_explicit_agent_for_project(&proj_id);
     let implicit_key = default_implicit_agent_for_project(&proj_id);
@@ -209,8 +209,8 @@ async fn sample_04_invalid_role_kind_or_archive_rejected_with_zero_residue_and_z
     let ws_b_dir = dir.join("ws-b");
     std::fs::create_dir_all(&ws_a_dir).unwrap();
     std::fs::create_dir_all(&ws_b_dir).unwrap();
-    let ws_a = rt.create_workspace("ProjA", &ws_a_dir.to_string_lossy());
-    let ws_b = rt.create_workspace("ProjB", &ws_b_dir.to_string_lossy());
+    let ws_a = rt.create_workspace_with_machine("ProjA", &ws_a_dir.to_string_lossy(), None, None);
+    let ws_b = rt.create_workspace_with_machine("ProjB", &ws_b_dir.to_string_lossy(), None, None);
     let proj_a = ws_a.projects[0].id.clone();
     let proj_b = ws_b.projects[0].id.clone();
     let a_explicit = default_explicit_agent_for_project(&proj_a);
@@ -243,7 +243,7 @@ async fn sample_04_invalid_role_kind_or_archive_rejected_with_zero_residue_and_z
             "user",
         )
         .unwrap();
-    rt.discard_bug(&closed_bug_a.bug_id, Some("已验证关闭"), Some("fixed"), "user")
+    ha_runtime::subjects::s2_archive::update_bug_via_chip(&rt, &closed_bug_a.bug_id, Some(ha_types::BugStatus::Closed), Some("已验证关闭"), Some("fixed"), None, None, true, None, "user")
         .unwrap();
     let foreign_bug_b = rt
         .create_bug(
@@ -429,7 +429,7 @@ async fn extra_internal_subtasks_and_reviewer_mint_zero_subtickets_and_inherit_a
     let (rt, dir) = boot_isolated_runtime("zero-subtkt");
     let ws_dir = dir.join("ws-zero");
     std::fs::create_dir_all(&ws_dir).unwrap();
-    let ws = rt.create_workspace("ProjZero", &ws_dir.to_string_lossy());
+    let ws = rt.create_workspace_with_machine("ProjZero", &ws_dir.to_string_lossy(), None, None);
     let proj_id = ws.projects[0].id.clone();
     let explicit_key = default_explicit_agent_for_project(&proj_id);
     let implicit_key = default_implicit_agent_for_project(&proj_id);
@@ -561,7 +561,7 @@ async fn extra_internal_subtasks_and_reviewer_mint_zero_subtickets_and_inherit_a
 
     // 3) When the parent Feature archive was closed in the same project, spawning a follow-up Worker
     //    auto-reopens the same-project archive instead of failing the model turn.
-    rt.discard_bug(&feat.bug_id, Some("提前关闭档案"), Some("closed"), "user")
+    ha_runtime::subjects::s2_archive::update_bug_via_chip(&rt, &feat.bug_id, Some(ha_types::BugStatus::Closed), Some("提前关闭档案"), Some("closed"), None, None, true, None, "user")
         .unwrap();
     let stale_worker = rt
         .handle_kernel_tool(
@@ -602,7 +602,7 @@ async fn sample_05_and_07_parallel_workers_keep_write_scope_advisory_and_handoff
     let (rt, dir) = boot_isolated_runtime("s05-07");
     let ws_dir = dir.join("ws-s05");
     std::fs::create_dir_all(&ws_dir).unwrap();
-    let ws = rt.create_workspace("ProjS05", &ws_dir.to_string_lossy());
+    let ws = rt.create_workspace_with_machine("ProjS05", &ws_dir.to_string_lossy(), None, None);
     let proj_id = ws.projects[0].id.clone();
     let explicit_key = default_explicit_agent_for_project(&proj_id);
     let implicit_key = default_implicit_agent_for_project(&proj_id);
@@ -799,7 +799,7 @@ async fn sample_06_child_reverse_dependency_on_parent_rejected_before_creation()
     let (rt, dir) = boot_isolated_runtime("s06");
     let ws_dir = dir.join("ws-s06");
     std::fs::create_dir_all(&ws_dir).unwrap();
-    let ws = rt.create_workspace("ProjS06", &ws_dir.to_string_lossy());
+    let ws = rt.create_workspace_with_machine("ProjS06", &ws_dir.to_string_lossy(), None, None);
     let proj_id = ws.projects[0].id.clone();
     let explicit_key = default_explicit_agent_for_project(&proj_id);
     let implicit_key = default_implicit_agent_for_project(&proj_id);
@@ -1042,7 +1042,7 @@ async fn sample_13_cross_project_explicit_isolation_idle_rewake_and_single_colla
     let (rt, dir) = boot_isolated_runtime("s13");
     let ws_b_dir = dir.join("ws-b");
     std::fs::create_dir_all(&ws_b_dir).unwrap();
-    let ws_b = rt.create_workspace("ProjB", &ws_b_dir.to_string_lossy());
+    let ws_b = rt.create_workspace_with_machine("ProjB", &ws_b_dir.to_string_lossy(), None, None);
     let proj_b = ws_b.projects[0].id.clone();
     let b_explicit = default_explicit_agent_for_project(&proj_b);
     let b_implicit = default_implicit_agent_for_project(&proj_b);
@@ -1309,7 +1309,7 @@ async fn extra_swarm_list_and_read_project_checkpoints_deterministic_order_and_a
     let (rt, dir) = boot_isolated_runtime("s-proj");
     let ws_dir = dir.join("ws-proj");
     std::fs::create_dir_all(&ws_dir).unwrap();
-    let ws = rt.create_workspace("ProjRead", &ws_dir.to_string_lossy());
+    let ws = rt.create_workspace_with_machine("ProjRead", &ws_dir.to_string_lossy(), None, None);
     let proj_id = ws.projects[0].id.clone();
     let explicit_key = default_explicit_agent_for_project(&proj_id);
     let implicit_key = default_implicit_agent_for_project(&proj_id);
@@ -1378,7 +1378,7 @@ async fn extra_swarm_list_and_read_project_checkpoints_deterministic_order_and_a
         },
     )
     .unwrap();
-    rt.close_task_by_actor(&target_cid, &explicit_key, Some("子任务验收完成"))
+    rt.close_task_by_actor_with_outcome(&target_cid, &explicit_key, Some("子任务验收完成"), None)
         .unwrap();
 
     // Restart a fresh KernelRuntime on the same `data_root` (triggers cold snapshot slimming in RAM).
@@ -1501,7 +1501,7 @@ async fn remediation_1_long_horizon_ticketless_dispatch_preserves_archive_beyond
     let (rt, dir) = boot_isolated_runtime_paused("long-horizon");
     let ws_dir = dir.join("ws-rem1");
     std::fs::create_dir_all(&ws_dir).unwrap();
-    let ws = rt.create_workspace("ProjRem1", &ws_dir.to_string_lossy());
+    let ws = rt.create_workspace_with_machine("ProjRem1", &ws_dir.to_string_lossy(), None, None);
     let proj_id = ws.projects[0].id.clone();
     let explicit_key = default_explicit_agent_for_project(&proj_id);
     let implicit_key = default_implicit_agent_for_project(&proj_id);
@@ -1677,7 +1677,7 @@ async fn remediation_1_long_horizon_ticketless_dispatch_preserves_archive_beyond
     assert_eq!(w2_v["inheritedBugIds"], json!([feat.bug_id]));
 
     // 3) When the Feature archive was closed in the same project, spawning wave-3 Worker auto-reopens it cleanly.
-    rt.discard_bug(&feat.bug_id, Some("旧档案不再用于派发"), Some("超过 150 条事件后继续验证档案校验"), "framework-reconcile")
+    ha_runtime::subjects::s2_archive::update_bug_via_chip(&rt, &feat.bug_id, Some(ha_types::BugStatus::Closed), Some("旧档案不再用于派发"), Some("超过 150 条事件后继续验证档案校验"), None, None, true, None, "framework-reconcile")
         .unwrap();
     let w3_res = rt
         .handle_kernel_tool(
@@ -1722,7 +1722,7 @@ async fn remediation_2_restart_and_pre_enqueue_persistence_preserve_ticketless_a
     let (rt, dir) = boot_isolated_runtime_paused("restart-archive");
     let ws_dir = dir.join("ws-rem2");
     std::fs::create_dir_all(&ws_dir).unwrap();
-    let ws = rt.create_workspace("ProjRem2", &ws_dir.to_string_lossy());
+    let ws = rt.create_workspace_with_machine("ProjRem2", &ws_dir.to_string_lossy(), None, None);
     let proj_id = ws.projects[0].id.clone();
     let explicit_key = default_explicit_agent_for_project(&proj_id);
     let implicit_key = default_implicit_agent_for_project(&proj_id);
@@ -1947,7 +1947,7 @@ async fn remediation_3_same_collab_event_redelivered_across_long_window_and_rest
     assert_eq!(freeze["frozenActiveTaskIds"], json!([]));
     let ws_dir = dir.join("ws-rem3");
     std::fs::create_dir_all(&ws_dir).unwrap();
-    let ws = rt.create_workspace("ProjRem3", &ws_dir.to_string_lossy());
+    let ws = rt.create_workspace_with_machine("ProjRem3", &ws_dir.to_string_lossy(), None, None);
     let proj_id = ws.projects[0].id.clone();
     let explicit_key = default_explicit_agent_for_project(&proj_id);
     let implicit_key = default_implicit_agent_for_project(&proj_id);
@@ -2197,7 +2197,7 @@ async fn remediation_4_distinct_collab_events_with_identical_content_both_consum
     let (rt, dir) = boot_isolated_runtime_paused("collab-identical-text");
     let ws_dir = dir.join("ws-rem4");
     std::fs::create_dir_all(&ws_dir).unwrap();
-    let ws = rt.create_workspace("ProjRem4", &ws_dir.to_string_lossy());
+    let ws = rt.create_workspace_with_machine("ProjRem4", &ws_dir.to_string_lossy(), None, None);
     let proj_id = ws.projects[0].id.clone();
     let explicit_key = default_explicit_agent_for_project(&proj_id);
     let implicit_key = default_implicit_agent_for_project(&proj_id);
@@ -2420,8 +2420,8 @@ async fn remediation_5_dispatch_write_or_compensation_failure_never_reports_fals
     let ws_b = dir.join("ws-rem5-b");
     std::fs::create_dir_all(&ws_a).unwrap();
     std::fs::create_dir_all(&ws_b).unwrap();
-    let proj_a = rt.create_workspace("ProjRem5A", &ws_a.to_string_lossy()).projects[0].id.clone();
-    let proj_b = rt.create_workspace("ProjRem5B", &ws_b.to_string_lossy()).projects[0].id.clone();
+    let proj_a = rt.create_workspace_with_machine("ProjRem5A", &ws_a.to_string_lossy(), None, None).projects[0].id.clone();
+    let proj_b = rt.create_workspace_with_machine("ProjRem5B", &ws_b.to_string_lossy(), None, None).projects[0].id.clone();
     let a_explicit = default_explicit_agent_for_project(&proj_a);
     let a_implicit = default_implicit_agent_for_project(&proj_a);
     let b_explicit = default_explicit_agent_for_project(&proj_b);
@@ -2684,8 +2684,8 @@ async fn round3_1_internal_subagents_never_bind_or_close_parent_inbound_ticket()
     let ws_b = dir.join("ws-r3-1b");
     std::fs::create_dir_all(&ws_a).unwrap();
     std::fs::create_dir_all(&ws_b).unwrap();
-    let proj_a = rt.create_workspace("ProjR31A", &ws_a.to_string_lossy()).projects[0].id.clone();
-    let proj_b = rt.create_workspace("ProjR31B", &ws_b.to_string_lossy()).projects[0].id.clone();
+    let proj_a = rt.create_workspace_with_machine("ProjR31A", &ws_a.to_string_lossy(), None, None).projects[0].id.clone();
+    let proj_b = rt.create_workspace_with_machine("ProjR31B", &ws_b.to_string_lossy(), None, None).projects[0].id.clone();
     let a_explicit = default_explicit_agent_for_project(&proj_a);
     let b_explicit = default_explicit_agent_for_project(&proj_b);
     let b_implicit = default_implicit_agent_for_project(&proj_b);
@@ -2845,7 +2845,7 @@ async fn round3_1_internal_subagents_never_bind_or_close_parent_inbound_ticket()
 
     // Closing leaf subagents (e.g. Round 1 Reviewer / Worker) MUST leave parent's inbound Ticket untouched (`InProgress`)
     for (_, ltid) in &leaf_ids {
-        rt.close_task_by_actor(ltid, &b_implicit, Some("第一轮子任务收口"))
+        rt.close_task_by_actor_with_outcome(ltid, &b_implicit, Some("第一轮子任务收口"), None)
             .unwrap();
     }
     let tkt_after_leaf_close = rt.list_structured_tickets(Some(&proj_b)).into_iter().find(|t| t.ticket_id == inbound_tkt.ticket_id).unwrap();
@@ -2880,8 +2880,8 @@ async fn round3_2_post_create_ticket_bind_or_enqueue_failure_never_fakes_rollbac
     let ws_b = dir.join("ws-r3-2b");
     std::fs::create_dir_all(&ws_a).unwrap();
     std::fs::create_dir_all(&ws_b).unwrap();
-    let proj_a = rt.create_workspace("ProjR32A", &ws_a.to_string_lossy()).projects[0].id.clone();
-    let proj_b = rt.create_workspace("ProjR32B", &ws_b.to_string_lossy()).projects[0].id.clone();
+    let proj_a = rt.create_workspace_with_machine("ProjR32A", &ws_a.to_string_lossy(), None, None).projects[0].id.clone();
+    let proj_b = rt.create_workspace_with_machine("ProjR32B", &ws_b.to_string_lossy(), None, None).projects[0].id.clone();
     let a_explicit = default_explicit_agent_for_project(&proj_a);
     let a_implicit = default_implicit_agent_for_project(&proj_a);
     let b_explicit = default_explicit_agent_for_project(&proj_b);
@@ -3185,7 +3185,7 @@ async fn round3_3_concurrent_same_delivery_event_id_consumed_strictly_once_and_c
     let (rt, dir) = boot_isolated_runtime_paused("r3-concurrent-dedupe");
     let ws_dir = dir.join("ws-r3-3");
     std::fs::create_dir_all(&ws_dir).unwrap();
-    let ws = rt.create_workspace("ProjR33", &ws_dir.to_string_lossy());
+    let ws = rt.create_workspace_with_machine("ProjR33", &ws_dir.to_string_lossy(), None, None);
     let proj_id = ws.projects[0].id.clone();
     let explicit_key = default_explicit_agent_for_project(&proj_id);
     let implicit_key = default_implicit_agent_for_project(&proj_id);
@@ -3339,7 +3339,7 @@ async fn round3_4_wakeup_relay_allows_multi_round_reopen_handoffs_via_producer_e
     let (rt, dir) = boot_isolated_runtime_paused("r3-wakeup-multiround");
     let ws_dir = dir.join("ws-r3-4");
     std::fs::create_dir_all(&ws_dir).unwrap();
-    let ws = rt.create_workspace("ProjR34", &ws_dir.to_string_lossy());
+    let ws = rt.create_workspace_with_machine("ProjR34", &ws_dir.to_string_lossy(), None, None);
     let proj_id = ws.projects[0].id.clone();
     let explicit_key = default_explicit_agent_for_project(&proj_id);
     let implicit_key = default_implicit_agent_for_project(&proj_id);
@@ -3469,7 +3469,7 @@ async fn explicit_shared_session_dispatches_detached_parallel_peers_and_clarifie
     let (rt, dir) = boot_isolated_runtime("explicit-detached-peer");
     let ws_dir = dir.join("ws-detached-peer");
     std::fs::create_dir_all(&ws_dir).unwrap();
-    let ws = rt.create_workspace("DetachedPeer", &ws_dir.to_string_lossy());
+    let ws = rt.create_workspace_with_machine("DetachedPeer", &ws_dir.to_string_lossy(), None, None);
     let proj_id = ws.projects[0].id.clone();
     let explicit_key = default_explicit_agent_for_project(&proj_id);
     let implicit_key = default_implicit_agent_for_project(&proj_id);
@@ -3763,7 +3763,7 @@ async fn swarm_spawn_defaults_missing_task_kind_to_work_without_bug_ids() {
         ..Default::default()
     }));
     let rt = KernelRuntime::new(cfg, true);
-    let ws = rt.create_workspace("Cut3WS", &proj_dir.to_string_lossy());
+    let ws = rt.create_workspace_with_machine("Cut3WS", &proj_dir.to_string_lossy(), None, None);
     let proj_id = ws.projects[0].id.clone();
     let explicit_key = ha_types::default_explicit_agent_for_project(&proj_id);
 

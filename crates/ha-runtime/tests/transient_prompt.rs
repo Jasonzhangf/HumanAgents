@@ -87,7 +87,7 @@ async fn run_script(
     }
     let rt = KernelRuntime::new(cfg, true);
     let cwd = root.0.to_str().unwrap();
-    let project = rt.create_workspace("transient", cwd).projects[0].id.clone();
+    let project = rt.create_workspace_with_machine("transient", cwd, None, None).projects[0].id.clone();
     let key = ha_types::default_explicit_agent_for_project(&project);
     let task = rt
         .create_task(
@@ -210,8 +210,7 @@ async fn plain_exit(case: ExitCase) {
     }, false, CreateTrustLevel::Internal).unwrap();
     let id = &task.snapshot.task_id;
     if matches!(case, Waiting) {
-        rt.mint_dispatch_ticket_with_bugs("other", None, "question", "reply", holder,
-            Some(id), "other:explicit", None, &[]).unwrap();
+        rt.mint_dispatch_ticket_with_kind_and_bugs("other", None, None, "question", "reply", holder, Some(id), "other:explicit", None, &[]).unwrap();
     }
     let mut events = rt.subscribe_events();
     rt.enqueue(id).unwrap();
@@ -343,7 +342,7 @@ printf '{"event":"result","conversation_id":"%s","result":{"status":"SUCCESS","r
         .fallback_provider = Some("standby".into());
     let rt = KernelRuntime::new(cfg, true);
     let cwd = root.0.to_str().unwrap();
-    let project = rt.create_workspace("isolation", cwd).projects[0].id.clone();
+    let project = rt.create_workspace_with_machine("isolation", cwd, None, None).projects[0].id.clone();
     let key = ha_types::default_explicit_agent_for_project(&project);
     for (directive, agy) in [
         ("CLEAN_GOAL", true),

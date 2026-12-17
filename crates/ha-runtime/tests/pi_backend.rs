@@ -253,7 +253,7 @@ async function runRpc() {
     cfg.checkpoint_interval_steps = 2;
     cfg.compact_keep_recent_steps = 1;
     let rt = KernelRuntime::new(cfg, true);
-    let ws = rt.create_workspace("pi-rpc-ws", ws_dir.to_str().unwrap());
+    let ws = rt.create_workspace_with_machine("pi-rpc-ws", ws_dir.to_str().unwrap(), None, None);
     let proj_id = ws.projects[0].id.clone();
     let explicit = ha_types::default_explicit_agent_for_project(&proj_id);
     let implicit = ha_types::default_implicit_agent_for_project(&proj_id);
@@ -447,7 +447,7 @@ printf '%s\n' '{"type":"agent_settled","aborted":false}'
         ..Default::default()
     }));
     let rt = KernelRuntime::new(cfg, true);
-    let ws = rt.create_workspace("pi-native-ws", ws_rev.to_str().unwrap());
+    let ws = rt.create_workspace_with_machine("pi-native-ws", ws_rev.to_str().unwrap(), None, None);
     let proj_id = ws.projects[0].id.clone();
     let explicit = ha_types::default_explicit_agent_for_project(&proj_id);
     let implicit = ha_types::default_implicit_agent_for_project(&proj_id);
@@ -656,7 +656,7 @@ async fn pi_live_ab_cache_hit_rate_and_checkpoint_benchmark() {
         cfg.checkpoint_interval_steps = 100;
         cfg.compact_keep_recent_steps = 20;
         let rt = KernelRuntime::new(cfg, true);
-        let ws = rt.create_workspace(label, ws_dir.to_str().unwrap());
+        let ws = rt.create_workspace_with_machine(label, ws_dir.to_str().unwrap(), None, None);
         let proj_id = ws.projects[0].id.clone();
         let explicit = ha_types::default_explicit_agent_for_project(&proj_id);
         let implicit = ha_types::default_implicit_agent_for_project(&proj_id);

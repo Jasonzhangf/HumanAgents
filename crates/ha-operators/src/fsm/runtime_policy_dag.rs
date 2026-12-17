@@ -2,7 +2,7 @@
 
 use super::approval_policy_op::{
     export_approval_authority_matrix_json, is_role_workspace_sandbox_unrestricted,
-    lookup_approval_policy, lookup_role_scope_and_tool, resolve_role_profile_id,
+    lookup_role_scope_and_tool, resolve_role_profile_id,
     should_extend_sandbox_with_write_scope, ApprovalRouteTarget, ApprovalTrigger, RoleProfileId,
     ToolConfigAuthority,
 };
@@ -286,30 +286,6 @@ pub fn resolve_effective_write_scope_extends_sandbox_for_project(
 }
 
 
-/// Resolves `(ApprovalRouteTarget, requires_human)` for `(role, trigger)`, applying project override ->
-/// global override -> compiled baseline.
-pub fn resolve_effective_approval_route_for_project(
-    role: ConsoleAgentRole,
-    trigger: ApprovalTrigger,
-    project_id: Option<&str>,
-    overrides: &RuntimePolicyTableOverride,
-) -> (ApprovalRouteTarget, bool) {
-    let project = project_policy(project_id, overrides);
-    let lookup = |rules: &[ApprovalRouteOverrideRule]| {
-        appsdk_table_engine::find_rule(rules, |r| r.role == role && r.trigger == trigger)
-            .map(|row| row.map(|r| (r.route, r.requires_human)))
-    };
-    let layers = [
-        lookup(project.map_or(&[], |p| p.approval_route_overrides.as_slice())),
-        lookup(&overrides.approval_route_overrides),
-        Ok(lookup_approval_policy(role, trigger).map(|r| (r.route, r.requires_human))),
-    ];
-    layers
-        .into_iter()
-        .find(|layer| !matches!(layer, Ok(None)))
-        .and_then(|layer| layer.ok().flatten())
-        .unwrap_or((ApprovalRouteTarget::Forbidden, false))
-}
 
 
 /// Exports the combined compiled baseline + live runtime policy overrides.

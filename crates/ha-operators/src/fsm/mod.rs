@@ -200,7 +200,7 @@ pub use stall_watchdog_op::{
 };
 pub use runtime_policy_dag::{
     authorize_policy_table_mutation, export_effective_policy_table_json,
-    resolve_effective_approval_route_for_project, resolve_effective_role_sandbox_unrestricted_for_project,
+    resolve_effective_role_sandbox_unrestricted_for_project,
     resolve_effective_write_scope_extends_sandbox_for_project, validate_project_policy_override,
     validate_runtime_policy_override, ApprovalRouteOverrideRule, PolicyMutationScope,
     ProjectPolicyOverride, RuntimePolicyTableOverride,

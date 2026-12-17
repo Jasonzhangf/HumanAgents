@@ -74,7 +74,7 @@ async fn parent_vs_explicit_task_kind_conflict_rejects_with_zero_writes() {
     let (rt, guard) = boot_runtime("kind-conflict");
     let ws_dir = guard.0.join("ws");
     std::fs::create_dir_all(&ws_dir).unwrap();
-    let ws = rt.create_workspace("KindConflictWS", &ws_dir.to_string_lossy());
+    let ws = rt.create_workspace_with_machine("KindConflictWS", &ws_dir.to_string_lossy(), None, None);
     let proj_id = ws.projects[0].id.clone();
     let implicit_key = default_implicit_agent_for_project(&proj_id);
 
@@ -342,8 +342,8 @@ async fn cross_project_dispatch_preserves_dependencies_and_waits_without_startin
     let dir_b = guard.0.join("proj-b");
     std::fs::create_dir_all(&dir_a).unwrap();
     std::fs::create_dir_all(&dir_b).unwrap();
-    let ws_a = rt.create_workspace("ProjA", &dir_a.to_string_lossy());
-    let ws_b = rt.create_workspace("ProjB", &dir_b.to_string_lossy());
+    let ws_a = rt.create_workspace_with_machine("ProjA", &dir_a.to_string_lossy(), None, None);
+    let ws_b = rt.create_workspace_with_machine("ProjB", &dir_b.to_string_lossy(), None, None);
     let proj_a = ws_a.projects[0].id.clone();
     let proj_b = ws_b.projects[0].id.clone();
     let a_explicit = default_explicit_agent_for_project(&proj_a);
@@ -567,7 +567,7 @@ async fn manager_stale_version_opposite_decision_zero_write_and_duplicate_replay
     let (rt, guard) = boot_runtime("mgr-handoff-table");
     let ws_dir = guard.0.join("ws");
     std::fs::create_dir_all(&ws_dir).unwrap();
-    let ws = rt.create_workspace("MgrHandoffWS", &ws_dir.to_string_lossy());
+    let ws = rt.create_workspace_with_machine("MgrHandoffWS", &ws_dir.to_string_lossy(), None, None);
     let proj_id = ws.projects[0].id.clone();
     let mgr_key = default_implicit_agent_for_project(&proj_id);
 
@@ -787,7 +787,7 @@ async fn succeeded_awaiting_verified_waits_without_runtime_and_dead_producer_fai
     let (rt, guard) = boot_runtime("wait-graph-dead-producer");
     let ws_dir = guard.0.join("ws");
     std::fs::create_dir_all(&ws_dir).unwrap();
-    let ws = rt.create_workspace("WaitGraphWS", &ws_dir.to_string_lossy());
+    let ws = rt.create_workspace_with_machine("WaitGraphWS", &ws_dir.to_string_lossy(), None, None);
     let proj_id = ws.projects[0].id.clone();
     let mgr_key = default_implicit_agent_for_project(&proj_id);
 
@@ -1069,7 +1069,7 @@ async fn task_ablation_same_title_workers_implicit_replay_parallel_reviewers_lim
     let (rt, guard) = boot_runtime("task-ablation-suite");
     let ws_dir = guard.0.join("ws");
     std::fs::create_dir_all(&ws_dir).unwrap();
-    let ws = rt.create_workspace("AblationWS", &ws_dir.to_string_lossy());
+    let ws = rt.create_workspace_with_machine("AblationWS", &ws_dir.to_string_lossy(), None, None);
     let proj_id = ws.projects[0].id.clone();
     let exp_key = default_explicit_agent_for_project(&proj_id);
     let imp_key = default_implicit_agent_for_project(&proj_id);
@@ -1518,7 +1518,7 @@ async fn just_in_time_dispatch_and_safe_idle_yielded_settlement_guards() {
     let _guard = TempDirGuard(dir.clone());
     let ws_dir = dir.join("ws");
     std::fs::create_dir_all(&ws_dir).unwrap();
-    let ws = rt.create_workspace("JitSafeWS", &ws_dir.to_string_lossy());
+    let ws = rt.create_workspace_with_machine("JitSafeWS", &ws_dir.to_string_lossy(), None, None);
     let proj_id = ws.projects[0].id.clone();
     let imp_key = default_implicit_agent_for_project(&proj_id);
     let explicit_key = default_explicit_agent_for_project(&proj_id);
@@ -1926,7 +1926,7 @@ async fn watchdog_tiered_dead_node_notifies_live_parent_once_and_force_kills_orp
     let _guard = TempDirGuard(dir.clone());
     let ws_dir = dir.join("ws");
     std::fs::create_dir_all(&ws_dir).unwrap();
-    let ws = rt.create_workspace("WatchdogDeadWS", &ws_dir.to_string_lossy());
+    let ws = rt.create_workspace_with_machine("WatchdogDeadWS", &ws_dir.to_string_lossy(), None, None);
     let proj_id = ws.projects[0].id.clone();
     let imp_key = default_implicit_agent_for_project(&proj_id);
     let explicit_key = default_explicit_agent_for_project(&proj_id);
@@ -2080,7 +2080,7 @@ async fn stop_task_on_parent_transitively_closes_failed_children() {
     let _guard = TempDirGuard(dir.clone());
     let ws_dir = dir.join("ws");
     std::fs::create_dir_all(&ws_dir).unwrap();
-    let ws = rt.create_workspace("StopParentWS", &ws_dir.to_string_lossy());
+    let ws = rt.create_workspace_with_machine("StopParentWS", &ws_dir.to_string_lossy(), None, None);
     let proj_id = ws.projects[0].id.clone();
     let imp_key = default_implicit_agent_for_project(&proj_id);
     let explicit_key = default_explicit_agent_for_project(&proj_id);
@@ -2201,7 +2201,7 @@ async fn watchdog_auto_closes_orphan_failed_children_and_stale_roots_while_prese
     let _guard = TempDirGuard(dir.clone());
     let ws_dir = dir.join("ws");
     std::fs::create_dir_all(&ws_dir).unwrap();
-    let ws = rt.create_workspace("ReapOrphanWS", &ws_dir.to_string_lossy());
+    let ws = rt.create_workspace_with_machine("ReapOrphanWS", &ws_dir.to_string_lossy(), None, None);
     let proj_id = ws.projects[0].id.clone();
     let imp_key = default_implicit_agent_for_project(&proj_id);
     let explicit_key = default_explicit_agent_for_project(&proj_id);

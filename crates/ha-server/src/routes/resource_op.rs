@@ -1522,7 +1522,7 @@ mod tests {
             ..Default::default()
         }));
         let rt = KernelRuntime::new(cfg, false);
-        let ws = rt.create_workspace("op-ws", &proj_dir.to_string_lossy());
+        let ws = rt.create_workspace_with_machine("op-ws", &proj_dir.to_string_lossy(), None, None);
         let proj_id = ws.projects[0].id.clone();
         let explicit_key = ha_types::default_explicit_agent_for_project(&proj_id);
         let st = AppState {
@@ -1818,7 +1818,7 @@ mod tests {
             ..Default::default()
         }));
         let rt = KernelRuntime::new(cfg, false);
-        let ws = rt.create_workspace("inmem-ws", &proj_dir.to_string_lossy());
+        let ws = rt.create_workspace_with_machine("inmem-ws", &proj_dir.to_string_lossy(), None, None);
         let proj_id = ws.projects[0].id.clone();
         let explicit_key = ha_types::default_explicit_agent_for_project(&proj_id);
         let st = AppState {

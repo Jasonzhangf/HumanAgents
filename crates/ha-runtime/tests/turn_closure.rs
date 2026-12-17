@@ -84,17 +84,7 @@ async fn turn_return_never_settles_a_ticket_and_ticket_disposition_never_closes_
         let rt = root.runtime(None);
         let holder = "test:implicit";
         let ticket = rt
-            .mint_dispatch_ticket_with_bugs(
-                "test",
-                None,
-                "request",
-                "question",
-                DEFAULT_CEO_AGENT_KEY,
-                None,
-                holder,
-                None,
-                &[],
-            )
+            .mint_dispatch_ticket_with_kind_and_bugs("test", None, None, "request", "question", DEFAULT_CEO_AGENT_KEY, None, holder, None, &[])
             .unwrap();
         let task = create(
             &rt,
@@ -194,7 +184,7 @@ async fn turn_return_never_settles_a_ticket_and_ticket_disposition_never_closes_
 async fn unrelated_inbound_ticket_cannot_change_the_turn_receiver() {
     let root = Root::new();
     let rt = root.runtime(None);
-    let ws = rt.create_workspace("turn", root.0.to_str().unwrap());
+    let ws = rt.create_workspace_with_machine("turn", root.0.to_str().unwrap(), None, None);
     let project = ws.projects[0].id.as_str();
     let key = ha_types::default_explicit_agent_for_project(project);
     let holder = key.as_str();
@@ -215,10 +205,7 @@ async fn unrelated_inbound_ticket_cannot_change_the_turn_receiver() {
         )
         .unwrap();
     let ticket = rt
-        .mint_dispatch_ticket_with_bugs(
-            project, None, "other request", "question", DEFAULT_CEO_AGENT_KEY,
-            None, holder, None, std::slice::from_ref(&bug.bug_id),
-        )
+        .mint_dispatch_ticket_with_kind_and_bugs(project, None, None, "other request", "question", DEFAULT_CEO_AGENT_KEY, None, holder, None, std::slice::from_ref(&bug.bug_id))
         .unwrap();
     assert!(ticket.linked_task_id.is_none());
     let bug_status = || rt.list_bugs(Some(project), None, true).into_iter()

@@ -30,7 +30,7 @@ async fn stage3_concurrent_parent_close_vs_child_create_preserves_invariant() {
         ..Default::default()
     }));
     let rt = KernelRuntime::new(cfg, false);
-    let ws = rt.create_workspace("ws-race", dir.to_str().unwrap());
+    let ws = rt.create_workspace_with_machine("ws-race", dir.to_str().unwrap(), None, None);
     let proj_id = ws.projects[0].id.clone();
     let explicit_key = ha_types::default_explicit_agent_for_project(&proj_id);
     let implicit_key = ha_types::default_implicit_agent_for_project(&proj_id);
@@ -57,7 +57,7 @@ async fn stage3_concurrent_parent_close_vs_child_create_preserves_invariant() {
         let pid_close = parent_id.clone();
         let actor_close = explicit_key.clone();
         let h_close = tokio::spawn(async move {
-            rt_close.close_task_by_actor(&pid_close, &actor_close, Some("closing parent"))
+            rt_close.close_task_by_actor_with_outcome(&pid_close, &actor_close, Some("closing parent"), None)
         });
 
         let rt_child = Arc::clone(&rt);
@@ -114,12 +114,12 @@ async fn stage3_commit_before_broadcast_crash_recovers_from_persistent_ledger() 
 
     let (ticket_id, task_id, feature_id, proj_id, source_project_id) = {
         let rt = KernelRuntime::new(cfg.clone(), false);
-        let ws = rt.create_workspace("ws-crash", dir.to_str().unwrap());
+        let ws = rt.create_workspace_with_machine("ws-crash", dir.to_str().unwrap(), None, None);
         let proj_id = ws.projects[0].id.clone();
         let explicit_key = ha_types::default_explicit_agent_for_project(&proj_id);
         let source_dir = dir.join("source");
         std::fs::create_dir(&source_dir).unwrap();
-        let source_ws = rt.create_workspace("ws-source", source_dir.to_str().unwrap());
+        let source_ws = rt.create_workspace_with_machine("ws-source", source_dir.to_str().unwrap(), None, None);
         let source_project_id = source_ws.projects[0].id.clone();
         assert_ne!(source_project_id, proj_id);
         let source_explicit = ha_types::default_explicit_agent_for_project(&source_project_id);
@@ -140,16 +140,7 @@ async fn stage3_commit_before_broadcast_crash_recovers_from_persistent_ledger() 
         // Commit both a structured ticket and a task, then drop `rt` immediately without
         // consuming any SSE broadcast events (simulating crash between commit and broadcast).
         let tkt = rt
-            .create_structured_ticket_with_bugs(
-                &proj_id,
-                "feature",
-                "Crash Recovery Ticket",
-                "must survive commit-then-crash without broadcast",
-                None,
-                &source_explicit,
-                None,
-                &[feature.bug_id.clone()],
-            )
+            .create_structured_ticket_with_wakeup_status_admitted(&proj_id, "feature", "Crash Recovery Ticket", "must survive commit-then-crash without broadcast", None, &source_explicit, None, &[feature.bug_id.clone()], None, false, None).map(|(rec, _)| rec)
             .unwrap();
         let task = rt
             .create_task(

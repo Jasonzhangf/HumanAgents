@@ -15,7 +15,6 @@ use axum::routing::post;
 use axum::{Json, Router};
 use ha_config::{resolve_kernel_config, ConfigOverrides};
 use ha_runtime::KernelRuntime;
-use ha_server::build_router;
 use serde_json::{json, Value};
 use std::collections::VecDeque;
 use std::fs;
@@ -119,7 +118,7 @@ async fn spawn_live_test_server(
     }));
     cfg.agent_cwd = ws_dir;
     let rt = KernelRuntime::new(cfg, false);
-    let app = build_router(Arc::clone(&rt), ui_dir);
+    let app = ha_server::build_router_with_options(Arc::clone(&rt), Some(ui_dir), std::sync::Arc::new(ha_server::auth::AllowAllPolicy));
 
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let addr = listener.local_addr().unwrap();
@@ -922,7 +921,7 @@ async fn blackbox_shell_delivery_registers_multiple_files() {
     ]).await;
     let (base, rt, dir, srv_handle) = spawn_live_test_server(&mock_url).await;
     let ws = dir.join("workspace");
-    let project = rt.create_workspace("http-delivery", ws.to_str().unwrap()).projects[0].id.clone();
+    let project = rt.create_workspace_with_machine("http-delivery", ws.to_str().unwrap(), None, None).projects[0].id.clone();
     let client = reqwest::Client::new();
     let response = client.post(format!("{base}/api/tasks")).json(&json!({
         "title":"shell delivery", "directive":"write two files", "agentKey":format!("{project}:explicit"), "projectId":project

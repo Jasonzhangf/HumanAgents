@@ -25,13 +25,7 @@ pub struct AppState {
     pub ui_cache: Arc<routes::ui::UiStaticCache>,
 }
 
-pub fn build_router(runtime: Arc<KernelRuntime>, ui_root: PathBuf) -> Router {
-    build_router_with_options(runtime, Some(ui_root), Arc::new(auth::AllowAllPolicy))
-}
 
-pub fn build_headless_router(runtime: Arc<KernelRuntime>) -> Router {
-    build_router_with_options(runtime, None, Arc::new(auth::AllowAllPolicy))
-}
 
 #[derive(Clone, Copy)]
 pub enum HttpRouteMount {
@@ -244,7 +238,7 @@ mod tests {
             ..Default::default()
         }));
         let rt = KernelRuntime::new(cfg, false);
-        let app = build_router(rt, ui_dir);
+        let app = build_router_with_options(rt, Some(ui_dir), Arc::new(auth::AllowAllPolicy));
 
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let addr = listener.local_addr().unwrap();
@@ -363,7 +357,7 @@ mod tests {
             ..Default::default()
         }));
         let rt_ceo = KernelRuntime::new(cfg_ceo, false);
-        let app_ceo = build_headless_router(rt_ceo.clone());
+        let app_ceo = build_router_with_options(rt_ceo.clone(), None, Arc::new(auth::AllowAllPolicy));
         let listener_ceo = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let ceo_base = format!("http://{}", listener_ceo.local_addr().unwrap());
         let h_ceo = tokio::spawn(async move {
@@ -419,7 +413,7 @@ mod tests {
             ..Default::default()
         }));
         let rt_worker = KernelRuntime::new(cfg_worker, false);
-        let app_worker = build_headless_router(rt_worker.clone());
+        let app_worker = build_router_with_options(rt_worker.clone(), None, Arc::new(auth::AllowAllPolicy));
         let h_worker = tokio::spawn(async move {
             let _ = axum::serve(listener_worker, app_worker).await;
         });
@@ -523,7 +517,7 @@ mod tests {
             ..Default::default()
         }));
         let rt = KernelRuntime::new(cfg, true);
-        let app = build_headless_router(rt);
+        let app = build_router_with_options(rt, None, Arc::new(auth::AllowAllPolicy));
 
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let addr = listener.local_addr().unwrap();
@@ -658,7 +652,7 @@ mod tests {
                 .unwrap();
         }
         let rt = KernelRuntime::new(cfg, false);
-        let app = build_router(rt, ui_dir);
+        let app = build_router_with_options(rt, Some(ui_dir), Arc::new(auth::AllowAllPolicy));
 
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let addr = listener.local_addr().unwrap();
@@ -752,7 +746,7 @@ mod tests {
             ..Default::default()
         }));
         let rt = KernelRuntime::new(cfg, false);
-        let app = build_router(rt, dir.join("ui"));
+        let app = build_router_with_options(rt, Some(dir.join("ui")), Arc::new(auth::AllowAllPolicy));
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let addr = listener.local_addr().unwrap();
         let handle = tokio::spawn(async move {

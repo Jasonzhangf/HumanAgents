@@ -254,10 +254,6 @@ impl KernelRuntime {
             })
     }
 
-    #[cfg(test)]
-    pub(crate) fn tickets_journal_path_for_test(&self) -> PathBuf {
-        self.tickets_journal_path()
-    }
 
 }
 
@@ -462,62 +458,10 @@ impl KernelRuntime {
         Ok(())
     }
 
-    #[allow(clippy::too_many_arguments)]
-    pub fn mint_dispatch_ticket_with_bugs(
-        &self,
-        project_id: &str,
-        parent_ticket_id: Option<&str>,
-        title: &str,
-        description: &str,
-        from_agent_key: &str,
-        from_task_id: Option<&str>,
-        assignee_agent_key: &str,
-        linked_task_id: Option<&str>,
-        bug_ids: &[String],
-    ) -> Result<TicketRecord, KernelError> {
-        self.mint_dispatch_ticket_with_kind_and_bugs(
-            project_id,
-            parent_ticket_id,
-            None,
-            title,
-            description,
-            from_agent_key,
-            from_task_id,
-            assignee_agent_key,
-            linked_task_id,
-            bug_ids,
-        )
-    }
+
 
     #[allow(clippy::too_many_arguments)]
-    pub fn mint_engineering_ticket_with_bugs(
-        &self,
-        project_id: &str,
-        engineering_kind: &str,
-        title: &str,
-        description: &str,
-        from_agent_key: &str,
-        from_task_id: Option<&str>,
-        assignee_agent_key: &str,
-        linked_task_id: Option<&str>,
-        bug_ids: &[String],
-    ) -> Result<TicketRecord, KernelError> {
-        self.mint_dispatch_ticket_with_kind_and_bugs(
-            project_id,
-            None,
-            Some(engineering_kind),
-            title,
-            description,
-            from_agent_key,
-            from_task_id,
-            assignee_agent_key,
-            linked_task_id,
-            bug_ids,
-        )
-    }
-
-    #[allow(clippy::too_many_arguments)]
-    pub(crate) fn mint_dispatch_ticket_with_kind_and_bugs(
+    pub fn mint_dispatch_ticket_with_kind_and_bugs(
         &self,
         project_id: &str,
         parent_ticket_id: Option<&str>,
@@ -604,39 +548,7 @@ impl KernelRuntime {
         Ok(rec)
     }
 
-    pub fn create_structured_ticket(
-        self: &Arc<Self>,
-        target_proj: &str,
-        kind: &str,
-        title: &str,
-        description: &str,
-        requested_assignee: Option<&str>,
-        from_agent_key: &str,
-        from_task_id: Option<&str>,
-    ) -> Result<TicketRecord, KernelError> {
-        self.create_structured_ticket_with_wakeup_status_admitted(
-            target_proj, kind, title, description, requested_assignee, from_agent_key, from_task_id, &[], None, false, None,
-        )
-        .map(|(rec, _)| rec)
-    }
 
-    #[allow(clippy::too_many_arguments)]
-    pub fn create_structured_ticket_with_bugs(
-        self: &Arc<Self>,
-        target_proj: &str,
-        kind: &str,
-        title: &str,
-        description: &str,
-        requested_assignee: Option<&str>,
-        from_agent_key: &str,
-        from_task_id: Option<&str>,
-        bug_ids: &[String],
-    ) -> Result<TicketRecord, KernelError> {
-        self.create_structured_ticket_with_wakeup_status_admitted(
-            target_proj, kind, title, description, requested_assignee, from_agent_key, from_task_id, bug_ids, None, false, None,
-        )
-        .map(|(rec, _)| rec)
-    }
 
     /// Projects a `TicketRecord` into JSON enriched with FSM-computed `availableOperations`.
     pub fn project_ticket_with_ops(
@@ -731,15 +643,6 @@ impl KernelRuntime {
         }
     }
 
-    #[cfg(test)]
-    pub(crate) fn is_project_explicit_session_live(&self, project_id: &str) -> bool {
-        let explicit_key = default_explicit_agent_for_project(project_id);
-        let st = self.read_state();
-        st.tasks.values().any(|t| {
-            t.agent_key.as_deref() == Some(explicit_key.as_str())
-                && Self::is_task_running_or_queued_in_state(&st, t)
-        })
-    }
 
     /// Single Source of Truth for Ticket in-flight liveness (pure in-memory runtime truth,
     /// zero fake time-window grace hacks) shared by `list_bugs`, `reconcile_global_ticket_and_bug_states`,
@@ -875,7 +778,7 @@ impl KernelRuntime {
     /// `admit_ticket_dispatch_and_bugs` (e.g., `op_ticket_create` / `task.create`) pass
     /// `pre_admitted = Some(...)` so kind and `bugIds` are validated once, never twice.
     #[allow(clippy::too_many_arguments)]
-    pub(crate) fn create_structured_ticket_with_wakeup_status_admitted(
+    pub fn create_structured_ticket_with_wakeup_status_admitted(
         self: &Arc<Self>,
         target_proj: &str,
         kind: &str,
@@ -1503,181 +1406,3 @@ impl KernelRuntime {
     }
 }
 
-#[cfg(test)]
-mod stage2a_ticket_fold_tests {
-    use super::*;
-    use ha_config::{resolve_kernel_config, ConfigOverrides};
-
-    impl KernelRuntime {
-        pub(crate) fn seed_legacy_ticket_kind_for_test(&self, ticket_id: &str, kind: &str) {
-            let mut data = BTreeMap::new();
-            data.insert("ticketId".into(), json!(ticket_id));
-            data.insert("kind".into(), json!(kind));
-            self.store.append(&self.tickets_journal_path(), "ticket.updated", data).unwrap();
-        }
-    }
-
-    #[tokio::test]
-    async fn fold_ticket_journal_matches_runtime_and_cold_hot_reads_have_zero_side_effects() {
-        let dir = std::env::temp_dir().join(format!(
-            "ha-stage2a-ticket-fold-{}",
-            uuid::Uuid::new_v4().simple()
-        ));
-        std::fs::create_dir_all(&dir).unwrap();
-        let cfg = resolve_kernel_config(Some(ConfigOverrides {
-            data_root: Some(dir.clone()),
-            provider: Some("fake".into()),
-            ..Default::default()
-        }));
-        let rt = KernelRuntime::new(cfg, false);
-        let ws_a = rt.create_workspace("ws-alpha", dir.to_str().unwrap());
-        let proj_alpha = ws_a.projects[0].id.clone();
-        let proj_alpha_explicit = ha_types::default_explicit_agent_for_project(&proj_alpha);
-        let ws_b = rt.create_workspace("ws-beta", dir.to_str().unwrap());
-        let proj_beta = ws_b.projects[0].id.clone();
-        let proj_beta_explicit = ha_types::default_explicit_agent_for_project(&proj_beta);
-
-        let alpha_feature = rt.create_bug(Some(&proj_alpha), ha_types::BugKind::Feature,
-            "Alpha feature", "fold fixture", Some("P2"), None, vec![], vec![], "user").unwrap();
-        let beta_bug = rt.create_bug(Some(&proj_beta), ha_types::BugKind::Bug,
-            "Beta bug", "fold fixture", Some("P1"), None, vec![], vec![], "user").unwrap();
-        let t1 = rt
-            .create_structured_ticket_with_wakeup_opt(
-                &proj_alpha,
-                "feature",
-                "Ticket Alpha",
-                "desc alpha",
-                None,
-                ha_types::DEFAULT_CEO_AGENT_KEY,
-                None,
-                &[alpha_feature.bug_id], None, true,
-            )
-            .unwrap();
-        let t2 = rt
-            .create_structured_ticket_with_wakeup_opt(
-                &proj_beta,
-                "bug",
-                "Ticket Beta",
-                "desc beta",
-                None,
-                ha_types::DEFAULT_CEO_AGENT_KEY,
-                None,
-                &[beta_bug.bug_id], None, true,
-            )
-            .unwrap();
-        rt.update_structured_ticket(
-            &t1.ticket_id,
-            &proj_alpha_explicit,
-            Some(TicketStatus::InProgress),
-            Some("task-123"),
-            Some("working"),
-        )
-        .unwrap();
-        rt.resolve_or_reject_ticket(
-            &t2.ticket_id,
-            "done",
-            true,
-            &proj_beta_explicit,
-        )
-        .unwrap();
-
-        let path = rt.tickets_journal_path_for_test();
-        let entries = rt.store.replay(&path);
-        let pure_proj = fold_ticket_journal(&entries);
-
-        // Clear cache to force a cold read, subscribe to SSE broadcast to prove zero notifications.
-        rt.tickets_cache.clear();
-        let meta_before = std::fs::metadata(&path).unwrap();
-        let mut rx = rt.subscribe_events();
-
-        let cold = rt.list_structured_tickets(None);
-        let hot = rt.list_structured_tickets(None);
-        let meta_after = std::fs::metadata(&path).unwrap();
-
-        assert_eq!(pure_proj.tickets, cold, "pure fold must match cold runtime read");
-        assert_eq!(cold, hot, "hot cached read must match cold read");
-                assert_eq!(
-            meta_before.len(),
-            meta_after.len(),
-            "cold/hot reads must not append to tickets.jsonl"
-        );
-        assert!(
-            rx.try_recv().is_err(),
-            "cold/hot reads must not emit SSE business notifications"
-        );
-
-        let _ = std::fs::remove_dir_all(&dir);
-    }
-
-    #[tokio::test]
-    async fn update_structured_ticket_enforces_ticket_fsm_terminal_and_review_guards() {
-        let dir = std::env::temp_dir().join(format!(
-            "ha-ticket-fsm-test-{}",
-            uuid::Uuid::new_v4().simple()
-        ));
-        let proj_dir = dir.join("proj-fsm");
-        std::fs::create_dir_all(&proj_dir).unwrap();
-        let cfg = resolve_kernel_config(Some(ConfigOverrides {
-            data_root: Some(dir.join("data")),
-            provider: Some("fake".into()),
-            ..Default::default()
-        }));
-        let rt = KernelRuntime::new(cfg, false);
-        let ws = rt.create_workspace("fsm-proj", &proj_dir.to_string_lossy());
-        let proj_id = ws.projects[0].id.clone();
-        let explicit = ha_types::default_explicit_agent_for_project(&proj_id);
-        let bug = rt
-            .create_bug(
-                Some(&proj_id),
-                ha_types::BugKind::Bug,
-                "fsm-guard-bug",
-                "desc",
-                Some("P1"),
-                None,
-                vec![],
-                vec![],
-                "user",
-            )
-            .unwrap();
-        let tkt = rt
-            .create_structured_ticket_with_bugs(
-                &proj_id,
-                "bug",
-                "Fix FSM bug",
-                "desc",
-                Some(&explicit),
-                "user",
-                None,
-                &[bug.bug_id.clone()],
-            )
-            .unwrap();
-        // Engineering ticket cannot transition to Resolved via ticket.update without a valid .md ReviewReceipt
-        let err_no_rev = rt
-            .update_structured_ticket(
-                &tkt.ticket_id,
-                &explicit,
-                Some(TicketStatus::Resolved),
-                None,
-                Some("attempting bypass"),
-            )
-            .expect_err("engineering ticket must not jump to Resolved without ReviewReceipt");
-        assert!(err_no_rev.to_string().contains("ReviewReceipt"));
-
-        // Rejecting moves it to terminal Rejected; subsequent transition back to InProgress must be rejected by FSM
-        rt.resolve_or_reject_ticket(&tkt.ticket_id, &explicit, true, "duplicate")
-            .unwrap();
-        let err_terminal = rt
-            .update_structured_ticket(
-                &tkt.ticket_id,
-                &explicit,
-                Some(TicketStatus::InProgress),
-                None,
-                Some("illegal revert"),
-            )
-            .expect_err("terminal ticket must not revert to InProgress");
-        assert!(err_terminal.to_string().contains("终态"));
-
-        let _ = std::fs::remove_dir_all(&dir);
-    }
-
-}

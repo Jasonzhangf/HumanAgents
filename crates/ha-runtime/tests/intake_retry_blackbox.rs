@@ -96,7 +96,7 @@ async fn intake_retries_four_transient_provider_errors_then_creates_one_task() {
         ..Default::default()
     }));
     let rt = KernelRuntime::new(cfg, true);
-    let workspace = rt.create_workspace("intake-retry", root.0.to_str().unwrap());
+    let workspace = rt.create_workspace_with_machine("intake-retry", root.0.to_str().unwrap(), None, None);
     let explicit = ha_types::default_explicit_agent_for_project(&workspace.projects[0].id);
 
     let result = rt
@@ -185,7 +185,7 @@ async fn intake_uses_streaming_sse_and_parses_deltas() {
         ..Default::default()
     }));
     let rt = KernelRuntime::new(cfg, true);
-    let workspace = rt.create_workspace("intake-sse", root.0.to_str().unwrap());
+    let workspace = rt.create_workspace_with_machine("intake-sse", root.0.to_str().unwrap(), None, None);
     let explicit = ha_types::default_explicit_agent_for_project(&workspace.projects[0].id);
 
     let result = rt
@@ -323,7 +323,7 @@ async fn intake_fails_over_to_backup_provider_after_repeated_first_response_time
     )
     .unwrap();
 
-    let workspace = rt.create_workspace("intake-failover", root.0.to_str().unwrap());
+    let workspace = rt.create_workspace_with_machine("intake-failover", root.0.to_str().unwrap(), None, None);
     let explicit = ha_types::default_explicit_agent_for_project(&workspace.projects[0].id);
 
     let result = rt

@@ -247,7 +247,7 @@ async fn stage2b_scripted_model_stream_executes_real_turn_and_persists_recovery_
             ..Default::default()
         },
     )])).unwrap();
-    let ws = rt.create_workspace("ws-scripted", dir.to_str().unwrap());
+    let ws = rt.create_workspace_with_machine("ws-scripted", dir.to_str().unwrap(), None, None);
     let proj_id = ws.projects[0].id.clone();
     let implicit_key = ha_types::default_implicit_agent_for_project(&proj_id);
     let explicit_key = ha_types::default_explicit_agent_for_project(&proj_id);

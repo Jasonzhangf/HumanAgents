@@ -19,18 +19,6 @@ use ha_operators::subjects::s8_memory_approval_plan::{
 use pipeline_runtime::ontology::CompositeChip;
 
 impl KernelRuntime {
-    pub fn propose_memory_for_approval(
-        &self,
-        scope: MemoryTargetScope,
-        project_id: Option<&str>,
-        task_id: Option<&str>,
-        title: &str,
-        content: &str,
-    ) -> MemoryEntry {
-        self.propose_memory_for_approval_with_skill(
-            scope, project_id, task_id, title, content, None,
-        )
-    }
 
     pub fn propose_memory_for_approval_with_skill(
         &self,

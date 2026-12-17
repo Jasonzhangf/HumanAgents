@@ -29,7 +29,7 @@ async fn scheduled_child_return_wakes_once_without_dag_inbox_duplicate() {
     let rt = KernelRuntime::new(resolve_kernel_config(Some(ConfigOverrides {
         data_root: Some(root.0.clone()), provider: Some("fake".into()), ..Default::default()
     })), false);
-    let ws = rt.create_workspace("flow wake", &root.0.to_string_lossy());
+    let ws = rt.create_workspace_with_machine("flow wake", &root.0.to_string_lossy(), None, None);
     let project = &ws.projects[0].id;
     let explicit = ha_types::default_explicit_agent_for_project(project);
     let implicit = ha_types::default_implicit_agent_for_project(project);
@@ -79,7 +79,7 @@ async fn automatic_successor_consumes_intermediate_result_without_manager_wake()
     let rt = KernelRuntime::new(resolve_kernel_config(Some(ConfigOverrides {
         data_root: Some(root.0.clone()), provider: Some("fake".into()), ..Default::default()
     })), true);
-    let ws = rt.create_workspace("flow successor", &root.0.to_string_lossy());
+    let ws = rt.create_workspace_with_machine("flow successor", &root.0.to_string_lossy(), None, None);
     let project = &ws.projects[0].id;
     let explicit = ha_types::default_explicit_agent_for_project(project);
     let implicit = ha_types::default_implicit_agent_for_project(project);
@@ -163,7 +163,7 @@ async fn delegated_turn_end_keeps_parent_live_until_worker_returns() {
         data_root: Some(root.0.clone()), provider: Some("fake".into()), ..Default::default()
     }));
     let rt = KernelRuntime::new(config, false);
-    let ws = rt.create_workspace("standby", &root.0.to_string_lossy());
+    let ws = rt.create_workspace_with_machine("standby", &root.0.to_string_lossy(), None, None);
     let project = &ws.projects[0].id;
     let explicit = ha_types::default_explicit_agent_for_project(project);
     let implicit = ha_types::default_implicit_agent_for_project(project);
@@ -233,7 +233,7 @@ async fn stopped_delegated_standby_rejects_late_delivery(cancel_session: bool) {
         data_root: Some(root.0.clone()), provider: Some("fake".into()), ..Default::default()
     }));
     let rt = KernelRuntime::new(config(), false);
-    let ws = rt.create_workspace("cancel standby", &root.0.to_string_lossy());
+    let ws = rt.create_workspace_with_machine("cancel standby", &root.0.to_string_lossy(), None, None);
     let project = &ws.projects[0].id;
     let explicit = ha_types::default_explicit_agent_for_project(project);
     let implicit = ha_types::default_implicit_agent_for_project(project);
@@ -340,7 +340,7 @@ async fn report_version_is_captured_at_reviewer_creation_and_preserved_after_cha
         ..Default::default()
     }));
     let rt = KernelRuntime::new(config, true);
-    let ws = rt.create_workspace("review binding", &root.0.to_string_lossy());
+    let ws = rt.create_workspace_with_machine("review binding", &root.0.to_string_lossy(), None, None);
     let project_id = ws.projects[0].id.clone();
     let owner = ha_types::default_implicit_agent_for_project(&project_id);
     let explicit = ha_types::default_explicit_agent_for_project(&project_id);
@@ -491,7 +491,7 @@ async fn turn_end_reports_the_receiver_confirmed_by_the_handoff() {
     let rt = KernelRuntime::new(config, true);
     let workspace_dir = root.join("workspace");
     std::fs::create_dir_all(&workspace_dir).unwrap();
-    let workspace = rt.create_workspace("Handoff Receiver", &workspace_dir.to_string_lossy());
+    let workspace = rt.create_workspace_with_machine("Handoff Receiver", &workspace_dir.to_string_lossy(), None, None);
     let project_id = workspace.projects[0].id.as_str();
     let explicit = ha_types::default_explicit_agent_for_project(project_id);
     let implicit = ha_types::default_implicit_agent_for_project(project_id);
@@ -774,7 +774,7 @@ async fn explicit_close_with_empty_task_id_cascades_detached_ready_for_review_an
         provider: Some("fake".into()),
         ..Default::default()
     })), false);
-    let proj_id = rt.create_workspace("cascade-ws", ws_dir.to_str().unwrap()).projects[0].id.clone();
+    let proj_id = rt.create_workspace_with_machine("cascade-ws", ws_dir.to_str().unwrap(), None, None).projects[0].id.clone();
     let explicit = ha_types::default_explicit_agent_for_project(&proj_id);
     let implicit = ha_types::default_implicit_agent_for_project(&proj_id);
 

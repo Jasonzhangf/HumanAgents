@@ -43,7 +43,7 @@ async fn s7_watchdog_sweep_executes_5_phases_preserves_json_shape_and_persists_w
         }))
     };
     let rt = KernelRuntime::new(make_cfg(), true);
-    let ws = rt.create_workspace("s7-watchdog", ws_dir.to_str().unwrap());
+    let ws = rt.create_workspace_with_machine("s7-watchdog", ws_dir.to_str().unwrap(), None, None);
     let proj_id = ws.projects[0].id.clone();
     let explicit_key = default_explicit_agent_for_project(&proj_id);
     let implicit_key = default_implicit_agent_for_project(&proj_id);

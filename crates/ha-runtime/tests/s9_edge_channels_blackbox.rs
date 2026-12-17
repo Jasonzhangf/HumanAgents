@@ -68,7 +68,7 @@ async fn s9_qqbot_inbound_dispatches_slash_local_quote_image_and_rejects_invalid
         ..Default::default()
     }));
     let rt = KernelRuntime::new(cfg, true);
-    let ws = rt.create_workspace("s9-proj", ws_dir.to_str().unwrap());
+    let ws = rt.create_workspace_with_machine("s9-proj", ws_dir.to_str().unwrap(), None, None);
     let proj_id = ws.projects[0].id.clone();
     rt.pause_project(&proj_id).await;
     let explicit_key = default_explicit_agent_for_project(&proj_id);
