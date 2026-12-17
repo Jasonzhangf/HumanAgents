@@ -113,15 +113,20 @@ impl KernelRuntime {
         StorageLayout::new(&self.config.data_root)
     }
 
-    /// Ensure the three parallel top-level directories (`memory/`, `ontology/`, `sessions/`)
-    /// and today's daily backup snapshot (`backups/daily/YYYY-MM-DD/`) exist under `data_root`.
-    pub fn ensure_today_daily_backup(&self) {
+    /// Ensure the three parallel top-level directories (`memory/`, `ontology/`, `sessions/`) exist.
+    pub fn ensure_storage_layout_dirs(&self) {
         let layout = self.storage_layout();
         let _ = fs::create_dir_all(layout.memory_dir());
         let _ = fs::create_dir_all(layout.ontology_dir());
         let _ = fs::create_dir_all(layout.sessions_dir());
+    }
+
+    /// Ensure the three parallel top-level directories (`memory/`, `ontology/`, `sessions/`)
+    /// and today's daily backup snapshot (`backups/daily/YYYY-MM-DD/`) exist under `data_root`.
+    pub fn ensure_today_daily_backup(&self) {
+        self.ensure_storage_layout_dirs();
         let today = chrono::Local::now().format("%Y-%m-%d").to_string();
-        let today_dir = layout.daily_backup_dir(&today);
+        let today_dir = self.storage_layout().daily_backup_dir(&today);
         if !today_dir.join("manifest.json").exists() {
             let _ = self.run_daily_backup_for_date(&today);
         }

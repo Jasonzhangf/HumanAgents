@@ -26,11 +26,25 @@ impl KernelRuntime {
         self.bugs_cache.read_or_load_map(
             &path,
             |p| {
-                let entries = self.store.replay(p);
-                ha_operators::bug_op::fold_bug_journal(entries, None, None, true)
+                let by_id = self.store.replay_fold(
+                    p,
+                    std::collections::HashMap::new(),
+                    |acc, entry| ha_operators::bug_op::apply_bug_journal_entry(acc, entry),
+                );
+                ha_operators::bug_op::finalize_bug_ledger(by_id, None, None, true)
             },
             |all| f(all.as_slice()),
         )
+    }
+
+    pub(crate) fn closed_like_bug_ids_lower(&self) -> std::collections::HashSet<String> {
+        self.read_bugs_map(|all| {
+            all.iter()
+                .filter(|b| b.status.is_closed_like())
+                .map(|b| b.bug_id.to_ascii_lowercase())
+                .collect()
+        })
+        .unwrap_or_default()
     }
 
     pub(crate) fn list_bugs_raw(

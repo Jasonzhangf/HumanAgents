@@ -387,8 +387,24 @@ impl KernelRuntime {
             eprintln!("[ha-runtime][cluster] terminal Ticket report recovery failed: {error}");
         }
         if !skip_recovery {
-            runtime.cleanup_expired_playground_tmp();
-            runtime.ensure_today_daily_backup();
+            runtime.ensure_storage_layout_dirs();
+            if let Ok(handle) = tokio::runtime::Handle::try_current() {
+                let rt_bg = Arc::clone(&runtime);
+                handle.spawn(async move {
+                    tokio::time::sleep(std::time::Duration::from_secs(5)).await;
+                    if rt_bg.is_restarting_freeze() {
+                        return;
+                    }
+                    let _ = tokio::task::spawn_blocking(move || {
+                        rt_bg.cleanup_expired_playground_tmp();
+                        rt_bg.ensure_today_daily_backup();
+                    })
+                    .await;
+                });
+            } else {
+                runtime.cleanup_expired_playground_tmp();
+                runtime.ensure_today_daily_backup();
+            }
             runtime.restore_patrol_subscriptions();
             runtime.restore_and_spawn_patrol_jobs();
             runtime.spawn_patrol_comparator_loop();

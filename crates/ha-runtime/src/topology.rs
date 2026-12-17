@@ -46,13 +46,15 @@ impl KernelRuntime {
         resuming_task_ids: &HashSet<String>,
     ) -> RuntimeTopologySnapshot {
         let now = chrono::Utc::now().to_rfc3339_opts(chrono::SecondsFormat::Millis, true);
-        let tickets = self.list_structured_tickets(None);
-        let terminal_ticket_ids: HashSet<String> = tickets
+        let tickets_idx = self.load_ticket_ledger_index();
+        let terminal_ticket_ids: HashSet<String> = tickets_idx
+            .all
             .iter()
             .filter(|t| matches!(t.status, TicketStatus::Resolved | TicketStatus::Rejected))
             .map(|t| t.ticket_id.clone())
             .collect();
-        let active_ticket_ids: HashSet<String> = tickets
+        let active_ticket_ids: HashSet<String> = tickets_idx
+            .all
             .iter()
             .filter(|t| {
                 matches!(

@@ -87,31 +87,31 @@ async function open(t, target = '') {
   return node;
 }
 
-test('old health at 1.2 s, outage, new runtime and matching activated release', async t => {
+test('old health at 0.5 s, outage, new runtime and matching activated release', async t => {
   const n = await open(t);
   // The original WebView path skipped confirmation when window.confirm was absent.
   const confirm = document.getElementById('ha-ota-dialog')?.querySelector('.send-btn');
   confirm?.click();
   confirm?.click();
   await flush();
-  await n.tick(1200);
+  await n.tick(500);
   assert.equal(n.reloads, 0, 'healthy old process must not cause a reload');
-  assert.equal(n.probedAt, 1200);
+  assert.equal(n.probedAt, 500);
   n.offline = true;
   for (let i = 0; i < 14; i++) await n.tick(1000);
   assert.ok(n.failedReads > 0);
   assert.equal(n.reloads, 0);
   assert.equal(document.getElementById('ha-remote-auth-modal'), undefined);
   n.offline = false;
-  n.boot = 15200;
+  n.boot = 14500;
   n.current = 'wrong';
-  await n.tick(4000);
+  await n.tick(1000);
   assert.equal(n.reloads, 0);
   assert.doesNotMatch(n.button.textContent, /成功/);
   n.current = 'activated';
-  await n.tick(4500);
+  await n.tick(1000);
   assert.match(n.button.textContent, /更新成功/);
-  await n.tick(1500);
+  await n.tick(250);
   assert.equal(n.reloads, 1);
   assert.deepEqual(n.posts, [['/api/op/daemon/local', { op: 'apply_update_restart', expectedReleaseId: 'pending' }]]);
 });
@@ -164,12 +164,12 @@ for (const phase of ['liveness', 'status', 'reload']) {
       reads.push(url);
       if (url.endsWith('/' + phase)) setActiveRouteBaseUrl('https://other.invalid');
     };
-    await n.tick(1200);
+    await n.tick(500);
     if (phase === 'reload') {
       assert.match(n.button.textContent, /更新成功/);
       setActiveRouteBaseUrl('https://other.invalid');
     }
-    await n.tick(1500);
+    await n.tick(250);
     assert.equal(n.reloads, 0);
     assert.deepEqual(reads, phase === 'liveness' ? [target + '/api/liveness']
       : [target + '/api/liveness', target + '/api/daemon/update/status']);
@@ -196,7 +196,7 @@ test('old runtime with activated manifest eventually shows timeout', async t => 
   const n = await open(t);
   n.dialog().querySelector('.send-btn').click();
   await flush();
-  for (let i = 0; i < 10; i++) await n.tick(5000);
+  for (let i = 0; i < 30; i++) await n.tick(1000);
   assert.match(n.dialog().querySelector('[role="status"]').textContent, /超时/);
   assert.equal(n.posts.length, 1);
   assert.equal(n.reloads, 0);

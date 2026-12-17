@@ -1090,23 +1090,6 @@ impl KernelRuntime {
     /// 5. `Open` Bug with non-empty resolution, no live work, and all linked tickets terminal (with >=1 Resolved) -> Resolved.
     pub fn reconcile_global_ticket_and_bug_states(self: &Arc<Self>) -> Value {
         use ha_types::TaskStatus;
-        let all_tasks = self.list_tasks(None);
-        // Track `(status, bound_ticket_id, is_shared_main_session)` per task so we NEVER auto-close
-        // or auto-reject tickets when a shared Explicit/CEO conversational Main Session ends a turn.
-        let task_meta_by_id: HashMap<String, (TaskStatus, Option<String>, bool)> = all_tasks
-            .iter()
-            .map(|t| {
-                let is_shared_main_session = Self::is_shared_main_session_task(&t.snapshot);
-                (
-                    t.snapshot.task_id.clone(),
-                    (
-                        t.snapshot.status.clone(),
-                        t.snapshot.ticket_id.clone(),
-                        is_shared_main_session,
-                    ),
-                )
-            })
-            .collect();
         let is_live_task_status = |st: &TaskStatus| {
             matches!(
                 st,
@@ -1118,32 +1101,78 @@ impl KernelRuntime {
                     | TaskStatus::ReadyForReview
             )
         };
-        let mut live_task_ids: std::collections::HashSet<String> = all_tasks
-            .iter()
-            .filter(|t| is_live_task_status(&t.snapshot.status))
-            .map(|t| t.snapshot.task_id.clone())
-            .collect();
-        // Tasks paused under the global startup restart-storm gate are still in-flight recovery
-        // tasks (awaiting user click to resume); NEVER unlink their Tickets or demote their Bugs.
-        let gate_pending_ids: std::collections::HashSet<String> = {
+        // Single-pass lightweight task inspection under one read lock (zero S11 full task projection).
+        // Track `(status, bound_ticket_id, is_shared_main_session)` per task so we NEVER auto-close
+        // or auto-reject tickets when a shared Explicit/CEO conversational Main Session ends a turn.
+        let (
+            task_meta_by_id,
+            live_task_ids,
+            live_ticket_ids_from_tasks,
+            open_task_bug_ids,
+        ) = {
             let st = self.read_state();
-            let mut set = Self::collect_paused_task_ids_in_state(&st);
+            let mut gate_pending_ids = Self::collect_paused_task_ids_in_state(&st);
             if st.startup_inference_gate.paused {
-                set.extend(st.startup_inference_gate.pending_task_ids.iter().cloned());
+                gate_pending_ids.extend(st.startup_inference_gate.pending_task_ids.iter().cloned());
             }
-            set
-        };
-        live_task_ids.extend(gate_pending_ids.iter().cloned());
+            let mut meta_map: HashMap<String, (TaskStatus, Option<String>, bool)> =
+                HashMap::with_capacity(st.tasks.len());
+            let mut live_ids: std::collections::HashSet<String> = gate_pending_ids.clone();
+            let mut live_tkt_from_tasks: std::collections::HashSet<String> =
+                std::collections::HashSet::new();
+            let mut open_bug_ids: std::collections::HashSet<String> =
+                std::collections::HashSet::new();
 
-        // Pass 1: Reconcile Tickets strictly via `TICKET_RECONCILE_TABLE` (zero handwritten nested branch drift)
-        let initial_tickets = self.list_structured_tickets(None);
-        let tickets_by_id: HashMap<String, TicketRecord> = initial_tickets
-            .iter()
-            .map(|t| (t.ticket_id.clone(), t.clone()))
-            .collect();
+            for snap in st.tasks.values() {
+                if snap.archived {
+                    continue;
+                }
+                let eff_status = Self::effective_task_status_in_state(&st, snap);
+                let is_shared_main_session = if snap.current_owner.as_deref() == Some("user")
+                    && eff_status != TaskStatus::Waiting
+                {
+                    let mut norm = snap.clone();
+                    norm.status = eff_status.clone();
+                    ha_operators::subjects::s11_runtime_projection_plan::normalize_non_waiting_task_owner(&mut norm);
+                    Self::is_shared_main_session_task(&norm)
+                } else {
+                    Self::is_shared_main_session_task(snap)
+                };
+                let is_live = is_live_task_status(&eff_status);
+                if is_live {
+                    live_ids.insert(snap.task_id.clone());
+                }
+                if (is_live || gate_pending_ids.contains(&snap.task_id)) && !is_shared_main_session
+                {
+                    if let Some(tid) = snap.ticket_id.as_ref() {
+                        live_tkt_from_tasks.insert(tid.clone());
+                    }
+                }
+                if snap.stage != Some(TaskStage::Closed) && snap.task_category.is_standard() {
+                    for bid in &snap.bug_ids {
+                        open_bug_ids.insert(bid.to_ascii_lowercase());
+                    }
+                }
+                meta_map.insert(
+                    snap.task_id.clone(),
+                    (eff_status, snap.ticket_id.clone(), is_shared_main_session),
+                );
+            }
+            (meta_map, live_ids, live_tkt_from_tasks, open_bug_ids)
+        };
+
+        // Pass 1: Reconcile Tickets strictly via `TICKET_RECONCILE_TABLE` (O(N) indexed, zero deep-clone)
+        let initial_idx = self.load_ticket_ledger_index();
+        let mut children_by_parent: HashMap<&str, Vec<&TicketRecord>> = HashMap::new();
+        for t in &initial_idx.all {
+            if let Some(pid) = t.parent_ticket_id.as_deref().filter(|s| !s.is_empty()) {
+                children_by_parent.entry(pid).or_default().push(t);
+            }
+        }
+        let mut closed_bug_ids_lower: Option<std::collections::HashSet<String>> = None;
         let mut reconciled_tickets: Vec<String> = Vec::new();
 
-        for t in &initial_tickets {
+        for t in &initial_idx.all {
             let is_active_ticket = matches!(
                 t.status,
                 TicketStatus::Open | TicketStatus::Triaged | TicketStatus::InProgress
@@ -1176,29 +1205,29 @@ impl KernelRuntime {
 
             let (has_children, has_live_child, all_children_terminal_or_dead, any_child_resolved) =
                 if linked_task_fact == ha_operators::fsm::TicketLinkedTaskFact::None {
-                    let children: Vec<&TicketRecord> = initial_tickets
-                        .iter()
-                        .filter(|c| c.parent_ticket_id.as_deref() == Some(t.ticket_id.as_str()))
-                        .collect();
-                    let live_child = children.iter().any(|c| {
-                        !ha_operators::fsm::is_ticket_terminal(c.status)
-                            && c.linked_task_id
-                                .as_deref()
-                                .map(|id| live_task_ids.contains(id))
-                                .unwrap_or(false)
-                    });
-                    let all_term = !children.is_empty()
-                        && children.iter().all(|c| {
-                            ha_operators::fsm::is_ticket_terminal(c.status)
-                                || c.linked_task_id
+                    if let Some(children) = children_by_parent.get(t.ticket_id.as_str()) {
+                        let live_child = children.iter().any(|c| {
+                            !ha_operators::fsm::is_ticket_terminal(c.status)
+                                && c.linked_task_id
                                     .as_deref()
-                                    .map(|id| !live_task_ids.contains(id))
-                                    .unwrap_or(true)
+                                    .map(|id| live_task_ids.contains(id))
+                                    .unwrap_or(false)
                         });
-                    let any_res = children
-                        .iter()
-                        .any(|c| matches!(c.status, TicketStatus::Resolved));
-                    (!children.is_empty(), live_child, all_term, any_res)
+                        let all_term = !children.is_empty()
+                            && children.iter().all(|c| {
+                                ha_operators::fsm::is_ticket_terminal(c.status)
+                                    || c.linked_task_id
+                                        .as_deref()
+                                        .map(|id| !live_task_ids.contains(id))
+                                        .unwrap_or(true)
+                            });
+                        let any_res = children
+                            .iter()
+                            .any(|c| matches!(c.status, TicketStatus::Resolved));
+                        (!children.is_empty(), live_child, all_term, any_res)
+                    } else {
+                        (false, false, false, false)
+                    }
                 } else {
                     (false, false, false, false)
                 };
@@ -1206,17 +1235,22 @@ impl KernelRuntime {
             let parent_is_terminal = t
                 .parent_ticket_id
                 .as_deref()
-                .and_then(|pid| tickets_by_id.get(pid))
+                .and_then(|pid| initial_idx.get(pid))
                 .map(|p| ha_operators::fsm::is_ticket_terminal(p.status))
                 .unwrap_or(false);
-            let all_bugs_closed_like = !t.bug_ids.is_empty()
-                && t.bug_ids.iter().all(|bid| {
-                    self.get_bug(bid).map_or(false, |b| b.status.is_closed_like())
-                });
+            let all_bugs_closed_like = if t.bug_ids.is_empty() {
+                false
+            } else {
+                let closed_set =
+                    closed_bug_ids_lower.get_or_insert_with(|| self.closed_like_bug_ids_lower());
+                t.bug_ids
+                    .iter()
+                    .all(|bid| closed_set.contains(&bid.trim().to_ascii_lowercase()))
+            };
 
             let passes_delivery_acceptance = self
                 .evaluate_ticket_delivery_acceptance(
-                    &t,
+                    t,
                     ha_operators::review_op::AcceptanceConsumer::SystemReconcile,
                     None,
                 )
@@ -1328,70 +1362,61 @@ impl KernelRuntime {
         }
 
         // Pass 2: Reconcile InProgress Bugs using the EXACT SAME admission predicates as `list_bugs`
-        let fresh_tickets = self.list_structured_tickets(None);
-        let in_flight_ticket_ids = self.compute_in_flight_ticket_ids(&fresh_tickets);
-        let mut live_ticket_ids_from_tasks = std::collections::HashSet::new();
-        let mut open_task_bug_ids = std::collections::HashSet::new();
-        for t in &all_tasks {
-            let snap = &t.snapshot;
-            if (is_live_task_status(&snap.status) || gate_pending_ids.contains(&snap.task_id))
-                && !Self::is_shared_main_session_task(snap)
-            {
-                if let Some(tid) = snap.ticket_id.as_ref() {
-                    live_ticket_ids_from_tasks.insert(tid.clone());
-                }
-            }
-            if !snap.archived
-                && snap.stage != Some(TaskStage::Closed)
-                && snap.task_category.is_standard()
-            {
-                for bid in &snap.bug_ids {
-                    open_task_bug_ids.insert(bid.to_ascii_lowercase());
-                }
-            }
-        }
+        let in_progress_bugs = self.list_in_progress_bugs();
         let mut reconciled_bugs: Vec<String> = Vec::new();
+        if !in_progress_bugs.is_empty() {
+            let fresh_idx = if reconciled_tickets.is_empty() {
+                initial_idx
+            } else {
+                self.load_ticket_ledger_index()
+            };
+            let in_flight_ticket_ids = self.compute_in_flight_ticket_ids(&fresh_idx.all);
+            let mut in_flight_bug_ids_lower: std::collections::HashSet<String> =
+                std::collections::HashSet::new();
+            for tid in &in_flight_ticket_ids {
+                if let Some(t) = fresh_idx.get(tid) {
+                    for bid in &t.bug_ids {
+                        in_flight_bug_ids_lower.insert(bid.to_ascii_lowercase());
+                    }
+                }
+            }
 
-        for b in self.list_in_progress_bugs() {
-            let Ok(bug_proj) = ProjectScopeId::parse(&b.project_id) else {
-                continue;
-            };
-            let Ok(bug_ref) = BugArchiveRef::new(&b.bug_id, bug_proj) else {
-                continue;
-            };
-            let linked: Vec<&TicketRecord> = fresh_tickets
-                .iter()
-                .filter(|t| {
-                    b.linked_ticket_ids.iter().any(|id| id == &t.ticket_id)
-                        || t.bug_ids.iter().any(|id| id.eq_ignore_ascii_case(bug_ref.bug_id()))
-                })
-                .collect();
-            let has_live_ticket = linked
-                .iter()
-                .any(|t| in_flight_ticket_ids.contains(&t.ticket_id));
-            let has_live_task_ref = b
-                .linked_ticket_ids
-                .iter()
-                .any(|id| live_ticket_ids_from_tasks.contains(id));
-            let has_live_work = has_live_ticket
-                || has_live_task_ref
-                || open_task_bug_ids.contains(&bug_ref.bug_id().to_ascii_lowercase());
-            // Patrol supplies ONLY facts (`has_live_work`) and executes the unified Bug table verdict
-            // (`BUG_IDLE_ROLLBACK_TABLE`). Never auto-promotes to Resolved and never rolls back Closed/Resolved.
-            match self.rollback_idle_bug_if_admitted(
-                &bug_ref,
-                has_live_work,
-                ha_operators::fsm::bug_fsm_op::BugRollbackTrigger::PatrolReconcile,
-                "关联任务已结束且无活动工单，系统自动回退待处理（未自动标记为已解决）",
-                None,
-                "system:reconcile",
-            ) {
-                Ok(Some(_)) => reconciled_bugs.push(b.bug_id.clone()),
-                Ok(None) => {}
-                Err(err) => {
-                    eprintln!(
-                        "[reconcile] bug {bug_ref} idle rollback failed: {err}",
-                    );
+            for b in in_progress_bugs {
+                let Ok(bug_proj) = ProjectScopeId::parse(&b.project_id) else {
+                    continue;
+                };
+                let Ok(bug_ref) = BugArchiveRef::new(&b.bug_id, bug_proj) else {
+                    continue;
+                };
+                let bug_id_lower = bug_ref.bug_id().to_ascii_lowercase();
+                let has_live_ticket = in_flight_bug_ids_lower.contains(&bug_id_lower)
+                    || b.linked_ticket_ids
+                        .iter()
+                        .any(|id| in_flight_ticket_ids.contains(id) && fresh_idx.get(id).is_some());
+                let has_live_task_ref = b
+                    .linked_ticket_ids
+                    .iter()
+                    .any(|id| live_ticket_ids_from_tasks.contains(id));
+                let has_live_work = has_live_ticket
+                    || has_live_task_ref
+                    || open_task_bug_ids.contains(&bug_id_lower);
+                // Patrol supplies ONLY facts (`has_live_work`) and executes the unified Bug table verdict
+                // (`BUG_IDLE_ROLLBACK_TABLE`). Never auto-promotes to Resolved and never rolls back Closed/Resolved.
+                match self.rollback_idle_bug_if_admitted(
+                    &bug_ref,
+                    has_live_work,
+                    ha_operators::fsm::bug_fsm_op::BugRollbackTrigger::PatrolReconcile,
+                    "关联任务已结束且无活动工单，系统自动回退待处理（未自动标记为已解决）",
+                    None,
+                    "system:reconcile",
+                ) {
+                    Ok(Some(_)) => reconciled_bugs.push(b.bug_id.clone()),
+                    Ok(None) => {}
+                    Err(err) => {
+                        eprintln!(
+                            "[reconcile] bug {bug_ref} idle rollback failed: {err}",
+                        );
+                    }
                 }
             }
         }

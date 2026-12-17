@@ -60,7 +60,8 @@ function renderPill(buttonEl) {
 }
 
 const delay = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
-const RECOVERY_DELAYS_MS = [1200, 1600, 2000, 2400, 2800, 3200, 3600, 4000, 4500, 5000];
+const RECOVERY_DELAYS_MS = [500, 600, 750, 900, ...Array(25).fill(1000)];
+const RELOAD_SETTLE_MS = 250;
 const NODE_CHANGED = '节点已切换，无法确认原节点的更新结果。';
 
 function checkTarget(target) {
@@ -166,7 +167,7 @@ async function handlePillClick(buttonEl) {
       checkTarget(target);
       _daemonStatus = recovered;
       buttonEl.textContent = '更新成功，已重新连接';
-      await delay(1500);
+      await delay(RELOAD_SETTLE_MS);
       checkTarget(target);
       window.location.reload();
     } catch (error) {

@@ -216,6 +216,15 @@ pub fn stage_and_activate_release(
     source_binary: &Path,
     version_label: Option<&str>,
 ) -> Result<Value, String> {
+    stage_and_activate_release_inner(data_root, source_binary, version_label, false)
+}
+
+fn stage_and_activate_release_inner(
+    data_root: &Path,
+    source_binary: &Path,
+    version_label: Option<&str>,
+    move_source: bool,
+) -> Result<Value, String> {
     if !source_binary.is_file() {
         return Err(format!(
             "source binary does not exist: {}",
@@ -247,8 +256,10 @@ pub fn stage_and_activate_release(
     let rel_dir = dir.join(&release_id);
     std::fs::create_dir_all(&rel_dir).map_err(|e| format!("failed to create release dir: {e}"))?;
     let dest_bin = rel_dir.join("humanagent-rs");
-    std::fs::copy(source_binary, &dest_bin)
-        .map_err(|e| format!("failed to copy binary into {}: {e}", dest_bin.display()))?;
+    if !move_source || std::fs::rename(source_binary, &dest_bin).is_err() {
+        std::fs::copy(source_binary, &dest_bin)
+            .map_err(|e| format!("failed to copy binary into {}: {e}", dest_bin.display()))?;
+    }
     #[cfg(unix)]
     {
         use std::os::unix::fs::PermissionsExt;
@@ -538,7 +549,8 @@ pub fn apply_pending_release(
         ));
     }
 
-    let activated = stage_and_activate_release(data_root, &pending_bin, Some(&pending.version))?;
+    let activated =
+        stage_and_activate_release_inner(data_root, &pending_bin, Some(&pending.version), true)?;
     let activated_bin = activated
         .get("currentTarget")
         .and_then(|v| v.as_str())
@@ -718,8 +730,10 @@ fn detect_zterm_identity() -> (Option<String>, Option<String>) {
     let out = Command::new("curl")
         .args([
             "-sS",
+            "--connect-timeout",
+            "0.2",
             "--max-time",
-            "2",
+            "0.5",
             "http://127.0.0.1:3333/api/v1/status",
         ])
         .output()
@@ -760,7 +774,17 @@ pub fn ensure_node_identity(
 ) -> Result<NodeIdentity, String> {
     let _ = std::fs::create_dir_all(data_root);
     let existing = read_node_identity(data_root);
-    let (z_dev, z_acct) = detect_zterm_identity();
+    let has_valid_existing_id = existing
+        .as_ref()
+        .is_some_and(|e| !e.node_id.trim().is_empty());
+    let need_zterm_probe = !has_valid_existing_id
+        || ((node_id_override.is_some() || role_override.is_some())
+            && existing.as_ref().is_some_and(|e| e.account_id.is_none()));
+    let (z_dev, z_acct) = if need_zterm_probe {
+        detect_zterm_identity()
+    } else {
+        (None, None)
+    };
     let now = format!(
         "{}",
         std::time::SystemTime::now()
@@ -773,7 +797,13 @@ pub fn ensure_node_identity(
         .map(str::trim)
         .filter(|s| !s.is_empty())
         .map(ToString::to_string)
-        .or_else(|| existing.as_ref().map(|e| e.node_id.clone()))
+        .or_else(|| {
+            existing
+                .as_ref()
+                .map(|e| e.node_id.trim())
+                .filter(|s| !s.is_empty())
+                .map(ToString::to_string)
+        })
         .or(z_dev)
         .unwrap_or_else(detect_hostname);
 
@@ -785,6 +815,22 @@ pub fn ensure_node_identity(
         .or_else(|| existing.as_ref().map(|e| e.role.clone()))
         .unwrap_or_else(|| "active_ceo".to_string());
     let lease_epoch = existing.as_ref().map(|e| e.lease_epoch.max(1)).unwrap_or(1);
+    let os = std::env::consts::OS.to_string();
+    let arch = std::env::consts::ARCH.to_string();
+
+    if let Some(prev) = existing.as_ref() {
+        if prev.node_id == node_id
+            && prev.account_id == account_id
+            && prev.os == os
+            && prev.arch == arch
+            && prev.role == role
+            && prev.lease_epoch == lease_epoch
+            && prev.port == port
+        {
+            return Ok(prev.clone());
+        }
+    }
+
     let installed_at = existing
         .as_ref()
         .map(|e| e.installed_at.clone())
@@ -793,8 +839,8 @@ pub fn ensure_node_identity(
     let ident = NodeIdentity {
         node_id,
         account_id,
-        os: std::env::consts::OS.to_string(),
-        arch: std::env::consts::ARCH.to_string(),
+        os,
+        arch,
         role,
         lease_epoch,
         port,

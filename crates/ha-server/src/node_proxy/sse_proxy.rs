@@ -1080,7 +1080,7 @@ pub async fn apply_daemon_update_restart(st: AppState, body: Value) -> Response 
     };
     let freeze = st
         .runtime
-        .freeze_for_graceful_restart("ota_apply_restart", 3000)
+        .freeze_for_graceful_restart("ota_apply_restart", 1200)
         .await;
     st.runtime.broadcast_update(
         "daemon.restarting",

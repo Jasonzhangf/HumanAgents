@@ -64,99 +64,99 @@ pub fn bug_severity_rank(severity: Option<&str>, title: &str) -> u8 {
     }
 }
 
-pub fn fold_bug_journal(
-    entries: Vec<JournalEntry>,
+pub fn apply_bug_journal_entry(by_id: &mut HashMap<String, BugRecord>, e: JournalEntry) {
+    let d = &e.data;
+    let str_f = |k: &str| d.get(k).and_then(|v| v.as_str()).map(ToString::to_string);
+    match e.kind.as_str() {
+        "bug.created" => {
+            let obj = Value::Object(d.iter().map(|(k, v)| (k.clone(), v.clone())).collect());
+            if let Ok(rec) = serde_json::from_value::<BugRecord>(obj) {
+                by_id.insert(rec.bug_id.clone(), rec);
+            }
+        }
+        "bug.reopened" => {
+            if let Some(bid) = str_f("bugId") {
+                if let Some(rec) = by_id.get_mut(&bid) {
+                    // A persisted event is historical fact. Do not re-run
+                    // today's operation admission while rebuilding the ledger.
+                    let newly_reopened = rec.status != BugStatus::Reopened;
+                    rec.status = BugStatus::Reopened;
+                    rec.discarded = false;
+                    rec.resolution = None;
+                    if newly_reopened {
+                        rec.reopen_count = rec.reopen_count.saturating_add(1);
+                        rec.reopened_at = Some(e.ts.clone());
+                    }
+                    if let Some(reason) = str_f("reason").filter(|s| !s.trim().is_empty()) {
+                        // Replay preserves the exact persisted reason. The event already
+                        // records its reopen sequence through status and reopen_count.
+                        rec.evidence.push(reason.trim().to_string());
+                    }
+                    if let Some(ev) = str_f("evidence").filter(|s| !s.trim().is_empty()) {
+                        rec.evidence.push(ev.trim().to_string());
+                    }
+                    rec.updated_at = e.ts;
+                }
+            }
+        }
+        "bug.updated" => {
+            if let Some(bid) = str_f("bugId") {
+                if let Some(rec) = by_id.get_mut(&bid) {
+                    let new_status = d
+                        .get("status")
+                        .and_then(|v| serde_json::from_value::<BugStatus>(v.clone()).ok());
+                    if let Some(st) = new_status {
+                        // Journal replay folds accepted historical facts. Do not re-run
+                        // today's admission rules or reinterpret a persisted `open` as
+                        // an explicit reopen operation.
+                        let was_reopened = rec.status.is_closed_like() && st == BugStatus::Reopened;
+                        rec.status = st;
+                        if matches!(st, BugStatus::Open | BugStatus::Reopened) {
+                            rec.resolution = None;
+                        }
+                        if was_reopened {
+                            rec.reopen_count = rec.reopen_count.saturating_add(1);
+                            rec.reopened_at = Some(e.ts.clone());
+                            rec.discarded = false;
+                        }
+                    }
+                    if let Some(discarded) = d.get("discarded").and_then(Value::as_bool) {
+                        rec.discarded = discarded;
+                    }
+                    if let Some(title) = str_f("title").filter(|s| !s.trim().is_empty()) {
+                        rec.title = title.trim().to_string();
+                    }
+                    if let Some(desc) = str_f("description").filter(|s| !s.trim().is_empty()) {
+                        rec.description = desc.trim().to_string();
+                    }
+                    if let Some(res) = str_f("resolution").filter(|s| !s.trim().is_empty()) {
+                        rec.resolution = Some(res.trim().to_string());
+                    }
+                    if let Some(note) = str_f("note").filter(|s| !s.trim().is_empty()) {
+                        rec.evidence.push(note.trim().to_string());
+                    }
+                    if let Some(ev) = str_f("evidence").filter(|s| !s.trim().is_empty()) {
+                        rec.evidence.push(ev.trim().to_string());
+                    }
+                    if let Some(tid) = str_f("linkedTicketId").filter(|s| !s.trim().is_empty()) {
+                        if !rec.linked_ticket_ids.iter().any(|x| x == tid.trim()) {
+                            rec.linked_ticket_ids.push(tid.trim().to_string());
+                        }
+                    }
+                    rec.updated_at = e.ts;
+                }
+            }
+        }
+        _ => {}
+    }
+}
+
+pub fn finalize_bug_ledger(
+    by_id: HashMap<String, BugRecord>,
     project_id: Option<&str>,
     kind: Option<BugKind>,
     include_closed: bool,
 ) -> Vec<BugRecord> {
-    let mut by_id: HashMap<String, BugRecord> = HashMap::new();
-    for e in entries {
-        let d = &e.data;
-        let str_f = |k: &str| d.get(k).and_then(|v| v.as_str()).map(ToString::to_string);
-        match e.kind.as_str() {
-            "bug.created" => {
-                let obj = Value::Object(d.iter().map(|(k, v)| (k.clone(), v.clone())).collect());
-                if let Ok(rec) = serde_json::from_value::<BugRecord>(obj) {
-                    by_id.insert(rec.bug_id.clone(), rec);
-                }
-            }
-            "bug.reopened" => {
-                if let Some(bid) = str_f("bugId") {
-                    if let Some(rec) = by_id.get_mut(&bid) {
-                        // A persisted event is historical fact. Do not re-run
-                        // today's operation admission while rebuilding the ledger.
-                        let newly_reopened = rec.status != BugStatus::Reopened;
-                        rec.status = BugStatus::Reopened;
-                        rec.discarded = false;
-                        rec.resolution = None;
-                        if newly_reopened {
-                            rec.reopen_count = rec.reopen_count.saturating_add(1);
-                            rec.reopened_at = Some(e.ts.clone());
-                        }
-                        if let Some(reason) = str_f("reason").filter(|s| !s.trim().is_empty()) {
-                            // Replay preserves the exact persisted reason. The event already
-                            // records its reopen sequence through status and reopen_count.
-                            rec.evidence.push(reason.trim().to_string());
-                        }
-                        if let Some(ev) = str_f("evidence").filter(|s| !s.trim().is_empty()) {
-                            rec.evidence.push(ev.trim().to_string());
-                        }
-                        rec.updated_at = e.ts;
-                    }
-                }
-            }
-            "bug.updated" => {
-                if let Some(bid) = str_f("bugId") {
-                    if let Some(rec) = by_id.get_mut(&bid) {
-                        let new_status = d
-                            .get("status")
-                            .and_then(|v| serde_json::from_value::<BugStatus>(v.clone()).ok());
-                        if let Some(st) = new_status {
-                            // Journal replay folds accepted historical facts. Do not re-run
-                            // today's admission rules or reinterpret a persisted `open` as
-                            // an explicit reopen operation.
-                            let was_reopened = rec.status.is_closed_like() && st == BugStatus::Reopened;
-                            rec.status = st;
-                            if matches!(st, BugStatus::Open | BugStatus::Reopened) {
-                                rec.resolution = None;
-                            }
-                            if was_reopened {
-                                rec.reopen_count = rec.reopen_count.saturating_add(1);
-                                rec.reopened_at = Some(e.ts.clone());
-                                rec.discarded = false;
-                            }
-                        }
-                        if let Some(discarded) = d.get("discarded").and_then(Value::as_bool) {
-                            rec.discarded = discarded;
-                        }
-                        if let Some(title) = str_f("title").filter(|s| !s.trim().is_empty()) {
-                            rec.title = title.trim().to_string();
-                        }
-                        if let Some(desc) = str_f("description").filter(|s| !s.trim().is_empty()) {
-                            rec.description = desc.trim().to_string();
-                        }
-                        if let Some(res) = str_f("resolution").filter(|s| !s.trim().is_empty()) {
-                            rec.resolution = Some(res.trim().to_string());
-                        }
-                        if let Some(note) = str_f("note").filter(|s| !s.trim().is_empty()) {
-                            rec.evidence.push(note.trim().to_string());
-                        }
-                        if let Some(ev) = str_f("evidence").filter(|s| !s.trim().is_empty()) {
-                            rec.evidence.push(ev.trim().to_string());
-                        }
-                        if let Some(tid) = str_f("linkedTicketId").filter(|s| !s.trim().is_empty()) {
-                            if !rec.linked_ticket_ids.iter().any(|x| x == tid.trim()) {
-                                rec.linked_ticket_ids.push(tid.trim().to_string());
-                            }
-                        }
-                        rec.updated_at = e.ts;
-                    }
-                }
-            }
-            _ => {}
-        }
-    }
     let mut out: Vec<BugRecord> = by_id
         .into_values()
         .filter(|b| project_id.map(|p| b.project_id == p).unwrap_or(true))
@@ -169,6 +169,19 @@ pub fn fold_bug_journal(
             .then_with(|| b.updated_at.cmp(&a.updated_at))
     });
     out
+}
+
+pub fn fold_bug_journal(
+    entries: Vec<JournalEntry>,
+    project_id: Option<&str>,
+    kind: Option<BugKind>,
+    include_closed: bool,
+) -> Vec<BugRecord> {
+    let mut by_id: HashMap<String, BugRecord> = HashMap::new();
+    for e in entries {
+        apply_bug_journal_entry(&mut by_id, e);
+    }
+    finalize_bug_ledger(by_id, project_id, kind, include_closed)
 }
 
 pub fn search_bugs_scored(all: Vec<BugRecord>, query: &str) -> Vec<BugRecord> {

@@ -135,20 +135,41 @@ impl Drop for RuntimeLockGuard {
     }
 }
 
+fn is_process_alive(pid: u32) -> bool {
+    #[cfg(unix)]
+    {
+        extern "C" {
+            fn kill(pid: i32, sig: i32) -> i32;
+        }
+        let Ok(pid_i32) = i32::try_from(pid) else {
+            return false;
+        };
+        if pid_i32 <= 0 {
+            return false;
+        }
+        // SAFETY: kill(pid, 0) probes process existence without delivering any signal.
+        let rc = unsafe { kill(pid_i32, 0) };
+        rc == 0 || std::io::Error::last_os_error().kind() == std::io::ErrorKind::PermissionDenied
+    }
+    #[cfg(not(unix))]
+    {
+        std::process::Command::new("kill")
+            .args(["-0", &pid.to_string()])
+            .stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null())
+            .status()
+            .map(|s| s.success())
+            .unwrap_or(false)
+    }
+}
+
 fn acquire_runtime_lock(data_root: &Path) -> Result<RuntimeLockGuard, String> {
     let _ = std::fs::create_dir_all(data_root);
     let lock_path = data_root.join("runtime.lock");
     if lock_path.exists() {
         if let Ok(raw) = std::fs::read_to_string(&lock_path) {
             if let Ok(pid) = raw.trim().parse::<u32>() {
-                let alive = std::process::Command::new("kill")
-                    .args(["-0", &pid.to_string()])
-                    .stdout(std::process::Stdio::null())
-                    .stderr(std::process::Stdio::null())
-                    .status()
-                    .map(|s| s.success())
-                    .unwrap_or(false);
-                if alive && pid != std::process::id() {
+                if pid != std::process::id() && is_process_alive(pid) {
                     return Err(format!(
                         "Another humanagent-rs instance (PID {pid}) already holds {}",
                         lock_path.display()
@@ -523,10 +544,16 @@ async fn run_serve(cfg: KernelRuntimeConfig, ui_root: PathBuf) {
         .await
         .expect("failed to bind TCP listener");
     let local = listener.local_addr().unwrap();
-    // Decide before serving the gate resolution endpoint. A paused boot is
-    // checked by the recovery path only if the user subsequently allows it.
+    // Decide before serving the gate resolution endpoint. Deferring boot_graph
+    // checks briefly keeps TCP bind + UI first-paint reconnect contention-free.
     if !runtime.get_startup_inference_gate().paused {
-        tokio::spawn(Arc::clone(&runtime).check_boot_projects());
+        let boot_rt = Arc::clone(&runtime);
+        tokio::spawn(async move {
+            tokio::time::sleep(std::time::Duration::from_secs(3)).await;
+            if !boot_rt.is_restarting_freeze() && !boot_rt.get_startup_inference_gate().paused {
+                boot_rt.check_boot_projects().await;
+            }
+        });
     }
     if runtime.is_active_ceo_node() {
         let qqbot_rt = runtime;

@@ -539,7 +539,7 @@ pub fn trigger_daemon_self_restart() -> Value {
         let uid = current_uid();
         let target = format!("gui/{uid}/{LAUNCHD_LABEL}");
         std::thread::spawn(move || {
-            std::thread::sleep(std::time::Duration::from_millis(250));
+            std::thread::sleep(std::time::Duration::from_millis(120));
             let _ = Command::new("launchctl")
                 .args(["kickstart", "-k", &target])
                 .output();
@@ -639,6 +639,10 @@ pub fn render_macos_plist(bin_path: &Path, data_root: &Path, ui_root: &Path, por
   <true/>
   <key>KeepAlive</key>
   <true/>
+  <key>ThrottleInterval</key>
+  <integer>1</integer>
+  <key>ExitTimeOut</key>
+  <integer>2</integer>
   <key>StandardOutPath</key>
   <string>{}</string>
   <key>StandardErrorPath</key>

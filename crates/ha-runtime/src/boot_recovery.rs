@@ -211,84 +211,156 @@ impl KernelRuntime {
     }
 
     pub(crate) fn load_and_recover(self: &Arc<Self>, skip_recovery: bool) {
+        struct LoadedBootTask {
+            tid: String,
+            snap: TaskSnapshot,
+            last_patrol_wakeup: Option<String>,
+            last_review_wakeup: Option<String>,
+            has_unfinished_turn: bool,
+        }
+
         let task_ids = self.store.list_task_ids();
-        let mut pre_stop_snapshots: Vec<TaskSnapshot> = Vec::new();
-        let mut cleared_stale_review = false;
-        for tid in task_ids {
-            let Some((mut snap, last_patrol_wakeup, last_review_wakeup)) =
-                self.store.rebuild_task_snapshot_with_wakeups(&tid)
-            else {
-                continue;
-            };
-            let is_unsettled_review = !skip_recovery
+        let load_one = |tid: String| -> Option<LoadedBootTask> {
+            let (mut snap, last_patrol_wakeup, last_review_wakeup) =
+                self.store.rebuild_task_snapshot_with_wakeups(&tid)?;
+            Self::slim_cold_task_snapshot(&mut snap);
+            let has_unfinished_turn = !skip_recovery
                 && !snap.archived
                 && snap.stage != Some(TaskStage::Closed)
-                && snap.status == TaskStatus::ReadyForReview;
-            // Hydrate persisted patrol_wakeup signature from the same single-pass scan.
-            if let Some(last_sig) = last_patrol_wakeup {
-                self.state
-                    .write()
-                    .unwrap_or_else(|e| e.into_inner())
-                    .patrol_woken_parents
-                    .insert(tid.clone(), last_sig);
-            }
-            if is_unsettled_review {
-                // Restart clears any stale review-wakeup dedupe flags for unsettled ReadyForReview
-                // handoffs so Boot Recovery and watchdog never stay locked behind a pre-restart crash.
-                let rev_prefix = format!("review:{tid}:");
-                let zombie_prefix = format!("zombie-rfr:{tid}:");
-                let mut st = self.write_state();
-                let before_len = st.patrol_woken_parents.len();
-                st.patrol_woken_parents
-                    .retain(|k, _| !k.starts_with(&rev_prefix) && !k.starts_with(&zombie_prefix));
-                if st.patrol_woken_parents.len() != before_len {
-                    cleared_stale_review = true;
+                && !snap.status.is_terminal()
+                && (Self::is_shared_main_session_task(&snap) || snap.status == TaskStatus::Queued)
+                && self.has_unfinished_inbound_turn(&tid);
+            Some(LoadedBootTask {
+                tid,
+                snap,
+                last_patrol_wakeup,
+                last_review_wakeup,
+                has_unfinished_turn,
+            })
+        };
+
+        let loaded_tasks: Vec<LoadedBootTask> = if task_ids.len() <= 8 {
+            task_ids.into_iter().filter_map(load_one).collect()
+        } else {
+            let workers = std::thread::available_parallelism()
+                .map(|n| n.get())
+                .unwrap_or(8)
+                .clamp(4, 16)
+                .min(task_ids.len());
+            let cursor = std::sync::atomic::AtomicUsize::new(0);
+            let slots: Vec<std::sync::Mutex<Option<LoadedBootTask>>> =
+                (0..task_ids.len()).map(|_| std::sync::Mutex::new(None)).collect();
+            std::thread::scope(|scope| {
+                for _ in 0..workers {
+                    scope.spawn(|| loop {
+                        let idx = cursor.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                        if idx >= task_ids.len() {
+                            break;
+                        }
+                        if let Some(loaded) = load_one(task_ids[idx].clone()) {
+                            *slots[idx].lock().unwrap_or_else(|e| e.into_inner()) = Some(loaded);
+                        }
+                    });
                 }
-            } else if let Some(rev_sig) = last_review_wakeup {
-                self.state
-                    .write()
-                    .unwrap_or_else(|e| e.into_inner())
-                    .patrol_woken_parents
-                    .insert(rev_sig, "woken".to_string());
+            });
+            slots
+                .into_iter()
+                .filter_map(|m| m.into_inner().unwrap_or_else(|e| e.into_inner()))
+                .collect()
+        };
+
+        let mut pre_stop_snapshots: Vec<TaskSnapshot> = if skip_recovery {
+            Vec::new()
+        } else {
+            Vec::with_capacity(loaded_tasks.len())
+        };
+        let mut shared_main_with_unfinished_turn: std::collections::HashSet<String> =
+            std::collections::HashSet::new();
+        let mut hydrated_batch: Vec<(
+            String,
+            TaskSnapshot,
+            Option<String>,
+            Option<String>,
+            bool,
+        )> = Vec::with_capacity(loaded_tasks.len());
+
+        for mut item in loaded_tasks {
+            let is_unsettled_review = !skip_recovery
+                && !item.snap.archived
+                && item.snap.stage != Some(TaskStage::Closed)
+                && item.snap.status == TaskStatus::ReadyForReview;
+            if item.has_unfinished_turn {
+                shared_main_with_unfinished_turn.insert(item.tid.clone());
             }
-            // Slim heavy fields (historical checkpoints, long output, images) for terminal/archived
-            // tasks in RAM; single-task detail / checkpoints endpoints load full data from disk on demand.
-            Self::slim_cold_task_snapshot(&mut snap);
             if !skip_recovery {
-                pre_stop_snapshots.push(snap.clone());
+                pre_stop_snapshots.push(item.snap.clone());
             }
             let was_interrupted = !skip_recovery
-                && !snap.archived
-                && snap.stage != Some(TaskStage::Closed)
-                && snap.status == TaskStatus::Running;
+                && !item.snap.archived
+                && item.snap.stage != Some(TaskStage::Closed)
+                && item.snap.status == TaskStatus::Running;
             if was_interrupted {
                 let mut sm = BTreeMap::new();
                 sm.insert(
                     "previousStatus".into(),
-                    Value::String(format!("{:?}", snap.status)),
+                    Value::String(format!("{:?}", item.snap.status)),
                 );
                 sm.insert("currentStatus".into(), Value::String("Stopped".into()));
                 sm.insert(
                     "reason".into(),
                     Value::String("server_restart_interrupted".into()),
                 );
-                if let Err(err) = self
-                    .store
-                    .append(&self.store.journal_path(&tid), "task.startup_self_check", sm)
-                {
+                if let Err(err) = self.store.append(
+                    &self.store.journal_path(&item.tid),
+                    "task.startup_self_check",
+                    sm,
+                ) {
                     eprintln!(
-                        "[ha-runtime][boot] failed to append task.startup_self_check for {tid}: {err}"
+                        "[ha-runtime][boot] failed to append task.startup_self_check for {}: {err}",
+                        item.tid
                     );
                 }
                 // Memory truth on daemon restart: the old process is gone, so no task is
                 // running or holding a live lease until explicitly re-enqueued below.
-                Self::normalize_boot_interrupted_task_snapshot(&mut snap);
+                Self::normalize_boot_interrupted_task_snapshot(&mut item.snap);
             }
-            self.state
-                .write()
-                .unwrap_or_else(|e| e.into_inner())
-                .tasks
-                .insert(tid, snap);
+            hydrated_batch.push((
+                item.tid,
+                item.snap,
+                item.last_patrol_wakeup,
+                item.last_review_wakeup,
+                is_unsettled_review,
+            ));
+        }
+
+        let mut cleared_stale_review = false;
+        {
+            let mut st = self.write_state();
+            st.tasks.reserve(hydrated_batch.len());
+            for (tid, snap, last_patrol_wakeup, last_review_wakeup, is_unsettled_review) in
+                hydrated_batch
+            {
+                if let Some(last_sig) = last_patrol_wakeup {
+                    st.patrol_woken_parents.insert(tid.clone(), last_sig);
+                }
+                if is_unsettled_review {
+                    // Restart clears any stale review-wakeup dedupe flags for unsettled ReadyForReview
+                    // handoffs so Boot Recovery and watchdog never stay locked behind a pre-restart crash.
+                    let rev_prefix = format!("review:{tid}:");
+                    let zombie_prefix = format!("zombie-rfr:{tid}:");
+                    let before_len = st.patrol_woken_parents.len();
+                    st.patrol_woken_parents.retain(|k, _| {
+                        !k.starts_with(&rev_prefix) && !k.starts_with(&zombie_prefix)
+                    });
+                    if st.patrol_woken_parents.len() != before_len {
+                        cleared_stale_review = true;
+                    }
+                } else if let Some(rev_sig) = last_review_wakeup {
+                    st.patrol_woken_parents
+                        .insert(rev_sig, "woken".to_string());
+                }
+                st.tasks.insert(tid, snap);
+            }
         }
 
         if cleared_stale_review {
@@ -320,19 +392,6 @@ impl KernelRuntime {
         // Single-Entry Single-Exit (SESE) Boot Recovery Plan:
         // Compute the deterministic Execution-Authority Conservation plan via pure operator
         // `ha_operators::fsm::resolve_boot_recovery_plan`:
-        let shared_main_with_unfinished_turn: std::collections::HashSet<String> =
-            pre_stop_snapshots
-                .iter()
-                .filter(|s| {
-                    !s.archived
-                        && s.stage != Some(TaskStage::Closed)
-                        && !s.status.is_terminal()
-                        && (Self::is_shared_main_session_task(s)
-                            || s.status == TaskStatus::Queued)
-                        && self.has_unfinished_inbound_turn(&s.task_id)
-                })
-                .map(|s| s.task_id.clone())
-                .collect();
         let (paused_projects, paused_agents): (
             std::collections::HashSet<String>,
             std::collections::HashSet<String>,
@@ -347,10 +406,10 @@ impl KernelRuntime {
                 st.inference_pause.paused_agents.keys().cloned().collect(),
             )
         };
-        let persisted_tickets = self.list_structured_tickets(None);
+        let persisted_tickets_idx = self.load_ticket_ledger_index();
         let plan = ha_operators::fsm::resolve_boot_recovery_plan(
             &pre_stop_snapshots,
-            &persisted_tickets,
+            &persisted_tickets_idx.all,
             &shared_main_with_unfinished_turn,
             &pending_timer_task_ids,
             &paused_projects,
