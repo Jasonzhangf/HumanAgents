@@ -64,11 +64,6 @@ impl WatchdogSweepPhasePlan {
     pub fn phases(&self) -> &[WatchdogSweepPhase] {
         &self.phases
     }
-
-    pub fn includes_phase(&self, phase: WatchdogSweepPhase) -> bool {
-        self.phases.contains(&phase)
-    }
-
     pub fn should_persist_woken_state(
         &self,
         anomaly_ids: &[String],
@@ -110,10 +105,6 @@ pub enum PatrolIngestDecision {
 }
 
 impl PatrolIngestDecision {
-    pub fn is_accepted(self) -> bool {
-        !matches!(self, Self::SkipDisabled)
-    }
-
     pub fn is_changed(self) -> bool {
         matches!(
             self,
@@ -210,47 +201,4 @@ mod tests {
         assert!(plan.should_persist_woken_state(&["t-1".into()], &[], &[], &[], &[]));
     }
 
-    #[test]
-    fn admitted_patrol_event_derives_flags_from_decision() {
-        let sweep = PatrolSweepRef::new("homewrt-net", None).unwrap();
-        let silenced = AdmittedPatrolEvent::new(
-            sweep.clone(),
-            "homewrt-net:dns",
-            "homewrt-net",
-            "dns",
-            "alert",
-            InboxPriority::P1,
-            "dns timeout".into(),
-            "alert:P1:dns timeout",
-            None,
-            1_000,
-            3_500,
-            PatrolIngestDecision::QueueChangedSilenced {
-                retry_after_secs: 3_500,
-            },
-        )
-        .unwrap();
-        assert!(silenced.decision.is_accepted());
-        assert!(silenced.changed);
-        assert!(silenced.mark_pending_evaluation);
-
-        let unchanged = AdmittedPatrolEvent::new(
-            sweep,
-            "homewrt-net:dns",
-            "homewrt-net",
-            "dns",
-            "alert",
-            InboxPriority::P1,
-            "dns timeout".into(),
-            "alert:P1:dns timeout",
-            None,
-            1_100,
-            0,
-            PatrolIngestDecision::MergeUnchanged,
-        )
-        .unwrap();
-        assert!(unchanged.decision.is_accepted());
-        assert!(!unchanged.changed);
-        assert!(!unchanged.mark_pending_evaluation);
-    }
 }

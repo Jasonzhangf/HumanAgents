@@ -15,7 +15,6 @@ use crate::checkpoint_op::CommitCheckpointInput;
 use crate::fsm::{format_agent_error, AgentErrorCode};
 use crate::stream_fold_op::parse_explicit_delegated_review_verdict;
 use crate::subjects::s5_turn_settlement::AdmittedReviewReportWritePlan;
-use ha_types::table_select::select;
 use appsdk_chip_compiler::compile_chips;
 use ha_types::{
     AdmittedCloseTurn, CloseTurnEffectKind, CompressedCheckpoint, FileChangeRecord, KernelError,
@@ -570,9 +569,9 @@ fn adjudicate_post_commit_effect_choreography(
     _ctx: &TurnEndPostCommitContext<'_>,
     req: TurnEndPostCommitRequest,
 ) -> Result<PostCommitChoreographyPort, String> {
-    let row = select(TURN_END_EFFECT_CHOREOGRAPHY_TABLE, |r| {
+    let row = appsdk_table_engine::find_rule(TURN_END_EFFECT_CHOREOGRAPHY_TABLE, |r| {
         (r.matches)(req.effect, req.check_board_lost_wakeup)
-    })
+    }).expect("unique table rule")
     .ok_or_else(|| {
         format!(
             "missing TURN_END_EFFECT_CHOREOGRAPHY_TABLE rule for {:?}",

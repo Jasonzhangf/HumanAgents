@@ -9,36 +9,36 @@
 
 import { esc, renderModalShellHtml } from './op-table.js';
 
-export const REMOTE_AUTH_ISSUE_TABLE = Object.freeze({
-  http_401: Object.freeze({
+export const REMOTE_AUTH_ISSUE_TABLE = {
+  http_401: {
     kind: 'http_401',
     title: '远端访问需要重新授权（页面未卡死）',
     summary: '远端服务或网关返回 HTTP 401（未授权），导致当前页面暂时无法拉取最新状态，后台任务仍在正常运行。',
     actionHint: '请填写有效的访问令牌（Bearer Token）后重试，或在新窗口打开远端地址完成登录授权。',
     canSetToken: true,
-  }),
-  http_403: Object.freeze({
+  },
+  http_403: {
     kind: 'http_403',
     title: '远端访问权限不足（页面未卡死）',
     summary: '远端服务或反向代理返回 HTTP 403（拒绝访问），导致当前页面暂时无法更新，并非系统卡死。',
     actionHint: '请确认当前账号/令牌具备该远端节点的访问权限，或在新窗口重新完成网关授权后再刷新。',
     canSetToken: true,
-  }),
-  auth_redirect: Object.freeze({
+  },
+  auth_redirect: {
     kind: 'auth_redirect',
     title: '远端登录态已失效（页面未卡死）',
     summary: '远端认证网关已将接口请求重定向到登录页（返回了 HTML 页面而非 JSON 数据），导致页面无法自动更新。',
     actionHint: '请点击下方按钮在新窗口打开远端地址完成登录/验证，完成后返回点击「立即重试刷新」。',
     canSetToken: false,
-  }),
-  remote_permission_blocked: Object.freeze({
+  },
+  remote_permission_blocked: {
     kind: 'remote_permission_blocked',
     title: '远端浏览器权限或连接授权受阻（页面未卡死）',
     summary: '当前页面在访问远端主机时被浏览器权限、证书信任、跨域或代理鉴权拦截，导致页面无法更新（服务本身可能仍在正常运行）。',
     actionHint: '请检查浏览器地址栏的「本地网络/站点权限」或自签名证书信任提示，或在新窗口打开远端地址确认授权后点击重试。',
     canSetToken: true,
-  }),
-});
+  },
+};
 
 function isLoopbackHost(hostname) {
   const h = String(hostname || '').trim().toLowerCase();

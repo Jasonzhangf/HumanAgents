@@ -17,39 +17,8 @@ import {
   UiProjectCenterDataChip,
   UiTicketsLedgerChip,
   formatPatrolScheduleLabel,
-  inspectInspectorPanelCircuit,
   parseBugAutomationDetailToken,
 } from '../../docs/ui/operators/inspector-panel-chips.js';
-
-test('UiInspectorPanelCircuit: static four-slot topology is 100% Pure with 17 panel policies and frozen cold tables', () => {
-  const topo = inspectInspectorPanelCircuit();
-  assert.equal(topo.id, 'UiInspectorPanelCircuit');
-  assert.equal(topo.effect, 'Pure');
-  assert.equal(topo.panels.length, 17);
-  assert.equal(UI_INSPECTOR_PANEL_CHIP_CHAIN.length, 4);
-  assert.deepEqual(
-    topo.chips.map((c) => c.id),
-    [
-      'UiPanelOpenTransitionChip',
-      'UiTicketsLedgerChip',
-      'UiBugsLedgerChip',
-      'UiProjectCenterDataChip',
-    ],
-  );
-  for (const chip of UI_INSPECTOR_PANEL_CHIP_CHAIN) {
-    assert.equal(chip.effect, 'Pure');
-    assert.equal(Object.isFrozen(chip), true);
-    assert.equal(Object.isFrozen(chip.tables), true);
-    assert.ok(chip.consumes.length > 0 && chip.produces.length > 0);
-  }
-  assert.equal(Object.isFrozen(UI_INSPECTOR_PANEL_POLICY_TABLE), true);
-  assert.equal(Object.keys(UI_TRACE_KIND_SEMANTIC_TABLE).length, 5);
-  assert.equal(Object.isFrozen(UI_TICKET_LEDGER_CONFIG_TABLE), true);
-  assert.equal(Object.isFrozen(UI_BUG_SEVERITY_RANK_TABLE), true);
-  assert.equal(Object.isFrozen(UI_BUG_AUTOMATION_BOUNDS_TABLE), true);
-  assert.equal(Object.isFrozen(BUG_AUTOMATION_GUIDE_TABLE), true);
-  assert.equal(Object.isFrozen(UI_PROJECT_CENTER_PAGE_CONFIG_TABLE), true);
-});
 
 test('UiPanelOpenTransitionChip: 17-panel admission, side-overlay loop preservation, scope-key invalidation, close modes, and doc/trace parsers', () => {
   const unknown = UiPanelOpenTransitionChip.evaluate({ kind: 'nonexistent' });

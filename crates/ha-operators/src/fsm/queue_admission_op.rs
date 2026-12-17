@@ -110,9 +110,9 @@ fn fact_is_true(fact: QueueAdmissionFact, facts: QueueAdmissionFacts) -> bool {
 }
 
 pub fn evaluate_queue_admission(facts: QueueAdmissionFacts) -> QueueAdmissionDecision {
-    ha_types::table_select::ordered(QUEUE_ADMISSION_TABLE, |rule| {
+    appsdk_table_engine::decide(&(QUEUE_ADMISSION_TABLE).iter().collect::<Vec<_>>(), appsdk_table_engine::Mode::Ordered, |__r| { let rule = *__r; {
         rule.state == QueueAdmissionState::Queued && fact_is_true(rule.fact, facts)
-    })
+    } }, |__r| Ok(*__r)).ok().and_then(|__v| __v.into_iter().next())
     .map(|rule| rule.op)
     .expect("queue admission table must end in an unconditional rule")
 }

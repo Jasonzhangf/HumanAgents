@@ -195,12 +195,12 @@ function renderImageLightboxContent(precomputedPlan = null) {
   if (zoomBtn) zoomBtn.textContent = plan.zoomButtonLabel;
 }
 
-const LIGHTBOX_CLICK_TABLE = Object.freeze([
+const LIGHTBOX_CLICK_TABLE = [
   ['[data-lightbox-close]', () => closeImageLightbox()],
   ['[data-lightbox-zoom]', () => { imageLightboxZoomed = !imageLightboxZoomed; renderImageLightboxContent(); }],
   ['[data-lightbox-prev]', () => stepLightbox(-1)],
   ['[data-lightbox-next]', () => stepLightbox(1)],
-]);
+];
 
 function ensureImageLightboxEl() {
   if (imageLightboxEl && document.body.contains(imageLightboxEl)) return imageLightboxEl;

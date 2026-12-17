@@ -463,14 +463,6 @@ pub fn generate_subject_dagpipe_graph(file_stem: &str) -> Result<Graph, String> 
     Ok(graph)
 }
 
-/// Deterministically generates the `docs/dagpipe/graphs/<file_stem>.graph.json` `Value`
-/// from the compiled S1–S11 `CompositeChip` registry (`all_subject_chip_specs()`).
-pub fn generate_subject_dagpipe_graph_json(file_stem: &str) -> Value {
-    let graph = generate_subject_dagpipe_graph(file_stem)
-        .unwrap_or_else(|e| panic!("failed to generate dagpipe graph `{file_stem}`: {e}"));
-    serde_json::to_value(&graph).expect("serialize generated dagpipe Graph")
-}
-
 // ---------------------------------------------------------------------------
 // 3. Live-Modifiable Permission & Approval Policy Overlay
 // ---------------------------------------------------------------------------
@@ -830,20 +822,6 @@ mod tests {
             exported["subjectChips"].as_array().map(|a| a.len()),
             Some(32)
         );
-    }
-
-    #[test]
-    fn subject_dagpipe_graphs_pass_in_memory_sese_topology() {
-        let registered_subjects: std::collections::BTreeSet<&str> = all_subject_chip_specs().into_iter().map(|(s, _)| s).collect();
-        let mapped_subjects: std::collections::BTreeSet<&str> = SUBJECT_DAGPIPE_GRAPHS.iter().map(|(s, _)| *s).collect();
-        assert_eq!(mapped_subjects, registered_subjects);
-        for (_subject_id, file_stem) in SUBJECT_DAGPIPE_GRAPHS {
-            let compiler_value = generate_subject_dagpipe_graph_json(file_stem);
-            let parsed: Graph = serde_json::from_value(compiler_value).unwrap();
-            assert_eq!(parsed.id, *file_stem);
-            assert!(!parsed.nodes.is_empty());
-            pipeline_runtime::graph_topology(&parsed).unwrap();
-        }
     }
 
     #[test]

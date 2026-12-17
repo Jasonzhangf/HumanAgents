@@ -36,49 +36,49 @@ const ROLE_SUFFIX_LABELS = {
 };
 
 // @table:ui object=MemberRole kind=member_role_meta module=ui
-const MEMBER_ROLE_META = Object.freeze({
-  ceo:      Object.freeze({ label: 'CEO 总控',          shortLabel: 'CEO',      tagLabel: 'ceo',      group: 'management', badgeCls: 'pc-role-mgmt',   chipCls: 'role-chip-ceo' }),
-  explicit: Object.freeze({ label: '项目经理 (Explicit)', shortLabel: 'Explicit', tagLabel: 'explicit', group: 'management', badgeCls: 'pc-role-mgmt',   chipCls: 'role-chip-explicit' }),
+const MEMBER_ROLE_META = {
+  ceo:      { label: 'CEO 总控',          shortLabel: 'CEO',      tagLabel: 'ceo',      group: 'management', badgeCls: 'pc-role-mgmt',   chipCls: 'role-chip-ceo' },
+  explicit: { label: '项目经理 (Explicit)', shortLabel: 'Explicit', tagLabel: 'explicit', group: 'management', badgeCls: 'pc-role-mgmt',   chipCls: 'role-chip-explicit' },
   lead:     { label: '执行负责人 (Lead)',  shortLabel: 'Lead',     tagLabel: 'lead',     group: 'management', badgeCls: 'pc-role-leader', chipCls: 'role-chip-lead' },
-  implicit: Object.freeze({ label: '执行负责人 (Leader)', shortLabel: 'Leader',   tagLabel: 'lead',     group: 'management', badgeCls: 'pc-role-leader', chipCls: 'role-chip-lead' }),
-  worker:   Object.freeze({ label: '执行成员 (Worker)',   shortLabel: 'Worker',   tagLabel: 'worker',   group: 'execution',  badgeCls: 'pc-role-exec',   chipCls: 'role-chip-worker' }),
-  reviewer: Object.freeze({ label: '独立审查 (Reviewer)', shortLabel: 'Reviewer', tagLabel: 'reviewer', group: 'execution',  badgeCls: 'pc-role-review', chipCls: 'role-chip-reviewer' }),
-  patrol:   Object.freeze({ label: '巡检成员 (Patrol)',   shortLabel: 'Patrol',   tagLabel: 'patrol',   group: 'execution',  badgeCls: 'pc-role-exec',   chipCls: 'role-chip-patrol' }),
-  auditor:  Object.freeze({ label: '深度审计 (Auditor)',  shortLabel: 'Auditor',  tagLabel: 'auditor',  group: 'execution',  badgeCls: 'pc-role-review', chipCls: 'role-chip-auditor' }),
-  memory:   Object.freeze({ label: '记忆整理 (Memory)',   shortLabel: 'Memory',   tagLabel: 'memory',   group: 'execution',  badgeCls: 'pc-role-exec',   chipCls: 'role-chip-memory' }),
-});
+  implicit: { label: '执行负责人 (Leader)', shortLabel: 'Leader',   tagLabel: 'lead',     group: 'management', badgeCls: 'pc-role-leader', chipCls: 'role-chip-lead' },
+  worker:   { label: '执行成员 (Worker)',   shortLabel: 'Worker',   tagLabel: 'worker',   group: 'execution',  badgeCls: 'pc-role-exec',   chipCls: 'role-chip-worker' },
+  reviewer: { label: '独立审查 (Reviewer)', shortLabel: 'Reviewer', tagLabel: 'reviewer', group: 'execution',  badgeCls: 'pc-role-review', chipCls: 'role-chip-reviewer' },
+  patrol:   { label: '巡检成员 (Patrol)',   shortLabel: 'Patrol',   tagLabel: 'patrol',   group: 'execution',  badgeCls: 'pc-role-exec',   chipCls: 'role-chip-patrol' },
+  auditor:  { label: '深度审计 (Auditor)',  shortLabel: 'Auditor',  tagLabel: 'auditor',  group: 'execution',  badgeCls: 'pc-role-review', chipCls: 'role-chip-auditor' },
+  memory:   { label: '记忆整理 (Memory)',   shortLabel: 'Memory',   tagLabel: 'memory',   group: 'execution',  badgeCls: 'pc-role-exec',   chipCls: 'role-chip-memory' },
+};
 
 // @table:ui object=MemberBusinessStatus kind=member_business_status_meta module=ui
-export const MEMBER_BUSINESS_STATUS_META = Object.freeze({
-  executing:          Object.freeze({ label: '执行中',   badgeCls: 'pc-biz-executing',  healthyWhenReleased: false, isBlocked: false, isDone: false, isError: false }),
-  waiting_dependency: Object.freeze({ label: '等待依赖', badgeCls: 'pc-biz-waiting',    healthyWhenReleased: true,  isBlocked: true,  isDone: false, isError: false }),
-  submitted:          Object.freeze({ label: '已提交',   badgeCls: 'pc-biz-submitted',  healthyWhenReleased: true,  isBlocked: false, isDone: false, isError: false }),
-  pending_review:     Object.freeze({ label: '待审查',   badgeCls: 'pc-biz-review',     healthyWhenReleased: true,  isBlocked: false, isDone: false, isError: false }),
-  completed:          Object.freeze({ label: '已完成',   badgeCls: 'pc-biz-completed',  healthyWhenReleased: true,  isBlocked: false, isDone: true,  isError: false }),
-  idle:               Object.freeze({ label: '空闲',     badgeCls: 'pc-biz-idle',       healthyWhenReleased: true,  isBlocked: false, isDone: false, isError: false }),
-  failed:             Object.freeze({ label: '异常',     badgeCls: 'pc-biz-failed',     healthyWhenReleased: false, isBlocked: true,  isDone: false, isError: true  }),
-});
+export const MEMBER_BUSINESS_STATUS_META = {
+  executing:          { label: '执行中',   badgeCls: 'pc-biz-executing',  healthyWhenReleased: false, isBlocked: false, isDone: false, isError: false },
+  waiting_dependency: { label: '等待依赖', badgeCls: 'pc-biz-waiting',    healthyWhenReleased: true,  isBlocked: true,  isDone: false, isError: false },
+  submitted:          { label: '已提交',   badgeCls: 'pc-biz-submitted',  healthyWhenReleased: true,  isBlocked: false, isDone: false, isError: false },
+  pending_review:     { label: '待审查',   badgeCls: 'pc-biz-review',     healthyWhenReleased: true,  isBlocked: false, isDone: false, isError: false },
+  completed:          { label: '已完成',   badgeCls: 'pc-biz-completed',  healthyWhenReleased: true,  isBlocked: false, isDone: true,  isError: false },
+  idle:               { label: '空闲',     badgeCls: 'pc-biz-idle',       healthyWhenReleased: true,  isBlocked: false, isDone: false, isError: false },
+  failed:             { label: '异常',     badgeCls: 'pc-biz-failed',     healthyWhenReleased: false, isBlocked: true,  isDone: false, isError: true  },
+};
 
 // @table:ui object=MemberRuntimeStatus kind=member_runtime_status_meta module=ui
-export const MEMBER_RUNTIME_STATUS_META = Object.freeze({
-  running:     Object.freeze({ label: '运行中', badgeCls: 'pc-rt-running',     isAlive: true,  isOnDemandRest: false, isOffline: false }),
-  not_started: Object.freeze({ label: '未启动', badgeCls: 'pc-rt-not-started', isAlive: false, isOnDemandRest: true,  isOffline: false }),
-  released:    Object.freeze({ label: '已释放', badgeCls: 'pc-rt-released',    isAlive: false, isOnDemandRest: true,  isOffline: false }),
-  offline:     Object.freeze({ label: '失联',   badgeCls: 'pc-rt-offline',     isAlive: false, isOnDemandRest: false, isOffline: true  }),
-});
+export const MEMBER_RUNTIME_STATUS_META = {
+  running:     { label: '运行中', badgeCls: 'pc-rt-running',     isAlive: true,  isOnDemandRest: false, isOffline: false },
+  not_started: { label: '未启动', badgeCls: 'pc-rt-not-started', isAlive: false, isOnDemandRest: true,  isOffline: false },
+  released:    { label: '已释放', badgeCls: 'pc-rt-released',    isAlive: false, isOnDemandRest: true,  isOffline: false },
+  offline:     { label: '失联',   badgeCls: 'pc-rt-offline',     isAlive: false, isOnDemandRest: false, isOffline: true  },
+};
 
 // @table:ui object=DeliveryOutcome kind=delivery_outcome_meta module=ui
-const DELIVERY_OUTCOME_META = Object.freeze({
-  verified_delivered:      Object.freeze({ label: '已验收交付', badgeCls: 'pc-deliv-verified' }),
-  executed_pending_review: Object.freeze({ label: '已执行待审查', badgeCls: 'pc-deliv-review' }),
-  plan_proposed:           Object.freeze({ label: '已提交方案', badgeCls: 'pc-deliv-info' }),
-  investigated_only:       Object.freeze({ label: '已完成调研', badgeCls: 'pc-deliv-info' }),
-  handed_off:              Object.freeze({ label: '已移交',     badgeCls: 'pc-deliv-info' }),
-  rejected:                Object.freeze({ label: '审查打回',   badgeCls: 'pc-deliv-rejected' }),
-});
+const DELIVERY_OUTCOME_META = {
+  verified_delivered:      { label: '已验收交付', badgeCls: 'pc-deliv-verified' },
+  executed_pending_review: { label: '已执行待审查', badgeCls: 'pc-deliv-review' },
+  plan_proposed:           { label: '已提交方案', badgeCls: 'pc-deliv-info' },
+  investigated_only:       { label: '已完成调研', badgeCls: 'pc-deliv-info' },
+  handed_off:              { label: '已移交',     badgeCls: 'pc-deliv-info' },
+  rejected:                { label: '审查打回',   badgeCls: 'pc-deliv-rejected' },
+};
 
 // @table:ui object=ActivityKind kind=activity_kind_label_meta module=ui
-const ACTIVITY_KIND_LABEL_META = Object.freeze({
+const ACTIVITY_KIND_LABEL_META = {
   'task.created':     '创建任务',
   'task.queued':      '进入执行队列',
   'task.started':     '开始执行',
@@ -94,7 +94,7 @@ const ACTIVITY_KIND_LABEL_META = Object.freeze({
   'task.stopped':     '任务已停止',
   'review.report':    '提交审查报告',
   'peer.handoff':     '成员直接交接',
-});
+};
 
 export function formatRoleLabel(role, short = false) {
   const key = String(role || '').trim().toLowerCase();

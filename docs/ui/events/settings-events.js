@@ -16,10 +16,10 @@ import {
 const openSettingsModal = async (...args) => (await import('../components/settings-modal.js')).openSettingsModal(...args);
 const renderMemoryApprovalsView = async (...args) => (await import('../views/memory-approvals.js')).renderMemoryApprovalsView(...args);
 
-const RECONCILE_PENDING_LABELS = Object.freeze({
+const RECONCILE_PENDING_LABELS = {
   fix_code: '正在报 Bug...',
   update_memory: '派发修订中...',
-});
+};
 
 function readAutoRejectFlag() {
   try {

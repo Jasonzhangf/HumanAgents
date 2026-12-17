@@ -6,7 +6,6 @@
 use super::EnabledOp;
 use ha_types::{TaskStage, TaskStatus};
 use serde::{Deserialize, Serialize};
-use ha_types::table_select::matching;
 
 pub const ZOMBIE_COORD_MAX_WAKES: u32 = 2;
 pub const ANOMALY_WAVE_FRESHNESS_SECS: i64 = 86_400;
@@ -129,7 +128,7 @@ pub fn classify_stall_watchdog_state(
 }
 
 pub fn enabled_stall_watchdog_ops(state: StallWatchdogState) -> Vec<EnabledOp<StallWatchdogOp>> {
-    matching(STALL_WATCHDOG_TABLE, |_| true)
+    appsdk_table_engine::decide(&(STALL_WATCHDOG_TABLE).iter().collect::<Vec<_>>(), appsdk_table_engine::Mode::All, |__r| { let _ = *__r; true }, |__r| Ok(*__r)).unwrap_or_default().into_iter()
         .map(|rule| {
             if rule.state == state {
                 EnabledOp::allow(rule.op)
@@ -446,9 +445,9 @@ pub fn enabled_zombie_coord_ops(state: ZombieCoordState) -> Vec<EnabledOp<Zombie
     ALL_ZOMBIE_COORD_OPS
         .iter()
         .map(|&op| {
-            if matching(ZOMBIE_COORD_TABLE, |rule| {
+            if appsdk_table_engine::decide(&(ZOMBIE_COORD_TABLE).iter().collect::<Vec<_>>(), appsdk_table_engine::Mode::All, |__r| { let rule = *__r; {
                 rule.state == state && rule.op == op
-            })
+            } }, |__r| Ok(*__r)).unwrap_or_default().into_iter()
             .next()
             .is_some()
             {

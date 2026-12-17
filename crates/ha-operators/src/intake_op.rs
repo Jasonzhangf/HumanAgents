@@ -87,9 +87,9 @@ fn valid_field(text: &str) -> bool {
         && !LEGACY_MARKERS.iter().any(|pattern| lower.contains(pattern))
         && !lower.match_indices('(').any(|(index, _)| {
             let prefix = &lower[..index];
-            ha_types::table_select::ordered(ha_config::OPERATION_CONTRACT_TABLE, |op| {
+            appsdk_table_engine::decide(&(ha_config::OPERATION_CONTRACT_TABLE).iter().collect::<Vec<_>>(), appsdk_table_engine::Mode::Ordered, |__r| { let op = *__r; {
                 prefix.ends_with(op.name) || op.aliases.iter().any(|alias| prefix.ends_with(alias))
-            })
+            } }, |__r| Ok(*__r)).ok().and_then(|__v| __v.into_iter().next())
             .is_some()
         })
 }
@@ -758,9 +758,9 @@ pub fn parse_session_slash_command(input: &str) -> Option<ParsedSessionSlashComm
         return None;
     }
     let token_lower = token.to_ascii_lowercase();
-    let rule = ha_types::table_select::select(SESSION_SLASH_COMMAND_TABLE, |r| {
+    let rule = appsdk_table_engine::find_rule(SESSION_SLASH_COMMAND_TABLE, |r| {
         r.literal == token_lower
-    })?;
+    }).expect("unique table rule")?;
     let args = trimmed[split_idx..].trim().to_string();
     Some(ParsedSessionSlashCommand {
         kind: rule.kind,

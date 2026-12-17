@@ -1,5 +1,5 @@
 use super::*;
-use ha_types::{CompressedCheckpoint, FileChangeRecord, ModelEndpointConfig};
+use ha_types::{CompressedCheckpoint, FileChangeRecord};
 use ha_operators::subjects::s10_provider_routing::fallback_provider_meta_for_protocol;
 
 impl KernelRuntime {
@@ -128,57 +128,6 @@ impl KernelRuntime {
         let view = self.get_provider_pool_config();
         self.broadcast_update("providers.updated", view.clone());
         Ok(view)
-    }
-
-    /// Resolves the next untried backup endpoint for a task's role via `S10_PROVIDER_FAILOVER`.
-    pub async fn resolve_next_fallback_endpoint_with_meta_for_task(
-        &self,
-        snap: &TaskSnapshot,
-        tried_providers: &mut std::collections::HashSet<String>,
-    ) -> Result<Option<(ModelEndpointConfig, String, String)>, String> {
-        crate::subjects::s10_provider_routing::resolve_next_fallback_via_chip(
-            self,
-            snap,
-            tried_providers,
-        )
-        .await
-    }
-
-    /// Resolves the live provider endpoint for Two-Tier Intake (`ceo` / `explicit`) via
-    /// `S10_PROVIDER_SELECT`, ensuring intake never falls back to stale `127.0.0.1:4444`
-    /// or unauthenticated `codex-oauth`.
-    pub async fn resolve_live_intake_endpoint_with_meta(
-        &self,
-        agent_key: &str,
-    ) -> Result<(ModelEndpointConfig, String, String), String> {
-        crate::subjects::s10_provider_routing::resolve_live_intake_endpoint_via_chip(
-            self, agent_key,
-        )
-        .await
-    }
-
-    /// Resolves the next healthy fallback endpoint for Two-Tier Intake via `S10_PROVIDER_FAILOVER`,
-    /// skipping any provider already in `exclude_providers`.
-    pub async fn resolve_next_healthy_intake_fallback_endpoint(
-        &self,
-        agent_key: &str,
-        exclude_providers: &[String],
-    ) -> Result<Option<(ModelEndpointConfig, String, String)>, String> {
-        crate::subjects::s10_provider_routing::resolve_next_healthy_intake_fallback_via_chip(
-            self,
-            agent_key,
-            exclude_providers,
-        )
-        .await
-    }
-
-    /// Single authoritative live endpoint resolver returning `(ModelEndpointConfig, provider_id, redacted_key_id)`
-    /// via `S10_PROVIDER_SELECT`.
-    pub async fn resolve_live_endpoint_with_meta_for_task(
-        &self,
-        snap: &TaskSnapshot,
-    ) -> Result<(ModelEndpointConfig, String, String), String> {
-        crate::subjects::s10_provider_routing::resolve_live_task_endpoint_via_chip(self, snap).await
     }
 
     /// Unified closed-loop terminal failure escalation operator.
@@ -571,16 +520,14 @@ mod provider_router_table_tests {
             );
         }
 
-        let (intake_ep, intake_pid, _) = rt
-            .resolve_live_intake_endpoint_with_meta("global:ceo")
+        let (intake_ep, intake_pid, _) = crate::subjects::s10_provider_routing::resolve_live_intake_endpoint_via_chip(&rt, "global:ceo")
             .await
             .expect("intake endpoint");
         assert_eq!(intake_pid, "rcc-responses");
         assert_eq!(intake_ep.protocol, ProviderProtocol::Responses);
         assert_eq!(intake_ep.model, "gpt-5.4");
 
-        let (fb_ep, fb_pid, _) = rt
-            .resolve_next_healthy_intake_fallback_endpoint("global:ceo", &["rcc-responses".into()])
+        let (fb_ep, fb_pid, _) = crate::subjects::s10_provider_routing::resolve_next_healthy_intake_fallback_via_chip(&rt, "global:ceo", &["rcc-responses".into()])
             .await
             .expect("intake fallback")
             .expect("some intake fallback");
@@ -601,8 +548,7 @@ mod provider_router_table_tests {
         }))
         .unwrap();
         let mut tried = std::collections::HashSet::from(["rcc-responses".to_string()]);
-        let (task_fb_ep, task_fb_pid, _) = rt
-            .resolve_next_fallback_endpoint_with_meta_for_task(&snap, &mut tried)
+        let (task_fb_ep, task_fb_pid, _) = crate::subjects::s10_provider_routing::resolve_next_fallback_via_chip(&rt, &snap, &mut tried)
             .await
             .expect("task fallback")
             .expect("some task fallback");
@@ -610,7 +556,7 @@ mod provider_router_table_tests {
         assert_eq!(task_fb_ep.protocol, ProviderProtocol::Anthropic);
 
         snap.provider_id = Some("rcc-anthropic".into());
-        let (task_ep, _, _) = rt.resolve_live_endpoint_with_meta_for_task(&snap).await.unwrap();
+        let (task_ep, _, _) = crate::subjects::s10_provider_routing::resolve_live_task_endpoint_via_chip(&rt, &snap).await.unwrap();
         assert_eq!(task_ep.protocol, ProviderProtocol::Anthropic);
         assert_eq!(task_ep.model, "claude-sonnet-4");
 

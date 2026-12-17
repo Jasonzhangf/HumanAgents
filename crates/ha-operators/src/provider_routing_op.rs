@@ -57,7 +57,7 @@ pub fn role_routing_key_for_task_with_subagent(
     include_subagent: bool,
 ) -> &'static str {
     if let Some(dp) = snap.dispatch_purpose.as_ref() {
-        if let Some(rk) = ha_types::table_select::select(DISPATCH_PURPOSE_ROUTING_TABLE, |r| r.purpose_kind == dp.kind)
+        if let Some(rk) = appsdk_table_engine::find_rule(DISPATCH_PURPOSE_ROUTING_TABLE, |r| r.purpose_kind == dp.kind).expect("unique table rule")
             .and_then(|r| r.role_routing_key)
         {
             return rk;

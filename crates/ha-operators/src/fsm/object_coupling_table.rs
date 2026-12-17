@@ -12,7 +12,6 @@
 use super::approval_policy_op::{
     lookup_approval_policy, lookup_role_policy, ApprovalRouteTarget, ApprovalTrigger,
 };
-use ha_types::table_select::{ordered, select};
 use ha_types::ConsoleAgentRole;
 #[cfg(test)]
 use pipeline_runtime::ontology::Ownership;
@@ -89,7 +88,7 @@ pub fn evaluate_comm_send_route(
     auto_fix: bool,
 ) -> &'static CommSendRouteRule {
     let target_policy = lookup_role_policy(target_role, None, false);
-    ordered(COMM_SEND_ROUTE_TABLE, |r| {
+    appsdk_table_engine::decide(&(COMM_SEND_ROUTE_TABLE).iter().collect::<Vec<_>>(), appsdk_table_engine::Mode::Ordered, |__r| { let r = *__r; {
             r.is_cross_project
                 .map_or(true, |v| v == is_cross_project)
                 && r.target_external_inbound_allowed
@@ -97,7 +96,7 @@ pub fn evaluate_comm_send_route(
                 && r.target_is_control_plane
                     .map_or(true, |v| v == target_policy.is_control_plane_slot)
                 && r.auto_fix.map_or(true, |v| v == auto_fix)
-        })
+        } }, |__r| Ok(*__r)).ok().and_then(|__v| __v.into_iter().next())
         .expect("COMM_SEND_ROUTE_TABLE has fallback rule")
 }
 
@@ -295,14 +294,14 @@ pub const TURN_END_CONSERVATION_TABLE: &[TurnEndConservationRule] = &[
 pub fn evaluate_turn_end_conservation_table(
     facts: TurnEndConservationFacts,
 ) -> Result<(), String> {
-    let Some(rule) = ordered(TURN_END_CONSERVATION_TABLE, |r| {
+    let Some(rule) = appsdk_table_engine::decide(&(TURN_END_CONSERVATION_TABLE).iter().collect::<Vec<_>>(), appsdk_table_engine::Mode::Ordered, |__r| { let r = *__r; {
         matches_opt(r.should_rollback, facts.should_rollback)
             && matches_opt(r.is_design_agent, facts.is_design_agent)
             && matches_opt(r.is_closed, facts.is_closed)
             && matches_opt(r.has_parent_or_subagent, facts.has_parent_or_subagent)
             && matches_opt(r.has_agent_creator, facts.has_agent_creator)
             && matches_opt(r.has_inflight_delegations, facts.has_inflight_delegations)
-    }) else {
+    } }, |__r| Ok(*__r)).ok().and_then(|__v| __v.into_iter().next()) else {
         return Err(format!(
             "[CrossObjectTable Fail-Closed] 未覆盖的 turn.end 守恒组合：{facts:?}"
         ));
@@ -380,7 +379,7 @@ pub const TASK_CLOSE_TICKET_CONSERVATION_TABLE: &[TaskCloseTicketConservationRul
 pub fn evaluate_task_close_ticket_conservation_table(
     facts: TaskCloseTicketConservationFacts<'_>,
 ) -> Result<(), String> {
-    let Some(rule) = ordered(TASK_CLOSE_TICKET_CONSERVATION_TABLE, |r| {
+    let Some(rule) = appsdk_table_engine::decide(&(TASK_CLOSE_TICKET_CONSERVATION_TABLE).iter().collect::<Vec<_>>(), appsdk_table_engine::Mode::Ordered, |__r| { let r = *__r; {
         matches_opt(r.outcome_is_succeeded, facts.outcome_is_succeeded)
             && matches_opt(
                 r.is_self_shared_main_session,
@@ -390,7 +389,7 @@ pub fn evaluate_task_close_ticket_conservation_table(
                 r.has_unsettled_unlinked_inbound_ticket,
                 facts.has_unsettled_unlinked_inbound_ticket,
             )
-    }) else {
+    } }, |__r| Ok(*__r)).ok().and_then(|__v| __v.into_iter().next()) else {
         return Err(format!(
             "[CrossObjectTable Fail-Closed] 未覆盖的 task.close 工单守恒组合：{facts:?}"
         ));
@@ -431,7 +430,7 @@ impl TurnEndEffect {
             (|_, _, _, shared| shared, TurnEndEffect::Idle),
             (|_, _, _, _| true, TurnEndEffect::Return),
         ];
-        ordered(EFFECTS, |(guard, _)| guard(rollback, inflight, self_closes, shared))
+        appsdk_table_engine::decide(&(EFFECTS).iter().collect::<Vec<_>>(), appsdk_table_engine::Mode::Ordered, |__r| { let (guard, _) = *__r; guard(rollback, inflight, self_closes, shared) }, |__r| Ok(*__r)).ok().and_then(|__v| __v.into_iter().next())
             .expect("complete turn-end policy").1
     }
 }
@@ -489,7 +488,7 @@ pub fn output_disposition(
         (|_, _, inflight| inflight, FinishDelegated),
         (|_, _, _| true, CheckAuthority),
     ];
-    ordered(DISPOSITION, |(guard, _)| guard(snap, changed, inflight)).expect("complete output disposition").1
+    appsdk_table_engine::decide(&(DISPOSITION).iter().collect::<Vec<_>>(), appsdk_table_engine::Mode::Ordered, |__r| { let (guard, _) = *__r; guard(snap, changed, inflight) }, |__r| Ok(*__r)).ok().and_then(|__v| __v.into_iter().next()).expect("complete output disposition").1
 }
 
 impl OutputFacts {
@@ -544,7 +543,7 @@ impl OutputFacts {
             display: self.shared && policy.can_emit_user_chat,
             self_closes: policy.self_closes_on_turn_end,
         };
-        ordered(EFFECTS, |(guard, _)| guard(&facts)).expect("complete model output policy").1
+        appsdk_table_engine::decide(&(EFFECTS).iter().collect::<Vec<_>>(), appsdk_table_engine::Mode::Ordered, |__r| { let (guard, _) = *__r; guard(&facts) }, |__r| Ok(*__r)).ok().and_then(|__v| __v.into_iter().next()).expect("complete model output policy").1
     }
 }
 
@@ -567,7 +566,7 @@ pub fn evaluate_backend_auto_close_table(facts: BackendAutoCloseFacts) -> CrossO
         (|_, granted| granted, Allow),
         (|_, _| true, ReturnToCreator),
     ];
-    ordered(CLOSE, |(guard, _)| guard(facts, can_self_close)).expect("complete backend close policy").1
+    appsdk_table_engine::decide(&(CLOSE).iter().collect::<Vec<_>>(), appsdk_table_engine::Mode::Ordered, |__r| { let (guard, _) = *__r; guard(facts, can_self_close) }, |__r| Ok(*__r)).ok().and_then(|__v| __v.into_iter().next()).expect("complete backend close policy").1
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
@@ -598,7 +597,7 @@ pub const COMM_SEND_PARENT_POLICY_TABLE: &[CommSendParentPolicy] = &[
 ];
 
 pub fn evaluate_comm_send_parent_policy(sender_role: ConsoleAgentRole) -> CommSendParentPolicy {
-    *select(COMM_SEND_PARENT_POLICY_TABLE, |r| r.role == sender_role)
+    *appsdk_table_engine::find_rule(COMM_SEND_PARENT_POLICY_TABLE, |r| r.role == sender_role).expect("unique table rule")
         .expect("one parent policy per role")
 }
 
@@ -635,7 +634,7 @@ pub fn evaluate_review_wakeup_route(
     target_owner: &str,
 ) -> ReviewWakeupRouteAction {
     let holder_matches_owner = task_runtime_holder.trim() == target_owner.trim();
-    select(REVIEW_WAKEUP_ROUTING_TABLE, |r| r.holder_matches_owner == holder_matches_owner)
+    appsdk_table_engine::find_rule(REVIEW_WAKEUP_ROUTING_TABLE, |r| r.holder_matches_owner == holder_matches_owner).expect("unique table rule")
         .expect("complete review wakeup routes").action
 }
 
@@ -661,7 +660,7 @@ impl TaskOutcomeStatusBucket {
             (Some(S::Blocked), None, TaskOutcomeStatusBucket::Blocked),
             (None, Some(false), TaskOutcomeStatusBucket::Live),
         ];
-        ordered(BUCKETS, |r| r.0.is_none_or(|s| s == status) && matches_opt(r.1, is_closed))
+        appsdk_table_engine::decide(&(BUCKETS).iter().collect::<Vec<_>>(), appsdk_table_engine::Mode::Ordered, |__r| { let r = *__r; r.0.is_none_or(|s| s == status) && matches_opt(r.1, is_closed) }, |__r| Ok(*__r)).ok().and_then(|__v| __v.into_iter().next())
             .expect("complete outcome buckets").2
     }
 }
@@ -814,7 +813,7 @@ pub const TASK_OUTCOME_NOTIFICATION_TABLE: &[TaskOutcomeNotifyRule] = &[
 pub fn evaluate_task_outcome_notification_table(
     facts: TaskOutcomeNotifyFacts,
 ) -> TaskOutcomeNotifyAction {
-    ordered(TASK_OUTCOME_NOTIFICATION_TABLE, |r| {
+    appsdk_table_engine::decide(&(TASK_OUTCOME_NOTIFICATION_TABLE).iter().collect::<Vec<_>>(), appsdk_table_engine::Mode::Ordered, |__r| { let r = *__r; {
             matches_opt(r.is_user_facing_role, facts.is_user_facing_role)
                 && matches_opt(r.is_delegated_child, facts.is_delegated_child)
                 && matches_opt(r.is_background_internal, facts.is_background_internal)
@@ -823,7 +822,7 @@ pub fn evaluate_task_outcome_notification_table(
                 && matches_opt(r.requires_manager_acceptance, facts.requires_manager_acceptance)
                 && matches_opt(r.is_reviewer, facts.is_reviewer)
                 && matches_opt(r.has_automatic_successor, facts.has_automatic_successor)
-        })
+        } }, |__r| Ok(*__r)).ok().and_then(|__v| __v.into_iter().next())
         .map(|r| r.action)
         .unwrap_or(TaskOutcomeNotifyAction::None)
 }
@@ -886,8 +885,8 @@ pub fn evaluate_memory_curation_trigger(
 ) -> MemoryCurationVerdict {
     let fields = [facts.outcome_is_succeeded, facts.stage_is_closed, facts.is_top_level_user_task,
         facts.has_substantive_delivery, facts.skips_memory_curation];
-    ordered(MEMORY_CURATION_TRIGGER_TABLE, |r| r.guard.into_iter().zip(fields)
-        .all(|(required, actual)| matches_opt(required, actual))).expect("memory trigger").verdict
+    appsdk_table_engine::decide(&(MEMORY_CURATION_TRIGGER_TABLE).iter().collect::<Vec<_>>(), appsdk_table_engine::Mode::Ordered, |__r| { let r = *__r; r.guard.into_iter().zip(fields)
+        .all(|(required, actual)| matches_opt(required, actual)) }, |__r| Ok(*__r)).ok().and_then(|__v| __v.into_iter().next()).expect("memory trigger").verdict
 }
 
 // ---------------------------------------------------------------------------
@@ -934,10 +933,10 @@ pub fn resolve_explicit_queue_priority_bonus(
     is_control_plane: bool,
     is_direct_user_input: bool,
 ) -> usize {
-    ordered(EXPLICIT_PRIORITY_TABLE, |r| {
+    appsdk_table_engine::decide(&(EXPLICIT_PRIORITY_TABLE).iter().collect::<Vec<_>>(), appsdk_table_engine::Mode::Ordered, |__r| { let r = *__r; {
             r.is_control_plane == is_control_plane
                 && (!is_control_plane || r.is_direct_user_input == is_direct_user_input)
-        })
+        } }, |__r| Ok(*__r)).ok().and_then(|__v| __v.into_iter().next())
         .expect("one queue priority per input class").priority_bonus
 }
 
@@ -1005,11 +1004,11 @@ pub const BUG_TICKET_CONSERVATION_TABLE: &[BugTicketConservationRule] = &[
 pub fn evaluate_bug_ticket_conservation(
     facts: BugTicketConservationFacts,
 ) -> Result<(), String> {
-    let rule = select(BUG_TICKET_CONSERVATION_TABLE, |r| {
+    let rule = appsdk_table_engine::find_rule(BUG_TICKET_CONSERVATION_TABLE, |r| {
         r.has_unresolved_linked_bug == facts.has_unresolved_linked_bug
             && matches_opt(r.resolves_bug_with_delivery, facts.resolves_bug_with_delivery)
             && matches_opt(r.has_other_active_ticket_for_bug, facts.has_other_active_ticket_for_bug)
-    }).ok_or_else(|| format!("Bug/Ticket conservation requires a unique rule: {facts:?}"))?;
+    }).expect("unique table rule").ok_or_else(|| format!("Bug/Ticket conservation requires a unique rule: {facts:?}"))?;
     match rule.verdict {
         CrossObjectVerdict::Allow => Ok(()),
         _ => Err(super::error_catalog::format_agent_error(
@@ -1073,7 +1072,7 @@ pub const SESSION_CHAT_VISIBILITY_TABLE: &[SessionChatVisibilityRule] = &[
 ];
 
 pub fn evaluate_session_chat_visibility(source: SessionChatSource) -> CrossObjectVerdict {
-    select(SESSION_CHAT_VISIBILITY_TABLE, |r| r.source == source)
+    appsdk_table_engine::find_rule(SESSION_CHAT_VISIBILITY_TABLE, |r| r.source == source).expect("unique table rule")
         .map(|r| r.verdict)
         .unwrap_or(CrossObjectVerdict::Deny)
 }
@@ -1091,7 +1090,7 @@ pub fn classify_task_conclusion_chat_source(
             || !matches!(role, ConsoleAgentRole::Explicit | ConsoleAgentRole::Ceo), InternalTicketOrSubtaskConclusion),
         (|_, _, _, _| true, ExplicitUserFacingConclusion),
     ];
-    ordered(SOURCES, |(guard, _)| guard(role, has_subagent_role, has_live_parent, is_internal_ticket_task))
+    appsdk_table_engine::decide(&(SOURCES).iter().collect::<Vec<_>>(), appsdk_table_engine::Mode::Ordered, |__r| { let (guard, _) = *__r; guard(role, has_subagent_role, has_live_parent, is_internal_ticket_task) }, |__r| Ok(*__r)).ok().and_then(|__v| __v.into_iter().next())
         .expect("complete chat sources").1
 }
 
@@ -1855,12 +1854,12 @@ pub fn evaluate_ticket_parent_inheritance(
         facts.parent_same_target_project,
         !facts.is_cross_project,
     ];
-    ordered(TICKET_PARENT_INHERITANCE_TABLE, |r| {
+    appsdk_table_engine::decide(&(TICKET_PARENT_INHERITANCE_TABLE).iter().collect::<Vec<_>>(), appsdk_table_engine::Mode::Ordered, |__r| { let r = *__r; {
         r.guard
             .into_iter()
             .zip(fields)
             .all(|(required, actual)| matches_opt(required, actual))
-    })
+    } }, |__r| Ok(*__r)).ok().and_then(|__v| __v.into_iter().next())
     .expect("parent inheritance")
     .action
 }
@@ -1921,8 +1920,8 @@ pub const TASK_TICKET_REUSE_TABLE: &[TaskTicketReuseRule] = &[
 pub fn evaluate_task_ticket_reuse(facts: TaskTicketReuseFacts) -> TaskTicketReuseAction {
     let fields = [facts.candidate_is_closed && !facts.authorized_restart,
         facts.kind_mismatch || facts.parent_mismatch];
-    ordered(TASK_TICKET_REUSE_TABLE, |r| r.guard.into_iter().zip(fields)
-        .all(|(required, actual)| matches_opt(required, actual))).expect("ticket reuse").action
+    appsdk_table_engine::decide(&(TASK_TICKET_REUSE_TABLE).iter().collect::<Vec<_>>(), appsdk_table_engine::Mode::Ordered, |__r| { let r = *__r; r.guard.into_iter().zip(fields)
+        .all(|(required, actual)| matches_opt(required, actual)) }, |__r| Ok(*__r)).ok().and_then(|__v| __v.into_iter().next()).expect("ticket reuse").action
 }
 
 // ---------------------------------------------------------------------------
@@ -1993,7 +1992,7 @@ pub const CONTROL_PLANE_PREEMPTION_TABLE: &[ControlPlanePreemptionRule] = &[
 pub fn evaluate_control_plane_preemption(
     facts: ControlPlanePreemptionFacts,
 ) -> ControlPlanePreemptionAction {
-    ordered(CONTROL_PLANE_PREEMPTION_TABLE, |r| {
+    appsdk_table_engine::decide(&(CONTROL_PLANE_PREEMPTION_TABLE).iter().collect::<Vec<_>>(), appsdk_table_engine::Mode::Ordered, |__r| { let r = *__r; {
             matches_opt(r.is_control_plane, facts.is_control_plane)
                 && matches_opt(r.incoming_is_human_origin, facts.incoming_is_human_origin)
                 && matches_opt(r.has_active_human_turn, facts.has_active_human_turn)
@@ -2001,7 +2000,7 @@ pub fn evaluate_control_plane_preemption(
                     r.has_active_background_turn,
                     facts.has_active_background_turn,
                 )
-        })
+        } }, |__r| Ok(*__r)).ok().and_then(|__v| __v.into_iter().next())
         .expect("complete control-plane preemption policy").action
 }
 
@@ -2068,11 +2067,11 @@ pub const USER_FACING_TASK_CLOSE_DELIVERY_TABLE: &[UserFacingTaskCloseDeliveryRu
 pub fn evaluate_user_facing_task_close_delivery(
     facts: UserFacingTaskCloseDeliveryFacts,
 ) -> UserFacingTaskCloseDeliveryVerdict {
-    select(USER_FACING_TASK_CLOSE_DELIVERY_TABLE, |r| {
+    appsdk_table_engine::find_rule(USER_FACING_TASK_CLOSE_DELIVERY_TABLE, |r| {
         matches_opt(r.is_user_facing_top_level, facts.is_user_facing_top_level)
             && matches_opt(r.outcome_is_succeeded, facts.outcome_is_succeeded)
             && matches_opt(r.has_user_reply, facts.has_user_reply)
-    })
+    }).expect("unique table rule")
     .expect("USER_FACING_TASK_CLOSE_DELIVERY_TABLE is complete and disjoint")
     .verdict
 }
@@ -2135,11 +2134,11 @@ pub fn evaluate_notification_wakeup_coalesce(
     let window_active = window_ms > 0;
     let within_window = window_active
         && elapsed_since_last_wake_ms.is_some_and(|elapsed| elapsed < window_ms);
-    let rule = select(NOTIFICATION_COALESCE_TABLE, |r| {
+    let rule = appsdk_table_engine::find_rule(NOTIFICATION_COALESCE_TABLE, |r| {
         matches_opt(r.coalesce_enabled, coalesce_enabled)
             && matches_opt(r.window_active, window_active)
             && matches_opt(r.within_window, within_window)
-    })
+    }).expect("unique table rule")
     .expect("NOTIFICATION_COALESCE_TABLE is complete and disjoint");
     match rule.verdict {
         NotificationCoalesceVerdict::WakeNow => NotificationWakeDecision::WakeNow,

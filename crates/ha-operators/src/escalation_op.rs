@@ -2,7 +2,6 @@ use ha_types::{
     default_explicit_agent_for_project, is_ceo_agent, is_global_project, project_id_from_agent_key,
     sibling_agent_key, ApprovalKind, ConsoleAgentRole, DEFAULT_CEO_AGENT_KEY,
 };
-use ha_types::table_select::{ordered, select};
 use serde_json::Value;
 use std::collections::{BTreeMap, HashSet};
 
@@ -131,9 +130,9 @@ pub fn format_approval_notice(
     reason: &str,
     opts_suffix: &str,
 ) -> String {
-    let row = select(&APPROVAL_NOTICE_TEMPLATE_TABLE, |r| {
+    let row = appsdk_table_engine::find_rule(&APPROVAL_NOTICE_TEMPLATE_TABLE, |r| {
         r.requires_human == requires_human && &r.kind == kind
-    })
+    }).expect("unique table rule")
         .expect("APPROVAL_NOTICE_TEMPLATE_TABLE must cover all (requires_human, ApprovalKind) pairs");
     format!(
         "{} {requester_label} → {approver_label}：任务「{task_title}」({task_id}) {}：{reason}{opts_suffix}",
@@ -244,7 +243,7 @@ pub fn normalize_manager_approver(candidate: &str, project_id: Option<&str>) -> 
         has_non_global_fallback_project: fallback_pid.is_some(),
     };
     let m = |opt: Option<bool>, actual: bool| opt.map_or(true, |v| v == actual);
-    let action = ordered(&MANAGER_APPROVER_NORMALIZATION_TABLE, |r| {
+    let action = appsdk_table_engine::decide(&(&MANAGER_APPROVER_NORMALIZATION_TABLE).iter().collect::<Vec<_>>(), appsdk_table_engine::Mode::Ordered, |__r| { let r = *__r; {
         m(r.is_human_literal, facts.is_human_literal)
             && m(
                 r.is_scoped_non_framework_agent,
@@ -262,7 +261,7 @@ pub fn normalize_manager_approver(candidate: &str, project_id: Option<&str>) -> 
                 r.has_non_global_fallback_project,
                 facts.has_non_global_fallback_project,
             )
-    })
+    } }, |__r| Ok(*__r)).ok().and_then(|__v| __v.into_iter().next())
         .map(|r| r.action)
         .expect("MANAGER_APPROVER_NORMALIZATION_TABLE must cover every candidate");
 
@@ -545,7 +544,7 @@ pub fn resolve_lineage_return_target(
         LineageReturnTierKind::SameProjectExplicitAgent => proj_explicit.as_deref(),
         LineageReturnTierKind::GlobalCeoFallback => None,
     };
-    let row = ordered(&LINEAGE_RETURN_TARGET_TABLE, |row| {
+    let row = appsdk_table_engine::decide(&(&LINEAGE_RETURN_TARGET_TABLE).iter().collect::<Vec<_>>(), appsdk_table_engine::Mode::Ordered, |__r| { let row = *__r; {
         if row.tier == LineageReturnTierKind::GlobalCeoFallback {
             return true;
         }
@@ -562,7 +561,7 @@ pub fn resolve_lineage_return_target(
                         ConsoleAgentRole::from_agent_key(candidate),
                         ConsoleAgentRole::Explicit | ConsoleAgentRole::Ceo
                     )))
-    })
+    } }, |__r| Ok(*__r)).ok().and_then(|__v| __v.into_iter().next())
     .expect("LINEAGE_RETURN_TARGET_TABLE must include its terminal CEO row");
     match candidate_for_tier(row.tier) {
         Some(candidate) => candidate.trim().to_string(),
@@ -705,7 +704,7 @@ pub fn resolve_escalation_approver_decision(
         requester_is_explicit: requester_role == ConsoleAgentRole::Explicit,
     };
     let m = |opt: Option<bool>, actual: bool| opt.map_or(true, |v| v == actual);
-    let rule = select(&ESCALATION_APPROVER_DECISION_TABLE, |r| {
+    let rule = appsdk_table_engine::find_rule(&ESCALATION_APPROVER_DECISION_TABLE, |r| {
         m(r.agent_only, facts.agent_only)
             && m(
                 r.has_human_only_capability,
@@ -717,7 +716,7 @@ pub fn resolve_escalation_approver_decision(
                 facts.raw_approver_is_self_or_human,
             )
             && m(r.requester_is_explicit, facts.requester_is_explicit)
-    })
+    }).expect("unique table rule")
         .expect("ESCALATION_APPROVER_DECISION_TABLE must cover all boolean combinations");
 
     let resolved = match rule.source {
@@ -779,12 +778,12 @@ pub fn lookup_sandbox_triage_mode_hint(
     non_critical_paths_writable: bool,
 ) -> &'static str {
     let m = |opt: Option<bool>, actual: bool| opt.map_or(true, |v| v == actual);
-    ordered(&SANDBOX_TRIAGE_HINT_TABLE, |r| {
+    appsdk_table_engine::decide(&(&SANDBOX_TRIAGE_HINT_TABLE).iter().collect::<Vec<_>>(), appsdk_table_engine::Mode::Ordered, |__r| { let r = *__r; {
         m(
             r.explicit_auto_approves_necessary_ops,
             explicit_auto_approves_necessary_ops,
         ) && m(r.non_critical_paths_writable, non_critical_paths_writable)
-    })
+    } }, |__r| Ok(*__r)).ok().and_then(|__v| __v.into_iter().next())
         .map(|r| r.hint)
         .expect("SANDBOX_TRIAGE_HINT_TABLE must cover every sandbox mode combination")
 }

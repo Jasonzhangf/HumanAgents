@@ -35,7 +35,7 @@ pub const BOARD_LANE_TABLE: &[(TaskLifecycleState, BoardLane)] = &[
 
 /// Single authoritative table-driven Board lane classifier (zero silent fallback masking).
 pub fn classify_board_lane_for_state(state: TaskLifecycleState) -> BoardLane {
-    ha_types::table_select::select(BOARD_LANE_TABLE, |(st, _)| *st == state)
+    appsdk_table_engine::find_rule(BOARD_LANE_TABLE, |(st, _)| *st == state).expect("unique table rule")
         .map(|(_, lane)| *lane)
         .expect("BOARD_LANE_TABLE exhaustively covers every TaskLifecycleState")
 }

@@ -18,75 +18,75 @@
  * @table:ui object=UiWaitingAnswerRoute kind=ui_waiting_answer_route module=task_action_chips
  * Candidate role priority and formatting rules for `ask.user` replies.
  */
-export const UI_WAITING_ANSWER_ROUTE_TABLE = Object.freeze({
-  preferredCandidateRoles: Object.freeze(['ceo', 'explicit']),
-  fallbackProjectRoles: Object.freeze(['explicit', 'ceo']),
+export const UI_WAITING_ANSWER_ROUTE_TABLE = {
+  preferredCandidateRoles: ['ceo', 'explicit'],
+  fallbackProjectRoles: ['explicit', 'ceo'],
   multiHeaderLine: '已选择：',
   multiBulletPrefix: '- ',
   submitButtonBaseLabel: '提交已选',
-});
+};
 
 /**
  * @table:ui object=UiPopoverLayoutConfig kind=ui_popover_layout_config module=task_action_chips
  * Tunable viewport clamping parameters for diff & timing popovers.
  */
-export const UI_POPOVER_LAYOUT_CONFIG_TABLE = Object.freeze({
+export const UI_POPOVER_LAYOUT_CONFIG_TABLE = {
   marginPx: 10,
   maxWidthPx: 560,
   fallbackHeightPx: 260,
   verticalGapPx: 8,
   hideDelayMs: 180,
-});
+};
 
 /**
  * @table:ui object=UiSimpleTaskOpSpec kind=ui_simple_task_op_spec module=task_action_chips
  * Declarative 8-row task lifecycle button specification.
  */
-export const UI_SIMPLE_TASK_OP_SPEC_TABLE = Object.freeze([
-  Object.freeze({ attr: 'data-close-task', method: 'closeTask', passActorAgent: true, disableBtn: true }),
-  Object.freeze({ attr: 'data-stop-task', method: 'stopTask', passActorAgent: false, disableBtn: false }),
-  Object.freeze({ attr: 'data-resume-task', method: 'resumeTask', passActorAgent: false, disableBtn: false }),
-  Object.freeze({ attr: 'data-reopen-task', method: 'reopenTask', passActorAgent: false, disableBtn: true }),
-  Object.freeze({ attr: 'data-start-task', method: 'startTask', passActorAgent: false, disableBtn: false }),
-  Object.freeze({ attr: 'data-archive-task', method: 'archiveTask', passActorAgent: false, disableBtn: true }),
-  Object.freeze({ attr: 'data-unarchive-task', method: 'unarchiveTask', passActorAgent: false, disableBtn: true }),
-  Object.freeze({ attr: 'data-remove-task', method: 'removeTask', passActorAgent: false, disableBtn: false }),
-]);
+export const UI_SIMPLE_TASK_OP_SPEC_TABLE = [
+  { attr: 'data-close-task', method: 'closeTask', passActorAgent: true, disableBtn: true },
+  { attr: 'data-stop-task', method: 'stopTask', passActorAgent: false, disableBtn: false },
+  { attr: 'data-resume-task', method: 'resumeTask', passActorAgent: false, disableBtn: false },
+  { attr: 'data-reopen-task', method: 'reopenTask', passActorAgent: false, disableBtn: true },
+  { attr: 'data-start-task', method: 'startTask', passActorAgent: false, disableBtn: false },
+  { attr: 'data-archive-task', method: 'archiveTask', passActorAgent: false, disableBtn: true },
+  { attr: 'data-unarchive-task', method: 'unarchiveTask', passActorAgent: false, disableBtn: true },
+  { attr: 'data-remove-task', method: 'removeTask', passActorAgent: false, disableBtn: false },
+];
 
 /**
  * @table:ui object=UiBoardBatchTokenPrefix kind=ui_board_batch_token_prefix module=task_action_chips
  */
-export const UI_BOARD_BATCH_TOKEN_PREFIX_TABLE = Object.freeze({
+export const UI_BOARD_BATCH_TOKEN_PREFIX_TABLE = {
   taskPrefix: 'task:',
   ticketPrefix: 'ticket:',
-});
+};
 
 /**
  * @table:ui object=UiSessionCardClickPolicy kind=ui_session_card_click_policy module=task_action_chips
  * Ordered session-feed click routing rules.
  */
-export const UI_SESSION_CARD_CLICK_POLICY_TABLE = Object.freeze([
-  Object.freeze({
+export const UI_SESSION_CARD_CLICK_POLICY_TABLE = [
+  {
     id: 'ignore_interactive_control',
     when: (hot) => Boolean(hot.isInteractiveControl),
     decision: 'ignore',
-  }),
-  Object.freeze({
+  },
+  {
     id: 'navigate_subtask',
     when: (hot) => Boolean(hot.subtaskId),
     decision: 'navigate_subtask',
-  }),
-  Object.freeze({
+  },
+  {
     id: 'allow_native_summary',
     when: (hot) => Boolean(hot.isSummaryElement),
     decision: 'native_summary',
-  }),
-  Object.freeze({
+  },
+  {
     id: 'ignore_outside_card',
     when: (hot) => !hot.hasFocusHolder,
     decision: 'ignore',
-  }),
-  Object.freeze({
+  },
+  {
     id: 'enter_implicit_worker_head',
     when: (hot) => Boolean(
       hot.clickedTaskId
@@ -96,13 +96,13 @@ export const UI_SESSION_CARD_CLICK_POLICY_TABLE = Object.freeze([
       && hot.currentAgentKey !== hot.clickedTaskAgentKey,
     ),
     decision: 'enter_implicit_session',
-  }),
-  Object.freeze({
+  },
+  {
     id: 'lock_debug_selection',
     when: () => true,
     decision: 'lock_debug_selection',
-  }),
-]);
+  },
+];
 
 /**
  * Pure evaluator for `UiWaitingAnswerRouteChip`.
@@ -120,14 +120,14 @@ function evaluateWaitingAnswerPlan(hotInput = {}, coldOverride = null) {
       : [];
     if (rawInput) picked.push(rawInput);
     if (picked.length === 0) {
-      return Object.freeze({
+      return {
         shouldSubmit: false,
         focusInput: true,
         clearMultiSelection: false,
         taskId,
         input: '',
         targetAgentKey: null,
-      });
+      };
     }
     finalInput = picked.length === 1
       ? picked[0]
@@ -135,14 +135,14 @@ function evaluateWaitingAnswerPlan(hotInput = {}, coldOverride = null) {
   }
 
   if (!taskId || !finalInput) {
-    return Object.freeze({
+    return {
       shouldSubmit: false,
       focusInput: false,
       clearMultiSelection: false,
       taskId,
       input: '',
       targetAgentKey: null,
-    });
+    };
   }
 
   const roleByKey = hotInput.roleByAgentKey || {};
@@ -165,19 +165,19 @@ function evaluateWaitingAnswerPlan(hotInput = {}, coldOverride = null) {
     if (!targetAgentKey) targetAgentKey = hotInput.currentAgentKey || null;
   }
 
-  return Object.freeze({
+  return {
     shouldSubmit: true,
     focusInput: false,
     clearMultiSelection: isMulti,
     taskId,
     input: finalInput,
     targetAgentKey,
-    payload: Object.freeze({
+    payload: {
       input: finalInput,
       taskId,
       ...(targetAgentKey ? { agentKey: targetAgentKey } : {}),
-    }),
-  });
+    },
+  };
 }
 
 function evaluateAskOptionTogglePlan({
@@ -191,15 +191,15 @@ function evaluateAskOptionTogglePlan({
   else if (label) set.add(label);
   const isSelected = set.has(label);
   const count = set.size;
-  return Object.freeze({
-    nextSelected: Object.freeze(Array.from(set)),
+  return {
+    nextSelected: Array.from(set),
     isSelected,
     count,
     ariaPressed: isSelected ? 'true' : 'false',
     checkGlyph: isSelected ? '☑' : '☐',
     arrowGlyph: isSelected ? '✓' : '+',
     submitButtonText: `${cfg.submitButtonBaseLabel}${count > 0 ? ` (${count})` : ''}`,
-  });
+  };
 }
 
 /**
@@ -252,12 +252,12 @@ function evaluateDiffPopoverPlacement(hotInput = {}, coldOverride = null) {
       : margin;
   }
 
-  return Object.freeze({
+  return {
     placement,
     leftPx: Math.round(left),
     topPx: Math.round(top),
     hideDelayMs: cfg.hideDelayMs,
-  });
+  };
 }
 
 function evaluateLightboxStepPlan({
@@ -272,7 +272,7 @@ function evaluateLightboxStepPlan({
     ? gallery.filter((g) => g?.src)
     : (src ? [{ src, name }] : []);
   if (validGallery.length === 0) {
-    return Object.freeze({ valid: false, gallery: Object.freeze([]) });
+    return { valid: false, gallery: [] };
   }
   const clampedBase = Math.max(0, Math.min(Number(currentIndex || 0), validGallery.length - 1));
   const nextIndex = delta !== 0 && validGallery.length > 1
@@ -281,9 +281,9 @@ function evaluateLightboxStepPlan({
   const nextZoomed = delta !== 0 ? false : Boolean(zoomed);
   const activeItem = validGallery[nextIndex] || validGallery[0];
   const hasMultiple = validGallery.length > 1;
-  return Object.freeze({
+  return {
     valid: true,
-    gallery: Object.freeze(validGallery),
+    gallery: validGallery,
     index: nextIndex,
     zoomed: nextZoomed,
     activeSrc: activeItem.src || '',
@@ -291,7 +291,7 @@ function evaluateLightboxStepPlan({
     countLabel: hasMultiple ? `${nextIndex + 1} / ${validGallery.length}` : '',
     hasMultiple,
     zoomButtonLabel: nextZoomed ? '适应屏幕' : '原图大小',
-  });
+  };
 }
 
 function evaluateTopDockAndPillPlan(hotInput = {}) {
@@ -303,96 +303,96 @@ function evaluateTopDockAndPillPlan(hotInput = {}) {
   if (action === 'toggle_top_dock') {
     const tab = hotInput.tab || null;
     const nextTab = curTopDock === tab ? null : tab;
-    return Object.freeze({
+    return {
       changed: true,
       exclusivePanel: nextTab ? 'pillPopover' : null,
       openTopDockTab: nextTab,
       taskPillBarExpanded: curExpanded,
       openPillTaskId: curPillTask,
       renderPills: true,
-    });
+    };
   }
   if (action === 'close_top_dock') {
-    return Object.freeze({
+    return {
       changed: curTopDock !== null,
       exclusivePanel: null,
       openTopDockTab: null,
       taskPillBarExpanded: curExpanded,
       openPillTaskId: curPillTask,
       renderPills: true,
-    });
+    };
   }
   if (action === 'toggle_pill_bar') {
     const nextExpanded = !curExpanded;
-    return Object.freeze({
+    return {
       changed: true,
       exclusivePanel: nextExpanded ? 'pillBar' : null,
       openTopDockTab: curTopDock,
       taskPillBarExpanded: nextExpanded,
       openPillTaskId: nextExpanded ? curPillTask : null,
       renderPills: true,
-    });
+    };
   }
   if (action === 'toggle_pill_task') {
     const tid = hotInput.taskId || null;
     const nextOpen = curPillTask === tid ? null : tid;
-    return Object.freeze({
+    return {
       changed: true,
       exclusivePanel: nextOpen ? 'pillPopover' : null,
       openTopDockTab: curTopDock,
       taskPillBarExpanded: nextOpen ? true : curExpanded,
       openPillTaskId: nextOpen,
       renderPills: true,
-    });
+    };
   }
   if (action === 'open_drawer_task') {
-    return Object.freeze({
+    return {
       changed: Boolean(curTopDock || curPillTask),
       exclusivePanel: null,
       openTopDockTab: null,
       taskPillBarExpanded: curExpanded,
       openPillTaskId: null,
       renderPills: true,
-    });
+    };
   }
   if (action === 'outside_pill_click') {
     const shouldClose = Boolean((curPillTask || curTopDock) && !hotInput.insidePillBar);
-    return Object.freeze({
+    return {
       changed: shouldClose,
       exclusivePanel: null,
       openTopDockTab: shouldClose ? null : curTopDock,
       taskPillBarExpanded: curExpanded,
       openPillTaskId: shouldClose ? null : curPillTask,
       renderPills: shouldClose,
-    });
+    };
   }
-  return Object.freeze({
+  return {
     changed: false,
     exclusivePanel: null,
     openTopDockTab: curTopDock,
     taskPillBarExpanded: curExpanded,
     openPillTaskId: curPillTask,
     renderPills: false,
-  });
+  };
 }
 
 function evaluateEscapeDismissPlan(hotInput = {}) {
   if (hotInput.lightboxOpen) {
-    return Object.freeze({
+    return {
       mode: 'close_lightbox_only',
       closeLightbox: true,
       hideDiffPopover: false,
       closePillOverlays: false,
       closeModals: false,
-    });
+    };
   }
-  return Object.freeze({
+  return {
     mode: 'dismiss_overlays_and_modals',
     closeLightbox: false,
     hideDiffPopover: true,
     closePillOverlays: Boolean(hotInput.openPillTaskId || hotInput.openTopDockTab),
     closeModals: true,
-  });
+  };
 }
 
 /**
@@ -409,14 +409,14 @@ function evaluateBoardBatchAuditTokens(tokens = [], coldOverride = null) {
     .filter((tok) => tok.startsWith(prefixes.ticketPrefix))
     .map((tok) => tok.slice(prefixes.ticketPrefix.length))
     .filter(Boolean);
-  return Object.freeze({
+  return {
     empty: clean.length === 0,
     totalCount: clean.length,
-    taskIds: Object.freeze(taskIds),
-    ticketIds: Object.freeze(ticketIds),
+    taskIds: taskIds,
+    ticketIds: ticketIds,
     pendingButtonLabel: `解析锚点并派发中 (${clean.length})...`,
     pendingStatusText: `正在按 Bug/Feature 锚点解析并派发 ${clean.length} 项独立 Review...`,
-  });
+  };
 }
 
 function formatBoardBatchAuditSummary({
@@ -458,14 +458,14 @@ function buildLiveExplicitComposerRef({
 } = {}) {
   const tid = String(taskId || '').trim();
   if (!tid) return null;
-  return Object.freeze({
+  return {
     mode: mode === 'instruct' ? 'instruct' : 'ask',
     taskId: tid,
     rootTaskId: rootTaskId || tid,
     ticketId: ticketId || '',
     title: title || tid,
     agentKey: agentKey || '',
-  });
+  };
 }
 
 function evaluateTaskNavPayload({
@@ -484,31 +484,31 @@ function evaluateTaskNavPayload({
   const nextScope = targetProjId
     ? (targetProjId === 'global' || globalSet.has(targetProjId) ? 'global' : 'workspace')
     : currentScopeType;
-  return Object.freeze({
+  return {
     navAction,
-    payload: Object.freeze({
+    payload: {
       ...(taskId ? { taskId } : {}),
       ...(targetAgentKey ? { agentKey: targetAgentKey } : {}),
       ...(nextProjId ? { projId: nextProjId, scopeType: nextScope } : {}),
       keepRemoteNode: Boolean(activeNodeId),
       ...(mobilePane ? { mobilePane } : {}),
-    }),
-  });
+    },
+  };
 }
 
 function evaluateAuditCreatedTaskNav({ createdTask = null, activeNodeId = '' } = {}) {
-  if (!createdTask?.taskId) return Object.freeze({ shouldNavigate: false });
-  return Object.freeze({
+  if (!createdTask?.taskId) return { shouldNavigate: false };
+  return {
     shouldNavigate: true,
     navAction: 'enter_implicit_session',
-    payload: Object.freeze({
+    payload: {
       taskId: createdTask.taskId,
       ...(createdTask.agentKey ? { agentKey: createdTask.agentKey } : {}),
       ...(createdTask.projectId ? { projId: createdTask.projectId } : {}),
       scopeType: (!createdTask.projectId || createdTask.projectId === 'global') ? 'global' : 'workspace',
       keepRemoteNode: Boolean(activeNodeId),
-    }),
-  });
+    },
+  };
 }
 
 function evaluateCallchainAgentDrillNav({
@@ -517,19 +517,19 @@ function evaluateCallchainAgentDrillNav({
   activeNodeId = '',
 } = {}) {
   const cleanKey = String(targetAgentKey || '').trim();
-  if (!cleanKey) return Object.freeze({ shouldNavigate: false });
+  if (!cleanKey) return { shouldNavigate: false };
   const pid = cleanKey.split(':')[0] || '';
   const globalSet = globalProjectIds instanceof Set ? globalProjectIds : new Set(globalProjectIds || []);
   const isGlobalProj = Boolean(pid && (pid === 'global' || globalSet.has(pid)));
-  return Object.freeze({
+  return {
     shouldNavigate: true,
     navAction: 'drill_agent_session',
-    payload: Object.freeze({
+    payload: {
       agentKey: cleanKey,
       ...(pid ? { projId: pid, scopeType: isGlobalProj ? 'global' : 'workspace' } : {}),
       keepRemoteNode: Boolean(activeNodeId),
-    }),
-  });
+    },
+  };
 }
 
 function evaluateSessionCardClickPlan(hotInput = {}, coldOverride = null) {
@@ -537,32 +537,32 @@ function evaluateSessionCardClickPlan(hotInput = {}, coldOverride = null) {
   const row = policyTable.find((r) => r.when(hotInput)) || policyTable[policyTable.length - 1];
 
   if (row.decision === 'ignore') {
-    return Object.freeze({ ruleId: row.id, decision: 'ignore', handled: false });
+    return { ruleId: row.id, decision: 'ignore', handled: false };
   }
   if (row.decision === 'native_summary') {
-    return Object.freeze({ ruleId: row.id, decision: 'native_summary', handled: true });
+    return { ruleId: row.id, decision: 'native_summary', handled: true };
   }
   if (row.decision === 'navigate_subtask') {
-    return Object.freeze({
+    return {
       ruleId: row.id,
       decision: 'navigate_subtask',
       handled: true,
       subtaskId: hotInput.subtaskId,
-    });
+    };
   }
   if (row.decision === 'enter_implicit_session') {
     const targetProjId = hotInput.clickedTaskProjId || hotInput.currentProjId || '';
-    return Object.freeze({
+    return {
       ruleId: row.id,
       decision: 'enter_implicit_session',
       handled: true,
-      navPayload: Object.freeze({
+      navPayload: {
         agentKey: hotInput.clickedTaskAgentKey,
         ...(targetProjId ? { projId: targetProjId } : {}),
         taskId: hotInput.clickedTaskId,
         keepRemoteNode: Boolean(hotInput.activeNodeId),
-      }),
-    });
+      },
+    };
   }
 
   const clickedTid = hotInput.clickedTaskId || null;
@@ -573,80 +573,80 @@ function evaluateSessionCardClickPlan(hotInput = {}, coldOverride = null) {
     ? `Debug · 已锁定请求 #${clickedUserSeq}${clickedTid ? ` (${clickedTid})` : ''}`
     : (clickedTid ? `Debug · 已锁定任务 ${clickedTid}` : 'Debug · 已锁定当前请求');
 
-  return Object.freeze({
+  return {
     ruleId: row.id,
     decision: 'lock_debug_selection',
     handled: false,
-    statePatch: Object.freeze({
+    statePatch: {
       debugLocked: true,
       selectedTaskId: clickedTid,
       selectedUserSeq: clickedUserSeq,
       selectedRequestId: hotInput.clickedReqId || null,
       debugReqIndex: null,
-    }),
+    },
     debugSummaryText,
-  });
+  };
 }
 
 function evaluateRerunBannerPlan({ seq = 0, message = null, currentAgentKey = '' } = {}) {
   const numSeq = Number(seq);
   if (!message || !Number.isFinite(numSeq)) {
-    return Object.freeze({ admitted: false });
+    return { admitted: false };
   }
   const content = String(message.data?.content || '');
   const imgs = Array.isArray(message.data?.images) ? message.data.images.slice() : [];
   if (!content && imgs.length === 0) {
-    return Object.freeze({ admitted: false });
+    return { admitted: false };
   }
   const imgHint = imgs.length > 0 ? `（附带 ${imgs.length} 张原图）` : '';
-  return Object.freeze({
+  return {
     admitted: true,
     rerunFromSeq: numSeq,
     rerunAgentKey: currentAgentKey || '',
     rerunImages: imgs,
     draftContent: content,
     bannerText: `重跑自 #${numSeq}${imgHint}（将回退 #${numSeq} 及之后的上下文与显示，可直接发送或编辑后发送）`,
-  });
+  };
 }
 
-export const UiWaitingAnswerRouteChip = Object.freeze({
+export const UiWaitingAnswerRouteChip = {
   id: 'UiWaitingAnswerRouteChip',
-  consumes: Object.freeze(['WaitingFormSubmission', 'MultiChoiceSelectionSet', 'ProjectAgentDirectory']),
-  produces: Object.freeze(['WaitingAnswerSendPlan', 'MultiChoiceToggleViewPlan']),
+  consumes: ['WaitingFormSubmission', 'MultiChoiceSelectionSet', 'ProjectAgentDirectory'],
+  produces: ['WaitingAnswerSendPlan', 'MultiChoiceToggleViewPlan'],
   effect: 'Pure',
-  tables: Object.freeze({
+  tables: {
     UI_WAITING_ANSWER_ROUTE_TABLE,
-  }),
+  },
   evaluate: evaluateWaitingAnswerPlan,
   evaluateOptionToggle: evaluateAskOptionTogglePlan,
-});
+};
 
-export const UiOverlayAndPopoverChip = Object.freeze({
+export const UiOverlayAndPopoverChip = {
   id: 'UiOverlayAndPopoverChip',
-  consumes: Object.freeze(['AnchorAndViewportRects', 'EncodedDiffAttributes', 'LightboxGalleryState', 'TopDockAndPillState']),
-  produces: Object.freeze(['PopoverPlacementPlan', 'ParsedFileChanges', 'LightboxStepPlan', 'TopDockPillStatePlan', 'EscapeDismissPlan']),
+  consumes: ['AnchorAndViewportRects', 'EncodedDiffAttributes', 'LightboxGalleryState', 'TopDockAndPillState'],
+  produces: ['PopoverPlacementPlan', 'ParsedFileChanges', 'LightboxStepPlan', 'TopDockPillStatePlan', 'EscapeDismissPlan'],
   effect: 'Pure',
-  tables: Object.freeze({
+  tables: {
     UI_POPOVER_LAYOUT_CONFIG_TABLE,
     UI_SIMPLE_TASK_OP_SPEC_TABLE,
-  }),
+  },
   evaluate: evaluateDiffPopoverPlacement,
   decodePayload: decodeUriJsonPayload,
   parseCardFiles: parseEditedCardFilesAttrs,
   evaluateLightbox: evaluateLightboxStepPlan,
   evaluateTopDockPill: evaluateTopDockAndPillPlan,
   evaluateEscape: evaluateEscapeDismissPlan,
-});
+};
 
-export const UiSessionCardFocusAndBatchChip = Object.freeze({
+export const UiSessionCardFocusAndBatchChip = {
   id: 'UiSessionCardFocusAndBatchChip',
-  consumes: Object.freeze(['BoardBatchSelectionTokens', 'SessionFeedClickFacts', 'ChatMessageSnapshot', 'AuditCreatedTask']),
-  produces: Object.freeze(['BoardBatchAuditPlan', 'SessionCardClickPlan', 'RerunBannerPlan', 'TaskNavigationPayload', 'ComposerTargetRef']),
+  consumes: ['BoardBatchSelectionTokens', 'SessionFeedClickFacts', 'ChatMessageSnapshot', 'AuditCreatedTask'],
+  produces: ['BoardBatchAuditPlan', 'SessionCardClickPlan', 'RerunBannerPlan', 'TaskNavigationPayload', 'ComposerTargetRef'],
   effect: 'Pure',
-  tables: Object.freeze({
+  tables: {
     UI_BOARD_BATCH_TOKEN_PREFIX_TABLE,
     UI_SESSION_CARD_CLICK_POLICY_TABLE,
-  }),
+  },
   evaluate: evaluateSessionCardClickPlan,
   evaluateBatchTokens: evaluateBoardBatchAuditTokens,
   formatBatchSummary: formatBoardBatchAuditSummary,
@@ -655,25 +655,11 @@ export const UiSessionCardFocusAndBatchChip = Object.freeze({
   evaluateNav: evaluateTaskNavPayload,
   evaluateAuditNav: evaluateAuditCreatedTaskNav,
   evaluateAgentDrillNav: evaluateCallchainAgentDrillNav,
-});
+};
 
-export const UI_TASK_ACTION_CHIP_CHAIN = Object.freeze([
+export const UI_TASK_ACTION_CHIP_CHAIN = [
   UiWaitingAnswerRouteChip,
   UiOverlayAndPopoverChip,
   UiSessionCardFocusAndBatchChip,
-]);
+];
 
-export function inspectTaskActionCircuit() {
-  return Object.freeze({
-    id: 'UiTaskActionCircuit',
-    effect: 'Pure',
-    simpleTaskOps: UI_SIMPLE_TASK_OP_SPEC_TABLE.map((r) => r.attr),
-    chips: UI_TASK_ACTION_CHIP_CHAIN.map((chip) => Object.freeze({
-      id: chip.id,
-      effect: chip.effect,
-      consumes: chip.consumes,
-      produces: chip.produces,
-      tableNames: Object.keys(chip.tables),
-    })),
-  });
-}

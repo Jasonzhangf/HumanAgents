@@ -8,7 +8,7 @@
 
 import { apiClient } from '../api/client.js';
 
-const POST_EFFECT_HANDLERS = Object.freeze({
+const POST_EFFECT_HANDLERS = {
   none: async () => {},
   refresh_all: async (ctx) => {
     if (typeof ctx?.refreshAll === 'function') await ctx.refreshAll();
@@ -19,15 +19,15 @@ const POST_EFFECT_HANDLERS = Object.freeze({
   render_view: async (ctx) => {
     if (typeof ctx?.renderView === 'function') await ctx.renderView();
   },
-});
+};
 
 /**
  * @table:ui object=UiEffect kind=ui_effects module=ui_effect_table
  * Declarative table mapping every UI side-effect ID to its exact IO executor and post-effect sync.
  */
-export const UI_EFFECT_TABLE = Object.freeze({
+export const UI_EFFECT_TABLE = {
   // --- Composer / Queue / Session ---
-  'chat.send': Object.freeze({
+  'chat.send': {
     post: 'refresh_all',
     swallowError: false,
     run: async (p) => {
@@ -37,28 +37,28 @@ export const UI_EFFECT_TABLE = Object.freeze({
       }
       return res;
     },
-  }),
-  'chat.queue_delete': Object.freeze({
+  },
+  'chat.queue_delete': {
     post: 'refresh_all',
     swallowError: false,
     run: (p) => apiClient.deleteChatQueueItem(p.id),
-  }),
-  'chat.queue_steer': Object.freeze({
+  },
+  'chat.queue_steer': {
     post: 'refresh_all',
     swallowError: false,
     run: (p) => apiClient.steerChatQueueItem(p.id),
-  }),
-  'chat.queue_merge': Object.freeze({
+  },
+  'chat.queue_merge': {
     post: 'refresh_all',
     swallowError: false,
     run: (p) => apiClient.mergeChatQueueItems(p.agentKey, p.ids || []),
-  }),
-  'chat.queue_edit': Object.freeze({
+  },
+  'chat.queue_edit': {
     post: 'refresh_all',
     swallowError: false,
     run: (p) => apiClient.editChatQueueItem(p.id, p.text),
-  }),
-  'session.rerun': Object.freeze({
+  },
+  'session.rerun': {
     post: 'refresh_all',
     swallowError: false,
     run: async (p) => {
@@ -66,8 +66,8 @@ export const UI_EFFECT_TABLE = Object.freeze({
       apiClient.invalidateChatCache(p.agentKey);
       return res;
     },
-  }),
-  'session.remove_seq': Object.freeze({
+  },
+  'session.remove_seq': {
     post: 'refresh_all',
     swallowError: false,
     run: async (p) => {
@@ -76,8 +76,8 @@ export const UI_EFFECT_TABLE = Object.freeze({
       apiClient.invalidateChatCache(p.agentKey);
       return res;
     },
-  }),
-  'session.fork_seq': Object.freeze({
+  },
+  'session.fork_seq': {
     post: 'refresh_all',
     swallowError: false,
     run: async (p) => {
@@ -86,47 +86,47 @@ export const UI_EFFECT_TABLE = Object.freeze({
       apiClient.invalidateChatCache(p.agentKey);
       return res;
     },
-  }),
-  'runtime.set_mode': Object.freeze({
+  },
+  'runtime.set_mode': {
     post: 'refresh_all',
     swallowError: false,
     run: (p) => apiClient.setRuntimeMode(p.mode),
-  }),
-  'runtime.set_busy_input_mode': Object.freeze({
+  },
+  'runtime.set_busy_input_mode': {
     post: 'refresh_all',
     swallowError: false,
     run: (p) => apiClient.setBusyInputMode(p.mode),
-  }),
-  'runtime.set_memory_audit_trigger_mode': Object.freeze({
+  },
+  'runtime.set_memory_audit_trigger_mode': {
     post: 'refresh_all',
     swallowError: false,
     run: (p) => apiClient.setMemoryAuditTriggerMode(p.mode),
-  }),
+  },
 
   // --- Project Paths ---
-  'agent.add_path': Object.freeze({
+  'agent.add_path': {
     post: 'refresh_project_paths',
     swallowError: false,
     run: (p) => apiClient.addAgentPath(p.agentKey, p.path),
-  }),
-  'agent.remove_path': Object.freeze({
+  },
+  'agent.remove_path': {
     post: 'refresh_project_paths',
     swallowError: false,
     run: (p) => apiClient.removeAgentPath(p.agentKey, p.path),
-  }),
+  },
 
   // --- Task / Checkpoint / File ---
-  'task.inspect_stall': Object.freeze({
+  'task.inspect_stall': {
     post: 'refresh_all',
     swallowError: false,
     run: (p) => apiClient.inspectStalledTask(p.taskId, p.mode),
-  }),
-  'task.remove_checkpoint': Object.freeze({
+  },
+  'task.remove_checkpoint': {
     post: 'refresh_all',
     swallowError: false,
     run: (p) => apiClient.removeCheckpoint(p.taskId, p.checkpointId),
-  }),
-  'task.switch_model': Object.freeze({
+  },
+  'task.switch_model': {
     post: 'refresh_all',
     swallowError: false,
     run: (p) => apiClient.switchTaskModel(p.taskId, {
@@ -135,8 +135,8 @@ export const UI_EFFECT_TABLE = Object.freeze({
       ...(p.reason ? { reason: p.reason } : {}),
       ...(p.resume !== undefined ? { resume: Boolean(p.resume) } : {}),
     }),
-  }),
-  'project.swarm_post': Object.freeze({
+  },
+  'project.swarm_post': {
     post: 'refresh_all',
     swallowError: false,
     run: (p) => apiClient.postProjectSwarmBoard(p.projectId, {
@@ -144,60 +144,60 @@ export const UI_EFFECT_TABLE = Object.freeze({
       text: p.text,
       ...(Array.isArray(p.mentions) && p.mentions.length > 0 ? { mentions: p.mentions } : {}),
     }),
-  }),
-  'project.audit_dead_upstream': Object.freeze({
+  },
+  'project.audit_dead_upstream': {
     post: 'refresh_all',
     swallowError: false,
     run: (p) => apiClient.auditProjectDeadUpstream(p.projectId, {
       ...(Array.isArray(p.taskIds) && p.taskIds.length > 0 ? { taskIds: p.taskIds } : {}),
       ...(p.focus ? { focus: p.focus } : {}),
     }),
-  }),
-  'system.open_file': Object.freeze({
+  },
+  'system.open_file': {
     post: 'none',
     swallowError: true,
     run: (p) => apiClient.openFileInSystem(p.path, p.cwd),
-  }),
+  },
 
   // --- Approval Inbox ---
-  'approval.audit': Object.freeze({
+  'approval.audit': {
     post: 'refresh_all',
     swallowError: false,
     run: (p) => apiClient.auditApprovalTask(p.taskId),
-  }),
+  },
 
   // --- Memory / Reconcile ---
-  'memory.reconcile': Object.freeze({
+  'memory.reconcile': {
     post: 'refresh_all',
     swallowError: false,
     run: (p) => apiClient.runMemoryReconcile(p?.projectId ?? null),
-  }),
-  'memory.resolve_conflict': Object.freeze({
+  },
+  'memory.resolve_conflict': {
     post: 'refresh_all',
     swallowError: false,
     run: (p) => apiClient.resolveMemoryReconcileConflict(p.conflictId, p.action, p.note),
-  }),
-  'memory.review': Object.freeze({
+  },
+  'memory.review': {
     post: 'refresh_all',
     swallowError: false,
     run: (p) => apiClient.reviewMemory(p.candidateId, p.decision),
-  }),
-  'memory.approve': Object.freeze({
+  },
+  'memory.approve': {
     post: 'refresh_all',
     swallowError: false,
     run: (p) => apiClient.approveMemory(p.candidateId),
-  }),
-  'memory.remove': Object.freeze({
+  },
+  'memory.remove': {
     post: 'refresh_all',
     swallowError: false,
     run: (p) => apiClient.removeMemory(p.candidateId),
-  }),
-  'memory.batch_review': Object.freeze({
+  },
+  'memory.batch_review': {
     post: 'refresh_all',
     swallowError: false,
     run: (p) => Promise.allSettled((p.ids || []).map((cid) => apiClient.reviewMemory(cid, p.decision))),
-  }),
-});
+  },
+};
 
 /**
  * Single-Entry / Single-Exit UI effect runner.

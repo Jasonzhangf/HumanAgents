@@ -603,7 +603,8 @@ mod tests {
         );
         assert!(!scoped_no_tickets
             .phase_plan
-            .includes_phase(WatchdogSweepPhase::SweepUnattendedTicketHolders));
+            .phases()
+            .contains(&WatchdogSweepPhase::SweepUnattendedTicketHolders));
     }
 
     #[test]
@@ -675,7 +676,6 @@ mod tests {
             )
             .unwrap();
         assert_eq!(disabled.decision, PatrolIngestDecision::SkipDisabled);
-        assert!(!disabled.decision.is_accepted());
         assert!(!disabled.changed);
     }
 

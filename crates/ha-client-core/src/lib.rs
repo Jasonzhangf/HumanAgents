@@ -152,51 +152,9 @@ pub enum EndpointError {
     UnsupportedScheme,
 }
 
-/// Normalizes user-entered daemon addresses across all clients:
-/// - `100.64.0.12` -> `http://100.64.0.12:10086`
-/// - `192.168.1.8:10086/` -> `http://192.168.1.8:10086`
-/// - `https://ha.example.com/` -> `https://ha.example.com`
-pub fn normalize_daemon_url(raw: &str) -> Result<String, EndpointError> {
-    let trimmed = raw.trim().trim_end_matches('/');
-    if trimmed.is_empty() {
-        return Err(EndpointError::Empty);
-    }
-    let with_scheme = if trimmed.contains("://") {
-        if !(trimmed.starts_with("http://") || trimmed.starts_with("https://")) {
-            return Err(EndpointError::UnsupportedScheme);
-        }
-        trimmed.to_string()
-    } else if trimmed.contains(':') {
-        format!("http://{trimmed}")
-    } else {
-        format!("http://{trimmed}:{DEFAULT_DAEMON_PORT}")
-    };
-    Ok(with_scheme.trim_end_matches('/').to_string())
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn normalizes_lan_tailscale_and_https_endpoints() {
-        assert_eq!(
-            normalize_daemon_url("100.64.1.5").unwrap(),
-            "http://100.64.1.5:10086"
-        );
-        assert_eq!(
-            normalize_daemon_url("192.168.1.10:10086/").unwrap(),
-            "http://192.168.1.10:10086"
-        );
-        assert_eq!(
-            normalize_daemon_url("https://agent.example.com/").unwrap(),
-            "https://agent.example.com"
-        );
-        assert_eq!(
-            normalize_daemon_url("ftp://bad").unwrap_err(),
-            EndpointError::UnsupportedScheme
-        );
-    }
 
     #[test]
     fn android_is_strictly_remote_ui_only_while_macos_hosts_local_daemon() {

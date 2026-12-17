@@ -1712,9 +1712,9 @@ mod tests {
         for requirement in requirements {
             for milestone in milestones {
                 assert!(
-                    ha_types::table_select::select(DEPENDENCY_EDGE_READINESS_TABLE, |rule| {
+                    appsdk_table_engine::find_rule(DEPENDENCY_EDGE_READINESS_TABLE, |rule| {
                         rule.state == requirement && rule.fact == milestone
-                    })
+                    }).expect("unique table rule")
                     .is_some(),
                     "missing dependency readiness row for {requirement:?} at {milestone:?}"
                 );

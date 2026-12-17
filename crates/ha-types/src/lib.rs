@@ -9,7 +9,6 @@ mod delivery_path;
 mod identity;
 pub mod ontology;
 pub mod op_args;
-pub mod table_select;
 mod provider;
 mod task;
 mod ticket_bug;

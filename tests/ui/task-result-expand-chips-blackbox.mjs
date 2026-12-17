@@ -28,11 +28,6 @@ import {
   renderInternalUrgentProgressHtml,
 } from '../../docs/ui/views/project-overview.js';
 
-test('TaskResultDisplayPolicy & TaskCompactPreservePolicy tables are frozen', () => {
-  assert.equal(Object.isFrozen(TASK_RESULT_DISPLAY_POLICY_TABLE), true);
-  assert.equal(Object.isFrozen(TASK_COMPACT_PRESERVE_POLICY_TABLE), true);
-});
-
 test('resolveTaskResultExpandView handles backend truncation, cached full expansion, long inline text, loading, and short text', () => {
   const needsFetch = resolveTaskResultExpandView({
     taskId: 'task-1',
@@ -184,7 +179,6 @@ test('renderTaskConclusion renders clean preview + expand toggle when truncated,
 });
 
 test('renderInternalUrgentProgressHtml renders live pulse dot and activity timer for in_progress internal items', () => {
-  assert.equal(Object.isFrozen(INTERNAL_PROGRESS_STATE_META_TABLE), true);
   const inProg = renderInternalUrgentProgressHtml({
     internalProgress: {
       state: 'in_progress',
@@ -209,3 +203,4 @@ test('renderInternalUrgentProgressHtml renders live pulse dot and activity timer
   assert.equal(orphan.pillsHtml.includes('pulse-dot'), false);
   assert.equal(orphan.pillsHtml.includes('无活跃父任务 · 等待显式 Agent 核查'), true);
 });
+

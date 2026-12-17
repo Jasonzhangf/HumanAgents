@@ -8,7 +8,7 @@ import {
   normalizeProviderSavePayload,
 } from '../../../operators/provider-kind-table.js';
 
-const DRAFT_DOM_FIELD_TABLE = Object.freeze([
+const DRAFT_DOM_FIELD_TABLE = [
   ['prov-id', 'id', true, true],
   ['prov-label', 'label', true, false],
   ['prov-protocol', 'protocol', false, false],
@@ -18,7 +18,7 @@ const DRAFT_DOM_FIELD_TABLE = Object.freeze([
   ['prov-first-response-timeout-seconds', 'firstResponseTimeoutMs', false, false, 1000],
   ['prov-prompt-mode', 'promptMode', false, false],
   ['prov-custom-system-prompt', 'customSystemPrompt', false, false],
-]);
+];
 
 export function createOAuthPanel(state) {
   const {

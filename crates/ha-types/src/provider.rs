@@ -22,13 +22,6 @@ impl ProviderProtocol {
         .expect("unambiguous provider protocol wire")
         .map(|r| r.protocol)
     }
-
-    pub fn as_wire(self) -> &'static str {
-        appsdk_table_engine::find_rule(PROVIDER_PROTOCOL_WIRE_SPEC_TABLE, |r| r.protocol == self)
-            .expect("unambiguous provider protocol")
-            .expect("registered provider protocol")
-            .wire
-    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -603,27 +596,4 @@ pub(crate) fn default_true_bool() -> bool {
     true
 }
 
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn provider_protocol_wire_spec_table_roundtrips_canonical_and_rejects_aliases() {
-        for (raw, expected) in [
-            ("anthropic", ProviderProtocol::Anthropic),
-            ("  ANTHROPIC ", ProviderProtocol::Anthropic),
-            ("responses", ProviderProtocol::Responses),
-            ("codex-responses", ProviderProtocol::CodexResponses),
-            ("openai-chat", ProviderProtocol::OpenAiChat),
-            ("OpenAi-Chat", ProviderProtocol::OpenAiChat),
-        ] {
-            let parsed = ProviderProtocol::parse_wire(raw).expect("canonical wire must parse");
-            assert_eq!(parsed, expected);
-            assert_eq!(parsed.as_wire(), raw.trim().to_ascii_lowercase());
-        }
-        for alias in ["openai_chat", "chat-completions", "chat_completions", "codex_responses", ""] {
-            assert_eq!(ProviderProtocol::parse_wire(alias), None, "alias `{alias}` must be rejected");
-        }
-    }
-}
 

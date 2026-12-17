@@ -28,119 +28,119 @@ import {
 } from './task-tree.js';
 
 // @table:ui object=GraphEdgeStyle kind=graph_edge_style_meta module=graph_design_chips
-export const GRAPH_EDGE_STYLE_TABLE = Object.freeze({
-  decomposition: Object.freeze({
+export const GRAPH_EDGE_STYLE_TABLE = {
+  decomposition: {
     stroke: '#71717a',
     strokeWidth: 1.5,
     dashArray: '5 4',
     markerEnd: 'url(#pc-arrow-decomp)',
     label: '拆解关系',
     critical: false,
-  }),
-  decomposition_critical: Object.freeze({
+  },
+  decomposition_critical: {
     stroke: '#f97316',
     strokeWidth: 2.6,
     dashArray: '6 3',
     markerEnd: 'url(#pc-arrow-crit-active)',
     label: '关键路径拆解',
     critical: true,
-  }),
-  dependency_satisfied: Object.freeze({
+  },
+  dependency_satisfied: {
     stroke: '#22c55e',
     strokeWidth: 2.1,
     dashArray: '',
     markerEnd: 'url(#pc-arrow-dep-ok)',
     label: '执行依赖（已满足）',
     critical: false,
-  }),
-  dependency_waiting: Object.freeze({
+  },
+  dependency_waiting: {
     stroke: '#f59e0b',
     strokeWidth: 2.3,
     dashArray: '',
     markerEnd: 'url(#pc-arrow-dep-wait)',
     label: '执行依赖（等待中）',
     critical: false,
-  }),
-  dependency_dead: Object.freeze({
+  },
+  dependency_dead: {
     stroke: '#ef4444',
     strokeWidth: 2.6,
     dashArray: '',
     markerEnd: 'url(#pc-arrow-dep-dead)',
     label: '执行依赖（上游已终止）',
     critical: false,
-  }),
-  critical_active: Object.freeze({
+  },
+  critical_active: {
     stroke: '#f97316',
     strokeWidth: 3.1,
     dashArray: '',
     markerEnd: 'url(#pc-arrow-crit-active)',
     label: '关键路径（推进中）',
     critical: true,
-  }),
-  critical_waiting: Object.freeze({
+  },
+  critical_waiting: {
     stroke: '#fb923c',
     strokeWidth: 3.3,
     dashArray: '',
     markerEnd: 'url(#pc-arrow-crit-wait)',
     label: '关键路径（等待中）',
     critical: true,
-  }),
-  critical_dead: Object.freeze({
+  },
+  critical_dead: {
     stroke: '#ef4444',
     strokeWidth: 3.4,
     dashArray: '',
     markerEnd: 'url(#pc-arrow-crit-dead)',
     label: '关键路径（死上游阻断）',
     critical: true,
-  }),
-});
+  },
+};
 
 // @table:ui object=GraphSocketStyle kind=graph_socket_style_meta module=graph_design_chips
-export const GRAPH_SOCKET_STYLE_TABLE = Object.freeze({
-  none: Object.freeze({ color: '#52525b', critical: false, label: '无连接' }),
-  tree_link: Object.freeze({ color: '#71717a', critical: false, label: '拆解连接' }),
-  dep_satisfied: Object.freeze({ color: '#22c55e', critical: false, label: '依赖已就绪' }),
-  dep_waiting: Object.freeze({ color: '#f59e0b', critical: false, label: '等待上游产出' }),
-  dep_dead: Object.freeze({ color: '#ef4444', critical: false, label: '上游已终止异常' }),
-  critical_active: Object.freeze({ color: '#f97316', critical: true, label: '关键路径推进中' }),
-  critical_waiting: Object.freeze({ color: '#fb923c', critical: true, label: '关键路径等待中' }),
-  critical_dead: Object.freeze({ color: '#ef4444', critical: true, label: '关键瓶颈（死上游）' }),
-});
+export const GRAPH_SOCKET_STYLE_TABLE = {
+  none: { color: '#52525b', critical: false, label: '无连接' },
+  tree_link: { color: '#71717a', critical: false, label: '拆解连接' },
+  dep_satisfied: { color: '#22c55e', critical: false, label: '依赖已就绪' },
+  dep_waiting: { color: '#f59e0b', critical: false, label: '等待上游产出' },
+  dep_dead: { color: '#ef4444', critical: false, label: '上游已终止异常' },
+  critical_active: { color: '#f97316', critical: true, label: '关键路径推进中' },
+  critical_waiting: { color: '#fb923c', critical: true, label: '关键路径等待中' },
+  critical_dead: { color: '#ef4444', critical: true, label: '关键瓶颈（死上游）' },
+};
 
 // @table:ui object=GraphGlobalStatusStyle kind=graph_global_status_ui module=graph_design_chips
-export const GRAPH_GLOBAL_STATUS_STYLE_TABLE = Object.freeze({
-  critical_blocked: Object.freeze({ label: '死上游阻断', badgeCls: 'pc-biz-failed', cardCls: 'is-critical-blocked' }),
-  waiting_dependency: Object.freeze({ label: '等待依赖推进', badgeCls: 'pc-biz-waiting', cardCls: 'is-waiting' }),
-  in_review: Object.freeze({ label: '待独立审查', badgeCls: 'pc-biz-review', cardCls: '' }),
-  executing: Object.freeze({ label: '正在推进', badgeCls: 'pc-biz-executing', cardCls: '' }),
-  completed: Object.freeze({ label: '已闭环完成', badgeCls: 'pc-biz-completed', cardCls: '' }),
-  stopped: Object.freeze({ label: '已终止/未完成', badgeCls: 'pc-biz-idle', cardCls: '' }),
-});
+export const GRAPH_GLOBAL_STATUS_STYLE_TABLE = {
+  critical_blocked: { label: '死上游阻断', badgeCls: 'pc-biz-failed', cardCls: 'is-critical-blocked' },
+  waiting_dependency: { label: '等待依赖推进', badgeCls: 'pc-biz-waiting', cardCls: 'is-waiting' },
+  in_review: { label: '待独立审查', badgeCls: 'pc-biz-review', cardCls: '' },
+  executing: { label: '正在推进', badgeCls: 'pc-biz-executing', cardCls: '' },
+  completed: { label: '已闭环完成', badgeCls: 'pc-biz-completed', cardCls: '' },
+  stopped: { label: '已终止/未完成', badgeCls: 'pc-biz-idle', cardCls: '' },
+};
 
 // @table:ui object=GraphLocalDepStyle kind=graph_local_dep_ui module=graph_design_chips
-export const GRAPH_LOCAL_DEP_STYLE_TABLE = Object.freeze({
-  no_dependencies: Object.freeze({ label: '无前置依赖', badgeCls: 'pc-dep-none' }),
-  all_satisfied: Object.freeze({ label: '前置已就绪', badgeCls: 'pc-dep-ok' }),
-  waiting_upstream: Object.freeze({ label: '等待前置', badgeCls: 'pc-dep-wait' }),
-  blocked_dead_upstream: Object.freeze({ label: '上游已终止阻断', badgeCls: 'pc-dep-dead' }),
-});
+export const GRAPH_LOCAL_DEP_STYLE_TABLE = {
+  no_dependencies: { label: '无前置依赖', badgeCls: 'pc-dep-none' },
+  all_satisfied: { label: '前置已就绪', badgeCls: 'pc-dep-ok' },
+  waiting_upstream: { label: '等待前置', badgeCls: 'pc-dep-wait' },
+  blocked_dead_upstream: { label: '上游已终止阻断', badgeCls: 'pc-dep-dead' },
+};
 
 // @table:ui object=GraphCriticalRoleChip kind=graph_critical_role_ui module=graph_design_chips
-export const GRAPH_CRITICAL_ROLE_CHIP_TABLE = Object.freeze({
-  bottleneck: Object.freeze({ label: '⚠ 关键瓶颈', cls: 'is-bottleneck' }),
-  path: Object.freeze({ label: '★ 关键路径', cls: 'is-critical' }),
-  none: Object.freeze({ label: '', cls: '' }),
-});
+export const GRAPH_CRITICAL_ROLE_CHIP_TABLE = {
+  bottleneck: { label: '⚠ 关键瓶颈', cls: 'is-bottleneck' },
+  path: { label: '★ 关键路径', cls: 'is-critical' },
+  none: { label: '', cls: '' },
+};
 
 // @table:ui object=UiGraphNodeFocusTab kind=ui_graph_node_focus_tab module=graph_design_chips
-export const UI_GRAPH_NODE_FOCUS_TAB_TABLE = Object.freeze({
+export const UI_GRAPH_NODE_FOCUS_TAB_TABLE = {
   blockingTab: 'dependencies',
   deliverableTab: 'deliverable',
   defaultTab: 'summary',
-});
+};
 
 // @table:ui object=UiGraphViewPolicy kind=ui_graph_view_policy module=graph_design_chips
-export const UI_GRAPH_VIEW_POLICY_TABLE = Object.freeze({
+export const UI_GRAPH_VIEW_POLICY_TABLE = {
   fallbackOpenHistoricalCount: 2,
   defaultMinCanvasWidth: 640,
   defaultMinCanvasHeight: 260,
@@ -159,21 +159,21 @@ export const UI_GRAPH_VIEW_POLICY_TABLE = Object.freeze({
   crossLayerMinDx: 40,
   crossLayerDxRatio: 0.45,
   socketOffsetPx: 6,
-});
+};
 
 // @table:ui object=DesignEffortOption kind=design_effort_option module=graph_design_chips
-export const DESIGN_EFFORT_OPTION_TABLE = Object.freeze([
-  Object.freeze({ value: '', label: '默认思考' }),
-  Object.freeze({ value: 'low', label: 'low' }),
-  Object.freeze({ value: 'medium', label: 'medium' }),
-  Object.freeze({ value: 'high', label: 'high' }),
-  Object.freeze({ value: 'xhigh', label: 'xhigh' }),
-  Object.freeze({ value: 'max', label: 'max' }),
-]);
+export const DESIGN_EFFORT_OPTION_TABLE = [
+  { value: '', label: '默认思考' },
+  { value: 'low', label: 'low' },
+  { value: 'medium', label: 'medium' },
+  { value: 'high', label: 'high' },
+  { value: 'xhigh', label: 'xhigh' },
+  { value: 'max', label: 'max' },
+];
 
 // @table:ui object=DesignControlBarMeta kind=design_control_bar_meta module=graph_design_chips
-export const DESIGN_CONTROL_BAR_META_TABLE = Object.freeze({
-  ready: Object.freeze({
+export const DESIGN_CONTROL_BAR_META_TABLE = {
+  ready: {
     cls: 'design-ready-bar',
     infoTemplate: '群聊已建好，当前无成员在推理。确认成员与模型后点击启动，将推理权交给首位成员开始第 1 轮。',
     roundsLabel: '讨论轮数',
@@ -186,8 +186,8 @@ export const DESIGN_CONTROL_BAR_META_TABLE = Object.freeze({
     showApprove: false,
     showDelete: false,
     showStop: false,
-  }),
-  running: Object.freeze({
+  },
+  running: {
     cls: 'design-running-bar',
     infoTemplate: '单步串行执行中：仅当前持有推理权的成员在推理，点击任意成员头像可随时查看其推理过程。',
     roundsLabel: '',
@@ -200,8 +200,8 @@ export const DESIGN_CONTROL_BAR_META_TABLE = Object.freeze({
     showApprove: false,
     showDelete: false,
     showStop: true,
-  }),
-  failed: Object.freeze({
+  },
+  failed: {
     cls: 'design-failed-bar',
     infoTemplate: '已触发失败保护自动停机（已完成 {completedRounds} 轮）。可切换模型后重试当前轮，或删除会话。',
     roundsLabel: '',
@@ -214,8 +214,8 @@ export const DESIGN_CONTROL_BAR_META_TABLE = Object.freeze({
     showApprove: true,
     showDelete: true,
     showStop: false,
-  }),
-  paused: Object.freeze({
+  },
+  paused: {
     cls: 'design-pause-bar',
     infoTemplate: '会话已暂停（已完成 {completedRounds} 轮）。可更换成员模型或补充指导后再继续讨论。',
     roundsLabel: '续跑轮数',
@@ -228,51 +228,51 @@ export const DESIGN_CONTROL_BAR_META_TABLE = Object.freeze({
     showApprove: true,
     showDelete: false,
     showStop: false,
-  }),
-});
+  },
+};
 
 // @table:ui object=DesignMessageSubmitMeta kind=design_message_submit_meta module=graph_design_chips
-export const DESIGN_MESSAGE_SUBMIT_META_TABLE = Object.freeze({
-  revise: Object.freeze({
+export const DESIGN_MESSAGE_SUBMIT_META_TABLE = {
+  revise: {
     action: 'revise',
     disabled: false,
     placeholder: '对定稿不满意或有新补充？输入修改意见，将立即重新开启新一轮多模型评审并同步更新方案…',
     buttonLabel: '继续修改并评审',
-  }),
-  interject: Object.freeze({
+  },
+  interject: {
     action: 'interject',
     disabled: false,
     placeholder: '随时在群聊中插话指导：补充约束、否定方向或拍板细节（将在下一轮立即生效）…',
     buttonLabel: '发送指导',
-  }),
-  unavailable: Object.freeze({
+  },
+  unavailable: {
     action: null,
     disabled: true,
     placeholder: '当前会话暂无可用的后端提交操作…',
     buttonLabel: '不可用',
-  }),
-});
+  },
+};
 
 // @table:ui object=DesignReviewSection kind=design_review_section module=graph_design_chips
-export const DESIGN_REVIEW_SECTION_TABLE = Object.freeze([
-  Object.freeze({ field: 'pros', cls: 'is-pros', title: '正面意见', emptyFallback: '（未填写）' }),
-  Object.freeze({ field: 'cons', cls: 'is-cons', title: '反面意见与风险', emptyFallback: '（无阻塞性风险）' }),
-  Object.freeze({ field: 'alternativeProposal', cls: 'is-proposal', title: '我的设计建议', emptyFallback: '（无额外改动）' }),
-]);
+export const DESIGN_REVIEW_SECTION_TABLE = [
+  { field: 'pros', cls: 'is-pros', title: '正面意见', emptyFallback: '（未填写）' },
+  { field: 'cons', cls: 'is-cons', title: '反面意见与风险', emptyFallback: '（无阻塞性风险）' },
+  { field: 'alternativeProposal', cls: 'is-proposal', title: '我的设计建议', emptyFallback: '（无额外改动）' },
+];
 
 // @table:ui object=DesignVerdictMeta kind=design_verdict_meta module=graph_design_chips
-export const DESIGN_VERDICT_META_TABLE = Object.freeze({
-  approve: Object.freeze({ cls: 'design-verdict-approve', label: '✓ 审批通过', memberMiniCls: 'is-approved', memberMiniLabel: '已通过 ✓' }),
-  revise: Object.freeze({ cls: 'design-verdict-revise', label: '✗ 需修订', memberMiniCls: 'is-revise', memberMiniLabel: '需修订 ✗' }),
-  error: Object.freeze({ cls: 'design-verdict-revise', label: '⚠ 评审失败', memberMiniCls: 'is-revise', memberMiniLabel: '评审失败' }),
-});
+export const DESIGN_VERDICT_META_TABLE = {
+  approve: { cls: 'design-verdict-approve', label: '✓ 审批通过', memberMiniCls: 'is-approved', memberMiniLabel: '已通过 ✓' },
+  revise: { cls: 'design-verdict-revise', label: '✗ 需修订', memberMiniCls: 'is-revise', memberMiniLabel: '需修订 ✗' },
+  error: { cls: 'design-verdict-revise', label: '⚠ 评审失败', memberMiniCls: 'is-revise', memberMiniLabel: '评审失败' },
+};
 
 // @table:ui object=UiDesignViewPolicy kind=ui_design_view_policy module=graph_design_chips
-export const UI_DESIGN_VIEW_POLICY_TABLE = Object.freeze({
+export const UI_DESIGN_VIEW_POLICY_TABLE = {
   minParticipants: 3,
   defaultRoundBudget: 6,
   defaultReviseRounds: 6,
-  defaultParticipantNames: Object.freeze(['架构师 A', '评审官 B', '方案官 C']),
+  defaultParticipantNames: ['架构师 A', '评审官 B', '方案官 C'],
   fallbackProviderId: 'rcc-responses',
   fallbackModel: 'deepseek-v4.1-flash',
   defaultClampMaxChars: 360,
@@ -284,7 +284,7 @@ export const UI_DESIGN_VIEW_POLICY_TABLE = Object.freeze({
   finalSummaryClampMaxLines: 10,
   goalClampMaxChars: 360,
   goalClampMaxLines: 6,
-});
+};
 
 export function resolveGraphEdgeStyle(edge, targetNode = null, edgeTableOverride = null) {
   const table = edgeTableOverride || GRAPH_EDGE_STYLE_TABLE;
@@ -1183,52 +1183,52 @@ function evaluateDesignApprovedResultPlan(session, policyOverride = null) {
   };
 }
 
-export const UiGraphSubgraphAndTreeChip = Object.freeze({
+export const UiGraphSubgraphAndTreeChip = {
   id: 'UiGraphSubgraphAndTreeChip',
-  consumes: Object.freeze(['ProjectCenterGraphPayload', 'GraphFilterOptions']),
-  produces: Object.freeze(['FilteredSubgraph', 'FallbackDecompositionTrees', 'GraphOverviewPlan']),
+  consumes: ['ProjectCenterGraphPayload', 'GraphFilterOptions'],
+  produces: ['FilteredSubgraph', 'FallbackDecompositionTrees', 'GraphOverviewPlan'],
   effect: 'Pure',
-  tables: Object.freeze({
+  tables: {
     GRAPH_GLOBAL_STATUS_STYLE_TABLE,
     UI_GRAPH_VIEW_POLICY_TABLE,
-  }),
+  },
   evaluate: evaluateGraphOverviewPlan,
   filterByLeader: filterGraphByLeader,
   buildFallbackTrees: buildFallbackTreesFromGraph,
-});
+};
 
-export const UiGraphDagLayoutAndStyleChip = Object.freeze({
+export const UiGraphDagLayoutAndStyleChip = {
   id: 'UiGraphDagLayoutAndStyleChip',
-  consumes: Object.freeze(['SubgraphNodes', 'SubgraphEdges', 'MemberStatusSchemas']),
-  produces: Object.freeze(['PositionedDagLayout', 'SvgBezierEdgeRoutes', 'GraphNodeCardPlan']),
+  consumes: ['SubgraphNodes', 'SubgraphEdges', 'MemberStatusSchemas'],
+  produces: ['PositionedDagLayout', 'SvgBezierEdgeRoutes', 'GraphNodeCardPlan'],
   effect: 'Pure',
-  tables: Object.freeze({
+  tables: {
     GRAPH_EDGE_STYLE_TABLE,
     GRAPH_SOCKET_STYLE_TABLE,
     GRAPH_LOCAL_DEP_STYLE_TABLE,
     GRAPH_CRITICAL_ROLE_CHIP_TABLE,
     UI_GRAPH_NODE_FOCUS_TAB_TABLE,
     UI_GRAPH_VIEW_POLICY_TABLE,
-  }),
+  },
   evaluate: computeDagLayout,
   evaluateNodeCard: evaluateGraphNodeCardPlan,
   estimateHeight: estimateGraphNodeHeight,
   resolveEdgeStyle: resolveGraphEdgeStyle,
   resolveSocketStyle: resolveGraphSocketStyle,
   resolveFocusTab: resolveGraphNodeFocusTab,
-});
+};
 
-export const UiDesignSessionControlChip = Object.freeze({
+export const UiDesignSessionControlChip = {
   id: 'UiDesignSessionControlChip',
-  consumes: Object.freeze(['DesignSessionSnapshot', 'ProvidersPoolConfig', 'DesignNavFilter']),
-  produces: Object.freeze(['DesignSelectionState', 'DesignControlBarPlan', 'DesignMessageSubmitPlan']),
+  consumes: ['DesignSessionSnapshot', 'ProvidersPoolConfig', 'DesignNavFilter'],
+  produces: ['DesignSelectionState', 'DesignControlBarPlan', 'DesignMessageSubmitPlan'],
   effect: 'Pure',
-  tables: Object.freeze({
+  tables: {
     DESIGN_EFFORT_OPTION_TABLE,
     DESIGN_CONTROL_BAR_META_TABLE,
     DESIGN_MESSAGE_SUBMIT_META_TABLE,
     UI_DESIGN_VIEW_POLICY_TABLE,
-  }),
+  },
   evaluate: evaluateDesignControlBarPlan,
   evaluateSelection: evaluateDesignSelectionState,
   resolveSubmitPlan: resolveDesignMessageSubmitPlan,
@@ -1239,42 +1239,29 @@ export const UiDesignSessionControlChip = Object.freeze({
   buildDefaultParticipants,
   buildNextParticipant: buildNextDraftParticipant,
   resolveTraceTaskId: resolveParticipantLatestTraceTaskId,
-});
+};
 
-export const UiDesignRoundFeedAndResultChip = Object.freeze({
+export const UiDesignRoundFeedAndResultChip = {
   id: 'UiDesignRoundFeedAndResultChip',
-  consumes: Object.freeze(['DesignSessionSnapshot']),
-  produces: Object.freeze(['DesignMemberBarPlan', 'DesignGroupChatFeedPlan', 'DesignApprovedResultPlan']),
+  consumes: ['DesignSessionSnapshot'],
+  produces: ['DesignMemberBarPlan', 'DesignGroupChatFeedPlan', 'DesignApprovedResultPlan'],
   effect: 'Pure',
-  tables: Object.freeze({
+  tables: {
     DESIGN_REVIEW_SECTION_TABLE,
     DESIGN_VERDICT_META_TABLE,
     UI_DESIGN_VIEW_POLICY_TABLE,
-  }),
+  },
   evaluate: evaluateDesignGroupChatFeedPlan,
   evaluateMemberBar: evaluateDesignMemberBarPlan,
   evaluateApprovedResult: evaluateDesignApprovedResultPlan,
   isLongMarkdown,
   formatElapsedSince: formatDesignElapsedSince,
-});
+};
 
-export const UI_GRAPH_DESIGN_CHIP_CHAIN = Object.freeze([
+export const UI_GRAPH_DESIGN_CHIP_CHAIN = [
   UiGraphSubgraphAndTreeChip,
   UiGraphDagLayoutAndStyleChip,
   UiDesignSessionControlChip,
   UiDesignRoundFeedAndResultChip,
-]);
+];
 
-export function inspectGraphDesignCircuit() {
-  return Object.freeze({
-    id: 'UiGraphDesignCircuit',
-    effect: 'Pure',
-    chips: UI_GRAPH_DESIGN_CHIP_CHAIN.map((chip) => Object.freeze({
-      id: chip.id,
-      effect: chip.effect,
-      consumes: chip.consumes,
-      produces: chip.produces,
-      tableNames: Object.keys(chip.tables),
-    })),
-  });
-}

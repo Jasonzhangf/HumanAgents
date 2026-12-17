@@ -114,7 +114,7 @@ pub fn can_actor_close_task(
         .iter()
         .any(|p| p.actor_id == caller_id && is_close_authority_role(p.role));
 
-    ha_types::table_select::ordered(TASK_CLOSE_AUTHORITY_TABLE, |rule| {
+    appsdk_table_engine::decide(&(TASK_CLOSE_AUTHORITY_TABLE).iter().collect::<Vec<_>>(), appsdk_table_engine::Mode::Ordered, |__r| { let rule = *__r; {
         rule.caller_non_empty.is_none_or(|v| v == caller_non_empty)
             && rule.is_creator.is_none_or(|v| v == is_creator)
             && rule.is_manager.is_none_or(|v| v == is_manager)
@@ -127,7 +127,7 @@ pub fn can_actor_close_task(
             && rule
                 .has_participant_authority_role
                 .is_none_or(|v| v == has_participant_authority_role)
-    })
+    } }, |__r| Ok(*__r)).ok().and_then(|__v| __v.into_iter().next())
     .map(|rule| rule.allowed)
     .expect("TASK_CLOSE_AUTHORITY_TABLE must be exhaustive")
 }
@@ -310,7 +310,7 @@ pub const SESSION_DELIVERY_WAKE_TABLE: &[SessionDeliveryWakeRule] = &[
 pub fn evaluate_session_delivery_wake(
     facts: SessionDeliveryWakeFacts,
 ) -> SessionDeliveryWakeAction {
-    ha_types::table_select::ordered(SESSION_DELIVERY_WAKE_TABLE, |rule| {
+    appsdk_table_engine::decide(&(SESSION_DELIVERY_WAKE_TABLE).iter().collect::<Vec<_>>(), appsdk_table_engine::Mode::Ordered, |__r| { let rule = *__r; {
         rule.already_consumed
             .is_none_or(|v| v == facts.already_consumed)
             && rule.status.is_none_or(|v| v == facts.status)
@@ -321,7 +321,7 @@ pub fn evaluate_session_delivery_wake(
             && rule
                 .is_shared_main_session
                 .is_none_or(|v| v == facts.is_shared_main_session)
-    })
+    } }, |__r| Ok(*__r)).ok().and_then(|__v| __v.into_iter().next())
     .map(|rule| rule.action)
     .expect("SESSION_DELIVERY_WAKE_TABLE must be exhaustive")
 }

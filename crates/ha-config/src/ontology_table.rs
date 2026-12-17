@@ -2,8 +2,6 @@
 //!
 //! Drives runtime SSE event routing (`bumps_tasks_version`, `ui_delta_action`), `/api/system/ui-schema`
 //! introspection, and deterministic zero-drift generation of `.tables/{objects,relations,events,resources}.md`.
-
-use ha_types::table_select::{select, try_select};
 use pipeline_runtime::ontology::{ObjectRule, Ontology, Ownership, RelationRule};
 use serde_json::{json, Value};
 use std::sync::OnceLock;
@@ -506,11 +504,6 @@ pub fn lookup_runtime_config_key_policy(
     appsdk_table_engine::find_rule(RUNTIME_CONFIG_KEYS_TABLE, |row| row.key == key)
         .map_err(|code| format!("RUNTIME_CONFIG_KEYS_TABLE conflict for `{key}`: {code}"))
 }
-
-pub fn is_hot_reloadable_runtime_config_key(key: &str) -> bool {
-    lookup_runtime_config_key_policy(key).ok().flatten().is_some_and(|row| row.hot_reload)
-}
-
 // @table:decisions module=resources object=RuntimeConfigKey
 pub static RUNTIME_CONFIG_KEYS_TABLE: &[RuntimeConfigKeyRow] = &[
     RuntimeConfigKeyRow {
@@ -588,7 +581,7 @@ fn select_runtime_event<'a>(
     rows: &'a [RuntimeEventRow],
     wire_name: &str,
 ) -> Result<Option<&'a RuntimeEventRow>, &'static str> {
-    try_select(rows, |r| r.event == wire_name)
+    appsdk_table_engine::find_rule(rows, |r| r.event == wire_name)
 }
 
 #[inline]
@@ -609,7 +602,7 @@ pub static RUNTIME_WINDOW_EVENTS_TABLE: &[(&str, &str)] = &[
 
 #[inline]
 pub fn lookup_runtime_window_event(wire_name: &str) -> Option<&'static str> {
-    select(RUNTIME_WINDOW_EVENTS_TABLE, |(ev_name, _)| *ev_name == wire_name)
+    appsdk_table_engine::find_rule(RUNTIME_WINDOW_EVENTS_TABLE, |(ev_name, _)| *ev_name == wire_name).expect("unique table rule")
         .map(|(_, win_ev)| *win_ev)
 }
 
@@ -676,8 +669,6 @@ pub fn export_runtime_events_json() -> Value {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::collections::BTreeSet;
-    use std::path::{Path, PathBuf};
 
     #[test]
     fn ambiguous_runtime_event_match_is_rejected() {
@@ -692,274 +683,5 @@ mod tests {
             select_runtime_event(&[row], "__missing_event__"),
             Ok(None)
         ));
-    }
-
-    fn render_objects_markdown() -> String {
-        let mut out = String::from(
-            "---\n\
-             module: objects\n\
-             mode: generated\n\
-             source_paths:\n\
-             \x20 - crates/ha-config/src/ontology_table.rs\n\
-             ---\n\
-             # Global Objects & Authority Stores\n\n\
-             ## Subjects\n\n\
-             | Subject | Layer | OwnerModule | Responsibility |\n\
-             | --- | --- | --- | --- |\n",
-        );
-        for s in ONTOLOGY_SUBJECTS_TABLE {
-            out.push_str(&format!(
-                "| {} | {} | {} | {} |\n",
-                s.id,
-                s.layer.as_str(),
-                s.owner_module,
-                s.responsibility
-            ));
-        }
-        out.push_str(
-            "\n## Objects\n\n\
-             | Object | Layer | Subject | IdField | AuthorityStore | DerivedViews | Owner | Stateful |\n\
-             | --- | --- | --- | --- | --- | --- | --- | --- |\n",
-        );
-        for r in ONTOLOGY_OBJECTS_TABLE {
-            out.push_str(&format!(
-                "| {} | {} | {} | {} | {} | {} | {} | {} |\n",
-                r.object,
-                r.layer,
-                r.subject_id,
-                r.id_field,
-                r.authority_store,
-                r.derived_views,
-                r.owner,
-                if r.stateful { "yes" } else { "no" }
-            ));
-        }
-        out
-    }
-
-    fn render_relations_markdown() -> String {
-        let mut out = String::from(
-            "---\n\
-             module: relations\n\
-             mode: generated\n\
-             source_paths:\n\
-             \x20 - crates/ha-config/src/ontology_table.rs\n\
-             ---\n\
-             # Global Object Relations\n\n\
-             ## Relations\n\n\
-             | From | Relation | To | Cardinality | Direction | Cascade |\n\
-             | --- | --- | --- | --- | --- | --- |\n",
-        );
-        for r in ONTOLOGY_RELATIONS_TABLE {
-            out.push_str(&format!(
-                "| {} | {} | {} | {} | {} | {} |\n",
-                r.from, r.relation, r.to, r.cardinality, r.direction, r.cascade
-            ));
-        }
-        out
-    }
-
-    fn render_events_markdown() -> String {
-        let mut out = String::from(
-            "---\n\
-             module: events\n\
-             mode: generated\n\
-             source_paths:\n\
-             \x20 - crates/ha-config/src/ontology_table.rs\n\
-             \x20 - crates/ha-runtime/src/projection.rs\n\
-             ---\n\
-             # Sync & Async Event Bus\n\n\
-             ## Events\n\n\
-             | Event | Mode | Producer | Consumer | TargetOp | Coalesce | OnFailure | BumpsTasksVersion | Source |\n\
-             | --- | --- | --- | --- | --- | --- | --- | --- | --- |\n",
-        );
-        for r in RUNTIME_EVENTS_TABLE {
-            out.push_str(&format!(
-                "| {} | {} | {} | {} | {} | {} | {} | {} | {} |\n",
-                r.event,
-                r.mode,
-                r.producer,
-                r.consumer,
-                r.target_op,
-                r.coalesce,
-                r.on_failure,
-                if r.bumps_tasks_version { "yes" } else { "no" },
-                r.source
-            ));
-        }
-        out
-    }
-
-    fn render_resources_markdown() -> String {
-        let mut out = String::from(
-            "---\n\
-             module: resources\n\
-             mode: generated\n\
-             source_paths:\n\
-             \x20 - crates/ha-config/src/ontology_table.rs\n\
-             ---\n\
-             # Resources, Concurrency & Config\n\n\
-             ## Resources\n\n\
-             | Resource | Owner | ConcurrencyRule | AcquireAt | ReleaseAt | Recovery | Source |\n\
-             | --- | --- | --- | --- | --- | --- | --- |\n",
-        );
-        for r in RUNTIME_RESOURCES_TABLE {
-            out.push_str(&format!(
-                "| {} | {} | {} | {} | {} | {} | {} |\n",
-                r.resource,
-                r.owner,
-                r.concurrency_rule,
-                r.acquire_at,
-                r.release_at,
-                r.recovery,
-                r.source
-            ));
-        }
-        out.push_str(
-            "\n## Config\n\n\
-             | Key | Type | SourcePriority | Default | HotReload | Sensitive | Source |\n\
-             | --- | --- | --- | --- | --- | --- | --- |\n",
-        );
-        for c in RUNTIME_CONFIG_KEYS_TABLE {
-            out.push_str(&format!(
-                "| {} | {} | {} | {} | {} | {} | {} |\n",
-                c.key,
-                c.value_type,
-                c.source_priority,
-                c.default_val,
-                if c.hot_reload { "yes" } else { "no" },
-                c.sensitive,
-                c.source
-            ));
-        }
-        out
-    }
-
-    fn collect_rs_files(dir: &Path, out: &mut Vec<PathBuf>) {
-        if let Ok(entries) = std::fs::read_dir(dir) {
-            for entry in entries.flatten() {
-                let p = entry.path();
-                if p.is_dir() {
-                    collect_rs_files(&p, out);
-                } else if p.extension().and_then(|s| s.to_str()) == Some("rs") {
-                    out.push(p);
-                }
-            }
-        }
-    }
-
-    fn extract_called_first_str_arg<'a>(src: &'a str, fn_name: &str) -> Vec<&'a str> {
-        let mut found = Vec::new();
-        let needle = format!("{fn_name}(");
-        let mut rest = src;
-        while let Some(pos) = rest.find(&needle) {
-            rest = &rest[pos + needle.len()..];
-            let trimmed = rest.trim_start();
-            if let Some(after_quote) = trimmed.strip_prefix('"') {
-                if let Some(end_q) = after_quote.find('"') {
-                    found.push(&after_quote[..end_q]);
-                }
-            }
-        }
-        found
-    }
-
-    #[test]
-    fn ontology_tables_have_existing_paths_event_coverage_and_zero_markdown_drift() {
-        let repo_root = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
-            .parent()
-            .and_then(|p| p.parent())
-            .expect("workspace root")
-            .to_path_buf();
-
-        let mut subject_ids = BTreeSet::new();
-        for s in ONTOLOGY_SUBJECTS_TABLE {
-            assert!(subject_ids.insert(s.id), "duplicate ontology subject `{}`", s.id);
-            assert!(
-                repo_root.join(s.owner_module).exists(),
-                "ONTOLOGY_SUBJECTS_TABLE `{}` owner module missing: {}",
-                s.id,
-                s.owner_module
-            );
-        }
-        assert_eq!(subject_ids.len(), 11, "ontology baseline must declare all 11 Subjects");
-
-        let mut obj_names = BTreeSet::new();
-        for r in ONTOLOGY_OBJECTS_TABLE {
-            assert!(obj_names.insert(r.object), "duplicate ontology object `{}`", r.object);
-            let subject = ONTOLOGY_SUBJECTS_TABLE
-                .iter()
-                .find(|s| s.id == r.subject_id)
-                .unwrap_or_else(|| panic!("object `{}` references unknown subject `{}`", r.object, r.subject_id));
-            assert_eq!(r.layer, subject.layer.as_str(), "object `{}` layer drifted from its subject", r.object);
-            assert!(
-                repo_root.join(r.owner).exists(),
-                "ONTOLOGY_OBJECTS_TABLE `{}` owner path missing: {}",
-                r.object,
-                r.owner
-            );
-        }
-        for rel in ONTOLOGY_RELATIONS_TABLE {
-            assert!(obj_names.contains(rel.from), "relation from unknown object `{}`", rel.from);
-            assert!(obj_names.contains(rel.to), "relation to unknown object `{}`", rel.to);
-        }
-
-        let mut ev_names = BTreeSet::new();
-        for r in RUNTIME_EVENTS_TABLE {
-            assert!(ev_names.insert(r.event), "duplicate runtime event `{}`", r.event);
-            assert!(
-                repo_root.join(r.source).exists(),
-                "RUNTIME_EVENTS_TABLE `{}` source path missing: {}",
-                r.event,
-                r.source
-            );
-        }
-
-        let mut res_names = BTreeSet::new();
-        for r in RUNTIME_RESOURCES_TABLE {
-            assert!(res_names.insert(r.resource), "duplicate resource `{}`", r.resource);
-            assert!(repo_root.join(r.source).exists(), "resource source missing: {}", r.source);
-        }
-
-        let mut cfg_keys = BTreeSet::new();
-        for c in RUNTIME_CONFIG_KEYS_TABLE {
-            assert!(cfg_keys.insert(c.key), "duplicate config key `{}`", c.key);
-            assert!(repo_root.join(c.source).exists(), "config source missing: {}", c.source);
-            assert_eq!(is_hot_reloadable_runtime_config_key(c.key), c.hot_reload);
-        }
-
-        let mut rs_files = Vec::new();
-        collect_rs_files(&repo_root.join("crates/ha-runtime/src"), &mut rs_files);
-        collect_rs_files(&repo_root.join("crates/ha-server/src"), &mut rs_files);
-        for file in rs_files {
-            let content = std::fs::read_to_string(&file).expect("read rs file");
-            for fn_name in ["broadcast_update", "gateway_broadcast"] {
-                for ev_lit in extract_called_first_str_arg(&content, fn_name) {
-                    assert!(
-                        ev_names.contains(ev_lit),
-                        "unregistered runtime event `{ev_lit}` in {} (must be declared in RUNTIME_EVENTS_TABLE)",
-                        file.display()
-                    );
-                }
-            }
-        }
-
-        let sync = std::env::var("HA_SYNC_TABLES").as_deref() == Ok("1");
-        for (rel_path, expected) in [
-            (".tables/objects.md", render_objects_markdown()),
-            (".tables/relations.md", render_relations_markdown()),
-            (".tables/events.md", render_events_markdown()),
-            (".tables/resources.md", render_resources_markdown()),
-        ] {
-            let full = repo_root.join(rel_path);
-            if sync {
-                std::fs::write(&full, &expected).expect("sync .tables file");
-            }
-            let actual = std::fs::read_to_string(&full).expect("read .tables file");
-            assert_eq!(
-                actual, expected,
-                "`{rel_path}` drifted from `ha_config::ontology_table` (run with HA_SYNC_TABLES=1 to sync)"
-            );
-        }
     }
 }

@@ -177,7 +177,7 @@ fn default_tool_batch_policy_bytes() -> &'static [u8] {
         .as_slice()
 }
 
-pub fn hygiene_role(role: MessageRole) -> HygieneRole {
+fn hygiene_role(role: MessageRole) -> HygieneRole {
     match role {
         MessageRole::System => HygieneRole::System,
         MessageRole::User => HygieneRole::User,
@@ -186,7 +186,7 @@ pub fn hygiene_role(role: MessageRole) -> HygieneRole {
     }
 }
 
-pub fn model_role(role: HygieneRole) -> MessageRole {
+fn model_role(role: HygieneRole) -> MessageRole {
     match role {
         HygieneRole::System => MessageRole::System,
         HygieneRole::User => MessageRole::User,

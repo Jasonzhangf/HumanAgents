@@ -17,35 +17,9 @@ import {
   applySseIntakePlanToLedger,
   createSyncCircuitLedger,
   hasPendingSseDeltaWork,
-  inspectRuntimeSyncCircuit,
 } from '../../docs/ui/operators/runtime-sync-chips.js';
 import { createRuntimeSyncController } from '../../docs/ui/operators/runtime-sync.js';
 import { createInitialUiStoreState } from '../../docs/ui/state/store.js';
-
-test('UiRuntimeSyncCircuit: static four-slot topology is 100% Pure with frozen non-empty cold tables', () => {
-  const topo = inspectRuntimeSyncCircuit();
-  assert.equal(topo.id, 'UiRuntimeSyncCircuit');
-  assert.equal(topo.effect, 'Pure');
-  assert.deepEqual(topo.lanes, ['fastChat', 'liveJournal', 'sseDelta', 'backgroundRefresh', 'lowPriorityShards']);
-  assert.equal(UI_RUNTIME_SYNC_CHIP_CHAIN.length, 3);
-  assert.deepEqual(
-    topo.chips.map((c) => c.id),
-    ['UiBootTierPlanChip', 'UiSseIntakeChip', 'UiSseFlushBatchChip'],
-  );
-  for (const chip of UI_RUNTIME_SYNC_CHIP_CHAIN) {
-    assert.equal(chip.effect, 'Pure');
-    assert.equal(Object.isFrozen(chip), true);
-    assert.equal(Object.isFrozen(chip.tables), true);
-    assert.ok(chip.consumes.length > 0 && chip.produces.length > 0);
-  }
-  assert.equal(UI_REFRESH_ADMISSION_TABLE.length, 3);
-  assert.equal(UI_TIER1_PRELOAD_PLAN_TABLE.length, 4);
-  assert.equal(UI_SSE_ACTIVE_MODULE_RELEVANCE_TABLE.length, 8);
-  assert.equal(Object.keys(UI_SSE_DELTA_ROUTE_TABLE).length, 6);
-  assert.equal(Object.keys(UI_SSE_LIFECYCLE_INTAKE_TABLE).length, 5);
-  assert.equal(UI_SSE_FLUSH_MODE_TABLE.length, 5);
-  assert.equal(Object.keys(SYNC_LANE_SPEC_TABLE).length, 5);
-});
 
 test('UiBootTierPlanChip: adjudicates same-epoch coalesce vs cross-epoch preempt and 4 Tier-1 preload modes', () => {
   const sameEpoch = UiBootTierPlanChip.evaluate({

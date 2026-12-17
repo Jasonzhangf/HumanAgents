@@ -1669,13 +1669,13 @@ async function renderGraphPanel({ proj, agent, taskId, isPanelCurrent, targetTit
   targetContentEl.innerHTML = `<div class="pc-loading-box"><strong>Graph 视图就绪中</strong><span>${esc(mod?.__loadError || '等待 Graph 视图模块加载')}</span></div>`;
 }
 
-const INSPECTOR_PANEL_TABLE = Object.freeze({
-  doc: Object.freeze({ standaloneOverlay: true, render: renderDocPanel }),
-  task_detail: Object.freeze({ standaloneOverlay: true, render: renderTaskDetailPanel }),
-  overview: Object.freeze({ render: renderOverviewPanel }),
-  members: Object.freeze({ render: renderMembersPanel }),
-  graph: Object.freeze({ render: renderGraphPanel }),
-  browser: Object.freeze({
+const INSPECTOR_PANEL_TABLE = {
+  doc: { standaloneOverlay: true, render: renderDocPanel },
+  task_detail: { standaloneOverlay: true, render: renderTaskDetailPanel },
+  overview: { render: renderOverviewPanel },
+  members: { render: renderMembersPanel },
+  graph: { render: renderGraphPanel },
+  browser: {
     render: async ({ isPanelCurrent, targetTitleEl, targetContentEl }) => {
       targetTitleEl.textContent = '浏览器串流与人工接管';
       if (!targetContentEl.querySelector('.browser-stream-shell')) {
@@ -1684,8 +1684,8 @@ const INSPECTOR_PANEL_TABLE = Object.freeze({
         if (typeof mod?.renderBrowserView === 'function') await mod.renderBrowserView(targetContentEl);
       }
     },
-  }),
-  design: Object.freeze({
+  },
+  design: {
     render: async ({ proj, agent, taskId, isPanelCurrent, isSameMainTab, targetTitleEl, targetContentEl, els }) => {
       const target = taskId && typeof taskId === 'object' ? taskId : {};
       const pid = proj?.id || state.projId || 'global';
@@ -1725,14 +1725,14 @@ const INSPECTOR_PANEL_TABLE = Object.freeze({
         });
       }
     },
-  }),
-  callchain: Object.freeze({ render: renderCallchainPanel }),
-  trace: Object.freeze({ render: renderTracePanel }),
-  context: Object.freeze({ render: renderContextPanel }),
-  checkpoints: Object.freeze({ render: renderCheckpointsPanel }),
-  tickets: Object.freeze({ requiresAgent: true, render: renderTicketsPanel }),
-  bugs: Object.freeze({ requiresAgent: true, render: renderBugsPanel }),
-  board: Object.freeze({
+  },
+  callchain: { render: renderCallchainPanel },
+  trace: { render: renderTracePanel },
+  context: { render: renderContextPanel },
+  checkpoints: { render: renderCheckpointsPanel },
+  tickets: { requiresAgent: true, render: renderTicketsPanel },
+  bugs: { requiresAgent: true, render: renderBugsPanel },
+  board: {
     requiresAgent: true,
     prefetchAgentState: true,
     isBoard: true,
@@ -1795,11 +1795,11 @@ const INSPECTOR_PANEL_TABLE = Object.freeze({
         });
       }
     },
-  }),
-  inbox: Object.freeze({ requiresAgent: true, prefetchAgentState: true, render: renderInboxPanel }),
-  patrol: Object.freeze({ requiresAgent: true, render: renderPatrolPanel }),
-  comm: Object.freeze({ requiresAgent: true, prefetchAgentState: true, render: renderCommPanel }),
-});
+  },
+  inbox: { requiresAgent: true, prefetchAgentState: true, render: renderInboxPanel },
+  patrol: { requiresAgent: true, render: renderPatrolPanel },
+  comm: { requiresAgent: true, prefetchAgentState: true, render: renderCommPanel },
+};
 
 export async function openPanel(kind, taskId, els) {
   const spec = INSPECTOR_PANEL_TABLE[kind];

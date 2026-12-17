@@ -18,11 +18,11 @@ let lastQuotaPillProviderId = '';
 let lastQuotaPillFetchedAt = 0;
 
 const CONTEXT_RING_CIRCUMFERENCE = 43.98;
-const CONTEXT_RING_LEVEL_TABLE = Object.freeze([
-  Object.freeze({ minPct: 85, warn: false, danger: true }),
-  Object.freeze({ minPct: 70, warn: true, danger: false }),
-  Object.freeze({ minPct: 0, warn: false, danger: false }),
-]);
+const CONTEXT_RING_LEVEL_TABLE = [
+  { minPct: 85, warn: false, danger: true },
+  { minPct: 70, warn: true, danger: false },
+  { minPct: 0, warn: false, danger: false },
+];
 
 function formatContextTokensK(n) {
   const v = Math.max(0, Number(n) || 0);

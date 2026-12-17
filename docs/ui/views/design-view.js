@@ -41,10 +41,10 @@ const ICON_AUTHOR = '<svg class="design-role-svg is-author-svg" width="14" heigh
 const ICON_REVIEWER = '<svg class="design-role-svg is-reviewer-svg" width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M2.5 3.5h11a1 1 0 0 1 1 1v6.2a1 1 0 0 1-1 1H6.5l-3 2.3v-2.3h-1a1 1 0 0 1-1-1V4.5a1 1 0 0 1 1-1z"/><path d="M5.5 7.5h5M5.5 9.6h3.2"/></svg>';
 const THINKING_DOTS_HTML = '<span class="design-thinking-dots" aria-hidden="true"><span></span><span></span><span></span></span>';
 
-const ROLE_VISUAL_TABLE = Object.freeze({
-  author: Object.freeze({ cls: 'is-author', icon: ICON_AUTHOR, miniBadge: '<span class="design-role-mini is-author">主笔·构建权</span>' }),
-  reviewer: Object.freeze({ cls: 'is-reviewer', icon: ICON_REVIEWER, miniBadge: '<span class="design-role-mini is-reviewer">评审</span>' }),
-});
+const ROLE_VISUAL_TABLE = {
+  author: { cls: 'is-author', icon: ICON_AUTHOR, miniBadge: '<span class="design-role-mini is-author">主笔·构建权</span>' },
+  reviewer: { cls: 'is-reviewer', icon: ICON_REVIEWER, miniBadge: '<span class="design-role-mini is-reviewer">评审</span>' },
+};
 
 function wrapClampedBlock(clampKey, innerHtml, expandedKeys, sizeCls = '', isMd = false) {
   const isExpanded = expandedKeys?.has?.(clampKey);

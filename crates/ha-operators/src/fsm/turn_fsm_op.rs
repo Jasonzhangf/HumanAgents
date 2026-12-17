@@ -16,7 +16,6 @@ use super::table_engine::{
 };
 use super::EnabledOp;
 use crate::retry_op::{MAX_TRANSIENT_RETRIES, TRANSIENT_RETRIES_BEFORE_FAILOVER};
-use ha_types::table_select::select;
 use serde::{Deserialize, Serialize};
 use std::collections::VecDeque;
 
@@ -341,7 +340,7 @@ impl TurnStepDecision {
             (Some(true), evaluate_empty_response_retry),
             (Some(false), |_| TurnStepDecision::TryFailoverOnEmptyResponse),
         ];
-        let (_, effect) = select(LOOKUP, |r| r.0 == already_tried).expect("backup lookup result");
+        let (_, effect) = appsdk_table_engine::find_rule(LOOKUP, |r| r.0 == already_tried).expect("unique table rule").expect("backup lookup result");
         effect(counters)
     }
 
@@ -543,7 +542,7 @@ impl TurnStepCounters {
             (Failed, true, false, None),
             (Failed, true, true, None),
         ];
-        let op = select(AFTER, |&(s, e, a, _)| (s, e, a) == (self.phase, ended, aborted))
+        let op = appsdk_table_engine::find_rule(AFTER, |&(s, e, a, _)| (s, e, a) == (self.phase, ended, aborted)).expect("unique table rule")
             .ok_or_else(|| format!("无效模型输出状态 {:?}", self.phase))?.3;
         op.map_or(Ok(()), |op| self.transition(op))
     }
@@ -623,7 +622,7 @@ const SPIN_WINDOW: usize = 6;
 pub fn detect_runaway_tool_spin(events: &[ToolExecution]) -> Option<String> {
     let tail = events.get(events.len().checked_sub(SPIN_WINDOW)?..)?;
     let pair = (tail[0].operation, tail[1].operation);
-    (select(SPIN_PAIRS, |p| *p == pair).is_some() && tail.chunks_exact(2).all(|chunk| chunk == &tail[..2]))
+    (appsdk_table_engine::find_rule(SPIN_PAIRS, |p| *p == pair).expect("unique table rule").is_some() && tail.chunks_exact(2).all(|chunk| chunk == &tail[..2]))
         .then(|| "检测到单轮内连续 3 轮 task.create ↔ task.close 空转死循环，框架已触发熔断并终止本轮执行，防止无限消耗 token。".to_string())
 }
 

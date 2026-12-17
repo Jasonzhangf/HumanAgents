@@ -20,32 +20,32 @@ import {
 } from '../operators/op-table.js';
 
 // Single source of truth for memory scopes, labels, grouping, and global tree hierarchy
-const MEMORY_SCOPE_TABLE = Object.freeze([
+const MEMORY_SCOPE_TABLE = [
   { scope: 'erp_skill', itemLabel: 'ERP 流程与 Skill 优化', groupLabel: 'ERP 流程与 Skill 优化', treeTitle: 'ERP 流程与 Skill 优化', byProject: false },
   { scope: 'global_memory', itemLabel: '全局架构记忆', groupLabel: '全局记忆', treeTitle: '全局记忆（全项目）', byProject: false },
   { scope: 'user_preference', itemLabel: '用户偏好', groupLabel: '用户喜好与偏好', treeTitle: '用户喜好与偏好', byProject: false },
   { scope: 'project_memory', itemLabel: '项目语义记忆', groupLabel: '', treeTitle: '项目记忆', byProject: true },
-]);
-const MEMORY_SCOPE_BY_KEY = Object.freeze(Object.fromEntries(MEMORY_SCOPE_TABLE.map((r) => [r.scope, r])));
+];
+const MEMORY_SCOPE_BY_KEY = Object.fromEntries(MEMORY_SCOPE_TABLE.map((r) => [r.scope, r]));
 
 
 
-const RECONCILE_SEVERITY_META = Object.freeze({
+const RECONCILE_SEVERITY_META = {
   high: { cls: 'is-high', label: '高冲突' },
   low: { cls: 'is-low', label: '低冲突' },
   medium: { cls: 'is-medium', label: '中冲突' },
-});
+};
 
-const RECONCILE_SUGGESTION_LABELS = Object.freeze({
+const RECONCILE_SUGGESTION_LABELS = {
   fix_code: '核对建议：修代码 · 报 Bug',
   update_memory: '核对建议：修记忆规则',
-});
+};
 
-const RECONCILE_DECISION_BTNS = Object.freeze([
+const RECONCILE_DECISION_BTNS = [
   { action: 'fix_code', cls: 'send-btn mem-btn', label: '修代码 · 报 Bug', title: '以 Ontology 规则为准，自动在目标项目提 Bug 修复代码' },
   { action: 'update_memory', cls: 'subtle-btn mem-btn', label: '修记忆规则', title: '以当前代码现状为准，派发记忆 Agent 修订规则' },
   { action: 'dismiss', cls: 'subtle-btn mem-btn', label: '忽略', title: '忽略此条冲突' },
-]);
+];
 
 let memoryRenderSeq = 0;
 

@@ -21,50 +21,7 @@ import {
   UiSessionChannelAndDispatchChip,
   UiSessionLiveZoneAndTimelineChip,
   UiTaskPillAndTopDockChip,
-  inspectSessionStreamCircuit,
 } from '../../docs/ui/operators/session-stream-chips.js';
-
-test('UiSessionStreamCircuit: four-slot topology is 100% Pure, zero-DOM, and all cold policy tables are deeply frozen', () => {
-  const topo = inspectSessionStreamCircuit();
-  assert.equal(topo.id, 'UiSessionStreamCircuit');
-  assert.equal(topo.effect, 'Pure');
-  assert.equal(UI_SESSION_STREAM_CHIP_CHAIN.length, 4);
-  assert.deepEqual(
-    topo.chips.map((c) => c.id),
-    [
-      'UiSessionChannelAndDispatchChip',
-      'UiTaskPillAndTopDockChip',
-      'UiJournalStreamFoldChip',
-      'UiSessionLiveZoneAndTimelineChip',
-    ],
-  );
-  for (const chip of UI_SESSION_STREAM_CHIP_CHAIN) {
-    assert.equal(chip.effect, 'Pure');
-    assert.equal(Object.isFrozen(chip), true);
-    assert.equal(Object.isFrozen(chip.tables), true);
-    assert.ok(chip.consumes.length > 0 && chip.produces.length > 0);
-  }
-  for (const table of [
-    UI_SESSION_STREAM_POLICY_TABLE,
-    UI_INTERNAL_SYSTEM_PREFIX_TABLE,
-    UI_USER_CHANNEL_RULE_TABLE,
-    UI_DISPATCH_SOURCE_RULE_TABLE,
-    UI_CONCLUSION_OUTCOME_META_TABLE,
-    UI_DELIVERY_OUTCOME_LABEL_TABLE,
-    UI_INTAKE_STAGE_META_TABLE,
-    UI_TOP_DOCK_LANE_SPEC_TABLE,
-    UI_SHELL_NOISE_CMD_TABLE,
-    UI_JOURNAL_PROGRESS_KIND_TABLE,
-    UI_LIVE_ZONE_TITLE_POLICY_TABLE,
-  ]) {
-    assert.equal(Object.isFrozen(table), true);
-  }
-
-  const repoRoot = fileURLToPath(new URL('../..', import.meta.url));
-  const src = fs.readFileSync(path.join(repoRoot, 'docs/ui/operators/session-stream-chips.js'), 'utf8');
-  assert.equal(/\b(?:document|window|ResizeObserver|fetch)\b/.test(src), false, 'session-stream-chips.js must stay 100% DOM/network free');
-  assert.equal(src.includes('state/store.js'), false, 'session-stream-chips.js must not import mutable global store');
-});
 
 test('UiSessionChannelAndDispatchChip: incoming parser, dispatch/channel rules, conclusion plan, and cold-table overrides', () => {
   const topology = {

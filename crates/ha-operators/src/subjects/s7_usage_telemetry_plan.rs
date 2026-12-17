@@ -420,36 +420,6 @@ pub fn attribute_cache_drop_causes_with_policy(
     out
 }
 
-/// Pure 14-day baseline + time-bucket anomaly detector parameterized by `&UsageTelemetryPolicyTable`.
-pub fn detect_cache_anomalies_with_policy(
-    policy: &UsageTelemetryPolicyTable,
-    records: &[UsageLedgerRecord],
-    filter: &StatsFilter,
-    project_names: &BTreeMap<String, String>,
-    time_series: &[TimeBucketPoint],
-    known_patterns: &[KnownCachePattern],
-) -> CacheAnomalyReport {
-    let (mut active_alerts, mut suppressed_items, cur_indices) =
-        detect_unattributed_cache_anomalies(
-            policy,
-            records,
-            filter,
-            project_names,
-            time_series,
-            known_patterns,
-        );
-    populate_and_sort_cache_anomalies(
-        policy,
-        records,
-        &cur_indices,
-        filter,
-        time_series,
-        known_patterns,
-        &mut active_alerts,
-        &mut suppressed_items,
-    )
-}
-
 fn detect_unattributed_cache_anomalies(
     policy: &UsageTelemetryPolicyTable,
     records: &[UsageLedgerRecord],

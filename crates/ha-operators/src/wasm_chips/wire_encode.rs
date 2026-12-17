@@ -219,7 +219,7 @@ fn ha_ephemeral_tail_markers() -> Vec<String> {
     ]
 }
 
-pub fn ha_wire_encode_policy(protocol: ProviderProtocol) -> WireEncodePolicyTable {
+fn ha_wire_encode_policy(protocol: ProviderProtocol) -> WireEncodePolicyTable {
     match protocol {
         ProviderProtocol::Anthropic => WireEncodePolicyTable {
             protocol: WireProtocol::Anthropic,

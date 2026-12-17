@@ -24,7 +24,7 @@ import {
 } from '../components/swarm-board-panel.js';
 
 // @table:ui object=OverviewRoleLabel kind=overview_role_labels module=project_overview
-export const OWNER_ROLE_LABEL_TABLE = Object.freeze({
+export const OWNER_ROLE_LABEL_TABLE = {
   ceo: '全局总控',
   explicit: '项目经理',
   implicit: '执行 Leader',
@@ -32,25 +32,25 @@ export const OWNER_ROLE_LABEL_TABLE = Object.freeze({
   reviewer: 'Reviewer',
   patrol: '巡检',
   auditor: '深度审计',
-});
+};
 
 // @table:ui object=OverviewAttentionKind kind=overview_attention_kinds module=project_overview
-export const ATTENTION_KIND_META_TABLE = Object.freeze({
-  ask_user: Object.freeze({ label: '需要你回复', actionLabel: '前往回复 →', badgeCls: 'pc-biz-waiting', expectedInput: '请回答上方问题或选择预设选项' }),
-  approval: Object.freeze({ label: '待人工审批', actionLabel: '前往审批 →', badgeCls: 'pc-biz-waiting', expectedInput: '请批准或拒绝该请求，可附说明' }),
-  design_paused_for_human: Object.freeze({ label: '设计方案待裁决', actionLabel: '查看设计 →', badgeCls: 'pc-biz-review', expectedInput: '请确认当前设计方案或补充修改意见' }),
-  dead_upstream: Object.freeze({ label: '依赖阻塞', actionLabel: '只读观测 →', badgeCls: 'pc-biz-failed', expectedInput: '系统内部自动处理（深度审计与显式 Agent 协调清理），仅提供只读观测' }),
-  pending_review: Object.freeze({ label: '内部待审', actionLabel: '只读观测 →', badgeCls: 'pc-biz-review', expectedInput: '系统内部由父任务或独立 Reviewer 自动裁决，无需人工验收，仅提供只读观测' }),
-  failed: Object.freeze({ label: '异常未闭环', actionLabel: '只读观测 →', badgeCls: 'pc-biz-failed', expectedInput: '系统内部由显式 Agent / 隐式 Leader 自动处理或止损，仅提供只读观测' }),
-});
+export const ATTENTION_KIND_META_TABLE = {
+  ask_user: { label: '需要你回复', actionLabel: '前往回复 →', badgeCls: 'pc-biz-waiting', expectedInput: '请回答上方问题或选择预设选项' },
+  approval: { label: '待人工审批', actionLabel: '前往审批 →', badgeCls: 'pc-biz-waiting', expectedInput: '请批准或拒绝该请求，可附说明' },
+  design_paused_for_human: { label: '设计方案待裁决', actionLabel: '查看设计 →', badgeCls: 'pc-biz-review', expectedInput: '请确认当前设计方案或补充修改意见' },
+  dead_upstream: { label: '依赖阻塞', actionLabel: '只读观测 →', badgeCls: 'pc-biz-failed', expectedInput: '系统内部自动处理（深度审计与显式 Agent 协调清理），仅提供只读观测' },
+  pending_review: { label: '内部待审', actionLabel: '只读观测 →', badgeCls: 'pc-biz-review', expectedInput: '系统内部由父任务或独立 Reviewer 自动裁决，无需人工验收，仅提供只读观测' },
+  failed: { label: '异常未闭环', actionLabel: '只读观测 →', badgeCls: 'pc-biz-failed', expectedInput: '系统内部由显式 Agent / 隐式 Leader 自动处理或止损，仅提供只读观测' },
+};
 
 // @table:ui object=OverviewInternalProgressMeta kind=overview_internal_progress module=project_overview
-export const INTERNAL_PROGRESS_STATE_META_TABLE = Object.freeze({
-  in_progress: Object.freeze({ pulse: true, prefix: '最近活动 ', badgeCls: 'pc-biz-running' }),
-  waiting_parent: Object.freeze({ pulse: false, prefix: '更新于 ', badgeCls: 'pc-biz-waiting' }),
-  awaiting_handler: Object.freeze({ pulse: false, prefix: '更新于 ', badgeCls: 'pc-biz-review' }),
-  orphan_pending: Object.freeze({ pulse: false, prefix: '更新于 ', badgeCls: 'pc-biz-failed' }),
-});
+export const INTERNAL_PROGRESS_STATE_META_TABLE = {
+  in_progress: { pulse: true, prefix: '最近活动 ', badgeCls: 'pc-biz-running' },
+  waiting_parent: { pulse: false, prefix: '更新于 ', badgeCls: 'pc-biz-waiting' },
+  awaiting_handler: { pulse: false, prefix: '更新于 ', badgeCls: 'pc-biz-review' },
+  orphan_pending: { pulse: false, prefix: '更新于 ', badgeCls: 'pc-biz-failed' },
+};
 
 export function renderInternalUrgentProgressHtml(item) {
   const prog = item?.internalProgress;
@@ -69,40 +69,40 @@ export function renderInternalUrgentProgressHtml(item) {
 }
 
 // @table:ui object=OverviewGoalSource kind=overview_goal_sources module=project_overview
-export const GOAL_SOURCE_LABEL_TABLE = Object.freeze({
+export const GOAL_SOURCE_LABEL_TABLE = {
   requirements_file: '项目需求文档',
   active_root_task: '当前活跃目标',
   project_workspace: '项目工作区',
-});
+};
 
 // @table:ui object=OverviewDeliveryOutcome kind=overview_delivery_outcomes module=project_overview
-export const DELIVERY_OUTCOME_LABEL_TABLE = Object.freeze({
+export const DELIVERY_OUTCOME_LABEL_TABLE = {
   verified_delivered: '已审查交付',
   executed_pending_review: '待审查',
   plan_proposed: '方案已提出',
   investigated_only: '已完成调研',
   handed_off: '已移交',
   rejected: '已打回',
-});
+};
 
 // @table:ui object=OverviewSectionTab kind=overview_section_tabs module=project_overview
-export const OVERVIEW_SECTION_TAB_TABLE = Object.freeze([
-  Object.freeze({ id: 'all', label: '全部' }),
-  Object.freeze({ id: 'human', label: '需你裁决' }),
-  Object.freeze({ id: 'internal', label: '内部观察' }),
-  Object.freeze({ id: 'running', label: '运行中' }),
-  Object.freeze({ id: 'patrol', label: '巡检' }),
-  Object.freeze({ id: 'completed', label: '近期完成' }),
-]);
+export const OVERVIEW_SECTION_TAB_TABLE = [
+  { id: 'all', label: '全部' },
+  { id: 'human', label: '需你裁决' },
+  { id: 'internal', label: '内部观察' },
+  { id: 'running', label: '运行中' },
+  { id: 'patrol', label: '巡检' },
+  { id: 'completed', label: '近期完成' },
+];
 
 // @table:ui object=OverviewPatrolTone kind=overview_patrol_tones module=project_overview
-export const PATROL_TONE_BADGE_TABLE = Object.freeze({
+export const PATROL_TONE_BADGE_TABLE = {
   live: 'pc-biz-executing',
   danger: 'pc-biz-failed',
   warn: 'pc-biz-waiting',
   ok: 'pc-biz-completed',
   muted: 'pc-biz-idle',
-});
+};
 
 function renderPatrolCardHtml(p, { isGlobalCeoScope = false } = {}) {
   const toneCls = PATROL_TONE_BADGE_TABLE[String(p.tone || '').trim()] || 'pc-biz-idle';
@@ -218,11 +218,11 @@ function resolveDeliveryOutcomeLabel(outcome) {
   return DELIVERY_OUTCOME_LABEL_TABLE[key] || outcome;
 }
 
-const GOAL_TERMINAL_META_TABLE = Object.freeze({
-  succeeded: Object.freeze({ label: '已完成', cls: 'pc-biz-completed' }),
-  failed: Object.freeze({ label: '失败', cls: 'pc-biz-failed' }),
-  stopped: Object.freeze({ label: '已停止', cls: 'pc-biz-waiting' }),
-});
+const GOAL_TERMINAL_META_TABLE = {
+  succeeded: { label: '已完成', cls: 'pc-biz-completed' },
+  failed: { label: '失败', cls: 'pc-biz-failed' },
+  stopped: { label: '已停止', cls: 'pc-biz-waiting' },
+};
 
 function renderWorkGoalCardHtml(wg, { isHistorical = false } = {}) {
   const done = Math.max(0, Number(wg.doneNodes || 0));

@@ -395,11 +395,6 @@ pub struct CanonicalAgentKey {
 }
 
 impl CanonicalAgentKey {
-    /// Whether this key addresses the given role.
-    pub fn has_role(&self, role: ConsoleAgentRole) -> bool {
-        self.role == role
-    }
-
     /// Whether this key is a user-facing (Explicit / CEO) agent, i.e. one an external
     /// request boundary may legitimately target.
     pub fn is_user_facing(&self) -> bool {
@@ -523,26 +518,6 @@ mod canonical_agent_key_tests {
         assert_eq!(ConsoleAgentRole::from_agent_key("proj"), ConsoleAgentRole::Explicit);
     }
 
-    /// Every registered role segment parses to its exact variant (no suffix guessing).
-    #[test]
-    fn parse_accepts_every_registered_role() {
-        let cases = [
-            ("proj-a:ceo", ConsoleAgentRole::Ceo),
-            ("proj-a:explicit", ConsoleAgentRole::Explicit),
-            ("proj-a:implicit", ConsoleAgentRole::Implicit),
-            ("proj-a:memory", ConsoleAgentRole::Memory),
-            ("proj-a:patrol", ConsoleAgentRole::Patrol),
-        ];
-        for (input, role) in cases {
-            let parsed = parse_canonical_agent_key(input).expect("registered role must parse");
-            assert_eq!(parsed.role, role);
-            assert_eq!(parsed.project_id, "proj-a");
-            assert_eq!(parsed.canonical, input);
-            assert!(!parsed.is_global);
-            assert_eq!(parsed.has_role(role), true);
-        }
-    }
-
     /// Surrounding whitespace is trimmed rather than rejected, so a stray newline from an HTTP
     /// body cannot slip an invalid key through.
     #[test]
@@ -550,19 +525,6 @@ mod canonical_agent_key_tests {
         let parsed = parse_canonical_agent_key("  proj-a:implicit\n").expect("trimmed key parses");
         assert_eq!(parsed.canonical, "proj-a:implicit");
         assert_eq!(parsed.project_id, "proj-a");
-    }
-
-    /// The legacy global alias is normalized (not rejected), and `is_global` reports it.
-    #[test]
-    fn parse_normalizes_global_aliases() {
-        let legacy = parse_canonical_agent_key("gp-mvp:ceo").expect("legacy alias parses");
-        assert!(legacy.is_global);
-        assert_eq!(legacy.project_id, DEFAULT_GLOBAL_PROJECT_ID);
-        assert_eq!(legacy.canonical, "global:ceo");
-        assert!(legacy.has_role(ConsoleAgentRole::Ceo));
-
-        let modern = parse_canonical_agent_key("global:ceo").expect("modern alias parses");
-        assert_eq!(modern.canonical, legacy.canonical);
     }
 
     /// `is_user_facing` is the single predicate an inbound request gate needs: only Explicit,

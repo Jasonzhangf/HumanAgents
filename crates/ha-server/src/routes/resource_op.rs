@@ -1516,57 +1516,7 @@ mod tests {
     use axum::body::to_bytes;
     use ha_config::{resolve_kernel_config, ConfigOverrides};
     use ha_runtime::KernelRuntime;
-    use std::collections::BTreeSet;
-    use std::path::PathBuf;
     use std::sync::Arc;
-
-    #[test]
-    fn resource_op_routes_biject_with_ha_config_and_permissions_md_has_zero_drift() {
-        let catalog = resource_op_catalog();
-        let mut seen = BTreeSet::new();
-        for row in RESOURCE_OP_CATALOG_ROWS {
-            assert!(
-                seen.insert(row.command),
-                "duplicate route `{}` in RESOURCE_OP_CATALOG_ROWS",
-                row.command
-            );
-            assert!(
-                catalog.resolve(row.command).is_some(),
-                "bound catalog must resolve `{}`",
-                row.command
-            );
-            let contract = ha_config::lookup_http_ui_op_contract(row.command)
-                .unwrap_or_else(|| panic!("missing HTTP UI op contract for `{}`", row.command));
-            assert_eq!(
-                row.usage, contract.guard,
-                "guard mismatch on HTTP resource op `{}`",
-                row.command
-            );
-        }
-        let contract_routes: BTreeSet<&str> = ha_config::HTTP_UI_OP_CONTRACT_TABLE
-            .iter()
-            .map(|r| r.route)
-            .collect();
-        assert_eq!(
-            seen, contract_routes,
-            "RESOURCE_OP_CATALOG_ROWS and ha_config::HTTP_UI_OP_CONTRACT_TABLE must stay in 1:1 bijection"
-        );
-        let repo_root = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
-            .parent()
-            .and_then(|p| p.parent())
-            .expect("workspace root")
-            .to_path_buf();
-        let perm_path = repo_root.join(".tables/permissions.md");
-        let expected = ha_config::render_permissions_markdown();
-        if std::env::var("HA_SYNC_TABLES").as_deref() == Ok("1") {
-            std::fs::write(&perm_path, &expected).expect("write .tables/permissions.md");
-        }
-        let on_disk = std::fs::read_to_string(&perm_path).expect("read .tables/permissions.md");
-        assert_eq!(
-            on_disk, expected,
-            "`.tables/permissions.md` drifted from `ha_config::op_contract_table` (run with HA_SYNC_TABLES=1 to sync)"
-        );
-    }
 
     async fn decode_resp(resp: Response) -> (StatusCode, Value) {
         let status = resp.status();

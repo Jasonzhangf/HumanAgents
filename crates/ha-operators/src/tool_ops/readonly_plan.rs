@@ -789,9 +789,9 @@ fn is_readonly_forbidden_wrapper(base: &str) -> bool {
 
 fn is_readonly_forbidden_tool_flag(base: &str, tok: &str) -> bool {
     let flag = tok.split('=').next().unwrap_or(tok);
-    ha_types::table_select::ordered(TOOL_FORBIDDEN_FLAG_TABLE, |(tools, flags)| {
+    appsdk_table_engine::decide(&(TOOL_FORBIDDEN_FLAG_TABLE).iter().collect::<Vec<_>>(), appsdk_table_engine::Mode::Ordered, |__r| { let (tools, flags) = *__r; {
         tools.contains(&base) && flags.contains(&flag)
-    })
+    } }, |__r| Ok(*__r)).ok().and_then(|__v| __v.into_iter().next())
     .is_some()
 }
 

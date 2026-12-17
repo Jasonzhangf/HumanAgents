@@ -27,9 +27,9 @@ pub enum FallbackResolutionErrorAction {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum ProviderSelectMode {
-    /// Live endpoint resolution for a Task turn (`resolve_live_endpoint_with_meta_for_task`).
+    /// Live endpoint resolution for a Task turn (`resolve_live_task_endpoint_via_chip`).
     TaskTurn,
-    /// Two-Tier Intake endpoint resolution (`resolve_live_intake_endpoint_with_meta`).
+    /// Two-Tier Intake endpoint resolution (`resolve_live_intake_endpoint_via_chip`).
     Intake,
     /// First routable default provider selection from pool (`resolve_first_routable_default_provider`).
     DefaultPoolOnly,
@@ -204,11 +204,11 @@ pub struct AdmittedProviderSelect {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum ProviderFailoverMode {
-    /// Legacy/task role fallback (`resolve_next_fallback_endpoint_with_meta_for_task`).
+    /// Legacy/task role fallback (`resolve_next_fallback_via_chip`).
     TaskRoleFallback,
     /// Ordered healthy fallback chain for a Task turn (`resolve_next_healthy_fallback_endpoint`).
     OrderedHealthyTaskChain,
-    /// Ordered healthy fallback chain for Two-Tier Intake (`resolve_next_healthy_intake_fallback_endpoint`).
+    /// Ordered healthy fallback chain for Two-Tier Intake (`resolve_next_healthy_intake_fallback_via_chip`).
     OrderedHealthyIntakeChain,
 }
 

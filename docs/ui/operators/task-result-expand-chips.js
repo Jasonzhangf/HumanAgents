@@ -12,8 +12,8 @@ const DEFAULT_RESULT_PREVIEW_LINES = 8;
  * @table:decisions object=TaskResultDisplayPolicy module=task_result_expand_chips
  * Deterministic priority rules governing task conclusion result display & hydration state.
  */
-export const TASK_RESULT_DISPLAY_POLICY_TABLE = Object.freeze([
-  Object.freeze({
+export const TASK_RESULT_DISPLAY_POLICY_TABLE = [
+  {
     isLoading: true,
     isBackendTruncated: null,
     hasCachedFull: null,
@@ -24,8 +24,8 @@ export const TASK_RESULT_DISPLAY_POLICY_TABLE = Object.freeze([
     isCollapsible: true,
     isExpandedView: false,
     toggleLabel: '加载完整内容…',
-  }),
-  Object.freeze({
+  },
+  {
     isLoading: false,
     isBackendTruncated: null,
     hasCachedFull: true,
@@ -36,8 +36,8 @@ export const TASK_RESULT_DISPLAY_POLICY_TABLE = Object.freeze([
     isCollapsible: true,
     isExpandedView: true,
     toggleLabel: '收起全文 ▴',
-  }),
-  Object.freeze({
+  },
+  {
     isLoading: false,
     isBackendTruncated: true,
     hasCachedFull: true,
@@ -48,8 +48,8 @@ export const TASK_RESULT_DISPLAY_POLICY_TABLE = Object.freeze([
     isCollapsible: true,
     isExpandedView: false,
     toggleLabel: '展开全文 ▾',
-  }),
-  Object.freeze({
+  },
+  {
     isLoading: false,
     isBackendTruncated: true,
     hasCachedFull: false,
@@ -60,8 +60,8 @@ export const TASK_RESULT_DISPLAY_POLICY_TABLE = Object.freeze([
     isCollapsible: true,
     isExpandedView: false,
     toggleLabel: '展开全文 ▾',
-  }),
-  Object.freeze({
+  },
+  {
     isLoading: false,
     isBackendTruncated: false,
     hasCachedFull: null,
@@ -72,8 +72,8 @@ export const TASK_RESULT_DISPLAY_POLICY_TABLE = Object.freeze([
     isCollapsible: true,
     isExpandedView: true,
     toggleLabel: '收起全文 ▴',
-  }),
-  Object.freeze({
+  },
+  {
     isLoading: false,
     isBackendTruncated: false,
     hasCachedFull: null,
@@ -84,8 +84,8 @@ export const TASK_RESULT_DISPLAY_POLICY_TABLE = Object.freeze([
     isCollapsible: true,
     isExpandedView: false,
     toggleLabel: '展开全文 ▾',
-  }),
-  Object.freeze({
+  },
+  {
     isLoading: null,
     isBackendTruncated: null,
     hasCachedFull: null,
@@ -96,28 +96,28 @@ export const TASK_RESULT_DISPLAY_POLICY_TABLE = Object.freeze([
     isCollapsible: false,
     isExpandedView: false,
     toggleLabel: '',
-  }),
-]);
+  },
+];
 
 /**
  * @table:decisions object=TaskCompactPreservePolicy module=task_result_expand_chips
  * Preserves full hydrated checkpoint/directive fields when compact SSE/snapshot updates
  * arrive for the exact same `checkpointId`, while replacing cleanly on new checkpoints.
  */
-export const TASK_COMPACT_PRESERVE_POLICY_TABLE = Object.freeze([
-  Object.freeze({
+export const TASK_COMPACT_PRESERVE_POLICY_TABLE = [
+  {
     sameTask: true,
     sameCheckpointId: true,
     nextCheckpointTruncatedOrEmpty: true,
     preserveFullCheckpoint: true,
-  }),
-  Object.freeze({
+  },
+  {
     sameTask: null,
     sameCheckpointId: null,
     nextCheckpointTruncatedOrEmpty: null,
     preserveFullCheckpoint: false,
-  }),
-]);
+  },
+];
 
 export function hasBackendTruncatedSuffix(text) {
   return TRUNCATED_SUFFIX_RE.test(String(text || ''));

@@ -121,33 +121,6 @@ export function resolveSourceMeta(rawSender) {
   });
 }
 
-export function parseIncomingAgentMessage(rawContent) {
-  return UiSessionChannelAndDispatchChip.parseIncoming(rawContent, {
-    globalProjects: state.globalProjects || [],
-    workspaces: state.workspaces || [],
-  });
-}
-
-export function classifyTaskDispatchSource(t, isImplicitView = false) {
-  return UiSessionChannelAndDispatchChip.classifyDispatch(t, isImplicitView);
-}
-
-export function resolveMessageChannelMeta(m, role) {
-  return UiSessionChannelAndDispatchChip.resolveChannel(m, role, findCurrentSelection());
-}
-
-export function collectUserFacingScopedTasks(agent, proj, excludeIds = new Set()) {
-  return UiTaskPillAndTopDockChip.collectScopedTasks({
-    agent,
-    proj,
-    allTasks: state.allTasks,
-    globalProjects: state.globalProjects,
-    workspaces: state.workspaces,
-    authoritativeProjection: state.authoritativeProjection,
-    excludeIds,
-  });
-}
-
 function renderTaskStatusDotHtml(t) {
   if (isTaskRuntimeBusy(t)) return '<span class="pulse-dot"></span>';
   if (isTaskSucceeded(t)) return '<span class="step-dot done"></span>';

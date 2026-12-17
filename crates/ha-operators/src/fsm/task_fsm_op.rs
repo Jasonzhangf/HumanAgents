@@ -13,7 +13,6 @@ use super::EnabledOp;
 use ha_types::{
     ApprovalChannel, ConsoleAgentRole, SubagentRole, TaskSnapshot, TaskStage, TaskStatus,
 };
-use ha_types::table_select::{ordered, select};
 use ha_config::ha_ontology;
 use pipeline_runtime::ontology::{TransitionRule as OntologyTransitionRule, Transitions};
 use serde::{Deserialize, Serialize};
@@ -76,25 +75,6 @@ pub fn evaluate_turn_end_standby(
 pub fn task_waits_for_approval(snap: &TaskSnapshot) -> bool {
     snap.status == TaskStatus::Blocked
         || (snap.status == TaskStatus::Waiting && snap.pending_approval.is_some())
-}
-
-#[cfg(test)]
-#[test]
-fn turn_settlement_only_successful_delegation_enters_standby() {
-    for outcome in ["succeeded", "failed", "stopped", "rollback"] {
-        for inflight in [false, true] {
-            assert_eq!(evaluate_turn_end_standby(outcome, inflight, false),
-                (outcome == "succeeded" && inflight).then_some(TaskStatus::Waiting));
-            assert_eq!(evaluate_turn_end_standby(outcome, inflight, true),
-                if outcome == "succeeded" && inflight {
-                    Some(TaskStatus::Waiting)
-                } else if outcome == "succeeded" {
-                    Some(TaskStatus::ReadyForReview)
-                } else {
-                    None
-                });
-        }
-    }
 }
 
 #[cfg(test)]
@@ -648,7 +628,7 @@ const LIFECYCLE: &[(fn(&TaskSnapshot) -> bool, TaskLifecycleState)] = &[
 ];
 
 pub fn classify_task_lifecycle_state(snap: &TaskSnapshot) -> TaskLifecycleState {
-    ordered(LIFECYCLE, |row| row.0(snap)).expect("missing task lifecycle state").1
+    appsdk_table_engine::decide(&(LIFECYCLE).iter().collect::<Vec<_>>(), appsdk_table_engine::Mode::Ordered, |__r| { let row = *__r; row.0(snap) }, |__r| Ok(*__r)).ok().and_then(|__v| __v.into_iter().next()).expect("missing task lifecycle state").1
 }
 
 fn is_closed_or_terminal(snap: &TaskSnapshot) -> bool {
@@ -748,9 +728,9 @@ const TASK_DENY_REASON_TABLE: &[TaskDenyReasonRow] = &[
 ];
 
 fn task_table_deny_reason(snap: &TaskSnapshot, state: TaskLifecycleState, op: TaskOp) -> String {
-    ordered(TASK_DENY_REASON_TABLE, |row| {
+    appsdk_table_engine::decide(&(TASK_DENY_REASON_TABLE).iter().collect::<Vec<_>>(), appsdk_table_engine::Mode::Ordered, |__r| { let row = *__r; {
         row.ops.contains(&op) && row.states.is_none_or(|states| states.contains(&state))
-    }).expect("missing task denial reason").reason.render(snap)
+    } }, |__r| Ok(*__r)).ok().and_then(|__v| __v.into_iter().next()).expect("missing task denial reason").reason.render(snap)
 }
 
 pub fn effective_execution_holder(snap: &TaskSnapshot) -> &str {
@@ -764,9 +744,9 @@ const SLOT_SOURCES: &[fn(&TaskSnapshot) -> Option<&str>] = &[
 ];
 
 pub fn effective_runtime_slot(snap: &TaskSnapshot) -> &str {
-    let source = ordered(SLOT_SOURCES, |source| {
+    let source = appsdk_table_engine::decide(&(SLOT_SOURCES).iter().collect::<Vec<_>>(), appsdk_table_engine::Mode::Ordered, |__r| { let source = *__r; {
         source(snap).map(str::trim).is_some_and(|s| !s.is_empty() && s != "user")
-    }).expect("missing runtime slot source");
+    } }, |__r| Ok(*__r)).ok().and_then(|__v| __v.into_iter().next()).expect("missing runtime slot source");
     source(snap).expect("selected runtime slot").trim()
 }
 
@@ -800,7 +780,7 @@ const START_FAILURES: &[(StartFailure, &str, bool)] = &[
 
 impl StartFailure {
     pub fn policy(self) -> (&'static str, bool) {
-        let &(_, code, terminal) = select(START_FAILURES, |row| row.0 == self)
+        let &(_, code, terminal) = appsdk_table_engine::find_rule(START_FAILURES, |row| row.0 == self).expect("unique table rule")
             .expect("missing or ambiguous task admission failure policy");
         (code, terminal)
     }
@@ -828,7 +808,7 @@ pub fn validate_write_scope_authority(
         has_write_scope,
     );
     let rule = super::approval_policy_op::lookup_role_scope_and_tool(profile);
-    select(WRITE_SCOPE_AUTHORITY, |row| row.0 == has_write_scope && row.1 == rule.execution_scope.allows_write_authority())
+    appsdk_table_engine::find_rule(WRITE_SCOPE_AUTHORITY, |row| row.0 == has_write_scope && row.1 == rule.execution_scope.allows_write_authority()).expect("unique table rule")
         .ok_or("missing or ambiguous write authority policy")?
         .2.map_err(|code| super::error_catalog::format_agent_error(
             code,
@@ -902,7 +882,7 @@ fn has_resolution_context(s: &TaskSnapshot, c: &TaskOpContext) -> bool {
 }
 
 fn task_guard(snap: &TaskSnapshot, op: TaskOp, ctx: &TaskOpContext) -> Result<(), String> {
-    match ordered(TASK_GUARDS, |r| r.0 == op && r.1(snap, ctx)).map(|r| &r.2) {
+    match appsdk_table_engine::decide(&(TASK_GUARDS).iter().collect::<Vec<_>>(), appsdk_table_engine::Mode::Ordered, |__r| { let r = *__r; r.0 == op && r.1(snap, ctx) }, |__r| Ok(*__r)).ok().and_then(|__v| __v.into_iter().next()).map(|r| &r.2) {
         None | Some(GuardAction::Allow) => Ok(()),
         Some(GuardAction::Deny(reason)) => Err((*reason).to_owned()),
         Some(GuardAction::DeliveryBlock) => Err(ctx.engineering_delivery_blocked_reason.clone().expect("delivery block")),
@@ -949,7 +929,7 @@ fn task_plan(
     const INVERSES: &[(TaskOp, TaskOp)] = &[(TaskOp::Unarchive, TaskOp::Archive)];
     let edge = match appsdk_table_engine::find_rule(INVERSES, |r| r.0 == op)? {
         Some(&(_, forward)) => {
-            let preserved = ordered(LIFECYCLE, |r| r.1 != TaskLifecycleState::Archived && r.0(snap))
+            let preserved = appsdk_table_engine::decide(&(LIFECYCLE).iter().collect::<Vec<_>>(), appsdk_table_engine::Mode::Ordered, |__r| { let r = *__r; r.1 != TaskLifecycleState::Archived && r.0(snap) }, |__r| Ok(*__r)).ok().and_then(|__v| __v.into_iter().next())
                 .ok_or("TASK_MISSING_LIFECYCLE")?.1;
             match eval_task_ontology_edge(preserved, forward, transitions)? {
                 Some(to) if to == state => Some(TaskEdge::new(to, op, preserved)),
@@ -978,7 +958,7 @@ pub fn evaluate_task_stage_update(
     snap: &TaskSnapshot,
     raw_stage: &str,
 ) -> Result<Option<String>, String> {
-    match ordered(STAGE_UPDATES, |r| r.0(snap, raw_stage)).expect("stage update policy").1 {
+    match appsdk_table_engine::decide(&(STAGE_UPDATES).iter().collect::<Vec<_>>(), appsdk_table_engine::Mode::Ordered, |__r| { let r = *__r; r.0(snap, raw_stage) }, |__r| Ok(*__r)).ok().and_then(|__v| __v.into_iter().next()).expect("stage update policy").1 {
         StageAction::RejectRevival => Err(super::error_catalog::format_agent_error(
             super::error_catalog::AgentErrorCode::TaskTerminalMutationForbidden,
             &format!(

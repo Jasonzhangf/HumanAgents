@@ -1156,8 +1156,7 @@ impl KernelRuntime {
             ha_types::ChatIntakeDispatchKind::DirectLocalDispatch { title } => {
                 guard.update_stage("routing", 0, None, None);
                 if self.config.provider_mode != "fake" {
-                    if let Err(err) = self
-                        .resolve_live_intake_endpoint_with_meta(&eff_agent)
+                    if let Err(err) = crate::subjects::s10_provider_routing::resolve_live_intake_endpoint_via_chip(self, &eff_agent)
                         .await
                         .map_err(|_| KernelError::from(IntakeFailure::Endpoint))
                     {
@@ -1640,8 +1639,7 @@ impl KernelRuntime {
     ) -> Result<IntakeParseResult, KernelError> {
         let static_sys = build_intake_system_prompt(agent_key);
         let dynamic_ref = self.build_intake_context_reference_with_cutoff(agent_key, cutoff);
-        let (mut live_endpoint, mut live_provider_id, mut live_key_id) = self
-            .resolve_live_intake_endpoint_with_meta(agent_key)
+        let (mut live_endpoint, mut live_provider_id, mut live_key_id) = crate::subjects::s10_provider_routing::resolve_live_intake_endpoint_via_chip(self, agent_key)
             .await
             .map_err(|_| IntakeFailure::Endpoint)?;
         use ha_operators::context_op::layers::{Layer, Layers, INTAKE_LAYERS};
@@ -1768,7 +1766,7 @@ impl KernelRuntime {
                     let error_kind = classify_turn_error_kind(&err.code, &err.message);
                     let plan = turn.error_plan(error_kind, err.retryable, false, aborted_now);
                     let fb_candidate = if plan.needs_backup() {
-                        self.resolve_next_healthy_intake_fallback_endpoint(
+                        crate::subjects::s10_provider_routing::resolve_next_healthy_intake_fallback_via_chip(self, 
                             agent_key,
                             &tried_providers,
                         )

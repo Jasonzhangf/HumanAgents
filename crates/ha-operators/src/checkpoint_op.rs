@@ -125,7 +125,6 @@ fn commit_with_outcomes(
     let snapshot = store.rebuild_task_snapshot(task_id);
     let turn_count = snapshot.as_ref().map_or(input.turn_count, |s| s.turn_count);
     if let Some(snap) = snapshot.as_ref() {
-        use ha_types::table_select::ordered;
         use crate::status_projection_op::classify_task_status;
         enum Action { Reuse, Edit, Reject, Append }
         struct Facts {
@@ -151,7 +150,7 @@ fn commit_with_outcomes(
             task_outcome: appsdk_table_engine::find_rule(outcomes, |r| r.outcome == input.outcome)
                 .map_err(|code| KernelError::Invalid(code.into()))?.is_some(),
         };
-        match ordered(COMMIT, |(guard, _)| guard(&facts, &input.outcome)).expect("commit policy").1 {
+        match appsdk_table_engine::decide(&(COMMIT).iter().collect::<Vec<_>>(), appsdk_table_engine::Mode::Ordered, |__r| { let (guard, _) = *__r; guard(&facts, &input.outcome) }, |__r| Ok(*__r)).ok().and_then(|__v| __v.into_iter().next()).expect("commit policy").1 {
             Action::Reuse => return Ok(existing.expect("reused checkpoint").clone()),
             Action::Edit => {
                 // Refine the handoff summary without replacing recovery state or evidence.

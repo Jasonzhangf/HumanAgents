@@ -9,7 +9,6 @@ use ha_types::{
 };
 use serde::{Deserialize, Serialize};
 use std::path::Path;
-use ha_types::table_select::{ordered, try_select};
 
 /// Minimum byte length of a real standalone Markdown review report file (rejects empty/stub files).
 pub const MIN_REVIEW_REPORT_BYTES: usize = 1;
@@ -107,7 +106,7 @@ pub fn evaluate_review_gate_requirement(
     facts: ReviewGateFacts,
 ) -> Result<ReviewGateRequirement, String> {
     let matches_opt = |rule_val: Option<bool>, actual: bool| rule_val.map_or(true, |v| v == actual);
-    ordered(REVIEW_GATE_POLICY_TABLE, |r| {
+    appsdk_table_engine::decide(&(REVIEW_GATE_POLICY_TABLE).iter().collect::<Vec<_>>(), appsdk_table_engine::Mode::Ordered, |__r| { let r = *__r; {
         matches_opt(r.skips_gate_by_kind, facts.skips_gate_by_kind)
             && matches_opt(r.requires_gate_by_kind, facts.requires_gate_by_kind)
             && matches_opt(r.is_explicit_or_ceo_root, facts.is_explicit_or_ceo_root)
@@ -119,7 +118,7 @@ pub fn evaluate_review_gate_requirement(
                 r.has_non_exempt_engineering_child,
                 facts.has_non_exempt_engineering_child,
             )
-    })
+    } }, |__r| Ok(*__r)).ok().and_then(|__v| __v.into_iter().next())
     .map(|r| r.requirement)
     .ok_or_else(|| "REVIEW_GATE_POLICY_TABLE decision rejected: no matching row".to_string())
 }
@@ -194,11 +193,11 @@ pub fn resolve_dispatch_review_policy(
     let has_ticket_kind = ticket.is_some();
     let has_task_kind = task.is_some();
     let matches_opt = |expected: Option<bool>, actual: bool| expected.map_or(true, |v| v == actual);
-    let source = ordered(DISPATCH_REVIEW_POLICY_SOURCE_TABLE, |rule| {
+    let source = appsdk_table_engine::decide(&(DISPATCH_REVIEW_POLICY_SOURCE_TABLE).iter().collect::<Vec<_>>(), appsdk_table_engine::Mode::Ordered, |__r| { let rule = *__r; {
         matches_opt(rule.has_canonical_kind, has_canonical_kind)
             && matches_opt(rule.has_ticket_kind, has_ticket_kind)
             && matches_opt(rule.has_task_kind, has_task_kind)
-    })
+    } }, |__r| Ok(*__r)).ok().and_then(|__v| __v.into_iter().next())
     .ok_or_else(|| {
         "DISPATCH_REVIEW_POLICY_SOURCE_TABLE decision rejected: no matching row".to_string()
     })?;
@@ -306,7 +305,7 @@ pub fn classify_non_exempt_engineering_child(
         is_non_subagent_with_file_changes: child_has_file_changes,
     };
     let m = |opt: Option<bool>, actual: bool| opt.map_or(true, |v| v == actual);
-    ordered(ENGINEERING_CHILD_CLASSIFICATION_TABLE, |r| {
+    appsdk_table_engine::decide(&(ENGINEERING_CHILD_CLASSIFICATION_TABLE).iter().collect::<Vec<_>>(), appsdk_table_engine::Mode::Ordered, |__r| { let r = *__r; {
         m(r.is_archived_or_unrelated, facts.is_archived_or_unrelated)
             && m(r.is_write_scoped_worker, facts.is_write_scoped_worker)
             && m(r.skips_gate_by_kind, facts.skips_gate_by_kind)
@@ -315,7 +314,7 @@ pub fn classify_non_exempt_engineering_child(
                 r.is_non_subagent_with_file_changes,
                 facts.is_non_subagent_with_file_changes,
             )
-    })
+    } }, |__r| Ok(*__r)).ok().and_then(|__v| __v.into_iter().next())
     .map(|r| r.is_engineering_child)
     .ok_or_else(|| {
         "ENGINEERING_CHILD_CLASSIFICATION_TABLE decision rejected: no matching row".to_string()
@@ -380,14 +379,14 @@ pub fn evaluate_review_receipt_gate_scope(
     facts: ReviewReceiptGateScopeFacts,
 ) -> Result<ReviewReceiptGateScope, String> {
     let m = |opt: Option<bool>, actual: bool| opt.map_or(true, |v| v == actual);
-    ordered(REVIEW_RECEIPT_GATE_SCOPE_TABLE, |r| {
+    appsdk_table_engine::decide(&(REVIEW_RECEIPT_GATE_SCOPE_TABLE).iter().collect::<Vec<_>>(), appsdk_table_engine::Mode::Ordered, |__r| { let r = *__r; {
             m(r.requires_plan_and_review, facts.requires_plan_and_review)
                 && m(r.is_leaf_subagent, facts.is_leaf_subagent)
                 && m(
                     r.parent_is_implicit_orchestrator,
                     facts.parent_is_implicit_orchestrator,
                 )
-        })
+        } }, |__r| Ok(*__r)).ok().and_then(|__v| __v.into_iter().next())
     .map(|r| r.scope)
     .ok_or_else(|| {
         "REVIEW_RECEIPT_GATE_SCOPE_TABLE decision rejected: no unique matching row".to_string()
@@ -1743,12 +1742,12 @@ pub fn evaluate_ownership_return_disposition(
     let is_leaf_subagent = subagent_role.is_some();
     let is_reviewer_subagent = subagent_role == Some(SubagentRole::Reviewer);
     let m = |opt: Option<bool>, actual: bool| opt.map_or(true, |v| v == actual);
-    ordered(&OWNERSHIP_RETURN_DISPOSITION_TABLE, |r| {
+    appsdk_table_engine::decide(&(&OWNERSHIP_RETURN_DISPOSITION_TABLE).iter().collect::<Vec<_>>(), appsdk_table_engine::Mode::Ordered, |__r| { let r = *__r; {
         m(r.outcome_is_failed, outcome_is_failed)
             && m(r.outcome_is_stopped, outcome_is_stopped)
             && m(r.is_leaf_subagent, is_leaf_subagent)
             && m(r.is_reviewer_subagent, is_reviewer_subagent)
-    })
+    } }, |__r| Ok(*__r)).ok().and_then(|__v| __v.into_iter().next())
     .map(|r| r.disposition)
     .ok_or_else(|| {
         "OWNERSHIP_RETURN_DISPOSITION_TABLE decision rejected: no matching row".to_string()
@@ -1767,7 +1766,7 @@ const REVIEW_RECEIPT_OUTCOME_TABLE: &[(&str, bool)] =
     &[("succeeded", true), ("failed", false), ("stopped", false)];
 
 fn review_receipt_outcome_is_issuable(outcome: &str) -> Result<Option<bool>, String> {
-    try_select(REVIEW_RECEIPT_OUTCOME_TABLE, |(candidate, _)| {
+    appsdk_table_engine::find_rule(REVIEW_RECEIPT_OUTCOME_TABLE, |(candidate, _)| {
         *candidate == outcome
     })
     .map(|row| row.map(|(_, issuable)| *issuable))
@@ -1786,7 +1785,7 @@ pub fn resolve_review_verdict(
         return Ok(None);
     };
     let lower = raw.to_ascii_lowercase();
-    try_select(REVIEW_VERDICT_SYNONYM_TABLE, |(synonyms, _)| {
+    appsdk_table_engine::find_rule(REVIEW_VERDICT_SYNONYM_TABLE, |(synonyms, _)| {
         synonyms.contains(&lower.as_str())
     })
     .map(|row| row.map(|(_, canonical)| *canonical))
@@ -1845,18 +1844,13 @@ pub fn build_review_receipt_versioned(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use ha_types::table_select::{select_unique, TableSelectError};
 
     #[test]
     fn shared_select_rejects_missing_and_ambiguous_policy_rows() {
         let rows = [("same", 1), ("same", 2)];
-        assert_eq!(try_select(&rows, |row| row.0 == "absent"), Ok(None));
+        assert_eq!(appsdk_table_engine::find_rule(&rows, |row| row.0 == "absent"), Ok(None));
         assert_eq!(
-            select_unique(&rows, |row| row.0 == "same"),
-            Err(TableSelectError::Conflict("TABLE_RULE_AMBIGUOUS"))
-        );
-        assert_eq!(
-            try_select(&rows, |row| row.0 == "same").unwrap_err(),
+            appsdk_table_engine::find_rule(&rows, |row| row.0 == "same").unwrap_err(),
             "TABLE_RULE_AMBIGUOUS"
         );
     }

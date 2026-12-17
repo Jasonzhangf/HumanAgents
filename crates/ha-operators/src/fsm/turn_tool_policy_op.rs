@@ -64,7 +64,7 @@ fn resolve_tool_surface(
         ),
     ];
     let id = super::resolve_role_profile_id(role, subagent_role, is_design_agent, has_write_scope);
-    let &(_, profile, mask) = ha_types::table_select::select(SURFACES, |row| row.0 == id)
+    let &(_, profile, mask) = appsdk_table_engine::find_rule(SURFACES, |row| row.0 == id).expect("unique table rule")
         .expect("each role profile has a tool contract surface");
     (profile, mask)
 }
@@ -127,7 +127,7 @@ impl ToolJournalFailure {
     ];
 
     pub fn policy(self) -> (&'static str, &'static str, bool) {
-        let &(_, code, description, may_fail) = ha_types::table_select::select(Self::POLICY, |row| row.0 == self)
+        let &(_, code, description, may_fail) = appsdk_table_engine::find_rule(Self::POLICY, |row| row.0 == self).expect("unique table rule")
             .expect("every tool journal failure has a policy");
         (code, description, may_fail)
     }
@@ -208,7 +208,6 @@ pub fn authorize_turn_tool_calls(
         .enumerate()
         .map(|(idx, call)| {
             use super::error_catalog::{format_agent_error, AgentErrorCode};
-            use ha_types::table_select::ordered;
             struct Facts {
                 design: bool,
                 writer: bool,
@@ -239,7 +238,7 @@ pub fn authorize_turn_tool_calls(
                 requires_ceo: contract.is_some_and(|r| r.requires_active_ceo_node),
                 allow_ask_user: policy.allow_ask_user,
             };
-            let denial = match ordered(AUTH, |(guard, _)| guard(&facts)).expect("tool authorization").1 {
+            let denial = match appsdk_table_engine::decide(&(AUTH).iter().collect::<Vec<_>>(), appsdk_table_engine::Mode::Ordered, |__r| { let (guard, _) = *__r; guard(&facts) }, |__r| Ok(*__r)).ok().and_then(|__v| __v.into_iter().next()).expect("tool authorization").1 {
                 Action::Allow => return (idx, TurnToolAuthDecision::Allowed(call.clone())),
                 Action::Scope => format_agent_error(AgentErrorCode::DesignWriteScopeDenied,
                     &format!("工具 `{}` 尝试写入非授权路径；仅允许写入设计文档 {:?}", call.name, write_scope)),

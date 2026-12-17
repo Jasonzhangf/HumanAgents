@@ -662,20 +662,20 @@ export function renderTaskCardHtml(t, hasSpokenConclusion = false, opts = {}) {
   `;
 }
 
-const SESSION_FINISHED_OP_TABLE = Object.freeze([
-  Object.freeze({ op: 'close',   label: '验收关闭',     cls: 'send-btn',   attrName: 'data-close-task' }),
-  Object.freeze({ op: 'resume',  label: '继续执行',     cls: 'subtle-btn', attrName: 'data-resume-task' }),
-  Object.freeze({ op: 'reopen',  label: '重新打开执行', cls: 'subtle-btn', attrName: 'data-reopen-task' }),
-  Object.freeze({ op: 'archive', label: '归档',         cls: 'subtle-btn', attrName: 'data-archive-task' }),
-]);
+const SESSION_FINISHED_OP_TABLE = [
+  { op: 'close',   label: '验收关闭',     cls: 'send-btn',   attrName: 'data-close-task' },
+  { op: 'resume',  label: '继续执行',     cls: 'subtle-btn', attrName: 'data-resume-task' },
+  { op: 'reopen',  label: '重新打开执行', cls: 'subtle-btn', attrName: 'data-reopen-task' },
+  { op: 'archive', label: '归档',         cls: 'subtle-btn', attrName: 'data-archive-task' },
+];
 
-const SESSION_FALLBACK_OP_TABLE = Object.freeze([
-  Object.freeze({ op: 'close',   label: '验收关闭',     cls: 'send-btn',   attrName: 'data-close-task' }),
-  Object.freeze({ op: 'stop',    label: '停止任务',     cls: 'subtle-btn', attrName: 'data-stop-task' }),
-  Object.freeze({ op: 'resume',  label: '继续执行',     cls: 'subtle-btn', attrName: 'data-resume-task' }),
-  Object.freeze({ op: 'reopen',  label: '重新打开执行', cls: 'subtle-btn', attrName: 'data-reopen-task' }),
-  Object.freeze({ op: 'archive', label: '归档',         cls: 'subtle-btn', attrName: 'data-archive-task' }),
-]);
+const SESSION_FALLBACK_OP_TABLE = [
+  { op: 'close',   label: '验收关闭',     cls: 'send-btn',   attrName: 'data-close-task' },
+  { op: 'stop',    label: '停止任务',     cls: 'subtle-btn', attrName: 'data-stop-task' },
+  { op: 'resume',  label: '继续执行',     cls: 'subtle-btn', attrName: 'data-resume-task' },
+  { op: 'reopen',  label: '重新打开执行', cls: 'subtle-btn', attrName: 'data-reopen-task' },
+  { op: 'archive', label: '归档',         cls: 'subtle-btn', attrName: 'data-archive-task' },
+];
 
 function renderSessionTaskOpButtons(task, table) {
   return renderOpButtons(
@@ -689,14 +689,14 @@ function renderSessionTaskOpButtons(task, table) {
   );
 }
 
-export const BOARD_CARD_OP_TABLE = Object.freeze([
-  Object.freeze({ op: 'close',   label: '验收关闭', cls: 'send-btn',            attrName: 'data-close-task' }),
-  Object.freeze({ op: 'resume',  label: '继续',     cls: 'subtle-btn',          attrName: 'data-resume-task' }),
-  Object.freeze({ op: 'reopen',  label: '重开',     cls: 'subtle-btn',          attrName: 'data-reopen-task' }),
-  Object.freeze({ op: 'stop',    label: '停止',     cls: 'subtle-btn danger-btn', attrName: 'data-stop-task' }),
-  Object.freeze({ op: 'audit',   label: 'Review',   cls: 'subtle-btn',          attrName: 'data-audit-task' }),
-  Object.freeze({ op: 'archive', label: '归档',     cls: 'subtle-btn',          attrName: 'data-archive-task' }),
-]);
+export const BOARD_CARD_OP_TABLE = [
+  { op: 'close',   label: '验收关闭', cls: 'send-btn',            attrName: 'data-close-task' },
+  { op: 'resume',  label: '继续',     cls: 'subtle-btn',          attrName: 'data-resume-task' },
+  { op: 'reopen',  label: '重开',     cls: 'subtle-btn',          attrName: 'data-reopen-task' },
+  { op: 'stop',    label: '停止',     cls: 'subtle-btn danger-btn', attrName: 'data-stop-task' },
+  { op: 'audit',   label: 'Review',   cls: 'subtle-btn',          attrName: 'data-audit-task' },
+  { op: 'archive', label: '归档',     cls: 'subtle-btn',          attrName: 'data-archive-task' },
+];
 
 function renderBoardTaskOpButtons(task, readOnly = false) {
   if (readOnly) return '';
@@ -709,15 +709,15 @@ function renderBoardTaskOpButtons(task, readOnly = false) {
   return renderOpButtons(task, specs);
 }
 
-const BOARD_BUSINESS_BADGE_FALLBACK = Object.freeze({
-  executing: Object.freeze({ label: '执行中', cls: 'pc-biz-executing' }),
-  waiting_dependency: Object.freeze({ label: '等待依赖', cls: 'pc-biz-waiting' }),
-  waiting_human: Object.freeze({ label: '待介入', cls: 'pc-biz-waiting' }),
-  pending_review: Object.freeze({ label: '待审查', cls: 'pc-biz-review' }),
-  completed: Object.freeze({ label: '已完成', cls: 'pc-biz-completed' }),
-  idle: Object.freeze({ label: '已结束', cls: 'pc-biz-idle' }),
-  failed: Object.freeze({ label: '失败', cls: 'pc-biz-failed' }),
-});
+const BOARD_BUSINESS_BADGE_FALLBACK = {
+  executing: { label: '执行中', cls: 'pc-biz-executing' },
+  waiting_dependency: { label: '等待依赖', cls: 'pc-biz-waiting' },
+  waiting_human: { label: '待介入', cls: 'pc-biz-waiting' },
+  pending_review: { label: '待审查', cls: 'pc-biz-review' },
+  completed: { label: '已完成', cls: 'pc-biz-completed' },
+  idle: { label: '已结束', cls: 'pc-biz-idle' },
+  failed: { label: '失败', cls: 'pc-biz-failed' },
+};
 
 function renderBoardCardStatusHtml(task, opts = {}) {
   if (!task.businessStatus && !task.runtimeStatus) return formatTaskTrackingBadge(task);

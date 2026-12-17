@@ -235,7 +235,7 @@ pub fn model_message_to_budget_ref(msg: &ModelMessage) -> BudgetMessageRef<'_> {
     }
 }
 
-pub fn tool_def_to_budget_ref(tool: &ToolDefinition) -> BudgetToolSchemaRef<'_> {
+fn tool_def_to_budget_ref(tool: &ToolDefinition) -> BudgetToolSchemaRef<'_> {
     BudgetToolSchemaRef {
         name: &tool.name,
         description: &tool.description,

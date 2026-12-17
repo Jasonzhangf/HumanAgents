@@ -13,7 +13,7 @@
 import { isLiveSessionStatus } from './status-selector.js';
 import { deriveScopedTasks } from './ui-state-dag.js';
 
-const TAB_PANEL_KINDS = Object.freeze([
+const TAB_PANEL_KINDS = [
   'overview',
   'board',
   'members',
@@ -24,7 +24,7 @@ const TAB_PANEL_KINDS = Object.freeze([
   'patrol',
   'browser',
   'inbox',
-]);
+];
 
 /**
  * @table:ui object=UiProjectCenterTab kind=project_center_tabs module=ui_route_table
@@ -32,40 +32,40 @@ const TAB_PANEL_KINDS = Object.freeze([
  * Space-aware layout shows every tab that fits in the available header width and only moves
  * genuinely overflowing tabs into `More` (with `isMobile` fallback when unmeasured).
  */
-export const PROJECT_CENTER_TAB_TABLE = Object.freeze([
-  Object.freeze({ id: 'overview', label: 'Overview', group: 'primary', mobilePrimary: true, default: true }),
-  Object.freeze({ id: 'board', label: 'Board', group: 'primary', mobilePrimary: true, default: false }),
-  Object.freeze({ id: 'members', label: 'Members', group: 'primary', mobilePrimary: true, default: false }),
-  Object.freeze({ id: 'graph', label: 'Graph', group: 'primary', mobilePrimary: true, default: false }),
-  Object.freeze({ id: 'design', label: 'Design', group: 'secondary', mobilePrimary: false, default: false }),
-  Object.freeze({ id: 'bugs', label: 'Bugs', group: 'secondary', mobilePrimary: false, default: false }),
-  Object.freeze({ id: 'tickets', label: 'Tickets', group: 'secondary', mobilePrimary: false, default: false }),
-  Object.freeze({ id: 'patrol', label: 'Patrol', group: 'secondary', mobilePrimary: false, default: false }),
-  Object.freeze({ id: 'browser', label: 'Browser', group: 'secondary', mobilePrimary: false, default: false }),
-]);
+export const PROJECT_CENTER_TAB_TABLE = [
+  { id: 'overview', label: 'Overview', group: 'primary', mobilePrimary: true, default: true },
+  { id: 'board', label: 'Board', group: 'primary', mobilePrimary: true, default: false },
+  { id: 'members', label: 'Members', group: 'primary', mobilePrimary: true, default: false },
+  { id: 'graph', label: 'Graph', group: 'primary', mobilePrimary: true, default: false },
+  { id: 'design', label: 'Design', group: 'secondary', mobilePrimary: false, default: false },
+  { id: 'bugs', label: 'Bugs', group: 'secondary', mobilePrimary: false, default: false },
+  { id: 'tickets', label: 'Tickets', group: 'secondary', mobilePrimary: false, default: false },
+  { id: 'patrol', label: 'Patrol', group: 'secondary', mobilePrimary: false, default: false },
+  { id: 'browser', label: 'Browser', group: 'secondary', mobilePrimary: false, default: false },
+];
 
-const PROJECT_CENTER_TAB_LAYOUT_TABLE = Object.freeze({
-  desktop_full: Object.freeze({
+const PROJECT_CENTER_TAB_LAYOUT_TABLE = {
+  desktop_full: {
     layout: 'desktop_full',
     collapseSecondary: false,
     measureOverflow: false,
     showMoreMenu: false,
-  }),
-  overflow_more: Object.freeze({
+  },
+  overflow_more: {
     layout: 'overflow_more',
     collapseSecondary: false,
     measureOverflow: true,
     showMoreMenu: true,
-  }),
-  mobile_more: Object.freeze({
+  },
+  mobile_more: {
     layout: 'mobile_more',
     collapseSecondary: true,
     measureOverflow: false,
     showMoreMenu: true,
-  }),
-});
+  },
+};
 
-export const OVERVIEW_VIEW_MODES = Object.freeze([
+export const OVERVIEW_VIEW_MODES = [
   'global-dashboard',
   'usage-stats',
   'remote-monitor',
@@ -74,7 +74,7 @@ export const OVERVIEW_VIEW_MODES = Object.freeze([
   'history',
   'task',
   'project',
-]);
+];
 
 function resolveAgentRoleFromKey(agentKey) {
   const s = String(agentKey || '').trim();
@@ -193,8 +193,8 @@ function isSameNavSnapshot(a, b) {
  * @table:ui object=UiNavAction module=ui_route_table
  * Declarative navigation transition table: every UI entry point dispatches through one row here.
  */
-export const UI_NAV_ACTION_TABLE = Object.freeze({
-  select_agent: Object.freeze({
+export const UI_NAV_ACTION_TABLE = {
+  select_agent: {
     category: 'direct_session',
     navStackPolicy: 'clear',
     viewMode: 'agent',
@@ -204,8 +204,8 @@ export const UI_NAV_ACTION_TABLE = Object.freeze({
     stickBottom: true,
     resetDebugSelection: true,
     clearRemoteNode: true,
-  }),
-  select_sidebar_task: Object.freeze({
+  },
+  select_sidebar_task: {
     category: 'direct_session',
     navStackPolicy: 'clear',
     viewMode: 'agent',
@@ -215,8 +215,8 @@ export const UI_NAV_ACTION_TABLE = Object.freeze({
     stickBottom: true,
     resetDebugSelection: true,
     clearRemoteNode: false,
-  }),
-  select_project: Object.freeze({
+  },
+  select_project: {
     category: 'project_center',
     navStackPolicy: 'clear',
     viewMode: 'agent',
@@ -229,8 +229,8 @@ export const UI_NAV_ACTION_TABLE = Object.freeze({
     clearRemoteNode: true,
     resetCenterScope: true,
     mobilePane: 'center',
-  }),
-  select_remote_project: Object.freeze({
+  },
+  select_remote_project: {
     category: 'project_center',
     navStackPolicy: 'clear',
     viewMode: 'agent',
@@ -243,8 +243,8 @@ export const UI_NAV_ACTION_TABLE = Object.freeze({
     clearRemoteNode: false,
     resetCenterScope: true,
     mobilePane: 'center',
-  }),
-  select_remote_agent: Object.freeze({
+  },
+  select_remote_agent: {
     category: 'direct_session',
     navStackPolicy: 'clear',
     viewMode: 'agent',
@@ -254,8 +254,8 @@ export const UI_NAV_ACTION_TABLE = Object.freeze({
     stickBottom: true,
     resetDebugSelection: true,
     clearRemoteNode: false,
-  }),
-  jump_remote_task: Object.freeze({
+  },
+  jump_remote_task: {
     category: 'direct_session',
     navStackPolicy: 'clear',
     viewMode: 'agent',
@@ -265,8 +265,8 @@ export const UI_NAV_ACTION_TABLE = Object.freeze({
     stickBottom: true,
     resetDebugSelection: true,
     clearRemoteNode: false,
-  }),
-  reset_daemon_node: Object.freeze({
+  },
+  reset_daemon_node: {
     category: 'direct_session',
     navStackPolicy: 'clear',
     viewMode: 'agent',
@@ -277,8 +277,8 @@ export const UI_NAV_ACTION_TABLE = Object.freeze({
     resetDebugSelection: true,
     clearRemoteNode: true,
     resetSelection: true,
-  }),
-  switch_overview: Object.freeze({
+  },
+  switch_overview: {
     category: 'global_overview',
     navStackPolicy: 'clear',
     viewMode: null,
@@ -287,8 +287,8 @@ export const UI_NAV_ACTION_TABLE = Object.freeze({
     keepSelectedTask: false,
     stickBottom: false,
     resetDebugSelection: false,
-  }),
-  enter_implicit_session: Object.freeze({
+  },
+  enter_implicit_session: {
     category: 'drill_session',
     navStackPolicy: 'push',
     viewMode: 'agent',
@@ -297,8 +297,8 @@ export const UI_NAV_ACTION_TABLE = Object.freeze({
     keepSelectedTask: true,
     stickBottom: true,
     resetDebugSelection: true,
-  }),
-  drill_agent_session: Object.freeze({
+  },
+  drill_agent_session: {
     category: 'drill_session',
     navStackPolicy: 'push',
     viewMode: 'agent',
@@ -307,8 +307,8 @@ export const UI_NAV_ACTION_TABLE = Object.freeze({
     keepSelectedTask: false,
     stickBottom: true,
     resetDebugSelection: true,
-  }),
-  open_task_tree: Object.freeze({
+  },
+  open_task_tree: {
     category: 'drill_task_tree',
     navStackPolicy: 'push',
     viewMode: 'task',
@@ -317,8 +317,8 @@ export const UI_NAV_ACTION_TABLE = Object.freeze({
     keepSelectedTask: true,
     stickBottom: false,
     resetDebugSelection: false,
-  }),
-  switch_sibling_task: Object.freeze({
+  },
+  switch_sibling_task: {
     category: 'in_session_switch',
     navStackPolicy: 'preserve',
     viewMode: 'agent',
@@ -327,8 +327,8 @@ export const UI_NAV_ACTION_TABLE = Object.freeze({
     keepSelectedTask: true,
     stickBottom: true,
     resetDebugSelection: true,
-  }),
-  open_agent_session: Object.freeze({
+  },
+  open_agent_session: {
     category: 'session_tab',
     navStackPolicy: 'preserve',
     viewMode: 'agent',
@@ -337,8 +337,8 @@ export const UI_NAV_ACTION_TABLE = Object.freeze({
     keepSelectedTask: false,
     stickBottom: true,
     resetDebugSelection: true,
-  }),
-  open_panel: Object.freeze({
+  },
+  open_panel: {
     category: 'project_center',
     navStackPolicy: 'preserve',
     viewMode: 'agent',
@@ -348,8 +348,8 @@ export const UI_NAV_ACTION_TABLE = Object.freeze({
     stickBottom: false,
     resetDebugSelection: false,
     mobilePane: 'center',
-  }),
-  switch_center_tab: Object.freeze({
+  },
+  switch_center_tab: {
     category: 'project_center',
     navStackPolicy: 'preserve',
     viewMode: 'agent',
@@ -360,8 +360,8 @@ export const UI_NAV_ACTION_TABLE = Object.freeze({
     resetDebugSelection: false,
     preserveNavEpoch: true,
     mobilePane: 'center',
-  }),
-  restore_snapshot: Object.freeze({
+  },
+  restore_snapshot: {
     category: 'nav_return',
     navStackPolicy: 'pop',
     viewMode: null,
@@ -370,8 +370,8 @@ export const UI_NAV_ACTION_TABLE = Object.freeze({
     keepSelectedTask: true,
     stickBottom: false,
     resetDebugSelection: false,
-  }),
-});
+  },
+};
 
 /**
  * Pure transition operator driven by `UI_NAV_ACTION_TABLE`.
@@ -603,7 +603,7 @@ export function applyUiNavTransition(stateObj, actionId, payload = {}) {
  * Captures an immutable navigation generation token before starting an async fetch/render flow.
  */
 export function captureNavGuard(stateObj, extra = {}) {
-  return Object.freeze({
+  return {
     navEpoch: Number(stateObj?.navEpoch || 0),
     panelEpoch: Number(stateObj?.panelEpoch || 0),
     activeNodeId: stateObj?.activeNodeId || null,
@@ -612,7 +612,7 @@ export function captureNavGuard(stateObj, extra = {}) {
     viewMode: extra.viewMode !== undefined ? (extra.viewMode || null) : (stateObj?.viewMode || null),
     activePanel: extra.activePanel !== undefined ? (extra.activePanel || null) : (stateObj?.activePanel || null),
     rootTaskId: extra.rootTaskId !== undefined ? (extra.rootTaskId || null) : (stateObj?.projectCenterRootTaskId || null),
-  });
+  };
 }
 
 /**
@@ -641,14 +641,14 @@ export function isNavGuardCurrent(stateObj, guard, {
   return true;
 }
 
-const UI_AGENT_ROLE_SURFACE_TABLE = Object.freeze({
-  ceo: Object.freeze({ interactiveComposer: true, userFacingSession: true }),
-  explicit: Object.freeze({ interactiveComposer: true, userFacingSession: true }),
-  auditor: Object.freeze({ interactiveComposer: true, userFacingSession: false }),
-  implicit: Object.freeze({ interactiveComposer: false, userFacingSession: false }),
-  memory: Object.freeze({ interactiveComposer: false, userFacingSession: false }),
-  patrol: Object.freeze({ interactiveComposer: false, userFacingSession: false }),
-});
+const UI_AGENT_ROLE_SURFACE_TABLE = {
+  ceo: { interactiveComposer: true, userFacingSession: true },
+  explicit: { interactiveComposer: true, userFacingSession: true },
+  auditor: { interactiveComposer: true, userFacingSession: false },
+  implicit: { interactiveComposer: false, userFacingSession: false },
+  memory: { interactiveComposer: false, userFacingSession: false },
+  patrol: { interactiveComposer: false, userFacingSession: false },
+};
 
 const OVERVIEW_VIEW_MODE_SET = new Set(OVERVIEW_VIEW_MODES);
 const TAB_PANEL_KIND_SET = new Set(TAB_PANEL_KINDS);
@@ -669,8 +669,8 @@ function lookupAgentRoleSurface(agentRole) {
  * Pure table resolving which top-level shell regions are visible for
  * `(viewMode, activePanel, agentRole, isMobile, mobilePane, centerExpanded)`.
  */
-export const UI_VIEW_SHELL_TABLE = Object.freeze({
-  overview: Object.freeze({
+export const UI_VIEW_SHELL_TABLE = {
+  overview: {
     shell: 'overview',
     showOverview: true,
     showTabPanel: false,
@@ -678,8 +678,8 @@ export const UI_VIEW_SHELL_TABLE = Object.freeze({
     showSplitResizer: false,
     showComposer: false,
     showReadonlyBar: false,
-  }),
-  split_pane_interactive: Object.freeze({
+  },
+  split_pane_interactive: {
     shell: 'split_pane',
     showOverview: false,
     showTabPanel: true,
@@ -687,8 +687,8 @@ export const UI_VIEW_SHELL_TABLE = Object.freeze({
     showSplitResizer: true,
     showComposer: true,
     showReadonlyBar: false,
-  }),
-  split_pane_readonly: Object.freeze({
+  },
+  split_pane_readonly: {
     shell: 'split_pane',
     showOverview: false,
     showTabPanel: true,
@@ -696,8 +696,8 @@ export const UI_VIEW_SHELL_TABLE = Object.freeze({
     showSplitResizer: true,
     showComposer: false,
     showReadonlyBar: true,
-  }),
-  split_pane_unselected: Object.freeze({
+  },
+  split_pane_unselected: {
     shell: 'split_pane',
     showOverview: false,
     showTabPanel: true,
@@ -705,8 +705,8 @@ export const UI_VIEW_SHELL_TABLE = Object.freeze({
     showSplitResizer: true,
     showComposer: false,
     showReadonlyBar: false,
-  }),
-  tab_panel_expanded: Object.freeze({
+  },
+  tab_panel_expanded: {
     shell: 'tab_panel_expanded',
     showOverview: false,
     showTabPanel: true,
@@ -714,8 +714,8 @@ export const UI_VIEW_SHELL_TABLE = Object.freeze({
     showSplitResizer: false,
     showComposer: false,
     showReadonlyBar: false,
-  }),
-  mobile_center: Object.freeze({
+  },
+  mobile_center: {
     shell: 'mobile_center',
     showOverview: false,
     showTabPanel: true,
@@ -723,8 +723,8 @@ export const UI_VIEW_SHELL_TABLE = Object.freeze({
     showSplitResizer: false,
     showComposer: false,
     showReadonlyBar: false,
-  }),
-  mobile_session_interactive: Object.freeze({
+  },
+  mobile_session_interactive: {
     shell: 'mobile_session',
     showOverview: false,
     showTabPanel: false,
@@ -732,8 +732,8 @@ export const UI_VIEW_SHELL_TABLE = Object.freeze({
     showSplitResizer: false,
     showComposer: true,
     showReadonlyBar: false,
-  }),
-  mobile_session_readonly: Object.freeze({
+  },
+  mobile_session_readonly: {
     shell: 'mobile_session',
     showOverview: false,
     showTabPanel: false,
@@ -741,8 +741,8 @@ export const UI_VIEW_SHELL_TABLE = Object.freeze({
     showSplitResizer: false,
     showComposer: false,
     showReadonlyBar: true,
-  }),
-  mobile_session_unselected: Object.freeze({
+  },
+  mobile_session_unselected: {
     shell: 'mobile_session',
     showOverview: false,
     showTabPanel: false,
@@ -750,8 +750,8 @@ export const UI_VIEW_SHELL_TABLE = Object.freeze({
     showSplitResizer: false,
     showComposer: false,
     showReadonlyBar: false,
-  }),
-  agent_session_interactive: Object.freeze({
+  },
+  agent_session_interactive: {
     shell: 'agent_session',
     showOverview: false,
     showTabPanel: false,
@@ -759,8 +759,8 @@ export const UI_VIEW_SHELL_TABLE = Object.freeze({
     showSplitResizer: false,
     showComposer: true,
     showReadonlyBar: false,
-  }),
-  agent_session_readonly: Object.freeze({
+  },
+  agent_session_readonly: {
     shell: 'agent_session',
     showOverview: false,
     showTabPanel: false,
@@ -768,8 +768,8 @@ export const UI_VIEW_SHELL_TABLE = Object.freeze({
     showSplitResizer: false,
     showComposer: false,
     showReadonlyBar: true,
-  }),
-  agent_session_unselected: Object.freeze({
+  },
+  agent_session_unselected: {
     shell: 'agent_session',
     showOverview: false,
     showTabPanel: false,
@@ -777,8 +777,8 @@ export const UI_VIEW_SHELL_TABLE = Object.freeze({
     showSplitResizer: false,
     showComposer: false,
     showReadonlyBar: false,
-  }),
-});
+  },
+};
 
 export function resolveUiViewShell({
   viewMode = 'agent',
@@ -864,8 +864,8 @@ export function resolveImplicitSessionFocus(agent, stateTasks = [], allTasks = [
  * @table:ui object=UiSessionSurface kind=ui_session_surface module=ui_route_table
  * Single-owner surface contract separating Session (pure conversation) from Board (all task cards).
  */
-export const UI_SESSION_SURFACE_TABLE = Object.freeze({
-  user_facing_session: Object.freeze({
+export const UI_SESSION_SURFACE_TABLE = {
+  user_facing_session: {
     showMessages: true,
     showTaskCardsInTimeline: false,
     showRunningTaskCardsInLiveZone: true,
@@ -878,8 +878,8 @@ export const UI_SESSION_SURFACE_TABLE = Object.freeze({
     showBoardJumpBar: false,
     showTopDockBar: true,
     showTopTaskPillBar: false,
-  }),
-  focused_task_session: Object.freeze({
+  },
+  focused_task_session: {
     showMessages: true,
     showTaskCardsInTimeline: true,
     showRunningTaskCardsInLiveZone: false,
@@ -892,8 +892,8 @@ export const UI_SESSION_SURFACE_TABLE = Object.freeze({
     showBoardJumpBar: false,
     showTopDockBar: false,
     showTopTaskPillBar: false,
-  }),
-  implicit_overview_session: Object.freeze({
+  },
+  implicit_overview_session: {
     showMessages: true,
     showTaskCardsInTimeline: false,
     showRunningTaskCardsInLiveZone: false,
@@ -906,32 +906,32 @@ export const UI_SESSION_SURFACE_TABLE = Object.freeze({
     showBoardJumpBar: true,
     showTopDockBar: false,
     showTopTaskPillBar: false,
-  }),
-});
+  },
+};
 
 /**
  * @table:ui object=UiLiveDelegatedAction kind=ui_live_delegated_actions module=ui_route_table
  * Declarative primary actions, secondary menu navigation items, and server-governed task ops
  * for delegated progress items inside Explicit/CEO Session `.live-zone`.
  */
-export const LIVE_DELEGATED_ACTION_TABLE = Object.freeze({
-  primary: Object.freeze([
-    Object.freeze({ id: 'ask_explicit', label: '询问显式', cls: 'subtle-btn live-delegated-action-btn' }),
-    Object.freeze({ id: 'instruct_explicit', label: '指示处理', cls: 'subtle-btn live-delegated-action-btn' }),
-    Object.freeze({ id: 'enter_session', label: '查看会话', cls: 'subtle-btn live-delegated-action-btn' }),
-  ]),
-  menuNav: Object.freeze([
-    Object.freeze({ id: 'open_graph', label: '查看拓扑图', cls: 'subtle-btn live-delegated-menu-item' }),
-    Object.freeze({ id: 'open_detail', label: '查看详情', cls: 'subtle-btn live-delegated-menu-item' }),
-  ]),
-  taskOps: Object.freeze([
-    Object.freeze({ op: 'stop', label: '停止任务', cls: 'subtle-btn danger-btn live-delegated-menu-item', attrName: 'data-stop-task' }),
-    Object.freeze({ op: 'resume', label: '继续执行', cls: 'subtle-btn live-delegated-menu-item', attrName: 'data-resume-task' }),
-    Object.freeze({ op: 'reopen', label: '重新打开', cls: 'subtle-btn live-delegated-menu-item', attrName: 'data-reopen-task' }),
-    Object.freeze({ op: 'close', label: '验收关闭', cls: 'send-btn live-delegated-menu-item', attrName: 'data-close-task' }),
-    Object.freeze({ op: 'remove', label: '移除', cls: 'subtle-btn danger-btn live-delegated-menu-item', attrName: 'data-remove-task' }),
-  ]),
-});
+export const LIVE_DELEGATED_ACTION_TABLE = {
+  primary: [
+    { id: 'ask_explicit', label: '询问显式', cls: 'subtle-btn live-delegated-action-btn' },
+    { id: 'instruct_explicit', label: '指示处理', cls: 'subtle-btn live-delegated-action-btn' },
+    { id: 'enter_session', label: '查看会话', cls: 'subtle-btn live-delegated-action-btn' },
+  ],
+  menuNav: [
+    { id: 'open_graph', label: '查看拓扑图', cls: 'subtle-btn live-delegated-menu-item' },
+    { id: 'open_detail', label: '查看详情', cls: 'subtle-btn live-delegated-menu-item' },
+  ],
+  taskOps: [
+    { op: 'stop', label: '停止任务', cls: 'subtle-btn danger-btn live-delegated-menu-item', attrName: 'data-stop-task' },
+    { op: 'resume', label: '继续执行', cls: 'subtle-btn live-delegated-menu-item', attrName: 'data-resume-task' },
+    { op: 'reopen', label: '重新打开', cls: 'subtle-btn live-delegated-menu-item', attrName: 'data-reopen-task' },
+    { op: 'close', label: '验收关闭', cls: 'send-btn live-delegated-menu-item', attrName: 'data-close-task' },
+    { op: 'remove', label: '移除', cls: 'subtle-btn danger-btn live-delegated-menu-item', attrName: 'data-remove-task' },
+  ],
+};
 
 /**
  * Resolve the exact rendering policy for a Session view from `UI_SESSION_SURFACE_TABLE`.
@@ -961,12 +961,12 @@ export function canEnterTaskFromSession(task, { selectedTaskId = null, currentAg
  * @table:ui object=UiLiveZoneFold kind=ui_live_zone_fold module=ui_route_table
  * Declarative default fold state for Session `.live-zone` across viewport widths.
  */
-const LIVE_ZONE_FOLD_TABLE = Object.freeze({
-  has_waiting_approval: Object.freeze({ defaultOpen: true }),
-  has_active_intake: Object.freeze({ defaultOpen: true }),
-  narrow_running_only: Object.freeze({ defaultOpen: false }),
-  wide_running_only: Object.freeze({ defaultOpen: true }),
-});
+const LIVE_ZONE_FOLD_TABLE = {
+  has_waiting_approval: { defaultOpen: true },
+  has_active_intake: { defaultOpen: true },
+  narrow_running_only: { defaultOpen: false },
+  wide_running_only: { defaultOpen: true },
+};
 
 export function resolveLiveZoneDefaultOpen({ waitingCount = 0, intakeCount = 0, isNarrow = false } = {}) {
   if (Number(waitingCount || 0) > 0) return LIVE_ZONE_FOLD_TABLE.has_waiting_approval.defaultOpen;
@@ -980,10 +980,10 @@ export function resolveLiveZoneDefaultOpen({ waitingCount = 0, intakeCount = 0, 
  * @table:ui object=UiChildKindLabel kind=ui_child_kind_labels module=ui_route_table
  * Distinguishes spawned `SubWorker` (`worker`/`planner`/`reviewer`) from implicit `子分支`.
  */
-const CHILD_KIND_LABEL_TABLE = Object.freeze({
-  subworker: Object.freeze({ unit: 'SubWorker' }),
-  branch: Object.freeze({ unit: '子分支' }),
-});
+const CHILD_KIND_LABEL_TABLE = {
+  subworker: { unit: 'SubWorker' },
+  branch: { unit: '子分支' },
+};
 
 export function formatChildGroupBadge(subtasks = [], isLiveFn = () => false) {
   if (!Array.isArray(subtasks) || subtasks.length === 0) return '';
@@ -999,43 +999,43 @@ export function formatChildGroupBadge(subtasks = [], isLiveFn = () => false) {
  * @table:ui object=UiTopDockTab kind=ui_top_dock_tabs module=ui_route_table
  * Fixed-size top dock buttons (`任务区` & `Board区`) that expand downward in Session view.
  */
-export const TOP_DOCK_TAB_TABLE = Object.freeze([
-  Object.freeze({ id: 'tasks', label: '任务', emptyText: '当前暂无任务' }),
-  Object.freeze({ id: 'board', label: 'Board', emptyText: '当前暂无运行中或待审批任务' }),
-]);
+export const TOP_DOCK_TAB_TABLE = [
+  { id: 'tasks', label: '任务', emptyText: '当前暂无任务' },
+  { id: 'board', label: 'Board', emptyText: '当前暂无运行中或待审批任务' },
+];
 
 /**
  * @table:ui object=UiModuleLoad module=ui_route_table
  * Modular, sliced first-paint loading policy per active view/panel.
  * Prevents mobile/remote cold-start from blocking on full 1,500+ task history payloads.
  */
-const UI_MODULE_LOAD_TABLE = Object.freeze({
-  session: Object.freeze({
+const UI_MODULE_LOAD_TABLE = {
+  session: {
     fetchChatHistory: true,
     taskStatusGroup: 'active',
     taskLimit: 120,
     includeCompletedSlice: false,
-  }),
-  board: Object.freeze({
+  },
+  board: {
     fetchChatHistory: true,
     taskStatusGroup: 'active',
     taskLimit: 150,
     includeCompletedSlice: true,
     completedSliceLimit: 30,
-  }),
-  overview: Object.freeze({
+  },
+  overview: {
     fetchChatHistory: false,
     taskStatusGroup: 'active',
     taskLimit: 150,
     includeCompletedSlice: false,
-  }),
-  tab_panel: Object.freeze({
+  },
+  tab_panel: {
     fetchChatHistory: true,
     taskStatusGroup: 'active',
     taskLimit: 120,
     includeCompletedSlice: false,
-  }),
-});
+  },
+};
 
 export function resolveActiveModuleLoadSpec({ viewMode = 'agent', activePanel = null } = {}) {
   if (OVERVIEW_VIEW_MODE_SET.has(viewMode)) return UI_MODULE_LOAD_TABLE.overview;
@@ -1049,7 +1049,7 @@ export function resolveActiveModuleLoadSpec({ viewMode = 'agent', activePanel = 
  * Incremental SSE refresh routing table mirrored 1-to-1 with `ha_config::RUNTIME_EVENTS_TABLE`
  * and live-hydrated via `hydrateUiRoutesFromBackend(/api/system/ui-schema)`.
  */
-export const SSE_DELTA_ACTION_TABLE = Object.freeze({
+export const SSE_DELTA_ACTION_TABLE = {
   'task.queued': 'patch_task',
   'task.completed': 'patch_task',
   'task.created': 'patch_task',
@@ -1105,19 +1105,19 @@ export const SSE_DELTA_ACTION_TABLE = Object.freeze({
   'workspace.updated': 'refresh_workspaces',
   'workspaces.updated': 'refresh_workspaces',
   'cluster.updated': 'refresh_workspaces',
-});
+};
 
 /**
  * @table:ui object=UiSseWindowEvent module=ui_route_table
  * Declarative forwarding table from backend SSE event kinds to browser CustomEvents.
  */
-export const SSE_WINDOW_EVENT_TABLE = Object.freeze({
+export const SSE_WINDOW_EVENT_TABLE = {
   'providers.updated': 'ha:providers-updated',
   'provider.health': 'ha:providers-updated',
   'design.updated': 'ha:design-updated',
   'design.approved': 'ha:design-updated',
   'daemon.update_ready': 'ha:daemon-update-ready',
-});
+};
 
 const liveSseRouteTables = {
   hydrated: false,
@@ -1281,7 +1281,7 @@ export function hydrateUiRoutesFromBackend(schema) {
   if (Array.isArray(schema.projectCenterTabs) && schema.projectCenterTabs.length > 0) {
     const normalized = schema.projectCenterTabs
       .filter((t) => t && typeof t.id === 'string' && TAB_PANEL_KINDS.includes(t.id))
-      .map((t) => Object.freeze({
+      .map((t) => ({
         id: t.id,
         label: String(t.label || t.id),
         group: t.group === 'secondary' ? 'secondary' : 'primary',
@@ -1317,32 +1317,32 @@ export function resolveSseWindowEvent(eventKind) {
  * @table:ui object=UiSessionScroll kind=ui_session_scroll_policy module=ui_route_table
  * Single declarative policy for Session scroll anchoring. First matching row wins.
  */
-const SESSION_SCROLL_POLICY_TABLE = Object.freeze({
-  enter_session: Object.freeze({
+const SESSION_SCROLL_POLICY_TABLE = {
+  enter_session: {
     id: 'enter_session',
     setAnchor: false,
     clearAnchor: true,
     followBottom: true,
-  }),
-  live_ended_following: Object.freeze({
+  },
+  live_ended_following: {
     id: 'live_ended_following',
     setAnchor: true,
     clearAnchor: false,
     followBottom: false,
-  }),
-  default: Object.freeze({
+  },
+  default: {
     id: 'default',
     setAnchor: false,
     clearAnchor: false,
     followBottom: false,
-  }),
-});
+  },
+};
 
 /** Ordered DOM lookup table for the summary start: spoken conclusion first, then task card. */
-export const SESSION_SUMMARY_ANCHOR_SELECTORS = Object.freeze([
+export const SESSION_SUMMARY_ANCHOR_SELECTORS = [
   '.msg[data-conclusion-task="{id}"]',
   '.task-card[data-task-id="{id}"]',
-]);
+];
 
 /** Max wait for the summary element to appear after a live run closes. */
 export const SESSION_SUMMARY_ANCHOR_WAIT_MS = 8000;
@@ -1359,8 +1359,8 @@ const resolveWorkspaceLabel = (ws, proj) => ws?.name || String(proj?.name || 'Wo
  * @table:ui object=UiOverviewRoute module=ui_route_table
  * Declarative overview view routing table replacing the 8-way imperative branch chain in app.js.
  */
-export const OVERVIEW_VIEW_ROUTE_TABLE = Object.freeze({
-  'global-dashboard': Object.freeze({
+export const OVERVIEW_VIEW_ROUTE_TABLE = {
+  'global-dashboard': {
     moduleSpec: './views/global-dashboard.js',
     exportName: 'renderGlobalDashboardView',
     hideAgentControls: true,
@@ -1370,8 +1370,8 @@ export const OVERVIEW_VIEW_ROUTE_TABLE = Object.freeze({
       cwd: '独立于 CEO 自身任务与项目 Board',
     }),
     resolveArgs: ({ containerEl }) => [containerEl],
-  }),
-  'usage-stats': Object.freeze({
+  },
+  'usage-stats': {
     moduleSpec: './views/stats-view.js',
     exportName: 'renderUsageStatsView',
     hideAgentControls: true,
@@ -1381,8 +1381,8 @@ export const OVERVIEW_VIEW_ROUTE_TABLE = Object.freeze({
       cwd: '实时展示本机 CPU、磁盘、内存、GPU、低功耗模式、Provider 探活与 Token 用量',
     }),
     resolveArgs: ({ containerEl }) => [containerEl],
-  }),
-  'remote-monitor': Object.freeze({
+  },
+  'remote-monitor': {
     moduleSpec: './views/remote-monitor-view.js',
     exportName: 'renderRemoteMonitorView',
     hideAgentControls: true,
@@ -1392,8 +1392,8 @@ export const OVERVIEW_VIEW_ROUTE_TABLE = Object.freeze({
       cwd: '统一展示本机与所有远程 Agent 的实时 CPU、GPU、内存、磁盘占用与低功耗模式配置',
     }),
     resolveArgs: ({ containerEl }) => [containerEl],
-  }),
-  'approval-inbox': Object.freeze({
+  },
+  'approval-inbox': {
     moduleSpec: './views/approval-inbox.js',
     exportName: 'renderApprovalInboxView',
     hideAgentControls: true,
@@ -1403,8 +1403,8 @@ export const OVERVIEW_VIEW_ROUTE_TABLE = Object.freeze({
       cwd: '按项目与 Ticket 分组展示，支持单单多条逐项勾选后一次性审批',
     }),
     resolveArgs: ({ containerEl }) => [containerEl],
-  }),
-  'memory-approvals': Object.freeze({
+  },
+  'memory-approvals': {
     moduleSpec: './views/memory-approvals.js',
     exportName: 'renderMemoryApprovalsView',
     hideAgentControls: true,
@@ -1414,8 +1414,8 @@ export const OVERVIEW_VIEW_ROUTE_TABLE = Object.freeze({
       cwd: cwd ? `路径：${cwd}` : '',
     }),
     resolveArgs: ({ containerEl, state }) => [containerEl, state.memoryApprovalProjId],
-  }),
-  history: Object.freeze({
+  },
+  history: {
     moduleSpec: './views/task-history-view.js',
     exportName: 'renderTaskHistoryView',
     hideAgentControls: true,
@@ -1428,8 +1428,8 @@ export const OVERVIEW_VIEW_ROUTE_TABLE = Object.freeze({
       };
     },
     resolveArgs: ({ containerEl, state }) => [containerEl, state.historyScope],
-  }),
-  task: Object.freeze({
+  },
+  task: {
     when: ({ state }) => Boolean(state.selectedTaskId),
     moduleSpec: './views/task-view.js',
     exportName: 'renderTaskView',
@@ -1444,8 +1444,8 @@ export const OVERVIEW_VIEW_ROUTE_TABLE = Object.freeze({
       };
     },
     resolveArgs: ({ containerEl, state }) => [containerEl, state.selectedTaskId],
-  }),
-  project: Object.freeze({
+  },
+  project: {
     when: ({ proj }) => Boolean(proj),
     moduleSpec: './views/project-overview.js',
     exportName: 'renderProjectOverview',
@@ -1457,8 +1457,8 @@ export const OVERVIEW_VIEW_ROUTE_TABLE = Object.freeze({
       cwd: cwd ? `路径：${cwd}` : '',
     }),
     resolveArgs: ({ containerEl, proj, refreshAll }) => [containerEl, proj, refreshAll],
-  }),
-});
+  },
+};
 
 export function resolveOverviewViewRoute(ctx) {
   const route = OVERVIEW_VIEW_ROUTE_TABLE[ctx?.state?.viewMode];
@@ -1471,13 +1471,13 @@ export function resolveOverviewViewRoute(ctx) {
  * @table:ui object=UiResponsiveLayout kind=ui_responsive_layout module=ui_route_table
  * Single source of truth for phone-card-unit width, tab strips, and automatic sidebar drawer collapse.
  */
-export const UI_RESPONSIVE_LAYOUT_TABLE = Object.freeze({
+export const UI_RESPONSIVE_LAYOUT_TABLE = {
   cardUnitPx: 320,
   cardGapPx: 12,
   sidebarDrawerMaxWidthPx: 759,
   compactHeaderMaxWidthPx: 759,
   splitCollapseMaxWidthPx: 1024,
-});
+};
 
 export function isSidebarDrawerViewport(viewportWidth = 1440) {
   const w = Number(viewportWidth);

@@ -3,9 +3,9 @@
 //! Driven by `ha_operators::qqbot_op` tables and `S9_EDGE_CHANNELS` (`S9_QQBOT_INBOUND` / `S9_CLUSTER_ROUTE`).
 
 use ha_operators::qqbot_op::{
-    decide_qq_outbound_delivery_plan, evaluate_qq_qr_session_status, format_qq_targets_reply,
+    decide_qq_outbound_delivery_plan, format_qq_targets_reply,
     QqOutboundDeliveryPlan, QqResolvedRoute, QqWorkspaceRouteView,
-    QQ_HELP_TEXT, QQ_NODE_BIN_CANDIDATE_TABLE,
+    QQ_HELP_TEXT,
 };
 use ha_types::{
     ClusterTransportPlan, ImageAttachment, KernelError, QqbotDispatchRoute, QqbotSlashCommand,
@@ -14,29 +14,11 @@ use ha_types::{
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use std::path::PathBuf;
-use std::sync::{Arc, Mutex, OnceLock};
+use std::sync::Arc;
 
 use crate::{KernelRuntime, OrchestrationGateway};
 
-struct ManagedChildren {
-    qr_pair: Option<tokio::process::Child>,
-}
-
-fn qqbot_children() -> &'static Mutex<ManagedChildren> {
-    static CELL: OnceLock<Mutex<ManagedChildren>> = OnceLock::new();
-    CELL.get_or_init(|| Mutex::new(ManagedChildren { qr_pair: None }))
-}
-
 pub(crate) use ha_types::base64_encode as encode_base64;
-
-fn resolve_node_bin() -> String {
-    for cand in QQ_NODE_BIN_CANDIDATE_TABLE {
-        if std::path::Path::new(cand).is_file() {
-            return (*cand).to_string();
-        }
-    }
-    "node".to_string()
-}
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -135,86 +117,26 @@ impl KernelRuntime {
         self.qqbot_dir().join("state")
     }
 
-    pub fn ensure_qqbot_bridge_script(&self) -> PathBuf {
-        let dir = self.qqbot_dir();
-        let _ = std::fs::create_dir_all(&dir);
-        let _ = std::fs::create_dir_all(self.qqbot_state_dir());
-        let script_path = dir.join("qqbot-bridge.mjs");
-        let needs_write = std::fs::read_to_string(&script_path)
-            .map(|existing| existing != ha_config::QQBOT_BRIDGE_SCRIPT)
-            .unwrap_or(true);
-        if needs_write {
-            if let Err(e) =
-                ha_store::write_file_atomic(&script_path, ha_config::QQBOT_BRIDGE_SCRIPT)
-            {
-                eprintln!(
-                    "qqbot warning: failed to write bridge script {}: {e}",
-                    script_path.display()
-                );
-            }
-        }
-        script_path
-    }
-
     pub async fn qqbot_status(&self) -> Value {
         crate::qqbot_native::native_qqbot_status(&self.client, &self.qqbot_state_dir()).await
     }
 
     pub async fn qqbot_start_qr_pair(&self) -> Result<Value, String> {
-        let script = self.ensure_qqbot_bridge_script();
-        let state_dir = self.qqbot_state_dir();
-        let qr_file = state_dir.join("qr-session.json");
-        let _ = std::fs::remove_file(&qr_file);
-
-        {
-            let mut guard = qqbot_children().lock().unwrap_or_else(|e| e.into_inner());
-            if let Some(mut old) = guard.qr_pair.take() {
-                let _ = old.start_kill();
-            }
-        }
-
-        let node = resolve_node_bin();
-        let child = tokio::process::Command::new(&node)
-            .arg("--max-old-space-size=48")
-            .arg(&script)
-            .arg("qr-pair")
-            .arg("--state-dir")
-            .arg(&state_dir)
-            .stdin(std::process::Stdio::null())
-            .stdout(std::process::Stdio::null())
-            .stderr(std::process::Stdio::null())
-            .kill_on_drop(true)
-            .spawn()
-            .map_err(|e| format!("failed to spawn qqbot qr-pair: {e}"))?;
-
-        {
-            let mut guard = qqbot_children().lock().unwrap_or_else(|e| e.into_inner());
-            guard.qr_pair = Some(child);
-        }
-
-        for _ in 0..32 {
-            tokio::time::sleep(std::time::Duration::from_millis(250)).await;
-            if let Ok(raw) = std::fs::read_to_string(&qr_file) {
-                if let Ok(val) = serde_json::from_str::<Value>(&raw) {
-                    let st = val.get("status").and_then(|v| v.as_str()).unwrap_or("");
-                    if let Some((true, is_ok)) = evaluate_qq_qr_session_status(st) {
-                        return Ok(json!({ "ok": is_ok, "qrSession": val }));
-                    }
-                }
-            }
-        }
+        let pair = self.qqbot_generate_pair_code()?;
         Ok(json!({
             "ok": true,
-            "qrSession": { "status": "starting" }
+            "engine": "rust-native",
+            "qrSession": {
+                "status": "pair_code_ready",
+                "code": pair.get("code").cloned().unwrap_or(Value::Null),
+                "expiresAt": pair.get("expiresAt").cloned().unwrap_or(Value::Null),
+            }
         }))
     }
 
     pub fn qqbot_cancel_qr_pair(&self) -> Value {
-        let mut guard = qqbot_children().lock().unwrap_or_else(|e| e.into_inner());
-        if let Some(mut old) = guard.qr_pair.take() {
-            let _ = old.start_kill();
-        }
         let _ = std::fs::remove_file(self.qqbot_state_dir().join("qr-session.json"));
+        let _ = std::fs::remove_file(self.qqbot_state_dir().join("pairing.json"));
         json!({ "ok": true, "cancelled": true })
     }
 

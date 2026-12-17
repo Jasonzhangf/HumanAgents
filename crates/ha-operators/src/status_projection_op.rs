@@ -8,7 +8,6 @@ pub use ha_types::{
 };
 pub use crate::stats_op::is_user_facing_role;
 use std::collections::{BTreeMap, HashMap, HashSet};
-use ha_types::table_select::{ordered, select};
 
 #[derive(Debug, Clone, Default)]
 pub struct RegistryStatusSummary {
@@ -274,7 +273,7 @@ pub const TICKET_STATUS_CLASSIFICATION_TABLE: &[TicketStatusClassificationRow] =
 ];
 
 pub fn classify_ticket_status(status: TicketStatus) -> &'static TicketStatusClassificationRow {
-    select(TICKET_STATUS_CLASSIFICATION_TABLE, |row| row.status == status)
+    appsdk_table_engine::find_rule(TICKET_STATUS_CLASSIFICATION_TABLE, |row| row.status == status).expect("unique table rule")
         .expect("TICKET_STATUS_CLASSIFICATION_TABLE must cover every TicketStatus")
 }
 
@@ -301,7 +300,7 @@ pub const TASK_OUTCOME_CLASSIFICATION_TABLE: &[TaskOutcomeClassificationRow] = &
 ];
 
 pub fn classify_task_status(status: TaskStatus) -> &'static TaskStatusClassificationRow {
-    select(TASK_STATUS_CLASSIFICATION_TABLE, |row| row.status == status)
+    appsdk_table_engine::find_rule(TASK_STATUS_CLASSIFICATION_TABLE, |row| row.status == status).expect("unique table rule")
         .expect("TASK_STATUS_CLASSIFICATION_TABLE must cover every TaskStatus")
 }
 
@@ -403,7 +402,7 @@ pub const WAITING_SEMANTIC_STAGE_TABLE: &[WaitingSemanticRule] = &[
 ];
 
 pub fn resolve_waiting_semantic_stage(facts: WaitingSemanticFacts) -> Option<&'static str> {
-    ordered(WAITING_SEMANTIC_STAGE_TABLE, |rule| {
+    appsdk_table_engine::decide(&(WAITING_SEMANTIC_STAGE_TABLE).iter().collect::<Vec<_>>(), appsdk_table_engine::Mode::Ordered, |__r| { let rule = *__r; {
         Some(rule.status) == facts.status
             && rule
                 .has_live_reviewer
@@ -423,7 +422,7 @@ pub fn resolve_waiting_semantic_stage(facts: WaitingSemanticFacts) -> Option<&'s
             && rule
                 .awaits_review
                 .is_none_or(|value| value == facts.awaits_review)
-    })
+    } }, |__r| Ok(*__r)).ok().and_then(|__v| __v.into_iter().next())
     .map(|rule| rule.semantic_stage_zh)
 }
 
@@ -476,7 +475,7 @@ pub fn resolve_effective_task_status(
 ) -> TaskStatus {
     let persisted_is_waiting = persisted == TaskStatus::Waiting;
     let persisted_is_live = classify_task_status(persisted).is_live;
-    ordered(EFFECTIVE_TASK_STATUS_TABLE, |rule| {
+    appsdk_table_engine::decide(&(EFFECTIVE_TASK_STATUS_TABLE).iter().collect::<Vec<_>>(), appsdk_table_engine::Mode::Ordered, |__r| { let rule = *__r; {
             rule.in_active.map_or(true, |v| v == in_active)
                 && rule.in_queue.map_or(true, |v| v == in_queue)
                 && rule
@@ -485,7 +484,7 @@ pub fn resolve_effective_task_status(
                 && rule
                     .persisted_is_live
                     .map_or(true, |v| v == persisted_is_live)
-        })
+        } }, |__r| Ok(*__r)).ok().and_then(|__v| __v.into_iter().next())
         .and_then(|rule| rule.resolved)
         .unwrap_or(persisted)
 }
@@ -604,7 +603,7 @@ pub fn derive_agent_runtime_status(
     actively_reasoning_count: usize,
 ) -> AgentRuntimeStatus {
     let has_active_inference = actively_reasoning_count > 0;
-    select(AGENT_RUNTIME_STATUS_TABLE, |r| r.agent_live == agent_live && r.has_active_inference == has_active_inference)
+    appsdk_table_engine::find_rule(AGENT_RUNTIME_STATUS_TABLE, |r| r.agent_live == agent_live && r.has_active_inference == has_active_inference).expect("unique table rule")
         .expect("complete inference status table").status
 }
 
@@ -1346,13 +1345,13 @@ pub fn resolve_project_scoped_explicit_hub(
         is_user_facing_role(ha_types::ConsoleAgentRole::from_agent_key(origin))
             && (registered_agents.is_empty() || registered_agents.contains(origin));
 
-    let route = ordered(EXPLICIT_HUB_ROUTING_TABLE, |rule| {
+    let route = appsdk_table_engine::decide(&(EXPLICIT_HUB_ROUTING_TABLE).iter().collect::<Vec<_>>(), appsdk_table_engine::Mode::Ordered, |__r| { let rule = *__r; {
             rule.has_registered_non_global_project_explicit
                 .map_or(true, |v| v == has_registered_non_global_project_explicit)
                 && rule
                     .origin_is_registered_user_facing
                     .map_or(true, |v| v == origin_is_registered_user_facing)
-        })
+        } }, |__r| Ok(*__r)).ok().and_then(|__v| __v.into_iter().next())
         .map(|rule| rule.route)
         .unwrap_or(ExplicitHubRouteSource::DefaultCeo);
 

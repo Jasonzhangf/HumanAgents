@@ -17,7 +17,7 @@ export const MAIN_TAB_PANELS = new Set([
 ]);
 
 // @table:ui object=UiStore kind=store_schema module=ui
-export const UI_STORE_SCHEMA_TABLE = Object.freeze([
+export const UI_STORE_SCHEMA_TABLE = [
   // Core domain collections & backend authoritative projection
   { key: 'globalProjects', group: 'domain', createDefault: () => [] },
   { key: 'workspaces', group: 'domain', createDefault: () => [] },
@@ -156,7 +156,7 @@ export const UI_STORE_SCHEMA_TABLE = Object.freeze([
   { key: 'localGlobalProjects', group: 'cluster', createDefault: () => [] },
   { key: 'localWorkspaces', group: 'cluster', createDefault: () => [] },
   { key: 'localSidebarSnapshot', group: 'cluster', createDefault: () => null },
-]);
+];
 
 export function createInitialUiStoreState() {
   const initial = {};

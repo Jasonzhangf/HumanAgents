@@ -26,22 +26,6 @@ import {
   resolveSidebarChildStatusLabel,
 } from '../operators/op-table.js';
 
-export function taskBelongsToProject(t, p, isGlobal) {
-  const tid = t.attributedProjectId || t.projectId;
-  if (isGlobal) {
-    if (!tid) return true;
-    if (tid === p.id) return true;
-    if (t.agentKey && t.agentKey.startsWith(`${p.id}:`)) return true;
-    if (t.currentOwner && t.currentOwner.startsWith(`${p.id}:`)) return true;
-    return false;
-  }
-  if (tid) return tid === p.id;
-  if (t.agentKey && t.agentKey.startsWith(`${p.id}:`)) return true;
-  if (t.currentOwner && t.currentOwner.startsWith(`${p.id}:`)) return true;
-  if (p.cwd && t.workspaceCwd && t.workspaceCwd === p.cwd) return true;
-  return false;
-}
-
 function getPinnedWorkspaceSet() {
   if (!state.pinnedWorkspaceIds) {
     try {

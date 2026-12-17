@@ -34,8 +34,6 @@ pub mod plan_step_fsm_op;
 pub mod runtime_policy_dag;
 pub mod stall_watchdog_op;
 pub mod table_engine;
-#[cfg(test)]
-mod table_matrix_tests;
 pub mod task_fsm_op;
 pub mod ticket_fsm_op;
 pub mod ticket_holder_watchdog_op;
@@ -216,7 +214,7 @@ pub use runtime_policy_dag::{
 };
 pub use table_engine::{
     ontology_enabled_operations, ontology_evaluate_transition, ontology_is_op_enabled,
-    table_enabled_operations, table_evaluate_transition, table_is_op_enabled,
+    table_evaluate_transition, table_is_op_enabled,
     validate_transition_table, TransitionRule,
 };
 pub use task_fsm_op::{

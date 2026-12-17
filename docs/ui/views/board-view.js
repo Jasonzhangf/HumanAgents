@@ -38,36 +38,36 @@ import {
   resolveBoardLane,
 } from '../operators/op-table.js';
 
-export const BOARD_COLUMN_SPECS = Object.freeze([
-  Object.freeze({ key: 'pending',        label: '待执行', emptyText: '暂无待执行任务' }),
-  Object.freeze({ key: 'in_progress',    label: '执行中', emptyText: '暂无执行中任务' }),
-  Object.freeze({ key: 'pending_review', label: '待审查', emptyText: '暂无待审查任务' }),
-  Object.freeze({ key: 'done',           label: '已结束', emptyText: '暂无已结束任务' }),
-]);
+export const BOARD_COLUMN_SPECS = [
+  { key: 'pending',        label: '待执行', emptyText: '暂无待执行任务' },
+  { key: 'in_progress',    label: '执行中', emptyText: '暂无执行中任务' },
+  { key: 'pending_review', label: '待审查', emptyText: '暂无待审查任务' },
+  { key: 'done',           label: '已结束', emptyText: '暂无已结束任务' },
+];
 
 /**
  * @table:ui object=BoardLaneTab kind=board_lane_tabs module=board_view
  * Unified lane tabs shared identically across phone, split-screen, and wide viewports.
  */
-export const BOARD_LANE_TAB_TABLE = Object.freeze([
-  Object.freeze({ id: 'all',            label: '全部' }),
-  Object.freeze({ id: 'in_progress',    label: '执行中' }),
-  Object.freeze({ id: 'pending',        label: '待执行' }),
-  Object.freeze({ id: 'pending_review', label: '待审查' }),
-  Object.freeze({ id: 'done',           label: '已结束' }),
-]);
+export const BOARD_LANE_TAB_TABLE = [
+  { id: 'all',            label: '全部' },
+  { id: 'in_progress',    label: '执行中' },
+  { id: 'pending',        label: '待执行' },
+  { id: 'pending_review', label: '待审查' },
+  { id: 'done',           label: '已结束' },
+];
 
-export const BOARD_FILTER_SPECS = Object.freeze([
-  Object.freeze({ id: 'all',           label: '全部任务', countKey: 'all' }),
-  Object.freeze({ id: 'mine',          label: '我的任务', countKey: 'mine' }),
-  Object.freeze({ id: 'pendingReview', label: '待审查',   countKey: 'pendingReview' }),
-  Object.freeze({ id: 'done',          label: '已结束',   countKey: 'ended' }),
-]);
+export const BOARD_FILTER_SPECS = [
+  { id: 'all',           label: '全部任务', countKey: 'all' },
+  { id: 'mine',          label: '我的任务', countKey: 'mine' },
+  { id: 'pendingReview', label: '待审查',   countKey: 'pendingReview' },
+  { id: 'done',          label: '已结束',   countKey: 'ended' },
+];
 
-const TERMINAL_OUTCOME_BADGE_TABLE = Object.freeze({
-  failed: Object.freeze({ label: '失败', cls: 'pc-biz-failed' }),
-  stopped: Object.freeze({ label: '已停止', cls: 'pc-biz-waiting' }),
-});
+const TERMINAL_OUTCOME_BADGE_TABLE = {
+  failed: { label: '失败', cls: 'pc-biz-failed' },
+  stopped: { label: '已停止', cls: 'pc-biz-waiting' },
+};
 
 function resolveTaskTerminalKey(task) {
   if (!task) return '';
@@ -102,14 +102,14 @@ function renderBoardKanbanCardWithTerminalBadge(task, opts) {
   return html.replace(/(<div class="pc-kanban-card-title"[^>]*>[\s\S]*?<\/div>)/, `$1<div class="pc-terminal-badge-row">${badgeHtml}</div>`);
 }
 
-export const BOARD_LIST_COLUMNS = Object.freeze([
+export const BOARD_LIST_COLUMNS = [
   '工作内容',
   '负责人',
   '状态',
   '当前进展',
   '依赖',
   '交付',
-]);
+];
 
 function bucketLegacyTasksByBackendLane(tasks) {
   const columns = { pending: [], in_progress: [], pending_review: [], done: [] };

@@ -52,7 +52,7 @@ pub fn usage_observation(
             |_, trace, _| trace,
         ),
     ];
-    ha_types::table_select::select(SOURCES, |(_, pred, _)| pred(selected, trace, ledger))
+    appsdk_table_engine::find_rule(SOURCES, |(_, pred, _)| pred(selected, trace, ledger)).expect("unique table rule")
         .map_or(("unavailable", None), |(name, _, read)| {
             (*name, read(selected, trace, ledger))
         })
@@ -331,7 +331,7 @@ pub fn excerpt_work(
     ];
     for msg in messages
         .iter_mut()
-        .filter(|m| ha_types::table_select::select(EXCERPT, |role| *role == m.role).is_some())
+        .filter(|m| appsdk_table_engine::find_rule(EXCERPT, |role| *role == m.role).expect("unique table rule").is_some())
     {
         if msg.content.chars().nth(chars).is_some() {
             msg.content = crate::wasm_chips::hygiene::excerpt_text_wasm(&msg.content, chars)?;

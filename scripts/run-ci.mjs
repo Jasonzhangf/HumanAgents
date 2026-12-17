@@ -175,7 +175,6 @@ export const FILE_RULES = [
   { when: { file: 'scripts/table-engine.mjs' }, plan: ['gates'] },
   { when: { file: 'scripts/install-appsdk-table-engine.py' }, plan: ['gates'] },
   { when: { file: 'scripts/install-ci-tools.sh' }, plan: ['gates'] },
-  { when: { file: 'scripts/generate-dispatch-mapping.py' }, plan: ['gates'] },
   { when: { directory: '.github/workflows' }, plan: ['gates'] },
   { when: {}, plan: [] },
 ];

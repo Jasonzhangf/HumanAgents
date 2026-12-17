@@ -7,7 +7,6 @@ use crate::cli_backend_op::{
     CliErrorMarkerRow,
 };
 use crate::retry_op::RetryError;
-use ha_types::table_select::select;
 use ha_types::{ConsoleAgentRole, SubagentRole};
 use serde_json::Value;
 
@@ -200,11 +199,11 @@ pub fn pi_prompt_template(
     role: Option<SubagentRole>,
     readonly: bool,
 ) -> PiPromptTemplateKind {
-    select(PI_PROMPT_TEMPLATE_TABLE, |r| {
+    appsdk_table_engine::find_rule(PI_PROMPT_TEMPLATE_TABLE, |r| {
         r.is_native_mode.is_none_or(|v| v == (mode == "native"))
             && r.subagent_role.is_none_or(|v| v == role)
             && r.is_readonly_role.is_none_or(|v| v == readonly)
-    })
+    }).expect("unique table rule")
     .expect("PI prompt requires one template per mode and role")
     .template
 }

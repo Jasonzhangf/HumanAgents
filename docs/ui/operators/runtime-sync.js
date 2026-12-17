@@ -157,13 +157,13 @@ export function createRuntimeSyncController({
     return true;
   }
 
-  const LANE_EXECUTOR_TABLE = Object.freeze({
+  const LANE_EXECUTOR_TABLE = {
     fastChat: () => flushFastChat(),
     liveJournal: () => flushLiveJournal(),
     sseDelta: () => flushSseDelta(),
     backgroundRefresh: () => refreshAll({ includeBackgroundShards: false }),
     lowPriorityShards: (guard) => runLowPriorityBackgroundShards(guard),
-  });
+  };
 
   function cancelLaneTimer(laneKey) {
     const slot = ledger.lanes[laneKey];
@@ -537,7 +537,7 @@ export function createRuntimeSyncController({
     });
   }
 
-  const SSE_SPECIAL_EVENT_HANDLER_TABLE = Object.freeze({
+  const SSE_SPECIAL_EVENT_HANDLER_TABLE = {
     'vault.credential_required': ({ parsed }) => {
       const p = parsed?.data;
       if (!p) return;
@@ -551,7 +551,7 @@ export function createRuntimeSyncController({
         onSaved: () => { void refreshAll(); },
       });
     },
-  });
+  };
 
   function syncEventStreamTarget() {
     if (typeof EventSource === 'undefined') return;

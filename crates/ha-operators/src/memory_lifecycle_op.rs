@@ -121,9 +121,9 @@ pub const META_REFLECTION_TITLE_PREFIX_TABLE: &[&str] =
 
 pub fn has_meta_reflection_title_prefix(title: &str) -> bool {
     let trimmed = title.trim();
-    ha_types::table_select::ordered(META_REFLECTION_TITLE_PREFIX_TABLE, |prefix| {
+    appsdk_table_engine::decide(&(META_REFLECTION_TITLE_PREFIX_TABLE).iter().collect::<Vec<_>>(), appsdk_table_engine::Mode::Ordered, |__r| { let prefix = *__r; {
         trimmed.starts_with(prefix)
-    })
+    } }, |__r| Ok(*__r)).ok().and_then(|__v| __v.into_iter().next())
     .is_some()
 }
 

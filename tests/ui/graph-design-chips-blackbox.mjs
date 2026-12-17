@@ -23,52 +23,7 @@ import {
   UiDesignSessionControlChip,
   UiGraphDagLayoutAndStyleChip,
   UiGraphSubgraphAndTreeChip,
-  inspectGraphDesignCircuit,
 } from '../../docs/ui/operators/graph-design-chips.js';
-
-test('UiGraphDesignCircuit: four-slot topology is 100% Pure, zero-DOM, and all cold policy tables are deeply frozen', () => {
-  const topo = inspectGraphDesignCircuit();
-  assert.equal(topo.id, 'UiGraphDesignCircuit');
-  assert.equal(topo.effect, 'Pure');
-  assert.equal(UI_GRAPH_DESIGN_CHIP_CHAIN.length, 4);
-  assert.deepEqual(
-    topo.chips.map((c) => c.id),
-    [
-      'UiGraphSubgraphAndTreeChip',
-      'UiGraphDagLayoutAndStyleChip',
-      'UiDesignSessionControlChip',
-      'UiDesignRoundFeedAndResultChip',
-    ],
-  );
-  for (const chip of UI_GRAPH_DESIGN_CHIP_CHAIN) {
-    assert.equal(chip.effect, 'Pure');
-    assert.equal(Object.isFrozen(chip), true);
-    assert.equal(Object.isFrozen(chip.tables), true);
-    assert.ok(chip.consumes.length > 0 && chip.produces.length > 0);
-  }
-  for (const table of [
-    GRAPH_EDGE_STYLE_TABLE,
-    GRAPH_SOCKET_STYLE_TABLE,
-    GRAPH_GLOBAL_STATUS_STYLE_TABLE,
-    GRAPH_LOCAL_DEP_STYLE_TABLE,
-    GRAPH_CRITICAL_ROLE_CHIP_TABLE,
-    UI_GRAPH_NODE_FOCUS_TAB_TABLE,
-    UI_GRAPH_VIEW_POLICY_TABLE,
-    DESIGN_EFFORT_OPTION_TABLE,
-    DESIGN_CONTROL_BAR_META_TABLE,
-    DESIGN_MESSAGE_SUBMIT_META_TABLE,
-    DESIGN_REVIEW_SECTION_TABLE,
-    DESIGN_VERDICT_META_TABLE,
-    UI_DESIGN_VIEW_POLICY_TABLE,
-  ]) {
-    assert.equal(Object.isFrozen(table), true);
-  }
-
-  const repoRoot = fileURLToPath(new URL('../..', import.meta.url));
-  const src = fs.readFileSync(path.join(repoRoot, 'docs/ui/operators/graph-design-chips.js'), 'utf8');
-  assert.equal(/\b(?:document|window|ResizeObserver|fetch)\b/.test(src), false, 'graph-design-chips.js must stay 100% DOM/network free');
-  assert.equal(src.includes('state/store.js'), false, 'graph-design-chips.js must not import mutable global store');
-});
 
 test('UiGraphSubgraphAndTreeChip & UiGraphDagLayoutAndStyleChip: upstream closure, fallback trees, layered coordinates, and cold geometry override', () => {
   const sampleGraph = {

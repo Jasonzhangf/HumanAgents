@@ -48,7 +48,7 @@ const EXECUTION_SCOPE_WRITE_AUTHORITY: &[(ExecutionScopeKind, bool)] = &[
 
 impl ExecutionScopeKind {
     pub fn allows_write_authority(self) -> bool {
-        ha_types::table_select::select(EXECUTION_SCOPE_WRITE_AUTHORITY, |r| r.0 == self)
+        appsdk_table_engine::find_rule(EXECUTION_SCOPE_WRITE_AUTHORITY, |r| r.0 == self).expect("unique table rule")
             .expect("EXECUTION_SCOPE_WRITE_AUTHORITY covers every ExecutionScopeKind")
             .1
     }
@@ -711,7 +711,7 @@ pub fn resolve_role_profile_id(
 }
 
 pub fn lookup_swarm_role_policy(profile: RoleProfileId) -> &'static SwarmRolePolicyRow {
-    ha_types::table_select::select(SWARM_ROLE_POLICY_TABLE, |r| r.profile == profile)
+    appsdk_table_engine::find_rule(SWARM_ROLE_POLICY_TABLE, |r| r.profile == profile).expect("unique table rule")
         .expect("SWARM_ROLE_POLICY_TABLE covers every RoleProfileId")
 }
 
@@ -1036,7 +1036,7 @@ pub const SANDBOX_MODE_POLICY_TABLE: &[SandboxModePolicyRule] = &[
 ];
 
 pub fn lookup_sandbox_mode_policy(mode: SandboxMode) -> &'static SandboxModePolicyRule {
-    ha_types::table_select::select(SANDBOX_MODE_POLICY_TABLE, |r| r.mode == mode)
+    appsdk_table_engine::find_rule(SANDBOX_MODE_POLICY_TABLE, |r| r.mode == mode).expect("unique table rule")
         .expect("SANDBOX_MODE_POLICY_TABLE covers every SandboxMode")
 }
 
@@ -1063,7 +1063,7 @@ pub const APPROVAL_KIND_EVENT_TABLE: &[ApprovalKindEventRow] = &[
 ];
 
 pub fn lookup_approval_kind_event(kind: ha_types::ApprovalKind) -> &'static ApprovalKindEventRow {
-    ha_types::table_select::select(APPROVAL_KIND_EVENT_TABLE, |r| r.kind == kind)
+    appsdk_table_engine::find_rule(APPROVAL_KIND_EVENT_TABLE, |r| r.kind == kind).expect("unique table rule")
         .expect("APPROVAL_KIND_EVENT_TABLE must cover all ApprovalKind variants")
 }
 

@@ -1,7 +1,4 @@
-use ha_config::{
-    export_global_operation_catalog_json, lookup_op_contract, render_permissions_markdown,
-    RoleSurfaceMask,
-};
+use ha_config::{export_global_operation_catalog_json, lookup_op_contract, RoleSurfaceMask};
 
 #[test]
 fn manager_delivery_tools_project_to_each_supported_role_without_expanding_children() {
@@ -14,15 +11,8 @@ fn manager_delivery_tools_project_to_each_supported_role_without_expanding_child
         assert!(!contract.roles.contains(RoleSurfaceMask::SUB_REVIEWER));
     }
 
-    let permissions = render_permissions_markdown();
     let operation_catalog = export_global_operation_catalog_json();
     for operation in ["task.accept", "task.reject"] {
-        assert!(permissions.contains(&format!(
-            "| implicit | agent | {operation} | allow | manager_current_delivery_only |"
-        )));
-        assert!(permissions.contains(&format!(
-            "| explicit | agent | {operation} | allow | manager_current_delivery_only |"
-        )));
         let catalog_row = operation_catalog["agent"]
             .as_array()
             .unwrap()

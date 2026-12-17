@@ -22,7 +22,6 @@ use ha_types::{
     ConsoleAgentRole, DispatchPurpose, DispatchPurposeKind, SubagentRole, TaskKind,
     TaskSnapshot, TaskStage, TaskStatus, DEFAULT_GLOBAL_PROJECT_ID,
 };
-use ha_types::table_select::select;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct DispatchPurposePolicyRow {
@@ -85,7 +84,7 @@ pub const DISPATCH_PURPOSE_POLICY_TABLE: &[DispatchPurposePolicyRow] = &[
 ];
 
 pub fn lookup_dispatch_purpose_policy(kind: DispatchPurposeKind) -> &'static DispatchPurposePolicyRow {
-    select(DISPATCH_PURPOSE_POLICY_TABLE, |r| r.kind == kind)
+    appsdk_table_engine::find_rule(DISPATCH_PURPOSE_POLICY_TABLE, |r| r.kind == kind).expect("unique table rule")
         .expect("DISPATCH_PURPOSE_POLICY_TABLE must cover all DispatchPurposeKind variants")
 }
 
@@ -120,7 +119,7 @@ pub const SUBAGENT_ROLE_DISPATCH_TABLE: &[SubagentRoleDispatchRow] = &[
 ];
 
 pub fn lookup_subagent_role_dispatch(role: SubagentRole) -> Option<&'static SubagentRoleDispatchRow> {
-    select(SUBAGENT_ROLE_DISPATCH_TABLE, |r| r.role == role)
+    appsdk_table_engine::find_rule(SUBAGENT_ROLE_DISPATCH_TABLE, |r| r.role == role).expect("unique table rule")
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -2338,7 +2337,7 @@ pub const DISPATCH_RESPONSE_TABLE: &[DispatchResponseRow] = &[
 ];
 
 pub fn dispatch_next_action_hint(caller_role: ConsoleAgentRole) -> Option<&'static str> {
-    select(DISPATCH_RESPONSE_TABLE, |r| r.caller_role == caller_role)
+    appsdk_table_engine::find_rule(DISPATCH_RESPONSE_TABLE, |r| r.caller_role == caller_role).expect("unique table rule")
         .and_then(|r| r.next_action_hint)
 }
 
@@ -2356,9 +2355,9 @@ mod tests {
             TaskKind::Coding,
             TaskKind::Work,
         ] {
-            let defaults = ha_types::table_select::matching(SWARM_DISPATCH_ADMISSION_TABLE, |row| {
+            let defaults = appsdk_table_engine::decide(&(SWARM_DISPATCH_ADMISSION_TABLE).iter().collect::<Vec<_>>(), appsdk_table_engine::Mode::All, |__r| { let row = *__r; {
                 row.task_kind == task_kind && row.default_for_task_kind
-            });
+            } }, |__r| Ok(*__r)).unwrap_or_default().into_iter();
             assert_eq!(
                 defaults.count(),
                 1,

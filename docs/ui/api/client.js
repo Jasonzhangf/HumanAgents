@@ -125,10 +125,6 @@ function normalizeBaseUrl(raw) {
   return String(raw || '').trim().replace(/\/+$/, '');
 }
 
-export function getActiveRouteBaseUrl() {
-  return activeRouteBaseUrl;
-}
-
 export function setActiveRouteBaseUrl(url) {
   activeRouteBaseUrl = normalizeBaseUrl(url);
   return activeRouteBaseUrl;

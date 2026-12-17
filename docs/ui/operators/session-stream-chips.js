@@ -59,7 +59,7 @@ import { formatParsedShellPayload, resolveToolDisplay } from './shell-tool.js';
 /**
  * @table:ui object=UiSessionStreamPolicy kind=ui_session_stream_policy module=session_stream_chips
  */
-export const UI_SESSION_STREAM_POLICY_TABLE = Object.freeze({
+export const UI_SESSION_STREAM_POLICY_TABLE = {
   historyCollapseThresholdChars: 1800,
   historyPreviewMaxChars: 400,
   historyPreviewBreakFloor: 240,
@@ -84,54 +84,54 @@ export const UI_SESSION_STREAM_POLICY_TABLE = Object.freeze({
   topDockTasksLimit: 24,
   topDockLaneItemsLimit: 12,
   liveDesignShortTitleChars: 52,
-});
+};
 
 /**
  * @table:ui object=UiInternalSystemPrefix kind=ui_internal_system_prefix module=session_stream_chips
  */
-export const UI_INTERNAL_SYSTEM_PREFIX_TABLE = Object.freeze([
+export const UI_INTERNAL_SYSTEM_PREFIX_TABLE = [
   '[启动自检',
   '[内置定时器唤醒',
   '[框架巡检',
   '[任务状态异常通知',
   '[子任务回执回收 · 自动唤醒',
   '[下游请示已路由至',
-]);
+];
 
 /**
  * @table:ui object=UiUserChannelRule kind=ui_user_channel_rule module=session_stream_chips
  */
-export const UI_USER_CHANNEL_RULE_TABLE = Object.freeze([
-  Object.freeze({
+export const UI_USER_CHANNEL_RULE_TABLE = [
+  {
     id: 'qq',
-    channelKeywords: Object.freeze(['qq']),
-    contentPrefixes: Object.freeze(['[QQ']),
+    channelKeywords: ['qq'],
+    contentPrefixes: ['[QQ'],
     label: '人类 · QQ 通道',
-  }),
-  Object.freeze({
+  },
+  {
     id: 'remote_cluster',
-    channelKeywords: Object.freeze(['remote', 'cluster']),
-    contentPrefixes: Object.freeze([]),
+    channelKeywords: ['remote', 'cluster'],
+    contentPrefixes: [],
     label: '人类 · 远端节点',
-  }),
-  Object.freeze({
+  },
+  {
     id: 'cli_api',
-    channelKeywords: Object.freeze(['cli', 'api']),
-    contentPrefixes: Object.freeze([]),
+    channelKeywords: ['cli', 'api'],
+    contentPrefixes: [],
     label: '人类 · CLI / API',
-  }),
-  Object.freeze({
+  },
+  {
     id: 'patrol_timer',
-    channelKeywords: Object.freeze(['patrol', 'timer']),
-    contentPrefixes: Object.freeze([]),
+    channelKeywords: ['patrol', 'timer'],
+    contentPrefixes: [],
     label: '定时巡检触发',
-  }),
-]);
+  },
+];
 
 /**
  * @table:ui object=UiDispatchSourceRule kind=ui_dispatch_source_rule module=session_stream_chips
  */
-export const UI_DISPATCH_SOURCE_RULE_TABLE = Object.freeze({
+export const UI_DISPATCH_SOURCE_RULE_TABLE = {
   bugAutoLabel: 'Bug 中心 · 自动派发',
   bugManualLabel: 'Bug 中心派发',
   ticketPrefix: 'Ticket 派发',
@@ -141,71 +141,71 @@ export const UI_DISPATCH_SOURCE_RULE_TABLE = Object.freeze({
   implicitDefaultLabel: '派发输入 · 显式 Agent',
   explicitDefaultLabel: '人类 · 任务派发',
   defaultUserChannelLabel: '人类 · 控制台',
-});
+};
 
 /**
  * @table:ui object=UiConclusionOutcomeMeta kind=ui_conclusion_outcome_meta module=session_stream_chips
  */
-export const UI_CONCLUSION_OUTCOME_META_TABLE = Object.freeze({
-  succeeded: Object.freeze({ icon: '✓', label: '任务已完成 · 正式结案', footer: '— ✓ 本轮任务已正式结案 —', cls: 'is-succeeded' }),
-  failed: Object.freeze({ icon: '✕', label: '任务执行失败 · 已结束', footer: '— ✕ 本轮任务因异常结束 —', cls: 'is-failed' }),
-  blocked: Object.freeze({ icon: '⚠', label: '任务受阻 · 等待处理', footer: '— ⚠ 本轮任务当前受阻 —', cls: 'is-blocked' }),
-  stopped: Object.freeze({ icon: '■', label: '任务已停止 · 已结束', footer: '— ■ 本轮任务已停止 —', cls: 'is-stopped' }),
-});
+export const UI_CONCLUSION_OUTCOME_META_TABLE = {
+  succeeded: { icon: '✓', label: '任务已完成 · 正式结案', footer: '— ✓ 本轮任务已正式结案 —', cls: 'is-succeeded' },
+  failed: { icon: '✕', label: '任务执行失败 · 已结束', footer: '— ✕ 本轮任务因异常结束 —', cls: 'is-failed' },
+  blocked: { icon: '⚠', label: '任务受阻 · 等待处理', footer: '— ⚠ 本轮任务当前受阻 —', cls: 'is-blocked' },
+  stopped: { icon: '■', label: '任务已停止 · 已结束', footer: '— ■ 本轮任务已停止 —', cls: 'is-stopped' },
+};
 
 /**
  * @table:ui object=UiDeliveryOutcomeLabel kind=ui_delivery_outcome_label module=session_stream_chips
  */
-export const UI_DELIVERY_OUTCOME_LABEL_TABLE = Object.freeze({
+export const UI_DELIVERY_OUTCOME_LABEL_TABLE = {
   verified_delivered: '已验收交付',
   investigated_only: '只读调研完成',
   plan_proposed: '方案已提交',
   executed_pending_review: '待审查',
   handed_off: '已移交',
   rejected: '已驳回',
-});
+};
 
 /**
  * @table:ui object=UiIntakeStageMeta kind=ui_intake_stage_meta module=session_stream_chips
  */
-export const UI_INTAKE_STAGE_META_TABLE = Object.freeze({
-  accepted: Object.freeze({ label: '已接收 · 等待处理', cls: 'is-accepted' }),
-  routing: Object.freeze({ label: '正在解析并路由', cls: 'is-routing' }),
-  retrying: Object.freeze({ label: '请求重试中', cls: 'is-retrying' }),
-});
+export const UI_INTAKE_STAGE_META_TABLE = {
+  accepted: { label: '已接收 · 等待处理', cls: 'is-accepted' },
+  routing: { label: '正在解析并路由', cls: 'is-routing' },
+  retrying: { label: '请求重试中', cls: 'is-retrying' },
+};
 
 /**
  * @table:ui object=UiTopDockLaneSpec kind=ui_top_dock_lane_spec module=session_stream_chips
  */
-export const UI_TOP_DOCK_LANE_SPEC_TABLE = Object.freeze([
-  Object.freeze({ id: 'waiting', titlePrefix: '待审批 / 阻塞' }),
-  Object.freeze({ id: 'running', titlePrefix: '正在运行' }),
-  Object.freeze({ id: 'queued', titlePrefix: '排队待执行' }),
-]);
+export const UI_TOP_DOCK_LANE_SPEC_TABLE = [
+  { id: 'waiting', titlePrefix: '待审批 / 阻塞' },
+  { id: 'running', titlePrefix: '正在运行' },
+  { id: 'queued', titlePrefix: '排队待执行' },
+];
 
 /**
  * @table:ui object=UiShellNoiseCmd kind=ui_shell_noise_cmd module=session_stream_chips
  */
-export const UI_SHELL_NOISE_CMD_TABLE = Object.freeze([
+export const UI_SHELL_NOISE_CMD_TABLE = [
   'echo', 'printf', 'true', 'false', 'for', 'do', 'done',
   'if', 'then', 'fi', 'head', 'tail', 'wc', 'sort', 'uniq', 'cut', 'tr', 'xargs',
-]);
+];
 
 /**
  * @table:ui object=UiJournalProgressKind kind=ui_journal_progress_kind module=session_stream_chips
  */
-export const UI_JOURNAL_PROGRESS_KIND_TABLE = Object.freeze([
+export const UI_JOURNAL_PROGRESS_KIND_TABLE = [
   'model.text',
   'model.reasoning',
   'checkpoint',
   'task.input',
   'tool.result',
-]);
+];
 
 /**
  * @table:ui object=UiJournalExecutionEventKind kind=ui_journal_execution_event_kind module=session_stream_chips
  */
-const UI_JOURNAL_EXECUTION_EVENT_KIND_TABLE = Object.freeze([
+const UI_JOURNAL_EXECUTION_EVENT_KIND_TABLE = [
   'model.text',
   'model.reasoning',
   'tool.call',
@@ -216,19 +216,19 @@ const UI_JOURNAL_EXECUTION_EVENT_KIND_TABLE = Object.freeze([
   'checkpoint',
   'task.input',
   'task.started',
-]);
+];
 
 /**
  * @table:ui object=UiLiveZoneTitlePolicy kind=ui_live_zone_title_policy module=session_stream_chips
  */
-export const UI_LIVE_ZONE_TITLE_POLICY_TABLE = Object.freeze({
+export const UI_LIVE_ZONE_TITLE_POLICY_TABLE = {
   waitingPrefix: '待审批',
   intakeOnlyPrefix: '接入处理中',
   busyRunningPrefix: '正在运行',
   delegatedBackgroundPrefix: '后台推进中',
   queuedRunningPrefix: '排队待执行',
   fallbackIdleTitle: '执行中',
-});
+};
 
 function pickLatestIsoPure(candidates) {
   let bestMs = -1;
@@ -1717,12 +1717,12 @@ function evaluateSessionTimelineAndLiveZonePlan(input = {}, tablesOverride = nul
   };
 }
 
-export const UiSessionChannelAndDispatchChip = Object.freeze({
+export const UiSessionChannelAndDispatchChip = {
   id: 'UiSessionChannelAndDispatchChip',
-  consumes: Object.freeze(['SessionMessageRecord', 'WorkspaceTopology', 'TaskDispatchSnapshot']),
-  produces: Object.freeze(['MessagePresentationPlan', 'ChannelMeta', 'DispatchSourceMeta', 'ActiveIntakePlan']),
+  consumes: ['SessionMessageRecord', 'WorkspaceTopology', 'TaskDispatchSnapshot'],
+  produces: ['MessagePresentationPlan', 'ChannelMeta', 'DispatchSourceMeta', 'ActiveIntakePlan'],
   effect: 'Pure',
-  tables: Object.freeze({
+  tables: {
     UI_SESSION_STREAM_POLICY_TABLE,
     UI_INTERNAL_SYSTEM_PREFIX_TABLE,
     UI_USER_CHANNEL_RULE_TABLE,
@@ -1730,7 +1730,7 @@ export const UiSessionChannelAndDispatchChip = Object.freeze({
     UI_CONCLUSION_OUTCOME_META_TABLE,
     UI_DELIVERY_OUTCOME_LABEL_TABLE,
     UI_INTAKE_STAGE_META_TABLE,
-  }),
+  },
   evaluate: evaluateMessagePresentationPlan,
   evaluateIntake: evaluateActiveIntakePlan,
   evaluateConclusion: evaluateTaskConclusionPlan,
@@ -1742,70 +1742,57 @@ export const UiSessionChannelAndDispatchChip = Object.freeze({
   isBlankMessage: isBlankVisualMessage,
   buildHistoryPreview: buildHistoryDeliveryPreview,
   formatTimeGap: formatTimeGapLabel,
-});
+};
 
-export const UiTaskPillAndTopDockChip = Object.freeze({
+export const UiTaskPillAndTopDockChip = {
   id: 'UiTaskPillAndTopDockChip',
-  consumes: Object.freeze(['AgentSelection', 'AllTasksSnapshot', 'TopDockTabState']),
-  produces: Object.freeze(['UserFacingScopedTasks', 'TopDockViewPlan', 'TaskPillBarViewPlan']),
+  consumes: ['AgentSelection', 'AllTasksSnapshot', 'TopDockTabState'],
+  produces: ['UserFacingScopedTasks', 'TopDockViewPlan', 'TaskPillBarViewPlan'],
   effect: 'Pure',
-  tables: Object.freeze({
+  tables: {
     UI_SESSION_STREAM_POLICY_TABLE,
     UI_TOP_DOCK_LANE_SPEC_TABLE,
-  }),
+  },
   evaluate: evaluateTaskPillBarPlan,
   evaluateTopDock: evaluateTopDockPlan,
   collectScopedTasks: collectUserFacingScopedTasksPure,
-});
+};
 
-export const UiJournalStreamFoldChip = Object.freeze({
+export const UiJournalStreamFoldChip = {
   id: 'UiJournalStreamFoldChip',
-  consumes: Object.freeze(['FocusedTaskSnapshot', 'RawJournalEntryStream']),
-  produces: Object.freeze(['CoalescedJournalRowPlan', 'LiveTelemetrySummary']),
+  consumes: ['FocusedTaskSnapshot', 'RawJournalEntryStream'],
+  produces: ['CoalescedJournalRowPlan', 'LiveTelemetrySummary'],
   effect: 'Pure',
-  tables: Object.freeze({
+  tables: {
     UI_SESSION_STREAM_POLICY_TABLE,
     UI_SHELL_NOISE_CMD_TABLE,
     UI_JOURNAL_PROGRESS_KIND_TABLE,
     UI_JOURNAL_EXECUTION_EVENT_KIND_TABLE,
-  }),
+  },
   evaluate: evaluateJournalStreamFoldPlan,
   coalesceEntries: coalesceLiveJournalEntries,
   compactShellBadge: compactShellToolBadge,
   formatTokens: formatCompactTokenCount,
-});
+};
 
-export const UiSessionLiveZoneAndTimelineChip = Object.freeze({
+export const UiSessionLiveZoneAndTimelineChip = {
   id: 'UiSessionLiveZoneAndTimelineChip',
-  consumes: Object.freeze(['SessionMessagesWindow', 'ScopedTasksSnapshot', 'ActiveIntakesList', 'DesignRunSnapshot']),
-  produces: Object.freeze(['SessionTimelineAndLiveZonePlan']),
+  consumes: ['SessionMessagesWindow', 'ScopedTasksSnapshot', 'ActiveIntakesList', 'DesignRunSnapshot'],
+  produces: ['SessionTimelineAndLiveZonePlan'],
   effect: 'Pure',
-  tables: Object.freeze({
+  tables: {
     UI_SESSION_STREAM_POLICY_TABLE,
     UI_LIVE_ZONE_TITLE_POLICY_TABLE,
     UI_INTERNAL_SYSTEM_PREFIX_TABLE,
     UI_DISPATCH_SOURCE_RULE_TABLE,
-  }),
+  },
   evaluate: evaluateSessionTimelineAndLiveZonePlan,
-});
+};
 
-export const UI_SESSION_STREAM_CHIP_CHAIN = Object.freeze([
+export const UI_SESSION_STREAM_CHIP_CHAIN = [
   UiSessionChannelAndDispatchChip,
   UiTaskPillAndTopDockChip,
   UiJournalStreamFoldChip,
   UiSessionLiveZoneAndTimelineChip,
-]);
+];
 
-export function inspectSessionStreamCircuit() {
-  return Object.freeze({
-    id: 'UiSessionStreamCircuit',
-    effect: 'Pure',
-    chips: UI_SESSION_STREAM_CHIP_CHAIN.map((chip) => Object.freeze({
-      id: chip.id,
-      effect: chip.effect,
-      consumes: chip.consumes,
-      produces: chip.produces,
-      tableNames: Object.keys(chip.tables),
-    })),
-  });
-}

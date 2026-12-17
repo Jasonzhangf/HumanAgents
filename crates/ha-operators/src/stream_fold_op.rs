@@ -5,7 +5,6 @@ use crate::cli_backend_op::{
     CliErrorMarkerRow,
 };
 use crate::retry_op::RetryError;
-use ha_types::table_select::{ordered, select};
 use ha_types::{ConsoleAgentRole, SubagentRole};
 use serde_json::{json, Value};
 
@@ -13,7 +12,7 @@ pub const AGY_READONLY_SETTINGS_JSON: &str =
     r#"{"permissions":{"allow":["read_file(*)"],"deny":["write_file(*)","command(*)"]}}"#;
 
 fn lookup<T: Copy>(table: &[(&str, T)], key: &str) -> Option<T> {
-    select(table, |(k, _)| *k == key).map(|(_, v)| *v)
+    appsdk_table_engine::find_rule(table, |(k, _)| *k == key).expect("unique table rule").map(|(_, v)| *v)
 }
 
 // ---------------------------------------------------------------------------
@@ -25,7 +24,7 @@ pub const AGY_EMBEDDED_EFFORT_SUFFIX_TABLE: &[&str] =
 
 pub fn agy_model_has_embedded_effort(model: &str) -> bool {
     let m = model.trim().to_ascii_lowercase();
-    select(AGY_EMBEDDED_EFFORT_SUFFIX_TABLE, |suf| m.ends_with(suf)).is_some()
+    appsdk_table_engine::find_rule(AGY_EMBEDDED_EFFORT_SUFFIX_TABLE, |suf| m.ends_with(suf)).expect("unique table rule").is_some()
 }
 
 pub fn should_use_agent_agy_session_scope(
@@ -122,9 +121,9 @@ pub fn build_agy_turn_args(
         args.push(cid.to_string());
     }
     let m = |opt: Option<bool>, actual: bool| opt.map_or(true, |v| v == actual);
-    let rule = select(AGY_PERMISSION_FLAG_TABLE, |r| {
+    let rule = appsdk_table_engine::find_rule(AGY_PERMISSION_FLAG_TABLE, |r| {
         m(r.is_readonly_role, is_readonly_role) && m(r.is_turbo, is_turbo)
-    })
+    }).expect("unique table rule")
     .expect("AGY permission flags require one rule per role and mode");
     args.extend(rule.flags.iter().map(|f| (*f).to_string()));
     if prompt_mode != "native" {
@@ -207,11 +206,11 @@ pub const AGY_PROMPT_TEMPLATE_TABLE: &[AgyPromptTemplateRule] = &[
 pub fn agy_prompt_template(
     mode: &str, role: Option<SubagentRole>, readonly: bool,
 ) -> AgyPromptTemplateKind {
-    select(AGY_PROMPT_TEMPLATE_TABLE, |r| {
+    appsdk_table_engine::find_rule(AGY_PROMPT_TEMPLATE_TABLE, |r| {
         r.is_native_mode.is_none_or(|v| v == (mode == "native"))
             && r.subagent_role.is_none_or(|v| v == role)
             && r.is_readonly_role.is_none_or(|v| v == readonly)
-    })
+    }).expect("unique table rule")
     .expect("AGY prompt requires one template per mode and role")
     .template
 }
@@ -344,11 +343,11 @@ pub fn extract_agy_tool_step_event(su: &Value) -> Option<AgyToolStepEvent> {
         })
         .map(ToString::to_string);
 
-    let file_change_path = select(AGY_WRITE_TOOL_NAME_TABLE, |name| *name == tool_name)
+    let file_change_path = appsdk_table_engine::find_rule(AGY_WRITE_TOOL_NAME_TABLE, |name| *name == tool_name).expect("unique table rule")
         .and_then(|_| {
-            ordered(AGY_FILE_PATH_PARAM_KEY_TABLE, |key| {
+            appsdk_table_engine::decide(&(AGY_FILE_PATH_PARAM_KEY_TABLE).iter().collect::<Vec<_>>(), appsdk_table_engine::Mode::Ordered, |__r| { let key = *__r; {
                 state == AgyToolStepState::Done && parameters[*key].is_string()
-            })
+            } }, |__r| Ok(*__r)).ok().and_then(|__v| __v.into_iter().next())
         })
         .and_then(|key| parameters[*key].as_str())
         .map(str::trim)
@@ -676,9 +675,9 @@ pub const DELEGATED_CONTRACT_ERROR_MARKER_TABLE: &[&str] = &[
 ];
 
 pub fn is_delegated_contract_error(err: &str) -> bool {
-    ha_types::table_select::ordered(DELEGATED_CONTRACT_ERROR_MARKER_TABLE, |marker| {
+    appsdk_table_engine::decide(&(DELEGATED_CONTRACT_ERROR_MARKER_TABLE).iter().collect::<Vec<_>>(), appsdk_table_engine::Mode::Ordered, |__r| { let marker = *__r; {
         err.contains(*marker)
-    })
+    } }, |__r| Ok(*__r)).ok().and_then(|__v| __v.into_iter().next())
     .is_some()
 }
 

@@ -14,14 +14,14 @@
 import { OVERVIEW_VIEW_MODES } from './ui-route-table.js';
 
 const OVERVIEW_MODE_SET = new Set(OVERVIEW_VIEW_MODES);
-const CROSS_PROJECT_GLOBAL_MODES = Object.freeze(['global-dashboard', 'memory-approvals']);
+const CROSS_PROJECT_GLOBAL_MODES = ['global-dashboard', 'memory-approvals'];
 
 /**
  * @table:ui object=UiSyncLane kind=ui_sync_lane_specs module=runtime_sync_chips
  * Unified timer lane specification replacing 5 separate ad-hoc timer handles and wrappers.
  */
-export const SYNC_LANE_SPEC_TABLE = Object.freeze({
-  fastChat: Object.freeze({
+export const SYNC_LANE_SPEC_TABLE = {
+  fastChat: {
     id: 'fastChat',
     defaultDelayMs: 120,
     idleResumeDelayMs: 120,
@@ -29,8 +29,8 @@ export const SYNC_LANE_SPEC_TABLE = Object.freeze({
     trailingDelayMs: 140,
     respectEditingPause: true,
     replaceExisting: false,
-  }),
-  liveJournal: Object.freeze({
+  },
+  liveJournal: {
     id: 'liveJournal',
     defaultDelayMs: 260,
     idleResumeDelayMs: 200,
@@ -38,8 +38,8 @@ export const SYNC_LANE_SPEC_TABLE = Object.freeze({
     trailingDelayMs: 260,
     respectEditingPause: true,
     replaceExisting: false,
-  }),
-  sseDelta: Object.freeze({
+  },
+  sseDelta: {
     id: 'sseDelta',
     defaultDelayMs: 280,
     idleResumeDelayMs: 220,
@@ -47,8 +47,8 @@ export const SYNC_LANE_SPEC_TABLE = Object.freeze({
     trailingDelayMs: 260,
     respectEditingPause: true,
     replaceExisting: false,
-  }),
-  backgroundRefresh: Object.freeze({
+  },
+  backgroundRefresh: {
     id: 'backgroundRefresh',
     defaultDelayMs: 400,
     idleResumeDelayMs: 220,
@@ -56,8 +56,8 @@ export const SYNC_LANE_SPEC_TABLE = Object.freeze({
     trailingDelayMs: 350,
     respectEditingPause: true,
     replaceExisting: false,
-  }),
-  lowPriorityShards: Object.freeze({
+  },
+  lowPriorityShards: {
     id: 'lowPriorityShards',
     defaultDelayMs: 120,
     idleResumeDelayMs: 120,
@@ -65,44 +65,44 @@ export const SYNC_LANE_SPEC_TABLE = Object.freeze({
     trailingDelayMs: 120,
     respectEditingPause: false,
     replaceExisting: true,
-  }),
-});
+  },
+};
 
 /**
  * @table:ui object=UiRefreshAdmission kind=ui_refresh_admission module=runtime_sync_chips
  * Ordered admission rules for `refreshAll`: cross-epoch navigation preempts in parallel,
  * while same-epoch requests coalesce onto the trailing edge.
  */
-export const UI_REFRESH_ADMISSION_TABLE = Object.freeze([
-  Object.freeze({
+export const UI_REFRESH_ADMISSION_TABLE = [
+  {
     id: 'coalesce_same_epoch',
     when: ({ inFlight, inFlightEpoch, currentEpoch }) => Boolean(inFlight && inFlightEpoch === currentEpoch),
     decision: 'coalesce_trailing',
     admit: false,
     queueTrailing: true,
-  }),
-  Object.freeze({
+  },
+  {
     id: 'preempt_cross_epoch',
     when: ({ inFlight, inFlightEpoch, currentEpoch }) => Boolean(inFlight && inFlightEpoch !== currentEpoch),
     decision: 'admit_preempt',
     admit: true,
     queueTrailing: false,
-  }),
-  Object.freeze({
+  },
+  {
     id: 'admit_idle',
     when: () => true,
     decision: 'admit_fresh',
     admit: true,
     queueTrailing: false,
-  }),
-]);
+  },
+];
 
 /**
  * @table:ui object=UiTier1Preload kind=ui_tier1_preload_plan module=runtime_sync_chips
  * Declarative 1-RTT Tier-1 preload matrix keyed by `(hasAgentKey, blockFirstPaintOnChat)`.
  */
-export const UI_TIER1_PRELOAD_PLAN_TABLE = Object.freeze([
-  Object.freeze({
+export const UI_TIER1_PRELOAD_PLAN_TABLE = [
+  {
     id: 'known_agent_1rtt_with_chat',
     hasAgentKey: true,
     blockFirstPaintOnChat: true,
@@ -111,8 +111,8 @@ export const UI_TIER1_PRELOAD_PLAN_TABLE = Object.freeze([
     loadChatAfterDiscovery: false,
     deferFastChatAfterPaint: false,
     deferredFastChatDelayMs: 0,
-  }),
-  Object.freeze({
+  },
+  {
     id: 'known_agent_1rtt_overview',
     hasAgentKey: true,
     blockFirstPaintOnChat: false,
@@ -121,8 +121,8 @@ export const UI_TIER1_PRELOAD_PLAN_TABLE = Object.freeze([
     loadChatAfterDiscovery: false,
     deferFastChatAfterPaint: true,
     deferredFastChatDelayMs: 160,
-  }),
-  Object.freeze({
+  },
+  {
     id: 'cold_boot_discover_then_chat',
     hasAgentKey: false,
     blockFirstPaintOnChat: true,
@@ -131,8 +131,8 @@ export const UI_TIER1_PRELOAD_PLAN_TABLE = Object.freeze([
     loadChatAfterDiscovery: true,
     deferFastChatAfterPaint: false,
     deferredFastChatDelayMs: 0,
-  }),
-  Object.freeze({
+  },
+  {
     id: 'cold_boot_overview_only',
     hasAgentKey: false,
     blockFirstPaintOnChat: false,
@@ -141,96 +141,96 @@ export const UI_TIER1_PRELOAD_PLAN_TABLE = Object.freeze([
     loadChatAfterDiscovery: false,
     deferFastChatAfterPaint: true,
     deferredFastChatDelayMs: 160,
-  }),
-]);
+  },
+];
 
 /**
  * @table:ui object=UiPostRefreshTrailing kind=ui_post_refresh_trailing module=runtime_sync_chips
  * Trailing-edge recovery parameters when an admitted `refreshAll` finishes.
  */
-const UI_POST_REFRESH_TRAILING_TABLE = Object.freeze({
+const UI_POST_REFRESH_TRAILING_TABLE = {
   crossEpochRefreshDelayMs: 10,
   sameEpochRefreshDelayMs: 350,
   pendingSseCatchupDelayMs: 60,
-});
+};
 
 /**
  * @table:ui object=UiSseModuleRelevance kind=ui_sse_module_relevance module=runtime_sync_chips
  * Ordered lazy-panel relevance table replacing the 65-line procedural `if (kind.startsWith(...))` chain.
  * Only schedules module/slice invalidation when the active panel or overview mode actually displays that domain.
  */
-export const UI_SSE_ACTIVE_MODULE_RELEVANCE_TABLE = Object.freeze([
-  Object.freeze({
+export const UI_SSE_ACTIVE_MODULE_RELEVANCE_TABLE = [
+  {
     id: 'bug_events',
     matchPrefix: 'bug.',
     matchExact: null,
     needsActiveSlice: false,
-    panels: Object.freeze(['bugs']),
-    viewModes: Object.freeze(['global-dashboard']),
+    panels: ['bugs'],
+    viewModes: ['global-dashboard'],
     includeOverviewModes: false,
     delayMs: 300,
-  }),
-  Object.freeze({
+  },
+  {
     id: 'patrol_events',
     matchPrefix: 'patrol.',
     matchExact: null,
     needsActiveSlice: false,
-    panels: Object.freeze(['patrol']),
-    viewModes: Object.freeze([]),
+    panels: ['patrol'],
+    viewModes: [],
     includeOverviewModes: false,
     delayMs: 300,
-  }),
-  Object.freeze({
+  },
+  {
     id: 'inbox_events',
     matchPrefix: null,
     matchExact: 'inbox.updated',
     needsActiveSlice: false,
-    panels: Object.freeze(['inbox']),
-    viewModes: Object.freeze([]),
+    panels: ['inbox'],
+    viewModes: [],
     includeOverviewModes: false,
     delayMs: 300,
-  }),
-  Object.freeze({
+  },
+  {
     id: 'memory_reconcile_events',
     matchPrefix: 'memory.reconcile.',
     matchExact: null,
     needsActiveSlice: false,
-    panels: Object.freeze([]),
-    viewModes: Object.freeze(['memory-approvals']),
+    panels: [],
+    viewModes: ['memory-approvals'],
     includeOverviewModes: false,
     delayMs: 300,
-  }),
-  Object.freeze({
+  },
+  {
     id: 'design_events',
     matchPrefix: 'design.',
     matchExact: null,
     needsActiveSlice: false,
-    panels: Object.freeze(['design', 'board', 'overview']),
-    viewModes: Object.freeze([]),
+    panels: ['design', 'board', 'overview'],
+    viewModes: [],
     includeOverviewModes: false,
     delayMs: 300,
-  }),
-  Object.freeze({
+  },
+  {
     id: 'swarm_board_events',
     matchPrefix: null,
     matchExact: 'swarm.board_message',
     needsActiveSlice: false,
-    panels: Object.freeze(['overview', 'board']),
-    viewModes: Object.freeze([]),
+    panels: ['overview', 'board'],
+    viewModes: [],
     includeOverviewModes: false,
     delayMs: 300,
-  }),
-  Object.freeze({
+  },
+  {
     id: 'ticket_events',
     matchPrefix: 'ticket.',
     matchExact: null,
     needsActiveSlice: true,
-    panels: Object.freeze(['tickets', 'board', 'overview']),
-    viewModes: Object.freeze([]),
+    panels: ['tickets', 'board', 'overview'],
+    viewModes: [],
     includeOverviewModes: true,
     delayMs: 300,
-  }),
-  Object.freeze({
+  },
+  {
     id: 'fallback_runtime_module',
     matchPrefix: null,
     matchExact: null,
@@ -240,135 +240,135 @@ export const UI_SSE_ACTIVE_MODULE_RELEVANCE_TABLE = Object.freeze([
     includeOverviewModes: true,
     alwaysActiveModule: true,
     delayMs: 300,
-  }),
-]);
+  },
+];
 
 /**
  * @table:ui object=UiSseDeltaRoute kind=ui_sse_delta_route module=runtime_sync_chips
  * Declarative routing table from backend `deltaAction` category to dirty-ledger intents & timer lanes.
  */
-export const UI_SSE_DELTA_ROUTE_TABLE = Object.freeze({
-  patch_task: Object.freeze({
+export const UI_SSE_DELTA_ROUTE_TABLE = {
+  patch_task: {
     action: 'patch_task',
     sseDelayMs: 250,
     fallbackActiveSliceWhenMissingTaskId: true,
-  }),
-  refresh_chat: Object.freeze({
+  },
+  refresh_chat: {
     action: 'refresh_chat',
     fastChatDelayMs: 100,
     commInboxSseDelayMs: 220,
-  }),
-  refresh_live_journal: Object.freeze({
+  },
+  refresh_live_journal: {
     action: 'refresh_live_journal',
     liveJournalDelayMs: 260,
     wildcardWhenMissingTaskId: true,
-  }),
-  refresh_chat_queue: Object.freeze({
+  },
+  refresh_chat_queue: {
     action: 'refresh_chat_queue',
     fastChatDelayMs: 120,
-  }),
-  refresh_active_module: Object.freeze({
+  },
+  refresh_active_module: {
     action: 'refresh_active_module',
     defaultSseDelayMs: 300,
-  }),
-  refresh_workspaces: Object.freeze({
+  },
+  refresh_workspaces: {
     action: 'refresh_workspaces',
     sseDelayMs: 320,
-  }),
-});
+  },
+};
 
 /**
  * @table:ui object=UiSseLifecycleIntake kind=ui_sse_lifecycle_intake module=runtime_sync_chips
  * Declarative lifecycle & watchdog self-healing table (`sse_open`, `sse_snapshot`, `visibility`, `watchdog`, `sse_error`).
  */
-export const UI_SSE_LIFECYCLE_INTAKE_TABLE = Object.freeze({
-  sse_reconnect_open: Object.freeze({
-    setFlags: Object.freeze({ activeSlice: true, chat: true, activeModule: true }),
-    schedules: Object.freeze([
-      Object.freeze({ lane: 'sseDelta', delayMs: 60 }),
-      Object.freeze({ lane: 'fastChat', delayMs: 60 }),
-    ]),
-  }),
-  sse_snapshot_lagged: Object.freeze({
-    setFlags: Object.freeze({ activeSlice: true, chat: true, activeModule: true }),
-    schedules: Object.freeze([
-      Object.freeze({ lane: 'sseDelta', delayMs: 60 }),
-      Object.freeze({ lane: 'fastChat', delayMs: 60 }),
-    ]),
-  }),
-  sse_snapshot_normal: Object.freeze({
-    setFlags: Object.freeze({ activeSlice: true, chat: true, activeModule: false }),
-    schedules: Object.freeze([
-      Object.freeze({ lane: 'sseDelta', delayMs: 250 }),
-      Object.freeze({ lane: 'fastChat', delayMs: 200 }),
-    ]),
-  }),
-  visibility_visible: Object.freeze({
-    setFlags: Object.freeze({ activeSlice: true, chat: true, activeModule: true }),
-    schedules: Object.freeze([
-      Object.freeze({ lane: 'sseDelta', delayMs: 50 }),
-      Object.freeze({ lane: 'fastChat', delayMs: 50 }),
-    ]),
-  }),
-  watchdog_silence_heal: Object.freeze({
-    setFlags: Object.freeze({ activeSlice: true, chat: true, activeModule: false }),
-    schedules: Object.freeze([
-      Object.freeze({ lane: 'sseDelta', delayMs: 60 }),
-      Object.freeze({ lane: 'fastChat', delayMs: 60 }),
-    ]),
-  }),
-});
+export const UI_SSE_LIFECYCLE_INTAKE_TABLE = {
+  sse_reconnect_open: {
+    setFlags: { activeSlice: true, chat: true, activeModule: true },
+    schedules: [
+      { lane: 'sseDelta', delayMs: 60 },
+      { lane: 'fastChat', delayMs: 60 },
+    ],
+  },
+  sse_snapshot_lagged: {
+    setFlags: { activeSlice: true, chat: true, activeModule: true },
+    schedules: [
+      { lane: 'sseDelta', delayMs: 60 },
+      { lane: 'fastChat', delayMs: 60 },
+    ],
+  },
+  sse_snapshot_normal: {
+    setFlags: { activeSlice: true, chat: true, activeModule: false },
+    schedules: [
+      { lane: 'sseDelta', delayMs: 250 },
+      { lane: 'fastChat', delayMs: 200 },
+    ],
+  },
+  visibility_visible: {
+    setFlags: { activeSlice: true, chat: true, activeModule: true },
+    schedules: [
+      { lane: 'sseDelta', delayMs: 50 },
+      { lane: 'fastChat', delayMs: 50 },
+    ],
+  },
+  watchdog_silence_heal: {
+    setFlags: { activeSlice: true, chat: true, activeModule: false },
+    schedules: [
+      { lane: 'sseDelta', delayMs: 60 },
+      { lane: 'fastChat', delayMs: 60 },
+    ],
+  },
+};
 
 /**
  * @table:ui object=UiSseFlushConfig kind=ui_sse_flush_config module=runtime_sync_chips
  * Tunable cold-config thresholds for SSE batch coalescing, watchdog silence healing, and auth probing.
  */
-export const UI_SSE_FLUSH_CONFIG_TABLE = Object.freeze({
+export const UI_SSE_FLUSH_CONFIG_TABLE = {
   compactPatchMaxTasks: 6,
   deferRescheduleMs: 240,
   trailingRescheduleMs: 260,
   silenceThresholdMs: 15_000,
   authProbeIntervalMs: 10_000,
-});
+};
 
 /**
  * @table:ui object=UiSseFlushMode kind=ui_sse_flush_mode module=runtime_sync_chips
  * Ordered execution-mode decision table for `flushSseDelta`.
  */
-export const UI_SSE_FLUSH_MODE_TABLE = Object.freeze([
-  Object.freeze({
+export const UI_SSE_FLUSH_MODE_TABLE = [
+  {
     id: 'defer_busy',
     mode: 'defer',
     consumePending: false,
     when: (hot) => Boolean(hot.sseDeltaInFlight || (hot.refreshInFlight && hot.refreshInFlightEpoch === hot.currentEpoch)),
-  }),
-  Object.freeze({
+  },
+  {
     id: 'noop_empty',
     mode: 'noop',
     consumePending: true,
     when: (hot) => hot.taskIdsCount === 0 && !hot.needsWorkspaces && !hot.needsActiveSlice && !hot.needsActiveModule,
-  }),
-  Object.freeze({
+  },
+  {
     id: 'full_slice_snapshot',
     mode: 'full_slice_snapshot',
     consumePending: true,
     when: (hot, cfg) => Boolean(hot.needsActiveSlice || hot.taskIdsCount > cfg.compactPatchMaxTasks),
-  }),
-  Object.freeze({
+  },
+  {
     id: 'compact_task_patch',
     mode: 'compact_task_patch',
     consumePending: true,
     when: (hot, cfg) => Boolean(!hot.needsActiveSlice && hot.taskIdsCount > 0 && hot.taskIdsCount <= cfg.compactPatchMaxTasks),
-  }),
-  Object.freeze({
+  },
+  {
     id: 'module_or_workspaces_only',
     mode: 'module_or_workspaces_only',
     consumePending: true,
     when: () => true,
-  }),
-]);
+  },
+];
 
-const EMPTY_INTAKE_PLAN = Object.freeze({
+const EMPTY_INTAKE_PLAN = {
   matchedRule: 'none',
   addTaskId: null,
   addJournalTaskId: null,
@@ -379,15 +379,15 @@ const EMPTY_INTAKE_PLAN = Object.freeze({
   flushMemoryRejections: false,
   probeHealth: false,
   nextAuthProbeAt: null,
-  setFlags: Object.freeze({
+  setFlags: {
     workspaces: false,
     activeSlice: false,
     activeModule: false,
     chat: false,
     chatQueue: false,
-  }),
-  schedules: Object.freeze([]),
-});
+  },
+  schedules: [],
+};
 
 export function createSyncCircuitLedger(nowMs = Date.now()) {
   return {
@@ -472,7 +472,7 @@ function evaluateBootTierPlan(hotInput = {}, coldOverride = null) {
     (row) => row.hasAgentKey === hasAgentKey && row.blockFirstPaintOnChat === blockFirstPaintOnChat,
   ) || UI_TIER1_PRELOAD_PLAN_TABLE[UI_TIER1_PRELOAD_PLAN_TABLE.length - 1];
 
-  return Object.freeze({
+  return {
     admissionId: admissionRow.id,
     decision: admissionRow.decision,
     admit: admissionRow.admit,
@@ -484,7 +484,7 @@ function evaluateBootTierPlan(hotInput = {}, coldOverride = null) {
     loadChatAfterDiscovery: preloadRow.loadChatAfterDiscovery,
     deferFastChatAfterPaint: Boolean(preloadRow.deferFastChatAfterPaint && fetchChatHistory),
     deferredFastChatDelayMs: preloadRow.deferredFastChatDelayMs,
-  });
+  };
 }
 
 function evaluatePostRefreshTrailing(hotInput = {}, coldOverride = null) {
@@ -496,24 +496,24 @@ function evaluatePostRefreshTrailing(hotInput = {}, coldOverride = null) {
 
   const schedules = [];
   if (refreshQueued) {
-    schedules.push(Object.freeze({
+    schedules.push({
       lane: 'backgroundRefresh',
       delayMs: currentEpoch !== startEpoch
         ? trailingCfg.crossEpochRefreshDelayMs
         : trailingCfg.sameEpochRefreshDelayMs,
-    }));
+    });
   }
   if (hasPendingSse) {
-    schedules.push(Object.freeze({
+    schedules.push({
       lane: 'sseDelta',
       delayMs: trailingCfg.pendingSseCatchupDelayMs,
-    }));
+    });
   }
-  return Object.freeze({
+  return {
     clearInFlight: true,
     clearQueued: refreshQueued,
-    schedules: Object.freeze(schedules),
-  });
+    schedules: schedules,
+  };
 }
 
 /**
@@ -531,13 +531,13 @@ function resolveActiveModuleRelevance({
   const dirtyProjectId = evProj || curProj;
 
   if (evProj && evProj !== curProj && !CROSS_PROJECT_GLOBAL_MODES.includes(viewMode)) {
-    return Object.freeze({
+    return {
       matchedRule: 'cross_project_filtered',
       dirtyProjectId,
       needsActiveSlice: false,
       needsActiveModule: false,
       delayMs: null,
-    });
+    };
   }
 
   const eventKind = String(kind || '');
@@ -556,13 +556,13 @@ function resolveActiveModuleRelevance({
   const needsActiveSlice = Boolean(row.needsActiveSlice);
   const shouldSchedule = Boolean(needsActiveSlice || activeModuleMatched);
 
-  return Object.freeze({
+  return {
     matchedRule: row.id,
     dirtyProjectId,
     needsActiveSlice,
     needsActiveModule: activeModuleMatched,
     delayMs: shouldSchedule ? row.delayMs : null,
-  });
+  };
 }
 
 /**
@@ -587,22 +587,22 @@ function evaluateSseDeltaIntake(hotInput = {}, coldOverride = null) {
   if (route.action === 'patch_task') {
     const hasTid = Boolean(taskId);
     const refreshJournalOnRetry = kind === 'task.retry' && hasTid;
-    const schedules = [Object.freeze({ lane: 'sseDelta', delayMs: route.sseDelayMs })];
+    const schedules = [{ lane: 'sseDelta', delayMs: route.sseDelayMs }];
     if (refreshJournalOnRetry) {
-      schedules.push(Object.freeze({ lane: 'liveJournal', delayMs: 260 }));
+      schedules.push({ lane: 'liveJournal', delayMs: 260 });
     }
-    return Object.freeze({
+    return {
       ...EMPTY_INTAKE_PLAN,
       matchedRule: 'patch_task',
       addTaskId: hasTid ? taskId : null,
       addJournalTaskId: refreshJournalOnRetry ? taskId : null,
       patchLiveActivity: Boolean(hasTid && hotInput.hasLiveActivity),
-      setFlags: Object.freeze({
+      setFlags: {
         ...EMPTY_INTAKE_PLAN.setFlags,
         activeSlice: !hasTid && Boolean(route.fallbackActiveSliceWhenMissingTaskId),
-      }),
-      schedules: Object.freeze(schedules),
-    });
+      },
+      schedules: schedules,
+    };
   }
 
   if (route.action === 'refresh_chat') {
@@ -613,45 +613,45 @@ function evaluateSseDeltaIntake(hotInput = {}, coldOverride = null) {
     const alsoRefreshInbox = kind === 'comm.message' && activePanel === 'inbox';
     const schedules = [];
     if (matchesActiveAgent) {
-      schedules.push(Object.freeze({ lane: 'fastChat', delayMs: route.fastChatDelayMs }));
+      schedules.push({ lane: 'fastChat', delayMs: route.fastChatDelayMs });
     }
     if (alsoRefreshInbox) {
-      schedules.push(Object.freeze({ lane: 'sseDelta', delayMs: route.commInboxSseDelayMs }));
+      schedules.push({ lane: 'sseDelta', delayMs: route.commInboxSseDelayMs });
     }
-    return Object.freeze({
+    return {
       ...EMPTY_INTAKE_PLAN,
       matchedRule: 'refresh_chat',
       invalidateChatAgentKey: invalidateTarget,
-      setFlags: Object.freeze({
+      setFlags: {
         ...EMPTY_INTAKE_PLAN.setFlags,
         chat: matchesActiveAgent,
         activeModule: alsoRefreshInbox,
-      }),
-      schedules: Object.freeze(schedules),
-    });
+      },
+      schedules: schedules,
+    };
   }
 
   if (route.action === 'refresh_live_journal') {
     const journalTarget = taskId || (route.wildcardWhenMissingTaskId ? '*' : null);
-    return Object.freeze({
+    return {
       ...EMPTY_INTAKE_PLAN,
       matchedRule: 'refresh_live_journal',
       addJournalTaskId: journalTarget,
       patchLiveActivity: Boolean(taskId && hotInput.hasLiveActivity),
-      schedules: Object.freeze([Object.freeze({ lane: 'liveJournal', delayMs: route.liveJournalDelayMs })]),
-    });
+      schedules: [{ lane: 'liveJournal', delayMs: route.liveJournalDelayMs }],
+    };
   }
 
   if (route.action === 'refresh_chat_queue') {
-    return Object.freeze({
+    return {
       ...EMPTY_INTAKE_PLAN,
       matchedRule: 'refresh_chat_queue',
-      setFlags: Object.freeze({
+      setFlags: {
         ...EMPTY_INTAKE_PLAN.setFlags,
         chatQueue: true,
-      }),
-      schedules: Object.freeze([Object.freeze({ lane: 'fastChat', delayMs: route.fastChatDelayMs })]),
-    });
+      },
+      schedules: [{ lane: 'fastChat', delayMs: route.fastChatDelayMs }],
+    };
   }
 
   if (route.action === 'refresh_active_module') {
@@ -662,32 +662,32 @@ function evaluateSseDeltaIntake(hotInput = {}, coldOverride = null) {
       activePanel,
       viewMode,
     }, relevanceTable);
-    return Object.freeze({
+    return {
       ...EMPTY_INTAKE_PLAN,
       matchedRule: `refresh_active_module:${rel.matchedRule}`,
       dirtyProjectId: rel.dirtyProjectId,
-      setFlags: Object.freeze({
+      setFlags: {
         ...EMPTY_INTAKE_PLAN.setFlags,
         activeSlice: rel.needsActiveSlice,
         activeModule: rel.needsActiveModule,
-      }),
+      },
       schedules: rel.delayMs != null
-        ? Object.freeze([Object.freeze({ lane: 'sseDelta', delayMs: rel.delayMs })])
+        ? [{ lane: 'sseDelta', delayMs: rel.delayMs }]
         : EMPTY_INTAKE_PLAN.schedules,
-    });
+    };
   }
 
   if (route.action === 'refresh_workspaces') {
-    return Object.freeze({
+    return {
       ...EMPTY_INTAKE_PLAN,
       matchedRule: 'refresh_workspaces',
-      setFlags: Object.freeze({
+      setFlags: {
         ...EMPTY_INTAKE_PLAN.setFlags,
         workspaces: true,
         activeSlice: true,
-      }),
-      schedules: Object.freeze([Object.freeze({ lane: 'sseDelta', delayMs: route.sseDelayMs })]),
-    });
+      },
+      schedules: [{ lane: 'sseDelta', delayMs: route.sseDelayMs }],
+    };
   }
 
   return EMPTY_INTAKE_PLAN;
@@ -704,12 +704,12 @@ function evaluateSseLifecycleIntake(hotInput = {}, coldOverride = null) {
   if (signal === 'sse_open') {
     if (!hotInput.wasReconnect || hotInput.hidden) return EMPTY_INTAKE_PLAN;
     const spec = lifecycleTable.sse_reconnect_open;
-    return Object.freeze({
+    return {
       ...EMPTY_INTAKE_PLAN,
       matchedRule: 'sse_reconnect_open',
-      setFlags: Object.freeze({ ...EMPTY_INTAKE_PLAN.setFlags, ...spec.setFlags }),
+      setFlags: { ...EMPTY_INTAKE_PLAN.setFlags, ...spec.setFlags },
       schedules: spec.schedules,
-    });
+    };
   }
 
   if (signal === 'sse_snapshot') {
@@ -718,30 +718,30 @@ function evaluateSseLifecycleIntake(hotInput = {}, coldOverride = null) {
     if (hotInput.refreshInFlight && !isLagged) return EMPTY_INTAKE_PLAN;
     const key = isLagged ? 'sse_snapshot_lagged' : 'sse_snapshot_normal';
     const spec = lifecycleTable[key];
-    return Object.freeze({
+    return {
       ...EMPTY_INTAKE_PLAN,
       matchedRule: key,
-      setFlags: Object.freeze({ ...EMPTY_INTAKE_PLAN.setFlags, ...spec.setFlags }),
+      setFlags: { ...EMPTY_INTAKE_PLAN.setFlags, ...spec.setFlags },
       schedules: spec.schedules,
-    });
+    };
   }
 
   if (signal === 'visibility_hidden') {
-    return Object.freeze({
+    return {
       ...EMPTY_INTAKE_PLAN,
       matchedRule: 'visibility_hidden',
       flushMemoryRejections: Boolean(hotInput.hasUnflushedMemoryRejections),
-    });
+    };
   }
 
   if (signal === 'visibility_visible') {
     const spec = lifecycleTable.visibility_visible;
-    return Object.freeze({
+    return {
       ...EMPTY_INTAKE_PLAN,
       matchedRule: 'visibility_visible',
-      setFlags: Object.freeze({ ...EMPTY_INTAKE_PLAN.setFlags, ...spec.setFlags }),
+      setFlags: { ...EMPTY_INTAKE_PLAN.setFlags, ...spec.setFlags },
       schedules: spec.schedules,
-    });
+    };
   }
 
   if (signal === 'watchdog_tick') {
@@ -750,32 +750,32 @@ function evaluateSseLifecycleIntake(hotInput = {}, coldOverride = null) {
     const silenceMs = Number(hotInput.nowMs || 0) - Number(hotInput.lastSseActivityAt || 0);
     const canHeal = !hotInput.refreshInFlight && !hotInput.sseDeltaInFlight && silenceMs >= cfg.silenceThresholdMs;
     if (!canHeal) {
-      return Object.freeze({
+      return {
         ...EMPTY_INTAKE_PLAN,
         matchedRule: refreshAnchorSidebar ? 'watchdog_anchor_only' : 'watchdog_idle',
         refreshAnchorSidebar,
-      });
+      };
     }
     const spec = lifecycleTable.watchdog_silence_heal;
-    return Object.freeze({
+    return {
       ...EMPTY_INTAKE_PLAN,
       matchedRule: 'watchdog_silence_heal',
       refreshAnchorSidebar,
-      setFlags: Object.freeze({ ...EMPTY_INTAKE_PLAN.setFlags, ...spec.setFlags }),
+      setFlags: { ...EMPTY_INTAKE_PLAN.setFlags, ...spec.setFlags },
       schedules: spec.schedules,
-    });
+    };
   }
 
   if (signal === 'sse_error') {
     const nowMs = Number(hotInput.nowMs || 0);
     const lastProbeAt = Number(hotInput.lastAuthProbeAt || 0);
     const shouldProbe = nowMs - lastProbeAt >= cfg.authProbeIntervalMs;
-    return Object.freeze({
+    return {
       ...EMPTY_INTAKE_PLAN,
       matchedRule: shouldProbe ? 'sse_error_probe' : 'sse_error_throttled',
       probeHealth: shouldProbe,
       nextAuthProbeAt: shouldProbe ? nowMs : null,
-    });
+    };
   }
 
   return EMPTY_INTAKE_PLAN;
@@ -807,7 +807,7 @@ function evaluateSseFlushBatch(hotInput = {}, coldOverride = null) {
     || modeTable[modeTable.length - 1];
 
   if (row.mode === 'defer') {
-    return Object.freeze({
+    return {
       ruleId: row.id,
       mode: 'defer',
       consumePending: false,
@@ -819,11 +819,11 @@ function evaluateSseFlushBatch(hotInput = {}, coldOverride = null) {
       dirtyPanelOnModule: false,
       dirtyMainOnModule: false,
       trailingRescheduleMs: cfg.trailingRescheduleMs,
-    });
+    };
   }
 
   if (row.mode === 'noop') {
-    return Object.freeze({
+    return {
       ruleId: row.id,
       mode: 'noop',
       consumePending: true,
@@ -835,13 +835,13 @@ function evaluateSseFlushBatch(hotInput = {}, coldOverride = null) {
       dirtyPanelOnModule: false,
       dirtyMainOnModule: false,
       trailingRescheduleMs: cfg.trailingRescheduleMs,
-    });
+    };
   }
 
   const loadVisibleChat = Boolean(
     normalized.fetchChatHistory && normalized.sessionVisible && normalized.hasAgentKey,
   );
-  return Object.freeze({
+  return {
     ruleId: row.id,
     mode: row.mode,
     consumePending: row.consumePending,
@@ -853,66 +853,52 @@ function evaluateSseFlushBatch(hotInput = {}, coldOverride = null) {
     dirtyPanelOnModule: normalized.needsActiveModule,
     dirtyMainOnModule: Boolean(normalized.needsActiveModule && normalized.isOverviewViewMode),
     trailingRescheduleMs: cfg.trailingRescheduleMs,
-  });
+  };
 }
 
-export const UiBootTierPlanChip = Object.freeze({
+export const UiBootTierPlanChip = {
   id: 'UiBootTierPlanChip',
-  consumes: Object.freeze(['NavEpochState', 'ModuleLoadSpec', 'SessionVisibility']),
-  produces: Object.freeze(['BootRefreshAdmissionPlan', 'Tier1PreloadPlan', 'PostRefreshTrailingPlan']),
+  consumes: ['NavEpochState', 'ModuleLoadSpec', 'SessionVisibility'],
+  produces: ['BootRefreshAdmissionPlan', 'Tier1PreloadPlan', 'PostRefreshTrailingPlan'],
   effect: 'Pure',
-  tables: Object.freeze({
+  tables: {
     UI_REFRESH_ADMISSION_TABLE,
     UI_TIER1_PRELOAD_PLAN_TABLE,
     UI_POST_REFRESH_TRAILING_TABLE,
-  }),
+  },
   evaluate: evaluateBootTierPlan,
   evaluateTrailing: evaluatePostRefreshTrailing,
-});
+};
 
-export const UiSseIntakeChip = Object.freeze({
+export const UiSseIntakeChip = {
   id: 'UiSseIntakeChip',
-  consumes: Object.freeze(['SseRawDeltaSignal', 'ActiveViewContext', 'LifecycleWatchdogSignal']),
-  produces: Object.freeze(['SseIntakePlan']),
+  consumes: ['SseRawDeltaSignal', 'ActiveViewContext', 'LifecycleWatchdogSignal'],
+  produces: ['SseIntakePlan'],
   effect: 'Pure',
-  tables: Object.freeze({
+  tables: {
     UI_SSE_ACTIVE_MODULE_RELEVANCE_TABLE,
     UI_SSE_DELTA_ROUTE_TABLE,
     UI_SSE_LIFECYCLE_INTAKE_TABLE,
-  }),
+  },
   evaluate: evaluateSseDeltaIntake,
   evaluateLifecycle: evaluateSseLifecycleIntake,
-});
+};
 
-export const UiSseFlushBatchChip = Object.freeze({
+export const UiSseFlushBatchChip = {
   id: 'UiSseFlushBatchChip',
-  consumes: Object.freeze(['PendingSseLedgerSnapshot', 'NavEpochState', 'ModuleLoadSpec']),
-  produces: Object.freeze(['SseFlushBatchPlan']),
+  consumes: ['PendingSseLedgerSnapshot', 'NavEpochState', 'ModuleLoadSpec'],
+  produces: ['SseFlushBatchPlan'],
   effect: 'Pure',
-  tables: Object.freeze({
+  tables: {
     UI_SSE_FLUSH_CONFIG_TABLE,
     UI_SSE_FLUSH_MODE_TABLE,
-  }),
+  },
   evaluate: evaluateSseFlushBatch,
-});
+};
 
-export const UI_RUNTIME_SYNC_CHIP_CHAIN = Object.freeze([
+export const UI_RUNTIME_SYNC_CHIP_CHAIN = [
   UiBootTierPlanChip,
   UiSseIntakeChip,
   UiSseFlushBatchChip,
-]);
+];
 
-export function inspectRuntimeSyncCircuit() {
-  return Object.freeze({
-    id: 'UiRuntimeSyncCircuit',
-    effect: 'Pure',
-    lanes: Object.keys(SYNC_LANE_SPEC_TABLE),
-    chips: UI_RUNTIME_SYNC_CHIP_CHAIN.map((chip) => Object.freeze({
-      id: chip.id,
-      effect: chip.effect,
-      consumes: chip.consumes,
-      produces: chip.produces,
-      tableNames: Object.keys(chip.tables),
-    })),
-  });
-}

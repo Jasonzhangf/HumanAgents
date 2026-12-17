@@ -49,7 +49,7 @@ pub fn is_openwrt_os_release(
         return false;
     };
     let lower = raw.to_ascii_lowercase();
-    ha_types::table_select::ordered(OPENWRT_OS_MARKER_TABLE, |m| lower.contains(m)).is_some()
+    appsdk_table_engine::decide(&(OPENWRT_OS_MARKER_TABLE).iter().collect::<Vec<_>>(), appsdk_table_engine::Mode::Ordered, |__r| { let m = *__r; lower.contains(m) }, |__r| Ok(*__r)).ok().and_then(|__v| __v.into_iter().next()).is_some()
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

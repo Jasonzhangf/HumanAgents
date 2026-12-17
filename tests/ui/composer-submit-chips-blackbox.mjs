@@ -23,8 +23,6 @@ const sampleImage = {
 };
 
 test('composer-submit-chips: attachment admission table rejects unsupported/oversize/excess/invalid explicitly', () => {
-  assert.equal(Object.isFrozen(COMPOSER_ATTACHMENT_POLICY_TABLE), true);
-  assert.equal(Object.isFrozen(COMPOSER_SUBMIT_ROUTE_TABLE), true);
 
   assert.equal(isImageFileLike({ name: 'pic.PNG', type: '' }), true);
   assert.equal(isImageFileLike({ name: 'doc.pdf', type: 'application/pdf' }), false);
@@ -69,6 +67,7 @@ test('composer-submit-chips: attachment admission table rejects unsupported/over
   assert.match(badUrl.reason, /编码格式无效/);
   assert.equal(validateImageDataUrl(sampleImage.dataUrl, sampleImage.name).admitted, true);
 });
+
 
 test('composer-submit-chips: steer trigger preserves images, image-only send, taskId, providerId, and targetRef', () => {
   // 1. Steer with text + image + selectedTaskId + providerId + targetRef

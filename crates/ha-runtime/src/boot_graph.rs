@@ -48,7 +48,7 @@ impl KernelRuntime {
         if self.is_agent_paused(agent) || self.is_restarting_freeze() {
             return Ok(());
         }
-        let (endpoint, provider, _) = self.resolve_live_intake_endpoint_with_meta(agent).await?;
+        let (endpoint, provider, _) = crate::subjects::s10_provider_routing::resolve_live_intake_endpoint_via_chip(self, agent).await?;
         let budget = Budget::new(self.config.context_window_tokens, &endpoint, &[]);
         let mut request = ModelRequest {
             endpoint,

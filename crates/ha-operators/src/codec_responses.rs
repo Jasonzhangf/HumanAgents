@@ -2,7 +2,6 @@ use crate::codec_transport::{
     decode_json_response, decode_sse_response, emit_codec_result, emit_encode_error,
     read_http_status_error, send_http_request, SseFrameSignal,
 };
-use ha_types::table_select::select;
 use ha_types::{ModelEvent, ModelRequest, ProviderProtocol};
 use reqwest::Client;
 use serde_json::Value;
@@ -174,7 +173,7 @@ pub(crate) async fn invoke(
             Some(ModelEvent::Completed {
                 tool_calls, usage, ..
             }) => (
-                select(RESPONSE_FINISH_REASON, |r| r.0 == tool_calls.is_empty())
+                appsdk_table_engine::find_rule(RESPONSE_FINISH_REASON, |r| r.0 == tool_calls.is_empty()).expect("unique table rule")
                     .expect("empty and non-empty tool call sets have finish reasons")
                     .1,
                 usage.clone(),

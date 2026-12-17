@@ -11,7 +11,6 @@
 use super::table_engine::{declare_ontology_transitions, ontology_enabled_operations, TransitionRule};
 use super::EnabledOp;
 use ha_types::ConsoleAgentRole;
-use ha_types::table_select::{ordered, select};
 use serde::{Deserialize, Serialize};
 
 pub const MAX_CONSECUTIVE_TOOL_FAILURES: u8 = 3;
@@ -188,8 +187,8 @@ pub fn classify_error_kind(code: &str, _message: &str) -> ErrorKind {
         (|_, _| true, Unknown),
     ];
     let status = code.strip_prefix("provider.").and_then(|s| s.parse().ok());
-    select(CODES, |(c, _)| *c == code).map(|row| row.1).unwrap_or_else(|| {
-        ordered(FAMILIES, |(guard, _)| guard(&code, status)).expect("error families").1
+    appsdk_table_engine::find_rule(CODES, |(c, _)| *c == code).expect("unique table rule").map(|row| row.1).unwrap_or_else(|| {
+        appsdk_table_engine::decide(&(FAMILIES).iter().collect::<Vec<_>>(), appsdk_table_engine::Mode::Ordered, |__r| { let (guard, _) = *__r; guard(&code, status) }, |__r| Ok(*__r)).ok().and_then(|__v| __v.into_iter().next()).expect("error families").1
     })
 }
 
@@ -201,7 +200,7 @@ pub fn is_provider_error(code: &str, _message: &str) -> bool {
         ("provider.", true), ("UPSTREAM_EMPTY_RESPONSE", false), ("agy.exec_failed", false),
         ("agy.transient", false), ("agy.non_retryable", false),
     ];
-    ordered(PROVIDER, |&(key, prefix)| code == key || (prefix && code.starts_with(key))).is_some()
+    appsdk_table_engine::decide(&(PROVIDER).iter().collect::<Vec<_>>(), appsdk_table_engine::Mode::Ordered, |__r| { let &(key, prefix) = *__r; code == key || (prefix && code.starts_with(key)) }, |__r| Ok(*__r)).ok().and_then(|__v| __v.into_iter().next()).is_some()
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -318,7 +317,7 @@ pub fn evaluate_retry_policy(
         (Upstream5xx, false, MAX, MAX),
         (Unknown, false, MAX, MAX),
     ];
-    let limit = select(LIMITS, |&(k, design_only, ..)| k == kind && (!design_only || is_design));
+    let limit = appsdk_table_engine::find_rule(LIMITS, |&(k, design_only, ..)| k == kind && (!design_only || is_design)).expect("unique table rule");
     enum Action { Cancel, Stop, Limit, Backoff }
     const ACTIONS: &[(fn(ErrorKind, Option<usize>, usize) -> bool, Action)] = &[
         (|k, _, _| k == Aborted, Action::Cancel),
@@ -326,7 +325,7 @@ pub fn evaluate_retry_policy(
         (|_, n, attempt| n.is_some_and(|max| attempt > max), Action::Limit),
         (|_, n, attempt| n.is_some_and(|max| attempt <= max), Action::Backoff),
     ];
-    match ordered(ACTIONS, |(guard, _)| guard(kind, limit.map(|r| r.2), failed_attempt))
+    match appsdk_table_engine::decide(&(ACTIONS).iter().collect::<Vec<_>>(), appsdk_table_engine::Mode::Ordered, |__r| { let (guard, _) = *__r; guard(kind, limit.map(|r| r.2), failed_attempt) }, |__r| Ok(*__r)).ok().and_then(|__v| __v.into_iter().next())
         .expect("complete retry policy").1 {
         Action::Cancel => Abort,
         Action::Stop => StopNoRetry,

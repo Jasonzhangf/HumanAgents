@@ -29,13 +29,13 @@ let lastDashboardTasks = null;
 let lastDashboardPatrolJobs = null;
 
 // @table:ui object=DashboardPatrolTone kind=dashboard_patrol_tones module=global_dashboard
-const DASH_PATROL_TONE_PILL_TABLE = Object.freeze({
+const DASH_PATROL_TONE_PILL_TABLE = {
   live: 'busy',
   danger: 'warn',
   warn: 'warn',
   ok: 'ok',
   muted: 'muted',
-});
+};
 
 export async function renderGlobalDashboardView(containerEl) {
   const alreadyMounted = Boolean(containerEl.querySelector('.global-dashboard-root'));

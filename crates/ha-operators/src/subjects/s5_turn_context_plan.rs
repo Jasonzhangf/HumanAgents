@@ -42,7 +42,6 @@ use crate::subjects::s5_turn_verification::{
     classify_board_delivery, evaluate_board_delivery_resolution, BoardBatchOutcome,
     BoardDeliveryResolutionRequest,
 };
-use ha_types::table_select::select;
 use appsdk_chip_compiler::compile_chips;
 use ha_types::{
     committed_input_seq, committed_notice_seq, CachedLiveTurnContext, CheckpointData,
@@ -366,7 +365,7 @@ pub fn context_retry_error(code: &str, message: impl Into<String>) -> RetryError
 }
 
 pub fn lookup_rotation_reason_label(reason: RotationReason) -> &'static str {
-    select(ROTATION_REASON_LABEL_TABLE, |r| r.reason == reason)
+    appsdk_table_engine::find_rule(ROTATION_REASON_LABEL_TABLE, |r| r.reason == reason).expect("unique table rule")
         .map(|r| r.process_label_zh)
         .unwrap_or("上下文达到阈值自动压成 Checkpoint")
 }
@@ -384,7 +383,7 @@ pub fn resolve_agy_role_readonly_pure(
         has_write_scope,
     );
     let exec_scope = lookup_role_scope_and_tool(profile).execution_scope;
-    select(AGY_EXECUTION_SCOPE_READONLY_TABLE, |r| r.scope == exec_scope)
+    appsdk_table_engine::find_rule(AGY_EXECUTION_SCOPE_READONLY_TABLE, |r| r.scope == exec_scope).expect("unique table rule")
         .map(|r| r.is_readonly)
         .unwrap_or(false)
 }
@@ -1018,7 +1017,7 @@ fn is_dynamic_tail_wrapper(content: &str) -> bool {
         "<swarm-updates>",
         "<step-clock-anchor>",
     ];
-    select(TAIL_PREFIXES, |prefix| content.starts_with(*prefix)).is_some()
+    appsdk_table_engine::find_rule(TAIL_PREFIXES, |prefix| content.starts_with(*prefix)).expect("unique table rule").is_some()
 }
 
 fn detect_locked_base_prefix_len(

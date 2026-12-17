@@ -1,5 +1,5 @@
 const BUTTON_STYLE_KEY = 'ha.buttonStyle';
-const BUTTON_STYLES = Object.freeze(['flat', 'raised']);
+const BUTTON_STYLES = ['flat', 'raised'];
 
 export function readButtonStyle() {
   try {

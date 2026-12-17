@@ -28,10 +28,6 @@ function resolveSelectTitle(sel) {
   return '请选择';
 }
 
-export function isMobileSelectSheetOpen() {
-  return Boolean(activeSheetEl && activeSheetEl.isConnected);
-}
-
 function closeActiveSheet() {
   if (activeSheetEl) {
     activeSheetEl.remove();

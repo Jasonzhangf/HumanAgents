@@ -137,7 +137,7 @@ pub enum DecodeOutcome {
     Error(DecodedErrorDetail),
 }
 
-pub fn to_decode_protocol(proto: ProviderProtocol) -> DecodeProtocol {
+fn to_decode_protocol(proto: ProviderProtocol) -> DecodeProtocol {
     match proto {
         ProviderProtocol::Anthropic => DecodeProtocol::Anthropic,
         ProviderProtocol::Responses => DecodeProtocol::Responses,
@@ -155,7 +155,7 @@ const TRANSIENT_ERROR_KINDS: &[&str] = &[
     "unavailable",
 ];
 
-pub fn ha_sse_decode_policy(
+fn ha_sse_decode_policy(
     protocol: ProviderProtocol,
     allow_double_underscore_fallback: bool,
 ) -> SseDecodePolicyTable {

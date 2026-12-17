@@ -8,11 +8,10 @@
 //! 4. Turn-loop termination semantics (`TurnExitMode`) & active-CEO-node gating
 //! 5. Role x Channel permission matrix metadata (`PermissionMeta`) for `.tables/permissions.md`
 
-use appsdk_table_engine::find_rule as try_select;
 
 #[inline]
 fn select<R>(rows: &[R], accepts: impl Fn(&R) -> bool) -> Option<&R> {
-    try_select(rows, accepts).expect("AppSDK Table Engine conflict in unique select")
+    appsdk_table_engine::find_rule(rows, accepts).expect("AppSDK Table Engine conflict in unique select")
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -1470,7 +1469,7 @@ fn select_op_contract<'a>(
     rows: &'a [OpContractRow],
     name: &str,
 ) -> Result<Option<&'a OpContractRow>, &'static str> {
-    try_select(rows, |r| r.name == name || r.aliases.contains(&name))
+    appsdk_table_engine::find_rule(rows, |r| r.name == name || r.aliases.contains(&name))
 }
 
 pub fn lookup_http_ui_op_contract(route: &str) -> Option<&'static HttpUiOpContractRow> {

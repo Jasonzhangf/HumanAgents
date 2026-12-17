@@ -79,7 +79,7 @@ pub struct ToolOutputInlineLimitRule {
 
 /// Declarative per-tool inline output character limit table (CTX-4).
 ///
-/// Evaluated in order via `ha_types::table_select::ordered` (`appsdk_table_engine`):
+/// Evaluated in order via `appsdk_table_engine::decide` (`appsdk_table_engine`):
 /// - High-noise search, shell, terminal, web, and browser tools cap at 8,000 chars.
 /// - Standard file read and structured query tools cap at 12,000 chars.
 /// - All remaining tools fall back to the 12,000 char default.
@@ -234,13 +234,13 @@ pub const TOOL_OUTPUT_INLINE_LIMIT_TABLE: &[ToolOutputInlineLimitRule] = &[
 /// Returns the tiered inline model-context character limit for a tool's output.
 pub fn tool_output_inline_char_limit(tool_name: &str) -> usize {
     let normalized = tool_name.trim();
-    ha_types::table_select::ordered(TOOL_OUTPUT_INLINE_LIMIT_TABLE, |rule| {
+    appsdk_table_engine::decide(&(TOOL_OUTPUT_INLINE_LIMIT_TABLE).iter().collect::<Vec<_>>(), appsdk_table_engine::Mode::Ordered, |__r| { let rule = *__r; {
         match rule.match_kind {
             ToolOutputLimitMatch::Exact => normalized == rule.pattern,
             ToolOutputLimitMatch::Prefix => normalized.starts_with(rule.pattern),
             ToolOutputLimitMatch::Any => true,
         }
-    })
+    } }, |__r| Ok(*__r)).ok().and_then(|__v| __v.into_iter().next())
     .map(|rule| rule.max_inline_chars)
     .expect("TOOL_OUTPUT_INLINE_LIMIT_TABLE has terminal Any rule")
 }

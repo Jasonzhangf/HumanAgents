@@ -54,14 +54,14 @@ export function getShellGrammarSnapshot() {
   };
 }
 
-const SHELL_UNWRAP_RULE_TABLE = Object.freeze([
+const SHELL_UNWRAP_RULE_TABLE = [
   { tools: new Set(['env']), mode: 'flagPrefix', valueFlags: new Set(['-u', '-C', '-S']), allowEnv: true, extraPos: 0 },
   { tools: new Set(['sudo']), mode: 'flagPrefix', valueFlags: new Set(['-u', '-g', '-p', '-C']), allowEnv: true, extraPos: 0 },
   { tools: new Set(['time', 'nohup', 'command', 'exec']), mode: 'singleToken' },
   { tools: new Set(['nice']), mode: 'singleFlag', valueFlag: '-n' },
   { tools: new Set(['timeout']), mode: 'flagPrefix', valueFlags: new Set(['-k', '-s', '--signal', '--kill-after']), allowEnv: false, extraPos: 1 },
   { tools: new Set(['bash', 'sh', 'zsh']), mode: 'innerShell' },
-]);
+];
 
 export function isShellWrapperTool(name) {
   return liveShellGrammar.wrapperTools.has(String(name || '').trim());
@@ -384,7 +384,7 @@ function synthesizeWriteDiff(path, argsObj) {
 }
 
 // @table:ui object=ToolLabels kind=tool_label_table module=ui_shell_tool
-const TOOL_LABELS = Object.freeze({
+const TOOL_LABELS = {
   'file.read': '读取文件', read_file: '读取文件', view_file: '读取文件',
   'file.write': '写入文件', write_file: '写入文件',
   'file.edit': '编辑文件', edit_file: '编辑文件',
@@ -395,20 +395,20 @@ const TOOL_LABELS = Object.freeze({
   'checkpoint.read': '读取检查点', 'plan.update': '更新计划', 'user.reply': '回复用户',
   'ticket.create': '安排协作', 'ticket.update': '同步协作进展', 'ticket.resolve': '确认交付',
   'comm.send': '同步消息', 'memory.propose_approval': '记忆提案', 'turn.end': '结束本轮', 'ask.user': '询问用户',
-});
+};
 
-const FILE_IO_KIND_TABLE = Object.freeze({
+const FILE_IO_KIND_TABLE = {
   'file.read': 'read', read_file: 'read', view_file: 'read',
   'file.edit': 'edit', edit_file: 'edit',
   'file.write': 'write', write_file: 'write',
-});
+};
 
 const GENERIC_SKIP_KEYS = new Set([
   'content', 'Content', 'target', 'Target', 'replacement', 'Replacement',
   'edits', 'Edits', 'purpose', 'directive', 'summary', 'description',
 ]);
 
-const NON_SHELL_TARGET_SUMMARY_TABLE = Object.freeze([
+const NON_SHELL_TARGET_SUMMARY_TABLE = [
   {
     match: (n) => n.startsWith('code.') || ['grep_search', 'find_by_name', 'search_web', 'list_dir'].includes(n),
     format: (a, sp) => {
@@ -457,7 +457,7 @@ const NON_SHELL_TARGET_SUMMARY_TABLE = Object.freeze([
       pickStr(a, 'title', 'subject', 'question', 'outcome', 'status').slice(0, 48),
     ].filter(Boolean).join(' · '),
   },
-]);
+];
 
 function summarizeGenericArgPairs(argsObj) {
   const pairs = [];
@@ -636,14 +636,14 @@ export function renderToolReadPreviewHtml(filePath, content, readInfo = null, op
   </div>`;
 }
 
-const PARSED_SHELL_PAYLOAD_ROW_TABLE = Object.freeze([
+const PARSED_SHELL_PAYLOAD_ROW_TABLE = [
   ['工具', (p) => p?.tool || ''],
   ['子命令', (p) => (p?.tool && p.subcommand ? p.subcommand : '')],
   ['选项', (p) => (p?.tool && Array.isArray(p.flags) && p.flags.length > 0 ? p.flags.join(' ') : '')],
   ['参数', (p) => (p?.tool && Array.isArray(p.args) && p.args.length > 0 ? p.args.join(' ') : '')],
   ['链式命令', (p) => (p?.tool && Array.isArray(p.chain) && p.chain.length > 1 ? p.chain.join(' → ') : '')],
   ['命令', (_p, raw) => raw || ''],
-]);
+];
 
 export function formatParsedShellPayload(parsed, rawCommand = '') {
   const lines = [];
@@ -671,7 +671,7 @@ export function formatModelTimingSummary(timing) {
   return [total && ttft ? `${total}/首${ttft}` : total, tps, cache].filter(Boolean).join('·');
 }
 
-const TIMING_DETAIL_ROW_TABLE = Object.freeze([
+const TIMING_DETAIL_ROW_TABLE = [
   ['本地处理', (loc) => (loc !== null ? formatDurationMs(loc) : '')],
   ['模型总耗时', (_l, mt) => (typeof mt?.durationMs === 'number' ? formatDurationMs(mt.durationMs) : '')],
   ['首字耗时', (_l, mt) => (typeof mt?.ttftMs === 'number' ? formatDurationMs(mt.ttftMs) : '')],
@@ -679,7 +679,7 @@ const TIMING_DETAIL_ROW_TABLE = Object.freeze([
   ['缓存命中率', (_l, mt) => (typeof mt?.cacheHitRate === 'number' ? `${mt.cacheHitRate.toFixed(1).replace(/\.0$/, '')}%` : '')],
   ['输出 Token', (_l, mt) => (typeof mt?.outputTokens === 'number' && mt.outputTokens > 0 ? `${mt.estimated ? '~' : ''}${mt.outputTokens}` : '')],
   ['模型', (_l, mt) => (mt?.model ? String(mt.model) : '')],
-]);
+];
 
 export function renderTimingDetailPopoverHtml(payload) {
   const localMs = typeof payload?.localDurationMs === 'number' ? payload.localDurationMs : null;

@@ -11,12 +11,12 @@ import {
 } from '../operators/task-tree.js';
 import { runUiEffect } from '../operators/ui-effect-table.js';
 
-const SWARM_STATE_LABEL = Object.freeze({
+const SWARM_STATE_LABEL = {
   working: '执行中',
   waiting: '等待中',
   stopped: '已停止',
   closed: '已结束',
-});
+};
 
 export function renderSwarmBoardPanelHtml(swarmBoard, {
   projectId = '',

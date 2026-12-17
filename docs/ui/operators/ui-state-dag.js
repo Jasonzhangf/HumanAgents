@@ -20,50 +20,50 @@ import { mergeTaskPreservingFullPayload } from './task-result-expand-chips.js';
  *   - which normalized store slices it updates
  *   - which UI regions become dirty and must be repainted by the single exit renderer
  */
-const UI_STATE_DELTA_DAG_TABLE = Object.freeze({
-  state_snapshot: Object.freeze({
+const UI_STATE_DELTA_DAG_TABLE = {
+  state_snapshot: {
     replacesActiveTasks: true,
     updatesActiveIntakes: true,
     updatesProjection: true,
-    dirtyRegions: Object.freeze(['sidebar', 'main', 'panel']),
-  }),
-  task_patch: Object.freeze({
+    dirtyRegions: ['sidebar', 'main', 'panel'],
+  },
+  task_patch: {
     upsertsTasks: true,
     updatesActiveIntakes: true,
     updatesProjection: true,
-    dirtyRegions: Object.freeze(['sidebar', 'main', 'panel']),
-  }),
-  chat_delta: Object.freeze({
+    dirtyRegions: ['sidebar', 'main', 'panel'],
+  },
+  chat_delta: {
     updatesMessages: true,
     upsertsTasks: true,
-    dirtyRegions: Object.freeze(['main']),
-  }),
-  workspaces_sync: Object.freeze({
+    dirtyRegions: ['main'],
+  },
+  workspaces_sync: {
     updatesWorkspaces: true,
-    dirtyRegions: Object.freeze(['sidebar']),
-  }),
-  liveness_sync: Object.freeze({
+    dirtyRegions: ['sidebar'],
+  },
+  liveness_sync: {
     updatesLiveness: true,
     updatesProjection: true,
-    dirtyRegions: Object.freeze(['sidebar', 'main']),
-  }),
-  background_meta: Object.freeze({
+    dirtyRegions: ['sidebar', 'main'],
+  },
+  background_meta: {
     updatesMeta: true,
-    dirtyRegions: Object.freeze(['sidebar']),
-  }),
-  nav_transition: Object.freeze({
+    dirtyRegions: ['sidebar'],
+  },
+  nav_transition: {
     recomputesDerivedTasks: true,
-    dirtyRegions: Object.freeze(['sidebar', 'main', 'panel']),
-  }),
-  panel_tab_switch: Object.freeze({
+    dirtyRegions: ['sidebar', 'main', 'panel'],
+  },
+  panel_tab_switch: {
     recomputesDerivedTasks: false,
-    dirtyRegions: Object.freeze(['panel']),
-  }),
-  project_center_sync: Object.freeze({
+    dirtyRegions: ['panel'],
+  },
+  project_center_sync: {
     updatesProjectCenter: true,
-    dirtyRegions: Object.freeze(['panel']),
-  }),
-});
+    dirtyRegions: ['panel'],
+  },
+};
 
 function resolveTaskProjectId(t) {
   if (!t || typeof t !== 'object') return '';

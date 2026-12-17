@@ -36,30 +36,30 @@ import {
 import { bindActionTable, withBusyButton } from '../operators/dom-action-table.js';
 import { runUiEffect } from '../operators/ui-effect-table.js';
 
-export const TASK_DRAWER_TABS = Object.freeze([
-  Object.freeze({ id: 'summary',      label: '概览与进展' }),
-  Object.freeze({ id: 'dependencies', label: '上下游依赖' }),
-  Object.freeze({ id: 'deliverable',  label: '完整交付物' }),
-  Object.freeze({ id: 'activity',     label: '活动记录' }),
-]);
+export const TASK_DRAWER_TABS = [
+  { id: 'summary',      label: '概览与进展' },
+  { id: 'dependencies', label: '上下游依赖' },
+  { id: 'deliverable',  label: '完整交付物' },
+  { id: 'activity',     label: '活动记录' },
+];
 
-export const TASK_DRAWER_OP_TABLE = Object.freeze([
-  Object.freeze({ op: 'close',   label: '验收关闭', cls: 'send-btn' }),
-  Object.freeze({ op: 'resume',  label: '继续执行', cls: 'subtle-btn' }),
-  Object.freeze({ op: 'reopen',  label: '重新打开', cls: 'subtle-btn' }),
-  Object.freeze({ op: 'stop',    label: '停止任务', cls: 'subtle-btn danger-btn' }),
-  Object.freeze({ op: 'audit',   label: '独立 Review', cls: 'subtle-btn' }),
-  Object.freeze({ op: 'archive', label: '归档',     cls: 'subtle-btn' }),
-]);
+export const TASK_DRAWER_OP_TABLE = [
+  { op: 'close',   label: '验收关闭', cls: 'send-btn' },
+  { op: 'resume',  label: '继续执行', cls: 'subtle-btn' },
+  { op: 'reopen',  label: '重新打开', cls: 'subtle-btn' },
+  { op: 'stop',    label: '停止任务', cls: 'subtle-btn danger-btn' },
+  { op: 'audit',   label: '独立 Review', cls: 'subtle-btn' },
+  { op: 'archive', label: '归档',     cls: 'subtle-btn' },
+];
 
-const DRAWER_OP_API_HANDLERS = Object.freeze({
+const DRAWER_OP_API_HANDLERS = {
   close:   (id) => apiClient.closeTask(id, state.agentKey || undefined),
   stop:    (id) => apiClient.stopTask(id),
   resume:  (id) => apiClient.resumeTask(id),
   reopen:  (id) => apiClient.reopenTask(id),
   archive: (id) => apiClient.archiveTask(id),
   audit:   (id) => apiClient.auditTask(id),
-});
+};
 
 function collectBoardColumnTasks(center) {
   const cols = center?.board?.columns;

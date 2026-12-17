@@ -30,8 +30,8 @@ import { isShellWrapperTool, resolveToolDisplay } from './shell-tool.js';
  * @table:ui object=UiInspectorPanelPolicy kind=ui_inspector_panel_policy module=inspector_panel_chips
  * Declarative policy table for all 17 inspector & project-center panels.
  */
-export const UI_INSPECTOR_PANEL_POLICY_TABLE = Object.freeze({
-  doc: Object.freeze({
+export const UI_INSPECTOR_PANEL_POLICY_TABLE = {
+  doc: {
     kind: 'doc',
     standaloneOverlay: true,
     isMainTab: false,
@@ -41,8 +41,8 @@ export const UI_INSPECTOR_PANEL_POLICY_TABLE = Object.freeze({
     trackRootTaskId: false,
     showSyncPlaceholder: false,
     agentStateOpts: null,
-  }),
-  task_detail: Object.freeze({
+  },
+  task_detail: {
     kind: 'task_detail',
     standaloneOverlay: true,
     isMainTab: false,
@@ -52,8 +52,8 @@ export const UI_INSPECTOR_PANEL_POLICY_TABLE = Object.freeze({
     trackRootTaskId: false,
     showSyncPlaceholder: false,
     agentStateOpts: null,
-  }),
-  overview: Object.freeze({
+  },
+  overview: {
     kind: 'overview',
     standaloneOverlay: false,
     isMainTab: true,
@@ -63,8 +63,8 @@ export const UI_INSPECTOR_PANEL_POLICY_TABLE = Object.freeze({
     trackRootTaskId: false,
     showSyncPlaceholder: false,
     agentStateOpts: null,
-  }),
-  members: Object.freeze({
+  },
+  members: {
     kind: 'members',
     standaloneOverlay: false,
     isMainTab: true,
@@ -74,8 +74,8 @@ export const UI_INSPECTOR_PANEL_POLICY_TABLE = Object.freeze({
     trackRootTaskId: false,
     showSyncPlaceholder: true,
     agentStateOpts: null,
-  }),
-  graph: Object.freeze({
+  },
+  graph: {
     kind: 'graph',
     standaloneOverlay: false,
     isMainTab: true,
@@ -85,8 +85,8 @@ export const UI_INSPECTOR_PANEL_POLICY_TABLE = Object.freeze({
     trackRootTaskId: true,
     showSyncPlaceholder: true,
     agentStateOpts: null,
-  }),
-  browser: Object.freeze({
+  },
+  browser: {
     kind: 'browser',
     standaloneOverlay: false,
     isMainTab: false,
@@ -96,8 +96,8 @@ export const UI_INSPECTOR_PANEL_POLICY_TABLE = Object.freeze({
     trackRootTaskId: false,
     showSyncPlaceholder: false,
     agentStateOpts: null,
-  }),
-  design: Object.freeze({
+  },
+  design: {
     kind: 'design',
     standaloneOverlay: false,
     isMainTab: true,
@@ -107,8 +107,8 @@ export const UI_INSPECTOR_PANEL_POLICY_TABLE = Object.freeze({
     trackRootTaskId: false,
     showSyncPlaceholder: true,
     agentStateOpts: null,
-  }),
-  callchain: Object.freeze({
+  },
+  callchain: {
     kind: 'callchain',
     standaloneOverlay: false,
     isMainTab: false,
@@ -118,8 +118,8 @@ export const UI_INSPECTOR_PANEL_POLICY_TABLE = Object.freeze({
     trackRootTaskId: false,
     showSyncPlaceholder: false,
     agentStateOpts: null,
-  }),
-  trace: Object.freeze({
+  },
+  trace: {
     kind: 'trace',
     standaloneOverlay: false,
     isMainTab: false,
@@ -129,8 +129,8 @@ export const UI_INSPECTOR_PANEL_POLICY_TABLE = Object.freeze({
     trackRootTaskId: false,
     showSyncPlaceholder: false,
     agentStateOpts: null,
-  }),
-  context: Object.freeze({
+  },
+  context: {
     kind: 'context',
     standaloneOverlay: false,
     isMainTab: false,
@@ -140,8 +140,8 @@ export const UI_INSPECTOR_PANEL_POLICY_TABLE = Object.freeze({
     trackRootTaskId: false,
     showSyncPlaceholder: false,
     agentStateOpts: null,
-  }),
-  checkpoints: Object.freeze({
+  },
+  checkpoints: {
     kind: 'checkpoints',
     standaloneOverlay: false,
     isMainTab: false,
@@ -151,8 +151,8 @@ export const UI_INSPECTOR_PANEL_POLICY_TABLE = Object.freeze({
     trackRootTaskId: false,
     showSyncPlaceholder: false,
     agentStateOpts: null,
-  }),
-  tickets: Object.freeze({
+  },
+  tickets: {
     kind: 'tickets',
     standaloneOverlay: false,
     isMainTab: true,
@@ -162,8 +162,8 @@ export const UI_INSPECTOR_PANEL_POLICY_TABLE = Object.freeze({
     trackRootTaskId: false,
     showSyncPlaceholder: true,
     agentStateOpts: null,
-  }),
-  bugs: Object.freeze({
+  },
+  bugs: {
     kind: 'bugs',
     standaloneOverlay: false,
     isMainTab: true,
@@ -173,8 +173,8 @@ export const UI_INSPECTOR_PANEL_POLICY_TABLE = Object.freeze({
     trackRootTaskId: false,
     showSyncPlaceholder: true,
     agentStateOpts: null,
-  }),
-  board: Object.freeze({
+  },
+  board: {
     kind: 'board',
     standaloneOverlay: false,
     isMainTab: true,
@@ -183,9 +183,9 @@ export const UI_INSPECTOR_PANEL_POLICY_TABLE = Object.freeze({
     isBoard: true,
     trackRootTaskId: true,
     showSyncPlaceholder: true,
-    agentStateOpts: Object.freeze({ completedLimit: 30, includeInbox: false, includeTickets: false }),
-  }),
-  inbox: Object.freeze({
+    agentStateOpts: { completedLimit: 30, includeInbox: false, includeTickets: false },
+  },
+  inbox: {
     kind: 'inbox',
     standaloneOverlay: false,
     isMainTab: true,
@@ -194,9 +194,9 @@ export const UI_INSPECTOR_PANEL_POLICY_TABLE = Object.freeze({
     isBoard: false,
     trackRootTaskId: false,
     showSyncPlaceholder: true,
-    agentStateOpts: Object.freeze({ completedLimit: 0, includeInbox: true, includeTickets: false }),
-  }),
-  patrol: Object.freeze({
+    agentStateOpts: { completedLimit: 0, includeInbox: true, includeTickets: false },
+  },
+  patrol: {
     kind: 'patrol',
     standaloneOverlay: false,
     isMainTab: true,
@@ -206,8 +206,8 @@ export const UI_INSPECTOR_PANEL_POLICY_TABLE = Object.freeze({
     trackRootTaskId: false,
     showSyncPlaceholder: true,
     agentStateOpts: null,
-  }),
-  comm: Object.freeze({
+  },
+  comm: {
     kind: 'comm',
     standaloneOverlay: false,
     isMainTab: false,
@@ -216,34 +216,34 @@ export const UI_INSPECTOR_PANEL_POLICY_TABLE = Object.freeze({
     isBoard: false,
     trackRootTaskId: false,
     showSyncPlaceholder: false,
-    agentStateOpts: Object.freeze({ completedLimit: 0, includeInbox: false, includeTickets: false }),
-  }),
-});
+    agentStateOpts: { completedLimit: 0, includeInbox: false, includeTickets: false },
+  },
+};
 
 /**
  * @table:ui object=UiTraceKindSemantic kind=ui_trace_kind_semantic module=inspector_panel_chips
  * Declarative semantic projection table for live inference trace entries.
  */
-export const UI_TRACE_KIND_SEMANTIC_TABLE = Object.freeze({
+export const UI_TRACE_KIND_SEMANTIC_TABLE = {
   'model.request': (d) => ({ title: '发出模型请求', action: `调用模型 ${d.model || '默认'}（上下文 ${d.messageCount ?? 0} 条消息）` }),
   'model.delta': (d) => ({ title: '接收模型流式输出', action: `增量片段 ${d.bytes ?? 0} 字节` }),
   'tool.ask_user': (d) => ({ title: '向用户发起确认询问', action: d.question || '等待补充信息' }),
   'tool.turn_end': (d) => ({ title: d.shouldRollback ? '记录失败探索并回退重算' : '汇总本轮结论并收口检查点', action: d.outcome ? `结果状态：${d.outcome}` : '提交检查点' }),
   'turn.detail': (d) => ({ title: '保存本轮完整可展开详情', action: d.result || d.purpose || '写入轮次详情记录' }),
-});
+};
 
 /**
  * @table:ui object=UiTicketLedgerConfig kind=ui_ticket_ledger_config module=inspector_panel_chips
  */
-export const UI_TICKET_LEDGER_CONFIG_TABLE = Object.freeze({
+export const UI_TICKET_LEDGER_CONFIG_TABLE = {
   defaultPageLimit: 25,
-  filterTabs: Object.freeze(['all', 'active', 'done', 'failed']),
-});
+  filterTabs: ['all', 'active', 'done', 'failed'],
+};
 
 /**
  * @table:ui object=UiTicketKindLabel kind=ui_ticket_kind_label module=inspector_panel_chips
  */
-export const UI_TICKET_KIND_LABEL_TABLE = Object.freeze({
+export const UI_TICKET_KIND_LABEL_TABLE = {
   simple: '简单任务',
   simple_task: '简单任务',
   fast: '快速任务',
@@ -256,40 +256,40 @@ export const UI_TICKET_KIND_LABEL_TABLE = Object.freeze({
   coding: '代码开发',
   work: '工程任务',
   subticket: '子工单',
-});
+};
 
 /**
  * @table:ui object=UiReviewVerdictBadge kind=ui_review_verdict_badge module=inspector_panel_chips
  */
-export const UI_REVIEW_VERDICT_BADGE_TABLE = Object.freeze({
-  ok: Object.freeze({
+export const UI_REVIEW_VERDICT_BADGE_TABLE = {
+  ok: {
     label: '审查通过',
     style: 'background:rgba(34,197,94,0.15);border:1px solid rgba(34,197,94,0.4);color:#86efac;',
-  }),
-  rejected: Object.freeze({
+  },
+  rejected: {
     label: '审查打回',
     style: 'background:rgba(239,68,68,0.15);border:1px solid rgba(239,68,68,0.4);color:#fca5a5;',
-  }),
-  fallback: Object.freeze({
+  },
+  fallback: {
     label: '未知',
     style: 'background:rgba(148,163,184,0.14);border:1px solid rgba(148,163,184,0.3);color:var(--text);',
-  }),
-});
+  },
+};
 
 /**
  * @table:ui object=UiBugSeverityRank kind=ui_bug_severity_rank module=inspector_panel_chips
  */
-export const UI_BUG_SEVERITY_RANK_TABLE = Object.freeze({
-  ranks: Object.freeze({ p0: 0, p1: 1, p2: 2, p3: 3 }),
+export const UI_BUG_SEVERITY_RANK_TABLE = {
+  ranks: { p0: 0, p1: 1, p2: 2, p3: 3 },
   fallbackSeverity: 'p2',
   fallbackRank: 4,
   defaultTopSelectCount: 5,
-});
+};
 
 /**
  * @table:ui object=UiBugAutomationBounds kind=ui_bug_automation_bounds module=inspector_panel_chips
  */
-export const UI_BUG_AUTOMATION_BOUNDS_TABLE = Object.freeze({
+export const UI_BUG_AUTOMATION_BOUNDS_TABLE = {
   auditThresholdMin: 0,
   auditThresholdMax: 100,
   auditThresholdDefault: 2,
@@ -299,15 +299,15 @@ export const UI_BUG_AUTOMATION_BOUNDS_TABLE = Object.freeze({
   cooldownMinMinutes: 1,
   cooldownMaxMinutes: 60,
   cooldownDefaultMinutes: 5,
-});
+};
 
 /**
  * @table:ui object=UiBugAutomationGuide kind=ui_bug_automation_guide module=inspector_panel_chips
  */
-export const BUG_AUTOMATION_GUIDE_TABLE = Object.freeze({
-  audit: Object.freeze({
+export const BUG_AUTOMATION_GUIDE_TABLE = {
+  audit: {
     color: '#fcd34d',
-    sections: Object.freeze([
+    sections: [
       ['一、触发条件与防重复保护', [
         '开关默认为关闭；仅当显式勾选开启后，后台 30 秒巡检周期才会评估本项目。',
         '当前项目未关闭的 Bug 数量 <strong>≤ 设定阈值</strong>（默认 2）时满足触发条件。',
@@ -322,11 +322,11 @@ export const BUG_AUTOMATION_GUIDE_TABLE = Object.freeze({
         '审计员为严格只读角色，不直接修改业务代码。',
         '对每项有源码或日志实证确认的违规与缺陷，审计员直接调用 <code>bug.create</code> 登记到当前项目 Bug 账本（杜绝空报与重复建单），并输出本轮审计结论摘要。',
       ]],
-    ]),
-  }),
-  dispatch: Object.freeze({
+    ],
+  },
+  dispatch: {
     color: '#86efac',
-    sections: Object.freeze([
+    sections: [
       ['一、派发依据（按处理中 Bug 数，不按运行任务数）', [
         '开关默认为关闭；仅当显式勾选开启后，后台巡检周期才会评估本项目。',
         '派发只看本项目当前处于 <code>in_progress</code>（正在处理中）的 Bug 条数，不再看全局运行任务数——避免显式 Agent 尚在审计与分发阶段时被误判为空闲。',
@@ -341,28 +341,28 @@ export const BUG_AUTOMATION_GUIDE_TABLE = Object.freeze({
         '只选取本项目状态为 <code>open</code> 或 <code>reopened</code> 的待处理单据，严格按 <strong>P0 → P1 → P2 → P3</strong> 排序。',
         '调用标准 <code>dispatch_bugs_to_explicit</code> 创建结构化 Ticket 并将 Bug 置为 <code>in_progress</code>，唤醒本项目显式负责人 Agent 按架构标准审计分发并推进闭环。',
       ]],
-    ]),
-  }),
-});
+    ],
+  },
+};
 
 /**
  * @table:ui object=UiProjectCenterPageConfig kind=ui_project_center_page_config module=inspector_panel_chips
  */
-export const UI_PROJECT_CENTER_PAGE_CONFIG_TABLE = Object.freeze({
+export const UI_PROJECT_CENTER_PAGE_CONFIG_TABLE = {
   overviewInitialHistoryLimit: 6,
   overviewMoreHistoryLimit: 12,
   overviewDeliverablesLimit: 6,
   boardDonePageLimit: 20,
   maxPreviewBytesNotice: '文件超过 512 KB，仅预览前 512 KB',
-  patrolDefaultTimezones: Object.freeze([
+  patrolDefaultTimezones: [
     'Asia/Shanghai',
     'America/Los_Angeles',
     'America/New_York',
     'Europe/London',
     'Asia/Tokyo',
     'UTC',
-  ]),
-});
+  ],
+};
 
 function evaluateTraceSemantic(entry, coldOverride = null) {
   const kindTable = coldOverride?.traceKindTable || UI_TRACE_KIND_SEMANTIC_TABLE;
@@ -412,14 +412,14 @@ function parseDocPathLineRange(rawDocPath = '') {
   const hlEnd = lineMatch ? Number(lineMatch[2] || lineMatch[1]) : null;
   const displayFile = docPath.replace(/(?::|#L)\d+(?:-(?:L)?\d+)?$/, '');
   const shortName = displayFile.split('/').pop() || displayFile || '文件';
-  return Object.freeze({
+  return {
     docPath,
     displayFile,
     shortName,
     hlStart,
     hlEnd,
     panelTitle: hlStart ? `预览 · ${shortName}:${hlStart}` : `预览 · ${shortName}`,
-  });
+  };
 }
 
 /**
@@ -431,7 +431,7 @@ function evaluatePanelOpenPlan(hotInput = {}, coldOverride = null) {
   const kind = String(hotInput.kind || '');
   const policy = policyTable[kind];
   if (!policy) {
-    return Object.freeze({ admitted: false, reason: 'unknown_panel_kind' });
+    return { admitted: false, reason: 'unknown_panel_kind' };
   }
 
   const prevActivePanel = hotInput.prevActivePanel || null;
@@ -441,14 +441,14 @@ function evaluatePanelOpenPlan(hotInput = {}, coldOverride = null) {
   const isSideOverlayOnMainTab = Boolean(!isMainTab && prevWasMainTab);
   const isSameMainTab = Boolean(isMainTab && prevActivePanel === kind && hotInput.mainTabVisible);
 
-  const stopLoops = Object.freeze({
+  const stopLoops = {
     trace: Boolean(kind !== 'trace' && !isSameMainTab),
     browser: Boolean(kind !== 'browser' && !isSideOverlayOnMainTab && !isSameMainTab),
     autoDispatch: Boolean(kind !== 'bugs' && !isSideOverlayOnMainTab && !isSameMainTab),
-  });
+  };
 
   if (policy.standaloneOverlay) {
-    return Object.freeze({
+    return {
       admitted: true,
       kind,
       standaloneOverlay: true,
@@ -458,12 +458,12 @@ function evaluatePanelOpenPlan(hotInput = {}, coldOverride = null) {
       updateActivePanel: !isSideOverlayOnMainTab,
       nextActivePanel: isSideOverlayOnMainTab ? prevActivePanel : kind,
       stopLoops,
-    });
+    };
   }
 
   const hasAgent = Boolean(hotInput.agentKey);
   if (policy.requiresAgent && !hasAgent) {
-    return Object.freeze({
+    return {
       admitted: false,
       kind,
       reason: 'agent_required',
@@ -473,7 +473,7 @@ function evaluatePanelOpenPlan(hotInput = {}, coldOverride = null) {
       updateActivePanel: !isSideOverlayOnMainTab,
       nextActivePanel: isSideOverlayOnMainTab ? prevActivePanel : kind,
       stopLoops,
-    });
+    };
   }
 
   const rawTaskIdArg = hotInput.taskId;
@@ -493,7 +493,7 @@ function evaluatePanelOpenPlan(hotInput = {}, coldOverride = null) {
   const forceRefresh = Boolean(rawTaskIdArg && typeof rawTaskIdArg === 'object' && rawTaskIdArg.forceRefresh);
   const prefetchEnabled = Boolean(policy.prefetchAgentState && hasAgent);
 
-  return Object.freeze({
+  return {
     admitted: true,
     kind,
     standaloneOverlay: false,
@@ -509,49 +509,49 @@ function evaluatePanelOpenPlan(hotInput = {}, coldOverride = null) {
     invalidateRenderedCache: scopeChanged,
     showLoadingPlaceholder: Boolean(scopeChanged && policy.showSyncPlaceholder),
     stopLoops,
-    navGuardSpec: Object.freeze({
+    navGuardSpec: {
       projId: projectId || null,
       agentKey: hotInput.agentKey || null,
       activePanel: isSideOverlayOnMainTab ? prevActivePanel : kind,
       rootTaskId: hotInput.projectCenterRootTaskId || null,
-    }),
-    navGuardCheckSpec: Object.freeze({
+    },
+    navGuardCheckSpec: {
       checkEpoch: true,
       checkPanelEpoch: isMainTab,
       checkProject: true,
       checkAgent: Boolean(policy.requiresAgent),
       checkPanel: !isSideOverlayOnMainTab,
-    }),
-    prefetchPlan: Object.freeze({
+    },
+    prefetchPlan: {
       enabled: prefetchEnabled,
       isBoard: Boolean(policy.isBoard),
       agentStateOpts: policy.agentStateOpts,
       boardProjectId: projectId || 'global',
       boardDoneLimit: pageCfg.boardDonePageLimit,
       forceRefresh,
-    }),
-  });
+    },
+  };
 }
 
 function evaluatePanelClosePlan(hotInput = {}, coldOverride = null) {
   const policyTable = coldOverride?.panelPolicyTable || UI_INSPECTOR_PANEL_POLICY_TABLE;
   const activePolicy = hotInput.activePanel ? policyTable[hotInput.activePanel] : null;
   if (activePolicy?.isMainTab && hotInput.sidePanelVisible) {
-    return Object.freeze({
+    return {
       mode: 'hide_side_overlay_only',
       stopTrace: true,
       stopAutoDispatch: false,
       stopBrowser: false,
       clearActivePanel: false,
-    });
+    };
   }
-  return Object.freeze({
+  return {
     mode: 'reset_to_session',
     stopTrace: true,
     stopAutoDispatch: true,
     stopBrowser: true,
     clearActivePanel: true,
-  });
+  };
 }
 
 /**
@@ -625,18 +625,18 @@ function evaluateTicketsLedgerPlan(hotInput = {}, coldOverride = null) {
     ? (Number(hotInput.ticketsTotal) + unlinkedTicketTasks.length)
     : (structuredTickets.length + unlinkedTicketTasks.length);
 
-  return Object.freeze({
+  return {
     pageLimit: cfg.defaultPageLimit,
     reqOffset: isLoadMore && prevSlice && prevSlice.scopeKey === ticketScopeKey ? (prevSlice.closedLoaded || 0) : 0,
     slice: baseSlice,
     ticketStatusFilter,
-    counts: Object.freeze({
+    counts: {
       all: structuredTickets.length,
       active: activeTicketCnt,
       done: doneTicketCnt,
       failed: failedTicketCnt,
       totalTicketCount,
-    }),
+    },
     structuredTickets,
     filteredStructuredTickets,
     unlinkedTicketTasks,
@@ -647,7 +647,7 @@ function evaluateTicketsLedgerPlan(hotInput = {}, coldOverride = null) {
       if (verdict === 'rejected') return verdictBadges.rejected;
       return { label: verdict || verdictBadges.fallback.label, style: verdictBadges.fallback.style };
     },
-  });
+  };
 }
 
 function resolveBugSeverityCode(bug, severityCfg = UI_BUG_SEVERITY_RANK_TABLE) {
@@ -671,7 +671,7 @@ function normalizeBugAutomationPayload(raw = {}, coldOverride = null) {
     bounds.cooldownMinMinutes,
     bounds.cooldownMaxMinutes,
   );
-  return Object.freeze({
+  return {
     autoAuditEnabled: Boolean(raw.autoAuditEnabled),
     autoAuditBugThreshold: parseClamped(
       raw.autoAuditBugThreshold,
@@ -687,7 +687,7 @@ function normalizeBugAutomationPayload(raw = {}, coldOverride = null) {
       bounds.dispatchThresholdMax,
     ),
     autoDispatchCooldownSecs: cooldownMin * 60,
-  });
+  };
 }
 
 function formatAutoDispatchCountdownText({
@@ -702,17 +702,17 @@ function formatAutoDispatchCountdownText({
   if (rem > 0) {
     const mm = String(Math.floor(rem / 60)).padStart(2, '0');
     const ss = String(rem % 60).padStart(2, '0');
-    return Object.freeze({
+    return {
       expired: false,
       remainingSecs: rem,
       text: `处理中 ${inProgress}/${effectiveTarget} · 冷却中 ${mm}:${ss}`,
-    });
+    };
   }
-  return Object.freeze({
+  return {
     expired: true,
     remainingSecs: 0,
     text: `处理中 ${inProgress}/${effectiveTarget} · 即将补齐`,
-  });
+  };
 }
 
 export function parseBugAutomationDetailToken(rawToken = '', fallbackProjectId = '') {
@@ -721,7 +721,7 @@ export function parseBugAutomationDetailToken(rawToken = '', fallbackProjectId =
   const sepIdx = clean.indexOf(':');
   const mode = (sepIdx > 0 ? clean.slice(0, sepIdx) : 'audit') === 'dispatch' ? 'dispatch' : 'audit';
   const projectId = sepIdx > 0 ? clean.slice(sepIdx + 1) : fallbackProjectId;
-  return Object.freeze({ mode, projectId, isAuditDetail: mode !== 'dispatch' });
+  return { mode, projectId, isAuditDetail: mode !== 'dispatch' };
 }
 
 /**
@@ -780,7 +780,7 @@ function evaluateBugsLedgerPlan(hotInput = {}, coldOverride = null) {
     const auditRunning = Boolean(latestAudit && isTaskActiveRun(latestAudit));
     const auditDone = Boolean(latestAudit && isTaskSucceeded(latestAudit));
     const auditSummary = String(latestAudit?.checkpoint?.summary || latestAudit?.resultSummary || '').trim();
-    return Object.freeze({
+    return {
       bug: b,
       isClosed: closed,
       isInProgress: inProgress,
@@ -790,7 +790,7 @@ function evaluateBugsLedgerPlan(hotInput = {}, coldOverride = null) {
       auditRunning,
       auditDone,
       auditSummary,
-    });
+    };
   });
 
   const nextBugSig = [
@@ -806,8 +806,8 @@ function evaluateBugsLedgerPlan(hotInput = {}, coldOverride = null) {
     ...ledgerBugs.map((b) => `${b.bugId}:${b.status}:${(b.linkedTicketIds || []).join(',')}:${b.reopenCount || 0}`),
   ].join('\u001e');
 
-  return Object.freeze({
-    counts: Object.freeze({
+  return {
+    counts: {
       total: allLedgerBugs.length,
       open: openCount,
       pending: pendingCount,
@@ -815,14 +815,14 @@ function evaluateBugsLedgerPlan(hotInput = {}, coldOverride = null) {
       bug: bugCount,
       feature: featCount,
       dispatchable: dispatchableBugs.length,
-    }),
+    },
     prunedSelectedBugIds,
     sortedLedgerBugs,
     dispatchableBugs,
     topSelectCount,
     items,
     nextBugSig,
-  });
+  };
 }
 
 /**
@@ -866,15 +866,15 @@ function evaluateProjectCenterCacheDecision(hotInput = {}) {
     ...(Number.isFinite(Number(hotInput.deliverablesLimit)) ? { deliverablesLimit: Number(hotInput.deliverablesLimit) } : {}),
   };
 
-  return Object.freeze({
+  return {
     projectId: pid,
     section: sec,
     cacheKey,
     isFirstPage,
     serveFromCache,
     commitCacheOnSuccess: isFirstPage,
-    queryOpts: Object.freeze(queryOpts),
-  });
+    queryOpts: queryOpts,
+  };
 }
 
 function mergeHistoricalGoalsPage(curCenter, nextCenter) {
@@ -930,7 +930,7 @@ function mergeDoneBoardTasksPage(curCenter, nextCenter) {
 
 function evaluateCallchainGraphPlan({ targetTaskId = '', poolMap = new Map() } = {}) {
   const cur = poolMap.get(targetTaskId);
-  if (!cur) return Object.freeze({ found: false });
+  if (!cur) return { found: false };
 
   const ancestors = [];
   const seenUp = new Set([cur.taskId]);
@@ -952,7 +952,7 @@ function evaluateCallchainGraphPlan({ targetTaskId = '', poolMap = new Map() } =
       childrenByParent.set(t.parentTaskId, arr);
     }
   }
-  return Object.freeze({
+  return {
     found: true,
     cur,
     allList,
@@ -961,7 +961,7 @@ function evaluateCallchainGraphPlan({ targetTaskId = '', poolMap = new Map() } =
     downDeps,
     childrenByParent,
     rootOriginAgent: (ancestors[0] || cur).creatorId || '',
-  });
+  };
 }
 
 export function formatPatrolScheduleLabel(sched) {
@@ -1011,13 +1011,13 @@ function evaluatePatrolPanelPlan({
       }
     }
   }
-  return Object.freeze({
+  return {
     projectId,
     isGlobalProj,
     defaultDeliverTarget,
-    tzChoices: Object.freeze(tzChoices),
-    deliverOptions: Object.freeze(deliverOptions),
-  });
+    tzChoices: tzChoices,
+    deliverOptions: deliverOptions,
+  };
 }
 
 
@@ -1037,15 +1037,15 @@ function evaluateBugBatchSelectionState({ checkboxEntries = [], prevSelectedIds 
   }
   const totalVisible = entries.length;
   const count = checkedIds.length;
-  return Object.freeze({
-    checkedIds: Object.freeze(checkedIds),
-    nextSelectedIds: Object.freeze(Array.from(nextSet)),
+  return {
+    checkedIds: checkedIds,
+    nextSelectedIds: Array.from(nextSet),
     countText: `已选 ${count} 项`,
     batchButtonDisabled: count === 0,
     batchButtonText: count > 0 ? `批量派发处理（${count} 项）` : '批量派发处理',
     selectAllChecked: totalVisible > 0 && count === totalVisible,
     selectAllIndeterminate: count > 0 && count < totalVisible,
-  });
+  };
 }
 
 function evaluateInboxPanelPlan({
@@ -1083,10 +1083,10 @@ function evaluateInboxPanelPlan({
     fromKey: m.data?.from || m.data?.fromAgentKey || '',
     rawBody: m.data?.body || m.data?.prompt || '',
   }));
-  return Object.freeze({
-    recipientAgents: Object.freeze(recipientAgents),
-    items: Object.freeze(items),
-  });
+  return {
+    recipientAgents: recipientAgents,
+    items: items,
+  };
 }
 
 function evaluateProjectScopeSelectionPlan({
@@ -1097,7 +1097,7 @@ function evaluateProjectScopeSelectionPlan({
   workspaces = [],
 } = {}) {
   const pid = String(targetProjId || '').trim();
-  if (!pid) return Object.freeze({ admitted: false });
+  if (!pid) return { admitted: false };
   const globals = Array.isArray(globalProjects) ? globalProjects : [];
   const allProjs = [
     ...globals,
@@ -1110,71 +1110,71 @@ function evaluateProjectScopeSelectionPlan({
     || targetProj?.agents?.[0]?.key
     || null;
   const targetTab = panelKind || 'overview';
-  return Object.freeze({
+  return {
     admitted: true,
     targetTab,
-    navPayload: Object.freeze({
+    navPayload: {
       projId: pid,
       scopeType,
       ...(explicitAgent ? { agentKey: explicitAgent } : {}),
       panelKind: targetTab,
       mobilePane: 'center',
-    }),
-  });
+    },
+  };
 }
 
-export const UiPanelOpenTransitionChip = Object.freeze({
+export const UiPanelOpenTransitionChip = {
   id: 'UiPanelOpenTransitionChip',
-  consumes: Object.freeze(['PanelOpenRequest', 'ActiveSelectionContext', 'RenderedScopeMetadata']),
-  produces: Object.freeze(['PanelOpenExecutionPlan', 'PanelClosePlan', 'TraceEntrySemantic']),
+  consumes: ['PanelOpenRequest', 'ActiveSelectionContext', 'RenderedScopeMetadata'],
+  produces: ['PanelOpenExecutionPlan', 'PanelClosePlan', 'TraceEntrySemantic'],
   effect: 'Pure',
-  tables: Object.freeze({
+  tables: {
     UI_INSPECTOR_PANEL_POLICY_TABLE,
     UI_TRACE_KIND_SEMANTIC_TABLE,
-  }),
+  },
   evaluate: evaluatePanelOpenPlan,
   evaluateClose: evaluatePanelClosePlan,
   evaluateTrace: evaluateTraceSemantic,
   parseDocRange: parseDocPathLineRange,
-});
+};
 
-export const UiTicketsLedgerChip = Object.freeze({
+export const UiTicketsLedgerChip = {
   id: 'UiTicketsLedgerChip',
-  consumes: Object.freeze(['AgentTicketsSlicePage', 'TicketFilterSelection', 'AllTasksSnapshot']),
-  produces: Object.freeze(['TicketsLedgerViewPlan']),
+  consumes: ['AgentTicketsSlicePage', 'TicketFilterSelection', 'AllTasksSnapshot'],
+  produces: ['TicketsLedgerViewPlan'],
   effect: 'Pure',
-  tables: Object.freeze({
+  tables: {
     UI_TICKET_LEDGER_CONFIG_TABLE,
     UI_TICKET_KIND_LABEL_TABLE,
     UI_REVIEW_VERDICT_BADGE_TABLE,
-  }),
+  },
   evaluate: evaluateTicketsLedgerPlan,
-});
+};
 
-export const UiBugsLedgerChip = Object.freeze({
+export const UiBugsLedgerChip = {
   id: 'UiBugsLedgerChip',
-  consumes: Object.freeze(['BugsLedgerSnapshot', 'AutoDispatchStatusMap', 'BugFilterSelection']),
-  produces: Object.freeze(['BugsLedgerViewPlan', 'NormalizedBugAutomationPayload']),
+  consumes: ['BugsLedgerSnapshot', 'AutoDispatchStatusMap', 'BugFilterSelection'],
+  produces: ['BugsLedgerViewPlan', 'NormalizedBugAutomationPayload'],
   effect: 'Pure',
-  tables: Object.freeze({
+  tables: {
     UI_BUG_SEVERITY_RANK_TABLE,
     UI_BUG_AUTOMATION_BOUNDS_TABLE,
     BUG_AUTOMATION_GUIDE_TABLE,
-  }),
+  },
   evaluate: evaluateBugsLedgerPlan,
   evaluateBatchSelection: evaluateBugBatchSelectionState,
   normalizeAutomation: normalizeBugAutomationPayload,
   formatCountdown: formatAutoDispatchCountdownText,
-});
+};
 
-export const UiProjectCenterDataChip = Object.freeze({
+export const UiProjectCenterDataChip = {
   id: 'UiProjectCenterDataChip',
-  consumes: Object.freeze(['ProjectCenterCacheState', 'PaginationCursor', 'WorkspaceTopology']),
-  produces: Object.freeze(['ProjectCenterFetchPlan', 'MergedProjectCenterPage', 'CallchainGraphPlan', 'PatrolPanelPlan']),
+  consumes: ['ProjectCenterCacheState', 'PaginationCursor', 'WorkspaceTopology'],
+  produces: ['ProjectCenterFetchPlan', 'MergedProjectCenterPage', 'CallchainGraphPlan', 'PatrolPanelPlan'],
   effect: 'Pure',
-  tables: Object.freeze({
+  tables: {
     UI_PROJECT_CENTER_PAGE_CONFIG_TABLE,
-  }),
+  },
   evaluate: evaluateProjectCenterCacheDecision,
   mergeHistoricalGoals: mergeHistoricalGoalsPage,
   mergeDoneBoardTasks: mergeDoneBoardTasksPage,
@@ -1182,26 +1182,12 @@ export const UiProjectCenterDataChip = Object.freeze({
   evaluatePatrol: evaluatePatrolPanelPlan,
   evaluateInbox: evaluateInboxPanelPlan,
   evaluateProjectScope: evaluateProjectScopeSelectionPlan,
-});
+};
 
-export const UI_INSPECTOR_PANEL_CHIP_CHAIN = Object.freeze([
+export const UI_INSPECTOR_PANEL_CHIP_CHAIN = [
   UiPanelOpenTransitionChip,
   UiTicketsLedgerChip,
   UiBugsLedgerChip,
   UiProjectCenterDataChip,
-]);
+];
 
-export function inspectInspectorPanelCircuit() {
-  return Object.freeze({
-    id: 'UiInspectorPanelCircuit',
-    effect: 'Pure',
-    panels: Object.keys(UI_INSPECTOR_PANEL_POLICY_TABLE),
-    chips: UI_INSPECTOR_PANEL_CHIP_CHAIN.map((chip) => Object.freeze({
-      id: chip.id,
-      effect: chip.effect,
-      consumes: chip.consumes,
-      produces: chip.produces,
-      tableNames: Object.keys(chip.tables),
-    })),
-  });
-}

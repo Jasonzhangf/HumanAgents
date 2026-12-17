@@ -6,7 +6,6 @@ use super::task_fsm_op::{
 };
 #[cfg(test)]
 use super::task_fsm_op::{evaluate_task_transition, TaskOp, TaskOpContext};
-use ha_types::table_select::select;
 #[cfg(test)]
 use ha_types::TicketStatus;
 use ha_types::{
@@ -424,7 +423,7 @@ pub fn resolve_boot_recovery_plan(
             pauses.task(snap) || paused_agents.contains(holder),
         )?;
         let unfinished = shared_main_with_unfinished_turn.contains(&snap.task_id);
-        let rule = select(BOOT_RESUME, |r| r.0(snap, holder, unfinished))?;
+        let rule = appsdk_table_engine::find_rule(BOOT_RESUME, |r| r.0(snap, holder, unfinished)).expect("unique table rule")?;
         Some(rule.1(snap, holder))
     }).collect();
     let resumed_ids: HashSet<&str> = resume_tasks.iter().map(|r| r.task_id.as_str()).collect();

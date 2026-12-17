@@ -90,7 +90,7 @@ function statusOf(entityOrStatus) {
 }
 
 // @table:ui object=Task kind=task_status_meta module=ui
-export const TASK_STATUS_META = Object.freeze({
+export const TASK_STATUS_META = {
   running: {
     dot: '<span class="pulse-dot"></span>',
     borderClass: 'active-run',
@@ -294,29 +294,29 @@ export const TASK_STATUS_META = Object.freeze({
     terminal: true,
     modelSwitchable: true,
   },
-});
+};
 
 // @table:ui object=CircuitBreaker kind=circuit_status_meta module=ui
-const CIRCUIT_STATUS_META = Object.freeze({
+const CIRCUIT_STATUS_META = {
   healthy:   { label: '健康',     color: '#4ade80', border: 'rgba(74,222,128,0.4)' },
   degraded:  { label: '降级',     color: '#fbbf24', border: 'rgba(251,191,36,0.4)' },
   open:      { label: '熔断',     color: '#f87171', border: 'rgba(248,113,113,0.45)' },
   half_open: { label: '半开探测', color: '#38bdf8', border: 'rgba(56,189,248,0.4)' },
   closed:    { label: '正常',     color: '#34d399', border: 'rgba(52,211,153,0.35)' },
   unknown:   { label: '待探测',   color: '',        border: '', muted: true },
-});
+};
 
 // @table:ui object=Bug kind=bug_status_meta module=ui
-export const BUG_STATUS_META = Object.freeze({
+export const BUG_STATUS_META = {
   open:        { pending: true,  closed: false, label: '待处理' },
   reopened:    { pending: true,  closed: false, label: '已重开' },
   in_progress: { pending: false, closed: false, label: '处理中' },
   resolved:    { pending: false, closed: true,  label: '已解决' },
   closed:      { pending: false, closed: true,  label: '已关闭' },
-});
+};
 
 // @table:ui object=Ticket kind=ticket_status_meta module=ui
-export const TICKET_STATUS_META = Object.freeze({
+export const TICKET_STATUS_META = {
   open:        { done: false, failed: false, cardCls: 'live', label: '待处理', badgeCls: 'track-waiting' },
   triaged:     { done: false, failed: false, cardCls: 'idle', label: '已分诊', badgeCls: 'track-muted' },
   in_progress: { done: false, failed: false, cardCls: 'live', label: '进行中', badgeCls: 'track-running' },
@@ -326,10 +326,10 @@ export const TICKET_STATUS_META = Object.freeze({
   resolved:    { done: true,  failed: false, cardCls: 'done', label: '已解决', badgeCls: 'track-done' },
   closed:      { done: true,  failed: false, cardCls: 'done', label: '已关闭', badgeCls: 'track-muted' },
   succeeded:   { done: true,  failed: false, cardCls: 'done', label: '已完成', badgeCls: 'track-done' },
-});
+};
 
 // @table:ui object=PlanStep kind=plan_step_status_meta module=ui
-const PLAN_STEP_STATUS_META = Object.freeze({
+const PLAN_STEP_STATUS_META = {
   pending:     { openOnTerminal: true,  inProgress: false, icon: '<span class="plan-icon pending" aria-label="待执行">○</span>', badge: '' },
   in_progress: { openOnTerminal: true,  inProgress: true,  icon: '<span class="plan-icon spinner" aria-label="执行中"><i></i><i></i><i></i><i></i></span>', badge: '' },
   edited:      { openOnTerminal: true,  inProgress: false, icon: '<span class="plan-icon pending" aria-label="待执行">○</span>', badge: '' },
@@ -337,15 +337,15 @@ const PLAN_STEP_STATUS_META = Object.freeze({
   skipped:     { openOnTerminal: false, inProgress: false, icon: '<span class="plan-icon removed" aria-label="任务已结束">–</span>', badge: '<span class="plan-tag removed">已结束</span>' },
   removed:     { openOnTerminal: false, inProgress: false, icon: '<span class="plan-icon removed" aria-label="已移除">×</span>', badge: '<span class="plan-tag removed">已移除</span>' },
   failed:      { openOnTerminal: false, inProgress: false, icon: '<span class="plan-icon failed" aria-label="失败">!</span>', badge: '' },
-});
+};
 
 // @table:ui object=Approval kind=approval_item_meta module=ui
-const APPROVAL_ITEM_META = Object.freeze({
+const APPROVAL_ITEM_META = {
   permission: { category: 'permission', label: '权限申请' },
   decision:   { category: 'decision',   label: '方案裁决' },
   feedback:   { category: 'task',       label: '任务确认' },
   task:       { category: 'task',       label: '任务确认' },
-});
+};
 
 export function classifyApprovalItemKind(item) {
   const key = String(item?.kind || '').trim().toLowerCase();
@@ -353,15 +353,15 @@ export function classifyApprovalItemKind(item) {
 }
 
 // @table:ui object=AgentRole kind=agent_role_meta module=ui
-const AGENT_ROLE_META = Object.freeze({
-  ceo:      Object.freeze({ shortLabel: 'CEO',  isUserFacing: true,  isUserFacingSession: true,  isSingleSession: true,  pinnedModel: false }),
-  explicit: Object.freeze({ shortLabel: '显式', isUserFacing: true,  isUserFacingSession: true,  isSingleSession: true,  pinnedModel: false }),
-  implicit: Object.freeze({ shortLabel: '隐式', isUserFacing: false, isUserFacingSession: false, isSingleSession: false, pinnedModel: false }),
-  auditor:  Object.freeze({ shortLabel: '审计', isUserFacing: false, isUserFacingSession: true,  isSingleSession: false, pinnedModel: true }),
-  memory:   Object.freeze({ shortLabel: '记忆', isUserFacing: false, isUserFacingSession: false, isSingleSession: false, pinnedModel: false }),
-  reviewer: Object.freeze({ shortLabel: '审查', isUserFacing: false, isUserFacingSession: false, isSingleSession: false, pinnedModel: false }),
-  patrol:   Object.freeze({ shortLabel: '巡检', isUserFacing: false, isUserFacingSession: false, isSingleSession: false, pinnedModel: false }),
-});
+const AGENT_ROLE_META = {
+  ceo:      { shortLabel: 'CEO',  isUserFacing: true,  isUserFacingSession: true,  isSingleSession: true,  pinnedModel: false },
+  explicit: { shortLabel: '显式', isUserFacing: true,  isUserFacingSession: true,  isSingleSession: true,  pinnedModel: false },
+  implicit: { shortLabel: '隐式', isUserFacing: false, isUserFacingSession: false, isSingleSession: false, pinnedModel: false },
+  auditor:  { shortLabel: '审计', isUserFacing: false, isUserFacingSession: true,  isSingleSession: false, pinnedModel: true },
+  memory:   { shortLabel: '记忆', isUserFacing: false, isUserFacingSession: false, isSingleSession: false, pinnedModel: false },
+  reviewer: { shortLabel: '审查', isUserFacing: false, isUserFacingSession: false, isSingleSession: false, pinnedModel: false },
+  patrol:   { shortLabel: '巡检', isUserFacing: false, isUserFacingSession: false, isSingleSession: false, pinnedModel: false },
+};
 
 function roleKeyOf(agentOrRole) {
   if (!agentOrRole) return '';
@@ -395,10 +395,10 @@ export function resolveAgentRoleShortLabel(agentOrRole) {
 }
 
 // @table:ui object=ClusterRole kind=cluster_role_meta module=ui
-const CLUSTER_ROLE_META = Object.freeze({
-  active_ceo:      Object.freeze({ isActiveCeo: true,  label: '全局主节点', shortLabel: '主节点' }),
-  local_president: Object.freeze({ isActiveCeo: false, label: '本地节点',   shortLabel: '本地节点' }),
-});
+const CLUSTER_ROLE_META = {
+  active_ceo:      { isActiveCeo: true,  label: '全局主节点', shortLabel: '主节点' },
+  local_president: { isActiveCeo: false, label: '本地节点',   shortLabel: '本地节点' },
+};
 
 export function resolveClusterRoleMeta(roleOrCluster) {
   const key = typeof roleOrCluster === 'string'
@@ -414,14 +414,14 @@ export function resolveClusterRoleLabel(roleOrCluster, { short = false, emptyOnU
 }
 
 // @table:ui object=RoleScope kind=role_visibility_meta module=ui
-const ROLE_VISIBILITY_META = Object.freeze({
+const ROLE_VISIBILITY_META = {
   ceo:      { canSeeForeignProjects: true,  canRouteCrossProject: true,  canQueryForeignProjectScope: true,  crossProjectCoordPolicy: 'unrestricted' },
   explicit: { canSeeForeignProjects: false, canRouteCrossProject: false, canQueryForeignProjectScope: false, crossProjectCoordPolicy: 'resource_conflict_or_explicit_user_request_only' },
   implicit: { canSeeForeignProjects: false, canRouteCrossProject: false, canQueryForeignProjectScope: false, crossProjectCoordPolicy: 'forbidden' },
   memory:   { canSeeForeignProjects: false, canRouteCrossProject: false, canQueryForeignProjectScope: false, crossProjectCoordPolicy: 'forbidden' },
   patrol:   { canSeeForeignProjects: false, canRouteCrossProject: false, canQueryForeignProjectScope: false, crossProjectCoordPolicy: 'forbidden' },
   auditor:  { canSeeForeignProjects: false, canRouteCrossProject: false, canQueryForeignProjectScope: false, crossProjectCoordPolicy: 'forbidden' },
-});
+};
 
 function lookupRoleVisibilityMeta(role) {
   const key = String(role || '').toLowerCase();
@@ -550,7 +550,7 @@ export function resolvePlanStepStatus(rawStatus, isTerminalTask, terminalSucceed
 }
 
 // @table:protocols object=DesignStatus module=ui_op_table
-export const DESIGN_STATUS_META = Object.freeze({
+export const DESIGN_STATUS_META = {
   running:          { running: true,  waitingHuman: false, active: true,  cls: 'is-running', dot: '<span class="pulse-dot"></span>',       label: 'Design 运行中',  btnText: '查看进度 →' },
   paused_for_human: { running: false, waitingHuman: true,  active: true,  cls: 'is-waiting', dot: '<span class="step-dot"></span>',        label: '等待人类介入',   btnText: '介入讨论 →' },
   ready:            { running: false, waitingHuman: true,  active: true,  cls: 'is-ready',   dot: '<span class="step-dot"></span>',        label: '已建群 · 待启动', btnText: '进入 Design →' },
@@ -561,15 +561,15 @@ export const DESIGN_STATUS_META = Object.freeze({
   rejected:         { running: false, waitingHuman: false, active: false, cls: 'is-failed',  dot: '<span class="step-dot fail"></span>',   label: '已驳回',         btnText: '查看详情 →' },
   cancelled:        { running: false, waitingHuman: false, active: false, cls: 'is-done',    dot: '<span class="step-dot"></span>',        label: '已取消',         btnText: '查看方案 →' },
   closed:           { running: false, waitingHuman: false, active: false, cls: 'is-done',    dot: '<span class="step-dot"></span>',        label: '已关闭',         btnText: '查看方案 →' },
-});
+};
 
 // @table:ui object=Memory kind=memory_status_meta module=ui
-export const MEMORY_STATUS_META = Object.freeze({
+export const MEMORY_STATUS_META = {
   pending:  { pending: true,  approved: false, rejected: false, label: '待审批', badgeCls: 'is-waiting' },
   revising: { pending: true,  approved: false, rejected: false, label: '修订中', badgeCls: 'is-waiting' },
   approved: { pending: false, approved: true,  rejected: false, label: '已通过', badgeCls: 'is-done' },
   rejected: { pending: false, approved: false, rejected: true,  label: '已驳回', badgeCls: 'is-failed' },
-});
+};
 
 const liveSchemaTables = {
   hydrated: false,
@@ -690,12 +690,12 @@ export function isBugInProgress(bugOrStatus) {
 }
 
 // @table:ui object=SystemPermission kind=permission_status_meta module=ui
-const SYSTEM_PERMISSION_STATUS_META = Object.freeze({
+const SYSTEM_PERMISSION_STATUS_META = {
   granted:     { granted: true,  label: '已授权' },
   unavailable: { granted: false, label: '未就绪' },
   denied:      { granted: false, label: '未授权' },
   missing:     { granted: false, label: '未授权' },
-});
+};
 
 export function resolveSystemPermissionMeta(itemOrStatus) {
   const st = statusOf(itemOrStatus);
@@ -707,11 +707,11 @@ export function isSystemPermissionGranted(itemOrStatus) {
 }
 
 // @table:ui object=RemoteDispatch kind=remote_dispatch_status_meta module=ui
-const REMOTE_DISPATCH_STATUS_META = Object.freeze({
+const REMOTE_DISPATCH_STATUS_META = {
   completed: { label: '已完成', pillCls: 'muted' },
   blocked:   { label: '受阻',   pillCls: 'warn'  },
   accepted:  { label: '执行中', pillCls: 'muted' },
-});
+};
 
 export function resolveRemoteDispatchMeta(itemOrStatus) {
   const st = statusOf(itemOrStatus);
@@ -719,12 +719,12 @@ export function resolveRemoteDispatchMeta(itemOrStatus) {
 }
 
 // @table:ui object=QrSession kind=qr_session_status_meta module=ui
-const QR_SESSION_STATUS_META = Object.freeze({
+const QR_SESSION_STATUS_META = {
   waiting_scan: { waitingScan: true,  polling: true,  scanned: false, failed: false },
   starting:     { waitingScan: false, polling: true,  scanned: false, failed: false },
   scanned:      { waitingScan: false, polling: false, scanned: true,  failed: false },
   error:        { waitingScan: false, polling: false, scanned: false, failed: true  },
-});
+};
 
 export function resolveQrSessionMeta(qrOrStatus) {
   const st = statusOf(qrOrStatus);
@@ -732,11 +732,11 @@ export function resolveQrSessionMeta(qrOrStatus) {
 }
 
 // @table:ui object=HealthReport kind=health_report_status_meta module=ui
-const HEALTH_REPORT_STATUS_META = Object.freeze({
+const HEALTH_REPORT_STATUS_META = {
   critical: { critical: true,  warning: false, borderStyle: 'border-color:rgba(248,113,113,0.55);', color: '#f87171' },
   warning:  { critical: false, warning: true,  borderStyle: 'border-color:rgba(251,191,36,0.5);',   color: '#fbbf24' },
   ok:       { critical: false, warning: false, borderStyle: '',                                      color: '#4ade80' },
-});
+};
 
 export function resolveHealthReportMeta(reportOrStatus) {
   const st = statusOf(reportOrStatus);
@@ -782,11 +782,11 @@ export function resolvePlanStepDisplayMeta(status) {
 }
 
 // @table:ui object=AgentRuntime kind=agent_runtime_status_meta module=ui
-const AGENT_RUNTIME_STATUS_META = Object.freeze({
+const AGENT_RUNTIME_STATUS_META = {
   busy:    { isBusy: true,  label: '忙碌' },
   idle:    { isBusy: false, label: '空闲' },
   offline: { isBusy: false, label: '离线' },
-});
+};
 
 export function isAgentRuntimeBusy(agentOrStatus) {
   const st = typeof agentOrStatus === 'string'
@@ -796,15 +796,15 @@ export function isAgentRuntimeBusy(agentOrStatus) {
 }
 
 // @table:ui object=TaskRuntimeExecution kind=task_runtime_execution_meta module=ui
-const TASK_RUNTIME_EXECUTION_META = Object.freeze({
-  busy:        Object.freeze({ isExecuting: true }),
-  running:     Object.freeze({ isExecuting: true }),
-  live:        Object.freeze({ isExecuting: true }),
-  idle:        Object.freeze({ isExecuting: false }),
-  released:    Object.freeze({ isExecuting: false }),
-  not_started: Object.freeze({ isExecuting: false }),
-  offline:     Object.freeze({ isExecuting: false }),
-});
+const TASK_RUNTIME_EXECUTION_META = {
+  busy:        { isExecuting: true },
+  running:     { isExecuting: true },
+  live:        { isExecuting: true },
+  idle:        { isExecuting: false },
+  released:    { isExecuting: false },
+  not_started: { isExecuting: false },
+  offline:     { isExecuting: false },
+};
 
 /**
  * Single authoritative predicate for whether a task currently holds an active executing runtime.
@@ -828,8 +828,8 @@ export function isTaskRuntimeBusy(taskOrStatus) {
 }
 
 // @table:ui object=JournalStreamState kind=journal_stream_state_meta module=ui
-const JOURNAL_STREAM_STATE_TABLE = Object.freeze({
-  executing: Object.freeze({
+const JOURNAL_STREAM_STATE_TABLE = {
+  executing: {
     key: 'executing',
     isStreaming: true,
     showPulse: true,
@@ -837,8 +837,8 @@ const JOURNAL_STREAM_STATE_TABLE = Object.freeze({
     sessionTitle: '执行过程（实时）',
     traceTitle: '执行过程（实时）',
     traceZoneLabel: 'Live 区 · 正在推理',
-  }),
-  queued: Object.freeze({
+  },
+  queued: {
     key: 'queued',
     isStreaming: false,
     showPulse: false,
@@ -846,8 +846,8 @@ const JOURNAL_STREAM_STATE_TABLE = Object.freeze({
     sessionTitle: '执行过程（排队待执行）',
     traceTitle: '执行过程（排队待执行）',
     traceZoneLabel: '排队区 · 等待执行槽位',
-  }),
-  released: Object.freeze({
+  },
+  released: {
     key: 'released',
     isStreaming: false,
     showPulse: false,
@@ -855,8 +855,8 @@ const JOURNAL_STREAM_STATE_TABLE = Object.freeze({
     sessionTitle: '执行过程（已停止 · 运行时已释放）',
     traceTitle: '执行过程（已停止 · 运行时已释放）',
     traceZoneLabel: '空闲区 · 运行时已释放（任务未完成）',
-  }),
-  closed: Object.freeze({
+  },
+  closed: {
     key: 'closed',
     isStreaming: false,
     showPulse: false,
@@ -864,8 +864,8 @@ const JOURNAL_STREAM_STATE_TABLE = Object.freeze({
     sessionTitle: '执行过程（已收拢回流）',
     traceTitle: '执行过程（已收拢）',
     traceZoneLabel: 'Stable 区 · 已收拢',
-  }),
-});
+  },
+};
 
 export function resolveJournalStreamState(task) {
   if (isTaskRuntimeBusy(task)) {
@@ -881,28 +881,28 @@ export function resolveJournalStreamState(task) {
 }
 
 // @table:ui object=TaskTimelineBanner kind=task_timeline_banner_meta module=ui
-const TASK_TIMELINE_BANNER_TABLE = Object.freeze({
-  executing: Object.freeze({
+const TASK_TIMELINE_BANNER_TABLE = {
+  executing: {
     key: 'executing',
     dotHtml: '<span class="pulse-dot"></span>',
     label: '执行中',
-  }),
-  waiting_human: Object.freeze({
+  },
+  waiting_human: {
     key: 'waiting_human',
     dotHtml: '<span class="step-dot fail"></span>',
     label: '待审批',
-  }),
-  queued: Object.freeze({
+  },
+  queued: {
     key: 'queued',
     dotHtml: '<span class="step-dot"></span>',
     label: '排队待执行',
-  }),
-  released: Object.freeze({
+  },
+  released: {
     key: 'released',
     dotHtml: '<span class="step-dot"></span>',
     label: '运行时已释放（任务待续）',
-  }),
-});
+  },
+};
 
 export function resolveTaskTimelineBannerMeta(task, requiresHuman = false) {
   if (isTaskRuntimeBusy(task)) {
@@ -923,7 +923,7 @@ export function resolveTaskTimelineBannerMeta(task, requiresHuman = false) {
 }
 
 // @table:ui object=AgentRuntimeLabel kind=agent_runtime_label_table module=ui
-const AGENT_RUNTIME_LABEL_TABLE = Object.freeze([
+const AGENT_RUNTIME_LABEL_TABLE = [
   {
     id: 'busy_waiting_single',
     isBusy: true,
@@ -972,7 +972,7 @@ const AGENT_RUNTIME_LABEL_TABLE = Object.freeze([
     shortLabel: () => '空闲',
     headerLabel: () => '空闲 (IDLE)',
   },
-]);
+];
 
 export function resolveAgentRuntimeLabels(isBusy, waitingCount, reasoningCount, isSingleSession) {
   const hasWaiting = Number(waitingCount || 0) > 0;
@@ -988,13 +988,13 @@ export function resolveAgentRuntimeLabels(isBusy, waitingCount, reasoningCount, 
 }
 
 // @table:ui object=BoardLane kind=board_lane_bucket module=ui
-const BOARD_LANE_BUCKET_TABLE = Object.freeze({
+const BOARD_LANE_BUCKET_TABLE = {
   running:          { inProgress: true,  pending: false, waitCheck: null },
   ready_for_review: { inProgress: false, pending: true,  waitCheck: null },
   waiting:          { inProgress: false, pending: false, waitCheck: 'waiting' },
   completed:        { inProgress: false, pending: false, waitCheck: null },
   archived:         { inProgress: false, pending: false, waitCheck: null },
-});
+};
 
 export function resolveBoardLane(task) {
   const lane = String(task?.boardLane || '');
@@ -1018,13 +1018,13 @@ export function isBoardLanePending(task) {
 }
 
 // @table:ui object=SessionTimeline kind=item_order_meta module=ui
-const TIMELINE_ITEM_ORDER_TABLE = Object.freeze({
-  user:        Object.freeze({ tieRank: 0 }),
-  task_stable: Object.freeze({ tieRank: 1 }),
-  system:      Object.freeze({ tieRank: 2 }),
-  assistant:   Object.freeze({ tieRank: 3 }),
-  task_live:   Object.freeze({ tieRank: 4 }),
-});
+const TIMELINE_ITEM_ORDER_TABLE = {
+  user:        { tieRank: 0 },
+  task_stable: { tieRank: 1 },
+  system:      { tieRank: 2 },
+  assistant:   { tieRank: 3 },
+  task_live:   { tieRank: 4 },
+};
 
 function resolveTimelineTieRank(item) {
   if (!item) return 3;
@@ -1083,15 +1083,15 @@ export function filterTimelineMessages(messages, focusedTask, { isInternal, isBl
 }
 
 // @table:ui object=BugDispatchGate kind=auto_dispatch_phase_meta module=ui
-export const AUTO_DISPATCH_PHASE_META = Object.freeze({
-  cooldown:           Object.freeze({ bg: 'rgba(14,165,233,0.14)',  border: 'rgba(14,165,233,0.4)',  fg: '#67e8f9' }),
-  awaiting_triage:    Object.freeze({ bg: 'rgba(139,92,246,0.15)',  border: 'rgba(139,92,246,0.42)', fg: '#c4b5fd' }),
-  ready:              Object.freeze({ bg: 'rgba(34,197,94,0.14)',   border: 'rgba(34,197,94,0.4)',   fg: '#86efac' }),
-  full:               Object.freeze({ bg: 'rgba(16,185,129,0.12)',  border: 'rgba(16,185,129,0.35)', fg: '#6ee7b7' }),
-  degraded_throttled: Object.freeze({ bg: 'rgba(245,158,11,0.15)',  border: 'rgba(245,158,11,0.45)', fg: '#fcd34d' }),
-  outage_paused:      Object.freeze({ bg: 'rgba(239,68,68,0.15)',   border: 'rgba(239,68,68,0.45)',  fg: '#fca5a5' }),
-  no_candidates:      Object.freeze({ bg: 'rgba(148,163,184,0.12)', border: 'rgba(148,163,184,0.3)', fg: '#cbd5e1' }),
-});
+export const AUTO_DISPATCH_PHASE_META = {
+  cooldown:           { bg: 'rgba(14,165,233,0.14)',  border: 'rgba(14,165,233,0.4)',  fg: '#67e8f9' },
+  awaiting_triage:    { bg: 'rgba(139,92,246,0.15)',  border: 'rgba(139,92,246,0.42)', fg: '#c4b5fd' },
+  ready:              { bg: 'rgba(34,197,94,0.14)',   border: 'rgba(34,197,94,0.4)',   fg: '#86efac' },
+  full:               { bg: 'rgba(16,185,129,0.12)',  border: 'rgba(16,185,129,0.35)', fg: '#6ee7b7' },
+  degraded_throttled: { bg: 'rgba(245,158,11,0.15)',  border: 'rgba(245,158,11,0.45)', fg: '#fcd34d' },
+  outage_paused:      { bg: 'rgba(239,68,68,0.15)',   border: 'rgba(239,68,68,0.45)',  fg: '#fca5a5' },
+  no_candidates:      { bg: 'rgba(148,163,184,0.12)', border: 'rgba(148,163,184,0.3)', fg: '#cbd5e1' },
+};
 
 export function resolveAutoDispatchPhaseMeta(phase) {
   const key = String(phase || '').trim().toLowerCase();
@@ -1101,12 +1101,12 @@ export function resolveAutoDispatchPhaseMeta(phase) {
   return AUTO_DISPATCH_PHASE_META.no_candidates;
 }
 
-export const REVIEW_ADVICE_META = Object.freeze({
+export const REVIEW_ADVICE_META = {
   running: { cls: 'is-running', listCls: 'is-running', listTag: '审计中', badge: '<span class="mem-review-dot"></span>独立 Reviewer 并发审计中...' },
   reject: { cls: 'is-reject', listCls: 'is-reject', listTag: '建议拒绝', badge: '独立审计建议：直接拒绝（无价值 / 流水账）' },
   revise: { cls: 'is-running', listCls: 'is-running', listTag: '建议重整', badge: '独立审计建议：打回记忆 Agent 重整' },
   approve: { cls: 'is-approve', listCls: 'is-approve', listTag: '建议通过', badge: '独立审计建议：通过（待人工确认入库）' },
-});
+};
 
 export function fmtBytesGB(bytes) {
   const n = Number(bytes || 0);
@@ -1128,14 +1128,14 @@ export function renderGaugeBar(pct, warnAt = 75, critAt = 90) {
   </div>`;
 }
 
-export const TICKET_KIND_FORM_META = Object.freeze({
-  simple:     Object.freeze({ kind: 'simple',     label: '简单任务（免挂单）',       requireBugIds: false }),
-  fast:       Object.freeze({ kind: 'fast',       label: '快速执行（免挂单）',       requireBugIds: false }),
-  search:     Object.freeze({ kind: 'search',     label: '只读调研（免挂单）',       requireBugIds: false }),
-  discussion: Object.freeze({ kind: 'discussion', label: '方案讨论（免挂单）',       requireBugIds: false }),
-  bug:        Object.freeze({ kind: 'bug',        label: 'Bug 修复（必挂 Bug 单号）', requireBugIds: true }),
-  feature:    Object.freeze({ kind: 'feature',    label: '功能需求（必挂 Feat 单号）', requireBugIds: true }),
-});
+export const TICKET_KIND_FORM_META = {
+  simple:     { kind: 'simple',     label: '简单任务（免挂单）',       requireBugIds: false },
+  fast:       { kind: 'fast',       label: '快速执行（免挂单）',       requireBugIds: false },
+  search:     { kind: 'search',     label: '只读调研（免挂单）',       requireBugIds: false },
+  discussion: { kind: 'discussion', label: '方案讨论（免挂单）',       requireBugIds: false },
+  bug:        { kind: 'bug',        label: 'Bug 修复（必挂 Bug 单号）', requireBugIds: true },
+  feature:    { kind: 'feature',    label: '功能需求（必挂 Feat 单号）', requireBugIds: true },
+};
 
 export function resolveTicketKindFormMeta(kind) {
   const norm = String(kind || 'simple').trim().toLowerCase();
@@ -1146,23 +1146,23 @@ export function resolveTicketKindFormMeta(kind) {
 }
 
 // @table:ui object=LiveStreamBubble kind=bubble_role_meta module=ui
-export const LIVE_STREAM_BUBBLE_ROLE_TABLE = Object.freeze({
-  assistant_ask: Object.freeze({
+export const LIVE_STREAM_BUBBLE_ROLE_TABLE = {
+  assistant_ask: {
     bubbleCls: 'live-stream-bubble is-assistant',
     tagCls: 'live-stream-bubble-tag is-assistant',
     defaultLabel: '模型发起确认 / 选项提问',
-  }),
-  human_input: Object.freeze({
+  },
+  human_input: {
     bubbleCls: 'live-stream-steer is-human',
     tagCls: 'live-stream-steer-tag is-human',
     defaultLabel: '用户输入 / 补充',
-  }),
-  internal_wakeup: Object.freeze({
+  },
+  internal_wakeup: {
     bubbleCls: 'live-stream-bubble is-internal',
     tagCls: 'live-stream-steer-tag is-internal',
     defaultLabel: '系统 / Agent 唤醒',
-  }),
-});
+  },
+};
 
 export function resolveLiveStreamBubbleMeta(entryKind, inputMeta = null) {
   if (entryKind === 'task.waiting') {
@@ -1175,22 +1175,22 @@ export function resolveLiveStreamBubbleMeta(entryKind, inputMeta = null) {
 }
 
 // @table:ui object=SessionHistoryWindow kind=history_window_policy module=ui
-export const SESSION_HISTORY_WINDOW_POLICY = Object.freeze({
+export const SESSION_HISTORY_WINDOW_POLICY = {
   initialTailLimit: 12,
   chunkSize: 15,
   autoPrependBatches: 2,
   autoPrependDelayMs: 60,
   scrollTopTriggerPx: 140,
   maxCachedMessages: 240,
-});
+};
 
 // @table:ui object=MemoryScope kind=memory_scope_approve_label_meta module=ui
-export const MEMORY_SCOPE_APPROVE_LABEL_META = Object.freeze({
-  erp_skill:       Object.freeze({ approveLabel: '批准并更新 Skill 文档', showTargetFile: true }),
-  global_memory:   Object.freeze({ approveLabel: '批准入库',              showTargetFile: false }),
-  user_preference: Object.freeze({ approveLabel: '批准入库',              showTargetFile: false }),
-  project_memory:  Object.freeze({ approveLabel: '批准入库',              showTargetFile: false }),
-});
+export const MEMORY_SCOPE_APPROVE_LABEL_META = {
+  erp_skill:       { approveLabel: '批准并更新 Skill 文档', showTargetFile: true },
+  global_memory:   { approveLabel: '批准入库',              showTargetFile: false },
+  user_preference: { approveLabel: '批准入库',              showTargetFile: false },
+  project_memory:  { approveLabel: '批准入库',              showTargetFile: false },
+};
 
 export function resolveMemoryScopeApproveMeta(scope) {
   const key = String(scope || '').trim().toLowerCase();
@@ -1201,11 +1201,11 @@ export function resolveMemoryScopeApproveMeta(scope) {
 }
 
 // @table:ui object=SessionMessage kind=session_message_action_meta module=ui
-const SESSION_MESSAGE_ACTION_META = Object.freeze({
-  user:      Object.freeze({ canRerun: true }),
-  assistant: Object.freeze({ canRerun: false }),
-  system:    Object.freeze({ canRerun: false }),
-});
+const SESSION_MESSAGE_ACTION_META = {
+  user:      { canRerun: true },
+  assistant: { canRerun: false },
+  system:    { canRerun: false },
+};
 
 export function canRerunSessionMessage(planOrRole) {
   const role = typeof planOrRole === 'string'

@@ -1175,11 +1175,6 @@ impl KernelRuntime {
             .tail_entries;
         out
     }
-
-    pub fn latest_chat_rollback_seq(&self, agent_key: Option<&str>) -> u64 {
-        self.load_folded_chat_snapshot(agent_key).latest_rollback_seq
-    }
-
     pub fn latest_session_boundary_ts(&self, agent_key: Option<&str>) -> Option<String> {
         self.load_folded_chat_snapshot(agent_key)
             .session_boundary_ts

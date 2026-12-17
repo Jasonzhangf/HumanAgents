@@ -133,11 +133,11 @@ function renderExecutionCardHtml(member, opts = {}) {
  * @table:ui object=MembersGroupTab kind=members_group_tabs module=members_view
  * Unified group tabs separating Management and Execution card grids cleanly across screen sizes.
  */
-export const MEMBERS_GROUP_TAB_TABLE = Object.freeze([
-  Object.freeze({ id: 'all',        label: '全部成员' }),
-  Object.freeze({ id: 'management', label: '项目管理' }),
-  Object.freeze({ id: 'execution',  label: '执行成员' }),
-]);
+export const MEMBERS_GROUP_TAB_TABLE = [
+  { id: 'all',        label: '全部成员' },
+  { id: 'management', label: '项目管理' },
+  { id: 'execution',  label: '执行成员' },
+];
 
 /**
  * Pure HTML builder for Project Center Members view (used by browser mount and blackbox tests).

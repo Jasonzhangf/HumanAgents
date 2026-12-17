@@ -92,7 +92,7 @@ impl fmt::Display for WasmChipError {
 
 impl std::error::Error for WasmChipError {}
 
-pub fn sealed_chips_root() -> Result<PathBuf, WasmChipError> {
+pub(crate) fn sealed_chips_root() -> Result<PathBuf, WasmChipError> {
     if let Some(dir) = std::env::var_os("APPSDK_SEALED_CHIPS_DIR") {
         let path = PathBuf::from(dir);
         if path.is_dir() {
@@ -435,7 +435,7 @@ impl SealedChipHost {
         Ok(loaded)
     }
 
-    pub fn eval_bytes(&self, table_bytes: &[u8], input_bytes: &[u8]) -> Result<Vec<u8>, WasmChipError> {
+    pub(crate) fn eval_bytes(&self, table_bytes: &[u8], input_bytes: &[u8]) -> Result<Vec<u8>, WasmChipError> {
         let module = self.module()?;
         if table_bytes.is_empty() {
             return module.eval_ad_hoc(table_bytes, input_bytes, None, None);

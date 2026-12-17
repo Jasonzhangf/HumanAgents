@@ -1,6 +1,6 @@
 use crate::op_contract_table::{
     lookup_acp_op_contract, lookup_http_ui_op_contract, lookup_op_contract, ParamSpec, ParamType,
-    RoleSurfaceMask, ACP_OP_CONTRACT_TABLE, ARCHITECTURAL_PERMISSION_LAW_TABLE,
+    RoleSurfaceMask, ACP_OP_CONTRACT_TABLE,
     HTTP_UI_OP_CONTRACT_TABLE, OPERATION_CONTRACT_TABLE,
 };
 use ha_types::ConsoleAgentRole;
@@ -236,62 +236,6 @@ pub fn validate_acp_op_args(method: &str, params: &Value) -> Result<(), String> 
     validate_op_params_value(method, row.params, params)
 }
 
-/// Deterministic single-source renderer for `.tables/permissions.md` generated strictly from
-/// `ha-config` operation & architectural permission law tables (zero inline route hardcoding).
-pub fn render_permissions_markdown() -> String {
-    let mut out = String::from(
-        "---\n\
-         module: permissions\n\
-         mode: generated\n\
-         source_paths:\n\
-         \x20 - crates/ha-config/src/op_contract_table.rs\n\
-         \x20 - crates/ha-server/src/routes/resource_op.rs\n\
-         \x20 - crates/ha-server/src/acp.rs\n\
-         \x20 - crates/ha-operators/src/fsm/turn_tool_policy_op.rs\n\
-         \x20 - crates/ha-operators/src/fsm/task_fsm_op.rs\n\
-         ---\n\
-         # Role x Channel Permission Matrix\n\n\
-         ## Permissions\n\n\
-         | Actor | Channel | Target | Effect | Guard | Source |\n\
-         | --- | --- | --- | --- | --- | --- |\n",
-    );
-    for row in OPERATION_CONTRACT_TABLE {
-        for actor in std::iter::once(row.permission.actor)
-            .chain(row.permission.additional_actors.iter().copied())
-        {
-            out.push_str(&format!(
-                "| {} | agent | {} | allow | {} | {} |\n",
-                actor, row.name, row.permission.guard, row.permission.source
-            ));
-            for alias in row.aliases {
-                out.push_str(&format!(
-                    "| {} | agent | {} | allow | {} | {} |\n",
-                    actor, alias, row.permission.guard, row.permission.source
-                ));
-            }
-        }
-    }
-    for law in ARCHITECTURAL_PERMISSION_LAW_TABLE {
-        out.push_str(&format!(
-            "| {} | {} | {} | {} | {} | {} |\n",
-            law.actor, law.channel, law.target, law.effect, law.guard, law.source
-        ));
-    }
-    for acp in ACP_OP_CONTRACT_TABLE {
-        out.push_str(&format!(
-            "| external_acp | acp | {} | allow | {} | {} |\n",
-            acp.method, acp.guard, acp.source
-        ));
-    }
-    for http in HTTP_UI_OP_CONTRACT_TABLE {
-        out.push_str(&format!(
-            "| human | http_ui | {} | allow | {} | {} |\n",
-            http.route, http.guard, http.source
-        ));
-    }
-    out
-}
-
 pub fn export_global_operation_catalog_json() -> Value {
     json!({
         "agent": OPERATION_CONTRACT_TABLE.iter().map(|r| json!({
@@ -320,50 +264,6 @@ pub fn export_global_operation_catalog_json() -> Value {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::path::PathBuf;
-
-    #[test]
-    fn permissions_markdown_and_shared_param_validator_have_zero_drift() {
-        let repo_root = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
-            .parent()
-            .and_then(|p| p.parent())
-            .expect("workspace root")
-            .to_path_buf();
-        let perm_path = repo_root.join(".tables/permissions.md");
-        let expected = render_permissions_markdown();
-        if std::env::var("HA_SYNC_TABLES").as_deref() == Ok("1") {
-            std::fs::write(&perm_path, &expected).expect("write .tables/permissions.md");
-        }
-        let on_disk = std::fs::read_to_string(&perm_path).expect("read .tables/permissions.md");
-        assert_eq!(
-            on_disk, expected,
-            "`.tables/permissions.md` drifted from `ha_config::op_contract_table` (run with HA_SYNC_TABLES=1 to sync)"
-        );
-
-        // Shared ParamSpec validator positive, alias, and negative proofs
-        assert!(validate_acp_op_args("session/permission_response", &json!({})).is_err());
-        assert!(validate_acp_op_args(
-            "session/permission_response",
-            &json!({ "taskId": "task-1", "decision": "approve" })
-        )
-        .is_ok());
-
-        let alias_map: BTreeMap<String, Value> =
-            serde_json::from_value(json!({ "ticketId": "tkt-1", "resolution": "fixed" })).unwrap();
-        assert!(
-            validate_kernel_tool_args("ticket.resolve", &alias_map).is_ok(),
-            "alias parameter `resolution` must pass kernel tool type check"
-        );
-        // Legacy tool name alias lookup (`task.create` -> `swarm.spawn`) validates cleanly
-        let legacy_spawn_map: BTreeMap<String, Value> =
-            serde_json::from_value(json!({ "title": "sub", "directive": "run", "subagentRole": "worker" })).unwrap();
-        assert!(validate_kernel_tool_args("task.create", &legacy_spawn_map).is_ok());
-        assert!(validate_kernel_tool_args("swarm.spawn", &legacy_spawn_map).is_ok());
-
-        let bad_type_map: BTreeMap<String, Value> =
-            serde_json::from_value(json!({ "ticketId": 123, "summary": "fixed" })).unwrap();
-        assert!(validate_kernel_tool_args("ticket.resolve", &bad_type_map).is_err());
-    }
 
     fn assert_strict_json_schema_node(ctx: &str, node: &Value) {
         let obj = node

@@ -19,11 +19,11 @@ import {
   validateImageDataUrl,
 } from '../../operators/composer-submit-chips.js';
 
-const SESSION_SLASH_COMMANDS = Object.freeze([
-  Object.freeze({ cmd: '/compact', desc: '手动压缩当前会话记忆与上下文（可附聚焦说明）', acceptsArgs: true }),
-  Object.freeze({ cmd: '/clear', desc: '清空当前会话聊天记录与活跃上下文', acceptsArgs: false }),
-  Object.freeze({ cmd: '/new', desc: '开启全新会话（归档旧主会话上下文，可附新标题）', acceptsArgs: true }),
-]);
+const SESSION_SLASH_COMMANDS = [
+  { cmd: '/compact', desc: '手动压缩当前会话记忆与上下文（可附聚焦说明）', acceptsArgs: true },
+  { cmd: '/clear', desc: '清空当前会话聊天记录与活跃上下文', acceptsArgs: false },
+  { cmd: '/new', desc: '开启全新会话（归档旧主会话上下文，可附新标题）', acceptsArgs: true },
+];
 
 export function createComposerEvents(ctx) {
   const { els, renderChat } = ctx;

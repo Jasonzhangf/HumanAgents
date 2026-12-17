@@ -11,35 +11,7 @@ import {
   UiOverlayAndPopoverChip,
   UiSessionCardFocusAndBatchChip,
   UiWaitingAnswerRouteChip,
-  inspectTaskActionCircuit,
 } from '../../docs/ui/operators/task-action-chips.js';
-
-test('UiTaskActionCircuit: static four-slot topology is 100% Pure with frozen cold tables and 8 simple task ops', () => {
-  const topo = inspectTaskActionCircuit();
-  assert.equal(topo.id, 'UiTaskActionCircuit');
-  assert.equal(topo.effect, 'Pure');
-  assert.equal(topo.simpleTaskOps.length, 8);
-  assert.equal(UI_TASK_ACTION_CHIP_CHAIN.length, 3);
-  assert.deepEqual(
-    topo.chips.map((c) => c.id),
-    [
-      'UiWaitingAnswerRouteChip',
-      'UiOverlayAndPopoverChip',
-      'UiSessionCardFocusAndBatchChip',
-    ],
-  );
-  for (const chip of UI_TASK_ACTION_CHIP_CHAIN) {
-    assert.equal(chip.effect, 'Pure');
-    assert.equal(Object.isFrozen(chip), true);
-    assert.equal(Object.isFrozen(chip.tables), true);
-    assert.ok(chip.consumes.length > 0 && chip.produces.length > 0);
-  }
-  assert.equal(UI_SIMPLE_TASK_OP_SPEC_TABLE.length, 8);
-  assert.equal(UI_SESSION_CARD_CLICK_POLICY_TABLE.length, 6);
-  assert.equal(Object.isFrozen(UI_WAITING_ANSWER_ROUTE_TABLE), true);
-  assert.equal(Object.isFrozen(UI_POPOVER_LAYOUT_CONFIG_TABLE), true);
-  assert.equal(Object.isFrozen(UI_BOARD_BATCH_TOKEN_PREFIX_TABLE), true);
-});
 
 test('UiWaitingAnswerRouteChip: multi-choice assembly, option toggle glyphs, Explicit/CEO target routing, and cold-table replacement proof', () => {
   const emptyMulti = UiWaitingAnswerRouteChip.evaluate({

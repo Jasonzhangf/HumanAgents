@@ -1,8 +1,7 @@
 //! Shared pure operators for CLI-backed execution backends (`agy`, `pi`).
-//! All discrete rule tables are evaluated via `ha_types::table_select` (`appsdk_table_engine`).
+//! All discrete rule tables are evaluated via `appsdk_table_engine` (`appsdk_table_engine`).
 
 use crate::retry_op::RetryError;
-use ha_types::table_select::{ordered, select};
 use ha_types::ConsoleAgentRole;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -47,12 +46,12 @@ pub fn should_use_agent_cli_session_scope(
 ) -> bool {
     let is_user_facing = matches!(role, ConsoleAgentRole::Ceo | ConsoleAgentRole::Explicit);
     let m = |opt: Option<bool>, actual: bool| opt.is_none_or(|v| v == actual);
-    ordered(CLI_SESSION_SCOPE_TABLE, |r| {
+    appsdk_table_engine::decide(&(CLI_SESSION_SCOPE_TABLE).iter().collect::<Vec<_>>(), appsdk_table_engine::Mode::Ordered, |__r| { let r = *__r; {
         m(r.is_design_agent, is_design_agent)
             && m(r.has_parent_task, has_parent_task)
             && m(r.has_subagent_role, has_subagent_role)
             && m(r.is_user_facing_role, is_user_facing)
-    })
+    } }, |__r| Ok(*__r)).ok().and_then(|__v| __v.into_iter().next())
     .expect("CLI session scope includes a catch-all row")
     .use_agent_scope
 }
@@ -128,10 +127,10 @@ pub fn classify_cli_error_message(
             msg.contains(row.pattern)
         }
     };
-    let has_marker = ordered(backend_markers, matches_row).is_some()
-        || ordered(SHARED_CLI_NON_RETRYABLE_ERROR_MARKER_TABLE, matches_row).is_some();
+    let has_marker = appsdk_table_engine::decide(&(backend_markers).iter().collect::<Vec<_>>(), appsdk_table_engine::Mode::Ordered, |__r| (matches_row)(*__r), |__r| Ok(*__r)).ok().and_then(|__v| __v.into_iter().next()).is_some()
+        || appsdk_table_engine::decide(&(SHARED_CLI_NON_RETRYABLE_ERROR_MARKER_TABLE).iter().collect::<Vec<_>>(), appsdk_table_engine::Mode::Ordered, |__r| (matches_row)(*__r), |__r| Ok(*__r)).ok().and_then(|__v| __v.into_iter().next()).is_some();
     let &(_, _, use_non_retryable, retryable) =
-        select(DISPOSITION_TABLE, |r| r.0 == aborted && r.1 == has_marker)
+        appsdk_table_engine::find_rule(DISPOSITION_TABLE, |r| r.0 == aborted && r.1 == has_marker).expect("unique table rule")
             .expect("one CLI error disposition per abort and marker state");
     let code = if aborted {
         "task.aborted"

@@ -2660,7 +2660,7 @@
             .unwrap()
             .snapshot;
         snap.provider_id = Some("codex-oauth".into());
-        let ep_err = rt.resolve_live_endpoint_with_meta_for_task(&snap).await.map(|(ep, _, _)| ep);
+        let ep_err = crate::subjects::s10_provider_routing::resolve_live_task_endpoint_via_chip(&rt, &snap).await.map(|(ep, _, _)| ep);
         assert!(
             ep_err.is_err(),
             "explicitly selected unauthenticated codex-oauth must NOT silently fall back to rcc-responses"
@@ -2685,7 +2685,7 @@
         );
         let rt = KernelRuntime::new(cfg, true);
 
-        let intake_err = rt.resolve_live_intake_endpoint_with_meta("global:ceo").await;
+        let intake_err = crate::subjects::s10_provider_routing::resolve_live_intake_endpoint_via_chip(&rt, "global:ceo").await;
         assert!(
             intake_err.is_err(),
             "unconfigured global provider must return explicit error on intake"
@@ -2703,7 +2703,7 @@
             )
             .unwrap()
             .snapshot;
-        let task_err = rt.resolve_live_endpoint_with_meta_for_task(&snap).await.map(|(ep, _, _)| ep);
+        let task_err = crate::subjects::s10_provider_routing::resolve_live_task_endpoint_via_chip(&rt, &snap).await.map(|(ep, _, _)| ep);
         assert!(
             task_err.is_err(),
             "unconfigured global provider must return explicit error on task turn"

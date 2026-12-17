@@ -3,14 +3,14 @@
  * Single source of truth consumed by provider-tab, pool-list, oauth-panel, and role-defaults.
  */
 
-const EFFORT_LEVEL_TABLE = Object.freeze([
-  Object.freeze({ value: 'off', label: 'off', codexLabel: 'off（关闭）' }),
-  Object.freeze({ value: 'low', label: 'low', codexLabel: 'low' }),
-  Object.freeze({ value: 'medium', label: 'medium', codexLabel: 'medium' }),
-  Object.freeze({ value: 'high', label: 'high', codexLabel: 'high' }),
-  Object.freeze({ value: 'xhigh', label: 'xhigh', codexLabel: 'xhigh' }),
-  Object.freeze({ value: 'max', label: 'max', codexLabel: 'max（映射到 xhigh）' }),
-]);
+const EFFORT_LEVEL_TABLE = [
+  { value: 'off', label: 'off', codexLabel: 'off（关闭）' },
+  { value: 'low', label: 'low', codexLabel: 'low' },
+  { value: 'medium', label: 'medium', codexLabel: 'medium' },
+  { value: 'high', label: 'high', codexLabel: 'high' },
+  { value: 'xhigh', label: 'xhigh', codexLabel: 'xhigh' },
+  { value: 'max', label: 'max', codexLabel: 'max（映射到 xhigh）' },
+];
 
 export function renderEffortOptionsHtml(esc, selected = '', emptyLabel = '（默认）', useCodexLabels = false) {
   return [
@@ -21,16 +21,16 @@ export function renderEffortOptionsHtml(esc, selected = '', emptyLabel = '（默
   ].join('');
 }
 
-export const PROVIDER_ROLE_SLOT_TABLE = Object.freeze([
-  Object.freeze({ key: 'ceo', title: 'CEO 显式总控', builtInEffort: '默认' }),
-  Object.freeze({ key: 'explicit', title: '项目显式 Agent', builtInEffort: '默认' }),
-  Object.freeze({ key: 'implicit', title: '隐式编排 Agent', builtInEffort: '默认' }),
-  Object.freeze({ key: 'worker', title: 'Worker（框架强制）', builtInEffort: '默认: high' }),
-  Object.freeze({ key: 'task_review', title: 'Task Review（任务审查）', fallbackKey: 'reviewer', builtInEffort: '默认: medium' }),
-  Object.freeze({ key: 'memory_review', title: 'Memory Review（记忆审查）', builtInEffort: '默认: medium' }),
-  Object.freeze({ key: 'auditor', title: '深度审计 Auditor（独立模型）', builtInEffort: '默认: medium' }),
-  Object.freeze({ key: 'patrol', title: '巡检 Patrol（专用模型）', builtInEffort: '默认' }),
-]);
+export const PROVIDER_ROLE_SLOT_TABLE = [
+  { key: 'ceo', title: 'CEO 显式总控', builtInEffort: '默认' },
+  { key: 'explicit', title: '项目显式 Agent', builtInEffort: '默认' },
+  { key: 'implicit', title: '隐式编排 Agent', builtInEffort: '默认' },
+  { key: 'worker', title: 'Worker（框架强制）', builtInEffort: '默认: high' },
+  { key: 'task_review', title: 'Task Review（任务审查）', fallbackKey: 'reviewer', builtInEffort: '默认: medium' },
+  { key: 'memory_review', title: 'Memory Review（记忆审查）', builtInEffort: '默认: medium' },
+  { key: 'auditor', title: '深度审计 Auditor（独立模型）', builtInEffort: '默认: medium' },
+  { key: 'patrol', title: '巡检 Patrol（专用模型）', builtInEffort: '默认' },
+];
 
 function canonicalProviderKind(kind) {
   if (kind === 'codex' || kind === 'codex-oauth') return 'codex-oauth';
@@ -39,21 +39,21 @@ function canonicalProviderKind(kind) {
   return 'http';
 }
 
-export const PROVIDER_KIND_TABLE = Object.freeze({
-  'codex-oauth': Object.freeze({
+export const PROVIDER_KIND_TABLE = {
+  'codex-oauth': {
     kind: 'codex-oauth',
     label: 'Codex OAuth',
     wizardTabLabel: 'Codex OAuth 订阅（分步激活）',
     supportsOAuth: true,
     defaultProtocol: 'codex-responses',
-    defaultDraft: Object.freeze({
+    defaultDraft: {
       id: 'codex-oauth',
       label: 'Codex OAuth 订阅',
       protocol: 'codex-responses',
       baseUrl: 'https://chatgpt.com/backend-api',
       effort: '',
       promptMode: '',
-    }),
+    },
     supportsQuota: (p) => Boolean(p?.oauthStatus?.authorized),
     formatDetails: (p, modelCount) => {
       const oauth = p.oauthStatus || null;
@@ -64,42 +64,42 @@ export const PROVIDER_KIND_TABLE = Object.freeze({
         p.baseUrl || 'https://chatgpt.com/backend-api',
       ].filter(Boolean).join(' · ');
     },
-  }),
-  http: Object.freeze({
+  },
+  http: {
     kind: 'http',
     label: 'HTTP 接口',
     wizardTabLabel: 'HTTP 兼容接口（Anthropic / Responses / OpenAI Chat / RCC）',
     supportsOAuth: false,
     defaultProtocol: 'responses',
-    defaultDraft: Object.freeze({
+    defaultDraft: {
       id: '',
       label: '',
       protocol: 'anthropic',
       baseUrl: 'http://127.0.0.1:4444',
       effort: '',
       promptMode: '',
-    }),
+    },
     supportsQuota: () => false,
     formatDetails: (p, modelCount) => [
       p.protocol || 'responses',
       `${modelCount} 个模型`,
       p.baseUrl || '',
     ].filter(Boolean).join(' · '),
-  }),
-  agy: Object.freeze({
+  },
+  agy: {
     kind: 'agy',
     label: 'AGY 订阅',
     wizardTabLabel: 'AGY CLI 托管后端',
     supportsOAuth: false,
     defaultProtocol: 'responses',
-    defaultDraft: Object.freeze({
+    defaultDraft: {
       id: '',
       label: '',
       protocol: 'anthropic',
       baseUrl: 'http://127.0.0.1:4444',
       effort: 'medium',
       promptMode: 'humanagent',
-    }),
+    },
     supportsQuota: () => true,
     formatDetails: (p, modelCount) => [
       p.promptMode === 'native' ? 'AGY 原生默认模式 + 内置工具桥' : 'HumanAgent 深度客制化提示词',
@@ -107,21 +107,21 @@ export const PROVIDER_KIND_TABLE = Object.freeze({
       p.effort ? `档位 ${p.effort}` : '',
       `${modelCount} 个模型`,
     ].filter(Boolean).join(' · '),
-  }),
-  pi: Object.freeze({
+  },
+  pi: {
     kind: 'pi',
     label: 'Pi CLI',
     wizardTabLabel: 'Pi CLI 托管后端（Checkpoint / Native）',
     supportsOAuth: false,
     defaultProtocol: 'responses',
-    defaultDraft: Object.freeze({
+    defaultDraft: {
       id: '',
       label: '',
       protocol: 'responses',
       baseUrl: '',
       effort: 'medium',
       promptMode: 'humanagent',
-    }),
+    },
     supportsQuota: () => false,
     formatDetails: (p, modelCount) => [
       p.promptMode === 'native' ? 'Pi 原生直接执行模式 + 内置工具桥' : 'HumanAgent 逐轮 Checkpoint 控制模式',
@@ -129,8 +129,8 @@ export const PROVIDER_KIND_TABLE = Object.freeze({
       p.effort ? `档位 ${p.effort}` : '',
       `${modelCount} 个模型`,
     ].filter(Boolean).join(' · '),
-  }),
-});
+  },
+};
 
 export function getProviderKindSpec(kind) {
   return PROVIDER_KIND_TABLE[canonicalProviderKind(kind)];

@@ -560,7 +560,7 @@ const WORKSPACE_BOUNDARY_DECISION_TABLE: &[WorkspaceBoundaryRule] = &[
 
 fn evaluate_workspace_boundary_table(facts: WorkspaceBoundaryFacts) -> WorkspaceBoundaryVerdict {
     let m = |opt: Option<bool>, actual: bool| opt.map_or(true, |v| v == actual);
-    ha_types::table_select::ordered(WORKSPACE_BOUNDARY_DECISION_TABLE, |r| {
+    appsdk_table_engine::decide(&(WORKSPACE_BOUNDARY_DECISION_TABLE).iter().collect::<Vec<_>>(), appsdk_table_engine::Mode::Ordered, |__r| { let r = *__r; {
         m(r.is_unrestricted_mode, facts.is_unrestricted_mode)
             && m(r.is_sensitive_credential, facts.is_sensitive_credential)
             && m(r.is_write, facts.is_write)
@@ -573,7 +573,7 @@ fn evaluate_workspace_boundary_table(facts: WorkspaceBoundaryFacts) -> Workspace
                 facts.non_critical_writable_or_exempt,
             )
             && m(r.in_writable_roots, facts.in_writable_roots)
-    })
+    } }, |__r| Ok(*__r)).ok().and_then(|__v| __v.into_iter().next())
     .map(|r| r.verdict)
     .unwrap_or(WorkspaceBoundaryVerdict::DenySensitiveOrOutside)
 }
@@ -670,19 +670,19 @@ fn has_parent_traversal_token(s: &str) -> bool {
 }
 
 fn is_bare_home_token(s: &str) -> bool {
-    ha_types::table_select::ordered(HOME_TOKEN_RULE_TABLE, |r| {
+    appsdk_table_engine::decide(&(HOME_TOKEN_RULE_TABLE).iter().collect::<Vec<_>>(), appsdk_table_engine::Mode::Ordered, |__r| { let r = *__r; {
         r.trailing_sep.is_none()
             && if r.case_insensitive {
                 s.eq_ignore_ascii_case(r.token)
             } else {
                 s == r.token
             }
-    })
+    } }, |__r| Ok(*__r)).ok().and_then(|__v| __v.into_iter().next())
     .is_some()
 }
 
 fn is_home_expression(s: &str) -> bool {
-    ha_types::table_select::ordered(HOME_TOKEN_RULE_TABLE, |r| match r.trailing_sep {
+    appsdk_table_engine::decide(&(HOME_TOKEN_RULE_TABLE).iter().collect::<Vec<_>>(), appsdk_table_engine::Mode::Ordered, |__r| { let r = *__r; match r.trailing_sep {
         None => {
             if r.case_insensitive {
                 s.eq_ignore_ascii_case(r.token)
@@ -697,7 +697,7 @@ fn is_home_expression(s: &str) -> bool {
                 head == r.token
             }
         }),
-    })
+    } }, |__r| Ok(*__r)).ok().and_then(|__v| __v.into_iter().next())
     .is_some()
 }
 
@@ -813,7 +813,7 @@ fn lookup_destructive_signature(
     bin: &str,
     args: &[&str],
 ) -> Option<&'static DestructiveShellSignatureRow> {
-    ha_types::table_select::ordered(DESTRUCTIVE_SHELL_SIGNATURE_TABLE, |row| {
+    appsdk_table_engine::decide(&(DESTRUCTIVE_SHELL_SIGNATURE_TABLE).iter().collect::<Vec<_>>(), appsdk_table_engine::Mode::Ordered, |__r| { let row = *__r; {
         if !row.binaries.contains(&bin) {
             return false;
         }
@@ -822,7 +822,7 @@ fn lookup_destructive_signature(
         } else {
             true
         }
-    })
+    } }, |__r| Ok(*__r)).ok().and_then(|__v| __v.into_iter().next())
 }
 
 fn matches_destructive_detector(
@@ -1269,9 +1269,9 @@ pub(crate) fn check_workspace_boundary(
 }
 
 fn is_system_toolchain_or_device_path(p: &str) -> bool {
-    ha_types::table_select::ordered(FILESYSTEM_PATH_ZONE_TABLE, |row| {
+    appsdk_table_engine::decide(&(FILESYSTEM_PATH_ZONE_TABLE).iter().collect::<Vec<_>>(), appsdk_table_engine::Mode::Ordered, |__r| { let row = *__r; {
         row.safe_toolchain_or_device_prefix && p.starts_with(row.subtree_prefix)
-    })
+    } }, |__r| Ok(*__r)).ok().and_then(|__v| __v.into_iter().next())
     .is_some()
 }
 
@@ -1289,12 +1289,12 @@ fn shell_command_may_write(cmd: &str) -> bool {
         let Some((bin, _)) = strip_shell_command_wrappers(&tokens) else {
             continue;
         };
-        let is_write = ha_types::table_select::ordered(SHELL_WRITE_BINARY_TABLE, |row| {
+        let is_write = appsdk_table_engine::decide(&(SHELL_WRITE_BINARY_TABLE).iter().collect::<Vec<_>>(), appsdk_table_engine::Mode::Ordered, |__r| { let row = *__r; {
             row.binaries.contains(&bin.as_str())
                 && row
                     .required_flag_substr
                     .map_or(true, |flag| seg.contains(flag))
-        })
+        } }, |__r| Ok(*__r)).ok().and_then(|__v| __v.into_iter().next())
         .is_some();
         if is_write {
             return true;
@@ -1434,10 +1434,10 @@ fn is_critical_filesystem_path(raw: &str, workspace_root: &Path, sandbox: &Sandb
         }
     }
     let s = canon.to_string_lossy();
-    ha_types::table_select::ordered(FILESYSTEM_PATH_ZONE_TABLE, |row| {
+    appsdk_table_engine::decide(&(FILESYSTEM_PATH_ZONE_TABLE).iter().collect::<Vec<_>>(), appsdk_table_engine::Mode::Ordered, |__r| { let row = *__r; {
         (row.critical_exact && s.as_ref() == row.path)
             || (row.critical_subtree && s.starts_with(row.subtree_prefix))
-    })
+    } }, |__r| Ok(*__r)).ok().and_then(|__v| __v.into_iter().next())
     .is_some()
 }
 

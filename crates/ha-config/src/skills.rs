@@ -1,5 +1,4 @@
 use ha_types::ConsoleAgentRole;
-use ha_types::table_select::select;
 use std::fs;
 use std::path::{Path, PathBuf};
 
@@ -126,10 +125,10 @@ const PROMPT_PROFILES: &[PromptProfile] = &[
 ];
 
 pub fn prompt_profile(role: ConsoleAgentRole, subagent: Option<SubagentRole>) -> &'static PromptProfile {
-    select(PROMPT_PROFILES, |p| match subagent {
+    appsdk_table_engine::find_rule(PROMPT_PROFILES, |p| match subagent {
         Some(_) => p.subagent == subagent,
         None => p.role == Some(role),
-    }).expect("every supported agent must have a compiled prompt")
+    }).expect("unique table rule").expect("every supported agent must have a compiled prompt")
 }
 
 pub fn routed_skills_for_agent(
@@ -192,7 +191,7 @@ const BUILTIN_SKILL_SKILL_CREATOR: &str = include_str!("../skills/skill-creator/
 const BUILTIN_SKILL_WEB_SEARCH: &str = include_str!("../skills/web-search/SKILL.md");
 
 pub fn compiled_role_prompt(role_id: &str) -> Option<&'static str> {
-    select(PROMPT_PROFILES, |p| p.id == role_id).map(|p| p.prompt)
+    appsdk_table_engine::find_rule(PROMPT_PROFILES, |p| p.id == role_id).expect("unique table rule").map(|p| p.prompt)
 }
 
 pub fn role_system_prompt(role: ConsoleAgentRole) -> String {
@@ -209,9 +208,9 @@ pub fn reviewer_system_prompt() -> String {
 
 pub fn builtin_skill_for_role(skill_name: &str, role: ConsoleAgentRole) -> &'static str {
     let role_id = prompt_profile(role, None).id;
-    if let Some(rule) = select(crate::prompt_table::SKILL_ROLE_VARIANT_TABLE, |r| {
+    if let Some(rule) = appsdk_table_engine::find_rule(crate::prompt_table::SKILL_ROLE_VARIANT_TABLE, |r| {
         r.skill_name == skill_name && r.role_id == role_id
-    }) {
+    }).expect("unique table rule") {
         match rule.rel_path {
             "skills/internal-collaboration-ticket/explicit.md" => {
                 return BUILTIN_SKILL_INTERNAL_COLLABORATION_TICKET_EXPLICIT;
@@ -228,9 +227,8 @@ pub fn builtin_skill_for_role(skill_name: &str, role: ConsoleAgentRole) -> &'sta
             _ => {}
         }
     }
-    select(builtin_skill_entries(), |(name, _)| *name == skill_name)
+    appsdk_table_engine::find_rule(builtin_skill_entries(), |(name, _)| *name == skill_name).expect("unique table rule")
         .map(|(_, content)| *content)
         .unwrap_or("")
 }
 
-pub const QQBOT_BRIDGE_SCRIPT: &str = include_str!("../scripts/qqbot-bridge.mjs");

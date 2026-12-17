@@ -1,6 +1,5 @@
 //! Ordered presentation policy. Storage, prompt loading and inbox IO stay in the runtime.
 use ha_types::{MessageRole, ModelMessage, TaskStage, TaskStatus};
-use ha_types::table_select::select;
 
 /// A decision for one inference request. Never a layer of resumable history.
 pub enum TransientPrompt {
@@ -79,7 +78,7 @@ pub fn history_detail(outcome: &str, folded: bool, index_only: bool) -> HistoryD
             detail: HistoryDetail::Expanded,
         },
     ];
-    select(RULES, |r| (r.matches)(outcome, folded, index_only))
+    appsdk_table_engine::find_rule(RULES, |r| (r.matches)(outcome, folded, index_only)).expect("unique table rule")
         .expect("complete mutually-exclusive history visibility")
         .detail
 }
@@ -168,7 +167,7 @@ pub fn input_source(kind: &str) -> Option<InputSource> {
         ("task.stall_self_wake", InputSource::Wake),
         ("provider.escalation", InputSource::Provider),
     ];
-    select(INPUTS, |r| r.0 == kind).map(|r| r.1)
+    appsdk_table_engine::find_rule(INPUTS, |r| r.0 == kind).expect("unique table rule").map(|r| r.1)
 }
 
 pub fn completion_boundary_for_session(
@@ -190,12 +189,12 @@ pub fn active_handoff(entries: &[ha_types::JournalEntry]) -> Option<&str> {
     const HANDOFF: &[(&str, fn(&str) -> bool, Effect)] = &[
         ("task.closed", |_| true, Effect::Finish),
         ("checkpoint", |outcome| outcome == "continued", Effect::Replace),
-        ("checkpoint", |outcome| select(TASK_OUTCOME_CLASSIFICATION_TABLE, |r| r.outcome == outcome)
+        ("checkpoint", |outcome| appsdk_table_engine::find_rule(TASK_OUTCOME_CLASSIFICATION_TABLE, |r| r.outcome == outcome).expect("unique table rule")
             .is_some_and(|r| !r.is_rejected), Effect::Finish),
     ];
     for entry in entries.iter().rev() {
         let outcome = entry.data.get("outcome").and_then(|v| v.as_str()).unwrap_or_default();
-        if let Some((_, _, effect)) = select(HANDOFF, |r| r.0 == entry.kind && r.1(outcome)) {
+        if let Some((_, _, effect)) = appsdk_table_engine::find_rule(HANDOFF, |r| r.0 == entry.kind && r.1(outcome)).expect("unique table rule") {
             return match effect {
                 Effect::Replace => entry.data.get("checkpointId")?.as_str(),
                 Effect::Finish => None,
@@ -543,7 +542,7 @@ pub fn resume_for_session(
         terminal,
         prefix_matches,
     };
-    select(RULES, |r| (r.matches)(&facts))
+    appsdk_table_engine::find_rule(RULES, |r| (r.matches)(&facts)).expect("unique table rule")
         .expect("exhaustive mutually-exclusive resume policy")
         .mode
 }

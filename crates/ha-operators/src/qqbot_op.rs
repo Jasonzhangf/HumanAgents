@@ -511,12 +511,6 @@ pub fn evaluate_qq_qr_session_status(status: &str) -> Option<(bool, bool)> {
         .map(|r| (r.is_ready_to_return, r.is_ok))
 }
 
-pub const QQ_NODE_BIN_CANDIDATE_TABLE: &[&str] = &[
-    "/opt/homebrew/bin/node",
-    "/usr/local/bin/node",
-    "/usr/bin/node",
-];
-
 // ---------------------------------------------------------------------------
 // 10. Outbound Delivery Routing Decision Table (`QQ_OUTBOUND_DELIVERY_DECISION_TABLE`)
 // ---------------------------------------------------------------------------
@@ -813,11 +807,11 @@ pub fn resolve_qqbot_route_pure(
 
     // 3. Fallback via `QQ_TARGET_ROUTE_DECISION_TABLE`
     let m = |opt: Option<bool>, actual: bool| opt.map_or(true, |v| v == actual);
-    let outcome = ha_types::table_select::ordered(QQ_TARGET_ROUTE_DECISION_TABLE, |r| {
+    let outcome = appsdk_table_engine::decide(&(QQ_TARGET_ROUTE_DECISION_TABLE).iter().collect::<Vec<_>>(), appsdk_table_engine::Mode::Ordered, |__r| { let r = *__r; {
         m(r.has_candidate_addr, true)
             && m(r.is_ceo_keyword, false)
             && m(r.is_explicit_header, is_explicit)
-    })
+    } }, |__r| Ok(*__r)).ok().and_then(|__v| __v.into_iter().next())
     .map(|r| r.outcome)
     .unwrap_or(QqTargetFallbackOutcome::DefaultCeo);
 

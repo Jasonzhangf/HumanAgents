@@ -223,13 +223,13 @@ export function selectAgentStatus(snap, agent) {
 }
 
 // @table:ui object=ExecutionPhase kind=execution_phase_meta module=ui
-const EXECUTION_PHASE_META = Object.freeze({
-  planning:  Object.freeze({ phase: 'planning',  label: '计划中',     icon: '✎', badgeClass: 'track-planning' }),
-  auditing:  Object.freeze({ phase: 'auditing',  label: '深度审计中', icon: '◎', badgeClass: 'track-reviewing' }),
-  reviewing: Object.freeze({ phase: 'reviewing', label: 'Review 中',  icon: '◎', badgeClass: 'track-reviewing' }),
-  rework:    Object.freeze({ phase: 'rework',    label: '打回重做中', icon: '↺', badgeClass: 'track-rework' }),
-  executing: Object.freeze({ phase: 'executing', label: '执行中',     icon: '●', badgeClass: 'track-running' }),
-});
+const EXECUTION_PHASE_META = {
+  planning:  { phase: 'planning',  label: '计划中',     icon: '✎', badgeClass: 'track-planning' },
+  auditing:  { phase: 'auditing',  label: '深度审计中', icon: '◎', badgeClass: 'track-reviewing' },
+  reviewing: { phase: 'reviewing', label: 'Review 中',  icon: '◎', badgeClass: 'track-reviewing' },
+  rework:    { phase: 'rework',    label: '打回重做中', icon: '↺', badgeClass: 'track-rework' },
+  executing: { phase: 'executing', label: '执行中',     icon: '●', badgeClass: 'track-running' },
+};
 
 /**
  * Pure consumer of backend-projected `treeEffectiveStatus`, `treeDescendantCount`,

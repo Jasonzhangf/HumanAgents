@@ -732,7 +732,7 @@ struct TicketOperationDecisionFacts {
 }
 
 fn ticket_operation_plan(facts: TicketOperationDecisionFacts) -> TicketOperationPlan {
-    ha_types::table_select::ordered(TICKET_OPERATION_DECISION_TABLE, |rule| {
+    appsdk_table_engine::decide(&(TICKET_OPERATION_DECISION_TABLE).iter().collect::<Vec<_>>(), appsdk_table_engine::Mode::Ordered, |__r| { let rule = *__r; {
         rule.op.map_or(true, |op| op == facts.op)
             && rule.transition_enabled == facts.transition_enabled
             && rule
@@ -744,7 +744,7 @@ fn ticket_operation_plan(facts: TicketOperationDecisionFacts) -> TicketOperation
             && rule
                 .has_valid_ok_review
                 .map_or(true, |value| value == facts.has_valid_ok_review)
-    })
+    } }, |__r| Ok(*__r)).ok().and_then(|__v| __v.into_iter().next())
     .map(|rule| rule.plan)
     .expect("Ticket operation decision table must cover enabled and denied operations")
 }
@@ -1481,7 +1481,7 @@ pub const TICKET_RECONCILE_TABLE: &[TicketReconcileRule] = &[
 
 /// Pure zero-IO table evaluator for global Ticket state convergence.
 pub fn evaluate_ticket_reconcile(facts: &TicketReconcileFacts) -> TicketReconcileAction {
-    ha_types::table_select::ordered(TICKET_RECONCILE_TABLE, |r| {
+    appsdk_table_engine::decide(&(TICKET_RECONCILE_TABLE).iter().collect::<Vec<_>>(), appsdk_table_engine::Mode::Ordered, |__r| { let r = *__r; {
         r.is_active_ticket
             .map_or(true, |v| v == facts.is_active_ticket)
             && r.linked_task.map_or(true, |v| v == facts.linked_task)
@@ -1501,7 +1501,7 @@ pub fn evaluate_ticket_reconcile(facts: &TicketReconcileFacts) -> TicketReconcil
                 .map_or(true, |v| v == facts.parent_is_terminal)
             && r.all_bugs_closed_like
                 .map_or(true, |v| v == facts.all_bugs_closed_like)
-    })
+    } }, |__r| Ok(*__r)).ok().and_then(|__v| __v.into_iter().next())
     .map(|r| r.action)
     .unwrap_or(TicketReconcileAction::NoOp)
 }
@@ -1643,9 +1643,9 @@ mod tests {
                 .enabled
         );
         assert_eq!(
-            ha_types::table_select::matching(TICKET_TRANSITIONS, |rule| {
+            appsdk_table_engine::decide(&(TICKET_TRANSITIONS).iter().collect::<Vec<_>>(), appsdk_table_engine::Mode::All, |__r| { let rule = *__r; {
                 rule.from == TicketStatus::Open && rule.to == TicketStatus::InProgress
-            })
+            } }, |__r| Ok(*__r)).unwrap_or_default().into_iter()
             .count(),
             2,
             "StartProgress and DispatchTask must both remain valid for the same target state"
