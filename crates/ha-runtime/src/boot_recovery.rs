@@ -370,14 +370,20 @@ impl KernelRuntime {
             return;
         }
 
+        // Restore pre-restart managed async exec jobs before planning orphan/waiting recovery:
+        // any job still `Running` died with the old daemon process group and becomes
+        // `InterruptedByRestart` so its task receives a clean wake instead of stray Waiting alerts.
+        let pending_managed_exec_tids = self.restore_managed_exec_jobs_on_boot();
+
         // Collect all tasks currently holding a persisted built-in timer so Boot Recovery does not
-        // misclassify timer-waiting tasks as orphan/dying Waiting tasks.
+        // misclassify timer-waiting or managed-exec-waiting tasks as orphan/dying Waiting tasks.
         let mut pending_timer_task_ids: std::collections::HashSet<String> = self
             .read_state()
             .pending_timers
             .values()
             .filter_map(|tmr| tmr.task_id.clone())
             .collect();
+        pending_timer_task_ids.extend(pending_managed_exec_tids);
         if let Ok(raw) = std::fs::read_to_string(self.config.data_root.join("pending-timers.json"))
         {
             if let Ok(items) = serde_json::from_str::<Vec<TimerScheduleRecord>>(&raw) {
@@ -569,7 +575,10 @@ impl KernelRuntime {
                 }
             }
 
-            // Phase 3: Single unified queue drain.
+            // Phase 3: Flush restart-interrupted managed exec notices, then single unified queue drain.
+            if self.flush_recovered_managed_exec_deliveries(false) {
+                enqueued_any = true;
+            }
             if enqueued_any {
                 self.drain_queue();
             }

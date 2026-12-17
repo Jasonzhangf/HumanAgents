@@ -1142,7 +1142,9 @@ impl KernelRuntime {
     }
 
     pub(crate) fn has_inflight_delegations(&self, task_id: &str) -> bool {
-        self.has_live_delegation_work(task_id) || self.has_pending_timer(task_id)
+        self.has_live_delegation_work(task_id)
+            || self.has_pending_timer(task_id)
+            || self.has_pending_managed_exec(task_id)
     }
 
     pub(crate) fn cascade_close_reviewed_children(&self, parent_task_id: &str, outcome: &str) {
@@ -1168,6 +1170,8 @@ impl KernelRuntime {
         };
         let mut failed_children: HashSet<String> = HashSet::new();
         let mut removed_any_timer = false;
+        let mut cancelled_exec_txs = Vec::new();
+        let mut cancelled_any_exec = false;
         for dir in plan.directives {
             let child_snap_opt = self.read_state().tasks.get(&dir.child_task_id).cloned();
             if let Some(ref child_snap) = child_snap_opt {
@@ -1206,6 +1210,13 @@ impl KernelRuntime {
                     st.pending_requeue.remove(&dir.child_task_id);
                     Self::cancel_coalesced_notification_wake_in_state(&mut st, &dir.child_task_id);
                     removed_any_timer |= Self::cancel_timers_for_task_in_state(&mut st, &dir.child_task_id);
+                    let (exec_txs, exec_changed) = Self::cancel_managed_exec_for_task_in_state(
+                        &mut st,
+                        &dir.child_task_id,
+                        "父任务关闭级联停止子任务",
+                    );
+                    cancelled_exec_txs.extend(exec_txs);
+                    cancelled_any_exec |= exec_changed;
                     st.tasks.insert(dir.child_task_id.clone(), closed);
                 }
                 self.broadcast_update(
@@ -1220,8 +1231,14 @@ impl KernelRuntime {
                 failed_children.insert(dir.child_task_id);
             }
         }
+        for tx in cancelled_exec_txs {
+            let _ = tx.send(true);
+        }
         if removed_any_timer {
             self.save_pending_timers();
+        }
+        if cancelled_any_exec {
+            self.save_managed_exec_jobs();
         }
     }
 

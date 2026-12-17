@@ -28,17 +28,16 @@ use crate::project_center_op::{
 };
 use crate::status_projection_op::{
     is_attention_task_status, is_live_task_status, project_authoritative_status_snapshot_with_active,
-    resolve_effective_task_status, resolve_task_semantic_stage, resolve_waiting_semantic_stage,
-    WaitingSemanticFacts,
+    resolve_effective_task_status,
 };
 use appsdk_chip_compiler::compile_chips;
 use ha_types::{
     canonical_project_id, default_explicit_agent_for_project, is_global_project,
     project_id_from_agent_key, AdmittedBoardProjection, AdmittedBugViewProjection,
-    AgentRuntimeStatus, ApprovalKind, BoardProjectionContext, BoardProjectionMode,
+    AgentRuntimeStatus, BoardProjectionContext, BoardProjectionMode,
     BoardProjectionRequest, BoardScopeRef, BoardSectionFilter, BugRecord, BugStatus,
     BugViewProjectionContext, BugViewProjectionRequest, DeadUpstreamAuditProjectionContext,
-    DeadUpstreamAuditProjectionRequest, DeadUpstreamGraphAuditView, DeliveryOutcome,
+    DeadUpstreamAuditProjectionRequest, DeadUpstreamGraphAuditView,
     DispatchPurposeKind, ProjectScopeId, ProjectedBoardLaneCounts, ProjectedBoardLaneKind,
     ProjectedBugDispatchGateStatus, ProjectedBugOpCapability, ProjectedBugViewCounts,
     ProjectedBugViewItem, ProjectedCenterBoardCounts, ProjectedCenterColumnKind,
@@ -444,14 +443,20 @@ fn evaluate_board_projection(
 
         let is_active = eff == TaskStatus::Running;
         let is_queued = eff == TaskStatus::Queued;
+        let managed_exec_count = ctx
+            .pending_managed_exec_task_counts
+            .get(&eff_snap.task_id)
+            .copied()
+            .unwrap_or(0);
         let waiting_on_timer = !is_active && timer_set.contains(&eff_snap.task_id);
+        let waiting_on_managed_exec = !is_active && managed_exec_count > 0;
         let is_hold_state = matches!(
             eff,
             TaskStatus::Waiting | TaskStatus::ReadyForReview | TaskStatus::Blocked
         );
         let runtime_status = project_task_runtime_status(
             is_active,
-            waiting_on_timer,
+            waiting_on_timer || waiting_on_managed_exec,
             is_queued,
             is_hold_state,
         )?;
@@ -461,27 +466,13 @@ fn evaluate_board_projection(
             .copied()
             .unwrap_or((false, false));
 
-        let waiting_facts = WaitingSemanticFacts {
-            status: Some(eff),
-            has_live_reviewer,
+        let semantic_stage = crate::subjects::s11_runtime_projection_plan::resolve_projected_task_semantic_stage(
+            &eff_snap,
+            waiting_on_timer,
+            if is_active { 0 } else { managed_exec_count },
             has_live_child,
-            has_user_question: eff_snap.pending_ask.is_some(),
-            has_human_permission_request: eff_snap.pending_approval.as_ref().is_some_and(|a| {
-                a.kind == ApprovalKind::Permission
-                    && a.requires_human
-                    && a.current_approver == "human"
-            }),
-            awaits_manager_acceptance: eff_snap.requires_manager_acceptance,
-            awaits_review: eff_snap.delivery_outcome == Some(DeliveryOutcome::ExecutedPendingReview)
-                || eff_snap.stage == Some(TaskStage::ReadyForReview),
-        };
-        let semantic_stage = if waiting_on_timer {
-            "等待定时唤醒".to_string()
-        } else if let Some(stage) = resolve_waiting_semantic_stage(waiting_facts) {
-            stage.to_string()
-        } else {
-            resolve_task_semantic_stage(eff, eff_snap.stage).to_string()
-        };
+            has_live_reviewer,
+        );
 
         let board_lane_raw = classify_board_lane(&eff_snap);
         let board_lane = map_board_lane(board_lane_raw);
@@ -1262,6 +1253,7 @@ mod tests {
             active_task_ids: vec!["t-run".to_string()],
             queued_task_ids: Vec::new(),
             pending_timer_task_ids: Vec::new(),
+            pending_managed_exec_task_counts: BTreeMap::new(),
             active_intakes: vec![ha_types::ActiveIntakeProjectionInput {
                 project_id: "p-alpha".to_string(),
                 agent_key: "p-alpha:explicit".to_string(),

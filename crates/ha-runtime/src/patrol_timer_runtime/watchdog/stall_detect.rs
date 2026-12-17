@@ -37,7 +37,7 @@ impl KernelRuntime {
         let now = chrono::Utc::now();
         let (last_activity_at, diag_opt) = self.compute_callchain_activity_and_stall_at(
             &projected.snapshot,
-            projected.waiting_on_timer,
+            projected.waiting_on_timer || projected.waiting_on_managed_exec,
             crate::DEFAULT_STALL_SUSPECT_SECS,
             now,
         );
@@ -114,12 +114,17 @@ impl KernelRuntime {
     ) -> Vec<String> {
         let pre_candidates = {
             let st = self.state.read().unwrap_or_else(|e| e.into_inner());
-            let timer_tids: std::collections::HashSet<&str> = st
+            let mut wait_tids: std::collections::HashSet<&str> = st
                 .pending_timers
                 .values()
                 .filter_map(|tmr| tmr.task_id.as_deref())
                 .collect();
-            select_running_stall_pre_candidates(&st.tasks, &st.active, &timer_tids)
+            for job in st.managed_exec_jobs.values() {
+                if job.status == ha_types::ManagedExecStatus::Running || !job.delivered {
+                    wait_tids.insert(job.task_id.as_str());
+                }
+            }
+            select_running_stall_pre_candidates(&st.tasks, &st.active, &wait_tids)
         };
 
         let samples: Vec<StallProbeSample> = pre_candidates
@@ -131,7 +136,7 @@ impl KernelRuntime {
                         .is_some_and(|proj_snap| {
                             let (_, diag_opt) = self.compute_callchain_activity_and_stall_at(
                                 &proj_snap.snapshot,
-                                proj_snap.waiting_on_timer,
+                                proj_snap.waiting_on_timer || proj_snap.waiting_on_managed_exec,
                                 stall_threshold_secs,
                                 now,
                             );

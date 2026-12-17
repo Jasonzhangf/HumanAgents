@@ -1362,7 +1362,11 @@ fn validate_close_turn_ownership<'a>(
                 let mut verified_review_report_path: Option<String> = None;
                 let mut reviewed_delivery_version: Option<u64> = None;
 
-                if is_reviewer_turn && requires_review_report && outcome == "succeeded" {
+                if is_reviewer_turn
+                    && requires_review_report
+                    && outcome == "succeeded"
+                    && !ctx.has_inflight_delegations
+                {
                     let has_explicit_verdict =
                         resolve_review_verdict(explicit_verdict.as_deref(), &outcome)
                             .map_err(KernelError::Invalid)?
@@ -3256,6 +3260,53 @@ mod tests {
         assert_eq!(breaker_escalated.outcome, "failed");
         assert!(breaker_escalated.review_breaker_escalated);
         assert!(breaker_escalated.summary.contains("熔断"));
+
+        // 8. Reviewer TurnEnd allows sleep (`Wait`) when inflight managed exec/delegation exists,
+        //    and still enforces mandatory `verdict` + `reportPath` when no inflight work remains.
+        let mut rev = snap("rev-managed-1", TaskStatus::Running, Some(TaskStage::Executing));
+        rev.project_id = Some("p1".into());
+        rev.parent_task_id = Some("parent-1".into());
+        rev.creator_id = Some("p1:implicit".into());
+        rev.agent_key = Some("p1:implicit".into());
+        rev.current_owner = Some("p1:implicit".into());
+        rev.subagent_role = Some(SubagentRole::Reviewer);
+
+        let sleep_admitted = s4_task_close_turn()
+            .run(
+                &CloseTurnContext {
+                    has_inflight_delegations: true,
+                    is_shared_main_session: false,
+                    ..base_close_ctx(rev.clone())
+                },
+                CloseTurnRequest::new(ha_types::CloseTurnRequestBody {
+                    mode: CloseTurnMode::TurnEnd,
+                    holder: "p1:implicit",
+                    raw_summary: Some("已发起托管测试，休眠等待结果投递"),
+                    ..base_close_body("rev-managed-1")
+                }),
+            )
+            .expect("chip ok")
+            .expect("reviewer sleeping on inflight managed command must succeed");
+        assert_eq!(sleep_admitted.effect, ha_types::CloseTurnEffectKind::Wait);
+        assert_eq!(sleep_admitted.turn_end_task_status, Some(TaskStatus::Waiting));
+
+        let err = s4_task_close_turn()
+            .run(
+                &CloseTurnContext {
+                    has_inflight_delegations: false,
+                    is_shared_main_session: false,
+                    ..base_close_ctx(rev)
+                },
+                CloseTurnRequest::new(ha_types::CloseTurnRequestBody {
+                    mode: CloseTurnMode::TurnEnd,
+                    holder: "p1:implicit",
+                    raw_summary: Some("结束"),
+                    ..base_close_body("rev-managed-1")
+                }),
+            )
+            .expect("chip ok")
+            .expect_err("reviewer finishing without inflight work must provide verdict");
+        assert!(err.to_string().contains("verdict"));
     }
 
     #[test]

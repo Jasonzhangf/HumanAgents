@@ -1263,6 +1263,12 @@ mod tests {
         assert!(!timer.mirror_to_chat);
         assert_eq!(timer.ui_tag_label, "定时器到期唤醒");
 
+        let managed_exec = classify_task_input_source(Some("managed_exec"), false, false).unwrap();
+        assert!(!managed_exec.is_human_origin);
+        assert!(!managed_exec.mirror_to_chat);
+        assert!(!managed_exec.coalesce_notification);
+        assert_eq!(managed_exec.ui_tag_label, "托管命令结果回投");
+
         let steer = classify_task_input_source(Some("steer"), false, false).unwrap();
         assert!(steer.is_human_origin);
         assert!(steer.mirror_to_chat);
@@ -1568,6 +1574,15 @@ pub const TASK_INPUT_SOURCE_TABLE: &[TaskInputSourceSpec] = &[
         coalesce_notification: false,
         model_tag_zh: "系统定时唤醒",
         ui_tag_label: "定时器到期唤醒",
+    },
+    TaskInputSourceSpec {
+        source: "managed_exec",
+        live_delivery: false,
+        is_human_origin: false,
+        mirror_to_chat: false,
+        coalesce_notification: false,
+        model_tag_zh: "托管命令执行结果",
+        ui_tag_label: "托管命令结果回投",
     },
     TaskInputSourceSpec {
         source: "comm_send",

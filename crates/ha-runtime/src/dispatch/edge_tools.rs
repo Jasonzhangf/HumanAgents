@@ -179,6 +179,15 @@ pub(super) fn op_remote_exec(ctx: KernelToolCtx<'_>) -> BoxToolFuture<'_> {
                 &format!("turbo safety guard blocked remote command: {reason}"),
             ));
         }
+        let managed = ctx.args.bool_or("managed", false);
+        let wake_policy_raw = ctx.args.alias_trimmed(&["wakePolicy", "wake_policy"]);
+        let wake_policy = ha_operators::fsm::parse_managed_exec_wake_policy(wake_policy_raw)
+            .map_err(|e| {
+                ha_operators::fsm::format_agent_error(
+                    ha_operators::fsm::AgentErrorCode::InvalidInput,
+                    &e,
+                )
+            })?;
         let use_sudo = ctx.args.alias_bool_or(&["useSudo", "use_sudo"], false);
         let vault = ha_operators::vault_op::load_machine_vault(&ctx.rt.config.data_root);
         let mut secrets: Vec<String> = Vec::new();
@@ -222,6 +231,24 @@ pub(super) fn op_remote_exec(ctx: KernelToolCtx<'_>) -> BoxToolFuture<'_> {
         } else {
             (raw_cmd.to_string(), false)
         };
+        if managed {
+            let timeout_secs = ha_operators::fsm::resolve_managed_exec_timeout_secs(
+                None,
+                ctx.args.alias_u64(&["timeoutSec", "timeout_sec"]),
+            );
+            return ctx.rt.spawn_managed_remote_exec(
+                ctx.task_id,
+                ctx.holder,
+                ctx.call,
+                device,
+                raw_cmd,
+                effective_cmd,
+                secrets,
+                used_vault_sudo,
+                wake_policy,
+                timeout_secs,
+            );
+        }
         let timeout_sec = ctx
             .args
             .alias_u64(&["timeoutSec", "timeout_sec"])

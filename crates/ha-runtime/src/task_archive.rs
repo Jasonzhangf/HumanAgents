@@ -35,7 +35,7 @@ impl KernelRuntime {
     }
 
     pub fn remove_task_entry(&self, task_id: &str) -> bool {
-        let (existed, abort_tx) = {
+        let (existed, abort_tx, exec_txs, exec_changed) = {
             let mut st = self.write_state();
             if st
                 .tasks
@@ -49,10 +49,21 @@ impl KernelRuntime {
             Self::cancel_coalesced_notification_wake_in_state(&mut st, task_id);
             st.active.remove(task_id);
             let abort_tx = st.abort_txs.remove(task_id);
+            let (exec_txs, exec_changed) = Self::cancel_managed_exec_for_task_in_state(
+                &mut st,
+                task_id,
+                "任务已移除，终止关联托管命令",
+            );
             Self::prune_terminal_task_maps_in_state(&mut st, task_id);
             let existed = st.tasks.remove(task_id).is_some();
-            (existed, abort_tx)
+            (existed, abort_tx, exec_txs, exec_changed)
         };
+        for tx in exec_txs {
+            let _ = tx.send(true);
+        }
+        if exec_changed {
+            self.save_managed_exec_jobs();
+        }
         if let Some(tx) = abort_tx {
             let _ = tx.send(true);
         }
@@ -98,12 +109,25 @@ impl KernelRuntime {
                     &DEFAULT_STORAGE_RETENTION_POLICY_TABLE,
                 );
             }
-            {
+            let (exec_txs, exec_changed) = {
                 let mut st = self.write_state();
                 st.tasks.insert(task_id.to_string(), rebuilt);
                 if archived {
                     Self::prune_terminal_task_maps_in_state(&mut st, task_id);
+                    Self::cancel_managed_exec_for_task_in_state(
+                        &mut st,
+                        task_id,
+                        "任务已归档，终止关联托管命令",
+                    )
+                } else {
+                    (Vec::new(), false)
                 }
+            };
+            for tx in exec_txs {
+                let _ = tx.send(true);
+            }
+            if exec_changed {
+                self.save_managed_exec_jobs();
             }
             if archived {
                 self.prune_external_task_caches(task_id);
@@ -297,7 +321,7 @@ impl KernelRuntime {
             &[],
         );
 
-        let abort_tx = {
+        let (abort_tx, exec_txs, exec_changed) = {
             let mut st = self.state.write().unwrap_or_else(|e| e.into_inner());
             let live_children = Self::collect_live_descendant_ids_in_state(&st, task_id);
             if !live_children.is_empty() {
@@ -320,9 +344,20 @@ impl KernelRuntime {
             st.pending_requeue.remove(task_id);
             Self::cancel_coalesced_notification_wake_in_state(&mut st, task_id);
             st.active.remove(task_id);
+            let (exec_txs, exec_changed) = Self::cancel_managed_exec_for_task_in_state(
+                &mut st,
+                task_id,
+                "任务已关闭，终止关联托管命令",
+            );
             Self::prune_terminal_task_maps_in_state(&mut st, task_id);
-            st.abort_txs.remove(task_id)
+            (st.abort_txs.remove(task_id), exec_txs, exec_changed)
         };
+        for tx in exec_txs {
+            let _ = tx.send(true);
+        }
+        if exec_changed {
+            self.save_managed_exec_jobs();
+        }
         if let Some(tx) = abort_tx {
             let _ = tx.send(true);
         }

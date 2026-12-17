@@ -24,6 +24,7 @@ pub use error_catalog::{
     AGENT_ERROR_CATALOG,
 };
 pub mod inbox_fsm_op;
+pub mod managed_exec_fsm_op;
 pub mod memory_approval_fsm_op;
 pub mod memory_reconcile_fsm_op;
 pub mod object_coupling_table;
@@ -105,6 +106,13 @@ pub use error_fsm_op::{
 pub use inbox_fsm_op::{
     evaluate_inbox_transition, is_inbox_active, is_inbox_terminal,
     should_reclaim_stale_claimed, InboxOp,
+};
+pub use managed_exec_fsm_op::{
+    evaluate_managed_exec_delivery, evaluate_managed_exec_transition,
+    format_managed_exec_batch_notice, managed_exec_status_zh, parse_managed_exec_wake_policy,
+    resolve_managed_exec_timeout_secs, ManagedExecDeliveryAction, ManagedExecDeliveryFacts,
+    DEFAULT_MANAGED_EXEC_COALESCE_WINDOW_MS, DEFAULT_MANAGED_EXEC_TIMEOUT_SECS,
+    MAX_MANAGED_EXEC_TIMEOUT_SECS, MIN_MANAGED_EXEC_TIMEOUT_SECS,
 };
 pub use memory_approval_fsm_op::{
     enabled_memory_approval_operations, evaluate_memory_approval_transition,

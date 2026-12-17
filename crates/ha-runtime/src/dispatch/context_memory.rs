@@ -306,6 +306,10 @@ fn compute_task_available_ops(
             is_agent_issued: true,
             has_live_subtasks: has_live_children,
             waiting_on_timer: false,
+            waiting_on_managed_exec: st.managed_exec_jobs.values().any(|j| {
+                j.task_id == snap.task_id
+                    && (j.status == ha_types::ManagedExecStatus::Running || !j.delivered)
+            }),
             caller_role: Some(holder_policy.base_role),
             approval_channel: Some(ApprovalChannel::Agent),
             engineering_delivery_blocked_reason,

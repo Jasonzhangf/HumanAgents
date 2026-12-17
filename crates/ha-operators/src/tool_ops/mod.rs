@@ -20,7 +20,7 @@ pub use fs_sandbox::{
 };
 use ha_types::{FileChangeRecord, SandboxConfig, ToolCall, ToolResult};
 use pipeline_runtime::ontology::CompositeChip;
-pub use readonly_plan::{plan_readonly_exec, ReadonlyExecPlan};
+pub use readonly_plan::{plan_readonly_exec, run_readonly_plan, ReadonlyExecPlan};
 pub use registry::{
     core_tool_definitions_for_mask, core_tool_definitions_for_role, core_tool_definitions_slice,
     is_permission_block_error, is_pure_readonly_tool,
@@ -280,7 +280,7 @@ async fn read_pipe_bounded<R: tokio::io::AsyncRead + Unpin>(
 }
 
 #[cfg(unix)]
-async fn stop_process_group(
+pub async fn stop_process_group(
     child: &mut tokio::process::Child,
     pid: Option<u32>,
 ) -> Result<(), String> {
@@ -326,7 +326,7 @@ async fn stop_process_group(
 }
 
 #[cfg(not(unix))]
-async fn stop_process_group(
+pub async fn stop_process_group(
     _child: &mut tokio::process::Child,
     _pid: Option<u32>,
 ) -> Result<(), String> {

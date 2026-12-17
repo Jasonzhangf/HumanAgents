@@ -953,7 +953,7 @@ async fn exec_readonly_shell(
 /// unconditionally, `&&` stops the list on failure, `||` runs only on failure, and `|` connects
 /// stdout of one process to stdin of the next. Every process is spawned from the literal argv of
 /// the plan, never through bash.
-pub(super) async fn run_readonly_plan(
+pub async fn run_readonly_plan(
     plan: &ReadonlyExecPlan,
     cwd: &Path,
     explicit_timeout_ms: Option<u64>,

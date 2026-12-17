@@ -604,9 +604,17 @@ pub fn normalize_non_waiting_task_owner(effective: &mut TaskSnapshot) {
 pub fn resolve_projected_task_semantic_stage(
     effective: &TaskSnapshot,
     waiting_on_timer: bool,
+    pending_managed_exec_count: usize,
     has_live_subtasks: bool,
     has_live_reviewer: bool,
 ) -> String {
+    if pending_managed_exec_count > 0 && effective.status != TaskStatus::Running {
+        return if pending_managed_exec_count > 1 {
+            format!("等待 {pending_managed_exec_count} 个后台命令完成")
+        } else {
+            "等待后台命令完成".to_string()
+        };
+    }
     if waiting_on_timer {
         return "等待定时唤醒".to_string();
     }

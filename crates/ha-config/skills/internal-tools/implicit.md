@@ -7,7 +7,7 @@ description: Implicit 编排者专属内置工具分类与调用规范（极短�
 
 ## 1. 极短摸底与并发派发边界
 - 内置代码读取/搜索工具仅限 1–2 次极短定向定位，用于确认目录结构、关键入口或共享工作树路径；严禁顺手串行读源码、手写改动或自己跑全量测试。
-- 摸底确立切片边界后，立即用 `swarm.spawn(role="worker"|"reviewer", ...)` 或 `shards` 并发派出全部就绪的只读调研（Reader）、并行实现（Author）或独立审查（Verifier）子任务，然后 `turn.end(deliveryOutcome="handed_off")` 等待。
+- 摸底确立切片边界后，立即用 `swarm.spawn(role="worker"|"reviewer", ...)` 或 `shards` 并发派出全部就绪的只读调研（Reader）、并行实现（Author）或独立审查（Verifier）子任务，然后 `turn.end(deliveryOutcome="handed_off")` 等待。若自身确需运行长耗时命令（>30–60 秒），显式设 `managed: true` 托管后直接 `turn.end(outcome="succeeded")` 休眠等待批量唤醒，严禁死等或轮询。
 - 共用根任务的 Git 工作树。父任务目录未更新时显式传入当前 `workspaceCwd`。`writeScope` 用于协调分工和潜在冲突，重叠时明确交接顺序。
 
 ## 2. 子 Agent 编排、看板通信与热切换

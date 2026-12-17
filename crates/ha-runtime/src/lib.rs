@@ -43,6 +43,7 @@ mod task_lifecycle;
 mod provider_router;
 mod swarm_board;
 mod patrol_timer_runtime;
+mod managed_exec;
 mod projection;
 
 pub use boot_recovery::StartupInferenceGateState;
@@ -145,6 +146,9 @@ pub(crate) struct RuntimeState {
     pub(crate) safety_guard: ha_types::SafetyGuardConfig,
     pub(crate) policy_overrides: ha_operators::fsm::RuntimePolicyTableOverride,
     pub(crate) pending_timers: HashMap<String, TimerScheduleRecord>,
+    pub(crate) managed_exec_jobs: HashMap<String, ha_types::ManagedExecJobRecord>,
+    pub(crate) managed_exec_abort_txs: HashMap<String, watch::Sender<bool>>,
+    pub(crate) managed_exec_coalesce_timers: HashMap<String, tokio::task::AbortHandle>,
     pub(crate) agent_idle_since: HashMap<String, tokio::time::Instant>,
     pub(crate) provider_pool: BTreeMap<String, ha_config::ProviderPoolEntry>,
     pub(crate) provider_health: BTreeMap<String, ha_operators::provider_health_op::ProviderHealthState>,
@@ -224,6 +228,7 @@ pub struct KernelRuntime {
     pub(crate) last_auto_audit: std::sync::Mutex<HashMap<String, Instant>>,
     pub(crate) last_storage_alert_epoch: std::sync::atomic::AtomicI64,
     pub(crate) notification_coalesce_window_ms: std::sync::atomic::AtomicU64,
+    pub(crate) managed_exec_coalesce_window_ms: std::sync::atomic::AtomicU64,
     pub(crate) provider_gate_notify: Arc<tokio::sync::Notify>,
     pub(crate) congestion_clock_origin: std::sync::OnceLock<tokio::time::Instant>,
     pub(crate) post_close_anomaly_sweep_scheduled: std::sync::atomic::AtomicBool,
@@ -322,6 +327,9 @@ impl KernelRuntime {
                 safety_guard: initial_safety_guard,
                 policy_overrides: initial_policy_overrides,
                 pending_timers: HashMap::new(),
+                managed_exec_jobs: HashMap::new(),
+                managed_exec_abort_txs: HashMap::new(),
+                managed_exec_coalesce_timers: HashMap::new(),
                 agent_idle_since: HashMap::new(),
                 provider_pool: initial_provider_pool,
                 provider_health: BTreeMap::new(),
@@ -378,6 +386,9 @@ impl KernelRuntime {
             } else {
                 60_000
             }),
+            managed_exec_coalesce_window_ms: std::sync::atomic::AtomicU64::new(
+                ha_operators::fsm::DEFAULT_MANAGED_EXEC_COALESCE_WINDOW_MS,
+            ),
             provider_gate_notify: Arc::new(tokio::sync::Notify::new()),
             congestion_clock_origin: std::sync::OnceLock::new(),
             post_close_anomaly_sweep_scheduled: std::sync::atomic::AtomicBool::new(false),

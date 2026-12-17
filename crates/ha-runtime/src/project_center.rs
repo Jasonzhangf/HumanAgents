@@ -667,6 +667,8 @@ impl KernelRuntime {
                         runtime_status: pt.runtime_status,
                         semantic_stage: pt.semantic_stage,
                         waiting_on_timer: pt.waiting_on_timer,
+                        waiting_on_managed_exec: pt.waiting_on_managed_exec,
+                        running_managed_exec_count: pt.running_managed_exec_count,
                         provider_id: pt.live_stats.provider_id,
                         model: pt.live_stats.model,
                         total_tokens: pt.live_stats.total_tokens,

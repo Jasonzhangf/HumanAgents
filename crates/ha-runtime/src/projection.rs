@@ -48,6 +48,10 @@ pub struct ProjectedTask {
     #[serde(default)]
     pub waiting_on_timer: bool,
     #[serde(default)]
+    pub waiting_on_managed_exec: bool,
+    #[serde(default)]
+    pub running_managed_exec_count: usize,
+    #[serde(default)]
     pub live_stats: TaskLiveStats,
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub last_activity_at: String,
@@ -298,6 +302,7 @@ impl KernelRuntime {
             .values()
             .filter_map(|tmr| tmr.task_id.as_deref())
             .collect();
+        let managed_exec_counts = Self::pending_managed_exec_task_counts_in_state(&st);
         let mut known_project_ids: HashSet<String> = HashSet::new();
         let mut known_agent_keys: HashSet<String> = HashSet::new();
         for p in &st.workspaces.global_projects {
@@ -346,8 +351,13 @@ impl KernelRuntime {
                 effective.status = eff;
                 let is_active = eff == TaskStatus::Running;
                 let is_queued = eff == TaskStatus::Queued;
+                let running_managed_exec_count = managed_exec_counts
+                    .get(&effective.task_id)
+                    .copied()
+                    .unwrap_or(0);
                 let waiting_on_timer =
                     !is_active && timer_task_ids.contains(effective.task_id.as_str());
+                let waiting_on_managed_exec = !is_active && running_managed_exec_count > 0;
                 let audit_advice = st.approval_audits.get(&effective.task_id).cloned();
                 normalize_non_waiting_task_owner(&mut effective);
                 let is_hold_state = matches!(
@@ -357,7 +367,7 @@ impl KernelRuntime {
                 let runtime_status =
                     ha_operators::subjects::s11_projection::project_task_runtime_status(
                         is_active,
-                        waiting_on_timer,
+                        waiting_on_timer || waiting_on_managed_exec,
                         is_queued,
                         is_hold_state,
                     )
@@ -380,7 +390,7 @@ impl KernelRuntime {
                     .run(
                         &ctx,
                         CallChainStallPlanRequest {
-                            waiting_on_timer,
+                            waiting_on_timer: waiting_on_timer || waiting_on_managed_exec,
                             threshold_secs: DEFAULT_STALL_SUSPECT_SECS,
                             now_unix_ms,
                         },
@@ -410,6 +420,7 @@ impl KernelRuntime {
                 let semantic_stage = resolve_projected_task_semantic_stage(
                     &effective,
                     waiting_on_timer,
+                    if is_active { 0 } else { running_managed_exec_count },
                     has_live_subtasks,
                     has_live_reviewer,
                 );
@@ -425,6 +436,7 @@ impl KernelRuntime {
                         is_agent_issued,
                         has_live_subtasks,
                         waiting_on_timer,
+                        waiting_on_managed_exec,
                         is_paused,
                         caller_role: None,
                         approval_channel: None,
@@ -489,6 +501,8 @@ impl KernelRuntime {
                     runtime_status,
                     semantic_stage,
                     waiting_on_timer,
+                    waiting_on_managed_exec,
+                    running_managed_exec_count: if is_active { 0 } else { running_managed_exec_count },
                     live_stats: stall_out.live_stats,
                     last_activity_at: stall_out.last_activity_at,
                     last_execution_at: stall_out.last_execution_at,
@@ -636,11 +650,16 @@ impl KernelRuntime {
             .read()
             .unwrap_or_else(|e| e.into_inner());
         let st = self.read_state();
-        let timer_task_ids: HashSet<&str> = st
+        let mut timer_task_ids: HashSet<&str> = st
             .pending_timers
             .values()
             .filter_map(|tmr| tmr.task_id.as_deref())
             .collect();
+        for job in st.managed_exec_jobs.values() {
+            if job.status == ha_types::ManagedExecStatus::Running || !job.delivered {
+                timer_task_ids.insert(job.task_id.as_str());
+            }
+        }
         let mut children_by_parent: HashMap<&str, Vec<&TaskSnapshot>> = HashMap::new();
         for child in st.tasks.values() {
             if let Some(pid) = child.parent_task_id.as_deref().filter(|s| !s.is_empty()) {
@@ -1503,6 +1522,7 @@ impl KernelRuntime {
         active_task_ids,
         queued_task_ids,
         pending_timer_task_ids,
+        pending_managed_exec_task_counts,
         active_intakes,
         tasks,
     ) = {
@@ -1545,6 +1565,8 @@ impl KernelRuntime {
             .values()
             .filter_map(|t| t.task_id.clone())
             .collect();
+        let pending_managed_exec_task_counts =
+            Self::pending_managed_exec_task_counts_in_state(&st);
         let intakes: Vec<ActiveIntakeProjectionInput> = st
             .active_intakes
             .values()
@@ -1592,6 +1614,7 @@ impl KernelRuntime {
             active_ids,
             queued_ids,
             timer_ids,
+            pending_managed_exec_task_counts,
             intakes,
             snaps,
         )
@@ -1623,6 +1646,7 @@ impl KernelRuntime {
         active_task_ids,
         queued_task_ids,
         pending_timer_task_ids,
+        pending_managed_exec_task_counts,
         active_intakes,
         tasks,
         tickets,

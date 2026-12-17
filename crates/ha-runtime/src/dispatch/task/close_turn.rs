@@ -392,6 +392,8 @@ pub(super) fn op_turn_end(ctx: &KernelToolCtx<'_>) -> Result<String, String> {
         || latest_snap.status.is_terminal()
     {
         ctx.rt.cancel_timers_for_task(ctx.task_id);
+        ctx.rt
+            .cancel_managed_exec_for_task(ctx.task_id, "任务轮次已交回/进入验收/终态，终止托管命令");
     }
     ok_json(build_turn_end_ack_json_pure(
         &admitted, actual_returned_to.as_deref(), submitted_delivery.as_ref(), peer_handoff_receipt,

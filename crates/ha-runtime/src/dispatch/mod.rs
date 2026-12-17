@@ -28,10 +28,10 @@ mod task_create;
 mod task_mutate;
 mod ticket_bug;
 
-pub(super) type ToolArgs<'a> = ha_types::JsonOpArgs<'a, BTreeMap<String, Value>>;
+pub(crate) type ToolArgs<'a> = ha_types::JsonOpArgs<'a, BTreeMap<String, Value>>;
 
 #[derive(Clone, Copy)]
-pub(super) struct KernelToolCtx<'a> {
+pub(crate) struct KernelToolCtx<'a> {
     pub rt: &'a Arc<KernelRuntime>,
     pub task_id: &'a str,
     pub snap: &'a TaskSnapshot,
@@ -58,7 +58,7 @@ impl<'a> KernelToolCtx<'a> {
     }
 }
 
-pub(super) fn ok_json(val: impl Serialize) -> Result<String, String> {
+pub(crate) fn ok_json(val: impl Serialize) -> Result<String, String> {
     Ok(serde_json::to_string(&val).unwrap_or_else(|_| "{}".into()))
 }
 
@@ -161,8 +161,10 @@ pub const KERNEL_TOOL_DISPATCH_TABLE: &[Operation<KernelToolCall, KernelToolOutc
     kt_op("bug.create", "Bug", Some(("Workspace", "scopes", "downward")), "project_scoped", sync_tool!(ticket_bug::op_bug_create)),
     kt_op("bug.reopen", "Bug", None, "clears_stale_resolution", sync_tool!(ticket_bug::op_bug_reopen)),
     kt_op("bug.update", "Bug", None, "no_active_tickets_on_close", sync_tool!(ticket_bug::op_bug_update)),
-    // Patrol & timers (10)
+    // Patrol, timers & managed async exec (12)
     kt_op("timer.schedule", "PendingTimer", None, "bounded_timer", sync_tool!(patrol_timer::op_timer_schedule)),
+    kt_op("exec.status", "ManagedExecJob", None, "scoped_read", sync_tool!(crate::managed_exec::op_exec_status)),
+    kt_op("exec.cancel", "ManagedExecJob", None, "live_task_only", sync_tool!(crate::managed_exec::op_exec_cancel)),
     kt_op("patrol.status", "PatrolEvent", None, "readonly_query", sync_tool!(patrol_timer::op_patrol_status)),
     kt_op("patrol.silence", "PatrolEvent", None, "extend_only_min_300s", sync_tool!(patrol_timer::op_patrol_silence)),
     kt_op("patrol.subscribe", "PatrolJob", None, "project_scoped", sync_tool!(patrol_timer::op_patrol_subscribe)),

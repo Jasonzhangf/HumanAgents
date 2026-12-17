@@ -12,6 +12,7 @@ mod transitions;
 
 pub use create::CreateTrustLevel;
 pub(crate) use create::{SessionDeliveryRequest, SessionDeliveryWakeMode};
+pub(crate) use transitions::task_input_fields;
 
 pub(crate) struct ActiveTaskGuard {
     rt: Arc<KernelRuntime>,
@@ -70,7 +71,7 @@ fn commit_queue_transition(
     Ok(true)
 }
 
-fn append_queue_plan(
+pub(crate) fn append_queue_plan(
     journal: &dyn ha_types::JournalSink,
     id: &str,
     mut plan: ha_operators::fsm::TaskTransitionPlan,
@@ -92,7 +93,7 @@ fn append_queue_plan(
     Ok(queued)
 }
 
-fn publish_queued(st: &mut RuntimeState, id: &str, queued: TaskSnapshot) {
+pub(crate) fn publish_queued(st: &mut RuntimeState, id: &str, queued: TaskSnapshot) {
     st.tasks.insert(id.into(), queued);
     if !st.queue.iter().any(|queued_id| queued_id == id) {
         st.queue.push_back(id.into());

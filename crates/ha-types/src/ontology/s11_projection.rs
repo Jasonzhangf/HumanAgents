@@ -200,6 +200,7 @@ pub struct BoardProjectionContext {
     pub active_task_ids: Vec<String>,
     pub queued_task_ids: Vec<String>,
     pub pending_timer_task_ids: Vec<String>,
+    pub pending_managed_exec_task_counts: BTreeMap<String, usize>,
     pub active_intakes: Vec<ActiveIntakeProjectionInput>,
     pub tasks: Vec<TaskSnapshot>,
     pub tickets: Vec<TicketRecord>,

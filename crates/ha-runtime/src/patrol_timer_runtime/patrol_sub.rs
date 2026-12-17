@@ -39,7 +39,11 @@ impl KernelRuntime {
                 .pending_timers
                 .values()
                 .any(|tmr| tmr.task_id.as_deref() == Some(t.task_id.as_str()));
-            if waiting_on_timer {
+            let waiting_on_managed_exec = st.managed_exec_jobs.values().any(|job| {
+                job.task_id == t.task_id
+                    && (job.status == ha_types::ManagedExecStatus::Running || !job.delivered)
+            });
+            if waiting_on_timer || waiting_on_managed_exec {
                 return false;
             }
             matches!(t.status, TaskStatus::Running | TaskStatus::Queued)

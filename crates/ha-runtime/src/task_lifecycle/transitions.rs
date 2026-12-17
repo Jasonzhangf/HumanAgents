@@ -1,6 +1,6 @@
 use super::*;
 
-fn task_input_fields(
+pub(crate) fn task_input_fields(
     text: &str,
     source: &str,
     use_directive_field: bool,
@@ -563,12 +563,21 @@ impl KernelRuntime {
             return Ok(Vec::new());
         }
         let id_set: HashSet<String> = unique_ids.iter().cloned().collect();
+        let mut exec_txs = Vec::new();
+        let mut exec_changed = false;
         let (txs, notifies) = {
             let mut st = self.state.write().unwrap_or_else(|e| e.into_inner());
             st.queue.retain(|id| !id_set.contains(id));
             for id in &unique_ids {
                 st.pending_requeue.remove(id);
                 Self::cancel_coalesced_notification_wake_in_state(&mut st, id);
+                let (etxs, echanged) = Self::cancel_managed_exec_for_task_in_state(
+                    &mut st,
+                    id,
+                    &format!("任务停止，终止关联托管命令：{reason}"),
+                );
+                exec_txs.extend(etxs);
+                exec_changed |= echanged;
             }
             let mut txs = Vec::new();
             let mut notifies = Vec::new();
@@ -582,6 +591,12 @@ impl KernelRuntime {
             }
             (txs, notifies)
         };
+        for tx in exec_txs {
+            let _ = tx.send(true);
+        }
+        if exec_changed {
+            self.save_managed_exec_jobs();
+        }
         for tx in txs {
             let _ = tx.send(true);
         }
@@ -1273,13 +1288,18 @@ impl KernelRuntime {
         abort_active: bool,
     ) {
         let agent_key_opt = snapshot.agent_key.clone();
-        let (abort_tx, timer_removed) = {
+        let (abort_tx, timer_removed, exec_txs, exec_changed) = {
             let mut st = self.state.write().unwrap_or_else(|e| e.into_inner());
             st.tasks.insert(task_id.to_string(), snapshot);
             st.queue.retain(|id| id != task_id);
             st.pending_requeue.remove(task_id);
             Self::cancel_coalesced_notification_wake_in_state(&mut st, task_id);
             let timer_removed = Self::cancel_timers_for_task_in_state(&mut st, task_id);
+            let (exec_txs, exec_changed) = Self::cancel_managed_exec_for_task_in_state(
+                &mut st,
+                task_id,
+                "任务已关闭，终止关联托管命令",
+            );
             let tx = if abort_active {
                 st.active.remove(task_id);
                 st.abort_txs.remove(task_id)
@@ -1289,10 +1309,16 @@ impl KernelRuntime {
             if let Some(ref ak) = agent_key_opt {
                 Self::refresh_agent_idle_since_in_state(&mut st, ak, None);
             }
-            (tx, timer_removed)
+            (tx, timer_removed, exec_txs, exec_changed)
         };
+        for tx in exec_txs {
+            let _ = tx.send(true);
+        }
         if timer_removed {
             self.save_pending_timers();
+        }
+        if exec_changed {
+            self.save_managed_exec_jobs();
         }
         if let Some(tx) = abort_tx {
             let _ = tx.send(true);

@@ -9,13 +9,14 @@ description: HumanAgent 全量内置内核工具速查与零探路规范（覆�
 
 ## 1. 工作区、代码与检索工具
 - `read_file({ path })` / `write_file({ path, content })` / `edit_file({ path, oldText, newText })`
-- `exec_command({ command })`：在当前工作区执行命令（仅用于构建、测试、git 或无专用内置工具的动作）。
+- `exec_command({ command, managed?, timeoutSecs?, wakePolicy? })`（别名 `shell`）：在当前工作区执行命令（仅用于构建、测试、git 或无专用内置工具的动作）。默认同步（`managed: false`）；长耗时命令可显式传 `managed: true` 异步托管。
+- `exec.status({ jobId?, tailLines? })` / `exec.cancel({ jobId, reason? })`：只读查询或主动取消当前任务的后台托管命令。
 - `code.search` / `code.symbols` / `code.calls` / `code.value_flow` / `code.query`：代码结构与调用链检索。
 - `web.search({ query, intent? })` / `web.fetch({ url, useBrowser? })`：多引擎搜索与网页正文提取。
 
 ## 2. 多机运维、远端项目、巡检与浏览器工具
 - `remote.machines()`：1 次枚举全部 ZTerm 在线设备、集群 Peer 与本地密码保险箱脱敏状态。
-- `remote.exec({ device, command, useSudo?, timeoutSec?, purpose? })`：经 ZTerm 在远端执行命令（支持保险箱自动提权脱敏）。
+- `remote.exec({ device, command, useSudo?, managed?, timeoutSec?, wakePolicy?, purpose? })`：经 ZTerm 在远端执行命令（支持保险箱自动提权脱敏；慢命令可显式设 `managed: true` 转异步托管）。
 - `workspace.create({ cwd, name?, projectName?, createIfMissing?, machineId?, machineName? })`：CEO 专用，注册本地或远端项目并生成 `<projectId>:explicit`。
 - `patrol.create` / `patrol.list` / `patrol.update` / `patrol.silence` / `patrol.delete` / `patrol.trigger`：管理持久巡检表单与静默窗口。
 - `node.upgrade({ nodeId, onlySilentPlatforms?, force?, restart? })`：单节点或全集群静默 OTA 升级。
@@ -80,3 +81,10 @@ swarm.read({ "taskId": "task-d060aec7" })
 ## 5. 任务间直转（Steer）与人类排队（Q）边界
 - `Q`（待派发队列）仅供人类在浏览器控制台手动排队编辑使用。
 - 任务间通讯、CLI（`humanagent-rs send`）与定时巡检触发消息在目标 Agent 忙碌时一律直接走 `steer` 注入，不再积压到人类排队队列。
+
+## 6. 异步托管执行与主动休眠规范（`managed: true`）
+- **默认同步（`managed: false`）**：预计 30–60 秒内完成的短命令（如 `git status`、定向单测、快速状态查询）必须使用默认同步模式，严禁对短命令开启托管，避免频繁休眠/唤醒浪费上下文。
+- **显式异步托管（`managed: true`）**：全量编译、全量测试、打包下载、慢速脚本或远端长耗时 `remote.exec`，由执行者主动设置 `managed: true`（可选 `timeoutSecs` 最长 3600s）；同轮可并发发起多个互不冲突的托管命令，立即拿到 `jobId` 与 `logPath`。
+- **主动休眠与严禁轮询**：发起托管命令后，若当前轮次已无其他可立即推进的独立动作，应立刻调用 `turn.end(outcome="succeeded", summary="已托管执行 <jobId>，休眠等待结果投递")` 主动休眠释放运行时；严禁紧接着 `sleep` 或循环调用 `exec.status` 轮询！
+- **30 秒批量合并与唤醒**：默认 `wakePolicy="each"` 下，框架会自动把 30 秒内完成的同任务多个托管命令合并成一条回执一次性投递并唤醒你；若必须等本批全部跑完再唤醒，可传 `wakePolicy="all"`。
+- **多方向分工边界**：需要并发调研多模块或并行修改代码仍用 `swarm.spawn` 派发子 Agent；异步托管仅用于当前执行者自身发起的长耗时 shell / 远端命令免死等。

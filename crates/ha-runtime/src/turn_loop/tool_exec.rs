@@ -359,7 +359,7 @@ impl KernelRuntime {
         }
     }
 
-    pub(super) async fn execute_turn_tools(
+    pub(crate) async fn execute_turn_tools(
         self: &Arc<Self>,
         task_id: &str,
         snap: &TaskSnapshot,
@@ -627,14 +627,77 @@ impl KernelRuntime {
                     ) {
                         Ok(ha_operators::subjects::s5_turn_verification::AdmittedToolExecution::ImmediateResult(res)) => res,
                         Ok(admitted) => {
-                            let tool_abort_rx = abort_rx.clone();
-                            tokio::select! {
-                                biased;
-                                _ = wait_for_abort(abort_rx) => {
-                                    turn_ended = true;
-                                    skipped("[tool skipped: task aborted or steered during execution]")
+                            let managed_requested = call
+                                .arguments
+                                .get("managed")
+                                .and_then(Value::as_bool)
+                                .unwrap_or(false);
+                            let managed_shell_action = matches!(
+                                admitted,
+                                ha_operators::subjects::s5_turn_verification::AdmittedToolExecution::Execute {
+                                    action: ha_operators::subjects::s5_turn_verification::AdmittedToolAction::ExecBashShell { .. }
+                                        | ha_operators::subjects::s5_turn_verification::AdmittedToolAction::ExecReadonlyPlan { .. },
+                                    ..
                                 }
-                                r = ha_operators::tool_ops::execute_admitted_tool_operator_with_cancel(&tctx, call, admitted, Some(tool_abort_rx)) => r,
+                            );
+                            if managed_requested && managed_shell_action {
+                                let wake_policy_raw = call
+                                    .arguments
+                                    .get("wakePolicy")
+                                    .or_else(|| call.arguments.get("wake_policy"))
+                                    .and_then(Value::as_str);
+                                match ha_operators::fsm::parse_managed_exec_wake_policy(wake_policy_raw) {
+                                    Ok(wake_policy) => {
+                                        let explicit_ms = call
+                                            .arguments
+                                            .get("timeoutMs")
+                                            .and_then(Value::as_u64);
+                                        let explicit_secs = call
+                                            .arguments
+                                            .get("timeoutSecs")
+                                            .and_then(Value::as_u64);
+                                        let timeout_secs =
+                                            ha_operators::fsm::resolve_managed_exec_timeout_secs(
+                                                explicit_ms,
+                                                explicit_secs,
+                                            );
+                                        let ha_operators::subjects::s5_turn_verification::AdmittedToolExecution::Execute {
+                                            action,
+                                            ..
+                                        } = admitted
+                                        else {
+                                            unreachable!()
+                                        };
+                                        self.spawn_managed_local_exec(
+                                            task_id,
+                                            holder,
+                                            call,
+                                            action,
+                                            ws_root,
+                                            &effective_sandbox,
+                                            is_runtime_data_root,
+                                            wake_policy,
+                                            timeout_secs,
+                                        )
+                                    }
+                                    Err(err) => ha_types::ToolResult {
+                                        call_id: call.call_id.clone(),
+                                        name: call.name.clone(),
+                                        ok: false,
+                                        output: err,
+                                        semantic: None,
+                                    },
+                                }
+                            } else {
+                                let tool_abort_rx = abort_rx.clone();
+                                tokio::select! {
+                                    biased;
+                                    _ = wait_for_abort(abort_rx) => {
+                                        turn_ended = true;
+                                        skipped("[tool skipped: task aborted or steered during execution]")
+                                    }
+                                    r = ha_operators::tool_ops::execute_admitted_tool_operator_with_cancel(&tctx, call, admitted, Some(tool_abort_rx)) => r,
+                                }
                             }
                         }
                         Err(err) => ha_types::ToolResult {
