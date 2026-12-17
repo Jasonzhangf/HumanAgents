@@ -53,10 +53,15 @@ pub fn default_allowed_tools(role: ConsoleAgentRole) -> &'static [&'static str] 
     }
 }
 
-pub fn compile_param_schema(params: &[ParamSpec]) -> Value {
+fn compile_param_schema_filtered(params: &[ParamSpec], mask: Option<RoleSurfaceMask>) -> Value {
     let mut props = Map::with_capacity(params.len());
     let mut required = Vec::new();
     for p in params {
+        if let Some(role_mask) = mask {
+            if !p.visible_roles.contains(role_mask) {
+                continue;
+            }
+        }
         let mut field = match p.ty {
             ParamType::Str => json!({ "type": "string" }),
             ParamType::Int => json!({ "type": "integer" }),
@@ -71,8 +76,10 @@ pub fn compile_param_schema(params: &[ParamSpec]) -> Value {
             ParamType::StrMap => {
                 json!({ "type": "object", "additionalProperties": { "type": "string" } })
             }
-            ParamType::Obj(sub) => compile_param_schema(sub),
-            ParamType::ObjArray(sub) => json!({ "type": "array", "items": compile_param_schema(sub) }),
+            ParamType::Obj(sub) => compile_param_schema_filtered(sub, mask),
+            ParamType::ObjArray(sub) => {
+                json!({ "type": "array", "items": compile_param_schema_filtered(sub, mask) })
+            }
         };
         if !p.desc.is_empty() {
             if let Some(obj) = field.as_object_mut() {
@@ -91,6 +98,14 @@ pub fn compile_param_schema(params: &[ParamSpec]) -> Value {
         root.insert("required".into(), Value::Array(required));
     }
     Value::Object(root)
+}
+
+pub fn compile_param_schema(params: &[ParamSpec]) -> Value {
+    compile_param_schema_filtered(params, None)
+}
+
+pub fn compile_param_schema_for_mask(params: &[ParamSpec], mask: RoleSurfaceMask) -> Value {
+    compile_param_schema_filtered(params, Some(mask))
 }
 
 /// Shared JSON operation argument extractor across HTTP UI, ACP, and runtime channels.

@@ -1929,6 +1929,7 @@ pub struct UserFacingTaskCloseDeliveryFacts {
 pub enum UserFacingTaskCloseDeliveryVerdict {
     Allow,
     RejectMissingUserReply,
+    RejectUserReplyOnNonUserFacingTask,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
@@ -1967,9 +1968,16 @@ pub const USER_FACING_TASK_CLOSE_DELIVERY_TABLE: &[UserFacingTaskCloseDeliveryRu
     UserFacingTaskCloseDeliveryRule {
         is_user_facing_top_level: Some(false),
         outcome_is_succeeded: None,
-        has_user_reply: None,
+        has_user_reply: Some(false),
         verdict: UserFacingTaskCloseDeliveryVerdict::Allow,
         rationale: "内部子任务、委派收口或跨项目内部 Ticket 回传无需 userReply",
+    },
+    UserFacingTaskCloseDeliveryRule {
+        is_user_facing_top_level: Some(false),
+        outcome_is_succeeded: None,
+        has_user_reply: Some(true),
+        verdict: UserFacingTaskCloseDeliveryVerdict::RejectUserReplyOnNonUserFacingTask,
+        rationale: "禁止向非用户顶层任务传入 userReply，避免面向用户的交付正文被写入内部 checkpoint 而用户不可见",
     },
 ];
 
@@ -2089,29 +2097,6 @@ mod notification_coalesce_table_tests {
         let outcome = classify_task_input_source(Some("task_outcome"), false, false).unwrap();
         assert!(outcome.live_delivery);
         assert!(outcome.coalesce_notification);
-    }
-}
-
-#[cfg(test)]
-mod user_facing_close_delivery_table_tests {
-    use super::*;
-
-    #[test]
-    fn user_facing_task_close_delivery_table_is_complete_and_disjoint() {
-        for top in [false, true] {
-            for succeeded in [false, true] {
-                for has_reply in [false, true] {
-                    let verdict = evaluate_user_facing_task_close_delivery(
-                        UserFacingTaskCloseDeliveryFacts {
-                            is_user_facing_top_level: top,
-                            outcome_is_succeeded: succeeded,
-                            has_user_reply: has_reply,
-                        },
-                    );
-                    assert_eq!(verdict, UserFacingTaskCloseDeliveryVerdict::Allow);
-                }
-            }
-        }
     }
 }
 
@@ -2351,6 +2336,32 @@ mod task_conclusion_dedupe_and_commit_table_tests {
                     needs_drain_queue: false,
                 }
             );
+        }
+    }
+
+    #[test]
+    fn user_facing_task_close_delivery_table_covers_all_8_combinations() {
+        for is_user_facing_top_level in [false, true] {
+            for outcome_is_succeeded in [false, true] {
+                for has_user_reply in [false, true] {
+                    let verdict = evaluate_user_facing_task_close_delivery(
+                        UserFacingTaskCloseDeliveryFacts {
+                            is_user_facing_top_level,
+                            outcome_is_succeeded,
+                            has_user_reply,
+                        },
+                    );
+                    let expected = if !is_user_facing_top_level && has_user_reply {
+                        UserFacingTaskCloseDeliveryVerdict::RejectUserReplyOnNonUserFacingTask
+                    } else {
+                        UserFacingTaskCloseDeliveryVerdict::Allow
+                    };
+                    assert_eq!(
+                        verdict, expected,
+                        "mismatch for ({is_user_facing_top_level}, {outcome_is_succeeded}, {has_user_reply})"
+                    );
+                }
+            }
         }
     }
 }

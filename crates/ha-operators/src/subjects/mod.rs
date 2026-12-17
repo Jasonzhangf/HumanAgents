@@ -123,6 +123,7 @@ mod tests {
             ("DelegatedTurnFinishRequest", size_of::<super::s5_close_turn_execution_plan::DelegatedTurnFinishRequest>(), 64),
             ("TurnEndJournalMutationRequest", size_of::<super::s5_close_turn_execution_plan::TurnEndJournalMutationRequest>(), 64),
             ("TurnEndPostCommitRequest", size_of::<super::s5_close_turn_execution_plan::TurnEndPostCommitRequest>(), 64),
+            ("DelegatedOutcomeNoticeRequest", size_of::<super::s5_close_turn_execution_plan::DelegatedOutcomeNoticeRequest>(), 64),
             ("WatchdogRepairPlanRequest", size_of::<super::s7_watchdog_repair_plan::WatchdogRepairPlanRequest>(), 64),
             ("ActiveStallSweepRequest", size_of::<super::s7_stall_deadlock_plan::ActiveStallSweepRequest>(), 64),
             ("ZombieDeadlockPlanRequest", size_of::<super::s7_stall_deadlock_plan::ZombieDeadlockPlanRequest>(), 64),

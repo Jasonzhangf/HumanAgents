@@ -4773,7 +4773,6 @@ async fn gate_direction_b_ticketless_review_version_outcomes_fifo_and_chat_isola
                     ("outcome".into(), serde_json::json!("succeeded")),
                     ("deliveryOutcome".into(), serde_json::json!("verified_delivered")),
                     ("summary".into(), serde_json::json!("Verified v2 closed")),
-                    ("userReply".into(), serde_json::json!("### 结论摘要\nVerified v2 closed")),
                 ]
                 .into_iter()
                 .collect(),

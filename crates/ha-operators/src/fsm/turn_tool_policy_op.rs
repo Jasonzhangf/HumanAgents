@@ -3,10 +3,8 @@
 //! Projects role, subagent, and design-agent tool schemas and runtime call authorization
 //! strictly from the global single-source `ha_config::OPERATION_CONTRACT_TABLE` (`RoleSurfaceMask`).
 
-use crate::tool_ops::{core_tool_definitions_slice, denied_result};
-use ha_config::{
-    authorized_tools_for_mask, lookup_op_contract, model_exposed_tools_for_mask, RoleSurfaceMask,
-};
+use crate::tool_ops::{core_tool_definitions_for_mask, denied_result};
+use ha_config::{authorized_tools_for_mask, lookup_op_contract, RoleSurfaceMask};
 use ha_types::{ConsoleAgentRole, SubagentRole, ToolCall, ToolDefinition, ToolResult};
 
 pub use ha_config::{
@@ -162,17 +160,14 @@ pub fn resolve_turn_tool_policy(input: &TurnToolPolicyInput<'_>) -> TurnToolPoli
         !input.write_scope.is_empty(),
     );
     let allowed_names = authorized_tools_for_mask(mask);
-    let model_visible = model_exposed_tools_for_mask(mask);
     let allow_ask_user = input.is_active_ceo_node && allowed_names.contains(&"ask.user");
 
-    let tools = core_tool_definitions_slice()
-        .iter()
+    let tools = core_tool_definitions_for_mask(mask)
+        .into_iter()
         .filter(|t| {
-            model_visible.contains(&t.name.as_str())
-                && (input.is_active_ceo_node
-                    || !lookup_op_contract(&t.name).is_some_and(|r| r.requires_active_ceo_node))
+            input.is_active_ceo_node
+                || !lookup_op_contract(&t.name).is_some_and(|r| r.requires_active_ceo_node)
         })
-        .cloned()
         .collect();
 
     TurnToolPolicy {
@@ -420,5 +415,31 @@ mod tests {
             .tools
             .iter()
             .any(|t| t.name == "permission.request"));
+
+        // Per-role tool & param isolation: Implicit never sees user.reply / task.close / turn.end.userSummary.
+        let implicit_tools = resolve_role_tool_definitions(ConsoleAgentRole::Implicit, None);
+        assert!(!implicit_tools.iter().any(|t| t.name == "user.reply" || t.name == "task.close"));
+        let implicit_turn_end = implicit_tools.iter().find(|t| t.name == "turn.end").unwrap();
+        let implicit_te_props = implicit_turn_end.parameters["properties"].as_object().unwrap();
+        assert!(!implicit_te_props.contains_key("userSummary"));
+        assert!(!implicit_te_props.contains_key("verdict"));
+        assert!(!implicit_te_props.contains_key("reportPath"));
+
+        let reviewer_turn_end = reviewer.tools.iter().find(|t| t.name == "turn.end").unwrap();
+        let reviewer_te_props = reviewer_turn_end.parameters["properties"].as_object().unwrap();
+        assert!(reviewer_te_props.contains_key("verdict"));
+        assert!(reviewer_te_props.contains_key("reportPath"));
+        assert!(!reviewer_te_props.contains_key("userSummary"));
+
+        for mgr_role in [ConsoleAgentRole::Explicit, ConsoleAgentRole::Ceo] {
+            let mgr_tools = resolve_role_tool_definitions(mgr_role, None);
+            assert!(mgr_tools.iter().any(|t| t.name == "user.reply"));
+            let tc = mgr_tools.iter().find(|t| t.name == "task.close").unwrap();
+            assert!(tc.parameters["properties"].get("userReply").is_some());
+            let te = mgr_tools.iter().find(|t| t.name == "turn.end").unwrap();
+            assert!(te.parameters["properties"].get("userSummary").is_some());
+            assert!(te.parameters["properties"].get("verdict").is_none());
+            assert!(te.parameters["properties"].get("reportPath").is_none());
+        }
     }
 }

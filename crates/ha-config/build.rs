@@ -185,12 +185,52 @@ fn compile_and_verify_op_contract_lists(out_dir: &Path) {
             | RoleSurfaceMask::SUB_AUDITOR.0
             | RoleSurfaceMask::SUB_WORKER.0,
     );
-    for human_tool in ["ask.user", "browser.takeover", "vault.request_credential"] {
+    for human_tool in ["ask.user", "user.reply", "browser.takeover", "vault.request_credential"] {
         let r = seen.get(human_tool).expect("human-only tool exists");
         assert_eq!(
             r.roles.0 & non_human.0,
             0,
             "human-only tool `{human_tool}` leaked into non-human role mask"
+        );
+    }
+    let user_reply_tool = seen.get("user.reply").expect("user.reply tool exists");
+    assert_eq!(
+        user_reply_tool.roles,
+        RoleSurfaceMask::MGR,
+        "`user.reply` must be restricted strictly to RoleSurfaceMask::MGR (CEO | EXPLICIT)"
+    );
+    let task_close_row = seen.get("task.close").expect("task.close tool exists");
+    let user_reply_param = task_close_row
+        .params
+        .iter()
+        .find(|p| p.name == "userReply")
+        .expect("task.close userReply param exists");
+    assert_eq!(
+        user_reply_param.visible_roles,
+        RoleSurfaceMask::MGR,
+        "`task.close.userReply` must be visible strictly to RoleSurfaceMask::MGR"
+    );
+    let turn_end_row = seen.get("turn.end").expect("turn.end tool exists");
+    let user_summary_param = turn_end_row
+        .params
+        .iter()
+        .find(|p| p.name == "userSummary")
+        .expect("turn.end userSummary param exists");
+    assert_eq!(
+        user_summary_param.visible_roles,
+        RoleSurfaceMask::MGR,
+        "`turn.end.userSummary` must be visible strictly to RoleSurfaceMask::MGR"
+    );
+    for reviewer_param in ["verdict", "reportPath"] {
+        let param = turn_end_row
+            .params
+            .iter()
+            .find(|p| p.name == reviewer_param)
+            .expect("reviewer turn.end param exists");
+        assert_eq!(
+            param.visible_roles,
+            RoleSurfaceMask::SUB_REVIEWER,
+            "`turn.end.{reviewer_param}` must be visible strictly to RoleSurfaceMask::SUB_REVIEWER"
         );
     }
     let non_workspace_writers = RoleSurfaceMask(

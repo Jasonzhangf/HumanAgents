@@ -1,5 +1,6 @@
 use ha_config::{
-    compile_param_schema, lookup_op_contract, OpExecClass, OPERATION_CONTRACT_TABLE,
+    compile_param_schema, compile_param_schema_for_mask, lookup_op_contract, OpExecClass,
+    RoleSurfaceMask, OPERATION_CONTRACT_TABLE,
 };
 use ha_types::{ConsoleAgentRole, ToolDefinition, ToolResult};
 
@@ -21,6 +22,19 @@ pub fn core_tool_definitions_slice() -> &'static [ToolDefinition] {
         .as_slice()
 }
 
+
+/// Role-scoped model-exposed tool schemas filtering both tools and parameters by `RoleSurfaceMask`.
+pub fn core_tool_definitions_for_mask(mask: RoleSurfaceMask) -> Vec<ToolDefinition> {
+    OPERATION_CONTRACT_TABLE
+        .iter()
+        .filter(|row| row.expose_to_model && row.roles.contains(mask))
+        .map(|row| ToolDefinition {
+            name: row.name.to_string(),
+            description: row.description.to_string(),
+            parameters: compile_param_schema_for_mask(row.params, mask),
+        })
+        .collect()
+}
 
 pub fn core_tool_definitions_for_role(role: ConsoleAgentRole) -> Vec<ToolDefinition> {
     crate::fsm::turn_tool_policy_op::resolve_role_tool_definitions(role, None)

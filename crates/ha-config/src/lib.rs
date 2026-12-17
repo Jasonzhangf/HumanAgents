@@ -567,4 +567,59 @@ model = "claude-sonnet-4-6"
         assert_eq!(cfg.provider_probe_interval_secs, 0);
         let _ = fs::remove_dir_all(&dir);
     }
+
+    #[test]
+    fn user_facing_tools_and_params_are_strictly_isolated_per_role_mask() {
+        let non_user_facing = [
+            RoleSurfaceMask::IMPLICIT,
+            RoleSurfaceMask::PATROL,
+            RoleSurfaceMask::MEMORY,
+            RoleSurfaceMask::AUDITOR,
+            RoleSurfaceMask::SUB_WORKER,
+            RoleSurfaceMask::SUB_REVIEWER,
+            RoleSurfaceMask::SUB_AUDITOR,
+            RoleSurfaceMask::DESIGN_AUTHOR,
+            RoleSurfaceMask::DESIGN_READONLY,
+        ];
+        for mask in non_user_facing {
+            assert!(
+                !authorized_tools_for_mask(mask).contains(&"user.reply")
+                    && !model_exposed_tools_for_mask(mask).contains(&"user.reply"),
+                "non-user-facing mask {mask:?} must not expose `user.reply`"
+            );
+        }
+
+        let turn_end = lookup_op_contract("turn.end").expect("turn.end row");
+        for mask in [RoleSurfaceMask::IMPLICIT, RoleSurfaceMask::SUB_WORKER] {
+            let schema = compile_param_schema_for_mask(turn_end.params, mask);
+            let props = schema["properties"].as_object().unwrap();
+            assert!(!props.contains_key("userSummary"), "{mask:?} must not see turn.end.userSummary");
+            assert!(!props.contains_key("verdict"), "{mask:?} must not see turn.end.verdict");
+            assert!(!props.contains_key("reportPath"), "{mask:?} must not see turn.end.reportPath");
+        }
+        let rev_schema = compile_param_schema_for_mask(turn_end.params, RoleSurfaceMask::SUB_REVIEWER);
+        let rev_props = rev_schema["properties"].as_object().unwrap();
+        assert!(rev_props.contains_key("verdict"));
+        assert!(rev_props.contains_key("reportPath"));
+        assert!(!rev_props.contains_key("userSummary"));
+
+        let task_close = lookup_op_contract("task.close").expect("task.close row");
+        for mask in [RoleSurfaceMask::EXPLICIT, RoleSurfaceMask::CEO] {
+            let te_props = compile_param_schema_for_mask(turn_end.params, mask)["properties"].clone();
+            assert!(te_props.get("userSummary").is_some(), "{mask:?} must see turn.end.userSummary");
+            assert!(te_props.get("verdict").is_none(), "{mask:?} must not see turn.end.verdict");
+            assert!(te_props.get("reportPath").is_none(), "{mask:?} must not see turn.end.reportPath");
+
+            let tc_props = compile_param_schema_for_mask(task_close.params, mask)["properties"].clone();
+            assert!(tc_props.get("userReply").is_some(), "{mask:?} must see task.close.userReply");
+        }
+        for mask in [
+            RoleSurfaceMask::AUDITOR,
+            RoleSurfaceMask::DESIGN_AUTHOR,
+            RoleSurfaceMask::DESIGN_READONLY,
+        ] {
+            let tc_props = compile_param_schema_for_mask(task_close.params, mask)["properties"].clone();
+            assert!(tc_props.get("userReply").is_none(), "{mask:?} must not see task.close.userReply");
+        }
+    }
 }

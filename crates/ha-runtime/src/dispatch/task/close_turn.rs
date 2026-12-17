@@ -11,7 +11,7 @@ use ha_operators::{
         s5_turn_end_post_commit_plan, AdmittedTurnEndJournalMutationPlan, DelegatedTurnFinishContext,
         DelegatedTurnFinishRequest, TurnEndJournalMutationContext, TurnEndJournalMutationRequest,
         TurnEndPostCommitContext, TurnEndPostCommitRequest, TurnEndPostCommitRoute,
-        DEFAULT_CLOSE_TURN_EXECUTION_POLICY_TABLE,
+        TurnEndUserDeliveryMode, DEFAULT_CLOSE_TURN_EXECUTION_POLICY_TABLE,
     },
     subjects::s5_turn_settlement::{
         plan_review_report_write, s5_hybrid_peer_handoff_settlement, AdmittedHybridPeerHandoffPlan,
@@ -366,8 +366,22 @@ pub(super) fn op_turn_end(ctx: &KernelToolCtx<'_>) -> Result<String, String> {
     if let Some((pid, auto_name)) = post_plan.auto_rename_project {
         ctx.rt.auto_rename_project_if_unlocked(&pid, &auto_name);
     }
-    if post_plan.emit_user_chat {
-        ctx.rt.append_chat("assistant", &admitted.user_summary, Some(ctx.holder), Some(ctx.task_id), &[]);
+    match post_plan.user_delivery_mode {
+        TurnEndUserDeliveryMode::None => {}
+        TurnEndUserDeliveryMode::PlainStandbyNote => {
+            ctx.rt
+                .append_chat("assistant", &admitted.user_summary, Some(ctx.holder), Some(ctx.task_id), &[]);
+        }
+        TurnEndUserDeliveryMode::StructuredConclusionCard => {
+            if let Some(ref conclusion_body) = post_plan.conclusion_body {
+                ctx.rt.emit_explicit_session_conclusion_if_top_level(
+                    ctx.task_id,
+                    &admitted.outcome,
+                    &admitted.summary,
+                    conclusion_body,
+                );
+            }
+        }
     }
     let submitted_delivery = ctx.rt.get_task(ctx.task_id).map(|t| t.snapshot);
     let latest_snap = submitted_delivery.as_ref().unwrap_or(&committed);
@@ -452,5 +466,4 @@ fn execute_hybrid_board_peer_handoff(
         }
     }
 }
-
 

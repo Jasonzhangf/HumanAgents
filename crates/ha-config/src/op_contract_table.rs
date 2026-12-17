@@ -108,6 +108,7 @@ pub struct ParamSpec {
     pub ty: ParamType,
     pub required: bool,
     pub desc: &'static str,
+    pub visible_roles: RoleSurfaceMask,
 }
 
 const fn req(name: &'static str, ty: ParamType, desc: &'static str) -> ParamSpec {
@@ -116,6 +117,7 @@ const fn req(name: &'static str, ty: ParamType, desc: &'static str) -> ParamSpec
         ty,
         required: true,
         desc,
+        visible_roles: RoleSurfaceMask::ALL,
     }
 }
 const fn opt(name: &'static str, ty: ParamType, desc: &'static str) -> ParamSpec {
@@ -124,6 +126,21 @@ const fn opt(name: &'static str, ty: ParamType, desc: &'static str) -> ParamSpec
         ty,
         required: false,
         desc,
+        visible_roles: RoleSurfaceMask::ALL,
+    }
+}
+const fn opt_for(
+    name: &'static str,
+    ty: ParamType,
+    desc: &'static str,
+    visible_roles: RoleSurfaceMask,
+) -> ParamSpec {
+    ParamSpec {
+        name,
+        ty,
+        required: false,
+        desc,
+        visible_roles,
     }
 }
 
@@ -683,8 +700,8 @@ pub const OPERATION_CONTRACT_TABLE: &[OpContractRow] = &[
         "Inspect or update scope-bound permission policy and allowed paths.",
         &[req("action", StrEnum(&["inspect", "update_policy", "add_allowed_path", "remove_allowed_path"]), "Policy action."), opt("scope", StrEnum(&["global", "project"]), "Scope."), opt("projectId", Str, "Project ID."), opt("path", Str, "Filesystem path."), opt("roleSandboxUnrestricted", BoolMap, "Sandbox overrides."), opt("roleWriteScopeExtendsSandbox", BoolMap, "WriteScope extensions."), opt("approvalRouteOverrides", ObjArray(APPROVAL_ROUTE_OVERRIDE_PARAMS), "Approval routing overrides.")]),
     kr_exit("task.close", EndTurnWhenSelfTask, R::MGR.or(R::AUDITOR).or(R::DESIGN_BOTH), perm("explicit", "no_live_subtasks", "crates/ha-operators/src/fsm/task_fsm_op.rs:297"),
-        "Formally close completed task (enforces independent ReviewReceipt gate on code/debug delivery). Submitting task.close immediately ends turn. For successful user-facing tasks, userReply is required with the 4-section report.",
-        &[req("taskId", Str, ""), opt("outcome", Str, ""), opt("deliveryOutcome", StrEnum(DELIVERY_OUTCOMES), "Delivery outcome."), req("summary", Str, "Executive summary."), req("userReply", Str, "REQUIRED for successful user task closure: 4-section report (### 结论摘要, ### 执行来龙去脉, ### 核心结果与证据, ### 遗留问题与下一步).")]),
+        "Formally close completed task (enforces independent ReviewReceipt gate on code/debug delivery). Closing your own root Explicit/CEO task (taskId=\"\") commits the terminal checkpoint, publishes the single user-visible structured Summary card, cascade-closes delivered children, and ends the turn immediately. Internal roles (Auditor/Design) close without userReply.",
+        &[opt("taskId", Str, "Target taskId to close. Omit or pass \"\" to close your own root session and automatically cascade-close delivered children."), opt("outcome", Str, ""), opt("deliveryOutcome", StrEnum(DELIVERY_OUTCOMES), "Delivery outcome."), req("summary", Str, "Concise one-sentence executive summary recorded on the checkpoint."), opt_for("userReply", Str, "User-facing final Summary for your own root session closure (taskId=\"\"). Required when closing your own succeeded Explicit/CEO task; forbidden on internal child tasks. Must directly present the final deliverable/conclusions, locations, verification evidence, and open decisions.", R::MGR)]),
 
     // 5. Escalation & Single-Hop Approval (7)
     kr_mut("user.reply", R::MGR, perm("explicit", "same_channel_reply", SRC),
@@ -812,8 +829,8 @@ pub const OPERATION_CONTRACT_TABLE: &[OpContractRow] = &[
         "Independent Reviewer ONLY: writes your standalone Markdown review report to `~/.humanagent/reviews/<ticket-or-task>.md` and returns the verified `reportPath` required when finishing a review turn.",
         &[opt("title", Str, "Optional report heading."), req("content", Str, "Mandatory full Markdown review report (verified files, Gate 1 correctness evidence, Gate 2 plan conformance, and itemized blocking defects with a concrete fix if rejected). Separate optional suggestions from blocking defects; label them advisory and state that they do not affect an otherwise `ok` verdict or require rework.")]),
     kr_exit("turn.end", EndTurnAlways, R::ALL, perm("all_agents", "turn_end_authority_conservation", "crates/ha-operators/src/fsm/object_coupling_table.rs:1"),
-        "Commit a 3-layer checkpoint and end the current reasoning turn once execution responsibility has a valid destination (closed, handed off, returned to creator, or in a recoverable wait). Reviewer subagents pass `reportPath` + `verdict='ok'|'rejected'` to mint a ReviewReceipt; full deliverable Review is checked at task.close(succeeded) / ticket.resolve rather than general turn.end.",
-        &[req("outcome", StrEnum(&["succeeded", "failed", "stopped"]), ""), opt("verdict", StrEnum(&["ok", "rejected"]), "Required for independent Reviewer subagents: explicitly declare 'ok' (approved) or 'rejected' (blocking defects found)."), opt("reportPath", Str, "Required for independent Reviewer subagents: standalone .md report path returned by review.write_report."), opt("title", Str, ""), req("summary", Str, "Mandatory non-empty summary committed to checkpoint / returned to issuer."), opt("detail", Str, ""), opt("purpose", Str, ""), opt("process", Str, ""), opt("result", Str, ""), opt("userSummary", Str, ""), opt("deliveryOutcome", StrEnum(DELIVERY_OUTCOMES), "Optional structured delivery state recorded on this turn checkpoint."), opt("waitSinceBoardSeq", Int, "Highest Swarm Board seq observed by caller before parking; unseen matching posts wake the task immediately without lost wakeups."), opt("wakeOn", StrEnum(&["mentions", "any"]), "Board wakeup filter when waiting: 'mentions' (default, wakes on @self/@role/@all) or 'any' (wakes on any new post).")]),
+        "Commit a 3-layer checkpoint and end the current reasoning turn once execution responsibility has a valid destination (handed off, returned to creator, or parked in a recoverable wait).",
+        &[req("outcome", StrEnum(&["succeeded", "failed", "stopped"]), ""), opt_for("verdict", StrEnum(&["ok", "rejected"]), "Required for independent Reviewer subagents: explicitly declare 'ok' (approved) or 'rejected' (blocking defects found).", R::SUB_REVIEWER), opt_for("reportPath", Str, "Required for independent Reviewer subagents: standalone .md report path returned by review.write_report.", R::SUB_REVIEWER), opt("title", Str, ""), req("summary", Str, "Mandatory non-empty summary committed to checkpoint / returned to issuer."), opt("detail", Str, ""), opt("purpose", Str, ""), opt("process", Str, ""), opt("result", Str, ""), opt_for("userSummary", Str, "Optional concise progress/standby note shown to the user when Explicit/CEO yields turn via turn.end.", R::MGR), opt("deliveryOutcome", StrEnum(DELIVERY_OUTCOMES), "Optional structured delivery state recorded on this turn checkpoint."), opt("waitSinceBoardSeq", Int, "Highest Swarm Board seq observed by caller before parking; unseen matching posts wake the task immediately without lost wakeups."), opt("wakeOn", StrEnum(&["mentions", "any"]), "Board wakeup filter when waiting: 'mentions' (default, wakes on @self/@role/@all) or 'any' (wakes on any new post).")]),
 ];
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

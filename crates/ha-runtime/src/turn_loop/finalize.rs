@@ -1,4 +1,5 @@
 use super::*;
+use pipeline_runtime::ontology::CompositeChip;
 
 impl KernelRuntime {
     /// Streaming callbacks have no Result channel. End the step with a durable
@@ -399,67 +400,70 @@ impl KernelRuntime {
                 if handled_by_peer_handoff {
                     return;
                 }
-                let notice = if snap.subagent_role == Some(ha_types::SubagentRole::Reviewer) {
-                    let current_receipt = if bucket
-                        == ha_operators::fsm::TaskOutcomeStatusBucket::SucceededOrClosed
-                    {
-                        snap.parent_task_id
-                            .as_deref()
-                            .and_then(|parent_id| {
-                                self.store
-                                    .rebuild_task_snapshot(parent_id)
-                                    .map(|parent| (parent_id, parent))
-                            })
-                            .and_then(|(parent_id, parent)| {
-                                parent.review_receipts.last().cloned().and_then(|receipt| {
-                                    (receipt.reviewer_task_id == snap.task_id
-                                        && receipt.reviewed_task_id.as_deref()
-                                            == Some(parent_id)
-                                        && receipt.reviewed_delivery_version
-                                            == Some(parent.delivery_version))
-                                    .then_some((parent.delivery_version, receipt))
-                                })
-                            })
-                    } else {
-                        None
-                    };
-                    match current_receipt {
-                        Some((current_version, receipt)) => json!({
-                            "kind": "review_handoff",
-                            "reviewerTaskId": snap.task_id,
-                            "currentDeliveryVersion": current_version,
-                            "reviewedDeliveryVersion": receipt.reviewed_delivery_version,
-                            "receipt": receipt,
-                        })
-                        .to_string(),
-                        None => format!(
-                            "[派发任务结果通知]\nReviewer 子任务「{}」（{}，执行方 {}）已进入「{}」状态。\n结果/原因：{}",
-                            snap.title, snap.task_id, holder, status_label, detail
-                        ),
-                    }
-                } else if snap
-                    .parent_task_id
-                    .as_deref()
-                    .map(str::trim)
-                    .filter(|s| !s.is_empty())
-                    .is_some()
-                {
-                    format!(
-                        "[派发任务结果通知 · 必须向用户交代]\n子任务「{}」（{}，执行方 {}）已进入「{}」状态。\n执行方完整交付结果：\n{}\n\n请立即核对以上结果并推进父任务收口：\n1. 若已可向用户交付，请直接调用当前主会话的 `task.close(taskId=\"\", outcome=\"succeeded\", summary=\"一句简短总结\", userReply=\"...\")` 一次性关闭主会话（框架会自动级联关闭已交付下级任务，无需先单独关子任务）；\n2. `userReply` 必须按【结论摘要】【执行来龙去脉（说明谁承接执行、做了什么、审查/验证情况）】【核心结果与证据】【遗留问题与下一步】写全，严禁只回一句简短摘要。\n3. 若子任务失败/受阻/停止，请决定重试改派或向用户清晰说明原因与下一步。",
-                        snap.title, snap.task_id, holder, status_label, detail
-                    )
-                } else {
-                    format!(
-                        "[派发任务结果通知 · 必须向用户交代]\n你派发的并行任务「{}」（{}，执行方 {}）已进入「{}」状态。\n执行方完整交付结果：\n{}\n\n请向用户汇报结论并按需收口：\n1. 若已可向用户交付，请直接调用当前主会话的 `task.close(taskId=\"\", outcome=\"succeeded\", summary=\"一句简短总结\", userReply=\"...\")` 一次性完成本轮交付（框架会自动级联收口已交付的派生任务，无需分两步关）；\n2. `userReply` 必须按【结论摘要】【执行来龙去脉（说明谁承接执行、做了什么、审查/验证情况）】【核心结果与证据】【遗留问题与下一步】写全，严禁只回一句简短摘要。\n3. 若任务失败/受阻/停止，请决定重试改派或向用户清晰说明原因与下一步。",
-                        snap.title, snap.task_id, holder, status_label, detail
-                    )
-                };
-                let mut woken = false;
                 let parent_id = snap
                     .parent_task_id
                     .as_deref()
                     .map(str::trim)
                     .filter(|s| !s.is_empty());
+                let parent_snap = parent_id.and_then(|pid| {
+                    self.read_state()
+                        .tasks
+                        .get(pid)
+                        .cloned()
+                        .or_else(|| self.store.rebuild_task_snapshot(pid))
+                });
+                let recipient_agent_key = parent_snap
+                    .as_ref()
+                    .and_then(|p| p.agent_key.as_deref().or(p.current_owner.as_deref()))
+                    .or_else(|| snap.creator_id.as_deref())
+                    .unwrap_or("");
+                let recipient_is_user_facing = matches!(
+                    ConsoleAgentRole::from_agent_key(recipient_agent_key),
+                    ConsoleAgentRole::Ceo | ConsoleAgentRole::Explicit
+                );
+                let is_reviewer = snap.subagent_role == Some(ha_types::SubagentRole::Reviewer);
+                let current_receipt = if is_reviewer
+                    && bucket == ha_operators::fsm::TaskOutcomeStatusBucket::SucceededOrClosed
+                {
+                    parent_id
+                        .and_then(|parent_id| {
+                            self.store
+                                .rebuild_task_snapshot(parent_id)
+                                .map(|parent| (parent_id, parent))
+                        })
+                        .and_then(|(parent_id, parent)| {
+                            parent.review_receipts.last().cloned().and_then(|receipt| {
+                                (receipt.reviewer_task_id == snap.task_id
+                                    && receipt.reviewed_task_id.as_deref() == Some(parent_id)
+                                    && receipt.reviewed_delivery_version
+                                        == Some(parent.delivery_version))
+                                .then_some((parent.delivery_version, receipt))
+                            })
+                        })
+                } else {
+                    None
+                };
+                let notice_ctx = ha_operators::subjects::s5_close_turn_execution_plan::DelegatedOutcomeNoticeContext {
+                    task_id: &snap.task_id,
+                    task_title: &snap.title,
+                    holder,
+                    status_label,
+                    detail,
+                    current_delivery_version: current_receipt.as_ref().map(|(ver, _)| *ver),
+                    receipt: current_receipt.as_ref().map(|(_, rec)| rec),
+                };
+                let notice = ha_operators::subjects::s5_close_turn_execution_plan::s5_delegated_outcome_notice_plan()
+                    .run(
+                        &notice_ctx,
+                        ha_operators::subjects::s5_close_turn_execution_plan::DelegatedOutcomeNoticeRequest {
+                            is_reviewer,
+                            has_current_receipt: current_receipt.is_some(),
+                            recipient_is_user_facing,
+                            has_parent_task_id: parent_id.is_some(),
+                        },
+                    )
+                    .expect("S5DelegatedOutcomeNoticePlan is pure");
+                let mut woken = false;
                 let mut parent_has_delivery = false;
                 if let Some(pid) = parent_id {
                     let progress = format!("子任务 {} {}", snap.task_id, status_label);
@@ -554,10 +558,15 @@ impl KernelRuntime {
                                     .filter(|s| !s.is_empty())
                                     .map(ToString::to_string)
                             });
+                        let journal_entries =
+                            self.store.replay(&self.store.journal_path(&snap.task_id));
+                        let turn_slice = match journal_entries.iter().rposition(|e| e.kind == "task.started") {
+                            Some(pos) => &journal_entries[pos + 1..],
+                            None => journal_entries.as_slice(),
+                        };
                         let latest_model_text = || {
-                            self.store
-                                .replay(&self.store.journal_path(&snap.task_id))
-                                .into_iter()
+                            turn_slice
+                                .iter()
                                 .rev()
                                 .find(|e| e.kind == "model.text")
                                 .and_then(|e| {
@@ -569,14 +578,6 @@ impl KernelRuntime {
                                         .map(ToString::to_string)
                                 })
                         };
-                        let snap_output = full_snap
-                            .as_ref()
-                            .into_iter()
-                            .chain(std::iter::once(snap))
-                            .find_map(|s| {
-                                let out = s.output.trim();
-                                (!out.is_empty()).then(|| out.to_string())
-                            });
                         let ckpt_summary = full_snap
                             .as_ref()
                             .into_iter()
@@ -590,7 +591,6 @@ impl KernelRuntime {
                             });
                         let body = compressed_result
                             .or_else(latest_model_text)
-                            .or(snap_output)
                             .unwrap_or_else(|| {
                                 if detail == "无附加摘要" {
                                     format!("任务「{}」已完成。", snap.title)
@@ -638,4 +638,3 @@ impl KernelRuntime {
         }
     }
 }
-

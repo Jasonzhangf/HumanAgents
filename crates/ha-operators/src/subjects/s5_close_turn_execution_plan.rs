@@ -18,7 +18,7 @@ use crate::subjects::s5_turn_settlement::AdmittedReviewReportWritePlan;
 use appsdk_chip_compiler::compile_chips;
 use ha_types::{
     AdmittedCloseTurn, CloseTurnEffectKind, CompressedCheckpoint, FileChangeRecord, KernelError,
-    SubagentRole, TaskSnapshot, TaskStatus,
+    ReviewReceipt, SubagentRole, TaskSnapshot, TaskStatus,
 };
 use pipeline_runtime::ontology::{Chip, CompositeChip, Effect, StaticChain};
 use serde_json::{json, Value};
@@ -114,6 +114,78 @@ pub const TURN_END_EFFECT_CHOREOGRAPHY_TABLE: &[TurnEndEffectChoreographyRow] = 
         route: TurnEndPostCommitRoute::PassiveAckOnly,
     },
 ];
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum TurnEndUserDeliveryMode {
+    None,
+    PlainStandbyNote,
+    StructuredConclusionCard,
+}
+
+#[derive(Debug, Clone, Copy)]
+pub struct TurnEndUserDeliveryRow {
+    pub effect: Option<CloseTurnEffectKind>,
+    pub can_emit_user_chat: Option<bool>,
+    pub mode: TurnEndUserDeliveryMode,
+}
+
+/// @table:decisions object=TurnEndUserDelivery module=s5_close_turn_execution_plan
+pub const TURN_END_USER_DELIVERY_TABLE: &[TurnEndUserDeliveryRow] = &[
+    TurnEndUserDeliveryRow {
+        effect: Some(CloseTurnEffectKind::Wait),
+        can_emit_user_chat: Some(true),
+        mode: TurnEndUserDeliveryMode::PlainStandbyNote,
+    },
+    TurnEndUserDeliveryRow {
+        effect: Some(CloseTurnEffectKind::Close),
+        can_emit_user_chat: Some(true),
+        mode: TurnEndUserDeliveryMode::StructuredConclusionCard,
+    },
+    TurnEndUserDeliveryRow {
+        effect: Some(CloseTurnEffectKind::Idle),
+        can_emit_user_chat: Some(true),
+        mode: TurnEndUserDeliveryMode::StructuredConclusionCard,
+    },
+    TurnEndUserDeliveryRow {
+        effect: Some(CloseTurnEffectKind::Rollback),
+        can_emit_user_chat: None,
+        mode: TurnEndUserDeliveryMode::None,
+    },
+    TurnEndUserDeliveryRow {
+        effect: Some(CloseTurnEffectKind::Return),
+        can_emit_user_chat: None,
+        mode: TurnEndUserDeliveryMode::None,
+    },
+    TurnEndUserDeliveryRow {
+        effect: Some(CloseTurnEffectKind::Wait),
+        can_emit_user_chat: Some(false),
+        mode: TurnEndUserDeliveryMode::None,
+    },
+    TurnEndUserDeliveryRow {
+        effect: Some(CloseTurnEffectKind::Close),
+        can_emit_user_chat: Some(false),
+        mode: TurnEndUserDeliveryMode::None,
+    },
+    TurnEndUserDeliveryRow {
+        effect: Some(CloseTurnEffectKind::Idle),
+        can_emit_user_chat: Some(false),
+        mode: TurnEndUserDeliveryMode::None,
+    },
+];
+
+pub fn evaluate_turn_end_user_delivery(
+    effect: CloseTurnEffectKind,
+    can_emit_user_chat: bool,
+) -> TurnEndUserDeliveryMode {
+    appsdk_table_engine::find_rule(TURN_END_USER_DELIVERY_TABLE, |r| {
+        r.effect.is_none_or(|e| e == effect)
+            && r.can_emit_user_chat
+                .is_none_or(|allowed| allowed == can_emit_user_chat)
+    })
+    .expect("unique table rule")
+    .expect("TURN_END_USER_DELIVERY_TABLE is complete and disjoint")
+    .mode
+}
 
 // ---------------------------------------------------------------------------
 // 2. Pure Error Formatting, Journal & Wire Response Helpers
@@ -563,6 +635,8 @@ pub struct AdmittedTurnEndPostCommitPlan {
     pub review_ok_board_message: Option<String>,
     pub auto_rename_project: Option<(String, String)>,
     pub emit_user_chat: bool,
+    pub user_delivery_mode: TurnEndUserDeliveryMode,
+    pub conclusion_body: Option<String>,
 }
 
 fn adjudicate_post_commit_effect_choreography(
@@ -625,6 +699,28 @@ fn synthesize_board_catchup_and_review_ok_notices(
         _ => None,
     };
 
+    let user_delivery_mode =
+        evaluate_turn_end_user_delivery(port.req.effect, port.req.emit_user_chat);
+    let conclusion_body = (user_delivery_mode == TurnEndUserDeliveryMode::StructuredConclusionCard)
+        .then(|| {
+            ctx.committed
+                .checkpoint
+                .as_ref()
+                .and_then(|c| c.compressed.as_ref())
+                .and_then(|cc| cc.result.as_deref())
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .unwrap_or_else(|| {
+                    let us = ctx.admitted.user_summary.trim();
+                    if !us.is_empty() {
+                        us
+                    } else {
+                        ctx.admitted.summary.as_str()
+                    }
+                })
+                .to_string()
+        });
+
     Ok(AdmittedTurnEndPostCommitPlan {
         ensure_checkpoint_index: port.ensure_checkpoint_index,
         route: port.route,
@@ -633,7 +729,175 @@ fn synthesize_board_catchup_and_review_ok_notices(
         review_ok_board_message,
         auto_rename_project,
         emit_user_chat: port.req.emit_user_chat,
+        user_delivery_mode,
+        conclusion_body,
     })
+}
+
+// ---------------------------------------------------------------------------
+// 6. Chip #4: S5DelegatedOutcomeNoticePlan
+//    AdjudicateDelegatedOutcomeNoticeKind -> FormatDelegatedOutcomeNotice
+// ---------------------------------------------------------------------------
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum DelegatedOutcomeNoticeKind {
+    ReviewerReceiptJson,
+    ReviewerPlainNotice,
+    InternalLeaderChildReturn,
+    UserFacingChildCloseout,
+    UserFacingDetachedCloseout,
+}
+
+#[derive(Debug, Clone, Copy)]
+pub struct DelegatedOutcomeNoticeRule {
+    pub is_reviewer: Option<bool>,
+    pub has_current_receipt: Option<bool>,
+    pub recipient_is_user_facing: Option<bool>,
+    pub has_parent_task_id: Option<bool>,
+    pub kind: DelegatedOutcomeNoticeKind,
+}
+
+/// @table:decisions module=s5_close_turn_execution_plan object=DelegatedOutcomeNotice
+pub const DELEGATED_OUTCOME_NOTICE_TABLE: &[DelegatedOutcomeNoticeRule] = &[
+    DelegatedOutcomeNoticeRule {
+        is_reviewer: Some(true),
+        has_current_receipt: Some(true),
+        recipient_is_user_facing: None,
+        has_parent_task_id: None,
+        kind: DelegatedOutcomeNoticeKind::ReviewerReceiptJson,
+    },
+    DelegatedOutcomeNoticeRule {
+        is_reviewer: Some(true),
+        has_current_receipt: Some(false),
+        recipient_is_user_facing: None,
+        has_parent_task_id: None,
+        kind: DelegatedOutcomeNoticeKind::ReviewerPlainNotice,
+    },
+    DelegatedOutcomeNoticeRule {
+        is_reviewer: Some(false),
+        has_current_receipt: None,
+        recipient_is_user_facing: Some(false),
+        has_parent_task_id: None,
+        kind: DelegatedOutcomeNoticeKind::InternalLeaderChildReturn,
+    },
+    DelegatedOutcomeNoticeRule {
+        is_reviewer: Some(false),
+        has_current_receipt: None,
+        recipient_is_user_facing: Some(true),
+        has_parent_task_id: Some(true),
+        kind: DelegatedOutcomeNoticeKind::UserFacingChildCloseout,
+    },
+    DelegatedOutcomeNoticeRule {
+        is_reviewer: Some(false),
+        has_current_receipt: None,
+        recipient_is_user_facing: Some(true),
+        has_parent_task_id: Some(false),
+        kind: DelegatedOutcomeNoticeKind::UserFacingDetachedCloseout,
+    },
+];
+
+/// Compact hot-port request (`4B <= 64B`) for `S5DelegatedOutcomeNoticePlan`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct DelegatedOutcomeNoticeRequest {
+    pub is_reviewer: bool,
+    pub has_current_receipt: bool,
+    pub recipient_is_user_facing: bool,
+    pub has_parent_task_id: bool,
+}
+
+pub struct DelegatedOutcomeNoticeContext<'a> {
+    pub task_id: &'a str,
+    pub task_title: &'a str,
+    pub holder: &'a str,
+    pub status_label: &'a str,
+    pub detail: &'a str,
+    pub current_delivery_version: Option<u64>,
+    pub receipt: Option<&'a ReviewReceipt>,
+}
+
+pub fn evaluate_delegated_outcome_notice_kind(
+    req: DelegatedOutcomeNoticeRequest,
+) -> DelegatedOutcomeNoticeKind {
+    appsdk_table_engine::find_rule(DELEGATED_OUTCOME_NOTICE_TABLE, |r| {
+        r.is_reviewer.is_none_or(|b| b == req.is_reviewer)
+            && r.has_current_receipt
+                .is_none_or(|b| b == req.has_current_receipt)
+            && r.recipient_is_user_facing
+                .is_none_or(|b| b == req.recipient_is_user_facing)
+            && r.has_parent_task_id
+                .is_none_or(|b| b == req.has_parent_task_id)
+    })
+    .expect("unique table rule")
+    .expect("DELEGATED_OUTCOME_NOTICE_TABLE is complete and disjoint")
+    .kind
+}
+
+fn adjudicate_delegated_outcome_notice_kind(
+    _ctx: &DelegatedOutcomeNoticeContext<'_>,
+    req: DelegatedOutcomeNoticeRequest,
+) -> Result<DelegatedOutcomeNoticeKind, String> {
+    Ok(evaluate_delegated_outcome_notice_kind(req))
+}
+
+fn format_delegated_outcome_notice(
+    ctx: &DelegatedOutcomeNoticeContext<'_>,
+    kind: DelegatedOutcomeNoticeKind,
+) -> Result<String, String> {
+    let text = match kind {
+        DelegatedOutcomeNoticeKind::ReviewerReceiptJson => json!({
+            "kind": "review_handoff",
+            "reviewerTaskId": ctx.task_id,
+            "currentDeliveryVersion": ctx.current_delivery_version,
+            "reviewedDeliveryVersion": ctx.receipt.and_then(|r| r.reviewed_delivery_version),
+            "receipt": ctx.receipt,
+        })
+        .to_string(),
+        DelegatedOutcomeNoticeKind::ReviewerPlainNotice => format!(
+            "[派发任务结果通知]\nReviewer 子任务「{}」（{}，执行方 {}）已进入「{}」状态。\n结果/原因：{}",
+            ctx.task_title, ctx.task_id, ctx.holder, ctx.status_label, ctx.detail
+        ),
+        DelegatedOutcomeNoticeKind::InternalLeaderChildReturn => format!(
+            "[子任务结果回报]\n子任务「{}」（{}，执行方 {}）已进入「{}」状态。\n交付结果：\n{}\n\n请核对以上结果并推进下一步拆解、独立审查，或通过 turn.end 将完整结果交回上游。",
+            ctx.task_title, ctx.task_id, ctx.holder, ctx.status_label, ctx.detail
+        ),
+        DelegatedOutcomeNoticeKind::UserFacingChildCloseout => format!(
+            "[派发任务结果通知 · 必须向用户交代]\n子任务「{}」（{}，执行方 {}）已进入「{}」状态。\n执行方完整交付结果：\n{}\n\n请立即核对以上结果并推进父任务收口：\n1. 若已可向用户交付，请直接调用当前主会话的 `task.close(taskId=\"\", outcome=\"succeeded\", summary=\"一句简短总结\", userReply=\"...\")` 一次性关闭主会话（框架会自动级联关闭已交付下级任务；严禁把 `userReply` 传给子任务 ID）；\n2. `userReply` 将与终结 checkpoint 同步生成唯一一张结构化 Summary 卡片，必须直接呈现最终结论/核心产物或报告路径、验证证据与待定决策，按【结论摘要】【执行来龙去脉】【核心结果与证据】【遗留问题与下一步】写全，严禁只回「已在上一条回复交付」等空话。\n3. 若子任务失败/受阻/停止，请决定重试改派或向用户清晰说明原因与下一步。",
+            ctx.task_title, ctx.task_id, ctx.holder, ctx.status_label, ctx.detail
+        ),
+        DelegatedOutcomeNoticeKind::UserFacingDetachedCloseout => format!(
+            "[派发任务结果通知 · 必须向用户交代]\n你派发的并行任务「{}」（{}，执行方 {}）已进入「{}」状态。\n执行方完整交付结果：\n{}\n\n请向用户汇报结论并按需收口：\n1. 若已可向用户交付，请直接调用当前主会话的 `task.close(taskId=\"\", outcome=\"succeeded\", summary=\"一句简短总结\", userReply=\"...\")` 一次性完成本轮交付（框架会自动级联收口已交付的派生任务；严禁把 `userReply` 传给子任务 ID）；\n2. `userReply` 将与终结 checkpoint 同步生成唯一一张结构化 Summary 卡片，必须直接呈现最终结论/核心产物或报告路径、验证证据与待定决策，按【结论摘要】【执行来龙去脉】【核心结果与证据】【遗留问题与下一步】写全，严禁只回「已在上一条回复交付」等空话。\n3. 若任务失败/受阻/停止，请决定重试改派或向用户清晰说明原因与下一步。",
+            ctx.task_title, ctx.task_id, ctx.holder, ctx.status_label, ctx.detail
+        ),
+    };
+    Ok(text)
+}
+
+/// Compile-time validated pure circuit #4: selects role-aware parent wakeup notice template
+/// via `DELEGATED_OUTCOME_NOTICE_TABLE` and formats the deliverable/instructions.
+#[compile_chips(typed)]
+pub fn s5_delegated_outcome_notice_plan<'a>(
+) -> impl CompositeChip<DelegatedOutcomeNoticeContext<'a>, DelegatedOutcomeNoticeRequest, String> {
+    StaticChain::bind_chips(
+        "S5DelegatedOutcomeNoticePlan",
+        "delegated_outcome_notice_req",
+        "formatted_delegated_outcome_notice",
+        [
+            Chip::new(
+                "AdjudicateDelegatedOutcomeNoticeKind",
+                "delegated_outcome_notice_req",
+                "delegated_outcome_notice_kind",
+                Effect::Pure,
+                adjudicate_delegated_outcome_notice_kind,
+            ),
+            Chip::new(
+                "FormatDelegatedOutcomeNotice",
+                "delegated_outcome_notice_kind",
+                "formatted_delegated_outcome_notice",
+                Effect::Pure,
+                format_delegated_outcome_notice,
+            ),
+        ],
+    )
 }
 
 /// Compile-time validated pure circuit #3: adjudicates post-commit turn-end choreography
@@ -730,6 +994,7 @@ mod tests {
         assert!(size_of::<DelegatedTurnFinishRequest>() <= 64);
         assert!(size_of::<TurnEndJournalMutationRequest>() <= 64);
         assert!(size_of::<TurnEndPostCommitRequest>() <= 64);
+        assert!(size_of::<DelegatedOutcomeNoticeRequest>() <= 64);
     }
 
     #[test]
@@ -833,5 +1098,85 @@ mod tests {
             post.auto_rename_project,
             Some(("proj-a".into(), "Auto Project".into()))
         );
+        assert_eq!(post.user_delivery_mode, TurnEndUserDeliveryMode::None);
+    }
+
+    #[test]
+    fn turn_end_user_delivery_table_covers_all_effect_and_permission_pairs() {
+        for effect in [
+            CloseTurnEffectKind::Rollback,
+            CloseTurnEffectKind::Wait,
+            CloseTurnEffectKind::Close,
+            CloseTurnEffectKind::Idle,
+            CloseTurnEffectKind::Return,
+        ] {
+            for can_emit in [false, true] {
+                let mode = evaluate_turn_end_user_delivery(effect, can_emit);
+                let expected = match (effect, can_emit) {
+                    (CloseTurnEffectKind::Wait, true) => TurnEndUserDeliveryMode::PlainStandbyNote,
+                    (CloseTurnEffectKind::Close | CloseTurnEffectKind::Idle, true) => {
+                        TurnEndUserDeliveryMode::StructuredConclusionCard
+                    }
+                    _ => TurnEndUserDeliveryMode::None,
+                };
+                assert_eq!(mode, expected, "mismatch for ({effect:?}, {can_emit})");
+            }
+        }
+    }
+
+    #[test]
+    fn delegated_outcome_notice_table_and_chip_cover_all_16_combinations() {
+        let ctx = DelegatedOutcomeNoticeContext {
+            task_id: "t-child",
+            task_title: "子任务",
+            holder: "proj:implicit",
+            status_label: "已完成",
+            detail: "调研正文",
+            current_delivery_version: Some(1),
+            receipt: None,
+        };
+        for is_reviewer in [false, true] {
+            for has_current_receipt in [false, true] {
+                for recipient_is_user_facing in [false, true] {
+                    for has_parent_task_id in [false, true] {
+                        let req = DelegatedOutcomeNoticeRequest {
+                            is_reviewer,
+                            has_current_receipt,
+                            recipient_is_user_facing,
+                            has_parent_task_id,
+                        };
+                        let kind = evaluate_delegated_outcome_notice_kind(req);
+                        let expected = match (
+                            is_reviewer,
+                            has_current_receipt,
+                            recipient_is_user_facing,
+                            has_parent_task_id,
+                        ) {
+                            (true, true, _, _) => DelegatedOutcomeNoticeKind::ReviewerReceiptJson,
+                            (true, false, _, _) => DelegatedOutcomeNoticeKind::ReviewerPlainNotice,
+                            (false, _, false, _) => {
+                                DelegatedOutcomeNoticeKind::InternalLeaderChildReturn
+                            }
+                            (false, _, true, true) => {
+                                DelegatedOutcomeNoticeKind::UserFacingChildCloseout
+                            }
+                            (false, _, true, false) => {
+                                DelegatedOutcomeNoticeKind::UserFacingDetachedCloseout
+                            }
+                        };
+                        assert_eq!(kind, expected, "mismatch for {req:?}");
+                        let text = s5_delegated_outcome_notice_plan()
+                            .run(&ctx, req)
+                            .expect("notice plan");
+                        if kind == DelegatedOutcomeNoticeKind::InternalLeaderChildReturn {
+                            assert!(text.contains("[子任务结果回报]"));
+                            assert!(!text.contains("必须向用户交代"));
+                            assert!(!text.contains("task.close"));
+                            assert!(!text.contains("userReply"));
+                        }
+                    }
+                }
+            }
+        }
     }
 }

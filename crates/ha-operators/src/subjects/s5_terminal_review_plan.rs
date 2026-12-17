@@ -874,6 +874,63 @@ pub struct CascadeCloseContext<'a> {
     pub queue: &'a VecDeque<String>,
 }
 
+#[derive(Debug, Clone, Copy)]
+pub struct DetachedCascadeOutcomeRule {
+    pub outcome: Option<DeliveryOutcome>,
+    pub match_none: bool,
+    pub eligible: bool,
+}
+
+/// @table:decisions module=s5_terminal_review_plan object=DetachedCascadeOutcome
+pub const DETACHED_CASCADE_OUTCOME_TABLE: &[DetachedCascadeOutcomeRule] = &[
+    DetachedCascadeOutcomeRule {
+        outcome: None,
+        match_none: true,
+        eligible: true,
+    },
+    DetachedCascadeOutcomeRule {
+        outcome: Some(DeliveryOutcome::VerifiedDelivered),
+        match_none: false,
+        eligible: true,
+    },
+    DetachedCascadeOutcomeRule {
+        outcome: Some(DeliveryOutcome::InvestigatedOnly),
+        match_none: false,
+        eligible: true,
+    },
+    DetachedCascadeOutcomeRule {
+        outcome: Some(DeliveryOutcome::PlanProposed),
+        match_none: false,
+        eligible: true,
+    },
+    DetachedCascadeOutcomeRule {
+        outcome: Some(DeliveryOutcome::ExecutedPendingReview),
+        match_none: false,
+        eligible: false,
+    },
+    DetachedCascadeOutcomeRule {
+        outcome: Some(DeliveryOutcome::Rejected),
+        match_none: false,
+        eligible: false,
+    },
+    DetachedCascadeOutcomeRule {
+        outcome: Some(DeliveryOutcome::HandedOff),
+        match_none: false,
+        eligible: false,
+    },
+];
+
+pub fn evaluate_detached_cascade_outcome(outcome: Option<DeliveryOutcome>) -> bool {
+    appsdk_table_engine::find_rule(DETACHED_CASCADE_OUTCOME_TABLE, |r| match (r.match_none, r.outcome, outcome) {
+        (true, _, None) => true,
+        (false, Some(expected), Some(actual)) => expected == actual,
+        _ => false,
+    })
+    .expect("unique table rule")
+    .expect("DETACHED_CASCADE_OUTCOME_TABLE covers every Option<DeliveryOutcome>")
+    .eligible
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct DeepestFirstDescendants {
     pub parent_outcome_succeeded: bool,
@@ -917,8 +974,7 @@ fn collect_deepest_first_descendants(
             .map(canonical_project_id);
         for t in ctx.tasks.values() {
             let outcome_eligible_on_success = !req.parent_outcome_succeeded
-                || t.delivery_outcome
-                    .is_none_or(DeliveryOutcome::resolves_business_archive);
+                || evaluate_detached_cascade_outcome(t.delivery_outcome);
             let owned_detached = !t.archived
                 && t.task_id != ctx.parent_task_id
                 && t.parent_task_id.is_none()
@@ -1363,5 +1419,24 @@ mod tests {
             Some("1234567890"),
         );
         assert_eq!(ev.summary.as_deref(), Some("12345"));
+    }
+
+    #[test]
+    fn detached_cascade_outcome_table_covers_every_delivery_outcome_exhaustively() {
+        for (outcome, expected) in [
+            (None, true),
+            (Some(DeliveryOutcome::VerifiedDelivered), true),
+            (Some(DeliveryOutcome::InvestigatedOnly), true),
+            (Some(DeliveryOutcome::PlanProposed), true),
+            (Some(DeliveryOutcome::ExecutedPendingReview), false),
+            (Some(DeliveryOutcome::Rejected), false),
+            (Some(DeliveryOutcome::HandedOff), false),
+        ] {
+            assert_eq!(
+                evaluate_detached_cascade_outcome(outcome),
+                expected,
+                "mismatch for {outcome:?}"
+            );
+        }
     }
 }

@@ -1624,9 +1624,14 @@ fn adjudicate_close_turn_conservation(
                     .as_deref()
                     .map(str::trim)
                     .is_some_and(|s| !s.is_empty());
-                let holder_role = ConsoleAgentRole::from_agent_key(&v.holder);
+                let target_owner_key = target
+                    .agent_key
+                    .as_deref()
+                    .or(target.current_owner.as_deref())
+                    .unwrap_or(&v.holder);
+                let target_role = ConsoleAgentRole::from_agent_key(target_owner_key);
                 let chat_source = classify_task_conclusion_chat_source(
-                    holder_role,
+                    target_role,
                     target.subagent_role.is_some(),
                     has_parent,
                     is_internal_ticket_task,
@@ -1636,16 +1641,27 @@ fn adjudicate_close_turn_conservation(
                     && !target.is_memory_background()
                     && !target.is_system_diagnostic()
                     && chat_source == SessionChatSource::ExplicitUserFacingConclusion;
-                if evaluate_user_facing_task_close_delivery(UserFacingTaskCloseDeliveryFacts {
+                match evaluate_user_facing_task_close_delivery(UserFacingTaskCloseDeliveryFacts {
                     is_user_facing_top_level,
                     outcome_is_succeeded: v.outcome == "succeeded",
                     has_user_reply: v.user_reply.is_some(),
-                }) == UserFacingTaskCloseDeliveryVerdict::RejectMissingUserReply
-                {
-                    return Err(KernelError::Invalid(format_agent_error(
-                        AgentErrorCode::MissingRequiredSummary,
-                        "显式 Agent / CEO 正式结案（task.close succeeded）必须提供完整 userReply：按固定结案格式向用户交代【结论摘要】【执行来龙去脉（含委派/协作情况）】【核心结果与证据】【遗留问题与下一步】，严禁仅传简短 summary 静默结束。",
-                    )));
+                }) {
+                    UserFacingTaskCloseDeliveryVerdict::Allow => {}
+                    UserFacingTaskCloseDeliveryVerdict::RejectMissingUserReply => {
+                        return Err(KernelError::Invalid(format_agent_error(
+                            AgentErrorCode::MissingRequiredSummary,
+                            "显式 Agent / CEO 正式结案（task.close succeeded）必须提供完整 userReply：按固定结案格式向用户交代【结论摘要】【执行来龙去脉（含委派/协作情况）】【核心结果与证据】【遗留问题与下一步】，严禁仅传简短 summary 静默结束。",
+                        )));
+                    }
+                    UserFacingTaskCloseDeliveryVerdict::RejectUserReplyOnNonUserFacingTask => {
+                        return Err(KernelError::Invalid(format_agent_error(
+                            AgentErrorCode::InvalidInput,
+                            &format!(
+                                "禁止向非用户顶层任务（{}）传递 userReply，避免面向用户的交付正文被写入内部 checkpoint 而用户不可见；如需向用户交付并结束本轮，请直接调用 task.close(taskId=\"\", outcome=\"succeeded\", summary=\"...\", userReply=\"...\") 一次性关闭显式/CEO 主会话（系统会自动级联关闭已交付子任务）；如仅需关闭内部子任务，请不要传 userReply。",
+                                target.task_id
+                            ),
+                        )));
+                    }
                 }
                 let verified_review_receipt_id = evaluate_close_conservation(
                     target,
@@ -2020,8 +2036,13 @@ fn plan_close_turn_side_effects(
                     .project_id
                     .as_deref()
                     .and_then(|_| derive_auto_project_name(ckpt_title, None, &target.title));
+                let user_summary = if holder_turn_policy.can_emit_user_chat {
+                    a.user_summary
+                } else {
+                    a.summary.clone()
+                };
                 let emit_user_chat =
-                    !a.user_summary.trim().is_empty() && holder_turn_policy.can_emit_user_chat;
+                    !user_summary.trim().is_empty() && holder_turn_policy.can_emit_user_chat;
                 let update_in_memory_task = matches!(
                     a.effect,
                     CloseTurnEffectKind::Close
@@ -2041,8 +2062,8 @@ fn plan_close_turn_side_effects(
                     effect: a.effect,
                     outcome: a.outcome,
                     summary: a.summary,
-                    user_summary: a.user_summary.clone(),
-                    effective_user_delivery: a.user_summary,
+                    user_summary: user_summary.clone(),
+                    effective_user_delivery: user_summary,
                     parsed_delivery_outcome: a.parsed_delivery_outcome,
                     effective_delivery_outcome: a.effective_delivery_outcome,
                     close_roles: a.close_roles,
@@ -2955,6 +2976,37 @@ mod tests {
             .unwrap()
             .unwrap();
         assert_eq!(summary_close.effective_user_delivery, "Done cleanly");
+
+        // 2b. Passing userReply on a delegated child / non-user-facing task is rejected cleanly
+        let mut child_task = snap("t-child", TaskStatus::ReadyForReview, Some(TaskStage::ReadyForReview));
+        child_task.creator_id = Some("p1:explicit".into());
+        child_task.agent_key = Some("p1:implicit".into());
+        let child_with_reply_err = s4_task_close_turn()
+            .run(
+                &base_close_ctx(child_task.clone()),
+                CloseTurnRequest::new(ha_types::CloseTurnRequestBody {
+                    caller_task_id: "t-top",
+                    ..base_close_body("t-child")
+                }),
+            )
+            .unwrap()
+            .unwrap_err();
+        assert!(
+            child_with_reply_err.to_string().contains("HA-ERR-INPUT-002"),
+            "child task.close with userReply must fail explicitly: {child_with_reply_err}"
+        );
+        let child_without_reply = s4_task_close_turn()
+            .run(
+                &base_close_ctx(child_task),
+                CloseTurnRequest::new(ha_types::CloseTurnRequestBody {
+                    caller_task_id: "t-top",
+                    user_reply: None,
+                    ..base_close_body("t-child")
+                }),
+            )
+            .unwrap()
+            .unwrap();
+        assert_eq!(child_without_reply.effect, ha_types::CloseTurnEffectKind::Close);
 
         // 3. Live children block task.close(succeeded)
         let live_child_err = s4_task_close_turn()

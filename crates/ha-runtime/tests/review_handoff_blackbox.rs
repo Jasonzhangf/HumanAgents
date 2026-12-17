@@ -925,3 +925,521 @@ async fn explicit_close_with_empty_task_id_cascades_detached_ready_for_review_an
         "unreviewed detached engineering task MUST NOT bypass ReviewReceipt on parent close"
     );
 }
+
+#[tokio::test]
+async fn single_atomic_summary_card_blocks_child_user_reply_and_dedupes_turn_end_idle() {
+    struct TestRoot(std::path::PathBuf);
+    impl Drop for TestRoot {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(&self.0);
+        }
+    }
+    let root = TestRoot(
+        std::env::temp_dir().join(format!("ha-single-summary-{}", uuid::Uuid::new_v4())),
+    );
+    let ws_dir = root.0.join("ws");
+    std::fs::create_dir_all(&ws_dir).unwrap();
+    let rt = KernelRuntime::new(
+        resolve_kernel_config(Some(ConfigOverrides {
+            data_root: Some(root.0.clone()),
+            provider: Some("fake".into()),
+            ..Default::default()
+        })),
+        false,
+    );
+    let proj_id = rt
+        .create_workspace_with_machine("single-summary-ws", ws_dir.to_str().unwrap(), None, None)
+        .projects[0]
+        .id
+        .clone();
+    let explicit = ha_types::default_explicit_agent_for_project(&proj_id);
+    let implicit = ha_types::default_implicit_agent_for_project(&proj_id);
+
+    let root_session = rt
+        .create_task(
+            TaskCreateInput {
+                title: "Explicit root session".into(),
+                directive: "Investigate and report".into(),
+                project_id: Some(proj_id.clone()),
+                creator_id: Some("user".into()),
+                agent_key: Some(explicit.clone()),
+                initial_owner: Some(explicit.clone()),
+                ..Default::default()
+            },
+            true,
+            CreateTrustLevel::External,
+        )
+        .unwrap()
+        .snapshot;
+    let detached_child = rt
+        .create_task(
+            TaskCreateInput {
+                title: "Detached research child".into(),
+                directive: "Read-only research".into(),
+                project_id: Some(proj_id.clone()),
+                creator_id: Some(explicit.clone()),
+                manager_id: Some(explicit.clone()),
+                agent_key: Some(implicit.clone()),
+                initial_owner: Some(implicit.clone()),
+                task_kind: Some(TaskKind::Simple),
+                ..Default::default()
+            },
+            false,
+            CreateTrustLevel::Internal,
+        )
+        .unwrap()
+        .snapshot;
+    let child_end = rt
+        .handle_kernel_tool(
+            &detached_child.task_id,
+            &detached_child,
+            &implicit,
+            &ToolCall {
+                call_id: "c-child-end".into(),
+                name: "turn.end".into(),
+                arguments: args(json!({
+                    "outcome": "succeeded",
+                    "deliveryOutcome": "investigated_only",
+                    "summary": "调研完成",
+                })),
+            },
+            &[],
+        )
+        .await
+        .unwrap();
+    assert!(child_end.ok, "{}", child_end.output);
+
+    let full_report = "### 结论摘要\n完整调研报告。\n\n### 执行来龙去脉\n显式委派隐式完成只读调研。\n\n### 核心结果与证据\n证据见工作区档案。\n\n### 遗留问题与下一步\n无";
+
+    // 1. Passing userReply on a child task ID must be rejected with HA-ERR-INPUT-002 and write 0 chat messages.
+    let reject_child_reply = rt
+        .handle_kernel_tool(
+            &root_session.task_id,
+            &root_session,
+            &explicit,
+            &ToolCall {
+                call_id: "c-reject-child-reply".into(),
+                name: "task.close".into(),
+                arguments: args(json!({
+                    "taskId": detached_child.task_id,
+                    "outcome": "succeeded",
+                    "summary": "子任务关闭",
+                    "userReply": full_report,
+                })),
+            },
+            &[],
+        )
+        .await
+        .unwrap();
+    assert!(!reject_child_reply.ok);
+    assert!(
+        reject_child_reply.output.contains("HA-ERR-INPUT-002"),
+        "expected HA-ERR-INPUT-002, got: {}",
+        reject_child_reply.output
+    );
+    assert!(
+        rt.read_chat_history(Some(&explicit)).is_empty(),
+        "rejected child close must never write silent black-hole conclusion"
+    );
+
+    // 2. Closing own root session with taskId="" emits strictly ONE conclusion card bound to the checkpoint.
+    let close_self = rt
+        .handle_kernel_tool(
+            &root_session.task_id,
+            &root_session,
+            &explicit,
+            &ToolCall {
+                call_id: "c-close-self".into(),
+                name: "task.close".into(),
+                arguments: args(json!({
+                    "taskId": "",
+                    "outcome": "succeeded",
+                    "deliveryOutcome": "investigated_only",
+                    "summary": "已完成调研建议交付",
+                    "userReply": full_report,
+                })),
+            },
+            &[],
+        )
+        .await
+        .unwrap();
+    assert!(close_self.ok, "{}", close_self.output);
+    let root_after = rt.store.rebuild_task_snapshot(&root_session.task_id).unwrap();
+    let expected_ckpt_id = root_after
+        .checkpoint
+        .as_ref()
+        .map(|c| c.checkpoint_id.clone())
+        .expect("root checkpoint persisted");
+
+    let chat_after_close = rt.read_chat_history(Some(&explicit));
+    assert_eq!(
+        chat_after_close.len(),
+        1,
+        "top-level task.close + finalize_turn must produce strictly 1 chat entry, got: {chat_after_close:?}"
+    );
+    let msg = &chat_after_close[0];
+    assert_eq!(msg.data.get("isTaskConclusion").and_then(Value::as_bool), Some(true));
+    assert_eq!(msg.data.get("content").and_then(Value::as_str), Some(full_report));
+    assert_eq!(
+        msg.data.get("conclusionCheckpointId").and_then(Value::as_str),
+        Some(expected_ckpt_id.as_str())
+    );
+    assert_eq!(
+        rt.store
+            .rebuild_task_snapshot(&detached_child.task_id)
+            .unwrap()
+            .stage,
+        Some(ha_types::TaskStage::Closed)
+    );
+
+    // 3. Shared Explicit session yielding Idle via turn.end emits strictly ONE StructuredConclusionCard
+    //    (zero separate plain userSummary bubble) and zero duplicate on finalize_turn.
+    let idle_root = rt
+        .create_task(
+            TaskCreateInput {
+                title: "Shared explicit idle session".into(),
+                directive: "Summarize cross-project status".into(),
+                project_id: Some(proj_id),
+                creator_id: Some("proj-peer:explicit".into()),
+                agent_key: Some(explicit.clone()),
+                initial_owner: Some(explicit.clone()),
+                task_kind: Some(TaskKind::Simple),
+                ..Default::default()
+            },
+            false,
+            CreateTrustLevel::External,
+        )
+        .unwrap()
+        .snapshot;
+    let idle_turn_end = rt
+        .handle_kernel_tool(
+            &idle_root.task_id,
+            &idle_root,
+            &explicit,
+            &ToolCall {
+                call_id: "c-idle-turn-end".into(),
+                name: "turn.end".into(),
+                arguments: args(json!({
+                    "outcome": "succeeded",
+                    "summary": "跨项目状态已确认",
+                    "result": "完整状态汇总正文：一切正常。",
+                    "userSummary": "完整状态汇总正文：一切正常。",
+                })),
+            },
+            &[],
+        )
+        .await
+        .unwrap();
+    assert!(idle_turn_end.ok, "{}", idle_turn_end.output);
+    let idle_after = rt.store.rebuild_task_snapshot(&idle_root.task_id).unwrap();
+    let idle_ckpt_id = idle_after
+        .checkpoint
+        .as_ref()
+        .map(|c| c.checkpoint_id.clone())
+        .expect("idle checkpoint persisted");
+    let idle_chat: Vec<_> = rt
+        .read_chat_history(Some(&explicit))
+        .into_iter()
+        .filter(|e| e.data.get("taskId").and_then(Value::as_str) == Some(idle_root.task_id.as_str()))
+        .collect();
+    assert_eq!(
+        idle_chat.len(),
+        1,
+        "turn.end(Idle) + finalize_turn must produce strictly 1 StructuredConclusionCard without plain userSummary duplicate: {idle_chat:?}"
+    );
+    assert_eq!(idle_chat[0].data.get("isTaskConclusion").and_then(Value::as_bool), Some(true));
+    assert_eq!(
+        idle_chat[0]
+            .data
+            .get("conclusionCheckpointId")
+            .and_then(Value::as_str),
+        Some(idle_ckpt_id.as_str())
+    );
+    assert_eq!(
+        idle_chat[0].data.get("content").and_then(Value::as_str),
+        Some("完整状态汇总正文：一切正常。")
+    );
+}
+
+#[tokio::test]
+async fn scheduled_explicit_task_close_and_finalize_emits_single_conclusion_card() {
+    struct TestRoot(std::path::PathBuf);
+    impl Drop for TestRoot {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(&self.0);
+        }
+    }
+    let dir = TestRoot(std::env::temp_dir().join(format!(
+        "ha-sched-single-card-{}",
+        uuid::Uuid::new_v4().simple()
+    )));
+    std::fs::create_dir_all(&dir.0).unwrap();
+    let rt = KernelRuntime::new(
+        resolve_kernel_config(Some(ConfigOverrides {
+            data_root: Some(dir.0.clone()),
+            provider: Some("fake".into()),
+            ..Default::default()
+        })),
+        true,
+    );
+    let ws = rt.create_workspace_with_machine("sched-single", &dir.0.display().to_string(), None, None);
+    let proj = ws.projects[0].id.clone();
+    let explicit = ha_types::default_explicit_agent_for_project(&proj);
+    let task = rt
+        .create_task(
+            TaskCreateInput {
+                title: "Top-level scheduled task".into(),
+                directive: "交付最终结论".into(),
+                project_id: Some(proj),
+                creator_id: Some("user".into()),
+                agent_key: Some(explicit.clone()),
+                initial_owner: Some(explicit.clone()),
+                task_kind: Some(TaskKind::Simple),
+                ..Default::default()
+            },
+            false,
+            CreateTrustLevel::Internal,
+        )
+        .unwrap()
+        .snapshot;
+    rt.enqueue(&task.task_id).unwrap();
+
+    tokio::time::timeout(Duration::from_secs(10), async {
+        loop {
+            let snap = rt.store.rebuild_task_snapshot(&task.task_id).unwrap();
+            if snap.status == TaskStatus::Succeeded
+                && !rt.read_chat_history(Some(&explicit)).is_empty()
+            {
+                break;
+            }
+            tokio::task::yield_now().await;
+        }
+    })
+    .await
+    .expect("scheduled explicit task must finalize with conclusion card");
+
+    let snap_after = rt.store.rebuild_task_snapshot(&task.task_id).unwrap();
+    let ckpt_id = snap_after
+        .checkpoint
+        .as_ref()
+        .map(|c| c.checkpoint_id.clone())
+        .expect("checkpoint committed");
+    let msgs: Vec<_> = rt
+        .read_chat_history(Some(&explicit))
+        .into_iter()
+        .filter(|e| e.data.get("taskId").and_then(Value::as_str) == Some(task.task_id.as_str()))
+        .collect();
+    assert_eq!(msgs.len(), 1, "must emit strictly 1 conclusion card: {msgs:?}");
+    assert_eq!(msgs[0].data.get("isTaskConclusion").and_then(Value::as_bool), Some(true));
+    assert_eq!(
+        msgs[0]
+            .data
+            .get("conclusionCheckpointId")
+            .and_then(Value::as_str),
+        Some(ckpt_id.as_str())
+    );
+}
+
+#[tokio::test]
+async fn worker_return_to_implicit_leader_sends_internal_notice_without_task_close_or_user_reply() {
+    struct TestRoot(std::path::PathBuf);
+    impl Drop for TestRoot {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(&self.0);
+        }
+    }
+    let dir = TestRoot(std::env::temp_dir().join(format!(
+        "ha-worker-notice-{}",
+        uuid::Uuid::new_v4().simple()
+    )));
+    std::fs::create_dir_all(&dir.0).unwrap();
+    let rt = KernelRuntime::new(
+        resolve_kernel_config(Some(ConfigOverrides {
+            data_root: Some(dir.0.clone()),
+            provider: Some("fake".into()),
+            ..Default::default()
+        })),
+        true,
+    );
+    let ws = rt.create_workspace_with_machine("worker-notice", &dir.0.display().to_string(), None, None);
+    let proj_id = ws.projects[0].id.clone();
+    let explicit_key = ha_types::default_explicit_agent_for_project(&proj_id);
+    let implicit_key = ha_types::default_implicit_agent_for_project(&proj_id);
+
+    let leader = rt
+        .create_task(
+            TaskCreateInput {
+                title: "Implicit leader".into(),
+                directive: "Coordinate workers".into(),
+                project_id: Some(proj_id.clone()),
+                creator_id: Some(explicit_key),
+                agent_key: Some(implicit_key.clone()),
+                initial_owner: Some(implicit_key.clone()),
+                ..Default::default()
+            },
+            false,
+            CreateTrustLevel::Internal,
+        )
+        .unwrap()
+        .snapshot;
+    let worker = rt
+        .create_task(
+            TaskCreateInput {
+                title: "Worker slice".into(),
+                directive: "Inspect module".into(),
+                project_id: Some(proj_id),
+                parent_task_id: Some(leader.task_id.clone()),
+                creator_id: Some(implicit_key.clone()),
+                agent_key: Some(implicit_key.clone()),
+                initial_owner: Some(implicit_key),
+                subagent_role: Some(SubagentRole::Worker),
+                task_kind: Some(TaskKind::Fast),
+                ..Default::default()
+            },
+            false,
+            CreateTrustLevel::Internal,
+        )
+        .unwrap()
+        .snapshot;
+    rt.enqueue(&worker.task_id).unwrap();
+
+    tokio::time::timeout(Duration::from_secs(10), async {
+        loop {
+            let delivered = rt
+                .store
+                .replay(&rt.store.journal_path(&leader.task_id))
+                .iter()
+                .any(|e| {
+                    e.kind == "task.input"
+                        && e.data
+                            .get("text")
+                            .and_then(Value::as_str)
+                            .is_some_and(|t| t.contains(&worker.task_id))
+                });
+            if delivered {
+                break;
+            }
+            tokio::task::yield_now().await;
+        }
+    })
+    .await
+    .expect("implicit leader must receive worker return notice");
+
+    let leader_inputs: Vec<String> = rt
+        .store
+        .replay(&rt.store.journal_path(&leader.task_id))
+        .into_iter()
+        .filter(|e| e.kind == "task.input")
+        .filter_map(|e| e.data.get("text").and_then(Value::as_str).map(ToString::to_string))
+        .collect();
+    let notice = leader_inputs
+        .iter()
+        .find(|t| t.contains(&worker.task_id))
+        .expect("leader must receive worker return notice");
+    assert!(notice.contains("[子任务结果回报]"), "got: {notice}");
+    assert!(
+        !notice.contains("必须向用户交代"),
+        "internal notice leaked user ceremony: {notice}"
+    );
+    assert!(!notice.contains("task.close"), "internal notice leaked task.close: {notice}");
+    assert!(!notice.contains("userReply"), "internal notice leaked userReply: {notice}");
+}
+
+#[tokio::test]
+async fn scheduled_reopened_turn_does_not_leak_prior_turn_model_text_or_stale_output() {
+    struct TestRoot(std::path::PathBuf);
+    impl Drop for TestRoot {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(&self.0);
+        }
+    }
+    let dir = TestRoot(std::env::temp_dir().join(format!(
+        "ha-no-stale-out-{}",
+        uuid::Uuid::new_v4().simple()
+    )));
+    std::fs::create_dir_all(&dir.0).unwrap();
+    let rt = KernelRuntime::new(
+        resolve_kernel_config(Some(ConfigOverrides {
+            data_root: Some(dir.0.clone()),
+            provider: Some("fake".into()),
+            ..Default::default()
+        })),
+        true,
+    );
+    let ws = rt.create_workspace_with_machine("no-stale", &dir.0.display().to_string(), None, None);
+    let proj_id = ws.projects[0].id.clone();
+    let explicit_key = ha_types::default_explicit_agent_for_project(&proj_id);
+
+    let task = rt
+        .create_task(
+            TaskCreateInput {
+                title: "Multi-turn explicit task".into(),
+                directive: "第二轮最终总结".into(),
+                project_id: Some(proj_id),
+                creator_id: Some("user".into()),
+                agent_key: Some(explicit_key.clone()),
+                initial_owner: Some(explicit_key.clone()),
+                task_kind: Some(TaskKind::Simple),
+                ..Default::default()
+            },
+            false,
+            CreateTrustLevel::Internal,
+        )
+        .unwrap()
+        .snapshot;
+
+    // Seed prior turn model.text and stale output before the current turn starts.
+    rt.store
+        .append(
+            &rt.store.journal_path(&task.task_id),
+            "model.text",
+            BTreeMap::from([("text".into(), json!("OLD_TURN_TEXT_SHOULD_NOT_APPEAR"))]),
+        )
+        .unwrap();
+    rt.store
+        .append(
+            &rt.store.journal_path(&task.task_id),
+            "task.updated",
+            BTreeMap::from([("output".into(), json!("OLD_STALE_OUTPUT_SHOULD_NOT_APPEAR"))]),
+        )
+        .unwrap();
+    rt.enqueue(&task.task_id).unwrap();
+
+    tokio::time::timeout(Duration::from_secs(10), async {
+        loop {
+            let posted = rt
+                .read_chat_history(Some(&explicit_key))
+                .into_iter()
+                .any(|e| {
+                    e.data.get("taskId").and_then(Value::as_str) == Some(task.task_id.as_str())
+                        && e.data.get("isTaskConclusion").and_then(Value::as_bool) == Some(true)
+                });
+            if posted {
+                break;
+            }
+            tokio::task::yield_now().await;
+        }
+    })
+    .await
+    .expect("turn 2 must post conclusion card");
+
+    let posted = rt
+        .read_chat_history(Some(&explicit_key))
+        .into_iter()
+        .rev()
+        .find(|e| {
+            e.data.get("taskId").and_then(Value::as_str) == Some(task.task_id.as_str())
+                && e.data.get("isTaskConclusion").and_then(Value::as_bool) == Some(true)
+        })
+        .and_then(|e| e.data.get("content").and_then(Value::as_str).map(ToString::to_string))
+        .expect("conclusion card must be emitted");
+    assert!(posted.contains("第二轮最终总结"), "got: {posted}");
+    assert!(
+        !posted.contains("OLD_TURN_TEXT_SHOULD_NOT_APPEAR"),
+        "leaked prior turn model.text: {posted}"
+    );
+    assert!(
+        !posted.contains("OLD_STALE_OUTPUT_SHOULD_NOT_APPEAR"),
+        "leaked stale output: {posted}"
+    );
+}
