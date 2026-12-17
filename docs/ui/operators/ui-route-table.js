@@ -1489,25 +1489,3 @@ export function isCompactHeaderViewport(viewportWidth = 1440) {
   return Number.isFinite(w) && w > 0 && w <= UI_RESPONSIVE_LAYOUT_TABLE.compactHeaderMaxWidthPx;
 }
 
-export function resolveResponsiveLayoutMode(viewportWidth = 1440, availableContentWidth = null) {
-  const vw = Number(viewportWidth);
-  const safeVw = Number.isFinite(vw) && vw > 0 ? vw : 1440;
-  const sidebarIsDrawer = isSidebarDrawerViewport(safeVw);
-  const compactHeader = isCompactHeaderViewport(safeVw);
-  const splitCollapsed = safeVw <= UI_RESPONSIVE_LAYOUT_TABLE.splitCollapseMaxWidthPx;
-  const unit = UI_RESPONSIVE_LAYOUT_TABLE.cardUnitPx;
-  const gap = UI_RESPONSIVE_LAYOUT_TABLE.cardGapPx;
-  const avail = Number(availableContentWidth);
-  const contentW = Number.isFinite(avail) && avail > 0
-    ? avail
-    : Math.max(unit, safeVw - (sidebarIsDrawer ? 24 : 260));
-  const estimatedCardCols = Math.max(1, Math.floor((contentW + gap) / (unit + gap)));
-  return {
-    sidebarIsDrawer,
-    compactHeader,
-    splitCollapsed,
-    cardUnitPx: unit,
-    cardGapPx: gap,
-    estimatedCardCols,
-  };
-}

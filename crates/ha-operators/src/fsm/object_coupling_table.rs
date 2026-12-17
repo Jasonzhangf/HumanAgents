@@ -16,7 +16,6 @@ use ha_types::ConsoleAgentRole;
 #[cfg(test)]
 use pipeline_runtime::ontology::Ownership;
 use serde::Serialize;
-use serde_json::{json, Value};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "snake_case")]
@@ -1093,85 +1092,6 @@ pub fn classify_task_conclusion_chat_source(
     appsdk_table_engine::decide(&(SOURCES).iter().collect::<Vec<_>>(), appsdk_table_engine::Mode::Ordered, |__r| { let (guard, _) = *__r; guard(role, has_subagent_role, has_live_parent, is_internal_ticket_task) }, |__r| Ok(*__r)).ok().and_then(|__v| __v.into_iter().next())
         .expect("complete chat sources").1
 }
-
-pub fn export_cross_object_coupling_table_json() -> Value {
-    let backend_close_rows: Vec<Value> = [
-        ConsoleAgentRole::Ceo,
-        ConsoleAgentRole::Explicit,
-        ConsoleAgentRole::Implicit,
-        ConsoleAgentRole::Memory,
-        ConsoleAgentRole::Patrol,
-        ConsoleAgentRole::Auditor,
-    ]
-    .into_iter()
-    .map(|role| {
-        json!({
-            "action": CrossObjectExitAction::BackendAutoClose,
-            "role": role,
-            "topLevelVerdict": evaluate_backend_auto_close_table(BackendAutoCloseFacts { role, has_parent_task: false }),
-            "childTaskVerdict": evaluate_backend_auto_close_table(BackendAutoCloseFacts { role, has_parent_task: true }),
-        })
-    })
-    .collect();
-    let turn_end_rows: Vec<Value> = TURN_END_CONSERVATION_TABLE
-        .iter()
-        .map(|r| {
-            json!({
-                "action": CrossObjectExitAction::TurnEndSucceeded,
-                "shouldRollback": r.should_rollback,
-                "isDesignAgent": r.is_design_agent,
-                "isClosed": r.is_closed,
-                "hasParentOrSubagent": r.has_parent_or_subagent,
-                "hasAgentCreator": r.has_agent_creator,
-                "hasInflightDelegations": r.has_inflight_delegations,
-                "verdict": r.verdict,
-                "reason": r.reason,
-            })
-        })
-        .collect();
-    let outcome_notify_rows: Vec<Value> = TASK_OUTCOME_NOTIFICATION_TABLE
-        .iter()
-        .map(|r| {
-            json!({
-                "isUserFacingRole": r.is_user_facing_role,
-                "isDelegatedChild": r.is_delegated_child,
-                "isBackgroundInternal": r.is_background_internal,
-                "statusBucket": r.status_bucket,
-                "action": r.action,
-                "rationale": r.rationale,
-            })
-        })
-        .collect();
-    let mermaid = "flowchart TD\n  Bug[\"Bug / Feature 档案\"] -->|\"1 -> 0..N 拆解承接\"| Ticket[\"Ticket 协作工单\"]\n  Ticket -->|\"1 -> 0..N 派发执行\"| Task[\"Task 执行实例\"]\n  Task -->|\"N -> 1 纯查表投影\"| Board[\"Board 泳道视图（只读）\"]\n  Task -->|\"单向收敛 reconcile\"| Ticket\n  Ticket -->|\"无活跃票才可结案\"| Bug\n  Ticket -->|\"退出执行权守恒\"| Task\n";
-    let task_close_rows: Vec<Value> = TASK_CLOSE_TICKET_CONSERVATION_TABLE
-        .iter()
-        .map(|r| {
-            json!({
-                "action": CrossObjectExitAction::TaskCloseSucceeded,
-                "outcomeIsSucceeded": r.outcome_is_succeeded,
-                "isSelfSharedMainSession": r.is_self_shared_main_session,
-                "hasUnsettledUnlinkedInboundTicket": r.has_unsettled_unlinked_inbound_ticket,
-                "verdict": r.verdict,
-                "reason": r.reason,
-            })
-        })
-        .collect();
-    json!({
-        "ok": true,
-        "relations": OBJECT_RELATION_TABLE,
-        "taskCloseConservationRules": task_close_rows,
-        "turnEndConservationRules": turn_end_rows,
-        "backendAutoCloseRules": backend_close_rows,
-        "taskOutcomeNotificationRules": outcome_notify_rows,
-        "memoryCurationTriggerRules": MEMORY_CURATION_TRIGGER_TABLE,
-        "explicitPriorityRules": EXPLICIT_PRIORITY_TABLE,
-        "controlPlanePreemptionRules": CONTROL_PLANE_PREEMPTION_TABLE,
-        "bugTicketConservationRules": BUG_TICKET_CONSERVATION_TABLE,
-        "sessionChatVisibilityRules": SESSION_CHAT_VISIBILITY_TABLE,
-        "mermaid": mermaid,
-    })
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;

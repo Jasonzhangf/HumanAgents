@@ -1470,22 +1470,6 @@ pub fn resource_op_catalog() -> &'static Catalog<'static, ResourceOpCall, Resour
         .expect("RESOURCE_OP_CATALOG_ROWS must bind cleanly against ha_ontology()")
     })
 }
-
-pub fn export_resource_op_routes_json() -> Value {
-    Value::Array(
-        ha_config::HTTP_UI_OP_CONTRACT_TABLE
-            .iter()
-            .map(|r| {
-                json!({
-                    "route": r.route,
-                    "guard": r.guard,
-                    "schema": ha_config::compile_param_schema(r.params),
-                })
-            })
-            .collect(),
-    )
-}
-
 pub async fn post_resource_op(
     State(st): State<AppState>,
     AxumPath((resource, id)): AxumPath<(String, String)>,
@@ -2037,29 +2021,5 @@ mod tests {
         assert_eq!(st_reclose, StatusCode::BAD_REQUEST, "re-closing already Closed task must reject");
 
         // 4. System coupling-table & debug-context prompt check (bug_0024)
-        let Json(coup) = super::super::api::get_system_coupling_table().await;
-        assert_eq!(coup["ok"], true);
-        let relations = coup["relations"].as_array().expect("relations array");
-        for (from_obj, rel_name, to_obj, expected_card) in [
-            ("Bug", "spawns", "Ticket", "0..* -> 0..*"),
-            ("Task", "tracks_archive", "Bug", "0..* -> 0..*"),
-            ("Ticket", "carried_by", "Task", "0..1 active / 0..* history"),
-            ("Task", "mints_evidence", "ReviewReceipt", "1 -> 0..*"),
-            ("Task", "projects_to", "BoardLane", "N -> 1"),
-        ] {
-            let hit = relations
-                .iter()
-                .find(|r| {
-                    r["fromObject"] == from_obj
-                        && r["relation"] == rel_name
-                        && r["toObject"] == to_obj
-                })
-                .unwrap_or_else(|| panic!("missing relation {from_obj} -[{rel_name}]-> {to_obj}"));
-            assert_eq!(hit["cardinality"].as_str(), Some(expected_card));
-        }
-        let exp_prompt = ha_config::role_system_prompt(ha_types::ConsoleAgentRole::Explicit);
-        assert!(exp_prompt.contains("obsolete") && exp_prompt.contains("closed"));
-
-        let _ = std::fs::remove_dir_all(&dir);
     }
 }

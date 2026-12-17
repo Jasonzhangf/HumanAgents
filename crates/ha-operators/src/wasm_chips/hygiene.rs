@@ -383,37 +383,6 @@ pub fn reduce_tool_batch_wasm(
     let policy = ha_hygiene_policy(max_tool_chars, spin_failure_threshold);
     reduce_tool_batch_with_policy_wasm(&policy, items, prev_failed_tool, prev_consecutive_failures)
 }
-
-pub fn prune_tool_result_wasm(
-    tool_name: &str,
-    ok: bool,
-    duration_ms: u128,
-    output: &str,
-    max_chars: usize,
-    spill_path: Option<&str>,
-) -> Result<String, WasmChipError> {
-    let mut reduced = reduce_tool_batch_wasm(
-        vec![ToolBatchItem {
-            index: 0,
-            call_id: "prune".to_string(),
-            name: tool_name.to_string(),
-            ok,
-            output: output.to_string(),
-            duration_ms,
-            spill_path: spill_path.map(str::to_string),
-        }],
-        None,
-        0,
-        max_chars,
-        0,
-    )?;
-    Ok(reduced
-        .paired_messages
-        .pop()
-        .map(|m| m.content)
-        .unwrap_or_default())
-}
-
 /// Excerpts long live-turn work messages (`Tool` / `Assistant`) strictly through
 /// `inference-hygiene-chip@0.1.0` with equal head/tail split (50%).
 pub fn excerpt_text_wasm(text: &str, max_chars: usize) -> Result<String, WasmChipError> {

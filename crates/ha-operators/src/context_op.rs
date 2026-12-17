@@ -1025,27 +1025,6 @@ mod tests {
     }
 
     #[test]
-    fn head_tail_pruner_preserves_tail_errors_and_spill_path() {
-        let head = "HEADER_START ".repeat(20);
-        let middle = "MIDDLE_NOISE ".repeat(200);
-        let tail = "FATAL_TAIL_PANIC: assertion failed at line 42";
-        let raw = format!("{head}{middle}{tail}");
-        let pruned = crate::wasm_chips::hygiene::prune_tool_result_wasm(
-            "exec_command",
-            false,
-            312,
-            &raw,
-            200,
-            Some("/tmp/spill-1.txt"),
-        ).unwrap();
-        assert!(pruned.starts_with("[tool=exec_command ok=false duration=312ms]"));
-        assert!(pruned.contains("HEADER_START"));
-        assert!(pruned.contains("FATAL_TAIL_PANIC: assertion failed at line 42"));
-        assert!(pruned.contains("/tmp/spill-1.txt"));
-        assert!(pruned.contains("保头保尾"));
-    }
-
-    #[test]
     fn live_step_split_keeps_complete_batches_and_original_tail() {
         use budget::{Budget, RotationReason};
         let message = |role, content| ModelMessage {

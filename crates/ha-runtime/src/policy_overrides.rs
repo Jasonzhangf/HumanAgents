@@ -95,22 +95,6 @@ impl KernelRuntime {
             );
         }
     }
-
-    pub fn list_policy_mutation_audits(&self, limit: usize) -> Vec<Value> {
-        let path = self.policy_audit_log_path();
-        let Ok(raw) = std::fs::read_to_string(&path) else {
-            return Vec::new();
-        };
-        let mut items: Vec<Value> = raw
-            .lines()
-            .filter_map(|line| serde_json::from_str::<Value>(line).ok())
-            .collect();
-        if items.len() > limit {
-            items = items.split_off(items.len() - limit);
-        }
-        items
-    }
-
     pub fn set_runtime_policy_overrides(
         &self,
         mut ov: ha_operators::fsm::RuntimePolicyTableOverride,
@@ -194,35 +178,5 @@ impl KernelRuntime {
             }),
         );
         Ok(saved)
-    }
-
-    pub fn reset_runtime_policy_overrides(
-        &self,
-        actor: Option<&str>,
-    ) -> ha_operators::fsm::RuntimePolicyTableOverride {
-        let actor_str = actor
-            .map(str::trim)
-            .filter(|s| !s.is_empty())
-            .unwrap_or("runtime_api");
-        let empty = ha_operators::fsm::RuntimePolicyTableOverride::default();
-        let before = {
-            let mut st = self.state.write().unwrap_or_else(|e| e.into_inner());
-            let prev = st.policy_overrides.clone();
-            st.policy_overrides = empty.clone();
-            prev
-        };
-        self.record_policy_mutation_audit(
-            "global",
-            None,
-            actor_str,
-            "reset_to_baseline",
-            &json!(before),
-            &json!(empty),
-        );
-        self.broadcast_update(
-            "policy_table.reset",
-            json!({ "ephemeralUntilRestart": true, "resetBy": actor_str }),
-        );
-        empty
     }
 }

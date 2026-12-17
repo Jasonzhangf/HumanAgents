@@ -35,93 +35,6 @@ pub async fn get_system_approval_matrix(State(st): State<AppState>) -> Json<Valu
     Json(base)
 }
 
-/// Live executable SESE DAG wiring tables (JSON + Mermaid generated from the running tables).
-pub async fn get_system_dag_tables() -> Json<Value> {
-    Json(ha_operators::fsm::export_runtime_dag_tables_json())
-}
-
-/// Live Cross-Object Lifecycle Coupling Table (`Bug <-> Ticket <-> Task <-> Board`).
-pub async fn get_system_coupling_table() -> Json<Value> {
-    Json(ha_operators::fsm::export_cross_object_coupling_table_json())
-}
-
-/// Effective permission & approval policy table (compiled baseline + live runtime overrides).
-pub async fn get_system_policy_table(State(st): State<AppState>) -> Json<Value> {
-    let overrides = st.runtime.get_runtime_policy_overrides();
-    Json(ha_operators::fsm::export_effective_policy_table_json(
-        &overrides,
-    ))
-}
-
-/// Dynamically updates and persists the live runtime permission/sandbox/approval policy table.
-/// Fails closed on unknown roles/profiles or attempts to bypass `DestructiveCapability`.
-pub async fn put_system_policy_table(
-    State(st): State<AppState>,
-    Json(ov): Json<ha_operators::fsm::RuntimePolicyTableOverride>,
-) -> Response {
-    match st
-        .runtime
-        .set_runtime_policy_overrides(ov, Some("runtime_api"))
-    {
-        Ok(saved) => (
-            StatusCode::OK,
-            Json(ha_operators::fsm::export_effective_policy_table_json(
-                &saved,
-            )),
-        )
-            .into_response(),
-        Err(err) => (
-            StatusCode::BAD_REQUEST,
-            Json(json!({ "ok": false, "error": err.to_string() })),
-        )
-            .into_response(),
-    }
-}
-
-/// Dynamically updates a single project's ephemeral in-memory runtime permission policy override.
-pub async fn put_project_policy_table(
-    State(st): State<AppState>,
-    AxumPath(project_id): AxumPath<String>,
-    Json(pov): Json<ha_operators::fsm::ProjectPolicyOverride>,
-) -> Response {
-    match st
-        .runtime
-        .set_project_policy_override(&project_id, pov, Some("runtime_project_api"))
-    {
-        Ok(saved) => (
-            StatusCode::OK,
-            Json(ha_operators::fsm::export_effective_policy_table_json(
-                &saved,
-            )),
-        )
-            .into_response(),
-        Err(err) => (
-            StatusCode::BAD_REQUEST,
-            Json(json!({ "ok": false, "error": err.to_string() })),
-        )
-            .into_response(),
-    }
-}
-
-/// Resets all ephemeral in-memory runtime policy overrides back to the immutable compiled baseline.
-pub async fn delete_system_policy_table(State(st): State<AppState>) -> Json<Value> {
-    let reset = st
-        .runtime
-        .reset_runtime_policy_overrides(Some("runtime_api"));
-    Json(ha_operators::fsm::export_effective_policy_table_json(&reset))
-}
-
-/// Returns the immutable Memory-Agent audit trail of runtime policy table overrides.
-pub async fn get_system_policy_audit(State(st): State<AppState>) -> Json<Value> {
-    let items = st.runtime.list_policy_mutation_audits(200);
-    Json(json!({
-        "ok": true,
-        "ephemeralPolicyModel": true,
-        "count": items.len(),
-        "items": items,
-    }))
-}
-
 pub async fn get_usage_stats(
     State(st): State<AppState>,
     Query(q): Query<ha_runtime::stats::UsageStatsQuery>,
@@ -312,7 +225,7 @@ pub fn build_system_ui_schema_value() -> Value {
         "ok": true,
         "schemaVersion": 1,
         "operationContractCount": ha_config::OPERATION_CONTRACT_TABLE.len(),
-        "resourceOperations": super::resource_op::export_resource_op_routes_json(),
+        "resourceOperations": Value::Array(ha_config::HTTP_UI_OP_CONTRACT_TABLE.iter().map(|r| json!({ "route": r.route, "guard": r.guard, "schema": ha_config::compile_param_schema(r.params) })).collect()),
         "resourceQueries": super::query_table::export_resource_query_routes_json(),
         "runtimeEvents": ha_config::export_runtime_events_json(),
         "ontology": ha_config::export_ontology_schema_json(),

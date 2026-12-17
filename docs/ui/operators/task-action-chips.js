@@ -657,9 +657,3 @@ export const UiSessionCardFocusAndBatchChip = {
   evaluateAgentDrillNav: evaluateCallchainAgentDrillNav,
 };
 
-export const UI_TASK_ACTION_CHIP_CHAIN = [
-  UiWaitingAnswerRouteChip,
-  UiOverlayAndPopoverChip,
-  UiSessionCardFocusAndBatchChip,
-];
-

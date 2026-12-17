@@ -114,16 +114,7 @@ pub static HTTP_PROTOCOL_ROUTE_TABLE: &[HttpRouteRow] = &[
     http_route("/api/stats/usage", "auth_middleware_readonly", || get(routes::api::get_usage_stats)),
     http_route("/api/system/metrics", "auth_middleware_readonly", || get(routes::api::get_system_metrics)),
     http_route("/api/system/approval-matrix", "auth_middleware_readonly", || get(routes::api::get_system_approval_matrix)),
-    http_route("/api/system/dag-tables", "auth_middleware_readonly", || get(routes::api::get_system_dag_tables)),
-    http_route("/api/system/coupling-table", "auth_middleware_readonly", || get(routes::api::get_system_coupling_table)),
     http_route("/api/system/ui-schema", "auth_middleware_readonly", || get(routes::api::get_system_ui_schema)),
-    http_route("/api/system/policy-table", "explicit_or_ceo_policy", || {
-        get(routes::api::get_system_policy_table)
-            .put(routes::api::put_system_policy_table)
-            .delete(routes::api::delete_system_policy_table)
-    }),
-    http_route("/api/system/policy-audit", "auth_middleware_readonly", || get(routes::api::get_system_policy_audit)),
-    http_route("/api/projects/{project_id}/policy-table", "explicit_or_ceo_policy", || put(routes::api::put_project_policy_table)),
     http_route("/api/projects/{project_id}/swarm-board", "auth_middleware_readonly", || get(routes::api::get_project_swarm_board)),
     http_route("/api/safety-guard", "human_only_law", || get(routes::api::get_safety_guard).put(routes::api::put_safety_guard)),
     http_route("/api/workspaces", "workspace_registry_gate", || get(routes::api::get_workspaces)),

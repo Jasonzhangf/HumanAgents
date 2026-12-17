@@ -41,19 +41,6 @@ export function hydrateShellGrammarFromSchema(grammar) {
   return true;
 }
 
-export function getShellGrammarSnapshot() {
-  const preSubcommandValueFlags = {};
-  for (const [cli, set] of Object.entries(liveShellGrammar.preValueFlags)) {
-    preSubcommandValueFlags[cli] = [...set];
-  }
-  return {
-    wrapperTools: [...liveShellGrammar.wrapperTools],
-    setupBuiltins: [...liveShellGrammar.setupBuiltins],
-    subcommandClis: [...liveShellGrammar.subcommandClis],
-    preSubcommandValueFlags,
-  };
-}
-
 const SHELL_UNWRAP_RULE_TABLE = [
   { tools: new Set(['env']), mode: 'flagPrefix', valueFlags: new Set(['-u', '-C', '-S']), allowEnv: true, extraPos: 0 },
   { tools: new Set(['sudo']), mode: 'flagPrefix', valueFlags: new Set(['-u', '-g', '-p', '-C']), allowEnv: true, extraPos: 0 },

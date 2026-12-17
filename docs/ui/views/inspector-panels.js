@@ -72,10 +72,6 @@ function stopAutoDispatchCountdownLoop() {
   if (activeAutoDispatchTimer) { clearInterval(activeAutoDispatchTimer); activeAutoDispatchTimer = null; }
 }
 
-export function parseTraceSemantic(entry) {
-  return UiPanelOpenTransitionChip.evaluateTrace(entry);
-}
-
 const _optionalViewModules = new Map();
 async function loadOptionalViewModule(spec) {
   if (!_optionalViewModules.has(spec)) {

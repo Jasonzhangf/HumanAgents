@@ -395,18 +395,6 @@ function renderMemoryPreviewPaneHtml(flatItems, selectedIdx, activeTab) {
     </article>`;
 }
 
-export function renderPendingMemoryGroupsHtml(groups = [], selectedId = null) {
-  const flatItems = (groups || []).flatMap((g) => (Array.isArray(g?.items) ? g.items : []));
-  const resolvedSelectedId = selectedId && flatItems.some((it) => (it.id || it.candidateId) === selectedId)
-    ? selectedId
-    : (flatItems[0] ? (flatItems[0].id || flatItems[0].candidateId || '') : '');
-  const selectedIdx = flatItems.findIndex((it) => (it.id || it.candidateId) === resolvedSelectedId);
-  return `<div class="mem-center-split">
-    <aside class="mem-center-list" aria-label="记忆列表">${renderMemoryListPaneHtml(groups, resolvedSelectedId, 'pending', '', new Set(), false)}</aside>
-    <section class="mem-center-preview" aria-label="记忆详情预览">${renderMemoryPreviewPaneHtml(flatItems, selectedIdx, 'pending')}</section>
-  </div>`;
-}
-
 export async function renderMemoryApprovalsView(containerEl, projectId, forceRedraw = false) {
   const seq = ++memoryRenderSeq;
   const scopeKey = projectId ? `proj:${projectId}` : 'global';

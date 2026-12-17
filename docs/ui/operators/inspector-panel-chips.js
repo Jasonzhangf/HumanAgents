@@ -1184,10 +1184,3 @@ export const UiProjectCenterDataChip = {
   evaluateProjectScope: evaluateProjectScopeSelectionPlan,
 };
 
-export const UI_INSPECTOR_PANEL_CHIP_CHAIN = [
-  UiPanelOpenTransitionChip,
-  UiTicketsLedgerChip,
-  UiBugsLedgerChip,
-  UiProjectCenterDataChip,
-];
-

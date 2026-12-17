@@ -896,9 +896,3 @@ export const UiSseFlushBatchChip = {
   evaluate: evaluateSseFlushBatch,
 };
 
-export const UI_RUNTIME_SYNC_CHIP_CHAIN = [
-  UiBootTierPlanChip,
-  UiSseIntakeChip,
-  UiSseFlushBatchChip,
-];
-

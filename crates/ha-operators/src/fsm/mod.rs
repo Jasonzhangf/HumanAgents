@@ -129,7 +129,7 @@ pub use object_coupling_table::{
     evaluate_task_outcome_notification_table, evaluate_task_ticket_reuse,
     evaluate_ticket_parent_inheritance, evaluate_turn_end_conservation_table,
     evaluate_user_facing_task_close_delivery,
-    export_cross_object_coupling_table_json, resolve_explicit_queue_priority_bonus,
+    resolve_explicit_queue_priority_bonus,
     BackendAutoCloseFacts, BugTicketConservationFacts, BugTicketConservationRule,
     CommSendCreatorMode, CommSendParentPolicy, CommSendRouteRule, CommSendTargetDisposition,
     ControlPlanePreemptionAction, ControlPlanePreemptionFacts, ControlPlanePreemptionRule,
@@ -204,7 +204,7 @@ pub use stall_watchdog_op::{
 };
 pub use runtime_policy_dag::{
     authorize_policy_table_mutation, export_effective_policy_table_json,
-    export_runtime_dag_tables_json, resolve_effective_approval_route,
+    resolve_effective_approval_route,
     resolve_effective_approval_route_for_project, resolve_effective_role_sandbox_unrestricted,
     resolve_effective_role_sandbox_unrestricted_for_project,
     resolve_effective_write_scope_extends_sandbox,

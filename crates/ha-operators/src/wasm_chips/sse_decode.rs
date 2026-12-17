@@ -544,7 +544,7 @@ struct TimingResponseRef<'a> {
 
 /// Computes normalized throughput & cache hit timing strictly inside `inference-sse-decode-chip`
 /// via zero-DOM borrowed `json_response` serialization.
-pub fn compute_model_timing_wasm(
+pub(crate) fn compute_model_timing_wasm(
     model: &str,
     text: &str,
     tool_calls: &[ToolCall],

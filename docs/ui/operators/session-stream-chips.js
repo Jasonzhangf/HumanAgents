@@ -1789,10 +1789,3 @@ export const UiSessionLiveZoneAndTimelineChip = {
   evaluate: evaluateSessionTimelineAndLiveZonePlan,
 };
 
-export const UI_SESSION_STREAM_CHIP_CHAIN = [
-  UiSessionChannelAndDispatchChip,
-  UiTaskPillAndTopDockChip,
-  UiJournalStreamFoldChip,
-  UiSessionLiveZoneAndTimelineChip,
-];
-

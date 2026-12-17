@@ -1258,10 +1258,3 @@ export const UiDesignRoundFeedAndResultChip = {
   formatElapsedSince: formatDesignElapsedSince,
 };
 
-export const UI_GRAPH_DESIGN_CHIP_CHAIN = [
-  UiGraphSubgraphAndTreeChip,
-  UiGraphDagLayoutAndStyleChip,
-  UiDesignSessionControlChip,
-  UiDesignRoundFeedAndResultChip,
-];
-

@@ -4,7 +4,7 @@ use ha_operators::wasm_chips::budget::{
     BUDGET_CHIP_ID, BUDGET_CHIP_VERSION,
 };
 use ha_operators::wasm_chips::hygiene::{
-    ha_hygiene_policy, prune_tool_result_wasm, reduce_tool_batch_with_policy_wasm,
+    ha_hygiene_policy, reduce_tool_batch_with_policy_wasm,
     sanitize_pairing_wasm, HYGIENE_CHIP_ID, HYGIENE_CHIP_VERSION, ToolBatchItem,
 };
 use ha_operators::wasm_chips::runtime::{SealedChipModule, WasmChipError};
@@ -379,19 +379,6 @@ fn sse_decode_and_hygiene_chips_operate_end_to_end() {
     assert_eq!(convo[0].images.len(), 1);
     assert_eq!(convo[0].images[0].data_url, img.data_url);
     assert_eq!(convo[2].tool_call_id.as_deref(), Some("lost"));
-
-    // Prune with HumanAgent cold policy banner + spin breaker threshold
-    let pruned = prune_tool_result_wasm(
-        "shell",
-        true,
-        42,
-        &"a".repeat(30_000),
-        1000,
-        Some("/tmp/spill.txt"),
-    )
-    .expect("prune tool result");
-    assert!(pruned.contains("read_file"));
-    assert!(pruned.contains("/tmp/spill.txt"));
 
     let spin_policy = ha_hygiene_policy(2000, 2);
     let batch1 = reduce_tool_batch_with_policy_wasm(
