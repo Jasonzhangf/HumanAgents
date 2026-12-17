@@ -2086,4 +2086,38 @@ mod tests {
         }));
         let _ = std::fs::remove_dir_all(&dir);
     }
+
+    #[tokio::test(start_paused = true)]
+    async fn timer_wakes_multi_hop_dependency_chain_on_same_agent() {
+        let (rt, dir) = isolated_runtime();
+        let id = "timer-root-chain";
+        let timer = park_for_timer(&rt, id);
+        let hop1 = rt.create_task(ha_operators::task_ops::TaskCreateInput {
+            title: "hop1".into(),
+            directive: "depends on timer root".into(),
+            project_id: Some("p-gate".into()),
+            agent_key: Some(timer.holder_agent.clone()),
+            initial_owner: Some(timer.holder_agent.clone()),
+            task_kind: Some(ha_types::TaskKind::Fast),
+            depends_on: vec![id.into()],
+            ..Default::default()
+        }, false, CreateTrustLevel::Internal).unwrap().snapshot.task_id;
+        let hop2 = rt.create_task(ha_operators::task_ops::TaskCreateInput {
+            title: "hop2".into(),
+            directive: "depends on hop1".into(),
+            project_id: Some("p-gate".into()),
+            agent_key: Some(timer.holder_agent.clone()),
+            initial_owner: Some(timer.holder_agent.clone()),
+            task_kind: Some(ha_types::TaskKind::Fast),
+            depends_on: vec![hop1.clone()],
+            ..Default::default()
+        }, false, CreateTrustLevel::Internal).unwrap().snapshot.task_id;
+        rt.enqueue(&hop1).unwrap();
+        rt.enqueue(&hop2).unwrap();
+
+        advance_timer(31).await;
+        assert!(!rt.has_pending_timer(id), "2-hop downstream chain must not deadlock root timer");
+        assert!(rt.read_task_journal_tail(id, 20).iter().any(|e| e.kind == "task.queued"));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 }

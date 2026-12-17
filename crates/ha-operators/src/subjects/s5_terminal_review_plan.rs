@@ -911,14 +911,23 @@ fn collect_deepest_first_descendants(
             })
     });
     if let Some(parent) = parent_top_level_orchestrator {
+        let parent_proj = parent
+            .project_id
+            .as_deref()
+            .map(canonical_project_id);
         for t in ctx.tasks.values() {
+            let outcome_eligible_on_success = !req.parent_outcome_succeeded
+                || t.delivery_outcome
+                    .is_none_or(DeliveryOutcome::resolves_business_archive);
             let owned_detached = !t.archived
                 && t.task_id != ctx.parent_task_id
                 && t.parent_task_id.is_none()
+                && t.task_category.is_standard()
                 && t.stage != Some(TaskStage::Closed)
-                && t.project_id == parent.project_id
+                && t.project_id.as_deref().map(canonical_project_id) == parent_proj
                 && (t.creator_id.as_deref() == parent.agent_key.as_deref()
                     || t.manager_id.as_deref() == parent.agent_key.as_deref())
+                && outcome_eligible_on_success
                 && (t.status == TaskStatus::ReadyForReview
                     || t.stage == Some(TaskStage::ReadyForReview)
                     || t.status.is_terminal()
@@ -1214,6 +1223,33 @@ mod tests {
         assert_eq!(plan.directives.len(), 2);
         assert_eq!(plan.directives[0].child_task_id, "t-subworker-done");
         assert_eq!(plan.directives[1].child_task_id, "t-implicit-done");
+
+        // An unreviewed (`executed_pending_review`) detached engineering task must NOT be collected
+        // into a succeeded parent's cascade close.
+        let mut unreviewed_map = tasks.clone();
+        if let Some(t) = unreviewed_map.get_mut("t-implicit-done") {
+            t.delivery_outcome = Some(DeliveryOutcome::ExecutedPendingReview);
+        }
+        let ctx_unreviewed = CascadeCloseContext {
+            parent_task_id: "t-explicit",
+            parent_outcome: "succeeded",
+            tasks: &unreviewed_map,
+            active: &active,
+            queue: &queue,
+        };
+        let plan_unreviewed = s5_cascade_close_children_plan()
+            .run(
+                &ctx_unreviewed,
+                CascadeCloseRequest {
+                    parent_outcome_succeeded: true,
+                },
+            )
+            .expect("cascade plan");
+        assert!(
+            plan_unreviewed.directives.is_empty(),
+            "unreviewed detached ReadyForReview task and its subtree must not auto-close on parent success: {:?}",
+            plan_unreviewed.directives
+        );
     }
 
     #[test]

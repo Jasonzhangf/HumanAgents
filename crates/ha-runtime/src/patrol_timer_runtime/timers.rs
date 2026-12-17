@@ -14,6 +14,31 @@ impl KernelRuntime {
         if st.active_intakes.values().any(|r| r.agent_key == ak) {
             return true;
         }
+        // Transitive dependency exclusion: multi-hop downstream queued tasks waiting on the
+        // timer-parked task (`T1 <- T2 <- T3`) must not count as independent busy work and
+        // deadlock `T1`'s timer.
+        let mut excluded_chain: HashSet<&str> = HashSet::new();
+        if let Some(ex) = excluded_timer_task_id {
+            excluded_chain.insert(ex);
+            loop {
+                let mut added = false;
+                for t in st.tasks.values() {
+                    if !t.archived
+                        && t.stage != Some(TaskStage::Closed)
+                        && !excluded_chain.contains(t.task_id.as_str())
+                        && t.depends_on
+                            .iter()
+                            .any(|d| excluded_chain.contains(d.as_str()))
+                    {
+                        excluded_chain.insert(t.task_id.as_str());
+                        added = true;
+                    }
+                }
+                if !added {
+                    break;
+                }
+            }
+        }
         st.tasks.values().any(|t| {
             if t.archived || t.stage == Some(TaskStage::Closed) {
                 return false;
@@ -26,12 +51,8 @@ impl KernelRuntime {
             if st.active.contains(&t.task_id) {
                 return true;
             }
-            let is_excluded_target = excluded_timer_task_id == Some(t.task_id.as_str());
-            let depends_on_excluded = excluded_timer_task_id
-                .is_some_and(|ex| t.depends_on.iter().any(|d| d == ex));
             if (st.queue.iter().any(|q| q == &t.task_id) || t.status == TaskStatus::Queued)
-                && !is_excluded_target
-                && !depends_on_excluded
+                && !excluded_chain.contains(t.task_id.as_str())
             {
                 return true;
             }

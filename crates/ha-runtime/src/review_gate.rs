@@ -1172,6 +1172,24 @@ impl KernelRuntime {
         let mut failed_children: HashSet<String> = HashSet::new();
         let mut removed_any_timer = false;
         for dir in plan.directives {
+            let child_snap_opt = self.read_state().tasks.get(&dir.child_task_id).cloned();
+            if let Some(ref child_snap) = child_snap_opt {
+                if child_snap.parent_task_id.is_none()
+                    && dir.outcome == "succeeded"
+                    && self
+                        .admit_task_close(
+                            child_snap,
+                            false,
+                            &dir.outcome,
+                            child_snap.delivery_outcome,
+                            false,
+                        )
+                        .is_err()
+                {
+                    failed_children.insert(dir.child_task_id);
+                    continue;
+                }
+            }
             if !failed_children.is_empty() && self.has_live_children(&dir.child_task_id) {
                 failed_children.insert(dir.child_task_id);
                 continue;

@@ -864,4 +864,64 @@ async fn explicit_close_with_empty_task_id_cascades_detached_ready_for_review_an
     assert_eq!(root_after.stage, Some(ha_types::TaskStage::Closed));
     assert_eq!(detached_after.stage, Some(ha_types::TaskStage::Closed), "detached ReadyForReview implicit lead must cascade-close when Explicit parent closes");
     assert_eq!(worker_after.stage, Some(ha_types::TaskStage::Closed), "sub-worker under detached lead must cascade-close too");
+
+    // Verify an unreviewed detached engineering ReadyForReview task (`writeScope` without ReviewReceipt)
+    // is NOT silently force-closed as Succeeded when a new Explicit session closes.
+    let unreviewed_detached = rt.create_task(TaskCreateInput {
+        title: "Unreviewed engineering detached lead".into(),
+        directive: "Modified code without review".into(),
+        project_id: Some(proj_id.clone()),
+        creator_id: Some(explicit.clone()),
+        manager_id: Some(explicit.clone()),
+        agent_key: Some(implicit.clone()),
+        initial_owner: Some(implicit.clone()),
+        task_kind: Some(TaskKind::Work),
+        write_scope: vec!["src/unreviewed.rs".into()],
+        ..Default::default()
+    }, false, CreateTrustLevel::Internal).unwrap().snapshot;
+    let end_unreviewed = rt.handle_kernel_tool(
+        &unreviewed_detached.task_id, &unreviewed_detached, &implicit,
+        &ToolCall {
+            call_id: "c-unreviewed-end".into(),
+            name: "turn.end".into(),
+            arguments: args(json!({
+                "outcome": "succeeded",
+                "deliveryOutcome": "executed_pending_review",
+                "summary": "code edited, review pending"
+            })),
+        },
+        &[],
+    ).await.unwrap();
+    assert!(end_unreviewed.ok, "{}", end_unreviewed.output);
+
+    let root_session_2 = rt.create_task(TaskCreateInput {
+        title: "Second Explicit session".into(),
+        directive: "Deliver non-engineering answer".into(),
+        project_id: Some(proj_id),
+        creator_id: Some("user".into()),
+        agent_key: Some(explicit.clone()),
+        initial_owner: Some(explicit.clone()),
+        ..Default::default()
+    }, true, CreateTrustLevel::External).unwrap().snapshot;
+    let close_root_2 = rt.handle_kernel_tool(
+        &root_session_2.task_id, &root_session_2, &explicit,
+        &ToolCall {
+            call_id: "c-root-close-2".into(),
+            name: "task.close".into(),
+            arguments: args(json!({
+                "taskId": "",
+                "outcome": "succeeded",
+                "summary": "本轮回答已交付",
+                "userReply": "### 结论摘要\n完成。\n### 执行来龙去脉\n完成。\n### 核心结果与证据\n完成。\n### 遗留问题与下一步\n无。"
+            })),
+        },
+        &[],
+    ).await.unwrap();
+    assert!(close_root_2.ok, "{}", close_root_2.output);
+    let unreviewed_after = rt.store.rebuild_task_snapshot(&unreviewed_detached.task_id).unwrap();
+    assert_ne!(
+        unreviewed_after.stage,
+        Some(ha_types::TaskStage::Closed),
+        "unreviewed detached engineering task MUST NOT bypass ReviewReceipt on parent close"
+    );
 }
