@@ -80,17 +80,39 @@ export function openWorkspaceModal({ mode, ws = null, proj = null, wsId = null, 
       </div>
     </details>` : '';
 
+  const targetSwarmProj = isEditProj ? proj : (isEditWs ? (ws?.projects?.[0] || null) : null);
+  const showSwarmConcurrency = Boolean(targetSwarmProj && !targetSwarmProj.isGlobal);
+  const initialMaxConc = Math.max(2, Math.round(Number(targetSwarmProj?.maxConcurrency ?? 8) || 8));
+  const initialSwarmEnabled = targetSwarmProj?.highConcurrency !== false && initialMaxConc >= 3;
+  const swarmConcurrencyFieldHtml = showSwarmConcurrency ? `
+    <div class="ws-modal-field ws-modal-swarm-box">
+      <span>Swarm 并发控制</span>
+      <label class="ws-modal-swarm-toggle-row">
+        <input type="checkbox" id="ws-modal-swarm-enabled"${initialSwarmEnabled ? ' checked' : ''} />
+        <span>启用 Swarm 多路并行扇出</span>
+      </label>
+      <div class="ws-modal-row" style="align-items:center;flex-wrap:wrap;gap:6px;">
+        <div class="ws-modal-swarm-presets" role="group" aria-label="Swarm 并发预设">
+          ${[2, 4, 6, 8].map((val) => `<button type="button" class="pc-swarm-pill${initialMaxConc === val ? ' is-active' : ''}" data-ws-swarm-preset="${val}">${val}</button>`).join('')}
+        </div>
+        <input type="number" id="ws-modal-max-concurrency" class="ws-modal-input mono" style="width:92px;" min="2" max="32" value="${esc(initialMaxConc)}" />
+      </div>
+      <div id="ws-modal-swarm-hint" class="muted" style="font-size:11.5px;"></div>
+    </div>` : '';
+
   const fieldsHtml = (isCreateWs || isEditWs)
     ? `${machineFieldHtml}${cwdFieldHtml}
        <label class="ws-modal-field">
          <span>${esc(nameLabel)}</span>
          <input type="text" id="ws-modal-name" class="ws-modal-input" value="${esc(defaultName)}" placeholder="${esc(namePlaceholder)}" />
-       </label>`
+       </label>
+       ${swarmConcurrencyFieldHtml}`
     : `<label class="ws-modal-field">
          <span>${esc(nameLabel)}</span>
          <input type="text" id="ws-modal-name" class="ws-modal-input" value="${esc(defaultName)}" placeholder="${esc(namePlaceholder)}" ${nameRequired} />
        </label>
-       ${cwdFieldHtml}`;
+       ${cwdFieldHtml}
+       ${swarmConcurrencyFieldHtml}`;
 
   modal.innerHTML = renderModalShellHtml({
     backdropAttrs: 'data-close-ws-modal="1"',
@@ -234,6 +256,49 @@ export function openWorkspaceModal({ mode, ws = null, proj = null, wsId = null, 
     btn.addEventListener('click', closeWorkspaceModal);
   });
 
+  const swarmEnabledEl = document.getElementById('ws-modal-swarm-enabled');
+  const maxConcurrencyEl = document.getElementById('ws-modal-max-concurrency');
+  const swarmHintEl = document.getElementById('ws-modal-swarm-hint');
+  const syncSwarmModalUi = () => {
+    if (!maxConcurrencyEl || !swarmEnabledEl) return;
+    const maxVal = Math.min(32, Math.max(2, Math.round(Number(maxConcurrencyEl.value) || 2)));
+    const enabled = Boolean(swarmEnabledEl.checked) && maxVal >= 3;
+    modal.querySelectorAll('[data-ws-swarm-preset]').forEach((btn) => {
+      const pv = Number(btn.getAttribute('data-ws-swarm-preset'));
+      btn.classList.toggle('is-active', pv === maxVal);
+    });
+    if (swarmHintEl) {
+      swarmHintEl.textContent = enabled
+        ? `总并发 ${maxVal}：显式 Agent + 最多 ${maxVal - 1} 路并行 Worker`
+        : `总并发 ${maxVal}：仅显式 Agent 与隐式 Agent 串行推进，禁止多路 Worker 扇出`;
+    }
+  };
+  if (showSwarmConcurrency && swarmEnabledEl && maxConcurrencyEl) {
+    syncSwarmModalUi();
+    swarmEnabledEl.addEventListener('change', () => {
+      const curVal = Math.max(2, Math.round(Number(maxConcurrencyEl.value) || 2));
+      if (!swarmEnabledEl.checked) {
+        maxConcurrencyEl.value = '2';
+      } else if (curVal < 3) {
+        maxConcurrencyEl.value = '4';
+      }
+      syncSwarmModalUi();
+    });
+    maxConcurrencyEl.addEventListener('input', () => {
+      const curVal = Math.max(2, Math.round(Number(maxConcurrencyEl.value) || 2));
+      swarmEnabledEl.checked = curVal >= 3;
+      syncSwarmModalUi();
+    });
+    modal.querySelectorAll('[data-ws-swarm-preset]').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        const pv = Math.max(2, Math.round(Number(btn.getAttribute('data-ws-swarm-preset')) || 2));
+        maxConcurrencyEl.value = String(pv);
+        swarmEnabledEl.checked = pv >= 3;
+        syncSwarmModalUi();
+      });
+    });
+  }
+
   const form = document.getElementById('ws-modal-form');
   form?.addEventListener('submit', async (ev) => {
     ev.preventDefault();
@@ -258,15 +323,28 @@ export function openWorkspaceModal({ mode, ws = null, proj = null, wsId = null, 
     }
     try {
       let result = null;
+      const swarmPayload = (showSwarmConcurrency && maxConcurrencyEl && swarmEnabledEl)
+        ? (() => {
+            const maxVal = Math.min(32, Math.max(2, Math.round(Number(maxConcurrencyEl.value) || 2)));
+            const enabled = Boolean(swarmEnabledEl.checked) && maxVal >= 3;
+            return { highConcurrency: enabled, maxConcurrency: maxVal };
+          })()
+        : {};
       if (isCreateWs) {
         const selectedMachineId = machineSelect?.value || 'local';
         const selectedOpt = machineSelect?.options?.[machineSelect.selectedIndex];
         const selectedMachineName = selectedOpt?.getAttribute('data-machine-name') || selectedMachineId;
         result = await apiClient.createWorkspace(name, cwd, selectedMachineId, selectedMachineName);
+      } else if (isEditWs && ws) {
+        result = await apiClient.updateWorkspace(ws.id, { name, cwd });
+        if (targetSwarmProj?.id && Object.keys(swarmPayload).length > 0) {
+          await apiClient.updateProject(targetSwarmProj.id, swarmPayload);
+        }
+      } else if (isCreateProj) {
+        result = await apiClient.createProject(wsId || 'global', name);
+      } else if (isEditProj && proj) {
+        result = await apiClient.updateProject(proj.id, showCwd ? { name, cwd, ...swarmPayload } : { name, ...swarmPayload });
       }
-      else if (isEditWs && ws) result = await apiClient.updateWorkspace(ws.id, { name, cwd });
-      else if (isCreateProj) result = await apiClient.createProject(wsId || 'global', name);
-      else if (isEditProj && proj) result = await apiClient.updateProject(proj.id, showCwd ? { name, cwd } : { name });
       closeWorkspaceModal();
       if (onSaved) await onSaved(result);
     } catch (err) {

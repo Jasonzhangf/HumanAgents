@@ -1446,6 +1446,8 @@ pub const HTTP_UI_OP_CONTRACT_TABLE: &[HttpUiOpContractRow] = &[
         &[
             opt("name", Str, ""),
             opt("cwd", Str, ""),
+            opt("highConcurrency", Bool, ""),
+            opt("maxConcurrency", Int, ""),
             opt("autoAuditEnabled", Bool, ""),
             opt("autoAuditBugThreshold", Int, ""),
             opt("autoDispatchBugsEnabled", Bool, ""),

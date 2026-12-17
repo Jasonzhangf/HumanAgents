@@ -533,13 +533,14 @@ impl KernelRuntime {
                                 .as_deref()
                                 .unwrap_or(ha_types::DEFAULT_GLOBAL_PROJECT_ID),
                         );
-                        let proj_cap = self
-                            .resolve_project_concurrency_in_state(
-                                &st,
-                                snap.project_id.as_deref(),
-                            )
-                            .max_concurrency
-                            .max(1);
+                        let proj_cfg = self.resolve_project_concurrency_in_state(
+                            &st,
+                            snap.project_id.as_deref(),
+                        );
+                        let proj_cap = ha_operators::fsm::evaluate_project_swarm_concurrency_policy(
+                            &proj_cfg,
+                        )
+                        .effective_worker_queue_cap;
                         let admission = ha_operators::fsm::evaluate_queue_admission(
                             ha_operators::fsm::QueueAdmissionFacts {
                                 paused: is_paused,

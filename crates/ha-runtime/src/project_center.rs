@@ -569,6 +569,20 @@ impl KernelRuntime {
             }
         }
 
+        let swarm_concurrency_val = self.project_swarm_concurrency_json(Some(pid));
+        swarm_concurrency_val
+            .get("highConcurrency")
+            .and_then(Value::as_bool)
+            .hash(&mut project_hasher);
+        swarm_concurrency_val
+            .get("maxConcurrency")
+            .and_then(Value::as_u64)
+            .hash(&mut project_hasher);
+        swarm_concurrency_val
+            .get("globalMaxConcurrency")
+            .and_then(Value::as_u64)
+            .hash(&mut project_hasher);
+
         let project_version = format!("{pid}:{section_key}:{:016x}", project_hasher.finish());
         if !boot_check
             && opts.history_offset == 0
@@ -861,6 +875,7 @@ impl KernelRuntime {
         resp.insert("section".into(), json!(section_key));
         resp.insert("tasksVersion".into(), json!(admitted.tasks_version));
         resp.insert("projectVersion".into(), json!(project_version));
+        resp.insert("swarmConcurrency".into(), swarm_concurrency_val);
         if let Some(mut ov) = overview_val {
             if let Some(obj) = ov.as_object_mut() {
                 obj.insert("patrols".into(), json!(patrol_cards));

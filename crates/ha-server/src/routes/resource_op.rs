@@ -1191,23 +1191,30 @@ fn op_workspace_create_project((st, id, body): ResourceOpCall) -> ResourceOpOutc
 }
 
 fn op_project_update((st, id, body): ResourceOpCall) -> ResourceOpOutcome {
+    let args = ha_config::JsonOpArgs(&body);
+    let high_concurrency = args.opt_bool("highConcurrency");
+    let max_concurrency = opt_u64(&body, "maxConcurrency").map(|n| n as usize);
     sync_ok(
         st.runtime
             .update_project_and_reconcile_automation(
                 &id,
                 opt_str(&body, "name"),
                 opt_str(&body, "cwd"),
-                ha_config::JsonOpArgs(&body).opt_bool("autoAuditEnabled"),
+                args.opt_bool("autoAuditEnabled"),
                 opt_u64(&body, "autoAuditBugThreshold").map(|n| n as usize),
-                ha_config::JsonOpArgs(&body).opt_bool("autoDispatchBugsEnabled"),
+                args.opt_bool("autoDispatchBugsEnabled"),
                 opt_u64(&body, "autoDispatchIdleThreshold").map(|n| n as usize),
                 opt_u64(&body, "autoDispatchCooldownSecs"),
+                high_concurrency,
+                max_concurrency,
             )
             .map(|(p, auto_status)| {
+                let swarm_conc = st.runtime.project_swarm_concurrency_json(Some(&id));
                 json!({
                     "ok": true,
                     "project": p,
                     "autoDispatchStatus": auto_status,
+                    "swarmConcurrency": swarm_conc,
                 })
             })
             .map_err(err_str),

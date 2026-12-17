@@ -253,6 +253,17 @@ impl KernelRuntime {
         let include_diag = !prefix_plan.resumed_live
             && ha_config::prompt_profile(role, snap.subagent_role).manager_diagnosis;
         let manager_diag = include_diag.then(|| self.diagnose_project_scope(snap.project_id.as_deref()));
+        let project_swarm_policy = (snap.subagent_role.is_none()
+            && matches!(role, ConsoleAgentRole::Implicit | ConsoleAgentRole::Explicit)
+            && snap
+                .project_id
+                .as_deref()
+                .is_some_and(|p| !ha_types::is_global_project(p)))
+        .then(|| {
+            ha_operators::fsm::evaluate_project_swarm_concurrency_policy(
+                &self.get_project_concurrency(snap.project_id.as_deref()),
+            )
+        });
 
         let tail_ctx = TurnContextTailContext {
                     policy: &DEFAULT_TURN_CONTEXT_POLICY_TABLE,
@@ -262,6 +273,7 @@ impl KernelRuntime {
                     mail_history: &mail_entries,
                     active_failed_provider_children: &active_failed_provider_children,
                     manager_diagnosis: manager_diag.as_ref(),
+                    project_swarm_policy,
                     prefix_plan,
                     saved_tail,
         };

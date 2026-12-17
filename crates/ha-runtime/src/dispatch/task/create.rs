@@ -2,7 +2,7 @@ use super::{ok_json, BoxToolFuture, KernelToolCtx};
 use crate::CreateTrustLevel;
 use ha_operators::fsm::{format_agent_error, AgentErrorCode};
 use ha_operators::subjects::s4_swarm_spawn::{
-    expand_swarm_spawn_shards, format_swarm_spawn_board_brief, s4_swarm_task_spawn,
+    expand_swarm_spawn_shards_with_policy, format_swarm_spawn_board_brief, s4_swarm_task_spawn,
     AdmittedSwarmSpawnPlan, SwarmSpawnContext, SwarmTaskSpawnRequest, SwarmTaskSpawnRequestBody,
 };
 use ha_types::TicketStatus;
@@ -11,7 +11,17 @@ use serde_json::{json, Value};
 
 pub(super) fn op_task_create(ctx: KernelToolCtx<'_>) -> BoxToolFuture<'_> {
     Box::pin(async move {
-        if let Some(shard_calls) = expand_swarm_spawn_shards(ctx.call)? {
+        let target_pid = ctx
+            .args
+            .alias_trimmed(&["projectId", "project_id"])
+            .or(ctx.snap.project_id.as_deref())
+            .unwrap_or(ha_types::DEFAULT_GLOBAL_PROJECT_ID);
+        let shard_policy = ha_operators::fsm::evaluate_project_swarm_concurrency_policy(
+            &ctx.rt.get_project_concurrency(Some(target_pid)),
+        );
+        if let Some(shard_calls) =
+            expand_swarm_spawn_shards_with_policy(ctx.call, &shard_policy)?
+        {
             let mut results = Vec::with_capacity(shard_calls.len());
             for shard_call in &shard_calls {
                 let shard_ctx = KernelToolCtx {
@@ -141,6 +151,11 @@ async fn execute_single_swarm_spawn(ctx: KernelToolCtx<'_>) -> Result<Value, Str
             check_caller_requires_engineering_review: &check_requires_review,
             load_caller_origin_reference: &load_origin_ref,
             load_reviewer_parent_delivery_version: &load_rev_parent_ver,
+            project_swarm_policy: &|pid: &str| {
+                ha_operators::fsm::evaluate_project_swarm_concurrency_policy(
+                    &ctx.rt.get_project_concurrency(Some(pid)),
+                )
+            },
         };
         let plan = s4_swarm_task_spawn().run(
             &spawn_ctx,

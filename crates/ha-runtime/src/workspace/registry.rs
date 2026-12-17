@@ -3,7 +3,19 @@ impl KernelRuntime {
     pub fn list_workspaces(&self) -> WorkspaceRegistry {
         let (mut reg, live_tasks, active_ids) = {
             let st = self.read_state();
-            let reg = st.workspaces.clone();
+            let mut reg = st.workspaces.clone();
+            for p in &mut reg.global_projects {
+                let conc = self.resolve_project_concurrency_in_state(&st, Some(&p.id));
+                p.high_concurrency = conc.high_concurrency;
+                p.max_concurrency = conc.max_concurrency;
+            }
+            for w in &mut reg.workspaces {
+                for p in &mut w.projects {
+                    let conc = self.resolve_project_concurrency_in_state(&st, Some(&p.id));
+                    p.high_concurrency = conc.high_concurrency;
+                    p.max_concurrency = conc.max_concurrency;
+                }
+            }
             let active_ids = st.active.clone();
             let live_tasks: Vec<ha_types::TaskSnapshot> = st
                 .tasks

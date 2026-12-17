@@ -85,6 +85,56 @@ export const DELIVERY_OUTCOME_LABEL_TABLE = {
   rejected: '已打回',
 };
 
+// @table:ui object=SwarmConcurrencyPreset kind=swarm_concurrency_presets module=project_overview
+export const SWARM_CONCURRENCY_PRESET_TABLE = [
+  { value: 2, label: '2', hint: '仅显式+隐式（禁扇出）' },
+  { value: 4, label: '4', hint: '最多 3 路 Worker' },
+  { value: 6, label: '6', hint: '最多 5 路 Worker' },
+  { value: 8, label: '8', hint: '最多 7 路 Worker' },
+];
+
+export function resolveProjectSwarmConcurrency(center, proj) {
+  const sc = center?.swarmConcurrency;
+  const globalMax = Math.max(2, Number(sc?.globalMaxConcurrency || 16));
+  const rawMax = sc?.maxConcurrency ?? proj?.maxConcurrency ?? 8;
+  const maxConcurrency = Math.min(globalMax, Math.max(2, Math.round(Number(rawMax) || 8)));
+  const rawHigh = sc?.highConcurrency ?? proj?.highConcurrency ?? true;
+  const highConcurrency = Boolean(rawHigh) && maxConcurrency >= 3;
+  const mode = highConcurrency ? 'parallel' : 'serial';
+  const maxParallelFanout = highConcurrency ? Math.min(16, Math.max(1, maxConcurrency - 1)) : 1;
+  return {
+    highConcurrency,
+    maxConcurrency,
+    globalMaxConcurrency: globalMax,
+    mode,
+    maxParallelFanout,
+  };
+}
+
+export function buildSwarmConcurrencyUpdate(current, action) {
+  const globalMax = Math.max(2, Number(current?.globalMaxConcurrency || 16));
+  const curMax = Math.min(globalMax, Math.max(2, Math.round(Number(current?.maxConcurrency || 8))));
+  const curParallel = Boolean(current?.highConcurrency) && curMax >= 3;
+  let nextMax = curMax;
+  if (action?.type === 'toggle') {
+    if (curParallel) {
+      return { highConcurrency: false, maxConcurrency: 2 };
+    }
+    nextMax = Math.min(globalMax, curMax >= 3 ? curMax : 4);
+    return { highConcurrency: nextMax >= 3, maxConcurrency: nextMax };
+  }
+  if (action?.type === 'set') {
+    nextMax = Math.min(globalMax, Math.max(2, Math.round(Number(action.value) || 2)));
+    return { highConcurrency: nextMax >= 3, maxConcurrency: nextMax };
+  }
+  if (action?.type === 'step') {
+    const delta = Math.round(Number(action.delta) || 0);
+    nextMax = Math.min(globalMax, Math.max(2, curMax + delta));
+    return { highConcurrency: nextMax >= 3, maxConcurrency: nextMax };
+  }
+  return { highConcurrency: curParallel, maxConcurrency: curMax };
+}
+
 // @table:ui object=OverviewSectionTab kind=overview_section_tabs module=project_overview
 export const OVERVIEW_SECTION_TAB_TABLE = [
   { id: 'all', label: '全部' },
@@ -420,6 +470,36 @@ export function renderProjectCenterOverview(containerEl, data = {}, callbacks = 
   const goalSourceLabel = GOAL_SOURCE_LABEL_TABLE[goal.source] || '';
   const reqPath = goal.requirementsPath || '';
   const showGoalCard = !isGlobalCeoScope && (goal.source === 'requirements_file' || !tiered);
+  const swarmState = !isGlobalCeoScope && projectId && projectId !== 'global'
+    ? resolveProjectSwarmConcurrency(center, proj)
+    : null;
+  const swarmPresets = swarmState
+    ? SWARM_CONCURRENCY_PRESET_TABLE.filter((p) => p.value <= swarmState.globalMaxConcurrency)
+    : [];
+  const swarmBarHtml = swarmState ? `
+    <section class="pc-swarm-bar" data-pc-section="swarm-concurrency" data-swarm-mode="${esc(swarmState.mode)}">
+      <div class="pc-swarm-main">
+        <button type="button" class="pc-swarm-toggle ${swarmState.highConcurrency ? 'is-on' : 'is-off'}" data-pc-swarm-toggle="1" title="切换 Swarm 多路并行扇出开关">
+          ${swarmState.highConcurrency ? 'Swarm 并发：开' : 'Swarm 并发：关（仅显式+隐式）'}
+        </button>
+        <div class="pc-swarm-presets" role="group" aria-label="项目并发档位">
+          ${swarmPresets.map((preset) => {
+            const active = swarmState.maxConcurrency === preset.value
+              && (preset.value <= 2 ? !swarmState.highConcurrency : swarmState.highConcurrency);
+            return `<button type="button" class="pc-swarm-pill${active ? ' is-active' : ''}" data-pc-swarm-preset="${esc(preset.value)}" title="${esc(preset.hint)}">${esc(preset.label)}</button>`;
+          }).join('')}
+        </div>
+        <div class="pc-swarm-stepper" role="group" aria-label="微调项目并发上限">
+          <button type="button" class="pc-swarm-step-btn" data-pc-swarm-step="-1" aria-label="减少并发上限"${swarmState.maxConcurrency <= 2 ? ' disabled' : ''}>-</button>
+          <span class="pc-swarm-val" data-pc-swarm-current="${esc(swarmState.maxConcurrency)}">${esc(swarmState.maxConcurrency)}</span>
+          <button type="button" class="pc-swarm-step-btn" data-pc-swarm-step="1" aria-label="增加并发上限"${swarmState.maxConcurrency >= swarmState.globalMaxConcurrency ? ' disabled' : ''}>+</button>
+        </div>
+      </div>
+      <div class="pc-swarm-hint" data-pc-swarm-hint="1">${swarmState.highConcurrency
+        ? `总并发 ${esc(swarmState.maxConcurrency)} · 显式 Agent + 最多 ${esc(swarmState.maxParallelFanout)} 路并行 Worker`
+        : `总并发 ${esc(swarmState.maxConcurrency)} · 仅显式 Agent + 隐式 Agent 串行推进，禁止多路 Worker 扇出`}</div>
+    </section>
+  ` : '';
   const goalCardHtml = showGoalCard ? `
     <section class="pc-goal-card" data-pc-section="goal">
       <div class="pc-goal-head">
@@ -790,6 +870,7 @@ export function renderProjectCenterOverview(containerEl, data = {}, callbacks = 
   const nextHtml = `
     <div class="pc-overview" data-pc-overview-proj="${esc(projectId)}" data-pc-overview-tab-active="${esc(activeOverviewTab)}">
       ${goalCardHtml}
+      ${swarmBarHtml}
       ${summaryStripHtml}
       ${urgentHtml}
       ${showRunningSection ? runningHtml : ''}
@@ -823,6 +904,70 @@ export function renderProjectCenterOverview(containerEl, data = {}, callbacks = 
     const req = ev.currentTarget.getAttribute('data-pc-open-req');
     if (req) openDoc?.(req, projectCwd);
   });
+
+  if (swarmState) {
+    const applySwarmUpdate = async (action) => {
+      const payload = buildSwarmConcurrencyUpdate(swarmState, action);
+      const btns = containerEl.querySelectorAll('[data-pc-swarm-toggle], [data-pc-swarm-preset], [data-pc-swarm-step]');
+      btns.forEach((b) => { b.disabled = true; });
+      const hintEl = containerEl.querySelector('[data-pc-swarm-hint]');
+      if (hintEl) hintEl.textContent = '正在更新 Swarm 并发配置…';
+      try {
+        const res = await apiClient.updateProject(projectId, payload);
+        if (proj && typeof proj === 'object') {
+          proj.highConcurrency = payload.highConcurrency;
+          proj.maxConcurrency = payload.maxConcurrency;
+        }
+        for (const ws of (Array.isArray(state.workspaces) ? state.workspaces : [])) {
+          for (const p of (Array.isArray(ws?.projects) ? ws.projects : [])) {
+            if (p && p.id === projectId) {
+              p.highConcurrency = payload.highConcurrency;
+              p.maxConcurrency = payload.maxConcurrency;
+            }
+          }
+        }
+        for (const p of (Array.isArray(state.globalProjects) ? state.globalProjects : [])) {
+          if (p && p.id === projectId) {
+            p.highConcurrency = payload.highConcurrency;
+            p.maxConcurrency = payload.maxConcurrency;
+          }
+        }
+        const nextCenter = center ? {
+          ...center,
+          swarmConcurrency: res?.swarmConcurrency || {
+            ...center.swarmConcurrency,
+            highConcurrency: payload.highConcurrency,
+            maxConcurrency: payload.maxConcurrency,
+            globalMaxConcurrency: swarmState.globalMaxConcurrency,
+          },
+        } : null;
+        if (nextCenter) {
+          delete containerEl.dataset.lastOverviewHtml;
+          renderProjectCenterOverview(containerEl, { ...data, center: nextCenter }, callbacks);
+        }
+        refreshCenter?.();
+        callbacks?.refreshWorkspaces?.();
+      } catch (err) {
+        if (hintEl) hintEl.textContent = `更新失败：${err?.message || '未知错误'}`;
+        btns.forEach((b) => { b.disabled = false; });
+      }
+    };
+    containerEl.querySelector('[data-pc-swarm-toggle]')?.addEventListener('click', () => {
+      void applySwarmUpdate({ type: 'toggle' });
+    });
+    containerEl.querySelectorAll('[data-pc-swarm-preset]').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        const v = Number(btn.getAttribute('data-pc-swarm-preset'));
+        if (Number.isFinite(v)) void applySwarmUpdate({ type: 'set', value: v });
+      });
+    });
+    containerEl.querySelectorAll('[data-pc-swarm-step]').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        const delta = Number(btn.getAttribute('data-pc-swarm-step'));
+        if (Number.isFinite(delta)) void applySwarmUpdate({ type: 'step', delta });
+      });
+    });
+  }
 
   containerEl.querySelectorAll('[data-pc-overview-tab]').forEach((btn) => {
     btn.addEventListener('click', () => {

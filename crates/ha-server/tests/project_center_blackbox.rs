@@ -1940,3 +1940,186 @@ async fn overview_and_dashboard_expose_patrol_cards_and_playbooks_http_blackbox(
 
     handle.abort();
 }
+
+#[tokio::test]
+async fn project_swarm_concurrency_update_projection_and_spawn_enforcement() {
+    let ext_tmp = std::path::PathBuf::from("/Volumes/extension/tmp/humanagent");
+    std::fs::create_dir_all(&ext_tmp).unwrap();
+    let root = TestRoot(ext_tmp.join(format!("ha-swarm-conc-{}", uuid::Uuid::new_v4().simple())));
+    let ws_dir = root.0.join("workspace");
+    std::fs::create_dir_all(&ws_dir).unwrap();
+
+    let cfg = resolve_kernel_config(Some(ConfigOverrides {
+        data_root: Some(root.0.clone()),
+        provider: Some("fake".into()),
+        ..Default::default()
+    }));
+    let rt = KernelRuntime::new(cfg, true);
+    let ws = rt.create_workspace_with_machine(
+        "SwarmConcApp",
+        &ws_dir.display().to_string(),
+        None,
+        None,
+    );
+    let proj_id = ws.projects[0].id.clone();
+    let explicit_key = ha_types::default_explicit_agent_for_project(&proj_id);
+    let implicit_key = ha_types::default_implicit_agent_for_project(&proj_id);
+
+    let app = ha_server::build_router_with_options(
+        std::sync::Arc::clone(&rt),
+        None,
+        std::sync::Arc::new(ha_server::auth::AllowAllPolicy),
+    );
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    let handle = tokio::spawn(async move {
+        let _ = axum::serve(listener, app).await;
+    });
+
+    let client = reqwest::Client::new();
+    let base = format!("http://{addr}");
+
+    // 1. Update project concurrency to 2 (Explicit + Implicit only, Swarm parallel OFF)
+    let upd_res: Value = client
+        .post(format!("{base}/api/op/project/{proj_id}"))
+        .json(&json!({
+            "op": "update",
+            "highConcurrency": false,
+            "maxConcurrency": 2
+        }))
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert_eq!(upd_res["ok"], true);
+    assert_eq!(upd_res["project"]["highConcurrency"], false);
+    assert_eq!(upd_res["project"]["maxConcurrency"], 2);
+    assert_eq!(upd_res["swarmConcurrency"]["mode"], "serial");
+    assert_eq!(upd_res["swarmConcurrency"]["maxParallelFanout"], 1);
+    assert_eq!(upd_res["swarmConcurrency"]["effectiveWorkerQueueCap"], 1);
+
+    // 2. GET /api/workspaces reflects the unified live concurrency immediately
+    let ws_list: Value = client
+        .get(format!("{base}/api/workspaces"))
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    let found_proj = ws_list["workspaces"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .flat_map(|w| w["projects"].as_array().unwrap().iter())
+        .find(|p| p["id"] == proj_id)
+        .expect("project present in /api/workspaces");
+    assert_eq!(found_proj["highConcurrency"], false);
+    assert_eq!(found_proj["maxConcurrency"], 2);
+
+    // 3. GET /api/query/project/center reflects swarmConcurrency
+    let center: Value = client
+        .get(format!("{base}/api/query/project/center?id={proj_id}&section=overview"))
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert_eq!(center["ok"], true);
+    assert_eq!(center["swarmConcurrency"]["highConcurrency"], false);
+    assert_eq!(center["swarmConcurrency"]["maxConcurrency"], 2);
+    assert_eq!(center["swarmConcurrency"]["mode"], "serial");
+    assert_eq!(center["swarmConcurrency"]["maxParallelFanout"], 1);
+
+    // 4. Create an Implicit Leader task and test swarm.spawn enforcement
+    let lead_task = rt
+        .create_task(
+            TaskCreateInput {
+                title: "Implicit Leader".into(),
+                directive: "Coordinate work".into(),
+                project_id: Some(proj_id.clone()),
+                creator_id: Some(explicit_key.clone()),
+                agent_key: Some(implicit_key.clone()),
+                initial_owner: Some(implicit_key.clone()),
+                workspace_cwd: Some(ws_dir.display().to_string()),
+                task_kind: Some(TaskKind::Search),
+                ..Default::default()
+            },
+            false,
+            CreateTrustLevel::Internal,
+        )
+        .unwrap()
+        .snapshot;
+
+    let two_shards_call = ha_types::ToolCall {
+        call_id: "call-shards-serial".into(),
+        name: "swarm.spawn".into(),
+        arguments: BTreeMap::from([
+            ("role".into(), json!("worker")),
+            ("deferred".into(), json!(true)),
+            (
+                "shards".into(),
+                json!([
+                    { "title": "并行搜索分片 A", "directive": "scan part A" },
+                    { "title": "并行搜索分片 B", "directive": "scan part B" }
+                ]),
+            ),
+        ]),
+    };
+    let rejected = rt
+        .handle_kernel_tool(
+            &lead_task.task_id,
+            &lead_task,
+            &implicit_key,
+            &two_shards_call,
+            &[],
+        )
+        .await
+        .expect("swarm.spawn should be handled by kernel tool dispatcher");
+    assert!(
+        !rejected.ok,
+        "2-shard parallel worker batch must be rejected when maxConcurrency=2: {rejected:?}"
+    );
+    assert!(
+        rejected.output.contains("Swarm 并发受限"),
+        "expected project Swarm concurrency error, got: {}",
+        rejected.output
+    );
+
+    // 5. Raise concurrency to 4 (Swarm parallel ON, maxParallelFanout=3) -> 2 shards succeed
+    let raise_res: Value = client
+        .post(format!("{base}/api/op/project/{proj_id}"))
+        .json(&json!({
+            "op": "update",
+            "highConcurrency": true,
+            "maxConcurrency": 4
+        }))
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert_eq!(raise_res["swarmConcurrency"]["mode"], "parallel");
+    assert_eq!(raise_res["swarmConcurrency"]["maxParallelFanout"], 3);
+
+    let allowed = rt
+        .handle_kernel_tool(
+            &lead_task.task_id,
+            &lead_task,
+            &implicit_key,
+            &two_shards_call,
+            &[],
+        )
+        .await
+        .expect("swarm.spawn should be handled by kernel tool dispatcher");
+    assert!(
+        allowed.ok,
+        "2-shard parallel worker batch must succeed after raising maxConcurrency=4: {allowed:?}"
+    );
+
+    handle.abort();
+}

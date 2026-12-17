@@ -167,7 +167,9 @@ pub use patrol_fsm_op::{
     PatrolTriggerDecision,
 };
 pub use queue_admission_op::{
-    evaluate_queue_admission, QueueAdmissionDecision, QueueAdmissionFacts,
+    evaluate_project_swarm_concurrency_policy, evaluate_queue_admission, ProjectConcurrencyTier,
+    ProjectSwarmConcurrencyPolicy, ProjectSwarmConcurrencyPolicyRule, ProjectSwarmMode,
+    QueueAdmissionDecision, QueueAdmissionFacts, PROJECT_SWARM_CONCURRENCY_POLICY_TABLE,
     QUEUE_ADMISSION_TABLE,
 };
 pub use pause_fsm_op::{

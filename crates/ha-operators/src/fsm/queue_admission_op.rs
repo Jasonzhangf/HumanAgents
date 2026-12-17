@@ -271,6 +271,107 @@ pub fn format_dependency_failure(
     (rule.code, reason)
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ProjectConcurrencyTier {
+    SerialOnly,
+    BoundedSwarm,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ProjectSwarmMode {
+    Serial,
+    Parallel,
+}
+
+impl ProjectSwarmMode {
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Serial => "serial",
+            Self::Parallel => "parallel",
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ProjectSwarmConcurrencyPolicyRule {
+    pub swarm_enabled: bool,
+    pub tier: ProjectConcurrencyTier,
+    pub mode: ProjectSwarmMode,
+    pub allow_multi_worker_fanout: bool,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ProjectSwarmConcurrencyPolicy {
+    pub high_concurrency: bool,
+    pub max_concurrency: usize,
+    pub mode: ProjectSwarmMode,
+    pub effective_worker_queue_cap: usize,
+    pub max_parallel_fanout: usize,
+    pub allow_multi_worker_fanout: bool,
+}
+
+// @table:decisions object=ProjectSwarmConcurrencyPolicy module=queue_admission_op
+pub const PROJECT_SWARM_CONCURRENCY_POLICY_TABLE: &[ProjectSwarmConcurrencyPolicyRule] = &[
+    ProjectSwarmConcurrencyPolicyRule {
+        swarm_enabled: false,
+        tier: ProjectConcurrencyTier::SerialOnly,
+        mode: ProjectSwarmMode::Serial,
+        allow_multi_worker_fanout: false,
+    },
+    ProjectSwarmConcurrencyPolicyRule {
+        swarm_enabled: false,
+        tier: ProjectConcurrencyTier::BoundedSwarm,
+        mode: ProjectSwarmMode::Serial,
+        allow_multi_worker_fanout: false,
+    },
+    ProjectSwarmConcurrencyPolicyRule {
+        swarm_enabled: true,
+        tier: ProjectConcurrencyTier::SerialOnly,
+        mode: ProjectSwarmMode::Serial,
+        allow_multi_worker_fanout: false,
+    },
+    ProjectSwarmConcurrencyPolicyRule {
+        swarm_enabled: true,
+        tier: ProjectConcurrencyTier::BoundedSwarm,
+        mode: ProjectSwarmMode::Parallel,
+        allow_multi_worker_fanout: true,
+    },
+];
+
+/// Evaluates the single-source per-project Swarm concurrency & fan-out policy.
+///
+/// When `high_concurrency` is false or `max_concurrency <= 2` (Explicit + Implicit only),
+/// multi-worker fan-out is disabled (`effective_worker_queue_cap = 1`, `max_parallel_fanout = 1`).
+pub fn evaluate_project_swarm_concurrency_policy(
+    cfg: &ha_types::ProjectConcurrencyConfig,
+) -> ProjectSwarmConcurrencyPolicy {
+    let max_c = cfg.max_concurrency.max(1);
+    let tier = if max_c <= 2 {
+        ProjectConcurrencyTier::SerialOnly
+    } else {
+        ProjectConcurrencyTier::BoundedSwarm
+    };
+    let rule = appsdk_table_engine::find_rule(PROJECT_SWARM_CONCURRENCY_POLICY_TABLE, |r| {
+        r.swarm_enabled == cfg.high_concurrency && r.tier == tier
+    })
+    .expect("PROJECT_SWARM_CONCURRENCY_POLICY_TABLE rules must be disjoint")
+    .expect("PROJECT_SWARM_CONCURRENCY_POLICY_TABLE must cover all combinations");
+    let (effective_worker_queue_cap, max_parallel_fanout) = if rule.allow_multi_worker_fanout {
+        let cap = max_c.saturating_sub(1).max(1);
+        (cap, cap.min(16))
+    } else {
+        (1, 1)
+    };
+    ProjectSwarmConcurrencyPolicy {
+        high_concurrency: cfg.high_concurrency && max_c >= 3,
+        max_concurrency: max_c,
+        mode: rule.mode,
+        effective_worker_queue_cap,
+        max_parallel_fanout,
+        allow_multi_worker_fanout: rule.allow_multi_worker_fanout,
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -332,5 +433,27 @@ mod tests {
             evaluate_queue_admission(QueueAdmissionFacts::default()),
             QueueAdmissionDecision::Run
         );
+    }
+
+    #[test]
+    fn project_swarm_concurrency_policy_table_covers_serial_and_parallel_tiers() {
+        let cases = [
+            (false, 2, ProjectSwarmMode::Serial, 1, 1, false),
+            (false, 8, ProjectSwarmMode::Serial, 1, 1, false),
+            (true, 2, ProjectSwarmMode::Serial, 1, 1, false),
+            (true, 4, ProjectSwarmMode::Parallel, 3, 3, true),
+            (true, 8, ProjectSwarmMode::Parallel, 7, 7, true),
+            (true, 32, ProjectSwarmMode::Parallel, 31, 16, true),
+        ];
+        for (high, max_c, exp_mode, exp_qcap, exp_fanout, exp_multi) in cases {
+            let p = evaluate_project_swarm_concurrency_policy(&ha_types::ProjectConcurrencyConfig {
+                high_concurrency: high,
+                max_concurrency: max_c,
+            });
+            assert_eq!(p.mode, exp_mode, "case=({high},{max_c})");
+            assert_eq!(p.effective_worker_queue_cap, exp_qcap, "case=({high},{max_c})");
+            assert_eq!(p.max_parallel_fanout, exp_fanout, "case=({high},{max_c})");
+            assert_eq!(p.allow_multi_worker_fanout, exp_multi, "case=({high},{max_c})");
+        }
     }
 }

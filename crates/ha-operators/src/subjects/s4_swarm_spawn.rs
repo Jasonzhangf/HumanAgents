@@ -17,12 +17,13 @@ use crate::fsm::dispatch_policy_op::{
     dispatch_next_action_hint, evaluate_dispatch_kind_admission_with_source,
     evaluate_swarm_role_and_target_admission, evaluate_swarm_send_task_admission,
     evaluate_task_create_dispatch_plan, lookup_subagent_role_dispatch,
-    parse_dispatch_delivery_mode, validate_dispatch_archive_facts, ArchiveSource,
-    DependencyPolicy, SwarmDispatchAdmissionRow, DispatchBugFact, DispatchDeliveryMode,
-    TaskCreateDispatchPlan, DispatchScopeKind, DispatchTicketBindingPolicy, ParentBindingPolicy,
-    ProviderSource, StartConditionPolicy, SwarmTopologyRoute, TaskCreateDispatchFacts,
-    WorkspaceSource, WriteScopePolicy,
+    parse_dispatch_delivery_mode, parse_swarm_spawn_role_strict, validate_dispatch_archive_facts,
+    ArchiveSource, DependencyPolicy, DispatchBugFact, DispatchDeliveryMode, DispatchScopeKind,
+    DispatchTicketBindingPolicy, ParentBindingPolicy, ProviderSource, RequestedSwarmRole,
+    StartConditionPolicy, SwarmDispatchAdmissionRow, SwarmTopologyRoute, TaskCreateDispatchFacts,
+    TaskCreateDispatchPlan, WorkspaceSource, WriteScopePolicy,
 };
+use crate::fsm::ProjectSwarmConcurrencyPolicy;
 use crate::fsm::{
     format_agent_error, validate_task_ticket_kind_coupling, AgentErrorCode,
 };
@@ -112,8 +113,82 @@ pub const IMPLICIT_LEADER_CONFLICT_DECISION_TABLE: &[ImplicitLeaderConflictRule]
     },
 ];
 
-/// Pure shard expander for `task.create` / `swarm.spawn` (`shards` batch fan-out, capped at 16).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SwarmFanoutAdmissionDecision {
+    Allow,
+    RejectExceedsProjectSwarmCap,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct SwarmFanoutAdmissionRule {
+    pub is_worker_role: Option<bool>,
+    pub has_unsatisfied_live_dep: Option<bool>,
+    pub exceeds_project_fanout_cap: Option<bool>,
+    pub decision: SwarmFanoutAdmissionDecision,
+}
+
+// @table:decisions object=SwarmFanoutAdmission module=s4_swarm_spawn
+pub const SWARM_FANOUT_ADMISSION_TABLE: &[SwarmFanoutAdmissionRule] = &[
+    SwarmFanoutAdmissionRule {
+        is_worker_role: Some(false),
+        has_unsatisfied_live_dep: None,
+        exceeds_project_fanout_cap: None,
+        decision: SwarmFanoutAdmissionDecision::Allow,
+    },
+    SwarmFanoutAdmissionRule {
+        is_worker_role: Some(true),
+        has_unsatisfied_live_dep: Some(true),
+        exceeds_project_fanout_cap: None,
+        decision: SwarmFanoutAdmissionDecision::Allow,
+    },
+    SwarmFanoutAdmissionRule {
+        is_worker_role: Some(true),
+        has_unsatisfied_live_dep: Some(false),
+        exceeds_project_fanout_cap: Some(false),
+        decision: SwarmFanoutAdmissionDecision::Allow,
+    },
+    SwarmFanoutAdmissionRule {
+        is_worker_role: Some(true),
+        has_unsatisfied_live_dep: Some(false),
+        exceeds_project_fanout_cap: Some(true),
+        decision: SwarmFanoutAdmissionDecision::RejectExceedsProjectSwarmCap,
+    },
+];
+
+pub fn evaluate_swarm_fanout_admission(
+    is_worker_role: bool,
+    has_unsatisfied_live_dep: bool,
+    exceeds_project_fanout_cap: bool,
+) -> SwarmFanoutAdmissionDecision {
+    let m = |opt: Option<bool>, actual: bool| opt.is_none_or(|v| v == actual);
+    appsdk_table_engine::find_rule(SWARM_FANOUT_ADMISSION_TABLE, |r| {
+        m(r.is_worker_role, is_worker_role)
+            && m(r.has_unsatisfied_live_dep, has_unsatisfied_live_dep)
+            && m(r.exceeds_project_fanout_cap, exceeds_project_fanout_cap)
+    })
+    .expect("SWARM_FANOUT_ADMISSION_TABLE rules must be disjoint")
+    .expect("SWARM_FANOUT_ADMISSION_TABLE must be exhaustive")
+    .decision
+}
+
+/// Pure shard expander for `task.create` / `swarm.spawn` (`shards` batch fan-out, capped by project Swarm policy).
 pub fn expand_swarm_spawn_shards(call: &ToolCall) -> Result<Option<Vec<ToolCall>>, String> {
+    let default_policy = ProjectSwarmConcurrencyPolicy {
+        high_concurrency: true,
+        max_concurrency: 17,
+        mode: crate::fsm::ProjectSwarmMode::Parallel,
+        effective_worker_queue_cap: 16,
+        max_parallel_fanout: 16,
+        allow_multi_worker_fanout: true,
+    };
+    expand_swarm_spawn_shards_with_policy(call, &default_policy)
+}
+
+/// Pure shard expander enforcing per-project `ProjectSwarmConcurrencyPolicy` for Worker batches.
+pub fn expand_swarm_spawn_shards_with_policy(
+    call: &ToolCall,
+    policy: &ProjectSwarmConcurrencyPolicy,
+) -> Result<Option<Vec<ToolCall>>, String> {
     let Some(shards) = call.arguments.get("shards").and_then(Value::as_array) else {
         return Ok(None);
     };
@@ -131,7 +206,9 @@ pub fn expand_swarm_spawn_shards(call: &ToolCall) -> Result<Option<Vec<ToolCall>
     }
     let args_helper = JsonOpArgs(&call.arguments);
     let base_title = args_helper.trimmed_or("title", "子任务");
+    let base_role = args_helper.alias_trimmed(&["role", "subagentRole", "subagent_role"]);
     let mut expanded = Vec::with_capacity(shards.len());
+    let mut unblocked_worker_shards = 0usize;
     for (idx, shard) in shards.iter().enumerate() {
         let shard_obj = shard.as_object().ok_or_else(|| {
             format_agent_error(
@@ -150,10 +227,47 @@ pub fn expand_swarm_spawn_shards(call: &ToolCall) -> Result<Option<Vec<ToolCall>
                 Value::String(format!("{base_title} #{}", idx + 1)),
             );
         }
+        let shard_helper = JsonOpArgs(&shard_args);
+        let shard_role_raw = shard_helper
+            .alias_trimmed(&["role", "subagentRole", "subagent_role"])
+            .or(base_role);
+        let is_worker_shard = match shard_role_raw
+            .and_then(|raw| parse_swarm_spawn_role_strict(Some(raw)).ok().flatten())
+        {
+            Some(RequestedSwarmRole::Subagent(SubagentRole::Worker)) => true,
+            Some(_) => false,
+            None => shard_helper.trimmed("toAgentKey").is_none(),
+        };
+        let shard_has_deps = !shard_helper.str_vec("dependsOn").is_empty();
+        if is_worker_shard && !shard_has_deps {
+            unblocked_worker_shards += 1;
+        }
         let mut shard_call = call.clone();
         shard_call.call_id = format!("{}:shard:{idx}", call.call_id);
         shard_call.arguments = shard_args;
         expanded.push(shard_call);
+    }
+    if evaluate_swarm_fanout_admission(
+        unblocked_worker_shards > 0,
+        false,
+        unblocked_worker_shards > policy.max_parallel_fanout,
+    ) == SwarmFanoutAdmissionDecision::RejectExceedsProjectSwarmCap
+    {
+        return Err(format_agent_error(
+            AgentErrorCode::InvalidInput,
+            &format!(
+                "项目 Swarm 并发受限：当前项目总并发上限为 {}（Swarm 并行{}，同时最多扇出 {} 路 Worker），本次 shards 请求 {} 路并行 Worker 超出上限。请将并行分片缩减至 {} 路以内，或在当前轮次完成后分批串行派发。",
+                policy.max_concurrency,
+                if policy.allow_multi_worker_fanout {
+                    "已开启"
+                } else {
+                    "已关闭/仅显式+隐式"
+                },
+                policy.max_parallel_fanout,
+                unblocked_worker_shards,
+                policy.max_parallel_fanout,
+            ),
+        ));
     }
     Ok(Some(expanded))
 }
@@ -233,6 +347,7 @@ pub struct SwarmSpawnContext<'a> {
     pub check_caller_requires_engineering_review: &'a dyn Fn() -> Result<bool, String>,
     pub load_caller_origin_reference: &'a dyn Fn() -> Option<String>,
     pub load_reviewer_parent_delivery_version: &'a dyn Fn() -> Option<u64>,
+    pub project_swarm_policy: &'a dyn Fn(&str) -> ProjectSwarmConcurrencyPolicy,
 }
 
 #[derive(Debug, Clone)]
@@ -1446,6 +1561,57 @@ fn build_admitted_swarm_spawn_plan(
     validate_dependency_edges_for_dispatch(&depends_on, &dependency_requirements, ctx.tasks)
         .map_err(|msg| format_agent_error(AgentErrorCode::InvalidInput, &msg))?;
 
+    let is_worker_role = parsed_subagent_role == Some(SubagentRole::Worker);
+    let has_unsatisfied_live_dep = depends_on.iter().any(|dep_id| {
+        ctx.tasks
+            .get(dep_id)
+            .is_some_and(|dep| !(ctx.is_task_effectively_terminal)(dep))
+    });
+    if is_worker_role && !has_unsatisfied_live_dep {
+        let policy_proj = target_proj_id.as_deref().unwrap_or(&dispatch_proj);
+        let policy = (ctx.project_swarm_policy)(policy_proj);
+        let canon_target = canonical_project_id(policy_proj);
+        let live_unblocked_workers = ctx
+            .tasks
+            .values()
+            .filter(|t| {
+                !t.archived
+                    && t.subagent_role == Some(SubagentRole::Worker)
+                    && canonical_project_id(
+                        t.project_id.as_deref().unwrap_or(DEFAULT_GLOBAL_PROJECT_ID),
+                    ) == canon_target
+                    && !(ctx.is_task_effectively_terminal)(t)
+                    && t.depends_on.iter().all(|dep_id| {
+                        ctx.tasks
+                            .get(dep_id)
+                            .is_none_or(|dep| (ctx.is_task_effectively_terminal)(dep))
+                    })
+            })
+            .count();
+        if evaluate_swarm_fanout_admission(
+            true,
+            false,
+            live_unblocked_workers >= policy.max_parallel_fanout,
+        ) == SwarmFanoutAdmissionDecision::RejectExceedsProjectSwarmCap
+        {
+            return Err(format_agent_error(
+                AgentErrorCode::InvalidInput,
+                &format!(
+                    "项目 Swarm 并发受限：项目 {} 当前已有 {} 路活跃 Worker，达到并发扇出上限 {}（总并发={}，Swarm 并行={}）。请等待当前活跃 Worker 完成并唤醒后再派发下一路任务，或调高项目 Swarm 并发上限。",
+                    policy_proj,
+                    live_unblocked_workers,
+                    policy.max_parallel_fanout,
+                    policy.max_concurrency,
+                    if policy.allow_multi_worker_fanout {
+                        "开"
+                    } else {
+                        "关"
+                    },
+                ),
+            ));
+        }
+    }
+
     let target_cwd = match dispatch_plan.workspace_source {
         WorkspaceSource::TargetProjectDefault => (ctx.find_project_cwd)(&dispatch_proj),
         WorkspaceSource::ExplicitWorktreeCwd => explicit_worktree_cwd,
@@ -1724,6 +1890,14 @@ mod tests {
             check_caller_requires_engineering_review: &|| Ok(true),
             load_caller_origin_reference: &|| Some("[Origin Anchor]".into()),
             load_reviewer_parent_delivery_version: &|| Some(4),
+            project_swarm_policy: &|_| {
+                crate::fsm::evaluate_project_swarm_concurrency_policy(
+                    &ha_types::ProjectConcurrencyConfig {
+                        high_concurrency: true,
+                        max_concurrency: 8,
+                    },
+                )
+            },
         };
 
         // Reviewer with requested writeScope -> stripped & flagged + parent deliveryVersion evidence
@@ -1752,5 +1926,172 @@ mod tests {
             }
             other => panic!("expected CreateTask, got {other:?}"),
         }
+    }
+
+    #[test]
+    fn swarm_fanout_policy_gates_parallel_workers_and_shards_while_allowing_serial_chains_and_reviewers() {
+        let imp = default_implicit_agent_for_project("p1");
+        let exp = default_explicit_agent_for_project("p1");
+        let mut caller = sample_snap("lead-1", "p1", &imp);
+        caller.creator_id = Some(exp);
+        caller.workspace_cwd = Some("/Volumes/extension/tmp/p1".into());
+        caller.delivery_version = 1;
+
+        let serial_policy = crate::fsm::evaluate_project_swarm_concurrency_policy(
+            &ha_types::ProjectConcurrencyConfig {
+                high_concurrency: false,
+                max_concurrency: 2,
+            },
+        );
+        assert_eq!(serial_policy.max_parallel_fanout, 1);
+
+        // 2 parallel worker shards rejected when max_parallel_fanout = 1
+        let two_worker_shards = ToolCall {
+            call_id: "c-shards-2".into(),
+            name: "swarm.spawn".into(),
+            arguments: BTreeMap::from([
+                ("title".into(), json!("并行工作")),
+                ("role".into(), json!("worker")),
+                (
+                    "shards".into(),
+                    json!([{"directive": "part 1"}, {"directive": "part 2"}]),
+                ),
+            ]),
+        };
+        assert!(expand_swarm_spawn_shards_with_policy(&two_worker_shards, &serial_policy).is_err());
+
+        // 2 parallel reviewer shards remain allowed
+        let two_reviewer_shards = ToolCall {
+            call_id: "c-rev-shards-2".into(),
+            name: "swarm.spawn".into(),
+            arguments: BTreeMap::from([
+                ("title".into(), json!("并行审查")),
+                ("role".into(), json!("reviewer")),
+                (
+                    "shards".into(),
+                    json!([{"directive": "rev 1"}, {"directive": "rev 2"}]),
+                ),
+            ]),
+        };
+        assert_eq!(
+            expand_swarm_spawn_shards_with_policy(&two_reviewer_shards, &serial_policy)
+                .unwrap()
+                .unwrap()
+                .len(),
+            2
+        );
+
+        let parallel_policy = crate::fsm::evaluate_project_swarm_concurrency_policy(
+            &ha_types::ProjectConcurrencyConfig {
+                high_concurrency: true,
+                max_concurrency: 4,
+            },
+        );
+        assert_eq!(
+            expand_swarm_spawn_shards_with_policy(&two_worker_shards, &parallel_policy)
+                .unwrap()
+                .unwrap()
+                .len(),
+            2
+        );
+
+        // Live unblocked worker blocks spawning a 2nd unblocked worker under serial policy
+        let mut w1 = sample_snap("w-1", "p1", "p1:worker");
+        w1.subagent_role = Some(SubagentRole::Worker);
+        w1.parent_task_id = Some("lead-1".into());
+        let mut tasks = HashMap::new();
+        tasks.insert("lead-1".into(), caller.clone());
+        tasks.insert("w-1".into(), w1);
+
+        let ctx = SwarmSpawnContext {
+            tasks: &tasks,
+            caller_snap: &caller,
+            caller_task_id: "lead-1",
+            holder: &imp,
+            caller_is_shared_main_session: false,
+            project_exists: &|p| p == "p1",
+            find_project_cwd: &|_| Some("/Volumes/extension/tmp/p1".into()),
+            lookup_ticket: &|_| None,
+            lookup_bug: &|_| None,
+            resolve_task_bug_ids: &|_| Vec::new(),
+            format_bugs_context: &|_| String::new(),
+            subagent_role_has_provider: &|_| false,
+            is_shared_main_session: &|_| false,
+            is_task_effectively_terminal: &|t| t.status.is_terminal(),
+            list_agent_tasks: &|_| Vec::new(),
+            check_caller_requires_engineering_review: &|| Ok(false),
+            load_caller_origin_reference: &|| None,
+            load_reviewer_parent_delivery_version: &|| Some(1),
+            project_swarm_policy: &|_| serial_policy,
+        };
+
+        let second_unblocked = s4_swarm_task_spawn().run(
+            &ctx,
+            SwarmTaskSpawnRequest(Box::new(SwarmTaskSpawnRequestBody {
+                arguments: BTreeMap::from([
+                    ("title".into(), json!("第二路并行 worker")),
+                    ("directive".into(), json!("concurrent work")),
+                    ("role".into(), json!("worker")),
+                    ("taskKind".into(), json!("search")),
+                ]),
+                candidate_task_id: "w-2".into(),
+            })),
+        );
+        assert!(second_unblocked.is_err());
+
+        // Reviewer remains allowed under serial policy while Worker w-1 is running
+        let reviewer_spawn = s4_swarm_task_spawn().run(
+            &ctx,
+            SwarmTaskSpawnRequest(Box::new(SwarmTaskSpawnRequestBody {
+                arguments: BTreeMap::from([
+                    ("title".into(), json!("只读复核")),
+                    ("directive".into(), json!("review work")),
+                    ("role".into(), json!("reviewer")),
+                    ("taskKind".into(), json!("search")),
+                ]),
+                candidate_task_id: "rev-1".into(),
+            })),
+        );
+        assert!(reviewer_spawn.is_ok(), "reviewer should not be blocked by worker fanout cap: {reviewer_spawn:?}");
+
+        // Once w-1 is terminal (Succeeded), sequential follow-up worker w-3 (with dependsOn=["w-1"]) is allowed
+        let mut tasks_after_done = tasks.clone();
+        tasks_after_done.get_mut("w-1").unwrap().status = TaskStatus::Succeeded;
+        tasks_after_done.get_mut("w-1").unwrap().stage = Some(TaskStage::Closed);
+        let ctx_done = SwarmSpawnContext {
+            tasks: &tasks_after_done,
+            caller_snap: &caller,
+            caller_task_id: "lead-1",
+            holder: &imp,
+            caller_is_shared_main_session: false,
+            project_exists: &|p| p == "p1",
+            find_project_cwd: &|_| Some("/Volumes/extension/tmp/p1".into()),
+            lookup_ticket: &|_| None,
+            lookup_bug: &|_| None,
+            resolve_task_bug_ids: &|_| Vec::new(),
+            format_bugs_context: &|_| String::new(),
+            subagent_role_has_provider: &|_| false,
+            is_shared_main_session: &|_| false,
+            is_task_effectively_terminal: &|t| t.status.is_terminal(),
+            list_agent_tasks: &|_| Vec::new(),
+            check_caller_requires_engineering_review: &|| Ok(false),
+            load_caller_origin_reference: &|| None,
+            load_reviewer_parent_delivery_version: &|| Some(1),
+            project_swarm_policy: &|_| serial_policy,
+        };
+        let chained_worker = s4_swarm_task_spawn().run(
+            &ctx_done,
+            SwarmTaskSpawnRequest(Box::new(SwarmTaskSpawnRequestBody {
+                arguments: BTreeMap::from([
+                    ("title".into(), json!("串联后续 worker")),
+                    ("directive".into(), json!("chained work")),
+                    ("role".into(), json!("worker")),
+                    ("taskKind".into(), json!("search")),
+                    ("dependsOn".into(), json!(["w-1"])),
+                ]),
+                candidate_task_id: "w-3".into(),
+            })),
+        );
+        assert!(chained_worker.is_ok(), "sequential worker after terminal w-1 failed: {chained_worker:?}");
     }
 }

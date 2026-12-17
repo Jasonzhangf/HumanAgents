@@ -33,7 +33,9 @@ use crate::fsm::approval_policy_op::{
     lookup_role_scope_and_tool, resolve_role_profile_id, ExecutionScopeKind,
 };
 use crate::fsm::object_coupling_table::SWARM_BOARD_INPUT;
-use crate::fsm::{classify_task_input_source, TaskInputSourceSpec};
+use crate::fsm::{
+    classify_task_input_source, ProjectSwarmConcurrencyPolicy, TaskInputSourceSpec,
+};
 use crate::retry_op::RetryError;
 use crate::stream_fold_op::{
     agy_prompt_template, build_agy_prompt_payload, AgyPromptTemplateKind,
@@ -1253,6 +1255,7 @@ pub struct TurnContextTailContext<'a> {
     pub mail_history: &'a [JournalEntry],
     pub active_failed_provider_children: &'a HashSet<String>,
     pub manager_diagnosis: Option<&'a ManagerScopeDiagnosis>,
+    pub project_swarm_policy: Option<ProjectSwarmConcurrencyPolicy>,
     pub prefix_plan: AdmittedTurnContextPrefixPlan,
     pub saved_tail: Option<TurnCheckpointTail>,
 }
@@ -1600,6 +1603,32 @@ fn compose_tail_layers_and_diagnosis(
             ),
             vec![],
         );
+    }
+
+    if let Some(policy) = ctx.project_swarm_policy {
+        let concurrency_notice = if policy.allow_multi_worker_fanout {
+            format!(
+                "<project-swarm-concurrency mode=\"parallel\" maxConcurrency=\"{}\" maxParallelFanout=\"{}\">\n当前项目 Swarm 并发策略：总并发 {}，同时并行活跃 Worker 上限为 {} 路，请勿超出该并发上限扇出。\n</project-swarm-concurrency>",
+                policy.max_concurrency,
+                policy.max_parallel_fanout,
+                policy.max_concurrency,
+                policy.max_parallel_fanout
+            )
+        } else {
+            format!(
+                "<project-swarm-concurrency mode=\"serial\" maxConcurrency=\"{}\" maxParallelFanout=\"1\">\n当前项目已启用低并发/串行策略（总并发 {}，仅显式 Agent + 隐式 Agent 串行推进）。严禁并行扇出多个 Worker 或批量 shards；请直接单路完成或一次最多派发 1 个 Worker（多步工作请在当前 Worker 完成后再逐个派发下一步）。\n</project-swarm-concurrency>",
+                policy.max_concurrency,
+                policy.max_concurrency
+            )
+        };
+        let last_emitted = folded
+            .messages
+            .iter()
+            .rev()
+            .find(|m| m.content.starts_with("<project-swarm-concurrency "));
+        if !folded.resumed_live || last_emitted.is_none_or(|m| m.content != concurrency_notice) {
+            layers.put(Layer::SwarmConcurrency, concurrency_notice, vec![]);
+        }
     }
 
     if !folded.resumed_live && folded.include_manager_diagnosis {
@@ -2748,6 +2777,7 @@ mod tests {
             mail_history: &[],
             active_failed_provider_children: &empty_failed,
             manager_diagnosis: None,
+            project_swarm_policy: None,
             prefix_plan: prefix,
             saved_tail: None,
         };
@@ -2885,6 +2915,7 @@ mod tests {
             mail_history: &[],
             active_failed_provider_children: &empty_failed,
             manager_diagnosis: None,
+            project_swarm_policy: None,
             prefix_plan: prefix,
             saved_tail: None,
         };
@@ -3183,6 +3214,7 @@ mod tests {
             mail_history: &[],
             active_failed_provider_children: &empty_failed,
             manager_diagnosis: None,
+            project_swarm_policy: None,
             prefix_plan,
             saved_tail: None,
         };
@@ -3343,6 +3375,7 @@ mod tests {
             mail_history: &[],
             active_failed_provider_children: &empty_failed,
             manager_diagnosis: None,
+            project_swarm_policy: None,
             prefix_plan: prefix,
             saved_tail: None,
         };
@@ -3532,5 +3565,111 @@ mod tests {
             "non-shared-main task with changed system prompt must refresh instead of warm-locking SYS-OLD"
         );
         assert_eq!(prefix.messages[0].content, "SYS-NEW-UPGRADED");
+    }
+
+    #[test]
+    fn turn_context_tail_injects_project_swarm_concurrency_policy_notice() {
+        let snap: TaskSnapshot = serde_json::from_value(json!({
+            "taskId": "task-swarm-ctx",
+            "title": "Swarm Policy Context",
+            "directive": "Execute project work",
+            "agentKey": "proj:implicit",
+            "projectId": "proj",
+            "ownerEpoch": 1,
+            "status": "running",
+            "stage": "executing",
+            "turnCount": 1,
+            "createdAt": "2026-12-17T00:00:00Z",
+            "updatedAt": "2026-12-17T00:00:00Z",
+        }))
+        .expect("sample TaskSnapshot");
+        let entries = vec![JournalEntry {
+            seq: 1,
+            ts: "2026-12-17T00:00:00Z".into(),
+            kind: "task.created".into(),
+            data: BTreeMap::from([("directive".into(), json!("Execute project work"))]),
+        }];
+        let prefix_ctx = TurnContextPrefixContext {
+            policy: &DEFAULT_TURN_CONTEXT_POLICY_TABLE,
+            snap: &snap,
+            holder: "proj:implicit",
+            role: ConsoleAgentRole::Implicit,
+            journal_entries: &entries,
+            static_system_prompt: "SYS".into(),
+            memory_prompt: None,
+            persona_prompt: None,
+            mail_history: &[],
+            cached_live: None,
+        };
+        let prefix = s5_turn_context_prefix_and_resume_plan()
+            .run(
+                &prefix_ctx,
+                TurnContextPrefixRequest {
+                    has_candidate_tail: false,
+                },
+            )
+            .unwrap();
+        let empty_failed = HashSet::new();
+        let serial_policy = crate::fsm::evaluate_project_swarm_concurrency_policy(
+            &ha_types::ProjectConcurrencyConfig {
+                high_concurrency: false,
+                max_concurrency: 2,
+            },
+        );
+        let serial_tail_ctx = TurnContextTailContext {
+            policy: &DEFAULT_TURN_CONTEXT_POLICY_TABLE,
+            snap: &snap,
+            holder: "proj:implicit",
+            journal_entries: &entries,
+            mail_history: &[],
+            active_failed_provider_children: &empty_failed,
+            manager_diagnosis: None,
+            project_swarm_policy: Some(serial_policy),
+            prefix_plan: prefix.clone(),
+            saved_tail: None,
+        };
+        let serial_assembled = s5_turn_context_tail_projection_plan()
+            .run(
+                &serial_tail_ctx,
+                TurnContextTailRequest {
+                    include_manager_diagnosis: false,
+                },
+            )
+            .unwrap();
+        assert!(serial_assembled.messages.iter().any(|m| {
+            m.content
+                .contains("<project-swarm-concurrency mode=\"serial\" maxConcurrency=\"2\" maxParallelFanout=\"1\">")
+        }));
+
+        let parallel_policy = crate::fsm::evaluate_project_swarm_concurrency_policy(
+            &ha_types::ProjectConcurrencyConfig {
+                high_concurrency: true,
+                max_concurrency: 6,
+            },
+        );
+        let parallel_tail_ctx = TurnContextTailContext {
+            policy: &DEFAULT_TURN_CONTEXT_POLICY_TABLE,
+            snap: &snap,
+            holder: "proj:implicit",
+            journal_entries: &entries,
+            mail_history: &[],
+            active_failed_provider_children: &empty_failed,
+            manager_diagnosis: None,
+            project_swarm_policy: Some(parallel_policy),
+            prefix_plan: prefix,
+            saved_tail: None,
+        };
+        let parallel_assembled = s5_turn_context_tail_projection_plan()
+            .run(
+                &parallel_tail_ctx,
+                TurnContextTailRequest {
+                    include_manager_diagnosis: false,
+                },
+            )
+            .unwrap();
+        assert!(parallel_assembled.messages.iter().any(|m| {
+            m.content
+                .contains("<project-swarm-concurrency mode=\"parallel\" maxConcurrency=\"6\" maxParallelFanout=\"5\">")
+        }));
     }
 }

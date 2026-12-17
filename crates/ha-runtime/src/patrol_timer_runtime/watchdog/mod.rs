@@ -65,10 +65,26 @@ impl KernelRuntime {
             .iter()
             .filter(|t| t.runtime_status == AgentRuntimeStatus::Busy)
             .count();
+        let proj_policy = ha_operators::fsm::evaluate_project_swarm_concurrency_policy(&proj_cfg);
+        let project_worker_busy = tasks
+            .iter()
+            .filter(|t| {
+                t.runtime_status == AgentRuntimeStatus::Busy
+                    && !ha_operators::fsm::lookup_role_policy_for_key(
+                        ha_operators::fsm::effective_runtime_slot(&t.snapshot),
+                        t.snapshot.subagent_role,
+                        t.snapshot.is_design_member(),
+                    )
+                    .is_control_plane_slot
+            })
+            .count();
+        let _ = project_busy;
         let global_max = self.effective_max_concurrency().max(2);
         let global_free = global_max.saturating_sub(global_busy);
-        let available_slots = global_free;
-        let _ = (proj_cfg, project_busy);
+        let project_free = proj_policy
+            .effective_worker_queue_cap
+            .saturating_sub(project_worker_busy);
+        let available_slots = global_free.min(project_free);
         let scoped: HashMap<String, TaskSnapshot> = tasks
             .into_iter()
             .filter(|t| !t.snapshot.is_system_diagnostic())

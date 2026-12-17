@@ -1,0 +1,227 @@
+import assert from 'node:assert/strict';
+import test from 'node:test';
+
+function setupBrowserGlobals() {
+  globalThis.window = {
+    localStorage: { getItem: () => null, setItem: () => {} },
+    addEventListener: () => {},
+    dispatchEvent: () => {},
+    __HA_RENDERED_VIEWS: {},
+  };
+  globalThis.document = {
+    getElementById: () => null,
+    addEventListener: () => {},
+    activeElement: null,
+    querySelector: () => null,
+  };
+}
+
+function makeFakeOverviewContainer() {
+  const listeners = new Map();
+  let innerHtml = '';
+  const els = [];
+  const makeBtn = (attrs) => {
+    const btn = {
+      disabled: false,
+      textContent: '',
+      getAttribute: (k) => attrs[k] ?? null,
+      addEventListener: (ev, fn) => {
+        if (!listeners.has(ev)) listeners.set(ev, []);
+        listeners.get(ev).push({ btn, fn });
+      },
+    };
+    els.push(btn);
+    return btn;
+  };
+  const hintEl = { textContent: '' };
+  const el = {
+    dataset: {},
+    scrollTop: 0,
+    scrollLeft: 0,
+    get innerHTML() {
+      return innerHtml;
+    },
+    set innerHTML(val) {
+      innerHtml = String(val);
+      listeners.clear();
+      els.length = 0;
+    },
+    querySelector: (sel) => {
+      if (sel === '[data-pc-swarm-toggle]') {
+        if (!innerHtml.includes('data-pc-swarm-toggle="1"')) return null;
+        return makeBtn({ 'data-pc-swarm-toggle': '1' });
+      }
+      if (sel === '[data-pc-swarm-hint]') {
+        return hintEl;
+      }
+      return null;
+    },
+    querySelectorAll: (sel) => {
+      if (sel === '[data-pc-swarm-preset]') {
+        return [...innerHtml.matchAll(/data-pc-swarm-preset="(\d+)"/g)]
+          .map((m) => makeBtn({ 'data-pc-swarm-preset': m[1] }));
+      }
+      if (sel === '[data-pc-swarm-step]') {
+        return [...innerHtml.matchAll(/data-pc-swarm-step="(-?\d+)"/g)]
+          .map((m) => makeBtn({ 'data-pc-swarm-step': m[1] }));
+      }
+      if (sel.includes('data-pc-swarm-toggle')) {
+        return els;
+      }
+      return [];
+    },
+    _hintEl: hintEl,
+    _triggerClick: async (attrKey, attrVal) => {
+      const entry = (listeners.get('click') || []).find((x) => x.btn.getAttribute(attrKey) === attrVal);
+      if (!entry) throw new Error(`button not bound for ${attrKey}=${attrVal}`);
+      await entry.fn({ currentTarget: entry.btn });
+    },
+  };
+  return el;
+}
+
+test('buildSwarmConcurrencyUpdate maps toggle, preset, and step cleanly', async () => {
+  setupBrowserGlobals();
+  const {
+    SWARM_CONCURRENCY_PRESET_TABLE,
+    buildSwarmConcurrencyUpdate,
+    resolveProjectSwarmConcurrency,
+  } = await import('../../docs/ui/views/project-overview.js');
+
+  assert.equal(SWARM_CONCURRENCY_PRESET_TABLE[0].value, 2);
+  assert.deepEqual(
+    buildSwarmConcurrencyUpdate({ highConcurrency: true, maxConcurrency: 8, globalMaxConcurrency: 16 }, { type: 'toggle' }),
+    { highConcurrency: false, maxConcurrency: 2 },
+  );
+  assert.deepEqual(
+    buildSwarmConcurrencyUpdate({ highConcurrency: false, maxConcurrency: 2, globalMaxConcurrency: 16 }, { type: 'toggle' }),
+    { highConcurrency: true, maxConcurrency: 4 },
+  );
+  assert.deepEqual(
+    buildSwarmConcurrencyUpdate({ highConcurrency: true, maxConcurrency: 4, globalMaxConcurrency: 6 }, { type: 'set', value: 12 }),
+    { highConcurrency: true, maxConcurrency: 6 },
+  );
+  assert.deepEqual(
+    buildSwarmConcurrencyUpdate({ highConcurrency: true, maxConcurrency: 3, globalMaxConcurrency: 8 }, { type: 'step', delta: -1 }),
+    { highConcurrency: false, maxConcurrency: 2 },
+  );
+
+  const resolvedSerial = resolveProjectSwarmConcurrency({ swarmConcurrency: { highConcurrency: true, maxConcurrency: 2, globalMaxConcurrency: 8 } }, null);
+  assert.equal(resolvedSerial.mode, 'serial');
+  assert.equal(resolvedSerial.maxParallelFanout, 1);
+});
+
+test('renderProjectCenterOverview renders Swarm concurrency quick bar and handles toggle/preset clicks', async () => {
+  setupBrowserGlobals();
+  const { apiClient } = await import('../../docs/ui/api/client.js');
+  const { state } = await import('../../docs/ui/state/store.js');
+  const { renderProjectCenterOverview } = await import('../../docs/ui/views/project-overview.js');
+
+  const updates = [];
+  const origUpdateProject = apiClient.updateProject;
+  apiClient.updateProject = async (projId, payload) => {
+    updates.push({ projId, payload });
+    return {
+      ok: true,
+      project: { id: projId, ...payload },
+      swarmConcurrency: {
+        highConcurrency: payload.highConcurrency,
+        maxConcurrency: payload.maxConcurrency,
+        globalMaxConcurrency: 16,
+        mode: payload.highConcurrency ? 'parallel' : 'serial',
+        maxParallelFanout: payload.highConcurrency ? Math.max(1, payload.maxConcurrency - 1) : 1,
+      },
+    };
+  };
+
+  try {
+    state.workspaces = [{ id: 'ws-1', projects: [{ id: 'proj-alpha', highConcurrency: true, maxConcurrency: 8 }] }];
+    state.globalProjects = [];
+    const containerEl = makeFakeOverviewContainer();
+    let refreshed = 0;
+    renderProjectCenterOverview(containerEl, {
+      center: {
+        projectId: 'proj-alpha',
+        projectName: 'Alpha',
+        swarmConcurrency: {
+          highConcurrency: true,
+          maxConcurrency: 8,
+          globalMaxConcurrency: 16,
+          mode: 'parallel',
+          maxParallelFanout: 7,
+        },
+        overview: {
+          goal: { title: 'Alpha Goal' },
+          kpis: {},
+          executingNow: [],
+          workGoals: [],
+          needsAttention: [],
+          recentDeliverables: [],
+          patrols: [],
+        },
+      },
+      proj: state.workspaces[0].projects[0],
+      loading: false,
+      error: '',
+    }, { refreshCenter: () => { refreshed += 1; } });
+
+    assert.match(containerEl.innerHTML, /data-pc-section="swarm-concurrency"/);
+    assert.match(containerEl.innerHTML, /Swarm 并发：开/);
+    assert.match(containerEl.innerHTML, /最多 7 路并行 Worker/);
+
+    await containerEl._triggerClick('data-pc-swarm-toggle', '1');
+    await new Promise((r) => setTimeout(r, 10));
+
+    assert.deepEqual(updates, [{ projId: 'proj-alpha', payload: { highConcurrency: false, maxConcurrency: 2 } }]);
+    assert.equal(state.workspaces[0].projects[0].highConcurrency, false);
+    assert.equal(state.workspaces[0].projects[0].maxConcurrency, 2);
+    assert.match(containerEl.innerHTML, /Swarm 并发：关（仅显式\+隐式）/);
+    assert.match(containerEl.innerHTML, /禁止多路 Worker 扇出/);
+    assert.ok(refreshed >= 1);
+  } finally {
+    apiClient.updateProject = origUpdateProject;
+  }
+});
+
+test('sidebar-view renderProjectCard displays serial vs parallel Swarm concurrency pill', async () => {
+  setupBrowserGlobals();
+  const { renderProjectCard } = await import('../../docs/ui/views/sidebar-view.js');
+  const { computeStatusSnapshot } = await import('../../docs/ui/operators/status-selector.js');
+  const { state } = await import('../../docs/ui/state/store.js');
+  state.expandedProjIds = new Set();
+  state.collapsedProjIds = new Set();
+  state.pinnedWorkspaceIds = new Set();
+  state.workspaces = [
+    {
+      id: 'ws-serial',
+      name: 'SerialRepo',
+      machineId: 'local',
+      projects: [{ id: 'proj-serial', name: 'SerialRepo', highConcurrency: false, maxConcurrency: 2, agents: [] }],
+    },
+    {
+      id: 'ws-fast',
+      name: 'FastRepo',
+      machineId: 'local',
+      projects: [{ id: 'proj-fast', name: 'FastRepo', highConcurrency: true, maxConcurrency: 6, agents: [] }],
+    },
+  ];
+  state.globalProjects = [];
+  const statusSnap = computeStatusSnapshot([], [], state.workspaces, null);
+  const serialHtml = renderProjectCard(
+    'workspace',
+    state.workspaces[0].projects[0],
+    statusSnap,
+    state.workspaces[0],
+  );
+  assert.match(serialHtml, /proj-concurrency-pill is-serial/);
+  assert.match(serialHtml, /并发 2/);
+
+  const parallelHtml = renderProjectCard(
+    'workspace',
+    state.workspaces[1].projects[0],
+    statusSnap,
+    state.workspaces[1],
+  );
+  assert.match(parallelHtml, /Swarm 6/);
+  assert.doesNotMatch(parallelHtml, /proj-concurrency-pill is-serial/);
+});

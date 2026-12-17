@@ -109,7 +109,9 @@ impl KernelRuntime {
         name: Option<&str>,
         cwd: Option<&str>,
     ) -> Result<ProjectNode, KernelError> {
-        self.update_project_with_automation(proj_id, name, cwd, None, None, None, None, None)
+        self.update_project_with_automation(
+            proj_id, name, cwd, None, None, None, None, None, None, None,
+        )
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -123,8 +125,27 @@ impl KernelRuntime {
         auto_dispatch_bugs_enabled: Option<bool>,
         auto_dispatch_idle_threshold: Option<usize>,
         auto_dispatch_cooldown_secs: Option<u64>,
+        high_concurrency: Option<bool>,
+        max_concurrency: Option<usize>,
     ) -> Result<ProjectNode, KernelError> {
         let mut st = self.write_state();
+        let next_conc = if high_concurrency.is_some() || max_concurrency.is_some() {
+            let mut cur = self.resolve_project_concurrency_in_state(&st, Some(proj_id));
+            if let Some(h) = high_concurrency {
+                cur.high_concurrency = h;
+            }
+            if let Some(m) = max_concurrency {
+                cur.max_concurrency = m.clamp(1, self.config.max_concurrent_tasks.max(1));
+            }
+            let canon = ha_types::canonical_project_id(proj_id).to_string();
+            st.project_overrides.insert(proj_id.to_string(), cur.clone());
+            if canon != proj_id {
+                st.project_overrides.insert(canon, cur.clone());
+            }
+            Some(cur)
+        } else {
+            None
+        };
         let mut found: Option<ProjectNode> = None;
         let apply_automation = |p: &mut ProjectNode| {
             if let Some(v) = auto_audit_enabled {
@@ -141,6 +162,10 @@ impl KernelRuntime {
             }
             if let Some(v) = auto_dispatch_cooldown_secs {
                 p.auto_dispatch_cooldown_secs = v.min(3600);
+            }
+            if let Some(ref conc) = next_conc {
+                p.high_concurrency = conc.high_concurrency;
+                p.max_concurrency = conc.max_concurrency;
             }
         };
         for p in &mut st.workspaces.global_projects {
@@ -176,8 +201,29 @@ impl KernelRuntime {
         }
         let updated = found.ok_or_else(|| KernelError::Invalid(format!("unknown project: {proj_id}")))?;
         let ws_snap = st.workspaces.clone();
+        let settings_snap = next_conc.as_ref().map(|_| {
+            (
+                st.sandbox_mode,
+                st.project_overrides.clone(),
+                st.save_success_logs,
+                st.busy_input_mode,
+                st.stats_timezone.clone(),
+                st.memory_audit_trigger_mode,
+            )
+        });
         drop(st);
         save_workspaces(&self.config.data_root, &ws_snap);
+        if let Some((mode, overrides, save_logs, busy_input_mode, stats_tz, mem_mode)) = settings_snap {
+            save_runtime_settings(
+                &self.config.data_root,
+                mode,
+                &overrides,
+                save_logs,
+                busy_input_mode,
+                &stats_tz,
+                mem_mode,
+            );
+        }
         self.broadcast_update("workspaces.updated", serde_json::json!({ "projectId": proj_id }));
         Ok(updated)
     }
@@ -193,6 +239,8 @@ impl KernelRuntime {
         auto_dispatch_bugs_enabled: Option<bool>,
         auto_dispatch_idle_threshold: Option<usize>,
         auto_dispatch_cooldown_secs: Option<u64>,
+        high_concurrency: Option<bool>,
+        max_concurrency: Option<usize>,
     ) -> Result<(ProjectNode, serde_json::Value), KernelError> {
         let was_enabled = self
             .get_auto_dispatch_status_map()
@@ -209,7 +257,12 @@ impl KernelRuntime {
             auto_dispatch_bugs_enabled,
             auto_dispatch_idle_threshold,
             auto_dispatch_cooldown_secs,
+            high_concurrency,
+            max_concurrency,
         )?;
+        if high_concurrency.is_some() || max_concurrency.is_some() {
+            self.drain_queue();
+        }
         if project.auto_dispatch_bugs_enabled {
             if !was_enabled {
                 self.clear_auto_dispatch_cooldown(proj_id);
@@ -1141,6 +1194,21 @@ impl KernelRuntime {
         self.resolve_project_concurrency_in_state(&st, project_id)
     }
 
+    pub fn project_swarm_concurrency_json(&self, project_id: Option<&str>) -> serde_json::Value {
+        let cfg = self.get_project_concurrency(project_id);
+        let policy = ha_operators::fsm::evaluate_project_swarm_concurrency_policy(&cfg);
+        let global_max = self.config.max_concurrent_tasks.max(1);
+        serde_json::json!({
+            "highConcurrency": policy.high_concurrency,
+            "maxConcurrency": policy.max_concurrency,
+            "globalMaxConcurrency": global_max,
+            "mode": policy.mode.as_str(),
+            "effectiveWorkerQueueCap": policy.effective_worker_queue_cap,
+            "maxParallelFanout": policy.max_parallel_fanout,
+            "allowMultiWorkerFanout": policy.allow_multi_worker_fanout,
+        })
+    }
+
     pub fn set_project_concurrency(
         &self,
         project_id: &str,
@@ -1154,10 +1222,32 @@ impl KernelRuntime {
         if let Some(m) = max_concurrency {
             cur.max_concurrency = m.clamp(1, self.config.max_concurrent_tasks.max(1));
         }
-        let (mode, overrides, save_logs, busy_input_mode, stats_tz, mem_mode) = {
+        let canon = ha_types::canonical_project_id(project_id).to_string();
+        let (mode, overrides, save_logs, busy_input_mode, stats_tz, mem_mode, ws_snap) = {
             let mut st = self.state.write().unwrap_or_else(|e| e.into_inner());
             st.project_overrides
                 .insert(project_id.to_string(), cur.clone());
+            if canon != project_id {
+                st.project_overrides.insert(canon.clone(), cur.clone());
+            }
+            let mut ws_mutated = false;
+            for p in &mut st.workspaces.global_projects {
+                if p.id == project_id || ha_types::canonical_project_id(&p.id) == canon {
+                    p.high_concurrency = cur.high_concurrency;
+                    p.max_concurrency = cur.max_concurrency;
+                    ws_mutated = true;
+                }
+            }
+            for w in &mut st.workspaces.workspaces {
+                for p in &mut w.projects {
+                    if p.id == project_id || ha_types::canonical_project_id(&p.id) == canon {
+                        p.high_concurrency = cur.high_concurrency;
+                        p.max_concurrency = cur.max_concurrency;
+                        ws_mutated = true;
+                    }
+                }
+            }
+            let ws_snap = ws_mutated.then(|| st.workspaces.clone());
             (
                 st.sandbox_mode,
                 st.project_overrides.clone(),
@@ -1165,9 +1255,25 @@ impl KernelRuntime {
                 st.busy_input_mode,
                 st.stats_timezone.clone(),
                 st.memory_audit_trigger_mode,
+                ws_snap,
             )
         };
-        save_runtime_settings(&self.config.data_root, mode, &overrides, save_logs, busy_input_mode, &stats_tz, mem_mode);
+        save_runtime_settings(
+            &self.config.data_root,
+            mode,
+            &overrides,
+            save_logs,
+            busy_input_mode,
+            &stats_tz,
+            mem_mode,
+        );
+        if let Some(ws) = ws_snap {
+            save_workspaces(&self.config.data_root, &ws);
+        }
+        self.broadcast_update(
+            "workspaces.updated",
+            serde_json::json!({ "projectId": project_id }),
+        );
         cur
     }
 }
