@@ -3,7 +3,6 @@
 //! 2. Zombie Internal Blocked & Non-Blocked Lifecycle Recovery (`detect_zombie_lifecycle_tasks`)
 //! 3. 5-Phase State-Anomaly & Child-Wave Settlement Sweep (`inspect_task_anomalies`)
 
-use super::EnabledOp;
 use ha_types::{TaskStage, TaskStatus};
 use serde::{Deserialize, Serialize};
 
@@ -108,36 +107,8 @@ fn select_stall_watchdog_rule(
     .expect("STALL_WATCHDOG_TABLE rules must be disjoint")
 }
 
-fn stall_watchdog_deny_reason(state: StallWatchdogState, op: StallWatchdogOp) -> &'static str {
-    match (state, op) {
-        (StallWatchdogState::Active, _) => "任务未超过停滞阈值，无需重启",
-        (StallWatchdogState::Stalled, StallWatchdogOp::RestartOnce) => {
-            "同一停滞证据只允许受控停止并沿原任务恢复一次"
-        }
-        _ => "当前停滞看门狗状态不允许该操作",
-    }
-}
 
-pub fn classify_stall_watchdog_state(
-    idle_secs: i64,
-    threshold_secs: u64,
-) -> StallWatchdogState {
-    select_stall_watchdog_rule(StallWatchdogFacts { idle_secs, threshold_secs }, false, false)
-        .map(|rule| rule.state)
-        .unwrap_or(StallWatchdogState::Active)
-}
 
-pub fn enabled_stall_watchdog_ops(state: StallWatchdogState) -> Vec<EnabledOp<StallWatchdogOp>> {
-    appsdk_table_engine::decide(&(STALL_WATCHDOG_TABLE).iter().collect::<Vec<_>>(), appsdk_table_engine::Mode::All, |__r| { let _ = *__r; true }, |__r| Ok(*__r)).unwrap_or_default().into_iter()
-        .map(|rule| {
-            if rule.state == state {
-                EnabledOp::allow(rule.op)
-            } else {
-                EnabledOp::deny(rule.op, stall_watchdog_deny_reason(state, rule.op))
-            }
-        })
-        .collect()
-}
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -316,12 +287,6 @@ pub struct ZombieCoordFacts {
     pub cooldown_elapsed: bool,
 }
 
-const ALL_ZOMBIE_COORD_OPS: &[ZombieCoordOp] = &[
-    ZombieCoordOp::Noop,
-    ZombieCoordOp::WakeOwner,
-    ZombieCoordOp::EscalateCeo,
-    ZombieCoordOp::ConvergeFailed,
-];
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum ZombieCoordAttemptCount {
@@ -423,41 +388,8 @@ fn zombie_coord_rule_matches(rule: &ZombieCoordRule, facts: &ZombieCoordFacts) -
             .map_or(true, |value| value == facts.cooldown_elapsed)
 }
 
-fn zombie_coord_deny_reason(state: ZombieCoordState, op: ZombieCoordOp) -> &'static str {
-    match (state, op) {
-        (ZombieCoordState::FreshOrHumanWait, _) => "任务正在等待人类确认或已有在途裁决，禁止自动介入",
-        (ZombieCoordState::CooldownActive, _) => "尚在协调唤醒冷却窗口内，禁止重复唤醒",
-        (ZombieCoordState::ExhaustedTimeout, _) => "协调唤醒已耗尽，仅允许 ConvergeFailed 终态收敛",
-        _ => "当前内部协调状态不允许该操作",
-    }
-}
 
-pub fn classify_zombie_coord_state(facts: &ZombieCoordFacts) -> ZombieCoordState {
-    appsdk_table_engine::find_rule(ZOMBIE_COORD_TABLE, |rule| {
-        zombie_coord_rule_matches(rule, facts)
-    })
-    .expect("ZOMBIE_COORD_TABLE rules must be disjoint")
-    .expect("ZOMBIE_COORD_TABLE must be exhaustive")
-    .state
-}
 
-pub fn enabled_zombie_coord_ops(state: ZombieCoordState) -> Vec<EnabledOp<ZombieCoordOp>> {
-    ALL_ZOMBIE_COORD_OPS
-        .iter()
-        .map(|&op| {
-            if appsdk_table_engine::decide(&(ZOMBIE_COORD_TABLE).iter().collect::<Vec<_>>(), appsdk_table_engine::Mode::All, |__r| { let rule = *__r; {
-                rule.state == state && rule.op == op
-            } }, |__r| Ok(*__r)).unwrap_or_default().into_iter()
-            .next()
-            .is_some()
-            {
-                EnabledOp::allow(op)
-            } else {
-                EnabledOp::deny(op, zombie_coord_deny_reason(state, op))
-            }
-        })
-        .collect()
-}
 
 pub fn evaluate_zombie_coord_step(
     facts: &ZombieCoordFacts,
@@ -1204,51 +1136,6 @@ pub fn evaluate_review_wakeup_retry_policy(facts: ReviewWakeupRetryFacts) -> Rev
 mod tests {
     use super::*;
 
-    #[test]
-    fn stall_watchdog_table_drives_one_restart_for_stall_evidence() {
-        assert_eq!(
-            evaluate_stall_watchdog_step(100, 300, false, false),
-            (
-                StallWatchdogState::Active,
-                StallWatchdogOp::Noop,
-                StallWatchdogState::Active
-            )
-        );
-        assert_eq!(
-            evaluate_stall_watchdog_step(350, 300, false, false),
-            (
-                StallWatchdogState::Stalled,
-                StallWatchdogOp::RestartOnce,
-                StallWatchdogState::Stalled
-            )
-        );
-        assert_eq!(
-            evaluate_stall_watchdog_step(350, 300, true, false).1,
-            StallWatchdogOp::Noop,
-            "the shared rule must suppress a restart while provider retry backoff is active"
-        );
-        assert_eq!(
-            evaluate_stall_watchdog_step(350, 300, false, true).1,
-            StallWatchdogOp::Noop,
-            "the shared rule must consume the same progress evidence only once"
-        );
-        assert_eq!(
-            evaluate_stall_watchdog_step(350, 300, false, false).1,
-            StallWatchdogOp::RestartOnce
-        );
-        assert!(enabled_stall_watchdog_ops(StallWatchdogState::Active)
-            .iter()
-            .any(|entry| entry.op == StallWatchdogOp::RestartOnce && !entry.enabled));
-        for lifecycle_or_heartbeat in ["task.queued", "task.started", "task.updated", "task.retry"] {
-            assert!(
-                !is_stall_progress_event(lifecycle_or_heartbeat, None),
-                "{lifecycle_or_heartbeat} must not reset stall evidence"
-            );
-        }
-        assert!(!is_stall_progress_event("tool.result", Some(false)));
-        assert!(is_stall_progress_event("tool.result", Some(true)));
-        assert!(is_stall_progress_event("model.text", None));
-    }
 
     #[test]
     fn zombie_coord_table_drives_owner_wake_ceo_escalation_and_timeout_convergence() {

@@ -7,10 +7,9 @@
 //! `table_engine` (zero IO, fail-closed on `Unknown`).
 
 use super::table_engine::{
-    declare_ontology_transitions, ontology_enabled_operations, ontology_evaluate_transition,
+    declare_ontology_transitions, ontology_evaluate_transition,
     TransitionRule,
 };
-use super::EnabledOp;
 use crate::browser_bridge_op::{BrowserControlMode, GateAction};
 use serde::{Deserialize, Serialize};
 
@@ -40,8 +39,6 @@ const PATROL_EVENT_PARSE_TABLE: &[(&str, PatrolEventState)] = &[
     ("alert", PatrolEventState::Alert),
 ];
 
-const ALL_PATROL_EVENT_OPS: &[PatrolEventOp] =
-    &[PatrolEventOp::ReportOk, PatrolEventOp::ReportAlert];
 
 const PATROL_EVENT_TRANSITIONS: &[TransitionRule<PatrolEventState, PatrolEventOp>] = &[
     TransitionRule::new(
@@ -116,15 +113,6 @@ fn patrol_event_deny_reason(_state: PatrolEventState, _op: PatrolEventOp) -> &'s
     "未知巡检事件状态（fail-closed 拒绝迁移）"
 }
 
-pub fn enabled_patrol_event_ops(state: PatrolEventState) -> Vec<EnabledOp<PatrolEventOp>> {
-    ontology_enabled_operations(
-        patrol_event_transitions(),
-        state,
-        ALL_PATROL_EVENT_OPS,
-        &(),
-        patrol_event_deny_reason,
-    )
-}
 
 pub fn evaluate_patrol_event_transition(
     state: PatrolEventState,
@@ -156,13 +144,6 @@ pub enum BrowserArbitratorOp {
     CancelTakeover,
 }
 
-const ALL_BROWSER_ARBITRATOR_OPS: &[BrowserArbitratorOp] = &[
-    BrowserArbitratorOp::BeginAgentOp,
-    BrowserArbitratorOp::FinishAgentOp,
-    BrowserArbitratorOp::RequestHumanTakeover,
-    BrowserArbitratorOp::ReleaseToAgent,
-    BrowserArbitratorOp::CancelTakeover,
-];
 
 const BROWSER_ARBITRATOR_TRANSITIONS: &[TransitionRule<
     BrowserArbitratorState,
@@ -371,17 +352,6 @@ fn browser_arbitrator_deny_reason(
     }
 }
 
-pub fn enabled_browser_arbitrator_ops(
-    state: BrowserArbitratorState,
-) -> Vec<EnabledOp<BrowserArbitratorOp>> {
-    ontology_enabled_operations(
-        browser_arbitrator_transitions(),
-        state,
-        ALL_BROWSER_ARBITRATOR_OPS,
-        &(),
-        browser_arbitrator_deny_reason,
-    )
-}
 
 pub fn evaluate_browser_arbitrator_transition(
     state: BrowserArbitratorState,
@@ -436,13 +406,6 @@ const GATEWAY_STATE_STR_TABLE: &[(GatewayLifecycleState, &str, bool)] = &[
     (GatewayLifecycleState::Error, "error", false),
 ];
 
-const ALL_GATEWAY_OPS: &[GatewayLifecycleOp] = &[
-    GatewayLifecycleOp::Start,
-    GatewayLifecycleOp::MarkReady,
-    GatewayLifecycleOp::MarkReconnecting,
-    GatewayLifecycleOp::MarkError,
-    GatewayLifecycleOp::Stop,
-];
 
 const GATEWAY_LIFECYCLE_TRANSITIONS: &[TransitionRule<GatewayLifecycleState, GatewayLifecycleOp>] =
     &[
@@ -574,17 +537,6 @@ fn gateway_deny_reason(state: GatewayLifecycleState, _op: GatewayLifecycleOp) ->
     }
 }
 
-pub fn enabled_gateway_lifecycle_ops(
-    state: GatewayLifecycleState,
-) -> Vec<EnabledOp<GatewayLifecycleOp>> {
-    ontology_enabled_operations(
-        gateway_lifecycle_transitions(),
-        state,
-        ALL_GATEWAY_OPS,
-        &(),
-        gateway_deny_reason,
-    )
-}
 
 pub fn evaluate_gateway_lifecycle_transition(
     state: GatewayLifecycleState,

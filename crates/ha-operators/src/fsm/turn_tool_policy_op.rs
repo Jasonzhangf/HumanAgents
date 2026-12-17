@@ -3,7 +3,6 @@
 //! Projects role, subagent, and design-agent tool schemas and runtime call authorization
 //! strictly from the global single-source `ha_config::OPERATION_CONTRACT_TABLE` (`RoleSurfaceMask`).
 
-use super::EnabledOp;
 use crate::tool_ops::{core_tool_definitions_slice, denied_result};
 use ha_config::{
     authorized_tools_for_mask, lookup_op_contract, model_exposed_tools_for_mask, RoleSurfaceMask,
@@ -188,14 +187,6 @@ pub fn resolve_turn_tool_policy(input: &TurnToolPolicyInput<'_>) -> TurnToolPoli
     }
 }
 
-/// Pure isolated operation-enablement projection for a Turn's tool surface.
-pub fn enabled_turn_tools(policy: &TurnToolPolicy) -> Vec<EnabledOp<String>> {
-    policy
-        .tools
-        .iter()
-        .map(|t| EnabledOp::allow(t.name.clone()))
-        .collect()
-}
 
 /// Pure runtime tool-call authorization executed BEFORE parallel/sequential batch planning.
 pub fn authorize_turn_tool_calls(

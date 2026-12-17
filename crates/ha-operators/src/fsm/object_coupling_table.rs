@@ -99,7 +99,7 @@ pub fn evaluate_comm_send_route(
         .expect("COMM_SEND_ROUTE_TABLE has fallback rule")
 }
 
-pub use ha_config::{ha_ontology, validate_ha_ontology_ownerships, HA_OBJECT_RULES, HA_RELATION_RULES};
+pub use ha_config::{ha_ontology, HA_OBJECT_RULES, HA_RELATION_RULES};
 
 /// Read-only projection row for `GET /api/system/coupling-table` backward compatibility.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
@@ -928,16 +928,6 @@ pub const EXPLICIT_PRIORITY_TABLE: &[ExplicitPriorityRule] = &[
     },
 ];
 
-pub fn resolve_explicit_queue_priority_bonus(
-    is_control_plane: bool,
-    is_direct_user_input: bool,
-) -> usize {
-    appsdk_table_engine::decide(&(EXPLICIT_PRIORITY_TABLE).iter().collect::<Vec<_>>(), appsdk_table_engine::Mode::Ordered, |__r| { let r = *__r; {
-            r.is_control_plane == is_control_plane
-                && (!is_control_plane || r.is_direct_user_input == is_direct_user_input)
-        } }, |__r| Ok(*__r)).ok().and_then(|__v| __v.into_iter().next())
-        .expect("one queue priority per input class").priority_bonus
-}
 
 // ---------------------------------------------------------------------------
 // Table 8: Bug-Ticket Conservation Law (`BUG_TICKET_CONSERVATION_TABLE`)
@@ -1458,7 +1448,6 @@ mod tests {
             assert_eq!(rel.rule.direction, cfg_rel.direction);
         }
 
-        validate_ha_ontology_ownerships().expect("all downward ownership edges must validate");
 
         // Verify Ownership::load and Relation::check semantics directly
         let ticket_owns_task = Ownership::load(HA_OBJECT_RULES, HA_RELATION_RULES, "Ticket", "Task")

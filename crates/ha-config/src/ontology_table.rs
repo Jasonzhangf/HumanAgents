@@ -2,7 +2,7 @@
 //!
 //! Drives runtime SSE event routing (`bumps_tasks_version`, `ui_delta_action`), `/api/system/ui-schema`
 //! introspection, and deterministic zero-drift generation of `.tables/{objects,relations,events,resources}.md`.
-use pipeline_runtime::ontology::{ObjectRule, Ontology, Ownership, RelationRule};
+use pipeline_runtime::ontology::{ObjectRule, Ontology, RelationRule};
 use serde_json::{json, Value};
 use std::sync::OnceLock;
 
@@ -354,24 +354,6 @@ pub fn ha_ontology() -> &'static Ontology<'static> {
     })
 }
 
-/// Validates every downward `"owns"` edge in `HA_RELATION_RULES` via `Ownership::load`
-/// and verifies every declared relation edge accepts its declared minimum cardinality via `Relation::check`.
-pub fn validate_ha_ontology_ownerships() -> Result<(), &'static str> {
-    let ontology = ha_ontology();
-    for rule in HA_RELATION_RULES {
-        let rel = ontology.relation(rule.from, rule.relation, rule.to)?;
-        let min_count = rule
-            .cardinality
-            .split_once("..")
-            .and_then(|(min, _)| min.parse::<usize>().ok())
-            .ok_or("ONTOLOGY_INVALID_CARDINALITY")?;
-        rel.check(rule.direction, min_count)?;
-        if rule.relation == "owns" {
-            let _ = Ownership::load(HA_OBJECT_RULES, HA_RELATION_RULES, rule.from, rule.to)?;
-        }
-    }
-    Ok(())
-}
 
 // @table:decisions module=events object=RuntimeEvent
 pub static RUNTIME_EVENTS_TABLE: &[RuntimeEventRow] = &[
@@ -490,12 +472,6 @@ pub static RUNTIME_RESOURCES_TABLE: &[RuntimeResourceRow] = &[
     },
 ];
 
-pub fn lookup_runtime_config_key_policy(
-    key: &str,
-) -> Result<Option<&'static RuntimeConfigKeyRow>, String> {
-    appsdk_table_engine::find_rule(RUNTIME_CONFIG_KEYS_TABLE, |row| row.key == key)
-        .map_err(|code| format!("RUNTIME_CONFIG_KEYS_TABLE conflict for `{key}`: {code}"))
-}
 // @table:decisions module=resources object=RuntimeConfigKey
 pub static RUNTIME_CONFIG_KEYS_TABLE: &[RuntimeConfigKeyRow] = &[
     RuntimeConfigKeyRow {

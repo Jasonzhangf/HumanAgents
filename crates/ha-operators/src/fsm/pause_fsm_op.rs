@@ -1,10 +1,9 @@
 //! Pure Ontology-Bound FSM Operator for Project & Agent Inference Pause/Resume (`Active <-> Paused`).
 
 use super::table_engine::{
-    declare_ontology_transitions, ontology_enabled_operations, ontology_evaluate_transition,
+    declare_ontology_transitions, ontology_evaluate_transition,
     TransitionRule,
 };
-use super::EnabledOp;
 use serde::{Deserialize, Serialize};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
@@ -21,7 +20,6 @@ pub enum PauseOp {
     Resume,
 }
 
-pub(crate) const ALL_PAUSE_OPS: &[PauseOp] = &[PauseOp::Pause, PauseOp::Resume];
 pub(crate) const PAUSE_TRANSITIONS: &[TransitionRule<PauseStatus, PauseOp>] = &[
     TransitionRule::new(PauseStatus::Active, PauseOp::Pause, PauseStatus::Paused),
     TransitionRule::new(PauseStatus::Paused, PauseOp::Resume, PauseStatus::Active),
@@ -38,15 +36,6 @@ fn pause_deny_reason(_status: PauseStatus, op: PauseOp) -> &'static str {
     }
 }
 
-pub fn enabled_pause_operations(status: PauseStatus) -> Vec<EnabledOp<PauseOp>> {
-    ontology_enabled_operations(
-        pause_transitions(),
-        status,
-        ALL_PAUSE_OPS,
-        &(),
-        pause_deny_reason,
-    )
-}
 
 pub fn evaluate_pause_transition(status: PauseStatus, op: PauseOp) -> Result<PauseStatus, String> {
     ontology_evaluate_transition(pause_transitions(), status, op, &(), pause_deny_reason)

@@ -87,12 +87,6 @@ pub fn macos_app_bundle_path() -> PathBuf {
     home_dir().join("Applications").join("HumanAgent.app")
 }
 
-pub fn macos_app_binary_path() -> PathBuf {
-    macos_app_bundle_path()
-        .join("Contents")
-        .join("MacOS")
-        .join("humanagent-rs")
-}
 
 pub fn render_macos_info_plist() -> String {
     format!(

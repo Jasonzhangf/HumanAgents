@@ -4,10 +4,9 @@
 //! `"dismissed"`) in `ha-runtime/src/memory/reconcile.rs` with fail-closed `table_engine` tables.
 
 use super::table_engine::{
-    declare_ontology_transitions, ontology_enabled_operations, ontology_evaluate_transition,
+    declare_ontology_transitions, ontology_evaluate_transition,
     TransitionRule,
 };
-use super::EnabledOp;
 use serde::{Deserialize, Serialize};
 
 // ---------------------------------------------------------------------------
@@ -36,10 +35,6 @@ const RUN_STATE_STR_TABLE: &[(MemoryReconcileRunState, &str)] = &[
     (MemoryReconcileRunState::Failed, "failed"),
 ];
 
-const ALL_RUN_OPS: &[MemoryReconcileRunOp] = &[
-    MemoryReconcileRunOp::Complete,
-    MemoryReconcileRunOp::Fail,
-];
 
 // @table:transitions object=MemoryReconcile module=memory-reconcile initial=Running terminal=Completed,Failed
 const MEMORY_RECONCILE_RUN_TRANSITIONS: &[TransitionRule<
@@ -94,17 +89,6 @@ fn run_deny_reason(state: MemoryReconcileRunState, _op: MemoryReconcileRunOp) ->
     }
 }
 
-pub fn enabled_memory_reconcile_run_ops(
-    state: MemoryReconcileRunState,
-) -> Vec<EnabledOp<MemoryReconcileRunOp>> {
-    ontology_enabled_operations(
-        memory_reconcile_run_transitions(),
-        state,
-        ALL_RUN_OPS,
-        &(),
-        run_deny_reason,
-    )
-}
 
 pub fn evaluate_memory_reconcile_run_transition(
     state: MemoryReconcileRunState,
@@ -148,11 +132,6 @@ const CONFLICT_ACTION_OP_TABLE: &[(&str, MemoryConflictOp)] = &[
     ("dismiss", MemoryConflictOp::Dismiss),
 ];
 
-const ALL_CONFLICT_OPS: &[MemoryConflictOp] = &[
-    MemoryConflictOp::FixCode,
-    MemoryConflictOp::UpdateMemory,
-    MemoryConflictOp::Dismiss,
-];
 
 const MEMORY_CONFLICT_TRANSITIONS: &[TransitionRule<MemoryConflictState, MemoryConflictOp>] = &[
     TransitionRule::new(
@@ -220,17 +199,6 @@ fn conflict_deny_reason(state: MemoryConflictState, _op: MemoryConflictOp) -> &'
     }
 }
 
-pub fn enabled_memory_conflict_ops(
-    state: MemoryConflictState,
-) -> Vec<EnabledOp<MemoryConflictOp>> {
-    ontology_enabled_operations(
-        memory_conflict_transitions(),
-        state,
-        ALL_CONFLICT_OPS,
-        &(),
-        conflict_deny_reason,
-    )
-}
 
 pub fn evaluate_memory_conflict_transition(
     state: MemoryConflictState,

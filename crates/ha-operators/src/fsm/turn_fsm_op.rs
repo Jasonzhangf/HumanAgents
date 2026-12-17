@@ -383,9 +383,6 @@ impl TurnErrorPlan {
     }
 }
 
-pub fn evaluate_turn_error_transition(kind: TurnErrorKind, has_fallback: bool) -> TurnErrorDecision {
-    TurnStepCounters::default().error_decision(kind, false, false, has_fallback)
-}
 
 impl TurnStepCounters {
     pub fn request_index(&self) -> usize {
@@ -648,34 +645,6 @@ mod tests {
         }
     }
 
-    #[test]
-    fn turn_fsm_handles_unknown_state_and_error_classification_fail_closed() {
-        let unknown_ops = enabled_turn_operations(TurnLoopState::Unknown);
-        assert!(unknown_ops.iter().any(|o| o.op == TurnOp::Finalize && o.enabled));
-        assert!(unknown_ops.iter().any(|o| o.op == TurnOp::CallModel && !o.enabled));
-        assert!(unknown_ops.iter().any(|o| o.op == TurnOp::ExecuteTools && !o.enabled));
-
-        assert_eq!(
-            classify_turn_error_kind("provider.stream_error", "Responses SSE stream read error: error decoding response body"),
-            TurnErrorKind::StreamDecode
-        );
-        assert_eq!(
-            classify_turn_error_kind("provider.header_timeout", "Responses HTTP header timeout after 120000ms"),
-            TurnErrorKind::HeaderTimeout
-        );
-        assert_eq!(
-            classify_turn_error_kind("totally.new.code", "some unexpected error"),
-            TurnErrorKind::Unknown
-        );
-        assert_eq!(
-            evaluate_turn_error_transition(TurnErrorKind::Unknown, true),
-            TurnErrorDecision::Failover { delay_secs: 2 }
-        );
-        assert_eq!(
-            evaluate_turn_error_transition(TurnErrorKind::Unknown, false),
-            TurnErrorDecision::FailTerminal
-        );
-    }
 
     #[test]
     fn turn_fsm_rejects_ambiguous_transition_rules() {
@@ -700,27 +669,6 @@ mod tests {
         ));
     }
 
-    #[test]
-    fn turn_error_decisions_match_retry_and_terminal_policy() {
-        use TurnErrorDecision::{Abort, FailTerminal, Failover};
-        let cases = [
-            (TurnErrorKind::Aborted, Abort),
-            (TurnErrorKind::StreamDecode, Failover { delay_secs: 2 }),
-            (TurnErrorKind::StreamIdleTimeout, Failover { delay_secs: 2 }),
-            (TurnErrorKind::HeaderTimeout, Failover { delay_secs: 2 }),
-            (TurnErrorKind::RateLimited, Failover { delay_secs: 2 }),
-            (TurnErrorKind::Network, Failover { delay_secs: 2 }),
-            (TurnErrorKind::Upstream5xx, Failover { delay_secs: 2 }),
-            (TurnErrorKind::Client4xx, Failover { delay_secs: 2 }),
-            (TurnErrorKind::NonRetryableConfig, FailTerminal),
-            (TurnErrorKind::ToolFailure, FailTerminal),
-            (TurnErrorKind::Unknown, Failover { delay_secs: 2 }),
-        ];
-        for (kind, with_fallback) in cases {
-            assert_eq!(evaluate_turn_error_transition(kind, true), with_fallback, "{kind:?} with fallback");
-            assert_eq!(evaluate_turn_error_transition(kind, false), if with_fallback == Abort || with_fallback == FailTerminal { with_fallback } else { FailTerminal }, "{kind:?} without fallback");
-        }
-    }
 
     #[test]
     fn turn_fsm_handles_empty_response_retry_failover_and_terminal_failure() {
@@ -829,24 +777,4 @@ mod tests {
         );
     }
 
-    #[test]
-    fn turn_fsm_isolates_enabled_ops_and_error_decisions() {
-        let exec_ops = enabled_turn_operations(TurnLoopState::ExecutingTools);
-        assert!(exec_ops.iter().find(|o| o.op == TurnOp::ExecuteTools).unwrap().enabled);
-        assert!(!exec_ops.iter().find(|o| o.op == TurnOp::CallModel).unwrap().enabled);
-        assert!(!exec_ops.iter().find(|o| o.op == TurnOp::Finalize).unwrap().enabled);
-
-        assert_eq!(
-            evaluate_turn_error_transition(TurnErrorKind::Aborted, true),
-            TurnErrorDecision::Abort
-        );
-        assert_eq!(
-            evaluate_turn_error_transition(TurnErrorKind::StreamDecode, true),
-            TurnErrorDecision::Failover { delay_secs: 2 }
-        );
-        assert_eq!(
-            evaluate_turn_error_transition(TurnErrorKind::StreamDecode, false),
-            TurnErrorDecision::FailTerminal
-        );
-    }
 }

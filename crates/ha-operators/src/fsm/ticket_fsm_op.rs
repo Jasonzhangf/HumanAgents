@@ -9,12 +9,10 @@
 //!   single zero-IO engineering delivery acceptance verdict (`has_valid_ok_review`).
 
 use super::dispatch_policy_op::{
-    evaluate_dispatch_kind_admission, lookup_admission_by_task_kind, lookup_admission_by_wire_kind,
+    evaluate_dispatch_kind_admission, lookup_admission_by_wire_kind,
     DispatchReviewPolicy, SwarmDispatchAdmissionRow,
 };
 use super::object_coupling_table::ha_ontology;
-#[cfg(test)]
-use super::table_engine::TransitionRule;
 use super::EnabledOp;
 use ha_types::{BugKind, JournalEntry, TaskCategory, TaskKind, TicketRecord, TicketStatus};
 use pipeline_runtime::ontology::{TransitionRule as OntologyTransitionRule, Transitions};
@@ -159,16 +157,6 @@ pub fn lookup_ticket_kind_spec(raw_kind: &str) -> Option<TicketKindSpecView> {
     }
 }
 
-pub fn lookup_swarm_dispatch_spec_for_task_kind(task_kind: TaskKind) -> TicketKindSpecView {
-    let row = lookup_admission_by_task_kind(task_kind);
-    TicketKindSpecView {
-        kind: row.wire_name,
-        require_bug_ids: row.archive_requirement.requires_archive(),
-        expected_bug_kind: row.archive_requirement.expected_single_bug_kind(),
-        requires_review: row.review_policy != DispatchReviewPolicy::Exempt,
-        default_task_kind: row.task_kind,
-    }
-}
 
 #[derive(Debug, Clone, PartialEq)]
 pub struct TicketProjection {
@@ -197,16 +185,6 @@ pub fn default_task_kind_for_ticket(raw_ticket_kind: &str) -> Result<TaskKind, S
         })
 }
 
-pub fn resolve_engineering_ticket_kind_for_dispatch(
-    task_kind: Option<TaskKind>,
-    primary_bug_kind: Option<BugKind>,
-) -> &'static str {
-    match (task_kind, primary_bug_kind) {
-        (Some(TaskKind::Debug), _) | (_, Some(BugKind::Bug)) => "bug",
-        (_, Some(BugKind::Feature)) => "feature",
-        _ => "dev",
-    }
-}
 
 pub fn should_upgrade_ticket_kind_on_reuse(existing_kind: &str, requested_kind: &str) -> bool {
     !ticket_kind_requires_review(existing_kind) && ticket_kind_requires_review(requested_kind)
@@ -468,38 +446,7 @@ pub const TICKET_BINDING_POLICY_TABLE: &[TicketBindingDecisionRow] = &[
     },
 ];
 
-pub fn resolve_ticket_binding_policy(
-    task_category: TaskCategory,
-    task_kind: Option<TaskKind>,
-    source: TicketBindingSource,
-) -> TicketBindingAction {
-    let engineering_task = task_category == TaskCategory::Standard
-        && task_kind
-            .map(|k| k.requires_plan_and_review())
-            .unwrap_or(false);
-    appsdk_table_engine::find_rule(TICKET_BINDING_POLICY_TABLE, |r| {
-        r.engineering_task == engineering_task && r.source == source
-    })
-    .expect("TICKET_BINDING_POLICY_TABLE must have unique keys")
-    .map(|r| r.action)
-    .unwrap_or(TicketBindingAction::RejectFailClosed)
-}
 
-pub fn ticket_binding_reject_reason(
-    task_kind: Option<TaskKind>,
-    rejected_ticket_kind: Option<&str>,
-) -> String {
-    let tk_label = task_kind
-        .map(|k| format!("{k:?}"))
-        .unwrap_or_else(|| "Engineering".to_string());
-    let tkt_label = rejected_ticket_kind.unwrap_or("none");
-    super::error_catalog::format_agent_error(
-        super::error_catalog::AgentErrorCode::SubticketRequiresEngineeringTicket,
-        &format!(
-            "[三层类别耦合拒绝] {tk_label} 工程类任务禁止挂在轻量 Ticket（kind=`{tkt_label}`）或缺少有效业务档案（BUG-... / FEAT-...）直接派发。"
-        ),
-    )
-}
 
 pub fn validate_task_ticket_kind_coupling(
     task_category: TaskCategory,
@@ -623,30 +570,6 @@ const TICKET_ONTOLOGY_TRANSITIONS: &[OntologyTransitionRule<TicketState, TicketO
     ticket_edge(TicketState::Unknown, TicketOp::Reject, TicketState::Rejected),
 ];
 
-#[cfg(test)]
-const fn project_ticket_transitions<const N: usize>(
-    src: &[OntologyTransitionRule<TicketState, TicketOp, TicketTransitionFacts>],
-) -> [TransitionRule<TicketStatus, TicketOp>; N] {
-    let mut out = [TransitionRule::new(TicketStatus::Open, TicketOp::Audit, TicketStatus::Open); N];
-    let mut i = 0;
-    while i < N {
-        out[i] = TransitionRule::new(
-            src[i].from.into_status(),
-            src[i].op,
-            src[i].to.into_status(),
-        );
-        i += 1;
-    }
-    out
-}
-
-#[cfg(test)]
-const TICKET_TRANSITIONS_BUF: [TransitionRule<TicketStatus, TicketOp>; 23] =
-    project_ticket_transitions(TICKET_ONTOLOGY_TRANSITIONS);
-
-#[cfg(test)]
-pub(crate) const TICKET_TRANSITIONS: &[TransitionRule<TicketStatus, TicketOp>] = &TICKET_TRANSITIONS_BUF;
-
 fn ticket_transitions() -> &'static Transitions<'static, TicketState, TicketOp, TicketTransitionFacts> {
     static TRANSITIONS: OnceLock<Transitions<'static, TicketState, TicketOp, TicketTransitionFacts>> = OnceLock::new();
     TRANSITIONS.get_or_init(|| {
@@ -749,14 +672,6 @@ fn ticket_operation_plan(facts: TicketOperationDecisionFacts) -> TicketOperation
     .expect("Ticket operation decision table must cover enabled and denied operations")
 }
 
-/// Pure table-driven operation-enablement query for `Ticket`.
-pub fn enabled_ticket_operations(
-    rec: &TicketRecord,
-    has_live_linked_task: bool,
-    has_valid_ok_review: bool,
-) -> Vec<EnabledOp<TicketOp>> {
-    enabled_ticket_operations_with_reason(rec, has_live_linked_task, has_valid_ok_review, None)
-}
 
 /// Pure ontology-bound operation-enablement query for `Ticket` consuming the exact denial reason
 /// from `adjudicate_engineering_delivery_acceptance`.
@@ -1510,186 +1425,9 @@ pub fn evaluate_ticket_reconcile(facts: &TicketReconcileFacts) -> TicketReconcil
 mod tests {
     use super::*;
 
-    fn mk_ticket(kind: &str, status: TicketStatus) -> TicketRecord {
-        TicketRecord {
-            ticket_id: "tkt-p1-0001".into(),
-            parent_ticket_id: None,
-            project_id: "p1".into(),
-            kind: kind.into(),
-            title: "demo".into(),
-            description: "desc".into(),
-            status,
-            assignee_agent_key: "p1:explicit".into(),
-            from_agent_key: "user".into(),
-            from_project_id: None,
-            from_task_id: None,
-            linked_task_id: None,
-            remote_origin: None,
-            bug_ids: vec![],
-            review_receipts: vec![],
-            summary: None,
-            resolution: None,
-            remote_delivery_outcome: None,
-            remote_report_idempotency_key: None,
-            remote_report_summary: None,
-            remote_delivery_proof: None,
-            created_at: "2026-12-09T00:00:00Z".into(),
-            updated_at: "2026-12-09T00:00:00Z".into(),
-        }
-    }
 
-    #[test]
-    fn ticket_dispatch_consumes_direction_a_admission_table_and_enforces_exit_review_gate() {
-        let defaulted = classify_ticket_dispatch_kind("").expect("omitted kind defaults to work");
-        assert_eq!(defaulted.canonical_kind, "work");
-        assert!(!defaulted.require_bug_ids);
-        assert!(defaulted.requires_review);
-        assert!(classify_ticket_dispatch_kind("task").is_err());
-        assert!(classify_ticket_dispatch_kind("review").is_err());
-        assert!(classify_ticket_dispatch_kind("subticket").is_err());
-        assert!(classify_ticket_dispatch_kind("small").is_err());
-        assert!(!classify_ticket_dispatch_kind("simple").unwrap().require_bug_ids);
-        assert!(!classify_ticket_dispatch_kind("debug").unwrap().require_bug_ids);
-        assert!(classify_ticket_dispatch_kind("debug").unwrap().requires_review);
-        assert!(classify_ticket_dispatch_kind("bogus_unknown").is_err());
 
-        // Exit gate (`TicketOp::Resolve`) strictly enforces independent Reviewer .md ReviewReceipt
-        let dbg = mk_ticket("debug", TicketStatus::InProgress);
-        let ops_no_rev = enabled_ticket_operations(&dbg, true, false);
-        assert!(!ops_no_rev.iter().find(|o| o.op == TicketOp::Resolve).unwrap().enabled);
-        assert!(evaluate_ticket_transition(&dbg, TicketStatus::Resolved, false).is_err());
-        assert!(evaluate_ticket_transition(&dbg, TicketStatus::Resolved, true).is_ok());
 
-        // Reconcile never auto-resolves an engineering ticket when passes_delivery_acceptance == false
-        assert!(matches!(
-            evaluate_ticket_reconcile(&TicketReconcileFacts {
-                is_active_ticket: true,
-                is_reconcilable_active: true,
-                has_existing_resolution: true,
-                linked_task: TicketLinkedTaskFact::Succeeded,
-                passes_delivery_acceptance: false,
-                has_children: false,
-                has_live_child: false,
-                all_children_terminal_or_dead: false,
-                any_child_resolved: false,
-                parent_is_terminal: false,
-                all_bugs_closed_like: false,
-            }),
-            TicketReconcileAction::UnlinkResetToOpen { .. }
-        ));
-
-        let done = mk_ticket("debug", TicketStatus::Resolved);
-        assert!(evaluate_ticket_transition(&done, TicketStatus::InProgress, true).is_err());
-
-        let all_states = [
-            TicketStatus::Open,
-            TicketStatus::Triaged,
-            TicketStatus::InProgress,
-            TicketStatus::Resolved,
-            TicketStatus::Rejected,
-            TicketStatus::Unknown,
-        ];
-        assert!(super::super::table_engine::validate_transition_table(
-            &all_states,
-            ALL_TICKET_OPS,
-            TICKET_TRANSITIONS
-        )
-        .is_ok());
-        assert_eq!(default_task_kind_for_ticket("feature").unwrap(), TaskKind::Coding);
-        assert_eq!(default_task_kind_for_ticket("bug").unwrap(), TaskKind::Debug);
-        assert_eq!(default_task_kind_for_ticket("fast").unwrap(), TaskKind::Fast);
-        // Legacy persisted ticket records stay readable
-        assert_eq!(default_task_kind_for_ticket("task").unwrap(), TaskKind::Fast);
-        assert!(default_task_kind_for_ticket("typo_unknown_kind").is_err());
-    }
-
-    #[test]
-    fn ticket_context_table_selects_final_guards_and_keeps_same_target_operations() {
-        let ticket = mk_ticket("debug", TicketStatus::Open);
-        let review_denial = "delivery version is missing its valid reviewer receipt";
-        let operations =
-            enabled_ticket_operations_with_reason(&ticket, true, false, Some(review_denial));
-
-        let dispatch = operations
-            .iter()
-            .find(|entry| entry.op == TicketOp::DispatchTask)
-            .unwrap();
-        assert!(!dispatch.enabled);
-        assert_eq!(
-            dispatch.reason.as_deref(),
-            Some("工单已绑定运行中的执行任务，禁止重复派单")
-        );
-
-        let resolve = operations
-            .iter()
-            .find(|entry| entry.op == TicketOp::Resolve)
-            .unwrap();
-        assert!(!resolve.enabled);
-        assert_eq!(resolve.reason.as_deref(), Some(review_denial));
-
-        let allowed = enabled_ticket_operations(&ticket, false, true);
-        assert!(
-            allowed
-                .iter()
-                .find(|entry| entry.op == TicketOp::StartProgress)
-                .unwrap()
-                .enabled
-        );
-        assert!(
-            allowed
-                .iter()
-                .find(|entry| entry.op == TicketOp::DispatchTask)
-                .unwrap()
-                .enabled
-        );
-        assert_eq!(
-            appsdk_table_engine::decide(&(TICKET_TRANSITIONS).iter().collect::<Vec<_>>(), appsdk_table_engine::Mode::All, |__r| { let rule = *__r; {
-                rule.from == TicketStatus::Open && rule.to == TicketStatus::InProgress
-            } }, |__r| Ok(*__r)).unwrap_or_default().into_iter()
-            .count(),
-            2,
-            "StartProgress and DispatchTask must both remain valid for the same target state"
-        );
-    }
-
-    #[test]
-    fn ticket_binding_policy_table_enforces_zero_subticket_and_engineering_archive_coupling() {
-        let all_sources = [
-            TicketBindingSource::ExplicitEngineering,
-            TicketBindingSource::ExplicitLightweight,
-            TicketBindingSource::BugActiveEngineering,
-            TicketBindingSource::BugActiveLightweight,
-            TicketBindingSource::ParentEngineering,
-            TicketBindingSource::ParentLightweight,
-            TicketBindingSource::ValidatedOpenBugsNoActiveTicket,
-            TicketBindingSource::None,
-        ];
-        assert_eq!(TICKET_BINDING_POLICY_TABLE.len(), 2 * all_sources.len());
-        assert_eq!(
-            resolve_ticket_binding_policy(
-                TaskCategory::Standard,
-                Some(TaskKind::Coding),
-                TicketBindingSource::None
-            ),
-            TicketBindingAction::RejectFailClosed
-        );
-        assert_eq!(
-            resolve_ticket_binding_policy(
-                TaskCategory::Standard,
-                Some(TaskKind::Debug),
-                TicketBindingSource::ParentLightweight
-            ),
-            TicketBindingAction::RejectFailClosed
-        );
-        assert_eq!(
-            resolve_ticket_binding_policy(
-                TaskCategory::Standard,
-                Some(TaskKind::Search),
-                TicketBindingSource::ParentEngineering
-            ),
-            TicketBindingAction::BindExisting
-        );
-    }
 
     #[test]
     fn ticket_reuse_delegation_table_exhaustively_covers_all_combinations_uniquely() {

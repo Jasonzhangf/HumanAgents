@@ -314,31 +314,6 @@ pub fn compose_explicit_persona_and_user_prompt_pure(
     build_persona_and_user_reference_message(soul.as_deref(), user.as_deref())
 }
 
-/// Pure Layer-1 + curated memory context prompt composer.
-pub fn compose_memory_context_prompt_pure(
-    policy: &MemoryApprovalPolicyTable,
-    global_rendered: Option<String>,
-    project_rendered: Option<String>,
-    active_memories: &[MemoryEntry],
-) -> String {
-    let mut sections = Vec::<String>::new();
-    if let Some(g) = global_rendered {
-        sections.push(g);
-    }
-    if let Some(p) = project_rendered {
-        sections.push(p);
-    }
-    if !active_memories.is_empty() {
-        let mut lines = vec!["# Memory Context (Layer 1 Stream + Curated Memories)".to_string()];
-        for m in active_memories.iter().rev().take(policy.context_stream_take) {
-            let tag = if m.approved { "[已审批]" } else { "[未审批]" };
-            let scope_label = lookup_memory_scope_spec(m.scope.clone()).context_label;
-            lines.push(format!("- {tag}[{scope_label}] {}: {}", m.title, m.content));
-        }
-        sections.push(lines.join("\n"));
-    }
-    sections.join("\n\n")
-}
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct RevisePendingMemoryPlan {

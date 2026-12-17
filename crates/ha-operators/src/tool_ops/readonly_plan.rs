@@ -927,14 +927,6 @@ pub fn plan_readonly_exec(raw: &str, workspace_root: &Path) -> Option<ReadonlyEx
     })
 }
 
-/// Classification entry for callers that only need the verdict. The workspace base only selects
-/// which directory a git filter-driver enumeration reads; it never changes the verdict for a
-/// command without `cd`. It is therefore taken from the process working directory, so a `cd`-led
-/// command is classified against a real repository instead of against `/`.
-pub fn is_readonly_safe_shell_command(raw: &str) -> bool {
-    let base = std::env::current_dir().unwrap_or_else(|_| PathBuf::from("/"));
-    plan_readonly_exec(raw, &base).is_some()
-}
 
 /// Documented refusal wording shared across `S5ToolSandboxPlan` and ReadOnly execution.
 pub const READONLY_REFUSAL: &str = "sandbox: read-only mode forbids exec_command";

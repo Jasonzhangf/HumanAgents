@@ -20,9 +20,9 @@ pub use fs_sandbox::{
 };
 use ha_types::{FileChangeRecord, SandboxConfig, ToolCall, ToolResult};
 use pipeline_runtime::ontology::CompositeChip;
-pub use readonly_plan::{is_readonly_safe_shell_command, plan_readonly_exec, ReadonlyExecPlan};
+pub use readonly_plan::{plan_readonly_exec, ReadonlyExecPlan};
 pub use registry::{
-    core_tool_definitions, core_tool_definitions_for_role, core_tool_definitions_slice, is_permission_block_error,
+    core_tool_definitions_for_role, core_tool_definitions_slice, is_permission_block_error,
     is_pure_readonly_tool,
 };
 pub use safety_guard::{

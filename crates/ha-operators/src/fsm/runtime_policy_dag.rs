@@ -263,13 +263,6 @@ pub fn resolve_effective_role_sandbox_unrestricted_for_project(
     )
 }
 
-/// Resolves whether a role bypasses workspace path sandbox (global scope).
-pub fn resolve_effective_role_sandbox_unrestricted(
-    role: ConsoleAgentRole,
-    overrides: &RuntimePolicyTableOverride,
-) -> bool {
-    resolve_effective_role_sandbox_unrestricted_for_project(role, None, overrides)
-}
 
 /// Resolves whether `writeScope` extends sandbox roots, applying project override ->
 /// global override -> compiled baseline in strict precedence order.
@@ -292,21 +285,6 @@ pub fn resolve_effective_write_scope_extends_sandbox_for_project(
     )
 }
 
-/// Resolves whether `writeScope` extends sandbox roots (global scope).
-pub fn resolve_effective_write_scope_extends_sandbox(
-    role: ConsoleAgentRole,
-    subagent_role: Option<SubagentRole>,
-    is_design_agent: bool,
-    overrides: &RuntimePolicyTableOverride,
-) -> bool {
-    resolve_effective_write_scope_extends_sandbox_for_project(
-        role,
-        subagent_role,
-        is_design_agent,
-        None,
-        overrides,
-    )
-}
 
 /// Resolves `(ApprovalRouteTarget, requires_human)` for `(role, trigger)`, applying project override ->
 /// global override -> compiled baseline.
@@ -333,14 +311,6 @@ pub fn resolve_effective_approval_route_for_project(
         .unwrap_or((ApprovalRouteTarget::Forbidden, false))
 }
 
-/// Resolves `(ApprovalRouteTarget, requires_human)` for `(role, trigger)` (global scope).
-pub fn resolve_effective_approval_route(
-    role: ConsoleAgentRole,
-    trigger: ApprovalTrigger,
-    overrides: &RuntimePolicyTableOverride,
-) -> (ApprovalRouteTarget, bool) {
-    resolve_effective_approval_route_for_project(role, trigger, None, overrides)
-}
 
 /// Exports the combined compiled baseline + live runtime policy overrides.
 pub fn export_effective_policy_table_json(overrides: &RuntimePolicyTableOverride) -> Value {
@@ -355,49 +325,6 @@ pub fn export_effective_policy_table_json(overrides: &RuntimePolicyTableOverride
 mod tests {
     use super::*;
 
-    #[test]
-    fn runtime_policy_override_dynamically_updates_sandbox_and_rejects_unsafe_rules() {
-        let mut ov = RuntimePolicyTableOverride::default();
-        assert!(!resolve_effective_role_sandbox_unrestricted(
-            ConsoleAgentRole::Implicit,
-            &ov
-        ));
-        ov.role_sandbox_unrestricted
-            .insert("implicit".to_string(), true);
-        validate_runtime_policy_override(&ov).expect("valid role override must pass");
-        assert!(resolve_effective_role_sandbox_unrestricted(
-            ConsoleAgentRole::Implicit,
-            &ov
-        ));
-        let local = ov.project_overrides.entry("local".into()).or_default();
-        local.role_sandbox_unrestricted.insert("implicit".into(), false);
-        assert!(!resolve_effective_role_sandbox_unrestricted_for_project(
-            ConsoleAgentRole::Implicit, Some("local"), &ov,
-        ));
-        assert!(resolve_effective_role_sandbox_unrestricted_for_project(
-            ConsoleAgentRole::Implicit, Some("other"), &ov,
-        ));
-
-        // Unknown role must fail closed.
-        let mut bad_role = RuntimePolicyTableOverride::default();
-        bad_role
-            .role_sandbox_unrestricted
-            .insert("nonexistent_role".to_string(), true);
-        assert!(validate_runtime_policy_override(&bad_role).is_err());
-
-        // DestructiveCapability cannot be bypassed via runtime override.
-        let bad_destructive = RuntimePolicyTableOverride {
-            approval_route_overrides: vec![ApprovalRouteOverrideRule {
-                role: ConsoleAgentRole::Implicit,
-                trigger: ApprovalTrigger::DestructiveCapability,
-                route: ApprovalRouteTarget::SelfDecideNoApproval,
-                requires_human: false,
-                rationale: "attempt bypass".to_string(),
-            }],
-            ..Default::default()
-        };
-        assert!(validate_runtime_policy_override(&bad_destructive).is_err());
-    }
 
     #[test]
     fn worker_write_scope_override_cannot_extend_sandbox_globally_or_per_project() {

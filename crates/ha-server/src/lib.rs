@@ -113,7 +113,6 @@ pub static HTTP_PROTOCOL_ROUTE_TABLE: &[HttpRouteRow] = &[
     http_route("/api/providers/health", "auth_middleware_readonly", || get(routes::api::get_providers_health)),
     http_route("/api/stats/usage", "auth_middleware_readonly", || get(routes::api::get_usage_stats)),
     http_route("/api/system/metrics", "auth_middleware_readonly", || get(routes::api::get_system_metrics)),
-    http_route("/api/system/approval-matrix", "auth_middleware_readonly", || get(routes::api::get_system_approval_matrix)),
     http_route("/api/system/ui-schema", "auth_middleware_readonly", || get(routes::api::get_system_ui_schema)),
     http_route("/api/projects/{project_id}/swarm-board", "auth_middleware_readonly", || get(routes::api::get_project_swarm_board)),
     http_route("/api/safety-guard", "human_only_law", || get(routes::api::get_safety_guard).put(routes::api::put_safety_guard)),
@@ -214,6 +213,7 @@ mod tests {
             );
         }
         for ablated in [
+            "/api/system/approval-matrix",
             "/api/bugs/{id}/reopen",
             "/api/bugs/{id}/update",
             "/api/tasks/{id}/close",

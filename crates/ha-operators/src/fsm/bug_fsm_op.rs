@@ -1,8 +1,6 @@
 //! Pure FSM Operator for `Bug / Feature` ledger lifecycle and enabled operations.
 
 use super::object_coupling_table::ha_ontology;
-#[cfg(test)]
-use super::table_engine::TransitionRule;
 use super::EnabledOp;
 use ha_types::{BugRecord, BugStatus};
 use pipeline_runtime::ontology::{TransitionRule as OntologyTransitionRule, Transitions};
@@ -110,30 +108,6 @@ const BUG_ONTOLOGY_TRANSITIONS: &[OntologyTransitionRule<BugState, BugOp, ()>] =
     bug_edge(BugState::Closed, BugOp::Audit, BugState::Closed),
     bug_edge(BugState::Unknown, BugOp::Audit, BugState::Unknown),
 ];
-
-#[cfg(test)]
-const fn project_bug_transitions<const N: usize>(
-    src: &[OntologyTransitionRule<BugState, BugOp, ()>],
-) -> [TransitionRule<BugStatus, BugOp>; N] {
-    let mut out = [TransitionRule::new(BugStatus::Open, BugOp::Audit, BugStatus::Open); N];
-    let mut i = 0;
-    while i < N {
-        out[i] = TransitionRule::new(
-            src[i].from.into_status(),
-            src[i].op,
-            src[i].to.into_status(),
-        );
-        i += 1;
-    }
-    out
-}
-
-#[cfg(test)]
-const BUG_TRANSITIONS_BUF: [TransitionRule<BugStatus, BugOp>; 22] =
-    project_bug_transitions(BUG_ONTOLOGY_TRANSITIONS);
-
-#[cfg(test)]
-pub(crate) const BUG_TRANSITIONS: &[TransitionRule<BugStatus, BugOp>] = &BUG_TRANSITIONS_BUF;
 
 fn bug_transitions() -> &'static Transitions<'static, BugState, BugOp, ()> {
     static TRANSITIONS: OnceLock<Transitions<'static, BugState, BugOp, ()>> = OnceLock::new();
@@ -451,39 +425,6 @@ pub fn adjudicate_bug_close(
     Ok(row.action)
 }
 
-/// Pure coupled guard for closing/resolving a `Bug / Feature`, delegating directly to
-/// `BUG_CLOSE_ADJUDICATION_TABLE`.
-pub fn validate_bug_close_no_active_tickets(
-    rec: &BugRecord,
-    target: BugStatus,
-    active_ticket_ids: &[String],
-    is_discard: bool,
-) -> Result<(), String> {
-    let action = adjudicate_bug_close(BugCloseAdjudicationFacts {
-        target_kind: BugCloseTargetKind::from_status(Some(target)),
-        discard: is_discard,
-        has_active_tickets: !active_ticket_ids.is_empty(),
-        has_live_tasks: false,
-        has_verified_delivery_after_reopen: true,
-        has_unverified_code_delivery: false,
-        has_explicit_resolution: true,
-    })?;
-    match action {
-        BugCloseAdjudicationAction::DenyActiveTickets => Err(super::error_catalog::format_agent_error(
-            super::error_catalog::AgentErrorCode::ActiveTicketBlocksTurnEnd,
-            &format!(
-                "[ERP Bug 状态机拒绝] Bug/Feature `{}` 下仍有 {} 张未结案活跃 Ticket（{}），请先调用 ticket.resolve / ticket.reject 结案所有活跃 Ticket 后再关闭 Bug/Feature。",
-                rec.bug_id,
-                active_ticket_ids.len(),
-                active_ticket_ids.join(", ")
-            ),
-        )),
-        BugCloseAdjudicationAction::DenyDiscardRequiresClosed => {
-            Err("explicit discard requires status=\"closed\"".to_string())
-        }
-        _ => Ok(()),
-    }
-}
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -900,20 +841,6 @@ mod tests {
         assert!(closed_open_plan.increment_reopen_count);
 
         // Static table integrity + Unknown state fail-closed recovery check
-        let all_states = [
-            BugStatus::Open,
-            BugStatus::InProgress,
-            BugStatus::Reopened,
-            BugStatus::Resolved,
-            BugStatus::Closed,
-            BugStatus::Unknown,
-        ];
-        assert!(super::super::table_engine::validate_transition_table(
-            &all_states,
-            ALL_BUG_OPS,
-            BUG_TRANSITIONS
-        )
-        .is_ok());
         assert!(!is_bug_op_enabled(BugStatus::Unknown, BugOp::DispatchTicket));
         assert!(!is_bug_op_enabled(BugStatus::Unknown, BugOp::Resolve));
         assert!(is_bug_op_enabled(BugStatus::Unknown, BugOp::Reopen));

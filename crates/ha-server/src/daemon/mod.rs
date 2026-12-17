@@ -21,7 +21,7 @@ pub use ota_upgrade::{
 pub use service_install::{
     activate_daemon_permission, complete_daemon_permissions_setup,
     detect_platform_update_policy, ensure_macos_app_bundle, is_openwrt_host,
-    macos_app_binary_path, macos_app_bundle_path, macos_plist_path, probe_daemon_permissions,
+    macos_app_bundle_path, macos_plist_path, probe_daemon_permissions,
     probe_tcc_in_current_process, read_permissions_setup, reconcile_auto_permissions,
     render_linux_systemd_unit, render_macos_info_plist, render_macos_plist,
     trigger_daemon_self_restart, write_permissions_setup, PermissionCheckItem,

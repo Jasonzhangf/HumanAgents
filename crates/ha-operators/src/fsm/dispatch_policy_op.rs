@@ -399,16 +399,6 @@ pub struct TaskKindDispatchRow {
     pub kind_label: &'static str,
 }
 
-/// Pure projection from `SWARM_DISPATCH_ADMISSION_TABLE` enforcing Contract 3.
-pub fn lookup_task_kind_dispatch(task_kind: TaskKind) -> TaskKindDispatchRow {
-    let row = lookup_admission_by_task_kind(task_kind);
-    TaskKindDispatchRow {
-        task_kind,
-        require_bug_ids: row.archive_requirement.requires_archive(),
-        expected_bug_kind: row.archive_requirement.expected_single_bug_kind(),
-        kind_label: row.wire_name,
-    }
-}
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum DispatchScopeKind {

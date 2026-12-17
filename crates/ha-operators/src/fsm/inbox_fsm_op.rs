@@ -1,10 +1,9 @@
 //! Pure Ontology-Bound FSM Operator for Agent Priority Inbox items (`InboxItemStatus`).
 
 use super::table_engine::{
-    declare_ontology_transitions, ontology_enabled_operations, ontology_evaluate_transition,
+    declare_ontology_transitions, ontology_evaluate_transition,
     ontology_is_op_enabled, TransitionRule,
 };
-use super::EnabledOp;
 use ha_types::InboxItemStatus;
 use serde::{Deserialize, Serialize};
 
@@ -17,12 +16,6 @@ pub enum InboxOp {
     Dismiss,
 }
 
-pub(crate) const ALL_INBOX_OPS: &[InboxOp] = &[
-    InboxOp::Claim,
-    InboxOp::Release,
-    InboxOp::Complete,
-    InboxOp::Dismiss,
-];
 
 pub(crate) const INBOX_TRANSITIONS: &[TransitionRule<InboxItemStatus, InboxOp>] = &[
     TransitionRule::new(InboxItemStatus::Queued, InboxOp::Claim, InboxItemStatus::Claimed),
@@ -45,15 +38,6 @@ fn inbox_deny_reason(_status: InboxItemStatus, op: InboxOp) -> &'static str {
     }
 }
 
-pub fn enabled_inbox_operations(status: InboxItemStatus) -> Vec<EnabledOp<InboxOp>> {
-    ontology_enabled_operations(
-        inbox_transitions(),
-        status,
-        ALL_INBOX_OPS,
-        &(),
-        inbox_deny_reason,
-    )
-}
 
 pub fn evaluate_inbox_transition(
     status: InboxItemStatus,

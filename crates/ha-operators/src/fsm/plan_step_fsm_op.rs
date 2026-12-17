@@ -1,10 +1,9 @@
 //! Pure Ontology-Bound FSM Operator for Task Checklist `PlanStep` lifecycle (`Pending | InProgress | Edited | Done | Skipped | Removed`).
 
 use super::table_engine::{
-    declare_ontology_transitions, ontology_enabled_operations, ontology_evaluate_transition,
+    declare_ontology_transitions, ontology_evaluate_transition,
     TransitionRule,
 };
-use super::EnabledOp;
 use ha_types::PlanStepStatus;
 use serde::{Deserialize, Serialize};
 
@@ -18,13 +17,6 @@ pub enum PlanStepOp {
     Remove,
 }
 
-pub(crate) const ALL_PLAN_STEP_OPS: &[PlanStepOp] = &[
-    PlanStepOp::Start,
-    PlanStepOp::Edit,
-    PlanStepOp::Complete,
-    PlanStepOp::Skip,
-    PlanStepOp::Remove,
-];
 
 // @table:transitions object=PlanStep module=plan-step initial=Pending,Failed terminal=Done,Skipped,Removed
 pub(crate) const PLAN_STEP_TRANSITIONS: &[TransitionRule<PlanStepStatus, PlanStepOp>] = &[
@@ -58,16 +50,6 @@ fn plan_step_deny_reason(_status: PlanStepStatus, op: PlanStepOp) -> &'static st
     }
 }
 
-/// Pure ontology-bound operation-enablement query for `PlanStepStatus`.
-pub fn enabled_plan_step_operations(status: &PlanStepStatus) -> Vec<EnabledOp<PlanStepOp>> {
-    ontology_enabled_operations(
-        plan_step_transitions(),
-        *status,
-        ALL_PLAN_STEP_OPS,
-        &(),
-        plan_step_deny_reason,
-    )
-}
 
 /// Pure ontology-bound deterministic transition evaluator for `PlanStepStatus`.
 pub fn evaluate_plan_step_transition(

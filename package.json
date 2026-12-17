@@ -6,7 +6,6 @@
   "type": "module",
   "packageManager": "pnpm@10.31.0",
   "scripts": {
-    "dagpipe:validate": "node scripts/dagpipe-validate-graphs.mjs",
     "build:rust": "cargo build --release --bin humanagent-rs",
     "test:rust": "cargo test --workspace",
     "test:gates": "node --test tests/release/*.test.mjs",

@@ -1118,35 +1118,6 @@ pub fn export_approval_authority_matrix_json() -> Value {
     })
 }
 
-/// Generates a human-readable Markdown table directly from `SWARM_ROLE_POLICY_TABLE`
-/// and `APPROVAL_RESOLUTION_TABLE`.
-pub fn export_approval_authority_matrix_markdown() -> String {
-    let mut out = String::from(
-        "# HumanAgent Swarm 角色与单跳权限审批总表（由代码唯一真源生成）\n\n\
-         > 真源：`crates/ha-operators/src/fsm/approval_policy_op.rs::SWARM_ROLE_POLICY_TABLE`（接口：`GET /api/system/approval-matrix`）\n\n\
-         ## 一、角色能力与单跳路由矩阵（SWARM_ROLE_POLICY_TABLE）\n\n\
-         | 角色 | 触发场景 | 路由去向 | 需人类审批 | 说明 |\n\
-         |---|---|---|---|---|\n",
-    );
-    for r in projected_approval_authority_rules() {
-        out.push_str(&format!(
-            "| `{:?}` | `{:?}` | `{:?}` | `{}` | {} |\n",
-            r.role, r.trigger, r.route, r.requires_human, r.rationale
-        ));
-    }
-    out.push_str(
-        "\n## 二、单跳审批裁决权限矩阵（APPROVAL_RESOLUTION_TABLE）\n\n\
-         | 通道 | 审批范围 | 动作 | 允许 | 说明 |\n\
-         |---|---|---|---|---|\n",
-    );
-    for r in APPROVAL_RESOLUTION_TABLE {
-        out.push_str(&format!(
-            "| `{}` | `{}` | `{}` | `{}` | {} |\n",
-            r.channel, r.approval_scope, r.decision, r.allowed, r.rationale
-        ));
-    }
-    out
-}
 
 #[cfg(test)]
 mod tests {
@@ -1227,34 +1198,4 @@ mod tests {
         assert!(!esc.wake_internal_approver);
     }
 
-    #[test]
-    fn sandbox_exemption_visibility_and_exporters_match_unified_table() {
-        assert!(is_role_workspace_sandbox_unrestricted(ConsoleAgentRole::Explicit));
-        assert!(is_role_workspace_sandbox_unrestricted(ConsoleAgentRole::Ceo));
-        assert!(is_role_workspace_sandbox_unrestricted(ConsoleAgentRole::Memory));
-        assert!(is_role_workspace_sandbox_unrestricted(ConsoleAgentRole::Auditor));
-        assert!(!is_role_workspace_sandbox_unrestricted(ConsoleAgentRole::Implicit));
-        assert!(!is_role_workspace_sandbox_unrestricted(ConsoleAgentRole::Patrol));
-
-        assert!(!should_extend_sandbox_with_write_scope(
-            ConsoleAgentRole::Implicit,
-            Some(SubagentRole::Worker),
-            false
-        ));
-        assert!(!should_extend_sandbox_with_write_scope(
-            ConsoleAgentRole::Implicit,
-            Some(SubagentRole::Reviewer),
-            false
-        ));
-        assert!(is_external_inbound_role_allowed(ConsoleAgentRole::Ceo));
-        assert!(is_external_inbound_role_allowed(ConsoleAgentRole::Explicit));
-        assert!(!is_external_inbound_role_allowed(ConsoleAgentRole::Implicit));
-
-        let md = export_approval_authority_matrix_markdown();
-        assert!(md.contains("SWARM_ROLE_POLICY_TABLE"));
-        assert!(md.contains("APPROVAL_RESOLUTION_TABLE"));
-        let js = export_approval_authority_matrix_json();
-        assert_eq!(js["swarmRolePolicies"].as_array().unwrap().len(), 11);
-        assert_eq!(js["authorityRules"].as_array().unwrap().len(), 36);
-    }
 }

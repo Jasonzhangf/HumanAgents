@@ -22,18 +22,6 @@ pub async fn health(State(st): State<AppState>) -> Json<Value> {
     }))
 }
 
-/// Live code-generated single-source-of-truth approval, sandbox, and review authority matrix
-/// (enriched with any active runtime policy table overrides).
-pub async fn get_system_approval_matrix(State(st): State<AppState>) -> Json<Value> {
-    let mut base = ha_operators::fsm::export_approval_authority_matrix_json();
-    if let Some(obj) = base.as_object_mut() {
-        obj.insert(
-            "runtimeOverrides".into(),
-            json!(st.runtime.get_runtime_policy_overrides()),
-        );
-    }
-    Json(base)
-}
 
 pub async fn get_usage_stats(
     State(st): State<AppState>,

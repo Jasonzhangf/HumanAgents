@@ -505,11 +505,6 @@ pub const QQ_QR_SESSION_TERMINAL_TABLE: &[QqQrSessionPollRule] = &[
     },
 ];
 
-pub fn evaluate_qq_qr_session_status(status: &str) -> Option<(bool, bool)> {
-    appsdk_table_engine::find_rule(QQ_QR_SESSION_TERMINAL_TABLE, |r| r.status == status)
-        .expect("QQ_QR_SESSION_TERMINAL_TABLE must have unique statuses")
-        .map(|r| (r.is_ready_to_return, r.is_ok))
-}
 
 // ---------------------------------------------------------------------------
 // 10. Outbound Delivery Routing Decision Table (`QQ_OUTBOUND_DELIVERY_DECISION_TABLE`)

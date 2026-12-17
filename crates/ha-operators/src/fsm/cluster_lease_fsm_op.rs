@@ -1,10 +1,9 @@
 //! Pure FSM Operator for Multi-Machine Cluster CEO Lease & Role Transitions (`ActiveCeo <-> LocalPresident`).
 
 use super::table_engine::{
-    declare_ontology_transitions, ontology_enabled_operations, ontology_evaluate_transition,
+    declare_ontology_transitions, ontology_evaluate_transition,
     TransitionRule,
 };
-use super::EnabledOp;
 use crate::cluster_op::CrossMachineTicketStatus;
 use serde::{Deserialize, Serialize};
 
@@ -16,11 +15,6 @@ pub enum CrossMachineTicketOp {
     Block,
 }
 
-const ALL_CROSS_MACHINE_TICKET_OPS: &[CrossMachineTicketOp] = &[
-    CrossMachineTicketOp::Accept,
-    CrossMachineTicketOp::Complete,
-    CrossMachineTicketOp::Block,
-];
 // @table:transitions object=CrossMachineTicket module=cluster-lease initial=Dispatched terminal=Completed
 const CROSS_MACHINE_TICKET_TRANSITIONS: &[TransitionRule<CrossMachineTicketStatus, CrossMachineTicketOp>] = &[
     TransitionRule::new(CrossMachineTicketStatus::Dispatched, CrossMachineTicketOp::Accept, CrossMachineTicketStatus::Accepted),
@@ -46,18 +40,6 @@ fn cross_machine_ticket_deny_reason(_status: CrossMachineTicketStatus, op: Cross
     }
 }
 
-/// Pure table-driven operation-enablement query for `CrossMachineTicketStatus`.
-pub fn enabled_cross_machine_ticket_operations(
-    status: CrossMachineTicketStatus,
-) -> Vec<EnabledOp<CrossMachineTicketOp>> {
-    ontology_enabled_operations(
-        cross_machine_ticket_transitions(),
-        status,
-        ALL_CROSS_MACHINE_TICKET_OPS,
-        &(),
-        cross_machine_ticket_deny_reason,
-    )
-}
 
 /// Pure table-driven state-transition evaluator for `CrossMachineTicketStatus`.
 pub fn evaluate_cross_machine_ticket_transition(

@@ -21,9 +21,6 @@ pub fn core_tool_definitions_slice() -> &'static [ToolDefinition] {
         .as_slice()
 }
 
-pub fn core_tool_definitions() -> Vec<ToolDefinition> {
-    core_tool_definitions_slice().to_vec()
-}
 
 pub fn core_tool_definitions_for_role(role: ConsoleAgentRole) -> Vec<ToolDefinition> {
     crate::fsm::turn_tool_policy_op::resolve_role_tool_definitions(role, None)

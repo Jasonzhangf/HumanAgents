@@ -346,10 +346,6 @@ pub fn enabled_circuit_operations_with_rules(
         .collect()
 }
 
-/// Pure table-driven operation-enablement query for a Provider's `CircuitState`.
-pub fn enabled_circuit_operations(state: CircuitState) -> Vec<EnabledOp<CircuitOp>> {
-    enabled_circuit_operations_with_rules(CIRCUIT_TRANSITIONS, state)
-}
 
 /// Pure table-driven deterministic transition evaluator using explicit `rules` and `facts`.
 /// The matched row's `to` field IS the exact next state; no post-table secondary decision exists.
@@ -384,84 +380,12 @@ pub fn evaluate_circuit_transition_with_rules(
     }
 }
 
-/// Pure table-driven deterministic transition evaluator for `CircuitState`.
-pub fn evaluate_circuit_transition(
-    state: CircuitState,
-    op: CircuitOp,
-    consecutive_failures_after: u32,
-    failure_threshold_open: u32,
-    cooldown_expired: bool,
-) -> Result<CircuitState, String> {
-    let facts = CircuitTransitionFacts {
-        threshold_reached: consecutive_failures_after >= failure_threshold_open,
-        cooldown_expired,
-    };
-    evaluate_circuit_transition_with_rules(CIRCUIT_TRANSITIONS, state, op, facts)
-}
 
-/// Exhaustively validates `CircuitTransitionRule` registration and uniqueness across all
-/// `(state, op, threshold_reached, cooldown_expired)` combinations through `appsdk_table_engine`.
-pub fn validate_circuit_transition_table(
-    all_states: &[CircuitState],
-    all_ops: &[CircuitOp],
-    rules: &[CircuitTransitionRule],
-) -> Result<(), String> {
-    for (idx, rule) in rules.iter().enumerate() {
-        if !all_states.contains(&rule.from) {
-            return Err(format!("rule[{idx}]: unregistered from-state {:?}", rule.from));
-        }
-        if !all_states.contains(&rule.to) {
-            return Err(format!("rule[{idx}]: unregistered to-state {:?}", rule.to));
-        }
-        if !all_ops.contains(&rule.op) {
-            return Err(format!("rule[{idx}]: unregistered op {:?}", rule.op));
-        }
-    }
-    for &state in all_states {
-        for &op in all_ops {
-            check_circuit_op_enabled_with_rules(rules, state, op).map_err(str::to_owned)?;
-        }
-    }
-    Ok(())
-}
 
 #[cfg(test)]
 mod tests {
     use super::*;
 
-    #[test]
-    fn circuit_fsm_enforces_open_block_halfopen_probe_and_healthy_recovery() {
-        assert!(enabled_circuit_operations(CircuitState::Open)
-            .iter()
-            .any(|o| o.op == CircuitOp::RouteRequest && !o.enabled));
-        assert!(enabled_circuit_operations(CircuitState::HalfOpen)
-            .iter()
-            .any(|o| o.op == CircuitOp::RouteRequest && o.enabled));
-        assert_eq!(
-            evaluate_circuit_transition(CircuitState::Healthy, CircuitOp::RecordFailure, 1, 3, false).unwrap(),
-            CircuitState::Degraded
-        );
-        assert_eq!(
-            evaluate_circuit_transition(CircuitState::Degraded, CircuitOp::RecordFailure, 3, 3, false).unwrap(),
-            CircuitState::Open
-        );
-        assert_eq!(
-            evaluate_circuit_transition(CircuitState::Degraded, CircuitOp::RecordFailure, 3, 3, true).unwrap(),
-            CircuitState::HalfOpen
-        );
-        assert_eq!(
-            evaluate_circuit_transition(CircuitState::Open, CircuitOp::ProbeCooldown, 3, 3, false).unwrap(),
-            CircuitState::Open
-        );
-        assert_eq!(
-            evaluate_circuit_transition(CircuitState::Open, CircuitOp::ProbeCooldown, 3, 3, true).unwrap(),
-            CircuitState::HalfOpen
-        );
-        assert_eq!(
-            evaluate_circuit_transition(CircuitState::HalfOpen, CircuitOp::RecordSuccess, 0, 3, false).unwrap(),
-            CircuitState::Healthy
-        );
-    }
 
     #[test]
     fn mutating_circuit_transition_row_directly_changes_next_state() {

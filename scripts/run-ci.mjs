@@ -141,14 +141,13 @@ function buildAppsdkVerifyStep(projectRoot) {
 }
 
 const CRATE_REVERSE_DEPS = {
-  'ha-types': ['ha-types', 'ha-config', 'ha-store', 'ha-code-intel', 'ha-operators', 'ha-runtime', 'ha-server', 'ha-client-core'],
+  'ha-types': ['ha-types', 'ha-config', 'ha-store', 'ha-code-intel', 'ha-operators', 'ha-runtime', 'ha-server'],
   'ha-config': ['ha-config', 'ha-operators', 'ha-runtime', 'ha-server'],
   'ha-store': ['ha-store', 'ha-operators', 'ha-runtime', 'ha-server'],
   'ha-code-intel': ['ha-code-intel', 'ha-operators', 'ha-runtime', 'ha-server'],
   'ha-operators': ['ha-operators', 'ha-runtime', 'ha-server'],
   'ha-runtime': ['ha-runtime', 'ha-server'],
   'ha-server': ['ha-server'],
-  'ha-client-core': ['ha-client-core'],
 };
 
 export const FILE_RULES = [
@@ -165,13 +164,11 @@ export const FILE_RULES = [
   { when: { directory: 'tests/ui' }, plan: ['ui', 'uiBehavior'] },
   { when: { directory: 'tests/release' }, plan: ['gates'] },
   { when: { root: '.appsdk' }, plan: ['gates', 'appsdkVerify'] },
-  { when: { directory: 'docs/dagpipe' }, plan: ['dagpipe', 'gates'] },
-  { when: { scriptPrefix: 'scripts/dagpipe-' }, plan: ['dagpipe', 'gates'] },
   { when: { directory: 'clients/macos' }, plan: ['macos'] },
   { when: { directory: 'clients/android' }, plan: ['android'] },
   { when: { file: 'tests/e2e/mia-mvp-5-gates.mjs' }, plan: ['mia'] },
-  { when: { file: 'package.json' }, plan: ['gates', 'ui', 'uiBehavior', 'dagpipe'] },
-  { when: { file: 'scripts/run-ci.mjs' }, plan: ['gates', 'appsdkVerify', 'ui', 'uiBehavior', 'dagpipe'] },
+  { when: { file: 'package.json' }, plan: ['gates', 'ui', 'uiBehavior'] },
+  { when: { file: 'scripts/run-ci.mjs' }, plan: ['gates', 'appsdkVerify', 'ui', 'uiBehavior'] },
   { when: { file: 'scripts/table-engine.mjs' }, plan: ['gates'] },
   { when: { file: 'scripts/install-appsdk-table-engine.py' }, plan: ['gates'] },
   { when: { file: 'scripts/install-ci-tools.sh' }, plan: ['gates'] },
@@ -179,7 +176,7 @@ export const FILE_RULES = [
   { when: {}, plan: [] },
 ];
 
-const LINUX = ['rust', 'gates', 'appsdkVerify', 'dagpipe', 'ui', 'uiBehavior', 'uiDesign', 'mia'];
+const LINUX = ['rust', 'gates', 'appsdkVerify', 'ui', 'uiBehavior', 'uiDesign', 'mia'];
 const STEPS = [
   { when: { full: true, platform: 'linux' }, plan: LINUX },
   { when: { full: true, platform: 'macos' }, plan: ['macos'] },
@@ -187,7 +184,7 @@ const STEPS = [
   ...['linux', 'all'].map(platform => ({ when: { full: true, platform, withRcc: true }, plan: ['rcc'] })),
   { when: { full: false, rust: true }, plan: ['rust'] },
   { when: { full: false, rust: false, packages: true }, plan: ['packages'] },
-  ...['gates', 'appsdkVerify', 'dagpipe', 'ui', 'uiBehavior', 'uiDesign', 'macos', 'android', 'mia'].map(plan => ({ when: { full: false, [plan]: true }, plan })),
+  ...['gates', 'appsdkVerify', 'ui', 'uiBehavior', 'uiDesign', 'macos', 'android', 'mia'].map(plan => ({ when: { full: false, [plan]: true }, plan })),
   // An empty plan is a valid result for documentation-only changes.
   { when: { full: false }, plan: [] },
 ];
@@ -211,7 +208,7 @@ function planCi(changedFiles, opts) {
   const facts = {
     full, platform: opts.platform, withRcc: opts.withRcc,
     rust: flags.has('rust'), packages: crates.length > 0,
-    gates: flags.has('gates'), appsdkVerify: flags.has('appsdkVerify'), dagpipe: flags.has('dagpipe'),
+    gates: flags.has('gates'), appsdkVerify: flags.has('appsdkVerify'), 
     ui: flags.has('ui'), uiBehavior: flags.has('uiBehavior'), uiDesign: flags.has('uiDesign'),
     macos: flags.has('macos'), android: flags.has('android'), mia: flags.has('mia'),
   };
@@ -221,7 +218,6 @@ function planCi(changedFiles, opts) {
     packages: () => ({ name: `test:rust(${crates.join(',')})`, cmd: 'cargo', args: ['test', ...crates.flatMap(c => ['-p', c])] }),
     gates: () => pnpm('test:gates'),
     appsdkVerify: () => buildAppsdkVerifyStep(opts.projectRoot),
-    dagpipe: () => pnpm('dagpipe:validate'),
     ui: () => pnpm('test:ui:syntax'),
     uiBehavior: () => pnpm('test:ui:behavior'),
     uiDesign: () => pnpm('test:ui:design'),

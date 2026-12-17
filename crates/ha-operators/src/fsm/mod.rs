@@ -42,7 +42,7 @@ pub mod turn_tool_policy_op;
 
 pub use approval_policy_op::{
     authorize_approval_resolution, export_approval_authority_matrix_json,
-    export_approval_authority_matrix_markdown, is_external_inbound_role_allowed,
+    is_external_inbound_role_allowed,
     is_role_workspace_sandbox_unrestricted, lookup_approval_kind_event, lookup_approval_policy,
     lookup_role_policy, lookup_role_policy_for_key, lookup_role_scope_and_tool,
     lookup_sandbox_mode_policy, lookup_scope_visibility, lookup_swarm_role_policy,
@@ -66,24 +66,24 @@ pub use boot_fsm_op::{
 };
 pub use bug_fsm_op::{
     enabled_bug_operations, evaluate_bug_dispatch_gate, evaluate_bug_transition, is_bug_op_enabled,
-    project_bug_with_ops, validate_bug_close_no_active_tickets, BugDispatchGateFacts,
+    project_bug_with_ops, BugDispatchGateFacts,
     BugDispatchGatePhase, BugDispatchGateRule, BugOp, BugTransitionPlan, BUG_DISPATCH_GATE_TABLE,
 };
-pub use circuit_fsm_op::{enabled_circuit_operations, evaluate_circuit_transition, CircuitOp};
+pub use circuit_fsm_op::{CircuitOp};
 pub use cluster_lease_fsm_op::{
-    enabled_cross_machine_ticket_operations, evaluate_cluster_lease_transition,
+    evaluate_cluster_lease_transition,
     evaluate_cross_machine_ticket_transition, ClusterLeaseDecision, ClusterLeaseEvent,
     ClusterRoleState, CrossMachineTicketOp,
 };
 pub use design_fsm_op::{
-    enabled_design_operations, enabled_design_round_operations, evaluate_design_round_transition,
+    enabled_design_operations, evaluate_design_round_transition,
     evaluate_design_transition, DesignOp, DesignRoundOp,
 };
 pub use dispatch_policy_op::{
     build_collab_delivery_event_id, dispatch_next_action_hint, evaluate_dispatch_kind_admission,
     evaluate_swarm_role_and_target_admission, evaluate_swarm_send_task_admission,
     lookup_admission_by_task_kind, lookup_admission_by_wire_kind, lookup_dispatch_purpose_policy,
-    lookup_subagent_role_dispatch, lookup_task_kind_dispatch, parse_swarm_spawn_role_strict,
+    lookup_subagent_role_dispatch, parse_swarm_spawn_role_strict,
     resolve_collab_delivery_event_id, resolve_gate_tier_task_kind, validate_dispatch_archive_facts,
     ArchiveRequirement, CanonicalDispatchKind, DispatchBugFact, DispatchPurposePolicyRow,
     DispatchResponseRow, DispatchReviewPolicy, RequestedSwarmRole, SubagentRoleDispatchRow,
@@ -92,7 +92,6 @@ pub use dispatch_policy_op::{
     SWARM_DISPATCH_ADMISSION_TABLE,
 };
 pub use edge_state_fsm_op::{
-    enabled_browser_arbitrator_ops, enabled_gateway_lifecycle_ops, enabled_patrol_event_ops,
     evaluate_browser_arbitrator_transition, evaluate_gateway_lifecycle_transition,
     evaluate_patrol_event_transition, BrowserArbitratorOp, BrowserArbitratorState,
     GatewayLifecycleOp, GatewayLifecycleState, PatrolEventOp, PatrolEventState,
@@ -105,7 +104,7 @@ pub use error_fsm_op::{
     DESIGN_MAX_RETRY_ATTEMPTS, HTTP_SEND_ERROR_CLASS_TABLE, MAX_CONSECUTIVE_TOOL_FAILURES,
 };
 pub use inbox_fsm_op::{
-    enabled_inbox_operations, evaluate_inbox_transition, is_inbox_active, is_inbox_terminal,
+    evaluate_inbox_transition, is_inbox_active, is_inbox_terminal,
     should_reclaim_stale_claimed, InboxOp,
 };
 pub use memory_approval_fsm_op::{
@@ -113,7 +112,6 @@ pub use memory_approval_fsm_op::{
     is_memory_approval_op_enabled, MemoryApprovalOp,
 };
 pub use memory_reconcile_fsm_op::{
-    enabled_memory_conflict_ops, enabled_memory_reconcile_run_ops,
     evaluate_memory_conflict_transition, evaluate_memory_reconcile_run_transition,
     parse_memory_conflict_op, MemoryConflictOp, MemoryConflictState, MemoryReconcileRunOp,
     MemoryReconcileRunState,
@@ -129,7 +127,6 @@ pub use object_coupling_table::{
     evaluate_task_outcome_notification_table, evaluate_task_ticket_reuse,
     evaluate_ticket_parent_inheritance, evaluate_turn_end_conservation_table,
     evaluate_user_facing_task_close_delivery,
-    resolve_explicit_queue_priority_bonus,
     BackendAutoCloseFacts, BugTicketConservationFacts, BugTicketConservationRule,
     CommSendCreatorMode, CommSendParentPolicy, CommSendRouteRule, CommSendTargetDisposition,
     ControlPlanePreemptionAction, ControlPlanePreemptionFacts, ControlPlanePreemptionRule,
@@ -167,15 +164,14 @@ pub use queue_admission_op::{
     QUEUE_ADMISSION_TABLE,
 };
 pub use pause_fsm_op::{
-    enabled_pause_operations, evaluate_pause_transition, PauseOp, PauseStatus,
+    evaluate_pause_transition, PauseOp, PauseStatus,
 };
 pub use plan_step_fsm_op::{
-    enabled_plan_step_operations, evaluate_plan_step_transition,
+    evaluate_plan_step_transition,
     reconcile_plan_step_on_task_terminal, PlanStepOp,
 };
 pub use stall_watchdog_op::{
-    classify_stall_watchdog_state, classify_zombie_coord_state, enabled_stall_watchdog_ops,
-    enabled_zombie_coord_ops, evaluate_abnormal_child_alert, evaluate_child_wave_continuation_item,
+    evaluate_abnormal_child_alert, evaluate_child_wave_continuation_item,
     evaluate_child_wave_settlement, evaluate_orphan_live_pool_anomaly,
     evaluate_review_wakeup_candidate, evaluate_review_wakeup_retry_policy,
     evaluate_stall_candidate_eligibility, evaluate_stall_watchdog_step,
@@ -204,18 +200,14 @@ pub use stall_watchdog_op::{
 };
 pub use runtime_policy_dag::{
     authorize_policy_table_mutation, export_effective_policy_table_json,
-    resolve_effective_approval_route,
-    resolve_effective_approval_route_for_project, resolve_effective_role_sandbox_unrestricted,
-    resolve_effective_role_sandbox_unrestricted_for_project,
-    resolve_effective_write_scope_extends_sandbox,
+    resolve_effective_approval_route_for_project, resolve_effective_role_sandbox_unrestricted_for_project,
     resolve_effective_write_scope_extends_sandbox_for_project, validate_project_policy_override,
     validate_runtime_policy_override, ApprovalRouteOverrideRule, PolicyMutationScope,
     ProjectPolicyOverride, RuntimePolicyTableOverride,
 };
 pub use table_engine::{
     ontology_enabled_operations, ontology_evaluate_transition, ontology_is_op_enabled,
-    table_evaluate_transition, table_is_op_enabled,
-    validate_transition_table, TransitionRule,
+    table_evaluate_transition, TransitionRule,
 };
 pub use task_fsm_op::{
     classify_task_lifecycle_state, effective_execution_holder, effective_runtime_slot,
@@ -227,11 +219,10 @@ pub use task_fsm_op::{
 };
 pub use ticket_fsm_op::{
     apply_ticket_journal_entry, classify_ticket_dispatch_kind, default_task_kind_for_ticket,
-    enabled_ticket_operations, enabled_ticket_operations_with_reason, evaluate_ticket_reconcile,
+    enabled_ticket_operations_with_reason, evaluate_ticket_reconcile,
     evaluate_ticket_resolve_guard, evaluate_ticket_transition, fold_ticket_journal,
-    is_ticket_terminal, lookup_swarm_dispatch_spec_for_task_kind, lookup_ticket_kind_spec,
-    resolve_engineering_ticket_kind_for_dispatch, resolve_ticket_binding_policy,
-    should_upgrade_ticket_kind_on_reuse, ticket_binding_reject_reason, ticket_kind_requires_review,
+    is_ticket_terminal, lookup_ticket_kind_spec,
+    should_upgrade_ticket_kind_on_reuse, ticket_kind_requires_review,
     validate_task_ticket_kind_coupling, TicketBindingAction, TicketBindingDecisionRow,
     TicketBindingSource, TicketJournalFoldOutcome, TicketKindPolicy, TicketKindSpecView,
     classify_ticket_linked_task_fact, TicketLinkedTaskFact, TicketOp, TicketProjection, TicketReconcileAction, TicketReconcileFacts,
@@ -239,8 +230,7 @@ pub use ticket_fsm_op::{
     TICKET_RECONCILE_TABLE,
 };
 pub use ticket_holder_watchdog_op::{
-    classify_ticket_holder_watchdog_state, enabled_ticket_holder_watchdog_ops,
-    evaluate_ticket_holder_watchdog, format_holder_wake_marker, parse_holder_wake_marker,
+    classify_ticket_holder_watchdog_state, evaluate_ticket_holder_watchdog, format_holder_wake_marker, parse_holder_wake_marker,
     TicketHolderWatchdogFacts, TicketHolderWatchdogOp, TicketHolderWatchdogState,
     HOLDER_WATCHDOG_GRACE_SECS, HOLDER_WATCHDOG_MAX_AGE_SECS, HOLDER_WATCHDOG_MAX_WAKES,
     HOLDER_WATCHDOG_WAKE_COOLDOWN_SECS,
@@ -249,12 +239,12 @@ pub use turn_fsm_op::{
     check_anti_spin_breaker, classify_turn_error_kind,
     detect_runaway_tool_spin, enabled_turn_operations, evaluate_empty_response_retry,
     is_turn_op_enabled,
-    evaluate_turn_error_transition, evaluate_turn_model_output, TurnErrorDecision, TurnErrorKind,
+    evaluate_turn_model_output, TurnErrorDecision, TurnErrorKind,
     TurnLoopState, TurnModelOutputContext, TurnOp, TurnStepCounters, TurnStepDecision,
     ANTI_SPIN_MAX_STARTS, ANTI_SPIN_WINDOW_MS, MAX_AUTHORITY_NUDGES, MAX_EMPTY_RESPONSE_RETRIES,
 };
 pub use turn_tool_policy_op::{
-    authorize_turn_tool_calls, enabled_turn_tools, resolve_role_tool_definitions,
+    authorize_turn_tool_calls, resolve_role_tool_definitions,
     resolve_turn_tool_policy, ToolPolicyProfile, TurnToolAuthDecision, TurnToolPolicy,
     TurnToolPolicyInput,
 };

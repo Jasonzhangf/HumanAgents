@@ -6,10 +6,9 @@
 //! - Provider error present (failed linked/holder task or open circuit) -> `ReportProviderErrorToCeo`
 
 use super::table_engine::{
-    declare_ontology_transitions, ontology_enabled_operations, ontology_is_op_enabled,
+    declare_ontology_transitions, ontology_is_op_enabled,
     TransitionRule,
 };
-use super::EnabledOp;
 use serde::{Deserialize, Serialize};
 
 pub const HOLDER_WATCHDOG_GRACE_SECS: i64 = 60;
@@ -122,40 +121,6 @@ pub fn classify_ticket_holder_watchdog_state(
     TicketHolderWatchdogState::IdleUnattended
 }
 
-/// Pure table-driven per-state operation enablement projection.
-pub fn enabled_ticket_holder_watchdog_ops(
-    state: TicketHolderWatchdogState,
-) -> Vec<EnabledOp<TicketHolderWatchdogOp>> {
-    ontology_enabled_operations(ticket_holder_watchdog_transitions(), state, ALL_WATCHDOG_OPS, &(), |st, op| {
-        match (st, op) {
-            (TicketHolderWatchdogState::HolderBusy, _) => "持票 Agent 当前正在执行",
-            (TicketHolderWatchdogState::HolderPaused, _) => "持票 Agent 或项目处于暂停状态",
-            (TicketHolderWatchdogState::WithinGraceWindow, _) => "工单尚在初始分诊宽限期内",
-            (TicketHolderWatchdogState::StaleExpired, _) => "历史超期工单不再自动唤醒",
-            (TicketHolderWatchdogState::ProviderErrorReported, _) => "Provider 异常已上报 CEO",
-            (TicketHolderWatchdogState::WakeCooldownActive, _) => "处于唤醒退避冷却窗口",
-            (TicketHolderWatchdogState::WakeBudgetExhausted, _) => "已达最大唤醒次数上限",
-            (TicketHolderWatchdogState::ProviderErrorBlocked, TicketHolderWatchdogOp::WakeHolder) => {
-                "存在 Provider 异常，禁止空唤醒，应直接上报 CEO"
-            }
-            (
-                TicketHolderWatchdogState::IdleUnattended,
-                TicketHolderWatchdogOp::ReportProviderErrorToCeo | TicketHolderWatchdogOp::ReportUnknownState,
-            ) => "无 Provider 或状态异常，无需上报错误",
-            (
-                TicketHolderWatchdogState::ProviderErrorBlocked,
-                TicketHolderWatchdogOp::ReportUnknownState,
-            ) => "已知为 Provider 异常，请走 ReportProviderErrorToCeo",
-            (
-                TicketHolderWatchdogState::Unknown,
-                TicketHolderWatchdogOp::WakeHolder | TicketHolderWatchdogOp::ReportProviderErrorToCeo,
-            ) => "未知/矛盾巡检态仅允许执行 ReportUnknownState 上报诊断",
-            (TicketHolderWatchdogState::IdleUnattended, TicketHolderWatchdogOp::WakeHolder)
-            | (TicketHolderWatchdogState::ProviderErrorBlocked, TicketHolderWatchdogOp::ReportProviderErrorToCeo)
-            | (TicketHolderWatchdogState::Unknown, TicketHolderWatchdogOp::ReportUnknownState) => "",
-        }
-    })
-}
 
 /// Single table-driven decision entry: returns the exact enabled action (`WakeHolder` or
 /// `ReportProviderErrorToCeo`) or `None` when no action is legal in the current state.
@@ -231,30 +196,4 @@ mod tests {
         assert_eq!(evaluate_ticket_holder_watchdog(&f), None);
     }
 
-    #[test]
-    fn watchdog_table_reports_provider_error_to_ceo_instead_of_waking_broken_holder() {
-        let mut f = idle_facts();
-        f.age_secs = 10; // Even inside grace window, a real provider error escalates immediately!
-        f.has_provider_error = true;
-        assert_eq!(
-            evaluate_ticket_holder_watchdog(&f),
-            Some(TicketHolderWatchdogOp::ReportProviderErrorToCeo)
-        );
-        let ops = enabled_ticket_holder_watchdog_ops(classify_ticket_holder_watchdog_state(&f));
-        assert!(!ops.iter().find(|o| o.op == TicketHolderWatchdogOp::WakeHolder).unwrap().enabled);
-        assert!(ops
-            .iter()
-            .find(|o| o.op == TicketHolderWatchdogOp::ReportProviderErrorToCeo)
-            .unwrap()
-            .enabled);
-
-        // Once reported for this error signature -> deduped Noop
-        f.provider_error_already_reported = true;
-        assert_eq!(evaluate_ticket_holder_watchdog(&f), None);
-
-        // Paused or busy holder -> Noop
-        f.provider_error_already_reported = false;
-        f.holder_is_paused = true;
-        assert_eq!(evaluate_ticket_holder_watchdog(&f), None);
-    }
 }

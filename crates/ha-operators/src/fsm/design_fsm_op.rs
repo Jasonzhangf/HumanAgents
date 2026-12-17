@@ -2,7 +2,7 @@
 
 use super::object_coupling_table::ha_ontology;
 use super::table_engine::{
-    declare_ontology_transitions, ontology_enabled_operations, ontology_evaluate_transition,
+    declare_ontology_transitions, ontology_evaluate_transition,
     TransitionRule,
 };
 use super::EnabledOp;
@@ -171,11 +171,6 @@ pub fn enabled_design_operations(
         .collect()
 }
 
-const ALL_DESIGN_ROUND_OPS: &[DesignRoundOp] = &[
-    DesignRoundOp::BeginReview,
-    DesignRoundOp::Complete,
-    DesignRoundOp::Fail,
-];
 // @table:transitions object=DesignRound module=design initial=Authoring,Failed terminal=Completed,Failed
 const DESIGN_ROUND_TRANSITIONS: &[TransitionRule<DesignRoundStatus, DesignRoundOp>] = &[
     TransitionRule::new(DesignRoundStatus::Authoring, DesignRoundOp::BeginReview, DesignRoundStatus::Reviewing),
@@ -201,10 +196,6 @@ fn design_round_deny_reason(_status: DesignRoundStatus, op: DesignRoundOp) -> &'
     }
 }
 
-/// Pure table-driven operation-enablement query for `DesignRoundStatus`.
-pub fn enabled_design_round_operations(status: DesignRoundStatus) -> Vec<EnabledOp<DesignRoundOp>> {
-    ontology_enabled_operations(design_round_transitions(), status, ALL_DESIGN_ROUND_OPS, &(), design_round_deny_reason)
-}
 
 /// Pure table-driven state-transition evaluator for `DesignRoundStatus`.
 pub fn evaluate_design_round_transition(
