@@ -213,15 +213,25 @@ test('sidebar-view renderProjectCard displays serial vs parallel Swarm concurren
     statusSnap,
     state.workspaces[0],
   );
-  assert.match(serialHtml, /proj-concurrency-pill is-serial/);
-  assert.match(serialHtml, /并发 2/);
+  assert.match(serialHtml, /proj-concurrency-pill is-serial is-compact/);
+  assert.match(serialHtml, /限2/);
 
-  const parallelHtml = renderProjectCard(
+  const parallelCollapsedHtml = renderProjectCard(
     'workspace',
     state.workspaces[1].projects[0],
     statusSnap,
     state.workspaces[1],
   );
-  assert.match(parallelHtml, /Swarm 6/);
-  assert.doesNotMatch(parallelHtml, /proj-concurrency-pill is-serial/);
+  assert.doesNotMatch(parallelCollapsedHtml, /Swarm 6/);
+  assert.doesNotMatch(parallelCollapsedHtml, /proj-concurrency-pill is-serial/);
+
+  state.expandedProjIds.add('proj-fast');
+  const parallelExpandedHtml = renderProjectCard(
+    'workspace',
+    state.workspaces[1].projects[0],
+    statusSnap,
+    state.workspaces[1],
+  );
+  assert.match(parallelExpandedHtml, /ws-meta-inline/);
+  assert.match(parallelExpandedHtml, /Swarm 6/);
 });

@@ -108,8 +108,14 @@ export function renderProjectCard(scopeType, p, statusSnap, wsMeta = null) {
   const rawMaxConc = Number(p.maxConcurrency ?? 8);
   const maxConc = Number.isFinite(rawMaxConc) ? Math.max(2, Math.round(rawMaxConc)) : 8;
   const isSerialSwarm = p.highConcurrency === false || maxConc <= 2;
-  const projConcPillHtml = (!isGlobal && canControlLocal)
-    ? `<button type="button" class="proj-concurrency-pill${isSerialSwarm ? ' is-serial' : ''}" data-edit-proj="${esc(p.id)}" title="${esc(isSerialSwarm ? `总并发 ${maxConc}（仅显式+隐式，禁多路扇出）· 点击快速配置` : `Swarm 并发上限 ${maxConc}（最多 ${Math.max(1, maxConc - 1)} 路 Worker）· 点击快速配置`)}" aria-label="配置项目 Swarm 并发">${isSerialSwarm ? `并发 ${esc(maxConc)}` : `Swarm ${esc(maxConc)}`}</button>`
+  const swarmTip = isSerialSwarm
+    ? `总并发 ${maxConc}（仅显式+隐式，禁多路扇出）· 点击快速配置`
+    : `Swarm 并发上限 ${maxConc}（最多 ${Math.max(1, maxConc - 1)} 路 Worker）· 点击快速配置`;
+  const rowSerialPillHtml = (!isGlobal && canControlLocal && isSerialSwarm)
+    ? `<button type="button" class="proj-concurrency-pill is-serial is-compact" data-edit-proj="${esc(p.id)}" title="${esc(swarmTip)}" aria-label="配置项目 Swarm 并发">限${esc(maxConc)}</button>`
+    : '';
+  const expandedConcPillHtml = (!isGlobal && canControlLocal)
+    ? `<button type="button" class="proj-concurrency-pill${isSerialSwarm ? ' is-serial' : ''}" data-edit-proj="${esc(p.id)}" title="${esc(swarmTip)}" aria-label="配置项目 Swarm 并发">${isSerialSwarm ? `并发 ${esc(maxConc)}` : `Swarm ${esc(maxConc)}`}</button>`
     : '';
   const projActionsHtml = !isGlobal
     ? `<span class="proj-row-right">
@@ -118,12 +124,13 @@ export function renderProjectCard(scopeType, p, statusSnap, wsMeta = null) {
           <button type="button" class="icon-mini-btn ws-pin-btn${isPinned ? ' is-pinned' : ''}" data-pin-workspace="${esc(pinKey)}" title="${isPinned ? '取消收藏置顶' : '收藏并置顶'}" aria-label="${isPinned ? '取消收藏置顶' : '收藏并置顶'}">${isPinned ? '★' : '☆'}</button>
           ${canControlLocal && wsMeta?.id ? `<button type="button" class="icon-mini-btn" data-edit-ws="${esc(wsMeta.id)}" title="编辑 Workspace" aria-label="编辑 Workspace">✎</button><button type="button" class="icon-mini-btn" data-delete-ws="${esc(wsMeta.id)}" title="移除 Workspace" aria-label="移除 Workspace">×</button>` : ''}
         </span>
-        ${projConcPillHtml}
+        ${rowSerialPillHtml}
         ${projStatusPill}
       </span>`
     : `<span class="proj-row-right"><span class="proj-icon-actions">${canControlLocal ? projPauseBtn : ''}</span>${projStatusPill}</span>`;
-  const cwdHint = (!isGlobal && isExpanded && (wsMeta?.cwd || p.cwd))
-    ? `<div class="ws-cwd-inline" title="${esc(wsMeta?.cwd || p.cwd)}">${esc(wsMeta?.cwd || p.cwd)}</div>`
+  const rawCwd = String(wsMeta?.cwd || p.cwd || '').trim();
+  const cwdHint = (!isGlobal && isExpanded && (rawCwd || expandedConcPillHtml))
+    ? `<div class="ws-meta-inline"><span class="ws-cwd-inline" title="${esc(rawCwd)}">${esc(rawCwd || '本地项目')}</span>${expandedConcPillHtml}</div>`
     : '';
   const renderSidebarRoleChildRow = (rt, fallbackAgentKey, projId, scope, fallbackRole = '') => {
     const isRun = isTaskRunning(rt);
