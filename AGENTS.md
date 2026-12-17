@@ -43,6 +43,12 @@ HumanAgent 是独立的长程器官式 Harness。它拥有器官、任务、指�
   1. 单一派发准入：`SWARM_DISPATCH_ADMISSION_TABLE` 为唯一分类与档案校验真源；`simple` / `fast` / `search` / `discussion` 免挂业务档案，凡 `bug` / `debug` / `feature` / `dev` / `work` 必须强制绑定同项目打开态对应类型 `Bug`/`Feature`（`bugIds`），严禁省略 `taskKind`、使用模糊 `kind="task"` 或同义词角色回退。
   2. 免内部子票独立 `.md` Review 与版本绑定：同项目独立审查直接使用独立只读 `Reviewer Task`（`subagentRole="reviewer"`，无需 `reviewTicketId`），通过 `review.write_report` 写入独立 `.md` 报告并在 `turn.end` 携带 `verdict` 与 `reportPath`；内核自动签发不可变 `ReviewReceipt`（绑定 `reviewerTaskId`、`reviewedTaskId`、`reviewedDeliveryVersion` 与 `.md` 路径，禁止执行者自签；回执签发后若代码再次发生修改递增 `deliveryVersion`，旧回执自动失效）。
   3. 唯一交付验收算子与 `turn.end` 解耦：`turn.end` 与正式工程成功验收完全解耦（`turn.end` 仅确认执行责任有合法去向或可恢复等待，永不自动 `resolve` 工程 Ticket）；零 IO 纯算子 `adjudicate_engineering_delivery_acceptance` 与六种结构化交付结果（`investigated_only`、`plan_proposed`、`executed_pending_review`、`verified_delivered`、`rejected`、`handed_off`）统一驱动 `task.close(succeeded)`、`ticket.resolve`、`system:reconcile` 与 `availableOperations`（非 `verified_delivered` 严禁将 `Ticket` 或 `Bug`/`Feature` 标为已解决）。
+- 编译门、芯片默认冻结与改芯片必报 Bug 红线：
+  1. 编译期防绕路门禁（`crates/ha-{operators,runtime,server}/build.rs`）：绕过 `appsdk_table_engine`、在运行期私建业务 `const *_TABLE`、芯片空冷槽 `CompositeChip<()>`、越权直写 `bugs.jsonl`/`tickets.jsonl`、`ha-server` 穿透 `ha-store`、或在权威写路径使用 `let _ =` 吞错，一律在 `cargo check`/`cargo build` 阶段直接编译失败；严禁为绕过编译门而放宽或注释 `build.rs` 规则。
+  2. 芯片默认冻结：默认情况下禁止直接修改 `crates/ha-operators/src/subjects/*.rs` 芯片逻辑与声明式规则表（`*_TABLE`）。
+  3. 改芯片必报 Bug：任何需要修改芯片或规则表的缺陷，必须先建立/关联 Bug 记录（留存追踪依据，如 `BUG-...` / `bug_...`）。
+  4. 白盒+黑盒双复现与三层归因：修改芯片前，必须先通过芯片白盒单测（纯输入输出反例）与公开入口黑盒测试双重复现问题，证明确实是芯片/表本身的问题，并明确归因属于哪一层——状态机（FSM）、算子（Operator）还是执行图（DAG），再对唯一根因层实施修改。
+  5. 测试与逻辑同改：测试变更与芯片/表逻辑变更必须同一次提交交付，严禁无测试覆盖地暗改芯片或在 `ha-runtime` 打命令式补丁绕过芯片。
 - 当前项目处于开发阶段，未进入生产。开发所需的安装、重建与本地实例重启可直接执行，不需逐次请示；生产环境变更仍须单独授权。
 - 记忆 agent 与 MVP 主线彼此独立。记忆 agent 不可用不阻断任务交付；记忆 agent 只整理记忆、发现冲突并等待用户裁决，不替 master 宣称完成。
 - 潜意识必须可观测但默认不直接呈现给人：Pipeline Observation 只读展示节点树、状态、输入/输出和证据，支持 drawer、递归 scope、面包屑返回；不能在观测界面消费需求、修改队列、重试 operation 或执行 steer。

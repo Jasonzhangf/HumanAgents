@@ -1,0 +1,261 @@
+use std::fs;
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU64, Ordering};
+
+#[allow(dead_code)]
+#[path = "../../ha-operators/build.rs"]
+mod operators_build;
+
+#[allow(dead_code)]
+#[path = "../build.rs"]
+mod runtime_build;
+
+#[allow(dead_code)]
+#[path = "../../ha-server/build.rs"]
+mod server_build;
+
+static NEXT_ID: AtomicU64 = AtomicU64::new(1);
+
+struct TempCrateDir {
+    path: PathBuf,
+}
+
+impl TempCrateDir {
+    fn new(label: &str) -> Self {
+        let base = if Path::new("/Volumes/extension/tmp").exists() {
+            PathBuf::from("/Volumes/extension/tmp/humanagent")
+        } else {
+            std::env::temp_dir()
+        };
+        let id = NEXT_ID.fetch_add(1, Ordering::Relaxed);
+        let dir = base.join(format!("compile_gate_{}_{}_{}", label, std::process::id(), id));
+        fs::create_dir_all(dir.join("src")).expect("create temp crate src dir");
+        Self { path: dir }
+    }
+
+    fn write_file(&self, rel: &str, content: &str) {
+        let target = self.path.join(rel);
+        if let Some(parent) = target.parent() {
+            fs::create_dir_all(parent).expect("create parent dirs");
+        }
+        fs::write(&target, content).expect("write temp file");
+    }
+}
+
+impl Drop for TempCrateDir {
+    fn drop(&mut self) {
+        let _ = fs::remove_dir_all(&self.path);
+    }
+}
+
+#[test]
+fn build_scripts_exist_with_rerun_directives_and_gate_codes() {
+    let manifest_dir = Path::new(env!("CARGO_MANIFEST_DIR"));
+    let crates_dir = manifest_dir.parent().expect("crates dir");
+
+    let ops_build = fs::read_to_string(crates_dir.join("ha-operators/build.rs"))
+        .expect("ha-operators/build.rs must exist");
+    assert!(ops_build.contains("cargo:rerun-if-changed=src"));
+    assert!(ops_build.contains("COMPILE_GATE_VIOLATION [G1]"));
+    assert!(ops_build.contains("COMPILE_GATE_VIOLATION [G3]"));
+
+    let rt_build = fs::read_to_string(crates_dir.join("ha-runtime/build.rs"))
+        .expect("ha-runtime/build.rs must exist");
+    assert!(rt_build.contains("cargo:rerun-if-changed=src"));
+    assert!(rt_build.contains("COMPILE_GATE_VIOLATION [G1]"));
+    assert!(rt_build.contains("COMPILE_GATE_VIOLATION [G2]"));
+    assert!(rt_build.contains("COMPILE_GATE_VIOLATION [G4]"));
+    assert!(rt_build.contains("COMPILE_GATE_VIOLATION [G6]"));
+
+    let srv_build = fs::read_to_string(crates_dir.join("ha-server/build.rs"))
+        .expect("ha-server/build.rs must exist");
+    assert!(srv_build.contains("cargo:rerun-if-changed=src"));
+    assert!(srv_build.contains("cargo:rerun-if-changed=Cargo.toml"));
+    assert!(srv_build.contains("COMPILE_GATE_VIOLATION [G1]"));
+    assert!(srv_build.contains("COMPILE_GATE_VIOLATION [G2]"));
+    assert!(srv_build.contains("COMPILE_GATE_VIOLATION [G4]"));
+    assert!(srv_build.contains("COMPILE_GATE_VIOLATION [G5]"));
+}
+
+#[test]
+fn operators_gate_rejects_g1_and_g3_violations() {
+    let tmp = TempCrateDir::new("ops_neg");
+    tmp.write_file(
+        "src/lib.rs",
+        r#"
+pub fn bad_find() {
+    let _ = FOO_TABLE.iter().find(|_| true);
+    let _ = FOO_TABLE.iter().find_map(|_| Some(1));
+    let _ = FOO_TABLE.iter().any(|_| true);
+}
+pub fn table_rows() {}
+pub fn table_select() {}
+"#,
+    );
+    tmp.write_file(
+        "src/subjects/s1.rs",
+        "pub fn cold() -> CompositeChip<()> { unimplemented!() }\n",
+    );
+
+    let err = operators_build::check_crate_dir(&tmp.path).expect_err("must reject G1 and G3");
+    let joined = err.join("\n");
+    assert!(joined.contains("[G1]"), "expected G1 in:\n{}", joined);
+    assert!(joined.contains("[G3]"), "expected G3 in:\n{}", joined);
+    assert_eq!(
+        err.len(),
+        6,
+        "expected 5 G1 + 1 G3 violations, got:\n{}",
+        joined
+    );
+}
+
+#[test]
+fn runtime_gate_rejects_g1_g2_g4_g6_violations() {
+    let tmp = TempCrateDir::new("rt_neg");
+    tmp.write_file(
+        "src/bad.rs",
+        r#"
+const FOO_TABLE: &[u8] = &[];
+pub fn bypass() {
+    let _ = FOO_TABLE.iter().find(|_| true);
+    let p = "bugs.jsonl";
+    let q = "tickets.jsonl";
+    let _ = self.cas_task_transition();
+    let _ = self.reopen_bug();
+    let _ = self.record_task_input();
+    let _ = self.enqueue_task_turn();
+    let _ = self.store.append(&p, "ev", q);
+}
+"#,
+    );
+
+    let err = runtime_build::check_crate_dir(&tmp.path).expect_err("must reject G1/G2/G4/G6");
+    let joined = err.join("\n");
+    assert!(joined.contains("[G1]"), "expected G1 in:\n{}", joined);
+    assert!(joined.contains("[G2]"), "expected G2 in:\n{}", joined);
+    assert!(joined.contains("[G4]"), "expected G4 in:\n{}", joined);
+    assert!(joined.contains("[G6]"), "expected G6 in:\n{}", joined);
+    assert!(joined.contains("cas_task_transition("));
+    assert!(joined.contains("reopen_bug("));
+    assert!(joined.contains("record_task_input("));
+    assert!(joined.contains("enqueue_task_turn("));
+    assert!(joined.contains("store.append("));
+}
+
+#[test]
+fn server_gate_rejects_g1_g2_g4_g5_violations() {
+    let tmp = TempCrateDir::new("srv_neg");
+    tmp.write_file(
+        "Cargo.toml",
+        r#"
+[package]
+name = "ha-server"
+
+[dependencies]
+ha-store = { path = "../ha-store" }
+"#,
+    );
+    tmp.write_file(
+        "src/routes.rs",
+        r#"
+use ha_store::Store;
+const PRIVATE_TABLE: &[u8] = &[];
+pub fn route() {
+    let _ = PRIVATE_TABLE.iter().any(|_| true);
+    let _ = "bugs.jsonl";
+    let _ = "tickets.jsonl";
+}
+"#,
+    );
+
+    let err = server_build::check_crate_dir(&tmp.path).expect_err("must reject G1/G2/G4/G5");
+    let joined = err.join("\n");
+    assert!(joined.contains("[G1]"), "expected G1 in:\n{}", joined);
+    assert!(joined.contains("[G2]"), "expected G2 in:\n{}", joined);
+    assert!(joined.contains("[G4]"), "expected G4 in:\n{}", joined);
+    assert!(joined.contains("[G5]"), "expected G5 in:\n{}", joined);
+    assert!(joined.contains("Cargo.toml:6"));
+}
+
+#[test]
+fn gates_do_not_false_positive_on_comments_cfg_test_or_valid_owners() {
+    let tmp_ops = TempCrateDir::new("ops_pos");
+    tmp_ops.write_file(
+        "src/subjects/s1.rs",
+        r#"
+// FOO_TABLE.iter().find(|_| true)
+/* CompositeChip<()> inside block comment */
+pub fn real_chip() -> CompositeChip<RealInput> { unimplemented!() }
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn test_only() {
+        let _ = FOO_TABLE.iter().any(|_| true);
+        let _: CompositeChip<()>;
+    }
+}
+"#,
+    );
+    operators_build::check_crate_dir(&tmp_ops.path).expect("operators valid code must pass");
+
+    let tmp_rt = TempCrateDir::new("rt_pos");
+    tmp_rt.write_file(
+        "src/bugs.rs",
+        "pub fn path() -> &'static str { \"bugs.jsonl\" }\n",
+    );
+    tmp_rt.write_file(
+        "src/tickets.rs",
+        "pub fn path() -> &'static str { \"tickets.jsonl\" }\n",
+    );
+    tmp_rt.write_file(
+        "src/storage.rs",
+        "pub fn list() -> [&'static str; 2] { [\"bugs.jsonl\", \"tickets.jsonl\"] }\n",
+    );
+    tmp_rt.write_file(
+        "src/turn_loop/stream/http_sse.rs",
+        "pub fn dbg() { let _ = self.store.append(debug_path, \"debug.exchange\", dbg_data); }\n",
+    );
+    tmp_rt.write_file(
+        "src/dispatch/mod.rs",
+        r#"
+pub const KERNEL_TOOL_DISPATCH_TABLE: &[u8] = &[];
+// const FOO_TABLE: &[u8] = &[];
+/* let _ = self.cas_task_transition(); */
+#[cfg(test)]
+mod tests {
+    const TEST_TABLE: &[u8] = &[];
+    fn t() { let _ = self.cas_task_transition(); }
+}
+"#,
+    );
+    runtime_build::check_crate_dir(&tmp_rt.path).expect("runtime valid code must pass");
+
+    let tmp_srv = TempCrateDir::new("srv_pos");
+    tmp_srv.write_file(
+        "Cargo.toml",
+        r#"
+[package]
+name = "ha-server"
+
+[dependencies]
+ha-runtime = { path = "../ha-runtime" }
+
+[dev-dependencies]
+ha-store = { path = "../ha-store" }
+"#,
+    );
+    tmp_srv.write_file(
+        "src/main.rs",
+        r#"
+const CLI_CONFIG_FLAG_TABLE: &[u8] = &[];
+// use ha_store::Store;
+#[cfg(test)]
+mod tests {
+    use ha_store::Store;
+    const TEST_TABLE: &[u8] = &[];
+}
+"#,
+    );
+    server_build::check_crate_dir(&tmp_srv.path).expect("server valid code must pass");
+}
