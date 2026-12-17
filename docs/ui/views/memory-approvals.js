@@ -1,6 +1,7 @@
 /**
  * Views layer: sole owner of Memory Center (pending approvals, stored memories, and reconciliation).
- * Driven by `MEMORY_SCOPE_TABLE`, `RECONCILE_SEVERITY_TABLE`, `RECONCILE_DECISION_TABLE`, and `REVIEW_ADVICE_TABLE`.
+ * Renders a single vertical item-by-item card stream (title & chips on top, full content below,
+ * decision actions at the bottom) without half-height master-detail split panes.
  */
 
 import { apiClient } from '../api/client.js';
@@ -20,7 +21,6 @@ import {
   formatRelativeTime,
 } from '../operators/op-table.js';
 
-// Single source of truth for memory scopes, labels, grouping, and global tree hierarchy
 const MEMORY_SCOPE_TABLE = [
   { scope: 'erp_skill', itemLabel: 'ERP 流程与 Skill 优化', groupLabel: 'ERP 流程与 Skill 优化', treeTitle: 'ERP 流程与 Skill 优化', byProject: false },
   { scope: 'global_memory', itemLabel: '全局架构记忆', groupLabel: '全局记忆', treeTitle: '全局记忆（全项目）', byProject: false },
@@ -28,8 +28,6 @@ const MEMORY_SCOPE_TABLE = [
   { scope: 'project_memory', itemLabel: '项目语义记忆', groupLabel: '', treeTitle: '项目记忆', byProject: true },
 ];
 const MEMORY_SCOPE_BY_KEY = Object.fromEntries(MEMORY_SCOPE_TABLE.map((r) => [r.scope, r]));
-
-
 
 const RECONCILE_SEVERITY_META = {
   high: { cls: 'is-high', label: '高冲突' },
@@ -101,8 +99,8 @@ function normalizeStoredMemoryGroups(data, query = '') {
   return groupMemoryItemsByScope(filtered);
 }
 
-function computeMemoryRenderSignature(scopeKey, activeTab, selectedId, searchQuery, pendingGroups, storedGroups, autoReject, reconcileData, checkedIds = []) {
-  const parts = [scopeKey, `tab:${activeTab}`, `sel:${selectedId || ''}`, `chk:${checkedIds.join(',')}`, `q:${searchQuery || ''}`, autoReject ? 'auto:1' : 'auto:0'];
+export function computeMemoryRenderSignature(scopeKey, activeTab, searchQuery, pendingGroups, storedGroups, autoReject, reconcileData, checkedIds = []) {
+  const parts = [scopeKey, `tab:${activeTab}`, `chk:${checkedIds.join(',')}`, `q:${searchQuery || ''}`, autoReject ? 'auto:1' : 'auto:0'];
   const run = reconcileData?.latestRun || null;
   if (run) {
     parts.push(['R', run.runId || '', run.status || '', run.summary || '', String(run.checkedCount ?? 0), String(run.conflictCount ?? 0), run.finishedAt || ''].join('\u001f'));
@@ -114,13 +112,29 @@ function computeMemoryRenderSignature(scopeKey, activeTab, selectedId, searchQue
     parts.push(`PG:${g.group || ''}`);
     for (const item of (g.items || [])) {
       const ra = item.reviewAdvice || {};
-      parts.push([item.id || item.candidateId || '', item.status || '', item.title || '', String(item.content || '').length, ra.status || '', ra.verdict || '', ra.updatedAt || ''].join('\u001f'));
+      parts.push([
+        item.id || item.candidateId || '',
+        item.status || '',
+        item.title || '',
+        item.content || '',
+        item.targetSkill || '',
+        item.targetFile || '',
+        ra.status || '',
+        ra.verdict || '',
+        ra.reason || '',
+        ra.updatedAt || '',
+      ].join('\u001f'));
     }
   }
   for (const g of storedGroups) {
     parts.push(`SG:${g.group || ''}`);
     for (const item of (g.items || [])) {
-      parts.push([item.id || '', item.title || '', String(item.content || '').length, item.sourceFile || ''].join('\u001f'));
+      parts.push([
+        item.id || '',
+        item.title || '',
+        item.content || '',
+        item.sourceFile || '',
+      ].join('\u001f'));
     }
   }
   return parts.join('\u001e');
@@ -197,95 +211,6 @@ function renderMemoryReconcileSectionHtml(reconcileData) {
     </section>`;
 }
 
-function renderMemoryItemRowHtml(item, selectedId, activeTab, checkedSet) {
-  const itemId = item.id || item.candidateId || '';
-  const isSel = itemId && itemId === selectedId;
-  const isChecked = activeTab === 'pending' && itemId && checkedSet.has(itemId);
-  const titleText = String(item.title || '未命名记忆').trim();
-  const metaRight = activeTab === 'pending' ? formatRelativeTime(item.createdAt) : (item.sourceFile || '');
-  const ra = activeTab === 'pending' ? (item.reviewAdvice || null) : null;
-  const raMeta = ra ? resolveStatusMeta(isTaskRunning(ra) ? 'running' : (ra.verdict || 'approve'), REVIEW_ADVICE_META, REVIEW_ADVICE_META.approve) : null;
-  const snippet = String(item.content || '').replace(/\s+/g, ' ').trim().slice(0, 72);
-  return `
-    <div class="mem-list-row ${isSel ? 'active' : ''}" data-mem-select="${esc(itemId)}" role="button" tabindex="0">
-      <div class="mem-list-row-top">
-        ${activeTab === 'pending' ? `<input type="checkbox" data-mem-check="${esc(itemId)}" ${isChecked ? 'checked' : ''} style="margin-right:6px;flex-shrink:0;" aria-label="选择记忆 ${esc(titleText)}" />` : ''}
-        <span class="mem-list-row-title">${esc(titleText)}</span>
-        ${raMeta ? `<span class="mem-list-tag ${raMeta.listCls}">${raMeta.listTag}</span>` : ''}
-      </div>
-      ${snippet ? `<div class="mem-list-row-snippet">${esc(snippet)}${snippet.length >= 72 ? '…' : ''}</div>` : ''}
-      <div class="mem-list-row-meta">
-        <span>${esc(scopeLabel(item.scope))}</span>
-        <span>${esc(metaRight)}</span>
-      </div>
-    </div>`;
-}
-
-function renderMemoryListPaneHtml(groups, selectedId, activeTab, searchQuery, checkedSet = new Set(), isGlobalCenter = true) {
-  const totalCount = groups.reduce((acc, g) => acc + (g.items?.length || 0), 0);
-  const searchBar = activeTab === 'stored'
-    ? `<div class="mem-search-wrap"><input type="search" class="mem-comment-input mem-search-input" data-mem-search="true" placeholder="筛选已入库记忆（标题 / 正文 / 项目）..." value="${esc(searchQuery || '')}" /></div>`
-    : (totalCount > 0
-      ? `<div class="mem-search-wrap" style="display:flex;align-items:center;justify-content:space-between;gap:8px;padding:6px 10px;border-bottom:1px solid rgba(255,255,255,0.08);">
-          <label style="display:inline-flex;align-items:center;gap:6px;font-size:12px;cursor:pointer;">
-            <input type="checkbox" data-mem-select-all="true" ${checkedSet.size > 0 && checkedSet.size === totalCount ? 'checked' : ''} />
-            <span>批量选择 (${checkedSet.size})</span>
-          </label>
-          <span class="muted" style="font-size:11px;">每条独立并发审计</span>
-        </div>`
-      : '');
-
-  if (!groups.length) {
-    const emptyText = activeTab === 'pending'
-      ? '当前范围暂无等待入库的记忆提案'
-      : (searchQuery ? '未找到匹配的已入库记忆' : '当前范围暂无已入库记忆');
-    return `${searchBar}<div class="msg system" style="margin:12px;">${emptyText}</div>`;
-  }
-
-  const renderRows = (items) => (items || []).map((it) => renderMemoryItemRowHtml(it, selectedId, activeTab, checkedSet)).join('');
-
-  if (!isGlobalCenter) {
-    return `${searchBar}${groups.map((g) => `
-      <div class="mem-list-group">
-        <div class="mem-list-group-head"><span>${esc(g.group)}</span><span class="mem-count-pill">${g.items.length}</span></div>
-        ${renderRows(g.items)}
-      </div>`).join('')}`;
-  }
-
-  const renderTopSection = (title, count, bodyHtml, defaultOpen) => `
-    <details class="mem-tree-section" ${defaultOpen ? 'open' : ''}>
-      <summary class="mem-tree-section-head">
-        <span class="mem-tree-title"><span class="mem-tree-caret">▸</span>${esc(title)}</span>
-        <span class="mem-count-pill">${count}</span>
-      </summary>
-      <div class="mem-tree-section-body">${count > 0 ? bodyHtml : '<div class="mem-tree-empty">暂无条目</div>'}</div>
-    </details>`;
-
-  const sectionsHtml = MEMORY_SCOPE_TABLE.map((spec) => {
-    const matchedGroups = groups.filter((g) => g.scope === spec.scope);
-    if (!spec.byProject) {
-      const items = matchedGroups.flatMap((g) => g.items || []);
-      return renderTopSection(spec.treeTitle, items.length, renderRows(items), items.length > 0);
-    }
-    const sortedProjects = [...matchedGroups].sort((a, b) => String(a.projectName || a.group).localeCompare(String(b.projectName || b.group)));
-    const total = sortedProjects.reduce((acc, g) => acc + (g.items?.length || 0), 0);
-    const inner = sortedProjects.map((pg) => {
-      const hasSelected = (pg.items || []).some((it) => (it.id || it.candidateId) === selectedId);
-      return `
-        <details class="mem-tree-project" ${hasSelected || sortedProjects.length <= 3 ? 'open' : ''}>
-          <summary class="mem-tree-project-head">
-            <span class="mem-tree-title"><span class="mem-tree-caret">▸</span>${esc(pg.projectName || pg.group)}</span>
-            <span class="mem-count-pill">${pg.items.length}</span>
-          </summary>
-          <div class="mem-tree-project-body">${renderRows(pg.items)}</div>
-        </details>`;
-    }).join('');
-    return renderTopSection(`${spec.treeTitle}（${sortedProjects.length} 个项目）`, total, inner, total > 0);
-  }).join('');
-
-  return `${searchBar}<div class="mem-tree-root">${sectionsHtml}</div>`;
-}
-
 function renderReviewQuickActionsHtml(verdict, cid, canApproveMem, canRejectMem) {
   const buttonsByVerdict = {
     revise: [
@@ -307,34 +232,31 @@ function renderReviewQuickActionsHtml(verdict, cid, canApproveMem, canRejectMem)
     : '';
 }
 
-function renderMemoryPreviewPaneHtml(flatItems, selectedIdx, activeTab) {
-  if (!flatItems.length || selectedIdx < 0 || selectedIdx >= flatItems.length) {
-    return `<div class="msg system" style="margin:16px;">${activeTab === 'pending'
-      ? '选择左侧等待入库的记忆提案即可预览完整内容，或切换到「已入库记忆」按顺序浏览历史记忆。'
-      : '选择左侧已入库记忆即可预览完整内容，支持点击「上一条 / 下一条」连续翻阅。'}</div>`;
-  }
-
-  const item = flatItems[selectedIdx];
+function renderMemoryStreamCardHtml(item, flatIdx, totalCount, activeTab, checkedSet, draftNotes) {
   const cid = item.id || item.candidateId || '';
   const raw = String(item.content || '').trim();
   const titleText = String(item.title || '未命名记忆').trim();
   const projLabel = item.projectId ? resolveProjectName(item.projectId) : '';
   const isPending = activeTab === 'pending';
+  const isChecked = isPending && cid && checkedSet.has(cid);
+  const draftNote = (draftNotes?.get?.(cid) ?? '') || '';
 
   const scopeApproveMeta = resolveMemoryScopeApproveMeta(item.scope);
+  const ra = isPending ? (item.reviewAdvice || null) : null;
+  const isReviewRunning = isTaskRunning(ra);
+  const raMeta = ra ? resolveStatusMeta(isReviewRunning ? 'running' : (ra.verdict || 'approve'), REVIEW_ADVICE_META, REVIEW_ADVICE_META.approve) : null;
+
   const metaPills = [
     `<span class="mem-meta-chip is-scope">${esc(scopeLabel(item.scope))}</span>`,
+    projLabel ? `<span class="mem-meta-chip">项目：${esc(projLabel)}</span>` : '',
     item.targetSkill ? `<span class="mem-meta-chip is-mono">目标 Skill：${esc(item.targetSkill)}</span>` : '',
     scopeApproveMeta.showTargetFile && item.targetFile ? `<span class="mem-meta-chip is-mono">审批后更新：${esc(item.targetFile)}</span>` : '',
-    projLabel ? `<span class="mem-meta-chip">项目：${esc(projLabel)}</span>` : '',
     isPending ? '<span class="mem-meta-chip is-pending">等待入库</span>' : '<span class="mem-meta-chip is-stored">已入库</span>',
     item.sourceFile ? `<span class="mem-meta-chip is-mono">${esc(item.sourceFile)}</span>` : '',
     item.createdAt ? `<span class="mem-meta-chip">${esc(formatRelativeTime(item.createdAt))}</span>` : '',
-    cid ? `<span class="mem-meta-chip is-mono">${esc(cid)}</span>` : '',
+    raMeta ? `<span class="mem-list-tag ${raMeta.listCls}">${raMeta.listTag}</span>` : '',
   ].filter(Boolean).join('');
 
-  const ra = isPending ? (item.reviewAdvice || null) : null;
-  const isReviewRunning = isTaskRunning(ra);
   const hasAvailOps = Array.isArray(item?.availableOperations);
   const canApproveMem = hasAvailOps ? isOpEnabled(item, 'human_approve') : true;
   const canRejectMem = hasAvailOps ? isOpEnabled(item, 'human_reject') : true;
@@ -346,10 +268,10 @@ function renderMemoryPreviewPaneHtml(flatItems, selectedIdx, activeTab) {
       : '',
   });
 
-  const pendingActionsHtml = isPending
-    ? `<footer class="mem-actions mem-preview-actions">
+  const footerHtml = isPending
+    ? `<footer class="mem-actions">
         <div class="mem-comment-row">
-          <input type="text" class="mem-comment-input" placeholder="修改意见（打回重整时必填）..." />
+          <input type="text" class="mem-comment-input" data-mem-note="${esc(cid)}" placeholder="修改意见（打回重整时必填）..." value="${esc(draftNote)}" />
           <button type="button" class="subtle-btn mem-btn" data-revise-mem="${esc(cid)}">打回重整</button>
         </div>
         <div class="mem-decision-row">
@@ -359,7 +281,7 @@ function renderMemoryPreviewPaneHtml(flatItems, selectedIdx, activeTab) {
           <button type="button" class="subtle-btn mem-btn" data-copy-mem="${esc(cid)}" title="复制完整记忆文本">复制</button>
         </div>
       </footer>`
-    : `<footer class="mem-actions mem-preview-actions">
+    : `<footer class="mem-actions">
         <div class="mem-decision-row" style="justify-content:space-between;width:100%;">
           <span class="task-meta">已归档至 ~/.humanagent/memory/${esc(item.sourceFile || '')}</span>
           <button type="button" class="subtle-btn mem-btn" data-copy-mem="${esc(cid)}" title="复制完整记忆文本">复制全文</button>
@@ -367,23 +289,156 @@ function renderMemoryPreviewPaneHtml(flatItems, selectedIdx, activeTab) {
       </footer>`;
 
   return `
-    <article class="mem-preview-card mem-cand-row" data-mem-id="${esc(cid)}">
-      <div class="mem-preview-nav">
-        <span class="mem-preview-pos">第 ${selectedIdx + 1} / 共 ${flatItems.length} 条</span>
-        <div class="mem-preview-step-btns">
-          <button type="button" class="subtle-btn mem-btn" data-mem-step="-1" ${selectedIdx > 0 ? '' : 'disabled'}>← 上一条</button>
-          <button type="button" class="subtle-btn mem-btn" data-mem-step="1" ${selectedIdx < flatItems.length - 1 ? '' : 'disabled'}>下一条 →</button>
+    <article class="mem-stream-card mem-cand-row" data-mem-id="${esc(cid)}">
+      <header class="mem-stream-card-head">
+        <div class="mem-stream-title-row">
+          ${isPending ? `<input type="checkbox" data-mem-check="${esc(cid)}" ${isChecked ? 'checked' : ''} style="margin-top:3px;flex-shrink:0;" aria-label="选择记忆 ${esc(titleText)}" />` : ''}
+          <span class="mem-item-index-pill">第 ${flatIdx + 1} / ${totalCount} 条</span>
+          <h4 class="mem-cand-title">${esc(titleText)}</h4>
         </div>
-      </div>
-      <header class="mem-preview-head">
-        <h4 class="mem-preview-title">${esc(titleText)}</h4>
         <div class="mem-preview-meta-row">${metaPills}</div>
       </header>
-      <div class="mem-preview-body md-body">${renderMarkdown(raw || '_（无正文内容）_')}</div>
+      <div class="mem-cand-body md-body">${renderMarkdown(raw || '_（无正文内容）_')}</div>
       ${reviewAdviceHtml}
       <textarea class="mem-copy-source" hidden readonly aria-hidden="true">${esc(raw ? `${titleText}\n\n${raw}` : titleText)}</textarea>
-      ${pendingActionsHtml}
+      ${footerHtml}
     </article>`;
+}
+
+function renderMemoryStreamHtml(groups, activeTab, searchQuery, checkedSet = new Set(), draftNotes = null) {
+  const totalCount = groups.reduce((acc, g) => acc + (g.items?.length || 0), 0);
+  const toolbarHtml = activeTab === 'stored'
+    ? `<div class="mem-stream-toolbar mem-search-wrap"><input type="search" class="mem-comment-input mem-search-input" data-mem-search="true" placeholder="筛选已入库记忆（标题 / 正文 / 项目）..." value="${esc(searchQuery || '')}" /></div>`
+    : (totalCount > 0
+      ? `<div class="mem-stream-toolbar" style="display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap;">
+          <label style="display:inline-flex;align-items:center;gap:6px;font-size:12px;cursor:pointer;">
+            <input type="checkbox" data-mem-select-all="true" ${checkedSet.size > 0 && checkedSet.size === totalCount ? 'checked' : ''} />
+            <span>全选当前待批 (${checkedSet.size} / ${totalCount})</span>
+          </label>
+          <span class="muted" style="font-size:11px;">逐条独立展示，可勾选后并发审计或逐条直接裁决</span>
+        </div>`
+      : '');
+
+  if (!groups.length) {
+    const emptyText = activeTab === 'pending'
+      ? '当前范围暂无等待入库的记忆提案'
+      : (searchQuery ? '未找到匹配的已入库记忆' : '当前范围暂无已入库记忆');
+    return `${toolbarHtml}<div class="msg system" style="margin:12px;">${emptyText}</div>`;
+  }
+
+  let runningIdx = 0;
+  const groupsHtml = groups.map((g) => `
+    <section class="mem-stream-group">
+      <div class="mem-group-head">
+        <h4>${esc(g.group || '记忆列表')}</h4>
+        <span class="mem-count-pill">${g.items.length} 条</span>
+      </div>
+      <div class="mem-stream-cards">
+        ${(g.items || []).map((item) => {
+          const card = renderMemoryStreamCardHtml(item, runningIdx, totalCount, activeTab, checkedSet, draftNotes);
+          runningIdx += 1;
+          return card;
+        }).join('')}
+      </div>
+    </section>
+  `).join('');
+
+  return `${toolbarHtml}<div class="mem-stream">${groupsHtml}</div>`;
+}
+
+export function renderMemoryApprovalsFromData(containerEl, projectId, bundle, { forceRedraw = false } = {}) {
+  const scopeKey = projectId ? `proj:${projectId}` : 'global';
+  const pendingData = bundle?.pendingData || null;
+  const storedData = bundle?.storedData || null;
+  const reconcileData = bundle?.reconcileData || null;
+
+  const pendingGroups = normalizePendingMemoryGroups(pendingData, projectId);
+  const pendingFlat = pendingGroups.flatMap((g) => g.items || []);
+  const pendingTotal = pendingFlat.length;
+
+  const searchQuery = String(state.memoryCenterSearch || '');
+  const storedGroups = normalizeStoredMemoryGroups(storedData, searchQuery);
+  const storedTotal = Number(storedData?.total ?? (Array.isArray(storedData?.items) ? storedData.items.length : 0));
+
+  if (state.memoryCenterTab !== 'pending' && state.memoryCenterTab !== 'stored') {
+    state.memoryCenterTab = pendingTotal > 0 ? 'pending' : 'stored';
+  }
+  const activeTab = state.memoryCenterTab;
+  const activeGroups = activeTab === 'pending' ? pendingGroups : storedGroups;
+
+  if (!(state.selectedMemoryReviewIds instanceof Set)) state.selectedMemoryReviewIds = new Set();
+  const pendingIdSet = new Set(pendingFlat.map((it) => it.id || it.candidateId || '').filter(Boolean));
+  for (const oldId of Array.from(state.selectedMemoryReviewIds)) {
+    if (!pendingIdSet.has(oldId)) state.selectedMemoryReviewIds.delete(oldId);
+  }
+  const checkedIds = Array.from(state.selectedMemoryReviewIds).sort();
+  state.lastMemoryCenterFlatIds = pendingFlat.map((it) => it.id || it.candidateId || '').filter(Boolean);
+
+  const autoReject = isMemoryAutoRejectEnabled();
+  const nextSig = computeMemoryRenderSignature(
+    scopeKey,
+    activeTab,
+    searchQuery,
+    pendingGroups,
+    storedGroups,
+    autoReject,
+    reconcileData,
+    checkedIds,
+  );
+  const stillSameScope = Boolean(containerEl.querySelector('.mem-approvals-root')) && containerEl.dataset.memViewScope === scopeKey;
+
+  if (!forceRedraw && stillSameScope && containerEl.dataset.memRenderSig === nextSig) return;
+  if (!forceRedraw && stillSameScope && deferIfEditing(containerEl, () => {
+    renderMemoryApprovalsFromData(containerEl, projectId, state.lastMemoryCenterData || bundle, { forceRedraw: false });
+  })) return;
+
+  const searchFocused = document.activeElement?.matches?.('input[data-mem-search]');
+  const openConflictCount = Number(reconcileData?.openCount || 0);
+  const isReconciling = isTaskRunning(reconcileData?.latestRun);
+  const label = projectId ? ` · ${resolveProjectName(projectId)}` : '（全局）';
+
+  const headerHtml = `
+    <div class="history-head mem-center-head">
+      <div>
+        <h3 style="margin:0;font-size:16px;">记忆中心${esc(label)}</h3>
+        <div class="task-meta">等待入库 ${pendingTotal} 条 · 已入库 ${storedTotal} 条 · 核对冲突 ${openConflictCount} 处</div>
+      </div>
+      <div class="mem-head-actions">
+        <button type="button" class="subtle-btn" data-mem-refresh="true">刷新</button>
+        <button type="button" class="subtle-btn" data-run-memory-reconcile="true" ${isReconciling ? 'disabled' : ''} title="将已入库的 Ontology 与记忆规则和当前代码现状逐条比对，列出冲突交由人工裁决">${isReconciling ? '记忆核对中...' : '记忆核对'}</button>
+        <button type="button" class="subtle-btn mem-auto-toggle ${autoReject ? 'is-on' : ''}" data-toggle-mem-auto-review="true" title="开启后：独立审计判定拒绝将自动拒绝；判定通过仍保留待人工确认入库">Auto 拒绝：${autoReject ? '开' : '关'}</button>
+        ${activeTab === 'pending' && checkedIds.length > 0 ? `<button type="button" class="send-btn" data-review-selected-mem="true" title="并发派发独立 Memory Review 审计已勾选的 ${checkedIds.length} 条记忆">并发审计已选 (${checkedIds.length})</button>` : ''}
+        ${activeTab === 'pending' && pendingTotal > 0 ? '<button type="button" class="subtle-btn" data-review-all-mem="true" title="对当前列表全部待审记忆并发发起独立 Memory Review 审计">全部并发审计</button>' : ''}
+        <button type="button" class="subtle-btn" data-back-to-session="true">返回会话</button>
+      </div>
+    </div>
+    <div class="mem-center-tabs" role="tablist" aria-label="记忆中心分类">
+      ${[
+        ['pending', '等待入库', pendingTotal],
+        ['stored', '已入库记忆', storedTotal],
+      ].map(([tab, text, cnt]) => `<button type="button" role="tab" aria-selected="${activeTab === tab}" class="mem-tab-btn ${activeTab === tab ? 'active' : ''}" data-mem-tab="${tab}">${text} <span class="mem-count-pill">${cnt}</span></button>`).join('')}
+    </div>`;
+
+  const html = `<div class="mem-approvals-root mem-center-root">
+    ${headerHtml}
+    ${renderMemoryReconcileSectionHtml(reconcileData)}
+    ${renderMemoryStreamHtml(activeGroups, activeTab, searchQuery, state.selectedMemoryReviewIds, state.memoryDraftNotes)}
+  </div>`;
+
+  const doRender = () => { containerEl.innerHTML = html; };
+  if (stillSameScope) withPreservedScroll(containerEl, doRender);
+  else doRender();
+  containerEl.dataset.memViewScope = scopeKey;
+  containerEl.dataset.memRenderSig = nextSig;
+  state.lastMemoryCenterData = { scopeKey, pendingData, storedData, reconcileData };
+  if (searchFocused) {
+    const inp = containerEl.querySelector('input[data-mem-search]');
+    if (inp) {
+      inp.focus();
+      const len = inp.value.length;
+      inp.setSelectionRange(len, len);
+    }
+  }
 }
 
 export async function renderMemoryApprovalsView(containerEl, projectId, forceRedraw = false) {
@@ -404,91 +459,5 @@ export async function renderMemoryApprovalsView(containerEl, projectId, forceRed
   ]);
   if (seq !== memoryRenderSeq || state.viewMode !== 'memory-approvals') return;
 
-  const pendingGroups = normalizePendingMemoryGroups(pendingData, projectId);
-  const pendingFlat = pendingGroups.flatMap((g) => g.items || []);
-  const pendingTotal = pendingFlat.length;
-
-  const searchQuery = String(state.memoryCenterSearch || '');
-  const storedGroups = normalizeStoredMemoryGroups(storedData, searchQuery);
-  const storedFlat = storedGroups.flatMap((g) => g.items || []);
-  const storedTotal = Number(storedData?.total ?? (Array.isArray(storedData?.items) ? storedData.items.length : 0));
-
-  if (state.memoryCenterTab !== 'pending' && state.memoryCenterTab !== 'stored') {
-    state.memoryCenterTab = pendingTotal > 0 ? 'pending' : 'stored';
-  }
-  const activeTab = state.memoryCenterTab;
-  const activeGroups = activeTab === 'pending' ? pendingGroups : storedGroups;
-  const activeFlat = activeTab === 'pending' ? pendingFlat : storedFlat;
-
-  const selectedKeyField = activeTab === 'pending' ? 'selectedPendingMemoryId' : 'selectedStoredMemoryId';
-  let selectedId = state[selectedKeyField] || '';
-  if (!selectedId || !activeFlat.some((it) => (it.id || it.candidateId) === selectedId)) {
-    selectedId = activeFlat[0] ? (activeFlat[0].id || activeFlat[0].candidateId || '') : '';
-    state[selectedKeyField] = selectedId;
-  }
-  const selectedIdx = activeFlat.findIndex((it) => (it.id || it.candidateId) === selectedId);
-  state.lastMemoryCenterFlatIds = activeFlat.map((it) => it.id || it.candidateId || '').filter(Boolean);
-
-  if (!(state.selectedMemoryReviewIds instanceof Set)) state.selectedMemoryReviewIds = new Set();
-  const pendingIdSet = new Set(pendingFlat.map((it) => it.id || it.candidateId || '').filter(Boolean));
-  for (const oldId of Array.from(state.selectedMemoryReviewIds)) {
-    if (!pendingIdSet.has(oldId)) state.selectedMemoryReviewIds.delete(oldId);
-  }
-  const checkedIds = Array.from(state.selectedMemoryReviewIds).sort();
-
-  const autoReject = isMemoryAutoRejectEnabled();
-  const nextSig = computeMemoryRenderSignature(scopeKey, activeTab, selectedId, searchQuery, pendingGroups, storedGroups, autoReject, reconcileData, checkedIds);
-  const stillSameScope = Boolean(containerEl.querySelector('.mem-approvals-root')) && containerEl.dataset.memViewScope === scopeKey;
-
-  if (!forceRedraw && stillSameScope && containerEl.dataset.memRenderSig === nextSig) return;
-  if (!forceRedraw && stillSameScope && deferIfEditing(containerEl, () => { void renderMemoryApprovalsView(containerEl, projectId, false); })) return;
-
-  const searchFocused = document.activeElement?.matches?.('input[data-mem-search]');
-  const openConflictCount = Number(reconcileData?.openCount || 0);
-  const isReconciling = isTaskRunning(reconcileData?.latestRun);
-  const label = projectId ? ` · ${resolveProjectName(projectId)}` : '（全局）';
-
-  const headerHtml = `
-    <div class="history-head mem-center-head">
-      <div>
-        <h3 style="margin:0;font-size:16px;">记忆中心${esc(label)}</h3>
-        <div class="task-meta">等待入库 ${pendingTotal} 条 · 已入库 ${storedTotal} 条 · 核对冲突 ${openConflictCount} 处</div>
-      </div>
-      <div class="mem-head-actions">
-        <button type="button" class="subtle-btn" data-run-memory-reconcile="true" ${isReconciling ? 'disabled' : ''} title="将已入库的 Ontology 与记忆规则和当前代码现状逐条比对，列出冲突交由人工裁决">${isReconciling ? '记忆核对中...' : '记忆核对'}</button>
-        <button type="button" class="subtle-btn mem-auto-toggle ${autoReject ? 'is-on' : ''}" data-toggle-mem-auto-review="true" title="开启后：独立审计判定拒绝将自动拒绝；判定通过仍保留待人工确认入库">Auto 拒绝：${autoReject ? '开' : '关'}</button>
-        ${activeTab === 'pending' && checkedIds.length > 0 ? `<button type="button" class="send-btn" data-review-selected-mem="true" title="并发派发独立 Memory Review 审计已勾选的 ${checkedIds.length} 条记忆">并发审计已选 (${checkedIds.length})</button>` : ''}
-        ${activeTab === 'pending' && pendingTotal > 0 ? '<button type="button" class="subtle-btn" data-review-all-mem="true" title="对当前列表全部待审记忆并发发起独立 Memory Review 审计">全部并发审计</button>' : ''}
-        <button type="button" class="subtle-btn" data-back-to-session="true">返回会话</button>
-      </div>
-    </div>
-    <div class="mem-center-tabs" role="tablist" aria-label="记忆中心分类">
-      ${[
-        ['pending', '等待入库', pendingTotal],
-        ['stored', '已入库记忆', storedTotal],
-      ].map(([tab, text, cnt]) => `<button type="button" role="tab" aria-selected="${activeTab === tab}" class="mem-tab-btn ${activeTab === tab ? 'active' : ''}" data-mem-tab="${tab}">${text} <span class="mem-count-pill">${cnt}</span></button>`).join('')}
-    </div>`;
-
-  const html = `<div class="mem-approvals-root mem-center-root">
-    ${headerHtml}
-    ${renderMemoryReconcileSectionHtml(reconcileData)}
-    <div class="mem-center-split">
-      <aside class="mem-center-list" aria-label="记忆列表">${renderMemoryListPaneHtml(activeGroups, selectedId, activeTab, searchQuery, state.selectedMemoryReviewIds, !projectId)}</aside>
-      <section class="mem-center-preview" aria-label="记忆详情预览">${renderMemoryPreviewPaneHtml(activeFlat, selectedIdx, activeTab)}</section>
-    </div>
-  </div>`;
-
-  const doRender = () => { containerEl.innerHTML = html; };
-  if (stillSameScope) withPreservedScroll(containerEl, doRender);
-  else doRender();
-  containerEl.dataset.memViewScope = scopeKey;
-  containerEl.dataset.memRenderSig = nextSig;
-  if (searchFocused) {
-    const inp = containerEl.querySelector('input[data-mem-search]');
-    if (inp) {
-      inp.focus();
-      const len = inp.value.length;
-      inp.setSelectionRange(len, len);
-    }
-  }
+  renderMemoryApprovalsFromData(containerEl, projectId, { pendingData, storedData, reconcileData }, { forceRedraw });
 }

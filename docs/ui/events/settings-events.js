@@ -15,6 +15,7 @@ import {
 
 const openSettingsModal = async (...args) => (await import('../components/settings-modal.js')).openSettingsModal(...args);
 const renderMemoryApprovalsView = async (...args) => (await import('../views/memory-approvals.js')).renderMemoryApprovalsView(...args);
+const renderMemoryApprovalsFromData = async (...args) => (await import('../views/memory-approvals.js')).renderMemoryApprovalsFromData(...args);
 
 const RECONCILE_PENDING_LABELS = {
   fix_code: '正在报 Bug...',
@@ -46,6 +47,16 @@ export function registerSettingsEvents(ctx) {
     }
   };
 
+  const redrawMemoryFromCache = async () => {
+    if (state.viewMode !== 'memory-approvals') return;
+    const scopeKey = state.memoryApprovalProjId ? `proj:${state.memoryApprovalProjId}` : 'global';
+    if (state.lastMemoryCenterData?.scopeKey === scopeKey) {
+      await renderMemoryApprovalsFromData(projectOverviewEl, state.memoryApprovalProjId, state.lastMemoryCenterData, { forceRedraw: true });
+    } else {
+      await renderMemoryApprovalsView(projectOverviewEl, state.memoryApprovalProjId, true);
+    }
+  };
+
   const providerSelect = document.getElementById('provider-select');
   providerSelect?.addEventListener('change', () => {
     state.selectedProviderId = providerSelect.value || '';
@@ -60,7 +71,7 @@ export function registerSettingsEvents(ctx) {
   const scheduleMemSearch = (inp, delayMs) => {
     state.memoryCenterSearch = inp.value || '';
     if (memSearchTimer) clearTimeout(memSearchTimer);
-    memSearchTimer = setTimeout(() => { void rerenderMemoryIfActive(true); }, delayMs);
+    memSearchTimer = setTimeout(() => { void redrawMemoryFromCache(); }, delayMs);
   };
 
   projectOverviewEl?.addEventListener('input', (e) => {
@@ -74,6 +85,15 @@ export function registerSettingsEvents(ctx) {
       }
       return;
     }
+    const memNoteInp = e.target.closest?.('input[data-mem-note]');
+    if (memNoteInp) {
+      const cid = memNoteInp.getAttribute('data-mem-note');
+      if (cid) {
+        if (!state.memoryDraftNotes) state.memoryDraftNotes = new Map();
+        state.memoryDraftNotes.set(cid, memNoteInp.value || '');
+      }
+      return;
+    }
     const searchInp = e.target.closest?.('input[data-mem-search]');
     if (searchInp && !e.isComposing) scheduleMemSearch(searchInp, 180);
   });
@@ -82,9 +102,10 @@ export function registerSettingsEvents(ctx) {
     if (searchInp) scheduleMemSearch(searchInp, 120);
   });
 
-  const activeMemorySelField = () => (state.memoryCenterTab === 'stored' ? 'selectedStoredMemoryId' : 'selectedPendingMemoryId');
-
   const MEMORY_ACTION_TABLE = [
+    ['button[data-mem-refresh]', async () => {
+      await rerenderMemoryIfActive(true);
+    }],
     ['button[data-copy-mem]', async (btn) => {
       const card = btn.closest('.mem-cand-row');
       const text = String(card?.querySelector('.mem-copy-source')?.value || card?.querySelector('.mem-cand-body')?.textContent || '').trim();
@@ -97,7 +118,7 @@ export function registerSettingsEvents(ctx) {
       const tab = btn.getAttribute('data-mem-tab');
       if (tab === 'pending' || tab === 'stored') {
         state.memoryCenterTab = tab;
-        await rerenderMemoryIfActive(true);
+        await redrawMemoryFromCache();
       }
     }],
     ['input[data-mem-check]', async (inp, e) => {
@@ -108,7 +129,7 @@ export function registerSettingsEvents(ctx) {
         if (inp.checked) set.add(cid);
         else set.delete(cid);
       }
-      await rerenderMemoryIfActive(true);
+      await redrawMemoryFromCache();
     }],
     ['input[data-mem-select-all]', async (inp, e) => {
       e.stopPropagation();
@@ -119,28 +140,12 @@ export function registerSettingsEvents(ctx) {
           if (id) set.add(id);
         }
       }
-      await rerenderMemoryIfActive(true);
-    }],
-    ['[data-mem-select]', async (row) => {
-      const mid = row.getAttribute('data-mem-select');
-      if (mid) {
-        state[activeMemorySelField()] = mid;
-        await rerenderMemoryIfActive(true);
-      }
-    }],
-    ['button[data-mem-step]', async (btn) => {
-      const delta = Number(btn.getAttribute('data-mem-step') || 0);
-      const ids = Array.isArray(state.lastMemoryCenterFlatIds) ? state.lastMemoryCenterFlatIds : [];
-      if (!delta || ids.length === 0) return;
-      const keyField = activeMemorySelField();
-      const curIdx = Math.max(0, ids.indexOf(state[keyField]));
-      state[keyField] = ids[Math.max(0, Math.min(ids.length - 1, curIdx + delta))];
-      await rerenderMemoryIfActive(true);
+      await redrawMemoryFromCache();
     }],
     ['button[data-run-memory-reconcile]', async (btn) => {
       await withBusyButton(btn, '启动核对中...', async () => {
         await runUiEffect('memory.reconcile', { projectId: state.memoryApprovalProjId || null }, ctx).catch(() => {});
-        await rerenderMemoryIfActive();
+        await rerenderMemoryIfActive(true);
       });
     }],
     ['button[data-reconcile-resolve]', async (btn) => {
@@ -150,14 +155,14 @@ export function registerSettingsEvents(ctx) {
       const note = btn.closest('.mem-reconcile-card')?.querySelector('.mem-reconcile-note')?.value?.trim() || '';
       await withBusyButton(btn, RECONCILE_PENDING_LABELS[action] || '处理中...', async () => {
         await runUiEffect('memory.resolve_conflict', { conflictId: cid, action, note }, ctx).catch(() => {});
-        await rerenderMemoryIfActive();
+        await rerenderMemoryIfActive(true);
       });
     }],
     ['button[data-toggle-mem-auto-review]', async () => {
       try {
         localStorage.setItem('ha_mem_auto_reject', readAutoRejectFlag() ? '0' : '1');
       } catch {}
-      await rerenderMemoryIfActive();
+      await redrawMemoryFromCache();
     }],
     ['button[data-review-selected-mem], button[data-review-all-mem]', async (btn) => {
       const isSelectedOnly = btn.hasAttribute('data-review-selected-mem');
@@ -166,7 +171,7 @@ export function registerSettingsEvents(ctx) {
         : (Array.isArray(state.lastMemoryCenterFlatIds) ? state.lastMemoryCenterFlatIds : [])
       ).filter(Boolean);
       if (isSelectedOnly && ids.length === 0) {
-        await rerenderMemoryIfActive(true);
+        await redrawMemoryFromCache();
         return;
       }
       await withBusyButton(btn, `并发派发中 (${ids.length})...`, async () => {
@@ -180,7 +185,7 @@ export function registerSettingsEvents(ctx) {
       if (!cid) return;
       await withBusyButton(btn, '审计中...', async () => {
         await runUiEffect('memory.review', { candidateId: cid, decision: readAutoRejectFlag() }, ctx).catch(() => {});
-        await rerenderMemoryIfActive();
+        await rerenderMemoryIfActive(true);
       });
     }],
     ['button[data-approve-mem]', async (btn) => {
@@ -188,7 +193,8 @@ export function registerSettingsEvents(ctx) {
       if (!cid) return;
       await withBusyButton(btn, '入库中...', async () => {
         await runUiEffect('memory.approve', { candidateId: cid }, ctx);
-        await rerenderMemoryIfActive();
+        state.memoryDraftNotes?.delete(cid);
+        await rerenderMemoryIfActive(true);
       });
     }],
     ['button[data-remove-mem]', async (btn) => {
@@ -197,7 +203,8 @@ export function registerSettingsEvents(ctx) {
       await withBusyButton(btn, null, async () => {
         state.hasUnflushedMemoryRejections = true;
         await runUiEffect('memory.remove', { candidateId: cid }, ctx);
-        await rerenderMemoryIfActive();
+        state.memoryDraftNotes?.delete(cid);
+        await rerenderMemoryIfActive(true);
       });
     }],
     ['button[data-apply-audit-revise]', async (btn) => {
@@ -214,6 +221,7 @@ export function registerSettingsEvents(ctx) {
       btn.textContent = '已发回记忆 Agent...';
       try {
         await apiClient.reviseMemory(cid, combined);
+        state.memoryDraftNotes?.delete(cid);
         await rerenderMemoryIfActive(true);
         await refreshAll();
       } catch (err) {
@@ -236,7 +244,8 @@ export function registerSettingsEvents(ctx) {
       if (!cid) return;
       await withBusyButton(btn, '重整中...', async () => {
         await apiClient.reviseMemory(cid, comment);
-        await rerenderMemoryIfActive();
+        state.memoryDraftNotes?.delete(cid);
+        await rerenderMemoryIfActive(true);
         await refreshAll();
       });
     }],

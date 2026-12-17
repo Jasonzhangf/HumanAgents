@@ -11,6 +11,7 @@ import { applyUiNavTransition } from '../operators/ui-route-table.js';
 
 const openSettingsModal = async (...args) => (await import('../components/settings-modal.js')).openSettingsModal(...args);
 const renderApprovalInboxView = async (...args) => (await import('../views/approval-inbox.js')).renderApprovalInboxView(...args);
+const renderApprovalInboxFromData = async (...args) => (await import('../views/approval-inbox.js')).renderApprovalInboxFromData(...args);
 
 const IS_CUSTOM_OPT_RE = /其他|自定义|other/i;
 
@@ -29,8 +30,17 @@ export function registerPermissionsEvents(ctx) {
   const { els, refreshAll, renderView, renderSidebar, closePanel } = ctx;
   const { sidebarEl, projectOverviewEl } = els;
 
-  const refreshInboxIfVisible = async () => {
+  const refreshInboxIfVisible = async (force = true) => {
     if (state.viewMode === 'approval-inbox') {
+      await renderApprovalInboxView(projectOverviewEl, force);
+    }
+  };
+
+  const redrawInboxFromCache = async () => {
+    if (state.viewMode !== 'approval-inbox') return;
+    if (state.lastApprovalInboxData) {
+      await renderApprovalInboxFromData(projectOverviewEl, state.lastApprovalInboxData, { forceRedraw: true });
+    } else {
       await renderApprovalInboxView(projectOverviewEl, true);
     }
   };
@@ -45,8 +55,8 @@ export function registerPermissionsEvents(ctx) {
         } else {
           for (const tid of cleanupIds) state.inboxDrafts?.delete(tid);
         }
+        await refreshInboxIfVisible(true);
         await refreshAll();
-        await refreshInboxIfVisible();
       } catch (err) {
         window.alert(`审批提交失败：${err?.message || err}`);
       }
@@ -62,9 +72,12 @@ export function registerPermissionsEvents(ctx) {
       renderSidebar();
       renderView();
     }],
+    ['[data-inbox-refresh]', () => {
+      void refreshInboxIfVisible(true);
+    }],
     ['[data-inbox-cat]', (btn) => {
       state.inboxCategoryFilter = btn.getAttribute('data-inbox-cat') || 'all';
-      void refreshInboxIfVisible();
+      void redrawInboxFromCache();
     }],
     ['button[data-inbox-audit-task]', async (btn) => {
       const tid = btn.getAttribute('data-inbox-audit-task');
@@ -97,7 +110,7 @@ export function registerPermissionsEvents(ctx) {
           selectedOption: foundOther?.getAttribute('data-inbox-item-opt') || prev.selectedOption || '',
           note: formattedAdvice,
         });
-        await renderApprovalInboxView(projectOverviewEl, true);
+        await redrawInboxFromCache();
         projectOverviewEl.querySelector(`input[data-inbox-item-note="${CSS.escape(tid)}"]`)?.focus();
         return;
       }
@@ -147,10 +160,6 @@ export function registerPermissionsEvents(ctx) {
       }
       await submitInboxItems(btn, decision === 'reject' ? '拒绝中...' : '传导生效中...', [{ taskId: tid, decision, note: finalNote }], [tid]);
     }],
-    ['[data-inbox-select-ticket]', (btn) => {
-      state.selectedInboxTicketKey = btn.getAttribute('data-inbox-select-ticket');
-      void renderApprovalInboxView(projectOverviewEl, true);
-    }],
     ['[data-inbox-mark-all]', (btn) => {
       const dec = btn.getAttribute('data-inbox-mark-all');
       const tk = (state.lastApprovalInboxData?.tickets || []).find((t) => t.ticketKey === btn.getAttribute('data-ticket-key'));
@@ -159,7 +168,7 @@ export function registerPermissionsEvents(ctx) {
       for (const item of (tk.items || [])) {
         drafts.set(item.taskId, { ...(drafts.get(item.taskId) || { note: '' }), decision: dec });
       }
-      void renderApprovalInboxView(projectOverviewEl, true);
+      void redrawInboxFromCache();
     }],
     ['[data-inbox-item-decision]', (btn) => {
       const dec = btn.getAttribute('data-inbox-item-decision');
@@ -167,7 +176,7 @@ export function registerPermissionsEvents(ctx) {
       if (!tid || !dec) return;
       const drafts = ensureInboxDrafts();
       drafts.set(tid, { ...(drafts.get(tid) || { note: '' }), decision: dec });
-      void renderApprovalInboxView(projectOverviewEl, true);
+      void redrawInboxFromCache();
     }],
     ['[data-inbox-item-opt]', (btn) => {
       const opt = btn.getAttribute('data-inbox-item-opt');
@@ -177,7 +186,7 @@ export function registerPermissionsEvents(ctx) {
       const noteEl = projectOverviewEl.querySelector(`input[data-inbox-item-note="${CSS.escape(tid)}"]`);
       const cur = drafts.get(tid) || { decision: 'option', selectedOption: '', note: '' };
       drafts.set(tid, { ...cur, decision: 'approve', selectedOption: opt, ...(noteEl ? { note: noteEl.value } : {}) });
-      void renderApprovalInboxView(projectOverviewEl, true).then(() => {
+      void redrawInboxFromCache().then(() => {
         if (IS_CUSTOM_OPT_RE.test(opt)) {
           projectOverviewEl.querySelector(`input[data-inbox-item-note="${CSS.escape(tid)}"]`)?.focus();
         }
