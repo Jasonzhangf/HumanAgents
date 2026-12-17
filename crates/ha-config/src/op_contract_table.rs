@@ -1037,7 +1037,7 @@ pub const HTTP_UI_OP_CONTRACT_TABLE: &[HttpUiOpContractRow] = &[
         "task.close",
         "actor_required",
         &[
-            opt("actor", Str, ""),
+            req("actor", Str, ""),
             opt("outcome", Str, ""),
             opt("note", Str, ""),
             opt("deliveryOutcome", Str, ""),
@@ -1049,7 +1049,7 @@ pub const HTTP_UI_OP_CONTRACT_TABLE: &[HttpUiOpContractRow] = &[
     http_op(
         "task.inspect_stall",
         "target_required",
-        &[opt("target", Str, "")],
+        &[req("target", Str, "")],
     ),
     http_op("task.audit", "human_ui_only", &[opt("focus", Str, "")]),
     http_op(
@@ -1130,7 +1130,7 @@ pub const HTTP_UI_OP_CONTRACT_TABLE: &[HttpUiOpContractRow] = &[
         "bug.reopen",
         "reason_required",
         &[
-            opt("reason", Str, ""),
+            req("reason", Str, ""),
             opt("evidence", Str, ""),
             opt("source", Str, ""),
         ],
@@ -1178,7 +1178,7 @@ pub const HTTP_UI_OP_CONTRACT_TABLE: &[HttpUiOpContractRow] = &[
     http_op(
         "design.deliver_bug",
         "kind_required",
-        &[opt("kind", Str, ""), opt("severity", Str, "")],
+        &[req("kind", Str, ""), opt("severity", Str, "")],
     ),
     http_op(
         "design.update_participants",
@@ -1362,9 +1362,9 @@ pub const HTTP_UI_OP_CONTRACT_TABLE: &[HttpUiOpContractRow] = &[
         ],
     ),
     http_op("stats.remove_cache_pattern", "human_ui_only", &[]),
-    http_op("runtime.set_mode", "human_ui_only", &[]),
-    http_op("runtime.set_busy_input_mode", "human_ui_only", &[]),
-    http_op("runtime.set_memory_audit_trigger_mode", "human_ui_only", &[]),
+    http_op("runtime.set_mode", "human_ui_only", &[req("mode", Str, "")]),
+    http_op("runtime.set_busy_input_mode", "human_ui_only", &[req("mode", Str, "")]),
+    http_op("runtime.set_memory_audit_trigger_mode", "human_ui_only", &[req("mode", Str, "")]),
     http_op(
         "runtime.resolve_startup_gate",
         "human_ui_only",

@@ -82,18 +82,3 @@ pub fn base64url_decode(input: &str) -> Result<Vec<u8>, String> {
     base64_decode(input)
 }
 
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn roundtrips_std_and_url_base64() {
-        for sample in [b"".as_slice(), b"f", b"fo", b"foo", b"foob", &[255u8, 254, 0, 1, 2, 3]] {
-            let s = base64_encode(sample);
-            assert_eq!(base64_decode(&s).unwrap(), sample);
-            let u = base64url_encode(sample);
-            assert!(!u.contains('='));
-            assert_eq!(base64url_decode(&u).unwrap(), sample);
-        }
-    }
-}

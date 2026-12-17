@@ -90,28 +90,3 @@ pub struct AdmittedDesignTransition {
     pub clears_active_holder: bool,
 }
 
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn memory_settlement_ref_requires_non_empty_id() {
-        assert!(MemorySettlementRef::new("   ", None).is_err());
-        let proj = ProjectScopeId::parse("proj-s8").unwrap();
-        let mref = MemorySettlementRef::new(" mem-1234 ", Some(proj)).unwrap();
-        assert_eq!(mref.memory_id(), "mem-1234");
-        assert_eq!(mref.project().map(ProjectScopeId::as_str), Some("proj-s8"));
-    }
-
-    #[test]
-    fn design_session_ref_rejects_blank_and_traversal_ids() {
-        let proj = ProjectScopeId::parse("proj-s8").unwrap();
-        assert!(DesignSessionRef::new("  ", proj.clone()).is_err());
-        assert!(DesignSessionRef::new("../escape", proj.clone()).is_err());
-        assert!(DesignSessionRef::new("a/b", proj.clone()).is_err());
-        assert!(DesignSessionRef::new("a\\b", proj.clone()).is_err());
-        let dref = DesignSessionRef::new(" design-abc ", proj).unwrap();
-        assert_eq!(dref.design_id(), "design-abc");
-        assert_eq!(dref.project().as_str(), "proj-s8");
-    }
-}

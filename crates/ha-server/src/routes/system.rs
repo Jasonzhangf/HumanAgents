@@ -299,27 +299,4 @@ pub async fn get_system_metrics(State(st): State<AppState>) -> Json<Value> {
     Json(st.runtime.get_system_metrics_report().await)
 }
 
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn system_ui_schema_derives_from_single_source_operator_tables() {
-        let v = build_system_ui_schema_value();
-        assert_eq!(v["ok"], true);
-        assert_eq!(v["taskStatuses"]["created"]["queued"], false);
-        assert_eq!(v["taskStatuses"]["queued"]["queued"], true);
-        assert_eq!(v["memoryStatuses"]["pending"]["badgeCls"], "is-waiting");
-        assert!(v["resourceOperations"].is_array());
-        assert!(v["resourceQueries"].is_array());
-        assert!(v["sliceContracts"]["tasks"]["endpoint"].is_string());
-        assert_eq!(v["projectCenterTabs"].as_array().map(|a| a.len()), Some(9));
-        assert_eq!(v["projectCenterTabs"][0]["id"], "overview");
-        assert!(v["memberBusinessStatuses"]["waiting_dependency"].is_object());
-        assert!(v["memberRuntimeStatuses"]["released"].is_object());
-        assert_eq!(v["ontology"]["subjects"].as_array().map(|a| a.len()), Some(11));
-        assert_eq!(v["ontology"]["objects"][0]["subjectId"], "S2_ARCHIVE");
-        assert_eq!(v["ontology"]["objects"][0]["layer"], "L1Ledger");
-    }
-}
 

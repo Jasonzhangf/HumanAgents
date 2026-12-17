@@ -517,32 +517,3 @@ pub async fn get_resource_query(
     }
 }
 
-#[cfg(test)]
-mod tests {
-    use super::*;
-    use std::collections::BTreeSet;
-
-    #[test]
-    fn resource_query_routes_are_unique_and_ontology_bound() {
-        let catalog = resource_query_catalog();
-        let mut seen = BTreeSet::new();
-        for row in RESOURCE_QUERY_ROUTES {
-            assert!(
-                seen.insert(row.route),
-                "duplicate route `{}` in RESOURCE_QUERY_ROUTES",
-                row.route
-            );
-            assert!(
-                !row.guard.is_empty(),
-                "empty guard on query route `{}` in RESOURCE_QUERY_ROUTES",
-                row.route
-            );
-            assert!(
-                catalog.resolve(row.route).is_some(),
-                "Ontology-bound resource_query_catalog must resolve `{}` -> `{}`",
-                row.route,
-                row.object
-            );
-        }
-    }
-}

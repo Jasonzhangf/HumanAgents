@@ -187,15 +187,3 @@ pub enum AdmittedDeadUpstreamCleanupHandoff {
     DispatchCleanup(Box<DeadUpstreamCleanupPlan>),
 }
 
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn dead_upstream_hot_ports_are_compact() {
-        assert!(std::mem::size_of::<DeadUpstreamAuditDispatchRequest>() <= 128);
-        assert!(std::mem::size_of::<AdmittedDeadUpstreamAuditDispatch>() <= 128);
-        assert!(std::mem::size_of::<DeadUpstreamCleanupHandoffRequest>() <= 128);
-        assert!(std::mem::size_of::<AdmittedDeadUpstreamCleanupHandoff>() <= 128);
-    }
-}

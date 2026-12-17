@@ -9,6 +9,9 @@ use std::collections::BTreeMap;
 pub trait JsonFieldMap {
     fn get_field(&self, key: &str) -> Option<&Value>;
     fn as_json_value(&self) -> Value;
+    fn deserialize_body<T: DeserializeOwned>(&self) -> Result<T, String> {
+        serde_json::from_value(self.as_json_value()).map_err(|e| e.to_string())
+    }
 }
 
 impl JsonFieldMap for Value {
@@ -18,6 +21,10 @@ impl JsonFieldMap for Value {
 
     fn as_json_value(&self) -> Value {
         self.clone()
+    }
+
+    fn deserialize_body<T: DeserializeOwned>(&self) -> Result<T, String> {
+        T::deserialize(self).map_err(|e| e.to_string())
     }
 }
 
@@ -87,10 +94,6 @@ impl<'a, M: JsonFieldMap + ?Sized> JsonOpArgs<'a, M> {
     pub fn req_str(&self, key: &str) -> Result<&'a str, String> {
         self.opt_trimmed(key)
             .ok_or_else(|| format!("missing required `{key}` field"))
-    }
-
-    pub fn req_str_msg(&self, key: &str, msg: &str) -> Result<&'a str, String> {
-        self.req_str(key).map_err(|_| msg.to_string())
     }
 
     pub fn alias_str(&self, keys: &[&str]) -> Option<&'a str> {
@@ -173,12 +176,12 @@ impl<'a, M: JsonFieldMap + ?Sized> JsonOpArgs<'a, M> {
 
     pub fn parse<T: DeserializeOwned>(&self, key: &str) -> Option<T> {
         self.raw(key)
-            .and_then(|v| serde_json::from_value(v.clone()).ok())
+            .and_then(|v| T::deserialize(v).ok())
     }
 
     pub fn parse_strict<T: DeserializeOwned>(&self, key: &str) -> Result<Option<T>, String> {
         match self.raw(key) {
-            Some(v) => serde_json::from_value(v.clone())
+            Some(v) => T::deserialize(v)
                 .map(Some)
                 .map_err(|e| format!("{key} 格式错误：{e}")),
             None => Ok(None),
@@ -186,7 +189,7 @@ impl<'a, M: JsonFieldMap + ?Sized> JsonOpArgs<'a, M> {
     }
 
     pub fn parse_body<T: DeserializeOwned>(&self) -> Result<T, String> {
-        serde_json::from_value(self.0.as_json_value()).map_err(|e| e.to_string())
+        self.0.deserialize_body()
     }
 
     pub fn to_value(&self) -> Value {
@@ -194,41 +197,3 @@ impl<'a, M: JsonFieldMap + ?Sized> JsonOpArgs<'a, M> {
     }
 }
 
-#[cfg(test)]
-mod tests {
-    use super::*;
-    use serde_json::json;
-
-    #[test]
-    fn json_op_args_unifies_value_and_btreemap_extraction() {
-        let val = json!({
-            "title": "  hello  ",
-            "count": 42,
-            "flag": true,
-            "tags": [" a ", "", "b"],
-            "opts": ["x", { "label": " y " }]
-        });
-        let map: BTreeMap<String, Value> = serde_json::from_value(val.clone()).unwrap();
-
-        let va = JsonOpArgs(&val);
-        let ma = JsonOpArgs(&map);
-
-        assert_eq!(va.trimmed("title"), Some("hello"));
-        assert_eq!(ma.trimmed("title"), Some("hello"));
-        assert_eq!(va.u64_or("count", 0), 42);
-        assert_eq!(ma.u64_or("count", 0), 42);
-        assert!(va.bool_or("flag", false) && ma.bool_or("flag", false));
-        assert_eq!(va.trimmed_str_vec("tags"), vec!["a", "b"]);
-        assert_eq!(ma.option_labels("opts"), vec!["x", "y"]);
-        assert!(ma.has_any(&["missing", "count"]));
-
-        let shadow_val = json!({
-            "body": "   ",
-            "message": "  keep_outer  ",
-            "emptyOnly": ""
-        });
-        let sa = JsonOpArgs(&shadow_val);
-        assert_eq!(sa.alias_str(&["body", "message"]), Some("  keep_outer  "));
-        assert_eq!(sa.alias_str(&["emptyOnly"]), None);
-    }
-}

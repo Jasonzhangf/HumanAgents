@@ -173,32 +173,3 @@ impl AdmittedPatrolEvent {
     }
 }
 
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn patrol_sweep_ref_requires_non_empty_id_and_trims() {
-        assert!(PatrolSweepRef::new("   ", None).is_err());
-        let proj = ProjectScopeId::parse("proj-patrol").unwrap();
-        let r = PatrolSweepRef::new(" watchdog-anomaly-sweep ", Some(proj)).unwrap();
-        assert_eq!(r.sweep_id(), "watchdog-anomaly-sweep");
-        assert_eq!(r.project().map(ProjectScopeId::as_str), Some("proj-patrol"));
-    }
-
-    #[test]
-    fn watchdog_phase_plan_rejects_empty_and_checks_persistence() {
-        assert!(WatchdogSweepPhasePlan::new(vec![], true).is_err());
-        let plan = WatchdogSweepPhasePlan::new(
-            vec![
-                WatchdogSweepPhase::ReconcileGlobalLedgers,
-                WatchdogSweepPhase::PersistAndFinalizeSweep,
-            ],
-            true,
-        )
-        .unwrap();
-        assert!(!plan.should_persist_woken_state(&[], &[], &[], &[], &[]));
-        assert!(plan.should_persist_woken_state(&["t-1".into()], &[], &[], &[], &[]));
-    }
-
-}

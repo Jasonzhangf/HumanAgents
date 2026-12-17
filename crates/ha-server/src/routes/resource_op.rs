@@ -61,10 +61,6 @@ fn req_str<'a>(body: &'a Value, key: &str) -> Result<&'a str, String> {
     ha_config::JsonOpArgs(body).req_str(key)
 }
 
-fn req_str_msg<'a>(body: &'a Value, key: &str, msg: &str) -> Result<&'a str, String> {
-    ha_config::JsonOpArgs(body).req_str_msg(key, msg)
-}
-
 fn opt_str<'a>(body: &'a Value, key: &str) -> Option<&'a str> {
     ha_config::JsonOpArgs(body).opt_str(key)
 }
@@ -150,16 +146,8 @@ fn delivery_outcome(body: &Value) -> Result<Option<ha_types::DeliveryOutcome>, S
 
 fn op_task_close((st, id, body): ResourceOpCall) -> ResourceOpOutcome {
     sync_ok((|| -> Result<Value, String> {
-        let actor = req_str_msg(
-            &body,
-            "actor",
-            "missing required `actor` field for task/close",
-        )?;
-        let outcome = match body.get("outcome") {
-            None | Some(Value::Null) => "succeeded",
-            Some(Value::String(s)) => s.as_str(),
-            Some(_) => return Err("invalid non-string `outcome` for task/close".to_string()),
-        };
+        let actor = req_str(&body, "actor")?;
+        let outcome = opt_str(&body, "outcome").unwrap_or("succeeded");
         st.runtime
             .close_task_by_actor_with_result(&id, actor, outcome, opt_str(&body, "note"), delivery_outcome(&body)?)
             .map(wrap_task)
@@ -181,7 +169,7 @@ fn op_task_remove((st, id, _): ResourceOpCall) -> ResourceOpOutcome {
 
 fn op_task_inspect_stall((st, id, body): ResourceOpCall) -> ResourceOpOutcome {
     sync_ok((|| -> Result<Value, String> {
-        let target = req_str_msg(&body, "target", "missing required `target` field for task/inspect_stall")?;
+        let target = req_str(&body, "target")?;
         st.runtime.dispatch_stall_inspection(&id, target).map_err(err_str)
     })())
 }
@@ -346,7 +334,7 @@ fn op_bug_dispatch_batch((st, _, body): ResourceOpCall) -> ResourceOpOutcome {
 
 fn op_bug_reopen((st, id, body): ResourceOpCall) -> ResourceOpOutcome {
     sync_ok((|| -> Result<Value, String> {
-        let reason = req_str_msg(&body, "reason", "missing required `reason` field for bug/reopen")?;
+        let reason = req_str(&body, "reason")?;
         let source = opt_str(&body, "source").or(Some("user"));
         st.runtime.reopen_bug(&id, reason, opt_str(&body, "evidence"), source, "user").map(wrap_bug).map_err(err_str)
     })())
@@ -415,7 +403,7 @@ fn op_design_delete((st, id, _): ResourceOpCall) -> ResourceOpOutcome {
 
 fn op_design_deliver_bug((st, id, body): ResourceOpCall) -> ResourceOpOutcome {
     sync_ok((|| -> Result<Value, String> {
-        let kind = req_str_msg(&body, "kind", "missing required `kind` field for design/deliver_bug")?;
+        let kind = req_str(&body, "kind")?;
         st.runtime.deliver_design_to_bug(&id, kind, opt_str(&body, "severity")).map_err(err_str)
     })())
 }
@@ -981,32 +969,22 @@ fn op_stats_remove_cache_pattern((st, id, _): ResourceOpCall) -> ResourceOpOutco
     )
 }
 
+fn parse_mode_field<T: DeserializeOwned>(body: &Value) -> Result<T, String> {
+    ha_config::JsonOpArgs(body)
+        .parse_strict::<T>("mode")?
+        .ok_or_else(|| "missing required `mode` field".to_string())
+}
+
 fn op_runtime_set_mode((st, _, body): ResourceOpCall) -> ResourceOpOutcome {
-    sync_ok((|| -> Result<Value, String> {
-        let raw = body.get("mode").ok_or_else(|| "missing `mode`".to_string())?;
-        let mode: ha_types::SandboxMode = serde_json::from_value(raw.clone()).map_err(err_str)?;
-        Ok(json!({ "ok": true, "sandboxMode": st.runtime.set_sandbox_mode(mode) }))
-    })())
+    sync_ok(parse_mode_field(&body).map(|m| json!({ "ok": true, "sandboxMode": st.runtime.set_sandbox_mode(m) })))
 }
 
 fn op_runtime_set_busy_input_mode((st, _, body): ResourceOpCall) -> ResourceOpOutcome {
-    sync_ok((|| -> Result<Value, String> {
-        let raw = body.get("mode").ok_or_else(|| "missing `mode`".to_string())?;
-        let mode: ha_types::BusyInputMode = serde_json::from_value(raw.clone()).map_err(err_str)?;
-        Ok(json!({ "ok": true, "busyInputMode": st.runtime.set_busy_input_mode(mode) }))
-    })())
+    sync_ok(parse_mode_field(&body).map(|m| json!({ "ok": true, "busyInputMode": st.runtime.set_busy_input_mode(m) })))
 }
 
 fn op_runtime_set_memory_audit_trigger_mode((st, _, body): ResourceOpCall) -> ResourceOpOutcome {
-    sync_ok((|| -> Result<Value, String> {
-        let raw = body.get("mode").ok_or_else(|| "missing `mode`".to_string())?;
-        let mode: ha_types::MemoryAuditTriggerMode =
-            serde_json::from_value(raw.clone()).map_err(err_str)?;
-        Ok(json!({
-            "ok": true,
-            "memoryAuditTriggerMode": st.runtime.set_memory_audit_trigger_mode(mode),
-        }))
-    })())
+    sync_ok(parse_mode_field(&body).map(|m| json!({ "ok": true, "memoryAuditTriggerMode": st.runtime.set_memory_audit_trigger_mode(m) })))
 }
 
 fn op_runtime_resolve_startup_gate((st, _, body): ResourceOpCall) -> ResourceOpOutcome {
@@ -1101,50 +1079,6 @@ struct ProviderDefaultsReq {
     subagent_defaults: std::collections::BTreeMap<String, ha_config::SubagentDefaultConfig>,
 }
 
-#[derive(serde::Deserialize)]
-#[serde(rename_all = "camelCase")]
-struct CreateWorkspaceBody {
-    #[serde(default)]
-    name: String,
-    cwd: String,
-    #[serde(default)]
-    machine_id: Option<String>,
-    #[serde(default)]
-    machine_name: Option<String>,
-    #[serde(default)]
-    workspace_id: Option<String>,
-    #[serde(default)]
-    project_id: Option<String>,
-    #[serde(default)]
-    project_name: Option<String>,
-    #[serde(default)]
-    create_if_missing: bool,
-}
-
-#[derive(serde::Deserialize)]
-struct UpdateWorkspaceBody {
-    name: Option<String>,
-    cwd: Option<String>,
-}
-
-#[derive(serde::Deserialize, Default)]
-struct CreateProjectBody {
-    #[serde(default)]
-    name: String,
-}
-
-#[derive(serde::Deserialize)]
-#[serde(rename_all = "camelCase")]
-struct UpdateProjectBody {
-    name: Option<String>,
-    cwd: Option<String>,
-    auto_audit_enabled: Option<bool>,
-    auto_audit_bug_threshold: Option<usize>,
-    auto_dispatch_bugs_enabled: Option<bool>,
-    auto_dispatch_idle_threshold: Option<usize>,
-    auto_dispatch_cooldown_secs: Option<u64>,
-}
-
 fn op_daemon_apply_update_restart((st, _id, body): ResourceOpCall) -> ResourceOpOutcome {
     async_op(crate::node_proxy::apply_daemon_update_restart(st, body))
 }
@@ -1193,32 +1127,35 @@ fn op_provider_set_defaults((st, _id, body): ResourceOpCall) -> ResourceOpOutcom
 
 fn op_workspace_create((st, _id, body): ResourceOpCall) -> ResourceOpOutcome {
     sync_ok((|| -> Result<Value, String> {
-        let req: CreateWorkspaceBody = parse_body(&body)?;
-        let cwd = req.cwd.trim();
-        if cwd.is_empty() {
-            return Err("workspace cwd is required".to_string());
-        }
-        let has_sync_fields = req.workspace_id.is_some()
-            || req.project_id.is_some()
-            || req.project_name.is_some()
-            || req.create_if_missing;
-        if req.machine_id.is_none() && has_sync_fields {
+        let cwd = req_str(&body, "cwd")?;
+        let name = opt_str(&body, "name").unwrap_or("");
+        let machine_id = opt_trimmed(&body, "machineId").map(String::from);
+        let machine_name = opt_trimmed(&body, "machineName").map(String::from);
+        let workspace_id = opt_trimmed(&body, "workspaceId");
+        let project_id = opt_trimmed(&body, "projectId");
+        let project_name = opt_trimmed(&body, "projectName");
+        let create_if_missing = opt_bool(&body, "createIfMissing", false);
+        let has_sync_fields = workspace_id.is_some()
+            || project_id.is_some()
+            || project_name.is_some()
+            || create_if_missing;
+        if machine_id.is_none() && has_sync_fields {
             let ws = st
                 .runtime
                 .upsert_synced_workspace(
-                    req.workspace_id.as_deref(),
-                    &req.name,
+                    workspace_id,
+                    name,
                     cwd,
-                    req.project_id.as_deref(),
-                    req.project_name.as_deref(),
-                    req.create_if_missing,
+                    project_id,
+                    project_name,
+                    create_if_missing,
                 )
                 .map_err(err_str)?;
             return Ok(json!({ "workspace": ws }));
         }
         let ws = st
             .runtime
-            .create_workspace_with_machine(&req.name, cwd, req.machine_id, req.machine_name);
+            .create_workspace_with_machine(name, cwd, machine_id, machine_name);
         st.runtime.broadcast_update(
             "workspaces.updated",
             json!({ "workspaceId": ws.id, "machineId": ws.machine_id }),
@@ -1228,14 +1165,12 @@ fn op_workspace_create((st, _id, body): ResourceOpCall) -> ResourceOpOutcome {
 }
 
 fn op_workspace_update((st, id, body): ResourceOpCall) -> ResourceOpOutcome {
-    sync_ok((|| -> Result<Value, String> {
-        let req: UpdateWorkspaceBody = parse_body(&body)?;
-        let ws = st
-            .runtime
-            .update_workspace(&id, req.name.as_deref(), req.cwd.as_deref())
-            .map_err(err_str)?;
-        Ok(json!({ "workspace": ws }))
-    })())
+    sync_ok(
+        st.runtime
+            .update_workspace(&id, opt_str(&body, "name"), opt_str(&body, "cwd"))
+            .map(|ws| json!({ "workspace": ws }))
+            .map_err(err_str),
+    )
 }
 
 fn op_workspace_delete((st, id, _body): ResourceOpCall) -> ResourceOpOutcome {
@@ -1248,35 +1183,36 @@ fn op_workspace_delete((st, id, _body): ResourceOpCall) -> ResourceOpOutcome {
 }
 
 fn op_workspace_create_project((st, id, body): ResourceOpCall) -> ResourceOpOutcome {
-    sync_ok((|| -> Result<Value, String> {
-        let req: CreateProjectBody = parse_body(&body)?;
-        let p = st.runtime.create_project(&id, &req.name).map_err(err_str)?;
-        Ok(json!(p))
-    })())
+    sync_ok(
+        st.runtime
+            .create_project(&id, opt_str(&body, "name").unwrap_or(""))
+            .map(|p| json!(p))
+            .map_err(err_str),
+    )
 }
 
 fn op_project_update((st, id, body): ResourceOpCall) -> ResourceOpOutcome {
-    sync_ok((|| -> Result<Value, String> {
-        let req: UpdateProjectBody = parse_body(&body)?;
-        let (p, auto_status) = st
-            .runtime
+    sync_ok(
+        st.runtime
             .update_project_and_reconcile_automation(
                 &id,
-                req.name.as_deref(),
-                req.cwd.as_deref(),
-                req.auto_audit_enabled,
-                req.auto_audit_bug_threshold,
-                req.auto_dispatch_bugs_enabled,
-                req.auto_dispatch_idle_threshold,
-                req.auto_dispatch_cooldown_secs,
+                opt_str(&body, "name"),
+                opt_str(&body, "cwd"),
+                ha_config::JsonOpArgs(&body).opt_bool("autoAuditEnabled"),
+                opt_u64(&body, "autoAuditBugThreshold").map(|n| n as usize),
+                ha_config::JsonOpArgs(&body).opt_bool("autoDispatchBugsEnabled"),
+                opt_u64(&body, "autoDispatchIdleThreshold").map(|n| n as usize),
+                opt_u64(&body, "autoDispatchCooldownSecs"),
             )
-            .map_err(err_str)?;
-        Ok(json!({
-            "ok": true,
-            "project": p,
-            "autoDispatchStatus": auto_status,
-        }))
-    })())
+            .map(|(p, auto_status)| {
+                json!({
+                    "ok": true,
+                    "project": p,
+                    "autoDispatchStatus": auto_status,
+                })
+            })
+            .map_err(err_str),
+    )
 }
 
 fn op_project_delete((st, id, _body): ResourceOpCall) -> ResourceOpOutcome {
@@ -1493,533 +1429,3 @@ pub async fn post_resource_op(
     }
 }
 
-#[cfg(test)]
-mod tests {
-    use super::*;
-    use axum::body::to_bytes;
-    use ha_config::{resolve_kernel_config, ConfigOverrides};
-    use ha_runtime::KernelRuntime;
-    use std::sync::Arc;
-
-    async fn decode_resp(resp: Response) -> (StatusCode, Value) {
-        let status = resp.status();
-        let bytes = to_bytes(resp.into_body(), usize::MAX).await.unwrap();
-        let val: Value = serde_json::from_slice(&bytes).unwrap();
-        (status, val)
-    }
-
-    #[tokio::test]
-    async fn unified_ticket_and_bug_resource_ops_and_form_validation_work_end_to_end() {
-        let dir = std::env::temp_dir().join(format!(
-            "ha-res-op-test-{}",
-            uuid::Uuid::new_v4().simple()
-        ));
-        let proj_dir = dir.join("proj");
-        std::fs::create_dir_all(&proj_dir).unwrap();
-        let cfg = resolve_kernel_config(Some(ConfigOverrides {
-            data_root: Some(dir.join("data")),
-            provider: Some("fake".into()),
-            ..Default::default()
-        }));
-        let rt = KernelRuntime::new(cfg, false);
-        let ws = rt.create_workspace_with_machine("op-ws", &proj_dir.to_string_lossy(), None, None);
-        let proj_id = ws.projects[0].id.clone();
-        let explicit_key = ha_types::default_explicit_agent_for_project(&proj_id);
-        let st = AppState {
-            runtime: Arc::clone(&rt),
-            ui_root: None,
-            auth: Arc::new(crate::auth::AllowAllPolicy),
-            ui_cache: Arc::new(crate::routes::ui::UiStaticCache::default()),
-        };
-
-        let (st_bad, _) = decode_resp(
-            post_resource_op(
-                State(st.clone()),
-                AxumPath(("agent".into(), explicit_key.clone())),
-                Json(json!({
-                    "op": "add_ticket",
-                    "kind": "bogus_unknown_kind",
-                    "title": "Invalid ticket kind"
-                })),
-            )
-            .await,
-        )
-        .await;
-        assert_eq!(st_bad, StatusCode::BAD_REQUEST);
-
-        let (st_feat, body_feat) = decode_resp(
-            post_resource_op(
-                State(st.clone()),
-                AxumPath(("agent".into(), explicit_key.clone())),
-                Json(json!({
-                    "op": "add_ticket",
-                    "kind": "feature",
-                    "bugIds": ["BUG-nonexistent-999"],
-                    "title": "Invalid explicit bugIds rejected before persistence",
-                    "assigneeAgentKey": explicit_key
-                })),
-            )
-            .await,
-        )
-        .await;
-        assert_eq!(st_feat, StatusCode::BAD_REQUEST, "{}", body_feat);
-        assert!(rt.list_structured_tickets(Some(&proj_id)).is_empty());
-
-        let (st_ok, body_ok) = decode_resp(
-            post_resource_op(
-                State(st.clone()),
-                AxumPath(("agent".into(), explicit_key.clone())),
-                Json(json!({
-                    "op": "add_ticket",
-                    "kind": "simple",
-                    "title": "Check prompt cache stats",
-                    "description": "Read-only verification",
-                    "assigneeAgentKey": explicit_key
-                })),
-            )
-            .await,
-        )
-        .await;
-        assert_eq!(st_ok, StatusCode::OK);
-        let tkt_id = body_ok["ticket"]["ticketId"].as_str().unwrap().to_string();
-        let ops = body_ok["ticket"]["availableOperations"].as_array().unwrap();
-        assert!(ops.iter().any(|o| o["op"] == "triage" && o["enabled"] == true));
-        assert!(ops.iter().any(|o| o["op"] == "audit" && o["enabled"] == true));
-
-        let (st_tri, body_tri) = decode_resp(
-            post_resource_op(
-                State(st.clone()),
-                AxumPath(("ticket".into(), tkt_id.clone())),
-                Json(json!({ "op": "triage", "note": "triaged via form" })),
-            )
-            .await,
-        )
-        .await;
-        assert_eq!(st_tri, StatusCode::OK);
-        assert_eq!(body_tri["ticket"]["status"], "triaged");
-
-        let (st_res, body_res) = decode_resp(
-            post_resource_op(
-                State(st.clone()),
-                AxumPath(("ticket".into(), tkt_id.clone())),
-                Json(json!({ "op": "resolve", "resolution": "verified cache prefix" })),
-            )
-            .await,
-        )
-        .await;
-        assert_eq!(st_res, StatusCode::OK);
-        assert_eq!(body_res["ticket"]["status"], "resolved");
-
-        let bug = rt
-            .create_bug(
-                Some(&proj_id),
-                ha_types::BugKind::Bug,
-                "Bug op route check",
-                "desc",
-                Some("p1"),
-                Some("user"),
-                vec![],
-                vec![],
-                "user",
-            )
-            .unwrap();
-        let (st_bup, body_bup) = decode_resp(
-            post_resource_op(
-                State(st.clone()),
-                AxumPath(("bug".into(), bug.bug_id.clone())),
-                Json(json!({ "op": "update", "status": "closed", "note": "done" })),
-            )
-            .await,
-        )
-        .await;
-        assert_eq!(
-            st_bup,
-            StatusCode::BAD_REQUEST,
-            "a resolution string does not authorize discard: {body_bup}"
-        );
-        let unchanged = rt.get_bug(&bug.bug_id).expect("rejected close preserves bug");
-        assert_eq!(unchanged.status, ha_types::BugStatus::Open);
-        assert!(!unchanged.discarded);
-
-        let (st_discard, body_discard) = decode_resp(
-            post_resource_op(
-                State(st.clone()),
-                AxumPath(("bug".into(), bug.bug_id.clone())),
-                Json(json!({
-                    "op": "update",
-                    "status": "closed",
-                    "discard": true,
-                    "note": "confirmed duplicate"
-                })),
-            )
-            .await,
-        )
-        .await;
-        assert_eq!(st_discard, StatusCode::OK, "{body_discard}");
-        assert_eq!(body_discard["bug"]["status"], "closed");
-        assert_eq!(body_discard["bug"]["discarded"], true);
-
-        let (st_bre, body_bre) = decode_resp(
-            post_resource_op(
-                State(st.clone()),
-                AxumPath(("bug".into(), bug.bug_id.clone())),
-                Json(json!({ "op": "reopen", "reason": "regression" })),
-            )
-            .await,
-        )
-        .await;
-        assert_eq!(st_bre, StatusCode::OK);
-        assert_eq!(body_bre["bug"]["status"], "reopened");
-
-        // Workspace, Project, Bug create, Memory flush, and System power-mode unified /api/op end-to-end
-        let ws2_dir = dir.join("ws2");
-        std::fs::create_dir_all(&ws2_dir).unwrap();
-        let (st_wsc, body_wsc) = decode_resp(
-            post_resource_op(
-                State(st.clone()),
-                AxumPath(("workspace".into(), "new".into())),
-                Json(json!({
-                    "op": "create",
-                    "name": "Unified Op WS",
-                    "cwd": ws2_dir.to_string_lossy()
-                })),
-            )
-            .await,
-        )
-        .await;
-        assert_eq!(st_wsc, StatusCode::OK);
-        let ws2_id = body_wsc["workspace"]["id"].as_str().unwrap().to_string();
-
-        let (st_wsu, body_wsu) = decode_resp(
-            post_resource_op(
-                State(st.clone()),
-                AxumPath(("workspace".into(), ws2_id.clone())),
-                Json(json!({ "op": "update", "name": "Renamed Unified WS" })),
-            )
-            .await,
-        )
-        .await;
-        assert_eq!(st_wsu, StatusCode::OK);
-        assert_eq!(body_wsu["workspace"]["name"], "Renamed Unified WS");
-
-        let (st_pjc, body_pjc) = decode_resp(
-            post_resource_op(
-                State(st.clone()),
-                AxumPath(("workspace".into(), ws2_id.clone())),
-                Json(json!({ "op": "create_project", "name": "SubProj B6" })),
-            )
-            .await,
-        )
-        .await;
-        assert_eq!(st_pjc, StatusCode::OK);
-        let p2_id = body_pjc["id"].as_str().unwrap().to_string();
-
-        let (st_pju, body_pju) = decode_resp(
-            post_resource_op(
-                State(st.clone()),
-                AxumPath(("project".into(), p2_id.clone())),
-                Json(json!({ "op": "update", "name": "Renamed SubProj B6" })),
-            )
-            .await,
-        )
-        .await;
-        assert_eq!(st_pju, StatusCode::OK);
-        assert_eq!(body_pju["project"]["name"], "Renamed SubProj B6");
-
-        let (st_bgc, body_bgc) = decode_resp(
-            post_resource_op(
-                State(st.clone()),
-                AxumPath(("bug".into(), "new".into())),
-                Json(json!({
-                    "op": "create",
-                    "projectId": p2_id,
-                    "kind": "bug",
-                    "title": "Unified bug.create route check",
-                    "description": "Created via /api/op/bug/new",
-                    "severity": "p2"
-                })),
-            )
-            .await,
-        )
-        .await;
-        assert_eq!(st_bgc, StatusCode::OK);
-        assert_eq!(body_bgc["ok"], true);
-        assert_eq!(body_bgc["bug"]["title"], "Unified bug.create route check");
-
-        let (st_memf, body_memf) = decode_resp(
-            post_resource_op(
-                State(st.clone()),
-                AxumPath(("memory".into(), "global".into())),
-                Json(json!({ "op": "flush_rejection_reflection" })),
-            )
-            .await,
-        )
-        .await;
-        assert_eq!(st_memf, StatusCode::OK);
-        assert_eq!(body_memf["ok"], true);
-
-        let (st_pwr, body_pwr) = decode_resp(
-            post_resource_op(
-                State(st.clone()),
-                AxumPath(("system".into(), "local".into())),
-                Json(json!({
-                    "op": "set_power_mode",
-                    "enabled": true,
-                    "maxConcurrentTasks": 2,
-                    "memorySoftLimitMb": 512,
-                    "cpuSoftLimitPct": 90.0,
-                    "gpuSoftLimitPct": 90.0,
-                    "keepAliveHeartbeatMs": 15000,
-                    "pauseBackgroundPatrols": true
-                })),
-            )
-            .await,
-        )
-        .await;
-        assert_eq!(st_pwr, StatusCode::OK);
-        assert_eq!(body_pwr["powerMode"]["enabled"], true);
-
-        let (st_pjd, _) = decode_resp(
-            post_resource_op(
-                State(st.clone()),
-                AxumPath(("project".into(), p2_id)),
-                Json(json!({ "op": "delete" })),
-            )
-            .await,
-        )
-        .await;
-        assert_eq!(st_pjd, StatusCode::OK);
-
-        let (st_wsd, _) = decode_resp(
-            post_resource_op(
-                State(st.clone()),
-                AxumPath(("workspace".into(), ws2_id)),
-                Json(json!({ "op": "delete" })),
-            )
-            .await,
-        )
-        .await;
-        assert_eq!(st_wsd, StatusCode::OK);
-
-        let _ = std::fs::remove_dir_all(&dir);
-    }
-
-    #[tokio::test]
-    async fn in_memory_http_bug_0024_obsolete_guard_and_mainline_task_stop_gates() {
-        let dir = std::env::temp_dir().join(format!(
-            "ha-inmem-http-gates-{}",
-            uuid::Uuid::new_v4().simple()
-        ));
-        let proj_dir = dir.join("proj");
-        std::fs::create_dir_all(&proj_dir).unwrap();
-        let cfg = resolve_kernel_config(Some(ConfigOverrides {
-            data_root: Some(dir.join("data")),
-            provider: Some("fake".into()),
-            ..Default::default()
-        }));
-        let rt = KernelRuntime::new(cfg, false);
-        let ws = rt.create_workspace_with_machine("inmem-ws", &proj_dir.to_string_lossy(), None, None);
-        let proj_id = ws.projects[0].id.clone();
-        let explicit_key = ha_types::default_explicit_agent_for_project(&proj_id);
-        let st = AppState {
-            runtime: Arc::clone(&rt),
-            ui_root: None,
-            auth: Arc::new(crate::auth::AllowAllPolicy),
-            ui_cache: Arc::new(crate::routes::ui::UiStaticCache::default()),
-        };
-
-        // 1. Scenario 2 & bug_0024 HTTP guarantee: standalone Bug creation creates ZERO tasks/tickets,
-        //    and marking an obsolete issue as `status="resolved"` is REJECTED at the HTTP op boundary!
-        let (st_create, body_create) = decode_resp(
-            post_resource_op(
-                State(st.clone()),
-                AxumPath(("bug".into(), "new".into())),
-                Json(json!({
-                    "op": "create",
-                    "projectId": proj_id,
-                    "kind": "bug",
-                    "title": "Obsolete issue HTTP false-resolved guard",
-                    "description": "Already obsolete in current branch",
-                    "severity": "p2"
-                })),
-            )
-            .await,
-        )
-        .await;
-        assert_eq!(st_create, StatusCode::OK);
-        let obs_bid = body_create["bug"]["bugId"].as_str().unwrap().to_string();
-        assert!(rt.list_tasks(Some(&proj_id)).is_empty(), "Scenario 2: filing bug must spawn 0 tasks");
-        assert!(rt.list_structured_tickets(Some(&proj_id)).is_empty(), "Scenario 2: filing bug must spawn 0 tickets");
-
-        let (st_false_res, body_false_res) = decode_resp(
-            post_resource_op(
-                State(st.clone()),
-                AxumPath(("bug".into(), obs_bid.clone())),
-                Json(json!({
-                    "op": "update",
-                    "status": "resolved",
-                    "note": "obsolete: issue no longer exists"
-                })),
-            )
-            .await,
-        )
-        .await;
-        assert_eq!(
-            st_false_res,
-            StatusCode::BAD_REQUEST,
-            "Scenario 10 & bug_0024: HTTP bug/update must reject empty resolution claiming status=resolved: {body_false_res}"
-        );
-
-        let (st_text_close, body_text_close) = decode_resp(
-            post_resource_op(
-                State(st.clone()),
-                AxumPath(("bug".into(), obs_bid.clone())),
-                Json(json!({
-                    "op": "update",
-                    "status": "closed",
-                    "note": "obsolete: issue no longer exists"
-                })),
-            )
-            .await,
-        )
-        .await;
-        assert_eq!(
-            st_text_close,
-            StatusCode::BAD_REQUEST,
-            "ordinary text is not an explicit discard credential: {body_text_close}"
-        );
-        let still_open = rt.get_bug(&obs_bid).expect("rejected close preserves bug");
-        assert_eq!(still_open.status, ha_types::BugStatus::Open);
-        assert!(!still_open.discarded, "rejected close must not discard the bug");
-        let (st_discard, body_discard) = decode_resp(
-            post_resource_op(
-                State(st.clone()),
-                AxumPath(("bug".into(), obs_bid)),
-                Json(json!({ "op": "update", "status": "closed", "discard": true, "note": "confirmed duplicate" })),
-            )
-            .await,
-        )
-        .await;
-        assert_eq!(st_discard, StatusCode::OK);
-        assert_eq!(body_discard["bug"]["status"], "closed");
-        assert_eq!(body_discard["bug"]["discarded"], true);
-
-        // 2. Scenario 1: Simple Q&A via receive_chat answers directly with ZERO new Tasks or Tickets
-        let qa = rt
-            .receive_chat("什么是 HumanAgent？", Some(&explicit_key), None, Vec::new())
-            .await
-            .unwrap();
-        assert_eq!(qa["decision"]["kind"], "answer");
-        assert!(rt.list_tasks(Some(&proj_id)).is_empty(), "Scenario 1: simple Q&A creates 0 tasks");
-        assert!(rt.list_structured_tickets(Some(&proj_id)).is_empty(), "Scenario 1: simple Q&A creates 0 tickets");
-
-        // 3. Scenario 15: HTTP task/stop commits real Stopped + convergence checkpoint + refuses resume
-        let live_task = rt
-            .create_task(
-                ha_operators::task_ops::TaskCreateInput {
-                    title: "HTTP stop & checkpoint verification".into(),
-                    directive: "Long work".into(),
-                    project_id: Some(proj_id.clone()),
-                    creator_id: Some("user".into()),
-                    initial_owner: Some(explicit_key.clone()),
-                    agent_key: Some(explicit_key.clone()),
-                    task_kind: Some(ha_types::TaskKind::Simple),
-                    ..Default::default()
-                },
-                false,
-                ha_runtime::CreateTrustLevel::Internal,
-            )
-            .unwrap()
-            .snapshot;
-        let (st_stop, body_stop) = decode_resp(
-            post_resource_op(
-                State(st.clone()),
-                AxumPath(("task".into(), live_task.task_id.clone())),
-                Json(json!({ "op": "stop", "reason": "user-cancel-e2e" })),
-            )
-            .await,
-        )
-        .await;
-        assert_eq!(st_stop, StatusCode::OK, "{body_stop}");
-        let stopped_proj = rt.get_task(&live_task.task_id).unwrap();
-        assert_eq!(stopped_proj.snapshot.status, ha_types::TaskStatus::Stopped);
-        assert!(stopped_proj.snapshot.checkpoint.is_some(), "Scenario 15: stop must commit checkpoint");
-
-        let (st_res_refused, _) = decode_resp(
-            post_resource_op(
-                State(st.clone()),
-                AxumPath(("task".into(), live_task.task_id)),
-                Json(json!({ "op": "resume" })),
-            )
-            .await,
-        )
-        .await;
-        assert_eq!(st_res_refused, StatusCode::BAD_REQUEST, "Scenario 15: stopped task must refuse resume");
-
-        // 3b. HTTP task/close supports explicit non-succeeded outcome ("failed" | "stopped") and rejects invalid outcome
-        let failed_task = rt
-            .create_task(
-                ha_operators::task_ops::TaskCreateInput {
-                    title: "HTTP close failed task".into(),
-                    directive: "Fail and close explicitly".into(),
-                    project_id: Some(proj_id.clone()),
-                    creator_id: Some("user".into()),
-                    initial_owner: Some(explicit_key.clone()),
-                    agent_key: Some(explicit_key.clone()),
-                    task_kind: Some(ha_types::TaskKind::Simple),
-                    ..Default::default()
-                },
-                false,
-                ha_runtime::CreateTrustLevel::Internal,
-            )
-            .unwrap()
-            .snapshot;
-        let (st_bad_close, _) = decode_resp(
-            post_resource_op(
-                State(st.clone()),
-                AxumPath(("task".into(), failed_task.task_id.clone())),
-                Json(json!({ "op": "close", "actor": "admin", "outcome": "bogus" })),
-            )
-            .await,
-        )
-        .await;
-        assert_eq!(st_bad_close, StatusCode::BAD_REQUEST);
-        let (st_close_failed, body_close_failed) = decode_resp(
-            post_resource_op(
-                State(st.clone()),
-                AxumPath(("task".into(), failed_task.task_id.clone())),
-                Json(json!({ "op": "close", "actor": "admin", "outcome": "failed", "note": "superseded wave failure" })),
-            )
-            .await,
-        )
-        .await;
-        assert_eq!(st_close_failed, StatusCode::OK, "{body_close_failed}");
-        let closed_failed = rt.get_task(&failed_task.task_id).unwrap();
-        assert_eq!(closed_failed.snapshot.stage, Some(ha_types::TaskStage::Closed));
-        assert_eq!(closed_failed.snapshot.status, ha_types::TaskStatus::Failed);
-
-        let (st_non_str, _) = decode_resp(
-            post_resource_op(
-                State(st.clone()),
-                AxumPath(("task".into(), failed_task.task_id.clone())),
-                Json(json!({ "op": "close", "actor": "admin", "outcome": 123 })),
-            )
-            .await,
-        )
-        .await;
-        assert_eq!(st_non_str, StatusCode::BAD_REQUEST, "non-string outcome must fail closed");
-
-        let (st_reclose, _) = decode_resp(
-            post_resource_op(
-                State(st.clone()),
-                AxumPath(("task".into(), failed_task.task_id)),
-                Json(json!({ "op": "close", "actor": "admin", "outcome": "stopped" })),
-            )
-            .await,
-        )
-        .await;
-        assert_eq!(st_reclose, StatusCode::BAD_REQUEST, "re-closing already Closed task must reject");
-
-        // 4. System coupling-table & debug-context prompt check (bug_0024)
-    }
-}

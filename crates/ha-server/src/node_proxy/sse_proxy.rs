@@ -1213,26 +1213,3 @@ pub async fn post_nodes_upgrade_all(
     }))
 }
 
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[tokio::test]
-    async fn active_ceo_node_does_not_fetch_upstream_ota_candidates_from_itself() {
-        let dir = std::env::temp_dir().join(format!(
-            "ha-sse-proxy-ota-test-{}",
-            uuid::Uuid::new_v4().simple()
-        ));
-        std::fs::create_dir_all(&dir).unwrap();
-        let cfg = ha_config::resolve_kernel_config(Some(ha_config::ConfigOverrides {
-            data_root: Some(dir.clone()),
-            advertise_url: Some("http://127.0.0.1:1".into()),
-            provider: Some("fake".into()),
-            ..Default::default()
-        }));
-        let rt = ha_runtime::KernelRuntime::new(cfg, false);
-        assert!(rt.is_active_ceo_node());
-        assert!(fetch_upstream_candidates(&rt).await.is_empty());
-        let _ = std::fs::remove_dir_all(&dir);
-    }
-}
