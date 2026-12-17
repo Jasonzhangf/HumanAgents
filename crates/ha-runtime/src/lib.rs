@@ -135,6 +135,7 @@ pub(crate) struct RuntimeState {
     pub(crate) playground_dir: PathBuf,
     pub(crate) save_success_logs: bool,
     pub(crate) busy_input_mode: ha_types::BusyInputMode,
+    pub(crate) memory_audit_trigger_mode: ha_types::MemoryAuditTriggerMode,
     pub(crate) stats_timezone: String,
     pub(crate) queued_prompts: Vec<ha_types::QueuedPromptItem>,
     pub(crate) flushing_user_fifo_agents: HashSet<String>,
@@ -225,6 +226,7 @@ pub struct KernelRuntime {
     pub(crate) notification_coalesce_window_ms: std::sync::atomic::AtomicU64,
     pub(crate) provider_gate_notify: Arc<tokio::sync::Notify>,
     pub(crate) congestion_clock_origin: std::sync::OnceLock<tokio::time::Instant>,
+    pub(crate) post_close_anomaly_sweep_scheduled: std::sync::atomic::AtomicBool,
 }
 
 impl KernelRuntime {
@@ -239,7 +241,10 @@ impl KernelRuntime {
             saved_save_success_logs,
             saved_busy_input_mode,
             saved_stats_timezone,
+            saved_memory_audit_trigger_mode,
         ) = load_runtime_settings(&config.data_root);
+        let initial_memory_audit_trigger_mode =
+            saved_memory_audit_trigger_mode.unwrap_or(config.memory_audit_trigger_mode);
         let initial_queued_prompts = workspace::load_queued_prompts(&config.data_root);
         let initial_agent_inbox = inbox::load_agent_inbox(&config.data_root);
         let initial_watchdog_woken = Self::load_watchdog_woken_state(&config.data_root);
@@ -306,6 +311,7 @@ impl KernelRuntime {
                 playground_dir: initial_playground_dir,
                 save_success_logs,
                 busy_input_mode: saved_busy_input_mode,
+                memory_audit_trigger_mode: initial_memory_audit_trigger_mode,
                 stats_timezone: saved_stats_timezone,
                 queued_prompts: initial_queued_prompts,
                 flushing_user_fifo_agents: HashSet::new(),
@@ -373,6 +379,7 @@ impl KernelRuntime {
             }),
             provider_gate_notify: Arc::new(tokio::sync::Notify::new()),
             congestion_clock_origin: std::sync::OnceLock::new(),
+            post_close_anomaly_sweep_scheduled: std::sync::atomic::AtomicBool::new(false),
         });
         runtime.load_and_recover(skip_recovery);
         if let Err(error) = runtime.recover_terminal_cross_machine_ticket_reports() {

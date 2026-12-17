@@ -152,11 +152,11 @@ fn close_task(
                 admitted.verified_review_receipt_id.as_deref(), Some(raw_summary),
             );
             ctx.rt.cascade_close_reviewed_children(tid, outcome);
-            let _ = ctx.rt.activate_memory_agent_for_closed_task(&s, outcome);
+            ctx.rt
+                .schedule_post_close_background_hooks(s.clone(), outcome.to_string());
             ctx.rt.broadcast_update("task.updated", build_task_closed_broadcast_json_pure(tid, outcome));
             ctx.rt.notify_dag_reevaluation(tid, "task_closed");
             ctx.rt.drain_queue();
-            let _ = ctx.rt.inspect_task_anomalies();
             ok_json(s)
         }
         Err(e) => Err(format_close_turn_kernel_error_pure(e)),

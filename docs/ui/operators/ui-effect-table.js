@@ -97,6 +97,11 @@ export const UI_EFFECT_TABLE = Object.freeze({
     swallowError: false,
     run: (p) => apiClient.setBusyInputMode(p.mode),
   }),
+  'runtime.set_memory_audit_trigger_mode': Object.freeze({
+    post: 'refresh_all',
+    swallowError: false,
+    run: (p) => apiClient.setMemoryAuditTriggerMode(p.mode),
+  }),
 
   // --- Project Paths ---
   'agent.add_path': Object.freeze({

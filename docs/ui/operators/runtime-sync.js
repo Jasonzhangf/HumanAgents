@@ -253,6 +253,7 @@ export function createRuntimeSyncController({
       if (queueRes && !queueRes.aborted) {
         state.queuedPrompts = Array.isArray(queueRes.items) ? queueRes.items : [];
         if (queueRes.busyInputMode) state.busyInputMode = queueRes.busyInputMode;
+        if (queueRes.memoryAuditTriggerMode) state.memoryAuditTriggerMode = queueRes.memoryAuditTriggerMode;
         dirty.add('main');
       }
       if (dirty.size > 0) {
@@ -803,6 +804,7 @@ export function createRuntimeSyncController({
       if (queueRes && !queueRes.aborted) {
         state.queuedPrompts = Array.isArray(queueRes.items) ? queueRes.items : [];
         if (queueRes.busyInputMode) state.busyInputMode = queueRes.busyInputMode;
+        if (queueRes.memoryAuditTriggerMode) state.memoryAuditTriggerMode = queueRes.memoryAuditTriggerMode;
       }
       if (state.activeNodeId) {
         state.remoteNodeSnapshots[state.activeNodeId] = {

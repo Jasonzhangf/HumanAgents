@@ -100,6 +100,7 @@ export const UI_STORE_SCHEMA_TABLE = Object.freeze([
 
   // Input queue, approvals & ledger selections
   { key: 'busyInputMode', group: 'composer', createDefault: () => 'steer' },
+  { key: 'memoryAuditTriggerMode', group: 'composer', createDefault: () => 'daily' },
   { key: 'queuedPrompts', group: 'composer', createDefault: () => [] },
   { key: 'editingQueueId', group: 'composer', createDefault: () => null },
   { key: 'composerTargetRef', group: 'composer', createDefault: () => null },

@@ -14,6 +14,7 @@ pub const DEFAULT_MAX_SESSIONS_MB: u64 = 10240;
 pub const DEFAULT_HEADLESS_MAX_SESSIONS_MB: u64 = 1024;
 pub const DEFAULT_AUTO_ARCHIVE_AFTER_DAYS: u64 = 7;
 pub const DEFAULT_FIRST_RESPONSE_TIMEOUT_MS: u64 = 60_000;
+pub const DEFAULT_STOP_TIMEOUT_MS: u64 = 30_000;
 
 fn default_max_sessions_mb() -> u64 {
     DEFAULT_MAX_SESSIONS_MB
@@ -134,6 +135,10 @@ pub struct KernelRuntimeConfig {
     #[serde(default)]
     pub playground_dir: PathBuf,
     pub max_concurrent_tasks: usize,
+    #[serde(default = "default_stop_timeout_ms")]
+    pub stop_timeout_ms: u64,
+    #[serde(default)]
+    pub memory_audit_trigger_mode: ha_types::MemoryAuditTriggerMode,
     pub context_window_tokens: usize,
     #[serde(default = "default_compact_threshold_percent")]
     pub compact_threshold_percent: usize,
@@ -174,6 +179,10 @@ fn default_compact_keep_recent_steps() -> usize {
     DEFAULT_COMPACT_KEEP_RECENT_STEPS
 }
 
+fn default_stop_timeout_ms() -> u64 {
+    DEFAULT_STOP_TIMEOUT_MS
+}
+
 #[derive(Debug, Default, Clone)]
 pub struct ConfigOverrides {
     pub data_root: Option<PathBuf>,
@@ -192,6 +201,8 @@ pub struct ConfigOverrides {
     pub auto_archive_after_days: Option<u64>,
     pub sessions_backup_dir: Option<PathBuf>,
     pub playground_dir: Option<PathBuf>,
+    pub stop_timeout_ms: Option<u64>,
+    pub memory_audit_trigger_mode: Option<ha_types::MemoryAuditTriggerMode>,
 }
 
 #[cfg(test)]

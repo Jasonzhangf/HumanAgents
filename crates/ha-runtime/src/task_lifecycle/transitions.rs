@@ -555,7 +555,7 @@ impl KernelRuntime {
             let mut txs = Vec::new();
             let mut notifies = Vec::new();
             for id in &unique_ids {
-                if let Some(tx) = st.abort_txs.remove(id) {
+                if let Some(tx) = st.abort_txs.get(id).cloned() {
                     txs.push(tx);
                 }
                 if let Some(n) = st.done_notifies.get(id).cloned() {
@@ -567,7 +567,12 @@ impl KernelRuntime {
         for tx in txs {
             let _ = tx.send(true);
         }
-        let deadline = tokio::time::Instant::now() + std::time::Duration::from_secs(5);
+        let timeout_ms = ha_operators::fsm::task_fsm_op::resolve_stop_timeout_ms(
+            self.config.stop_timeout_ms,
+            reason == "steered",
+        )
+        .map_err(KernelError::Invalid)?;
+        let deadline = tokio::time::Instant::now() + std::time::Duration::from_millis(timeout_ms);
         for done in notifies {
             let rem = deadline.saturating_duration_since(tokio::time::Instant::now());
             if rem.is_zero() || tokio::time::timeout(rem, done).await.is_err() {
@@ -580,6 +585,7 @@ impl KernelRuntime {
             let mut st = self.state.write().unwrap_or_else(|e| e.into_inner());
             for id in &unique_ids {
                 st.active.remove(id);
+                st.abort_txs.remove(id);
                 st.done_notifies.remove(id);
                 st.pending_requeue.remove(id);
             }
@@ -1840,6 +1846,94 @@ mod tests {
             scheduled_or_done,
             "wake_dependency_dependents must place Created dependent into queue/active or run it"
         );
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[tokio::test]
+    async fn stop_task_uses_configured_timeout_and_preserves_abort_tx_on_timeout() {
+        let dir = std::env::temp_dir().join(format!(
+            "ha-stop-timeout-{}",
+            uuid::Uuid::new_v4().simple()
+        ));
+        let cfg = ha_config::resolve_kernel_config(Some(ha_config::ConfigOverrides {
+            data_root: Some(dir.clone()),
+            provider: Some("fake".into()),
+            stop_timeout_ms: Some(80),
+            ..Default::default()
+        }));
+        let rt = KernelRuntime::new(cfg, false);
+        let task = rt
+            .create_task(
+                ha_operators::task_ops::TaskCreateInput {
+                    title: "Slow active task".into(),
+                    directive: "run".into(),
+                    project_id: Some("proj-stop".into()),
+                    creator_id: Some("user".into()),
+                    initial_owner: Some("proj-stop:explicit".into()),
+                    agent_key: Some("proj-stop:explicit".into()),
+                    ..Default::default()
+                },
+                false,
+                crate::CreateTrustLevel::Internal,
+            )
+            .unwrap()
+            .snapshot;
+
+        let (abort_tx, mut abort_rx) = tokio::sync::watch::channel(false);
+        let done_notify = std::sync::Arc::new(tokio::sync::Notify::new());
+        {
+            let mut st = rt.write_state();
+            st.active.insert(task.task_id.clone());
+            st.abort_txs.insert(task.task_id.clone(), abort_tx);
+            st.done_notifies
+                .insert(task.task_id.clone(), done_notify.clone());
+        }
+
+        // First stop attempt times out after configured 80ms (~100ms elapsed, not 5000ms),
+        // sends abort signal, and preserves abort_tx so retry remains possible.
+        let started = std::time::Instant::now();
+        let err = rt
+            .stop_task_set_internal(
+                std::slice::from_ref(&task.task_id),
+                "steered",
+                false,
+                false,
+            )
+            .await
+            .unwrap_err();
+        let elapsed = started.elapsed();
+        assert!(
+            matches!(err, KernelError::Invalid(ref msg) if msg.contains("停止失败")),
+            "expected stop timeout error, got: {err:?}"
+        );
+        assert!(
+            elapsed < std::time::Duration::from_millis(1000),
+            "stop must use configured 80ms timeout rather than hardcoded 5s; elapsed={elapsed:?}"
+        );
+        assert!(*abort_rx.borrow_and_update(), "abort_tx must have signaled true");
+        assert!(
+            rt.read_state().abort_txs.contains_key(&task.task_id),
+            "abort_tx must be preserved in state when stop times out"
+        );
+
+        // When the turn completes during retry, stop succeeds and cleans abort_tx.
+        let done_clone = done_notify.clone();
+        tokio::spawn(async move {
+            tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+            done_clone.notify_waiters();
+        });
+        let stopped = rt
+            .stop_task_set_internal(
+                std::slice::from_ref(&task.task_id),
+                "steered",
+                false,
+                false,
+            )
+            .await
+            .unwrap();
+        assert_eq!(stopped, vec![task.task_id.clone()]);
+        assert!(!rt.read_state().abort_txs.contains_key(&task.task_id));
 
         let _ = std::fs::remove_dir_all(&dir);
     }

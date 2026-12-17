@@ -93,6 +93,7 @@ export function createSafetyTab(shared, { modal, renderModal, onChanged, closeSe
     ]);
     const currentMode = state.runtimeMode || 'turbo';
     const currentBusyInputMode = state.busyInputMode || rtStatus?.busyInputMode || 'steer';
+    const currentMemoryAuditMode = state.memoryAuditTriggerMode || rtStatus?.memoryAuditTriggerMode || 'daily';
     const currentPlayground = rtStatus?.playgroundDir || '';
     const currentButtonStyle = readButtonStyle();
     let currentUiDensity = 'normal';
@@ -120,6 +121,13 @@ export function createSafetyTab(shared, { modal, renderModal, onChanged, closeSe
           <span style="display:inline-flex;gap:6px;flex-wrap:wrap;">
             <button type="button" class="subtle-btn ${currentBusyInputMode === 'steer' ? 'active-approve' : ''}" data-set-busy-input-mode="steer">直转 Steer（默认）</button>
             <button type="button" class="subtle-btn ${currentBusyInputMode === 'queue' ? 'active-approve' : ''}" data-set-busy-input-mode="queue">排队等待 Queue</button>
+          </span>
+        </div>
+        <div class="acct-machine-row">
+          <span>记忆审计触发方式</span>
+          <span style="display:inline-flex;gap:6px;flex-wrap:wrap;">
+            <button type="button" class="subtle-btn ${currentMemoryAuditMode === 'daily' ? 'active-approve' : ''}" data-set-memory-audit-mode="daily">每天全项目审计（默认）</button>
+            <button type="button" class="subtle-btn ${currentMemoryAuditMode === 'per_task' ? 'active-approve' : ''}" data-set-memory-audit-mode="per_task">每任务完成后异步触发</button>
           </span>
         </div>
         <div class="acct-machine-row">
@@ -244,6 +252,16 @@ export function createSafetyTab(shared, { modal, renderModal, onChanged, closeSe
           if (!mode) return;
           await apiClient.setBusyInputMode(mode);
           state.busyInputMode = mode;
+          if (onChanged) await onChanged();
+          await renderModal(null);
+        });
+      });
+      modal.querySelectorAll('[data-set-memory-audit-mode]').forEach((btn) => {
+        btn.addEventListener('click', async () => {
+          const mode = btn.getAttribute('data-set-memory-audit-mode');
+          if (!mode) return;
+          await apiClient.setMemoryAuditTriggerMode(mode);
+          state.memoryAuditTriggerMode = mode;
           if (onChanged) await onChanged();
           await renderModal(null);
         });

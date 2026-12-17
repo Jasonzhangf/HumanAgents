@@ -615,14 +615,15 @@ pub(crate) fn load_runtime_settings(
     bool,
     ha_types::BusyInputMode,
     String,
+    Option<ha_types::MemoryAuditTriggerMode>,
 ) {
     let default_tz = ha_operators::stats_op::DEFAULT_STATS_TIMEZONE.to_string();
     let path = data_root.join("runtime-settings.json");
     let Ok(raw) = std::fs::read_to_string(&path) else {
-        return (None, std::collections::HashMap::new(), false, ha_types::BusyInputMode::Steer, default_tz);
+        return (None, std::collections::HashMap::new(), false, ha_types::BusyInputMode::Steer, default_tz, None);
     };
     let Ok(val) = serde_json::from_str::<serde_json::Value>(&raw) else {
-        return (None, std::collections::HashMap::new(), false, ha_types::BusyInputMode::Steer, default_tz);
+        return (None, std::collections::HashMap::new(), false, ha_types::BusyInputMode::Steer, default_tz, None);
     };
     let mode = val
         .get("sandboxMode")
@@ -646,7 +647,10 @@ pub(crate) fn load_runtime_settings(
         .filter(|s| !s.is_empty())
         .map(ToString::to_string)
         .unwrap_or(default_tz);
-    (mode, overrides, save_success_logs, busy_input_mode, stats_timezone)
+    let memory_audit_trigger_mode = val
+        .get("memoryAuditTriggerMode")
+        .and_then(|v| serde_json::from_value::<ha_types::MemoryAuditTriggerMode>(v.clone()).ok());
+    (mode, overrides, save_success_logs, busy_input_mode, stats_timezone, memory_audit_trigger_mode)
 }
 
 pub(crate) fn save_runtime_settings(
@@ -656,6 +660,7 @@ pub(crate) fn save_runtime_settings(
     save_success_logs: bool,
     busy_input_mode: ha_types::BusyInputMode,
     stats_timezone: &str,
+    memory_audit_trigger_mode: ha_types::MemoryAuditTriggerMode,
 ) {
     let payload = serde_json::json!({
         "sandboxMode": mode,
@@ -663,6 +668,7 @@ pub(crate) fn save_runtime_settings(
         "saveSuccessLogs": save_success_logs,
         "busyInputMode": busy_input_mode,
         "statsTimezone": stats_timezone,
+        "memoryAuditTriggerMode": memory_audit_trigger_mode,
     });
     if let Err(e) = ha_store::write_json_document(&data_root.join("runtime-settings.json"), &payload) {
         eprintln!("[ha-runtime] save_runtime_settings failed: {e}");

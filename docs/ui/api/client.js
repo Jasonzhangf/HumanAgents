@@ -407,6 +407,7 @@ export const API_OP_METHOD_TABLE = [
   ['stopIntake', 'runtime', idArg, 'stop_intake', (requestId, reason = 'intake-card-stop') => ({ requestId, reason })],
   ['setRuntimeMode', 'runtime', 'global', 'set_mode', (mode) => ({ mode })],
   ['setBusyInputMode', 'runtime', 'global', 'set_busy_input_mode', (mode) => ({ mode })],
+  ['setMemoryAuditTriggerMode', 'runtime', 'global', 'set_memory_audit_trigger_mode', (mode) => ({ mode })],
   ['resolveStartupGate', 'runtime', 'global', 'resolve_startup_gate', (allowInference) => ({ allowInference: Boolean(allowInference) }), { timeoutMs: 8000 }],
   ['editChatQueueItem', 'chat_queue', idArg, 'edit', (_id, text) => ({ text })],
   ['deleteChatQueueItem', 'chat_queue', idArg, 'delete'],

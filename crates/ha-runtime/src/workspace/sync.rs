@@ -742,12 +742,12 @@ impl KernelRuntime {
     }
 
     pub fn set_sandbox_mode(&self, mode: SandboxMode) -> SandboxMode {
-        let (overrides, save_logs, busy_input_mode, stats_tz) = {
+        let (overrides, save_logs, busy_input_mode, stats_tz, mem_mode) = {
             let mut st = self.state.write().unwrap_or_else(|e| e.into_inner());
             st.sandbox_mode = mode;
-            (st.project_overrides.clone(), st.save_success_logs, st.busy_input_mode, st.stats_timezone.clone())
+            (st.project_overrides.clone(), st.save_success_logs, st.busy_input_mode, st.stats_timezone.clone(), st.memory_audit_trigger_mode)
         };
-        save_runtime_settings(&self.config.data_root, mode, &overrides, save_logs, busy_input_mode, &stats_tz);
+        save_runtime_settings(&self.config.data_root, mode, &overrides, save_logs, busy_input_mode, &stats_tz, mem_mode);
         mode
     }
 
@@ -768,13 +768,51 @@ impl KernelRuntime {
     }
 
     pub fn set_busy_input_mode(&self, busy_input_mode: ha_types::BusyInputMode) -> ha_types::BusyInputMode {
-        let (mode, overrides, save_logs, stats_tz) = {
+        let (mode, overrides, save_logs, stats_tz, mem_mode) = {
             let mut st = self.state.write().unwrap_or_else(|e| e.into_inner());
             st.busy_input_mode = busy_input_mode;
-            (st.sandbox_mode, st.project_overrides.clone(), st.save_success_logs, st.stats_timezone.clone())
+            (st.sandbox_mode, st.project_overrides.clone(), st.save_success_logs, st.stats_timezone.clone(), st.memory_audit_trigger_mode)
         };
-        save_runtime_settings(&self.config.data_root, mode, &overrides, save_logs, busy_input_mode, &stats_tz);
+        save_runtime_settings(&self.config.data_root, mode, &overrides, save_logs, busy_input_mode, &stats_tz, mem_mode);
         busy_input_mode
+    }
+
+    pub fn memory_audit_trigger_mode(&self) -> ha_types::MemoryAuditTriggerMode {
+        self.state
+            .read()
+            .unwrap_or_else(|e| e.into_inner())
+            .memory_audit_trigger_mode
+    }
+
+    pub fn set_memory_audit_trigger_mode(
+        &self,
+        memory_audit_trigger_mode: ha_types::MemoryAuditTriggerMode,
+    ) -> ha_types::MemoryAuditTriggerMode {
+        let (mode, overrides, save_logs, busy_input_mode, stats_tz) = {
+            let mut st = self.state.write().unwrap_or_else(|e| e.into_inner());
+            st.memory_audit_trigger_mode = memory_audit_trigger_mode;
+            (
+                st.sandbox_mode,
+                st.project_overrides.clone(),
+                st.save_success_logs,
+                st.busy_input_mode,
+                st.stats_timezone.clone(),
+            )
+        };
+        save_runtime_settings(
+            &self.config.data_root,
+            mode,
+            &overrides,
+            save_logs,
+            busy_input_mode,
+            &stats_tz,
+            memory_audit_trigger_mode,
+        );
+        self.broadcast_update(
+            "settings.updated",
+            serde_json::json!({ "memoryAuditTriggerMode": memory_audit_trigger_mode }),
+        );
+        memory_audit_trigger_mode
     }
 
     pub fn stats_timezone(&self) -> String {
@@ -794,12 +832,12 @@ impl KernelRuntime {
         };
         ha_operators::patrol_op::resolve_timezone_offset(target, chrono::Utc::now())
             .map_err(ha_types::KernelError::Invalid)?;
-        let (mode, overrides, save_logs, busy_input_mode) = {
+        let (mode, overrides, save_logs, busy_input_mode, mem_mode) = {
             let mut st = self.state.write().unwrap_or_else(|e| e.into_inner());
             st.stats_timezone = target.to_string();
-            (st.sandbox_mode, st.project_overrides.clone(), st.save_success_logs, st.busy_input_mode)
+            (st.sandbox_mode, st.project_overrides.clone(), st.save_success_logs, st.busy_input_mode, st.memory_audit_trigger_mode)
         };
-        save_runtime_settings(&self.config.data_root, mode, &overrides, save_logs, busy_input_mode, target);
+        save_runtime_settings(&self.config.data_root, mode, &overrides, save_logs, busy_input_mode, target, mem_mode);
         self.broadcast_update("settings.updated", serde_json::json!({ "statsTimezone": target }));
         Ok(target.to_string())
     }
@@ -1116,7 +1154,7 @@ impl KernelRuntime {
         if let Some(m) = max_concurrency {
             cur.max_concurrency = m.clamp(1, self.config.max_concurrent_tasks.max(1));
         }
-        let (mode, overrides, save_logs, busy_input_mode, stats_tz) = {
+        let (mode, overrides, save_logs, busy_input_mode, stats_tz, mem_mode) = {
             let mut st = self.state.write().unwrap_or_else(|e| e.into_inner());
             st.project_overrides
                 .insert(project_id.to_string(), cur.clone());
@@ -1126,9 +1164,10 @@ impl KernelRuntime {
                 st.save_success_logs,
                 st.busy_input_mode,
                 st.stats_timezone.clone(),
+                st.memory_audit_trigger_mode,
             )
         };
-        save_runtime_settings(&self.config.data_root, mode, &overrides, save_logs, busy_input_mode, &stats_tz);
+        save_runtime_settings(&self.config.data_root, mode, &overrides, save_logs, busy_input_mode, &stats_tz, mem_mode);
         cur
     }
 }

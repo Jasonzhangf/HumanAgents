@@ -21,6 +21,17 @@ pub enum BusyInputMode {
     Steer,
 }
 
+/// How background memory & ERP curation audits are triggered.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[serde(rename_all = "snake_case")]
+pub enum MemoryAuditTriggerMode {
+    /// Run once per day across all projects in background consolidation (default).
+    #[default]
+    Daily,
+    /// Trigger asynchronously in background after each top-level task closes.
+    PerTask,
+}
+
 /// Persisted user prompt waiting in an Explicit/CEO agent's composer queue.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]

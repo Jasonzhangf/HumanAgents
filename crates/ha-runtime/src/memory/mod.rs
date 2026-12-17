@@ -917,4 +917,107 @@ mod tests {
 
         let _ = std::fs::remove_dir_all(&dir);
     }
+
+    #[tokio::test]
+    async fn memory_audit_daily_mode_skips_per_task_close_and_audits_all_projects_once_per_day() {
+        let dir = std::env::temp_dir().join(format!(
+            "ha-daily-mem-audit-{}",
+            uuid::Uuid::new_v4().simple()
+        ));
+        let ws_a = dir.join("proj-a");
+        let ws_b = dir.join("proj-b");
+        let _ = std::fs::create_dir_all(&ws_a);
+        let _ = std::fs::create_dir_all(&ws_b);
+        let cfg = ha_config::resolve_kernel_config(Some(ha_config::ConfigOverrides {
+            data_root: Some(dir.clone()),
+            provider: Some("fake".into()),
+            ..Default::default()
+        }));
+        let rt = crate::KernelRuntime::new(cfg, false);
+        assert_eq!(
+            rt.memory_audit_trigger_mode(),
+            ha_types::MemoryAuditTriggerMode::Daily
+        );
+        let reg_a = rt.create_workspace("ProjA", ws_a.to_str().unwrap());
+        let reg_b = rt.create_workspace("ProjB", ws_b.to_str().unwrap());
+        let proj_a = reg_a.projects[0].id.clone();
+        let proj_b = reg_b.projects[0].id.clone();
+
+        let explicit_a =
+            ha_types::agent_key_for_project(&proj_a, ha_types::ConsoleAgentRole::Explicit);
+        let top_a = rt
+            .create_task(
+                crate::TaskCreateInput {
+                    title: "Daily audit sample task".into(),
+                    directive: "deliver".into(),
+                    project_id: Some(proj_a.clone()),
+                    creator_id: Some("user".into()),
+                    initial_owner: Some(explicit_a.clone()),
+                    agent_key: Some(explicit_a.clone()),
+                    ..Default::default()
+                },
+                false,
+                crate::CreateTrustLevel::Internal,
+            )
+            .unwrap()
+            .snapshot;
+        let closed_a = ha_operators::task_ops::task_close_with_delivery_op(
+            &rt.store,
+            &top_a.task_id,
+            &explicit_a,
+            &[],
+            "succeeded",
+            Some("delivered"),
+            Some(ha_types::DeliveryOutcome::VerifiedDelivered),
+        )
+        .unwrap();
+        rt.write_state()
+            .tasks
+            .insert(top_a.task_id.clone(), closed_a.clone());
+
+        // In default Daily mode, schedule_post_close_background_hooks must NOT create a per-task audit.
+        rt.schedule_post_close_background_hooks(closed_a, "succeeded".into());
+        tokio::time::sleep(std::time::Duration::from_millis(80)).await;
+        let per_task_marker = format!("[记忆审计:{}]", top_a.task_id);
+        assert!(
+            !rt.list_tasks(Some(&proj_a))
+                .iter()
+                .any(|t| t.snapshot.title.starts_with(&per_task_marker)),
+            "daily mode must skip per-task memory audit on task close"
+        );
+
+        // Triggering daily audit creates one audit task per project (ProjA, ProjB, global).
+        let first_run = rt.run_daily_memory_audit();
+        assert_eq!(first_run.len(), 3, "expected daily audit tasks for ProjA, ProjB, and global");
+        let day_key = chrono::Local::now().format("%Y-%m-%d").to_string();
+        let daily_marker = format!("[每日记忆审计:{day_key}]");
+        let audit_a = rt
+            .list_tasks(Some(&proj_a))
+            .into_iter()
+            .find(|t| t.snapshot.title.starts_with(&daily_marker))
+            .expect("ProjA daily audit task")
+            .snapshot;
+        assert!(audit_a.directive.contains("Daily audit sample task"));
+        assert!(rt
+            .list_tasks(Some(&proj_b))
+            .iter()
+            .any(|t| t.snapshot.title.starts_with(&daily_marker)));
+        assert!(rt
+            .list_tasks(Some(ha_types::DEFAULT_GLOBAL_PROJECT_ID))
+            .iter()
+            .any(|t| t.snapshot.title.starts_with(&daily_marker)));
+
+        // Re-running on the same day must be idempotent (0 duplicates).
+        let second_run = rt.run_daily_memory_audit();
+        assert!(
+            second_run.is_empty(),
+            "same-day daily audit must not spawn duplicate tasks: {second_run:?}"
+        );
+
+        // Switching to PerTask suppresses run_daily_memory_audit.
+        rt.set_memory_audit_trigger_mode(ha_types::MemoryAuditTriggerMode::PerTask);
+        assert!(rt.run_daily_memory_audit().is_empty());
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 }

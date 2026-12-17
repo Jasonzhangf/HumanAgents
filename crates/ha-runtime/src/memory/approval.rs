@@ -5,12 +5,13 @@ use ha_operators::memory_lifecycle_op::{
     upsert_erp_skill_markdown_section, upsert_marked_markdown_bullet,
 };
 use ha_operators::subjects::s8_memory_approval_plan::{
-    build_completed_memory_review_advice_pure, build_memory_proposal_entry_pure,
-    compose_explicit_persona_and_user_prompt_pure, compose_memory_context_prompt_pure,
+    build_completed_memory_review_advice_pure, build_daily_project_memory_audit_plan_pure,
+    build_memory_proposal_entry_pure, compose_explicit_persona_and_user_prompt_pure,
+    compose_memory_context_prompt_pure, evaluate_memory_audit_trigger_mode,
     fold_erp_friction_signals_pure, plan_complete_memory_independent_review_pure,
     plan_memory_independent_review_pure, plan_revise_pending_memory_pure,
     s8_memory_curation_activation_plan, s8_pending_memory_projection_plan,
-    MemoryCurationActivationContext, MemoryCurationActivationPlan,
+    MemoryAuditDispatchDecision, MemoryCurationActivationContext, MemoryCurationActivationPlan,
     MemoryCurationActivationRequest, PendingMemoryProjectionContext, PendingMemoryProjectionMode,
     PendingMemoryProjectionOutput, PendingMemoryProjectionRequest,
     DEFAULT_MEMORY_APPROVAL_POLICY_TABLE,
@@ -100,10 +101,168 @@ impl KernelRuntime {
                     .map(|target| (target - now).num_seconds().max(60) as u64)
                     .unwrap_or(86_400);
                 tokio::time::sleep(std::time::Duration::from_secs(wait_secs)).await;
-                let _ = rt.run_daily_backup();
-                let _ = rt.run_daily_midnight_consolidation();
+                let rt_bg = std::sync::Arc::clone(&rt);
+                let _ = tokio::task::spawn_blocking(move || {
+                    let _ = rt_bg.run_daily_backup();
+                    let _ = rt_bg.run_daily_midnight_consolidation();
+                    let _ = rt_bg.run_daily_memory_audit();
+                })
+                .await;
             }
         });
+    }
+
+    pub fn schedule_post_close_background_hooks(
+        self: &std::sync::Arc<Self>,
+        closed: ha_types::TaskSnapshot,
+        outcome: String,
+    ) {
+        let should_schedule_mem = !closed.is_memory_background()
+            && matches!(
+                evaluate_memory_audit_trigger_mode(self.memory_audit_trigger_mode(), false),
+                Ok(MemoryAuditDispatchDecision::SchedulePerTaskBackground)
+            );
+        if let Ok(handle) = tokio::runtime::Handle::try_current() {
+            if should_schedule_mem {
+                let rt_mem = std::sync::Arc::clone(self);
+                let closed_clone = closed;
+                let outcome_clone = outcome;
+                handle.spawn_blocking(move || {
+                    let _ = rt_mem.activate_memory_agent_for_closed_task(&closed_clone, &outcome_clone);
+                });
+            }
+            if self
+                .post_close_anomaly_sweep_scheduled
+                .compare_exchange(
+                    false,
+                    true,
+                    std::sync::atomic::Ordering::AcqRel,
+                    std::sync::atomic::Ordering::Acquire,
+                )
+                .is_ok()
+            {
+                let rt_sweep = std::sync::Arc::clone(self);
+                handle.spawn_blocking(move || {
+                    rt_sweep
+                        .post_close_anomaly_sweep_scheduled
+                        .store(false, std::sync::atomic::Ordering::Release);
+                    let _ = rt_sweep.inspect_task_anomalies();
+                });
+            }
+        } else {
+            if should_schedule_mem {
+                let _ = self.activate_memory_agent_for_closed_task(&closed, &outcome);
+            }
+            let _ = self.inspect_task_anomalies();
+        }
+    }
+
+    pub fn run_daily_memory_audit(self: &std::sync::Arc<Self>) -> Vec<String> {
+        if !matches!(
+            evaluate_memory_audit_trigger_mode(self.memory_audit_trigger_mode(), true),
+            Ok(MemoryAuditDispatchDecision::ScheduleDailyProjectWide)
+        ) {
+            return Vec::new();
+        }
+        let day_key = chrono::Local::now().format("%Y-%m-%d").to_string();
+        let mut projects: Vec<(String, String, Option<String>)> = Vec::new();
+        let mut seen_ids = std::collections::HashSet::new();
+        for ws in self.list_workspaces().workspaces {
+            for proj in ws.projects {
+                if seen_ids.insert(proj.id.clone()) {
+                    let cwd = if proj.cwd.trim().is_empty() {
+                        self.find_project_cwd(&proj.id)
+                    } else {
+                        Some(proj.cwd)
+                    };
+                    projects.push((proj.id, proj.name, cwd));
+                }
+            }
+        }
+        if seen_ids.insert(DEFAULT_GLOBAL_PROJECT_ID.to_string()) {
+            projects.push((
+                DEFAULT_GLOBAL_PROJECT_ID.to_string(),
+                "Global".to_string(),
+                self.find_project_cwd(DEFAULT_GLOBAL_PROJECT_ID),
+            ));
+        }
+
+        let mut created_ids = Vec::new();
+        for (proj_id, proj_name, cwd) in projects {
+            let memory_agent_key =
+                ha_types::agent_key_for_project(&proj_id, ha_types::ConsoleAgentRole::Memory);
+            let marker = format!("[每日记忆审计:{day_key}]");
+            let (skip_busy_or_dup, recent_closed_summaries) = {
+                let st = self.read_state();
+                let memory_busy = st.tasks.values().any(|t| {
+                    !t.archived
+                        && t.stage != Some(ha_types::TaskStage::Closed)
+                        && t.agent_key.as_deref() == Some(memory_agent_key.as_str())
+                        && matches!(
+                            Self::effective_task_status_in_state(&st, t),
+                            ha_types::TaskStatus::Running
+                                | ha_types::TaskStatus::Queued
+                                | ha_types::TaskStatus::Created
+                        )
+                });
+                let already_audited_today = st.tasks.values().any(|t| {
+                    !t.archived
+                        && t.project_id.as_deref() == Some(proj_id.as_str())
+                        && t.title.starts_with(&marker)
+                });
+                if memory_busy || already_audited_today {
+                    (true, Vec::new())
+                } else {
+                    let mut closed_tasks: Vec<&ha_types::TaskSnapshot> = st
+                        .tasks
+                        .values()
+                        .filter(|t| {
+                            !t.archived
+                                && !t.is_memory_background()
+                                && t.project_id.as_deref() == Some(proj_id.as_str())
+                                && t.stage == Some(ha_types::TaskStage::Closed)
+                                && t.parent_task_id.is_none()
+                        })
+                        .collect();
+                    closed_tasks.sort_by(|a, b| b.updated_at.cmp(&a.updated_at));
+                    let summaries: Vec<String> = closed_tasks
+                        .into_iter()
+                        .take(12)
+                        .map(|t| format!("- {}: {} ({:?})", t.task_id, t.title, t.status))
+                        .collect();
+                    (false, summaries)
+                }
+            };
+            if skip_busy_or_dup {
+                continue;
+            }
+            let plan = build_daily_project_memory_audit_plan_pure(
+                &proj_id,
+                &proj_name,
+                &day_key,
+                &recent_closed_summaries,
+                cwd.as_deref(),
+            );
+            if let Ok(created) = self.create_task(
+                crate::TaskCreateInput {
+                    title: plan.task_title,
+                    directive: plan.directive,
+                    project_id: Some(plan.project_id),
+                    parent_task_id: None,
+                    dispatch_purpose: Some(plan.dispatch_purpose),
+                    initial_owner: Some(plan.memory_agent_key.clone()),
+                    agent_key: Some(plan.memory_agent_key),
+                    task_category: Some(ha_types::TaskCategory::MemoryAudit),
+                    workspace_cwd: plan.workspace_cwd,
+                    ..Default::default()
+                },
+                true,
+                CreateTrustLevel::Internal,
+            ) {
+                created_ids.push(created.snapshot.task_id);
+            }
+        }
+        created_ids
     }
 
     /// Collects ERP workflow friction signals via `ERP_FRICTION_JOURNAL_RULE_TABLE`.

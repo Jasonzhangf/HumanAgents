@@ -922,6 +922,41 @@ impl ManagerHandoffOp {
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct StopTimeoutPolicyRow {
+    pub is_steer: bool,
+    pub min_ms: u64,
+    pub max_ms: u64,
+    pub default_ms: u64,
+}
+
+// @table:decisions object=StopTimeoutPolicy module=task_fsm_op
+pub const STOP_TIMEOUT_POLICY_TABLE: &[StopTimeoutPolicyRow] = &[
+    StopTimeoutPolicyRow {
+        is_steer: true,
+        min_ms: 50,
+        max_ms: 120_000,
+        default_ms: 30_000,
+    },
+    StopTimeoutPolicyRow {
+        is_steer: false,
+        min_ms: 50,
+        max_ms: 120_000,
+        default_ms: 30_000,
+    },
+];
+
+pub fn resolve_stop_timeout_ms(configured_ms: u64, is_steer: bool) -> Result<u64, String> {
+    let row = appsdk_table_engine::find_rule(STOP_TIMEOUT_POLICY_TABLE, |r| r.is_steer == is_steer)
+        .map_err(|code| format!("STOP_TIMEOUT_POLICY_TABLE conflict: {code}"))?
+        .ok_or_else(|| format!("STOP_TIMEOUT_POLICY_TABLE missing rule for is_steer={is_steer}"))?;
+    if configured_ms == 0 {
+        Ok(row.default_ms)
+    } else {
+        Ok(configured_ms.clamp(row.min_ms, row.max_ms))
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum PriorManagerDecisionState {
     None,
     SameDecision,
@@ -1589,5 +1624,16 @@ mod tests {
             ),
             Ok(TaskLifecycleState::Running)
         );
+    }
+
+    #[test]
+    fn stop_timeout_policy_resolves_defaults_passthrough_and_clamping() {
+        for is_steer in [true, false] {
+            assert_eq!(resolve_stop_timeout_ms(0, is_steer).unwrap(), 30_000);
+            assert_eq!(resolve_stop_timeout_ms(120, is_steer).unwrap(), 120);
+            assert_eq!(resolve_stop_timeout_ms(10, is_steer).unwrap(), 50);
+            assert_eq!(resolve_stop_timeout_ms(250_000, is_steer).unwrap(), 120_000);
+            assert_eq!(resolve_stop_timeout_ms(45_000, is_steer).unwrap(), 45_000);
+        }
     }
 }

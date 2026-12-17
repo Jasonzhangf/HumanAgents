@@ -25,8 +25,8 @@ use appsdk_chip_compiler::compile_chips;
 use ha_types::{
     agent_key_for_project, is_global_project, reviewer_agent_for_project, ConsoleAgentRole,
     DeliveryOutcome, DispatchPurpose, DispatchPurposeKind, JournalEntry, MemoryApprovalStatus,
-    MemoryEntry, MemoryReviewAdvice, MemoryTargetScope, TaskSnapshot, TaskStage,
-    DEFAULT_GLOBAL_PROJECT_ID,
+    MemoryAuditTriggerMode, MemoryEntry, MemoryReviewAdvice, MemoryTargetScope, TaskSnapshot,
+    TaskStage, DEFAULT_GLOBAL_PROJECT_ID,
 };
 use pipeline_runtime::ontology::{Chip, CompositeChip, Effect, StaticChain};
 use serde_json::{json, Value};
@@ -59,6 +59,109 @@ pub const DEFAULT_MEMORY_APPROVAL_POLICY_TABLE: MemoryApprovalPolicyTable =
         proactive_max_chars: 2000,
         context_stream_take: 24,
     };
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum MemoryAuditDispatchDecision {
+    Skip,
+    SchedulePerTaskBackground,
+    ScheduleDailyProjectWide,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct MemoryAuditTriggerModeRow {
+    pub mode: MemoryAuditTriggerMode,
+    pub is_daily_tick: bool,
+    pub decision: MemoryAuditDispatchDecision,
+}
+
+// @table:decisions object=MemoryAuditTriggerModePolicy module=s8_memory_approval_plan
+pub const MEMORY_AUDIT_TRIGGER_MODE_TABLE: &[MemoryAuditTriggerModeRow] = &[
+    MemoryAuditTriggerModeRow {
+        mode: MemoryAuditTriggerMode::Daily,
+        is_daily_tick: false,
+        decision: MemoryAuditDispatchDecision::Skip,
+    },
+    MemoryAuditTriggerModeRow {
+        mode: MemoryAuditTriggerMode::Daily,
+        is_daily_tick: true,
+        decision: MemoryAuditDispatchDecision::ScheduleDailyProjectWide,
+    },
+    MemoryAuditTriggerModeRow {
+        mode: MemoryAuditTriggerMode::PerTask,
+        is_daily_tick: false,
+        decision: MemoryAuditDispatchDecision::SchedulePerTaskBackground,
+    },
+    MemoryAuditTriggerModeRow {
+        mode: MemoryAuditTriggerMode::PerTask,
+        is_daily_tick: true,
+        decision: MemoryAuditDispatchDecision::Skip,
+    },
+];
+
+pub fn evaluate_memory_audit_trigger_mode(
+    mode: MemoryAuditTriggerMode,
+    is_daily_tick: bool,
+) -> Result<MemoryAuditDispatchDecision, String> {
+    let row = appsdk_table_engine::find_rule(MEMORY_AUDIT_TRIGGER_MODE_TABLE, |r| {
+        r.mode == mode && r.is_daily_tick == is_daily_tick
+    })
+    .map_err(|code| format!("MEMORY_AUDIT_TRIGGER_MODE_TABLE conflict: {code}"))?
+    .ok_or_else(|| {
+        format!("MEMORY_AUDIT_TRIGGER_MODE_TABLE missing rule for ({mode:?}, is_daily_tick={is_daily_tick})")
+    })?;
+    Ok(row.decision)
+}
+
+#[derive(Debug, Clone)]
+pub struct DailyProjectMemoryAuditPlan {
+    pub marker: String,
+    pub task_title: String,
+    pub directive: String,
+    pub project_id: String,
+    pub memory_agent_key: String,
+    pub dispatch_purpose: DispatchPurpose,
+    pub workspace_cwd: Option<String>,
+}
+
+pub fn build_daily_project_memory_audit_plan_pure(
+    project_id: &str,
+    project_name: &str,
+    day_key: &str,
+    recent_closed_summaries: &[String],
+    workspace_cwd: Option<&str>,
+) -> DailyProjectMemoryAuditPlan {
+    let marker = format!("[每日记忆审计:{day_key}]");
+    let task_title = format!("{marker} {project_name} 全项目记忆与流程审计");
+    let memory_agent_key = agent_key_for_project(project_id, ConsoleAgentRole::Memory);
+    let closed_block = if recent_closed_summaries.is_empty() {
+        "（过去 24 小时内暂无新结案的顶层任务，请重点核查现有记忆条目一致性与 Skill 文档时效性。）"
+            .to_string()
+    } else {
+        recent_closed_summaries.join("\n")
+    };
+    let scope_note = if is_global_project(project_id) {
+        "全局记忆（`global_memory`）、用户偏好（`user_preference`）与全局总控协作 Skill"
+    } else {
+        "本项目记忆（`project_memory`）、关联的跨项目协作规律与本项目/全局 ERP Skill"
+    };
+    let directive = format!(
+        "[每日定时触发 · 全项目记忆与 ERP 流程审计（{day_key}）]\n目标项目：{project_name}（{project_id}）\n审计周期内已结案任务摘要：\n{closed_block}\n\n请作为独立只读的记忆审计 Agent（{memory_agent_key}），严格遵循 `memory-curation` Skill 在后台完成每日全项目审计：\n1. 核查{scope_note}是否存在新增、冲突或过时规则，仅当发现长期可复用的缺失规律或 Skill 摩擦改进时，调用 `memory.propose_approval` 提交人工审批；\n2. 严禁提交单次任务流水账、状态核对、宿主机资源遥测或探测本机 daemon HTTP 接口；无真实增量则直接结束；\n3. 审计完成后调用 `turn.end` 输出简洁结论（说明是否发现漂移或提交了高价值审批项）。"
+    );
+    DailyProjectMemoryAuditPlan {
+        marker,
+        task_title,
+        directive,
+        project_id: project_id.to_string(),
+        memory_agent_key,
+        dispatch_purpose: DispatchPurpose {
+            kind: DispatchPurposeKind::MemoryAudit,
+            source_task_id: None,
+            target_id: Some(format!("daily:{project_id}:{day_key}")),
+            scope_ids: vec![project_id.to_string()],
+        },
+        workspace_cwd: workspace_cwd.map(ToString::to_string),
+    }
+}
 
 // ---------------------------------------------------------------------------
 // 1. Pure Proposal, Friction Fold, Two-Tier Doc, Persona & Review Helpers
@@ -934,5 +1037,36 @@ mod tests {
             panic!("expected Grouped");
         };
         assert_eq!(grp["items"].as_array().expect("items").len(), 2);
+    }
+
+    #[test]
+    fn memory_audit_trigger_mode_table_covers_all_combinations() {
+        assert_eq!(
+            evaluate_memory_audit_trigger_mode(MemoryAuditTriggerMode::Daily, false).unwrap(),
+            MemoryAuditDispatchDecision::Skip
+        );
+        assert_eq!(
+            evaluate_memory_audit_trigger_mode(MemoryAuditTriggerMode::Daily, true).unwrap(),
+            MemoryAuditDispatchDecision::ScheduleDailyProjectWide
+        );
+        assert_eq!(
+            evaluate_memory_audit_trigger_mode(MemoryAuditTriggerMode::PerTask, false).unwrap(),
+            MemoryAuditDispatchDecision::SchedulePerTaskBackground
+        );
+        assert_eq!(
+            evaluate_memory_audit_trigger_mode(MemoryAuditTriggerMode::PerTask, true).unwrap(),
+            MemoryAuditDispatchDecision::Skip
+        );
+
+        let daily_plan = build_daily_project_memory_audit_plan_pure(
+            "proj-1",
+            "Demo Project",
+            "2026-12-16",
+            &["- task-a: 交付功能".to_string()],
+            Some("/tmp/proj-1"),
+        );
+        assert!(daily_plan.task_title.starts_with("[每日记忆审计:2026-12-16]"));
+        assert_eq!(daily_plan.memory_agent_key, "proj-1:memory");
+        assert!(daily_plan.directive.contains("task-a: 交付功能"));
     }
 }

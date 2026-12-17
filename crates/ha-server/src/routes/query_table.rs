@@ -384,6 +384,7 @@ fn q_chat_queue((st, q): ResourceQueryCall) -> QueryFuture {
         json!({
             "ok": true,
             "busyInputMode": st.runtime.busy_input_mode(),
+            "memoryAuditTriggerMode": st.runtime.memory_audit_trigger_mode(),
             "items": items,
         })
     })

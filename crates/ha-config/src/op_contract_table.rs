@@ -1348,6 +1348,7 @@ pub const HTTP_UI_OP_CONTRACT_TABLE: &[HttpUiOpContractRow] = &[
     http_op("stats.remove_cache_pattern", "human_ui_only", &[]),
     http_op("runtime.set_mode", "human_ui_only", &[]),
     http_op("runtime.set_busy_input_mode", "human_ui_only", &[]),
+    http_op("runtime.set_memory_audit_trigger_mode", "human_ui_only", &[]),
     http_op(
         "runtime.resolve_startup_gate",
         "human_ui_only",

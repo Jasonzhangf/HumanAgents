@@ -719,6 +719,7 @@ impl KernelRuntime {
             "playgroundDir": self.playground_dir().display().to_string(),
             "saveSuccessLogs": self.save_success_logs_enabled(),
             "busyInputMode": self.busy_input_mode(),
+            "memoryAuditTriggerMode": self.memory_audit_trigger_mode(),
             "defaultProvider": default_id,
             "defaultModel": def.model,
             "providers": providers,

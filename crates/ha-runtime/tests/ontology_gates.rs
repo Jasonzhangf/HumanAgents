@@ -2033,6 +2033,7 @@ async fn gate_memory_agent_activates_on_task_close_and_self_closes_without_recur
         ..Default::default()
     }));
     let rt = ha_runtime::KernelRuntime::new(cfg, true);
+    rt.set_memory_audit_trigger_mode(ha_types::MemoryAuditTriggerMode::PerTask);
     let ws = rt.create_workspace("DemoProj", ws_dir.to_str().unwrap());
     let proj_id = ws.projects[0].id.clone();
     let explicit_key = ha_types::agent_key_for_project(&proj_id, ha_types::ConsoleAgentRole::Explicit);
@@ -2078,11 +2079,18 @@ async fn gate_memory_agent_activates_on_task_close_and_self_closes_without_recur
     assert!(close_res.ok);
 
     let marker = format!("[记忆审计:{}]", top.snapshot.task_id);
-    let mem_tasks: Vec<_> = rt
-        .list_tasks(Some(&proj_id))
-        .into_iter()
-        .filter(|t| t.snapshot.title.starts_with(&marker))
-        .collect();
+    let mut mem_tasks = Vec::new();
+    for _ in 0..40 {
+        mem_tasks = rt
+            .list_tasks(Some(&proj_id))
+            .into_iter()
+            .filter(|t| t.snapshot.title.starts_with(&marker))
+            .collect();
+        if !mem_tasks.is_empty() {
+            break;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+    }
     assert_eq!(mem_tasks.len(), 1, "closing top-level task must activate exactly 1 Memory Agent audit task");
     let mem_task = &mem_tasks[0].snapshot;
     assert_eq!(mem_task.agent_key.as_deref(), Some(memory_key.as_str()));
@@ -2110,6 +2118,7 @@ async fn gate_memory_agent_activates_on_task_close_and_self_closes_without_recur
     assert!(mem_end.ok);
     let closed_mem = rt.get_task(&mem_task.task_id).unwrap().snapshot;
     assert_eq!(closed_mem.stage, Some(ha_types::TaskStage::Closed));
+    tokio::time::sleep(std::time::Duration::from_millis(50)).await;
     let total_mem_audits = rt
         .list_tasks(Some(&proj_id))
         .into_iter()

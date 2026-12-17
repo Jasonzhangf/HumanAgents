@@ -993,6 +993,18 @@ fn op_runtime_set_busy_input_mode((st, _, body): ResourceOpCall) -> ResourceOpOu
     })())
 }
 
+fn op_runtime_set_memory_audit_trigger_mode((st, _, body): ResourceOpCall) -> ResourceOpOutcome {
+    sync_ok((|| -> Result<Value, String> {
+        let raw = body.get("mode").ok_or_else(|| "missing `mode`".to_string())?;
+        let mode: ha_types::MemoryAuditTriggerMode =
+            serde_json::from_value(raw.clone()).map_err(err_str)?;
+        Ok(json!({
+            "ok": true,
+            "memoryAuditTriggerMode": st.runtime.set_memory_audit_trigger_mode(mode),
+        }))
+    })())
+}
+
 fn op_runtime_resolve_startup_gate((st, _, body): ResourceOpCall) -> ResourceOpOutcome {
     let allow_inference = body.get("allowInference").and_then(Value::as_bool).unwrap_or(false);
     let gate = st.runtime.resolve_startup_inference_gate(allow_inference);
@@ -1419,6 +1431,7 @@ pub const RESOURCE_OP_CATALOG_ROWS: &[Operation<ResourceOpCall, ResourceOpOutcom
     op_row("stats.remove_cache_pattern", "PowerAndMetricsState", None, "human_ui_only", op_stats_remove_cache_pattern),
     op_row("runtime.set_mode", "RuntimeGovernanceState", None, "human_ui_only", op_runtime_set_mode),
     op_row("runtime.set_busy_input_mode", "RuntimeGovernanceState", None, "human_ui_only", op_runtime_set_busy_input_mode),
+    op_row("runtime.set_memory_audit_trigger_mode", "RuntimeGovernanceState", None, "human_ui_only", op_runtime_set_memory_audit_trigger_mode),
     op_row("runtime.resolve_startup_gate", "PauseAndGateState", None, "human_ui_only", op_runtime_resolve_startup_gate),
     op_row("runtime.stop_all", "PauseAndGateState", None, "human_ui_only", op_runtime_stop_all),
     op_row("runtime.resume_all", "PauseAndGateState", None, "human_ui_only", op_runtime_resume_all),
