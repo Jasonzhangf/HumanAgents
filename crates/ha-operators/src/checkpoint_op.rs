@@ -227,11 +227,11 @@ mod tests {
         }).0, &[*failed, *failed], None);
         let after = std::fs::read(&path).unwrap();
         std::fs::remove_dir_all(dir).unwrap();
-        use crate::context_op::layers::boundary_from;
-        assert!(matches!(boundary_from(&checkpoint, &[*failed, *failed]),
+        use crate::context_op::layers::boundary_from_session;
+        assert!(matches!(boundary_from_session(&checkpoint, &[*failed, *failed], false),
             Err(KernelError::Invalid(ref code)) if code == "TABLE_RULE_AMBIGUOUS"));
-        assert_eq!(boundary_from(&checkpoint, &[]).unwrap(), None);
-        assert_eq!(boundary_from(&checkpoint, OUTCOMES).unwrap(), Some(true));
+        assert_eq!(boundary_from_session(&checkpoint, &[], false).unwrap(), None);
+        assert_eq!(boundary_from_session(&checkpoint, OUTCOMES, false).unwrap(), Some(true));
         assert!(matches!(result, Err(KernelError::Invalid(ref code)) if code == "TABLE_RULE_AMBIGUOUS"), "{result:?}");
         assert_eq!(before, after);
     }

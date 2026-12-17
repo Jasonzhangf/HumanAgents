@@ -351,20 +351,6 @@ impl KernelRuntime {
     pub fn evicted_summaries_path(&self) -> std::path::PathBuf {
         self.config.session_root.join("evicted-summaries.jsonl")
     }
-
-    pub fn list_evicted_task_summaries(&self, limit: usize) -> Vec<Value> {
-        let Ok(raw) = std::fs::read_to_string(self.evicted_summaries_path()) else {
-            return Vec::new();
-        };
-        let mut items: Vec<Value> = raw
-            .lines()
-            .filter_map(|line| serde_json::from_str::<Value>(line).ok())
-            .collect();
-        items.reverse();
-        items.truncate(limit);
-        items
-    }
-
     fn managed_sessions_bytes(&self) -> u64 {
         dir_size_bytes(&self.config.data_root.join("tasks"))
     }
@@ -861,9 +847,11 @@ mod tests {
         let stream_mem_raw = std::fs::read_to_string(&stream_mem_path).expect("auto-archive must write summary to memory stream");
         assert!(stream_mem_raw.contains("task-old-done"));
         assert!(stream_mem_raw.contains("Final output for task-old-done"));
-
-        let summaries = rt.list_evicted_task_summaries(10);
-        assert!(!summaries.is_empty(), "evicted task summary must be persisted before deletion");
+        let summaries: Vec<Value> = std::fs::read_to_string(rt.evicted_summaries_path())
+            .unwrap()
+            .lines()
+            .filter_map(|l| serde_json::from_str(l).ok())
+            .collect();
         let old_sum = summaries
             .iter()
             .find(|s| s["taskId"] == "task-old-done")

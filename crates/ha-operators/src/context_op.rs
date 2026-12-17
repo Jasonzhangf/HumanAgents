@@ -1,4 +1,4 @@
-use ha_types::{CheckpointData, ConsoleAgentRole, MessageRole, ModelMessage, SubagentRole, TaskSnapshot};
+use ha_types::{CheckpointData, ConsoleAgentRole, ModelMessage, SubagentRole};
 
 pub mod layers;
 pub mod budget;
@@ -237,33 +237,6 @@ fn render_references<'a>(
         }
     }
     out
-}
-
-/// Pure live-round error pruning operator:
-/// Once the next round executes cleanly (or supersedes a previous failed round), remove
-/// transient failed tool calls, their paired error Tool results, and transient correction nudges
-/// from the in-memory `messages` history while preserving strict 1:1 `tool_call_id` pairing
-/// for all remaining successful tool calls.
-pub fn prune_resolved_error_context(
-    messages: &mut Vec<ModelMessage>,
-    failed_call_ids: &std::collections::HashSet<String>,
-    nudge_markers: &std::collections::HashSet<String>,
-) -> usize {
-    if failed_call_ids.is_empty() && nudge_markers.is_empty() {
-        return 0;
-    }
-    let before_len = messages.len();
-    if !failed_call_ids.is_empty() {
-        let drop_ids: Vec<String> = failed_call_ids.iter().cloned().collect();
-        crate::wasm_chips::hygiene::sanitize_pairing_wasm(messages, &drop_ids)
-            .expect("inference-hygiene-chip pairing repair succeeds");
-    }
-    if !nudge_markers.is_empty() {
-        messages.retain(|msg| {
-            !(msg.role == MessageRole::User && nudge_markers.contains(msg.content.as_str()))
-        });
-    }
-    before_len.saturating_sub(messages.len())
 }
 
 /// Guarantees strict 1:1 pairing between every `Assistant` `ToolCall.call_id` and its
@@ -986,27 +959,6 @@ pub fn build_step_clock_anchor(turn: u64, step: usize, now_iso: &str, elapsed_se
     }
 }
 
-/// Deterministic Unicode-safe head (40%) + tail (60%) tool-result pruner with structured header
-/// and optional spill file reference, preserving tail errors/panics/test summaries.
-pub fn prune_tool_result_head_tail(
-    tool_name: &str,
-    ok: bool,
-    duration_ms: u128,
-    output: &str,
-    max_chars: usize,
-    spill_path: Option<&str>,
-) -> String {
-    crate::wasm_chips::hygiene::prune_tool_result_wasm(
-        tool_name,
-        ok,
-        duration_ms,
-        output,
-        max_chars,
-        spill_path,
-    )
-    .expect("inference-hygiene-chip prune_tool_result succeeds")
-}
-
 pub fn build_compaction_resume_instruction(checkpoint_id: &str, retained_steps: usize) -> String {
     format!(
         "<checkpoint-resume checkpointId=\"{checkpoint_id}\" retainedSteps=\"{retained_steps}\">\n前段已压缩到上述 Checkpoint。最近 {retained_steps} 轮按原样保留。请结合交接和后续原始记录，从尚未完成的下一步继续执行原任务，不重复已完成的工作。\n</checkpoint-resume>"
@@ -1042,24 +994,10 @@ pub fn build_live_turn_compaction_instruction(
     )
 }
 
-/// Pure system prompt composer combining base role prompt, workspace AGENTS.md/skills,
-/// memory context, and checkpoint context (kept for compatibility with callers expecting single-string output).
-pub fn assemble_turn_system_prompt(
-    role_prompt: &str,
-    memory_context: &str,
-    snap: &TaskSnapshot,
-) -> String {
-    let base = assemble_static_system_prompt_for_role_id("", role_prompt, snap.workspace_cwd.as_deref(), None);
-    let mut parts = vec![base];
-    if let Some(hist) = build_historical_reference_message(memory_context, &snap.checkpoints) {
-        parts.push(hist);
-    }
-    parts.join("\n\n")
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
+    use ha_types::MessageRole;
 
     #[test]
     fn context_op_injects_titles_for_older_and_summary_for_recent() {
@@ -1092,14 +1030,14 @@ mod tests {
         let middle = "MIDDLE_NOISE ".repeat(200);
         let tail = "FATAL_TAIL_PANIC: assertion failed at line 42";
         let raw = format!("{head}{middle}{tail}");
-        let pruned = prune_tool_result_head_tail(
+        let pruned = crate::wasm_chips::hygiene::prune_tool_result_wasm(
             "exec_command",
             false,
             312,
             &raw,
             200,
             Some("/tmp/spill-1.txt"),
-        );
+        ).unwrap();
         assert!(pruned.starts_with("[tool=exec_command ok=false duration=312ms]"));
         assert!(pruned.contains("HEADER_START"));
         assert!(pruned.contains("FATAL_TAIL_PANIC: assertion failed at line 42"));
@@ -1246,91 +1184,6 @@ mod tests {
         assert!(prompt.contains("ref:ckpt-prev"));
         assert!(!prompt.contains("ref:ckpt-current"), "active handoff is not a completed assignment");
         assert!(prompt.contains("未完成事项与下一步"));
-    }
-
-    #[test]
-    fn prune_resolved_error_context_cleans_failed_round_and_preserves_valid_pairing() {
-        use ha_types::ToolCall;
-        use std::collections::{BTreeMap, HashSet};
-
-        let mut msgs = vec![
-            ModelMessage {
-                role: MessageRole::User,
-                content: "run check".into(),
-                images: vec![],
-                tool_calls: vec![],
-                tool_call_id: None,
-            },
-            // Round 1: 1 failed call only -> entire Assistant + Tool pair must be removed
-            ModelMessage {
-                role: MessageRole::Assistant,
-                content: String::new(),
-                images: vec![],
-                tool_calls: vec![ToolCall {
-                    call_id: "c-fail-1".into(),
-                    name: "shell".into(),
-                    arguments: BTreeMap::new(),
-                }],
-                tool_call_id: None,
-            },
-            ModelMessage {
-                role: MessageRole::Tool,
-                content: "[tool=shell ok=false] bad flag".into(),
-                images: vec![],
-                tool_calls: vec![],
-                tool_call_id: Some("c-fail-1".into()),
-            },
-            // Round 2: mixed 1 ok + 1 failed -> only failed call & its Tool result removed
-            ModelMessage {
-                role: MessageRole::Assistant,
-                content: String::new(),
-                images: vec![],
-                tool_calls: vec![
-                    ToolCall {
-                        call_id: "c-ok-2".into(),
-                        name: "file.read".into(),
-                        arguments: BTreeMap::new(),
-                    },
-                    ToolCall {
-                        call_id: "c-fail-2".into(),
-                        name: "shell".into(),
-                        arguments: BTreeMap::new(),
-                    },
-                ],
-                tool_call_id: None,
-            },
-            ModelMessage {
-                role: MessageRole::Tool,
-                content: "[tool=file.read ok=true] file body".into(),
-                images: vec![],
-                tool_calls: vec![],
-                tool_call_id: Some("c-ok-2".into()),
-            },
-            ModelMessage {
-                role: MessageRole::Tool,
-                content: "[tool=shell ok=false] syntax error".into(),
-                images: vec![],
-                tool_calls: vec![],
-                tool_call_id: Some("c-fail-2".into()),
-            },
-            // Transient nudge
-            ModelMessage {
-                role: MessageRole::User,
-                content: "nudge-retry".into(),
-                images: vec![],
-                tool_calls: vec![],
-                tool_call_id: None,
-            },
-        ];
-
-        let failed: HashSet<String> = ["c-fail-1".into(), "c-fail-2".into()].into_iter().collect();
-        let nudges: HashSet<String> = ["nudge-retry".into()].into_iter().collect();
-        let removed = prune_resolved_error_context(&mut msgs, &failed, &nudges);
-        assert_eq!(removed, 4); // Assistant(c-fail-1), Tool(c-fail-1), Tool(c-fail-2), User(nudge)
-        assert_eq!(msgs.len(), 3); // User, Assistant(c-ok-2), Tool(c-ok-2)
-        assert_eq!(msgs[1].tool_calls.len(), 1);
-        assert_eq!(msgs[1].tool_calls[0].call_id, "c-ok-2");
-        assert_eq!(msgs[2].tool_call_id.as_deref(), Some("c-ok-2"));
     }
 
     #[test]

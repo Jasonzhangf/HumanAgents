@@ -12,8 +12,8 @@ use ha_operators::fsm::{format_agent_error, AgentErrorCode};
 use ha_operators::review_op::AcceptanceConsumer;
 use ha_operators::subjects::s5_terminal_review_plan::snapshot_has_file_changes_pure;
 use ha_operators::subjects::s2_archive::{
-    run_bug_dispatch_with_plan, run_bug_transition_with_plan, s2_bug_create, BugCreateRequest,
-    BugDispatchRequest, BugTransitionRequest, DEFAULT_S2_BUG_CREATE_POLICY_TABLE,
+    s2_bug_create, s2_bug_dispatch, s2_bug_transition, BugCreateRequest, BugDispatchRequest,
+    BugTransitionRequest, DEFAULT_S2_BUG_CREATE_POLICY_TABLE, DEFAULT_S2_BUG_POLICY_TABLE,
 };
 use ha_operators::task_ops::TaskCreateInput;
 use ha_types::{
@@ -267,20 +267,22 @@ fn update_bug_with_existing_and_ref(
         (false, false)
     };
 
-    let (admitted, plan) = run_bug_transition_with_plan(
-        &existing,
-        BugTransitionRequest {
-            target_status: status,
-            discard,
-            resolution: resolution.map(str::to_string),
-            active_ticket_ids: active_tkt_ids,
-            live_task_ids: live_ticketless,
-            has_verified_delivery_after_reopen,
-            has_unverified_code_delivery,
-            from_zombie_ticket_reject: false,
-        },
-    )
-    .map_err(KernelError::Invalid)?;
+    let (admitted, plan) = s2_bug_transition()
+        .run(
+            &DEFAULT_S2_BUG_POLICY_TABLE,
+            BugTransitionRequest {
+                existing: &existing,
+                target_status: status,
+                discard,
+                resolution,
+                active_ticket_ids: &active_tkt_ids,
+                live_task_ids: &live_ticketless,
+                has_verified_delivery_after_reopen,
+                has_unverified_code_delivery,
+                from_zombie_ticket_reject: false,
+            },
+        )
+        .map_err(KernelError::Invalid)?;
 
     let mut data = BTreeMap::new();
     if plan.emit_status {
@@ -328,15 +330,17 @@ pub fn dispatch_bug_via_chip(
                         .is_some_and(|tk| tk.linked_task_id.as_deref() == Some(&s.task_id)))
         });
 
-        let (admitted, plan) = run_bug_dispatch_with_plan(
-            &bug,
-            BugDispatchRequest {
-                to_implicit,
-                has_active_ticket: ticket.is_some(),
-                has_existing_open_task: existing.is_some(),
-            },
-        )
-        .map_err(KernelError::Invalid)?;
+        let (admitted, plan) = s2_bug_dispatch()
+            .run(
+                &DEFAULT_S2_BUG_POLICY_TABLE,
+                BugDispatchRequest {
+                    existing: &bug,
+                    to_implicit,
+                    has_active_ticket: ticket.is_some(),
+                    has_existing_open_task: existing.is_some(),
+                },
+            )
+            .map_err(KernelError::Invalid)?;
 
         let bug_ref = admitted.bug;
         let project_ref = bug_ref.project();

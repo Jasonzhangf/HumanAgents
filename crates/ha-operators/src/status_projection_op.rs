@@ -608,26 +608,6 @@ pub fn derive_agent_runtime_status(
         .expect("complete inference status table").status
 }
 
-/// Pure zero-IO SESE operator: computes the complete authoritative UI status projection from
-/// live task snapshots + registered project/agent sets in one pass.
-pub fn project_authoritative_status_snapshot(
-    tasks: &[TaskSnapshot],
-    known_project_ids: &HashSet<String>,
-    known_agent_keys: &HashSet<String>,
-    tasks_version: u64,
-) -> AuthoritativeStatusProjection {
-    let active_running: HashSet<String> = tasks.iter().filter(|t| !t.archived && t.status == ha_types::TaskStatus::Running)
-        .map(|t| t.task_id.clone())
-        .collect();
-    project_authoritative_status_snapshot_with_active(
-        tasks,
-        known_project_ids,
-        known_agent_keys,
-        &active_running,
-        tasks_version,
-    )
-}
-
 pub fn project_authoritative_status_snapshot_with_active(
     tasks: &[TaskSnapshot],
     known_project_ids: &HashSet<String>,

@@ -1,9 +1,0 @@
-{
-  "graph": "s1-policy-governance",
-  "operator": { "operator": "humanagent-s1-policy-governance", "operator_version": "1" },
-  "nodes": {
-    "validate_scope": { "ownerPath": "crates/ha-operators/src/subjects/s1_governance.rs", "ownerRel": "crates/ha-operators/src/subjects/s1_governance.rs" },
-    "adjudicate_policy_authority": { "ownerPath": "crates/ha-operators/src/subjects/s1_governance.rs", "ownerRel": "crates/ha-operators/src/subjects/s1_governance.rs" },
-    "build_policy_action": { "ownerPath": "crates/ha-operators/src/subjects/s1_governance.rs", "ownerRel": "crates/ha-operators/src/subjects/s1_governance.rs" }
-  }
-}

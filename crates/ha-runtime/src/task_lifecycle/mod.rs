@@ -910,7 +910,7 @@ mod sese_sched_recovery_ticket_regression_tests {
         let mut st_ev = BTreeMap::new();
         st_ev.insert("holder".into(), Value::String(explicit_key.clone()));
         rt.store.append(&jpath, "task.started", st_ev).unwrap();
-        let journal_len_at_start = rt.store.count_journal_entries(&jpath);
+        let journal_len_at_start = rt.store.replay(&jpath).len();
         rt.write_state().active.insert(tid.clone());
 
         // Mid-turn: external wakeup arrives via `wake_task_with_input_with_source` while active!

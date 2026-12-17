@@ -375,17 +375,6 @@ fn decode_outcome_to_result(outcome: DecodeOutcome) -> Result<DecodedStepOutput,
     }
 }
 
-pub fn decode_sse_batch_with_policy_wasm<J: Serialize + ?Sized>(
-    policy: &SseDecodePolicyTable,
-    _protocol_for_diag: ProviderProtocol,
-    req: &SseDecodeRequestRef<'_, J>,
-) -> Result<DecodedStepOutput, RetryError> {
-    let outcome: DecodeOutcome = SSE_DECODE_CHIP_HOST
-        .eval_json(policy, req)
-        .map_err(|err| invalid(err.to_string()))?;
-    decode_outcome_to_result(outcome)
-}
-
 fn eval_decode_request_ref<J: Serialize + ?Sized>(
     protocol: ProviderProtocol,
     req: &SseDecodeRequestRef<'_, J>,
@@ -506,8 +495,6 @@ pub fn decode_raw_json_response_via_wasm(
     let decoded = eval_decode_request_ref(protocol, &req)?;
     Ok(decoded_to_model_events(decoded))
 }
-
-
 
 #[derive(Serialize)]
 struct TimingTextPartRef<'a> {

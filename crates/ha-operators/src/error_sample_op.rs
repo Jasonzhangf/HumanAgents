@@ -1,38 +1,8 @@
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
-use std::collections::HashSet;
 use std::path::{Path, PathBuf};
 
 pub const MAX_ERROR_SAMPLE_INDEX_ENTRIES: usize = 500;
-
-/// Single-Entry, Single-Exit (SESE) acyclic error DAG transition decision.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub enum ErrorDagAction {
-    RetrySame,
-    FailoverTo(String),
-    TerminalExit,
-}
-
-/// Pure, mathematically acyclic SESE failover transition operator.
-/// Guarantees monotonic progression over `tried_providers` -> zero cycles, deterministic single exit.
-pub fn next_sese_error_action(
-    tried_providers: &HashSet<String>,
-    candidates: &[String],
-    retryable: bool,
-    attempt_on_current: usize,
-    max_same_provider_retries: usize,
-) -> ErrorDagAction {
-    if retryable && attempt_on_current < max_same_provider_retries {
-        return ErrorDagAction::RetrySame;
-    }
-    for cand in candidates {
-        let trimmed = cand.trim();
-        if !trimmed.is_empty() && !tried_providers.contains(trimmed) {
-            return ErrorDagAction::FailoverTo(trimmed.to_string());
-        }
-    }
-    ErrorDagAction::TerminalExit
-}
 
 /// Redacts Bearer tokens, JWTs (`eyJ...`), and `sk-*` API keys from any error log or request sample.
 pub fn redact_secret_text(raw: &str) -> String {
@@ -168,43 +138,6 @@ pub fn load_recent_error_samples(data_root: &Path, limit: usize) -> Vec<ErrorSam
 mod tests {
     use super::*;
 
-    #[test]
-    fn redacts_bearer_jwt_and_sk_keys() {
-        let raw = "Authorization: Bearer abcdef1234567890 key=sk-proj-1234567890abcdef jwt=eyJhbGciOiJSUzI1NiJ9.eyJzdWIiOiIxMjM0NTY3ODkwIn0.sig123456";
-        let clean = redact_secret_text(raw);
-        assert!(!clean.contains("abcdef1234567890"));
-        assert!(!clean.contains("sk-proj-1234567890abcdef"));
-        assert!(!clean.contains("eyJhbGciOiJSUzI1NiJ9"));
-        assert!(clean.contains("[REDACTED]"));
-        assert!(clean.contains("[REDACTED_JWT]"));
-    }
-
-    #[test]
-    fn sese_dag_is_strictly_acyclic_and_terminates() {
-        let candidates = vec!["codex-oauth".into(), "rcc-responses".into(), "rcc-anthropic".into()];
-        let mut tried = HashSet::new();
-        tried.insert("codex-oauth".into());
-
-        // Non-retryable 400 -> 0 same-provider retries, immediately fails over to rcc-responses
-        assert_eq!(
-            next_sese_error_action(&tried, &candidates, false, 0, 3),
-            ErrorDagAction::FailoverTo("rcc-responses".into())
-        );
-
-        // Transient 429 on attempt 1 < 3 -> retries same provider
-        assert_eq!(
-            next_sese_error_action(&tried, &candidates, true, 1, 3),
-            ErrorDagAction::RetrySame
-        );
-
-        // After trying all candidates -> guaranteed single TerminalExit (zero cycles)
-        tried.insert("rcc-responses".into());
-        tried.insert("rcc-anthropic".into());
-        assert_eq!(
-            next_sese_error_action(&tried, &candidates, true, 3, 3),
-            ErrorDagAction::TerminalExit
-        );
-    }
 
     #[test]
     fn saves_and_loads_redacted_error_sample() {

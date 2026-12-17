@@ -568,43 +568,6 @@ pub async fn resolve_next_healthy_intake_fallback_via_chip(
     Ok(None)
 }
 
-/// Authoritative S10 runtime auth & circuit eligibility check backed by `S10_PROVIDER_SELECT`.
-pub fn is_provider_auth_and_probe_routable_via_chip(
-    rt: &KernelRuntime,
-    provider_id: &str,
-) -> bool {
-    admit_provider_select(
-        rt,
-        ProviderSelectMode::RoutingValidation,
-        None,
-        None,
-        Some(provider_id),
-        None,
-        false,
-        true,
-        false,
-    )
-    .map(|admitted| admitted.auth_and_probe_routable)
-    .unwrap_or(false)
-}
-
-/// Authoritative S10 runtime default pool provider selector backed by `S10_PROVIDER_SELECT`.
-pub fn resolve_first_routable_default_via_chip(rt: &KernelRuntime) -> Option<ProviderPoolEntry> {
-    let admitted = admit_provider_select(
-        rt,
-        ProviderSelectMode::DefaultPoolOnly,
-        None,
-        None,
-        None,
-        None,
-        false,
-        false,
-        true,
-    )
-    .ok()?;
-    lookup_pool_entry_in_runtime(rt, &admitted.selected_provider_id)
-}
-
 /// Authoritative S10 runtime routing config validator backed by `S10_PROVIDER_SELECT`.
 pub fn validate_provider_routing_via_chip(
     rt: &KernelRuntime,

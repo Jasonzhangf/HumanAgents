@@ -388,17 +388,7 @@ async fn s2_archive_full_lifecycle_through_chips_and_runtime() {
     assert_eq!(reopened.reopen_count, 1);
 
     // 6. Discard without status="closed" fails closed; discard with status="closed" clears resolution.
-    let bad_discard = rt
-        .update_bug_with_discard(
-            &bug2.bug_id,
-            Some(BugStatus::Resolved),
-            None,
-            None,
-            None,
-            None,
-            true,
-            "user",
-        )
+    let bad_discard = update_bug_via_chip(&rt, &bug2.bug_id, Some(BugStatus::Resolved), None, None, None, None, true, None, "user")
         .unwrap_err();
     assert!(bad_discard.to_string().contains("status=\"closed\""));
     let discarded = rt

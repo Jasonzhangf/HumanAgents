@@ -2,7 +2,7 @@
 //!
 //! Every `policy.manage` mutation is adjudicated here through the single
 //! `S1_POLICY_GOVERNANCE` chip (`ValidateScope -> AdjudicatePolicyAuthority -> BuildPolicyAction`,
-//! graph `docs/dagpipe/graphs/s1-policy-governance.graph.json`). Callers apply only the returned
+//! compiled `S1PolicyGovernance` SESE graph). Callers apply only the returned
 //! `AuthorizedPolicyPlan`; they do not re-decide scope, authority, or action.
 
 use ha_operators::subjects::s1_governance::{

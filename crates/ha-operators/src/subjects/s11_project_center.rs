@@ -2860,19 +2860,15 @@ fn synthesize_decomposition_and_dep_edges(
             directive: &s.directive,
             policy: &crate::subjects::s11_graph_semantic_plan::DEFAULT_GRAPH_SEMANTIC_POLICY_TABLE,
         };
-        let sem_out = crate::subjects::s11_graph_semantic_plan::s11_graph_semantic_abstraction_plan()
-            .run(
-                &sem_ctx,
-                crate::subjects::s11_graph_semantic_plan::GraphSemanticAbstractionRequest {
-                    delivery_outcome: s.delivery_outcome,
-                },
-            )
+        let crate::subjects::s11_graph_semantic_plan::GraphSemanticAbstractionOutput {
+            semantic_title: sem_title,
+            record_badges: badges,
+            semantic_summary: sem_summary,
+        } = crate::subjects::s11_graph_semantic_plan::s11_graph_semantic_abstraction_plan()
+            .run(&sem_ctx, crate::subjects::s11_graph_semantic_plan::GraphSemanticAbstractionRequest {
+                delivery_outcome: s.delivery_outcome,
+            })
             .expect("S11GraphSemanticAbstractionPlan is infallible");
-        let (sem_title, badges, sem_summary) = (
-            sem_out.semantic_title,
-            sem_out.record_badges,
-            sem_out.semantic_summary,
-        );
         let sem_role = resolve_graph_semantic_role(role_label_for_task(s)).unwrap_or("任务执行");
 
         semantic_title_by_id.insert(s.task_id.clone(), sem_title);

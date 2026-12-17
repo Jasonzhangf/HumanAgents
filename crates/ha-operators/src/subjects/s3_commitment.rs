@@ -3,7 +3,7 @@
 //! - `s3_ticket_create_admission()`: `ValidateCrossProjectScope -> AdjudicateDispatchKindAndArchive`
 //!   (reusable pre-dispatch admission producing `AdmittedTicketDispatch`).
 //! - `s3_ticket_dispatch()`: `AdmitTicketCreate(s3_ticket_create_admission) ->
-//!   AdjudicateDelegationReuse` (graph `docs/dagpipe/graphs/s3-ticket-delegation.graph.json`).
+//!   AdjudicateDelegationReuse` (compiled `S3TicketDelegation` SESE graph).
 //! - `s3_ticket_settlement()`: `ValidateSettlementRequest -> VerifyDeliveryAcceptance ->
 //!   EvaluateSettlementTransition` (producing `AdmittedTicketSettlement`).
 //!

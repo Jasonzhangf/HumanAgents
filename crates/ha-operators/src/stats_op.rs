@@ -480,15 +480,6 @@ pub fn work_role_label(role: &str) -> &'static str {
         .unwrap_or("其他工作")
 }
 
-/// Pure aggregation operator producing full multi-dimensional usage statistics.
-pub fn aggregate_usage_stats(
-    records: &[UsageLedgerRecord],
-    filter: &StatsFilter,
-    project_names: &BTreeMap<String, String>,
-) -> UsageStatsReport {
-    aggregate_usage_stats_with_known_patterns(records, filter, project_names, &[])
-}
-
 /// Pure aggregation operator with user-configured known cache patterns for anomaly filtering,
 /// routing directly through `S7UsageTelemetryAggregation`.
 pub fn aggregate_usage_stats_with_known_patterns(
@@ -653,33 +644,6 @@ pub fn evaluate_cache_drop_cause_row(facts: CacheDropStepFacts) -> &'static Cach
     .expect("CACHE_DROP_CAUSE_SPEC_TABLE must end with catch-all fallback row")
 }
 
-/// Pure table-driven root-cause classifier (`CACHE_DROP_CAUSE_SPEC_TABLE`) for prompt-cache hit-rate drops.
-pub fn attribute_cache_drop_causes(records: &[&UsageLedgerRecord]) -> Vec<CacheDropAttribution> {
-    crate::subjects::s7_usage_telemetry_plan::attribute_cache_drop_causes_with_policy(
-        &crate::subjects::s7_usage_telemetry_plan::DEFAULT_USAGE_TELEMETRY_POLICY_TABLE,
-        records,
-    )
-}
-
-/// Pure operator detecting unexpected prompt-cache hit-rate drops and sustained low hit rates
-/// relative to the preceding historical baseline, while separating known patterns.
-pub fn detect_cache_anomalies(
-    records: &[UsageLedgerRecord],
-    filter: &StatsFilter,
-    project_names: &BTreeMap<String, String>,
-    time_series: &[TimeBucketPoint],
-    known_patterns: &[KnownCachePattern],
-) -> CacheAnomalyReport {
-    crate::subjects::s7_usage_telemetry_plan::detect_cache_anomalies_with_policy(
-        &crate::subjects::s7_usage_telemetry_plan::DEFAULT_USAGE_TELEMETRY_POLICY_TABLE,
-        records,
-        filter,
-        project_names,
-        time_series,
-        known_patterns,
-    )
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -744,7 +708,7 @@ mod tests {
         names.insert("proj-alpha".into(), "Alpha 项目".into());
         names.insert("global".into(), "全局总控处理中心".into());
 
-        let rep = aggregate_usage_stats(
+        let rep = aggregate_usage_stats_with_known_patterns(
             &records,
             &StatsFilter {
                 start_ms: base_ms,
@@ -753,6 +717,7 @@ mod tests {
                 ..Default::default()
             },
             &names,
+            &[],
         );
         assert_eq!(rep.summary.calls, 2);
         assert_eq!(rep.summary.error_calls, 1);
@@ -795,7 +760,7 @@ mod tests {
         };
         let names = BTreeMap::new();
         // Default timezone (Asia/Shanghai UTC+8) -> bucketed on 2026-12-08
-        let bj = aggregate_usage_stats(
+        let bj = aggregate_usage_stats_with_known_patterns(
             std::slice::from_ref(&rec),
             &StatsFilter {
                 start_ms: ts_ms - 1000,
@@ -804,12 +769,13 @@ mod tests {
                 ..Default::default()
             },
             &names,
+            &[],
         );
         assert_eq!(bj.timezone, "Asia/Shanghai");
         assert_eq!(bj.time_series[0].label, "2026-12-08");
 
         // Configured UTC -> bucketed on 2026-12-07
-        let utc = aggregate_usage_stats(
+        let utc = aggregate_usage_stats_with_known_patterns(
             std::slice::from_ref(&rec),
             &StatsFilter {
                 start_ms: ts_ms - 1000,
@@ -820,6 +786,7 @@ mod tests {
                 ..Default::default()
             },
             &names,
+            &[],
         );
         assert_eq!(utc.timezone, "UTC");
         assert_eq!(utc.time_series[0].label, "2026-12-07");
@@ -888,7 +855,7 @@ mod tests {
             ..Default::default()
         };
         let names = BTreeMap::new();
-        let rep = aggregate_usage_stats(&records, &filter, &names);
+        let rep = aggregate_usage_stats_with_known_patterns(&records, &filter, &names, &[]);
         assert_eq!(rep.cache_anomalies.status, "warning");
         assert!(
             rep.cache_anomalies.active_alerts.iter().any(|a| {
@@ -952,7 +919,7 @@ mod tests {
             bucket_unit: "hour".into(),
             ..Default::default()
         };
-        let rep = aggregate_usage_stats(&records, &filter, &BTreeMap::new());
+        let rep = aggregate_usage_stats_with_known_patterns(&records, &filter, &BTreeMap::new(), &[]);
         assert_eq!(rep.cache_anomalies.status, "critical");
         assert!(rep.cache_anomalies.active_alerts.iter().any(|a| {
             a.kind == "sustained_low"
@@ -996,7 +963,7 @@ mod tests {
             mk(t0 + 10_000, "task-compact", "rcc-responses", "deepseek-v4.1-flash", 35_000, 5_000),
         ];
         let refs: Vec<&UsageLedgerRecord> = recs.iter().collect();
-        let attrs = attribute_cache_drop_causes(&refs);
+        let attrs = crate::subjects::s7_usage_telemetry_plan::attribute_cache_drop_causes_with_policy(&crate::subjects::s7_usage_telemetry_plan::DEFAULT_USAGE_TELEMETRY_POLICY_TABLE, &refs);
         assert!(!attrs.is_empty());
         let bounce = attrs
             .iter()

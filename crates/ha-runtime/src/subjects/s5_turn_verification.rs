@@ -97,30 +97,6 @@ pub fn adjudicate_review_acceptance(
     }
 }
 
-/// Runtime bridge (`select_admitted_tool_call`) dispatching one authorized tool call
-/// through `S5ToolSandboxPlan` (`ClassifyToolSurface -> AttributeReadonlyAndCapability ->
-/// EnforceWorkspaceAndSafetyBoundary -> SynthesizeToolExecutionPlan`).
-pub fn plan_tool_sandbox_execution(
-    ws_root: &Path,
-    sandbox: &ha_types::SandboxConfig,
-    shell_timeout_ms: Option<u64>,
-    call: &ToolCall,
-    call_index: usize,
-) -> Result<ha_operators::subjects::s5_turn_verification::AdmittedToolExecution, String> {
-    let canonical_ws_repo = std::fs::canonicalize(ws_root)
-        .unwrap_or_else(|_| ws_root.to_path_buf())
-        .display()
-        .to_string();
-    plan_tool_sandbox_execution_with_canonical_repo(
-        ws_root,
-        canonical_ws_repo,
-        sandbox,
-        shell_timeout_ms,
-        call,
-        call_index,
-    )
-}
-
 pub fn plan_tool_sandbox_execution_with_canonical_repo(
     ws_root: &Path,
     canonical_ws_repo: String,

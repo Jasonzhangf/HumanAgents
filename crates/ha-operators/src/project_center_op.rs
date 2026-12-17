@@ -2178,12 +2178,6 @@ pub use crate::subjects::s11_graph_semantic_plan::{
 
 pub const DEAD_UPSTREAM_CLEANUP_MARKER_PREFIX: &str = "dead-upstream-cleanup:";
 
-pub fn wait_reason_label_zh(
-    reason: crate::dag_sched_op::DependencyWaitReason,
-) -> Option<&'static str> {
-    crate::subjects::s11_graph_semantic_plan::lookup_wait_reason_label_zh(reason)
-}
-
 /// Shared dead-upstream & dependency-edge evaluator delegated to `S11UpstreamDepReadinessPlan`.
 pub fn evaluate_task_upstream_deps_shared(
     s: &ha_types::TaskSnapshot,
@@ -2786,51 +2780,6 @@ pub fn evaluate_graph_edge_visual_kind(
     .map_err(|code| format!("GRAPH_EDGE_VISUAL_KIND_TABLE conflict: {code}"))?
     .ok_or_else(|| format!("GRAPH_EDGE_VISUAL_KIND_TABLE missing rule for {:?}", facts))?;
     Ok(row.visual_kind)
-}
-
-pub fn abstract_graph_semantic_title(raw_title: &str, bug_ids: &[String]) -> (String, Vec<String>) {
-    use crate::subjects::s11_graph_semantic_plan::{
-        s11_graph_semantic_abstraction_plan, GraphSemanticAbstractionContext,
-        GraphSemanticAbstractionRequest, DEFAULT_GRAPH_SEMANTIC_POLICY_TABLE,
-    };
-    use pipeline_runtime::ontology::CompositeChip;
-    let ctx = GraphSemanticAbstractionContext {
-        raw_title,
-        bug_ids,
-        waiting_reason: None,
-        checkpoint_summary: None,
-        directive: "",
-        policy: &DEFAULT_GRAPH_SEMANTIC_POLICY_TABLE,
-    };
-    let out = s11_graph_semantic_abstraction_plan()
-        .run(&ctx, GraphSemanticAbstractionRequest { delivery_outcome: None })
-        .expect("S11GraphSemanticAbstractionPlan is infallible");
-    (out.semantic_title, out.record_badges)
-}
-
-pub fn abstract_graph_semantic_summary(
-    waiting_reason: Option<&str>,
-    checkpoint_summary: Option<&str>,
-    delivery_outcome: Option<DeliveryOutcome>,
-    directive: &str,
-) -> String {
-    use crate::subjects::s11_graph_semantic_plan::{
-        s11_graph_semantic_abstraction_plan, GraphSemanticAbstractionContext,
-        GraphSemanticAbstractionRequest, DEFAULT_GRAPH_SEMANTIC_POLICY_TABLE,
-    };
-    use pipeline_runtime::ontology::CompositeChip;
-    let ctx = GraphSemanticAbstractionContext {
-        raw_title: "",
-        bug_ids: &[],
-        waiting_reason,
-        checkpoint_summary,
-        directive,
-        policy: &DEFAULT_GRAPH_SEMANTIC_POLICY_TABLE,
-    };
-    s11_graph_semantic_abstraction_plan()
-        .run(&ctx, GraphSemanticAbstractionRequest { delivery_outcome })
-        .expect("S11GraphSemanticAbstractionPlan is infallible")
-        .semantic_summary
 }
 
 /// Pure cycle-safe DAG longest-weighted-path operator delegated to `S11GraphCriticalPathPlan`.
@@ -3493,10 +3442,24 @@ mod tests {
             }
         }
 
-        let (title, badges) = abstract_graph_semantic_title(
-            "Ticket [tkt-proj-787818a8-0206] [BUG-proj-787818a8-0018] [P0][State-CAS] 修复状态跃迁静默吞错",
-            &["BUG-proj-787818a8-0018".to_string()],
-        );
+        let bug_ids = ["BUG-proj-787818a8-0018".to_string()];
+        let sem_out = {
+            use pipeline_runtime::ontology::CompositeChip;
+            crate::subjects::s11_graph_semantic_plan::s11_graph_semantic_abstraction_plan()
+                .run(
+                    &crate::subjects::s11_graph_semantic_plan::GraphSemanticAbstractionContext {
+                        raw_title: "Ticket [tkt-proj-787818a8-0206] [BUG-proj-787818a8-0018] [P0][State-CAS] 修复状态跃迁静默吞错",
+                        bug_ids: &bug_ids,
+                        waiting_reason: None,
+                        checkpoint_summary: None,
+                        directive: "",
+                        policy: &crate::subjects::s11_graph_semantic_plan::DEFAULT_GRAPH_SEMANTIC_POLICY_TABLE,
+                    },
+                    crate::subjects::s11_graph_semantic_plan::GraphSemanticAbstractionRequest { delivery_outcome: None },
+                )
+                .unwrap()
+        };
+        let (title, badges) = (sem_out.semantic_title, sem_out.record_badges);
         assert_eq!(title, "修复状态跃迁静默吞错");
         assert_eq!(badges, vec!["BUG-0018", "TKT-0206", "P0"]);
 

@@ -146,6 +146,7 @@ impl WorkspaceSnapshot {
         }
     }
 
+    #[cfg(test)]
     pub fn fingerprint_bytes(bytes: &[u8], allow_preview: bool) -> FileSnapshotEntry {
         let mut h1 = DefaultHasher::new();
         let mut h2 = DefaultHasher::new();

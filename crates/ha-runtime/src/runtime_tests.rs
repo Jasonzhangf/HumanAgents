@@ -202,13 +202,7 @@
             )
             .unwrap();
         let bulk_blocked = rt
-            .escalate_task_blocked_with_capability(
-                &bulk_task.snapshot.task_id,
-                ha_types::ApprovalKind::Permission,
-                "工具 rm 权限受阻：sandbox: bulk delete requires prior permission approval: rm -rf /tmp/x",
-                &[],
-                "p2:implicit",
-                Some(ha_types::BlockedCapability::BulkDelete),
+            .escalate_task_blocked_with_options_ex(&bulk_task.snapshot.task_id, ha_types::ApprovalKind::Permission, "工具 rm 权限受阻：sandbox: bulk delete requires prior permission approval: rm -rf /tmp/x", &[], "p2:implicit", false, Some(ha_types::BlockedCapability::BulkDelete),
             )
             .unwrap();
         let bulk_ap = bulk_blocked.snapshot.pending_approval.clone().unwrap();
@@ -533,14 +527,7 @@
         assert!(victim.exists(), "the guard must refuse before spawning");
 
         // Escalation with that capability parks the request on the human layer.
-        rt.escalate_task_blocked_with_capability(
-            &task.snapshot.task_id,
-            ha_types::ApprovalKind::Permission,
-            &format!("工具 rm 权限受阻：{}", refused.output),
-            &[],
-            "p1:implicit",
-            capability,
-        )
+        rt.escalate_task_blocked_with_options_ex(&task.snapshot.task_id, ha_types::ApprovalKind::Permission, &format!("工具 rm 权限受阻：{}", refused.output), &[], "p1:implicit", false, capability)
         .unwrap();
         let ap = rt.get_task(&task.snapshot.task_id).unwrap().snapshot.pending_approval.unwrap();
         assert_eq!(ap.current_approver, "human");
@@ -613,13 +600,7 @@
             )
             .unwrap();
         let tid = task.snapshot.task_id.clone();
-        rt.escalate_task_blocked_with_capability(
-            &tid,
-            ha_types::ApprovalKind::Permission,
-            "工具 exec_command 权限受阻：sandbox: bulk delete requires prior permission approval: rm -rf /tmp/x",
-            &[],
-            "p1:implicit",
-            Some(BlockedCapability::BulkDelete),
+        rt.escalate_task_blocked_with_options_ex(&tid, ha_types::ApprovalKind::Permission, "工具 exec_command 权限受阻：sandbox: bulk delete requires prior permission approval: rm -rf /tmp/x", &[], "p1:implicit", false, Some(BlockedCapability::BulkDelete),
         )
         .unwrap();
 
@@ -787,13 +768,7 @@
             )
             .unwrap();
         let tid = task.snapshot.task_id.clone();
-        rt.escalate_task_blocked_with_capability(
-            &tid,
-            ha_types::ApprovalKind::Permission,
-            "工具 exec_command 权限受阻：sandbox: bulk delete requires prior permission approval: rm -rf /tmp/x",
-            &[],
-            "p1:implicit",
-            Some(BlockedCapability::BulkDelete),
+        rt.escalate_task_blocked_with_options_ex(&tid, ha_types::ApprovalKind::Permission, "工具 exec_command 权限受阻：sandbox: bulk delete requires prior permission approval: rm -rf /tmp/x", &[], "p1:implicit", false, Some(BlockedCapability::BulkDelete),
         )
         .unwrap();
 
@@ -841,7 +816,7 @@
         let replay_path = replay_store.journal_path(&tid);
         for n in 1..=before.len() {
             replay_store
-                .rewrite_atomic(&replay_path, &before[..n])
+                .update_atomic(&replay_path, |_| before[..n].to_vec())
                 .expect("write truncated journal");
             let rebuilt = replay_store
                 .rebuild_task_snapshot(&tid)
@@ -941,13 +916,7 @@
             )
             .unwrap();
         let tid = task.snapshot.task_id.clone();
-        rt.escalate_task_blocked_with_capability(
-            &tid,
-            ha_types::ApprovalKind::Permission,
-            "工具 exec_command 权限受阻：sandbox: bulk delete requires prior permission approval: rm -rf /tmp/x",
-            &[],
-            "p1:implicit",
-            Some(BlockedCapability::BulkDelete),
+        rt.escalate_task_blocked_with_options_ex(&tid, ha_types::ApprovalKind::Permission, "工具 exec_command 权限受阻：sandbox: bulk delete requires prior permission approval: rm -rf /tmp/x", &[], "p1:implicit", false, Some(BlockedCapability::BulkDelete),
         )
         .unwrap();
         // The executor's live turn context snapshot at escalation time (before any refusal notice
@@ -1176,13 +1145,7 @@
             CreateTrustLevel::Internal,
             )
             .unwrap();
-        rt.escalate_task_blocked_with_capability(
-            &bulk_task.snapshot.task_id,
-            ha_types::ApprovalKind::Permission,
-            "工具 rm 权限受阻：bulk delete",
-            &[],
-            &implicit_key,
-            Some(ha_types::BlockedCapability::BulkDelete),
+        rt.escalate_task_blocked_with_options_ex(&bulk_task.snapshot.task_id, ha_types::ApprovalKind::Permission, "工具 rm 权限受阻：bulk delete", &[], &implicit_key, false, Some(ha_types::BlockedCapability::BulkDelete),
         )
         .unwrap();
 
@@ -2645,8 +2608,8 @@
             st.default_model_id = Some("deepseek-v4.1-flash".into());
         }
 
-        assert!(!crate::subjects::s10_provider_routing::is_provider_auth_and_probe_routable_via_chip(&rt, "codex-oauth"));
-        assert!(crate::subjects::s10_provider_routing::is_provider_auth_and_probe_routable_via_chip(&rt, "rcc-responses"));
+        assert!(!crate::subjects::s10_provider_routing::admit_provider_select(&rt, ha_types::ProviderSelectMode::RoutingValidation, None, None, Some("codex-oauth"), None, false, true, false).map(|a| a.auth_and_probe_routable).unwrap_or(false));
+        assert!(crate::subjects::s10_provider_routing::admit_provider_select(&rt, ha_types::ProviderSelectMode::RoutingValidation, None, None, Some("rcc-responses"), None, false, true, false).map(|a| a.auth_and_probe_routable).unwrap_or(false));
 
         // Setting unauthenticated codex-oauth as default must be rejected
         let reject = rt
@@ -2697,7 +2660,7 @@
             .unwrap()
             .snapshot;
         snap.provider_id = Some("codex-oauth".into());
-        let ep_err = rt.resolve_live_endpoint_for_task(&snap).await;
+        let ep_err = rt.resolve_live_endpoint_with_meta_for_task(&snap).await.map(|(ep, _, _)| ep);
         assert!(
             ep_err.is_err(),
             "explicitly selected unauthenticated codex-oauth must NOT silently fall back to rcc-responses"
@@ -2740,7 +2703,7 @@
             )
             .unwrap()
             .snapshot;
-        let task_err = rt.resolve_live_endpoint_for_task(&snap).await;
+        let task_err = rt.resolve_live_endpoint_with_meta_for_task(&snap).await.map(|(ep, _, _)| ep);
         assert!(
             task_err.is_err(),
             "unconfigured global provider must return explicit error on task turn"

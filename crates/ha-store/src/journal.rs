@@ -160,30 +160,6 @@ impl JsonlStore {
         self.replay_fold(file_path, Vec::new(), |entries, entry| entries.push(entry))
     }
 
-    /// O(1)-memory count of non-empty JSONL lines in `file_path` (avoids JSON deserialization).
-    pub fn count_journal_entries(&self, file_path: &Path) -> usize {
-        use std::io::BufRead;
-        let Ok(file) = fs::File::open(file_path) else {
-            return 0;
-        };
-        let mut reader = std::io::BufReader::with_capacity(64 * 1024, file);
-        let mut buf = Vec::with_capacity(4096);
-        let mut count = 0usize;
-        loop {
-            buf.clear();
-            match reader.read_until(b'\n', &mut buf) {
-                Ok(0) => break,
-                Ok(_) => {
-                    if buf.iter().any(|b| !b.is_ascii_whitespace()) {
-                        count += 1;
-                    }
-                }
-                Err(_) => break,
-            }
-        }
-        count
-    }
-
     /// O(1)-memory tail reader: seeks to the last `max_tail_bytes` of large JSONL files
     /// so reading a 500MB+ trace file never loads the entire file into RAM.
     pub fn replay_tail(
@@ -447,17 +423,6 @@ impl JsonlStore {
         self.insert_seq_cache(file_path, max_seq);
         self.snapshot_cache.lock().unwrap_or_else(|e| e.into_inner()).remove(file_path);
         Ok(kept)
-    }
-
-    /// Atomically rewrite a JSONL file while holding its per-path lock so concurrent appends
-    /// cannot be silently lost during read-filter-rename operations.
-    pub fn rewrite_atomic(
-        &self,
-        file_path: &Path,
-        entries: &[JournalEntry],
-    ) -> Result<(), KernelError> {
-        self.update_atomic(file_path, |_| entries.to_vec())?;
-        Ok(())
     }
 
     pub fn append(

@@ -204,21 +204,6 @@ impl KernelRuntime {
             task_id, kind, reason, options, requested_by, false, None,
         )
     }
-
-    pub fn escalate_task_blocked_with_capability(
-        self: &Arc<Self>,
-        task_id: &str,
-        kind: ApprovalKind,
-        reason: &str,
-        options: &[String],
-        requested_by: &str,
-        capability: Option<ha_types::BlockedCapability>,
-    ) -> Result<ProjectedTask, KernelError> {
-        self.escalate_task_blocked_with_options_ex(
-            task_id, kind, reason, options, requested_by, false, capability,
-        )
-    }
-
     pub fn escalate_task_agent_ask(
         self: &Arc<Self>,
         task_id: &str,

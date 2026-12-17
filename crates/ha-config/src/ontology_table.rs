@@ -500,6 +500,17 @@ pub static RUNTIME_RESOURCES_TABLE: &[RuntimeResourceRow] = &[
     },
 ];
 
+pub fn lookup_runtime_config_key_policy(
+    key: &str,
+) -> Result<Option<&'static RuntimeConfigKeyRow>, String> {
+    appsdk_table_engine::find_rule(RUNTIME_CONFIG_KEYS_TABLE, |row| row.key == key)
+        .map_err(|code| format!("RUNTIME_CONFIG_KEYS_TABLE conflict for `{key}`: {code}"))
+}
+
+pub fn is_hot_reloadable_runtime_config_key(key: &str) -> bool {
+    lookup_runtime_config_key_policy(key).ok().flatten().is_some_and(|row| row.hot_reload)
+}
+
 // @table:decisions module=resources object=RuntimeConfigKey
 pub static RUNTIME_CONFIG_KEYS_TABLE: &[RuntimeConfigKeyRow] = &[
     RuntimeConfigKeyRow {
@@ -914,6 +925,7 @@ mod tests {
         for c in RUNTIME_CONFIG_KEYS_TABLE {
             assert!(cfg_keys.insert(c.key), "duplicate config key `{}`", c.key);
             assert!(repo_root.join(c.source).exists(), "config source missing: {}", c.source);
+            assert_eq!(is_hot_reloadable_runtime_config_key(c.key), c.hot_reload);
         }
 
         let mut rs_files = Vec::new();

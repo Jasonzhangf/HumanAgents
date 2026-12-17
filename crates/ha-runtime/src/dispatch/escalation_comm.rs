@@ -835,13 +835,7 @@ mod tests {
             )
             .unwrap();
         let tid = task.snapshot.task_id.clone();
-        rt.escalate_task_blocked_with_capability(
-            &tid,
-            ha_types::ApprovalKind::Permission,
-            "工具 exec_command 权限受阻：sandbox: bulk delete requires prior permission approval: rm -rf /tmp/x",
-            &[],
-            "p1:implicit",
-            Some(ha_types::BlockedCapability::BulkDelete),
+        rt.escalate_task_blocked_with_options_ex(&tid, ha_types::ApprovalKind::Permission, "工具 exec_command 权限受阻：sandbox: bulk delete requires prior permission approval: rm -rf /tmp/x", &[], "p1:implicit", false, Some(ha_types::BlockedCapability::BulkDelete),
         )
         .unwrap();
         let snap = rt.get_task(&tid).unwrap().snapshot;

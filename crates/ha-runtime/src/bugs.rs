@@ -370,32 +370,6 @@ impl KernelRuntime {
             updated_by,
         )
     }
-
-    pub fn update_bug_with_discard(
-        &self,
-        bug_id: &str,
-        status: Option<BugStatus>,
-        note: Option<&str>,
-        evidence: Option<&str>,
-        resolution: Option<&str>,
-        linked_ticket_id: Option<&str>,
-        discard: bool,
-        updated_by: &str,
-    ) -> Result<BugRecord, KernelError> {
-        crate::subjects::s2_archive::update_bug_via_chip(
-            self,
-            bug_id,
-            status,
-            note,
-            evidence,
-            resolution,
-            linked_ticket_id,
-            discard,
-            None,
-            updated_by,
-        )
-    }
-
     pub fn discard_bug(
         &self,
         bug_id: &str,
@@ -2305,32 +2279,12 @@ mod tests {
         };
 
         // 1) `discard=true` with `status=Resolved` MUST BE REJECTED (`discard != resolved`).
-        let bad_discard = rt
-            .update_bug_with_discard(
-                &bug.bug_id,
-                Some(BugStatus::Resolved),
-                Some("trying discard as resolved"),
-                None,
-                Some("fake resolution"),
-                None,
-                true,
-                "user",
-            )
+        let bad_discard = crate::subjects::s2_archive::update_bug_via_chip(&rt, &bug.bug_id, Some(BugStatus::Resolved), Some("trying discard as resolved"), None, Some("fake resolution"), None, true, None, "user")
             .unwrap_err();
         assert!(bad_discard.to_string().contains("explicit discard requires status=\"closed\""));
 
         // 2) `discard=true` with `status=Closed` succeeds, sets `discarded=true`, and stores NO `resolution`.
-        let discarded = rt
-            .update_bug_with_discard(
-                &bug.bug_id,
-                Some(BugStatus::Closed),
-                Some("duplicate archive"),
-                None,
-                Some("must be ignored on discard"),
-                None,
-                true,
-                "user",
-            )
+        let discarded = crate::subjects::s2_archive::update_bug_via_chip(&rt, &bug.bug_id, Some(BugStatus::Closed), Some("duplicate archive"), None, Some("must be ignored on discard"), None, true, None, "user")
             .unwrap();
         assert_eq!(discarded.status, BugStatus::Closed);
         assert!(discarded.discarded);

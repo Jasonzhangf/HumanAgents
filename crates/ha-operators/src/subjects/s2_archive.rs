@@ -160,32 +160,42 @@ pub fn s2_bug_create(
 // 2. S2BugTransitionChip: CheckBugCloseGuard -> EvaluateBugFsmTransition
 // ---------------------------------------------------------------------------
 
-/// Raw Bug/Feature update/close request plus runtime active-work facts.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct BugTransitionRequest {
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct S2BugPolicyTable {
+    pub require_closed_for_explicit_discard: bool,
+    pub enforce_dispatch_op_enabled: bool,
+}
+
+pub const DEFAULT_S2_BUG_POLICY_TABLE: S2BugPolicyTable = S2BugPolicyTable {
+    require_closed_for_explicit_discard: true,
+    enforce_dispatch_op_enabled: true,
+};
+
+#[derive(Debug, Clone, Copy)]
+pub struct BugTransitionRequest<'a> {
+    pub existing: &'a BugRecord,
+    pub resolution: Option<&'a str>,
+    pub active_ticket_ids: &'a [String],
+    pub live_task_ids: &'a [String],
     pub target_status: Option<BugStatus>,
     pub discard: bool,
-    pub resolution: Option<String>,
-    pub active_ticket_ids: Vec<String>,
-    pub live_task_ids: Vec<String>,
     pub has_verified_delivery_after_reopen: bool,
     pub has_unverified_code_delivery: bool,
     pub from_zombie_ticket_reject: bool,
 }
 
-/// Intermediate port after `adjudicate_bug_close` admits the write.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct BugCloseChecked {
+#[derive(Debug, Clone)]
+pub struct BugCloseChecked<'a> {
+    pub existing: &'a BugRecord,
     pub bug_ref: BugArchiveRef,
     pub target_status: Option<BugStatus>,
-    pub resolution: Option<String>,
+    pub resolution: Option<&'a str>,
     pub allow_resolution: bool,
     pub closes_record: bool,
     pub discard: bool,
     pub from_zombie_ticket_reject: bool,
 }
 
-/// Execution metadata observed by runtime callers without wrapping `AdmittedBugTransition`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct BugTransitionExecutionPlan {
     pub emit_status: bool,
@@ -195,16 +205,15 @@ pub struct BugTransitionExecutionPlan {
     pub increment_reopen_count: bool,
 }
 
-/// Evaluates `BUG_CLOSE_ADJUDICATION_TABLE` via `adjudicate_bug_close`.
-fn check_bug_close_guard(
-    existing: &BugRecord,
-    request: BugTransitionRequest,
-) -> Result<BugCloseChecked, String> {
+fn check_bug_close_guard<'a>(
+    policy: &S2BugPolicyTable,
+    request: BugTransitionRequest<'a>,
+) -> Result<BugCloseChecked<'a>, String> {
+    let existing = request.existing;
     let project = ProjectScopeId::parse(&existing.project_id)?;
     let bug_ref = BugArchiveRef::new(&existing.bug_id, project)?;
     let has_explicit_resolution = request
         .resolution
-        .as_deref()
         .is_some_and(|r| !r.trim().is_empty())
         || existing
             .resolution
@@ -220,7 +229,9 @@ fn check_bug_close_guard(
         has_explicit_resolution,
     })?;
     match action {
-        BugCloseAdjudicationAction::DenyDiscardRequiresClosed => {
+        BugCloseAdjudicationAction::DenyDiscardRequiresClosed
+            if policy.require_closed_for_explicit_discard =>
+        {
             return Err("explicit discard requires status=\"closed\"".to_string());
         }
         BugCloseAdjudicationAction::DenyActiveTickets => {
@@ -253,12 +264,14 @@ fn check_bug_close_guard(
                 ),
             ));
         }
-        BugCloseAdjudicationAction::AllowNonClosing
+        BugCloseAdjudicationAction::DenyDiscardRequiresClosed
+        | BugCloseAdjudicationAction::AllowNonClosing
         | BugCloseAdjudicationAction::AllowDiscardClose
         | BugCloseAdjudicationAction::AllowVerifiedClose => {}
     }
     let closes_record = request.target_status.is_some_and(|st| st.is_closed_like());
     Ok(BugCloseChecked {
+        existing,
         bug_ref,
         target_status: request.target_status,
         resolution: request.resolution,
@@ -270,28 +283,18 @@ fn check_bug_close_guard(
 }
 
 fn evaluate_bug_fsm_transition_with_plan(
-    existing: &BugRecord,
-    checked: BugCloseChecked,
+    _policy: &S2BugPolicyTable,
+    checked: BugCloseChecked<'_>,
 ) -> Result<(AdmittedBugTransition, BugTransitionExecutionPlan), String> {
+    let existing = checked.existing;
     let plan = if let Some(target) = checked.target_status {
-        Some(evaluate_bug_transition(
-            existing,
-            target,
-            checked.from_zombie_ticket_reject,
-        )?)
+        Some(evaluate_bug_transition(existing, target, checked.from_zombie_ticket_reject)?)
     } else {
         None
     };
-    let next_status = plan
-        .as_ref()
-        .map(|p| p.next_status)
-        .unwrap_or(existing.status);
+    let next_status = plan.as_ref().map(|p| p.next_status).unwrap_or(existing.status);
     let clear_resolution = plan.as_ref().is_some_and(|p| p.clear_resolution);
-    let resolution = if checked.allow_resolution && !clear_resolution {
-        checked.resolution.as_deref()
-    } else {
-        None
-    };
+    let resolution = if checked.allow_resolution && !clear_resolution { checked.resolution } else { None };
     let exec_plan = BugTransitionExecutionPlan {
         emit_status: plan.is_some(),
         closes_record: checked.closes_record,
@@ -299,86 +302,50 @@ fn evaluate_bug_fsm_transition_with_plan(
         clear_resolution,
         increment_reopen_count: plan.as_ref().is_some_and(|p| p.increment_reopen_count),
     };
-    Ok((
-        AdmittedBugTransition::new(
-            checked.bug_ref,
-            existing.status,
-            next_status,
-            resolution,
-        ),
-        exec_plan,
-    ))
+    Ok((AdmittedBugTransition::new(checked.bug_ref, existing.status, next_status, resolution), exec_plan))
 }
 
-fn evaluate_bug_fsm_transition_step(
-    existing: &BugRecord,
-    checked: BugCloseChecked,
-) -> Result<AdmittedBugTransition, String> {
-    evaluate_bug_fsm_transition_with_plan(existing, checked).map(|(admitted, _)| admitted)
-}
-
-/// Compile-time wired S2 Bug/Feature state-transition chip (`S2BugTransition`).
 #[compile_chips(typed)]
-pub fn s2_bug_transition(
-) -> impl CompositeChip<BugRecord, BugTransitionRequest, AdmittedBugTransition> {
+pub fn s2_bug_transition<'a>() -> impl CompositeChip<
+    S2BugPolicyTable,
+    BugTransitionRequest<'a>,
+    (AdmittedBugTransition, BugTransitionExecutionPlan),
+> {
     StaticChain::bind_chips(
         "S2BugTransition",
         "bug_transition_request",
         "admitted_bug_transition",
         [
-            Chip::new(
-                "CheckBugCloseGuard",
-                "bug_transition_request",
-                "bug_close_checked",
-                Effect::Pure,
-                check_bug_close_guard,
-            ),
-            Chip::new(
-                "EvaluateBugFsmTransition",
-                "bug_close_checked",
-                "admitted_bug_transition",
-                Effect::Pure,
-                evaluate_bug_fsm_transition_step,
-            ),
+            Chip::new("CheckBugCloseGuard", "bug_transition_request", "bug_close_checked", Effect::Pure, check_bug_close_guard),
+            Chip::new("EvaluateBugFsmTransition", "bug_close_checked", "admitted_bug_transition", Effect::Pure, evaluate_bug_fsm_transition_with_plan),
         ],
     )
 }
 
-/// Runs the `s2_bug_transition` steps once and returns both `AdmittedBugTransition` and
-/// `BugTransitionExecutionPlan` so runtime persistence performs zero redundant re-checks.
-pub fn run_bug_transition_with_plan(
-    existing: &BugRecord,
-    request: BugTransitionRequest,
-) -> Result<(AdmittedBugTransition, BugTransitionExecutionPlan), String> {
-    let checked = check_bug_close_guard(existing, request)?;
-    evaluate_bug_fsm_transition_with_plan(existing, checked)
-}
-
 // ---------------------------------------------------------------------------
-// 3. S2BugDispatchChip:
-//    CheckBugDispatchEnabled -> AdmitBugDispatchKind -> AdjudicateBugDispatchReuse
+// 3. S2BugDispatchChip
 // ---------------------------------------------------------------------------
 
-/// Input port for dispatching one Bug/Feature archive.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct BugDispatchRequest {
+#[derive(Debug, Clone, Copy)]
+pub struct BugDispatchRequest<'a> {
+    pub existing: &'a BugRecord,
     pub to_implicit: bool,
     pub has_active_ticket: bool,
     pub has_existing_open_task: bool,
 }
 
-/// Port emitted after confirming `BugOp::DispatchTicket` is enabled.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct DispatchableBug {
+#[derive(Debug, Clone)]
+pub struct DispatchableBug<'a> {
+    pub existing: &'a BugRecord,
     pub bug_ref: BugArchiveRef,
     pub to_implicit: bool,
     pub has_active_ticket: bool,
     pub has_existing_open_task: bool,
 }
 
-/// Port emitted after `evaluate_dispatch_kind_admission` and archive fact validation succeed.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct BugDispatchKindAdmitted {
+#[derive(Debug, Clone)]
+pub struct BugDispatchKindAdmitted<'a> {
+    pub existing: &'a BugRecord,
     pub bug_ref: BugArchiveRef,
     pub task_kind: TaskKind,
     pub canonical_kind: &'static str,
@@ -387,7 +354,6 @@ pub struct BugDispatchKindAdmitted {
     pub has_existing_open_task: bool,
 }
 
-/// Execution plan observed by runtime callers without wrapping `AdmittedBugDispatch`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct BugDispatchExecutionPlan {
     pub reuse_action: BugDispatchReuseAction,
@@ -395,17 +361,18 @@ pub struct BugDispatchExecutionPlan {
     pub canonical_kind: &'static str,
 }
 
-/// Rejects closed/resolved archives before touching admission or reuse tables.
-fn check_bug_dispatch_enabled(
-    bug: &BugRecord,
-    request: BugDispatchRequest,
-) -> Result<DispatchableBug, String> {
-    if !is_bug_op_enabled(bug.status, BugOp::DispatchTicket) {
+fn check_bug_dispatch_enabled<'a>(
+    policy: &S2BugPolicyTable,
+    request: BugDispatchRequest<'a>,
+) -> Result<DispatchableBug<'a>, String> {
+    let bug = request.existing;
+    if policy.enforce_dispatch_op_enabled && !is_bug_op_enabled(bug.status, BugOp::DispatchTicket) {
         return Err("该单据已关闭/解决，请先重新打开后再派发".to_string());
     }
     let project = ProjectScopeId::parse(&bug.project_id)?;
     let bug_ref = BugArchiveRef::new(&bug.bug_id, project)?;
     Ok(DispatchableBug {
+        existing: bug,
         bug_ref,
         to_implicit: request.to_implicit,
         has_active_ticket: request.has_active_ticket,
@@ -413,18 +380,12 @@ fn check_bug_dispatch_enabled(
     })
 }
 
-/// Evaluates `SWARM_DISPATCH_ADMISSION_TABLE` and archive invariants for the Bug/Feature.
-fn admit_bug_dispatch_kind(
-    bug: &BugRecord,
-    dispatchable: DispatchableBug,
-) -> Result<BugDispatchKindAdmitted, String> {
-    let admission = evaluate_dispatch_kind_admission(
-        Some(bug.kind.as_str()),
-        None,
-        None,
-        None,
-        None,
-    )?;
+fn admit_bug_dispatch_kind<'a>(
+    _policy: &S2BugPolicyTable,
+    dispatchable: DispatchableBug<'a>,
+) -> Result<BugDispatchKindAdmitted<'a>, String> {
+    let bug = dispatchable.existing;
+    let admission = evaluate_dispatch_kind_admission(Some(bug.kind.as_str()), None, None, None, None)?;
     validate_dispatch_archive_facts(
         &bug.project_id,
         admission,
@@ -437,6 +398,7 @@ fn admit_bug_dispatch_kind(
         &[],
     )?;
     Ok(BugDispatchKindAdmitted {
+        existing: bug,
         bug_ref: dispatchable.bug_ref,
         task_kind: admission.task_kind,
         canonical_kind: admission.canonical_kind.as_str(),
@@ -447,9 +409,10 @@ fn admit_bug_dispatch_kind(
 }
 
 fn adjudicate_bug_dispatch_reuse_with_plan(
-    bug: &BugRecord,
-    admitted: BugDispatchKindAdmitted,
+    _policy: &S2BugPolicyTable,
+    admitted: BugDispatchKindAdmitted<'_>,
 ) -> Result<(AdmittedBugDispatch, BugDispatchExecutionPlan), String> {
+    let bug = admitted.existing;
     let reuse_action = evaluate_bug_dispatch_reuse(BugDispatchReuseFacts {
         to_implicit: admitted.to_implicit,
         has_active_ticket: admitted.has_active_ticket,
@@ -468,56 +431,22 @@ fn adjudicate_bug_dispatch_reuse_with_plan(
     Ok((AdmittedBugDispatch::new(admitted.bug_ref, &target_agent_key)?, plan))
 }
 
-fn adjudicate_bug_dispatch_reuse_step(
-    bug: &BugRecord,
-    admitted: BugDispatchKindAdmitted,
-) -> Result<AdmittedBugDispatch, String> {
-    adjudicate_bug_dispatch_reuse_with_plan(bug, admitted).map(|(dispatched, _)| dispatched)
-}
-
-/// Compile-time wired S2 Bug/Feature dispatch admission chip (`S2BugDispatch`).
 #[compile_chips(typed)]
-pub fn s2_bug_dispatch(
-) -> impl CompositeChip<BugRecord, BugDispatchRequest, AdmittedBugDispatch> {
+pub fn s2_bug_dispatch<'a>() -> impl CompositeChip<
+    S2BugPolicyTable,
+    BugDispatchRequest<'a>,
+    (AdmittedBugDispatch, BugDispatchExecutionPlan),
+> {
     StaticChain::bind_chips(
         "S2BugDispatch",
         "bug_dispatch_request",
         "admitted_bug_dispatch",
         [
-            Chip::new(
-                "CheckBugDispatchEnabled",
-                "bug_dispatch_request",
-                "dispatchable_bug",
-                Effect::Pure,
-                check_bug_dispatch_enabled,
-            ),
-            Chip::new(
-                "AdmitBugDispatchKind",
-                "dispatchable_bug",
-                "bug_dispatch_kind_admitted",
-                Effect::Pure,
-                admit_bug_dispatch_kind,
-            ),
-            Chip::new(
-                "AdjudicateBugDispatchReuse",
-                "bug_dispatch_kind_admitted",
-                "admitted_bug_dispatch",
-                Effect::Pure,
-                adjudicate_bug_dispatch_reuse_step,
-            ),
+            Chip::new("CheckBugDispatchEnabled", "bug_dispatch_request", "dispatchable_bug", Effect::Pure, check_bug_dispatch_enabled),
+            Chip::new("AdmitBugDispatchKind", "dispatchable_bug", "bug_dispatch_kind_admitted", Effect::Pure, admit_bug_dispatch_kind),
+            Chip::new("AdjudicateBugDispatchReuse", "bug_dispatch_kind_admitted", "admitted_bug_dispatch", Effect::Pure, adjudicate_bug_dispatch_reuse_with_plan),
         ],
     )
-}
-
-/// Runs the `s2_bug_dispatch` steps once and returns both `AdmittedBugDispatch` and
-/// `BugDispatchExecutionPlan` so runtime persistence performs zero redundant re-checks.
-pub fn run_bug_dispatch_with_plan(
-    bug: &BugRecord,
-    request: BugDispatchRequest,
-) -> Result<(AdmittedBugDispatch, BugDispatchExecutionPlan), String> {
-    let dispatchable = check_bug_dispatch_enabled(bug, request)?;
-    let kind_admitted = admit_bug_dispatch_kind(bug, dispatchable)?;
-    adjudicate_bug_dispatch_reuse_with_plan(bug, kind_admitted)
 }
 
 #[cfg(test)]
@@ -657,161 +586,99 @@ mod tests {
     #[test]
     fn transition_chip_blocks_invalid_closes_and_clears_resolution_on_reopen() {
         let in_progress = sample_bug(BugStatus::InProgress, BugKind::Bug);
-        let err_active = s2_bug_transition()
-            .run(
-                &in_progress,
-                BugTransitionRequest {
-                    target_status: Some(BugStatus::Resolved),
-                    discard: false,
-                    resolution: Some("fixed".into()),
-                    active_ticket_ids: vec!["TKT-1".into()],
-                    live_task_ids: vec![],
-                    has_verified_delivery_after_reopen: true,
-                    has_unverified_code_delivery: false,
-                    from_zombie_ticket_reject: false,
-                },
-            )
-            .unwrap_err();
+        let active_tkt = vec!["TKT-1".to_string()];
+        let err_active = s2_bug_transition().run(&DEFAULT_S2_BUG_POLICY_TABLE, BugTransitionRequest {
+            existing: &in_progress,
+            target_status: Some(BugStatus::Resolved),
+            discard: false,
+            resolution: Some("fixed"),
+            active_ticket_ids: &active_tkt,
+            live_task_ids: &[],
+            has_verified_delivery_after_reopen: true,
+            has_unverified_code_delivery: false,
+            from_zombie_ticket_reject: false,
+        }).unwrap_err();
         assert!(err_active.contains("TKT-1"), "{err_active}");
 
-        let err_unverified = s2_bug_transition()
-            .run(
-                &in_progress,
-                BugTransitionRequest {
-                    target_status: Some(BugStatus::Closed),
-                    discard: false,
-                    resolution: Some("fixed".into()),
-                    active_ticket_ids: vec![],
-                    live_task_ids: vec![],
-                    has_verified_delivery_after_reopen: false,
-                    has_unverified_code_delivery: true,
-                    from_zombie_ticket_reject: false,
-                },
-            )
-            .unwrap_err();
+        let err_unverified = s2_bug_transition().run(&DEFAULT_S2_BUG_POLICY_TABLE, BugTransitionRequest {
+            existing: &in_progress,
+            target_status: Some(BugStatus::Closed),
+            discard: false,
+            resolution: Some("fixed"),
+            active_ticket_ids: &[],
+            live_task_ids: &[],
+            has_verified_delivery_after_reopen: false,
+            has_unverified_code_delivery: true,
+            from_zombie_ticket_reject: false,
+        }).unwrap_err();
         assert!(err_unverified.contains("verified_delivered"), "{err_unverified}");
 
         // Zero-write / external-merge closure with explicit resolution succeeds without verified_delivered.
-        let external_closed = s2_bug_transition()
-            .run(
-                &in_progress,
-                BugTransitionRequest {
-                    target_status: Some(BugStatus::Resolved),
-                    discard: false,
-                    resolution: Some("already fixed on origin/main".into()),
-                    active_ticket_ids: vec![],
-                    live_task_ids: vec![],
-                    has_verified_delivery_after_reopen: false,
-                    has_unverified_code_delivery: false,
-                    from_zombie_ticket_reject: false,
-                },
-            )
-            .unwrap();
+        let (external_closed, _) = s2_bug_transition().run(&DEFAULT_S2_BUG_POLICY_TABLE, BugTransitionRequest {
+            existing: &in_progress,
+            target_status: Some(BugStatus::Resolved),
+            discard: false,
+            resolution: Some("already fixed on origin/main"),
+            active_ticket_ids: &[],
+            live_task_ids: &[],
+            has_verified_delivery_after_reopen: false,
+            has_unverified_code_delivery: false,
+            from_zombie_ticket_reject: false,
+        }).unwrap();
         assert_eq!(external_closed.to, BugStatus::Resolved);
         assert_eq!(
             external_closed.resolution.as_deref(),
             Some("already fixed on origin/main")
         );
 
-        // Closing via discard strips resolution and succeeds without verified delivery.
-        let discarded = s2_bug_transition()
-            .run(
-                &in_progress,
-                BugTransitionRequest {
-                    target_status: Some(BugStatus::Closed),
-                    discard: true,
-                    resolution: Some("should strip".into()),
-                    active_ticket_ids: vec![],
-                    live_task_ids: vec![],
-                    has_verified_delivery_after_reopen: false,
-                    has_unverified_code_delivery: false,
-                    from_zombie_ticket_reject: false,
-                },
-            )
-            .unwrap();
+        let (discarded, dplan) = s2_bug_transition().run(&DEFAULT_S2_BUG_POLICY_TABLE, BugTransitionRequest {
+            existing: &in_progress,
+            target_status: Some(BugStatus::Closed),
+            discard: true,
+            resolution: Some("should strip"),
+            active_ticket_ids: &[],
+            live_task_ids: &[],
+            has_verified_delivery_after_reopen: false,
+            has_unverified_code_delivery: false,
+            from_zombie_ticket_reject: false,
+        }).unwrap();
         assert_eq!(discarded.to, BugStatus::Closed);
         assert_eq!(discarded.resolution, None);
+        assert!(dplan.discard);
 
-        // Reopening a closed bug via target Open clears resolution and maps to Reopened.
         let mut closed = sample_bug(BugStatus::Closed, BugKind::Bug);
         closed.resolution = Some("old fix".into());
-        let (reopened, plan) = run_bug_transition_with_plan(
-            &closed,
-            BugTransitionRequest {
-                target_status: Some(BugStatus::Open),
-                discard: false,
-                resolution: Some("stale".into()),
-                active_ticket_ids: vec![],
-                live_task_ids: vec![],
-                has_verified_delivery_after_reopen: false,
-                has_unverified_code_delivery: false,
-                from_zombie_ticket_reject: false,
-            },
-        )
-        .unwrap();
+        let (reopened, plan) = s2_bug_transition().run(&DEFAULT_S2_BUG_POLICY_TABLE, BugTransitionRequest {
+            existing: &closed,
+            target_status: Some(BugStatus::Open),
+            discard: false,
+            resolution: Some("stale"),
+            active_ticket_ids: &[],
+            live_task_ids: &[],
+            has_verified_delivery_after_reopen: false,
+            has_unverified_code_delivery: false,
+            from_zombie_ticket_reject: false,
+        }).unwrap();
         assert_eq!(reopened.to, BugStatus::Reopened);
         assert_eq!(reopened.resolution, None);
-        assert!(plan.clear_resolution);
-        assert!(plan.increment_reopen_count);
-
-        let reopened_via_chip = s2_bug_transition()
-            .run(
-                &closed,
-                BugTransitionRequest {
-                    target_status: Some(BugStatus::Open),
-                    discard: false,
-                    resolution: Some("stale".into()),
-                    active_ticket_ids: vec![],
-                    live_task_ids: vec![],
-                    has_verified_delivery_after_reopen: false,
-                    has_unverified_code_delivery: false,
-                    from_zombie_ticket_reject: false,
-                },
-            )
-            .unwrap();
-        assert_eq!(reopened_via_chip, reopened);
+        assert!(plan.clear_resolution && plan.increment_reopen_count);
     }
 
     #[test]
     fn dispatch_chip_rejects_closed_redispatch_and_records_reuse_plan() {
         let closed = sample_bug(BugStatus::Closed, BugKind::Bug);
-        let closed_err = s2_bug_dispatch()
-            .run(
-                &closed,
-                BugDispatchRequest {
-                    to_implicit: false,
-                    has_active_ticket: false,
-                    has_existing_open_task: false,
-                },
-            )
-            .unwrap_err();
+        let closed_err = s2_bug_dispatch().run(&DEFAULT_S2_BUG_POLICY_TABLE, BugDispatchRequest {
+            existing: &closed, to_implicit: false, has_active_ticket: false, has_existing_open_task: false,
+        }).unwrap_err();
         assert!(closed_err.contains("已关闭/解决"), "{closed_err}");
 
         let open_feature = sample_bug(BugStatus::Open, BugKind::Feature);
-        let (admitted, plan) = run_bug_dispatch_with_plan(
-            &open_feature,
-            BugDispatchRequest {
-                to_implicit: true,
-                has_active_ticket: false,
-                has_existing_open_task: false,
-            },
-        )
-        .unwrap();
+        let (admitted, plan) = s2_bug_dispatch().run(&DEFAULT_S2_BUG_POLICY_TABLE, BugDispatchRequest {
+            existing: &open_feature, to_implicit: true, has_active_ticket: false, has_existing_open_task: false,
+        }).unwrap();
         assert_eq!(admitted.target_agent_key, "p1:implicit");
         assert_eq!(plan.reuse_action, BugDispatchReuseAction::CreateImplicitExecutionTask);
         assert_eq!(plan.task_kind, TaskKind::Coding);
         assert_eq!(plan.canonical_kind, "feature");
-
-        let via_chip = s2_bug_dispatch()
-            .run(
-                &open_feature,
-                BugDispatchRequest {
-                    to_implicit: true,
-                    has_active_ticket: false,
-                    has_existing_open_task: false,
-                },
-            )
-            .unwrap();
-        assert_eq!(via_chip, admitted);
     }
 }

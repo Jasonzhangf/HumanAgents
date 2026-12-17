@@ -398,12 +398,6 @@ impl KernelRuntime {
             .map(|h| !is_provider_routable(h, now))
             .unwrap_or(false)
     }
-
-    pub fn is_provider_circuit_open(&self, provider_id: &str) -> bool {
-        let st = self.state.read().unwrap_or_else(|e| e.into_inner());
-        Self::is_provider_circuit_open_in_state(&st, provider_id)
-    }
-
     /// Global provider pool health tier (`Healthy` / `Degraded` / `Outage`).
     /// Always `Healthy` when no real providers are probed (e.g., `fake` test mode with empty health map).
     pub fn provider_pool_health_tier(&self) -> ProviderPoolHealthTier {
@@ -740,7 +734,7 @@ mod rwlock_deadlock_regression_tests {
 
         // Without explicit default, table picks rcc-responses ahead of generic http
         assert_eq!(
-            crate::subjects::s10_provider_routing::resolve_first_routable_default_via_chip(&rt)
+            crate::subjects::s10_provider_routing::admit_provider_select(&rt, ha_types::ProviderSelectMode::DefaultPoolOnly, None, None, None, None, false, false, true).ok().and_then(|a| rt.read_state().provider_pool.get(&a.selected_provider_id).cloned())
                 .map(|e| e.id),
             Some("rcc-responses".to_string())
         );
@@ -748,7 +742,7 @@ mod rwlock_deadlock_regression_tests {
         // Single transient RCC timeout leaves rcc-responses Degraded (still routable, NOT hard-banned)
         rt.record_provider_outcome("rcc-responses", false, 30_000, Some("gpt-5.4"), Some("timeout"));
         assert_eq!(
-            crate::subjects::s10_provider_routing::resolve_first_routable_default_via_chip(&rt)
+            crate::subjects::s10_provider_routing::admit_provider_select(&rt, ha_types::ProviderSelectMode::DefaultPoolOnly, None, None, None, None, false, false, true).ok().and_then(|a| rt.read_state().provider_pool.get(&a.selected_provider_id).cloned())
                 .map(|e| e.id),
             Some("rcc-responses".to_string())
         );
@@ -757,7 +751,7 @@ mod rwlock_deadlock_regression_tests {
         rt.record_provider_outcome("rcc-responses", false, 30_000, Some("gpt-5.4"), Some("timeout"));
         rt.record_provider_outcome("rcc-responses", false, 30_000, Some("gpt-5.4"), Some("timeout"));
         assert_eq!(
-            crate::subjects::s10_provider_routing::resolve_first_routable_default_via_chip(&rt)
+            crate::subjects::s10_provider_routing::admit_provider_select(&rt, ha_types::ProviderSelectMode::DefaultPoolOnly, None, None, None, None, false, false, true).ok().and_then(|a| rt.read_state().provider_pool.get(&a.selected_provider_id).cloned())
                 .map(|e| e.id),
             Some("alt-http".to_string())
         );
@@ -768,7 +762,7 @@ mod rwlock_deadlock_regression_tests {
             st.default_provider_id = Some("agy-local".into());
         }
         assert_eq!(
-            crate::subjects::s10_provider_routing::resolve_first_routable_default_via_chip(&rt)
+            crate::subjects::s10_provider_routing::admit_provider_select(&rt, ha_types::ProviderSelectMode::DefaultPoolOnly, None, None, None, None, false, false, true).ok().and_then(|a| rt.read_state().provider_pool.get(&a.selected_provider_id).cloned())
                 .map(|e| e.id),
             Some("agy-local".to_string())
         );
@@ -830,8 +824,8 @@ mod rwlock_deadlock_regression_tests {
         for _ in 0..3 {
             rt.record_provider_outcome("p2", false, 500, Some("m2"), Some("503"));
         }
-        assert!(!crate::subjects::s10_provider_routing::is_provider_auth_and_probe_routable_via_chip(&rt, "p2"));
-        assert!(crate::subjects::s10_provider_routing::is_provider_auth_and_probe_routable_via_chip(&rt, "p3"));
+        assert!(!crate::subjects::s10_provider_routing::admit_provider_select(&rt, ha_types::ProviderSelectMode::RoutingValidation, None, None, Some("p2"), None, false, true, false).map(|a| a.auth_and_probe_routable).unwrap_or(false));
+        assert!(crate::subjects::s10_provider_routing::admit_provider_select(&rt, ha_types::ProviderSelectMode::RoutingValidation, None, None, Some("p3"), None, false, true, false).map(|a| a.auth_and_probe_routable).unwrap_or(false));
 
         let mut worker_snap: TaskSnapshot = serde_json::from_value(serde_json::json!({
             "taskId": "t-health-fb",

@@ -85,7 +85,7 @@ pub mod s11_runtime_projection_plan;
 mod tests {
     use core::mem::size_of;
     use ha_types::{
-        BoardProjectionRequest, BugRecord, BugViewProjectionRequest, ChatIntakeRouteRequest,
+        BoardProjectionRequest, BugViewProjectionRequest, ChatIntakeRouteRequest,
         CloseTurnRequest, ProviderFailoverRequest, ProviderSelectRequest, TaskSnapshot,
         TicketRecord,
     };
@@ -93,12 +93,11 @@ mod tests {
     #[test]
     fn chip_spec_hot_port_size_bounds() {
         let task_sz = size_of::<TaskSnapshot>();
-        let bug_sz = size_of::<BugRecord>();
         let ticket_sz = size_of::<TicketRecord>();
 
         let sizes = [
-            ("BugTransitionRequest", size_of::<super::s2_archive::BugTransitionRequest>(), bug_sz.min(128)),
-            ("BugDispatchRequest", size_of::<super::s2_archive::BugDispatchRequest>(), bug_sz.min(32)),
+            ("BugTransitionRequest", size_of::<super::s2_archive::BugTransitionRequest<'static>>(), 64),
+            ("BugDispatchRequest", size_of::<super::s2_archive::BugDispatchRequest<'static>>(), 32),
             ("BugAutoDispatchPlanRequest", size_of::<super::s2_bug_automation::BugAutoDispatchPlanRequest>(), 64),
             ("AuditTaskPlanRequest", size_of::<super::s2_bug_automation::AuditTaskPlanRequest>(), 64),
             ("DesignDeliverablePlanRequest", size_of::<super::s8_design_lifecycle::DesignDeliverablePlanRequest>(), 64),

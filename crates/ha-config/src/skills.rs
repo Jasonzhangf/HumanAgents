@@ -199,10 +199,6 @@ pub fn role_system_prompt(role: ConsoleAgentRole) -> String {
     prompt_profile(role, None).prompt.trim().to_owned()
 }
 
-pub fn auditor_system_prompt() -> String {
-    COMPILED_PROMPT_AUDITOR.trim().to_string()
-}
-
 pub fn worker_system_prompt() -> String {
     COMPILED_PROMPT_WORKER.trim().to_string()
 }

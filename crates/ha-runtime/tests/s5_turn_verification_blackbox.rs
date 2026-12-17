@@ -17,7 +17,7 @@ use ha_operators::subjects::s5_turn_verification::{
 use ha_operators::task_ops::TaskCreateInput;
 use ha_operators::tool_ops::{run_tool_operator, ToolContext};
 use ha_runtime::subjects::s5_turn_verification::{
-    admit_tool_exec_gate, plan_tool_sandbox_execution, route_stream_step,
+    admit_tool_exec_gate, plan_tool_sandbox_execution_with_canonical_repo, route_stream_step,
 };
 use ha_runtime::{CreateTrustLevel, KernelRuntime};
 use ha_types::{
@@ -654,7 +654,7 @@ async fn s5_tool_sandbox_plan_unifies_readonly_argv_capability_precedence_and_co
         ..SandboxConfig::default()
     };
     let ro_cat = tool_call("ro-1", "exec_command", json!({ "command": "cat sample.rs" }));
-    let planned_cat = plan_tool_sandbox_execution(&ws.0, &ro_sb, None, &ro_cat, 0).unwrap();
+    let planned_cat = plan_tool_sandbox_execution_with_canonical_repo(&ws.0, std::fs::canonicalize(&ws.0).unwrap().display().to_string(), &ro_sb, None, &ro_cat, 0).unwrap();
     assert!(matches!(
         planned_cat,
         AdmittedToolExecution::Execute {
@@ -674,7 +674,7 @@ async fn s5_tool_sandbox_plan_unifies_readonly_argv_capability_precedence_and_co
     assert!(ro_exec.ok && ro_exec.output.contains("greet_chip"));
 
     let ro_ssh = tool_call("ro-ssh", "exec_command", json!({ "command": "cat ~/.ssh/id_rsa" }));
-    let planned_ssh = plan_tool_sandbox_execution(&ws.0, &ro_sb, None, &ro_ssh, 1).unwrap();
+    let planned_ssh = plan_tool_sandbox_execution_with_canonical_repo(&ws.0, std::fs::canonicalize(&ws.0).unwrap().display().to_string(), &ro_sb, None, &ro_ssh, 1).unwrap();
     let AdmittedToolExecution::ImmediateResult(ssh_denied) = planned_ssh else {
         panic!("ReadOnly ~/.ssh read must still be blocked by safety guard");
     };
@@ -691,7 +691,7 @@ async fn s5_tool_sandbox_plan_unifies_readonly_argv_capability_precedence_and_co
         "exec_command",
         json!({ "command": format!("rm -f {}/*", sibling.0.display()) }),
     );
-    let planned_bulk = plan_tool_sandbox_execution(&ws.0, &reauto_sb, None, &bulk_call, 2).unwrap();
+    let planned_bulk = plan_tool_sandbox_execution_with_canonical_repo(&ws.0, std::fs::canonicalize(&ws.0).unwrap().display().to_string(), &reauto_sb, None, &bulk_call, 2).unwrap();
     let AdmittedToolExecution::ImmediateResult(bulk_denied) = planned_bulk else {
         panic!("external wildcard bulk delete must be refused immediately");
     };
@@ -707,7 +707,7 @@ async fn s5_tool_sandbox_plan_unifies_readonly_argv_capability_precedence_and_co
         "code.query",
         json!({ "symbol": "greet_chip", "limit": 5, "purpose": "查询芯片符号定义" }),
     );
-    let planned_ci = plan_tool_sandbox_execution(&ws.0, &reauto_sb, None, &ci_call, 3).unwrap();
+    let planned_ci = plan_tool_sandbox_execution_with_canonical_repo(&ws.0, std::fs::canonicalize(&ws.0).unwrap().display().to_string(), &reauto_sb, None, &ci_call, 3).unwrap();
     let AdmittedToolExecution::Execute {
         action: AdmittedToolAction::ExecCodeIntel { cli_args },
         semantic_meta,

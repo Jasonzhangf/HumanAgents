@@ -176,13 +176,6 @@ pub struct TicketProjection {
 }
 
 impl TicketProjection {
-    pub fn filter_by_project(&self, project_id: Option<&str>) -> Vec<TicketRecord> {
-        self.tickets
-            .iter()
-            .filter(|t| project_id.map(|p| t.project_id == p).unwrap_or(true))
-            .cloned()
-            .collect()
-    }
 }
 
 pub fn ticket_kind_requires_review(raw_kind: &str) -> bool {

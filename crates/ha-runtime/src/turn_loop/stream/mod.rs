@@ -1115,7 +1115,7 @@ mod tests {
         for _ in 0..3 {
             rt.record_provider_outcome("p-primary", false, 100, Some("m-primary"), Some("500"));
         }
-        assert!(rt.is_provider_circuit_open("p-primary"));
+        assert!(KernelRuntime::is_provider_circuit_open_in_state(&rt.read_state(), "p-primary"));
 
         let created = rt
             .create_task(
@@ -1147,7 +1147,7 @@ mod tests {
             "primary must be attempted directly in Phase 1"
         );
         assert_eq!(backup_hits.load(std::sync::atomic::Ordering::SeqCst), 0);
-        assert!(!rt.is_provider_circuit_open("p-primary"));
+        assert!(!KernelRuntime::is_provider_circuit_open_in_state(&rt.read_state(), "p-primary"));
 
         // Phase 2: Primary fails -> ephemeral failover hits backup once, WITHOUT mutating snap.provider_id.
         primary_fail.store(true, std::sync::atomic::Ordering::SeqCst);

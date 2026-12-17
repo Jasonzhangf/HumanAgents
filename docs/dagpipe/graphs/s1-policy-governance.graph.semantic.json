@@ -1,8 +1,0 @@
-{
-  "graph": "s1-policy-governance",
-  "labels": {
-    "validate_scope": "解析策略变更目标范围",
-    "adjudicate_policy_authority": "裁决角色是否有权变更该范围",
-    "build_policy_action": "生成获准的策略变更计划"
-  }
-}

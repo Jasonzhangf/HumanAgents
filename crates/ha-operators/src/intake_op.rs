@@ -225,8 +225,6 @@ fn relay_valid(args: &std::collections::BTreeMap<String, serde_json::Value>) -> 
         && crate::escalation_op::validate_and_format_human_approval_brief(args).is_ok()
 }
 
-
-
 pub fn chat_agent(key: &str) -> Result<CanonicalAgentKey, IntakeFailure> {
     let agent = ha_types::parse_canonical_agent_key(key).map_err(|_| IntakeFailure::InvalidAgent)?;
     // The read-only auditor also has a chat surface, separate from external task creation.

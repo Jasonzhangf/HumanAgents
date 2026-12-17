@@ -4,7 +4,7 @@
 
 use ha_operators::qqbot_op::{
     decide_qq_outbound_delivery_plan, evaluate_qq_qr_session_status, format_qq_targets_reply,
-    resolve_qqbot_route_pure, QqOutboundDeliveryPlan, QqResolvedRoute, QqWorkspaceRouteView,
+    QqOutboundDeliveryPlan, QqResolvedRoute, QqWorkspaceRouteView,
     QQ_HELP_TEXT, QQ_NODE_BIN_CANDIDATE_TABLE,
 };
 use ha_types::{
@@ -563,24 +563,6 @@ impl KernelRuntime {
         }
     }
 
-    /// Resolves target via `ha_operators::qqbot_op::resolve_qqbot_route_pure`
-    /// (`QQ_TARGET_ROUTE_DECISION_TABLE`).
-    pub fn resolve_qqbot_target(
-        &self,
-        raw_text: &str,
-        quoted_address: Option<&str>,
-    ) -> QqbotRouteTarget {
-        let (local_node, ws_views, peer_ids) = self.qqbot_route_views();
-        resolve_qqbot_route_pure(
-            raw_text,
-            quoted_address,
-            &local_node,
-            &ws_views,
-            &peer_ids,
-        )
-        .into()
-    }
-
     /// Receives a coalesced inbound QQ Bot batch via `S9_QQBOT_INBOUND` and `S9_CLUSTER_ROUTE`.
     pub async fn qqbot_receive_inbound(
         self: &Arc<Self>,
@@ -735,73 +717,3 @@ impl KernelRuntime {
     }
 }
 
-#[cfg(test)]
-mod tests {
-    use super::*;
-    use ha_config::{resolve_kernel_config, ConfigOverrides};
-    use ha_types::ConsoleAgentRole;
-
-    #[test]
-    fn resolves_machine_project_and_quote_reply_headers() {
-        let dir = std::env::temp_dir().join(format!(
-            "ha-qqbot-route-test-{}",
-            uuid::Uuid::new_v4().simple()
-        ));
-        let cfg = resolve_kernel_config(Some(ConfigOverrides {
-            data_root: Some(dir.clone()),
-            provider: Some("fake".into()),
-            ..Default::default()
-        }));
-        let rt = crate::KernelRuntime::new(cfg, true);
-        let ws_local = rt.create_workspace("humanagent", "/tmp/ha-local");
-        let local_pid = ws_local.projects[0].id.clone();
-        let _ws_remote = rt.create_workspace_with_machine(
-            "net-patrol",
-            "/root/net-patrol",
-            Some("homewrt".into()),
-            Some("homewrt".into()),
-        );
-
-        let r1 = rt.resolve_qqbot_target("[homewrt.net-patrol] 检查链路状态", None);
-        assert_eq!(
-            r1,
-            QqbotRouteTarget::RemoteProject {
-                machine_id: "homewrt".into(),
-                project_address: "net-patrol".into(),
-                sender_header: "[homewrt.net-patrol]".into(),
-                body: "检查链路状态".into(),
-            }
-        );
-
-        let r2 = rt.resolve_qqbot_target("好的，请继续", Some("humanagent"));
-        assert_eq!(
-            r2,
-            QqbotRouteTarget::LocalAgent {
-                agent_key: ha_types::agent_key_for_project(&local_pid, ConsoleAgentRole::Explicit),
-                sender_header: "[humanagent]".into(),
-                body: "好的，请继续".into(),
-            }
-        );
-
-        let r3 = rt.resolve_qqbot_target("[nonexistent.proj] hi", None);
-        assert_eq!(
-            r3,
-            QqbotRouteTarget::NotFound {
-                requested: "nonexistent.proj".into(),
-            }
-        );
-
-        let list = rt.qqbot_list_targets();
-        let addrs: Vec<&str> = list["targets"]
-            .as_array()
-            .unwrap()
-            .iter()
-            .filter_map(|t| t["address"].as_str())
-            .collect();
-        assert!(addrs.contains(&"ceo"));
-        assert!(addrs.contains(&"humanagent"));
-        assert!(addrs.contains(&"homewrt.net-patrol"));
-
-        let _ = std::fs::remove_dir_all(&dir);
-    }
-}

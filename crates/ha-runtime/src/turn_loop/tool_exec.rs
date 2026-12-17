@@ -1145,13 +1145,7 @@ mod tests {
         locked.set_readonly(true);
         std::fs::set_permissions(&journal, locked).unwrap();
 
-        let resolved = rt.escalate_task_blocked_with_capability(
-            &tid,
-            ha_types::ApprovalKind::Permission,
-            "工具 exec_command 权限受阻：sandbox: bulk delete requires prior permission approval",
-            &[],
-            "p1:implicit",
-            Some(ha_types::BlockedCapability::BulkDelete),
+        let resolved = rt.escalate_task_blocked_with_options_ex(&tid, ha_types::ApprovalKind::Permission, "工具 exec_command 权限受阻：sandbox: bulk delete requires prior permission approval", &[], "p1:implicit", false, Some(ha_types::BlockedCapability::BulkDelete),
         );
         std::fs::set_permissions(&journal, readonly).unwrap();
         let err = resolved.expect_err(

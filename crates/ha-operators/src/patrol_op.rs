@@ -232,12 +232,6 @@ pub fn build_patrol_playbook_template(job: &PatrolJob) -> String {
     )
 }
 
-/// Builds the self-contained incremental patrol execution directive with explicit
-/// action items, 4-target self-update checklist, and soft playbook context.
-pub fn build_patrol_execution_directive(job: &PatrolJob) -> String {
-    build_patrol_execution_directive_with_playbook(job, None)
-}
-
 /// Builds the patrol execution directive with optional persisted playbook Markdown injected.
 pub fn build_patrol_execution_directive_with_playbook(
     job: &PatrolJob,

@@ -665,24 +665,6 @@ pub fn enqueue_outbox_item(state: &mut ClusterState, item: PendingClusterOutboxI
     state.pending_outbox.push(item);
 }
 
-/// Drains all queued outbox messages targeting `peer_node_id` once that peer reconnects.
-pub fn drain_outbox_for_peer(
-    state: &mut ClusterState,
-    peer_node_id: &str,
-) -> Vec<PendingClusterOutboxItem> {
-    let mut ready = Vec::new();
-    let mut remaining = Vec::new();
-    for item in state.pending_outbox.drain(..) {
-        if item.target_node_id == peer_node_id {
-            ready.push(item);
-        } else {
-            remaining.push(item);
-        }
-    }
-    state.pending_outbox = remaining;
-    ready
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -902,8 +884,6 @@ mod tests {
                 created_at_ms: 12_000,
             },
         );
-        assert_eq!(drain_outbox_for_peer(&mut studio, "other-node").len(), 0);
-        assert_eq!(drain_outbox_for_peer(&mut studio, "macbookair").len(), 1);
-        assert_eq!(studio.pending_outbox.len(), 0);
+        assert_eq!(studio.pending_outbox.len(), 1);
     }
 }

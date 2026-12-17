@@ -1596,11 +1596,7 @@ mod stage2a_ticket_fold_tests {
 
         assert_eq!(pure_proj.tickets, cold, "pure fold must match cold runtime read");
         assert_eq!(cold, hot, "hot cached read must match cold read");
-        assert_eq!(
-            pure_proj.filter_by_project(Some(&proj_alpha)),
-            rt.list_structured_tickets(Some(&proj_alpha))
-        );
-        assert_eq!(
+                assert_eq!(
             meta_before.len(),
             meta_after.len(),
             "cold/hot reads must not append to tickets.jsonl"

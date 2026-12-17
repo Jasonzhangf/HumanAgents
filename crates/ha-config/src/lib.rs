@@ -95,8 +95,7 @@ mod tests {
 
     #[test]
     fn leaf_worker_tool_allowlist_excludes_orchestration_and_subworker_spawning() {
-        let worker_tools = read_only_subagent_tools(SubagentRole::Worker)
-            .expect("Worker must have an explicit leaf tool allowlist");
+        let worker_tools = authorized_tools_for_mask(RoleSurfaceMask::SUB_WORKER);
         for forbidden in [
             "task.create",
             "task.handoff",
@@ -140,7 +139,7 @@ mod tests {
             SubagentRole::Auditor,
             SubagentRole::Worker,
         ] {
-            let tools = read_only_subagent_tools(sub).expect("subagent allowlist");
+            let tools = authorized_tools_for_mask(match sub { SubagentRole::Reviewer => RoleSurfaceMask::SUB_REVIEWER, SubagentRole::Auditor => RoleSurfaceMask::SUB_AUDITOR, SubagentRole::Worker => RoleSurfaceMask::SUB_WORKER });
             for h in human_only {
                 assert!(
                     !tools.contains(&h),
@@ -199,7 +198,7 @@ mod tests {
             );
         }
         // Reviewer keeps ask.agent and is strictly read-only
-        let rev = read_only_subagent_tools(SubagentRole::Reviewer).unwrap();
+        let rev = authorized_tools_for_mask(RoleSurfaceMask::SUB_REVIEWER);
         assert!(rev.contains(&"ask.agent"));
         assert!(rev.contains(&"task.inspect"));
         for forbidden in ["write_file", "edit_file", "bug.create", "ask.user", "permission.request"] {
@@ -224,7 +223,7 @@ mod tests {
             SubagentRole::Auditor,
             SubagentRole::Worker,
         ] {
-            let tools = read_only_subagent_tools(sub).expect("subagent allowlist");
+            let tools = authorized_tools_for_mask(match sub { SubagentRole::Reviewer => RoleSurfaceMask::SUB_REVIEWER, SubagentRole::Auditor => RoleSurfaceMask::SUB_AUDITOR, SubagentRole::Worker => RoleSurfaceMask::SUB_WORKER });
             assert!(
                 tools.contains(&"plan.update"),
                 "subagent role {sub:?} must expose `plan.update`"
@@ -315,7 +314,7 @@ mod tests {
         assert!(implicit_skills.contains(&"internal-collaboration-ticket"));
         let implicit = role_system_prompt(ha_types::ConsoleAgentRole::Implicit);
         assert!(implicit.contains("fsm-operator-architecture") && implicit.contains("enabled_operations"));
-        let auditor = auditor_system_prompt();
+        let auditor = role_system_prompt(ha_types::ConsoleAgentRole::Auditor);
         assert!(
             auditor.contains("fsm-operator-architecture")
                 && auditor.contains("enabled_operations")
@@ -634,7 +633,7 @@ model = "claude-sonnet-4-6"
         assert!(ceo_tools.contains(&"remote.exec") && ceo_tools.contains(&"node.upgrade"));
         let imp_tools = default_allowed_tools(ha_types::ConsoleAgentRole::Implicit);
         assert!(imp_tools.contains(&"permission.request") && !imp_tools.contains(&"task.close"));
-        let worker_tools = read_only_subagent_tools(SubagentRole::Worker).unwrap();
+        let worker_tools = authorized_tools_for_mask(RoleSurfaceMask::SUB_WORKER);
         assert!(worker_tools.contains(&"permission.request"));
         assert!(!worker_tools.contains(&"bug.create") && !worker_tools.contains(&"bug.update"));
         assert_eq!(

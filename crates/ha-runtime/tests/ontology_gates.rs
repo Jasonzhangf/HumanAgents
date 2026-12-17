@@ -1,4 +1,4 @@
-use ha_operators::context_op::assemble_turn_system_prompt;
+use ha_operators::context_op::{assemble_static_system_prompt_for_role_id, build_historical_reference_message};
 use ha_operators::retry_op::{run_with_retry, RetryError};
 use ha_operators::task_ops::{task_close_op, task_create_op, task_handoff_op, TaskCreateInput};
 use ha_store::JsonlStore;
@@ -106,7 +106,8 @@ fn gate_ontology_control_plane_never_leaks_into_model_prompt() {
         },
     )
     .unwrap();
-    let prompt = assemble_turn_system_prompt("BASE ROLE", "MEM", &snap);
+    let mut prompt = assemble_static_system_prompt_for_role_id("", "BASE ROLE", snap.workspace_cwd.as_deref(), None);
+    if let Some(hist) = build_historical_reference_message("MEM", &snap.checkpoints) { prompt.push_str("\n\n"); prompt.push_str(&hist); }
     assert!(!prompt.contains("ownerEpoch"));
     assert!(!prompt.contains("activeLease"));
     let _ = std::fs::remove_dir_all(&dir);
@@ -4818,9 +4819,7 @@ async fn gate_direction_b_ticketless_review_version_outcomes_fifo_and_chat_isola
         .unwrap();
     assert!(close_ok.ok, "fresh v2 receipt must allow task.close: {}", close_ok.output);
 
-    let jlen_closed = rt
-        .store
-        .count_journal_entries(&rt.store.journal_path(&eng_task.task_id));
+    let jlen_closed = rt.store.replay(&rt.store.journal_path(&eng_task.task_id)).len();
     let send_closed = rt
         .handle_kernel_tool(
             &eng_task.task_id,
@@ -4842,7 +4841,7 @@ async fn gate_direction_b_ticketless_review_version_outcomes_fifo_and_chat_isola
         .unwrap();
     assert!(!send_closed.ok);
     assert_eq!(
-        rt.store.count_journal_entries(&rt.store.journal_path(&eng_task.task_id)),
+        rt.store.replay(&rt.store.journal_path(&eng_task.task_id)).len(),
         jlen_closed,
         "rejected swarm.send must produce ZERO journal writes"
     );

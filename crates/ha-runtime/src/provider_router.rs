@@ -181,15 +181,6 @@ impl KernelRuntime {
         crate::subjects::s10_provider_routing::resolve_live_task_endpoint_via_chip(self, snap).await
     }
 
-    /// Single authoritative live endpoint resolver for any task turn.
-    pub async fn resolve_live_endpoint_for_task(
-        &self,
-        snap: &TaskSnapshot,
-    ) -> Result<ModelEndpointConfig, String> {
-        self.resolve_live_endpoint_with_meta_for_task(snap)
-            .await
-            .map(|(ep, _, _)| ep)
-    }
     /// Unified closed-loop terminal failure escalation operator.
     /// Guarantees that ANY unrecovered error (provider resolution failure, exhausted retries after failover,
     /// consecutive empty responses, or unexpected error) ALWAYS closes cleanly without ever silently dropping
@@ -619,7 +610,7 @@ mod provider_router_table_tests {
         assert_eq!(task_fb_ep.protocol, ProviderProtocol::Anthropic);
 
         snap.provider_id = Some("rcc-anthropic".into());
-        let task_ep = rt.resolve_live_endpoint_for_task(&snap).await.unwrap();
+        let (task_ep, _, _) = rt.resolve_live_endpoint_with_meta_for_task(&snap).await.unwrap();
         assert_eq!(task_ep.protocol, ProviderProtocol::Anthropic);
         assert_eq!(task_ep.model, "claude-sonnet-4");
 

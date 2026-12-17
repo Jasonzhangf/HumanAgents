@@ -171,10 +171,6 @@ pub fn input_source(kind: &str) -> Option<InputSource> {
     select(INPUTS, |r| r.0 == kind).map(|r| r.1)
 }
 
-pub fn completion_boundary(entry: &ha_types::JournalEntry) -> Result<Option<bool>, ha_types::KernelError> {
-    boundary_from(entry, crate::status_projection_op::TASK_OUTCOME_CLASSIFICATION_TABLE)
-}
-
 pub fn completion_boundary_for_session(
     entry: &ha_types::JournalEntry,
     shared_main: bool,
@@ -209,12 +205,6 @@ pub fn active_handoff(entries: &[ha_types::JournalEntry]) -> Option<&str> {
     None
 }
 
-pub(crate) fn boundary_from(
-    entry: &ha_types::JournalEntry,
-    outcomes: &[crate::status_projection_op::TaskOutcomeClassificationRow],
-) -> Result<Option<bool>, ha_types::KernelError> {
-    boundary_from_session(entry, outcomes, false)
-}
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct SessionCompletionOutcomeRow {
@@ -374,27 +364,6 @@ pub const TURN_LAYERS: &[LayerRule] = &[
     user(Inbox, 0),
 ];
 pub const INTAKE_LAYERS: &[LayerRule] = &[SYSTEM, user(IntakeReference, 0), user(IntakeInput, 0)];
-
-impl Layer {
-    pub fn slot_id(self) -> &'static str {
-        match self {
-            Layer::System => "system",
-            Layer::Memory => "memory",
-            Layer::Persona => "persona",
-            Layer::Directive => "directive",
-            Layer::Checkpoints => "checkpoints",
-            Layer::Active => "active",
-            Layer::Internal => "internal",
-            Layer::Followup => "followup",
-            Layer::Executor => "executor",
-            Layer::Provider => "provider",
-            Layer::Inbox => "inbox",
-            Layer::Diagnosis => "diagnosis",
-            Layer::IntakeReference => "intake_reference",
-            Layer::IntakeInput => "intake_input",
-        }
-    }
-}
 
 /// Only a live tail can contain native assistant/tool messages. The table orders
 /// the remaining layers and assigns roles, regardless of collection order.

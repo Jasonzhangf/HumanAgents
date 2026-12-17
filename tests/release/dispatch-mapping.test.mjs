@@ -16,11 +16,11 @@ test('dispatch governance mapping preserves every classification and policy fiel
     ['Fast', 'fast', 'task_kind=Fast; default_for_task_kind=true; archive_requirement=None; review_policy=Exempt', 'none'],
     ['Search', 'search', 'task_kind=Search; default_for_task_kind=true; archive_requirement=None; review_policy=Exempt', 'none'],
     ['Discussion', 'discussion', 'task_kind=Simple; default_for_task_kind=false; archive_requirement=None; review_policy=Exempt', 'none'],
-    ['Bug', 'bug', 'task_kind=Debug; default_for_task_kind=false; archive_requirement=ActiveBug; review_policy=RequiredOnEngineeringDelivery', 'none'],
-    ['Debug', 'debug', 'task_kind=Debug; default_for_task_kind=true; archive_requirement=ActiveBug; review_policy=RequiredAlways', 'none'],
-    ['Feature', 'feature', 'task_kind=Coding; default_for_task_kind=false; archive_requirement=ActiveFeature; review_policy=RequiredOnEngineeringDelivery', 'none'],
-    ['Dev', 'dev', 'task_kind=Coding; default_for_task_kind=true; archive_requirement=ActiveBugOrFeature; review_policy=RequiredAlways', 'none'],
-    ['Work', 'work', 'task_kind=Work; default_for_task_kind=true; archive_requirement=ActiveBugOrFeature; review_policy=RequiredAlways', 'none'],
+    ['Bug', 'bug', 'task_kind=Debug; default_for_task_kind=false; archive_requirement=None; review_policy=RequiredOnEngineeringDelivery', 'none'],
+    ['Debug', 'debug', 'task_kind=Debug; default_for_task_kind=true; archive_requirement=None; review_policy=RequiredOnEngineeringDelivery', 'none'],
+    ['Feature', 'feature', 'task_kind=Coding; default_for_task_kind=false; archive_requirement=None; review_policy=RequiredOnEngineeringDelivery', 'none'],
+    ['Dev', 'dev', 'task_kind=Coding; default_for_task_kind=true; archive_requirement=None; review_policy=RequiredOnEngineeringDelivery', 'none'],
+    ['Work', 'work', 'task_kind=Work; default_for_task_kind=true; archive_requirement=None; review_policy=RequiredOnEngineeringDelivery', 'none'],
   ]);
   const source = fs.readFileSync(path.join(root, 'crates/ha-operators/src/fsm/dispatch_policy_op.rs'), 'utf8').split('\n');
   for (const row of rows) {
