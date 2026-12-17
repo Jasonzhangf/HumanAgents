@@ -461,11 +461,9 @@ impl KernelRuntime {
                     child_snap_ref,
                     std::iter::empty::<&TaskSnapshot>(),
                 );
-                let child_events = (!is_reviewer)
-                    .then(|| self.store.replay(&self.store.journal_path(&snap.task_id)));
-                let latest_verification_pair = child_events
-                    .as_deref()
-                    .and_then(ha_operators::review_op::extract_latest_verification_from_events);
+                let latest_verification_pair = (!is_reviewer)
+                    .then(|| child_snap_ref.latest_verification.clone())
+                    .flatten();
                 let review_tier_label = if !is_reviewer && !changed_files.is_empty() {
                     ha_operators::review_op::classify_review_tier_from_paths(
                         &changed_files,

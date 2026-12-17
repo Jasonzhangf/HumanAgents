@@ -148,6 +148,7 @@ pub(crate) struct TaskSnapshotAcc {
     last_patrol_wakeup: Option<String>,
     last_review_wakeup: Option<String>,
     participant_map: BTreeMap<String, TaskParticipant>,
+    pending_verification_cmds: BTreeMap<String, String>,
     uncheckpointed_delivery_write: bool,
     snap: TaskSnapshot,
 }
@@ -161,6 +162,7 @@ impl TaskSnapshotAcc {
             last_patrol_wakeup: None,
             last_review_wakeup: None,
             participant_map: BTreeMap::new(),
+            pending_verification_cmds: BTreeMap::new(),
             uncheckpointed_delivery_write: false,
             snap: TaskSnapshot {
                 task_id: task_id.to_string(),
@@ -225,6 +227,8 @@ impl TaskSnapshotAcc {
                 last_input_is_human_origin: false,
                 last_board_seq: None,
                 wake_on_board: None,
+                changed_files: Vec::new(),
+                latest_verification: None,
             },
         }
     }
@@ -1063,6 +1067,9 @@ fn reduce_checkpoint_from_map(
         .map(|c| c.file_changes.as_slice())
         .filter(|changes| !changes.is_empty())
     {
+        for fc in changes {
+            record_changed_file_path(&mut s.changed_files, &fc.path);
+        }
         // Same predicate as the write-time registration point, so the whole codebase has one
         // answer to "do these bytes count as a delivery source".
         let has_source = ha_types::file_changes_prove_delivery(changes, version);
@@ -1167,6 +1174,95 @@ fn reduce_review_receipt(acc: &mut TaskSnapshotAcc, entry: &JournalEntry) {
     reduce_review_receipt_from_map(acc, entry.data.clone());
 }
 
+fn record_changed_file_path(list: &mut Vec<String>, raw_path: &str) {
+    let norm = ha_types::normalize_review_path(raw_path);
+    if !norm.is_empty() && !list.iter().any(|p| p == &norm) {
+        list.push(norm);
+    }
+}
+
+fn reduce_tool_call(acc: &mut TaskSnapshotAcc, entry: &JournalEntry) {
+    let d = &entry.data;
+    let name = d.get("name").and_then(Value::as_str).unwrap_or("");
+    if !matches!(
+        name,
+        "exec_command" | "run_command" | "shell" | "remote.exec" | "bash"
+    ) {
+        return;
+    }
+    let args = d.get("arguments");
+    let raw_cmd = args
+        .and_then(|a| {
+            a.get("cmd")
+                .or_else(|| a.get("command"))
+                .or_else(|| a.get("script"))
+                .and_then(Value::as_str)
+        })
+        .or_else(|| {
+            d.get("shellTool")
+                .and_then(|s| s.get("rawCommand").or_else(|| s.get("command")))
+                .and_then(Value::as_str)
+        })
+        .unwrap_or("");
+    let purpose = args
+        .and_then(|a| a.get("purpose").and_then(Value::as_str))
+        .unwrap_or("");
+    if ha_types::command_looks_like_verification(raw_cmd)
+        || ha_types::command_looks_like_verification(purpose)
+    {
+        if let Some(call_id) = d.get("callId").and_then(Value::as_str) {
+            let label = if !raw_cmd.trim().is_empty() {
+                raw_cmd.trim().to_string()
+            } else {
+                purpose.trim().to_string()
+            };
+            acc.pending_verification_cmds
+                .insert(call_id.to_string(), label);
+        }
+    }
+}
+
+fn reduce_tool_result(acc: &mut TaskSnapshotAcc, entry: &JournalEntry) {
+    let d = &entry.data;
+    let name = d.get("name").and_then(Value::as_str).unwrap_or("");
+    let ok = d.get("ok").and_then(Value::as_bool).unwrap_or(false);
+    let mut has_file_changes = false;
+    if let Some(arr) = d
+        .get("semantic")
+        .and_then(|s| s.get("file_changes").or_else(|| s.get("fileChanges")))
+        .and_then(Value::as_array)
+    {
+        for item in arr {
+            if let Some(p) = item.get("path").and_then(Value::as_str) {
+                has_file_changes = true;
+                record_changed_file_path(&mut acc.snap.changed_files, p);
+            }
+        }
+    }
+    if let Some(fc) = d.get("fileChange") {
+        has_file_changes = true;
+        if let Some(p) = fc.get("path").and_then(Value::as_str) {
+            record_changed_file_path(&mut acc.snap.changed_files, p);
+        }
+    }
+    if has_file_changes
+        || (ok
+            && matches!(
+                name,
+                "edit_file" | "write_file" | "file.write" | "file.edit" | "apply_patch"
+            ))
+    {
+        acc.snap.latest_verification = None;
+    }
+    if let Some(call_id) = d.get("callId").and_then(Value::as_str) {
+        if let Some(cmd) = acc.pending_verification_cmds.remove(call_id) {
+            let status = if ok { "通过" } else { "失败" };
+            let preview: String = cmd.chars().take(180).collect();
+            acc.snap.latest_verification = Some((ok, format!("{status}: {preview}")));
+        }
+    }
+}
+
 fn reduce_review_receipt_from_map(acc: &mut TaskSnapshotAcc, data: BTreeMap<String, Value>) {
     let obj = Value::Object(data.into_iter().collect::<Map<_, _>>());
     if let Ok(rec) = serde_json::from_value::<ha_types::ReviewReceipt>(obj) {
@@ -1200,6 +1296,8 @@ pub static TASK_JOURNAL_REDUCER_TABLE: &[TaskJournalReducerRow] = &[
     reducer_row("task.lease_released", reduce_legacy_lease_released),
     reducer_row("task.queued", reduce_queued),
     reducer_row("task.started", reduce_started),
+    reducer_row("tool.call", reduce_tool_call),
+    reducer_row("tool.result", reduce_tool_result),
     reducer_row("model.text", reduce_model_text),
     reducer_row("task.retry", reduce_retry),
     reducer_row("task.blocked", reduce_blocked),

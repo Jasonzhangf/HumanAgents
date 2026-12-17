@@ -657,7 +657,7 @@ impl KernelRuntime {
             task_title = format!("[巡检告警 · {sev}] {}", job_with_pb.title);
             let ceo_key = ha_types::DEFAULT_CEO_AGENT_KEY;
             directive = format!(
-                "[外部监控实时告警 Trigger]\n- 来源：{src}\n- 严重级别：{sev}\n- 告警摘要：{sum}\n- 现场指标快照：\n```json\n{metrics_block}\n```\n\n请立即按以下闭环执行：\n1. 聚焦当次告警与历史基线差异：核实当前真实状态与根因，明确对比之前是否新增/恶化/变化；系统资源危机在安全护栏内优先可逆止血；\n2. 严禁停留在观察，必须落实 Action Item：更新 `patrol.update(changed=true, checkState, actionItems)` 记录并在需要工程修复时查重 `bug.search` → 登记 Bug 交项目显式 Agent（同项目禁建内部合成 Ticket）；\n3. 若为 P0/局势升级，立即通过 `comm.send` / `ask.agent` 升级给全局 CEO（`{ceo_key}`）；\n4. 若现场现象、阈值或情况发生变化，必须在本轮自更新 `patrol.update` 软规则/Playbook 并写入增量记忆。\n\n---\n\n{directive}"
+                "[外部监控实时告警 Trigger]\n- 来源：{src}\n- 严重级别：{sev}\n- 告警摘要：{sum}\n- 现场指标快照：\n```json\n{metrics_block}\n```\n\n请立即按以下闭环执行：\n1. 聚焦当次告警与历史基线差异：核实当前真实状态与根因，明确对比之前是否新增/恶化/变化；系统资源危机在安全护栏内优先可逆止血；\n2. 严禁停留在观察，必须落实 Action Item：更新 `patrol.update(changed=true, checkState, actionItems)` 记录并在需要工程修复时查重 `bug.search` → 登记 Bug 交项目交互 Agent（同项目禁建内部合成 Ticket）；\n3. 若为 P0/局势升级，立即通过 `comm.send` / `ask.agent` 升级给全局 CEO（`{ceo_key}`）；\n4. 若现场现象、阈值或情况发生变化，必须在本轮自更新 `patrol.update` 软规则/Playbook 并写入增量记忆。\n\n---\n\n{directive}"
             );
         }
         let (patrol_provider, patrol_model) = {

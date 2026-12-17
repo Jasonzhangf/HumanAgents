@@ -25,7 +25,7 @@ export function normalizeText(raw) {
 }
 
 const ROLE_SUFFIX_LABELS = {
-  explicit: '显式 Agent',
+  explicit: '交互 Agent',
   implicit: '隐式编排 Agent',
   memory: '记忆 Agent',
   reviewer: '独立 Reviewer',

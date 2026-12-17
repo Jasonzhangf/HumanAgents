@@ -524,7 +524,7 @@ impl KernelRuntime {
         recovered
     }
 
-    pub(crate) fn check_and_unstick_swarm_board_deadlocks_with_threshold(
+    pub fn check_and_unstick_swarm_board_deadlocks_with_threshold(
         self: &Arc<Self>,
         min_idle_secs: u64,
     ) -> Vec<String> {
@@ -630,37 +630,44 @@ impl KernelRuntime {
                 &woken_snapshot,
                 min_idle_secs,
             ) {
+                if self
+                    .read_state()
+                    .patrol_woken_parents
+                    .contains_key(&leader_plan.dedup_key)
                 {
-                    let mut st = self.write_state();
-                    if st.patrol_woken_parents.contains_key(&leader_plan.dedup_key) {
-                        continue;
-                    }
-                    st.patrol_woken_parents
-                        .insert(leader_plan.dedup_key, "woken".into());
+                    continue;
                 }
-                let ok_posted = self
-                    .post_swarm_board_message(
-                        &leader_plan.root_task_id,
-                        None,
-                        "Swarm Monitor",
-                        "monitor",
-                        "note",
-                        &leader_plan.board_note,
-                        &[],
-                    )
-                    .is_ok();
-                if !ok_posted {
-                    if let Err(err) = self.wake_task_with_input_with_source(
-                        &leader_plan.root_task_id,
-                        leader_plan.fallback_input,
-                        "swarm_board_monitor_root_wake",
-                        Some("所有子任务已结束，唤醒 Leader 验收收口"),
-                        "framework_watchdog",
-                    ) {
-                        eprintln!("[swarm-monitor] fallback wake {}: {err}", leader_plan.root_task_id);
+                let _ = self.post_swarm_board_message(
+                    &leader_plan.root_task_id,
+                    None,
+                    "Swarm Monitor",
+                    "monitor",
+                    "note",
+                    &leader_plan.board_note,
+                    &[],
+                );
+                let wake_ev_id = format!("watchdog-root-wake:{}", leader_plan.dedup_key);
+                match self.wake_task_with_correlated_input(
+                    &leader_plan.root_task_id,
+                    leader_plan.fallback_input,
+                    "swarm_board_monitor_root_wake",
+                    Some("所有子任务已结束，唤醒 Leader 验收收口"),
+                    "framework_watchdog",
+                    Some(&wake_ev_id),
+                ) {
+                    Ok(_) => {
+                        self.write_state()
+                            .patrol_woken_parents
+                            .insert(leader_plan.dedup_key, "woken".into());
+                        woken.push(leader_plan.root_task_id);
+                    }
+                    Err(err) => {
+                        eprintln!(
+                            "[swarm-monitor] root leader wake {}: {err}",
+                            leader_plan.root_task_id
+                        );
                     }
                 }
-                woken.push(leader_plan.root_task_id);
             }
         }
         woken

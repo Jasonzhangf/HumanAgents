@@ -161,7 +161,7 @@ fn resolve_base_url(args: &[String]) -> String {
 pub fn ensure_explicit_only_target(raw_target: &str) -> Result<(), String> {
     let trimmed = raw_target.trim();
     if trimmed.is_empty() {
-        return Err("必须通过 --project 指定目标项目（projectId、项目名或显式 Agent Key）。".into());
+        return Err("必须通过 --project 指定目标项目（projectId、项目名或交互 Agent Key）。".into());
     }
     if trimmed.contains(':') {
         let Ok(canonical) = ha_types::parse_canonical_agent_key(trimmed) else {
@@ -169,7 +169,7 @@ pub fn ensure_explicit_only_target(raw_target: &str) -> Result<(), String> {
         };
         if !ha_operators::status_projection_op::is_user_facing_role(canonical.role) {
             return Err(format!(
-                "外部 CLI 边界拒绝：外部通道只能与项目的显式 Agent（:explicit 或 {}）沟通，禁止直接访问非显式 Agent（{trimmed}）。",
+                "外部 CLI 边界拒绝：外部通道只能与项目的交互 Agent（:explicit 或 {}）沟通，禁止直接访问非交互 Agent（{trimmed}）。",
                 ha_types::DEFAULT_CEO_AGENT_KEY
             ));
         }
@@ -625,7 +625,7 @@ fn cli_projects_handler(ctx: CliExecCtx<'_>) -> CliFuture<'_> {
         } else if projects.is_empty() {
             println!("暂无已注册项目（daemon: {}）。", ctx.base_url);
         } else {
-            println!("已注册项目（共 {} 个，外部仅可与显式 Agent 通信）：", projects.len());
+            println!("已注册项目（共 {} 个，外部仅可与交互 Agent 通信）：", projects.len());
             for p in &projects {
                 println!(
                     "- {} | 名称: {} | 工作区: {} | 显式入口: {} | 状态: {} (在途 {}) | 目录: {}",
@@ -679,7 +679,7 @@ fn cli_status_or_history_handler(ctx: CliExecCtx<'_>) -> CliFuture<'_> {
         if ctx.as_json {
             print_json(&json!({ "ok": true, "project": proj, "activeTaskCount": active_tasks.len(), "activeTasks": active_tasks, "latestMessage": latest_msg }));
         } else {
-            println!("项目: {} ({}) | 显式 Agent: {} | 状态: {} | 在途任务: {}", proj.name, proj.project_id, proj.explicit_agent_key, proj.runtime_status, active_tasks.len());
+            println!("项目: {} ({}) | 交互 Agent: {} | 状态: {} | 在途任务: {}", proj.name, proj.project_id, proj.explicit_agent_key, proj.runtime_status, active_tasks.len());
             for t in &active_tasks {
                 println!(
                     "  - [{}] {} ({})",

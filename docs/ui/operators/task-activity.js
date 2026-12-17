@@ -313,7 +313,7 @@ export function renderStallDiagnosisBannerHtml(task, allTasks = [], { compact = 
   const dispatchBtnsHtml = sameTarget
     ? `<button type="button" class="subtle-btn stall-dispatch-btn" data-inspect-stall-task="${esc(task.taskId)}" data-inspect-target="explicit" title="立即通知 ${esc(explicitLabel)} 检查该任务并决定纠偏/重启">一键派发 ${esc(explicitLabel)} 检查</button>`
     : `<button type="button" class="subtle-btn stall-dispatch-btn" data-inspect-stall-task="${esc(task.taskId)}" data-inspect-target="superior" title="派发给直属上级（${esc(superiorLabel)}）检查">派发上级检查</button>
-       <button type="button" class="subtle-btn stall-dispatch-btn" data-inspect-stall-task="${esc(task.taskId)}" data-inspect-target="explicit" title="派发给项目显式 Agent（${esc(explicitLabel)}）检查">派发显式 Agent 检查</button>`;
+       <button type="button" class="subtle-btn stall-dispatch-btn" data-inspect-stall-task="${esc(task.taskId)}" data-inspect-target="explicit" title="派发给项目交互 Agent（${esc(explicitLabel)}）检查">派发交互 Agent 检查</button>`;
   return `
     <div class="stall-diag-banner${compact ? ' is-compact' : ''}" data-stall-banner-task="${esc(task.taskId)}">
       <div class="stall-diag-main">

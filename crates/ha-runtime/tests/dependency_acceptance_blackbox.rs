@@ -63,6 +63,7 @@ async fn manager_acceptance_intent_persists_and_unsatisfied_dependency_waits() {
         is_design_agent: false,
         write_scope: &[],
         is_active_ceo_node: false,
+            project_has_inflight_execution: false,
     });
 
     let worker_call = rt

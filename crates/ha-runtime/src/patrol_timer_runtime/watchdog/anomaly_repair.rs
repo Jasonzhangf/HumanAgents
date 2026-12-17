@@ -637,7 +637,7 @@ impl KernelRuntime {
                     r.owner_epoch,
                     TaskStage::ReadyForReview,
                     Some("orphan_subagent_fallback_to_explicit"),
-                    Some("父任务已关闭或不存在，自动兜底回流给显式 Agent 核查并重派或收口"),
+                    Some("父任务已关闭或不存在，自动兜底回流给交互 Agent 核查并重派或收口"),
                 ) {
                     self.write_state().tasks.insert(r.task_id.clone(), handed);
                 }

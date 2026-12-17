@@ -1802,7 +1802,7 @@ async fn global_ceo_project_center_aggregates_projects_with_source_attribution_a
     assert_eq!(cross_urgent["displayTitle"], "修好登录按钮");
     assert_eq!(cross_urgent["sourceProjectId"], alpha_id);
     assert_eq!(cross_urgent["sourceProjectName"], "AlphaApp");
-    assert_eq!(cross_urgent["sourceActorLabel"], "AlphaApp · 显式 Agent");
+    assert_eq!(cross_urgent["sourceActorLabel"], "AlphaApp · 交互 Agent");
 
     let running_groups = tiered["runningByProject"].as_array().unwrap();
     let beta_group = running_groups

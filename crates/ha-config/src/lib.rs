@@ -167,7 +167,9 @@ mod tests {
                 }
             }
         }
-        // Explicit and CEO: read-only inspection + orchestration + ask.user, physically forbidding workspace write tools
+        // Interaction Agent (`Explicit`) and CEO: inspection + orchestration + ask.user;
+        // CEO forbids workspace write tools while Explicit (gated dynamically at runtime when busy)
+        // and Implicit allow workspace write tools for low-risk / L0 direct execution.
         for role in [ConsoleAgentRole::Explicit, ConsoleAgentRole::Ceo] {
             let tools = default_allowed_tools(role);
             for required in [
@@ -184,17 +186,21 @@ mod tests {
                     "{role:?} must expose `{required}`"
                 );
             }
-            for forbidden in ["write_file", "edit_file"] {
-                assert!(
-                    !tools.contains(&forbidden),
-                    "{role:?} must NOT expose workspace write tool `{forbidden}`"
-                );
-            }
         }
         for forbidden in ["write_file", "edit_file"] {
             assert!(
-                !default_allowed_tools(ConsoleAgentRole::Implicit).contains(&forbidden),
-                "Implicit must NOT expose workspace write tool `{forbidden}`"
+                !default_allowed_tools(ConsoleAgentRole::Ceo).contains(&forbidden),
+                "Ceo must NOT expose workspace write tool `{forbidden}`"
+            );
+        }
+        for allowed in ["write_file", "edit_file"] {
+            assert!(
+                default_allowed_tools(ConsoleAgentRole::Explicit).contains(&allowed),
+                "Explicit base contract must include `{allowed}` for idle low-risk direct edits"
+            );
+            assert!(
+                default_allowed_tools(ConsoleAgentRole::Implicit).contains(&allowed),
+                "Implicit must expose `{allowed}` for L0 solo direct execution"
             );
         }
         // Reviewer keeps ask.agent and is strictly read-only

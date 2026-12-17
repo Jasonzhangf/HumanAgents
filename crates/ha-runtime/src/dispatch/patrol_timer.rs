@@ -67,7 +67,7 @@ pub(super) fn op_patrol_create(ctx: &KernelToolCtx<'_>) -> Result<String, String
         if let Some(req_pid) = requested_pid.filter(|p| *p != caller_pid) {
             return Err(ha_operators::fsm::format_agent_error(
                 ha_operators::fsm::AgentErrorCode::CrossProjectAccessDenied,
-                &format!("项目巡检隔离：显式 Agent 只能开启/管理本项目的巡检系统（{caller_pid}），禁止跨项目操作 `{req_pid}`。"),
+                &format!("项目巡检隔离：交互 Agent 只能开启/管理本项目的巡检系统（{caller_pid}），禁止跨项目操作 `{req_pid}`。"),
             ));
         }
     }

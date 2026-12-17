@@ -156,7 +156,7 @@ export function deriveNavLabel(stateObj) {
   }
   if (agent) return `${proj?.name ? `${proj.name} / ` : ''}${agent.name}`;
   const role = resolveAgentRoleFromKey(stateObj.agentKey);
-  if (role === 'explicit') return `${proj?.name ? `${proj.name} / ` : ''}显式 Agent`;
+  if (role === 'explicit') return `${proj?.name ? `${proj.name} / ` : ''}交互 Agent`;
   if (role === 'implicit') return `${proj?.name ? `${proj.name} / ` : ''}隐式 Agent`;
   if (role === 'ceo') return 'CEO';
   if (proj) return proj.name;
@@ -1450,7 +1450,7 @@ export const OVERVIEW_VIEW_ROUTE_TABLE = {
     moduleSpec: './views/project-overview.js',
     exportName: 'renderProjectOverview',
     hideAgentControls: false,
-    toggleBtnLabel: '进入显式 Agent',
+    toggleBtnLabel: '进入交互 Agent',
     resolveHeader: ({ ws, proj, cwd }) => ({
       title: resolveWorkspaceLabel(ws, proj),
       badge: 'Workspace 总览',

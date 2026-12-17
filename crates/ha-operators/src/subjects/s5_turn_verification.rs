@@ -1569,6 +1569,7 @@ mod tests {
             is_design_agent: false,
             write_scope: &[],
             is_active_ceo_node: false,
+            project_has_inflight_execution: false,
         });
 
         let batch = s5_tool_exec_gate()
@@ -1623,6 +1624,7 @@ mod tests {
             is_design_agent: false,
             write_scope: &[],
             is_active_ceo_node: true,
+            project_has_inflight_execution: false,
         });
 
         // Reviewer cannot call ask.user or write_file -> AllDenied

@@ -329,12 +329,12 @@ export const BUG_AUTOMATION_GUIDE_TABLE = {
     sections: [
       ['一、派发依据（按处理中 Bug 数，不按运行任务数）', [
         '开关默认为关闭；仅当显式勾选开启后，后台巡检周期才会评估本项目。',
-        '派发只看本项目当前处于 <code>in_progress</code>（正在处理中）的 Bug 条数，不再看全局运行任务数——避免显式 Agent 尚在审计与分发阶段时被误判为空闲。',
+        '派发只看本项目当前处于 <code>in_progress</code>（正在处理中）的 Bug 条数，不再看全局运行任务数——避免交互 Agent 尚在审计与分发阶段时被误判为空闲。',
         '当本项目 <code>in_progress</code> Bug 数 <strong>&lt; 设定阈值</strong>（默认 10 条）时，本轮仅补派差额 <code>slots = 阈值 - 当前处理中 Bug 数</code>。',
       ]],
       ['二、延迟补齐与冷却防抖', [
         '每次自动补派完成后，本项目立即进入冷却期（默认 <strong>5 分钟</strong>，可按项目配置 1–60 分钟）。',
-        '冷却期内即使 <code>in_progress</code> 仍存在缺口，系统也不会重复触发派发，给显式 Agent 留足审计、拆分与分发时间，防止在缺口内循环拉满派发队列。',
+        '冷却期内即使 <code>in_progress</code> 仍存在缺口，系统也不会重复触发派发，给交互 Agent 留足审计、拆分与分发时间，防止在缺口内循环拉满派发队列。',
         '若全局模型池处于故障（Outage）状态则自动暂停；处于降级（Degraded）状态时自动限流至最多维持 1 条处理中。',
       ]],
       ['三、筛选排序与闭环链路', [
@@ -997,7 +997,7 @@ function evaluatePatrolPanelPlan({
   if (defaultDeliverTarget) {
     deliverOptions.push({
       key: defaultDeliverTarget,
-      label: isGlobalProj ? `默认：全局 CEO (${defaultDeliverTarget})` : `默认：当前项目显式 Agent (${defaultDeliverTarget})`,
+      label: isGlobalProj ? `默认：全局 CEO (${defaultDeliverTarget})` : `默认：当前项目交互 Agent (${defaultDeliverTarget})`,
     });
   }
   if (ceoAgentKey && defaultDeliverTarget !== ceoAgentKey) {
@@ -1007,7 +1007,7 @@ function evaluatePatrolPanelPlan({
     for (const wp of (ws.projects || [])) {
       const expKey = wp.agents?.find((a) => a.role === 'explicit')?.key || '';
       if (expKey && !deliverOptions.some((o) => o.key === expKey)) {
-        deliverOptions.push({ key: expKey, label: `${ws.name} / ${wp.name} 显式 Agent (${expKey})` });
+        deliverOptions.push({ key: expKey, label: `${ws.name} / ${wp.name} 交互 Agent (${expKey})` });
       }
     }
   }

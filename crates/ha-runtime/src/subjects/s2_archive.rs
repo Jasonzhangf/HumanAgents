@@ -400,7 +400,7 @@ pub fn dispatch_bug_via_chip(
             }
             BugDispatchReuseAction::CreateExplicitIntakeTask => {
                 let directive = format!(
-                    "来自 Bug 中心的处理请求（{actor}）：请作为项目显式 Agent 接单 {bug_ref}。用 task.create 将明确 taskKind=\"{kind}\" 与 bugIds=[\"{bug_ref}\"] 交给独立隐式 Agent；保持本接单任务的父子关系，验收后正式关闭任务并更新业务档案。"
+                    "来自 Bug 中心的处理请求（{actor}）：请作为项目交互 Agent 接单 {bug_ref}。用 task.create 将明确 taskKind=\"{kind}\" 与 bugIds=[\"{bug_ref}\"] 交给独立隐式 Agent；保持本接单任务的父子关系，验收后正式关闭任务并更新业务档案。"
                 );
                 let task = rt.create_task(
                     TaskCreateInput {

@@ -75,17 +75,50 @@ impl KernelRuntime {
     }
 
 
+    pub(super) fn project_has_inflight_background_execution(
+        &self,
+        task: Option<&TaskSnapshot>,
+    ) -> bool {
+        let Some(snap) = task else {
+            return false;
+        };
+        if self.has_inflight_delegations(&snap.task_id) {
+            return true;
+        }
+        let Some(pid) = snap.project_id.as_deref().filter(|s| !s.trim().is_empty()) else {
+            return false;
+        };
+        let self_tid = snap.task_id.as_str();
+        let st = self.read_state();
+        st.tasks.values().any(|t| {
+            t.task_id != self_tid
+                && !t.archived
+                && t.project_id.as_deref() == Some(pid)
+                && !t.is_memory_background()
+                && !t.is_system_wakeup_or_diagnostic()
+                && !Self::is_shared_main_session_task(t)
+                && t.stage != Some(ha_types::TaskStage::Closed)
+                && Self::effective_task_status_in_state(&st, t).is_in_flight()
+        })
+    }
+
     pub(super) fn turn_tool_policy(
         &self,
         role: ConsoleAgentRole,
         task: Option<&TaskSnapshot>,
     ) -> ha_operators::fsm::TurnToolPolicy {
+        let project_has_inflight_execution = if role == ConsoleAgentRole::Explicit {
+            self.project_has_inflight_background_execution(task)
+        } else {
+            false
+        };
         ha_operators::fsm::resolve_turn_tool_policy(&ha_operators::fsm::TurnToolPolicyInput {
             role,
             subagent_role: task.and_then(|s| s.subagent_role),
             is_design_agent: task.is_some_and(|s| s.is_design_member()),
             write_scope: task.map_or(&[], |s| s.write_scope.as_slice()),
             is_active_ceo_node: self.is_active_ceo_node(),
+            project_has_inflight_execution,
         })
     }
     pub(crate) fn load_cached_workspace_instructions_scan(

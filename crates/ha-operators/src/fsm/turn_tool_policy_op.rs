@@ -1,7 +1,9 @@
 //! Pure Table-Driven Turn Tool Policy Projection (Zero Secondary `TOOL_POLICY_TABLE`).
 //!
 //! Projects role, subagent, and design-agent tool schemas and runtime call authorization
-//! strictly from the global single-source `ha_config::OPERATION_CONTRACT_TABLE` (`RoleSurfaceMask`).
+//! strictly from the global single-source `ha_config::OPERATION_CONTRACT_TABLE` (`RoleSurfaceMask`),
+//! combined with `INTERACTION_DYNAMIC_WRITE_GATE_TABLE` for busy/idle adaptive routing on the
+//! Project Interaction Agent (`ConsoleAgentRole::Explicit`).
 
 use crate::tool_ops::{core_tool_definitions_for_mask, denied_result};
 use ha_config::{authorized_tools_for_mask, lookup_op_contract, RoleSurfaceMask};
@@ -11,6 +13,51 @@ pub use ha_config::{
     TOOLS_DESIGN_AUTHOR as DESIGN_AUTHOR_ALLOWED_TOOLS,
     TOOLS_DESIGN_READONLY as DESIGN_READONLY_ALLOWED_TOOLS,
 };
+
+const WORKSPACE_MUTATING_FILE_TOOLS: &[&str] = &[
+    "write_file",
+    "file.write",
+    "edit_file",
+    "file.edit",
+    "apply_patch",
+];
+
+#[derive(Clone, Copy)]
+struct InteractionWriteGateRule {
+    is_interaction_role: bool,
+    project_has_inflight_execution: Option<bool>,
+    denied_names: &'static [&'static str],
+    forbid_high_risk_writes: bool,
+}
+
+// @table:permissions object=InteractionDynamicWriteGate module=turn_tool_policy_op
+// Mutually-exclusive total partition evaluated via appsdk_table_engine::find_rule (Mode::Unique):
+// 1. Non-Interaction roles (`Ceo`, `Implicit`, `Worker`, `Reviewer`, `Design*`, etc.): governed by RoleSurfaceMask.
+// 2. Project Interaction Agent (`Explicit`) while project has in-flight parallel execution tasks:
+//    physically strips `write_file`/`edit_file` so the Interaction Agent acts strictly as a
+//    zero-blocking concurrent router + Q&A interface.
+// 3. Project Interaction Agent (`Explicit`) while project is idle (zero in-flight background execution):
+//    permits direct low-risk micro-edits in 1 hop, while denying direct edits to high-risk surfaces.
+const INTERACTION_DYNAMIC_WRITE_GATE_TABLE: &[InteractionWriteGateRule] = &[
+    InteractionWriteGateRule {
+        is_interaction_role: false,
+        project_has_inflight_execution: None,
+        denied_names: &[],
+        forbid_high_risk_writes: false,
+    },
+    InteractionWriteGateRule {
+        is_interaction_role: true,
+        project_has_inflight_execution: Some(true),
+        denied_names: WORKSPACE_MUTATING_FILE_TOOLS,
+        forbid_high_risk_writes: true,
+    },
+    InteractionWriteGateRule {
+        is_interaction_role: true,
+        project_has_inflight_execution: Some(false),
+        denied_names: &[],
+        forbid_high_risk_writes: true,
+    },
+];
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum ToolPolicyProfile {
@@ -61,7 +108,8 @@ fn resolve_tool_surface(
         ),
     ];
     let id = super::resolve_role_profile_id(role, subagent_role, is_design_agent, has_write_scope);
-    let &(_, profile, mask) = appsdk_table_engine::find_rule(SURFACES, |row| row.0 == id).expect("unique table rule")
+    let &(_, profile, mask) = appsdk_table_engine::find_rule(SURFACES, |row| row.0 == id)
+        .expect("unique table rule")
         .expect("each role profile has a tool contract surface");
     (profile, mask)
 }
@@ -73,6 +121,7 @@ pub struct TurnToolPolicyInput<'a> {
     pub is_design_agent: bool,
     pub write_scope: &'a [String],
     pub is_active_ceo_node: bool,
+    pub project_has_inflight_execution: bool,
 }
 
 #[derive(Debug, Clone)]
@@ -80,6 +129,7 @@ pub struct TurnToolPolicy {
     pub profile: ToolPolicyProfile,
     pub allowed_names: &'static [&'static str],
     pub denied_names: &'static [&'static str],
+    pub forbid_high_risk_writes: bool,
     pub is_design_agent: bool,
     pub is_reviewer_subagent: bool,
     pub is_auditor_subagent: bool,
@@ -124,8 +174,10 @@ impl ToolJournalFailure {
     ];
 
     pub fn policy(self) -> (&'static str, &'static str, bool) {
-        let &(_, code, description, may_fail) = appsdk_table_engine::find_rule(Self::POLICY, |row| row.0 == self).expect("unique table rule")
-            .expect("every tool journal failure has a policy");
+        let &(_, code, description, may_fail) =
+            appsdk_table_engine::find_rule(Self::POLICY, |row| row.0 == self)
+                .expect("unique table rule")
+                .expect("every tool journal failure has a policy");
         (code, description, may_fail)
     }
 }
@@ -146,6 +198,7 @@ pub fn resolve_role_tool_definitions(
         is_design_agent: false,
         write_scope: &[],
         is_active_ceo_node: true,
+        project_has_inflight_execution: false,
     })
     .tools
 }
@@ -159,21 +212,34 @@ pub fn resolve_turn_tool_policy(input: &TurnToolPolicyInput<'_>) -> TurnToolPoli
         input.is_design_agent,
         !input.write_scope.is_empty(),
     );
+    let is_interaction_role = input.role == ConsoleAgentRole::Explicit
+        && !input.is_design_agent
+        && input.subagent_role.is_none();
+    let gate = appsdk_table_engine::find_rule(INTERACTION_DYNAMIC_WRITE_GATE_TABLE, |r| {
+        r.is_interaction_role == is_interaction_role
+            && r.project_has_inflight_execution
+                .is_none_or(|b| b == input.project_has_inflight_execution)
+    })
+    .expect("INTERACTION_DYNAMIC_WRITE_GATE_TABLE is mutually exclusive")
+    .expect("INTERACTION_DYNAMIC_WRITE_GATE_TABLE is total");
+
     let allowed_names = authorized_tools_for_mask(mask);
     let allow_ask_user = input.is_active_ceo_node && allowed_names.contains(&"ask.user");
 
     let tools = core_tool_definitions_for_mask(mask)
         .into_iter()
         .filter(|t| {
-            input.is_active_ceo_node
-                || !lookup_op_contract(&t.name).is_some_and(|r| r.requires_active_ceo_node)
+            !gate.denied_names.contains(&t.name.as_str())
+                && (input.is_active_ceo_node
+                    || !lookup_op_contract(&t.name).is_some_and(|r| r.requires_active_ceo_node))
         })
         .collect();
 
     TurnToolPolicy {
         profile,
         allowed_names,
-        denied_names: &[],
+        denied_names: gate.denied_names,
+        forbid_high_risk_writes: gate.forbid_high_risk_writes,
         is_design_agent: input.is_design_agent,
         is_reviewer_subagent: profile == ToolPolicyProfile::ReviewerSubagent,
         is_auditor_subagent: profile == ToolPolicyProfile::AuditorSubagent,
@@ -181,7 +247,6 @@ pub fn resolve_turn_tool_policy(input: &TurnToolPolicyInput<'_>) -> TurnToolPoli
         tools,
     }
 }
-
 
 /// Pure runtime tool-call authorization executed BEFORE parallel/sequential batch planning.
 pub fn authorize_turn_tool_calls(
@@ -202,15 +267,42 @@ pub fn authorize_turn_tool_calls(
                 excluded: bool,
                 requires_ceo: bool,
                 allow_ask_user: bool,
+                forbid_high_risk_writes: bool,
+                file_writer: bool,
+                touches_high_risk: bool,
             }
-            enum Action { Scope, Role, Allow }
+            #[derive(Clone, Copy)]
+            enum Action {
+                Scope,
+                BusyRouterDenyWrite,
+                HighRiskSurface,
+                Role,
+                Allow,
+            }
             const AUTH: &[(fn(&Facts) -> bool, Action)] = &[
                 (|f| f.design && f.writer && !f.in_scope, Action::Scope),
-                (|f| !f.listed || f.excluded || (f.requires_ceo && !f.allow_ask_user), Action::Role),
+                (
+                    |f| f.forbid_high_risk_writes && f.excluded && f.file_writer,
+                    Action::BusyRouterDenyWrite,
+                ),
+                (
+                    |f| !f.listed || f.excluded || (f.requires_ceo && !f.allow_ask_user),
+                    Action::Role,
+                ),
+                (
+                    |f| f.forbid_high_risk_writes && f.file_writer && f.touches_high_risk,
+                    Action::HighRiskSurface,
+                ),
                 (|_| true, Action::Allow),
             ];
             let contract = lookup_op_contract(&call.name);
-            let target = call.arguments.get("path").and_then(|v| v.as_str()).map(str::trim).unwrap_or("");
+            let target = call
+                .arguments
+                .get("path")
+                .and_then(|v| v.as_str())
+                .map(str::trim)
+                .unwrap_or("");
+            let file_writer = WORKSPACE_MUTATING_FILE_TOOLS.contains(&call.name.as_str());
             let facts = Facts {
                 design: policy.is_design_agent,
                 writer: contract.is_some_and(|row| {
@@ -223,14 +315,54 @@ pub fn authorize_turn_tool_calls(
                 excluded: policy.denied_names.contains(&call.name.as_str()),
                 requires_ceo: contract.is_some_and(|r| r.requires_active_ceo_node),
                 allow_ask_user: policy.allow_ask_user,
+                forbid_high_risk_writes: policy.forbid_high_risk_writes,
+                file_writer,
+                touches_high_risk: file_writer
+                    && crate::review_op::path_is_high_risk_review_surface(target),
             };
-            let denial = match appsdk_table_engine::decide(&(AUTH).iter().collect::<Vec<_>>(), appsdk_table_engine::Mode::Ordered, |__r| { let (guard, _) = *__r; guard(&facts) }, |__r| Ok(*__r)).ok().and_then(|__v| __v.into_iter().next()).expect("tool authorization").1 {
+            let denial = match appsdk_table_engine::decide(
+                &(AUTH).iter().collect::<Vec<_>>(),
+                appsdk_table_engine::Mode::Ordered,
+                |__r| {
+                    let (guard, _) = *__r;
+                    guard(&facts)
+                },
+                |__r| Ok(*__r),
+            )
+            .ok()
+            .and_then(|__v| __v.into_iter().next())
+            .expect("tool authorization")
+            .1
+            {
                 Action::Allow => return (idx, TurnToolAuthDecision::Allowed(call.clone())),
-                Action::Scope => format_agent_error(AgentErrorCode::DesignWriteScopeDenied,
-                    &format!("工具 `{}` 尝试写入非授权路径；仅允许写入设计文档 {:?}", call.name, write_scope)),
-                Action::Role => format_agent_error(AgentErrorCode::RoleToolNotAllowed,
-                    &format!("工具白名单拒绝：当前角色不允许调用 `{}`；当前可用工具示例：{:?}",
-                        call.name, &policy.allowed_names[..policy.allowed_names.len().min(16)])),
+                Action::Scope => format_agent_error(
+                    AgentErrorCode::DesignWriteScopeDenied,
+                    &format!(
+                        "工具 `{}` 尝试写入非授权路径；仅允许写入设计文档 {:?}",
+                        call.name, write_scope
+                    ),
+                ),
+                Action::BusyRouterDenyWrite => format_agent_error(
+                    AgentErrorCode::RoleToolNotAllowed,
+                    &format!(
+                        "并发路由门控拒绝：当前项目已有在途后台任务执行中，交互 Agent 禁止直接调用 `{}` 改写工作区文件以防阻塞并发交互或与后台任务产生写冲突；请通过 `swarm.spawn`（省略 role）将修改需求交给隐式编排 Agent（`<projectId>:implicit`）并行处理，并立即 `turn.end` 释放前台。",
+                        call.name
+                    ),
+                ),
+                Action::HighRiskSurface => format_agent_error(
+                    AgentErrorCode::RoleToolNotAllowed,
+                    &format!(
+                        "高风险面直改门控拒绝：目标路径 `{target}` 触及芯片/规则表/存储/安全权限/OTA/构建清单等 L2 高风险面，交互 Agent 禁止原地直改；请建档并通过 `swarm.spawn` 移交 `<projectId>:implicit` 走完整验证与独立 Reviewer 流程。"
+                    ),
+                ),
+                Action::Role => format_agent_error(
+                    AgentErrorCode::RoleToolNotAllowed,
+                    &format!(
+                        "工具白名单拒绝：当前角色不允许调用 `{}`；当前可用工具示例：{:?}",
+                        call.name,
+                        &policy.allowed_names[..policy.allowed_names.len().min(16)]
+                    ),
+                ),
             };
             (idx, TurnToolAuthDecision::Denied(denied_result(call, &denial)))
         })
@@ -310,6 +442,7 @@ mod tests {
             is_design_agent: true,
             write_scope: &[],
             is_active_ceo_node: true,
+            project_has_inflight_execution: false,
         });
         assert_eq!(design_ro.profile, ToolPolicyProfile::DesignReadOnly);
         assert!(design_ro.tools.iter().any(|t| t.name == "read_file"));
@@ -332,6 +465,7 @@ mod tests {
             is_design_agent: true,
             write_scope: &scope,
             is_active_ceo_node: true,
+            project_has_inflight_execution: false,
         });
         assert_eq!(design_author.profile, ToolPolicyProfile::DesignAuthor);
         let auth_ok = authorize_turn_tool_calls(
@@ -353,21 +487,82 @@ mod tests {
         assert!(matches!(auth_ok[0].1, TurnToolAuthDecision::Allowed(_)));
         assert!(matches!(auth_ok[1].1, TurnToolAuthDecision::Denied(_)));
 
-        // The model can fetch message details and act on queue items. Aliases remain runtime-only.
-        let explicit_pol = resolve_turn_tool_policy(&TurnToolPolicyInput {
+        // Idle Interaction Agent (`Explicit`, `project_has_inflight_execution == false`) gets direct
+        // low-risk write tools, while high-risk paths are physically blocked.
+        let explicit_idle = resolve_turn_tool_policy(&TurnToolPolicyInput {
             role: ConsoleAgentRole::Explicit,
             subagent_role: None,
             is_design_agent: false,
             write_scope: &[],
             is_active_ceo_node: true,
+            project_has_inflight_execution: false,
         });
-        for canonical in ["swarm.spawn", "swarm.send", "swarm.list", "swarm.read",
-                          "comm.inbox", "inbox.list"] {
+        for canonical in [
+            "swarm.spawn",
+            "swarm.send",
+            "swarm.list",
+            "swarm.read",
+            "comm.inbox",
+            "inbox.list",
+            "write_file",
+            "edit_file",
+        ] {
             assert!(
-                explicit_pol.tools.iter().any(|t| t.name == canonical),
-                "Explicit LLM schema must expose `{canonical}`"
+                explicit_idle.tools.iter().any(|t| t.name == canonical),
+                "Idle Interaction Agent LLM schema must expose `{canonical}`"
             );
         }
+        let idle_write_decisions = authorize_turn_tool_calls(
+            &[
+                ToolCall {
+                    call_id: "low-risk".into(),
+                    name: "edit_file".into(),
+                    arguments: args("path", "docs/ui/app.js"),
+                },
+                ToolCall {
+                    call_id: "high-risk".into(),
+                    name: "edit_file".into(),
+                    arguments: args("path", "crates/ha-config/src/op_contract_table.rs"),
+                },
+            ],
+            &explicit_idle,
+            &[],
+        );
+        assert!(matches!(
+            idle_write_decisions[0].1,
+            TurnToolAuthDecision::Allowed(_)
+        ));
+        assert!(matches!(
+            idle_write_decisions[1].1,
+            TurnToolAuthDecision::Denied(_)
+        ));
+
+        // Busy Interaction Agent (`project_has_inflight_execution == true`) physically loses
+        // `write_file`/`edit_file` in both LLM schema and runtime authorization!
+        let explicit_busy = resolve_turn_tool_policy(&TurnToolPolicyInput {
+            role: ConsoleAgentRole::Explicit,
+            subagent_role: None,
+            is_design_agent: false,
+            write_scope: &[],
+            is_active_ceo_node: true,
+            project_has_inflight_execution: true,
+        });
+        assert!(!explicit_busy.tools.iter().any(|t| t.name == "write_file"));
+        assert!(!explicit_busy.tools.iter().any(|t| t.name == "edit_file"));
+        let busy_write_dec = authorize_turn_tool_calls(
+            &[ToolCall {
+                call_id: "busy-edit".into(),
+                name: "edit_file".into(),
+                arguments: args("path", "docs/ui/app.js"),
+            }],
+            &explicit_busy,
+            &[],
+        );
+        assert!(matches!(
+            busy_write_dec[0].1,
+            TurnToolAuthDecision::Denied(_)
+        ));
+
         for hidden in [
             "task.create",
             "comm.send",
@@ -376,12 +571,12 @@ mod tests {
             "inbox.complete",
         ] {
             assert!(
-                !explicit_pol.tools.iter().any(|t| t.name == hidden),
-                "Explicit LLM schema must hide legacy/clutter tool `{hidden}`"
+                !explicit_idle.tools.iter().any(|t| t.name == hidden),
+                "Interaction Agent LLM schema must hide legacy/clutter tool `{hidden}`"
             );
             assert!(
-                explicit_pol.allowed_names.contains(&hidden),
-                "Explicit runtime authorization must still permit legacy alias `{hidden}`"
+                explicit_idle.allowed_names.contains(&hidden),
+                "Interaction Agent runtime authorization must still permit legacy alias `{hidden}`"
             );
         }
 
@@ -391,6 +586,7 @@ mod tests {
             is_design_agent: false,
             write_scope: &[],
             is_active_ceo_node: false,
+            project_has_inflight_execution: false,
         });
         assert!(!remote_explicit.tools.iter().any(|t| t.name == "ask.user"));
         let remote_dec = authorize_turn_tool_calls(
@@ -410,6 +606,7 @@ mod tests {
             is_design_agent: false,
             write_scope: &[],
             is_active_ceo_node: true,
+            project_has_inflight_execution: false,
         });
         assert_eq!(reviewer.profile, ToolPolicyProfile::ReviewerSubagent);
         assert!(!reviewer.tools.iter().any(|t| t.name == "ask.user"));
@@ -418,9 +615,22 @@ mod tests {
             .iter()
             .any(|t| t.name == "permission.request"));
 
-        // Per-role tool & param isolation: Implicit never sees user.reply / task.close / turn.end.userSummary.
-        let implicit_tools = resolve_role_tool_definitions(ConsoleAgentRole::Implicit, None);
-        assert!(!implicit_tools.iter().any(|t| t.name == "user.reply" || t.name == "task.close"));
+        // Per-role tool & param isolation: Implicit gets write_file/edit_file for L0 solo direct
+        // execution even when project_has_inflight_execution == true, while never seeing user.reply / task.close.
+        let implicit_busy = resolve_turn_tool_policy(&TurnToolPolicyInput {
+            role: ConsoleAgentRole::Implicit,
+            subagent_role: None,
+            is_design_agent: false,
+            write_scope: &[],
+            is_active_ceo_node: true,
+            project_has_inflight_execution: true,
+        });
+        let implicit_tools = &implicit_busy.tools;
+        assert!(implicit_tools.iter().any(|t| t.name == "write_file"));
+        assert!(implicit_tools.iter().any(|t| t.name == "edit_file"));
+        assert!(!implicit_tools
+            .iter()
+            .any(|t| t.name == "user.reply" || t.name == "task.close"));
         let implicit_turn_end = implicit_tools.iter().find(|t| t.name == "turn.end").unwrap();
         let implicit_te_props = implicit_turn_end.parameters["properties"].as_object().unwrap();
         assert!(!implicit_te_props.contains_key("userSummary"));
@@ -432,6 +642,10 @@ mod tests {
         assert!(reviewer_te_props.contains_key("verdict"));
         assert!(reviewer_te_props.contains_key("reportPath"));
         assert!(!reviewer_te_props.contains_key("userSummary"));
+
+        // Global CEO remains strictly read-only coordinator (no write_file / edit_file)
+        let ceo_tools = resolve_role_tool_definitions(ConsoleAgentRole::Ceo, None);
+        assert!(!ceo_tools.iter().any(|t| t.name == "write_file" || t.name == "edit_file"));
 
         for mgr_role in [ConsoleAgentRole::Explicit, ConsoleAgentRole::Ceo] {
             let mgr_tools = resolve_role_tool_definitions(mgr_role, None);

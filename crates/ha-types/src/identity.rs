@@ -248,8 +248,8 @@ pub fn display_name_for_agent_key(agent_key: &str) -> String {
     if agent_key == "user" {
         return "用户（待回复）".to_string();
     }
-    if agent_key.ends_with(":explicit") {
-        return "显式 Agent".to_string();
+    if agent_key.ends_with(":explicit") || agent_key.ends_with(":interaction") {
+        return "交互 Agent".to_string();
     }
     if agent_key.ends_with(":implicit") {
         return "隐式编排 Agent".to_string();
@@ -320,7 +320,7 @@ pub struct ProjectConcurrencyConfig {
 /// `Explicit`, which makes `"proj:`", `"a:b:c"`, `"user"` and `""` all look like valid
 /// Explicit agents. Inbound request gates must never inherit that leniency, so the
 /// canonical parser rejects anything that is not exactly `<project>:<known-role>`.
-pub const CANONICAL_AGENT_ROLE_SEGMENTS: [&str; 6] = ["ceo", "explicit", "implicit", "memory", "patrol", "auditor"];
+pub const CANONICAL_AGENT_ROLE_SEGMENTS: [&str; 7] = ["ceo", "explicit", "interaction", "implicit", "memory", "patrol", "auditor"];
 
 /// Why a candidate `agent_key` is not a canonical `<project>:<role>` key.
 ///
@@ -445,17 +445,17 @@ pub fn parse_canonical_agent_key(raw: &str) -> Result<CanonicalAgentKey, AgentKe
     if role_raw.is_empty() {
         return Err(reject(AgentKeyParseReason::EmptyRoleSegment));
     }
-    let role = match role_raw {
-        "ceo" => ConsoleAgentRole::Ceo,
-        "explicit" => ConsoleAgentRole::Explicit,
-        "implicit" => ConsoleAgentRole::Implicit,
-        "memory" => ConsoleAgentRole::Memory,
-        "patrol" => ConsoleAgentRole::Patrol,
-        "auditor" => ConsoleAgentRole::Auditor,
+    let (role, canonical_role_seg) = match role_raw {
+        "ceo" => (ConsoleAgentRole::Ceo, "ceo"),
+        "explicit" | "interaction" => (ConsoleAgentRole::Explicit, "explicit"),
+        "implicit" => (ConsoleAgentRole::Implicit, "implicit"),
+        "memory" => (ConsoleAgentRole::Memory, "memory"),
+        "patrol" => (ConsoleAgentRole::Patrol, "patrol"),
+        "auditor" => (ConsoleAgentRole::Auditor, "auditor"),
         _ => return Err(reject(AgentKeyParseReason::UnknownRoleSegment)),
     };
     let project_id = canonical_project_id(project_raw).to_string();
-    let canonical = format!("{project_id}:{role_raw}");
+    let canonical = format!("{project_id}:{canonical_role_seg}");
     Ok(CanonicalAgentKey {
         is_global: is_global_project(project_raw),
         project_id,

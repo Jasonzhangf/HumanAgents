@@ -75,7 +75,7 @@ pub(super) fn op_ticket_create(ctx: KernelToolCtx<'_>) -> BoxToolFuture<'_> {
                 return Err(ha_operators::fsm::format_agent_error(
                     ha_operators::fsm::AgentErrorCode::CrossProjectAccessDenied,
                     &format!(
-                        "跨项目封装红线：跨项目 Ticket 只能挂单到目标项目的显式 Agent（{explicit_key}），禁止直接指派给对方隐式 Agent（{req_assignee}）。"
+                        "跨项目封装红线：跨项目 Ticket 只能挂单到目标项目的交互 Agent（{explicit_key}），禁止直接指派给对方隐式 Agent（{req_assignee}）。"
                     ),
                 ));
             }

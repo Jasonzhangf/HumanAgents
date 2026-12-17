@@ -235,8 +235,6 @@ fn compile_and_verify_op_contract_lists(out_dir: &Path) {
     }
     let non_workspace_writers = RoleSurfaceMask(
         RoleSurfaceMask::CEO.0
-            | RoleSurfaceMask::EXPLICIT.0
-            | RoleSurfaceMask::IMPLICIT.0
             | RoleSurfaceMask::MEMORY.0
             | RoleSurfaceMask::AUDITOR.0
             | RoleSurfaceMask::SUB_REVIEWER.0
@@ -248,7 +246,7 @@ fn compile_and_verify_op_contract_lists(out_dir: &Path) {
         assert_eq!(
             r.roles.0 & non_workspace_writers.0,
             0,
-            "workspace write tool `{write_tool}` leaked into orchestrator or read-only role mask"
+            "workspace write tool `{write_tool}` leaked into CEO or read-only role mask"
         );
     }
 

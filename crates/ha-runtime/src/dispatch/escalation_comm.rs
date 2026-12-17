@@ -416,7 +416,7 @@ pub(super) fn op_comm_send(ctx: KernelToolCtx<'_>) -> BoxToolFuture<'_> {
                     .error_code
                     .unwrap_or(ha_operators::fsm::AgentErrorCode::CrossProjectAccessDenied),
                 &format!(
-                    "跨项目封装红线：外部禁止直接向其他项目的隐式 Agent（{to}）发消息，请发送给目标项目的显式 Agent（{explicit_key}）。"
+                    "跨项目封装红线：外部禁止直接向其他项目的隐式 Agent（{to}）发消息，请发送给目标项目的交互 Agent（{explicit_key}）。"
                 ),
             ));
         }
@@ -564,30 +564,44 @@ pub(super) fn op_comm_send(ctx: KernelToolCtx<'_>) -> BoxToolFuture<'_> {
                         || (existing_status == ha_types::TaskStatus::Waiting
                             && has_pending_approval);
                     if !already_consumed && !approval_pending {
-                        ctx.rt
-                            .record_task_input_with_event_id(
-                                &existing_tid,
-                                &directive,
-                                "comm_send",
-                                None,
-                                &[],
-                                false,
-                                resolved_delivery_id.as_deref(),
-                            )
-                            .map_err(|e| format!("消息写入目标会话失败：{e}"))?;
-                        if let Some(rebuilt) = ctx.rt.store.rebuild_task_snapshot(&existing_tid) {
+                        if existing_status == ha_types::TaskStatus::Waiting {
                             ctx.rt
-                                .write_state()
-                                .tasks
-                                .insert(existing_tid.clone(), rebuilt);
-                        }
-                        if matches!(
-                            existing_status,
-                            ha_types::TaskStatus::Created | ha_types::TaskStatus::ReadyForReview
-                        ) {
+                                .wake_task_with_correlated_input(
+                                    &existing_tid,
+                                    &directive,
+                                    "comm_send_wake",
+                                    None,
+                                    "comm_send",
+                                    resolved_delivery_id.as_deref(),
+                                )
+                                .map_err(|e| format!("唤醒等待态目标会话失败：{e}"))?;
+                        } else {
                             ctx.rt
-                                .enqueue(&existing_tid)
-                                .map_err(|e| format!("唤醒目标会话入队失败：{e}"))?;
+                                .record_task_input_with_event_id(
+                                    &existing_tid,
+                                    &directive,
+                                    "comm_send",
+                                    None,
+                                    &[],
+                                    false,
+                                    resolved_delivery_id.as_deref(),
+                                )
+                                .map_err(|e| format!("消息写入目标会话失败：{e}"))?;
+                            if let Some(rebuilt) = ctx.rt.store.rebuild_task_snapshot(&existing_tid)
+                            {
+                                ctx.rt
+                                    .write_state()
+                                    .tasks
+                                    .insert(existing_tid.clone(), rebuilt);
+                            }
+                            if matches!(
+                                existing_status,
+                                ha_types::TaskStatus::Created | ha_types::TaskStatus::ReadyForReview
+                            ) {
+                                ctx.rt
+                                    .enqueue(&existing_tid)
+                                    .map_err(|e| format!("唤醒目标会话入队失败：{e}"))?;
+                            }
                         }
                     }
                     dispatched_task_id = Some(existing_tid);
@@ -653,7 +667,7 @@ pub(super) fn op_user_reply(ctx: &KernelToolCtx<'_>) -> Result<String, String> {
     {
         return Err(ha_operators::fsm::format_agent_error(
             ha_operators::fsm::AgentErrorCode::RoleToolNotAllowed,
-            "user.reply 仅允许显式 Agent 或全局 CEO 在面向用户的会话中调用。",
+            "user.reply 仅允许交互 Agent 或全局 CEO 在面向用户的会话中调用。",
         ));
     }
     let message = ctx.args.trimmed("message").ok_or_else(|| {

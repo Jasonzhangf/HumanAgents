@@ -712,16 +712,17 @@ fn synthesize_stream_error_settlement_plan(
 ) -> Result<StreamStepErrorPlan, String> {
     let req = resolved.req;
     let step_index = resolved.next_counters.step_index;
-    let retry_backoff_attempt_and_base_ms = matches!(
-        resolved.decision,
-        TurnErrorDecision::Retry | TurnErrorDecision::Failover { .. }
-    )
-    .then(|| {
-        (
+    let retry_backoff_attempt_and_base_ms = match resolved.decision {
+        TurnErrorDecision::Retry => Some((
             resolved.next_counters.step_retries.max(1),
             ctx.policy.default_retry_base_delay_ms,
-        )
-    });
+        )),
+        TurnErrorDecision::Failover { delay_secs } if delay_secs > 0 => Some((
+            resolved.next_counters.step_retries.max(1),
+            ctx.policy.default_retry_base_delay_ms,
+        )),
+        _ => None,
+    };
     let record_provider_failure_outcome = matches!(
         resolved.decision,
         TurnErrorDecision::FailTerminal | TurnErrorDecision::Failover { .. }
@@ -1129,5 +1130,31 @@ mod tests {
             step2_plan.retry_backoff_attempt_and_base_ms,
             Some((1, DEFAULT_STREAM_STEP_POLICY_TABLE.default_retry_base_delay_ms))
         );
+
+        // Client 4xx (e.g. 400/404 model_not_found / unsupported) switches backup immediately (0ms backoff).
+        let mut client4xx_counters = TurnStepCounters::default();
+        client4xx_counters.transition(TurnOp::CallModel).unwrap();
+        let client4xx_ctx = StreamStepErrorContext {
+            counters_before: client4xx_counters,
+            error_code: "provider.404",
+            error_message: "model is not supported on this endpoint",
+            error_retryable: false,
+            failover_target: Some(("p2", "backup-model")),
+            ..err_ctx_failover
+        };
+        let client4xx_plan = s5_stream_step_error_adjudicator()
+            .run(
+                &client4xx_ctx,
+                StreamStepErrorRequest {
+                    call_latency_ms: 42,
+                    now_epoch_ms: 1_760_000_002_000,
+                    has_backup_candidate: true,
+                    aborted: false,
+                },
+            )
+            .expect("client 4xx instant failover plan");
+        assert_eq!(client4xx_plan.turn_op, TurnOp::Failover);
+        assert_eq!(client4xx_plan.retry_backoff_attempt_and_base_ms, None);
+        assert!(client4xx_plan.record_provider_failure_outcome);
     }
 }

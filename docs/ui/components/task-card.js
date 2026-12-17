@@ -205,7 +205,7 @@ export function renderTaskConclusion(t, checkpoints, steps, expandState = null) 
   const defaultNext = isTaskReopenable(t)
     ? '建议核查失败/停止原因后点击「继续执行」，或直接输入新指令调整方案。'
     : (isTaskReadyForReview(t)
-      ? '待显式 Agent / CEO 复核证据后正式验收关闭；如有补充要求可直接发送消息。'
+      ? '待交互 Agent / CEO 复核证据后正式验收关闭；如有补充要求可直接发送消息。'
       : '本轮交付已落盘并生成检查点，可直接下达下一步任务或展开下方检查点核对细节。');
   const nextStepText = explicitNext || defaultNext;
   return `
@@ -355,7 +355,7 @@ export function renderTaskCardHtml(t, hasSpokenConclusion = false, opts = {}) {
     ? formatOwnerLabel(approval.currentApprover)
     : (approval?.originInitiator
       ? formatOwnerLabel(approval.originInitiator)
-      : (t.proxyAgent ? formatOwnerLabel(t.proxyAgent) : '显式 Agent'));
+      : (t.proxyAgent ? formatOwnerLabel(t.proxyAgent) : '交互 Agent'));
   const audit = t.auditAdvice || null;
   const auditRunning = Boolean(audit && isTaskRunning(audit));
   const auditFailed = Boolean(audit && isTaskFailed(audit));

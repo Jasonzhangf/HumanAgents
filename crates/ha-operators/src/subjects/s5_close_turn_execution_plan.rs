@@ -902,14 +902,36 @@ fn format_delegated_outcome_notice(
             "[子任务结果回报]\n子任务「{}」（{}，执行方 {}）已进入「{}」状态。\n交付结果：\n{}{}\n\n以上摘要、变更文件与验证回执已由内核内联，请直接决策下一步（如 L0 可直接收口、L1 等全部切片完再派 1 次汇总 Reviewer、L2 必派 Reviewer），无需重复调用 swarm.list / swarm.read / comm.inbox。",
             ctx.task_title, ctx.task_id, ctx.holder, ctx.status_label, ctx.detail, inline_meta
         ),
-        DelegatedOutcomeNoticeKind::UserFacingChildCloseout => format!(
-            "[派发任务结果通知 · 必须向用户交代]\n子任务「{}」（{}，执行方 {}）已进入「{}」状态。\n执行方完整交付结果：\n{}{}\n\n请立即核对以上结果并推进父任务收口：\n1. 若已可向用户交付，请直接调用当前主会话的 `task.close(taskId=\"\", outcome=\"succeeded\", summary=\"一句简短总结\", userReply=\"...\")` 一次性关闭主会话（框架会自动级联关闭已交付下级任务；严禁把 `userReply` 传给子任务 ID）；\n2. `userReply` 将与终结 checkpoint 同步生成唯一一张结构化 Summary 卡片，必须直接呈现最终结论/核心产物或报告路径、验证证据与待定决策，按【结论摘要】【执行来龙去脉】【核心结果与证据】【遗留问题与下一步】写全，严禁只回「已在上一条回复交付」等空话。\n3. 若子任务失败/受阻/停止，请决定重试改派或向用户清晰说明原因与下一步。",
-            ctx.task_title, ctx.task_id, ctx.holder, ctx.status_label, ctx.detail, inline_meta
-        ),
-        DelegatedOutcomeNoticeKind::UserFacingDetachedCloseout => format!(
-            "[派发任务结果通知 · 必须向用户交代]\n你派发的并行任务「{}」（{}，执行方 {}）已进入「{}」状态。\n执行方完整交付结果：\n{}{}\n\n请向用户汇报结论并按需收口：\n1. 若已可向用户交付，请直接调用当前主会话的 `task.close(taskId=\"\", outcome=\"succeeded\", summary=\"一句简短总结\", userReply=\"...\")` 一次性完成本轮交付（框架会自动级联收口已交付的派生任务；严禁把 `userReply` 传给子任务 ID）；\n2. `userReply` 将与终结 checkpoint 同步生成唯一一张结构化 Summary 卡片，必须直接呈现最终结论/核心产物或报告路径、验证证据与待定决策，按【结论摘要】【执行来龙去脉】【核心结果与证据】【遗留问题与下一步】写全，严禁只回「已在上一条回复交付」等空话。\n3. 若任务失败/受阻/停止，请决定重试改派或向用户清晰说明原因与下一步。",
-            ctx.task_title, ctx.task_id, ctx.holder, ctx.status_label, ctx.detail, inline_meta
-        ),
+        DelegatedOutcomeNoticeKind::UserFacingChildCloseout => {
+            let is_concise_l0 = ctx
+                .review_tier_label
+                .is_some_and(|t| t.starts_with("L0"))
+                || (ctx.changed_files.len() <= 3 && ctx.receipt.is_none());
+            let reply_format_rule = if is_concise_l0 {
+                "`userReply` 直接用精炼结论（建议 <= 5 行，写清结论/改动文件与验证结果，免写四段式长文模板），严禁只回「已在上一条回复交付」等空话。"
+            } else {
+                "`userReply` 将与终结 checkpoint 同步生成唯一一张结构化 Summary 卡片，必须直接呈现最终结论/核心产物或报告路径、验证证据与待定决策，按【结论摘要】【执行来龙去脉】【核心结果与证据】【遗留问题与下一步】写全，严禁只回「已在上一条回复交付」等空话。"
+            };
+            format!(
+                "[派发任务结果通知 · 必须向用户交代]\n子任务「{}」（{}，执行方 {}）已进入「{}」状态。\n执行方完整交付结果：\n{}{}\n\n请立即核对以上结果并推进父任务收口：\n1. 若已可向用户交付，请直接调用当前主会话的 `task.close(taskId=\"\", outcome=\"succeeded\", summary=\"一句简短总结\", userReply=\"...\")` 一次性关闭主会话（框架会自动级联关闭已交付下级任务；严禁把 `userReply` 传给子任务 ID）；\n2. {}\n3. 若子任务失败/受阻/停止，请决定重试改派或向用户清晰说明原因与下一步。",
+                ctx.task_title, ctx.task_id, ctx.holder, ctx.status_label, ctx.detail, inline_meta, reply_format_rule
+            )
+        }
+        DelegatedOutcomeNoticeKind::UserFacingDetachedCloseout => {
+            let is_concise_l0 = ctx
+                .review_tier_label
+                .is_some_and(|t| t.starts_with("L0"))
+                || (ctx.changed_files.len() <= 3 && ctx.receipt.is_none());
+            let reply_format_rule = if is_concise_l0 {
+                "`userReply` 直接用精炼结论（建议 <= 5 行，写清结论/改动文件与验证结果，免写四段式长文模板），严禁只回「已在上一条回复交付」等空话。"
+            } else {
+                "`userReply` 将与终结 checkpoint 同步生成唯一一张结构化 Summary 卡片，必须直接呈现最终结论/核心产物或报告路径、验证证据与待定决策，按【结论摘要】【执行来龙去脉】【核心结果与证据】【遗留问题与下一步】写全，严禁只回「已在上一条回复交付」等空话。"
+            };
+            format!(
+                "[派发任务结果通知 · 必须向用户交代]\n你派发的并行任务「{}」（{}，执行方 {}）已进入「{}」状态。\n执行方完整交付结果：\n{}{}\n\n请向用户汇报结论并按需收口：\n1. 若已可向用户交付，请直接调用当前主会话的 `task.close(taskId=\"\", outcome=\"succeeded\", summary=\"一句简短总结\", userReply=\"...\")` 一次性完成本轮交付（框架会自动级联收口已交付的派生任务；严禁把 `userReply` 传给子任务 ID）；\n2. {}\n3. 若任务失败/受阻/停止，请决定重试改派或向用户清晰说明原因与下一步。",
+                ctx.task_title, ctx.task_id, ctx.holder, ctx.status_label, ctx.detail, inline_meta, reply_format_rule
+            )
+        }
     };
     Ok(text)
 }

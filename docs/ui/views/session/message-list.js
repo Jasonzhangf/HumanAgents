@@ -198,8 +198,8 @@ export function renderMessageHtml(m, { isLatestAssistant = true } = {}) {
       ? ` data-select-agent="${esc(inc.targetKey)}" data-proj-id="${esc(inc.meta.projId)}" data-scope-type="${esc(inc.meta.scopeType || 'workspace')}" data-nav-push="1"`
       : '';
     const liveBadgeHtml = inc.isRunning
-      ? `<button type="button" class="msg-source-live is-running"${jumpAttrs} title="点击跳转到 ${esc(inc.cleanWs)} 显式 Agent 查看推进进度"><span class="pulse-dot"></span><span>推进中 · ${inc.liveCount} ›</span></button>`
-      : `<button type="button" class="msg-source-live is-idle"${jumpAttrs} title="点击跳转到 ${esc(inc.cleanWs)} 显式 Agent"><span>空闲 ›</span></button>`;
+      ? `<button type="button" class="msg-source-live is-running"${jumpAttrs} title="点击跳转到 ${esc(inc.cleanWs)} 交互 Agent 查看推进进度"><span class="pulse-dot"></span><span>推进中 · ${inc.liveCount} ›</span></button>`
+      : `<button type="button" class="msg-source-live is-idle"${jumpAttrs} title="点击跳转到 ${esc(inc.cleanWs)} 交互 Agent"><span>空闲 ›</span></button>`;
     const copyBtnHtml = typeof plan.seq === 'number'
       ? `<button type="button" class="subtle-btn msg-source-copy" data-copy-seq="${plan.seq}">复制</button>`
       : '';
@@ -207,7 +207,7 @@ export function renderMessageHtml(m, { isLatestAssistant = true } = {}) {
     const incTimeHtml = inc.formattedTime
       ? `<span class="msg-channel-time" title="${esc(inc.rawIncomingTs)}">${esc(inc.formattedTime)}</span>`
       : '';
-    return `<div class="msg ${esc(plan.role)} formal-report from-agent-msg msg-side-right${inc.isRunning ? ' is-source-running' : ''}${focusClass}"${commonAttrs}><div class="msg-source-bar"><div class="msg-source-left"><span class="msg-channel-pill">Agent 通讯</span><button type="button" class="msg-source-origin"${jumpAttrs} title="点击跳转到 ${esc(inc.cleanWs)} 显式 Agent"><span class="msg-source-ws">${esc(inc.cleanWs)}</span><span class="msg-source-sep">/</span><span class="msg-source-agent">${esc(inc.meta.agentName)}</span></button>${inc.subject ? `<span class="msg-source-subject" title="${esc(inc.subject)}">${esc(inc.subject)}</span>` : ''}${incTimeHtml}</div><div class="msg-source-right">${liveBadgeHtml}${copyBtnHtml}</div></div>${progressRail}<div class="msg-source-body md-body">${renderMarkdown(inc.body)}</div></div>`;
+    return `<div class="msg ${esc(plan.role)} formal-report from-agent-msg msg-side-right${inc.isRunning ? ' is-source-running' : ''}${focusClass}"${commonAttrs}><div class="msg-source-bar"><div class="msg-source-left"><span class="msg-channel-pill">Agent 通讯</span><button type="button" class="msg-source-origin"${jumpAttrs} title="点击跳转到 ${esc(inc.cleanWs)} 交互 Agent"><span class="msg-source-ws">${esc(inc.cleanWs)}</span><span class="msg-source-sep">/</span><span class="msg-source-agent">${esc(inc.meta.agentName)}</span></button>${inc.subject ? `<span class="msg-source-subject" title="${esc(inc.subject)}">${esc(inc.subject)}</span>` : ''}${incTimeHtml}</div><div class="msg-source-right">${liveBadgeHtml}${copyBtnHtml}</div></div>${progressRail}<div class="msg-source-body md-body">${renderMarkdown(inc.body)}</div></div>`;
   }
 
   const actionsHtml = plan.canAct

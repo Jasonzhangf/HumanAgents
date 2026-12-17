@@ -529,7 +529,8 @@ impl OutputFacts {
             (|f| f.task.is_design_agent, CloseAsCoordinator),
             (|f| f.plain && f.task.authority.role == ConsoleAgentRole::Implicit
                 && !f.task.has_pending_timer, RequireExit { worker: true }),
-            (|f| f.plain && !f.task.has_agent_creator, RequireExit { worker: false }),
+            (|f| f.plain && (!f.task.has_agent_creator || f.display)
+                && !f.task.has_pending_timer, RequireExit { worker: false }),
             (|f| f.task.has_pending_timer && !f.display, WaitForTimer),
             (|f| f.plain && f.display, DisplayShared),
             (|f| f.self_closes, CloseAsCoordinator),

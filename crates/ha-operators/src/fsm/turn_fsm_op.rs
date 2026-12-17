@@ -361,7 +361,10 @@ impl TurnStepDecision {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum TurnErrorPlan {
     Ready(TurnErrorDecision),
-    Lookup { missing: TurnErrorDecision },
+    Lookup {
+        missing: TurnErrorDecision,
+        failover_delay_secs: u64,
+    },
 }
 
 impl TurnErrorPlan {
@@ -371,12 +374,21 @@ impl TurnErrorPlan {
 
     pub fn resolve(self, available: bool, cancelled: bool) -> TurnErrorDecision {
         use TurnErrorDecision::*;
-        let original = match self {
-            Self::Ready(d) | Self::Lookup { missing: d } => d,
+        let (original, failover_delay_secs) = match self {
+            Self::Ready(d) => (d, 0),
+            Self::Lookup {
+                missing,
+                failover_delay_secs,
+            } => (missing, failover_delay_secs),
         };
         let outcomes = [
             (cancelled, Abort),
-            (self.needs_backup() && available, Failover { delay_secs: 2 }),
+            (
+                self.needs_backup() && available,
+                Failover {
+                    delay_secs: failover_delay_secs,
+                },
+            ),
             (true, original),
         ];
         outcomes.into_iter().find(|r| r.0).expect("provider lookup outcome").1
@@ -601,9 +613,11 @@ impl TurnStepCounters {
         })
         .expect("ERROR_DECISION_RULES is mutually exclusive")
         .expect("ERROR_DECISION_RULES is total");
+        let failover_delay_secs = if kind == ErrorKind::Client4xx { 0 } else { 2 };
         if rule.can_lookup {
             TurnErrorPlan::Lookup {
                 missing: rule.missing,
+                failover_delay_secs,
             }
         } else {
             TurnErrorPlan::Ready(rule.missing)
@@ -977,6 +991,42 @@ mod tests {
         c.transition(TurnOp::CallModel).unwrap();
         c.transition(TurnOp::Finish).unwrap();
         assert_eq!(c.retry_budget.used(), 2);
+    }
+
+    #[test]
+    fn shared_interaction_with_agent_creator_requires_exit_contract_unless_timer_pending() {
+        let mut ctx = base_ctx();
+        ctx.has_text = true;
+        ctx.output_facts.shared = true;
+        ctx.output_facts.has_agent_creator = true;
+        ctx.output_facts.has_pending_timer = false;
+        let c = TurnStepCounters::default();
+        assert!(matches!(
+            evaluate_turn_model_output(&c, &ctx),
+            TurnStepDecision::NudgeExitContract {
+                next_authority_count: 1,
+                for_non_explicit: false,
+                ..
+            }
+        ));
+        ctx.output_facts.has_pending_timer = true;
+        assert_eq!(
+            evaluate_turn_model_output(&c, &ctx),
+            TurnStepDecision::CompletePlainText(OutputEffect::DisplayShared)
+        );
+    }
+
+    #[test]
+    fn client_4xx_failover_switches_immediately_with_zero_delay() {
+        let c = TurnStepCounters::default();
+        assert_eq!(
+            c.error_decision(ErrorKind::Client4xx, false, false, true),
+            TurnErrorDecision::Failover { delay_secs: 0 }
+        );
+        assert_eq!(
+            c.error_decision(ErrorKind::Upstream5xx, false, false, true),
+            TurnErrorDecision::Failover { delay_secs: 2 }
+        );
     }
 
 }

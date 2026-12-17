@@ -1559,8 +1559,12 @@ async fn gate_manager_startup_diagnostics_and_repair_authority() {
 
 #[tokio::test]
 async fn gate_explicit_forbids_write_tools_and_subagent_spawn() {
-    // 1. Explicit & CEO have full tools (guided by prompts rather than tool-allowlist bans),
-    //    while `task.create` schema keeps delegation boundaries clean.
+    // 1. Adaptive busy/idle write law:
+    //    - Global CEO strictly forbids workspace write tools;
+    //    - Implicit Execution Leader allows workspace write tools for L0 solo direct execution;
+    //    - Project Interaction Agent (`Explicit`) allows low-risk workspace writes ONLY when the
+    //      project has zero in-flight background tasks, denies high-risk surfaces even when idle,
+    //      and physically strips/denies workspace write tools when background tasks are in flight.
     for (role_name, tools) in [
         ("Explicit", ha_config::default_allowed_tools(ha_types::ConsoleAgentRole::Explicit)),
         ("Ceo", ha_config::default_allowed_tools(ha_types::ConsoleAgentRole::Ceo)),
@@ -1572,12 +1576,36 @@ async fn gate_explicit_forbids_write_tools_and_subagent_spawn() {
                 "{role_name} must retain inspection tool {required}"
             );
         }
-        for forbidden_write in ["write_file", "edit_file"] {
-            assert!(
-                !tools.contains(&forbidden_write),
-                "{role_name} must physically forbid workspace write tool {forbidden_write}"
-            );
-        }
+    }
+    let ceo_tools = ha_config::default_allowed_tools(ha_types::ConsoleAgentRole::Ceo);
+    for forbidden_write in ["write_file", "edit_file"] {
+        assert!(
+            !ceo_tools.contains(&forbidden_write),
+            "Ceo must physically forbid workspace write tool {forbidden_write}"
+        );
+    }
+    let implicit_tools = ha_config::default_allowed_tools(ha_types::ConsoleAgentRole::Implicit);
+    for allowed_write in ["write_file", "edit_file"] {
+        assert!(
+            implicit_tools.contains(&allowed_write),
+            "Implicit must allow workspace write tool {allowed_write} for L0 solo direct execution"
+        );
+    }
+    let explicit_busy_policy = ha_operators::fsm::resolve_turn_tool_policy(
+        &ha_operators::fsm::TurnToolPolicyInput {
+            role: ha_types::ConsoleAgentRole::Explicit,
+            subagent_role: None,
+            is_design_agent: false,
+            write_scope: &[],
+            is_active_ceo_node: true,
+            project_has_inflight_execution: true,
+        },
+    );
+    for stripped_write in ["write_file", "edit_file"] {
+        assert!(
+            !explicit_busy_policy.tools.iter().any(|t| t.name == stripped_write),
+            "Busy Interaction Agent must strip {stripped_write} from tool schema"
+        );
     }
     for role in [ha_types::ConsoleAgentRole::Explicit, ha_types::ConsoleAgentRole::Ceo, ha_types::ConsoleAgentRole::Implicit] {
         let defs = ha_operators::tool_ops::core_tool_definitions_for_role(role);
@@ -5873,6 +5901,7 @@ async fn p1_deterministic_user_fifo_write_failure_restart_concurrent_flush_and_l
                 is_design_agent: false,
                 write_scope: &[],
                 is_active_ceo_node: true,
+            project_has_inflight_execution: false,
             },
         );
         for op_name in ["ticket.resolve", "ticket.reject"] {
@@ -6733,4 +6762,292 @@ fn gate_no_private_table_rows_shim() {
         "Legacy conflict-swallowing shim {} must stay physically deleted",
         legacy_shim.display()
     );
+}
+
+#[tokio::test]
+async fn gate_bug_interaction_direct_adaptive_write_zero_io_tier_and_watchdog_wake() {
+    use serde_json::json;
+
+    // 1. Canonical `:interaction` / `:explicit` dual-read identity + "交互 Agent" display name
+    assert_eq!(ha_types::display_name_for_agent_key("proj-x:explicit"), "交互 Agent");
+    assert_eq!(ha_types::display_name_for_agent_key("proj-x:interaction"), "交互 Agent");
+    let parsed_inter = ha_types::parse_canonical_agent_key("proj-x:interaction").unwrap();
+    assert_eq!(parsed_inter.project_id, "proj-x");
+    assert_eq!(parsed_inter.role, ha_types::ConsoleAgentRole::Explicit);
+
+    let dir = std::env::temp_dir().join(format!("ha-inter-direct-{}", uuid::Uuid::new_v4().simple()));
+    let work_cwd = dir.join("repo");
+    std::fs::create_dir_all(work_cwd.join("src")).unwrap();
+    std::fs::create_dir_all(work_cwd.join("crates/ha-config/src")).unwrap();
+    std::fs::create_dir_all(&dir).unwrap();
+    let cfg = ha_config::resolve_kernel_config(Some(ha_config::ConfigOverrides {
+        data_root: Some(dir.clone()),
+        provider: Some("fake".into()),
+        ..Default::default()
+    }));
+    let rt = ha_runtime::KernelRuntime::new(cfg, true);
+    let ws = rt.create_workspace_with_machine("Demo", &work_cwd.display().to_string(), None, None);
+    let pid = ws.projects[0].id.clone();
+    assert!(
+        ws.projects[0].agents.iter().any(|a| a.name == "交互 Agent"),
+        "New workspace project must name role '交互 Agent'"
+    );
+    let inter_key = format!("{pid}:explicit");
+    let imp_key = format!("{pid}:implicit");
+
+    // 2. Idle project: Interaction Agent gets `write_file` / `edit_file` for low-risk L0 direct work,
+    //    while high-risk surface writes remain physically blocked.
+    let inter_task = rt
+        .create_task(
+            TaskCreateInput {
+                title: "修复按钮文案".into(),
+                directive: "把 src/hello.txt 改成 ok".into(),
+                project_id: Some(pid.clone()),
+                creator_id: Some("user".into()),
+                initial_owner: Some(inter_key.clone()),
+                agent_key: Some(inter_key.clone()),
+                workspace_cwd: Some(work_cwd.display().to_string()),
+                ..Default::default()
+            },
+            false,
+            CreateTrustLevel::Internal,
+        )
+        .unwrap();
+    let idle_proj = rt.debug_context_projection(&inter_key, Some(&inter_task));
+    let idle_tool_names: Vec<&str> = idle_proj.tools.iter().map(|t| t.name.as_str()).collect();
+    assert!(
+        idle_tool_names.contains(&"write_file") && idle_tool_names.contains(&"edit_file"),
+        "Idle project Interaction Agent must expose write_file/edit_file: {idle_tool_names:?}"
+    );
+
+    // Low-risk direct write succeeds on idle Interaction Agent
+    let ok_write = rt
+        .handle_kernel_tool(
+            &inter_task.snapshot.task_id,
+            &inter_task.snapshot,
+            &inter_key,
+            &ha_types::ToolCall {
+                call_id: "c-idle-write".into(),
+                name: "write_file".into(),
+                arguments: serde_json::from_value(json!({
+                    "path": "src/hello.txt",
+                    "content": "ok\n"
+                }))
+                .unwrap(),
+            },
+            &[],
+        )
+        .await;
+    // Note: write_file is an operator tool (not kernel tool), so verify via TurnToolPolicy authorization directly!
+    assert!(ok_write.is_none(), "write_file is an operator tool");
+    let idle_policy = ha_operators::fsm::resolve_turn_tool_policy(
+        &ha_operators::fsm::TurnToolPolicyInput {
+            role: ha_types::ConsoleAgentRole::Explicit,
+            subagent_role: None,
+            is_design_agent: false,
+            write_scope: &[],
+            is_active_ceo_node: false,
+            project_has_inflight_execution: false,
+        },
+    );
+    let low_risk_auth = ha_operators::fsm::authorize_turn_tool_calls(
+        &[ha_types::ToolCall {
+            call_id: "c-low".into(),
+            name: "write_file".into(),
+            arguments: serde_json::from_value(json!({"path": "src/hello.txt", "content": "ok"})).unwrap(),
+        }],
+        &idle_policy,
+        &[],
+    );
+    assert_eq!(low_risk_auth.len(), 1);
+    assert!(
+        matches!(low_risk_auth[0].1, ha_operators::fsm::TurnToolAuthDecision::Allowed(_)),
+        "Idle low-risk write must be allowed"
+    );
+
+    let high_risk_auth = ha_operators::fsm::authorize_turn_tool_calls(
+        &[ha_types::ToolCall {
+            call_id: "c-high".into(),
+            name: "write_file".into(),
+            arguments: serde_json::from_value(json!({"path": "crates/ha-config/src/op_contract_table.rs", "content": "x"})).unwrap(),
+        }],
+        &idle_policy,
+        &[],
+    );
+    assert!(
+        matches!(high_risk_auth[0].1, ha_operators::fsm::TurnToolAuthDecision::Denied(_)),
+        "Idle high-risk write must be blocked"
+    );
+
+    // 3. Busy project (with an active/live `:implicit` background task): Interaction Agent dynamically
+    //    loses `write_file` / `edit_file` so it stays a non-blocking concurrent router!
+    let bg_imp_task = rt
+        .create_task(
+            TaskCreateInput {
+                title: "后台编排任务".into(),
+                directive: "修改简单配置并单轮验证".into(),
+                project_id: Some(pid.clone()),
+                parent_task_id: Some(inter_task.snapshot.task_id.clone()),
+                creator_id: Some(inter_key.clone()),
+                initial_owner: Some(imp_key.clone()),
+                agent_key: Some(imp_key.clone()),
+                workspace_cwd: Some(work_cwd.display().to_string()),
+                ..Default::default()
+            },
+            false,
+            CreateTrustLevel::Internal,
+        )
+        .unwrap();
+    let busy_proj = rt.debug_context_projection(&inter_key, Some(&inter_task));
+    let busy_tool_names: Vec<&str> = busy_proj.tools.iter().map(|t| t.name.as_str()).collect();
+    assert!(
+        !busy_tool_names.contains(&"write_file") && !busy_tool_names.contains(&"edit_file"),
+        "Busy project Interaction Agent must strip write_file/edit_file: {busy_tool_names:?}"
+    );
+    let imp_proj = rt.debug_context_projection(&imp_key, Some(&bg_imp_task));
+    let imp_tool_names: Vec<&str> = imp_proj.tools.iter().map(|t| t.name.as_str()).collect();
+    assert!(
+        imp_tool_names.contains(&"write_file") && imp_tool_names.contains(&"edit_file"),
+        "Implicit Agent must retain write_file/edit_file for L0 solo direct execution: {imp_tool_names:?}"
+    );
+
+    // 4. Zero-IO Snapshot Fold: `tool.call` + `tool.result` fold `changed_files` & `latest_verification`
+    //    directly into `TaskSnapshot`, admitting `L0MechanicalExempt` without `store.replay`!
+    let bg_jpath = rt.store.journal_path(&bg_imp_task.snapshot.task_id);
+    rt.store
+        .append(
+            &bg_jpath,
+            "tool.call",
+            std::collections::BTreeMap::from([
+                ("callId".into(), json!("tc-write-1")),
+                ("name".into(), json!("write_file")),
+                ("arguments".into(), json!({"path": "src/hello.txt", "content": "fixed"})),
+            ]),
+        )
+        .unwrap();
+    rt.store
+        .append(
+            &bg_jpath,
+            "tool.result",
+            std::collections::BTreeMap::from([
+                ("callId".into(), json!("tc-write-1")),
+                ("name".into(), json!("write_file")),
+                ("ok".into(), json!(true)),
+                ("output".into(), json!("wrote src/hello.txt")),
+                ("semantic".into(), json!({"file_changes": [{"path": "src/hello.txt"}]})),
+            ]),
+        )
+        .unwrap();
+    rt.store
+        .append(
+            &bg_jpath,
+            "tool.call",
+            std::collections::BTreeMap::from([
+                ("callId".into(), json!("tc-verify-1")),
+                ("name".into(), json!("exec_command")),
+                ("arguments".into(), json!({"cmd": "cargo test -p demo"})),
+            ]),
+        )
+        .unwrap();
+    rt.store
+        .append(
+            &bg_jpath,
+            "tool.result",
+            std::collections::BTreeMap::from([
+                ("callId".into(), json!("tc-verify-1")),
+                ("name".into(), json!("exec_command")),
+                ("ok".into(), json!(true)),
+                ("output".into(), json!("test result: ok.")),
+            ]),
+        )
+        .unwrap();
+    let folded_snap = rt.store.rebuild_task_snapshot(&bg_imp_task.snapshot.task_id).unwrap();
+    assert_eq!(folded_snap.changed_files, vec!["src/hello.txt".to_string()]);
+    assert_eq!(
+        folded_snap.latest_verification,
+        Some((true, "通过: cargo test -p demo".to_string()))
+    );
+
+    // 5. Swarm Root Leader Deadlock Fix: sleeping `Waiting` root Leader with all children terminal
+    //    MUST be woken into `Queued`/`Running` (never permanently deadlocked by empty `@mentions` board post!).
+    let swarm_leader = rt
+        .create_task(
+            TaskCreateInput {
+                title: "Swarm Leader".into(),
+                directive: "Coordinate workers".into(),
+                project_id: Some(pid.clone()),
+                creator_id: Some(inter_key.clone()),
+                initial_owner: Some(imp_key.clone()),
+                agent_key: Some(imp_key.clone()),
+                ..Default::default()
+            },
+            false,
+            CreateTrustLevel::Internal,
+        )
+        .unwrap();
+    let swarm_worker = rt
+        .create_task(
+            TaskCreateInput {
+                title: "Swarm Worker".into(),
+                directive: "Leaf slice".into(),
+                project_id: Some(pid.clone()),
+                parent_task_id: Some(swarm_leader.snapshot.task_id.clone()),
+                creator_id: Some(imp_key.clone()),
+                initial_owner: Some(imp_key.clone()),
+                agent_key: Some(imp_key.clone()),
+                subagent_role: Some(ha_types::SubagentRole::Worker),
+                ..Default::default()
+            },
+            false,
+            CreateTrustLevel::Internal,
+        )
+        .unwrap();
+    // Transition worker to ReadyForReview (non-live open child awaiting Leader acceptance)
+    // and place Leader in `TaskStatus::Waiting` (delegated standby waiting on board)
+    let worker_jpath = rt.store.journal_path(&swarm_worker.snapshot.task_id);
+    rt.store
+        .append(
+            &worker_jpath,
+            "task.failed",
+            std::collections::BTreeMap::from([("reason".into(), json!("worker finished awaiting leader"))]),
+        )
+        .unwrap();
+    let leader_jpath = rt.store.journal_path(&swarm_leader.snapshot.task_id);
+    rt.store
+        .append(
+            &leader_jpath,
+            "task.handoff",
+            std::collections::BTreeMap::from([
+                ("toOwner".into(), json!(imp_key)),
+                ("stage".into(), json!("waiting_user")),
+            ]),
+        )
+        .unwrap();
+    // Reload runtime from disk without auto-draining so we can observe the deterministic queue transition
+    drop(rt);
+    let cfg2 = ha_config::resolve_kernel_config(Some(ha_config::ConfigOverrides {
+        data_root: Some(dir.clone()),
+        provider: Some("fake".into()),
+        ..Default::default()
+    }));
+    let rt2 = ha_runtime::KernelRuntime::new(cfg2, false);
+    assert_eq!(
+        rt2.get_task(&swarm_leader.snapshot.task_id).unwrap().snapshot.status,
+        ha_types::TaskStatus::Waiting
+    );
+    let woken_leaders = rt2.check_and_unstick_swarm_board_deadlocks_with_threshold(0);
+    assert!(
+        woken_leaders.contains(&swarm_leader.snapshot.task_id),
+        "Watchdog must detect and wake deadlocked Swarm root Leader: {woken_leaders:?}"
+    );
+    let leader_journal = rt2.store.replay(&rt2.store.journal_path(&swarm_leader.snapshot.task_id));
+    assert!(
+        leader_journal.iter().any(|e| {
+            e.kind == "task.input"
+                && e.data.get("source").and_then(|v| v.as_str()) == Some("framework_watchdog")
+        }),
+        "Watchdog root wake must durably append framework_watchdog task.input instead of skipping on empty-@mentions board post"
+    );
+
+    let _ = std::fs::remove_dir_all(&dir);
 }

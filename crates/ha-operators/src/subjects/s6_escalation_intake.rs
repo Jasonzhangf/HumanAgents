@@ -831,59 +831,49 @@ fn adjudicate_chat_intake_dispatch(
         is_replay_cutoff: Option<bool>,
         is_fake_provider: Option<bool>,
         can_route_cross_project: Option<bool>,
-        has_preemptable_or_busy_turn: Option<bool>,
-        has_steerable_live_task: Option<bool>,
+        has_ambiguous_own_slot_tasks: Option<bool>,
         mode: UnsteeredIntakeMode,
     }
 
     // @table:decisions object=ChatIntake kind=unsteered_fastpath_routing module=s6_escalation_intake
+    // Project Interaction Agent (`!can_route_cross_project`) is itself the concurrent human-facing
+    // router: whenever `<= 1` live steerable task sits on its own control-plane slot, skip the
+    // auxiliary Intake LLM round-trip in 0ms (`DirectLocalDispatch`), even if a background wakeup
+    // is preempted or parallel `:implicit` / Worker tasks are running in the background.
     const CHAT_INTAKE_UNSTEERED_ROUTE_TABLE: &[UnsteeredIntakeRouteRule] = &[
         UnsteeredIntakeRouteRule {
             is_replay_cutoff: Some(true),
             is_fake_provider: None,
             can_route_cross_project: None,
-            has_preemptable_or_busy_turn: None,
-            has_steerable_live_task: None,
+            has_ambiguous_own_slot_tasks: None,
             mode: UnsteeredIntakeMode::ClassifyViaAuxiliaryModel,
         },
         UnsteeredIntakeRouteRule {
             is_replay_cutoff: Some(false),
             is_fake_provider: Some(true),
             can_route_cross_project: None,
-            has_preemptable_or_busy_turn: None,
-            has_steerable_live_task: None,
+            has_ambiguous_own_slot_tasks: None,
             mode: UnsteeredIntakeMode::ClassifyViaAuxiliaryModel,
         },
         UnsteeredIntakeRouteRule {
             is_replay_cutoff: Some(false),
             is_fake_provider: Some(false),
             can_route_cross_project: Some(true),
-            has_preemptable_or_busy_turn: None,
-            has_steerable_live_task: None,
+            has_ambiguous_own_slot_tasks: None,
             mode: UnsteeredIntakeMode::ClassifyViaAuxiliaryModel,
         },
         UnsteeredIntakeRouteRule {
             is_replay_cutoff: Some(false),
             is_fake_provider: Some(false),
             can_route_cross_project: Some(false),
-            has_preemptable_or_busy_turn: Some(true),
-            has_steerable_live_task: None,
+            has_ambiguous_own_slot_tasks: Some(true),
             mode: UnsteeredIntakeMode::ClassifyViaAuxiliaryModel,
         },
         UnsteeredIntakeRouteRule {
             is_replay_cutoff: Some(false),
             is_fake_provider: Some(false),
             can_route_cross_project: Some(false),
-            has_preemptable_or_busy_turn: Some(false),
-            has_steerable_live_task: Some(true),
-            mode: UnsteeredIntakeMode::ClassifyViaAuxiliaryModel,
-        },
-        UnsteeredIntakeRouteRule {
-            is_replay_cutoff: Some(false),
-            is_fake_provider: Some(false),
-            can_route_cross_project: Some(false),
-            has_preemptable_or_busy_turn: Some(false),
-            has_steerable_live_task: Some(false),
+            has_ambiguous_own_slot_tasks: Some(false),
             mode: UnsteeredIntakeMode::DirectLocalDispatch,
         },
     ];
@@ -895,20 +885,22 @@ fn adjudicate_chat_intake_dispatch(
                 ha_types::ConsoleAgentRole::from_agent_key(validated.agent.canonical.as_str()),
             )
             .can_route_cross_project;
-            let has_preemptable_or_busy_turn =
-                preemption != ChatPreemptionDisposition::Idle;
-            let has_steerable_live_task = ctx
+            let own_slot_steerable_count = ctx
                 .agent_live_tasks
                 .iter()
-                .any(|t| t.status.is_live() && can_steer(&validated.agent, t));
+                .filter(|t| {
+                    effective_runtime_slot(t) == validated.agent.canonical.as_str()
+                        && t.status.is_live()
+                        && can_steer(&validated.agent, t)
+                })
+                .count();
+            let has_ambiguous_own_slot_tasks = own_slot_steerable_count > 1;
             let matched = appsdk_table_engine::find_rule(CHAT_INTAKE_UNSTEERED_ROUTE_TABLE, |r| {
                 r.is_replay_cutoff.is_none_or(|v| v == validated.is_replay_cutoff)
                     && r.is_fake_provider.is_none_or(|v| v == ctx.is_fake_provider)
                     && r.can_route_cross_project.is_none_or(|v| v == can_route_cross_project)
-                    && r.has_preemptable_or_busy_turn
-                        .is_none_or(|v| v == has_preemptable_or_busy_turn)
-                    && r.has_steerable_live_task
-                        .is_none_or(|v| v == has_steerable_live_task)
+                    && r.has_ambiguous_own_slot_tasks
+                        .is_none_or(|v| v == has_ambiguous_own_slot_tasks)
             })
             .map_err(|code| code.to_string())?
             .ok_or_else(|| "CHAT_INTAKE_UNSTEERED_ROUTE_TABLE_NO_MATCH".to_string())?;
@@ -2023,20 +2015,27 @@ mod tests {
         let preempted = s6_chat_intake_route()
             .run(
                 &ChatIntakeContext {
-                    active_tasks: vec![active_bg, active_imp],
+                    active_tasks: vec![active_bg, active_imp.clone()],
+                    agent_live_tasks: vec![active_imp],
                     mode: Some("queue".into()),
                     ..Default::default()
                 },
-                base_req("立即处理"),
+                ChatIntakeRouteRequest {
+                    raw_agent_key: Some("proj-a:interaction"),
+                    ..base_req("立即处理")
+                },
             )
             .unwrap();
+        assert_eq!(preempted.agent.canonical, "proj-a:explicit");
         assert_eq!(
             preempted.preemption,
             ChatPreemptionDisposition::PreemptActiveBackground
         );
         assert_eq!(
             preempted.dispatch,
-            ChatIntakeDispatchKind::ClassifyNewOrSteer
+            ChatIntakeDispatchKind::DirectLocalDispatch {
+                title: "立即处理".into()
+            }
         );
 
         let queued = s6_chat_intake_route()

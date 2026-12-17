@@ -681,6 +681,49 @@ pub struct TaskSnapshot {
     pub last_board_seq: Option<u64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub wake_on_board: Option<String>,
+    /// Deduplicated normalized paths modified across this task's tool executions and checkpoints,
+    /// retained even after cold-task checkpoint slimming so `projection.rs` / `review_gate.rs`
+    /// evaluate `ReviewTier` in O(1) memory with zero disk I/O.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub changed_files: Vec<String>,
+    /// Latest mechanical verification result `(ok, summary)` executed *after* the most recent
+    /// file modification in this task's journal, folded incrementally by `ha-store`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub latest_verification: Option<(bool, String)>,
+}
+
+/// Canonical path normalizer shared by `ha-store` incremental snapshot folding and `ha-operators` review tiering.
+pub fn normalize_review_path(path: &str) -> String {
+    let replaced = path.trim().replace('\\', "/");
+    replaced.trim_start_matches("./").to_string()
+}
+
+/// Shared predicate identifying compile/test/verify commands across `ha-store` and `ha-operators`.
+pub fn command_looks_like_verification(cmd: &str) -> bool {
+    let lower = cmd.to_ascii_lowercase();
+    [
+        "cargo check",
+        "cargo test",
+        "cargo clippy",
+        "cargo build",
+        "appsdk verify",
+        "pytest",
+        "vitest",
+        "jest",
+        "npm test",
+        "pnpm test",
+        "bun test",
+        "node --test",
+        "swift test",
+        "go test",
+        "tsc",
+        "eslint",
+        "ruff",
+        "mypy",
+        "unittest",
+    ]
+    .iter()
+    .any(|kw| lower.contains(kw))
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]

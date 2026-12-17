@@ -35,8 +35,13 @@ impl RoleSurfaceMask {
     pub const MGR_PATROL: Self = Self(Self::MGR.0 | Self::PATROL.0);
     pub const ORCH: Self = Self(Self::MGR_PATROL.0 | Self::IMPLICIT.0);
     pub const EXEC_WRITERS: Self = Self(Self::ORCH.0 | Self::SUB_WORKER.0);
-    pub const WORKSPACE_WRITERS: Self =
-        Self(Self::PATROL.0 | Self::SUB_WORKER.0 | Self::DESIGN_AUTHOR.0);
+    pub const WORKSPACE_WRITERS: Self = Self(
+        Self::EXPLICIT.0
+            | Self::PATROL.0
+            | Self::IMPLICIT.0
+            | Self::SUB_WORKER.0
+            | Self::DESIGN_AUTHOR.0,
+    );
     pub const EDGE_EXEC: Self =
         Self(Self::EXPLICIT.0 | Self::PATROL.0 | Self::IMPLICIT.0 | Self::SUB_WORKER.0);
     pub const CONSOLE_ALL: Self = Self(

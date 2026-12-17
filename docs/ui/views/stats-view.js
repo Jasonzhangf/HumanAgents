@@ -555,7 +555,7 @@ export async function renderUsageStatsView(containerEl) {
         <select id="stats-filter-agent" class="ws-modal-input" style="width:auto;padding:4px 8px;font-size:12px;">
           <option value="">全部 Agent</option>
           <option value="ceo" ${uiState.agentCategory === 'ceo' ? 'selected' : ''}>总控 CEO</option>
-          <option value="explicit" ${uiState.agentCategory === 'explicit' ? 'selected' : ''}>显式 Agent</option>
+          <option value="explicit" ${uiState.agentCategory === 'explicit' ? 'selected' : ''}>交互 Agent</option>
           <option value="implicit" ${uiState.agentCategory === 'implicit' ? 'selected' : ''}>隐式编排 Agent</option>
           <option value="subagent" ${uiState.agentCategory === 'subagent' ? 'selected' : ''}>子 Agent</option>
           <option value="memory" ${uiState.agentCategory === 'memory' ? 'selected' : ''}>记忆 Agent</option>

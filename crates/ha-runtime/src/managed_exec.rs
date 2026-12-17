@@ -1557,6 +1557,7 @@ mod tests {
             is_design_agent: false,
             write_scope: &[],
             is_active_ceo_node: true,
+            project_has_inflight_execution: false,
         })
     }
 

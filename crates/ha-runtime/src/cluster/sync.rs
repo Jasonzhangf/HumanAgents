@@ -478,7 +478,10 @@ impl KernelRuntime {
                     local_ticket_settled = true;
                 }
 
+                let mut blocked_wake_target: Option<(String, String)> = None;
                 if let Some(inbox) = blocked_inbox {
+                    blocked_wake_target =
+                        Some((inbox.target_agent_key.clone(), inbox.project_id.clone()));
                     self.enqueue_inbox_item(crate::inbox::InboxEnqueueInput {
                         target_agent_key: inbox.target_agent_key,
                         project_id: Some(inbox.project_id),
@@ -497,6 +500,19 @@ impl KernelRuntime {
                     .map_err(KernelError::Invalid)?;
                 self.try_persist_cluster_state()?;
 
+                let mut woke_any_holder = false;
+                if let Some((ref target_ak, ref proj_id)) = blocked_wake_target {
+                    if target_ak != ha_types::DEFAULT_CEO_AGENT_KEY
+                        && self.wake_idle_ticket_holder(
+                            target_ak,
+                            Some(proj_id.as_str()),
+                            "cross_machine_ticket_blocked",
+                            &report_msg,
+                        )
+                    {
+                        woke_any_holder = true;
+                    }
+                }
                 if wake_idle_ceo_on_blocked
                     && self.wake_idle_ticket_holder(
                         ha_types::DEFAULT_CEO_AGENT_KEY,
@@ -505,6 +521,9 @@ impl KernelRuntime {
                         &report_msg,
                     )
                 {
+                    woke_any_holder = true;
+                }
+                if woke_any_holder {
                     self.drain_queue();
                 }
                 if notify_ceo_chat_and_comm {

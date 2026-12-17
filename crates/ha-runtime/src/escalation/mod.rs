@@ -206,7 +206,7 @@ impl KernelRuntime {
                 ha_types::ConsoleAgentRole::Ceo => {
                     format!("CEO（{}）", ha_types::DEFAULT_GLOBAL_PROJECT_NAME)
                 }
-                ha_types::ConsoleAgentRole::Explicit => format!("{pname} · 显式 Agent"),
+                ha_types::ConsoleAgentRole::Explicit => format!("{pname} · 交互 Agent"),
                 ha_types::ConsoleAgentRole::Implicit => format!("{pname} · 隐式 Agent"),
                 ha_types::ConsoleAgentRole::Memory => format!("{pname} · 记忆 Agent"),
                 ha_types::ConsoleAgentRole::Patrol => format!("{pname} · 巡检 Agent"),

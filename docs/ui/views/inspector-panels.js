@@ -851,7 +851,7 @@ async function renderBugsPanel({ proj, taskId, isPanelCurrent, targetTitleEl, ta
                   <strong style="color:#fcd34d;">🔍 深度审计报告</strong>
                   <span style="display:inline-flex;align-items:center;gap:6px;flex-wrap:wrap;">
                     <button type="button" class="subtle-btn" data-jump-implicit-runtime="${esc(latestAudit.taskId)}" data-agent-key="${esc(latestAudit.agentKey || '')}" data-proj-id="${esc(b.projectId || '')}">查看完整报告 →</button>
-                    <button type="button" class="subtle-btn danger-btn" data-bug-audit-rework="${esc(latestAudit.taskId)}" data-bug-id="${esc(b.bugId)}" title="审计未通过时：重开该 Bug 并将深度审计报告直接发给项目显式 Agent 整改；审计通过则无需打回">打回显式 Agent 整改</button>
+                    <button type="button" class="subtle-btn danger-btn" data-bug-audit-rework="${esc(latestAudit.taskId)}" data-bug-id="${esc(b.bugId)}" title="审计未通过时：重开该 Bug 并将深度审计报告直接发给项目交互 Agent 整改；审计通过则无需打回">打回交互 Agent 整改</button>
                   </span>
                 </div>
                 ${auditSummary ? `<div class="card-clamp-2" style="color:var(--text);" title="点击展开或收起全文">${esc(auditSummary)}</div>` : '<div class="muted">审计已完成，点击「查看完整报告」查看详情；如审计通过保持关闭即可。</div>'}
@@ -870,7 +870,7 @@ async function renderBugsPanel({ proj, taskId, isPanelCurrent, targetTitleEl, ta
             </div>
             <div class="bug-card-actions" style="display:inline-flex;align-items:center;gap:6px;flex-wrap:wrap;">
               ${renderOpButtons(b, [
-                { op: 'dispatch_ticket', label: isInProgress ? '再次派发' : '派发处理', cls: isInProgress ? 'subtle-btn' : 'send-btn', attrs: `data-bug-dispatch="${esc(b.bugId)}"`, title: '派发给本项目显式 Agent，并分配独立隐式 Agent 执行修复' },
+                { op: 'dispatch_ticket', label: isInProgress ? '再次派发' : '派发处理', cls: isInProgress ? 'subtle-btn' : 'send-btn', attrs: `data-bug-dispatch="${esc(b.bugId)}"`, title: '派发给本项目交互 Agent，并分配独立隐式 Agent 执行修复' },
                 { op: 'close', label: '关闭', cls: 'subtle-btn', attrs: `data-bug-close="${esc(b.bugId)}"` },
                 { op: 'audit', label: auditRunning ? '深度审计中...' : (auditDone ? '重新深度审计' : '深度审计'), cls: 'subtle-btn', attrs: `data-bug-audit="${esc(b.bugId)}"`, disabled: auditRunning, title: '使用深度审计模型（Auditor）核查该已解决 Bug 的真实修复效果' },
                 { op: 'reopen', label: '重新打开', cls: 'subtle-btn', attrs: `data-bug-reopen="${esc(b.bugId)}"` },
@@ -986,14 +986,14 @@ async function renderBugsPanel({ proj, taskId, isPanelCurrent, targetTitleEl, ta
       const bid = btn.getAttribute('data-bug-id');
       if (!auditTaskId) return;
       btn.disabled = true;
-      btn.textContent = '打回显式 Agent 中...';
+      btn.textContent = '打回交互 Agent 中...';
       try {
-        if (bid) await apiClient.reopenBug(bid, `深度审计未通过（${auditTaskId}），已打回项目显式 Agent 整改`).catch(() => {});
+        if (bid) await apiClient.reopenBug(bid, `深度审计未通过（${auditTaskId}），已打回项目交互 Agent 整改`).catch(() => {});
         await apiClient.reworkFromAudit(auditTaskId, `来自 Bug ${bid || ''} 深度审计打回整改`);
         await openPanel('bugs', taskId, els);
       } catch {
         btn.disabled = false;
-        btn.textContent = '打回显式 Agent 整改';
+        btn.textContent = '打回交互 Agent 整改';
       }
     }],
     ['button[data-bug-reopen]', async (btn) => { const bid = btn.getAttribute('data-bug-reopen'); if (bid) { btn.disabled = true; await apiClient.reopenBug(bid, '人工从 Bug 账本重新打开'); await openPanel('bugs', taskId, els); } }],
@@ -1089,7 +1089,7 @@ async function renderPatrolPanel({ agent, proj, sessionHeader, taskId, isPanelCu
   const fmtSchedule = formatPatrolScheduleLabel;
   const fmtTime = (iso) => { if (!iso) return '—'; try { return new Date(iso).toLocaleString(); } catch { return iso; } };
   const jobsHtml = jobs.length === 0
-    ? '<div class="sub-card"><span class="muted">当前项目暂无定时巡检任务。点击上方「通过显式 Agent 对话创建」可由显式 Agent 按标准 4 段模板协助梳理目标、周期、软升级规则与自更新清单；或直接配置。</span></div>'
+    ? '<div class="sub-card"><span class="muted">当前项目暂无定时巡检任务。点击上方「通过交互 Agent 对话创建」可由交互 Agent 按标准 4 段模板协助梳理目标、周期、软升级规则与自更新清单；或直接配置。</span></div>'
     : jobs.map((j) => {
         const isLive = Boolean(j.isLiveRunning);
         const stateText = j.runtimeLabel || (j.enabled ? '空闲待下次' : '已暂停');
@@ -1138,7 +1138,7 @@ async function renderPatrolPanel({ agent, proj, sessionHeader, taskId, isPanelCu
   if (deferIfEditing(targetContentEl, () => { void openPanel('patrol', taskId, els); })) return;
   targetContentEl.innerHTML = [
     patrolHeader,
-    '<div style="display:flex;gap:8px;flex-wrap:wrap;margin-bottom:8px;"><button type="button" class="send-btn" id="patrol-chat-create-btn">通过显式 Agent 对话创建</button><button type="button" class="subtle-btn" id="patrol-form-toggle-btn">+ 直接配置巡检</button></div>',
+    '<div style="display:flex;gap:8px;flex-wrap:wrap;margin-bottom:8px;"><button type="button" class="send-btn" id="patrol-chat-create-btn">通过交互 Agent 对话创建</button><button type="button" class="subtle-btn" id="patrol-form-toggle-btn">+ 直接配置巡检</button></div>',
     `<form id="patrol-create-form" class="sub-card hidden" style="display:flex;flex-direction:column;gap:8px;margin-bottom:10px;">
       <strong>新建定时巡检任务</strong>
       <input type="text" id="patrol-title" class="ws-modal-input" placeholder="巡检名称（如：每日接口健康与报错巡检）" required />
@@ -1171,7 +1171,7 @@ async function renderPatrolPanel({ agent, proj, sessionHeader, taskId, isPanelCu
   document.getElementById('patrol-chat-create-btn')?.addEventListener('click', () => {
     closePanel(els);
     if (els.chatInput) {
-      els.chatInput.value = '请帮我创建一个定时巡检任务（先帮我梳理语义目标、确认周期与时区，默认发现问题投递给当前项目显式 Agent）：';
+      els.chatInput.value = '请帮我创建一个定时巡检任务（先帮我梳理语义目标、确认周期与时区，默认发现问题投递给当前项目交互 Agent）：';
       els.chatInput.focus();
     }
   });

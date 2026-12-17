@@ -138,7 +138,7 @@ export const UI_DISPATCH_SOURCE_RULE_TABLE = {
   parentTaskLabel: '上级任务派发',
   implicitExternalPrefix: '派发输入',
   explicitExternalPrefix: '外部派发',
-  implicitDefaultLabel: '派发输入 · 显式 Agent',
+  implicitDefaultLabel: '派发输入 · 交互 Agent',
   explicitDefaultLabel: '人类 · 任务派发',
   defaultUserChannelLabel: '人类 · 控制台',
 };

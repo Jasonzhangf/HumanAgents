@@ -167,7 +167,7 @@ function renderView() {
       const roText = document.getElementById('non-explicit-readonly-text');
       const jumpBtn = document.getElementById('jump-back-explicit-btn');
       const explicitAgent = (proj?.agents || []).find((a) => a.role === 'ceo' || a.role === 'explicit');
-      if (roText) roText.textContent = `只读观测视图 · 所有对话入口统一由 ${explicitAgent?.name || '显式 Agent'} 承接`;
+      if (roText) roText.textContent = `只读观测视图 · 所有对话入口统一由 ${explicitAgent?.name || '交互 Agent'} 承接`;
       if (jumpBtn && explicitAgent) {
         jumpBtn.onclick = () => {
           abortInFlightNavigationReads();

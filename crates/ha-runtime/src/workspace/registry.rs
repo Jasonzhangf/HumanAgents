@@ -419,7 +419,7 @@ pub(crate) fn make_project(id: &str, name: &str, cwd: &str, is_global: bool) -> 
             AgentNode {
                 key: ha_types::agent_key_for_project(id, ha_types::ConsoleAgentRole::Explicit),
                 role: "explicit".into(),
-                name: "显式 Agent".into(),
+                name: "交互 Agent".into(),
                 live: true,
                 runtime_status: Some(AgentRuntimeStatus::Idle),
                 live_task_count: 0,
@@ -542,6 +542,13 @@ pub(crate) fn load_or_init_workspaces(cfg: &KernelRuntimeConfig) -> WorkspaceReg
                 }
                 for ws in &mut reg.workspaces {
                     for p in &mut ws.projects {
+                        let exp_key = ha_types::agent_key_for_project(&p.id, ha_types::ConsoleAgentRole::Explicit);
+                        if let Some(existing_exp) = p.agents.iter_mut().find(|a| a.key == exp_key || a.role == "explicit") {
+                            if existing_exp.name == "显式 Agent" {
+                                existing_exp.name = "交互 Agent".into();
+                                migrated = true;
+                            }
+                        }
                         let aud_key = ha_types::agent_key_for_project(&p.id, ha_types::ConsoleAgentRole::Auditor);
                         if let Some(existing) = p.agents.iter_mut().find(|a| a.key == aud_key || a.role == "auditor") {
                             if existing.name == "Auditor" {

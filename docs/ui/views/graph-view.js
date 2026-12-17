@@ -174,7 +174,7 @@ function renderDeadAuditStatusHtml(audit) {
       <div class="pc-dead-audit-steps">
         <span class="pc-dead-audit-step ${esc(audit.step1Cls || '')}">① 深度审计 Auditor 只读核查</span>
         <span aria-hidden="true">→</span>
-        <span class="pc-dead-audit-step ${esc(audit.step2Cls || '')}">② 显式 Agent 执行清理</span>
+        <span class="pc-dead-audit-step ${esc(audit.step2Cls || '')}">② 交互 Agent 执行清理</span>
       </div>
       ${audit.auditSummary ? `<div class="pc-dead-audit-summary">${esc(audit.auditSummary)}</div>` : ''}
     </div>`;
@@ -248,7 +248,7 @@ export function renderGraphViewHtml(graphData, opts = {}) {
             <div class="pc-dead-alert-title">${deadProducerNodes.length > 0
               ? `⚠ 项目存在 ${deadProducerNodes.length} 个死上游阻塞节点（上游已终止但下游仍在等待）`
               : '✓ 死上游阻塞节点深度审计与清理状态'}</div>
-            <div class="pc-dead-alert-sub">点击派发独立「深度审计 Auditor」逐项核查是否过时或已被接替，完成后自动交显式 Agent 执行清理。</div>
+            <div class="pc-dead-alert-sub">点击派发独立「深度审计 Auditor」逐项核查是否过时或已被接替，完成后自动交交互 Agent 执行清理。</div>
           </div>
           <div class="pc-dead-alert-cta-group">
             ${deadAudit?.isLive && deadAudit.auditAgentKey

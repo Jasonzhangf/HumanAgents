@@ -707,7 +707,7 @@ pub fn settle_ticket_via_chip(
         };
         let cb_directive = if callback_target != updated.from_agent_key {
             format!(
-                "{cb_msg}\n\n[孤儿回执兜底] 原发起方（{}）已不可达，框架已回流给显式 Agent（{}）。请核对结果，若仍需隐式 Agent 继续处理请重新派发，否则向用户汇报并调用 task.close 收口。",
+                "{cb_msg}\n\n[孤儿回执兜底] 原发起方（{}）已不可达，框架已回流给交互 Agent（{}）。请核对结果，若仍需隐式 Agent 继续处理请重新派发，否则向用户汇报并调用 task.close 收口。",
                 updated.from_agent_key, callback_target
             )
         } else {

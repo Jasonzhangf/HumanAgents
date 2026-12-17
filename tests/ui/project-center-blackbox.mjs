@@ -923,19 +923,19 @@ assert.equal(runningTaskDrawerHtml.includes('data-drawer-model-form="1"'), false
     deadUpstreamAudit: {
       ...liveDeadAuditGraph.deadUpstreamAudit,
       phase: 'cleanup_running',
-      phaseLabel: '显式 Agent 正在清理死上游',
+      phaseLabel: '交互 Agent 正在清理死上游',
       badgeCls: 'pc-biz-executing',
       step1Cls: 'is-done',
       step2Cls: 'is-active',
       cleanupTaskId: 'task-cleanup-2',
       cleanupAgentKey: 'proj-alpha:explicit',
-      cleanupOwnerLabel: '显式 Agent',
-      summary: 'Auditor 已完成核查，已交接显式 Agent 执行清理。',
+      cleanupOwnerLabel: '交互 Agent',
+      summary: 'Auditor 已完成核查，已交接交互 Agent 执行清理。',
     },
   };
   const graphHtmlStage2 = renderGraphViewHtml(stage2CleanupGraph);
   assert.ok(
-    graphHtmlStage2.includes('显式 Agent 正在清理死上游')
+    graphHtmlStage2.includes('交互 Agent 正在清理死上游')
       && graphHtmlStage2.includes('task-cleanup-2')
       && graphHtmlStage2.includes('pc-dead-audit-step is-done')
       && graphHtmlStage2.includes('pc-dead-audit-step is-active')
@@ -990,13 +990,13 @@ assert.equal(runningTaskDrawerHtml.includes('data-drawer-model-form="1"'), false
     displayTitle: '修好网关问题',
     owner: 'global:ceo',
     sourceProjectName: 'AlphaApp',
-    sourceActorLabel: 'AlphaApp · 显式 Agent',
+    sourceActorLabel: 'AlphaApp · 交互 Agent',
     businessStatus: 'pending_review',
     runtimeStatus: 'released',
     deliveryOutcome: 'executed_pending_review',
     availableOperations: [],
   });
-  assert.ok(attributedCard.includes('AlphaApp · 显式 Agent'));
+  assert.ok(attributedCard.includes('AlphaApp · 交互 Agent'));
   assert.ok(attributedCard.includes('>修好网关问题<'));
   assert.ok(!attributedCard.includes('已释放'), 'released runtime pill must stay hidden on card');
   assert.ok(!attributedCard.includes('已移交'), 'duplicate delivery pill must stay hidden when pending_review');

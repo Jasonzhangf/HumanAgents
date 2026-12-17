@@ -195,12 +195,12 @@ test('renderInternalUrgentProgressHtml renders live pulse dot and activity timer
   const orphan = renderInternalUrgentProgressHtml({
     internalProgress: {
       state: 'orphan_pending',
-      label: '无活跃父任务 · 等待显式 Agent 核查',
+      label: '无活跃父任务 · 等待交互 Agent 核查',
       actorLabel: 'proj-a:explicit',
       lastActivityAt: '2026-12-16T08:00:00Z',
     },
   });
   assert.equal(orphan.pillsHtml.includes('pulse-dot'), false);
-  assert.equal(orphan.pillsHtml.includes('无活跃父任务 · 等待显式 Agent 核查'), true);
+  assert.equal(orphan.pillsHtml.includes('无活跃父任务 · 等待交互 Agent 核查'), true);
 });
 

@@ -393,8 +393,7 @@ impl KernelRuntime {
     ) -> ha_operators::review_op::ReviewTier {
         use ha_operators::review_op::{
             classify_review_tier_from_paths, collect_task_changed_paths_pure,
-            extract_latest_verification_from_events, path_is_docs_or_minor_config,
-            path_is_high_risk_review_surface, ReviewTier,
+            path_is_docs_or_minor_config, path_is_high_risk_review_surface, ReviewTier,
         };
         let mut descendants: Vec<&TaskSnapshot> = Vec::new();
         let mut visited: std::collections::HashSet<&str> =
@@ -414,21 +413,7 @@ impl KernelRuntime {
                 }
             }
         }
-        let mut changed_paths = collect_task_changed_paths_pure(task, descendants.iter().copied());
-        if changed_paths.is_empty()
-            && (task.delivery_version > 0 || descendants.iter().any(|d| d.delivery_version > 0))
-        {
-            let rebuilt_root = self
-                .store
-                .rebuild_task_snapshot(&task.task_id)
-                .unwrap_or_else(|| task.clone());
-            let rebuilt_desc: Vec<TaskSnapshot> = descendants
-                .iter()
-                .filter(|d| d.delivery_version > 0)
-                .filter_map(|d| self.store.rebuild_task_snapshot(&d.task_id))
-                .collect();
-            changed_paths = collect_task_changed_paths_pure(&rebuilt_root, rebuilt_desc.iter());
-        }
+        let changed_paths = collect_task_changed_paths_pure(task, descendants.iter().copied());
         if changed_paths.is_empty() {
             return ReviewTier::L1ConsolidatedRoot;
         }
@@ -450,8 +435,7 @@ impl KernelRuntime {
         let mut has_pass = false;
         let mut has_fail = false;
         for snap in std::iter::once(task).chain(descendants.into_iter()) {
-            let events = self.store.replay(&self.store.journal_path(&snap.task_id));
-            match extract_latest_verification_from_events(&events) {
+            match snap.latest_verification.as_ref() {
                 Some((true, _)) => has_pass = true,
                 Some((false, _)) => has_fail = true,
                 None => {}

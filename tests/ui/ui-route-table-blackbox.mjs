@@ -420,7 +420,7 @@ for (const [actionId, rule] of Object.entries(UI_NAV_ACTION_TABLE)) {
     agentKey: 'proj-a:explicit',
     selectedTaskId: null,
     navStack: [],
-    workspaces: [{ id: 'w1', name: 'ProjectA', projects: [{ id: 'proj-a', name: 'ProjectA', agents: [{ key: 'proj-a:explicit', name: '显式 Agent', role: 'explicit' }, { key: 'proj-a:implicit', name: '隐式 Agent', role: 'implicit' }] }] }],
+    workspaces: [{ id: 'w1', name: 'ProjectA', projects: [{ id: 'proj-a', name: 'ProjectA', agents: [{ key: 'proj-a:explicit', name: '交互 Agent', role: 'explicit' }, { key: 'proj-a:implicit', name: '隐式 Agent', role: 'implicit' }] }] }],
     globalProjects: [],
     allTasks: [
       { taskId: 't-imp-a', title: 'Impl Task A', projectId: 'proj-a', agentKey: 'proj-a:implicit', status: 'running' },
@@ -731,7 +731,7 @@ for (const [actionId, rule] of Object.entries(UI_NAV_ACTION_TABLE)) {
               question: '等待 CEO 复核',
               sourceProjectId: 'proj-alpha',
               sourceProjectName: 'AlphaApp',
-              sourceActorLabel: 'AlphaApp · 显式 Agent',
+              sourceActorLabel: 'AlphaApp · 交互 Agent',
               updatedAt: '2026-12-15T10:00:00Z',
             },
           ],
@@ -763,7 +763,7 @@ for (const [actionId, rule] of Object.entries(UI_NAV_ACTION_TABLE)) {
               displayTitle: '上线版本',
               sourceProjectId: 'proj-alpha',
               sourceProjectName: 'AlphaApp',
-              sourceActorLabel: 'AlphaApp · 显式 Agent',
+              sourceActorLabel: 'AlphaApp · 交互 Agent',
               deliveryOutcome: 'verified_delivered',
               summary: '已完成部署',
               completedAt: '2026-12-15T09:00:00Z',
@@ -782,7 +782,7 @@ for (const [actionId, rule] of Object.entries(UI_NAV_ACTION_TABLE)) {
   assert.match(ceoEl.innerHTML, /data-pc-open-deliverable-session="t-alpha-done"/);
   assert.match(ceoEl.innerHTML, /data-pc-tier="running"/);
   assert.match(ceoEl.innerHTML, /data-pc-tier="completed"/);
-  assert.match(ceoEl.innerHTML, /AlphaApp · 显式 Agent/);
+  assert.match(ceoEl.innerHTML, /AlphaApp · 交互 Agent/);
   assert.match(ceoEl.innerHTML, />修好登录问题</);
   assert.doesNotMatch(ceoEl.innerHTML, />收到消息唤醒：/);
   assert.match(ceoEl.innerHTML, /data-pc-open-project="proj-alpha"/);

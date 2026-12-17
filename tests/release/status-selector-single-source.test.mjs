@@ -145,7 +145,7 @@ test('gate_single_ui_status_projection_conservation_and_tree_pill_consistency', 
       name: 'Sidebar Behavior',
       cwd: '/tmp/proj-sb',
       agents: [
-        { key: 'proj-sb:explicit', name: '显式 Agent', role: 'explicit' },
+        { key: 'proj-sb:explicit', name: '交互 Agent', role: 'explicit' },
         { key: 'proj-sb:implicit', name: '隐式编排 Agent', role: 'implicit' },
         { key: 'proj-sb:auditor', name: '深度审计 Auditor', role: 'auditor' },
       ],

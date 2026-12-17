@@ -39,9 +39,9 @@ export const ATTENTION_KIND_META_TABLE = {
   ask_user: { label: '需要你回复', actionLabel: '前往回复 →', badgeCls: 'pc-biz-waiting', expectedInput: '请回答上方问题或选择预设选项' },
   approval: { label: '待人工审批', actionLabel: '前往审批 →', badgeCls: 'pc-biz-waiting', expectedInput: '请批准或拒绝该请求，可附说明' },
   design_paused_for_human: { label: '设计方案待裁决', actionLabel: '查看设计 →', badgeCls: 'pc-biz-review', expectedInput: '请确认当前设计方案或补充修改意见' },
-  dead_upstream: { label: '依赖阻塞', actionLabel: '只读观测 →', badgeCls: 'pc-biz-failed', expectedInput: '系统内部自动处理（深度审计与显式 Agent 协调清理），仅提供只读观测' },
+  dead_upstream: { label: '依赖阻塞', actionLabel: '只读观测 →', badgeCls: 'pc-biz-failed', expectedInput: '系统内部自动处理（深度审计与交互 Agent 协调清理），仅提供只读观测' },
   pending_review: { label: '内部待审', actionLabel: '只读观测 →', badgeCls: 'pc-biz-review', expectedInput: '系统内部由父任务或独立 Reviewer 自动裁决，无需人工验收，仅提供只读观测' },
-  failed: { label: '异常未闭环', actionLabel: '只读观测 →', badgeCls: 'pc-biz-failed', expectedInput: '系统内部由显式 Agent / 隐式 Leader 自动处理或止损，仅提供只读观测' },
+  failed: { label: '异常未闭环', actionLabel: '只读观测 →', badgeCls: 'pc-biz-failed', expectedInput: '系统内部由交互 Agent / 隐式 Leader 自动处理或止损，仅提供只读观测' },
 };
 
 // @table:ui object=OverviewInternalProgressMeta kind=overview_internal_progress module=project_overview
@@ -496,8 +496,8 @@ export function renderProjectCenterOverview(containerEl, data = {}, callbacks = 
         </div>
       </div>
       <div class="pc-swarm-hint" data-pc-swarm-hint="1">${swarmState.highConcurrency
-        ? `总并发 ${esc(swarmState.maxConcurrency)} · 显式 Agent + 最多 ${esc(swarmState.maxParallelFanout)} 路并行 Worker`
-        : `总并发 ${esc(swarmState.maxConcurrency)} · 仅显式 Agent + 隐式 Agent 串行推进，禁止多路 Worker 扇出`}</div>
+        ? `总并发 ${esc(swarmState.maxConcurrency)} · 交互 Agent + 最多 ${esc(swarmState.maxParallelFanout)} 路并行 Worker`
+        : `总并发 ${esc(swarmState.maxConcurrency)} · 仅交互 Agent + 隐式 Agent 串行推进，禁止多路 Worker 扇出`}</div>
     </section>
   ` : '';
   const goalCardHtml = showGoalCard ? `
@@ -567,7 +567,7 @@ export function renderProjectCenterOverview(containerEl, data = {}, callbacks = 
     const guidance = item.actionGuidance || {};
     const handlerText = guidance.handlerLabel || (isHuman ? '由你处理' : '系统内部自动裁决');
     const expectedText = guidance.expectedInput || meta.expectedInput || '';
-    const routeLabel = guidance.routeTargetLabel || (isGlobalCeoScope ? '全局总控 · CEO' : `${item.sourceProjectName || projectId || '当前项目'} · 显式 Agent`);
+    const routeLabel = guidance.routeTargetLabel || (isGlobalCeoScope ? '全局总控 · CEO' : `${item.sourceProjectName || projectId || '当前项目'} · 交互 Agent`);
     const routeAgentKey = guidance.routeTargetAgentKey || item.initiator || '';
     const canInlineReply = isHuman && kind === 'ask_user' && Boolean(routeAgentKey);
     const hasSessionTarget = Boolean(item.owner || item.initiator || item.sourceTaskId || item.id);

@@ -23,7 +23,7 @@ export function renderEffortOptionsHtml(esc, selected = '', emptyLabel = '（默
 
 export const PROVIDER_ROLE_SLOT_TABLE = [
   { key: 'ceo', title: 'CEO 显式总控', builtInEffort: '默认' },
-  { key: 'explicit', title: '项目显式 Agent', builtInEffort: '默认' },
+  { key: 'explicit', title: '项目交互 Agent', builtInEffort: '默认' },
   { key: 'implicit', title: '隐式编排 Agent', builtInEffort: '默认' },
   { key: 'worker', title: 'Worker（框架强制）', builtInEffort: '默认: high' },
   { key: 'task_review', title: 'Task Review（任务审查）', fallbackKey: 'reviewer', builtInEffort: '默认: medium' },

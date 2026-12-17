@@ -1794,7 +1794,7 @@ impl KernelRuntime {
                             }
                             break Err(err);
                         }
-                        Decision::Failover { .. } => {
+                        Decision::Failover { delay_secs } => {
                             self.record_provider_outcome(
                                 &live_provider_id,
                                 false,
@@ -1822,25 +1822,27 @@ impl KernelRuntime {
                                     )),
                                 );
                             }
-                            let delay_ms = self.record_provider_congestion_retry_feedback(
-                                &failed_provider_id,
-                                error_kind,
-                                attempt,
-                                2_000,
-                                agent_key,
-                            );
-                            let aborted_during_sleep = tokio::select! {
-                                biased;
-                                _ = intake_abort_rx.wait_for(|v| *v) => true,
-                                _ = tokio::time::sleep(std::time::Duration::from_millis(delay_ms)) => false,
-                            };
-                            if aborted_during_sleep {
-                                let _ = turn.transition(TurnOp::Abort);
-                                break Err(RetryError {
-                                    code: "task.aborted".into(),
-                                    message: "用户已停止接入处理".into(),
-                                    retryable: false,
-                                });
+                            if delay_secs > 0 {
+                                let delay_ms = self.record_provider_congestion_retry_feedback(
+                                    &failed_provider_id,
+                                    error_kind,
+                                    attempt,
+                                    delay_secs.saturating_mul(1_000),
+                                    agent_key,
+                                );
+                                let aborted_during_sleep = tokio::select! {
+                                    biased;
+                                    _ = intake_abort_rx.wait_for(|v| *v) => true,
+                                    _ = tokio::time::sleep(std::time::Duration::from_millis(delay_ms)) => false,
+                                };
+                                if aborted_during_sleep {
+                                    let _ = turn.transition(TurnOp::Abort);
+                                    break Err(RetryError {
+                                        code: "task.aborted".into(),
+                                        message: "用户已停止接入处理".into(),
+                                        retryable: false,
+                                    });
+                                }
                             }
                         }
                         Decision::Retry => {

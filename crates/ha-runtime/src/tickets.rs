@@ -833,7 +833,7 @@ impl KernelRuntime {
         let from_agent_key = &rec.from_agent_key;
         let target_explicit = default_explicit_agent_for_project(project.as_str());
         let triage_directive = format!(
-            "[跨项目 Ticket 挂单 {ticket} · 来自 {from_agent_key}]\n类型：{kind}\n标题：{title}\n详情：{description}{bug_context_block}\n\n请作为项目「{project}」的显式 Agent 评估此 Ticket：\n1. 拆解或派发给本项目内部隐式 Agent 执行时，内核会自动将本 Ticket 推进至处理中（无需手动调用 ticket.update(status=\"in_progress\")）；\n2. 完成后调用 ticket.resolve(ticketId=\"{ticket}\", resolution=\"...\") 或 ticket.reject(ticketId=\"{ticket}\", reason=\"...\") 回传结案结果给发起方。"
+            "[跨项目 Ticket 挂单 {ticket} · 来自 {from_agent_key}]\n类型：{kind}\n标题：{title}\n详情：{description}{bug_context_block}\n\n请作为项目「{project}」的交互 Agent 评估此 Ticket：\n1. 拆解或派发给本项目内部隐式 Agent 执行时，内核会自动将本 Ticket 推进至处理中（无需手动调用 ticket.update(status=\"in_progress\")）；\n2. 完成后调用 ticket.resolve(ticketId=\"{ticket}\", resolution=\"...\") 或 ticket.reject(ticketId=\"{ticket}\", reason=\"...\") 回传结案结果给发起方。"
         );
         // Wake the project's shared Explicit Main Session for triage.
         // NEVER bind a shared Explicit/CEO Main Session into `rec.linked_task_id`;

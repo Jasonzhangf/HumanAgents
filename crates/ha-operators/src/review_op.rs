@@ -941,8 +941,7 @@ pub const REVIEW_TIER_POLICY_TABLE: &[ReviewTierPolicyRule] = &[
 ];
 
 fn normalize_review_path(path: &str) -> String {
-    let replaced = path.trim().replace('\\', "/");
-    replaced.trim_start_matches("./").to_string()
+    ha_types::normalize_review_path(path)
 }
 
 /// Returns `true` when `path` touches chips, declarative rule tables, persistence store,
@@ -1035,8 +1034,8 @@ pub fn classify_review_tier_from_paths(
 }
 
 /// Collects deduplicated changed file paths from `task` and non-reviewer `children`.
-/// Prefers `file_changes` recorded on checkpoints; falls back to `write_scope` only for
-/// snapshots that have no checkpoint `file_changes`.
+/// Prefers incrementally folded `snap.changed_files` and checkpoint `file_changes`; falls back
+/// to `write_scope` only for snapshots that have no recorded `file_changes`.
 pub fn collect_task_changed_paths_pure<'a, I>(task: &'a TaskSnapshot, children: I) -> Vec<String>
 where
     I: IntoIterator<Item = &'a TaskSnapshot>,
@@ -1055,6 +1054,13 @@ where
             .filter(|c| c.subagent_role != Some(SubagentRole::Reviewer)),
     ) {
         let mut snap_has_file_changes = false;
+        for path in &snap.changed_files {
+            let norm = normalize_review_path(path);
+            if !norm.is_empty() {
+                snap_has_file_changes = true;
+                push(&norm);
+            }
+        }
         for ckpt in snap.checkpoint.iter().chain(snap.checkpoints.iter()) {
             if let Some(compressed) = ckpt.compressed.as_ref() {
                 for fc in &compressed.file_changes {
@@ -1076,30 +1082,7 @@ where
 }
 
 fn command_looks_like_verification(cmd: &str) -> bool {
-    let lower = cmd.to_ascii_lowercase();
-    [
-        "cargo check",
-        "cargo test",
-        "cargo clippy",
-        "cargo build",
-        "appsdk verify",
-        "pytest",
-        "vitest",
-        "jest",
-        "npm test",
-        "pnpm test",
-        "bun test",
-        "node --test",
-        "swift test",
-        "go test",
-        "tsc",
-        "eslint",
-        "ruff",
-        "mypy",
-        "unittest",
-    ]
-    .iter()
-    .any(|kw| lower.contains(kw))
+    ha_types::command_looks_like_verification(cmd)
 }
 
 /// Scans chronological journal entries and extracts `(ok, summary)` for the latest verification

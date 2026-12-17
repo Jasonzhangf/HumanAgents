@@ -269,8 +269,8 @@ export function openWorkspaceModal({ mode, ws = null, proj = null, wsId = null, 
     });
     if (swarmHintEl) {
       swarmHintEl.textContent = enabled
-        ? `总并发 ${maxVal}：显式 Agent + 最多 ${maxVal - 1} 路并行 Worker`
-        : `总并发 ${maxVal}：仅显式 Agent 与隐式 Agent 串行推进，禁止多路 Worker 扇出`;
+        ? `总并发 ${maxVal}：交互 Agent + 最多 ${maxVal - 1} 路并行 Worker`
+        : `总并发 ${maxVal}：仅交互 Agent 与隐式 Agent 串行推进，禁止多路 Worker 扇出`;
     }
   };
   if (showSwarmConcurrency && swarmEnabledEl && maxConcurrencyEl) {

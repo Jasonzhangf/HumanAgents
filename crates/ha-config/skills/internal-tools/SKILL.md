@@ -30,7 +30,7 @@ description: HumanAgent 全量内置内核工具速查与零探路规范（覆�
 - `ticket.create({ projectId, kind, title, description, bugIds?, assigneeAgentKey? })` / `ticket.list` / `ticket.update` / `ticket.resolve` / `ticket.reject`：Ticket ERP 协作（`kind` 严禁填模糊 `task`；工程单 `ticket.resolve` 强卡独立 `.md` Review 回执，作废/重复走 `ticket.reject`）。
 - `review.write_report({ content, title? })`：独立只读 Reviewer 专属工具，将独立 Markdown 审查报告写入 `~/.humanagent/reviews/*.md` 并返回 `reportPath`（供 `turn.end` 签发不可伪造的 `ReviewReceipt`）。
 - `bug.search` / `bug.create` / `bug.reopen` / `bug.update`：Bug / Feature 追踪与查重。
-- `comm.send` / `comm.inbox`：显式 Agent 间消息通信。
+- `comm.send` / `comm.inbox`：交互 Agent 间消息通信。
 - `permission.request` / `approval.approve` / `approval.reject` / `approval.escalate` / `ask.user` / `ask.agent`：审批与人机交互。
 - `plan.update` / `timer.schedule` / `turn.end({ outcome, summary, verdict?, reportPath? })`：计划清单、定时器与轮次收口（Reviewer 结束时必传 `verdict` 与 `review.write_report` 返回的 `reportPath`）。
 

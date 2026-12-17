@@ -184,7 +184,7 @@ try {
         tool: 'swarm.spawn',
         arguments: {
           title: '隐式执行子任务',
-          directive: '接收显式 Agent 移交并执行',
+          directive: '接收交互 Agent 移交并执行',
           taskKind: 'simple',
         },
       }),
@@ -345,7 +345,7 @@ try {
   assert.match(scenarioD.titleText, /执行过程（已收拢）/);
 
   // Scenario E: Unified Session Route Table & Category Purity in Real Browser
-  // 1) Click 隐式 Agent directly in sidebar -> ZERO breadcrumb bar, ZERO ← 返回显式 Agent
+  // 1) Click 隐式 Agent directly in sidebar -> ZERO breadcrumb bar, ZERO ← 返回交互 Agent
   const implicitKey = `${scenarioBSetup.projId}:implicit`;
   const implicitRowBtn = page.locator(`button.agent-row[data-select-agent="${implicitKey}"]`);
   await implicitRowBtn.waitFor({ timeout: 8000 });
@@ -353,12 +353,12 @@ try {
   await page.waitForTimeout(300);
   const directImplicitCheck = await page.evaluate(() => ({
     hasBreadcrumb: Boolean(document.querySelector('#chat-feed .nav-breadcrumb-bar')),
-    hasReturnExplicitBtn: (document.getElementById('chat-feed')?.textContent || '').includes('← 返回显式 Agent'),
+    hasReturnExplicitBtn: (document.getElementById('chat-feed')?.textContent || '').includes('← 返回交互 Agent'),
     siblingButtons: [...document.querySelectorAll('#chat-feed .implicit-rt-bar button[data-switch-sibling-task]')].length,
     siblingRoleChips: [...document.querySelectorAll('#chat-feed .implicit-rt-bar .role-chip')].map((el) => el.getAttribute('data-role-chip')),
   }));
   assert.equal(directImplicitCheck.hasBreadcrumb, false, 'Scenario E1: direct sidebar click on implicit agent must NOT show fake breadcrumb bar');
-  assert.equal(directImplicitCheck.hasReturnExplicitBtn, false, 'Scenario E1: implicit view must NOT render ← 返回显式 Agent button');
+  assert.equal(directImplicitCheck.hasReturnExplicitBtn, false, 'Scenario E1: implicit view must NOT render ← 返回交互 Agent button');
   assert.ok(directImplicitCheck.siblingButtons >= 1, 'Scenario E1: implicit view must use data-switch-sibling-task buttons');
   assert.ok(directImplicitCheck.siblingRoleChips.includes('lead'), `Scenario E1: .implicit-rt-bar must render lead role chip, got ${JSON.stringify(directImplicitCheck.siblingRoleChips)}`);
 
