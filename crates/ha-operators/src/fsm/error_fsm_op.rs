@@ -164,6 +164,7 @@ pub fn classify_error_kind(code: &str, _message: &str) -> ErrorKind {
     }
     const CODES: &[(&str, ErrorKind)] = &[
         ("task.aborted", Aborted),
+        ("provider.stream_aborted_empty", RateLimited),
         ("provider.stream_error", StreamDecode),
         ("provider.error", StreamDecode),
         ("provider.incomplete", StreamDecode),
@@ -392,6 +393,13 @@ mod tests {
         assert_eq!(
             classify_error_kind("provider.stream_error", "Responses SSE stream read error: error decoding response body"),
             ErrorKind::StreamDecode
+        );
+        assert_eq!(
+            classify_error_kind(
+                "provider.stream_aborted_empty",
+                "SSE stream read error: upstream closed empty chunked stream before first byte"
+            ),
+            ErrorKind::RateLimited
         );
         assert_eq!(
             classify_error_kind("", "未找到 Provider foo"),

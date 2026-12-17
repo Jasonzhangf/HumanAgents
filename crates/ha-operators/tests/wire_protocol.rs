@@ -328,9 +328,11 @@ async fn serve_truncated_chunked_sse(listener: &TcpListener, raw_sse: &str) -> S
     let head = "HTTP/1.1 200 OK\r\nContent-Type: TEXT/EVENT-STREAM; charset=utf-8\r\nTransfer-Encoding: chunked\r\nConnection: close\r\n\r\n";
     let mut reply = head.as_bytes().to_vec();
     let bytes = raw_sse.as_bytes();
-    reply.extend(format!("{:x}\r\n", bytes.len()).as_bytes());
-    reply.extend(bytes);
-    reply.extend(b"\r\n");
+    if !bytes.is_empty() {
+        reply.extend(format!("{:x}\r\n", bytes.len()).as_bytes());
+        reply.extend(bytes);
+        reply.extend(b"\r\n");
+    }
     // Intentionally omit terminating `0\r\n\r\n` chunk and drop socket so reqwest emits
     // hyper chunked EOF (`error decoding response body`).
     socket.write_all(&reply).await.unwrap();
@@ -477,5 +479,37 @@ async fn raw_json_error_under_event_stream_content_type_decodes_provider_error()
             );
         }
         other => panic!("expected structured error event, got {other:?}"),
+    }
+}
+
+#[tokio::test]
+async fn zero_byte_chunked_eof_classifies_as_upstream_pool_aborted_empty() {
+    let client = Client::builder().no_proxy().build().unwrap();
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let req = request(Responses, &listener);
+    let mut events = vec![];
+    tokio::join!(
+        serve_truncated_chunked_sse(&listener, ""),
+        invoke_model_codec(&client, &req, |e| events.push(e))
+    );
+    match events.last() {
+        Some(ModelEvent::Error {
+            code,
+            message,
+            retryable,
+        }) => {
+            assert_eq!(code, "provider.stream_aborted_empty");
+            assert!(*retryable);
+            assert!(
+                message.contains("frames=0, heartbeats=0, bytes=0")
+                    && message.contains("gateway pool saturated"),
+                "expected 0-byte pool saturation diagnostics, got: {message}"
+            );
+            assert_eq!(
+                ha_operators::fsm::classify_error_kind(code, message),
+                ha_operators::fsm::ErrorKind::RateLimited
+            );
+        }
+        other => panic!("expected zero-byte abort error event, got {other:?}"),
     }
 }

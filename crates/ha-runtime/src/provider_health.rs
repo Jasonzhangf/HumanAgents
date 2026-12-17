@@ -942,8 +942,26 @@ mod rwlock_deadlock_regression_tests {
         waiter.await.unwrap();
         assert_eq!(rt.read_state().provider_inflight.get("p-cong").copied(), Some(0));
 
-        // 4. Successes step level down back to unconstrained (level=0, cap=0)
-        rt.record_provider_congestion_success("p-cong");
+        // 4. Smooth multi-success AIMD recovery: 4 successes hold cap=6 (level 1), 8 more clear to cap=0
+        for _ in 0..4 {
+            rt.record_provider_congestion_success("p-cong");
+        }
+        {
+            let st = rt.read_state();
+            let c = st.provider_congestion.get("p-cong").unwrap();
+            assert_eq!(c.level, 1);
+            assert_eq!(c.max_inflight_cap, 6);
+        }
+        for _ in 0..7 {
+            rt.record_provider_congestion_success("p-cong");
+        }
+        {
+            let st = rt.read_state();
+            let c = st.provider_congestion.get("p-cong").unwrap();
+            assert_eq!(c.level, 1);
+            assert_eq!(c.recovery_success_streak, 7);
+            assert_eq!(c.max_inflight_cap, 6);
+        }
         rt.record_provider_congestion_success("p-cong");
         {
             let st = rt.read_state();
@@ -976,6 +994,7 @@ mod rwlock_deadlock_regression_tests {
                 "p-fifo".into(),
                 ha_operators::retry_op::ProviderCongestionState {
                     level: 2,
+                    recovery_success_streak: 0,
                     cooldown_until_ms: 0,
                     max_inflight_cap: 1,
                 },

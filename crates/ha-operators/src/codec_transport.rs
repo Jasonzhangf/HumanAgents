@@ -41,6 +41,7 @@ pub enum SseReadTerminationAction {
     DecodeSse,
     AcceptRecoveredSse,
     DecodeRawJson,
+    FailUpstreamPoolClosedEmpty,
     FailStreamReadError,
 }
 
@@ -50,6 +51,7 @@ pub struct SseReadTerminationPolicyRow {
     pub has_frames: Option<bool>,
     pub sse_decode_ok: Option<bool>,
     pub has_raw_json_body: Option<bool>,
+    pub is_zero_byte_abort: Option<bool>,
     pub action: SseReadTerminationAction,
 }
 
@@ -60,6 +62,7 @@ pub const SSE_READ_TERMINATION_POLICY_TABLE: &[SseReadTerminationPolicyRow] = &[
         has_frames: Some(true),
         sse_decode_ok: None,
         has_raw_json_body: None,
+        is_zero_byte_abort: None,
         action: SseReadTerminationAction::DecodeSse,
     },
     SseReadTerminationPolicyRow {
@@ -67,6 +70,7 @@ pub const SSE_READ_TERMINATION_POLICY_TABLE: &[SseReadTerminationPolicyRow] = &[
         has_frames: Some(false),
         sse_decode_ok: None,
         has_raw_json_body: Some(true),
+        is_zero_byte_abort: None,
         action: SseReadTerminationAction::DecodeRawJson,
     },
     SseReadTerminationPolicyRow {
@@ -74,6 +78,7 @@ pub const SSE_READ_TERMINATION_POLICY_TABLE: &[SseReadTerminationPolicyRow] = &[
         has_frames: Some(false),
         sse_decode_ok: None,
         has_raw_json_body: Some(false),
+        is_zero_byte_abort: None,
         action: SseReadTerminationAction::DecodeSse,
     },
     SseReadTerminationPolicyRow {
@@ -81,6 +86,7 @@ pub const SSE_READ_TERMINATION_POLICY_TABLE: &[SseReadTerminationPolicyRow] = &[
         has_frames: Some(true),
         sse_decode_ok: Some(true),
         has_raw_json_body: None,
+        is_zero_byte_abort: None,
         action: SseReadTerminationAction::AcceptRecoveredSse,
     },
     SseReadTerminationPolicyRow {
@@ -88,6 +94,7 @@ pub const SSE_READ_TERMINATION_POLICY_TABLE: &[SseReadTerminationPolicyRow] = &[
         has_frames: Some(true),
         sse_decode_ok: Some(false),
         has_raw_json_body: None,
+        is_zero_byte_abort: None,
         action: SseReadTerminationAction::FailStreamReadError,
     },
     SseReadTerminationPolicyRow {
@@ -95,6 +102,7 @@ pub const SSE_READ_TERMINATION_POLICY_TABLE: &[SseReadTerminationPolicyRow] = &[
         has_frames: Some(false),
         sse_decode_ok: None,
         has_raw_json_body: Some(true),
+        is_zero_byte_abort: None,
         action: SseReadTerminationAction::DecodeRawJson,
     },
     SseReadTerminationPolicyRow {
@@ -102,6 +110,15 @@ pub const SSE_READ_TERMINATION_POLICY_TABLE: &[SseReadTerminationPolicyRow] = &[
         has_frames: Some(false),
         sse_decode_ok: None,
         has_raw_json_body: Some(false),
+        is_zero_byte_abort: Some(true),
+        action: SseReadTerminationAction::FailUpstreamPoolClosedEmpty,
+    },
+    SseReadTerminationPolicyRow {
+        has_read_error: Some(true),
+        has_frames: Some(false),
+        sse_decode_ok: None,
+        has_raw_json_body: Some(false),
+        is_zero_byte_abort: Some(false),
         action: SseReadTerminationAction::FailStreamReadError,
     },
 ];
@@ -257,12 +274,15 @@ pub(crate) async fn decode_sse_response(
         .raw_non_sse_body
         .as_deref()
         .is_some_and(|raw| serde_json::from_str::<serde_json::Value>(raw.trim()).is_ok());
+    let is_zero_byte_abort =
+        outcome.bytes_read == 0 && outcome.frame_count == 0 && outcome.heartbeat_count == 0;
 
     let row = appsdk_table_engine::find_rule(SSE_READ_TERMINATION_POLICY_TABLE, |r| {
         r.has_read_error.is_none_or(|v| v == has_read_error)
             && r.has_frames.is_none_or(|v| v == has_frames)
             && r.sse_decode_ok.is_none_or(|v| v == sse_decode_ok)
             && r.has_raw_json_body.is_none_or(|v| v == has_raw_json_body)
+            && r.is_zero_byte_abort.is_none_or(|v| v == is_zero_byte_abort)
     })
     .map_err(|code| crate::wasm_chips::sse_decode::invalid(code.to_string()))?
     .ok_or_else(|| crate::wasm_chips::sse_decode::invalid("missing SSE read termination rule"))?;
@@ -308,6 +328,19 @@ pub(crate) async fn decode_sse_response(
                 Some(dur),
             )?;
             Ok(crate::wasm_chips::sse_decode::decoded_to_model_events(decoded))
+        }
+        SseReadTerminationAction::FailUpstreamPoolClosedEmpty => {
+            let detail = outcome
+                .stream_read_error
+                .unwrap_or_else(|| "unknown stream read error".to_string());
+            Err(RetryError {
+                code: "provider.stream_aborted_empty".into(),
+                message: format!(
+                    "SSE stream read error: upstream closed empty chunked stream before first byte (frames=0, heartbeats=0, bytes=0; likely gateway pool saturated): {}",
+                    detail
+                ),
+                retryable: true,
+            })
         }
         SseReadTerminationAction::FailStreamReadError => {
             let detail = outcome

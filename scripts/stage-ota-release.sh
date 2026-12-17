@@ -21,8 +21,15 @@ NOTES="${2:-Local OTA build ${VERSION_TAG}}"
 echo "==> Building humanagent-rs release (${VERSION_TAG})"
 cargo build --release --bin humanagent-rs
 
-BIN_PATH="$ROOT_DIR/target/release/humanagent-rs"
+TARGET_DIR="$(cargo metadata --format-version=1 --no-deps | python3 -c 'import json,sys; print(json.load(sys.stdin)["target_directory"])' 2>/dev/null || echo "${CARGO_TARGET_DIR:-$ROOT_DIR/target}")"
+BIN_PATH="$TARGET_DIR/release/humanagent-rs"
 UI_DIR="$ROOT_DIR/docs/ui"
+
+if [ ! -x "$BIN_PATH" ]; then
+  echo "ERROR: built release binary missing or not executable at $BIN_PATH" >&2
+  exit 1
+fi
+echo "==> Resolved built binary: $BIN_PATH ($(stat -f '%z' "$BIN_PATH" 2>/dev/null || stat -c '%s' "$BIN_PATH") bytes)"
 
 echo "==> Staging OTA pending release (no violent restart)"
 "$BIN_PATH" daemon stage \

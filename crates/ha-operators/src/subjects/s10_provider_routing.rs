@@ -1312,11 +1312,15 @@ fn transition_provider_congestion_and_delay(
     } else {
         0
     };
+    let notify_waiters = classified.notify_waiters
+        && (next_state.max_inflight_cap != classified.prev_state.max_inflight_cap
+            || next_state.level < classified.prev_state.level
+            || next_state.cooldown_until_ms < classified.prev_state.cooldown_until_ms);
     Ok(AdmittedProviderCongestionFeedback {
         next_state,
         shared_cooldown_remaining_ms,
         effective_retry_delay_ms,
-        notify_waiters: classified.notify_waiters,
+        notify_waiters,
     })
 }
 
@@ -1974,6 +1978,7 @@ mod tests {
                         ProviderCongestionGateRequest {
                             congestion: ProviderCongestionState {
                                 level: if cooldown_active || slot_exhausted { 2 } else { 0 },
+                                recovery_success_streak: 0,
                                 cooldown_until_ms: if cooldown_active { 5_000 } else { 1_000 },
                                 max_inflight_cap: if slot_exhausted { 1 } else { 0 },
                             },
@@ -2034,14 +2039,39 @@ mod tests {
             assert_eq!(out.next_state.level, u32::from(expect_cong));
             assert!(!out.notify_waiters);
         }
+        let streak_only = s10_provider_congestion_feedback()
+            .run(
+                &DEFAULT_S10_PROVIDER_CONGESTION_POLICY_TABLE,
+                ProviderCongestionFeedbackRequest {
+                    prev_state: ProviderCongestionState {
+                        level: 1,
+                        recovery_success_streak: 0,
+                        cooldown_until_ms: 5_000,
+                        max_inflight_cap: 6,
+                    },
+                    is_success: true,
+                    error_kind: ErrorKind::Unknown,
+                    attempt: 0,
+                    base_delay_ms: 0,
+                    now_ms: 6_000,
+                    jitter_seed: 0,
+                },
+            )
+            .unwrap();
+        assert_eq!(streak_only.next_state.level, 1);
+        assert_eq!(streak_only.next_state.recovery_success_streak, 1);
+        assert_eq!(streak_only.next_state.max_inflight_cap, 6);
+        assert!(!streak_only.notify_waiters);
+
         let recover = s10_provider_congestion_feedback()
             .run(
                 &DEFAULT_S10_PROVIDER_CONGESTION_POLICY_TABLE,
                 ProviderCongestionFeedbackRequest {
                     prev_state: ProviderCongestionState {
                         level: 1,
+                        recovery_success_streak: 7,
                         cooldown_until_ms: 5_000,
-                        max_inflight_cap: 2,
+                        max_inflight_cap: 6,
                     },
                     is_success: true,
                     error_kind: ErrorKind::Unknown,
@@ -2053,6 +2083,7 @@ mod tests {
             )
             .unwrap();
         assert_eq!(recover.next_state.level, 0);
+        assert_eq!(recover.next_state.recovery_success_streak, 0);
         assert_eq!(recover.next_state.max_inflight_cap, 0);
         assert!(recover.notify_waiters);
     }
