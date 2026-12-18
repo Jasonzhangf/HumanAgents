@@ -18,6 +18,7 @@ import {
   formatPatrolScheduleLabel,
   parseBugAutomationDetailToken,
 } from '../../docs/ui/operators/inspector-panel-chips.js';
+import './hydrate-ui-schema.mjs';
 
 test('UiPanelOpenTransitionChip: 17-panel admission, side-overlay loop preservation, scope-key invalidation, close modes, and doc/trace parsers', () => {
   const unknown = UiPanelOpenTransitionChip.evaluate({ kind: 'nonexistent' });

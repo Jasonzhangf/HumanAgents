@@ -38,13 +38,14 @@ export function isDesignMemberTask(t) {
 
 /**
  * Single authoritative frontend predicate for background Memory / System Diagnostic tasks.
- * Memory Agent audits run asynchronously in their own `:memory` slot and MUST NOT leak into
+ * Consumes backend typed `taskCategory` (`memory_audit` / `system_diagnostic`) written by
+ * `KernelRuntime::run_daily_memory_audit`; zero `agentKey` string-suffix heuristic.
+ * Memory Agent audits run asynchronously in their own slot and MUST NOT leak into
  * user-facing Explicit/CEO sessions or Project Center work boards.
  */
 export function isMemoryBackgroundTask(t) {
   if (!t) return false;
-  if (t.taskCategory === 'memory_audit' || t.taskCategory === 'system_diagnostic') return true;
-  return /:memory$/i.test(String(t.agentKey || ''));
+  return t.taskCategory === 'memory_audit' || t.taskCategory === 'system_diagnostic';
 }
 
 function isAttentionTaskStatus(status) {

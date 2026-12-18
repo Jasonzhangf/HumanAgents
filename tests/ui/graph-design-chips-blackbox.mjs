@@ -23,6 +23,7 @@ import {
   UiGraphDagLayoutAndStyleChip,
   UiGraphSubgraphAndTreeChip,
 } from '../../docs/ui/operators/graph-design-chips.js';
+import './hydrate-ui-schema.mjs';
 
 test('UiGraphSubgraphAndTreeChip & UiGraphDagLayoutAndStyleChip: upstream closure, fallback trees, layered coordinates, and cold geometry override', () => {
   const sampleGraph = {

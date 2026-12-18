@@ -1,3 +1,4 @@
+import { readFile } from 'node:fs/promises';
 import assert from 'node:assert/strict';
 import {
   AUTO_DISPATCH_PHASE_META,
@@ -6,6 +7,7 @@ import {
   TICKET_KIND_FORM_META,
   findOpEntry,
   hydrateUiSchemaFromBackend,
+  isUiStatusSchemaHydrated,
   isBoardLaneInProgress,
   isBoardLanePending,
   isBugDispatchable,
@@ -41,6 +43,23 @@ import {
   renderDesignControlBarHtml,
   resolveDesignMessageSubmitPlan,
 } from '../../docs/ui/views/design-view.js';
+
+
+// U5: zero local status copy — the frontend starts unhydrated and consumes the backend projection
+// checked in at `tests/fixtures/ui-schema.json` (drift-guarded by
+// `crates/ha-server/tests/ui_schema_fixture.rs`).
+const UI_SCHEMA_FIXTURE = JSON.parse(
+  await readFile(new URL('../fixtures/ui-schema.json', import.meta.url), 'utf8'),
+);
+assert.equal(isUiStatusSchemaHydrated(), false, 'status tables must start unhydrated (zero local copy)');
+assert.equal(Object.keys(TASK_STATUS_META).length, 0, 'TASK_STATUS_META must not carry a local copy before hydration');
+const preHydrationMeta = resolveStatusMeta('running', TASK_STATUS_META);
+assert.equal(preHydrationMeta.loading, true, 'pre-hydration lookup must render explicit loading state');
+assert.equal(preHydrationMeta.unknown, false, 'pre-hydration lookup must not claim an unknown status');
+hydrateUiSchemaFromBackend(UI_SCHEMA_FIXTURE);
+assert.equal(isUiStatusSchemaHydrated(), true, 'fixture hydration must succeed');
+assert.equal(Object.keys(TASK_STATUS_META).length > 0, true, 'hydration fills task status meta from backend');
+
 
 // Table 1: isOpEnabled + getOpDisabledReason Fail-Closed Matrix
 const OP_MATRIX = [

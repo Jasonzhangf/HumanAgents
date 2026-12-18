@@ -1,0 +1,3408 @@
+{
+  "bugStatuses": {
+    "closed": {
+      "closed": true,
+      "label": "已关闭",
+      "pending": false
+    },
+    "in_progress": {
+      "closed": false,
+      "label": "处理中",
+      "pending": false
+    },
+    "open": {
+      "closed": false,
+      "label": "待处理",
+      "pending": true
+    },
+    "reopened": {
+      "closed": false,
+      "label": "已重开",
+      "pending": true
+    },
+    "resolved": {
+      "closed": true,
+      "label": "已解决",
+      "pending": false
+    }
+  },
+  "designStatuses": {
+    "approved": {
+      "active": false,
+      "btnText": "查看方案 →",
+      "cls": "is-done",
+      "dot": "<span class=\"step-dot ok\"></span>",
+      "label": "已完成 · 已定稿",
+      "running": false,
+      "waitingHuman": false
+    },
+    "cancelled": {
+      "active": false,
+      "btnText": "查看方案 →",
+      "cls": "is-done",
+      "dot": "<span class=\"step-dot\"></span>",
+      "label": "已取消",
+      "running": false,
+      "waitingHuman": false
+    },
+    "closed": {
+      "active": false,
+      "btnText": "查看方案 →",
+      "cls": "is-done",
+      "dot": "<span class=\"step-dot\"></span>",
+      "label": "已关闭",
+      "running": false,
+      "waitingHuman": false
+    },
+    "completed": {
+      "active": false,
+      "btnText": "查看方案 →",
+      "cls": "is-done",
+      "dot": "<span class=\"step-dot\"></span>",
+      "label": "已结束",
+      "running": false,
+      "waitingHuman": false
+    },
+    "failed": {
+      "active": false,
+      "btnText": "查看详情 →",
+      "cls": "is-failed",
+      "dot": "<span class=\"step-dot fail\"></span>",
+      "label": "已失败停机",
+      "running": false,
+      "waitingHuman": false
+    },
+    "paused_for_human": {
+      "active": true,
+      "btnText": "介入讨论 →",
+      "cls": "is-waiting",
+      "dot": "<span class=\"step-dot\"></span>",
+      "label": "等待人类介入",
+      "running": false,
+      "waitingHuman": true
+    },
+    "ready": {
+      "active": true,
+      "btnText": "进入 Design →",
+      "cls": "is-ready",
+      "dot": "<span class=\"step-dot\"></span>",
+      "label": "已建群 · 待启动",
+      "running": false,
+      "waitingHuman": true
+    },
+    "rejected": {
+      "active": false,
+      "btnText": "查看详情 →",
+      "cls": "is-failed",
+      "dot": "<span class=\"step-dot fail\"></span>",
+      "label": "已驳回",
+      "running": false,
+      "waitingHuman": false
+    },
+    "running": {
+      "active": true,
+      "btnText": "查看进度 →",
+      "cls": "is-running",
+      "dot": "<span class=\"pulse-dot\"></span>",
+      "label": "Design 运行中",
+      "running": true,
+      "waitingHuman": false
+    },
+    "stopped": {
+      "active": false,
+      "btnText": "查看方案 →",
+      "cls": "is-done",
+      "dot": "<span class=\"step-dot\"></span>",
+      "label": "已停止",
+      "running": false,
+      "waitingHuman": false
+    }
+  },
+  "memberBusinessStatuses": {
+    "completed": {
+      "badgeCls": "pc-biz-completed",
+      "healthy": true,
+      "label": "已完成"
+    },
+    "executing": {
+      "badgeCls": "pc-biz-executing",
+      "healthy": true,
+      "label": "执行中"
+    },
+    "failed": {
+      "badgeCls": "pc-biz-failed",
+      "healthy": false,
+      "label": "异常"
+    },
+    "idle": {
+      "badgeCls": "pc-biz-idle",
+      "healthy": true,
+      "label": "空闲"
+    },
+    "pending_review": {
+      "badgeCls": "pc-biz-review",
+      "healthy": true,
+      "label": "待审查"
+    },
+    "submitted": {
+      "badgeCls": "pc-biz-submitted",
+      "healthy": true,
+      "label": "已提交"
+    },
+    "waiting_dependency": {
+      "badgeCls": "pc-biz-waiting",
+      "healthy": true,
+      "label": "等待依赖"
+    }
+  },
+  "memberRuntimeStatuses": {
+    "not_started": {
+      "badgeCls": "pc-rt-not-started",
+      "healthy": true,
+      "label": "未启动"
+    },
+    "offline": {
+      "badgeCls": "pc-rt-offline",
+      "healthy": false,
+      "label": "失联"
+    },
+    "released": {
+      "badgeCls": "pc-rt-released",
+      "healthy": true,
+      "label": "已释放"
+    },
+    "running": {
+      "badgeCls": "pc-rt-running",
+      "healthy": true,
+      "label": "运行中"
+    }
+  },
+  "memoryStatuses": {
+    "approved": {
+      "approved": true,
+      "badgeCls": "is-done",
+      "label": "已通过",
+      "pending": false,
+      "rejected": false
+    },
+    "pending": {
+      "approved": false,
+      "badgeCls": "is-waiting",
+      "label": "待审批",
+      "pending": true,
+      "rejected": false
+    },
+    "rejected": {
+      "approved": false,
+      "badgeCls": "is-failed",
+      "label": "已驳回",
+      "pending": false,
+      "rejected": true
+    },
+    "revising": {
+      "approved": false,
+      "badgeCls": "is-waiting",
+      "label": "修订中",
+      "pending": true,
+      "rejected": false
+    }
+  },
+  "ok": true,
+  "ontology": {
+    "layers": [
+      "L0Base",
+      "L1Ledger",
+      "L2Execution",
+      "L3Peripheral"
+    ],
+    "objects": [
+      {
+        "idField": "bugId",
+        "layer": "L1Ledger",
+        "object": "Bug",
+        "owner": "crates/ha-runtime/src/bugs.rs",
+        "stateful": true,
+        "subjectId": "S2_ARCHIVE"
+      },
+      {
+        "idField": "ticketId",
+        "layer": "L1Ledger",
+        "object": "Ticket",
+        "owner": "crates/ha-runtime/src/tickets.rs",
+        "stateful": true,
+        "subjectId": "S3_COMMITMENT"
+      },
+      {
+        "idField": "taskId",
+        "layer": "L2Execution",
+        "object": "Task",
+        "owner": "crates/ha-runtime/src/task_lifecycle",
+        "stateful": true,
+        "subjectId": "S4_EXECUTION"
+      },
+      {
+        "idField": "turnId",
+        "layer": "L2Execution",
+        "object": "Turn",
+        "owner": "crates/ha-runtime/src/turn_loop",
+        "stateful": true,
+        "subjectId": "S5_TURN_VERIFICATION"
+      },
+      {
+        "idField": "receiptId",
+        "layer": "L2Execution",
+        "object": "ReviewReceipt",
+        "owner": "crates/ha-runtime/src/review_gate.rs",
+        "stateful": false,
+        "subjectId": "S5_TURN_VERIFICATION"
+      },
+      {
+        "idField": "approvalId",
+        "layer": "L2Execution",
+        "object": "Approval",
+        "owner": "crates/ha-runtime/src/escalation",
+        "stateful": true,
+        "subjectId": "S6_ESCALATION_INTAKE"
+      },
+      {
+        "idField": "itemId",
+        "layer": "L2Execution",
+        "object": "InboxItem",
+        "owner": "crates/ha-runtime/src/inbox.rs",
+        "stateful": true,
+        "subjectId": "S6_ESCALATION_INTAKE"
+      },
+      {
+        "idField": "designId",
+        "layer": "L3Peripheral",
+        "object": "DesignSession",
+        "owner": "crates/ha-runtime/src/design.rs",
+        "stateful": true,
+        "subjectId": "S8_KNOWLEDGE_DESIGN"
+      },
+      {
+        "idField": "id",
+        "layer": "L3Peripheral",
+        "object": "MemoryEntry",
+        "owner": "crates/ha-runtime/src/memory",
+        "stateful": true,
+        "subjectId": "S8_KNOWLEDGE_DESIGN"
+      },
+      {
+        "idField": "key",
+        "layer": "L3Peripheral",
+        "object": "PatrolEvent",
+        "owner": "crates/ha-runtime/src/patrol_pool.rs",
+        "stateful": true,
+        "subjectId": "S7_PATROL_TELEMETRY"
+      },
+      {
+        "idField": "jobId",
+        "layer": "L3Peripheral",
+        "object": "PatrolJob",
+        "owner": "crates/ha-runtime/src/patrol_jobs.rs",
+        "stateful": true,
+        "subjectId": "S7_PATROL_TELEMETRY"
+      },
+      {
+        "idField": "timerId",
+        "layer": "L3Peripheral",
+        "object": "PendingTimer",
+        "owner": "crates/ha-runtime/src/patrol_timer_runtime/timers.rs",
+        "stateful": true,
+        "subjectId": "S7_PATROL_TELEMETRY"
+      },
+      {
+        "idField": "jobId",
+        "layer": "L3Peripheral",
+        "object": "ManagedExecJob",
+        "owner": "crates/ha-runtime/src/managed_exec.rs",
+        "stateful": true,
+        "subjectId": "S7_PATROL_TELEMETRY"
+      },
+      {
+        "idField": "taskOrReviewKey",
+        "layer": "L3Peripheral",
+        "object": "WatchdogWokenState",
+        "owner": "crates/ha-runtime/src/patrol_timer_runtime/watchdog",
+        "stateful": true,
+        "subjectId": "S7_PATROL_TELEMETRY"
+      },
+      {
+        "idField": "projectId",
+        "layer": "L1Ledger",
+        "object": "AutoDispatchState",
+        "owner": "crates/ha-runtime/src/bugs.rs",
+        "stateful": true,
+        "subjectId": "S2_ARCHIVE"
+      },
+      {
+        "idField": "nodeId",
+        "layer": "L3Peripheral",
+        "object": "ClusterNodeState",
+        "owner": "crates/ha-runtime/src/cluster",
+        "stateful": true,
+        "subjectId": "S9_EDGE_CHANNELS"
+      },
+      {
+        "idField": "scopeKey",
+        "layer": "L2Execution",
+        "object": "PauseAndGateState",
+        "owner": "crates/ha-runtime/src/pause_control.rs",
+        "stateful": true,
+        "subjectId": "S4_EXECUTION"
+      },
+      {
+        "idField": "id",
+        "layer": "L2Execution",
+        "object": "QueuedPrompt",
+        "owner": "crates/ha-runtime/src/workspace",
+        "stateful": true,
+        "subjectId": "S6_ESCALATION_INTAKE"
+      },
+      {
+        "idField": "scopeKey",
+        "layer": "L0Base",
+        "object": "RuntimeGovernanceState",
+        "owner": "crates/ha-runtime/src/lib.rs",
+        "stateful": true,
+        "subjectId": "S1_WORKSPACE_GOVERNANCE"
+      },
+      {
+        "idField": "epochMs",
+        "layer": "L3Peripheral",
+        "object": "PowerAndMetricsState",
+        "owner": "crates/ha-runtime/src/system_metrics.rs",
+        "stateful": true,
+        "subjectId": "S7_PATROL_TELEMETRY"
+      },
+      {
+        "idField": "deviceKey",
+        "layer": "L3Peripheral",
+        "object": "MachineVault",
+        "owner": "crates/ha-operators/src/vault_op.rs",
+        "stateful": false,
+        "subjectId": "S9_EDGE_CHANNELS"
+      },
+      {
+        "idField": "instanceId",
+        "layer": "L3Peripheral",
+        "object": "Gateway",
+        "owner": "crates/ha-runtime/src/qqbot_native.rs",
+        "stateful": true,
+        "subjectId": "S9_EDGE_CHANNELS"
+      },
+      {
+        "idField": "sessionId",
+        "layer": "L3Peripheral",
+        "object": "BrowserArbitrator",
+        "owner": "crates/ha-runtime/src/browser_bridge",
+        "stateful": true,
+        "subjectId": "S9_EDGE_CHANNELS"
+      },
+      {
+        "idField": "projectId",
+        "layer": "L0Base",
+        "object": "Workspace",
+        "owner": "crates/ha-runtime/src/workspace",
+        "stateful": false,
+        "subjectId": "S1_WORKSPACE_GOVERNANCE"
+      },
+      {
+        "idField": "conflictId",
+        "layer": "L3Peripheral",
+        "object": "MemoryReconcileLedger",
+        "owner": "crates/ha-runtime/src/memory/reconcile.rs",
+        "stateful": true,
+        "subjectId": "S8_KNOWLEDGE_DESIGN"
+      },
+      {
+        "idField": "releaseId",
+        "layer": "L3Peripheral",
+        "object": "DaemonReleaseManifest",
+        "owner": "crates/ha-server/src/daemon/ota_upgrade.rs",
+        "stateful": true,
+        "subjectId": "S9_EDGE_CHANNELS"
+      },
+      {
+        "idField": "sectionKey",
+        "layer": "L0Base",
+        "object": "KernelTomlConfig",
+        "owner": "crates/ha-config/src/loader",
+        "stateful": false,
+        "subjectId": "S1_WORKSPACE_GOVERNANCE"
+      },
+      {
+        "idField": "sampleId",
+        "layer": "L3Peripheral",
+        "object": "CodeIntelAndErrorSamples",
+        "owner": "crates/ha-operators/src/error_sample_op.rs",
+        "stateful": false,
+        "subjectId": "S8_KNOWLEDGE_DESIGN"
+      },
+      {
+        "idField": "agentOrNodeKey",
+        "layer": "L0Base",
+        "object": "AgentAllowedPathsAndNicknames",
+        "owner": "crates/ha-runtime/src/workspace/sync.rs",
+        "stateful": false,
+        "subjectId": "S1_WORKSPACE_GOVERNANCE"
+      }
+    ],
+    "relations": [
+      {
+        "cardinality": "0..*",
+        "from": "Workspace",
+        "id": "workspace_scopes_bug",
+        "relation": "scopes",
+        "to": "Bug"
+      },
+      {
+        "cardinality": "0..*",
+        "from": "Workspace",
+        "id": "workspace_scopes_ticket",
+        "relation": "scopes",
+        "to": "Ticket"
+      },
+      {
+        "cardinality": "0..*",
+        "from": "AutoDispatchState",
+        "id": "autodispatch_throttles_bug",
+        "relation": "throttles",
+        "to": "Bug"
+      },
+      {
+        "cardinality": "0..*",
+        "from": "Bug",
+        "id": "bug_dispatches_ticket",
+        "relation": "dispatches",
+        "to": "Ticket"
+      },
+      {
+        "cardinality": "0..*",
+        "from": "Ticket",
+        "id": "ticket_binds_task",
+        "relation": "binds",
+        "to": "Task"
+      },
+      {
+        "cardinality": "0..*",
+        "from": "Task",
+        "id": "task_tracks_bug",
+        "relation": "tracks",
+        "to": "Bug"
+      },
+      {
+        "cardinality": "0..*",
+        "from": "Task",
+        "id": "task_evidences_review_receipt",
+        "relation": "evidences",
+        "to": "ReviewReceipt"
+      },
+      {
+        "cardinality": "0..*",
+        "from": "Task",
+        "id": "task_spawns_task",
+        "relation": "spawns",
+        "to": "Task"
+      },
+      {
+        "cardinality": "1..*",
+        "from": "Task",
+        "id": "task_executes_turn",
+        "relation": "executes",
+        "to": "Turn"
+      },
+      {
+        "cardinality": "0..1",
+        "from": "Task",
+        "id": "task_requests_approval",
+        "relation": "requests",
+        "to": "Approval"
+      },
+      {
+        "cardinality": "0..1",
+        "from": "PendingTimer",
+        "id": "pending_timer_wakes_task",
+        "relation": "wakes",
+        "to": "Task"
+      },
+      {
+        "cardinality": "0..1",
+        "from": "ManagedExecJob",
+        "id": "managed_exec_wakes_task",
+        "relation": "wakes",
+        "to": "Task"
+      },
+      {
+        "cardinality": "0..*",
+        "from": "WatchdogWokenState",
+        "id": "watchdog_dedupes_task",
+        "relation": "dedupes",
+        "to": "Task"
+      },
+      {
+        "cardinality": "0..*",
+        "from": "PauseAndGateState",
+        "id": "pause_gates_task",
+        "relation": "gates",
+        "to": "Task"
+      },
+      {
+        "cardinality": "0..1",
+        "from": "QueuedPrompt",
+        "id": "queued_prompt_flushes_to_task",
+        "relation": "flushes_to",
+        "to": "Task"
+      },
+      {
+        "cardinality": "0..*",
+        "from": "PatrolJob",
+        "id": "patrol_job_produces_event",
+        "relation": "produces",
+        "to": "PatrolEvent"
+      },
+      {
+        "cardinality": "0..*",
+        "from": "PatrolEvent",
+        "id": "patrol_event_enqueues_inbox",
+        "relation": "enqueues",
+        "to": "InboxItem"
+      },
+      {
+        "cardinality": "0..1",
+        "from": "InboxItem",
+        "id": "inbox_item_wakes_task",
+        "relation": "wakes",
+        "to": "Task"
+      },
+      {
+        "cardinality": "0..*",
+        "from": "DesignSession",
+        "id": "design_session_produces_bug",
+        "relation": "produces",
+        "to": "Bug"
+      },
+      {
+        "cardinality": "0..*",
+        "from": "MemoryEntry",
+        "id": "memory_entry_reconciles_bug",
+        "relation": "reconciles",
+        "to": "Bug"
+      },
+      {
+        "cardinality": "0..*",
+        "from": "ClusterNodeState",
+        "id": "cluster_node_routes_ticket",
+        "relation": "routes",
+        "to": "Ticket"
+      }
+    ],
+    "subjects": [
+      {
+        "id": "S1_WORKSPACE_GOVERNANCE",
+        "layer": "L0Base",
+        "ownerModule": "crates/ha-operators/src/subjects/s1_governance.rs",
+        "responsibility": "workspace scope, sandbox grants, kernel config and runtime policy authority"
+      },
+      {
+        "id": "S2_ARCHIVE",
+        "layer": "L1Ledger",
+        "ownerModule": "crates/ha-runtime/src/subjects/s2_archive.rs",
+        "responsibility": "Bug/Feature business archive and final resolution"
+      },
+      {
+        "id": "S3_COMMITMENT",
+        "layer": "L1Ledger",
+        "ownerModule": "crates/ha-runtime/src/subjects/s3_commitment.rs",
+        "responsibility": "cross-principal Ticket commitments and settlement"
+      },
+      {
+        "id": "S4_EXECUTION",
+        "layer": "L2Execution",
+        "ownerModule": "crates/ha-runtime/src/subjects/s4_execution.rs",
+        "responsibility": "Task execution goal, owner, admission and lifecycle"
+      },
+      {
+        "id": "S5_TURN_VERIFICATION",
+        "layer": "L2Execution",
+        "ownerModule": "crates/ha-operators/src/subjects/s5_turn_verification.rs",
+        "responsibility": "inference turns, tool steps and delivery review evidence"
+      },
+      {
+        "id": "S6_ESCALATION_INTAKE",
+        "layer": "L2Execution",
+        "ownerModule": "crates/ha-operators/src/subjects/s6_escalation_intake.rs",
+        "responsibility": "approvals, inbox intake and queued human/agent input"
+      },
+      {
+        "id": "S7_PATROL_TELEMETRY",
+        "layer": "L3Peripheral",
+        "ownerModule": "crates/ha-operators/src/subjects/s7_patrol_telemetry.rs",
+        "responsibility": "patrol jobs, timers, watchdogs and system telemetry"
+      },
+      {
+        "id": "S8_KNOWLEDGE_DESIGN",
+        "layer": "L3Peripheral",
+        "ownerModule": "crates/ha-operators/src/subjects/s8_knowledge_design.rs",
+        "responsibility": "memory, design sessions and code/error knowledge"
+      },
+      {
+        "id": "S9_EDGE_CHANNELS",
+        "layer": "L3Peripheral",
+        "ownerModule": "crates/ha-operators/src/subjects/s9_edge_channels.rs",
+        "responsibility": "cluster nodes, gateways, browser and remote edge channels"
+      },
+      {
+        "id": "S10_PROVIDER_ROUTING",
+        "layer": "L0Base",
+        "ownerModule": "crates/ha-runtime/src/subjects/s10_provider_routing.rs",
+        "responsibility": "provider pool selection, wire protocol routing, circuit-breaker and failover probe policy"
+      },
+      {
+        "id": "S11_PROJECTION",
+        "layer": "L3Peripheral",
+        "ownerModule": "crates/ha-operators/src/subjects/s11_projection.rs",
+        "responsibility": "read-model projection for board lanes, project center summaries and bug views"
+      }
+    ]
+  },
+  "operationContractCount": 77,
+  "projectCenterTabs": [
+    {
+      "default": true,
+      "group": "primary",
+      "id": "overview",
+      "label": "总览",
+      "mobilePrimary": true
+    },
+    {
+      "default": false,
+      "group": "primary",
+      "id": "board",
+      "label": "任务板",
+      "mobilePrimary": true
+    },
+    {
+      "default": false,
+      "group": "primary",
+      "id": "members",
+      "label": "成员",
+      "mobilePrimary": true
+    },
+    {
+      "default": false,
+      "group": "primary",
+      "id": "graph",
+      "label": "执行图",
+      "mobilePrimary": true
+    },
+    {
+      "default": false,
+      "group": "secondary",
+      "id": "design",
+      "label": "Design",
+      "mobilePrimary": false
+    },
+    {
+      "default": false,
+      "group": "secondary",
+      "id": "bugs",
+      "label": "Bugs",
+      "mobilePrimary": false
+    },
+    {
+      "default": false,
+      "group": "secondary",
+      "id": "tickets",
+      "label": "Tickets",
+      "mobilePrimary": false
+    },
+    {
+      "default": false,
+      "group": "secondary",
+      "id": "patrol",
+      "label": "Patrol",
+      "mobilePrimary": false
+    },
+    {
+      "default": false,
+      "group": "secondary",
+      "id": "browser",
+      "label": "Browser",
+      "mobilePrimary": false
+    }
+  ],
+  "providerDefaults": {
+    "firstResponseTimeoutMs": 90000
+  },
+  "resourceOperations": [
+    {
+      "guard": "live_task_only",
+      "route": "task.stop",
+      "schema": {
+        "properties": {
+          "reason": {
+            "type": "string"
+          }
+        },
+        "type": "object"
+      }
+    },
+    {
+      "guard": "paused_or_resumable_only",
+      "route": "task.resume",
+      "schema": {
+        "properties": {},
+        "type": "object"
+      }
+    },
+    {
+      "guard": "terminal_task_only",
+      "route": "task.reopen",
+      "schema": {
+        "properties": {},
+        "type": "object"
+      }
+    },
+    {
+      "guard": "actor_required",
+      "route": "task.close",
+      "schema": {
+        "properties": {
+          "actor": {
+            "type": "string"
+          },
+          "deliveryOutcome": {
+            "type": "string"
+          },
+          "note": {
+            "type": "string"
+          },
+          "outcome": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "actor"
+        ],
+        "type": "object"
+      }
+    },
+    {
+      "guard": "closed_or_terminal_only",
+      "route": "task.archive",
+      "schema": {
+        "properties": {},
+        "type": "object"
+      }
+    },
+    {
+      "guard": "archived_task_only",
+      "route": "task.unarchive",
+      "schema": {
+        "properties": {},
+        "type": "object"
+      }
+    },
+    {
+      "guard": "human_ui_only",
+      "route": "task.remove",
+      "schema": {
+        "properties": {},
+        "type": "object"
+      }
+    },
+    {
+      "guard": "target_required",
+      "route": "task.inspect_stall",
+      "schema": {
+        "properties": {
+          "target": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "target"
+        ],
+        "type": "object"
+      }
+    },
+    {
+      "guard": "human_ui_only",
+      "route": "task.audit",
+      "schema": {
+        "properties": {
+          "focus": {
+            "type": "string"
+          }
+        },
+        "type": "object"
+      }
+    },
+    {
+      "guard": "human_ui_only",
+      "route": "task.batch_review",
+      "schema": {
+        "properties": {
+          "focus": {
+            "type": "string"
+          },
+          "taskIds": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          }
+        },
+        "type": "object"
+      }
+    },
+    {
+      "guard": "human_ui_only",
+      "route": "task.audit_rework",
+      "schema": {
+        "properties": {
+          "note": {
+            "type": "string"
+          }
+        },
+        "type": "object"
+      }
+    },
+    {
+      "guard": "human_ui_only",
+      "route": "task.switch_model",
+      "schema": {
+        "properties": {
+          "model": {
+            "type": "string"
+          },
+          "providerId": {
+            "type": "string"
+          },
+          "reason": {
+            "type": "string"
+          },
+          "resume": {
+            "type": "boolean"
+          }
+        },
+        "type": "object"
+      }
+    },
+    {
+      "guard": "human_channel_only",
+      "route": "task.approve",
+      "schema": {
+        "properties": {
+          "actor": {
+            "type": "string"
+          },
+          "decision": {
+            "type": "string"
+          },
+          "note": {
+            "type": "string"
+          }
+        },
+        "type": "object"
+      }
+    },
+    {
+      "guard": "human_ui_only",
+      "route": "task.approval_audit",
+      "schema": {
+        "properties": {},
+        "type": "object"
+      }
+    },
+    {
+      "guard": "ckpt_id_required",
+      "route": "task.checkpoint_edit",
+      "schema": {
+        "properties": {
+          "ckptId": {
+            "type": "string"
+          },
+          "detail": {
+            "type": "string"
+          },
+          "summary": {
+            "type": "string"
+          },
+          "title": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "ckptId"
+        ],
+        "type": "object"
+      }
+    },
+    {
+      "guard": "ckpt_id_required",
+      "route": "task.checkpoint_remove",
+      "schema": {
+        "properties": {
+          "ckptId": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "ckptId"
+        ],
+        "type": "object"
+      }
+    },
+    {
+      "guard": "ticket_fsm_gate",
+      "route": "ticket.triage",
+      "schema": {
+        "properties": {
+          "note": {
+            "type": "string"
+          }
+        },
+        "type": "object"
+      }
+    },
+    {
+      "guard": "ticket_fsm_gate",
+      "route": "ticket.update",
+      "schema": {
+        "properties": {
+          "linkedTaskId": {
+            "type": "string"
+          },
+          "note": {
+            "type": "string"
+          },
+          "status": {
+            "type": "string"
+          }
+        },
+        "type": "object"
+      }
+    },
+    {
+      "guard": "ticket_fsm_gate",
+      "route": "ticket.resolve",
+      "schema": {
+        "properties": {
+          "deliveryOutcome": {
+            "type": "string"
+          },
+          "resolution": {
+            "type": "string"
+          },
+          "summary": {
+            "type": "string"
+          }
+        },
+        "type": "object"
+      }
+    },
+    {
+      "guard": "ticket_fsm_gate",
+      "route": "ticket.reject",
+      "schema": {
+        "properties": {
+          "reason": {
+            "type": "string"
+          },
+          "resolution": {
+            "type": "string"
+          },
+          "summary": {
+            "type": "string"
+          }
+        },
+        "type": "object"
+      }
+    },
+    {
+      "guard": "human_ui_only",
+      "route": "ticket.audit",
+      "schema": {
+        "properties": {
+          "focus": {
+            "type": "string"
+          }
+        },
+        "type": "object"
+      }
+    },
+    {
+      "guard": "reason_required",
+      "route": "bug.reopen",
+      "schema": {
+        "properties": {
+          "evidence": {
+            "type": "string"
+          },
+          "reason": {
+            "type": "string"
+          },
+          "source": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "reason"
+        ],
+        "type": "object"
+      }
+    },
+    {
+      "guard": "human_ui_only",
+      "route": "bug.review",
+      "schema": {
+        "properties": {
+          "focus": {
+            "type": "string"
+          }
+        },
+        "type": "object"
+      }
+    },
+    {
+      "guard": "human_ui_only",
+      "route": "bug.dispatch_ticket",
+      "schema": {
+        "properties": {
+          "actor": {
+            "type": "string"
+          }
+        },
+        "type": "object"
+      }
+    },
+    {
+      "guard": "human_ui_only",
+      "route": "bug.dispatch_batch",
+      "schema": {
+        "properties": {
+          "actor": {
+            "type": "string"
+          },
+          "bugId": {
+            "type": "string"
+          },
+          "bugIds": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          }
+        },
+        "type": "object"
+      }
+    },
+    {
+      "guard": "status_valid_only",
+      "route": "bug.update",
+      "schema": {
+        "properties": {
+          "evidence": {
+            "type": "string"
+          },
+          "linkedTicketId": {
+            "type": "string"
+          },
+          "note": {
+            "type": "string"
+          },
+          "resolution": {
+            "type": "string"
+          },
+          "status": {
+            "type": "string"
+          }
+        },
+        "type": "object"
+      }
+    },
+    {
+      "guard": "human_ui_only",
+      "route": "design.create",
+      "schema": {
+        "properties": {},
+        "type": "object"
+      }
+    },
+    {
+      "guard": "design_fsm_gate",
+      "route": "design.stop",
+      "schema": {
+        "properties": {},
+        "type": "object"
+      }
+    },
+    {
+      "guard": "design_fsm_gate",
+      "route": "design.finalize",
+      "schema": {
+        "properties": {},
+        "type": "object"
+      }
+    },
+    {
+      "guard": "design_fsm_gate",
+      "route": "design.continue",
+      "schema": {
+        "properties": {
+          "extraRounds": {
+            "type": "integer"
+          },
+          "guidance": {
+            "type": "string"
+          }
+        },
+        "type": "object"
+      }
+    },
+    {
+      "guard": "design_fsm_gate",
+      "route": "design.interject",
+      "schema": {
+        "properties": {
+          "content": {
+            "type": "string"
+          }
+        },
+        "type": "object"
+      }
+    },
+    {
+      "guard": "design_fsm_gate",
+      "route": "design.delete",
+      "schema": {
+        "properties": {},
+        "type": "object"
+      }
+    },
+    {
+      "guard": "kind_required",
+      "route": "design.deliver_bug",
+      "schema": {
+        "properties": {
+          "kind": {
+            "type": "string"
+          },
+          "severity": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "kind"
+        ],
+        "type": "object"
+      }
+    },
+    {
+      "guard": "non_running_design_only",
+      "route": "design.update_participants",
+      "schema": {
+        "properties": {
+          "participants": {
+            "items": {
+              "properties": {
+                "effort": {
+                  "type": "string"
+                },
+                "id": {
+                  "type": "string"
+                },
+                "model": {
+                  "type": "string"
+                },
+                "name": {
+                  "type": "string"
+                },
+                "providerId": {
+                  "type": "string"
+                }
+              },
+              "required": [
+                "id",
+                "name",
+                "providerId",
+                "model"
+              ],
+              "type": "object"
+            },
+            "type": "array"
+          }
+        },
+        "required": [
+          "participants"
+        ],
+        "type": "object"
+      }
+    },
+    {
+      "guard": "human_only_law",
+      "route": "memory.approve",
+      "schema": {
+        "properties": {},
+        "type": "object"
+      }
+    },
+    {
+      "guard": "human_only_law",
+      "route": "memory.remove",
+      "schema": {
+        "properties": {},
+        "type": "object"
+      }
+    },
+    {
+      "guard": "human_only_law",
+      "route": "memory.revise",
+      "schema": {
+        "properties": {
+          "comment": {
+            "type": "string"
+          }
+        },
+        "type": "object"
+      }
+    },
+    {
+      "guard": "human_only_law",
+      "route": "memory.review",
+      "schema": {
+        "properties": {
+          "autoReject": {
+            "type": "boolean"
+          }
+        },
+        "type": "object"
+      }
+    },
+    {
+      "guard": "human_only_law",
+      "route": "memory.reconcile_run",
+      "schema": {
+        "properties": {
+          "projectId": {
+            "type": "string"
+          }
+        },
+        "type": "object"
+      }
+    },
+    {
+      "guard": "human_only_law",
+      "route": "memory_conflict.resolve",
+      "schema": {
+        "properties": {
+          "action": {
+            "type": "string"
+          },
+          "note": {
+            "type": "string"
+          }
+        },
+        "type": "object"
+      }
+    },
+    {
+      "guard": "human_channel_only",
+      "route": "approval_inbox.resolve",
+      "schema": {
+        "properties": {
+          "actor": {
+            "type": "string"
+          },
+          "items": {
+            "items": {
+              "properties": {
+                "decision": {
+                  "type": "string"
+                },
+                "note": {
+                  "type": "string"
+                },
+                "taskId": {
+                  "type": "string"
+                }
+              },
+              "required": [
+                "taskId",
+                "decision"
+              ],
+              "type": "object"
+            },
+            "type": "array"
+          }
+        },
+        "type": "object"
+      }
+    },
+    {
+      "guard": "human_ui_only",
+      "route": "patrol.create",
+      "schema": {
+        "properties": {},
+        "type": "object"
+      }
+    },
+    {
+      "guard": "human_ui_only",
+      "route": "patrol.update",
+      "schema": {
+        "properties": {},
+        "type": "object"
+      }
+    },
+    {
+      "guard": "patrol_fsm_gate",
+      "route": "patrol.trigger",
+      "schema": {
+        "properties": {},
+        "type": "object"
+      }
+    },
+    {
+      "guard": "human_ui_only",
+      "route": "patrol.delete",
+      "schema": {
+        "properties": {},
+        "type": "object"
+      }
+    },
+    {
+      "guard": "human_ui_only",
+      "route": "project.review",
+      "schema": {
+        "properties": {
+          "focus": {
+            "type": "string"
+          }
+        },
+        "type": "object"
+      }
+    },
+    {
+      "guard": "human_ui_only",
+      "route": "project.audit_dead_upstream",
+      "schema": {
+        "properties": {
+          "focus": {
+            "type": "string"
+          },
+          "taskIds": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          }
+        },
+        "type": "object"
+      }
+    },
+    {
+      "guard": "human_ui_only",
+      "route": "project.swarm_post",
+      "schema": {
+        "properties": {
+          "mentions": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "rootTaskId": {
+            "type": "string"
+          },
+          "text": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "text"
+        ],
+        "type": "object"
+      }
+    },
+    {
+      "guard": "human_ui_only",
+      "route": "project.pause",
+      "schema": {
+        "properties": {
+          "paused": {
+            "type": "boolean"
+          }
+        },
+        "type": "object"
+      }
+    },
+    {
+      "guard": "human_ui_only",
+      "route": "agent.pause",
+      "schema": {
+        "properties": {
+          "paused": {
+            "type": "boolean"
+          }
+        },
+        "type": "object"
+      }
+    },
+    {
+      "guard": "human_ui_only",
+      "route": "agent.runtime",
+      "schema": {
+        "properties": {
+          "action": {
+            "type": "string"
+          },
+          "live": {
+            "type": "boolean"
+          }
+        },
+        "type": "object"
+      }
+    },
+    {
+      "guard": "path_required",
+      "route": "agent.add_path",
+      "schema": {
+        "properties": {
+          "path": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "path"
+        ],
+        "type": "object"
+      }
+    },
+    {
+      "guard": "path_required",
+      "route": "agent.remove_path",
+      "schema": {
+        "properties": {
+          "path": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "path"
+        ],
+        "type": "object"
+      }
+    },
+    {
+      "guard": "human_ui_only",
+      "route": "agent.session_remove",
+      "schema": {
+        "properties": {
+          "seq": {
+            "type": "integer"
+          }
+        },
+        "type": "object"
+      }
+    },
+    {
+      "guard": "human_ui_only",
+      "route": "agent.session_fork",
+      "schema": {
+        "properties": {
+          "seq": {
+            "type": "integer"
+          }
+        },
+        "type": "object"
+      }
+    },
+    {
+      "guard": "human_ui_only",
+      "route": "agent.session_rerun",
+      "schema": {
+        "properties": {
+          "images": {
+            "items": {
+              "properties": {
+                "dataUrl": {
+                  "type": "string"
+                },
+                "id": {
+                  "type": "string"
+                },
+                "mimeType": {
+                  "type": "string"
+                },
+                "name": {
+                  "type": "string"
+                },
+                "sizeBytes": {
+                  "type": "integer"
+                }
+              },
+              "required": [
+                "mimeType",
+                "dataUrl"
+              ],
+              "type": "object"
+            },
+            "type": "array"
+          },
+          "input": {
+            "type": "string"
+          },
+          "providerId": {
+            "type": "string"
+          },
+          "seq": {
+            "type": "integer"
+          }
+        },
+        "type": "object"
+      }
+    },
+    {
+      "guard": "human_ui_only",
+      "route": "agent.add_board",
+      "schema": {
+        "properties": {
+          "item": {
+            "type": "string"
+          }
+        },
+        "type": "object"
+      }
+    },
+    {
+      "guard": "human_ui_only",
+      "route": "agent.add_ticket",
+      "schema": {
+        "properties": {
+          "assigneeAgentKey": {
+            "type": "string"
+          },
+          "bugIds": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "description": {
+            "type": "string"
+          },
+          "kind": {
+            "type": "string"
+          },
+          "ticket": {
+            "type": "string"
+          },
+          "title": {
+            "type": "string"
+          }
+        },
+        "type": "object"
+      }
+    },
+    {
+      "guard": "to_agent_required",
+      "route": "agent.comm",
+      "schema": {
+        "properties": {
+          "body": {
+            "type": "string"
+          },
+          "subject": {
+            "type": "string"
+          },
+          "toAgentKey": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "toAgentKey"
+        ],
+        "type": "object"
+      }
+    },
+    {
+      "guard": "queued_prompt_only",
+      "route": "chat_queue.steer",
+      "schema": {
+        "properties": {},
+        "type": "object"
+      }
+    },
+    {
+      "guard": "queued_prompt_only",
+      "route": "chat_queue.edit",
+      "schema": {
+        "properties": {
+          "text": {
+            "type": "string"
+          }
+        },
+        "type": "object"
+      }
+    },
+    {
+      "guard": "queued_prompt_only",
+      "route": "chat_queue.delete",
+      "schema": {
+        "properties": {},
+        "type": "object"
+      }
+    },
+    {
+      "guard": "queued_prompt_only",
+      "route": "chat_queue.merge",
+      "schema": {
+        "properties": {
+          "agentKey": {
+            "type": "string"
+          },
+          "ids": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "text": {
+            "type": "string"
+          }
+        },
+        "type": "object"
+      }
+    },
+    {
+      "guard": "human_ui_only",
+      "route": "node.update_nickname",
+      "schema": {
+        "properties": {
+          "nickname": {
+            "type": "string"
+          }
+        },
+        "type": "object"
+      }
+    },
+    {
+      "guard": "human_only_law",
+      "route": "vault.save",
+      "schema": {
+        "properties": {
+          "label": {
+            "type": "string"
+          },
+          "sshPassword": {
+            "type": "string"
+          },
+          "sudoPassword": {
+            "type": "string"
+          },
+          "username": {
+            "type": "string"
+          }
+        },
+        "type": "object"
+      }
+    },
+    {
+      "guard": "human_only_law",
+      "route": "vault.delete",
+      "schema": {
+        "properties": {},
+        "type": "object"
+      }
+    },
+    {
+      "guard": "human_ui_only",
+      "route": "daemon.permission_activate",
+      "schema": {
+        "properties": {
+          "id": {
+            "type": "string"
+          }
+        },
+        "type": "object"
+      }
+    },
+    {
+      "guard": "human_ui_only",
+      "route": "daemon.permissions_complete",
+      "schema": {
+        "properties": {},
+        "type": "object"
+      }
+    },
+    {
+      "guard": "human_ui_only",
+      "route": "daemon.restart",
+      "schema": {
+        "properties": {},
+        "type": "object"
+      }
+    },
+    {
+      "guard": "human_ui_only",
+      "route": "cluster.promote",
+      "schema": {
+        "properties": {},
+        "type": "object"
+      }
+    },
+    {
+      "guard": "human_ui_only",
+      "route": "qqbot.qr_start",
+      "schema": {
+        "properties": {},
+        "type": "object"
+      }
+    },
+    {
+      "guard": "human_ui_only",
+      "route": "qqbot.qr_cancel",
+      "schema": {
+        "properties": {},
+        "type": "object"
+      }
+    },
+    {
+      "guard": "human_ui_only",
+      "route": "qqbot.pair_code",
+      "schema": {
+        "properties": {},
+        "type": "object"
+      }
+    },
+    {
+      "guard": "human_ui_only",
+      "route": "qqbot.gateway_start",
+      "schema": {
+        "properties": {},
+        "type": "object"
+      }
+    },
+    {
+      "guard": "human_ui_only",
+      "route": "qqbot.gateway_stop",
+      "schema": {
+        "properties": {},
+        "type": "object"
+      }
+    },
+    {
+      "guard": "human_ui_only",
+      "route": "qqbot.select_bot",
+      "schema": {
+        "properties": {
+          "appId": {
+            "type": "string"
+          }
+        },
+        "type": "object"
+      }
+    },
+    {
+      "guard": "human_ui_only",
+      "route": "qqbot.remove_bot",
+      "schema": {
+        "properties": {
+          "appId": {
+            "type": "string"
+          }
+        },
+        "type": "object"
+      }
+    },
+    {
+      "guard": "human_ui_only",
+      "route": "provider.delete",
+      "schema": {
+        "properties": {},
+        "type": "object"
+      }
+    },
+    {
+      "guard": "human_ui_only",
+      "route": "provider.discover_models",
+      "schema": {
+        "properties": {},
+        "type": "object"
+      }
+    },
+    {
+      "guard": "human_ui_only",
+      "route": "provider.probe",
+      "schema": {
+        "properties": {},
+        "type": "object"
+      }
+    },
+    {
+      "guard": "human_ui_only",
+      "route": "provider.health_probe",
+      "schema": {
+        "properties": {
+          "providerId": {
+            "type": "string"
+          }
+        },
+        "type": "object"
+      }
+    },
+    {
+      "guard": "human_ui_only",
+      "route": "provider.oauth_start",
+      "schema": {
+        "properties": {},
+        "type": "object"
+      }
+    },
+    {
+      "guard": "human_ui_only",
+      "route": "provider.oauth_import_local",
+      "schema": {
+        "properties": {},
+        "type": "object"
+      }
+    },
+    {
+      "guard": "human_ui_only",
+      "route": "provider.oauth_disconnect",
+      "schema": {
+        "properties": {},
+        "type": "object"
+      }
+    },
+    {
+      "guard": "human_ui_only",
+      "route": "stats.add_cache_pattern",
+      "schema": {
+        "properties": {
+          "reason": {
+            "type": "string"
+          },
+          "scope": {
+            "type": "string"
+          },
+          "targetKey": {
+            "type": "string"
+          }
+        },
+        "type": "object"
+      }
+    },
+    {
+      "guard": "human_ui_only",
+      "route": "stats.remove_cache_pattern",
+      "schema": {
+        "properties": {},
+        "type": "object"
+      }
+    },
+    {
+      "guard": "human_ui_only",
+      "route": "runtime.set_mode",
+      "schema": {
+        "properties": {
+          "mode": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "mode"
+        ],
+        "type": "object"
+      }
+    },
+    {
+      "guard": "human_ui_only",
+      "route": "runtime.set_busy_input_mode",
+      "schema": {
+        "properties": {
+          "mode": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "mode"
+        ],
+        "type": "object"
+      }
+    },
+    {
+      "guard": "human_ui_only",
+      "route": "runtime.set_memory_audit_trigger_mode",
+      "schema": {
+        "properties": {
+          "mode": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "mode"
+        ],
+        "type": "object"
+      }
+    },
+    {
+      "guard": "human_ui_only",
+      "route": "runtime.resolve_startup_gate",
+      "schema": {
+        "properties": {
+          "allowInference": {
+            "type": "boolean"
+          }
+        },
+        "type": "object"
+      }
+    },
+    {
+      "guard": "human_ui_only",
+      "route": "runtime.stop_all",
+      "schema": {
+        "properties": {
+          "reason": {
+            "type": "string"
+          }
+        },
+        "type": "object"
+      }
+    },
+    {
+      "guard": "human_ui_only",
+      "route": "runtime.resume_all",
+      "schema": {
+        "properties": {},
+        "type": "object"
+      }
+    },
+    {
+      "guard": "human_ui_only",
+      "route": "runtime.stop_agent",
+      "schema": {
+        "properties": {
+          "agentKey": {
+            "type": "string"
+          },
+          "reason": {
+            "type": "string"
+          }
+        },
+        "type": "object"
+      }
+    },
+    {
+      "guard": "human_ui_only",
+      "route": "runtime.stop_intake",
+      "schema": {
+        "properties": {
+          "reason": {
+            "type": "string"
+          },
+          "requestId": {
+            "type": "string"
+          }
+        },
+        "type": "object"
+      }
+    },
+    {
+      "guard": "human_ui_only",
+      "route": "config.set_playground",
+      "schema": {
+        "properties": {
+          "playgroundDir": {
+            "type": "string"
+          }
+        },
+        "type": "object"
+      }
+    },
+    {
+      "guard": "human_ui_only",
+      "route": "fs.open",
+      "schema": {
+        "properties": {
+          "cwd": {
+            "type": "string"
+          },
+          "path": {
+            "type": "string"
+          }
+        },
+        "type": "object"
+      }
+    },
+    {
+      "guard": "human_ui_only",
+      "route": "zterm.login",
+      "schema": {
+        "properties": {
+          "password": {
+            "type": "string"
+          },
+          "relayBaseUrl": {
+            "type": "string"
+          },
+          "username": {
+            "type": "string"
+          }
+        },
+        "type": "object"
+      }
+    },
+    {
+      "guard": "human_ui_only",
+      "route": "zterm.logout",
+      "schema": {
+        "properties": {},
+        "type": "object"
+      }
+    },
+    {
+      "guard": "human_ui_only",
+      "route": "daemon.apply_update_restart",
+      "schema": {
+        "properties": {},
+        "type": "object"
+      }
+    },
+    {
+      "guard": "human_ui_only",
+      "route": "provider.upsert",
+      "schema": {
+        "properties": {},
+        "type": "object"
+      }
+    },
+    {
+      "guard": "human_ui_only",
+      "route": "provider.set_defaults",
+      "schema": {
+        "properties": {},
+        "type": "object"
+      }
+    },
+    {
+      "guard": "cwd_required",
+      "route": "workspace.create",
+      "schema": {
+        "properties": {
+          "createIfMissing": {
+            "type": "boolean"
+          },
+          "cwd": {
+            "type": "string"
+          },
+          "machineId": {
+            "type": "string"
+          },
+          "machineName": {
+            "type": "string"
+          },
+          "name": {
+            "type": "string"
+          },
+          "projectId": {
+            "type": "string"
+          },
+          "projectName": {
+            "type": "string"
+          },
+          "workspaceId": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "cwd"
+        ],
+        "type": "object"
+      }
+    },
+    {
+      "guard": "human_ui_only",
+      "route": "workspace.update",
+      "schema": {
+        "properties": {
+          "cwd": {
+            "type": "string"
+          },
+          "name": {
+            "type": "string"
+          }
+        },
+        "type": "object"
+      }
+    },
+    {
+      "guard": "human_ui_only",
+      "route": "workspace.delete",
+      "schema": {
+        "properties": {},
+        "type": "object"
+      }
+    },
+    {
+      "guard": "human_ui_only",
+      "route": "workspace.create_project",
+      "schema": {
+        "properties": {
+          "name": {
+            "type": "string"
+          }
+        },
+        "type": "object"
+      }
+    },
+    {
+      "guard": "human_ui_only",
+      "route": "project.update",
+      "schema": {
+        "properties": {
+          "autoAuditBugThreshold": {
+            "type": "integer"
+          },
+          "autoAuditEnabled": {
+            "type": "boolean"
+          },
+          "autoDispatchBugsEnabled": {
+            "type": "boolean"
+          },
+          "autoDispatchCooldownSecs": {
+            "type": "integer"
+          },
+          "autoDispatchIdleThreshold": {
+            "type": "integer"
+          },
+          "cwd": {
+            "type": "string"
+          },
+          "highConcurrency": {
+            "type": "boolean"
+          },
+          "maxConcurrency": {
+            "type": "integer"
+          },
+          "name": {
+            "type": "string"
+          }
+        },
+        "type": "object"
+      }
+    },
+    {
+      "guard": "human_ui_only",
+      "route": "project.delete",
+      "schema": {
+        "properties": {},
+        "type": "object"
+      }
+    },
+    {
+      "guard": "human_ui_only",
+      "route": "bug.create",
+      "schema": {
+        "properties": {
+          "description": {
+            "type": "string"
+          },
+          "evidence": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "kind": {
+            "type": "string"
+          },
+          "projectId": {
+            "type": "string"
+          },
+          "severity": {
+            "type": "string"
+          },
+          "source": {
+            "type": "string"
+          },
+          "tags": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "title": {
+            "type": "string"
+          }
+        },
+        "type": "object"
+      }
+    },
+    {
+      "guard": "human_only_law",
+      "route": "memory.flush_rejection_reflection",
+      "schema": {
+        "properties": {},
+        "type": "object"
+      }
+    },
+    {
+      "guard": "human_ui_only",
+      "route": "qqbot.send",
+      "schema": {
+        "properties": {
+          "fileName": {
+            "type": "string"
+          },
+          "filePath": {
+            "type": "string"
+          },
+          "imagePath": {
+            "type": "string"
+          },
+          "text": {
+            "type": "string"
+          }
+        },
+        "type": "object"
+      }
+    },
+    {
+      "guard": "human_ui_only",
+      "route": "system.set_power_mode",
+      "schema": {
+        "properties": {},
+        "type": "object"
+      }
+    }
+  ],
+  "resourceQueries": [
+    {
+      "guard": "readonly_query",
+      "object": "RuntimeGovernanceState",
+      "params": [],
+      "route": "daemon.permissions"
+    },
+    {
+      "guard": "readonly_query",
+      "object": "ClusterNodeState",
+      "params": [],
+      "route": "cluster.status"
+    },
+    {
+      "guard": "readonly_query",
+      "object": "Gateway",
+      "params": [],
+      "route": "qqbot.status"
+    },
+    {
+      "guard": "readonly_query",
+      "object": "KernelTomlConfig",
+      "params": [
+        "id",
+        "refresh"
+      ],
+      "route": "provider.quota"
+    },
+    {
+      "guard": "readonly_query",
+      "object": "PauseAndGateState",
+      "params": [],
+      "route": "runtime.startup_gate"
+    },
+    {
+      "guard": "readonly_fs_browse",
+      "object": "Workspace",
+      "params": [
+        "path",
+        "includeFiles"
+      ],
+      "route": "fs.dirs"
+    },
+    {
+      "guard": "workspace_doc_scope",
+      "object": "Workspace",
+      "params": [
+        "path",
+        "cwd"
+      ],
+      "route": "fs.read"
+    },
+    {
+      "guard": "readonly_query",
+      "object": "Workspace",
+      "params": [
+        "id"
+      ],
+      "route": "project.overview"
+    },
+    {
+      "guard": "readonly_query",
+      "object": "Workspace",
+      "params": [
+        "id",
+        "rootTaskId",
+        "viewerAgentKey",
+        "section",
+        "sinceVersion",
+        "historyLimit",
+        "historyOffset",
+        "doneLimit",
+        "doneOffset",
+        "deliverablesLimit"
+      ],
+      "route": "project.center"
+    },
+    {
+      "guard": "readonly_query",
+      "object": "MemoryEntry",
+      "params": [
+        "projectId"
+      ],
+      "route": "memory.stored"
+    },
+    {
+      "guard": "readonly_query",
+      "object": "MemoryReconcileLedger",
+      "params": [
+        "projectId"
+      ],
+      "route": "memory.reconcile"
+    },
+    {
+      "guard": "readonly_query",
+      "object": "DesignSession",
+      "params": [
+        "projectId"
+      ],
+      "route": "design.list"
+    },
+    {
+      "guard": "readonly_query",
+      "object": "Task",
+      "params": [
+        "agentKey",
+        "q",
+        "before",
+        "onDate",
+        "sort"
+      ],
+      "route": "checkpoint.search"
+    },
+    {
+      "guard": "readonly_query",
+      "object": "Task",
+      "params": [
+        "q",
+        "agentKey"
+      ],
+      "route": "task.archived"
+    },
+    {
+      "guard": "readonly_query",
+      "object": "Task",
+      "params": [
+        "taskId",
+        "detailId"
+      ],
+      "route": "task.detail"
+    },
+    {
+      "guard": "readonly_query",
+      "object": "ClusterNodeState",
+      "params": [],
+      "route": "zterm.status"
+    },
+    {
+      "guard": "readonly_query",
+      "object": "ClusterNodeState",
+      "params": [],
+      "route": "zterm.machines"
+    },
+    {
+      "guard": "readonly_query",
+      "object": "QueuedPrompt",
+      "params": [
+        "agentKey"
+      ],
+      "route": "chat.queue"
+    },
+    {
+      "guard": "readonly_query",
+      "object": "PatrolJob",
+      "params": [
+        "projectId"
+      ],
+      "route": "patrol.jobs"
+    },
+    {
+      "guard": "redacted_vault_readonly",
+      "object": "MachineVault",
+      "params": [],
+      "route": "vault.list"
+    }
+  ],
+  "roleVisibility": {
+    "auditor": {
+      "canQueryForeignProjectScope": false,
+      "canRouteCrossProject": false,
+      "canSeeForeignProjects": false,
+      "crossProjectCoordPolicy": "forbidden"
+    },
+    "ceo": {
+      "canQueryForeignProjectScope": true,
+      "canRouteCrossProject": true,
+      "canSeeForeignProjects": true,
+      "crossProjectCoordPolicy": "unrestricted"
+    },
+    "explicit": {
+      "canQueryForeignProjectScope": false,
+      "canRouteCrossProject": false,
+      "canSeeForeignProjects": false,
+      "crossProjectCoordPolicy": "resource_conflict_or_explicit_user_request_only"
+    },
+    "implicit": {
+      "canQueryForeignProjectScope": false,
+      "canRouteCrossProject": false,
+      "canSeeForeignProjects": false,
+      "crossProjectCoordPolicy": "forbidden"
+    },
+    "memory": {
+      "canQueryForeignProjectScope": true,
+      "canRouteCrossProject": false,
+      "canSeeForeignProjects": true,
+      "crossProjectCoordPolicy": "forbidden"
+    },
+    "patrol": {
+      "canQueryForeignProjectScope": true,
+      "canRouteCrossProject": true,
+      "canSeeForeignProjects": true,
+      "crossProjectCoordPolicy": "unrestricted"
+    }
+  },
+  "runtimeEvents": [
+    {
+      "bumpsTasksVersion": true,
+      "event": "task.queued",
+      "mode": "async_queue",
+      "uiDeltaAction": "patch_task",
+      "uiWindowEvent": null
+    },
+    {
+      "bumpsTasksVersion": true,
+      "event": "task.completed",
+      "mode": "sync",
+      "uiDeltaAction": "patch_task",
+      "uiWindowEvent": null
+    },
+    {
+      "bumpsTasksVersion": false,
+      "event": "ticket.watchdog_tick",
+      "mode": "timer",
+      "uiDeltaAction": null,
+      "uiWindowEvent": null
+    },
+    {
+      "bumpsTasksVersion": false,
+      "event": "patrol.event_ingested",
+      "mode": "async_queue",
+      "uiDeltaAction": null,
+      "uiWindowEvent": null
+    },
+    {
+      "bumpsTasksVersion": false,
+      "event": "system.boot_recovery",
+      "mode": "boot",
+      "uiDeltaAction": null,
+      "uiWindowEvent": null
+    },
+    {
+      "bumpsTasksVersion": true,
+      "event": "task.created",
+      "mode": "sse",
+      "uiDeltaAction": "patch_task",
+      "uiWindowEvent": null
+    },
+    {
+      "bumpsTasksVersion": true,
+      "event": "task.updated",
+      "mode": "sse",
+      "uiDeltaAction": "patch_task",
+      "uiWindowEvent": null
+    },
+    {
+      "bumpsTasksVersion": true,
+      "event": "task.model_switched",
+      "mode": "sse",
+      "uiDeltaAction": "patch_task",
+      "uiWindowEvent": null
+    },
+    {
+      "bumpsTasksVersion": false,
+      "event": "swarm.board_message",
+      "mode": "sse",
+      "uiDeltaAction": "refresh_active_module",
+      "uiWindowEvent": null
+    },
+    {
+      "bumpsTasksVersion": true,
+      "event": "task.started",
+      "mode": "sse",
+      "uiDeltaAction": "patch_task",
+      "uiWindowEvent": null
+    },
+    {
+      "bumpsTasksVersion": true,
+      "event": "task.resumed",
+      "mode": "sse",
+      "uiDeltaAction": "patch_task",
+      "uiWindowEvent": null
+    },
+    {
+      "bumpsTasksVersion": true,
+      "event": "task.reopened",
+      "mode": "sse",
+      "uiDeltaAction": "patch_task",
+      "uiWindowEvent": null
+    },
+    {
+      "bumpsTasksVersion": true,
+      "event": "task.stopped",
+      "mode": "sse",
+      "uiDeltaAction": "patch_task",
+      "uiWindowEvent": null
+    },
+    {
+      "bumpsTasksVersion": true,
+      "event": "task.closed",
+      "mode": "sse",
+      "uiDeltaAction": "patch_task",
+      "uiWindowEvent": null
+    },
+    {
+      "bumpsTasksVersion": true,
+      "event": "task.retry",
+      "mode": "sse",
+      "uiDeltaAction": "patch_task",
+      "uiWindowEvent": null
+    },
+    {
+      "bumpsTasksVersion": true,
+      "event": "task.escalation",
+      "mode": "sse",
+      "uiDeltaAction": "patch_task",
+      "uiWindowEvent": null
+    },
+    {
+      "bumpsTasksVersion": true,
+      "event": "task.stalled",
+      "mode": "sse",
+      "uiDeltaAction": "patch_task",
+      "uiWindowEvent": null
+    },
+    {
+      "bumpsTasksVersion": true,
+      "event": "task.stall_self_wake",
+      "mode": "sse",
+      "uiDeltaAction": "patch_task",
+      "uiWindowEvent": null
+    },
+    {
+      "bumpsTasksVersion": true,
+      "event": "task.state_anomaly",
+      "mode": "sse",
+      "uiDeltaAction": "patch_task",
+      "uiWindowEvent": null
+    },
+    {
+      "bumpsTasksVersion": true,
+      "event": "task.child_abnormal",
+      "mode": "sse",
+      "uiDeltaAction": "patch_task",
+      "uiWindowEvent": null
+    },
+    {
+      "bumpsTasksVersion": true,
+      "event": "task.review_wakeup",
+      "mode": "sse",
+      "uiDeltaAction": "patch_task",
+      "uiWindowEvent": null
+    },
+    {
+      "bumpsTasksVersion": true,
+      "event": "approval.audit.started",
+      "mode": "sse",
+      "uiDeltaAction": "refresh_active_module",
+      "uiWindowEvent": null
+    },
+    {
+      "bumpsTasksVersion": true,
+      "event": "approval.audit.completed",
+      "mode": "sse",
+      "uiDeltaAction": "refresh_active_module",
+      "uiWindowEvent": null
+    },
+    {
+      "bumpsTasksVersion": true,
+      "event": "timer.fired",
+      "mode": "sse",
+      "uiDeltaAction": "patch_task",
+      "uiWindowEvent": null
+    },
+    {
+      "bumpsTasksVersion": false,
+      "event": "model.text",
+      "mode": "sse",
+      "uiDeltaAction": "refresh_live_journal",
+      "uiWindowEvent": null
+    },
+    {
+      "bumpsTasksVersion": false,
+      "event": "tool.started",
+      "mode": "sse",
+      "uiDeltaAction": "refresh_live_journal",
+      "uiWindowEvent": null
+    },
+    {
+      "bumpsTasksVersion": false,
+      "event": "tool.completed",
+      "mode": "sse",
+      "uiDeltaAction": "refresh_live_journal",
+      "uiWindowEvent": null
+    },
+    {
+      "bumpsTasksVersion": false,
+      "event": "dag.reevaluated",
+      "mode": "sse",
+      "uiDeltaAction": "refresh_active_module",
+      "uiWindowEvent": null
+    },
+    {
+      "bumpsTasksVersion": false,
+      "event": "ticket.created",
+      "mode": "sse",
+      "uiDeltaAction": "refresh_active_module",
+      "uiWindowEvent": null
+    },
+    {
+      "bumpsTasksVersion": false,
+      "event": "ticket.updated",
+      "mode": "sse",
+      "uiDeltaAction": "refresh_active_module",
+      "uiWindowEvent": null
+    },
+    {
+      "bumpsTasksVersion": false,
+      "event": "bug.created",
+      "mode": "sse",
+      "uiDeltaAction": "refresh_active_module",
+      "uiWindowEvent": null
+    },
+    {
+      "bumpsTasksVersion": false,
+      "event": "bug.updated",
+      "mode": "sse",
+      "uiDeltaAction": "refresh_active_module",
+      "uiWindowEvent": null
+    },
+    {
+      "bumpsTasksVersion": false,
+      "event": "bug.reopened",
+      "mode": "sse",
+      "uiDeltaAction": "refresh_active_module",
+      "uiWindowEvent": null
+    },
+    {
+      "bumpsTasksVersion": false,
+      "event": "design.updated",
+      "mode": "sse",
+      "uiDeltaAction": "refresh_active_module",
+      "uiWindowEvent": "ha:design-updated"
+    },
+    {
+      "bumpsTasksVersion": false,
+      "event": "design.approved",
+      "mode": "sse",
+      "uiDeltaAction": "refresh_active_module",
+      "uiWindowEvent": "ha:design-updated"
+    },
+    {
+      "bumpsTasksVersion": false,
+      "event": "inbox.updated",
+      "mode": "sse",
+      "uiDeltaAction": "refresh_active_module",
+      "uiWindowEvent": null
+    },
+    {
+      "bumpsTasksVersion": false,
+      "event": "memory.reconcile.started",
+      "mode": "sse",
+      "uiDeltaAction": "refresh_active_module",
+      "uiWindowEvent": null
+    },
+    {
+      "bumpsTasksVersion": false,
+      "event": "memory.reconcile.completed",
+      "mode": "sse",
+      "uiDeltaAction": "refresh_active_module",
+      "uiWindowEvent": null
+    },
+    {
+      "bumpsTasksVersion": false,
+      "event": "memory.reconcile.resolved",
+      "mode": "sse",
+      "uiDeltaAction": "refresh_active_module",
+      "uiWindowEvent": null
+    },
+    {
+      "bumpsTasksVersion": false,
+      "event": "chat.message",
+      "mode": "sse",
+      "uiDeltaAction": "refresh_chat",
+      "uiWindowEvent": null
+    },
+    {
+      "bumpsTasksVersion": true,
+      "event": "intake.updated",
+      "mode": "sse",
+      "uiDeltaAction": "patch_task",
+      "uiWindowEvent": null
+    },
+    {
+      "bumpsTasksVersion": false,
+      "event": "chat.queue.updated",
+      "mode": "sse",
+      "uiDeltaAction": "refresh_chat_queue",
+      "uiWindowEvent": null
+    },
+    {
+      "bumpsTasksVersion": false,
+      "event": "comm.message",
+      "mode": "sse",
+      "uiDeltaAction": "refresh_chat",
+      "uiWindowEvent": null
+    },
+    {
+      "bumpsTasksVersion": false,
+      "event": "workspace.updated",
+      "mode": "sse",
+      "uiDeltaAction": "refresh_workspaces",
+      "uiWindowEvent": null
+    },
+    {
+      "bumpsTasksVersion": false,
+      "event": "workspaces.updated",
+      "mode": "sse",
+      "uiDeltaAction": "refresh_workspaces",
+      "uiWindowEvent": null
+    },
+    {
+      "bumpsTasksVersion": false,
+      "event": "policy_table.updated",
+      "mode": "sse",
+      "uiDeltaAction": "refresh_active_module",
+      "uiWindowEvent": null
+    },
+    {
+      "bumpsTasksVersion": false,
+      "event": "policy_table.reset",
+      "mode": "sse",
+      "uiDeltaAction": "refresh_active_module",
+      "uiWindowEvent": null
+    },
+    {
+      "bumpsTasksVersion": false,
+      "event": "safety_guard.updated",
+      "mode": "sse",
+      "uiDeltaAction": null,
+      "uiWindowEvent": null
+    },
+    {
+      "bumpsTasksVersion": false,
+      "event": "settings.updated",
+      "mode": "sse",
+      "uiDeltaAction": null,
+      "uiWindowEvent": null
+    },
+    {
+      "bumpsTasksVersion": false,
+      "event": "config.updated",
+      "mode": "sse",
+      "uiDeltaAction": null,
+      "uiWindowEvent": null
+    },
+    {
+      "bumpsTasksVersion": false,
+      "event": "patrol.jobs_updated",
+      "mode": "sse",
+      "uiDeltaAction": "refresh_active_module",
+      "uiWindowEvent": null
+    },
+    {
+      "bumpsTasksVersion": false,
+      "event": "patrol.sources_updated",
+      "mode": "sse",
+      "uiDeltaAction": "refresh_active_module",
+      "uiWindowEvent": null
+    },
+    {
+      "bumpsTasksVersion": false,
+      "event": "patrol.silence_updated",
+      "mode": "sse",
+      "uiDeltaAction": "refresh_active_module",
+      "uiWindowEvent": null
+    },
+    {
+      "bumpsTasksVersion": false,
+      "event": "patrol.wakeup",
+      "mode": "sse",
+      "uiDeltaAction": "refresh_active_module",
+      "uiWindowEvent": null
+    },
+    {
+      "bumpsTasksVersion": false,
+      "event": "providers.updated",
+      "mode": "sse",
+      "uiDeltaAction": null,
+      "uiWindowEvent": "ha:providers-updated"
+    },
+    {
+      "bumpsTasksVersion": false,
+      "event": "provider.health",
+      "mode": "sse",
+      "uiDeltaAction": null,
+      "uiWindowEvent": "ha:providers-updated"
+    },
+    {
+      "bumpsTasksVersion": false,
+      "event": "provider.error_reported",
+      "mode": "sse",
+      "uiDeltaAction": null,
+      "uiWindowEvent": null
+    },
+    {
+      "bumpsTasksVersion": false,
+      "event": "cluster.updated",
+      "mode": "sse",
+      "uiDeltaAction": "refresh_workspaces",
+      "uiWindowEvent": null
+    },
+    {
+      "bumpsTasksVersion": false,
+      "event": "qqbot.inbound",
+      "mode": "sse",
+      "uiDeltaAction": "refresh_chat",
+      "uiWindowEvent": null
+    },
+    {
+      "bumpsTasksVersion": false,
+      "event": "zterm.auth_changed",
+      "mode": "sse",
+      "uiDeltaAction": null,
+      "uiWindowEvent": null
+    },
+    {
+      "bumpsTasksVersion": false,
+      "event": "vault.credential_required",
+      "mode": "sse",
+      "uiDeltaAction": null,
+      "uiWindowEvent": null
+    },
+    {
+      "bumpsTasksVersion": false,
+      "event": "system.power_mode",
+      "mode": "sse",
+      "uiDeltaAction": null,
+      "uiWindowEvent": null
+    },
+    {
+      "bumpsTasksVersion": false,
+      "event": "runtime.pause_updated",
+      "mode": "sse",
+      "uiDeltaAction": "refresh_active_module",
+      "uiWindowEvent": null
+    },
+    {
+      "bumpsTasksVersion": false,
+      "event": "runtime.agent_stopped",
+      "mode": "sse",
+      "uiDeltaAction": "refresh_active_module",
+      "uiWindowEvent": null
+    },
+    {
+      "bumpsTasksVersion": false,
+      "event": "runtime.emergency_stop",
+      "mode": "sse",
+      "uiDeltaAction": "refresh_active_module",
+      "uiWindowEvent": null
+    },
+    {
+      "bumpsTasksVersion": false,
+      "event": "runtime.resumed_all",
+      "mode": "sse",
+      "uiDeltaAction": "refresh_active_module",
+      "uiWindowEvent": null
+    },
+    {
+      "bumpsTasksVersion": false,
+      "event": "runtime.startup_gate_updated",
+      "mode": "sse",
+      "uiDeltaAction": "refresh_active_module",
+      "uiWindowEvent": null
+    },
+    {
+      "bumpsTasksVersion": false,
+      "event": "runtime.storage_heavy_logs_pruning",
+      "mode": "sse",
+      "uiDeltaAction": null,
+      "uiWindowEvent": null
+    },
+    {
+      "bumpsTasksVersion": false,
+      "event": "runtime.storage_backup_required",
+      "mode": "sse",
+      "uiDeltaAction": null,
+      "uiWindowEvent": null
+    },
+    {
+      "bumpsTasksVersion": false,
+      "event": "daemon.freeze_complete",
+      "mode": "sse",
+      "uiDeltaAction": null,
+      "uiWindowEvent": null
+    },
+    {
+      "bumpsTasksVersion": false,
+      "event": "daemon.update_ready",
+      "mode": "sse",
+      "uiDeltaAction": null,
+      "uiWindowEvent": "ha:daemon-update-ready"
+    },
+    {
+      "bumpsTasksVersion": false,
+      "event": "daemon.restarting",
+      "mode": "sse",
+      "uiDeltaAction": null,
+      "uiWindowEvent": null
+    },
+    {
+      "bumpsTasksVersion": false,
+      "event": "daemon.lkg_promoted",
+      "mode": "sse",
+      "uiDeltaAction": null,
+      "uiWindowEvent": null
+    }
+  ],
+  "schemaVersion": 1,
+  "shellGrammar": {
+    "preSubcommandValueFlags": {
+      "cargo": [
+        "--manifest-path",
+        "-C",
+        "--config",
+        "-Z"
+      ],
+      "docker": [
+        "-H",
+        "--context",
+        "-n",
+        "--namespace",
+        "-f",
+        "--kubeconfig"
+      ],
+      "git": [
+        "-C",
+        "-c",
+        "--git-dir",
+        "--work-tree",
+        "--namespace"
+      ],
+      "kubectl": [
+        "-H",
+        "--context",
+        "-n",
+        "--namespace",
+        "-f",
+        "--kubeconfig"
+      ],
+      "npm": [
+        "--dir",
+        "-C",
+        "--prefix",
+        "--filter",
+        "-F"
+      ],
+      "pnpm": [
+        "--dir",
+        "-C",
+        "--prefix",
+        "--filter",
+        "-F"
+      ],
+      "tmux": [
+        "-S",
+        "-L",
+        "-f"
+      ],
+      "yarn": [
+        "--dir",
+        "-C",
+        "--prefix",
+        "--filter",
+        "-F"
+      ]
+    },
+    "setupBuiltins": [
+      "cd",
+      "pushd",
+      "popd",
+      "export",
+      "unset",
+      "set",
+      "source",
+      ".",
+      "true",
+      ":",
+      "umask"
+    ],
+    "subcommandClis": [
+      "git",
+      "cargo",
+      "npm",
+      "pnpm",
+      "yarn",
+      "npx",
+      "uv",
+      "pip",
+      "pip3",
+      "docker",
+      "kubectl",
+      "gh",
+      "brew",
+      "tmux",
+      "collab",
+      "zterm",
+      "rustup",
+      "go",
+      "dotnet",
+      "aws",
+      "gcloud",
+      "systemctl",
+      "launchctl"
+    ],
+    "wrapperTools": [
+      "exec_command",
+      "shell",
+      "run_command",
+      "bash",
+      "sh",
+      "zsh",
+      "exec"
+    ]
+  },
+  "sliceContracts": {
+    "bugs": {
+      "defaultLimit": 40,
+      "defaultStatusGroup": "all",
+      "endpoint": "/api/bugs"
+    },
+    "dashboard": {
+      "defaultLimit": 150,
+      "defaultStatusGroup": "active",
+      "endpoint": "/api/runtime/status"
+    },
+    "runtimeStatus": {
+      "endpoint": "/api/runtime/status?includeTasks=false"
+    },
+    "tasks": {
+      "compactSingle": "/api/tasks/{id}?view=compact",
+      "defaultLimit": 150,
+      "defaultStatusGroup": "active",
+      "endpoint": "/api/tasks"
+    }
+  },
+  "taskStatuses": {
+    "blocked": {
+      "activeRun": false,
+      "borderClass": "failed",
+      "cardCls": "fail",
+      "debugCls": "waiting",
+      "dot": "<span class=\"step-dot fail\"></span>",
+      "headerCls": "is-blocked",
+      "headerText": "受阻",
+      "internalTrackCls": "track-muted",
+      "internalTrackText": "⇄ 内部协调中",
+      "label": "已阻塞",
+      "live": true,
+      "liveOrReview": true,
+      "modelSwitchable": true,
+      "priorityHint": "P0",
+      "queued": false,
+      "reopenable": false,
+      "shortLabel": "待审",
+      "sidebarLabel": "受阻待审",
+      "terminal": false,
+      "terminalLabel": "已阻塞",
+      "trackCls": "track-blocked",
+      "trackText": "⚠ 受阻 (Blocked)",
+      "waitingOrBlocked": true
+    },
+    "created": {
+      "activeRun": true,
+      "borderClass": "",
+      "cardCls": "live",
+      "debugCls": "queued",
+      "dot": "<span class=\"step-dot\"></span>",
+      "headerCls": "is-queued",
+      "headerText": "待执行",
+      "label": "已创建",
+      "live": true,
+      "liveOrReview": true,
+      "modelSwitchable": true,
+      "priorityHint": null,
+      "queued": false,
+      "reopenable": false,
+      "shortLabel": "待跑",
+      "sidebarLabel": "待启动",
+      "terminal": false,
+      "terminalLabel": "已创建",
+      "trackCls": "track-muted",
+      "trackText": "○ 待执行",
+      "waitingOrBlocked": false
+    },
+    "failed": {
+      "activeRun": false,
+      "borderClass": "failed",
+      "cardCls": "fail",
+      "debugCls": "fail",
+      "dot": "<span class=\"step-dot fail\"></span>",
+      "headerCls": "is-failed",
+      "headerText": "已失败",
+      "label": "✕ 已失败",
+      "live": false,
+      "liveOrReview": false,
+      "modelSwitchable": true,
+      "priorityHint": "P1",
+      "queued": false,
+      "reopenable": true,
+      "shortLabel": "失败",
+      "sidebarLabel": "已失败",
+      "terminal": true,
+      "terminalLabel": "✕ 已失败",
+      "trackCls": "track-failed",
+      "trackText": "✕ 已失败",
+      "waitingOrBlocked": false
+    },
+    "queued": {
+      "activeRun": true,
+      "borderClass": "",
+      "cardCls": "live",
+      "debugCls": "queued",
+      "dot": "<span class=\"step-dot\"></span>",
+      "headerCls": "is-queued",
+      "headerText": "排队中",
+      "label": "排队中",
+      "live": true,
+      "liveOrReview": true,
+      "modelSwitchable": false,
+      "priorityHint": null,
+      "queued": true,
+      "reopenable": false,
+      "shortLabel": "排队",
+      "sidebarLabel": "排队中",
+      "terminal": false,
+      "terminalLabel": "排队中",
+      "trackCls": "track-muted",
+      "trackText": "○ 排队中",
+      "waitingOrBlocked": false
+    },
+    "ready_for_review": {
+      "activeRun": false,
+      "borderClass": "",
+      "cardCls": "idle",
+      "debugCls": "waiting",
+      "dot": "<span class=\"step-dot ok\"></span>",
+      "headerCls": "is-waiting",
+      "headerText": "待验收",
+      "label": "✓ 已交回待验收",
+      "live": false,
+      "liveOrReview": true,
+      "modelSwitchable": false,
+      "priorityHint": null,
+      "queued": false,
+      "reopenable": false,
+      "shortLabel": "待验",
+      "sidebarLabel": "待验收",
+      "terminal": false,
+      "terminalLabel": "✓ 已交回待验收",
+      "trackCls": "track-waiting",
+      "trackText": "◎ 待 Agent 验收",
+      "waitingOrBlocked": false
+    },
+    "running": {
+      "activeRun": true,
+      "borderClass": "active-run",
+      "cardCls": "live",
+      "debugCls": "running",
+      "dot": "<span class=\"pulse-dot\"></span>",
+      "headerCls": "is-running",
+      "headerText": "运行中",
+      "label": "运行中",
+      "live": true,
+      "liveOrReview": true,
+      "modelSwitchable": false,
+      "priorityHint": null,
+      "queued": false,
+      "reopenable": false,
+      "shortLabel": "运行",
+      "sidebarLabel": "忙碌",
+      "terminal": false,
+      "terminalLabel": "运行中",
+      "trackCls": "track-running",
+      "trackText": "运行中",
+      "waitingOrBlocked": false
+    },
+    "stopped": {
+      "activeRun": false,
+      "borderClass": "",
+      "cardCls": "idle",
+      "debugCls": "muted",
+      "dot": "<span class=\"step-dot\"></span>",
+      "headerCls": "is-stopped",
+      "headerText": "已停止",
+      "label": "■ 已停止",
+      "live": false,
+      "liveOrReview": false,
+      "modelSwitchable": true,
+      "priorityHint": null,
+      "queued": false,
+      "reopenable": true,
+      "shortLabel": "已停",
+      "sidebarLabel": "已停止",
+      "terminal": true,
+      "terminalLabel": "■ 已停止",
+      "trackCls": "track-muted",
+      "trackText": "■ 已停止",
+      "waitingOrBlocked": false
+    },
+    "succeeded": {
+      "activeRun": false,
+      "borderClass": "succeeded",
+      "cardCls": "done",
+      "debugCls": "ok",
+      "dot": "<span class=\"step-dot ok\"></span>",
+      "headerCls": "is-done",
+      "headerText": "已完成",
+      "label": "✓ 已完成",
+      "live": false,
+      "liveOrReview": false,
+      "modelSwitchable": true,
+      "priorityHint": null,
+      "queued": false,
+      "reopenable": false,
+      "shortLabel": "完成",
+      "sidebarLabel": "已完成",
+      "terminal": true,
+      "terminalLabel": "✓ 已完成",
+      "trackCls": "track-done",
+      "trackText": "✓ 已完成",
+      "waitingOrBlocked": false
+    },
+    "waiting": {
+      "activeRun": false,
+      "borderClass": "",
+      "cardCls": "idle",
+      "debugCls": "waiting",
+      "dot": "<span class=\"step-dot\"></span>",
+      "headerCls": "is-waiting",
+      "headerText": "等待输入",
+      "internalTrackCls": "track-muted",
+      "internalTrackText": "⇄ 内部协调中",
+      "label": "等待确认",
+      "live": true,
+      "liveOrReview": true,
+      "modelSwitchable": true,
+      "priorityHint": null,
+      "queued": false,
+      "reopenable": false,
+      "shortLabel": "待审",
+      "sidebarInternalLabel": "待命中",
+      "sidebarLabel": "待审批",
+      "terminal": false,
+      "terminalLabel": "等待确认",
+      "trackCls": "track-waiting",
+      "trackText": "⏳ 等待输入",
+      "waitingOrBlocked": true
+    }
+  },
+  "ticketStatuses": {
+    "blocked": {
+      "badgeCls": "track-blocked",
+      "cardCls": "fail",
+      "done": false,
+      "failed": true,
+      "label": "受阻"
+    },
+    "closed": {
+      "badgeCls": "track-muted",
+      "cardCls": "done",
+      "done": true,
+      "failed": false,
+      "label": "已关闭"
+    },
+    "failed": {
+      "badgeCls": "track-failed",
+      "cardCls": "fail",
+      "done": false,
+      "failed": true,
+      "label": "失败"
+    },
+    "in_progress": {
+      "badgeCls": "track-running",
+      "cardCls": "live",
+      "done": false,
+      "failed": false,
+      "label": "进行中"
+    },
+    "open": {
+      "badgeCls": "track-waiting",
+      "cardCls": "live",
+      "done": false,
+      "failed": false,
+      "label": "待处理"
+    },
+    "rejected": {
+      "badgeCls": "track-failed",
+      "cardCls": "fail",
+      "done": true,
+      "failed": true,
+      "label": "已驳回"
+    },
+    "resolved": {
+      "badgeCls": "track-done",
+      "cardCls": "done",
+      "done": true,
+      "failed": false,
+      "label": "已解决"
+    },
+    "succeeded": {
+      "badgeCls": "track-done",
+      "cardCls": "done",
+      "done": true,
+      "failed": false,
+      "label": "已完成"
+    },
+    "triaged": {
+      "badgeCls": "track-muted",
+      "cardCls": "idle",
+      "done": false,
+      "failed": false,
+      "label": "已分诊"
+    }
+  }
+}

@@ -72,6 +72,16 @@ export function resolveStatusMeta(status, table) {
   if (status && table && Object.prototype.hasOwnProperty.call(table, status)) {
     return table[status];
   }
+  if (!isUiStatusSchemaHydrated()) {
+    return {
+      dot: '<span class="step-dot"></span>',
+      borderClass: '',
+      terminalLabel: '状态加载中…',
+      cardCls: 'idle',
+      loading: true,
+      unknown: false,
+    };
+  }
   const raw = status == null || status === '' ? 'empty' : String(status);
   return {
     dot: '<span class="step-dot fail"></span>',
@@ -89,212 +99,11 @@ function statusOf(entityOrStatus) {
   return String(entityOrStatus || '');
 }
 
-// @table:ui object=Task kind=task_status_meta module=ui
-export const TASK_STATUS_META = {
-  running: {
-    dot: '<span class="pulse-dot"></span>',
-    borderClass: 'active-run',
-    terminalLabel: '运行中',
-    cardCls: 'live',
-    debugCls: 'running',
-    shortLabel: '运行',
-    sidebarLabel: '忙碌',
-    trackCls: 'track-running',
-    trackText: '运行中',
-    headerText: '运行中',
-    headerCls: 'is-running',
-    priorityHint: null,
-    activeRun: true,
-    queued: false,
-    live: true,
-    liveOrReview: true,
-    waitingOrBlocked: false,
-    reopenable: false,
-    terminal: false,
-    modelSwitchable: false,
-  },
-  queued: {
-    dot: '<span class="step-dot"></span>',
-    borderClass: '',
-    terminalLabel: '排队中',
-    cardCls: 'live',
-    debugCls: 'queued',
-    shortLabel: '排队',
-    sidebarLabel: '排队中',
-    trackCls: 'track-muted',
-    trackText: '○ 排队中',
-    headerText: '排队中',
-    headerCls: 'is-queued',
-    priorityHint: null,
-    activeRun: true,
-    queued: true,
-    live: true,
-    liveOrReview: true,
-    waitingOrBlocked: false,
-    reopenable: false,
-    terminal: false,
-    modelSwitchable: false,
-  },
-  created: {
-    dot: '<span class="step-dot"></span>',
-    borderClass: '',
-    terminalLabel: '已创建',
-    cardCls: 'live',
-    debugCls: 'queued',
-    shortLabel: '待跑',
-    sidebarLabel: '待启动',
-    trackCls: 'track-muted',
-    trackText: '○ 待执行',
-    headerText: '待执行',
-    headerCls: 'is-queued',
-    priorityHint: null,
-    activeRun: true,
-    queued: false,
-    live: true,
-    liveOrReview: true,
-    waitingOrBlocked: false,
-    reopenable: false,
-    terminal: false,
-    modelSwitchable: true,
-  },
-  waiting: {
-    dot: '<span class="step-dot"></span>',
-    borderClass: '',
-    terminalLabel: '等待确认',
-    cardCls: 'idle',
-    debugCls: 'waiting',
-    shortLabel: '待审',
-    sidebarLabel: '待审批',
-    sidebarInternalLabel: '待命中',
-    trackCls: 'track-waiting',
-    trackText: '⏳ 等待输入',
-    internalTrackCls: 'track-muted',
-    internalTrackText: '⇄ 内部协调中',
-    headerText: '等待输入',
-    headerCls: 'is-waiting',
-    priorityHint: null,
-    activeRun: false,
-    queued: false,
-    live: true,
-    liveOrReview: true,
-    waitingOrBlocked: true,
-    reopenable: false,
-    terminal: false,
-    modelSwitchable: true,
-  },
-  blocked: {
-    dot: '<span class="step-dot fail"></span>',
-    borderClass: 'failed',
-    terminalLabel: '已阻塞',
-    cardCls: 'fail',
-    debugCls: 'waiting',
-    shortLabel: '待审',
-    sidebarLabel: '受阻待审',
-    trackCls: 'track-blocked',
-    trackText: '⚠ 受阻 (Blocked)',
-    internalTrackCls: 'track-muted',
-    internalTrackText: '⇄ 内部协调中',
-    headerText: '受阻',
-    headerCls: 'is-blocked',
-    priorityHint: 'P0',
-    activeRun: false,
-    queued: false,
-    live: true,
-    liveOrReview: true,
-    waitingOrBlocked: true,
-    reopenable: false,
-    terminal: false,
-    modelSwitchable: true,
-  },
-  ready_for_review: {
-    dot: '<span class="step-dot ok"></span>',
-    borderClass: '',
-    terminalLabel: '✓ 已交回待验收',
-    cardCls: 'idle',
-    debugCls: 'waiting',
-    shortLabel: '待验',
-    sidebarLabel: '待验收',
-    trackCls: 'track-waiting',
-    trackText: '◎ 待 Agent 验收',
-    headerText: '待验收',
-    headerCls: 'is-waiting',
-    priorityHint: null,
-    activeRun: false,
-    queued: false,
-    live: false,
-    liveOrReview: true,
-    waitingOrBlocked: false,
-    reopenable: false,
-    terminal: false,
-    modelSwitchable: false,
-  },
-  succeeded: {
-    dot: '<span class="step-dot ok"></span>',
-    borderClass: 'succeeded',
-    terminalLabel: '✓ 已完成',
-    cardCls: 'done',
-    debugCls: 'ok',
-    shortLabel: '完成',
-    sidebarLabel: '已完成',
-    trackCls: 'track-done',
-    trackText: '✓ 已完成',
-    headerText: '已完成',
-    headerCls: 'is-done',
-    priorityHint: null,
-    activeRun: false,
-    queued: false,
-    live: false,
-    liveOrReview: false,
-    waitingOrBlocked: false,
-    reopenable: false,
-    terminal: true,
-    modelSwitchable: true,
-  },
-  failed: {
-    dot: '<span class="step-dot fail"></span>',
-    borderClass: 'failed',
-    terminalLabel: '✕ 已失败',
-    cardCls: 'fail',
-    debugCls: 'fail',
-    shortLabel: '失败',
-    sidebarLabel: '已失败',
-    trackCls: 'track-failed',
-    trackText: '✕ 已失败',
-    headerText: '已失败',
-    headerCls: 'is-failed',
-    priorityHint: 'P1',
-    activeRun: false,
-    queued: false,
-    live: false,
-    liveOrReview: false,
-    waitingOrBlocked: false,
-    reopenable: true,
-    terminal: true,
-    modelSwitchable: true,
-  },
-  stopped: {
-    dot: '<span class="step-dot"></span>',
-    borderClass: '',
-    terminalLabel: '■ 已停止',
-    cardCls: 'idle',
-    debugCls: 'muted',
-    shortLabel: '已停',
-    sidebarLabel: '已停止',
-    trackCls: 'track-muted',
-    trackText: '■ 已停止',
-    headerText: '已停止',
-    headerCls: 'is-stopped',
-    priorityHint: null,
-    activeRun: false,
-    queued: false,
-    live: false,
-    liveOrReview: false,
-    waitingOrBlocked: false,
-    reopenable: true,
-    terminal: true,
-    modelSwitchable: true,
-  },
-};
+// Task status rows live in `ha_operators::status_projection_op::TASK_UI_STATUS_META_TABLE`.
+// Hydrated exclusively from `GET /api/system/ui-schema` (backend `ha_operators::status_projection_op`);
+// zero local copy — see U5 in docs/audits/2026-12-18-architecture-appsdk-conformance-audit.md.
+export const TASK_STATUS_META = {};
+
 
 // @table:ui object=CircuitBreaker kind=circuit_status_meta module=ui
 const CIRCUIT_STATUS_META = {
@@ -306,27 +115,17 @@ const CIRCUIT_STATUS_META = {
   unknown:   { label: '待探测',   color: '',        border: '', muted: true },
 };
 
-// @table:ui object=Bug kind=bug_status_meta module=ui
-export const BUG_STATUS_META = {
-  open:        { pending: true,  closed: false, label: '待处理' },
-  reopened:    { pending: true,  closed: false, label: '已重开' },
-  in_progress: { pending: false, closed: false, label: '处理中' },
-  resolved:    { pending: false, closed: true,  label: '已解决' },
-  closed:      { pending: false, closed: true,  label: '已关闭' },
-};
+// Bug status rows live in `ha_operators::status_projection_op::BUG_UI_STATUS_META_TABLE`.
+// Hydrated exclusively from `GET /api/system/ui-schema` (backend `ha_operators::status_projection_op`);
+// zero local copy — see U5 in docs/audits/2026-12-18-architecture-appsdk-conformance-audit.md.
+export const BUG_STATUS_META = {};
 
-// @table:ui object=Ticket kind=ticket_status_meta module=ui
-export const TICKET_STATUS_META = {
-  open:        { done: false, failed: false, cardCls: 'live', label: '待处理', badgeCls: 'track-waiting' },
-  triaged:     { done: false, failed: false, cardCls: 'idle', label: '已分诊', badgeCls: 'track-muted' },
-  in_progress: { done: false, failed: false, cardCls: 'live', label: '进行中', badgeCls: 'track-running' },
-  blocked:     { done: false, failed: true,  cardCls: 'fail', label: '受阻',   badgeCls: 'track-blocked' },
-  failed:      { done: false, failed: true,  cardCls: 'fail', label: '失败',   badgeCls: 'track-failed' },
-  rejected:    { done: true,  failed: true,  cardCls: 'fail', label: '已驳回', badgeCls: 'track-failed' },
-  resolved:    { done: true,  failed: false, cardCls: 'done', label: '已解决', badgeCls: 'track-done' },
-  closed:      { done: true,  failed: false, cardCls: 'done', label: '已关闭', badgeCls: 'track-muted' },
-  succeeded:   { done: true,  failed: false, cardCls: 'done', label: '已完成', badgeCls: 'track-done' },
-};
+
+// Ticket status rows live in `ha_operators::status_projection_op::TICKET_UI_STATUS_META_TABLE`.
+// Hydrated exclusively from `GET /api/system/ui-schema` (backend `ha_operators::status_projection_op`);
+// zero local copy — see U5 in docs/audits/2026-12-18-architecture-appsdk-conformance-audit.md.
+export const TICKET_STATUS_META = {};
+
 
 // @table:ui object=PlanStep kind=plan_step_status_meta module=ui
 const PLAN_STEP_STATUS_META = {
@@ -413,19 +212,27 @@ export function resolveClusterRoleLabel(roleOrCluster, { short = false, emptyOnU
   return short ? meta.shortLabel : meta.label;
 }
 
-// @table:ui object=RoleScope kind=role_visibility_meta module=ui
-const ROLE_VISIBILITY_META = {
-  ceo:      { canSeeForeignProjects: true,  canRouteCrossProject: true,  canQueryForeignProjectScope: true,  crossProjectCoordPolicy: 'unrestricted' },
-  explicit: { canSeeForeignProjects: false, canRouteCrossProject: false, canQueryForeignProjectScope: false, crossProjectCoordPolicy: 'resource_conflict_or_explicit_user_request_only' },
-  implicit: { canSeeForeignProjects: false, canRouteCrossProject: false, canQueryForeignProjectScope: false, crossProjectCoordPolicy: 'forbidden' },
-  memory:   { canSeeForeignProjects: false, canRouteCrossProject: false, canQueryForeignProjectScope: false, crossProjectCoordPolicy: 'forbidden' },
-  patrol:   { canSeeForeignProjects: false, canRouteCrossProject: false, canQueryForeignProjectScope: false, crossProjectCoordPolicy: 'forbidden' },
-  auditor:  { canSeeForeignProjects: false, canRouteCrossProject: false, canQueryForeignProjectScope: false, crossProjectCoordPolicy: 'forbidden' },
-};
+// Role scope rows live in `ha_operators::fsm::lookup_scope_visibility` (exported by ha-server).
+// Hydrated exclusively from `GET /api/system/ui-schema` (backend `ha_operators::status_projection_op`);
+// zero local copy — see U5 in docs/audits/2026-12-18-architecture-appsdk-conformance-audit.md.
+const ROLE_VISIBILITY_META = {};
+
+
+/**
+ * Fail-closed role scope facts. Before `/api/system/ui-schema` hydration no scope is granted and
+ * `unresolved` marks the row as not-yet-known (never fabricated as `implicit`).
+ */
+const UNRESOLVED_ROLE_VISIBILITY = Object.freeze({
+  canSeeForeignProjects: false,
+  canRouteCrossProject: false,
+  canQueryForeignProjectScope: false,
+  crossProjectCoordPolicy: 'unresolved_backend_schema_not_hydrated',
+  unresolved: true,
+});
 
 function lookupRoleVisibilityMeta(role) {
   const key = String(role || '').toLowerCase();
-  return liveSchemaTables.roleVisibility[key] || ROLE_VISIBILITY_META[key] || ROLE_VISIBILITY_META.implicit;
+  return liveSchemaTables.roleVisibility[key] || UNRESOLVED_ROLE_VISIBILITY;
 }
 
 export function isCrossProjectScopeAgent(agent) {
@@ -549,38 +356,36 @@ export function resolvePlanStepStatus(rawStatus, isTerminalTask, terminalSucceed
   return raw;
 }
 
-// @table:protocols object=DesignStatus module=ui_op_table
-export const DESIGN_STATUS_META = {
-  running:          { running: true,  waitingHuman: false, active: true,  cls: 'is-running', dot: '<span class="pulse-dot"></span>',       label: 'Design 运行中',  btnText: '查看进度 →' },
-  paused_for_human: { running: false, waitingHuman: true,  active: true,  cls: 'is-waiting', dot: '<span class="step-dot"></span>',        label: '等待人类介入',   btnText: '介入讨论 →' },
-  ready:            { running: false, waitingHuman: true,  active: true,  cls: 'is-ready',   dot: '<span class="step-dot"></span>',        label: '已建群 · 待启动', btnText: '进入 Design →' },
-  approved:         { running: false, waitingHuman: false, active: false, cls: 'is-done',    dot: '<span class="step-dot ok"></span>',     label: '已完成 · 已定稿', btnText: '查看方案 →' },
-  completed:        { running: false, waitingHuman: false, active: false, cls: 'is-done',    dot: '<span class="step-dot"></span>',        label: '已结束',         btnText: '查看方案 →' },
-  failed:           { running: false, waitingHuman: false, active: false, cls: 'is-failed',  dot: '<span class="step-dot fail"></span>',   label: '已失败停机',     btnText: '查看详情 →' },
-  stopped:          { running: false, waitingHuman: false, active: false, cls: 'is-done',    dot: '<span class="step-dot"></span>',        label: '已停止',         btnText: '查看方案 →' },
-  rejected:         { running: false, waitingHuman: false, active: false, cls: 'is-failed',  dot: '<span class="step-dot fail"></span>',   label: '已驳回',         btnText: '查看详情 →' },
-  cancelled:        { running: false, waitingHuman: false, active: false, cls: 'is-done',    dot: '<span class="step-dot"></span>',        label: '已取消',         btnText: '查看方案 →' },
-  closed:           { running: false, waitingHuman: false, active: false, cls: 'is-done',    dot: '<span class="step-dot"></span>',        label: '已关闭',         btnText: '查看方案 →' },
-};
+// Design status rows live in `ha_operators::status_projection_op::DESIGN_UI_STATUS_META_TABLE`.
+// Hydrated exclusively from `GET /api/system/ui-schema` (backend `ha_operators::status_projection_op`);
+// zero local copy — see U5 in docs/audits/2026-12-18-architecture-appsdk-conformance-audit.md.
+export const DESIGN_STATUS_META = {};
 
-// @table:ui object=Memory kind=memory_status_meta module=ui
-export const MEMORY_STATUS_META = {
-  pending:  { pending: true,  approved: false, rejected: false, label: '待审批', badgeCls: 'is-waiting' },
-  revising: { pending: true,  approved: false, rejected: false, label: '修订中', badgeCls: 'is-waiting' },
-  approved: { pending: false, approved: true,  rejected: false, label: '已通过', badgeCls: 'is-done' },
-  rejected: { pending: false, approved: false, rejected: true,  label: '已驳回', badgeCls: 'is-failed' },
-};
+
+// Memory status rows live in `ha_operators::status_projection_op::MEMORY_UI_STATUS_META_TABLE`.
+// Hydrated exclusively from `GET /api/system/ui-schema` (backend `ha_operators::status_projection_op`);
+// zero local copy — see U5 in docs/audits/2026-12-18-architecture-appsdk-conformance-audit.md.
+export const MEMORY_STATUS_META = {};
+
 
 const liveSchemaTables = {
   hydrated: false,
-  taskStatuses: { ...TASK_STATUS_META },
-  bugStatuses: { ...BUG_STATUS_META },
-  ticketStatuses: { ...TICKET_STATUS_META },
-  designStatuses: { ...DESIGN_STATUS_META },
-  memoryStatuses: { ...MEMORY_STATUS_META },
-  roleVisibility: { ...ROLE_VISIBILITY_META },
+  taskStatuses: TASK_STATUS_META,
+  bugStatuses: BUG_STATUS_META,
+  ticketStatuses: TICKET_STATUS_META,
+  designStatuses: DESIGN_STATUS_META,
+  memoryStatuses: MEMORY_STATUS_META,
+  roleVisibility: ROLE_VISIBILITY_META,
   sliceContracts: {},
 };
+
+/**
+ * Whether `GET /api/system/ui-schema` has been applied. Before hydration the UI must render an
+ * explicit loading state (never a fabricated status label or terminal class).
+ */
+export function isUiStatusSchemaHydrated() {
+  return liveSchemaTables.hydrated === true;
+}
 
 /**
  * Hydrate frontend status tables directly from backend `GET /api/system/ui-schema`

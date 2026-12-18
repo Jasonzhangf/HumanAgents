@@ -1,3 +1,4 @@
+import { readFile } from 'node:fs/promises';
 import assert from 'node:assert/strict';
 import {
   UI_NAV_ACTION_TABLE,
@@ -22,7 +23,7 @@ import {
   resolveSessionScrollIntent,
   resolveOverviewViewRoute,
 } from '../../docs/ui/operators/ui-route-table.js';
-import { hydrateUiSchemaFromBackend } from '../../docs/ui/operators/op-table.js';
+import { hydrateUiSchemaFromBackend, isUiStatusSchemaHydrated } from '../../docs/ui/operators/op-table.js';
 import {
   isMemoryBackgroundTask,
   isHumanApprovalRequired,
@@ -46,6 +47,26 @@ import {
   getNavigationReadSignal,
   isAbortError,
 } from '../../docs/ui/api/client.js';
+
+
+// U5: backend `/api/system/ui-schema` is the only status-table source; hydrate the checked-in
+// fixture (drift-guarded by `crates/ha-server/tests/ui_schema_fixture.rs`) before status projections.
+const UI_SCHEMA_FIXTURE = JSON.parse(
+  await readFile(new URL('../fixtures/ui-schema.json', import.meta.url), 'utf8'),
+);
+assert.equal(isUiStatusSchemaHydrated(), false, 'status tables must start unhydrated (zero local copy)');
+// Status projection tables only; provider defaults keep their own dedicated hydration assertions below.
+hydrateUiSchemaFromBackend({
+  taskStatuses: UI_SCHEMA_FIXTURE.taskStatuses,
+  bugStatuses: UI_SCHEMA_FIXTURE.bugStatuses,
+  ticketStatuses: UI_SCHEMA_FIXTURE.ticketStatuses,
+  designStatuses: UI_SCHEMA_FIXTURE.designStatuses,
+  memoryStatuses: UI_SCHEMA_FIXTURE.memoryStatuses,
+  roleVisibility: UI_SCHEMA_FIXTURE.roleVisibility,
+  sliceContracts: UI_SCHEMA_FIXTURE.sliceContracts,
+});
+assert.equal(isUiStatusSchemaHydrated(), true, 'fixture hydration must succeed');
+
 
 
 // Table 1: UI_NAV_ACTION_TABLE Transition Matrix
@@ -889,7 +910,12 @@ for (const [actionId, rule] of Object.entries(UI_NAV_ACTION_TABLE)) {
     pendingApproval: { requiresHuman: true, currentApprover: 'human' },
   };
   assert.equal(isMemoryBackgroundTask(memAuditTask), true);
-  assert.equal(isMemoryBackgroundTask({ taskId: 't-mem-role', agentKey: 'proj-x:memory' }), true);
+  assert.equal(
+    isMemoryBackgroundTask({ taskId: 't-mem-role', agentKey: 'proj-x:memory' }),
+    false,
+    'agentKey suffix alone must not decide memory background (typed taskCategory only)',
+  );
+  assert.equal(isMemoryBackgroundTask({ taskId: 't-diag', taskCategory: 'system_diagnostic' }), true);
   assert.equal(isMemoryBackgroundTask(normalTask), false);
   assert.equal(isHumanApprovalRequired(memAuditTask), false);
   assert.equal(isHumanApprovalRequired(normalTask), true);

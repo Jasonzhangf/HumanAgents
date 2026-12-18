@@ -9,6 +9,10 @@ pub mod macos_tcc;
 pub mod node_proxy;
 mod routes;
 
+/// Single-source backend UI projection schema value, exported for drift gates
+/// (`tests/ui_schema_fixture.rs`) and `GET /api/system/ui-schema`.
+pub use routes::build_system_ui_schema_value as ui_schema_value;
+
 use axum::middleware;
 use axum::routing::{any, get, post, put};
 use axum::Router;

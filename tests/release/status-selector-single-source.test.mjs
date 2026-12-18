@@ -15,6 +15,8 @@ import {
 } from '../../docs/ui/operators/op-table.js';
 import { renderProjectCard } from '../../docs/ui/views/sidebar-view.js';
 import { state } from '../../docs/ui/state/store.js';
+// U5: zero local status-table copy — hydrate the drift-guarded backend projection fixture.
+import '../ui/hydrate-ui-schema.mjs';
 
 
 test('gate_single_ui_status_projection_conservation_and_tree_pill_consistency', () => {

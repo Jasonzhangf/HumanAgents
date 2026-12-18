@@ -23,6 +23,7 @@ import {
   UiTaskPillAndTopDockChip,
 } from '../../docs/ui/operators/session-stream-chips.js';
 import { formatElapsedChinese } from '../../docs/ui/operators/checkpoint-view.js';
+import './hydrate-ui-schema.mjs';
 
 test('UiSessionChannelAndDispatchChip: incoming parser, dispatch/channel rules, conclusion plan, and cold-table overrides', () => {
   const topology = {

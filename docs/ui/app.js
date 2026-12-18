@@ -43,6 +43,7 @@ import { applyButtonStyle } from './operators/button-style.js';
 import {
   isTaskActiveRun,
   isTaskWaiting,
+  isUiStatusSchemaHydrated,
   hydrateUiSchemaFromBackend,
 } from './operators/op-table.js';
 
@@ -59,14 +60,23 @@ const lazyOpenVaultModal = async (...args) => (await loadChunk('./components/vau
 
 window.__HA_APP_BOOTED__ = true;
 applyButtonStyle();
-void apiClient.getUiSchema().then((schema) => {
-  if (schema?.ok) {
-    hydrateUiSchemaFromBackend(schema);
-    hydrateUiRoutesFromBackend(schema);
-    if (Array.isArray(schema.projectCenterTabs)) state.projectCenterTabs = schema.projectCenterTabs;
-    if (schema.memberBusinessStatuses) state.memberBusinessStatuses = schema.memberBusinessStatuses;
-    if (schema.memberRuntimeStatuses) state.memberRuntimeStatuses = schema.memberRuntimeStatuses;
+// Backend `/api/system/ui-schema` is the ONLY status/route table source. Until it lands the UI
+// renders an explicit loading state (`resolveStatusMeta` -> `loading`) and no task data is
+// fetched, so no terminal/approval state is ever fabricated from a local default.
+const uiSchemaReady = apiClient.getUiSchema().then((schema) => {
+  if (!schema?.ok) {
+    state.uiSchemaLoadError = 'ui-schema 未返回 ok，状态表未加载';
+    return false;
   }
+  hydrateUiSchemaFromBackend(schema);
+  hydrateUiRoutesFromBackend(schema);
+  if (Array.isArray(schema.projectCenterTabs)) state.projectCenterTabs = schema.projectCenterTabs;
+  if (schema.memberBusinessStatuses) state.memberBusinessStatuses = schema.memberBusinessStatuses;
+  if (schema.memberRuntimeStatuses) state.memberRuntimeStatuses = schema.memberRuntimeStatuses;
+  return true;
+}).catch((err) => {
+  state.uiSchemaLoadError = `ui-schema 加载失败：${String(err?.message || err)}`;
+  return false;
 });
 installMobileSelectSheet();
 initOtaUpdater({ buttonEl: document.getElementById('ota-restart-update-btn') });
@@ -105,6 +115,14 @@ function showOverviewShell(hideAgentControls = true, toggleBtnLabel = null) {
 let runtimeSync = null;
 
 function renderView() {
+  // Fail-visible status-table state: never let a missing/!ok `ui-schema` hide behind silent defaults.
+  if (state.uiSchemaLoadError) {
+    els.livenessBadgeEl.textContent = '状态表未加载';
+    els.livenessBadgeEl.title = state.uiSchemaLoadError;
+  } else if (!isUiStatusSchemaHydrated()) {
+    els.livenessBadgeEl.textContent = '状态表加载中…';
+    els.livenessBadgeEl.title = '等待 GET /api/system/ui-schema 返回后端状态投影';
+  }
   if (state.viewMode !== 'memory-approvals' && state.hasUnflushedMemoryRejections) {
     state.hasUnflushedMemoryRejections = false;
     void apiClient.flushMemoryRejectionReflection();
@@ -278,4 +296,4 @@ document.addEventListener('click', (ev) => {
   }
 });
 
-runtimeSync.start();
+uiSchemaReady.then(() => runtimeSync.start());
