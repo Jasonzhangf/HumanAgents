@@ -8,7 +8,7 @@ impl KernelRuntime {
     pub fn sanitize_erp_skill_slug(raw: &str) -> Result<String, String> {
         let slug = raw.trim().to_ascii_lowercase();
         if slug.is_empty() || slug.len() > 64 {
-            return Err("scope=\"erp_skill\" 必须填写合法的 targetSkill（1–64 字符，仅允许小写字母、数字、连字符 `-` 或下划线 `_`，例如 `internal-collaboration-ticket`、`ceo-explicit-routing`、`concurrent-dag-scheduling`、`internal-tools`）。".to_string());
+            return Err("scope=\"erp_skill\" 必须填写合法的 targetSkill（1–64 字符，仅允许小写字母、数字、连字符 `-` 或下划线 `_`，例如 `internal-collaboration-ticket`、`internal-tools`、`patrol-sentinel-scripts`、`web-search`）。".to_string());
         }
         if !slug
             .chars()

@@ -29,7 +29,7 @@ mod tests {
     #[test]
     fn builtin_skills_have_valid_frontmatter_and_no_legacy_gp_mvp() {
         let entries = builtin_skill_entries();
-        assert_eq!(entries.len(), 11);
+        assert_eq!(entries.len(), 9);
         assert!(
             entries.iter().any(|(name, _)| *name == "fsm-operator-architecture"),
             "builtin skills must bundle `fsm-operator-architecture`"
@@ -558,17 +558,20 @@ model = "claude-sonnet-4-6"
     }
 
     #[test]
-    fn install_builtin_skills_persists_role_variants_and_tool_allowlists_align() {
+    fn install_builtin_skills_persists_lean_skills_and_tool_allowlists_align() {
         let dir = std::env::temp_dir().join(format!("ha-skill-variants-{}", std::process::id()));
         let _ = fs::remove_dir_all(&dir);
         fs::create_dir_all(&dir).unwrap();
         install_builtin_skills(&dir);
 
         assert!(dir.join("skills/internal-collaboration-ticket/SKILL.md").is_file());
-        assert!(dir.join("skills/internal-collaboration-ticket/explicit.md").is_file());
-        assert!(dir.join("skills/internal-collaboration-ticket/implicit.md").is_file());
-        assert!(dir.join("skills/internal-tools/explicit.md").is_file());
-        assert!(dir.join("skills/internal-tools/implicit.md").is_file());
+        assert!(dir.join("skills/internal-tools/SKILL.md").is_file());
+        assert!(dir.join("skills/web-search/SKILL.md").is_file());
+        assert!(dir.join("skills/qqbot-channel/SKILL.md").is_file());
+        assert!(!dir.join("skills/ceo-explicit-routing").exists());
+        assert!(!dir.join("skills/concurrent-dag-scheduling").exists());
+        assert!(!dir.join("skills/internal-collaboration-ticket/explicit.md").exists());
+        assert!(!dir.join("skills/internal-tools/implicit.md").exists());
 
         // Role tool parity checks
         let ceo_tools = default_allowed_tools(ha_types::ConsoleAgentRole::Ceo);
@@ -580,9 +583,29 @@ model = "claude-sonnet-4-6"
         assert!(!worker_tools.contains(&"bug.create") && !worker_tools.contains(&"bug.update"));
         assert_eq!(
             routed_skills_for_agent(ha_types::ConsoleAgentRole::Implicit, Some(SubagentRole::Worker)),
-            Some(&["internal-tools", "web-search", "nn-browser", "ego-browser"][..])
+            Some(&["internal-tools", "web-search"][..])
         );
+        for role in [
+            ha_types::ConsoleAgentRole::Ceo,
+            ha_types::ConsoleAgentRole::Explicit,
+            ha_types::ConsoleAgentRole::Patrol,
+        ] {
+            let routed = routed_skills_for_agent(role, None).unwrap();
+            assert!(!routed.contains(&"qqbot-channel"));
+        }
         let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn upsert_local_browser_env_section_preserves_approved_updates() {
+        let base = "head\n\n<!-- ha:local-browser-env:start -->\nold\n<!-- ha:local-browser-env:end -->\n\n<!-- ha:approved-erp-updates -->\n- keep-me\n";
+        let updated = upsert_local_browser_env_section(
+            base,
+            "## Local Browser & Web Search Environment\n- nn-browser: /bin/nn-browser",
+        );
+        assert!(updated.contains("- nn-browser: /bin/nn-browser"));
+        assert!(!updated.contains("\nold\n"));
+        assert!(updated.contains("<!-- ha:approved-erp-updates -->\n- keep-me"));
     }
 
     #[test]

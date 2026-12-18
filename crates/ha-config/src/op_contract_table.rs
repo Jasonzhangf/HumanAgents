@@ -735,7 +735,7 @@ pub const OPERATION_CONTRACT_TABLE: &[OpContractRow] = &[
         "Commit a non-conflicting factual observation or patrol delta/pattern into Layer 1 stream memory.",
         &[opt("projectId", Str, ""), req("title", Str, ""), req("content", Str, "")]),
     kr_mut("memory.propose_approval", R::MEMORY, perm("memory", "human_approve_required", "crates/ha-operators/src/fsm/memory_approval_fsm_op.rs:27"),
-        "Propose a curated memory, Ontology conflict resolution, or ERP workflow Skill improvement for user approval (`user_preference`, `global_memory`, `project_memory`, or `erp_skill`).",
+        "Propose a curated memory, Ontology conflict resolution, or workflow Skill improvement for user approval (`user_preference`, `global_memory`, `project_memory`, or `erp_skill`).",
         &[req("scope", StrEnum(&["user_preference", "global_memory", "project_memory", "erp_skill"]), ""), opt("projectId", Str, ""), opt("targetSkill", Str, "Required when scope=\"erp_skill\": target Skill slug to update on approval."), req("title", Str, ""), req("content", Str, ""), opt("conflict", Str, "")]),
 
     // 7. Post-Hoc Bug & Ticket Ledger (8 model-exposed; ticket.resolve is the sole formal Review exit gate)

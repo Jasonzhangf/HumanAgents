@@ -12,11 +12,6 @@ pub(super) fn user_home() -> PathBuf {
 /// User-managed global skills are outside HumanAgent's distribution boundary.
 pub fn builtin_skill_entries() -> &'static [(&'static str, &'static str)] {
     &[
-        ("ceo-explicit-routing", BUILTIN_SKILL_CEO_EXPLICIT_ROUTING),
-        (
-            "concurrent-dag-scheduling",
-            BUILTIN_SKILL_CONCURRENT_DAG_SCHEDULING,
-        ),
         (
             "fsm-operator-architecture",
             BUILTIN_SKILL_FSM_OPERATOR_ARCHITECTURE,
@@ -36,10 +31,12 @@ pub fn builtin_skill_entries() -> &'static [(&'static str, &'static str)] {
 }
 
 /// Delimiter separating built-in base Skill text (refreshed on OTA upgrades) from user-approved
-/// ERP workflow improvements appended by Memory Agent approvals (preserved across restarts & OTA).
+/// workflow improvements appended by Memory Agent approvals (preserved across restarts & OTA).
 pub const APPROVED_SKILL_UPDATES_MARKER: &str = "<!-- ha:approved-erp-updates -->";
+pub const LOCAL_BROWSER_ENV_START_MARKER: &str = "<!-- ha:local-browser-env:start -->";
+pub const LOCAL_BROWSER_ENV_END_MARKER: &str = "<!-- ha:local-browser-env:end -->";
 
-/// Merges a fresh built-in Skill document with any user-approved ERP updates already persisted
+/// Merges a fresh built-in Skill document with any user-approved updates already persisted
 /// below `APPROVED_SKILL_UPDATES_MARKER`, ensuring OTA upgrades never wipe approved skill rules.
 pub fn merge_builtin_skill_preserving_approved_updates(
     builtin_content: &str,
@@ -57,18 +54,34 @@ pub fn merge_builtin_skill_preserving_approved_updates(
     format!("{base}\n")
 }
 
-pub fn builtin_skill_variant_content(rel_path: &str) -> Option<&'static str> {
-    match rel_path {
-        "skills/internal-collaboration-ticket/explicit.md" => {
-            Some(BUILTIN_SKILL_INTERNAL_COLLABORATION_TICKET_EXPLICIT)
+/// Updates the `<!-- ha:local-browser-env:start -->...<!-- ha:local-browser-env:end -->` block
+/// inside `web-search/SKILL.md` while preserving any trailing `<!-- ha:approved-erp-updates -->` tail.
+pub fn upsert_local_browser_env_section(skill_content: &str, rendered_env_section: &str) -> String {
+    let env_trimmed = rendered_env_section.trim();
+    let replacement =
+        format!("{LOCAL_BROWSER_ENV_START_MARKER}\n{env_trimmed}\n{LOCAL_BROWSER_ENV_END_MARKER}");
+    if let Some(start) = skill_content.find(LOCAL_BROWSER_ENV_START_MARKER) {
+        if let Some(rel_end) = skill_content[start..].find(LOCAL_BROWSER_ENV_END_MARKER) {
+            let end = start + rel_end + LOCAL_BROWSER_ENV_END_MARKER.len();
+            let before = skill_content[..start].trim_end();
+            let after = skill_content[end..].trim_start();
+            return if after.is_empty() {
+                format!("{before}\n\n{replacement}\n")
+            } else {
+                format!("{before}\n\n{replacement}\n\n{after}\n")
+            };
         }
-        "skills/internal-collaboration-ticket/implicit.md" => {
-            Some(BUILTIN_SKILL_INTERNAL_COLLABORATION_TICKET_IMPLICIT)
-        }
-        "skills/internal-tools/explicit.md" => Some(BUILTIN_SKILL_INTERNAL_TOOLS_EXPLICIT),
-        "skills/internal-tools/implicit.md" => Some(BUILTIN_SKILL_INTERNAL_TOOLS_IMPLICIT),
-        _ => None,
     }
+    if let Some(approved_idx) = skill_content.find(APPROVED_SKILL_UPDATES_MARKER) {
+        let head = skill_content[..approved_idx].trim_end();
+        let tail = skill_content[approved_idx..].trim_end();
+        return format!("{head}\n\n{replacement}\n\n{tail}\n");
+    }
+    format!("{}\n\n{replacement}\n", skill_content.trim_end())
+}
+
+pub fn builtin_skill_variant_content(_rel_path: &str) -> Option<&'static str> {
+    None
 }
 
 pub fn install_builtin_skills(data_root: &Path) {
@@ -166,24 +179,12 @@ const COMPILED_PROMPT_WORKER: &str =
 const COMPILED_PROMPT_REVIEWER: &str =
     include_str!(concat!(env!("OUT_DIR"), "/compiled_prompts/reviewer.md"));
 
-const BUILTIN_SKILL_CEO_EXPLICIT_ROUTING: &str =
-    include_str!("../skills/ceo-explicit-routing/SKILL.md");
-const BUILTIN_SKILL_CONCURRENT_DAG_SCHEDULING: &str =
-    include_str!("../skills/concurrent-dag-scheduling/SKILL.md");
 const BUILTIN_SKILL_FSM_OPERATOR_ARCHITECTURE: &str =
     include_str!("../skills/fsm-operator-architecture/SKILL.md");
 const BUILTIN_SKILL_HUMANAGENT_CLI: &str = include_str!("../skills/humanagent-cli/SKILL.md");
 const BUILTIN_SKILL_INTERNAL_COLLABORATION_TICKET: &str =
     include_str!("../skills/internal-collaboration-ticket/SKILL.md");
-const BUILTIN_SKILL_INTERNAL_COLLABORATION_TICKET_EXPLICIT: &str =
-    include_str!("../skills/internal-collaboration-ticket/explicit.md");
-const BUILTIN_SKILL_INTERNAL_COLLABORATION_TICKET_IMPLICIT: &str =
-    include_str!("../skills/internal-collaboration-ticket/implicit.md");
 const BUILTIN_SKILL_INTERNAL_TOOLS: &str = include_str!("../skills/internal-tools/SKILL.md");
-const BUILTIN_SKILL_INTERNAL_TOOLS_EXPLICIT: &str =
-    include_str!("../skills/internal-tools/explicit.md");
-const BUILTIN_SKILL_INTERNAL_TOOLS_IMPLICIT: &str =
-    include_str!("../skills/internal-tools/implicit.md");
 const BUILTIN_SKILL_MEMORY_CURATION: &str = include_str!("../skills/memory-curation/SKILL.md");
 const BUILTIN_SKILL_MULTI_MACHINE_OTA: &str = include_str!("../skills/multi-machine-ota/SKILL.md");
 const BUILTIN_SKILL_QQBOT_CHANNEL: &str = include_str!("../skills/qqbot-channel/SKILL.md");

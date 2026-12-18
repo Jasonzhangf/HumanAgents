@@ -1013,31 +1013,13 @@ pub const ROLE_WORKSPACE_INSTRUCTION_POLICY_TABLE: &[RoleWorkspaceInstructionPol
         role_id: "ceo",
         inject_global_agents_md: false,
         inject_project_agents_md: false,
-        inject_local_browser_env: true,
+        inject_local_browser_env: false,
         agents_md_max_chars: 0,
         filter_global_skills_by_routed: true,
-        max_skills: 12,
+        max_skills: 8,
     },
     RoleWorkspaceInstructionPolicyRow {
         role_id: "explicit",
-        inject_global_agents_md: false,
-        inject_project_agents_md: false,
-        inject_local_browser_env: true,
-        agents_md_max_chars: 0,
-        filter_global_skills_by_routed: true,
-        max_skills: 12,
-    },
-    RoleWorkspaceInstructionPolicyRow {
-        role_id: "implicit",
-        inject_global_agents_md: false,
-        inject_project_agents_md: false,
-        inject_local_browser_env: true,
-        agents_md_max_chars: 0,
-        filter_global_skills_by_routed: true,
-        max_skills: 12,
-    },
-    RoleWorkspaceInstructionPolicyRow {
-        role_id: "memory",
         inject_global_agents_md: false,
         inject_project_agents_md: false,
         inject_local_browser_env: false,
@@ -1046,49 +1028,67 @@ pub const ROLE_WORKSPACE_INSTRUCTION_POLICY_TABLE: &[RoleWorkspaceInstructionPol
         max_skills: 8,
     },
     RoleWorkspaceInstructionPolicyRow {
+        role_id: "implicit",
+        inject_global_agents_md: false,
+        inject_project_agents_md: false,
+        inject_local_browser_env: false,
+        agents_md_max_chars: 0,
+        filter_global_skills_by_routed: true,
+        max_skills: 8,
+    },
+    RoleWorkspaceInstructionPolicyRow {
+        role_id: "memory",
+        inject_global_agents_md: false,
+        inject_project_agents_md: false,
+        inject_local_browser_env: false,
+        agents_md_max_chars: 0,
+        filter_global_skills_by_routed: true,
+        max_skills: 6,
+    },
+    RoleWorkspaceInstructionPolicyRow {
         role_id: "patrol",
-        inject_global_agents_md: true,
+        inject_global_agents_md: false,
         inject_project_agents_md: true,
-        inject_local_browser_env: true,
+        inject_local_browser_env: false,
         agents_md_max_chars: 6_000,
         filter_global_skills_by_routed: true,
-        max_skills: 16,
+        max_skills: 8,
     },
     RoleWorkspaceInstructionPolicyRow {
         role_id: "auditor",
-        inject_global_agents_md: true,
+        inject_global_agents_md: false,
         inject_project_agents_md: true,
         inject_local_browser_env: false,
         agents_md_max_chars: 16_000,
         filter_global_skills_by_routed: true,
-        max_skills: 16,
+        max_skills: 8,
     },
     RoleWorkspaceInstructionPolicyRow {
         role_id: "reviewer",
-        inject_global_agents_md: true,
+        inject_global_agents_md: false,
         inject_project_agents_md: true,
         inject_local_browser_env: false,
         agents_md_max_chars: 16_000,
         filter_global_skills_by_routed: true,
-        max_skills: 16,
+        max_skills: 8,
     },
     RoleWorkspaceInstructionPolicyRow {
         role_id: "worker",
-        inject_global_agents_md: true,
+        inject_global_agents_md: false,
         inject_project_agents_md: true,
-        inject_local_browser_env: true,
+        inject_local_browser_env: false,
         agents_md_max_chars: 16_000,
-        filter_global_skills_by_routed: false,
-        max_skills: 24,
+        filter_global_skills_by_routed: true,
+        max_skills: 12,
     },
     RoleWorkspaceInstructionPolicyRow {
         role_id: "",
-        inject_global_agents_md: true,
+        inject_global_agents_md: false,
         inject_project_agents_md: true,
-        inject_local_browser_env: true,
+        inject_local_browser_env: false,
         agents_md_max_chars: 16_000,
-        filter_global_skills_by_routed: false,
-        max_skills: 24,
+        filter_global_skills_by_routed: true,
+        max_skills: 12,
     },
 ];
 
@@ -1395,7 +1395,7 @@ pub fn load_workspace_instructions(workspace_cwd: Option<&str>) -> String {
         let lines: Vec<String> = bd
             .skills
             .iter()
-            .map(|s| format!("- {}: {}", s.name, s.description))
+            .map(|s| format!("- {}: {} — `{}`", s.name, s.description, s.path))
             .collect();
         sections.push(format!("## Available Skills\n{}", lines.join("\n")));
     }
@@ -1512,10 +1512,13 @@ fn render_static_system_prompt_blocks<'a>(
         .skills
         .iter()
         .filter(|s| s.scope != "workspace")
-        .map(|s| format!("- {}: {}", s.name, s.description))
+        .map(|s| format!("- {}: {} — `{}`", s.name, s.description, s.path))
         .collect();
     if !global_skills.is_empty() {
-        global_parts.push(format!("## Available Skills\n{}", global_skills.join("\n")));
+        global_parts.push(format!(
+            "## Available Skills (load via read_file only when the current step needs them)\n{}",
+            global_skills.join("\n")
+        ));
     }
     if let Some(browser_env) = bd.local_browser_env.filter(|s| !s.trim().is_empty()) {
         global_parts.push(browser_env);
@@ -1525,7 +1528,7 @@ fn render_static_system_prompt_blocks<'a>(
         .skills
         .iter()
         .filter(|s| s.scope == "workspace")
-        .map(|s| format!("- {}: {}", s.name, s.description))
+        .map(|s| format!("- {}: {} — `{}`", s.name, s.description, s.path))
         .collect();
     if !workspace_skills.is_empty() {
         project_parts.push(format!("## Workspace Skills\n{}", workspace_skills.join("\n")));
@@ -2420,7 +2423,8 @@ mod tests {
         assert!(env_block.contains("iso-search"));
         assert!(env_block.contains(nn_bin.to_str().unwrap()));
 
-        // Verify routed skills are prioritized ahead of alphabetical filler global skills when max_skills=24
+        // Verify worker filters global skills by routed skills, skips Global AGENTS.md & browser env,
+        // and exposes skill paths for lazy read_file loading.
         let mut all_skills = Vec::new();
         for i in 0..40 {
             all_skills.push(SkillSummaryItem {
@@ -2431,10 +2435,10 @@ mod tests {
                 tokens: 5,
             });
         }
-        for name in ["web-search", "nn-browser", "ego-browser"] {
+        for name in ["internal-tools", "web-search", "qqbot-channel"] {
             all_skills.push(SkillSummaryItem {
                 name: name.into(),
-                scope: "global".into(),
+                scope: "humanagent".into(),
                 description: format!("{name} skill"),
                 path: format!("/tmp/{name}/SKILL.md"),
                 tokens: 5,
@@ -2442,7 +2446,7 @@ mod tests {
         }
         let scan = RawWorkspaceInstructionsScan {
             tracked_stamps: vec![],
-            global_agents: None,
+            global_agents: Some(("/tmp/global/AGENTS.md".into(), "GLOBAL_ONLY_MARKER".into())),
             project_agents: None,
             all_skills,
             local_browser_caps: caps,
@@ -2451,15 +2455,23 @@ mod tests {
             ROLE_WORKSPACE_INSTRUCTION_POLICY_TABLE,
             "worker",
             &scan,
-            Some(&["internal-tools", "web-search", "nn-browser", "ego-browser"]),
+            Some(&["internal-tools", "web-search"]),
         )
         .unwrap();
         let names: Vec<&str> = bd.skills.iter().map(|s| s.name.as_str()).collect();
-        assert_eq!(names.len(), 24);
-        assert!(names.contains(&"web-search"));
-        assert!(names.contains(&"nn-browser"));
-        assert!(names.contains(&"ego-browser"));
-        assert!(bd.local_browser_env.as_deref().unwrap().contains("nn_browser_over_ego"));
+        assert_eq!(names, vec!["internal-tools", "web-search"]);
+        assert!(bd.agents_md.is_empty(), "worker must skip Global AGENTS.md");
+        assert!(bd.local_browser_env.is_none(), "worker static context must omit browser env");
+
+        let prompt = assemble_static_system_prompt_from_scan(
+            "worker",
+            "Worker Header",
+            &scan,
+            Some(&["internal-tools", "web-search"]),
+        )
+        .unwrap();
+        assert!(!prompt.contains("GLOBAL_ONLY_MARKER"));
+        assert!(prompt.contains("/tmp/web-search/SKILL.md"));
 
         let _ = std::fs::remove_dir_all(&base);
     }
@@ -2555,6 +2567,25 @@ mod tests {
         assert!(sp_insp.execution.iter().all(|s| s.effect == Some(Effect::Pure)));
         pipeline_runtime::graph_topology(&sp_insp.graph).unwrap();
 
+        for row in ROLE_WORKSPACE_INSTRUCTION_POLICY_TABLE {
+            assert!(
+                !row.inject_global_agents_md && !row.inject_local_browser_env,
+                "role `{}` policy must not statically inject Global AGENTS.md or browser env",
+                row.role_id
+            );
+        }
+
+        static CUSTOM_ROWS_WITH_BROWSER: &[RoleWorkspaceInstructionPolicyRow] = &[
+            RoleWorkspaceInstructionPolicyRow {
+                role_id: "explicit",
+                inject_global_agents_md: false,
+                inject_project_agents_md: false,
+                inject_local_browser_env: true,
+                agents_md_max_chars: 0,
+                filter_global_skills_by_routed: true,
+                max_skills: 8,
+            },
+        ];
         static SWAPPED_RULES: &[LocalWebSearchStrategyRule] = &[LocalWebSearchStrategyRule {
             has_nn_browser: None,
             has_ego_browser: None,
@@ -2564,7 +2595,7 @@ mod tests {
             guidance: "SWAPPED_COLD_SLOT_GUIDANCE_MARKER",
         }];
         let custom_table = WorkspaceInstructionPolicyTable {
-            rows: ROLE_WORKSPACE_INSTRUCTION_POLICY_TABLE,
+            rows: CUSTOM_ROWS_WITH_BROWSER,
             skill_admission_rows: SKILL_SCOPE_ADMISSION_TABLE,
             browser_strategy_table: LocalBrowserStrategyTable {
                 strategy_rows: SWAPPED_RULES,

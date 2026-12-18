@@ -251,7 +251,7 @@ pub const PROMPT_ROLE_COMPOSITION_TABLE: &[PromptRoleSpec] = &[
             "problem_explicit_ceo",
             "role_ceo",
         ],
-        routed_skills: &["ceo-explicit-routing", "internal-collaboration-ticket", "patrol-sentinel-scripts", "internal-tools", "qqbot-channel", "web-search", "nn-browser", "ego-browser"],
+        routed_skills: &["internal-collaboration-ticket", "internal-tools", "patrol-sentinel-scripts", "web-search"],
     },
     PromptRoleSpec {
         role_id: "explicit",
@@ -275,7 +275,7 @@ pub const PROMPT_ROLE_COMPOSITION_TABLE: &[PromptRoleSpec] = &[
             "problem_explicit_ceo",
             "role_explicit",
         ],
-        routed_skills: &["ceo-explicit-routing", "internal-collaboration-ticket", "patrol-sentinel-scripts", "internal-tools", "qqbot-channel", "web-search", "nn-browser", "ego-browser"],
+        routed_skills: &["internal-collaboration-ticket", "internal-tools", "patrol-sentinel-scripts", "web-search"],
     },
     PromptRoleSpec {
         role_id: "implicit",
@@ -297,7 +297,7 @@ pub const PROMPT_ROLE_COMPOSITION_TABLE: &[PromptRoleSpec] = &[
             "problem_implicit",
             "role_implicit",
         ],
-        routed_skills: &["concurrent-dag-scheduling", "internal-collaboration-ticket", "internal-tools", "web-search", "nn-browser", "ego-browser"],
+        routed_skills: &["internal-collaboration-ticket", "internal-tools", "web-search"],
     },
     PromptRoleSpec {
         role_id: "memory",
@@ -335,7 +335,7 @@ pub const PROMPT_ROLE_COMPOSITION_TABLE: &[PromptRoleSpec] = &[
             "problem_leaf",
             "role_patrol",
         ],
-        routed_skills: &["patrol-sentinel-scripts", "internal-tools", "qqbot-channel", "web-search", "nn-browser", "ego-browser"],
+        routed_skills: &["patrol-sentinel-scripts", "internal-tools", "web-search"],
     },
     PromptRoleSpec {
         role_id: "auditor",
@@ -371,7 +371,7 @@ pub const PROMPT_ROLE_COMPOSITION_TABLE: &[PromptRoleSpec] = &[
             "problem_leaf",
             "role_worker",
         ],
-        routed_skills: &["internal-tools", "web-search", "nn-browser", "ego-browser"],
+        routed_skills: &["internal-tools", "web-search"],
     },
     PromptRoleSpec {
         role_id: "reviewer",
@@ -404,44 +404,7 @@ pub struct SkillRoleVariantRule {
 /// @table:decisions object=Skill kind=role_variant_routing module=config
 /// Declares role-specific skill document routing (falling back to `"default"` `SKILL.md` when no
 /// role override is registered).
-pub const SKILL_ROLE_VARIANT_TABLE: &[SkillRoleVariantRule] = &[
-    SkillRoleVariantRule {
-        id: "collab_ticket_explicit",
-        skill_name: "internal-collaboration-ticket",
-        role_id: "explicit",
-        rel_path: "skills/internal-collaboration-ticket/explicit.md",
-    },
-    SkillRoleVariantRule {
-        id: "collab_ticket_ceo",
-        skill_name: "internal-collaboration-ticket",
-        role_id: "ceo",
-        rel_path: "skills/internal-collaboration-ticket/explicit.md",
-    },
-    SkillRoleVariantRule {
-        id: "collab_ticket_implicit",
-        skill_name: "internal-collaboration-ticket",
-        role_id: "implicit",
-        rel_path: "skills/internal-collaboration-ticket/implicit.md",
-    },
-    SkillRoleVariantRule {
-        id: "internal_tools_explicit",
-        skill_name: "internal-tools",
-        role_id: "explicit",
-        rel_path: "skills/internal-tools/explicit.md",
-    },
-    SkillRoleVariantRule {
-        id: "internal_tools_ceo",
-        skill_name: "internal-tools",
-        role_id: "ceo",
-        rel_path: "skills/internal-tools/explicit.md",
-    },
-    SkillRoleVariantRule {
-        id: "internal_tools_implicit",
-        skill_name: "internal-tools",
-        role_id: "implicit",
-        rel_path: "skills/internal-tools/implicit.md",
-    },
-];
+pub const SKILL_ROLE_VARIANT_TABLE: &[SkillRoleVariantRule] = &[];
 
 /// Pure table lookup returning the role-scoped `routed_skills` list declared in
 /// `PROMPT_ROLE_COMPOSITION_TABLE`.

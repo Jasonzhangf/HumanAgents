@@ -2297,7 +2297,7 @@ fn gate_implicit_role_contract_and_skill_filtering_follow_native_execution() {
             "external host orchestration skill `{ext}` must be filtered when native subagents are available"
         );
     }
-    for keep in ["concurrent-dag-scheduling", "ceo-explicit-routing", "coding-principals", "ux-audit"] {
+    for keep in ["internal-collaboration-ticket", "web-search", "coding-principals", "ux-audit"] {
         assert!(
             !ha_operators::context_op::is_external_orchestration_skill(keep),
             "non-conflicting skill `{keep}` must NOT be filtered"

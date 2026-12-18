@@ -258,6 +258,7 @@ pub struct KernelRuntime {
 
 impl KernelRuntime {
     pub fn new(config: KernelRuntimeConfig, skip_recovery: bool) -> Arc<Self> {
+        sync_local_browser_env_into_web_search_skill(&config.data_root);
         let store = JsonlStore::new(&config.data_root);
         let (event_tx, _) = broadcast::channel(512);
         let (sse_tunnel_tx, _) = broadcast::channel(512);
@@ -474,6 +475,40 @@ impl KernelRuntime {
         self.state.write().unwrap_or_else(|e| e.into_inner())
     }
 
+}
+
+fn sync_local_browser_env_into_web_search_skill(data_root: &std::path::Path) {
+    let skill_path = data_root.join("skills").join("web-search").join("SKILL.md");
+    if !skill_path.is_file() {
+        return;
+    }
+    let existing = match std::fs::read_to_string(&skill_path) {
+        Ok(content) => content,
+        Err(err) => {
+            eprintln!(
+                "[ha-runtime] failed to read {} for browser env sync: {err}",
+                skill_path.display()
+            );
+            return;
+        }
+    };
+    let caps = ha_operators::context_op::probe_local_browser_capabilities();
+    let rendered = match ha_operators::context_op::render_local_browser_env_section(&caps) {
+        Ok(section) => section,
+        Err(err) => {
+            eprintln!("[ha-runtime] local browser strategy table lookup failed: {err}");
+            return;
+        }
+    };
+    let updated = ha_config::upsert_local_browser_env_section(&existing, &rendered);
+    if updated != existing {
+        if let Err(err) = std::fs::write(&skill_path, updated) {
+            eprintln!(
+                "[ha-runtime] failed to update {} with browser env: {err}",
+                skill_path.display()
+            );
+        }
+    }
 }
 
 
