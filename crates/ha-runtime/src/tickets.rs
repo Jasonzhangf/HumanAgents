@@ -913,9 +913,11 @@ impl KernelRuntime {
         note: Option<&str>,
     ) -> Result<TicketRecord, KernelError> {
         if let Some(st) = status {
-            if st == TicketStatus::Resolved {
+            // Terminal settlement has exactly one door: `ticket.resolve` / `ticket.reject`, both of
+            // which bind delivery evidence. A generic update must never reach a terminal bit.
+            if matches!(st, TicketStatus::Resolved | TicketStatus::Rejected) {
                 return Err(KernelError::Invalid(
-                    "ticket.update 不允许核销，请使用 ticket.resolve 校验交付结果和 ReviewReceipt"
+                    "ticket.update 不允许核销或驳回，请使用 ticket.resolve / ticket.reject 校验交付结果和 ReviewReceipt"
                         .into(),
                 ));
             }
