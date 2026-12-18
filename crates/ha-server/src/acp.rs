@@ -316,6 +316,9 @@ pub async fn dispatch_acp_request(
     else {
         return jsonrpc_err(id, -32601, format!("Method not found: {}", req.method), None);
     };
+    if let Err(msg) = ha_config::authorize_route_permission("external_acp", "acp_jsonrpc", &req.method) {
+        return jsonrpc_err(id, -32001, format!("Permission denied: {msg}"), None);
+    }
     if let Err(msg) = ha_config::validate_acp_op_args(&req.method, &req.params) {
         return jsonrpc_err(id, -32602, msg, None);
     }

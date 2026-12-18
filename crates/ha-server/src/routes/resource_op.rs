@@ -1457,6 +1457,13 @@ pub async fn post_resource_op(
         return super::json_ok_or_bad_request::<&str>(Err("missing required `op` field"));
     };
     let route_key = format!("{resource}.{op}");
+    if let Err(msg) = ha_config::authorize_route_permission("human", "http_api", &route_key) {
+        return (
+            StatusCode::FORBIDDEN,
+            Json(json!({ "ok": false, "error": msg, "route": route_key })),
+        )
+            .into_response();
+    }
     let Some(bound) = resource_op_catalog().resolve(&route_key) else {
         return super::json_ok_or_bad_request::<String>(Err(format!(
             "unsupported resource operation: {resource}/{op}"

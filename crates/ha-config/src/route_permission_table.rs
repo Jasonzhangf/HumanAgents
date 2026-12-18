@@ -1091,6 +1091,52 @@ pub const ROUTE_PERMISSION_MATRIX_TABLE: &[RoutePermissionRow] = &[
     },
 ];
 
+/// Stable denial reason returned by `authorize_route_permission` when no
+/// matching allow rule is granted for the requested actor/channel/target.
+pub const ROUTE_PERMISSION_DENIED: &str = "route_permission_denied";
+
+/// Matches a permission target pattern against a concrete route/tool/method
+/// target. Patterns ending in `.*` match the dot-delimited prefix; path-like
+/// targets must match exactly (same semantics as the table audit tool).
+pub fn route_permission_target_matches(pattern: &str, target: &str) -> bool {
+    if let Some(prefix) = pattern.strip_suffix(".*") {
+        target.starts_with(prefix) && target.as_bytes().get(prefix.len()) == Some(&b'.')
+    } else {
+        pattern == target
+    }
+}
+
+/// Authorizes one actor/channel/target triple through `appsdk_table_engine::authorize`.
+/// `denied` is returned when no row matches or the matched row's effect is not `allow`;
+/// ambiguous rows surface `TABLE_RULE_AMBIGUOUS` instead of hiding behind a denial.
+pub fn authorize_route_permission_in<'a>(
+    rows: &'a [RoutePermissionRow],
+    actor: &str,
+    channel: &str,
+    target: &str,
+) -> Result<&'a RoutePermissionRow, &'static str> {
+    appsdk_table_engine::authorize(
+        rows,
+        |row| {
+            row.actor == actor
+                && row.channel == channel
+                && route_permission_target_matches(row.target, target)
+        },
+        |row| row.effect == "allow",
+        ROUTE_PERMISSION_DENIED,
+        |_row| Ok(()),
+    )
+}
+
+/// Authorizes a route/tool/method target against the formal permission matrix.
+pub fn authorize_route_permission(
+    actor: &str,
+    channel: &str,
+    target: &str,
+) -> Result<&'static RoutePermissionRow, &'static str> {
+    authorize_route_permission_in(ROUTE_PERMISSION_MATRIX_TABLE, actor, channel, target)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1138,5 +1184,78 @@ mod tests {
                 row.route
             );
         }
+    }
+
+    #[test]
+    fn authorize_route_permission_allows_known_routes_and_prefix_families() {
+        assert!(authorize_route_permission("human", "http_api", "task.stop").is_ok());
+        assert!(authorize_route_permission("human", "http_query", "task.detail").is_ok());
+        assert!(authorize_route_permission("any", "kernel_tool", "swarm.spawn").is_ok());
+        assert!(authorize_route_permission("http_client", "http_gateway", "/api/health").is_ok());
+        assert!(authorize_route_permission("external_acp", "acp_jsonrpc", "session/prompt").is_ok());
+        assert!(authorize_route_permission("cluster_peer", "zterm_envelope", "ZTERM_HTTP_REQ_TOPIC").is_ok());
+    }
+
+    #[test]
+    fn authorize_route_permission_denies_unknown_target_and_wrong_actor_channel() {
+        assert_eq!(
+            authorize_route_permission("human", "http_api", "unknown_resource.op"),
+            Err(ROUTE_PERMISSION_DENIED),
+            "unknown resource family must be denied by the matrix"
+        );
+        assert_eq!(
+            authorize_route_permission("http_client", "http_gateway", "/api/not-a-route"),
+            Err(ROUTE_PERMISSION_DENIED)
+        );
+        // Prefix match requires a dot boundary: `taskx.stop` must not match `task.*`.
+        assert_eq!(
+            authorize_route_permission("human", "http_api", "taskx.stop"),
+            Err(ROUTE_PERMISSION_DENIED)
+        );
+        assert_eq!(
+            authorize_route_permission("cluster_peer", "http_api", "task.stop"),
+            Err(ROUTE_PERMISSION_DENIED)
+        );
+        assert_eq!(
+            authorize_route_permission("human", "acp_jsonrpc", "session/prompt"),
+            Err(ROUTE_PERMISSION_DENIED)
+        );
+    }
+
+    #[test]
+    fn authorize_route_permission_honors_explicit_deny_effect_and_rejects_ambiguity() {
+        let rows = [
+            RoutePermissionRow {
+                actor: "human",
+                channel: "http_api",
+                target: "task.*",
+                effect: "deny",
+                guard: "explicit_deny",
+            },
+            RoutePermissionRow {
+                actor: "human",
+                channel: "http_api",
+                target: "bug.*",
+                effect: "allow",
+                guard: "g1",
+            },
+            RoutePermissionRow {
+                actor: "human",
+                channel: "http_api",
+                target: "bug.*",
+                effect: "allow",
+                guard: "g2",
+            },
+        ];
+        assert_eq!(
+            authorize_route_permission_in(&rows, "human", "http_api", "task.stop"),
+            Err(ROUTE_PERMISSION_DENIED),
+            "effect=deny rows must not authorize"
+        );
+        assert_eq!(
+            authorize_route_permission_in(&rows, "human", "http_api", "bug.create"),
+            Err("TABLE_RULE_AMBIGUOUS"),
+            "ambiguous matching rows must surface conflict, not deny/pass"
+        );
     }
 }

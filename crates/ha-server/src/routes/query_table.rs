@@ -509,6 +509,13 @@ pub async fn get_resource_query(
     Query(params): Query<BTreeMap<String, String>>,
 ) -> Response {
     let route_key = format!("{resource}.{view}");
+    if let Err(msg) = ha_config::authorize_route_permission("human", "http_query", &route_key) {
+        return (
+            axum::http::StatusCode::FORBIDDEN,
+            Json(serde_json::json!({ "ok": false, "error": msg, "route": route_key })),
+        )
+            .into_response();
+    }
     match resource_query_catalog().resolve(&route_key) {
         Some(bound) => bound.invoke((st, params)).await,
         None => super::json_ok_or_bad_request::<String>(Err(format!(
