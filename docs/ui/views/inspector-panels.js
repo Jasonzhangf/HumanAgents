@@ -13,7 +13,8 @@ import {
   resolveAgentAddress,
   formatInboxBodyMarkdown,
 } from '../operators/task-tree.js';
-import { renderMarkdown } from '../operators/checkpoint-view.js';
+import { classifyDeliverableFileKind, renderMarkdown } from '../operators/checkpoint-view.js';
+import { handleHtmlDeliverableActivation, openFileViaPlatformDeepLink } from '../components/deliverable-renderer.js';
 import { deferIfEditing } from '../operators/render-guard.js';
 import { commitUiStateDelta } from '../operators/ui-state-dag.js';
 import { runUiEffect } from '../operators/ui-effect-table.js';
@@ -204,6 +205,17 @@ async function renderDocPanel({ taskId, els: { sidePanelEl, debugPaneEl, panelTi
   const docPath = String(incoming?.path || state.activeDocPreview?.path || '').trim();
   const fallbackCwd = String(findCurrentSelection()?.proj?.cwd || '').trim();
   const docCwd = String(incoming?.cwd || state.activeDocPreview?.cwd || fallbackCwd).trim();
+  if (docPath && !incoming?.forceSidePanel) {
+    const docKind = classifyDeliverableFileKind(docPath);
+    if (docKind === 'html') {
+      await handleHtmlDeliverableActivation({ path: docPath, cwd: docCwd });
+      return;
+    }
+    if (docKind === 'native') {
+      await openFileViaPlatformDeepLink({ path: docPath, cwd: docCwd, reveal: false });
+      return;
+    }
+  }
   sidePanelEl.classList.remove('hidden');
   debugPaneEl?.classList.add('hidden');
   if (!docPath) {

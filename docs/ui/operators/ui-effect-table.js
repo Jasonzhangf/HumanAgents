@@ -156,7 +156,16 @@ export const UI_EFFECT_TABLE = {
   'system.open_file': {
     post: 'none',
     swallowError: true,
-    run: (p) => apiClient.openFileInSystem(p.path, p.cwd),
+    run: async (p) => {
+      if (p.reveal) {
+        try {
+          return await apiClient.openFileInSystem(p.path, p.cwd, true);
+        } catch {
+          return apiClient.openFileInSystem(p.path, p.cwd, false);
+        }
+      }
+      return apiClient.openFileInSystem(p.path, p.cwd, false);
+    },
   },
 
   // --- Approval Inbox ---

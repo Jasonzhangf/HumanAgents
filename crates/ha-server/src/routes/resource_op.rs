@@ -1066,12 +1066,26 @@ fn op_config_set_playground((st, _, body): ResourceOpCall) -> ResourceOpOutcome 
 
 fn op_fs_open((st, _, body): ResourceOpCall) -> ResourceOpOutcome {
     let raw_path = opt_str(&body, "path").unwrap_or("");
+    let reveal = opt_bool(&body, "reveal", false);
     let Some(resolved) = st.runtime.resolve_doc_path_in_workspaces(raw_path, opt_str(&body, "cwd")) else {
         return sync_resp(Json(json!({ "ok": false, "error": format!("未找到文档：{raw_path}") })).into_response());
     };
-    let launcher = if cfg!(target_os = "macos") { "open" } else { "xdg-open" };
-    let resp = match std::process::Command::new(launcher).arg(&resolved).status() {
-        Ok(s) if s.success() => json!({ "ok": true, "path": resolved.display().to_string() }),
+    let status_res = if cfg!(target_os = "macos") {
+        let mut cmd = std::process::Command::new("open");
+        if reveal {
+            cmd.arg("-R");
+        }
+        cmd.arg(&resolved).status()
+    } else {
+        let target = if reveal {
+            resolved.parent().unwrap_or(resolved.as_path())
+        } else {
+            resolved.as_path()
+        };
+        std::process::Command::new("xdg-open").arg(target).status()
+    };
+    let resp = match status_res {
+        Ok(s) if s.success() => json!({ "ok": true, "path": resolved.display().to_string(), "revealed": reveal }),
         Ok(s) => json!({ "ok": false, "error": format!("系统打开返回退出码：{s}") }),
         Err(err) => json!({ "ok": false, "error": format!("无法调用系统程序打开：{err}") }),
     };

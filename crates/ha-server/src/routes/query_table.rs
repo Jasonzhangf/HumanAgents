@@ -209,6 +209,92 @@ fn q_fs_read((st, q): ResourceQueryCall) -> QueryFuture {
     })
 }
 
+fn infer_file_mime_type(ext: &str) -> &'static str {
+    match ext {
+        "html" | "htm" => "text/html; charset=utf-8",
+        "md" | "markdown" | "mdx" => "text/markdown; charset=utf-8",
+        "txt" | "log" | "rs" | "ts" | "tsx" | "js" | "jsx" | "mjs" | "cjs" | "py" | "sh" | "toml" | "yaml" | "yml" => "text/plain; charset=utf-8",
+        "css" => "text/css; charset=utf-8",
+        "csv" => "text/csv; charset=utf-8",
+        "json" | "jsonl" => "application/json; charset=utf-8",
+        "pdf" => "application/pdf",
+        "png" => "image/png",
+        "jpg" | "jpeg" => "image/jpeg",
+        "gif" => "image/gif",
+        "webp" => "image/webp",
+        "svg" => "image/svg+xml",
+        "mp4" => "video/mp4",
+        "mov" => "video/quicktime",
+        "webm" => "video/webm",
+        "mp3" => "audio/mpeg",
+        "wav" => "audio/wav",
+        "m4a" => "audio/mp4",
+        "zip" => "application/zip",
+        "gz" | "tgz" => "application/gzip",
+        "doc" => "application/msword",
+        "docx" => "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+        "xls" => "application/vnd.ms-excel",
+        "xlsx" => "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+        "ppt" => "application/vnd.ms-powerpoint",
+        "pptx" => "application/vnd.openxmlformats-officedocument.presentationml.presentation",
+        _ => "application/octet-stream",
+    }
+}
+
+fn q_fs_raw((st, q): ResourceQueryCall) -> QueryFuture {
+    Box::pin(async move {
+        let raw_path = q.get("path").cloned().unwrap_or_default();
+        let hint_cwd = opt_q(&q, "cwd").map(ToString::to_string);
+        let as_download = bool_q(&q, "download");
+        let outcome = tokio::task::spawn_blocking(move || {
+            let resolved = st
+                .runtime
+                .resolve_doc_path_in_workspaces(&raw_path, hint_cwd.as_deref())
+                .ok_or_else(|| (axum::http::StatusCode::NOT_FOUND, format!("未找到文件：{raw_path}")))?;
+            let bytes = std::fs::read(&resolved).map_err(|err| {
+                (
+                    axum::http::StatusCode::INTERNAL_SERVER_ERROR,
+                    format!("读取文件失败：{err}"),
+                )
+            })?;
+            let ext = resolved
+                .extension()
+                .map(|e| e.to_string_lossy().to_ascii_lowercase())
+                .unwrap_or_default();
+            let safe_name: String = resolved
+                .file_name()
+                .map(|n| n.to_string_lossy().to_string())
+                .unwrap_or_else(|| "file".to_string())
+                .chars()
+                .map(|c| if c == '"' || c == '\r' || c == '\n' { '_' } else { c })
+                .collect();
+            Ok::<_, (axum::http::StatusCode, String)>((bytes, infer_file_mime_type(&ext), safe_name))
+        })
+        .await;
+        match outcome {
+            Ok(Ok((bytes, mime, safe_name))) => {
+                let disp_kind = if as_download { "attachment" } else { "inline" };
+                let disp = format!("{disp_kind}; filename=\"{safe_name}\"");
+                (
+                    axum::http::StatusCode::OK,
+                    [
+                        (axum::http::header::CONTENT_TYPE, mime.to_string()),
+                        (axum::http::header::CONTENT_DISPOSITION, disp),
+                    ],
+                    bytes,
+                )
+                    .into_response()
+            }
+            Ok(Err((code, msg))) => (code, Json(json!({ "ok": false, "error": msg }))).into_response(),
+            Err(e) => (
+                axum::http::StatusCode::INTERNAL_SERVER_ERROR,
+                Json(json!({ "ok": false, "error": format!("blocking read failed: {e}") })),
+            )
+                .into_response(),
+        }
+    })
+}
+
 fn q_project_overview((st, q): ResourceQueryCall) -> QueryFuture {
     blocking_json(move || {
         let id = opt_q(&q, "id").unwrap_or(ha_types::DEFAULT_GLOBAL_PROJECT_ID);
@@ -419,6 +505,7 @@ pub const RESOURCE_QUERY_ROUTES: &[ResourceQueryRouteRow] = &[
     q_row("runtime.startup_gate", "PauseAndGateState", None, "readonly_query", &[], q_runtime_startup_gate),
     q_row("fs.dirs", "Workspace", None, "readonly_fs_browse", &["path", "includeFiles"], q_fs_dirs),
     q_row("fs.read", "Workspace", None, "workspace_doc_scope", &["path", "cwd"], q_fs_read),
+    q_row("fs.raw", "Workspace", None, "workspace_doc_scope", &["path", "cwd", "download"], q_fs_raw),
     q_row("project.overview", "Workspace", None, "readonly_query", &["id"], q_project_overview),
     q_row(
         "project.center",
@@ -549,5 +636,20 @@ mod route_permission_tests {
                 row.route
             );
         }
+    }
+
+    #[test]
+    fn fs_raw_mime_inference_covers_html_markdown_and_rich_binary_deliverables() {
+        assert_eq!(infer_file_mime_type("html"), "text/html; charset=utf-8");
+        assert_eq!(infer_file_mime_type("md"), "text/markdown; charset=utf-8");
+        assert_eq!(infer_file_mime_type("pdf"), "application/pdf");
+        assert_eq!(
+            infer_file_mime_type("xlsx"),
+            "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"
+        );
+        assert!(
+            RESOURCE_QUERY_ROUTES.iter().any(|r| r.route == "fs.raw"),
+            "fs.raw must be registered in RESOURCE_QUERY_ROUTES"
+        );
     }
 }

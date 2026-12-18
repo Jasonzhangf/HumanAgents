@@ -1414,7 +1414,7 @@ pub const HTTP_UI_OP_CONTRACT_TABLE: &[HttpUiOpContractRow] = &[
     http_op(
         "fs.open",
         "human_ui_only",
-        &[opt("path", Str, ""), opt("cwd", Str, "")],
+        &[opt("path", Str, ""), opt("cwd", Str, ""), opt("reveal", Bool, "")],
     ),
     http_op(
         "zterm.login",
