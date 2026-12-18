@@ -222,13 +222,16 @@ pub const TASK_JOURNAL_STATUS_TABLE: &[TaskJournalStatusRow] = &[
         approval: None,
         to: TaskStatus::Succeeded,
     },
+    // A manager rejection is durable, but it does NOT admit the task back into the queue: queue
+    // admission is a separate explicit step (`enqueue`), so a restart must not silently re-run the
+    // rejected work (see `dependency_acceptance_blackbox::boot_recovers_a_durable_rejection_*`).
     TaskJournalStatusRow {
         trigger: TaskJournalStatusTrigger::ManagerRejected,
         stage: None,
         current_allowed: None,
         caller_can_wait_user: None,
         approval: None,
-        to: TaskStatus::Queued,
+        to: TaskStatus::ReadyForReview,
     },
 ];
 
@@ -297,7 +300,7 @@ mod tests {
                 TaskJournalStatusTrigger::ManagerRejected,
                 TaskStatus::Succeeded
             )),
-            Some(TaskStatus::Queued)
+            Some(TaskStatus::ReadyForReview)
         );
     }
 

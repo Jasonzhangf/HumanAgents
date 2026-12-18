@@ -1804,7 +1804,7 @@ mod tests {
         let manager_rejected = entry(5, "task.rejected", &[]);
         assert_eq!(
             snapshot_status(&[created, manager_rejected]),
-            TaskStatus::Queued
+            TaskStatus::ReadyForReview
         );
     }
 }

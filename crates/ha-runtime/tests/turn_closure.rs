@@ -621,8 +621,46 @@ async fn run(rt: &Arc<KernelRuntime>, id: &str) -> Vec<Value> {
     events
 }
 
+/// Answers plain-text turns until the runtime stops asking. A turn that ends without a closeout
+/// tool is re-prompted, so a single served response would only prove the fixture, not the contract.
 async fn plain_text(listener: TcpListener) {
-    respond(listener, "text/event-stream", "event: response.output_text.delta\ndata: {\"type\":\"response.output_text.delta\",\"delta\":\"plain reply\"}\n\nevent: response.completed\ndata: {\"type\":\"response.completed\",\"response\":{\"status\":\"completed\"}}\n\n").await;
+    const BODY: &str = "event: response.output_text.delta\ndata: {\"type\":\"response.output_text.delta\",\"delta\":\"plain reply\"}\n\nevent: response.completed\ndata: {\"type\":\"response.completed\",\"response\":{\"status\":\"completed\"}}\n\n";
+    for _ in 0..8 {
+        let served = tokio::time::timeout(
+            Duration::from_secs(3),
+            respond_once(&listener, "text/event-stream", BODY),
+        )
+        .await;
+        if served.is_err() {
+            return;
+        }
+    }
+}
+
+async fn respond_once(listener: &TcpListener, content_type: &str, body: &str) {
+    let mut socket = BufReader::new(match listener.accept().await {
+        Ok((stream, _)) => stream,
+        Err(_) => return,
+    });
+    let mut size = None;
+    loop {
+        let mut line = String::new();
+        if socket.read_line(&mut line).await.unwrap_or(0) == 0 {
+            return;
+        }
+        if line == "\r\n" {
+            break;
+        }
+        if let Some(n) = line.to_ascii_lowercase().strip_prefix("content-length:") {
+            size = Some(n.trim().parse::<usize>().unwrap());
+        }
+    }
+    let mut body_buf = vec![0; size.unwrap_or(0)];
+    if !body_buf.is_empty() && socket.read_exact(&mut body_buf).await.is_err() {
+        return;
+    }
+    let reply = format!("HTTP/1.1 200 OK\r\nContent-Type: {content_type}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}", body.len());
+    let _ = socket.write_all(reply.as_bytes()).await;
 }
 
 async fn respond(listener: TcpListener, content_type: &str, body: &str) {
@@ -673,7 +711,7 @@ async fn committed_review_stops_batch_even_when_publication_fails() {
     assert_eq!(rt.store.rebuild_task_snapshot(&parent.task_id).unwrap().review_receipts.len(), 1);
 }
 
-async fn http_reply(owner: &str, kind: Option<TaskKind>) {
+async fn http_reply(owner: &str, kind: Option<TaskKind>, expect_close: bool, expect_note: &str) {
     let root = Root::new();
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let rt = root.runtime(Some(format!("http://{}", listener.local_addr().unwrap())));
@@ -687,35 +725,58 @@ async fn http_reply(owner: &str, kind: Option<TaskKind>) {
         },
     );
     let id = &task.task_id;
-    let (_, events) = tokio::time::timeout(Duration::from_secs(12), async {
+    let (_, events) = tokio::time::timeout(Duration::from_secs(25), async {
         tokio::join!(plain_text(listener), run(&rt, id))
     })
     .await
     .unwrap();
     let after = rt.store.rebuild_task_snapshot(id).unwrap();
-    assert_eq!(after.checkpoints.last().unwrap().summary, "plain reply");
-    let expected_close = task.is_design_member() && kind.is_none();
-    assert_eq!(after.stage == Some(TaskStage::Closed), expected_close);
+    let entries = rt.store.replay(&rt.store.journal_path(id));
+    assert_eq!(after.stage == Some(TaskStage::Closed), expect_close);
     assert_eq!(
         events.iter().any(|e| e["data"]["closed"] == true),
-        expected_close
+        expect_close
     );
-    assert!(!rt
-        .store
-        .replay(&rt.store.journal_path(id))
-        .iter()
-        .any(|e| e.kind == "task.handoff"));
+    assert!(
+        !entries.iter().any(|e| e.kind == "task.handoff"),
+        "a plain reply never transfers ownership"
+    );
+    // The settlement reason may live in the final checkpoint or in the explicit `task.failed` record;
+    // either way the user-visible trail must name the real cause.
+    let mut haystack = String::new();
+    for entry in &entries {
+        haystack.push_str(&format!("{} {:?}", entry.kind, entry.data));
+    }
+    for checkpoint in &after.checkpoints {
+        haystack.push_str(&checkpoint.summary);
+    }
+    assert!(
+        haystack.contains(expect_note),
+        "unexpected settlement (missing `{expect_note}`): {:#?}",
+        after.checkpoints.last().map(|c| c.summary.clone())
+    );
 }
 
 #[tokio::test]
 async fn plain_http_reply_preserves_shared_ownership() {
-    http_reply(DEFAULT_CEO_AGENT_KEY, None).await;
+    // A shared main-session holder never closes on a bare reply and never hands the task off. Because
+    // no closeout tool is called, the framework records an explicit failure instead of inventing an
+    // outcome or a silent close (see AGENTS: 严禁兜底与被动框架红线).
+    http_reply(DEFAULT_CEO_AGENT_KEY, None, false, "未调用合法收口工具").await;
 }
 
 #[tokio::test]
 async fn design_http_broadcast_requires_accepted_close() {
-    http_reply("design:closure:member", None).await;
-    http_reply("design:closure:member", Some(TaskKind::Work)).await;
+    // Review-exempt design turns settle on the plain reply itself.
+    http_reply("design:closure:member", None, true, "plain reply").await;
+    // The same reply cannot close an engineering task: no `deliveryOutcome` means no acceptance.
+    http_reply(
+        "design:closure:member",
+        Some(TaskKind::Work),
+        false,
+        "缺少结构化 deliveryOutcome",
+    )
+    .await;
 }
 
 /// One AGY turn whose CLI writes a real file but never proves completion. Every failure exit

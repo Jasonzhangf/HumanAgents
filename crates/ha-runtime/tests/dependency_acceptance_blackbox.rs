@@ -718,7 +718,7 @@ fn owner_epoch_cas_serializes_competing_manager_decisions() {
             assert_eq!(snapshot.accepted_delivery_event_id.as_deref(), Some("submitted-v4"));
         }
         "task.rejected" => {
-            assert_eq!(snapshot.status, TaskStatus::Queued);
+            assert_eq!(snapshot.status, TaskStatus::ReadyForReview);
             assert_eq!(snapshot.manager_rejection_reason.as_deref(), Some("repair this result"));
         }
         _ => unreachable!(),

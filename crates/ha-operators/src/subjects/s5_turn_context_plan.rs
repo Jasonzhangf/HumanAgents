@@ -970,6 +970,8 @@ fn compose_frozen_prefix_and_handoff(
     );
     let spine_owned: Vec<CheckpointData> =
         lineage.active_spine.iter().copied().cloned().collect();
+    // The default expanded window is `HISTORY.recent` rows: older checkpoint detail is indexed only,
+    // which keeps the frozen prefix stable. A pressure fold can still commit a smaller boundary.
     let history_boundary = committed_boundary(&spine_owned, ctx.journal_entries)
         .max(spine_owned.len().saturating_sub(HISTORY.recent));
     let (history, handoff) = if resolved.has_candidate_tail {

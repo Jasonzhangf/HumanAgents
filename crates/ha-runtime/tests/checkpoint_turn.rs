@@ -174,7 +174,14 @@ async fn textless_wait_rollback_and_stop_do_not_invent_results() {
     .await;
     let rolled = f.read();
     assert_eq!(rolled.turn_count, 2);
-    assert!(rolled.checkpoints.is_empty());
+    // A rollback is still an auditable checkpoint, but it is recorded as an abandoned branch and
+    // must never carry a task result: no status, no delivery outcome, no extra turn.
+    assert_eq!(rolled.checkpoints.len(), 1);
+    let rollback = &rolled.checkpoints[0];
+    assert_eq!(rollback.outcome, "rollback");
+    assert_eq!(rollback.branch_status, ha_types::CheckpointBranchStatus::Abandoned);
+    assert!(!rolled.status.is_terminal());
+    assert_eq!(rolled.delivery_outcome, None);
     let stopped = f.rt.stop_task(&f.id, "cancel").await.unwrap().snapshot;
     assert_eq!(stopped.status, TaskStatus::Stopped);
     assert_eq!(stopped.checkpoint.unwrap().turn_count, 2);
