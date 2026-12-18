@@ -3,23 +3,228 @@ use regex::Regex;
 use std::path::Path;
 use std::sync::OnceLock;
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct HeredocPassiveDataSinkRow {
+    pub binary: &'static str,
+}
+
+// @table:decisions object=HeredocPassiveDataSink module=safety_guard
+pub const HEREDOC_PASSIVE_DATA_SINK_TABLE: &[HeredocPassiveDataSinkRow] = &[
+    HeredocPassiveDataSinkRow { binary: "cat" },
+    HeredocPassiveDataSinkRow { binary: "tee" },
+    HeredocPassiveDataSinkRow { binary: "grep" },
+    HeredocPassiveDataSinkRow { binary: "rg" },
+    HeredocPassiveDataSinkRow { binary: "wc" },
+    HeredocPassiveDataSinkRow { binary: "sort" },
+    HeredocPassiveDataSinkRow { binary: "uniq" },
+    HeredocPassiveDataSinkRow { binary: "head" },
+    HeredocPassiveDataSinkRow { binary: "tail" },
+    HeredocPassiveDataSinkRow { binary: "tr" },
+    HeredocPassiveDataSinkRow { binary: "cut" },
+    HeredocPassiveDataSinkRow { binary: "jq" },
+    HeredocPassiveDataSinkRow { binary: "base64" },
+    HeredocPassiveDataSinkRow { binary: "shasum" },
+    HeredocPassiveDataSinkRow { binary: "sha256sum" },
+    HeredocPassiveDataSinkRow { binary: "md5" },
+];
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum HeredocBodyDisposition {
+    StripBodyAsData,
+    InspectBodyAsCode,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct HeredocConsumerFacts {
+    pub is_passive_data_sink: bool,
+    pub piped_to_downstream: bool,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct HeredocConsumerPolicyRule {
+    pub is_passive_data_sink: Option<bool>,
+    pub piped_to_downstream: Option<bool>,
+    pub disposition: HeredocBodyDisposition,
+}
+
+// @table:decisions object=HeredocConsumerPolicy module=safety_guard
+pub const HEREDOC_CONSUMER_POLICY_TABLE: &[HeredocConsumerPolicyRule] = &[
+    HeredocConsumerPolicyRule {
+        is_passive_data_sink: Some(true),
+        piped_to_downstream: Some(false),
+        disposition: HeredocBodyDisposition::StripBodyAsData,
+    },
+    HeredocConsumerPolicyRule {
+        is_passive_data_sink: Some(true),
+        piped_to_downstream: Some(true),
+        disposition: HeredocBodyDisposition::InspectBodyAsCode,
+    },
+    HeredocConsumerPolicyRule {
+        is_passive_data_sink: Some(false),
+        piped_to_downstream: None,
+        disposition: HeredocBodyDisposition::InspectBodyAsCode,
+    },
+];
+
+pub(crate) fn evaluate_heredoc_consumer_policy(
+    facts: HeredocConsumerFacts,
+) -> Result<HeredocBodyDisposition, String> {
+    let m = |opt: Option<bool>, actual: bool| opt.is_none_or(|v| v == actual);
+    let row = appsdk_table_engine::find_rule(HEREDOC_CONSUMER_POLICY_TABLE, |r| {
+        m(r.is_passive_data_sink, facts.is_passive_data_sink)
+            && m(r.piped_to_downstream, facts.piped_to_downstream)
+    })
+    .map_err(|code| format!("HEREDOC_CONSUMER_POLICY_TABLE conflict: {code}"))?
+    .ok_or_else(|| format!("HEREDOC_CONSUMER_POLICY_TABLE matched no rule for {facts:?}"))?;
+    Ok(row.disposition)
+}
+
+fn is_heredoc_passive_data_sink(bin: &str) -> bool {
+    appsdk_table_engine::find_rule(HEREDOC_PASSIVE_DATA_SINK_TABLE, |r| r.binary == bin)
+        .ok()
+        .flatten()
+        .is_some()
+}
+
+fn classify_heredoc_opener_line(line: &str, op_start: usize, op_end: usize) -> HeredocConsumerFacts {
+    let bytes = line.as_bytes();
+    let mut seg_start = 0usize;
+    let mut in_single = false;
+    let mut in_double = false;
+    let mut escaped = false;
+    let mut i = 0usize;
+    while i < op_start {
+        let b = bytes[i];
+        if escaped {
+            escaped = false;
+            i += 1;
+            continue;
+        }
+        if in_single {
+            if b == b'\'' {
+                in_single = false;
+            }
+            i += 1;
+            continue;
+        }
+        if in_double {
+            if b == b'\\' {
+                escaped = true;
+            } else if b == b'"' {
+                in_double = false;
+            }
+            i += 1;
+            continue;
+        }
+        match b {
+            b'\\' => escaped = true,
+            b'\'' => in_single = true,
+            b'"' => in_double = true,
+            b';' | b'|' | b'(' | b'{' => seg_start = i + 1,
+            b'&' if i + 1 < op_start && bytes[i + 1] == b'&' => {
+                seg_start = i + 2;
+                i += 1;
+            }
+            _ => {}
+        }
+        i += 1;
+    }
+
+    let mut piped_to_downstream = false;
+    in_single = false;
+    in_double = false;
+    escaped = false;
+    i = op_end;
+    while i < bytes.len() {
+        let b = bytes[i];
+        if escaped {
+            escaped = false;
+            i += 1;
+            continue;
+        }
+        if in_single {
+            if b == b'\'' {
+                in_single = false;
+            }
+            i += 1;
+            continue;
+        }
+        if in_double {
+            if b == b'\\' {
+                escaped = true;
+            } else if b == b'"' {
+                in_double = false;
+            }
+            i += 1;
+            continue;
+        }
+        match b {
+            b'\\' => escaped = true,
+            b'\'' => in_single = true,
+            b'"' => in_double = true,
+            b';' => break,
+            b'&' if i + 1 < bytes.len() && bytes[i + 1] == b'&' => break,
+            b'|' if i + 1 < bytes.len() && bytes[i + 1] == b'|' => break,
+            b'|' => {
+                piped_to_downstream = true;
+                break;
+            }
+            _ => {}
+        }
+        i += 1;
+    }
+
+    let prefix = &line[seg_start..op_start];
+    let mut is_passive_data_sink = false;
+    for raw_tok in prefix.split_whitespace() {
+        let tok = raw_tok.trim_matches(|c| matches!(c, '"' | '\'' | '(' | ')'));
+        if tok.is_empty() {
+            continue;
+        }
+        if tok.contains('=') && !tok.starts_with('=') {
+            continue;
+        }
+        if tok.starts_with('-') {
+            continue;
+        }
+        let base = tok.rsplit(['/', '\\']).next().unwrap_or(tok);
+        if matches!(base, "sudo" | "env" | "command" | "nohup" | "nice" | "time") {
+            continue;
+        }
+        is_passive_data_sink = is_heredoc_passive_data_sink(base);
+        break;
+    }
+
+    HeredocConsumerFacts {
+        is_passive_data_sink,
+        piped_to_downstream,
+    }
+}
+
 pub(super) fn strip_heredoc_bodies(cmd: &str) -> String {
     static HEREDOC_RE: OnceLock<Regex> = OnceLock::new();
     let re = HEREDOC_RE
         .get_or_init(|| Regex::new(r#"<<-?\s*['"]?([A-Za-z_][A-Za-z0-9_]*)['"]?"#).unwrap());
     let mut out = Vec::new();
-    let mut terminator: Option<String> = None;
+    let mut active: Option<(String, HeredocBodyDisposition)> = None;
     for line in cmd.lines() {
-        if let Some(term) = &terminator {
+        if let Some((term, disposition)) = &active {
             if line.trim() == term {
-                terminator = None;
+                active = None;
+                continue;
+            }
+            if *disposition == HeredocBodyDisposition::InspectBodyAsCode {
+                out.push(line);
             }
             continue;
         }
         out.push(line);
         if let Some(cap) = re.captures(line) {
-            if let Some(m) = cap.get(1) {
-                terminator = Some(m.as_str().to_string());
+            if let (Some(full), Some(m)) = (cap.get(0), cap.get(1)) {
+                let facts = classify_heredoc_opener_line(line, full.start(), full.end());
+                let disposition = evaluate_heredoc_consumer_policy(facts)
+                    .unwrap_or(HeredocBodyDisposition::InspectBodyAsCode);
+                active = Some((m.as_str().to_string(), disposition));
             }
         }
     }
@@ -404,5 +609,47 @@ mod tests {
         assert!(detect_dangerous_shell_command("rm -rf /etc/config").is_some());
         assert!(detect_dangerous_shell_command("rm /etc/config/*").is_some());
         assert!(detect_dangerous_shell_command("rm /etc/config/a.conf /etc/config/b.conf").is_some());
+    }
+
+    #[test]
+    fn heredoc_consumer_policy_table_covers_all_combinations_and_guards_executable_heredocs() {
+        for is_sink in [false, true] {
+            for piped in [false, true] {
+                let disp = evaluate_heredoc_consumer_policy(HeredocConsumerFacts {
+                    is_passive_data_sink: is_sink,
+                    piped_to_downstream: piped,
+                })
+                .expect("unique match required for every boolean combination");
+                let expected = if is_sink && !piped {
+                    HeredocBodyDisposition::StripBodyAsData
+                } else {
+                    HeredocBodyDisposition::InspectBodyAsCode
+                };
+                assert_eq!(disp, expected);
+            }
+        }
+
+        // Passive data sinks strip documentation bodies without false positives
+        assert!(detect_dangerous_shell_command(
+            "cat <<'EOF' > notes.md\nNever run rm -rf / or tmux kill-server\nEOF"
+        )
+        .is_none());
+        assert!(detect_dangerous_shell_command(
+            "cd /tmp && cat <<'EOF' > notes.md\nrm -rf /\nEOF"
+        )
+        .is_none());
+
+        // Executable interpreters and piped heredocs MUST be inspected and blocked
+        assert!(detect_dangerous_shell_command("bash <<'EOF'\nrm -rf /\nEOF").is_some());
+        assert!(detect_dangerous_shell_command("sh <<'EOF'\ntmux kill-server\nEOF").is_some());
+        assert!(detect_dangerous_shell_command("env /bin/zsh <<EOF\nrm -rf /System\nEOF").is_some());
+        assert!(detect_dangerous_shell_command("cat <<'EOF' | sh\nrm -rf /\nEOF").is_some());
+
+        let python_heredoc = "python3 <<'EOF'\nopen('/Users/demo/.ssh/id_rsa')\nEOF";
+        let stripped = strip_heredoc_bodies(python_heredoc);
+        assert!(
+            stripped.contains(".ssh/id_rsa"),
+            "python3 heredoc body must remain visible for path/safety inspection: {stripped}"
+        );
     }
 }

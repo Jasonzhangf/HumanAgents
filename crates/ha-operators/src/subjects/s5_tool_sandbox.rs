@@ -14,8 +14,8 @@ use crate::tool_ops::{
     ReadonlyExecPlan, ShellGuardRejection, DEFAULT_SHELL_TIMEOUT_MS,
 };
 use crate::tool_ops::fs_sandbox::{
-    build_macos_write_scope_seatbelt_profile, check_shell_command_workspace_paths,
-    check_workspace_boundary,
+    build_macos_seatbelt_profile, check_shell_command_workspace_paths, check_workspace_boundary,
+    SeatbeltProfileMode,
 };
 use crate::tool_ops::readonly_plan::READONLY_REFUSAL;
 use crate::tool_ops::shell_semantic::{
@@ -308,6 +308,144 @@ pub fn evaluate_shell_refusal_precedence(
     Ok(row.decision)
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum OsSeatbeltEnforcementDecision {
+    BypassUnrestricted,
+    BypassNonMacosNoHardScope,
+    EnforceRestrictedWriteAllowlist,
+    EnforceWorkspaceWriteAllowlist,
+    EnforceLocksOnly,
+    DenySeatbeltUnavailable,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct OsSeatbeltEnforcementFacts {
+    pub is_unrestricted_mode: bool,
+    pub has_restricted_write_dirs: bool,
+    pub has_readonly_protected_dirs: bool,
+    pub non_critical_writable_or_exempt: bool,
+    pub is_macos_host: bool,
+    pub macos_seatbelt_available: bool,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct OsSeatbeltEnforcementRule {
+    pub is_unrestricted_mode: Option<bool>,
+    pub has_restricted_write_dirs: Option<bool>,
+    pub has_readonly_protected_dirs: Option<bool>,
+    pub non_critical_writable_or_exempt: Option<bool>,
+    pub is_macos_host: Option<bool>,
+    pub macos_seatbelt_available: Option<bool>,
+    pub decision: OsSeatbeltEnforcementDecision,
+}
+
+// @table:decisions object=OsSeatbeltEnforcement module=s5_tool_sandbox
+// Mutually-exclusive total partition across all 2^6 = 64 fact combinations via appsdk_table_engine::find_rule (Mode::Unique):
+// 1. Unrestricted mode bypasses OS Seatbelt.
+// 2. Non-Unrestricted with restricted_write_dirs requires Seatbelt RestrictedWriteAllowlist (fail-closed if unavailable).
+// 3. Non-Unrestricted with readonly_protected_dirs requires Seatbelt (fail-closed if unavailable).
+// 4. On macOS host, ANY non-Unrestricted mode requires Seatbelt (fail-closed if /usr/bin/sandbox-exec unavailable):
+//    - WorkspaceWrite / ReAuto (non_critical_writable_or_exempt = false) -> EnforceWorkspaceWriteAllowlist
+//    - Turbo / prompt-exempt (non_critical_writable_or_exempt = true) -> EnforceLocksOnly (protects ~/.ssh/.aws/.gnupg + write_locked_dirs + protected dirs)
+// 5. Non-macOS host without restricted/protected hard scope bypasses Seatbelt cleanly.
+pub const OS_SEATBELT_ENFORCEMENT_TABLE: &[OsSeatbeltEnforcementRule] = &[
+    OsSeatbeltEnforcementRule {
+        is_unrestricted_mode: Some(true),
+        has_restricted_write_dirs: None,
+        has_readonly_protected_dirs: None,
+        non_critical_writable_or_exempt: None,
+        is_macos_host: None,
+        macos_seatbelt_available: None,
+        decision: OsSeatbeltEnforcementDecision::BypassUnrestricted,
+    },
+    OsSeatbeltEnforcementRule {
+        is_unrestricted_mode: Some(false),
+        has_restricted_write_dirs: Some(true),
+        has_readonly_protected_dirs: None,
+        non_critical_writable_or_exempt: None,
+        is_macos_host: None,
+        macos_seatbelt_available: Some(true),
+        decision: OsSeatbeltEnforcementDecision::EnforceRestrictedWriteAllowlist,
+    },
+    OsSeatbeltEnforcementRule {
+        is_unrestricted_mode: Some(false),
+        has_restricted_write_dirs: Some(true),
+        has_readonly_protected_dirs: None,
+        non_critical_writable_or_exempt: None,
+        is_macos_host: None,
+        macos_seatbelt_available: Some(false),
+        decision: OsSeatbeltEnforcementDecision::DenySeatbeltUnavailable,
+    },
+    OsSeatbeltEnforcementRule {
+        is_unrestricted_mode: Some(false),
+        has_restricted_write_dirs: Some(false),
+        has_readonly_protected_dirs: Some(true),
+        non_critical_writable_or_exempt: None,
+        is_macos_host: None,
+        macos_seatbelt_available: Some(false),
+        decision: OsSeatbeltEnforcementDecision::DenySeatbeltUnavailable,
+    },
+    OsSeatbeltEnforcementRule {
+        is_unrestricted_mode: Some(false),
+        has_restricted_write_dirs: Some(false),
+        has_readonly_protected_dirs: Some(false),
+        non_critical_writable_or_exempt: None,
+        is_macos_host: Some(true),
+        macos_seatbelt_available: Some(false),
+        decision: OsSeatbeltEnforcementDecision::DenySeatbeltUnavailable,
+    },
+    OsSeatbeltEnforcementRule {
+        is_unrestricted_mode: Some(false),
+        has_restricted_write_dirs: Some(false),
+        has_readonly_protected_dirs: Some(false),
+        non_critical_writable_or_exempt: None,
+        is_macos_host: Some(false),
+        macos_seatbelt_available: Some(false),
+        decision: OsSeatbeltEnforcementDecision::BypassNonMacosNoHardScope,
+    },
+    OsSeatbeltEnforcementRule {
+        is_unrestricted_mode: Some(false),
+        has_restricted_write_dirs: Some(false),
+        has_readonly_protected_dirs: None,
+        non_critical_writable_or_exempt: Some(false),
+        is_macos_host: None,
+        macos_seatbelt_available: Some(true),
+        decision: OsSeatbeltEnforcementDecision::EnforceWorkspaceWriteAllowlist,
+    },
+    OsSeatbeltEnforcementRule {
+        is_unrestricted_mode: Some(false),
+        has_restricted_write_dirs: Some(false),
+        has_readonly_protected_dirs: None,
+        non_critical_writable_or_exempt: Some(true),
+        is_macos_host: None,
+        macos_seatbelt_available: Some(true),
+        decision: OsSeatbeltEnforcementDecision::EnforceLocksOnly,
+    },
+];
+
+pub fn evaluate_os_seatbelt_enforcement(
+    facts: OsSeatbeltEnforcementFacts,
+) -> Result<OsSeatbeltEnforcementDecision, String> {
+    let m = |opt: Option<bool>, actual: bool| opt.is_none_or(|v| v == actual);
+    let row = appsdk_table_engine::find_rule(OS_SEATBELT_ENFORCEMENT_TABLE, |r| {
+        m(r.is_unrestricted_mode, facts.is_unrestricted_mode)
+            && m(r.has_restricted_write_dirs, facts.has_restricted_write_dirs)
+            && m(
+                r.has_readonly_protected_dirs,
+                facts.has_readonly_protected_dirs,
+            )
+            && m(
+                r.non_critical_writable_or_exempt,
+                facts.non_critical_writable_or_exempt,
+            )
+            && m(r.is_macos_host, facts.is_macos_host)
+            && m(r.macos_seatbelt_available, facts.macos_seatbelt_available)
+    })
+    .map_err(|code| format!("OS_SEATBELT_ENFORCEMENT_TABLE conflict: {code}"))?
+    .ok_or_else(|| format!("OS_SEATBELT_ENFORCEMENT_TABLE matched no rule for {facts:?}"))?;
+    Ok(row.decision)
+}
+
 // ---------------------------------------------------------------------------
 // 2. Cold Context, Compact Hot Ports & Admitted Execution Plan Types
 // ---------------------------------------------------------------------------
@@ -319,6 +457,7 @@ pub struct ToolSandboxContext {
     pub canonical_workspace_repo: String,
     pub sandbox: SandboxConfig,
     pub shell_timeout_ms: Option<u64>,
+    pub is_macos_host: bool,
     pub macos_seatbelt_available: bool,
     pub call: ToolCall,
 }
@@ -367,6 +506,7 @@ impl ToolSandboxContext {
             canonical_workspace_repo,
             sandbox: sandbox.clone(),
             shell_timeout_ms,
+            is_macos_host: cfg!(target_os = "macos"),
             macos_seatbelt_available: cached_macos_seatbelt_available(),
             call: call.clone(),
         }
@@ -857,31 +997,79 @@ fn enforce_workspace_and_safety_boundary(
                     timeout_ms,
                 }),
                 ShellGuardDecision::AllowBashExecution => {
-                    let needs_os_write_sandbox = !ctx.sandbox.restricted_write_dirs.is_empty()
-                        || !ctx.sandbox.readonly_protected_dirs.is_empty();
-                    let seatbelt_profile = if needs_os_write_sandbox {
-                        if !ctx.macos_seatbelt_available {
-                            #[cfg(target_os = "macos")]
-                            let msg = "sandbox: OS-level write-scope isolation (/usr/bin/sandbox-exec) is unavailable; refusing unsandboxed subprocess execution";
-                            #[cfg(not(target_os = "macos"))]
-                            let msg = "sandbox: OS-level write-scope isolation is unavailable on this host; refusing unsandboxed subprocess execution";
+                    let mode_policy = crate::fsm::lookup_sandbox_mode_policy(ctx.sandbox.mode);
+                    let seatbelt_decision = evaluate_os_seatbelt_enforcement(
+                        OsSeatbeltEnforcementFacts {
+                            is_unrestricted_mode: ctx.sandbox.mode == SandboxMode::Unrestricted,
+                            has_restricted_write_dirs: !ctx
+                                .sandbox
+                                .restricted_write_dirs
+                                .is_empty(),
+                            has_readonly_protected_dirs: !ctx
+                                .sandbox
+                                .readonly_protected_dirs
+                                .is_empty(),
+                            non_critical_writable_or_exempt: mode_policy.non_critical_paths_writable
+                                || ctx.sandbox.workspace_path_prompt_exempt,
+                            is_macos_host: ctx.is_macos_host,
+                            macos_seatbelt_available: ctx.macos_seatbelt_available,
+                        },
+                    )?;
+                    let seatbelt_profile = match seatbelt_decision {
+                        OsSeatbeltEnforcementDecision::BypassUnrestricted
+                        | OsSeatbeltEnforcementDecision::BypassNonMacosNoHardScope => None,
+                        OsSeatbeltEnforcementDecision::DenySeatbeltUnavailable => {
+                            let msg = if ctx.is_macos_host {
+                                "sandbox: OS-level write-scope isolation (/usr/bin/sandbox-exec) is unavailable; refusing unsandboxed subprocess execution"
+                            } else {
+                                "sandbox: OS-level write-scope isolation is unavailable on this host; refusing unsandboxed subprocess execution"
+                            };
                             return Ok(BoundaryClearedTool::Rejected(RejectionOutcome::Denied(
                                 msg.to_string(),
                             )));
                         }
-                        match build_macos_write_scope_seatbelt_profile(
-                            &ctx.workspace_root,
-                            &ctx.sandbox,
-                        ) {
-                            Ok(profile) => Some(profile),
-                            Err(e) => {
-                                return Ok(BoundaryClearedTool::Rejected(RejectionOutcome::Fail(
-                                    e,
-                                )));
+                        OsSeatbeltEnforcementDecision::EnforceRestrictedWriteAllowlist => {
+                            match build_macos_seatbelt_profile(
+                                &ctx.workspace_root,
+                                &ctx.sandbox,
+                                SeatbeltProfileMode::RestrictedWriteAllowlist,
+                            ) {
+                                Ok(profile) => Some(profile),
+                                Err(e) => {
+                                    return Ok(BoundaryClearedTool::Rejected(
+                                        RejectionOutcome::Fail(e),
+                                    ));
+                                }
                             }
                         }
-                    } else {
-                        None
+                        OsSeatbeltEnforcementDecision::EnforceWorkspaceWriteAllowlist => {
+                            match build_macos_seatbelt_profile(
+                                &ctx.workspace_root,
+                                &ctx.sandbox,
+                                SeatbeltProfileMode::WorkspaceWriteAllowlist,
+                            ) {
+                                Ok(profile) => Some(profile),
+                                Err(e) => {
+                                    return Ok(BoundaryClearedTool::Rejected(
+                                        RejectionOutcome::Fail(e),
+                                    ));
+                                }
+                            }
+                        }
+                        OsSeatbeltEnforcementDecision::EnforceLocksOnly => {
+                            match build_macos_seatbelt_profile(
+                                &ctx.workspace_root,
+                                &ctx.sandbox,
+                                SeatbeltProfileMode::LocksOnly,
+                            ) {
+                                Ok(profile) => Some(profile),
+                                Err(e) => {
+                                    return Ok(BoundaryClearedTool::Rejected(
+                                        RejectionOutcome::Fail(e),
+                                    ));
+                                }
+                            }
+                        }
                     };
                     Ok(BoundaryClearedTool::ExecBashShell {
                         command,
@@ -1148,6 +1336,128 @@ mod tests {
 
         let _ = std::fs::remove_dir_all(&ws);
         let _ = std::fs::remove_dir_all(&victim);
+    }
+
+    #[test]
+    fn os_seatbelt_enforcement_table_covers_all_64_combinations_uniquely() {
+        for mask in 0u8..64 {
+            let b = |bit: u8| (mask & (1 << bit)) != 0;
+            let facts = OsSeatbeltEnforcementFacts {
+                is_unrestricted_mode: b(0),
+                has_restricted_write_dirs: b(1),
+                has_readonly_protected_dirs: b(2),
+                non_critical_writable_or_exempt: b(3),
+                is_macos_host: b(4),
+                macos_seatbelt_available: b(5),
+            };
+            let decision = evaluate_os_seatbelt_enforcement(facts)
+                .expect("unique match required for every boolean combination");
+            if facts.is_unrestricted_mode {
+                assert_eq!(decision, OsSeatbeltEnforcementDecision::BypassUnrestricted);
+            } else if !facts.macos_seatbelt_available {
+                if facts.has_restricted_write_dirs
+                    || facts.has_readonly_protected_dirs
+                    || facts.is_macos_host
+                {
+                    assert_eq!(
+                        decision,
+                        OsSeatbeltEnforcementDecision::DenySeatbeltUnavailable
+                    );
+                } else {
+                    assert_eq!(
+                        decision,
+                        OsSeatbeltEnforcementDecision::BypassNonMacosNoHardScope
+                    );
+                }
+            } else if facts.has_restricted_write_dirs {
+                assert_eq!(
+                    decision,
+                    OsSeatbeltEnforcementDecision::EnforceRestrictedWriteAllowlist
+                );
+            } else if facts.non_critical_writable_or_exempt {
+                assert_eq!(decision, OsSeatbeltEnforcementDecision::EnforceLocksOnly);
+            } else {
+                assert_eq!(
+                    decision,
+                    OsSeatbeltEnforcementDecision::EnforceWorkspaceWriteAllowlist
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn s5_tool_sandbox_plan_emits_seatbelt_for_default_modes_and_refuses_missing_seatbelt_on_macos() {
+        let ws = PathBuf::from("/Volumes/extension/tmp/ha-s5-seatbelt-unit");
+        let call = mk_call("exec_command", json!({ "command": "echo ok" }));
+
+        for (mode, exempt, expected_fragment) in [
+            (SandboxMode::WorkspaceWrite, false, "(deny file-write*)"),
+            (SandboxMode::ReAuto, false, "(deny file-write*)"),
+            (SandboxMode::Turbo, false, "(deny file-read*"),
+            (SandboxMode::ReAuto, true, "(deny file-read*"),
+        ] {
+            let sb = SandboxConfig {
+                mode,
+                workspace_path_prompt_exempt: exempt,
+                ..SandboxConfig::default()
+            };
+            let mut ctx = ToolSandboxContext::from_runtime(&ws, &sb, None, &call);
+            ctx.is_macos_host = true;
+            ctx.macos_seatbelt_available = true;
+            let planned = s5_tool_sandbox_plan()
+                .run(&ctx, ToolSandboxRequest::default())
+                .unwrap();
+            let AdmittedToolExecution::Execute { action, .. } = planned else {
+                panic!("expected Execute for mode={mode:?} exempt={exempt}");
+            };
+            let AdmittedToolAction::ExecBashShell {
+                seatbelt_profile: Some(profile),
+                ..
+            } = action
+            else {
+                panic!("default macOS mode={mode:?} must always emit Seatbelt profile");
+            };
+            assert!(
+                profile.contains(expected_fragment),
+                "profile for mode={mode:?} missing `{expected_fragment}`:\n{profile}"
+            );
+        }
+
+        // Unrestricted bypasses Seatbelt
+        let unrestricted_sb = SandboxConfig {
+            mode: SandboxMode::Unrestricted,
+            ..SandboxConfig::default()
+        };
+        let mut unrestricted_ctx = ToolSandboxContext::from_runtime(&ws, &unrestricted_sb, None, &call);
+        unrestricted_ctx.is_macos_host = true;
+        unrestricted_ctx.macos_seatbelt_available = false;
+        let planned_unrestricted = s5_tool_sandbox_plan()
+            .run(&unrestricted_ctx, ToolSandboxRequest::default())
+            .unwrap();
+        assert!(matches!(
+            planned_unrestricted,
+            AdmittedToolExecution::Execute {
+                action: AdmittedToolAction::ExecBashShell {
+                    seatbelt_profile: None,
+                    ..
+                },
+                ..
+            }
+        ));
+
+        // Unavailable sandbox-exec on macOS fails closed even with empty restricted/protected lists
+        let default_sb = SandboxConfig::default();
+        let mut missing_ctx = ToolSandboxContext::from_runtime(&ws, &default_sb, None, &call);
+        missing_ctx.is_macos_host = true;
+        missing_ctx.macos_seatbelt_available = false;
+        let planned_denied = s5_tool_sandbox_plan()
+            .run(&missing_ctx, ToolSandboxRequest::default())
+            .unwrap();
+        let AdmittedToolExecution::ImmediateResult(res) = planned_denied else {
+            panic!("expected immediate denial when macOS sandbox-exec is unavailable");
+        };
+        assert!(!res.ok);
+        assert!(res.output.contains("sandbox-exec"));
     }
 }
 
