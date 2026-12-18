@@ -1108,6 +1108,10 @@ fn op_zterm_logout((st, _id, _body): ResourceOpCall) -> ResourceOpOutcome {
 #[derive(serde::Deserialize)]
 #[serde(rename_all = "camelCase")]
 struct ProviderDefaultsReq {
+    #[serde(default)]
+    project_id: Option<String>,
+    #[serde(default)]
+    clear_project_override: bool,
     default_provider: Option<String>,
     default_model: Option<String>,
     #[serde(default)]
@@ -1131,6 +1135,46 @@ fn op_provider_set_defaults((st, _id, body): ResourceOpCall) -> ResourceOpOutcom
             Ok(r) => r,
             Err(e) => return super::json_ok_or_bad_request::<String>(Err(e)),
         };
+        let scoped_pid = req
+            .project_id
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty() && !s.eq_ignore_ascii_case("global"))
+            .map(ToString::to_string);
+        if let Some(pid) = scoped_pid {
+            let warnings = if req.clear_project_override {
+                Vec::new()
+            } else {
+                match st
+                    .runtime
+                    .validate_provider_routing_with_probe(
+                        req.default_provider.as_deref(),
+                        &req.subagent_defaults,
+                    )
+                    .await
+                {
+                    Ok(w) => w,
+                    Err(e) => return super::json_ok_or_bad_request::<String>(Err(e.to_string())),
+                }
+            };
+            return match st.runtime.update_project_provider_overrides(
+                &pid,
+                req.default_provider,
+                req.default_model,
+                req.subagent_defaults,
+                req.clear_project_override,
+            ) {
+                Ok(mut view) => {
+                    if !warnings.is_empty() {
+                        if let Some(obj) = view.as_object_mut() {
+                            obj.insert("warnings".into(), json!(warnings));
+                        }
+                    }
+                    super::json_ok_or_bad_request::<String>(Ok(view))
+                }
+                Err(e) => super::json_ok_or_bad_request::<String>(Err(e.to_string())),
+            };
+        }
         let warnings = match st
             .runtime
             .validate_provider_routing_with_probe(

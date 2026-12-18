@@ -25,15 +25,50 @@ use ha_types::{
 use pipeline_runtime::ontology::CompositeChip;
 use std::collections::{BTreeMap, HashSet};
 
+fn resolve_scope_project_id<'a>(
+    task: Option<&'a TaskSnapshot>,
+    agent_key: Option<&'a str>,
+) -> Option<&'a str> {
+    if let Some(pid) = task
+        .and_then(|t| t.project_id.as_deref())
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+    {
+        return Some(pid);
+    }
+    if let Some(ak) = agent_key
+        .map(str::trim)
+        .filter(|s| s.contains(':'))
+    {
+        let pid = ha_types::project_id_from_agent_key(ak);
+        if !pid.trim().is_empty() {
+            return Some(pid);
+        }
+    }
+    if let Some(ak) = task
+        .and_then(|t| t.agent_key.as_deref())
+        .map(str::trim)
+        .filter(|s| s.contains(':'))
+    {
+        let pid = ha_types::project_id_from_agent_key(ak);
+        if !pid.trim().is_empty() {
+            return Some(pid);
+        }
+    }
+    None
+}
+
 fn build_routing_context(
     rt: &KernelRuntime,
+    project_id: Option<&str>,
     task_role_key: Option<String>,
 ) -> ProviderRoutingContext {
     let now = now_epoch_ms();
     let (default_provider_id, default_model_id, role_defaults, mut pool) = {
         let st = rt.read_state();
-        let role_defaults: Vec<RoleRoutingSpec> = st
-            .subagent_defaults
+        let (eff_def_prov, eff_def_model, eff_sub_defaults) =
+            rt.effective_provider_routing_for_project_in_state(&st, project_id);
+        let role_defaults: Vec<RoleRoutingSpec> = eff_sub_defaults
             .iter()
             .map(|(role_key, cfg)| RoleRoutingSpec {
                 role_key: role_key.clone(),
@@ -88,8 +123,8 @@ fn build_routing_context(
             })
             .collect();
         (
-            st.default_provider_id.clone(),
-            st.default_model_id.clone(),
+            eff_def_prov,
+            eff_def_model,
             role_defaults,
             pool,
         )
@@ -128,7 +163,8 @@ pub fn admit_provider_select(
     require_auth_and_circuit: bool,
 ) -> Result<AdmittedProviderSelect, String> {
     let task_role_key = task.map(|snap| role_routing_key_for_task(snap).to_string());
-    let ctx = build_routing_context(rt, task_role_key);
+    let project_id = resolve_scope_project_id(task, agent_key);
+    let ctx = build_routing_context(rt, project_id, task_role_key);
     let (provider_id, model_override) = match mode {
         ProviderSelectMode::TaskTurn => (
             task.and_then(|t| t.provider_id.as_deref()),
@@ -157,7 +193,8 @@ fn admit_provider_failover(
     exclude_providers: &[String],
 ) -> Result<AdmittedProviderFailover, String> {
     let task_role_key = task.map(|snap| role_routing_key_for_task(snap).to_string());
-    let ctx = build_routing_context(rt, task_role_key);
+    let project_id = resolve_scope_project_id(task, agent_key);
+    let ctx = build_routing_context(rt, project_id, task_role_key);
     let req = ProviderFailoverRequest {
         mode,
         design_member_blocked: task.is_some_and(|t| t.is_design_member()),
@@ -387,7 +424,8 @@ async fn resolve_fallback_task_endpoint_via_chip(
         ha_operators::provider_routing_op::role_routing_key_for_task_with_subagent(snap, false)
             .to_string(),
     );
-    let ctx = build_routing_context(rt, task_role_key);
+    let project_id = resolve_scope_project_id(Some(snap), None);
+    let ctx = build_routing_context(rt, project_id, task_role_key);
     let admitted = s10_provider_select().run(
         &ctx,
         ProviderSelectRequest {

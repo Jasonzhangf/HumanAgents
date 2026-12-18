@@ -695,4 +695,75 @@ model = "claude-sonnet-4-6"
             }
         }
     }
+
+    #[test]
+    fn round_trips_per_project_provider_overrides_preserving_concurrency() {
+        let dir = std::env::temp_dir().join(format!("ha-cfg-proj-prov-test-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).unwrap();
+        fs::write(
+            dir.join("config.toml"),
+            r#"
+[projects.alpha]
+high_concurrency = true
+max_concurrency = 6
+"#,
+        )
+        .unwrap();
+
+        let mut role_map = BTreeMap::new();
+        role_map.insert(
+            "worker".into(),
+            SubagentDefaultConfig {
+                provider: Some("pi-humanagent".into()),
+                model: Some("claude-sonnet-4-6".into()),
+                effort: Some("high".into()),
+                ..Default::default()
+            },
+        );
+        let ov = ProjectProviderOverrideConfig {
+            default_provider: Some("rcc-anthropic".into()),
+            default_model: Some("claude-opus-4-6".into()),
+            subagent_defaults: role_map,
+        };
+        update_project_provider_overrides_in_config_toml(&dir, "alpha", Some(&ov)).unwrap();
+
+        let cfg = resolve_kernel_config(Some(ConfigOverrides {
+            data_root: Some(dir.clone()),
+            ..Default::default()
+        }));
+        assert_eq!(
+            cfg.project_concurrency.get("alpha"),
+            Some(&ProjectConcurrencyConfig {
+                high_concurrency: true,
+                max_concurrency: 6,
+            })
+        );
+        let loaded = cfg
+            .project_provider_overrides
+            .get("alpha")
+            .expect("alpha project provider override must load from TOML");
+        assert_eq!(loaded.default_provider.as_deref(), Some("rcc-anthropic"));
+        assert_eq!(loaded.default_model.as_deref(), Some("claude-opus-4-6"));
+        assert_eq!(
+            loaded.subagent_defaults.get("worker").and_then(|c| c.provider.as_deref()),
+            Some("pi-humanagent")
+        );
+
+        // Clear provider override while keeping concurrency intact
+        update_project_provider_overrides_in_config_toml(&dir, "alpha", None).unwrap();
+        let cfg_cleared = resolve_kernel_config(Some(ConfigOverrides {
+            data_root: Some(dir.clone()),
+            ..Default::default()
+        }));
+        assert!(cfg_cleared.project_provider_overrides.get("alpha").is_none());
+        assert_eq!(
+            cfg_cleared.project_concurrency.get("alpha"),
+            Some(&ProjectConcurrencyConfig {
+                high_concurrency: true,
+                max_concurrency: 6,
+            })
+        );
+        let _ = fs::remove_dir_all(&dir);
+    }
 }

@@ -34,6 +34,7 @@ function createProviderState(shared, { modal, renderModal, onChanged, stopOAuthP
     discoverBusy: false,
     discoverNote: '',
     showHeaders: false,
+    routingScope: 'global',
     routingDraft: null,
     saveBusy: false,
     saveFeedback: null,

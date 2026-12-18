@@ -160,6 +160,8 @@ pub(crate) struct RuntimeState {
     pub(crate) provider_pool: BTreeMap<String, ha_config::ProviderPoolEntry>,
     pub(crate) provider_health: BTreeMap<String, ha_operators::provider_health_op::ProviderHealthState>,
     pub(crate) subagent_defaults: BTreeMap<String, ha_config::SubagentDefaultConfig>,
+    pub(crate) project_provider_overrides:
+        BTreeMap<String, ha_config::ProjectProviderOverrideConfig>,
     pub(crate) default_provider_id: Option<String>,
     pub(crate) default_model_id: Option<String>,
     pub(crate) quota_cache: HashMap<String, (Instant, Value)>,
@@ -304,6 +306,7 @@ impl KernelRuntime {
         let initial_playground_dir = config.playground_dir.clone();
         let initial_provider_pool = config.provider_pool.clone();
         let initial_subagent_defaults = config.subagent_defaults.clone();
+        let initial_project_provider_overrides = config.project_provider_overrides.clone();
         let initial_default_provider_id = config.default_provider_id.clone();
         let initial_default_model_id = config.default_model_id.clone();
         let initial_safety_guard =
@@ -355,6 +358,7 @@ impl KernelRuntime {
                 provider_pool: initial_provider_pool,
                 provider_health: BTreeMap::new(),
                 subagent_defaults: initial_subagent_defaults,
+                project_provider_overrides: initial_project_provider_overrides,
                 default_provider_id: initial_default_provider_id,
                 default_model_id: initial_default_model_id,
                 quota_cache: HashMap::new(),

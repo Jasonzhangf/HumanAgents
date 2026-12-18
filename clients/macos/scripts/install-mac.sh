@@ -4,6 +4,9 @@ set -euo pipefail
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 MAC_DIR="$(cd "$SCRIPT_DIR/.." && pwd)"
 INSTALL_DIR="${HUMANAGENT_MAC_INSTALL_DIR:-/Applications}"
+UPDATES_DIR="${HA_UPDATES_DIR:-$HOME/.humanagent/updates}"
+MAC_VERSION="${HUMANAGENT_MAC_VERSION:-0.2.3}"
+MAC_BUILD="${HUMANAGENT_MAC_BUILD:-3}"
 APP_BUNDLE="$INSTALL_DIR/HumanAgent.app"
 SIGN_ID="${HUMANAGENT_MAC_SIGN_IDENTITY:--}"
 BUNDLE_ID="ai.humanagent.mac"
@@ -37,9 +40,9 @@ cat > "$STAGE_APP/Contents/Info.plist" <<EOF
   <key>CFBundlePackageType</key>
   <string>APPL</string>
   <key>CFBundleVersion</key>
-  <string>1</string>
+  <string>${MAC_BUILD}</string>
   <key>CFBundleShortVersionString</key>
-  <string>0.1.0</string>
+  <string>${MAC_VERSION}</string>
   <key>LSMinimumSystemVersion</key>
   <string>13.0</string>
   <key>NSHighResolutionCapable</key>
@@ -59,4 +62,9 @@ codesign --verify --deep --strict "$STAGE_APP"
 rm -rf "$APP_BUNDLE"
 mv "$STAGE_APP" "$APP_BUNDLE"
 codesign --verify --deep --strict "$APP_BUNDLE"
-echo "Installed & signed: $APP_BUNDLE"
+mkdir -p "$UPDATES_DIR"
+MAC_ZIP="$UPDATES_DIR/HumanAgent-macOS-${MAC_VERSION}.zip"
+rm -f "$MAC_ZIP"
+ditto -c -k --keepParent "$APP_BUNDLE" "$MAC_ZIP"
+echo "Installed & signed: $APP_BUNDLE (v${MAC_VERSION} build ${MAC_BUILD})"
+echo "Archived macOS OTA zip: $MAC_ZIP"

@@ -102,6 +102,42 @@ pub struct SubagentDefaultConfig {
     pub failover_strategy: Option<String>,
 }
 
+impl SubagentDefaultConfig {
+    pub fn is_empty(&self) -> bool {
+        let blank = |s: &Option<String>| s.as_deref().map(str::trim).unwrap_or("").is_empty();
+        blank(&self.provider)
+            && blank(&self.model)
+            && blank(&self.effort)
+            && blank(&self.fallback_provider)
+            && blank(&self.fallback_model)
+            && self
+                .fallback_providers
+                .iter()
+                .all(|s| s.trim().is_empty())
+            && blank(&self.failover_strategy)
+    }
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ProjectProviderOverrideConfig {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub default_provider: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub default_model: Option<String>,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub subagent_defaults: BTreeMap<String, SubagentDefaultConfig>,
+}
+
+impl ProjectProviderOverrideConfig {
+    pub fn is_empty(&self) -> bool {
+        let blank = |s: &Option<String>| s.as_deref().map(str::trim).unwrap_or("").is_empty();
+        blank(&self.default_provider)
+            && blank(&self.default_model)
+            && self.subagent_defaults.values().all(SubagentDefaultConfig::is_empty)
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct KernelRuntimeConfig {
@@ -175,6 +211,8 @@ pub struct KernelRuntimeConfig {
     pub providers: BTreeMap<String, ModelEndpointConfig>,
     pub provider_pool: BTreeMap<String, ProviderPoolEntry>,
     pub subagent_defaults: BTreeMap<String, SubagentDefaultConfig>,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub project_provider_overrides: BTreeMap<String, ProjectProviderOverrideConfig>,
 }
 
 fn default_provider_probe_interval_secs() -> u64 {

@@ -1,4 +1,4 @@
-use crate::schema::{ProviderPoolEntry, SubagentDefaultConfig};
+use crate::schema::{ProjectProviderOverrideConfig, ProviderPoolEntry, SubagentDefaultConfig};
 use ha_types::{ModelEndpointConfig, ProjectConcurrencyConfig, ProviderProtocol};
 use serde_json::Value;
 use std::collections::BTreeMap;
@@ -41,6 +41,41 @@ const AGY_DEFAULT_MODELS: &[&str] = &[
     "claude-sonnet-5-5-medium",
 ];
 
+fn parse_subagent_default_section(
+    sec: &serde_json::Map<String, Value>,
+) -> SubagentDefaultConfig {
+    let fallback_providers = sec
+        .get("fallbackProviders")
+        .or_else(|| sec.get("fallback_providers"))
+        .and_then(|v| v.as_array())
+        .map(|arr| {
+            arr.iter()
+                .filter_map(|x| {
+                    x.as_str()
+                        .map(str::trim)
+                        .filter(|s| !s.is_empty())
+                        .map(ToString::to_string)
+                })
+                .collect::<Vec<_>>()
+        })
+        .unwrap_or_default();
+    SubagentDefaultConfig {
+        provider: get_str(sec, "provider").map(ToString::to_string),
+        model: get_str(sec, "model").map(ToString::to_string),
+        effort: get_str(sec, "effort").map(ToString::to_string),
+        fallback_provider: get_str(sec, "fallbackProvider")
+            .or_else(|| get_str(sec, "fallback_provider"))
+            .map(ToString::to_string),
+        fallback_model: get_str(sec, "fallbackModel")
+            .or_else(|| get_str(sec, "fallback_model"))
+            .map(ToString::to_string),
+        fallback_providers,
+        failover_strategy: get_str(sec, "failoverStrategy")
+            .or_else(|| get_str(sec, "failover_strategy"))
+            .map(ToString::to_string),
+    }
+}
+
 pub(super) fn load_provider_sections(
     toml: &BTreeMap<String, Value>,
     protocol: ProviderProtocol,
@@ -54,6 +89,7 @@ pub(super) fn load_provider_sections(
     provider_pool: &mut BTreeMap<String, ProviderPoolEntry>,
     subagent_defaults: &mut BTreeMap<String, SubagentDefaultConfig>,
     project_concurrency: &mut BTreeMap<String, ProjectConcurrencyConfig>,
+    project_provider_overrides: &mut BTreeMap<String, ProjectProviderOverrideConfig>,
 ) {
     for (sec_name, sec_val) in toml {
         let Value::Object(sec) = sec_val else {
@@ -173,60 +209,68 @@ pub(super) fn load_provider_sections(
             }
         } else if let Some(s_role) = sec_name.strip_prefix("subagents.").map(str::trim) {
             if SUBAGENT_ROLE_KEYS.contains(&s_role) {
-                let fallback_providers = sec
-                    .get("fallbackProviders")
-                    .or_else(|| sec.get("fallback_providers"))
-                    .and_then(|v| v.as_array())
-                    .map(|arr| {
-                        arr.iter()
-                            .filter_map(|x| {
-                                x.as_str()
-                                    .map(str::trim)
-                                    .filter(|s| !s.is_empty())
-                                    .map(ToString::to_string)
-                            })
-                            .collect::<Vec<_>>()
-                    })
-                    .unwrap_or_default();
-                subagent_defaults.insert(
-                    s_role.to_string(),
-                    SubagentDefaultConfig {
-                        provider: get_str(sec, "provider").map(ToString::to_string),
-                        model: get_str(sec, "model").map(ToString::to_string),
-                        effort: get_str(sec, "effort").map(ToString::to_string),
-                        fallback_provider: get_str(sec, "fallbackProvider")
-                            .or_else(|| get_str(sec, "fallback_provider"))
-                            .map(ToString::to_string),
-                        fallback_model: get_str(sec, "fallbackModel")
-                            .or_else(|| get_str(sec, "fallback_model"))
-                            .map(ToString::to_string),
-                        fallback_providers,
-                        failover_strategy: get_str(sec, "failoverStrategy")
-                            .or_else(|| get_str(sec, "failover_strategy"))
-                            .map(ToString::to_string),
-                    },
-                );
+                subagent_defaults.insert(s_role.to_string(), parse_subagent_default_section(sec));
             }
-        } else if let Some(p_key) = sec_name
+        } else if let Some(p_rest) = sec_name
             .strip_prefix("projects.")
             .map(str::trim)
             .filter(|s| !s.is_empty())
         {
-            let p_high = get_bool(sec, "high_concurrency")
-                .or_else(|| get_bool(sec, "highConcurrency"))
-                .unwrap_or(default_project_high_concurrency);
-            let p_max = get_usize(sec, "max_concurrency")
-                .or_else(|| get_usize(sec, "maxConcurrency"))
-                .filter(|&n| n >= 1)
-                .unwrap_or(default_project_max_concurrency)
-                .min(max_concurrent_tasks);
-            project_concurrency.insert(
-                p_key.to_string(),
-                ProjectConcurrencyConfig {
-                    high_concurrency: p_high,
-                    max_concurrency: p_max,
-                },
-            );
+            if let Some((p_key, s_role)) = p_rest
+                .split_once(".subagents.")
+                .map(|(p, r)| (p.trim(), r.trim()))
+                .filter(|(p, r)| !p.is_empty() && SUBAGENT_ROLE_KEYS.contains(r))
+            {
+                let cfg = parse_subagent_default_section(sec);
+                if !cfg.is_empty() {
+                    project_provider_overrides
+                        .entry(p_key.to_string())
+                        .or_default()
+                        .subagent_defaults
+                        .insert(s_role.to_string(), cfg);
+                }
+                continue;
+            }
+            let has_concurrency_keys = sec.contains_key("high_concurrency")
+                || sec.contains_key("highConcurrency")
+                || sec.contains_key("max_concurrency")
+                || sec.contains_key("maxConcurrency");
+            if has_concurrency_keys {
+                let p_high = get_bool(sec, "high_concurrency")
+                    .or_else(|| get_bool(sec, "highConcurrency"))
+                    .unwrap_or(default_project_high_concurrency);
+                let p_max = get_usize(sec, "max_concurrency")
+                    .or_else(|| get_usize(sec, "maxConcurrency"))
+                    .filter(|&n| n >= 1)
+                    .unwrap_or(default_project_max_concurrency)
+                    .min(max_concurrent_tasks);
+                project_concurrency.insert(
+                    p_rest.to_string(),
+                    ProjectConcurrencyConfig {
+                        high_concurrency: p_high,
+                        max_concurrency: p_max,
+                    },
+                );
+            }
+            let p_def_prov = get_str(sec, "defaultProvider")
+                .or_else(|| get_str(sec, "default_provider"))
+                .or_else(|| get_str(sec, "provider"))
+                .map(ToString::to_string);
+            let p_def_model = get_str(sec, "defaultModel")
+                .or_else(|| get_str(sec, "default_model"))
+                .or_else(|| get_str(sec, "model"))
+                .map(ToString::to_string);
+            if p_def_prov.is_some() || p_def_model.is_some() {
+                let entry = project_provider_overrides
+                    .entry(p_rest.to_string())
+                    .or_default();
+                if p_def_prov.is_some() {
+                    entry.default_provider = p_def_prov;
+                }
+                if p_def_model.is_some() {
+                    entry.default_model = p_def_model;
+                }
+            }
         }
     }
 }

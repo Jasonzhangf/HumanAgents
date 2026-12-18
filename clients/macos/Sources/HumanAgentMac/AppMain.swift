@@ -80,8 +80,13 @@ final class MainWindowController: NSWindowController, WKUIDelegate, WKNavigation
     }
 
     @objc func restartLocalDaemon() {
+        let homeBin = FileManager.default.homeDirectoryForCurrentUser
+            .appendingPathComponent(".local/bin/humanagent-rs").path
+        let candidates = ["/opt/homebrew/bin/humanagent-rs", homeBin, "/usr/local/bin/humanagent-rs"]
+        let resolvedPath = candidates.first { FileManager.default.isExecutableFile(atPath: $0) }
+            ?? "/opt/homebrew/bin/humanagent-rs"
         let task = Process()
-        task.executableURL = URL(fileURLWithPath: "/opt/homebrew/bin/humanagent-rs")
+        task.executableURL = URL(fileURLWithPath: resolvedPath)
         task.arguments = ["daemon", "restart"]
         try? task.run()
         DispatchQueue.main.asyncAfter(deadline: .now() + 2.0) { [weak self] in
