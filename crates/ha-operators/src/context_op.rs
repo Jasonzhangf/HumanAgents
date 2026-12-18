@@ -500,11 +500,30 @@ pub const LOCAL_WEB_SEARCH_STRATEGY_TABLE: &[LocalWebSearchStrategyRule] = &[
     },
 ];
 
-pub fn lookup_local_web_search_strategy_rule(
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct LocalBrowserStrategyResolution {
+    pub strategy: LocalWebSearchStrategy,
+    pub strategy_id: &'static str,
+    pub guidance: &'static str,
+    pub rendered_section: String,
+}
+
+#[derive(Debug, Clone, Copy)]
+pub struct LocalBrowserStrategyTable {
+    pub strategy_rows: &'static [LocalWebSearchStrategyRule],
+}
+
+pub const DEFAULT_LOCAL_BROWSER_STRATEGY_TABLE: LocalBrowserStrategyTable =
+    LocalBrowserStrategyTable {
+        strategy_rows: LOCAL_WEB_SEARCH_STRATEGY_TABLE,
+    };
+
+pub fn lookup_local_web_search_strategy_rule_in_table<'a>(
+    table: &'a [LocalWebSearchStrategyRule],
     facts: LocalWebSearchStrategyFacts,
-) -> Result<&'static LocalWebSearchStrategyRule, String> {
+) -> Result<&'a LocalWebSearchStrategyRule, String> {
     let m = |opt: Option<bool>, actual: bool| opt.is_none_or(|v| v == actual);
-    appsdk_table_engine::find_rule(LOCAL_WEB_SEARCH_STRATEGY_TABLE, |r| {
+    appsdk_table_engine::find_rule(table, |r| {
         m(r.has_nn_browser, facts.has_nn_browser)
             && m(r.has_ego_browser, facts.has_ego_browser)
             && m(r.has_system_chrome, facts.has_system_chrome)
@@ -513,10 +532,117 @@ pub fn lookup_local_web_search_strategy_rule(
     .ok_or_else(|| format!("LOCAL_WEB_SEARCH_STRATEGY_TABLE matched no rule for {facts:?}"))
 }
 
+pub fn lookup_local_web_search_strategy_rule(
+    facts: LocalWebSearchStrategyFacts,
+) -> Result<&'static LocalWebSearchStrategyRule, String> {
+    lookup_local_web_search_strategy_rule_in_table(LOCAL_WEB_SEARCH_STRATEGY_TABLE, facts)
+}
+
 pub fn evaluate_local_web_search_strategy(
     facts: LocalWebSearchStrategyFacts,
 ) -> Result<LocalWebSearchStrategy, String> {
     Ok(lookup_local_web_search_strategy_rule(facts)?.strategy)
+}
+
+struct AdjudicatedLocalBrowserPort {
+    caps: LocalBrowserCapabilities,
+    rule: &'static LocalWebSearchStrategyRule,
+}
+
+fn adjudicate_local_browser_strategy_chip(
+    table: &LocalBrowserStrategyTable,
+    caps: LocalBrowserCapabilities,
+) -> Result<AdjudicatedLocalBrowserPort, String> {
+    let rule = lookup_local_web_search_strategy_rule_in_table(
+        table.strategy_rows,
+        LocalWebSearchStrategyFacts {
+            has_nn_browser: caps.nn_browser_bin.is_some(),
+            has_ego_browser: caps.ego_browser_bin.is_some(),
+            has_system_chrome: caps.system_chrome_bin.is_some(),
+        },
+    )?;
+    Ok(AdjudicatedLocalBrowserPort { caps, rule })
+}
+
+fn render_local_browser_env_section_chip(
+    _table: &LocalBrowserStrategyTable,
+    port: AdjudicatedLocalBrowserPort,
+) -> Result<LocalBrowserStrategyResolution, String> {
+    let caps = &port.caps;
+    let rule = port.rule;
+    let mut lines = vec![
+        "## Local Browser & Web Search Environment".to_string(),
+        format!(
+            "- nn-browser: {}",
+            caps.nn_browser_bin.as_deref().unwrap_or("not found")
+        ),
+        format!(
+            "- ego-browser: {}",
+            caps.ego_browser_bin.as_deref().unwrap_or("not found")
+        ),
+        format!(
+            "- system-chrome: {}",
+            caps.system_chrome_bin.as_deref().unwrap_or("not found")
+        ),
+    ];
+    if let Some(alias) = caps.nn_browser_ego_profile_alias.as_deref() {
+        lines.push(format!(
+            "- nn-browser isolated profile: `{alias}` (`NN_BROWSER_BACKEND=ego-browser NN_BROWSER_EGO_PROFILES='{{\"iso-search\":\"nn-browser\"}}'` when alias is `iso-search`)"
+        ));
+    }
+    lines.push(format!("- strategy: `{}` — {}", rule.strategy_id, rule.guidance));
+    Ok(LocalBrowserStrategyResolution {
+        strategy: rule.strategy,
+        strategy_id: rule.strategy_id,
+        guidance: rule.guidance,
+        rendered_section: lines.join("\n"),
+    })
+}
+
+/// 2-stage zero-IO compiled pure chip (`S5LocalBrowserStrategyPlan`) adjudicating local browser
+/// capabilities against `LocalBrowserStrategyTable` and rendering the prompt directive.
+#[appsdk_chip_compiler::compile_chips(typed)]
+pub fn s5_local_browser_strategy_plan() -> impl pipeline_runtime::ontology::CompositeChip<
+    LocalBrowserStrategyTable,
+    LocalBrowserCapabilities,
+    LocalBrowserStrategyResolution,
+> {
+    use pipeline_runtime::ontology::{Chip, Effect, StaticChain};
+    StaticChain::bind_chips(
+        "S5LocalBrowserStrategyPlan",
+        "local_browser_capabilities",
+        "local_browser_strategy_resolution",
+        [
+            Chip::new(
+                "AdjudicateLocalBrowserStrategy",
+                "local_browser_capabilities",
+                "adjudicated_local_browser_port",
+                Effect::Pure,
+                adjudicate_local_browser_strategy_chip,
+            ),
+            Chip::new(
+                "RenderLocalBrowserEnvSection",
+                "adjudicated_local_browser_port",
+                "local_browser_strategy_resolution",
+                Effect::Pure,
+                render_local_browser_env_section_chip,
+            ),
+        ],
+    )
+}
+
+pub fn resolve_local_browser_strategy_with_table(
+    table: &LocalBrowserStrategyTable,
+    caps: &LocalBrowserCapabilities,
+) -> Result<LocalBrowserStrategyResolution, String> {
+    use pipeline_runtime::ontology::CompositeChip;
+    s5_local_browser_strategy_plan().run(table, caps.clone())
+}
+
+pub fn resolve_local_browser_strategy(
+    caps: &LocalBrowserCapabilities,
+) -> Result<LocalBrowserStrategyResolution, String> {
+    resolve_local_browser_strategy_with_table(&DEFAULT_LOCAL_BROWSER_STRATEGY_TABLE, caps)
 }
 
 fn is_executable_browser_file(path: &std::path::Path) -> bool {
@@ -604,33 +730,169 @@ pub fn probe_local_browser_capabilities() -> LocalBrowserCapabilities {
 }
 
 pub fn render_local_browser_env_section(caps: &LocalBrowserCapabilities) -> Result<String, String> {
-    let rule = lookup_local_web_search_strategy_rule(LocalWebSearchStrategyFacts {
-        has_nn_browser: caps.nn_browser_bin.is_some(),
-        has_ego_browser: caps.ego_browser_bin.is_some(),
-        has_system_chrome: caps.system_chrome_bin.is_some(),
-    })?;
-    let mut lines = vec![
-        "## Local Browser & Web Search Environment".to_string(),
-        format!(
-            "- nn-browser: {}",
-            caps.nn_browser_bin.as_deref().unwrap_or("not found")
-        ),
-        format!(
-            "- ego-browser: {}",
-            caps.ego_browser_bin.as_deref().unwrap_or("not found")
-        ),
-        format!(
-            "- system-chrome: {}",
-            caps.system_chrome_bin.as_deref().unwrap_or("not found")
-        ),
-    ];
-    if let Some(alias) = caps.nn_browser_ego_profile_alias.as_deref() {
-        lines.push(format!(
-            "- nn-browser isolated profile: `{alias}` (`NN_BROWSER_BACKEND=ego-browser NN_BROWSER_EGO_PROFILES='{{\"iso-search\":\"nn-browser\"}}'` when alias is `iso-search`)"
-        ));
-    }
-    lines.push(format!("- strategy: `{}` — {}", rule.strategy_id, rule.guidance));
-    Ok(lines.join("\n"))
+    Ok(resolve_local_browser_strategy(caps)?.rendered_section)
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SkillScopeKind {
+    Workspace,
+    Humanagent,
+    Global,
+    Other,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct SkillScopeWireRow {
+    wire: &'static str,
+    kind: SkillScopeKind,
+}
+
+// @table:decisions object=SkillScopeWire module=context_op
+const SKILL_SCOPE_WIRE_TABLE: &[SkillScopeWireRow] = &[
+    SkillScopeWireRow {
+        wire: "workspace",
+        kind: SkillScopeKind::Workspace,
+    },
+    SkillScopeWireRow {
+        wire: "humanagent",
+        kind: SkillScopeKind::Humanagent,
+    },
+    SkillScopeWireRow {
+        wire: "global",
+        kind: SkillScopeKind::Global,
+    },
+];
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SkillAdmissionDecision {
+    AdmitRoutedPriority,
+    AdmitStandard,
+    Drop,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct SkillScopeAdmissionFacts {
+    pub scope_kind: SkillScopeKind,
+    pub has_routed_skills: bool,
+    pub in_routed_skills: bool,
+    pub filter_global_skills_by_routed: bool,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct SkillScopeAdmissionRule {
+    pub scope_kind: SkillScopeKind,
+    pub has_routed_skills: Option<bool>,
+    pub in_routed_skills: Option<bool>,
+    pub filter_global_skills_by_routed: Option<bool>,
+    pub decision: SkillAdmissionDecision,
+}
+
+// @table:decisions object=SkillScopeAdmission module=context_op
+// Mutually-exclusive total partition across all 4 * 2^3 = 32 combinations via appsdk_table_engine::find_rule:
+pub const SKILL_SCOPE_ADMISSION_TABLE: &[SkillScopeAdmissionRule] = &[
+    SkillScopeAdmissionRule {
+        scope_kind: SkillScopeKind::Workspace,
+        has_routed_skills: None,
+        in_routed_skills: Some(true),
+        filter_global_skills_by_routed: None,
+        decision: SkillAdmissionDecision::AdmitRoutedPriority,
+    },
+    SkillScopeAdmissionRule {
+        scope_kind: SkillScopeKind::Workspace,
+        has_routed_skills: None,
+        in_routed_skills: Some(false),
+        filter_global_skills_by_routed: None,
+        decision: SkillAdmissionDecision::AdmitStandard,
+    },
+    SkillScopeAdmissionRule {
+        scope_kind: SkillScopeKind::Humanagent,
+        has_routed_skills: Some(true),
+        in_routed_skills: Some(true),
+        filter_global_skills_by_routed: None,
+        decision: SkillAdmissionDecision::AdmitRoutedPriority,
+    },
+    SkillScopeAdmissionRule {
+        scope_kind: SkillScopeKind::Humanagent,
+        has_routed_skills: Some(true),
+        in_routed_skills: Some(false),
+        filter_global_skills_by_routed: None,
+        decision: SkillAdmissionDecision::Drop,
+    },
+    SkillScopeAdmissionRule {
+        scope_kind: SkillScopeKind::Humanagent,
+        has_routed_skills: Some(false),
+        in_routed_skills: None,
+        filter_global_skills_by_routed: None,
+        decision: SkillAdmissionDecision::AdmitStandard,
+    },
+    SkillScopeAdmissionRule {
+        scope_kind: SkillScopeKind::Global,
+        has_routed_skills: Some(true),
+        in_routed_skills: Some(true),
+        filter_global_skills_by_routed: None,
+        decision: SkillAdmissionDecision::AdmitRoutedPriority,
+    },
+    SkillScopeAdmissionRule {
+        scope_kind: SkillScopeKind::Global,
+        has_routed_skills: Some(true),
+        in_routed_skills: Some(false),
+        filter_global_skills_by_routed: Some(true),
+        decision: SkillAdmissionDecision::Drop,
+    },
+    SkillScopeAdmissionRule {
+        scope_kind: SkillScopeKind::Global,
+        has_routed_skills: Some(true),
+        in_routed_skills: Some(false),
+        filter_global_skills_by_routed: Some(false),
+        decision: SkillAdmissionDecision::AdmitStandard,
+    },
+    SkillScopeAdmissionRule {
+        scope_kind: SkillScopeKind::Global,
+        has_routed_skills: Some(false),
+        in_routed_skills: None,
+        filter_global_skills_by_routed: None,
+        decision: SkillAdmissionDecision::AdmitStandard,
+    },
+    SkillScopeAdmissionRule {
+        scope_kind: SkillScopeKind::Other,
+        has_routed_skills: None,
+        in_routed_skills: Some(true),
+        filter_global_skills_by_routed: None,
+        decision: SkillAdmissionDecision::AdmitRoutedPriority,
+    },
+    SkillScopeAdmissionRule {
+        scope_kind: SkillScopeKind::Other,
+        has_routed_skills: None,
+        in_routed_skills: Some(false),
+        filter_global_skills_by_routed: None,
+        decision: SkillAdmissionDecision::AdmitStandard,
+    },
+];
+
+pub fn classify_skill_scope_kind(scope: &str) -> Result<SkillScopeKind, String> {
+    let kind = appsdk_table_engine::find_rule(SKILL_SCOPE_WIRE_TABLE, |r| r.wire == scope)
+        .map_err(|code| format!("SKILL_SCOPE_WIRE_TABLE conflict: {code}"))?
+        .map_or(SkillScopeKind::Other, |r| r.kind);
+    Ok(kind)
+}
+
+pub fn evaluate_skill_scope_admission(
+    table: &[SkillScopeAdmissionRule],
+    facts: SkillScopeAdmissionFacts,
+) -> Result<SkillAdmissionDecision, String> {
+    let m = |opt: Option<bool>, actual: bool| opt.is_none_or(|v| v == actual);
+    let row = appsdk_table_engine::find_rule(table, |r| {
+        r.scope_kind == facts.scope_kind
+            && m(r.has_routed_skills, facts.has_routed_skills)
+            && m(r.in_routed_skills, facts.in_routed_skills)
+            && m(
+                r.filter_global_skills_by_routed,
+                facts.filter_global_skills_by_routed,
+            )
+    })
+    .map_err(|code| format!("SKILL_SCOPE_ADMISSION_TABLE conflict: {code}"))?
+    .ok_or_else(|| format!("SKILL_SCOPE_ADMISSION_TABLE matched no rule for {facts:?}"))?;
+    Ok(row.decision)
 }
 
 /// External host orchestration skills (Codex/DSH/Collab/AGY/Swarm) that are ignored when
@@ -926,13 +1188,13 @@ fn cap_text(raw: &str, max_chars: usize) -> Option<String> {
     }
 }
 
-/// Strictly zero-IO pure instruction selector over a pre-scanned `RawWorkspaceInstructionsScan`.
-pub fn inspect_workspace_instructions_from_scan(
+fn select_role_workspace_breakdown_only(
     table: &[RoleWorkspaceInstructionPolicyRow],
+    skill_admission_rows: &[SkillScopeAdmissionRule],
     role_id: &str,
     raw: &RawWorkspaceInstructionsScan,
     routed_skills: Option<&[&str]>,
-) -> Result<WorkspaceInstructionsBreakdown, String> {
+) -> Result<(WorkspaceInstructionsBreakdown, bool), String> {
     let policy = lookup_role_workspace_instruction_policy(table, role_id)?;
     let mut out = WorkspaceInstructionsBreakdown::default();
 
@@ -966,39 +1228,55 @@ pub fn inspect_workspace_instructions_from_scan(
         }
     }
 
-    let is_routed = |name: &str| {
-        routed_skills
-            .map(|allowed| allowed.iter().any(|n| *n == name))
-            .unwrap_or(false)
-    };
-    let mut eligible: Vec<&SkillSummaryItem> = Vec::new();
+    let has_routed_skills = routed_skills.is_some();
+    let mut routed_bucket: Vec<&SkillSummaryItem> = Vec::new();
+    let mut standard_bucket: Vec<&SkillSummaryItem> = Vec::new();
     for skill in &raw.all_skills {
-        let keep = match (skill.scope.as_str(), routed_skills) {
-            ("workspace", _) => true,
-            ("humanagent", Some(allowed)) => allowed.iter().any(|n| *n == skill.name.as_str()),
-            ("global", Some(allowed)) if policy.filter_global_skills_by_routed => {
-                allowed.iter().any(|n| *n == skill.name.as_str())
-            }
-            _ => true,
-        };
-        if keep {
-            eligible.push(skill);
+        let in_routed_skills = routed_skills
+            .map(|allowed| allowed.iter().any(|n| *n == skill.name.as_str()))
+            .unwrap_or(false);
+        let decision = evaluate_skill_scope_admission(
+            skill_admission_rows,
+            SkillScopeAdmissionFacts {
+                scope_kind: classify_skill_scope_kind(skill.scope.as_str())?,
+                has_routed_skills,
+                in_routed_skills,
+                filter_global_skills_by_routed: policy.filter_global_skills_by_routed,
+            },
+        )?;
+        match decision {
+            SkillAdmissionDecision::AdmitRoutedPriority => routed_bucket.push(skill),
+            SkillAdmissionDecision::AdmitStandard => standard_bucket.push(skill),
+            SkillAdmissionDecision::Drop => {}
         }
     }
-    for skill in eligible
-        .iter()
-        .copied()
-        .filter(|s| is_routed(s.name.as_str()))
-        .chain(eligible.iter().copied().filter(|s| !is_routed(s.name.as_str())))
-    {
+    for skill in routed_bucket.into_iter().chain(standard_bucket) {
         if out.skills.len() >= policy.max_skills {
             break;
         }
         out.skills_tokens += skill.tokens;
         out.skills.push(skill.clone());
     }
-    if policy.inject_local_browser_env {
-        out.local_browser_env = Some(render_local_browser_env_section(&raw.local_browser_caps)?);
+    Ok((out, policy.inject_local_browser_env))
+}
+
+/// Strictly zero-IO pure instruction selector over a pre-scanned `RawWorkspaceInstructionsScan`.
+pub fn inspect_workspace_instructions_from_scan(
+    table: &[RoleWorkspaceInstructionPolicyRow],
+    role_id: &str,
+    raw: &RawWorkspaceInstructionsScan,
+    routed_skills: Option<&[&str]>,
+) -> Result<WorkspaceInstructionsBreakdown, String> {
+    let (mut out, inject_local_browser_env) = select_role_workspace_breakdown_only(
+        table,
+        SKILL_SCOPE_ADMISSION_TABLE,
+        role_id,
+        raw,
+        routed_skills,
+    )?;
+    if inject_local_browser_env {
+        out.local_browser_env =
+            Some(resolve_local_browser_strategy(&raw.local_browser_caps)?.rendered_section);
     }
     Ok(out)
 }
@@ -1058,6 +1336,13 @@ pub struct StaticPromptAssembleRequest<'a> {
     pub routed_skills: Option<&'a [&'a str]>,
 }
 
+struct RoleWorkspaceBreakdownPort<'a> {
+    role_prompt: &'a str,
+    breakdown: WorkspaceInstructionsBreakdown,
+    inject_local_browser_env: bool,
+    local_browser_caps: &'a LocalBrowserCapabilities,
+}
+
 struct ResolvedRoleInstructionPort<'a> {
     role_prompt: &'a str,
     breakdown: WorkspaceInstructionsBreakdown,
@@ -1066,26 +1351,50 @@ struct ResolvedRoleInstructionPort<'a> {
 #[derive(Debug, Clone, Copy)]
 pub struct WorkspaceInstructionPolicyTable {
     pub rows: &'static [RoleWorkspaceInstructionPolicyRow],
+    pub skill_admission_rows: &'static [SkillScopeAdmissionRule],
+    pub browser_strategy_table: LocalBrowserStrategyTable,
 }
 
 pub const DEFAULT_WORKSPACE_INSTRUCTION_POLICY_TABLE: WorkspaceInstructionPolicyTable =
     WorkspaceInstructionPolicyTable {
         rows: ROLE_WORKSPACE_INSTRUCTION_POLICY_TABLE,
+        skill_admission_rows: SKILL_SCOPE_ADMISSION_TABLE,
+        browser_strategy_table: DEFAULT_LOCAL_BROWSER_STRATEGY_TABLE,
     };
 
 fn select_role_workspace_breakdown<'a>(
     table: &WorkspaceInstructionPolicyTable,
     req: StaticPromptAssembleRequest<'a>,
-) -> Result<ResolvedRoleInstructionPort<'a>, String> {
-    let breakdown = inspect_workspace_instructions_from_scan(
+) -> Result<RoleWorkspaceBreakdownPort<'a>, String> {
+    let (breakdown, inject_local_browser_env) = select_role_workspace_breakdown_only(
         table.rows,
+        table.skill_admission_rows,
         req.role_id,
         req.raw_scan,
         req.routed_skills,
     )?;
-    Ok(ResolvedRoleInstructionPort {
+    Ok(RoleWorkspaceBreakdownPort {
         role_prompt: req.role_prompt,
         breakdown,
+        inject_local_browser_env,
+        local_browser_caps: &req.raw_scan.local_browser_caps,
+    })
+}
+
+fn resolve_local_browser_env_chip<'a>(
+    table: &WorkspaceInstructionPolicyTable,
+    mut port: RoleWorkspaceBreakdownPort<'a>,
+) -> Result<ResolvedRoleInstructionPort<'a>, String> {
+    if port.inject_local_browser_env {
+        let resolved = resolve_local_browser_strategy_with_table(
+            &table.browser_strategy_table,
+            port.local_browser_caps,
+        )?;
+        port.breakdown.local_browser_env = Some(resolved.rendered_section);
+    }
+    Ok(ResolvedRoleInstructionPort {
+        role_prompt: port.role_prompt,
+        breakdown: port.breakdown,
     })
 }
 
@@ -1154,7 +1463,7 @@ fn render_static_system_prompt_blocks<'a>(
     Ok(parts.join("\n\n"))
 }
 
-/// 4-slot compile-time wired static system prompt assembly chip (`S5StaticSystemPromptPlan`).
+/// 3-stage compile-time wired static system prompt assembly chip (`S5StaticSystemPromptPlan`).
 #[appsdk_chip_compiler::compile_chips(typed)]
 pub fn s5_static_system_prompt_plan<'a>() -> impl pipeline_runtime::ontology::CompositeChip<
     WorkspaceInstructionPolicyTable,
@@ -1170,9 +1479,16 @@ pub fn s5_static_system_prompt_plan<'a>() -> impl pipeline_runtime::ontology::Co
             Chip::new(
                 "SelectRoleWorkspaceBreakdown",
                 "static_prompt_assemble_request",
-                "resolved_role_instruction_port",
+                "role_workspace_breakdown_port",
                 Effect::Pure,
                 select_role_workspace_breakdown,
+            ),
+            Chip::new(
+                "ResolveLocalBrowserEnv",
+                "role_workspace_breakdown_port",
+                "resolved_role_instruction_port",
+                Effect::Pure,
+                resolve_local_browser_env_chip,
             ),
             Chip::new(
                 "RenderStaticSystemPromptBlocks",
@@ -2033,5 +2349,127 @@ mod tests {
         assert!(bd.local_browser_env.as_deref().unwrap().contains("nn_browser_over_ego"));
 
         let _ = std::fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    fn skill_scope_admission_table_covers_all_32_combinations_uniquely() {
+        for scope_kind in [
+            SkillScopeKind::Workspace,
+            SkillScopeKind::Humanagent,
+            SkillScopeKind::Global,
+            SkillScopeKind::Other,
+        ] {
+            for has_routed in [false, true] {
+                for in_routed in [false, true] {
+                    for filter_global in [false, true] {
+                        let decision = evaluate_skill_scope_admission(
+                            SKILL_SCOPE_ADMISSION_TABLE,
+                            SkillScopeAdmissionFacts {
+                                scope_kind,
+                                has_routed_skills: has_routed,
+                                in_routed_skills: in_routed,
+                                filter_global_skills_by_routed: filter_global,
+                            },
+                        )
+                        .expect("unique match required for every boolean combination");
+                        let expected = match (scope_kind, has_routed, in_routed, filter_global) {
+                            (SkillScopeKind::Workspace, _, true, _)
+                            | (SkillScopeKind::Other, _, true, _) => {
+                                SkillAdmissionDecision::AdmitRoutedPriority
+                            }
+                            (SkillScopeKind::Workspace, _, false, _)
+                            | (SkillScopeKind::Other, _, false, _) => {
+                                SkillAdmissionDecision::AdmitStandard
+                            }
+                            (SkillScopeKind::Humanagent, true, true, _) => {
+                                SkillAdmissionDecision::AdmitRoutedPriority
+                            }
+                            (SkillScopeKind::Humanagent, true, false, _) => {
+                                SkillAdmissionDecision::Drop
+                            }
+                            (SkillScopeKind::Humanagent, false, _, _) => {
+                                SkillAdmissionDecision::AdmitStandard
+                            }
+                            (SkillScopeKind::Global, true, true, _) => {
+                                SkillAdmissionDecision::AdmitRoutedPriority
+                            }
+                            (SkillScopeKind::Global, true, false, true) => {
+                                SkillAdmissionDecision::Drop
+                            }
+                            (SkillScopeKind::Global, true, false, false)
+                            | (SkillScopeKind::Global, false, _, _) => {
+                                SkillAdmissionDecision::AdmitStandard
+                            }
+                        };
+                        assert_eq!(decision, expected);
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn browser_strategy_and_static_prompt_chips_inspect_cleanly_and_honor_cold_slot_table_swap() {
+        use pipeline_runtime::ontology::{CompositeChip, Effect};
+
+        let bs_insp = s5_local_browser_strategy_plan().inspect();
+        assert_eq!(bs_insp.graph.id, "S5LocalBrowserStrategyPlan");
+        assert_eq!(
+            bs_insp
+                .execution
+                .iter()
+                .map(|s| s.chip.as_str())
+                .collect::<Vec<_>>(),
+            ["AdjudicateLocalBrowserStrategy", "RenderLocalBrowserEnvSection"]
+        );
+        assert!(bs_insp.execution.iter().all(|s| s.effect == Some(Effect::Pure)));
+        pipeline_runtime::graph_topology(&bs_insp.graph).unwrap();
+
+        let sp_insp = s5_static_system_prompt_plan().inspect();
+        assert_eq!(sp_insp.graph.id, "S5StaticSystemPromptPlan");
+        assert_eq!(
+            sp_insp
+                .execution
+                .iter()
+                .map(|s| s.chip.as_str())
+                .collect::<Vec<_>>(),
+            [
+                "SelectRoleWorkspaceBreakdown",
+                "ResolveLocalBrowserEnv",
+                "RenderStaticSystemPromptBlocks",
+            ]
+        );
+        assert!(sp_insp.execution.iter().all(|s| s.effect == Some(Effect::Pure)));
+        pipeline_runtime::graph_topology(&sp_insp.graph).unwrap();
+
+        static SWAPPED_RULES: &[LocalWebSearchStrategyRule] = &[LocalWebSearchStrategyRule {
+            has_nn_browser: None,
+            has_ego_browser: None,
+            has_system_chrome: None,
+            strategy: LocalWebSearchStrategy::NnBrowserOverEgo,
+            strategy_id: "swapped_cold_slot_strategy",
+            guidance: "SWAPPED_COLD_SLOT_GUIDANCE_MARKER",
+        }];
+        let custom_table = WorkspaceInstructionPolicyTable {
+            rows: ROLE_WORKSPACE_INSTRUCTION_POLICY_TABLE,
+            skill_admission_rows: SKILL_SCOPE_ADMISSION_TABLE,
+            browser_strategy_table: LocalBrowserStrategyTable {
+                strategy_rows: SWAPPED_RULES,
+            },
+        };
+        let scan = RawWorkspaceInstructionsScan::default();
+        let prompt = s5_static_system_prompt_plan()
+            .run(
+                &custom_table,
+                StaticPromptAssembleRequest {
+                    role_id: "explicit",
+                    role_prompt: "Explicit Role",
+                    raw_scan: &scan,
+                    routed_skills: Some(&["internal-tools"]),
+                },
+            )
+            .unwrap();
+        assert!(prompt.contains("swapped_cold_slot_strategy"));
+        assert!(prompt.contains("SWAPPED_COLD_SLOT_GUIDANCE_MARKER"));
     }
 }

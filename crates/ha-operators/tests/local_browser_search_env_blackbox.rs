@@ -1,7 +1,8 @@
 use ha_config::{lookup_op_contract, routed_skills_for_agent};
 use ha_operators::context_op::{
     assemble_static_system_prompt_from_scan, probe_local_browser_capabilities_with_env,
-    LocalBrowserCapabilities, RawWorkspaceInstructionsScan, SkillSummaryItem,
+    resolve_local_browser_strategy, LocalBrowserCapabilities, LocalWebSearchStrategy,
+    RawWorkspaceInstructionsScan, SkillSummaryItem,
 };
 use ha_types::{ConsoleAgentRole, SubagentRole};
 use std::path::PathBuf;
@@ -106,6 +107,11 @@ fn static_system_prompt_injects_local_browser_env_for_search_roles_only() {
             "isolated audit/memory role `{role_id}` should not inject local browser environment"
         );
     }
+
+    let resolved = resolve_local_browser_strategy(&scan.local_browser_caps).unwrap();
+    assert_eq!(resolved.strategy, LocalWebSearchStrategy::NnBrowserOverEgo);
+    assert_eq!(resolved.strategy_id, "nn_browser_over_ego");
+    assert!(resolved.rendered_section.contains("iso-search"));
 }
 
 #[cfg(target_os = "macos")]
