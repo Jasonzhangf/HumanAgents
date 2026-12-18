@@ -194,7 +194,55 @@ pub struct CompressedCheckpoint {
     pub file_changes: Vec<FileChangeRecord>,
 }
 
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum CheckpointKind {
+    #[default]
+    TurnTerminal,
+    AutoRotation,
+    AgentSave,
+}
+
+impl CheckpointKind {
+    pub fn is_turn_terminal(&self) -> bool {
+        matches!(self, Self::TurnTerminal)
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum CheckpointBranchStatus {
+    #[default]
+    Active,
+    Abandoned,
+}
+
+impl CheckpointBranchStatus {
+    pub fn is_active(&self) -> bool {
+        matches!(self, Self::Active)
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct WorkspaceFileFingerprint {
+    pub status: String,
+    pub content_hash: u64,
+    pub size_bytes: u64,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct WorkspaceFingerprint {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub git_head: Option<String>,
+    #[serde(default)]
+    pub is_git_repo: bool,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub dirty_files: BTreeMap<String, WorkspaceFileFingerprint>,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct CheckpointData {
     pub checkpoint_id: String,
@@ -212,6 +260,22 @@ pub struct CheckpointData {
     pub created_at: String,
     #[serde(default)]
     pub turn_count: u64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub parent_checkpoint_id: Option<String>,
+    #[serde(default, skip_serializing_if = "CheckpointKind::is_turn_terminal")]
+    pub kind: CheckpointKind,
+    #[serde(default, skip_serializing_if = "CheckpointBranchStatus::is_active")]
+    pub branch_status: CheckpointBranchStatus,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub abandoned_reason: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub abandoned_lesson: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub journal_from_seq: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub journal_to_seq: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub workspace_fingerprint: Option<WorkspaceFingerprint>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub compressed: Option<CompressedCheckpoint>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -371,22 +435,6 @@ impl ApprovalChannel {
     pub fn is_human_authority(&self) -> bool {
         matches!(self, Self::Human)
     }
-}
-
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-pub struct FailedAttempt {
-    #[serde(rename = "checkpointId")]
-    pub checkpoint_id: String,
-    #[serde(default, rename = "parentCheckpointId", skip_serializing_if = "Option::is_none")]
-    pub parent_checkpoint_id: Option<String>,
-    #[serde(default)]
-    pub reason: String,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub purpose: Option<String>,
-    #[serde(default)]
-    pub summary: String,
-    #[serde(rename = "createdAt")]
-    pub created_at: String,
 }
 
 pub const MAX_SUBTASK_DEPTH: usize = 2;
@@ -665,8 +713,16 @@ pub struct TaskSnapshot {
     pub checkpoint: Option<CheckpointData>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub checkpoints: Vec<CheckpointData>,
-    #[serde(default, rename = "failedAttempts", skip_serializing_if = "Vec::is_empty")]
-    pub failed_attempts: Vec<FailedAttempt>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub active_checkpoint_id: Option<String>,
+    #[serde(default)]
+    pub branch_epoch: u64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub parent_branch_epoch: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub memory_scanned_at: Option<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub memory_audit_source_task_ids: Vec<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub error: Option<TaskErrorInfo>,
     #[serde(default, skip_serializing_if = "Option::is_none")]

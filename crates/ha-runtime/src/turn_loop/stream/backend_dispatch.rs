@@ -290,6 +290,56 @@ impl KernelRuntime {
                     );
                     return std::ops::ControlFlow::Break(());
                 };
+                if let Some(reset) = self.take_pending_context_reset(task_id) {
+                    let scope = crate::agy_backend::resolve_agy_session_scope(
+                        holder,
+                        task_id,
+                        latest_snap.parent_task_id.is_some(),
+                        latest_snap.subagent_role,
+                    );
+                    crate::agy_backend::clear_agy_session(&self.config.data_root, scope);
+                    let continuation = reset.reminder_message.unwrap_or_else(|| {
+                        format!(
+                            "已保存存档点 `{}` 并重置 AGY 会话上下文，请从该存档点继续执行。",
+                            reset.target_checkpoint_id
+                        )
+                    });
+                    let delivery_id = format!(
+                        "{}:ckpt_reset:{}:{}",
+                        task_id, latest_snap.branch_epoch, reset.target_checkpoint_id
+                    );
+                    if !latest_snap
+                        .consumed_delivery_ids
+                        .iter()
+                        .any(|ev| ev == &delivery_id)
+                    {
+                        match crate::task_lifecycle::task_input_fields(
+                            &continuation,
+                            "checkpoint_branch_reset",
+                            false,
+                            Some(&delivery_id),
+                        ) {
+                            Ok((input_fields, _)) => {
+                                if let Err(err) = self.store.append(
+                                    &self.store.journal_path(task_id),
+                                    "task.input",
+                                    input_fields,
+                                ) {
+                                    eprintln!("[agy][checkpoint_branch_reset] append task.input failed task={task_id}: {err}");
+                                }
+                            }
+                            Err(err) => {
+                                eprintln!("[agy][checkpoint_branch_reset] task_input_fields failed task={task_id}: {err}");
+                            }
+                        }
+                    }
+                    if let Some(rebuilt) = self.store.rebuild_task_snapshot(task_id) {
+                        let mut st = self.write_state();
+                        st.tasks.insert(task_id.to_string(), rebuilt);
+                        st.pending_requeue.insert(task_id.to_string());
+                    }
+                    return std::ops::ControlFlow::Break(());
+                }
                 use ha_operators::fsm::object_coupling_table::{OutputContract, OutputFacts};
                 let effect = OutputFacts::from_task(
                     &latest_snap,

@@ -628,4 +628,46 @@ model = "claude-sonnet-4-6"
             assert!(tc_props.get("userReply").is_none(), "{mask:?} must not see task.close.userReply");
         }
     }
+
+    #[test]
+    fn checkpoint_tree_tools_unbind_alias_and_enforce_writer_vs_readonly_isolation() {
+        let swarm_read = lookup_op_contract("swarm.read").expect("swarm.read unique");
+        assert!(!swarm_read.aliases.contains(&"checkpoint.read"));
+
+        let ckpt_read = lookup_op_contract("checkpoint.read").expect("checkpoint.read unique");
+        assert_eq!(ckpt_read.name, "checkpoint.read");
+        assert!(ckpt_read.roles == RoleSurfaceMask::ALL_NON_DESIGN);
+
+        let ckpt_tree = lookup_op_contract("checkpoint.tree").expect("checkpoint.tree unique");
+        assert!(ckpt_tree.roles == RoleSurfaceMask::ALL_NON_DESIGN);
+
+        for mut_tool in ["checkpoint.save", "checkpoint.load"] {
+            let row = lookup_op_contract(mut_tool).expect("checkpoint mutating tool");
+            assert_eq!(row.roles, RoleSurfaceMask::EXEC_WRITERS, "{mut_tool} must match EXEC_WRITERS");
+            for forbidden in [
+                RoleSurfaceMask::SUB_REVIEWER,
+                RoleSurfaceMask::SUB_AUDITOR,
+                RoleSurfaceMask::MEMORY,
+                RoleSurfaceMask::AUDITOR,
+                RoleSurfaceMask::DESIGN_READONLY,
+            ] {
+                assert!(
+                    !authorized_tools_for_mask(forbidden).contains(&mut_tool),
+                    "{mut_tool} must be excluded from {forbidden:?}"
+                );
+            }
+            for allowed in [
+                RoleSurfaceMask::EXPLICIT,
+                RoleSurfaceMask::CEO,
+                RoleSurfaceMask::IMPLICIT,
+                RoleSurfaceMask::SUB_WORKER,
+            ] {
+                assert!(
+                    authorized_tools_for_mask(allowed).contains(&mut_tool)
+                        && model_exposed_tools_for_mask(allowed).contains(&mut_tool),
+                    "{mut_tool} must be exposed to {allowed:?}"
+                );
+            }
+        }
+    }
 }

@@ -186,10 +186,11 @@ pub fn completion_boundary_for_session(
 /// The last replacement or formal completion determines which result can be resumed.
 pub fn active_handoff(entries: &[ha_types::JournalEntry]) -> Option<&str> {
     use crate::status_projection_op::TASK_OUTCOME_CLASSIFICATION_TABLE;
-    enum Effect { Replace, Finish }
+    enum Effect { ReplaceCheckpoint, ReplaceBranchedTarget, Finish }
     const HANDOFF: &[(&str, fn(&str) -> bool, Effect)] = &[
         ("task.closed", |_| true, Effect::Finish),
-        ("checkpoint", |outcome| outcome == "continued", Effect::Replace),
+        ("checkpoint.branched", |_| true, Effect::ReplaceBranchedTarget),
+        ("checkpoint", |outcome| outcome == "continued", Effect::ReplaceCheckpoint),
         ("checkpoint", |outcome| appsdk_table_engine::find_rule(TASK_OUTCOME_CLASSIFICATION_TABLE, |r| r.outcome == outcome).expect("unique table rule")
             .is_some_and(|r| !r.is_rejected), Effect::Finish),
     ];
@@ -197,7 +198,8 @@ pub fn active_handoff(entries: &[ha_types::JournalEntry]) -> Option<&str> {
         let outcome = entry.data.get("outcome").and_then(|v| v.as_str()).unwrap_or_default();
         if let Some((_, _, effect)) = appsdk_table_engine::find_rule(HANDOFF, |r| r.0 == entry.kind && r.1(outcome)).expect("unique table rule") {
             return match effect {
-                Effect::Replace => entry.data.get("checkpointId")?.as_str(),
+                Effect::ReplaceCheckpoint => entry.data.get("checkpointId")?.as_str(),
+                Effect::ReplaceBranchedTarget => entry.data.get("targetCheckpointId")?.as_str(),
                 Effect::Finish => None,
             };
         }

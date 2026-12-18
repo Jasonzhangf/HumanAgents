@@ -61,7 +61,7 @@ pub const PROMPT_TOOL_CATEGORY_TABLE: &[ToolCategoryPromptLink] = &[
     },
     ToolCategoryPromptLink {
         category: PromptToolCategory::TicketBoardManage,
-        tool_summary: "swarm.list (board.read, scope.status), swarm.read (task.inspect, checkpoint.read), ticket.*, bug.*, task.accept, task.reject, task.close, approval.*, inbox.*",
+        tool_summary: "swarm.list (board.read, scope.status), swarm.read (task.inspect), checkpoint.tree, checkpoint.read, ticket.*, bug.*, task.accept, task.reject, task.close, approval.*, inbox.*",
         linked_items: &["ticket_manage_issuer", "board_triage_issuer"],
     },
     ToolCategoryPromptLink {

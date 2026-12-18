@@ -233,12 +233,7 @@ impl KernelRuntime {
                 recovery_state: None,
             },
         ) {
-            Ok(failed_ckpt) => self.record_error_checkpoint_slot(
-                holder,
-                task_id,
-                &failed_ckpt.checkpoint_id,
-                &failed_ckpt.title,
-            ),
+            Ok(_failed_ckpt) => {}
             Err(err) => self.report_checkpoint_failure(task_id, &err),
         }
 

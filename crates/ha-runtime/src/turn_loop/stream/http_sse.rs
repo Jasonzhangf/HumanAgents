@@ -691,6 +691,26 @@ impl KernelRuntime {
                 if batch_outcome.turn_ended {
                     ControlFlow::Break(())
                 } else {
+                    if let Some(reset) = self.take_pending_context_reset(task_id) {
+                        match self.rebuild_context_after_checkpoint_branch(
+                            task_id,
+                            holder,
+                            role,
+                            &tool_policy.tools,
+                            &reset,
+                        ) {
+                            Ok((new_messages, new_layout)) => {
+                                *messages = new_messages;
+                                *layout = new_layout;
+                                *prompt = None;
+                            }
+                            Err(reason) => {
+                                turn.transition(TurnOp::Fail)?;
+                                self.fail_context_preparation(task_id, &reason, turn_file_changes);
+                                return Ok(ControlFlow::Break(()));
+                            }
+                        }
+                    }
                     ControlFlow::Continue(())
                 }
             }

@@ -1818,6 +1818,17 @@ impl KernelRuntime {
                 let (event_id, notice) =
                     format_managed_exec_batch_notice(&batch, remaining_running);
                 let batch_ids: Vec<String> = batch.iter().map(|j| j.job_id.clone()).collect();
+                let still_live_batch = {
+                    let st = self.read_state();
+                    batch_ids.iter().any(|jid| {
+                        st.managed_exec_jobs
+                            .get(jid)
+                            .is_some_and(|j| !j.delivered && j.status != ManagedExecStatus::Cancelled)
+                    })
+                };
+                if !still_live_batch {
+                    DeliveryCommitPlan::Dropped
+                } else {
 
                 let input_res = self.store.with_task_journal(task_id, |journal| {
                     let task = journal
@@ -1972,6 +1983,7 @@ impl KernelRuntime {
                         eprintln!("[managed_exec] failed to deliver batch for {task_id}: {err}");
                         DeliveryCommitPlan::None
                     }
+                }
                 }
             }
         };

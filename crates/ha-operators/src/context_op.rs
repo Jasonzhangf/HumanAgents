@@ -12,7 +12,16 @@ pub fn build_history_window(
     checkpoints: &[CheckpointData],
     entries: &[ha_types::JournalEntry],
 ) -> String {
-    render_references(checkpoints, committed_boundary(checkpoints, entries), false, entries)
+    let lineage = crate::checkpoint_tree_op::resolve_active_checkpoint_lineage(checkpoints, None);
+    let active_owned: Vec<CheckpointData> = lineage.active_spine.iter().copied().cloned().collect();
+    let mut out = render_references(
+        &active_owned,
+        committed_boundary(&active_owned, entries),
+        false,
+        entries,
+    );
+    append_abandoned_branches_tail(&mut out, &lineage);
+    out
 }
 
 pub fn committed_boundary(checkpoints: &[CheckpointData], entries: &[ha_types::JournalEntry]) -> usize {
@@ -38,10 +47,32 @@ pub fn render_history(checkpoints: &[CheckpointData], boundary: usize) -> String
 pub fn turn_history<'a>(
     checkpoints: &'a [CheckpointData], boundary: usize, entries: &[ha_types::JournalEntry],
 ) -> (Option<String>, Option<&'a CheckpointData>) {
+    turn_history_for_active(checkpoints, None, boundary, entries)
+}
+
+pub fn turn_history_for_active<'a>(
+    checkpoints: &'a [CheckpointData],
+    active_checkpoint_id: Option<&'a str>,
+    boundary: usize,
+    entries: &[ha_types::JournalEntry],
+) -> (Option<String>, Option<&'a CheckpointData>) {
     let current = layers::active_handoff(entries)
         .and_then(|id| checkpoints.iter().rev().find(|c| c.checkpoint_id == id));
     let Some(current) = current else {
-        return (wrap_history(render_references(checkpoints, boundary, false, entries)), None);
+        let lineage = crate::checkpoint_tree_op::resolve_active_checkpoint_lineage(
+            checkpoints,
+            active_checkpoint_id,
+        );
+        let mut msg = wrap_history(render_references(
+            lineage.active_spine.iter().copied(),
+            boundary,
+            false,
+            entries,
+        ))
+        .unwrap_or_default();
+        append_abandoned_branches_tail(&mut msg, &lineage);
+        let out = if msg.is_empty() { None } else { Some(msg) };
+        return (out, None);
     };
     (Some(render_handoff(checkpoints, current, entries)), Some(current))
 }
@@ -129,13 +160,19 @@ pub fn render_handoff(
     current: &CheckpointData,
     entries: &[ha_types::JournalEntry],
 ) -> String {
-    let recent: Vec<&CheckpointData> = checkpoints
+    let lineage = crate::checkpoint_tree_op::resolve_active_checkpoint_lineage(
+        checkpoints,
+        Some(current.checkpoint_id.as_str()),
+    );
+    let ancestors: Vec<CheckpointData> = lineage
+        .active_spine
         .iter()
-        .rev()
+        .copied()
         .filter(|c| c.checkpoint_id != current.checkpoint_id)
-        .take(layers::HISTORY.recent)
+        .cloned()
         .collect();
-    let chronological_recent: Vec<CheckpointData> = recent.into_iter().rev().cloned().collect();
+    let recent_start = ancestors.len().saturating_sub(layers::HISTORY.recent);
+    let chronological_recent: Vec<CheckpointData> = ancestors[recent_start..].to_vec();
     let mut message = wrap_history(render_references(&chronological_recent, 0, true, entries))
         .unwrap_or_default();
     let (ckpt_seqs, human_inputs) = collect_absorbed_human_inputs(entries);
@@ -165,7 +202,52 @@ pub fn render_handoff(
         "<current-checkpoint-handoff ref=\"{}\">\n本轮交接，沿已查证据和下一步继续。以最新用户指令为准。\n{}\n</current-checkpoint-handoff>",
         current.checkpoint_id, current.detail
     ));
+    append_abandoned_branches_tail(&mut message, &lineage);
     message
+}
+
+fn append_abandoned_branches_tail(
+    out: &mut String,
+    lineage: &crate::checkpoint_tree_op::CheckpointLineageProjection<'_>,
+) {
+    use std::fmt::Write;
+    let mut items: Vec<(Option<&str>, &CheckpointData)> = Vec::new();
+    for (anchor, nodes) in &lineage.abandoned_by_anchor {
+        for n in nodes {
+            items.push((Some(anchor.as_str()), *n));
+        }
+    }
+    for n in &lineage.abandoned_orphans {
+        items.push((None, *n));
+    }
+    if items.is_empty() {
+        return;
+    }
+    if !out.is_empty() {
+        out.push_str("\n\n");
+    }
+    out.push_str("<abandoned-branches>");
+    for (anchor, n) in items {
+        let lesson = n
+            .abandoned_lesson
+            .as_deref()
+            .or(n.abandoned_reason.as_deref())
+            .filter(|s| !s.trim().is_empty())
+            .unwrap_or(&n.summary);
+        let anchor_note = anchor
+            .map(|a| format!(" from:{a}"))
+            .unwrap_or_default();
+        let seq_note = match (n.journal_from_seq, n.journal_to_seq) {
+            (Some(a), Some(b)) => format!(" · trace seq {a}..={b}"),
+            _ => String::new(),
+        };
+        let _ = write!(
+            out,
+            "\n- [已废弃{} | ref:{}{}] {} — {}",
+            anchor_note, n.checkpoint_id, seq_note, n.title, lesson
+        );
+    }
+    out.push_str("\n</abandoned-branches>");
 }
 
 fn render_references<'a>(
@@ -1731,8 +1813,7 @@ mod tests {
             summary: summary.into(),
             detail: "full detail".into(),
             created_at: "2026-12-03T10:00:00Z".into(),
-            compressed: None,
-            recovery_state: None,
+            ..Default::default()
         };
         let out = build_checkpoints_context_prompt(&[
             mk("c1", "Old title 1", "Old summary 1"),
@@ -1869,8 +1950,7 @@ mod tests {
             summary: "已完成旧审计".into(),
             detail: String::new(),
             created_at: "2026-12-03T10:00:00Z".into(),
-            compressed: None,
-            recovery_state: None,
+            ..Default::default()
         };
         let active = CheckpointData {
             checkpoint_id: "ckpt-current".into(),
@@ -1897,8 +1977,7 @@ mod tests {
             summary: "接口单测通过".into(),
             detail: String::new(),
             created_at: "2026-12-04T10:00:00Z".into(),
-            compressed: None,
-            recovery_state: None,
+            ..Default::default()
         };
         let err_ckpt = CheckpointData {
             checkpoint_id: "ckpt-err".into(),
@@ -1908,8 +1987,7 @@ mod tests {
             summary: "HUGE_ERROR_STACK_TRACE_MUST_NOT_LEAK".into(),
             detail: String::new(),
             created_at: "2026-12-04T10:05:00Z".into(),
-            compressed: None,
-            recovery_state: None,
+            ..Default::default()
         };
         let prompt = build_checkpoints_context_prompt(&[ok_ckpt, err_ckpt]);
         assert!(prompt.contains("完成接口实现"));
@@ -1920,6 +1998,42 @@ mod tests {
             !prompt.contains("HUGE_ERROR_STACK_TRACE_MUST_NOT_LEAK"),
             "failed checkpoint summary must never pollute clean main context"
         );
+    }
+
+    #[test]
+    fn turn_history_without_active_handoff_isolates_abandoned_branches_to_tail() {
+        let c1 = CheckpointData {
+            checkpoint_id: "ckpt-c1".into(),
+            turn_count: 1,
+            outcome: "succeeded".into(),
+            title: "主线存档 C1".into(),
+            summary: "主线验证通过".into(),
+            created_at: "2026-12-04T10:00:00Z".into(),
+            ..Default::default()
+        };
+        let c2_abandoned = CheckpointData {
+            checkpoint_id: "ckpt-ab-2".into(),
+            parent_checkpoint_id: Some("ckpt-c1".into()),
+            branch_status: ha_types::CheckpointBranchStatus::Abandoned,
+            abandoned_reason: Some("旧路径假设错误".into()),
+            abandoned_lesson: Some("不能沿策略 A 继续".into()),
+            turn_count: 1,
+            outcome: "continued".into(),
+            title: "策略 A 死路".into(),
+            summary: "策略 A 失败".into(),
+            created_at: "2026-12-04T10:05:00Z".into(),
+            ..Default::default()
+        };
+        let ckpts = [c1, c2_abandoned];
+        let (rendered_opt, handoff) =
+            turn_history_for_active(&ckpts, Some("ckpt-c1"), 0, &[]);
+        assert!(handoff.is_none());
+        let rendered = rendered_opt.expect("history rendered");
+        assert!(rendered.contains("ref:ckpt-c1"));
+        assert!(!rendered.contains("ckpt #2"), "abandoned node must not appear inline in active spine");
+        assert!(rendered.contains("<abandoned-branches>"));
+        assert!(rendered.contains("ref:ckpt-ab-2"));
+        assert!(rendered.contains("不能沿策略 A 继续"));
     }
 
     #[test]
@@ -2043,8 +2157,7 @@ mod tests {
             summary: summary.into(),
             detail: "full detail".into(),
             created_at: "2026-12-05T10:00:00Z".into(),
-            compressed: None,
-            recovery_state: None,
+            ..Default::default()
         };
         let c1 = mk("c1", "Step 1", "Summary 1");
         let c2 = mk("c2", "Step 2", "Summary 2");

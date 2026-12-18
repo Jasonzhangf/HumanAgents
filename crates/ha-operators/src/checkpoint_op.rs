@@ -87,6 +87,7 @@ pub fn prepare_checkpoint(input: CommitCheckpointInput) -> PreparedCheckpoint {
         turn_count: input.turn_count,
         compressed: input.compressed,
         recovery_state: input.recovery_state,
+        ..Default::default()
     })
 }
 
@@ -95,6 +96,25 @@ impl PreparedCheckpoint {
 
     pub fn set_recovery_state(&mut self, state: Value) {
         self.0.recovery_state = Some(state);
+    }
+
+    pub fn set_title(&mut self, title: String) {
+        self.0.title = title;
+    }
+
+    pub fn set_tree_metadata(
+        &mut self,
+        parent_checkpoint_id: Option<String>,
+        kind: ha_types::CheckpointKind,
+        journal_from_seq: Option<u64>,
+        journal_to_seq: Option<u64>,
+        workspace_fingerprint: Option<ha_types::WorkspaceFingerprint>,
+    ) {
+        self.0.parent_checkpoint_id = parent_checkpoint_id;
+        self.0.kind = kind;
+        self.0.journal_from_seq = journal_from_seq;
+        self.0.journal_to_seq = journal_to_seq;
+        self.0.workspace_fingerprint = workspace_fingerprint;
     }
 
     pub fn commit(

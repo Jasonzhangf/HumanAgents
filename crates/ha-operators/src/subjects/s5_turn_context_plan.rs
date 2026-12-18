@@ -26,7 +26,7 @@ use crate::context_op::layers::{
 use crate::context_op::{
     build_compaction_resume_instruction, build_live_turn_compaction_instruction,
     build_memory_reference_message, committed_boundary, extract_clean_human_input_text,
-    folded_history, render_handoff, sanitize_tool_call_pairing, turn_history,
+    folded_history, render_handoff, sanitize_tool_call_pairing, turn_history_for_active,
 };
 use crate::dag_sched_op::ManagerScopeDiagnosis;
 use crate::fsm::approval_policy_op::{
@@ -964,20 +964,38 @@ fn compose_frozen_prefix_and_handoff(
         resolved.directive.clone(),
         ctx.snap.images.clone(),
     );
-    let history_boundary = committed_boundary(&ctx.snap.checkpoints, ctx.journal_entries)
-        .max(ctx.snap.checkpoints.len().saturating_sub(HISTORY.recent));
+    let lineage = crate::checkpoint_tree_op::resolve_active_checkpoint_lineage(
+        &ctx.snap.checkpoints,
+        ctx.snap.active_checkpoint_id.as_deref(),
+    );
+    let spine_owned: Vec<CheckpointData> =
+        lineage.active_spine.iter().copied().cloned().collect();
+    let history_boundary = committed_boundary(&spine_owned, ctx.journal_entries)
+        .max(spine_owned.len().saturating_sub(HISTORY.recent));
     let (history, handoff) = if resolved.has_candidate_tail {
         let current = ctx
             .snap
-            .checkpoint
-            .as_ref()
+            .active_checkpoint_id
+            .as_deref()
+            .and_then(|aid| {
+                ctx.snap
+                    .checkpoints
+                    .iter()
+                    .find(|c| c.checkpoint_id == aid)
+            })
+            .or(ctx.snap.checkpoint.as_ref())
             .ok_or_else(|| "prepared handoff missing checkpoint".to_string())?;
         (
             Some(render_handoff(&ctx.snap.checkpoints, current, ctx.journal_entries)),
             Some(current.clone()),
         )
     } else {
-        let (h, c) = turn_history(&ctx.snap.checkpoints, history_boundary, ctx.journal_entries);
+        let (h, c) = turn_history_for_active(
+            &ctx.snap.checkpoints,
+            ctx.snap.active_checkpoint_id.as_deref(),
+            history_boundary,
+            ctx.journal_entries,
+        );
         (h, c.cloned())
     };
     let has_handoff = handoff.is_some();
@@ -3410,8 +3428,7 @@ mod tests {
                 summary: format!("Summary {i:02}"),
                 detail: format!("UNIQUE-DETAIL-{i:02}"),
                 created_at: "2026-12-16T00:00:00Z".into(),
-                compressed: None,
-                recovery_state: None,
+                ..Default::default()
             })
             .collect();
         let snap: TaskSnapshot = serde_json::from_value(json!({

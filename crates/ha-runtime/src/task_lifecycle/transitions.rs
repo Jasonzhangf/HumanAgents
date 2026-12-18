@@ -522,7 +522,7 @@ impl KernelRuntime {
         )
     }
 
-    fn collect_live_descendants(&self, root_ids: &[String]) -> Vec<String> {
+    pub(crate) fn collect_live_descendants(&self, root_ids: &[String]) -> Vec<String> {
         let st = self.state.read().unwrap_or_else(|e| e.into_inner());
         let mut seen: HashSet<String> = root_ids.iter().cloned().collect();
         let mut bfs: VecDeque<String> = root_ids.iter().cloned().collect();

@@ -878,6 +878,233 @@ pub fn s2_storage_retention_sweep_plan<'a>() -> impl CompositeChip<
     )
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SessionRetentionClass {
+    SubagentOrSystemTransient,
+    StandardRootTask,
+    SharedMainSession,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SessionTtlRetentionAction {
+    Keep,
+    PruneOldTails,
+    PurgeTaskArtifacts,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct SessionTtlRetentionRow {
+    pub class: SessionRetentionClass,
+    pub root_and_parent_closed: Option<bool>,
+    pub memory_ready: Option<bool>,
+    pub ttl_elapsed: Option<bool>,
+    pub action: SessionTtlRetentionAction,
+}
+
+// @table:decisions object=SessionTtlRetentionPolicy module=s4_archive_dag_settlement
+pub const SESSION_TTL_RETENTION_TABLE: &[SessionTtlRetentionRow] = &[
+    SessionTtlRetentionRow {
+        class: SessionRetentionClass::SharedMainSession,
+        root_and_parent_closed: None,
+        memory_ready: None,
+        ttl_elapsed: None,
+        action: SessionTtlRetentionAction::PruneOldTails,
+    },
+    SessionTtlRetentionRow {
+        class: SessionRetentionClass::SubagentOrSystemTransient,
+        root_and_parent_closed: Some(false),
+        memory_ready: None,
+        ttl_elapsed: None,
+        action: SessionTtlRetentionAction::Keep,
+    },
+    SessionTtlRetentionRow {
+        class: SessionRetentionClass::SubagentOrSystemTransient,
+        root_and_parent_closed: Some(true),
+        memory_ready: None,
+        ttl_elapsed: Some(false),
+        action: SessionTtlRetentionAction::Keep,
+    },
+    SessionTtlRetentionRow {
+        class: SessionRetentionClass::SubagentOrSystemTransient,
+        root_and_parent_closed: Some(true),
+        memory_ready: None,
+        ttl_elapsed: Some(true),
+        action: SessionTtlRetentionAction::PurgeTaskArtifacts,
+    },
+    SessionTtlRetentionRow {
+        class: SessionRetentionClass::StandardRootTask,
+        root_and_parent_closed: Some(false),
+        memory_ready: None,
+        ttl_elapsed: None,
+        action: SessionTtlRetentionAction::Keep,
+    },
+    SessionTtlRetentionRow {
+        class: SessionRetentionClass::StandardRootTask,
+        root_and_parent_closed: Some(true),
+        memory_ready: Some(false),
+        ttl_elapsed: None,
+        action: SessionTtlRetentionAction::Keep,
+    },
+    SessionTtlRetentionRow {
+        class: SessionRetentionClass::StandardRootTask,
+        root_and_parent_closed: Some(true),
+        memory_ready: Some(true),
+        ttl_elapsed: Some(false),
+        action: SessionTtlRetentionAction::Keep,
+    },
+    SessionTtlRetentionRow {
+        class: SessionRetentionClass::StandardRootTask,
+        root_and_parent_closed: Some(true),
+        memory_ready: Some(true),
+        ttl_elapsed: Some(true),
+        action: SessionTtlRetentionAction::PurgeTaskArtifacts,
+    },
+];
+
+pub fn evaluate_session_ttl_retention(
+    class: SessionRetentionClass,
+    root_and_parent_closed: bool,
+    memory_ready: bool,
+    ttl_elapsed: bool,
+) -> Result<SessionTtlRetentionAction, String> {
+    let m = |opt: Option<bool>, actual: bool| opt.is_none_or(|v| v == actual);
+    let row = appsdk_table_engine::find_rule(SESSION_TTL_RETENTION_TABLE, |r| {
+        r.class == class
+            && m(r.root_and_parent_closed, root_and_parent_closed)
+            && m(r.memory_ready, memory_ready)
+            && m(r.ttl_elapsed, ttl_elapsed)
+    })
+    .map_err(|code| format!("SESSION_TTL_RETENTION_TABLE conflict: {code}"))?
+    .ok_or_else(|| {
+        format!(
+            "SESSION_TTL_RETENTION_TABLE missing rule for ({class:?}, closed={root_and_parent_closed}, mem={memory_ready}, ttl={ttl_elapsed})"
+        )
+    })?;
+    Ok(row.action)
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct SessionTtlSweepPlan {
+    /// Bottom-up (leaf-to-parent) ordered task IDs to physically purge.
+    pub purge_task_ids: Vec<String>,
+    /// Shared main session task IDs eligible for stale archived checkpoint-tail cleanup (> global TTL).
+    pub shared_main_tail_prune_task_ids: Vec<String>,
+}
+
+fn is_shared_main_session_pure(snap: &TaskSnapshot) -> bool {
+    snap.parent_task_id.is_none()
+        && crate::fsm::lookup_role_policy_for_key(
+            crate::fsm::effective_runtime_slot(snap),
+            snap.subagent_role,
+            snap.is_design_member(),
+        )
+        .is_control_plane_slot
+}
+
+fn classify_session_retention_class(snap: &TaskSnapshot) -> SessionRetentionClass {
+    if is_shared_main_session_pure(snap) {
+        SessionRetentionClass::SharedMainSession
+    } else if snap.subagent_role.is_some()
+        || snap.parent_task_id.is_some()
+        || snap.skips_memory_curation()
+    {
+        SessionRetentionClass::SubagentOrSystemTransient
+    } else {
+        SessionRetentionClass::StandardRootTask
+    }
+}
+
+fn ancestors_and_self_closed_with_depth(
+    tasks: &HashMap<String, TaskSnapshot>,
+    snap: &TaskSnapshot,
+) -> (bool, usize) {
+    if snap.stage != Some(TaskStage::Closed) {
+        return (false, 0);
+    }
+    let mut depth = 0usize;
+    let mut cursor = snap.parent_task_id.as_deref();
+    let mut seen = HashSet::new();
+    seen.insert(snap.task_id.as_str());
+    while let Some(pid) = cursor {
+        if !seen.insert(pid) {
+            return (false, depth);
+        }
+        depth += 1;
+        match tasks.get(pid) {
+            Some(parent) if parent.stage == Some(TaskStage::Closed) => {
+                cursor = parent.parent_task_id.as_deref();
+            }
+            Some(_) => return (false, depth),
+            None => return (true, depth),
+        }
+    }
+    (true, depth)
+}
+
+/// Plans hierarchical 1-day (subagent/system transient) and 7-day (memory-scanned global/root)
+/// session TTL purges in leaf-to-parent bottom-up order, plus shared-main stale tail pruning.
+pub fn plan_session_ttl_purge_candidates(
+    tasks: &HashMap<String, TaskSnapshot>,
+    now_epoch_secs: i64,
+    subagent_retention_days: u64,
+    global_retention_days: u64,
+    memory_audit_disabled: bool,
+) -> SessionTtlSweepPlan {
+    let now = Utc
+        .timestamp_opt(now_epoch_secs, 0)
+        .single()
+        .unwrap_or_else(Utc::now);
+
+    let mut purge_entries: Vec<(usize, String)> = Vec::new();
+    let mut shared_main_tail_prune_task_ids: Vec<String> = Vec::new();
+
+    for snap in tasks.values() {
+        let class = classify_session_retention_class(snap);
+        let retention_days = match class {
+            SessionRetentionClass::SubagentOrSystemTransient => subagent_retention_days,
+            SessionRetentionClass::StandardRootTask | SessionRetentionClass::SharedMainSession => {
+                global_retention_days
+            }
+        };
+        let ttl_elapsed = retention_days > 0
+            && DateTime::parse_from_rfc3339(terminal_activity_timestamp(snap)).is_ok_and(|dt| {
+                let cutoff = now - Duration::days(retention_days as i64);
+                dt.with_timezone(&Utc) <= cutoff
+            });
+        let (root_and_parent_closed, depth) = ancestors_and_self_closed_with_depth(tasks, snap);
+        let memory_ready = snap.memory_scanned_at.is_some() || memory_audit_disabled;
+
+        let Ok(action) = evaluate_session_ttl_retention(
+            class,
+            root_and_parent_closed,
+            memory_ready,
+            ttl_elapsed,
+        ) else {
+            continue;
+        };
+
+        match action {
+            SessionTtlRetentionAction::Keep => {}
+            SessionTtlRetentionAction::PruneOldTails => {
+                if global_retention_days > 0 {
+                    shared_main_tail_prune_task_ids.push(snap.task_id.clone());
+                }
+            }
+            SessionTtlRetentionAction::PurgeTaskArtifacts => {
+                purge_entries.push((depth, snap.task_id.clone()));
+            }
+        }
+    }
+
+    purge_entries.sort_by(|a, b| b.0.cmp(&a.0).then_with(|| a.1.cmp(&b.1)));
+    shared_main_tail_prune_task_ids.sort();
+
+    SessionTtlSweepPlan {
+        purge_task_ids: purge_entries.into_iter().map(|(_, id)| id).collect(),
+        shared_main_tail_prune_task_ids,
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1066,5 +1293,122 @@ mod tests {
         assert_eq!(classify_heavy_task_blob_priority("tool-outputs"), Some(0));
         assert_eq!(classify_heavy_task_blob_priority("trace.jsonl"), Some(1));
         assert_eq!(classify_heavy_task_blob_priority("worker.log"), Some(2));
+    }
+
+    #[test]
+    fn session_ttl_retention_enforces_parent_closed_memory_gate_and_bottom_up_order() {
+        let now_secs = DateTime::parse_from_rfc3339("2026-12-18T12:00:00Z")
+            .unwrap()
+            .timestamp();
+
+        let mut shared_main = mk_task(
+            "t-main",
+            &default_explicit_agent_for_project("proj-a"),
+            TaskStatus::Running,
+            "2026-12-01T00:00:00Z",
+        );
+        shared_main.stage = Some(TaskStage::Executing);
+        shared_main.closed_at = None;
+
+        let mut open_parent = mk_task(
+            "t-open-parent",
+            "proj-a:implicit",
+            TaskStatus::Blocked,
+            "2026-12-10T00:00:00Z",
+        );
+        open_parent.stage = Some(TaskStage::BlockedEscalated);
+        open_parent.closed_at = None;
+
+        let mut child_under_open_parent = mk_task(
+            "t-child-blocked-parent",
+            "proj-a:implicit",
+            TaskStatus::Succeeded,
+            "2026-12-10T00:00:00Z",
+        );
+        child_under_open_parent.parent_task_id = Some("t-open-parent".into());
+        child_under_open_parent.subagent_role = Some(ha_types::SubagentRole::Worker);
+        child_under_open_parent.stage = Some(TaskStage::Closed);
+        child_under_open_parent.closed_at = Some("2026-12-10T00:00:00Z".into());
+
+        let mut closed_root_scanned = mk_task(
+            "t-root-scanned",
+            "proj-a:implicit",
+            TaskStatus::Succeeded,
+            "2026-12-10T00:00:00Z",
+        );
+        closed_root_scanned.stage = Some(TaskStage::Closed);
+        closed_root_scanned.closed_at = Some("2026-12-10T00:00:00Z".into());
+        closed_root_scanned.memory_scanned_at = Some("2026-12-11T00:00:00Z".into());
+
+        let mut closed_root_unscanned = mk_task(
+            "t-root-unscanned",
+            "proj-a:implicit",
+            TaskStatus::Succeeded,
+            "2026-12-01T00:00:00Z",
+        );
+        closed_root_unscanned.stage = Some(TaskStage::Closed);
+        closed_root_unscanned.closed_at = Some("2026-12-01T00:00:00Z".into());
+
+        let mut child_under_closed_root = mk_task(
+            "t-child-ready",
+            "proj-a:implicit",
+            TaskStatus::Succeeded,
+            "2026-12-16T00:00:00Z",
+        );
+        child_under_closed_root.parent_task_id = Some("t-root-scanned".into());
+        child_under_closed_root.subagent_role = Some(ha_types::SubagentRole::Worker);
+        child_under_closed_root.stage = Some(TaskStage::Closed);
+        child_under_closed_root.closed_at = Some("2026-12-16T00:00:00Z".into());
+
+        let mut grandchild_under_closed_root = mk_task(
+            "t-grandchild-ready",
+            "proj-a:implicit",
+            TaskStatus::Succeeded,
+            "2026-12-16T00:00:00Z",
+        );
+        grandchild_under_closed_root.parent_task_id = Some("t-child-ready".into());
+        grandchild_under_closed_root.subagent_role = Some(ha_types::SubagentRole::Worker);
+        grandchild_under_closed_root.stage = Some(TaskStage::Closed);
+        grandchild_under_closed_root.closed_at = Some("2026-12-16T00:00:00Z".into());
+
+        let mut system_transient = mk_task(
+            "t-sys-audit",
+            "proj-a:memory",
+            TaskStatus::Succeeded,
+            "2026-12-16T00:00:00Z",
+        );
+        system_transient.task_category = ha_types::TaskCategory::MemoryAudit;
+        system_transient.stage = Some(TaskStage::Closed);
+        system_transient.closed_at = Some("2026-12-16T00:00:00Z".into());
+
+        let tasks = HashMap::from([
+            ("t-main".into(), shared_main),
+            ("t-open-parent".into(), open_parent),
+            ("t-child-blocked-parent".into(), child_under_open_parent),
+            ("t-root-scanned".into(), closed_root_scanned),
+            ("t-root-unscanned".into(), closed_root_unscanned),
+            ("t-child-ready".into(), child_under_closed_root),
+            ("t-grandchild-ready".into(), grandchild_under_closed_root),
+            ("t-sys-audit".into(), system_transient),
+        ]);
+
+        let plan = plan_session_ttl_purge_candidates(&tasks, now_secs, 1, 7, false);
+        assert_eq!(plan.shared_main_tail_prune_task_ids, vec!["t-main"]);
+        // Leaf-to-parent order: grandchild (depth 2) -> child (depth 1) -> root & sys (depth 0)
+        assert_eq!(
+            plan.purge_task_ids,
+            vec![
+                "t-grandchild-ready",
+                "t-child-ready",
+                "t-root-scanned",
+                "t-sys-audit",
+            ]
+        );
+
+        // When memory audit is disabled, unscanned old root becomes eligible too.
+        let plan_audit_off = plan_session_ttl_purge_candidates(&tasks, now_secs, 1, 7, true);
+        assert!(plan_audit_off
+            .purge_task_ids
+            .contains(&"t-root-unscanned".to_string()));
     }
 }

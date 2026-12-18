@@ -559,6 +559,77 @@ impl KernelRuntime {
             return json!({ "abort": false, "entries": [], "continue": false });
         }
 
+        if let Some(reset) = self.take_pending_context_reset(&task_id) {
+            let scope = crate::pi_backend::cli_args::resolve_pi_session_scope(
+                &holder,
+                &task_id,
+                latest_snap.parent_task_id.is_some(),
+                latest_snap.subagent_role,
+            );
+            crate::pi_backend::cli_args::clear_pi_session(&self.config.data_root, scope);
+            match self.rebuild_context_after_checkpoint_branch(
+                &task_id,
+                &holder,
+                st.role,
+                &st.tools,
+                &reset,
+            ) {
+                Ok((new_messages, new_layout)) => {
+                    st.step_anchors.clear();
+                    st.folded_entry_ids.clear();
+                    st.messages = new_messages;
+                    st.layout = new_layout;
+                    let target_summary = latest_snap
+                        .checkpoints
+                        .iter()
+                        .find(|c| c.checkpoint_id == reset.target_checkpoint_id)
+                        .map(|c| c.summary.as_str())
+                        .unwrap_or("");
+                    let mut summary_parts = Vec::new();
+                    if !target_summary.trim().is_empty() {
+                        summary_parts.push(format!(
+                            "[HumanAgent Checkpoint `{}`]\n{}",
+                            reset.target_checkpoint_id,
+                            target_summary.trim()
+                        ));
+                    }
+                    if let Some(ref rem) = reset.reminder_message {
+                        if !rem.trim().is_empty() {
+                            summary_parts.push(rem.clone());
+                        }
+                    }
+                    if summary_parts.is_empty() {
+                        summary_parts.push(format!(
+                            "[HumanAgent Checkpoint Branch Reset -> `{}`]",
+                            reset.target_checkpoint_id
+                        ));
+                    }
+                    return json!({
+                        "abort": false,
+                        "entries": [{
+                            "type": "compaction",
+                            "summary": summary_parts.join("\n\n"),
+                            "firstKeptEntryId": Value::Null,
+                            "details": {
+                                "source": "humanagent",
+                                "reason": reset.reason,
+                                "targetCheckpointId": reset.target_checkpoint_id,
+                            }
+                        }],
+                        "continue": false,
+                    });
+                }
+                Err(err) => {
+                    let reason = format!("{}: {}", err.code, err.message);
+                    st.controller_abort_reason = Some(reason.clone());
+                    return json!({
+                        "abort": true,
+                        "reason": reason,
+                    });
+                }
+            }
+        }
+
         let mut req = ModelRequest {
             endpoint: st.endpoint.clone(),
             messages: st.messages.clone(),

@@ -2008,6 +2008,23 @@ async fn blackbox_project_audit_dead_upstream_dispatches_explicit_and_dedupes() 
 #[tokio::test]
 async fn blackbox_daily_memory_audit_queues_serially_on_global_memory_agent() {
     let (base, rt, dir, handle) = spawn_test_server().await;
+    for sub in ["p1", "p2", "p3"] {
+        let pdir = dir.join(sub);
+        fs::create_dir_all(&pdir).unwrap();
+        for args in [
+            vec!["init"],
+            vec!["config", "user.email", "test@example.com"],
+            vec!["config", "user.name", "Test"],
+        ] {
+            let out = std::process::Command::new("git").arg("-C").arg(&pdir).args(&args).output().unwrap();
+            assert!(out.status.success(), "git {:?} failed", args);
+        }
+        fs::write(pdir.join("README.md"), format!("{sub}\n")).unwrap();
+        for args in [vec!["add", "."], vec!["commit", "-m", "init"]] {
+            let out = std::process::Command::new("git").arg("-C").arg(&pdir).args(&args).output().unwrap();
+            assert!(out.status.success(), "git {:?} failed", args);
+        }
+    }
     let p1 = rt.create_workspace_with_machine("MemProjOne", &dir.join("p1").display().to_string(), None, None).projects[0].id.clone();
     let p2 = rt.create_workspace_with_machine("MemProjTwo", &dir.join("p2").display().to_string(), None, None).projects[0].id.clone();
     let p3 = rt.create_workspace_with_machine("MemProjThree", &dir.join("p3").display().to_string(), None, None).projects[0].id.clone();

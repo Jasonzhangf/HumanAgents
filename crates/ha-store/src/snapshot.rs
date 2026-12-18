@@ -214,7 +214,11 @@ impl TaskSnapshotAcc {
                 updated_at: String::new(),
                 checkpoint: None,
                 checkpoints: Vec::new(),
-                failed_attempts: Vec::new(),
+                active_checkpoint_id: None,
+                branch_epoch: 0,
+                parent_branch_epoch: None,
+                memory_scanned_at: None,
+                memory_audit_source_task_ids: Vec::new(),
                 error: None,
                 waiting_question: None,
                 executor_notice: None,
@@ -501,6 +505,12 @@ fn reduce_created(acc: &mut TaskSnapshotAcc, entry: &JournalEntry) {
     }
     if let Some(arr) = str_vec_field(d, "writeScope") {
         s.write_scope = arr;
+    }
+    if let Some(pbe) = d.get("parentBranchEpoch").and_then(Value::as_u64) {
+        s.parent_branch_epoch = Some(pbe);
+    }
+    if let Some(src_ids) = str_vec_field(d, "memoryAuditSourceTaskIds") {
+        s.memory_audit_source_task_ids = src_ids;
     }
     if let Some(Ok(parsed)) = d
         .get("images")
@@ -1105,7 +1115,19 @@ fn reduce_checkpoint_from_map(
         }
         acc.uncheckpointed_delivery_write = false;
     }
+    if ckpt.parent_checkpoint_id.is_none() {
+        ckpt.parent_checkpoint_id = s.active_checkpoint_id.clone();
+    }
+    if ckpt.outcome == "failed" {
+        ckpt.branch_status = ha_types::CheckpointBranchStatus::Abandoned;
+        if ckpt.abandoned_reason.is_none() && !ckpt.summary.trim().is_empty() {
+            ckpt.abandoned_reason = Some(ckpt.summary.clone());
+        }
+    }
     s.resume_checkpoint_id = Some(ckpt.checkpoint_id.clone());
+    if ckpt.branch_status == ha_types::CheckpointBranchStatus::Active {
+        s.active_checkpoint_id = Some(ckpt.checkpoint_id.clone());
+    }
     s.checkpoints.push(ckpt.clone());
     s.checkpoint = Some(ckpt);
 }
@@ -1149,14 +1171,99 @@ fn reduce_checkpoint_edited(acc: &mut TaskSnapshotAcc, entry: &JournalEntry) {
 fn reduce_checkpoint_rollback(acc: &mut TaskSnapshotAcc, entry: &JournalEntry) {
     let d = &entry.data;
     let cid = str_field(d, "checkpointId").unwrap_or_else(|| format!("rollback-{}", entry.seq));
-    acc.snap.failed_attempts.push(ha_types::FailedAttempt {
+    let reason = str_field(d, "reason").unwrap_or_else(|| "探索回退".into());
+    let summary = str_field(d, "summary").unwrap_or_default();
+    let title_src = str_field(d, "purpose")
+        .or_else(|| (!summary.trim().is_empty()).then(|| summary.clone()))
+        .unwrap_or_else(|| reason.clone());
+    let title: String = title_src.trim().chars().take(50).collect();
+    acc.snap.checkpoints.push(CheckpointData {
         checkpoint_id: cid,
-        parent_checkpoint_id: str_field(d, "parentCheckpointId"),
-        reason: str_field(d, "reason").unwrap_or_else(|| "探索回退".into()),
-        purpose: str_field(d, "purpose"),
-        summary: str_field(d, "summary").unwrap_or_default(),
+        outcome: "rollback".into(),
+        title,
+        summary: if summary.trim().is_empty() { reason.clone() } else { summary },
+        detail: reason.clone(),
         created_at: entry.ts.clone(),
+        turn_count: acc.snap.turn_count,
+        parent_checkpoint_id: str_field(d, "parentCheckpointId").or_else(|| acc.snap.active_checkpoint_id.clone()),
+        kind: ha_types::CheckpointKind::AgentSave,
+        branch_status: ha_types::CheckpointBranchStatus::Abandoned,
+        abandoned_reason: Some(reason.clone()),
+        abandoned_lesson: Some(if acc.snap.checkpoints.is_empty() { reason } else { title_src }),
+        ..Default::default()
     });
+}
+
+fn reduce_checkpoint_branched(acc: &mut TaskSnapshotAcc, entry: &JournalEntry) {
+    let d = &entry.data;
+    let s = &mut acc.snap;
+    let Some(target_id) = str_field(d, "targetCheckpointId") else {
+        return;
+    };
+    let abandoned_ids = str_vec_field(d, "abandonedIds").unwrap_or_default();
+    let reason = str_field(d, "reason").unwrap_or_else(|| "分支回退重试".into());
+    let lesson = str_field(d, "lessonLearned").unwrap_or_else(|| reason.clone());
+    for ckpt in &mut s.checkpoints {
+        if abandoned_ids.iter().any(|id| id == &ckpt.checkpoint_id) {
+            ckpt.branch_status = ha_types::CheckpointBranchStatus::Abandoned;
+            if ckpt.abandoned_reason.is_none() {
+                ckpt.abandoned_reason = Some(reason.clone());
+            }
+            if ckpt.abandoned_lesson.is_none() {
+                ckpt.abandoned_lesson = Some(lesson.clone());
+            }
+        }
+    }
+    if let (Some(from_seq), Some(to_seq)) = (
+        d.get("abandonedTailFromSeq").and_then(Value::as_u64),
+        d.get("abandonedTailToSeq").and_then(Value::as_u64),
+    ) {
+        if abandoned_ids.is_empty() {
+            let branch_cid = str_field(d, "abandonedBranchCheckpointId")
+                .unwrap_or_else(|| format!("ckpt-abandoned-{}", entry.seq));
+            let title_raw = format!("废弃探索：{}", lesson.trim());
+            let title: String = title_raw.chars().take(50).collect();
+            s.checkpoints.push(CheckpointData {
+                checkpoint_id: branch_cid,
+                outcome: "continued".into(),
+                title,
+                summary: lesson.clone(),
+                detail: format!("{reason} — {lesson}"),
+                created_at: entry.ts.clone(),
+                turn_count: s.turn_count,
+                parent_checkpoint_id: Some(target_id.clone()),
+                kind: ha_types::CheckpointKind::AgentSave,
+                branch_status: ha_types::CheckpointBranchStatus::Abandoned,
+                abandoned_reason: Some(reason),
+                abandoned_lesson: Some(lesson),
+                journal_from_seq: Some(from_seq),
+                journal_to_seq: Some(to_seq),
+                ..Default::default()
+            });
+        }
+    }
+    if let Some(target_ckpt) = s.checkpoints.iter().find(|c| c.checkpoint_id == target_id).cloned() {
+        s.active_checkpoint_id = Some(target_id.clone());
+        s.resume_checkpoint_id = Some(target_id);
+        s.checkpoint = Some(target_ckpt);
+    }
+    // P1 Invariant: NEVER decrement delivery_version or clear changed_files on branch load;
+    // force re-verification before final acceptance and fence stale branch children.
+    s.latest_verification = None;
+    s.branch_epoch = s.branch_epoch.saturating_add(1);
+}
+
+fn reduce_task_memory_scanned(acc: &mut TaskSnapshotAcc, entry: &JournalEntry) {
+    let ts = str_field(&entry.data, "scannedAt").unwrap_or_else(|| entry.ts.clone());
+    acc.snap.memory_scanned_at = Some(ts);
+}
+
+fn reduce_task_child_changes_merged(acc: &mut TaskSnapshotAcc, entry: &JournalEntry) {
+    if let Some(paths) = str_vec_field(&entry.data, "paths") {
+        for path in paths {
+            record_changed_file_path(&mut acc.snap.changed_files, &path);
+        }
+    }
 }
 
 fn reduce_checkpoint_removed(acc: &mut TaskSnapshotAcc, entry: &JournalEntry) {
@@ -1338,7 +1445,10 @@ pub static TASK_JOURNAL_REDUCER_TABLE: &[TaskJournalReducerRow] = &[
     reducer_row("checkpoint", reduce_checkpoint),
     reducer_row("checkpoint.edited", reduce_checkpoint_edited),
     reducer_row("checkpoint.rollback", reduce_checkpoint_rollback),
+    reducer_row("checkpoint.branched", reduce_checkpoint_branched),
     reducer_row("checkpoint.removed", reduce_checkpoint_removed),
+    reducer_row("task.memory_scanned", reduce_task_memory_scanned),
+    reducer_row("task.child_changes_merged", reduce_task_child_changes_merged),
     reducer_row("task.closed", reduce_closed),
     reducer_row("task.accepted", reduce_manager_accepted),
     reducer_row("task.rejected", reduce_manager_rejected),

@@ -182,6 +182,11 @@ impl KernelRuntime {
                 }
             }
             self.maybe_handoff_dead_upstream_audit_cleanup(&snap);
+            if snap.task_category == ha_types::TaskCategory::MemoryAudit
+                && snap.status == ha_types::TaskStatus::Succeeded
+            {
+                self.record_completed_memory_audit_watermarks(&snap);
+            }
             self.dispatch_table_driven_outcome_notification(&snap);
         }
         self.broadcast_update("task.updated", json!({ "taskId": task_id }));
@@ -408,6 +413,18 @@ impl KernelRuntime {
                         .cloned()
                         .or_else(|| self.store.rebuild_task_snapshot(pid))
                 });
+                if let Some(ref p) = parent_snap {
+                    if snap
+                        .parent_branch_epoch
+                        .is_some_and(|ep| ep != p.branch_epoch)
+                    {
+                        eprintln!(
+                            "[finalize] fence stale branch child wakeup: child={} child_epoch={:?} parent={} parent_epoch={}",
+                            snap.task_id, snap.parent_branch_epoch, p.task_id, p.branch_epoch
+                        );
+                        return;
+                    }
+                }
                 let recipient_agent_key = parent_snap
                     .as_ref()
                     .and_then(|p| p.agent_key.as_deref().or(p.current_owner.as_deref()))

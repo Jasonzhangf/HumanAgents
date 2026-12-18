@@ -7,16 +7,179 @@ use ha_operators::memory_lifecycle_op::{
 use ha_operators::subjects::s8_memory_approval_plan::{
     build_completed_memory_review_advice_pure, build_daily_project_memory_audit_plan_pure,
     build_memory_proposal_entry_pure, canonical_memory_audit_agent_key,
-    compose_explicit_persona_and_user_prompt_pure, evaluate_memory_audit_trigger_mode,
+    compose_explicit_persona_and_user_prompt_pure, evaluate_memory_audit_project_change_gate,
+    evaluate_memory_audit_trigger_mode,
     fold_erp_friction_signals_pure, plan_complete_memory_independent_review_pure,
     plan_memory_independent_review_pure, plan_revise_pending_memory_pure,
     s8_memory_curation_activation_plan, s8_pending_memory_projection_plan,
-    MemoryAuditDispatchDecision, MemoryCurationActivationContext, MemoryCurationActivationPlan,
+    MemoryAuditDispatchDecision, MemoryAuditProjectChangeDecision,
+    MemoryCurationActivationContext, MemoryCurationActivationPlan,
     MemoryCurationActivationRequest, PendingMemoryProjectionContext, PendingMemoryProjectionMode,
     PendingMemoryProjectionOutput, PendingMemoryProjectionRequest,
     DEFAULT_MEMORY_APPROVAL_POLICY_TABLE,
 };
 use pipeline_runtime::ontology::CompositeChip;
+
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize, Default, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct ProjectAuditWatermark {
+    pub head_sha: Option<String>,
+    pub dirty_fingerprint: String,
+    pub audited_at: String,
+}
+
+fn memory_audit_watermarks_path(data_root: &std::path::Path) -> std::path::PathBuf {
+    data_root.join("memory").join("audit-watermarks.json")
+}
+
+fn load_audit_watermarks(
+    data_root: &std::path::Path,
+) -> std::collections::BTreeMap<String, ProjectAuditWatermark> {
+    let path = memory_audit_watermarks_path(data_root);
+    let Ok(raw) = std::fs::read_to_string(path) else {
+        return std::collections::BTreeMap::new();
+    };
+    serde_json::from_str(&raw).unwrap_or_default()
+}
+
+fn save_audit_watermarks(
+    data_root: &std::path::Path,
+    map: &std::collections::BTreeMap<String, ProjectAuditWatermark>,
+) {
+    let path = memory_audit_watermarks_path(data_root);
+    if let Some(parent) = path.parent() {
+        if let Err(err) = std::fs::create_dir_all(parent) {
+            eprintln!("[memory][watermark] create_dir_all failed: {err}");
+            return;
+        }
+    }
+    if let Err(err) = ha_store::write_json_document(&path, map) {
+        eprintln!("[memory][watermark] write failed: {err}");
+    }
+}
+
+fn inspect_project_git_changes_for_memory_audit(
+    cwd: Option<&str>,
+    prev: Option<&ProjectAuditWatermark>,
+) -> (bool, Option<String>, Option<ProjectAuditWatermark>) {
+    let Some(cwd_str) = cwd.map(str::trim).filter(|s| !s.is_empty()) else {
+        return (false, None, None);
+    };
+    let cwd_path = std::path::Path::new(cwd_str);
+    let is_git = std::process::Command::new("git")
+        .args(["-C", cwd_str, "rev-parse", "--is-inside-work-tree"])
+        .output()
+        .ok()
+        .is_some_and(|o| o.status.success());
+    if !is_git || !cwd_path.is_dir() {
+        return (false, None, None);
+    }
+
+    let head_sha = std::process::Command::new("git")
+        .args([
+            "-C",
+            cwd_str,
+            "-c",
+            "core.fsmonitor=false",
+            "rev-parse",
+            "HEAD",
+        ])
+        .output()
+        .ok()
+        .filter(|o| o.status.success())
+        .map(|o| String::from_utf8_lossy(&o.stdout).trim().to_string())
+        .filter(|s| !s.is_empty());
+
+    let porcelain = std::process::Command::new("git")
+        .args([
+            "-C",
+            cwd_str,
+            "-c",
+            "core.fsmonitor=false",
+            "-c",
+            "core.untrackedCache=false",
+            "status",
+            "--porcelain=v1",
+        ])
+        .output()
+        .ok()
+        .filter(|o| o.status.success())
+        .map(|o| String::from_utf8_lossy(&o.stdout).trim().to_string())
+        .unwrap_or_default();
+
+    let mut hasher: u64 = 0xcbf29ce484222325;
+    for b in porcelain.as_bytes() {
+        hasher ^= *b as u64;
+        hasher = hasher.wrapping_mul(0x100000001b3);
+    }
+    let dirty_fingerprint = format!("{hasher:016x}");
+    let current = ProjectAuditWatermark {
+        head_sha: head_sha.clone(),
+        dirty_fingerprint: dirty_fingerprint.clone(),
+        audited_at: chrono::Utc::now().to_rfc3339(),
+    };
+
+    let git_has_changes = match prev {
+        None => head_sha.is_some() || !porcelain.is_empty(),
+        Some(p) => p.head_sha != head_sha || p.dirty_fingerprint != dirty_fingerprint,
+    };
+
+    let mut diff_sections = Vec::new();
+    if let (Some(old_head), Some(new_head)) = (prev.and_then(|p| p.head_sha.as_deref()), head_sha.as_deref()) {
+        if old_head != new_head {
+            if let Ok(out) = std::process::Command::new("git")
+                .args([
+                    "-C",
+                    cwd_str,
+                    "-c",
+                    "core.fsmonitor=false",
+                    "diff",
+                    "--stat",
+                    &format!("{old_head}..{new_head}"),
+                ])
+                .output()
+            {
+                if out.status.success() {
+                    let s = String::from_utf8_lossy(&out.stdout).trim().to_string();
+                    if !s.is_empty() {
+                        diff_sections.push(format!("Commits {old_head}..{new_head}:\n{s}"));
+                    }
+                }
+            }
+        }
+    } else if prev.is_none() {
+        if let Ok(out) = std::process::Command::new("git")
+            .args([
+                "-C",
+                cwd_str,
+                "-c",
+                "core.fsmonitor=false",
+                "log",
+                "-n",
+                "5",
+                "--oneline",
+            ])
+            .output()
+        {
+            if out.status.success() {
+                let s = String::from_utf8_lossy(&out.stdout).trim().to_string();
+                if !s.is_empty() {
+                    diff_sections.push(format!("Recent commits:\n{s}"));
+                }
+            }
+        }
+    }
+    if !porcelain.is_empty() {
+        let clipped: String = porcelain.chars().take(800).collect();
+        diff_sections.push(format!("Working tree status:\n{clipped}"));
+    }
+    let summary = if diff_sections.is_empty() {
+        None
+    } else {
+        Some(diff_sections.join("\n\n").chars().take(1500).collect())
+    };
+    (git_has_changes, summary, Some(current))
+}
 
 impl KernelRuntime {
 
@@ -181,10 +344,11 @@ impl KernelRuntime {
             ));
         }
 
+        let watermarks = load_audit_watermarks(&self.config.data_root);
         let mut created_ids = Vec::new();
         for (proj_id, proj_name, cwd) in projects {
             let marker = format!("[每日记忆审计:{day_key}]");
-            let (already_audited_today, recent_closed_summaries) = {
+            let (already_audited_today, recent_closed_summaries, unscanned_source_ids) = {
                 let st = self.read_state();
                 let already_audited_today = st.tasks.values().any(|t| {
                     !t.archived
@@ -192,29 +356,46 @@ impl KernelRuntime {
                         && t.title.starts_with(&marker)
                 });
                 if already_audited_today {
-                    (true, Vec::new())
+                    (true, Vec::new(), Vec::new())
                 } else {
                     let mut closed_tasks: Vec<&ha_types::TaskSnapshot> = st
                         .tasks
                         .values()
                         .filter(|t| {
                             !t.archived
-                                && !t.is_memory_background()
+                                && !t.skips_memory_curation()
                                 && t.project_id.as_deref() == Some(proj_id.as_str())
                                 && t.stage == Some(ha_types::TaskStage::Closed)
                                 && t.parent_task_id.is_none()
+                                && t.memory_scanned_at.is_none()
                         })
                         .collect();
                     closed_tasks.sort_by(|a, b| b.updated_at.cmp(&a.updated_at));
+                    let source_ids: Vec<String> = closed_tasks
+                        .iter()
+                        .take(12)
+                        .map(|t| t.task_id.clone())
+                        .collect();
                     let summaries: Vec<String> = closed_tasks
                         .into_iter()
                         .take(12)
                         .map(|t| format!("- {}: {} ({:?})", t.task_id, t.title, t.status))
                         .collect();
-                    (false, summaries)
+                    (false, summaries, source_ids)
                 }
             };
             if already_audited_today {
+                continue;
+            }
+            let (git_has_changes, git_diff_summary, _) =
+                inspect_project_git_changes_for_memory_audit(cwd.as_deref(), watermarks.get(&proj_id));
+            if !matches!(
+                evaluate_memory_audit_project_change_gate(
+                    git_has_changes,
+                    !unscanned_source_ids.is_empty(),
+                ),
+                Ok(MemoryAuditProjectChangeDecision::RunAudit)
+            ) {
                 continue;
             }
             let plan = build_daily_project_memory_audit_plan_pure(
@@ -223,6 +404,7 @@ impl KernelRuntime {
                 &day_key,
                 &recent_closed_summaries,
                 cwd.as_deref(),
+                git_diff_summary.as_deref(),
             );
             if let Ok(created) = self.create_task(
                 crate::TaskCreateInput {
@@ -234,6 +416,7 @@ impl KernelRuntime {
                     initial_owner: Some(plan.memory_agent_key.clone()),
                     agent_key: Some(plan.memory_agent_key),
                     task_category: Some(ha_types::TaskCategory::MemoryAudit),
+                    memory_audit_source_task_ids: unscanned_source_ids,
                     workspace_cwd: plan.workspace_cwd,
                     ..Default::default()
                 },
@@ -244,6 +427,53 @@ impl KernelRuntime {
             }
         }
         created_ids
+    }
+
+    /// Stamps `task.memory_scanned` on all source tasks covered by a completed `MemoryAudit`
+    /// task and updates the project's git-diff audit watermark on disk.
+    pub fn record_completed_memory_audit_watermarks(
+        &self,
+        audit_snap: &ha_types::TaskSnapshot,
+    ) {
+        let scanned_at = chrono::Utc::now().to_rfc3339();
+        for src_id in &audit_snap.memory_audit_source_task_ids {
+            if !self.read_state().tasks.contains_key(src_id) {
+                continue;
+            }
+            let mut m = BTreeMap::new();
+            m.insert("scannedAt".into(), Value::String(scanned_at.clone()));
+            m.insert(
+                "auditTaskId".into(),
+                Value::String(audit_snap.task_id.clone()),
+            );
+            if let Err(err) = self
+                .store
+                .append(&self.store.journal_path(src_id), "task.memory_scanned", m)
+            {
+                eprintln!("[memory] append task.memory_scanned failed src={src_id}: {err}");
+                continue;
+            }
+            if let Some(rebuilt) = self.store.rebuild_task_snapshot(src_id) {
+                self.write_state().tasks.insert(src_id.clone(), rebuilt);
+            }
+        }
+
+        if let Some(proj_id) = audit_snap
+            .project_id
+            .as_deref()
+            .filter(|s| !s.trim().is_empty())
+        {
+            let cwd = audit_snap
+                .workspace_cwd
+                .clone()
+                .or_else(|| self.find_project_cwd(proj_id));
+            let (_, _, next_wm) = inspect_project_git_changes_for_memory_audit(cwd.as_deref(), None);
+            if let Some(wm) = next_wm {
+                let mut map = load_audit_watermarks(&self.config.data_root);
+                map.insert(proj_id.to_string(), wm);
+                save_audit_watermarks(&self.config.data_root, &map);
+            }
+        }
     }
 
     /// Collects ERP workflow friction signals via `ERP_FRICTION_JOURNAL_RULE_TABLE`.
@@ -358,6 +588,7 @@ impl KernelRuntime {
                             initial_owner: Some(memory_agent_key.clone()),
                             agent_key: Some(memory_agent_key),
                             task_category: Some(ha_types::TaskCategory::MemoryAudit),
+                            memory_audit_source_task_ids: vec![closed.task_id.clone()],
                             workspace_cwd,
                             ..Default::default()
                         },

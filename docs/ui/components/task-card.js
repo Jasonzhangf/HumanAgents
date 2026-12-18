@@ -103,11 +103,14 @@ export function renderFailedBranch(taskId, f, opts = {}) {
   const detailBtn = (!readOnly && f.detailRef?.detailId)
     ? `<button type="button" class="subtle-btn" data-detail-task="${esc(taskId)}" data-detail-id="${esc(f.detailRef.detailId)}">查看详情</button>`
     : '';
+  const reason = f.abandonedReason || f.reason || '探索回退';
+  const lesson = f.abandonedLesson || f.lessonLearned || f.summary;
+  const purpose = f.purpose || (f.title && f.title !== lesson ? f.title : '');
   return `
     <div class="failed-branch" data-failed-ckpt="${esc(f.checkpointId)}">
-      <div class="ckpt-node-head"><span>↳ 失败分支 · ${esc(f.reason || '探索回退')}</span>${detailBtn}</div>
-      ${f.purpose ? `<div class="ckpt-field"><span class="ckpt-field-label">目的</span>${esc(f.purpose)}</div>` : ''}
-      ${f.summary ? `<div class="ckpt-field"><span class="ckpt-field-label">结果</span>${esc(f.summary)}</div>` : ''}
+      <div class="ckpt-node-head"><span>↳ 已废弃分支 · ${esc(reason)}</span>${detailBtn}</div>
+      ${purpose ? `<div class="ckpt-field"><span class="ckpt-field-label">分支</span>${esc(purpose)}</div>` : ''}
+      ${lesson ? `<div class="ckpt-field"><span class="ckpt-field-label">教训/结论</span>${esc(lesson)}</div>` : ''}
       ${f.detailRef?.detailId ? `<div class="ckpt-detail-box" data-detail-box="${esc(f.detailRef.detailId)}" hidden></div>` : ''}
     </div>
   `;
@@ -115,19 +118,28 @@ export function renderFailedBranch(taskId, f, opts = {}) {
 
 export function renderCheckpointTree(t, expandLatestSummary = false, opts = {}) {
   const readOnly = Boolean(opts.readOnly);
-  const checkpoints = Array.isArray(t.checkpoints) && t.checkpoints.length > 0
+  const rawCheckpoints = Array.isArray(t.checkpoints) && t.checkpoints.length > 0
     ? t.checkpoints
     : (t.checkpoint && t.checkpoint.outcome !== 'rollback' ? [t.checkpoint] : []);
-  const failedAttempts = Array.isArray(t.failedAttempts) ? t.failedAttempts : [];
-  if (checkpoints.length === 0 && failedAttempts.length === 0) return '';
+  const abandonedFromTree = rawCheckpoints.filter((c) => c.branchStatus === 'abandoned' || c.outcome === 'rollback');
+  const legacyFailed = Array.isArray(t.failedAttempts) ? t.failedAttempts : [];
+  const seenAbandoned = new Set(abandonedFromTree.map((c) => c.checkpointId));
+  const abandonedNodes = [
+    ...abandonedFromTree,
+    ...legacyFailed.filter((f) => f?.checkpointId && !seenAbandoned.has(f.checkpointId)),
+  ];
+  const activeSpine = rawCheckpoints.filter((c) => c.branchStatus !== 'abandoned' && c.outcome !== 'rollback');
+  if (activeSpine.length === 0 && abandonedNodes.length === 0) return '';
+  const activeCursorId = t.activeCheckpointId || activeSpine[activeSpine.length - 1]?.checkpointId || null;
   const renderedFailIds = new Set();
-  const nodesHtml = checkpoints.map((c) => {
-    const branches = failedAttempts.filter((f) => f.parentCheckpointId === c.checkpointId);
+  const nodesHtml = activeSpine.map((c) => {
+    const branches = abandonedNodes.filter((f) => f.parentCheckpointId === c.checkpointId);
     for (const b of branches) renderedFailIds.add(b.checkpointId);
     const branchesHtml = branches.map((b) => renderFailedBranch(t.taskId, b, { readOnly })).join('');
-    return `${renderCheckpoint3LayerItem(t.taskId, c, { openLevel2: false, readOnly })}${branchesHtml}`;
+    const cursorBadge = activeCursorId === c.checkpointId ? '<span class="ckpt-active-cursor" style="margin-left:6px;font-size:11px;color:#10b981;">[当前游标]</span>' : '';
+    return `${renderCheckpoint3LayerItem(t.taskId, c, { openLevel2: false, readOnly })}${cursorBadge}${branchesHtml}`;
   }).join('');
-  const orphanBranches = failedAttempts
+  const orphanBranches = abandonedNodes
     .filter((f) => !renderedFailIds.has(f.checkpointId))
     .map((f) => renderFailedBranch(t.taskId, f, { readOnly }))
     .join('');
@@ -135,7 +147,7 @@ export function renderCheckpointTree(t, expandLatestSummary = false, opts = {}) 
   const elapsedText = `${(elapsedMs / 1000).toFixed(1)}s`;
   return `
     <div class="checkpoint-tree-wrap">
-      <div class="ckpt-tree-meta">已用时 ${esc(elapsedText)} · ${checkpoints.length} 个检查点${failedAttempts.length > 0 ? ` · ${failedAttempts.length} 个失败分支` : ''}</div>
+      <div class="ckpt-tree-meta">已用时 ${esc(elapsedText)} · ${activeSpine.length} 个主线检查点${abandonedNodes.length > 0 ? ` · ${abandonedNodes.length} 个已废弃分支` : ''}</div>
       <div class="checkpoint-tree">${nodesHtml}${orphanBranches}</div>
     </div>
   `;

@@ -179,6 +179,11 @@ impl KernelRuntime {
         epoch: u64,
         mut abort_rx: watch::Receiver<bool>,
     ) {
+        {
+            let mut st = self.write_state();
+            st.pending_context_resets.remove(task_id);
+            st.checkpoint_loads_by_task.remove(task_id);
+        }
         let (snap, holder) = match self.admit_turn(task_id, epoch, &abort_rx) {
             Ok(Some(started)) => started,
             Ok(None) => return,

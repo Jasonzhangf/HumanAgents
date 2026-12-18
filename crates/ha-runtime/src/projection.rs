@@ -1072,8 +1072,22 @@ impl KernelRuntime {
         project_id: Option<&str>,
     ) -> Value {
         let chat_count = self.read_chat_history(Some(caller_agent_key)).len();
-        let error_slots = self.list_session_error_slot(caller_agent_key);
         let agent_tasks = self.list_tasks_for_agent(Some(caller_agent_key));
+        let error_slots: Vec<Value> = agent_tasks
+            .iter()
+            .flat_map(|t| {
+                ha_operators::checkpoint_tree_op::project_abandoned_branches_json(
+                    &t.snapshot.checkpoints,
+                )
+                .into_iter()
+                .map(|mut item| {
+                    if let Some(obj) = item.as_object_mut() {
+                        obj.insert("taskId".into(), json!(t.snapshot.task_id));
+                    }
+                    item
+                })
+            })
+            .collect();
         let snaps: Vec<&TaskSnapshot> = agent_tasks.iter().map(|t| &t.snapshot).collect();
         synthesize_agent_sessions_summary_json(
             caller_agent_key,

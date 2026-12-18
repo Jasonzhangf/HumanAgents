@@ -1014,13 +1014,19 @@ impl KernelRuntime {
                     })
             })
             .unwrap_or_default();
-        let (parent_agent_key, has_open_parent_to_wake, project_has_other_live) = {
+        let (parent_agent_key, has_open_parent_to_wake, stale_branch_parent, project_has_other_live) = {
             let st = self.read_state();
             let parent_snap = parent_tid.and_then(|pid| st.tasks.get(pid));
             let p_ak = parent_snap.and_then(|p| p.agent_key.clone());
-            let open_p = parent_snap.is_some_and(|p| {
-                !p.archived && p.stage != Some(TaskStage::Closed) && !p.status.is_terminal()
+            let stale_branch = parent_snap.is_some_and(|p| {
+                effective_snap
+                    .parent_branch_epoch
+                    .is_some_and(|ep| ep != p.branch_epoch)
             });
+            let open_p = !stale_branch
+                && parent_snap.is_some_and(|p| {
+                    !p.archived && p.stage != Some(TaskStage::Closed) && !p.status.is_terminal()
+                });
             let other_live = effective_snap.project_id.as_deref().is_some_and(|pid| {
                 st.tasks.values().any(|t| {
                     t.task_id != task_id
@@ -1030,7 +1036,7 @@ impl KernelRuntime {
                         && !t.status.is_terminal()
                 })
             });
-            (p_ak, open_p, other_live)
+            (p_ak, open_p, stale_branch, other_live)
         };
 
         let admitted = {
@@ -1066,22 +1072,27 @@ impl KernelRuntime {
             return Ok(None);
         };
 
-        if let Some(ref pid) = plan.parent_task_id_for_delivery_sources {
-            let unaccounted: Vec<Value> = plan
-                .parent_unaccounted_delivery_sources
-                .iter()
-                .cloned()
-                .map(Value::String)
-                .collect();
-            let mut upd = BTreeMap::new();
-            upd.insert("accountedDeliverySources".into(), Value::Array(unaccounted));
-            self.store
-                .append(&self.store.journal_path(pid), "task.updated", upd)?;
-            let rebuilt_parent = self
-                .store
-                .rebuild_task_snapshot(pid)
-                .ok_or_else(|| KernelError::UnknownTask(pid.clone()))?;
-            self.write_state().tasks.insert(pid.clone(), rebuilt_parent);
+        if !stale_branch_parent {
+            if let Some(ref pid) = plan.parent_task_id_for_delivery_sources {
+                let unaccounted: Vec<Value> = plan
+                    .parent_unaccounted_delivery_sources
+                    .iter()
+                    .cloned()
+                    .map(Value::String)
+                    .collect();
+                let mut upd = BTreeMap::new();
+                upd.insert("accountedDeliverySources".into(), Value::Array(unaccounted));
+                self.store
+                    .append(&self.store.journal_path(pid), "task.updated", upd)?;
+                let rebuilt_parent = self
+                    .store
+                    .rebuild_task_snapshot(pid)
+                    .ok_or_else(|| KernelError::UnknownTask(pid.clone()))?;
+                self.write_state().tasks.insert(pid.clone(), rebuilt_parent);
+            }
+            if let Some(pid) = parent_tid {
+                self.merge_child_changed_files_into_parent(pid, effective_snap)?;
+            }
         }
 
         let target = plan.target_owner.clone();
@@ -1111,45 +1122,94 @@ impl KernelRuntime {
                 )
             }
         })?;
-        if let Some(ref receipt) = plan.review_receipt {
-            self.publish_returned_review(effective_snap, receipt)?;
-        }
-
-        self.record_dispatch_event(
-            task_id,
-            effective_snap.parent_task_id.as_deref(),
-            effective_snap.ticket_id.as_deref(),
-            &plan.holder,
-            Some(&target),
-            effective_snap.subagent_role,
-            effective_snap.task_kind,
-            "ownership.return",
-            &plan.outcome,
-            None,
-            Some(&plan.summary_note),
-        );
-
-        if let Some(card) = plan.final_summary_card {
-            let chat_policy =
-                ha_operators::subjects::s11_projection::evaluate_session_chat_persistence(
-                    "task_delivery",
-                )
-                .map_err(KernelError::Invalid)?;
-            if chat_policy.persist_to_chat {
-                self.append_human_event_chat(
-                    &card.target_agent,
-                    Some(task_id),
-                    card.event_card,
-                    &card.clean_summary,
-                );
+        if !stale_branch_parent {
+            if let Some(ref receipt) = plan.review_receipt {
+                self.publish_returned_review(effective_snap, receipt)?;
             }
-            if chat_policy.deliver_to_agent_inbox {
-                let subject = format!("任务交付回执 · {} ({})", effective_snap.title, task_id);
-                self.send_agent_comm(&plan.holder, &card.target_agent, &subject, &card.clean_summary)?;
+
+            self.record_dispatch_event(
+                task_id,
+                effective_snap.parent_task_id.as_deref(),
+                effective_snap.ticket_id.as_deref(),
+                &plan.holder,
+                Some(&target),
+                effective_snap.subagent_role,
+                effective_snap.task_kind,
+                "ownership.return",
+                &plan.outcome,
+                None,
+                Some(&plan.summary_note),
+            );
+
+            if let Some(card) = plan.final_summary_card {
+                let chat_policy =
+                    ha_operators::subjects::s11_projection::evaluate_session_chat_persistence(
+                        "task_delivery",
+                    )
+                    .map_err(KernelError::Invalid)?;
+                if chat_policy.persist_to_chat {
+                    self.append_human_event_chat(
+                        &card.target_agent,
+                        Some(task_id),
+                        card.event_card,
+                        &card.clean_summary,
+                    );
+                }
+                if chat_policy.deliver_to_agent_inbox {
+                    let subject = format!("任务交付回执 · {} ({})", effective_snap.title, task_id);
+                    self.send_agent_comm(&plan.holder, &card.target_agent, &subject, &card.clean_summary)?;
+                }
             }
         }
 
         Ok(Some(target))
+    }
+
+    pub(crate) fn merge_child_changed_files_into_parent(
+        &self,
+        parent_id: &str,
+        child_snap: &TaskSnapshot,
+    ) -> Result<(), KernelError> {
+        if child_snap.changed_files.is_empty() {
+            return Ok(());
+        }
+        let parent_snap = {
+            let st = self.read_state();
+            st.tasks.get(parent_id).cloned()
+        }
+        .or_else(|| self.store.rebuild_task_snapshot(parent_id));
+        let Some(parent_snap) = parent_snap else {
+            return Ok(());
+        };
+        if child_snap
+            .parent_branch_epoch
+            .is_some_and(|ep| ep != parent_snap.branch_epoch)
+        {
+            return Ok(());
+        }
+        let missing: Vec<String> = child_snap
+            .changed_files
+            .iter()
+            .filter(|p| !parent_snap.changed_files.iter().any(|existing| existing == *p))
+            .cloned()
+            .collect();
+        if missing.is_empty() {
+            return Ok(());
+        }
+        let mut m = BTreeMap::new();
+        m.insert("childTaskId".into(), Value::String(child_snap.task_id.clone()));
+        m.insert(
+            "paths".into(),
+            Value::Array(missing.into_iter().map(Value::String).collect()),
+        );
+        self.store
+            .append(&self.store.journal_path(parent_id), "task.child_changes_merged", m)?;
+        if let Some(rebuilt_parent) = self.store.rebuild_task_snapshot(parent_id) {
+            self.write_state()
+                .tasks
+                .insert(parent_id.to_string(), rebuilt_parent);
+        }
+        Ok(())
     }
 
     pub(crate) fn collect_live_descendant_ids_in_state(
@@ -1292,6 +1352,9 @@ impl KernelRuntime {
                 Some(dir.summary),
                 dir.delivery_outcome,
             ) {
+                if let Err(err) = self.merge_child_changed_files_into_parent(parent_task_id, &closed) {
+                    eprintln!("[cascade_close] merge child changed_files into {parent_task_id} failed: {err}");
+                }
                 {
                     let mut st = self.write_state();
                     st.queue.retain(|id| id != &dir.child_task_id);

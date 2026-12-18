@@ -187,59 +187,220 @@ impl KernelRuntime {
         build_history_window(&snap.checkpoints, &entries)
     }
 
-    /// Local session error-slot index file under `<data_root>/sessions/error-slots/<safe_agent>.jsonl`.
-    pub fn session_error_slot_path(&self, agent_key: &str) -> std::path::PathBuf {
-        let safe: String = agent_key
-            .chars()
-            .map(|c| if c.is_ascii_alphanumeric() || matches!(c, '_' | '-') { c } else { '_' })
-            .collect();
-        self.config
-            .data_root
-            .join("sessions")
-            .join("error-slots")
-            .join(format!("{safe}.jsonl"))
+    pub(crate) fn take_pending_context_reset(
+        &self,
+        task_id: &str,
+    ) -> Option<crate::PendingContextReset> {
+        self.write_state().pending_context_resets.remove(task_id)
     }
 
-    /// Record a failed checkpoint's title-only reference into the session's local error slot
-    /// so it stays searchable without polluting the clean main context.
-    pub fn record_error_checkpoint_slot(
+    /// Captures a lightweight workspace fingerprint (Git HEAD + dirty file hashes, or
+    /// bounded directory walk for non-Git directories) for checkpoint branch diffing.
+    pub(crate) fn capture_workspace_fingerprint(
         &self,
-        agent_key: &str,
-        task_id: &str,
-        checkpoint_id: &str,
-        title: &str,
-    ) {
-        let mut m = BTreeMap::new();
-        m.insert("agentKey".into(), Value::String(agent_key.to_string()));
-        m.insert("taskId".into(), Value::String(task_id.to_string()));
-        m.insert("checkpointId".into(), Value::String(checkpoint_id.to_string()));
-        m.insert("title".into(), Value::String(title.chars().take(80).collect()));
-        m.insert("branch".into(), Value::String("error".into()));
-        if let Err(err) = self.store.append(
-            &self.session_error_slot_path(agent_key),
-            "checkpoint.error_slot",
-            m,
-        ) {
-            eprintln!(
-                "[ha-runtime][checkpoint] failed to append checkpoint.error_slot for {agent_key}/{task_id}/{checkpoint_id}: {err}"
-            );
+        cwd: &std::path::Path,
+    ) -> ha_types::WorkspaceFingerprint {
+        if let Some(fp) = capture_git_workspace_fingerprint(cwd) {
+            return fp;
+        }
+        let mut dirty_files = BTreeMap::new();
+        walk_non_git_workspace_fingerprint(cwd, cwd, 0, &mut dirty_files);
+        ha_types::WorkspaceFingerprint {
+            git_head: None,
+            is_git_repo: false,
+            dirty_files,
         }
     }
 
-    /// Read all title-only error-branch checkpoint entries recorded in a session's error slot.
-    pub fn list_session_error_slot(&self, agent_key: &str) -> Vec<Value> {
-        self.store
-            .replay(&self.session_error_slot_path(agent_key))
-            .into_iter()
-            .filter(|e| e.kind == "checkpoint.error_slot")
-            .map(|e| {
-                let mut obj = serde_json::Map::new();
-                obj.insert("ts".into(), Value::String(e.ts));
-                for (k, v) in e.data {
-                    obj.insert(k, v);
-                }
-                Value::Object(obj)
-            })
-            .collect()
+    pub(crate) fn git_diff_numstat_between(
+        &self,
+        cwd: &std::path::Path,
+        old_head: Option<&str>,
+    ) -> Option<String> {
+        let cwd_str = cwd.to_string_lossy().into_owned();
+        let is_git = std::process::Command::new("git")
+            .args([
+                "-C",
+                &cwd_str,
+                "rev-parse",
+                "--is-inside-work-tree",
+            ])
+            .output()
+            .ok()
+            .is_some_and(|o| o.status.success());
+        if !is_git {
+            return None;
+        }
+        let target_rev = old_head
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .unwrap_or("HEAD");
+        let out = std::process::Command::new("git")
+            .args([
+                "-C",
+                &cwd_str,
+                "-c",
+                "core.fsmonitor=false",
+                "diff",
+                "--stat",
+                target_rev,
+            ])
+            .output()
+            .ok()?;
+        if !out.status.success() {
+            return None;
+        }
+        let txt = String::from_utf8_lossy(&out.stdout).trim().to_string();
+        if txt.is_empty() {
+            None
+        } else {
+            Some(txt.chars().take(2000).collect())
+        }
     }
+}
+
+fn fnv1a_file_fingerprint(path: &std::path::Path) -> (u64, u64) {
+    match std::fs::read(path) {
+        Ok(bytes) => {
+            let mut h: u64 = 0xcbf29ce484222325;
+            for b in &bytes {
+                h ^= *b as u64;
+                h = h.wrapping_mul(0x100000001b3);
+            }
+            (h, bytes.len() as u64)
+        }
+        Err(_) => (0, 0),
+    }
+}
+
+fn walk_non_git_workspace_fingerprint(
+    root: &std::path::Path,
+    dir: &std::path::Path,
+    depth: usize,
+    out: &mut BTreeMap<String, ha_types::WorkspaceFileFingerprint>,
+) {
+    if depth > 6 || out.len() >= 2000 {
+        return;
+    }
+    let Ok(entries) = std::fs::read_dir(dir) else {
+        return;
+    };
+    for entry in entries.flatten() {
+        if out.len() >= 2000 {
+            break;
+        }
+        let path = entry.path();
+        if let Some(name) = path.file_name().and_then(|n| n.to_str()) {
+            if matches!(name, ".git" | "node_modules" | "target" | ".next" | "dist") {
+                continue;
+            }
+        }
+        let Ok(ft) = entry.file_type() else {
+            continue;
+        };
+        if ft.is_dir() {
+            walk_non_git_workspace_fingerprint(root, &path, depth + 1, out);
+        } else if ft.is_file() {
+            let Ok(rel) = path.strip_prefix(root) else {
+                continue;
+            };
+            let (content_hash, size_bytes) = fnv1a_file_fingerprint(&path);
+            out.insert(
+                ha_types::normalize_review_path(&rel.to_string_lossy()),
+                ha_types::WorkspaceFileFingerprint {
+                    status: "present".into(),
+                    content_hash,
+                    size_bytes,
+                },
+            );
+        }
+    }
+}
+
+fn capture_git_workspace_fingerprint(
+    cwd: &std::path::Path,
+) -> Option<ha_types::WorkspaceFingerprint> {
+    let cwd_str = cwd.to_string_lossy().into_owned();
+    let head_out = std::process::Command::new("git")
+        .args([
+            "-C",
+            &cwd_str,
+            "-c",
+            "core.fsmonitor=false",
+            "-c",
+            "core.untrackedCache=false",
+            "rev-parse",
+            "HEAD",
+        ])
+        .output()
+        .ok()?;
+    let git_head = if head_out.status.success() {
+        Some(String::from_utf8_lossy(&head_out.stdout).trim().to_string())
+    } else {
+        let wt_out = std::process::Command::new("git")
+            .args(["-C", &cwd_str, "rev-parse", "--is-inside-work-tree"])
+            .output()
+            .ok()?;
+        if !wt_out.status.success() {
+            return None;
+        }
+        None
+    };
+
+    let status_out = std::process::Command::new("git")
+        .args([
+            "-C",
+            &cwd_str,
+            "-c",
+            "core.fsmonitor=false",
+            "-c",
+            "core.untrackedCache=false",
+            "status",
+            "--porcelain=v1",
+            "-z",
+        ])
+        .output()
+        .ok()?;
+    if !status_out.status.success() {
+        return None;
+    }
+
+    let mut dirty_files = BTreeMap::new();
+    let raw = status_out.stdout;
+    let mut chunks = raw.split(|b| *b == 0);
+    while let Some(entry_bytes) = chunks.next() {
+        if entry_bytes.len() < 4 {
+            continue;
+        }
+        let status_code = String::from_utf8_lossy(&entry_bytes[..2]).trim().to_string();
+        let rel_raw = String::from_utf8_lossy(&entry_bytes[3..]).to_string();
+        if entry_bytes[0] == b'R' || entry_bytes[1] == b'R' || entry_bytes[0] == b'C' {
+            chunks.next();
+        }
+        if rel_raw.is_empty() {
+            continue;
+        }
+        let abs = cwd.join(&rel_raw);
+        let (content_hash, size_bytes) = if status_code.contains('D') {
+            (0, 0)
+        } else if abs.is_file() {
+            fnv1a_file_fingerprint(&abs)
+        } else {
+            (0, 0)
+        };
+        dirty_files.insert(
+            ha_types::normalize_review_path(&rel_raw),
+            ha_types::WorkspaceFileFingerprint {
+                status: if status_code.is_empty() { "M".into() } else { status_code },
+                content_hash,
+                size_bytes,
+            },
+        );
+    }
+
+    Some(ha_types::WorkspaceFingerprint {
+        git_head,
+        is_git_repo: true,
+        dirty_files,
+    })
 }

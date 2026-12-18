@@ -206,7 +206,7 @@ fn gate_ontology_workspace_agents_md_and_skills_loaded() {
 }
 
 #[test]
-fn gate_ontology_rollback_populates_failed_attempts() {
+fn gate_ontology_rollback_populates_abandoned_checkpoint_branch() {
     let dir = std::env::temp_dir().join(format!("ha-rb-gate-{}", uuid::Uuid::new_v4().simple()));
     let store = JsonlStore::new(&dir);
     let snap = task_create_op(
@@ -226,9 +226,16 @@ fn gate_ontology_rollback_populates_failed_attempts() {
         .append(&store.journal_path(&snap.task_id), "checkpoint.rollback", rb)
         .unwrap();
     let rebuilt = store.rebuild_task_snapshot(&snap.task_id).unwrap();
-    assert_eq!(rebuilt.failed_attempts.len(), 1);
-    assert_eq!(rebuilt.failed_attempts[0].checkpoint_id, "rb-001");
-    assert_eq!(rebuilt.failed_attempts[0].reason, "branch failed");
+    assert_eq!(rebuilt.checkpoints.len(), 1);
+    assert_eq!(rebuilt.checkpoints[0].checkpoint_id, "rb-001");
+    assert_eq!(
+        rebuilt.checkpoints[0].branch_status,
+        ha_types::CheckpointBranchStatus::Abandoned
+    );
+    assert_eq!(
+        rebuilt.checkpoints[0].abandoned_reason.as_deref(),
+        Some("branch failed")
+    );
     let _ = std::fs::remove_dir_all(&dir);
 }
 

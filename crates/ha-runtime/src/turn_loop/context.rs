@@ -895,6 +895,13 @@ impl KernelRuntime {
             .store
             .rebuild_task_snapshot(task_id)
             .ok_or_else(|| context_error("context.snapshot", format!("找不到任务快照：{task_id}")))?;
+        draft.set_tree_metadata(
+            candidate.active_checkpoint_id.clone(),
+            ha_types::CheckpointKind::AutoRotation,
+            None,
+            None,
+            None,
+        );
         candidate.checkpoints.push(draft.data().clone());
         candidate.checkpoint = Some(draft.data().clone());
         let tail = ha_store::CheckpointTail {
@@ -967,6 +974,36 @@ impl KernelRuntime {
         )?;
         self.clear_live_turn_context(task_id);
         Ok(RotationResult::Published(next_messages, next_layout))
+    }
+
+    pub(crate) fn rebuild_context_after_checkpoint_branch(
+        &self,
+        task_id: &str,
+        holder: &String,
+        role: ConsoleAgentRole,
+        tools: &[ToolDefinition],
+        reset: &crate::PendingContextReset,
+    ) -> Result<(Vec<ModelMessage>, TurnLayout), RetryError> {
+        let candidate = self.store.rebuild_task_snapshot(task_id).ok_or_else(|| {
+            context_error("context.snapshot", format!("找不到任务快照：{task_id}"))
+        })?;
+        self.clear_live_turn_context(task_id);
+        let (mut next_messages, mut next_layout) = self
+            .assemble_context(task_id, &candidate, holder, role, None)
+            .map_err(|err| context_error("context.assemble", format!("分支切换重建上下文失败：{err}")))?;
+        self.append_inbox_notices(holder, tools, &mut next_layout.inbox, &mut next_messages);
+        if let Some(ref reminder) = reset.reminder_message {
+            if !reminder.trim().is_empty() {
+                next_messages.push(ha_types::ModelMessage {
+                    role: ha_types::MessageRole::User,
+                    content: reminder.clone(),
+                    images: Vec::new(),
+                    tool_calls: Vec::new(),
+                    tool_call_id: None,
+                });
+            }
+        }
+        Ok((next_messages, next_layout))
     }
 
     pub(crate) fn compute_next_seen_journal_len(&self, task_id: &str, consumed_journal_len: usize) -> usize {

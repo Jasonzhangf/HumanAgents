@@ -249,11 +249,646 @@ fn resolve_projected_task_bug_ids(rt: &crate::KernelRuntime, tid: &str) -> Vec<S
 
 pub(super) fn op_checkpoint_read(ctx: &KernelToolCtx<'_>) -> Result<String, String> {
     let tid = ctx.args.str_or("taskId", ctx.task_id);
+    let target_cid = ctx.args.trimmed("checkpointId");
+    let include_trace = ctx.args.bool_or("includeTrace", false);
+    let offset = ctx.args.u64_or("offset", 0) as usize;
+    let limit = ctx.args.u64_or("limit", 40).clamp(1, 100) as usize;
     let layers = ctx.rt.store.get_checkpoint_index_layers(tid);
-    let ckpts = load_full_task_snapshot(ctx.rt, tid)
-        .map(|s| s.checkpoints)
+    let snap_opt = load_full_task_snapshot(ctx.rt, tid);
+    let ckpts = snap_opt
+        .as_ref()
+        .map(|s| s.checkpoints.clone())
         .unwrap_or_default();
-    ok_json(json!({ "taskId": tid, "indexLayers": layers, "checkpoints": ckpts }))
+
+    let mut resp = json!({
+        "taskId": tid,
+        "indexLayers": layers,
+        "checkpoints": ckpts,
+    });
+
+    if include_trace {
+        let selected = target_cid
+            .and_then(|cid| ckpts.iter().find(|c| c.checkpoint_id == cid))
+            .or_else(|| {
+                snap_opt
+                    .as_ref()
+                    .and_then(|s| s.active_checkpoint_id.as_deref())
+                    .and_then(|aid| ckpts.iter().find(|c| c.checkpoint_id == aid))
+            })
+            .or_else(|| ckpts.last());
+        let (from_seq, to_seq) = selected
+            .map(|c| (c.journal_from_seq.unwrap_or(1), c.journal_to_seq))
+            .unwrap_or((1, None));
+        let entries = ctx.rt.store.replay(&ctx.rt.store.journal_path(tid));
+        let filtered: Vec<Value> = entries
+            .into_iter()
+            .filter(|e| e.seq >= from_seq && to_seq.is_none_or(|hi| e.seq <= hi))
+            .map(|e| {
+                json!({
+                    "seq": e.seq,
+                    "ts": e.ts,
+                    "kind": e.kind,
+                    "data": e.data,
+                })
+            })
+            .collect();
+        let total = filtered.len();
+        let page: Vec<Value> = filtered.into_iter().skip(offset).take(limit).collect();
+        let has_more = offset.saturating_add(page.len()) < total;
+        if let Some(obj) = resp.as_object_mut() {
+            obj.insert(
+                "traceCheckpointId".into(),
+                json!(selected.map(|c| c.checkpoint_id.clone())),
+            );
+            obj.insert("traceFromSeq".into(), json!(from_seq));
+            obj.insert("traceToSeq".into(), json!(to_seq));
+            obj.insert("traceTotal".into(), json!(total));
+            obj.insert("traceHasMore".into(), json!(has_more));
+            obj.insert("traceEntries".into(), Value::Array(page));
+        }
+    }
+
+    ok_json(resp)
+}
+
+fn collect_live_branch_child_ids(
+    st: &crate::RuntimeState,
+    parent_task_id: &str,
+    parent_branch_epoch: u64,
+) -> Vec<String> {
+    let mut ids: Vec<String> = st
+        .tasks
+        .values()
+        .filter(|child| {
+            !child.archived
+                && child.parent_task_id.as_deref() == Some(parent_task_id)
+                && child.stage != Some(TaskStage::Closed)
+                && !crate::KernelRuntime::effective_task_status_in_state(st, child).is_terminal()
+                && child
+                    .parent_branch_epoch
+                    .is_none_or(|ep| ep == parent_branch_epoch)
+        })
+        .map(|c| c.task_id.clone())
+        .collect();
+    ids.sort();
+    ids
+}
+
+fn resolve_task_cwd_path(rt: &crate::KernelRuntime, snap: &ha_types::TaskSnapshot) -> Option<std::path::PathBuf> {
+    snap.workspace_cwd
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(std::path::PathBuf::from)
+        .or_else(|| {
+            snap.project_id
+                .as_deref()
+                .and_then(|pid| rt.find_project_cwd(pid))
+                .map(std::path::PathBuf::from)
+        })
+}
+
+pub(super) fn op_checkpoint_tree(ctx: &KernelToolCtx<'_>) -> Result<String, String> {
+    if !ha_operators::checkpoint_tree_op::is_checkpoint_cursor_op_enabled(
+        ha_operators::checkpoint_tree_op::CheckpointCursorState::Active,
+        ha_operators::checkpoint_tree_op::CheckpointCursorOp::InspectTree,
+    ) {
+        return Err("CheckpointCursor transition forbids InspectTree".into());
+    }
+    let tid = ctx.args.str_or("taskId", ctx.task_id);
+    let snap = load_full_task_snapshot(ctx.rt, tid)
+        .ok_or_else(|| format!("找不到任务：{tid}"))?;
+    let lineage = ha_operators::checkpoint_tree_op::resolve_active_checkpoint_lineage(
+        &snap.checkpoints,
+        snap.active_checkpoint_id.as_deref(),
+    );
+    let last_boundary_seq = lineage
+        .active_spine
+        .last()
+        .and_then(|c| c.journal_to_seq)
+        .unwrap_or(0);
+    let entries = ctx.rt.store.replay(&ctx.rt.store.journal_path(tid));
+    let unsaved_steps_count = entries.iter().filter(|e| e.seq > last_boundary_seq).count();
+
+    let (live_branch_children, loads_used) = {
+        let st = ctx.rt.read_state();
+        (
+            collect_live_branch_child_ids(&st, tid, snap.branch_epoch),
+            st.checkpoint_loads_by_task.get(tid).copied().unwrap_or(0),
+        )
+    };
+    let remaining_loads =
+        ha_operators::checkpoint_tree_op::MAX_CHECKPOINT_LOADS_PER_TURN.saturating_sub(loads_used);
+
+    let active_spine_json: Vec<Value> = lineage
+        .active_spine
+        .iter()
+        .map(|c| {
+            let anchored_abandoned = lineage
+                .abandoned_by_anchor
+                .get(&c.checkpoint_id)
+                .map(|nodes| {
+                    nodes
+                        .iter()
+                        .map(|ab| {
+                            json!({
+                                "checkpointId": ab.checkpoint_id,
+                                "title": ab.title,
+                                "reason": ab.abandoned_reason.as_deref().unwrap_or(&ab.detail),
+                                "lessonLearned": ab.abandoned_lesson.as_deref().unwrap_or(&ab.summary),
+                                "journalFromSeq": ab.journal_from_seq,
+                                "journalToSeq": ab.journal_to_seq,
+                            })
+                        })
+                        .collect::<Vec<_>>()
+                })
+                .unwrap_or_default();
+            json!({
+                "checkpointId": c.checkpoint_id,
+                "parentCheckpointId": c.parent_checkpoint_id,
+                "kind": c.kind,
+                "title": c.title,
+                "summary": c.summary,
+                "isCurrentActive": lineage.active_checkpoint_id == Some(c.checkpoint_id.as_str()),
+                "hasWorkspaceFingerprint": c.workspace_fingerprint.is_some(),
+                "journalFromSeq": c.journal_from_seq,
+                "journalToSeq": c.journal_to_seq,
+                "createdAt": c.created_at,
+                "abandonedBranchesHere": anchored_abandoned,
+            })
+        })
+        .collect();
+    let abandoned_branches =
+        ha_operators::checkpoint_tree_op::project_abandoned_branches_json(&snap.checkpoints);
+
+    ok_json(json!({
+        "taskId": tid,
+        "activeCheckpointId": lineage.active_checkpoint_id,
+        "branchEpoch": snap.branch_epoch,
+        "unsavedStepsCount": unsaved_steps_count,
+        "liveBranchChildren": live_branch_children,
+        "remainingLoadsThisTurn": remaining_loads,
+        "activeSpine": active_spine_json,
+        "abandonedBranches": abandoned_branches,
+    }))
+}
+
+pub(super) fn op_checkpoint_save(ctx: &KernelToolCtx<'_>) -> Result<String, String> {
+    if !ha_operators::checkpoint_tree_op::is_checkpoint_cursor_op_enabled(
+        ha_operators::checkpoint_tree_op::CheckpointCursorState::Active,
+        ha_operators::checkpoint_tree_op::CheckpointCursorOp::Save,
+    ) {
+        return Err("CheckpointCursor transition forbids Save".into());
+    }
+    let title_raw = ctx.args.trimmed("title").ok_or("checkpoint.save 需要非空 title")?;
+    let conclusion = ctx
+        .args
+        .trimmed("conclusion")
+        .ok_or("checkpoint.save 需要非空 conclusion")?;
+    let title: String = title_raw.replace('\n', " ").trim().chars().take(50).collect();
+    let verified_facts = ctx.args.str_vec("verifiedFacts");
+    let next_goal = ctx.args.trimmed("nextGoal").map(ToString::to_string);
+
+    let snap = load_full_task_snapshot(ctx.rt, ctx.task_id)
+        .ok_or_else(|| format!("找不到当前任务：{}", ctx.task_id))?;
+    if snap.stage == Some(TaskStage::Closed) || snap.status.is_terminal() {
+        return Err(format!(
+            "任务 {} 已处于终态，不能再执行 checkpoint.save。",
+            ctx.task_id
+        ));
+    }
+
+    let entries = ctx.rt.store.replay(&ctx.rt.store.journal_path(ctx.task_id));
+    let ckpt_bound = snap
+        .checkpoints
+        .iter()
+        .filter(|c| c.branch_status == ha_types::CheckpointBranchStatus::Active)
+        .filter_map(|c| c.journal_to_seq)
+        .max()
+        .unwrap_or(0);
+    let journal_bound = entries
+        .iter()
+        .filter(|e| e.kind == "checkpoint" || e.kind == "checkpoint.branched")
+        .map(|e| e.seq)
+        .max()
+        .unwrap_or(0);
+    let prev_boundary_seq = ckpt_bound.max(journal_bound);
+    let max_seq = entries.last().map(|e| e.seq).unwrap_or(0);
+    let journal_from_seq = prev_boundary_seq.saturating_add(1).min(max_seq.max(1));
+    let journal_to_seq = max_seq.max(journal_from_seq);
+
+    let fp = resolve_task_cwd_path(ctx.rt, &snap)
+        .map(|cwd| ctx.rt.capture_workspace_fingerprint(&cwd));
+    let dirty_count = fp.as_ref().map(|f| f.dirty_files.len()).unwrap_or(0);
+
+    let mut prepared = ha_operators::checkpoint_op::prepare_checkpoint(
+        ha_operators::checkpoint_op::CommitCheckpointInput {
+            outcome: "continued".into(),
+            summary: conclusion.to_string(),
+            turn_count: snap.turn_count,
+            compressed: Some(ha_types::CompressedCheckpoint {
+                summary: conclusion.to_string(),
+                purpose: Some(title.clone()),
+                process: next_goal,
+                result: Some(conclusion.to_string()),
+                key_facts: verified_facts,
+                artifacts: Vec::new(),
+                file_changes: ctx.turn_file_changes.to_vec(),
+            }),
+            recovery_state: None,
+        },
+    );
+    prepared.set_title(title);
+    prepared.set_tree_metadata(
+        snap.active_checkpoint_id.clone(),
+        ha_types::CheckpointKind::AgentSave,
+        Some(journal_from_seq),
+        Some(journal_to_seq),
+        fp,
+    );
+    let saved_ckpt = prepared
+        .commit(&ctx.rt.store, ctx.task_id, None)
+        .map_err(|e| e.to_string())?;
+
+    if let Some(rebuilt) = ctx.rt.store.rebuild_task_snapshot(ctx.task_id) {
+        let mut st = ctx.rt.write_state();
+        st.tasks.insert(ctx.task_id.to_string(), rebuilt);
+        st.pending_context_resets.insert(
+            ctx.task_id.to_string(),
+            crate::PendingContextReset {
+                reason: "checkpoint.save",
+                target_checkpoint_id: saved_ckpt.checkpoint_id.clone(),
+                reminder_message: None,
+            },
+        );
+    }
+    ctx.rt
+        .live_turn_contexts
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .remove(ctx.task_id);
+    ctx.rt.broadcast_update(
+        "task.updated",
+        json!({
+            "taskId": ctx.task_id,
+            "checkpointSaved": saved_ckpt.checkpoint_id,
+        }),
+    );
+
+    ok_json(json!({
+        "saved": true,
+        "checkpointId": saved_ckpt.checkpoint_id,
+        "parentCheckpointId": saved_ckpt.parent_checkpoint_id,
+        "journalFromSeq": journal_from_seq,
+        "journalToSeq": journal_to_seq,
+        "workspaceDirtyFilesCount": dirty_count,
+        "liveContextResetScheduled": true,
+    }))
+}
+
+pub(super) fn op_checkpoint_load(ctx: KernelToolCtx<'_>) -> BoxToolFuture<'_> {
+    Box::pin(async move {
+        if !ha_operators::checkpoint_tree_op::is_checkpoint_cursor_op_enabled(
+            ha_operators::checkpoint_tree_op::CheckpointCursorState::Active,
+            ha_operators::checkpoint_tree_op::CheckpointCursorOp::AdmitLoad,
+        ) {
+            return Err("CheckpointCursor transition forbids AdmitLoad".into());
+        }
+        let target_id = ctx
+            .args
+            .trimmed("checkpointId")
+            .ok_or("checkpoint.load 需要 checkpointId")?
+            .to_string();
+        let reason = ctx
+            .args
+            .trimmed("reason")
+            .unwrap_or("")
+            .to_string();
+        let lesson = ctx
+            .args
+            .trimmed("lessonLearned")
+            .unwrap_or("")
+            .to_string();
+        let reclaim_children = ctx.args.bool_or("reclaimChildren", false);
+
+        let snap = load_full_task_snapshot(ctx.rt, ctx.task_id)
+            .ok_or_else(|| format!("找不到当前任务：{}", ctx.task_id))?;
+
+        let (loads_used, live_children) = {
+            let st = ctx.rt.read_state();
+            (
+                st.checkpoint_loads_by_task
+                    .get(ctx.task_id)
+                    .copied()
+                    .unwrap_or(0),
+                collect_live_branch_child_ids(&st, ctx.task_id, snap.branch_epoch),
+            )
+        };
+        let target_ckpt = snap
+            .checkpoints
+            .iter()
+            .find(|c| c.checkpoint_id == target_id);
+        let verdict = {
+            use ha_operators::checkpoint_tree_op::{
+                adjudicate_checkpoint_load_plan, CheckpointLoadAdmissionContext,
+                CheckpointLoadAdmissionRequest, MAX_CHECKPOINT_LOADS_PER_TURN,
+            };
+            use pipeline_runtime::ontology::CompositeChip;
+            adjudicate_checkpoint_load_plan()
+                .run(
+                    &CheckpointLoadAdmissionContext {
+                        target_checkpoint_id: &target_id,
+                    },
+                    CheckpointLoadAdmissionRequest {
+                        task_is_closed: snap.stage == Some(TaskStage::Closed)
+                            || snap.status.is_terminal(),
+                        target_exists: target_ckpt.is_some(),
+                        target_is_active: target_ckpt.is_some_and(|c| {
+                            c.branch_status == ha_types::CheckpointBranchStatus::Active
+                                && c.outcome != "rollback"
+                        }),
+                        has_reason: !reason.trim().is_empty(),
+                        has_lesson: !lesson.trim().is_empty(),
+                        loads_under_cap: loads_used < MAX_CHECKPOINT_LOADS_PER_TURN,
+                        has_live_children: !live_children.is_empty(),
+                        reclaim_children,
+                    },
+                )
+                .map_err(|e| e)?
+        };
+
+        use ha_operators::checkpoint_tree_op::CheckpointLoadVerdict;
+        match verdict {
+            CheckpointLoadVerdict::DenyTaskClosed => {
+                return Err(format!("任务 {} 已终态关闭，不能回退分支。", ctx.task_id));
+            }
+            CheckpointLoadVerdict::DenyMissingReasonOrLesson => {
+                return Err(
+                    "checkpoint.load 必须提供非空 reason 与 lessonLearned，明确写明旧路径为何错误及已验证教训。"
+                        .into(),
+                );
+            }
+            CheckpointLoadVerdict::DenyLoadCapExceeded => {
+                return Err(format!(
+                    "本轮 checkpoint.load 次数已达上限（{} 次），请先收敛思路或向调用方反馈。",
+                    ha_operators::checkpoint_tree_op::MAX_CHECKPOINT_LOADS_PER_TURN
+                ));
+            }
+            CheckpointLoadVerdict::DenyTargetMissing => {
+                return Err(format!(
+                    "目标存档点 `{target_id}` 不存在，请先调用 `checkpoint.tree` 确认可用节点。"
+                ));
+            }
+            CheckpointLoadVerdict::DenyTargetAbandoned => {
+                return Err(format!(
+                    "目标存档点 `{target_id}` 已处于废弃分支（Abandoned），请从 Active 主线节点回退。"
+                ));
+            }
+            CheckpointLoadVerdict::DenyLiveChildrenRequireReclaimConfirm => {
+                return Err(format!(
+                    "当前分支仍有 {} 个在途子任务（{}）。请显式传入 `reclaimChildren: true` 停机并围栏这些旧分支子任务后再回退。",
+                    live_children.len(),
+                    live_children.join(", ")
+                ));
+            }
+            CheckpointLoadVerdict::AdmitDirect
+            | CheckpointLoadVerdict::AdmitReclaimChildrenFirst => {}
+        }
+
+        // Unconditionally cancel own running/undelivered ManagedExecJob & PendingTimer first.
+        let (own_exec_txs, exec_changed, removed_timer) = {
+            let mut st = ctx.rt.write_state();
+            let (txs, changed) = crate::KernelRuntime::cancel_managed_exec_for_task_in_state(
+                &mut st,
+                ctx.task_id,
+                "本任务执行 checkpoint.load 回退分支，自动取消旧分支后台命令",
+            );
+            let timer_removed =
+                crate::KernelRuntime::cancel_timers_for_task_in_state(&mut st, ctx.task_id);
+            (txs, changed, timer_removed)
+        };
+        let cancelled_exec_jobs = own_exec_txs.len();
+        for tx in own_exec_txs {
+            if let Err(err) = tx.send(true) {
+                eprintln!("[checkpoint.load] notify exec abort failed: {err}");
+            }
+        }
+        if exec_changed {
+            ctx.rt.save_managed_exec_jobs();
+        }
+        if removed_timer {
+            ctx.rt.save_pending_timers();
+        }
+
+        // Reclaim live branch children (and their live descendants) when confirmed.
+        let mut reclaimed_children = Vec::new();
+        if verdict == CheckpointLoadVerdict::AdmitReclaimChildrenFirst && !live_children.is_empty()
+        {
+            let mut stop_ids = ctx.rt.collect_live_descendants(&live_children);
+            for cid in &live_children {
+                if !stop_ids.contains(cid) {
+                    stop_ids.push(cid.clone());
+                }
+            }
+            ctx.rt
+                .stop_task_set_internal(
+                    &stop_ids,
+                    "父任务 checkpoint.load 回退分支，自动停机旧分支子任务",
+                    true,
+                    true,
+                )
+                .await
+                .map_err(|e| format!("停机旧分支子任务失败：{e}"))?;
+            reclaimed_children = stop_ids;
+        }
+
+        let target_ckpt = target_ckpt.expect("verified target exists");
+        let from_ckpt_id = snap.active_checkpoint_id.clone();
+        let abandoned_ids = ha_operators::checkpoint_tree_op::collect_branch_suffix_to_abandon(
+            &snap.checkpoints,
+            snap.active_checkpoint_id.as_deref(),
+            &target_id,
+        );
+
+        let entries = ctx.rt.store.replay(&ctx.rt.store.journal_path(ctx.task_id));
+        let ckpt_bound = snap
+            .checkpoints
+            .iter()
+            .filter(|c| c.branch_status == ha_types::CheckpointBranchStatus::Active)
+            .filter_map(|c| c.journal_to_seq)
+            .max()
+            .unwrap_or(0);
+        let journal_bound = entries
+            .iter()
+            .filter(|e| e.kind == "checkpoint" || e.kind == "checkpoint.branched")
+            .map(|e| e.seq)
+            .max()
+            .unwrap_or(0);
+        let last_boundary_seq = ckpt_bound.max(journal_bound);
+        let max_seq = entries.last().map(|e| e.seq).unwrap_or(0);
+
+        let mut branched_data = std::collections::BTreeMap::new();
+        branched_data.insert("targetCheckpointId".into(), Value::String(target_id.clone()));
+        if let Some(ref fid) = from_ckpt_id {
+            branched_data.insert("fromCheckpointId".into(), Value::String(fid.clone()));
+        }
+        branched_data.insert(
+            "abandonedIds".into(),
+            Value::Array(abandoned_ids.iter().cloned().map(Value::String).collect()),
+        );
+        branched_data.insert("reason".into(), Value::String(reason.clone()));
+        branched_data.insert("lessonLearned".into(), Value::String(lesson.clone()));
+        if !reclaimed_children.is_empty() {
+            branched_data.insert(
+                "reclaimedChildren".into(),
+                Value::Array(
+                    reclaimed_children
+                        .iter()
+                        .cloned()
+                        .map(Value::String)
+                        .collect(),
+                ),
+            );
+        }
+        branched_data.insert("cancelledExecJobs".into(), json!(cancelled_exec_jobs));
+
+        let mut synthetic_abandoned_id: Option<String> = None;
+        let mut abandoned_seq_range: Option<(u64, u64)> = None;
+        if abandoned_ids.is_empty() && max_seq > last_boundary_seq {
+            let tail_from = last_boundary_seq.saturating_add(1);
+            let branch_cid = format!("ckpt-abandoned-{}", &uuid::Uuid::new_v4().simple().to_string()[..8]);
+            branched_data.insert(
+                "abandonedBranchCheckpointId".into(),
+                Value::String(branch_cid.clone()),
+            );
+            branched_data.insert("abandonedTailFromSeq".into(), json!(tail_from));
+            branched_data.insert("abandonedTailToSeq".into(), json!(max_seq));
+            synthetic_abandoned_id = Some(branch_cid);
+            abandoned_seq_range = Some((tail_from, max_seq));
+        } else if let Some(first_abandoned_id) = abandoned_ids.first() {
+            if let Some(ab_node) = snap
+                .checkpoints
+                .iter()
+                .find(|c| &c.checkpoint_id == first_abandoned_id)
+            {
+                synthetic_abandoned_id = Some(ab_node.checkpoint_id.clone());
+                if let (Some(a), Some(b)) = (ab_node.journal_from_seq, ab_node.journal_to_seq) {
+                    abandoned_seq_range = Some((a, b));
+                }
+            }
+        }
+
+        let diff = match resolve_task_cwd_path(ctx.rt, &snap) {
+            Some(cwd) => {
+                let current_fp = ctx.rt.capture_workspace_fingerprint(&cwd);
+                let numstat = ctx.rt.git_diff_numstat_between(
+                    &cwd,
+                    target_ckpt
+                        .workspace_fingerprint
+                        .as_ref()
+                        .and_then(|fp| fp.git_head.as_deref()),
+                );
+                ha_operators::checkpoint_tree_op::diff_workspace_fingerprints(
+                    target_ckpt.workspace_fingerprint.as_ref(),
+                    &current_fp,
+                    &snap.write_scope,
+                    numstat,
+                )
+            }
+            None => ha_operators::checkpoint_tree_op::WorkspaceFingerprintDiff::default(),
+        };
+
+        ctx.rt
+            .store
+            .append(
+                &ctx.rt.store.journal_path(ctx.task_id),
+                "checkpoint.branched",
+                branched_data,
+            )
+            .map_err(|e| e.to_string())?;
+
+        let rebuilt = ctx
+            .rt
+            .store
+            .rebuild_task_snapshot(ctx.task_id)
+            .ok_or_else(|| format!("重建任务 {} 快照失败", ctx.task_id))?;
+        let new_branch_epoch = rebuilt.branch_epoch;
+        let lineage = ha_operators::checkpoint_tree_op::resolve_active_checkpoint_lineage(
+            &rebuilt.checkpoints,
+            rebuilt.active_checkpoint_id.as_deref(),
+        );
+        let mut abandoned_notes: Vec<&ha_types::CheckpointData> = lineage
+            .abandoned_by_anchor
+            .get(&target_id)
+            .cloned()
+            .unwrap_or_default();
+        if let Some(ref synth_id) = synthetic_abandoned_id {
+            if !abandoned_notes.iter().any(|c| &c.checkpoint_id == synth_id) {
+                if let Some(node) = rebuilt
+                    .checkpoints
+                    .iter()
+                    .find(|c| &c.checkpoint_id == synth_id)
+                {
+                    abandoned_notes.push(node);
+                }
+            }
+        }
+        let reminder = ha_operators::checkpoint_tree_op::format_checkpoint_load_reminder(
+            from_ckpt_id.as_deref(),
+            &target_id,
+            &reason,
+            &lesson,
+            &reclaimed_children,
+            cancelled_exec_jobs,
+            synthetic_abandoned_id.as_deref(),
+            abandoned_seq_range,
+            &abandoned_notes,
+            &diff,
+        );
+
+        {
+            let mut st = ctx.rt.write_state();
+            st.tasks.insert(ctx.task_id.to_string(), rebuilt);
+            let used = st
+                .checkpoint_loads_by_task
+                .entry(ctx.task_id.to_string())
+                .or_insert(0);
+            *used = used.saturating_add(1);
+            st.pending_context_resets.insert(
+                ctx.task_id.to_string(),
+                crate::PendingContextReset {
+                    reason: "checkpoint.load",
+                    target_checkpoint_id: target_id.clone(),
+                    reminder_message: Some(reminder),
+                },
+            );
+        }
+        ctx.rt
+            .live_turn_contexts
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .remove(ctx.task_id);
+        ctx.rt.broadcast_update(
+            "task.updated",
+            json!({
+                "taskId": ctx.task_id,
+                "checkpointBranchedTo": target_id,
+                "branchEpoch": new_branch_epoch,
+            }),
+        );
+
+        ok_json(json!({
+            "loaded": true,
+            "targetCheckpointId": target_id,
+            "branchEpoch": new_branch_epoch,
+            "abandonedCheckpointIds": abandoned_ids,
+            "abandonedBranchId": synthetic_abandoned_id,
+            "reclaimedChildren": reclaimed_children,
+            "cancelledExecJobs": cancelled_exec_jobs,
+            "workspaceDiff": diff,
+            "liveContextResetScheduled": true,
+        }))
+    })
 }
 
 fn classify_swarm_role_label(snap: &ha_types::TaskSnapshot) -> &'static str {

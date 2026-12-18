@@ -637,7 +637,8 @@ pub async fn get_agent_debug_context(
             },
             "contextBudget": computed.context_budget,
             "checkpoints": compact_ckpts,
-            "failedAttempts": latest.as_ref().map(|t| t.snapshot.failed_attempts.clone()).unwrap_or_default(),
+            "failedAttempts": latest.as_ref().map(|t| ha_operators::checkpoint_tree_op::project_abandoned_branches_json(&t.snapshot.checkpoints)).unwrap_or_default(),
+            "abandonedBranches": latest.as_ref().map(|t| ha_operators::checkpoint_tree_op::project_abandoned_branches_json(&t.snapshot.checkpoints)).unwrap_or_default(),
             "liveTurn": [],
         }
     }))

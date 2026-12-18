@@ -1134,7 +1134,11 @@ mod tests {
             updated_at: "2026-12-18T00:01:00Z".to_string(),
             checkpoint: None,
             checkpoints: Vec::new(),
-            failed_attempts: Vec::new(),
+            active_checkpoint_id: None,
+            branch_epoch: 0,
+            parent_branch_epoch: None,
+            memory_scanned_at: None,
+            memory_audit_source_task_ids: Vec::new(),
             error: None,
             waiting_question: None,
             executor_notice: None,
@@ -1220,6 +1224,7 @@ mod tests {
             compressed: None,
             recovery_state: None,
             created_at: "2026-12-18T00:01:00Z".into(),
+            ..Default::default()
         });
         let stats = TaskLiveStats::default();
         let ctx = SubagentMilestonePlanContext {

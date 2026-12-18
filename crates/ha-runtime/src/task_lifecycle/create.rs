@@ -647,6 +647,9 @@ impl KernelRuntime {
                                     ),
                                 ));
                             }
+                            if input.parent_branch_epoch.is_none() {
+                                input.parent_branch_epoch = Some(parent.branch_epoch);
+                            }
                         }
                     }
                     let snap = task_create_op(&self.store, input)?;

@@ -1685,6 +1685,15 @@ pub const TASK_INPUT_SOURCE_TABLE: &[TaskInputSourceSpec] = &[
         ui_tag_label: "契约补交续推",
     },
     TaskInputSourceSpec {
+        source: "checkpoint_branch_reset",
+        live_delivery: false,
+        is_human_origin: false,
+        mirror_to_chat: false,
+        coalesce_notification: false,
+        model_tag_zh: "存档点分支切换续推",
+        ui_tag_label: "存档点分支切换续推",
+    },
+    TaskInputSourceSpec {
         source: "legacy_untagged",
         live_delivery: false,
         is_human_origin: false,

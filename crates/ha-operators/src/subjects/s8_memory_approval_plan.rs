@@ -117,6 +117,60 @@ pub fn canonical_memory_audit_agent_key() -> String {
     agent_key_for_project(DEFAULT_GLOBAL_PROJECT_ID, ConsoleAgentRole::Memory)
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum MemoryAuditProjectChangeDecision {
+    SkipNoChanges,
+    RunAudit,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct MemoryAuditProjectChangeRow {
+    pub git_has_changes: bool,
+    pub has_unscanned_closed_standard_tasks: bool,
+    pub decision: MemoryAuditProjectChangeDecision,
+}
+
+// @table:decisions object=MemoryAuditProjectChangePolicy module=s8_memory_approval_plan
+pub const MEMORY_AUDIT_PROJECT_CHANGE_TABLE: &[MemoryAuditProjectChangeRow] = &[
+    MemoryAuditProjectChangeRow {
+        git_has_changes: false,
+        has_unscanned_closed_standard_tasks: false,
+        decision: MemoryAuditProjectChangeDecision::SkipNoChanges,
+    },
+    MemoryAuditProjectChangeRow {
+        git_has_changes: true,
+        has_unscanned_closed_standard_tasks: false,
+        decision: MemoryAuditProjectChangeDecision::RunAudit,
+    },
+    MemoryAuditProjectChangeRow {
+        git_has_changes: false,
+        has_unscanned_closed_standard_tasks: true,
+        decision: MemoryAuditProjectChangeDecision::RunAudit,
+    },
+    MemoryAuditProjectChangeRow {
+        git_has_changes: true,
+        has_unscanned_closed_standard_tasks: true,
+        decision: MemoryAuditProjectChangeDecision::RunAudit,
+    },
+];
+
+pub fn evaluate_memory_audit_project_change_gate(
+    git_has_changes: bool,
+    has_unscanned_closed_standard_tasks: bool,
+) -> Result<MemoryAuditProjectChangeDecision, String> {
+    let row = appsdk_table_engine::find_rule(MEMORY_AUDIT_PROJECT_CHANGE_TABLE, |r| {
+        r.git_has_changes == git_has_changes
+            && r.has_unscanned_closed_standard_tasks == has_unscanned_closed_standard_tasks
+    })
+    .map_err(|code| format!("MEMORY_AUDIT_PROJECT_CHANGE_TABLE conflict: {code}"))?
+    .ok_or_else(|| {
+        format!(
+            "MEMORY_AUDIT_PROJECT_CHANGE_TABLE missing rule for (git_has_changes={git_has_changes}, unscanned={has_unscanned_closed_standard_tasks})"
+        )
+    })?;
+    Ok(row.decision)
+}
+
 #[derive(Debug, Clone)]
 pub struct DailyProjectMemoryAuditPlan {
     pub marker: String,
@@ -134,23 +188,28 @@ pub fn build_daily_project_memory_audit_plan_pure(
     day_key: &str,
     recent_closed_summaries: &[String],
     workspace_cwd: Option<&str>,
+    git_diff_summary: Option<&str>,
 ) -> DailyProjectMemoryAuditPlan {
     let marker = format!("[每日记忆审计:{day_key}]");
     let task_title = format!("{marker} {project_name} 全项目记忆与流程审计");
     let memory_agent_key = canonical_memory_audit_agent_key();
     let closed_block = if recent_closed_summaries.is_empty() {
-        "（过去 24 小时内暂无新结案的顶层任务，请重点核查现有记忆条目一致性与 Skill 文档时效性。）"
-            .to_string()
+        "（暂无待审计的新结案顶层标准任务。）".to_string()
     } else {
         recent_closed_summaries.join("\n")
     };
+    let git_diff_block = git_diff_summary
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(|s| format!("\n\n代码仓库自上次记忆审计以来的 git diff 摘要：\n{s}"))
+        .unwrap_or_default();
     let scope_note = if is_global_project(project_id) {
         "全局记忆（`global_memory`）、用户偏好（`user_preference`）与全局总控协作 Skill"
     } else {
         "本项目记忆（`project_memory`）、关联的跨项目协作规律与本项目/全局 ERP Skill"
     };
     let directive = format!(
-        "[每日定时触发 · 全项目记忆与 ERP 流程审计（{day_key}）]\n目标项目：{project_name}（{project_id}）\n审计周期内已结案任务摘要：\n{closed_block}\n\n请作为独立只读的记忆审计 Agent（{memory_agent_key}），严格遵循 `memory-curation` Skill 在后台完成每日全项目审计：\n1. 核查{scope_note}是否存在新增、冲突或过时规则，仅当发现长期可复用的缺失规律或 Skill 摩擦改进时，调用 `memory.propose_approval` 提交人工审批；\n2. 严禁提交单次任务流水账、状态核对、宿主机资源遥测或探测本机 daemon HTTP 接口；无真实增量则直接结束；\n3. 审计完成后调用 `turn.end` 输出简洁结论（说明是否发现漂移或提交了高价值审批项）。"
+        "[每日定时触发 · 全项目记忆与 ERP 流程审计（{day_key}）]\n目标项目：{project_name}（{project_id}）\n审计周期内待扫描的已结案任务摘要：\n{closed_block}{git_diff_block}\n\n请作为独立只读的记忆审计 Agent（{memory_agent_key}），严格遵循 `memory-curation` Skill 在后台完成每日全项目审计：\n1. 先结合上述 `git diff` 变化与近期已结案任务，核查{scope_note}是否存在新增、冲突或过时规则（可按需运行只读 `git diff` 核对具体改动），仅当发现长期可复用的缺失规律或 Skill 摩擦改进时，调用 `memory.propose_approval` 提交人工审批；\n2. 严禁提交单次任务流水账、状态核对、宿主机资源遥测或探测本机 daemon HTTP 接口；无真实增量则直接结束；\n3. 审计完成后调用 `turn.end` 输出简洁结论（说明是否发现漂移或提交了高价值审批项）。"
     );
     DailyProjectMemoryAuditPlan {
         marker,
@@ -1044,10 +1103,29 @@ mod tests {
             "2026-12-16",
             &["- task-a: 交付功能".to_string()],
             Some("/tmp/proj-1"),
+            Some("M src/lib.rs"),
         );
         assert!(daily_plan.task_title.starts_with("[每日记忆审计:2026-12-16]"));
         assert_eq!(daily_plan.memory_agent_key, "global:memory");
         assert_eq!(daily_plan.project_id, "proj-1");
         assert!(daily_plan.directive.contains("task-a: 交付功能"));
+        assert!(daily_plan.directive.contains("M src/lib.rs"));
+
+        assert_eq!(
+            evaluate_memory_audit_project_change_gate(false, false).unwrap(),
+            MemoryAuditProjectChangeDecision::SkipNoChanges
+        );
+        assert_eq!(
+            evaluate_memory_audit_project_change_gate(true, false).unwrap(),
+            MemoryAuditProjectChangeDecision::RunAudit
+        );
+        assert_eq!(
+            evaluate_memory_audit_project_change_gate(false, true).unwrap(),
+            MemoryAuditProjectChangeDecision::RunAudit
+        );
+        assert_eq!(
+            evaluate_memory_audit_project_change_gate(true, true).unwrap(),
+            MemoryAuditProjectChangeDecision::RunAudit
+        );
     }
 }

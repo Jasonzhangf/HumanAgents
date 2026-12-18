@@ -497,8 +497,7 @@ pub fn run_synthetic_cache_dryrun(out_dir: &Path) -> SampleCacheAuditReport {
         summary: summary.into(),
         detail: String::new(),
         created_at: "2026-12-05T15:00:00Z".into(),
-        compressed: None,
-        recovery_state: None,
+        ..Default::default()
     };
     let c1 = mk_ckpt("ckpt-1", "Read architecture", "Located owner in context_op.rs");
     let c2 = mk_ckpt("ckpt-2", "Add unit tests", "Added append-only prefix tests");

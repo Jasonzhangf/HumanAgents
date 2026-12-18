@@ -1,4 +1,4 @@
-//! Ontology-bound `Catalog::bind` routing for all 68 kernel tool calls (`KERNEL_TOOL_DISPATCH_TABLE`).
+//! Ontology-bound `Catalog::bind` routing for all 69 kernel tool calls (`KERNEL_TOOL_DISPATCH_TABLE`).
 //!
 //! Compile-time checked via `pipeline_runtime::catalog::checked` and bound once against
 //! `ha_config::ha_ontology()` via `Catalog::bind`, eliminating `enum KernelToolHandler`
@@ -197,6 +197,9 @@ pub const KERNEL_TOOL_DISPATCH_TABLE: &[Operation<KernelToolCall, KernelToolOutc
     kt_op("checkpoint.edit", "Task", None, "active_task_only", sync_tool!(context_memory::op_checkpoint_edit)),
     kt_op("checkpoint.prune", "Task", None, "active_task_only", sync_tool!(context_memory::op_checkpoint_prune)),
     kt_op("checkpoint.read", "Task", None, "scoped_read", sync_tool!(context_memory::op_checkpoint_read)),
+    kt_op("checkpoint.tree", "Task", None, "scoped_read", sync_tool!(context_memory::op_checkpoint_tree)),
+    kt_op("checkpoint.save", "Task", None, "active_task_only", sync_tool!(context_memory::op_checkpoint_save)),
+    kt_op("checkpoint.load", "Task", None, "active_task_only", async_tool!(context_memory::op_checkpoint_load)),
     kt_op("workspace.create", "Workspace", None, "explicit_project_registration", async_tool!(context_memory::op_workspace_create)),
     kt_op("memory.commit_default", "MemoryEntry", None, "memory_root_only", sync_tool!(context_memory::op_memory_commit_default)),
     kt_op("memory.propose_approval", "MemoryEntry", None, "human_approve_required", sync_tool!(context_memory::op_memory_propose_approval)),
@@ -210,7 +213,7 @@ pub const KERNEL_TOOL_DISPATCH_TABLE: &[Operation<KernelToolCall, KernelToolOutc
     kt_op("vault.request_credential", "MachineVault", None, "explicit_only", sync_tool!(edge_tools::op_vault_request_credential)),
 ]);
 
-/// Returns the single ontology-bound `Catalog` for all 66 kernel runtime tools.
+/// Returns the single ontology-bound `Catalog` for all 69 kernel runtime tools.
 pub fn kernel_tool_catalog() -> &'static Catalog<'static, KernelToolCall, KernelToolOutcome> {
     static CATALOG: OnceLock<Catalog<'static, KernelToolCall, KernelToolOutcome>> = OnceLock::new();
     CATALOG.get_or_init(|| {

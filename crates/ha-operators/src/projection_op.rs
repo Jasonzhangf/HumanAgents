@@ -47,7 +47,6 @@ pub fn compact_snapshot_for_list(snap: &mut TaskSnapshot) {
         snap.progress_note = Some(truncate_chars(note, 200));
     }
     snap.images.clear();
-    snap.failed_attempts.clear();
     if snap.plan_steps.len() > 8 {
         snap.plan_steps.truncate(8);
     }

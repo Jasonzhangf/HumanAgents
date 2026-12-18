@@ -10,8 +10,7 @@ fn checkpoint(n: usize) -> CheckpointData {
         summary: format!("Summary {n}"),
         detail: format!("evidence-{n}!"),
         created_at: "2026-12-12T00:00:00Z".into(),
-        compressed: None,
-        recovery_state: None,
+        ..Default::default()
     }
 }
 

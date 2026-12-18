@@ -13,6 +13,8 @@ pub const DEFAULT_PROJECT_MAX_CONCURRENCY: usize = 8;
 pub const DEFAULT_MAX_SESSIONS_MB: u64 = 10240;
 pub const DEFAULT_HEADLESS_MAX_SESSIONS_MB: u64 = 1024;
 pub const DEFAULT_AUTO_ARCHIVE_AFTER_DAYS: u64 = 7;
+pub const DEFAULT_SUBAGENT_SESSION_RETENTION_DAYS: u64 = 1;
+pub const DEFAULT_GLOBAL_SESSION_RETENTION_DAYS: u64 = 7;
 pub const DEFAULT_FIRST_RESPONSE_TIMEOUT_MS: u64 = 90_000;
 pub const DEFAULT_STOP_TIMEOUT_MS: u64 = 30_000;
 
@@ -22,6 +24,14 @@ fn default_max_sessions_mb() -> u64 {
 
 fn default_auto_archive_after_days() -> u64 {
     DEFAULT_AUTO_ARCHIVE_AFTER_DAYS
+}
+
+fn default_subagent_session_retention_days() -> u64 {
+    DEFAULT_SUBAGENT_SESSION_RETENTION_DAYS
+}
+
+fn default_global_session_retention_days() -> u64 {
+    DEFAULT_GLOBAL_SESSION_RETENTION_DAYS
 }
 
 fn default_true() -> bool {
@@ -130,6 +140,10 @@ pub struct KernelRuntimeConfig {
     pub max_sessions_mb: u64,
     #[serde(default = "default_auto_archive_after_days")]
     pub auto_archive_after_days: u64,
+    #[serde(default = "default_subagent_session_retention_days")]
+    pub subagent_session_retention_days: u64,
+    #[serde(default = "default_global_session_retention_days")]
+    pub global_session_retention_days: u64,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub sessions_backup_dir: Option<PathBuf>,
     #[serde(default)]
@@ -199,6 +213,8 @@ pub struct ConfigOverrides {
     pub advertise_url: Option<String>,
     pub max_sessions_mb: Option<u64>,
     pub auto_archive_after_days: Option<u64>,
+    pub subagent_session_retention_days: Option<u64>,
+    pub global_session_retention_days: Option<u64>,
     pub sessions_backup_dir: Option<PathBuf>,
     pub playground_dir: Option<PathBuf>,
     pub stop_timeout_ms: Option<u64>,

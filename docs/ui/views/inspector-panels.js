@@ -409,8 +409,17 @@ async function renderCheckpointsPanel({ agent, targetTaskId, isPanelCurrent, els
     listEl.innerHTML = (failHtml + nodes) || '<div class="msg system">暂无匹配 Checkpoint</div>';
   };
   if (task) {
-    const ckpts = (task.checkpoints?.length > 0 ? task.checkpoints : (task.checkpoint ? [task.checkpoint] : [])).map((c) => ({ ...c, taskId: task.taskId }));
-    renderItems([...ckpts].reverse(), task.failedAttempts || []);
+    const allCkpts = (task.checkpoints?.length > 0 ? task.checkpoints : (task.checkpoint ? [task.checkpoint] : [])).map((c) => ({ ...c, taskId: task.taskId }));
+    const activeCkpts = allCkpts.filter((c) => c.branchStatus !== 'abandoned' && c.outcome !== 'rollback');
+    const abandonedCkpts = allCkpts
+      .filter((c) => c.branchStatus === 'abandoned' || c.outcome === 'rollback')
+      .map((c) => ({
+        checkpointId: c.checkpointId,
+        reason: c.abandonedReason || c.detail || '分支回退',
+        summary: c.abandonedLesson || c.summary || '',
+      }));
+    const fails = abandonedCkpts.length > 0 ? abandonedCkpts : (task.failedAttempts || []);
+    renderItems([...activeCkpts].reverse(), fails);
   } else {
     const res = await apiClient.searchCheckpoints({ sort: 'desc', ...(agent?.key ? { agentKey: agent.key } : {}) });
     if (res?.aborted || (isPanelCurrent && !isPanelCurrent())) return;

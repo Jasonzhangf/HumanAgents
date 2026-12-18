@@ -117,6 +117,13 @@ pub(crate) struct LiveTurnContext {
     pub(crate) messages: Vec<ha_types::ModelMessage>,
 }
 
+#[derive(Debug, Clone)]
+pub(crate) struct PendingContextReset {
+    pub(crate) reason: &'static str,
+    pub(crate) target_checkpoint_id: String,
+    pub(crate) reminder_message: Option<String>,
+}
+
 pub(crate) struct RuntimeState {
     pub(crate) tasks: HashMap<String, TaskSnapshot>,
     pub(crate) active: HashSet<String>,
@@ -172,6 +179,8 @@ pub(crate) struct RuntimeState {
     pub(crate) active_intakes: HashMap<String, ActiveIntakeRecord>,
     pub(crate) active_intake_aborts: HashMap<String, watch::Sender<bool>>,
     pub(crate) completed_intake_results: HashMap<String, Value>,
+    pub(crate) pending_context_resets: HashMap<String, PendingContextReset>,
+    pub(crate) checkpoint_loads_by_task: HashMap<String, u8>,
 }
 
 /// Subject S11 read-model caches owned by `KernelRuntime`.
@@ -365,6 +374,8 @@ impl KernelRuntime {
                 active_intakes: HashMap::new(),
                 active_intake_aborts: HashMap::new(),
                 completed_intake_results: HashMap::new(),
+                pending_context_resets: HashMap::new(),
+                checkpoint_loads_by_task: HashMap::new(),
             }),
             projection_caches: ProjectionCaches {
                 chat_cache: RwLock::new(HashMap::new()),

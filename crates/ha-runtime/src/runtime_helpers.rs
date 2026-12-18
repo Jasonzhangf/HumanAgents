@@ -305,8 +305,6 @@ impl KernelRuntime {
         }
         snap.images.clear();
         snap.images.shrink_to_fit();
-        snap.failed_attempts.clear();
-        snap.failed_attempts.shrink_to_fit();
         if let Some(ckpt) = snap.checkpoint.take() {
             snap.checkpoint = Some(ha_operators::projection_op::compact_checkpoint(ckpt));
         }

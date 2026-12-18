@@ -354,6 +354,7 @@ pub struct TaskCreateInput {
     pub directive: String,
     pub project_id: Option<String>,
     pub parent_task_id: Option<String>,
+    pub parent_branch_epoch: Option<u64>,
     pub ticket_id: Option<String>,
     pub bug_ids: Vec<String>,
     pub canonical_dispatch_kind: Option<String>,
@@ -369,6 +370,7 @@ pub struct TaskCreateInput {
     pub subagent_role: Option<SubagentRole>,
     pub task_kind: Option<ha_types::TaskKind>,
     pub task_category: Option<ha_types::TaskCategory>,
+    pub memory_audit_source_task_ids: Vec<String>,
     pub dispatch_purpose: Option<ha_types::DispatchPurpose>,
     pub provider_id: Option<String>,
     pub model_override: Option<String>,
@@ -406,6 +408,9 @@ pub fn task_create_op(store: &dyn JournalSink, input: TaskCreateInput) -> Result
         }
         if let Some(v) = &input.parent_task_id {
             m.insert("parentTaskId".into(), Value::String(v.clone()));
+        }
+        if let Some(ep) = input.parent_branch_epoch {
+            m.insert("parentBranchEpoch".into(), Value::from(ep));
         }
         if let Some(v) = input.reviewed_delivery_version {
             m.insert("reviewedDeliveryVersion".into(), Value::from(v));
@@ -526,6 +531,19 @@ pub fn task_create_op(store: &dyn JournalSink, input: TaskCreateInput) -> Result
         m.insert("agentKey".into(), Value::String(eff_agent));
         if let Some(v) = &input.workspace_cwd {
             m.insert("workspaceCwd".into(), Value::String(v.clone()));
+        }
+        if !input.memory_audit_source_task_ids.is_empty() {
+            m.insert(
+                "memoryAuditSourceTaskIds".into(),
+                Value::Array(
+                    input
+                        .memory_audit_source_task_ids
+                        .iter()
+                        .cloned()
+                        .map(Value::String)
+                        .collect(),
+                ),
+            );
         }
         m
     }))?;

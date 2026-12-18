@@ -2,9 +2,9 @@ use crate::{KernelRuntime, ProjectedTask};
 use ha_operators::subjects::s4_archive_dag_settlement::{
     build_evicted_task_summary_record, classify_heavy_task_blob_priority,
     matches_archived_task_query, merge_task_plan_steps_chronological, parse_close_outcome_code,
-    plan_tier1_auto_archive_candidates, precheck_task_close_authority,
-    reconcile_terminal_plan_steps, s2_storage_retention_sweep_plan,
-    s4_task_close_settlement_plan, should_emit_storage_ceo_alert,
+    plan_session_ttl_purge_candidates, plan_tier1_auto_archive_candidates,
+    precheck_task_close_authority, reconcile_terminal_plan_steps,
+    s2_storage_retention_sweep_plan, s4_task_close_settlement_plan, should_emit_storage_ceo_alert,
     trim_archived_snapshot_in_memory, CloseOutcomeCode, StorageRetentionContext,
     StorageRetentionSweepRequest, TaskCloseRejection, TaskCloseSettlementContext,
     TaskCloseSettlementOutput, TaskCloseSettlementRequest, DEFAULT_STORAGE_RETENTION_POLICY_TABLE,
@@ -21,6 +21,8 @@ impl KernelRuntime {
         st.task_error_backoff.remove(task_id);
         st.approval_audits.remove(task_id);
         st.done_notifies.remove(task_id);
+        st.pending_context_resets.remove(task_id);
+        st.checkpoint_loads_by_task.remove(task_id);
     }
 
     fn prune_external_task_caches(&self, task_id: &str) {
@@ -73,9 +75,103 @@ impl KernelRuntime {
         }
         if existed {
             self.prune_external_task_caches(task_id);
-            let _ = std::fs::remove_dir_all(self.store.task_dir(task_id));
+            self.purge_task_all_artifacts(task_id);
         }
         existed
+    }
+
+    /// Removes all disk artifacts belonging strictly to a single purged task across
+    /// `tasks/<id>`, `index/ckpt-index-<id>.jsonl`, `artifacts/agy-images/<id>`,
+    /// Pi task sessions, and AGY task sessions.
+    pub(crate) fn purge_task_all_artifacts(&self, task_id: &str) {
+        for dir in [
+            self.store.task_dir(task_id),
+            self.config
+                .data_root
+                .join("artifacts")
+                .join("agy-images")
+                .join(task_id),
+        ] {
+            if dir.exists() {
+                if let Err(err) = std::fs::remove_dir_all(&dir) {
+                    eprintln!("[retention] remove_dir_all {} failed: {err}", dir.display());
+                }
+            }
+        }
+        let ckpt_idx = self.store.checkpoint_index_path(task_id);
+        if ckpt_idx.exists() {
+            if let Err(err) = std::fs::remove_file(&ckpt_idx) {
+                eprintln!("[retention] remove_file {} failed: {err}", ckpt_idx.display());
+            }
+        }
+        crate::pi_backend::clear_pi_session(
+            &self.config.data_root,
+            crate::pi_backend::PiSessionScope::Task(task_id),
+        );
+        crate::agy_backend::clear_agy_session(
+            &self.config.data_root,
+            crate::agy_backend::AgySessionScope::Task(task_id),
+        );
+    }
+
+    fn prune_shared_main_stale_checkpoint_tails(
+        &self,
+        task_id: &str,
+        now_epoch_secs: i64,
+        retention_days: u64,
+    ) -> usize {
+        if retention_days == 0 {
+            return 0;
+        }
+        let tails_dir = self.store.task_dir(task_id).join("checkpoint-tails");
+        let Ok(entries) = std::fs::read_dir(&tails_dir) else {
+            return 0;
+        };
+        let protected_ids: std::collections::HashSet<String> = self
+            .read_state()
+            .tasks
+            .get(task_id)
+            .map(|snap| {
+                snap.checkpoints
+                    .iter()
+                    .filter(|c| c.branch_status == ha_types::CheckpointBranchStatus::Active)
+                    .chain(snap.checkpoint.iter())
+                    .filter_map(|c| {
+                        c.recovery_state
+                            .as_ref()
+                            .and_then(|r| r.pointer("/compactTail/artifactId"))
+                            .and_then(Value::as_str)
+                            .map(|id| format!("{id}.json"))
+                    })
+                    .collect()
+            })
+            .unwrap_or_default();
+        let cutoff = std::time::UNIX_EPOCH
+            + std::time::Duration::from_secs(
+                (now_epoch_secs as u64).saturating_sub(retention_days.saturating_mul(86_400)),
+            );
+        let mut pruned = 0usize;
+        for entry in entries.flatten() {
+            let path = entry.path();
+            if path.extension().and_then(|e| e.to_str()) != Some("json") {
+                continue;
+            }
+            if let Some(name) = path.file_name().and_then(|n| n.to_str()) {
+                if protected_ids.contains(name) {
+                    continue;
+                }
+            }
+            let Ok(meta) = entry.metadata() else {
+                continue;
+            };
+            let Ok(modified) = meta.modified() else {
+                continue;
+            };
+            if modified <= cutoff && std::fs::remove_file(&path).is_ok() {
+                pruned += 1;
+            }
+        }
+        pruned
     }
 
     pub fn set_task_archived(
@@ -433,6 +529,31 @@ impl KernelRuntime {
             }
         }
 
+        let ttl_plan = {
+            let st = self.read_state();
+            plan_session_ttl_purge_candidates(
+                &st.tasks,
+                now.timestamp(),
+                self.config.subagent_session_retention_days,
+                self.config.global_session_retention_days,
+                false,
+            )
+        };
+        let mut purged_tasks_count = 0usize;
+        for tid in ttl_plan.purge_task_ids {
+            if self.remove_task_entry(&tid) {
+                purged_tasks_count += 1;
+            }
+        }
+        let mut pruned_shared_tails_count = 0usize;
+        for tid in ttl_plan.shared_main_tail_prune_task_ids {
+            pruned_shared_tails_count += self.prune_shared_main_stale_checkpoint_tails(
+                &tid,
+                now.timestamp(),
+                self.config.global_session_retention_days,
+            );
+        }
+
         let total_bytes_before = self.managed_sessions_bytes();
         let mut current_bytes = total_bytes_before;
         let mut evicted_count = 0usize;
@@ -565,6 +686,8 @@ impl KernelRuntime {
         json!({
             "ok": true,
             "archivedCount": archived_count,
+            "purgedTasksCount": purged_tasks_count,
+            "prunedSharedTailsCount": pruned_shared_tails_count,
             "backedUpCount": backed_up_count,
             "evictedCount": evicted_count,
             "backupRequiredWarning": sweep_plan.backup_required_warning,
