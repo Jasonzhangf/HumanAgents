@@ -891,19 +891,20 @@ impl KernelRuntime {
             summary_text,
         )?;
         let mut draft = ha_operators::checkpoint_op::prepare_checkpoint(ckpt_input);
-        let mut candidate = self
+        let base = self
             .store
             .rebuild_task_snapshot(task_id)
             .ok_or_else(|| context_error("context.snapshot", format!("找不到任务快照：{task_id}")))?;
         draft.set_tree_metadata(
-            candidate.active_checkpoint_id.clone(),
+            base.active_checkpoint_id.clone(),
             ha_types::CheckpointKind::AutoRotation,
             None,
             None,
             None,
         );
-        candidate.checkpoints.push(draft.data().clone());
-        candidate.checkpoint = Some(draft.data().clone());
+        // Preview the post-commit snapshot through the replay reducer so the next request
+        // renders the handoff that was just produced (active_checkpoint_id advances here).
+        let candidate = ha_store::snapshot_after_checkpoint(&base, draft.data());
         let tail = ha_store::CheckpointTail {
             checkpoint_id: draft.data().checkpoint_id.clone(),
             retained_steps: rot.retained_steps,

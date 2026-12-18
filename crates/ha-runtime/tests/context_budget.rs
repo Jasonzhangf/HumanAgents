@@ -384,12 +384,18 @@ async fn cold_swarm_backlog_delivers_complete_events_across_windows_and_retry() 
 #[tokio::test(start_paused = true)]
 async fn cold_board_batch_resumes_inside_one_event_without_repeating_direct_delivery() {
     const LAST: u64 = 320;
-    let (root, listener, rt, id) = http_task(32_768, false).await;
+    // The 320-post digest plus the frozen role prompt must stay inside the hard
+    // ceiling (window minus output reserve), otherwise the batch itself is
+    // rejected instead of being delivered as one event.
+    let (root, listener, rt, id) = http_task(65_536, false).await;
     let cfg = rt.config.clone();
     let path = rt.store.journal_path(&id);
     let board = root.0.join("swarm-boards").join(format!("{id}.jsonl"));
     for seq in 1..=LAST {
+        // Only interrupt kinds (question/blocker/status) wake or catch up a sleeping
+        // member; informational `progress` posts stay on the board.
         rt.store.append(&board, "swarm.board_message", [
+            ("kind".into(), json!("status")),
             ("fromName".into(), json!(format!("member-{seq}-{}", "甲".repeat(110)))),
             ("mentions".into(), json!(["all"])), ("text".into(), json!("BOARD-PRIVATE")),
         ].into()).unwrap();
@@ -1149,6 +1155,7 @@ async fn board_monitor_race_after_direct_delivery_does_not_permanently_stick_tas
             &board,
             "swarm.board_message",
             [
+                ("kind".into(), json!("status")),
                 ("fromName".into(), json!("worker-1")),
                 ("mentions".into(), json!(["all"])),
                 ("text".into(), json!("BOARD-PRIVATE")),

@@ -1415,6 +1415,12 @@ fn fold_journal_followup_and_runtime_notices(
                         .unwrap_or("")
                         .trim()
                 };
+                // A human input is always the newest user instruction, whether or not a
+                // checkpoint already absorbed it into the handoff timeline; folding only
+                // decides whether it is also re-appended to the live tail.
+                if spec.is_human_origin && !text.is_empty() {
+                    state.layout.latest_instruction = text.to_string();
+                }
                 if spec.is_human_origin
                     && matches!(
                         evaluate_human_input_timeline_placement(entry.seq <= last_checkpoint_seq)?,
@@ -1422,9 +1428,6 @@ fn fold_journal_followup_and_runtime_notices(
                     )
                 {
                     continue;
-                }
-                if spec.is_human_origin && !text.is_empty() {
-                    state.layout.latest_instruction = text.to_string();
                 }
                 let text = if !spec.is_human_origin
                     && legacy_mail_wake_pure(entry, text, recipient, ctx.mail_history)

@@ -240,26 +240,53 @@ async fn plain_exit(case: ExitCase) {
         let body = response("plain result").to_string();
         let http = format!("HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}", body.len());
         stream.write_all(http.as_bytes()).await.unwrap();
+        if matches!(case, Shared) {
+            // Shared interaction sessions exit through `task.close`: a plain reply is
+            // answered with the explicit exit-contract nudge, and the model must then
+            // close with `userReply` before anything user-visible is committed.
+            let mut nudge = BufReader::new(listener.accept().await.unwrap().0);
+            let mut nudge_length = None;
+            loop {
+                let mut line = String::new();
+                assert_ne!(nudge.read_line(&mut line).await.unwrap(), 0);
+                if line == "\r\n" { break; }
+                if let Some(n) = line.to_lowercase().strip_prefix("content-length:") {
+                    nudge_length = Some(n.trim().parse::<usize>().unwrap());
+                }
+            }
+            let mut nudge_bytes = vec![0; nudge_length.unwrap()];
+            nudge.read_exact(&mut nudge_bytes).await.unwrap();
+            let nudge_req: Value = serde_json::from_slice(&nudge_bytes).unwrap();
+            assert_eq!(count(&nudge_req, EXPLICIT_EXIT_NUDGE_TEXT), 1);
+            let body = close().to_string();
+            let http = format!("HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}", body.len());
+            nudge.write_all(http.as_bytes()).await.unwrap();
+        }
         loop {
             let e = events.recv().await.unwrap();
             if e["kind"] != "task.updated" || e["data"]["taskId"] != id.as_str() { continue; }
             standby |= e["data"]["standbyWaitingChildren"] == true;
-            if e["data"] == json!({"taskId":id}) && rt.store.replay(&rt.store.journal_path(id))
+            let closed = !matches!(case, Shared)
+                || rt.get_task(id).map(|t| t.snapshot.stage == Some(TaskStage::Closed)).unwrap_or(false);
+            if closed && e["data"] == json!({"taskId":id}) && rt.store.replay(&rt.store.journal_path(id))
                 .iter().any(|e| e.kind == "model.text") { break; }
         }
     }).await.unwrap();
     let snap = rt.store.rebuild_task_snapshot(id).unwrap();
     let journal = rt.store.replay(&rt.store.journal_path(id));
     let count = |kind: &str| journal.iter().filter(|e| e.kind == kind).count();
-    let visible = rt.read_chat_history(Some(holder)).iter()
-        .filter(|e| e.data["content"] == "plain result").count();
+    let chat = rt.read_chat_history(Some(holder));
+    let visible = chat.iter().filter(|e| e.data["content"] == "plain result").count();
+    let closed_reply = rt.read_chat_history(None).iter()
+        .filter(|e| e.data["content"].as_str().is_some_and(|c| c.contains("已完成本轮检查"))).count();
     assert_eq!(count("task.handoff"), usize::from(matches!(case, Delegated)), "{case:?}");
     let expected_owner = match case { Delegated => creator, Closed => "admin", _ => holder };
-    assert_eq!(snap.current_owner.as_deref(), Some(expected_owner));
+    assert_eq!(snap.current_owner.as_deref(), Some(expected_owner), "{case:?}");
     assert_eq!(standby, matches!(case, Waiting));
-    assert_eq!(visible, usize::from(matches!(case, Shared | Waiting)));
-    assert_eq!(count("task.closed"), usize::from(matches!(case, Closed)));
-    assert_eq!(snap.stage == Some(TaskStage::Closed), matches!(case, Closed));
+    assert_eq!(visible, usize::from(matches!(case, Waiting)));
+    assert_eq!(closed_reply, usize::from(matches!(case, Shared)));
+    assert_eq!(count("task.closed"), usize::from(matches!(case, Closed | Shared)));
+    assert_eq!(snap.stage == Some(TaskStage::Closed), matches!(case, Closed | Shared));
     assert_eq!(count("checkpoint"), usize::from(!matches!(case, Closed)));
     assert_eq!(count("task.failed"), usize::from(matches!(case, DesignWork)));
     if matches!(case, DesignWork) {

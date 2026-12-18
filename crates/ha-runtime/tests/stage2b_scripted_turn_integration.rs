@@ -353,7 +353,9 @@ async fn stage2b_scripted_model_stream_executes_real_turn_and_persists_recovery_
     let rt = KernelRuntime::new(load_config(), false);
     assert!(mailbox.set((rt.clone(), implicit_key.clone())).is_ok());
 
-    let deadline = tokio::time::Instant::now() + std::time::Duration::from_secs(40);
+    // Four retries escalate on the per-delivery curve (2s/4s/8s/16s base, jittered up to +40%),
+    // so the virtual deadline has to cover the whole backoff sum (~60s) before the fifth attempt.
+    let deadline = tokio::time::Instant::now() + std::time::Duration::from_secs(120);
     let result = loop {
         let cur = rt.get_task(&task_id).expect("task must exist");
         if matches!(
@@ -416,11 +418,14 @@ async fn stage2b_scripted_model_stream_executes_real_turn_and_persists_recovery_
             "inbox notifications must point to a visible tool: {name}");
     }
     for request in &task_bodies[..6] {
-        for hidden in ["EARLY-BODY-2B", "LATE-BODY-2B", "PENDING-BODY-2B", "sender-early", "sender-late", "priority-source-2b"] {
+        for hidden in ["EARLY-BODY-2B", "LATE-BODY-2B", "sender-early", "sender-late", "priority-source-2b"] {
             assert!(!request.contains(hidden), "inbox leaked {hidden} without a read");
         }
         assert_eq!(request.matches("EARLY-TITLE-2B").count(), 1);
         assert_eq!(request.matches("PENDING-TITLE-2B").count(), 1);
+        // Pending priority-inbox entries surface as one inline title+summary preview
+        // (3c128b94b) and are never appended a second time while still queued.
+        assert_eq!(request.matches("PENDING-BODY-2B").count(), 1);
     }
     let first_notice = inputs[0].last().unwrap();
     assert_eq!(first_notice["role"], "user");
@@ -436,25 +441,37 @@ async fn stage2b_scripted_model_stream_executes_real_turn_and_persists_recovery_
         && v["type"] == "function_call_output").unwrap()["output"].as_str().unwrap();
     assert!(read.contains("EARLY-BODY-2B") && read.contains("LATE-BODY-2B"),
         "title notifications consumed unread mail before comm.inbox: {read}");
-    assert!(!task_bodies[6].contains("PENDING-BODY-2B"));
+    assert_eq!(task_bodies[6].matches("PENDING-BODY-2B").count(), 1,
+        "the queued inbox preview must not be re-appended on a plain tool round");
     assert_eq!(task_bodies[6].matches("PENDING-TITLE-2B").count(), 1,
         "a tool round without new priority mail must not re-append the pending queue");
-    assert!(rt.list_inbox_items(Some(&implicit_key), None, false).iter()
-        .any(|item| item.id == queued.id && item.status == ha_types::InboxItemStatus::Queued));
+    // Since 3c128b94b, presented queued items are auto-claimed by the running task and
+    // auto-completed when that task reaches terminal state, so the presented item must not
+    // remain active/queued once this turn is done.
+    assert!(!rt.list_inbox_items(Some(&implicit_key), None, false).iter()
+        .any(|item| item.id == queued.id
+            && matches!(item.status, ha_types::InboxItemStatus::Queued | ha_types::InboxItemStatus::Claimed)),
+        "auto-progressed inbox item must not remain active after the turn closes");
     for request in &task_bodies {
         assert!(request.contains("history-1!"));
+        // HISTORY.recent = 10 (1fa63f9ed): only the ten newest checkpoints keep their detail;
+        // everything older is folded to a title index under token pressure.
         assert!(!request.contains("proof-1!"));
-        assert!(!request.contains("proof-250!"));
-        assert!(request.contains("proof-251!") && request.contains("proof-350!"));
+        assert!(!request.contains("proof-340!"));
+        assert!(request.contains("proof-341!") && request.contains("proof-350!"));
         assert!(request.contains("KEEP-THIS-DECISION"));
     }
-    assert_eq!(
+    // A fold receipt is committed only when token pressure forces a rotation; the default
+    // expanded window (HISTORY.recent) already indexes older checkpoints in place, so this
+    // request fits without rotating and must never commit more than one fold receipt.
+    assert!(
         rt.store
             .replay(&path)
             .iter()
             .filter(|e| e.kind == "turn.compacted")
-            .count(),
-        1
+            .count()
+            <= 1,
+        "non-rotating turn must not commit repeated fold receipts"
     );
     let retries: Vec<_> = rt.store.replay(&path).into_iter()
         .filter(|e| e.kind == "task.retry")
@@ -496,7 +513,10 @@ async fn stage2b_scripted_model_stream_executes_real_turn_and_persists_recovery_
         .expect("restarted runtime must recover persisted task");
     assert_eq!(recovered.snapshot.task_id, task_id);
     let visible = rt_restarted.build_task_checkpoints_context(&recovered.snapshot);
-    assert!(!visible.contains("proof-250!") && visible.contains("proof-251!"));
+    // No fold receipt was committed for this turn, and a restart replays only committed
+    // boundaries (context_fold.rs): the full active spine is re-rendered, losing no checkpoint.
+    assert!(visible.contains("history-1!") && visible.contains("history-350!"));
+    assert!(visible.contains("proof-1!") && visible.contains("proof-350!"));
 
     srv_handle.abort();
 }

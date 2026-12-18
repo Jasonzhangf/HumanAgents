@@ -1313,6 +1313,24 @@ fn reduce_checkpoint_removed(acc: &mut TaskSnapshotAcc, entry: &JournalEntry) {
     }
 }
 
+/// Pure preview of the snapshot as it will be once `checkpoint` is appended to the journal.
+///
+/// Runs the exact replay reducer (`reduce_checkpoint_from_map`) so callers that assemble the
+/// next turn context before committing cannot disagree with the committed state — notably
+/// `active_checkpoint_id`, which decides which handoff the next request carries.
+pub fn snapshot_after_checkpoint(base: &TaskSnapshot, checkpoint: &CheckpointData) -> TaskSnapshot {
+    let mut acc = TaskSnapshotAcc::new(&base.task_id);
+    acc.has_any = true;
+    acc.has_created = true;
+    acc.has_started = true;
+    acc.snap = base.clone();
+    let Ok(Value::Object(map)) = serde_json::to_value(checkpoint) else {
+        return base.clone();
+    };
+    reduce_checkpoint_from_map(&mut acc, &checkpoint.created_at, map.into_iter().collect());
+    acc.snap
+}
+
 fn reduce_closed(acc: &mut TaskSnapshotAcc, entry: &JournalEntry) {
     let d = &entry.data;
     let s = &mut acc.snap;
