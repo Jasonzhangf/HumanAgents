@@ -257,7 +257,7 @@ assert.equal(resolveSessionSurface({ agentRole: 'implicit', hasFocusedTask: true
 assert.equal(resolveSessionSurface({ agentRole: 'implicit', hasFocusedTask: true }).showTopTaskPillBar, false);
 
 assert.equal(resolveLiveZoneDefaultOpen({ waitingCount: 1, isNarrow: true }), true);
-assert.equal(resolveLiveZoneDefaultOpen({ waitingCount: 0, isNarrow: true }), false);
+assert.equal(resolveLiveZoneDefaultOpen({ waitingCount: 0, isNarrow: true }), true);
 assert.equal(resolveLiveZoneDefaultOpen({ waitingCount: 0, isNarrow: false }), true);
 
 assert.equal(resolveActiveModuleLoadSpec({ viewMode: 'global-dashboard', activePanel: 'board' }).includeCompletedSlice, false);
@@ -869,7 +869,7 @@ for (const [actionId, rule] of Object.entries(UI_NAV_ACTION_TABLE)) {
 
 // Verify narrow-screen Live Zone opens automatically when an active intake/rerun is present
 {
-  assert.equal(resolveLiveZoneDefaultOpen({ waitingCount: 0, intakeCount: 0, isNarrow: true }), false);
+  assert.equal(resolveLiveZoneDefaultOpen({ waitingCount: 0, intakeCount: 0, isNarrow: true }), true);
   assert.equal(resolveLiveZoneDefaultOpen({ waitingCount: 0, intakeCount: 1, isNarrow: true }), true);
   assert.equal(resolveSseDeltaAction('swarm.board_message'), 'refresh_active_module');
   assert.equal(resolveSseDeltaAction('task.model_switched'), 'patch_task');

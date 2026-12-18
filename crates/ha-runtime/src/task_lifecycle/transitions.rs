@@ -1170,7 +1170,7 @@ impl KernelRuntime {
         Ok(())
     }
 
-    pub(crate) fn cache_task_snapshot(&self, task_id: &str, snapshot: TaskSnapshot) {
+    pub fn cache_task_snapshot(&self, task_id: &str, snapshot: TaskSnapshot) {
         self.state
             .write()
             .unwrap_or_else(|e| e.into_inner())

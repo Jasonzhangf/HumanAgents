@@ -500,7 +500,18 @@ impl KernelRuntime {
                 let mut woken = false;
                 let mut parent_has_delivery = false;
                 if let Some(pid) = parent_id {
-                    let progress = format!("子任务 {} {}", snap.task_id, status_label);
+                    let progress = ha_operators::subjects::s11_session_live_projection::build_parent_child_outcome_progress_note(
+                        &snap.title,
+                        status_label,
+                        detail,
+                        current_receipt
+                            .as_ref()
+                            .map(|_| "独立审查结论已交回")
+                            .or_else(|| {
+                                (bucket == ha_operators::fsm::TaskOutcomeStatusBucket::SucceededOrClosed)
+                                    .then_some("结果已交回验收")
+                            }),
+                    );
                     parent_has_delivery = self
                         .store
                         .replay(&self.store.journal_path(pid))

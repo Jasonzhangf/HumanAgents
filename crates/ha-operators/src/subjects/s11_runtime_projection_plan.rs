@@ -1854,4 +1854,45 @@ mod tests {
         assert_eq!(rewound.len(), 1);
         assert_eq!(rewound[0].kind, "task.created");
     }
+
+    #[test]
+    fn session_live_repro_whitebox_last_step_must_not_lose_intent_or_object() {
+        use crate::subjects::s11_session_live_projection::{
+            advance_task_live_tool_step, s11_live_tool_step_plan, LiveToolStepPlanContext,
+            LiveToolStepPlanRequest,
+        };
+        let mut args = BTreeMap::new();
+        args.insert(
+            "path".to_string(),
+            json!("crates/ha-runtime/src/projection.rs"),
+        );
+        args.insert("purpose".to_string(), json!("核查 liveStats 字段结构"));
+        let call = ha_types::ToolCall {
+            call_id: "repro-1".into(),
+            name: "read_file".into(),
+            arguments: args,
+        };
+        let ctx = LiveToolStepPlanContext {
+            call: &call,
+            parsed_shell: None,
+            semantic: None,
+            output: Some("line1\nline2"),
+            event_ts: "2026-12-18T00:00:00Z",
+        };
+        let out = s11_live_tool_step_plan()
+            .run(
+                &ctx,
+                LiveToolStepPlanRequest {
+                    phase: ha_types::LiveToolPhase::Ok,
+                    duration_ms: Some(12),
+                    step_label_max_chars: 120,
+                },
+            )
+            .expect("live tool step chip");
+        let mut stats = TaskLiveStats::default();
+        advance_task_live_tool_step(&mut stats, out.step, 3, 120, &out.formatted_label);
+        let v = serde_json::to_value(&stats).unwrap();
+        assert_eq!(v["recentTools"][0]["intent"].as_str(), Some("核查 liveStats 字段结构"));
+        assert_eq!(v["recentTools"][0]["target"].as_str(), Some("src/projection.rs"));
+    }
 }

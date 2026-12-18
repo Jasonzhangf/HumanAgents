@@ -78,6 +78,8 @@ pub struct ProjectedTask {
     pub attributed_project_id: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub attributed_agent_key: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub milestone: Option<ha_types::TaskMilestoneProjection>,
 }
 
 #[derive(Debug, Clone, Copy, Default)]
@@ -578,6 +580,21 @@ impl KernelRuntime {
                         &known_project_ids,
                         &known_agent_keys,
                     );
+                let milestone = ha_operators::subjects::s11_session_live_projection::s11_subagent_milestone_plan()
+                    .run(
+                        &ha_operators::subjects::s11_session_live_projection::SubagentMilestonePlanContext {
+                            snap: &effective,
+                            live_stats: &stall_out.live_stats,
+                            stall_diagnosis: stall_out.stall_diagnosis.as_ref(),
+                            semantic_stage: &semantic_stage,
+                        },
+                        ha_operators::subjects::s11_session_live_projection::SubagentMilestonePlanRequest {
+                            has_live_reviewer,
+                            waiting_on_timer: waiting_on_timer || waiting_on_managed_exec,
+                            summary_max_chars: 260,
+                        },
+                    )
+                    .ok();
                 ProjectedTask {
                     snapshot: effective,
                     runtime_status,
@@ -599,9 +616,47 @@ impl KernelRuntime {
                     tree_live_descendant_count,
                     attributed_project_id: Some(attributed_project_id),
                     attributed_agent_key: Some(attributed_agent_key),
+                    milestone,
                 }
             })
             .collect()
+    }
+
+    pub fn record_task_live_tool_step(
+        &self,
+        task_id: &str,
+        event_kind: &str,
+        succeeded: Option<bool>,
+        event_ts: &str,
+        step: ha_types::LiveToolStep,
+        formatted_label: &str,
+    ) -> Option<String> {
+        let is_progress = ha_operators::fsm::is_stall_progress_event(event_kind, succeeded);
+        let is_execution_activity = ha_operators::fsm::is_execution_activity_event(event_kind);
+        let out_ts = {
+            let mut stats_map = self.task_live_stats.write().unwrap_or_else(|e| e.into_inner());
+            let entry = stats_map.entry(task_id.to_string()).or_default();
+            ha_operators::subjects::s11_session_live_projection::advance_task_live_tool_step(
+                entry,
+                step,
+                3,
+                DEFAULT_CALLCHAIN_PROJECTION_POLICY_TABLE.step_label_max_chars,
+                formatted_label,
+            );
+            advance_task_real_progress_stats(
+                entry,
+                is_progress,
+                is_execution_activity,
+                event_ts,
+                None,
+                DEFAULT_CALLCHAIN_PROJECTION_POLICY_TABLE.step_label_max_chars,
+            );
+            entry.last_activity_at.clone()
+        };
+        if is_progress {
+            self.bump_tasks_version();
+        }
+        out_ts
     }
 
     pub(crate) fn record_task_real_progress(

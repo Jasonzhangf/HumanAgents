@@ -6599,6 +6599,37 @@ body.is-col-resizing { cursor: col-resize !important; user-select: none !importa
 .live-delegated-menu-popover{position:absolute;left:0;top:calc(100% + 4px);z-index:35;min-width:136px;display:flex;flex-direction:column;gap:4px;padding:6px;border-radius:8px;background:#181c24;border:1px solid rgba(255,255,255,0.16);box-shadow:0 12px 28px rgba(0,0,0,0.48);}
 .live-delegated-menu-item{width:100%;text-align:left;justify-content:flex-start;font-size:11.5px;padding:4px 8px;white-space:nowrap;}
 .live-delegated-menu-divider{height:1px;background:rgba(255,255,255,0.08);margin:2px 0;}
+.live-subagent-card{gap:6px;padding:8px 10px;border-radius:9px;background:rgba(255,255,255,0.035);border:1px solid rgba(255,255,255,0.08);}
+.live-subagent-card.is-live-running{border-color:rgba(74,222,128,0.3);}
+.live-subagent-card.is-problem{border-color:rgba(248,113,113,0.45);background:rgba(239,68,68,0.06);}
+.live-subagent-card.is-handoff{border-color:rgba(251,191,36,0.35);background:rgba(245,158,11,0.05);}
+.live-subagent-card.is-completed{border-color:rgba(52,211,153,0.22);background:rgba(16,185,129,0.04);}
+.live-tool-trail{display:flex;flex-direction:column;gap:4px;padding:5px 7px;border-radius:6px;background:rgba(15,23,42,0.52);border:1px solid rgba(148,163,184,0.14);}
+.live-tool-step-row{display:flex;align-items:center;gap:6px;min-width:0;flex-wrap:wrap;font-size:11.5px;line-height:1.35;}
+.live-tool-step-row.is-running .live-tool-status-icon{color:#4ade80;}
+.live-tool-step-row.is-ok .live-tool-status-icon{color:#34d399;}
+.live-tool-step-row.is-failed .live-tool-status-icon{color:#f87171;}
+.live-tool-badge{display:inline-flex;align-items:center;padding:1px 6px;border-radius:5px;font-family:ui-monospace,SFMono-Regular,Menlo,monospace;font-size:10.5px;font-weight:600;background:rgba(56,189,248,0.14);color:#7dd3fc;border:1px solid rgba(56,189,248,0.24);flex:0 0 auto;}
+.live-tool-intent{color:#e2e8f0;font-weight:500;max-width:100%;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;}
+.live-tool-target{color:#94a3b8;font-family:ui-monospace,SFMono-Regular,Menlo,monospace;font-size:11px;max-width:100%;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;}
+.live-tool-meta{color:#94a3b8;font-size:10.5px;margin-left:auto;flex:0 0 auto;}
+.live-milestone-problem{font-size:12px;line-height:1.45;color:#fecaca;background:rgba(239,68,68,0.12);border:1px solid rgba(248,113,113,0.32);border-radius:6px;padding:5px 8px;word-break:break-word;}
+.live-milestone-box{display:flex;flex-direction:column;gap:4px;padding:6px 8px;border-radius:6px;background:rgba(255,255,255,0.03);border:1px solid rgba(148,163,184,0.16);}
+.live-milestone-head{display:flex;align-items:center;gap:6px;flex-wrap:wrap;}
+.live-milestone-tag{font-size:10.5px;font-weight:600;color:#cbd5e1;background:rgba(148,163,184,0.16);padding:1px 6px;border-radius:999px;}
+.live-milestone-handoff-pill{font-size:10.5px;color:#fcd34d;background:rgba(245,158,11,0.14);border:1px solid rgba(245,158,11,0.3);padding:1px 7px;border-radius:999px;}
+.live-milestone-expand-btn{margin-left:auto;font-size:11px;padding:1px 7px;}
+.live-milestone-summary{font-size:12px;line-height:1.48;color:#e2e8f0;word-break:break-word;}
+.live-milestone-prose{font-size:11.5px;line-height:1.45;color:#cbd5e1;border-top:1px dashed rgba(148,163,184,0.18);padding-top:4px;word-break:break-word;}
+.live-delegated-completed-more{margin-top:2px;font-size:11.5px;color:#cbd5e1;}
+.live-delegated-completed-more > summary{cursor:pointer;padding:4px 6px;border-radius:6px;background:rgba(255,255,255,0.03);}
+.live-delegated-completed-more-list{display:flex;flex-direction:column;gap:6px;margin-top:6px;}
+.stable-prose-update{border-left:2px solid rgba(56,189,248,0.38);}
+.task-conclusion-milestone-list{display:flex;flex-direction:column;gap:5px;margin:6px 0 8px;padding:7px 9px;border-radius:8px;background:rgba(255,255,255,0.03);border:1px solid rgba(148,163,184,0.16);}
+.task-conclusion-milestone-item{display:flex;flex-direction:column;gap:2px;font-size:12px;line-height:1.45;}
+.task-conclusion-milestone-head{font-weight:600;color:#e2e8f0;}
+.task-conclusion-milestone-item.is-fail .task-conclusion-milestone-head{color:#fca5a5;}
+.task-conclusion-milestone-text{color:#cbd5e1;word-break:break-word;}
 
 /* Option B Composer target reference capsule */
 .composer-target-ref{display:flex;align-items:center;flex-wrap:wrap;gap:6px;}

@@ -45,10 +45,55 @@ const liveWorker = {
   lastActivityAt: nowIso,
   updatedAt: nowIso,
   progressNote: '已完成按钮样式对比，正在运行单测',
+  liveStats: {
+    currentTool: {
+      tool: 'cargo test',
+      rawTool: 'exec_command',
+      phase: 'running',
+      intent: '验证会话样式与卡片投影',
+      target: '-p ha-operators',
+      at: nowIso,
+    },
+    recentTools: [
+      {
+        tool: '编辑',
+        rawTool: 'edit_file',
+        phase: 'ok',
+        intent: '调整子任务独立卡片样式',
+        target: 'ui/styles.css',
+        fileDelta: '+31/-0',
+        durationMs: 42,
+        at: nowIso,
+      },
+    ],
+  },
   availableOperations: [
     { op: 'stop', enabled: true },
     { op: 'remove', enabled: false },
   ],
+};
+const problemChildOfLiveRoot = {
+  taskId: 'worker-problem-1',
+  rootTaskId: 'root-live-1',
+  parentTaskId: 'root-live-1',
+  projectId: 'humanagent',
+  title: 'Failing probe slice',
+  status: 'failed',
+  subagentRole: 'worker',
+  agentKey: 'humanagent:implicit',
+  updatedAt: nowIso,
+  error: { code: 'probe_failed', message: '端口校验失败：缺少目标路由' },
+  milestone: {
+    kind: 'problem',
+    priority: 0,
+    headline: '执行异常失败',
+    summary: '端口校验失败：缺少目标路由',
+    problemReason: '端口校验失败：缺少目标路由',
+    handoffTo: '需要 Lead / 显式确认处理',
+    hasFullResult: false,
+    updatedAt: nowIso,
+  },
+  availableOperations: [],
 };
 const completedRoot = {
   taskId: 'root-done-1',
@@ -60,15 +105,78 @@ const completedRoot = {
   updatedAt: nowIso,
   availableOperations: [{ op: 'reopen', enabled: true }],
 };
+const completedChildOfLiveRoot = {
+  taskId: 'worker-done-1',
+  rootTaskId: 'root-live-1',
+  parentTaskId: 'root-live-1',
+  projectId: 'humanagent',
+  title: 'Finished audit slice',
+  status: 'succeeded',
+  stage: 'closed',
+  subagentRole: 'worker',
+  agentKey: 'humanagent:implicit',
+  updatedAt: nowIso,
+  progressNote: '子任务 worker-done-1 已完成',
+  checkpoint: { summary: '已完成 CSS 与状态投射盘点，发现 2 处遮蔽' },
+  milestone: {
+    kind: 'completed',
+    priority: 3,
+    headline: '已完成',
+    summary: '已完成 CSS 与状态投射盘点，发现 2 处遮蔽',
+    handoffTo: '已交回 Lead 验收',
+    hasFullResult: false,
+    updatedAt: nowIso,
+  },
+  availableOperations: [],
+};
+
+const extraCompleted = [1, 2, 3].map((n) => ({
+  taskId: `worker-done-extra-${n}`,
+  rootTaskId: 'root-live-1',
+  parentTaskId: 'root-live-1',
+  projectId: 'humanagent',
+  title: `Earlier done slice ${n}`,
+  status: 'succeeded',
+  stage: 'closed',
+  subagentRole: 'worker',
+  agentKey: 'humanagent:implicit',
+  updatedAt: `2026-12-17T00:0${n}:00Z`,
+  milestone: {
+    kind: 'completed',
+    priority: 3,
+    headline: '已完成',
+    summary: `第 ${n} 片早期调研已交回`,
+    handoffTo: '结果已交回上级',
+    hasFullResult: false,
+    updatedAt: `2026-12-17T00:0${n}:00Z`,
+  },
+  availableOperations: [],
+}));
 
 const feedHtml = renderLiveDelegatedFeedHtml(
-  [liveRoot, liveWorker, completedRoot],
-  [liveRoot, liveWorker, completedRoot],
+  [liveRoot, liveWorker, problemChildOfLiveRoot, completedChildOfLiveRoot, ...extraCompleted, completedRoot],
+  [liveRoot, liveWorker, problemChildOfLiveRoot, completedChildOfLiveRoot, ...extraCompleted, completedRoot],
   { proj: { id: 'humanagent' } },
 );
 
 assert.match(feedHtml, /data-live-delegated-root="root-live-1"/);
 assert.match(feedHtml, /data-live-delegated-task="worker-live-1"/);
+assert.match(feedHtml, /验证会话样式与卡片投影/, 'structured live currentTool intent must render without expanding');
+assert.match(feedHtml, /-p ha-operators/, 'structured live currentTool target must render');
+assert.match(feedHtml, /调整子任务独立卡片样式/, 'recentTool intent must render');
+assert.match(feedHtml, /data-live-delegated-task="worker-problem-1"/, 'failed child under active root must remain visible');
+assert.match(feedHtml, /端口校验失败：缺少目标路由/);
+assert.match(feedHtml, /data-live-delegated-task="worker-done-1"/, 'completed child under an active root must stay visible as an independent milestone card');
+assert.match(feedHtml, /已完成 CSS 与状态投射盘点，发现 2 处遮蔽/);
+assert.match(feedHtml, /已交回 Lead 验收/);
+assert.match(feedHtml, /其余 1 个已完成里程碑（点击展开）/, 'completed cards beyond 3 must fold cleanly');
+assert.ok(
+  feedHtml.indexOf('data-live-delegated-task="worker-problem-1"')
+    < feedHtml.indexOf('data-live-delegated-task="worker-live-1"')
+    && feedHtml.indexOf('data-live-delegated-task="worker-live-1"')
+    < feedHtml.indexOf('data-live-delegated-task="worker-done-1"'),
+  'problem -> active -> completed ordering must hold',
+);
 assert.doesNotMatch(feedHtml, /root-done-1/, 'finished/closed tasks must be cleared from dynamic zone');
 assert.match(feedHtml, /class="pulse-dot"/, 'busy delegated tasks must show breathing pulse dot');
 assert.match(feedHtml, /live-activity-timer is-compact is-live-green/, 'delegated tasks must show green last activity timer');

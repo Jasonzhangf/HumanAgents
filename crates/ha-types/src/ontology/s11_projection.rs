@@ -527,6 +527,59 @@ pub struct FoldedChatSnapshot {
     pub entries_fingerprint_hash: u64,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum LiveToolPhase {
+    Running,
+    Ok,
+    Failed,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct LiveToolStep {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub call_id: Option<String>,
+    pub tool: String,
+    pub raw_tool: String,
+    pub phase: LiveToolPhase,
+    pub intent: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub target: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub file_delta: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub duration_ms: Option<u64>,
+    pub at: String,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum MilestoneKind {
+    Problem,
+    Active,
+    Handoff,
+    Completed,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct TaskMilestoneProjection {
+    pub kind: MilestoneKind,
+    pub priority: u8,
+    pub headline: String,
+    pub summary: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub handoff_to: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub problem_reason: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub latest_prose: Option<String>,
+    #[serde(default)]
+    pub has_full_result: bool,
+    pub updated_at: String,
+}
+
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct TaskLiveStats {
@@ -552,6 +605,10 @@ pub struct TaskLiveStats {
     pub last_execution_at: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub last_step_label: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub current_tool: Option<LiveToolStep>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub recent_tools: Vec<LiveToolStep>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

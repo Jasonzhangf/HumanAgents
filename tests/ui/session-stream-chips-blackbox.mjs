@@ -412,3 +412,58 @@ test('UiJournalStreamFoldChip: semantic Chinese retry projection & collapsed rec
   assert.ok(errPlan.rowPlans[0].headline.includes('上游服务暂时异常'));
   assert.ok(!errPlan.rowPlans[0].headline.includes('task.error'));
 });
+
+test('UiSessionLiveZoneAndTimelineChip & ConclusionPlan: settled prose updates render in stable zone without conclusion duplication', () => {
+  const impAgent = { key: 'proj-alpha:implicit', name: '隐式编排 Agent', role: 'implicit', live: true };
+  const proj = { id: 'proj-alpha', name: 'Alpha' };
+  const focused = {
+    taskId: 'task-prose-1',
+    title: '排查工具刷新链',
+    projectId: 'proj-alpha',
+    agentKey: 'proj-alpha:implicit',
+    currentOwner: 'proj-alpha:implicit',
+    status: 'succeeded',
+    createdAt: '2026-12-17T09:00:00Z',
+    updatedAt: '2026-12-17T09:02:00Z',
+    checkpoint: {
+      summary: '已完成定位并输出结论',
+      compressed: { result: '最终结论正文：已完成全量修改。' },
+    },
+    proseUpdates: [
+      { seq: 2, ts: '2026-12-17T09:00:20Z', text: '我先核对后端 tool_exec 写入结构。', turnCount: 1 },
+      { seq: 5, ts: '2026-12-17T09:01:10Z', text: '已找到问题点，接下来验证前端卡片排序。', turnCount: 2 },
+      { seq: 8, ts: '2026-12-17T09:02:00Z', text: '最终结论正文：已完成全量修改。', turnCount: 3 },
+    ],
+  };
+  const plan = UiSessionLiveZoneAndTimelineChip.evaluate({
+    agent: impAgent,
+    proj,
+    selectedTaskId: 'task-prose-1',
+    messages: [],
+    tasks: [focused],
+    allTasks: [focused],
+    workspaces: [{ projects: [{ id: 'proj-alpha', agents: [impAgent] }] }],
+  });
+  assert.equal(plan.settledProseUpdates.length, 2);
+  assert.equal(plan.settledProseUpdates[0].text, '我先核对后端 tool_exec 写入结构。');
+  assert.equal(plan.settledProseUpdates[1].text, '已找到问题点，接下来验证前端卡片排序。');
+
+  const concl = UiSessionChannelAndDispatchChip.evaluateConclusion(
+    {
+      data: {
+        role: 'assistant',
+        taskId: 'root-1',
+        taskTitle: '主交付任务',
+        taskOutcome: 'succeeded',
+        content: '总结输出',
+        delegatedSteps: [
+          { role: 'worker', title: '子任务 A', outcome: 'verified_delivered', summary: '已修复工具意图投影' },
+          { role: 'worker', title: '子任务 B', outcome: 'succeeded', summary: '子任务 task-old 已完成' },
+        ],
+      },
+    },
+    null,
+  );
+  assert.equal(concl.steps[0].summary, '已修复工具意图投影');
+  assert.equal(concl.steps[1].summary, '');
+});

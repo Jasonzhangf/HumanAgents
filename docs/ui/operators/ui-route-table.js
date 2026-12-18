@@ -964,7 +964,7 @@ export function canEnterTaskFromSession(task, { selectedTaskId = null, currentAg
 const LIVE_ZONE_FOLD_TABLE = {
   has_waiting_approval: { defaultOpen: true },
   has_active_intake: { defaultOpen: true },
-  narrow_running_only: { defaultOpen: false },
+  narrow_running_only: { defaultOpen: true },
   wide_running_only: { defaultOpen: true },
 };
 

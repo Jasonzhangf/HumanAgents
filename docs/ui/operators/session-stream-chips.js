@@ -569,12 +569,15 @@ function evaluateTaskConclusionPlan(m, linkedTask, tablesOverride = null) {
     const isFail = st === 'failed' || st === 'rejected';
     const icon = isOk ? '✓' : (isFail ? '✕' : (st === 'stopped' ? '■' : '●'));
     const stCls = isOk ? 'is-ok' : (isFail ? 'is-fail' : 'is-other');
+    const summaryText = String(s?.summary || '').trim();
+    const cleanSummary = summaryText && !summaryText.startsWith('子任务 task-') ? summaryText : '';
     return {
       icon,
       stCls,
       role: s?.role ? String(s.role) : '',
       title: s?.title || s?.taskId || '',
-      tooltip: s?.summary || s?.title || s?.taskId || '',
+      summary: cleanSummary,
+      tooltip: cleanSummary || s?.title || s?.taskId || '',
     };
   });
   return {
@@ -1682,6 +1685,39 @@ function evaluateSessionTimelineAndLiveZonePlan(input = {}, tablesOverride = nul
     hasFocusedTask: Boolean(focusedTask),
   });
   const useUnifiedLiveZone = Boolean(isUserFacing && !focusedTask);
+  const settledProseUpdates = [];
+  if (surface.showTaskCardsInTimeline) {
+    const candidateTasks = focusedTask ? [focusedTask] : [...stableTasks, ...liveTasks];
+    const conclusionTexts = new Set(
+      [
+        ...visibleMessages
+          .filter((m) => m.data?.role === 'assistant')
+          .map((m) => stripZeroWidth(m.data?.content || '').trim()),
+        ...candidateTasks.map((t) => stripZeroWidth(t?.checkpoint?.compressed?.result || t?.checkpoint?.summary || '').trim()),
+      ].filter(Boolean),
+    );
+    const seenProseKeys = new Set();
+    for (const tk of candidateTasks) {
+      const updates = Array.isArray(tk?.proseUpdates) ? tk.proseUpdates : [];
+      for (const u of updates) {
+        const text = stripZeroWidth(u?.text || '').trim();
+        if (!text || conclusionTexts.has(text)) continue;
+        const dedupeKey = `${tk.taskId}:${text}`;
+        if (seenProseKeys.has(dedupeKey)) continue;
+        seenProseKeys.add(dedupeKey);
+        const sortMs = Date.parse(u?.ts || tk.updatedAt || tk.createdAt || '') || 0;
+        settledProseUpdates.push({
+          taskId: tk.taskId,
+          seq: Number(u?.seq || 0),
+          turnCount: Number(u?.turnCount || 0),
+          ts: u?.ts || '',
+          formattedTs: formatMonthDayMinute(u?.ts || '', true),
+          sortMs,
+          text,
+        });
+      }
+    }
+  }
   const timelineStableTasks = surface.showTaskCardsInTimeline ? stableTasks : [];
   const timelineLiveTasks = surface.showTaskCardsInTimeline && !useUnifiedLiveZone ? liveTasks : [];
 
@@ -1868,6 +1904,7 @@ function evaluateSessionTimelineAndLiveZonePlan(input = {}, tablesOverride = nul
     stableTasks,
     latestStableTaskId,
     callerBubblePlans,
+    settledProseUpdates,
     latestTimelineMsgMs,
     latestAssistantMsg,
     surface,

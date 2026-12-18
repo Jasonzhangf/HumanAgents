@@ -314,6 +314,16 @@ impl KernelRuntime {
             snap.output = ha_operators::projection_op::truncate_chars(&snap.output, 1_200);
             snap.output.shrink_to_fit();
         }
+        if snap.prose_updates.len() > 8 {
+            let overflow = snap.prose_updates.len() - 8;
+            snap.prose_updates.drain(0..overflow);
+        }
+        for u in &mut snap.prose_updates {
+            if u.text.chars().count() > 1_200 {
+                u.text = ha_operators::projection_op::truncate_chars(&u.text, 1_200);
+            }
+        }
+        snap.prose_updates.shrink_to_fit();
     }
 
     /// Public HTTP bridge for managed execution backends (such as AGY CLI in `"native"` mode)

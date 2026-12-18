@@ -2,6 +2,7 @@ use super::*;
 use ha_operators::context_op::layers::TransientPrompt;
 use ha_operators::fsm::turn_fsm_op::ToolExecution;
 use ha_operators::fsm::turn_tool_policy_op::{tool_turn_still_running, ToolJournalFailure};
+use pipeline_runtime::ontology::CompositeChip;
 
 /// Waits until `abort_rx` observes `true`. If the sender is dropped before signalling `true`,
 /// parks cleanly (`pending()`) instead of busy-spinning or falsely cancelling an active tool.
@@ -280,22 +281,50 @@ impl KernelRuntime {
         task_id: &str,
         call: &ToolCall,
     ) -> Result<(), ha_types::KernelError> {
+        let parsed_shell = parse_shell_tool_call(call);
         let mut data = BTreeMap::from([
             ("callId".into(), json!(call.call_id)),
             ("name".into(), json!(call.name)),
             ("arguments".into(), json!(call.arguments)),
         ]);
-        if let Some(shell) = parse_shell_tool_call(call) {
+        if let Some(ref shell) = parsed_shell {
             data.insert("shellTool".into(), json!(shell));
         }
         let entry = self.store
             .append(&self.store.journal_path(task_id), "tool.call", data)?;
-        self.record_task_execution_activity(
-            task_id,
-            "tool.call",
-            &entry.ts,
-            Some(&format!("执行工具：{}", call.name)),
-        );
+        let step_ctx = ha_operators::subjects::s11_session_live_projection::LiveToolStepPlanContext {
+            call,
+            parsed_shell: parsed_shell.as_ref(),
+            semantic: None,
+            output: None,
+            event_ts: &entry.ts,
+        };
+        if let Ok(step_out) =
+            ha_operators::subjects::s11_session_live_projection::s11_live_tool_step_plan().run(
+                &step_ctx,
+                ha_operators::subjects::s11_session_live_projection::LiveToolStepPlanRequest {
+                    phase: ha_types::LiveToolPhase::Running,
+                    duration_ms: None,
+                    step_label_max_chars: ha_operators::subjects::s11_runtime_projection_plan::DEFAULT_CALLCHAIN_PROJECTION_POLICY_TABLE.step_label_max_chars,
+                },
+            )
+        {
+            self.record_task_live_tool_step(
+                task_id,
+                "tool.call",
+                None,
+                &entry.ts,
+                step_out.step,
+                &step_out.formatted_label,
+            );
+        } else {
+            self.record_task_execution_activity(
+                task_id,
+                "tool.call",
+                &entry.ts,
+                Some(&format!("执行工具：{}", call.name)),
+            );
+        }
         let mut payload = json!({
             "taskId": task_id,
             "callId": call.call_id,
@@ -420,12 +449,33 @@ impl KernelRuntime {
         };
         self.note_task_live_tool_calls(task_id, tool_calls.len() as u64);
         if let Some(first_tool) = tool_calls.first() {
-            let label = if tool_calls.len() > 1 {
-                format!("执行工具：{} 等 {} 项", first_tool.name, tool_calls.len())
-            } else {
-                format!("执行工具：{}", first_tool.name)
+            let parsed_first = parse_shell_tool_call(first_tool);
+            let now_ts = chrono::Utc::now().to_rfc3339();
+            let first_ctx = ha_operators::subjects::s11_session_live_projection::LiveToolStepPlanContext {
+                call: first_tool,
+                parsed_shell: parsed_first.as_ref(),
+                semantic: None,
+                output: None,
+                event_ts: &now_ts,
             };
-            self.note_task_live_step_label(task_id, &label);
+            let res = ha_operators::subjects::s11_session_live_projection::s11_live_tool_step_plan().run(
+                &first_ctx,
+                ha_operators::subjects::s11_session_live_projection::LiveToolStepPlanRequest {
+                    phase: ha_types::LiveToolPhase::Running,
+                    duration_ms: None,
+                    step_label_max_chars: ha_operators::subjects::s11_runtime_projection_plan::DEFAULT_CALLCHAIN_PROJECTION_POLICY_TABLE.step_label_max_chars,
+                },
+            );
+            if let Ok(step_out) = res {
+                self.note_task_live_step_label(task_id, &step_out.formatted_label);
+            } else {
+                let label = if tool_calls.len() > 1 {
+                    format!("执行工具：{} 等 {} 项", first_tool.name, tool_calls.len())
+                } else {
+                    format!("执行工具：{}", first_tool.name)
+                };
+                self.note_task_live_step_label(task_id, &label);
+            }
         }
         let mut turn_ended = false;
 
@@ -762,14 +812,51 @@ impl KernelRuntime {
                     );
                 }
             };
-            let done_label = format!("完成工具：{}", reduced.display_tool_name);
-            self.record_task_real_progress(
-                task_id,
-                "tool.result",
-                Some(tr.ok),
-                &result_entry.ts,
-                Some(&done_label),
-            );
+            let parsed_for_step = tr
+                .semantic
+                .as_ref()
+                .and_then(|s| s.shell_tool.as_ref())
+                .cloned()
+                .or_else(|| parse_shell_tool_call(call));
+            let done_ctx = ha_operators::subjects::s11_session_live_projection::LiveToolStepPlanContext {
+                call,
+                parsed_shell: parsed_for_step.as_ref(),
+                semantic: tr.semantic.as_ref(),
+                output: Some(&tr.output),
+                event_ts: &result_entry.ts,
+            };
+            if let Ok(done_out) =
+                ha_operators::subjects::s11_session_live_projection::s11_live_tool_step_plan().run(
+                    &done_ctx,
+                    ha_operators::subjects::s11_session_live_projection::LiveToolStepPlanRequest {
+                        phase: if tr.ok {
+                            ha_types::LiveToolPhase::Ok
+                        } else {
+                            ha_types::LiveToolPhase::Failed
+                        },
+                        duration_ms: Some(duration_ms as u64),
+                        step_label_max_chars: ha_operators::subjects::s11_runtime_projection_plan::DEFAULT_CALLCHAIN_PROJECTION_POLICY_TABLE.step_label_max_chars,
+                    },
+                )
+            {
+                self.record_task_live_tool_step(
+                    task_id,
+                    "tool.result",
+                    Some(tr.ok),
+                    &result_entry.ts,
+                    done_out.step,
+                    &done_out.formatted_label,
+                );
+            } else {
+                let done_label = format!("完成工具：{}", reduced.display_tool_name);
+                self.record_task_real_progress(
+                    task_id,
+                    "tool.result",
+                    Some(tr.ok),
+                    &result_entry.ts,
+                    Some(&done_label),
+                );
+            }
             if let Some(semantic) = tr.semantic.as_ref() {
                 merge_bounded_turn_file_changes(&mut state.turn_file_changes, &semantic.file_changes);
             }
