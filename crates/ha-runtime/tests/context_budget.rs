@@ -252,11 +252,17 @@ async fn turn_retry_shared_backup() {
     exhausted(true).await;
 }
 
+/// A rotation summary request is identified by the compaction instruction it carries.
+///
+/// `aaa6dceb4` (2026-12-16) deliberately keeps `request.tools` on compaction requests so the KV
+/// prefix cache stays reusable, and forbids tool use inside the prompt instead of stripping the
+/// schema; `s5_turn_context_plan` pins that with the whitebox test asserting `!clear_tools`.
 fn is_summary_rotation(request: &Value) -> bool {
+    const COMPACTION_MARKER: &str = "正在执行轮内压缩（Live-Turn Compaction）";
     request
-        .get("tools")
-        .and_then(Value::as_array)
-        .is_none_or(Vec::is_empty)
+        .get("input")
+        .map(|input| input.to_string().contains(COMPACTION_MARKER))
+        .unwrap_or(false)
 }
 
 #[tokio::test(start_paused = true)]
