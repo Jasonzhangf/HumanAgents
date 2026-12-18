@@ -13,7 +13,7 @@ impl Drop for Root {
 }
 
 #[tokio::test]
-async fn agy_budget_precedes_cli_and_folds_at_pressure() {
+async fn agy_budget_precedes_cli_and_bounds_history_window() {
     let root = Root(std::env::temp_dir().join(format!("ha-agy-budget-{}", uuid::Uuid::new_v4())));
     fs::create_dir(&root.0).unwrap();
     let bin = root.0.join("agy");
@@ -177,10 +177,15 @@ echo '{"event":"result","conversation_id":"fixture","result":{"status":"SUCCESS"
         } else {
             let sent = fs::read_to_string(&input).unwrap();
             assert!(sent.contains("KEEP_GOAL") && sent.contains("summary-250"));
-            assert!(!sent.contains("proof-250!") && sent.contains("proof-251!"));
+            // `aaa6dceb4` (2026-12-16) set the default expanded window to `HISTORY.recent` rows, so
+            // the prompt keeps only the newest ten checkpoint details and indexes the rest.
+            assert!(!sent.contains("proof-340!") && sent.contains("proof-341!"));
+            assert_eq!(sent.matches("proof-").count(), 10);
+            // Detail is already bounded by the default window, so this prompt needs no fold receipt;
+            // the pressure-fold receipt itself is covered by `context_budget` / `context_fold`.
             assert_eq!(
                 events.iter().filter(|e| e.kind == "turn.compacted").count(),
-                1
+                0
             );
         }
     }

@@ -1554,10 +1554,13 @@ pub fn adjudicate_engineering_delivery_acceptance(
             | AcceptanceConsumer::TicketResolve
             | AcceptanceConsumer::AvailableOperations
     );
+    // Only a verified review receipt (or an all-passed delegated engineering subtree) may promote a
+    // settlement to `VerifiedDelivered`. A missing `deliveryOutcome` is NEVER promoted: the caller must
+    // declare the structured result, so table row 3 (`has_delivery_outcome=false`) stays reachable.
     let effective_delivery_outcome = if is_interactive_settlement
         && facts.delivery_outcome != Some(DeliveryOutcome::Rejected)
-        && ((requires_review_now && (receipt_proves_verified || delegated_proves_verified))
-            || (!requires_review_now && facts.delivery_outcome.is_none()))
+        && requires_review_now
+        && (receipt_proves_verified || delegated_proves_verified)
     {
         Some(DeliveryOutcome::VerifiedDelivered)
     } else {
@@ -1567,10 +1570,13 @@ pub fn adjudicate_engineering_delivery_acceptance(
     let has_delivery_outcome = effective_delivery_outcome.is_some();
     let outcome_resolves_delivery =
         effective_delivery_outcome.is_some_and(DeliveryOutcome::resolves_business_archive);
+    // "Exempt" must be the declared dispatch review policy, not merely "no review needed right now":
+    // a `RequiredOnEngineeringDelivery` task that happens to carry zero file changes still owes an
+    // explicit `deliveryOutcome`.
     let allow_exempt_task_close = matches!(
         facts.consumer,
         AcceptanceConsumer::TaskCloseSucceeded | AcceptanceConsumer::AvailableOperations
-    );
+    ) && facts.dispatch_review_policy == DispatchReviewPolicy::Exempt;
     // Only `TaskCloseSucceeded` / `AvailableOperations` on a pure read-only investigation/plan task
     // (`RequiredOnEngineeringDelivery` or `Exempt`, with ZERO file changes and no delegated
     // engineering children) may close a process Task with `InvestigatedOnly` / `PlanProposed` / `HandedOff`
