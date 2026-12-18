@@ -148,7 +148,11 @@ const APPROVAL_ITEM_META = {
 
 export function classifyApprovalItemKind(item) {
   const key = String(item?.kind || '').trim().toLowerCase();
-  return APPROVAL_ITEM_META[key]?.category || APPROVAL_ITEM_META.task.category;
+  const row = APPROVAL_ITEM_META[key];
+  // No fallback: an unknown approval kind is a contract violation, not a "task confirmation".
+  // Silently re-labelling it would show the user the wrong authorisation target (audit R4).
+  if (!row) throw new Error(`unknown approval item kind: ${key || '<empty>'}`);
+  return row.category;
 }
 
 // @table:ui object=AgentRole kind=agent_role_meta module=ui
@@ -170,7 +174,11 @@ function roleKeyOf(agentOrRole) {
 
 function resolveAgentRoleMeta(agentOrRole) {
   const key = roleKeyOf(agentOrRole);
-  return AGENT_ROLE_META[key] || AGENT_ROLE_META.memory;
+  const row = AGENT_ROLE_META[key];
+  // No fallback to `memory`: an unknown role must surface as an error instead of inheriting a
+  // plausible-looking label that hides a missing role declaration (audit R4).
+  if (!row) throw new Error(`unknown agent role: ${key || '<empty>'}`);
+  return row;
 }
 
 export function isUserFacingAgent(agentOrRole) {

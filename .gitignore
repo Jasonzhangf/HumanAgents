@@ -30,3 +30,10 @@ clients/android/local.properties
 
 # Git worktree container (per-task parallel worktrees; never committed)
 .worktrees/
+
+# Python tooling byproducts (scripts/ helpers)
+__pycache__/
+*.pyc
+
+# Local scratch space for agent runs (never committed)
+.ha-scratch/

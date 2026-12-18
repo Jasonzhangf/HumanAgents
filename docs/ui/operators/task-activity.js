@@ -65,7 +65,9 @@ export function resolveActivityTimerMode(task, { milestoneKind = '', forceBusy =
   }
   const kind = String(milestoneKind || '').trim().toLowerCase();
   const status = String(task?.status || '').trim().toLowerCase();
-  if (kind === 'problem' || ['failed', 'stopped', 'cancelled'].includes(status)) {
+  // Terminal-but-not-successful states are read from the projection's terminal predicate instead
+  // of an inline status list, so the UI cannot drift from the backend state machine (audit R4).
+  if (kind === 'problem' || (isTaskTerminal(task) && status !== 'succeeded')) {
     return 'problem';
   }
   if (kind === 'completed' || isTaskTerminal(task) || task?.stage === 'closed' || status === 'succeeded') {
