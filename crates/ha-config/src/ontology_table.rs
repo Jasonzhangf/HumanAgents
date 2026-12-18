@@ -199,7 +199,7 @@ pub static ONTOLOGY_OBJECTS_TABLE: &[OntologyObjectRow] = &[
     obj("Approval", S6, "approvalId", "task journal pendingApproval", "/api/approvals/inbox, TaskSnapshot.pending_approval", "crates/ha-runtime/src/escalation", true),
     obj("InboxItem", S6, "itemId", "~/.humanagent/agent-inbox.json", "RuntimeState.agent_inbox (invalidate on inbox.*)", "crates/ha-runtime/src/inbox.rs", true),
     obj("DesignSession", S8, "designId", "~/.humanagent/designs/<id>.json & <id>/design.md", "GET /api/query/design/list, DesignRound view & revisions/v*.diff", "crates/ha-runtime/src/design.rs", true),
-    obj("MemoryEntry", S8, "id", "~/.humanagent/memory/pending.jsonl, memory-approvals.jsonl & MEMORY.md", "/api/memory/pending, GET /api/query/memory/reconcile & search-routes.json", "crates/ha-runtime/src/memory", true),
+    obj("MemoryEntry", S8, "id", "~/.humanagent/memory/pending.jsonl, memory-approvals.jsonl & MEMORY.md", "/api/memory/pending & GET /api/query/memory/reconcile", "crates/ha-runtime/src/memory", true),
     obj("PatrolEvent", S7, "key", "~/.humanagent/patrol-event-pool.json & patrol-silence.json", "PatrolComparator diff gate, Priority Inbox", "crates/ha-runtime/src/patrol_pool.rs", true),
     obj("PatrolJob", S7, "jobId", "~/.humanagent/patrol-jobs.json & patrol-subscriptions.json", "RuntimeState.patrol_jobs, GET /api/query/patrol/jobs", "crates/ha-runtime/src/patrol_jobs.rs", true),
     obj("PendingTimer", S7, "timerId", "~/.humanagent/pending-timers.json", "RuntimeState.pending_timers (fires timer.fired)", "crates/ha-runtime/src/patrol_timer_runtime/timers.rs", true),

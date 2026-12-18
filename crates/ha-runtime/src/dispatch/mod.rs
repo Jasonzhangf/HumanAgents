@@ -200,9 +200,7 @@ pub const KERNEL_TOOL_DISPATCH_TABLE: &[Operation<KernelToolCall, KernelToolOutc
     kt_op("workspace.create", "Workspace", None, "explicit_project_registration", async_tool!(context_memory::op_workspace_create)),
     kt_op("memory.commit_default", "MemoryEntry", None, "memory_root_only", sync_tool!(context_memory::op_memory_commit_default)),
     kt_op("memory.propose_approval", "MemoryEntry", None, "human_approve_required", sync_tool!(context_memory::op_memory_propose_approval)),
-    // Edge capabilities (9)
-    kt_op("web.search", "Workspace", None, "non_blocking_side_branch", async_tool!(edge_tools::op_web_search)),
-    kt_op("web.fetch", "Workspace", None, "non_blocking_side_branch", async_tool!(edge_tools::op_web_fetch)),
+    // Edge capabilities (7)
     kt_op("remote.machines", "ClusterNodeState", None, "readonly_cluster_query", async_tool!(edge_tools::op_remote_machines)),
     kt_op("remote.exec", "ClusterNodeState", None, "zterm_credential_and_safety", async_tool!(edge_tools::op_remote_exec)),
     kt_op("node.upgrade", "DaemonReleaseManifest", None, "cluster_ota_only", async_tool!(edge_tools::op_node_upgrade)),
@@ -212,7 +210,7 @@ pub const KERNEL_TOOL_DISPATCH_TABLE: &[Operation<KernelToolCall, KernelToolOutc
     kt_op("vault.request_credential", "MachineVault", None, "explicit_only", sync_tool!(edge_tools::op_vault_request_credential)),
 ]);
 
-/// Returns the single ontology-bound `Catalog` for all 68 kernel runtime tools.
+/// Returns the single ontology-bound `Catalog` for all 66 kernel runtime tools.
 pub fn kernel_tool_catalog() -> &'static Catalog<'static, KernelToolCall, KernelToolOutcome> {
     static CATALOG: OnceLock<Catalog<'static, KernelToolCall, KernelToolOutcome>> = OnceLock::new();
     CATALOG.get_or_init(|| {

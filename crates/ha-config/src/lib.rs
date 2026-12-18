@@ -555,7 +555,7 @@ model = "claude-sonnet-4-6"
         assert!(!worker_tools.contains(&"bug.create") && !worker_tools.contains(&"bug.update"));
         assert_eq!(
             routed_skills_for_agent(ha_types::ConsoleAgentRole::Implicit, Some(SubagentRole::Worker)),
-            Some(&["internal-tools"][..])
+            Some(&["internal-tools", "web-search", "nn-browser", "ego-browser"][..])
         );
         let _ = fs::remove_dir_all(&dir);
     }

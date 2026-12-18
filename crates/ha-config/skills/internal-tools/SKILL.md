@@ -12,7 +12,7 @@ description: HumanAgent 全量内置内核工具速查与零探路规范（覆�
 - `exec_command({ command, managed?, timeoutSecs?, wakePolicy? })`（别名 `shell`）：在当前工作区执行命令（仅用于构建、测试、git 或无专用内置工具的动作）。默认同步（`managed: false`）；长耗时命令可显式传 `managed: true` 异步托管。
 - `exec.status({ jobId?, tailLines? })` / `exec.cancel({ jobId, reason? })`：只读查询或主动取消当前任务的后台托管命令。
 - `code.search` / `code.symbols` / `code.calls` / `code.value_flow` / `code.query`：代码结构与调用链检索。
-- `web.search({ query, intent? })` / `web.fetch({ url, useBrowser? })`：多引擎搜索与网页正文提取。
+- 联网搜索与网页正文提取：不再使用单独内核工具壳，读取上下文 `## Local Browser & Web Search Environment` 探测结果后，按 `web-search` / `nn-browser` / `ego-browser` Skill 通过 `exec_command` 调用本机浏览器执行。
 
 ## 2. 多机运维、远端项目、巡检与浏览器工具
 - `remote.machines()`：1 次枚举全部 ZTerm 在线设备、集群 Peer 与本地密码保险箱脱敏状态。

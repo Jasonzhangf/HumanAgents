@@ -129,16 +129,6 @@ pub const TOOL_OUTPUT_INLINE_LIMIT_TABLE: &[ToolOutputInlineLimitRule] = &[
     },
     ToolOutputInlineLimitRule {
         match_kind: ToolOutputLimitMatch::Exact,
-        pattern: "web.search",
-        max_inline_chars: HIGH_NOISE_TOOL_OUTPUT_INLINE_CHAR_LIMIT,
-    },
-    ToolOutputInlineLimitRule {
-        match_kind: ToolOutputLimitMatch::Exact,
-        pattern: "web.fetch",
-        max_inline_chars: HIGH_NOISE_TOOL_OUTPUT_INLINE_CHAR_LIMIT,
-    },
-    ToolOutputInlineLimitRule {
-        match_kind: ToolOutputLimitMatch::Exact,
         pattern: "shell.exec",
         max_inline_chars: HIGH_NOISE_TOOL_OUTPUT_INLINE_CHAR_LIMIT,
     },
@@ -1073,8 +1063,6 @@ mod tests {
             "code.symbols",
             "code.calls",
             "code.value_flow",
-            "web.search",
-            "web.fetch",
             "shell.exec",
             "shell.run",
             "exec_command",

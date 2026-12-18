@@ -806,13 +806,7 @@ pub const OPERATION_CONTRACT_TABLE: &[OpContractRow] = &[
         "Remove checkpoints by checkpointIds, keyword, or date (before/onDate). Pass dryRun=true first to preview and confirm with the user before deleting.",
         &[opt("checkpointIds", StrArray, ""), opt("keyword", Str, ""), opt("before", Str, ""), opt("onDate", Str, ""), opt("dryRun", Bool, "")]),
 
-    // 9. Edge Capabilities: Web, Remote Cluster, Vault & Browser Bridge (9)
-    kr_ro("web.search", R::EXEC_WRITERS, perm("all_agents", "non_blocking_side_branch", SRC),
-        "Multi-engine web search with OpenMinis intent-based fallback chains, local ego-browser semantic extraction, automatic remote VPS failover, and persistent route memory.",
-        &[opt("query", Str, "Search query text (required unless inspectRoutes=true)"), opt("intent", StrEnum(&["deep", "zh_deep", "web", "privacy", "general"]), "Optional search intent; auto-inferred from query if omitted"), opt("engines", StrArray, "Optional explicit engine priority override"), opt("device", Str, "Optional explicit remote ZTerm VPS deviceId"), opt("timeoutMs", Int, "Per-attempt timeout in ms (default 20000, range 5000..60000)"), opt("maxEngines", Int, "Max fallback engines to try (default 3, range 1..5)"), opt("inspectRoutes", Bool, "If true, return persisted site/VPS route memory and online remote nodes"), opt("cleanup", Bool, "If true, reclaim tracked ego-browser search TaskSpaces"), opt("noBrowser", Bool, "If true, skip browser tiers and use HTTP/HTML fallback directly")]),
-    kr_ro("web.fetch", R::EXEC_WRITERS, perm("all_agents", "non_blocking_side_branch", SRC),
-        "Fetch clean readable Markdown/text from a URL using tiered routing: fast headless readers -> local ego-browser -> remote overseas VPS failover via ZTerm.",
-        &[req("url", Str, "Target webpage URL to fetch"), opt("useBrowser", Bool, "If true, skip HTTP readers and render directly with browser"), opt("device", Str, "Optional explicit remote ZTerm VPS deviceId"), opt("timeoutMs", Int, "Per-attempt timeout in ms (default 20000, range 5000..60000)")]),
+    // 9. Edge Capabilities: Remote Cluster, Vault & Browser Bridge (7)
     kr_ro("remote.machines", R::EXEC_WRITERS, perm("explicit", "readonly_cluster_query", SRC),
         "Enumerate all connected ZTerm daemon machines and cluster peers with OS/arch, online state, silent-update capability, and whether local vault sudo credentials exist (passwords are never returned).",
         &[opt("purpose", Str, "")]),

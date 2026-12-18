@@ -47,7 +47,6 @@ pub mod task_ops;
 pub mod tool_ops;
 pub mod vault_op;
 pub mod wasm_chips;
-pub mod web_search_op;
 pub mod zterm_bridge_op;
 
 /// Pure deterministic operators with zero filesystem or network side effects.

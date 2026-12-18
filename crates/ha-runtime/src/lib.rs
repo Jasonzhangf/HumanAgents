@@ -34,7 +34,6 @@ pub mod task_archive;
 mod browser_bridge;
 mod tickets;
 mod turn_loop;
-mod web_search;
 mod workspace;
 mod zterm_bridge;
 mod review_gate;

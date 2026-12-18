@@ -251,7 +251,7 @@ pub const PROMPT_ROLE_COMPOSITION_TABLE: &[PromptRoleSpec] = &[
             "problem_explicit_ceo",
             "role_ceo",
         ],
-        routed_skills: &["ceo-explicit-routing", "internal-collaboration-ticket", "patrol-sentinel-scripts", "internal-tools", "qqbot-channel"],
+        routed_skills: &["ceo-explicit-routing", "internal-collaboration-ticket", "patrol-sentinel-scripts", "internal-tools", "qqbot-channel", "web-search", "nn-browser", "ego-browser"],
     },
     PromptRoleSpec {
         role_id: "explicit",
@@ -275,7 +275,7 @@ pub const PROMPT_ROLE_COMPOSITION_TABLE: &[PromptRoleSpec] = &[
             "problem_explicit_ceo",
             "role_explicit",
         ],
-        routed_skills: &["ceo-explicit-routing", "internal-collaboration-ticket", "patrol-sentinel-scripts", "internal-tools", "qqbot-channel"],
+        routed_skills: &["ceo-explicit-routing", "internal-collaboration-ticket", "patrol-sentinel-scripts", "internal-tools", "qqbot-channel", "web-search", "nn-browser", "ego-browser"],
     },
     PromptRoleSpec {
         role_id: "implicit",
@@ -297,7 +297,7 @@ pub const PROMPT_ROLE_COMPOSITION_TABLE: &[PromptRoleSpec] = &[
             "problem_implicit",
             "role_implicit",
         ],
-        routed_skills: &["concurrent-dag-scheduling", "internal-collaboration-ticket", "internal-tools"],
+        routed_skills: &["concurrent-dag-scheduling", "internal-collaboration-ticket", "internal-tools", "web-search", "nn-browser", "ego-browser"],
     },
     PromptRoleSpec {
         role_id: "memory",
@@ -335,7 +335,7 @@ pub const PROMPT_ROLE_COMPOSITION_TABLE: &[PromptRoleSpec] = &[
             "problem_leaf",
             "role_patrol",
         ],
-        routed_skills: &["patrol-sentinel-scripts", "internal-tools", "qqbot-channel"],
+        routed_skills: &["patrol-sentinel-scripts", "internal-tools", "qqbot-channel", "web-search", "nn-browser", "ego-browser"],
     },
     PromptRoleSpec {
         role_id: "auditor",
@@ -371,7 +371,7 @@ pub const PROMPT_ROLE_COMPOSITION_TABLE: &[PromptRoleSpec] = &[
             "problem_leaf",
             "role_worker",
         ],
-        routed_skills: &["internal-tools"],
+        routed_skills: &["internal-tools", "web-search", "nn-browser", "ego-browser"],
     },
     PromptRoleSpec {
         role_id: "reviewer",

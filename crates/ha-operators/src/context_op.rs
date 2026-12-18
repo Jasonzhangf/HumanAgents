@@ -274,6 +274,363 @@ pub struct WorkspaceInstructionsBreakdown {
     pub skills: Vec<SkillSummaryItem>,
     pub agents_md_tokens: usize,
     pub skills_tokens: usize,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub local_browser_env: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Default, serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct LocalBrowserCapabilities {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub nn_browser_bin: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub ego_browser_bin: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub system_chrome_bin: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub nn_browser_ego_profile_alias: Option<String>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum LocalBrowserProbeKind {
+    NnBrowser,
+    EgoBrowser,
+    SystemChrome,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum LocalBrowserProbeLocation {
+    HomeRelative(&'static str),
+    Absolute(&'static str),
+    PathBinary(&'static str),
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct LocalBrowserProbeCandidate {
+    pub kind: LocalBrowserProbeKind,
+    pub location: LocalBrowserProbeLocation,
+}
+
+// @table:config object=LocalBrowserProbeCandidate module=context_op
+pub const LOCAL_BROWSER_PROBE_CANDIDATE_TABLE: &[LocalBrowserProbeCandidate] = &[
+    LocalBrowserProbeCandidate {
+        kind: LocalBrowserProbeKind::NnBrowser,
+        location: LocalBrowserProbeLocation::HomeRelative(".local/bin/nn-browser"),
+    },
+    LocalBrowserProbeCandidate {
+        kind: LocalBrowserProbeKind::NnBrowser,
+        location: LocalBrowserProbeLocation::HomeRelative(".nn-node/bin/nn-browser"),
+    },
+    LocalBrowserProbeCandidate {
+        kind: LocalBrowserProbeKind::NnBrowser,
+        location: LocalBrowserProbeLocation::Absolute("/opt/homebrew/bin/nn-browser"),
+    },
+    LocalBrowserProbeCandidate {
+        kind: LocalBrowserProbeKind::NnBrowser,
+        location: LocalBrowserProbeLocation::Absolute("/usr/local/bin/nn-browser"),
+    },
+    LocalBrowserProbeCandidate {
+        kind: LocalBrowserProbeKind::NnBrowser,
+        location: LocalBrowserProbeLocation::PathBinary("nn-browser"),
+    },
+    LocalBrowserProbeCandidate {
+        kind: LocalBrowserProbeKind::EgoBrowser,
+        location: LocalBrowserProbeLocation::HomeRelative(".local/bin/ego-browser"),
+    },
+    LocalBrowserProbeCandidate {
+        kind: LocalBrowserProbeKind::EgoBrowser,
+        location: LocalBrowserProbeLocation::HomeRelative(
+            ".local/share/ego/active_version_dir/Helpers/ego-browser",
+        ),
+    },
+    LocalBrowserProbeCandidate {
+        kind: LocalBrowserProbeKind::EgoBrowser,
+        location: LocalBrowserProbeLocation::Absolute("/opt/homebrew/bin/ego-browser"),
+    },
+    LocalBrowserProbeCandidate {
+        kind: LocalBrowserProbeKind::EgoBrowser,
+        location: LocalBrowserProbeLocation::Absolute("/usr/local/bin/ego-browser"),
+    },
+    LocalBrowserProbeCandidate {
+        kind: LocalBrowserProbeKind::EgoBrowser,
+        location: LocalBrowserProbeLocation::PathBinary("ego-browser"),
+    },
+    LocalBrowserProbeCandidate {
+        kind: LocalBrowserProbeKind::SystemChrome,
+        location: LocalBrowserProbeLocation::Absolute(
+            "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome",
+        ),
+    },
+    LocalBrowserProbeCandidate {
+        kind: LocalBrowserProbeKind::SystemChrome,
+        location: LocalBrowserProbeLocation::Absolute(
+            "/Applications/Chromium.app/Contents/MacOS/Chromium",
+        ),
+    },
+    LocalBrowserProbeCandidate {
+        kind: LocalBrowserProbeKind::SystemChrome,
+        location: LocalBrowserProbeLocation::Absolute(
+            "/Applications/Microsoft Edge.app/Contents/MacOS/Microsoft Edge",
+        ),
+    },
+    LocalBrowserProbeCandidate {
+        kind: LocalBrowserProbeKind::SystemChrome,
+        location: LocalBrowserProbeLocation::Absolute(
+            "/Applications/Brave Browser.app/Contents/MacOS/Brave Browser",
+        ),
+    },
+    LocalBrowserProbeCandidate {
+        kind: LocalBrowserProbeKind::SystemChrome,
+        location: LocalBrowserProbeLocation::Absolute("/usr/bin/google-chrome"),
+    },
+    LocalBrowserProbeCandidate {
+        kind: LocalBrowserProbeKind::SystemChrome,
+        location: LocalBrowserProbeLocation::Absolute("/usr/bin/chromium"),
+    },
+    LocalBrowserProbeCandidate {
+        kind: LocalBrowserProbeKind::SystemChrome,
+        location: LocalBrowserProbeLocation::Absolute("/usr/bin/chromium-browser"),
+    },
+    LocalBrowserProbeCandidate {
+        kind: LocalBrowserProbeKind::SystemChrome,
+        location: LocalBrowserProbeLocation::Absolute("/usr/bin/microsoft-edge"),
+    },
+    LocalBrowserProbeCandidate {
+        kind: LocalBrowserProbeKind::SystemChrome,
+        location: LocalBrowserProbeLocation::Absolute("/usr/bin/brave-browser"),
+    },
+    LocalBrowserProbeCandidate {
+        kind: LocalBrowserProbeKind::SystemChrome,
+        location: LocalBrowserProbeLocation::PathBinary("google-chrome"),
+    },
+    LocalBrowserProbeCandidate {
+        kind: LocalBrowserProbeKind::SystemChrome,
+        location: LocalBrowserProbeLocation::PathBinary("chromium"),
+    },
+    LocalBrowserProbeCandidate {
+        kind: LocalBrowserProbeKind::SystemChrome,
+        location: LocalBrowserProbeLocation::PathBinary("chromium-browser"),
+    },
+    LocalBrowserProbeCandidate {
+        kind: LocalBrowserProbeKind::SystemChrome,
+        location: LocalBrowserProbeLocation::PathBinary("microsoft-edge"),
+    },
+    LocalBrowserProbeCandidate {
+        kind: LocalBrowserProbeKind::SystemChrome,
+        location: LocalBrowserProbeLocation::PathBinary("brave-browser"),
+    },
+];
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum LocalWebSearchStrategy {
+    NnBrowserOverEgo,
+    NnBrowserOverSystemChrome,
+    NnBrowserMissingBackend,
+    EgoBrowserDirect,
+    SystemChromeOrBrowserBridge,
+    NoLocalBrowserFallback,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct LocalWebSearchStrategyFacts {
+    pub has_nn_browser: bool,
+    pub has_ego_browser: bool,
+    pub has_system_chrome: bool,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct LocalWebSearchStrategyRule {
+    pub has_nn_browser: Option<bool>,
+    pub has_ego_browser: Option<bool>,
+    pub has_system_chrome: Option<bool>,
+    pub strategy: LocalWebSearchStrategy,
+    pub strategy_id: &'static str,
+    pub guidance: &'static str,
+}
+
+// @table:decisions object=LocalWebSearchStrategy module=context_op
+pub const LOCAL_WEB_SEARCH_STRATEGY_TABLE: &[LocalWebSearchStrategyRule] = &[
+    LocalWebSearchStrategyRule {
+        has_nn_browser: Some(true),
+        has_ego_browser: Some(true),
+        has_system_chrome: None,
+        strategy: LocalWebSearchStrategy::NnBrowserOverEgo,
+        strategy_id: "nn_browser_over_ego",
+        guidance: "优先通过 exec_command 运行 nn-browser 并配合本机 ego-browser 隔离档案执行搜索与页面提取；遇交互登录或人工接管可使用 ego-browser。",
+    },
+    LocalWebSearchStrategyRule {
+        has_nn_browser: Some(true),
+        has_ego_browser: Some(false),
+        has_system_chrome: Some(true),
+        strategy: LocalWebSearchStrategy::NnBrowserOverSystemChrome,
+        strategy_id: "nn_browser_over_system_chrome",
+        guidance: "本机未检测到 ego-browser，检测到 nn-browser 与系统 Chrome/Chromium；搜索优先走 nn-browser，必要时降级系统 Chrome。",
+    },
+    LocalWebSearchStrategyRule {
+        has_nn_browser: Some(true),
+        has_ego_browser: Some(false),
+        has_system_chrome: Some(false),
+        strategy: LocalWebSearchStrategy::NnBrowserMissingBackend,
+        strategy_id: "nn_browser_missing_backend",
+        guidance: "仅检测到 nn-browser 但缺少可用 ego-browser/Chrome 后端；若本机无法启动浏览器，请通过 remote.exec 路由至远端有浏览器节点。",
+    },
+    LocalWebSearchStrategyRule {
+        has_nn_browser: Some(false),
+        has_ego_browser: Some(true),
+        has_system_chrome: None,
+        strategy: LocalWebSearchStrategy::EgoBrowserDirect,
+        strategy_id: "ego_browser_direct",
+        guidance: "未检测到 nn-browser，检测到本机 ego-browser；按 ego-browser Skill 通过 exec_command 使用 createTaskSpace/goto/snapshot/evaluate 完成搜索。",
+    },
+    LocalWebSearchStrategyRule {
+        has_nn_browser: Some(false),
+        has_ego_browser: Some(false),
+        has_system_chrome: Some(true),
+        strategy: LocalWebSearchStrategy::SystemChromeOrBrowserBridge,
+        strategy_id: "system_chrome_or_bridge",
+        guidance: "未检测到 nn-browser 与 ego-browser，检测到系统 Chrome/Chromium；可使用系统 Chrome 或 browser.op 执行网页检索。",
+    },
+    LocalWebSearchStrategyRule {
+        has_nn_browser: Some(false),
+        has_ego_browser: Some(false),
+        has_system_chrome: Some(false),
+        strategy: LocalWebSearchStrategy::NoLocalBrowserFallback,
+        strategy_id: "no_local_browser_fallback",
+        guidance: "本机未检测到可用浏览器；请优先通过 remote.exec 调度具备浏览器的远端节点执行搜索，或仅读取公开静态页面。",
+    },
+];
+
+pub fn lookup_local_web_search_strategy_rule(
+    facts: LocalWebSearchStrategyFacts,
+) -> Result<&'static LocalWebSearchStrategyRule, String> {
+    let m = |opt: Option<bool>, actual: bool| opt.is_none_or(|v| v == actual);
+    appsdk_table_engine::find_rule(LOCAL_WEB_SEARCH_STRATEGY_TABLE, |r| {
+        m(r.has_nn_browser, facts.has_nn_browser)
+            && m(r.has_ego_browser, facts.has_ego_browser)
+            && m(r.has_system_chrome, facts.has_system_chrome)
+    })
+    .map_err(|code| format!("LOCAL_WEB_SEARCH_STRATEGY_TABLE conflict: {code}"))?
+    .ok_or_else(|| format!("LOCAL_WEB_SEARCH_STRATEGY_TABLE matched no rule for {facts:?}"))
+}
+
+pub fn evaluate_local_web_search_strategy(
+    facts: LocalWebSearchStrategyFacts,
+) -> Result<LocalWebSearchStrategy, String> {
+    Ok(lookup_local_web_search_strategy_rule(facts)?.strategy)
+}
+
+fn is_executable_browser_file(path: &std::path::Path) -> bool {
+    if !path.is_file() {
+        return false;
+    }
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::metadata(path)
+            .map(|m| m.permissions().mode() & 0o111 != 0)
+            .unwrap_or(false)
+    }
+    #[cfg(not(unix))]
+    {
+        true
+    }
+}
+
+pub fn probe_local_browser_capabilities_with_env(
+    home: Option<&std::path::Path>,
+    path_env: Option<&std::ffi::OsStr>,
+) -> LocalBrowserCapabilities {
+    let mut caps = LocalBrowserCapabilities::default();
+    let resolve_candidate = |loc: LocalBrowserProbeLocation| -> Option<String> {
+        match loc {
+            LocalBrowserProbeLocation::HomeRelative(rel) => {
+                let candidate = home?.join(rel);
+                is_executable_browser_file(&candidate).then(|| candidate.display().to_string())
+            }
+            LocalBrowserProbeLocation::Absolute(abs) => {
+                let candidate = std::path::Path::new(abs);
+                is_executable_browser_file(candidate).then(|| candidate.display().to_string())
+            }
+            LocalBrowserProbeLocation::PathBinary(bin) => {
+                let raw = path_env?;
+                for dir in std::env::split_paths(raw) {
+                    let candidate = dir.join(bin);
+                    if is_executable_browser_file(&candidate) {
+                        return Some(candidate.display().to_string());
+                    }
+                }
+                None
+            }
+        }
+    };
+
+    for row in LOCAL_BROWSER_PROBE_CANDIDATE_TABLE {
+        let slot = match row.kind {
+            LocalBrowserProbeKind::NnBrowser => &mut caps.nn_browser_bin,
+            LocalBrowserProbeKind::EgoBrowser => &mut caps.ego_browser_bin,
+            LocalBrowserProbeKind::SystemChrome => &mut caps.system_chrome_bin,
+        };
+        if slot.is_some() {
+            continue;
+        }
+        if let Some(found) = resolve_candidate(row.location) {
+            *slot = Some(found);
+        }
+    }
+
+    if let Some(h) = home {
+        let ego_cfg = h.join(".nn-node").join("nn-browser-ego.json");
+        if let Ok(raw) = std::fs::read_to_string(&ego_cfg) {
+            if let Ok(val) = serde_json::from_str::<serde_json::Value>(&raw) {
+                caps.nn_browser_ego_profile_alias = val
+                    .get("alias")
+                    .and_then(|v| v.as_str())
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                    .map(str::to_string);
+            }
+        }
+    }
+
+    caps
+}
+
+pub fn probe_local_browser_capabilities() -> LocalBrowserCapabilities {
+    let home = std::env::var_os("HOME")
+        .filter(|h| !h.is_empty())
+        .map(std::path::PathBuf::from);
+    let path_env = std::env::var_os("PATH");
+    probe_local_browser_capabilities_with_env(home.as_deref(), path_env.as_deref())
+}
+
+pub fn render_local_browser_env_section(caps: &LocalBrowserCapabilities) -> Result<String, String> {
+    let rule = lookup_local_web_search_strategy_rule(LocalWebSearchStrategyFacts {
+        has_nn_browser: caps.nn_browser_bin.is_some(),
+        has_ego_browser: caps.ego_browser_bin.is_some(),
+        has_system_chrome: caps.system_chrome_bin.is_some(),
+    })?;
+    let mut lines = vec![
+        "## Local Browser & Web Search Environment".to_string(),
+        format!(
+            "- nn-browser: {}",
+            caps.nn_browser_bin.as_deref().unwrap_or("not found")
+        ),
+        format!(
+            "- ego-browser: {}",
+            caps.ego_browser_bin.as_deref().unwrap_or("not found")
+        ),
+        format!(
+            "- system-chrome: {}",
+            caps.system_chrome_bin.as_deref().unwrap_or("not found")
+        ),
+    ];
+    if let Some(alias) = caps.nn_browser_ego_profile_alias.as_deref() {
+        lines.push(format!(
+            "- nn-browser isolated profile: `{alias}` (`NN_BROWSER_BACKEND=ego-browser NN_BROWSER_EGO_PROFILES='{{\"iso-search\":\"nn-browser\"}}'` when alias is `iso-search`)"
+        ));
+    }
+    lines.push(format!("- strategy: `{}` — {}", rule.strategy_id, rule.guidance));
+    Ok(lines.join("\n"))
 }
 
 /// External host orchestration skills (Codex/DSH/Collab/AGY/Swarm) that are ignored when
@@ -300,6 +657,7 @@ pub struct RoleWorkspaceInstructionPolicyRow {
     pub role_id: &'static str,
     pub inject_global_agents_md: bool,
     pub inject_project_agents_md: bool,
+    pub inject_local_browser_env: bool,
     pub agents_md_max_chars: usize,
     pub filter_global_skills_by_routed: bool,
     pub max_skills: usize,
@@ -311,6 +669,7 @@ pub const ROLE_WORKSPACE_INSTRUCTION_POLICY_TABLE: &[RoleWorkspaceInstructionPol
         role_id: "ceo",
         inject_global_agents_md: false,
         inject_project_agents_md: false,
+        inject_local_browser_env: true,
         agents_md_max_chars: 0,
         filter_global_skills_by_routed: true,
         max_skills: 12,
@@ -319,6 +678,7 @@ pub const ROLE_WORKSPACE_INSTRUCTION_POLICY_TABLE: &[RoleWorkspaceInstructionPol
         role_id: "explicit",
         inject_global_agents_md: false,
         inject_project_agents_md: false,
+        inject_local_browser_env: true,
         agents_md_max_chars: 0,
         filter_global_skills_by_routed: true,
         max_skills: 12,
@@ -327,6 +687,7 @@ pub const ROLE_WORKSPACE_INSTRUCTION_POLICY_TABLE: &[RoleWorkspaceInstructionPol
         role_id: "implicit",
         inject_global_agents_md: false,
         inject_project_agents_md: false,
+        inject_local_browser_env: true,
         agents_md_max_chars: 0,
         filter_global_skills_by_routed: true,
         max_skills: 12,
@@ -335,6 +696,7 @@ pub const ROLE_WORKSPACE_INSTRUCTION_POLICY_TABLE: &[RoleWorkspaceInstructionPol
         role_id: "memory",
         inject_global_agents_md: false,
         inject_project_agents_md: false,
+        inject_local_browser_env: false,
         agents_md_max_chars: 0,
         filter_global_skills_by_routed: true,
         max_skills: 8,
@@ -343,6 +705,7 @@ pub const ROLE_WORKSPACE_INSTRUCTION_POLICY_TABLE: &[RoleWorkspaceInstructionPol
         role_id: "patrol",
         inject_global_agents_md: true,
         inject_project_agents_md: true,
+        inject_local_browser_env: true,
         agents_md_max_chars: 6_000,
         filter_global_skills_by_routed: true,
         max_skills: 16,
@@ -351,6 +714,7 @@ pub const ROLE_WORKSPACE_INSTRUCTION_POLICY_TABLE: &[RoleWorkspaceInstructionPol
         role_id: "auditor",
         inject_global_agents_md: true,
         inject_project_agents_md: true,
+        inject_local_browser_env: false,
         agents_md_max_chars: 16_000,
         filter_global_skills_by_routed: true,
         max_skills: 16,
@@ -359,6 +723,7 @@ pub const ROLE_WORKSPACE_INSTRUCTION_POLICY_TABLE: &[RoleWorkspaceInstructionPol
         role_id: "reviewer",
         inject_global_agents_md: true,
         inject_project_agents_md: true,
+        inject_local_browser_env: false,
         agents_md_max_chars: 16_000,
         filter_global_skills_by_routed: true,
         max_skills: 16,
@@ -367,6 +732,7 @@ pub const ROLE_WORKSPACE_INSTRUCTION_POLICY_TABLE: &[RoleWorkspaceInstructionPol
         role_id: "worker",
         inject_global_agents_md: true,
         inject_project_agents_md: true,
+        inject_local_browser_env: true,
         agents_md_max_chars: 16_000,
         filter_global_skills_by_routed: false,
         max_skills: 24,
@@ -375,6 +741,7 @@ pub const ROLE_WORKSPACE_INSTRUCTION_POLICY_TABLE: &[RoleWorkspaceInstructionPol
         role_id: "",
         inject_global_agents_md: true,
         inject_project_agents_md: true,
+        inject_local_browser_env: true,
         agents_md_max_chars: 16_000,
         filter_global_skills_by_routed: false,
         max_skills: 24,
@@ -417,6 +784,7 @@ pub struct RawWorkspaceInstructionsScan {
     pub global_agents: Option<(String, String)>,
     pub project_agents: Option<(String, String)>,
     pub all_skills: Vec<SkillSummaryItem>,
+    pub local_browser_caps: LocalBrowserCapabilities,
 }
 
 /// Pure freshness predicate verifying every stamped file and directory (including individual
@@ -453,6 +821,22 @@ pub fn scan_workspace_instructions_from_disk(
         record_stamp(p.join("AGENTS.md"));
         record_stamp(p.join(".agents").join("skills"));
         record_stamp(p.join("skills"));
+    }
+    if let Some(ref h) = home {
+        record_stamp(h.join(".nn-node").join("nn-browser-ego.json"));
+    }
+    for row in LOCAL_BROWSER_PROBE_CANDIDATE_TABLE {
+        match row.location {
+            LocalBrowserProbeLocation::HomeRelative(rel) => {
+                if let Some(ref h) = home {
+                    record_stamp(h.join(rel));
+                }
+            }
+            LocalBrowserProbeLocation::Absolute(abs) => {
+                record_stamp(std::path::PathBuf::from(abs));
+            }
+            LocalBrowserProbeLocation::PathBinary(_) => {}
+        }
     }
 
     let read_trimmed = |p: &std::path::Path| -> Option<(String, String)> {
@@ -518,12 +902,14 @@ pub fn scan_workspace_instructions_from_disk(
         scan_skills(h.join(".humanagent").join("skills"), "humanagent");
         scan_skills(h.join(".agents").join("skills"), "global");
     }
+    let local_browser_caps = probe_local_browser_capabilities();
 
     RawWorkspaceInstructionsScan {
         tracked_stamps,
         global_agents,
         project_agents,
         all_skills,
+        local_browser_caps,
     }
 }
 
@@ -580,6 +966,12 @@ pub fn inspect_workspace_instructions_from_scan(
         }
     }
 
+    let is_routed = |name: &str| {
+        routed_skills
+            .map(|allowed| allowed.iter().any(|n| *n == name))
+            .unwrap_or(false)
+    };
+    let mut eligible: Vec<&SkillSummaryItem> = Vec::new();
     for skill in &raw.all_skills {
         let keep = match (skill.scope.as_str(), routed_skills) {
             ("workspace", _) => true,
@@ -590,12 +982,23 @@ pub fn inspect_workspace_instructions_from_scan(
             _ => true,
         };
         if keep {
-            out.skills_tokens += skill.tokens;
-            out.skills.push(skill.clone());
-            if out.skills.len() >= policy.max_skills {
-                break;
-            }
+            eligible.push(skill);
         }
+    }
+    for skill in eligible
+        .iter()
+        .copied()
+        .filter(|s| is_routed(s.name.as_str()))
+        .chain(eligible.iter().copied().filter(|s| !is_routed(s.name.as_str())))
+    {
+        if out.skills.len() >= policy.max_skills {
+            break;
+        }
+        out.skills_tokens += skill.tokens;
+        out.skills.push(skill.clone());
+    }
+    if policy.inject_local_browser_env {
+        out.local_browser_env = Some(render_local_browser_env_section(&raw.local_browser_caps)?);
     }
     Ok(out)
 }
@@ -722,6 +1125,9 @@ fn render_static_system_prompt_blocks<'a>(
         .collect();
     if !global_skills.is_empty() {
         global_parts.push(format!("## Available Skills\n{}", global_skills.join("\n")));
+    }
+    if let Some(browser_env) = bd.local_browser_env.filter(|s| !s.trim().is_empty()) {
+        global_parts.push(browser_env);
     }
 
     let workspace_skills: Vec<String> = bd
@@ -1498,6 +1904,7 @@ mod tests {
                 role_id: "worker",
                 inject_global_agents_md: false,
                 inject_project_agents_md: true,
+                inject_local_browser_env: true,
                 agents_md_max_chars: 16_000,
                 filter_global_skills_by_routed: true,
                 max_skills: 12,
@@ -1506,6 +1913,7 @@ mod tests {
                 role_id: "worker",
                 inject_global_agents_md: true,
                 inject_project_agents_md: true,
+                inject_local_browser_env: true,
                 agents_md_max_chars: 8_000,
                 filter_global_skills_by_routed: true,
                 max_skills: 12,
@@ -1514,5 +1922,116 @@ mod tests {
         let err = lookup_role_workspace_instruction_policy(conflict_table, "worker")
             .expect_err("duplicate role_id rows must fail closed");
         assert!(err.contains("conflict"), "unexpected error: {err}");
+    }
+
+    #[test]
+    fn local_web_search_strategy_table_covers_all_8_combinations_uniquely() {
+        for nn in [false, true] {
+            for ego in [false, true] {
+                for chrome in [false, true] {
+                    let strat = evaluate_local_web_search_strategy(LocalWebSearchStrategyFacts {
+                        has_nn_browser: nn,
+                        has_ego_browser: ego,
+                        has_system_chrome: chrome,
+                    })
+                    .expect("unique match required for every boolean combination");
+                    let expected = match (nn, ego, chrome) {
+                        (true, true, _) => LocalWebSearchStrategy::NnBrowserOverEgo,
+                        (true, false, true) => LocalWebSearchStrategy::NnBrowserOverSystemChrome,
+                        (true, false, false) => LocalWebSearchStrategy::NnBrowserMissingBackend,
+                        (false, true, _) => LocalWebSearchStrategy::EgoBrowserDirect,
+                        (false, false, true) => LocalWebSearchStrategy::SystemChromeOrBrowserBridge,
+                        (false, false, false) => LocalWebSearchStrategy::NoLocalBrowserFallback,
+                    };
+                    assert_eq!(strat, expected);
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn probe_local_browser_capabilities_and_routed_skill_priority_work_together() {
+        use std::os::unix::fs::PermissionsExt;
+
+        let base = std::path::PathBuf::from("/Volumes/extension/tmp/humanagent")
+            .join(format!("ha-probe-unit-{}", uuid::Uuid::new_v4().simple()));
+        let home = base.join("home");
+        let path_dir = base.join("bin");
+        std::fs::create_dir_all(home.join(".local/bin")).unwrap();
+        std::fs::create_dir_all(home.join(".nn-node")).unwrap();
+        std::fs::create_dir_all(&path_dir).unwrap();
+
+        let mk_exec = |p: &std::path::Path| {
+            std::fs::write(p, "#!/bin/sh\nexit 0\n").unwrap();
+            let mut perms = std::fs::metadata(p).unwrap().permissions();
+            perms.set_mode(0o755);
+            std::fs::set_permissions(p, perms).unwrap();
+        };
+
+        let nn_bin = home.join(".local/bin/nn-browser");
+        let ego_bin = home.join(".local/bin/ego-browser");
+        mk_exec(&nn_bin);
+        mk_exec(&ego_bin);
+        std::fs::write(
+            home.join(".nn-node/nn-browser-ego.json"),
+            r#"{"name":"nn-browser-isolated","id":"Profile 3","alias":"iso-search"}"#,
+        )
+        .unwrap();
+
+        let caps = probe_local_browser_capabilities_with_env(
+            Some(&home),
+            Some(path_dir.as_os_str()),
+        );
+        assert_eq!(caps.nn_browser_bin.as_deref(), Some(nn_bin.to_str().unwrap()));
+        assert_eq!(caps.ego_browser_bin.as_deref(), Some(ego_bin.to_str().unwrap()));
+        assert_eq!(caps.nn_browser_ego_profile_alias.as_deref(), Some("iso-search"));
+
+        let env_block = render_local_browser_env_section(&caps).unwrap();
+        assert!(env_block.contains("nn_browser_over_ego"));
+        assert!(env_block.contains("iso-search"));
+        assert!(env_block.contains(nn_bin.to_str().unwrap()));
+
+        // Verify routed skills are prioritized ahead of alphabetical filler global skills when max_skills=24
+        let mut all_skills = Vec::new();
+        for i in 0..40 {
+            all_skills.push(SkillSummaryItem {
+                name: format!("aa-filler-{i:02}"),
+                scope: "global".into(),
+                description: "filler".into(),
+                path: format!("/tmp/filler-{i:02}/SKILL.md"),
+                tokens: 5,
+            });
+        }
+        for name in ["web-search", "nn-browser", "ego-browser"] {
+            all_skills.push(SkillSummaryItem {
+                name: name.into(),
+                scope: "global".into(),
+                description: format!("{name} skill"),
+                path: format!("/tmp/{name}/SKILL.md"),
+                tokens: 5,
+            });
+        }
+        let scan = RawWorkspaceInstructionsScan {
+            tracked_stamps: vec![],
+            global_agents: None,
+            project_agents: None,
+            all_skills,
+            local_browser_caps: caps,
+        };
+        let bd = inspect_workspace_instructions_from_scan(
+            ROLE_WORKSPACE_INSTRUCTION_POLICY_TABLE,
+            "worker",
+            &scan,
+            Some(&["internal-tools", "web-search", "nn-browser", "ego-browser"]),
+        )
+        .unwrap();
+        let names: Vec<&str> = bd.skills.iter().map(|s| s.name.as_str()).collect();
+        assert_eq!(names.len(), 24);
+        assert!(names.contains(&"web-search"));
+        assert!(names.contains(&"nn-browser"));
+        assert!(names.contains(&"ego-browser"));
+        assert!(bd.local_browser_env.as_deref().unwrap().contains("nn_browser_over_ego"));
+
+        let _ = std::fs::remove_dir_all(&base);
     }
 }

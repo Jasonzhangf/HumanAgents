@@ -58,27 +58,7 @@ pub struct BrowserBridgeState {
 }
 
 fn resolve_ego_browser_bin() -> Option<String> {
-    let mut candidates = vec!["ego-browser".to_string()];
-    if let Ok(home) = std::env::var("HOME") {
-        if !home.trim().is_empty() {
-            candidates.push(format!("{}/.local/bin/ego-browser", home.trim_end_matches('/')));
-        }
-    }
-    candidates.push("/opt/homebrew/bin/ego-browser".to_string());
-    candidates.push("/usr/local/bin/ego-browser".to_string());
-    for bin in candidates {
-        if std::process::Command::new(&bin)
-            .arg("--version")
-            .stdout(Stdio::null())
-            .stderr(Stdio::null())
-            .status()
-            .map(|s| s.success())
-            .unwrap_or(false)
-        {
-            return Some(bin);
-        }
-    }
-    None
+    ha_operators::context_op::probe_local_browser_capabilities().ego_browser_bin
 }
 
 fn ego_browser_available() -> bool {

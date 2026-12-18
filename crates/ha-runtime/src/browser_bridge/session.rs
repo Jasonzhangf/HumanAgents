@@ -1,7 +1,17 @@
 use super::*;
 impl KernelRuntime {
     pub async fn browser_list_nodes(&self) -> Value {
-        let local_ego = ego_browser_available();
+        let local_caps = ha_operators::context_op::probe_local_browser_capabilities();
+        let local_ego = local_caps.ego_browser_bin.is_some();
+        let local_strategy = ha_operators::context_op::lookup_local_web_search_strategy_rule(
+            ha_operators::context_op::LocalWebSearchStrategyFacts {
+                has_nn_browser: local_caps.nn_browser_bin.is_some(),
+                has_ego_browser: local_caps.ego_browser_bin.is_some(),
+                has_system_chrome: local_caps.system_chrome_bin.is_some(),
+            },
+        )
+        .ok()
+        .map(|r| r.strategy_id);
         let local_sessions = self.browser_list_local_sessions();
         let Some(rt) = load_zterm_daemon_runtime() else {
             return json!({
@@ -9,6 +19,8 @@ impl KernelRuntime {
                 "ztermAvailable": false,
                 "localDeviceId": "local",
                 "egoBrowserAvailable": local_ego,
+                "localBrowserCapabilities": local_caps,
+                "localWebSearchStrategy": local_strategy,
                 "localSessions": local_sessions["sessions"],
                 "nodes": [{
                     "deviceId": "local",
@@ -136,6 +148,8 @@ impl KernelRuntime {
             "ztermAvailable": true,
             "localDeviceId": rt.device_id,
             "egoBrowserAvailable": local_ego,
+            "localBrowserCapabilities": local_caps,
+            "localWebSearchStrategy": local_strategy,
             "localSessions": local_sessions["sessions"],
             "localRemoteWindowTargets": local_targets,
             "nodes": nodes,

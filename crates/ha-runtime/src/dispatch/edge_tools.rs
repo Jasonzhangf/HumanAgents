@@ -1,44 +1,5 @@
 use super::{ok_json, BoxToolFuture, KernelToolCtx};
-use ha_types::DEFAULT_GLOBAL_PROJECT_ID;
 use serde_json::{json, Value};
-
-pub(super) fn op_web_search(ctx: KernelToolCtx<'_>) -> BoxToolFuture<'_> {
-    Box::pin(async move {
-        let pid = ctx
-            .snap
-            .project_id
-            .as_deref()
-            .unwrap_or(DEFAULT_GLOBAL_PROJECT_ID);
-        let res = ctx
-            .rt
-            .execute_web_search(ctx.task_id, pid, &ctx.args.to_value())
-            .await;
-        if res.get("ok").and_then(Value::as_bool).unwrap_or(false) {
-            Ok(res.to_string())
-        } else {
-            Err(res.to_string())
-        }
-    })
-}
-
-pub(super) fn op_web_fetch(ctx: KernelToolCtx<'_>) -> BoxToolFuture<'_> {
-    Box::pin(async move {
-        let pid = ctx
-            .snap
-            .project_id
-            .as_deref()
-            .unwrap_or(DEFAULT_GLOBAL_PROJECT_ID);
-        let res = ctx
-            .rt
-            .execute_web_fetch(ctx.task_id, pid, &ctx.args.to_value())
-            .await;
-        if res.get("ok").and_then(Value::as_bool).unwrap_or(false) {
-            Ok(res.to_string())
-        } else {
-            Err(res.to_string())
-        }
-    })
-}
 
 pub(super) fn op_remote_machines(ctx: KernelToolCtx<'_>) -> BoxToolFuture<'_> {
     Box::pin(async move {
