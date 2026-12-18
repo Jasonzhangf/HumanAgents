@@ -2004,3 +2004,224 @@ async fn blackbox_project_audit_dead_upstream_dispatches_explicit_and_dedupes() 
     drop(rt);
     fs::remove_dir_all(dir).unwrap();
 }
+
+#[tokio::test]
+async fn blackbox_daily_memory_audit_queues_serially_on_global_memory_agent() {
+    let (base, rt, dir, handle) = spawn_test_server().await;
+    let p1 = rt.create_workspace_with_machine("MemProjOne", &dir.join("p1").display().to_string(), None, None).projects[0].id.clone();
+    let p2 = rt.create_workspace_with_machine("MemProjTwo", &dir.join("p2").display().to_string(), None, None).projects[0].id.clone();
+    let p3 = rt.create_workspace_with_machine("MemProjThree", &dir.join("p3").display().to_string(), None, None).projects[0].id.clone();
+    rt.pause_agent("global:memory").await;
+    rt.pause_project(&p1).await;
+    rt.pause_project(&p2).await;
+    rt.pause_project(&p3).await;
+    rt.set_memory_audit_trigger_mode(ha_types::MemoryAuditTriggerMode::Daily);
+
+    let created_ids = rt.run_daily_memory_audit();
+    assert!(
+        created_ids.len() >= 3,
+        "daily audit should enqueue all projects onto global:memory, got: {created_ids:?}"
+    );
+
+    let all_mem_tasks: Vec<_> = rt
+        .list_tasks(None)
+        .into_iter()
+        .filter(|t| t.snapshot.task_category == ha_types::TaskCategory::MemoryAudit)
+        .collect();
+    for t in &all_mem_tasks {
+        assert_eq!(
+            t.snapshot.agent_key.as_deref(),
+            Some("global:memory"),
+            "all projects daily memory audits must target global:memory, got {:?}",
+            t.snapshot.agent_key
+        );
+    }
+    let audited_projects: std::collections::HashSet<String> = all_mem_tasks
+        .iter()
+        .filter_map(|t| t.snapshot.project_id.clone())
+        .collect();
+    assert!(audited_projects.contains(&p1));
+    assert!(audited_projects.contains(&p2));
+    assert!(audited_projects.contains(&p3));
+
+    let client = reqwest::Client::new();
+    let global_mem_state: Value = client
+        .get(format!("{base}/api/agents/global:memory/state"))
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    let queued_on_global: Vec<&str> = global_mem_state["tasks"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter_map(|t| t["taskId"].as_str())
+        .collect();
+    for tid in &created_ids {
+        assert!(
+            queued_on_global.contains(&tid.as_str()),
+            "global:memory state must expose cross-project audit task {tid}"
+        );
+    }
+
+    handle.abort();
+    let _ = handle.await;
+    drop(rt);
+    fs::remove_dir_all(dir).unwrap();
+}
+
+#[tokio::test]
+async fn blackbox_rerun_session_stops_active_task_and_rewinds_from_seq() {
+    let (base, rt, dir, handle) = spawn_test_server().await;
+    let proj_dir = dir.join("rerun-ws");
+    fs::create_dir_all(&proj_dir).unwrap();
+    let ws = rt.create_workspace_with_machine("RerunProj", &proj_dir.display().to_string(), None, None);
+    let proj_id = ws.projects[0].id.clone();
+    let explicit_key = ha_types::default_explicit_agent_for_project(&proj_id);
+
+    let implicit_key = ha_types::agent_key_for_project(&proj_id, ha_types::ConsoleAgentRole::Implicit);
+
+    let client = reqwest::Client::new();
+    let first: Value = client
+        .post(format!("{base}/api/chat"))
+        .json(&json!({
+            "agentKey": explicit_key,
+            "input": "第一版需求",
+        }))
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    let first_tid = first["task"]["taskId"]
+        .as_str()
+        .unwrap_or_else(|| panic!("missing taskId in first chat response: {first}"))
+        .to_string();
+    let _ = await_terminal_task(&client, &base, &first_tid).await;
+
+    let second: Value = client
+        .post(format!("{base}/api/chat"))
+        .json(&json!({
+            "agentKey": explicit_key,
+            "input": "第二版追加消息",
+        }))
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    let second_tid = second["task"]["taskId"]
+        .as_str()
+        .unwrap_or_else(|| panic!("missing taskId in second chat response: {second}"))
+        .to_string();
+    let _ = await_terminal_task(&client, &base, &second_tid).await;
+
+    // Create a non-terminal child task after the first turn so rollback must stop & archive it before rerun.
+    let child_snap = rt
+        .create_task(
+            ha_operators::task_ops::TaskCreateInput {
+                title: "post-cutoff child".into(),
+                directive: "child work".into(),
+                project_id: Some(proj_id.clone()),
+                parent_task_id: None,
+                creator_id: Some(explicit_key.clone()),
+                agent_key: Some(implicit_key.clone()),
+                initial_owner: Some(implicit_key.clone()),
+                subagent_role: Some(ha_types::SubagentRole::Worker),
+                task_kind: Some(ha_types::TaskKind::Search),
+                ..Default::default()
+            },
+            false,
+            CreateTrustLevel::Internal,
+        )
+        .unwrap()
+        .snapshot;
+
+    let history_before: Value = client
+        .get(format!("{base}/api/chat/history"))
+        .query(&[("agentKey", explicit_key.as_str()), ("limit", "50")])
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    let second_seq = history_before["messages"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|m| m["data"]["content"].as_str() == Some("第二版追加消息"))
+        .and_then(|m| m["seq"].as_u64())
+        .unwrap_or_else(|| panic!("missing seq in chat history: {history_before}"));
+
+    let rerun_res: Value = client
+        .post(format!("{base}/api/op/agent/{explicit_key}"))
+        .json(&json!({
+            "op": "session_rerun",
+            "seq": second_seq,
+            "input": "重跑修正版需求",
+        }))
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert_eq!(rerun_res["rolledBackBeforeSeq"], json!(second_seq), "{rerun_res}");
+
+    let child_after = rt.get_task(&child_snap.task_id).unwrap().snapshot;
+    assert!(
+        child_after.archived && child_after.stage == Some(ha_types::TaskStage::Closed),
+        "post-cutoff child {} must be stopped and archived during rerun rollback: {child_after:?}",
+        child_snap.task_id
+    );
+
+    let rerun_tid = rerun_res["task"]["taskId"]
+        .as_str()
+        .unwrap_or_else(|| panic!("missing rerun taskId: {rerun_res}"));
+    let done_task = await_terminal_task(&client, &base, rerun_tid).await;
+    assert_eq!(done_task["status"].as_str(), Some("succeeded"), "{done_task}");
+    assert!(
+        done_task["output"].as_str().is_some_and(|s| s.contains("重跑修正版需求")),
+        "rerun output should reflect new prompt: {done_task}"
+    );
+
+    let history_after: Value = client
+        .get(format!("{base}/api/chat/history"))
+        .query(&[("agentKey", explicit_key.as_str()), ("limit", "50")])
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    let contents: Vec<&str> = history_after["messages"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter_map(|m| m["data"]["content"].as_str())
+        .collect();
+    assert!(contents.contains(&"第一版需求"), "history must keep pre-cutoff prompt: {contents:?}");
+    assert!(contents.contains(&"重跑修正版需求"), "history must include new rerun prompt: {contents:?}");
+    assert!(!contents.contains(&"第二版追加消息"), "history must exclude rolled-back prompt: {contents:?}");
+
+    let non_archived_main: Vec<_> = rt
+        .list_tasks(Some(&proj_id))
+        .into_iter()
+        .filter(|t| !t.snapshot.archived && t.snapshot.parent_task_id.is_none() && !t.snapshot.is_memory_background())
+        .collect();
+    assert_eq!(
+        non_archived_main.len(),
+        1,
+        "rerun must leave only 1 non-archived main task on project: {non_archived_main:?}"
+    );
+
+    handle.abort();
+    let _ = handle.await;
+    drop(rt);
+    fs::remove_dir_all(dir).unwrap();
+}

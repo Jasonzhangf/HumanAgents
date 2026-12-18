@@ -2041,7 +2041,7 @@ async fn gate_memory_agent_activates_on_task_close_and_self_closes_without_recur
     let ws = rt.create_workspace_with_machine("DemoProj", ws_dir.to_str().unwrap(), None, None);
     let proj_id = ws.projects[0].id.clone();
     let explicit_key = ha_types::agent_key_for_project(&proj_id, ha_types::ConsoleAgentRole::Explicit);
-    let memory_key = ha_types::agent_key_for_project(&proj_id, ha_types::ConsoleAgentRole::Memory);
+    let memory_key = ha_types::agent_key_for_project(ha_types::DEFAULT_GLOBAL_PROJECT_ID, ha_types::ConsoleAgentRole::Memory);
 
     let top = rt
         .create_task(
@@ -2098,6 +2098,7 @@ async fn gate_memory_agent_activates_on_task_close_and_self_closes_without_recur
     assert_eq!(mem_tasks.len(), 1, "closing top-level task must activate exactly 1 Memory Agent audit task");
     let mem_task = &mem_tasks[0].snapshot;
     assert_eq!(mem_task.agent_key.as_deref(), Some(memory_key.as_str()));
+    assert_eq!(mem_task.project_id.as_deref(), Some(proj_id.as_str()));
     assert!(mem_task.parent_task_id.is_none(), "Memory Agent audit must stay independent of closed parent");
     assert!(mem_task.directive.contains("记忆") && mem_task.directive.contains("审计"));
 

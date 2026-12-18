@@ -384,11 +384,15 @@ impl KernelRuntime {
                 // reservation set, so claimed tasks count before their async runtime persists
                 // `task.started`; waiting/blocked tasks are not active reservations.
                 let mut worker_active_count = 0usize;
+                let mut active_memory_audit_count = 0usize;
                 let mut active_workers_by_proj: HashMap<String, usize> = HashMap::new();
                 let mut active_top_implicit_by_proj: HashMap<String, usize> = HashMap::new();
                 for aid in &st.active {
                     if let Some(t) = st.tasks.get(aid) {
                         if ha_operators::task_ops::is_task_active_or_scheduled(t) {
+                            if t.is_memory_background() {
+                                active_memory_audit_count += 1;
+                            }
                             let slot = ha_operators::fsm::effective_runtime_slot(t);
                             let pol = ha_operators::fsm::lookup_role_policy_for_key(
                                 slot,
@@ -397,15 +401,17 @@ impl KernelRuntime {
                             );
                             if !pol.is_control_plane_slot && !is_control_plane_role(slot) {
                                 worker_active_count += 1;
-                                let pkey = ha_types::canonical_project_id(
-                                    t.project_id
-                                        .as_deref()
-                                        .unwrap_or(ha_types::DEFAULT_GLOBAL_PROJECT_ID),
-                                )
-                                .to_string();
-                                *active_workers_by_proj.entry(pkey.clone()).or_insert(0) += 1;
-                                if pol.profile == ha_operators::fsm::RoleProfileId::Implicit {
-                                    *active_top_implicit_by_proj.entry(pkey).or_insert(0) += 1;
+                                if !t.is_memory_background() {
+                                    let pkey = ha_types::canonical_project_id(
+                                        t.project_id
+                                            .as_deref()
+                                            .unwrap_or(ha_types::DEFAULT_GLOBAL_PROJECT_ID),
+                                    )
+                                    .to_string();
+                                    *active_workers_by_proj.entry(pkey.clone()).or_insert(0) += 1;
+                                    if pol.profile == ha_operators::fsm::RoleProfileId::Implicit {
+                                        *active_top_implicit_by_proj.entry(pkey).or_insert(0) += 1;
+                                    }
                                 }
                             }
                         }
@@ -548,11 +554,12 @@ impl KernelRuntime {
                                 dependency_waiting,
                                 worker_cap_reached: !is_control_plane && at_worker_cap,
                                 project_cap_reached: !is_control_plane
+                                    && !snap.is_memory_background()
                                     && active_workers_by_proj
-                                    .get(cand_proj)
-                                    .copied()
-                                    .unwrap_or(0)
-                                    >= proj_cap,
+                                        .get(cand_proj)
+                                        .copied()
+                                        .unwrap_or(0)
+                                        >= proj_cap,
                                 implicit_session_cap_reached: !is_control_plane
                                     && eff_policy.profile == ha_operators::fsm::RoleProfileId::Implicit
                                     && active_top_implicit_by_proj
@@ -560,6 +567,12 @@ impl KernelRuntime {
                                         .copied()
                                         .unwrap_or(0)
                                         >= Self::MAX_LIVE_IMPLICIT_SESSIONS_PER_PROJECT,
+                                memory_audit_cap_reached:
+                                    ha_operators::fsm::evaluate_memory_audit_cap(
+                                        snap.is_memory_background(),
+                                        active_memory_audit_count,
+                                        ha_operators::fsm::DEFAULT_MEMORY_AUDIT_MAX_CONCURRENCY,
+                                    ),
                                 serialized_slot_wait: matches!(
                                     control_plane_action,
                                     ha_operators::fsm::ControlPlanePreemptionAction::SerializeWait

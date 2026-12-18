@@ -220,7 +220,12 @@ impl KernelRuntime {
                 .is_control_plane_slot
             });
             let scoped_pid: Option<String> = if let Some(key) = key_opt {
-                if is_ctrl {
+                let is_global_memory = ha_types::ConsoleAgentRole::from_agent_key(key)
+                    == ha_types::ConsoleAgentRole::Memory
+                    && ha_types::is_global_project(ha_types::project_id_from_agent_key(key));
+                if is_global_memory {
+                    None
+                } else if is_ctrl {
                     Some(ha_types::project_id_from_agent_key(key).to_string())
                 } else {
                     key.split_once(':').map(|(p, _)| p.to_string())
@@ -369,15 +374,20 @@ impl KernelRuntime {
                 })
                 .collect();
         }
-        if let Some((proj_id, _role)) = key.split_once(':') {
-            return self
-                .list_tasks_raw(Some(proj_id), include_archived)
-                .into_iter()
-                .filter(|t| {
-                    t.snapshot.agent_key.as_deref() == Some(key)
-                        || t.snapshot.current_owner.as_deref() == Some(key)
-                })
-                .collect();
+        let is_global_memory = ha_types::ConsoleAgentRole::from_agent_key(key)
+            == ha_types::ConsoleAgentRole::Memory
+            && ha_types::is_global_project(ha_types::project_id_from_agent_key(key));
+        if !is_global_memory {
+            if let Some((proj_id, _role)) = key.split_once(':') {
+                return self
+                    .list_tasks_raw(Some(proj_id), include_archived)
+                    .into_iter()
+                    .filter(|t| {
+                        t.snapshot.agent_key.as_deref() == Some(key)
+                            || t.snapshot.current_owner.as_deref() == Some(key)
+                    })
+                    .collect();
+            }
         }
         self.list_tasks_raw(None, include_archived)
             .into_iter()

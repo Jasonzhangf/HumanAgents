@@ -1368,9 +1368,18 @@ impl KernelRuntime {
         let chat_path = self.chat_path(Some(agent_key));
         let entries = Self::fold_effective_chat_entries(self.store.replay(&chat_path));
 
-        let _ = self
+        let stop_res = self
             .stop_agent_cascade(agent_key, "session-rerun-rollback")
             .await;
+        if stop_res.get("ok").and_then(Value::as_bool) != Some(true) {
+            return Err(ha_types::KernelError::Invalid(format!(
+                "回退前停止当前任务失败：{}",
+                stop_res
+                    .get("error")
+                    .and_then(Value::as_str)
+                    .unwrap_or("未知错误")
+            )));
+        }
 
         let owned_tasks: Vec<(String, String, bool)> = {
             let st = self.read_state();
@@ -1424,6 +1433,23 @@ impl KernelRuntime {
         let mut archived_task_ids: HashSet<String> = to_archive.iter().cloned().collect();
         let mut rewound_task_ids: Vec<String> = Vec::new();
         let mirror_window_ms = DEFAULT_CHAT_FOLD_AND_ROLLBACK_POLICY_TABLE.mirrored_input_window_ms;
+
+        let live_rewind_ids: Vec<String> = {
+            let st = self.read_state();
+            plan.shared_main_rewind_task_ids
+                .iter()
+                .filter(|tid| {
+                    st.tasks.get(tid.as_str()).is_some_and(|s| {
+                        !s.status.is_terminal() && s.stage != Some(ha_types::TaskStage::Closed)
+                    })
+                })
+                .cloned()
+                .collect()
+        };
+        if !live_rewind_ids.is_empty() {
+            self.stop_task_set_internal(&live_rewind_ids, "session-rerun-rollback", true, true)
+                .await?;
+        }
 
         for tid in plan.shared_main_rewind_task_ids {
             let jpath = self.store.journal_path(&tid);
@@ -1498,9 +1524,8 @@ impl KernelRuntime {
                     .collect()
             };
             if !need_stop.is_empty() {
-                let _ = self
-                    .stop_task_set_internal(&need_stop, "session-rerun-rollback", true, true)
-                    .await;
+                self.stop_task_set_internal(&need_stop, "session-rerun-rollback", true, true)
+                    .await?;
             }
             for tid in &to_archive {
                 self.clear_live_turn_context(tid);
@@ -1563,6 +1588,10 @@ impl KernelRuntime {
             .as_deref()
             .unwrap_or_else(|| input.trim());
 
+        let rollback = self
+            .commit_rollback_session_before_seq(agent_key, seq, &pre_plan.target_entry)
+            .await?;
+
         let prepared = self
             .prepare_chat_intake(
                 trimmed,
@@ -1575,19 +1604,6 @@ impl KernelRuntime {
                 Some((seq, pre_plan.target_entry.ts.as_str())),
             )
             .await?;
-
-        let rollback = match self
-            .commit_rollback_session_before_seq(agent_key, seq, &pre_plan.target_entry)
-            .await
-        {
-            Ok(rb) => rb,
-            Err(err) => {
-                if let Some(guard) = prepared.guard {
-                    guard.fail(&err.to_string());
-                }
-                return Err(err);
-            }
-        };
 
         let mut result = self.execute_chat_intake(prepared).await?;
         if let Some(obj) = result.as_object_mut() {

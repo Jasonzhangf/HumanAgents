@@ -112,6 +112,11 @@ pub fn evaluate_memory_audit_trigger_mode(
     Ok(row.decision)
 }
 
+/// Single canonical global memory agent key so all project & midnight memory audits drain serially.
+pub fn canonical_memory_audit_agent_key() -> String {
+    agent_key_for_project(DEFAULT_GLOBAL_PROJECT_ID, ConsoleAgentRole::Memory)
+}
+
 #[derive(Debug, Clone)]
 pub struct DailyProjectMemoryAuditPlan {
     pub marker: String,
@@ -132,7 +137,7 @@ pub fn build_daily_project_memory_audit_plan_pure(
 ) -> DailyProjectMemoryAuditPlan {
     let marker = format!("[每日记忆审计:{day_key}]");
     let task_title = format!("{marker} {project_name} 全项目记忆与流程审计");
-    let memory_agent_key = agent_key_for_project(project_id, ConsoleAgentRole::Memory);
+    let memory_agent_key = canonical_memory_audit_agent_key();
     let closed_block = if recent_closed_summaries.is_empty() {
         "（过去 24 小时内暂无新结案的顶层任务，请重点核查现有记忆条目一致性与 Skill 文档时效性。）"
             .to_string()
@@ -347,7 +352,7 @@ pub fn plan_revise_pending_memory_pure(
         .filter(|s| !s.trim().is_empty())
         .unwrap_or(DEFAULT_GLOBAL_PROJECT_ID)
         .to_string();
-    let mem_agent = agent_key_for_project(&pid, ConsoleAgentRole::Memory);
+    let mem_agent = canonical_memory_audit_agent_key();
     let scope_str = entry
         .get("scope")
         .and_then(Value::as_str)
@@ -591,7 +596,7 @@ fn evaluate_closed_task_curation_trigger(
         .clone()
         .filter(|s| !s.trim().is_empty())
         .unwrap_or_else(|| DEFAULT_GLOBAL_PROJECT_ID.to_string());
-    let memory_agent_key = agent_key_for_project(&project_id, ConsoleAgentRole::Memory);
+    let memory_agent_key = canonical_memory_audit_agent_key();
     Ok(EvaluatedCurationTrigger::Triggered {
         memory_agent_busy: req.memory_agent_busy,
         marker,
@@ -1041,7 +1046,8 @@ mod tests {
             Some("/tmp/proj-1"),
         );
         assert!(daily_plan.task_title.starts_with("[每日记忆审计:2026-12-16]"));
-        assert_eq!(daily_plan.memory_agent_key, "proj-1:memory");
+        assert_eq!(daily_plan.memory_agent_key, "global:memory");
+        assert_eq!(daily_plan.project_id, "proj-1");
         assert!(daily_plan.directive.contains("task-a: 交付功能"));
     }
 }

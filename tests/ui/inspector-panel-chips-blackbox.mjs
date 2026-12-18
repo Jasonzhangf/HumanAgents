@@ -74,6 +74,38 @@ test('UiPanelOpenTransitionChip: 17-panel admission, side-overlay loop preservat
   assert.equal(traceOverlayOnBugs.shouldWriteSelectedTaskId, false);
   assert.deepEqual(traceOverlayOnBugs.stopLoops, { trace: false, browser: false, autoDispatch: false });
 
+  // Opening standalone overlay (doc / task_detail) from Session NEVER pollutes activePanel or stops loops
+  const docInSession = UiPanelOpenTransitionChip.evaluate({
+    kind: 'doc',
+    taskId: { path: 'research/report.md', cwd: '/repo/demo' },
+    prevActivePanel: null,
+    mainTabVisible: false,
+    agentKey: 'proj:explicit',
+    projectId: 'proj',
+  });
+  assert.equal(docInSession.admitted, true);
+  assert.equal(docInSession.standaloneOverlay, true);
+  assert.equal(docInSession.updateActivePanel, false);
+  assert.equal(docInSession.nextActivePanel, null);
+  assert.deepEqual(docInSession.stopLoops, { trace: false, browser: false, autoDispatch: false });
+
+  const detailInSession = UiPanelOpenTransitionChip.evaluate({
+    kind: 'task_detail',
+    taskId: 'task-99',
+    prevActivePanel: null,
+    mainTabVisible: false,
+    agentKey: 'proj:explicit',
+    projectId: 'proj',
+  });
+  assert.equal(detailInSession.updateActivePanel, false);
+  assert.equal(detailInSession.nextActivePanel, null);
+
+  assert.equal(UiPanelOpenTransitionChip.shouldRefreshOnSync(null), false);
+  assert.equal(UiPanelOpenTransitionChip.shouldRefreshOnSync('doc'), false);
+  assert.equal(UiPanelOpenTransitionChip.shouldRefreshOnSync('task_detail'), false);
+  assert.equal(UiPanelOpenTransitionChip.shouldRefreshOnSync('overview'), true);
+  assert.equal(UiPanelOpenTransitionChip.shouldRefreshOnSync('board'), true);
+
   // Closing side overlay while on a main tab only hides side overlay without resetting main tab
   const closeOverlayOnly = UiPanelOpenTransitionChip.evaluateClose({
     activePanel: 'bugs',

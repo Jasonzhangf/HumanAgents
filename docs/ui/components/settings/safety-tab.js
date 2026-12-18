@@ -126,8 +126,8 @@ export function createSafetyTab(shared, { modal, renderModal, onChanged, closeSe
         <div class="acct-machine-row">
           <span>记忆审计触发方式</span>
           <span style="display:inline-flex;gap:6px;flex-wrap:wrap;">
-            <button type="button" class="subtle-btn ${currentMemoryAuditMode === 'daily' ? 'active-approve' : ''}" data-set-memory-audit-mode="daily">每天全项目审计（默认）</button>
-            <button type="button" class="subtle-btn ${currentMemoryAuditMode === 'per_task' ? 'active-approve' : ''}" data-set-memory-audit-mode="per_task">每任务完成后异步触发</button>
+            <button type="button" class="subtle-btn ${currentMemoryAuditMode === 'daily' ? 'active-approve' : ''}" data-set-memory-audit-mode="daily">每天全局单并发串行审计（默认）</button>
+            <button type="button" class="subtle-btn ${currentMemoryAuditMode === 'per_task' ? 'active-approve' : ''}" data-set-memory-audit-mode="per_task">每任务完成后入全局单并发队列</button>
           </span>
         </div>
         <div class="acct-machine-row">
