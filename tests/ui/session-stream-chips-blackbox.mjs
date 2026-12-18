@@ -22,7 +22,11 @@ import {
   UiSessionLiveZoneAndTimelineChip,
   UiTaskPillAndTopDockChip,
 } from '../../docs/ui/operators/session-stream-chips.js';
-import { formatElapsedChinese } from '../../docs/ui/operators/checkpoint-view.js';
+import {
+  formatElapsedChinese,
+  renderInlineMarkdownPreviewHtml,
+  stripMarkdownToPlainText,
+} from '../../docs/ui/operators/checkpoint-view.js';
 import './hydrate-ui-schema.mjs';
 
 test('UiSessionChannelAndDispatchChip: incoming parser, dispatch/channel rules, conclusion plan, and cold-table overrides', () => {
@@ -563,4 +567,141 @@ test('UI_LIVE_STEP_ICON_TABLE, deriveLiveStepSummaryPure, formatElapsedChinese, 
   assert.equal(conclusionMsg.isPlainAssistant, false);
   assert.equal(conclusionMsg.showChannelHeader, true);
   assert.equal(conclusionMsg.showQuietFooter, false);
+});
+
+test('Live step formatting & reasoning markdown: Jetson task-b742360a replay, coalesced bold boundaries, and balanced inline truncation', () => {
+  const jetsonEntries = [
+    { seq: 6, kind: 'tool.call', ts: '2026-12-18T13:14:01Z', data: { callId: 'c6', name: 'task.set_title', arguments: { title: '三类模组兼容性与算力对比' } } },
+    { seq: 7, kind: 'tool.result', ts: '2026-12-18T13:14:02Z', data: { callId: 'c6', ok: true, output: '{}' } },
+    { seq: 9, kind: 'tool.call', ts: '2026-12-18T13:14:03Z', data: { callId: 'c9', name: 'swarm.list', arguments: { includeHistory: true, includeTickets: false, limit: 12, onlySubagents: false, projectId: '' } } },
+    { seq: 10, kind: 'tool.result', ts: '2026-12-18T13:14:04Z', data: { callId: 'c9', ok: true, output: '{}' } },
+    { seq: 11, kind: 'tool.call', ts: '2026-12-18T13:14:05Z', data: { callId: 'c11', name: 'swarm.read', arguments: { checkpointId: '', includeTranscript: false, indexId: '', taskId: 'task-fe0cde22', ticketId: '' } } },
+    { seq: 12, kind: 'tool.result', ts: '2026-12-18T13:14:06Z', data: { callId: 'c11', ok: true, output: '{}' } },
+    { seq: 16, kind: 'tool.call', ts: '2026-12-18T13:14:07Z', data: { callId: 'c16', name: 'read_file', arguments: { path: '/Users/fanzhang/code/Jetson/02-型号算力与公开价格核对.md', purpose: '核对三类板子算力与内存口径' } } },
+    { seq: 17, kind: 'tool.result', ts: '2026-12-18T13:14:08Z', data: { callId: 'c16', ok: true, output: 'line1\nline2' } },
+    { seq: 20, kind: 'model.reasoning', ts: '2026-12-18T13:14:09Z', data: { text: '**Verifying Thor pricing**' } },
+    { seq: 22, kind: 'tool.call', ts: '2026-12-18T13:14:10Z', data: { callId: 'c22', name: 'code.search', arguments: { limit: 12, query: '128|64GB|64 GB|128GB', scope: '/Users/fanzhang/code/Jetson/research/pricing-thor.md' } } },
+    { seq: 23, kind: 'tool.result', ts: '2026-12-18T13:14:11Z', data: { callId: 'c22', ok: true, output: '{}' } },
+    { seq: 30, kind: 'tool.call', ts: '2026-12-18T13:14:12Z', data: { callId: 'c30', name: 'code.search', arguments: { limit: 8, query: '128', scope: '/Users/fanzhang/code/Jetson/research' } } },
+    { seq: 31, kind: 'tool.result', ts: '2026-12-18T13:14:13Z', data: { callId: 'c30', ok: true, output: '{}' } },
+    { seq: 34, kind: 'tool.call', ts: '2026-12-18T13:14:14Z', data: { callId: 'c34', name: 'task.close', arguments: { deliveryOutcome: 'investigated_only', outcome: 'succeeded', summary: '说明AGX Orin与Thor可统一机械规划', taskId: '', userReply: '**完成结论**' } } },
+    { seq: 35, kind: 'tool.result', ts: '2026-12-18T13:14:15Z', data: { callId: 'c34', ok: true, output: '{}' } },
+  ];
+
+  const plan = UiJournalStreamFoldChip.evaluate(
+    { taskId: 'task-b742360a', status: 'succeeded', runtimeStatus: 'idle', createdAt: '2026-12-18T13:14:00Z' },
+    jetsonEntries,
+  );
+  const rows = plan.rowPlans;
+  assert.equal(rows[0].conciseTitle, '设置任务标题 · 三类模组兼容性与算力对比');
+  assert.equal(rows[1].conciseTitle, '查看任务列表 · 含历史');
+  assert.ok(!rows[1].conciseTitle.includes('includeTickets=false'));
+  assert.equal(rows[2].conciseTitle, '读取任务详情 · task-fe0cde22');
+  assert.ok(!rows[2].conciseTitle.includes('includeTranscript=false'));
+  assert.equal(rows[3].conciseTitle, '核对三类板子算力与内存口径');
+
+  // Reasoning row strips markdown for plain conciseTitle/tooltip and renders inline HTML for DOM
+  assert.equal(rows[4].rowKind, 'reasoning');
+  assert.equal(rows[4].conciseTitle, 'Verifying Thor pricing');
+  assert.ok(!rows[4].conciseTitle.includes('**'));
+  assert.equal(rows[4].conciseTitleHtml, '<strong>Verifying Thor pricing</strong>');
+
+  // code.search gets magnifying glass icon + clear action verb + bracketed query + shortened scope
+  assert.equal(rows[5].iconKey, 'search');
+  assert.equal(rows[5].conciseTitle, '代码搜索「128|64GB|64 GB|128GB」· …/Jetson/research/pricing-thor.md');
+  assert.equal(rows[6].iconKey, 'search');
+  assert.equal(rows[6].conciseTitle, '代码搜索「128」· …/code/Jetson/research');
+  assert.notEqual(rows[6].conciseTitle, '128');
+
+  // task.close keeps action verb alongside summary
+  assert.equal(rows[7].conciseTitle, '关闭任务 · 说明AGX Orin与Thor可统一机械规划');
+
+  // Adjacent model.reasoning chunks preserve break instead of collapsing into **A****B**
+  const coalescedPlan = UiJournalStreamFoldChip.evaluate(
+    { taskId: 't-coalesce', status: 'running', runtimeStatus: 'running', createdAt: '2026-12-18T13:14:00Z' },
+    [
+      { seq: 1, kind: 'model.reasoning', ts: '2026-12-18T13:14:01Z', data: { text: '**Storing source hashes**' } },
+      { seq: 2, kind: 'model.reasoning', ts: '2026-12-18T13:14:02Z', data: { text: '**Designing markdown projection**' } },
+      { seq: 3, kind: 'model.text', ts: '2026-12-18T13:14:03Z', data: { text: '**结论摘要**：已完成三类模块算力核对' } },
+    ],
+  );
+  assert.equal(coalescedPlan.rowPlans[0].conciseTitle, 'Storing source hashes Designing markdown projection');
+  assert.equal(
+    coalescedPlan.rowPlans[0].conciseTitleHtml,
+    '<strong>Storing source hashes</strong> <strong>Designing markdown projection</strong>',
+  );
+  assert.equal(coalescedPlan.liveSummary.headline, '结论摘要：已完成三类模块算力核对');
+  assert.ok(!coalescedPlan.liveSummary.headline.includes('**'));
+
+  // Inline markdown helper keeps balanced tags when truncating long text
+  const longMd = '### **核对 `pricing-thor.md`** 并确认 [官方说明](https://nvidia.com) 中 **T4000 与 T5000 的详细内存带宽差异**';
+  assert.equal(stripMarkdownToPlainText(longMd), '核对 pricing-thor.md 并确认 官方说明 中 T4000 与 T5000 的详细内存带宽差异');
+  const slicedHtml = renderInlineMarkdownPreviewHtml(longMd, 24);
+  assert.ok(!slicedHtml.includes('**'));
+  assert.ok(!slicedHtml.includes('`'));
+  assert.ok(slicedHtml.includes('<code class="live-step-inline-code">pricing-thor.md</code>'));
+  assert.ok(slicedHtml.includes('…'));
+  const openStrong = (slicedHtml.match(/<strong>/g) || []).length;
+  const closeStrong = (slicedHtml.match(/<\/strong>/g) || []).length;
+  assert.equal(openStrong, closeStrong);
+});
+
+test('Session approval card remains visible when selectedTaskId is stale/locked on an older closed task', () => {
+  const explicitAgent = { key: 'proj-578798ca:explicit', name: '交互 Agent', role: 'explicit' };
+  const proj = { id: 'proj-578798ca', name: 'Jetson', agents: [explicitAgent] };
+  const closedTask = {
+    taskId: 'task-b742360a',
+    projectId: 'proj-578798ca',
+    agentKey: 'proj-578798ca:explicit',
+    status: 'succeeded',
+    stage: 'closed',
+    runtimeStatus: 'idle',
+    title: '三类模组兼容性与算力对比',
+    createdAt: '2026-12-18T13:12:00Z',
+    updatedAt: '2026-12-18T13:14:24Z',
+  };
+  const waitingTask = {
+    taskId: 'task-17382a54',
+    projectId: 'proj-578798ca',
+    agentKey: 'proj-578798ca:explicit',
+    currentOwner: 'user',
+    status: 'waiting',
+    stage: 'waiting_user',
+    runtimeStatus: 'idle',
+    title: 'Jetson三卡共用底板一页HTML报表',
+    pendingApproval: {
+      approvalId: 'apr-42abd0b1',
+      requiresHuman: true,
+      currentApprover: 'human',
+      kind: 'feedback',
+      reason: '[需求规格与开工确认] 按这个范围生成一页 HTML，可以吗？',
+    },
+    pendingAsk: {
+      question: '[需求规格与开工确认] 按这个范围生成一页 HTML，可以吗？',
+      options: ['按这个范围生成', '调整范围'],
+    },
+    waitingQuestion: '[需求规格与开工确认] 按这个范围生成一页 HTML，可以吗？',
+    createdAt: '2026-12-18T13:17:56Z',
+    updatedAt: '2026-12-18T13:19:01Z',
+  };
+
+  const plan = UiSessionLiveZoneAndTimelineChip.evaluate({
+    agent: explicitAgent,
+    proj,
+    messages: [
+      { seq: 1, ts: '2026-12-18T13:12:00Z', data: { role: 'user', content: '对比三类模组' } },
+      { seq: 2, ts: '2026-12-18T13:17:56Z', data: { role: 'user', content: '生成一个简单的一页HTML报表' } },
+    ],
+    tasks: [closedTask, waitingTask],
+    allTasks: [waitingTask],
+    globalProjects: [],
+    workspaces: [{ id: 'ws-jetson', name: 'Jetson', projects: [proj] }],
+    selectedTaskId: 'task-b742360a',
+  });
+
+  assert.equal(plan.waitingCount, 1);
+  assert.deepEqual(plan.unifiedApprovals.map((t) => t.taskId), ['task-17382a54']);
+  assert.equal(plan.liveZoneOpen, true);
+  assert.equal(plan.liveZoneTitle, '待审批 1');
+  assert.equal(plan.surface.showHumanApprovalCards, true);
 });

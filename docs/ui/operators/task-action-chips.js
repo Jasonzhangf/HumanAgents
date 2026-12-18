@@ -579,7 +579,7 @@ function evaluateSessionCardClickPlan(hotInput = {}, coldOverride = null) {
     handled: false,
     statePatch: {
       debugLocked: true,
-      selectedTaskId: clickedTid,
+      debugSelectedTaskId: clickedTid,
       selectedUserSeq: clickedUserSeq,
       selectedRequestId: hotInput.clickedReqId || null,
       debugReqIndex: null,

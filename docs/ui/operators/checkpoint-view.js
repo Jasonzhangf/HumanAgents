@@ -121,6 +121,121 @@ function formatInlineMd(escapedText) {
   return s;
 }
 
+function stripLeadingMdMarkers(line) {
+  return String(line || '')
+    .replace(/^\s*```[A-Za-z0-9_-]*\s*$/, '')
+    .replace(/^\s{0,3}#{1,6}\s+/, '')
+    .replace(/^\s{0,3}(?:>\s*)+/, '')
+    .replace(/^\s{0,3}(?:[-*+]|\d+\.)\s+/, '');
+}
+
+function normalizeInlinePreviewSource(raw) {
+  const src = String(raw || '').replace(/\r\n/g, '\n').trim();
+  if (!src) return '';
+  const parts = [];
+  for (const line of src.split('\n')) {
+    const cleaned = stripLeadingMdMarkers(line).trim();
+    if (cleaned) parts.push(cleaned);
+  }
+  return parts.join(' ').replace(/\s+/g, ' ').trim();
+}
+
+export function stripMarkdownToPlainText(raw) {
+  let s = normalizeInlinePreviewSource(raw);
+  if (!s) return '';
+  s = s
+    .replace(/!\[([^\]\n]*)\]\([^)\s]+\)/g, '$1')
+    .replace(/\[([^\]\n]+)\]\([^)\s]+\)/g, '$1')
+    .replace(/`([^`\n]+)`/g, '$1')
+    .replace(/\*\*\*([^*\n]+)\*\*\*/g, '$1')
+    .replace(/___([^_\n]+)___/g, '$1')
+    .replace(/\*\*([^*\n]+)\*\*/g, '$1')
+    .replace(/__([^_\n]+)__/g, '$1')
+    .replace(/~~([^~\n]+)~~/g, '$1')
+    .replace(/(^|[^\*])\*([^*\n]+)\*(?!\*)/g, '$1$2')
+    .replace(/(^|\s)_([^_\n]+)_(?=\s|$|[.,;:!?])/g, '$1$2')
+    .replace(/\*\*/g, '')
+    .replace(/`/g, '');
+  return s.replace(/\s+/g, ' ').trim();
+}
+
+function tokenizeInlinePreview(src, style = { bold: false, italic: false, del: false }, depth = 0) {
+  const tokens = [];
+  if (!src) return tokens;
+  if (depth > 4) {
+    const clean = src.replace(/\*\*/g, '').replace(/`/g, '');
+    if (clean) tokens.push({ text: clean, code: false, ...style });
+    return tokens;
+  }
+  const re = /(`[^`\n]+`|!?\[[^\]\n]+\]\([^)\s]+\)|\*\*\*[^*\n]+\*\*\*|___[^_\n]+___|\*\*[^*\n]+\*\*|__[^_\n]+__|~~[^~\n]+~~|\*[^*\n]+\*)/g;
+  let lastIdx = 0;
+  for (const m of src.matchAll(re)) {
+    const idx = m.index ?? 0;
+    if (idx > lastIdx) {
+      const plain = src.slice(lastIdx, idx).replace(/\*\*/g, '').replace(/`/g, '');
+      if (plain) tokens.push({ text: plain, code: false, ...style });
+    }
+    const rawTok = m[0];
+    if (rawTok.startsWith('`') && rawTok.endsWith('`')) {
+      tokens.push({ text: rawTok.slice(1, -1), code: true, ...style });
+    } else if (rawTok.startsWith('![') || rawTok.startsWith('[')) {
+      const lm = rawTok.match(/^!?\[([^\]\n]+)\]\(/);
+      tokens.push(...tokenizeInlinePreview(lm ? lm[1] : rawTok, style, depth + 1));
+    } else if ((rawTok.startsWith('***') && rawTok.endsWith('***')) || (rawTok.startsWith('___') && rawTok.endsWith('___'))) {
+      tokens.push(...tokenizeInlinePreview(rawTok.slice(3, -3), { ...style, bold: true, italic: true }, depth + 1));
+    } else if ((rawTok.startsWith('**') && rawTok.endsWith('**')) || (rawTok.startsWith('__') && rawTok.endsWith('__'))) {
+      tokens.push(...tokenizeInlinePreview(rawTok.slice(2, -2), { ...style, bold: true }, depth + 1));
+    } else if (rawTok.startsWith('~~') && rawTok.endsWith('~~')) {
+      tokens.push(...tokenizeInlinePreview(rawTok.slice(2, -2), { ...style, del: true }, depth + 1));
+    } else if (rawTok.startsWith('*') && rawTok.endsWith('*')) {
+      tokens.push(...tokenizeInlinePreview(rawTok.slice(1, -1), { ...style, italic: true }, depth + 1));
+    } else {
+      const plain = rawTok.replace(/\*\*/g, '').replace(/`/g, '');
+      if (plain) tokens.push({ text: plain, code: false, ...style });
+    }
+    lastIdx = idx + rawTok.length;
+  }
+  if (lastIdx < src.length) {
+    const plain = src.slice(lastIdx).replace(/\*\*/g, '').replace(/`/g, '');
+    if (plain) tokens.push({ text: plain, code: false, ...style });
+  }
+  return tokens;
+}
+
+function wrapInlinePreviewToken(tok, innerHtml) {
+  let html = tok.code ? `<code class="live-step-inline-code">${innerHtml}</code>` : innerHtml;
+  if (tok.del) html = `<del>${html}</del>`;
+  if (tok.italic) html = `<em>${html}</em>`;
+  if (tok.bold) html = `<strong>${html}</strong>`;
+  return html;
+}
+
+export function renderInlineMarkdownPreviewHtml(raw, maxChars = 0) {
+  const normalized = normalizeInlinePreviewSource(raw);
+  if (!normalized) return '';
+  const tokens = tokenizeInlinePreview(normalized).filter((tok) => tok.text.length > 0);
+  if (tokens.length === 0) return '';
+
+  const limit = Number(maxChars) > 0 ? Number(maxChars) : Infinity;
+  let remaining = limit;
+  const out = [];
+  for (let i = 0; i < tokens.length; i += 1) {
+    const tok = tokens[i];
+    if (remaining <= 0) break;
+    const hasMore = i + 1 < tokens.length;
+    if (tok.text.length < remaining || (tok.text.length === remaining && !hasMore)) {
+      out.push(wrapInlinePreviewToken(tok, esc(tok.text)));
+      remaining -= tok.text.length;
+    } else {
+      const sliced = tok.text.slice(0, remaining).trimEnd();
+      out.push(wrapInlinePreviewToken(tok, `${esc(sliced)}…`));
+      remaining = 0;
+      break;
+    }
+  }
+  return out.join('');
+}
+
 export function renderMarkdown(raw) {
   const src = String(raw || '').replace(/\r\n/g, '\n').trim();
   if (!src) return '';

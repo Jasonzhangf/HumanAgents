@@ -232,7 +232,7 @@ export function renderMessageHtml(m, { isLatestAssistant = true } = {}) {
       debugLocked: state.debugLocked,
       selectedRequestId: state.selectedRequestId,
       selectedUserSeq: state.selectedUserSeq,
-      selectedTaskId: state.selectedTaskId,
+      selectedTaskId: state.debugSelectedTaskId || state.selectedTaskId,
     },
     fallbackProjectId: state.projId || '',
   });
@@ -503,6 +503,7 @@ export function buildTaskJournalStreamView(focusedTask, entries = [], opts = {})
     iconKey = 'tool',
     spinning = false,
     conciseTitle = '',
+    conciseTitleHtml = '',
     metaSideHtml = '',
     kindLabel = 'step',
     secondaryTarget = '',
@@ -513,7 +514,7 @@ export function buildTaskJournalStreamView(focusedTask, entries = [], opts = {})
   }) => `<details class="live-step-item ${rowCls} is-${esc(statusCls)}" data-fold-key="${esc(foldKey)}"${openFolds.has(foldKey) ? ' open' : ''}>
     <summary class="live-step-row">
       <span class="live-step-icon">${renderLiveStepIconSvg(iconKey, { spinning })}</span>
-      <span class="live-step-title" title="${esc(conciseTitle)}">${esc(conciseTitle)}</span>
+      <span class="live-step-title" title="${esc(conciseTitle)}">${conciseTitleHtml || esc(conciseTitle)}</span>
       ${metaSideHtml}
       <span class="live-step-chevron" aria-hidden="true"></span>
     </summary>
@@ -538,6 +539,7 @@ export function buildTaskJournalStreamView(focusedTask, entries = [], opts = {})
         rowCls: 'is-reasoning',
         iconKey: r.iconKey || 'thinking',
         conciseTitle: r.conciseTitle || r.preview || '思考中',
+        conciseTitleHtml: r.conciseTitleHtml || r.previewHtml || '',
         kindLabel: r.kindLabel || 'thinking',
         bodyInnerHtml: `<div class="live-reasoning-body md-body">${renderMarkdown(r.reasonText)}</div>`,
         statusCls: 'ok',

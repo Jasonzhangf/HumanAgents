@@ -506,6 +506,9 @@ export function createComposerEvents(ctx) {
       state.pendingIntakeStartedAt = null;
       state.pendingText = null;
     }
+    if (plan.action === 'send' && state.selectedTaskId && !isFocusedLive) {
+      state.selectedTaskId = null;
+    }
     if (plan.action === 'rerun') {
       state.pendingRerunSeq = plan.payload.seq;
       state.pendingRerunAgentKey = agent.key;
@@ -519,7 +522,10 @@ export function createComposerEvents(ctx) {
     }
     renderChat(agent);
     try {
-      if (plan.action === 'rerun') {
+      if (plan.action === 'send' && state.selectedTaskId && !isFocusedLive) {
+      state.selectedTaskId = null;
+    }
+    if (plan.action === 'rerun') {
         await runUiEffect(plan.effectId, plan.payload, {
           ...ctx,
           refreshAll: async (...args) => {
@@ -575,7 +581,10 @@ export function createComposerEvents(ctx) {
       if (imagesToSend.length > 0) {
         setPendingImages(imagesToSend);
       }
-      if (plan.action === 'rerun') {
+      if (plan.action === 'send' && state.selectedTaskId && !isFocusedLive) {
+      state.selectedTaskId = null;
+    }
+    if (plan.action === 'rerun') {
         const bannerText = document.getElementById('rerun-banner-text');
         if (bannerText) {
           bannerText.textContent = `从 #${plan.payload.seq} 重跑失败（已停止旧任务并回退，可修改后重新发送）`;

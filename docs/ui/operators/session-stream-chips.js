@@ -55,6 +55,7 @@ import {
   resolveSessionSurface,
 } from './ui-route-table.js';
 import { formatParsedShellPayload, resolveToolDisplay } from './shell-tool.js';
+import { renderInlineMarkdownPreviewHtml, stripMarkdownToPlainText } from './checkpoint-view.js';
 
 /**
  * @table:ui object=UiSessionStreamPolicy kind=ui_session_stream_policy module=session_stream_chips
@@ -236,7 +237,11 @@ export const UI_LIVE_ZONE_TITLE_POLICY_TABLE = {
 export const UI_LIVE_STEP_ICON_TABLE = [
   {
     rowKind: 'tool',
-    searchKeywords: ['rg', 'grep', 'find', 'nn-code', 'search_web', 'web_search', 'glob', 'find_by_name', 'grep_search'],
+    searchKeywords: [
+      'rg', 'grep', 'find', 'nn-code', 'search_web', 'web_search', 'glob', 'find_by_name', 'grep_search',
+      'code.search', 'code.symbols', 'code.calls', 'code.value_flow', 'code.query',
+      'bug.search', 'checkpoint.search', '搜索', '检索', '查找',
+    ],
     iconKey: 'search',
     kindLabel: 'search',
     fallbackTitle: '检索代码与资料',
@@ -1179,13 +1184,16 @@ export function coalesceLiveJournalEntries(entries = []) {
     if (isMergeable && prev && prev.kind === e.kind) {
       const prevText = String(prev.data?.text ?? '');
       const nextText = String(e.data?.text ?? '');
+      const joiner = (e.kind === 'model.reasoning' && prevText.trimEnd().endsWith('**') && nextText.trimStart().startsWith('**'))
+        ? '\n\n'
+        : '';
       const mergedTiming = e.data?.modelTiming || prev.data?.modelTiming || null;
       out[out.length - 1] = {
         ...prev,
         ts: e.ts || prev.ts,
         data: {
           ...prev.data,
-          text: `${prevText}${nextText}`,
+          text: `${prevText}${joiner}${nextText}`,
           ...(mergedTiming ? { modelTiming: mergedTiming } : {}),
         },
       };
@@ -1345,16 +1353,23 @@ function coalesceStreamAlertRows(rawRows) {
   return out;
 }
 
+function truncateWithEllipsis(str, max) {
+  const s = String(str || '').replace(/\s+/g, ' ').trim();
+  if (!max || s.length <= max) return s;
+  return `${s.slice(0, max).trimEnd()}…`;
+}
+
 function matchLiveStepIconSpecPure(row, iconTable = UI_LIVE_STEP_ICON_TABLE) {
   const rowKind = String(row?.rowKind || 'streaming').trim();
   const toolKind = String(row?.resolved?.kind || '').trim();
   const variant = String(row?.variant || '').trim();
+  const rawNameLow = String(row?.resolved?.rawName || '').toLowerCase();
   const badgeLow = String(row?.badgeLabel || row?.resolved?.displayName || '').toLowerCase();
   const rawCmdLow = String(row?.resolved?.rawCommand || '').toLowerCase();
   const spec = iconTable.find((r) => {
     if (r.rowKind !== rowKind) return false;
     if (Array.isArray(r.searchKeywords)) {
-      return r.searchKeywords.some((kw) => badgeLow.includes(kw) || rawCmdLow.startsWith(`${kw} `) || rawCmdLow.includes(` ${kw} `));
+      return r.searchKeywords.some((kw) => rawNameLow === kw || rawNameLow.includes(kw) || badgeLow.includes(kw) || rawCmdLow.startsWith(`${kw} `) || rawCmdLow.includes(` ${kw} `));
     }
     if (r.toolKind) return r.toolKind === toolKind;
     if (r.variant) return r.variant === variant;
@@ -1367,16 +1382,36 @@ export function resolveLiveStepDisplayMeta(row, tableOverride = null) {
   const iconTable = tableOverride?.UI_LIVE_STEP_ICON_TABLE || UI_LIVE_STEP_ICON_TABLE;
   const spec = matchLiveStepIconSpecPure(row, iconTable);
   let conciseTitle = spec.fallbackTitle;
+  let conciseTitleHtml = '';
   let statusLabel = '已完成';
   let copyPayload = '';
   if (row?.rowKind === 'tool') {
-    const purposeOrTarget = String(row.rawPurpose || row.headlineSlice || row.primaryTarget || row.badgeLabel || '').replace(/\s+/g, ' ').trim();
-    conciseTitle = purposeOrTarget || `${row.badgeLabel || spec.fallbackTitle}`;
+    const rawPurpose = stripMarkdownToPlainText(row.rawPurpose || '');
+    if (rawPurpose) {
+      conciseTitle = rawPurpose;
+    } else {
+      const actionLabel = String(row.badgeLabel || row.resolved?.displayName || spec.fallbackTitle).replace(/\s+/g, ' ').trim();
+      const target = String(row.primaryTarget || row.headlineSlice || '').replace(/\s+/g, ' ').trim();
+      if (!target) {
+        conciseTitle = actionLabel;
+      } else if (row.resolved?.isShell) {
+        const isChain = Array.isArray(row.resolved?.parsed?.chain) && row.resolved.parsed.chain.length > 1;
+        conciseTitle = isChain || target.startsWith(actionLabel) ? target : `${actionLabel} ${target}`;
+      } else if (target.startsWith(actionLabel)) {
+        conciseTitle = target;
+      } else if (target.startsWith('「')) {
+        conciseTitle = `${actionLabel}${target}`;
+      } else {
+        conciseTitle = `${actionLabel} · ${target}`;
+      }
+    }
+    conciseTitle = truncateWithEllipsis(conciseTitle, 140) || spec.fallbackTitle;
     statusLabel = row.isPending ? '执行中' : (row.okFlag === false ? '失败' : '成功');
     copyPayload = [row.argStr, row.outStr].filter(Boolean).join('\n\n');
   } else if (row?.rowKind === 'reasoning') {
-    const preview = String(row.preview || row.reasonText || '').replace(/\s+/g, ' ').trim();
-    conciseTitle = preview || spec.fallbackTitle;
+    const plain = String(row.preview || stripMarkdownToPlainText(row.reasonText) || '').replace(/\s+/g, ' ').trim();
+    conciseTitle = plain || spec.fallbackTitle;
+    conciseTitleHtml = String(row.previewHtml || renderInlineMarkdownPreviewHtml(row.reasonText || conciseTitle, 76) || '');
     statusLabel = '思考';
     copyPayload = String(row.reasonText || '');
   } else if (row?.rowKind === 'alert') {
@@ -1384,16 +1419,16 @@ export function resolveLiveStepDisplayMeta(row, tableOverride = null) {
     statusLabel = row.variant === 'error' ? '异常' : (row.variant === 'retry-recovered' ? '已恢复' : '重试中');
     copyPayload = Array.isArray(row.details) ? row.details.join('\n') : '';
   } else if (row?.rowKind === 'text') {
-    const flat = String(row.text || '').replace(/\s+/g, ' ').trim();
-    conciseTitle = flat ? (flat.length > 72 ? `${flat.slice(0, 72)}…` : flat) : spec.fallbackTitle;
+    const flat = stripMarkdownToPlainText(row.text || '');
+    conciseTitle = flat ? truncateWithEllipsis(flat, 72) : spec.fallbackTitle;
     statusLabel = '输出';
     copyPayload = String(row.text || '');
   } else if (row?.rowKind === 'waiting') {
-    conciseTitle = String(row.questionText || spec.fallbackTitle).replace(/\s+/g, ' ').trim();
+    conciseTitle = stripMarkdownToPlainText(row.questionText || '') || spec.fallbackTitle;
     statusLabel = '待确认';
     copyPayload = String(row.questionText || '');
   } else if (row?.rowKind === 'input') {
-    conciseTitle = String(row.rawText || spec.fallbackTitle).replace(/\s+/g, ' ').trim();
+    conciseTitle = stripMarkdownToPlainText(row.rawText || '') || spec.fallbackTitle;
     statusLabel = '输入';
     copyPayload = String(row.rawText || '');
   }
@@ -1401,6 +1436,7 @@ export function resolveLiveStepDisplayMeta(row, tableOverride = null) {
     iconKey: spec.iconKey,
     kindLabel: spec.kindLabel,
     conciseTitle,
+    conciseTitleHtml,
     statusLabel,
     copyPayload,
   };
@@ -1487,13 +1523,15 @@ function evaluateJournalStreamFoldPlan(focusedTask, entries = [], opts = {}, tab
   for (const e of normalizedEntries) {
     if (e.kind === 'model.reasoning' && stripZeroWidth(e.data?.text).trim()) {
       const reasonText = stripZeroWidth(e.data.text).trim();
-      const flat = reasonText.replace(/\s+/g, ' ');
+      const plainReason = stripMarkdownToPlainText(reasonText);
+      const truncated = plainReason.length > reasonMax;
       rawRows.push({
         rowKind: 'reasoning',
         foldKey: `jreason:${String(e.seq)}`,
         reasonText,
-        preview: flat.slice(0, reasonMax),
-        truncated: reasonText.length > reasonMax,
+        preview: truncateWithEllipsis(plainReason, reasonMax),
+        previewHtml: renderInlineMarkdownPreviewHtml(reasonText, reasonMax),
+        truncated,
       });
     } else if (e.kind === 'model.text' && stripZeroWidth(e.data?.text).trim()) {
       rawRows.push({
@@ -1517,18 +1555,16 @@ function evaluateJournalStreamFoldPlan(focusedTask, entries = [], opts = {}, tab
       const rawPurpose = String(
         e.data?.arguments?.purpose
         || e.data?.arguments?.toolSummary
-        || e.data?.arguments?.title
-        || e.data?.arguments?.summary
         || '',
       ).trim();
       const primaryTarget = String(
-        resolved.targetLabel || (resolved.argsPreview ? resolved.argsPreview.slice(0, targetMax) : '') || '',
+        resolved.targetLabel || (resolved.argsPreview ? truncateWithEllipsis(resolved.argsPreview, targetMax) : '') || '',
       ).trim();
       const headlineText = rawPurpose || primaryTarget;
       const secondaryTarget = rawPurpose && resolved.filePath
         ? resolved.filePath
         : (rawPurpose && !resolved.isShell && primaryTarget && !rawPurpose.includes(primaryTarget)
-          ? primaryTarget.slice(0, secondaryMax)
+          ? truncateWithEllipsis(primaryTarget, secondaryMax)
           : '');
       const argStr = resolved.isShell
         ? formatParsedShellPayload(resolved.parsed, resolved.rawCommand)
@@ -1546,7 +1582,7 @@ function evaluateJournalStreamFoldPlan(focusedTask, entries = [], opts = {}, tab
         rawPurpose,
         primaryTarget,
         headlineText,
-        headlineSlice: headlineText.slice(0, targetMax),
+        headlineSlice: truncateWithEllipsis(headlineText, targetMax),
         headlineTruncated: headlineText.length > targetMax,
         secondaryTarget,
         durationMs: resEntry?.data?.durationMs,
@@ -1685,7 +1721,7 @@ function evaluateSessionTimelineAndLiveZonePlan(input = {}, tablesOverride = nul
   const isUserFacingSession = isUserFacingSessionAgent(agent);
   const isImplicitView = Boolean(agent && agent.role === 'implicit');
 
-  const preScoped = !selectedTaskId
+  const preScoped = (!selectedTaskId || isUserFacing)
     ? collectUserFacingScopedTasksPure({ agent, proj, allTasks, globalProjects, workspaces, authoritativeProjection })
     : { relayedApprovals: [], delegatedLiveTasks: [], allScopedTasks: [] };
 
@@ -1885,7 +1921,9 @@ function evaluateSessionTimelineAndLiveZonePlan(input = {}, tablesOverride = nul
     }
   }
   const timelineStableTasks = surface.showTaskCardsInTimeline ? stableTasks : [];
-  const timelineLiveTasks = surface.showTaskCardsInTimeline && !useUnifiedLiveZone ? liveTasks : [];
+  const timelineLiveTasks = surface.showTaskCardsInTimeline && !useUnifiedLiveZone
+    ? liveTasks.filter((t) => !isUserFacing || !isHumanApprovalRequired(t))
+    : [];
 
   const topology = { globalProjects, workspaces };
   let latestAssistantMsg = null;
@@ -1921,7 +1959,14 @@ function evaluateSessionTimelineAndLiveZonePlan(input = {}, tablesOverride = nul
     ? liveTasks.filter((t) => !isOwnAgentTask(t) && !isMemoryBackgroundTask(t))
     : [];
   const liveTaskIds = new Set(liveTasks.map((t) => t.taskId));
-  const { relayedApprovals, delegatedLiveTasks, allScopedTasks } = !focusedTask
+  const ownWaitingPool = isUserFacing
+    ? (focusedTask ? nonDesignTasks.filter((t) => isLiveSessionStatus(t.status)) : liveTasks)
+    : [];
+  const ownWaitingTasks = (useUnifiedLiveZone || isUserFacing)
+    ? ownWaitingPool.filter((t) => isHumanApprovalRequired(t))
+    : [];
+  const seenApprovalIds = new Set(ownWaitingTasks.map((t) => t.taskId).filter(Boolean));
+  const scopedCollection = (!focusedTask || isUserFacing)
     ? collectUserFacingScopedTasksPure({
         agent,
         proj,
@@ -1929,14 +1974,19 @@ function evaluateSessionTimelineAndLiveZonePlan(input = {}, tablesOverride = nul
         globalProjects,
         workspaces,
         authoritativeProjection,
-        excludeIds: liveTaskIds,
+        excludeIds: focusedTask ? seenApprovalIds : liveTaskIds,
       })
     : { relayedApprovals: [], delegatedLiveTasks: [], allScopedTasks: [] };
+  const relayedApprovals = scopedCollection.relayedApprovals;
+  const delegatedLiveTasks = !focusedTask ? scopedCollection.delegatedLiveTasks : [];
+  const allScopedTasks = !focusedTask ? scopedCollection.allScopedTasks : [];
 
-  const ownWaitingTasks = useUnifiedLiveZone ? liveTasks.filter((t) => isHumanApprovalRequired(t)) : [];
   const ownRunningTasks = ownLiveTasks.filter((t) => isTaskActiveRun(t) && !isHumanApprovalRequired(t));
   const scopedDelegatedRunning = scopedDelegatedLiveTasks.filter((t) => isTaskActiveRun(t) && !isHumanApprovalRequired(t));
-  const unifiedApprovals = [...ownWaitingTasks, ...relayedApprovals];
+  const unifiedApprovals = [
+    ...ownWaitingTasks,
+    ...relayedApprovals.filter((t) => t?.taskId && !seenApprovalIds.has(t.taskId)),
+  ];
 
   const delegatedPoolMap = new Map();
   if (surface.showDelegatedTasksInLiveZone) {
