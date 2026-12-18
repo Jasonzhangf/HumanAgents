@@ -39,7 +39,7 @@ pub struct StreamStepPolicyTable {
     pub default_retry_base_delay_ms: u64,
 }
 
-// @table:runtime object=StreamStepPolicy kind=stream_step_policy module=s5_stream_step_adjudicator
+// Policy defaults for StreamStepPolicy (single constant struct; not a row table).
 pub const DEFAULT_STREAM_STEP_POLICY_TABLE: StreamStepPolicyTable = StreamStepPolicyTable {
     step_clock_anchor_min_secs: 600,
     explicit_fail_excerpt_max_chars: 240,

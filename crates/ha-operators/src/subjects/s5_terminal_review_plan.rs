@@ -58,7 +58,7 @@ pub struct TerminalReviewPolicyTable {
     pub dispatch_summary_max_chars: usize,
 }
 
-// @table:runtime object=TerminalReviewPolicy kind=terminal_review_policy module=s5_terminal_review_plan
+// Policy defaults for TerminalReviewPolicy (single constant struct; not a row table).
 pub const DEFAULT_TERMINAL_REVIEW_POLICY_TABLE: TerminalReviewPolicyTable =
     TerminalReviewPolicyTable {
         root_chain_max_hops: 16,

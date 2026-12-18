@@ -13,10 +13,11 @@ test('changing a CI declaration changes the real selector plan', () => {
   const opts = { projectRoot: process.cwd() };
 
   try {
-    assert.deepEqual(
-      planAffectedCi(['crates/ha-runtime/src/lib.rs'], opts).map((step) => step.name),
-      ['test:rust(ha-runtime,ha-server)', 'test:gates'],
-    );
+    const names = planAffectedCi(['crates/ha-runtime/src/lib.rs'], opts).map((step) => step.name);
+    assert.equal(names[0], 'test:rust(ha-runtime,ha-server)');
+    assert.match(names[1], /^tableAudit:(strict|skip)$/);
+    assert.equal(names[2], 'chipFreezeGate');
+    assert.equal(names[3], 'test:gates');
     runtimeRule.plan = ['ha-runtime'];
     assert.deepEqual(
       planAffectedCi(['crates/ha-runtime/src/lib.rs'], opts).map((step) => step.name),
@@ -136,15 +137,17 @@ test('changing a UI view rule in FILE_RULES changes the real selector plan', () 
   const opts = { projectRoot: process.cwd() };
 
   try {
+    const names = planAffectedCi(['docs/ui/views/design-view.js'], opts).map((step) => step.name);
+    assert.match(names[0], /^tableAudit:(strict|skip)$/);
+    assert.equal(names[1], 'chipFreezeGate');
     assert.deepEqual(
-      planAffectedCi(['docs/ui/views/design-view.js'], opts).map((step) => step.name),
+      names.slice(2),
       ['test:gates', 'test:ui:syntax', 'test:ui:behavior', 'test:ui:design'],
     );
     uiViewRule.plan = ['ui', 'gates'];
-    assert.deepEqual(
-      planAffectedCi(['docs/ui/views/design-view.js'], opts).map((step) => step.name),
-      ['test:gates', 'test:ui:syntax'],
-    );
+    const narrowed = planAffectedCi(['docs/ui/views/design-view.js'], opts).map((step) => step.name);
+    assert.match(narrowed[0], /^tableAudit:(strict|skip)$/);
+    assert.deepEqual(narrowed.slice(2), ['test:gates', 'test:ui:syntax']);
   } finally {
     uiViewRule.plan = originalPlan;
   }

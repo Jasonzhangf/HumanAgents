@@ -727,7 +727,7 @@ pub struct DesignControlProjectionRow {
     pub default_continue_rounds: Option<u32>,
 }
 
-// @table:projection module=design object=DesignSession
+// @table:decisions module=design object=DesignSession
 pub const DESIGN_CONTROL_PROJECTION_TABLE: &[DesignControlProjectionRow] = &[
     DesignControlProjectionRow {
         status: DesignSessionStatus::Ready,
@@ -836,7 +836,7 @@ pub struct DesignRoundLoopDecisionRow {
     pub action: DesignRoundLoopAction,
 }
 
-// @table:fsm module=design object=DesignRoundLoop
+// @table:decisions module=design object=DesignRoundLoop
 pub static DESIGN_ROUND_LOOP_DECISION_TABLE: &[DesignRoundLoopDecisionRow] = &[
     DesignRoundLoopDecisionRow {
         budget_exhausted: true,
@@ -972,7 +972,7 @@ pub struct DesignDocMaterializeRow {
     pub action: DesignDocMaterializeAction,
 }
 
-// @table:policies module=design object=DesignDocMaterialize
+// @table:decisions module=design object=DesignDocMaterialize
 pub static DESIGN_DOC_MATERIALIZE_POLICY_TABLE: &[DesignDocMaterializeRow] = &[
     DesignDocMaterializeRow {
         phase: DesignDocMaterializePhase::LegacyPreRound,

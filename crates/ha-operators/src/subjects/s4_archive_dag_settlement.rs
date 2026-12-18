@@ -62,7 +62,7 @@ pub struct CloseOutcomePolicyRow {
     pub process_label: &'static str,
 }
 
-// @table:runtime object=TaskCloseOutcomePolicy kind=task_close_outcome_policy module=s4_archive_dag_settlement
+// @table:decisions object=TaskCloseOutcomePolicy module=s4_archive_dag_settlement
 pub const TASK_CLOSE_OUTCOME_POLICY_TABLE: &[CloseOutcomePolicyRow] = &[
     CloseOutcomePolicyRow {
         code: CloseOutcomeCode::Succeeded,
@@ -93,7 +93,7 @@ pub struct StorageRetentionPolicyTable {
     pub summary_total_clip_chars: usize,
 }
 
-// @table:runtime object=StorageRetentionPolicy kind=storage_retention_policy module=s4_archive_dag_settlement
+// Policy defaults for StorageRetentionPolicy (single constant struct; not a row table).
 pub const DEFAULT_STORAGE_RETENTION_POLICY_TABLE: StorageRetentionPolicyTable =
     StorageRetentionPolicyTable {
         target_watermark_pct: 80,
@@ -122,7 +122,7 @@ struct StorageTier2QuotaRule {
     mode: StorageTier2QuotaMode,
 }
 
-// @table:runtime object=StorageTier2QuotaRule kind=storage_tier2_quota_policy module=s4_archive_dag_settlement
+// @table:decisions object=StorageTier2QuotaRule module=s4_archive_dag_settlement
 const STORAGE_TIER2_QUOTA_POLICY_TABLE: &[StorageTier2QuotaRule] = &[
     StorageTier2QuotaRule {
         over_quota: Some(false),

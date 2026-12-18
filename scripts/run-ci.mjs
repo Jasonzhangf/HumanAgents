@@ -140,6 +140,39 @@ function buildAppsdkVerifyStep(projectRoot) {
   };
 }
 
+function findTableAuditTool(projectRoot) {
+  const candidates = [
+    process.env.TABLE_TOOL_PATH,
+    join(homedir(), '.agents/skills/table-driven-architecture/scripts/table_tool.py'),
+    join(projectRoot, '.agents/skills/table-driven-architecture/scripts/table_tool.py'),
+  ].filter(Boolean);
+  return candidates.find((candidate) => existsSync(candidate)) || null;
+}
+
+function buildTableAuditStep(projectRoot) {
+  const tool = findTableAuditTool(projectRoot);
+  if (!tool) {
+    return { name: 'tableAudit:skip', skipReason: 'table_tool.py not found (set TABLE_TOOL_PATH)' };
+  }
+  return {
+    name: 'tableAudit:strict',
+    cmd: 'python3',
+    args: [tool, 'audit', '--root', '.', '--live', '--check-code', '--strict'],
+    cwd: projectRoot,
+  };
+}
+
+function buildChipFreezeGateStep(projectRoot, baseRef) {
+  const args = ['scripts/chip-freeze-gate.mjs'];
+  if (baseRef) args.push('--base', baseRef);
+  return {
+    name: 'chipFreezeGate',
+    cmd: 'node',
+    args,
+    cwd: projectRoot,
+  };
+}
+
 const CRATE_REVERSE_DEPS = {
   'ha-types': ['ha-types', 'ha-config', 'ha-store', 'ha-operators', 'ha-runtime', 'ha-server'],
   'ha-config': ['ha-config', 'ha-operators', 'ha-runtime', 'ha-server'],
@@ -175,7 +208,7 @@ export const FILE_RULES = [
   { when: {}, plan: [] },
 ];
 
-const LINUX = ['rust', 'gates', 'appsdkVerify', 'ui', 'uiBehavior', 'uiDesign', 'mia'];
+const LINUX = ['rust', 'gates', 'tableAudit', 'chipFreezeGate', 'appsdkVerify', 'ui', 'uiBehavior', 'uiDesign', 'mia'];
 const STEPS = [
   { when: { full: true, platform: 'linux' }, plan: LINUX },
   { when: { full: true, platform: 'macos' }, plan: ['macos'] },
@@ -183,6 +216,7 @@ const STEPS = [
   ...['linux', 'all'].map(platform => ({ when: { full: true, platform, withRcc: true }, plan: ['rcc'] })),
   { when: { full: false, rust: true }, plan: ['rust'] },
   { when: { full: false, rust: false, packages: true }, plan: ['packages'] },
+  { when: { full: false, gates: true }, plan: ['tableAudit', 'chipFreezeGate'] },
   ...['gates', 'appsdkVerify', 'ui', 'uiBehavior', 'uiDesign', 'macos', 'android', 'mia'].map(plan => ({ when: { full: false, [plan]: true }, plan })),
   // An empty plan is a valid result for documentation-only changes.
   { when: { full: false }, plan: [] },
@@ -216,6 +250,8 @@ function planCi(changedFiles, opts) {
     rust: () => pnpm('test:rust'),
     packages: () => ({ name: `test:rust(${crates.join(',')})`, cmd: 'cargo', args: ['test', ...crates.flatMap(c => ['-p', c])] }),
     gates: () => pnpm('test:gates'),
+    tableAudit: () => buildTableAuditStep(opts.projectRoot),
+    chipFreezeGate: () => buildChipFreezeGateStep(opts.projectRoot, opts.base),
     appsdkVerify: () => buildAppsdkVerifyStep(opts.projectRoot),
     ui: () => pnpm('test:ui:syntax'),
     uiBehavior: () => pnpm('test:ui:behavior'),

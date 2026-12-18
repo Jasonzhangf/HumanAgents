@@ -77,7 +77,7 @@ pub const DEFAULT_AUXILIARY_EXCERPT_LADDER: &[usize] = &[8192, 4096, 2048, 1024,
 pub const LEGACY_WAKE_NOTICE: &str =
     "收到协作消息。请用 comm.inbox(includeRead=true) 查看原文。";
 
-// @table:runtime object=TurnContextPolicy kind=turn_context_policy module=s5_turn_context_plan
+// Policy defaults for TurnContextPolicy (single constant struct; not a row table).
 pub const DEFAULT_TURN_CONTEXT_POLICY_TABLE: TurnContextPolicyTable = TurnContextPolicyTable {
     recent_inputs_cap: RECENT_INPUTS,
     diagnosis_anomaly_cap: 10,

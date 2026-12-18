@@ -16,7 +16,7 @@ pub struct PiThinkingEffortRule {
     pub pi_flag_value: &'static str,
 }
 
-// @table:protocols object=PiThinkingEffort module=pi_cli_op
+// @table:decisions object=PiThinkingEffort module=pi_cli_op
 pub const PI_THINKING_EFFORT_TABLE: &[PiThinkingEffortRule] = &[
     PiThinkingEffortRule { canonical: "off", pi_flag_value: "off" },
     PiThinkingEffortRule { canonical: "minimal", pi_flag_value: "minimal" },

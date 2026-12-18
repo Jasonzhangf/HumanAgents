@@ -869,8 +869,8 @@ pub struct SkillScopeAdmissionRule {
     pub decision: SkillAdmissionDecision,
 }
 
-// @table:decisions object=SkillScopeAdmission module=context_op
 // Mutually-exclusive total partition across all 4 * 2^3 = 32 combinations via appsdk_table_engine::find_rule:
+// @table:decisions object=SkillScopeAdmission module=context_op
 pub const SKILL_SCOPE_ADMISSION_TABLE: &[SkillScopeAdmissionRule] = &[
     SkillScopeAdmissionRule {
         scope_kind: SkillScopeKind::Workspace,

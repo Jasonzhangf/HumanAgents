@@ -50,7 +50,7 @@ pub struct UsageTelemetryPolicyTable {
     pub attribution_max_top_causes: usize,
 }
 
-// @table:runtime object=UsageTelemetryPolicy kind=usage_telemetry_policy module=s7_usage_telemetry_plan
+// Policy defaults for UsageTelemetryPolicy (single constant struct; not a row table).
 pub const DEFAULT_USAGE_TELEMETRY_POLICY_TABLE: UsageTelemetryPolicyTable =
     UsageTelemetryPolicyTable {
         cache_baseline_days: 14,

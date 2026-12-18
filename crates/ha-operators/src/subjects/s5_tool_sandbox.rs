@@ -339,7 +339,6 @@ pub struct OsSeatbeltEnforcementRule {
     pub decision: OsSeatbeltEnforcementDecision,
 }
 
-// @table:decisions object=OsSeatbeltEnforcement module=s5_tool_sandbox
 // Mutually-exclusive total partition across all 2^6 = 64 fact combinations via appsdk_table_engine::find_rule (Mode::Unique):
 // 1. Unrestricted mode bypasses OS Seatbelt.
 // 2. Non-Unrestricted with restricted_write_dirs requires Seatbelt RestrictedWriteAllowlist (fail-closed if unavailable).
@@ -348,6 +347,7 @@ pub struct OsSeatbeltEnforcementRule {
 //    - WorkspaceWrite / ReAuto (non_critical_writable_or_exempt = false) -> EnforceWorkspaceWriteAllowlist
 //    - Turbo / prompt-exempt (non_critical_writable_or_exempt = true) -> EnforceLocksOnly (protects ~/.ssh/.aws/.gnupg + write_locked_dirs + protected dirs)
 // 5. Non-macOS host without restricted/protected hard scope bypasses Seatbelt cleanly.
+// @table:decisions object=OsSeatbeltEnforcement module=s5_tool_sandbox
 pub const OS_SEATBELT_ENFORCEMENT_TABLE: &[OsSeatbeltEnforcementRule] = &[
     OsSeatbeltEnforcementRule {
         is_unrestricted_mode: Some(true),

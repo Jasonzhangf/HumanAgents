@@ -38,7 +38,7 @@ pub struct ZombieDeadlockPolicyTable {
     pub subject_title_max_chars: usize,
 }
 
-// @table:runtime object=ZombieDeadlockPolicy kind=watchdog_zombie_deadlock_policy module=s7_stall_deadlock_plan
+// Policy defaults for ZombieDeadlockPolicy (single constant struct; not a row table).
 pub const DEFAULT_ZOMBIE_DEADLOCK_POLICY_TABLE: ZombieDeadlockPolicyTable =
     ZombieDeadlockPolicyTable {
         min_retry_cooldown_secs: 600,

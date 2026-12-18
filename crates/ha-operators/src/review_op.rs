@@ -884,11 +884,11 @@ pub struct ReviewTierPolicyRule {
     pub tier: ReviewTier,
 }
 
-// @table:decisions object=ReviewTierPolicy module=review_op
 // Single authoritative risk-based review tier classifier:
 // - High-risk surfaces (chips, rule tables, store, security/auth/permission, cross-machine/OTA, Cargo/build) -> L2MandatoryFull
 // - <= 3 non-high-risk docs/minor config OR mechanically verified code files -> L0MechanicalExempt
 // - Missing paths, >3 files, or unverified non-doc changes -> L1ConsolidatedRoot
+// @table:decisions object=ReviewTierPolicy module=review_op
 pub const REVIEW_TIER_POLICY_TABLE: &[ReviewTierPolicyRule] = &[
     ReviewTierPolicyRule {
         touches_high_risk_surface: Some(true),

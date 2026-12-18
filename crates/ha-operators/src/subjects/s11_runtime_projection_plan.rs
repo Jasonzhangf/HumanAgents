@@ -55,7 +55,7 @@ pub struct CallChainProjectionPolicyTable {
     pub agent_sessions_summary_limit: usize,
 }
 
-// @table:runtime object=CallChainProjectionPolicy kind=callchain_projection_policy module=s11_runtime_projection_plan
+// Policy defaults for CallChainProjectionPolicy (single constant struct; not a row table).
 pub const DEFAULT_CALLCHAIN_PROJECTION_POLICY_TABLE: CallChainProjectionPolicyTable =
     CallChainProjectionPolicyTable {
         default_stall_suspect_secs: 300,
@@ -75,7 +75,7 @@ pub struct ChatFoldAndRollbackPolicyTable {
     pub mirrored_input_window_ms: i64,
 }
 
-// @table:runtime object=ChatFoldAndRollbackPolicy kind=chat_fold_and_rollback_policy module=s11_runtime_projection_plan
+// Policy defaults for ChatFoldAndRollbackPolicy (single constant struct; not a row table).
 pub const DEFAULT_CHAT_FOLD_AND_ROLLBACK_POLICY_TABLE: ChatFoldAndRollbackPolicyTable =
     ChatFoldAndRollbackPolicyTable {
         folded_tail_window: 200,

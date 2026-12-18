@@ -667,16 +667,21 @@ pub fn evaluate_delegated_turn_return_recovery(
         .expect("catch-all rule in DELEGATED_TURN_RETURN_RECOVERY_TABLE")
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct DelegatedContractErrorMarkerRow {
+    pub marker: &'static str,
+}
+
 // @table:decisions object=DelegatedTurnReturnRecovery module=stream_fold_op
-pub const DELEGATED_CONTRACT_ERROR_MARKER_TABLE: &[&str] = &[
-    "HA-ERR-INPUT-002",
-    "独立 Review 契约拒绝",
-    "缺少执行权接收方",
+pub const DELEGATED_CONTRACT_ERROR_MARKER_TABLE: &[DelegatedContractErrorMarkerRow] = &[
+    DelegatedContractErrorMarkerRow { marker: "HA-ERR-INPUT-002" },
+    DelegatedContractErrorMarkerRow { marker: "独立 Review 契约拒绝" },
+    DelegatedContractErrorMarkerRow { marker: "缺少执行权接收方" },
 ];
 
 pub fn is_delegated_contract_error(err: &str) -> bool {
-    appsdk_table_engine::decide(&(DELEGATED_CONTRACT_ERROR_MARKER_TABLE).iter().collect::<Vec<_>>(), appsdk_table_engine::Mode::Ordered, |__r| { let marker = *__r; {
-        err.contains(*marker)
+    appsdk_table_engine::decide(&(DELEGATED_CONTRACT_ERROR_MARKER_TABLE).iter().collect::<Vec<_>>(), appsdk_table_engine::Mode::Ordered, |__r| { let marker = __r.marker; {
+        err.contains(marker)
     } }, |__r| Ok(*__r)).ok().and_then(|__v| __v.into_iter().next())
     .is_some()
 }
@@ -729,6 +734,14 @@ pub fn build_delegated_repair_prompt(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn delegated_contract_error_marker_rows_match_contract_failures() {
+        assert!(is_delegated_contract_error("prefix HA-ERR-INPUT-002 suffix"));
+        assert!(is_delegated_contract_error("独立 Review 契约拒绝：missing verdict"));
+        assert!(is_delegated_contract_error("缺少执行权接收方"));
+        assert!(!is_delegated_contract_error("provider timeout"));
+    }
 
     #[test]
     fn explicit_delegated_review_verdict_parser_is_fail_closed() {

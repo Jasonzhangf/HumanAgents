@@ -46,7 +46,7 @@ pub struct MemoryApprovalPolicyTable {
     pub context_stream_take: usize,
 }
 
-// @table:runtime object=MemoryApprovalPolicy kind=memory_approval_policy module=s8_memory_approval_plan
+// Policy defaults for MemoryApprovalPolicy (single constant struct; not a row table).
 pub const DEFAULT_MEMORY_APPROVAL_POLICY_TABLE: MemoryApprovalPolicyTable =
     MemoryApprovalPolicyTable {
         max_erp_friction_signals: 8,

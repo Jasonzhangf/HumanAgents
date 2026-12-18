@@ -37,7 +37,7 @@ pub struct CloseTurnExecutionPolicyTable {
     pub board_lost_wakeup_title_zh: &'static str,
 }
 
-// @table:runtime object=CloseTurnExecutionPolicy kind=close_turn_execution_policy module=s5_close_turn_execution_plan
+// Policy defaults for CloseTurnExecutionPolicy (single constant struct; not a row table).
 pub const DEFAULT_CLOSE_TURN_EXECUTION_POLICY_TABLE: CloseTurnExecutionPolicyTable =
     CloseTurnExecutionPolicyTable {
         default_rollback_reason_zh: "探索回退",

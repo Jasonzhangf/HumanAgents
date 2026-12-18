@@ -48,9 +48,9 @@ pub struct ProviderCongestionPolicyRule {
     pub keep_existing: bool,
 }
 
-// @table:decisions object=ProviderCongestionPolicy module=retry_op
 // Automatic cross-task throttling and shared cooldown are disabled (`max_inflight_cap = 0`,
 // `base_cooldown_ms = 0`): concurrency is strictly controlled by manual Swarm concurrency.
+// @table:decisions object=ProviderCongestionPolicy module=retry_op
 pub const PROVIDER_CONGESTION_POLICY_TABLE: &[ProviderCongestionPolicyRule] = &[
     ProviderCongestionPolicyRule {
         signal: ProviderCongestionSignal::RateLimited,

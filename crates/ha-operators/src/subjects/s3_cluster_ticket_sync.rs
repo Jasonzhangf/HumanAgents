@@ -60,7 +60,7 @@ pub struct ClusterSyncPolicyTable {
     pub exempt_simple_kinds: &'static [&'static str],
 }
 
-// @table:runtime object=ClusterSyncPolicy kind=cluster_ticket_sync_policy module=s3_cluster_ticket_sync
+// Policy defaults for ClusterSyncPolicy (single constant struct; not a row table).
 pub const DEFAULT_CLUSTER_SYNC_POLICY_TABLE: ClusterSyncPolicyTable = ClusterSyncPolicyTable {
     inbox_summary_max_chars: 600,
     exempt_simple_kinds: &["simple", "fast", "search", "discussion"],
@@ -74,10 +74,15 @@ pub enum RemoteTicketReportDirection {
     Invalid,
 }
 
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RemoteTicketReportRecoveryStateRow {
+    pub status: CrossMachineTicketStatus,
+}
+
 // @table:decisions object=RemoteTicketRecoveryStates module=s3_cluster_ticket_sync
-pub const REMOTE_TICKET_REPORT_RECOVERY_STATES: &[CrossMachineTicketStatus] = &[
-    CrossMachineTicketStatus::Dispatched,
-    CrossMachineTicketStatus::Accepted,
+pub const REMOTE_TICKET_REPORT_RECOVERY_STATES: &[RemoteTicketReportRecoveryStateRow] = &[
+    RemoteTicketReportRecoveryStateRow { status: CrossMachineTicketStatus::Dispatched },
+    RemoteTicketReportRecoveryStateRow { status: CrossMachineTicketStatus::Accepted },
 ];
 
 // @table:decisions object=RemoteTicketDirection module=s3_cluster_ticket_sync
@@ -543,7 +548,7 @@ fn classify_recoverable_inbound_direction(
     req: RemoteTicketRecoveryRequest,
 ) -> Result<ClassifiedRecoveryDirection, String> {
     let recoverable = find_rule(REMOTE_TICKET_REPORT_RECOVERY_STATES, |state| {
-        *state == ctx.remote.status
+        state.status == ctx.remote.status
     })
     .map_err(|error| error.to_string())?;
     if recoverable.is_none() {
@@ -1124,6 +1129,17 @@ mod tests {
     use super::*;
     use ha_types::TaskStatus;
     use std::collections::BTreeMap;
+
+    #[test]
+    fn remote_ticket_recovery_state_rows_cover_dispatched_and_accepted() {
+        assert_eq!(REMOTE_TICKET_REPORT_RECOVERY_STATES.len(), 2);
+        assert!(REMOTE_TICKET_REPORT_RECOVERY_STATES
+            .iter()
+            .any(|row| row.status == CrossMachineTicketStatus::Dispatched));
+        assert!(REMOTE_TICKET_REPORT_RECOVERY_STATES
+            .iter()
+            .any(|row| row.status == CrossMachineTicketStatus::Accepted));
+    }
 
     fn sample_cluster(local_node_id: &str) -> ClusterState {
         ClusterState {

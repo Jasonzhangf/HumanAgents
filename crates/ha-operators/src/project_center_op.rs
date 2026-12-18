@@ -2711,7 +2711,7 @@ pub struct RequirementsDocCandidateRow {
     pub format: RequirementsDocFormat,
 }
 
-// @table:policies object=RequirementsDocCandidate kind=requirements_doc_candidates module=project_center_op
+// @table:decisions object=RequirementsDocCandidate module=project_center_op
 pub const REQUIREMENTS_DOC_CANDIDATE_TABLE: &[RequirementsDocCandidateRow] = &[
     RequirementsDocCandidateRow {
         priority: 1,
@@ -2756,7 +2756,7 @@ pub struct RequirementsGoalJsonFieldRow {
     pub extractor: RequirementsJsonExtractorKind,
 }
 
-// @table:policies object=RequirementsGoalJsonField kind=requirements_goal_json_priority module=project_center_op
+// @table:decisions object=RequirementsGoalJsonField module=project_center_op
 pub const REQUIREMENTS_GOAL_JSON_FIELD_PRIORITY_TABLE: &[RequirementsGoalJsonFieldRow] = &[
     RequirementsGoalJsonFieldRow {
         priority: 1,

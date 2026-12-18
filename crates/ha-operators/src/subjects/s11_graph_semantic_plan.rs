@@ -42,7 +42,7 @@ pub struct GraphSemanticPolicyTable {
     pub kept_bracket_tags: &'static [&'static str],
 }
 
-// @table:runtime object=GraphSemanticPolicy kind=graph_semantic_policy module=s11_graph_semantic_plan
+// Policy defaults for GraphSemanticPolicy (single constant struct; not a row table).
 pub const DEFAULT_GRAPH_SEMANTIC_POLICY_TABLE: GraphSemanticPolicyTable = GraphSemanticPolicyTable {
     max_badges: 3,
     title_max_chars: 48,
