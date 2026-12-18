@@ -214,6 +214,7 @@ pub fn build_system_ui_schema_value() -> Value {
         "ok": true,
         "schemaVersion": 1,
         "operationContractCount": ha_config::OPERATION_CONTRACT_TABLE.len(),
+        "operationRegistry": ha_config::export_operation_registry_json(),
         "resourceOperations": Value::Array(ha_config::HTTP_UI_OP_CONTRACT_TABLE.iter().map(|r| json!({ "route": r.route, "guard": r.guard, "schema": ha_config::compile_param_schema(r.params) })).collect()),
         "resourceQueries": super::query_table::export_resource_query_routes_json(),
         "runtimeEvents": ha_config::export_runtime_events_json(),
