@@ -78,6 +78,9 @@ function hasTaskSnapshotChanged(prev, next) {
   return prev.updatedAt !== next.updatedAt
     || prev.status !== next.status
     || prev.stage !== next.stage
+    || String(prev.runtimeStatus || '') !== String(next.runtimeStatus || '')
+    || String(prev.title || '') !== String(next.title || '')
+    || String(prev.currentStep || '') !== String(next.currentStep || '')
     || Number(prev.turnCount || 0) !== Number(next.turnCount || 0)
     || Number(prev.ownerEpoch || 0) !== Number(next.ownerEpoch || 0)
     || String(prev.currentOwner || '') !== String(next.currentOwner || '')

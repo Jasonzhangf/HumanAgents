@@ -441,6 +441,95 @@ test('createRuntimeSyncController integration: >6 task burst coalesces to 1 snap
     await staleRefresh;
     assert.equal(state.projId, 'proj-beta');
     assert.equal(state.workspaces[0]?.id, 'ws-1');
+
+    // 4. UiSseIntakeChip schedules liveJournal on task.started and task.reopened
+    for (const kind of ['task.started', 'task.reopened']) {
+      const intake = UiSseIntakeChip.evaluate({
+        hidden: false,
+        deltaAction: 'patch_task',
+        kind,
+        taskId: 't-live-1',
+        activeAgentKey: 'agent-beta-main',
+        activeProjectId: 'proj-beta',
+      });
+      assert.equal(intake.addJournalTaskId, 't-live-1');
+      assert.ok(intake.schedules.some((s) => s.lane === 'liveJournal'), `${kind} must schedule liveJournal`);
+    }
+
+    // 5. Same-epoch refreshAll coalescing awaits the active refresh and runs a trailing pass
+    let resolveAlphaSnap = null;
+    let snapCallNum = 0;
+    const prevGetStateSnapshot = controller;
+    void prevGetStateSnapshot;
+    const coalescedState = createInitialUiStoreState();
+    coalescedState.viewMode = 'agent';
+    coalescedState.projId = 'proj-alpha';
+    coalescedState.agentKey = 'agent-alpha-exp';
+    coalescedState.navEpoch = 2;
+    const c2 = createRuntimeSyncController({
+      state: coalescedState,
+      buildDaemonUrl: (p) => `/mock-node-a${p}`,
+      getDaemonToken: () => '',
+      setDaemonToken: () => {},
+      configureRemoteAuthModal: () => {},
+      findCurrentSelection: () => ({
+        ws: { id: 'ws-1', name: 'Alpha' },
+        proj: { id: 'proj-alpha', name: 'Alpha', agents: [{ key: 'agent-alpha-exp', role: 'explicit' }] },
+        agent: { key: 'agent-alpha-exp', role: 'explicit' },
+      }),
+      nodePool: { discoverNodes: async () => [], requestNode: async () => ({}) },
+      els: {},
+      apiClient: {
+        openEventStream: () => new MockStream(),
+        getWorkspaces: async () => ({ globalProjects: [], workspaces: [{ id: 'ws-1', projects: [{ id: 'proj-alpha', name: 'Alpha', agents: [{ key: 'agent-alpha-exp', role: 'explicit' }] }] }] }),
+        getChatHistory: async () => ({ ok: true, messages: [], tasks: [] }),
+        getChatQueue: async () => ({ ok: true, items: [] }),
+        getLiveness: async () => ({ ok: true, tasksVersion: snapCallNum >= 2 ? 22 : 20 }),
+        getStateSnapshot: () => {
+          snapCallNum += 1;
+          if (snapCallNum === 1) {
+            return new Promise((resolve) => { resolveAlphaSnap = resolve; });
+          }
+          return Promise.resolve({
+            ok: true,
+            unchanged: false,
+            tasksVersion: 22,
+            activeTasks: [{ taskId: 't-post-send', projectId: 'proj-alpha', agentKey: 'agent-alpha-exp', title: '新任务', status: 'running', runtimeStatus: 'busy' }],
+            activeIntakes: [],
+            projection: { tasksVersion: 22 },
+          });
+        },
+        getProviders: async () => ({ ok: true }),
+        getRuntimeStatus: async () => ({ ok: true }),
+        getZTermMachines: async () => ({ ok: true }),
+        getClusterStatus: async () => ({ ok: true }),
+        getMemoryPending: async () => ({ summaryOnly: true, globalTotal: 0, byProject: {} }),
+      },
+      appRenderer: { schedule: async () => {} },
+      syncProviderSelector: () => {},
+      syncStartupGateModal: () => {},
+      openVaultModal: () => {},
+      openSettingsModal: () => {},
+    });
+
+    const firstInFlight = c2.refreshAll({ includeBackgroundShards: false });
+    const postSendRefresh = c2.refreshAll({ includeBackgroundShards: false });
+    let postSendSettledEarly = false;
+    void postSendRefresh.then(() => { postSendSettledEarly = true; });
+    await Promise.resolve();
+    assert.equal(postSendSettledEarly, false, 'same-epoch refreshAll after chat.send must wait for active refresh and re-sync');
+
+    resolveAlphaSnap({
+      ok: true,
+      unchanged: false,
+      tasksVersion: 20,
+      activeTasks: [],
+      activeIntakes: [],
+      projection: { tasksVersion: 20 },
+    });
+    await Promise.all([firstInFlight, postSendRefresh]);
+    assert.equal(snapCallNum, 2, 'coalesced post-send refresh must execute trailing snapshot fetch');
+    assert.equal(coalescedState.tasks.some((x) => x.taskId === 't-post-send'), true);
   } finally {
     streams.forEach((s) => s.close());
     t.mock.timers.reset();

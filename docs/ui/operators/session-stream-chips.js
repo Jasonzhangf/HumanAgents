@@ -106,25 +106,25 @@ export const UI_USER_CHANNEL_RULE_TABLE = [
     id: 'qq',
     channelKeywords: ['qq'],
     contentPrefixes: ['[QQ'],
-    label: '人类 · QQ 通道',
+    label: '用户发送 · QQ',
   },
   {
     id: 'remote_cluster',
     channelKeywords: ['remote', 'cluster'],
     contentPrefixes: [],
-    label: '人类 · 远端节点',
+    label: '用户发送 · 远端节点',
   },
   {
     id: 'cli_api',
     channelKeywords: ['cli', 'api'],
     contentPrefixes: [],
-    label: '人类 · CLI / API',
+    label: '用户发送 · CLI / API',
   },
   {
     id: 'patrol_timer',
     channelKeywords: ['patrol', 'timer'],
     contentPrefixes: [],
-    label: '定时巡检触发',
+    label: '外部派发 · 定时巡检',
   },
 ];
 
@@ -132,15 +132,15 @@ export const UI_USER_CHANNEL_RULE_TABLE = [
  * @table:ui object=UiDispatchSourceRule kind=ui_dispatch_source_rule module=session_stream_chips
  */
 export const UI_DISPATCH_SOURCE_RULE_TABLE = {
-  bugAutoLabel: 'Bug 中心 · 自动派发',
-  bugManualLabel: 'Bug 中心派发',
-  ticketPrefix: 'Ticket 派发',
-  parentTaskLabel: '上级任务派发',
-  implicitExternalPrefix: '派发输入',
+  bugAutoLabel: '外部派发 · Bug 自动',
+  bugManualLabel: '外部派发 · Bug 中心',
+  ticketPrefix: '外部派发 · Ticket',
+  parentTaskLabel: '外部派发 · 上级任务',
+  implicitExternalPrefix: '外部派发',
   explicitExternalPrefix: '外部派发',
-  implicitDefaultLabel: '派发输入 · 交互 Agent',
-  explicitDefaultLabel: '人类 · 任务派发',
-  defaultUserChannelLabel: '人类 · 控制台',
+  implicitDefaultLabel: '外部派发 · 交互 Agent',
+  explicitDefaultLabel: '用户发送',
+  defaultUserChannelLabel: '用户发送',
 };
 
 /**
@@ -729,6 +729,10 @@ function evaluateMessagePresentationPlan(input = {}, tablesOverride = null) {
       ? (allTasks || []).filter((t) => t.projectId === meta.projId && !isDesignMemberTask(t) && isActiveRunningStatus(t.status)).length
       : 0;
     const rawIncomingTs = m?.ts || m?.data?.createdAt || '';
+    const cleanWs = String(meta.wsName || '').replace(/\s*项目$/, '');
+    const originName = cleanWs && cleanWs !== meta.agentName && !String(meta.agentName || '').includes(cleanWs)
+      ? `${cleanWs} / ${meta.agentName}`
+      : (meta.agentName || cleanWs || 'Agent');
     return {
       kind: 'incoming_agent',
       role,
@@ -743,9 +747,10 @@ function evaluateMessagePresentationPlan(input = {}, tablesOverride = null) {
         liveCount,
         isRunning: liveCount > 0,
         targetKey: meta.explicitAgentKey || meta.agentKey || '',
-        cleanWs: String(meta.wsName || '').replace(/\s*项目$/, ''),
+        cleanWs,
+        sourceLabel: `外部派发 · ${originName}`,
         rawIncomingTs,
-        formattedTime: formatMonthDayMinute(rawIncomingTs, false),
+        formattedTime: formatMonthDayMinute(rawIncomingTs, true),
       },
     };
   }
@@ -780,6 +785,11 @@ function evaluateMessagePresentationPlan(input = {}, tablesOverride = null) {
   const historyPreview = isCollapsedHistory ? buildHistoryDeliveryPreview(content, policy) : '';
   const conclusionPlan = isTaskConclusion ? evaluateTaskConclusionPlan(m, linkedTask, tablesOverride) : null;
 
+  const isExternalDispatch = Boolean(
+    role === 'user' && (channelMeta.isBugCenter || String(channelMeta.channel || '').startsWith('外部派发')),
+  );
+  const userSourceLabel = role === 'user' ? channelMeta.channel : '';
+
   return {
     kind: 'standard',
     role,
@@ -793,6 +803,8 @@ function evaluateMessagePresentationPlan(input = {}, tablesOverride = null) {
     isFormalReport,
     isPlainWebUser,
     isPlainAssistant,
+    isExternalDispatch,
+    userSourceLabel,
     channelMeta,
     rawTs,
     formattedTs,

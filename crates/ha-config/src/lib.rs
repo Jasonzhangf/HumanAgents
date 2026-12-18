@@ -259,6 +259,29 @@ mod tests {
                 "surface {mask:?} must expose `plan.update` to model"
             );
         }
+        // task.set_title must be model-exposed strictly to Interaction Agents (Ceo | Explicit)
+        for mgr_mask in [
+            crate::op_contract_table::RoleSurfaceMask::CEO,
+            crate::op_contract_table::RoleSurfaceMask::EXPLICIT,
+        ] {
+            assert!(
+                crate::tools::model_exposed_tools_for_mask(mgr_mask).contains(&"task.set_title"),
+                "surface {mgr_mask:?} must expose `task.set_title` to model"
+            );
+        }
+        for non_mgr_mask in [
+            crate::op_contract_table::RoleSurfaceMask::IMPLICIT,
+            crate::op_contract_table::RoleSurfaceMask::SUB_WORKER,
+            crate::op_contract_table::RoleSurfaceMask::SUB_REVIEWER,
+            crate::op_contract_table::RoleSurfaceMask::MEMORY,
+            crate::op_contract_table::RoleSurfaceMask::PATROL,
+            crate::op_contract_table::RoleSurfaceMask::AUDITOR,
+        ] {
+            assert!(
+                !crate::tools::model_exposed_tools_for_mask(non_mgr_mask).contains(&"task.set_title"),
+                "surface {non_mgr_mask:?} must NOT expose `task.set_title` to model"
+            );
+        }
     }
 
     #[test]

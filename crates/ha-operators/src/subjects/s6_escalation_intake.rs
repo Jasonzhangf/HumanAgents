@@ -900,16 +900,9 @@ fn adjudicate_chat_intake_dispatch(
             .ok_or_else(|| "CHAT_INTAKE_UNSTEERED_ROUTE_TABLE_NO_MATCH".to_string())?;
 
             match matched.mode {
-                UnsteeredIntakeMode::DirectLocalDispatch => {
-                    let first_line = validated
-                        .text
-                        .lines()
-                        .map(str::trim)
-                        .find(|l| !l.is_empty())
-                        .unwrap_or("New Task");
-                    let title: String = first_line.chars().take(60).collect();
-                    ChatIntakeDispatchKind::DirectLocalDispatch { title }
-                }
+                UnsteeredIntakeMode::DirectLocalDispatch => ChatIntakeDispatchKind::DirectLocalDispatch {
+                    title: ha_types::PENDING_REQUIREMENT_TITLE.to_string(),
+                },
                 UnsteeredIntakeMode::ClassifyViaAuxiliaryModel => {
                     ChatIntakeDispatchKind::ClassifyNewOrSteer
                 }
@@ -1967,7 +1960,7 @@ mod tests {
         assert_eq!(
             unix_path.dispatch,
             ChatIntakeDispatchKind::DirectLocalDispatch {
-                title: "/Volumes/extension/code/humanagent".into()
+                title: ha_types::PENDING_REQUIREMENT_TITLE.into()
             }
         );
         // Cross-project CEO still routes through ClassifyNewOrSteer even when idle.
@@ -2028,7 +2021,7 @@ mod tests {
         assert_eq!(
             preempted.dispatch,
             ChatIntakeDispatchKind::DirectLocalDispatch {
-                title: "立即处理".into()
+                title: ha_types::PENDING_REQUIREMENT_TITLE.into()
             }
         );
 
@@ -2126,7 +2119,7 @@ mod tests {
         assert_eq!(
             replay_explicit.dispatch,
             ChatIntakeDispatchKind::DirectLocalDispatch {
-                title: "/clear".into()
+                title: ha_types::PENDING_REQUIREMENT_TITLE.into()
             }
         );
 

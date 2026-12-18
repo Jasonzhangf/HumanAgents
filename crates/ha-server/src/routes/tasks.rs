@@ -56,6 +56,8 @@ fn hash_tasks_fingerprint(tasks: &[ha_runtime::ProjectedTask], hasher: &mut Defa
         let t = &pt.snapshot;
         t.task_id.hash(hasher);
         std::mem::discriminant(&t.status).hash(hasher);
+        std::mem::discriminant(&pt.runtime_status).hash(hasher);
+        t.title.hash(hasher);
         t.updated_at.hash(hasher);
         t.owner_epoch.hash(hasher);
         t.turn_count.hash(hasher);

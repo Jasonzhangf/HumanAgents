@@ -9,6 +9,7 @@ import { esc } from '../../operators/task-tree.js';
 import { bindActionTable } from '../../operators/dom-action-table.js';
 import { openImageLightbox } from './task-action-events.js';
 import { isTaskLive, isUserFacingAgent } from '../../operators/op-table.js';
+import { commitUiStateDelta } from '../../operators/ui-state-dag.js';
 import { runUiEffect } from '../../operators/ui-effect-table.js';
 import { clearComposerTargetRef, renderComposerTargetRef } from '../../views/session/composer-bar.js';
 import {
@@ -536,6 +537,10 @@ export function createComposerEvents(ctx) {
         return;
       }
       const sendRes = await runUiEffect(plan.effectId, plan.payload, ctx);
+      if (sendRes?.task?.taskId) {
+        state.focusedJournalHtmlByTask?.delete?.(sendRes.task.taskId);
+        commitUiStateDelta(state, 'task_patch', { tasks: [sendRes.task] });
+      }
       if (sendRes?.decision?.kind === 'slash_command') {
         apiClient.invalidateChatCache?.(agent.key);
         const cmd = sendRes.decision.command;

@@ -532,6 +532,25 @@ test('UI_LIVE_STEP_ICON_TABLE, deriveLiveStepSummaryPure, formatElapsedChinese, 
   assert.equal(bugUser.isPlainWebUser, false);
   assert.equal(bugUser.showChannelHeader, true);
   assert.equal(bugUser.showQuietFooter, false);
+  assert.equal(bugUser.isExternalDispatch, true);
+  assert.equal(bugUser.userSourceLabel, '外部派发 · Bug 中心');
+  assert.equal(plainUser.isExternalDispatch, false);
+  assert.equal(plainUser.userSourceLabel, '用户发送');
+
+  const qqUser = UiSessionChannelAndDispatchChip.evaluate({
+    message: { seq: 31, ts: '2026-12-18T10:02:10Z', data: { role: 'user', channel: 'qqbot', content: '查进度' } },
+    selection,
+  });
+  assert.equal(qqUser.isExternalDispatch, false);
+  assert.equal(qqUser.userSourceLabel, '用户发送 · QQ');
+
+  const extIncoming = UiSessionChannelAndDispatchChip.evaluate({
+    message: { seq: 32, ts: '2026-12-18T10:02:20Z', data: { role: 'user', content: '[来自 global:ceo · 派发任务]\n请审计布局' } },
+    selection,
+    topology: { globalProjects: [{ id: 'global', name: '全局总控', agents: [{ key: 'global:ceo', name: 'CEO', role: 'ceo' }] }], workspaces: [] },
+  });
+  assert.equal(extIncoming.kind, 'incoming_agent');
+  assert.equal(extIncoming.incoming.sourceLabel, '外部派发 · 全局总控 / CEO');
 
   const conclusionMsg = UiSessionChannelAndDispatchChip.evaluate({
     message: {

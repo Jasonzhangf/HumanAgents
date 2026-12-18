@@ -51,7 +51,7 @@ pub const PROMPT_TOOL_CATEGORY_TABLE: &[ToolCategoryPromptLink] = &[
     },
     ToolCategoryPromptLink {
         category: PromptToolCategory::HumanChannel,
-        tool_summary: "ask.user, user.reply, qqbot.send, browser.takeover, vault.request_credential",
+        tool_summary: "task.set_title, ask.user, user.reply, qqbot.send, browser.takeover, vault.request_credential",
         linked_items: &["user_relation_explicit_ceo"],
     },
     ToolCategoryPromptLink {

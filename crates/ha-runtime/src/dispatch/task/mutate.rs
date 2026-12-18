@@ -512,6 +512,70 @@ pub(super) fn op_task_update(ctx: KernelToolCtx<'_>) -> BoxToolFuture<'_> {
     })
 }
 
+pub(super) fn op_task_set_title(ctx: KernelToolCtx<'_>) -> BoxToolFuture<'_> {
+    Box::pin(async move {
+        if !ha_operators::fsm::lookup_role_policy_for_key(
+            ctx.holder,
+            ctx.snap.subagent_role,
+            ctx.snap.is_design_member(),
+        )
+        .can_emit_user_chat
+        {
+            return Err(ha_operators::fsm::format_agent_error(
+                ha_operators::fsm::AgentErrorCode::RoleToolNotAllowed,
+                "task.set_title 仅允许交互 Agent 或全局 CEO 调用。",
+            ));
+        }
+        let tid = ctx
+            .args
+            .trimmed("taskId")
+            .filter(|s| !s.is_empty())
+            .unwrap_or(ctx.task_id)
+            .to_string();
+        let raw_title = ctx.args.trimmed("title").unwrap_or("");
+        let clean_title = ha_operators::intake_op::sanitize_requirement_title(raw_title)
+            .map_err(|msg| {
+                ha_operators::fsm::format_agent_error(
+                    ha_operators::fsm::AgentErrorCode::InvalidInput,
+                    &msg,
+                )
+            })?;
+        let session_title = ctx
+            .args
+            .alias_trimmed(&["sessionTitle", "session_title"])
+            .and_then(|s| ha_operators::intake_op::sanitize_requirement_title(s).ok());
+
+        crate::subjects::s4_execution::mutate_task_via_chip(
+            ctx.rt,
+            &tid,
+            ctx.task_id,
+            ctx.holder,
+            Some(&clean_title),
+            None,
+            None,
+            None,
+            None,
+        )
+        .await?;
+
+        if let Some(proj_id) = ctx
+            .rt
+            .get_task(&tid)
+            .and_then(|t| t.snapshot.project_id)
+            .filter(|pid| !pid.trim().is_empty() && !ha_types::is_global_project(pid))
+        {
+            let preferred = session_title.as_deref().unwrap_or(&clean_title);
+            let _ = ctx.rt.auto_rename_project_if_unlocked(&proj_id, preferred);
+        }
+
+        ok_json(json!({
+            "ok": true,
+            "taskId": tid,
+            "title": clean_title,
+        }))
+    })
+}
+
 pub(super) fn op_plan_update(ctx: &KernelToolCtx<'_>) -> Result<String, String> {
     let target_tid = ctx
         .args

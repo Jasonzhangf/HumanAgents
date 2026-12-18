@@ -379,6 +379,7 @@ const TOOL_LABELS = {
   search_web: '网络搜索', 'code.query': '代码查询', 'code.symbols': '符号检索',
   'code.calls': '调用链', 'code.value_flow': '值流分析',
   'task.create': '创建任务', 'task.inspect': '检查任务', 'task.close': '关闭任务',
+  'task.set_title': '命名需求',
   'checkpoint.read': '读取检查点', 'plan.update': '更新计划', 'user.reply': '回复用户',
   'ticket.create': '安排协作', 'ticket.update': '同步协作进展', 'ticket.resolve': '确认交付',
   'comm.send': '同步消息', 'memory.propose_approval': '记忆提案', 'turn.end': '结束本轮', 'ask.user': '询问用户',
@@ -406,6 +407,10 @@ const NON_SHELL_TARGET_SUMMARY_TABLE = [
   {
     match: (n) => n === 'task.create' || n === 'ticket.create',
     format: (a) => [pickStr(a, 'subagentRole'), pickStr(a, 'taskKind', 'kind') ? `[${pickStr(a, 'taskKind', 'kind')}]` : '', pickStr(a, 'title')].filter(Boolean).join(' · '),
+  },
+  {
+    match: (n) => n === 'task.set_title',
+    format: (a) => pickStr(a, 'title'),
   },
   {
     match: (n) => ['task.inspect', 'task.close', 'checkpoint.read'].includes(n),

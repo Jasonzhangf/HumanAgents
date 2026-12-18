@@ -106,6 +106,33 @@ pub fn default_workspace_name_from_cwd(cwd: &str) -> String {
         .unwrap_or_else(|| "workspace".to_string())
 }
 
+/// Pure sanitizer for structured requirement titles supplied by Interaction Agents (`task.set_title`).
+/// Strips leading markdown headings/emphasis/bullets and quotes, collapses whitespace/newlines,
+/// enforces length <= 60 chars, and rejects empty or placeholder strings.
+pub fn sanitize_requirement_title(raw: &str) -> Result<String, String> {
+    let collapsed: String = raw
+        .replace('\r', " ")
+        .replace('\n', " ")
+        .split_whitespace()
+        .collect::<Vec<_>>()
+        .join(" ");
+    let stripped = collapsed
+        .trim()
+        .trim_start_matches(|c: char| matches!(c, '#' | '-' | '*' | '>' | '`' | ' ' | '•' | '·'))
+        .trim_end_matches(|c: char| matches!(c, '`' | ' ' | '*' | '：' | ':'))
+        .trim()
+        .trim_matches(|c: char| matches!(c, '"' | '\'' | '“' | '”' | '‘' | '’' | '「' | '」' | '【' | '】'))
+        .trim();
+    if stripped.is_empty() || stripped == ha_types::PENDING_REQUIREMENT_TITLE || stripped == "新任务" {
+        return Err("需求标题不能为空，且不能使用占位符或纯 Markdown 符号；请传简洁纯文本标题（8-24字）。".to_string());
+    }
+    if !valid_field(stripped) {
+        return Err("需求标题包含非法工具调用或控制标记，请改用纯文本语义标题。".to_string());
+    }
+    let clean: String = stripped.chars().take(60).collect();
+    Ok(clean)
+}
+
 /// Pure operator that normalizes a concise auto-generated project title from
 /// an explicit model `sessionTitle`, a checkpoint title/summary, or the user request.
 pub fn derive_auto_project_name(
@@ -575,6 +602,22 @@ mod tests {
             derive_auto_project_name(parsed.session_title.as_deref(), None, "fallback").as_deref(),
             Some("修复工作区弹窗与自动命名")
         );
+    }
+
+    #[test]
+    fn sanitize_requirement_title_strips_markdown_and_rejects_placeholder() {
+        assert_eq!(
+            sanitize_requirement_title("## **统一会话输入块与语义命名** ").unwrap(),
+            "统一会话输入块与语义命名"
+        );
+        assert_eq!(
+            sanitize_requirement_title("「排查实时进度刷新卡住」\n补充说明").unwrap(),
+            "排查实时进度刷新卡住」 补充说明"
+        );
+        assert!(sanitize_requirement_title("** ：**").is_err());
+        assert!(sanitize_requirement_title("   ").is_err());
+        assert!(sanitize_requirement_title(ha_types::PENDING_REQUIREMENT_TITLE).is_err());
+        assert!(sanitize_requirement_title("shell(ls)").is_err());
     }
 
     #[test]

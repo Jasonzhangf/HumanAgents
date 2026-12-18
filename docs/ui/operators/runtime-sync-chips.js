@@ -395,6 +395,7 @@ export function createSyncCircuitLedger(nowMs = Date.now()) {
       runSeq: 0,
       inFlight: false,
       inFlightEpoch: -1,
+      inFlightPromise: null,
       queued: false,
     },
     lanes: {
@@ -586,16 +587,18 @@ function evaluateSseDeltaIntake(hotInput = {}, coldOverride = null) {
 
   if (route.action === 'patch_task') {
     const hasTid = Boolean(taskId);
-    const refreshJournalOnRetry = kind === 'task.retry' && hasTid;
+    const refreshJournalOnTaskTransition = (
+      kind === 'task.retry' || kind === 'task.started' || kind === 'task.reopened'
+    ) && hasTid;
     const schedules = [{ lane: 'sseDelta', delayMs: route.sseDelayMs }];
-    if (refreshJournalOnRetry) {
+    if (refreshJournalOnTaskTransition) {
       schedules.push({ lane: 'liveJournal', delayMs: 260 });
     }
     return {
       ...EMPTY_INTAKE_PLAN,
       matchedRule: 'patch_task',
       addTaskId: hasTid ? taskId : null,
-      addJournalTaskId: refreshJournalOnRetry ? taskId : null,
+      addJournalTaskId: refreshJournalOnTaskTransition ? taskId : null,
       patchLiveActivity: Boolean(hasTid && hotInput.hasLiveActivity),
       setFlags: {
         ...EMPTY_INTAKE_PLAN.setFlags,
