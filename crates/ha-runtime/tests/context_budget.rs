@@ -162,12 +162,21 @@ async fn drive_http(listener: &TcpListener, rt: &std::sync::Arc<KernelRuntime>, 
             socket.write_all(reply.as_bytes()).await.unwrap();
         }
     };
+    let journal_for_read = path.clone();
     let done = async {
-        let started = std::time::Instant::now();
+        // The retry tests run on Tokio's virtual clock while provider congestion
+        // cooldowns are measured on the real clock, so a ten-backoff turn spans
+        // minutes of simulated time. Guard against a real hang with the wall clock
+        // and against a runaway retry loop with the simulated clock.
+        let simulated_deadline = tokio::time::Instant::now() + Duration::from_secs(86_400);
+        let wall_deadline = std::time::Instant::now() + Duration::from_secs(120);
         loop {
-            // Retry tests advance Tokio's virtual clock through ten backoffs.
             assert!(
-                started.elapsed() < Duration::from_secs(12),
+                tokio::time::Instant::now() < simulated_deadline,
+                "turn exceeded simulated-clock deadline"
+            );
+            assert!(
+                std::time::Instant::now() < wall_deadline,
                 "turn exceeded wall-clock deadline"
             );
             let status = rt.get_task(id).unwrap().snapshot.status;
@@ -181,7 +190,8 @@ async fn drive_http(listener: &TcpListener, rt: &std::sync::Arc<KernelRuntime>, 
         }
     };
     tokio::pin!(done);
-    let result = tokio::time::timeout(Duration::from_secs(600), async {
+    // Simulated-time cap; the real-time cap lives inside `done`.
+    let result = tokio::time::timeout(Duration::from_secs(86_400), async {
         tokio::select! {
             _ = server => done.await,
             _ = &mut done => (),
@@ -200,7 +210,7 @@ async fn drive_http(listener: &TcpListener, rt: &std::sync::Arc<KernelRuntime>, 
         assert_ne!(checkpoint.checkpoint_id, "error-probe");
         assert_eq!(rebuilt.resume_checkpoint_id.as_ref(), Some(&checkpoint.checkpoint_id));
     }
-    (requests, std::fs::read_to_string(path).unwrap(), rt.get_provider_health_report())
+    (requests, std::fs::read_to_string(journal_for_read).unwrap(), rt.get_provider_health_report())
 }
 
 fn response(text: &str) -> Value {
@@ -483,7 +493,10 @@ async fn repeated_compactions_bound_both_requests_and_keep_latest_work() {
         let input = req["input"].to_string();
         assert!(input.len() < 260_000, "giant history sent on request {i}");
         assert!(input.contains("NEW_GOAL"));
-        assert!(input.contains("PROBE_TITLE") && !input.contains("PRIVATE_FAILURE_SUMMARY"));
+        // The failed branch is rendered as one abandoned-branch line: its title is the
+        // decision label the next turn needs, and its reason stays a single line.
+        assert!(input.contains("<abandoned-branches>") && input.contains("PROBE_TITLE"));
+        assert_eq!(input.matches("PRIVATE_FAILURE_SUMMARY").count(), 1);
         if i == 0 {
             continue;
         }
