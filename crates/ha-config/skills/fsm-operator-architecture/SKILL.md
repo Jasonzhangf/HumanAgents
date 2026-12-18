@@ -20,7 +20,7 @@ description: "用 AppSDK Table Engine 设计、接入和排查表驱动 FSM、�
 
 1. 静态迁移表 + 通用 `table_engine`（零 IO）：
    - 先画图，再填 `TransitionRule<State, Op, Facts>` 迁移表，调用 `transition`。
-   - 操作投影和执行用同一个 `TableFsmSpec` 的 `enabled_operations` 与 `evaluate`。两者共享守卫。状态和关系可有环，单次执行依赖必须无环。
+   - 操作投影和执行必须共享同一张声明表与同一组守卫。本项目生产代码的唯一 FSM 声明与求值入口是 Ontology `Transitions`（经 `ha_operators::fsm::table_engine` 薄封装），理由与门禁见 [FSM Evaluation Authority](../../../docs/architecture/fsm-evaluation-authority.md)；`TableFsmSpec` 是引擎提供的另一种声明形态，与 Ontology 表并存会构成双写状态机，已由 `ha-operators` 编译门 G8 拒绝。状态和关系可有环，单次执行依赖必须无环。
    - 未知状态（`Unknown`）与未声明边必须 Fail-Closed 在任何写盘/入队/外呼之前拒绝（零副作用，错就错，严禁空 `_ => {}` 与静默兜底）。
 2. 统一操作入口与前端纯查表渲染：
    - 后端动作收敛到统一分发入口（如 `POST /api/op/{resource}/{id}`），消除按操作逐个复制 handler/client 的样板。

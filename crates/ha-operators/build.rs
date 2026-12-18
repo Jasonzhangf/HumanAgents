@@ -78,6 +78,19 @@ pub fn check_crate_dir(crate_dir: &Path) -> Result<(), Vec<String>> {
                 }
             }
 
+            // G8: forbid a second FSM declaration path in production src.
+            // Ontology `Transitions` (bound once via ha_ontology) is the single FSM evaluator;
+            // `TableFsmSpec` / `appsdk_table_engine::transition` / `::execute` would dual-track it.
+            // See docs/architecture/fsm-evaluation-authority.md.
+            for needle in FORBIDDEN_SECOND_FSM_PATHS {
+                if line.contains(needle) {
+                    violations.push(format!(
+                        "COMPILE_GATE_VIOLATION [G8]: src/{}:{}: `{}` introduces a second FSM declaration path; production FSM evaluation must go through the single ontology `Transitions` binding (docs/architecture/fsm-evaluation-authority.md).",
+                        rel, line_no, needle
+                    ));
+                }
+            }
+
             // G6: forbid silent `let _ =` on authoritative JSONL write paths
             if contains_let_discard(line) {
                 let stmt = collect_statement_window(&lines, idx, 5);
@@ -110,6 +123,17 @@ const FORBIDDEN_PURE_DOMAIN_IO: &[&str] = &[
     "std::process::",
     "tokio::fs::",
     "Command::new(",
+];
+
+/// Second FSM declaration paths forbidden in production code (see
+/// `docs/architecture/fsm-evaluation-authority.md`). The engine APIs stay available to
+/// `tests/table_binding.rs`, which is stripped from this gate by `strip_comments_and_cfg_test`
+/// only for `#[cfg(test)]`; integration tests live outside `src/` and are not scanned.
+const FORBIDDEN_SECOND_FSM_PATHS: &[&str] = &[
+    "TableFsmSpec",
+    "TableFsmDriver",
+    "appsdk_table_engine::transition",
+    "appsdk_table_engine::execute",
 ];
 
 const FORBIDDEN_SILENT_WRITE_CALLS: &[&str] = &[

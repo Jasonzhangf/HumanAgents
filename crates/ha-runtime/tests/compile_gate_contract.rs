@@ -60,6 +60,7 @@ fn build_scripts_exist_with_rerun_directives_and_gate_codes() {
     assert!(ops_build.contains("COMPILE_GATE_VIOLATION [G3]"));
     assert!(ops_build.contains("COMPILE_GATE_VIOLATION [G6]"));
     assert!(ops_build.contains("COMPILE_GATE_VIOLATION [G7]"));
+    assert!(ops_build.contains("COMPILE_GATE_VIOLATION [G8]"));
 
     let rt_build = fs::read_to_string(crates_dir.join("ha-runtime/build.rs"))
         .expect("ha-runtime/build.rs must exist");
@@ -195,6 +196,35 @@ pub fn route() {
     assert!(joined.contains("STATIC_PRIVATE_TABLE"));
     assert!(joined.contains("stop_agent_cascade("));
     assert!(joined.contains("qqbot_start_gateway("));
+}
+
+#[test]
+fn operators_gate_rejects_g8_second_fsm_declaration_path() {
+    let tmp = TempCrateDir::new("ops_g8");
+    tmp.write_file(
+        "src/fsm/dual.rs",
+        r#"
+pub static SPEC: TableFsmSpec<u8, u8, bool, u8> = todo!();
+pub fn edge() {
+    let _ = appsdk_table_engine::transition(&[], 0u8, 1u8, &());
+}
+"#,
+    );
+    tmp.write_file(
+        "src/fsm/single.rs",
+        r#"
+pub fn edge() {
+    let _ = appsdk_table_engine::decide(&[], appsdk_table_engine::Mode::Unique, |_| false, |_| Ok(()));
+}
+"#,
+    );
+    let err = operators_build::check_crate_dir(&tmp.path).expect_err("must reject G8");
+    let joined = err.join("\n");
+    assert!(joined.contains("[G8]"), "expected G8 in:\n{}", joined);
+    assert!(joined.contains("TableFsmSpec"));
+    assert!(joined.contains("appsdk_table_engine::transition"));
+    assert!(!joined.contains("fsm/single.rs"), "decision tables must stay allowed:\n{}", joined);
+    assert_eq!(err.len(), 2, "expected 2 G8 violations, got:\n{}", joined);
 }
 
 #[test]
