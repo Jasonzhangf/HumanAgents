@@ -1,8 +1,8 @@
+use super::api_error;
 use crate::AppState;
 use axum::extract::{Path, Query, State};
 use axum::http::{header, StatusCode};
 use axum::response::{IntoResponse, Response};
-use axum::Json;
 use serde::Deserialize;
 use serde_json::{json, Value};
 
@@ -46,11 +46,7 @@ pub async fn get_design_document(
             )
                 .into_response()
         }
-        Err(err) => (
-            StatusCode::NOT_FOUND,
-            Json(json!({ "ok": false, "error": err.to_string() })),
-        )
-            .into_response(),
+        Err(err) => api_error(StatusCode::NOT_FOUND, err.to_string()),
     }
 }
 

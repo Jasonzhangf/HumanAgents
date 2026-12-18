@@ -6,6 +6,7 @@
 //! `config`, `fs`, `zterm`), driven by the compile-time checked `RESOURCE_OP_CATALOG_ROWS`
 //! bound once against `ha_ontology()` via `pipeline_runtime::catalog::{Catalog, Operation}`.
 
+use super::api_error;
 use super::api::compact_projected_task;
 use crate::AppState;
 use axum::extract::{Path as AxumPath, State};
@@ -103,7 +104,7 @@ fn wrap_design(s: ha_types::DesignSession) -> Value {
 fn not_found_or_ok(res: Result<Option<Value>, impl std::fmt::Display>, not_found_msg: String) -> Response {
     match res {
         Ok(Some(v)) => (StatusCode::OK, Json(v)).into_response(),
-        Ok(None) => (StatusCode::NOT_FOUND, Json(json!({ "ok": false, "error": not_found_msg }))).into_response(),
+        Ok(None) => api_error(StatusCode::NOT_FOUND, not_found_msg),
         Err(e) => super::json_ok_or_bad_request::<String>(Err(e.to_string())),
     }
 }
@@ -115,11 +116,9 @@ fn op_task_stop((st, id, body): ResourceOpCall) -> ResourceOpOutcome {
         let reason = opt_str(&body, "reason").unwrap_or("operator-stop").to_string();
         match st.runtime.stop_task(&id, &reason).await {
             Ok(t) => Json(json!(t)).into_response(),
-            Err(ha_types::KernelError::UnknownTask(tid)) => (
-                StatusCode::NOT_FOUND,
-                Json(json!({ "ok": false, "error": format!("unknown task: {tid}") })),
-            )
-                .into_response(),
+            Err(ha_types::KernelError::UnknownTask(tid)) => {
+                api_error(StatusCode::NOT_FOUND, format!("unknown task: {tid}"))
+            }
             Err(err) => super::json_ok_or_bad_request::<String>(Err(err.to_string())),
         }
     })
@@ -230,7 +229,7 @@ fn op_task_approve((st, id, body): ResourceOpCall) -> ResourceOpOutcome {
                 "task": res.task,
             }))
             .into_response(),
-            Err(err) => (StatusCode::BAD_REQUEST, Json(json!({ "ok": false, "error": err.to_string() }))).into_response(),
+            Err(err) => api_error(StatusCode::BAD_REQUEST, err.to_string()),
         }
     })
 }
@@ -814,7 +813,7 @@ fn op_node_update_nickname((st, id, body): ResourceOpCall) -> ResourceOpOutcome 
 fn persist_vault_response(root: &std::path::Path, store: &ha_operators::vault_op::MachineVaultStore, payload: Value) -> Response {
     match ha_operators::vault_op::save_machine_vault(root, store) {
         Ok(()) => Json(payload).into_response(),
-        Err(err) => (StatusCode::INTERNAL_SERVER_ERROR, Json(json!({ "ok": false, "error": err }))).into_response(),
+        Err(err) => api_error(StatusCode::INTERNAL_SERVER_ERROR, err),
     }
 }
 
@@ -904,11 +903,11 @@ fn op_qqbot_qr_cancel((st, _, _): ResourceOpCall) -> ResourceOpOutcome {
 fn op_qqbot_pair_code((st, _id, _body): ResourceOpCall) -> ResourceOpOutcome {
     async_op(async move {
         if let Err(err) = st.runtime.qqbot_start_gateway(st.runtime.gateway_port()).await {
-            return (StatusCode::INTERNAL_SERVER_ERROR, Json(json!({ "ok": false, "error": err }))).into_response();
+            return api_error(StatusCode::INTERNAL_SERVER_ERROR, err);
         }
         match st.runtime.qqbot_generate_pair_code() {
             Ok(v) => (StatusCode::OK, Json(v)).into_response(),
-            Err(e) => (StatusCode::INTERNAL_SERVER_ERROR, Json(json!({ "ok": false, "error": e }))).into_response(),
+            Err(e) => api_error(StatusCode::INTERNAL_SERVER_ERROR, e),
         }
     })
 }

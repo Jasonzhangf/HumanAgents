@@ -24,7 +24,7 @@ to justify why the write does not belong to a store/IO shell instead.
 | `crates/ha-runtime/src/pi_backend/controller_ext.rs` | 1 |
 | `crates/ha-runtime/src/pi_backend/mod.rs` | 1 |
 | `crates/ha-runtime/src/pi_backend/native_json.rs` | 1 |
-| `crates/ha-runtime/src/qqbot_native.rs` | 5 |
+| `crates/ha-runtime/src/qqbot_native.rs` | 4 |
 | `crates/ha-runtime/src/qqbot.rs` | 4 |
 | `crates/ha-runtime/src/runtime_helpers.rs` | 3 |
 | `crates/ha-runtime/src/storage.rs` | 13 |

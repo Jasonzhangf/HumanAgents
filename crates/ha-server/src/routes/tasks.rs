@@ -1,3 +1,4 @@
+use super::{api_error, error_json};
 use crate::AppState;
 use ha_runtime::CreateTrustLevel;
 use axum::extract::{Path as AxumPath, Query, State};
@@ -214,7 +215,7 @@ fn inbound_create_error_response(err: KernelError) -> Response {
         KernelError::InboundRoleForbidden { .. } => StatusCode::FORBIDDEN,
         _ => StatusCode::BAD_REQUEST,
     };
-    (status, Json(json!({ "error": err.to_string() }))).into_response()
+    api_error(status, err.to_string())
 }
 
 #[derive(Deserialize, Default)]
@@ -249,7 +250,7 @@ pub async fn get_task(
     match res {
         Some(Ok(body)) => Json(body).into_response(),
         Some(Err(err)) => journal_projection_error(err).into_response(),
-        None => (StatusCode::NOT_FOUND, Json(json!({ "error": "unknown task" }))).into_response(),
+        None => api_error(StatusCode::NOT_FOUND, "unknown task"),
     }
 }
 
@@ -868,12 +869,12 @@ pub async fn steer_task(
 ) -> Response {
     match st.runtime.steer_task(&id, &body.directive, body.images).await {
         Ok(t) => Json(json!(t)).into_response(),
-        Err(err) => (StatusCode::BAD_REQUEST, Json(json!({ "error": err.to_string() }))).into_response(),
+        Err(err) => api_error(StatusCode::BAD_REQUEST, err.to_string()),
     }
 }
 
 fn journal_projection_error(err: KernelError) -> (StatusCode, Json<Value>) {
-    (StatusCode::INTERNAL_SERVER_ERROR, Json(json!({ "error": err.to_string() })))
+    error_json(StatusCode::INTERNAL_SERVER_ERROR, err.to_string())
 }
 
 pub async fn get_journal(
@@ -912,7 +913,7 @@ where
 pub async fn post_chat(State(st): State<AppState>, Json(body): Json<ChatBody>) -> Response {
     let text = body.input.or(body.text).unwrap_or_default().trim().to_string();
     if text.is_empty() && body.images.is_empty() {
-        return (StatusCode::BAD_REQUEST, Json(json!({ "error": "input or images is required" }))).into_response();
+        return api_error(StatusCode::BAD_REQUEST, "input or images is required");
     }
     let delivery_id = body
         .request_id
@@ -943,7 +944,7 @@ pub async fn post_chat(State(st): State<AppState>, Json(body): Json<ChatBody>) -
     .await
     {
         Ok(val) => Json(val).into_response(),
-        Err(err) => (StatusCode::BAD_REQUEST, Json(json!({ "error": err }))).into_response(),
+        Err(err) => api_error(StatusCode::BAD_REQUEST, err),
     }
 }
 

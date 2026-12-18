@@ -242,14 +242,11 @@ impl KernelRuntime {
                     created_at: now.clone(),
                     updated_at: now,
                 };
-                let obj = serde_json::to_value(&rec)?;
-                let data: BTreeMap<String, Value> = obj
-                    .as_object()
-                    .cloned()
-                    .map(|m| m.into_iter().collect())
-                    .unwrap_or_default();
-                self.store
-                    .append(&self.tickets_journal_path(), "ticket.created", data)?;
+                self.store.append_serialized(
+                    &self.tickets_journal_path(),
+                    "ticket.created",
+                    &rec,
+                )?;
                 Ok((rec, ticket_ref))
             })
     }

@@ -4,6 +4,7 @@
 //! `runtime`, `fs`, `project`, `memory`, `design`, `checkpoint`, `task`, `zterm`, `chat`,
 //! `patrol`, `vault`), driven by the static `RESOURCE_QUERY_ROUTES` table (declarative query route table).
 
+use super::api_error;
 use super::api::compact_projected_task;
 use crate::AppState;
 use axum::extract::{Path as AxumPath, Query, State};
@@ -285,7 +286,7 @@ fn q_fs_raw((st, q): ResourceQueryCall) -> QueryFuture {
                 )
                     .into_response()
             }
-            Ok(Err((code, msg))) => (code, Json(json!({ "ok": false, "error": msg }))).into_response(),
+            Ok(Err((code, msg))) => api_error(code, msg),
             Err(e) => (
                 axum::http::StatusCode::INTERNAL_SERVER_ERROR,
                 Json(json!({ "ok": false, "error": format!("blocking read failed: {e}") })),

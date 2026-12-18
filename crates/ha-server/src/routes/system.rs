@@ -1,3 +1,4 @@
+use super::api_error;
 use crate::AppState;
 use axum::extract::{Path as AxumPath, Query, State};
 use axum::http::StatusCode;
@@ -291,7 +292,7 @@ pub async fn put_safety_guard(
 ) -> Response {
     match st.runtime.set_safety_guard(cfg) {
         Ok(saved) => Json(json!({ "ok": true, "config": saved })).into_response(),
-        Err(e) => (StatusCode::BAD_REQUEST, Json(json!({ "error": e.to_string() }))).into_response(),
+        Err(e) => api_error(StatusCode::BAD_REQUEST, e.to_string()),
     }
 }
 

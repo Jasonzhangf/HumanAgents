@@ -243,14 +243,11 @@ impl KernelRuntime {
                     created_at: now.clone(),
                     updated_at: now,
                 };
-                let obj = serde_json::to_value(&rec)?;
-                let data: BTreeMap<String, Value> = obj
-                    .as_object()
-                    .cloned()
-                    .map(|m| m.into_iter().collect())
-                    .unwrap_or_default();
-                self.store
-                    .append(&self.bugs_journal_path(), "bug.created", data)?;
+                self.store.append_serialized(
+                    &self.bugs_journal_path(),
+                    "bug.created",
+                    &rec,
+                )?;
                 Ok(rec)
             })?;
         self.broadcast_update("bug.created", json!({ "bug": rec }));
