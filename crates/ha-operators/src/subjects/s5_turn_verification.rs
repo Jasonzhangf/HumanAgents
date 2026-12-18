@@ -1889,7 +1889,7 @@ mod tests {
             .unwrap_err();
         assert!(blank.contains("subjectLabel"), "{blank}");
 
-        // Self-signed or stale receipt is denied via ENGINEERING_DELIVERY_ACCEPTANCE_TABLE.
+        // Zero-version (unreviewed baseline when current > 0) or future receipt is denied via ENGINEERING_DELIVERY_ACCEPTANCE_TABLE.
         let stale = s5_review_acceptance()
             .run(
                 &DEFAULT_S5_REVIEW_ACCEPTANCE_POLICY_TABLE,
@@ -1906,7 +1906,7 @@ mod tests {
                     current_delivery_version: 2,
                     rejected_rounds: 0,
                     latest_receipt: Some(ReceiptVerificationFact {
-                        receipt: sample_receipt("t-rev", "t-eng", "ok", 1, "/tmp/review.md"),
+                        receipt: sample_receipt("t-rev", "t-eng", "ok", 0, "/tmp/review.md"),
                         report_fact: ReviewReportFileFact::Valid {
                             path: "/tmp/review.md".into(),
                             bytes: 256,
@@ -1925,34 +1925,36 @@ mod tests {
             }
         ));
 
-        // Fresh receipt with valid .md report is allowed.
-        let ok = s5_review_acceptance()
-            .run(
-                &DEFAULT_S5_REVIEW_ACCEPTANCE_POLICY_TABLE,
-                ReviewAcceptanceRequest {
-                    consumer: AcceptanceConsumer::TaskCloseSucceeded,
-                    subject_label: "任务 `t-eng`".into(),
-                    target_task_id: Some("t-eng".into()),
-                    requires_engineering_review: true,
-                    review_tier: ReviewTier::L1ConsolidatedRoot,
-                    dispatch_review_policy: DispatchReviewPolicy::RequiredAlways,
-                    delivery_outcome: Some(DeliveryOutcome::VerifiedDelivered),
-                    has_code_or_file_changes: true,
-                    has_live_children_or_delegations: false,
-                    current_delivery_version: 2,
-                    rejected_rounds: 0,
-                    latest_receipt: Some(ReceiptVerificationFact {
-                        receipt: sample_receipt("t-rev", "t-eng", "ok", 2, "/tmp/review.md"),
-                        report_fact: ReviewReportFileFact::Valid {
-                            path: "/tmp/review.md".into(),
-                            bytes: 256,
-                        },
-                    }),
-                    delegated_children: DelegatedChildrenAcceptanceFact::NotApplicable,
-                },
-            )
-            .unwrap();
-        assert!(ok.is_allowed());
+        // Post-ok closeout wrap-up (`ver = 1 <= current = 2`) and exact `ver = 2` receipts are allowed.
+        for ver in [1u64, 2u64] {
+            let ok = s5_review_acceptance()
+                .run(
+                    &DEFAULT_S5_REVIEW_ACCEPTANCE_POLICY_TABLE,
+                    ReviewAcceptanceRequest {
+                        consumer: AcceptanceConsumer::TaskCloseSucceeded,
+                        subject_label: "任务 `t-eng`".into(),
+                        target_task_id: Some("t-eng".into()),
+                        requires_engineering_review: true,
+                        review_tier: ReviewTier::L1ConsolidatedRoot,
+                        dispatch_review_policy: DispatchReviewPolicy::RequiredAlways,
+                        delivery_outcome: Some(DeliveryOutcome::VerifiedDelivered),
+                        has_code_or_file_changes: true,
+                        has_live_children_or_delegations: false,
+                        current_delivery_version: 2,
+                        rejected_rounds: 0,
+                        latest_receipt: Some(ReceiptVerificationFact {
+                            receipt: sample_receipt("t-rev", "t-eng", "ok", ver, "/tmp/review.md"),
+                            report_fact: ReviewReportFileFact::Valid {
+                                path: "/tmp/review.md".into(),
+                                bytes: 256,
+                            },
+                        }),
+                        delegated_children: DelegatedChildrenAcceptanceFact::NotApplicable,
+                    },
+                )
+                .unwrap();
+            assert!(ok.is_allowed(), "ver={ver} should remain allowed post-ok");
+        }
     }
 
     #[test]

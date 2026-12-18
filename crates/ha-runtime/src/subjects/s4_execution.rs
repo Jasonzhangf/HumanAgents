@@ -801,71 +801,24 @@ pub fn admit_turn_end_via_chip(
             (None, Vec::new(), Vec::new(), None, None)
         };
 
-    let (peer_reviewer_matches, peer_worker_matches, parent_prior_valid_rejection_count) =
-        if expected_snap.subagent_role.is_some() {
-            let parent_tid = expected_snap
+    let parent_prior_valid_rejection_count =
+        if expected_snap.subagent_role == Some(SubagentRole::Reviewer) {
+            expected_snap
                 .parent_task_id
                 .as_deref()
                 .map(str::trim)
-                .filter(|s| !s.is_empty());
-            let parent_is_open = parent_tid.is_some_and(|pid| {
-                rt.read_state().tasks.get(pid).is_some_and(|p| {
-                    !p.archived && p.stage != Some(TaskStage::Closed) && !p.status.is_terminal()
+                .filter(|s| !s.is_empty())
+                .and_then(|pid| rt.store.rebuild_task_snapshot(pid))
+                .map(|parent| {
+                    summarize_valid_review_round(
+                        &parent.review_receipts,
+                        Some(parent.task_id.as_str()),
+                    )
+                    .valid_rejection_count
                 })
-            });
-            let (reviewers, workers) = if parent_is_open {
-                let st = rt.read_state();
-                let revs: Vec<String> = if expected_snap.subagent_role == Some(SubagentRole::Worker) {
-                    st.tasks
-                        .values()
-                        .filter(|cand| {
-                            cand.task_id != expected_snap.task_id
-                                && !cand.archived
-                                && cand.subagent_role == Some(SubagentRole::Reviewer)
-                                && !matches!(cand.status, TaskStatus::Failed | TaskStatus::Stopped)
-                                && cand.depends_on.iter().any(|d| d == &expected_snap.task_id)
-                        })
-                        .map(|cand| cand.task_id.clone())
-                        .collect()
-                } else {
-                    Vec::new()
-                };
-                let wrks: Vec<String> = if expected_snap.subagent_role == Some(SubagentRole::Reviewer) {
-                    st.tasks
-                        .values()
-                        .filter(|cand| {
-                            cand.task_id != expected_snap.task_id
-                                && !cand.archived
-                                && cand.subagent_role == Some(SubagentRole::Worker)
-                                && !matches!(cand.status, TaskStatus::Failed | TaskStatus::Stopped)
-                                && expected_snap.depends_on.iter().any(|d| d == &cand.task_id)
-                        })
-                        .map(|cand| cand.task_id.clone())
-                        .collect()
-                } else {
-                    Vec::new()
-                };
-                (revs, wrks)
-            } else {
-                (Vec::new(), Vec::new())
-            };
-            let prior_rejections = if expected_snap.subagent_role == Some(SubagentRole::Reviewer) {
-                parent_tid
-                    .and_then(|pid| rt.store.rebuild_task_snapshot(pid))
-                    .map(|parent| {
-                        summarize_valid_review_round(
-                            &parent.review_receipts,
-                            Some(parent.task_id.as_str()),
-                        )
-                        .valid_rejection_count
-                    })
-                    .unwrap_or(0)
-            } else {
-                0
-            };
-            (reviewers, workers, prior_rejections)
+                .unwrap_or(0)
         } else {
-            (Vec::new(), Vec::new(), 0)
+            0
         };
 
     let ctx = CloseTurnContext {
@@ -873,8 +826,6 @@ pub fn admit_turn_end_via_chip(
         expected_turn_snapshot: Some(expected_snap.clone()),
         live_child_ids,
         live_outgoing_ticket_ids,
-        peer_reviewer_matches,
-        peer_worker_matches,
         report_event,
         probed_report_file,
         is_shared_main_session,

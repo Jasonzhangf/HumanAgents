@@ -23,11 +23,11 @@ use crate::review_op::{
 use appsdk_chip_compiler::compile_chips;
 use ha_types::{
     CloseTurnHybridHandoffAction, ConsoleAgentRole, DeliveryOutcome, JournalEntry, ReviewReceipt,
-    SubagentRole, TaskSnapshot, TaskStage, TaskStatus, TicketRecord, MAX_REVIEW_REJECT_ROUNDS,
+    SubagentRole, TaskSnapshot, TaskStage, TaskStatus, TicketRecord,
 };
 use pipeline_runtime::ontology::{Chip, CompositeChip, Effect, StaticChain};
 use serde_json::{json, Value};
-use std::collections::{BTreeMap, HashSet};
+use std::collections::HashSet;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct WarmContextRetentionRule {
@@ -976,15 +976,11 @@ pub fn s5_ownership_return_settlement<'a>(
 /// Read-only context for `S5HybridPeerHandoffSettlement`.
 pub struct HybridPeerHandoffContext<'a> {
     pub committed: &'a TaskSnapshot,
-    pub target_peer_is_closed_or_terminal: bool,
-    pub parent_delivery_version: Option<u64>,
 }
 
 #[derive(Debug, Clone)]
 pub struct HybridPeerHandoffRequestBody {
     pub action: CloseTurnHybridHandoffAction,
-    pub user_summary: String,
-    pub verified_review_report_path: Option<String>,
 }
 
 /// Compact hot-port input (`8B` Box) for `S5HybridPeerHandoffSettlement`.
@@ -997,68 +993,24 @@ pub enum ResolvedHybridPeerTargetBody {
     LeaderReceipt {
         receipt: Value,
     },
-    WakePeer {
-        target_task_id: String,
-        target_role_str: &'static str,
-        target_subagent_role: SubagentRole,
-        action_name: &'static str,
-        reopen_reason: Option<&'static str>,
-        round_bound_event: Option<BTreeMap<String, Value>>,
-        peer_event_id: String,
-        wake_message: String,
-        wake_reason: &'static str,
-        wake_note: &'static str,
-        summary: String,
-        delivery_event_id: String,
-        report_path: Option<String>,
-        board_author_role: &'static str,
-        board_message: String,
-    },
 }
 
 /// Stage 1 -> Stage 2 port (`8B`).
 #[derive(Debug, Clone)]
 pub struct ResolvedHybridPeerTargetPort(pub Box<ResolvedHybridPeerTargetBody>);
 
-#[derive(Debug, Clone)]
-pub struct PeerHandoffWakeExecutionPlan {
-    pub target_task_id: String,
-    pub target_subagent_role: SubagentRole,
-    pub action_name: &'static str,
-    pub reopen_reason: Option<&'static str>,
-    pub round_bound_event: Option<BTreeMap<String, Value>>,
-    pub peer_event_id: String,
-    pub wake_message: String,
-    pub wake_reason: &'static str,
-    pub wake_note: &'static str,
-    pub peer_handoff_event: BTreeMap<String, Value>,
-    pub board_author_role: &'static str,
-    pub board_message: String,
-    pub summary: String,
-    pub receipt: Value,
-}
-
 /// Admitted execution plan emitted by `S5HybridPeerHandoffSettlement`.
 #[derive(Debug, Clone)]
 pub enum AdmittedHybridPeerHandoffPlan {
     NotApplicable,
     LeaderWakeReceipt(Value),
-    ExecutePeerWake(Box<PeerHandoffWakeExecutionPlan>),
 }
 
 fn resolve_hybrid_peer_handoff_target(
-    ctx: &HybridPeerHandoffContext<'_>,
+    _ctx: &HybridPeerHandoffContext<'_>,
     req_box: HybridPeerHandoffRequest,
 ) -> Result<ResolvedHybridPeerTargetPort, String> {
     let req = *req_box.0;
-    let committed = ctx.committed;
-    let summary = req.user_summary;
-    let delivery_event_id = committed
-        .checkpoint
-        .as_ref()
-        .map(|c| c.checkpoint_id.clone())
-        .unwrap_or_default();
-
     match req.action {
         CloseTurnHybridHandoffAction::NotApplicable => Ok(ResolvedHybridPeerTargetPort(Box::new(
             ResolvedHybridPeerTargetBody::NotApplicable,
@@ -1080,86 +1032,6 @@ fn resolve_hybrid_peer_handoff_target(
                 },
             )))
         }
-        CloseTurnHybridHandoffAction::WakeReviewerPeer { target_task_id } => {
-            let reopen_reason = ctx
-                .target_peer_is_closed_or_terminal
-                .then_some("hybrid_peer_handoff_to_reviewer");
-            let round_bound_event = ctx.parent_delivery_version.map(|ver| {
-                let mut bound = BTreeMap::new();
-                bound.insert("reviewedDeliveryVersion".into(), Value::from(ver));
-                bound.insert(
-                    "fromWorkerTaskId".into(),
-                    Value::String(committed.task_id.clone()),
-                );
-                bound
-            });
-            let peer_event_id = format!("peer-handoff:{delivery_event_id}:to:{target_task_id}");
-            let wake_message = format!(
-                "[Swarm Board Peer Handoff · @reviewer]\nWorker 任务「{}」（{}）已提交待审查交付（executed_pending_review）。\n提交摘要：{summary}\n请独立复核并调用 review.write_report + turn.end(verdict=\"ok\"|\"rejected\", reportPath=\"...\")。",
-                committed.title, committed.task_id
-            );
-            let board_message = format!(
-                "[handoff -> reviewer {target_task_id}] Worker `{}`（{}）已提交待审查交付（version={}）：{summary}",
-                committed.task_id, committed.title, committed.delivery_version
-            );
-            Ok(ResolvedHybridPeerTargetPort(Box::new(
-                ResolvedHybridPeerTargetBody::WakePeer {
-                    target_task_id,
-                    target_role_str: "reviewer",
-                    target_subagent_role: SubagentRole::Reviewer,
-                    action_name: HybridBoardHandoffAction::WakeReviewerPeer.as_str(),
-                    reopen_reason,
-                    round_bound_event,
-                    peer_event_id,
-                    wake_message,
-                    wake_reason: "hybrid_peer_handoff_to_reviewer",
-                    wake_note: "收到 Worker 提交，开始独立审查",
-                    summary,
-                    delivery_event_id,
-                    report_path: None,
-                    board_author_role: "worker",
-                    board_message,
-                },
-            )))
-        }
-        CloseTurnHybridHandoffAction::WakeWorkerPeerForRework { target_task_id } => {
-            let reopen_reason = ctx
-                .target_peer_is_closed_or_terminal
-                .then_some("hybrid_peer_handoff_review_rejected");
-            let peer_event_id = format!("peer-handoff:{delivery_event_id}:to:{target_task_id}");
-            let report_line = req
-                .verified_review_report_path
-                .as_deref()
-                .map(|p| format!("\n独立审查报告：{p}"))
-                .unwrap_or_default();
-            let wake_message = format!(
-                "[Swarm Board Peer Handoff · @worker]\n独立 Reviewer（{}）判定 verdict=\"rejected\"，请直接按审查报告修复阻断缺陷后重新提交 executed_pending_review（未达 {} 轮熔断上限，无需唤醒 Leader）。{report_line}\n打回摘要：{summary}",
-                committed.task_id, MAX_REVIEW_REJECT_ROUNDS
-            );
-            let board_message = format!(
-                "[handoff -> worker {target_task_id}] Reviewer `{}`（{}）判定 verdict=\"rejected\"，直转回 Worker 修复：{summary}",
-                committed.task_id, committed.title
-            );
-            Ok(ResolvedHybridPeerTargetPort(Box::new(
-                ResolvedHybridPeerTargetBody::WakePeer {
-                    target_task_id,
-                    target_role_str: "worker",
-                    target_subagent_role: SubagentRole::Worker,
-                    action_name: HybridBoardHandoffAction::WakeWorkerPeerForRework.as_str(),
-                    reopen_reason,
-                    round_bound_event: None,
-                    peer_event_id,
-                    wake_message,
-                    wake_reason: "hybrid_peer_handoff_review_rejected",
-                    wake_note: "收到 Reviewer 打回意见，开始修复",
-                    summary,
-                    delivery_event_id,
-                    report_path: req.verified_review_report_path,
-                    board_author_role: "reviewer",
-                    board_message,
-                },
-            )))
-        }
     }
 }
 
@@ -1173,58 +1045,6 @@ fn build_hybrid_peer_handoff_settlement_plan(
         }
         ResolvedHybridPeerTargetBody::LeaderReceipt { receipt } => {
             Ok(AdmittedHybridPeerHandoffPlan::LeaderWakeReceipt(receipt))
-        }
-        ResolvedHybridPeerTargetBody::WakePeer {
-            target_task_id,
-            target_role_str,
-            target_subagent_role,
-            action_name,
-            reopen_reason,
-            round_bound_event,
-            peer_event_id,
-            wake_message,
-            wake_reason,
-            wake_note,
-            summary,
-            delivery_event_id,
-            report_path,
-            board_author_role,
-            board_message,
-        } => {
-            let mut ev = BTreeMap::new();
-            ev.insert("action".into(), Value::String(action_name.into()));
-            ev.insert("targetTaskId".into(), Value::String(target_task_id.clone()));
-            ev.insert("targetRole".into(), Value::String(target_role_str.into()));
-            ev.insert("deliveryEventId".into(), Value::String(delivery_event_id));
-            if let Some(rp) = report_path {
-                ev.insert("reportPath".into(), Value::String(rp));
-            }
-            ev.insert("wokeLeader".into(), Value::Bool(false));
-
-            let receipt = json!({
-                "action": action_name,
-                "targetTaskId": target_task_id,
-                "targetRole": target_role_str,
-                "wokeLeader": false,
-            });
-            Ok(AdmittedHybridPeerHandoffPlan::ExecutePeerWake(Box::new(
-                PeerHandoffWakeExecutionPlan {
-                    target_task_id,
-                    target_subagent_role,
-                    action_name,
-                    reopen_reason,
-                    round_bound_event,
-                    peer_event_id,
-                    wake_message,
-                    wake_reason,
-                    wake_note,
-                    peer_handoff_event: ev,
-                    board_author_role,
-                    board_message,
-                    summary,
-                    receipt,
-                },
-            )))
         }
     }
 }
@@ -1263,6 +1083,7 @@ pub fn s5_hybrid_peer_handoff_settlement<'a>(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::collections::BTreeMap;
     use ha_types::{default_explicit_agent_for_project, default_implicit_agent_for_project};
 
     fn base_snap(task_id: &str, proj: &str, agent_key: &str) -> TaskSnapshot {
@@ -1356,40 +1177,31 @@ mod tests {
     }
 
     #[test]
-    fn hybrid_peer_handoff_plans_reviewer_wake_with_reopen_and_round_bound() {
+    fn hybrid_peer_handoff_settles_single_track_wake_leader_receipt() {
         let imp = default_implicit_agent_for_project("proj-a");
         let mut worker = base_snap("task-w1", "proj-a", &imp);
         worker.subagent_role = Some(SubagentRole::Worker);
         worker.delivery_version = 3;
         let ctx = HybridPeerHandoffContext {
             committed: &worker,
-            target_peer_is_closed_or_terminal: true,
-            parent_delivery_version: Some(7),
         };
         let plan = s5_hybrid_peer_handoff_settlement()
             .run(
                 &ctx,
                 HybridPeerHandoffRequest(Box::new(HybridPeerHandoffRequestBody {
-                    action: CloseTurnHybridHandoffAction::WakeReviewerPeer {
-                        target_task_id: "task-r1".into(),
+                    action: CloseTurnHybridHandoffAction::WakeLeader {
+                        target_task_id: Some("task-leader-1".into()),
+                        rejection_breaker_tripped: false,
                     },
-                    user_summary: "已实现并自测通过".into(),
-                    verified_review_report_path: None,
                 })),
             )
-            .expect("peer handoff plan ok");
-        let AdmittedHybridPeerHandoffPlan::ExecutePeerWake(wake) = plan else {
-            panic!("expected ExecutePeerWake");
+            .expect("single-track handoff plan ok");
+        let AdmittedHybridPeerHandoffPlan::LeaderWakeReceipt(receipt) = plan else {
+            panic!("expected LeaderWakeReceipt");
         };
-        assert_eq!(wake.target_task_id, "task-r1");
-        assert_eq!(wake.reopen_reason, Some("hybrid_peer_handoff_to_reviewer"));
-        assert_eq!(
-            wake.round_bound_event
-                .as_ref()
-                .and_then(|m| m.get("reviewedDeliveryVersion")),
-            Some(&Value::from(7u64))
-        );
-        assert_eq!(wake.receipt["targetRole"], "reviewer");
+        assert_eq!(receipt["targetTaskId"], "task-leader-1");
+        assert_eq!(receipt["targetRole"], "leader");
+        assert_eq!(receipt["wokeLeader"], Value::Bool(true));
     }
 
     #[test]

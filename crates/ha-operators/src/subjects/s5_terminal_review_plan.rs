@@ -383,10 +383,11 @@ pub fn collect_live_delegated_peer_ids_pure(
 //    AdjudicateExplicitSessionChatPurity -> SynthesizeExplicitConclusionPayload
 // ---------------------------------------------------------------------------
 
-/// Compact hot-port request for `S5ExplicitSessionConclusionPlan` (`1B <= 64B`).
+/// Compact hot-port request for `S5ExplicitSessionConclusionPlan` (`2B <= 64B`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct ExplicitConclusionPlanRequest {
     pub has_live_parent: bool,
+    pub has_inflight_delegations: bool,
 }
 
 /// Read-only context for `S5ExplicitSessionConclusionPlan`.
@@ -496,6 +497,15 @@ fn adjudicate_explicit_session_chat_purity(
 ) -> Result<AdjudicatedConclusionPurity, String> {
     let trimmed = ctx.user_delivery.trim();
     if trimmed.is_empty() {
+        return Ok(AdjudicatedConclusionPurity::Denied);
+    }
+    let effective_outcome = ctx
+        .explicit_outcome
+        .unwrap_or_else(|| resolve_default_conclusion_outcome(ctx.snap.status));
+    if req.has_inflight_delegations
+        && ctx.snap.stage != Some(TaskStage::Closed)
+        && effective_outcome.eq_ignore_ascii_case("succeeded")
+    {
         return Ok(AdjudicatedConclusionPurity::Denied);
     }
     let task_owner_key = ctx
@@ -1168,7 +1178,13 @@ mod tests {
             user_delivery: "worker done",
         };
         let sub_plan = s5_explicit_session_conclusion_plan()
-            .run(&sub_ctx, ExplicitConclusionPlanRequest { has_live_parent: false })
+            .run(
+                &sub_ctx,
+                ExplicitConclusionPlanRequest {
+                    has_live_parent: false,
+                    has_inflight_delegations: false,
+                },
+            )
             .expect("subagent conclusion check");
         assert_eq!(sub_plan, ExplicitConclusionPlan::Skip);
 
@@ -1181,8 +1197,25 @@ mod tests {
             summary: "交付已完成",
             user_delivery: "  交付已完成  ",
         };
+        let inflight_plan = s5_explicit_session_conclusion_plan()
+            .run(
+                &root_ctx,
+                ExplicitConclusionPlanRequest {
+                    has_live_parent: false,
+                    has_inflight_delegations: true,
+                },
+            )
+            .expect("inflight suspension must suppress premature conclusion card");
+        assert_eq!(inflight_plan, ExplicitConclusionPlan::Skip);
+
         let root_plan = s5_explicit_session_conclusion_plan()
-            .run(&root_ctx, ExplicitConclusionPlanRequest { has_live_parent: false })
+            .run(
+                &root_ctx,
+                ExplicitConclusionPlanRequest {
+                    has_live_parent: false,
+                    has_inflight_delegations: false,
+                },
+            )
             .expect("root conclusion check");
         let ExplicitConclusionPlan::Emit(payload) = root_plan else {
             panic!("expected Emit for top-level explicit task");

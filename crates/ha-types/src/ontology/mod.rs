@@ -551,16 +551,10 @@ pub struct CloseTurnDeliveryFacts {
     pub delegated_children: CloseTurnDelegatedChildrenFact,
 }
 
-/// Pure hybrid Swarm-Board peer handoff decision evaluated for subagent `turn.end` returns.
+/// Pure single-track Leader handoff decision evaluated for subagent `turn.end` returns.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum CloseTurnHybridHandoffAction {
     NotApplicable,
-    WakeReviewerPeer {
-        target_task_id: String,
-    },
-    WakeWorkerPeerForRework {
-        target_task_id: String,
-    },
     WakeLeader {
         target_task_id: Option<String>,
         rejection_breaker_tripped: bool,
@@ -575,8 +569,6 @@ pub struct CloseTurnContext {
     pub expected_turn_snapshot: Option<TaskSnapshot>,
     pub live_child_ids: Vec<String>,
     pub live_outgoing_ticket_ids: Vec<String>,
-    pub peer_reviewer_matches: Vec<String>,
-    pub peer_worker_matches: Vec<String>,
     pub report_event: Option<CloseTurnReviewReportEvent>,
     pub probed_report_file: Option<Result<String, String>>,
     pub is_shared_main_session: bool,

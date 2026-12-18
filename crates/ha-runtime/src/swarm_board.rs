@@ -1,7 +1,7 @@
 use crate::KernelRuntime;
 use ha_operators::project_center_op::{
-    evaluate_swarm_board_wake, evaluate_swarm_model_switch, SwarmBoardWakeAction,
-    SwarmBoardWakeFacts, SwarmModelSwitchAction, SwarmModelSwitchFacts,
+    evaluate_swarm_board_wake, evaluate_swarm_model_switch, is_board_interrupt_kind,
+    SwarmBoardWakeAction, SwarmBoardWakeFacts, SwarmModelSwitchAction, SwarmModelSwitchFacts,
 };
 use ha_types::{KernelError, SubagentRole, TaskSnapshot, TaskStage, TaskStatus};
 use serde_json::{json, Value};
@@ -110,6 +110,14 @@ fn entry_matches_member(
     t: &TaskSnapshot,
     root_task_id: &str,
 ) -> bool {
+    let kind = entry
+        .data
+        .get("kind")
+        .and_then(Value::as_str)
+        .unwrap_or("progress");
+    if !is_board_interrupt_kind(kind) {
+        return false;
+    }
     let from_tid = entry
         .data
         .get("fromTaskId")
@@ -268,6 +276,7 @@ impl KernelRuntime {
             let st = self.read_state();
             st.active.clone()
         };
+        let is_interrupt_kind = is_board_interrupt_kind(kind);
         let is_broadcast_all = mentions.iter().any(|m| m == "all");
         let mut woken_task_ids = Vec::new();
         let mut queued_task_ids = Vec::new();
@@ -284,6 +293,7 @@ impl KernelRuntime {
             let wake_on_any = member.wake_on_board.as_deref() == Some("any");
 
             let action = evaluate_swarm_board_wake(SwarmBoardWakeFacts {
+                is_interrupt_kind,
                 is_self_author,
                 is_closed,
                 is_actively_running,

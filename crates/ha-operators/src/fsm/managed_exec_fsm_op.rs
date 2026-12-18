@@ -1,15 +1,143 @@
-//! Pure Table-Driven FSM & Delivery Adjudicator for `ManagedExecJob`.
+//! Pure Table-Driven FSM, Wait-Mode & Delivery Adjudicator for `ManagedExecJob`.
 //!
-//! Zero filesystem or process IO: governs state transitions (`MANAGED_EXEC_TRANSITION_TABLE`),
-//! 30-second batch-coalescing & task-wake routing (`MANAGED_EXEC_DELIVERY_TABLE`),
-//! bounded timeout/policy parsing, and deterministic `deliveryEventId` batch formatting.
+//! Zero filesystem or process IO: governs unified two-phase sync-grace / async-detach wait routing
+//! (`EXEC_WAIT_MODE_TABLE`), anti-spin `exec.status` poll gating (`EXEC_STATUS_POLL_TABLE`),
+//! state transitions (`MANAGED_EXEC_TRANSITION_TABLE`), 30-second batch-coalescing & interrupt
+//! task-wake routing (`MANAGED_EXEC_DELIVERY_TABLE`), and deterministic `deliveryEventId` formatting.
 
 use ha_types::{ManagedExecJobRecord, ManagedExecKind, ManagedExecStatus, ManagedExecWakePolicy};
 
+pub const DEFAULT_EXEC_SYNC_GRACE_MS: u64 = 5_000;
 pub const DEFAULT_MANAGED_EXEC_COALESCE_WINDOW_MS: u64 = 30_000;
 pub const DEFAULT_MANAGED_EXEC_TIMEOUT_SECS: u64 = 600;
 pub const MAX_MANAGED_EXEC_TIMEOUT_SECS: u64 = 3_600;
 pub const MIN_MANAGED_EXEC_TIMEOUT_SECS: u64 = 5;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ExecWaitModeFacts {
+    pub explicit_managed: bool,
+    pub zero_sync_grace: bool,
+    pub total_timeout_within_grace: bool,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ExecWaitMode {
+    /// `managed == true` or `sync_grace_ms == 0`: immediately register `ManagedExecJob` and yield.
+    ImmediateAsyncDetach,
+    /// `total_timeout_ms <= sync_grace_ms`: wait synchronously up to `total_timeout_ms` without auto-detach.
+    BoundedSyncOnly,
+    /// Single-track default: wait up to `sync_grace_ms` (default 5s); if finished return sync result
+    /// with zero persisted job overhead, otherwise losslessly promote the live child to `ManagedExecJob`
+    /// without killing it and yield immediately for interrupt-driven wakeup.
+    SyncGraceThenAutoDetach,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct ExecWaitModeRule {
+    explicit_managed: Option<bool>,
+    zero_sync_grace: Option<bool>,
+    total_timeout_within_grace: Option<bool>,
+    mode: ExecWaitMode,
+}
+
+// @table:decisions object=ManagedExecJob module=managed-exec-wait-mode
+const EXEC_WAIT_MODE_TABLE: &[ExecWaitModeRule] = &[
+    ExecWaitModeRule {
+        explicit_managed: Some(true),
+        zero_sync_grace: None,
+        total_timeout_within_grace: None,
+        mode: ExecWaitMode::ImmediateAsyncDetach,
+    },
+    ExecWaitModeRule {
+        explicit_managed: Some(false),
+        zero_sync_grace: Some(true),
+        total_timeout_within_grace: None,
+        mode: ExecWaitMode::ImmediateAsyncDetach,
+    },
+    ExecWaitModeRule {
+        explicit_managed: Some(false),
+        zero_sync_grace: Some(false),
+        total_timeout_within_grace: Some(true),
+        mode: ExecWaitMode::BoundedSyncOnly,
+    },
+    ExecWaitModeRule {
+        explicit_managed: Some(false),
+        zero_sync_grace: Some(false),
+        total_timeout_within_grace: Some(false),
+        mode: ExecWaitMode::SyncGraceThenAutoDetach,
+    },
+];
+
+/// Evaluates unified shell / remote-shell wait routing via `EXEC_WAIT_MODE_TABLE`.
+pub fn evaluate_exec_wait_mode(facts: ExecWaitModeFacts) -> Result<ExecWaitMode, String> {
+    let m = |opt: Option<bool>, actual: bool| opt.is_none_or(|expected| expected == actual);
+    appsdk_table_engine::find_rule(EXEC_WAIT_MODE_TABLE, |r| {
+        m(r.explicit_managed, facts.explicit_managed)
+            && m(r.zero_sync_grace, facts.zero_sync_grace)
+            && m(
+                r.total_timeout_within_grace,
+                facts.total_timeout_within_grace,
+            )
+    })
+    .map_err(|e| e.to_string())?
+    .map(|r| r.mode)
+    .ok_or_else(|| format!("EXEC_WAIT_MODE_TABLE missing rule for {facts:?}"))
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ExecStatusPollFacts {
+    pub has_running_target: bool,
+    pub repeated_same_turn_running_sig: bool,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ExecStatusPollAction {
+    AllowSnapshot,
+    RejectIdleSpinPoll,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct ExecStatusPollRule {
+    has_running_target: Option<bool>,
+    repeated_same_turn_running_sig: Option<bool>,
+    action: ExecStatusPollAction,
+}
+
+// @table:decisions object=ManagedExecJob module=managed-exec-poll-guard
+const EXEC_STATUS_POLL_TABLE: &[ExecStatusPollRule] = &[
+    ExecStatusPollRule {
+        has_running_target: Some(false),
+        repeated_same_turn_running_sig: None,
+        action: ExecStatusPollAction::AllowSnapshot,
+    },
+    ExecStatusPollRule {
+        has_running_target: Some(true),
+        repeated_same_turn_running_sig: Some(false),
+        action: ExecStatusPollAction::AllowSnapshot,
+    },
+    ExecStatusPollRule {
+        has_running_target: Some(true),
+        repeated_same_turn_running_sig: Some(true),
+        action: ExecStatusPollAction::RejectIdleSpinPoll,
+    },
+];
+
+/// Evaluates whether an `exec.status` call is a legitimate inspection or an idle-spin poll loop.
+pub fn evaluate_exec_status_poll(
+    facts: ExecStatusPollFacts,
+) -> Result<ExecStatusPollAction, String> {
+    let m = |opt: Option<bool>, actual: bool| opt.is_none_or(|expected| expected == actual);
+    appsdk_table_engine::find_rule(EXEC_STATUS_POLL_TABLE, |r| {
+        m(r.has_running_target, facts.has_running_target)
+            && m(
+                r.repeated_same_turn_running_sig,
+                facts.repeated_same_turn_running_sig,
+            )
+    })
+    .map_err(|e| e.to_string())?
+    .map(|r| r.action)
+    .ok_or_else(|| format!("EXEC_STATUS_POLL_TABLE missing rule for {facts:?}"))
+}
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 struct ManagedExecTransitionRule {
@@ -198,6 +326,17 @@ pub fn evaluate_managed_exec_delivery(
     .ok_or_else(|| format!("MANAGED_EXEC_DELIVERY_TABLE missing rule for {facts:?}"))
 }
 
+pub fn resolve_exec_total_timeout_ms(
+    explicit_ms: Option<u64>,
+    explicit_secs: Option<u64>,
+    default_ms: u64,
+) -> u64 {
+    let raw_ms = explicit_ms
+        .or_else(|| explicit_secs.map(|s| s.saturating_mul(1_000)))
+        .unwrap_or(default_ms);
+    raw_ms.clamp(100, MAX_MANAGED_EXEC_TIMEOUT_SECS.saturating_mul(1_000))
+}
+
 pub fn resolve_managed_exec_timeout_secs(
     explicit_ms: Option<u64>,
     explicit_secs: Option<u64>,
@@ -313,7 +452,7 @@ pub fn format_managed_exec_batch_notice(
     }
     if remaining_running > 0 {
         lines.push(format!(
-            "说明：当前任务仍有 {remaining_running} 个后台托管命令正在运行（可用 `exec.status` 查看）；无需重复执行以上已完成命令。"
+            "说明：当前任务仍有 {remaining_running} 个后台托管命令正在运行（无需循环轮询，全部完成或窗口合并后会自动中断唤醒）；无需重复执行以上已完成命令。"
         ));
     } else {
         lines.push("说明：当前批次后台托管命令已全部完成，请结合结果继续推进或收口。".to_string());
@@ -324,6 +463,46 @@ pub fn format_managed_exec_batch_notice(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn exec_wait_mode_and_poll_guard_tables_are_exhaustive_and_unique() {
+        for explicit_managed in [false, true] {
+            for zero_sync_grace in [false, true] {
+                for total_timeout_within_grace in [false, true] {
+                    let facts = ExecWaitModeFacts {
+                        explicit_managed,
+                        zero_sync_grace,
+                        total_timeout_within_grace,
+                    };
+                    let mode = evaluate_exec_wait_mode(facts)
+                        .unwrap_or_else(|e| panic!("{facts:?} failed: {e}"));
+                    if explicit_managed || zero_sync_grace {
+                        assert_eq!(mode, ExecWaitMode::ImmediateAsyncDetach);
+                    } else if total_timeout_within_grace {
+                        assert_eq!(mode, ExecWaitMode::BoundedSyncOnly);
+                    } else {
+                        assert_eq!(mode, ExecWaitMode::SyncGraceThenAutoDetach);
+                    }
+                }
+            }
+        }
+
+        for has_running_target in [false, true] {
+            for repeated_same_turn_running_sig in [false, true] {
+                let facts = ExecStatusPollFacts {
+                    has_running_target,
+                    repeated_same_turn_running_sig,
+                };
+                let act = evaluate_exec_status_poll(facts)
+                    .unwrap_or_else(|e| panic!("{facts:?} failed: {e}"));
+                if has_running_target && repeated_same_turn_running_sig {
+                    assert_eq!(act, ExecStatusPollAction::RejectIdleSpinPoll);
+                } else {
+                    assert_eq!(act, ExecStatusPollAction::AllowSnapshot);
+                }
+            }
+        }
+    }
 
     #[test]
     fn managed_exec_delivery_table_covers_all_64_boolean_combinations_uniquely() {

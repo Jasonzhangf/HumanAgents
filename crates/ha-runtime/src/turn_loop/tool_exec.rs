@@ -676,69 +676,41 @@ impl KernelRuntime {
                         idx,
                     ) {
                         Ok(ha_operators::subjects::s5_turn_verification::AdmittedToolExecution::ImmediateResult(res)) => res,
-                        Ok(admitted) => {
-                            let managed_requested = call
-                                .arguments
-                                .get("managed")
-                                .and_then(Value::as_bool)
-                                .unwrap_or(false);
-                            let managed_shell_action = matches!(
-                                admitted,
-                                ha_operators::subjects::s5_turn_verification::AdmittedToolExecution::Execute {
-                                    action: ha_operators::subjects::s5_turn_verification::AdmittedToolAction::ExecBashShell { .. }
-                                        | ha_operators::subjects::s5_turn_verification::AdmittedToolAction::ExecReadonlyPlan { .. },
-                                    ..
-                                }
+                        Ok(
+                            ha_operators::subjects::s5_turn_verification::AdmittedToolExecution::Execute {
+                                action,
+                                semantic_meta,
+                            },
+                        ) => {
+                            let is_shell_action = matches!(
+                                action,
+                                ha_operators::subjects::s5_turn_verification::AdmittedToolAction::ExecBashShell { .. }
+                                    | ha_operators::subjects::s5_turn_verification::AdmittedToolAction::ExecReadonlyPlan { .. }
                             );
-                            if managed_requested && managed_shell_action {
-                                let wake_policy_raw = call
-                                    .arguments
-                                    .get("wakePolicy")
-                                    .or_else(|| call.arguments.get("wake_policy"))
-                                    .and_then(Value::as_str);
-                                match ha_operators::fsm::parse_managed_exec_wake_policy(wake_policy_raw) {
-                                    Ok(wake_policy) => {
-                                        let explicit_ms = call
-                                            .arguments
-                                            .get("timeoutMs")
-                                            .and_then(Value::as_u64);
-                                        let explicit_secs = call
-                                            .arguments
-                                            .get("timeoutSecs")
-                                            .and_then(Value::as_u64);
-                                        let timeout_secs =
-                                            ha_operators::fsm::resolve_managed_exec_timeout_secs(
-                                                explicit_ms,
-                                                explicit_secs,
-                                            );
-                                        let ha_operators::subjects::s5_turn_verification::AdmittedToolExecution::Execute {
-                                            action,
-                                            ..
-                                        } = admitted
-                                        else {
-                                            unreachable!()
-                                        };
-                                        self.spawn_managed_local_exec(
-                                            task_id,
-                                            holder,
-                                            call,
-                                            action,
-                                            ws_root,
-                                            &effective_sandbox,
-                                            is_runtime_data_root,
-                                            wake_policy,
-                                            timeout_secs,
-                                        )
-                                    }
-                                    Err(err) => ha_types::ToolResult {
-                                        call_id: call.call_id.clone(),
-                                        name: call.name.clone(),
-                                        ok: false,
-                                        output: err,
-                                        semantic: None,
-                                    },
+                            if is_shell_action {
+                                let res = self
+                                    .execute_local_shell_unified(
+                                        task_id,
+                                        holder,
+                                        call,
+                                        action,
+                                        semantic_meta,
+                                        ws_root,
+                                        &effective_sandbox,
+                                        is_runtime_data_root,
+                                        abort_rx,
+                                    )
+                                    .await;
+                                if *abort_rx.borrow() {
+                                    turn_ended = true;
                                 }
+                                res
                             } else {
+                                let admitted =
+                                    ha_operators::subjects::s5_turn_verification::AdmittedToolExecution::Execute {
+                                        action,
+                                        semantic_meta,
+                                    };
                                 let tool_abort_rx = abort_rx.clone();
                                 tokio::select! {
                                     biased;

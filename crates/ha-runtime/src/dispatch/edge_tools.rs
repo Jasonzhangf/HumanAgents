@@ -192,12 +192,9 @@ pub(super) fn op_remote_exec(ctx: KernelToolCtx<'_>) -> BoxToolFuture<'_> {
         } else {
             (raw_cmd.to_string(), false)
         };
-        if managed {
-            let timeout_secs = ha_operators::fsm::resolve_managed_exec_timeout_secs(
-                None,
-                ctx.args.alias_u64(&["timeoutSec", "timeout_sec"]),
-            );
-            return ctx.rt.spawn_managed_remote_exec(
+        let explicit_timeout_secs = ctx.args.alias_u64(&["timeoutSec", "timeout_sec", "timeoutSecs"]);
+        ctx.rt
+            .execute_remote_exec_unified(
                 ctx.task_id,
                 ctx.holder,
                 ctx.call,
@@ -206,62 +203,11 @@ pub(super) fn op_remote_exec(ctx: KernelToolCtx<'_>) -> BoxToolFuture<'_> {
                 effective_cmd,
                 secrets,
                 used_vault_sudo,
+                managed,
                 wake_policy,
-                timeout_secs,
-            );
-        }
-        let timeout_sec = ctx
-            .args
-            .alias_u64(&["timeoutSec", "timeout_sec"])
-            .unwrap_or(60)
-            .clamp(5, 300);
-        let started = std::time::Instant::now();
-        let fut = tokio::process::Command::new("zterm")
-            .args([
-                "exec",
-                "--device",
-                device,
-                "--",
-                "sh",
-                "-lc",
-                &effective_cmd,
-            ])
-            .output();
-        match tokio::time::timeout(std::time::Duration::from_secs(timeout_sec), fut).await {
-            Ok(Ok(out)) => {
-                let secret_refs: Vec<&str> = secrets.iter().map(String::as_str).collect();
-                let stdout = ha_operators::vault_op::redact_secrets_from_output(
-                    &String::from_utf8_lossy(&out.stdout),
-                    &secret_refs,
-                );
-                let stderr = ha_operators::vault_op::redact_secrets_from_output(
-                    &String::from_utf8_lossy(&out.stderr),
-                    &secret_refs,
-                );
-                let payload = json!({
-                    "ok": out.status.success(),
-                    "device": device,
-                    "usedVaultSudo": used_vault_sudo,
-                    "exitCode": out.status.code(),
-                    "durationMs": started.elapsed().as_millis() as u64,
-                    "stdout": stdout,
-                    "stderr": stderr,
-                });
-                if out.status.success() {
-                    ok_json(payload)
-                } else {
-                    Err(payload.to_string())
-                }
-            }
-            Ok(Err(e)) => Err(ha_operators::fsm::format_agent_error(
-                ha_operators::fsm::AgentErrorCode::OperationFailed,
-                &format!("failed to invoke zterm exec on `{device}`: {e}"),
-            )),
-            Err(_) => Err(ha_operators::fsm::format_agent_error(
-                ha_operators::fsm::AgentErrorCode::OperationFailed,
-                &format!("remote.exec on `{device}` timed out after {timeout_sec}s"),
-            )),
-        }
+                explicit_timeout_secs,
+            )
+            .await
     })
 }
 

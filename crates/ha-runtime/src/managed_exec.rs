@@ -1,30 +1,40 @@
-//! Single authoritative owner for `ManagedExecJob` (opt-in async local & remote command execution).
+//! Single authoritative owner for unified local & remote command execution and `ManagedExecJob`.
 //!
-//! Spawns approved shell or remote commands in isolated process groups, streams redacted output
-//! to `~/.humanagent/logs/managed-exec/<jobId>.log`, persists metadata in
-//! `~/.humanagent/managed-exec-jobs.json`, batches sibling completions over a 30-second coalesce
-//! window via `MANAGED_EXEC_DELIVERY_TABLE`, and wakes sleeping tasks via `AUTOMATIC_WAKE`.
+//! Converges synchronous short-lived command execution and asynchronous background execution
+//! into a single table-driven two-phase engine (`EXEC_WAIT_MODE_TABLE`):
+//! 1. **Fast Sync Grace Window** (default `5_000ms`, `0ms` when `managed=true`): commands finishing
+//!    within the grace window return standard synchronous tool output with zero `managed-exec-jobs.json`
+//!    or disk log overhead.
+//! 2. **Lossless Auto-Detach & Interrupt Delivery** (`> 5_000ms`): without killing or restarting the
+//!    live subprocess group, attaches `~/.humanagent/logs/managed-exec/<jobId>.log`, registers
+//!    `ManagedExecJobRecord(Running)` in `~/.humanagent/managed-exec-jobs.json`, returns captured
+//!    `initialPreview` + `jobId` so the caller yields via `turn.end`, and wakes the sleeping task
+//!    on completion via `MANAGED_EXEC_DELIVERY_TABLE`.
 
 use crate::dispatch::{ok_json, KernelToolCtx};
 use crate::{KernelRuntime, RuntimeState};
 use ha_operators::fsm::{
-    evaluate_managed_exec_delivery, evaluate_managed_exec_transition,
-    format_managed_exec_batch_notice, managed_exec_status_zh, AgentErrorCode,
+    evaluate_exec_status_poll, evaluate_exec_wait_mode, evaluate_managed_exec_delivery,
+    evaluate_managed_exec_transition, format_managed_exec_batch_notice, managed_exec_status_zh,
+    AgentErrorCode, ExecStatusPollAction, ExecStatusPollFacts, ExecWaitMode, ExecWaitModeFacts,
     ManagedExecDeliveryAction, ManagedExecDeliveryFacts, DEFAULT_MANAGED_EXEC_COALESCE_WINDOW_MS,
 };
-use ha_operators::subjects::s5_tool_sandbox::AdmittedToolAction;
+use ha_operators::subjects::s5_tool_sandbox::{AdmittedToolAction, AdmittedToolSemanticMeta};
 use ha_operators::tool_ops::shell_snapshot::{self, ShellSnapshotMode};
-use ha_operators::tool_ops::{stop_process_group, ToolContext};
+use ha_operators::tool_ops::{
+    stop_process_group, ToolContext, DEFAULT_SHELL_TIMEOUT_MS, MAX_SHELL_PIPE_CAPTURE_BYTES,
+};
 use ha_types::{
-    file_changes_prove_delivery, DeliveryPolicyVersion, ManagedExecJobRecord, ManagedExecKind,
-    ManagedExecStatus, ManagedExecWakePolicy, SandboxConfig, TaskStage, TaskStatus,
-    ToolCall, ToolResult,
+    file_changes_prove_delivery, DeliveryPolicyVersion, FileChangeRecord, ManagedExecJobRecord,
+    ManagedExecKind, ManagedExecStatus, ManagedExecWakePolicy, SandboxConfig, TaskStage,
+    TaskStatus, ToolCall, ToolResult, ToolSemantic,
 };
 use serde_json::{json, Value};
 use std::collections::{BTreeMap, HashSet};
 use std::path::PathBuf;
 use std::sync::atomic::Ordering;
 use std::sync::Arc;
+use std::time::Duration;
 use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader};
 use tokio::process::Command;
 use tokio::sync::{watch, Mutex};
@@ -49,16 +59,99 @@ fn append_tail_preview(buf: &mut Vec<u8>, chunk: &[u8], limit: usize) {
     buf.extend_from_slice(chunk);
 }
 
-struct SharedLogSink {
-    file: Mutex<tokio::fs::File>,
-    written_bytes: Mutex<usize>,
-    truncated_noted: Mutex<bool>,
+struct InlineCaptureState {
+    stdout: Vec<u8>,
+    stdout_discarded: usize,
+    stderr: Vec<u8>,
+    stderr_discarded: usize,
+    combined_log_seed: Vec<u8>,
+}
+
+impl InlineCaptureState {
+    fn new() -> Self {
+        Self {
+            stdout: Vec::new(),
+            stdout_discarded: 0,
+            stderr: Vec::new(),
+            stderr_discarded: 0,
+            combined_log_seed: Vec::new(),
+        }
+    }
+
+    fn push_bounded(dst: &mut Vec<u8>, discarded: &mut usize, bytes: &[u8], limit: usize) {
+        if dst.len() < limit {
+            let take = (limit - dst.len()).min(bytes.len());
+            dst.extend_from_slice(&bytes[..take]);
+            *discarded = discarded.saturating_add(bytes.len() - take);
+        } else {
+            *discarded = discarded.saturating_add(bytes.len());
+        }
+    }
+
+    fn finalize_stream(mut buf: Vec<u8>, discarded: usize, limit: usize) -> String {
+        if discarded > 0 {
+            let note = format!(
+                "\n... [output truncated at {} MiB; {discarded} additional bytes discarded]",
+                limit / (1024 * 1024)
+            );
+            buf.extend_from_slice(note.as_bytes());
+        }
+        String::from_utf8_lossy(&buf).into_owned()
+    }
+}
+
+struct AttachedLogFile {
+    file: tokio::fs::File,
+    written_bytes: usize,
+    truncated_noted: bool,
+}
+
+impl AttachedLogFile {
+    async fn write_bounded(&mut self, bytes: &[u8]) {
+        if bytes.is_empty() {
+            return;
+        }
+        if self.written_bytes < MAX_MANAGED_LOG_BYTES {
+            let allow = (MAX_MANAGED_LOG_BYTES - self.written_bytes).min(bytes.len());
+            let _ = self.file.write_all(&bytes[..allow]).await;
+            self.written_bytes += allow;
+        } else if !self.truncated_noted {
+            self.truncated_noted = true;
+            let _ = self
+                .file
+                .write_all(b"\n... [managed exec log truncated at 16 MiB]\n")
+                .await;
+        }
+    }
+}
+
+struct LiveOutputCapture {
+    inline: Mutex<Option<InlineCaptureState>>,
+    log_file: Mutex<Option<AttachedLogFile>>,
     preview: Mutex<Vec<u8>>,
     secrets: Vec<String>,
 }
 
-impl SharedLogSink {
-    async fn create(path: &std::path::Path, secrets: Vec<String>) -> Result<Arc<Self>, String> {
+impl LiveOutputCapture {
+    fn new_in_memory(secrets: Vec<String>) -> Arc<Self> {
+        Arc::new(Self {
+            inline: Mutex::new(Some(InlineCaptureState::new())),
+            log_file: Mutex::new(None),
+            preview: Mutex::new(Vec::new()),
+            secrets,
+        })
+    }
+
+    async fn create_with_log_file(
+        path: &std::path::Path,
+        secrets: Vec<String>,
+    ) -> Result<Arc<Self>, String> {
+        let cap = Self::new_in_memory(secrets);
+        cap.attach_log_file(path).await?;
+        Ok(cap)
+    }
+
+    async fn attach_log_file(&self, path: &std::path::Path) -> Result<(), String> {
         if let Some(parent) = path.parent() {
             tokio::fs::create_dir_all(parent)
                 .await
@@ -67,58 +160,118 @@ impl SharedLogSink {
         let file = tokio::fs::File::create(path)
             .await
             .map_err(|e| format!("创建托管命令日志文件失败（{}）：{e}", path.display()))?;
-        Ok(Arc::new(Self {
-            file: Mutex::new(file),
-            written_bytes: Mutex::new(0),
-            truncated_noted: Mutex::new(false),
-            preview: Mutex::new(Vec::new()),
-            secrets,
-        }))
+        let mut attached = AttachedLogFile {
+            file,
+            written_bytes: 0,
+            truncated_noted: false,
+        };
+        let mut inline_guard = self.inline.lock().await;
+        let mut log_guard = self.log_file.lock().await;
+        if let Some(inline_state) = inline_guard.take() {
+            attached
+                .write_bounded(&inline_state.combined_log_seed)
+                .await;
+        }
+        *log_guard = Some(attached);
+        Ok(())
     }
 
-    async fn append_text(&self, text: &str) {
+    async fn append_chunk(&self, raw_text: &str, is_stderr: bool) {
+        if raw_text.is_empty() {
+            return;
+        }
         let secret_refs: Vec<&str> = self.secrets.iter().map(String::as_str).collect();
         let redacted = if secret_refs.is_empty() {
-            text.to_string()
+            raw_text.to_string()
         } else {
-            ha_operators::vault_op::redact_secrets_from_output(text, &secret_refs)
+            ha_operators::vault_op::redact_secrets_from_output(raw_text, &secret_refs)
         };
-        let bytes = redacted.as_bytes();
+        let formatted_for_log = if is_stderr && !redacted.trim().is_empty() {
+            format!("[stderr] {redacted}")
+        } else {
+            redacted.clone()
+        };
         {
             let mut prev = self.preview.lock().await;
-            append_tail_preview(&mut prev, bytes, MAX_PREVIEW_BYTES);
+            append_tail_preview(&mut prev, formatted_for_log.as_bytes(), MAX_PREVIEW_BYTES);
         }
-        let mut written = self.written_bytes.lock().await;
-        if *written < MAX_MANAGED_LOG_BYTES {
-            let allow = (MAX_MANAGED_LOG_BYTES - *written).min(bytes.len());
-            let mut f = self.file.lock().await;
-            let _ = f.write_all(&bytes[..allow]).await;
-            *written += allow;
-        } else {
-            let mut noted = self.truncated_noted.lock().await;
-            if !*noted {
-                *noted = true;
-                let mut f = self.file.lock().await;
-                let _ = f
-                    .write_all(b"\n... [managed exec log truncated at 16 MiB]\n")
-                    .await;
+        let mut inline_guard = self.inline.lock().await;
+        if let Some(ref mut st) = *inline_guard {
+            let raw_bytes = redacted.as_bytes();
+            if is_stderr {
+                InlineCaptureState::push_bounded(
+                    &mut st.stderr,
+                    &mut st.stderr_discarded,
+                    raw_bytes,
+                    MAX_SHELL_PIPE_CAPTURE_BYTES,
+                );
+            } else {
+                InlineCaptureState::push_bounded(
+                    &mut st.stdout,
+                    &mut st.stdout_discarded,
+                    raw_bytes,
+                    MAX_SHELL_PIPE_CAPTURE_BYTES,
+                );
             }
+            let mut dummy_discard = 0usize;
+            InlineCaptureState::push_bounded(
+                &mut st.combined_log_seed,
+                &mut dummy_discard,
+                formatted_for_log.as_bytes(),
+                MAX_MANAGED_LOG_BYTES,
+            );
+            return;
+        }
+        drop(inline_guard);
+        let mut log_guard = self.log_file.lock().await;
+        if let Some(ref mut lf) = *log_guard {
+            lf.write_bounded(formatted_for_log.as_bytes()).await;
         }
     }
 
-    async fn finish_preview(&self) -> Option<String> {
-        let f = self.file.lock().await;
-        let _ = f.sync_data().await;
-        drop(f);
+    async fn append_note(&self, note: &str) {
+        self.append_chunk(note, false).await;
+    }
+
+    async fn take_sync_streams(&self) -> (String, String) {
+        let mut inline_guard = self.inline.lock().await;
+        if let Some(st) = inline_guard.take() {
+            let out = InlineCaptureState::finalize_stream(
+                st.stdout,
+                st.stdout_discarded,
+                MAX_SHELL_PIPE_CAPTURE_BYTES,
+            );
+            let err = InlineCaptureState::finalize_stream(
+                st.stderr,
+                st.stderr_discarded,
+                MAX_SHELL_PIPE_CAPTURE_BYTES,
+            );
+            (out, err)
+        } else {
+            (String::new(), String::new())
+        }
+    }
+
+    async fn current_preview(&self) -> Option<String> {
         let prev = self.preview.lock().await;
         let text = String::from_utf8_lossy(&prev).trim().to_string();
         (!text.is_empty()).then_some(text)
     }
+
+    async fn finish_preview(&self) -> Option<String> {
+        {
+            let log_guard = self.log_file.lock().await;
+            if let Some(ref lf) = *log_guard {
+                let _ = lf.file.sync_data().await;
+            }
+        }
+        self.current_preview().await
+    }
 }
 
-async fn pump_pipe_to_log<R: tokio::io::AsyncRead + Unpin>(
+async fn pump_pipe_to_capture<R: tokio::io::AsyncRead + Unpin>(
     pipe: Option<R>,
-    sink: Arc<SharedLogSink>,
+    sink: Arc<LiveOutputCapture>,
     is_stderr: bool,
 ) {
     let Some(pipe) = pipe else {
@@ -145,11 +298,7 @@ async fn pump_pipe_to_log<R: tokio::io::AsyncRead + Unpin>(
             break;
         }
         let chunk_str = String::from_utf8_lossy(&buf);
-        if is_stderr && !chunk_str.trim().is_empty() {
-            sink.append_text(&format!("[stderr] {chunk_str}")).await;
-        } else {
-            sink.append_text(&chunk_str).await;
-        }
+        sink.append_chunk(&chunk_str, is_stderr).await;
     }
 }
 
@@ -164,7 +313,50 @@ async fn wait_for_abort_watch(rx: &mut watch::Receiver<bool>) {
     }
 }
 
+fn failed_local_tool_result(
+    call: &ToolCall,
+    semantic_meta: AdmittedToolSemanticMeta,
+    msg: String,
+    file_changes: Vec<FileChangeRecord>,
+) -> ToolResult {
+    let diff = file_changes.first().and_then(|fc| fc.diff.clone());
+    ToolResult {
+        call_id: call.call_id.clone(),
+        name: call.name.clone(),
+        ok: false,
+        output: msg.clone(),
+        semantic: Some(ToolSemantic {
+            category: semantic_meta.category,
+            title: semantic_meta.title,
+            action: semantic_meta.action,
+            status: "failed".into(),
+            summary: Some(msg.chars().take(160).collect()),
+            diff,
+            file_changes,
+            permission_blocked: false,
+            blocked_capability: None,
+            shell_tool: semantic_meta.parsed_shell,
+        }),
+    }
+}
+
+enum Phase1WaitOutcome {
+    Exited(std::process::ExitStatus),
+    GraceElapsed,
+    TurnAborted,
+    TimedOut,
+    WaitError(String),
+}
+
 impl KernelRuntime {
+    pub fn set_exec_sync_grace_ms(&self, ms: u64) {
+        self.exec_sync_grace_ms.store(ms, Ordering::Relaxed);
+    }
+
+    pub fn exec_sync_grace_ms(&self) -> u64 {
+        self.exec_sync_grace_ms.load(Ordering::Relaxed)
+    }
+
     pub fn set_managed_exec_coalesce_window_ms(&self, ms: u64) {
         self.managed_exec_coalesce_window_ms
             .store(ms, Ordering::Relaxed);
@@ -212,10 +404,9 @@ impl KernelRuntime {
     }
 
     pub fn has_pending_managed_exec(&self, task_id: &str) -> bool {
-        self.read_state()
-            .managed_exec_jobs
-            .values()
-            .any(|j| j.task_id == task_id && (j.status == ManagedExecStatus::Running || !j.delivered))
+        self.read_state().managed_exec_jobs.values().any(|j| {
+            j.task_id == task_id && (j.status == ManagedExecStatus::Running || !j.delivered)
+        })
     }
 
     pub fn list_managed_exec_jobs(&self, task_id: Option<&str>) -> Vec<ManagedExecJobRecord> {
@@ -226,7 +417,7 @@ impl KernelRuntime {
             .filter(|j| task_id.is_none_or(|tid| j.task_id == tid))
             .cloned()
             .collect();
-        jobs.sort_by(|a, b| b.started_at.cmp(&a.started_at));
+        jobs.sort_by(|a, b| a.started_at.cmp(&b.started_at));
         jobs
     }
 
@@ -247,6 +438,7 @@ impl KernelRuntime {
         task_id: &str,
         reason: &str,
     ) -> (Vec<watch::Sender<bool>>, bool) {
+        st.managed_exec_last_poll_sig.remove(task_id);
         if let Some(handle) = st.managed_exec_coalesce_timers.remove(task_id) {
             handle.abort();
         }
@@ -256,7 +448,9 @@ impl KernelRuntime {
         let matching_ids: Vec<String> = st
             .managed_exec_jobs
             .iter()
-            .filter(|(_, j)| j.task_id == task_id && (j.status == ManagedExecStatus::Running || !j.delivered))
+            .filter(|(_, j)| {
+                j.task_id == task_id && (j.status == ManagedExecStatus::Running || !j.delivered)
+            })
             .map(|(id, _)| id.clone())
             .collect();
         for jid in matching_ids {
@@ -265,7 +459,8 @@ impl KernelRuntime {
             }
             if let Some(job) = st.managed_exec_jobs.get_mut(&jid) {
                 if job.status == ManagedExecStatus::Running {
-                    let _ = evaluate_managed_exec_transition(job.status, ManagedExecStatus::Cancelled);
+                    let _ =
+                        evaluate_managed_exec_transition(job.status, ManagedExecStatus::Cancelled);
                     job.status = ManagedExecStatus::Cancelled;
                     job.finished_at = Some(now_str.clone());
                     job.error = Some(reason.to_string());
@@ -290,10 +485,40 @@ impl KernelRuntime {
         }
     }
 
-    fn immediate_managed_ack(call: &ToolCall, rec: &ManagedExecJobRecord, coalesce_ms: u64) -> ToolResult {
-        let payload = json!({
+    fn register_running_managed_job(
+        &self,
+        rec: &ManagedExecJobRecord,
+        abort_tx: watch::Sender<bool>,
+    ) {
+        {
+            let mut st = self.write_state();
+            st.managed_exec_last_poll_sig.remove(&rec.task_id);
+            st.managed_exec_jobs
+                .insert(rec.job_id.clone(), rec.clone());
+            st.managed_exec_abort_txs
+                .insert(rec.job_id.clone(), abort_tx);
+        }
+        self.save_managed_exec_jobs();
+        self.bump_tasks_version();
+        self.broadcast_update(
+            "task.updated",
+            json!({ "taskId": rec.task_id, "managedExecStarted": rec.job_id }),
+        );
+    }
+
+    fn build_managed_detach_payload(
+        rec: &ManagedExecJobRecord,
+        coalesce_ms: u64,
+        auto_detached: bool,
+        detached_after_ms: u64,
+        initial_preview: Option<String>,
+        used_vault_sudo: Option<bool>,
+    ) -> Value {
+        let mut payload = json!({
             "ok": true,
             "managed": true,
+            "autoDetached": auto_detached,
+            "autoDetachedAfterMs": detached_after_ms,
             "jobId": rec.job_id,
             "kind": rec.kind,
             "device": rec.device,
@@ -302,30 +527,74 @@ impl KernelRuntime {
             "wakePolicy": rec.wake_policy,
             "coalesceWindowSecs": coalesce_ms / 1000,
             "logPath": rec.log_path,
-            "hint": "已转入后台托管执行。若本轮无其他独立工作，请立即调用 turn.end(outcome=\"succeeded\") 休眠等待结果批量投递唤醒，切勿用 sleep 或循环调 exec.status 轮询。",
+            "initialPreview": initial_preview,
+            "hint": "命令仍在运行，已无损转入后台托管并绑定终结中断投递。若本轮无其他独立工作，请立即调用 turn.end(outcome=\"succeeded\") 休眠释放运行槽位，命令终结后内核将自动投递结果并唤醒；严禁使用 sleep 或循环调用 exec.status 空转轮询。",
         });
-        ToolResult {
-            call_id: call.call_id.clone(),
-            name: call.name.clone(),
-            ok: true,
-            output: serde_json::to_string_pretty(&payload).unwrap_or_else(|_| payload.to_string()),
-            semantic: None,
+        if let Some(sudo) = used_vault_sudo {
+            payload["usedVaultSudo"] = Value::Bool(sudo);
         }
+        payload
     }
 
     #[allow(clippy::too_many_arguments)]
-    pub(crate) fn spawn_managed_local_exec(
+    pub(crate) async fn execute_local_shell_unified(
         self: &Arc<Self>,
         task_id: &str,
         holder: &str,
         call: &ToolCall,
         action: AdmittedToolAction,
+        semantic_meta: AdmittedToolSemanticMeta,
         ws_root: &std::path::Path,
         sandbox: &SandboxConfig,
         is_runtime_data_root: bool,
-        wake_policy: ManagedExecWakePolicy,
-        timeout_secs: u64,
+        turn_abort_rx: &mut watch::Receiver<bool>,
     ) -> ToolResult {
+        let explicit_managed = call
+            .arguments
+            .get("managed")
+            .and_then(Value::as_bool)
+            .unwrap_or(false);
+        let wake_policy_raw = call
+            .arguments
+            .get("wakePolicy")
+            .or_else(|| call.arguments.get("wake_policy"))
+            .and_then(Value::as_str);
+        let wake_policy = match ha_operators::fsm::parse_managed_exec_wake_policy(wake_policy_raw) {
+            Ok(p) => p,
+            Err(err) => return failed_local_tool_result(call, semantic_meta, err, Vec::new()),
+        };
+        let explicit_ms = call.arguments.get("timeoutMs").and_then(Value::as_u64);
+        let explicit_secs = call
+            .arguments
+            .get("timeoutSecs")
+            .or_else(|| call.arguments.get("timeoutSec"))
+            .and_then(Value::as_u64);
+        let grace_ms = self.exec_sync_grace_ms();
+        let default_timeout_ms = if explicit_managed {
+            ha_operators::fsm::DEFAULT_MANAGED_EXEC_TIMEOUT_SECS.saturating_mul(1_000)
+        } else {
+            ha_operators::fsm::DEFAULT_MANAGED_EXEC_TIMEOUT_SECS
+                .saturating_mul(1_000)
+                .max(DEFAULT_SHELL_TIMEOUT_MS)
+        };
+        let total_timeout_ms = ha_operators::fsm::resolve_exec_total_timeout_ms(
+            explicit_ms,
+            explicit_secs,
+            default_timeout_ms,
+        );
+        let timeout_secs_for_record = ha_operators::fsm::resolve_managed_exec_timeout_secs(
+            Some(total_timeout_ms),
+            explicit_secs,
+        );
+        let wait_mode = match evaluate_exec_wait_mode(ExecWaitModeFacts {
+            explicit_managed,
+            zero_sync_grace: grace_ms == 0,
+            total_timeout_within_grace: total_timeout_ms <= grace_ms,
+        }) {
+            Ok(m) => m,
+            Err(err) => return failed_local_tool_result(call, semantic_meta, err, Vec::new()),
+        };
+
         let raw_cmd = call
             .arguments
             .get("command")
@@ -341,327 +610,678 @@ impl KernelRuntime {
             .map(str::trim)
             .filter(|s| !s.is_empty())
             .map(ToString::to_string);
-        let job_id = format!("exec-{}", &uuid::Uuid::new_v4().simple().to_string()[..8]);
-        let log_path = self.managed_exec_log_path(&job_id);
-        let log_path_str = log_path.display().to_string();
-        let started_at = chrono::Utc::now().to_rfc3339();
 
-        let (before_snap, has_concurrent_local_shell) = match &action {
-            AdmittedToolAction::ExecBashShell { .. } => {
-                let concurrent = self.read_state().managed_exec_jobs.values().any(|j| {
+        match action {
+            AdmittedToolAction::ExecReadonlyPlan { plan, .. } => {
+                if wait_mode == ExecWaitMode::ImmediateAsyncDetach {
+                    let job_id =
+                        format!("exec-{}", &uuid::Uuid::new_v4().simple().to_string()[..8]);
+                    let log_path = self.managed_exec_log_path(&job_id);
+                    let log_path_str = log_path.display().to_string();
+                    let rec = ManagedExecJobRecord {
+                        job_id: job_id.clone(),
+                        task_id: task_id.to_string(),
+                        holder_agent: holder.to_string(),
+                        kind: ManagedExecKind::LocalShell,
+                        command: raw_cmd,
+                        device: None,
+                        cwd: ws_root.display().to_string(),
+                        purpose,
+                        timeout_secs: timeout_secs_for_record,
+                        wake_policy,
+                        status: ManagedExecStatus::Running,
+                        started_at: chrono::Utc::now().to_rfc3339(),
+                        finished_at: None,
+                        duration_ms: None,
+                        exit_code: None,
+                        log_path: log_path_str,
+                        output_preview: None,
+                        error: None,
+                        delivered: false,
+                        delivery_event_id: None,
+                        file_changes_recorded: 0,
+                    };
+                    let (job_abort_tx, mut job_abort_rx) = watch::channel(false);
+                    self.register_running_managed_job(&rec, job_abort_tx);
+                    let rt = Arc::clone(self);
+                    tokio::spawn(async move {
+                        let t0 = std::time::Instant::now();
+                        let sink = match LiveOutputCapture::create_with_log_file(&log_path, Vec::new()).await {
+                            Ok(s) => s,
+                            Err(err) => {
+                                rt.complete_managed_exec_job(
+                                    &job_id,
+                                    ManagedExecStatus::Failed,
+                                    None,
+                                    t0.elapsed().as_millis() as u64,
+                                    None,
+                                    Some(err),
+                                    0,
+                                );
+                                return;
+                            }
+                        };
+                        let res = ha_operators::tool_ops::run_readonly_plan(
+                            &plan,
+                            &plan.repo_root,
+                            Some(total_timeout_ms),
+                            Some(&mut job_abort_rx),
+                        )
+                        .await;
+                        let duration_ms = t0.elapsed().as_millis() as u64;
+                        match res {
+                            Ok(out) => {
+                                sink.append_note(&out).await;
+                                let preview = sink.finish_preview().await;
+                                rt.complete_managed_exec_job(
+                                    &job_id,
+                                    ManagedExecStatus::Succeeded,
+                                    Some(0),
+                                    duration_ms,
+                                    preview,
+                                    None,
+                                    0,
+                                );
+                            }
+                            Err(err) => {
+                                sink.append_note(&err).await;
+                                let preview = sink.finish_preview().await;
+                                let next_status = if *job_abort_rx.borrow() {
+                                    ManagedExecStatus::Cancelled
+                                } else if err.contains("timed out") {
+                                    ManagedExecStatus::TimedOut
+                                } else {
+                                    ManagedExecStatus::Failed
+                                };
+                                rt.complete_managed_exec_job(
+                                    &job_id,
+                                    next_status,
+                                    None,
+                                    duration_ms,
+                                    preview,
+                                    Some(err),
+                                    0,
+                                );
+                            }
+                        }
+                    });
+                    let payload = Self::build_managed_detach_payload(
+                        &rec,
+                        self.managed_exec_coalesce_window_ms(),
+                        !explicit_managed,
+                        0,
+                        None,
+                        None,
+                    );
+                    return semantic_meta.into_succeeded_result(
+                        call,
+                        serde_json::to_string_pretty(&payload)
+                            .unwrap_or_else(|_| payload.to_string()),
+                        Vec::new(),
+                    );
+                }
+
+                let (job_abort_tx, mut job_abort_rx) = watch::channel(false);
+                let t0 = std::time::Instant::now();
+                let mut plan_task = tokio::spawn(async move {
+                    let res = ha_operators::tool_ops::run_readonly_plan(
+                        &plan,
+                        &plan.repo_root,
+                        Some(total_timeout_ms),
+                        Some(&mut job_abort_rx),
+                    )
+                    .await;
+                    (res, *job_abort_rx.borrow())
+                });
+                if wait_mode == ExecWaitMode::BoundedSyncOnly {
+                    tokio::select! {
+                        biased;
+                        _ = wait_for_abort_watch(turn_abort_rx) => {
+                            let _ = job_abort_tx.send(true);
+                            let _ = plan_task.await;
+                            return failed_local_tool_result(
+                                call,
+                                semantic_meta,
+                                "[tool skipped: task aborted or steered during execution]".into(),
+                                Vec::new(),
+                            );
+                        }
+                        joined = &mut plan_task => {
+                            return match joined {
+                                Ok((Ok(out), _)) => semantic_meta.into_succeeded_result(call, out, Vec::new()),
+                                Ok((Err(err), _)) => failed_local_tool_result(call, semantic_meta, err, Vec::new()),
+                                Err(e) => failed_local_tool_result(call, semantic_meta, format!("readonly plan join error: {e}"), Vec::new()),
+                            };
+                        }
+                    }
+                }
+                let phase1 = tokio::select! {
+                    biased;
+                    _ = wait_for_abort_watch(turn_abort_rx) => Err(true),
+                    joined = &mut plan_task => Ok(joined),
+                    _ = tokio::time::sleep(Duration::from_millis(grace_ms)) => Err(false),
+                };
+                match phase1 {
+                    Ok(Ok((Ok(out), _))) => {
+                        semantic_meta.into_succeeded_result(call, out, Vec::new())
+                    }
+                    Ok(Ok((Err(err), _))) => {
+                        failed_local_tool_result(call, semantic_meta, err, Vec::new())
+                    }
+                    Ok(Err(e)) => failed_local_tool_result(
+                        call,
+                        semantic_meta,
+                        format!("readonly plan join error: {e}"),
+                        Vec::new(),
+                    ),
+                    Err(true) => {
+                        let _ = job_abort_tx.send(true);
+                        let _ = plan_task.await;
+                        failed_local_tool_result(
+                            call,
+                            semantic_meta,
+                            "[tool skipped: task aborted or steered during execution]".into(),
+                            Vec::new(),
+                        )
+                    }
+                    Err(false) => {
+                        let elapsed_ms = t0.elapsed().as_millis() as u64;
+                        let job_id =
+                            format!("exec-{}", &uuid::Uuid::new_v4().simple().to_string()[..8]);
+                        let log_path = self.managed_exec_log_path(&job_id);
+                        let log_path_str = log_path.display().to_string();
+                        let rec = ManagedExecJobRecord {
+                            job_id: job_id.clone(),
+                            task_id: task_id.to_string(),
+                            holder_agent: holder.to_string(),
+                            kind: ManagedExecKind::LocalShell,
+                            command: raw_cmd,
+                            device: None,
+                            cwd: ws_root.display().to_string(),
+                            purpose,
+                            timeout_secs: timeout_secs_for_record,
+                            wake_policy,
+                            status: ManagedExecStatus::Running,
+                            started_at: chrono::Utc::now().to_rfc3339(),
+                            finished_at: None,
+                            duration_ms: None,
+                            exit_code: None,
+                            log_path: log_path_str,
+                            output_preview: None,
+                            error: None,
+                            delivered: false,
+                            delivery_event_id: None,
+                            file_changes_recorded: 0,
+                        };
+                        self.register_running_managed_job(&rec, job_abort_tx);
+                        let rt = Arc::clone(self);
+                        tokio::spawn(async move {
+                            let sink =
+                                LiveOutputCapture::create_with_log_file(&log_path, Vec::new())
+                                    .await
+                                    .ok();
+                            match plan_task.await {
+                                Ok((Ok(out), _)) => {
+                                    let preview = if let Some(ref s) = sink {
+                                        s.append_note(&out).await;
+                                        s.finish_preview().await
+                                    } else {
+                                        Some(out.chars().take(1800).collect())
+                                    };
+                                    rt.complete_managed_exec_job(
+                                        &job_id,
+                                        ManagedExecStatus::Succeeded,
+                                        Some(0),
+                                        t0.elapsed().as_millis() as u64,
+                                        preview,
+                                        None,
+                                        0,
+                                    );
+                                }
+                                Ok((Err(err), aborted)) => {
+                                    let preview = if let Some(ref s) = sink {
+                                        s.append_note(&err).await;
+                                        s.finish_preview().await
+                                    } else {
+                                        None
+                                    };
+                                    let next_status = if aborted {
+                                        ManagedExecStatus::Cancelled
+                                    } else if err.contains("timed out") {
+                                        ManagedExecStatus::TimedOut
+                                    } else {
+                                        ManagedExecStatus::Failed
+                                    };
+                                    rt.complete_managed_exec_job(
+                                        &job_id,
+                                        next_status,
+                                        None,
+                                        t0.elapsed().as_millis() as u64,
+                                        preview,
+                                        Some(err),
+                                        0,
+                                    );
+                                }
+                                Err(e) => {
+                                    rt.complete_managed_exec_job(
+                                        &job_id,
+                                        ManagedExecStatus::Failed,
+                                        None,
+                                        t0.elapsed().as_millis() as u64,
+                                        None,
+                                        Some(format!("readonly plan join error: {e}")),
+                                        0,
+                                    );
+                                }
+                            }
+                        });
+                        let payload = Self::build_managed_detach_payload(
+                            &rec,
+                            self.managed_exec_coalesce_window_ms(),
+                            true,
+                            elapsed_ms,
+                            None,
+                            None,
+                        );
+                        semantic_meta.into_succeeded_result(
+                            call,
+                            serde_json::to_string_pretty(&payload)
+                                .unwrap_or_else(|_| payload.to_string()),
+                            Vec::new(),
+                        )
+                    }
+                }
+            }
+            AdmittedToolAction::ExecBashShell {
+                command,
+                seatbelt_profile,
+                ..
+            } => {
+                let concurrent_local = self.read_state().managed_exec_jobs.values().any(|j| {
                     j.task_id == task_id
                         && j.kind == ManagedExecKind::LocalShell
                         && j.status == ManagedExecStatus::Running
                 });
                 let snap_mode = shell_snapshot::evaluate_shell_snapshot_mode(is_runtime_data_root);
-                if !concurrent && snap_mode == ShellSnapshotMode::SnapshotBeforeAfter {
-                    let tctx = ToolContext {
-                        task_id,
-                        agent_key: Some(holder),
-                        workspace_root: ws_root,
-                        logs_root: Some(&self.config.logs_root),
-                        sandbox,
-                        is_runtime_data_root,
-                    };
-                    match shell_snapshot::snapshot_ctx(&tctx) {
-                        Ok(s) => (Some(s), false),
-                        Err(err) => {
-                            return ToolResult {
-                                call_id: call.call_id.clone(),
-                                name: call.name.clone(),
-                                ok: false,
-                                output: err,
-                                semantic: None,
-                            };
-                        }
-                    }
-                } else {
-                    (None, concurrent)
-                }
-            }
-            _ => (None, false),
-        };
-
-        let rec = ManagedExecJobRecord {
-            job_id: job_id.clone(),
-            task_id: task_id.to_string(),
-            holder_agent: holder.to_string(),
-            kind: ManagedExecKind::LocalShell,
-            command: raw_cmd,
-            device: None,
-            cwd: ws_root.display().to_string(),
-            purpose,
-            timeout_secs,
-            wake_policy,
-            status: ManagedExecStatus::Running,
-            started_at,
-            finished_at: None,
-            duration_ms: None,
-            exit_code: None,
-            log_path: log_path_str,
-            output_preview: None,
-            error: None,
-            delivered: false,
-            delivery_event_id: None,
-            file_changes_recorded: 0,
-        };
-        let (abort_tx, mut abort_rx) = watch::channel(false);
-        {
-            let mut st = self.write_state();
-            st.managed_exec_jobs.insert(job_id.clone(), rec.clone());
-            st.managed_exec_abort_txs.insert(job_id.clone(), abort_tx);
-        }
-        self.save_managed_exec_jobs();
-        self.bump_tasks_version();
-        self.broadcast_update(
-            "task.updated",
-            json!({ "taskId": task_id, "managedExecStarted": rec.job_id }),
-        );
-
-        let rt = Arc::clone(self);
-        let ws_owned = ws_root.to_path_buf();
-        let sb_owned = sandbox.clone();
-        let task_id_owned = task_id.to_string();
-        let holder_owned = holder.to_string();
-        let call_id_owned = call.call_id.clone();
-        let job_id_owned = job_id.clone();
-        tokio::spawn(async move {
-            let t0 = std::time::Instant::now();
-            let sink = match SharedLogSink::create(&log_path, Vec::new()).await {
-                Ok(s) => s,
-                Err(err) => {
-                    rt.complete_managed_exec_job(
-                        &job_id_owned,
-                        ManagedExecStatus::Failed,
-                        None,
-                        t0.elapsed().as_millis() as u64,
-                        None,
-                        Some(err),
-                        0,
-                    );
-                    return;
-                }
-            };
-            match action {
-                AdmittedToolAction::ExecReadonlyPlan { plan, .. } => {
-                    let res = ha_operators::tool_ops::run_readonly_plan(
-                        &plan,
-                        &plan.repo_root,
-                        Some(timeout_secs.saturating_mul(1000)),
-                        Some(&mut abort_rx),
-                    )
-                    .await;
-                    let duration_ms = t0.elapsed().as_millis() as u64;
-                    match res {
-                        Ok(out) => {
-                            sink.append_text(&out).await;
-                            let preview = sink.finish_preview().await;
-                            rt.complete_managed_exec_job(
-                                &job_id_owned,
-                                ManagedExecStatus::Succeeded,
-                                Some(0),
-                                duration_ms,
-                                preview,
-                                None,
-                                0,
-                            );
-                        }
-                        Err(err) => {
-                            sink.append_text(&err).await;
-                            let preview = sink.finish_preview().await;
-                            let next_status = if *abort_rx.borrow() {
-                                ManagedExecStatus::Cancelled
-                            } else if err.contains("timed out") {
-                                ManagedExecStatus::TimedOut
-                            } else {
-                                ManagedExecStatus::Failed
-                            };
-                            rt.complete_managed_exec_job(
-                                &job_id_owned,
-                                next_status,
-                                None,
-                                duration_ms,
-                                preview,
-                                Some(err),
-                                0,
-                            );
-                        }
-                    }
-                }
-                AdmittedToolAction::ExecBashShell {
-                    command,
-                    seatbelt_profile,
-                    ..
-                } => {
-                    let mut cmd_builder = if let Some(profile) = seatbelt_profile {
-                        let mut sb_cmd = Command::new("/usr/bin/sandbox-exec");
-                        sb_cmd
-                            .arg("-p")
-                            .arg(profile)
-                            .arg("/bin/bash")
-                            .arg("-lc")
-                            .arg(&command);
-                        sb_cmd
-                    } else {
-                        let mut bash_cmd = Command::new("/bin/bash");
-                        bash_cmd.arg("-lc").arg(&command);
-                        bash_cmd
-                    };
-                    cmd_builder
-                        .current_dir(&ws_owned)
-                        .stdin(std::process::Stdio::null())
-                        .stdout(std::process::Stdio::piped())
-                        .stderr(std::process::Stdio::piped())
-                        .kill_on_drop(true);
-                    #[cfg(unix)]
-                    {
-                        cmd_builder.process_group(0);
-                    }
-                    let mut child = match cmd_builder.spawn() {
-                        Ok(c) => c,
-                        Err(e) => {
-                            let err = format!("shell spawn failed: {e}");
-                            sink.append_text(&err).await;
-                            let preview = sink.finish_preview().await;
-                            rt.complete_managed_exec_job(
-                                &job_id_owned,
-                                ManagedExecStatus::Failed,
-                                None,
-                                t0.elapsed().as_millis() as u64,
-                                preview,
-                                Some(err),
-                                0,
-                            );
-                            return;
-                        }
-                    };
-                    let child_pid = child.id();
-                    let out_pump = tokio::spawn(pump_pipe_to_log(
-                        child.stdout.take(),
-                        Arc::clone(&sink),
-                        false,
-                    ));
-                    let err_pump = tokio::spawn(pump_pipe_to_log(
-                        child.stderr.take(),
-                        Arc::clone(&sink),
-                        true,
-                    ));
-                    let wait_res = tokio::select! {
-                        biased;
-                        _ = wait_for_abort_watch(&mut abort_rx) => Err((ManagedExecStatus::Cancelled, "托管命令已被取消或随任务停止终止".to_string())),
-                        _ = tokio::time::sleep(std::time::Duration::from_secs(timeout_secs)) => Err((
-                            ManagedExecStatus::TimedOut,
-                            format!("托管命令执行超时（已超过 {timeout_secs}s，可通过 timeoutSecs 参数调整上限，最大 3600s）"),
-                        )),
-                        status = child.wait() => match status {
-                            Ok(st) => Ok(st),
-                            Err(e) => Err((ManagedExecStatus::Failed, format!("shell wait failed: {e}"))),
-                        },
-                    };
-                    match wait_res {
-                        Ok(status) => {
-                            let _ = out_pump.await;
-                            let _ = err_pump.await;
-                            if has_concurrent_local_shell {
-                                sink.append_text("\n[note] 同任务存在并发本地命令，跳过自动文件变更归因；请用 git status 核对工作区。\n").await;
+                let before_snap =
+                    if !concurrent_local && snap_mode == ShellSnapshotMode::SnapshotBeforeAfter {
+                        let tctx = ToolContext {
+                            task_id,
+                            agent_key: Some(holder),
+                            workspace_root: ws_root,
+                            logs_root: Some(&self.config.logs_root),
+                            sandbox,
+                            is_runtime_data_root,
+                        };
+                        match shell_snapshot::snapshot_ctx(&tctx) {
+                            Ok(s) => Some(s),
+                            Err(err) => {
+                                return failed_local_tool_result(
+                                    call,
+                                    semantic_meta,
+                                    err,
+                                    Vec::new(),
+                                );
                             }
-                            let duration_ms = t0.elapsed().as_millis() as u64;
-                            let preview = sink.finish_preview().await;
-                            let exit_code = status.code();
-                            let file_changes_recorded = if let Some(ref before) = before_snap {
+                        }
+                    } else {
+                        None
+                    };
+
+                let mut cmd_builder = if let Some(profile) = seatbelt_profile {
+                    let mut sb_cmd = Command::new("/usr/bin/sandbox-exec");
+                    sb_cmd
+                        .arg("-p")
+                        .arg(profile)
+                        .arg("/bin/bash")
+                        .arg("-lc")
+                        .arg(&command);
+                    sb_cmd
+                } else {
+                    let mut bash_cmd = Command::new("/bin/bash");
+                    bash_cmd.arg("-lc").arg(&command);
+                    bash_cmd
+                };
+                cmd_builder
+                    .current_dir(ws_root)
+                    .stdin(std::process::Stdio::null())
+                    .stdout(std::process::Stdio::piped())
+                    .stderr(std::process::Stdio::piped())
+                    .kill_on_drop(true);
+                #[cfg(unix)]
+                {
+                    cmd_builder.process_group(0);
+                }
+
+                let t0 = std::time::Instant::now();
+                let mut child = match cmd_builder.spawn() {
+                    Ok(c) => c,
+                    Err(e) => {
+                        return failed_local_tool_result(
+                            call,
+                            semantic_meta,
+                            format!("shell spawn failed: {e}"),
+                            Vec::new(),
+                        );
+                    }
+                };
+                let child_pid = child.id();
+                let sink = LiveOutputCapture::new_in_memory(Vec::new());
+                let mut out_pump = tokio::spawn(pump_pipe_to_capture(
+                    child.stdout.take(),
+                    Arc::clone(&sink),
+                    false,
+                ));
+                let mut err_pump = tokio::spawn(pump_pipe_to_capture(
+                    child.stderr.take(),
+                    Arc::clone(&sink),
+                    true,
+                ));
+
+                let phase1 = match wait_mode {
+                    ExecWaitMode::ImmediateAsyncDetach => Phase1WaitOutcome::GraceElapsed,
+                    ExecWaitMode::BoundedSyncOnly => tokio::select! {
+                        biased;
+                        _ = wait_for_abort_watch(turn_abort_rx) => Phase1WaitOutcome::TurnAborted,
+                        _ = tokio::time::sleep(Duration::from_millis(total_timeout_ms)) => Phase1WaitOutcome::TimedOut,
+                        st = child.wait() => match st {
+                            Ok(s) => Phase1WaitOutcome::Exited(s),
+                            Err(e) => Phase1WaitOutcome::WaitError(format!("shell wait failed: {e}")),
+                        },
+                    },
+                    ExecWaitMode::SyncGraceThenAutoDetach => tokio::select! {
+                        biased;
+                        _ = wait_for_abort_watch(turn_abort_rx) => Phase1WaitOutcome::TurnAborted,
+                        _ = tokio::time::sleep(Duration::from_millis(grace_ms)) => Phase1WaitOutcome::GraceElapsed,
+                        st = child.wait() => match st {
+                            Ok(s) => Phase1WaitOutcome::Exited(s),
+                            Err(e) => Phase1WaitOutcome::WaitError(format!("shell wait failed: {e}")),
+                        },
+                    },
+                };
+
+                match phase1 {
+                    Phase1WaitOutcome::Exited(status) => {
+                        let _ = (&mut out_pump).await;
+                        let _ = (&mut err_pump).await;
+                        let (stdout_str, stderr_str) = sink.take_sync_streams().await;
+                        let combined = format!("{stdout_str}{stderr_str}").trim().to_string();
+                        let process_error = (!status.success()).then(|| {
+                            format!(
+                                "Command failed (exit code {}):\n{combined}",
+                                status.code().unwrap_or(-1)
+                            )
+                        });
+                        let file_changes = match before_snap.as_ref() {
+                            Some(before) => {
                                 let tctx = ToolContext {
-                                    task_id: &task_id_owned,
-                                    agent_key: Some(&holder_owned),
-                                    workspace_root: &ws_owned,
-                                    logs_root: Some(&rt.config.logs_root),
-                                    sandbox: &sb_owned,
+                                    task_id,
+                                    agent_key: Some(holder),
+                                    workspace_root: ws_root,
+                                    logs_root: Some(&self.config.logs_root),
+                                    sandbox,
                                     is_runtime_data_root,
                                 };
                                 match shell_snapshot::snapshot_ctx(&tctx)
                                     .and_then(|after| shell_snapshot::diff_snapshots(before, &after))
                                 {
-                                    Ok(changes)
-                                        if file_changes_prove_delivery(
-                                            &changes,
-                                            DeliveryPolicyVersion::Current,
-                                        ) =>
-                                    {
-                                        let source = format!("self:managed_exec:{call_id_owned}:{job_id_owned}");
-                                        let update = BTreeMap::from([(
-                                            "accountedDeliverySources".into(),
-                                            Value::Array(vec![Value::String(source)]),
-                                        )]);
-                                        let jpath = rt.store.journal_path(&task_id_owned);
-                                        if rt.store.append(&jpath, "task.updated", update).is_ok() {
-                                            if let Some(cur) = rt.store.rebuild_task_snapshot(&task_id_owned) {
-                                                rt.cache_task_snapshot(&task_id_owned, cur);
+                                    Ok(changes) => changes,
+                                    Err(e) => {
+                                        let msg = match process_error {
+                                            Some(reason) => {
+                                                format!("{reason}\nFile evidence collection failed: {e}")
                                             }
-                                        }
-                                        changes.len()
+                                            None => format!("File evidence collection failed: {e}"),
+                                        };
+                                        return failed_local_tool_result(
+                                            call,
+                                            semantic_meta,
+                                            msg,
+                                            Vec::new(),
+                                        );
                                     }
-                                    _ => 0,
                                 }
-                            } else {
-                                0
-                            };
-                            let (next_status, err) = if status.success() {
-                                (ManagedExecStatus::Succeeded, None)
-                            } else {
-                                (
-                                    ManagedExecStatus::Failed,
-                                    Some(format!(
-                                        "Command failed (exit code {})",
-                                        exit_code.unwrap_or(-1)
-                                    )),
-                                )
-                            };
-                            rt.complete_managed_exec_job(
-                                &job_id_owned,
-                                next_status,
-                                exit_code,
-                                duration_ms,
-                                preview,
-                                err,
-                                file_changes_recorded,
-                            );
+                            }
+                            None => Vec::new(),
+                        };
+                        match process_error {
+                            Some(reason) => {
+                                failed_local_tool_result(call, semantic_meta, reason, file_changes)
+                            }
+                            None => {
+                                let output = if combined.is_empty() {
+                                    "(no output)".to_string()
+                                } else {
+                                    combined
+                                };
+                                semantic_meta.into_succeeded_result(call, output, file_changes)
+                            }
                         }
-                        Err((next_status, reason)) => {
+                    }
+                    Phase1WaitOutcome::TurnAborted => {
+                        out_pump.abort();
+                        err_pump.abort();
+                        let _ = stop_process_group(&mut child, child_pid).await;
+                        failed_local_tool_result(
+                            call,
+                            semantic_meta,
+                            "[tool skipped: task aborted or steered during execution]".into(),
+                            Vec::new(),
+                        )
+                    }
+                    Phase1WaitOutcome::TimedOut | Phase1WaitOutcome::WaitError(_) => {
+                        let reason = match phase1 {
+                            Phase1WaitOutcome::TimedOut => format!(
+                                "shell timed out after {total_timeout_ms}ms (pass timeoutMs or timeoutSecs if a longer command is genuinely needed)"
+                            ),
+                            Phase1WaitOutcome::WaitError(e) => e,
+                            _ => unreachable!(),
+                        };
+                        out_pump.abort();
+                        err_pump.abort();
+                        let stopped = stop_process_group(&mut child, child_pid).await;
+                        let detail = match stopped {
+                            Ok(()) => "process group confirmed gone; descendant termination not provable".to_string(),
+                            Err(e) => format!("process termination not confirmed: {e}"),
+                        };
+                        failed_local_tool_result(
+                            call,
+                            semantic_meta,
+                            format!("{reason}\nFile changes unregistered (uncertain stop): {detail}"),
+                            Vec::new(),
+                        )
+                    }
+                    Phase1WaitOutcome::GraceElapsed => {
+                        let elapsed_ms = t0.elapsed().as_millis() as u64;
+                        let job_id =
+                            format!("exec-{}", &uuid::Uuid::new_v4().simple().to_string()[..8]);
+                        let log_path = self.managed_exec_log_path(&job_id);
+                        if let Err(err) = sink.attach_log_file(&log_path).await {
                             out_pump.abort();
                             err_pump.abort();
                             let _ = stop_process_group(&mut child, child_pid).await;
-                            sink.append_text(&format!("\n[terminated] {reason}\n")).await;
-                            let preview = sink.finish_preview().await;
-                            rt.complete_managed_exec_job(
-                                &job_id_owned,
-                                next_status,
-                                None,
-                                t0.elapsed().as_millis() as u64,
-                                preview,
-                                Some(reason),
-                                0,
-                            );
+                            return failed_local_tool_result(call, semantic_meta, err, Vec::new());
                         }
+                        let initial_preview = sink.current_preview().await;
+                        let rec = ManagedExecJobRecord {
+                            job_id: job_id.clone(),
+                            task_id: task_id.to_string(),
+                            holder_agent: holder.to_string(),
+                            kind: ManagedExecKind::LocalShell,
+                            command: raw_cmd,
+                            device: None,
+                            cwd: ws_root.display().to_string(),
+                            purpose,
+                            timeout_secs: timeout_secs_for_record,
+                            wake_policy,
+                            status: ManagedExecStatus::Running,
+                            started_at: chrono::Utc::now().to_rfc3339(),
+                            finished_at: None,
+                            duration_ms: None,
+                            exit_code: None,
+                            log_path: log_path.display().to_string(),
+                            output_preview: initial_preview.clone(),
+                            error: None,
+                            delivered: false,
+                            delivery_event_id: None,
+                            file_changes_recorded: 0,
+                        };
+                        let (job_abort_tx, mut job_abort_rx) = watch::channel(false);
+                        self.register_running_managed_job(&rec, job_abort_tx);
+
+                        let remaining_ms = total_timeout_ms.saturating_sub(elapsed_ms).max(1);
+                        let rt = Arc::clone(self);
+                        let ws_owned = ws_root.to_path_buf();
+                        let sb_owned = sandbox.clone();
+                        let task_id_owned = task_id.to_string();
+                        let holder_owned = holder.to_string();
+                        let call_id_owned = call.call_id.clone();
+                        let job_id_owned = job_id.clone();
+
+                        tokio::spawn(async move {
+                            let wait_res = tokio::select! {
+                                biased;
+                                _ = wait_for_abort_watch(&mut job_abort_rx) => Err((
+                                    ManagedExecStatus::Cancelled,
+                                    "托管命令已被取消或随任务停止终止".to_string(),
+                                )),
+                                _ = tokio::time::sleep(Duration::from_millis(remaining_ms)) => Err((
+                                    ManagedExecStatus::TimedOut,
+                                    format!("托管命令执行超时（已超过 {timeout_secs_for_record}s，可通过 timeoutSecs 参数调整上限，最大 3600s）"),
+                                )),
+                                status = child.wait() => match status {
+                                    Ok(st) => Ok(st),
+                                    Err(e) => Err((ManagedExecStatus::Failed, format!("shell wait failed: {e}"))),
+                                },
+                            };
+                            match wait_res {
+                                Ok(status) => {
+                                    let _ = out_pump.await;
+                                    let _ = err_pump.await;
+                                    if concurrent_local {
+                                        sink.append_note("\n[note] 同任务存在并发本地命令，跳过自动文件变更归因；请用 git status 核对工作区。\n").await;
+                                    }
+                                    let duration_ms = t0.elapsed().as_millis() as u64;
+                                    let preview = sink.finish_preview().await;
+                                    let exit_code = status.code();
+                                    let file_changes_recorded = if let Some(ref before) = before_snap
+                                    {
+                                        let tctx = ToolContext {
+                                            task_id: &task_id_owned,
+                                            agent_key: Some(&holder_owned),
+                                            workspace_root: &ws_owned,
+                                            logs_root: Some(&rt.config.logs_root),
+                                            sandbox: &sb_owned,
+                                            is_runtime_data_root,
+                                        };
+                                        match shell_snapshot::snapshot_ctx(&tctx).and_then(
+                                            |after| shell_snapshot::diff_snapshots(before, &after),
+                                        ) {
+                                            Ok(changes)
+                                                if file_changes_prove_delivery(
+                                                    &changes,
+                                                    DeliveryPolicyVersion::Current,
+                                                ) =>
+                                            {
+                                                let source = format!(
+                                                    "self:managed_exec:{call_id_owned}:{job_id_owned}"
+                                                );
+                                                let update = BTreeMap::from([(
+                                                    "accountedDeliverySources".into(),
+                                                    Value::Array(vec![Value::String(source)]),
+                                                )]);
+                                                let jpath = rt.store.journal_path(&task_id_owned);
+                                                if rt
+                                                    .store
+                                                    .append(&jpath, "task.updated", update)
+                                                    .is_ok()
+                                                {
+                                                    if let Some(cur) = rt
+                                                        .store
+                                                        .rebuild_task_snapshot(&task_id_owned)
+                                                    {
+                                                        rt.cache_task_snapshot(
+                                                            &task_id_owned,
+                                                            cur,
+                                                        );
+                                                    }
+                                                }
+                                                changes.len()
+                                            }
+                                            _ => 0,
+                                        }
+                                    } else {
+                                        0
+                                    };
+                                    let (next_status, err) = if status.success() {
+                                        (ManagedExecStatus::Succeeded, None)
+                                    } else {
+                                        (
+                                            ManagedExecStatus::Failed,
+                                            Some(format!(
+                                                "Command failed (exit code {})",
+                                                exit_code.unwrap_or(-1)
+                                            )),
+                                        )
+                                    };
+                                    rt.complete_managed_exec_job(
+                                        &job_id_owned,
+                                        next_status,
+                                        exit_code,
+                                        duration_ms,
+                                        preview,
+                                        err,
+                                        file_changes_recorded,
+                                    );
+                                }
+                                Err((next_status, reason)) => {
+                                    out_pump.abort();
+                                    err_pump.abort();
+                                    let _ = stop_process_group(&mut child, child_pid).await;
+                                    sink.append_note(&format!("\n[terminated] {reason}\n"))
+                                        .await;
+                                    let preview = sink.finish_preview().await;
+                                    rt.complete_managed_exec_job(
+                                        &job_id_owned,
+                                        next_status,
+                                        None,
+                                        t0.elapsed().as_millis() as u64,
+                                        preview,
+                                        Some(reason),
+                                        0,
+                                    );
+                                }
+                            }
+                        });
+
+                        let payload = Self::build_managed_detach_payload(
+                            &rec,
+                            self.managed_exec_coalesce_window_ms(),
+                            !explicit_managed,
+                            elapsed_ms,
+                            initial_preview,
+                            None,
+                        );
+                        semantic_meta.into_succeeded_result(
+                            call,
+                            serde_json::to_string_pretty(&payload)
+                                .unwrap_or_else(|_| payload.to_string()),
+                            Vec::new(),
+                        )
                     }
                 }
-                _ => {
-                    rt.complete_managed_exec_job(
-                        &job_id_owned,
-                        ManagedExecStatus::Failed,
-                        None,
-                        0,
-                        None,
-                        Some("unsupported action for spawn_managed_local_exec".into()),
-                        0,
-                    );
-                }
             }
-        });
-
-        Self::immediate_managed_ack(call, &rec, self.managed_exec_coalesce_window_ms())
+            _ => failed_local_tool_result(
+                call,
+                semantic_meta,
+                "unsupported action for execute_local_shell_unified".into(),
+                Vec::new(),
+            ),
+        }
     }
 
     #[allow(clippy::too_many_arguments)]
-    pub(crate) fn spawn_managed_remote_exec(
+    pub(crate) async fn execute_remote_exec_unified(
         self: &Arc<Self>,
         task_id: &str,
         holder: &str,
@@ -671,9 +1291,28 @@ impl KernelRuntime {
         effective_cmd: String,
         secrets: Vec<String>,
         used_vault_sudo: bool,
+        explicit_managed: bool,
         wake_policy: ManagedExecWakePolicy,
-        timeout_secs: u64,
+        explicit_timeout_secs: Option<u64>,
     ) -> Result<String, String> {
+        let grace_ms = self.exec_sync_grace_ms();
+        let default_secs = ha_operators::fsm::DEFAULT_MANAGED_EXEC_TIMEOUT_SECS;
+        let total_timeout_ms = ha_operators::fsm::resolve_exec_total_timeout_ms(
+            None,
+            explicit_timeout_secs,
+            default_secs.saturating_mul(1_000),
+        );
+        let timeout_secs_for_record = ha_operators::fsm::resolve_managed_exec_timeout_secs(
+            Some(total_timeout_ms),
+            explicit_timeout_secs,
+        );
+        let wait_mode = evaluate_exec_wait_mode(ExecWaitModeFacts {
+            explicit_managed,
+            zero_sync_grace: grace_ms == 0,
+            total_timeout_within_grace: total_timeout_ms <= grace_ms,
+        })
+        .map_err(|e| ha_operators::fsm::format_agent_error(AgentErrorCode::OperationFailed, &e))?;
+
         let purpose = call
             .arguments
             .get("purpose")
@@ -681,191 +1320,302 @@ impl KernelRuntime {
             .map(str::trim)
             .filter(|s| !s.is_empty())
             .map(ToString::to_string);
-        let job_id = format!("exec-{}", &uuid::Uuid::new_v4().simple().to_string()[..8]);
-        let log_path = self.managed_exec_log_path(&job_id);
-        let log_path_str = log_path.display().to_string();
-        let rec = ManagedExecJobRecord {
-            job_id: job_id.clone(),
-            task_id: task_id.to_string(),
-            holder_agent: holder.to_string(),
-            kind: ManagedExecKind::RemoteExec,
-            command: raw_cmd.trim().to_string(),
-            device: Some(device.to_string()),
-            cwd: format!("remote:{device}"),
-            purpose,
-            timeout_secs,
-            wake_policy,
-            status: ManagedExecStatus::Running,
-            started_at: chrono::Utc::now().to_rfc3339(),
-            finished_at: None,
-            duration_ms: None,
-            exit_code: None,
-            log_path: log_path_str.clone(),
-            output_preview: None,
-            error: None,
-            delivered: false,
-            delivery_event_id: None,
-            file_changes_recorded: 0,
-        };
-        let (abort_tx, mut abort_rx) = watch::channel(false);
-        {
-            let mut st = self.write_state();
-            st.managed_exec_jobs.insert(job_id.clone(), rec.clone());
-            st.managed_exec_abort_txs.insert(job_id.clone(), abort_tx);
-        }
-        self.save_managed_exec_jobs();
-        self.bump_tasks_version();
-        self.broadcast_update(
-            "task.updated",
-            json!({ "taskId": task_id, "managedExecStarted": rec.job_id }),
-        );
 
-        let rt = Arc::clone(self);
-        let device_owned = device.to_string();
-        let job_id_owned = job_id.clone();
-        tokio::spawn(async move {
-            let t0 = std::time::Instant::now();
-            let sink = match SharedLogSink::create(&log_path, secrets.clone()).await {
-                Ok(s) => s,
-                Err(err) => {
-                    rt.complete_managed_exec_job(
-                        &job_id_owned,
-                        ManagedExecStatus::Failed,
-                        None,
-                        t0.elapsed().as_millis() as u64,
-                        None,
-                        Some(err),
-                        0,
-                    );
-                    return;
-                }
-            };
-            let mut cmd_builder = Command::new("zterm");
-            cmd_builder
-                .args([
-                    "exec",
-                    "--device",
-                    &device_owned,
-                    "--",
-                    "sh",
-                    "-lc",
-                    &effective_cmd,
-                ])
-                .stdin(std::process::Stdio::null())
-                .stdout(std::process::Stdio::piped())
-                .stderr(std::process::Stdio::piped())
-                .kill_on_drop(true);
-            #[cfg(unix)]
-            {
-                cmd_builder.process_group(0);
-            }
-            drop(effective_cmd);
-            let mut child = match cmd_builder.spawn() {
-                Ok(c) => c,
-                Err(e) => {
-                    let err = format!("failed to invoke zterm exec on `{device_owned}`: {e}");
-                    sink.append_text(&err).await;
-                    let preview = sink.finish_preview().await;
-                    rt.complete_managed_exec_job(
-                        &job_id_owned,
-                        ManagedExecStatus::Failed,
-                        None,
-                        t0.elapsed().as_millis() as u64,
-                        preview,
-                        Some(err),
-                        0,
-                    );
-                    return;
-                }
-            };
-            let child_pid = child.id();
-            let out_pump = tokio::spawn(pump_pipe_to_log(
-                child.stdout.take(),
-                Arc::clone(&sink),
-                false,
-            ));
-            let err_pump = tokio::spawn(pump_pipe_to_log(
-                child.stderr.take(),
-                Arc::clone(&sink),
-                true,
-            ));
-            let wait_res = tokio::select! {
-                biased;
-                _ = wait_for_abort_watch(&mut abort_rx) => Err((ManagedExecStatus::Cancelled, format!("远端托管命令（{device_owned}）已被取消或终止"))),
-                _ = tokio::time::sleep(std::time::Duration::from_secs(timeout_secs)) => Err((
-                    ManagedExecStatus::TimedOut,
-                    format!("remote.exec on `{device_owned}` timed out after {timeout_secs}s"),
-                )),
-                status = child.wait() => match status {
-                    Ok(st) => Ok(st),
-                    Err(e) => Err((ManagedExecStatus::Failed, format!("zterm wait failed on `{device_owned}`: {e}"))),
-                },
-            };
-            let secret_refs: Vec<&str> = secrets.iter().map(String::as_str).collect();
-            match wait_res {
-                Ok(status) => {
-                    let _ = out_pump.await;
-                    let _ = err_pump.await;
-                    let preview = sink.finish_preview().await;
-                    let exit_code = status.code();
-                    let (next_status, err) = if status.success() {
-                        (ManagedExecStatus::Succeeded, None)
-                    } else {
-                        (
-                            ManagedExecStatus::Failed,
-                            Some(format!(
-                                "remote command on `{device_owned}` failed (exit code {})",
-                                exit_code.unwrap_or(-1)
-                            )),
-                        )
+        let mut cmd_builder = Command::new("zterm");
+        cmd_builder
+            .args([
+                "exec",
+                "--device",
+                device,
+                "--",
+                "sh",
+                "-lc",
+                &effective_cmd,
+            ])
+            .stdin(std::process::Stdio::null())
+            .stdout(std::process::Stdio::piped())
+            .stderr(std::process::Stdio::piped())
+            .kill_on_drop(true);
+        #[cfg(unix)]
+        {
+            cmd_builder.process_group(0);
+        }
+        drop(effective_cmd);
+
+        let t0 = std::time::Instant::now();
+        let mut child = match cmd_builder.spawn() {
+            Ok(c) => c,
+            Err(e) => {
+                if wait_mode == ExecWaitMode::ImmediateAsyncDetach {
+                    let job_id =
+                        format!("exec-{}", &uuid::Uuid::new_v4().simple().to_string()[..8]);
+                    let log_path = self.managed_exec_log_path(&job_id);
+                    let rec = ManagedExecJobRecord {
+                        job_id: job_id.clone(),
+                        task_id: task_id.to_string(),
+                        holder_agent: holder.to_string(),
+                        kind: ManagedExecKind::RemoteExec,
+                        command: raw_cmd.trim().to_string(),
+                        device: Some(device.to_string()),
+                        cwd: format!("remote:{device}"),
+                        purpose,
+                        timeout_secs: timeout_secs_for_record,
+                        wake_policy,
+                        status: ManagedExecStatus::Running,
+                        started_at: chrono::Utc::now().to_rfc3339(),
+                        finished_at: None,
+                        duration_ms: None,
+                        exit_code: None,
+                        log_path: log_path.display().to_string(),
+                        output_preview: None,
+                        error: None,
+                        delivered: false,
+                        delivery_event_id: None,
+                        file_changes_recorded: 0,
                     };
-                    rt.complete_managed_exec_job(
-                        &job_id_owned,
-                        next_status,
-                        exit_code,
-                        t0.elapsed().as_millis() as u64,
-                        preview,
-                        err,
+                    let (job_abort_tx, _) = watch::channel(false);
+                    self.register_running_managed_job(&rec, job_abort_tx);
+                    let err_msg = format!("failed to invoke zterm exec on `{device}`: {e}");
+                    let rt = Arc::clone(self);
+                    let jid = job_id.clone();
+                    tokio::spawn(async move {
+                        if let Ok(sink) =
+                            LiveOutputCapture::create_with_log_file(&log_path, secrets).await
+                        {
+                            sink.append_note(&err_msg).await;
+                            let prev = sink.finish_preview().await;
+                            rt.complete_managed_exec_job(
+                                &jid,
+                                ManagedExecStatus::Failed,
+                                None,
+                                0,
+                                prev,
+                                Some(err_msg),
+                                0,
+                            );
+                        } else {
+                            rt.complete_managed_exec_job(
+                                &jid,
+                                ManagedExecStatus::Failed,
+                                None,
+                                0,
+                                None,
+                                Some(err_msg),
+                                0,
+                            );
+                        }
+                    });
+                    let payload = Self::build_managed_detach_payload(
+                        &rec,
+                        self.managed_exec_coalesce_window_ms(),
+                        false,
                         0,
+                        None,
+                        Some(used_vault_sudo),
                     );
+                    return ok_json(payload);
                 }
-                Err((next_status, reason)) => {
+                return Err(ha_operators::fsm::format_agent_error(
+                    AgentErrorCode::OperationFailed,
+                    &format!("failed to invoke zterm exec on `{device}`: {e}"),
+                ));
+            }
+        };
+
+        let child_pid = child.id();
+        let sink = LiveOutputCapture::new_in_memory(secrets.clone());
+        let mut out_pump = tokio::spawn(pump_pipe_to_capture(
+            child.stdout.take(),
+            Arc::clone(&sink),
+            false,
+        ));
+        let mut err_pump = tokio::spawn(pump_pipe_to_capture(
+            child.stderr.take(),
+            Arc::clone(&sink),
+            true,
+        ));
+
+        let phase1 = match wait_mode {
+            ExecWaitMode::ImmediateAsyncDetach => Phase1WaitOutcome::GraceElapsed,
+            ExecWaitMode::BoundedSyncOnly => tokio::select! {
+                biased;
+                _ = tokio::time::sleep(Duration::from_millis(total_timeout_ms)) => Phase1WaitOutcome::TimedOut,
+                st = child.wait() => match st {
+                    Ok(s) => Phase1WaitOutcome::Exited(s),
+                    Err(e) => Phase1WaitOutcome::WaitError(format!("zterm wait failed on `{device}`: {e}")),
+                },
+            },
+            ExecWaitMode::SyncGraceThenAutoDetach => tokio::select! {
+                biased;
+                _ = tokio::time::sleep(Duration::from_millis(grace_ms)) => Phase1WaitOutcome::GraceElapsed,
+                st = child.wait() => match st {
+                    Ok(s) => Phase1WaitOutcome::Exited(s),
+                    Err(e) => Phase1WaitOutcome::WaitError(format!("zterm wait failed on `{device}`: {e}")),
+                },
+            },
+        };
+
+        match phase1 {
+            Phase1WaitOutcome::Exited(status) => {
+                let _ = (&mut out_pump).await;
+                let _ = (&mut err_pump).await;
+                let (stdout, stderr) = sink.take_sync_streams().await;
+                let payload = json!({
+                    "ok": status.success(),
+                    "device": device,
+                    "usedVaultSudo": used_vault_sudo,
+                    "exitCode": status.code(),
+                    "durationMs": t0.elapsed().as_millis() as u64,
+                    "stdout": stdout,
+                    "stderr": stderr,
+                });
+                if status.success() {
+                    ok_json(payload)
+                } else {
+                    Err(payload.to_string())
+                }
+            }
+            Phase1WaitOutcome::TimedOut | Phase1WaitOutcome::TurnAborted | Phase1WaitOutcome::WaitError(_) => {
+                out_pump.abort();
+                err_pump.abort();
+                let _ = stop_process_group(&mut child, child_pid).await;
+                let msg = match phase1 {
+                    Phase1WaitOutcome::TimedOut => {
+                        format!("remote.exec on `{device}` timed out after {}s", total_timeout_ms / 1000)
+                    }
+                    Phase1WaitOutcome::WaitError(e) => e,
+                    _ => format!("remote.exec on `{device}` aborted"),
+                };
+                Err(ha_operators::fsm::format_agent_error(
+                    AgentErrorCode::OperationFailed,
+                    &msg,
+                ))
+            }
+            Phase1WaitOutcome::GraceElapsed => {
+                let elapsed_ms = t0.elapsed().as_millis() as u64;
+                let job_id =
+                    format!("exec-{}", &uuid::Uuid::new_v4().simple().to_string()[..8]);
+                let log_path = self.managed_exec_log_path(&job_id);
+                if let Err(err) = sink.attach_log_file(&log_path).await {
                     out_pump.abort();
                     err_pump.abort();
                     let _ = stop_process_group(&mut child, child_pid).await;
-                    let safe_reason =
-                        ha_operators::vault_op::redact_secrets_from_output(&reason, &secret_refs);
-                    sink.append_text(&format!("\n[terminated] {safe_reason}\n"))
-                        .await;
-                    let preview = sink.finish_preview().await;
-                    rt.complete_managed_exec_job(
-                        &job_id_owned,
-                        next_status,
-                        None,
-                        t0.elapsed().as_millis() as u64,
-                        preview,
-                        Some(safe_reason),
-                        0,
-                    );
+                    return Err(ha_operators::fsm::format_agent_error(
+                        AgentErrorCode::OperationFailed,
+                        &err,
+                    ));
                 }
-            }
-        });
+                let initial_preview = sink.current_preview().await;
+                let rec = ManagedExecJobRecord {
+                    job_id: job_id.clone(),
+                    task_id: task_id.to_string(),
+                    holder_agent: holder.to_string(),
+                    kind: ManagedExecKind::RemoteExec,
+                    command: raw_cmd.trim().to_string(),
+                    device: Some(device.to_string()),
+                    cwd: format!("remote:{device}"),
+                    purpose,
+                    timeout_secs: timeout_secs_for_record,
+                    wake_policy,
+                    status: ManagedExecStatus::Running,
+                    started_at: chrono::Utc::now().to_rfc3339(),
+                    finished_at: None,
+                    duration_ms: None,
+                    exit_code: None,
+                    log_path: log_path.display().to_string(),
+                    output_preview: initial_preview.clone(),
+                    error: None,
+                    delivered: false,
+                    delivery_event_id: None,
+                    file_changes_recorded: 0,
+                };
+                let (job_abort_tx, mut job_abort_rx) = watch::channel(false);
+                self.register_running_managed_job(&rec, job_abort_tx);
 
-        let payload = json!({
-            "ok": true,
-            "managed": true,
-            "jobId": job_id,
-            "kind": "remote_exec",
-            "device": device,
-            "usedVaultSudo": used_vault_sudo,
-            "status": "running",
-            "timeoutSecs": timeout_secs,
-            "wakePolicy": rec.wake_policy,
-            "coalesceWindowSecs": self.managed_exec_coalesce_window_ms() / 1000,
-            "logPath": log_path_str,
-            "hint": "已转入远端后台托管执行。若本轮无其他独立工作，请立即调用 turn.end(outcome=\"succeeded\") 休眠等待结果批量投递唤醒，切勿用 sleep 或循环调 exec.status 轮询。",
-        });
-        Ok(serde_json::to_string_pretty(&payload).unwrap_or_else(|_| payload.to_string()))
+                let remaining_ms = total_timeout_ms.saturating_sub(elapsed_ms).max(1);
+                let rt = Arc::clone(self);
+                let device_owned = device.to_string();
+                let job_id_owned = job_id.clone();
+
+                tokio::spawn(async move {
+                    let wait_res = tokio::select! {
+                        biased;
+                        _ = wait_for_abort_watch(&mut job_abort_rx) => Err((
+                            ManagedExecStatus::Cancelled,
+                            format!("远端托管命令（{device_owned}）已被取消或终止"),
+                        )),
+                        _ = tokio::time::sleep(Duration::from_millis(remaining_ms)) => Err((
+                            ManagedExecStatus::TimedOut,
+                            format!("remote.exec on `{device_owned}` timed out after {timeout_secs_for_record}s"),
+                        )),
+                        status = child.wait() => match status {
+                            Ok(st) => Ok(st),
+                            Err(e) => Err((ManagedExecStatus::Failed, format!("zterm wait failed on `{device_owned}`: {e}"))),
+                        },
+                    };
+                    let secret_refs: Vec<&str> = secrets.iter().map(String::as_str).collect();
+                    match wait_res {
+                        Ok(status) => {
+                            let _ = out_pump.await;
+                            let _ = err_pump.await;
+                            let preview = sink.finish_preview().await;
+                            let exit_code = status.code();
+                            let (next_status, err) = if status.success() {
+                                (ManagedExecStatus::Succeeded, None)
+                            } else {
+                                (
+                                    ManagedExecStatus::Failed,
+                                    Some(format!(
+                                        "remote command on `{device_owned}` failed (exit code {})",
+                                        exit_code.unwrap_or(-1)
+                                    )),
+                                )
+                            };
+                            rt.complete_managed_exec_job(
+                                &job_id_owned,
+                                next_status,
+                                exit_code,
+                                t0.elapsed().as_millis() as u64,
+                                preview,
+                                err,
+                                0,
+                            );
+                        }
+                        Err((next_status, reason)) => {
+                            out_pump.abort();
+                            err_pump.abort();
+                            let _ = stop_process_group(&mut child, child_pid).await;
+                            let safe_reason = ha_operators::vault_op::redact_secrets_from_output(
+                                &reason,
+                                &secret_refs,
+                            );
+                            sink.append_note(&format!("\n[terminated] {safe_reason}\n"))
+                                .await;
+                            let preview = sink.finish_preview().await;
+                            rt.complete_managed_exec_job(
+                                &job_id_owned,
+                                next_status,
+                                None,
+                                t0.elapsed().as_millis() as u64,
+                                preview,
+                                Some(safe_reason),
+                                0,
+                            );
+                        }
+                    }
+                });
+
+                let payload = Self::build_managed_detach_payload(
+                    &rec,
+                    self.managed_exec_coalesce_window_ms(),
+                    !explicit_managed,
+                    elapsed_ms,
+                    initial_preview,
+                    Some(used_vault_sudo),
+                );
+                ok_json(payload)
+            }
+        }
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -888,6 +1638,7 @@ impl KernelRuntime {
             if evaluate_managed_exec_transition(job.status, next_status).is_err() {
                 return;
             }
+            let tid = job.task_id.clone();
             job.status = next_status;
             job.finished_at = Some(chrono::Utc::now().to_rfc3339());
             job.duration_ms = Some(duration_ms);
@@ -896,7 +1647,8 @@ impl KernelRuntime {
             job.error = error;
             job.file_changes_recorded = file_changes_recorded;
             job.delivered = false;
-            Some(job.task_id.clone())
+            st.managed_exec_last_poll_sig.remove(&tid);
+            Some(tid)
         };
         let Some(task_id) = task_id_opt else {
             return;
@@ -939,7 +1691,14 @@ impl KernelRuntime {
             .lock()
             .unwrap_or_else(|e| e.into_inner());
 
-        let (mut batch, remaining_running, wait_all_policy, task_active_running, cached_snap, has_timer) = {
+        let (
+            mut batch,
+            remaining_running,
+            wait_all_policy,
+            task_active_running,
+            cached_snap,
+            has_timer,
+        ) = {
             let st = self.read_state();
             let batch: Vec<ManagedExecJobRecord> = st
                 .managed_exec_jobs
@@ -960,7 +1719,14 @@ impl KernelRuntime {
             let active = st.active.contains(task_id);
             let snap = st.tasks.get(task_id).cloned();
             let has_timer = st.managed_exec_coalesce_timers.contains_key(task_id);
-            (batch, remaining_running, wait_all_policy, active, snap, has_timer)
+            (
+                batch,
+                remaining_running,
+                wait_all_policy,
+                active,
+                snap,
+                has_timer,
+            )
         };
 
         if batch.is_empty() {
@@ -1027,14 +1793,12 @@ impl KernelRuntime {
                 let mut st = self.write_state();
                 if !st.managed_exec_coalesce_timers.contains_key(task_id) {
                     if let Ok(handle) = tokio::runtime::Handle::try_current() {
-                        let delay_ms =
-                            self.managed_exec_coalesce_window_ms.load(Ordering::Relaxed);
+                        let delay_ms = self.managed_exec_coalesce_window_ms.load(Ordering::Relaxed);
                         let rt = Arc::clone(self);
                         let tid = task_id.to_string();
                         let timer_handle = handle.spawn(async move {
                             if delay_ms > 0 {
-                                tokio::time::sleep(std::time::Duration::from_millis(delay_ms))
-                                    .await;
+                                tokio::time::sleep(Duration::from_millis(delay_ms)).await;
                             }
                             {
                                 let mut st = rt.write_state();
@@ -1053,11 +1817,8 @@ impl KernelRuntime {
             | ManagedExecDeliveryAction::DeliverAndWakeNow => {
                 let (event_id, notice) =
                     format_managed_exec_batch_notice(&batch, remaining_running);
-                let batch_ids: Vec<String> =
-                    batch.iter().map(|j| j.job_id.clone()).collect();
+                let batch_ids: Vec<String> = batch.iter().map(|j| j.job_id.clone()).collect();
 
-                // Step 1: Append durable `task.input` outside `RuntimeState` write lock so external-disk
-                // journal replay + fsync never blocks unrelated tasks, SSE reads, or UI polling.
                 let input_res = self.store.with_task_journal(task_id, |journal| {
                     let task = journal
                         .rebuild_task_snapshot(task_id)
@@ -1094,14 +1855,14 @@ impl KernelRuntime {
                         DeliveryCommitPlan::Dropped
                     }
                     Ok(Ok(Some(fresh_after_input))) => {
-                        // Step 2: Commit in-memory state (and atomic queue transition when waking)
-                        // in strict scheduler lock order (`write_state` -> `with_task_journal`).
                         let mut st = self.write_state();
                         if let Some(h) = st.managed_exec_coalesce_timers.remove(task_id) {
                             h.abort();
                         }
                         let became_terminal = st.tasks.get(task_id).is_some_and(|s| {
-                            s.archived || s.stage == Some(TaskStage::Closed) || s.status.is_terminal()
+                            s.archived
+                                || s.stage == Some(TaskStage::Closed)
+                                || s.status.is_terminal()
                         });
                         if became_terminal {
                             for jid in &batch_ids {
@@ -1199,15 +1960,16 @@ impl KernelRuntime {
                                         should_drain: drain_if_queued,
                                     }
                                 } else {
-                                    DeliveryCommitPlan::AppendedOnly { batch_ids, event_id }
+                                    DeliveryCommitPlan::AppendedOnly {
+                                        batch_ids,
+                                        event_id,
+                                    }
                                 }
                             }
                         }
                     }
                     Ok(Err(err)) | Err(err) => {
-                        eprintln!(
-                            "[managed_exec] failed to deliver batch for {task_id}: {err}"
-                        );
+                        eprintln!("[managed_exec] failed to deliver batch for {task_id}: {err}");
                         DeliveryCommitPlan::None
                     }
                 }
@@ -1221,7 +1983,10 @@ impl KernelRuntime {
                 self.bump_tasks_version();
                 false
             }
-            DeliveryCommitPlan::AppendedOnly { batch_ids, event_id } => {
+            DeliveryCommitPlan::AppendedOnly {
+                batch_ids,
+                event_id,
+            } => {
                 self.save_managed_exec_jobs();
                 self.bump_tasks_version();
                 self.broadcast_update(
@@ -1258,10 +2023,6 @@ impl KernelRuntime {
         }
     }
 
-    /// Restores `managed-exec-jobs.json` on startup BEFORE `resolve_boot_recovery_plan`.
-    /// Marks pre-restart `Running` jobs as `InterruptedByRestart` (process groups died with old daemon)
-    /// and returns task IDs that have undelivered managed exec jobs so boot recovery does not treat them
-    /// as orphan dying `Waiting` tasks.
     pub(crate) fn restore_managed_exec_jobs_on_boot(&self) -> HashSet<String> {
         let path = self.managed_exec_jobs_path();
         let Ok(raw) = std::fs::read_to_string(&path) else {
@@ -1301,7 +2062,6 @@ impl KernelRuntime {
         pending_task_ids
     }
 
-    /// Flushes undelivered / restart-interrupted managed exec batches into their tasks' journals and queues them.
     pub(crate) fn flush_recovered_managed_exec_deliveries(
         self: &Arc<Self>,
         drain_if_queued: bool,
@@ -1339,13 +2099,58 @@ pub(crate) fn op_exec_status(ctx: &KernelToolCtx<'_>) -> Result<String, String> 
     let job_id_opt = ctx.args.trimmed("jobId");
     let tail_lines = ctx.args.u64_or("tailLines", 40).clamp(1, 200) as usize;
     let jobs = ctx.rt.list_managed_exec_jobs(Some(ctx.task_id));
+
+    let targeted: Vec<&ManagedExecJobRecord> = match job_id_opt {
+        Some(jid) => {
+            let Some(job) = jobs.iter().find(|j| j.job_id == jid) else {
+                return Err(ha_operators::fsm::format_agent_error(
+                    AgentErrorCode::InvalidInput,
+                    &format!("当前任务 {} 下未找到托管作业 `{jid}`", ctx.task_id),
+                ));
+            };
+            vec![job]
+        }
+        None => jobs.iter().collect(),
+    };
+
+    let has_running_target = targeted
+        .iter()
+        .any(|j| j.status == ManagedExecStatus::Running);
+    let sig = format!(
+        "turn={}:target={}:jobs={}",
+        ctx.snap.turn_count,
+        job_id_opt.unwrap_or("*"),
+        targeted
+            .iter()
+            .map(|j| format!("{}:{:?}", j.job_id, j.status))
+            .collect::<Vec<_>>()
+            .join(",")
+    );
+    let repeated_same_turn = {
+        let st = ctx.rt.read_state();
+        st.managed_exec_last_poll_sig
+            .get(ctx.task_id)
+            .is_some_and(|prev| prev == &sig)
+    };
+    let poll_action = evaluate_exec_status_poll(ExecStatusPollFacts {
+        has_running_target,
+        repeated_same_turn_running_sig: repeated_same_turn,
+    })
+    .map_err(|e| ha_operators::fsm::format_agent_error(AgentErrorCode::OperationFailed, &e))?;
+
+    if poll_action == ExecStatusPollAction::RejectIdleSpinPoll {
+        return Err(ha_operators::fsm::format_agent_error(
+            AgentErrorCode::OperationFailed,
+            "后台托管命令仍在运行中且状态未发生变化，内核已挂载终结中断自动唤醒；禁止在同一轮重复调用 exec.status 空转轮询，请立即调用 turn.end(outcome=\"succeeded\") 休眠等待结果投递唤醒。",
+        ));
+    }
+    ctx.rt
+        .write_state()
+        .managed_exec_last_poll_sig
+        .insert(ctx.task_id.to_string(), sig);
+
     if let Some(jid) = job_id_opt {
-        let Some(job) = jobs.into_iter().find(|j| j.job_id == jid) else {
-            return Err(ha_operators::fsm::format_agent_error(
-                AgentErrorCode::InvalidInput,
-                &format!("当前任务 {} 下未找到托管作业 `{jid}`", ctx.task_id),
-            ));
-        };
+        let job = jobs.into_iter().find(|j| j.job_id == jid).unwrap();
         let tail = read_tail_lines(&job.log_path, tail_lines);
         return ok_json(json!({
             "ok": true,
@@ -1404,7 +2209,8 @@ pub(crate) fn op_exec_cancel(ctx: &KernelToolCtx<'_>) -> Result<String, String> 
     })?;
     let reason = ctx.args.str_or("reason", "caller cancelled via exec.cancel");
     let abort_tx = {
-        let st = ctx.rt.read_state();
+        let mut st = ctx.rt.write_state();
+        st.managed_exec_last_poll_sig.remove(ctx.task_id);
         let Some(job) = st.managed_exec_jobs.get(jid) else {
             return Err(ha_operators::fsm::format_agent_error(
                 AgentErrorCode::InvalidInput,
@@ -1454,7 +2260,8 @@ mod tests {
     use crate::task_lifecycle::CreateTrustLevel;
     use crate::turn_loop::tool_exec::TurnToolState;
     use ha_operators::fsm::{
-        resolve_turn_tool_policy, TurnToolPolicyInput, DEFAULT_MANAGED_EXEC_COALESCE_WINDOW_MS,
+        resolve_turn_tool_policy, TurnToolPolicyInput, DEFAULT_EXEC_SYNC_GRACE_MS,
+        DEFAULT_MANAGED_EXEC_COALESCE_WINDOW_MS,
     };
     use ha_operators::task_ops::TaskCreateInput;
     use ha_types::{
@@ -1498,17 +2305,36 @@ mod tests {
     fn setup_runtime_and_task(
         name: &str,
         subagent_role: Option<SubagentRole>,
-    ) -> (TempExtDir, TempExtDir, Arc<KernelRuntime>, String, String, String) {
+    ) -> (
+        TempExtDir,
+        TempExtDir,
+        Arc<KernelRuntime>,
+        String,
+        String,
+        String,
+    ) {
         let data_tmp = TempExtDir::new(&format!("managed-exec-data-{name}"));
         let ws_tmp = TempExtDir::new(&format!("managed-exec-ws-{name}"));
         std::fs::create_dir_all(ws_tmp.path.join(".git")).expect("create .git marker");
 
-        let cfg = ha_config::resolve_kernel_config(Some(ha_config::ConfigOverrides {
+        let mut cfg = ha_config::resolve_kernel_config(Some(ha_config::ConfigOverrides {
             data_root: Some(data_tmp.path.clone()),
             provider: Some("fake".into()),
             ..Default::default()
         }));
+        let outer_seatbelt_blocks_nested = std::process::Command::new("/usr/bin/sandbox-exec")
+            .args(["-p", "(version 1)(allow default)", "/usr/bin/true"])
+            .status()
+            .is_ok_and(|st| !st.success());
+        if outer_seatbelt_blocks_nested {
+            cfg.sandbox.mode = ha_types::SandboxMode::Unrestricted;
+            cfg.sandbox.restricted_write_dirs.clear();
+            cfg.sandbox.readonly_protected_dirs.clear();
+        }
         let rt = KernelRuntime::new(cfg, true);
+        if outer_seatbelt_blocks_nested {
+            rt.write_state().sandbox_mode = ha_types::SandboxMode::Unrestricted;
+        }
         let ws = rt.create_workspace_with_machine(
             "ws-m",
             &ws_tmp.path.display().to_string(),
@@ -1591,9 +2417,166 @@ mod tests {
             if pred() {
                 return true;
             }
-            tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+            tokio::time::sleep(Duration::from_millis(50)).await;
         }
         false
+    }
+
+    #[tokio::test]
+    async fn single_track_exec_fast_sync_vs_lossless_auto_detach_and_poll_spin_guard() {
+        let (_data_tmp, ws_tmp, rt, tid, _explicit_key, agent_key) =
+            setup_runtime_and_task("single-track-auto", Some(SubagentRole::Worker));
+        assert_eq!(rt.exec_sync_grace_ms(), DEFAULT_EXEC_SYNC_GRACE_MS);
+        rt.set_exec_sync_grace_ms(150);
+
+        let snap = rt.get_task(&tid).unwrap().snapshot;
+        let (_abort_tx, mut abort_rx) = watch::channel(false);
+
+        let fast_out = rt
+            .execute_turn_tools(
+                &tid,
+                &snap,
+                &agent_key,
+                ConsoleAgentRole::Implicit,
+                &ws_tmp.path,
+                &worker_policy(),
+                vec![mk_call(
+                    "c-fast",
+                    "exec_command",
+                    BTreeMap::from([("command".into(), json!("echo fast-inline-ok"))]),
+                )],
+                &json!({}),
+                &mut abort_rx,
+                mk_turn_state(),
+            )
+            .await;
+        let fast_msg = fast_out
+            .state
+            .messages
+            .iter()
+            .find(|m| m.tool_call_id.as_deref() == Some("c-fast"))
+            .expect("fast result");
+        assert!(fast_msg.content.contains("fast-inline-ok"));
+        assert!(!fast_msg.content.contains("\"managed\": true"));
+        assert!(
+            rt.list_managed_exec_jobs(Some(&tid)).is_empty(),
+            "fast command within grace window must create zero ManagedExecJob records"
+        );
+
+        let slow_out = rt
+            .execute_turn_tools(
+                &tid,
+                &snap,
+                &agent_key,
+                ConsoleAgentRole::Implicit,
+                &ws_tmp.path,
+                &worker_policy(),
+                vec![mk_call(
+                    "c-auto-detach",
+                    "exec_command",
+                    BTreeMap::from([(
+                        "command".into(),
+                        json!("echo phase1-head && sleep 0.35 && echo phase2-tail-survived"),
+                    )]),
+                )],
+                &json!({}),
+                &mut abort_rx,
+                mk_turn_state(),
+            )
+            .await;
+        let detach_msg = slow_out
+            .state
+            .messages
+            .iter()
+            .find(|m| m.tool_call_id.as_deref() == Some("c-auto-detach"))
+            .expect("auto-detach result");
+        assert!(detach_msg.content.contains("\"managed\": true"));
+        assert!(detach_msg.content.contains("\"autoDetached\": true"));
+        assert!(detach_msg.content.contains("phase1-head"));
+        assert_eq!(rt.list_managed_exec_jobs(Some(&tid)).len(), 1);
+
+        let cur_snap = rt.get_task(&tid).unwrap().snapshot;
+        let poll1 = rt
+            .handle_kernel_tool(
+                &tid,
+                &cur_snap,
+                &agent_key,
+                &mk_call("p1", "exec.status", BTreeMap::new()),
+                &[],
+            )
+            .await
+            .unwrap();
+        assert!(poll1.ok, "1st exec.status in turn must succeed: {}", poll1.output);
+        let poll2 = rt
+            .handle_kernel_tool(
+                &tid,
+                &cur_snap,
+                &agent_key,
+                &mk_call("p2", "exec.status", BTreeMap::new()),
+                &[],
+            )
+            .await
+            .unwrap();
+        assert!(
+            !poll2.ok && poll2.output.contains("禁止在同一轮重复调用 exec.status 空转轮询"),
+            "2nd redundant exec.status in same turn while Running must be blocked: {}",
+            poll2.output
+        );
+
+        let end_out = rt
+            .execute_turn_tools(
+                &tid,
+                &cur_snap,
+                &agent_key,
+                ConsoleAgentRole::Implicit,
+                &ws_tmp.path,
+                &worker_policy(),
+                vec![mk_call(
+                    "c-sleep",
+                    "turn.end",
+                    BTreeMap::from([
+                        ("outcome".into(), json!("succeeded")),
+                        ("summary".into(), json!("休眠等待自动托管命令终结中断")),
+                    ]),
+                )],
+                &json!({}),
+                &mut abort_rx,
+                mk_turn_state(),
+            )
+            .await;
+        assert!(end_out.turn_ended);
+
+        let delivered = wait_until(|| {
+            rt.store
+                .replay(&rt.store.journal_path(&tid))
+                .iter()
+                .any(|e| {
+                    e.kind == "task.input"
+                        && e.data.get("source").and_then(Value::as_str) == Some("managed_exec")
+                })
+        })
+        .await;
+        assert!(
+            delivered,
+            "auto-detached child must survive turn.end and deliver interrupt wake"
+        );
+        let input_text = rt
+            .store
+            .replay(&rt.store.journal_path(&tid))
+            .into_iter()
+            .find(|e| {
+                e.kind == "task.input"
+                    && e.data.get("source").and_then(Value::as_str) == Some("managed_exec")
+            })
+            .unwrap()
+            .data["text"]
+            .as_str()
+            .unwrap()
+            .to_string();
+        assert!(
+            input_text.contains("phase1-head") && input_text.contains("phase2-tail-survived"),
+            "both pre-detach and post-detach output must be preserved losslessly: {input_text}"
+        );
     }
 
     #[tokio::test]
@@ -1604,9 +2587,6 @@ mod tests {
             rt.managed_exec_coalesce_window_ms(),
             DEFAULT_MANAGED_EXEC_COALESCE_WINDOW_MS
         );
-        // Pause agent inference so fake drain_queue never clears state before assertions,
-        // wait: if paused, DeliverAndHoldPaused does not enqueue! Instead let drain_queue run
-        // and verify durable journal events (`task.waiting` -> `task.input(managed_exec)` -> `task.queued`).
         let snap = rt.get_task(&tid).unwrap().snapshot;
         let (_abort_tx, mut abort_rx) = watch::channel(false);
         let calls = vec![
@@ -1655,8 +2635,6 @@ mod tests {
         assert_eq!(jobs.len(), 1);
         let job_id = jobs[0].job_id.clone();
 
-        // While sleeping on managed command: task is Waiting, waiting_on_managed_exec == true,
-        // NOT busy, NOT stalled.
         let proj = rt.get_task(&tid).unwrap();
         assert_eq!(proj.snapshot.status, TaskStatus::Waiting);
         assert!(proj.waiting_on_managed_exec);
@@ -1666,7 +2644,6 @@ mod tests {
         let future_now = chrono::Utc::now() + chrono::Duration::seconds(900);
         assert!(!rt.detect_stalled_active_tasks_at(300, future_now).contains(&tid));
 
-        // Single job finishes cleanly and immediately delivers + wakes without waiting 30s!
         let woke = wait_until(|| {
             rt.store
                 .replay(&rt.store.journal_path(&tid))
@@ -1705,9 +2682,7 @@ mod tests {
     async fn managed_exec_30s_coalesce_batches_close_completions_and_flushes_on_window() {
         let (_data_tmp, ws_tmp, rt, tid, _explicit_key, agent_key) =
             setup_runtime_and_task("batch", Some(SubagentRole::Worker));
-        // Hold queue execution so fake provider does not settle/close the task between Wave 1 and Wave 2.
         rt.restarting_freeze.store(true, Ordering::Relaxed);
-        // Use fast deterministic 350ms coalesce window for integration test
         rt.set_managed_exec_coalesce_window_ms(350);
 
         let snap = rt.get_task(&tid).unwrap().snapshot;
@@ -1765,8 +2740,6 @@ mod tests {
         assert_eq!(proj.running_managed_exec_count, 3);
         assert_eq!(proj.semantic_stage, "等待 3 个后台命令完成");
 
-        // All 3 finish: j1+j2 merge inside the 350ms coalesce window while j3 is still running,
-        // flushing once at ~430ms with 2 items, and then j3 flushes on its own once it finishes!
         let done = wait_until(|| {
             rt.list_managed_exec_jobs(Some(&tid))
                 .into_iter()
@@ -1852,8 +2825,7 @@ mod tests {
             )
             .await;
 
-        // Wait past the 120ms coalesce window while a2 (450ms) is still running: must NOT wake yet.
-        tokio::time::sleep(std::time::Duration::from_millis(250)).await;
+        tokio::time::sleep(Duration::from_millis(250)).await;
         let early_inputs = rt
             .store
             .replay(&rt.store.journal_path(&tid))
@@ -1901,10 +2873,13 @@ mod tests {
             mk_call(
                 "c-kill",
                 "exec_command",
-                BTreeMap::from([(
-                    "command".into(),
-                    json!(format!("sleep 30 && touch '{marker_str}'")),
-                ), ("managed".into(), json!(true))]),
+                BTreeMap::from([
+                    (
+                        "command".into(),
+                        json!(format!("sleep 30 && touch '{marker_str}'")),
+                    ),
+                    ("managed".into(), json!(true)),
+                ]),
             ),
             mk_call(
                 "c-end",
@@ -1947,7 +2922,7 @@ mod tests {
         let job_id = st_json["jobs"][0]["jobId"].as_str().unwrap().to_string();
 
         rt.stop_task(&tid, "user stopped").await.expect("stop_task");
-        tokio::time::sleep(std::time::Duration::from_millis(120)).await;
+        tokio::time::sleep(Duration::from_millis(120)).await;
 
         assert!(!rt.has_pending_managed_exec(&tid));
         let job = rt
@@ -1957,7 +2932,10 @@ mod tests {
             .unwrap();
         assert_eq!(job.status, ManagedExecStatus::Cancelled);
         assert!(job.delivered);
-        assert!(!marker.exists(), "process group must be terminated before timer expires");
+        assert!(
+            !marker.exists(),
+            "process group must be terminated before timer expires"
+        );
         let managed_inputs = rt
             .store
             .replay(&rt.store.journal_path(&tid))
@@ -1967,14 +2945,16 @@ mod tests {
                     && e.data.get("source").and_then(Value::as_str) == Some("managed_exec")
             })
             .count();
-        assert_eq!(managed_inputs, 0, "stopped task must not receive managed_exec wakeup");
+        assert_eq!(
+            managed_inputs, 0,
+            "stopped task must not receive managed_exec wakeup"
+        );
     }
 
     #[tokio::test]
     async fn managed_exec_boot_recovery_marks_running_interrupted_and_wakes_task() {
         let (data_tmp, ws_tmp, rt, tid, _explicit_key, agent_key) =
             setup_runtime_and_task("boot", Some(SubagentRole::Worker));
-        // Park the task cleanly into Waiting first via turn.end.
         let snap = rt.get_task(&tid).unwrap().snapshot;
         let (_abort_tx, mut abort_rx) = watch::channel(false);
         let calls = vec![
@@ -2010,7 +2990,6 @@ mod tests {
             )
             .await;
         assert!(data_tmp.path.join("managed-exec-jobs.json").exists());
-        // Simulate daemon process disappearance without cancelling the persisted Running record.
         let job_id = rt.list_managed_exec_jobs(Some(&tid))[0].job_id.clone();
         drop(rt);
 
@@ -2048,7 +3027,6 @@ mod tests {
         let (_data_tmp, _ws_tmp, rt, tid, explicit_key, _) = setup_runtime_and_task("remote", None);
         let snap = rt.get_task(&tid).unwrap().snapshot;
 
-        // 1. Dangerous command is rejected synchronously even when managed=true
         let danger = rt
             .handle_kernel_tool(
                 &tid,
@@ -2070,7 +3048,6 @@ mod tests {
         assert!(!danger.ok);
         assert!(rt.list_managed_exec_jobs(Some(&tid)).is_empty());
 
-        // 2. Missing vault credential fails synchronously without spawning a managed job
         let no_vault = rt
             .handle_kernel_tool(
                 &tid,
@@ -2094,10 +3071,9 @@ mod tests {
         assert!(no_vault.output.contains("no sudo password found"));
         assert!(rt.list_managed_exec_jobs(Some(&tid)).is_empty());
 
-        // 3. Direct spawn_managed_remote_exec never persists `effective_cmd` or secret to disk/logs
         let secret = "SUpErSeCrEtVault99";
         let ack_str = rt
-            .spawn_managed_remote_exec(
+            .execute_remote_exec_unified(
                 &tid,
                 &explicit_key,
                 &mk_call(
@@ -2114,9 +3090,11 @@ mod tests {
                 format!("printf '%s\\n' '{secret}' | sudo -S echo ok"),
                 vec![secret.to_string()],
                 true,
+                true,
                 ManagedExecWakePolicy::Each,
-                60,
+                Some(60),
             )
+            .await
             .expect("spawn remote ack");
         let ack: Value = serde_json::from_str(&ack_str).unwrap();
         let job_id = ack["jobId"].as_str().unwrap().to_string();
@@ -2131,10 +3109,12 @@ mod tests {
         assert!(settled);
 
         let jobs_json = std::fs::read_to_string(rt.managed_exec_jobs_path()).unwrap();
-        assert!(!jobs_json.contains(secret), "managed-exec-jobs.json must never contain secret");
+        assert!(
+            !jobs_json.contains(secret),
+            "managed-exec-jobs.json must never contain secret"
+        );
         if let Ok(log_txt) = std::fs::read_to_string(&log_path) {
             assert!(!log_txt.contains(secret), "log file must redact secret");
         }
     }
 }
-

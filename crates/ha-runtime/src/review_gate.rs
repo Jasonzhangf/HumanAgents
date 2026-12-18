@@ -129,6 +129,7 @@ impl KernelRuntime {
                 String::new()
             }
         };
+        let has_inflight_delegations = self.has_inflight_delegations(task_id);
         let plan = {
             let st = self.read_state();
             let has_live_parent = is_parent_live_for_conclusion(&snap, &st.tasks);
@@ -141,8 +142,13 @@ impl KernelRuntime {
                 summary,
                 user_delivery,
             };
-            let res = s5_explicit_session_conclusion_plan()
-                .run(&ctx, ExplicitConclusionPlanRequest { has_live_parent });
+            let res = s5_explicit_session_conclusion_plan().run(
+                &ctx,
+                ExplicitConclusionPlanRequest {
+                    has_live_parent,
+                    has_inflight_delegations,
+                },
+            );
             res
         };
         if let Ok(ExplicitConclusionPlan::Emit(payload)) = plan {

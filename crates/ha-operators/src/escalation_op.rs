@@ -46,41 +46,125 @@ pub const HUMAN_APPROVAL_BRIEF_FIELDS_TABLE: &[HumanApprovalFieldSpec] = &[
     },
 ];
 
-/// Validate and format the mandatory 6-field human approval brief for `ask.user` (fail-closed).
+// @table:protocols object=SpecConfirmBrief module=escalation
+pub const SPEC_CONFIRM_BRIEF_FIELDS_TABLE: &[HumanApprovalFieldSpec] = &[
+    HumanApprovalFieldSpec {
+        arg_key: "specSummary",
+        aliases: &["spec_summary", "approvalItem", "approval_item", "goal", "target"],
+        label_zh: "1. 需求规格复述",
+    },
+    HumanApprovalFieldSpec {
+        arg_key: "executionPlan",
+        aliases: &["execution_plan", "technicalDecisions", "technical_decisions", "doneSoFar", "done_so_far"],
+        label_zh: "2. 执行方案与关键决策",
+    },
+    HumanApprovalFieldSpec {
+        arg_key: "acceptanceCriteria",
+        aliases: &["acceptance_criteria", "background", "context"],
+        label_zh: "3. 验收标准与边界",
+    },
+];
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum AskUserBriefMode {
+    ApprovalBlocker,
+    SpecConfirm,
+}
+
+#[derive(Debug, Clone, Copy)]
+pub struct AskUserBriefModeRule {
+    pub mode: AskUserBriefMode,
+    pub canonical_wire: &'static str,
+    pub aliases: &'static [&'static str],
+    pub header_zh: Option<&'static str>,
+    pub required_fields: &'static [HumanApprovalFieldSpec],
+    pub missing_hint_zh: &'static str,
+}
+
+// @table:decisions object=AskUserBriefMode module=escalation
+pub const ASK_USER_BRIEF_MODE_TABLE: &[AskUserBriefModeRule] = &[
+    AskUserBriefModeRule {
+        mode: AskUserBriefMode::ApprovalBlocker,
+        canonical_wire: "approval_blocker",
+        aliases: &["", "blocker", "approval"],
+        header_zh: None,
+        required_fields: HUMAN_APPROVAL_BRIEF_FIELDS_TABLE,
+        missing_hint_zh: "请明确填写审批项目、背景、已做工作、当前阻塞、为何必须人类审批、为何 Agent 做不了，以及具体可执行的 options。",
+    },
+    AskUserBriefModeRule {
+        mode: AskUserBriefMode::SpecConfirm,
+        canonical_wire: "spec_confirm",
+        aliases: &["spec", "requirement_confirm"],
+        header_zh: Some("[需求规格与开工确认]"),
+        required_fields: SPEC_CONFIRM_BRIEF_FIELDS_TABLE,
+        missing_hint_zh: "派发需求任务前确认规格（mode=\"spec_confirm\"）必须填写 specSummary（需求规格复述）、executionPlan（执行方案与关键决策）、acceptanceCriteria（验收标准与边界）及具体 options。",
+    },
+];
+
+fn extract_trimmed_arg<'a>(args: &'a BTreeMap<String, Value>, primary: &str, aliases: &[&str]) -> Option<&'a str> {
+    std::iter::once(primary)
+        .chain(aliases.iter().copied())
+        .find_map(|k| {
+            args.get(k)
+                .and_then(Value::as_str)
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+        })
+}
+
+/// Single-track validator and formatter for `ask.user` covering both `approval_blocker` (default)
+/// and `spec_confirm` (pre-dispatch requirement spec confirmation) via `ASK_USER_BRIEF_MODE_TABLE`.
 pub fn validate_and_format_human_approval_brief(
     args: &BTreeMap<String, Value>,
 ) -> Result<String, String> {
-    let mut sections: Vec<String> = Vec::with_capacity(HUMAN_APPROVAL_BRIEF_FIELDS_TABLE.len());
+    let raw_mode = args
+        .get("mode")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .unwrap_or("")
+        .to_ascii_lowercase();
+    let rule = appsdk_table_engine::find_rule(ASK_USER_BRIEF_MODE_TABLE, |r| {
+        r.canonical_wire == raw_mode || r.aliases.contains(&raw_mode.as_str())
+    })
+    .map_err(|code| format!("ASK_USER_BRIEF_MODE_TABLE 规则冲突（{code}）"))?
+    .ok_or_else(|| {
+        format!(
+            "ask.user 不支持的 mode=`{raw_mode}`：仅允许 `spec_confirm`（派单前需求规格确认）或 `approval_blocker`（默认，执行受阻/权限审批）。"
+        )
+    })?;
+
+    let mut sections: Vec<String> = Vec::with_capacity(rule.required_fields.len() + 2);
     let mut missing: Vec<String> = Vec::new();
-    for spec in HUMAN_APPROVAL_BRIEF_FIELDS_TABLE {
-        let val = std::iter::once(spec.arg_key)
-            .chain(spec.aliases.iter().copied())
-            .find_map(|k| {
-                args.get(k)
-                    .and_then(Value::as_str)
-                    .map(str::trim)
-                    .filter(|s| !s.is_empty())
-            });
-        match val {
+    for spec in rule.required_fields {
+        match extract_trimmed_arg(args, spec.arg_key, spec.aliases) {
             Some(v) => sections.push(format!("{}：{v}", spec.label_zh)),
             None => missing.push(format!("{} ({})", spec.label_zh, spec.arg_key)),
         }
     }
     if !missing.is_empty() {
         return Err(format!(
-            "ask.user 缺少必填的结构化审批要素（共 6 项，禁止提交笼统模糊的审批请求）：{}。请明确填写审批项目、背景、已做工作、当前阻塞、为何必须人类审批、为何 Agent 做不了，以及具体可执行的 options。",
-            missing.join("、")
+            "ask.user（mode={}）缺少必填的结构化要素（共 {} 项，禁止提交笼统模糊的请求）：{}。{}",
+            rule.canonical_wire,
+            rule.required_fields.len(),
+            missing.join("、"),
+            rule.missing_hint_zh
         ));
     }
-    let headline = args
-        .get("question")
-        .and_then(Value::as_str)
-        .map(str::trim)
-        .filter(|s| !s.is_empty());
+    if rule.mode == AskUserBriefMode::SpecConfirm {
+        if let Some(open_q) = extract_trimmed_arg(args, "openQuestions", &["open_questions", "uncertainties"]) {
+            sections.push(format!("4. 待拍板分歧：{open_q}"));
+        }
+        if let Some(rec) = extract_trimmed_arg(args, "recommended", &["recommendedOption", "recommended_option"]) {
+            sections.push(format!("推荐方案：{rec}"));
+        }
+    }
+    let headline = extract_trimmed_arg(args, "question", &[]);
     let body = sections.join("\n");
-    Ok(match headline {
-        Some(q) => format!("{q}\n\n{body}"),
-        None => body,
+    Ok(match (rule.header_zh, headline) {
+        (Some(hdr), Some(q)) => format!("{hdr} {q}\n\n{body}"),
+        (Some(hdr), None) => format!("{hdr}\n\n{body}"),
+        (None, Some(q)) => format!("{q}\n\n{body}"),
+        (None, None) => body,
     })
 }
 
@@ -1104,6 +1188,31 @@ mod tests {
         let formatted = validate_and_format_human_approval_brief(&full).unwrap();
         assert!(formatted.contains("1. 审批项目：授权清理 3 个已合入的历史 Worktree"));
         assert!(formatted.contains("6. 为何 Agent 做不了：按安全规则 Agent 无权擅自删除流程外工作区目录"));
+
+        // Single-track `mode="spec_confirm"` validates 3 spec fields without fake blocker fields.
+        let mut spec_missing = BTreeMap::new();
+        spec_missing.insert("mode".into(), Value::String("spec_confirm".into()));
+        spec_missing.insert("question".into(), Value::String("是否按该规格开工？".into()));
+        let spec_err = validate_and_format_human_approval_brief(&spec_missing).unwrap_err();
+        assert!(spec_err.contains("specSummary") && spec_err.contains("executionPlan"), "{spec_err}");
+
+        let mut spec_ok = BTreeMap::new();
+        spec_ok.insert("mode".into(), Value::String("spec_confirm".into()));
+        spec_ok.insert("question".into(), Value::String("确认按单轨异步中断架构开工？".into()));
+        spec_ok.insert("specSummary".into(), Value::String("统一 exec_command/remote.exec 为 5s 短快窗 + 超窗无损转托管异步中断投递".into()));
+        spec_ok.insert("executionPlan".into(), Value::String("消融同步与托管双轨代码，收敛至 managed_exec.rs 单表引擎".into()));
+        spec_ok.insert("acceptanceCriteria".into(), Value::String("全量单测与 chip-freeze-gate 零回归通过".into()));
+        spec_ok.insert("openQuestions".into(), Value::String("默认快窗采用 5s 还是 10s".into()));
+        spec_ok.insert("recommended".into(), Value::String("采用 5s 快窗立即开工".into()));
+        let spec_fmt = validate_and_format_human_approval_brief(&spec_ok).unwrap();
+        assert!(spec_fmt.starts_with("[需求规格与开工确认] 确认按单轨异步中断架构开工？"), "{spec_fmt}");
+        assert!(spec_fmt.contains("1. 需求规格复述："));
+        assert!(spec_fmt.contains("4. 待拍板分歧：默认快窗采用 5s 还是 10s"));
+        assert!(spec_fmt.contains("推荐方案：采用 5s 快窗立即开工"));
+
+        let mut bad_mode = BTreeMap::new();
+        bad_mode.insert("mode".into(), Value::String("unknown_mode".into()));
+        assert!(validate_and_format_human_approval_brief(&bad_mode).is_err());
     }
 
     #[test]

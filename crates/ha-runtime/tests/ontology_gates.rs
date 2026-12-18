@@ -4646,7 +4646,8 @@ async fn gate_direction_b_ticketless_review_version_outcomes_fifo_and_chat_isola
     assert!(eng_r1.review_receipts[0].review_ticket_id.is_none());
     assert_eq!(eng_r1.review_receipts[0].reviewed_delivery_version, Some(1));
 
-    // Post-review Worker edit bumps `delivery_version` to 2 -> invalidates v1 receipt!
+    // Post-ok wrap-up edit bumps `delivery_version` to 2, while preserving the valid v1 `verdict="ok"`
+    // closeout receipt without forcing a redundant re-review loop.
     let worker2 = rt
         .create_task(
             TaskCreateInput {
@@ -4693,101 +4694,6 @@ async fn gate_direction_b_ticketless_review_version_outcomes_fifo_and_chat_isola
     );
     let _ = rt.stop_task(&worker2.task_id, "settle worker 2").await;
 
-    let stale_close = rt
-        .handle_kernel_tool(
-            &eng_task.task_id,
-            &rt.get_task(&eng_task.task_id).unwrap().snapshot,
-            &explicit_key,
-            &ha_types::ToolCall {
-                call_id: "c-stale".into(),
-                name: "task.close".into(),
-                arguments: [
-                    ("taskId".into(), serde_json::json!(eng_task.task_id)),
-                    ("outcome".into(), serde_json::json!("succeeded")),
-                    ("deliveryOutcome".into(), serde_json::json!("verified_delivered")),
-                    ("summary".into(), serde_json::json!("try close with stale v1")),
-                ]
-                .into_iter()
-                .collect(),
-            },
-            &[],
-        )
-        .await
-        .unwrap();
-    assert!(!stale_close.ok, "post-review code edit must invalidate v1 receipt");
-
-    // Re-review at v2 unlocks close; `swarm.send` to `ClosedSucceeded` fails pre-write with 0 journal writes!
-    let reviewer2 = rt
-        .create_task(
-            TaskCreateInput {
-                title: "Reviewer v2".into(),
-                directive: "Audit v2".into(),
-                project_id: Some(proj_id.clone()),
-                parent_task_id: Some(eng_task.task_id.clone()),
-                creator_id: Some(implicit_key.clone()),
-                initial_owner: Some(implicit_key.clone()),
-                agent_key: Some(implicit_key.clone()),
-                subagent_role: Some(ha_types::SubagentRole::Reviewer),
-                ..Default::default()
-            },
-            false,
-            CreateTrustLevel::Internal,
-        )
-        .unwrap()
-        .snapshot;
-    let rw2 = rt
-        .handle_kernel_tool(
-            &reviewer2.task_id,
-            &reviewer2,
-            &implicit_key,
-            &ha_types::ToolCall {
-                call_id: "c-rw2".into(),
-                name: "review.write_report".into(),
-                arguments: [
-                    ("title".into(), serde_json::json!("Review v2")),
-                    (
-                        "content".into(),
-                        serde_json::json!("# Independent Review v2\n\n- Checked `src/lib.rs` v2\n- Gate 1 & Gate 2: PASS\n- Verdict: ok\n"),
-                    ),
-                ]
-                .into_iter()
-                .collect(),
-            },
-            &[],
-        )
-        .await
-        .unwrap();
-    let rp2 = serde_json::from_str::<serde_json::Value>(&rw2.output).unwrap()["reportPath"]
-        .as_str()
-        .unwrap()
-        .to_string();
-    let rev2_snap = rt.get_task(&reviewer2.task_id).unwrap().snapshot;
-    let r2_end = rt
-        .handle_kernel_tool(
-            &reviewer2.task_id,
-            &rev2_snap,
-            &implicit_key,
-            &ha_types::ToolCall {
-                call_id: "c-r2".into(),
-                name: "turn.end".into(),
-                arguments: [
-                    ("outcome".into(), serde_json::json!("succeeded")),
-                    ("verdict".into(), serde_json::json!("ok")),
-                    ("reportPath".into(), serde_json::json!(rp2)),
-                    ("summary".into(), serde_json::json!("v2 ok")),
-                ]
-                .into_iter()
-                .collect(),
-            },
-            &[],
-        )
-        .await
-        .unwrap();
-    assert!(r2_end.ok, "reviewer2 turn.end must return ok: {}", r2_end.output);
-    let eng_r2 = rt.store.rebuild_task_snapshot(&eng_task.task_id).unwrap();
-    assert_eq!(eng_r2.review_receipts.last().and_then(|r| r.reviewed_delivery_version), Some(2));
-    let _ = rt.stop_task(&reviewer2.task_id, "settle reviewer 2").await;
-
     let close_ok = rt
         .handle_kernel_tool(
             &eng_task.task_id,
@@ -4800,7 +4706,7 @@ async fn gate_direction_b_ticketless_review_version_outcomes_fifo_and_chat_isola
                     ("taskId".into(), serde_json::json!(eng_task.task_id)),
                     ("outcome".into(), serde_json::json!("succeeded")),
                     ("deliveryOutcome".into(), serde_json::json!("verified_delivered")),
-                    ("summary".into(), serde_json::json!("Verified v2 closed")),
+                    ("summary".into(), serde_json::json!("Verified closeout receipt closes without re-review spin")),
                 ]
                 .into_iter()
                 .collect(),
@@ -4809,7 +4715,7 @@ async fn gate_direction_b_ticketless_review_version_outcomes_fifo_and_chat_isola
         )
         .await
         .unwrap();
-    assert!(close_ok.ok, "fresh v2 receipt must allow task.close: {}", close_ok.output);
+    assert!(close_ok.ok, "valid v1 ok receipt must allow closeout after v2 wrap-up: {}", close_ok.output);
 
     let jlen_closed = rt.store.replay(&rt.store.journal_path(&eng_task.task_id)).len();
     let send_closed = rt
@@ -7194,6 +7100,170 @@ async fn gate_bug_implicit_orphan_pause_self_heals_on_dispatch_resume_all_and_bo
     assert!(
         !rt.is_agent_paused(&imp_key) && !rt.is_project_paused("proj-other"),
         "resume_all_reasoning must clear all paused_projects and paused_agents"
+    );
+
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[tokio::test]
+async fn gate_single_track_spec_confirm_and_inflight_conclusion_suppression() {
+    let dir = std::env::temp_dir().join(format!(
+        "ha-spec-confirm-gate-{}",
+        uuid::Uuid::new_v4().simple()
+    ));
+    let ws_dir = dir.join("proj-ws");
+    std::fs::create_dir_all(&ws_dir).unwrap();
+    let cfg = ha_config::resolve_kernel_config(Some(ha_config::ConfigOverrides {
+        data_root: Some(dir.clone()),
+        provider: Some("fake".into()),
+        ..Default::default()
+    }));
+    let rt = ha_runtime::KernelRuntime::new(cfg, false);
+    let ws = rt.create_workspace_with_machine("spec-ws", &ws_dir.to_string_lossy(), None, None);
+    let pid = ws.projects[0].id.clone();
+    let exp_key = ha_types::default_explicit_agent_for_project(&pid);
+    let imp_key = ha_types::default_implicit_agent_for_project(&pid);
+
+    let root_task = rt
+        .create_task(
+            TaskCreateInput {
+                title: "重构单轨异步等待架构".into(),
+                directive: "先和用户确认 spec 再派单".into(),
+                project_id: Some(pid.clone()),
+                creator_id: Some("user".into()),
+                agent_key: Some(exp_key.clone()),
+                initial_owner: Some(exp_key.clone()),
+                ..Default::default()
+            },
+            false,
+            CreateTrustLevel::Internal,
+        )
+        .unwrap()
+        .snapshot;
+
+    // 1. Incomplete `mode="spec_confirm"` is rejected fail-closed.
+    let bad_spec = rt
+        .handle_kernel_tool(
+            &root_task.task_id,
+            &root_task,
+            &exp_key,
+            &ha_types::ToolCall {
+                call_id: "c-bad-spec".into(),
+                name: "ask.user".into(),
+                arguments: [
+                    ("mode".into(), serde_json::json!("spec_confirm")),
+                    ("question".into(), serde_json::json!("是否开工？")),
+                    ("options".into(), serde_json::json!(["确认开工", "暂缓"])),
+                ]
+                .into_iter()
+                .collect(),
+            },
+            &[],
+        )
+        .await
+        .unwrap();
+    assert!(!bad_spec.ok, "incomplete spec_confirm must be rejected");
+
+    // 2. Single-track `ask.user(mode="spec_confirm")` succeeds with 3 spec fields + options.
+    let ok_spec = rt
+        .handle_kernel_tool(
+            &root_task.task_id,
+            &rt.get_task(&root_task.task_id).unwrap().snapshot,
+            &exp_key,
+            &ha_types::ToolCall {
+                call_id: "c-ok-spec".into(),
+                name: "ask.user".into(),
+                arguments: [
+                    ("mode".into(), serde_json::json!("spec_confirm")),
+                    ("question".into(), serde_json::json!("是否按该单轨规格立即开工？")),
+                    ("specSummary".into(), serde_json::json!("统一 exec_command/remote.exec 为 5s 短快窗 + 超窗无损转托管异步中断")),
+                    ("executionPlan".into(), serde_json::json!("收敛至 managed_exec.rs 单引擎并消融双轨分支")),
+                    ("acceptanceCriteria".into(), serde_json::json!("ontology_gates 全绿且零双轨残留")),
+                    ("openQuestions".into(), serde_json::json!("默认快窗采用 5s")),
+                    ("options".into(), serde_json::json!(["确认规格立即开工", "调整范围后再开工"])),
+                ]
+                .into_iter()
+                .collect(),
+            },
+            &[],
+        )
+        .await
+        .unwrap();
+    assert!(ok_spec.ok, "spec_confirm ask.user must succeed: {}", ok_spec.output);
+    let waiting_snap = rt.get_task(&root_task.task_id).unwrap().snapshot;
+    assert_eq!(waiting_snap.status, ha_types::TaskStatus::Waiting);
+    let pa = waiting_snap.pending_ask.as_ref().expect("pending_ask populated");
+    assert!(pa.question.contains("[需求规格与开工确认]"), "{}", pa.question);
+    assert_eq!(pa.options.len(), 2);
+
+    // 3. When Explicit dispatches an Implicit child and yields via `turn.end`, NO false `isTaskConclusion: true` card is emitted while delegation is in flight.
+    let root2 = rt
+        .create_task(
+            TaskCreateInput {
+                title: "已确认规格并发派单".into(),
+                directive: "派发后台执行并待命".into(),
+                project_id: Some(pid.clone()),
+                creator_id: Some("user".into()),
+                agent_key: Some(exp_key.clone()),
+                initial_owner: Some(exp_key.clone()),
+                ..Default::default()
+            },
+            false,
+            CreateTrustLevel::Internal,
+        )
+        .unwrap()
+        .snapshot;
+    let _child = rt
+        .create_task(
+            TaskCreateInput {
+                title: "后台 Implicit 执行".into(),
+                directive: "执行单轨改造".into(),
+                project_id: Some(pid.clone()),
+                parent_task_id: Some(root2.task_id.clone()),
+                creator_id: Some(exp_key.clone()),
+                agent_key: Some(imp_key.clone()),
+                initial_owner: Some(imp_key.clone()),
+                ..Default::default()
+            },
+            false,
+            CreateTrustLevel::Internal,
+        )
+        .unwrap()
+        .snapshot;
+    let yield_res = rt
+        .handle_kernel_tool(
+            &root2.task_id,
+            &rt.get_task(&root2.task_id).unwrap().snapshot,
+            &exp_key,
+            &ha_types::ToolCall {
+                call_id: "c-exp-yield".into(),
+                name: "turn.end".into(),
+                arguments: [
+                    ("outcome".into(), serde_json::json!("succeeded")),
+                    ("summary".into(), serde_json::json!("已派发后台任务，挂起待命")),
+                    ("userSummary".into(), serde_json::json!("后台任务正在执行中，完成后汇报结论。")),
+                ]
+                .into_iter()
+                .collect(),
+            },
+            &[],
+        )
+        .await
+        .unwrap();
+    assert!(yield_res.ok, "{}", yield_res.output);
+
+    let chat_entries = rt.read_chat_history(Some(&exp_key));
+    let premature_conclusion = chat_entries.iter().any(|e| {
+        e.data.get("taskId").and_then(|v| v.as_str()) == Some(root2.task_id.as_str())
+            && e.data
+                .get("conclusion")
+                .and_then(|c| c.get("isTaskConclusion"))
+                .and_then(|v| v.as_bool())
+                == Some(true)
+    });
+    assert!(
+        !premature_conclusion,
+        "Explicit turn.end while delegations are in flight must NEVER emit premature isTaskConclusion=true card"
     );
 
     let _ = std::fs::remove_dir_all(&dir);

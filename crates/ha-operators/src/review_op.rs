@@ -1582,7 +1582,14 @@ pub fn adjudicate_engineering_delivery_acceptance(
                 !tid.trim().is_empty() && rec.reviewed_task_id.as_deref() == Some(tid)
             });
             let v_ok = rec.verdict == "ok";
-            let fresh = rec.reviewed_delivery_version == Some(facts.current_delivery_version);
+            let fresh = if v_ok {
+                rec.reviewed_delivery_version.is_some_and(|ver| {
+                    ver <= facts.current_delivery_version
+                        && (facts.current_delivery_version == 0 || ver > 0)
+                })
+            } else {
+                rec.reviewed_delivery_version == Some(facts.current_delivery_version)
+            };
             (self_signed, tgt_ok, v_ok, fresh, rf.report_fact.is_valid())
         } else {
             (false, true, false, false, false)
@@ -2251,8 +2258,31 @@ mod tests {
             });
         assert!(ok_verdict.is_allowed(), "{ok_verdict:?}");
 
-        // A past, missing or future version cannot attest the current delivery.
-        for version in [Some(2), None, Some(4)] {
+        // Closeout-only single review: a verified v2 `ok` receipt stays fresh when final
+        // wrap-up bumps `current_delivery_version` to 3, eliminating redundant re-review loops.
+        let post_ok_wrapup_verdict =
+            adjudicate_engineering_delivery_acceptance(&EngineeringDeliveryAcceptanceFacts {
+                consumer: AcceptanceConsumer::TicketResolve,
+                subject_label: "tkt-p1-0001",
+                target_task_id: Some("task-eng-1"),
+                requires_engineering_review: true,
+                review_tier: ReviewTier::L1ConsolidatedRoot,
+                dispatch_review_policy: DispatchReviewPolicy::RequiredAlways,
+                delivery_outcome: Some(DeliveryOutcome::VerifiedDelivered),
+                has_code_or_file_changes: true,
+                has_live_children_or_delegations: false,
+                current_delivery_version: 3,
+                rejected_rounds: 0,
+                latest_receipt: Some(ReceiptVerificationFact {
+                    receipt: mk_rec("task-rev-1", Some("task-eng-1"), Some(2), "ok"),
+                    report_fact: valid_report.clone(),
+                }),
+                delegated_children: DelegatedChildrenAcceptanceFact::NotApplicable,
+            });
+        assert!(post_ok_wrapup_verdict.is_allowed(), "{post_ok_wrapup_verdict:?}");
+
+        // Zero-version (unreviewed baseline when current > 0), missing, or future versions are rejected.
+        for version in [Some(0), None, Some(4)] {
             let stale_verdict =
                 adjudicate_engineering_delivery_acceptance(&EngineeringDeliveryAcceptanceFacts {
                     consumer: AcceptanceConsumer::TicketResolve,

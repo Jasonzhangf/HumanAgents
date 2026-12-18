@@ -396,23 +396,6 @@ impl KernelRuntime {
                     eprintln!("ERROR: completed delegated task {} has no checkpoint delivery identity", snap.task_id);
                     return;
                 };
-                // Hybrid Swarm Board peer handoff: when Worker->Reviewer or Reviewer(rejected)->Worker
-                // already woke the peer directly for this exact deliveryEventId (`wokeLeader=false`),
-                // do NOT wake the Leader parent until final verdict/blocker/10-round breaker.
-                let handled_by_peer_handoff = self
-                    .store
-                    .replay(&self.store.journal_path(&snap.task_id))
-                    .iter()
-                    .rev()
-                    .any(|event| {
-                        event.kind == "board.peer_handoff"
-                            && event.data.get("deliveryEventId").and_then(Value::as_str)
-                                == Some(delivery_event_id.as_str())
-                            && event.data.get("wokeLeader").and_then(Value::as_bool) == Some(false)
-                    });
-                if handled_by_peer_handoff {
-                    return;
-                }
                 let parent_id = snap
                     .parent_task_id
                     .as_deref()
@@ -448,8 +431,9 @@ impl KernelRuntime {
                             parent.review_receipts.last().cloned().and_then(|receipt| {
                                 (receipt.reviewer_task_id == snap.task_id
                                     && receipt.reviewed_task_id.as_deref() == Some(parent_id)
-                                    && receipt.reviewed_delivery_version
-                                        == Some(parent.delivery_version))
+                                    && receipt
+                                        .reviewed_delivery_version
+                                        .is_some_and(|v| v <= parent.delivery_version))
                                 .then_some((parent.delivery_version, receipt))
                             })
                         })
@@ -577,6 +561,12 @@ impl KernelRuntime {
                 }
             }
             ha_operators::fsm::TaskOutcomeNotifyAction::ReportDirectlyToUser => {
+                if bucket == ha_operators::fsm::TaskOutcomeStatusBucket::SucceededOrClosed
+                    && snap.stage != Some(ha_types::TaskStage::Closed)
+                    && self.has_inflight_delegations(&snap.task_id)
+                {
+                    return;
+                }
                 // Only auto-post a visible status accounting when the Explicit/CEO session
                 // stopped due to Failed / Blocked / Stopped, OR finished without posting a
                 // conclusion message yet. Deduplicate strictly against recent chat messages.

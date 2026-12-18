@@ -39,7 +39,7 @@ use crate::project_center_op::{
     format_dead_upstream_cleanup_event_id, project_dead_upstream_audit_entry,
     summarize_dead_upstream_task_text, task_in_project_scope, DeadUpstreamCleanupHandoffAction,
     DeadUpstreamCleanupHandoffFacts, HybridBoardHandoffAction, HybridBoardHandoffFacts,
-    HybridHandoffActorRole, HybridReviewVerdict, PeerBindingCardinality,
+    HybridHandoffActorRole, HybridReviewVerdict,
 };
 use crate::review_op::{
     adjudicate_engineering_delivery_acceptance, evaluate_review_circuit_breaker,
@@ -1987,42 +1987,13 @@ fn plan_close_turn_side_effects(
                             review_verdict: HybridReviewVerdict::from_opt(
                                 a.explicit_verdict.as_deref(),
                             ),
-                            peer_reviewer_cardinality: PeerBindingCardinality::from_count(
-                                ctx.peer_reviewer_matches.len(),
-                            ),
-                            peer_worker_cardinality: PeerBindingCardinality::from_count(
-                                ctx.peer_worker_matches.len(),
-                            ),
                             rejection_breaker_tripped,
                         })
                         .map_err(KernelError::Invalid)?;
 
                         match action {
-                            HybridBoardHandoffAction::WakeReviewerPeer => {
-                                let target_task_id = (ctx.peer_reviewer_matches.len() == 1)
-                                    .then(|| ctx.peer_reviewer_matches.first().cloned())
-                                    .flatten()
-                                    .ok_or_else(|| {
-                                        KernelError::Invalid(format_agent_error(
-                                            AgentErrorCode::OperationFailed,
-                                            "HYBRID_BOARD_HANDOFF_TABLE 命中 WakeReviewerPeer 但缺少唯一绑定 Reviewer taskId",
-                                        ))
-                                    })?;
-                                CloseTurnHybridHandoffAction::WakeReviewerPeer { target_task_id }
-                            }
-                            HybridBoardHandoffAction::WakeWorkerPeerForRework => {
-                                let target_task_id = (ctx.peer_worker_matches.len() == 1)
-                                    .then(|| ctx.peer_worker_matches.first().cloned())
-                                    .flatten()
-                                    .ok_or_else(|| {
-                                        KernelError::Invalid(format_agent_error(
-                                            AgentErrorCode::OperationFailed,
-                                            "HYBRID_BOARD_HANDOFF_TABLE 命中 WakeWorkerPeerForRework 但缺少唯一绑定 Worker taskId",
-                                        ))
-                                    })?;
-                                CloseTurnHybridHandoffAction::WakeWorkerPeerForRework {
-                                    target_task_id,
-                                }
+                            HybridBoardHandoffAction::NotApplicable => {
+                                CloseTurnHybridHandoffAction::NotApplicable
                             }
                             HybridBoardHandoffAction::WakeLeader => {
                                 CloseTurnHybridHandoffAction::WakeLeader {
@@ -3177,7 +3148,6 @@ mod tests {
         let worker_return = s4_task_close_turn()
             .run(
                 &CloseTurnContext {
-                    peer_reviewer_matches: vec!["rev-peer".into()],
                     is_shared_main_session: false,
                     ..base_close_ctx(worker)
                 },
@@ -3193,8 +3163,9 @@ mod tests {
         assert_eq!(worker_return.effect, ha_types::CloseTurnEffectKind::Return);
         assert_eq!(
             worker_return.hybrid_handoff,
-            ha_types::CloseTurnHybridHandoffAction::WakeReviewerPeer {
-                target_task_id: "rev-peer".into()
+            ha_types::CloseTurnHybridHandoffAction::WakeLeader {
+                target_task_id: Some("lead-1".into()),
+                rejection_breaker_tripped: false,
             }
         );
 

@@ -22,7 +22,6 @@ use ha_operators::{
 use ha_types::{CloseTurnEffectKind, KernelError, TaskStage};
 use pipeline_runtime::ontology::CompositeChip;
 use serde_json::Value;
-use std::collections::BTreeMap;
 
 pub(super) fn op_task_close(ctx: &KernelToolCtx<'_>) -> Result<String, String> {
     let tid = ctx.args.trimmed_or("taskId", ctx.task_id);
@@ -401,71 +400,23 @@ pub(super) fn op_turn_end(ctx: &KernelToolCtx<'_>) -> Result<String, String> {
 }
 
 fn execute_hybrid_board_peer_handoff(
-    ctx: &KernelToolCtx<'_>,
+    _ctx: &KernelToolCtx<'_>,
     committed: &ha_types::TaskSnapshot,
     admitted: &ha_types::AdmittedCloseTurn,
 ) -> Result<Option<Value>, String> {
     if matches!(admitted.hybrid_handoff, ha_types::CloseTurnHybridHandoffAction::NotApplicable) {
         return Ok(None);
     }
-    let parent_tid = committed.parent_task_id.as_deref().map(str::trim).filter(|s| !s.is_empty());
-    let target_peer_tid = match &admitted.hybrid_handoff {
-        ha_types::CloseTurnHybridHandoffAction::WakeReviewerPeer { target_task_id }
-        | ha_types::CloseTurnHybridHandoffAction::WakeWorkerPeerForRework { target_task_id } => Some(target_task_id.as_str()),
-        _ => None,
-    };
-    let target_peer_is_closed_or_terminal = target_peer_tid
-        .and_then(|tid| ctx.rt.store.rebuild_task_snapshot(tid))
-        .is_some_and(|s| s.stage == Some(TaskStage::Closed) || s.status.is_terminal());
-    let parent_delivery_version = parent_tid
-        .and_then(|pid| ctx.rt.store.rebuild_task_snapshot(pid))
-        .map(|p| p.delivery_version);
-
-    let handoff_ctx = HybridPeerHandoffContext { committed, target_peer_is_closed_or_terminal, parent_delivery_version };
+    let handoff_ctx = HybridPeerHandoffContext { committed };
     let plan = s5_hybrid_peer_handoff_settlement().run(
         &handoff_ctx,
         HybridPeerHandoffRequest(Box::new(HybridPeerHandoffRequestBody {
             action: admitted.hybrid_handoff.clone(),
-            user_summary: admitted.user_summary.clone(),
-            verified_review_report_path: admitted.verified_review_report_path.clone(),
         })),
     )?;
-
     match plan {
         AdmittedHybridPeerHandoffPlan::NotApplicable => Ok(None),
         AdmittedHybridPeerHandoffPlan::LeaderWakeReceipt(receipt) => Ok(Some(receipt)),
-        AdmittedHybridPeerHandoffPlan::ExecutePeerWake(wake) => {
-            let target_tid = wake.target_task_id.as_str();
-            if let Some(reopen_reason) = wake.reopen_reason {
-                let reopen_data = BTreeMap::from([
-                    ("reason".into(), Value::String(reopen_reason.into())),
-                    ("reopenedBy".into(), Value::String(ctx.holder.to_string())),
-                ]);
-                ctx.rt.store.append(&ctx.rt.store.journal_path(target_tid), "task.reopened", reopen_data).map_err(|e| e.to_string())?;
-                if let Some(rebuilt) = ctx.rt.store.rebuild_task_snapshot(target_tid) {
-                    ctx.rt.cache_task_snapshot(target_tid, rebuilt);
-                }
-            }
-            if let Some(bound) = wake.round_bound_event {
-                ctx.rt.store.append(&ctx.rt.store.journal_path(target_tid), "review.round_bound", bound).map_err(|e| e.to_string())?;
-            }
-            ctx.rt.wake_task_with_correlated_input(
-                target_tid, &wake.wake_message, wake.wake_reason, Some(wake.wake_note), "comm_send", Some(&wake.peer_event_id),
-            ).map_err(|e| e.to_string())?;
-            ctx.rt.store.append(&ctx.rt.store.journal_path(ctx.task_id), "board.peer_handoff", wake.peer_handoff_event).map_err(|e| e.to_string())?;
-            ctx.rt.record_dispatch_event(
-                ctx.task_id, parent_tid, committed.ticket_id.as_deref(), ctx.holder, Some(target_tid),
-                Some(wake.target_subagent_role), committed.task_kind, "board.peer_handoff",
-                wake.action_name, None, Some(&wake.summary),
-            );
-            let swarm_root = ctx.rt.resolve_swarm_root_task_id(ctx.task_id);
-            if let Err(err) = ctx.rt.post_swarm_board_message(
-                &swarm_root, None, &committed.title, wake.board_author_role, "handoff", &wake.board_message, &[],
-            ) {
-                eprintln!("[swarm-board] post handoff->{} {swarm_root}: {err}", wake.action_name);
-            }
-            Ok(Some(wake.receipt))
-        }
     }
 }
 

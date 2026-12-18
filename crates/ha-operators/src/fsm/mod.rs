@@ -108,9 +108,11 @@ pub use inbox_fsm_op::{
     should_reclaim_stale_claimed, InboxOp,
 };
 pub use managed_exec_fsm_op::{
-    evaluate_managed_exec_delivery, evaluate_managed_exec_transition,
-    format_managed_exec_batch_notice, managed_exec_status_zh, parse_managed_exec_wake_policy,
-    resolve_managed_exec_timeout_secs, ManagedExecDeliveryAction, ManagedExecDeliveryFacts,
+    evaluate_exec_status_poll, evaluate_exec_wait_mode, evaluate_managed_exec_delivery,
+    evaluate_managed_exec_transition, format_managed_exec_batch_notice, managed_exec_status_zh,
+    parse_managed_exec_wake_policy, resolve_exec_total_timeout_ms, resolve_managed_exec_timeout_secs,
+    ExecStatusPollAction, ExecStatusPollFacts, ExecWaitMode, ExecWaitModeFacts,
+    ManagedExecDeliveryAction, ManagedExecDeliveryFacts, DEFAULT_EXEC_SYNC_GRACE_MS,
     DEFAULT_MANAGED_EXEC_COALESCE_WINDOW_MS, DEFAULT_MANAGED_EXEC_TIMEOUT_SECS,
     MAX_MANAGED_EXEC_TIMEOUT_SECS, MIN_MANAGED_EXEC_TIMEOUT_SECS,
 };
