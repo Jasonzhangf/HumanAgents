@@ -41,14 +41,13 @@ pub fn check_crate_dir(crate_dir: &Path) -> Result<(), Vec<String>> {
         };
         let prod = strip_comments_and_cfg_test(&content);
         let in_subjects = rel.starts_with("subjects/");
+        let lines: Vec<&str> = prod.lines().collect();
 
-        for (idx, line) in prod.lines().enumerate() {
+        for (idx, line) in lines.iter().copied().enumerate() {
             let line_no = idx + 1;
 
             // G1: forbid bypassing table engine via manual table iteration or local table_rows/table_select helpers
-            if line.contains("_TABLE.iter().find(")
-                || line.contains("_TABLE.iter().find_map(")
-                || line.contains("_TABLE.iter().any(")
+            if contains_manual_table_scan(&lines, idx)
                 || contains_fn_decl(line, "table_rows")
                 || contains_fn_decl(line, "table_select")
             {
@@ -65,6 +64,19 @@ pub fn check_crate_dir(crate_dir: &Path) -> Result<(), Vec<String>> {
                     rel, line_no
                 ));
             }
+
+            // G6: forbid silent `let _ =` on authoritative JSONL write paths
+            if contains_let_discard(line) {
+                let stmt = collect_statement_window(&lines, idx, 5);
+                for call in FORBIDDEN_SILENT_WRITE_CALLS {
+                    if stmt.contains(call) {
+                        violations.push(format!(
+                            "COMPILE_GATE_VIOLATION [G6]: src/{}:{}: silent `let _ =` on authoritative write `{}` is forbidden; propagate or handle the error explicitly.",
+                            rel, line_no, call
+                        ));
+                    }
+                }
+            }
         }
     }
 
@@ -73,6 +85,40 @@ pub fn check_crate_dir(crate_dir: &Path) -> Result<(), Vec<String>> {
     } else {
         Err(violations)
     }
+}
+
+const FORBIDDEN_SILENT_WRITE_CALLS: &[&str] = &[
+    "append_jsonl_line(",
+    "append_jsonl_line_with_mode(",
+];
+
+fn contains_let_discard(line: &str) -> bool {
+    let trimmed = line.trim_start();
+    trimmed.starts_with("let _ =") || trimmed.starts_with("let _=") || line.contains("let _ =")
+}
+
+fn contains_manual_table_scan(lines: &[&str], start_idx: usize) -> bool {
+    if !lines.get(start_idx).map(|l| l.contains("_TABLE")).unwrap_or(false) {
+        return false;
+    }
+    let window = collect_statement_window(lines, start_idx, 4);
+    let compact: String = window.chars().filter(|c| !c.is_whitespace()).collect();
+    compact.contains("_TABLE.iter().find(")
+        || compact.contains("_TABLE.iter().find_map(")
+        || compact.contains("_TABLE.iter().any(")
+}
+
+fn collect_statement_window(lines: &[&str], start_idx: usize, max_lines: usize) -> String {
+    let mut buf = String::new();
+    let end = (start_idx + max_lines).min(lines.len());
+    for line in &lines[start_idx..end] {
+        buf.push_str(line);
+        buf.push(' ');
+        if line.contains(';') {
+            break;
+        }
+    }
+    buf
 }
 
 fn contains_fn_decl(line: &str, fn_name: &str) -> bool {

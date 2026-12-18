@@ -1134,7 +1134,7 @@ pub struct UiSliceContractRow {
     pub compact_single: Option<&'static str>,
 }
 
-// @table:protocols object=UiSliceContract module=status-projection
+// @table:protocols object=UiSliceContract module=status-projection dir=ui
 pub const UI_SLICE_CONTRACTS_TABLE: &[UiSliceContractRow] = &[
     UiSliceContractRow {
         key: "tasks",

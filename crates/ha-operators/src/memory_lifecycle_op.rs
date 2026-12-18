@@ -28,7 +28,7 @@ pub struct MemoryScopeSpecRow {
     pub is_project_scoped: bool,
 }
 
-// @table:protocols object=MemoryScopeSpec module=memory_lifecycle_op
+// @table:protocols object=MemoryScopeSpec module=memory_lifecycle_op dir=spec
 pub const MEMORY_SCOPE_SPEC_TABLE: &[MemoryScopeSpecRow] = &[
     MemoryScopeSpecRow {
         scope: MemoryTargetScope::UserPreference,
@@ -336,7 +336,7 @@ pub enum PendingMemoryJournalEventKind {
     RejectionReflected,
 }
 
-// @table:protocols object=PendingMemoryJournalEvent module=memory_lifecycle_op
+// @table:protocols object=PendingMemoryJournalEvent module=memory_lifecycle_op dir=event
 pub const PENDING_MEMORY_JOURNAL_EVENT_TABLE: &[(&str, PendingMemoryJournalEventKind)] = &[
     ("memory.pending", PendingMemoryJournalEventKind::PendingProposed),
     ("memory.approved", PendingMemoryJournalEventKind::Approved),
@@ -510,7 +510,7 @@ pub enum ErpFrictionExtractorKind {
     RejectedReviewReceipt,
 }
 
-// @table:protocols object=ErpFrictionJournalRule module=memory_lifecycle_op
+// @table:protocols object=ErpFrictionJournalRule module=memory_lifecycle_op dir=event
 pub const ERP_FRICTION_JOURNAL_RULE_TABLE: &[(&str, ErpFrictionExtractorKind)] = &[
     ("tool.result", ErpFrictionExtractorKind::FailedToolResult),
     (
@@ -730,7 +730,7 @@ pub enum ReconcileJournalEventKind {
     Resolved,
 }
 
-// @table:protocols object=ReconcileJournalEvent module=memory_lifecycle_op
+// @table:protocols object=ReconcileJournalEvent module=memory_lifecycle_op dir=event
 pub const RECONCILE_JOURNAL_EVENT_TABLE: &[(&str, ReconcileJournalEventKind)] = &[
     ("reconcile.started", ReconcileJournalEventKind::Started),
     ("reconcile.completed", ReconcileJournalEventKind::Completed),
@@ -884,7 +884,7 @@ pub struct ReconcileSuggestionAliasRow {
     pub aliases: &'static [&'static str],
 }
 
-// @table:protocols object=ReconcileSuggestionAlias module=memory_lifecycle_op
+// @table:protocols object=ReconcileSuggestionAlias module=memory_lifecycle_op dir=alias
 pub const RECONCILE_SUGGESTION_ALIAS_TABLE: &[ReconcileSuggestionAliasRow] = &[
     ReconcileSuggestionAliasRow {
         canonical_suggestion: "fix_code",

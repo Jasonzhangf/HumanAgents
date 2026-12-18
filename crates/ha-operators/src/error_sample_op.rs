@@ -115,7 +115,7 @@ pub fn save_error_sample(data_root: &Path, mut sample: ErrorSampleRecord) -> Opt
         sample_path: path_str.clone(),
     };
     let idx_path = errors_root.join("index.jsonl");
-    let _ = ha_types::append_jsonl_line_with_mode(&idx_path, &idx_entry, Some(0o600));
+    ha_types::append_jsonl_line_with_mode(&idx_path, &idx_entry, Some(0o600)).ok()?;
     Some(path_str)
 }
 

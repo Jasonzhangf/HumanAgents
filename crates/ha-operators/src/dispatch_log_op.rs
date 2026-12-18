@@ -41,7 +41,9 @@ pub fn append_dispatch_event(data_root: &Path, event: &DispatchLogEvent) {
         .filter(|s| s.len() == 10)
         .unwrap_or("unknown");
     let path = dir.join(format!("{day}.jsonl"));
-    let _ = ha_types::append_jsonl_line(&path, event);
+    if let Err(err) = ha_types::append_jsonl_line(&path, event) {
+        eprintln!("[dispatch_log] failed to append {}: {err}", path.display());
+    }
 }
 
 /// Loads recent dispatch events (newest first), optionally filtered by `root_task_id`.

@@ -1,11 +1,30 @@
 use std::fs;
 use std::path::{Path, PathBuf};
 
-// Existing CLI argument/subcommand dispatch tables in main.rs (non-business CLI routing).
-const ALLOWED_SERVER_CLI_TABLES: &[&str] = &[
+// Explicitly registered ha-server tables. Every const/static/LazyLock/OnceLock `*_TABLE`
+// declaration in this crate must be listed here with its owner reason.
+const ALLOWED_SERVER_TABLES: &[&str] = &[
+    // CLI argument/subcommand dispatch in main.rs (non-business CLI routing).
     "CLI_CONFIG_FLAG_TABLE",
     "SERVER_CLI_COMMAND_TABLE",
     "DAEMON_CLI_SUBCOMMAND_TABLE",
+    // CLI client route dispatch tables (HTTP client mapping only).
+    "CLI_BUG_OP_ROUTE_TABLE",
+    "CLI_CLIENT_COMMAND_TABLE",
+    // HTTP protocol route table (transport mount table; permissions live in ha-config).
+    "HTTP_PROTOCOL_ROUTE_TABLE",
+    // ACP JSON-RPC method route table (transport dispatch; permissions live in ha-config).
+    "ACP_METHOD_TABLE",
+];
+
+const FORBIDDEN_SILENT_CALLS: &[&str] = &[
+    "stop_agent_cascade(",
+    "qqbot_start_gateway(",
+    "cas_task_transition(",
+    "reopen_bug(",
+    "record_task_input(",
+    "enqueue_task_turn(",
+    "store.append(",
 ];
 
 fn main() {
@@ -66,14 +85,13 @@ pub fn check_crate_dir(crate_dir: &Path) -> Result<(), Vec<String>> {
             }
         };
         let prod = strip_comments_and_cfg_test(&content);
+        let lines: Vec<&str> = prod.lines().collect();
 
-        for (idx, line) in prod.lines().enumerate() {
+        for (idx, line) in lines.iter().copied().enumerate() {
             let line_no = idx + 1;
 
-            // G1: forbid bypassing table engine
-            if line.contains("_TABLE.iter().find(")
-                || line.contains("_TABLE.iter().find_map(")
-                || line.contains("_TABLE.iter().any(")
+            // G1: forbid bypassing table engine (statement-window, whitespace-normalized)
+            if contains_manual_table_scan(&lines, idx)
                 || contains_fn_decl(line, "table_rows")
                 || contains_fn_decl(line, "table_select")
             {
@@ -83,13 +101,26 @@ pub fn check_crate_dir(crate_dir: &Path) -> Result<(), Vec<String>> {
                 ));
             }
 
-            // G2: forbid business decision tables in ha-server
-            if let Some(table_name) = extract_const_table_decl(line) {
-                if !ALLOWED_SERVER_CLI_TABLES.contains(&table_name) {
+            // G2: forbid unregistered decision tables in ha-server (const/static/LazyLock/OnceLock)
+            if let Some(table_name) = extract_table_decl_name(line) {
+                if !ALLOWED_SERVER_TABLES.contains(&table_name) {
                     violations.push(format!(
-                        "COMPILE_GATE_VIOLATION [G2]: src/{}:{}: decision table `const {}` is forbidden in ha-server; sink it into ha-operators.",
+                        "COMPILE_GATE_VIOLATION [G2]: src/{}:{}: decision table `{}` is forbidden in ha-server; register it explicitly with owner reason or sink it into ha-operators.",
                         rel, line_no, table_name
                     ));
+                }
+            }
+
+            // G6: forbid silent `let _ =` on authoritative write paths
+            if contains_let_discard(line) {
+                let stmt = collect_statement_window(&lines, idx, 5);
+                for call in FORBIDDEN_SILENT_CALLS {
+                    if stmt.contains(call) {
+                        violations.push(format!(
+                            "COMPILE_GATE_VIOLATION [G6]: src/{}:{}: silent `let _ =` on authoritative write `{}` is forbidden; propagate or handle the error explicitly.",
+                            rel, line_no, call
+                        ));
+                    }
                 }
             }
 
@@ -140,28 +171,65 @@ fn check_cargo_toml(content: &str, violations: &mut Vec<String>) {
     }
 }
 
-fn extract_const_table_decl(line: &str) -> Option<&str> {
-    let pos = line.find("const ")?;
-    if pos > 0 {
-        let prev = line.as_bytes()[pos - 1];
-        if !prev.is_ascii_whitespace() {
-            return None;
+fn contains_manual_table_scan(lines: &[&str], start_idx: usize) -> bool {
+    if !lines.get(start_idx).map(|l| l.contains("_TABLE")).unwrap_or(false) {
+        return false;
+    }
+    let window = collect_statement_window(lines, start_idx, 4);
+    let compact: String = window.chars().filter(|c| !c.is_whitespace()).collect();
+    compact.contains("_TABLE.iter().find(")
+        || compact.contains("_TABLE.iter().find_map(")
+        || compact.contains("_TABLE.iter().any(")
+}
+
+fn collect_statement_window(lines: &[&str], start_idx: usize, max_lines: usize) -> String {
+    let mut buf = String::new();
+    let end = (start_idx + max_lines).min(lines.len());
+    for line in &lines[start_idx..end] {
+        buf.push_str(line);
+        buf.push(' ');
+        if line.contains(';') {
+            break;
         }
     }
-    let rest = line[pos + "const ".len()..].trim_start();
-    let ident_len = rest
-        .bytes()
-        .take_while(|b| b.is_ascii_alphanumeric() || *b == b'_')
-        .count();
-    if ident_len == 0 {
+    buf
+}
+
+fn contains_let_discard(line: &str) -> bool {
+    let trimmed = line.trim_start();
+    trimmed.starts_with("let _ =") || trimmed.starts_with("let _=") || line.contains("let _ =")
+}
+
+fn extract_table_decl_name(line: &str) -> Option<&str> {
+    let has_decl = line.contains("const ")
+        || line.contains("static ")
+        || line.contains("LazyLock<")
+        || line.contains("OnceLock<")
+        || line.contains("Lazy<");
+    if !has_decl {
         return None;
     }
-    let ident = &rest[..ident_len];
-    if ident.ends_with("_TABLE") {
-        Some(ident)
-    } else {
-        None
+    let bytes = line.as_bytes();
+    let len = bytes.len();
+    let mut i = 0;
+    while i < len {
+        if bytes[i].is_ascii_alphabetic() || bytes[i] == b'_' {
+            let start = i;
+            while i < len && (bytes[i].is_ascii_alphanumeric() || bytes[i] == b'_') {
+                i += 1;
+            }
+            let ident = &line[start..i];
+            if ident.ends_with("_TABLE") && ident.len() > "_TABLE".len() {
+                let rest = line[i..].trim_start();
+                if rest.starts_with(':') {
+                    return Some(ident);
+                }
+            }
+        } else {
+            i += 1;
+        }
     }
+    None
 }
 
 fn contains_fn_decl(line: &str, fn_name: &str) -> bool {

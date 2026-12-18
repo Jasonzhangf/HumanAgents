@@ -30,7 +30,7 @@ pub struct ProviderProtocolWireSpec {
     pub protocol: ProviderProtocol,
 }
 
-// @table:protocols object=ProviderProtocolWireSpec module=provider
+// @table:protocols object=ProviderProtocolWireSpec module=provider dir=wire
 pub const PROVIDER_PROTOCOL_WIRE_SPEC_TABLE: &[ProviderProtocolWireSpec] = &[
     ProviderProtocolWireSpec {
         wire: "anthropic",

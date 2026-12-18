@@ -62,10 +62,8 @@ pub fn check_crate_dir(crate_dir: &Path) -> Result<(), Vec<String>> {
         for (idx, line) in lines.iter().enumerate() {
             let line_no = idx + 1;
 
-            // G1: forbid bypassing table engine
-            if line.contains("_TABLE.iter().find(")
-                || line.contains("_TABLE.iter().find_map(")
-                || line.contains("_TABLE.iter().any(")
+            // G1: forbid bypassing table engine (statement-window, whitespace-normalized)
+            if contains_manual_table_scan(&lines, idx)
                 || contains_fn_decl(line, "table_rows")
                 || contains_fn_decl(line, "table_select")
             {
@@ -76,10 +74,10 @@ pub fn check_crate_dir(crate_dir: &Path) -> Result<(), Vec<String>> {
             }
 
             // G2: forbid private business decision tables outside whitelist
-            if let Some(table_name) = extract_const_table_decl(line) {
+            if let Some(table_name) = extract_table_decl_name(line) {
                 if !ALLOWED_RUNTIME_TABLES.contains(&table_name) {
                     violations.push(format!(
-                        "COMPILE_GATE_VIOLATION [G2]: src/{}:{}: private decision table `const {}` is forbidden in ha-runtime; sink it into ha-operators.",
+                        "COMPILE_GATE_VIOLATION [G2]: src/{}:{}: private decision table `{}` (const/static/LazyLock/OnceLock) is forbidden in ha-runtime; sink it into ha-operators.",
                         rel, line_no, table_name
                     ));
                 }
@@ -150,28 +148,47 @@ fn collect_statement_window(lines: &[&str], start_idx: usize, max_lines: usize) 
     buf
 }
 
-fn extract_const_table_decl(line: &str) -> Option<&str> {
-    let pos = line.find("const ")?;
-    if pos > 0 {
-        let prev = line.as_bytes()[pos - 1];
-        if !prev.is_ascii_whitespace() {
-            return None;
-        }
+fn contains_manual_table_scan(lines: &[&str], start_idx: usize) -> bool {
+    if !lines.get(start_idx).map(|l| l.contains("_TABLE")).unwrap_or(false) {
+        return false;
     }
-    let rest = line[pos + "const ".len()..].trim_start();
-    let ident_len = rest
-        .bytes()
-        .take_while(|b| b.is_ascii_alphanumeric() || *b == b'_')
-        .count();
-    if ident_len == 0 {
+    let window = collect_statement_window(lines, start_idx, 4);
+    let compact: String = window.chars().filter(|c| !c.is_whitespace()).collect();
+    compact.contains("_TABLE.iter().find(")
+        || compact.contains("_TABLE.iter().find_map(")
+        || compact.contains("_TABLE.iter().any(")
+}
+
+fn extract_table_decl_name(line: &str) -> Option<&str> {
+    let has_decl = line.contains("const ")
+        || line.contains("static ")
+        || line.contains("LazyLock<")
+        || line.contains("OnceLock<")
+        || line.contains("Lazy<");
+    if !has_decl {
         return None;
     }
-    let ident = &rest[..ident_len];
-    if ident.ends_with("_TABLE") {
-        Some(ident)
-    } else {
-        None
+    let bytes = line.as_bytes();
+    let len = bytes.len();
+    let mut i = 0;
+    while i < len {
+        if bytes[i].is_ascii_alphabetic() || bytes[i] == b'_' {
+            let start = i;
+            while i < len && (bytes[i].is_ascii_alphanumeric() || bytes[i] == b'_') {
+                i += 1;
+            }
+            let ident = &line[start..i];
+            if ident.ends_with("_TABLE") && ident.len() > "_TABLE".len() {
+                let rest = line[i..].trim_start();
+                if rest.starts_with(':') {
+                    return Some(ident);
+                }
+            }
+        } else {
+            i += 1;
+        }
     }
+    None
 }
 
 fn contains_fn_decl(line: &str, fn_name: &str) -> bool {

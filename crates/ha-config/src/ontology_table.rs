@@ -561,7 +561,7 @@ pub fn should_event_bump_tasks_version(wire_name: &str) -> bool {
         .unwrap_or(false)
 }
 
-// @table:protocols object=RuntimeWindowEvent module=events
+// @table:protocols object=RuntimeWindowEvent module=events dir=event
 pub static RUNTIME_WINDOW_EVENTS_TABLE: &[(&str, &str)] = &[
     ("providers.updated", "ha:providers-updated"),
     ("provider.health", "ha:providers-updated"),

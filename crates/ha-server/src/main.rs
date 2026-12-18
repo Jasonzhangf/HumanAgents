@@ -108,7 +108,7 @@ enum DaemonCliAction {
     ServiceLifecycle,
 }
 
-// @table:protocols object=DaemonCliSubcommand module=main
+// @table:protocols object=DaemonCliSubcommand module=main dir=cli
 const DAEMON_CLI_SUBCOMMAND_TABLE: &[(&str, DaemonCliAction)] = &[
     ("enable-ui", DaemonCliAction::SetHeadless(false)),
     ("disable-ui", DaemonCliAction::SetHeadless(true)),
@@ -564,7 +564,9 @@ async fn run_serve(cfg: KernelRuntimeConfig, ui_root: PathBuf) {
                 && st.get("hasCredentials").and_then(|v| v.as_bool()).unwrap_or(false)
                 && !st.get("gatewayConnected").and_then(|v| v.as_bool()).unwrap_or(false)
             {
-                let _ = qqbot_rt.qqbot_start_gateway(qqbot_port).await;
+                if let Err(err) = qqbot_rt.qqbot_start_gateway(qqbot_port).await {
+                    eprintln!("[qqbot] background gateway auto-start failed: {err}");
+                }
             }
         });
     }

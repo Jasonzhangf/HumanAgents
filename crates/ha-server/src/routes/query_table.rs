@@ -517,3 +517,30 @@ pub async fn get_resource_query(
     }
 }
 
+
+#[cfg(test)]
+mod route_permission_tests {
+    use super::*;
+    use ha_config::ROUTE_PERMISSION_MATRIX_TABLE;
+
+    fn covered(target: &str) -> bool {
+        ROUTE_PERMISSION_MATRIX_TABLE.iter().any(|row| {
+            row.target == target
+                || row.target.strip_suffix(".*").is_some_and(|prefix| {
+                    target.starts_with(prefix)
+                        && target.as_bytes().get(prefix.len()) == Some(&b'.')
+                })
+        })
+    }
+
+    #[test]
+    fn every_resource_query_route_is_covered_by_permission_matrix() {
+        for row in RESOURCE_QUERY_ROUTES {
+            assert!(
+                covered(row.route),
+                "resource query route `{}` has no RoutePermissionMatrix coverage",
+                row.route
+            );
+        }
+    }
+}

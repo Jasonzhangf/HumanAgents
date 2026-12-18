@@ -58,6 +58,7 @@ fn build_scripts_exist_with_rerun_directives_and_gate_codes() {
     assert!(ops_build.contains("cargo:rerun-if-changed=src"));
     assert!(ops_build.contains("COMPILE_GATE_VIOLATION [G1]"));
     assert!(ops_build.contains("COMPILE_GATE_VIOLATION [G3]"));
+    assert!(ops_build.contains("COMPILE_GATE_VIOLATION [G6]"));
 
     let rt_build = fs::read_to_string(crates_dir.join("ha-runtime/build.rs"))
         .expect("ha-runtime/build.rs must exist");
@@ -75,6 +76,7 @@ fn build_scripts_exist_with_rerun_directives_and_gate_codes() {
     assert!(srv_build.contains("COMPILE_GATE_VIOLATION [G2]"));
     assert!(srv_build.contains("COMPILE_GATE_VIOLATION [G4]"));
     assert!(srv_build.contains("COMPILE_GATE_VIOLATION [G5]"));
+    assert!(srv_build.contains("COMPILE_GATE_VIOLATION [G6]"));
 }
 
 #[test]
@@ -116,8 +118,13 @@ fn runtime_gate_rejects_g1_g2_g4_g6_violations() {
         "src/bad.rs",
         r#"
 const FOO_TABLE: &[u8] = &[];
+static STATIC_BAD_TABLE: &[u8] = &[];
+static LAZY_BAD_TABLE: std::sync::LazyLock<Vec<u8>> = std::sync::LazyLock::new(Vec::new);
 pub fn bypass() {
     let _ = FOO_TABLE.iter().find(|_| true);
+    let _ = STATIC_BAD_TABLE
+        .iter()
+        .any(|_| true);
     let p = "bugs.jsonl";
     let q = "tickets.jsonl";
     let _ = self.cas_task_transition();
@@ -140,6 +147,8 @@ pub fn bypass() {
     assert!(joined.contains("record_task_input("));
     assert!(joined.contains("enqueue_task_turn("));
     assert!(joined.contains("store.append("));
+    assert!(joined.contains("STATIC_BAD_TABLE"), "expected static table G2 in:\n{}", joined);
+    assert!(joined.contains("LAZY_BAD_TABLE"), "expected LazyLock table G2 in:\n{}", joined);
 }
 
 #[test]
@@ -160,21 +169,54 @@ ha-store = { path = "../ha-store" }
         r#"
 use ha_store::Store;
 const PRIVATE_TABLE: &[u8] = &[];
+pub static STATIC_PRIVATE_TABLE: &[u8] = &[];
 pub fn route() {
     let _ = PRIVATE_TABLE.iter().any(|_| true);
+    let _ = PRIVATE_TABLE
+        .iter()
+        .find(|_| true);
+    let _ = self.stop_agent_cascade("a", "r").await;
+    let _ = self.qqbot_start_gateway(1).await;
     let _ = "bugs.jsonl";
     let _ = "tickets.jsonl";
 }
 "#,
     );
 
-    let err = server_build::check_crate_dir(&tmp.path).expect_err("must reject G1/G2/G4/G5");
+    let err = server_build::check_crate_dir(&tmp.path).expect_err("must reject G1/G2/G4/G5/G6");
     let joined = err.join("\n");
     assert!(joined.contains("[G1]"), "expected G1 in:\n{}", joined);
     assert!(joined.contains("[G2]"), "expected G2 in:\n{}", joined);
     assert!(joined.contains("[G4]"), "expected G4 in:\n{}", joined);
     assert!(joined.contains("[G5]"), "expected G5 in:\n{}", joined);
+    assert!(joined.contains("[G6]"), "expected G6 in:\n{}", joined);
     assert!(joined.contains("Cargo.toml:6"));
+    assert!(joined.contains("STATIC_PRIVATE_TABLE"));
+    assert!(joined.contains("stop_agent_cascade("));
+    assert!(joined.contains("qqbot_start_gateway("));
+}
+
+#[test]
+fn operators_gate_rejects_g6_silent_jsonl_append() {
+    let tmp = TempCrateDir::new("ops_g6");
+    tmp.write_file(
+        "src/log.rs",
+        r#"
+pub fn bad(path: &std::path::Path) {
+    let _ = ha_types::append_jsonl_line(path, &());
+    let _ = ha_types::append_jsonl_line_with_mode(path, &(), None);
+}
+pub fn good(path: &std::path::Path) {
+    if let Err(err) = ha_types::append_jsonl_line(path, &()) {
+        eprintln!("{err}");
+    }
+}
+"#,
+    );
+    let err = operators_build::check_crate_dir(&tmp.path).expect_err("must reject G6");
+    let joined = err.join("\n");
+    assert!(joined.contains("[G6]"), "expected G6 in:\n{}", joined);
+    assert_eq!(err.len(), 2, "expected 2 G6 violations, got:\n{}", joined);
 }
 
 #[test]
@@ -186,6 +228,11 @@ fn gates_do_not_false_positive_on_comments_cfg_test_or_valid_owners() {
 // FOO_TABLE.iter().find(|_| true)
 /* CompositeChip<()> inside block comment */
 pub fn real_chip() -> CompositeChip<RealInput> { unimplemented!() }
+pub fn log(path: &std::path::Path) {
+    if let Err(err) = ha_types::append_jsonl_line(path, &()) {
+        eprintln!("{err}");
+    }
+}
 
 #[cfg(test)]
 mod tests {
@@ -249,6 +296,7 @@ ha-store = { path = "../ha-store" }
         "src/main.rs",
         r#"
 const CLI_CONFIG_FLAG_TABLE: &[u8] = &[];
+pub static HTTP_PROTOCOL_ROUTE_TABLE: &[u8] = &[];
 // use ha_store::Store;
 #[cfg(test)]
 mod tests {

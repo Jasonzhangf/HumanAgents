@@ -192,6 +192,53 @@ mod tests {
     use std::fs;
 
     #[test]
+    fn every_http_gateway_route_and_acp_method_is_covered_by_permission_matrix() {
+        let covered = |target: &str| {
+            ha_config::ROUTE_PERMISSION_MATRIX_TABLE.iter().any(|row| {
+                row.target == target
+                    || row.target.strip_suffix(".*").is_some_and(|prefix| {
+                        target.starts_with(prefix)
+                            && target.as_bytes().get(prefix.len()) == Some(&b'.')
+                    })
+            })
+        };
+        for row in HTTP_PROTOCOL_ROUTE_TABLE {
+            assert!(
+                covered(row.path),
+                "HTTP gateway route `{}` has no RoutePermissionMatrix coverage",
+                row.path
+            );
+            assert!(
+                ha_config::ROUTE_PERMISSION_MATRIX_TABLE.iter().any(|perm| {
+                    perm.channel == "http_gateway"
+                        && perm.target == row.path
+                        && perm.guard == row.guard
+                }),
+                "HTTP gateway route `{}` permission guard `{}` drifted from ROUTE_PERMISSION_MATRIX_TABLE",
+                row.path,
+                row.guard
+            );
+        }
+        for row in ha_config::ACP_OP_CONTRACT_TABLE {
+            assert!(
+                covered(row.method),
+                "ACP method `{}` has no RoutePermissionMatrix coverage",
+                row.method
+            );
+            assert!(
+                ha_config::ROUTE_PERMISSION_MATRIX_TABLE.iter().any(|perm| {
+                    perm.channel == "acp_jsonrpc"
+                        && perm.target == row.method
+                        && perm.guard == row.guard
+                }),
+                "ACP method `{}` permission guard `{}` drifted from ROUTE_PERMISSION_MATRIX_TABLE",
+                row.method,
+                row.guard
+            );
+        }
+    }
+
+    #[test]
     fn http_protocol_route_table_paths_are_unique_and_ablate_legacy_duplicates() {
         let mut seen = BTreeSet::new();
         for row in HTTP_PROTOCOL_ROUTE_TABLE {

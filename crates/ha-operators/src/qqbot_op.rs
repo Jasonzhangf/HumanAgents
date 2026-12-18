@@ -25,7 +25,7 @@ pub enum QqWsFrameKind {
     Pong,
 }
 
-// @table:protocols object=QqWsFrameOpcode module=qqbot_op
+// @table:protocols object=QqWsFrameOpcode module=qqbot_op dir=in
 pub const QQ_WS_FRAME_OPCODE_TABLE: &[(u8, QqWsFrameKind)] = &[
     (0x0, QqWsFrameKind::Continuation),
     (0x1, QqWsFrameKind::TextOrBinary),
@@ -108,7 +108,7 @@ pub enum QqGatewayOpcodeKind {
     HeartbeatAck,
 }
 
-// @table:protocols object=QqGatewayOpcode module=qqbot_op
+// @table:protocols object=QqGatewayOpcode module=qqbot_op dir=out
 pub const QQ_GATEWAY_OPCODE_TABLE: &[(u64, QqGatewayOpcodeKind)] = &[
     (QQ_OP_DISPATCH, QqGatewayOpcodeKind::Dispatch),
     (QQ_OP_HEARTBEAT, QqGatewayOpcodeKind::Heartbeat),
@@ -137,7 +137,7 @@ pub enum QqDispatchEventKind {
     C2cMessageCreate,
 }
 
-// @table:protocols object=QqDispatchEvent module=qqbot_op
+// @table:protocols object=QqDispatchEvent module=qqbot_op dir=in
 pub const QQ_DISPATCH_EVENT_TABLE: &[(&str, QqDispatchEventKind)] = &[
     ("READY", QqDispatchEventKind::Ready),
     ("RESUMED", QqDispatchEventKind::Resumed),
@@ -368,7 +368,7 @@ pub fn format_qq_targets_reply(data: &Value) -> String {
 // 8. Attachment MIME Extension & Media Scope Endpoint Tables
 // ---------------------------------------------------------------------------
 
-// @table:protocols object=QqAttachmentMimeExt module=qqbot_op
+// @table:protocols object=QqAttachmentMimeExt module=qqbot_op dir=spec
 pub const QQ_ATTACHMENT_MIME_EXT_TABLE: &[(&str, &str)] = &[
     ("image/png", ".png"),
     ("image/jpeg", ".jpg"),
@@ -428,7 +428,7 @@ pub struct QqScopeBucketRow {
     pub rest_bucket: &'static str,
 }
 
-// @table:protocols object=QqScopeEndpointSpec module=qqbot_op
+// @table:protocols object=QqScopeEndpointSpec module=qqbot_op dir=spec
 pub const QQ_SCOPE_ENDPOINT_SPEC_TABLE: &[QqScopeBucketRow] = &[
     QqScopeBucketRow {
         scope: "group",
@@ -455,7 +455,7 @@ pub struct QqMediaUploadKindRow {
     pub include_file_name: bool,
 }
 
-// @table:protocols object=QqMediaUploadKindSpec module=qqbot_op
+// @table:protocols object=QqMediaUploadKindSpec module=qqbot_op dir=spec
 pub const QQ_MEDIA_UPLOAD_KIND_TABLE: &[QqMediaUploadKindRow] = &[
     QqMediaUploadKindRow {
         kind: "file",

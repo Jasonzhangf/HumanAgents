@@ -658,7 +658,10 @@ fn op_agent_runtime((st, id, body): ResourceOpCall) -> ResourceOpOutcome {
             .and_then(Value::as_bool)
             .unwrap_or_else(|| opt_str(&body, "action") != Some("sleep"));
         if !live {
-            let _ = st.runtime.stop_agent_cascade(&id, "agent-offline-stop").await;
+            let stop_result = st.runtime.stop_agent_cascade(&id, "agent-offline-stop").await;
+            if stop_result.get("ok").and_then(Value::as_bool) == Some(false) {
+                return (StatusCode::INTERNAL_SERVER_ERROR, Json(stop_result)).into_response();
+            }
         }
         Json(json!({ "ok": st.runtime.set_agent_live(&id, live), "agentKey": id, "live": live })).into_response()
     })
@@ -900,7 +903,9 @@ fn op_qqbot_qr_cancel((st, _, _): ResourceOpCall) -> ResourceOpOutcome {
 
 fn op_qqbot_pair_code((st, _id, _body): ResourceOpCall) -> ResourceOpOutcome {
     async_op(async move {
-        let _ = st.runtime.qqbot_start_gateway(st.runtime.gateway_port()).await;
+        if let Err(err) = st.runtime.qqbot_start_gateway(st.runtime.gateway_port()).await {
+            return (StatusCode::INTERNAL_SERVER_ERROR, Json(json!({ "ok": false, "error": err }))).into_response();
+        }
         match st.runtime.qqbot_generate_pair_code() {
             Ok(v) => (StatusCode::OK, Json(v)).into_response(),
             Err(e) => (StatusCode::INTERNAL_SERVER_ERROR, Json(json!({ "ok": false, "error": e }))).into_response(),

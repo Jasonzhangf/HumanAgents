@@ -163,7 +163,7 @@ pub struct AgyPromptTemplateRule {
     pub template: AgyPromptTemplateKind,
 }
 
-// @table:protocols object=AgyPromptTemplate module=stream_fold_op
+// @table:protocols object=AgyPromptTemplate module=stream_fold_op dir=out
 pub const AGY_PROMPT_TEMPLATE_TABLE: &[AgyPromptTemplateRule] = &[
     AgyPromptTemplateRule {
         is_native_mode: Some(false),
@@ -256,7 +256,7 @@ pub enum AgyJsonlEventKind {
     Result,
 }
 
-// @table:protocols object=AgyJsonlEvent module=stream_fold_op
+// @table:protocols object=AgyJsonlEvent module=stream_fold_op dir=in
 pub const AGY_JSONL_EVENT_TABLE: &[(&str, AgyJsonlEventKind)] = &[
     ("init", AgyJsonlEventKind::Init),
     ("step_update", AgyJsonlEventKind::StepUpdate),
@@ -430,7 +430,7 @@ pub struct AgyQuotaFamilySpecRow {
     pub model_tokens: &'static [&'static str],
 }
 
-// @table:protocols object=AgyQuotaFamilySpec module=stream_fold_op
+// @table:protocols object=AgyQuotaFamilySpec module=stream_fold_op dir=spec
 pub const AGY_QUOTA_FAMILY_SPEC_TABLE: &[AgyQuotaFamilySpecRow] = &[
     AgyQuotaFamilySpecRow {
         id: "gemini",

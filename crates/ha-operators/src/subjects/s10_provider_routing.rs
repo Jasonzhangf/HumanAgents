@@ -47,7 +47,7 @@ struct ProviderProtocolWireRow {
     fallback_kind: &'static str,
 }
 
-// @table:protocols object=ProviderProtocolWire module=s10_provider_routing
+// @table:protocols object=ProviderProtocolWire module=s10_provider_routing dir=wire
 const PROVIDER_PROTOCOL_WIRE_TABLE: &[ProviderProtocolWireRow] = &[
     ProviderProtocolWireRow {
         wire: "anthropic",
@@ -105,7 +105,7 @@ struct ProviderTransportRow {
     mode: ProviderTransportMode,
 }
 
-// @table:protocols object=ProviderTransport module=s10_provider_routing
+// @table:protocols object=ProviderTransport module=s10_provider_routing dir=transport
 const PROVIDER_TRANSPORT_TABLE: &[ProviderTransportRow] = &[
     ProviderTransportRow {
         kind: "codex-oauth",
