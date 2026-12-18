@@ -134,9 +134,22 @@ const PROMPT_PROFILES: &[PromptProfile] = &[
     PromptProfile { id: "memory", prompt: COMPILED_PROMPT_MEMORY, role: Some(ConsoleAgentRole::Memory), subagent: None, shared_subagent_cache: false, manager_diagnosis: false },
     PromptProfile { id: "patrol", prompt: COMPILED_PROMPT_PATROL, role: Some(ConsoleAgentRole::Patrol), subagent: None, shared_subagent_cache: false, manager_diagnosis: false },
     PromptProfile { id: "auditor", prompt: COMPILED_PROMPT_AUDITOR, role: Some(ConsoleAgentRole::Auditor), subagent: Some(SubagentRole::Auditor), shared_subagent_cache: true, manager_diagnosis: false },
-    PromptProfile { id: "worker", prompt: COMPILED_PROMPT_WORKER, role: None, subagent: Some(SubagentRole::Worker), shared_subagent_cache: true, manager_diagnosis: false },
+    PromptProfile { id: "worker", prompt: COMPILED_PROMPT_WORKER, role: None, subagent: Some(SubagentRole::Worker), shared_subagent_cache: false, manager_diagnosis: false },
     PromptProfile { id: "reviewer", prompt: COMPILED_PROMPT_REVIEWER, role: None, subagent: Some(SubagentRole::Reviewer), shared_subagent_cache: true, manager_diagnosis: false },
 ];
+
+// Compile-time invariant: parallel execution Workers must never share a `prompt_cache_key`
+// or sticky route across sibling slices.
+const _: () = {
+    let mut i = 0;
+    while i < PROMPT_PROFILES.len() {
+        let p = &PROMPT_PROFILES[i];
+        if matches!(p.subagent, Some(SubagentRole::Worker)) && p.shared_subagent_cache {
+            panic!("Worker PromptProfile must keep shared_subagent_cache = false");
+        }
+        i += 1;
+    }
+};
 
 pub fn prompt_profile(role: ConsoleAgentRole, subagent: Option<SubagentRole>) -> &'static PromptProfile {
     appsdk_table_engine::find_rule(PROMPT_PROFILES, |p| match subagent {

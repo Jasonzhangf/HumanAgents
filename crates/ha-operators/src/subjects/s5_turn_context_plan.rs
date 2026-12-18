@@ -1028,18 +1028,41 @@ fn compose_frozen_prefix_and_handoff(
     })
 }
 
+const DYNAMIC_TAIL_WRAPPERS: &[&str] = &[
+    "<runtime-inputs>",
+    "<latest-user-decisions",
+    "<runtime-executor-notice",
+    "<runtime-provider-notice",
+    "<manager-scope-diagnosis",
+    "<manager-delivery-rejection",
+    "<swarm-updates>",
+    "<project-swarm-concurrency",
+    "<step-clock-anchor>",
+];
+
+// Compile-time invariant: warm KV-cache prefix lock must always stop before
+// dynamic concurrency and clock wrappers.
+const _: () = {
+    let mut found_concurrency = false;
+    let mut found_clock = false;
+    let mut i = 0;
+    while i < DYNAMIC_TAIL_WRAPPERS.len() {
+        let b = DYNAMIC_TAIL_WRAPPERS[i].as_bytes();
+        if b.len() == b"<project-swarm-concurrency".len() && b[1] == b'p' {
+            found_concurrency = true;
+        }
+        if b.len() == b"<step-clock-anchor>".len() && b[1] == b's' && b[2] == b't' {
+            found_clock = true;
+        }
+        i += 1;
+    }
+    assert!(found_concurrency && found_clock);
+};
+
 fn is_dynamic_tail_wrapper(content: &str) -> bool {
-    const TAIL_PREFIXES: &[&str] = &[
-        "<runtime-inputs>",
-        "<latest-user-decisions",
-        "<runtime-executor-notice",
-        "<runtime-provider-notice",
-        "<manager-scope-diagnosis",
-        "<manager-delivery-rejection",
-        "<swarm-updates>",
-        "<step-clock-anchor>",
-    ];
-    appsdk_table_engine::find_rule(TAIL_PREFIXES, |prefix| content.starts_with(*prefix)).expect("unique table rule").is_some()
+    appsdk_table_engine::find_rule(DYNAMIC_TAIL_WRAPPERS, |prefix| content.starts_with(*prefix))
+        .expect("unique table rule")
+        .is_some()
 }
 
 fn detect_locked_base_prefix_len(
@@ -3693,5 +3716,167 @@ mod tests {
             m.content
                 .contains("<project-swarm-concurrency mode=\"parallel\" maxConcurrency=\"6\" maxParallelFanout=\"5\">")
         }));
+    }
+
+    #[test]
+    fn warm_prefix_lock_stops_before_project_swarm_concurrency_wrapper() {
+        let msgs = vec![
+            ModelMessage {
+                role: MessageRole::System,
+                content: "SYS".into(),
+                images: vec![],
+                tool_calls: vec![],
+                tool_call_id: None,
+            },
+            ModelMessage {
+                role: MessageRole::User,
+                content: "Initial Directive".into(),
+                images: vec![],
+                tool_calls: vec![],
+                tool_call_id: None,
+            },
+            ModelMessage {
+                role: MessageRole::User,
+                content: "<project-swarm-concurrency mode=\"parallel\" maxConcurrency=\"6\" maxParallelFanout=\"5\">\npolicy\n</project-swarm-concurrency>".into(),
+                images: vec![],
+                tool_calls: vec![],
+                tool_call_id: None,
+            },
+            ModelMessage {
+                role: MessageRole::Assistant,
+                content: "working".into(),
+                images: vec![],
+                tool_calls: vec![],
+                tool_call_id: None,
+            },
+        ];
+        assert_eq!(detect_locked_base_prefix_len(&msgs, None), Some(2));
+    }
+
+    #[test]
+    fn warm_resume_preserves_frozen_prefix_when_swarm_concurrency_flips_across_turns() {
+        let snap: TaskSnapshot = serde_json::from_value(json!({
+            "taskId": "task-warm-concurrency",
+            "title": "Warm Concurrency Prefix",
+            "directive": "Coordinate work",
+            "agentKey": "proj:implicit",
+            "projectId": "proj",
+            "ownerEpoch": 1,
+            "status": "running",
+            "stage": "executing",
+            "turnCount": 2,
+            "createdAt": "2026-12-18T00:00:00Z",
+            "updatedAt": "2026-12-18T00:00:00Z",
+        }))
+        .expect("sample TaskSnapshot");
+        let entries = vec![
+            JournalEntry {
+                seq: 1,
+                ts: "2026-12-18T00:00:00Z".into(),
+                kind: "task.created".into(),
+                data: BTreeMap::from([("directive".into(), json!("Coordinate work"))]),
+            },
+            JournalEntry {
+                seq: 2,
+                ts: "2026-12-18T00:00:01Z".into(),
+                kind: "task.started".into(),
+                data: BTreeMap::new(),
+            },
+        ];
+        let turn1_msgs = vec![
+            ModelMessage {
+                role: MessageRole::System,
+                content: "SYS".into(),
+                images: vec![],
+                tool_calls: vec![],
+                tool_call_id: None,
+            },
+            ModelMessage {
+                role: MessageRole::User,
+                content: "Coordinate work".into(),
+                images: vec![],
+                tool_calls: vec![],
+                tool_call_id: None,
+            },
+            ModelMessage {
+                role: MessageRole::User,
+                content: "<project-swarm-concurrency mode=\"parallel\" maxConcurrency=\"6\" maxParallelFanout=\"5\">\nparallel\n</project-swarm-concurrency>".into(),
+                images: vec![],
+                tool_calls: vec![],
+                tool_call_id: None,
+            },
+            ModelMessage {
+                role: MessageRole::Assistant,
+                content: "step 1 done".into(),
+                images: vec![],
+                tool_calls: vec![],
+                tool_call_id: None,
+            },
+        ];
+        let cached = CachedLiveTurnContext {
+            inbox: None,
+            holder: "proj:implicit".into(),
+            role: ConsoleAgentRole::Implicit,
+            workspace_cwd: None,
+            checkpoint_count: 0,
+            seen_journal_len: entries.len(),
+            messages: turn1_msgs.clone(),
+        };
+        let prefix_ctx = TurnContextPrefixContext {
+            policy: &DEFAULT_TURN_CONTEXT_POLICY_TABLE,
+            snap: &snap,
+            holder: "proj:implicit",
+            role: ConsoleAgentRole::Implicit,
+            journal_entries: &entries,
+            static_system_prompt: "SYS".into(),
+            memory_prompt: None,
+            persona_prompt: None,
+            mail_history: &[],
+            cached_live: Some(cached),
+        };
+        let prefix = s5_turn_context_prefix_and_resume_plan()
+            .run(
+                &prefix_ctx,
+                TurnContextPrefixRequest {
+                    has_candidate_tail: false,
+                },
+            )
+            .unwrap();
+        assert!(prefix.resumed_live);
+        assert_eq!(
+            prefix.layout.frozen_len, 2,
+            "warm prefix lock must stop before <project-swarm-concurrency> wrapper"
+        );
+        assert_eq!(prefix.messages, turn1_msgs[..2].to_vec());
+
+        let empty_failed = HashSet::new();
+        let serial_policy = crate::fsm::evaluate_project_swarm_concurrency_policy(
+            &ha_types::ProjectConcurrencyConfig {
+                high_concurrency: false,
+                max_concurrency: 2,
+            },
+        );
+        let tail_ctx = TurnContextTailContext {
+            policy: &DEFAULT_TURN_CONTEXT_POLICY_TABLE,
+            snap: &snap,
+            holder: "proj:implicit",
+            journal_entries: &entries,
+            mail_history: &[],
+            active_failed_provider_children: &empty_failed,
+            manager_diagnosis: None,
+            project_swarm_policy: Some(serial_policy),
+            prefix_plan: prefix,
+            saved_tail: None,
+        };
+        let assembled = s5_turn_context_tail_projection_plan()
+            .run(
+                &tail_ctx,
+                TurnContextTailRequest {
+                    include_manager_diagnosis: false,
+                },
+            )
+            .unwrap();
+        assert!(assembled.messages.starts_with(&turn1_msgs));
+        assert!(assembled.messages.last().unwrap().content.contains("mode=\"serial\""));
     }
 }

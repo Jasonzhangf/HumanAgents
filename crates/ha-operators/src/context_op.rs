@@ -1092,6 +1092,19 @@ pub const ROLE_WORKSPACE_INSTRUCTION_POLICY_TABLE: &[RoleWorkspaceInstructionPol
     },
 ];
 
+// Compile-time invariant: no role may statically inject Global AGENTS.md or host browser env
+// into the byte-0 system prompt prefix.
+const _: () = {
+    let mut i = 0;
+    while i < ROLE_WORKSPACE_INSTRUCTION_POLICY_TABLE.len() {
+        let row = &ROLE_WORKSPACE_INSTRUCTION_POLICY_TABLE[i];
+        if row.inject_global_agents_md || row.inject_local_browser_env {
+            panic!("ROLE_WORKSPACE_INSTRUCTION_POLICY_TABLE must keep inject_global_agents_md=false and inject_local_browser_env=false");
+        }
+        i += 1;
+    }
+};
+
 pub fn lookup_role_workspace_instruction_policy(
     table: &[RoleWorkspaceInstructionPolicyRow],
     role_id: &str,

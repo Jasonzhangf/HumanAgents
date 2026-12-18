@@ -34,8 +34,8 @@ struct InteractionWriteGateRule {
 // Mutually-exclusive total partition evaluated via appsdk_table_engine::find_rule (Mode::Unique):
 // 1. Non-Interaction roles (`Ceo`, `Implicit`, `Worker`, `Reviewer`, `Design*`, etc.): governed by RoleSurfaceMask.
 // 2. Project Interaction Agent (`Explicit`) while project has in-flight parallel execution tasks:
-//    physically strips `write_file`/`edit_file` so the Interaction Agent acts strictly as a
-//    zero-blocking concurrent router + Q&A interface.
+//    retains a static LLM `tools` schema across idle/busy transitions to preserve byte-0 KV cache,
+//    while physically blocking `write_file`/`edit_file` in `authorize_turn_tool_calls` (`Action::BusyRouterDenyWrite`).
 // 3. Project Interaction Agent (`Explicit`) while project is idle (zero in-flight background execution):
 //    permits direct low-risk micro-edits in 1 hop, while denying direct edits to high-risk surfaces.
 const INTERACTION_DYNAMIC_WRITE_GATE_TABLE: &[InteractionWriteGateRule] = &[
@@ -226,12 +226,14 @@ pub fn resolve_turn_tool_policy(input: &TurnToolPolicyInput<'_>) -> TurnToolPoli
     let allowed_names = authorized_tools_for_mask(mask);
     let allow_ask_user = input.is_active_ceo_node && allowed_names.contains(&"ask.user");
 
+    // Keep model-exposed `tools` schema static across idle/busy `Explicit` turns to avoid
+    // busting the byte-0 KV-cache prefix; busy-mode write prohibition (`gate.denied_names`)
+    // is enforced physically by `authorize_turn_tool_calls` (`Action::BusyRouterDenyWrite`).
     let tools = core_tool_definitions_for_mask(mask)
         .into_iter()
         .filter(|t| {
-            !gate.denied_names.contains(&t.name.as_str())
-                && (input.is_active_ceo_node
-                    || !lookup_op_contract(&t.name).is_some_and(|r| r.requires_active_ceo_node))
+            input.is_active_ceo_node
+                || !lookup_op_contract(&t.name).is_some_and(|r| r.requires_active_ceo_node)
         })
         .collect();
 
@@ -537,8 +539,9 @@ mod tests {
             TurnToolAuthDecision::Denied(_)
         ));
 
-        // Busy Interaction Agent (`project_has_inflight_execution == true`) physically loses
-        // `write_file`/`edit_file` in both LLM schema and runtime authorization!
+        // Busy Interaction Agent (`project_has_inflight_execution == true`) keeps a static LLM
+        // `tools` schema matching `explicit_idle` to preserve byte-0 KV cache, while physically
+        // blocking `write_file`/`edit_file` in runtime tool authorization (`Action::BusyRouterDenyWrite`).
         let explicit_busy = resolve_turn_tool_policy(&TurnToolPolicyInput {
             role: ConsoleAgentRole::Explicit,
             subagent_role: None,
@@ -547,8 +550,9 @@ mod tests {
             is_active_ceo_node: true,
             project_has_inflight_execution: true,
         });
-        assert!(!explicit_busy.tools.iter().any(|t| t.name == "write_file"));
-        assert!(!explicit_busy.tools.iter().any(|t| t.name == "edit_file"));
+        assert_eq!(explicit_busy.tools, explicit_idle.tools);
+        assert!(explicit_busy.tools.iter().any(|t| t.name == "write_file"));
+        assert!(explicit_busy.tools.iter().any(|t| t.name == "edit_file"));
         let busy_write_dec = authorize_turn_tool_calls(
             &[ToolCall {
                 call_id: "busy-edit".into(),

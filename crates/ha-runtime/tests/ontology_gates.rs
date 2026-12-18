@@ -1598,6 +1598,16 @@ async fn gate_explicit_forbids_write_tools_and_subagent_spawn() {
             "Implicit must allow workspace write tool {allowed_write} for L0 solo direct execution"
         );
     }
+    let explicit_idle_policy = ha_operators::fsm::resolve_turn_tool_policy(
+        &ha_operators::fsm::TurnToolPolicyInput {
+            role: ha_types::ConsoleAgentRole::Explicit,
+            subagent_role: None,
+            is_design_agent: false,
+            write_scope: &[],
+            is_active_ceo_node: true,
+            project_has_inflight_execution: false,
+        },
+    );
     let explicit_busy_policy = ha_operators::fsm::resolve_turn_tool_policy(
         &ha_operators::fsm::TurnToolPolicyInput {
             role: ha_types::ConsoleAgentRole::Explicit,
@@ -1608,12 +1618,47 @@ async fn gate_explicit_forbids_write_tools_and_subagent_spawn() {
             project_has_inflight_execution: true,
         },
     );
-    for stripped_write in ["write_file", "edit_file"] {
+    assert_eq!(
+        explicit_busy_policy.tools, explicit_idle_policy.tools,
+        "Explicit LLM tool schema must stay static between idle and busy to preserve KV cache"
+    );
+    for blocked_write in ["write_file", "edit_file"] {
+        let auth = ha_operators::fsm::authorize_turn_tool_calls(
+            &[ha_types::ToolCall {
+                call_id: format!("busy-{blocked_write}"),
+                name: blocked_write.into(),
+                arguments: [(String::from("path"), serde_json::json!("docs/ui/app.js"))]
+                    .into_iter()
+                    .collect(),
+            }],
+            &explicit_busy_policy,
+            &[],
+        );
         assert!(
-            !explicit_busy_policy.tools.iter().any(|t| t.name == stripped_write),
-            "Busy Interaction Agent must strip {stripped_write} from tool schema"
+            matches!(auth[0].1, ha_operators::fsm::TurnToolAuthDecision::Denied(_)),
+            "Busy Interaction Agent must physically block `{blocked_write}` at runtime tool authorization"
         );
     }
+    let worker_profile = ha_config::prompt_profile(
+        ha_types::ConsoleAgentRole::Implicit,
+        Some(ha_types::SubagentRole::Worker),
+    );
+    assert!(!worker_profile.shared_subagent_cache);
+    let k_w1 = ha_operators::context_op::build_prompt_cache_key(
+        Some("proj-kv"),
+        ha_types::ConsoleAgentRole::Implicit,
+        Some(ha_types::SubagentRole::Worker),
+        "turn",
+        (!worker_profile.shared_subagent_cache).then_some("task-worker-1"),
+    );
+    let k_w2 = ha_operators::context_op::build_prompt_cache_key(
+        Some("proj-kv"),
+        ha_types::ConsoleAgentRole::Implicit,
+        Some(ha_types::SubagentRole::Worker),
+        "turn",
+        (!worker_profile.shared_subagent_cache).then_some("task-worker-2"),
+    );
+    assert_ne!(k_w1, k_w2, "parallel Workers must get isolated prompt_cache_key");
     for role in [ha_types::ConsoleAgentRole::Explicit, ha_types::ConsoleAgentRole::Ceo, ha_types::ConsoleAgentRole::Implicit] {
         let defs = ha_operators::tool_ops::core_tool_definitions_for_role(role);
         let tc = defs.iter().find(|d| d.name == "swarm.spawn").expect("unified swarm.spawn def");
@@ -6793,8 +6838,15 @@ async fn gate_bug_interaction_direct_adaptive_write_zero_io_tier_and_watchdog_wa
         "Idle high-risk write must be blocked"
     );
 
-    // 3. Busy project (with an active/live `:implicit` background task): Interaction Agent dynamically
-    //    loses `write_file` / `edit_file` so it stays a non-blocking concurrent router!
+    // 3. Busy project (with an active/live `:implicit` background task): Interaction Agent keeps
+    //    static LLM `tools` schema to preserve KV cache while physically blocking `write_file`/`edit_file`
+    //    at runtime tool authorization!
+    let idle_proj_tools: Vec<String> = rt
+        .debug_context_projection(&inter_key, Some(&inter_task))
+        .tools
+        .into_iter()
+        .map(|t| t.name)
+        .collect();
     let bg_imp_task = rt
         .create_task(
             TaskCreateInput {
@@ -6813,11 +6865,36 @@ async fn gate_bug_interaction_direct_adaptive_write_zero_io_tier_and_watchdog_wa
         )
         .unwrap();
     let busy_proj = rt.debug_context_projection(&inter_key, Some(&inter_task));
-    let busy_tool_names: Vec<&str> = busy_proj.tools.iter().map(|t| t.name.as_str()).collect();
-    assert!(
-        !busy_tool_names.contains(&"write_file") && !busy_tool_names.contains(&"edit_file"),
-        "Busy project Interaction Agent must strip write_file/edit_file: {busy_tool_names:?}"
+    let busy_tool_names: Vec<String> = busy_proj.tools.into_iter().map(|t| t.name).collect();
+    assert_eq!(
+        busy_tool_names, idle_proj_tools,
+        "Busy project Interaction Agent must keep static tool schema for KV cache"
     );
+    let busy_policy = ha_operators::fsm::resolve_turn_tool_policy(
+        &ha_operators::fsm::TurnToolPolicyInput {
+            role: ha_types::ConsoleAgentRole::Explicit,
+            subagent_role: None,
+            is_design_agent: false,
+            write_scope: &[],
+            is_active_ceo_node: false,
+            project_has_inflight_execution: true,
+        },
+    );
+    for blocked in ["write_file", "edit_file"] {
+        let auth = ha_operators::fsm::authorize_turn_tool_calls(
+            &[ha_types::ToolCall {
+                call_id: format!("busy-{blocked}"),
+                name: blocked.into(),
+                arguments: serde_json::from_value(json!({"path": "src/hello.txt", "content": "x"})).unwrap(),
+            }],
+            &busy_policy,
+            &[],
+        );
+        assert!(
+            matches!(auth[0].1, ha_operators::fsm::TurnToolAuthDecision::Denied(_)),
+            "Busy project Interaction Agent must deny `{blocked}` at runtime tool authorization"
+        );
+    }
     let imp_proj = rt.debug_context_projection(&imp_key, Some(&bg_imp_task));
     let imp_tool_names: Vec<&str> = imp_proj.tools.iter().map(|t| t.name.as_str()).collect();
     assert!(

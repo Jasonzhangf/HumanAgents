@@ -593,6 +593,19 @@ model = "claude-sonnet-4-6"
             let routed = routed_skills_for_agent(role, None).unwrap();
             assert!(!routed.contains(&"qqbot-channel"));
         }
+        assert!(
+            !prompt_profile(ha_types::ConsoleAgentRole::Implicit, Some(SubagentRole::Worker))
+                .shared_subagent_cache,
+            "parallel execution Workers must not share prompt_cache_key across concurrent slices"
+        );
+        assert!(
+            prompt_profile(ha_types::ConsoleAgentRole::Implicit, Some(SubagentRole::Reviewer))
+                .shared_subagent_cache
+        );
+        assert!(
+            prompt_profile(ha_types::ConsoleAgentRole::Implicit, Some(SubagentRole::Auditor))
+                .shared_subagent_cache
+        );
         let _ = fs::remove_dir_all(&dir);
     }
 
