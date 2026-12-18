@@ -80,6 +80,7 @@ pub mod s11_graph_semantic_plan;
 pub mod s11_project_center;
 pub mod s11_projection;
 pub mod s11_runtime_projection_plan;
+pub mod s11_session_live_projection;
 
 #[cfg(test)]
 mod tests {
@@ -149,6 +150,8 @@ mod tests {
             ("CallChainStallPlanRequest", size_of::<super::s11_runtime_projection_plan::CallChainStallPlanRequest>(), 64),
             ("ChatJournalFoldPlanRequest", size_of::<super::s11_runtime_projection_plan::ChatJournalFoldPlanRequest>(), 64),
             ("SessionRollbackPlanRequest", size_of::<super::s11_runtime_projection_plan::SessionRollbackPlanRequest>(), 64),
+            ("LiveToolStepPlanRequest", size_of::<super::s11_session_live_projection::LiveToolStepPlanRequest>(), 64),
+            ("SubagentMilestonePlanRequest", size_of::<super::s11_session_live_projection::SubagentMilestonePlanRequest>(), 64),
         ];
 
         for (name, sz, ceiling) in sizes {

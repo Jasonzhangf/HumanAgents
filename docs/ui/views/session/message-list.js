@@ -121,12 +121,18 @@ function renderMessageImagesHtml(images) {
 }
 
 function renderTaskConclusionCardHtml(cp, bodyHtml) {
+  const milestoneRows = cp.steps.filter((s) => s.summary);
   const lineageHtml = cp.steps.length > 0
     ? `<div class="task-conclusion-lineage">
         <span class="task-conclusion-lineage-label">协作执行</span>
         <div class="task-conclusion-lineage-list">
           ${cp.steps.map((s) => `<span class="task-conclusion-step-chip ${s.stCls}" title="${esc(s.tooltip)}"><span>${s.icon}</span><span>${s.role ? `[${esc(s.role)}] ` : ''}${esc(s.title)}</span></span>`).join('')}
         </div>
+      </div>`
+    : '';
+  const milestoneListHtml = milestoneRows.length > 0
+    ? `<div class="task-conclusion-milestone-list">
+        ${milestoneRows.map((s) => `<div class="task-conclusion-milestone-item ${s.stCls}"><span class="task-conclusion-milestone-head">${s.icon} ${s.role ? `[${esc(s.role)}] ` : ''}${esc(s.title)}</span><span class="task-conclusion-milestone-text">${esc(s.summary)}</span></div>`).join('')}
       </div>`
     : '';
   const summaryStripHtml = cp.showSummaryStrip
@@ -147,6 +153,7 @@ function renderTaskConclusionCardHtml(cp, bodyHtml) {
         ${detailBtnHtml}
       </div>
       ${lineageHtml}
+      ${milestoneListHtml}
       ${summaryStripHtml}
       ${bodyHtml}
       <div class="task-conclusion-footer">${esc(cp.outcomeMeta.footer)}</div>
@@ -628,6 +635,21 @@ export function renderChat(agent, { chatFeedEl, activeTasksEl }) {
     return { kind: 'message', role: 'user', sortMs: cb.sortMs, order: -1, html };
   });
 
+  const settledProseItems = (plan.settledProseUpdates || []).map((pu, idx) => ({
+    kind: 'message',
+    role: 'assistant',
+    sortMs: pu.sortMs,
+    order: idx,
+    html: `<div class="msg assistant msg-side-left stable-prose-update" data-task-id="${esc(pu.taskId)}" data-prose-seq="${pu.seq}">
+      <div class="msg-channel-bar is-left">
+        <span class="msg-channel-pill is-self">阶段推进汇报</span>
+        ${pu.turnCount > 0 ? `<span class="msg-channel-sub">第 ${pu.turnCount} 轮</span>` : ''}
+        ${pu.formattedTs ? `<span class="msg-channel-time" title="${esc(pu.ts)}">${esc(pu.formattedTs)}</span>` : ''}
+      </div>
+      <div class="md-body">${renderMarkdown(pu.text)}</div>
+    </div>`,
+  }));
+
   const timeline = sortTimelineItems([
     ...plan.visibleMessages.map((m, idx) => ({
       kind: 'message',
@@ -636,6 +658,7 @@ export function renderChat(agent, { chatFeedEl, activeTasksEl }) {
       order: idx,
       html: renderMessageHtml(m, { isLatestAssistant: m === plan.latestAssistantMsg }),
     })),
+    ...settledProseItems,
     ...syntheticCallerItems,
     ...plan.timelineStableTasks.map((t, idx) => ({
       kind: 'task',

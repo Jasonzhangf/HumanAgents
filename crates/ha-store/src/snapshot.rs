@@ -229,6 +229,7 @@ impl TaskSnapshotAcc {
                 wake_on_board: None,
                 changed_files: Vec::new(),
                 latest_verification: None,
+                prose_updates: Vec::new(),
             },
         }
     }
@@ -705,6 +706,30 @@ fn reduce_started(acc: &mut TaskSnapshotAcc, entry: &JournalEntry) {
 fn reduce_model_text(acc: &mut TaskSnapshotAcc, entry: &JournalEntry) {
     if let Some(t) = str_field(&entry.data, "text") {
         acc.snap.output.push_str(&t);
+        let trimmed = t.trim();
+        if !trimmed.is_empty() {
+            const MAX_PROSE_UPDATES: usize = 16;
+            const MAX_PROSE_CHARS: usize = 2_000;
+            let clipped: String = trimmed.chars().take(MAX_PROSE_CHARS).collect();
+            let turn_count = acc.snap.turn_count;
+            let should_coalesce = acc
+                .snap
+                .prose_updates
+                .last()
+                .is_some_and(|prev| prev.turn_count == turn_count && prev.text == clipped);
+            if !should_coalesce {
+                if acc.snap.prose_updates.len() >= MAX_PROSE_UPDATES {
+                    let overflow = acc.snap.prose_updates.len() + 1 - MAX_PROSE_UPDATES;
+                    acc.snap.prose_updates.drain(0..overflow);
+                }
+                acc.snap.prose_updates.push(ha_types::TaskProseUpdate {
+                    seq: entry.seq,
+                    ts: entry.ts.clone(),
+                    text: clipped,
+                    turn_count,
+                });
+            }
+        }
     }
 }
 

@@ -543,6 +543,16 @@ pub struct ReviewReceipt {
     pub issued_at: String,
 }
 
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct TaskProseUpdate {
+    pub seq: u64,
+    pub ts: String,
+    pub text: String,
+    #[serde(default)]
+    pub turn_count: u64,
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct TaskSnapshot {
@@ -690,6 +700,10 @@ pub struct TaskSnapshot {
     /// file modification in this task's journal, folded incrementally by `ha-store`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub latest_verification: Option<(bool, String)>,
+    /// Settled natural-language `model.text` process updates recorded during turns so the
+    /// Session stable zone can render narrative progress without dumping raw tool calls.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub prose_updates: Vec<TaskProseUpdate>,
 }
 
 /// Canonical path normalizer shared by `ha-store` incremental snapshot folding and `ha-operators` review tiering.

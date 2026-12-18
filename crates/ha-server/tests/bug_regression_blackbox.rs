@@ -12,6 +12,7 @@
 use ha_config::{resolve_kernel_config, ConfigOverrides};
 use ha_runtime::KernelRuntime;
 use ha_runtime::CreateTrustLevel;
+use pipeline_runtime::ontology::CompositeChip;
 use serde_json::{json, Value};
 use std::fs;
 use std::sync::Arc;
@@ -1361,6 +1362,98 @@ async fn blackbox_task_projection_exposes_live_stats_model_tokens_and_calls() {
     assert_eq!(task_json["liveStats"]["model"].as_str(), Some("claude-sonnet-4"));
     assert_eq!(task_json["liveStats"]["modelCalls"].as_u64(), Some(1));
     assert_eq!(task_json["liveStats"]["totalTokens"].as_u64(), Some(1500));
+
+    // Also verify BUG-proj-787818a8-0139: journal tool.call/tool.result and model.text prose
+    // surface structured liveStats.currentTool/recentTools, milestone, and proseUpdates on /api/tasks.
+    let child = rt
+        .create_task(
+            ha_operators::task_ops::TaskCreateInput {
+                title: "结构化工具与里程碑核查".into(),
+                directive: "检查 projection.rs".into(),
+                project_id: Some("proj-demo".into()),
+                parent_task_id: Some(tid.clone()),
+                agent_key: Some("proj-demo:implicit".into()),
+                subagent_role: Some(ha_types::SubagentRole::Worker),
+                ..Default::default()
+            },
+            false,
+            CreateTrustLevel::Internal,
+        )
+        .unwrap();
+    let cid = child.snapshot.task_id.clone();
+    let c_journal = rt.store.journal_path(&cid);
+    rt.store
+        .append(
+            &c_journal,
+            "model.text",
+            std::collections::BTreeMap::from([(
+                "text".into(),
+                json!("我先检查 projection.rs 的任务快照字段。"),
+            )]),
+        )
+        .unwrap();
+    let mut call_args = std::collections::BTreeMap::new();
+    call_args.insert("path".into(), json!("crates/ha-runtime/src/projection.rs"));
+    call_args.insert("purpose".into(), json!("确认 milestone 投影接线"));
+    let call = ha_types::ToolCall {
+        call_id: "call-proj-1".into(),
+        name: "read_file".into(),
+        arguments: call_args,
+    };
+    let step_out = ha_operators::subjects::s11_session_live_projection::s11_live_tool_step_plan()
+        .run(
+            &ha_operators::subjects::s11_session_live_projection::LiveToolStepPlanContext {
+                call: &call,
+                parsed_shell: None,
+                semantic: None,
+                output: Some("a\nb\nc"),
+                event_ts: "2026-12-18T00:01:00Z",
+            },
+            ha_operators::subjects::s11_session_live_projection::LiveToolStepPlanRequest {
+                phase: ha_types::LiveToolPhase::Ok,
+                duration_ms: Some(15),
+                step_label_max_chars: 120,
+            },
+        )
+        .unwrap();
+    rt.record_task_live_tool_step(
+        &cid,
+        "tool.result",
+        Some(true),
+        "2026-12-18T00:01:00Z",
+        step_out.step,
+        &step_out.formatted_label,
+    );
+    let refreshed = rt.store.rebuild_task_snapshot(&cid).unwrap();
+    rt.cache_task_snapshot(&cid, refreshed);
+
+    let child_tasks_resp: Value = client
+        .get(format!("{base}/api/tasks"))
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    let child_json = child_tasks_resp["tasks"]
+        .as_array()
+        .expect("tasks array")
+        .iter()
+        .find(|t| t["taskId"].as_str() == Some(cid.as_str()))
+        .expect("child task in /api/tasks");
+    assert_eq!(
+        child_json["liveStats"]["recentTools"][0]["intent"].as_str(),
+        Some("确认 milestone 投影接线")
+    );
+    assert_eq!(
+        child_json["liveStats"]["recentTools"][0]["target"].as_str(),
+        Some("src/projection.rs")
+    );
+    assert_eq!(
+        child_json["proseUpdates"][0]["text"].as_str(),
+        Some("我先检查 projection.rs 的任务快照字段。")
+    );
+    assert!(child_json["milestone"]["headline"].as_str().is_some());
 
     handle.abort();
     let _ = fs::remove_dir_all(&dir);
