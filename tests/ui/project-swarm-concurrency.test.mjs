@@ -314,5 +314,132 @@ test('sidebar-view renderProjectCard keeps self-paused implicit agent visible an
   );
   assert.match(activeHtml, /隐式 Agent/);
   assert.match(activeHtml, /data-stop-agent="proj-imp:implicit"/);
-  assert.doesNotMatch(activeHtml, /data-toggle-agent-pause="proj-imp:implicit" data-next-paused="1"/);
+  // Zero per-Agent pause buttons on ANY agent (explicit, implicit, CEO)
+  assert.doesNotMatch(activeHtml, /data-toggle-agent-pause="[^"]+" data-next-paused="1"/);
+
+  // Case 3: Project-level & Global/CEO pause buttons sit outside `.proj-icon-actions` with long-press marker
+  const iconActionsChunk = activeHtml.match(/<span class="proj-icon-actions">[\s\S]*?<\/span>/)?.[0] || '';
+  assert.doesNotMatch(iconActionsChunk, /data-toggle-project-pause/, 'project pause button must NOT live inside hover-only .proj-icon-actions');
+  assert.match(activeHtml, /<button[^>]*data-toggle-project-pause="proj-imp"[^>]*data-next-paused="1"[^>]*data-long-press-pause="1"/);
+
+  const globalProj = {
+    id: 'global',
+    name: '全局控制台',
+    agents: [{ key: 'global:ceo', name: 'CEO', role: 'ceo' }],
+  };
+  state.expandedProjIds = new Set(['global']);
+  const globalHtml = renderProjectCard('global', globalProj, idleSnap, null);
+  assert.doesNotMatch(globalHtml, /data-toggle-agent-pause="[^"]+" data-next-paused="1"/);
+  assert.match(globalHtml, /data-toggle-project-pause="global"[^>]*data-next-paused="1"[^>]*data-long-press-pause="1"/);
+  const globalIconChunk = globalHtml.match(/<span class="proj-icon-actions">[\s\S]*?<\/span>/)?.[0] || '';
+  assert.equal(globalIconChunk, '', 'global project row should not wrap pause inside .proj-icon-actions');
+
+  // Case 4: Paused project renders single-click ▶ resume button without long-press guard
+  state.liveness = { pauseState: { pausedProjects: { 'proj-imp': [] }, pausedAgents: {} } };
+  const pausedProjHtml = renderProjectCard(
+    'workspace',
+    state.workspaces[0].projects[0],
+    idleSnap,
+    state.workspaces[0],
+  );
+  assert.match(pausedProjHtml, /data-toggle-project-pause="proj-imp" data-next-paused="0"/);
+  assert.doesNotMatch(pausedProjHtml, /data-toggle-project-pause="proj-imp" data-next-paused="0"[^>]*data-long-press-pause/);
+});
+
+test('requiresLongPressPause and bindLongPressPauseGuard block short taps and scroll drags while firing after hold', async (t) => {
+  setupBrowserGlobals();
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  const {
+    requiresLongPressPause,
+    bindLongPressPauseGuard,
+    LONG_PRESS_PAUSE_POLICY,
+  } = await import('../../docs/ui/operators/dom-action-table.js');
+
+  assert.equal(LONG_PRESS_PAUSE_POLICY.holdMs, 700);
+
+  const makeFakeRoot = () => {
+    const handlers = new Map();
+    return {
+      addEventListener: (ev, fn) => handlers.set(ev, fn),
+      removeEventListener: (ev) => handlers.delete(ev),
+      emit: (ev, eventObj) => handlers.get(ev)?.(eventObj),
+    };
+  };
+  const makeFakeBtn = (attrs) => {
+    const classes = new Set();
+    const map = { ...attrs };
+    return {
+      disabled: false,
+      dataset: {},
+      classList: {
+        add: (c) => classes.add(c),
+        remove: (c) => classes.delete(c),
+        contains: (c) => classes.has(c),
+      },
+      hasAttribute: (k) => Object.prototype.hasOwnProperty.call(map, k),
+      getAttribute: (k) => map[k] ?? null,
+      setAttribute: (k, v) => { map[k] = String(v); },
+      closest: (sel) => (sel === 'button' ? map._self : null),
+      contains: (other) => other === map._self,
+    };
+  };
+
+  const pauseBtn = makeFakeBtn({
+    'data-toggle-project-pause': 'proj-1',
+    'data-next-paused': '1',
+    'data-long-press-pause': '1',
+    'data-long-press-ms': '700',
+  });
+  pauseBtn._self = pauseBtn;
+  const setSelf = (b) => { b.closest = (sel) => (sel === 'button' ? b : null); b.contains = (o) => o === b; };
+  setSelf(pauseBtn);
+
+  const resumeBtn = makeFakeBtn({
+    'data-toggle-project-pause': 'proj-1',
+    'data-next-paused': '0',
+  });
+  setSelf(resumeBtn);
+
+  const brakeBtn = makeFakeBtn({
+    'data-emergency-stop-all': '1',
+    'data-long-press-pause': '1',
+  });
+  setSelf(brakeBtn);
+
+  assert.equal(requiresLongPressPause(pauseBtn), true);
+  assert.equal(requiresLongPressPause(brakeBtn), true);
+  assert.equal(requiresLongPressPause(resumeBtn), false);
+
+  const root = makeFakeRoot();
+  let triggerCount = 0;
+  const guard = bindLongPressPauseGuard(root, {
+    onTrigger: () => { triggerCount += 1; },
+  });
+
+  // 1. Short tap (300ms < 700ms) -> cancelled, flashes hint, zero triggers
+  root.emit('pointerdown', { target: pauseBtn, pointerType: 'touch', pointerId: 1, clientX: 100, clientY: 100, stopPropagation: () => {} });
+  assert.equal(pauseBtn.classList.contains('is-holding'), true);
+  t.mock.timers.tick(300);
+  root.emit('pointerup', { target: pauseBtn, pointerType: 'touch', pointerId: 1, type: 'pointerup' });
+  t.mock.timers.tick(500);
+  assert.equal(triggerCount, 0);
+  assert.equal(pauseBtn.classList.contains('is-holding'), false);
+  assert.equal(pauseBtn.classList.contains('is-hold-hint'), true);
+
+  // 2. Scroll / move > 10px -> cancelled silently, zero triggers
+  root.emit('pointerdown', { target: pauseBtn, pointerType: 'touch', pointerId: 2, clientX: 100, clientY: 100, stopPropagation: () => {} });
+  t.mock.timers.tick(200);
+  root.emit('pointermove', { target: pauseBtn, pointerId: 2, clientX: 100, clientY: 120 });
+  t.mock.timers.tick(600);
+  assert.equal(triggerCount, 0);
+  assert.equal(pauseBtn.classList.contains('is-holding'), false);
+
+  // 3. Full 700ms hold -> triggers once and marks dataset.longPressFired
+  root.emit('pointerdown', { target: pauseBtn, pointerType: 'touch', pointerId: 3, clientX: 100, clientY: 100, stopPropagation: () => {} });
+  t.mock.timers.tick(700);
+  assert.equal(triggerCount, 1);
+  assert.equal(pauseBtn.dataset.longPressFired, '1');
+  assert.equal(pauseBtn.classList.contains('is-holding'), false);
+
+  guard.dispose();
 });

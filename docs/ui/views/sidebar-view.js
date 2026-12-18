@@ -77,7 +77,9 @@ export function renderProjectCard(scopeType, p, statusSnap, wsMeta = null) {
   const pausedProjectsMap = pauseState.pausedProjects || {};
   const pausedAgentsMap = pauseState.pausedAgents || {};
   const isProjPaused = Boolean(Object.prototype.hasOwnProperty.call(pausedProjectsMap, p.id) || (isGlobal && Object.prototype.hasOwnProperty.call(pausedProjectsMap, 'global')));
-  const projPauseBtn = `<button type="button" class="icon-mini-btn${isProjPaused ? ' is-paused' : ''}" data-toggle-project-pause="${esc(p.id)}" data-next-paused="${isProjPaused ? '0' : '1'}" title="${isProjPaused ? '恢复本项目推理（保留现场继续）' : '暂停本项目推理（冻结现场、不丢状态）'}" aria-label="${isProjPaused ? '恢复本项目推理' : '暂停本项目推理'}" style="${isProjPaused ? 'color:#fbbf24;' : ''}">${isProjPaused ? '▶' : '⏸'}</button>`;
+  const projPauseBtn = isProjPaused
+    ? `<button type="button" class="icon-mini-btn proj-pause-btn is-paused" data-toggle-project-pause="${esc(p.id)}" data-next-paused="0" title="点击恢复本项目推理（保留现场继续）" aria-label="恢复本项目推理" style="color:#fbbf24;">▶</button>`
+    : `<button type="button" class="icon-mini-btn proj-pause-btn long-press-pause-btn" data-toggle-project-pause="${esc(p.id)}" data-next-paused="1" data-long-press-pause="1" data-long-press-ms="700" title="${isGlobal ? '长按 0.7 秒暂停全局/CEO 推理（防误触）' : '长按 0.7 秒暂停本项目推理（防误触）'}" aria-label="${isGlobal ? '长按暂停全局/CEO 推理' : '长按暂停本项目推理'}">⏸</button>`;
   const showTargets = projLiveCount > 1 && state.liveWorkspaceProjectId === p.id;
   const targetAttrs = ({ agentKey, taskId }) => {
     const agent = p.agents.find((a) => a.key === agentKey);
@@ -98,7 +100,7 @@ export function renderProjectCard(scopeType, p, statusSnap, wsMeta = null) {
   const otherBadge = isProjPaused
     ? '<span class="proj-busy-badge waiting" title="本项目推理已暂停（现场已保留，点击 ▶ 恢复）">已暂停</span>'
     : projWaitingCount > 0 ? `<span class="proj-busy-badge waiting" title="待审批 ${esc(projWaitingCount)}">${esc(projWaitingCount)}</span>` : '';
-  const projStatusPill = `<span class="proj-status-group">${liveBadge}${otherBadge}${!isBusyProj && !isProjPaused ? '<span class="idle-dot" title="空闲"></span>' : ''}</span>`;
+  const projStatusPill = `<span class="proj-status-group">${liveBadge}${otherBadge}${!isBusyProj && !isProjPaused ? '<span class="idle-dot" title="空闲"></span>' : ''}${canControlLocal ? projPauseBtn : ''}</span>`;
   const displayName = isGlobal
     ? p.name
     : (wsMeta?.name || String(p.name || p.id).replace(/\s*项目$/, ''));
@@ -120,14 +122,13 @@ export function renderProjectCard(scopeType, p, statusSnap, wsMeta = null) {
   const projActionsHtml = !isGlobal
     ? `<span class="proj-row-right">
         <span class="proj-icon-actions">
-          ${canControlLocal ? projPauseBtn : ''}
           <button type="button" class="icon-mini-btn ws-pin-btn${isPinned ? ' is-pinned' : ''}" data-pin-workspace="${esc(pinKey)}" title="${isPinned ? '取消收藏置顶' : '收藏并置顶'}" aria-label="${isPinned ? '取消收藏置顶' : '收藏并置顶'}">${isPinned ? '★' : '☆'}</button>
           ${canControlLocal && wsMeta?.id ? `<button type="button" class="icon-mini-btn" data-edit-ws="${esc(wsMeta.id)}" title="编辑 Workspace" aria-label="编辑 Workspace">✎</button><button type="button" class="icon-mini-btn" data-delete-ws="${esc(wsMeta.id)}" title="移除 Workspace" aria-label="移除 Workspace">×</button>` : ''}
         </span>
         ${rowSerialPillHtml}
         ${projStatusPill}
       </span>`
-    : `<span class="proj-row-right"><span class="proj-icon-actions">${canControlLocal ? projPauseBtn : ''}</span>${projStatusPill}</span>`;
+    : `<span class="proj-row-right">${projStatusPill}</span>`;
   const rawCwd = String(wsMeta?.cwd || p.cwd || '').trim();
   const cwdHint = (!isGlobal && isExpanded && (rawCwd || expandedConcPillHtml))
     ? `<div class="ws-meta-inline"><span class="ws-cwd-inline" title="${esc(rawCwd)}">${esc(rawCwd || '本地项目')}</span>${expandedConcPillHtml}</div>`
@@ -233,11 +234,12 @@ export function renderProjectCard(scopeType, p, statusSnap, wsMeta = null) {
           const statusBadge = isAgentEffectivelyPaused
             ? '<span class="rt-badge-toggle rt-badge-waiting" style="cursor:default;pointer-events:none;color:#fbbf24;border-color:rgba(251,191,36,0.45);">已暂停</span>'
             : `<span class="rt-badge-toggle rt-badge-${esc(rtStatus)}" style="cursor:default;pointer-events:none;">${esc(statusLabel)}</span>`;
-          // Internal background roles (`implicit` / `auditor`) only show `▶` to recover from an existing self-pause;
-          // project-level pause lives on the project header so dynamic `■ 停` appearance never causes accidental `⏸` misclicks.
-          const showAgentPauseToggle = alwaysVisible || isAgentSelfPaused;
+          // Per-Agent pause buttons are removed to prevent accidental misclicks; only Project
+          // and Global/CEO headers expose pause controls (requiring long-press), while any
+          // legacy self-paused agent retains a single-tap `▶` recovery control.
+          const showAgentPauseToggle = isAgentSelfPaused;
           const agentPauseBtn = showAgentPauseToggle
-            ? `<button type="button" class="icon-mini-btn${isAgentSelfPaused ? ' is-paused' : ''}" data-toggle-agent-pause="${esc(a.key)}" data-next-paused="${isAgentSelfPaused ? '0' : '1'}" title="${isAgentSelfPaused ? `恢复 ${esc(a.name)} 推理` : `暂停 ${esc(a.name)} 推理（空闲时也可暂停，现场保留）`}" style="margin-left:2px;${isAgentSelfPaused ? 'color:#fbbf24;' : ''}">${isAgentSelfPaused ? '▶' : '⏸'}</button>`
+            ? `<button type="button" class="icon-mini-btn is-paused" data-toggle-agent-pause="${esc(a.key)}" data-next-paused="0" title="恢复 ${esc(a.name)} 推理" style="margin-left:2px;color:#fbbf24;">▶</button>`
             : '';
           const agentStopBtn = (liveRtCount > 0 || liveAgentTasks.length > 0)
             ? `<button type="button" class="rt-stop-btn" data-stop-agent="${esc(a.key)}" title="停止 ${esc(a.name)} 及其全部子 Agent 推理">■ 停</button>`
@@ -389,7 +391,7 @@ export function renderSidebar(globalProjListEl, workspaceTreeEl) {
           <span class="agent-stop-title">${controlScope} · ${reasoningProjects > 0 ? `<span class="pulse-dot"></span>活跃推理 ${reasoningProjects} 项目` : globalStoppedCount ? `已暂停推理 ${globalStoppedCount}` : `在途任务 ${focusedStatus.globalLiveCount}`}</span>
           <div style="display:flex;align-items:center;gap:4px;">
             ${globalStoppedCount > 0 ? `<button type="button" class="subtle-btn" data-resume-all="1" title="从上次暂停位置原地恢复${controlScope}全部推理" style="font-size:11px;padding:2px 7px;color:#34d399;border-color:rgba(52,211,153,0.45);">▶ 全部恢复</button>` : ''}
-            ${canStopAll ? `<button type="button" class="brake-all-btn compact hot" data-emergency-stop-all="1" title="立即暂停${controlScope}全部推理（保留现场，可原地恢复）">■ 全部停止</button>` : ''}
+            ${canStopAll ? `<button type="button" class="brake-all-btn compact hot long-press-pause-btn" data-emergency-stop-all="1" data-long-press-pause="1" data-long-press-ms="700" title="长按 0.7 秒暂停${controlScope}全部推理（防误触，保留现场可原地恢复）" aria-label="长按暂停全部推理">■ 长按全部停止</button>` : ''}
           </div>
         </div>
       </div>

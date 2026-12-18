@@ -204,6 +204,7 @@ struct Index {
       .javaScriptAccess(true)
       .domStorageAccess(true)
       .fileAccess(false)
+      .zoomAccess(false)
       .mixedMode(MixedMode.None)
       .onControllerAttached(() => { session.attached = true; })
       .onPageBegin(() => {
