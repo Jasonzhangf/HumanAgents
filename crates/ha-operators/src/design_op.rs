@@ -392,6 +392,28 @@ pub fn build_human_readable_changelog(session: &DesignSession) -> String {
     doc
 }
 
+/// Accepted section headings, in evaluation order. For each row: a heading is claimed by the
+/// first row whose Chinese marker is contained in the heading, or whose ASCII marker appears in
+/// the lower-cased heading. This list is the single owner of section routing (audit R7).
+const DESIGN_SECTION_ALIASES: &[(&str, &[&str], &[&str])] = &[
+    ("pros", &["正面", "优点", "优势"], &["pros", "advantages"]),
+    ("cons", &["反面", "风险", "缺点", "劣势"], &["cons", "risks", "disadvantages"]),
+    ("proposal", &["设计建议", "我的设计", "替代方案", "替代"], &["proposal", "suggestion", "suggestions"]),
+    ("verdict", &["审批", "结论"], &["verdict", "conclusion"]),
+];
+
+fn design_section_for_heading(heading: &str) -> Option<&'static str> {
+    let lower = heading.to_ascii_lowercase();
+    for (section, cjk_markers, ascii_markers) in DESIGN_SECTION_ALIASES {
+        if cjk_markers.iter().any(|marker| heading.contains(marker))
+            || ascii_markers.iter().any(|marker| lower.contains(marker))
+        {
+            return Some(section);
+        }
+    }
+    None
+}
+
 /// Deterministically parses a reviewer's Markdown output into structured Pros, Cons, Proposal, and Verdict.
 /// Fail-safe: if no unambiguous `VERDICT: APPROVE` marker is found, defaults to `DesignVerdict::Revise`.
 pub fn parse_design_review_output(raw: &str) -> ParsedDesignReview {
@@ -430,29 +452,11 @@ pub fn parse_design_review_output(raw: &str) -> ParsedDesignReview {
         let trimmed = line.trim();
         let heading_probe = trimmed.trim_start_matches('#').trim();
         if trimmed.starts_with('#') {
-            let lower = heading_probe.to_ascii_lowercase();
-            if heading_probe.contains("正面") || lower.contains("pros") {
-                section = "pros";
-                continue;
-            } else if heading_probe.contains("反面")
-                || heading_probe.contains("风险")
-                || lower.contains("cons")
-            {
-                section = "cons";
-                continue;
-            } else if heading_probe.contains("设计建议")
-                || heading_probe.contains("我的设计")
-                || heading_probe.contains("替代")
-                || lower.contains("proposal")
-                || lower.contains("suggestion")
-            {
-                section = "proposal";
-                continue;
-            } else if heading_probe.contains("审批")
-                || heading_probe.contains("结论")
-                || lower.contains("verdict")
-            {
-                section = "verdict";
+            // Heading → section is a declarative alias list, not a hand-written `contains` chain:
+            // one row per accepted heading, evaluated in order, so a new alias is a data edit
+            // (audit R7). Unknown headings keep the current section instead of being re-bucketed.
+            if let Some(resolved) = design_section_for_heading(heading_probe) {
+                section = resolved;
                 continue;
             }
         }
@@ -593,5 +597,33 @@ VERDICT: APPROVE
             &[mk_rev(DesignVerdict::Approve, Some("timeout")), mk_rev(DesignVerdict::Approve, None)],
             2
         ));
+    }
+}
+
+#[cfg(test)]
+mod design_section_alias_tests {
+    use super::*;
+
+    // White-box reproduction for audit R7: heading routing must be data-driven and must not
+    // re-bucket an unknown heading into a neighbouring section.
+    #[test]
+    fn design_heading_aliases_route_each_section_and_ignore_unknown_headings() {
+        assert_eq!(design_section_for_heading("反面对照"), Some("cons"));
+        assert_eq!(design_section_for_heading("Risks"), Some("cons"));
+        assert_eq!(design_section_for_heading("替代方案"), Some("proposal"));
+        assert_eq!(design_section_for_heading("Conclusion"), Some("verdict"));
+        assert_eq!(design_section_for_heading("背景"), None);
+        assert_eq!(design_section_for_heading(""), None);
+    }
+
+    #[test]
+    fn unknown_heading_keeps_the_current_section_stream() {
+        let parsed = parse_design_review_output(
+            "## 正面\n安全\n## 背景说明\n不是正反面的内容\n## 反面\n有风险\nVERDICT: APPROVE\n",
+        );
+        // `背景说明` is not an alias: its body must stay inside `pros`, never leak into `cons`.
+        assert!(parsed.pros.contains("不是正反面的内容"), "{:?}", parsed.pros);
+        assert!(!parsed.cons.contains("不是正反面的内容"), "{:?}", parsed.cons);
+        assert!(parsed.cons.contains("有风险"));
     }
 }
