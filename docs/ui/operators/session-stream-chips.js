@@ -231,6 +231,32 @@ export const UI_LIVE_ZONE_TITLE_POLICY_TABLE = {
 };
 
 /**
+ * @table:ui object=UiLiveStepIcon kind=ui_live_step_icon module=session_stream_chips
+ */
+export const UI_LIVE_STEP_ICON_TABLE = [
+  {
+    rowKind: 'tool',
+    searchKeywords: ['rg', 'grep', 'find', 'nn-code', 'search_web', 'web_search', 'glob', 'find_by_name', 'grep_search'],
+    iconKey: 'search',
+    kindLabel: 'search',
+    fallbackTitle: '检索代码与资料',
+  },
+  { rowKind: 'tool', toolKind: 'shell', iconKey: 'terminal', kindLabel: 'shell', fallbackTitle: '执行命令' },
+  { rowKind: 'tool', toolKind: 'read', iconKey: 'file-read', kindLabel: 'read', fallbackTitle: '读取文件' },
+  { rowKind: 'tool', toolKind: 'edit', iconKey: 'file-edit', kindLabel: 'edit', fallbackTitle: '编辑文件' },
+  { rowKind: 'tool', toolKind: 'write', iconKey: 'file-edit', kindLabel: 'write', fallbackTitle: '写入文件' },
+  { rowKind: 'tool', isDefault: true, iconKey: 'tool', kindLabel: 'tool', fallbackTitle: '调用工具' },
+  { rowKind: 'reasoning', iconKey: 'thinking', kindLabel: 'thinking', fallbackTitle: '思考中' },
+  { rowKind: 'text', iconKey: 'message', kindLabel: 'output', fallbackTitle: '生成回复' },
+  { rowKind: 'alert', variant: 'retry-active', iconKey: 'retry', kindLabel: 'retry', fallbackTitle: '正在自动重试' },
+  { rowKind: 'alert', variant: 'retry-recovered', iconKey: 'check', kindLabel: 'retry', fallbackTitle: '重试已恢复' },
+  { rowKind: 'alert', variant: 'error', iconKey: 'error', kindLabel: 'error', fallbackTitle: '执行异常' },
+  { rowKind: 'waiting', iconKey: 'comment', kindLabel: 'waiting', fallbackTitle: '等待确认' },
+  { rowKind: 'input', iconKey: 'comment', kindLabel: 'input', fallbackTitle: '收到指令' },
+  { rowKind: 'streaming', isDefault: true, iconKey: 'spinner', kindLabel: 'running', fallbackTitle: '继续处理任务中' },
+];
+
+/**
  * @table:ui object=UiStreamAlertReason kind=ui_stream_alert_reason module=session_stream_chips
  */
 export const UI_STREAM_ALERT_REASON_TABLE = [
@@ -736,9 +762,18 @@ function evaluateMessagePresentationPlan(input = {}, tablesOverride = null) {
     || content.startsWith('[任务结论')
     || (content.length > formalReportMin && content.includes('\n'))
   );
+  const dispatchRules = tablesOverride?.UI_DISPATCH_SOURCE_RULE_TABLE || UI_DISPATCH_SOURCE_RULE_TABLE;
   const channelMeta = resolveMessageChannelMetaPure(m, role, selection, tablesOverride);
   const rawTs = m?.ts || m?.data?.createdAt || m?.data?.timestamp || '';
   const formattedTs = formatMonthDayMinute(rawTs, true);
+  const isPlainWebUser = Boolean(
+    role === 'user'
+    && !channelMeta.isBugCenter
+    && channelMeta.channel === dispatchRules.defaultUserChannelLabel,
+  );
+  const isPlainAssistant = Boolean(role === 'assistant' && !isTaskConclusion && !isFormalReport);
+  const showChannelHeader = Boolean((role === 'user' && !isPlainWebUser) || isFormalReport || isTaskConclusion);
+  const showQuietFooter = Boolean(isPlainAssistant || isPlainWebUser);
   const collapseThreshold = policy.historyCollapseThresholdChars ?? 1800;
   const isCollapsedHistory = role === 'assistant' && !isLatestAssistant && content.length > collapseThreshold;
   const histFoldKey = `histmsg:${typeof seq === 'number' ? seq : `${m?.ts || ''}:${content.length}`}`;
@@ -756,11 +791,14 @@ function evaluateMessagePresentationPlan(input = {}, tablesOverride = null) {
     canAct,
     isTaskConclusion,
     isFormalReport,
+    isPlainWebUser,
+    isPlainAssistant,
     channelMeta,
     rawTs,
     formattedTs,
     tsPrefix: channelMeta.side === 'right' ? '请求' : '响应',
-    showChannelHeader: Boolean(role === 'user' || role === 'assistant' || isFormalReport),
+    showChannelHeader,
+    showQuietFooter,
     isCollapsedHistory,
     histFoldKey,
     historyPreview,
@@ -1295,6 +1333,110 @@ function coalesceStreamAlertRows(rawRows) {
   return out;
 }
 
+function matchLiveStepIconSpecPure(row, iconTable = UI_LIVE_STEP_ICON_TABLE) {
+  const rowKind = String(row?.rowKind || 'streaming').trim();
+  const toolKind = String(row?.resolved?.kind || '').trim();
+  const variant = String(row?.variant || '').trim();
+  const badgeLow = String(row?.badgeLabel || row?.resolved?.displayName || '').toLowerCase();
+  const rawCmdLow = String(row?.resolved?.rawCommand || '').toLowerCase();
+  const spec = iconTable.find((r) => {
+    if (r.rowKind !== rowKind) return false;
+    if (Array.isArray(r.searchKeywords)) {
+      return r.searchKeywords.some((kw) => badgeLow.includes(kw) || rawCmdLow.startsWith(`${kw} `) || rawCmdLow.includes(` ${kw} `));
+    }
+    if (r.toolKind) return r.toolKind === toolKind;
+    if (r.variant) return r.variant === variant;
+    return true;
+  }) || iconTable.find((r) => r.isDefault && r.rowKind === rowKind) || iconTable[iconTable.length - 1];
+  return spec;
+}
+
+export function resolveLiveStepDisplayMeta(row, tableOverride = null) {
+  const iconTable = tableOverride?.UI_LIVE_STEP_ICON_TABLE || UI_LIVE_STEP_ICON_TABLE;
+  const spec = matchLiveStepIconSpecPure(row, iconTable);
+  let conciseTitle = spec.fallbackTitle;
+  let statusLabel = '已完成';
+  let copyPayload = '';
+  if (row?.rowKind === 'tool') {
+    const purposeOrTarget = String(row.rawPurpose || row.headlineSlice || row.primaryTarget || row.badgeLabel || '').replace(/\s+/g, ' ').trim();
+    conciseTitle = purposeOrTarget || `${row.badgeLabel || spec.fallbackTitle}`;
+    statusLabel = row.isPending ? '执行中' : (row.okFlag === false ? '失败' : '成功');
+    copyPayload = [row.argStr, row.outStr].filter(Boolean).join('\n\n');
+  } else if (row?.rowKind === 'reasoning') {
+    const preview = String(row.preview || row.reasonText || '').replace(/\s+/g, ' ').trim();
+    conciseTitle = preview || spec.fallbackTitle;
+    statusLabel = '思考';
+    copyPayload = String(row.reasonText || '');
+  } else if (row?.rowKind === 'alert') {
+    conciseTitle = String(row.headline || spec.fallbackTitle).trim();
+    statusLabel = row.variant === 'error' ? '异常' : (row.variant === 'retry-recovered' ? '已恢复' : '重试中');
+    copyPayload = Array.isArray(row.details) ? row.details.join('\n') : '';
+  } else if (row?.rowKind === 'text') {
+    const flat = String(row.text || '').replace(/\s+/g, ' ').trim();
+    conciseTitle = flat ? (flat.length > 72 ? `${flat.slice(0, 72)}…` : flat) : spec.fallbackTitle;
+    statusLabel = '输出';
+    copyPayload = String(row.text || '');
+  } else if (row?.rowKind === 'waiting') {
+    conciseTitle = String(row.questionText || spec.fallbackTitle).replace(/\s+/g, ' ').trim();
+    statusLabel = '待确认';
+    copyPayload = String(row.questionText || '');
+  } else if (row?.rowKind === 'input') {
+    conciseTitle = String(row.rawText || spec.fallbackTitle).replace(/\s+/g, ' ').trim();
+    statusLabel = '输入';
+    copyPayload = String(row.rawText || '');
+  }
+  return {
+    iconKey: spec.iconKey,
+    kindLabel: spec.kindLabel,
+    conciseTitle,
+    statusLabel,
+    copyPayload,
+  };
+}
+
+export function deriveLiveStepSummaryPure(rowPlans = [], streamState = {}, focusedTask = null, meta = {}, tableOverride = null) {
+  const rows = Array.isArray(rowPlans) ? rowPlans : [];
+  const isQueued = isTaskQueued(focusedTask);
+  const isActive = Boolean(streamState?.isStreaming) && !isQueued;
+  let picked = null;
+  for (let i = rows.length - 1; i >= 0; i -= 1) {
+    if (rows[i]?.rowKind === 'tool' && rows[i]?.isPending) {
+      picked = rows[i];
+      break;
+    }
+  }
+  if (!picked) {
+    for (let i = rows.length - 1; i >= 0; i -= 1) {
+      const k = rows[i]?.rowKind;
+      if (k === 'tool' || k === 'alert' || k === 'reasoning' || k === 'waiting' || k === 'text') {
+        picked = rows[i];
+        break;
+      }
+    }
+  }
+  const stepMeta = picked
+    ? resolveLiveStepDisplayMeta(picked, tableOverride)
+    : resolveLiveStepDisplayMeta({ rowKind: isActive ? 'streaming' : 'text' }, tableOverride);
+  const taskCurrentStep = String(focusedTask?.currentStep || '').replace(/\s+/g, ' ').trim();
+  const headline = isQueued && !picked
+    ? (streamState?.sessionTitle || '执行过程（排队待执行）')
+    : (picked
+      ? stepMeta.conciseTitle
+      : (taskCurrentStep || (isActive ? '继续处理任务中' : (streamState?.sessionTitle || '执行过程'))));
+  return {
+    headline,
+    iconKey: picked ? stepMeta.iconKey : (isActive ? 'spinner' : (isQueued ? 'comment' : 'check')),
+    isActive,
+    isQueued,
+    startedAt: focusedTask?.createdAt || '',
+    endedAt: !isActive ? (meta?.effectiveActivityIso || focusedTask?.updatedAt || '') : '',
+    stepCount: rows.length,
+    callsPart: meta?.callsPart || '',
+    liveModel: meta?.liveModel || '',
+    liveCacheStr: meta?.liveCacheStr || '',
+  };
+}
+
 function evaluateJournalStreamFoldPlan(focusedTask, entries = [], opts = {}, tablesOverride = null) {
   const policy = tablesOverride?.UI_SESSION_STREAM_POLICY_TABLE || UI_SESSION_STREAM_POLICY_TABLE;
   const noiseCmds = tablesOverride?.UI_SHELL_NOISE_CMD_TABLE || UI_SHELL_NOISE_CMD_TABLE;
@@ -1439,7 +1581,11 @@ function evaluateJournalStreamFoldPlan(focusedTask, entries = [], opts = {}, tab
       });
     }
   }
-  const rowPlans = coalesceStreamAlertRows(rawRows);
+  const rawRowPlans = coalesceStreamAlertRows(rawRows);
+  const rowPlans = rawRowPlans.map((r) => ({
+    ...r,
+    ...resolveLiveStepDisplayMeta(r, tablesOverride),
+  }));
 
   const ls = focusedTask?.liveStats || {};
   const liveModel = String(ls.model || focusedTask?.modelOverride || '').trim();
@@ -1467,12 +1613,20 @@ function evaluateJournalStreamFoldPlan(focusedTask, entries = [], opts = {}, tab
   const callsPart = (liveCalls > 0 || liveTok > 0)
     ? `调用 ${liveCalls} 次 · ${liveTokFormatted} tok${liveCacheStr ? ` · 缓存 ${liveCacheStr}` : ''}`
     : '';
+  const liveSummary = deriveLiveStepSummaryPure(
+    rowPlans,
+    streamState,
+    focusedTask,
+    { effectiveActivityIso, callsPart, liveModel, liveCacheStr },
+    tablesOverride,
+  );
 
   return {
     streamState,
     effectiveActivityIso,
     rowPlans,
     visibleRowPlans,
+    liveSummary,
     stepCount: rowPlans.length,
     liveModel,
     liveProv,
@@ -1989,11 +2143,14 @@ export const UiJournalStreamFoldChip = {
     UI_SHELL_NOISE_CMD_TABLE,
     UI_JOURNAL_PROGRESS_KIND_TABLE,
     UI_JOURNAL_EXECUTION_EVENT_KIND_TABLE,
+    UI_LIVE_STEP_ICON_TABLE,
   },
   evaluate: evaluateJournalStreamFoldPlan,
   coalesceEntries: coalesceLiveJournalEntries,
   compactShellBadge: compactShellToolBadge,
   formatTokens: formatCompactTokenCount,
+  resolveStepDisplayMeta: resolveLiveStepDisplayMeta,
+  deriveLiveSummary: deriveLiveStepSummaryPure,
 };
 
 export const UiSessionLiveZoneAndTimelineChip = {

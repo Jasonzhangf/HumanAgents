@@ -24,7 +24,7 @@ import {
 import { isAbortError } from '../api/client.js';
 import { isSystemPermissionGranted, isTaskRuntimeBusy } from './op-table.js';
 import { commitUiStateDelta } from './ui-state-dag.js';
-import { formatElapsed } from './checkpoint-view.js';
+import { formatElapsed, formatElapsedChinese } from './checkpoint-view.js';
 import { patchTaskLiveActivityInState, tickLiveActivityTimers } from './task-activity.js';
 import { isGlobalBackgroundRefreshPaused, onGlobalEditingIdle } from './render-guard.js';
 
@@ -894,7 +894,10 @@ export function createRuntimeSyncController({
       if (!hasActiveWork) return;
       for (const el of document.querySelectorAll('.live-timer[data-started-at]')) {
         const ts = el.getAttribute('data-started-at');
-        if (ts) el.textContent = formatElapsed(ts);
+        if (!ts) continue;
+        el.textContent = el.getAttribute('data-timer-format') === 'zh'
+          ? formatElapsedChinese(ts)
+          : formatElapsed(ts);
       }
       tickLiveActivityTimers();
     }, 200);

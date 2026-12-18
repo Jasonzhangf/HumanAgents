@@ -9,7 +9,7 @@ import { state, findCurrentSelection } from '../../state/store.js';
 import { commitUiStateDelta } from '../../operators/ui-state-dag.js';
 import { isHumanApprovalRequired } from '../../operators/status-selector.js';
 import { esc, renderRoleChipHtml } from '../../operators/task-tree.js';
-import { formatElapsed, renderMarkdown } from '../../operators/checkpoint-view.js';
+import { formatElapsed, formatElapsedChinese, renderMarkdown } from '../../operators/checkpoint-view.js';
 import {
   formatLastActivityText,
   renderLastActivityIsoSpanHtml,
@@ -81,6 +81,65 @@ function getSessionScrollController() {
     });
   }
   return _sessionScrollCtrl;
+}
+
+const LIVE_STEP_ICON_SVGS = {
+  terminal: '<svg width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="2" y="3" width="12" height="10" rx="2"/><path d="M5 6.5L7 8.5L5 10.5"/><path d="M8.5 10.5H11"/></svg>',
+  'file-read': '<svg width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 2.5h5.5L12.5 5.5V13a.8.8 0 0 1-.8.8H4.3a.8.8 0 0 1-.8-.8V3.3a.8.8 0 0 1 .5-.8z"/><path d="M9 2.5V6h3.5"/><path d="M5.8 8.5h4.4M5.8 11h3"/></svg>',
+  'file-edit': '<svg width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M10.8 2.8a1.5 1.5 0 0 1 2.1 2.1L6.2 11.6 3.2 12.4l.8-3 6.8-6.6z"/></svg>',
+  search: '<svg width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="7" cy="7" r="4.2"/><path d="M10.3 10.3L13.5 13.5"/></svg>',
+  thinking: '<svg width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="8" cy="8" r="5.5"/><path d="M8 5.2v3l2 1.2"/></svg>',
+  message: '<svg width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 4.2A1.2 1.2 0 0 1 4.2 3h7.6A1.2 1.2 0 0 1 13 4.2v5.6a1.2 1.2 0 0 1-1.2 1.2H6.5L3.8 13v-2H4.2A1.2 1.2 0 0 1 3 9.8V4.2z"/></svg>',
+  retry: '<svg width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M13 7.5A5 5 0 0 0 4.3 4.7"/><path d="M3 3.2v2.4h2.4"/><path d="M3 8.5a5 5 0 0 0 8.7 2.8"/><path d="M13 12.8v-2.4h-2.4"/></svg>',
+  error: '<svg width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="8" cy="8" r="5.5"/><path d="M8 5v3.5"/><circle cx="8" cy="11" r=".5" fill="currentColor"/></svg>',
+  comment: '<svg width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 5.5h8M4 8.5h5.5"/><rect x="2.2" y="2.8" width="11.6" height="9.2" rx="1.8"/></svg>',
+  spinner: '<svg width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" aria-hidden="true"><path d="M8 2.5a5.5 5.5 0 1 1-4.6 2.5"/></svg>',
+  check: '<svg width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3.5 8.3l3 3 6-6.2"/></svg>',
+  tool: '<svg width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M9.8 3.2a3.2 3.2 0 0 0-3.9 4L2.8 10.3a1.2 1.2 0 0 0 1.7 1.7l3.1-3.1a3.2 3.2 0 0 0 4-3.9L9.8 6.8 8.2 5.2l1.6-2z"/></svg>',
+  copy: '<svg width="13" height="13" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="5.5" y="5.5" width="7.5" height="8" rx="1.3"/><path d="M3.5 10.5H3.2A1.2 1.2 0 0 1 2 9.3V3.2A1.2 1.2 0 0 1 3.2 2h6.1a1.2 1.2 0 0 1 1.2 1.2v.3"/></svg>',
+};
+
+function renderLiveStepIconSvg(iconKey, { spinning = false } = {}) {
+  const svg = LIVE_STEP_ICON_SVGS[iconKey] || LIVE_STEP_ICON_SVGS.tool;
+  return `<span class="live-step-svg${spinning ? ' is-spinning' : ''}">${svg}</span>`;
+}
+
+function renderConciseLiveSummaryHtml(liveSummary, metaHtml) {
+  const summary = liveSummary || {};
+  let elapsedHtml = '';
+  if (summary.isActive && summary.startedAt) {
+    elapsedHtml = `<span class="live-timer live-concise-elapsed" data-started-at="${esc(summary.startedAt)}" data-timer-format="zh">${esc(formatElapsedChinese(summary.startedAt))}</span>`;
+  } else if (summary.isQueued) {
+    elapsedHtml = '<span class="live-concise-elapsed">排队待执行</span>';
+  } else if (summary.startedAt) {
+    elapsedHtml = `<span class="live-concise-elapsed">${esc(formatElapsedChinese(summary.startedAt, summary.endedAt))}</span>`;
+  } else {
+    elapsedHtml = '<span class="live-concise-elapsed">执行状态</span>';
+  }
+  const spinning = Boolean(summary.isActive && (summary.iconKey === 'spinner' || summary.iconKey === 'retry'));
+  const iconHtml = `<span class="live-concise-icon">${renderLiveStepIconSvg(summary.iconKey || 'tool', { spinning })}</span>`;
+  const titleCls = summary.isActive ? 'live-stream-title is-shimmer' : 'live-stream-title';
+  return `<summary class="live-stream-head live-concise-head">
+    <div class="live-concise-elapsed-row">
+      ${elapsedHtml}
+      <span class="muted live-stream-meta">${metaHtml}</span>
+    </div>
+    <div class="live-concise-status-row">
+      ${iconHtml}
+      <span class="${titleCls}" title="${esc(summary.headline || '')}">${esc(summary.headline || '继续处理任务中')}</span>
+      <span class="live-concise-chevron" aria-hidden="true"></span>
+    </div>
+  </summary>`;
+}
+
+function bindFocusedStreamToggle(container, jstreamKey) {
+  if (!container || !jstreamKey || container.dataset.focusedToggleBound === jstreamKey) return;
+  container.dataset.focusedToggleBound = jstreamKey;
+  container.addEventListener('toggle', () => {
+    if (!state.liveStreamOpenFolds) state.liveStreamOpenFolds = new Set();
+    if (container.open) state.liveStreamOpenFolds.add(jstreamKey);
+    else state.liveStreamOpenFolds.delete(jstreamKey);
+  });
 }
 
 function renderActiveIntakeCardHtml(intake) {
@@ -228,6 +287,7 @@ export function renderMessageHtml(m, { isLatestAssistant = true } = {}) {
   const conclusionAttr = plan.isTaskConclusion && m.data?.taskId ? ` data-conclusion-task="${esc(m.data.taskId)}"` : '';
   const imagesHtml = renderMessageImagesHtml(m.data?.images);
   const formalClass = plan.isFormalReport ? ' formal-report' : '';
+  const plainClass = plan.isPlainAssistant ? ' is-plain-assistant' : (plan.isPlainWebUser ? ' is-plain-user' : '');
   const chMeta = plan.channelMeta;
   const sideClass = chMeta.side === 'right' ? ' msg-side-right' : ' msg-side-left';
   const tsHtml = plan.formattedTs
@@ -240,6 +300,11 @@ export function renderMessageHtml(m, { isLatestAssistant = true } = {}) {
         ${tsHtml}
       </div>`
     : '';
+  const footerHtml = plan.showQuietFooter
+    ? ((plan.canAct || plan.formattedTs)
+      ? `<div class="msg-footer-bar">${actionsHtml}${plan.formattedTs ? `<span class="msg-quiet-time" title="${esc(plan.rawTs)}">${esc(plan.formattedTs)}</span>` : ''}</div>`
+      : '')
+    : actionsHtml;
   const bodyHtml = plan.isCollapsedHistory
     ? `<div class="msg-history-preview md-body">${renderMarkdown(plan.historyPreview)}</div>
        <details class="msg-history-fold" data-fold-key="${esc(plan.histFoldKey)}">
@@ -250,7 +315,7 @@ export function renderMessageHtml(m, { isLatestAssistant = true } = {}) {
   const conclusionCard = plan.conclusionPlan ? renderTaskConclusionCardHtml(plan.conclusionPlan, bodyHtml) : null;
   const contentBlockHtml = conclusionCard ? conclusionCard.innerHtml : bodyHtml;
   const conclusionClass = conclusionCard ? conclusionCard.extraClass : '';
-  return `<div class="msg ${esc(plan.role)}${formalClass}${conclusionClass}${sideClass}${focusClass}"${taskAttr}${conclusionAttr}${seqAttr}${userSeqAttr}${reqIdAttr}>${channelHeaderHtml}${imagesHtml}${contentBlockHtml}${actionsHtml}</div>`;
+  return `<div class="msg ${esc(plan.role)}${formalClass}${plainClass}${conclusionClass}${sideClass}${focusClass}"${taskAttr}${conclusionAttr}${seqAttr}${userSeqAttr}${reqIdAttr}>${channelHeaderHtml}${imagesHtml}${contentBlockHtml}${footerHtml}</div>`;
 }
 
 const fullDirectiveCache = new Map();
@@ -297,13 +362,16 @@ export async function refreshFocusedTaskJournalStream(targetTaskIds = null) {
     if (!state.liveStreamScrollByTask) state.liveStreamScrollByTask = new Map();
     if (!state.focusedJournalHtmlByTask) state.focusedJournalHtmlByTask = new Map();
     const openFolds = state.liveStreamOpenFolds;
-    const { rowsHtml, metaHtml, streamState } = buildTaskJournalStreamView(taskObj, entries);
+    const { rowsHtml, metaHtml, streamState, liveSummary } = buildTaskJournalStreamView(taskObj, entries);
+    const jstreamKey = curContainer.getAttribute('data-fold-key') || `jstream:${targetTid}`;
+    bindFocusedStreamToggle(curContainer, jstreamKey);
     const existingList = curContainer.querySelector('.live-stream-list');
     const existingMeta = curContainer.querySelector('.live-stream-meta');
     if (
       existingList
       && curContainer.dataset.lastRowsHtml === rowsHtml
       && curContainer.dataset.lastStreamState === streamState.key
+      && curContainer.dataset.lastLiveHeadline === (liveSummary?.headline || '')
     ) {
       if (existingMeta && curContainer.dataset.lastMetaHtml !== metaHtml) {
         existingMeta.innerHTML = metaHtml;
@@ -319,21 +387,15 @@ export async function refreshFocusedTaskJournalStream(targetTaskIds = null) {
     const wasNearBottom = existingList && existingList.scrollHeight > existingList.clientHeight
       ? (existingList.scrollHeight - existingList.scrollTop - existingList.clientHeight) < 36
       : (savedScroll ? savedScroll.nearBottom : true);
-    const streamTitleHtml = streamState.showPulse
-      ? `<span class="pulse-dot"></span><span>${esc(streamState.sessionTitle)}</span>`
-      : `<span>${esc(streamState.sessionTitle)}</span>`;
     const nextStreamInner = `
-        <summary class="live-stream-head">
-          <span class="live-stream-title"><span class="live-fold-chevron" aria-hidden="true"></span>${streamTitleHtml}</span>
-          <span class="muted live-stream-meta">${metaHtml}</span>
-          <span class="live-stream-fold-hint" aria-hidden="true"></span>
-        </summary>
+        ${renderConciseLiveSummaryHtml(liveSummary, metaHtml)}
         <div class="live-stream-list">${rowsHtml}</div>
       `;
     state.focusedJournalHtmlByTask.set(targetTid, { streamKey: streamState.key, html: nextStreamInner });
     curContainer.dataset.lastRowsHtml = rowsHtml;
     curContainer.dataset.lastMetaHtml = metaHtml;
     curContainer.dataset.lastStreamState = streamState.key;
+    curContainer.dataset.lastLiveHeadline = liveSummary?.headline || '';
     curContainer.setAttribute('data-stream-state', streamState.key);
     const prevStreamFolds = captureFoldState(curContainer);
     curContainer.innerHTML = nextStreamInner;
@@ -420,12 +482,52 @@ export function buildTaskJournalStreamView(focusedTask, entries = [], opts = {})
 
   if (!state.liveStreamOpenFolds) state.liveStreamOpenFolds = new Set();
   const openFolds = state.liveStreamOpenFolds;
+  const renderStepCardHtml = ({
+    foldKey = '',
+    rowCls = 'is-tool',
+    iconKey = 'tool',
+    spinning = false,
+    conciseTitle = '',
+    metaSideHtml = '',
+    kindLabel = 'step',
+    secondaryTarget = '',
+    bodyInnerHtml = '',
+    timingHtml = '',
+    statusCls = 'ok',
+    statusLabel = '成功',
+  }) => `<details class="live-step-item ${rowCls} is-${esc(statusCls)}" data-fold-key="${esc(foldKey)}"${openFolds.has(foldKey) ? ' open' : ''}>
+    <summary class="live-step-row">
+      <span class="live-step-icon">${renderLiveStepIconSvg(iconKey, { spinning })}</span>
+      <span class="live-step-title" title="${esc(conciseTitle)}">${esc(conciseTitle)}</span>
+      ${metaSideHtml}
+      <span class="live-step-chevron" aria-hidden="true"></span>
+    </summary>
+    <div class="live-step-detail-card">
+      <div class="live-step-card-head">
+        <span class="live-step-card-kind">${esc(kindLabel)}</span>
+        ${secondaryTarget ? `<span class="live-step-card-path" title="${esc(secondaryTarget)}">${esc(secondaryTarget)}</span>` : ''}
+        ${readOnly ? '' : `<button type="button" class="live-step-copy-btn" data-copy-step-detail="${esc(foldKey)}" title="复制详情" aria-label="复制详情">${renderLiveStepIconSvg('copy')}</button>`}
+      </div>
+      <div class="live-step-card-body">${bodyInnerHtml}</div>
+      <div class="live-step-card-foot">
+        <span class="live-step-card-timing">${timingHtml}</span>
+        <span class="live-step-card-status is-${esc(statusCls)}">${esc(statusLabel)}</span>
+      </div>
+    </div>
+  </details>`;
+
   const renderRowHtml = (r) => {
     if (r.rowKind === 'reasoning') {
-      return `<details class="live-stream-reasoning" data-fold-key="${esc(r.foldKey)}"${openFolds.has(r.foldKey) ? ' open' : ''}>
-        <summary><span class="live-reasoning-tag">思考</span><span class="live-reasoning-preview">${esc(r.preview)}${r.truncated ? '…' : ''}</span></summary>
-        <div class="live-reasoning-body md-body">${renderMarkdown(r.reasonText)}</div>
-      </details>`;
+      return renderStepCardHtml({
+        foldKey: r.foldKey,
+        rowCls: 'is-reasoning',
+        iconKey: r.iconKey || 'thinking',
+        conciseTitle: r.conciseTitle || r.preview || '思考中',
+        kindLabel: r.kindLabel || 'thinking',
+        bodyInnerHtml: `<div class="live-reasoning-body md-body">${renderMarkdown(r.reasonText)}</div>`,
+        statusCls: 'ok',
+        statusLabel: r.statusLabel || '思考',
+      });
     }
     if (r.rowKind === 'text') {
       const mtSummary = formatModelTimingSummary(r.modelTiming);
@@ -435,13 +537,10 @@ export function buildTaskJournalStreamView(focusedTask, entries = [], opts = {})
     if (r.rowKind === 'tool') {
       const { resolved } = r;
       const timingHtml = renderToolTimingBadgesHtml(r.durationMs, r.modelTiming, r.isPending);
-      const targetHtml = r.headlineText
-        ? `<span class="live-tool-purpose" title="${esc(r.rawPurpose || r.primaryTarget)}">${esc(r.headlineSlice)}${r.headlineTruncated ? '…' : ''}</span>${r.secondaryTarget ? `<span class="tool-target-label" title="${esc(r.secondaryTarget)}">${esc(r.secondaryTarget)}</span>` : ''}`
-        : '';
       const diffStatHtml = resolved.fileChange
         ? `<span class="tool-diff-stats">${resolved.fileChange.added > 0 ? `<span class="diff-stat-add">+${resolved.fileChange.added}</span>` : ''}${resolved.fileChange.removed > 0 ? `<span class="diff-stat-del">-${resolved.fileChange.removed}</span>` : ''}</span>`
         : (resolved.kind === 'read' && resolved.readInfo?.lines > 0
-          ? `<span class="muted" style="font-size:11px;">${resolved.readInfo.lines} 行</span>`
+          ? `<span class="live-step-side-chip">${resolved.readInfo.lines} 行</span>`
           : '');
       let bodyInnerHtml = '';
       if ((resolved.kind === 'edit' || resolved.kind === 'write') && resolved.fileChange?.diff) {
@@ -452,15 +551,22 @@ export function buildTaskJournalStreamView(focusedTask, entries = [], opts = {})
       } else if (resolved.kind === 'read' && r.okFlag !== false) {
         bodyInnerHtml = renderToolReadPreviewHtml(resolved.filePath, r.rawOutput, resolved.readInfo, { readOnly });
       } else {
-        bodyInnerHtml = `<pre>${esc(r.argStr)}</pre>${r.outStr ? `<pre class="live-tool-out">${esc(r.outStr)}</pre>` : ''}`;
+        bodyInnerHtml = `<pre class="live-step-code">${esc(r.argStr)}</pre>${r.outStr ? `<pre class="live-tool-out">${esc(r.outStr)}</pre>` : ''}`;
       }
-      const hoverDiffAttr = resolved.fileChange?.diff
-        ? ` data-hover-diff-payload="${esc(encodeURIComponent(JSON.stringify(resolved.fileChange)))}"`
-        : '';
-      return `<details class="live-stream-tool ${r.statusCls}" data-fold-key="${esc(r.foldKey)}"${openFolds.has(r.foldKey) ? ' open' : ''}>
-        <summary${hoverDiffAttr}><span class="live-tool-dot ${r.statusCls}">${r.statusIcon}</span><code class="live-tool-badge" title="${esc(resolved.displayName)}">${esc(r.badgeLabel)}</code>${targetHtml}${diffStatHtml}${timingHtml}</summary>
-        <div class="live-tool-body">${bodyInnerHtml}</div>
-      </details>`;
+      return renderStepCardHtml({
+        foldKey: r.foldKey,
+        rowCls: `is-tool`,
+        iconKey: r.iconKey || 'tool',
+        spinning: Boolean(r.isPending),
+        conciseTitle: r.conciseTitle || r.headlineText || r.badgeLabel,
+        metaSideHtml: diffStatHtml,
+        kindLabel: r.kindLabel || r.badgeLabel,
+        secondaryTarget: r.secondaryTarget || '',
+        bodyInnerHtml,
+        timingHtml,
+        statusCls: r.statusCls || 'ok',
+        statusLabel: r.statusLabel || '成功',
+      });
     }
     if (r.rowKind === 'waiting') {
       return `<div class="${r.bubbleMeta.bubbleCls}"><span class="${r.bubbleMeta.tagCls}">${esc(r.bubbleMeta.defaultLabel)}${r.askTime ? ` · ${esc(r.askTime)}` : ''}</span><div class="md-body">${renderMarkdown(r.questionText)}</div></div>`;
@@ -472,18 +578,21 @@ export function buildTaskJournalStreamView(focusedTask, entries = [], opts = {})
       return `<div class="${r.bubbleMeta.bubbleCls}"><span class="${r.bubbleMeta.tagCls}">${esc(r.uiTagLabel)}${r.steerTime ? ` · ${esc(r.steerTime)}` : ''}</span>${imgsHtml}${bodyHtml}</div>`;
     }
     const detailsText = Array.isArray(r.details) ? r.details.filter(Boolean).join('\n') : '';
-    const detailHtml = detailsText ? `<pre class="live-stream-alert-detail">${esc(detailsText)}</pre>` : '';
-    const metaHtml = r.metaText ? `<span class="live-stream-alert-meta">${esc(r.metaText)}</span>` : '';
-    const cls = r.variant === 'retry-recovered'
-      ? 'live-stream-retry-recovered'
-      : `live-stream-alert ${r.variant === 'error' ? 'is-error' : 'is-retrying'}`;
-    const tag = r.variant === 'retry-recovered'
-      ? '已恢复'
-      : (r.variant === 'error' ? '异常' : '重试');
-    return `<details class="${cls}" data-fold-key="${esc(r.foldKey || '')}"${openFolds.has(r.foldKey) ? ' open' : ''}>
-      <summary><span class="live-stream-alert-tag">${esc(tag)}</span><span class="live-stream-alert-title">${esc(r.headline || r.kind)}</span>${metaHtml}</summary>
-      ${detailHtml}
-    </details>`;
+    const detailHtml = detailsText ? `<pre class="live-step-code">${esc(detailsText)}</pre>` : '<div class="muted" style="font-size:11.5px;">无额外详情</div>';
+    const alertCls = r.variant === 'retry-recovered' ? 'ok' : (r.variant === 'error' ? 'fail' : 'running');
+    return renderStepCardHtml({
+      foldKey: r.foldKey || '',
+      rowCls: `is-alert`,
+      iconKey: r.iconKey || 'retry',
+      spinning: r.variant === 'retry-active',
+      conciseTitle: r.conciseTitle || r.headline || r.kind,
+      metaSideHtml: r.metaText ? `<span class="live-step-side-chip">${esc(r.metaText)}</span>` : '',
+      kindLabel: r.kindLabel || 'alert',
+      bodyInnerHtml: detailHtml,
+      timingHtml: r.metaText ? esc(r.metaText) : '',
+      statusCls: alertCls,
+      statusLabel: r.statusLabel || '重试中',
+    });
   };
 
   const emptyFallback = plan.emptyMode === 'queued'
@@ -519,6 +628,7 @@ export function buildTaskJournalStreamView(focusedTask, entries = [], opts = {})
     stepCount: plan.stepCount,
     liveModel: plan.liveModel,
     liveProv: plan.liveProv,
+    liveSummary: plan.liveSummary,
     streamState,
   };
 }
@@ -640,13 +750,9 @@ export function renderChat(agent, { chatFeedEl, activeTasksEl }) {
     role: 'assistant',
     sortMs: pu.sortMs,
     order: idx,
-    html: `<div class="msg assistant msg-side-left stable-prose-update" data-task-id="${esc(pu.taskId)}" data-prose-seq="${pu.seq}">
-      <div class="msg-channel-bar is-left">
-        <span class="msg-channel-pill is-self">阶段推进汇报</span>
-        ${pu.turnCount > 0 ? `<span class="msg-channel-sub">第 ${pu.turnCount} 轮</span>` : ''}
-        ${pu.formattedTs ? `<span class="msg-channel-time" title="${esc(pu.ts)}">${esc(pu.formattedTs)}</span>` : ''}
-      </div>
+    html: `<div class="msg assistant msg-side-left stable-prose-update is-plain-assistant" data-task-id="${esc(pu.taskId)}" data-prose-seq="${pu.seq}">
       <div class="md-body">${renderMarkdown(pu.text)}</div>
+      ${pu.formattedTs ? `<div class="msg-footer-bar"><span class="msg-quiet-time" title="${esc(pu.ts)}">${esc(pu.formattedTs)}</span></div>` : ''}
     </div>`,
   }));
 
@@ -671,17 +777,19 @@ export function renderChat(agent, { chatFeedEl, activeTasksEl }) {
         resultExpandState,
       }),
     })),
-    ...plan.timelineLiveTasks.map((t, idx) => {
-      const bannerMeta = resolveTaskTimelineBannerMeta(t, isHumanApprovalRequired(t));
-      return {
-        kind: 'task',
-        role: 'task',
-        isLive: true,
-        sortMs: Math.max(plan.latestTimelineMsgMs + 1, Date.parse(t.updatedAt || t.createdAt || '') || Date.now()),
-        order: plan.timelineStableTasks.length + idx,
-        html: `<div class="live-timeline-card"><div class="live-zone-head">${bannerMeta.dotHtml}<span>${esc(bannerMeta.label)}</span></div>${renderTaskCardHtml(t, plan.tasksWithSpokenConclusion.has(t.taskId), { expandLatestSummary: true, allowUserAction: plan.isUserFacingAgent, resultExpandState })}</div>`,
-      };
-    }),
+    ...plan.timelineLiveTasks
+      .filter((t) => !(plan.liveJournalTask && t.taskId === plan.liveJournalTask.taskId && !isHumanApprovalRequired(t)))
+      .map((t, idx) => {
+        const bannerMeta = resolveTaskTimelineBannerMeta(t, isHumanApprovalRequired(t));
+        return {
+          kind: 'task',
+          role: 'task',
+          isLive: true,
+          sortMs: Math.max(plan.latestTimelineMsgMs + 1, Date.parse(t.updatedAt || t.createdAt || '') || Date.now()),
+          order: plan.timelineStableTasks.length + idx,
+          html: `<div class="live-timeline-card"><div class="live-zone-head">${bannerMeta.dotHtml}<span>${esc(bannerMeta.label)}</span></div>${renderTaskCardHtml(t, plan.tasksWithSpokenConclusion.has(t.taskId), { expandLatestSummary: true, allowUserAction: plan.isUserFacingAgent, resultExpandState })}</div>`,
+        };
+      }),
   ]);
 
   const timelineParts = [];
@@ -762,17 +870,12 @@ export function renderChat(agent, { chatFeedEl, activeTasksEl }) {
 
   const { liveJournalTask, liveJournalStreamState } = plan;
   const jstreamKey = liveJournalTask ? `jstream:${liveJournalTask.taskId}` : '';
-  const shouldOpenStream = Boolean(
-    plan.forceOpenJournal
-    || plan.isFocusedStreaming
-    || (jstreamKey && state.liveStreamOpenFolds.has(jstreamKey))
-    || (plan.focusedTask && isTaskSucceeded(plan.focusedTask)),
-  );
-  const placeholderStreamTitleHtml = liveJournalStreamState?.showPulse
-    ? `<span class="pulse-dot"></span><span>${esc(liveJournalStreamState.sessionTitle)}</span>`
-    : `<span>${esc(liveJournalStreamState?.sessionTitle || '执行过程（已收拢回流）')}</span>`;
+  const shouldOpenStream = Boolean(jstreamKey && state.liveStreamOpenFolds.has(jstreamKey));
+  const placeholderSummary = liveJournalTask
+    ? UiJournalStreamFoldChip.deriveLiveSummary([], liveJournalStreamState, liveJournalTask)
+    : null;
   const focusedJournalPlaceholder = liveJournalTask
-    ? `<details class="task-live-stream" id="focused-task-journal-stream" data-journal-task="${esc(liveJournalTask.taskId)}" data-stream-state="${esc(liveJournalStreamState.key)}" data-fold-key="${esc(jstreamKey)}"${shouldOpenStream ? ' open' : ''}><summary class="live-stream-head"><span class="live-stream-title"><span class="live-fold-chevron" aria-hidden="true"></span>${placeholderStreamTitleHtml}</span><span class="muted live-stream-meta">加载中…</span><span class="live-stream-fold-hint" aria-hidden="true"></span></summary><div class="live-stream-list"></div></details>`
+    ? `<details class="task-live-stream is-concise" id="focused-task-journal-stream" data-journal-task="${esc(liveJournalTask.taskId)}" data-stream-state="${esc(liveJournalStreamState.key)}" data-fold-key="${esc(jstreamKey)}"${shouldOpenStream ? ' open' : ''}>${renderConciseLiveSummaryHtml(placeholderSummary, '加载中…')}<div class="live-stream-list"></div></details>`
     : '';
   const includeJournalInLiveZone = Boolean(
     plan.useUnifiedLiveZone && focusedJournalPlaceholder && (Boolean(liveBodyHtml.trim()) || Boolean(liveJournalTask)),
@@ -1027,6 +1130,33 @@ export function renderChat(agent, { chatFeedEl, activeTasksEl }) {
           renderChat(latest.agent, { chatFeedEl, activeTasksEl: latest.activeTasksEl });
         }
       };
+      const copyStepBtn = ev.target?.closest?.('button[data-copy-step-detail]');
+      if (copyStepBtn) {
+        ev.preventDefault();
+        ev.stopPropagation();
+        const card = copyStepBtn.closest('.live-step-detail-card');
+        const textToCopy = String(
+          card?.querySelector('.live-step-card-body')?.textContent
+          || card?.textContent
+          || '',
+        ).trim();
+        const prevTitle = copyStepBtn.getAttribute('title') || '复制详情';
+        if (textToCopy && navigator?.clipboard?.writeText) {
+          try {
+            await navigator.clipboard.writeText(textToCopy);
+            copyStepBtn.classList.add('is-copied');
+            copyStepBtn.setAttribute('title', '已复制');
+          } catch (err) {
+            console.warn('[message-list] clipboard write failed:', err);
+            copyStepBtn.setAttribute('title', '复制失败');
+          }
+          setTimeout(() => {
+            copyStepBtn.classList.remove('is-copied');
+            copyStepBtn.setAttribute('title', prevTitle);
+          }, 1200);
+        }
+        return;
+      }
       const resBtn = ev.target?.closest?.('button[data-toggle-full-result]');
       const resBody = !resBtn ? ev.target?.closest?.('[data-result-expandable="1"]') : null;
       if (resBtn || resBody) {
@@ -1120,6 +1250,9 @@ export function renderChat(agent, { chatFeedEl, activeTasksEl }) {
   }
   if (liveJournalTask) {
     const restoredContainer = document.getElementById('focused-task-journal-stream');
+    if (restoredContainer) {
+      bindFocusedStreamToggle(restoredContainer, jstreamKey);
+    }
     const cached = state.focusedJournalHtmlByTask.get(liveJournalTask.taskId);
     const cachedHtml = typeof cached === 'string' ? cached : cached?.html;
     const cachedState = typeof cached === 'object' ? cached?.streamKey : null;

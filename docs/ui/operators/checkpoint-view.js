@@ -14,6 +14,20 @@ export function formatElapsed(iso) {
   return `${m}m${s}s`;
 }
 
+export function formatElapsedChinese(iso, endIso = null) {
+  const startMs = Date.parse(iso);
+  if (!Number.isFinite(startMs)) return '已处理 0 秒';
+  const endMs = endIso ? Date.parse(endIso) : Date.now();
+  const refMs = Number.isFinite(endMs) ? endMs : Date.now();
+  const totalSecs = Math.max(0, Math.floor((refMs - startMs) / 1000));
+  if (totalSecs < 60) return `已处理 ${totalSecs} 秒`;
+  const hours = Math.floor(totalSecs / 3600);
+  const mins = Math.floor((totalSecs % 3600) / 60);
+  const secs = totalSecs % 60;
+  if (hours > 0) return `已处理 ${hours} 小时 ${mins} 分`;
+  return `已处理 ${mins} 分 ${secs} 秒`;
+}
+
 const FILE_EXT_GROUP = 'md|markdown|mdx|txt|json|jsonl|ya?ml|toml|rs|ts|tsx|js|jsx|mjs|cjs|py|sh|zsh|bash|css|scss|html?|xml|sql|go|java|kt|swift|c|cc|cpp|h|hpp|ini|conf|cfg|log|csv|diff|patch|lock|proto';
 const DOC_PATH_RE = new RegExp(
   `(?:(?:~|\\\/)[A-Za-z0-9._\\-\\/]+|[A-Za-z0-9._\\-]+(?:\\/[A-Za-z0-9._\\-]+)+)\\.(?:${FILE_EXT_GROUP})(?:(?::|#L)\\d+(?:-(?:L)?\\d+)?)?`,

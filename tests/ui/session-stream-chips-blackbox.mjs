@@ -11,6 +11,7 @@ import {
   UI_INTAKE_STAGE_META_TABLE,
   UI_INTERNAL_SYSTEM_PREFIX_TABLE,
   UI_JOURNAL_PROGRESS_KIND_TABLE,
+  UI_LIVE_STEP_ICON_TABLE,
   UI_LIVE_ZONE_TITLE_POLICY_TABLE,
   UI_SESSION_STREAM_POLICY_TABLE,
   UI_SHELL_NOISE_CMD_TABLE,
@@ -21,6 +22,7 @@ import {
   UiSessionLiveZoneAndTimelineChip,
   UiTaskPillAndTopDockChip,
 } from '../../docs/ui/operators/session-stream-chips.js';
+import { formatElapsedChinese } from '../../docs/ui/operators/checkpoint-view.js';
 
 test('UiSessionChannelAndDispatchChip: incoming parser, dispatch/channel rules, conclusion plan, and cold-table overrides', () => {
   const topology = {
@@ -466,4 +468,79 @@ test('UiSessionLiveZoneAndTimelineChip & ConclusionPlan: settled prose updates r
   );
   assert.equal(concl.steps[0].summary, '已修复工具意图投影');
   assert.equal(concl.steps[1].summary, '');
+});
+
+test('UI_LIVE_STEP_ICON_TABLE, deriveLiveStepSummaryPure, formatElapsedChinese, and quiet stable message presentation', () => {
+  assert.ok(Array.isArray(UI_LIVE_STEP_ICON_TABLE) && UI_LIVE_STEP_ICON_TABLE.length >= 10);
+
+  // formatElapsedChinese across seconds / minutes / hours
+  assert.equal(formatElapsedChinese('2026-12-18T10:00:00Z', '2026-12-18T10:00:42Z'), '已处理 42 秒');
+  assert.equal(formatElapsedChinese('2026-12-18T10:00:00Z', '2026-12-18T10:10:27Z'), '已处理 10 分 27 秒');
+  assert.equal(formatElapsedChinese('2026-12-18T10:00:00Z', '2026-12-18T11:05:00Z'), '已处理 1 小时 5 分');
+
+  // Pending search/shell step becomes active headline + shimmer; queued preserves queued label
+  const activePlan = UiJournalStreamFoldChip.evaluate(
+    {
+      taskId: 't-active',
+      status: 'running',
+      runtimeStatus: 'running',
+      createdAt: '2026-12-18T10:00:00Z',
+    },
+    [
+      { seq: 1, kind: 'model.reasoning', ts: '2026-12-18T10:00:02Z', data: { text: '分析内存流结构' } },
+      { seq: 2, kind: 'tool.call', ts: '2026-12-18T10:00:04Z', data: { callId: 'c1', name: 'bash', arguments: { command: 'rg -n "memory" crates/', purpose: '检索内存流模块引用' } } },
+    ],
+  );
+  assert.equal(activePlan.liveSummary.isActive, true);
+  assert.equal(activePlan.liveSummary.iconKey, 'search');
+  assert.equal(activePlan.liveSummary.headline, '检索内存流模块引用');
+  assert.equal(activePlan.rowPlans[1].iconKey, 'search');
+  assert.equal(activePlan.rowPlans[1].statusLabel, '执行中');
+  assert.ok(activePlan.rowPlans[1].copyPayload.includes('rg -n'));
+
+  const queuedPlan = UiJournalStreamFoldChip.evaluate(
+    { taskId: 't-queued', status: 'queued', runtimeStatus: 'idle', createdAt: '2026-12-18T10:00:00Z' },
+    [],
+  );
+  assert.equal(queuedPlan.liveSummary.isQueued, true);
+  assert.equal(queuedPlan.liveSummary.isActive, false);
+  assert.equal(queuedPlan.liveSummary.headline, '执行过程（排队待执行）');
+
+  // Plain user & assistant hide fragmented channel header and show quiet footer; Bug Center & Conclusion preserve headers
+  const selection = { proj: { name: 'Alpha' }, agent: { name: '显式交互', role: 'explicit' } };
+  const plainUser = UiSessionChannelAndDispatchChip.evaluate({
+    message: { seq: 1, ts: '2026-12-18T10:00:00Z', data: { role: 'user', content: '请检查排版' } },
+    selection,
+  });
+  assert.equal(plainUser.isPlainWebUser, true);
+  assert.equal(plainUser.showChannelHeader, false);
+  assert.equal(plainUser.showQuietFooter, true);
+
+  const plainAssistant = UiSessionChannelAndDispatchChip.evaluate({
+    message: { seq: 2, ts: '2026-12-18T10:01:00Z', data: { role: 'assistant', content: '已完成清理。' } },
+    selection,
+  });
+  assert.equal(plainAssistant.isPlainAssistant, true);
+  assert.equal(plainAssistant.showChannelHeader, false);
+  assert.equal(plainAssistant.showQuietFooter, true);
+
+  const bugUser = UiSessionChannelAndDispatchChip.evaluate({
+    message: { seq: 3, ts: '2026-12-18T10:02:00Z', data: { role: 'user', channel: 'bug-center', content: '修复崩溃' } },
+    selection,
+  });
+  assert.equal(bugUser.isPlainWebUser, false);
+  assert.equal(bugUser.showChannelHeader, true);
+  assert.equal(bugUser.showQuietFooter, false);
+
+  const conclusionMsg = UiSessionChannelAndDispatchChip.evaluate({
+    message: {
+      seq: 4,
+      ts: '2026-12-18T10:03:00Z',
+      data: { role: 'assistant', content: '任务已交付', isTaskConclusion: true, taskId: 't-1', taskOutcome: 'succeeded' },
+    },
+    selection,
+  });
+  assert.equal(conclusionMsg.isPlainAssistant, false);
+  assert.equal(conclusionMsg.showChannelHeader, true);
+  assert.equal(conclusionMsg.showQuietFooter, false);
 });
