@@ -183,6 +183,34 @@ async fn s3_commitment_blackbox_enforces_boundary_truthful_reuse_and_settlement(
         TicketStatus::Rejected
     );
 
+    // 2b. Terminal settlement has exactly one door: generic `ticket.update` must never reach
+    // `Rejected` (or `Resolved`) status, because those paths bind delivery evidence.
+    let terminal_by_update = call_tool(
+        &rt,
+        &session_a,
+        &explicit_a,
+        "ticket.update",
+        json!({
+            "ticketId": simple_id_1,
+            "status": "rejected",
+            "note": "bypass attempt"
+        }),
+    )
+    .await;
+    assert!(
+        !terminal_by_update.ok && terminal_by_update.output.contains("不允许核销或驳回"),
+        "{}",
+        terminal_by_update.output
+    );
+    assert_eq!(
+        rt.list_structured_tickets(Some(&proj_b))
+            .into_iter()
+            .find(|t| t.ticket_id == simple_id_1)
+            .unwrap()
+            .status,
+        TicketStatus::Open
+    );
+
     // 3. Truthful `Created` vs `Reused` (`is_created()`) on single-Bug delegation via S3 runtime owner.
     let bug = rt
         .create_bug(

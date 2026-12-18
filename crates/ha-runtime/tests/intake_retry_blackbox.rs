@@ -112,6 +112,7 @@ async fn intake_retries_four_transient_provider_errors_then_creates_one_task() {
         .unwrap();
 
     server.abort();
+    eprintln!("DBGINTAKE {}", serde_json::to_string(&result).unwrap_or_default());
     assert_eq!(
         attempts.load(Ordering::SeqCst),
         5,
