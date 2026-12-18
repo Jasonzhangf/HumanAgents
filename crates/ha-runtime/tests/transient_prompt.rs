@@ -168,12 +168,19 @@ fn close() -> Value {
     }))]})
 }
 
+/// A handoff/compaction request is streamed and carries the compaction instruction.
+///
+/// `aaa6dceb4` keeps `tools` on compaction requests for KV prefix cache reuse and forbids tool use
+/// in the prompt (`s5_turn_context_plan` whitebox test asserts `!clear_tools`).
 fn assert_streamed_handoff(request: &Value) {
     assert_eq!(request["stream"], true);
-    assert!(request
-        .get("tools")
-        .and_then(Value::as_array)
-        .is_none_or(Vec::is_empty));
+    assert!(
+        request["input"]
+            .to_string()
+            .contains("正在执行轮内压缩（Live-Turn Compaction）"),
+        "expected a compaction handoff request, got {}",
+        request["input"]
+    );
 }
 
 #[derive(Clone, Copy, Debug)]
