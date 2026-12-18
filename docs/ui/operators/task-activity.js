@@ -19,6 +19,61 @@ import {
 
 const STALL_SUSPECT_SECS = 300;
 
+// @table:ui object=ActivityTimerMode kind=activity_timer_mode_meta module=task_activity
+export const ACTIVITY_TIMER_MODE_TABLE = {
+  executing: {
+    mode: 'executing',
+    defaultPrefix: '最近执行 ',
+    suffixAgo: true,
+    staticClock: false,
+    allowStall: true,
+    toneCls: '',
+    tooltipPrefix: '最近一次有效执行时间：',
+  },
+  waiting: {
+    mode: 'waiting',
+    defaultPrefix: '已等待 ',
+    suffixAgo: false,
+    staticClock: false,
+    allowStall: false,
+    toneCls: 'is-waiting',
+    tooltipPrefix: '等待处理中，起始时间：',
+  },
+  completed: {
+    mode: 'completed',
+    defaultPrefix: '完成于 ',
+    suffixAgo: false,
+    staticClock: true,
+    allowStall: false,
+    toneCls: 'is-settled',
+    tooltipPrefix: '已完成时间：',
+  },
+  problem: {
+    mode: 'problem',
+    defaultPrefix: '更新于 ',
+    suffixAgo: false,
+    staticClock: true,
+    allowStall: false,
+    toneCls: 'is-settled',
+    tooltipPrefix: '最近状态更新时间：',
+  },
+};
+
+export function resolveActivityTimerMode(task, { milestoneKind = '', forceBusy = false } = {}) {
+  if (forceBusy || isTaskRuntimeBusy(task)) {
+    return 'executing';
+  }
+  const kind = String(milestoneKind || '').trim().toLowerCase();
+  const status = String(task?.status || '').trim().toLowerCase();
+  if (kind === 'problem' || ['failed', 'stopped', 'cancelled'].includes(status)) {
+    return 'problem';
+  }
+  if (kind === 'completed' || isTaskTerminal(task) || task?.stage === 'closed' || status === 'succeeded') {
+    return 'completed';
+  }
+  return 'waiting';
+}
+
 function parseTsMs(iso) {
   if (!iso) return NaN;
   const ms = Date.parse(String(iso));
@@ -45,11 +100,14 @@ function formatIdleDuration(idleSecs) {
   return `${h}h${rm}m`;
 }
 
-export function formatLastActivityText(iso, { prefix = '最近执行 ', showClock = false } = {}) {
+export function formatLastActivityText(iso, { prefix = '最近执行 ', showClock = false, suffixAgo = true, staticClock = false } = {}) {
   const ms = parseTsMs(iso);
   if (!Number.isFinite(ms)) return '';
+  if (staticClock) {
+    return `${prefix}${formatClockHHMM(iso) || String(iso)}`;
+  }
   const idleSecs = Math.max(0, Math.floor((Date.now() - ms) / 1000));
-  const rel = idleSecs < 5 ? '刚刚' : `${formatIdleDuration(idleSecs)}前`;
+  const rel = idleSecs < 5 ? '刚刚' : (suffixAgo ? `${formatIdleDuration(idleSecs)}前` : formatIdleDuration(idleSecs));
   const clock = showClock ? formatClockHHMM(iso) : '';
   return `${prefix}${rel}${clock ? ` (${clock})` : ''}`;
 }
@@ -265,18 +323,32 @@ export function resolveCallChainStall(task, allTasks = [], thresholdSecs = STALL
 export function renderLastActivityIsoSpanHtml(iso, opts = {}) {
   const ms = parseTsMs(iso);
   if (!iso || !Number.isFinite(ms)) return '';
-  const prefix = opts.prefix ?? '最近执行 ';
+  const spec = ACTIVITY_TIMER_MODE_TABLE[opts.mode] || ACTIVITY_TIMER_MODE_TABLE.executing;
+  const prefix = opts.prefix ?? spec.defaultPrefix;
   const showClock = Boolean(opts.showClock);
+  const suffixAgo = opts.suffixAgo ?? spec.suffixAgo;
+  const staticClock = opts.staticClock ?? spec.staticClock;
   const thresholdSecs = Number(opts.thresholdSecs || STALL_SUSPECT_SECS);
   const waitingOnTimer = Boolean(opts.waitingOnTimer);
-  const liveGreen = Boolean(opts.liveGreen);
+  const allowStall = Boolean(opts.allowStall ?? spec.allowStall) && !waitingOnTimer;
+  const liveGreen = spec.mode === 'executing' && Boolean(opts.liveGreen);
   const idleSecs = Math.max(0, Math.floor((Date.now() - ms) / 1000));
-  const stalled = !waitingOnTimer && idleSecs >= thresholdSecs;
-  const text = formatLastActivityText(iso, { prefix, showClock });
+  const stalled = allowStall && idleSecs >= thresholdSecs;
+  const text = formatLastActivityText(iso, { prefix, showClock, suffixAgo, staticClock });
   const clockHint = formatClockHHMM(iso);
-  const titleText = `最近一次有效执行时间：${clockHint || iso}${stalled ? `（已静默 ${formatIdleDuration(idleSecs)}，疑似卡滞）` : ''}`;
-  const cls = `live-activity-timer${opts.compact ? ' is-compact' : ''}${liveGreen ? ' is-live-green' : ''}${stalled ? ' is-stalled' : ''}`;
-  return `<span class="${cls}" data-activity-task-id="${esc(opts.taskId || '')}" data-last-activity-at="${esc(iso)}" data-activity-prefix="${esc(prefix)}" data-show-clock="${showClock ? '1' : '0'}" data-stall-threshold="${thresholdSecs}" data-waiting-timer="${waitingOnTimer ? '1' : '0'}" title="${esc(titleText)}">${esc(text)}</span>`;
+  const titleText = stalled
+    ? `${spec.tooltipPrefix}${clockHint || iso}（已静默 ${formatIdleDuration(idleSecs)}，疑似卡滞）`
+    : (spec.mode === 'waiting'
+      ? `${spec.tooltipPrefix}${clockHint || iso}（已等待 ${formatIdleDuration(idleSecs)}）`
+      : `${spec.tooltipPrefix}${clockHint || iso}`);
+  const toneCls = stalled
+    ? ' is-stalled'
+    : (liveGreen ? ' is-live-green' : (spec.toneCls ? ` ${spec.toneCls}` : ''));
+  const cls = `live-activity-timer${opts.compact ? ' is-compact' : ''}${toneCls}`;
+  if (staticClock) {
+    return `<span class="${cls}" data-activity-task-id="${esc(opts.taskId || '')}" data-activity-mode="${esc(spec.mode)}" data-allow-stall="0" title="${esc(titleText)}">${esc(text)}</span>`;
+  }
+  return `<span class="${cls}" data-activity-task-id="${esc(opts.taskId || '')}" data-last-activity-at="${esc(iso)}" data-activity-mode="${esc(spec.mode)}" data-activity-prefix="${esc(prefix)}" data-suffix-ago="${suffixAgo ? '1' : '0'}" data-show-clock="${showClock ? '1' : '0'}" data-stall-threshold="${thresholdSecs}" data-waiting-timer="${waitingOnTimer ? '1' : '0'}" data-allow-stall="${allowStall ? '1' : '0'}" title="${esc(titleText)}">${esc(text)}</span>`;
 }
 
 export function renderLastActivitySpanHtml(task, allTasks = [], opts = {}) {
@@ -285,6 +357,7 @@ export function renderLastActivitySpanHtml(task, allTasks = [], opts = {}) {
   if (!iso) return '';
   return renderLastActivityIsoSpanHtml(iso, {
     ...opts,
+    mode: opts.mode || 'executing',
     taskId: task.taskId || '',
     waitingOnTimer: Boolean(task.waitingOnTimer),
   });
@@ -338,13 +411,17 @@ export function tickLiveActivityTimers(root = document) {
     if (!ts) continue;
     const prefix = el.getAttribute('data-activity-prefix') ?? '最近执行 ';
     const showClock = el.getAttribute('data-show-clock') === '1';
+    const suffixAgo = el.getAttribute('data-suffix-ago') !== '0';
     const waitingTimer = el.getAttribute('data-waiting-timer') === '1';
+    const allowStall = el.getAttribute('data-allow-stall') !== '0' && !waitingTimer;
     const threshold = Number(el.getAttribute('data-stall-threshold') || STALL_SUSPECT_SECS);
-    el.textContent = formatLastActivityText(ts, { prefix, showClock });
+    el.textContent = formatLastActivityText(ts, { prefix, showClock, suffixAgo });
     const ms = parseTsMs(ts);
-    if (!waitingTimer && Number.isFinite(ms)) {
+    if (allowStall && Number.isFinite(ms)) {
       const idleSecs = Math.max(0, Math.floor((Date.now() - ms) / 1000));
       el.classList.toggle('is-stalled', idleSecs >= threshold);
+    } else if (!allowStall) {
+      el.classList.remove('is-stalled');
     }
   }
 }

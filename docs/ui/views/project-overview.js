@@ -46,10 +46,10 @@ export const ATTENTION_KIND_META_TABLE = {
 
 // @table:ui object=OverviewInternalProgressMeta kind=overview_internal_progress module=project_overview
 export const INTERNAL_PROGRESS_STATE_META_TABLE = {
-  in_progress: { pulse: true, prefix: '最近活动 ', badgeCls: 'pc-biz-running' },
-  waiting_parent: { pulse: false, prefix: '更新于 ', badgeCls: 'pc-biz-waiting' },
-  awaiting_handler: { pulse: false, prefix: '更新于 ', badgeCls: 'pc-biz-review' },
-  orphan_pending: { pulse: false, prefix: '更新于 ', badgeCls: 'pc-biz-failed' },
+  in_progress: { pulse: true, prefix: '最近活动 ', timerMode: 'executing', badgeCls: 'pc-biz-running' },
+  waiting_parent: { pulse: false, prefix: '更新于 ', timerMode: 'waiting', badgeCls: 'pc-biz-waiting' },
+  awaiting_handler: { pulse: false, prefix: '更新于 ', timerMode: 'waiting', badgeCls: 'pc-biz-review' },
+  orphan_pending: { pulse: false, prefix: '更新于 ', timerMode: 'problem', badgeCls: 'pc-biz-failed' },
 };
 
 export function renderInternalUrgentProgressHtml(item) {
@@ -61,7 +61,7 @@ export function renderInternalUrgentProgressHtml(item) {
   const meta = INTERNAL_PROGRESS_STATE_META_TABLE[st] || INTERNAL_PROGRESS_STATE_META_TABLE.awaiting_handler;
   const dotHtml = meta.pulse ? '<span class="pulse-dot"></span>' : '';
   const timerHtml = prog.lastActivityAt
-    ? renderLastActivityIsoSpanHtml(prog.lastActivityAt, { prefix: meta.prefix, compact: true })
+    ? renderLastActivityIsoSpanHtml(prog.lastActivityAt, { mode: meta.timerMode, prefix: meta.prefix, compact: true })
     : '';
   const pillsHtml = `<span class="pc-status-badge ${esc(meta.badgeCls)}" style="display:inline-flex;align-items:center;gap:5px;">${dotHtml}${esc(prog.label)}</span>${timerHtml}`;
   const guidanceText = prog.actorLabel ? `${prog.label}（${prog.actorLabel}）` : String(prog.label || '');
@@ -289,9 +289,9 @@ function renderWorkGoalCardHtml(wg, { isHistorical = false } = {}) {
   const goalTimerHtml = goalActivityIso
     ? renderLastActivityIsoSpanHtml(goalActivityIso, {
         taskId: wg.rootTaskId || '',
-        prefix: '最近执行 ',
+        mode: isLiveGoal ? 'executing' : 'waiting',
         compact: true,
-        liveGreen: true,
+        liveGreen: isLiveGoal,
       })
     : '';
   return `
@@ -708,9 +708,9 @@ export function renderProjectCenterOverview(containerEl, data = {}, callbacks = 
             const grpPulseHtml = grpIsLive ? '<span class="pulse-dot"></span>' : '';
             const grpTimerHtml = grpActivityIso
               ? renderLastActivityIsoSpanHtml(grpActivityIso, {
-                  prefix: '最近执行 ',
+                  mode: grpIsLive ? 'executing' : 'waiting',
                   compact: true,
-                  liveGreen: true,
+                  liveGreen: grpIsLive,
                 })
               : '';
             const openByDefault = gIdx < 3 ? ' open' : '';
@@ -735,9 +735,9 @@ export function renderProjectCenterOverview(containerEl, data = {}, callbacks = 
                     const rowTimerHtml = rowActivityIso
                       ? renderLastActivityIsoSpanHtml(rowActivityIso, {
                           taskId: tk.taskId || '',
-                          prefix: '最近执行 ',
+                          mode: rowLive ? 'executing' : 'waiting',
                           compact: true,
-                          liveGreen: true,
+                          liveGreen: rowLive,
                           waitingOnTimer: Boolean(tk.waitingOnTimer),
                         })
                       : '';
@@ -774,7 +774,7 @@ export function renderProjectCenterOverview(containerEl, data = {}, callbacks = 
           const timerHtml = activityIso
             ? renderLastActivityIsoSpanHtml(activityIso, {
                 taskId: tk.taskId || '',
-                prefix: '最近执行 ',
+                mode: 'executing',
                 compact: true,
                 liveGreen: true,
                 waitingOnTimer: Boolean(tk.waitingOnTimer),

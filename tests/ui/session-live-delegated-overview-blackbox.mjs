@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict';
+import './hydrate-ui-schema.mjs';
 import { renderLiveDelegatedFeedHtml } from '../../docs/ui/components/live-delegated-feed.js';
 import { buildAskExplicitDraft } from '../../docs/ui/views/session/composer-bar.js';
 import { renderProjectCenterOverview } from '../../docs/ui/views/project-overview.js';
@@ -199,6 +200,79 @@ assert.match(askDraft, /TKT-99/);
 
 // Empty dynamic feed when all tasks are finished
 assert.equal(renderLiveDelegatedFeedHtml([completedRoot], [completedRoot], {}), '');
+
+// 2b. Waiting/handoff (>= 5m old) and settled/completed children must NOT render red timeout pill (`is-stalled`)
+{
+  const fifteenMinsAgoIso = new Date(Date.now() - 15 * 60 * 1000).toISOString();
+  const twentyMinsAgoIso = new Date(Date.now() - 20 * 60 * 1000).toISOString();
+  const handoffWorker = {
+    taskId: 'worker-handoff-1',
+    rootTaskId: 'root-live-1',
+    parentTaskId: 'root-live-1',
+    projectId: 'humanagent',
+    title: 'Worker B2: 门户分页检索',
+    status: 'waiting_review',
+    stage: 'ready_for_review',
+    runtimeStatus: 'idle',
+    subagentRole: 'worker',
+    agentKey: 'humanagent:explicit',
+    currentOwner: 'humanagent:explicit',
+    lastActivityAt: fifteenMinsAgoIso,
+    updatedAt: fifteenMinsAgoIso,
+    deliveryOutcome: 'executed_pending_review',
+    milestone: {
+      kind: 'handoff',
+      priority: 2,
+      headline: '已执行待审查',
+      summary: '等待独立 Reviewer 或 Lead 验收',
+      handoffTo: '等待独立 Reviewer 或 Lead 验收',
+      hasFullResult: false,
+      updatedAt: fifteenMinsAgoIso,
+    },
+    availableOperations: [],
+  };
+  const oldCompletedWorker = {
+    ...completedChildOfLiveRoot,
+    taskId: 'worker-done-old-1',
+    lastActivityAt: twentyMinsAgoIso,
+    updatedAt: twentyMinsAgoIso,
+    milestone: {
+      ...completedChildOfLiveRoot.milestone,
+      updatedAt: twentyMinsAgoIso,
+    },
+  };
+  const waitFeedHtml = renderLiveDelegatedFeedHtml(
+    [liveRoot, liveWorker, handoffWorker, oldCompletedWorker],
+    [liveRoot, liveWorker, handoffWorker, oldCompletedWorker],
+    { proj: { id: 'humanagent' } },
+  );
+  const handoffCardIdx = waitFeedHtml.indexOf('data-live-delegated-task="worker-handoff-1"');
+  const doneOldCardIdx = waitFeedHtml.indexOf('data-live-delegated-task="worker-done-old-1"');
+  assert.ok(handoffCardIdx >= 0 && doneOldCardIdx >= 0, 'handoff and old completed workers must render');
+
+  const handoffCardSlice = waitFeedHtml.slice(handoffCardIdx, doneOldCardIdx);
+  assert.match(handoffCardSlice, /live-activity-timer is-compact is-waiting/, 'handoff waiting worker must use calm .is-waiting timer');
+  assert.match(handoffCardSlice, /data-activity-mode="waiting"/);
+  assert.match(handoffCardSlice, /data-allow-stall="0"/);
+  assert.match(handoffCardSlice, /已等待 /);
+  assert.doesNotMatch(handoffCardSlice, /is-stalled/, 'waiting/handoff worker must never look timed out');
+  assert.doesNotMatch(handoffCardSlice, /最近执行 /, 'waiting/handoff worker must not claim 最近执行');
+  assert.doesNotMatch(handoffCardSlice, /疑似卡滞/, 'waiting/handoff worker tooltip must not warn 疑似卡滞');
+
+  const doneOldCardSlice = waitFeedHtml.slice(doneOldCardIdx);
+  assert.match(doneOldCardSlice, /live-activity-timer is-compact is-settled/, 'completed worker must use calm .is-settled timer');
+  assert.match(doneOldCardSlice, /data-activity-mode="completed"/);
+  assert.match(doneOldCardSlice, /data-allow-stall="0"/);
+  assert.match(doneOldCardSlice, /完成于 /);
+  assert.doesNotMatch(doneOldCardSlice, /data-last-activity-at=/, 'completed static timer must not carry live tick timestamp');
+  assert.doesNotMatch(doneOldCardSlice, /is-stalled/, 'completed worker must never turn red');
+
+  const liveCardIdx = waitFeedHtml.indexOf('data-live-delegated-task="worker-live-1"');
+  const liveCardSlice = waitFeedHtml.slice(liveCardIdx, handoffCardIdx);
+  assert.match(liveCardSlice, /live-activity-timer is-compact is-live-green/, 'active executing worker keeps green timer');
+  assert.match(liveCardSlice, /最近执行 /);
+  assert.match(liveCardSlice, /data-allow-stall="1"/);
+}
 
 // 3. Overview renders breathing pulse dot & green live-activity timer on single-project and CEO scopes
 function mkOverviewContainer() {

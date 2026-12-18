@@ -619,6 +619,7 @@ export function buildTaskJournalStreamView(focusedTask, entries = [], opts = {})
   const liveActivityHtml = (streamState.activityMode === 'live' && effectiveActivityIso)
     ? renderLastActivityIsoSpanHtml(effectiveActivityIso, {
         taskId: focusedTask?.taskId || '',
+        mode: 'executing',
         prefix: '最近活动 ',
         showClock: false,
         compact: false,

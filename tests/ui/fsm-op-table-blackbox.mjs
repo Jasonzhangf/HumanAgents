@@ -32,7 +32,10 @@ import {
 import {
   isTaskOpEnabled,
   getTaskOpDisabledReason,
+  renderLastActivityIsoSpanHtml,
   renderLastActivitySpanHtml,
+  resolveActivityTimerMode,
+  tickLiveActivityTimers,
 } from '../../docs/ui/operators/task-activity.js';
 import {
   renderRoleChipHtml,
@@ -690,6 +693,58 @@ assert.equal(approvedSubmit.disabled, false);
   assert.equal(renderLastActivitySpanHtml({ taskId: 't-q', status: 'queued', runtimeStatus: 'idle', lastActivityAt: oldIso }), '');
   assert.equal(renderLastActivitySpanHtml(waitingIdleParent, [waitingIdleParent, runningChild]), '');
   assert.ok(renderLastActivitySpanHtml(runningChild, [waitingIdleParent, runningChild]).includes('live-activity-timer'));
+
+  // Activity timer modes & stall isolation
+  assert.equal(resolveActivityTimerMode({ status: 'running', runtimeStatus: 'busy' }), 'executing');
+  assert.equal(resolveActivityTimerMode({ status: 'waiting', runtimeStatus: 'idle', stage: 'ready_for_review' }, { milestoneKind: 'handoff' }), 'waiting');
+  assert.equal(resolveActivityTimerMode({ status: 'succeeded', runtimeStatus: 'idle', stage: 'closed' }, { milestoneKind: 'completed' }), 'completed');
+  assert.equal(resolveActivityTimerMode({ status: 'failed', runtimeStatus: 'idle', stage: 'closed' }, { milestoneKind: 'problem' }), 'problem');
+
+  const execStalledHtml = renderLastActivityIsoSpanHtml(oldIso, { taskId: 't-exec-old', mode: 'executing', compact: true });
+  assert.ok(execStalledHtml.includes('is-stalled') && execStalledHtml.includes('最近执行 ') && execStalledHtml.includes('前') && execStalledHtml.includes('data-allow-stall="1"'));
+
+  const waitOldHtml = renderLastActivityIsoSpanHtml(oldIso, { taskId: 't-wait-old', mode: 'waiting', compact: true });
+  assert.ok(waitOldHtml.includes('is-waiting') && waitOldHtml.includes('已等待 ') && !waitOldHtml.includes('前') && !waitOldHtml.includes('is-stalled') && waitOldHtml.includes('data-allow-stall="0"'));
+
+  const settledHtml = renderLastActivityIsoSpanHtml(oldIso, { taskId: 't-done-old', mode: 'completed', compact: true });
+  assert.ok(settledHtml.includes('is-settled') && settledHtml.includes('完成于 ') && !settledHtml.includes('is-stalled') && !settledHtml.includes('data-last-activity-at='));
+
+  const mkMockTimerEl = (attrs, initiallyStalled = false) => {
+    const map = new Map(Object.entries(attrs));
+    const classes = new Set(initiallyStalled ? ['live-activity-timer', 'is-stalled'] : ['live-activity-timer']);
+    return {
+      textContent: '',
+      getAttribute: (k) => (map.has(k) ? map.get(k) : null),
+      classList: {
+        contains: (c) => classes.has(c),
+        toggle: (c, force) => (force ? classes.add(c) : classes.delete(c)),
+        remove: (c) => classes.delete(c),
+      },
+    };
+  };
+  const mockWaitEl = mkMockTimerEl({
+    'data-last-activity-at': oldIso,
+    'data-activity-prefix': '已等待 ',
+    'data-suffix-ago': '0',
+    'data-show-clock': '0',
+    'data-waiting-timer': '0',
+    'data-allow-stall': '0',
+    'data-stall-threshold': '300',
+  }, true);
+  const mockExecEl = mkMockTimerEl({
+    'data-last-activity-at': oldIso,
+    'data-activity-prefix': '最近执行 ',
+    'data-suffix-ago': '1',
+    'data-show-clock': '0',
+    'data-waiting-timer': '0',
+    'data-allow-stall': '1',
+    'data-stall-threshold': '300',
+  }, false);
+  tickLiveActivityTimers({ querySelectorAll: () => [mockWaitEl, mockExecEl] });
+  assert.equal(mockWaitEl.classList.contains('is-stalled'), false, 'tickLiveActivityTimers must strip/never add is-stalled on waiting timer');
+  assert.ok(mockWaitEl.textContent.startsWith('已等待 ') && !mockWaitEl.textContent.endsWith('前'), `waiting tick text expected 已等待 <dur>, got ${mockWaitEl.textContent}`);
+  assert.equal(mockExecEl.classList.contains('is-stalled'), true, 'tickLiveActivityTimers must still mark stalled executing timers');
+  assert.ok(mockExecEl.textContent.startsWith('最近执行 ') && mockExecEl.textContent.endsWith('前'));
 
   // Sidebar standby status label & color-coded Role Chip tests
   assert.equal(resolveSidebarChildStatusLabel({ status: 'waiting', semanticStage: '等待内部交付' }), '等待内部交付');
