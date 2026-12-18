@@ -350,10 +350,23 @@ impl KernelRuntime {
         if gate_paused {
             return Vec::new();
         }
+        let all_tickets = self.list_structured_tickets(None);
+        let tickets_by_id: std::collections::HashMap<&str, &ha_types::TicketRecord> = all_tickets
+            .iter()
+            .map(|t| (t.ticket_id.as_str(), t))
+            .collect();
         let plan_out = {
             let st = self.state.read().unwrap_or_else(|e| e.into_inner());
             let queue_vec: Vec<String> = st.queue.iter().cloned().collect();
-            let resolve_hub = |snap: &TaskSnapshot| self.resolve_registered_explicit_hub(snap);
+            let registered_agents = Self::collect_registered_agent_keys_in_state(&st);
+            let resolve_hub = |snap: &TaskSnapshot| {
+                Self::resolve_registered_explicit_hub_in_state(
+                    &st.tasks,
+                    &tickets_by_id,
+                    &registered_agents,
+                    snap,
+                )
+            };
             let ctx = ZombieDeadlockContext {
                 tasks: &st.tasks,
                 active: &st.active,

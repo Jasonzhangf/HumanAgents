@@ -101,26 +101,24 @@ impl KernelRuntime {
         }
     }
 
-    /// Walk up the persisted Ticket lineage (`ticket_id` -> `parent_ticket_id` -> root `from_agent_key`)
-    /// and `parent_task_id` chain, then resolve the root initiator strictly via
-    /// `ORIGIN_INITIATOR_RESOLUTION_TABLE` (`appsdk_table_engine`). Returns `Err` when persisted
-    /// responsibility facts are missing; never guesses from `tkt-ceo-` prefixes and never fabricates
-    /// human approval.
-    pub fn try_resolve_origin_initiator(&self, snap: &TaskSnapshot) -> Result<String, KernelError> {
+    /// Pure in-state variant of `try_resolve_origin_initiator` that walks `parent_ticket_id`
+    /// and `parent_task_id` without acquiring `self.state` or reloading `tickets.jsonl`.
+    pub(crate) fn try_resolve_origin_initiator_in_state(
+        tasks: &std::collections::HashMap<String, TaskSnapshot>,
+        tickets_by_id: &std::collections::HashMap<&str, &ha_types::TicketRecord>,
+        snap: &TaskSnapshot,
+    ) -> Result<String, KernelError> {
         let root_ticket_issuer: Option<String> = snap
             .ticket_id
             .as_deref()
             .map(str::trim)
             .filter(|s| !s.is_empty())
             .and_then(|start_tkt_id| {
-                let tickets = self.list_structured_tickets(None);
-                let by_id: std::collections::HashMap<&str, &ha_types::TicketRecord> =
-                    tickets.iter().map(|t| (t.ticket_id.as_str(), t)).collect();
                 let mut cur_id = start_tkt_id;
                 let mut root_from: Option<String> = None;
                 let mut seen = HashSet::new();
                 while seen.insert(cur_id.to_string()) {
-                    if let Some(rec) = by_id.get(cur_id) {
+                    if let Some(rec) = tickets_by_id.get(cur_id) {
                         root_from = Some(rec.from_agent_key.clone());
                         if let Some(parent_tkt) = rec.parent_ticket_id.as_deref() {
                             cur_id = parent_tkt;
@@ -132,8 +130,7 @@ impl KernelRuntime {
                 root_from
             });
 
-        let root_task: TaskSnapshot = {
-            let st = self.read_state();
+        let root_task: &TaskSnapshot = {
             let mut cur = snap;
             let mut visited = HashSet::new();
             visited.insert(cur.task_id.clone());
@@ -141,13 +138,13 @@ impl KernelRuntime {
                 if !visited.insert(pid.to_string()) {
                     break;
                 }
-                if let Some(parent) = st.tasks.get(pid) {
+                if let Some(parent) = tasks.get(pid) {
                     cur = parent;
                 } else {
                     break;
                 }
             }
-            cur.clone()
+            cur
         };
 
         ha_operators::escalation_op::resolve_origin_initiator_from_facts(
@@ -162,6 +159,29 @@ impl KernelRuntime {
         )
         .map(|(_, agent)| agent)
         .map_err(KernelError::Invalid)
+    }
+
+    /// Walk up the persisted Ticket lineage (`ticket_id` -> `parent_ticket_id` -> root `from_agent_key`)
+    /// and `parent_task_id` chain, then resolve the root initiator strictly via
+    /// `ORIGIN_INITIATOR_RESOLUTION_TABLE` (`appsdk_table_engine`). Returns `Err` when persisted
+    /// responsibility facts are missing; never guesses from `tkt-ceo-` prefixes and never fabricates
+    /// human approval.
+    pub fn try_resolve_origin_initiator(&self, snap: &TaskSnapshot) -> Result<String, KernelError> {
+        let tickets = if snap
+            .ticket_id
+            .as_deref()
+            .is_some_and(|s| !s.trim().is_empty())
+        {
+            self.list_structured_tickets(None)
+        } else {
+            Vec::new()
+        };
+        let tickets_by_id: std::collections::HashMap<&str, &ha_types::TicketRecord> = tickets
+            .iter()
+            .map(|t| (t.ticket_id.as_str(), t))
+            .collect();
+        let st = self.read_state();
+        Self::try_resolve_origin_initiator_in_state(&st.tasks, &tickets_by_id, snap)
     }
 
     /// Build layered upward escalation chain strictly from persisted responsibility facts.

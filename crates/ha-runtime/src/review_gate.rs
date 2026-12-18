@@ -45,8 +45,9 @@ impl KernelRuntime {
         is_registered_agent_in_keys_pure(agent_key, &self.collect_registered_agent_keys())
     }
 
-    pub(crate) fn collect_registered_agent_keys(&self) -> HashSet<String> {
-        let st = self.read_state();
+    pub(crate) fn collect_registered_agent_keys_in_state(
+        st: &crate::RuntimeState,
+    ) -> HashSet<String> {
         st.workspaces
             .global_projects
             .iter()
@@ -55,9 +56,18 @@ impl KernelRuntime {
             .collect()
     }
 
-    pub(crate) fn resolve_registered_explicit_hub(&self, snap: &TaskSnapshot) -> String {
-        let registered_agents = self.collect_registered_agent_keys();
-        let origin = match self.try_resolve_origin_initiator(snap) {
+    pub(crate) fn collect_registered_agent_keys(&self) -> HashSet<String> {
+        let st = self.read_state();
+        Self::collect_registered_agent_keys_in_state(&st)
+    }
+
+    pub(crate) fn resolve_registered_explicit_hub_in_state(
+        tasks: &std::collections::HashMap<String, TaskSnapshot>,
+        tickets_by_id: &std::collections::HashMap<&str, &ha_types::TicketRecord>,
+        registered_agents: &HashSet<String>,
+        snap: &TaskSnapshot,
+    ) -> String {
+        let origin = match Self::try_resolve_origin_initiator_in_state(tasks, tickets_by_id, snap) {
             Ok(origin) => origin,
             Err(err) => {
                 eprintln!(
@@ -70,7 +80,31 @@ impl KernelRuntime {
         ha_operators::status_projection_op::resolve_project_scoped_explicit_hub(
             snap.project_id.as_deref(),
             &origin,
+            registered_agents,
+        )
+    }
+
+    pub(crate) fn resolve_registered_explicit_hub(&self, snap: &TaskSnapshot) -> String {
+        let tickets = if snap
+            .ticket_id
+            .as_deref()
+            .is_some_and(|s| !s.trim().is_empty())
+        {
+            self.list_structured_tickets(None)
+        } else {
+            Vec::new()
+        };
+        let tickets_by_id: std::collections::HashMap<&str, &ha_types::TicketRecord> = tickets
+            .iter()
+            .map(|t| (t.ticket_id.as_str(), t))
+            .collect();
+        let st = self.read_state();
+        let registered_agents = Self::collect_registered_agent_keys_in_state(&st);
+        Self::resolve_registered_explicit_hub_in_state(
+            &st.tasks,
+            &tickets_by_id,
             &registered_agents,
+            snap,
         )
     }
 

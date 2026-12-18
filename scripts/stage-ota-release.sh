@@ -45,9 +45,9 @@ OS_NAME="$(uname -s | tr '[:upper:]' '[:lower:]')"
 [ "$OS_NAME" = "darwin" ] && OS_NAME="macos"
 ARCH_NAME="$(uname -m)"
 [ "$ARCH_NAME" = "arm64" ] && ARCH_NAME="aarch64"
-if curl -sf "http://127.0.0.1:${PORT}/api/health" >/dev/null 2>&1; then
+if curl -sf --connect-timeout 3 --max-time 10 "http://127.0.0.1:${PORT}/api/health" >/dev/null 2>&1; then
   echo "==> Registering cluster OTA artifact (${OS_NAME}/${ARCH_NAME} @ ${VERSION_TAG})"
-  curl -sf -X PUT \
+  curl -sf --connect-timeout 5 --max-time 30 -X PUT \
     --data-binary "@${BIN_PATH}" \
     "http://127.0.0.1:${PORT}/api/daemon/releases/artifacts/${OS_NAME}/${ARCH_NAME}?version=${VERSION_TAG}" \
     >/dev/null || true
