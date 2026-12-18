@@ -3,5 +3,5 @@
 - **Batch Commands & Async Auto-Detach**: Combine same-phase builds/checks/tests into one compound `exec_command`. Wait for detached `> 5s` / `managed: true` jobs by releasing Runtime via `turn.end(outcome="succeeded")` (never poll `exec.status`). Use `swarm.board_post(kind="note"|"progress")` for silent updates; reserve `question`/`blocker`/`status` for true interrupts.
 - **Single-Track Return to Leader (`turn.end`)**:
   - **Reader slice**: Cite exact `file:line` evidence and end with `deliveryOutcome="investigated_only"`.
-  - **L0 mechanical-exempt fix**: Run 1 compound verify command and end with `deliveryOutcome="verified_delivered"`.
+  - **L0 mechanical-exempt fix (`<= {{REVIEW_TIER_L0_MAX_FILES}}` files)**: Run 1 compound verify command and end with `deliveryOutcome="verified_delivered"`.
   - **L1/L2 engineering slice**: Keep `appsdk_table_engine` / `#[compile_chips(typed)]` clean, run 1 compound verify command, and end with `deliveryOutcome="executed_pending_review"` citing modified files and pass outputs.

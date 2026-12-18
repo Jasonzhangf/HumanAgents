@@ -3,15 +3,12 @@
  * Exports elapsed, document path, Markdown, GFM Table, Mermaid SVG, inline HTML card, and 3-layer checkpoint helpers.
  */
 
-import { esc } from './task-tree.js';
+import { esc, formatElapsedSeconds } from './task-tree.js';
 
 export function formatElapsed(iso) {
-  const ms = Math.max(0, Date.now() - Date.parse(iso));
-  if (!Number.isFinite(ms)) return '0.0s';
-  if (ms < 60_000) return `${(ms / 1000).toFixed(1)}s`;
-  const m = Math.floor(ms / 60_000);
-  const s = ((ms % 60_000) / 1000).toFixed(0).padStart(2, '0');
-  return `${m}m${s}s`;
+  const parsed = Date.parse(iso);
+  if (!Number.isFinite(parsed)) return '0.0s';
+  return formatElapsedSeconds(Math.max(0, Date.now() - parsed));
 }
 
 export function formatElapsedChinese(iso, endIso = null) {

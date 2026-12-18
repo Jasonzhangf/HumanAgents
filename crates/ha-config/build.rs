@@ -9,6 +9,12 @@ mod op_contract_table;
 #[allow(dead_code)]
 #[path = "src/prompt_table.rs"]
 mod prompt_table;
+#[path = "src/role_budget_table.rs"]
+mod role_budget_table;
+#[path = "src/env_tuning_table.rs"]
+mod env_tuning_table;
+#[path = "src/prompt_kernel_table.rs"]
+mod prompt_kernel_table;
 
 use op_contract_table::{
     RoleSurfaceMask, ACP_OP_CONTRACT_TABLE, ARCHITECTURAL_PERMISSION_LAW_TABLE,
@@ -28,6 +34,9 @@ fn main() {
     println!("cargo:rerun-if-changed=build.rs");
     println!("cargo:rerun-if-changed=src/prompt_table.rs");
     println!("cargo:rerun-if-changed=src/op_contract_table.rs");
+    println!("cargo:rerun-if-changed=src/role_budget_table.rs");
+    println!("cargo:rerun-if-changed=src/env_tuning_table.rs");
+    println!("cargo:rerun-if-changed=src/prompt_kernel_table.rs");
 
     compile_and_verify_op_contract_lists(&out_dir);
 
@@ -48,6 +57,7 @@ fn main() {
             item.id,
             abs.display()
         );
+        let content = render_role_budget_tokens(&content);
         if item_map.insert(item.id, content).is_some() {
             panic!("duplicate prompt item id `{}` in PROMPT_ITEM_TABLE", item.id);
         }
@@ -111,6 +121,32 @@ fn main() {
         let compiled_md = parts.join("\n\n") + "\n";
         write_if_changed(&compiled_dir.join(role.compiled_filename), &compiled_md);
     }
+}
+
+fn render_role_budget_tokens(content: &str) -> String {
+    let mut rendered = content.to_string();
+    for rule in role_budget_table::ROLE_TURN_BUDGET_POLICY_TABLE {
+        let Some(token) = rule.prompt_token else { continue };
+        let value = if token.ends_with("MAX_FILES}}") {
+            rule.max_changed_files
+        } else {
+            rule.max_tool_calls
+        };
+        rendered = rendered.replace(token, &value.to_string());
+    }
+    for rule in prompt_kernel_table::PROMPT_KERNEL_TOKEN_TABLE {
+        rendered = rendered.replace(rule.token, &rule.value.to_string());
+    }
+    for leftover in rendered.split("{{").skip(1) {
+        let token_head = leftover.split("}}").next().unwrap_or("");
+        assert!(
+            !token_head.starts_with("ROLE_BUDGET_")
+                && !token_head.starts_with("RETRY_")
+                && !token_head.starts_with("REVIEW_"),
+            "unresolved prompt kernel token `{{{{{token_head}}}}}`"
+        );
+    }
+    rendered
 }
 
 fn compile_and_verify_op_contract_lists(out_dir: &Path) {

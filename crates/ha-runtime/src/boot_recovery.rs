@@ -463,14 +463,28 @@ impl KernelRuntime {
             )
         };
         let persisted_tickets_idx = self.load_ticket_ledger_index();
-        let plan = ha_operators::fsm::resolve_boot_recovery_plan(
-            &pre_stop_snapshots,
-            &persisted_tickets_idx.all,
-            &shared_main_with_unfinished_turn,
-            &pending_timer_task_ids,
-            &paused_projects,
-            &paused_agents,
-        );
+        use ha_operators::subjects::s7_boot_recovery_plan::{
+            s7_boot_recovery_plan, BootRecoveryContext, BootRecoveryPlanRequest,
+        };
+        use pipeline_runtime::ontology::CompositeChip;
+        let boot_ctx = BootRecoveryContext {
+            tasks: &pre_stop_snapshots,
+            tickets: &persisted_tickets_idx.all,
+            shared_main_with_unfinished_turn: &shared_main_with_unfinished_turn,
+            pending_timer_task_ids: &pending_timer_task_ids,
+            paused_projects: &paused_projects,
+            paused_agents: &paused_agents,
+        };
+        let plan = *s7_boot_recovery_plan()
+            .run(
+                &boot_ctx,
+                BootRecoveryPlanRequest {
+                    recovery_enabled: !skip_recovery,
+                },
+            )
+            .expect("S7_BOOT_RECOVERY_PLAN must plan boot recovery")
+            .0
+            .expect("boot recovery is enabled when invoked");
 
         // Prune dead pre-spawned and orphan/parentless child tasks leaf-first on boot.
         if !plan.prune_orphan_children.is_empty() {

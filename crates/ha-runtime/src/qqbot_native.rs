@@ -1102,16 +1102,12 @@ pub(crate) async fn native_start_gateway(
                 let mut seen_ids: VecDeque<String> = VecDeque::with_capacity(512);
         let mut seen_set: HashSet<String> = HashSet::with_capacity(512);
         let batches: Arc<Mutex<HashMap<String, PendingBatch>>> = Arc::new(Mutex::new(HashMap::new()));
-        let window_ms = std::env::var("HA_QQBOT_BATCH_WINDOW_MS")
-            .ok()
-            .and_then(|s| s.parse::<u64>().ok())
-            .filter(|&n| n > 0)
-            .unwrap_or(30_000);
-        let max_wait_ms = std::env::var("HA_QQBOT_BATCH_MAX_WAIT_MS")
-            .ok()
-            .and_then(|s| s.parse::<u64>().ok())
-            .filter(|&n| n > 0)
-            .unwrap_or(60_000);
+        let window_ms = ha_config::env_tuning_table::env_tuning_u64_or_default(
+            "HA_QQBOT_BATCH_WINDOW_MS",
+        );
+        let max_wait_ms = ha_config::env_tuning_table::env_tuning_u64_or_default(
+            "HA_QQBOT_BATCH_MAX_WAIT_MS",
+        );
 
         // Background 1s batch-flush ticker for 30s trailing / 60s max-wait coalescing.
         let batches_flusher = Arc::clone(&batches);

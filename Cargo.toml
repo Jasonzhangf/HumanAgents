@@ -2,6 +2,7 @@
 resolver = "2"
 members = [
   "crates/ha-types",
+  "crates/ha-compile-gate",
   "crates/ha-config",
   "crates/ha-store",
   "crates/ha-operators",

@@ -895,6 +895,38 @@ fn normalize_review_path(path: &str) -> String {
     ha_types::normalize_review_path(path)
 }
 
+/// Match mode for a `REVIEW_SURFACE_PATH_PATTERN_TABLE` row.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ReviewSurfacePathMatchKind {
+    PathSubstring,
+    ExactFileName,
+    FileNameSuffix,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ReviewSurfacePathPatternRule {
+    pub pattern: &'static str,
+    pub match_kind: ReviewSurfacePathMatchKind,
+}
+
+// @table:decisions object=ReviewSurfacePathPattern module=review_op
+pub const REVIEW_SURFACE_PATH_PATTERN_TABLE: &[ReviewSurfacePathPatternRule] = &[
+    ReviewSurfacePathPatternRule { pattern: "crates/ha-operators/src/subjects/", match_kind: ReviewSurfacePathMatchKind::PathSubstring },
+    ReviewSurfacePathPatternRule { pattern: "crates/ha-store/", match_kind: ReviewSurfacePathMatchKind::PathSubstring },
+    ReviewSurfacePathPatternRule { pattern: ".appsdk/", match_kind: ReviewSurfacePathMatchKind::PathSubstring },
+    ReviewSurfacePathPatternRule { pattern: "scripts/chip-freeze-gate", match_kind: ReviewSurfacePathMatchKind::PathSubstring },
+    ReviewSurfacePathPatternRule { pattern: "node_proxy", match_kind: ReviewSurfacePathMatchKind::PathSubstring },
+    ReviewSurfacePathPatternRule { pattern: "cluster/", match_kind: ReviewSurfacePathMatchKind::PathSubstring },
+    ReviewSurfacePathPatternRule { pattern: "ota", match_kind: ReviewSurfacePathMatchKind::PathSubstring },
+    ReviewSurfacePathPatternRule { pattern: "security", match_kind: ReviewSurfacePathMatchKind::PathSubstring },
+    ReviewSurfacePathPatternRule { pattern: "auth", match_kind: ReviewSurfacePathMatchKind::PathSubstring },
+    ReviewSurfacePathPatternRule { pattern: "permission", match_kind: ReviewSurfacePathMatchKind::PathSubstring },
+    ReviewSurfacePathPatternRule { pattern: "build.rs", match_kind: ReviewSurfacePathMatchKind::ExactFileName },
+    ReviewSurfacePathPatternRule { pattern: "_table.rs", match_kind: ReviewSurfacePathMatchKind::FileNameSuffix },
+    ReviewSurfacePathPatternRule { pattern: "cargo.toml", match_kind: ReviewSurfacePathMatchKind::ExactFileName },
+    ReviewSurfacePathPatternRule { pattern: "cargo.lock", match_kind: ReviewSurfacePathMatchKind::ExactFileName },
+];
+
 /// Returns `true` when `path` touches chips, declarative rule tables, persistence store,
 /// security/permission boundaries, cross-machine/OTA protocols, or build/lock manifests.
 pub fn path_is_high_risk_review_surface(path: &str) -> bool {
@@ -903,21 +935,14 @@ pub fn path_is_high_risk_review_surface(path: &str) -> bool {
         return false;
     }
     let file_name = norm.rsplit('/').next().unwrap_or(norm.as_str());
-    norm.contains("crates/ha-operators/src/subjects/")
-        || norm.contains("crates/ha-store/")
-        || norm.contains(".appsdk/")
-        || norm.contains("scripts/chip-freeze-gate")
-        || norm.contains("node_proxy")
-        || norm.contains("cluster/")
-        || norm.contains("ota")
-        || norm.contains("security")
-        || norm.contains("auth")
-        || norm.contains("permission")
-        || file_name == "build.rs"
-        || file_name == "op_contract_table.rs"
-        || file_name.ends_with("_table.rs")
-        || file_name == "cargo.toml"
-        || file_name == "cargo.lock"
+    find_rule(REVIEW_SURFACE_PATH_PATTERN_TABLE, |rule| match rule.match_kind {
+        ReviewSurfacePathMatchKind::PathSubstring => norm.contains(rule.pattern),
+        ReviewSurfacePathMatchKind::ExactFileName => file_name == rule.pattern,
+        ReviewSurfacePathMatchKind::FileNameSuffix => file_name.ends_with(rule.pattern),
+    })
+    .ok()
+    .flatten()
+    .is_some()
 }
 
 /// Returns `true` when `path` is a non-high-risk documentation or minor configuration file.
@@ -974,7 +999,7 @@ pub fn classify_review_tier_from_paths(
     let touches_high_risk_surface = unique.iter().any(|p| path_is_high_risk_review_surface(p));
     let is_docs_or_config_only =
         has_recorded_paths && unique.iter().all(|p| path_is_docs_or_minor_config(p));
-    let changed_file_count_le_3 = unique.len() <= 3;
+    let changed_file_count_le_3 = unique.len() <= ha_config::prompt_kernel_table::REVIEW_TIER_L0_MAX_FILES;
     evaluate_review_tier(ReviewTierFacts {
         has_recorded_paths,
         touches_high_risk_surface,

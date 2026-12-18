@@ -4,6 +4,7 @@ version.workspace = true
 edition.workspace = true
 
 [dependencies]
+ha-compile-gate = { path = "../ha-compile-gate" }
 appsdk-table-engine.workspace = true
 pipeline_runtime.workspace = true
 appsdk-chip-compiler.workspace = true
@@ -22,3 +23,6 @@ sha2 = "0.10"
 
 [dev-dependencies]
 ha-store = { path = "../ha-store" }
+
+[build-dependencies]
+ha-compile-gate = { path = "../ha-compile-gate" }

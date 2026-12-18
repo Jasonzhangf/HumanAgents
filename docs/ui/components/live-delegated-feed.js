@@ -8,6 +8,7 @@
  */
 
 import { LIVE_DELEGATED_ACTION_TABLE } from '../operators/ui-route-table.js';
+import { formatDurationMs } from '../operators/task-tree.js';
 import {
   cleanTaskDisplayTitle,
   esc,
@@ -112,12 +113,6 @@ function resolveFallbackMilestone(task) {
   };
 }
 
-function formatDurationBadge(ms) {
-  const n = Number(ms);
-  if (!Number.isFinite(n) || n <= 0) return '';
-  return n < 1000 ? `${Math.round(n)}ms` : `${(n / 1000).toFixed(1).replace(/\.0$/, '')}s`;
-}
-
 function renderLiveToolTrailHtml(task, milestoneKind) {
   if (milestoneKind === 'problem') return '';
   const ls = task?.liveStats || {};
@@ -138,7 +133,7 @@ function renderLiveToolTrailHtml(task, milestoneKind) {
       const intent = String(st.intent || '').trim();
       const target = String(st.target || '').trim();
       const delta = String(st.fileDelta || '').trim();
-      const dur = formatDurationBadge(st.durationMs);
+      const dur = formatDurationMs(st.durationMs);
       const metaParts = [delta, dur].filter(Boolean).join(' · ');
       return `<div class="live-tool-step-row ${rowCls}" data-live-tool-row="1">
         <span class="live-tool-status-icon">${icon}</span>

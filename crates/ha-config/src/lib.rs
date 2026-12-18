@@ -3,6 +3,10 @@
 //! Builds on ha-types and local configuration resources, without runtime orchestration.
 mod loader;
 pub mod ontology_table;
+pub mod env_tuning_table;
+pub mod prompt_kernel_table;
+pub mod role_budget_table;
+pub use role_budget_table::{lookup_role_turn_budget, RoleBudgetEnforcement, RoleTurnBudgetPolicyRule, ROLE_TURN_BUDGET_POLICY_TABLE};
 pub mod op_contract_table;
 pub mod prompt_table;
 pub mod route_permission_table;

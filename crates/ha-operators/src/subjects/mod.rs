@@ -67,6 +67,7 @@ pub mod s5_turn_settlement;
 pub mod s5_turn_verification;
 pub mod s6_escalation_intake;
 pub mod s6_intake_settlement;
+pub mod s7_boot_recovery_plan;
 pub mod s7_patrol_telemetry;
 pub mod s7_stall_deadlock_plan;
 pub mod s7_usage_telemetry_plan;
@@ -137,6 +138,9 @@ mod tests {
             ("IntakeSettlementRequest", size_of::<super::s6_intake_settlement::IntakeSettlementRequest>(), 64),
             ("SwarmTaskSpawnRequest", size_of::<super::s4_swarm_spawn::SwarmTaskSpawnRequest>(), 64),
             ("QqbotInboundRequest", size_of::<super::s9_edge_channels::QqbotInboundRequest<'static>>(), 64),
+            ("BrowserOpPlanRequest", size_of::<super::s9_edge_channels::BrowserOpPlanRequest>(), 64),
+            ("BrowserTakeoverPlanRequest", size_of::<super::s9_edge_channels::BrowserTakeoverPlanRequest>(), 64),
+            ("BootRecoveryPlanRequest", size_of::<super::s7_boot_recovery_plan::BootRecoveryPlanRequest>(), 64),
             ("ProviderSelectRequest", size_of::<ProviderSelectRequest<'static>>(), 64),
             ("ProviderFailoverRequest", size_of::<ProviderFailoverRequest<'static>>(), 64),
             ("BoardProjectionRequest", size_of::<BoardProjectionRequest>(), 64),

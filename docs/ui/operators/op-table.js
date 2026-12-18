@@ -155,16 +155,9 @@ export function classifyApprovalItemKind(item) {
   return row.category;
 }
 
-// @table:ui object=AgentRole kind=agent_role_meta module=ui
-const AGENT_ROLE_META = {
-  ceo:      { shortLabel: 'CEO',  isUserFacing: true,  isUserFacingSession: true,  isSingleSession: true,  pinnedModel: false },
-  explicit: { shortLabel: '交互', isUserFacing: true,  isUserFacingSession: true,  isSingleSession: true,  pinnedModel: false },
-  implicit: { shortLabel: '隐式', isUserFacing: false, isUserFacingSession: false, isSingleSession: false, pinnedModel: false },
-  auditor:  { shortLabel: '审计', isUserFacing: false, isUserFacingSession: true,  isSingleSession: false, pinnedModel: true },
-  memory:   { shortLabel: '记忆', isUserFacing: false, isUserFacingSession: false, isSingleSession: false, pinnedModel: false },
-  reviewer: { shortLabel: '审查', isUserFacing: false, isUserFacingSession: false, isSingleSession: false, pinnedModel: false },
-  patrol:   { shortLabel: '巡检', isUserFacing: false, isUserFacingSession: false, isSingleSession: false, pinnedModel: false },
-};
+// Agent role rows live in `ha_operators::status_projection_op::AGENT_ROLE_UI_META_TABLE`;
+// hydrated exclusively from `GET /api/system/ui-schema` (zero local copy).
+const AGENT_ROLE_META = {};
 
 function roleKeyOf(agentOrRole) {
   if (!agentOrRole) return '';
@@ -201,11 +194,9 @@ export function resolveAgentRoleShortLabel(agentOrRole) {
   return resolveAgentRoleMeta(agentOrRole).shortLabel;
 }
 
-// @table:ui object=ClusterRole kind=cluster_role_meta module=ui
-const CLUSTER_ROLE_META = {
-  active_ceo:      { isActiveCeo: true,  label: '全局主节点', shortLabel: '主节点' },
-  local_president: { isActiveCeo: false, label: '本地节点',   shortLabel: '本地节点' },
-};
+// Cluster role rows live in `ha_operators::status_projection_op::CLUSTER_ROLE_UI_META_TABLE`;
+// hydrated exclusively from `GET /api/system/ui-schema` (zero local copy).
+const CLUSTER_ROLE_META = {};
 
 export function resolveClusterRoleMeta(roleOrCluster) {
   const key = typeof roleOrCluster === 'string'
@@ -415,6 +406,8 @@ export function hydrateUiSchemaFromBackend(schema) {
   mergeMap(liveSchemaTables.designStatuses, schema.designStatuses);
   mergeMap(liveSchemaTables.memoryStatuses, schema.memoryStatuses);
   mergeMap(liveSchemaTables.roleVisibility, schema.roleVisibility);
+  mergeMap(AGENT_ROLE_META, schema.agentRoles);
+  mergeMap(CLUSTER_ROLE_META, schema.clusterRoles);
   if (schema.sliceContracts && typeof schema.sliceContracts === 'object') {
     liveSchemaTables.sliceContracts = { ...schema.sliceContracts };
   }

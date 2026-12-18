@@ -57,21 +57,18 @@ import {
   syncSplitShellVisibility,
 } from './session/task-header.js';
 import { withPreservedScroll } from '../operators/scroll-preserve.js';
+import { createIntervalLoopController } from '../operators/panel-lifecycle.js';
 import {
   renderLastActivitySpanHtml,
   renderStallBadgeHtml,
   renderStallDiagnosisBannerHtml,
 } from '../operators/task-activity.js';
 
-let activeTracePollTimer = null;
-function stopTracePollLoop() {
-  if (activeTracePollTimer) { clearInterval(activeTracePollTimer); activeTracePollTimer = null; }
-}
+const tracePollLoop = createIntervalLoopController();
+function stopTracePollLoop() { tracePollLoop.stop(); }
 
-let activeAutoDispatchTimer = null;
-function stopAutoDispatchCountdownLoop() {
-  if (activeAutoDispatchTimer) { clearInterval(activeAutoDispatchTimer); activeAutoDispatchTimer = null; }
-}
+const autoDispatchLoop = createIntervalLoopController();
+function stopAutoDispatchCountdownLoop() { autoDispatchLoop.stop(); }
 
 const _optionalViewModules = new Map();
 async function loadOptionalViewModule(spec) {
@@ -694,8 +691,8 @@ async function renderBugsPanel({ proj, taskId, isPanelCurrent, targetTitleEl, ta
   };
 
   const ensureAutoDispatchCountdownTicker = () => {
-    if (activeAutoDispatchTimer) return;
-    activeAutoDispatchTimer = setInterval(() => {
+    if (autoDispatchLoop.isRunning()) return;
+    autoDispatchLoop.start(() => {
       if (state.activePanel !== 'bugs') { stopAutoDispatchCountdownLoop(); return; }
       const now = Date.now();
       document.querySelectorAll('[data-auto-dispatch-live="1"][data-next-eligible-ms]').forEach((el) => {
