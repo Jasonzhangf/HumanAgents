@@ -11,6 +11,7 @@ pub mod ontology;
 pub mod op_args;
 mod provider;
 mod task;
+mod task_journal_status;
 mod ticket_bug;
 
 pub use atomic_fs::*;
@@ -23,5 +24,6 @@ pub use ontology::*;
 pub use op_args::*;
 pub use provider::*;
 pub use task::*;
+pub use task_journal_status::*;
 pub use ticket_bug::*;
 

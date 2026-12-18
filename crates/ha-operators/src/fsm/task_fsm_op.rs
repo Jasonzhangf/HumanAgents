@@ -1282,7 +1282,7 @@ pub struct PostTurnRequeuePolicyRow {
     pub rationale: &'static str,
 }
 
-// @table:decisions object=Task module=fsm
+// @table:decisions object=PostTurnRequeue module=fsm
 pub const POST_TURN_REQUEUE_POLICY_TABLE: &[PostTurnRequeuePolicyRow] = &[
     PostTurnRequeuePolicyRow {
         had_pending_requeue: false,

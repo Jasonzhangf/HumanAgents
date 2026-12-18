@@ -1,12 +1,21 @@
 use crate::JsonlStore;
 use ha_types::{
-    CheckpointData, DeliveryOutcome, ImageAttachment, JournalEntry, SubagentRole,
-    TaskAuthorityRole, TaskErrorInfo, TaskParticipant, TaskSnapshot, TaskStage, TaskStatus,
+    ApprovalResolution, CheckpointData, DeliveryOutcome, ImageAttachment, JournalEntry,
+    SubagentRole, TaskAuthorityRole, TaskErrorInfo, TaskJournalStatusFacts,
+    TaskJournalStatusTrigger, TaskParticipant, TaskSnapshot, TaskStage, TaskStatus,
 };
 use serde::Deserialize;
 use serde_json::{Map, Value};
 use std::borrow::Cow;
 use std::collections::BTreeMap;
+
+/// Applies the shared journal-status decision table to the snapshot.
+/// The target status always comes from `ha_types::TASK_JOURNAL_STATUS_TABLE`.
+fn apply_journal_status(s: &mut TaskSnapshot, facts: TaskJournalStatusFacts) {
+    if let Some(next) = ha_types::derive_task_journal_status(facts) {
+        s.status = next;
+    }
+}
 
 #[derive(Default)]
 struct LightJournalDataMeta {
@@ -524,7 +533,10 @@ fn reduce_created(acc: &mut TaskSnapshotAcc, entry: &JournalEntry) {
     s.stage = str_field(d, "stage")
         .and_then(|x| parse_stage(&x))
         .or(Some(TaskStage::Dispatching));
-    s.status = TaskStatus::Created;
+    apply_journal_status(
+        s,
+        TaskJournalStatusFacts::new(TaskJournalStatusTrigger::Created, s.status),
+    );
     s.last_input_is_human_origin =
         s.creator_id.as_deref() == Some("user") && s.task_category.is_standard();
     if let Some(arr) = d.get("participants").and_then(Value::as_array) {
@@ -549,7 +561,10 @@ fn reduce_resumed_entry(acc: &mut TaskSnapshotAcc, _: &JournalEntry) {
 fn reduce_resumed(acc: &mut TaskSnapshotAcc) {
     let s = &mut acc.snap;
     s.stage = Some(TaskStage::Executing);
-    s.status = TaskStatus::Queued;
+    apply_journal_status(
+        s,
+        TaskJournalStatusFacts::new(TaskJournalStatusTrigger::Resumed, s.status),
+    );
     s.proxy_agent = None;
     s.error = None;
     clear_wait_and_approval(s);
@@ -653,27 +668,24 @@ fn reduce_handoff(acc: &mut TaskSnapshotAcc, entry: &JournalEntry) {
     if let Some(v) = str_field(d, "leaderAgentKey").filter(|x| !x.trim().is_empty()) {
         s.leader_agent_key = Some(v);
     }
+    let handoff_status_facts = TaskJournalStatusFacts::new(
+        TaskJournalStatusTrigger::Handoff,
+        s.status,
+    )
+    .with_stage(s.stage);
     match s.stage {
         Some(TaskStage::ReadyForReview) => {
-            s.status = TaskStatus::ReadyForReview;
+            apply_journal_status(s, handoff_status_facts);
             s.waiting_question = None;
             s.pending_ask = None;
         }
-        Some(TaskStage::BlockedEscalated) => s.status = TaskStatus::Blocked,
-        Some(TaskStage::WaitingUser) => s.status = TaskStatus::Waiting,
+        Some(TaskStage::BlockedEscalated | TaskStage::WaitingUser) => {
+            apply_journal_status(s, handoff_status_facts);
+        }
         Some(TaskStage::Executing | TaskStage::Dispatching) => {
             s.waiting_question = None;
             s.pending_ask = None;
-            if matches!(
-                s.status,
-                TaskStatus::Stopped
-                    | TaskStatus::Failed
-                    | TaskStatus::Succeeded
-                    | TaskStatus::Waiting
-                    | TaskStatus::Blocked
-            ) {
-                s.status = TaskStatus::Queued;
-            }
+            apply_journal_status(s, handoff_status_facts);
         }
         _ => {}
     }
@@ -692,7 +704,10 @@ fn reduce_legacy_lease_released(_acc: &mut TaskSnapshotAcc, _: &JournalEntry) {}
 fn reduce_queued(acc: &mut TaskSnapshotAcc, _: &JournalEntry) {
     let s = &mut acc.snap;
     if s.status != TaskStatus::Succeeded && s.stage != Some(TaskStage::Closed) {
-        s.status = TaskStatus::Queued;
+        apply_journal_status(
+            s,
+            TaskJournalStatusFacts::new(TaskJournalStatusTrigger::Queued, s.status),
+        );
         if s.stage.is_none() || s.stage == Some(TaskStage::Dispatching) {
             s.stage = Some(TaskStage::Dispatching);
         }
@@ -707,7 +722,10 @@ fn reduce_started(acc: &mut TaskSnapshotAcc, entry: &JournalEntry) {
         s.proxy_agent = None;
     }
     s.turn_count = s.turn_count.saturating_add(1);
-    s.status = TaskStatus::Running;
+    apply_journal_status(
+        s,
+        TaskJournalStatusFacts::new(TaskJournalStatusTrigger::Started, s.status),
+    );
     s.stage = Some(TaskStage::Executing);
     s.error = None;
     clear_wait_and_approval(s);
@@ -754,7 +772,10 @@ fn reduce_retry(acc: &mut TaskSnapshotAcc, entry: &JournalEntry) {
 fn reduce_blocked(acc: &mut TaskSnapshotAcc, entry: &JournalEntry) {
     let d = &entry.data;
     let s = &mut acc.snap;
-    s.status = TaskStatus::Blocked;
+    apply_journal_status(
+        s,
+        TaskJournalStatusFacts::new(TaskJournalStatusTrigger::Blocked, s.status),
+    );
     s.stage = Some(TaskStage::BlockedEscalated);
     match str_field(d, "executorDirective").filter(|x| !x.trim().is_empty()) {
         Some(executor_directive) => {
@@ -826,8 +847,12 @@ fn reduce_waiting(acc: &mut TaskSnapshotAcc, entry: &JournalEntry) {
         .as_ref()
         .map(|ap| ap.requires_human)
         .unwrap_or(true);
+    apply_journal_status(
+        s,
+        TaskJournalStatusFacts::new(TaskJournalStatusTrigger::Waiting, s.status)
+            .with_caller_can_wait_user(caller_can_wait_user),
+    );
     if caller_can_wait_user {
-        s.status = TaskStatus::Waiting;
         s.stage = Some(TaskStage::WaitingUser);
         s.pending_ask = Some(ha_types::PendingAsk {
             question: q_text,
@@ -840,7 +865,6 @@ fn reduce_waiting(acc: &mut TaskSnapshotAcc, entry: &JournalEntry) {
         });
         s.current_owner = Some("user".to_string());
     } else {
-        s.status = TaskStatus::Blocked;
         s.stage = Some(TaskStage::BlockedEscalated);
         s.pending_ask = None;
         if let Some(ref pa) = s.proxy_agent {
@@ -861,7 +885,11 @@ fn reduce_approval_resolved(acc: &mut TaskSnapshotAcc, entry: &JournalEntry) {
     }
     match str_field(d, "decision").unwrap_or_default().as_str() {
         "rejected" | "reject" => {
-            s.status = TaskStatus::Failed;
+            apply_journal_status(
+                s,
+                TaskJournalStatusFacts::new(TaskJournalStatusTrigger::ApprovalResolved, s.status)
+                    .with_approval(Some(ApprovalResolution::Rejected)),
+            );
             s.stage = Some(TaskStage::Closed);
             s.error = Some(TaskErrorInfo {
                 code: "approval_rejected".to_string(),
@@ -872,7 +900,11 @@ fn reduce_approval_resolved(acc: &mut TaskSnapshotAcc, entry: &JournalEntry) {
             });
         }
         "approved" | "approve" => {
-            s.status = TaskStatus::Queued;
+            apply_journal_status(
+                s,
+                TaskJournalStatusFacts::new(TaskJournalStatusTrigger::ApprovalResolved, s.status)
+                    .with_approval(Some(ApprovalResolution::Approved)),
+            );
             s.stage = Some(TaskStage::Executing);
             s.proxy_agent = None;
             s.error = None;
@@ -964,7 +996,10 @@ fn reduce_input(acc: &mut TaskSnapshotAcc, entry: &JournalEntry) {
 fn reduce_failed(acc: &mut TaskSnapshotAcc, entry: &JournalEntry) {
     let d = &entry.data;
     let s = &mut acc.snap;
-    s.status = TaskStatus::Failed;
+    apply_journal_status(
+        s,
+        TaskJournalStatusFacts::new(TaskJournalStatusTrigger::Failed, s.status),
+    );
     s.error = Some(TaskErrorInfo {
         code: str_field(d, "code").unwrap_or_else(|| entry.kind.clone()),
         message: str_field(d, "message")
@@ -1472,7 +1507,10 @@ fn reduce_manager_accepted(acc: &mut TaskSnapshotAcc, entry: &JournalEntry) {
     s.accepted_delivery_event_id = str_field(&entry.data, "deliveryEventId");
     s.accepted_delivery_version = entry.data.get("deliveryVersion").and_then(Value::as_u64);
     s.manager_rejection_reason = None;
-    s.status = TaskStatus::Succeeded;
+    apply_journal_status(
+        s,
+        TaskJournalStatusFacts::new(TaskJournalStatusTrigger::ManagerAccepted, s.status),
+    );
     s.stage = Some(TaskStage::Executing);
     s.proxy_agent = None;
     s.waiting_question = None;
@@ -1484,7 +1522,10 @@ fn reduce_manager_rejected(acc: &mut TaskSnapshotAcc, entry: &JournalEntry) {
     s.accepted_delivery_event_id = None;
     s.accepted_delivery_version = None;
     s.manager_rejection_reason = str_field(&entry.data, "reason");
-    s.status = TaskStatus::Queued;
+    apply_journal_status(
+        s,
+        TaskJournalStatusFacts::new(TaskJournalStatusTrigger::ManagerRejected, s.status),
+    );
     s.stage = Some(TaskStage::Executing);
     s.delivery_version = entry
         .data
@@ -1659,3 +1700,111 @@ impl JsonlStore {
     }
 }
 
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn entry(seq: u64, kind: &str, pairs: &[(&str, Value)]) -> JournalEntry {
+        JournalEntry {
+            seq,
+            ts: "2026-12-18T00:00:00Z".to_string(),
+            kind: kind.to_string(),
+            data: pairs
+                .iter()
+                .map(|(k, v)| ((*k).to_string(), v.clone()))
+                .collect(),
+        }
+    }
+
+    fn snapshot_status(entries: &[JournalEntry]) -> TaskStatus {
+        JsonlStore::task_snapshot_from_entries("t1", entries)
+            .expect("snapshot must exist")
+            .status
+    }
+
+    #[test]
+    fn journal_fold_derives_status_from_shared_table() {
+        let created = entry(1, "task.created", &[]);
+        assert_eq!(snapshot_status(&[created.clone()]), TaskStatus::Created);
+
+        let started = entry(2, "task.started", &[]);
+        let failed = entry(3, "task.failed", &[("code", Value::String("x".into()))]);
+        assert_eq!(
+            snapshot_status(&[created.clone(), started.clone(), failed.clone()]),
+            TaskStatus::Failed
+        );
+
+        let handoff_requeue = entry(
+            4,
+            "task.handoff",
+            &[
+                ("toOwner", Value::String("worker".into())),
+                ("stage", Value::String("executing".into())),
+            ],
+        );
+        assert_eq!(
+            snapshot_status(&[created.clone(), started.clone(), failed, handoff_requeue]),
+            TaskStatus::Queued
+        );
+
+        let handoff_review = entry(
+            5,
+            "task.handoff",
+            &[
+                ("toOwner", Value::String("user".into())),
+                ("stage", Value::String("ready_for_review".into())),
+            ],
+        );
+        assert_eq!(
+            snapshot_status(&[created.clone(), started.clone(), handoff_review]),
+            TaskStatus::ReadyForReview
+        );
+
+        let waiting = entry(
+            6,
+            "task.waiting",
+            &[("askedBy", Value::String("user".into()))],
+        );
+        assert_eq!(
+            snapshot_status(&[created, started, waiting]),
+            TaskStatus::Waiting
+        );
+    }
+
+    #[test]
+    fn approval_resolution_and_manager_decision_follow_shared_table() {
+        let created = entry(1, "task.created", &[]);
+        let rejected = entry(
+            2,
+            "task.approval_resolved",
+            &[("decision", Value::String("rejected".into()))],
+        );
+        assert_eq!(
+            snapshot_status(&[created.clone(), rejected]),
+            TaskStatus::Failed
+        );
+
+        let approved = entry(
+            3,
+            "task.approval_resolved",
+            &[("decision", Value::String("approved".into()))],
+        );
+        assert_eq!(
+            snapshot_status(&[created.clone(), approved]),
+            TaskStatus::Queued
+        );
+
+        let accepted = entry(4, "task.accepted", &[]);
+        assert_eq!(
+            snapshot_status(&[created.clone(), accepted]),
+            TaskStatus::Succeeded
+        );
+
+        let manager_rejected = entry(5, "task.rejected", &[]);
+        assert_eq!(
+            snapshot_status(&[created, manager_rejected]),
+            TaskStatus::Queued
+        );
+    }
+}
