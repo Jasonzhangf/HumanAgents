@@ -971,15 +971,34 @@ impl KernelRuntime {
             .unwrap_or_default();
         let mut target_ids: Vec<String> = Vec::new();
         let mut seen: HashSet<String> = HashSet::new();
-        {
-            let st = self.read_state();
-            for tid in saved_ids {
+        let cleared_pause_state = {
+            let mut st = self.write_state();
+            let mut had_pause_entries = !st.inference_pause.paused_projects.is_empty()
+                || !st.inference_pause.paused_agents.is_empty();
+            let mut frozen_from_pause = Vec::new();
+            for (_, tids) in std::mem::take(&mut st.inference_pause.paused_projects) {
+                frozen_from_pause.extend(tids);
+            }
+            for (_, tids) in std::mem::take(&mut st.inference_pause.paused_agents) {
+                frozen_from_pause.extend(tids);
+            }
+            let updated_pause = if had_pause_entries {
+                let snap = st.inference_pause.clone();
+                crate::pause_control::save_inference_pause_state(&self.config.data_root, &snap);
+                Some(snap)
+            } else {
+                None
+            };
+            for tid in saved_ids.into_iter().chain(frozen_from_pause) {
                 if let Some(t) = st.tasks.get(&tid) {
                     if !t.archived
                         && t.stage != Some(TaskStage::Closed)
                         && matches!(
                             t.status,
-                            TaskStatus::Stopped | TaskStatus::Waiting | TaskStatus::Queued
+                            TaskStatus::Created
+                                | TaskStatus::Stopped
+                                | TaskStatus::Waiting
+                                | TaskStatus::Queued
                         )
                         && seen.insert(tid.clone())
                     {
@@ -990,12 +1009,28 @@ impl KernelRuntime {
             for t in st.tasks.values() {
                 if !t.archived
                     && t.stage != Some(TaskStage::Closed)
-                    && t.status == TaskStatus::Stopped
+                    && (t.status == TaskStatus::Stopped
+                        || (had_pause_entries
+                            && matches!(t.status, TaskStatus::Created | TaskStatus::Queued)
+                            && !st.active.contains(&t.task_id)
+                            && !st.queue.iter().any(|q| q == &t.task_id)))
                     && seen.insert(t.task_id.clone())
                 {
                     target_ids.push(t.task_id.clone());
                 }
             }
+            had_pause_entries = updated_pause.is_some();
+            if had_pause_entries {
+                updated_pause
+            } else {
+                None
+            }
+        };
+        if let Some(updated) = cleared_pause_state {
+            self.broadcast_update(
+                "runtime.pause_updated",
+                json!({ "scope": "all", "paused": false, "pauseState": updated }),
+            );
         }
         let _ = std::fs::remove_file(&p);
         let mut resumed: Vec<String> = Vec::new();

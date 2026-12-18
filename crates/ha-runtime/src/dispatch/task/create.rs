@@ -312,6 +312,11 @@ async fn execute_single_swarm_spawn(ctx: KernelToolCtx<'_>) -> Result<Value, Str
                         }
                     }
                 } else {
+                    if let Some(ref target_proj) = plan.task_input.project_id {
+                        let _ = ctx
+                            .rt
+                            .clear_project_internal_subrole_pauses(target_proj, true);
+                    }
                     let created = ctx
                         .rt
                         .create_task(

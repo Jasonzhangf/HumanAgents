@@ -187,10 +187,11 @@ export function renderProjectCard(scopeType, p, statusSnap, wsMeta = null) {
             : (isAuditor ? liveAuditorTasks : agentStatus.activeTasks);
           const liveRtCount = (isImplicit || isAuditor) ? liveAgentTasks.length : agentStatus.liveCount;
           const alwaysVisible = isUserFacingAgent(a);
+          const isAgentSelfPaused = Object.prototype.hasOwnProperty.call(pausedAgentsMap, a.key);
           const isRoleAlive = liveAgentTasks.length > 0
             || liveRtCount > 0
             || isAgentRuntimeBusy(agentStatus.runtimeStatus);
-          if (!alwaysVisible && !isRoleAlive) {
+          if (!alwaysVisible && !isRoleAlive && !isAgentSelfPaused) {
             return '';
           }
           const isAct = state.viewMode === 'agent' && state.agentKey === a.key && (!(isImplicit || isAuditor) || !state.selectedTaskId);
@@ -228,12 +229,16 @@ export function renderProjectCard(scopeType, p, statusSnap, wsMeta = null) {
                   .map((rt) => renderSidebarRoleChildRow(rt, a.key, p.id, scopeType, 'auditor'))
                   .join('')}</div>`
               : '');
-          const isAgentSelfPaused = Object.prototype.hasOwnProperty.call(pausedAgentsMap, a.key);
           const isAgentEffectivelyPaused = isProjPaused || isAgentSelfPaused;
           const statusBadge = isAgentEffectivelyPaused
             ? '<span class="rt-badge-toggle rt-badge-waiting" style="cursor:default;pointer-events:none;color:#fbbf24;border-color:rgba(251,191,36,0.45);">已暂停</span>'
             : `<span class="rt-badge-toggle rt-badge-${esc(rtStatus)}" style="cursor:default;pointer-events:none;">${esc(statusLabel)}</span>`;
-          const agentPauseBtn = `<button type="button" class="icon-mini-btn${isAgentSelfPaused ? ' is-paused' : ''}" data-toggle-agent-pause="${esc(a.key)}" data-next-paused="${isAgentSelfPaused ? '0' : '1'}" title="${isAgentSelfPaused ? `恢复 ${esc(a.name)} 推理` : `暂停 ${esc(a.name)} 推理（空闲时也可暂停，现场保留）`}" style="margin-left:2px;${isAgentSelfPaused ? 'color:#fbbf24;' : ''}">${isAgentSelfPaused ? '▶' : '⏸'}</button>`;
+          // Internal background roles (`implicit` / `auditor`) only show `▶` to recover from an existing self-pause;
+          // project-level pause lives on the project header so dynamic `■ 停` appearance never causes accidental `⏸` misclicks.
+          const showAgentPauseToggle = alwaysVisible || isAgentSelfPaused;
+          const agentPauseBtn = showAgentPauseToggle
+            ? `<button type="button" class="icon-mini-btn${isAgentSelfPaused ? ' is-paused' : ''}" data-toggle-agent-pause="${esc(a.key)}" data-next-paused="${isAgentSelfPaused ? '0' : '1'}" title="${isAgentSelfPaused ? `恢复 ${esc(a.name)} 推理` : `暂停 ${esc(a.name)} 推理（空闲时也可暂停，现场保留）`}" style="margin-left:2px;${isAgentSelfPaused ? 'color:#fbbf24;' : ''}">${isAgentSelfPaused ? '▶' : '⏸'}</button>`
+            : '';
           const agentStopBtn = (liveRtCount > 0 || liveAgentTasks.length > 0)
             ? `<button type="button" class="rt-stop-btn" data-stop-agent="${esc(a.key)}" title="停止 ${esc(a.name)} 及其全部子 Agent 推理">■ 停</button>`
             : '';

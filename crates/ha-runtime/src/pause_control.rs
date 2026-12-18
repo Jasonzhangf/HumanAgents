@@ -72,10 +72,30 @@ pub struct InferencePauseState {
     pub paused_agents: BTreeMap<String, Vec<String>>,
 }
 
+fn is_internal_background_agent_key(agent_key: &str) -> bool {
+    !matches!(
+        ha_types::ConsoleAgentRole::from_agent_key(agent_key),
+        ha_types::ConsoleAgentRole::Explicit | ha_types::ConsoleAgentRole::Ceo
+    )
+}
+
 pub(crate) fn load_inference_pause_state(data_root: &Path) -> InferencePauseState {
     let path = data_root.join(INFERENCE_PAUSE_FILE);
     match ha_store::read_json_document::<InferencePauseState>(&path) {
-        Ok(Some(st)) => st,
+        Ok(Some(mut st)) => {
+            let before_len = st.paused_agents.len();
+            st.paused_agents.retain(|ak, frozen_tids| {
+                if !is_internal_background_agent_key(ak) || !frozen_tids.is_empty() {
+                    return true;
+                }
+                let pid = ha_types::project_id_from_agent_key(ak);
+                !pid.is_empty() && st.paused_projects.contains_key(pid)
+            });
+            if st.paused_agents.len() != before_len {
+                save_inference_pause_state(data_root, &st);
+            }
+            st
+        }
         Ok(None) => InferencePauseState::default(),
         Err(err) => {
             eprintln!("[ha-runtime] failed to load inference pause state {}: {err}", path.display());
@@ -364,9 +384,69 @@ impl KernelRuntime {
     }
 
     /// Resumes inference for a paused project and re-enqueues all frozen tasks in-place.
+    /// Clears any stale internal sub-role pause entries (`<pid>:implicit`, `<pid>:auditor`, etc.)
+    /// when the project itself is NOT paused (and, when `require_active_interaction_dispatcher` is
+    /// set, the project's Interaction Agent is also active/unpaused).
+    pub(crate) fn clear_project_internal_subrole_pauses(
+        &self,
+        project_id: &str,
+        require_active_interaction_dispatcher: bool,
+    ) -> Vec<String> {
+        let pid = ha_types::canonical_project_id(project_id);
+        if pid.is_empty() {
+            return Vec::new();
+        }
+        let explicit_key = ha_types::default_explicit_agent_for_project(pid);
+        let (cleared_agents, snap_opt) = {
+            let mut st = self.write_state();
+            if st.inference_pause.paused_projects.contains_key(pid) {
+                return Vec::new();
+            }
+            if require_active_interaction_dispatcher
+                && st.inference_pause.paused_agents.contains_key(&explicit_key)
+            {
+                return Vec::new();
+            }
+            let matching_keys: Vec<String> = st
+                .inference_pause
+                .paused_agents
+                .keys()
+                .filter(|ak| {
+                    is_internal_background_agent_key(ak)
+                        && ha_types::project_id_from_agent_key(ak) == pid
+                })
+                .cloned()
+                .collect();
+            if matching_keys.is_empty() {
+                return Vec::new();
+            }
+            for k in &matching_keys {
+                st.inference_pause.paused_agents.remove(k);
+            }
+            let snap = st.inference_pause.clone();
+            save_inference_pause_state(&self.config.data_root, &snap);
+            (matching_keys, Some(snap))
+        };
+        if let Some(updated) = snap_opt {
+            for ak in &cleared_agents {
+                self.broadcast_update(
+                    "runtime.pause_updated",
+                    json!({ "scope": "agent", "agentKey": ak, "paused": false, "pauseState": updated }),
+                );
+            }
+        }
+        cleared_agents
+    }
+
     pub fn resume_project(self: &Arc<Self>, project_id: &str) -> Value {
         let pid = ha_types::canonical_project_id(project_id).to_string();
-        let current_status = if self.is_project_paused(&pid) {
+        let has_paused_subagents = self
+            .read_state()
+            .inference_pause
+            .paused_agents
+            .keys()
+            .any(|ak| ha_types::project_id_from_agent_key(ak) == pid);
+        let current_status = if self.is_project_paused(&pid) || has_paused_subagents {
             ha_operators::fsm::PauseStatus::Paused
         } else {
             ha_operators::fsm::PauseStatus::Active
@@ -395,6 +475,22 @@ impl KernelRuntime {
                 .paused_projects
                 .remove(&pid)
                 .unwrap_or_default();
+            let sub_keys: Vec<String> = st
+                .inference_pause
+                .paused_agents
+                .keys()
+                .filter(|ak| ha_types::project_id_from_agent_key(ak) == pid)
+                .cloned()
+                .collect();
+            for sk in sub_keys {
+                if let Some(sub_ids) = st.inference_pause.paused_agents.remove(&sk) {
+                    for tid in sub_ids {
+                        if !ids.contains(&tid) {
+                            ids.push(tid);
+                        }
+                    }
+                }
+            }
             let snap = st.inference_pause.clone();
             save_inference_pause_state(&self.config.data_root, &snap);
             for t in st.tasks.values() {

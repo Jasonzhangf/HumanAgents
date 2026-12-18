@@ -990,6 +990,10 @@ impl KernelRuntime {
             } => {
                 let _ = self.stop_agent_cascade(agent_key, stop_reason).await;
                 let _ = self.clear_queued_prompts_for_agent(agent_key);
+                let _ = self.clear_project_internal_subrole_pauses(
+                    ha_types::project_id_from_agent_key(agent_key),
+                    false,
+                );
                 for tid in &shared_task_ids_to_archive {
                     self.clear_live_turn_context(tid);
                     let _ = self.set_task_archived(tid, true);

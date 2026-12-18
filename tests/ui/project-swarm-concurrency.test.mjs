@@ -235,3 +235,84 @@ test('sidebar-view renderProjectCard displays serial vs parallel Swarm concurren
   assert.match(parallelExpandedHtml, /ws-meta-inline/);
   assert.match(parallelExpandedHtml, /Swarm 6/);
 });
+
+test('sidebar-view renderProjectCard keeps self-paused implicit agent visible and omits bare pause misclick button when active', async () => {
+  setupBrowserGlobals();
+  const { renderProjectCard } = await import('../../docs/ui/views/sidebar-view.js');
+  const { computeStatusSnapshot } = await import('../../docs/ui/operators/status-selector.js');
+  const { state } = await import('../../docs/ui/state/store.js');
+  state.activeNodeId = null;
+  state.expandedProjIds = new Set(['proj-imp']);
+  state.collapsedProjIds = new Set();
+  state.pinnedWorkspaceIds = new Set();
+  state.workspaces = [
+    {
+      id: 'ws-imp',
+      name: 'ImpRepo',
+      machineId: 'local',
+      projects: [{
+        id: 'proj-imp',
+        name: 'ImpRepo',
+        highConcurrency: true,
+        maxConcurrency: 8,
+        agents: [
+          { key: 'proj-imp:explicit', name: '交互 Agent', role: 'explicit' },
+          { key: 'proj-imp:implicit', name: '隐式 Agent', role: 'implicit' },
+        ],
+      }],
+    },
+  ];
+  state.globalProjects = [];
+
+  // Case 1: Idle self-paused implicit agent MUST remain visible with 已暂停 + ▶ resume button
+  state.liveness = {
+    pauseState: {
+      pausedProjects: {},
+      pausedAgents: { 'proj-imp:implicit': [] },
+    },
+  };
+  const idleSnap = computeStatusSnapshot([], [], state.workspaces, null);
+  const pausedIdleHtml = renderProjectCard(
+    'workspace',
+    state.workspaces[0].projects[0],
+    idleSnap,
+    state.workspaces[0],
+  );
+  assert.match(pausedIdleHtml, /隐式 Agent/);
+  assert.match(pausedIdleHtml, /已暂停/);
+  assert.match(pausedIdleHtml, /data-toggle-agent-pause="proj-imp:implicit" data-next-paused="0"/);
+
+  // Case 2: Active unpaused implicit agent renders ■ 停 without a bare ⏸ misclick button
+  state.liveness = { pauseState: { pausedProjects: {}, pausedAgents: {} } };
+  const activeTasks = [{
+    taskId: 'task-imp-run-1',
+    title: '后台制作任务',
+    projectId: 'proj-imp',
+    agentKey: 'proj-imp:implicit',
+    currentOwner: 'proj-imp:implicit',
+    status: 'running',
+    stage: 'executing',
+  }];
+  const busySnap = computeStatusSnapshot(activeTasks, [], state.workspaces, {
+    global: { liveCount: 1, activeProjectCount: 1, waitingCount: 0 },
+    projects: { 'proj-imp': { liveCount: 1, waitingCount: 0 } },
+    agents: {
+      'proj-imp:implicit': {
+        liveCount: 1,
+        reasoningCount: 1,
+        runtimeStatus: 'busy',
+        waitingCount: 0,
+        activeTaskIds: ['task-imp-run-1'],
+      },
+    },
+  });
+  const activeHtml = renderProjectCard(
+    'workspace',
+    state.workspaces[0].projects[0],
+    busySnap,
+    state.workspaces[0],
+  );
+  assert.match(activeHtml, /隐式 Agent/);
+  assert.match(activeHtml, /data-stop-agent="proj-imp:implicit"/);
+  assert.doesNotMatch(activeHtml, /data-toggle-agent-pause="proj-imp:implicit" data-next-paused="1"/);
+});

@@ -7051,3 +7051,150 @@ async fn gate_bug_interaction_direct_adaptive_write_zero_io_tier_and_watchdog_wa
 
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+#[tokio::test]
+async fn gate_bug_implicit_orphan_pause_self_heals_on_dispatch_resume_all_and_boot() {
+    use serde_json::json;
+
+    let dir = std::env::temp_dir().join(format!("ha-imp-pause-gate-{}", uuid::Uuid::new_v4().simple()));
+    let work_cwd = dir.join("repo");
+    std::fs::create_dir_all(&work_cwd).unwrap();
+
+    // 1. Seed `inference-pause.json` with an empty orphan `:implicit` pause entry (exact user failure mode)
+    //    plus a real paused project `proj-other`, and verify cold boot prunes ONLY the orphan `:implicit` trap.
+    std::fs::write(
+        dir.join("inference-pause.json"),
+        serde_json::to_string_pretty(&json!({
+            "pausedProjects": {
+                "proj-other": ["task-frozen-1"]
+            },
+            "pausedAgents": {
+                "proj-orphan:implicit": []
+            }
+        }))
+        .unwrap(),
+    )
+    .unwrap();
+
+    let cfg = ha_config::resolve_kernel_config(Some(ha_config::ConfigOverrides {
+        data_root: Some(dir.clone()),
+        provider: Some("fake".into()),
+        ..Default::default()
+    }));
+    let rt = ha_runtime::KernelRuntime::new(cfg, false);
+    assert!(
+        !rt.is_agent_paused("proj-orphan:implicit"),
+        "Cold boot must prune empty orphan :implicit pause trap when project is unpaused"
+    );
+    assert!(
+        rt.is_project_paused("proj-other"),
+        "Cold boot must preserve genuine project-level pause"
+    );
+
+    // 2. When an unpaused Interaction Agent dispatches `task.create` inside an unpaused project,
+    //    any leftover `:implicit` pause lock in that project must auto-clear so the task runs.
+    let ws = rt.create_workspace_with_machine("PauseFix", &work_cwd.display().to_string(), None, None);
+    let pid = ws.projects[0].id.clone();
+    let inter_key = format!("{pid}:explicit");
+    let imp_key = format!("{pid}:implicit");
+
+    let _ = rt.pause_agent(&imp_key).await;
+    assert!(rt.is_agent_paused(&imp_key));
+
+    let inter_task = rt
+        .create_task(
+            TaskCreateInput {
+                title: "用户发起重做".into(),
+                directive: "派发隐式执行".into(),
+                project_id: Some(pid.clone()),
+                creator_id: Some("user".into()),
+                initial_owner: Some(inter_key.clone()),
+                agent_key: Some(inter_key.clone()),
+                workspace_cwd: Some(work_cwd.display().to_string()),
+                ..Default::default()
+            },
+            false,
+            CreateTrustLevel::Internal,
+        )
+        .unwrap();
+
+    let dispatched = rt
+        .handle_kernel_tool(
+            &inter_task.snapshot.task_id,
+            &inter_task.snapshot,
+            &inter_key,
+            &ha_types::ToolCall {
+                call_id: "c-dispatch-imp".into(),
+                name: "task.create".into(),
+                arguments: json!({
+                    "title": "独立制作 SVG 动画",
+                    "directive": "从零实现二维 SVG",
+                    "taskKind": "feature"
+                })
+                .as_object()
+                .unwrap()
+                .clone()
+                .into_iter()
+                .collect(),
+            },
+            &[],
+        )
+        .await
+        .unwrap();
+    assert!(dispatched.ok, "dispatch must succeed: {}", dispatched.output);
+    assert!(
+        !rt.is_agent_paused(&imp_key),
+        "Active Interaction Agent dispatch must auto-clear orphan :implicit pause in unpaused project"
+    );
+
+    // 3. Conversely, if the whole project IS paused, `task.create` must NOT silently unpause the project!
+    let _ = rt.pause_project(&pid).await;
+    let _ = rt.pause_agent(&imp_key).await;
+    let dispatched_while_proj_paused = rt
+        .handle_kernel_tool(
+            &inter_task.snapshot.task_id,
+            &inter_task.snapshot,
+            &inter_key,
+            &ha_types::ToolCall {
+                call_id: "c-dispatch-paused-proj".into(),
+                name: "task.create".into(),
+                arguments: json!({
+                    "title": "项目暂停期建单",
+                    "directive": "保持冻结待恢复",
+                    "taskKind": "feature"
+                })
+                .as_object()
+                .unwrap()
+                .clone()
+                .into_iter()
+                .collect(),
+            },
+            &[],
+        )
+        .await
+        .unwrap();
+    assert!(dispatched_while_proj_paused.ok);
+    assert!(
+        rt.is_project_paused(&pid) && rt.is_agent_paused(&imp_key),
+        "Explicitly paused project must stay paused until user resumes"
+    );
+
+    // 4. `resume_project` must clear both `paused_projects[pid]` AND `paused_agents[pid:*]`.
+    let _ = rt.resume_project(&pid);
+    assert!(!rt.is_project_paused(&pid));
+    assert!(
+        !rt.is_agent_paused(&imp_key),
+        "resume_project must also unpause sub-agents belonging to that project"
+    );
+
+    // 5. `resume_all_reasoning` (`▶ 全部恢复`) must clear `inference-pause.json` (`pausedProjects` + `pausedAgents`).
+    let _ = rt.pause_agent(&imp_key).await;
+    assert!(rt.is_agent_paused(&imp_key));
+    let _ = rt.resume_all_reasoning().await;
+    assert!(
+        !rt.is_agent_paused(&imp_key) && !rt.is_project_paused("proj-other"),
+        "resume_all_reasoning must clear all paused_projects and paused_agents"
+    );
+
+    let _ = std::fs::remove_dir_all(&dir);
+}

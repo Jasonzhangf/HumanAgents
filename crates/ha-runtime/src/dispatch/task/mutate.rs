@@ -448,6 +448,13 @@ pub(super) fn op_task_resume(ctx: &KernelToolCtx<'_>) -> Result<String, String> 
     let previous_status = existing.snapshot.status;
     let is_manager = ha_operators::fsm::lookup_role_policy_for_key(ctx.holder, None, false)
         .can_force_reopen_or_resume;
+    if is_manager {
+        if let Some(ref target_proj) = existing.snapshot.project_id {
+            let _ = ctx
+                .rt
+                .clear_project_internal_subrole_pauses(target_proj, true);
+        }
+    }
     let resume_res = if is_manager
         && (existing.snapshot.archived
             || existing.snapshot.stage == Some(TaskStage::Closed)
