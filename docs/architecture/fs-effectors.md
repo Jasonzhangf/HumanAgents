@@ -14,6 +14,7 @@ to justify why the write does not belong to a store/IO shell instead.
 | `crates/ha-runtime/src/dispatch/context_memory.rs` | 1 |
 | `crates/ha-runtime/src/dispatch/task/close_turn.rs` | 2 |
 | `crates/ha-runtime/src/ext_cli_common.rs` | 4 |
+| `crates/ha-runtime/src/lib.rs` | 1 |
 | `crates/ha-runtime/src/managed_exec.rs` | 8 |
 | `crates/ha-runtime/src/memory/approval.rs` | 1 |
 | `crates/ha-runtime/src/patrol_jobs.rs` | 2 |
