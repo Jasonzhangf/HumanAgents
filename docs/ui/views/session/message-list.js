@@ -315,6 +315,18 @@ export function renderMessageHtml(m, { isLatestAssistant = true } = {}) {
   const conclusionCard = plan.conclusionPlan ? renderTaskConclusionCardHtml(plan.conclusionPlan, bodyHtml) : null;
   const contentBlockHtml = conclusionCard ? conclusionCard.innerHtml : bodyHtml;
   const conclusionClass = conclusionCard ? conclusionCard.extraClass : '';
+  if (plan.role === 'user') {
+    const channelBadgeHtml = (!plan.isPlainWebUser && plan.showChannelHeader)
+      ? `<span class="msg-channel-pill${chMeta.isBugCenter ? ' is-bug-center' : ''}">${esc(chMeta.channel)}</span>`
+      : '';
+    const topTimeHtml = plan.formattedTs
+      ? `<span class="msg-quiet-time" title="${esc(plan.rawTs)}">${esc(plan.formattedTs)}</span>`
+      : '';
+    const userTopHtml = (actionsHtml || channelBadgeHtml || topTimeHtml)
+      ? `<div class="msg-user-top">${actionsHtml}${channelBadgeHtml}${topTimeHtml}</div>`
+      : '';
+    return `<div class="msg ${esc(plan.role)} is-user-clean${formalClass}${plainClass}${conclusionClass}${sideClass}${focusClass}"${taskAttr}${conclusionAttr}${seqAttr}${userSeqAttr}${reqIdAttr}>${userTopHtml}<div class="msg-user-bubble">${imagesHtml}${contentBlockHtml}</div></div>`;
+  }
   return `<div class="msg ${esc(plan.role)}${formalClass}${plainClass}${conclusionClass}${sideClass}${focusClass}"${taskAttr}${conclusionAttr}${seqAttr}${userSeqAttr}${reqIdAttr}>${channelHeaderHtml}${imagesHtml}${contentBlockHtml}${footerHtml}</div>`;
 }
 
@@ -723,7 +735,7 @@ export function renderChat(agent, { chatFeedEl, activeTasksEl }) {
       ? `<button type="button" class="subtle-btn" data-jump-callchain-task="${esc(t.parentTaskId)}">查看上游任务</button>`
       : `<button type="button" class="subtle-btn" data-open-callchain-task="${esc(t.taskId)}">调用链</button>`;
     const callerTsHtml = cb.callerFormattedTs
-      ? `<span class="msg-channel-time" title="${esc(t.createdAt)}">派发 ${esc(cb.callerFormattedTs)}</span>`
+      ? `<span class="msg-quiet-time" title="${esc(t.createdAt)}">${esc(cb.callerFormattedTs)}</span>`
       : '';
     const cachedFull = fullDirectiveCache.get(t.taskId);
     const isExpanded = expandedDirectiveTasks.has(t.taskId) && Boolean(cachedFull);
@@ -733,14 +745,19 @@ export function renderChat(agent, { chatFeedEl, activeTasksEl }) {
       : (cb.isTruncated
         ? `<div style="margin-top:6px;"><button type="button" class="subtle-btn" data-toggle-full-directive="${esc(t.taskId)}" style="font-size:11.5px;padding:2px 8px;">展开全文 ▾</button></div>`
         : '');
-    const html = `<div class="msg user caller-input msg-side-right" data-task-id="${esc(t.taskId)}">
-      <div class="msg-channel-bar is-right">
-        <span class="msg-channel-pill${cb.dispatchSource.isBugCenter ? ' is-bug-center' : ''}">${esc(cb.dispatchSource.label)}</span>
+    const sourceBadgeHtml = cb.dispatchSource.isBugCenter
+      ? `<span class="msg-channel-pill is-bug-center">${esc(cb.dispatchSource.label)}</span>`
+      : `<span class="msg-user-source-quiet">${esc(cb.dispatchSource.label)}</span>`;
+    const html = `<div class="msg user caller-input is-user-clean msg-side-right" data-task-id="${esc(t.taskId)}">
+      <div class="msg-user-top">
+        <div class="msg-actions">${upstreamJump}</div>
+        ${sourceBadgeHtml}
         ${callerTsHtml}
-        ${upstreamJump}
       </div>
-      <div class="md-body"${cb.isTruncated && !isExpanded ? ` data-expand-directive-body="${esc(t.taskId)}" style="cursor:pointer;" title="点击加载并展开完整全文"` : ''}>${renderMarkdown(displayDirective)}</div>
-      ${toggleBtnHtml}
+      <div class="msg-user-bubble">
+        <div class="md-body"${cb.isTruncated && !isExpanded ? ` data-expand-directive-body="${esc(t.taskId)}" style="cursor:pointer;" title="点击加载并展开完整全文"` : ''}>${renderMarkdown(displayDirective)}</div>
+        ${toggleBtnHtml}
+      </div>
     </div>`;
     return { kind: 'message', role: 'user', sortMs: cb.sortMs, order: -1, html };
   });
@@ -818,7 +835,7 @@ export function renderChat(agent, { chatFeedEl, activeTasksEl }) {
     ? `<div class="msg system rerun-pending-banner"><span class="pulse-dot"></span><span>已按 #${plan.activePendingRerunSeq} 截断后续 ${plan.rolledBackPreviewCount} 条历史，正在回退上下文并重新提交…</span></div>`
     : '';
   const pendingHtml = state.pendingIntakeStartedAt
-    ? `${rerunPreviewHtml}${state.pendingText && !plan.alreadyPersisted ? `<div class="msg user msg-side-right"><div>${esc(state.pendingText)}</div></div>` : ''}${!plan.useUnifiedLiveZone ? `<div class="msg system" style="display:flex;align-items:center;gap:6px;"><span class="pulse-dot"></span><span>正在解析并路由请求...</span><span class="live-timer" data-started-at="${new Date(state.pendingIntakeStartedAt).toISOString()}">0.0s</span></div>` : ''}`
+    ? `${rerunPreviewHtml}${state.pendingText && !plan.alreadyPersisted ? `<div class="msg user is-user-clean is-plain-user msg-side-right"><div class="msg-user-top"><span class="msg-quiet-time">${esc(formatTimelineTimestamp(new Date(state.pendingIntakeStartedAt), 'time24'))}</span></div><div class="msg-user-bubble"><div class="md-body">${esc(state.pendingText)}</div></div></div>` : ''}${!plan.useUnifiedLiveZone ? `<div class="msg system" style="display:flex;align-items:center;gap:6px;"><span class="pulse-dot"></span><span>正在解析并路由请求...</span><span class="live-timer" data-started-at="${new Date(state.pendingIntakeStartedAt).toISOString()}">0.0s</span></div>` : ''}`
     : '';
 
   const liveIntakesHtml = plan.liveIntakesList.map(renderActiveIntakeCardHtml).join('');
