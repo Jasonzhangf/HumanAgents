@@ -12,7 +12,7 @@ use chrono::Utc;
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use std::collections::{HashMap, HashSet, VecDeque};
-use std::path::{Path, PathBuf};
+use std::path::Path;
 use std::sync::{Arc, Mutex, OnceLock};
 use std::time::{Duration, Instant};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
@@ -133,27 +133,6 @@ fn write_json_0600(path: &Path, val: &Value) -> Result<(), String> {
 fn append_jsonl_0600(path: &Path, val: &Value) {
     if let Err(e) = ha_types::append_jsonl_line_with_mode(path, val, Some(0o600)) {
         eprintln!("[qqbot-rust] append_jsonl_0600 error: {e}");
-    }
-}
-
-pub(crate) fn maybe_migrate_legacy_state(state_dir: &Path) {
-    let _ = std::fs::create_dir_all(state_dir);
-    let Some(home) = std::env::var_os("HOME") else {
-        return;
-    };
-    let legacy = PathBuf::from(home)
-        .join(".local")
-        .join("share")
-        .join("qqbot-channel")
-        .join("state");
-    for name in ["credentials.json", "target.json"] {
-        let dst = state_dir.join(name);
-        let src = legacy.join(name);
-        if !dst.exists() && src.is_file() {
-            if let Ok(raw) = std::fs::read_to_string(&src) {
-                let _ = ha_store::write_file_atomic(&dst, &raw);
-            }
-        }
     }
 }
 
@@ -611,7 +590,6 @@ pub(crate) async fn native_send_media(
 }
 
 pub(crate) async fn native_qqbot_status(client: &reqwest::Client, state_dir: &Path) -> Value {
-    maybe_migrate_legacy_state(state_dir);
     let all_creds = load_all_credentials(state_dir);
     let active_creds = load_active_credentials(state_dir).ok();
     let mut bots = Vec::with_capacity(all_creds.len());
@@ -1072,7 +1050,6 @@ pub(crate) async fn native_start_gateway(
     daemon_port: u16,
 ) -> Result<Value, String> {
     let state_dir = rt.qqbot_state_dir();
-    maybe_migrate_legacy_state(&state_dir);
     let creds = load_active_credentials(&state_dir)?;
     native_stop_gateway(&state_dir);
 
