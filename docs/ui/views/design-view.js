@@ -322,7 +322,8 @@ function renderApprovedResultView(session, expandedKeys) {
           </div>
         </div>
         <div class="design-file-actions">
-          ${res.docPath ? `<button type="button" class="send-btn" data-open-doc="${esc(res.docPath)}">打开独立文档</button>` : ''}
+          ${res.docPath ? `<button type="button" class="send-btn" data-open-doc-path="${esc(res.docPath)}" data-doc-kind="markdown">当前页渲染 .md</button>` : ''}
+          ${res.docPath ? `<button type="button" class="subtle-btn" data-open-doc="${esc(res.docPath)}">打开独立文档</button>` : ''}
           <a class="subtle-btn" href="${esc(downloadUrl)}" download="${esc(res.docFileName)}" style="text-decoration:none;">下载 .md</a>
         </div>
       </div>

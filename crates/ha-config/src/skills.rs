@@ -26,6 +26,7 @@ pub fn builtin_skill_entries() -> &'static [(&'static str, &'static str)] {
         ("multi-machine-ota", BUILTIN_SKILL_MULTI_MACHINE_OTA),
         ("qqbot-channel", BUILTIN_SKILL_QQBOT_CHANNEL),
         ("skill-creator", BUILTIN_SKILL_SKILL_CREATOR),
+        ("user-presentation", BUILTIN_SKILL_USER_PRESENTATION),
         ("web-search", BUILTIN_SKILL_WEB_SEARCH),
     ]
 }
@@ -189,6 +190,7 @@ const BUILTIN_SKILL_MEMORY_CURATION: &str = include_str!("../skills/memory-curat
 const BUILTIN_SKILL_MULTI_MACHINE_OTA: &str = include_str!("../skills/multi-machine-ota/SKILL.md");
 const BUILTIN_SKILL_QQBOT_CHANNEL: &str = include_str!("../skills/qqbot-channel/SKILL.md");
 const BUILTIN_SKILL_SKILL_CREATOR: &str = include_str!("../skills/skill-creator/SKILL.md");
+const BUILTIN_SKILL_USER_PRESENTATION: &str = include_str!("../skills/user-presentation/SKILL.md");
 const BUILTIN_SKILL_WEB_SEARCH: &str = include_str!("../skills/web-search/SKILL.md");
 pub fn role_system_prompt(role: ConsoleAgentRole) -> String {
     prompt_profile(role, None).prompt.trim().to_owned()

@@ -10,6 +10,8 @@ import { commitUiStateDelta } from '../../operators/ui-state-dag.js';
 import { isHumanApprovalRequired } from '../../operators/status-selector.js';
 import { esc, renderRoleChipHtml } from '../../operators/task-tree.js';
 import { formatElapsed, formatElapsedChinese, renderMarkdown } from '../../operators/checkpoint-view.js';
+import { rehydrateInlineMarkdownDeliverables } from '../../components/deliverable-renderer.js';
+import { syncSessionCheckpointDrawer } from '../../components/session-checkpoint-drawer.js';
 import {
   formatLastActivityText,
   renderLastActivityIsoSpanHtml,
@@ -720,6 +722,7 @@ export function renderChat(agent, { chatFeedEl, activeTasksEl }) {
     delete chatFeedEl.dataset.lastHtml;
     chatFeedEl.innerHTML = `${renderNavBreadcrumbBar()}<div class="msg system">${esc(plan.emptyMsg)}</div>`;
     if (activeTasksEl) activeTasksEl.innerHTML = '';
+    syncSessionCheckpointDrawer({ agent, proj });
     return;
   }
 
@@ -1113,6 +1116,7 @@ export function renderChat(agent, { chatFeedEl, activeTasksEl }) {
     const shouldPreserveRootTop = !(enteredNewSession || state.sessionStickyBottom || state.pendingPrependScroll);
     const chatScroll = captureScrollState(chatFeedEl);
     chatFeedEl.innerHTML = itemsHtml;
+    rehydrateInlineMarkdownDeliverables(chatFeedEl);
     restoreFoldState(chatFeedEl, chatFolds);
     restoreScrollState(chatFeedEl, chatScroll, { restoreRootTop: shouldPreserveRootTop });
     restoreWaitingInputFocus(chatFeedEl, chatFocus);
@@ -1299,4 +1303,5 @@ export function renderChat(agent, { chatFeedEl, activeTasksEl }) {
   renderComposerQueueBar(agent);
   renderComposerContextIndicator(agent);
   renderComposerTargetRef();
+  syncSessionCheckpointDrawer({ agent, proj });
 }

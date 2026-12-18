@@ -75,8 +75,94 @@ export function isRemoteUiClient() {
   return getClientBootstrap().capabilities.remoteUiOnly;
 }
 
-
-
 export function openNativeEndpointPicker() {
   return postBridgeCommand({ action: 'openEndpointPicker' });
+}
+
+function isLoopbackHost(hostname) {
+  const h = String(hostname || '').trim().toLowerCase();
+  return h === '127.0.0.1' || h === 'localhost' || h === '::1' || h === '[::1]';
+}
+
+/**
+ * Resolves the current client platform & device capability profile for file deep links
+ * and external browser (e.g. mobile Chrome / Safari) handoff.
+ */
+export function detectClientDeviceProfile({
+  bootstrap = getClientBootstrap(),
+  userAgent = typeof navigator !== 'undefined' ? navigator.userAgent : '',
+  viewportWidth = typeof window !== 'undefined' ? Number(window.innerWidth || 1280) : 1280,
+  locationHost = typeof window !== 'undefined' ? String(window.location?.hostname || '') : '',
+  daemonBaseUrl = '',
+} = {}) {
+  const platform = String(bootstrap?.platform || 'web').toLowerCase();
+  const isAndroidApp = platform === 'android'
+    || (typeof window !== 'undefined' && Boolean(window.HumanAgentAndroid));
+  const isHarmonyApp = platform === 'harmony'
+    || (typeof window !== 'undefined' && Boolean(window.HumanAgentHarmony));
+  const isMacApp = platform === 'macos'
+    || (typeof window !== 'undefined' && Boolean(window.webkit?.messageHandlers?.humanagent?.postMessage));
+  const uaMobile = /Android|iPhone|iPad|iPod|Mobile|HarmonyOS|OpenHarmony/i.test(String(userAgent || ''));
+  const coarseTouch = typeof window !== 'undefined'
+    && Boolean(window.matchMedia?.('(pointer: coarse)')?.matches)
+    && viewportWidth <= 820;
+  const isMobileClient = Boolean(isAndroidApp || isHarmonyApp || uaMobile || coarseTouch);
+
+  let targetHost = locationHost;
+  const ep = String(daemonBaseUrl || bootstrap?.activeEndpoint || '').trim();
+  if (ep) {
+    try {
+      targetHost = new URL(ep).hostname;
+    } catch {}
+  }
+  const isLocalHostDaemon = Boolean(
+    !bootstrap?.capabilities?.remoteUiOnly
+    && !isMobileClient
+    && (!targetHost || isLoopbackHost(targetHost)),
+  );
+
+  return {
+    platform,
+    isAndroidApp,
+    isHarmonyApp,
+    isMacApp,
+    isMobileClient,
+    isRemoteClient: Boolean(bootstrap?.capabilities?.remoteUiOnly || !isLocalHostDaemon),
+    isLocalDesktopHost: isLocalHostDaemon,
+  };
+}
+
+/**
+ * Opens an external URL in the device's system default browser (e.g. Chrome on Android / macOS,
+ * Safari on iOS) or registered OS URL scheme handler (`vscode://`, etc.).
+ */
+export function openExternalUrlInSystem(rawUrl) {
+  let targetUrl = String(rawUrl || '').trim();
+  if (!targetUrl || typeof window === 'undefined') return false;
+  if (targetUrl.startsWith('/') && window.location?.origin && /^https?:\/\//i.test(window.location.origin)) {
+    targetUrl = `${window.location.origin}${targetUrl}`;
+  }
+  const isHarmony = window.__HA_CLIENT_BOOTSTRAP__?.platform === 'harmony' || Boolean(window.HumanAgentHarmony);
+  if (!isHarmony && /^https?:\/\//i.test(targetUrl)) {
+    if (postBridgeCommand({ action: 'openExternal', url: targetUrl })) {
+      return true;
+    }
+  } else if (!isHarmony && window.webkit?.messageHandlers?.humanagent?.postMessage) {
+    if (postBridgeCommand({ action: 'openExternal', url: targetUrl })) {
+      return true;
+    }
+  }
+  const opened = window.open?.(targetUrl, '_blank', 'noopener,noreferrer');
+  if (opened) return true;
+  const a = document.createElement?.('a');
+  if (a && document.body) {
+    a.href = targetUrl;
+    a.target = '_blank';
+    a.rel = 'noopener noreferrer';
+    document.body.appendChild(a);
+    a.click();
+    a.remove();
+    return true;
+  }
+  return false;
 }
