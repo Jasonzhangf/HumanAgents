@@ -433,6 +433,126 @@ pub fn stale_run_timeout_secs_for_schedule(schedule: &PatrolSchedule) -> i64 {
     }
 }
 
+#[derive(Debug, Clone)]
+pub struct ParsedPatrolScriptOutput {
+    pub reported_alert_status: bool,
+    pub severity: Option<String>,
+    pub summary: String,
+    pub metrics: serde_json::Value,
+}
+
+#[derive(Clone, Copy)]
+struct PatrolScriptAlertStatusRule {
+    status: &'static str,
+    is_alert: bool,
+}
+
+// @table:decisions object=PatrolScriptAlertStatus module=patrol_op
+const PATROL_SCRIPT_ALERT_STATUS_TABLE: &[PatrolScriptAlertStatusRule] = &[
+    PatrolScriptAlertStatusRule { status: "ok", is_alert: false },
+    PatrolScriptAlertStatusRule { status: "healthy", is_alert: false },
+    PatrolScriptAlertStatusRule { status: "pass", is_alert: false },
+    PatrolScriptAlertStatusRule { status: "unchanged", is_alert: false },
+    PatrolScriptAlertStatusRule { status: "alert", is_alert: true },
+    PatrolScriptAlertStatusRule { status: "error", is_alert: true },
+    PatrolScriptAlertStatusRule { status: "failed", is_alert: true },
+    PatrolScriptAlertStatusRule { status: "degraded", is_alert: true },
+    PatrolScriptAlertStatusRule { status: "blocked", is_alert: true },
+    PatrolScriptAlertStatusRule { status: "critical", is_alert: true },
+];
+
+/// Parses stdout/stderr of a Track-1 zero-token patrol script.
+/// Supports either a JSON object (on full stdout or last non-empty JSON line) with
+/// `{"status":"ok"|"alert", "summary":"...", "severity":"P1", "metrics":{...}}`, or plain text.
+pub fn parse_patrol_script_output(
+    exit_code: Option<i32>,
+    stdout: &str,
+    stderr: &str,
+) -> ParsedPatrolScriptOutput {
+    let trimmed_out = stdout.trim();
+    let candidate_json = serde_json::from_str::<serde_json::Value>(trimmed_out)
+        .ok()
+        .filter(|v| v.is_object())
+        .or_else(|| {
+            trimmed_out
+                .lines()
+                .rev()
+                .map(str::trim)
+                .filter(|l| l.starts_with('{') && l.ends_with('}'))
+                .find_map(|l| serde_json::from_str::<serde_json::Value>(l).ok())
+                .filter(|v| v.is_object())
+        });
+
+    if let Some(obj) = candidate_json {
+        let status_raw = obj
+            .get("status")
+            .and_then(|v| v.as_str())
+            .unwrap_or("")
+            .trim()
+            .to_ascii_lowercase();
+        let status_alert = appsdk_table_engine::find_rule(PATROL_SCRIPT_ALERT_STATUS_TABLE, |r| {
+            r.status == status_raw
+        })
+        .expect("PATROL_SCRIPT_ALERT_STATUS_TABLE unique")
+        .is_some_and(|r| r.is_alert);
+        let alert_flag = obj.get("alert").and_then(|v| v.as_bool()).unwrap_or(false)
+            || obj
+                .get("alerts")
+                .and_then(|v| v.as_array())
+                .is_some_and(|arr| !arr.is_empty());
+        let severity = obj
+            .get("severity")
+            .and_then(|v| v.as_str())
+            .map(|s| s.trim().to_ascii_uppercase())
+            .filter(|s| !s.is_empty());
+        let summary = obj
+            .get("summary")
+            .and_then(|v| v.as_str())
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(ToString::to_string)
+            .unwrap_or_else(|| {
+                if status_alert || alert_flag || exit_code != Some(0) {
+                    format!("聚合巡检脚本检测到异常（exit={exit_code:?}）")
+                } else {
+                    "聚合巡检脚本检查正常".to_string()
+                }
+            });
+        return ParsedPatrolScriptOutput {
+            reported_alert_status: status_alert || alert_flag,
+            severity,
+            summary,
+            metrics: obj,
+        };
+    }
+
+    let summary_line = trimmed_out
+        .lines()
+        .rev()
+        .find(|l| !l.trim().is_empty())
+        .or_else(|| stderr.trim().lines().rev().find(|l| !l.trim().is_empty()))
+        .map(|l| l.trim().chars().take(240).collect::<String>())
+        .unwrap_or_else(|| {
+            if exit_code == Some(0) {
+                "聚合巡检脚本退出码 0（正常）".to_string()
+            } else {
+                format!("聚合巡检脚本异常退出（exit={exit_code:?}）")
+            }
+        });
+    let stdout_tail: String = trimmed_out.chars().take(1800).collect();
+    let stderr_tail: String = stderr.trim().chars().take(900).collect();
+    ParsedPatrolScriptOutput {
+        reported_alert_status: false,
+        severity: None,
+        summary: summary_line,
+        metrics: serde_json::json!({
+            "exitCode": exit_code,
+            "stdout": stdout_tail,
+            "stderr": stderr_tail,
+        }),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

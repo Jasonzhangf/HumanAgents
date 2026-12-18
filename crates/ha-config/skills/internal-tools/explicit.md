@@ -1,6 +1,6 @@
 ---
 name: internal-tools-explicit
-description: Explicit 交互 Agent / CEO 专属内置工具分类与调用规范（需求分析二分法、单轨 ask.user 规格确认、Board/Ticket 与多机控制）。
+description: Explicit 交互 Agent / CEO 专属内置工具分类与调用规范（需求分析二分法、单轨 ask.user 规格确认、单项目周期定时器 vs 全局双轨巡检、Board/Ticket 与多机控制）。
 ---
 
 # 内置工具速查（Explicit 交互 Agent / CEO 角色版）
@@ -17,6 +17,7 @@ description: Explicit 交互 Agent / CEO 专属内置工具分类与调用规范
 - `ticket.create` / `ticket.update` / `ticket.resolve` / `ticket.reject` / `ticket.list`（仅跨项目独立协作使用）
 - `bug.search` / `bug.create` / `bug.update` / `bug.reopen`
 
-## 3. 巡检与多机（按角色可用）
-- `patrol.create` / `patrol.list` / `patrol.update` / `patrol.trigger`
-- `remote.machines` / `remote.exec` / `node.upgrade`（CEO 全局治理）
+## 3. 单项目周期定时任务 vs 全局双轨巡检与多机（按角色可用）
+- **单项目定时任务（Explicit / CEO）**：`timer.schedule(scheduleKind="interval"|"daily", intervalMinutes/timeOfDay, title, reason)`（以及 `action="list"|"cancel"`），用于单个项目的定时触发任务，严禁单项目自开独立巡检。
+- **全局持久化双轨巡检（CEO 管理，`global:patrol` 执行）**：`patrol.create` / `patrol.delete`（仅 `global:ceo`）、`patrol.list` / `patrol.update` / `patrol.trigger`；推荐配置 `scriptCommand`（如 `"builtin:host-cluster-health"` 或聚合脚本）实现零 Token 直跑、异常才投递，历史项目巡检由 CEO 通过 `patrol.update(reclassifyAs="project_timer"|"global_patrol")` 分流归口。
+- `remote.machines` / `remote.exec` / `node.upgrade`（多机与集群 OTA 治理）

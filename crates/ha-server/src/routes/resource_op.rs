@@ -490,22 +490,35 @@ fn op_approval_inbox_resolve((st, _id, body): ResourceOpCall) -> ResourceOpOutco
 
 fn op_patrol_create((st, _, body): ResourceOpCall) -> ResourceOpOutcome {
     sync_ok((|| -> Result<Value, String> {
-        let project_id = opt_trimmed(&body, "projectId")
-            .unwrap_or(ha_types::DEFAULT_GLOBAL_PROJECT_ID)
-            .to_string();
+        let mut target_project_ids = str_vec(&body, "targetProjectIds");
+        if let Some(req_pid) = opt_trimmed(&body, "projectId")
+            .filter(|p| !ha_types::is_global_project(p))
+        {
+            if !target_project_ids.iter().any(|t| t == req_pid) {
+                target_project_ids.push(req_pid.to_string());
+            }
+        }
+        let project_id = ha_types::DEFAULT_GLOBAL_PROJECT_ID.to_string();
         let runner_agent_key = ha_runtime::patrol_jobs::resolve_patrol_runner_from_args(
             &project_id,
             opt_str(&body, "runnerAgentKey"),
             body.get("independentPatrolAgent").and_then(Value::as_bool),
         );
         let schedule = ha_runtime::patrol_jobs::parse_schedule_from_json(&body)?;
+        let active_sweep_every_n_rounds =
+            opt_u64(&body, "activeSweepEveryNRounds").and_then(|n| u32::try_from(n).ok());
         st.runtime
             .create_patrol_job(ha_runtime::patrol_jobs::CreatePatrolJobParams {
                 project_id,
+                target_project_ids,
                 title: opt_str(&body, "title").unwrap_or("").to_string(),
                 description: opt_str(&body, "description").unwrap_or("").to_string(),
                 check_prompt: opt_str(&body, "checkPrompt").unwrap_or("").to_string(),
                 schedule,
+                script_command: opt_trimmed(&body, "scriptCommand").map(String::from),
+                script_timeout_secs: opt_u64(&body, "scriptTimeoutSecs"),
+                active_sweep_every_n_rounds,
+                legacy_scope_triaged: Some(true),
                 deliver_to_agent_key: opt_str(&body, "deliverToAgentKey").map(String::from),
                 runner_agent_key,
                 created_by_agent: opt_str(&body, "createdByAgent").unwrap_or("user:console").to_string(),
@@ -542,31 +555,49 @@ fn op_patrol_update((st, id, body): ResourceOpCall) -> ResourceOpOutcome {
         } else {
             None
         };
+        let target_project_ids = body
+            .get("targetProjectIds")
+            .is_some()
+            .then(|| str_vec(&body, "targetProjectIds"));
+        let active_sweep_every_n_rounds =
+            opt_u64(&body, "activeSweepEveryNRounds").and_then(|n| u32::try_from(n).ok());
+        let reclassify_as = opt_trimmed(&body, "reclassifyAs").map(String::from);
+        let update_params = ha_runtime::patrol_jobs::UpdatePatrolJobParams {
+            target_project_ids,
+            title: opt_str(&body, "title").map(String::from),
+            description: opt_str(&body, "description").map(String::from),
+            check_prompt: opt_str(&body, "checkPrompt").map(String::from),
+            schedule,
+            script_command: opt_str(&body, "scriptCommand").map(String::from),
+            script_timeout_secs: opt_u64(&body, "scriptTimeoutSecs"),
+            active_sweep_every_n_rounds,
+            reclassify_as: reclassify_as.clone(),
+            deliver_to_agent_key: opt_str(&body, "deliverToAgentKey").map(String::from),
+            runner_agent_key,
+            enabled: body.get("enabled").and_then(Value::as_bool),
+            check_state: body.get("checkState").and_then(|v| serde_json::from_value(v.clone()).ok()),
+            action_items: body.get("actionItems").and_then(|v| serde_json::from_value(v.clone()).ok()),
+            changed: body.get("changed").and_then(Value::as_bool),
+            delta_summary: opt_str(&body, "deltaSummary").map(String::from),
+            playbook_content: opt_str(&body, "playbookContent").map(String::from),
+        };
+        if let Some(ref mode) = reclassify_as {
+            return st
+                .runtime
+                .reclassify_patrol_job(&id, mode, update_params)
+                .map_err(err_str);
+        }
         st.runtime
-            .update_patrol_job(
-                &id,
-                ha_runtime::patrol_jobs::UpdatePatrolJobParams {
-                    title: opt_str(&body, "title").map(String::from),
-                    description: opt_str(&body, "description").map(String::from),
-                    check_prompt: opt_str(&body, "checkPrompt").map(String::from),
-                    schedule,
-                    deliver_to_agent_key: opt_str(&body, "deliverToAgentKey").map(String::from),
-                    runner_agent_key,
-                    enabled: body.get("enabled").and_then(Value::as_bool),
-                    check_state: body.get("checkState").and_then(|v| serde_json::from_value(v.clone()).ok()),
-                    action_items: body.get("actionItems").and_then(|v| serde_json::from_value(v.clone()).ok()),
-                    changed: body.get("changed").and_then(Value::as_bool),
-                    delta_summary: opt_str(&body, "deltaSummary").map(String::from),
-                    playbook_content: opt_str(&body, "playbookContent").map(String::from),
-                },
-            )
+            .update_patrol_job(&id, update_params)
             .map(|job| json!({ "ok": true, "job": job }))
             .map_err(err_str)
     })())
 }
 
 fn op_patrol_trigger((st, id, _): ResourceOpCall) -> ResourceOpOutcome {
-    sync_ok(st.runtime.trigger_patrol_job(&id, true))
+    async_op(async move {
+        super::json_ok_or_bad_request(st.runtime.trigger_patrol_job_async(&id, true).await)
+    })
 }
 
 fn op_patrol_delete((st, id, _): ResourceOpCall) -> ResourceOpOutcome {

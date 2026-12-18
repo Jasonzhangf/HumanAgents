@@ -1415,33 +1415,14 @@ pub(super) fn op_workspace_create(ctx: KernelToolCtx<'_>) -> BoxToolFuture<'_> {
 }
 
 pub(super) fn op_memory_commit_default(ctx: &KernelToolCtx<'_>) -> Result<String, String> {
-    let caller_policy = ha_operators::fsm::lookup_role_policy_for_key(ctx.holder, None, false);
-    let caller_role = ha_types::ConsoleAgentRole::from_agent_key(ctx.holder);
     let caller_pid = ctx.caller_project_id();
-    let requested_pid = ctx
+    let pid = ctx
         .args
         .str("projectId")
         .or(ctx.snap.project_id.as_deref())
         .map(str::trim)
-        .filter(|s| !s.is_empty());
-    if caller_role == ha_types::ConsoleAgentRole::Patrol && !caller_policy.can_manage_global_workspace
-    {
-        if let Some(req) = requested_pid.filter(|p| *p != caller_pid) {
-            return Err(ha_operators::fsm::format_agent_error(
-                ha_operators::fsm::AgentErrorCode::CrossProjectAccessDenied,
-                &format!(
-                    "巡检记忆隔离：项目巡检 Agent 仅可写入所属项目（{caller_pid}）的增量记忆，禁止跨项目写入 `{req}`。"
-                ),
-            ));
-        }
-    }
-    let pid = if caller_role == ha_types::ConsoleAgentRole::Patrol
-        && !caller_policy.can_manage_global_workspace
-    {
-        caller_pid
-    } else {
-        requested_pid.unwrap_or(DEFAULT_GLOBAL_PROJECT_ID)
-    };
+        .filter(|s| !s.is_empty())
+        .unwrap_or(caller_pid);
     let title = ctx.args.str("title").unwrap_or(&ctx.snap.title);
     let content = ctx.args.str_or("content", "");
     ctx.rt.record_checkpoint_to_stream_memory(

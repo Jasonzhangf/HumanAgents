@@ -214,16 +214,40 @@ pub struct PatrolDeltaEntry {
 pub struct PatrolJob {
     pub id: String,
     pub project_id: String,
+    /// Optional explicit list of target project IDs sequentially inspected by `global:patrol`.
+    /// When empty on a global patrol job (`project_id == "global"`), sweeps all registered projects.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub target_project_ids: Vec<String>,
     pub title: String,
     pub description: String,
     pub check_prompt: String,
     pub schedule: PatrolSchedule,
-    /// Fixed per-project receiving address (`<projectId>:patrol`).
+    /// Track-1 zero-token consolidated script command (`"builtin:host-cluster-health"` or shell script).
+    /// When set, routine ticks execute this script directly without waking any LLM unless exit != 0 or `"status": "alert"`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub script_command: Option<String>,
+    /// Optional script execution timeout in seconds (defaults to 120s, clamped 5..600).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub script_timeout_secs: Option<u64>,
+    /// Track-2 low-frequency active `global:patrol` sweep cadence (every N rounds when `script_command` is set; default 12).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub active_sweep_every_n_rounds: Option<u32>,
+    /// Monotonic round counter used by `PATROL_EXECUTION_TRACK_TABLE` to alternate Track-1 script vs Track-2 active sweep.
+    #[serde(default)]
+    pub script_round_cursor: u32,
+    /// Sequential project cursor used when `global:patrol` sweeps project-by-project.
+    #[serde(default)]
+    pub project_sweep_cursor: usize,
+    /// True once a patrol job is created under global governance or triaged by `global:ceo`.
+    /// Pre-existing project-scoped jobs deserialize as `false` so startup triggers a one-time CEO triage notice.
+    #[serde(default)]
+    pub legacy_scope_triaged: bool,
+    /// Fixed global patrol receiving address (`global:patrol`).
     #[serde(default)]
     pub inbox_address: String,
     /// Agent key to deliver discovered issues to (defaults to `<projectId>:explicit`, or `global:ceo` for global).
     pub deliver_to_agent_key: String,
-    /// Dedicated execution agent key (`<projectId>:patrol` for project patrol runtime).
+    /// Dedicated execution agent key (`global:patrol`).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub runner_agent_key: Option<String>,
     #[serde(default)]

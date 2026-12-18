@@ -2,26 +2,105 @@ use super::{ok_json, KernelToolCtx};
 use serde_json::json;
 
 pub(super) fn op_timer_schedule(ctx: &KernelToolCtx<'_>) -> Result<String, String> {
-    let delay_secs = ctx
+    let action = ctx
         .args
-        .alias_u64(&["delaySecs", "delay_secs"])
-        .unwrap_or(180);
-    let reason = ctx.args.str_or("reason", "定时唤醒复查");
-    let target_tid = ctx
-        .args
-        .str("taskId")
-        .map(String::from)
-        .or_else(|| Some(ctx.task_id.to_string()));
-    ok_json(
-        ctx.rt
-            .schedule_timer(ctx.holder, target_tid, delay_secs, reason),
-    )
+        .trimmed("action")
+        .unwrap_or("schedule")
+        .to_ascii_lowercase();
+    match action.as_str() {
+        "list" => {
+            let pid = ctx
+                .args
+                .trimmed("projectId")
+                .or_else(|| Some(ctx.caller_project_id()));
+            let timers = ctx.rt.list_pending_timers(pid, None);
+            ok_json(json!({ "ok": true, "timers": timers }))
+        }
+        "cancel" => {
+            let timer_id = ctx
+                .args
+                .alias_str(&["timerId", "timer_id", "id"])
+                .unwrap_or("")
+                .trim();
+            if timer_id.is_empty() {
+                return Err("取消定时任务需要提供 `timerId`".to_string());
+            }
+            let removed = ctx.rt.cancel_timer_by_id(timer_id);
+            ok_json(json!({ "ok": removed, "timerId": timer_id }))
+        }
+        "schedule" => {
+            let schedule_kind = ctx
+                .args
+                .trimmed("scheduleKind")
+                .map(|s| s.to_ascii_lowercase());
+            let is_recurring = ctx.args.bool_or("recurring", false)
+                || matches!(
+                    schedule_kind.as_deref(),
+                    Some("interval" | "daily" | "cron" | "fixed_time")
+                );
+            if is_recurring {
+                let schedule =
+                    crate::patrol_jobs::parse_schedule_from_json(&ctx.args.to_value())?;
+                let caller_pid = ctx.caller_project_id();
+                let caller_policy =
+                    ha_operators::fsm::lookup_role_policy_for_key(ctx.holder, None, false);
+                let requested_pid = ctx.args.trimmed("projectId");
+                if !caller_policy.can_manage_global_workspace {
+                    if let Some(req_pid) = requested_pid.filter(|p| *p != caller_pid) {
+                        return Err(ha_operators::fsm::format_agent_error(
+                            ha_operators::fsm::AgentErrorCode::CrossProjectAccessDenied,
+                            &format!(
+                                "单项目定时任务隔离：当前 Agent 仅能在本项目（{caller_pid}）下创建周期定时任务，禁止跨项目指定 `{req_pid}`。"
+                            ),
+                        ));
+                    }
+                }
+                let target_pid = requested_pid.unwrap_or(caller_pid).to_string();
+                let holder = ctx
+                    .args
+                    .trimmed("deliverToAgentKey")
+                    .map(ToString::to_string)
+                    .unwrap_or_else(|| {
+                        if ha_types::is_global_project(&target_pid) {
+                            ctx.holder.to_string()
+                        } else {
+                            ha_operators::patrol_op::default_deliver_to_agent(&target_pid)
+                        }
+                    });
+                let title = ctx.args.trimmed("title").map(ToString::to_string);
+                let reason = ctx.args.str_or("reason", "项目周期定时任务");
+                let rec = ctx
+                    .rt
+                    .schedule_recurring_timer(&holder, Some(target_pid), title, reason, schedule)
+                    .map_err(|e| e.to_string())?;
+                return ok_json(rec);
+            }
+
+            let delay_secs = ctx
+                .args
+                .alias_u64(&["delaySecs", "delay_secs"])
+                .unwrap_or(180);
+            let reason = ctx.args.str_or("reason", "定时唤醒复查");
+            let target_tid = ctx
+                .args
+                .str("taskId")
+                .map(String::from)
+                .or_else(|| Some(ctx.task_id.to_string()));
+            ok_json(
+                ctx.rt
+                    .schedule_timer(ctx.holder, target_tid, delay_secs, reason),
+            )
+        }
+        other => Err(format!(
+            "不支持的 timer.schedule action `{other}`（支持 `schedule` | `list` | `cancel`）"
+        )),
+    }
 }
 
 pub(super) fn op_patrol_status(ctx: &KernelToolCtx<'_>) -> Result<String, String> {
     let own_pid = ctx.caller_project_id();
     ok_json(json!({
-        "patrolInboxAddress": ha_types::default_patrol_agent_for_project(own_pid),
+        "patrolInboxAddress": ha_types::DEFAULT_GLOBAL_PATROL_AGENT_KEY,
         "patrolReceiveUrl": format!("/api/patrol/{own_pid}/receive"),
         "subscriptions": ctx.rt.list_patrol_subscriptions(),
         "anomalyReport": ctx.rt.inspect_task_anomalies(),
@@ -61,35 +140,46 @@ pub(super) fn op_patrol_unsubscribe(ctx: &KernelToolCtx<'_>) -> Result<String, S
 
 pub(super) fn op_patrol_create(ctx: &KernelToolCtx<'_>) -> Result<String, String> {
     let caller_policy = ha_operators::fsm::lookup_role_policy_for_key(ctx.holder, None, false);
-    let caller_pid = ctx.caller_project_id();
-    let requested_pid = ctx.args.trimmed("projectId");
     if !caller_policy.can_manage_global_workspace {
-        if let Some(req_pid) = requested_pid.filter(|p| *p != caller_pid) {
-            return Err(ha_operators::fsm::format_agent_error(
-                ha_operators::fsm::AgentErrorCode::CrossProjectAccessDenied,
-                &format!("项目巡检隔离：交互 Agent 只能开启/管理本项目的巡检系统（{caller_pid}），禁止跨项目操作 `{req_pid}`。"),
-            ));
+        return Err(ha_operators::fsm::format_agent_error(
+            ha_operators::fsm::AgentErrorCode::CrossProjectAccessDenied,
+            "巡检任务为全局持久化单例（global:patrol），禁止单个项目自行开启独立巡检任务。单项目的周期/定时业务请改用 `timer.schedule(scheduleKind=\"interval\"|\"daily\", title=..., reason=...)`；若确需纳入全局巡检（如跨机/资源/签到聚合巡检），请通过 `swarm.send(toAgentKey=\"global:ceo\", ...)` 交由全局 CEO 统一配置。",
+        ));
+    }
+    let mut target_project_ids = ctx.args.str_vec("targetProjectIds");
+    if let Some(req_pid) = ctx
+        .args
+        .trimmed("projectId")
+        .filter(|p| !ha_types::is_global_project(p))
+    {
+        if !target_project_ids.iter().any(|t| t == req_pid) {
+            target_project_ids.push(req_pid.to_string());
         }
     }
-    let project_id = if caller_policy.can_manage_global_workspace {
-        requested_pid.unwrap_or(caller_pid).to_string()
-    } else {
-        caller_pid.to_string()
-    };
+    let project_id = ha_types::DEFAULT_GLOBAL_PROJECT_ID.to_string();
     let runner_agent_key = crate::patrol_jobs::resolve_patrol_runner_from_args(
         &project_id,
         ctx.args.str("runnerAgentKey"),
         ctx.args.bool("independentPatrolAgent"),
     );
     let schedule = crate::patrol_jobs::parse_schedule_from_json(&ctx.args.to_value())?;
+    let active_sweep_every_n_rounds = ctx
+        .args
+        .u64("activeSweepEveryNRounds")
+        .and_then(|n| u32::try_from(n).ok());
     let job = ctx
         .rt
         .create_patrol_job(crate::patrol_jobs::CreatePatrolJobParams {
-            project_id: project_id.clone(),
+            project_id,
+            target_project_ids,
             title: ctx.args.str_or("title", "").to_string(),
             description: ctx.args.str_or("description", "").to_string(),
             check_prompt: ctx.args.str_or("checkPrompt", "").to_string(),
             schedule,
+            script_command: ctx.args.trimmed("scriptCommand").map(String::from),
+            script_timeout_secs: ctx.args.u64("scriptTimeoutSecs"),
+            active_sweep_every_n_rounds,
+            legacy_scope_triaged: Some(true),
             deliver_to_agent_key: ctx.args.str("deliverToAgentKey").map(String::from),
             runner_agent_key,
             created_by_agent: ctx.holder.to_string(),
@@ -105,17 +195,20 @@ pub(super) fn op_patrol_create(ctx: &KernelToolCtx<'_>) -> Result<String, String
 }
 
 pub(super) fn op_patrol_list(ctx: &KernelToolCtx<'_>) -> Result<String, String> {
+    let caller_role = ha_types::ConsoleAgentRole::from_agent_key(ctx.holder);
     let caller_policy = ha_operators::fsm::lookup_role_policy_for_key(ctx.holder, None, false);
     let caller_pid = ctx.caller_project_id();
-    let pid = if caller_policy.can_manage_global_workspace {
-        ctx.args.str("projectId").or(ctx.snap.project_id.as_deref())
+    let pid = if caller_policy.can_manage_global_workspace
+        || caller_role == ha_types::ConsoleAgentRole::Patrol
+    {
+        ctx.args.str("projectId")
     } else {
         Some(caller_pid)
     };
-    let eff_pid = pid.unwrap_or(caller_pid);
+    let eff_pid = pid.unwrap_or(ha_types::DEFAULT_GLOBAL_PROJECT_ID);
     ok_json(json!({
         "ok": true,
-        "patrolInboxAddress": ha_types::default_patrol_agent_for_project(eff_pid),
+        "patrolInboxAddress": ha_types::DEFAULT_GLOBAL_PATROL_AGENT_KEY,
         "patrolReceiveUrl": format!("/api/patrol/{eff_pid}/receive"),
         "jobs": ctx.rt.list_patrol_jobs(pid),
     }))
@@ -124,14 +217,19 @@ pub(super) fn op_patrol_list(ctx: &KernelToolCtx<'_>) -> Result<String, String> 
 pub(super) fn op_patrol_update(ctx: &KernelToolCtx<'_>) -> Result<String, String> {
     let jid = ctx.args.str_or("jobId", "");
     let existing_job = ctx.rt.get_patrol_job(jid);
+    let caller_role = ha_types::ConsoleAgentRole::from_agent_key(ctx.holder);
     let caller_policy = ha_operators::fsm::lookup_role_policy_for_key(ctx.holder, None, false);
     let caller_pid = ctx.caller_project_id();
-    if !caller_policy.can_manage_global_workspace {
-        if let Some(ref ej) = existing_job.as_ref().filter(|j| j.project_id != caller_pid) {
+    let can_manage_any_patrol =
+        caller_policy.can_manage_global_workspace || caller_role == ha_types::ConsoleAgentRole::Patrol;
+    if !can_manage_any_patrol {
+        if let Some(ref ej) = existing_job.as_ref().filter(|j| {
+            j.project_id != caller_pid && !j.target_project_ids.iter().any(|t| t == caller_pid)
+        }) {
             return Err(ha_operators::fsm::format_agent_error(
                 ha_operators::fsm::AgentErrorCode::CrossProjectAccessDenied,
                 &format!(
-                    "项目巡检隔离：禁止修改其他项目（{}）的巡检任务 `{jid}`。",
+                    "巡检权限隔离：禁止修改其他作用域（{}）的巡检任务 `{jid}`。",
                     ej.project_id
                 ),
             ));
@@ -163,30 +261,62 @@ pub(super) fn op_patrol_update(ctx: &KernelToolCtx<'_>) -> Result<String, String
     } else {
         None
     };
+    let target_project_ids = ctx
+        .args
+        .has_any(&["targetProjectIds"])
+        .then(|| ctx.args.str_vec("targetProjectIds"));
+    let active_sweep_every_n_rounds = ctx
+        .args
+        .u64("activeSweepEveryNRounds")
+        .and_then(|n| u32::try_from(n).ok());
+    let reclassify_as = ctx.args.trimmed("reclassifyAs").map(String::from);
+    let update_params = crate::patrol_jobs::UpdatePatrolJobParams {
+        target_project_ids,
+        title: ctx.args.str("title").map(String::from),
+        description: ctx.args.str("description").map(String::from),
+        check_prompt: ctx.args.str("checkPrompt").map(String::from),
+        schedule,
+        script_command: ctx.args.str("scriptCommand").map(String::from),
+        script_timeout_secs: ctx.args.u64("scriptTimeoutSecs"),
+        active_sweep_every_n_rounds,
+        reclassify_as: reclassify_as.clone(),
+        deliver_to_agent_key: ctx.args.str("deliverToAgentKey").map(String::from),
+        runner_agent_key,
+        enabled: ctx.args.bool("enabled"),
+        check_state: ctx.args.parse("checkState"),
+        action_items: ctx.args.parse("actionItems"),
+        changed: ctx.args.bool("changed"),
+        delta_summary: ctx.args.str("deltaSummary").map(String::from),
+        playbook_content: ctx.args.str("playbookContent").map(String::from),
+    };
+    if let Some(ref mode) = reclassify_as {
+        if !caller_policy.can_manage_global_workspace {
+            return Err(ha_operators::fsm::format_agent_error(
+                ha_operators::fsm::AgentErrorCode::CrossProjectAccessDenied,
+                "仅全局 CEO (`global:ceo`) 可对历史项目级巡检任务执行归口分流（`reclassifyAs`）。",
+            ));
+        }
+        let res = ctx
+            .rt
+            .reclassify_patrol_job(jid, mode, update_params)
+            .map_err(|e| e.to_string())?;
+        return ok_json(res);
+    }
     let job = ctx
         .rt
-        .update_patrol_job(
-            jid,
-            crate::patrol_jobs::UpdatePatrolJobParams {
-                title: ctx.args.str("title").map(String::from),
-                description: ctx.args.str("description").map(String::from),
-                check_prompt: ctx.args.str("checkPrompt").map(String::from),
-                schedule,
-                deliver_to_agent_key: ctx.args.str("deliverToAgentKey").map(String::from),
-                runner_agent_key,
-                enabled: ctx.args.bool("enabled"),
-                check_state: ctx.args.parse("checkState"),
-                action_items: ctx.args.parse("actionItems"),
-                changed: ctx.args.bool("changed"),
-                delta_summary: ctx.args.str("deltaSummary").map(String::from),
-                playbook_content: ctx.args.str("playbookContent").map(String::from),
-            },
-        )
+        .update_patrol_job(jid, update_params)
         .map_err(|e| e.to_string())?;
     ok_json(json!({ "ok": true, "job": job }))
 }
 
 pub(super) fn op_patrol_delete(ctx: &KernelToolCtx<'_>) -> Result<String, String> {
+    let caller_policy = ha_operators::fsm::lookup_role_policy_for_key(ctx.holder, None, false);
+    if !caller_policy.can_manage_global_workspace {
+        return Err(ha_operators::fsm::format_agent_error(
+            ha_operators::fsm::AgentErrorCode::CrossProjectAccessDenied,
+            "持久化全局巡检仅允许全局 CEO (`global:ceo`) 或控制台删除。",
+        ));
+    }
     let jid = ctx.args.str_or("jobId", "");
     ctx.rt.delete_patrol_job(jid).map_err(|e| e.to_string())?;
     ok_json(json!({ "ok": true, "deletedJobId": jid }))

@@ -106,13 +106,62 @@ impl KernelRuntime {
         }
     }
 
+    /// Cancels a scheduled one-shot or recurring timer by `timer_id`.
+    pub fn cancel_timer_by_id(&self, timer_id: &str) -> bool {
+        let tid = timer_id.trim();
+        if tid.is_empty() {
+            return false;
+        }
+        let removed = self.write_state().pending_timers.remove(tid).is_some();
+        if removed {
+            self.save_pending_timers();
+        }
+        removed
+    }
+
+    /// Lists pending one-shot and recurring project timers filtered optionally by `project_id` or `holder_agent`.
+    pub fn list_pending_timers(
+        &self,
+        project_id: Option<&str>,
+        holder_agent: Option<&str>,
+    ) -> Vec<TimerScheduleRecord> {
+        let pid_filter = project_id.map(str::trim).filter(|s| !s.is_empty());
+        let holder_filter = holder_agent.map(str::trim).filter(|s| !s.is_empty());
+        let mut out: Vec<TimerScheduleRecord> = self
+            .read_state()
+            .pending_timers
+            .values()
+            .filter(|rec| {
+                let pid_ok = match pid_filter {
+                    None => true,
+                    Some(pid) if ha_types::is_global_project(pid) => true,
+                    Some(pid) => {
+                        rec.project_id.as_deref() == Some(pid)
+                            || ha_types::project_id_from_agent_key(&rec.holder_agent) == pid
+                    }
+                };
+                let holder_ok = match holder_filter {
+                    None => true,
+                    Some(ak) => rec.holder_agent == ak,
+                };
+                pid_ok && holder_ok
+            })
+            .cloned()
+            .collect();
+        out.sort_by(|a, b| a.fire_at.cmp(&b.fire_at));
+        out
+    }
+
     /// Returns `true` if `task_id` currently has an active built-in timer scheduled.
     pub fn has_pending_timer(&self, task_id: &str) -> bool {
-        self.read_state().pending_timers.values().any(|tmr| tmr.task_id.as_deref() == Some(task_id))
+        self.read_state()
+            .pending_timers
+            .values()
+            .any(|tmr| tmr.task_id.as_deref() == Some(task_id))
     }
 
     pub(crate) fn save_pending_timers(&self) {
-        let items: Vec<TimerScheduleRecord> = self
+        let mut items: Vec<TimerScheduleRecord> = self
             .state
             .read()
             .unwrap_or_else(|e| e.into_inner())
@@ -120,6 +169,7 @@ impl KernelRuntime {
             .values()
             .cloned()
             .collect();
+        items.sort_by(|a, b| a.timer_id.cmp(&b.timer_id));
         if let Err(e) = ha_store::write_json_document(
             &self.config.data_root.join("pending-timers.json"),
             &items,
@@ -137,21 +187,28 @@ impl KernelRuntime {
             return;
         };
         let now = chrono::Utc::now();
-        for rec in items {
-            let remaining_secs = chrono::DateTime::parse_from_rfc3339(&rec.fire_at)
-                .ok()
-                .map(|dt| {
-                    dt.with_timezone(&chrono::Utc)
+        for mut rec in items {
+            let remaining_secs = match chrono::DateTime::parse_from_rfc3339(&rec.fire_at) {
+                Ok(dt) => {
+                    let secs = dt
+                        .with_timezone(&chrono::Utc)
                         .signed_duration_since(now)
-                        .num_seconds()
-                        .max(1) as u64
-                })
-                .unwrap_or(1);
+                        .num_seconds();
+                    if secs <= 0 && rec.recurring {
+                        if let Some(ref sched) = rec.schedule {
+                            if let Ok(next_dt) =
+                                ha_operators::patrol_op::compute_next_run_at(sched, now)
+                            {
+                                rec.fire_at = next_dt.to_rfc3339_opts(chrono::SecondsFormat::Secs, true);
+                            }
+                        }
+                    }
+                    secs.max(1) as u64
+                }
+                Err(_) => 1,
+            };
             {
-                let mut st = self
-                    .state
-                    .write()
-                    .unwrap_or_else(|e| e.into_inner());
+                let mut st = self.state.write().unwrap_or_else(|e| e.into_inner());
                 st.pending_timers.insert(rec.timer_id.clone(), rec.clone());
                 Self::refresh_agent_idle_since_in_state(
                     &mut st,
@@ -172,80 +229,128 @@ impl KernelRuntime {
             tokio::time::sleep(std::time::Duration::from_secs(wait_secs)).await;
             use ha_operators::retry_op::{run_with_retry, RetryError, MAX_TRANSIENT_RETRIES};
             use PatrolTickOutcome::*;
-            let notice = format!(
-                "[内置定时器唤醒 {}] 定时等待（{} 秒）已到期。等待原因：{}。请立即继续推进任务。",
-                rec.timer_id, rec.delay_secs, rec.reason
-            );
-            let delivered = run_with_retry(MAX_TRANSIENT_RETRIES, 1000, |_| async {
-                loop {
-                    if !rt.read_state().pending_timers.contains_key(&rec.timer_id) {
-                        return Ok(Inactive);
-                    }
-                    // A queued sibling may be waiting on this task. Only the scheduler
-                    // decides when a bound wake can run alongside other work.
-                    let outcome = if let Some(tid) = &rec.task_id {
-                        rt.commit_timer_wake(tid, &rec.timer_id, &notice)
-                    } else {
-                        let admission = {
-                            let mut st = rt.write_state();
-                            if !st.pending_timers.contains_key(&rec.timer_id) {
-                                Ok(ha_operators::fsm::TimerFireAdmissionAction::DropInactive)
-                            } else {
-                                let agent_paused = KernelRuntime::is_agent_paused_in_state(&st, &rec.holder_agent);
-                                let (agent_busy, idle_secs) = KernelRuntime::refresh_agent_idle_since_in_state(
-                                    &mut st,
-                                    &rec.holder_agent,
-                                    None,
-                                );
-                                ha_operators::fsm::evaluate_timer_fire_admission(
-                                    ha_operators::fsm::TimerFireAdmissionFacts {
-                                        timer_present: true,
-                                        target_inactive_or_delivered: false,
-                                        agent_paused,
-                                        agent_busy,
-                                        idle_debounce_satisfied: idle_secs
-                                            >= ha_operators::fsm::TIMER_IDLE_DEBOUNCE_SECS,
-                                    },
-                                )
-                                .map_err(KernelError::Invalid)
+            let (subject, notice) = if rec.recurring {
+                let sched_desc = rec
+                    .schedule
+                    .as_ref()
+                    .map(ha_operators::patrol_op::format_schedule_human)
+                    .unwrap_or_else(|| format!("每 {} 秒", rec.delay_secs));
+                let title_str = rec.title.as_deref().unwrap_or("单项目周期定时任务");
+                (
+                    format!("[定时任务] {title_str}"),
+                    format!(
+                        "[项目周期定时任务触发 {}] 标题：{}（周期：{}）。定时内容：{}。请按计划执行该单项目定时任务（如需取消可调用 timer.schedule(action=\"cancel\", timerId=\"{}\")）。",
+                        rec.timer_id, title_str, sched_desc, rec.reason, rec.timer_id
+                    ),
+                )
+            } else {
+                (
+                    "内置定时器到期唤醒".to_string(),
+                    format!(
+                        "[内置定时器唤醒 {}] 定时等待（{} 秒）已到期。等待原因：{}。请立即继续推进任务。",
+                        rec.timer_id, rec.delay_secs, rec.reason
+                    ),
+                )
+            };
+            let delivered = run_with_retry(
+                MAX_TRANSIENT_RETRIES,
+                1000,
+                |_| async {
+                    loop {
+                        if !rt.read_state().pending_timers.contains_key(&rec.timer_id) {
+                            return Ok(Inactive);
+                        }
+                        // A queued sibling may be waiting on this task. Only the scheduler
+                        // decides when a bound wake can run alongside other work.
+                        let outcome = if let Some(tid) = &rec.task_id {
+                            rt.commit_timer_wake(tid, &rec.timer_id, &notice)
+                        } else {
+                            let admission = {
+                                let mut st = rt.write_state();
+                                if !st.pending_timers.contains_key(&rec.timer_id) {
+                                    Ok(ha_operators::fsm::TimerFireAdmissionAction::DropInactive)
+                                } else {
+                                    let agent_paused = KernelRuntime::is_agent_paused_in_state(
+                                        &st,
+                                        &rec.holder_agent,
+                                    );
+                                    let (agent_busy, idle_secs) =
+                                        KernelRuntime::refresh_agent_idle_since_in_state(
+                                            &mut st,
+                                            &rec.holder_agent,
+                                            None,
+                                        );
+                                    ha_operators::fsm::evaluate_timer_fire_admission(
+                                        ha_operators::fsm::TimerFireAdmissionFacts {
+                                            timer_present: true,
+                                            target_inactive_or_delivered: false,
+                                            agent_paused,
+                                            agent_busy,
+                                            idle_debounce_satisfied: idle_secs
+                                                >= ha_operators::fsm::TIMER_IDLE_DEBOUNCE_SECS,
+                                        },
+                                    )
+                                    .map_err(KernelError::Invalid)
+                                }
+                            };
+                            match admission {
+                                Ok(ha_operators::fsm::TimerFireAdmissionAction::DropInactive) => {
+                                    Ok(Inactive)
+                                }
+                                Ok(
+                                    ha_operators::fsm::TimerFireAdmissionAction::DeferBusyOrJitter,
+                                ) => Ok(DeferredBusy),
+                                Ok(ha_operators::fsm::TimerFireAdmissionAction::FireNow) => rt
+                                    .send_agent_comm(
+                                        "timer-wakeup",
+                                        &rec.holder_agent,
+                                        &subject,
+                                        &notice,
+                                    )
+                                    .map(|()| Sent),
+                                Err(err) => Err(err),
                             }
                         };
-                        match admission {
-                            Ok(ha_operators::fsm::TimerFireAdmissionAction::DropInactive) => Ok(Inactive),
-                            Ok(ha_operators::fsm::TimerFireAdmissionAction::DeferBusyOrJitter) => Ok(DeferredBusy),
-                            Ok(ha_operators::fsm::TimerFireAdmissionAction::FireNow) => rt
-                                .send_agent_comm("timer-wakeup", &rec.holder_agent, "内置定时器到期唤醒", &notice)
-                                .map(|()| Sent),
-                            Err(err) => Err(err),
+                        match outcome {
+                            Ok(DeferredBusy) => {
+                                tokio::time::sleep(std::time::Duration::from_secs(5)).await
+                            }
+                            result => {
+                                return result.map_err(|err| RetryError {
+                                    code: "timer.delivery".into(),
+                                    retryable: matches!(err, KernelError::Io(_)),
+                                    message: err.to_string(),
+                                })
+                            }
                         }
-                    };
-                    match outcome {
-                        Ok(DeferredBusy) => tokio::time::sleep(std::time::Duration::from_secs(5)).await,
-                        result => return result.map_err(|err| RetryError {
-                            code: "timer.delivery".into(),
-                            retryable: matches!(err, KernelError::Io(_)),
-                            message: err.to_string(),
-                        }),
                     }
-                }
-            }, |attempt, _, err| eprintln!("[timers] {} retry {attempt}: {err}", rec.timer_id)).await;
+                },
+                |attempt, _, err| eprintln!("[timers] {} retry {attempt}: {err}", rec.timer_id),
+            )
+            .await;
             let outcome = match delivered {
                 Ok(outcome) => outcome,
                 Err(err) => {
-                    if rt.write_state().pending_timers.remove(&rec.timer_id).is_none() {
-                        return;
+                    if !rec.recurring {
+                        if rt.write_state().pending_timers.remove(&rec.timer_id).is_none() {
+                            return;
+                        }
+                        rt.save_pending_timers();
                     }
-                    rt.save_pending_timers();
                     let tid = rec.task_id.as_deref();
                     if let Some(id) = tid {
-                        rt.report_admission_error(id, ha_operators::fsm::task_fsm_op::StartFailure::Requeue,
-                            &KernelError::Invalid(err.to_string()));
+                        rt.report_admission_error(
+                            id,
+                            ha_operators::fsm::task_fsm_op::StartFailure::Requeue,
+                            &KernelError::Invalid(err.to_string()),
+                        );
                     } else {
                         eprintln!("[timers] {} delivery failed: {err}", rec.timer_id);
                     }
                     let project = ha_types::project_id_from_agent_key(&rec.holder_agent);
                     let target = ha_types::default_explicit_agent_for_project(project);
-                    let title = tid.and_then(|id| rt.read_state().tasks.get(id).map(|t| t.title.clone()));
+                    let title =
+                        tid.and_then(|id| rt.read_state().tasks.get(id).map(|t| t.title.clone()));
                     let task = tid.filter(|_| title.is_some());
                     let message = if task.is_some() {
                         "定时唤醒失败。请检查任务存储能否写入，恢复后打开原任务，按当前状态选择可用操作。"
@@ -257,26 +362,78 @@ impl KernelRuntime {
                     )
                     .is_ok_and(|d| d.persist_to_chat)
                     {
-                        rt.append_human_event_chat(&target, task, json!({
-                            "kind": "timer_delivery", "status": "failed", "taskTitle": title,
-                            "taskId": task, "projectId": project, "summary": message,
-                        }), message);
+                        rt.append_human_event_chat(
+                            &target,
+                            task,
+                            json!({
+                                "kind": "timer_delivery",
+                                "status": "failed",
+                                "taskTitle": title,
+                                "taskId": task,
+                                "projectId": project,
+                                "summary": message,
+                            }),
+                            message,
+                        );
                     }
                     return;
                 }
             };
-            if rec.task_id.is_none() || outcome == Inactive {
+            if outcome == Inactive {
+                rt.write_state().pending_timers.remove(&rec.timer_id);
+                rt.save_pending_timers();
+                return;
+            }
+            if rec.recurring {
+                if let Some(ref sched) = rec.schedule {
+                    let now = chrono::Utc::now();
+                    if let Ok(next_dt) = ha_operators::patrol_op::compute_next_run_at(sched, now) {
+                        let next_wait =
+                            next_dt.signed_duration_since(now).num_seconds().max(5) as u64;
+                        let next_fire_at =
+                            next_dt.to_rfc3339_opts(chrono::SecondsFormat::Secs, true);
+                        let now_str = now.to_rfc3339_opts(chrono::SecondsFormat::Secs, true);
+                        let next_rec_opt = {
+                            let mut st = rt.write_state();
+                            st.pending_timers.get_mut(&rec.timer_id).map(|entry| {
+                                entry.fire_count = entry.fire_count.saturating_add(1);
+                                entry.last_fired_at = Some(now_str);
+                                entry.fire_at = next_fire_at;
+                                entry.delay_secs = next_wait;
+                                entry.clone()
+                            })
+                        };
+                        rt.save_pending_timers();
+                        rt.broadcast_update(
+                            "timer.fired",
+                            json!({
+                                "timerId": rec.timer_id,
+                                "holderAgent": rec.holder_agent,
+                                "taskId": rec.task_id,
+                                "recurring": true,
+                            }),
+                        );
+                        if let Some(next_rec) = next_rec_opt {
+                            rt.spawn_timer_task(next_rec, next_wait);
+                        }
+                        return;
+                    }
+                }
+            }
+            if rec.task_id.is_none() {
                 rt.write_state().pending_timers.remove(&rec.timer_id);
             }
             rt.save_pending_timers();
-            if outcome == Inactive { return; }
-            if rec.task_id.is_some() { rt.drain_queue(); }
+            if rec.task_id.is_some() {
+                rt.drain_queue();
+            }
             rt.broadcast_update(
                 "timer.fired",
                 json!({
                     "timerId": rec.timer_id,
                     "holderAgent": rec.holder_agent,
                     "taskId": rec.task_id,
+                    "recurring": false,
                 }),
             );
         });
@@ -295,20 +452,30 @@ impl KernelRuntime {
         let timer_id = format!("tmr-{}", &uuid::Uuid::new_v4().simple().to_string()[..8]);
         let fire_at = (chrono::Utc::now() + chrono::Duration::seconds(clamped_secs as i64))
             .to_rfc3339_opts(chrono::SecondsFormat::Secs, true);
+        let inferred_pid = {
+            let pid = ha_types::project_id_from_agent_key(holder_agent);
+            (!pid.is_empty()).then(|| pid.to_string())
+        };
         let rec = TimerScheduleRecord {
             timer_id: timer_id.clone(),
             holder_agent: holder_agent.to_string(),
             task_id: task_id.clone(),
+            project_id: inferred_pid,
+            title: None,
             delay_secs: clamped_secs,
             reason: reason.to_string(),
             fire_at,
+            recurring: false,
+            schedule: None,
+            fire_count: 0,
+            last_fired_at: None,
         };
         {
             let mut st = self.state.write().unwrap_or_else(|e| e.into_inner());
-            // Deduplicate: replace any older pending timer for the same (holder_agent, task_id)
-            // so timers never stack up and fight with task dispatch.
+            // Deduplicate one-shot timers for the same (holder_agent, task_id) without touching recurring project timers.
             st.pending_timers.retain(|_, existing| {
-                !(existing.holder_agent == holder_agent && existing.task_id == task_id)
+                existing.recurring
+                    || !(existing.holder_agent == holder_agent && existing.task_id == task_id)
             });
             st.pending_timers.insert(timer_id, rec.clone());
             Self::refresh_agent_idle_since_in_state(&mut st, holder_agent, task_id.as_deref());
@@ -316,5 +483,69 @@ impl KernelRuntime {
         self.save_pending_timers();
         self.spawn_timer_task(rec.clone(), clamped_secs);
         rec
+    }
+
+    /// Schedules a project-level recurring timed task (`interval` or `daily`) on `holder_agent`
+    /// (for single-project scheduled work instead of spawning a per-project Patrol Agent).
+    pub fn schedule_recurring_timer(
+        self: &Arc<Self>,
+        holder_agent: &str,
+        project_id: Option<String>,
+        title: Option<String>,
+        reason: &str,
+        schedule: ha_types::PatrolSchedule,
+    ) -> Result<TimerScheduleRecord, KernelError> {
+        let clean_holder = holder_agent.trim();
+        if clean_holder.is_empty() {
+            return Err(KernelError::Invalid("定时任务目标 Agent 不能为空".into()));
+        }
+        let clean_reason = reason.trim();
+        if clean_reason.is_empty() {
+            return Err(KernelError::Invalid("定时任务执行内容（reason）不能为空".into()));
+        }
+        let now = chrono::Utc::now();
+        let next_dt = ha_operators::patrol_op::compute_next_run_at(&schedule, now)
+            .map_err(KernelError::Invalid)?;
+        let wait_secs = next_dt.signed_duration_since(now).num_seconds().max(5) as u64;
+        let timer_id = format!("tmr-{}", &uuid::Uuid::new_v4().simple().to_string()[..8]);
+        let resolved_pid = project_id
+            .map(|s| s.trim().to_string())
+            .filter(|s| !s.is_empty())
+            .or_else(|| {
+                let pid = ha_types::project_id_from_agent_key(clean_holder);
+                (!pid.is_empty()).then(|| pid.to_string())
+            });
+        let clean_title = title
+            .map(|s| s.trim().to_string())
+            .filter(|s| !s.is_empty());
+        let rec = TimerScheduleRecord {
+            timer_id: timer_id.clone(),
+            holder_agent: clean_holder.to_string(),
+            task_id: None,
+            project_id: resolved_pid,
+            title: clean_title.clone(),
+            delay_secs: wait_secs,
+            reason: clean_reason.to_string(),
+            fire_at: next_dt.to_rfc3339_opts(chrono::SecondsFormat::Secs, true),
+            recurring: true,
+            schedule: Some(schedule),
+            fire_count: 0,
+            last_fired_at: None,
+        };
+        {
+            let mut st = self.state.write().unwrap_or_else(|e| e.into_inner());
+            // Deduplicate identical recurring timer title+reason on the same holder_agent
+            st.pending_timers.retain(|_, existing| {
+                !(existing.recurring
+                    && existing.holder_agent == clean_holder
+                    && existing.title == clean_title
+                    && existing.reason == clean_reason)
+            });
+            st.pending_timers.insert(timer_id, rec.clone());
+            Self::refresh_agent_idle_since_in_state(&mut st, clean_holder, None);
+        }
+        self.save_pending_timers();
+        self.spawn_timer_task(rec.clone(), wait_secs);
+        Ok(rec)
     }
 }

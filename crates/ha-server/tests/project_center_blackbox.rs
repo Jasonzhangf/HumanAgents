@@ -1874,6 +1874,7 @@ async fn overview_and_dashboard_expose_patrol_cards_and_playbooks_http_blackbox(
             ),
             created_by_agent: format!("{alpha_id}:explicit"),
             enabled: true,
+            ..Default::default()
         })
         .unwrap();
 

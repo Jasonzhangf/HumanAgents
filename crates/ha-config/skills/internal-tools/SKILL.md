@@ -1,6 +1,6 @@
 ---
 name: internal-tools
-description: HumanAgent 全量内置内核工具速查与零探路规范（覆盖文件/代码检索、多机与巡检、浏览器串流接管、单轨异步执行、任务与 Ticket 编排、需求规格确认与轮次收口）。
+description: HumanAgent 全量内置内核工具速查与零探路规范（覆盖文件/代码检索、多机与全局双轨巡检、浏览器串流接管、单轨异步执行、任务与 Ticket 编排、需求规格确认与轮次收口）。
 ---
 
 # HumanAgent Internal Tools Guide
@@ -14,16 +14,16 @@ description: HumanAgent 全量内置内核工具速查与零探路规范（覆�
 - `code.search` / `code.symbols` / `code.calls` / `code.value_flow` / `code.query`：代码结构与调用链检索。
 - 联网搜索与网页正文提取：不再使用单独内核工具壳，读取上下文 `## Local Browser & Web Search Environment` 探测结果后，按 `web-search` / `nn-browser` / `ego-browser` Skill 通过 `exec_command` 调用本机浏览器执行。
 
-## 2. 多机运维、远端项目、巡检与浏览器工具
+## 2. 多机运维、远端项目、全局双轨巡检与浏览器工具
 - `remote.machines()`：1 次枚举全部 ZTerm 在线设备、集群 Peer 与本地密码保险箱脱敏状态。
 - `remote.exec({ device, command, useSudo?, managed?, timeoutSec?, wakePolicy?, purpose? })`：经 ZTerm 统一单轨远端命令执行（支持保险箱自动提权脱敏；同样采用 **`5s` 短快窗直返 + 超窗无损转后台 `ManagedExecJob`**，已知长命令可传 `managed: true` 立即返回 `jobId`）。
 - `workspace.create({ cwd, name?, projectName?, createIfMissing?, machineId?, machineName? })`：CEO 专用，注册本地或远端项目并生成 `<projectId>:explicit`。
-- `patrol.create` / `patrol.list` / `patrol.update` / `patrol.silence` / `patrol.delete` / `patrol.trigger`：管理持久巡检表单与静默窗口。
+- `patrol.create`（仅 `global:ceo`） / `patrol.list` / `patrol.update` / `patrol.silence` / `patrol.delete`（仅 `global:ceo`） / `patrol.trigger`：管理全局单例持久化巡检（`global:patrol`）。支持双轨执行：配置 `scriptCommand`（如 `"builtin:host-cluster-health"` 或聚合签到/资源/多服务器检查脚本）后，例行周期由内核零 Token 直跑脚本，仅退出码非 0 或输出 `"status":"alert"` 时唤醒 `global:patrol` 诊断，并每 `activeSweepEveryNRounds` 轮逐项目低频主动巡检（与 `global:memory` 共享 `<= 2` 后台并发，前台繁忙自动压降让路）。CEO 可通过 `patrol.update(reclassifyAs="project_timer"|"global_patrol")` 归口历史项目级巡检。
 - `node.upgrade({ nodeId, onlySilentPlatforms?, force?, restart? })`：单节点或全集群静默 OTA 升级。
 - `browser.nodes()` / `browser.op({ device?, sessionId, op, ... })` / `browser.takeover({ device?, sessionId, reason, waitForResume? })`：本机或远端浏览器自动化与串流内人工接管。
 - `vault.request_credential({ device, username?, reason?, ... })`：缺少凭据时弹窗请用户本地录入并保存。
 
-## 3. 任务、Ticket、Bug 与协作工具
+## 3. 任务、Ticket、Bug、单项目定时任务与协作工具
 - `scope.status()` / `board.read()` / `session.list()` / `checkpoint.read()`：查询已注册项目、任务看板与检查点。
 - `task.create({ title, directive, taskKind, bugIds?, ticketId?, toAgentKey?, parentTaskId?, dependsOn?, writeScope?, subagentRole? })`：创建任务或子任务（顶层派发必填 `taskKind`：`simple`/`fast`/`search` 免挂单，`debug`/`dev`/`work` 须挂有效 `bugIds`；`subagentRole="reviewer"` 仅在 `L1`/`L2` 工程任务全部切片完成后结项时派发单次独立审查者）。
 - `task.update` / `task.handoff` / `task.inspect` / `task.resume` / `task.close`：任务生命周期管理。
@@ -35,7 +35,8 @@ description: HumanAgent 全量内置内核工具速查与零探路规范（覆�
   - `mode="spec_confirm"`（派单前需求规格确认）：必填 `specSummary`、`executionPlan`、`acceptanceCriteria` 与 `options`（可选 `openQuestions`、`recommended`）；普通问答严禁调用。
   - `mode="approval_blocker"`（默认，执行受阻或不可逆高危审批）：必填 6 项审批要素（`approvalItem`、`background`、`doneSoFar`、`blocker`、`whyHumanRequired`、`whyAgentCannotDo`）与 `options`。
 - `permission.request` / `approval.approve` / `approval.reject` / `approval.escalate` / `ask.agent`：内部权限与上级裁决。
-- `plan.update` / `timer.schedule` / `turn.end({ outcome, summary, verdict?, reportPath? })`：计划清单、定时器与轮次收口（Reviewer 结束时必传 `verdict` 与 `review.write_report` 返回的 `reportPath`）。
+- `timer.schedule({ action?, scheduleKind?, delaySecs?, intervalMinutes?, timeOfDay?, title?, reason?, timerId? })`：既支持单次延时等待（`scheduleKind="once"`，`>120s` 严禁 `sleep`），也承载**单项目周期定时任务**（`scheduleKind="interval"|"daily"`，替代单项目开巡检；支持 `action="list"|"cancel"`）。
+- `plan.update` / `turn.end({ outcome, summary, verdict?, reportPath? })`：计划清单与轮次收口（Reviewer 结束时必传 `verdict` 与 `review.write_report` 返回的 `reportPath`）。
 
 ## 4. `task.inspect` 主动观测与受阻/无响应子任务处置指南
 

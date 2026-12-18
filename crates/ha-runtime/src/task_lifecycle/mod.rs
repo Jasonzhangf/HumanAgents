@@ -383,8 +383,13 @@ impl KernelRuntime {
                 // concurrency caps and NEVER queue behind workers. `st.active` is the atomic
                 // reservation set, so claimed tasks count before their async runtime persists
                 // `task.started`; waiting/blocked tasks are not active reservations.
+                // Background maintenance singletons (`global:patrol` + `global:memory`) share
+                // a separate dynamic `<= 2` background budget (`BACKGROUND_MAINTENANCE_CONCURRENCY_TABLE`)
+                // that yields to foreground active tasks.
                 let mut worker_active_count = 0usize;
                 let mut active_memory_audit_count = 0usize;
+                let mut fg_worker_active_count = 0usize;
+                let mut bg_maintenance_active_count = 0usize;
                 let mut active_workers_by_proj: HashMap<String, usize> = HashMap::new();
                 let mut active_top_implicit_by_proj: HashMap<String, usize> = HashMap::new();
                 for aid in &st.active {
@@ -401,7 +406,13 @@ impl KernelRuntime {
                             );
                             if !pol.is_control_plane_slot && !is_control_plane_role(slot) {
                                 worker_active_count += 1;
-                                if !t.is_memory_background() {
+                                let is_bg_maint = ha_operators::fsm::is_background_maintenance_role(
+                                    pol.base_role,
+                                ) || t.is_memory_background();
+                                if is_bg_maint {
+                                    bg_maintenance_active_count += 1;
+                                } else {
+                                    fg_worker_active_count += 1;
                                     let pkey = ha_types::canonical_project_id(
                                         t.project_id
                                             .as_deref()
@@ -547,14 +558,30 @@ impl KernelRuntime {
                             &proj_cfg,
                         )
                         .effective_worker_queue_cap;
+                        let is_bg_maintenance = ha_operators::fsm::is_background_maintenance_role(
+                            eff_policy.base_role,
+                        ) || snap.is_memory_background();
+                        let is_urgent_p0 = is_bg_maintenance
+                            && (snap.title.contains("P0") || snap.title.contains("· P0"));
+                        let allowed_bg_slots = if is_bg_maintenance {
+                            ha_operators::fsm::evaluate_background_maintenance_cap(
+                                fg_worker_active_count,
+                                effective_max,
+                                is_urgent_p0,
+                            )
+                        } else {
+                            usize::MAX
+                        };
                         let admission = ha_operators::fsm::evaluate_queue_admission(
                             ha_operators::fsm::QueueAdmissionFacts {
                                 paused: is_paused,
                                 dependency_failed: !failed_deps.is_empty(),
                                 dependency_waiting,
                                 worker_cap_reached: !is_control_plane && at_worker_cap,
+                                background_maintenance_cap_reached: is_bg_maintenance
+                                    && bg_maintenance_active_count >= allowed_bg_slots,
                                 project_cap_reached: !is_control_plane
-                                    && !snap.is_memory_background()
+                                    && !is_bg_maintenance
                                     && active_workers_by_proj
                                         .get(cand_proj)
                                         .copied()
@@ -847,4 +874,121 @@ impl KernelRuntime {
         }
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use ha_config::{resolve_kernel_config, ConfigOverrides};
+
+    #[tokio::test]
+    async fn drain_queue_enforces_shared_2_slot_background_cap_and_foreground_busy_throttling() {
+        let dir = std::env::temp_dir().join(format!(
+            "ha-bg-cap-test-{}",
+            uuid::Uuid::new_v4().simple()
+        ));
+        std::fs::create_dir_all(&dir).unwrap();
+        let mut cfg = resolve_kernel_config(Some(ConfigOverrides {
+            data_root: Some(dir.clone()),
+            provider: Some("fake".into()),
+            ..Default::default()
+        }));
+        cfg.max_concurrent_tasks = 8;
+        let rt = KernelRuntime::new(cfg, false);
+        let ws = rt.create_workspace_with_machine("BgThrottleWs", dir.to_str().unwrap(), None, None);
+        let proj_id = ws.projects[0].id.clone();
+        let imp_key = ha_types::default_implicit_agent_for_project(&proj_id);
+
+        let mk_bg = |title: &str, agent: &str| {
+            rt.create_task(
+                ha_operators::task_ops::TaskCreateInput {
+                    title: title.into(),
+                    directive: "background check".into(),
+                    project_id: Some(proj_id.clone()),
+                    agent_key: Some(agent.into()),
+                    initial_owner: Some(agent.into()),
+                    ..Default::default()
+                },
+                false,
+                CreateTrustLevel::Internal,
+            )
+            .unwrap()
+            .snapshot
+            .task_id
+        };
+        let mk_fg = |idx: usize| {
+            rt.create_task(
+                ha_operators::task_ops::TaskCreateInput {
+                    title: format!("fg-worker-{idx}"),
+                    directive: "foreground work".into(),
+                    project_id: Some(proj_id.clone()),
+                    agent_key: Some(imp_key.clone()),
+                    initial_owner: Some(imp_key.clone()),
+                    subagent_role: Some(ha_types::SubagentRole::Worker),
+                    ..Default::default()
+                },
+                false,
+                CreateTrustLevel::Internal,
+            )
+            .unwrap()
+            .snapshot
+            .task_id
+        };
+
+        let bg1 = mk_bg("[巡检] bg-1", "global:patrol");
+        let bg2 = mk_bg("[记忆审计] bg-2", "global:memory");
+        let bg3 = mk_bg("[巡检] bg-3", "global:patrol");
+
+        // 1. Foreground idle (fg == 0), 2 background slots already active -> bg3 stays queued!
+        let (g_bg1, _, _) = rt.reserve_direct_turn(&bg1).unwrap();
+        let (g_bg2, _, _) = rt.reserve_direct_turn(&bg2).unwrap();
+        rt.enqueue(&bg3).unwrap();
+        assert!(
+            !rt.read_state().active.contains(&bg3)
+                && rt.read_state().queue.iter().any(|q| q == &bg3),
+            "3rd background task must wait in queue when 2 background slots are active"
+        );
+
+        // 2. Release bg2 (1 bg active) while 1 foreground worker is active -> allowed_bg_slots == 1 -> bg3 still waits!
+        let fg1 = mk_fg(1);
+        let (g_fg1, _, _) = rt.reserve_direct_turn(&fg1).unwrap();
+        drop(g_bg2);
+        rt.drain_queue();
+        assert!(
+            !rt.read_state().active.contains(&bg3)
+                && rt.read_state().queue.iter().any(|q| q == &bg3),
+            "background cap must drop to 1 when foreground worker is active"
+        );
+
+        // 3. Foreground near saturation (7 of 8 slots active, 0 bg active) -> allowed_bg_slots == 0 -> bg3 yields completely!
+        let mut extra_fg_guards = Vec::new();
+        for idx in 2..=7 {
+            let fid = mk_fg(idx);
+            extra_fg_guards.push(rt.reserve_direct_turn(&fid).unwrap().0);
+        }
+        drop(g_bg1);
+        rt.drain_queue();
+        assert!(
+            !rt.read_state().active.contains(&bg3)
+                && rt.read_state().queue.iter().any(|q| q == &bg3),
+            "routine background patrol/memory must yield (cap=0) when foreground is near saturation"
+        );
+
+        // 4. Foreground becomes idle -> bg3 is immediately admitted and runs!
+        drop(extra_fg_guards);
+        drop(g_fg1);
+        rt.drain_queue();
+        for _ in 0..40 {
+            if !rt.read_state().queue.iter().any(|q| q == &bg3) {
+                break;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(15)).await;
+        }
+        assert!(
+            !rt.read_state().queue.iter().any(|q| q == &bg3),
+            "bg3 must drain once foreground becomes idle"
+        );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+}
+
 

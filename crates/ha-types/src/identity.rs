@@ -156,10 +156,16 @@ pub struct AgentInboxItem {
 pub const DEFAULT_GLOBAL_PROJECT_ID: &str = "global";
 pub const DEFAULT_GLOBAL_PROJECT_NAME: &str = "全局总控处理中心";
 pub const DEFAULT_CEO_AGENT_KEY: &str = "global:ceo";
+pub const DEFAULT_GLOBAL_PATROL_AGENT_KEY: &str = "global:patrol";
+pub const DEFAULT_GLOBAL_MEMORY_AGENT_KEY: &str = "global:memory";
 pub const LEGACY_GLOBAL_PROJECT_ID: &str = "gp-mvp";
 
 pub fn is_global_project(project_id: &str) -> bool {
     project_id == DEFAULT_GLOBAL_PROJECT_ID || project_id == LEGACY_GLOBAL_PROJECT_ID
+}
+
+pub const fn is_global_singleton_role(role: ConsoleAgentRole) -> bool {
+    matches!(role, ConsoleAgentRole::Memory | ConsoleAgentRole::Patrol)
 }
 
 pub fn canonical_project_id(project_id: &str) -> &str {
@@ -185,8 +191,8 @@ pub fn agent_key_for_project(project_id: &str, role: ConsoleAgentRole) -> String
         ConsoleAgentRole::Ceo => DEFAULT_CEO_AGENT_KEY.to_string(),
         ConsoleAgentRole::Explicit => default_explicit_agent_for_project(pid),
         ConsoleAgentRole::Implicit => format!("{pid}:implicit"),
-        ConsoleAgentRole::Memory => format!("{pid}:memory"),
-        ConsoleAgentRole::Patrol => default_patrol_agent_for_project(pid),
+        ConsoleAgentRole::Memory => DEFAULT_GLOBAL_MEMORY_AGENT_KEY.to_string(),
+        ConsoleAgentRole::Patrol => DEFAULT_GLOBAL_PATROL_AGENT_KEY.to_string(),
         ConsoleAgentRole::Auditor => format!("{pid}:auditor"),
     }
 }
@@ -196,8 +202,9 @@ pub fn reviewer_agent_for_project(project_id: &str) -> String {
     format!("{}:reviewer", canonical_project_id(project_id))
 }
 
-pub fn default_patrol_agent_for_project(project_id: &str) -> String {
-    format!("{}:patrol", canonical_project_id(project_id))
+/// Patrol Agent is a global singleton (`global:patrol`) sweeping across target projects.
+pub fn default_patrol_agent_for_project(_project_id: &str) -> String {
+    DEFAULT_GLOBAL_PATROL_AGENT_KEY.to_string()
 }
 
 pub fn sibling_agent_key(agent_key: &str, target_role: ConsoleAgentRole) -> String {
@@ -256,6 +263,9 @@ pub fn display_name_for_agent_key(agent_key: &str) -> String {
     }
     if agent_key.ends_with(":memory") {
         return "记忆 Agent".to_string();
+    }
+    if agent_key.ends_with(":patrol") {
+        return "全局巡检 Agent".to_string();
     }
     if agent_key.ends_with(":auditor") {
         return "深度审计 Auditor".to_string();

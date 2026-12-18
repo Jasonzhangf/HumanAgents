@@ -18,9 +18,21 @@ pub struct TimerScheduleRecord {
     pub holder_agent: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub task_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub project_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub title: Option<String>,
     pub delay_secs: u64,
     pub reason: String,
     pub fire_at: String,
+    #[serde(default)]
+    pub recurring: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub schedule: Option<ha_types::PatrolSchedule>,
+    #[serde(default)]
+    pub fire_count: u64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub last_fired_at: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

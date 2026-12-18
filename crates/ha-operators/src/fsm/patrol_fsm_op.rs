@@ -764,6 +764,236 @@ pub fn classify_patrol_task_outcome(
     rule.outcome
 }
 
+/// Default active `global:patrol` sweep cadence (every 12 rounds) when a zero-token script is configured.
+pub const DEFAULT_PATROL_ACTIVE_SWEEP_EVERY_N_ROUNDS: u32 = 12;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct PatrolExecutionTrackFacts {
+    pub is_external_alert: bool,
+    pub manual: bool,
+    pub has_script_command: bool,
+    pub is_active_sweep_round: bool,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum PatrolExecutionTrackDecision {
+    /// External webhook or script anomaly push -> wake `global:patrol` directly with alert payload.
+    WakeGlobalPatrolAlert,
+    /// Track 1: High-frequency zero-token consolidated script run (wakes `global:patrol` ONLY on failure/alert).
+    RunScriptSentinelZeroToken,
+    /// Track 2 (with script): Run consolidated script first to collect fresh metrics, then wake `global:patrol` sweep.
+    RunScriptThenWakeGlobalPatrolSweep,
+    /// Track 2 (unscripted): Wake `global:patrol` to sweep target projects sequentially under `<= 2` background cap.
+    WakeGlobalPatrolActiveSweep,
+}
+
+#[derive(Clone, Copy)]
+struct PatrolExecutionTrackRule {
+    id: &'static str,
+    is_external_alert: Option<bool>,
+    has_script_command: Option<bool>,
+    manual: Option<bool>,
+    is_active_sweep_round: Option<bool>,
+    decision: PatrolExecutionTrackDecision,
+}
+
+// @table:decisions object=PatrolExecutionTrack module=patrol_fsm_op
+const PATROL_EXECUTION_TRACK_TABLE: &[PatrolExecutionTrackRule] = &[
+    PatrolExecutionTrackRule {
+        id: "external_alert_direct_wake",
+        is_external_alert: Some(true),
+        has_script_command: None,
+        manual: None,
+        is_active_sweep_round: None,
+        decision: PatrolExecutionTrackDecision::WakeGlobalPatrolAlert,
+    },
+    PatrolExecutionTrackRule {
+        id: "unscripted_active_sweep",
+        is_external_alert: Some(false),
+        has_script_command: Some(false),
+        manual: None,
+        is_active_sweep_round: None,
+        decision: PatrolExecutionTrackDecision::WakeGlobalPatrolActiveSweep,
+    },
+    PatrolExecutionTrackRule {
+        id: "script_routine_zero_token",
+        is_external_alert: Some(false),
+        has_script_command: Some(true),
+        manual: Some(false),
+        is_active_sweep_round: Some(false),
+        decision: PatrolExecutionTrackDecision::RunScriptSentinelZeroToken,
+    },
+    PatrolExecutionTrackRule {
+        id: "script_periodic_active_sweep",
+        is_external_alert: Some(false),
+        has_script_command: Some(true),
+        manual: Some(false),
+        is_active_sweep_round: Some(true),
+        decision: PatrolExecutionTrackDecision::RunScriptThenWakeGlobalPatrolSweep,
+    },
+    PatrolExecutionTrackRule {
+        id: "script_manual_active_sweep",
+        is_external_alert: Some(false),
+        has_script_command: Some(true),
+        manual: Some(true),
+        is_active_sweep_round: None,
+        decision: PatrolExecutionTrackDecision::RunScriptThenWakeGlobalPatrolSweep,
+    },
+];
+
+pub fn is_patrol_active_sweep_round(
+    round_cursor: u32,
+    active_sweep_every_n_rounds: Option<u32>,
+) -> bool {
+    let n = active_sweep_every_n_rounds
+        .unwrap_or(DEFAULT_PATROL_ACTIVE_SWEEP_EVERY_N_ROUNDS)
+        .max(1);
+    if n <= 1 {
+        return true;
+    }
+    // Run zero-token script for (n - 1) rounds, then run active global:patrol sweep on the Nth round.
+    round_cursor.saturating_add(1) % n == 0
+}
+
+pub fn evaluate_patrol_execution_track(
+    facts: PatrolExecutionTrackFacts,
+) -> PatrolExecutionTrackDecision {
+    let opt_eq = |rule_val: Option<bool>, fact_val: bool| rule_val.is_none_or(|v| v == fact_val);
+    let rule = appsdk_table_engine::find_rule(PATROL_EXECUTION_TRACK_TABLE, |r| {
+        opt_eq(r.is_external_alert, facts.is_external_alert)
+            && opt_eq(r.has_script_command, facts.has_script_command)
+            && opt_eq(r.manual, facts.manual)
+            && opt_eq(r.is_active_sweep_round, facts.is_active_sweep_round)
+    })
+    .expect("PATROL_EXECUTION_TRACK_TABLE unique")
+    .expect("PATROL_EXECUTION_TRACK_TABLE total");
+    let _ = rule.id;
+    rule.decision
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct PatrolScriptOutcomeFacts {
+    pub timed_out: bool,
+    pub exit_ok: bool,
+    pub reported_alert_status: bool,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum PatrolScriptOutcomeDecision {
+    /// Script succeeded cleanly (`exit == 0` and no alert status): record silently with zero LLM tokens.
+    RecordSilentHealthyZeroToken,
+    /// Script exited non-zero, timed out, or emitted `"status": "alert"`: deliver anomaly to `global:patrol`.
+    EscalateToGlobalPatrol {
+        default_severity: &'static str,
+        reason_tag: &'static str,
+    },
+}
+
+#[derive(Clone, Copy)]
+struct PatrolScriptOutcomeRule {
+    timed_out: Option<bool>,
+    exit_ok: Option<bool>,
+    reported_alert_status: Option<bool>,
+    decision: PatrolScriptOutcomeDecision,
+}
+
+// @table:decisions object=PatrolScriptOutcome module=patrol_fsm_op
+const PATROL_SCRIPT_OUTCOME_TABLE: &[PatrolScriptOutcomeRule] = &[
+    PatrolScriptOutcomeRule {
+        timed_out: Some(true),
+        exit_ok: None,
+        reported_alert_status: None,
+        decision: PatrolScriptOutcomeDecision::EscalateToGlobalPatrol {
+            default_severity: "P1",
+            reason_tag: "script_timeout",
+        },
+    },
+    PatrolScriptOutcomeRule {
+        timed_out: Some(false),
+        exit_ok: Some(false),
+        reported_alert_status: None,
+        decision: PatrolScriptOutcomeDecision::EscalateToGlobalPatrol {
+            default_severity: "P1",
+            reason_tag: "script_nonzero_exit",
+        },
+    },
+    PatrolScriptOutcomeRule {
+        timed_out: Some(false),
+        exit_ok: Some(true),
+        reported_alert_status: Some(true),
+        decision: PatrolScriptOutcomeDecision::EscalateToGlobalPatrol {
+            default_severity: "P1",
+            reason_tag: "script_reported_alert",
+        },
+    },
+    PatrolScriptOutcomeRule {
+        timed_out: Some(false),
+        exit_ok: Some(true),
+        reported_alert_status: Some(false),
+        decision: PatrolScriptOutcomeDecision::RecordSilentHealthyZeroToken,
+    },
+];
+
+pub fn evaluate_patrol_script_outcome(
+    facts: PatrolScriptOutcomeFacts,
+) -> PatrolScriptOutcomeDecision {
+    let opt_eq = |rule_val: Option<bool>, fact_val: bool| rule_val.is_none_or(|v| v == fact_val);
+    let rule = appsdk_table_engine::find_rule(PATROL_SCRIPT_OUTCOME_TABLE, |r| {
+        opt_eq(r.timed_out, facts.timed_out)
+            && opt_eq(r.exit_ok, facts.exit_ok)
+            && opt_eq(r.reported_alert_status, facts.reported_alert_status)
+    })
+    .expect("PATROL_SCRIPT_OUTCOME_TABLE unique")
+    .expect("PATROL_SCRIPT_OUTCOME_TABLE total");
+    rule.decision
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum PatrolReclassifyAction {
+    /// Convert legacy project-level `PatrolJob` into a recurring project-level `TimerScheduleRecord`.
+    ConvertToProjectRecurringTimer,
+    /// Adopt legacy project-level `PatrolJob` into the Global Patrol (`global:patrol`) suite.
+    AdoptIntoGlobalPatrol,
+}
+
+#[derive(Clone, Copy)]
+struct PatrolReclassifyModeRule {
+    alias: &'static str,
+    action: PatrolReclassifyAction,
+}
+
+// @table:decisions object=PatrolReclassifyMode module=patrol_fsm_op
+const PATROL_RECLASSIFY_MODE_TABLE: &[PatrolReclassifyModeRule] = &[
+    PatrolReclassifyModeRule {
+        alias: "project_timer",
+        action: PatrolReclassifyAction::ConvertToProjectRecurringTimer,
+    },
+    PatrolReclassifyModeRule {
+        alias: "timer",
+        action: PatrolReclassifyAction::ConvertToProjectRecurringTimer,
+    },
+    PatrolReclassifyModeRule {
+        alias: "global_patrol",
+        action: PatrolReclassifyAction::AdoptIntoGlobalPatrol,
+    },
+    PatrolReclassifyModeRule {
+        alias: "global",
+        action: PatrolReclassifyAction::AdoptIntoGlobalPatrol,
+    },
+];
+
+pub fn evaluate_patrol_reclassify_mode(raw: &str) -> Result<PatrolReclassifyAction, String> {
+    let norm = raw.trim().to_ascii_lowercase();
+    appsdk_table_engine::find_rule(PATROL_RECLASSIFY_MODE_TABLE, |r| r.alias == norm)
+        .expect("PATROL_RECLASSIFY_MODE_TABLE unique")
+        .map(|r| r.action)
+        .ok_or_else(|| {
+            format!(
+                "无效的巡检归口类型 `{raw}`：仅支持 `project_timer`（转为单项目周期定时任务）或 `global_patrol`（收编入全局巡检）"
+            )
+        })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -911,5 +1141,68 @@ mod tests {
         });
         assert_eq!(idle.runtime_state, "idle");
         assert!(!idle.highlight_in_global);
+    }
+
+    #[test]
+    fn dual_track_patrol_execution_and_script_outcome_tables_enforce_zero_token_sentinel() {
+        assert_eq!(
+            evaluate_patrol_execution_track(PatrolExecutionTrackFacts {
+                is_external_alert: false,
+                manual: false,
+                has_script_command: true,
+                is_active_sweep_round: is_patrol_active_sweep_round(0, Some(4)),
+            }),
+            PatrolExecutionTrackDecision::RunScriptSentinelZeroToken
+        );
+        assert_eq!(
+            evaluate_patrol_execution_track(PatrolExecutionTrackFacts {
+                is_external_alert: false,
+                manual: false,
+                has_script_command: true,
+                is_active_sweep_round: is_patrol_active_sweep_round(3, Some(4)),
+            }),
+            PatrolExecutionTrackDecision::RunScriptThenWakeGlobalPatrolSweep
+        );
+        assert_eq!(
+            evaluate_patrol_execution_track(PatrolExecutionTrackFacts {
+                is_external_alert: false,
+                manual: false,
+                has_script_command: false,
+                is_active_sweep_round: false,
+            }),
+            PatrolExecutionTrackDecision::WakeGlobalPatrolActiveSweep
+        );
+        assert_eq!(
+            evaluate_patrol_script_outcome(PatrolScriptOutcomeFacts {
+                timed_out: false,
+                exit_ok: true,
+                reported_alert_status: false,
+            }),
+            PatrolScriptOutcomeDecision::RecordSilentHealthyZeroToken
+        );
+        assert!(matches!(
+            evaluate_patrol_script_outcome(PatrolScriptOutcomeFacts {
+                timed_out: false,
+                exit_ok: false,
+                reported_alert_status: false,
+            }),
+            PatrolScriptOutcomeDecision::EscalateToGlobalPatrol { .. }
+        ));
+        assert!(matches!(
+            evaluate_patrol_script_outcome(PatrolScriptOutcomeFacts {
+                timed_out: false,
+                exit_ok: true,
+                reported_alert_status: true,
+            }),
+            PatrolScriptOutcomeDecision::EscalateToGlobalPatrol { .. }
+        ));
+        assert_eq!(
+            evaluate_patrol_reclassify_mode("project_timer"),
+            Ok(PatrolReclassifyAction::ConvertToProjectRecurringTimer)
+        );
+        assert_eq!(
+            evaluate_patrol_reclassify_mode("global_patrol"),
+            Ok(PatrolReclassifyAction::AdoptIntoGlobalPatrol)
+        );
     }
 }

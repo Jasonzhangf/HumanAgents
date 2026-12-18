@@ -14,6 +14,7 @@ pub struct QueueAdmissionFacts {
     pub dependency_failed: bool,
     pub dependency_waiting: bool,
     pub worker_cap_reached: bool,
+    pub background_maintenance_cap_reached: bool,
     pub project_cap_reached: bool,
     pub implicit_session_cap_reached: bool,
     pub memory_audit_cap_reached: bool,
@@ -32,6 +33,7 @@ pub enum QueueAdmissionFact {
     DependencyFailed,
     DependencyWaiting,
     WorkerCapReached,
+    BackgroundMaintenanceCapReached,
     ProjectCapReached,
     ImplicitSessionCapReached,
     MemoryAuditCapReached,
@@ -72,6 +74,11 @@ pub const QUEUE_ADMISSION_TABLE: &[QueueAdmissionRule] = &[
     },
     QueueAdmissionRule {
         state: QueueAdmissionState::Queued,
+        fact: QueueAdmissionFact::BackgroundMaintenanceCapReached,
+        op: QueueAdmissionDecision::Wait,
+    },
+    QueueAdmissionRule {
+        state: QueueAdmissionState::Queued,
         fact: QueueAdmissionFact::ProjectCapReached,
         op: QueueAdmissionDecision::Wait,
     },
@@ -108,6 +115,9 @@ fn fact_is_true(fact: QueueAdmissionFact, facts: QueueAdmissionFacts) -> bool {
         QueueAdmissionFact::DependencyFailed => facts.dependency_failed,
         QueueAdmissionFact::DependencyWaiting => facts.dependency_waiting,
         QueueAdmissionFact::WorkerCapReached => facts.worker_cap_reached,
+        QueueAdmissionFact::BackgroundMaintenanceCapReached => {
+            facts.background_maintenance_cap_reached
+        }
         QueueAdmissionFact::ProjectCapReached => facts.project_cap_reached,
         QueueAdmissionFact::ImplicitSessionCapReached => facts.implicit_session_cap_reached,
         QueueAdmissionFact::MemoryAuditCapReached => facts.memory_audit_cap_reached,
@@ -115,6 +125,86 @@ fn fact_is_true(fact: QueueAdmissionFact, facts: QueueAdmissionFacts) -> bool {
         QueueAdmissionFact::PreemptActiveBackground => facts.preempt_active_background,
         QueueAdmissionFact::Always => true,
     }
+}
+
+/// Hard ceiling shared across `global:patrol` and `global:memory` background tasks.
+pub const MAX_BACKGROUND_PATROL_MEMORY_CONCURRENCY: usize = 2;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ForegroundLoadTier {
+    /// Zero active foreground execution tasks (`fg_active == 0`): background gets up to 2 slots.
+    Idle,
+    /// Foreground active with spare worker headroom (`0 < fg_active < effective_max - 1`): background drops to 1 slot.
+    ActiveWithHeadroom,
+    /// Foreground near or at worker saturation (`fg_active >= effective_max - 1`): non-P0 background yields (`0` slots).
+    NearSaturated,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct BackgroundMaintenanceConcurrencyRule {
+    pub foreground_tier: ForegroundLoadTier,
+    pub is_urgent_p0: Option<bool>,
+    pub allowed_background_slots: usize,
+}
+
+// @table:decisions object=BackgroundMaintenanceConcurrency module=queue_admission_op
+pub const BACKGROUND_MAINTENANCE_CONCURRENCY_TABLE: &[BackgroundMaintenanceConcurrencyRule] = &[
+    BackgroundMaintenanceConcurrencyRule {
+        foreground_tier: ForegroundLoadTier::Idle,
+        is_urgent_p0: None,
+        allowed_background_slots: MAX_BACKGROUND_PATROL_MEMORY_CONCURRENCY,
+    },
+    BackgroundMaintenanceConcurrencyRule {
+        foreground_tier: ForegroundLoadTier::ActiveWithHeadroom,
+        is_urgent_p0: None,
+        allowed_background_slots: 1,
+    },
+    BackgroundMaintenanceConcurrencyRule {
+        foreground_tier: ForegroundLoadTier::NearSaturated,
+        is_urgent_p0: Some(false),
+        allowed_background_slots: 0,
+    },
+    BackgroundMaintenanceConcurrencyRule {
+        foreground_tier: ForegroundLoadTier::NearSaturated,
+        is_urgent_p0: Some(true),
+        allowed_background_slots: 1,
+    },
+];
+
+pub const fn is_background_maintenance_role(role: ha_types::ConsoleAgentRole) -> bool {
+    matches!(
+        role,
+        ha_types::ConsoleAgentRole::Patrol | ha_types::ConsoleAgentRole::Memory
+    )
+}
+
+pub fn classify_foreground_load_tier(
+    fg_worker_active_count: usize,
+    effective_max_concurrency: usize,
+) -> ForegroundLoadTier {
+    let eff = effective_max_concurrency.max(2);
+    if fg_worker_active_count == 0 {
+        ForegroundLoadTier::Idle
+    } else if fg_worker_active_count < eff.saturating_sub(1) {
+        ForegroundLoadTier::ActiveWithHeadroom
+    } else {
+        ForegroundLoadTier::NearSaturated
+    }
+}
+
+/// Evaluates the maximum concurrent background slots shared by `global:patrol` + `global:memory`.
+pub fn evaluate_background_maintenance_cap(
+    fg_worker_active_count: usize,
+    effective_max_concurrency: usize,
+    is_urgent_p0: bool,
+) -> usize {
+    let tier = classify_foreground_load_tier(fg_worker_active_count, effective_max_concurrency);
+    let rule = appsdk_table_engine::find_rule(BACKGROUND_MAINTENANCE_CONCURRENCY_TABLE, |r| {
+        r.foreground_tier == tier && r.is_urgent_p0.is_none_or(|p0| p0 == is_urgent_p0)
+    })
+    .expect("BACKGROUND_MAINTENANCE_CONCURRENCY_TABLE must be mutually exclusive")
+    .expect("BACKGROUND_MAINTENANCE_CONCURRENCY_TABLE must cover all foreground load tiers");
+    rule.allowed_background_slots
 }
 
 pub fn evaluate_queue_admission(facts: QueueAdmissionFacts) -> QueueAdmissionDecision {
@@ -518,5 +608,26 @@ mod tests {
             assert_eq!(p.max_parallel_fanout, exp_fanout, "case=({high},{max_c})");
             assert_eq!(p.allow_multi_worker_fanout, exp_multi, "case=({high},{max_c})");
         }
+    }
+
+    #[test]
+    fn background_maintenance_concurrency_table_caps_at_2_and_throttles_on_foreground_load() {
+        // Foreground idle (fg == 0) -> 2 shared slots for global:patrol + global:memory
+        assert_eq!(evaluate_background_maintenance_cap(0, 8, false), 2);
+        assert_eq!(evaluate_background_maintenance_cap(0, 2, false), 2);
+        // Foreground busy with headroom (0 < fg < effective_max - 1) -> throttled to 1 slot
+        assert_eq!(evaluate_background_maintenance_cap(1, 8, false), 1);
+        assert_eq!(evaluate_background_maintenance_cap(6, 8, false), 1);
+        // Foreground near/at saturation (fg >= effective_max - 1) -> routine yields (0), P0 urgent gets 1
+        assert_eq!(evaluate_background_maintenance_cap(7, 8, false), 0);
+        assert_eq!(evaluate_background_maintenance_cap(8, 8, false), 0);
+        assert_eq!(evaluate_background_maintenance_cap(7, 8, true), 1);
+        assert_eq!(
+            evaluate_queue_admission(QueueAdmissionFacts {
+                background_maintenance_cap_reached: true,
+                ..Default::default()
+            }),
+            QueueAdmissionDecision::Wait
+        );
     }
 }

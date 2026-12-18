@@ -219,11 +219,11 @@ impl KernelRuntime {
                 )
                 .is_control_plane_slot
             });
+            let is_global_singleton = key_opt.is_some_and(|key| {
+                ha_types::is_global_singleton_role(ha_types::ConsoleAgentRole::from_agent_key(key))
+            });
             let scoped_pid: Option<String> = if let Some(key) = key_opt {
-                let is_global_memory = ha_types::ConsoleAgentRole::from_agent_key(key)
-                    == ha_types::ConsoleAgentRole::Memory
-                    && ha_types::is_global_project(ha_types::project_id_from_agent_key(key));
-                if is_global_memory {
+                if is_global_singleton {
                     None
                 } else if is_ctrl {
                     Some(ha_types::project_id_from_agent_key(key).to_string())
@@ -259,7 +259,18 @@ impl KernelRuntime {
                 }
                 if let Some(key) = key_opt {
                     if is_ctrl {
-                        if t.is_design_member() || t.is_memory_background() || t.is_system_diagnostic() {
+                        let owned_by_global_patrol = t
+                            .agent_key
+                            .as_deref()
+                            .is_some_and(|ak| {
+                                ha_types::ConsoleAgentRole::from_agent_key(ak)
+                                    == ha_types::ConsoleAgentRole::Patrol
+                            });
+                        if t.is_design_member()
+                            || t.is_memory_background()
+                            || t.is_system_diagnostic()
+                            || owned_by_global_patrol
+                        {
                             continue;
                         }
                     } else if t.agent_key.as_deref() != Some(key) && t.current_owner.as_deref() != Some(key) {
@@ -341,7 +352,8 @@ impl KernelRuntime {
     /// - CEO (`<proj>:ceo`, e.g. `global:ceo`): strictly scoped to CEO's own global control center (`global`),
     ///   parallel to workspace projects (cross-project aggregation lives in Global Dashboard `/api/dashboard`).
     /// - Project Explicit parent agent (`<proj>:explicit`): all tasks strictly belonging to `<proj>`.
-    /// - Project Implicit / Memory agent (`<proj>:implicit` / `<proj>:memory`): only tasks in `<proj>` owned by that agent.
+    /// - Global Patrol / Memory (`global:patrol` / `global:memory`): all tasks across projects owned by that global agent.
+    /// - Project Implicit agent (`<proj>:implicit`): only tasks in `<proj>` owned by that agent.
     pub fn list_tasks_for_agent(&self, agent_key: Option<&str>) -> Vec<ProjectedTask> {
         self.list_tasks_for_agent_raw(agent_key, false)
     }
@@ -368,9 +380,28 @@ impl KernelRuntime {
                 )
                 .into_iter()
                 .filter(|t| {
+                    let owned_by_global_patrol = t
+                        .snapshot
+                        .agent_key
+                        .as_deref()
+                        .is_some_and(|ak| {
+                            ha_types::ConsoleAgentRole::from_agent_key(ak)
+                                == ha_types::ConsoleAgentRole::Patrol
+                        });
                     !t.snapshot.is_design_member()
                         && !t.snapshot.is_memory_background()
                         && !t.snapshot.is_system_diagnostic()
+                        && !owned_by_global_patrol
+                })
+                .collect();
+        }
+        if ha_types::is_global_singleton_role(ha_types::ConsoleAgentRole::from_agent_key(key)) {
+            return self
+                .list_tasks_raw(None, include_archived)
+                .into_iter()
+                .filter(|t| {
+                    t.snapshot.agent_key.as_deref() == Some(key)
+                        || t.snapshot.current_owner.as_deref() == Some(key)
                 })
                 .collect();
         }

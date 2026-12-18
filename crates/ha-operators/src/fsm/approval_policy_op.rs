@@ -261,6 +261,22 @@ const fn vis_isolated(role: ConsoleAgentRole) -> ScopeVisibilityRule {
         cross_project_coord_policy: CrossProjectCoordPolicy::Forbidden,
     }
 }
+const fn vis_global_singleton(
+    role: ConsoleAgentRole,
+    can_route_cross_project: bool,
+) -> ScopeVisibilityRule {
+    ScopeVisibilityRule {
+        role,
+        can_see_foreign_projects: true,
+        can_route_cross_project,
+        can_query_foreign_project_scope: true,
+        cross_project_coord_policy: if can_route_cross_project {
+            CrossProjectCoordPolicy::Unrestricted
+        } else {
+            CrossProjectCoordPolicy::Forbidden
+        },
+    }
+}
 
 const ROUTES_CEO: RoleApprovalRoutes = RoleApprovalRoutes {
     ask_user: ApprovalRouteEntry::human("CEO 在外部阻塞/高危/产品决策时单跳直达 human"),
@@ -588,13 +604,13 @@ pub const SWARM_ROLE_POLICY_TABLE: &[SwarmRolePolicyRow] = &[
             self_closes_on_turn_end: true,
             requires_review_receipt_on_turn_end: false,
             is_control_plane_slot: false,
-            allows_concurrent_runtime: false,
+            allows_concurrent_runtime: true,
             close_authority_scope: TaskCloseAuthorityScope::SelfOrCreatorOnly,
             tool_config_authority: ToolConfigAuthority::MemoryProposalOnly,
-            rationale: "记忆 Agent：仅写记忆提案，免除工作区路径沙箱阻塞，提案单跳直达人类批准入库",
+            rationale: "全局单例记忆 Agent（global:memory）：跨项目只读提炼记忆提案，与 global:patrol 共享最多 2 后台并发槽位",
         },
         dispatch: leaf_no_dispatch(RoleProfileId::Memory, false),
-        visibility: vis_isolated(ConsoleAgentRole::Memory),
+        visibility: vis_global_singleton(ConsoleAgentRole::Memory, false),
         approval_routes: ROUTES_MEMORY,
     },
     SwarmRolePolicyRow {
@@ -617,10 +633,10 @@ pub const SWARM_ROLE_POLICY_TABLE: &[SwarmRolePolicyRow] = &[
             self_closes_on_turn_end: false,
             requires_review_receipt_on_turn_end: false,
             is_control_plane_slot: false,
-            allows_concurrent_runtime: false,
+            allows_concurrent_runtime: true,
             close_authority_scope: TaskCloseAuthorityScope::SelfOrCreatorOnly,
             tool_config_authority: ToolConfigAuthority::ProjectLocal,
-            rationale: "巡检 Agent：评估外部事件池并做可逆稳态处置，异常经 ask.agent 上报",
+            rationale: "全局单例巡检 Agent（global:patrol）：按周期逐项目低并发慢速巡检并接收聚合脚本异常投递，与 global:memory 共享 <=2 后台并发",
         },
         dispatch: TaskDispatchPolicyRule {
             profile: RoleProfileId::Patrol,
@@ -633,7 +649,7 @@ pub const SWARM_ROLE_POLICY_TABLE: &[SwarmRolePolicyRow] = &[
             checks_review_rejection_circuit_breaker: false,
             can_forward_cross_project_parent_ticket: false,
         },
-        visibility: vis_isolated(ConsoleAgentRole::Patrol),
+        visibility: vis_global_singleton(ConsoleAgentRole::Patrol, true),
         approval_routes: ROUTES_PATROL,
     },
     SwarmRolePolicyRow {

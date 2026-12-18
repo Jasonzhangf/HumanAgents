@@ -162,17 +162,24 @@ pub use object_coupling_table::{
     TURN_END_CONSERVATION_TABLE, USER_FACING_TASK_CLOSE_DELIVERY_TABLE,
 };
 pub use patrol_fsm_op::{
-    classify_patrol_overview_card, enabled_patrol_operations, evaluate_patrol_run_finalization,
-    evaluate_patrol_schedule_gate, evaluate_patrol_trigger, PatrolOp, PatrolOverviewCardFacts,
-    PatrolOverviewCardProjection, PatrolRunFinalizationFacts, PatrolRunFinalizationPlan,
-    PatrolRunOutcomeClass, PatrolScheduleGateDecision, PatrolScheduleGateFacts, PatrolStateView,
-    PatrolTriggerDecision,
+    classify_patrol_overview_card, enabled_patrol_operations, evaluate_patrol_execution_track,
+    evaluate_patrol_reclassify_mode, evaluate_patrol_run_finalization,
+    evaluate_patrol_schedule_gate, evaluate_patrol_script_outcome, evaluate_patrol_trigger,
+    is_patrol_active_sweep_round, PatrolExecutionTrackDecision, PatrolExecutionTrackFacts,
+    PatrolOp, PatrolOverviewCardFacts, PatrolOverviewCardProjection, PatrolReclassifyAction,
+    PatrolRunFinalizationFacts, PatrolRunFinalizationPlan, PatrolRunOutcomeClass,
+    PatrolScheduleGateDecision, PatrolScheduleGateFacts, PatrolScriptOutcomeDecision,
+    PatrolScriptOutcomeFacts, PatrolStateView, PatrolTriggerDecision,
+    DEFAULT_PATROL_ACTIVE_SWEEP_EVERY_N_ROUNDS,
 };
 pub use queue_admission_op::{
+    classify_foreground_load_tier, evaluate_background_maintenance_cap,
     evaluate_memory_audit_cap, evaluate_project_swarm_concurrency_policy,
-    evaluate_queue_admission, ProjectConcurrencyTier, ProjectSwarmConcurrencyPolicy,
-    ProjectSwarmConcurrencyPolicyRule, ProjectSwarmMode, QueueAdmissionDecision,
-    QueueAdmissionFacts, DEFAULT_MEMORY_AUDIT_MAX_CONCURRENCY,
+    evaluate_queue_admission, is_background_maintenance_role,
+    BackgroundMaintenanceConcurrencyRule, ForegroundLoadTier, ProjectConcurrencyTier,
+    ProjectSwarmConcurrencyPolicy, ProjectSwarmConcurrencyPolicyRule, ProjectSwarmMode,
+    QueueAdmissionDecision, QueueAdmissionFacts, BACKGROUND_MAINTENANCE_CONCURRENCY_TABLE,
+    DEFAULT_MEMORY_AUDIT_MAX_CONCURRENCY, MAX_BACKGROUND_PATROL_MEMORY_CONCURRENCY,
     MEMORY_AUDIT_CONCURRENCY_POLICY_TABLE, PROJECT_SWARM_CONCURRENCY_POLICY_TABLE,
     QUEUE_ADMISSION_TABLE,
 };
