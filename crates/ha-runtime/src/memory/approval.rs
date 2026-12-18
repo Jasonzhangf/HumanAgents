@@ -1097,7 +1097,7 @@ impl KernelRuntime {
                     memory_id: memory_id.to_string(),
                     approved,
                     is_human_actor,
-                    entry,
+                    entry: entry.map(Box::new),
                 },
             )
             .map_err(ha_types::KernelError::Invalid)?;

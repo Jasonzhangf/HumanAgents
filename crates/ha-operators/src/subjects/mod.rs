@@ -162,6 +162,21 @@ mod tests {
             ("CheckpointRotationResponseRequest", size_of::<super::s5_turn_verification::CheckpointRotationResponseRequest>(), 128),
             ("ClusterRouteRequest", size_of::<super::s9_edge_channels::ClusterRouteRequest>(), 128),
             ("BugCreateRequest", size_of::<super::s2_archive::BugCreateRequest>(), 128),
+            ("WorkspaceCreateRequest", size_of::<ha_types::WorkspaceCreateRequest>(), 128),
+            ("TicketDispatchRequest", size_of::<super::s3_commitment::TicketDispatchRequest>(), 128),
+            ("TaskCreateAdmissionRequest", size_of::<super::s4_execution::TaskCreateAdmissionRequest>(), 128),
+            ("ToolExecGateRequest", size_of::<super::s5_turn_verification::ToolExecGateRequest>(), 128),
+            ("ReviewAcceptanceRequest", size_of::<super::s5_turn_verification::ReviewAcceptanceRequest>(), 128),
+            ("InboxIntakeRequest", size_of::<super::s6_escalation_intake::InboxIntakeRequest>(), 128),
+            ("PatrolEventIngestRequest", size_of::<super::s7_patrol_telemetry::PatrolEventIngestRequest>(), 128),
+            ("MemorySettlementRequest", size_of::<super::s8_knowledge_design::MemorySettlementRequest>(), 128),
+            ("CheckpointLoadAdmissionRequest", size_of::<crate::checkpoint_tree_op::CheckpointLoadAdmissionRequest>(), 64),
+            ("ProviderCongestionFeedbackRequest", size_of::<super::s10_provider_routing::ProviderCongestionFeedbackRequest>(), 64),
+            ("DeadUpstreamAuditProjectionRequest", size_of::<ha_types::DeadUpstreamAuditProjectionRequest>(), 64),
+            ("DeadUpstreamCleanupHandoffRequest", size_of::<ha_types::DeadUpstreamCleanupHandoffRequest>(), 64),
+            ("ApprovalResolutionRequest", size_of::<super::s6_escalation_intake::ApprovalResolutionRequest>(), 64),
+            ("WatchdogSweepRequest", size_of::<super::s7_patrol_telemetry::WatchdogSweepRequest>(), 64),
+            ("DesignAdmissionRequest", size_of::<super::s8_knowledge_design::DesignAdmissionRequest>(), 64),
         ];
 
         for (name, sz, ceiling) in sizes {

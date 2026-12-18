@@ -57,10 +57,10 @@ pub struct ToolExecGateRequest {
     pub turn_step: TurnStepRef,
     pub role: ConsoleAgentRole,
     pub project_id: Option<ProjectScopeId>,
-    pub base_sandbox: SandboxConfig,
-    pub policy_overrides: RuntimePolicyTableOverride,
-    pub tool_policy: TurnToolPolicy,
-    pub write_scope: Vec<String>,
+    pub base_sandbox: Box<SandboxConfig>,
+    pub policy_overrides: Box<RuntimePolicyTableOverride>,
+    pub tool_policy: Box<TurnToolPolicy>,
+    pub write_scope: Box<Vec<String>>,
     pub tool_calls: Vec<ToolCall>,
 }
 
@@ -101,7 +101,7 @@ fn assemble_effective_sandbox(
     policy: &S5ToolExecGatePolicyTable,
     req: ToolExecGateRequest,
 ) -> Result<AssembledSandboxContext, String> {
-    let mut effective_sandbox = req.base_sandbox;
+    let mut effective_sandbox = *req.base_sandbox;
     // Preserve explicit `role` override if caller passed a role differing from `snap.agent_key`,
     // without overriding `SandboxMode` to `Unrestricted` (keeps Turbo safety_guard & .ssh locks active).
     if policy.honor_unrestricted_workspace_prompt_exempt
@@ -116,8 +116,8 @@ fn assemble_effective_sandbox(
     Ok(AssembledSandboxContext {
         turn_step: req.turn_step,
         effective_sandbox,
-        tool_policy: req.tool_policy,
-        write_scope: req.write_scope,
+        tool_policy: *req.tool_policy,
+        write_scope: *req.write_scope,
         tool_calls: req.tool_calls,
     })
 }
@@ -683,8 +683,8 @@ pub struct ReviewAcceptanceRequest {
     pub has_live_children_or_delegations: bool,
     pub current_delivery_version: u64,
     pub rejected_rounds: usize,
-    pub latest_receipt: Option<ReceiptVerificationFact>,
-    pub delegated_children: DelegatedChildrenAcceptanceFact,
+    pub latest_receipt: Option<Box<ReceiptVerificationFact>>,
+    pub delegated_children: Box<DelegatedChildrenAcceptanceFact>,
 }
 
 /// Validated review acceptance facts after single-boundary subject normalization.
@@ -851,8 +851,8 @@ fn validate_review_subject(
         has_live_children_or_delegations: req.has_live_children_or_delegations,
         current_delivery_version: req.current_delivery_version,
         rejected_rounds: req.rejected_rounds,
-        latest_receipt: req.latest_receipt,
-        delegated_children: req.delegated_children,
+        latest_receipt: req.latest_receipt.map(|b| *b),
+        delegated_children: *req.delegated_children,
     })
 }
 
@@ -1579,10 +1579,10 @@ mod tests {
                     turn_step: TurnStepRef::new("task-1", 1).unwrap(),
                     role: ConsoleAgentRole::Implicit,
                     project_id: Some(ProjectScopeId::parse("proj-1").unwrap()),
-                    base_sandbox: SandboxConfig::default(),
-                    policy_overrides: overrides,
-                    tool_policy: policy,
-                    write_scope: vec![],
+                    base_sandbox: Box::new(SandboxConfig::default()),
+                    policy_overrides: Box::new(overrides),
+                    tool_policy: Box::new(policy),
+                    write_scope: Box::new(vec![]),
                     tool_calls: vec![
                         sample_call("c1", "read_file", Some("src/lib.rs")),
                         sample_call("c2", "code.search", Some("src")),
@@ -1635,10 +1635,10 @@ mod tests {
                     turn_step: TurnStepRef::new("task-rev", 0).unwrap(),
                     role: ConsoleAgentRole::Implicit,
                     project_id: None,
-                    base_sandbox: SandboxConfig::default(),
-                    policy_overrides: RuntimePolicyTableOverride::default(),
-                    tool_policy: reviewer_policy.clone(),
-                    write_scope: vec![],
+                    base_sandbox: Box::new(SandboxConfig::default()),
+                    policy_overrides: Box::new(RuntimePolicyTableOverride::default()),
+                    tool_policy: Box::new(reviewer_policy.clone()),
+                    write_scope: Box::new(vec![]),
                     tool_calls: vec![sample_call("c-bad", "ask.user", None)],
                 },
             )
@@ -1656,10 +1656,10 @@ mod tests {
                     turn_step: TurnStepRef::new("task-rev", 0).unwrap(),
                     role: ConsoleAgentRole::Implicit,
                     project_id: None,
-                    base_sandbox: SandboxConfig::default(),
-                    policy_overrides: RuntimePolicyTableOverride::default(),
-                    tool_policy: reviewer_policy,
-                    write_scope: vec![],
+                    base_sandbox: Box::new(SandboxConfig::default()),
+                    policy_overrides: Box::new(RuntimePolicyTableOverride::default()),
+                    tool_policy: Box::new(reviewer_policy),
+                    write_scope: Box::new(vec![]),
                     tool_calls: vec![
                         sample_call("c-ok", "read_file", Some("README.md")),
                         sample_call("c-deny", "write_file", Some("README.md")),
@@ -1883,7 +1883,7 @@ mod tests {
                     current_delivery_version: 1,
                     rejected_rounds: 0,
                     latest_receipt: None,
-                    delegated_children: DelegatedChildrenAcceptanceFact::NotApplicable,
+                    delegated_children: Box::new(DelegatedChildrenAcceptanceFact::NotApplicable),
                 },
             )
             .unwrap_err();
@@ -1905,14 +1905,14 @@ mod tests {
                     has_live_children_or_delegations: false,
                     current_delivery_version: 2,
                     rejected_rounds: 0,
-                    latest_receipt: Some(ReceiptVerificationFact {
+                    latest_receipt: Some(Box::new(ReceiptVerificationFact {
                         receipt: sample_receipt("t-rev", "t-eng", "ok", 0, "/tmp/review.md"),
                         report_fact: ReviewReportFileFact::Valid {
                             path: "/tmp/review.md".into(),
                             bytes: 256,
                         },
-                    }),
-                    delegated_children: DelegatedChildrenAcceptanceFact::NotApplicable,
+                    })),
+                    delegated_children: Box::new(DelegatedChildrenAcceptanceFact::NotApplicable),
                 },
             )
             .unwrap();
@@ -1942,14 +1942,14 @@ mod tests {
                         has_live_children_or_delegations: false,
                         current_delivery_version: 2,
                         rejected_rounds: 0,
-                        latest_receipt: Some(ReceiptVerificationFact {
+                        latest_receipt: Some(Box::new(ReceiptVerificationFact {
                             receipt: sample_receipt("t-rev", "t-eng", "ok", ver, "/tmp/review.md"),
                             report_fact: ReviewReportFileFact::Valid {
                                 path: "/tmp/review.md".into(),
                                 bytes: 256,
                             },
-                        }),
-                        delegated_children: DelegatedChildrenAcceptanceFact::NotApplicable,
+                        })),
+                        delegated_children: Box::new(DelegatedChildrenAcceptanceFact::NotApplicable),
                     },
                 )
                 .unwrap();

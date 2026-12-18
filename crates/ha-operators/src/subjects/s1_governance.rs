@@ -286,8 +286,8 @@ fn validate_workspace_path_spec(
             .filter(|s| !s.is_empty()),
         create_if_missing: req.create_if_missing,
         need_mkdir_local,
-        machine_id: req.machine_id,
-        machine_name: req.machine_name,
+        machine_id: req.machine_id.map(|s| *s),
+        machine_name: req.machine_name.map(|s| *s),
     })
 }
 

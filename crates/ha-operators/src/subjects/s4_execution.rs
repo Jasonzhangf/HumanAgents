@@ -89,13 +89,13 @@ pub struct BoundTicketFacts {
 /// Raw Task creation admission request entering `S4_TASK_CREATE_ADMISSION`.
 #[derive(Debug, Clone)]
 pub struct TaskCreateAdmissionRequest {
-    pub input: TaskCreateInput,
+    pub input: Box<TaskCreateInput>,
     pub trust: TaskCreateTrust,
     pub auto_dispatch: bool,
     pub pending_cross_ticket: bool,
     pub fallback_task_id: String,
-    pub reviewer_parent_snapshot: Option<TaskSnapshot>,
-    pub bound_ticket: Option<BoundTicketFacts>,
+    pub reviewer_parent_snapshot: Option<Box<TaskSnapshot>>,
+    pub bound_ticket: Option<Box<BoundTicketFacts>>,
 }
 
 /// Intermediate port emitted after verifying caller trust boundary (`External` vs `Internal`).
@@ -169,12 +169,12 @@ fn validate_inbound_trust(
         }
     }
     Ok(Ok(ValidatedTaskCreateTrust {
-        input: req.input,
+        input: *req.input,
         auto_dispatch: req.auto_dispatch,
         pending_cross_ticket: req.pending_cross_ticket,
         fallback_task_id: req.fallback_task_id,
-        reviewer_parent_snapshot: req.reviewer_parent_snapshot,
-        bound_ticket: req.bound_ticket,
+        reviewer_parent_snapshot: req.reviewer_parent_snapshot.map(|b| *b),
+        bound_ticket: req.bound_ticket.map(|b| *b),
     }))
 }
 
@@ -2627,13 +2627,13 @@ mod tests {
             .run(
                 &tasks,
                 TaskCreateAdmissionRequest {
-                    input: TaskCreateInput {
+                    input: Box::new(TaskCreateInput {
                         title: "External".into(),
                         directive: "bypass".into(),
                         project_id: Some("p1".into()),
                         agent_key: Some("p1:implicit".into()),
                         ..Default::default()
-                    },
+                    }),
                     trust: TaskCreateTrust::External,
                     auto_dispatch: false,
                     pending_cross_ticket: false,
@@ -2657,7 +2657,7 @@ mod tests {
             .run(
                 &tasks_with_parent,
                 TaskCreateAdmissionRequest {
-                    input: TaskCreateInput {
+                    input: Box::new(TaskCreateInput {
                         title: "Review".into(),
                         directive: "review code".into(),
                         project_id: Some("p1".into()),
@@ -2667,12 +2667,12 @@ mod tests {
                         subagent_role: Some(SubagentRole::Reviewer),
                         task_kind: Some(TaskKind::Search),
                         ..Default::default()
-                    },
+                    }),
                     trust: TaskCreateTrust::Internal,
                     auto_dispatch: false,
                     pending_cross_ticket: false,
                     fallback_task_id: "task-rev-1".into(),
-                    reviewer_parent_snapshot: Some(parent),
+                    reviewer_parent_snapshot: Some(Box::new(parent)),
                     bound_ticket: None,
                 },
             )
@@ -2689,13 +2689,13 @@ mod tests {
             .run(
                 &tasks_with_parent,
                 TaskCreateAdmissionRequest {
-                    input: TaskCreateInput {
+                    input: Box::new(TaskCreateInput {
                         task_id: Some("task-cycle".into()),
                         title: "Cycle".into(),
                         directive: "loop".into(),
                         depends_on: vec!["task-cycle".into()],
                         ..Default::default()
-                    },
+                    }),
                     trust: TaskCreateTrust::Internal,
                     auto_dispatch: false,
                     pending_cross_ticket: false,
