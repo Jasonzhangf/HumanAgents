@@ -411,12 +411,19 @@ export function renderTaskCardHtml(t, hasSpokenConclusion = false, opts = {}) {
       </div>`
     : '';
   const waitingQuestionRaw = t.waitingQuestion || t.pendingAsk?.question || '';
+  const isSpecConfirmAsk = String(waitingQuestionRaw).trimStart().startsWith('[需求规格与开工确认]');
+  const waitingQuestionDisplay = isSpecConfirmAsk
+    ? String(waitingQuestionRaw).trimStart().replace(/^\[需求规格与开工确认\]\s*/, '')
+    : waitingQuestionRaw;
+  const askHeadingLabel = isSpecConfirmAsk
+    ? (isMultiSelect ? '📋 需求规格与开工确认（可多选，亦可补充修改意见）' : '📋 需求规格与开工确认')
+    : (isMultiSelect ? '请确认（可多选，亦可补充自定义输入）' : '请确认');
   const waitingHtml = isWaitingTask
     ? (allowUserAction && requiresHumanAction
-      ? `<div class="task-waiting" data-approval-task="${esc(t.taskId)}">
-          <div class="ask-question-label">${isMultiSelect ? '请确认（可多选，亦可补充自定义输入）' : '请确认'}</div>
+      ? `<div class="task-waiting" data-approval-task="${esc(t.taskId)}" data-ask-mode="${isSpecConfirmAsk ? 'spec_confirm' : 'approval_blocker'}">
+          <div class="ask-question-label">${askHeadingLabel}</div>
           ${approvalDocsHtml}
-          <div class="ask-question-body md-body">${renderMarkdown(waitingQuestionRaw)}</div>
+          <div class="ask-question-body md-body">${renderMarkdown(waitingQuestionDisplay)}</div>
           ${taskAuditHtml}
           ${askOptsHtml}
           <form class="waiting-form" data-waiting-task="${esc(t.taskId)}" data-ask-multi="${isMultiSelect ? '1' : '0'}">

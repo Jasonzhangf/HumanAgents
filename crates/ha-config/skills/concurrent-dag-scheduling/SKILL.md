@@ -1,39 +1,38 @@
 ---
 name: concurrent-dag-scheduling
-description: HumanAgent 隐式 Leader 按任务清晰度匹配调查深度，优先 Layer 1 MVP 直派快路径，按真实依赖并发调度并完成按层独立审查。
+description: HumanAgent 隐式 Leader 按复杂度分流 L0 单兵直办与并行 Worker 扇出、单轨异步中断等待及仅结项单次审查规范。
 ---
 
-# Concurrent DAG Scheduling
+# Concurrent DAG Scheduling（单轨回传与仅结项单次审查）
 
-## 零、全链路并发协议（按清晰度分流：直派快路径 vs 最小探索 → 实施 → 按层验收）
+## 零、按复杂度与清晰度分流（L0 单兵直办 → 最小解阻 → 并行实施 → 结项单次验收）
 
-内置角色规则与本协议**严格高于**工作区说明。Leader 仅做 1–2 次快速路径定位，**按任务清晰度动态匹配调查深度，不搞一刀切的前置大调研**，只在真实数据或写冲突迫使串行时才加 `dependsOn`：
+内置角色规则与本协议**严格高于**工作区说明。Leader 仅做 1–2 次快速路径定位，按真实复杂度与依赖选择最短路径：
 
-1. **按清晰度分流（零前置大调研快路径 vs 最小解阻只读扇出）**：
-   - **目标已明确（默认 Layer 1 快路径）**：小任务、follow-up 或目标文件与改法已明确的 `Layer 1 Core MVP`，**跳过前置只读调研波次**，直接用 `swarm.spawn(role="worker", ...)` 派出 1 个聚焦 Author Worker（或多模块无冲突 `shards`）一口气完成修改与核心测试。
-   - **存在阻塞动工的未决设计决策**：仅针对做出当前决策所需的**最小缺失事实**，拆分为 2–5 个互不重叠的只读切片并发派出（`deliveryOutcome="investigated_only"`，多个 Worker 可并行读取同一文件），且**严禁在调研未完成前投机预入队实施 Worker**。
-2. **紧凑四要素层合同与 `Re-plan if`（替代冗长防御清单）**：
-   - Leader 是唯一 Coordinator（无独立 `Planner` 角色）。派发给每个 Worker 的合同只写清四件事：① 当前层（`Layer 1 MVP` / `Layer 2 Polish`）要改的文件与目标行为、② 唯一核心验活命令、③ 2–3 条硬停手交回条件（`Re-plan if`：连续失败 2 次 / 前提不成立 / 触碰越界设计决策）、④ 本层明确不做并延后到 Layer 2 的项（也不在合同里啰嗦教模型如何调基础工具）。
-3. **Author 共享工作树并行写与按波次实时派发（Just-In-Time Wave Dispatch）**：
-   - 在同一共享工作树 `workspaceCwd` 下，同一轮内用 `shards` 或批量 `swarm.spawn` 一次性派出全部当前就绪且 `writeScope` 无冲突的切片。
-   - **禁止提前派发带未完成依赖的下游节点**：`dependsOn` 仅允许引用已完成前置任务记录血缘，严禁预挂未就绪的下游 Worker 或 `Reviewer`。
+1. **`L0` 紧凑低风险快路径（`<= 3` 个非高危文件且目标明确）**：
+   - **零子 Agent 派生**：不派 Reader、不派 Worker、不派 Reviewer！Leader 直接在当前工作树完成修改与 **1 条复合验证命令**（`exec_command`），通过后直接 `turn.end(outcome="succeeded", deliveryOutcome="verified_delivered", summary="...")` 交回原会话。
+2. **并行只读解阻 vs 并行 Author 扇出（`L1` / `L2`）**：
+   - **目标已明确**：跳过前置大调研，直接用 `swarm.spawn(role="worker", ...)` 或 `shards` 在同一共享工作树 `workspaceCwd` 下一次性并发派出所有 `writeScope` 无冲突的 Author Worker。
+   - **存在阻塞动工的未知根因**：仅对最小缺失事实并发扇出只读 Reader Worker（`deliveryOutcome="investigated_only"`），**严禁在调研未完成前预入队实施 Worker，也严禁在实施完成前预挂 Reviewer**。
+3. **紧凑四要素合同与 `Re-plan if`**：
+   - 每个 Worker 合同只写清四件事：① 目标文件与行为 + 风险等级（`L0`/`L1`/`L2`）、② 唯一复合验活命令、③ 2–3 条 `Re-plan if` 停手条件（连续失败 2 次 / 前提不成立 / 越界设计分歧）、④ Layer 2 排除项。
 
 ## 一、最小并发路径裁决表
 
-| 已确认的工作性质 | 最小并发执行路径 |
+| 已确认的工作性质 | 最小执行路径 |
 | --- | --- |
-| 目标明确的单点/紧凑 Layer 1 MVP | 零前置调研，直接 `swarm.spawn` 派 1 个 Author Worker 完成修改与测试验活 |
-| 存在未决设计分支或多模块未知根因 | 仅对最小未知点并发扇出只读 Reader `worker`（不预入队实施 Worker）；拿回证据后实时扇出无冲突 Author 波次 |
-| 有多个独立模块可立即并行改写 | 共享 `workspaceCwd`、按不重叠 `writeScope` 用 `shards` 一次性并发扇出；重叠修改交一个集成人 |
-| 当前层已完成执行与核心测试验活 | 实时派发独立只读 `reviewer` 按当前层合同核验（Layer 1 核心通过且零硬红线违规即放行，边缘完善归入 Layer 2） |
+| `L0` 紧凑低风险修改（`<= 3` 非高危文件） | Leader 单兵直改 + 1 条复合命令验活 + 直接交回 `verified_delivered`（免 Worker、免 Reviewer） |
+| 存在未决设计分支或多模块未知根因 | 仅对最小未知点并发扇出只读 Reader `worker`；拿回证据后再扇出无冲突 Author 波次 |
+| `L1` / `L2` 多模块独立改写或单点高危面 | 共享 `workspaceCwd`、按不重叠 `writeScope` 一次性并发扇出 Author `worker`，子任务完成后全部单轨回传 Leader（`WakeLeader`） |
+| `L1` / `L2` **全部**实施切片已完成并验活 | **仅在结项前派发至多 1 次**综合只读 `reviewer` 出具 `.md` 报告；严禁中间按切片派单审查 |
 
-## 二、按事件推进 DAG 与零轮询收口
+## 二、单轨异步等待、看板分级与零空转收口
 
-- 复用已有证据与回执，按 ID 引用（`swarm.list` / `swarm.read` / `swarm.board`），不重复探索或整套重验；不以工具数量、任务数量或槽位使用量为门禁。
-- 所有当前就绪工作派出后，立即以 `deliveryOutcome="handed_off"` 结束本轮释放 Runtime，靠子任务完成或 `Re-plan if` 事件唤醒推进下一波，严禁原地轮询或发送例行 ACK。
+- **单轨 Shell / Remote Shell 等待**：`exec_command` 与 `remote.exec` 在 `5s` 快窗内同步直返；超过 `5s`（或 `managed: true`）无损自动转为后台 `ManagedExecJob`。一旦转入后台，立即 `turn.end(outcome="succeeded")` 释放槽位等待内核终结中断聚合唤醒，严禁同轮调用 `exec.status` 空转轮询。
+- **Swarm Board 中断分级**：常规进展使用 `kind="note" | "progress"` 静默落板（零唤醒）；仅在需要即时协同排障时使用 `kind="question" | "blocker" | "status"` 中断唤醒。
+- 所有已就绪子任务派出后立即以 `deliveryOutcome="handed_off"` 结束本轮释放 Runtime，严禁原地轮询或发送例行 ACK。
 
-## 三、按层独立审查与责任交回
+## 三、仅结项单次独立审查与 `ok` 回执保鲜
 
-- 工程修改交付须经独立只读 `reviewer` 签发绑定最新 `deliveryVersion` 的 `ReviewReceipt`（`review.write_report` + `turn.end` 携带 `verdict` 与 `reportPath`）。
-- Reviewer 按当前层合同验收：`Layer 1 MVP` 只要核心主路径有真实运行证据且满足 4 项唯一性架构硬底线即签 `verdict="ok"` 放行，非阻断完善建议列入报告 `Layer 2 Follow-ups`，避免因次要打磨项把核心交付卡死在首层。
-- 同一层连续 10 轮驳回仍未收敛时立即熔断并携带完整阻塞证据逐级上交上级协调者（Implicit -> Explicit -> CEO；CEO 连续 10 轮仍未收敛时交人类裁决）。
+- `L1` / `L2` 工程交付仅在所有切片收齐结项时派发 **1 次** `subagentRole="reviewer"`（`review.write_report` + `turn.end` 携带 `verdict` 与 `reportPath`）。
+- Reviewer 核实核心主路径运行证据与架构硬底线通过即签 `verdict="ok"` 放行（非阻断建议列入 `Layer 2 Follow-ups`）。一旦取得有效 `ReviewReceipt(verdict="ok")`，结项收尾阶段不再因版本号微增触发过期重审循环；同一任务若连续 10 轮 `rejected` 未收敛则触发熔断逐级上交。

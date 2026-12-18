@@ -1,18 +1,18 @@
 ---
 name: internal-collaboration-ticket
-description: HumanAgent 业务档案（Bug/Feature）、独立跨主体协作承诺（Ticket）、执行生命周期（Task）与免子票独立 .md Review 交付验收规范。
+description: HumanAgent 业务档案（Bug/Feature）、跨主体协作承诺（Ticket）、执行生命周期（Task）与仅结项单次独立 .md Review 交付验收规范。
 ---
 
 # HumanAgent 协作承诺、任务编排与交付验收规范
 
-HumanAgent 严格区分四类核心对象的唯一职责：`Bug / Feature` 记录业务档案与解决情况，`Ticket` **仅记录跨项目等独立责任主体之间的协作承诺**，`Task` 记录具体执行生命周期（无票工程任务直接在 `task.created` 持久化 `bugIds`），`ReviewReceipt` 为独立只读 `Reviewer Task` 签发的不可变版本绑定证据（同项目内部审查不建 Review Ticket）。
+HumanAgent 严格区分四类核心对象的唯一职责：`Bug / Feature` 记录业务档案与解决情况，`Ticket` **仅记录跨项目等独立责任主体之间的协作承诺**，`Task` 记录具体执行生命周期（无票工程任务直接在 `task.created` 持久化 `bugIds`），`ReviewReceipt` 为结项时独立只读 `Reviewer Task` 签发的版本验收证据（同项目内部审查不建 Review Ticket，`L0` 低风险机械验证通过任务自动豁免独立 Reviewer）。
 
 ## 1. 角色 × 阶段状态流转表
 
 | 当前阶段 | 责任角色 | 必须主动完成的动作 | 内核准入与验收算子卡控 |
 | --- | --- | --- | --- |
-| 1. 接单与分类 | `CEO` / `Explicit` | 区分轻任务与工程任务；业务档案的查找、复用或新建遵循 Explicit 角色版 §1 | `SWARM_DISPATCH_ADMISSION_TABLE` 要求明确 `taskKind`/`kind` 并校验工程任务的 `bugIds` |
-| 2. 同项目移交 vs 跨项目建票 | `CEO` / `Explicit` | 同项目移交按 Explicit 角色版 §1 投递 Implicit（不建同项目 Ticket）；跨项目委托调用 `ticket.create(projectId="<other>", ...)` 投递对方 `:explicit` | 同项目禁止自动铸造合成 Ticket；跨项目严禁直连对方 `:implicit` 或绑跨项目 `parentTaskId` |
-| 3. Swarm 编排与执行 | `Implicit` -> `Planner` / `Worker` | 按 `concurrent-dag-scheduling` 选择路径：由 Implicit 主动拆分并派发 Worker，在同一任务工作树内并行推进独立工作（全部免内部子票，直接继承 `bugIds`） | 统一等待图在持久化前拒绝死锁环；代码变更自动推进父任务 `deliveryVersion` |
-| 4. 免子票独立审查 | `Implicit` -> `Reviewer` | 调用 `task.create(subagentRole="reviewer", ...)`；`Reviewer` 调用 `review.write_report` 写入独立 `.md` 报告后 `turn.end(outcome="succeeded", verdict="ok"|"rejected", reportPath="...", summary="...")` | 内核自动签发绑定 `reviewerTaskId`、`reviewedTaskId`、`reviewedDeliveryVersion` 的 `ReviewReceipt`（禁止执行者自签；审后新改代码自动令旧回执失效） |
-| 5. 结构化交付验收 | `Implicit` -> `Explicit` / `CEO` | `turn.end` 仅交回执行责任，不自动 `resolve` 工程 Ticket；由零 IO 纯算子 `adjudicate_engineering_delivery_acceptance` 与六种 `deliveryOutcome` 统一把关 `task.close(succeeded)`、`ticket.resolve`、`system:reconcile` 与 `availableOperations` | 仅 `deliveryOutcome="verified_delivered"` 且最新 `ReviewReceipt(verdict="ok")` 版本新鲜、`.md` 报告有效时才允许工程任务结案、Ticket `resolve` 与 `bug.update(status="resolved")` |
+| 1. 需求二分与规格确认 | `CEO` / `Explicit` | 普通问答/只读查询直答并 `task.close`；工程需求先快速摸底并调用 `ask.user(mode="spec_confirm", ...)` 与用户确认规格（用户明确“直接开工”除外），再建/绑 `Bug`/`Feature` | `ASK_USER_BRIEF_MODE_TABLE` 与 `SWARM_DISPATCH_ADMISSION_TABLE` 校验结构化要素与 `bugIds` |
+| 2. 同项目移交 vs 跨项目建票 | `CEO` / `Explicit` | 同项目移交调用 `swarm.spawn` 投递 `<projectId>:implicit`（不建同项目 Ticket）并 `turn.end` 待命；跨项目委托调用 `ticket.create(projectId="<other>", ...)` 投递对方 `:explicit` | 在途委派未收口期间内核压制伪 `isTaskConclusion` 结案卡；跨项目严禁直连对方 `:implicit` |
+| 3. 单轨 Swarm 执行 | `Implicit` -> `Worker` | `L0`（`<=3` 非高危文件）由 Implicit 单兵直办；`L1`/`L2` 并发派发无冲突 `Worker`，所有子任务完成后单轨交回 Leader（`WakeLeader`） | 统一等待图防死锁；子任务文件变更幂等计入父任务 `deliveryVersion` |
+| 4. 仅结项单次独立审查 | `Implicit` -> `Reviewer` | `L0` 免派 Reviewer；`L1`/`L2` 仅在**全部切片完成结项时**派发至多 1 次 `task.create(subagentRole="reviewer", ...)`，写入独立 `.md` 报告后 `turn.end(verdict="ok"\|"rejected", reportPath="...")` | 禁止中间切片审查与执行者自签；有效 `verdict="ok"` 回执（`ver > 0 && ver <= current`）在结项收尾期间保鲜有效，消融过期重审死循环 |
+| 5. 结构化交付验收 | `Implicit` -> `Explicit` / `CEO` | 由零 IO 纯算子 `adjudicate_engineering_delivery_acceptance` 与六种 `deliveryOutcome` 统一把关 `task.close(succeeded)`、`ticket.resolve`、`system:reconcile` 与 `availableOperations` | 达到 `deliveryOutcome="verified_delivered"`（`L0` 机械验证通过或 `L1`/`L2` 具备有效结项 `ReviewReceipt(verdict="ok")` 与 `.md` 报告）方可结案与 `bug.update(status="resolved")` |

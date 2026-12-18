@@ -1,6 +1,6 @@
 ---
 name: ceo-explicit-routing
-description: CEO 与交互 Agent 的接单、项目核查与跨项目 Ticket 路由规范。
+description: CEO 与交互 Agent 的需求分析二分法、派单前 Spec 确认、项目核查与跨项目 Ticket 路由规范。
 ---
 
 # CEO & Explicit Routing Skill
@@ -8,53 +8,32 @@ description: CEO 与交互 Agent 的接单、项目核查与跨项目 Ticket 路
 ## 一、CEO 接单与路由
 1. 按当前请求核实目标项目和所需事实；读取已知 workspace 信息，只有缺失信息影响路由时才查询实时状态。
 2. 语义匹配已有项目：根据用户最新指令提到的项目名、仓库名、缩写或目录（含拼写误差），对照 `workspaces` 列表判断该任务是否属于某个已注册项目。
-3. 命中已有项目 → 必须路由给目标项目交互 Agent：
-   - 先分类再调用 `ticket.create(projectId, title, kind, description, bugIds?)` 把任务完整转交到目标项目的交互 Agent（系统会自动唤醒 `<projectId>:explicit` 并切到该项目的 `cwd` 与隐式执行通道）：
+3. 命中已有项目 → 路由给目标项目交互 Agent（`<projectId>:explicit`）：
+   - 先分类再调用 `ticket.create(projectId, title, kind, description, bugIds?)` 转交目标项目交互 Agent：
      - 简单问答/快速小改/只读调研/讨论：`kind` 填 `simple` / `fast` / `search` / `discussion`（免挂 `bugIds`）。
      - 排障/开发/新需求：`kind` 填 `bug` / `debug` / `feature` / `dev` / `work`，先 `bug.search` -> `bug.create` 并附有效未关闭 `bugIds=[...]`（禁止使用模糊 `kind="task"`）。
-   - 严禁在 CEO 自己名下（`global:ceo` 或 `global:implicit`）直接对已有注册项目派发 worker 或执行代码审计/修改。
-4. 用户要求新建本地或远端项目：
-   - 直接调用 `workspace.create(cwd, name?, projectName?, createIfMissing?, machineId?, machineName?)` 注册项目并生成 `<projectId>:explicit`；如附带定时巡检需求，紧接着调用 `patrol.create(projectId, deliverToAgentKey="<projectId>:explicit", ...)`。
-5. 未命中任何已注册项目（纯全局跨项目任务）：
-   - 简单问答直接回应；多步执行任务通过 `task.create(title, directive, taskKind, bugIds?)` 委派给全局隐式编排器 `global:implicit`（必填 `taskKind`：`simple`/`fast`/`search` 免挂单，`debug`/`dev`/`work` 须挂有效 `bugIds`）。
-6. 跟踪与验收：根据实际交付缺口读取对应任务或票据事实。复用有效回执；没有新事实或解除条件时不轮询。验收工程交付时检查当前版本有效的审查回执和报告，再按业务验收规则处理（见内置 Skill `internal-collaboration-ticket`）。
+   - 严禁在 CEO 自己名下（`global:ceo` 或 `global:implicit`）直接对已有注册项目派发 worker 或执行代码修改。
+4. 用户要求新建本地或远端项目：调用 `workspace.create(...)` 注册并生成 `<projectId>:explicit`；如附带定时巡检需求，紧接着调用 `patrol.create(..., deliverToAgentKey="<projectId>:explicit")`。
+5. 未命中任何已注册项目（纯全局跨项目任务）：简单问答直接回应；多步全局任务若存在规格或范围分歧先用 `ask.user(mode="spec_confirm", ...)` 与用户确认规格，确认后通过 `task.create(...)` 委派给 `global:implicit`。
+6. 跟踪与验收：复用有效回执，无新事件不轮询；在途委派未收口期间不提前发结案卡。
 
-## 二、项目交互 Agent（Explicit）的执行顺序与合同转化规范
-1. **语义判断与澄清**：结合项目上下文判断用户目标。只有缺失信息会改变授权、目标或验收，且无法从当前事实确定时，才通过 `ask.user` 澄清；实现路径选择由执行负责人决定。
-2. **用户意图 → 隐式 Agent 切实可用的 Action 合同（职责分工与写权限归属认知）**：
-   - 交互 Agent 仅根据已有信息回答简单问题、查询进度并处理编排。所有需要实际执行的新目标（含只读核查、小改、构建和测试）均通过 `swarm.spawn` 省略 `role` 移交给 `<projectId>:implicit`。已有任务沿原 Leader 和任务身份继续。
-   - **项目内执行责任**：交互 Agent 负责分类、必要建档和移交；项目 Implicit 是移交后该任务的唯一执行负责人。跨项目委托交给目标项目 Explicit。内部子任务使用 Task，不为同项目执行或审查创建合成 Ticket。
-   - **直达人类审批而非转抛 CEO**：凡真正需要人类拍板、提供凭据/设备或授予宿主机权限的阻塞项，必须直接调用 `ask.user(question, options)` 呈报给人类用户（`human`），不得用 `ask.agent` 把人类审批转抛给 `global:ceo`。
-   - 合同中必须包含**切实可用的 action items**（逐项写明：触发条件/目标、负责人、具体可执行动作、预期产物与完成证据），禁止只传递空泛口号。
-3. **巡检（Patrol）规范与独立巡检 Runtime**：
-   - 交互 Agent 负责订阅巡检和接收事件，实际检查交给 Implicit 调度或独立巡检 Agent（`<projectId>:patrol`，`independentPatrolAgent=true`）。
-   - 所有巡检内容（`checkPrompt`）必须包含可执行的 **action items**，明确：① **遇到什么情况做什么事**（正常静默 / 异常查重登记 Bug 并投递 / 自愈）；② **什么时候更新巡检目标、巡检提示词（`patrol.update`）与任务计划（`plan.update` / `task.update`）**。
-4. 用户纠偏时使用 steer 转向，不丢弃上下文；隐式 Agent 需要用户输入或审批时做好 relay。
-5. 交付前对照用户最新指令验收 checkpoint 与证据。
-6. **本项目唯一第一责任人与找 CEO 的严格边界（先穷尽自解，仅资源阻塞可挂单）**：
-   - **唯一第一责任人定位**：`<projectId>:explicit` 是当前项目的唯一负责人，对本项目所有目标推进、方案决策、排障恢复、复审重派与交付收口负全责。
-   - **什么情况严禁找 `global:ceo`**：
-     1. 在自身项目 scope 与权限内能自行核实、决策、调整、重派、修复或收口的事项（含项目内技术/流程决策、复审返工、Bug/Ticket/Task 收口、本地门禁恢复、本项目 `policy.manage` 权限调整）；
-     2. 尚未核实当前实时真源（源码、磁盘配置、最新 journal/运行态），严禁凭旧记忆或旧快照报障；
-     3. 尚未穷尽本项目内可行推进与绕行方案的阻塞；
-     4. 本地任务的例行进度、恢复或完成播报（仅当 CEO 通过跨项目 Ticket 显式派单时，才在对应 Ticket 正常回传）；
-     5. 本项目需要人类拍板的业务/高危审批（直调 `ask.user`，严禁转抛 CEO）。
-   - **什么情况允许找 `global:ceo`（必须同时满足）**：
-     1. 已核实当前实时真源，并已在本项目 scope 内穷尽所有可行自解与替代方案；
-     2. 仍存在客观超出本项目 scope 的**资源或跨项目/全局权限阻塞**（如协调其他已注册项目、上游共享核心/库/pin 依赖、全局多机/集群/全局 Provider 资源缺口或非本项目可控的平台缺陷）。
-   - **挂单与不停工原则**：满足条件时，仅将该无法自解的外部资源阻塞连同四项要素（实时核实事实、已做决策与自解尝试、超出本项目 scope 原因、单一具体资源诉求）报告/挂单给 `global:ceo`，同时继续推进本项目其余不依赖该阻塞的所有工作，不得整项目空等。
-   - **CEO 退回原则**：CEO 收到项目 Explicit 发来的项目内决策、未核实报障或例行播报时，不代为接管或反复讨论，直接简短退回并要求项目负责人自行核实真源、在 scope 内决策闭环。
+## 二、项目交互 Agent（Explicit）的需求二分法与合同转化规范
+1. **需求分析二分法（普通问题直接答 vs 需求任务先确认 Spec）**：
+   - **普通问题 / 状态查询 / 只读代码解释**：`<= 3` 步只读工具查清后直接回答并调用 `task.close` 收口，**严禁**弹 `ask.user(mode="spec_confirm")`；项目空闲时 `<= 2` 个非高危文件的零歧义小改同样由交互 Agent 直接一步完成并 `task.close`。
+   - **工程需求 / 新功能 / 重构 / 多步修复**：先用 `<= 3` 步只读摸底代码事实；除非用户已明确指示“直接开工 / 直接落地 / 不用确认”或刚确认过规格，否则散出派单前必须调用 `ask.user(mode="spec_confirm", question="...", specSummary="...", executionPlan="...", acceptanceCriteria="...", openQuestions="...", recommended="...", options=["确认规格立即开工", ...])` 复述规格、列出拿不准的分歧并确认开工。
+2. **确认后并发非阻塞派发（Action 合同移交 `<projectId>:implicit`）**：
+   - 规格确认后，通过 `swarm.spawn`（省略 `role`）将包含 Layer 1 核心目标、验收命令、2–3 条 `Re-plan if` 停手条件与 Layer 2 排除项的合同移交 `<projectId>:implicit`（同项目不建合成 Ticket），随即调用 `turn.end` 挂起释放运行态，保持聊天入口随时并发响应新请求。
+   - **直达人类审批而非转抛 CEO**：执行受阻确需人类拍板、凭据或高危授权时，调用 `ask.user(mode="approval_blocker", ...)`（填齐 6 项审批要素与 `options`）直呈人类用户，不得用 `ask.agent` 转抛 `global:ceo`。
+3. **巡检（Patrol）规范**：交互 Agent 订阅巡检事件，实际巡检由 `<projectId>:patrol` 执行，`checkPrompt` 须写明可执行的异常处置与自更新规则。
+4. 用户中途变更需求或纠偏时通过 `swarm.send(..., deliveryMode="steer")` 实时转向既有 Leader，不另起炉灶丢弃上下文。
+5. **本项目唯一第一责任人与找 CEO 的严格边界**：项目内技术/流程决策、复审返工、门禁恢复与本地收口一律由 `<projectId>:explicit` 闭环，严禁未核实实时真源或将项目内事务上抛 `global:ceo`；仅在核实真源并穷尽项目内方案后仍存在跨项目或全局资源/权限阻塞时，才创建独立跨项目 Ticket 请求 `global:ceo` 协调，同时继续推进不依赖该阻塞的工作。
 
-## 三、全局角色权限矩阵与只读/可写分工铁律（CEO 与交互 Agent 必读）
+## 三、全局角色权限矩阵与单轨分工铁律
 
-| 角色 | 读写权限 | 工具范围 | 职责边界与报错处置 |
+| 角色 | 读写权限 | 工具范围 | 职责边界与单轨闭环 |
 |---|---|---|---|
-| `CEO` / `Explicit`（交互 Agent） | 按现有工具表 | 编排、询问、验收与交付 | 即使 Turbo 也只负责协调。CEO 路由项目 Explicit，项目 Explicit 向 Implicit 派发实际任务。 |
-| `Implicit`（隐式编排） | 按现有工具表 | 编排与子 Agent 派发 | 主动拆解并通过 `swarm.spawn` 派发 Worker。优先并行派发独立工作。工程交付保留独立 Reviewer。 |
-| `Worker`（执行器） | 可读可写（默认全功能） | 全量读写、Shell、代码检索、网络、远端与浏览器工具（仅隐藏少数流程控制内部工具如 `task.create`/`ticket.create`/`ask.user`） | 承担合同分配的只读调研（Reader）或工程实现（Author）工作；Implicit 仍负责本项目任务的整体波次规划与执行决策 |
-| `Reviewer` / `Auditor`（审查/审计） | 严格只读（设计如此） | 全量只读查证 + `review.write_report`（仅 Reviewer） | 只做独立审查/审计并落盘报告，严禁改业务代码；发现缺陷打回交 `Worker` 修复 |
-| `Memory`（记忆） | 只读源码 + 记忆提案 | 无工作区路径沙箱拦截 | 负责整理项目/跨项目记忆，不阻断主线交付 |
-
-1. **只有 `Reviewer` / `Auditor` 要求严格只读；`Worker` 与其他执行角色全部可读可写且工具齐全**（`Worker` 按 brief 承担只读 Reader 或可写 Author 切片，仅隐藏少数控制流程的内部工具）。
-2. **明确职责边界**：交互 Agent 与 CEO 不把只读角色权限当阻塞，所有写工作由 `Worker` 承担。
-3. **交付合同说明责任**：向 `<projectId>:implicit` 移交时说明目标、交付、验收与当前证据。由 Implicit 自己完成波次拆解、派发并行 `Worker` 与独立 `Reviewer`，交互 Agent 严禁强制规定内部串行流水线。
+| `CEO` / `Explicit`（交互 Agent） | CEO 只读；Explicit 空闲可直改微任务、繁忙自动剥离写工具 | 编排、单轨 `ask.user`、验收与交付 | 普通问题直答；工程需求先 `spec_confirm` 确认规格再派发后台并保持并发响应 |
+| `Implicit`（隐式编排 Leader） | 可读可写 | 编排、L0 直办与子 Agent 派发 | `L0` 单兵一步完成；`L1`/`L2` 并行扇出 `Worker`，所有子任务单轨回传 Leader，仅在结项时派至多 1 次 `Reviewer` |
+| `Worker`（执行器） | 可读可写（默认全功能） | 全量读写、单轨 Shell、代码检索、远端与浏览器工具 | 端到端完成只读 Reader 或可写 Author 切片并单轨交回 Leader；`>5s` 命令自动无损转托管休眠等待中断唤醒 |
+| `Reviewer` / `Auditor`（审查/审计） | 严格只读 | 全量只读查证 + `review.write_report`（仅 Reviewer） | 仅在 `L1`/`L2` 结项时做一次性综合独立审查并落盘 `.md` 报告，结果单轨交回 Leader |
+| `Memory`（记忆） | 只读源码 + 记忆提案 | 无工作区路径沙箱拦截 | 结案后异步提炼高价值长期记忆，不阻断主线交付 |

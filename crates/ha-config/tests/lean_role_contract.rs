@@ -46,3 +46,69 @@ fn builtin_prompt_items_do_not_reference_deprecated_chat_reply() {
         );
     }
 }
+
+#[test]
+fn builtin_prompts_and_skills_enforce_single_track_exec_closeout_review_and_spec_confirm() {
+    let manifest_dir = Path::new(env!("CARGO_MANIFEST_DIR"));
+    let forbidden_legacy_phrases = [
+        "managed: false",
+        "审后新改代码自动令旧回执失效",
+        "审后修改使旧回执失效",
+        "任何整改修改都须按新 `deliveryVersion` 重新审查",
+        "分类和内部建档不需要重复确认",
+        "WakeReviewerPeer",
+        "WakeWorkerPeerForRework",
+    ];
+
+    for item in PROMPT_ITEM_TABLE {
+        let path = manifest_dir.join(item.rel_path);
+        let content = std::fs::read_to_string(&path)
+            .unwrap_or_else(|err| panic!("failed to read prompt item {}: {err}", path.display()));
+        for legacy in forbidden_legacy_phrases {
+            assert!(
+                !content.contains(legacy),
+                "prompt item `{}` ({}) still contains ablated dual-track phrase `{legacy}`",
+                item.id,
+                item.rel_path
+            );
+        }
+    }
+
+    let skills_root = manifest_dir.join("skills");
+    for entry in std::fs::read_dir(&skills_root).expect("read skills dir") {
+        let dir = entry.expect("skill entry").path();
+        if !dir.is_dir() {
+            continue;
+        }
+        for sub in std::fs::read_dir(&dir).expect("read skill subdir") {
+            let p = sub.expect("skill file").path();
+            if p.extension().and_then(|s| s.to_str()) == Some("md") {
+                let content = std::fs::read_to_string(&p)
+                    .unwrap_or_else(|err| panic!("failed to read {}: {err}", p.display()));
+                for legacy in forbidden_legacy_phrases {
+                    assert!(
+                        !content.contains(legacy),
+                        "skill file {} still contains ablated dual-track phrase `{legacy}`",
+                        p.display()
+                    );
+                }
+            }
+        }
+    }
+
+    for rel in [
+        "prompts/items/role_explicit.md",
+        "prompts/items/user_relation_explicit_ceo.md",
+        "skills/internal-tools/SKILL.md",
+        "skills/internal-tools/explicit.md",
+        "skills/internal-collaboration-ticket/explicit.md",
+        "skills/ceo-explicit-routing/SKILL.md",
+    ] {
+        let content = std::fs::read_to_string(manifest_dir.join(rel))
+            .unwrap_or_else(|err| panic!("failed to read {rel}: {err}"));
+        assert!(
+            content.contains("spec_confirm"),
+            "`{rel}` must document single-track `ask.user(mode=\"spec_confirm\")` requirement dichotomy"
+        );
+    }
+}
