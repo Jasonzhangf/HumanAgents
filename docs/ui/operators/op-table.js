@@ -158,7 +158,7 @@ export function classifyApprovalItemKind(item) {
 // @table:ui object=AgentRole kind=agent_role_meta module=ui
 const AGENT_ROLE_META = {
   ceo:      { shortLabel: 'CEO',  isUserFacing: true,  isUserFacingSession: true,  isSingleSession: true,  pinnedModel: false },
-  explicit: { shortLabel: '显式', isUserFacing: true,  isUserFacingSession: true,  isSingleSession: true,  pinnedModel: false },
+  explicit: { shortLabel: '交互', isUserFacing: true,  isUserFacingSession: true,  isSingleSession: true,  pinnedModel: false },
   implicit: { shortLabel: '隐式', isUserFacing: false, isUserFacingSession: false, isSingleSession: false, pinnedModel: false },
   auditor:  { shortLabel: '审计', isUserFacing: false, isUserFacingSession: true,  isSingleSession: false, pinnedModel: true },
   memory:   { shortLabel: '记忆', isUserFacing: false, isUserFacingSession: false, isSingleSession: false, pinnedModel: false },

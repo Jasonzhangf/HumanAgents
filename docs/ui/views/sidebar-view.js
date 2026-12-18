@@ -109,7 +109,7 @@ export function renderProjectCard(scopeType, p, statusSnap, wsMeta = null) {
   const maxConc = Number.isFinite(rawMaxConc) ? Math.max(2, Math.round(rawMaxConc)) : 8;
   const isSerialSwarm = p.highConcurrency === false || maxConc <= 2;
   const swarmTip = isSerialSwarm
-    ? `总并发 ${maxConc}（仅显式+隐式，禁多路扇出）· 点击快速配置`
+    ? `总并发 ${maxConc}（仅交互+隐式，禁多路扇出）· 点击快速配置`
     : `Swarm 并发上限 ${maxConc}（最多 ${Math.max(1, maxConc - 1)} 路 Worker）· 点击快速配置`;
   const rowSerialPillHtml = (!isGlobal && canControlLocal && isSerialSwarm)
     ? `<button type="button" class="proj-concurrency-pill is-serial is-compact" data-edit-proj="${esc(p.id)}" title="${esc(swarmTip)}" aria-label="配置项目 Swarm 并发">限${esc(maxConc)}</button>`

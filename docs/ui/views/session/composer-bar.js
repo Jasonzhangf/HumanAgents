@@ -272,7 +272,7 @@ export function renderComposerTargetRef() {
     }
     return;
   }
-  const modeLabel = ref.mode === 'instruct' ? '指示处理' : '询问显式';
+  const modeLabel = ref.mode === 'instruct' ? '指示处理' : '询问交互';
   const modeCls = ref.mode === 'instruct' ? 'is-instruct' : 'is-ask';
   const shortId = String(ref.taskId || '').slice(0, 14);
   const titleText = String(ref.title || shortId || '任务').trim();

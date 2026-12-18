@@ -51,9 +51,22 @@ impl KernelRuntime {
             .workspaces
             .workspaces
             .iter()
-            .flat_map(|w| w.projects.iter())
-            .filter(|p| !ha_types::is_global_project(&p.id))
-            .map(|p| json!({ "id": p.id, "name": p.name }))
+            .flat_map(|w| {
+                let single = w.projects.len() == 1 && !w.name.trim().is_empty();
+                let wname = w.name.trim().to_string();
+                w.projects.iter().map(move |p| {
+                    let display = if single {
+                        wname.clone()
+                    } else if p.name.trim().is_empty() || p.name.trim() == "新项目" {
+                        wname.clone()
+                    } else {
+                        p.name.trim().to_string()
+                    };
+                    (p.id.clone(), display)
+                })
+            })
+            .filter(|(pid, _)| !ha_types::is_global_project(pid))
+            .map(|(id, name)| json!({ "id": id, "name": name }))
             .collect();
         projects_vec.sort_by(|a, b| {
             let na = a.get("name").and_then(|v| v.as_str()).unwrap_or("");

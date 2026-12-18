@@ -175,7 +175,7 @@ test('renderProjectCenterOverview renders Swarm concurrency quick bar and handle
     assert.deepEqual(updates, [{ projId: 'proj-alpha', payload: { highConcurrency: false, maxConcurrency: 2 } }]);
     assert.equal(state.workspaces[0].projects[0].highConcurrency, false);
     assert.equal(state.workspaces[0].projects[0].maxConcurrency, 2);
-    assert.match(containerEl.innerHTML, /Swarm 并发：关（仅显式\+隐式）/);
+    assert.match(containerEl.innerHTML, /Swarm 并发：关（仅交互\+隐式）/);
     assert.match(containerEl.innerHTML, /禁止多路 Worker 扇出/);
     assert.ok(refreshed >= 1);
   } finally {

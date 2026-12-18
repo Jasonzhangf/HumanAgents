@@ -373,4 +373,120 @@ assert.match(ceoContainer.innerHTML, /pc-project-task-row is-clickable is-live-r
 assert.match(ceoContainer.innerHTML, /class="pulse-dot"/);
 assert.match(ceoContainer.innerHTML, /live-activity-timer is-compact is-live-green/);
 
+// 4. CEO Overview groups human & internal urgent items by Project, renders Project > Task hierarchy first,
+//    standardizes `交互 Agent` naming, and never leaks raw `proj-xxxx:explicit`.
+const ceoHierContainer = mkOverviewContainer();
+renderProjectCenterOverview(ceoHierContainer, {
+  proj: { id: 'global', name: '全局总控' },
+  center: {
+    projectId: 'global',
+    overview: {
+      goal: { title: 'Global', currentStage: '执行中', source: 'project_workspace' },
+      kpis: { inProgress: 0, pendingReview: 2, waiting: 1, needsAttention: 3 },
+      tieredOverview: {
+        isGlobalCeoScope: true,
+        counts: { humanUrgent: 1, internalUrgent: 2, running: 0, completed: 0, projects: 2 },
+        urgent: [
+          {
+            kind: 'ask_user',
+            urgentKind: 'ask_user',
+            id: 't-human-1',
+            sourceTaskId: 't-human-1',
+            sourceProjectId: 'proj-jetson-1',
+            sourceProjectName: 'Jetson',
+            sourceActorLabel: 'Jetson · 交互 Agent',
+            owner: 'proj-jetson-1:explicit',
+            initiator: 'proj-jetson-1:explicit',
+            rootTaskId: 't-root-j',
+            rootTaskTitle: '主任务：单入口门户构建',
+            displayTitle: '是否保留旧版兼容入口',
+            question: '请确认是否继续保留旧入口？',
+            handlerKind: 'human',
+            actionGuidance: {
+              handlerKind: 'human',
+              handlerLabel: '由你处理',
+              statusLabel: '待你决定',
+              expectedInput: '请选择是否保留',
+              routeTargetAgentKey: 'proj-jetson-1:explicit',
+              routeTargetLabel: 'Jetson · 交互 Agent',
+            },
+            updatedAt: nowIso,
+          },
+          {
+            kind: 'pending_review',
+            urgentKind: 'pending_review',
+            id: 't-rev-1',
+            sourceTaskId: 't-rev-1',
+            sourceProjectId: 'proj-jetson-1',
+            sourceProjectName: 'Jetson',
+            sourceActorLabel: 'Jetson · 交互 Agent',
+            owner: 'proj-jetson-1:explicit',
+            rootTaskId: 't-root-j',
+            rootTaskTitle: '主任务：单入口门户构建',
+            displayTitle: '等待最终验收日志完整落盘',
+            question: '单入口与八图产物已验证可用',
+            handlerKind: 'agent',
+            actionGuidance: {
+              handlerKind: 'agent',
+              handlerLabel: '由 Jetson · 交互 Agent / 隐式 Agent 内部自动裁决',
+              statusLabel: '内部待审',
+              expectedInput: '系统内部自动裁决',
+            },
+            internalProgress: {
+              state: 'awaiting_handler',
+              label: '等待接收方验收',
+              actorLabel: 'Jetson · 交互 Agent',
+              lastActivityAt: new Date(Date.now() - 12 * 60 * 1000).toISOString(),
+            },
+            updatedAt: nowIso,
+          },
+          {
+            kind: 'pending_review',
+            urgentKind: 'pending_review',
+            id: 't-rev-2',
+            sourceTaskId: 't-rev-2',
+            sourceProjectId: 'proj-xingchi-1',
+            sourceProjectName: 'xingchi-auto',
+            sourceActorLabel: 'xingchi-auto · 交互 Agent',
+            owner: 'proj-xingchi-1:explicit',
+            displayTitle: '离线落定最终签到分类与顺序回执',
+            question: 'Offline integration verified',
+            handlerKind: 'agent',
+            actionGuidance: {
+              handlerKind: 'agent',
+              handlerLabel: '由 xingchi-auto · 交互 Agent / 隐式 Agent 内部自动裁决',
+              statusLabel: '内部待审',
+            },
+            internalProgress: {
+              state: 'awaiting_handler',
+              label: '等待接收方验收',
+              actorLabel: 'proj-xingchi-1:explicit',
+              lastActivityAt: new Date(Date.now() - 8 * 60 * 1000).toISOString(),
+            },
+            updatedAt: nowIso,
+          },
+        ],
+        completed: [],
+        runningByProject: [],
+      },
+    },
+  },
+});
+
+const ceoHtml = ceoHierContainer.innerHTML;
+assert.match(ceoHtml, /data-pc-urgent-project="proj-jetson-1"/, 'CEO Overview must group urgent/internal items by project');
+assert.match(ceoHtml, /data-pc-urgent-project="proj-xingchi-1"/);
+assert.match(ceoHtml, /class="pc-urgent-hierarchy"/, 'each card must render Project > Task hierarchy header');
+assert.match(ceoHtml, /主任务：单入口门户构建/);
+assert.doesNotMatch(ceoHtml, /主任务：主任务：/);
+const jCardStart = ceoHtml.indexOf('data-pc-source-task="t-rev-1"');
+assert.ok(jCardStart > 0);
+assert.ok(
+  ceoHtml.indexOf('pc-urgent-hierarchy', jCardStart) < ceoHtml.indexOf('pc-status-badge', jCardStart),
+  'Project > Task hierarchy must appear BEFORE status badges inside urgent card',
+);
+assert.match(ceoHtml, /交互 Agent/);
+assert.doesNotMatch(ceoHtml, /显式 Agent/, 'CEO Overview must not display legacy 显式 Agent');
+assert.doesNotMatch(ceoHtml, /等待接收方验收（proj-xingchi-1:explicit）/, 'raw agent key must be formatted to 交互 Agent');
+
 console.log('session-live-delegated-overview-blackbox OK');

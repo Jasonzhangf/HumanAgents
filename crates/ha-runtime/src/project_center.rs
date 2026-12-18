@@ -315,34 +315,38 @@ impl KernelRuntime {
             let mut global_live: HashMap<String, bool> = HashMap::new();
             let mut project_names_by_id: HashMap<String, String> = HashMap::new();
             project_names_by_id.insert("global".to_string(), "全局 (CEO)".to_string());
-            let normalize_short_name = |raw_proj_name: &str, ws_name: &str| -> String {
-                let trimmed = raw_proj_name.trim();
-                let ws_trimmed = ws_name.trim();
-                if trimmed.is_empty() {
-                    return ws_trimmed.to_string();
-                }
-                if (trimmed == "新项目"
-                    || trimmed.contains('…')
-                    || trimmed.contains('：')
-                    || trimmed.chars().count() > 24)
-                    && !ws_trimmed.is_empty()
-                {
-                    return ws_trimmed.to_string();
-                }
-                trimmed
-                    .strip_suffix(" 项目")
-                    .map(str::trim)
-                    .filter(|s| !s.is_empty())
-                    .unwrap_or(trimmed)
-                    .to_string()
-            };
+            let normalize_short_name =
+                |raw_proj_name: &str, ws_name: &str, single_proj_in_ws: bool| -> String {
+                    let trimmed = raw_proj_name.trim();
+                    let ws_trimmed = ws_name.trim();
+                    if single_proj_in_ws && !ws_trimmed.is_empty() {
+                        return ws_trimmed.to_string();
+                    }
+                    if trimmed.is_empty() {
+                        return ws_trimmed.to_string();
+                    }
+                    if (trimmed == "新项目"
+                        || trimmed.contains('…')
+                        || trimmed.contains('：')
+                        || trimmed.chars().count() > 24)
+                        && !ws_trimmed.is_empty()
+                    {
+                        return ws_trimmed.to_string();
+                    }
+                    trimmed
+                        .strip_suffix(" 项目")
+                        .map(str::trim)
+                        .filter(|s| !s.is_empty())
+                        .unwrap_or(trimmed)
+                        .to_string()
+                };
 
             for p in &st.workspaces.global_projects {
                 for a in &p.agents {
                     global_live.insert(a.key.clone(), a.live);
                 }
                 if !ha_types::is_global_project(&p.id) && !p.id.trim().is_empty() {
-                    project_names_by_id.insert(p.id.clone(), normalize_short_name(&p.name, ""));
+                    project_names_by_id.insert(p.id.clone(), normalize_short_name(&p.name, "", false));
                 }
                 if p.id == pid {
                     found_proj = Some((p.name.clone(), p.cwd.clone(), p.agents.clone()));
@@ -350,10 +354,13 @@ impl KernelRuntime {
             }
             let mut managed_project_count = 0usize;
             for w in &st.workspaces.workspaces {
+                let single_proj_in_ws = w.projects.len() == 1;
                 for p in &w.projects {
                     managed_project_count += 1;
-                    project_names_by_id
-                        .insert(p.id.clone(), normalize_short_name(&p.name, &w.name));
+                    project_names_by_id.insert(
+                        p.id.clone(),
+                        normalize_short_name(&p.name, &w.name, single_proj_in_ws),
+                    );
                 }
                 if found_proj.is_none() {
                     if let Some(p) = w.projects.iter().find(|p| p.id == pid) {
