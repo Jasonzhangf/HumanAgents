@@ -49,95 +49,97 @@ pub struct ProviderCongestionPolicyRule {
 }
 
 // @table:decisions object=ProviderCongestionPolicy module=retry_op
+// Automatic cross-task throttling and shared cooldown are disabled (`max_inflight_cap = 0`,
+// `base_cooldown_ms = 0`): concurrency is strictly controlled by manual Swarm concurrency.
 pub const PROVIDER_CONGESTION_POLICY_TABLE: &[ProviderCongestionPolicyRule] = &[
     ProviderCongestionPolicyRule {
         signal: ProviderCongestionSignal::RateLimited,
         target_level: Some(1),
         required_success_streak: 0,
-        base_cooldown_ms: 5_000,
-        max_inflight_cap: 2,
-        clear_cooldown: false,
+        base_cooldown_ms: 0,
+        max_inflight_cap: 0,
+        clear_cooldown: true,
         keep_existing: false,
     },
     ProviderCongestionPolicyRule {
         signal: ProviderCongestionSignal::RateLimited,
         target_level: Some(2),
         required_success_streak: 0,
-        base_cooldown_ms: 10_000,
-        max_inflight_cap: 1,
-        clear_cooldown: false,
+        base_cooldown_ms: 0,
+        max_inflight_cap: 0,
+        clear_cooldown: true,
         keep_existing: false,
     },
     ProviderCongestionPolicyRule {
         signal: ProviderCongestionSignal::RateLimited,
         target_level: Some(3),
         required_success_streak: 0,
-        base_cooldown_ms: 20_000,
-        max_inflight_cap: 1,
-        clear_cooldown: false,
+        base_cooldown_ms: 0,
+        max_inflight_cap: 0,
+        clear_cooldown: true,
         keep_existing: false,
     },
     ProviderCongestionPolicyRule {
         signal: ProviderCongestionSignal::RateLimited,
         target_level: Some(4),
         required_success_streak: 0,
-        base_cooldown_ms: 40_000,
-        max_inflight_cap: 1,
-        clear_cooldown: false,
+        base_cooldown_ms: 0,
+        max_inflight_cap: 0,
+        clear_cooldown: true,
         keep_existing: false,
     },
     ProviderCongestionPolicyRule {
         signal: ProviderCongestionSignal::RateLimited,
         target_level: Some(5),
         required_success_streak: 0,
-        base_cooldown_ms: 60_000,
-        max_inflight_cap: 1,
-        clear_cooldown: false,
+        base_cooldown_ms: 0,
+        max_inflight_cap: 0,
+        clear_cooldown: true,
         keep_existing: false,
     },
     ProviderCongestionPolicyRule {
         signal: ProviderCongestionSignal::TimeoutOrOverload,
         target_level: Some(1),
         required_success_streak: 0,
-        base_cooldown_ms: 3_000,
-        max_inflight_cap: 3,
-        clear_cooldown: false,
+        base_cooldown_ms: 0,
+        max_inflight_cap: 0,
+        clear_cooldown: true,
         keep_existing: false,
     },
     ProviderCongestionPolicyRule {
         signal: ProviderCongestionSignal::TimeoutOrOverload,
         target_level: Some(2),
         required_success_streak: 0,
-        base_cooldown_ms: 6_000,
-        max_inflight_cap: 2,
-        clear_cooldown: false,
+        base_cooldown_ms: 0,
+        max_inflight_cap: 0,
+        clear_cooldown: true,
         keep_existing: false,
     },
     ProviderCongestionPolicyRule {
         signal: ProviderCongestionSignal::TimeoutOrOverload,
         target_level: Some(3),
         required_success_streak: 0,
-        base_cooldown_ms: 12_000,
-        max_inflight_cap: 1,
-        clear_cooldown: false,
+        base_cooldown_ms: 0,
+        max_inflight_cap: 0,
+        clear_cooldown: true,
         keep_existing: false,
     },
     ProviderCongestionPolicyRule {
         signal: ProviderCongestionSignal::TimeoutOrOverload,
         target_level: Some(4),
         required_success_streak: 0,
-        base_cooldown_ms: 24_000,
-        max_inflight_cap: 1,
-        clear_cooldown: false,
+        base_cooldown_ms: 0,
+        max_inflight_cap: 0,
+        clear_cooldown: true,
         keep_existing: false,
     },
     ProviderCongestionPolicyRule {
         signal: ProviderCongestionSignal::TimeoutOrOverload,
         target_level: Some(5),
         required_success_streak: 0,
-        base_cooldown_ms: 45_000,
-        max_inflight_cap: 1,
-        clear_cooldown: false,
+        base_cooldown_ms: 0,
+        max_inflight_cap: 0,
+        clear_cooldown: true,
         keep_existing: false,
     },
     ProviderCongestionPolicyRule {
@@ -163,8 +165,8 @@ pub const PROVIDER_CONGESTION_POLICY_TABLE: &[ProviderCongestionPolicyRule] = &[
         target_level: Some(1),
         required_success_streak: 4,
         base_cooldown_ms: 0,
-        max_inflight_cap: 6,
-        clear_cooldown: false,
+        max_inflight_cap: 0,
+        clear_cooldown: true,
         keep_existing: false,
     },
     ProviderCongestionPolicyRule {
@@ -172,8 +174,8 @@ pub const PROVIDER_CONGESTION_POLICY_TABLE: &[ProviderCongestionPolicyRule] = &[
         target_level: Some(2),
         required_success_streak: 2,
         base_cooldown_ms: 0,
-        max_inflight_cap: 3,
-        clear_cooldown: false,
+        max_inflight_cap: 0,
+        clear_cooldown: true,
         keep_existing: false,
     },
     ProviderCongestionPolicyRule {
@@ -181,8 +183,8 @@ pub const PROVIDER_CONGESTION_POLICY_TABLE: &[ProviderCongestionPolicyRule] = &[
         target_level: Some(3),
         required_success_streak: 2,
         base_cooldown_ms: 0,
-        max_inflight_cap: 2,
-        clear_cooldown: false,
+        max_inflight_cap: 0,
+        clear_cooldown: true,
         keep_existing: false,
     },
     ProviderCongestionPolicyRule {
@@ -190,8 +192,8 @@ pub const PROVIDER_CONGESTION_POLICY_TABLE: &[ProviderCongestionPolicyRule] = &[
         target_level: Some(4),
         required_success_streak: 1,
         base_cooldown_ms: 0,
-        max_inflight_cap: 1,
-        clear_cooldown: false,
+        max_inflight_cap: 0,
+        clear_cooldown: true,
         keep_existing: false,
     },
     ProviderCongestionPolicyRule {
@@ -199,8 +201,8 @@ pub const PROVIDER_CONGESTION_POLICY_TABLE: &[ProviderCongestionPolicyRule] = &[
         target_level: Some(5),
         required_success_streak: 1,
         base_cooldown_ms: 0,
-        max_inflight_cap: 1,
-        clear_cooldown: false,
+        max_inflight_cap: 0,
+        clear_cooldown: true,
         keep_existing: false,
     },
 ];
@@ -551,11 +553,9 @@ mod tests {
     }
 
     #[test]
-    fn provider_congestion_policy_table_covers_all_signals_levels_and_recovery() {
+    fn provider_congestion_policy_table_disables_automatic_rate_limiting_across_all_signals() {
         let mut st = ProviderCongestionState::default();
-        // Level 1..=5 escalation under RateLimited (jitter_seed = 20 -> 100%)
-        let expected_rl = [(1, 5_000, 2), (2, 10_000, 1), (3, 20_000, 1), (4, 40_000, 1), (5, 60_000, 1)];
-        for &(lvl, cd_ms, cap) in &expected_rl {
+        for lvl in 1..=5 {
             st = evaluate_provider_congestion_transition(
                 st,
                 ProviderCongestionSignal::RateLimited,
@@ -564,23 +564,9 @@ mod tests {
             )
             .unwrap();
             assert_eq!(st.level, lvl);
-            assert_eq!(st.max_inflight_cap, cap);
-            assert_eq!(st.cooldown_until_ms, 1_000 + cd_ms);
+            assert_eq!(st.max_inflight_cap, 0);
+            assert_eq!(st.cooldown_until_ms, 0);
         }
-        // Monotonic cooldown preservation: another failure at level 5 with smaller remaining never shortens cooldown
-        let shorter = evaluate_provider_congestion_transition(
-            ProviderCongestionState {
-                level: 5,
-                recovery_success_streak: 0,
-                cooldown_until_ms: 90_000,
-                max_inflight_cap: 1,
-            },
-            ProviderCongestionSignal::TimeoutOrOverload,
-            10_000,
-            20,
-        )
-        .unwrap();
-        assert_eq!(shorter.cooldown_until_ms, 90_000);
 
         // NonCongestion leaves state unchanged
         let keep = evaluate_provider_congestion_transition(
@@ -592,9 +578,9 @@ mod tests {
         .unwrap();
         assert_eq!(keep, st);
 
-        // TimeoutOrOverload levels 1..=5
+        // TimeoutOrOverload levels 1..=5 also keep cap=0 and cooldown=0
         let mut t_st = ProviderCongestionState::default();
-        for &(lvl, cd_ms, cap) in &[(1, 3_000, 3), (2, 6_000, 2), (3, 12_000, 1), (4, 24_000, 1), (5, 45_000, 1)] {
+        for lvl in 1..=5 {
             t_st = evaluate_provider_congestion_transition(
                 t_st,
                 ProviderCongestionSignal::TimeoutOrOverload,
@@ -603,32 +589,12 @@ mod tests {
             )
             .unwrap();
             assert_eq!(t_st.level, lvl);
-            assert_eq!(t_st.max_inflight_cap, cap);
-            assert_eq!(t_st.cooldown_until_ms, 5_000 + cd_ms);
+            assert_eq!(t_st.max_inflight_cap, 0);
+            assert_eq!(t_st.cooldown_until_ms, 0);
         }
 
-        // Smooth window-gated AIMD recovery on Success:
-        // 5->4 (1 ok, cap 1), 4->3 (2 ok, cap 2), 3->2 (2 ok, cap 3), 2->1 (4 ok, cap 6), 1->0 (8 ok, cap 0)
-        let recovery_schedule = [
-            (4, 0, 1, 61_000),
-            (4, 1, 1, 61_000),
-            (3, 0, 2, 61_000),
-            (3, 1, 2, 61_000),
-            (2, 0, 3, 61_000),
-            (2, 1, 3, 61_000),
-            (2, 2, 3, 61_000),
-            (2, 3, 3, 61_000),
-            (1, 0, 6, 61_000),
-            (1, 1, 6, 61_000),
-            (1, 2, 6, 61_000),
-            (1, 3, 6, 61_000),
-            (1, 4, 6, 61_000),
-            (1, 5, 6, 61_000),
-            (1, 6, 6, 61_000),
-            (1, 7, 6, 61_000),
-            (0, 0, 0, 0),
-        ];
-        for &(exp_lvl, exp_streak, exp_cap, exp_cd) in &recovery_schedule {
+        // Success recovery never imposes an inflight cap or cooldown
+        for _ in 0..17 {
             st = evaluate_provider_congestion_transition(
                 st,
                 ProviderCongestionSignal::Success,
@@ -636,15 +602,14 @@ mod tests {
                 20,
             )
             .unwrap();
-            assert_eq!(st.level, exp_lvl);
-            assert_eq!(st.recovery_success_streak, exp_streak);
-            assert_eq!(st.max_inflight_cap, exp_cap);
-            assert_eq!(st.cooldown_until_ms, exp_cd);
+            assert_eq!(st.max_inflight_cap, 0);
+            assert_eq!(st.cooldown_until_ms, 0);
         }
+        assert_eq!(st.level, 0);
 
-        // Staggered effective retry delay honors both congestion base and shared cooldown + stagger
-        let delayed = compute_effective_retry_delay_ms(1, 2_000, 9_000, true, 20);
-        assert_eq!(delayed, 9_270);
+        // Per-request retry delay still works without shared cooldown blocking other tasks
+        let delayed = compute_effective_retry_delay_ms(1, 2_000, 0, true, 20);
+        assert_eq!(delayed, 4_000);
         let fast_non_cong = compute_effective_retry_delay_ms(1, 2_000, 0, false, 20);
         assert_eq!(fast_non_cong, 2_000);
     }
