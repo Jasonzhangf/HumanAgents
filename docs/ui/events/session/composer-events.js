@@ -510,7 +510,7 @@ export function createComposerEvents(ctx) {
       state.pendingRerunAgentKey = agent.key;
       const bannerText = document.getElementById('rerun-banner-text');
       if (bannerText) {
-        bannerText.textContent = `正在从 #${plan.payload.seq} 回退上下文并重跑…`;
+        bannerText.textContent = `正在停止当前任务并从 #${plan.payload.seq} 回退重跑…`;
       }
     } else {
       state.pendingRerunSeq = null;
@@ -573,7 +573,13 @@ export function createComposerEvents(ctx) {
       if (plan.action === 'rerun') {
         const bannerText = document.getElementById('rerun-banner-text');
         if (bannerText) {
-          bannerText.textContent = `重跑自 #${plan.payload.seq}（失败已恢复原历史，可重新发送）`;
+          bannerText.textContent = `从 #${plan.payload.seq} 重跑失败（已停止旧任务并回退，可修改后重新发送）`;
+        }
+        apiClient.invalidateChatCache?.(agent.key);
+        if (typeof ctx?.refreshAll === 'function') {
+          void Promise.resolve(ctx.refreshAll()).catch((refreshErr) => {
+            console.warn('[composer] rerun failure refresh failed:', refreshErr);
+          });
         }
       }
       const errMsg = `${trigger === 'steer' ? 'Steer 请求发送失败' : '请求发送失败'}（已保留原输入，可修改后重试）：${err?.message || '未知错误'}`;

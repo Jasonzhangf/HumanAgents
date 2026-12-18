@@ -169,9 +169,11 @@ pub use patrol_fsm_op::{
     PatrolTriggerDecision,
 };
 pub use queue_admission_op::{
-    evaluate_project_swarm_concurrency_policy, evaluate_queue_admission, ProjectConcurrencyTier,
-    ProjectSwarmConcurrencyPolicy, ProjectSwarmConcurrencyPolicyRule, ProjectSwarmMode,
-    QueueAdmissionDecision, QueueAdmissionFacts, PROJECT_SWARM_CONCURRENCY_POLICY_TABLE,
+    evaluate_memory_audit_cap, evaluate_project_swarm_concurrency_policy,
+    evaluate_queue_admission, ProjectConcurrencyTier, ProjectSwarmConcurrencyPolicy,
+    ProjectSwarmConcurrencyPolicyRule, ProjectSwarmMode, QueueAdmissionDecision,
+    QueueAdmissionFacts, DEFAULT_MEMORY_AUDIT_MAX_CONCURRENCY,
+    MEMORY_AUDIT_CONCURRENCY_POLICY_TABLE, PROJECT_SWARM_CONCURRENCY_POLICY_TABLE,
     QUEUE_ADMISSION_TABLE,
 };
 pub use pause_fsm_op::{

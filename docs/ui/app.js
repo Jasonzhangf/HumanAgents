@@ -19,6 +19,7 @@ import {
   hydrateUiRoutesFromBackend,
   resolveOverviewViewRoute,
 } from './operators/ui-route-table.js';
+import { UiPanelOpenTransitionChip } from './operators/inspector-panel-chips.js';
 import { createSingleExitRenderer } from './operators/ui-state-dag.js';
 import { createRuntimeSyncController } from './operators/runtime-sync.js';
 import { createNodePool } from './api/node-pool.js';
@@ -207,7 +208,7 @@ const appRenderer = createSingleExitRenderer({
   renderSidebar: () => renderSidebar(els.globalProjListEl, els.workspaceTreeEl),
   renderMain: () => renderView(),
   renderPanel: async () => {
-    if (state.viewMode === 'agent' && state.activePanel) {
+    if (state.viewMode === 'agent' && UiPanelOpenTransitionChip.shouldRefreshOnSync(state.activePanel)) {
       await lazyOpenPanel(state.activePanel, state.selectedTaskId, els);
     }
   },

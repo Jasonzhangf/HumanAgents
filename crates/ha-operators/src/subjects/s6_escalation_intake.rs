@@ -835,42 +835,36 @@ fn adjudicate_chat_intake_dispatch(
         mode: UnsteeredIntakeMode,
     }
 
-    // @table:decisions object=ChatIntake kind=unsteered_fastpath_routing module=s6_escalation_intake
     // Project Interaction Agent (`!can_route_cross_project`) is itself the concurrent human-facing
     // router: whenever `<= 1` live steerable task sits on its own control-plane slot, skip the
-    // auxiliary Intake LLM round-trip in 0ms (`DirectLocalDispatch`), even if a background wakeup
-    // is preempted or parallel `:implicit` / Worker tasks are running in the background.
+    // auxiliary Intake LLM round-trip in 0ms (`DirectLocalDispatch`), both on normal turns and
+    // on session rerun cutoffs (`is_replay_cutoff = None`). CEO (`can_route_cross_project = true`)
+    // still classifies cross-project reruns via auxiliary model.
+    // @table:decisions object=ChatIntake kind=unsteered_fastpath_routing module=s6_escalation_intake
     const CHAT_INTAKE_UNSTEERED_ROUTE_TABLE: &[UnsteeredIntakeRouteRule] = &[
         UnsteeredIntakeRouteRule {
-            is_replay_cutoff: Some(true),
-            is_fake_provider: None,
-            can_route_cross_project: None,
-            has_ambiguous_own_slot_tasks: None,
-            mode: UnsteeredIntakeMode::ClassifyViaAuxiliaryModel,
-        },
-        UnsteeredIntakeRouteRule {
-            is_replay_cutoff: Some(false),
+            is_replay_cutoff: None,
             is_fake_provider: Some(true),
             can_route_cross_project: None,
             has_ambiguous_own_slot_tasks: None,
             mode: UnsteeredIntakeMode::ClassifyViaAuxiliaryModel,
         },
         UnsteeredIntakeRouteRule {
-            is_replay_cutoff: Some(false),
+            is_replay_cutoff: None,
             is_fake_provider: Some(false),
             can_route_cross_project: Some(true),
             has_ambiguous_own_slot_tasks: None,
             mode: UnsteeredIntakeMode::ClassifyViaAuxiliaryModel,
         },
         UnsteeredIntakeRouteRule {
-            is_replay_cutoff: Some(false),
+            is_replay_cutoff: None,
             is_fake_provider: Some(false),
             can_route_cross_project: Some(false),
             has_ambiguous_own_slot_tasks: Some(true),
             mode: UnsteeredIntakeMode::ClassifyViaAuxiliaryModel,
         },
         UnsteeredIntakeRouteRule {
-            is_replay_cutoff: Some(false),
+            is_replay_cutoff: None,
             is_fake_provider: Some(false),
             can_route_cross_project: Some(false),
             has_ambiguous_own_slot_tasks: Some(false),
@@ -2120,7 +2114,7 @@ mod tests {
             }
         );
 
-        let replay = s6_chat_intake_route()
+        let replay_explicit = s6_chat_intake_route()
             .run(
                 &ChatIntakeContext {
                     is_replay_cutoff: true,
@@ -2129,7 +2123,26 @@ mod tests {
                 base_req("/clear"),
             )
             .unwrap();
-        assert_eq!(replay.dispatch, ChatIntakeDispatchKind::ClassifyNewOrSteer);
+        assert_eq!(
+            replay_explicit.dispatch,
+            ChatIntakeDispatchKind::DirectLocalDispatch {
+                title: "/clear".into()
+            }
+        );
+
+        let replay_ceo = s6_chat_intake_route()
+            .run(
+                &ChatIntakeContext {
+                    is_replay_cutoff: true,
+                    ..Default::default()
+                },
+                ChatIntakeRouteRequest {
+                    raw_agent_key: Some(ha_types::DEFAULT_CEO_AGENT_KEY),
+                    ..base_req("梳理全局项目进度")
+                },
+            )
+            .unwrap();
+        assert_eq!(replay_ceo.dispatch, ChatIntakeDispatchKind::ClassifyNewOrSteer);
 
         // 5. Internal role (:implicit) rejected at chat intake boundary
         let bad_agent = s6_chat_intake_route()

@@ -413,6 +413,15 @@ pub(crate) fn make_project(id: &str, name: &str, cwd: &str, is_global: bool) -> 
                 live_task_count: 0,
                 report_channel: "独立审计会话".into(),
             },
+            AgentNode {
+                key: ha_types::agent_key_for_project(id, ha_types::ConsoleAgentRole::Memory),
+                role: "memory".into(),
+                name: "记忆 Agent".into(),
+                live: true,
+                runtime_status: Some(AgentRuntimeStatus::Idle),
+                live_task_count: 0,
+                report_channel: "全局串行记忆队列".into(),
+            },
         ]
     } else {
         vec![
@@ -536,6 +545,19 @@ pub(crate) fn load_or_init_workspaces(cfg: &KernelRuntimeConfig) -> WorkspaceReg
                             runtime_status: Some(AgentRuntimeStatus::Idle),
                             live_task_count: 0,
                             report_channel: "独立审计会话".into(),
+                        });
+                        migrated = true;
+                    }
+                    let mem_key = ha_types::agent_key_for_project(&p.id, ha_types::ConsoleAgentRole::Memory);
+                    if !p.agents.iter().any(|a| a.key == mem_key || a.role == "memory") {
+                        p.agents.push(AgentNode {
+                            key: mem_key,
+                            role: "memory".into(),
+                            name: "记忆 Agent".into(),
+                            live: true,
+                            runtime_status: Some(AgentRuntimeStatus::Idle),
+                            live_task_count: 0,
+                            report_channel: "全局串行记忆队列".into(),
                         });
                         migrated = true;
                     }

@@ -113,6 +113,7 @@ export function closePanel(els) {
   });
   if (plan.stopTrace) stopTracePollLoop();
   if (plan.mode === 'hide_side_overlay_only') {
+    state.activeDocPreview = null;
     sidePanelEl.classList.add('hidden');
     syncSplitShellVisibility(els);
     return;
@@ -120,6 +121,7 @@ export function closePanel(els) {
   if (plan.stopAutoDispatch) stopAutoDispatchCountdownLoop();
   if (plan.stopBrowser) stopLoadedBrowserStreamLoop();
   state.activePanel = null;
+  state.activeDocPreview = null;
   state.projectCenterExpanded = false;
   state.mobileActivePane = 'session';
   state.mobileMoreMenuOpen = false;
@@ -196,12 +198,21 @@ function bindAutomationRowControls(row, allProjectNodes, targetContentEl, taskId
 }
 
 async function renderDocPanel({ taskId, els: { sidePanelEl, debugPaneEl, panelTitleEl, panelContentEl } }) {
-  const docReq = (taskId && typeof taskId === 'object') ? taskId : { path: String(taskId || ''), cwd: '' };
-  state.activeDocPreview = docReq;
+  const incoming = (taskId && typeof taskId === 'object')
+    ? taskId
+    : (typeof taskId === 'string' && taskId.trim() ? { path: taskId.trim(), cwd: '' } : null);
+  const docPath = String(incoming?.path || state.activeDocPreview?.path || '').trim();
+  const fallbackCwd = String(findCurrentSelection()?.proj?.cwd || '').trim();
+  const docCwd = String(incoming?.cwd || state.activeDocPreview?.cwd || fallbackCwd).trim();
   sidePanelEl.classList.remove('hidden');
   debugPaneEl?.classList.add('hidden');
-  const docPath = docReq.path || state.activeDocPreview?.path || '';
-  const docCwd = docReq.cwd || state.activeDocPreview?.cwd || '';
+  if (!docPath) {
+    panelTitleEl.textContent = '预览 · 文件';
+    panelContentEl.innerHTML = '<div class="task-error">未指定文档路径</div>';
+    return;
+  }
+  const docReq = { path: docPath, cwd: docCwd };
+  state.activeDocPreview = docReq;
   const { hlStart, hlEnd, panelTitle } = UiPanelOpenTransitionChip.parseDocRange(docPath);
   panelTitleEl.textContent = panelTitle;
   panelContentEl.innerHTML = '<div class="muted">正在读取文件...</div>';

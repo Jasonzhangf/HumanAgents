@@ -455,9 +455,13 @@ function evaluatePanelOpenPlan(hotInput = {}, coldOverride = null) {
       isMainTab,
       isSideOverlayOnMainTab,
       isSameMainTab,
-      updateActivePanel: !isSideOverlayOnMainTab,
-      nextActivePanel: isSideOverlayOnMainTab ? prevActivePanel : kind,
-      stopLoops,
+      updateActivePanel: false,
+      nextActivePanel: prevActivePanel,
+      stopLoops: {
+        trace: false,
+        browser: false,
+        autoDispatch: false,
+      },
     };
   }
 
@@ -1123,6 +1127,13 @@ function evaluateProjectScopeSelectionPlan({
   };
 }
 
+function shouldRefreshPanelOnSync(activePanel, coldOverride = null) {
+  if (!activePanel) return false;
+  const policyTable = coldOverride?.panelPolicyTable || UI_INSPECTOR_PANEL_POLICY_TABLE;
+  const policy = policyTable[String(activePanel)];
+  return Boolean(policy && !policy.standaloneOverlay);
+}
+
 export const UiPanelOpenTransitionChip = {
   id: 'UiPanelOpenTransitionChip',
   consumes: ['PanelOpenRequest', 'ActiveSelectionContext', 'RenderedScopeMetadata'],
@@ -1134,6 +1145,7 @@ export const UiPanelOpenTransitionChip = {
   },
   evaluate: evaluatePanelOpenPlan,
   evaluateClose: evaluatePanelClosePlan,
+  shouldRefreshOnSync: shouldRefreshPanelOnSync,
   evaluateTrace: evaluateTraceSemantic,
   parseDocRange: parseDocPathLineRange,
 };

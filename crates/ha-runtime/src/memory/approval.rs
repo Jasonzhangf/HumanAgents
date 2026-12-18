@@ -6,8 +6,8 @@ use ha_operators::memory_lifecycle_op::{
 };
 use ha_operators::subjects::s8_memory_approval_plan::{
     build_completed_memory_review_advice_pure, build_daily_project_memory_audit_plan_pure,
-    build_memory_proposal_entry_pure, compose_explicit_persona_and_user_prompt_pure,
-    evaluate_memory_audit_trigger_mode,
+    build_memory_proposal_entry_pure, canonical_memory_audit_agent_key,
+    compose_explicit_persona_and_user_prompt_pure, evaluate_memory_audit_trigger_mode,
     fold_erp_friction_signals_pure, plan_complete_memory_independent_review_pure,
     plan_memory_independent_review_pure, plan_revise_pending_memory_pure,
     s8_memory_curation_activation_plan, s8_pending_memory_projection_plan,
@@ -183,28 +183,15 @@ impl KernelRuntime {
 
         let mut created_ids = Vec::new();
         for (proj_id, proj_name, cwd) in projects {
-            let memory_agent_key =
-                ha_types::agent_key_for_project(&proj_id, ha_types::ConsoleAgentRole::Memory);
             let marker = format!("[每日记忆审计:{day_key}]");
-            let (skip_busy_or_dup, recent_closed_summaries) = {
+            let (already_audited_today, recent_closed_summaries) = {
                 let st = self.read_state();
-                let memory_busy = st.tasks.values().any(|t| {
-                    !t.archived
-                        && t.stage != Some(ha_types::TaskStage::Closed)
-                        && t.agent_key.as_deref() == Some(memory_agent_key.as_str())
-                        && matches!(
-                            Self::effective_task_status_in_state(&st, t),
-                            ha_types::TaskStatus::Running
-                                | ha_types::TaskStatus::Queued
-                                | ha_types::TaskStatus::Created
-                        )
-                });
                 let already_audited_today = st.tasks.values().any(|t| {
                     !t.archived
                         && t.project_id.as_deref() == Some(proj_id.as_str())
                         && t.title.starts_with(&marker)
                 });
-                if memory_busy || already_audited_today {
+                if already_audited_today {
                     (true, Vec::new())
                 } else {
                     let mut closed_tasks: Vec<&ha_types::TaskSnapshot> = st
@@ -227,7 +214,7 @@ impl KernelRuntime {
                     (false, summaries)
                 }
             };
-            if skip_busy_or_dup {
+            if already_audited_today {
                 continue;
             }
             let plan = build_daily_project_memory_audit_plan_pure(
@@ -295,8 +282,7 @@ impl KernelRuntime {
             .as_deref()
             .filter(|s| !s.trim().is_empty())
             .unwrap_or(DEFAULT_GLOBAL_PROJECT_ID);
-        let memory_agent_key =
-            ha_types::agent_key_for_project(proj_id, ha_types::ConsoleAgentRole::Memory);
+        let memory_agent_key = canonical_memory_audit_agent_key();
         let resolved_cwd = closed
             .workspace_cwd
             .clone()
@@ -310,17 +296,22 @@ impl KernelRuntime {
 
         let plan = {
             let st = self.read_state();
-            let memory_busy = st.tasks.values().any(|t| {
-                !t.archived
-                    && t.stage != Some(ha_types::TaskStage::Closed)
-                    && t.agent_key.as_deref() == Some(memory_agent_key.as_str())
-                    && matches!(
-                        Self::effective_task_status_in_state(&st, t),
-                        ha_types::TaskStatus::Running
-                            | ha_types::TaskStatus::Queued
-                            | ha_types::TaskStatus::Created
-                    )
-            });
+            let memory_queue_count = st
+                .tasks
+                .values()
+                .filter(|t| {
+                    !t.archived
+                        && t.stage != Some(ha_types::TaskStage::Closed)
+                        && t.agent_key.as_deref() == Some(memory_agent_key.as_str())
+                        && matches!(
+                            Self::effective_task_status_in_state(&st, t),
+                            ha_types::TaskStatus::Running
+                                | ha_types::TaskStatus::Queued
+                                | ha_types::TaskStatus::Created
+                        )
+                })
+                .count();
+            let memory_queue_saturated = memory_queue_count >= 32;
             let ctx = MemoryCurationActivationContext {
                 policy: &DEFAULT_MEMORY_APPROVAL_POLICY_TABLE,
                 closed,
@@ -333,7 +324,7 @@ impl KernelRuntime {
             let res = s8_memory_curation_activation_plan().run(
                 &ctx,
                 MemoryCurationActivationRequest {
-                    memory_agent_busy: memory_busy,
+                    memory_agent_busy: memory_queue_saturated,
                 },
             );
             res

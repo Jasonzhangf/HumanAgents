@@ -16,6 +16,7 @@ pub struct QueueAdmissionFacts {
     pub worker_cap_reached: bool,
     pub project_cap_reached: bool,
     pub implicit_session_cap_reached: bool,
+    pub memory_audit_cap_reached: bool,
     pub serialized_slot_wait: bool,
     pub preempt_active_background: bool,
 }
@@ -33,6 +34,7 @@ pub enum QueueAdmissionFact {
     WorkerCapReached,
     ProjectCapReached,
     ImplicitSessionCapReached,
+    MemoryAuditCapReached,
     SerializedSlotWait,
     PreemptActiveBackground,
     Always,
@@ -80,6 +82,11 @@ pub const QUEUE_ADMISSION_TABLE: &[QueueAdmissionRule] = &[
     },
     QueueAdmissionRule {
         state: QueueAdmissionState::Queued,
+        fact: QueueAdmissionFact::MemoryAuditCapReached,
+        op: QueueAdmissionDecision::Wait,
+    },
+    QueueAdmissionRule {
+        state: QueueAdmissionState::Queued,
         fact: QueueAdmissionFact::SerializedSlotWait,
         op: QueueAdmissionDecision::Wait,
     },
@@ -103,6 +110,7 @@ fn fact_is_true(fact: QueueAdmissionFact, facts: QueueAdmissionFacts) -> bool {
         QueueAdmissionFact::WorkerCapReached => facts.worker_cap_reached,
         QueueAdmissionFact::ProjectCapReached => facts.project_cap_reached,
         QueueAdmissionFact::ImplicitSessionCapReached => facts.implicit_session_cap_reached,
+        QueueAdmissionFact::MemoryAuditCapReached => facts.memory_audit_cap_reached,
         QueueAdmissionFact::SerializedSlotWait => facts.serialized_slot_wait,
         QueueAdmissionFact::PreemptActiveBackground => facts.preempt_active_background,
         QueueAdmissionFact::Always => true,
@@ -372,6 +380,50 @@ pub fn evaluate_project_swarm_concurrency_policy(
     }
 }
 
+pub const DEFAULT_MEMORY_AUDIT_MAX_CONCURRENCY: usize = 1;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct MemoryAuditConcurrencyPolicyRule {
+    pub is_memory_background: Option<bool>,
+    pub cap_reached: Option<bool>,
+    pub reject_for_cap: bool,
+}
+
+// @table:decisions object=QueuedTask kind=memory_audit_concurrency_policy module=queue_admission_op
+pub const MEMORY_AUDIT_CONCURRENCY_POLICY_TABLE: &[MemoryAuditConcurrencyPolicyRule] = &[
+    MemoryAuditConcurrencyPolicyRule {
+        is_memory_background: Some(false),
+        cap_reached: None,
+        reject_for_cap: false,
+    },
+    MemoryAuditConcurrencyPolicyRule {
+        is_memory_background: Some(true),
+        cap_reached: Some(false),
+        reject_for_cap: false,
+    },
+    MemoryAuditConcurrencyPolicyRule {
+        is_memory_background: Some(true),
+        cap_reached: Some(true),
+        reject_for_cap: true,
+    },
+];
+
+pub fn evaluate_memory_audit_cap(
+    is_memory_background: bool,
+    active_memory_audits: usize,
+    max_concurrency: usize,
+) -> bool {
+    let cap_reached = active_memory_audits >= max_concurrency.max(1);
+    appsdk_table_engine::find_rule(MEMORY_AUDIT_CONCURRENCY_POLICY_TABLE, |r| {
+        r.is_memory_background
+            .is_none_or(|v| v == is_memory_background)
+            && r.cap_reached.is_none_or(|v| v == cap_reached)
+    })
+    .expect("MEMORY_AUDIT_CONCURRENCY_POLICY_TABLE must be mutually exclusive")
+    .map(|r| r.reject_for_cap)
+    .expect("MEMORY_AUDIT_CONCURRENCY_POLICY_TABLE must cover all combinations")
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -422,6 +474,17 @@ mod tests {
             }),
             QueueAdmissionDecision::Wait
         );
+        assert_eq!(
+            evaluate_queue_admission(QueueAdmissionFacts {
+                memory_audit_cap_reached: true,
+                ..Default::default()
+            }),
+            QueueAdmissionDecision::Wait
+        );
+        assert!(!evaluate_memory_audit_cap(false, 5, DEFAULT_MEMORY_AUDIT_MAX_CONCURRENCY));
+        assert!(!evaluate_memory_audit_cap(true, 0, DEFAULT_MEMORY_AUDIT_MAX_CONCURRENCY));
+        assert!(evaluate_memory_audit_cap(true, 1, DEFAULT_MEMORY_AUDIT_MAX_CONCURRENCY));
+        assert!(evaluate_memory_audit_cap(true, 3, DEFAULT_MEMORY_AUDIT_MAX_CONCURRENCY));
         assert_eq!(
             evaluate_queue_admission(QueueAdmissionFacts {
                 preempt_active_background: true,
