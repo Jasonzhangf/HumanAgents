@@ -19,10 +19,26 @@ use crate::retry_op::{MAX_TRANSIENT_RETRIES, TRANSIENT_RETRIES_BEFORE_FAILOVER};
 use serde::{Deserialize, Serialize};
 use std::collections::VecDeque;
 
-pub const ANTI_SPIN_WINDOW_MS: i64 = 120_000;
-pub const ANTI_SPIN_MAX_STARTS: usize = 6;
-pub const MAX_EMPTY_RESPONSE_RETRIES: u8 = 5;
-pub const MAX_AUTHORITY_NUDGES: u8 = 2;
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct TurnFsmPolicy {
+    pub anti_spin_window_ms: i64,
+    pub anti_spin_max_starts: usize,
+    pub max_empty_response_retries: u8,
+    pub max_authority_nudges: u8,
+}
+
+// @table:decisions object=TurnFsmPolicy module=turn_fsm_op
+pub const TURN_FSM_POLICY_TABLE: &[TurnFsmPolicy] = &[TurnFsmPolicy {
+    anti_spin_window_ms: 120_000,
+    anti_spin_max_starts: 6,
+    max_empty_response_retries: 5,
+    max_authority_nudges: 2,
+}];
+
+pub const ANTI_SPIN_WINDOW_MS: i64 = TURN_FSM_POLICY_TABLE[0].anti_spin_window_ms;
+pub const ANTI_SPIN_MAX_STARTS: usize = TURN_FSM_POLICY_TABLE[0].anti_spin_max_starts;
+pub const MAX_EMPTY_RESPONSE_RETRIES: u8 = TURN_FSM_POLICY_TABLE[0].max_empty_response_retries;
+pub const MAX_AUTHORITY_NUDGES: u8 = TURN_FSM_POLICY_TABLE[0].max_authority_nudges;
 
 #[derive(Clone, Copy)]
 struct EmptyRetryRule {

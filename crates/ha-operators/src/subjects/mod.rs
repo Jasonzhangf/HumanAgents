@@ -156,6 +156,12 @@ mod tests {
             ("SessionRollbackPlanRequest", size_of::<super::s11_runtime_projection_plan::SessionRollbackPlanRequest>(), 64),
             ("LiveToolStepPlanRequest", size_of::<super::s11_session_live_projection::LiveToolStepPlanRequest>(), 64),
             ("SubagentMilestonePlanRequest", size_of::<super::s11_session_live_projection::SubagentMilestonePlanRequest>(), 64),
+            ("PolicyMutationRequest", size_of::<ha_types::PolicyMutationRequest>(), 128),
+            ("DeadUpstreamAuditDispatchRequest", size_of::<ha_types::DeadUpstreamAuditDispatchRequest>(), 128),
+            ("StreamStepRouteRequest", size_of::<super::s5_turn_verification::StreamStepRouteRequest>(), 128),
+            ("CheckpointRotationResponseRequest", size_of::<super::s5_turn_verification::CheckpointRotationResponseRequest>(), 128),
+            ("ClusterRouteRequest", size_of::<super::s9_edge_channels::ClusterRouteRequest>(), 128),
+            ("BugCreateRequest", size_of::<super::s2_archive::BugCreateRequest>(), 128),
         ];
 
         for (name, sz, ceiling) in sizes {
