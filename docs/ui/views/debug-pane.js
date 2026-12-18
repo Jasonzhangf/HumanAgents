@@ -33,7 +33,7 @@ import {
 } from '../operators/op-table.js';
 import { captureNavGuard, isNavGuardCurrent } from '../operators/ui-route-table.js';
 
-export function renderRegistryTree(key, value, openByDefault = false, depth = 0) {
+function renderRegistryTree(key, value, openByDefault = false, depth = 0) {
   if (value === null || value === undefined || typeof value === 'number' || typeof value === 'boolean') {
     return `<div class="reg-row"><span class="reg-key">${esc(key)}</span><span class="reg-sep">:</span><span class="reg-val">${esc(String(value))}</span></div>`;
   }

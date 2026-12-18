@@ -36,14 +36,14 @@ import {
 import { bindActionTable, withBusyButton } from '../operators/dom-action-table.js';
 import { runUiEffect } from '../operators/ui-effect-table.js';
 
-export const TASK_DRAWER_TABS = [
+const TASK_DRAWER_TABS = [
   { id: 'summary',      label: '概览与进展' },
   { id: 'dependencies', label: '上下游依赖' },
   { id: 'deliverable',  label: '完整交付物' },
   { id: 'activity',     label: '活动记录' },
 ];
 
-export const TASK_DRAWER_OP_TABLE = [
+const TASK_DRAWER_OP_TABLE = [
   { op: 'close',   label: '验收关闭', cls: 'send-btn' },
   { op: 'resume',  label: '继续执行', cls: 'subtle-btn' },
   { op: 'reopen',  label: '重新打开', cls: 'subtle-btn' },
