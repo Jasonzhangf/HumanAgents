@@ -20,6 +20,7 @@ export function getClientBootstrap() {
         supportsNativeNotifications: Boolean(raw.capabilities?.supportsNativeNotifications),
         supportsClipboardImages: raw.capabilities?.supportsClipboardImages !== false,
         supportsEndpointSwitcher: raw.capabilities?.supportsEndpointSwitcher !== false,
+        supportsExternalLinks: Boolean(raw.capabilities?.supportsExternalLinks),
       },
       activeEndpoint: String(raw.activeEndpoint || ''),
       endpoints: Array.isArray(raw.endpoints) ? raw.endpoints : [],
@@ -35,19 +36,21 @@ export function getClientBootstrap() {
       supportsNativeNotifications: false,
       supportsClipboardImages: true,
       supportsEndpointSwitcher: true,
+      supportsExternalLinks: false,
     },
     activeEndpoint: '',
     endpoints: [],
   };
 }
 
+const HARMONY_SUPPORTED_ACTIONS = new Set(['openEndpointPicker', 'openExternal', 'switchEndpoint']);
+
 export function postBridgeCommand(command) {
   if (!command || typeof command !== 'object' || !command.action) return false;
   const payload = JSON.stringify(command);
   if (typeof window === 'undefined') return false;
-  // ArkWeb exposes only the picker, even if another interface is present.
   if (window.__HA_CLIENT_BOOTSTRAP__?.platform === 'harmony' || window.HumanAgentHarmony) {
-    if (command.action !== 'openEndpointPicker') {
+    if (!HARMONY_SUPPORTED_ACTIONS.has(command.action)) {
       throw new Error(`Unsupported Harmony bridge command: ${command.action}`);
     }
     if (typeof window.HumanAgentHarmony?.postCommand !== 'function') return false;
@@ -143,7 +146,8 @@ export function openExternalUrlInSystem(rawUrl) {
     targetUrl = `${window.location.origin}${targetUrl}`;
   }
   const isHarmony = window.__HA_CLIENT_BOOTSTRAP__?.platform === 'harmony' || Boolean(window.HumanAgentHarmony);
-  if (!isHarmony && /^https?:\/\//i.test(targetUrl)) {
+  const harmonySupportsExternal = isHarmony && Boolean(getClientBootstrap().capabilities.supportsExternalLinks);
+  if (/^https?:\/\//i.test(targetUrl) && (!isHarmony || harmonySupportsExternal)) {
     if (postBridgeCommand({ action: 'openExternal', url: targetUrl })) {
       return true;
     }

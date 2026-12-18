@@ -94,12 +94,26 @@ struct Index {
       throw new Error('节点地址无效');
     }
     const id = ++this.nextSessionId;
-    const bridge = new EndpointPickerBridge(() => {
+    const ensureCurrentSession = (): void => {
       if (this.sessions[0]?.id !== id) {
         throw new Error('节点已切换');
       }
-      this.openPicker();
-    });
+    };
+    const bridge = new EndpointPickerBridge(
+      () => {
+        ensureCurrentSession();
+        this.openPicker();
+      },
+      (targetUrl: string) => {
+        ensureCurrentSession();
+        this.openExternal(targetUrl);
+      },
+      (baseUrl: string) => {
+        ensureCurrentSession();
+        const normalized = normalizeEndpoint(baseUrl);
+        void this.connect(normalized);
+      },
+    );
     return new WebSession(id, address, endpoints, bridge);
   }
 
@@ -145,6 +159,16 @@ struct Index {
     this.addressInput = this.sessions[0]?.endpoint ?? this.addressInput;
     this.pickerError = '';
     this.pickerVisible = true;
+  }
+
+  private openExternal(targetUrl: string): void {
+    if (!this.context) {
+      hilog.error(0, 'HumanAgent', 'Cannot open external URL: missing UIAbilityContext');
+      throw new Error('无法打开外部链接');
+    }
+    this.context.openLink(targetUrl, { appLinkingOnly: false }).catch((error: Object) => {
+      hilog.error(0, 'HumanAgent', 'Open external link failed: %{public}s', String(error));
+    });
   }
 
   private active(session: WebSession): boolean {
