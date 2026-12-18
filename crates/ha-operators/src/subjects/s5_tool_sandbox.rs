@@ -475,25 +475,6 @@ fn cached_macos_seatbelt_available() -> bool {
 }
 
 impl ToolSandboxContext {
-    pub fn from_runtime(
-        workspace_root: &Path,
-        sandbox: &SandboxConfig,
-        shell_timeout_ms: Option<u64>,
-        call: &ToolCall,
-    ) -> Self {
-        let canonical_workspace_repo = std::fs::canonicalize(workspace_root)
-            .unwrap_or_else(|_| workspace_root.to_path_buf())
-            .display()
-            .to_string();
-        Self::from_runtime_with_canonical_repo(
-            workspace_root,
-            canonical_workspace_repo,
-            sandbox,
-            shell_timeout_ms,
-            call,
-        )
-    }
-
     pub fn from_runtime_with_canonical_repo(
         workspace_root: &Path,
         canonical_workspace_repo: String,
@@ -1322,7 +1303,13 @@ mod tests {
             "exec_command",
             json!({ "command": format!("rm -rf {}/*", victim.display()) }),
         );
-        let ctx = ToolSandboxContext::from_runtime(&ws, &sb, None, &call);
+        let ctx = ToolSandboxContext::from_runtime_with_canonical_repo(
+            &ws,
+            std::fs::canonicalize(&ws).map(|p| p.display().to_string()).unwrap_or_else(|_| ws.display().to_string()),
+            &sb,
+            None,
+            &call,
+        );
         let planned = s5_tool_sandbox_plan()
             .run(&ctx, ToolSandboxRequest::default())
             .unwrap();
@@ -1401,7 +1388,13 @@ mod tests {
                 workspace_path_prompt_exempt: exempt,
                 ..SandboxConfig::default()
             };
-            let mut ctx = ToolSandboxContext::from_runtime(&ws, &sb, None, &call);
+            let mut ctx = ToolSandboxContext::from_runtime_with_canonical_repo(
+                &ws,
+                std::fs::canonicalize(&ws).map(|p| p.display().to_string()).unwrap_or_else(|_| ws.display().to_string()),
+                &sb,
+                None,
+                &call,
+            );
             ctx.is_macos_host = true;
             ctx.macos_seatbelt_available = true;
             let planned = s5_tool_sandbox_plan()
@@ -1428,7 +1421,13 @@ mod tests {
             mode: SandboxMode::Unrestricted,
             ..SandboxConfig::default()
         };
-        let mut unrestricted_ctx = ToolSandboxContext::from_runtime(&ws, &unrestricted_sb, None, &call);
+        let mut unrestricted_ctx = ToolSandboxContext::from_runtime_with_canonical_repo(
+            &ws,
+            std::fs::canonicalize(&ws).map(|p| p.display().to_string()).unwrap_or_else(|_| ws.display().to_string()),
+            &unrestricted_sb,
+            None,
+            &call,
+        );
         unrestricted_ctx.is_macos_host = true;
         unrestricted_ctx.macos_seatbelt_available = false;
         let planned_unrestricted = s5_tool_sandbox_plan()
@@ -1447,7 +1446,13 @@ mod tests {
 
         // Unavailable sandbox-exec on macOS fails closed even with empty restricted/protected lists
         let default_sb = SandboxConfig::default();
-        let mut missing_ctx = ToolSandboxContext::from_runtime(&ws, &default_sb, None, &call);
+        let mut missing_ctx = ToolSandboxContext::from_runtime_with_canonical_repo(
+            &ws,
+            std::fs::canonicalize(&ws).map(|p| p.display().to_string()).unwrap_or_else(|_| ws.display().to_string()),
+            &default_sb,
+            None,
+            &call,
+        );
         missing_ctx.is_macos_host = true;
         missing_ctx.macos_seatbelt_available = false;
         let planned_denied = s5_tool_sandbox_plan()

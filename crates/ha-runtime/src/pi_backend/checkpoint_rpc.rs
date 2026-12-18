@@ -87,7 +87,17 @@ fn evaluate_pi_tool_guard(
         name: ha_wire.to_string(),
         arguments,
     };
-    let ctx = ToolSandboxContext::from_runtime(cwd, &sandbox, None, &call);
+    let canonical_workspace_repo = std::fs::canonicalize(cwd)
+        .unwrap_or_else(|_| cwd.to_path_buf())
+        .display()
+        .to_string();
+    let ctx = ToolSandboxContext::from_runtime_with_canonical_repo(
+        cwd,
+        canonical_workspace_repo,
+        &sandbox,
+        None,
+        &call,
+    );
     match s5_tool_sandbox_plan().run(&ctx, ToolSandboxRequest::default()) {
         Ok(AdmittedToolExecution::Execute { .. }) => Ok(()),
         Ok(AdmittedToolExecution::ImmediateResult(tr)) => Err((tr.output, false)),

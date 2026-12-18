@@ -335,8 +335,17 @@ pub async fn run_tool_operator_with_cancel(
     abort_rx: Option<watch::Receiver<bool>>,
     shell_timeout_ms: Option<u64>,
 ) -> ToolResult {
-    let plan_ctx =
-        ToolSandboxContext::from_runtime(ctx.workspace_root, ctx.sandbox, shell_timeout_ms, call);
+    let canonical_workspace_repo = std::fs::canonicalize(ctx.workspace_root)
+        .unwrap_or_else(|_| ctx.workspace_root.to_path_buf())
+        .display()
+        .to_string();
+    let plan_ctx = ToolSandboxContext::from_runtime_with_canonical_repo(
+        ctx.workspace_root,
+        canonical_workspace_repo,
+        ctx.sandbox,
+        shell_timeout_ms,
+        call,
+    );
     let admitted = match s5_tool_sandbox_plan().run(&plan_ctx, ToolSandboxRequest::default()) {
         Ok(admitted) => admitted,
         Err(err) => return fail_result(call, &err),

@@ -49,7 +49,7 @@ fn cluster_ticket_delivery_facts(
     };
     let preprobed = candidate_report_path
         .as_deref()
-        .map(|p| ha_operators::review_op::probe_review_report_file(Some(p)));
+        .map(|p| crate::review_gate::probe_review_report_file(Some(p)));
     evaluate_cluster_ticket_delivery_facts_pure(
         remote,
         status,

@@ -1,4 +1,56 @@
 use super::*;
+
+/// Runtime-side IO probe for a standalone Markdown review report.
+/// `ha-operators::review_op` stays zero-IO: callers collect this fact first and pass
+/// `ReviewReportFileFact` into pure acceptance/receipt gates.
+pub(crate) fn probe_review_report_file(
+    report_path: Option<&str>,
+) -> ha_operators::review_op::ReviewReportFileFact {
+    use ha_operators::review_op::{ReviewReportFileFact, MIN_REVIEW_REPORT_BYTES};
+    let Some(clean) = report_path.map(str::trim).filter(|s| !s.is_empty()) else {
+        return ReviewReportFileFact::MissingPath;
+    };
+    if !clean.to_ascii_lowercase().ends_with(".md") {
+        return ReviewReportFileFact::NotMarkdown {
+            path: clean.to_string(),
+        };
+    }
+    let p = std::path::Path::new(clean);
+    if !p.is_file() {
+        return ReviewReportFileFact::FileMissing {
+            path: clean.to_string(),
+        };
+    }
+    match std::fs::read_to_string(p) {
+        Ok(body) => {
+            let trimmed_len = body.trim().len();
+            if trimmed_len < MIN_REVIEW_REPORT_BYTES {
+                ReviewReportFileFact::TooShort {
+                    path: clean.to_string(),
+                    bytes: trimmed_len,
+                }
+            } else {
+                ReviewReportFileFact::Valid {
+                    path: clean.to_string(),
+                    bytes: trimmed_len,
+                }
+            }
+        }
+        Err(e) => ReviewReportFileFact::ReadError {
+            path: clean.to_string(),
+            error: e.to_string(),
+        },
+    }
+}
+
+/// Runtime-side validator wrapper preserving `Result<String, String>` for
+/// `review.write_report` / `turn.end` report creation checks.
+pub(crate) fn validate_review_report_file(path: &str) -> Result<String, String> {
+    match probe_review_report_file(Some(path)) {
+        ha_operators::review_op::ReviewReportFileFact::Valid { path, .. } => Ok(path),
+        other => Err(other.describe_failure()),
+    }
+}
 use ha_operators::subjects::s5_terminal_review_plan::{
     assemble_task_review_acceptance_request_pure, build_dispatch_log_event_pure,
     build_task_conclusion_fields, collect_live_delegated_peer_ids_pure,
@@ -497,7 +549,7 @@ impl KernelRuntime {
         pending_edits: bool,
     ) -> ha_operators::review_op::EngineeringDeliveryAcceptanceVerdict {
         use ha_operators::review_op::{
-            evaluate_review_receipt_gate_scope, probe_review_report_file,
+            evaluate_review_receipt_gate_scope,
             DelegatedChildrenAcceptanceFact, EngineeringAcceptanceFailureKind,
             EngineeringDeliveryAcceptanceVerdict, ReceiptVerificationFact, ReviewReceiptGateScope,
             ReviewReceiptGateScopeFacts,
@@ -685,7 +737,7 @@ impl KernelRuntime {
     ) -> ha_operators::review_op::EngineeringDeliveryAcceptanceVerdict {
         use ha_operators::fsm::DispatchReviewPolicy;
         use ha_operators::review_op::{
-            probe_review_report_file, AcceptanceConsumer, EngineeringAcceptanceFailureKind,
+            AcceptanceConsumer, EngineeringAcceptanceFailureKind,
             EngineeringDeliveryAcceptanceVerdict, ReviewReportFileFact,
         };
 

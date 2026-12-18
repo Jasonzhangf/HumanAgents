@@ -9,7 +9,6 @@ use ha_types::{
     MAX_REVIEW_REJECT_ROUNDS,
 };
 use serde::{Deserialize, Serialize};
-use std::path::Path;
 
 /// Minimum byte length of a real standalone Markdown review report file (rejects empty/stub files).
 pub const MIN_REVIEW_REPORT_BYTES: usize = 1;
@@ -438,54 +437,6 @@ impl ReviewReportFileFact {
             ),
             Self::ReadError { path, error } => format!("无法读取审查报告 `{path}`：{error}"),
         }
-    }
-}
-
-/// Thin runtime fact-collector that probes a report path on disk ONCE before invoking
-/// the zero-IO pure operator `adjudicate_engineering_delivery_acceptance`.
-pub fn probe_review_report_file(report_path: Option<&str>) -> ReviewReportFileFact {
-    let Some(clean) = report_path.map(str::trim).filter(|s| !s.is_empty()) else {
-        return ReviewReportFileFact::MissingPath;
-    };
-    if !clean.to_ascii_lowercase().ends_with(".md") {
-        return ReviewReportFileFact::NotMarkdown {
-            path: clean.to_string(),
-        };
-    }
-    let p = Path::new(clean);
-    if !p.is_file() {
-        return ReviewReportFileFact::FileMissing {
-            path: clean.to_string(),
-        };
-    }
-    match std::fs::read_to_string(p) {
-        Ok(body) => {
-            let trimmed_len = body.trim().len();
-            if trimmed_len < MIN_REVIEW_REPORT_BYTES {
-                ReviewReportFileFact::TooShort {
-                    path: clean.to_string(),
-                    bytes: trimmed_len,
-                }
-            } else {
-                ReviewReportFileFact::Valid {
-                    path: clean.to_string(),
-                    bytes: trimmed_len,
-                }
-            }
-        }
-        Err(e) => ReviewReportFileFact::ReadError {
-            path: clean.to_string(),
-            error: e.to_string(),
-        },
-    }
-}
-
-/// Pure validator wrapper preserving backward-compatible `Result<String, String>` signature
-/// for `review.write_report` / `turn.end` report creation checks.
-pub fn validate_review_report_file(path: &str) -> Result<String, String> {
-    match probe_review_report_file(Some(path)) {
-        ReviewReportFileFact::Valid { path, .. } => Ok(path),
-        other => Err(other.describe_failure()),
     }
 }
 
@@ -2439,28 +2390,6 @@ mod tests {
             }),
             Ok(ReviewReceiptGateScope::Exempt)
         );
-    }
-
-    #[test]
-    fn validate_review_report_requires_existing_non_empty_markdown_file() {
-        assert!(validate_review_report_file("").is_err());
-        assert!(validate_review_report_file("/tmp/inline-not-md.txt").is_err());
-        assert!(validate_review_report_file("/tmp/definitely-missing-report-99999.md").is_err());
-        let tmp = std::env::temp_dir().join(format!(
-            "ha-rev-report-test-{}.md",
-            uuid::Uuid::new_v4().simple()
-        ));
-        std::fs::write(&tmp, "   \n").unwrap();
-        assert!(validate_review_report_file(&tmp.display().to_string()).is_err());
-        std::fs::write(&tmp, "ok").unwrap();
-        assert!(validate_review_report_file(&tmp.display().to_string()).is_ok());
-        std::fs::write(
-            &tmp,
-            "# Review Report\n\n- Verified files and blackbox tests passed cleanly.\n",
-        )
-        .unwrap();
-        assert!(validate_review_report_file(&tmp.display().to_string()).is_ok());
-        let _ = std::fs::remove_file(&tmp);
     }
 
     #[test]

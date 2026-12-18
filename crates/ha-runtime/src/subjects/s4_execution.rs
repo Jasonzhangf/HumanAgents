@@ -6,9 +6,10 @@
 
 use crate::{CreateTrustLevel, KernelRuntime, ProjectedTask};
 use ha_operators::fsm::lookup_role_policy_for_key;
+use crate::review_gate::{probe_review_report_file, validate_review_report_file};
 use ha_operators::review_op::{
     evaluate_review_receipt_gate_scope, has_valid_review_escalation_recipient,
-    probe_review_report_file, summarize_valid_review_round, validate_review_report_file,
+    summarize_valid_review_round,
     AcceptanceConsumer, EngineeringAcceptanceFailureKind, EngineeringDeliveryAcceptanceVerdict,
     ReviewReceiptGateScope, ReviewReceiptGateScopeFacts, ReviewReportFileFact,
 };

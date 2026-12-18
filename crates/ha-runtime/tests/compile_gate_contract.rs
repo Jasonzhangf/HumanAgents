@@ -59,6 +59,7 @@ fn build_scripts_exist_with_rerun_directives_and_gate_codes() {
     assert!(ops_build.contains("COMPILE_GATE_VIOLATION [G1]"));
     assert!(ops_build.contains("COMPILE_GATE_VIOLATION [G3]"));
     assert!(ops_build.contains("COMPILE_GATE_VIOLATION [G6]"));
+    assert!(ops_build.contains("COMPILE_GATE_VIOLATION [G7]"));
 
     let rt_build = fs::read_to_string(crates_dir.join("ha-runtime/build.rs"))
         .expect("ha-runtime/build.rs must exist");
@@ -197,6 +198,43 @@ pub fn route() {
 }
 
 #[test]
+fn operators_gate_rejects_g7_io_in_pure_chip_domains() {
+    let tmp = TempCrateDir::new("ops_g7");
+    tmp.write_file(
+        "src/subjects/s5.rs",
+        r#"
+pub fn probe() {
+    let _ = std::fs::read_to_string("x");
+    let _ = std::process::Command::new("ls");
+}
+"#,
+    );
+    tmp.write_file(
+        "src/fsm/task.rs",
+        r#"
+pub fn probe() {
+    let _ = std::fs::metadata("x");
+}
+"#,
+    );
+    tmp.write_file(
+        "src/tool_ops/mod.rs",
+        r#"
+pub fn effector() {
+    let _ = std::fs::read_to_string("x");
+}
+"#,
+    );
+    let err = operators_build::check_crate_dir(&tmp.path).expect_err("must reject G7");
+    let joined = err.join("\n");
+    assert!(joined.contains("[G7]"), "expected G7 in:\n{}", joined);
+    assert!(joined.contains("subjects/s5.rs"));
+    assert!(joined.contains("fsm/task.rs"));
+    assert!(!joined.contains("tool_ops/mod.rs"), "effector domain must stay allowed:\n{}", joined);
+    assert_eq!(err.len(), 4, "expected 4 G7 violations, got:\n{}", joined);
+}
+
+#[test]
 fn operators_gate_rejects_g6_silent_jsonl_append() {
     let tmp = TempCrateDir::new("ops_g6");
     tmp.write_file(
@@ -239,6 +277,7 @@ mod tests {
     #[test]
     fn test_only() {
         let _ = FOO_TABLE.iter().any(|_| true);
+        let _ = std::fs::read_to_string("x");
         let _: CompositeChip<()>;
     }
 }

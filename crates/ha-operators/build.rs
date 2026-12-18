@@ -41,6 +41,7 @@ pub fn check_crate_dir(crate_dir: &Path) -> Result<(), Vec<String>> {
         };
         let prod = strip_comments_and_cfg_test(&content);
         let in_subjects = rel.starts_with("subjects/");
+        let in_pure_chip_domain = PURE_CHIP_DOMAINS.iter().any(|p| rel.starts_with(p));
         let lines: Vec<&str> = prod.lines().collect();
 
         for (idx, line) in lines.iter().copied().enumerate() {
@@ -65,6 +66,18 @@ pub fn check_crate_dir(crate_dir: &Path) -> Result<(), Vec<String>> {
                 ));
             }
 
+            // G7: pure chip domains (subjects/, fsm/) must stay zero-IO; effectors live outside.
+            if in_pure_chip_domain {
+                for needle in FORBIDDEN_PURE_DOMAIN_IO {
+                    if line.contains(needle) {
+                        violations.push(format!(
+                            "COMPILE_GATE_VIOLATION [G7]: src/{}:{}: `{}` is forbidden in pure chip domain {}; collect the IO fact in the runtime/effector caller and pass it in.",
+                            rel, line_no, needle, PURE_CHIP_DOMAINS.iter().find(|p| rel.starts_with(*p)).unwrap_or(&"")
+                        ));
+                    }
+                }
+            }
+
             // G6: forbid silent `let _ =` on authoritative JSONL write paths
             if contains_let_discard(line) {
                 let stmt = collect_statement_window(&lines, idx, 5);
@@ -86,6 +99,18 @@ pub fn check_crate_dir(crate_dir: &Path) -> Result<(), Vec<String>> {
         Err(violations)
     }
 }
+
+/// Pure chip domain directories: zero std::fs / std::process / subprocess IO allowed.
+/// Effector modules (tool_ops/, wasm_chips/, code_intel/, *_op.rs with explicit IO)
+/// stay outside these directories and own all host IO.
+const PURE_CHIP_DOMAINS: &[&str] = &["subjects/", "fsm/"];
+
+const FORBIDDEN_PURE_DOMAIN_IO: &[&str] = &[
+    "std::fs::",
+    "std::process::",
+    "tokio::fs::",
+    "Command::new(",
+];
 
 const FORBIDDEN_SILENT_WRITE_CALLS: &[&str] = &[
     "append_jsonl_line(",
