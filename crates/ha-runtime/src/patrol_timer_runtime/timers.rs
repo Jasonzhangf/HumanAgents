@@ -160,6 +160,10 @@ impl KernelRuntime {
             .any(|tmr| tmr.task_id.as_deref() == Some(task_id))
     }
 
+    pub(crate) fn pending_timers_table(&self) -> ha_store::TypedStateTable<Vec<TimerScheduleRecord>> {
+        ha_store::TypedStateTable::new(self.config.data_root.join("pending-timers.json"))
+    }
+
     pub(crate) fn save_pending_timers(&self) {
         let mut items: Vec<TimerScheduleRecord> = self
             .state
@@ -170,21 +174,18 @@ impl KernelRuntime {
             .cloned()
             .collect();
         items.sort_by(|a, b| a.timer_id.cmp(&b.timer_id));
-        if let Err(e) = ha_store::write_json_document(
-            &self.config.data_root.join("pending-timers.json"),
-            &items,
-        ) {
-            eprintln!("[ha-runtime] save_pending_timers failed: {e}");
+        if let Err(err) = self.pending_timers_table().write(&items) {
+            eprintln!("[ha-runtime][patrol_timer] save_pending_timers failed: {err}");
         }
     }
 
     pub(crate) fn restore_pending_timers(self: &Arc<Self>) {
-        let path = self.config.data_root.join("pending-timers.json");
-        let Ok(raw) = std::fs::read_to_string(&path) else {
-            return;
-        };
-        let Ok(items) = serde_json::from_str::<Vec<TimerScheduleRecord>>(&raw) else {
-            return;
+        let items = match self.pending_timers_table().read_or_default() {
+            Ok(items) => items,
+            Err(err) => {
+                eprintln!("[ha-runtime][patrol_timer] restore_pending_timers failed: {err}");
+                return;
+            }
         };
         let now = chrono::Utc::now();
         for mut rec in items {

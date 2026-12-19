@@ -28,33 +28,21 @@ pub(crate) struct ProjectAuditWatermark {
     pub audited_at: String,
 }
 
-fn memory_audit_watermarks_path(data_root: &std::path::Path) -> std::path::PathBuf {
-    data_root.join("memory").join("audit-watermarks.json")
+fn audit_watermarks_table(
+    data_root: &std::path::Path,
+) -> ha_store::TypedStateTable<BTreeMap<String, ProjectAuditWatermark>> {
+    ha_store::TypedStateTable::new(data_root.join("memory").join("audit-watermarks.json"))
 }
 
 fn load_audit_watermarks(
     data_root: &std::path::Path,
-) -> std::collections::BTreeMap<String, ProjectAuditWatermark> {
-    let path = memory_audit_watermarks_path(data_root);
-    let Ok(raw) = std::fs::read_to_string(path) else {
-        return std::collections::BTreeMap::new();
-    };
-    serde_json::from_str(&raw).unwrap_or_default()
-}
-
-fn save_audit_watermarks(
-    data_root: &std::path::Path,
-    map: &std::collections::BTreeMap<String, ProjectAuditWatermark>,
-) {
-    let path = memory_audit_watermarks_path(data_root);
-    if let Some(parent) = path.parent() {
-        if let Err(err) = std::fs::create_dir_all(parent) {
-            eprintln!("[memory][watermark] create_dir_all failed: {err}");
-            return;
+) -> BTreeMap<String, ProjectAuditWatermark> {
+    match audit_watermarks_table(data_root).read_or_default() {
+        Ok(map) => map,
+        Err(err) => {
+            eprintln!("[memory][watermark] read failed: {err}");
+            BTreeMap::new()
         }
-    }
-    if let Err(err) = ha_store::write_json_document(&path, map) {
-        eprintln!("[memory][watermark] write failed: {err}");
     }
 }
 
@@ -232,7 +220,7 @@ impl KernelRuntime {
 
     pub fn run_daily_midnight_consolidation(&self) -> Option<MemoryEntry> {
         self.cleanup_expired_playground_tmp();
-        let _ = self.record_periodic_host_resource_summary("midnight_consolidation");
+        drop(self.record_periodic_host_resource_summary("midnight_consolidation"));
         None
     }
 
@@ -253,12 +241,17 @@ impl KernelRuntime {
                     .unwrap_or(86_400);
                 tokio::time::sleep(std::time::Duration::from_secs(wait_secs)).await;
                 let rt_bg = std::sync::Arc::clone(&rt);
-                let _ = tokio::task::spawn_blocking(move || {
-                    let _ = rt_bg.run_daily_backup();
-                    let _ = rt_bg.run_daily_midnight_consolidation();
-                    let _ = rt_bg.run_daily_memory_audit();
+                if let Err(err) = tokio::task::spawn_blocking(move || {
+                    if let Err(err) = rt_bg.run_daily_backup() {
+                        eprintln!("[memory][consolidator] run_daily_backup failed: {err}");
+                    }
+                    drop(rt_bg.run_daily_midnight_consolidation());
+                    drop(rt_bg.run_daily_memory_audit());
                 })
-                .await;
+                .await
+                {
+                    eprintln!("[memory][consolidator] spawn_blocking failed: {err}");
+                }
             }
         });
     }
@@ -282,7 +275,7 @@ impl KernelRuntime {
                     if !rt_mem.config.data_root.exists() {
                         return;
                     }
-                    let _ = rt_mem.activate_memory_agent_for_closed_task(&closed_clone, &outcome_clone);
+                    drop(rt_mem.activate_memory_agent_for_closed_task(&closed_clone, &outcome_clone));
                 });
             }
             if self
@@ -303,14 +296,14 @@ impl KernelRuntime {
                     if !rt_sweep.config.data_root.exists() {
                         return;
                     }
-                    let _ = rt_sweep.inspect_task_anomalies();
+                    drop(rt_sweep.inspect_task_anomalies());
                 });
             }
         } else {
             if should_schedule_mem {
-                let _ = self.activate_memory_agent_for_closed_task(&closed, &outcome);
+                drop(self.activate_memory_agent_for_closed_task(&closed, &outcome));
             }
-            let _ = self.inspect_task_anomalies();
+            drop(self.inspect_task_anomalies());
         }
     }
 
@@ -469,9 +462,12 @@ impl KernelRuntime {
                 .or_else(|| self.find_project_cwd(proj_id));
             let (_, _, next_wm) = inspect_project_git_changes_for_memory_audit(cwd.as_deref(), None);
             if let Some(wm) = next_wm {
-                let mut map = load_audit_watermarks(&self.config.data_root);
-                map.insert(proj_id.to_string(), wm);
-                save_audit_watermarks(&self.config.data_root, &map);
+                if let Err(err) = audit_watermarks_table(&self.config.data_root).update(|map| {
+                    map.insert(proj_id.to_string(), wm);
+                    Ok(())
+                }) {
+                    eprintln!("[memory][watermark] update failed: {err}");
+                }
             }
         }
     }
@@ -797,7 +793,12 @@ impl KernelRuntime {
         else {
             return Ok(None);
         };
-        let _ = self.resolve_pending_memory(&plan.memory_id, false);
+        if !self.resolve_pending_memory(&plan.memory_id, false) {
+            eprintln!(
+                "[memory][revise] resolve_pending_memory failed memory_id={}",
+                plan.memory_id
+            );
+        }
         let cwd = self.find_project_cwd(&plan.project_id);
         let created = self.create_task(
             crate::TaskCreateInput {
@@ -1065,7 +1066,7 @@ impl KernelRuntime {
         tokio::spawn(async move {
             tokio::time::sleep(std::time::Duration::from_secs(debounce_secs)).await;
             if rt.rejection_reflection_gen.load(Ordering::SeqCst) == gen {
-                let _ = rt.trigger_rejection_habit_reflection();
+                drop(rt.trigger_rejection_habit_reflection());
             }
         });
     }

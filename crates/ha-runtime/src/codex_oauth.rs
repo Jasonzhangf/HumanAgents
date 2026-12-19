@@ -77,7 +77,9 @@ fn set_owner_only_permissions(path: &std::path::Path) {
     #[cfg(unix)]
     {
         use std::os::unix::fs::PermissionsExt;
-        let _ = std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o600));
+        if let Err(err) = std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o600)) {
+            eprintln!("[ha-runtime][codex_oauth] set_permissions failed: {err}");
+        }
     }
 }
 
@@ -156,7 +158,11 @@ impl KernelRuntime {
     ) -> Result<(), String> {
         let path = self.codex_oauth_token_path(provider_id);
         if let Some(parent) = path.parent() {
-            let _ = std::fs::create_dir_all(parent);
+            if let Err(err) = std::fs::create_dir_all(parent) {
+                if err.kind() != std::io::ErrorKind::NotFound {
+                    eprintln!("[ha-runtime][codex_oauth] create_dir_all failed: {err}");
+                }
+            }
         }
         let body = serde_json::to_string_pretty(token)
             .map_err(|e| format!("failed to serialize oauth token: {e}"))?;
@@ -205,7 +211,11 @@ impl KernelRuntime {
         let clean_id = ha_config::sanitize_provider_id(provider_id).map_err(KernelError::Invalid)?;
         let path = self.codex_oauth_token_path(&clean_id);
         if path.exists() {
-            let _ = std::fs::remove_file(&path);
+            if let Err(err) = std::fs::remove_file(&path) {
+                if err.kind() != std::io::ErrorKind::NotFound {
+                    eprintln!("[ha-runtime][codex_oauth] remove_file failed: {err}");
+                }
+            }
         }
         let view = self.get_provider_pool_config();
         self.broadcast_update("providers.updated", view.clone());
@@ -252,7 +262,9 @@ impl KernelRuntime {
                         html.len(),
                         html
                     );
-                    let _ = sock.write_all(resp.as_bytes()).await;
+                    if let Err(err) = sock.write_all(resp.as_bytes()).await {
+                        eprintln!("[ha-runtime][codex_oauth] sock write_all failed: {err}");
+                    }
                     continue;
                 }
                 let params = parse_query_params(target);
@@ -269,13 +281,17 @@ impl KernelRuntime {
                         html.len(),
                         html
                     );
-                    let _ = sock.write_all(resp.as_bytes()).await;
+                    if let Err(err) = sock.write_all(resp.as_bytes()).await {
+                        eprintln!("[ha-runtime][codex_oauth] sock write_all failed: {err}");
+                    }
                     continue;
                 }
 
                 match exchange_codex_oauth_code(&runtime.client, got_code, &verifier, CODEX_OAUTH_REDIRECT_URI).await {
                     Ok(token) => {
-                        let _ = runtime.save_codex_oauth_token(&pid_clone, &token);
+                        if let Err(err) = runtime.save_codex_oauth_token(&pid_clone, &token) {
+                            eprintln!("[ha-runtime][codex_oauth] save_codex_oauth_token failed: {err}");
+                        }
                         let view = runtime.get_provider_pool_config();
                         runtime.broadcast_update("providers.updated", view);
                         let html = oauth_html_page(
@@ -288,7 +304,9 @@ impl KernelRuntime {
                             html.len(),
                             html
                         );
-                        let _ = sock.write_all(resp.as_bytes()).await;
+                        if let Err(err) = sock.write_all(resp.as_bytes()).await {
+                            eprintln!("[ha-runtime][codex_oauth] sock write_all failed: {err}");
+                        }
                         break;
                     }
                     Err(err) => {
@@ -298,7 +316,9 @@ impl KernelRuntime {
                             html.len(),
                             html
                         );
-                        let _ = sock.write_all(resp.as_bytes()).await;
+                        if let Err(err) = sock.write_all(resp.as_bytes()).await {
+                            eprintln!("[ha-runtime][codex_oauth] sock write_all failed: {err}");
+                        }
                         break;
                     }
                 }
@@ -336,7 +356,9 @@ impl KernelRuntime {
         if refreshed.email.is_none() {
             refreshed.email = token.email.clone();
         }
-        let _ = self.save_codex_oauth_token(provider_id, &refreshed);
+        if let Err(err) = self.save_codex_oauth_token(provider_id, &refreshed) {
+            eprintln!("[ha-runtime][codex_oauth] save_codex_oauth_token failed: {err}");
+        }
         Ok(refreshed)
     }
 
@@ -849,14 +871,22 @@ mod tests {
     struct TempDirGuard(PathBuf);
     impl Drop for TempDirGuard {
         fn drop(&mut self) {
-            let _ = std::fs::remove_dir_all(&self.0);
+            if let Err(err) = std::fs::remove_dir_all(&self.0) {
+                if err.kind() != std::io::ErrorKind::NotFound {
+                    eprintln!("[ha-runtime][codex_oauth] remove_dir_all failed: {err}");
+                }
+            }
         }
     }
 
     #[tokio::test]
     async fn discover_provider_models_persists_models_to_pool_and_config_toml() {
         let base_tmp = PathBuf::from("/Volumes/extension/tmp/humanagent");
-        let _ = std::fs::create_dir_all(&base_tmp);
+        if let Err(err) = std::fs::create_dir_all(&base_tmp) {
+            if err.kind() != std::io::ErrorKind::NotFound {
+                eprintln!("[ha-runtime][codex_oauth] create_dir_all failed: {err}");
+            }
+        }
         let root = TempDirGuard(base_tmp.join(format!("discover-persist-{}", uuid::Uuid::new_v4())));
         std::fs::create_dir_all(&root.0).unwrap();
 
@@ -865,14 +895,18 @@ mod tests {
         let server = tokio::spawn(async move {
             if let Ok((mut sock, _)) = listener.accept().await {
                 let mut buf = [0u8; 2048];
-                let _ = sock.read(&mut buf).await;
+                if let Err(err) = sock.read(&mut buf).await {
+                    eprintln!("[ha-runtime][codex_oauth] sock read failed: {err}");
+                }
                 let body = r#"{"data":[{"id":"model-alpha"},{"id":"model-beta"}]}"#;
                 let resp = format!(
                     "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
                     body.len(),
                     body
                 );
-                let _ = sock.write_all(resp.as_bytes()).await;
+                if let Err(err) = sock.write_all(resp.as_bytes()).await {
+                    eprintln!("[ha-runtime][codex_oauth] sock write_all failed: {err}");
+                }
             }
         });
 
@@ -913,7 +947,9 @@ mod tests {
             })
             .await
             .unwrap();
-        let _ = server.await;
+        if let Err(err) = server.await {
+            eprintln!("[ha-runtime][codex_oauth] server await failed: {err}");
+        }
 
         assert_eq!(res["ok"], json!(true));
         assert_eq!(res["persisted"], json!(true));

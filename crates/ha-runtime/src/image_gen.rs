@@ -572,7 +572,14 @@ impl KernelRuntime {
             }
         }
         if candidate_paths.is_empty() {
-            let _ = std::fs::remove_dir_all(&stage_dir);
+            if let Err(err) = std::fs::remove_dir_all(&stage_dir) {
+                if err.kind() != std::io::ErrorKind::NotFound {
+                    eprintln!(
+                        "[ha-runtime][image_gen] remove_dir_all {} failed: {err}",
+                        stage_dir.display()
+                    );
+                }
+            }
             let preview: String = if !stderr.trim().is_empty() {
                 stderr.chars().take(400).collect()
             } else {
@@ -589,7 +596,14 @@ impl KernelRuntime {
                 .map_err(|e| format!("读取 AGY 生成图片失败 {}: {e}", p.display()))?;
             decoded.push(decode_image_bytes(bytes, None, None)?);
         }
-        let _ = std::fs::remove_dir_all(&stage_dir);
+        if let Err(err) = std::fs::remove_dir_all(&stage_dir) {
+            if err.kind() != std::io::ErrorKind::NotFound {
+                eprintln!(
+                    "[ha-runtime][image_gen] remove_dir_all {} failed: {err}",
+                    stage_dir.display()
+                );
+            }
+        }
         Ok(decoded)
     }
 
@@ -902,7 +916,9 @@ mod tests {
                         body.len()
                     )
                 };
-                let _ = sock.write_all(resp.as_bytes()).await;
+                if let Err(err) = sock.write_all(resp.as_bytes()).await {
+                    eprintln!("[ha-runtime][image_gen] mock write_all failed: {err}");
+                }
             }
         });
 
@@ -957,6 +973,13 @@ mod tests {
         let saved = PathBuf::from(res["path"].as_str().unwrap());
         assert!(saved.starts_with(&out_dir));
         assert!(saved.is_file());
-        let _ = std::fs::remove_dir_all(&root);
+        if let Err(err) = std::fs::remove_dir_all(&root) {
+            if err.kind() != std::io::ErrorKind::NotFound {
+                eprintln!(
+                    "[ha-runtime][image_gen] remove_dir_all {} failed: {err}",
+                    root.display()
+                );
+            }
+        }
     }
 }

@@ -258,7 +258,9 @@ impl KernelRuntime {
         let now = chrono::Utc::now().to_rfc3339();
         for req_id in ids {
             if let Some(tx) = st.active_intake_aborts.get(req_id) {
-                let _ = tx.send(true);
+                if let Err(_err) = tx.send(true) {
+                    // channel closed, ignore
+                }
                 if let Some(rec) = st.active_intakes.get_mut(req_id) {
                     rec.error = Some(reason.to_string());
                     rec.updated_at = now.clone();
@@ -936,15 +938,19 @@ impl KernelRuntime {
                 chat_broadcast,
                 task_broadcast,
             } => {
-                let _ = self.stop_agent_cascade(agent_key, stop_reason).await;
-                let _ = self.clear_queued_prompts_for_agent(agent_key);
-                let _ = self.clear_project_internal_subrole_pauses(
+                drop(self.stop_agent_cascade(agent_key, stop_reason).await);
+                if let Err(err) = self.clear_queued_prompts_for_agent(agent_key) {
+                    eprintln!("[ha-runtime][intake] clear_queued_prompts_for_agent failed: {err}");
+                }
+                drop(self.clear_project_internal_subrole_pauses(
                     ha_types::project_id_from_agent_key(agent_key),
                     false,
-                );
+                ));
                 for tid in &shared_task_ids_to_archive {
                     self.clear_live_turn_context(tid);
-                    let _ = self.set_task_archived(tid, true);
+                    if let Err(err) = self.set_task_archived(tid, true) {
+                        eprintln!("[ha-runtime][intake] set_task_archived failed: {err}");
+                    }
                 }
                 self.store.append(&chat_path, chat_entry_kind, chat_entry_data)?;
                 self.bump_tasks_version();
@@ -1664,7 +1670,9 @@ impl KernelRuntime {
                     .acquire_provider_congestion_permit(&live_provider_id, agent_key, intake_abort_rx)
                     .await
                 else {
-                    let _ = turn.transition(TurnOp::Abort);
+                    if let Err(err) = turn.transition(TurnOp::Abort) {
+                        eprintln!("[ha-runtime][intake] turn transition Abort failed: {err}");
+                    }
                     break Err(RetryError {
                         code: "task.aborted".into(),
                         message: "用户已停止接入处理".into(),
@@ -1793,7 +1801,9 @@ impl KernelRuntime {
                                     _ = tokio::time::sleep(std::time::Duration::from_millis(delay_ms)) => false,
                                 };
                                 if aborted_during_sleep {
-                                    let _ = turn.transition(TurnOp::Abort);
+                                    if let Err(err) = turn.transition(TurnOp::Abort) {
+                                        eprintln!("[ha-runtime][intake] turn transition Abort failed: {err}");
+                                    }
                                     break Err(RetryError {
                                         code: "task.aborted".into(),
                                         message: "用户已停止接入处理".into(),
@@ -1825,7 +1835,9 @@ impl KernelRuntime {
                                 _ = tokio::time::sleep(std::time::Duration::from_millis(delay_ms)) => false,
                             };
                             if aborted_during_sleep {
-                                let _ = turn.transition(TurnOp::Abort);
+                                if let Err(err) = turn.transition(TurnOp::Abort) {
+                                    eprintln!("[ha-runtime][intake] turn transition Abort failed: {err}");
+                                }
                                 break Err(RetryError {
                                     code: "task.aborted".into(),
                                     message: "用户已停止接入处理".into(),

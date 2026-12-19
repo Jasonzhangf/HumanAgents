@@ -34,10 +34,7 @@ pub(crate) fn format_two_tier_memory_doc(
     )
 }
 
-fn extract_appsdk_active_requirements(raw: &str) -> Vec<Value> {
-    let Ok(val) = serde_json::from_str::<Value>(raw) else {
-        return Vec::new();
-    };
+fn extract_appsdk_active_requirements(val: &Value) -> Vec<Value> {
     let mut order: Vec<String> = Vec::new();
     let mut latest_by_id: BTreeMap<String, (String, String, u64)> = BTreeMap::new();
 
@@ -161,15 +158,25 @@ pub(crate) fn extract_project_requirements_memory_doc(
         if !cand_path.is_file() {
             continue;
         }
-        let Ok(raw) = std::fs::read_to_string(&cand_path) else {
-            continue;
-        };
-        let title = extract_requirements_goal_from_doc(cand_row.format, &raw)
-            .unwrap_or_else(|| "项目需求文档".to_string());
         match cand_row.format {
             RequirementsDocFormat::AppSdkJson => {
-                let entries = extract_appsdk_active_requirements(&raw);
-                if entries.is_empty() && raw.trim().is_empty() {
+                let val = match ha_store::TypedStateTable::<Value>::new(&cand_path).read_optional()
+                {
+                    Ok(Some(v)) => v,
+                    Ok(None) => continue,
+                    Err(err) => {
+                        eprintln!(
+                            "[memory][requirements] read {} failed: {err}",
+                            cand_path.display()
+                        );
+                        continue;
+                    }
+                };
+                let raw = val.to_string();
+                let title = extract_requirements_goal_from_doc(cand_row.format, &raw)
+                    .unwrap_or_else(|| "项目需求文档".to_string());
+                let entries = extract_appsdk_active_requirements(&val);
+                if entries.is_empty() && val.is_null() {
                     continue;
                 }
                 return Some(json!({
@@ -184,6 +191,11 @@ pub(crate) fn extract_project_requirements_memory_doc(
                 }));
             }
             RequirementsDocFormat::MarkdownHeading => {
+                let Ok(raw) = std::fs::read_to_string(&cand_path) else {
+                    continue;
+                };
+                let title = extract_requirements_goal_from_doc(cand_row.format, &raw)
+                    .unwrap_or_else(|| "项目需求文档".to_string());
                 let trimmed = raw.trim();
                 if trimmed.is_empty() {
                     continue;

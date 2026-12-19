@@ -294,10 +294,10 @@ impl KernelRuntime {
             std::thread::scope(|scope| {
                 if !skip_recovery {
                     scope.spawn(|| {
-                        let _ = self.load_ticket_ledger_index();
+                        drop(self.load_ticket_ledger_index());
                     });
                     scope.spawn(|| {
-                        let _ = self.load_bug_ledger();
+                        drop(self.load_bug_ledger());
                     });
                 }
                 for _ in 0..workers {
@@ -433,14 +433,16 @@ impl KernelRuntime {
             .filter_map(|tmr| tmr.task_id.clone())
             .collect();
         pending_timer_task_ids.extend(pending_managed_exec_tids);
-        if let Ok(raw) = std::fs::read_to_string(self.config.data_root.join("pending-timers.json"))
-        {
-            if let Ok(items) = serde_json::from_str::<Vec<TimerScheduleRecord>>(&raw) {
+        match self.pending_timers_table().read_or_default() {
+            Ok(items) => {
                 for rec in items {
                     if let Some(tid) = rec.task_id {
                         pending_timer_task_ids.insert(tid);
                     }
                 }
+            }
+            Err(err) => {
+                eprintln!("[ha-runtime][boot_recovery] read pending-timers failed: {err}");
             }
         }
 
@@ -512,7 +514,7 @@ impl KernelRuntime {
             .iter()
             .map(|r| r.task_id.clone())
             .collect();
-        let _ = self.rehydrate_runtime_topology(&resuming_ids);
+        drop(self.rehydrate_runtime_topology(&resuming_ids));
 
         // Planned OTA Restart vs Crash-Loop Storm Gate:
         let is_planned_restart =
@@ -570,20 +572,24 @@ impl KernelRuntime {
                     "[启动自检·唤醒当前责任人] 任务「{}」（{}）重启前持久化状态为 {:?}，当前责任人为 {}（尚未交回或关闭）。框架已自动唤醒当前责任人继续处理并交回结果。",
                     r.title, r.task_id, r.prev_status, r.holder
                 );
-                let _ = self.send_agent_comm(
+                if let Err(err) = self.send_agent_comm(
                     "framework-self-check",
                     &r.holder,
                     "启动自检：唤醒当前责任人",
                     &notice,
-                );
+                ) {
+                    eprintln!("[ha-runtime][boot_recovery] send_agent_comm to {} failed: {err}", r.holder);
+                }
                 if let Some(ref creator) = r.creator_id {
                     if creator != &r.holder {
-                        let _ = self.send_agent_comm(
+                        if let Err(err) = self.send_agent_comm(
                             "framework-self-check",
                             creator,
                             "启动自检：已唤醒执行责任人",
                             &notice,
-                        );
+                        ) {
+                            eprintln!("[ha-runtime][boot_recovery] send_agent_comm to {creator} failed: {err}");
+                        }
                     }
                 }
                 self.broadcast_update(
@@ -621,8 +627,8 @@ impl KernelRuntime {
             }
         }
         // Single-Owner Boot Reconciliation:
-        let _ = self.reconcile_global_ticket_and_bug_states();
-        let _ = self.reclaim_stale_claimed_inbox_items();
+        drop(self.reconcile_global_ticket_and_bug_states());
+        let _reclaimed = self.reclaim_stale_claimed_inbox_items();
     }
 
     fn record_and_count_recent_startups(&self) -> usize {

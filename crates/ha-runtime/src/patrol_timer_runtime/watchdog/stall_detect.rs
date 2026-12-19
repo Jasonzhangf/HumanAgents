@@ -78,7 +78,17 @@ impl KernelRuntime {
             &DEFAULT_ZOMBIE_DEADLOCK_POLICY_TABLE,
         );
 
-        let _ = self.send_agent_comm("stall-inspector", &plan.target_agent, &plan.subject, &plan.body);
+        if let Err(err) = self.send_agent_comm(
+            "stall-inspector",
+            &plan.target_agent,
+            &plan.subject,
+            &plan.body,
+        ) {
+            eprintln!(
+                "[ha-runtime][watchdog] send_agent_comm to {} failed: {err}",
+                plan.target_agent
+            );
+        }
         self.store.append(
             &self.store.journal_path(task_id),
             "task.stall_inspection_dispatched",
@@ -217,7 +227,7 @@ impl KernelRuntime {
                 (active_now, st.abort_txs.remove(&plan.task_id))
             };
             if let Some(tx) = hung_abort_tx {
-                let _ = tx.send(true);
+                if let Err(_closed) = tx.send(true) {}
             }
             if !was_active {
                 if let Err(err) = self.enqueue(&plan.task_id) {
@@ -417,12 +427,17 @@ impl KernelRuntime {
                 }
                 st.patrol_woken_parents.remove(&cf.retry_key);
             }
-            let _ = self.send_agent_comm(
+            if let Err(err) = self.send_agent_comm(
                 "framework-monitor",
                 &cf.base_owner,
                 "内部协调超时已自动收敛",
                 &cf.reason,
-            );
+            ) {
+                eprintln!(
+                    "[ha-runtime][watchdog] send_agent_comm to {} failed: {err}",
+                    cf.base_owner
+                );
+            }
             self.broadcast_update(
                 "task.updated",
                 json!({ "taskId": cf.task_id, "status": "failed", "reason": "coordination_timeout" }),
@@ -436,20 +451,30 @@ impl KernelRuntime {
                 st.patrol_woken_parents.insert(bw.retry_key, bw.retry_value);
                 st.tasks.get(&bw.task_id).cloned()
             };
-            let _ = self.send_agent_comm(
+            if let Err(err) = self.send_agent_comm(
                 "framework-monitor",
                 &bw.wake_target,
                 "待裁决任务超时唤醒",
                 &bw.notice,
-            );
+            ) {
+                eprintln!(
+                    "[ha-runtime][watchdog] send_agent_comm to {} failed: {err}",
+                    bw.wake_target
+                );
+            }
             if let Some(snap) = snap_opt {
-                let _ = self.wake_manager_for_approval_triage(
+                if let Err(err) = self.wake_manager_for_approval_triage(
                     &snap,
                     &bw.wake_target,
                     "framework-monitor",
                     &bw.notice,
                     "",
-                );
+                ) {
+                    eprintln!(
+                        "[ha-runtime][watchdog] wake_manager_for_approval_triage for {} failed: {err}",
+                        bw.wake_target
+                    );
+                }
             }
             recovered.push(bw.task_id);
         }
@@ -473,12 +498,17 @@ impl KernelRuntime {
                 Ok(true)
             );
             if !woke_parent {
-                let _ = self.send_agent_comm(
+                if let Err(err) = self.send_agent_comm(
                     "framework-monitor",
                     &pw.fallback_hub,
                     "孤儿待验收子任务收口提醒",
                     &pw.notice,
-                );
+                ) {
+                    eprintln!(
+                        "[ha-runtime][watchdog] send_agent_comm to {} failed: {err}",
+                        pw.fallback_hub
+                    );
+                }
                 coalesced_hub_notices
                     .entry(pw.fallback_hub)
                     .or_insert_with(|| (pw.project_id, Vec::new()))
@@ -496,12 +526,17 @@ impl KernelRuntime {
                 }
                 st.patrol_woken_parents.insert(hn.dedup_key, "woken".into());
             }
-            let _ = self.send_agent_comm(
+            if let Err(err) = self.send_agent_comm(
                 "framework-monitor",
                 &hn.hub_agent,
                 hn.comm_subject,
                 &hn.notice,
-            );
+            ) {
+                eprintln!(
+                    "[ha-runtime][watchdog] send_agent_comm to {} failed: {err}",
+                    hn.hub_agent
+                );
+            }
             coalesced_hub_notices
                 .entry(hn.hub_agent)
                 .or_insert_with(|| (hn.project_id, Vec::new()))
@@ -650,7 +685,7 @@ impl KernelRuntime {
                 {
                     continue;
                 }
-                let _ = self.post_swarm_board_message(
+                if let Err(err) = self.post_swarm_board_message(
                     &leader_plan.root_task_id,
                     None,
                     "Swarm Monitor",
@@ -658,7 +693,12 @@ impl KernelRuntime {
                     "note",
                     &leader_plan.board_note,
                     &[],
-                );
+                ) {
+                    eprintln!(
+                        "[ha-runtime][watchdog] post_swarm_board_message for {} failed: {err}",
+                        leader_plan.root_task_id
+                    );
+                }
                 let wake_ev_id = format!("watchdog-root-wake:{}", leader_plan.dedup_key);
                 match self.wake_task_with_correlated_input(
                     &leader_plan.root_task_id,

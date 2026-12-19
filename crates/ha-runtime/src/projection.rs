@@ -283,10 +283,12 @@ impl KernelRuntime {
         if ha_config::should_event_bump_tasks_version(kind) {
             self.bump_tasks_version();
         }
-        let _ = self
+        if let Err(_no_receivers) = self
             .relay_handles
             .event_tx
-            .send(json!({ "kind": kind, "data": payload }));
+            .send(json!({ "kind": kind, "data": payload }))
+        {
+        }
     }
 
     /// Single Authoritative In-Memory Execution Truth (唯一内存态运行状态出口).
@@ -388,7 +390,7 @@ impl KernelRuntime {
         let mut desc_memo: HashMap<&str, Option<DescendantSummary>> =
             HashMap::with_capacity(children_by_parent.len());
         for &parent_id in children_by_parent.keys() {
-            let _ = compute_descendant_summary_memo(
+            let _ignored = compute_descendant_summary_memo(
                 &st,
                 parent_id,
                 &children_by_parent,
@@ -1093,7 +1095,11 @@ impl KernelRuntime {
         task_id: Option<&str>,
         images: &[ImageAttachment],
     ) {
-        let _ = self.append_chat_with_delivery_id(role, content, agent_key, task_id, images, None);
+        if let Err(err) =
+            self.append_chat_with_delivery_id(role, content, agent_key, task_id, images, None)
+        {
+            eprintln!("[ha-runtime][projection] append_chat failed: {err}");
+        }
     }
 
     pub(crate) fn append_chat_with_delivery_id(
@@ -1512,7 +1518,7 @@ impl KernelRuntime {
             }
             for tid in &to_archive {
                 self.clear_live_turn_context(tid);
-                let _ = self.set_task_archived(tid, true);
+                self.set_task_archived(tid, true)?;
             }
         }
 

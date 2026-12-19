@@ -51,7 +51,11 @@ pub(crate) fn consume_planned_restart_marker(data_root: &Path, max_age_secs: i64
             None
         }
     };
-    let _ = std::fs::remove_file(&path);
+    if let Err(err) = std::fs::remove_file(&path) {
+        if err.kind() != std::io::ErrorKind::NotFound {
+            eprintln!("[ha-runtime][pause_control] remove_file failed: {err}");
+        }
+    }
     match parsed {
         Some(m) => {
             let age = chrono::Utc::now().timestamp() - m.created_at_epoch;
@@ -156,10 +160,14 @@ impl KernelRuntime {
         // Signal design session orchestrators FIRST so they exit cleanly via `abort_rx`
         // without treating the inner task freeze as a member failure or overwriting `Running`.
         for dtx in design_txs {
-            let _ = dtx.send(true);
+            if let Err(_err) = dtx.send(true) {
+                // channel closed, ignore
+            }
         }
         for tx in txs {
-            let _ = tx.send(true);
+            if let Err(_err) = tx.send(true) {
+                // channel closed, ignore
+            }
         }
         let deadline = tokio::time::Instant::now()
             + std::time::Duration::from_millis(max_wait_ms.clamp(100, 15_000));
@@ -340,13 +348,18 @@ impl KernelRuntime {
                     .collect()
             };
             for dtx in design_txs {
-                let _ = dtx.send(true);
+                if let Err(_err) = dtx.send(true) {
+                    // channel closed, ignore
+                }
             }
         }
         if !live_ids.is_empty() {
-            let _ = self
+            if let Err(err) = self
                 .stop_task_set_internal(&live_ids, "user_paused_project", false, false)
-                .await;
+                .await
+            {
+                eprintln!("[ha-runtime][pause_control] stop_task_set_internal failed: {err}");
+            }
         }
         let updated = self.get_inference_pause_state();
         self.broadcast_update(
@@ -586,9 +599,12 @@ impl KernelRuntime {
             ids
         };
         if !live_ids.is_empty() {
-            let _ = self
+            if let Err(err) = self
                 .stop_task_set_internal(&live_ids, "user_paused_agent", false, false)
-                .await;
+                .await
+            {
+                eprintln!("[ha-runtime][pause_control] stop_task_set_internal failed: {err}");
+            }
         }
         let updated = self.get_inference_pause_state();
         self.broadcast_update(

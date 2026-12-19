@@ -78,7 +78,7 @@ impl KernelRuntime {
                     .is_control_plane_slot
             })
             .count();
-        let _ = project_busy;
+        let _ignored = project_busy;
         let global_max = self.effective_max_concurrency().max(2);
         let global_free = global_max.saturating_sub(global_busy);
         let project_free = proj_policy
@@ -112,16 +112,16 @@ impl KernelRuntime {
             // on a periodic timer; task creation & bug dispatch are strictly form/API-triggered.
             tokio::time::sleep(std::time::Duration::from_secs(3)).await;
             if !rt.read_state().startup_inference_gate.paused {
-                let _ = rt.inspect_task_anomalies();
+                drop(rt.inspect_task_anomalies());
             }
             loop {
                 let low_power = rt.power_mode_config().enabled;
                 let has_active = !rt.read_state().active.is_empty();
                 let wait_secs = if low_power && !has_active { 120 } else { 30 };
                 tokio::time::sleep(std::time::Duration::from_secs(wait_secs)).await;
-                let _ = rt.detect_stalled_active_tasks(threshold_secs);
-                let _ = rt.detect_zombie_lifecycle_tasks(threshold_secs);
-                let _ = rt.inspect_task_anomalies();
+                drop(rt.detect_stalled_active_tasks(threshold_secs));
+                drop(rt.detect_zombie_lifecycle_tasks(threshold_secs));
+                drop(rt.inspect_task_anomalies());
             }
         });
     }

@@ -30,26 +30,31 @@ pub struct InboxEnqueueInput {
     pub ref_ticket_id: Option<String>,
 }
 
+fn agent_inbox_table(data_root: &Path) -> ha_store::TypedStateTable<Vec<AgentInboxItem>> {
+    ha_store::TypedStateTable::new(data_root.join(AGENT_INBOX_FILE))
+}
+
 pub(crate) fn load_agent_inbox(data_root: &Path) -> Vec<AgentInboxItem> {
-    let path = data_root.join(AGENT_INBOX_FILE);
-    match ha_store::read_json_document::<Vec<AgentInboxItem>>(&path) {
-        Ok(Some(items)) => items,
-        Ok(None) => Vec::new(),
+    match agent_inbox_table(data_root).read_or_default() {
+        Ok(items) => items,
         Err(err) => {
-            eprintln!("[ha-runtime] failed to load agent inbox {}: {err}", path.display());
+            eprintln!("[ha-runtime] failed to load agent inbox: {err}");
             Vec::new()
         }
     }
 }
 
-pub(crate) fn try_save_agent_inbox(data_root: &Path, items: &[AgentInboxItem]) -> Result<(), KernelError> {
-    let path = data_root.join(AGENT_INBOX_FILE);
-    ha_store::write_json_document(&path, items).map_err(|err| {
-        KernelError::Io(std::io::Error::other(format!(
-            "failed to persist agent inbox {}: {err}",
-            path.display()
-        )))
-    })
+pub(crate) fn try_save_agent_inbox(
+    data_root: &Path,
+    items: &[AgentInboxItem],
+) -> Result<(), KernelError> {
+    agent_inbox_table(data_root)
+        .write(&items.to_vec())
+        .map_err(|err| {
+            KernelError::Io(std::io::Error::other(format!(
+                "failed to persist agent inbox: {err}"
+            )))
+        })
 }
 
 /// Retains at most `MAX_TERMINAL_INBOX_ITEMS` most-recently-updated terminal (`done` / `dismissed`)

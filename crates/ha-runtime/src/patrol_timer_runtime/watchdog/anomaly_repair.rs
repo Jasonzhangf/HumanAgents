@@ -277,19 +277,28 @@ impl KernelRuntime {
                 st.patrol_woken_parents
                     .insert(p.signature.clone(), "notified".into());
             }
-            let _ = self.send_agent_comm(
+            if let Err(err) = self.send_agent_comm(
                 "framework-monitor",
                 &p.holder,
                 "任务状态异常通知",
                 &p.notice,
-            );
+            ) {
+                eprintln!(
+                    "[ha-runtime][watchdog] send_agent_comm to {} failed: {err}",
+                    p.holder
+                );
+            }
             if let Some(ref creator) = p.creator_to_notify {
-                let _ = self.send_agent_comm(
+                if let Err(err) = self.send_agent_comm(
                     "framework-monitor",
                     creator,
                     "派发任务状态异常通知",
                     &p.notice,
-                );
+                ) {
+                    eprintln!(
+                        "[ha-runtime][watchdog] send_agent_comm to {creator} failed: {err}"
+                    );
+                }
             }
             self.broadcast_update(
                 "task.state_anomaly",
@@ -337,12 +346,17 @@ impl KernelRuntime {
                 st.patrol_woken_parents
                     .insert(p.signature.clone(), "notified".into());
             }
-            let _ = self.send_agent_comm(
+            if let Err(err) = self.send_agent_comm(
                 "framework-monitor",
                 &p.target_agent,
                 "子任务异常停止/失败通知",
                 &p.notice,
-            );
+            ) {
+                eprintln!(
+                    "[ha-runtime][watchdog] send_agent_comm to {} failed: {err}",
+                    p.target_agent
+                );
+            }
             self.broadcast_update(
                 "task.child_abnormal",
                 json!({
@@ -375,12 +389,17 @@ impl KernelRuntime {
                 )
                 .is_err()
             {
-                let _ = self.send_agent_comm(
+                if let Err(err) = self.send_agent_comm(
                     "framework-monitor",
                     &d.target_agent,
                     "死节点重建通知",
                     &d.notice,
-                );
+                ) {
+                    eprintln!(
+                        "[ha-runtime][watchdog] send_agent_comm to {} failed: {err}",
+                        d.target_agent
+                    );
+                }
             }
             self.broadcast_update(
                 "task.child_abnormal",
@@ -443,7 +462,7 @@ impl KernelRuntime {
                         st.abort_txs.remove(tid)
                     };
                     if let Some(tx) = abort_tx {
-                        let _ = tx.send(true);
+                        if let Err(_closed) = tx.send(true) {}
                     }
                     let payload = match fc.reason {
                         WatchdogAutoCloseReason::ForcedDeadNodeKill => json!({
@@ -576,12 +595,17 @@ impl KernelRuntime {
                     .tasks
                     .insert(w.parent_task_id.clone(), rebuilt);
             }
-            let _ = self.send_agent_comm(
+            if let Err(err) = self.send_agent_comm(
                 "framework-monitor",
                 &w.target_agent,
                 "子任务已全部结束·自动唤醒",
                 &w.continuation_directive,
-            );
+            ) {
+                eprintln!(
+                    "[ha-runtime][watchdog] send_agent_comm to {} failed: {err}",
+                    w.target_agent
+                );
+            }
             if ha_operators::subjects::s11_projection::evaluate_session_chat_persistence(
                 "subtask_receipt",
             )

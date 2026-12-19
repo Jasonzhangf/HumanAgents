@@ -109,7 +109,7 @@ fn sample_load_avg_1m() -> Option<f64> {
 fn sample_cpu_usage_pct(cores: usize) -> f64 {
     #[cfg(target_os = "linux")]
     {
-        let _ = cores;
+        let _ignored = cores;
         if let Ok(raw) = std::fs::read_to_string("/proc/stat") {
             if let Some(first) = raw.lines().next() {
                 if let Some(curr) = parse_proc_stat_totals(first) {
@@ -142,7 +142,7 @@ fn sample_cpu_usage_pct(cores: usize) -> f64 {
     }
     #[cfg(not(any(target_os = "linux", target_os = "macos")))]
     {
-        let _ = cores;
+        let _ignored = cores;
         0.0
     }
 }
@@ -361,7 +361,7 @@ fn sample_disk_metric_statvfs(target: &Path) -> Option<DiskMetric> {
     }
     #[cfg(not(any(target_os = "macos", target_os = "linux")))]
     {
-        let _ = target;
+        let _ignored = target;
         None
     }
 }
@@ -534,7 +534,11 @@ impl KernelRuntime {
         let text = format_resource_impact_summary_zh(&node_id, &summary, &power, &throttle);
         let ts = chrono::Utc::now().to_rfc3339_opts(chrono::SecondsFormat::Secs, true);
         let mem_dir = self.config.data_root.join("memory");
-        let _ = std::fs::create_dir_all(&mem_dir);
+        if let Err(err) = std::fs::create_dir_all(&mem_dir) {
+            if err.kind() != std::io::ErrorKind::NotFound {
+                eprintln!("[ha-runtime][system_metrics] create_dir_all failed: {err}");
+            }
+        }
         let jsonl_path = mem_dir.join("host-resource-summary.jsonl");
         let md_path = mem_dir.join("host-resource-summary.md");
 
@@ -687,9 +691,9 @@ impl KernelRuntime {
         tokio::spawn(async move {
             let mut last_summary_at = std::time::Instant::now();
             loop {
-                let _ = rt.sample_and_update_system_metrics().await;
+                drop(rt.sample_and_update_system_metrics().await);
                 if last_summary_at.elapsed() >= Duration::from_secs(1800) {
-                    let _ = rt.record_periodic_host_resource_summary("periodic_30m");
+                    drop(rt.record_periodic_host_resource_summary("periodic_30m"));
                     last_summary_at = std::time::Instant::now();
                 }
                 let low_power = rt.power_mode_config().enabled;

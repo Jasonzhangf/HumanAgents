@@ -88,9 +88,21 @@ impl KernelRuntime {
     /// Ensure the three parallel top-level directories (`memory/`, `ontology/`, `sessions/`) exist.
     pub fn ensure_storage_layout_dirs(&self) {
         let layout = self.storage_layout();
-        let _ = fs::create_dir_all(layout.memory_dir());
-        let _ = fs::create_dir_all(layout.ontology_dir());
-        let _ = fs::create_dir_all(layout.sessions_dir());
+        if let Err(err) = fs::create_dir_all(layout.memory_dir()) {
+            if err.kind() != std::io::ErrorKind::NotFound {
+                eprintln!("[ha-runtime][storage] create_dir_all memory failed: {err}");
+            }
+        }
+        if let Err(err) = fs::create_dir_all(layout.ontology_dir()) {
+            if err.kind() != std::io::ErrorKind::NotFound {
+                eprintln!("[ha-runtime][storage] create_dir_all ontology failed: {err}");
+            }
+        }
+        if let Err(err) = fs::create_dir_all(layout.sessions_dir()) {
+            if err.kind() != std::io::ErrorKind::NotFound {
+                eprintln!("[ha-runtime][storage] create_dir_all sessions failed: {err}");
+            }
+        }
     }
 
     /// Ensure the three parallel top-level directories (`memory/`, `ontology/`, `sessions/`)
@@ -100,7 +112,9 @@ impl KernelRuntime {
         let today = chrono::Local::now().format("%Y-%m-%d").to_string();
         let today_dir = self.storage_layout().daily_backup_dir(&today);
         if !today_dir.join("manifest.json").exists() {
-            let _ = self.run_daily_backup_for_date(&today);
+            if let Err(err) = self.run_daily_backup_for_date(&today) {
+                eprintln!("[ha-runtime][storage] run_daily_backup_for_date failed: {err}");
+            }
         }
     }
 
@@ -115,9 +129,21 @@ impl KernelRuntime {
             return Err(format!("invalid backup date format (expected YYYY-MM-DD): {date}"));
         }
         let layout = self.storage_layout();
-        let _ = fs::create_dir_all(layout.memory_dir());
-        let _ = fs::create_dir_all(layout.ontology_dir());
-        let _ = fs::create_dir_all(layout.sessions_dir());
+        if let Err(err) = fs::create_dir_all(layout.memory_dir()) {
+            if err.kind() != std::io::ErrorKind::NotFound {
+                eprintln!("[ha-runtime][storage] create_dir_all memory failed: {err}");
+            }
+        }
+        if let Err(err) = fs::create_dir_all(layout.ontology_dir()) {
+            if err.kind() != std::io::ErrorKind::NotFound {
+                eprintln!("[ha-runtime][storage] create_dir_all ontology failed: {err}");
+            }
+        }
+        if let Err(err) = fs::create_dir_all(layout.sessions_dir()) {
+            if err.kind() != std::io::ErrorKind::NotFound {
+                eprintln!("[ha-runtime][storage] create_dir_all sessions failed: {err}");
+            }
+        }
         let target_dir = layout.daily_backup_dir(date);
         fs::create_dir_all(&target_dir)
             .map_err(|e| format!("failed to create backup dir {}: {e}", target_dir.display()))?;
@@ -201,7 +227,11 @@ impl KernelRuntime {
         }
         let remove_count = dates.len() - keep;
         for old_date in dates.into_iter().take(remove_count) {
-            let _ = fs::remove_dir_all(root.join(old_date));
+            if let Err(err) = fs::remove_dir_all(root.join(old_date)) {
+                if err.kind() != std::io::ErrorKind::NotFound {
+                    eprintln!("[ha-runtime][storage] remove_dir_all failed: {err}");
+                }
+            }
         }
     }
 

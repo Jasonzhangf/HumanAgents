@@ -604,14 +604,19 @@ impl KernelRuntime {
         }
         let payload = serde_json::to_value(env).unwrap_or_else(|_| json!({}));
         for target_dev in targets {
-            let _ = self
+            if let Err(err) = self
                 .send_remote_envelope(
                     &target_dev,
                     CLUSTER_PROTOCOL_VERSION,
                     payload.clone(),
                     "best_effort",
                 )
-                .await;
+                .await
+            {
+                eprintln!(
+                    "[ha-runtime][cluster] relay_cluster_envelope_to_peers to {target_dev} failed: {err}"
+                );
+            }
         }
     }
 
@@ -702,7 +707,12 @@ impl KernelRuntime {
                 agent_key,
                 ..
             } => {
-                let _ = self.send_agent_comm(&from_sender, &agent_key, &title, &directive);
+                if let Err(err) = self.send_agent_comm(&from_sender, &agent_key, &title, &directive)
+                {
+                    eprintln!(
+                        "[ha-runtime][cluster] send_agent_comm to {agent_key} failed: {err}"
+                    );
+                }
                 let created = self.create_task(
                     crate::TaskCreateInput {
                         title,
@@ -746,7 +756,11 @@ impl KernelRuntime {
         };
         if route.is_active_ceo {
             if !should_skip_recursive_ceo_provider_error(&report) {
-                let _ = self.receive_provider_error_report(report);
+                if let Err(err) = self.receive_provider_error_report(report) {
+                    eprintln!(
+                        "[ha-runtime][cluster] receive_provider_error_report failed: {err}"
+                    );
+                }
             }
             return;
         }
@@ -768,9 +782,14 @@ impl KernelRuntime {
                 }
             }
             if let Some(ceo_id) = route.active_ceo_id {
-                let _ = rt
+                if let Err(err) = rt
                     .send_remote_envelope(&ceo_id, "provider.error", json!(report), "durable_queue")
-                    .await;
+                    .await
+                {
+                    eprintln!(
+                        "[ha-runtime][cluster] report_provider_error_to_active_ceo to {ceo_id} failed: {err}"
+                    );
+                }
             }
         });
     }
@@ -825,7 +844,7 @@ impl KernelRuntime {
                 }
             }
             if let Some(ceo_id) = route.active_ceo_id {
-                let _ = rt
+                if let Err(err) = rt
                     .send_remote_envelope(
                         &ceo_id,
                         "comm.send",
@@ -837,7 +856,12 @@ impl KernelRuntime {
                         }),
                         "durable_queue",
                     )
-                    .await;
+                    .await
+                {
+                    eprintln!(
+                        "[ha-runtime][cluster] forward_remote_ask_to_active_ceo to {ceo_id} failed: {err}"
+                    );
+                }
             }
         });
     }

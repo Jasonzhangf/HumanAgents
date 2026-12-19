@@ -679,7 +679,7 @@ impl KernelRuntime {
                 }
             };
             for tx in preempt_txs {
-                let _ = tx.send(true);
+                if let Err(_closed) = tx.send(true) {}
             }
             let had_failed_dependency_blocks = !failed_dep_blocks.is_empty();
             for (blocked_tid, failed_deps, has_dead_producer_dep, recovery_owner) in failed_dep_blocks {
@@ -764,7 +764,7 @@ impl KernelRuntime {
                             if failed_snap.creator_id.as_deref().map(str::trim)
                                 != Some(recovery_owner.as_str())
                             {
-                                let _ = self.wake_idle_ticket_holder_for_delivery(
+                                let _ignored = self.wake_idle_ticket_holder_for_delivery(
                                     &recovery_owner,
                                     failed_snap.project_id.as_deref(),
                                     code,
@@ -824,16 +824,20 @@ impl KernelRuntime {
                                 let progress = format!(
                                     "下游任务 {blocked_tid} 因死上游失败，等待恢复处理"
                                 );
-                                let _ = self.wake_task_with_correlated_input(
+                                if let Err(err) = self.wake_task_with_correlated_input(
                                     tid,
                                     &notice,
                                     code,
                                     Some(&progress),
                                     "framework_watchdog",
                                     failure_event_id.as_deref(),
-                                );
+                                ) {
+                                    eprintln!(
+                                        "[ha-runtime][task_lifecycle] wake_task_with_correlated_input for {tid} failed: {err}"
+                                    );
+                                }
                             } else {
-                                let _ = self.wake_idle_ticket_holder_for_delivery(
+                                let _ignored = self.wake_idle_ticket_holder_for_delivery(
                                     &recovery_owner,
                                     failed_snap.project_id.as_deref(),
                                     code,
@@ -869,7 +873,7 @@ impl KernelRuntime {
                 rt.run_task_with_abort(&tid, epoch, abort_rx).await;
                 drop(guard);
                 rt.notify_dag_reevaluation(&tid, "task_completed");
-                let _ = rt.inspect_task_anomalies();
+                drop(rt.inspect_task_anomalies());
                 rt.drain_queue();
             });
         }
@@ -988,7 +992,14 @@ mod tests {
             !rt.read_state().queue.iter().any(|q| q == &bg3),
             "bg3 must drain once foreground becomes idle"
         );
-        let _ = std::fs::remove_dir_all(&dir);
+        if let Err(err) = std::fs::remove_dir_all(&dir) {
+            if err.kind() != std::io::ErrorKind::NotFound {
+                eprintln!(
+                    "[ha-runtime][task_lifecycle] remove_dir_all {} failed: {err}",
+                    dir.display()
+                );
+            }
+        }
     }
 }
 

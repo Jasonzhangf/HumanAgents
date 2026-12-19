@@ -614,13 +614,13 @@ impl KernelRuntime {
             (txs, notifies)
         };
         for tx in exec_txs {
-            let _ = tx.send(true);
+            if let Err(_closed) = tx.send(true) {}
         }
         if exec_changed {
             self.save_managed_exec_jobs();
         }
         for tx in txs {
-            let _ = tx.send(true);
+            if let Err(_closed) = tx.send(true) {}
         }
         let timeout_ms = ha_operators::fsm::task_fsm_op::resolve_stop_timeout_ms(
             self.config.stop_timeout_ms,
@@ -817,11 +817,11 @@ impl KernelRuntime {
             Err(e) => return json!({"ok": false, "error": e.to_string()}),
         };
         if !stopped.is_empty() {
-            let p = self.paused_tasks_path();
-            if let Err(err) = ha_store::write_json_document(&p, &stopped) {
+            let table = self.paused_tasks_table();
+            if let Err(err) = table.write(&stopped) {
                 eprintln!(
                     "[ha-runtime][task] failed to persist emergency-stopped task IDs to {}: {err}",
-                    p.display()
+                    table.path().display()
                 );
             }
         }
@@ -843,6 +843,10 @@ impl KernelRuntime {
 
     pub(crate) fn paused_tasks_path(&self) -> std::path::PathBuf {
         self.config.data_root.join("paused-tasks.json")
+    }
+
+    pub(crate) fn paused_tasks_table(&self) -> ha_store::TypedStateTable<Vec<String>> {
+        ha_store::TypedStateTable::new(self.paused_tasks_path())
     }
 
     pub(crate) fn live_turn_context_path(&self, task_id: &str) -> std::path::PathBuf {
@@ -890,7 +894,12 @@ impl KernelRuntime {
         }
         let path = self.live_turn_context_path(task_id);
         if let Some(parent) = path.parent() {
-            let _ = std::fs::create_dir_all(parent);
+            if let Err(err) = std::fs::create_dir_all(parent) {
+                eprintln!(
+                    "[ha-runtime][task] create_dir_all {} failed: {err}",
+                    parent.display()
+                );
+            }
         }
         let payload = LiveTurnContextRef {
             inbox,
@@ -971,17 +980,31 @@ impl KernelRuntime {
             .lock()
             .unwrap_or_else(|e| e.into_inner())
             .remove(task_id);
-        let _ = std::fs::remove_file(self.live_turn_context_path(task_id));
+        let ltc_path = self.live_turn_context_path(task_id);
+        if let Err(err) = std::fs::remove_file(&ltc_path) {
+            if err.kind() != std::io::ErrorKind::NotFound {
+                eprintln!(
+                    "[ha-runtime][task] remove {} failed: {err}",
+                    ltc_path.display()
+                );
+            }
+        }
     }
 
     /// Global resume: restarts all tasks frozen by `stop_all_reasoning` (or any remaining
     /// non-archived, non-closed `Stopped` tasks) in-place using their persisted `LiveTurnContext`.
     pub async fn resume_all_reasoning(self: &Arc<Self>) -> Value {
-        let p = self.paused_tasks_path();
-        let saved_ids: Vec<String> = std::fs::read_to_string(&p)
-            .ok()
-            .and_then(|raw| serde_json::from_str::<Vec<String>>(&raw).ok())
-            .unwrap_or_default();
+        let table = self.paused_tasks_table();
+        let saved_ids: Vec<String> = match table.read_or_default() {
+            Ok(ids) => ids,
+            Err(err) => {
+                eprintln!(
+                    "[ha-runtime][task] failed to read paused tasks from {}: {err}",
+                    table.path().display()
+                );
+                Vec::new()
+            }
+        };
         let mut target_ids: Vec<String> = Vec::new();
         let mut seen: HashSet<String> = HashSet::new();
         let cleared_pause_state = {
@@ -1045,7 +1068,14 @@ impl KernelRuntime {
                 json!({ "scope": "all", "paused": false, "pauseState": updated }),
             );
         }
-        let _ = std::fs::remove_file(&p);
+        if let Err(err) = std::fs::remove_file(table.path()) {
+            if err.kind() != std::io::ErrorKind::NotFound {
+                eprintln!(
+                    "[ha-runtime][task] remove {} failed: {err}",
+                    table.path().display()
+                );
+            }
+        }
         let mut resumed: Vec<String> = Vec::new();
         for tid in target_ids {
             if self.enqueue(&tid).is_ok() {
@@ -1370,7 +1400,7 @@ impl KernelRuntime {
             (tx, timer_removed, exec_txs, exec_changed)
         };
         for tx in exec_txs {
-            let _ = tx.send(true);
+            if let Err(_closed) = tx.send(true) {}
         }
         if timer_removed {
             self.save_pending_timers();
@@ -1379,7 +1409,7 @@ impl KernelRuntime {
             self.save_managed_exec_jobs();
         }
         if let Some(tx) = abort_tx {
-            let _ = tx.send(true);
+            if let Err(_closed) = tx.send(true) {}
         }
     }
 

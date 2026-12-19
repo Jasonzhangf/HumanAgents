@@ -520,7 +520,7 @@ impl KernelRuntime {
             return Err(KernelError::Invalid("toAgentKey and body are required".into()));
         }
         let dir = self.agent_safe_dir(to_key);
-        let _ = std::fs::create_dir_all(&dir);
+        std::fs::create_dir_all(&dir).map_err(KernelError::Io)?;
         let inbox_path = dir.join("inbox.jsonl");
         let mut data = std::collections::BTreeMap::new();
         data.insert("from".into(), serde_json::Value::String(from_key.to_string()));
@@ -778,7 +778,7 @@ impl KernelRuntime {
         }
         let owner = Self::canonical_path_owner_key(agent_key);
         let dir = self.agent_safe_dir(&owner);
-        let _ = std::fs::create_dir_all(&dir);
+        std::fs::create_dir_all(&dir).map_err(KernelError::Io)?;
         let p = dir.join("allowed-paths.json");
         let mut list = self.list_agent_allowed_paths(&owner);
         if !list.iter().any(|x| x == trimmed) {
@@ -823,7 +823,7 @@ impl KernelRuntime {
         let trimmed = path_val.trim();
         let owner = Self::canonical_path_owner_key(agent_key);
         let dir = self.agent_safe_dir(&owner);
-        let _ = std::fs::create_dir_all(&dir);
+        std::fs::create_dir_all(&dir).map_err(KernelError::Io)?;
         let p = dir.join("allowed-paths.json");
         let mut list = self.list_agent_allowed_paths(&owner);
         list.retain(|x| x != trimmed);
@@ -844,7 +844,7 @@ impl KernelRuntime {
                 if let Some(a) = p.agents.iter_mut().find(|a| a.key == agent_key) {
                     // Local in-process agents never enter a synthetic offline state; they only transition
                     // between Idle and Busy. Keeping `live = true` avoids stuck persisted offline flags.
-                    let _ = live;
+                    let _ignored = live;
                     a.live = true;
                     a.runtime_status = Some(AgentRuntimeStatus::Idle);
                     changed = true;
@@ -1377,6 +1377,13 @@ mod delete_workspace_tests {
         let after_task = rt.get_task(&task.snapshot.task_id).unwrap();
         assert!(!after_task.snapshot.status.is_live());
 
-        let _ = std::fs::remove_dir_all(&root);
+        if let Err(err) = std::fs::remove_dir_all(&root) {
+            if err.kind() != std::io::ErrorKind::NotFound {
+                eprintln!(
+                    "[ha-runtime][workspace] remove_dir_all {} failed: {err}",
+                    root.display()
+                );
+            }
+        }
     }
 }
