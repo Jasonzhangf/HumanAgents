@@ -817,7 +817,7 @@
       "modelTools": 85,
       "operations": 195,
       "permissions": 154,
-      "toolDisplay": 91
+      "toolDisplay": 92
     },
     "events": [
       {
@@ -9375,37 +9375,89 @@
       },
       {
         "acp": [],
-        "aliases": [],
+        "aliases": [
+          "user.update"
+        ],
         "httpUi": [],
         "id": "user.reply",
         "modelTool": {
           "backend": "kernel_runtime",
-          "description": "Post concise progress update to session chat without ending turn.",
+          "description": "Centralized live UI update & rich presentation tool for the user session: publish progress updates, summaries, structured tables, static HTML previews, Mermaid diagrams, deliverable files, or images directly to the chat UI without ending the turn.",
           "execClass": "mutating",
           "exposeToModel": true,
           "params": {
             "properties": {
+              "files": {
+                "description": "Deliverable files rendered as cross-platform file cards.",
+                "items": {
+                  "properties": {
+                    "label": {
+                      "description": "Display label.",
+                      "type": "string"
+                    },
+                    "path": {
+                      "description": "Deliverable file path.",
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "path"
+                  ],
+                  "type": "object"
+                },
+                "type": "array"
+              },
               "focus": {
-                "description": "UI live status phrase.",
+                "description": "Short live status phrase refreshed immediately on the session status pill.",
                 "type": "string"
               },
+              "html": {
+                "description": "Inline HTML page/snippet rendered as an interactive HTML preview block.",
+                "type": "string"
+              },
+              "htmlPath": {
+                "description": "Path to a static .html file on disk; rendered as an interactive HTML preview card (modal on desktop, native browser on mobile).",
+                "type": "string"
+              },
+              "images": {
+                "description": "Local image file paths rendered inline in the session.",
+                "items": {
+                  "type": "string"
+                },
+                "type": "array"
+              },
               "kind": {
-                "description": "Message kind.",
+                "description": "Update kind.",
                 "enum": [
                   "ack",
                   "progress",
-                  "update"
+                  "update",
+                  "deliverable",
+                  "summary"
                 ],
                 "type": "string"
               },
+              "mermaid": {
+                "description": "Optional Mermaid diagram source rendered directly in the session.",
+                "type": "string"
+              },
               "message": {
-                "description": "Message for user.",
+                "description": "Main prose or Markdown update shown directly in the user session.",
+                "type": "string"
+              },
+              "table": {
+                "description": "Structured table `{ caption?: string, headers: string[], rows: string[][] }` rendered as a GFM table.",
+                "type": "object"
+              },
+              "title": {
+                "description": "Optional card/section headline for this update or deliverable.",
+                "type": "string"
+              },
+              "url": {
+                "description": "Optional http/https preview URL rendered as a clickable link.",
                 "type": "string"
               }
             },
-            "required": [
-              "message"
-            ],
             "type": "object"
           },
           "permission": {
@@ -11434,8 +11486,14 @@
       },
       {
         "fileIoKind": "",
-        "label": "回复用户",
+        "label": "更新用户界面",
         "name": "user.reply",
+        "summaryKind": "user_reply"
+      },
+      {
+        "fileIoKind": "",
+        "label": "更新用户界面",
+        "name": "user.update",
         "summaryKind": "user_reply"
       },
       {
