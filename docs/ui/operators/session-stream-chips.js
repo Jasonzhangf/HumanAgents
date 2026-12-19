@@ -594,7 +594,7 @@ function evaluateTaskConclusionPlan(m, linkedTask, tablesOverride = null) {
   const deliveryLabel = deliveryRaw ? (deliveryTable[deliveryRaw] || '') : '';
   const summaryRaw = String(m?.data?.conclusionSummary || '').trim();
   const contentTrimmed = String(m?.data?.content || '').trim();
-  const showSummaryStrip = Boolean(summaryRaw) && summaryRaw !== contentTrimmed;
+  const showSummaryStrip = Boolean(summaryRaw) && !contentTrimmed;
   const rawSteps = Array.isArray(m?.data?.delegatedSteps) ? m.data.delegatedSteps : [];
   const steps = rawSteps.map((s) => {
     const st = String(s?.outcome || s?.status || '').toLowerCase();

@@ -133,7 +133,23 @@ test('UiSessionChannelAndDispatchChip: incoming parser, dispatch/channel rules, 
   assert.equal(stdPlan.isCollapsedHistory, true);
   assert.ok(stdPlan.historyPreview.endsWith('…'));
   assert.equal(stdPlan.conclusionPlan.deliveryLabel, '已验收交付');
-  assert.equal(stdPlan.conclusionPlan.showSummaryStrip, true);
+  assert.equal(stdPlan.conclusionPlan.showSummaryStrip, false);
+  const fallbackPlan = UiSessionChannelAndDispatchChip.evaluate({
+    message: {
+      ts: '2026-12-16T01:02:03Z',
+      data: {
+        role: 'assistant',
+        content: '',
+        isTaskConclusion: true,
+        taskId: 't-101',
+        taskOutcome: 'succeeded',
+        conclusionSummary: '一句话独立结论摘要',
+      },
+    },
+    isLatestAssistant: true,
+    selection: { proj: { name: 'Alpha 项目' }, agent: { name: '显式交互', role: 'explicit' } },
+  });
+  assert.equal(fallbackPlan.conclusionPlan.showSummaryStrip, true);
   assert.deepEqual(
     stdPlan.conclusionPlan.steps.map((s) => [s.icon, s.stCls]),
     [['✓', 'is-ok'], ['✕', 'is-fail']],
