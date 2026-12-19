@@ -313,6 +313,44 @@ async fn wait_for_abort_watch(rx: &mut watch::Receiver<bool>) {
     }
 }
 
+async fn wait_for_opt_abort_watch(rx: Option<&mut watch::Receiver<bool>>) {
+    match rx {
+        Some(r) => wait_for_abort_watch(r).await,
+        None => std::future::pending::<()>().await,
+    }
+}
+
+async fn await_child_phase1(
+    child: &mut tokio::process::Child,
+    wait_mode: ExecWaitMode,
+    total_timeout_ms: u64,
+    grace_ms: u64,
+    turn_abort_rx: Option<&mut watch::Receiver<bool>>,
+    wait_err_prefix: &str,
+) -> Phase1WaitOutcome {
+    match wait_mode {
+        ExecWaitMode::ImmediateAsyncDetach => Phase1WaitOutcome::GraceElapsed,
+        ExecWaitMode::BoundedSyncOnly => tokio::select! {
+            biased;
+            _ = wait_for_opt_abort_watch(turn_abort_rx) => Phase1WaitOutcome::TurnAborted,
+            _ = tokio::time::sleep(Duration::from_millis(total_timeout_ms)) => Phase1WaitOutcome::TimedOut,
+            st = child.wait() => match st {
+                Ok(s) => Phase1WaitOutcome::Exited(s),
+                Err(e) => Phase1WaitOutcome::WaitError(format!("{wait_err_prefix}: {e}")),
+            },
+        },
+        ExecWaitMode::SyncGraceThenAutoDetach => tokio::select! {
+            biased;
+            _ = wait_for_opt_abort_watch(turn_abort_rx) => Phase1WaitOutcome::TurnAborted,
+            _ = tokio::time::sleep(Duration::from_millis(grace_ms)) => Phase1WaitOutcome::GraceElapsed,
+            st = child.wait() => match st {
+                Ok(s) => Phase1WaitOutcome::Exited(s),
+                Err(e) => Phase1WaitOutcome::WaitError(format!("{wait_err_prefix}: {e}")),
+            },
+        },
+    }
+}
+
 fn failed_local_tool_result(
     call: &ToolCall,
     semantic_meta: AdmittedToolSemanticMeta,
@@ -978,27 +1016,15 @@ impl KernelRuntime {
                     true,
                 ));
 
-                let phase1 = match wait_mode {
-                    ExecWaitMode::ImmediateAsyncDetach => Phase1WaitOutcome::GraceElapsed,
-                    ExecWaitMode::BoundedSyncOnly => tokio::select! {
-                        biased;
-                        _ = wait_for_abort_watch(turn_abort_rx) => Phase1WaitOutcome::TurnAborted,
-                        _ = tokio::time::sleep(Duration::from_millis(total_timeout_ms)) => Phase1WaitOutcome::TimedOut,
-                        st = child.wait() => match st {
-                            Ok(s) => Phase1WaitOutcome::Exited(s),
-                            Err(e) => Phase1WaitOutcome::WaitError(format!("shell wait failed: {e}")),
-                        },
-                    },
-                    ExecWaitMode::SyncGraceThenAutoDetach => tokio::select! {
-                        biased;
-                        _ = wait_for_abort_watch(turn_abort_rx) => Phase1WaitOutcome::TurnAborted,
-                        _ = tokio::time::sleep(Duration::from_millis(grace_ms)) => Phase1WaitOutcome::GraceElapsed,
-                        st = child.wait() => match st {
-                            Ok(s) => Phase1WaitOutcome::Exited(s),
-                            Err(e) => Phase1WaitOutcome::WaitError(format!("shell wait failed: {e}")),
-                        },
-                    },
-                };
+                let phase1 = await_child_phase1(
+                    &mut child,
+                    wait_mode,
+                    total_timeout_ms,
+                    grace_ms,
+                    Some(turn_abort_rx),
+                    "shell wait failed",
+                )
+                .await;
 
                 match phase1 {
                     Phase1WaitOutcome::Exited(status) => {
@@ -1435,25 +1461,16 @@ impl KernelRuntime {
             true,
         ));
 
-        let phase1 = match wait_mode {
-            ExecWaitMode::ImmediateAsyncDetach => Phase1WaitOutcome::GraceElapsed,
-            ExecWaitMode::BoundedSyncOnly => tokio::select! {
-                biased;
-                _ = tokio::time::sleep(Duration::from_millis(total_timeout_ms)) => Phase1WaitOutcome::TimedOut,
-                st = child.wait() => match st {
-                    Ok(s) => Phase1WaitOutcome::Exited(s),
-                    Err(e) => Phase1WaitOutcome::WaitError(format!("zterm wait failed on `{device}`: {e}")),
-                },
-            },
-            ExecWaitMode::SyncGraceThenAutoDetach => tokio::select! {
-                biased;
-                _ = tokio::time::sleep(Duration::from_millis(grace_ms)) => Phase1WaitOutcome::GraceElapsed,
-                st = child.wait() => match st {
-                    Ok(s) => Phase1WaitOutcome::Exited(s),
-                    Err(e) => Phase1WaitOutcome::WaitError(format!("zterm wait failed on `{device}`: {e}")),
-                },
-            },
-        };
+        let wait_err_prefix = format!("zterm wait failed on `{device}`");
+        let phase1 = await_child_phase1(
+            &mut child,
+            wait_mode,
+            total_timeout_ms,
+            grace_ms,
+            None,
+            &wait_err_prefix,
+        )
+        .await;
 
         match phase1 {
             Phase1WaitOutcome::Exited(status) => {
