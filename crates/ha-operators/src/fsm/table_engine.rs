@@ -44,23 +44,32 @@ where
         .collect()
 }
 
-/// Evaluates one state transition through an Ontology-bound `Transitions` table.
+/// Evaluates one state transition through an Ontology-bound `Transitions` table via `SharedFsmTransitionChip`.
 pub fn ontology_evaluate_transition<S, Op, Ctx, F>(
-    table: &Transitions<'_, S, Op, Ctx>,
+    table: &'static Transitions<'static, S, Op, Ctx>,
     state: S,
     op: Op,
     ctx: &Ctx,
     deny_reason: F,
 ) -> Result<S, String>
 where
-    S: Copy + Eq + Ord,
-    Op: Copy + Eq + Ord,
+    S: Copy + Eq + Ord + 'static,
+    Op: Copy + Eq + Ord + 'static,
+    Ctx: 'static,
     F: Fn(S, Op) -> &'static str,
 {
-    match table.transition(state, op, ctx) {
+    use pipeline_runtime::ontology::CompositeChip;
+    let policy = crate::shared_chips::SharedFsmTransitionPolicy {
+        table,
+        deny_reason: |_, _| "ONTOLOGY_TRANSITION_MISSING",
+    };
+    match crate::shared_chips::shared_fsm_transition_chip::<S, Op, Ctx>().run(
+        &policy,
+        crate::shared_chips::SharedFsmTransitionRequest { state, op, ctx },
+    ) {
         Ok(next) => Ok(next),
-        Err("ONTOLOGY_TRANSITION_MISSING") => Err(deny_reason(state, op).to_string()),
-        Err(code) => Err(code.to_string()),
+        Err(code) if code == "ONTOLOGY_TRANSITION_MISSING" => Err(deny_reason(state, op).to_string()),
+        Err(code) => Err(code),
     }
 }
 

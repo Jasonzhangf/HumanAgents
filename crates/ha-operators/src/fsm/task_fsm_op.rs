@@ -633,7 +633,7 @@ pub fn classify_task_lifecycle_state(snap: &TaskSnapshot) -> TaskLifecycleState 
 }
 
 fn is_closed_or_terminal(snap: &TaskSnapshot) -> bool {
-    snap.stage == Some(TaskStage::Closed) || snap.status.is_terminal()
+    snap.stage == Some(TaskStage::Closed) || crate::shared_chips::shared_task_lifecycle_flags(snap.status).is_terminal
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -800,7 +800,16 @@ pub fn validate_write_scope_authority(
     is_design_agent: bool,
     write_scope: &[String],
 ) -> Result<(ConsoleAgentRole, super::approval_policy_op::RoleProfileId), String> {
-    let holder_role = ConsoleAgentRole::from_agent_key(holder);
+    let actor_id = crate::shared_chips::shared_actor_role_identity(holder, subagent_role, is_design_agent);
+    let holder_role = if actor_id.is_ceo {
+        ConsoleAgentRole::Ceo
+    } else if actor_id.is_explicit {
+        ConsoleAgentRole::Explicit
+    } else if actor_id.is_implicit {
+        ConsoleAgentRole::Implicit
+    } else {
+        ConsoleAgentRole::from_agent_key(holder)
+    };
     let has_write_scope = !write_scope.is_empty();
     let profile = super::approval_policy_op::resolve_role_profile_id(
         holder_role,

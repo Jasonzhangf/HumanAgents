@@ -3,7 +3,7 @@
 use super::object_coupling_table::ha_ontology;
 use super::EnabledOp;
 use ha_types::{BugRecord, BugStatus};
-use pipeline_runtime::ontology::{TransitionRule as OntologyTransitionRule, Transitions};
+use pipeline_runtime::ontology::{CompositeChip, TransitionRule as OntologyTransitionRule, Transitions};
 use serde::{Deserialize, Serialize};
 use std::sync::OnceLock;
 
@@ -136,27 +136,47 @@ pub struct BugTransitionPlan {
     pub increment_reopen_count: bool,
 }
 
+fn bug_deny_reason_for_chip(state: BugState, op: BugOp) -> &'static str {
+    bug_deny_reason(state.into_status(), op)
+}
+
 /// Pure ontology-bound operation-enablement query for `BugRecord`.
 pub fn enabled_bug_operations(rec: &BugRecord) -> Vec<EnabledOp<BugOp>> {
     let state = BugState::from_status(rec.status);
     let table = bug_transitions();
     ALL_BUG_OPS
         .iter()
-        .map(|&op| match table.transition(state, op, &()) {
+        .map(|&op| match crate::shared_chips::shared_fsm_transition_chip().run(
+            &crate::shared_chips::SharedFsmTransitionPolicy {
+                table,
+                deny_reason: bug_deny_reason_for_chip,
+            },
+            crate::shared_chips::SharedFsmTransitionRequest {
+                state,
+                op,
+                ctx: &(),
+            },
+        ) {
             Ok(_) => EnabledOp::allow(op),
-            Err("ONTOLOGY_TRANSITION_MISSING") => {
-                EnabledOp::deny(op, bug_deny_reason(rec.status, op))
-            }
-            Err(code) => EnabledOp::deny(op, code),
+            Err(reason) => EnabledOp::deny(op, reason),
         })
         .collect()
 }
 
 /// Zero-allocation ontology check whether a `BugOp` is enabled for a `BugStatus`.
 pub fn is_bug_op_enabled(status: BugStatus, op: BugOp) -> bool {
-    bug_transitions()
-        .transition(BugState::from_status(status), op, &())
-        .is_ok()
+    crate::shared_chips::shared_fsm_transition_chip().run(
+        &crate::shared_chips::SharedFsmTransitionPolicy {
+            table: bug_transitions(),
+            deny_reason: bug_deny_reason_for_chip,
+        },
+        crate::shared_chips::SharedFsmTransitionRequest {
+            state: BugState::from_status(status),
+            op,
+            ctx: &(),
+        },
+    )
+    .is_ok()
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
@@ -614,17 +634,36 @@ pub fn evaluate_bug_transition(
     let from_state = BugState::from_status(rec.status);
     let table = bug_transitions();
     let reopen_target = if !from_zombie_ticket_reject && target == BugStatus::Open {
-        table
-            .transition(from_state, BugOp::Reopen, &())
-            .ok()
-            .map(BugState::into_status)
+        crate::shared_chips::shared_fsm_transition_chip().run(
+            &crate::shared_chips::SharedFsmTransitionPolicy {
+                table,
+                deny_reason: bug_deny_reason_for_chip,
+            },
+            crate::shared_chips::SharedFsmTransitionRequest {
+                state: from_state,
+                op: BugOp::Reopen,
+                ctx: &(),
+            },
+        )
+        .ok()
+        .map(BugState::into_status)
     } else {
         None
     };
     let effective_target = reopen_target.unwrap_or(target);
     let effective_state = BugState::from_status(effective_target);
     let selected_op = appsdk_table_engine::find_rule(ALL_BUG_OPS, |&op| {
-        table.transition(from_state, op, &()) == Ok(effective_state)
+        crate::shared_chips::shared_fsm_transition_chip().run(
+            &crate::shared_chips::SharedFsmTransitionPolicy {
+                table,
+                deny_reason: bug_deny_reason_for_chip,
+            },
+            crate::shared_chips::SharedFsmTransitionRequest {
+                state: from_state,
+                op,
+                ctx: &(),
+            },
+        ) == Ok(effective_state)
     })
     .map_err(str::to_owned)?;
     let Some(&selected_op) = selected_op else {

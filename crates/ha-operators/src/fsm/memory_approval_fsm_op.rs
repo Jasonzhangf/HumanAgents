@@ -92,23 +92,24 @@ fn memory_approval_deny_reason(_status: MemoryApprovalStatus, op: MemoryApproval
 pub fn enabled_memory_approval_operations(
     entry: &MemoryEntry,
 ) -> Vec<EnabledOp<MemoryApprovalOp>> {
-    let table = memory_approval_transitions();
-    ALL_MEMORY_APPROVAL_OPS
-        .iter()
-        .map(|&op| match table.transition(entry.status, op, &()) {
-            Ok(_) => EnabledOp::allow(op),
-            Err("ONTOLOGY_TRANSITION_MISSING") => {
-                EnabledOp::deny(op, memory_approval_deny_reason(entry.status, op))
-            }
-            Err(code) => EnabledOp::deny(op, code),
-        })
-        .collect()
+    super::table_engine::ontology_enabled_operations(
+        memory_approval_transitions(),
+        entry.status,
+        ALL_MEMORY_APPROVAL_OPS,
+        &(),
+        memory_approval_deny_reason,
+    )
 }
 
 pub fn is_memory_approval_op_enabled(status: MemoryApprovalStatus, op: MemoryApprovalOp) -> bool {
-    memory_approval_transitions()
-        .transition(status, op, &())
-        .is_ok()
+    super::table_engine::ontology_evaluate_transition(
+        memory_approval_transitions(),
+        status,
+        op,
+        &(),
+        memory_approval_deny_reason,
+    )
+    .is_ok()
 }
 
 /// Pure ontology-bound state-transition validator enforcing two-layer authority (human-only approval).
@@ -123,13 +124,13 @@ pub fn evaluate_memory_approval_transition(
                 .to_string(),
         );
     }
-    match memory_approval_transitions().transition(entry.status, op, &()) {
-        Ok(next) => Ok(next),
-        Err("ONTOLOGY_TRANSITION_MISSING") => {
-            Err(memory_approval_deny_reason(entry.status, op).to_string())
-        }
-        Err(code) => Err(code.to_string()),
-    }
+    super::table_engine::ontology_evaluate_transition(
+        memory_approval_transitions(),
+        entry.status,
+        op,
+        &(),
+        memory_approval_deny_reason,
+    )
 }
 
 #[cfg(test)]

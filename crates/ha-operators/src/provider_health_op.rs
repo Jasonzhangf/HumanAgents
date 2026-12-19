@@ -163,6 +163,18 @@ const EFFECTIVE_CIRCUIT_POLICY_TABLE: &[EffectiveCircuitPolicyRule] = &[
     },
 ];
 
+/// Evaluates whether a sample timestamp `sample_ts_ms` has aged strictly past `LATENCY_WINDOW_MS`
+/// (`now_ms - sample_ts_ms > LATENCY_WINDOW_MS`, retaining exact boundary `== LATENCY_WINDOW_MS`)
+/// via `SharedTimeWindowChip`.
+fn is_latency_window_expired(now_ms: u64, sample_ts_ms: u64) -> bool {
+    crate::shared_chips::eval_shared_time_window(
+        now_ms,
+        sample_ts_ms,
+        LATENCY_WINDOW_MS.saturating_add(1),
+    )
+    .expired
+}
+
 /// Evaluates provider circuit state against explicit `rules` STRICTLY from real inference outcomes
 /// within the past 10 minutes (`LATENCY_WINDOW_MS`). Never collapses table conflicts or errors
 /// into `Unknown` or the original state.
@@ -171,11 +183,10 @@ pub fn effective_circuit_state_with_rules(
     now_ms: u64,
     rules: &[crate::fsm::circuit_fsm_op::CircuitTransitionRule],
 ) -> Result<CircuitState, String> {
-    let cutoff = now_ms.saturating_sub(LATENCY_WINDOW_MS);
     let mut has_recent = false;
     let mut tail_failures: u32 = 0;
     for &(ts, ok, _) in &st.recent_outcomes {
-        if ts >= cutoff {
+        if !is_latency_window_expired(now_ms, ts) {
             has_recent = true;
             if ok {
                 tail_failures = 0;
@@ -187,11 +198,12 @@ pub fn effective_circuit_state_with_rules(
 
     let has_tail_failures = tail_failures > 0;
     let has_last_probe = st.last_probe_at_ms.is_some();
-    let last_probe_expired = st.last_probe_at_ms.is_some_and(|last_ts| last_ts < cutoff);
+    let last_probe_expired = st
+        .last_probe_at_ms
+        .is_some_and(|last_ts| is_latency_window_expired(now_ms, last_ts));
     let circuit_is_open = st.circuit == CircuitState::Open;
-    let cooldown_expired = st
-        .cooldown_until_ms
-        .is_some_and(|until| now_ms >= until);
+    let cooldown_expired =
+        crate::fsm::circuit_fsm_op::is_circuit_cooldown_expired(now_ms, st.cooldown_until_ms);
 
     let policy = appsdk_table_engine::find_rule(EFFECTIVE_CIRCUIT_POLICY_TABLE, |row| {
         row.has_recent == has_recent
@@ -249,12 +261,17 @@ pub fn effective_circuit_state(
 }
 
 pub fn rolling_10m_outcome_count(st: &ProviderHealthState, now_ms: u64) -> usize {
-    let cutoff = now_ms.saturating_sub(LATENCY_WINDOW_MS);
-    let n = st.recent_outcomes.iter().filter(|&&(ts, _, _)| ts >= cutoff).count();
+    let n = st
+        .recent_outcomes
+        .iter()
+        .filter(|&&(ts, _, _)| !is_latency_window_expired(now_ms, ts))
+        .count();
     if n > 0 {
         return n;
     }
-    if st.last_probe_at_ms.map(|ts| ts >= cutoff).unwrap_or(false)
+    if st
+        .last_probe_at_ms
+        .is_some_and(|ts| !is_latency_window_expired(now_ms, ts))
         && (st.total_probes > 0 || st.consecutive_failures > 0 || st.last_success_at_ms.is_some())
     {
         1
@@ -292,11 +309,10 @@ pub fn is_provider_routable(st: &ProviderHealthState, now_ms: u64) -> bool {
 
 /// Computes `(avg_latency_ms, sample_count)` over the past 10 minutes (`LATENCY_WINDOW_MS`).
 pub fn rolling_10m_latency_stats(st: &ProviderHealthState, now_ms: u64) -> (Option<u64>, usize) {
-    let cutoff = now_ms.saturating_sub(LATENCY_WINDOW_MS);
     let mut sum: u128 = 0;
     let mut count: usize = 0;
     for &(ts, lat) in &st.recent_latencies {
-        if ts >= cutoff {
+        if !is_latency_window_expired(now_ms, ts) {
             sum += lat as u128;
             count += 1;
         }
@@ -481,14 +497,15 @@ pub fn try_record_probe_success_with_rules(
     st.last_probe_at_ms = Some(now_ms);
     st.last_success_at_ms = Some(now_ms);
     st.last_latency_ms = Some(latency_ms);
-    let cutoff = now_ms.saturating_sub(LATENCY_WINDOW_MS);
-    st.recent_latencies.retain(|&(ts, _)| ts >= cutoff);
+    st.recent_latencies
+        .retain(|&(ts, _)| !is_latency_window_expired(now_ms, ts));
     st.recent_latencies.push((now_ms, latency_ms));
     if st.recent_latencies.len() > MAX_LATENCY_SAMPLES {
         let drain_n = st.recent_latencies.len() - MAX_LATENCY_SAMPLES;
         st.recent_latencies.drain(0..drain_n);
     }
-    st.recent_outcomes.retain(|&(ts, _, _)| ts >= cutoff);
+    st.recent_outcomes
+        .retain(|&(ts, _, _)| !is_latency_window_expired(now_ms, ts));
     st.recent_outcomes.push((now_ms, true, latency_ms));
     if st.recent_outcomes.len() > MAX_LATENCY_SAMPLES {
         let drain_n = st.recent_outcomes.len() - MAX_LATENCY_SAMPLES;
@@ -551,8 +568,8 @@ pub fn try_record_probe_failure_with_rules(
     st.last_error = Some(error.chars().take(240).collect());
     st.total_probes = st.total_probes.saturating_add(1);
     st.total_failures = st.total_failures.saturating_add(1);
-    let cutoff = now_ms.saturating_sub(LATENCY_WINDOW_MS);
-    st.recent_outcomes.retain(|&(ts, _, _)| ts >= cutoff);
+    st.recent_outcomes
+        .retain(|&(ts, _, _)| !is_latency_window_expired(now_ms, ts));
     st.recent_outcomes.push((now_ms, false, latency_ms));
     if st.recent_outcomes.len() > MAX_LATENCY_SAMPLES {
         let drain_n = st.recent_outcomes.len() - MAX_LATENCY_SAMPLES;
@@ -1137,5 +1154,37 @@ mod tests {
             evaluate_pool_health_tier(&enabled, &map, 21_000),
             ProviderPoolHealthTier::Outage
         );
+    }
+
+    #[test]
+    fn latency_window_and_cooldown_preserve_exact_boundary_and_clock_skew_semantics() {
+        let mut h = ProviderHealthState::new("p-boundary");
+        record_probe_success(&mut h, 10_000, 100, Some("m1"));
+
+        // Clock skew (`now_ms < sample_ts_ms`) retains outcome without underflow.
+        assert_eq!(effective_circuit_state(&h, 5_000).unwrap(), CircuitState::Healthy);
+        assert_eq!(rolling_10m_outcome_count(&h, 5_000), 1);
+
+        // Exact +LATENCY_WINDOW_MS remains valid (`ts == cutoff`), +LATENCY_WINDOW_MS + 1 expires.
+        assert_eq!(
+            effective_circuit_state(&h, 10_000 + LATENCY_WINDOW_MS).unwrap(),
+            CircuitState::Healthy
+        );
+        assert_eq!(
+            effective_circuit_state(&h, 10_000 + LATENCY_WINDOW_MS + 1).unwrap(),
+            CircuitState::Unknown
+        );
+
+        // Cooldown exact deadline boundary (`now_ms == cooldown_until_ms` -> HalfOpen).
+        let mut open_st = ProviderHealthState::new("p-open");
+        for t in [1_000u64, 2_000, 3_000] {
+            record_probe_failure(&mut open_st, t, 100, None, "503");
+        }
+        let until = open_st.cooldown_until_ms.expect("cooldown_until_ms set");
+        assert_eq!(effective_circuit_state(&open_st, until - 1).unwrap(), CircuitState::Open);
+        // Without recent_outcomes interference, ProbeCooldown transitions Open -> HalfOpen at exact `until`.
+        open_st.recent_outcomes.clear();
+        assert_eq!(effective_circuit_state(&open_st, until - 1).unwrap(), CircuitState::Open);
+        assert_eq!(effective_circuit_state(&open_st, until).unwrap(), CircuitState::HalfOpen);
     }
 }

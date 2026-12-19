@@ -122,8 +122,8 @@ pub use memory_approval_fsm_op::{
 };
 pub use memory_reconcile_fsm_op::{
     evaluate_memory_conflict_transition, evaluate_memory_reconcile_run_transition,
-    parse_memory_conflict_op, MemoryConflictOp, MemoryConflictState, MemoryReconcileRunOp,
-    MemoryReconcileRunState,
+    memory_reconcile_run_transitions, parse_memory_conflict_op, MemoryConflictOp,
+    MemoryConflictState, MemoryReconcileRunOp, MemoryReconcileRunState,
 };
 pub use object_coupling_table::{
     classify_task_conclusion_chat_source, classify_task_input_source,

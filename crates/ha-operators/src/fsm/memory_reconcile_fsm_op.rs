@@ -54,7 +54,7 @@ const MEMORY_RECONCILE_RUN_TRANSITIONS: &[TransitionRule<
 ];
 
 declare_ontology_transitions!(
-    pub(crate) fn memory_reconcile_run_transitions(
+    pub fn memory_reconcile_run_transitions(
         "MemoryReconcileLedger",
         MEMORY_RECONCILE_RUN_TRANSITIONS: TransitionRule<MemoryReconcileRunState, MemoryReconcileRunOp>
     )

@@ -1,0 +1,73 @@
+{
+  "schema": "appsdk-chip-change-receipt/v1",
+  "repo_root": "/Volumes/extension/playground/humanagent/phase1-l0-shared-microchips-20261219",
+  "phase": "verified_green",
+  "bug_id": "BUG-2026-1219-PHASE1-L0-MICROCHIPS",
+  "root_cause_layer": "chip_operator",
+  "covered_files": [
+    "crates/ha-config/src/chip_registry.rs",
+    "crates/ha-operators/src/fsm/bug_fsm_op.rs",
+    "crates/ha-operators/src/fsm/circuit_fsm_op.rs",
+    "crates/ha-operators/src/fsm/edge_state_fsm_op.rs",
+    "crates/ha-operators/src/fsm/memory_approval_fsm_op.rs",
+    "crates/ha-operators/src/fsm/memory_reconcile_fsm_op.rs",
+    "crates/ha-operators/src/fsm/mod.rs",
+    "crates/ha-operators/src/fsm/stall_watchdog_op.rs",
+    "crates/ha-operators/src/fsm/table_engine.rs",
+    "crates/ha-operators/src/fsm/task_fsm_op.rs",
+    "crates/ha-operators/src/project_center_op.rs",
+    "crates/ha-operators/src/provider_health_op.rs",
+    "crates/ha-operators/src/shared_chips.rs",
+    "crates/ha-operators/src/subjects/mod.rs"
+  ],
+  "whitebox_repro": {
+    "cmd": "cargo test -p ha-operators --test phase1_shared_microchips_whitebox",
+    "exit_code": 101,
+    "stdout_tail": "",
+    "stderr_tail": "ved import `ha_operators::fsm::memory_reconcile_run_transitions`\n   --> crates/ha-operators/tests/phase1_shared_microchips_whitebox.rs:140:9\n    |\n140 |         memory_reconcile_run_transitions, MemoryReconcileRunOp, MemoryReconcileRunState,\n    |         ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^ no `memory_reconcile_run_transitions` in `fsm`\n    |\nhelp: a similar name exists in the module\n    |\n140 -         memory_reconcile_run_transitions, MemoryReconcileRunOp, MemoryReconcileRunState,\n140 +         evaluate_memory_reconcile_run_transition, MemoryReconcileRunOp, MemoryReconcileRunState,\n    |\n\nerror[E0560]: struct `SharedChipPolicyTable` has no field named `max_hops`\n  --> crates/ha-operators/tests/phase1_shared_microchips_whitebox.rs:66:42\n   |\n66 |     let policy = SharedChipPolicyTable { max_hops: 64 };\n   |                                          ^^^^^^^^ `SharedChipPolicyTable` does not have this field\n   |\n   = note: all struct fields are already assigned\n\nSome errors have detailed explanations: E0432, E0560.\nFor more information about an error, try `rustc --explain E0432`.\nerror: could not compile `ha-operators` (test \"phase1_shared_microchips_whitebox\") due to 4 previous errors\n",
+    "ran_at": "2026-12-19T15:18:35Z"
+  },
+  "blackbox_repro": {
+    "cmd": "cargo test -p ha-runtime --test phase1_shared_microchips_blackbox",
+    "exit_code": 101,
+    "stdout_tail": "\nrunning 1 test\ntest blackbox_phase1_shared_microchips_registered_and_wired_consistently ... FAILED\n\nfailures:\n\n---- blackbox_phase1_shared_microchips_registered_and_wired_consistently stdout ----\n\nthread 'blackbox_phase1_shared_microchips_registered_and_wired_consistently' (19983047) panicked at crates/ha-runtime/tests/phase1_shared_microchips_blackbox.rs:16:9:\nPhase 1 shared microchip `SharedFsmTransitionChip` must be registered in ha_config::CHIP_REGISTRY\nnote: run with `RUST_BACKTRACE=1` environment variable to display a backtrace\n\n\nfailures:\n    blackbox_phase1_shared_microchips_registered_and_wired_consistently\n\ntest result: FAILED. 0 passed; 1 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s\n\n",
+    "stderr_tail": "   Compiling ha-operators v0.1.0 (/Volumes/extension/playground/humanagent/phase1-l0-shared-microchips-20261219/crates/ha-operators)\n   Compiling ha-runtime v0.1.0 (/Volumes/extension/playground/humanagent/phase1-l0-shared-microchips-20261219/crates/ha-runtime)\n    Finished `test` profile [unoptimized + debuginfo] target(s) in 30.81s\n     Running tests/phase1_shared_microchips_blackbox.rs (/Volumes/Intel/cargo-target/debug/deps/phase1_shared_microchips_blackbox-60940706cab7fd07)\nerror: test failed, to rerun pass `-p ha-runtime --test phase1_shared_microchips_blackbox`\n",
+    "ran_at": "2026-12-19T15:19:07Z"
+  },
+  "whitebox_green": {
+    "cmd": "cargo test -p ha-operators --test phase1_shared_microchips_whitebox",
+    "exit_code": 0,
+    "stdout_tail": "\nrunning 4 tests\ntest whitebox_shared_task_lifecycle_chip_table_predicates ... ok\ntest whitebox_shared_time_window_chip_handles_clock_skew_zero_window_and_expiry ... ok\ntest whitebox_shared_actor_role_chip_classifies_all_roles ... ok\ntest whitebox_shared_fsm_transition_chip_evaluates_memory_reconcile_fsm ... ok\n\ntest result: ok. 4 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s\n\n",
+    "stderr_tail": "   Compiling ha-operators v0.1.0 (/Volumes/extension/playground/humanagent/phase1-l0-shared-microchips-20261219/crates/ha-operators)\n   Compiling ha-config v0.1.0 (/Volumes/extension/playground/humanagent/phase1-l0-shared-microchips-20261219/crates/ha-config)\n    Finished `test` profile [unoptimized + debuginfo] target(s) in 16.46s\n     Running tests/phase1_shared_microchips_whitebox.rs (/Volumes/Intel/cargo-target/debug/deps/phase1_shared_microchips_whitebox-9c0e7d68a3bc50c8)\n",
+    "ran_at": "2026-12-19T15:45:48Z"
+  },
+  "blackbox_green": {
+    "cmd": "cargo test -p ha-runtime --test phase1_shared_microchips_blackbox",
+    "exit_code": 0,
+    "stdout_tail": "\nrunning 1 test\ntest blackbox_phase1_shared_microchips_registered_and_wired_consistently ... ok\n\ntest result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s\n\n",
+    "stderr_tail": "   Compiling ha-operators v0.1.0 (/Volumes/extension/playground/humanagent/phase1-l0-shared-microchips-20261219/crates/ha-operators)\n   Compiling ha-runtime v0.1.0 (/Volumes/extension/playground/humanagent/phase1-l0-shared-microchips-20261219/crates/ha-runtime)\n    Finished `test` profile [unoptimized + debuginfo] target(s) in 16.16s\n     Running tests/phase1_shared_microchips_blackbox.rs (/Volumes/Intel/cargo-target/debug/deps/phase1_shared_microchips_blackbox-60940706cab7fd07)\n",
+    "ran_at": "2026-12-19T15:46:06Z"
+  },
+  "netlist_summary": {
+    "files_scanned": 419,
+    "circuits": 118,
+    "chips": 260,
+    "registered_chips": 128,
+    "objects": 29,
+    "relations": 21,
+    "transitions": 234,
+    "permissions": 200,
+    "sealed_refs": 8,
+    "indexed_files": 141,
+    "reused_step_fns": 7,
+    "single_chip_circuits": 0,
+    "empty_cold_circuits": 2,
+    "topology_errors": 0,
+    "registry_errors": 0,
+    "reuse_errors": 0,
+    "spec_warnings": 0
+  },
+  "updated_at": "2026-12-19T15:46:07Z",
+  "bug_bound_at": "2026-12-19T15:19:08Z",
+  "verified_at": "2026-12-19T15:46:07Z"
+}

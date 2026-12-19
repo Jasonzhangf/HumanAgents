@@ -115,6 +115,10 @@ pub const REGISTERED_CHIPS_TABLE: &[RegisteredChipEntry] = &[
     compiled_chip("s4_dependency_dependents_selector_chip", "shared_chips"),
     compiled_chip("task_ancestry_walker_chip", "shared_chips"),
     compiled_chip("actor_project_attribution_chip", "shared_chips"),
+    compiled_chip("shared_fsm_transition_chip", "shared_chips"),
+    compiled_chip("shared_time_window_chip", "shared_chips"),
+    compiled_chip("shared_actor_role_chip", "shared_chips"),
+    compiled_chip("shared_task_lifecycle_chip", "shared_chips"),
     // Non-subjects operator chips (3)
     compiled_chip("s5_local_browser_strategy_plan", "context_op"),
     compiled_chip("s5_static_system_prompt_plan", "context_op"),

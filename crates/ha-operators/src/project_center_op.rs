@@ -1496,14 +1496,13 @@ pub fn task_awaits_review(snap: &TaskSnapshot, has_live_reviewer_child: bool) ->
 
 /// Pure helper extracting whether a task has executed at least once (for RuntimeStatus `released` vs `not_started`).
 pub fn task_has_ever_run(snap: &TaskSnapshot) -> bool {
+    let flags = crate::shared_chips::shared_task_lifecycle_flags(snap.status);
     snap.turn_count > 0
         || snap.checkpoint.is_some()
         || !snap.checkpoints.is_empty()
-        || snap.status.is_terminal()
-        || matches!(
-            snap.status,
-            TaskStatus::ReadyForReview | TaskStatus::Waiting | TaskStatus::Blocked
-        )
+        || flags.is_terminal
+        || flags.is_waiting_or_paused
+        || snap.status == TaskStatus::ReadyForReview
 }
 
 // ---------------------------------------------------------------------------
@@ -1990,7 +1989,7 @@ pub fn has_terminated_ancestor(
         };
         if parent.archived
             || parent.stage == Some(TaskStage::Closed)
-            || matches!(parent.status, TaskStatus::Failed | TaskStatus::Stopped)
+            || crate::shared_chips::shared_task_lifecycle_flags(parent.status).is_failed_or_cancelled
         {
             return true;
         }
@@ -3095,7 +3094,9 @@ pub fn project_center_deliverable_journal_fallback_eligible(
     status: TaskStatus,
     delivery_outcome: Option<DeliveryOutcome>,
 ) -> bool {
-    matches!(status, TaskStatus::Succeeded | TaskStatus::ReadyForReview)
+    let flags = crate::shared_chips::shared_task_lifecycle_flags(status);
+    flags.is_closed_success
+        || status == TaskStatus::ReadyForReview
         || delivery_outcome == Some(DeliveryOutcome::VerifiedDelivered)
 }
 

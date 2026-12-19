@@ -367,9 +367,59 @@ pub fn evaluate_circuit_transition_with_rules(
 
 
 
+/// Evaluates circuit cooldown window `(now_ms, anchor_ms, window_ms)` via `SharedTimeWindowChip`.
+pub fn evaluate_circuit_cooldown_window(
+    now_ms: u64,
+    anchor_ms: u64,
+    window_ms: u64,
+) -> crate::shared_chips::SharedTimeWindowOutcome {
+    crate::shared_chips::eval_shared_time_window(now_ms, anchor_ms, window_ms)
+}
+
+/// Evaluates whether an active circuit cooldown deadline (`cooldown_until_ms`) has expired at `now_ms`,
+/// delegating deadline and clock-skew-safe remaining cooldown evaluation to `SharedTimeWindowChip`.
+pub fn is_circuit_cooldown_expired(now_ms: u64, cooldown_until_ms: Option<u64>) -> bool {
+    cooldown_until_ms
+        .is_some_and(|until_ms| evaluate_circuit_cooldown_window(now_ms, 0, until_ms).expired)
+}
+
+/// Computes remaining circuit cooldown milliseconds until `cooldown_until_ms` at `now_ms`
+/// via `SharedTimeWindowChip` (`0` when absent or already expired).
+pub fn circuit_cooldown_remaining_ms(now_ms: u64, cooldown_until_ms: Option<u64>) -> u64 {
+    cooldown_until_ms
+        .map(|until_ms| evaluate_circuit_cooldown_window(now_ms, 0, until_ms).remaining_ms)
+        .unwrap_or(0)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn circuit_cooldown_window_and_deadline_preserve_shared_chip_semantics() {
+        assert!(!is_circuit_cooldown_expired(1_000, None));
+        assert_eq!(circuit_cooldown_remaining_ms(1_000, None), 0);
+
+        // Zero deadline expires immediately.
+        assert!(is_circuit_cooldown_expired(0, Some(0)));
+        assert_eq!(circuit_cooldown_remaining_ms(0, Some(0)), 0);
+
+        // Active vs exact boundary deadline.
+        assert!(!is_circuit_cooldown_expired(59_999, Some(60_000)));
+        assert_eq!(circuit_cooldown_remaining_ms(59_999, Some(60_000)), 1);
+        assert!(is_circuit_cooldown_expired(60_000, Some(60_000)));
+        assert_eq!(circuit_cooldown_remaining_ms(60_000, Some(60_000)), 0);
+
+        // Clock-skew-safe anchor/window evaluation (`now_ms < anchor_ms` and `window_ms == 0`).
+        let skewed = evaluate_circuit_cooldown_window(1_000, 5_000, 10_000);
+        assert_eq!(skewed.elapsed_ms, 0);
+        assert_eq!(skewed.remaining_ms, 10_000);
+        assert!(!skewed.expired);
+
+        let zero_win = evaluate_circuit_cooldown_window(1_000, 5_000, 0);
+        assert!(zero_win.expired);
+        assert_eq!(zero_win.remaining_ms, 0);
+    }
 
 
     #[test]

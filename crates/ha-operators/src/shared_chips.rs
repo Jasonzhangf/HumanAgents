@@ -8,12 +8,12 @@ use std::collections::{HashMap, HashSet};
 /// SharedMainSessionClassifierChip: root control-plane task (no parent, control-plane runtime slot).
 pub fn shared_main_session_classifier(snap: &TaskSnapshot) -> bool {
     snap.parent_task_id.is_none()
-        && crate::fsm::lookup_role_policy_for_key(
+        && shared_actor_role_identity(
             crate::fsm::effective_runtime_slot(snap),
             snap.subagent_role,
             snap.is_design_member(),
         )
-        .is_control_plane_slot
+        .is_control_plane
 }
 
 /// TaskAncestryWalkerChip: walk `parent_task_id` chain up to `max_hops` (cycle-safe).
@@ -200,6 +200,430 @@ pub fn s4_dependency_dependents_selector_chip() -> impl CompositeChip<S4WakePoli
         Chip::new("ValidateS4DependencyDependentsSelectorChip", "completed_task_and_graph", "validated_dependents", Effect::Pure, s4_dep_validate),
         Chip::new("S4DependencyDependentsSelectorChip", "validated_dependents", "dependent_tasks", Effect::Pure, s4_dep_select),
     ])
+}
+
+// ============================================================================
+// Phase 1 Solid Shared L0 / L1 Micro-Chips
+// ============================================================================
+
+/// L0-1: Universal ontology-bound FSM transition evaluation chip shared by all FSMs.
+pub struct SharedFsmTransitionPolicy<S: Copy + Eq + Ord + 'static, Op: Copy + Eq + Ord + 'static, Ctx: 'static> {
+    pub table: &'static pipeline_runtime::ontology::Transitions<'static, S, Op, Ctx>,
+    pub deny_reason: fn(S, Op) -> &'static str,
+}
+
+pub struct SharedFsmTransitionRequest<'a, S: Copy + Eq + Ord, Op: Copy + Eq + Ord, Ctx> {
+    pub state: S,
+    pub op: Op,
+    pub ctx: &'a Ctx,
+}
+
+fn shared_fsm_validate<'a, S: Copy + Eq + Ord + 'static, Op: Copy + Eq + Ord + 'static, Ctx: 'static>(
+    _c: &SharedFsmTransitionPolicy<S, Op, Ctx>,
+    r: SharedFsmTransitionRequest<'a, S, Op, Ctx>,
+) -> Result<SharedFsmTransitionRequest<'a, S, Op, Ctx>, String> {
+    Ok(r)
+}
+
+fn shared_fsm_eval<S: Copy + Eq + Ord + 'static, Op: Copy + Eq + Ord + 'static, Ctx: 'static>(
+    c: &SharedFsmTransitionPolicy<S, Op, Ctx>,
+    r: SharedFsmTransitionRequest<'_, S, Op, Ctx>,
+) -> Result<S, String> {
+    match c.table.transition(r.state, r.op, r.ctx) {
+        Ok(next) => Ok(next),
+        Err("ONTOLOGY_TRANSITION_MISSING") => Err((c.deny_reason)(r.state, r.op).to_string()),
+        Err(code) => Err(code.to_string()),
+    }
+}
+
+#[compile_chips(typed)]
+pub fn shared_fsm_transition_chip<
+    'a,
+    S: Copy + Eq + Ord + 'static,
+    Op: Copy + Eq + Ord + 'static,
+    Ctx: 'static,
+>() -> impl CompositeChip<SharedFsmTransitionPolicy<S, Op, Ctx>, SharedFsmTransitionRequest<'a, S, Op, Ctx>, S> {
+    StaticChain::bind_chips(
+        "SharedFsmTransitionChip",
+        "fsm_transition_request",
+        "fsm_next_state",
+        [
+            Chip::new(
+                "ValidateSharedFsmTransitionChip",
+                "fsm_transition_request",
+                "validated_fsm_transition",
+                Effect::Pure,
+                shared_fsm_validate,
+            ),
+            Chip::new(
+                "SharedFsmTransitionChip",
+                "validated_fsm_transition",
+                "fsm_next_state",
+                Effect::Pure,
+                shared_fsm_eval,
+            ),
+        ],
+    )
+}
+
+/// L0-2: Universal clock-skew-safe time window / timeout / cooldown / stall chip.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct SharedTimeWindowPolicyTable {
+    pub zero_window_expires_immediately: bool,
+}
+
+pub const SHARED_TIME_WINDOW_POLICY_TABLE: SharedTimeWindowPolicyTable =
+    SharedTimeWindowPolicyTable {
+        zero_window_expires_immediately: true,
+    };
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub struct SharedTimeWindowRequest {
+    pub now_ms: u64,
+    pub anchor_ms: u64,
+    pub window_ms: u64,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub struct SharedTimeWindowOutcome {
+    pub elapsed_ms: u64,
+    pub remaining_ms: u64,
+    pub expired: bool,
+}
+
+pub fn eval_shared_time_window(now_ms: u64, anchor_ms: u64, window_ms: u64) -> SharedTimeWindowOutcome {
+    shared_time_window_chip()
+        .run(
+            &SHARED_TIME_WINDOW_POLICY_TABLE,
+            SharedTimeWindowRequest {
+                now_ms,
+                anchor_ms,
+                window_ms,
+            },
+        )
+        .expect("SharedTimeWindowChip is infallible for valid u64 timestamps")
+}
+
+fn shared_time_window_validate(
+    _c: &SharedTimeWindowPolicyTable,
+    r: SharedTimeWindowRequest,
+) -> Result<SharedTimeWindowRequest, String> {
+    Ok(r)
+}
+
+fn shared_time_window_eval(
+    c: &SharedTimeWindowPolicyTable,
+    r: SharedTimeWindowRequest,
+) -> Result<SharedTimeWindowOutcome, String> {
+    let elapsed_ms = r.now_ms.saturating_sub(r.anchor_ms);
+    if r.window_ms == 0 {
+        return Ok(SharedTimeWindowOutcome {
+            elapsed_ms,
+            remaining_ms: 0,
+            expired: c.zero_window_expires_immediately,
+        });
+    }
+    let remaining_ms = r.window_ms.saturating_sub(elapsed_ms);
+    Ok(SharedTimeWindowOutcome {
+        elapsed_ms,
+        remaining_ms,
+        expired: elapsed_ms >= r.window_ms,
+    })
+}
+
+#[compile_chips(typed)]
+pub fn shared_time_window_chip(
+) -> impl CompositeChip<SharedTimeWindowPolicyTable, SharedTimeWindowRequest, SharedTimeWindowOutcome>
+{
+    StaticChain::bind_chips(
+        "SharedTimeWindowChip",
+        "time_window_request",
+        "time_window_outcome",
+        [
+            Chip::new(
+                "ValidateSharedTimeWindowChip",
+                "time_window_request",
+                "validated_time_window",
+                Effect::Pure,
+                shared_time_window_validate,
+            ),
+            Chip::new(
+                "SharedTimeWindowChip",
+                "validated_time_window",
+                "time_window_outcome",
+                Effect::Pure,
+                shared_time_window_eval,
+            ),
+        ],
+    )
+}
+
+/// L1-1: Shared actor role identity & control-plane classifier chip.
+#[derive(Debug, Clone, Copy)]
+pub struct SharedActorRoleRequest<'a> {
+    pub actor_key: &'a str,
+    pub subagent_role: Option<ha_types::SubagentRole>,
+    pub is_design_member: bool,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct SharedActorRoleIdentity {
+    pub is_ceo: bool,
+    pub is_explicit: bool,
+    pub is_implicit: bool,
+    pub is_reviewer: bool,
+    pub is_worker: bool,
+    pub is_control_plane: bool,
+}
+
+pub fn shared_actor_role_identity(
+    actor_key: &str,
+    subagent_role: Option<ha_types::SubagentRole>,
+    is_design_member: bool,
+) -> SharedActorRoleIdentity {
+    shared_actor_role_chip()
+        .run(
+            &SharedChipPolicyTable,
+            SharedActorRoleRequest {
+                actor_key,
+                subagent_role,
+                is_design_member,
+            },
+        )
+        .expect("SharedActorRoleChip is infallible")
+}
+
+fn shared_actor_role_validate<'a>(
+    _c: &SharedChipPolicyTable,
+    r: SharedActorRoleRequest<'a>,
+) -> Result<SharedActorRoleRequest<'a>, String> {
+    Ok(r)
+}
+
+fn shared_actor_role_eval(
+    _c: &SharedChipPolicyTable,
+    r: SharedActorRoleRequest<'_>,
+) -> Result<SharedActorRoleIdentity, String> {
+    let policy =
+        crate::fsm::lookup_role_policy_for_key(r.actor_key, r.subagent_role, r.is_design_member);
+    let slot = r.actor_key.trim().rsplit(':').next().unwrap_or("").trim();
+    let is_ceo = slot.eq_ignore_ascii_case("ceo");
+    let is_explicit = slot.eq_ignore_ascii_case("explicit");
+    let is_implicit = slot.eq_ignore_ascii_case("implicit") && r.subagent_role.is_none();
+    let is_reviewer = matches!(r.subagent_role, Some(ha_types::SubagentRole::Reviewer));
+    let is_worker = matches!(r.subagent_role, Some(ha_types::SubagentRole::Worker));
+    Ok(SharedActorRoleIdentity {
+        is_ceo,
+        is_explicit,
+        is_implicit,
+        is_reviewer,
+        is_worker,
+        is_control_plane: policy.is_control_plane_slot,
+    })
+}
+
+#[compile_chips(typed)]
+pub fn shared_actor_role_chip<'a>(
+) -> impl CompositeChip<SharedChipPolicyTable, SharedActorRoleRequest<'a>, SharedActorRoleIdentity>
+{
+    StaticChain::bind_chips(
+        "SharedActorRoleChip",
+        "actor_role_request",
+        "actor_role_identity",
+        [
+            Chip::new(
+                "ValidateSharedActorRoleChip",
+                "actor_role_request",
+                "validated_actor_role",
+                Effect::Pure,
+                shared_actor_role_validate,
+            ),
+            Chip::new(
+                "SharedActorRoleChip",
+                "validated_actor_role",
+                "actor_role_identity",
+                Effect::Pure,
+                shared_actor_role_eval,
+            ),
+        ],
+    )
+}
+
+/// L1-2: Declarative table-driven task lifecycle predicate chip.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct TaskLifecyclePredicateRow {
+    pub status: ha_types::TaskStatus,
+    pub flags: SharedTaskLifecycleFlags,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub struct SharedTaskLifecycleFlags {
+    pub is_terminal: bool,
+    pub is_live: bool,
+    pub is_waiting_or_paused: bool,
+    pub is_closed_success: bool,
+    pub is_failed_or_cancelled: bool,
+}
+
+pub const TASK_LIFECYCLE_PREDICATE_TABLE: &[TaskLifecyclePredicateRow] = &[
+    TaskLifecyclePredicateRow {
+        status: ha_types::TaskStatus::Created,
+        flags: SharedTaskLifecycleFlags {
+            is_terminal: false,
+            is_live: true,
+            is_waiting_or_paused: false,
+            is_closed_success: false,
+            is_failed_or_cancelled: false,
+        },
+    },
+    TaskLifecyclePredicateRow {
+        status: ha_types::TaskStatus::Queued,
+        flags: SharedTaskLifecycleFlags {
+            is_terminal: false,
+            is_live: true,
+            is_waiting_or_paused: false,
+            is_closed_success: false,
+            is_failed_or_cancelled: false,
+        },
+    },
+    TaskLifecyclePredicateRow {
+        status: ha_types::TaskStatus::Running,
+        flags: SharedTaskLifecycleFlags {
+            is_terminal: false,
+            is_live: true,
+            is_waiting_or_paused: false,
+            is_closed_success: false,
+            is_failed_or_cancelled: false,
+        },
+    },
+    TaskLifecyclePredicateRow {
+        status: ha_types::TaskStatus::Waiting,
+        flags: SharedTaskLifecycleFlags {
+            is_terminal: false,
+            is_live: true,
+            is_waiting_or_paused: true,
+            is_closed_success: false,
+            is_failed_or_cancelled: false,
+        },
+    },
+    TaskLifecyclePredicateRow {
+        status: ha_types::TaskStatus::Blocked,
+        flags: SharedTaskLifecycleFlags {
+            is_terminal: false,
+            is_live: true,
+            is_waiting_or_paused: true,
+            is_closed_success: false,
+            is_failed_or_cancelled: false,
+        },
+    },
+    TaskLifecyclePredicateRow {
+        status: ha_types::TaskStatus::ReadyForReview,
+        flags: SharedTaskLifecycleFlags {
+            is_terminal: false,
+            is_live: true,
+            is_waiting_or_paused: false,
+            is_closed_success: false,
+            is_failed_or_cancelled: false,
+        },
+    },
+    TaskLifecyclePredicateRow {
+        status: ha_types::TaskStatus::Succeeded,
+        flags: SharedTaskLifecycleFlags {
+            is_terminal: true,
+            is_live: false,
+            is_waiting_or_paused: false,
+            is_closed_success: true,
+            is_failed_or_cancelled: false,
+        },
+    },
+    TaskLifecyclePredicateRow {
+        status: ha_types::TaskStatus::Stopped,
+        flags: SharedTaskLifecycleFlags {
+            is_terminal: true,
+            is_live: false,
+            is_waiting_or_paused: false,
+            is_closed_success: false,
+            is_failed_or_cancelled: true,
+        },
+    },
+    TaskLifecyclePredicateRow {
+        status: ha_types::TaskStatus::Failed,
+        flags: SharedTaskLifecycleFlags {
+            is_terminal: true,
+            is_live: false,
+            is_waiting_or_paused: false,
+            is_closed_success: false,
+            is_failed_or_cancelled: true,
+        },
+    },
+];
+
+#[derive(Debug, Clone, Copy)]
+pub struct TaskLifecyclePredicatePolicy {
+    pub table: &'static [TaskLifecyclePredicateRow],
+}
+
+pub const TASK_LIFECYCLE_PREDICATE_POLICY: TaskLifecyclePredicatePolicy =
+    TaskLifecyclePredicatePolicy {
+        table: TASK_LIFECYCLE_PREDICATE_TABLE,
+    };
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct SharedTaskLifecycleRequest {
+    pub status: ha_types::TaskStatus,
+}
+
+pub fn shared_task_lifecycle_flags(status: ha_types::TaskStatus) -> SharedTaskLifecycleFlags {
+    shared_task_lifecycle_chip()
+        .run(
+            &TASK_LIFECYCLE_PREDICATE_POLICY,
+            SharedTaskLifecycleRequest { status },
+        )
+        .expect("TASK_LIFECYCLE_PREDICATE_TABLE covers every TaskStatus variant")
+}
+
+fn shared_task_lifecycle_validate(
+    _c: &TaskLifecyclePredicatePolicy,
+    r: SharedTaskLifecycleRequest,
+) -> Result<SharedTaskLifecycleRequest, String> {
+    Ok(r)
+}
+
+fn shared_task_lifecycle_eval(
+    c: &TaskLifecyclePredicatePolicy,
+    r: SharedTaskLifecycleRequest,
+) -> Result<SharedTaskLifecycleFlags, String> {
+    appsdk_table_engine::find_rule(c.table, |row| row.status == r.status)
+        .map_err(|e| format!("TASK_LIFECYCLE_PREDICATE_TABLE conflict: {e}"))?
+        .map(|row| row.flags)
+        .ok_or_else(|| format!("TASK_LIFECYCLE_PREDICATE_TABLE missing status {:?}", r.status))
+}
+
+#[compile_chips(typed)]
+pub fn shared_task_lifecycle_chip(
+) -> impl CompositeChip<TaskLifecyclePredicatePolicy, SharedTaskLifecycleRequest, SharedTaskLifecycleFlags>
+{
+    StaticChain::bind_chips(
+        "SharedTaskLifecycleChip",
+        "task_lifecycle_request",
+        "task_lifecycle_flags",
+        [
+            Chip::new(
+                "ValidateSharedTaskLifecycleChip",
+                "task_lifecycle_request",
+                "validated_task_lifecycle",
+                Effect::Pure,
+                shared_task_lifecycle_validate,
+            ),
+            Chip::new(
+                "SharedTaskLifecycleChip",
+                "validated_task_lifecycle",
+                "task_lifecycle_flags",
+                Effect::Pure,
+                shared_task_lifecycle_eval,
+            ),
+        ],
+    )
 }
 
 #[cfg(test)]

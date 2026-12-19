@@ -87,14 +87,21 @@ fn select_stall_watchdog_rule(
     retry_backoff_pending: bool,
     restart_already_recorded: bool,
 ) -> Option<&'static StallWatchdogRule> {
+    let (now_ticks, anchor_ticks) = if facts.idle_secs >= 0 {
+        (facts.idle_secs as u64, 0)
+    } else {
+        (0, facts.idle_secs.unsigned_abs())
+    };
+    let window = crate::shared_chips::eval_shared_time_window(
+        now_ticks,
+        anchor_ticks,
+        facts.threshold_secs,
+    );
+    let threshold_reached = facts.idle_secs >= 0 && window.expired;
     appsdk_table_engine::find_rule(STALL_WATCHDOG_TABLE, |rule| {
         let threshold_matches = match rule.fact {
-            StallWatchdogThreshold::Below => {
-                i128::from(facts.idle_secs) < i128::from(facts.threshold_secs)
-            }
-            StallWatchdogThreshold::Reached => {
-                i128::from(facts.idle_secs) >= i128::from(facts.threshold_secs)
-            }
+            StallWatchdogThreshold::Below => !threshold_reached,
+            StallWatchdogThreshold::Reached => threshold_reached,
         };
         threshold_matches
             && rule
@@ -1267,6 +1274,53 @@ mod tests {
                 in_queue: false,
             }),
             ZombieNonBlockedAction::ReEnqueueDroppedQueuedTask
+        );
+    }
+
+    #[test]
+    fn stall_watchdog_step_preserves_clock_skew_zero_window_and_boundary_semantics() {
+        // Clock skew (negative idle_secs) stays Active/Noop even when threshold_secs == 0.
+        assert_eq!(
+            evaluate_stall_watchdog_step(-5, 0, false, false),
+            (
+                StallWatchdogState::Active,
+                StallWatchdogOp::Noop,
+                StallWatchdogState::Active,
+            )
+        );
+        assert_eq!(
+            evaluate_stall_watchdog_step(-1, 60, false, false),
+            (
+                StallWatchdogState::Active,
+                StallWatchdogOp::Noop,
+                StallWatchdogState::Active,
+            )
+        );
+        // Zero threshold expires immediately when idle_secs >= 0.
+        assert_eq!(
+            evaluate_stall_watchdog_step(0, 0, false, false),
+            (
+                StallWatchdogState::Stalled,
+                StallWatchdogOp::RestartOnce,
+                StallWatchdogState::Stalled,
+            )
+        );
+        // Below vs exact threshold boundary.
+        assert_eq!(
+            evaluate_stall_watchdog_step(59, 60, false, false),
+            (
+                StallWatchdogState::Active,
+                StallWatchdogOp::Noop,
+                StallWatchdogState::Active,
+            )
+        );
+        assert_eq!(
+            evaluate_stall_watchdog_step(60, 60, false, false),
+            (
+                StallWatchdogState::Stalled,
+                StallWatchdogOp::RestartOnce,
+                StallWatchdogState::Stalled,
+            )
         );
     }
 
