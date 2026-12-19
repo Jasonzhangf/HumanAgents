@@ -353,7 +353,7 @@ fn op_bug_update((st, id, body): ResourceOpCall) -> ResourceOpOutcome {
             None => None,
         };
         let discard = opt_bool(&body, "discard", false);
-        ha_runtime::subjects::s2_archive::update_bug_via_chip(
+        ha_runtime::bugs::update_bug_via_chip(
             &st.runtime,
             &id,
             status,

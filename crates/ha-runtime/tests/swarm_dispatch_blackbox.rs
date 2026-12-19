@@ -243,7 +243,7 @@ async fn sample_04_invalid_role_kind_or_archive_rejected_with_zero_residue_and_z
             "user",
         )
         .unwrap();
-    ha_runtime::subjects::s2_archive::update_bug_via_chip(&rt, &closed_bug_a.bug_id, Some(ha_types::BugStatus::Closed), Some("已验证关闭"), Some("fixed"), None, None, true, None, "user")
+    ha_runtime::bugs::update_bug_via_chip(&rt, &closed_bug_a.bug_id, Some(ha_types::BugStatus::Closed), Some("已验证关闭"), Some("fixed"), None, None, true, None, "user")
         .unwrap();
     let foreign_bug_b = rt
         .create_bug(
@@ -561,7 +561,7 @@ async fn extra_internal_subtasks_and_reviewer_mint_zero_subtickets_and_inherit_a
 
     // 3) When the parent Feature archive was closed in the same project, spawning a follow-up Worker
     //    auto-reopens the same-project archive instead of failing the model turn.
-    ha_runtime::subjects::s2_archive::update_bug_via_chip(&rt, &feat.bug_id, Some(ha_types::BugStatus::Closed), Some("提前关闭档案"), Some("closed"), None, None, true, None, "user")
+    ha_runtime::bugs::update_bug_via_chip(&rt, &feat.bug_id, Some(ha_types::BugStatus::Closed), Some("提前关闭档案"), Some("closed"), None, None, true, None, "user")
         .unwrap();
     let stale_worker = rt
         .handle_kernel_tool(
@@ -1677,7 +1677,7 @@ async fn remediation_1_long_horizon_ticketless_dispatch_preserves_archive_beyond
     assert_eq!(w2_v["inheritedBugIds"], json!([feat.bug_id]));
 
     // 3) When the Feature archive was closed in the same project, spawning wave-3 Worker auto-reopens it cleanly.
-    ha_runtime::subjects::s2_archive::update_bug_via_chip(&rt, &feat.bug_id, Some(ha_types::BugStatus::Closed), Some("旧档案不再用于派发"), Some("超过 150 条事件后继续验证档案校验"), None, None, true, None, "framework-reconcile")
+    ha_runtime::bugs::update_bug_via_chip(&rt, &feat.bug_id, Some(ha_types::BugStatus::Closed), Some("旧档案不再用于派发"), Some("超过 150 条事件后继续验证档案校验"), None, None, true, None, "framework-reconcile")
         .unwrap();
     let w3_res = rt
         .handle_kernel_tool(

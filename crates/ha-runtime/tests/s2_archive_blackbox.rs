@@ -1,11 +1,11 @@
-//! Blackbox tests for S2 Archive (`Bug` / `Feature`) runtime Subject (`subjects::s2_archive`).
+//! Blackbox tests for S2 Archive (`Bug` / `Feature`) runtime Subject (`bugs`).
 //! Verifies end-to-end creation, dispatch, transition/self-close, reopen resolution clearing,
 //! closed re-dispatch rejection, and truthful journal reads through public `KernelRuntime`
-//! and `subjects::s2_archive` entrypoints.
+//! and `bugs` entrypoints.
 
 use ha_config::{resolve_kernel_config, ConfigOverrides};
 use ha_operators::task_ops::TaskCreateInput;
-use ha_runtime::subjects::s2_archive::{
+use ha_runtime::bugs::{
     create_bug_via_chip, dispatch_bug_via_chip, update_bug_via_chip,
 };
 use ha_runtime::{CreateTrustLevel, KernelRuntime};
@@ -391,7 +391,7 @@ async fn s2_archive_full_lifecycle_through_chips_and_runtime() {
     let bad_discard = update_bug_via_chip(&rt, &bug2.bug_id, Some(BugStatus::Resolved), None, None, None, None, true, None, "user")
         .unwrap_err();
     assert!(bad_discard.to_string().contains("status=\"closed\""));
-    let discarded = ha_runtime::subjects::s2_archive::update_bug_via_chip(&rt, &bug2.bug_id, Some(ha_types::BugStatus::Closed), Some("duplicate"), None, None, None, true, None, "user")
+    let discarded = ha_runtime::bugs::update_bug_via_chip(&rt, &bug2.bug_id, Some(ha_types::BugStatus::Closed), Some("duplicate"), None, None, None, true, None, "user")
         .unwrap();
     assert_eq!(discarded.status, BugStatus::Closed);
     assert!(discarded.discarded);

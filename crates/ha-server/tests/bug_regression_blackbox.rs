@@ -1778,7 +1778,7 @@ async fn blackbox_business_archive_admission_before_ticket_effects() {
     let key = ha_types::default_explicit_agent_for_project(project);
     let bug = rt.create_bug(Some(project), ha_types::BugKind::Bug, "wrong kind", "desc", None, None, vec![], vec![], "user").unwrap();
     let closed = rt.create_bug(Some(project), ha_types::BugKind::Feature, "closed", "desc", None, None, vec![], vec![], "user").unwrap();
-    ha_runtime::subjects::s2_archive::update_bug_via_chip(&rt, &closed.bug_id, Some(ha_types::BugStatus::Closed), Some("no work"), None, None, None, true, None, "user").unwrap();
+    ha_runtime::bugs::update_bug_via_chip(&rt, &closed.bug_id, Some(ha_types::BugStatus::Closed), Some("no work"), None, None, None, true, None, "user").unwrap();
     let foreign = rt.create_bug(Some(ha_types::DEFAULT_GLOBAL_PROJECT_ID), ha_types::BugKind::Feature, "foreign", "desc", None, None, vec![], vec![], "user").unwrap();
     let client = reqwest::Client::new();
     let before_tasks = rt.list_tasks(None).len();
