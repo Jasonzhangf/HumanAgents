@@ -2563,7 +2563,7 @@
         "id": "ask.user",
         "modelTool": {
           "backend": "kernel_runtime",
-          "description": "Ask user for spec_confirm or approval_blocker decision (ends turn).",
+          "description": "Ask user for spec_confirm/approval_blocker decision (ends turn).",
           "execClass": "mutating",
           "exposeToModel": true,
           "params": {
@@ -4415,7 +4415,7 @@
         "id": "exec_command",
         "modelTool": {
           "backend": "workspace_tool_op",
-          "description": "Run shell command (<=5s inline; >5s auto-detaches to background jobId).",
+          "description": "Run shell command (<=5s inline; >5s detaches to jobId).",
           "execClass": "mutating",
           "exposeToModel": true,
           "params": {
@@ -6781,7 +6781,7 @@
         "id": "read_image",
         "modelTool": {
           "backend": "workspace_tool_op",
-          "description": "Read a local image (png/jpg/webp/gif) into the next request.",
+          "description": "Read local image (png/jpg/webp/gif) into next request.",
           "execClass": "pure_readonly",
           "exposeToModel": true,
           "params": {
@@ -7738,7 +7738,7 @@
         "id": "swarm.spawn",
         "modelTool": {
           "backend": "kernel_runtime",
-          "description": "Spawn managed task or parallel subagents.",
+          "description": "Spawn task or subagents.",
           "execClass": "mutating",
           "exposeToModel": true,
           "params": {
@@ -8284,7 +8284,7 @@
         "id": "task.close",
         "modelTool": {
           "backend": "kernel_runtime",
-          "description": "Formally close completed task (enforces ReviewReceipt on code delivery).",
+          "description": "Formally close completed task (ReviewReceipt enforced).",
           "execClass": "mutating",
           "exposeToModel": true,
           "params": {
@@ -9240,7 +9240,7 @@
         "id": "tool.help",
         "modelTool": {
           "backend": "kernel_runtime",
-          "description": "Load full schemas, parameter docs, and examples for any hot or cold tool group.",
+          "description": "Load schemas, parameter docs, examples for any hot/cold tool.",
           "execClass": "read_query",
           "exposeToModel": true,
           "params": {
@@ -9382,7 +9382,7 @@
         "id": "user.reply",
         "modelTool": {
           "backend": "kernel_runtime",
-          "description": "Centralized live UI update & rich presentation tool for the user session: publish progress updates, summaries, structured tables, static HTML previews, Mermaid diagrams, deliverable files, or images directly to the chat UI without ending the turn.",
+          "description": "Live UI updates and rich artifacts for the user session (no turn end).",
           "execClass": "mutating",
           "exposeToModel": true,
           "params": {

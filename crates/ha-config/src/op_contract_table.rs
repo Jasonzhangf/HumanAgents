@@ -695,7 +695,7 @@ const SWARM_SPAWN_PARAMS: &[ParamSpec] = &[
 pub const OPERATION_CONTRACT_TABLE: &[OpContractRow] = &[
     // 0. Layer-1 / Layer-2 Meta-Tool Bridge (2)
     kr_ro("tool.help", R::ALL, perm("all_agents", "readonly_query", SRC),
-        "Load full schemas, parameter docs, and examples for any hot or cold tool group.",
+        "Load schemas, parameter docs, examples for any hot/cold tool.",
         &[opt("group", Str, "Group code or 'all'."), opt("names", StrArray, "Specific tool names to inspect.")])
         .with_group(G::Core).with_hot(R::ALL)
         .with_l2("Example: tool.help(group=\"ledger\") or tool.help(names=[\"patrol.create\", \"turn.end\"])."),
@@ -712,7 +712,7 @@ pub const OPERATION_CONTRACT_TABLE: &[OpContractRow] = &[
         .with_group(G::Workspace).with_hot(R::ALL)
         .with_l2("Alias: file.read. Example: read_file(path=\"src/main.rs\")."),
     ws_ro("read_image", R::ALL, perm("all_agents", "sandbox_read", SRC),
-        "Read a local image (png/jpg/webp/gif) into the next request.",
+        "Read local image (png/jpg/webp/gif) into next request.",
         &[req("path", Str, "Local image file path (absolute or relative to workspace)."), opt("purpose", Str, PURPOSE_DESC)])
         .with_group(G::Workspace).with_hot(R::ALL)
         .with_l2("Image bytes are sent ONLY in the next single model request; subsequent turns retain only a text placeholder. Re-call read_image if needed. Example: read_image(path=\"screenshots/home.png\")."),
@@ -727,7 +727,7 @@ pub const OPERATION_CONTRACT_TABLE: &[OpContractRow] = &[
         .with_group(G::Workspace).with_hot(R::WORKSPACE_WRITERS)
         .with_l2("Alias: file.edit. `oldText` must match exact existing text including whitespace."),
     ws_mut("exec_command", R::ALL_NON_DESIGN.without(R::MEMORY), perm("all_agents", "sandbox_and_safety_guard", SRC),
-        "Run shell command (<=5s inline; >5s auto-detaches to background jobId).",
+        "Run shell command (<=5s inline; >5s detaches to jobId).",
         &[req("command", Str, ""), opt("purpose", Str, PURPOSE_DESC), opt("timeoutMs", Int, "Total timeout override in ms (default 180000; managed 600000; max 3600000)."), opt("timeoutSecs", Int, "Total timeout override in seconds (default 180; managed 600; max 3600)."), opt("managed", Bool, "If true, detach immediately returning jobId."), opt("wakePolicy", StrEnum(&["each", "all"]), "Interrupt wakeup policy: 'each' (default) or 'all'.")])
         .with_group(G::Workspace).with_hot(R::ALL_NON_DESIGN.without(R::MEMORY))
         .with_l2("Alias: shell. Commands >5s (or managed=true) losslessly auto-detach into ManagedExecJob and return jobId—immediately call turn.end(outcome=\"succeeded\") to sleep until interrupt delivery wakes you (never spin-poll exec.status in the same turn). Example: exec_command(command=\"cargo test -p ha-config\", managed=true, wakePolicy=\"each\")."),
@@ -759,7 +759,7 @@ pub const OPERATION_CONTRACT_TABLE: &[OpContractRow] = &[
 
     // 2. Unified Swarm Orchestration Primitives (7)
     kr_mut_alias("swarm.spawn", &["task.create"], R::ORCH, perm("ceo", "explicit_or_ceo_target_only", SRC),
-        "Spawn managed task or parallel subagents.",
+        "Spawn task or subagents.",
         SWARM_SPAWN_PARAMS)
         .with_group(G::Swarm).with_hot(R::MGR.or(R::IMPLICIT))
         .with_l2("Alias: task.create. Explicit omits role to delegate to Implicit Leader. Implicit sets role='worker'|'reviewer'|'auditor' (prefer shards=[...] for parallel fan-out). Example: swarm.spawn(title=\"Fix parser\", directive=\"...\", taskKind=\"bug\", bugIds=[\"BUG-12\"])."),
@@ -865,14 +865,14 @@ pub const OPERATION_CONTRACT_TABLE: &[OpContractRow] = &[
         .with_group(G::Admin).with_hot(R::NONE)
         .with_l2("Example: policy.manage(action=\"add_allowed_path\", scope=\"project\", projectId=\"proj-x\", path=\"/extra/dir\")."),
     kr_exit("task.close", EndTurnWhenSelfTask, R::MGR.or(R::AUDITOR).or(R::DESIGN_BOTH), perm("explicit", "no_live_subtasks", "crates/ha-operators/src/fsm/task_fsm_op.rs:297"),
-        "Formally close completed task (enforces ReviewReceipt on code delivery).",
+        "Formally close completed task (ReviewReceipt enforced).",
         &[opt("taskId", Str, "Target taskId; omit or \"\" for own root session."), opt("outcome", Str, ""), opt("deliveryOutcome", StrEnum(DELIVERY_OUTCOMES), "Delivery outcome."), req("summary", Str, "Short internal 1-line checkpoint log (recorded in checkpoint history, not the user answer)."), opt_for("userReply", Str, "Required complete, self-contained final answer shown directly to the user when closing own succeeded Explicit/CEO task (forbidden on internal child tasks). Answer the user's exact request directly in plain language—concise by default, full scannable list/details whenever requested; never write phantom pointers like '详见正文' or internal meta-talk.", R::MGR)])
         .with_group(G::Task).with_hot(R::MGR.or(R::AUDITOR).or(R::DESIGN_BOTH))
         .with_l2("Closing your own root Explicit/CEO task (taskId=\"\") commits the terminal checkpoint, publishes the single user-visible Summary card (userReply), cascade-closes delivered children, and ends the turn immediately. Internal roles close without userReply."),
 
     // 5. Escalation & Single-Hop Approval (7)
     kr_mut_alias("user.reply", &["user.update"], R::MGR, perm("explicit", "same_channel_reply", SRC),
-        "Centralized live UI update & rich presentation tool for the user session: publish progress updates, summaries, structured tables, static HTML previews, Mermaid diagrams, deliverable files, or images directly to the chat UI without ending the turn.",
+        "Live UI updates and rich artifacts for the user session (no turn end).",
         &[
             opt("message", Str, "Main prose or Markdown update shown directly in the user session."),
             opt("title", Str, "Optional card/section headline for this update or deliverable."),
@@ -889,7 +889,7 @@ pub const OPERATION_CONTRACT_TABLE: &[OpContractRow] = &[
         .with_group(G::Approval).with_hot(R::MGR)
         .with_l2("Call user.reply (alias user.update) to push live progress and rich artifacts (table, htmlPath, html, mermaid, files, images) straight into the chat UI. Never start background python http.server just to preview static HTML—write the .html file and call user.reply(htmlPath=...)."),
     kr_exit_ceo("ask.user", EndTurnAlways, R::MGR.or(R::AUDITOR), perm("explicit", "active_ceo_node_only", "crates/ha-operators/src/fsm/turn_tool_policy_op.rs:68"),
-        "Ask user for spec_confirm or approval_blocker decision (ends turn).",
+        "Ask user for spec_confirm/approval_blocker decision (ends turn).",
         &[opt("mode", StrEnum(&["approval_blocker", "spec_confirm"]), "'spec_confirm' or 'approval_blocker' (default)."), opt("specSummary", Str, "Required for spec_confirm."), opt("executionPlan", Str, "Required for spec_confirm."), opt("acceptanceCriteria", Str, "Required for spec_confirm."), opt("openQuestions", Str, "Optional for spec_confirm."), opt("recommended", Str, "Optional for spec_confirm."), opt("approvalItem", Str, "Required for approval_blocker."), opt("background", Str, "Required for approval_blocker."), opt("doneSoFar", Str, "Required for approval_blocker."), opt("blocker", Str, "Required for approval_blocker."), opt("whyHumanRequired", Str, "Required for approval_blocker."), opt("whyAgentCannotDo", Str, "Required for approval_blocker."), req("options", StrArray, "Actionable options."), opt("question", Str, "Summary headline question."), opt("multiSelect", Bool, "Multi-select flag.")])
         .with_group(G::Approval).with_hot(R::MGR.or(R::AUDITOR))
         .with_l2("mode='spec_confirm': fill specSummary, executionPlan, acceptanceCriteria, options (+ optional openQuestions/recommended). mode='approval_blocker' (default): fill approvalItem, background, doneSoFar, blocker, whyHumanRequired, whyAgentCannotDo, options. Never call on ordinary Q&A."),

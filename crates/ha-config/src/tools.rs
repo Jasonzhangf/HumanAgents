@@ -142,14 +142,14 @@ pub fn build_cold_tool_index_for_mask(mask: RoleSurfaceMask, is_active_ceo_node:
             .map(|r| r.name)
             .collect();
         if !names.is_empty() {
-            lines.push(format!("  - {}: {}", grp.code, names.join(", ")));
+            lines.push(format!("{}:{}", grp.code, names.join(",")));
         }
     }
     if lines.is_empty() {
         String::new()
     } else {
         format!(
-            "Cold groups (tool.help(group=...) for schemas/examples, tool.call(name, arguments) to run):\n{}",
+            "Cold: tool.help(group=..) schema; tool.call(name,args) run.\n{}",
             lines.join("\n")
         )
     }
