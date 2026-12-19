@@ -141,3 +141,22 @@ fn builtin_prompts_and_skills_enforce_single_track_exec_closeout_review_and_spec
         }
     }
 }
+
+#[test]
+fn swarm_spawn_unified_schema_exposes_role_surface_params_for_every_role() {
+    let contract = ha_config::lookup_op_contract("swarm.spawn").expect("swarm.spawn contract");
+    for (label, mask) in [
+        ("Explicit", ha_config::RoleSurfaceMask::EXPLICIT),
+        ("Ceo", ha_config::RoleSurfaceMask::CEO),
+        ("Implicit", ha_config::RoleSurfaceMask::IMPLICIT),
+    ] {
+        let schema = ha_config::compile_param_schema_l1_for_mask(contract.params, mask);
+        let props = schema["properties"].as_object().expect("schema properties");
+        for unified_prop in ["role", "subagentRole", "dependsOn", "writeScope", "workspaceCwd"] {
+            assert!(
+                props.contains_key(unified_prop),
+                "{label} unified swarm.spawn schema must expose {unified_prop}"
+            );
+        }
+    }
+}

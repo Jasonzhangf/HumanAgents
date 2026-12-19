@@ -678,19 +678,19 @@
       {
         "id": "S2_ARCHIVE",
         "layer": "L1Ledger",
-        "ownerModule": "crates/ha-runtime/src/subjects/s2_archive.rs",
+        "ownerModule": "crates/ha-runtime/src/bugs.rs",
         "responsibility": "Bug/Feature business archive and final resolution"
       },
       {
         "id": "S3_COMMITMENT",
         "layer": "L1Ledger",
-        "ownerModule": "crates/ha-runtime/src/subjects/s3_commitment.rs",
+        "ownerModule": "crates/ha-runtime/src/tickets.rs",
         "responsibility": "cross-principal Ticket commitments and settlement"
       },
       {
         "id": "S4_EXECUTION",
         "layer": "L2Execution",
-        "ownerModule": "crates/ha-runtime/src/subjects/s4_execution.rs",
+        "ownerModule": "crates/ha-runtime/src/task_lifecycle/mod.rs",
         "responsibility": "Task execution goal, owner, admission and lifecycle"
       },
       {
@@ -812,12 +812,12 @@
     ],
     "counts": {
       "acpMethods": 10,
-      "events": 73,
-      "httpUiOps": 111,
-      "modelTools": 78,
-      "operations": 185,
-      "permissions": 153,
-      "toolDisplay": 85
+      "events": 75,
+      "httpUiOps": 114,
+      "modelTools": 85,
+      "operations": 195,
+      "permissions": 154,
+      "toolDisplay": 91
     },
     "events": [
       {
@@ -1597,6 +1597,32 @@
         "producer": "ZtermBridge",
         "source": "crates/ha-runtime/src/zterm_bridge.rs",
         "targetOp": "RefreshZterm",
+        "uiDeltaAction": null,
+        "uiWindowEvent": null
+      },
+      {
+        "bumpsTasksVersion": false,
+        "coalesce": "none",
+        "consumer": "WebUI",
+        "event": "zterm.file_hub_updated",
+        "mode": "sse",
+        "onFailure": "sse_reconnect",
+        "producer": "ZtermBridge",
+        "source": "crates/ha-runtime/src/zterm_bridge.rs",
+        "targetOp": "RefreshZterm",
+        "uiDeltaAction": null,
+        "uiWindowEvent": null
+      },
+      {
+        "bumpsTasksVersion": false,
+        "coalesce": "none",
+        "consumer": "WebUI",
+        "event": "image.generated",
+        "mode": "sse",
+        "onFailure": "sse_reconnect",
+        "producer": "ImageGen",
+        "source": "crates/ha-runtime/src/image_gen.rs",
+        "targetOp": "RefreshImages",
         "uiDeltaAction": null,
         "uiWindowEvent": null
       },
@@ -2537,37 +2563,37 @@
         "id": "ask.user",
         "modelTool": {
           "backend": "kernel_runtime",
-          "description": "Single-track human confirmation & escalation tool (ASK_USER_BRIEF_MODE_TABLE): use mode=\"spec_confirm\" before dispatching requirement tasks (filling specSummary, executionPlan, acceptanceCriteria, options, plus optional openQuestions/recommended), or mode=\"approval_blocker\" (default) for mid-execution blockers/high-risk permissions (filling all 6 approval fields and options). Never call on ordinary Q&A.",
+          "description": "Ask user for spec_confirm or approval_blocker decision (ends turn).",
           "execClass": "mutating",
           "exposeToModel": true,
           "params": {
             "properties": {
               "acceptanceCriteria": {
-                "description": "Required for mode='spec_confirm': verification criteria & boundaries.",
+                "description": "Required for spec_confirm.",
                 "type": "string"
               },
               "approvalItem": {
-                "description": "Required for mode='approval_blocker': approval item.",
+                "description": "Required for approval_blocker.",
                 "type": "string"
               },
               "background": {
-                "description": "Required for mode='approval_blocker': background.",
+                "description": "Required for approval_blocker.",
                 "type": "string"
               },
               "blocker": {
-                "description": "Required for mode='approval_blocker': current blocker.",
+                "description": "Required for approval_blocker.",
                 "type": "string"
               },
               "doneSoFar": {
-                "description": "Required for mode='approval_blocker': work done so far.",
+                "description": "Required for approval_blocker.",
                 "type": "string"
               },
               "executionPlan": {
-                "description": "Required for mode='spec_confirm': key technical decisions & execution approach.",
+                "description": "Required for spec_confirm.",
                 "type": "string"
               },
               "mode": {
-                "description": "Confirmation mode: 'spec_confirm' (pre-dispatch requirement spec confirmation) or 'approval_blocker' (default, mid-execution blocker/permission).",
+                "description": "'spec_confirm' or 'approval_blocker' (default).",
                 "enum": [
                   "approval_blocker",
                   "spec_confirm"
@@ -2579,7 +2605,7 @@
                 "type": "boolean"
               },
               "openQuestions": {
-                "description": "Optional for mode='spec_confirm': uncertain trade-offs or ambiguities to confirm.",
+                "description": "Optional for spec_confirm.",
                 "type": "string"
               },
               "options": {
@@ -2594,19 +2620,19 @@
                 "type": "string"
               },
               "recommended": {
-                "description": "Optional for mode='spec_confirm': recommended default choice.",
+                "description": "Optional for spec_confirm.",
                 "type": "string"
               },
               "specSummary": {
-                "description": "Required for mode='spec_confirm': concise restatement of requirement scope & target.",
+                "description": "Required for spec_confirm.",
                 "type": "string"
               },
               "whyAgentCannotDo": {
-                "description": "Required for mode='approval_blocker': why agent cannot self-resolve.",
+                "description": "Required for approval_blocker.",
                 "type": "string"
               },
               "whyHumanRequired": {
-                "description": "Required for mode='approval_blocker': why human required.",
+                "description": "Required for approval_blocker.",
                 "type": "string"
               }
             },
@@ -2636,7 +2662,7 @@
         "id": "browser.nodes",
         "modelTool": {
           "backend": "kernel_runtime",
-          "description": "List local and remote ZTerm machines with `browser-bridge` capability, active browser sessions, and bound remote-window targets.",
+          "description": "List machines with browser-bridge capability and sessions.",
           "execClass": "read_query",
           "exposeToModel": true,
           "params": {
@@ -2668,17 +2694,17 @@
         "id": "browser.op",
         "modelTool": {
           "backend": "kernel_runtime",
-          "description": "Execute an atomic browser operation (`open`, `navigate`, `snapshot`, `click`, `fill`, `extract`, `screenshot`, `wait`, `close`, `status`) on the local or a remote machine via `zterm-daemon`.",
+          "description": "Execute atomic browser op (open/navigate/snapshot/click/fill/extract/screenshot/wait/close/status).",
           "execClass": "mutating",
           "exposeToModel": true,
           "params": {
             "properties": {
               "cdpPort": {
-                "description": "Optional Chrome CDP port fallback (default 9222)",
+                "description": "Chrome CDP port (default 9222)",
                 "type": "integer"
               },
               "device": {
-                "description": "Target machine deviceId (omit or 'local' for local browser)",
+                "description": "Target deviceId (default 'local')",
                 "type": "string"
               },
               "op": {
@@ -2697,31 +2723,31 @@
                 "type": "string"
               },
               "script": {
-                "description": "Optional JS expression/function for extract",
+                "description": "JS expression",
                 "type": "string"
               },
               "selector": {
-                "description": "Target selector or ref for click/fill/wait",
+                "description": "Selector or ref",
                 "type": "string"
               },
               "sessionId": {
-                "description": "Stable browser session identifier",
+                "description": "Browser session ID",
                 "type": "string"
               },
               "spaceName": {
-                "description": "Optional ego-browser TaskSpace name",
+                "description": "ego-browser TaskSpace",
                 "type": "string"
               },
               "text": {
-                "description": "Input text for fill",
+                "description": "Input text",
                 "type": "string"
               },
               "timeoutMs": {
-                "description": "Timeout in ms (default 15000)",
+                "description": "Default 15000",
                 "type": "integer"
               },
               "url": {
-                "description": "URL for open/navigate/wait",
+                "description": "URL",
                 "type": "string"
               }
             },
@@ -2752,29 +2778,29 @@
         "id": "browser.takeover",
         "modelTool": {
           "backend": "kernel_runtime",
-          "description": "Hand over a local or remote browser session to human control via ZTerm's dedicated takeover page.",
+          "description": "Hand over browser session to human via ZTerm takeover page.",
           "execClass": "mutating",
           "exposeToModel": true,
           "params": {
             "properties": {
               "device": {
-                "description": "Target machine deviceId (omit or 'local' for local browser)",
+                "description": "Target deviceId (default 'local')",
                 "type": "string"
               },
               "reason": {
-                "description": "Human-readable reason why takeover is needed",
+                "description": "Reason takeover is needed",
                 "type": "string"
               },
               "sessionId": {
-                "description": "Browser session identifier",
+                "description": "Browser session ID",
                 "type": "string"
               },
               "timeoutSec": {
-                "description": "Max wait seconds when waitForResume=true (default 300, max 1800)",
+                "description": "Default 300, max 1800",
                 "type": "integer"
               },
               "waitForResume": {
-                "description": "If true, wait for human to click release_to_agent and return fresh page state (default true)",
+                "description": "Default true",
                 "type": "boolean"
               }
             },
@@ -2846,7 +2872,7 @@
         "id": "bug.create",
         "modelTool": {
           "backend": "kernel_runtime",
-          "description": "Record a Bug or Feature in project ledger and return canonical ID.",
+          "description": "Record a Bug or Feature in project ledger.",
           "execClass": "mutating",
           "exposeToModel": true,
           "params": {
@@ -3098,7 +3124,7 @@
         "id": "bug.search",
         "modelTool": {
           "backend": "kernel_runtime",
-          "description": "Search local Bug & Feature ledger to link, reuse, or reopen historical issues.",
+          "description": "Search local Bug & Feature ledger.",
           "execClass": "read_query",
           "exposeToModel": true,
           "params": {
@@ -3338,7 +3364,7 @@
         "id": "checkpoint.edit",
         "modelTool": {
           "backend": "kernel_runtime",
-          "description": "Edit a checkpoint's title (<=50 chars), summary, or detail.",
+          "description": "Edit checkpoint title (<=50 chars), summary, or detail.",
           "execClass": "mutating",
           "exposeToModel": true,
           "params": {
@@ -3385,25 +3411,25 @@
         "id": "checkpoint.load",
         "modelTool": {
           "backend": "kernel_runtime",
-          "description": "Rewind your reasoning spine to an earlier Active checkpoint (or reload current activeCheckpointId to discard unsaved dead-end live steps). Marks abandoned branch nodes with your lessonLearned, stops/fences branch children when reclaimChildren=true (always cancels own inflight jobs/timers), injects automatic git/workspace diff against the saved fingerprint, and rebuilds context.",
+          "description": "Rewind reasoning spine to an earlier Active checkpoint.",
           "execClass": "mutating",
           "exposeToModel": true,
           "params": {
             "properties": {
               "checkpointId": {
-                "description": "Target Active checkpointId to rewind and branch from.",
+                "description": "Target Active checkpointId.",
                 "type": "string"
               },
               "lessonLearned": {
-                "description": "Specific conclusion proved by the abandoned branch so future steps never repeat it.",
+                "description": "Conclusion proved by abandoned branch.",
                 "type": "string"
               },
               "reason": {
-                "description": "Concrete reason why the current path is a dead end or wrong assumption.",
+                "description": "Why current path is a dead end.",
                 "type": "string"
               },
               "reclaimChildren": {
-                "description": "Required true when the abandoned branch has live child tasks; stops and fences them before rewinding.",
+                "description": "Required true if branch has live child tasks.",
                 "type": "boolean"
               }
             },
@@ -3435,7 +3461,7 @@
         "id": "checkpoint.prune",
         "modelTool": {
           "backend": "kernel_runtime",
-          "description": "Remove checkpoints by checkpointIds, keyword, or date (before/onDate). Pass dryRun=true first to preview and confirm with the user before deleting.",
+          "description": "Remove checkpoints by IDs, keyword, or date (dryRun=true first).",
           "execClass": "mutating",
           "exposeToModel": true,
           "params": {
@@ -3482,33 +3508,33 @@
         "id": "checkpoint.read",
         "modelTool": {
           "backend": "kernel_runtime",
-          "description": "Read saved checkpoints, abandoned branch notes, or paginated live-turn execution traces covered by a checkpoint/branch.",
+          "description": "Read saved checkpoints, abandoned branches, or live-turn traces.",
           "execClass": "read_query",
           "exposeToModel": true,
           "params": {
             "properties": {
               "checkpointId": {
-                "description": "Target checkpointId to inspect.",
+                "description": "Target checkpointId.",
                 "type": "string"
               },
               "includeTrace": {
-                "description": "When true, return paginated live-turn journal entries covered by this checkpoint/abandoned branch.",
+                "description": "Include paginated trace entries.",
                 "type": "boolean"
               },
               "indexId": {
-                "description": "Optional hierarchical indexId to expand.",
+                "description": "Optional indexId.",
                 "type": "string"
               },
               "limit": {
-                "description": "Max trace entries to return (default 40, max 100).",
+                "description": "Default 40, max 100.",
                 "type": "integer"
               },
               "offset": {
-                "description": "Pagination offset for trace entries (default 0).",
+                "description": "Default 0.",
                 "type": "integer"
               },
               "taskId": {
-                "description": "Optional taskId; defaults to current task.",
+                "description": "Defaults to current task.",
                 "type": "string"
               }
             },
@@ -3535,25 +3561,25 @@
         "id": "checkpoint.save",
         "modelTool": {
           "backend": "kernel_runtime",
-          "description": "Proactively save a verified reasoning milestone (game-save style compaction): captures current workspace fingerprint, commits the current live turn under activeCheckpointId, and resets live context to continue cleanly from this milestone.",
+          "description": "Save verified reasoning milestone and compact live context.",
           "execClass": "mutating",
           "exposeToModel": true,
           "params": {
             "properties": {
               "conclusion": {
-                "description": "Verified conclusion and current reasoning state to carry forward.",
+                "description": "Verified conclusion to carry forward.",
                 "type": "string"
               },
               "nextGoal": {
-                "description": "Immediate next exploration or implementation step from this save.",
+                "description": "Immediate next step.",
                 "type": "string"
               },
               "title": {
-                "description": "Concise <= 50-char milestone title summarizing the verified state.",
+                "description": "Concise <= 50-char title.",
                 "type": "string"
               },
               "verifiedFacts": {
-                "description": "Key verified evidence/paths/test outputs anchored to this milestone.",
+                "description": "Key evidence/paths/test outputs.",
                 "items": {
                   "type": "string"
                 },
@@ -3587,7 +3613,7 @@
         "id": "checkpoint.search",
         "modelTool": {
           "backend": "kernel_runtime",
-          "description": "Search and sort checkpoints by keyword, date (before / onDate), and time order (asc/desc) to locate records or preview candidates before pruning.",
+          "description": "Search and sort checkpoints by keyword or date.",
           "execClass": "read_query",
           "exposeToModel": true,
           "params": {
@@ -3634,13 +3660,13 @@
         "id": "checkpoint.tree",
         "modelTool": {
           "backend": "kernel_runtime",
-          "description": "Inspect the checkpoint tree for the current (or target) task: active save spine, abandoned branches with lessons learned, unsaved live-turn step count, inflight children, remaining load budget, and allowed operations.",
+          "description": "Inspect checkpoint tree: spine, abandoned branches, and load budget.",
           "execClass": "read_query",
           "exposeToModel": true,
           "params": {
             "properties": {
               "taskId": {
-                "description": "Optional target taskId; defaults to current task.",
+                "description": "Defaults to current task.",
                 "type": "string"
               }
             },
@@ -3687,7 +3713,7 @@
         "id": "code.calls",
         "modelTool": {
           "backend": "workspace_tool_op",
-          "description": "In-process Rust call-graph / DAG tracer returning known and unresolved edges.",
+          "description": "Call-graph / DAG tracer returning known and unresolved edges.",
           "execClass": "pure_readonly",
           "exposeToModel": true,
           "params": {
@@ -3734,7 +3760,7 @@
         "id": "code.query",
         "modelTool": {
           "backend": "workspace_tool_op",
-          "description": "1-shot in-process Rust composite locator returning declarations, refs, callers/callees, value-flow, and Markdown/text matches.",
+          "description": "1-shot code lookup: declarations, refs, callers/callees, value-flow, text.",
           "execClass": "pure_readonly",
           "exposeToModel": true,
           "params": {
@@ -3781,7 +3807,7 @@
         "id": "code.search",
         "modelTool": {
           "backend": "workspace_tool_op",
-          "description": "Fast in-process Rust text & non-code locator (.md, .toml, .json, logs, code).",
+          "description": "Fast text & file search (.md, .toml, .json, logs, code).",
           "execClass": "pure_readonly",
           "exposeToModel": true,
           "params": {
@@ -3822,7 +3848,7 @@
         "id": "code.symbols",
         "modelTool": {
           "backend": "workspace_tool_op",
-          "description": "In-process Rust symbol declarations, imports, and cross-file references (TS/JS, Rust, Python, C++).",
+          "description": "Symbol declarations, imports, and cross-file references.",
           "execClass": "pure_readonly",
           "exposeToModel": true,
           "params": {
@@ -3866,7 +3892,7 @@
         "id": "code.value_flow",
         "modelTool": {
           "backend": "workspace_tool_op",
-          "description": "In-process Rust value-flow tracer (write, mutate, param, return, read).",
+          "description": "Value-flow tracer (write, mutate, param, return, read).",
           "execClass": "pure_readonly",
           "exposeToModel": true,
           "params": {
@@ -3910,7 +3936,7 @@
         "id": "comm.inbox",
         "modelTool": {
           "backend": "kernel_runtime",
-          "description": "Read messages from other agents, including their bodies. Include previously read messages only when needed.",
+          "description": "Read messages from other agents.",
           "execClass": "read_query",
           "exposeToModel": true,
           "params": {
@@ -4265,7 +4291,7 @@
         "id": "edit_file",
         "modelTool": {
           "backend": "workspace_tool_op",
-          "description": "Replace an exact substring in a file (alias: file.edit).",
+          "description": "Replace an exact substring in a file.",
           "execClass": "mutating",
           "exposeToModel": true,
           "params": {
@@ -4312,17 +4338,17 @@
         "id": "exec.cancel",
         "modelTool": {
           "backend": "kernel_runtime",
-          "description": "Cancel a running managed async shell/remote exec job and terminate its process group.",
+          "description": "Cancel a running async shell/remote exec job.",
           "execClass": "mutating",
           "exposeToModel": true,
           "params": {
             "properties": {
               "jobId": {
-                "description": "Managed exec jobId to cancel.",
+                "description": "Managed exec jobId.",
                 "type": "string"
               },
               "reason": {
-                "description": "Optional cancellation reason.",
+                "description": "Cancellation reason.",
                 "type": "string"
               }
             },
@@ -4352,17 +4378,17 @@
         "id": "exec.status",
         "modelTool": {
           "backend": "kernel_runtime",
-          "description": "Diagnostic-only snapshot of detached shell/remote exec jobs on a subsequent turn (same-turn spin-polling on a Running job is rejected; call turn.end to wait for interrupt delivery).",
+          "description": "Snapshot detached async shell/remote exec jobs (next turn only).",
           "execClass": "read_query",
           "exposeToModel": true,
           "params": {
             "properties": {
               "jobId": {
-                "description": "Optional specific managed exec jobId; omit to list all jobs for this task.",
+                "description": "Optional jobId; omit to list all.",
                 "type": "string"
               },
               "tailLines": {
-                "description": "Optional number of trailing log lines to include (default 40, max 200).",
+                "description": "Trailing log lines (default 40, max 200).",
                 "type": "integer"
               }
             },
@@ -4389,7 +4415,7 @@
         "id": "exec_command",
         "modelTool": {
           "backend": "workspace_tool_op",
-          "description": "Unified single-track workspace shell execution (alias: shell). Fast commands (<=5s) return inline synchronously; commands exceeding 5s (or managed=true) losslessly auto-detach into a background ManagedExecJob without restarting the process and return jobId—immediately call turn.end(outcome=\"succeeded\") to sleep until coalesced terminal interrupt delivery wakes you (never spin-poll exec.status in the same turn).",
+          "description": "Run shell command (<=5s inline; >5s auto-detaches to background jobId).",
           "execClass": "mutating",
           "exposeToModel": true,
           "params": {
@@ -4398,7 +4424,7 @@
                 "type": "string"
               },
               "managed": {
-                "description": "If true, skip the 5s sync grace window and detach at 0ms immediately returning jobId; otherwise auto-detaches losslessly if still running after 5s.",
+                "description": "If true, detach immediately returning jobId.",
                 "type": "boolean"
               },
               "purpose": {
@@ -4406,15 +4432,15 @@
                 "type": "string"
               },
               "timeoutMs": {
-                "description": "Optional total timeout override in milliseconds (defaults to 180000ms = 3m, or 600000ms when managed=true; max 3600000ms).",
+                "description": "Total timeout override in ms (default 180000; managed 600000; max 3600000).",
                 "type": "integer"
               },
               "timeoutSecs": {
-                "description": "Optional total timeout override in seconds (defaults to 180s, or 600s when managed=true; max 3600s).",
+                "description": "Total timeout override in seconds (default 180; managed 600; max 3600).",
                 "type": "integer"
               },
               "wakePolicy": {
-                "description": "Interrupt wakeup policy once detached: 'each' (default; coalesces sibling completions within 30s, or wakes immediately when remaining_running==0) or 'all' (wait for all running jobs of this task to finish before waking).",
+                "description": "Interrupt wakeup policy: 'each' (default) or 'all'.",
                 "enum": [
                   "each",
                   "all"
@@ -4435,6 +4461,182 @@
           },
           "requiresActiveCeoNode": false,
           "roleMask": 943,
+          "turnExit": "continue"
+        },
+        "surfaces": [
+          "model"
+        ]
+      },
+      {
+        "acp": [],
+        "aliases": [],
+        "httpUi": [],
+        "id": "file.deliver",
+        "modelTool": {
+          "backend": "kernel_runtime",
+          "description": "Deliver a local file or image to paired mobile/desktop terminal(s) via ZTerm (with 48h offline queue).",
+          "execClass": "mutating",
+          "exposeToModel": true,
+          "params": {
+            "properties": {
+              "action": {
+                "description": "Default 'send'",
+                "enum": [
+                  "send",
+                  "list",
+                  "status"
+                ],
+                "type": "string"
+              },
+              "attachmentId": {
+                "description": "Required for action='status'",
+                "type": "string"
+              },
+              "message": {
+                "description": "Optional caption/message",
+                "type": "string"
+              },
+              "path": {
+                "description": "Local file path (required for action='send')",
+                "type": "string"
+              },
+              "target": {
+                "description": "'mobile' (default), 'all', or deviceId/name",
+                "type": "string"
+              }
+            },
+            "type": "object"
+          },
+          "permission": {
+            "actor": "exec_agents",
+            "additionalActors": [],
+            "guard": "zterm_delivery_guard",
+            "source": "crates/ha-config/src/op_contract_table.rs:1"
+          },
+          "requiresActiveCeoNode": false,
+          "roleMask": 527,
+          "turnExit": "continue"
+        },
+        "surfaces": [
+          "model"
+        ]
+      },
+      {
+        "acp": [],
+        "aliases": [],
+        "httpUi": [],
+        "id": "file.hub",
+        "modelTool": {
+          "backend": "kernel_runtime",
+          "description": "Interact with ZTerm shared File Hub (T2S NAS): config, list, put, pull, or delete.",
+          "execClass": "mutating",
+          "exposeToModel": true,
+          "params": {
+            "properties": {
+              "action": {
+                "enum": [
+                  "config",
+                  "list",
+                  "put",
+                  "pull",
+                  "delete"
+                ],
+                "type": "string"
+              },
+              "destDir": {
+                "description": "Optional destination dir for action='pull'",
+                "type": "string"
+              },
+              "fileName": {
+                "description": "Optional override filename for action='put'",
+                "type": "string"
+              },
+              "itemId": {
+                "description": "Item ID for pull/delete",
+                "type": "string"
+              },
+              "note": {
+                "description": "Optional note for action='put'",
+                "type": "string"
+              },
+              "path": {
+                "description": "Local file path for action='put'",
+                "type": "string"
+              }
+            },
+            "required": [
+              "action"
+            ],
+            "type": "object"
+          },
+          "permission": {
+            "actor": "exec_agents",
+            "additionalActors": [],
+            "guard": "zterm_file_hub_guard",
+            "source": "crates/ha-config/src/op_contract_table.rs:1"
+          },
+          "requiresActiveCeoNode": false,
+          "roleMask": 527,
+          "turnExit": "continue"
+        },
+        "surfaces": [
+          "model"
+        ]
+      },
+      {
+        "acp": [],
+        "aliases": [],
+        "httpUi": [],
+        "id": "file.sync",
+        "modelTool": {
+          "backend": "kernel_runtime",
+          "description": "Incremental folder sync via `zterm sync` (publish/pull/status --json).",
+          "execClass": "mutating",
+          "exposeToModel": true,
+          "params": {
+            "properties": {
+              "action": {
+                "enum": [
+                  "publish",
+                  "pull",
+                  "status"
+                ],
+                "type": "string"
+              },
+              "channel": {
+                "description": "Optional sync channel name",
+                "type": "string"
+              },
+              "exclude": {
+                "description": "Comma-separated exclude globs for publish",
+                "type": "string"
+              },
+              "preserve": {
+                "description": "Comma-separated preserve globs for pull",
+                "type": "string"
+              },
+              "source": {
+                "description": "Local/remote source dir or URL",
+                "type": "string"
+              },
+              "target": {
+                "description": "Target dir or URL (--dest for pull)",
+                "type": "string"
+              }
+            },
+            "required": [
+              "action"
+            ],
+            "type": "object"
+          },
+          "permission": {
+            "actor": "exec_agents",
+            "additionalActors": [],
+            "guard": "zterm_sync_guard",
+            "source": "crates/ha-config/src/op_contract_table.rs:1"
+          },
+          "requiresActiveCeoNode": false,
+          "roleMask": 527,
           "turnExit": "continue"
         },
         "surfaces": [
@@ -4582,6 +4784,86 @@
         "acp": [],
         "aliases": [],
         "httpUi": [],
+        "id": "image.generate",
+        "modelTool": {
+          "backend": "kernel_runtime",
+          "description": "Generate or edit an image via configured image_gen provider route.",
+          "execClass": "mutating",
+          "exposeToModel": true,
+          "params": {
+            "properties": {
+              "aspectRatio": {
+                "description": "e.g. '1:1', '16:9', '9:16', '3:4'",
+                "type": "string"
+              },
+              "deliverToMobile": {
+                "description": "Default true (override config)",
+                "type": "boolean"
+              },
+              "model": {
+                "description": "Optional model override",
+                "type": "string"
+              },
+              "outputPath": {
+                "description": "Optional workspace copy path",
+                "type": "string"
+              },
+              "prompt": {
+                "description": "Image prompt or edit instructions",
+                "type": "string"
+              },
+              "providerId": {
+                "description": "Optional provider override",
+                "type": "string"
+              },
+              "quality": {
+                "enum": [
+                  "low",
+                  "medium",
+                  "high",
+                  "auto"
+                ],
+                "type": "string"
+              },
+              "referenceImages": {
+                "description": "Up to 5 local reference image paths",
+                "items": {
+                  "type": "string"
+                },
+                "type": "array"
+              },
+              "size": {
+                "description": "e.g. '1024x1024', '1536x1024', 'auto'",
+                "type": "string"
+              },
+              "transparentBackground": {
+                "description": "Default false",
+                "type": "boolean"
+              }
+            },
+            "required": [
+              "prompt"
+            ],
+            "type": "object"
+          },
+          "permission": {
+            "actor": "exec_agents",
+            "additionalActors": [],
+            "guard": "provider_image_gen_guard",
+            "source": "crates/ha-config/src/op_contract_table.rs:1"
+          },
+          "requiresActiveCeoNode": false,
+          "roleMask": 527,
+          "turnExit": "continue"
+        },
+        "surfaces": [
+          "model"
+        ]
+      },
+      {
+        "acp": [],
+        "aliases": [],
+        "httpUi": [],
         "id": "inbox.claim",
         "modelTool": {
           "backend": "kernel_runtime",
@@ -4664,7 +4946,7 @@
         "id": "inbox.list",
         "modelTool": {
           "backend": "kernel_runtime",
-          "description": "Read priority inbox details and item IDs on demand. Listing does not claim or complete items.",
+          "description": "Read priority inbox details and item IDs on demand.",
           "execClass": "read_query",
           "exposeToModel": true,
           "params": {
@@ -4747,7 +5029,7 @@
         "id": "memory.commit_default",
         "modelTool": {
           "backend": "kernel_runtime",
-          "description": "Commit a non-conflicting factual observation or patrol delta/pattern into Layer 1 stream memory.",
+          "description": "Commit factual observation or patrol delta into Layer-1 stream memory.",
           "execClass": "mutating",
           "exposeToModel": true,
           "params": {
@@ -4809,7 +5091,7 @@
         "id": "memory.propose_approval",
         "modelTool": {
           "backend": "kernel_runtime",
-          "description": "Propose a curated memory, Ontology conflict resolution, or workflow Skill improvement for user approval (`user_preference`, `global_memory`, `project_memory`, or `erp_skill`).",
+          "description": "Propose curated memory, conflict resolution, or Skill update for approval.",
           "execClass": "mutating",
           "exposeToModel": true,
           "params": {
@@ -4833,7 +5115,7 @@
                 "type": "string"
               },
               "targetSkill": {
-                "description": "Required when scope=\"erp_skill\": target Skill slug to update on approval.",
+                "description": "Required when scope='erp_skill'.",
                 "type": "string"
               },
               "title": {
@@ -5011,33 +5293,33 @@
         "id": "node.upgrade",
         "modelTool": {
           "backend": "kernel_runtime",
-          "description": "Trigger remote OTA upgrade on a target cluster node (`nodeId`) or across all silent-capable Linux/OpenWrt nodes (`nodeId=\"all\"`).",
+          "description": "Trigger remote OTA upgrade on one or all silent cluster nodes.",
           "execClass": "mutating",
           "exposeToModel": true,
           "params": {
             "properties": {
               "downloadUrl": {
-                "description": "Optional explicit binary download URL",
+                "description": "Optional binary URL",
                 "type": "string"
               },
               "force": {
-                "description": "Force remote upgrade even if same version (default true)",
+                "description": "Default true",
                 "type": "boolean"
               },
               "nodeId": {
-                "description": "Target peer nodeId, or \"all\" for fleet-wide upgrade",
+                "description": "Peer nodeId or 'all'",
                 "type": "string"
               },
               "onlySilentPlatforms": {
-                "description": "When nodeId=\"all\", skip macOS/Android manual-verification platforms (default true)",
+                "description": "Skip macOS/Android (default true)",
                 "type": "boolean"
               },
               "restart": {
-                "description": "Restart target daemon with auto-rollback after staging (default true)",
+                "description": "Default true",
                 "type": "boolean"
               },
               "version": {
-                "description": "Optional target version tag",
+                "description": "Optional target version",
                 "type": "string"
               }
             },
@@ -5077,49 +5359,49 @@
         "id": "patrol.create",
         "modelTool": {
           "backend": "kernel_runtime",
-          "description": "Create and activate a Global persistent periodic Patrol Job (`global:patrol`, CEO only; single-project scheduled work MUST use recurring `timer.schedule` instead). Supports dual-track execution: set `scriptCommand` (`\"builtin:host-cluster-health\"` or consolidated shell script) so routine ticks run zero-token scripts and wake `global:patrol` ONLY on non-zero exit or `\"status\":\"alert\"`, plus low-frequency active project-by-project sweeps every `activeSweepEveryNRounds` under the `<= 2` background concurrency budget.",
+          "description": "Create global persistent periodic Patrol Job (CEO only).",
           "execClass": "mutating",
           "exposeToModel": true,
           "params": {
             "properties": {
               "activeSweepEveryNRounds": {
-                "description": "Low-frequency active `global:patrol` sweep cadence when scriptCommand is set (default 12).",
+                "description": "Default 12.",
                 "type": "integer"
               },
               "checkPrompt": {
-                "description": "Structured 4-section inspection template for active sweeps & alert diagnosis.",
+                "description": "4-section inspection template.",
                 "type": "string"
               },
               "deliverToAgentKey": {
-                "description": "Target agent key to deliver discovered issues to (defaults to `<projectId>:explicit` or `global:ceo`).",
+                "description": "Target agent key.",
                 "type": "string"
               },
               "description": {
-                "description": "Semantic summary (what consolidated checks run, anomaly thresholds, escalation outcome).",
+                "description": "Semantic summary.",
                 "type": "string"
               },
               "enabled": {
-                "description": "Whether the patrol job starts enabled (default true).",
+                "description": "Default true.",
                 "type": "boolean"
               },
               "independentPatrolAgent": {
-                "description": "When true, binds runnerAgentKey to `global:patrol`.",
+                "description": "Bind runner to global:patrol.",
                 "type": "boolean"
               },
               "intervalMinutes": {
-                "description": "Required when scheduleKind='interval' (1..43200).",
+                "description": "1..43200 when scheduleKind='interval'.",
                 "type": "integer"
               },
               "projectId": {
-                "description": "Optional legacy target projectId (merged into targetProjectIds under `global`).",
+                "description": "Legacy target projectId.",
                 "type": "string"
               },
               "runnerAgentKey": {
-                "description": "Optional patrol executor agent key (normalized to `global:patrol`).",
+                "description": "Normalized to global:patrol.",
                 "type": "string"
               },
               "scheduleKind": {
-                "description": "'interval' for every N minutes/hours, or 'daily' for fixed HH:MM in timezone.",
+                "description": "'interval' or 'daily'.",
                 "enum": [
                   "interval",
                   "daily"
@@ -5127,34 +5409,34 @@
                 "type": "string"
               },
               "scriptCommand": {
-                "description": "Optional Track-1 zero-token consolidated check script (`\"builtin:host-cluster-health\"` or shell command). Routine ticks run this script with 0 LLM tokens and wake `global:patrol` only on exit!=0 or alert JSON.",
+                "description": "Track-1 zero-token check script ('builtin:host-cluster-health' or shell).",
                 "type": "string"
               },
               "scriptTimeoutSecs": {
-                "description": "Optional script execution timeout in seconds (5..600, default 120).",
+                "description": "5..600, default 120.",
                 "type": "integer"
               },
               "targetProjectIds": {
-                "description": "Optional target project IDs sequentially inspected by `global:patrol`; empty sweeps all registered projects.",
+                "description": "Empty sweeps all projects.",
                 "items": {
                   "type": "string"
                 },
                 "type": "array"
               },
               "timeOfDay": {
-                "description": "Required when scheduleKind='daily' (24h HH:MM).",
+                "description": "HH:MM when scheduleKind='daily'.",
                 "type": "string"
               },
               "timezone": {
-                "description": "IANA timezone or fixed offset. Defaults to 'Asia/Shanghai'.",
+                "description": "Default 'Asia/Shanghai'.",
                 "type": "string"
               },
               "title": {
-                "description": "Short human-readable global patrol job title.",
+                "description": "Job title.",
                 "type": "string"
               },
               "weekdays": {
-                "description": "Optional ISO weekdays (1=Mon..7=Sun) for daily schedule; empty means every day.",
+                "description": "ISO weekdays 1..7.",
                 "items": {
                   "type": "integer"
                 },
@@ -5201,7 +5483,7 @@
         "id": "patrol.delete",
         "modelTool": {
           "backend": "kernel_runtime",
-          "description": "Delete a persistent periodic patrol job by jobId (CEO only).",
+          "description": "Delete a persistent patrol job (CEO only).",
           "execClass": "mutating",
           "exposeToModel": true,
           "params": {
@@ -5237,7 +5519,7 @@
         "id": "patrol.list",
         "modelTool": {
           "backend": "kernel_runtime",
-          "description": "List configured global persistent periodic patrol jobs (filtered to jobs targeting the current project for Explicit, or all jobs for CEO / global:patrol).",
+          "description": "List configured global persistent patrol jobs.",
           "execClass": "read_query",
           "exposeToModel": true,
           "params": {
@@ -5269,25 +5551,25 @@
         "id": "patrol.silence",
         "modelTool": {
           "backend": "kernel_runtime",
-          "description": "Extend the silence/cooldown window for a noisy patrol source or job (minimum 300s, extend-only).",
+          "description": "Extend silence/cooldown window for a noisy patrol source (min 300s).",
           "execClass": "mutating",
           "exposeToModel": true,
           "params": {
             "properties": {
               "durationSecs": {
-                "description": "Silence window in seconds (minimum 300).",
+                "description": "Minimum 300.",
                 "type": "integer"
               },
               "jobId": {
-                "description": "Alias for sourceId when silencing a periodic patrol job.",
+                "description": "Alias for sourceId.",
                 "type": "string"
               },
               "reason": {
-                "description": "Why this patrol source is being silenced.",
+                "description": "Reason.",
                 "type": "string"
               },
               "sourceId": {
-                "description": "Target patrol event sourceId (or pass jobId alias).",
+                "description": "Patrol event sourceId.",
                 "type": "string"
               }
             },
@@ -5314,7 +5596,7 @@
         "id": "patrol.status",
         "modelTool": {
           "backend": "kernel_runtime",
-          "description": "Inspect active patrol subscriptions and run a framework state-anomaly check.",
+          "description": "Inspect active patrol subscriptions and framework anomalies.",
           "execClass": "read_query",
           "exposeToModel": true,
           "params": {
@@ -5342,17 +5624,17 @@
         "id": "patrol.subscribe",
         "modelTool": {
           "backend": "kernel_runtime",
-          "description": "Actively subscribe to periodic task-state patrol reports for dispatched tasks (remember to call patrol.unsubscribe when done).",
+          "description": "Subscribe to periodic patrol reports for dispatched tasks.",
           "execClass": "mutating",
           "exposeToModel": true,
           "params": {
             "properties": {
               "intervalSecs": {
-                "description": "Check interval in seconds (15..3600, default 120).",
+                "description": "Check interval (15..3600, default 120).",
                 "type": "integer"
               },
               "reason": {
-                "description": "Why this patrol subscription is needed.",
+                "description": "Reason.",
                 "type": "string"
               },
               "taskIds": {
@@ -5395,7 +5677,7 @@
         "id": "patrol.trigger",
         "modelTool": {
           "backend": "kernel_runtime",
-          "description": "Immediately execute a configured patrol job once on demand.",
+          "description": "Execute a configured patrol job once on demand.",
           "execClass": "mutating",
           "exposeToModel": true,
           "params": {
@@ -5431,7 +5713,7 @@
         "id": "patrol.unsubscribe",
         "modelTool": {
           "backend": "kernel_runtime",
-          "description": "Cancel an active periodic patrol subscription once monitored tasks are closed.",
+          "description": "Cancel an active patrol subscription.",
           "execClass": "mutating",
           "exposeToModel": true,
           "params": {
@@ -5476,7 +5758,7 @@
         "id": "patrol.update",
         "modelTool": {
           "backend": "kernel_runtime",
-          "description": "Update an existing global patrol job's objective, consolidated `scriptCommand`/`activeSweepEveryNRounds`/`targetProjectIds`, `checkPrompt`/`playbookContent`, incremental delta state (`changed`, `deltaSummary`, `checkState`, `actionItems`), schedule, or CEO legacy reclassification (`reclassifyAs`: `\"project_timer\"` | `\"global_patrol\"`).",
+          "description": "Update global patrol job config, script, delta state, or playbook.",
           "execClass": "mutating",
           "exposeToModel": true,
           "params": {
@@ -5523,11 +5805,11 @@
                 "type": "array"
               },
               "activeSweepEveryNRounds": {
-                "description": "Active `global:patrol` sweep every N script rounds (default 12).",
+                "description": "Active sweep cadence.",
                 "type": "integer"
               },
               "changed": {
-                "description": "Whether this patrol cycle detected a real change compared to last baseline.",
+                "description": "Whether real delta detected.",
                 "type": "boolean"
               },
               "checkPrompt": {
@@ -5567,7 +5849,7 @@
                 "type": "string"
               },
               "deltaSummary": {
-                "description": "One-line incremental delta summary for this cycle.",
+                "description": "One-line delta summary.",
                 "type": "string"
               },
               "description": {
@@ -5586,11 +5868,11 @@
                 "type": "string"
               },
               "playbookContent": {
-                "description": "Updated Markdown content for this patrol job's self-evolving rules & tips playbook.",
+                "description": "Updated rules & tips playbook Markdown.",
                 "type": "string"
               },
               "reclassifyAs": {
-                "description": "CEO triage action for legacy project-scoped patrol jobs: 'project_timer' converts to a project recurring timer; 'global_patrol' adopts into `global:patrol`.",
+                "description": "CEO legacy reclassification.",
                 "enum": [
                   "project_timer",
                   "global_patrol"
@@ -5608,15 +5890,15 @@
                 "type": "string"
               },
               "scriptCommand": {
-                "description": "Track-1 zero-token consolidated check script (`\"builtin:host-cluster-health\"` or shell command; pass empty string to clear).",
+                "description": "Zero-token check script (empty string clears).",
                 "type": "string"
               },
               "scriptTimeoutSecs": {
-                "description": "Script timeout in seconds (5..600).",
+                "description": "5..600.",
                 "type": "integer"
               },
               "targetProjectIds": {
-                "description": "Target project IDs sequentially swept by `global:patrol`.",
+                "description": "Target project IDs.",
                 "items": {
                   "type": "string"
                 },
@@ -5701,13 +5983,13 @@
         "id": "plan.update",
         "modelTool": {
           "backend": "kernel_runtime",
-          "description": "Update the live checklist of sub-steps for the current task (supports pending, in_progress, done, edited, and removed steps) and optionally update the live one-line focus phrase.",
+          "description": "Update live sub-step checklist and optional UI focus phrase.",
           "execClass": "mutating",
           "exposeToModel": true,
           "params": {
             "properties": {
               "focus": {
-                "description": "Optional short plain-language live status phrase shown in the UI. No IDs or internal jargon.",
+                "description": "Short plain-language live status phrase.",
                 "type": "string"
               },
               "steps": {
@@ -5770,7 +6052,7 @@
         "id": "policy.manage",
         "modelTool": {
           "backend": "kernel_runtime",
-          "description": "Inspect or update scope-bound permission policy and allowed paths.",
+          "description": "Inspect or update permission policy and allowed paths.",
           "execClass": "mutating",
           "exposeToModel": true,
           "params": {
@@ -6414,7 +6696,7 @@
         "id": "qqbot.send",
         "modelTool": {
           "backend": "kernel_runtime",
-          "description": "Send text, image, or file to paired QQ user via external gateway.",
+          "description": "Send text, image, or file to paired QQ user.",
           "execClass": "mutating",
           "exposeToModel": true,
           "params": {
@@ -6460,7 +6742,7 @@
         "id": "read_file",
         "modelTool": {
           "backend": "workspace_tool_op",
-          "description": "Read a text file in the workspace (alias: file.read).",
+          "description": "Read a text file in the workspace.",
           "execClass": "pure_readonly",
           "exposeToModel": true,
           "params": {
@@ -6496,40 +6778,80 @@
         "acp": [],
         "aliases": [],
         "httpUi": [],
+        "id": "read_image",
+        "modelTool": {
+          "backend": "workspace_tool_op",
+          "description": "Read a local image (png/jpg/webp/gif) into the next request.",
+          "execClass": "pure_readonly",
+          "exposeToModel": true,
+          "params": {
+            "properties": {
+              "path": {
+                "description": "Local image file path (absolute or relative to workspace).",
+                "type": "string"
+              },
+              "purpose": {
+                "description": "Optional concise human-readable purpose for this call",
+                "type": "string"
+              }
+            },
+            "required": [
+              "path"
+            ],
+            "type": "object"
+          },
+          "permission": {
+            "actor": "all_agents",
+            "additionalActors": [],
+            "guard": "sandbox_read",
+            "source": "crates/ha-config/src/op_contract_table.rs:1"
+          },
+          "requiresActiveCeoNode": false,
+          "roleMask": 4031,
+          "turnExit": "continue"
+        },
+        "surfaces": [
+          "model"
+        ]
+      },
+      {
+        "acp": [],
+        "aliases": [],
+        "httpUi": [],
         "id": "remote.exec",
         "modelTool": {
           "backend": "kernel_runtime",
-          "description": "Unified single-track remote shell execution via ZTerm (`zterm exec`). Fast remote commands (<=5s) return inline synchronously; commands exceeding 5s (or managed=true) losslessly auto-detach into a ManagedExecJob without restarting the remote command and return jobId—call turn.end(outcome=\"succeeded\") to sleep until coalesced terminal interrupt delivery wakes you.",
+          "description": "Run remote shell command via ZTerm (auto-detaches >5s).",
           "execClass": "mutating",
           "exposeToModel": true,
           "params": {
             "properties": {
               "command": {
-                "description": "Shell command to execute on the remote machine",
+                "description": "Remote shell command",
                 "type": "string"
               },
               "device": {
-                "description": "Target machine / ZTerm device ID or name",
+                "description": "Target device ID or name",
                 "type": "string"
               },
               "managed": {
-                "description": "If true, skip the 5s sync grace window and detach at 0ms immediately returning jobId; otherwise auto-detaches losslessly if still running after 5s.",
+                "description": "Detach immediately returning jobId.",
                 "type": "boolean"
               },
               "purpose": {
-                "description": "Concise human-readable purpose for this remote command",
+                "description": "Concise purpose",
                 "type": "string"
               },
               "timeoutSec": {
-                "description": "Total timeout in seconds (defaults to 60s, or 600s when managed=true; max 3600s)",
+                "description": "Default 60 (managed 600, max 3600)",
                 "type": "integer"
               },
               "useSudo": {
-                "description": "If true, inject stored sudo password from local machine vault via stdin",
+                "description": "Inject stored sudo password via stdin",
                 "type": "boolean"
               },
               "wakePolicy": {
-                "description": "Interrupt wakeup policy once detached: 'each' (default; coalesces sibling completions within 30s, or wakes immediately when remaining_running==0) or 'all' (wait for all running jobs of this task to finish before waking).",
+                "description": "'each' (default) or 'all'.",
                 "enum": [
                   "each",
                   "all"
@@ -6564,7 +6886,7 @@
         "id": "remote.machines",
         "modelTool": {
           "backend": "kernel_runtime",
-          "description": "Enumerate all connected ZTerm daemon machines and cluster peers with OS/arch, online state, silent-update capability, and whether local vault sudo credentials exist (passwords are never returned).",
+          "description": "List connected ZTerm daemon machines and cluster peers.",
           "execClass": "read_query",
           "exposeToModel": true,
           "params": {
@@ -6596,13 +6918,13 @@
         "id": "review.write_report",
         "modelTool": {
           "backend": "kernel_runtime",
-          "description": "Independent Reviewer ONLY: writes your standalone Markdown review report to `~/.humanagent/reviews/<ticket-or-task>.md` and returns the verified `reportPath` required when finishing a review turn.",
+          "description": "Write standalone Reviewer Markdown report and return reportPath.",
           "execClass": "mutating",
           "exposeToModel": true,
           "params": {
             "properties": {
               "content": {
-                "description": "Mandatory full Markdown review report (verified files, Gate 1 correctness evidence, Gate 2 plan conformance, and itemized blocking defects with a concrete fix if rejected). Separate optional suggestions from blocking defects; label them advisory and state that they do not affect an otherwise `ok` verdict or require rework.",
+                "description": "Full Markdown report (verified files, Gate 1 correctness, Gate 2 plan conformance, itemized blocking defects vs advisory notes).",
                 "type": "string"
               },
               "title": {
@@ -7087,7 +7409,7 @@
         "id": "swarm.board",
         "modelTool": {
           "backend": "kernel_runtime",
-          "description": "Read shared Swarm Board stream and optional member roster.",
+          "description": "Read shared Swarm Board stream and member roster.",
           "execClass": "read_query",
           "exposeToModel": true,
           "params": {
@@ -7138,7 +7460,7 @@
         "id": "swarm.list",
         "modelTool": {
           "backend": "kernel_runtime",
-          "description": "Unified Swarm overview: tasks, slots, board lanes, tickets/bugs, and approvals (aliases: scope.status, board.read).",
+          "description": "List tasks, slots, board lanes, tickets/bugs, and approvals.",
           "execClass": "read_query",
           "exposeToModel": true,
           "params": {
@@ -7239,7 +7561,7 @@
         "id": "swarm.post",
         "modelTool": {
           "backend": "kernel_runtime",
-          "description": "Post timestamped message to Swarm Board with mentions and screenshot evidence.",
+          "description": "Post timestamped message to Swarm Board with mentions.",
           "execClass": "mutating",
           "exposeToModel": true,
           "params": {
@@ -7296,7 +7618,7 @@
         "id": "swarm.read",
         "modelTool": {
           "backend": "kernel_runtime",
-          "description": "Read detailed state, review receipt, or ticket record (alias: task.inspect). For checkpoint tree/history or saved live-turn traces, use checkpoint.tree / checkpoint.read.",
+          "description": "Read task state, review receipt, or ticket record.",
           "execClass": "read_query",
           "exposeToModel": true,
           "params": {
@@ -7343,7 +7665,7 @@
         "id": "swarm.send",
         "modelTool": {
           "backend": "kernel_runtime",
-          "description": "Steer/message a task or deliver cross-project message (alias: comm.send).",
+          "description": "Message or steer a task or agent.",
           "execClass": "mutating",
           "exposeToModel": true,
           "params": {
@@ -7416,7 +7738,7 @@
         "id": "swarm.spawn",
         "modelTool": {
           "backend": "kernel_runtime",
-          "description": "Spawn managed task or parallel subagents (alias: task.create). Explicit delegates engineering execution to Implicit leader for just-in-time worker/reviewer fan-out.",
+          "description": "Spawn managed task or parallel subagents.",
           "execClass": "mutating",
           "exposeToModel": true,
           "params": {
@@ -7426,14 +7748,14 @@
                 "type": "string"
               },
               "bugIds": {
-                "description": "Optional BUG-... / FEAT-... IDs for post-hoc ledger tracking (auto-inherited from parent if omitted).",
+                "description": "Optional BUG-... / FEAT-... IDs for ledger tracking (auto-inherited from parent if omitted).",
                 "items": {
                   "type": "string"
                 },
                 "type": "array"
               },
               "deliveryMode": {
-                "description": "Dispatch mode: parallel (default), queue (serialize behind active/afterTaskId), steer (preempt & redirect targetTaskId).",
+                "description": "Dispatch mode: parallel (default), queue, or steer.",
                 "enum": [
                   "parallel",
                   "queue",
@@ -7445,11 +7767,11 @@
                 "additionalProperties": {
                   "type": "string"
                 },
-                "description": "Optional taskId to submitted|accepted|verified requirement map for individual dependsOn edges; omitted edges retain legacy success behavior.",
+                "description": "Optional taskId -> submitted|accepted|verified map for dependsOn edges.",
                 "type": "object"
               },
               "dependsOn": {
-                "description": "Only settled/completed task IDs whose results are required to start (just-in-time dispatch rejects unfinished or dead upstream dependencies). Independent investigations can read the same files in parallel.",
+                "description": "Settled/completed upstream task IDs gating start.",
                 "items": {
                   "type": "string"
                 },
@@ -7460,11 +7782,11 @@
                 "type": "string"
               },
               "forkFromTaskId": {
-                "description": "Same-project source reference only. Read evidence on demand via swarm.read(taskId=..., includeTranscript=false).",
+                "description": "Same-project source reference only; read evidence via swarm.read(includeTranscript=false).",
                 "type": "string"
               },
               "leaderAgentKey": {
-                "description": "Optional Implicit Leader agent key for the root execution task.",
+                "description": "Optional Implicit Leader agent key override.",
                 "type": "string"
               },
               "parentTaskId": {
@@ -7476,11 +7798,11 @@
                 "type": "string"
               },
               "requiresManagerAcceptance": {
-                "description": "When true, request a Manager decision after the execution turn; the Manager can use task.accept or task.reject on the submitted result.",
+                "description": "When true, request Manager task.accept/task.reject decision on submission.",
                 "type": "boolean"
               },
               "role": {
-                "description": "Explicit omits role to spawn the Implicit Leader. The Leader assigns 'worker' for read-only Reader or writable Author slices, 'reviewer' for independent review, or 'auditor' for read-only audit.",
+                "description": "Implicit Leader assigns 'worker' (Reader/Author), 'reviewer', or 'auditor'. Explicit omits role.",
                 "enum": [
                   "",
                   "lead",
@@ -7491,7 +7813,7 @@
                 "type": "string"
               },
               "shards": {
-                "description": "Preferred for parallel fan-out: spawn multiple sibling tasks in parallel under the same role and parent in a single call.",
+                "description": "Preferred for parallel fan-out: spawn sibling tasks in parallel under the same role and parent.",
                 "items": {
                   "properties": {
                     "bugIds": {
@@ -7560,7 +7882,7 @@
                 "type": "string"
               },
               "taskKind": {
-                "description": "Top-level Explicit -> Implicit dispatch classification only: simple/fast/search/discussion (no archive needed) or bug/debug/feature/dev/work (requires valid open Bug/Feature). Internal subagents (role='worker'|'reviewer'|'auditor') omit taskKind because classification is owned internally by role and parent task.",
+                "description": "Top-level Explicit -> Implicit classification: simple/fast/search/discussion (no archive) or bug/debug/feature/dev/work (needs open Bug/Feature).",
                 "enum": [
                   "simple",
                   "fast",
@@ -7576,7 +7898,7 @@
                 "type": "string"
               },
               "ticketId": {
-                "description": "Optional existing Ticket ID to bind/reuse instead of minting a new trace ticket.",
+                "description": "Optional existing Ticket ID to bind/reuse.",
                 "type": "string"
               },
               "title": {
@@ -7584,15 +7906,15 @@
                 "type": "string"
               },
               "toAgentKey": {
-                "description": "Optional target agent key (e.g. '<projectId>:explicit' for cross-project delegation).",
+                "description": "Target agent key (e.g. '<projectId>:explicit' for cross-project delegation).",
                 "type": "string"
               },
               "workspaceCwd": {
-                "description": "Share one Git worktree across the delivery. Supply its path if the parent still points to the main checkout.",
+                "description": "Share one Git worktree across the delivery.",
                 "type": "string"
               },
               "writeScope": {
-                "description": "Optional suggested file, directory, or git worktree paths for responsibility and conflict coordination.",
+                "description": "Optional suggested file, directory, or git worktree paths.",
                 "items": {
                   "type": "string"
                 },
@@ -7642,21 +7964,55 @@
       {
         "acp": [],
         "aliases": [],
+        "httpUi": [
+          {
+            "guard": "human_ui_only",
+            "params": {
+              "properties": {
+                "dataBase64": {
+                  "type": "string"
+                },
+                "fileName": {
+                  "type": "string"
+                },
+                "mimeType": {
+                  "type": "string"
+                }
+              },
+              "required": [
+                "fileName",
+                "dataBase64"
+              ],
+              "type": "object"
+            },
+            "route": "system.upload_inbound_file",
+            "source": "crates/ha-server/src/routes/resource_op.rs:1"
+          }
+        ],
+        "id": "system.upload_inbound_file",
+        "modelTool": null,
+        "surfaces": [
+          "httpUi"
+        ]
+      },
+      {
+        "acp": [],
+        "aliases": [],
         "httpUi": [],
         "id": "task.accept",
         "modelTool": {
           "backend": "kernel_runtime",
-          "description": "Accept the currently submitted task result as an internal Manager decision. This does not resolve a Bug or Ticket and does not create human approval or formal engineering verification.",
+          "description": "Accept the current submitted child task result (internal Manager decision).",
           "execClass": "mutating",
           "exposeToModel": true,
           "params": {
             "properties": {
               "deliveryEventId": {
-                "description": "Optional submitted checkpoint ID (defaults to target task's latest submitted checkpoint).",
+                "description": "Submitted checkpoint ID (defaults to latest).",
                 "type": "string"
               },
               "deliveryVersion": {
-                "description": "Optional submitted delivery version (defaults to target task's current deliveryVersion).",
+                "description": "Submitted deliveryVersion (defaults to current).",
                 "type": "number"
               },
               "taskId": {
@@ -7928,7 +8284,7 @@
         "id": "task.close",
         "modelTool": {
           "backend": "kernel_runtime",
-          "description": "Formally close completed task (enforces independent ReviewReceipt gate on code/debug delivery). Closing your own root Explicit/CEO task (taskId=\"\") commits the terminal checkpoint, publishes the single user-visible structured Summary card, cascade-closes delivered children, and ends the turn immediately. Internal roles (Auditor/Design) close without userReply.",
+          "description": "Formally close completed task (enforces ReviewReceipt on code delivery).",
           "execClass": "mutating",
           "exposeToModel": true,
           "params": {
@@ -7949,15 +8305,15 @@
                 "type": "string"
               },
               "summary": {
-                "description": "Concise one-sentence executive summary recorded on the checkpoint.",
+                "description": "Short internal 1-line checkpoint log (recorded in checkpoint history, not the user answer).",
                 "type": "string"
               },
               "taskId": {
-                "description": "Target taskId to close. Omit or pass \"\" to close your own root session and automatically cascade-close delivered children.",
+                "description": "Target taskId; omit or \"\" for own root session.",
                 "type": "string"
               },
               "userReply": {
-                "description": "User-facing final Summary for your own root session closure (taskId=\"\"). Required when closing your own succeeded Explicit/CEO task; forbidden on internal child tasks. Must directly present the final deliverable/conclusions, locations, verification evidence, and open decisions.",
+                "description": "Required complete, self-contained final answer shown directly to the user when closing own succeeded Explicit/CEO task (forbidden on internal child tasks). Answer the user's exact request directly in plain language—concise by default, full scannable list/details whenever requested; never write phantom pointers like '详见正文' or internal meta-talk.",
                 "type": "string"
               }
             },
@@ -8063,25 +8419,25 @@
         "id": "task.reject",
         "modelTool": {
           "backend": "kernel_runtime",
-          "description": "Reject the current submitted task result and resume the same task in its existing workspace. A first decision requires a reason. Replaying the same deliveryEventId and deliveryVersion is idempotent; reason may be omitted on that replay. Replaying an old rejection does not resume a newer, already admitted, running, or terminal task.",
+          "description": "Reject the current submitted task result and resume that task.",
           "execClass": "mutating",
           "exposeToModel": true,
           "params": {
             "properties": {
               "deliveryEventId": {
-                "description": "Optional submitted checkpoint ID (defaults to target task's latest submitted checkpoint).",
+                "description": "Submitted checkpoint ID (defaults to latest).",
                 "type": "string"
               },
               "deliveryVersion": {
-                "description": "Optional submitted delivery version (defaults to target task's current deliveryVersion).",
+                "description": "Submitted deliveryVersion (defaults to current).",
                 "type": "number"
               },
               "reason": {
-                "description": "Required for a first rejection. Omit only when idempotently replaying the same recorded rejection tuple.",
+                "description": "Required for a first rejection; may be omitted when idempotently replaying the same recorded rejection tuple.",
                 "type": "string"
               },
               "taskId": {
-                "description": "Task whose submitted result is being decided.",
+                "description": "Task to decide.",
                 "type": "string"
               }
             },
@@ -8202,21 +8558,21 @@
         "id": "task.set_title",
         "modelTool": {
           "backend": "kernel_runtime",
-          "description": "Set a concise, intent-accurate requirement title (8-24 chars, plain text) for the user's current task—never copy or truncate raw user input or markdown headings. Emit this in your very first structured tool batch on every new natural-language user request (can run in parallel with read_file/swarm.list/ask.user/swarm.spawn/task.close).",
+          "description": "Set concise intent title (8-24 chars) on a new user request.",
           "execClass": "mutating",
           "exposeToModel": true,
           "params": {
             "properties": {
               "sessionTitle": {
-                "description": "Optional short project/session name when auto-naming an unlocked workspace.",
+                "description": "Optional short workspace/session name.",
                 "type": "string"
               },
               "taskId": {
-                "description": "Optional target taskId; omit or pass \"\" to name your current root requirement/session task.",
+                "description": "Omit or \"\" for current root task.",
                 "type": "string"
               },
               "title": {
-                "description": "Concise plain-text title (8-24 chars) summarizing the user's actual requirement intent.",
+                "description": "Concise plain-text title (8-24 chars).",
                 "type": "string"
               }
             },
@@ -8401,7 +8757,7 @@
         "id": "ticket.create",
         "modelTool": {
           "backend": "kernel_runtime",
-          "description": "Create independent collaboration Ticket requiring kind and valid open bugIds for engineering tasks.",
+          "description": "Create cross-principal collaboration Ticket.",
           "execClass": "mutating",
           "exposeToModel": true,
           "params": {
@@ -8525,7 +8881,7 @@
         "id": "ticket.reject",
         "modelTool": {
           "backend": "kernel_runtime",
-          "description": "Return and reject ticket with mandatory summary/reason.",
+          "description": "Return and reject ticket with mandatory reason.",
           "execClass": "mutating",
           "exposeToModel": true,
           "params": {
@@ -8591,7 +8947,7 @@
         "id": "ticket.resolve",
         "modelTool": {
           "backend": "kernel_runtime",
-          "description": "Formal acceptance exit gate: resolve ticket with mandatory summary and verified ReviewReceipt.",
+          "description": "Resolve ticket with summary and verified ReviewReceipt.",
           "execClass": "mutating",
           "exposeToModel": true,
           "params": {
@@ -8746,13 +9102,13 @@
         "id": "timer.schedule",
         "modelTool": {
           "backend": "kernel_runtime",
-          "description": "Schedule a built-in one-shot timer (scheduleKind=\"once\", delaySecs) OR a project-level recurring timed task (scheduleKind=\"interval\"|\"daily\", intervalMinutes/timeOfDay, title, reason), or list/cancel timers (action=\"list\"|\"cancel\"). Single-project periodic tasks MUST use timer.schedule instead of spawning a per-project Patrol Agent.",
+          "description": "Schedule one-shot or recurring project timer (or list/cancel).",
           "execClass": "mutating",
           "exposeToModel": true,
           "params": {
             "properties": {
               "action": {
-                "description": "Timer action: 'schedule' (default), 'list' (list pending timers for project), or 'cancel' (cancel by timerId).",
+                "description": "'schedule' (default), 'list', or 'cancel'.",
                 "enum": [
                   "schedule",
                   "list",
@@ -8761,15 +9117,15 @@
                 "type": "string"
               },
               "delaySecs": {
-                "description": "Seconds until one-shot timer wakeup (5..86400, default 180). MANDATORY for any wait > 120s instead of shell sleep.",
+                "description": "One-shot wakeup seconds (5..86400, default 180).",
                 "type": "integer"
               },
               "deliverToAgentKey": {
-                "description": "Optional target agent key for recurring timer wakeup.",
+                "description": "Target agent key for recurring wakeup.",
                 "type": "string"
               },
               "intervalMinutes": {
-                "description": "Recurring interval in minutes (1..43200) when scheduleKind='interval'.",
+                "description": "Interval minutes (1..43200).",
                 "type": "integer"
               },
               "projectId": {
@@ -8777,15 +9133,15 @@
                 "type": "string"
               },
               "reason": {
-                "description": "What anchor/condition or periodic action to execute when woken.",
+                "description": "Action/condition when woken.",
                 "type": "string"
               },
               "recurring": {
-                "description": "When true, schedules a recurring project timer using intervalMinutes/timeOfDay.",
+                "description": "True for recurring project timer.",
                 "type": "boolean"
               },
               "scheduleKind": {
-                "description": "'once' (default one-shot wakeup after delaySecs), 'interval' (recurring every intervalMinutes), or 'daily' (recurring at HH:MM in timezone).",
+                "description": "'once', 'interval', or 'daily'.",
                 "enum": [
                   "once",
                   "interval",
@@ -8794,27 +9150,27 @@
                 "type": "string"
               },
               "taskId": {
-                "description": "Optional taskId to wake for a one-shot timer.",
+                "description": "Target taskId for one-shot wakeup.",
                 "type": "string"
               },
               "timeOfDay": {
-                "description": "Recurring daily time (24h HH:MM) when scheduleKind='daily'.",
+                "description": "Daily HH:MM.",
                 "type": "string"
               },
               "timerId": {
-                "description": "Required when action='cancel': timerId to cancel.",
+                "description": "Required when action='cancel'.",
                 "type": "string"
               },
               "timezone": {
-                "description": "IANA timezone or fixed offset (defaults to 'Asia/Shanghai').",
+                "description": "IANA timezone (default 'Asia/Shanghai').",
                 "type": "string"
               },
               "title": {
-                "description": "Optional short title for a recurring project timer.",
+                "description": "Optional short title.",
                 "type": "string"
               },
               "weekdays": {
-                "description": "Optional ISO weekdays (1=Mon..7=Sun) for daily recurring timer.",
+                "description": "ISO weekdays 1=Mon..7=Sun.",
                 "items": {
                   "type": "integer"
                 },
@@ -8841,16 +9197,96 @@
         "acp": [],
         "aliases": [],
         "httpUi": [],
+        "id": "tool.call",
+        "modelTool": {
+          "backend": "kernel_runtime",
+          "description": "Invoke any authorized Layer-2 cold tool by name with JSON arguments.",
+          "execClass": "mutating",
+          "exposeToModel": true,
+          "params": {
+            "properties": {
+              "arguments": {
+                "description": "JSON arguments object for the target tool.",
+                "type": "object"
+              },
+              "name": {
+                "description": "Target authorized tool name.",
+                "type": "string"
+              }
+            },
+            "required": [
+              "name"
+            ],
+            "type": "object"
+          },
+          "permission": {
+            "actor": "all_agents",
+            "additionalActors": [],
+            "guard": "meta_tool_unwrap",
+            "source": "crates/ha-config/src/op_contract_table.rs:1"
+          },
+          "requiresActiveCeoNode": false,
+          "roleMask": 4031,
+          "turnExit": "continue"
+        },
+        "surfaces": [
+          "model"
+        ]
+      },
+      {
+        "acp": [],
+        "aliases": [],
+        "httpUi": [],
+        "id": "tool.help",
+        "modelTool": {
+          "backend": "kernel_runtime",
+          "description": "Load full schemas, parameter docs, and examples for any hot or cold tool group.",
+          "execClass": "read_query",
+          "exposeToModel": true,
+          "params": {
+            "properties": {
+              "group": {
+                "description": "Group code or 'all'.",
+                "type": "string"
+              },
+              "names": {
+                "description": "Specific tool names to inspect.",
+                "items": {
+                  "type": "string"
+                },
+                "type": "array"
+              }
+            },
+            "type": "object"
+          },
+          "permission": {
+            "actor": "all_agents",
+            "additionalActors": [],
+            "guard": "readonly_query",
+            "source": "crates/ha-config/src/op_contract_table.rs:1"
+          },
+          "requiresActiveCeoNode": false,
+          "roleMask": 4031,
+          "turnExit": "continue"
+        },
+        "surfaces": [
+          "model"
+        ]
+      },
+      {
+        "acp": [],
+        "aliases": [],
+        "httpUi": [],
         "id": "turn.end",
         "modelTool": {
           "backend": "kernel_runtime",
-          "description": "Commit a 3-layer checkpoint and end the current reasoning turn once execution responsibility has a valid destination (handed off, returned to creator, or parked in a recoverable wait).",
+          "description": "Commit checkpoint and end current turn.",
           "execClass": "mutating",
           "exposeToModel": true,
           "params": {
             "properties": {
               "deliveryOutcome": {
-                "description": "Optional structured delivery state recorded on this turn checkpoint.",
+                "description": "Structured delivery state.",
                 "enum": [
                   "investigated_only",
                   "plan_proposed",
@@ -8879,25 +9315,25 @@
                 "type": "string"
               },
               "reportPath": {
-                "description": "Required for independent Reviewer subagents: standalone .md report path returned by review.write_report.",
+                "description": "Required for Reviewer: path from review.write_report.",
                 "type": "string"
               },
               "result": {
                 "type": "string"
               },
               "summary": {
-                "description": "Mandatory non-empty summary committed to checkpoint / returned to issuer.",
+                "description": "Mandatory summary committed to checkpoint / returned to issuer.",
                 "type": "string"
               },
               "title": {
                 "type": "string"
               },
               "userSummary": {
-                "description": "Optional concise progress/standby note shown to the user when Explicit/CEO yields turn via turn.end.",
+                "description": "Optional progress/standby note shown to user (Explicit/CEO only).",
                 "type": "string"
               },
               "verdict": {
-                "description": "Required for independent Reviewer subagents: explicitly declare 'ok' (approved) or 'rejected' (blocking defects found).",
+                "description": "Required for Reviewer: 'ok' or 'rejected'.",
                 "enum": [
                   "ok",
                   "rejected"
@@ -8905,11 +9341,11 @@
                 "type": "string"
               },
               "waitSinceBoardSeq": {
-                "description": "Highest Swarm Board seq observed by caller before parking; unseen matching posts wake the task immediately without lost wakeups.",
+                "description": "Highest observed Swarm Board seq.",
                 "type": "integer"
               },
               "wakeOn": {
-                "description": "Board wakeup filter when waiting: 'mentions' (default, wakes on @self/@role/@all) or 'any' (wakes on any new post).",
+                "description": "Board wakeup filter.",
                 "enum": [
                   "mentions",
                   "any"
@@ -8944,7 +9380,7 @@
         "id": "user.reply",
         "modelTool": {
           "backend": "kernel_runtime",
-          "description": "Post concise human reply or progress update to session chat without ending turn.",
+          "description": "Post concise progress update to session chat without ending turn.",
           "execClass": "mutating",
           "exposeToModel": true,
           "params": {
@@ -9013,13 +9449,13 @@
         "id": "vault.request_credential",
         "modelTool": {
           "backend": "kernel_runtime",
-          "description": "Pop up the local Password Vault dialog in the UI when a machine login, SSH, or sudo password is missing.",
+          "description": "Prompt UI Password Vault dialog for missing machine credential.",
           "execClass": "mutating",
           "exposeToModel": true,
           "params": {
             "properties": {
               "credentialKind": {
-                "description": "Credential type (default login)",
+                "description": "Default login",
                 "enum": [
                   "sudo",
                   "ssh",
@@ -9028,27 +9464,27 @@
                 "type": "string"
               },
               "device": {
-                "description": "Target machine deviceId / key",
+                "description": "Target deviceId",
                 "type": "string"
               },
               "machineName": {
-                "description": "Human-readable machine name",
+                "description": "Display name",
                 "type": "string"
               },
               "reason": {
-                "description": "Context explaining why login/password is needed",
+                "description": "Why needed",
                 "type": "string"
               },
               "screenshotDataUrl": {
-                "description": "Optional data:image/... URL to display as visual context",
+                "description": "Optional data:image/... URL",
                 "type": "string"
               },
               "screenshotPath": {
-                "description": "Optional local image path to display as visual context",
+                "description": "Optional local image path",
                 "type": "string"
               },
               "username": {
-                "description": "Account/username requiring a password",
+                "description": "Username",
                 "type": "string"
               }
             },
@@ -9149,7 +9585,7 @@
         "id": "workspace.create",
         "modelTool": {
           "backend": "kernel_runtime",
-          "description": "Create and register new workspace and initial project + Explicit Agent (CEO only).",
+          "description": "Register new workspace, initial project, and Explicit Agent (CEO only).",
           "execClass": "mutating",
           "exposeToModel": true,
           "params": {
@@ -9230,7 +9666,11 @@
           {
             "guard": "human_ui_only",
             "params": {
-              "properties": {},
+              "properties": {
+                "force": {
+                  "type": "boolean"
+                }
+              },
               "type": "object"
             },
             "route": "workspace.delete",
@@ -9277,7 +9717,7 @@
         "id": "write_file",
         "modelTool": {
           "backend": "workspace_tool_op",
-          "description": "Create or overwrite a file in the workspace (alias: file.write).",
+          "description": "Create or overwrite a workspace file.",
           "execClass": "mutating",
           "exposeToModel": true,
           "params": {
@@ -9311,6 +9751,66 @@
         },
         "surfaces": [
           "model"
+        ]
+      },
+      {
+        "acp": [],
+        "aliases": [],
+        "httpUi": [
+          {
+            "guard": "human_ui_only",
+            "params": {
+              "properties": {
+                "cwd": {
+                  "type": "string"
+                },
+                "message": {
+                  "type": "string"
+                },
+                "path": {
+                  "type": "string"
+                },
+                "target": {
+                  "type": "string"
+                }
+              },
+              "type": "object"
+            },
+            "route": "zterm.deliver",
+            "source": "crates/ha-server/src/routes/resource_op.rs:1"
+          }
+        ],
+        "id": "zterm.deliver",
+        "modelTool": null,
+        "surfaces": [
+          "httpUi"
+        ]
+      },
+      {
+        "acp": [],
+        "aliases": [],
+        "httpUi": [
+          {
+            "guard": "human_ui_only",
+            "params": {
+              "properties": {
+                "destDir": {
+                  "type": "string"
+                },
+                "itemId": {
+                  "type": "string"
+                }
+              },
+              "type": "object"
+            },
+            "route": "zterm.hub_pull",
+            "source": "crates/ha-server/src/routes/resource_op.rs:1"
+          }
+        ],
+        "id": "zterm.hub_pull",
+        "modelTool": null,
+        "surfaces": [
+          "httpUi"
         ]
       },
       {
@@ -9805,6 +10305,13 @@
         "effect": "allow",
         "guard": "operation_contract_permission",
         "target": "timer.*"
+      },
+      {
+        "actor": "any",
+        "channel": "kernel_tool",
+        "effect": "allow",
+        "guard": "operation_contract_permission",
+        "target": "tool.*"
       },
       {
         "actor": "any",
@@ -10897,6 +11404,30 @@
       },
       {
         "fileIoKind": "",
+        "label": "投递文件到终端",
+        "name": "file.deliver",
+        "summaryKind": ""
+      },
+      {
+        "fileIoKind": "",
+        "label": "共享文件中转站",
+        "name": "file.hub",
+        "summaryKind": ""
+      },
+      {
+        "fileIoKind": "",
+        "label": "增量目录同步",
+        "name": "file.sync",
+        "summaryKind": ""
+      },
+      {
+        "fileIoKind": "",
+        "label": "生成图片",
+        "name": "image.generate",
+        "summaryKind": ""
+      },
+      {
+        "fileIoKind": "",
         "label": "更新计划",
         "name": "plan.update",
         "summaryKind": "plan_focus"
@@ -10936,6 +11467,18 @@
         "label": "记忆提案",
         "name": "memory.propose_approval",
         "summaryKind": "memory_title"
+      },
+      {
+        "fileIoKind": "",
+        "label": "查询工具说明",
+        "name": "tool.help",
+        "summaryKind": ""
+      },
+      {
+        "fileIoKind": "",
+        "label": "按需调用工具",
+        "name": "tool.call",
+        "summaryKind": ""
       },
       {
         "fileIoKind": "",
@@ -11171,6 +11714,24 @@
       "object": "ClusterNodeState",
       "params": [],
       "route": "zterm.machines"
+    },
+    {
+      "guard": "readonly_query",
+      "object": "ClusterNodeState",
+      "params": [],
+      "route": "zterm.targets"
+    },
+    {
+      "guard": "readonly_query",
+      "object": "ClusterNodeState",
+      "params": [],
+      "route": "zterm.deliveries"
+    },
+    {
+      "guard": "readonly_query",
+      "object": "ClusterNodeState",
+      "params": [],
+      "route": "zterm.file_hub"
     },
     {
       "guard": "readonly_query",

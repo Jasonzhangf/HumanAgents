@@ -413,8 +413,17 @@ async fn stage2b_scripted_model_stream_executes_real_turn_and_persists_recovery_
     for pair in inputs.windows(2) {
         assert!(pair[1].starts_with(pair[0]), "an inbox update rewrote the cached prefix");
     }
-    for name in ["comm__inbox", "inbox__list"] {
-        assert!(requests[0]["tools"].as_array().unwrap().iter().any(|t| t["name"] == name),
+    let tool_names: Vec<&str> = requests[0]["tools"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter_map(|t| t["name"].as_str())
+        .collect();
+    assert!(tool_names.contains(&"tool__call"),
+        "cold inbox tools must be reachable through the visible tool.call meta-tool");
+    let serialized_tools = requests[0]["tools"].to_string();
+    for name in ["comm.inbox", "inbox.list"] {
+        assert!(serialized_tools.contains(name),
             "inbox notifications must point to a visible tool: {name}");
     }
     for request in &task_bodies[..6] {

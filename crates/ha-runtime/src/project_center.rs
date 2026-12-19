@@ -7,13 +7,12 @@
 //! `S11MemberDualStatus`, `S11ExecutionGraph`) in `ha_operators::subjects::s11_projection`.
 
 use super::*;
-use ha_operators::project_center_op::ProjectCenterBoardColumn;
 use ha_operators::subjects::s11_projection::{
     resolve_section_routing, s11_board_projection, s11_execution_graph, s11_member_dual_status,
     s11_project_overview, ProjectCenterReadContext, ProjectCenterTaskEntry,
     ProjectExecutionGraphRequest, ProjectMemberStatusRequest, ProjectOverviewRequest,
 };
-use ha_types::{BoardProjectionMode, ProjectedCenterColumnKind};
+use ha_types::BoardProjectionMode;
 use pipeline_runtime::ontology::CompositeChip;
 use std::collections::hash_map::DefaultHasher;
 use std::collections::HashMap;
@@ -112,11 +111,11 @@ impl KernelRuntime {
             .as_ref()
             .and_then(|p| ha_store::file_stamp(p));
         let journal_path = self.store.journal_path(&snap.task_id);
-        let eligible_for_journal_fallback = matches!(
-            snap.status,
-            TaskStatus::Succeeded | TaskStatus::ReadyForReview
-        ) || snap.delivery_outcome
-            == Some(ha_types::DeliveryOutcome::VerifiedDelivered);
+        let eligible_for_journal_fallback =
+            ha_operators::project_center_op::project_center_deliverable_journal_fallback_eligible(
+                snap.status,
+                snap.delivery_outcome,
+            );
         let journal_stamp = if eligible_for_journal_fallback {
             ha_store::file_stamp(&journal_path)
         } else {
@@ -280,26 +279,19 @@ impl KernelRuntime {
         opts: ProjectCenterOptions<'_>,
         boot_check: bool,
     ) -> Value {
-        let pid = project_id.trim();
-        let pid = if pid.is_empty() {
-            ha_types::DEFAULT_GLOBAL_PROJECT_ID
-        } else {
-            pid
-        };
+        let normalized_pid =
+            ha_operators::project_center_op::normalize_project_center_pid(project_id);
+        let pid = normalized_pid.as_str();
         let routing = resolve_section_routing(opts.section).expect("BOARD_SECTION_ROUTING_TABLE");
         let section_key = routing.section.as_str();
         let need_overview = routing.need_overview;
         let need_board = routing.need_board;
         let need_members = routing.need_members;
         let need_graph = routing.need_graph;
-        let root_filter_str = opts
-            .root_task_id
-            .map(str::trim)
-            .filter(|s| !s.is_empty())
-            .map(ToString::to_string);
+        let root_filter_str =
+            ha_operators::project_center_op::normalize_project_center_root_filter(opts.root_task_id);
         let root_filter = root_filter_str.as_deref();
         let tasks_version = self.tasks_version();
-        let unfinished = ha_operators::project_center_op::project_center_task_is_unfinished;
 
         let is_global_ceo_scope = ha_types::is_global_project(pid) && !boot_check;
 
@@ -317,74 +309,36 @@ impl KernelRuntime {
             total_managed_projects,
         ) = {
             let st = self.read_state();
-            let mut found_proj: Option<(String, String, Vec<AgentNode>)> = None;
-            let mut global_live: HashMap<String, bool> = HashMap::new();
-            let mut project_names_by_id: HashMap<String, String> = HashMap::new();
-            project_names_by_id.insert("global".to_string(), "全局 (CEO)".to_string());
-            let normalize_short_name =
-                ha_operators::project_center_op::normalize_project_center_short_name;
-
-            for p in &st.workspaces.global_projects {
-                for a in &p.agents {
-                    global_live.insert(a.key.clone(), a.live);
-                }
-                if !ha_types::is_global_project(&p.id) && !p.id.trim().is_empty() {
-                    project_names_by_id.insert(p.id.clone(), normalize_short_name(&p.name, "", false));
-                }
-                if p.id == pid {
-                    found_proj = Some((p.name.clone(), p.cwd.clone(), p.agents.clone()));
-                }
-            }
-            let mut managed_project_count = 0usize;
-            for w in &st.workspaces.workspaces {
-                let single_proj_in_ws = w.projects.len() == 1;
-                for p in &w.projects {
-                    managed_project_count += 1;
-                    project_names_by_id.insert(
-                        p.id.clone(),
-                        normalize_short_name(&p.name, &w.name, single_proj_in_ws),
-                    );
-                }
-                if found_proj.is_none() {
-                    if let Some(p) = w.projects.iter().find(|p| p.id == pid) {
-                        let cwd = if p.cwd.trim().is_empty() {
-                            w.cwd.clone()
-                        } else {
-                            p.cwd.clone()
-                        };
-                        found_proj = Some((p.name.clone(), cwd, p.agents.clone()));
-                    }
-                }
-            }
-            let total_managed_projects = managed_project_count.max(1);
-            let (name, cwd, agents) = found_proj.unwrap_or_else(|| {
-                let fallback_name = if ha_types::is_global_project(pid) {
-                    "全局 (CEO)".to_string()
-                } else {
-                    pid.to_string()
-                };
-                (fallback_name, String::new(), Vec::new())
-            });
+            let scope = ha_operators::project_center_op::resolve_project_center_scope(
+                &st.workspaces,
+                pid,
+            );
+            let name = scope.project_name;
+            let cwd = scope.project_cwd;
+            let agents = scope.registered_agents;
+            let global_live = scope.global_agent_live_map;
+            let project_names_by_id = scope.project_names_by_id;
+            let total_managed_projects = scope.total_managed_projects;
 
             let mut h = DefaultHasher::new();
-            pid.hash(&mut h);
-            is_global_ceo_scope.hash(&mut h);
-            total_managed_projects.hash(&mut h);
-            section_key.hash(&mut h);
-            root_filter.hash(&mut h);
-            opts.history_limit.hash(&mut h);
-            opts.history_offset.hash(&mut h);
-            opts.done_limit.hash(&mut h);
-            opts.done_offset.hash(&mut h);
-            opts.deliverables_limit.hash(&mut h);
-            for a in &agents {
-                a.key.hash(&mut h);
-                a.live.hash(&mut h);
-            }
+            ha_operators::project_center_op::hash_project_center_header(
+                &mut h,
+                pid,
+                is_global_ceo_scope,
+                total_managed_projects,
+                section_key,
+                root_filter,
+                opts.history_limit,
+                opts.history_offset,
+                opts.done_limit,
+                opts.done_offset,
+                opts.deliverables_limit,
+                &agents,
+            );
 
             let prefix = format!("{pid}:");
             let cwd_opt = (!cwd.trim().is_empty()).then_some(cwd.as_str());
-            let mut matching = st.tasks.values().filter(|snap| {
+            let matching = st.tasks.values().filter(|snap| {
                 let scope_match = is_global_ceo_scope
                     || Self::task_matches_project_in_state(
                         snap,
@@ -393,18 +347,10 @@ impl KernelRuntime {
                         cwd_opt,
                     );
                 scope_match
-                    && !snap.archived
-                    && !snap.is_design_member()
-                    && !snap.is_memory_background()
-                    && !snap.is_system_wakeup_or_diagnostic()
+                    && ha_operators::project_center_op::project_center_task_visible(snap)
             });
 
             if boot_check {
-                if !matching
-                    .any(|s| unfinished(s.stage, Self::effective_task_status_in_state(&st, s)))
-                {
-                    return Value::Null;
-                }
                 (
                     name,
                     cwd,
@@ -420,30 +366,11 @@ impl KernelRuntime {
                 let mut matched_snaps: Vec<&TaskSnapshot> = matching.collect();
                 matched_snaps.sort_by(|a, b| a.task_id.cmp(&b.task_id));
 
-                for snap in &matched_snaps {
-                    snap.task_id.hash(&mut h);
-                    snap.updated_at.hash(&mut h);
-                    snap.closed_at.hash(&mut h);
-                    std::mem::discriminant(&snap.status).hash(&mut h);
-                    snap.stage.as_ref().map(std::mem::discriminant).hash(&mut h);
-                    st.active.contains(&snap.task_id).hash(&mut h);
-                    snap.turn_count.hash(&mut h);
-                    snap.delivery_version.hash(&mut h);
-                    snap.pending_approval
-                        .as_ref()
-                        .map(|a| (&a.approval_id, &a.reason, a.requires_human))
-                        .hash(&mut h);
-                    snap.pending_ask.as_ref().map(|a| &a.question).hash(&mut h);
-                    snap.review_receipts.len().hash(&mut h);
-                    snap.checkpoint
-                        .as_ref()
-                        .map(|c| c.checkpoint_id.as_str())
-                        .hash(&mut h);
-                    snap.progress_note.hash(&mut h);
-                    snap.leader_agent_key.hash(&mut h);
-                    snap.current_owner.hash(&mut h);
-                    snap.depends_on.hash(&mut h);
-                }
+                ha_operators::project_center_op::hash_project_center_snapshots(
+                    &mut h,
+                    &matched_snaps,
+                    &st.active,
+                );
                 let hint_root_id = if need_board {
                     ha_operators::project_center_op::pick_project_center_board_hint_root_id(
                         &matched_snaps,
@@ -599,10 +526,7 @@ impl KernelRuntime {
             .tasks
             .into_iter()
             .filter(|snap| {
-                !snap.archived
-                    && !snap.is_design_member()
-                    && !snap.is_memory_background()
-                    && !snap.is_system_wakeup_or_diagnostic()
+                ha_operators::project_center_op::project_center_task_visible(snap)
             })
             .collect();
         raw_snaps.sort_by(|a, b| {
@@ -619,19 +543,10 @@ impl KernelRuntime {
                 .into_iter()
                 .map(|pt| {
                     let fact = s11_facts_by_id.get(pt.snapshot.task_id.as_str());
-                    let awaits_review = fact.is_some_and(|f| f.awaits_review);
-                    let center_column = fact
-                        .map(|f| match f.center_column {
-                            ProjectedCenterColumnKind::Pending => ProjectCenterBoardColumn::Pending,
-                            ProjectedCenterColumnKind::InProgress => {
-                                ProjectCenterBoardColumn::InProgress
-                            }
-                            ProjectedCenterColumnKind::PendingReview => {
-                                ProjectCenterBoardColumn::PendingReview
-                            }
-                            ProjectedCenterColumnKind::Done => ProjectCenterBoardColumn::Done,
-                        })
-                        .unwrap_or(ProjectCenterBoardColumn::Pending);
+                    let (awaits_review, center_column) =
+                        ha_operators::project_center_op::project_center_entry_board_state(
+                            fact.copied(),
+                        );
                     let inference_paused = if boot_check {
                         Self::is_task_inference_paused_in_state(&st, &pt.snapshot)
                     } else {
@@ -870,125 +785,5 @@ impl KernelRuntime {
             resp.insert("graph".into(), gr);
         }
         Value::Object(resp)
-    }
-}
-
-fn dead_upstream_dispatch_response(
-    reused: bool,
-    project_id: &str,
-    audited_task_ids: &[String],
-    dead_upstream_ids: &[String],
-    projection: ha_types::DeadUpstreamAuditProjection,
-    task: ProjectedTask,
-) -> Value {
-    json!({
-        "ok": true,
-        "reused": reused,
-        "projectId": project_id,
-        "auditedCount": audited_task_ids.len(),
-        "auditedTaskIds": audited_task_ids,
-        "deadUpstreamIds": dead_upstream_ids,
-        "auditTaskId": projection.audit_task_id,
-        "auditAgentKey": projection.audit_agent_key,
-        "auditOwnerLabel": projection.audit_owner_label,
-        "phase": projection.phase,
-        "phaseLabel": projection.phase_label,
-        "badgeCls": projection.badge_cls,
-        "ctaLabel": projection.cta_label,
-        "step1Cls": projection.step1_cls,
-        "step2Cls": projection.step2_cls,
-        "isLive": projection.is_live,
-        "deadUpstreamAudit": &projection,
-        "task": task,
-    })
-}
-
-impl KernelRuntime {
-    /// Dispatches or reuses a dedicated read-only Auditor task (`S4_DEAD_UPSTREAM_AUDIT_DISPATCH`)
-    /// inspecting dead-upstream blocked nodes in `project_id`.
-    pub fn dispatch_dead_upstream_audit(
-        self: &Arc<Self>,
-        project_id: &str,
-        task_ids: &[String],
-        focus: Option<&str>,
-    ) -> Result<Value, ha_types::KernelError> {
-        let pid = ha_types::canonical_project_id(project_id).trim().to_string();
-        let plan = crate::task_lifecycle::admit_dead_upstream_audit_dispatch(
-            self,
-            &pid,
-            task_ids,
-            focus,
-        )?;
-        match plan {
-            ha_types::AdmittedDeadUpstreamAuditDispatch::ReuseExisting(plan) => {
-                let existing_proj = self
-                    .get_task(&plan.existing_task_id)
-                    .ok_or_else(|| {
-                        ha_types::KernelError::UnknownTask(plan.existing_task_id.clone())
-                    })?;
-                Ok(dead_upstream_dispatch_response(
-                    true,
-                    &pid,
-                    &plan.audited_task_ids,
-                    &plan.dead_upstream_ids,
-                    plan.projection,
-                    existing_proj,
-                ))
-            }
-            ha_types::AdmittedDeadUpstreamAuditDispatch::SpawnAudit(plan) => {
-                let cwd = self.find_project_cwd(&plan.project_id);
-                let created = self.spawn_deep_audit_task(
-                    Some(Self::new_audit_task_id()),
-                    plan.title,
-                    plan.directive,
-                    Some(plan.project_id.clone()),
-                    None,
-                    cwd,
-                    plan.auditor_key,
-                    Some(plan.dispatch_purpose),
-                )?;
-                self.broadcast_update(
-                    "task.updated",
-                    json!({
-                        "projectId": plan.project_id,
-                        "deadUpstreamAuditTaskId": created.snapshot.task_id,
-                    }),
-                );
-                let projection = self.project_single_dead_upstream_audit(
-                    &created.snapshot,
-                    &plan.audited_task_ids,
-                )?;
-                Ok(dead_upstream_dispatch_response(
-                    false,
-                    &plan.project_id,
-                    &plan.audited_task_ids,
-                    &plan.dead_upstream_ids,
-                    projection,
-                    created,
-                ))
-            }
-        }
-    }
-}
-
-
-impl KernelRuntime {
-    fn project_single_dead_upstream_audit(
-        &self,
-        audit_snap: &ha_types::TaskSnapshot,
-        covered_task_ids: &[String],
-    ) -> Result<ha_types::DeadUpstreamAuditProjection, ha_types::KernelError> {
-        let st = self.read_state();
-        let cleanup_snap = ha_operators::project_center_op::find_cleanup_task_for_dead_audit(
-            &st.tasks,
-            &audit_snap.task_id,
-        );
-        ha_operators::project_center_op::project_dead_upstream_audit_entry(
-            audit_snap,
-            cleanup_snap,
-            &st.active,
-            covered_task_ids,
-        )
-        .map_err(ha_types::KernelError::Invalid)
     }
 }
