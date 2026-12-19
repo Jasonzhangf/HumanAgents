@@ -12,6 +12,10 @@ Canonical, current documents. Anything not listed here is either a reference cor
   `#[allow]` and runtime filesystem-effector counts (audit R3/R6/R9/R10/R13).
 - `architecture/clippy-baseline.json` — per-crate clippy warning ceiling (audit R8).
 - `architecture/fs-effectors.md` — generated inventory of runtime filesystem writers (audit R6).
+- `ui-v2/README.md` & `ui-v2/prototype.html` — authoritative UI V2 visual & spatial contract
+  (pure black/white/gray + green-normal / red-abnormal semantics, 38 bespoke flat planar icons,
+  two-layer client/server settings) and the 3-tier `crates/ha-ui` Rust WASM shared-operator →
+  micro-chip → composite-chip refactoring blueprint across Web, macOS, iOS, Android, and HarmonyOS.
 
 ## Audits (point-in-time records, superseded by newer audits)
 
