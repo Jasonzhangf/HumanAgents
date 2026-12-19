@@ -16,6 +16,7 @@ import {
 const openSettingsModal = async (...args) => (await import('../components/settings-modal.js')).openSettingsModal(...args);
 const renderMemoryApprovalsView = async (...args) => (await import('../views/memory-approvals.js')).renderMemoryApprovalsView(...args);
 const renderMemoryApprovalsFromData = async (...args) => (await import('../views/memory-approvals.js')).renderMemoryApprovalsFromData(...args);
+const openPanel = async (...args) => (await import('../views/inspector-panels.js')).openPanel(...args);
 
 const RECONCILE_PENDING_LABELS = {
   fix_code: '正在报 Bug...',
@@ -105,6 +106,14 @@ export function registerSettingsEvents(ctx) {
   const MEMORY_ACTION_TABLE = [
     ['button[data-mem-refresh]', async () => {
       await rerenderMemoryIfActive(true);
+    }],
+    ['button[data-mem-open-doc]', async (btn, e) => {
+      e.preventDefault();
+      e.stopPropagation();
+      const docPath = btn.getAttribute('data-mem-open-doc') || '';
+      const cwd = btn.getAttribute('data-mem-doc-cwd') || '';
+      if (!docPath) return;
+      await openPanel('doc', { path: docPath, cwd }, els);
     }],
     ['button[data-copy-mem]', async (btn) => {
       const card = btn.closest('.mem-cand-row');
