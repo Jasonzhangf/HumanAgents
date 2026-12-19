@@ -462,6 +462,13 @@ pub const ROUTE_PERMISSION_MATRIX_TABLE: &[RoutePermissionRow] = &[
     RoutePermissionRow {
         actor: "any",
         channel: "kernel_tool",
+        target: "tool.*",
+        effect: "allow",
+        guard: "operation_contract_permission",
+    },
+    RoutePermissionRow {
+        actor: "any",
+        channel: "kernel_tool",
         target: "turn.*",
         effect: "allow",
         guard: "operation_contract_permission",
@@ -1135,6 +1142,17 @@ pub fn authorize_route_permission(
     target: &str,
 ) -> Result<&'static RoutePermissionRow, &'static str> {
     authorize_route_permission_in(ROUTE_PERMISSION_MATRIX_TABLE, actor, channel, target)
+}
+
+
+/// Resolve the authoritative guard class for an exact HTTP gateway route path.
+pub fn http_gateway_route_guard(path: &str) -> &'static str {
+    appsdk_table_engine::find_rule(ROUTE_PERMISSION_MATRIX_TABLE, |row| {
+        row.channel == "http_gateway" && row.target == path
+    })
+    .expect("ROUTE_PERMISSION_MATRIX_TABLE http_gateway rules must be conflict-free")
+    .map(|row| row.guard)
+    .expect("HTTP gateway route must be declared in ROUTE_PERMISSION_MATRIX_TABLE")
 }
 
 #[cfg(test)]

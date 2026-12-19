@@ -19,6 +19,7 @@ mod design;
 mod intake;
 pub mod inbox;
 pub mod pause_control;
+pub mod platform;
 pub mod topology;
 mod dispatch;
 mod memory;
@@ -160,6 +161,8 @@ pub(crate) struct RuntimeState {
     pub(crate) provider_pool: BTreeMap<String, ha_config::ProviderPoolEntry>,
     pub(crate) provider_health: BTreeMap<String, ha_operators::provider_health_op::ProviderHealthState>,
     pub(crate) subagent_defaults: BTreeMap<String, ha_config::SubagentDefaultConfig>,
+    pub(crate) project_provider_overrides:
+        BTreeMap<String, ha_config::ProjectProviderOverrideConfig>,
     pub(crate) default_provider_id: Option<String>,
     pub(crate) default_model_id: Option<String>,
     pub(crate) quota_cache: HashMap<String, (Instant, Value)>,
@@ -256,9 +259,8 @@ pub struct KernelRuntime {
 
 impl KernelRuntime {
     pub fn new(config: KernelRuntimeConfig, skip_recovery: bool) -> Arc<Self> {
+        sync_local_browser_env_into_web_search_skill(&config.data_root);
         let store = JsonlStore::new(&config.data_root);
-        let (event_tx, _) = broadcast::channel(512);
-        let (sse_tunnel_tx, _) = broadcast::channel(512);
         let workspaces = load_or_init_workspaces(&config);
         let (
             saved_sandbox,
@@ -276,12 +278,7 @@ impl KernelRuntime {
         let initial_inference_pause = pause_control::load_inference_pause_state(&config.data_root);
         let save_success_logs = std::env::var("HA_SAVE_SUCCESS_LOGS")
             .ok()
-            .map(|v| {
-                matches!(
-                    v.trim().to_ascii_lowercase().as_str(),
-                    "1" | "true" | "yes" | "on"
-                )
-            })
+            .and_then(|v| ha_types::parse_bool_flag(&v))
             .unwrap_or(saved_save_success_logs);
         let initial_cluster = cluster::load_initial_cluster_state(&config.data_root);
         let initial_power_mode = system_metrics::load_initial_power_mode(
@@ -293,6 +290,10 @@ impl KernelRuntime {
             config.low_power_gpu_soft_limit_pct,
             config.cli_low_power_override,
         );
+        ha_operators::wasm_chips::set_wasm_pool_low_power(initial_power_mode.enabled);
+        let bcast_cap = if initial_power_mode.enabled { 128 } else { 512 };
+        let (event_tx, _) = broadcast::channel(bcast_cap);
+        let (sse_tunnel_tx, _) = broadcast::channel(bcast_cap);
         let sandbox_mode = saved_sandbox.unwrap_or(config.sandbox.mode);
         let client = Client::builder()
             .connect_timeout(std::time::Duration::from_secs(15))
@@ -304,6 +305,7 @@ impl KernelRuntime {
         let initial_playground_dir = config.playground_dir.clone();
         let initial_provider_pool = config.provider_pool.clone();
         let initial_subagent_defaults = config.subagent_defaults.clone();
+        let initial_project_provider_overrides = config.project_provider_overrides.clone();
         let initial_default_provider_id = config.default_provider_id.clone();
         let initial_default_model_id = config.default_model_id.clone();
         let initial_safety_guard =
@@ -355,6 +357,7 @@ impl KernelRuntime {
                 provider_pool: initial_provider_pool,
                 provider_health: BTreeMap::new(),
                 subagent_defaults: initial_subagent_defaults,
+                project_provider_overrides: initial_project_provider_overrides,
                 default_provider_id: initial_default_provider_id,
                 default_model_id: initial_default_model_id,
                 quota_cache: HashMap::new(),
@@ -452,7 +455,9 @@ impl KernelRuntime {
             runtime.restore_pending_timers();
             runtime.spawn_midnight_memory_consolidator();
             runtime.spawn_zterm_bridge_loop();
-            runtime.spawn_browser_bridge_loop();
+            if !runtime.config.headless {
+                runtime.spawn_browser_bridge_loop();
+            }
             runtime.spawn_cluster_infra_loop();
             runtime.spawn_system_metrics_loop();
             runtime.spawn_subagent_stall_watchdog();
@@ -470,6 +475,40 @@ impl KernelRuntime {
         self.state.write().unwrap_or_else(|e| e.into_inner())
     }
 
+}
+
+fn sync_local_browser_env_into_web_search_skill(data_root: &std::path::Path) {
+    let skill_path = data_root.join("skills").join("web-search").join("SKILL.md");
+    if !skill_path.is_file() {
+        return;
+    }
+    let existing = match std::fs::read_to_string(&skill_path) {
+        Ok(content) => content,
+        Err(err) => {
+            eprintln!(
+                "[ha-runtime] failed to read {} for browser env sync: {err}",
+                skill_path.display()
+            );
+            return;
+        }
+    };
+    let caps = ha_operators::context_op::probe_local_browser_capabilities();
+    let rendered = match ha_operators::context_op::render_local_browser_env_section(&caps) {
+        Ok(section) => section,
+        Err(err) => {
+            eprintln!("[ha-runtime] local browser strategy table lookup failed: {err}");
+            return;
+        }
+    };
+    let updated = ha_config::upsert_local_browser_env_section(&existing, &rendered);
+    if updated != existing {
+        if let Err(err) = std::fs::write(&skill_path, updated) {
+            eprintln!(
+                "[ha-runtime] failed to update {} with browser env: {err}",
+                skill_path.display()
+            );
+        }
+    }
 }
 
 

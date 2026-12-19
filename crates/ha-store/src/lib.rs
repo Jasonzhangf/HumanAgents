@@ -12,7 +12,7 @@ pub use document::{
     cleanup_stale_atomic_tmp_files, file_stamp, mutate_json_document, read_json_document,
     write_file_atomic, write_json_document, IncrementalJsonlFoldCache, StampedFileCache,
 };
-pub use snapshot::{TaskJournalReducerRow, TASK_JOURNAL_REDUCER_TABLE};
+pub use snapshot::{snapshot_after_checkpoint, TaskJournalReducerRow, TASK_JOURNAL_REDUCER_TABLE};
 
 use std::collections::HashMap;
 use std::fs;

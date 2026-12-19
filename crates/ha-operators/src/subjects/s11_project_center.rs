@@ -103,17 +103,26 @@ pub fn clean_display_title(raw: &str) -> String {
     } else {
         s
     };
-    if without_err.is_empty() {
+    let stripped_inline = without_err
+        .replace("**", "")
+        .replace("__", "")
+        .replace('`', "");
+    let clean_md = stripped_inline
+        .trim_start_matches(|c: char| matches!(c, '*' | '_' | '#') || c.is_whitespace())
+        .trim_end_matches(|c: char| matches!(c, '*' | '_') || c.is_whitespace())
+        .trim_end_matches(['：', ':'])
+        .trim();
+    if clean_md.is_empty() {
         original.to_string()
     } else {
-        without_err.to_string()
+        clean_md.to_string()
     }
 }
 
 fn role_display_name(role_code: &str) -> &'static str {
     match role_code {
         "ceo" => "CEO",
-        "explicit" => "显式 Agent",
+        "explicit" => "交互 Agent",
         "implicit" => "隐式 Agent",
         "worker" => "Worker",
         "reviewer" => "Reviewer",
@@ -196,6 +205,67 @@ fn format_source_actor_label(project_id: &str, project_name: &str, role_code: &s
     }
 }
 
+fn resolve_task_hierarchy_titles(
+    ctx: &ProjectCenterReadContext,
+    s: &TaskSnapshot,
+) -> (Option<String>, Option<String>, Option<String>, Option<String>) {
+    let parent_id = s
+        .parent_task_id
+        .as_deref()
+        .map(str::trim)
+        .filter(|id| !id.is_empty() && *id != s.task_id)
+        .map(ToString::to_string);
+    let parent_title = parent_id.as_deref().and_then(|pid| {
+        ctx.snaps_by_id
+            .get(pid)
+            .map(|p| clean_display_title(&p.title))
+            .filter(|t| !t.is_empty())
+    });
+
+    let mut cur_id = s.task_id.as_str();
+    let mut visited: HashSet<&str> = HashSet::from([cur_id]);
+    while let Some(next_pid) = ctx
+        .snaps_by_id
+        .get(cur_id)
+        .and_then(|n| n.parent_task_id.as_deref())
+        .map(str::trim)
+        .filter(|id| !id.is_empty())
+    {
+        if !visited.insert(next_pid) {
+            break;
+        }
+        cur_id = next_pid;
+    }
+    let effective_root_id = (cur_id != s.task_id).then(|| cur_id.to_string());
+    let root_title = effective_root_id.as_deref().and_then(|rid| {
+        ctx.snaps_by_id
+            .get(rid)
+            .map(|r| clean_display_title(&r.title))
+            .filter(|t| !t.is_empty())
+    });
+    (effective_root_id, root_title, parent_id, parent_title)
+}
+
+fn format_actor_key_display(
+    ctx: &ProjectCenterReadContext,
+    actor_key: &str,
+    fallback_attr: &TaskSourceAttribution,
+) -> String {
+    let trimmed = actor_key.trim();
+    if trimmed.is_empty() {
+        return fallback_attr.source_actor_label.clone();
+    }
+    let proj_id = extract_non_global_project_from_actor(trimmed)
+        .unwrap_or(fallback_attr.source_project_id.as_str());
+    let proj_name = if proj_id == fallback_attr.source_project_id {
+        fallback_attr.source_project_name.clone()
+    } else {
+        resolve_project_display_name(ctx, proj_id)
+    };
+    let role_code = role_code_for_actor(trimmed, None);
+    format_source_actor_label(proj_id, &proj_name, role_code)
+}
+
 fn resolve_task_source_attribution(
     ctx: &ProjectCenterReadContext,
     snap: &TaskSnapshot,
@@ -205,18 +275,22 @@ fn resolve_task_source_attribution(
     let mut source_project_id = if !raw_pid.is_empty() && !is_global_project(raw_pid) {
         raw_pid.to_string()
     } else {
-        preferred_actor
-            .and_then(extract_non_global_project_from_actor)
-            .or_else(|| snap.creator_id.as_deref().and_then(extract_non_global_project_from_actor))
-            .or_else(|| snap.manager_id.as_deref().and_then(extract_non_global_project_from_actor))
-            .or_else(|| {
-                snap.current_owner
-                    .as_deref()
-                    .and_then(extract_non_global_project_from_actor)
-            })
-            .or_else(|| snap.agent_key.as_deref().and_then(extract_non_global_project_from_actor))
-            .unwrap_or(raw_pid)
-            .to_string()
+        crate::shared_chips::actor_project_attribution_chip()
+            .run(
+                &crate::shared_chips::SharedChipPolicyTable,
+                crate::shared_chips::ActorProjectAttributionRequest {
+                    keys: vec![
+                        preferred_actor,
+                        snap.creator_id.as_deref(),
+                        snap.manager_id.as_deref(),
+                        snap.current_owner.as_deref(),
+                        snap.agent_key.as_deref(),
+                    ],
+                },
+            )
+            .ok()
+            .flatten()
+            .unwrap_or_else(|| raw_pid.to_string())
     };
     if source_project_id.trim().is_empty() {
         source_project_id = ctx.project_id.clone();
@@ -1004,7 +1078,7 @@ fn build_urgent_action_guidance_json(
             if is_global_project(source_project_id) {
                 "由 CEO / 隐式编排内部自动裁决".to_string()
             } else {
-                format!("由 {source_project_name} · 显式 Agent / 隐式 Agent 内部自动裁决")
+                format!("由 {source_project_name} · 交互 Agent / 隐式 Agent 内部自动裁决")
             }
         }
     };
@@ -1018,7 +1092,7 @@ fn build_urgent_action_guidance_json(
             if is_global_project(source_project_id) {
                 "全局总控 · CEO".to_string()
             } else {
-                format!("{source_project_name} · 显式 Agent")
+                format!("{source_project_name} · 交互 Agent")
             }
         }
     };
@@ -1251,7 +1325,7 @@ pub const URGENT_INTERNAL_PROGRESS_STATE_TABLE: &[UrgentInternalProgressRule] = 
         parent_is_running: Some(false),
         parent_is_waiting: Some(false),
         state_code: "orphan_pending",
-        label: "无活跃父任务 · 等待显式 Agent 核查",
+        label: "无活跃父任务 · 等待交互 Agent 核查",
         use_parent_actor: false,
         include_handler_task_id: false,
     },
@@ -1263,7 +1337,7 @@ pub const URGENT_INTERNAL_PROGRESS_STATE_TABLE: &[UrgentInternalProgressRule] = 
         parent_is_running: None,
         parent_is_waiting: None,
         state_code: "orphan_pending",
-        label: "无活跃父任务 · 等待显式 Agent 核查",
+        label: "无活跃父任务 · 等待交互 Agent 核查",
         use_parent_actor: false,
         include_handler_task_id: false,
     },
@@ -1338,6 +1412,8 @@ fn collect_overview_needs_attention(
                         .unwrap_or_default();
                     let attr = resolve_task_source_attribution(ctx, s, Some(&initiator));
                     let display_title = clean_display_title(&s.title);
+                    let (root_tid, root_title, parent_tid, parent_title) =
+                        resolve_task_hierarchy_titles(ctx, s);
                     let (handler_kind, action_guidance) = build_urgent_action_guidance_json(
                         UrgentItemKind::AskUser,
                         &attr.source_project_id,
@@ -1352,6 +1428,10 @@ fn collect_overview_needs_attention(
                         "displayTitle": display_title,
                         "question": question,
                         "sourceTaskId": s.task_id,
+                        "rootTaskId": root_tid,
+                        "rootTaskTitle": root_title,
+                        "parentTaskId": parent_tid,
+                        "parentTaskTitle": parent_title,
                         "initiator": initiator,
                         "sourceMachine": attr.source_machine,
                         "sourceProjectId": attr.source_project_id,
@@ -1378,6 +1458,8 @@ fn collect_overview_needs_attention(
                         let attr =
                             resolve_task_source_attribution(ctx, s, Some(&ap.origin_initiator));
                         let display_title = clean_display_title(&s.title);
+                        let (root_tid, root_title, parent_tid, parent_title) =
+                            resolve_task_hierarchy_titles(ctx, s);
                         let (handler_kind, action_guidance) = build_urgent_action_guidance_json(
                             UrgentItemKind::Approval,
                             &attr.source_project_id,
@@ -1392,6 +1474,10 @@ fn collect_overview_needs_attention(
                             "displayTitle": display_title,
                             "question": ap.reason,
                             "sourceTaskId": s.task_id,
+                            "rootTaskId": root_tid,
+                            "rootTaskTitle": root_title,
+                            "parentTaskId": parent_tid,
+                            "parentTaskTitle": parent_title,
                             "initiator": ap.origin_initiator,
                             "sourceMachine": attr.source_machine,
                             "sourceProjectId": attr.source_project_id,
@@ -1980,13 +2066,14 @@ fn build_project_overview_json(
                 .expect("URGENT_INTERNAL_PROGRESS_STATE_TABLE rules must be disjoint")
                 .map(|rule| {
                     let actor_label = if is_pr_kind {
-                        owner.to_string()
+                        format_actor_key_display(ctx, owner, &attr)
                     } else if rule.use_parent_actor {
                         parent_entry
                             .map(|pe| clean_display_title(&pe.snapshot.title))
-                            .unwrap_or_else(|| target_agent.clone())
+                            .filter(|t| !t.is_empty())
+                            .unwrap_or_else(|| format_actor_key_display(ctx, &target_agent, &attr))
                     } else {
-                        target_agent.clone()
+                        format_actor_key_display(ctx, &target_agent, &attr)
                     };
                     let last_act = if is_pr_kind {
                         live_owner_task
@@ -2018,6 +2105,8 @@ fn build_project_overview_json(
                     obj
                 })
                 .unwrap_or(Value::Null);
+                let (root_tid, root_title, parent_tid, parent_title) =
+                    resolve_task_hierarchy_titles(ctx, s);
                 urgent_candidates.push((
                     sort_rank,
                     s.updated_at.clone(),
@@ -2027,6 +2116,10 @@ fn build_project_overview_json(
                         "urgentKind": urgent_kind,
                         "id": s.task_id,
                         "sourceTaskId": s.task_id,
+                        "rootTaskId": root_tid,
+                        "rootTaskTitle": root_title,
+                        "parentTaskId": parent_tid,
+                        "parentTaskTitle": parent_title,
                         "title": s.title,
                         "displayTitle": display_title,
                         "question": question,
@@ -3635,11 +3728,7 @@ fn compute_critical_path_and_audit_overlay(
 
 /// Compile-time wired S11 Project Center execution DAG, critical-path & dead-upstream audit chip (`S11ExecutionGraph`).
 #[compile_chips(typed)]
-pub fn s11_execution_graph() -> impl CompositeChip<
-    ProjectCenterReadContext,
-    ProjectExecutionGraphRequest,
-    AdmittedProjectExecutionGraph,
-> {
+pub fn s11_execution_graph() -> impl CompositeChip<ProjectCenterReadContext, ProjectExecutionGraphRequest, AdmittedProjectExecutionGraph, > {
     StaticChain::bind_chips(
         "S11ExecutionGraph",
         "project_execution_graph_request",
@@ -3914,5 +4003,80 @@ mod tests {
             worker_urgent["internalProgress"]["lastActivityAt"],
             "2026-12-16T08:05:00Z"
         );
+    }
+
+    #[test]
+    fn overview_exposes_project_task_hierarchy_and_interactive_agent_labels() {
+        let mut root = mk_entry(
+            "root-1",
+            None,
+            TaskStatus::Waiting,
+            None,
+            ProjectCenterBoardColumn::Pending,
+        );
+        root.snapshot.title = "主任务：单入口门户构建".into();
+        root.snapshot.current_owner = Some("p1:explicit".into());
+
+        let mut child_review = mk_entry(
+            "child-rev-1",
+            Some("root-1"),
+            TaskStatus::ReadyForReview,
+            Some(SubagentRole::Worker),
+            ProjectCenterBoardColumn::PendingReview,
+        );
+        child_review.snapshot.title = "**背景**：等待最终验收日志完整落盘".into();
+        child_review.snapshot.agent_key = Some("p1:explicit".into());
+        child_review.snapshot.current_owner = Some("p1:explicit".into());
+
+        let ctx = ProjectCenterReadContext::new(
+            "global".into(),
+            "全局 (CEO)".into(),
+            "global:ceo".into(),
+            None,
+            false,
+            1,
+            0,
+            50,
+            0,
+            1,
+            HashSet::new(),
+            HashMap::from([("p1:explicit".into(), false)]),
+            vec![root, child_review],
+            Vec::new(),
+            None,
+        )
+        .with_scope_metadata(
+            "local".into(),
+            HashMap::from([("p1".into(), "Jetson".into())]),
+            Vec::new(),
+            1,
+        );
+
+        let ov = s11_project_overview()
+            .run(
+                &ctx,
+                ProjectOverviewRequest {
+                    include_overview: true,
+                    include_board: false,
+                },
+            )
+            .unwrap()
+            .overview
+            .unwrap();
+        let urgent = ov["tieredOverview"]["urgent"].as_array().unwrap();
+        let item = urgent
+            .iter()
+            .find(|u| u["sourceTaskId"] == "child-rev-1")
+            .expect("ready_for_review item must appear in urgent list");
+        assert_eq!(item["sourceProjectName"], "Jetson");
+        assert_eq!(item["rootTaskId"], "root-1");
+        assert_eq!(item["rootTaskTitle"], "主任务：单入口门户构建");
+        assert_eq!(item["parentTaskId"], "root-1");
+        assert_eq!(item["displayTitle"], "背景：等待最终验收日志完整落盘");
+        let actor_label = item["internalProgress"]["actorLabel"].as_str().unwrap();
+        assert_eq!(actor_label, "Jetson · 交互 Agent");
+        let handler_label = item["actionGuidance"]["handlerLabel"].as_str().unwrap();
+        assert!(handler_label.contains("交互 Agent"), "{handler_label}");
+        assert!(!handler_label.contains("显式"), "{handler_label}");
     }
 }

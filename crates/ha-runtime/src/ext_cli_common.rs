@@ -19,27 +19,9 @@ pub enum ExtCliSessionScope<'a> {
 }
 
 /// Shared session reuse policy (`Reusable` when no transient prompt override is active, else `Isolated`).
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) enum ExtCliSessionPolicy {
-    Reusable,
-    Isolated,
-}
-
-// @table:decisions object=ExtCliSessionPolicy module=ext_cli_common
-const EXT_CLI_SESSION_POLICY_TABLE: &[(bool, ExtCliSessionPolicy)] = &[
-    (false, ExtCliSessionPolicy::Reusable),
-    (true, ExtCliSessionPolicy::Isolated),
-];
-
-pub(crate) fn ext_cli_session_policy(has_transient_prompt: bool) -> ExtCliSessionPolicy {
-    appsdk_table_engine::find_rule(EXT_CLI_SESSION_POLICY_TABLE, |r| {
-        r.0 == has_transient_prompt
-    })
-    .expect("EXT_CLI_SESSION_POLICY_TABLE rules must be disjoint")
-    .expect("EXT_CLI_SESSION_POLICY_TABLE must be exhaustive")
-    .1
-}
-
+pub(crate) use ha_operators::runtime_policy_tables::{
+    ext_cli_session_policy, ExtCliSessionPolicy,
+};
 pub(crate) fn scoped_ext_cli_path(
     data_root: &Path,
     scope: ExtCliSessionScope<'_>,
@@ -66,8 +48,8 @@ pub(crate) fn resolve_ext_cli_binary(
             return Ok(p);
         }
     }
-    if let Ok(home) = std::env::var("HOME") {
-        let home_path = PathBuf::from(home);
+    if let Some(home_path) = ha_types::home_dir() {
+        let home_path = home_path;
         for segs in home_rel_candidates {
             let mut p = home_path.clone();
             for s in *segs {

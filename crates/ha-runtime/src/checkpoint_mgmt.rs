@@ -36,7 +36,8 @@ impl KernelRuntime {
             "task.updated",
             json!({ "taskId": task_id, "checkpointId": checkpoint_id, "edited": true }),
         );
-        Ok(self.get_task(task_id).unwrap())
+        self.get_task(task_id)
+            .ok_or_else(|| ha_types::KernelError::UnknownTask(task_id.to_string()))
     }
 
     /// Remove a single checkpoint by ID from a task's timeline & future model context.
@@ -59,7 +60,8 @@ impl KernelRuntime {
             "task.updated",
             json!({ "taskId": task_id, "checkpointId": checkpoint_id, "removed": true }),
         );
-        Ok(self.get_task(task_id).unwrap())
+        self.get_task(task_id)
+            .ok_or_else(|| ha_types::KernelError::UnknownTask(task_id.to_string()))
     }
 
     /// Search checkpoints across tasks by keyword, date (`before` / `onDate`), and timeline sort order.

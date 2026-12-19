@@ -301,22 +301,18 @@ impl KernelRuntime {
                     .map(|m| m.iter().map(|(k, v)| (k.clone(), v.clone())).collect())
                     .unwrap_or_default();
 
-                let (task_id, holder, kernel_name_opt, diff_res) = {
+                let (task_id, holder, role, cwd, effective_sandbox, before_snapshot, kernel_name_opt) = {
                     let st = state.lock().await;
                     let resolved_opt = st.wire_to_kernel_tool.get(&wire_name).cloned();
-                    let diff_res = if resolved_opt.as_deref() == Some("turn.end") {
-                        ha_operators::tool_ops::snapshot_workspace(
-                            &st.cwd,
-                            &st.effective_sandbox,
-                        )
-                        .and_then(|after| {
-                            ha_operators::tool_ops::diff_snapshots(&st.before_snapshot, &after)
-                        })
-                        .map(Some)
-                    } else {
-                        Ok(None)
-                    };
-                    (st.task_id.clone(), st.holder.clone(), resolved_opt, diff_res)
+                    (
+                        st.task_id.clone(),
+                        st.holder.clone(),
+                        st.role,
+                        st.cwd.clone(),
+                        st.effective_sandbox.clone(),
+                        st.before_snapshot.clone(),
+                        resolved_opt,
+                    )
                 };
 
                 let Some(kernel_name) = kernel_name_opt else {
@@ -327,6 +323,59 @@ impl KernelRuntime {
                     });
                     let _ = write_http_json_response(&mut stream, "200 OK", &resp).await;
                     return;
+                };
+
+                let Some(latest_snap) = self.store.rebuild_task_snapshot(&task_id) else {
+                    let _ = write_http_json_response(
+                        &mut stream,
+                        "200 OK",
+                        &json!({ "ok": false, "output": format!("找不到任务快照：{task_id}"), "shouldStop": false }),
+                    )
+                    .await;
+                    return;
+                };
+
+                let raw_call = ToolCall {
+                    call_id,
+                    name: kernel_name.clone(),
+                    arguments,
+                };
+                let _is_meta_call = kernel_name == "tool.call";
+                let call = match ha_operators::fsm::turn_tool_policy_op::unwrap_meta_tool_call(&raw_call) {
+                    Ok(c) => c,
+                    Err(denied) => {
+                        let resp = json!({
+                            "ok": false,
+                            "output": denied.output,
+                            "shouldStop": false,
+                        });
+                        let _ = write_http_json_response(&mut stream, "200 OK", &resp).await;
+                        return;
+                    }
+                };
+                let tool_policy = self.turn_tool_policy(role, Some(&latest_snap));
+                let auth = ha_operators::fsm::turn_tool_policy_op::authorize_turn_tool_calls(
+                    std::slice::from_ref(&call),
+                    &tool_policy,
+                    &latest_snap.write_scope,
+                );
+                if let Some((_, ha_operators::fsm::turn_tool_policy_op::TurnToolAuthDecision::Denied(denied))) = auth.into_iter().next() {
+                    let resp = json!({
+                        "ok": false,
+                        "output": denied.output,
+                        "shouldStop": false,
+                    });
+                    let _ = write_http_json_response(&mut stream, "200 OK", &resp).await;
+                    return;
+                }
+                let effective_kernel_name = call.name.clone();
+                let diff_res = if effective_kernel_name == "turn.end" {
+                    ha_operators::tool_ops::snapshot_workspace(&cwd, &effective_sandbox).and_then(
+                        |after| ha_operators::tool_ops::diff_snapshots(&before_snapshot, &after),
+                    )
+                    .map(Some)
+                } else {
+                    Ok(None)
                 };
                 let changes = match diff_res {
                     Ok(Some(c)) => c,
@@ -341,34 +390,23 @@ impl KernelRuntime {
                         return;
                     }
                 };
-
-                let Some(latest_snap) = self.store.rebuild_task_snapshot(&task_id) else {
-                    let _ = write_http_json_response(
-                        &mut stream,
-                        "200 OK",
-                        &json!({ "ok": false, "output": format!("找不到任务快照：{task_id}"), "shouldStop": false }),
-                    )
-                    .await;
-                    return;
-                };
-                let target_is_self = arguments
+                let target_is_self = call
+                    .arguments
                     .get("taskId")
                     .and_then(Value::as_str)
                     .map(str::trim)
                     .filter(|s| !s.is_empty())
                     .is_none_or(|tid| tid == task_id);
-                let call = ToolCall {
-                    call_id,
-                    name: kernel_name.clone(),
-                    arguments,
-                };
                 let resp = match self
                     .handle_kernel_tool(&task_id, &latest_snap, &holder, &call, &changes)
                     .await
                 {
                     Some(res) => {
-                        let is_terminal_tool =
-                            res.ok && ha_config::should_tool_end_turn(&kernel_name, target_is_self);
+                        let is_terminal_tool = res.ok
+                            && ha_config::should_tool_end_turn(
+                                &effective_kernel_name,
+                                target_is_self,
+                            );
                         if is_terminal_tool {
                             let mut st = state.lock().await;
                             st.terminal_outcome_committed = true;
@@ -382,11 +420,31 @@ impl KernelRuntime {
                             "shouldStop": is_terminal_tool,
                         })
                     }
-                    None => json!({
-                        "ok": false,
-                        "output": format!("未知内核工具：{kernel_name}"),
-                        "shouldStop": false,
-                    }),
+                    None => {
+                        if let Some(ws_res) = self
+                            .execute_pi_workspace_tool(
+                                &task_id,
+                                &latest_snap,
+                                &holder,
+                                &cwd,
+                                &effective_sandbox,
+                                &call,
+                            )
+                            .await
+                        {
+                            json!({
+                                "ok": ws_res.ok,
+                                "output": ws_res.output,
+                                "shouldStop": false,
+                            })
+                        } else {
+                            json!({
+                                "ok": false,
+                                "output": format!("未知内核工具：{effective_kernel_name}"),
+                                "shouldStop": false,
+                            })
+                        }
+                    }
                 };
                 ("200 OK", resp)
             }
@@ -398,6 +456,69 @@ impl KernelRuntime {
         };
 
         let _ = write_http_json_response(&mut stream, status_line, &reply).await;
+    }
+
+    async fn execute_pi_workspace_tool(
+        &self,
+        task_id: &str,
+        snap: &TaskSnapshot,
+        _holder: &str,
+        cwd: &Path,
+        sandbox: &SandboxConfig,
+        call: &ToolCall,
+    ) -> Option<ha_types::ToolResult> {
+        let contract = ha_config::lookup_op_contract(&call.name)?;
+        if contract.backend != ha_config::OpBackend::WorkspaceToolOp {
+            return None;
+        }
+        let ws_root = snap
+            .workspace_cwd
+            .as_deref()
+            .map(PathBuf::from)
+            .filter(|p| !p.as_os_str().is_empty())
+            .unwrap_or_else(|| cwd.to_path_buf());
+        let ws_canon = std::fs::canonicalize(&ws_root)
+            .unwrap_or_else(|_| ws_root.clone())
+            .display()
+            .to_string();
+        let ctx = ToolSandboxContext::from_runtime_with_canonical_repo(
+            &ws_root,
+            ws_canon,
+            sandbox,
+            None,
+            call,
+        );
+        let admitted = match s5_tool_sandbox_plan().run(&ctx, ToolSandboxRequest { call_index: 0 }) {
+            Ok(admitted) => admitted,
+            Err(err) => {
+                return Some(ha_types::ToolResult {
+                    call_id: call.call_id.clone(),
+                    name: call.name.clone(),
+                    ok: false,
+                    output: err,
+                    semantic: None,
+                })
+            }
+        };
+        let data_canon = std::fs::canonicalize(&self.config.data_root)
+            .unwrap_or_else(|_| self.config.data_root.clone());
+        let is_runtime_data_root = std::fs::canonicalize(&ws_root)
+            .unwrap_or_else(|_| ws_root.clone())
+            == data_canon;
+        let tctx = ha_operators::tool_ops::ToolContext {
+            task_id,
+            agent_key: snap.agent_key.as_deref(),
+            workspace_root: &ws_root,
+            logs_root: None,
+            sandbox,
+            is_runtime_data_root,
+        };
+        Some(
+            ha_operators::tool_ops::execute_admitted_tool_operator_with_cancel(
+                &tctx, call, admitted, None,
+            )
+            .await,
+        )
     }
 
     async fn handle_pi_step_end(
@@ -1056,60 +1177,46 @@ impl KernelRuntime {
                                     }
                                 }
                                 Some("tool_execution_start") => {
-                                    let call_id = v.get("toolCallId").and_then(Value::as_str).unwrap_or("").to_string();
-                                    let tool_name = v.get("toolName").and_then(Value::as_str).unwrap_or("tool").to_string();
-                                    let args_val = v.get("args").cloned().unwrap_or(Value::Object(Default::default()));
-                                    let mut cm = BTreeMap::new();
-                                    cm.insert("callId".into(), Value::String(call_id));
-                                    cm.insert("name".into(), Value::String(tool_name.clone()));
-                                    cm.insert("arguments".into(), args_val);
-                                    cm.insert("backend".into(), Value::String("pi-rpc".into()));
-                                    if let Err(e) = self.store.append(&self.store.journal_path(task_id), "tool.call", cm) {
-                                        result_error = Some(format!("写入 tool.call 日志失败：{e}"));
+                                    if let Err(e) = self.record_pi_tool_start(task_id, "pi-rpc", &v) {
+                                        result_error = Some(e);
                                         let abort_cmd = "{\"id\":\"ha-abort\",\"type\":\"abort\"}\n";
                                         let _ = child_stdin.write_all(abort_cmd.as_bytes()).await;
                                         let _ = child_stdin.flush().await;
                                         break;
                                     }
-                                    self.broadcast_update("tool.started", json!({ "taskId": task_id, "name": tool_name }));
                                 }
                                 Some("tool_execution_end") => {
-                                    let call_id = v.get("toolCallId").and_then(Value::as_str).unwrap_or("").to_string();
-                                    let tool_name = v.get("toolName").and_then(Value::as_str).unwrap_or("tool").to_string();
-                                    let ok = !v.get("isError").and_then(Value::as_bool).unwrap_or(false);
-                                    let duration_ms = v.get("durationMs").and_then(Value::as_u64).unwrap_or(0);
-                                    let output_preview = extract_pi_tool_result_preview(v.get("result"));
-                                    let mut rm = BTreeMap::new();
-                                    rm.insert("callId".into(), Value::String(call_id));
-                                    rm.insert("name".into(), Value::String(tool_name.clone()));
-                                    rm.insert("ok".into(), Value::Bool(ok));
-                                    rm.insert("durationMs".into(), Value::from(duration_ms));
-                                    rm.insert("output".into(), Value::String(output_preview));
-                                    rm.insert("backend".into(), Value::String("pi-rpc".into()));
-                                    if let Err(e) = self.store.append(&self.store.journal_path(task_id), "tool.result", rm) {
-                                        result_error = Some(format!("写入 tool.result 日志失败：{e}"));
+                                    if let Err(e) = self.record_pi_tool_end(task_id, "pi-rpc", &v, None) {
+                                        result_error = Some(e);
                                         let abort_cmd = "{\"id\":\"ha-abort\",\"type\":\"abort\"}\n";
                                         let _ = child_stdin.write_all(abort_cmd.as_bytes()).await;
                                         let _ = child_stdin.flush().await;
                                         break;
                                     }
-                                    self.broadcast_update("tool.completed", json!({ "taskId": task_id, "name": tool_name }));
                                 }
                                 Some("message_end") => {
                                     if let Some(msg) = v.get("message") {
                                         if msg.get("role").and_then(Value::as_str) == Some("assistant") {
                                             let stop = msg.get("stopReason").and_then(Value::as_str).unwrap_or("");
-                                            if stop == "error" {
-                                                result_error = msg
-                                                    .get("errorMessage")
-                                                    .and_then(Value::as_str)
-                                                    .map(ToString::to_string)
-                                                    .or_else(|| Some("Pi RPC 模型返回 error 状态".into()));
-                                            } else if stop == "aborted" {
-                                                let committed = ctrl_state.lock().await.terminal_outcome_committed;
-                                                if !committed && result_error.is_none() {
+                                            let committed = ctrl_state.lock().await.terminal_outcome_committed;
+                                            match ha_operators::subjects::s5_turn_settlement::classify_pi_rpc_stream_failure(
+                                                ha_operators::subjects::s5_turn_settlement::PiRpcStreamEventKind::MessageEnd,
+                                                stop,
+                                                false,
+                                                committed,
+                                                result_error.is_some(),
+                                            ) {
+                                                ha_operators::subjects::s5_turn_settlement::PiRpcStreamFailureKind::MessageError => {
+                                                    result_error = msg
+                                                        .get("errorMessage")
+                                                        .and_then(Value::as_str)
+                                                        .map(ToString::to_string)
+                                                        .or_else(|| Some("Pi RPC 模型返回 error 状态".into()));
+                                                }
+                                                ha_operators::subjects::s5_turn_settlement::PiRpcStreamFailureKind::Cancelled => {
                                                     result_error = Some(CANCELLED_REASON.into());
                                                 }
+                                                ha_operators::subjects::s5_turn_settlement::PiRpcStreamFailureKind::None => {}
                                             }
                                         }
                                     }
@@ -1118,7 +1225,16 @@ impl KernelRuntime {
                                     saw_settled = true;
                                     let aborted = v.get("aborted").and_then(Value::as_bool).unwrap_or(false);
                                     let committed = ctrl_state.lock().await.terminal_outcome_committed;
-                                    if aborted && !committed && result_error.is_none() {
+                                    if matches!(
+                                        ha_operators::subjects::s5_turn_settlement::classify_pi_rpc_stream_failure(
+                                            ha_operators::subjects::s5_turn_settlement::PiRpcStreamEventKind::AgentSettled,
+                                            "",
+                                            aborted,
+                                            committed,
+                                            result_error.is_some(),
+                                        ),
+                                        ha_operators::subjects::s5_turn_settlement::PiRpcStreamFailureKind::Cancelled
+                                    ) {
                                         result_error = Some(CANCELLED_REASON.into());
                                     }
                                     break;
@@ -1178,60 +1294,92 @@ impl KernelRuntime {
         let last_assistant_text = st_guard.last_assistant_text.clone();
         drop(st_guard);
 
-        let result_error = if terminal_outcome_committed {
-            None
-        } else {
-            controller_abort_reason.or(result_error)
-        };
-
         let observe = || {
             ha_operators::tool_ops::snapshot_workspace(cwd, &effective_sandbox)
                 .and_then(|after| ha_operators::tool_ops::diff_snapshots(&before_snapshot, &after))
         };
-        let process_error = result_error.or_else(|| {
-            (!status.success() && !terminal_outcome_committed).then(|| {
-                format!(
-                    "Pi RPC 进程异常退出（{}）{}",
-                    status,
-                    stderr_text.trim()
-                )
-            })
-        });
         let observed = observe();
-        let changes = match (process_error, observed) {
-            (Some(reason), observed) => {
+        let action = ha_operators::subjects::s5_turn_settlement::s5_pi_rpc_turn_settlement()
+            .run(
+                &(),
+                ha_operators::subjects::s5_turn_settlement::PiRpcTurnSettlementRequest::State {
+                    committed: terminal_outcome_committed,
+                    has_controller_abort_reason: controller_abort_reason.is_some()
+                        || result_error.is_some(),
+                    process_failed_exit: !terminal_outcome_committed && !status.success(),
+                    diff_ok: observed.is_ok(),
+                    saw_settled,
+                    has_last_text: !last_assistant_text.trim().is_empty(),
+                    has_streamed_text: !streamed_text.trim().is_empty(),
+                },
+            )
+            .expect("s5_pi_rpc_turn_settlement must decide every Pi RPC settlement state");
+        use ha_operators::subjects::s5_turn_settlement::PiRpcTurnSettlementAction as PiAction;
+        let observed_note = |observed: &Result<Vec<_>, String>| unregistered_changes_note(observed);
+        let changes = match action {
+            PiAction::FailAbort => {
+                let reason = controller_abort_reason
+                    .or(result_error)
+                    .unwrap_or_else(|| CANCELLED_REASON.to_string());
                 return Err(unsettled_difference_error(
                     &reason,
-                    &unregistered_changes_note(&observed),
-                ))
+                    &observed_note(&observed),
+                ));
             }
-            (None, Err(e)) => {
+            PiAction::FailProcess => {
+                let reason = if let Some(reason) = result_error {
+                    reason
+                } else {
+                    format!(
+                        "Pi RPC 进程异常退出（{}）{}",
+                        status,
+                        stderr_text.trim()
+                    )
+                };
+                return Err(unsettled_difference_error(
+                    &reason,
+                    &observed_note(&observed),
+                ));
+            }
+            PiAction::FailDiff => {
+                let detail = match &observed {
+                    Err(e) => format!("observation failed: {e}"),
+                    Ok(_) => "observation failed".to_string(),
+                };
                 return Err(unsettled_difference_error(
                     "Pi RPC 轮次已完成，但差异采集失败",
-                    &format!("observation failed: {e}"),
-                ))
+                    &detail,
+                ));
             }
-            (None, Ok(changes)) => changes,
+            _ => match observed {
+                Ok(changes) => changes,
+                Err(e) => {
+                    return Err(unsettled_difference_error(
+                        "Pi RPC 轮次已完成，但差异采集失败",
+                        &format!("observation failed: {e}"),
+                    ))
+                }
+            },
         };
         let unregistered = format!("{} changed path(s) left unregistered", changes.len());
-        if !saw_settled && !terminal_outcome_committed {
+        if matches!(action, PiAction::FailMissingSettled) {
             return Err(unsettled_difference_error(
                 "Pi RPC 输出流缺少 agent_settled 结束事件",
                 &unregistered,
             ));
         }
 
-        let response_text = if !last_assistant_text.trim().is_empty() {
-            last_assistant_text
-        } else if !streamed_text.trim().is_empty() {
-            streamed_text
-        } else if terminal_outcome_committed {
-            "任务已通过内核工具完成交付。".to_string()
-        } else {
-            return Err(unsettled_difference_error(
-                "Pi RPC 未返回有效正文结果",
-                &unregistered,
-            ));
+        let response_text = match action {
+            PiAction::CommittedLastText | PiAction::SuccessLastText => last_assistant_text,
+            PiAction::CommittedStreamedText | PiAction::SuccessStreamedText => streamed_text,
+            PiAction::CommittedFallback => "任务已通过内核工具完成交付。".to_string(),
+            PiAction::FailNoText => {
+                return Err(unsettled_difference_error(
+                    "Pi RPC 未返回有效正文结果",
+                    &unregistered,
+                ))
+            }
+            _ => unreachable!("failure and committed-fallback-like actions are handled above"),
         };
 
         Ok((

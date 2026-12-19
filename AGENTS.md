@@ -9,6 +9,7 @@ HumanAgent 是独立的长程器官式 Harness。它拥有器官、任务、指�
 ## 唯一 owner
 
 - 领域类型、身份常量、状态生命周期与错误契约：`crates/ha-types`。
+- 编译期门禁共享扫描原语（`collect_rs_files`、手动扫表/吞错检查）：`crates/ha-compile-gate`，由 `ha-operators`、`ha-runtime`、`ha-config` 的 `build.rs` 共用。
 - 配置解析与外部化配置资源（`loader/`、`schema.rs`、`skills.rs`）、角色 Prompt 模板与工具白名单：`crates/ha-config`（`prompts/*.md`）。
 - 权威 Organ Journal（JSONL）与分层 Checkpoint 索引：`crates/ha-store`。
 - 纯算子层（`checkpoint_op`、`code_intel/`、`context_op`、`projection_op`、`intake_op`、`retry_op`、`task_ops`、`tool_ops/`、`web_search_op/`、`codec_responses`、`codec_anthropic`）：`crates/ha-operators`；Responses 与 Anthropic 保持独立协议实现（`code_intel/` 承载代码智能检索算子与源码分析引擎）。
@@ -16,7 +17,7 @@ HumanAgent 是独立的长程器官式 Harness。它拥有器官、任务、指�
 - HTTP/SSE 入口与静态前端资源托管、路由、Daemon 生命周期与远端节点代理（`routes/`、`daemon/`、`node_proxy/`；`lib.rs` 的 router builder 为唯一 HTTP 组装入口）：`crates/ha-server`（二进制 `humanagent-rs`）。
 - 多端共享协议 v1（bootstrap 与 native bridge 语义）：由 `docs/ui/api/bridge.js` 与各端原生薄桥对齐。
 - 前端呈现与交互（仅消费后端 API 投影，无直接推理逻辑）：`docs/ui/`（部署运行时目录 `~/.humanagent/ui/`）。
-- 原生平台外壳：`clients/macos/`、`clients/android/`；平台共用的 JS/native bridge：`clients/shared-bridge/`。
+- 原生平台外壳：`clients/macos/`、`clients/android/`、`clients/harmony/`；平台共用的 JS/native bridge 与协议向量：`clients/shared-bridge/`。
 
 ## 硬约束
 

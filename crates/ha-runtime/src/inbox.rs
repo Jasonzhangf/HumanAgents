@@ -677,7 +677,7 @@ impl KernelRuntime {
     pub(crate) fn append_inbox_notices(
         &self,
         holder: &str,
-        tools: &[ha_types::ToolDefinition],
+        allowed_names: &[&str],
         seen: &mut InboxNotices,
         messages: &mut Vec<ha_types::ModelMessage>,
     ) {
@@ -707,10 +707,10 @@ impl KernelRuntime {
                 lines.push(format!("- {quoted}"));
             }
         };
-        if tools.iter().any(|t| t.name == "comm.inbox") {
+        if allowed_names.contains(&"comm.inbox") {
             add("comm.inbox", self.new_comm_titles(holder, &mut seen.comm_seq));
         }
-        if tools.iter().any(|t| t.name == "inbox.list") {
+        if allowed_names.contains(&"inbox.list") {
             let mut current = std::collections::BTreeMap::new();
             let mut entries = Vec::new();
             for item in self.list_inbox_items(Some(holder), None, false)
@@ -775,16 +775,16 @@ fn admit_inbox_intake(
         .run(
             &DEFAULT_S6_INBOX_INTAKE_POLICY_TABLE,
             InboxIntakeRequest {
-                target_agent_key: input.target_agent_key.clone(),
-                project_id: input.project_id.clone(),
+                target_agent_key: Box::new(input.target_agent_key.clone()),
+                project_id: input.project_id.clone().map(Box::new),
                 category: input.category,
                 priority: input.priority,
-                title: input.title.clone(),
-                summary: input.summary.clone(),
-                source: input.source.clone(),
-                dedupe_key: input.dedupe_key.clone(),
-                ref_task_id: input.ref_task_id.clone(),
-                ref_ticket_id: input.ref_ticket_id.clone(),
+                title: Box::new(input.title.clone()),
+                summary: Box::new(input.summary.clone()),
+                source: Box::new(input.source.clone()),
+                dedupe_key: input.dedupe_key.clone().map(Box::new),
+                ref_task_id: input.ref_task_id.clone().map(Box::new),
+                ref_ticket_id: input.ref_ticket_id.clone().map(Box::new),
                 existing_active_match,
             },
         )

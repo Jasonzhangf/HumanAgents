@@ -1,0 +1,128 @@
+//! Single authoritative CLI flag data table shared by server config override parsing and
+//! client positional-argument scanning.
+
+use crate::ConfigOverrides;
+use std::path::PathBuf;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum CliConfigField {
+    None,
+    DataRoot,
+    RccUrl,
+    Model,
+    Provider,
+    Port,
+    Host,
+    Headless,
+    LowPower,
+    LowPowerOff,
+    LowPowerMaxConcurrency,
+    LowPowerMemoryMb,
+    CeoUrl,
+    AdvertiseUrl,
+    MaxSessionsMb,
+    AutoArchiveDays,
+    SessionsBackupDir,
+    PlaygroundDir,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct CliFlagSpec {
+    pub flag: &'static str,
+    pub takes_value: bool,
+    pub config_field: CliConfigField,
+}
+
+// @table:protocols object=CliFlag module=cli_flag_table
+pub const CLI_FLAG_TABLE: &[CliFlagSpec] = &[
+    CliFlagSpec { flag: "--url", takes_value: true, config_field: CliConfigField::None },
+    CliFlagSpec { flag: "--port", takes_value: true, config_field: CliConfigField::Port },
+    CliFlagSpec { flag: "--project", takes_value: true, config_field: CliConfigField::None },
+    CliFlagSpec { flag: "-p", takes_value: true, config_field: CliConfigField::None },
+    CliFlagSpec { flag: "--message", takes_value: true, config_field: CliConfigField::None },
+    CliFlagSpec { flag: "-m", takes_value: true, config_field: CliConfigField::None },
+    CliFlagSpec { flag: "--file", takes_value: true, config_field: CliConfigField::None },
+    CliFlagSpec { flag: "-f", takes_value: true, config_field: CliConfigField::None },
+    CliFlagSpec { flag: "--timeout", takes_value: true, config_field: CliConfigField::None },
+    CliFlagSpec { flag: "--provider", takes_value: true, config_field: CliConfigField::Provider },
+    CliFlagSpec { flag: "--limit", takes_value: true, config_field: CliConfigField::None },
+    CliFlagSpec { flag: "--data-root", takes_value: true, config_field: CliConfigField::DataRoot },
+    CliFlagSpec { flag: "--rcc-url", takes_value: true, config_field: CliConfigField::RccUrl },
+    CliFlagSpec { flag: "--model", takes_value: true, config_field: CliConfigField::Model },
+    CliFlagSpec { flag: "--host", takes_value: true, config_field: CliConfigField::Host },
+    CliFlagSpec { flag: "--headless", takes_value: false, config_field: CliConfigField::Headless },
+    CliFlagSpec { flag: "--low-power", takes_value: false, config_field: CliConfigField::LowPower },
+    CliFlagSpec { flag: "--no-low-power", takes_value: false, config_field: CliConfigField::LowPowerOff },
+    CliFlagSpec { flag: "--low-power-max-concurrency", takes_value: true, config_field: CliConfigField::LowPowerMaxConcurrency },
+    CliFlagSpec { flag: "--low-power-memory-mb", takes_value: true, config_field: CliConfigField::LowPowerMemoryMb },
+    CliFlagSpec { flag: "--ceo-url", takes_value: true, config_field: CliConfigField::CeoUrl },
+    CliFlagSpec { flag: "--advertise-url", takes_value: true, config_field: CliConfigField::AdvertiseUrl },
+    CliFlagSpec { flag: "--max-sessions-mb", takes_value: true, config_field: CliConfigField::MaxSessionsMb },
+    CliFlagSpec { flag: "--auto-archive-days", takes_value: true, config_field: CliConfigField::AutoArchiveDays },
+    CliFlagSpec { flag: "--sessions-backup-dir", takes_value: true, config_field: CliConfigField::SessionsBackupDir },
+    CliFlagSpec { flag: "--playground-dir", takes_value: true, config_field: CliConfigField::PlaygroundDir },
+];
+
+pub fn cli_flag_spec(flag: &str) -> Option<&'static CliFlagSpec> {
+    appsdk_table_engine::find_rule(CLI_FLAG_TABLE, |spec| spec.flag == flag)
+        .expect("CLI_FLAG_TABLE must be conflict free")
+}
+
+fn read_flag(args: &[String], flag: &str) -> Option<String> {
+    args.iter().position(|a| a == flag).and_then(|i| args.get(i + 1)).cloned()
+}
+
+fn has_flag(args: &[String], flag: &str) -> bool {
+    args.iter().any(|a| a == flag)
+}
+
+fn apply_cli_config_field(ov: &mut ConfigOverrides, field: CliConfigField, value: Option<&str>) {
+    match field {
+        CliConfigField::None => {}
+        CliConfigField::DataRoot => ov.data_root = value.map(PathBuf::from),
+        CliConfigField::RccUrl => ov.rcc_base_url = value.map(ToString::to_string),
+        CliConfigField::Model => ov.model = value.map(ToString::to_string),
+        CliConfigField::Provider => ov.provider = value.map(ToString::to_string),
+        CliConfigField::Port => ov.port = value.and_then(|s| s.parse::<u16>().ok()),
+        CliConfigField::Host => ov.host = value.map(ToString::to_string),
+        CliConfigField::Headless => ov.headless = Some(true),
+        CliConfigField::LowPower => ov.low_power = Some(true),
+        CliConfigField::LowPowerOff => ov.low_power = Some(false),
+        CliConfigField::LowPowerMaxConcurrency => {
+            ov.low_power_max_concurrency = value.and_then(|s| s.parse::<usize>().ok())
+        }
+        CliConfigField::LowPowerMemoryMb => {
+            ov.low_power_memory_soft_limit_mb = value.and_then(|s| s.parse::<u64>().ok())
+        }
+        CliConfigField::CeoUrl => ov.ceo_url = value.map(ToString::to_string),
+        CliConfigField::AdvertiseUrl => ov.advertise_url = value.map(ToString::to_string),
+        CliConfigField::MaxSessionsMb => {
+            ov.max_sessions_mb = value.and_then(|s| s.parse::<u64>().ok())
+        }
+        CliConfigField::AutoArchiveDays => {
+            ov.auto_archive_after_days = value.and_then(|s| s.parse::<u64>().ok())
+        }
+        CliConfigField::SessionsBackupDir => {
+            ov.sessions_backup_dir = value.map(PathBuf::from)
+        }
+        CliConfigField::PlaygroundDir => ov.playground_dir = value.map(PathBuf::from),
+    }
+}
+
+/// Parses every config override flag from the single authoritative CLI flag table.
+pub fn parse_cli_config_overrides(args: &[String]) -> ConfigOverrides {
+    let mut ov = ConfigOverrides::default();
+    for spec in CLI_FLAG_TABLE {
+        if spec.config_field == CliConfigField::None {
+            continue;
+        }
+        if spec.takes_value {
+            if let Some(val) = read_flag(args, spec.flag) {
+                apply_cli_config_field(&mut ov, spec.config_field, Some(val.as_str()));
+            }
+        } else if has_flag(args, spec.flag) {
+            apply_cli_config_field(&mut ov, spec.config_field, None);
+        }
+    }
+    ov
+}

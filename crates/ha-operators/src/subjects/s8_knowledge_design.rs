@@ -35,7 +35,7 @@ pub struct MemorySettlementRequest {
     pub memory_id: String,
     pub approved: bool,
     pub is_human_actor: bool,
-    pub entry: Option<MemoryEntry>,
+    pub entry: Option<Box<MemoryEntry>>,
 }
 
 /// Port emitted after validating memory identity and `MemoryApprovalFSM` transition legality.
@@ -164,7 +164,7 @@ fn validate_memory_approval_transition(
         memory,
         approved: req.approved,
         next_status,
-        entry: req.entry,
+        entry: req.entry.map(|b| *b),
     })
 }
 
@@ -213,11 +213,7 @@ fn resolve_memory_settlement_plan(
 /// Single authoritative S8 memory approval settlement chip.
 #[compile_chips(typed)]
 pub fn s8_memory_settlement(
-) -> impl CompositeChip<
-    S8MemorySettlementPolicyTable,
-    MemorySettlementRequest,
-    AdmittedMemorySettlement,
-> {
+) -> impl CompositeChip<S8MemorySettlementPolicyTable, MemorySettlementRequest, AdmittedMemorySettlement, > {
     StaticChain::bind_chips(
         "S8MemorySettlement",
         "memory_settlement_request",
@@ -342,11 +338,7 @@ fn adjudicate_design_transition(
 /// Single authoritative S8 collaborative design admission chip.
 #[compile_chips(typed)]
 pub fn s8_design_admission(
-) -> impl CompositeChip<
-    S8DesignAdmissionPolicyTable,
-    DesignAdmissionRequest,
-    AdmittedDesignTransition,
-> {
+) -> impl CompositeChip<S8DesignAdmissionPolicyTable, DesignAdmissionRequest, AdmittedDesignTransition, > {
     StaticChain::bind_chips(
         "S8DesignAdmission",
         "design_admission_request",
@@ -447,7 +439,7 @@ mod tests {
                     memory_id: "mem-erp1".into(),
                     approved: true,
                     is_human_actor: true,
-                    entry: Some(erp_entry),
+                    entry: Some(Box::new(erp_entry)),
                 },
             )
             .unwrap();
@@ -471,7 +463,7 @@ mod tests {
                     memory_id: "mem-std1".into(),
                     approved: true,
                     is_human_actor: true,
-                    entry: Some(std_entry),
+                    entry: Some(Box::new(std_entry)),
                 },
             )
             .unwrap();
@@ -518,7 +510,7 @@ mod tests {
                     memory_id: "mem-reg1".into(),
                     approved: true,
                     is_human_actor: false,
-                    entry: Some(regular.clone()),
+                    entry: Some(Box::new(regular.clone())),
                 },
             )
             .is_err());
@@ -531,7 +523,7 @@ mod tests {
                     memory_id: "mem-reg1".into(),
                     approved: false,
                     is_human_actor: true,
-                    entry: Some(regular),
+                    entry: Some(Box::new(regular)),
                 },
             )
             .unwrap();
@@ -554,7 +546,7 @@ mod tests {
                     memory_id: "mem-meta1".into(),
                     approved: false,
                     is_human_actor: true,
-                    entry: Some(meta_by_flag),
+                    entry: Some(Box::new(meta_by_flag)),
                 },
             )
             .unwrap();
@@ -575,7 +567,7 @@ mod tests {
                     memory_id: "mem-meta2".into(),
                     approved: false,
                     is_human_actor: true,
-                    entry: Some(meta_by_prefix),
+                    entry: Some(Box::new(meta_by_prefix)),
                 },
             )
             .unwrap();
@@ -597,7 +589,7 @@ mod tests {
                     memory_id: "mem-done".into(),
                     approved: true,
                     is_human_actor: true,
-                    entry: Some(approved),
+                    entry: Some(Box::new(approved)),
                 },
             )
             .is_err());
@@ -616,7 +608,7 @@ mod tests {
                     memory_id: "mem-gone".into(),
                     approved: false,
                     is_human_actor: true,
-                    entry: Some(removed),
+                    entry: Some(Box::new(removed)),
                 },
             )
             .is_err());

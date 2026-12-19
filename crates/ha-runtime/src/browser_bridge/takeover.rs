@@ -327,7 +327,7 @@ impl KernelRuntime {
         zt: Option<&ZTermDaemonRuntime>,
         intent: BrowserTakeoverIntentBody,
     ) -> Result<BrowserControlMode, String> {
-        let (mode, action, session_snap) = {
+        let (mode, action, session_snap, takeover_plan) = {
             let mut sessions = self.browser_bridge.sessions.lock().unwrap_or_else(|e| e.into_inner());
             let Some(rec) = sessions.get_mut(&intent.session_id) else {
                 return Err(format!("unknown browser session: {}", intent.session_id));
@@ -335,14 +335,45 @@ impl KernelRuntime {
             if rec.stream_target_id.is_none() && !intent.stream_target_id.is_empty() {
                 rec.stream_target_id = Some(intent.stream_target_id.clone());
             }
-            let (m, a) = match intent.action {
+            use ha_operators::subjects::s9_edge_channels::{
+                s9_browser_takeover_plan, BrowserControlPlanMode, BrowserTakeoverPlanAction,
+                BrowserTakeoverPlanRequest, DEFAULT_S9_BROWSER_TAKEOVER_POLICY_TABLE,
+            };
+            use pipeline_runtime::ontology::CompositeChip;
+            let plan_action = match intent.action {
                 BrowserTakeoverIntentAction::RequestTakeover => {
+                    BrowserTakeoverPlanAction::RequestTakeover
+                }
+                BrowserTakeoverIntentAction::ReleaseToAgent => {
+                    BrowserTakeoverPlanAction::ReleaseToAgent
+                }
+                BrowserTakeoverIntentAction::Cancel => BrowserTakeoverPlanAction::Cancel,
+            };
+            let current_mode = match rec.arbitrator.control_mode {
+                ha_operators::browser_bridge_op::BrowserControlMode::AgentActive => BrowserControlPlanMode::AgentActive,
+                ha_operators::browser_bridge_op::BrowserControlMode::HumanControl => BrowserControlPlanMode::HumanControl,
+                ha_operators::browser_bridge_op::BrowserControlMode::TakeoverPending => {
+                    BrowserControlPlanMode::TakeoverPending
+                }
+            };
+            let takeover_plan = s9_browser_takeover_plan()
+                .run(
+                    &DEFAULT_S9_BROWSER_TAKEOVER_POLICY_TABLE,
+                    BrowserTakeoverPlanRequest {
+                        action: plan_action,
+                        in_flight_op: rec.arbitrator.in_flight_op_id.is_some(),
+                        current_mode,
+                    },
+                )
+                .expect("S9_BROWSER_TAKEOVER_PLAN must plan valid takeover intents");
+            let (m, a) = match plan_action {
+                BrowserTakeoverPlanAction::RequestTakeover => {
                     rec.arbitrator.request_human_takeover(Some("用户主动请求接管".into()))
                 }
-                BrowserTakeoverIntentAction::ReleaseToAgent => rec.arbitrator.release_to_agent(),
-                BrowserTakeoverIntentAction::Cancel => rec.arbitrator.cancel_takeover(),
+                BrowserTakeoverPlanAction::ReleaseToAgent => rec.arbitrator.release_to_agent(),
+                BrowserTakeoverPlanAction::Cancel => rec.arbitrator.cancel_takeover(),
             };
-            (m, a, rec.clone())
+            (m, a, rec.clone(), takeover_plan)
         };
 
         let new_rev = self
@@ -366,10 +397,7 @@ impl KernelRuntime {
             rec.arbitrator.lease_revision = new_rev;
         }
 
-        if matches!(
-            intent.action,
-            BrowserTakeoverIntentAction::ReleaseToAgent | BrowserTakeoverIntentAction::Cancel
-        ) {
+        if takeover_plan.requires_fresh_snapshot {
             // Capture fresh state after human takeover so Agent resumes with up-to-date URL/title/snapshot
             let mut fresh_url = session_snap.last_url.clone();
             let mut fresh_title = session_snap.last_title.clone();

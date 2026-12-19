@@ -36,14 +36,14 @@ import {
 import { bindActionTable, withBusyButton } from '../operators/dom-action-table.js';
 import { runUiEffect } from '../operators/ui-effect-table.js';
 
-export const TASK_DRAWER_TABS = [
+const TASK_DRAWER_TABS = [
   { id: 'summary',      label: '概览与进展' },
   { id: 'dependencies', label: '上下游依赖' },
   { id: 'deliverable',  label: '完整交付物' },
   { id: 'activity',     label: '活动记录' },
 ];
 
-export const TASK_DRAWER_OP_TABLE = [
+const TASK_DRAWER_OP_TABLE = [
   { op: 'close',   label: '验收关闭', cls: 'send-btn' },
   { op: 'resume',  label: '继续执行', cls: 'subtle-btn' },
   { op: 'reopen',  label: '重新打开', cls: 'subtle-btn' },
@@ -251,9 +251,42 @@ export function renderTaskDetailDrawerHtml(task, opts = {}) {
     : '<span class="muted" style="font-size:12px;">未限定专属写域（共享或只读）</span>';
 
   const canSwitchModel = !opts.readOnly && canSwitchTaskModel(task);
-  const providersList = Array.isArray(opts.providers)
+  const poolList = Array.isArray(state.providerPool) ? state.providerPool : [];
+  const rawProvidersList = Array.isArray(opts.providers)
     ? opts.providers
     : (Array.isArray(state.providers) ? state.providers : []);
+  const modelsForDrawerProvider = (pid) => {
+    const out = [];
+    const push = (m) => {
+      const clean = String(m || '').trim();
+      if (clean && !out.includes(clean)) out.push(clean);
+    };
+    const poolEntry = poolList.find((p) => p && p.id === pid);
+    if (poolEntry) {
+      if (Array.isArray(poolEntry.models)) for (const m of poolEntry.models) push(m);
+      if (poolEntry.model) push(poolEntry.model);
+    }
+    const provEntry = rawProvidersList.find((p) => p && p.id === pid);
+    if (provEntry) {
+      if (Array.isArray(provEntry.models)) for (const m of provEntry.models) push(m);
+      if (provEntry.model) push(provEntry.model);
+    }
+    return out;
+  };
+  const providersList = rawProvidersList.map((p) => ({
+    ...p,
+    models: modelsForDrawerProvider(p.id),
+  }));
+  const activeDrawerProvId = task.providerId || state.defaultProvider || '';
+  const activeDrawerModels = modelsForDrawerProvider(activeDrawerProvId);
+  const currentDrawerModel = String(task.modelOverride || '').trim();
+  const drawerModelOptsHtml = [
+    '<option value="">默认模型</option>',
+    ...activeDrawerModels.map((m) => `<option value="${esc(m)}"${currentDrawerModel === m ? ' selected' : ''}>${esc(m)}</option>`),
+    ...(currentDrawerModel && !activeDrawerModels.includes(currentDrawerModel)
+      ? [`<option value="${esc(currentDrawerModel)}" selected>${esc(currentDrawerModel)} (自定义)</option>`]
+      : []),
+  ].join('');
   const modelSwitchHtml = canSwitchModel
     ? `<section class="pc-drawer-section drawer-model-switch" data-drawer-section="model-switch">
         <div class="pc-drawer-section-title">热切换模型 / Provider（保留完整上下文）</div>
@@ -263,12 +296,12 @@ export function renderTaskDetailDrawerHtml(task, opts = {}) {
               <span class="muted">目标 Provider</span>
               <select name="providerId" class="pc-pill-btn">
                 <option value="">保持当前 (${esc(task.providerId || 'default')})</option>
-                ${providersList.map((p) => `<option value="${esc(p.id)}"${task.providerId === p.id ? ' selected' : ''}>${esc(p.name || p.id)}${p.model ? ` (${esc(p.model)})` : ''}</option>`).join('')}
+                ${providersList.map((p) => `<option value="${esc(p.id)}"${task.providerId === p.id ? ' selected' : ''}>${esc(p.label || p.name || p.id)}</option>`).join('')}
               </select>
             </label>
             <label style="display:flex;flex-direction:column;gap:3px;font-size:11.5px;">
-              <span class="muted">模型覆盖 (Model)</span>
-              <input type="text" name="model" value="${esc(task.modelOverride || '')}" placeholder="如 gpt-5.4 / claude-sonnet-4-6" />
+              <span class="muted">选择模型 (Model)</span>
+              <select name="model" class="pc-pill-btn">${drawerModelOptsHtml}</select>
             </label>
             <label style="display:flex;flex-direction:column;gap:3px;font-size:11.5px;">
               <span class="muted">切换原因</span>
@@ -576,6 +609,38 @@ export function renderTaskDetailDrawer(container, data = {}, callbacks = {}) {
       }],
     ]);
 
+    container.addEventListener('change', (ev) => {
+      const provSel = ev.target?.closest?.('[data-drawer-model-form="1"] select[name="providerId"]');
+      if (!provSel) return;
+      const form = provSel.closest('[data-drawer-model-form="1"]');
+      const modelSel = form?.querySelector('select[name="model"]');
+      if (!modelSel) return;
+      const ctx = container._haDrawerCtx;
+      const pid = String(provSel.value || '').trim() || ctx?.renderState?.task?.providerId || state.defaultProvider || '';
+      const models = [];
+      const push = (m) => {
+        const clean = String(m || '').trim();
+        if (clean && !models.includes(clean)) models.push(clean);
+      };
+      const poolList = Array.isArray(state.providerPool) ? state.providerPool : [];
+      const provList = Array.isArray(state.providers) ? state.providers : [];
+      const pe = poolList.find((p) => p && p.id === pid);
+      if (pe) {
+        if (Array.isArray(pe.models)) for (const m of pe.models) push(m);
+        if (pe.model) push(pe.model);
+      }
+      const pr = provList.find((p) => p && p.id === pid);
+      if (pr) {
+        if (Array.isArray(pr.models)) for (const m of pr.models) push(m);
+        if (pr.model) push(pr.model);
+      }
+      modelSel.innerHTML = [
+        '<option value="">默认模型</option>',
+        ...models.map((m) => `<option value="${esc(m)}">${esc(m)}</option>`),
+      ].join('');
+      modelSel.value = '';
+    });
+
     container.addEventListener('submit', async (ev) => {
       const form = ev.target?.closest?.('[data-drawer-model-form="1"]');
       if (!form) return;
@@ -584,7 +649,7 @@ export function renderTaskDetailDrawer(container, data = {}, callbacks = {}) {
       const tid = form.getAttribute('data-drawer-task-id');
       const msgEl = form.querySelector('[data-drawer-model-msg="1"]');
       const providerId = String(form.querySelector('select[name="providerId"]')?.value || '').trim();
-      const model = String(form.querySelector('input[name="model"]')?.value || '').trim();
+      const model = String(form.querySelector('select[name="model"], input[name="model"]')?.value || '').trim();
       const reason = String(form.querySelector('input[name="reason"]')?.value || '').trim();
       const resume = Boolean(form.querySelector('input[name="resume"]')?.checked);
       if (!tid) return;

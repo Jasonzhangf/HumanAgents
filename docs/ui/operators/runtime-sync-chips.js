@@ -1,3 +1,5 @@
+import { bindTypedChips, chip } from './typed-chip.js';
+
 /**
  * AppSDK Four-Slot Pure Decision Circuit for UI Runtime Synchronization (`runtime-sync-chips.js`).
  *
@@ -395,6 +397,7 @@ export function createSyncCircuitLedger(nowMs = Date.now()) {
       runSeq: 0,
       inFlight: false,
       inFlightEpoch: -1,
+      inFlightPromise: null,
       queued: false,
     },
     lanes: {
@@ -586,16 +589,18 @@ function evaluateSseDeltaIntake(hotInput = {}, coldOverride = null) {
 
   if (route.action === 'patch_task') {
     const hasTid = Boolean(taskId);
-    const refreshJournalOnRetry = kind === 'task.retry' && hasTid;
+    const refreshJournalOnTaskTransition = (
+      kind === 'task.retry' || kind === 'task.started' || kind === 'task.reopened'
+    ) && hasTid;
     const schedules = [{ lane: 'sseDelta', delayMs: route.sseDelayMs }];
-    if (refreshJournalOnRetry) {
+    if (refreshJournalOnTaskTransition) {
       schedules.push({ lane: 'liveJournal', delayMs: 260 });
     }
     return {
       ...EMPTY_INTAKE_PLAN,
       matchedRule: 'patch_task',
       addTaskId: hasTid ? taskId : null,
-      addJournalTaskId: refreshJournalOnRetry ? taskId : null,
+      addJournalTaskId: refreshJournalOnTaskTransition ? taskId : null,
       patchLiveActivity: Boolean(hasTid && hotInput.hasLiveActivity),
       setFlags: {
         ...EMPTY_INTAKE_PLAN.setFlags,
@@ -856,7 +861,8 @@ function evaluateSseFlushBatch(hotInput = {}, coldOverride = null) {
   };
 }
 
-export const UiBootTierPlanChip = {
+// cold: &UiProjectionPolicyTable
+export const UiBootTierPlanChip = bindTypedChips('UiBootTierPlanChip', 'ui_input', 'ui_output', [chip('ValidateUiBootTierPlanChip', 'ui_input', 'ui_mid', 'Pure', 'evaluateBootTierPlan'), chip('ProjectUiBootTierPlanChip', 'ui_mid', 'ui_output', 'Pure', 'evaluateBootTierPlan')], {
   id: 'UiBootTierPlanChip',
   consumes: ['NavEpochState', 'ModuleLoadSpec', 'SessionVisibility'],
   produces: ['BootRefreshAdmissionPlan', 'Tier1PreloadPlan', 'PostRefreshTrailingPlan'],
@@ -867,10 +873,10 @@ export const UiBootTierPlanChip = {
     UI_POST_REFRESH_TRAILING_TABLE,
   },
   evaluate: evaluateBootTierPlan,
-  evaluateTrailing: evaluatePostRefreshTrailing,
-};
+  evaluateTrailing: evaluatePostRefreshTrailing,});
 
-export const UiSseIntakeChip = {
+// cold: &UiProjectionPolicyTable
+export const UiSseIntakeChip = bindTypedChips('UiSseIntakeChip', 'ui_input', 'ui_output', [chip('ValidateUiSseIntakeChip', 'ui_input', 'ui_mid', 'Pure', 'evaluateSseDeltaIntake'), chip('ProjectUiSseIntakeChip', 'ui_mid', 'ui_output', 'Pure', 'evaluateSseDeltaIntake')], {
   id: 'UiSseIntakeChip',
   consumes: ['SseRawDeltaSignal', 'ActiveViewContext', 'LifecycleWatchdogSignal'],
   produces: ['SseIntakePlan'],
@@ -881,10 +887,10 @@ export const UiSseIntakeChip = {
     UI_SSE_LIFECYCLE_INTAKE_TABLE,
   },
   evaluate: evaluateSseDeltaIntake,
-  evaluateLifecycle: evaluateSseLifecycleIntake,
-};
+  evaluateLifecycle: evaluateSseLifecycleIntake,});
 
-export const UiSseFlushBatchChip = {
+// cold: &UiProjectionPolicyTable
+export const UiSseFlushBatchChip = bindTypedChips('UiSseFlushBatchChip', 'ui_input', 'ui_output', [chip('ValidateUiSseFlushBatchChip', 'ui_input', 'ui_mid', 'Pure', 'evaluateSseFlushBatch'), chip('ProjectUiSseFlushBatchChip', 'ui_mid', 'ui_output', 'Pure', 'evaluateSseFlushBatch')], {
   id: 'UiSseFlushBatchChip',
   consumes: ['PendingSseLedgerSnapshot', 'NavEpochState', 'ModuleLoadSpec'],
   produces: ['SseFlushBatchPlan'],
@@ -893,6 +899,5 @@ export const UiSseFlushBatchChip = {
     UI_SSE_FLUSH_CONFIG_TABLE,
     UI_SSE_FLUSH_MODE_TABLE,
   },
-  evaluate: evaluateSseFlushBatch,
-};
+  evaluate: evaluateSseFlushBatch,});
 

@@ -2,6 +2,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::env;
 use std::fs;
 use std::path::{Path, PathBuf};
+use ha_compile_gate::{collect_rs_files, contains_fn_decl, contains_manual_table_scan, strip_comments_and_cfg_test};
 
 #[allow(dead_code)]
 #[path = "src/op_contract_table.rs"]
@@ -9,10 +10,20 @@ mod op_contract_table;
 #[allow(dead_code)]
 #[path = "src/prompt_table.rs"]
 mod prompt_table;
+#[allow(dead_code)]
+#[path = "src/role_budget_table.rs"]
+mod role_budget_table;
+#[allow(dead_code)]
+#[path = "src/env_tuning_table.rs"]
+mod env_tuning_table;
+#[allow(dead_code)]
+#[path = "src/prompt_kernel_table.rs"]
+mod prompt_kernel_table;
 
 use op_contract_table::{
     RoleSurfaceMask, ACP_OP_CONTRACT_TABLE, ARCHITECTURAL_PERMISSION_LAW_TABLE,
-    HTTP_UI_OP_CONTRACT_TABLE, OPERATION_CONTRACT_TABLE,
+    HTTP_UI_OP_CONTRACT_TABLE, OPERATION_CONTRACT_TABLE, ROLE_TOOL_SURFACE_BUDGET_TABLE,
+    TOOL_GROUP_TABLE,
 };
 use prompt_table::{
     PromptToolCategory, PROMPT_ITEM_TABLE, PROMPT_ROLE_COMPOSITION_TABLE,
@@ -28,7 +39,11 @@ fn main() {
     println!("cargo:rerun-if-changed=build.rs");
     println!("cargo:rerun-if-changed=src/prompt_table.rs");
     println!("cargo:rerun-if-changed=src/op_contract_table.rs");
+    println!("cargo:rerun-if-changed=src/role_budget_table.rs");
+    println!("cargo:rerun-if-changed=src/env_tuning_table.rs");
+    println!("cargo:rerun-if-changed=src/prompt_kernel_table.rs");
 
+    check_compile_gates(&manifest_dir);
     compile_and_verify_op_contract_lists(&out_dir);
 
     let mut item_map = BTreeMap::new();
@@ -48,6 +63,7 @@ fn main() {
             item.id,
             abs.display()
         );
+        let content = render_role_budget_tokens(&content);
         if item_map.insert(item.id, content).is_some() {
             panic!("duplicate prompt item id `{}` in PROMPT_ITEM_TABLE", item.id);
         }
@@ -113,12 +129,106 @@ fn main() {
     }
 }
 
+
+fn check_compile_gates(crate_dir: &Path) -> Vec<String> {
+    let mut violations = Vec::new();
+    let src_dir = crate_dir.join("src");
+    let mut files = Vec::new();
+    collect_rs_files(&src_dir, &mut files);
+    files.sort();
+    for file in files {
+        let rel = file
+            .strip_prefix(&src_dir)
+            .unwrap_or(&file)
+            .to_string_lossy()
+            .replace('\\', "/");
+        let Ok(content) = fs::read_to_string(&file) else { continue };
+        let prod = strip_comments_and_cfg_test(&content);
+        let lines: Vec<&str> = prod.lines().collect();
+        for (idx, line) in lines.iter().copied().enumerate() {
+            if contains_manual_table_scan(&lines, idx)
+                || contains_fn_decl(line, "table_rows")
+                || contains_fn_decl(line, "table_select")
+            {
+                violations.push(format!(
+                    "COMPILE_GATE_VIOLATION [G1]: src/{}:{}: manual table scan or table_rows/table_select helper is forbidden; use appsdk_table_engine.",
+                    rel,
+                    idx + 1
+                ));
+            }
+        }
+    }
+    if !violations.is_empty() {
+        panic!(
+            "COMPILE_GATE_VIOLATION [ha-config]: {} violation(s) detected:\n{}",
+            violations.len(),
+            violations.join("\n")
+        );
+    }
+    violations
+}
+
+fn render_role_budget_tokens(content: &str) -> String {
+    let mut rendered = content.to_string();
+    for rule in role_budget_table::ROLE_TURN_BUDGET_POLICY_TABLE {
+        let Some(token) = rule.prompt_token else { continue };
+        let value = if token.ends_with("MAX_FILES}}") {
+            rule.max_changed_files
+        } else {
+            rule.max_tool_calls
+        };
+        rendered = rendered.replace(token, &value.to_string());
+    }
+    for rule in prompt_kernel_table::PROMPT_KERNEL_TOKEN_TABLE {
+        rendered = rendered.replace(rule.token, &rule.value.to_string());
+    }
+    for leftover in rendered.split("{{").skip(1) {
+        let token_head = leftover.split("}}").next().unwrap_or("");
+        assert!(
+            !token_head.starts_with("ROLE_BUDGET_")
+                && !token_head.starts_with("RETRY_")
+                && !token_head.starts_with("REVIEW_"),
+            "unresolved prompt kernel token `{{{{{token_head}}}}}`"
+        );
+    }
+    rendered
+}
+
 fn compile_and_verify_op_contract_lists(out_dir: &Path) {
+    let mut seen_groups = BTreeSet::new();
+    for grp in TOOL_GROUP_TABLE {
+        assert!(
+            !grp.code.trim().is_empty() && !grp.summary.trim().is_empty(),
+            "TOOL_GROUP_TABLE entry `{}` must have non-empty code and summary",
+            grp.code
+        );
+        assert!(
+            seen_groups.insert(grp.code),
+            "duplicate tool group code `{}` in TOOL_GROUP_TABLE",
+            grp.code
+        );
+    }
+
+    for b in ROLE_TOOL_SURFACE_BUDGET_TABLE {
+        assert!(
+            b.max_l1_tokens > 0 && b.max_l1_tokens <= 2_000,
+            "ROLE_TOOL_SURFACE_BUDGET_TABLE entry `{}` max_l1_tokens={} must be in 1..=2000",
+            b.name,
+            b.max_l1_tokens
+        );
+    }
+
     let mut seen = BTreeMap::new();
     for row in OPERATION_CONTRACT_TABLE {
         assert!(
             !row.name.trim().is_empty() && !row.description.trim().is_empty(),
             "OPERATION_CONTRACT_TABLE entry `{}` must have non-empty name and description",
+            row.name
+        );
+        assert_eq!(
+            row.hot_roles.0 & !row.roles.0,
+            0,
+            "OPERATION_CONTRACT_TABLE entry `{}` has hot_roles bits outside roles",
             row.name
         );
         if seen.insert(row.name, row).is_some() {
@@ -264,24 +374,25 @@ fn compile_and_verify_op_contract_lists(out_dir: &Path) {
         );
     }
 
-    let surfaces: &[(&str, &str, RoleSurfaceMask)] = &[
-        ("TOOLS_CEO", "MODEL_TOOLS_CEO", RoleSurfaceMask::CEO),
-        ("TOOLS_EXPLICIT", "MODEL_TOOLS_EXPLICIT", RoleSurfaceMask::EXPLICIT),
-        ("TOOLS_PATROL", "MODEL_TOOLS_PATROL", RoleSurfaceMask::PATROL),
-        ("TOOLS_IMPLICIT", "MODEL_TOOLS_IMPLICIT", RoleSurfaceMask::IMPLICIT),
-        ("TOOLS_MEMORY", "MODEL_TOOLS_MEMORY", RoleSurfaceMask::MEMORY),
-        ("TOOLS_AUDITOR", "MODEL_TOOLS_AUDITOR", RoleSurfaceMask::AUDITOR),
-        ("TOOLS_SUB_REVIEWER", "MODEL_TOOLS_SUB_REVIEWER", RoleSurfaceMask::SUB_REVIEWER),
-        ("TOOLS_SUB_AUDITOR", "MODEL_TOOLS_SUB_AUDITOR", RoleSurfaceMask::SUB_AUDITOR),
-        ("TOOLS_SUB_WORKER", "MODEL_TOOLS_SUB_WORKER", RoleSurfaceMask::SUB_WORKER),
-        ("TOOLS_DESIGN_AUTHOR", "MODEL_TOOLS_DESIGN_AUTHOR", RoleSurfaceMask::DESIGN_AUTHOR),
-        ("TOOLS_DESIGN_READONLY", "MODEL_TOOLS_DESIGN_READONLY", RoleSurfaceMask::DESIGN_READONLY),
+    let surfaces: &[(&str, &str, &str, RoleSurfaceMask)] = &[
+        ("TOOLS_CEO", "MODEL_TOOLS_CEO", "HOT_TOOLS_CEO", RoleSurfaceMask::CEO),
+        ("TOOLS_EXPLICIT", "MODEL_TOOLS_EXPLICIT", "HOT_TOOLS_EXPLICIT", RoleSurfaceMask::EXPLICIT),
+        ("TOOLS_PATROL", "MODEL_TOOLS_PATROL", "HOT_TOOLS_PATROL", RoleSurfaceMask::PATROL),
+        ("TOOLS_IMPLICIT", "MODEL_TOOLS_IMPLICIT", "HOT_TOOLS_IMPLICIT", RoleSurfaceMask::IMPLICIT),
+        ("TOOLS_MEMORY", "MODEL_TOOLS_MEMORY", "HOT_TOOLS_MEMORY", RoleSurfaceMask::MEMORY),
+        ("TOOLS_AUDITOR", "MODEL_TOOLS_AUDITOR", "HOT_TOOLS_AUDITOR", RoleSurfaceMask::AUDITOR),
+        ("TOOLS_SUB_REVIEWER", "MODEL_TOOLS_SUB_REVIEWER", "HOT_TOOLS_SUB_REVIEWER", RoleSurfaceMask::SUB_REVIEWER),
+        ("TOOLS_SUB_AUDITOR", "MODEL_TOOLS_SUB_AUDITOR", "HOT_TOOLS_SUB_AUDITOR", RoleSurfaceMask::SUB_AUDITOR),
+        ("TOOLS_SUB_WORKER", "MODEL_TOOLS_SUB_WORKER", "HOT_TOOLS_SUB_WORKER", RoleSurfaceMask::SUB_WORKER),
+        ("TOOLS_DESIGN_AUTHOR", "MODEL_TOOLS_DESIGN_AUTHOR", "HOT_TOOLS_DESIGN_AUTHOR", RoleSurfaceMask::DESIGN_AUTHOR),
+        ("TOOLS_DESIGN_READONLY", "MODEL_TOOLS_DESIGN_READONLY", "HOT_TOOLS_DESIGN_READONLY", RoleSurfaceMask::DESIGN_READONLY),
     ];
 
     let mut code = String::from("// @generated by build.rs from OPERATION_CONTRACT_TABLE\n");
-    for (auth_const, model_const, bit) in surfaces {
+    for (auth_const, model_const, hot_const, bit) in surfaces {
         let mut auth_names: Vec<&str> = Vec::new();
         let mut model_names: Vec<&str> = Vec::new();
+        let mut hot_names: Vec<&str> = Vec::new();
         for r in OPERATION_CONTRACT_TABLE.iter().filter(|r| r.roles.contains(*bit)) {
             auth_names.push(r.name);
             for alias in r.aliases {
@@ -289,6 +400,9 @@ fn compile_and_verify_op_contract_lists(out_dir: &Path) {
             }
             if r.expose_to_model {
                 model_names.push(r.name);
+                if r.hot_roles.contains(*bit) {
+                    hot_names.push(r.name);
+                }
             }
         }
         if auth_names.contains(&"approval.approve") {
@@ -307,8 +421,14 @@ fn compile_and_verify_op_contract_lists(out_dir: &Path) {
             .map(|n| format!("{n:?}"))
             .collect::<Vec<_>>()
             .join(", ");
+        let joined_hot = hot_names
+            .iter()
+            .map(|n| format!("{n:?}"))
+            .collect::<Vec<_>>()
+            .join(", ");
         code.push_str(&format!("pub const {auth_const}: &[&str] = &[{joined_auth}];\n"));
         code.push_str(&format!("pub const {model_const}: &[&str] = &[{joined_model}];\n"));
+        code.push_str(&format!("pub const {hot_const}: &[&str] = &[{joined_hot}];\n"));
     }
     write_if_changed(&out_dir.join("compiled_op_lists.rs"), &code);
 }

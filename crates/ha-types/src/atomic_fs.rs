@@ -193,3 +193,59 @@ pub fn atomic_write_str(path: &Path, content: &str) -> std::io::Result<()> {
     atomic_write_bytes_with_mode(path, content.as_bytes(), None)
 }
 
+
+/// Resolve the current user's home directory across Unix and Windows without returning a
+/// fabricated relative path. Callers that need a fallback must choose it explicitly.
+pub fn home_dir() -> Option<std::path::PathBuf> {
+    if let Some(home) = std::env::var_os("HOME").map(std::path::PathBuf::from) {
+        if !home.as_os_str().is_empty() {
+            return Some(home);
+        }
+    }
+    if let Some(profile) = std::env::var_os("USERPROFILE").map(std::path::PathBuf::from) {
+        if !profile.as_os_str().is_empty() {
+            return Some(profile);
+        }
+    }
+    let drive = std::env::var_os("HOMEDRIVE")?;
+    let path = std::env::var_os("HOMEPATH")?;
+    if drive.is_empty() || path.is_empty() {
+        return None;
+    }
+    let mut combined = std::path::PathBuf::from(drive);
+    combined.push(path);
+    Some(combined)
+}
+
+/// Recursively copy directory contents. Optional `.DS_Store` skip and symlink skip.
+pub fn copy_dir_recursive(
+    src: &std::path::Path,
+    dst: &std::path::Path,
+    skip_ds_store: bool,
+    skip_symlinks: bool,
+) -> std::io::Result<usize> {
+    if !src.exists() {
+        return Ok(0);
+    }
+    std::fs::create_dir_all(dst)?;
+    let mut copied = 0usize;
+    for entry in std::fs::read_dir(src)? {
+        let entry = entry?;
+        if skip_ds_store && entry.file_name() == ".DS_Store" {
+            continue;
+        }
+        let file_type = entry.file_type()?;
+        if skip_symlinks && file_type.is_symlink() {
+            continue;
+        }
+        let path = entry.path();
+        let target = dst.join(entry.file_name());
+        if file_type.is_dir() {
+            copied += copy_dir_recursive(&path, &target, skip_ds_store, skip_symlinks)?;
+        } else if file_type.is_file() {
+            std::fs::copy(&path, &target)?;
+            copied += 1;
+        }
+    }
+    Ok(copied)
+}

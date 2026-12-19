@@ -97,7 +97,7 @@ pub fn render_macos_info_plist() -> String {
   <key>CFBundleDevelopmentRegion</key>
   <string>zh_CN</string>
   <key>CFBundleDisplayName</key>
-  <string>HumanAgent</string>
+  <string>HumanAgent Daemon</string>
   <key>CFBundleExecutable</key>
   <string>humanagent-rs</string>
   <key>CFBundleIdentifier</key>
@@ -105,7 +105,7 @@ pub fn render_macos_info_plist() -> String {
   <key>CFBundleInfoDictionaryVersion</key>
   <string>6.0</string>
   <key>CFBundleName</key>
-  <string>HumanAgent</string>
+  <string>HumanAgent Daemon</string>
   <key>CFBundlePackageType</key>
   <string>APPL</string>
   <key>CFBundleShortVersionString</key>
@@ -115,13 +115,15 @@ pub fn render_macos_info_plist() -> String {
   <key>LSUIElement</key>
   <true/>
   <key>NSAppleEventsUsageDescription</key>
-  <string>HumanAgent 需要应用自动化权限以协同终端和桌面应用完成任务。</string>
+  <string>HumanAgent Daemon 需要应用自动化权限以协同终端和桌面应用完成任务。</string>
   <key>NSDesktopFolderUsageDescription</key>
-  <string>HumanAgent 需要访问桌面目录以读写项目文件。</string>
+  <string>HumanAgent Daemon 需要访问桌面目录以读写项目文件。</string>
   <key>NSDocumentsFolderUsageDescription</key>
-  <string>HumanAgent 需要访问文稿目录以读写项目文件。</string>
+  <string>HumanAgent Daemon 需要访问文稿目录以读写项目文件。</string>
   <key>NSDownloadsFolderUsageDescription</key>
-  <string>HumanAgent 需要访问下载目录以读取任务附件。</string>
+  <string>HumanAgent Daemon 需要访问下载目录以读取任务附件。</string>
+  <key>NSRemovableVolumesUsageDescription</key>
+  <string>HumanAgent Daemon 需要访问外置卷目录以读取发布包、工作区和任务日志。</string>
 </dict>
 </plist>
 "#
@@ -564,7 +566,8 @@ pub fn trigger_daemon_self_restart() -> Value {
                 let detached_cmd = format!(
                     "if command -v setsid >/dev/null 2>&1; then setsid sh -c '{script}' </dev/null >/dev/null 2>&1 & else (trap '' HUP TERM; {script}) </dev/null >/dev/null 2>&1 & fi"
                 );
-                let _ = Command::new("sh")
+                let (_, shell_path) = ha_runtime::platform::default_shell();
+                let _ = Command::new(shell_path)
                     .args(["-c", &detached_cmd])
                     .stdin(std::process::Stdio::null())
                     .stdout(std::process::Stdio::null())

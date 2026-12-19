@@ -4,7 +4,9 @@
  * (`shellGrammar`) and verified 1:1 against Rust `shell_semantic.rs` in `arch-gates`.
  */
 
-import { esc } from './op-table.js';
+import { esc, formatDurationMs } from './op-table.js';
+export { formatDurationMs };
+import { resolveRegisteredOperationId, lookupRegisteredToolLabel, lookupRegisteredFileIoKind, lookupRegisteredToolSummaryKind } from './operation-registry.js';
 const escHtml = esc;
 
 const liveShellGrammar = {
@@ -370,26 +372,6 @@ function synthesizeWriteDiff(path, argsObj) {
   return { path, added: newLines.length, removed: 0, diff: lines.join('\n') };
 }
 
-// @table:ui object=ToolLabels kind=tool_label_table module=ui_shell_tool
-const TOOL_LABELS = {
-  'file.read': '读取文件', read_file: '读取文件', view_file: '读取文件',
-  'file.write': '写入文件', write_file: '写入文件',
-  'file.edit': '编辑文件', edit_file: '编辑文件',
-  'code.search': '代码搜索', grep_search: '代码搜索', find_by_name: '文件查找', list_dir: '列出目录',
-  search_web: '网络搜索', 'code.query': '代码查询', 'code.symbols': '符号检索',
-  'code.calls': '调用链', 'code.value_flow': '值流分析',
-  'task.create': '创建任务', 'task.inspect': '检查任务', 'task.close': '关闭任务',
-  'checkpoint.read': '读取检查点', 'plan.update': '更新计划', 'user.reply': '回复用户',
-  'ticket.create': '安排协作', 'ticket.update': '同步协作进展', 'ticket.resolve': '确认交付',
-  'comm.send': '同步消息', 'memory.propose_approval': '记忆提案', 'turn.end': '结束本轮', 'ask.user': '询问用户',
-};
-
-const FILE_IO_KIND_TABLE = {
-  'file.read': 'read', read_file: 'read', view_file: 'read',
-  'file.edit': 'edit', edit_file: 'edit',
-  'file.write': 'write', write_file: 'write',
-};
-
 const GENERIC_SKIP_KEYS = new Set([
   'content', 'Content', 'target', 'Target', 'replacement', 'Replacement',
   'edits', 'Edits', 'purpose', 'directive', 'summary', 'description',
@@ -397,34 +379,53 @@ const GENERIC_SKIP_KEYS = new Set([
 
 const NON_SHELL_TARGET_SUMMARY_TABLE = [
   {
-    match: (n) => n.startsWith('code.') || ['grep_search', 'find_by_name', 'search_web', 'list_dir'].includes(n),
+    kind: 'search_query',
     format: (a, sp) => {
       const q = pickStr(a, 'pattern', 'Pattern', 'query', 'Query', 'symbol', 'name', 'entrySymbol', 'anchorSymbol');
-      return q && sp ? `${q} · ${sp}` : (q || sp);
+      return q && sp ? `「${q}」· ${sp}` : (q ? `「${q}」` : sp);
     },
   },
   {
-    match: (n) => n === 'task.create' || n === 'ticket.create',
+    kind: 'spawn_task',
     format: (a) => [pickStr(a, 'subagentRole'), pickStr(a, 'taskKind', 'kind') ? `[${pickStr(a, 'taskKind', 'kind')}]` : '', pickStr(a, 'title')].filter(Boolean).join(' · '),
   },
   {
-    match: (n) => ['task.inspect', 'task.close', 'checkpoint.read'].includes(n),
-    format: (a) => pickStr(a, 'taskId', 'task_id'),
+    kind: 'set_title',
+    format: (a) => pickStr(a, 'title', 'sessionTitle'),
   },
   {
-    match: (n) => n === 'comm.send',
-    format: (a) => [pickStr(a, 'toAgentKey', 'to'), pickStr(a, 'subject')].filter(Boolean).join(' · '),
+    kind: 'scope_list',
+    format: (a) => [
+      pickStr(a, 'projectId', 'project_id', 'taskId', 'status'),
+      a.onlySubagents ? '仅子任务' : '',
+      a.includeHistory ? '含历史' : '',
+    ].filter(Boolean).join(' · '),
   },
   {
-    match: (n) => n === 'memory.propose_approval',
+    kind: 'task_ref',
+    format: (a) => [
+      pickStr(a, 'taskId', 'task_id', 'ticketId', 'ticket_id'),
+      pickStr(a, 'checkpointId', 'checkpoint_id', 'label', 'summary'),
+    ].filter(Boolean).join(' · '),
+  },
+  {
+    kind: 'message_send',
+    format: (a) => [pickStr(a, 'toAgentKey', 'to'), pickStr(a, 'subject', 'message').slice(0, 48)].filter(Boolean).join(' · '),
+  },
+  {
+    kind: 'search_text',
+    format: (a) => pickStr(a, 'query', 'keyword', 'status', 'projectId'),
+  },
+  {
+    kind: 'memory_title',
     format: (a) => pickStr(a, 'title'),
   },
   {
-    match: (n) => n === 'plan.update',
+    kind: 'plan_focus',
     format: (a) => pickStr(a, 'focus') || (Array.isArray(a.steps) && a.steps.length > 0 ? `共 ${a.steps.length} 个步骤` : '刷新步骤'),
   },
   {
-    match: (n) => n === 'user.reply',
+    kind: 'user_reply',
     format: (a) => {
       const f = pickStr(a, 'focus');
       const m = pickStr(a, 'message');
@@ -432,11 +433,11 @@ const NON_SHELL_TARGET_SUMMARY_TABLE = [
     },
   },
   {
-    match: (n) => n === 'turn.end',
+    kind: 'turn_outcome',
     format: (a) => pickStr(a, 'outcome'),
   },
   {
-    match: (n) => n.startsWith('task.') || n.startsWith('ticket.') || n.startsWith('comm.') || n === 'ask.user',
+    kind: 'task_generic',
     format: (a) => [
       pickStr(a, 'subagentRole'),
       pickStr(a, 'taskKind', 'kind') ? `[${pickStr(a, 'taskKind', 'kind')}]` : '',
@@ -449,11 +450,11 @@ const NON_SHELL_TARGET_SUMMARY_TABLE = [
 function summarizeGenericArgPairs(argsObj) {
   const pairs = [];
   for (const [k, v] of Object.entries(argsObj)) {
-    if (GENERIC_SKIP_KEYS.has(k) || v === null || v === undefined) continue;
+    if (GENERIC_SKIP_KEYS.has(k) || v === null || v === undefined || v === false) continue;
     if (typeof v === 'string' && v.trim()) {
       const val = /path|file/i.test(k) ? shortenFilePath(v) : v.trim().slice(0, 40);
       pairs.push(`${k}=${val}`);
-    } else if (typeof v === 'number' || typeof v === 'boolean') {
+    } else if (typeof v === 'number' || v === true) {
       pairs.push(`${k}=${v}`);
     } else if (Array.isArray(v) && v.length > 0) {
       const preview = v.slice(0, 3).map((x) => (typeof x === 'string' ? shortenFilePath(x) : String(x))).join(',');
@@ -480,6 +481,7 @@ export function resolveToolDisplay(name, args, extra = {}) {
     return {
       isShell: true,
       kind: 'shell',
+      rawName,
       parsed,
       displayName,
       targetLabel: argsPreview,
@@ -492,13 +494,15 @@ export function resolveToolDisplay(name, args, extra = {}) {
     };
   }
 
-  const label = TOOL_LABELS[rawName] || rawName;
+  const canonicalName = resolveRegisteredOperationId(rawName) || rawName;
+  const label = lookupRegisteredToolLabel(canonicalName) || lookupRegisteredToolLabel(rawName) || canonicalName;
   const pathArg = pickStr(
     argsObj,
     'path', 'Path', 'filePath', 'file_path', 'TargetFile', 'AbsolutePath', 'SearchPath', 'DirectoryPath',
+    'scope', 'Scope', 'anchorFile', 'anchor_file',
   ) || String(extra?.fileChange?.path || extra?.readInfo?.path || '').trim();
   const shortPath = shortenFilePath(pathArg);
-  const ioKind = FILE_IO_KIND_TABLE[rawName];
+  const ioKind = lookupRegisteredFileIoKind(rawName) || lookupRegisteredFileIoKind(canonicalName);
 
   if (ioKind === 'read') {
     const startLine = argsObj.startLine ?? argsObj.StartLine ?? argsObj.start_line ?? argsObj.offset;
@@ -512,7 +516,7 @@ export function resolveToolDisplay(name, args, extra = {}) {
       ? { path: pathArg, lines: extra.output.split(/\r?\n/).length, bytes: extra.output.length }
       : null);
     return {
-      isShell: false, kind: 'read', parsed: null, displayName: label, targetLabel, argsPreview: targetLabel,
+      isShell: false, kind: 'read', rawName, parsed: null, displayName: label, targetLabel, argsPreview: targetLabel,
       displayCommand: targetLabel ? `${label} ${targetLabel}` : label, rawCommand: '', filePath: pathArg, fileChange: null, readInfo,
     };
   }
@@ -521,15 +525,16 @@ export function resolveToolDisplay(name, args, extra = {}) {
     const fc = extra?.fileChange
       || (ioKind === 'edit' ? synthesizeEditDiff(pathArg || 'file', argsObj) : synthesizeWriteDiff(pathArg || 'file', argsObj));
     return {
-      isShell: false, kind: ioKind, parsed: null, displayName: label, targetLabel: shortPath, argsPreview: shortPath,
+      isShell: false, kind: ioKind, rawName, parsed: null, displayName: label, targetLabel: shortPath, argsPreview: shortPath,
       displayCommand: shortPath ? `${label} ${shortPath}` : label, rawCommand: '', filePath: pathArg, fileChange: fc, readInfo: null,
     };
   }
 
-  const rule = NON_SHELL_TARGET_SUMMARY_TABLE.find((r) => r.match(rawName));
+  const summaryKind = lookupRegisteredToolSummaryKind(rawName);
+  const rule = summaryKind ? NON_SHELL_TARGET_SUMMARY_TABLE.find((r) => r.kind === summaryKind) : null;
   const targetLabel = (rule ? rule.format(argsObj, shortPath) : '') || shortPath || summarizeGenericArgPairs(argsObj);
   return {
-    isShell: false, kind: 'other', parsed: null, displayName: label, targetLabel, argsPreview: targetLabel,
+    isShell: false, kind: 'other', rawName, parsed: null, displayName: label, targetLabel, argsPreview: targetLabel,
     displayCommand: targetLabel ? `${label} ${targetLabel}` : label, rawCommand: '', filePath: pathArg,
     fileChange: extra?.fileChange || null, readInfo: null,
   };
@@ -639,12 +644,6 @@ export function formatParsedShellPayload(parsed, rawCommand = '') {
     if (val) lines.push(`${label}: ${val}`);
   }
   return lines.join('\n') || rawCommand || '(无参数)';
-}
-
-export function formatDurationMs(ms) {
-  const n = Number(ms);
-  if (!Number.isFinite(n) || n < 0) return '';
-  return n < 1000 ? `${Math.round(n)}ms` : `${(n / 1000).toFixed(1)}s`;
 }
 
 export function formatModelTimingSummary(timing) {

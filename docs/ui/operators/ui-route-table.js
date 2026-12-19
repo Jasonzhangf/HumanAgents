@@ -916,7 +916,7 @@ export const UI_SESSION_SURFACE_TABLE = {
  */
 export const LIVE_DELEGATED_ACTION_TABLE = {
   primary: [
-    { id: 'ask_explicit', label: '询问显式', cls: 'subtle-btn live-delegated-action-btn' },
+    { id: 'ask_explicit', label: '询问交互', cls: 'subtle-btn live-delegated-action-btn' },
     { id: 'instruct_explicit', label: '指示处理', cls: 'subtle-btn live-delegated-action-btn' },
     { id: 'enter_session', label: '查看会话', cls: 'subtle-btn live-delegated-action-btn' },
   ],
@@ -1262,10 +1262,13 @@ export function resolveProjectCenterTabBar({
 export function hydrateUiRoutesFromBackend(schema) {
   if (!schema || typeof schema !== 'object') return false;
   let hydratedAny = false;
-  if (Array.isArray(schema.runtimeEvents)) {
+  const registryEvents = schema.operationRegistry && Array.isArray(schema.operationRegistry.events)
+    ? schema.operationRegistry.events
+    : null;
+  if (registryEvents) {
     const nextDelta = { ...SSE_DELTA_ACTION_TABLE };
     const nextWin = { ...SSE_WINDOW_EVENT_TABLE };
-    for (const row of schema.runtimeEvents) {
+    for (const row of registryEvents) {
       if (!row || typeof row.event !== 'string') continue;
       if (typeof row.uiDeltaAction === 'string' && row.uiDeltaAction) {
         nextDelta[row.event] = row.uiDeltaAction;

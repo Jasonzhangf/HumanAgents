@@ -31,5 +31,16 @@ clients/android/local.properties
 # Git worktree container (per-task parallel worktrees; never committed)
 .worktrees/
 
-# Runtime team state (never committed)
-/.crew/
+# Python tooling byproducts (scripts/ helpers)
+__pycache__/
+*.pyc
+
+# Local scratch space for agent runs (never committed)
+.ha-scratch/
+
+# Runtime team state extras (preserved local)
+/.crew
+!.crew/artifacts/
+!.crew/graphs/
+!.crew/artifacts/.gitkeep
+!.crew/graphs/.gitkeep

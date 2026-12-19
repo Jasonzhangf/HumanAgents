@@ -1065,7 +1065,7 @@ pub const URGENT_ACTION_GUIDANCE_TABLE: &[UrgentActionGuidanceRow] = &[
         item_kind: UrgentItemKind::DeadUpstream,
         handler_kind: UrgentHandlerKind::Agent,
         status_label: "依赖阻塞",
-        expected_input: "系统内部自动处理（深度审计与显式 Agent 协调清理），仅提供只读观测",
+        expected_input: "系统内部自动处理（深度审计与交互 Agent 协调清理），仅提供只读观测",
         read_only: true,
     },
     UrgentActionGuidanceRow {
@@ -1079,7 +1079,7 @@ pub const URGENT_ACTION_GUIDANCE_TABLE: &[UrgentActionGuidanceRow] = &[
         item_kind: UrgentItemKind::Failed,
         handler_kind: UrgentHandlerKind::Agent,
         status_label: "异常未闭环",
-        expected_input: "系统内部由显式 Agent / 隐式 Leader 自动处理或止损，仅提供只读观测",
+        expected_input: "系统内部由交互 Agent / 隐式 Leader 自动处理或止损，仅提供只读观测",
         read_only: true,
     },
 ];
@@ -2237,12 +2237,12 @@ pub const DEAD_UPSTREAM_AUDIT_PHASE_TABLE: &[DeadUpstreamAuditPhaseRule] = &[
         cleanup_failed: None,
         condition: "has_audit && !audit_live && audit_succeeded && cleanup_live",
         action: "CleanupRunning",
-        rationale: "Auditor 只读核查已通过，显式 Agent 正在执行二阶段清理",
+        rationale: "Auditor 只读核查已通过，交互 Agent 正在执行二阶段清理",
         decision: DeadUpstreamAuditPhaseDecision {
             phase: DeadUpstreamAuditUiPhase::CleanupRunning,
             label: "执行清理中",
             badge_cls: "pc-biz-executing",
-            cta_label: "显式 Agent 清理中 · 查看进度",
+            cta_label: "交互 Agent 清理中 · 查看进度",
             step1_cls: "is-done",
             step2_cls: "is-active",
             is_live: true,

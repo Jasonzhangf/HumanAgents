@@ -153,6 +153,29 @@ pub fn enabled_error_operations(state: ErrorHandlingState) -> Vec<EnabledOp<Erro
     ontology_enabled_operations(error_transitions(), state, ALL_ERROR_OPS, &(), error_deny_reason)
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum ErrorFamilyMatchKind {
+    ToolPrefix,
+    StatusExact(u16),
+    StatusRange(u16, u16),
+    Any,
+}
+
+#[derive(Debug, Clone, Copy)]
+struct ErrorFamilyRule {
+    match_kind: ErrorFamilyMatchKind,
+    error_kind: ErrorKind,
+}
+
+// @table:decisions object=ErrorFamily module=error_fsm_op
+const ERROR_FAMILY_TABLE: &[ErrorFamilyRule] = &[
+    ErrorFamilyRule { match_kind: ErrorFamilyMatchKind::ToolPrefix, error_kind: ErrorKind::ToolFailure },
+    ErrorFamilyRule { match_kind: ErrorFamilyMatchKind::StatusExact(429), error_kind: ErrorKind::RateLimited },
+    ErrorFamilyRule { match_kind: ErrorFamilyMatchKind::StatusRange(400, 499), error_kind: ErrorKind::Client4xx },
+    ErrorFamilyRule { match_kind: ErrorFamilyMatchKind::StatusRange(500, 599), error_kind: ErrorKind::Upstream5xx },
+    ErrorFamilyRule { match_kind: ErrorFamilyMatchKind::Any, error_kind: ErrorKind::Unknown },
+];
+
 /// Pure deterministic error classifier mapping any provider/runtime/design/tool error
 /// into a canonical `ErrorKind`. Unrecognized codes/messages explicitly map to `ErrorKind::Unknown`.
 pub fn classify_error_kind(code: &str, _message: &str) -> ErrorKind {
@@ -179,17 +202,30 @@ pub fn classify_error_kind(code: &str, _message: &str) -> ErrorKind {
         ("provider.design_pinned_unavailable", NonRetryableConfig),
         ("agy.non_retryable", NonRetryableConfig),
     ];
-    const FAMILIES: &[(fn(&str, Option<u16>) -> bool, ErrorKind)] = &[
-        (|c, _| c.starts_with("tool."), ToolFailure),
-        (|_, s| s == Some(429), RateLimited),
-        (|_, s| matches!(s, Some(400..=499)), Client4xx),
-        (|_, s| matches!(s, Some(500..=599)), Upstream5xx),
-        (|_, _| true, Unknown),
-    ];
-    let status = code.strip_prefix("provider.").and_then(|s| s.parse().ok());
-    appsdk_table_engine::find_rule(CODES, |(c, _)| *c == code).expect("unique table rule").map(|row| row.1).unwrap_or_else(|| {
-        appsdk_table_engine::decide(&(FAMILIES).iter().collect::<Vec<_>>(), appsdk_table_engine::Mode::Ordered, |__r| { let (guard, _) = *__r; guard(&code, status) }, |__r| Ok(*__r)).ok().and_then(|__v| __v.into_iter().next()).expect("error families").1
-    })
+    let status = code.strip_prefix("provider.").and_then(|s| s.parse::<u16>().ok());
+    appsdk_table_engine::find_rule(CODES, |(c, _)| *c == code)
+        .expect("unique table rule")
+        .map(|row| row.1)
+        .unwrap_or_else(|| {
+            let family = appsdk_table_engine::decide(
+                ERROR_FAMILY_TABLE,
+                appsdk_table_engine::Mode::Ordered,
+                |row| match row.match_kind {
+                    ErrorFamilyMatchKind::ToolPrefix => code.starts_with("tool."),
+                    ErrorFamilyMatchKind::StatusExact(expected) => status == Some(expected),
+                    ErrorFamilyMatchKind::StatusRange(start, end) => {
+                        status.is_some_and(|value| (start..=end).contains(&value))
+                    }
+                    ErrorFamilyMatchKind::Any => true,
+                },
+                |row| Ok(*row),
+            )
+            .expect("ERROR_FAMILY_TABLE must be valid")
+            .into_iter()
+            .next()
+            .expect("ERROR_FAMILY_TABLE must contain a default row");
+            family.error_kind
+        })
 }
 
 /// Single authoritative predicate determining whether an error `(code, message)` is a
@@ -244,54 +280,130 @@ pub fn classify_http_send_error(is_builder: bool, is_timeout: bool) -> (&'static
     (rule.code, rule.retryable)
 }
 
-#[derive(Debug, Clone, Copy)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 struct HttpStatusRetryRule {
     retryable: bool,
-    matches: fn(u16) -> bool,
+    exact_status: Option<u16>,
+    min_status: u16,
+    max_status: u16,
 }
 
 // @table:decisions object=HttpStatusRetry module=error_fsm_op
 const HTTP_STATUS_RETRY_TABLE: &[HttpStatusRetryRule] = &[
-    HttpStatusRetryRule {
-        retryable: true,
-        matches: |code| code == 429 || code >= 500,
-    },
-    HttpStatusRetryRule {
-        retryable: false,
-        matches: |code| code != 429 && code < 500,
-    },
+    HttpStatusRetryRule { retryable: true, exact_status: Some(429), min_status: 0, max_status: 0 },
+    HttpStatusRetryRule { retryable: true, exact_status: None, min_status: 500, max_status: u16::MAX },
+    HttpStatusRetryRule { retryable: false, exact_status: None, min_status: 0, max_status: 428 },
+    HttpStatusRetryRule { retryable: false, exact_status: None, min_status: 430, max_status: 499 },
 ];
 
+fn http_status_rule_matches(rule: &HttpStatusRetryRule, code: u16) -> bool {
+    match rule.exact_status {
+        Some(exact) => code == exact,
+        None => (rule.min_status..=rule.max_status).contains(&code),
+    }
+}
+
 pub fn classify_http_status_retryable(code: u16) -> bool {
-    appsdk_table_engine::find_rule(HTTP_STATUS_RETRY_TABLE, |r| (r.matches)(code))
+    appsdk_table_engine::find_rule(HTTP_STATUS_RETRY_TABLE, |r| http_status_rule_matches(r, code))
         .expect("unambiguous HTTP status retry table")
         .expect("total HTTP status retry table")
         .retryable
 }
 
-#[derive(Debug, Clone, Copy)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum HttpErrorTextTemplate {
+    StatusOnly,
+    BodyPassthrough,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 struct HttpErrorTextRule {
-    matches: fn(&str) -> bool,
-    format_msg: fn(&str, u16, &str) -> String,
+    body_empty: bool,
+    template: HttpErrorTextTemplate,
 }
 
 // @table:decisions object=HttpErrorText module=error_fsm_op
 const HTTP_ERROR_TEXT_TABLE: &[HttpErrorTextRule] = &[
-    HttpErrorTextRule {
-        matches: |text| text.is_empty(),
-        format_msg: |label, code, _| format!("{label} HTTP {code}"),
-    },
-    HttpErrorTextRule {
-        matches: |text| !text.is_empty(),
-        format_msg: |_, _, text| text.to_owned(),
-    },
+    HttpErrorTextRule { body_empty: true, template: HttpErrorTextTemplate::StatusOnly },
+    HttpErrorTextRule { body_empty: false, template: HttpErrorTextTemplate::BodyPassthrough },
 ];
 
 pub fn format_http_status_error(protocol_label: &str, code: u16, body: &str) -> String {
-    let rule = appsdk_table_engine::find_rule(HTTP_ERROR_TEXT_TABLE, |r| (r.matches)(body))
+    let rule = appsdk_table_engine::find_rule(HTTP_ERROR_TEXT_TABLE, |r| r.body_empty == body.is_empty())
         .expect("unambiguous HTTP error text table")
         .expect("total HTTP error text table");
-    (rule.format_msg)(protocol_label, code, body)
+    match rule.template {
+        HttpErrorTextTemplate::StatusOnly => format!("{protocol_label} HTTP {code}"),
+        HttpErrorTextTemplate::BodyPassthrough => body.to_owned(),
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct ErrorRetryLimitRule {
+    kind: ErrorKind,
+    design_only: bool,
+    allowed_retries: usize,
+    reported_limit: usize,
+}
+
+// @table:decisions object=ErrorRetryLimit module=error_fsm_op
+const ERROR_RETRY_LIMIT_TABLE: &[ErrorRetryLimitRule] = &[
+    ErrorRetryLimitRule { kind: ErrorKind::Client4xx, design_only: true, allowed_retries: DESIGN_MAX_4XX_RETRY_ATTEMPTS - 1, reported_limit: DESIGN_MAX_4XX_RETRY_ATTEMPTS },
+    ErrorRetryLimitRule { kind: ErrorKind::StreamDecode, design_only: false, allowed_retries: crate::retry_op::MAX_TRANSIENT_RETRIES, reported_limit: crate::retry_op::MAX_TRANSIENT_RETRIES },
+    ErrorRetryLimitRule { kind: ErrorKind::StreamIdleTimeout, design_only: false, allowed_retries: crate::retry_op::MAX_TRANSIENT_RETRIES, reported_limit: crate::retry_op::MAX_TRANSIENT_RETRIES },
+    ErrorRetryLimitRule { kind: ErrorKind::HeaderTimeout, design_only: false, allowed_retries: crate::retry_op::MAX_TRANSIENT_RETRIES, reported_limit: crate::retry_op::MAX_TRANSIENT_RETRIES },
+    ErrorRetryLimitRule { kind: ErrorKind::RateLimited, design_only: false, allowed_retries: crate::retry_op::MAX_TRANSIENT_RETRIES, reported_limit: crate::retry_op::MAX_TRANSIENT_RETRIES },
+    ErrorRetryLimitRule { kind: ErrorKind::Network, design_only: false, allowed_retries: crate::retry_op::MAX_TRANSIENT_RETRIES, reported_limit: crate::retry_op::MAX_TRANSIENT_RETRIES },
+    ErrorRetryLimitRule { kind: ErrorKind::Upstream5xx, design_only: false, allowed_retries: crate::retry_op::MAX_TRANSIENT_RETRIES, reported_limit: crate::retry_op::MAX_TRANSIENT_RETRIES },
+    ErrorRetryLimitRule { kind: ErrorKind::Unknown, design_only: false, allowed_retries: crate::retry_op::MAX_TRANSIENT_RETRIES, reported_limit: crate::retry_op::MAX_TRANSIENT_RETRIES },
+];
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum RetryActionPredicate {
+    KindIs(ErrorKind),
+    NoLimit,
+    ExceedsLimit,
+    WithinLimit,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum RetryPolicyAction {
+    Cancel,
+    Stop,
+    Limit,
+    Backoff,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct RetryActionRule {
+    predicate: RetryActionPredicate,
+    action: RetryPolicyAction,
+}
+
+// @table:decisions object=RetryPolicyAction module=error_fsm_op
+const ERROR_RETRY_ACTION_TABLE: &[RetryActionRule] = &[
+    RetryActionRule { predicate: RetryActionPredicate::KindIs(ErrorKind::Aborted), action: RetryPolicyAction::Cancel },
+    RetryActionRule { predicate: RetryActionPredicate::NoLimit, action: RetryPolicyAction::Stop },
+    RetryActionRule { predicate: RetryActionPredicate::ExceedsLimit, action: RetryPolicyAction::Limit },
+    RetryActionRule { predicate: RetryActionPredicate::WithinLimit, action: RetryPolicyAction::Backoff },
+];
+
+fn retry_action_matches(
+    predicate: RetryActionPredicate,
+    kind: ErrorKind,
+    max_allowed: Option<usize>,
+    failed_attempt: usize,
+) -> bool {
+    match predicate {
+        RetryActionPredicate::KindIs(expected) => kind == expected,
+        RetryActionPredicate::NoLimit => max_allowed.is_none(),
+        RetryActionPredicate::ExceedsLimit => {
+            max_allowed.is_some_and(|max| failed_attempt > max)
+        }
+        RetryActionPredicate::WithinLimit => {
+            max_allowed.is_some_and(|max| failed_attempt <= max)
+        }
+    }
 }
 
 /// `failed_attempt` is one-based. A retry after failure ten is request eleven.
@@ -302,39 +414,30 @@ pub fn evaluate_retry_policy(
     _used_failover: bool,
     is_design: bool,
 ) -> ErrorRetryDecision {
-    use ErrorKind::*;
     use ErrorRetryDecision::*;
-    // (kind, design-only, allowed retries, reported limit). Unknown transport
-    // codes additionally require the codec's explicit retryable flag.
-    const MAX: usize = crate::retry_op::MAX_TRANSIENT_RETRIES;
-    const LIMITS: &[(ErrorKind, bool, usize, usize)] = &[
-        (Client4xx, true, DESIGN_MAX_4XX_RETRY_ATTEMPTS - 1, DESIGN_MAX_4XX_RETRY_ATTEMPTS),
-        (StreamDecode, false, MAX, MAX),
-        (StreamIdleTimeout, false, MAX, MAX),
-        (HeaderTimeout, false, MAX, MAX),
-        (RateLimited, false, MAX, MAX),
-        (Network, false, MAX, MAX),
-        (Upstream5xx, false, MAX, MAX),
-        (Unknown, false, MAX, MAX),
-    ];
-    let limit = appsdk_table_engine::find_rule(LIMITS, |&(k, design_only, ..)| k == kind && (!design_only || is_design)).expect("unique table rule");
-    enum Action { Cancel, Stop, Limit, Backoff }
-    const ACTIONS: &[(fn(ErrorKind, Option<usize>, usize) -> bool, Action)] = &[
-        (|k, _, _| k == Aborted, Action::Cancel),
-        (|_, n, _| n.is_none(), Action::Stop),
-        (|_, n, attempt| n.is_some_and(|max| attempt > max), Action::Limit),
-        (|_, n, attempt| n.is_some_and(|max| attempt <= max), Action::Backoff),
-    ];
-    match appsdk_table_engine::decide(&(ACTIONS).iter().collect::<Vec<_>>(), appsdk_table_engine::Mode::Ordered, |__r| { let (guard, _) = *__r; guard(kind, limit.map(|r| r.2), failed_attempt) }, |__r| Ok(*__r)).ok().and_then(|__v| __v.into_iter().next())
-        .expect("complete retry policy").1 {
-        Action::Cancel => Abort,
-        Action::Stop => StopNoRetry,
-        Action::Limit => Exhausted { max_attempts: limit.expect("bounded policy").3 },
-        Action::Backoff => Retry {
+    let limit = appsdk_table_engine::find_rule(ERROR_RETRY_LIMIT_TABLE, |r| {
+        r.kind == kind && (!r.design_only || is_design)
+    })
+    .expect("unique table rule");
+    let action = appsdk_table_engine::decide(
+        &ERROR_RETRY_ACTION_TABLE.iter().collect::<Vec<_>>(),
+        appsdk_table_engine::Mode::Ordered,
+        |__r| retry_action_matches(__r.predicate, kind, limit.map(|r| r.allowed_retries), failed_attempt),
+        |__r| Ok(*__r),
+    )
+    .ok()
+    .and_then(|__v| __v.into_iter().next())
+    .expect("complete retry policy")
+    .action;
+    match action {
+        RetryPolicyAction::Cancel => Abort,
+        RetryPolicyAction::Stop => StopNoRetry,
+        RetryPolicyAction::Limit => Exhausted { max_attempts: limit.expect("bounded policy").reported_limit },
+        RetryPolicyAction::Backoff => Retry {
             delay_secs: crate::retry_op::compute_backoff_delay_ms(
                 failed_attempt, 2_000, crate::retry_op::DEFAULT_MAX_BACKOFF_MS, 20,
             ) / 1_000,
-            max_attempts: limit.expect("bounded policy").3,
+            max_attempts: limit.expect("bounded policy").reported_limit,
         },
     }
 }

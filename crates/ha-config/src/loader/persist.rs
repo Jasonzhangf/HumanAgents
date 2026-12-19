@@ -1,4 +1,4 @@
-use crate::schema::{ProviderPoolEntry, SubagentDefaultConfig};
+use crate::schema::{ProjectProviderOverrideConfig, ProviderPoolEntry, SubagentDefaultConfig};
 use serde_json::Value;
 use std::collections::BTreeMap;
 use std::fs;
@@ -183,6 +183,45 @@ pub fn delete_provider_from_config_toml(
     Ok(removed)
 }
 
+fn serialize_subagent_default_map(
+    cfg: &SubagentDefaultConfig,
+) -> serde_json::Map<String, Value> {
+    let mut map = serde_json::Map::new();
+    for &(toml_key, getter) in SUBAGENT_OPT_STR_FIELD_TABLE {
+        insert_non_empty_str(&mut map, toml_key, getter(cfg));
+    }
+    let arr: Vec<Value> = cfg
+        .fallback_providers
+        .iter()
+        .map(|s| s.trim())
+        .filter(|s| !s.is_empty())
+        .map(|s| Value::String(s.to_string()))
+        .collect();
+    if !arr.is_empty() {
+        map.insert("fallbackProviders".into(), Value::Array(arr));
+    }
+    map
+}
+
+pub fn sanitize_project_config_key(raw: &str) -> Result<String, String> {
+    let key = raw.trim();
+    if key.is_empty() || key.len() > 128 {
+        return Err("project id must be 1..128 characters".into());
+    }
+    if key.eq_ignore_ascii_case("global") || key.contains(".subagents.") || key.contains("..") {
+        return Err(format!("invalid per-project config key: {key}"));
+    }
+    if !key
+        .chars()
+        .all(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '_' | ':' | '.'))
+    {
+        return Err(
+            "project id may only contain ASCII letters, digits, '-', '_', ':', '.'".into(),
+        );
+    }
+    Ok(key.to_string())
+}
+
 /// Updates `[provider] defaultProvider` / `defaultModel` and `[subagents.<role>]` in `<data_root>/config.toml`.
 pub fn update_provider_defaults_in_config_toml(
     data_root: &Path,
@@ -215,24 +254,68 @@ pub fn update_provider_defaults_in_config_toml(
     for &role in SUBAGENT_ROLE_KEYS {
         let sec_key = format!("subagents.{role}");
         if let Some(cfg) = subagent_defaults.get(role) {
-            let mut map = serde_json::Map::new();
-            for &(toml_key, getter) in SUBAGENT_OPT_STR_FIELD_TABLE {
-                insert_non_empty_str(&mut map, toml_key, getter(cfg));
-            }
-            let arr: Vec<Value> = cfg
-                .fallback_providers
-                .iter()
-                .map(|s| s.trim())
-                .filter(|s| !s.is_empty())
-                .map(|s| Value::String(s.to_string()))
-                .collect();
-            if !arr.is_empty() {
-                map.insert("fallbackProviders".into(), Value::Array(arr));
-            }
+            let map = serialize_subagent_default_map(cfg);
             if map.is_empty() {
                 root.remove(&sec_key);
             } else {
                 root.insert(sec_key, Value::Object(map));
+            }
+        }
+    }
+
+    write_config_toml_atomic(data_root, &root)
+}
+
+/// Updates `[projects.<id>]` defaultProvider/defaultModel and `[projects.<id>.subagents.<role>]` in
+/// `<data_root>/config.toml` while preserving non-provider project keys such as concurrency limits.
+pub fn update_project_provider_overrides_in_config_toml(
+    data_root: &Path,
+    project_id: &str,
+    override_cfg: Option<&ProjectProviderOverrideConfig>,
+) -> Result<(), String> {
+    let clean_pid = sanitize_project_config_key(project_id)?;
+    let mut root = fs::read_to_string(data_root.join("config.toml"))
+        .map(|raw| parse_simple_toml(&raw))
+        .unwrap_or_default();
+
+    let proj_sec_key = format!("projects.{clean_pid}");
+    let mut proj_map = match root.get(&proj_sec_key) {
+        Some(Value::Object(existing)) => existing.clone(),
+        _ => serde_json::Map::new(),
+    };
+    for legacy_key in [
+        "defaultProvider",
+        "default_provider",
+        "provider",
+        "defaultModel",
+        "default_model",
+        "model",
+    ] {
+        proj_map.remove(legacy_key);
+    }
+    if let Some(cfg) = override_cfg {
+        insert_non_empty_str(&mut proj_map, "defaultProvider", cfg.default_provider.as_deref());
+        insert_non_empty_str(&mut proj_map, "defaultModel", cfg.default_model.as_deref());
+    }
+    if proj_map.is_empty() {
+        root.remove(&proj_sec_key);
+    } else {
+        root.insert(proj_sec_key, Value::Object(proj_map));
+    }
+
+    for &role in SUBAGENT_ROLE_KEYS {
+        let role_sec_key = format!("projects.{clean_pid}.subagents.{role}");
+        match override_cfg.and_then(|c| c.subagent_defaults.get(role)) {
+            Some(cfg) => {
+                let map = serialize_subagent_default_map(cfg);
+                if map.is_empty() {
+                    root.remove(&role_sec_key);
+                } else {
+                    root.insert(role_sec_key, Value::Object(map));
+                }
+            }
+            None => {
+                root.remove(&role_sec_key);
             }
         }
     }

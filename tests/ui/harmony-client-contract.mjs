@@ -1,5 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import fs from 'node:fs';
 
 const bridgeUrl = new URL('../../clients/shared-bridge/bridge.js', import.meta.url);
 const bridge = await import(bridgeUrl);
@@ -55,4 +56,150 @@ test('Harmony without native bridge does not report picker command success', () 
   } finally {
     delete globalThis.window;
   }
+});
+
+test('Harmony 0.1.5+ routes external links via native openExternal when supportsExternalLinks is enabled', () => {
+  const sent = [];
+  globalThis.window = {
+    __HA_CLIENT_BOOTSTRAP__: {
+      platform: 'harmony',
+      mode: 'remote-ui-only',
+      capabilities: {
+        remoteUiOnly: true,
+        supportsExternalLinks: true,
+      },
+    },
+    HumanAgentHarmony: { postCommand: (payload) => sent.push(payload) },
+  };
+  try {
+    assert.equal(bridge.openExternalUrlInSystem('https://example.com/report.html'), true);
+    assert.deepEqual(sent, ['{"action":"openExternal","url":"https://example.com/report.html"}']);
+  } finally {
+    delete globalThis.window;
+  }
+});
+
+test('Legacy Harmony without supportsExternalLinks falls back without calling openExternal', () => {
+  const sent = [];
+  let openedUrl = null;
+  globalThis.window = {
+    __HA_CLIENT_BOOTSTRAP__: {
+      platform: 'harmony',
+      mode: 'remote-ui-only',
+      capabilities: {
+        remoteUiOnly: true,
+        supportsEndpointSwitcher: true,
+      },
+    },
+    HumanAgentHarmony: { postCommand: (payload) => sent.push(payload) },
+    open: (url) => {
+      openedUrl = url;
+      return {};
+    },
+  };
+  try {
+    assert.equal(bridge.openExternalUrlInSystem('https://example.com/report.html'), true);
+    assert.deepEqual(sent, []);
+    assert.equal(openedUrl, 'https://example.com/report.html');
+  } finally {
+    delete globalThis.window;
+  }
+});
+
+test('Global floating window and inbound share bridge commands gate on bootstrap capabilities', () => {
+  const sent = [];
+  globalThis.window = {
+    __HA_CLIENT_BOOTSTRAP__: {
+      platform: 'harmony',
+      mode: 'remote-ui-only',
+      capabilities: {
+        remoteUiOnly: true,
+        supportsGlobalFloatingWindow: true,
+        supportsInboundShare: true,
+      },
+    },
+    HumanAgentHarmony: {
+      postCommand: (payload) => {
+        sent.push(payload);
+        const parsed = JSON.parse(payload);
+        if (parsed.action === 'takeInboundItem') {
+          return JSON.stringify({
+            ok: true,
+            item: { kind: 'text', text: 'shared hello', source: 'system_share' },
+          });
+        }
+        return '{"ok":true}';
+      },
+    },
+  };
+  try {
+    assert.equal(bridge.syncNativeCeoFloatingState({ stateId: 'running', badgeCount: 2 }), true);
+    assert.equal(bridge.toggleNativeGlobalFloatingWindow(true), true);
+    assert.deepEqual(bridge.takeNativeInboundItem(), { kind: 'text', text: 'shared hello', source: 'system_share' });
+    assert.equal(sent.length, 3);
+    assert.deepEqual(JSON.parse(sent[0]), { action: 'syncCeoFloatingState', stateId: 'running', badgeCount: 2 });
+    assert.deepEqual(JSON.parse(sent[1]), { action: 'toggleGlobalFloatingWindow', enabled: true });
+    assert.deepEqual(JSON.parse(sent[2]), { action: 'takeInboundItem' });
+  } finally {
+    delete globalThis.window;
+  }
+});
+
+test('Legacy client without floating or inbound capabilities safely no-ops', () => {
+  const sent = [];
+  globalThis.window = {
+    __HA_CLIENT_BOOTSTRAP__: {
+      platform: 'harmony',
+      mode: 'remote-ui-only',
+      capabilities: { remoteUiOnly: true, supportsEndpointSwitcher: true },
+    },
+    HumanAgentHarmony: { postCommand: (payload) => sent.push(payload) },
+  };
+  try {
+    assert.equal(bridge.syncNativeCeoFloatingState({ stateId: 'problem', badgeCount: 1 }), false);
+    assert.equal(bridge.toggleNativeGlobalFloatingWindow(true), false);
+    assert.equal(bridge.takeNativeInboundItem(), null);
+    assert.deepEqual(sent, []);
+  } finally {
+    delete globalThis.window;
+  }
+});
+
+test('Throwing Harmony floating bridge commands return false without breaking UI render', () => {
+  globalThis.window = {
+    __HA_CLIENT_BOOTSTRAP__: {
+      platform: 'harmony',
+      mode: 'remote-ui-only',
+      capabilities: {
+        remoteUiOnly: true,
+        supportsGlobalFloatingWindow: true,
+      },
+    },
+    HumanAgentHarmony: {
+      postCommand: () => {
+        throw new Error('BuilderNode update failed');
+      },
+    },
+  };
+  try {
+    assert.equal(bridge.syncNativeCeoFloatingState({ stateId: 'running', badgeCount: 1 }), false);
+    assert.equal(bridge.toggleNativeGlobalFloatingWindow(true), false);
+  } finally {
+    delete globalThis.window;
+  }
+});
+
+test('Harmony Index.ets mounts WithTheme overlay only when picker, error, or loading is active', () => {
+  const indexPath = new URL('../../clients/harmony/entry/src/main/ets/pages/Index.ets', import.meta.url);
+  const src = fs.readFileSync(indexPath, 'utf8');
+  assert.match(
+    src,
+    /if\s*\(\s*this\.pickerVisible\s*\|\|\s*Boolean\(this\.pageError\)\s*\|\|\s*this\.loading\s*\)\s*\{\s*WithTheme/,
+    'WithTheme must be conditionally mounted so no full-screen overlay intercepts WebView touches when idle',
+  );
+  assert.doesNotMatch(
+    src,
+    /\.hitTestBehavior\(HitTestMode\.Transparent\)/,
+    'Idle root overlay must not rely on a full-screen HitTestMode.Transparent wrapper over WebView',
+  );
 });

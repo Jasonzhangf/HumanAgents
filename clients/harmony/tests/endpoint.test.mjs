@@ -4,6 +4,17 @@ import vm from 'node:vm';
 import { bootstrapScript, bootstrapScriptForOrigin } from '../entry/src/main/ets/client/bootstrap.ts';
 import { EndpointPickerBridge, pickerProxyPermission } from '../entry/src/main/ets/client/bridge.ts';
 import { normalizeEndpoint } from '../entry/src/main/ets/client/endpoint.ts';
+import {
+  CEO_FLOATING_VISUAL_TABLE,
+  parseCeoFloatingSnapshot,
+  parseCeoSnapshotFromDaemonResponse,
+  resolveCeoFloatingVisual,
+} from '../entry/src/main/ets/client/floating-state.ts';
+import {
+  InboundItemQueue,
+  classifyInboundUtdAndName,
+  extractFileNameFromUri,
+} from '../entry/src/main/ets/client/inbound-share.ts';
 
 test('node address input follows the shared client samples', () => {
   assert.equal(normalizeEndpoint('  100.64.1.5/ '), 'http://100.64.1.5:10086');
@@ -38,6 +49,9 @@ test('document start publishes the active and saved addresses only on the select
       supportsNativeNotifications: false,
       supportsClipboardImages: false,
       supportsEndpointSwitcher: true,
+      supportsExternalLinks: true,
+      supportsGlobalFloatingWindow: true,
+      supportsInboundShare: true,
     },
     activeEndpoint: next + '/ui',
     endpoints: [
@@ -62,13 +76,112 @@ for (const scheme of ['http', 'https']) {
   });
 }
 
-test('the native proxy opens the picker once and rejects other input', () => {
+test('the native proxy handles picker, openExternal, and switchEndpoint while rejecting unsupported input', () => {
   let opened = 0;
-  const bridge = new EndpointPickerBridge(() => { opened += 1; });
+  const externalUrls = [];
+  const switchedEndpoints = [];
+  const bridge = new EndpointPickerBridge(
+    () => { opened += 1; },
+    (targetUrl) => { externalUrls.push(targetUrl); },
+    (baseUrl) => { switchedEndpoints.push(normalizeEndpoint(baseUrl)); },
+  );
   assert.equal(bridge.postCommand('{"action":"openEndpointPicker"}'), '{"ok":true}');
+  assert.equal(bridge.postCommand('{"action":"openExternal","url":" https://example.com/report.html "}'), '{"ok":true}');
+  assert.equal(bridge.postCommand('{"action":"openExternal","url":"http://192.168.1.10:10086/api/query/fs/raw?path=a.pdf"}'), '{"ok":true}');
+  assert.equal(bridge.postCommand('{"action":"switchEndpoint","baseUrl":"100.64.1.8"}'), '{"ok":true}');
+  assert.throws(() => bridge.postCommand('{"action":"openExternal","url":"javascript:alert(1)"}'), /仅支持 HTTP 或 HTTPS/);
+  assert.throws(() => bridge.postCommand('{"action":"openExternal","url":"file:///etc/passwd"}'), /仅支持 HTTP 或 HTTPS/);
+  assert.throws(() => bridge.postCommand('{"action":"openExternal","url":"   "}'), /仅支持 HTTP 或 HTTPS/);
   assert.throws(() => bridge.postCommand('{"action":"checkUpdate"}'), /不支持/);
   assert.throws(() => bridge.postCommand('null'), /不支持/);
   assert.throws(() => bridge.postCommand('{'), SyntaxError);
   assert.throws(() => bridge.postCommand({ action: 'openEndpointPicker' }), /JSON 字符串/);
   assert.equal(opened, 1);
+  assert.deepEqual(externalUrls, [
+    'https://example.com/report.html',
+    'http://192.168.1.10:10086/api/query/fs/raw?path=a.pdf',
+  ]);
+  assert.deepEqual(switchedEndpoints, ['http://100.64.1.8:10086']);
+
+  const pickerOnlyBridge = new EndpointPickerBridge(() => { opened += 1; });
+  assert.equal(pickerOnlyBridge.postCommand('{"action":"openEndpointPicker"}'), '{"ok":true}');
+  assert.throws(() => pickerOnlyBridge.postCommand('{"action":"openExternal","url":"https://example.com"}'), /不支持/);
+  assert.throws(() => pickerOnlyBridge.postCommand('{"action":"switchEndpoint","baseUrl":"127.0.0.1"}'), /不支持/);
+  assert.equal(pickerOnlyBridge.postCommand('{"action":"takeInboundItem"}'), '{"ok":true,"item":null}');
+});
+
+test('global floating state table and daemon snapshot parser prioritize problem > running > result > idle', () => {
+  assert.deepEqual(CEO_FLOATING_VISUAL_TABLE.map((r) => r.id), ['problem', 'running', 'result', 'idle']);
+  assert.equal(resolveCeoFloatingVisual('problem').accentHex, '#ef4444');
+  assert.equal(resolveCeoFloatingVisual('running').motion, 'breathe-slow');
+  assert.equal(resolveCeoFloatingVisual('unknown').id, 'idle');
+
+  const parsed = parseCeoFloatingSnapshot({ stateId: 'running', badgeCount: 3, headline: '处理中', endpoint: 'http://127.0.0.1:10086' });
+  assert.equal(parsed.stateId, 'running');
+  assert.equal(parsed.badgeCount, 3);
+  assert.equal(parsed.headline, '处理中');
+
+  const daemonJson = JSON.stringify({
+    tasks: [
+      { taskId: 't-ok', projectId: 'global', agentKey: 'global:ceo', status: 'succeeded', updatedAt: '2026-12-18T10:00:00Z', title: '完成巡检' },
+      { taskId: 't-run', projectId: 'global', agentKey: 'global:implicit', status: 'running', updatedAt: '2026-12-18T10:01:00Z', title: '并行收集' },
+      { taskId: 't-wait', projectId: 'global', agentKey: 'global:ceo', status: 'waiting', pendingApproval: { requiresHuman: true }, updatedAt: '2026-12-18T10:02:00Z', title: '确认方案' },
+    ],
+  });
+  const problemSnap = parseCeoSnapshotFromDaemonResponse(daemonJson, 'http://127.0.0.1:10086', 0);
+  assert.equal(problemSnap.stateId, 'problem');
+  assert.equal(problemSnap.badgeCount, 1);
+  assert.equal(problemSnap.headline, '确认方案');
+
+  const synced = [];
+  const toggles = [];
+  const q = new InboundItemQueue(2);
+  q.enqueue({ id: '1', source: 'superhub', kind: 'text', name: 'a', mimeType: 'text/plain', sizeBytes: 1, text: 'hi' });
+  const extendedBridge = new EndpointPickerBridge(
+    () => {},
+    undefined,
+    undefined,
+    (payload) => { synced.push(payload); },
+    (enabled) => { toggles.push(enabled); },
+    () => q.takeNext(),
+  );
+  assert.equal(extendedBridge.postCommand('{"action":"syncCeoFloatingState","stateId":"result","badgeCount":1}'), '{"ok":true}');
+  assert.equal(extendedBridge.postCommand('{"action":"toggleGlobalFloatingWindow","enabled":true}'), '{"ok":true}');
+  assert.equal(JSON.parse(extendedBridge.postCommand('{"action":"takeInboundItem"}')).item.text, 'hi');
+  assert.equal(JSON.parse(extendedBridge.postCommand('{"action":"takeInboundItem"}')).item, null);
+  assert.equal(synced.length, 1);
+  assert.deepEqual(toggles, [true]);
+});
+
+test('inbound share classifier, URI name decoder, and bounded FIFO queue work accurately', () => {
+  assert.deepEqual(classifyInboundUtdAndName('general.heic', 'IMG_1024.HEIC'), {
+    kind: 'image',
+    mimeType: 'image/heic',
+    needsImageTranscode: true,
+  });
+  assert.deepEqual(classifyInboundUtdAndName('general.image', 'photo.png'), {
+    kind: 'image',
+    mimeType: 'image/png',
+    needsImageTranscode: false,
+  });
+  assert.deepEqual(classifyInboundUtdAndName('general.file', 'spec.pdf'), {
+    kind: 'file',
+    mimeType: 'application/pdf',
+    needsImageTranscode: false,
+  });
+  assert.deepEqual(classifyInboundUtdAndName('general.plain-text', ''), {
+    kind: 'text',
+    mimeType: 'text/plain',
+    needsImageTranscode: false,
+  });
+  assert.equal(extractFileNameFromUri('file://docs/storage/Users/currentUser/%E6%96%B9%E6%A1%88%20v1.pdf?foo=bar'), '方案 v1.pdf');
+
+  const q = new InboundItemQueue(2);
+  q.enqueue({ id: '1', source: 'superhub', kind: 'text', name: '1', mimeType: 'text/plain', sizeBytes: 1, text: 'one' });
+  q.enqueue({ id: '2', source: 'system_share', kind: 'text', name: '2', mimeType: 'text/plain', sizeBytes: 1, text: 'two' });
+  q.enqueue({ id: '3', source: 'system_share', kind: 'text', name: '3', mimeType: 'text/plain', sizeBytes: 1, text: 'three' });
+  assert.equal(q.size(), 2);
+  assert.equal(q.takeNext().id, '2');
+  assert.equal(q.takeNext().id, '3');
+  assert.equal(q.takeNext(), null);
 });

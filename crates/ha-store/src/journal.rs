@@ -423,6 +423,22 @@ impl JsonlStore {
         self.with_path_lock(file_path, || self.append_unlocked(file_path, kind, data))
     }
 
+    /// Serializes `value` as the flat JSON object payload of a ledger event and appends it.
+    /// Rejects non-object payloads instead of silently replacing them with an empty map.
+    pub fn append_serialized<T: serde::Serialize>(
+        &self,
+        file_path: &Path,
+        kind: impl Into<String>,
+        value: &T,
+    ) -> Result<JournalEntry, KernelError> {
+        let Value::Object(map) = serde_json::to_value(value)? else {
+            return Err(KernelError::Invalid(
+                "ledger event payload must serialize to a JSON object".into(),
+            ));
+        };
+        self.append(file_path, kind, map.into_iter().collect())
+    }
+
     fn insert_seq_cache(&self, file_path: &Path, seq: u64) {
         let mut cache = self.seq_cache.lock().unwrap_or_else(|e| e.into_inner());
         if cache.len() >= MAX_SEQ_CACHE_ENTRIES && !cache.contains_key(file_path) {
@@ -459,6 +475,9 @@ impl JsonlStore {
                 if let Ok(meta) = file.metadata() {
                     let current_meta = crate::FileMeta::from_metadata(&meta);
                     let mut meta_map = self.file_meta_cache.lock().unwrap_or_else(|e| e.into_inner());
+                    if meta_map.len() >= MAX_SEQ_CACHE_ENTRIES && !meta_map.contains_key(path) {
+                        meta_map.clear();
+                    }
                     meta_map.insert(path.to_path_buf(), current_meta);
                 }
             }

@@ -271,6 +271,12 @@ fn sample_disk_metric(data_root: &Path) -> DiskMetric {
     } else {
         Path::new("/")
     };
+    #[cfg(unix)]
+    {
+        if let Some(m) = sample_disk_metric_statvfs(target) {
+            return m;
+        }
+    }
     let target_str = target.to_string_lossy().to_string();
     if let Some(out) = run_cmd_stdout("df", &["-kP", &target_str]) {
         if let Some(m) = parse_df_posix_kb(&out, &target_str) {
@@ -280,18 +286,106 @@ fn sample_disk_metric(data_root: &Path) -> DiskMetric {
     DiskMetric::default()
 }
 
+#[cfg(unix)]
+fn sample_disk_metric_statvfs(target: &Path) -> Option<DiskMetric> {
+    use std::ffi::CString;
+    use std::os::unix::ffi::OsStrExt;
+
+    #[repr(C)]
+    #[cfg(target_os = "macos")]
+    struct Statvfs {
+        f_bsize: std::ffi::c_ulong,
+        f_frsize: std::ffi::c_ulong,
+        f_blocks: u32,
+        f_bfree: u32,
+        f_bavail: u32,
+        f_files: u32,
+        f_ffree: u32,
+        f_favail: u32,
+        f_fsid: std::ffi::c_ulong,
+        f_flag: std::ffi::c_ulong,
+        f_namemax: std::ffi::c_ulong,
+    }
+
+    #[repr(C)]
+    #[cfg(target_os = "linux")]
+    struct Statvfs {
+        f_bsize: std::ffi::c_ulong,
+        f_frsize: std::ffi::c_ulong,
+        f_blocks: u64,
+        f_bfree: u64,
+        f_bavail: u64,
+        f_files: u64,
+        f_ffree: u64,
+        f_favail: u64,
+        f_fsid: std::ffi::c_ulong,
+        #[cfg(target_pointer_width = "32")]
+        __f_unused: std::ffi::c_int,
+        f_flag: std::ffi::c_ulong,
+        f_namemax: std::ffi::c_ulong,
+        __f_spare: [std::ffi::c_int; 6],
+    }
+
+    #[cfg(any(target_os = "macos", target_os = "linux"))]
+    {
+        extern "C" {
+            fn statvfs(path: *const std::ffi::c_char, buf: *mut Statvfs) -> std::ffi::c_int;
+        }
+        let c_path = CString::new(target.as_os_str().as_bytes()).ok()?;
+        let mut st = std::mem::MaybeUninit::<Statvfs>::zeroed();
+        // SAFETY: `c_path` is NUL-terminated and `st` is valid writable storage for `statvfs`.
+        let rc = unsafe { statvfs(c_path.as_ptr(), st.as_mut_ptr()) };
+        if rc != 0 {
+            return None;
+        }
+        let st = unsafe { st.assume_init() };
+        let frsize = if st.f_frsize > 0 {
+            st.f_frsize as u64
+        } else {
+            st.f_bsize as u64
+        };
+        let total_bytes = (st.f_blocks as u64).saturating_mul(frsize);
+        let avail_bytes = (st.f_bavail as u64).saturating_mul(frsize);
+        let used_bytes = total_bytes.saturating_sub(avail_bytes);
+        if total_bytes == 0 {
+            return None;
+        }
+        let used_pct = ((used_bytes as f64 / total_bytes as f64) * 1000.0).round() / 10.0;
+        Some(DiskMetric {
+            mount: target.to_string_lossy().to_string(),
+            used_bytes,
+            total_bytes,
+            available_bytes: avail_bytes,
+            used_pct,
+        })
+    }
+    #[cfg(not(any(target_os = "macos", target_os = "linux")))]
+    {
+        let _ = target;
+        None
+    }
+}
+
 fn sample_gpus() -> Vec<GpuMetric> {
-    // 1. Try nvidia-smi (Linux / cross-platform NVIDIA)
-    if let Some(out) = run_cmd_stdout(
-        "nvidia-smi",
-        &[
-            "--query-gpu=name,utilization.gpu,memory.used,memory.total,temperature.gpu",
-            "--format=csv,noheader,nounits",
-        ],
-    ) {
-        let gpus = parse_nvidia_smi_csv(&out);
-        if !gpus.is_empty() {
-            return gpus;
+    use std::sync::OnceLock;
+    static NVIDIA_SMI_AVAILABLE: OnceLock<bool> = OnceLock::new();
+    let has_nvidia = *NVIDIA_SMI_AVAILABLE.get_or_init(|| {
+        Path::new("/dev/nvidia0").exists()
+            || run_cmd_stdout("nvidia-smi", &["--version"]).is_some()
+    });
+    // 1. Try nvidia-smi only when NVIDIA device/binary was detected at startup
+    if has_nvidia {
+        if let Some(out) = run_cmd_stdout(
+            "nvidia-smi",
+            &[
+                "--query-gpu=name,utilization.gpu,memory.used,memory.total,temperature.gpu",
+                "--format=csv,noheader,nounits",
+            ],
+        ) {
+            let gpus = parse_nvidia_smi_csv(&out);
+            if !gpus.is_empty() {
+                return gpus;
+            }
         }
     }
 
@@ -599,8 +693,13 @@ impl KernelRuntime {
                     last_summary_at = std::time::Instant::now();
                 }
                 let low_power = rt.power_mode_config().enabled;
+                let has_active_tasks = !rt.read_state().active.is_empty();
                 let interval = if low_power {
-                    Duration::from_secs(10)
+                    if has_active_tasks {
+                        Duration::from_secs(30)
+                    } else {
+                        Duration::from_secs(60)
+                    }
                 } else {
                     Duration::from_secs(5)
                 };

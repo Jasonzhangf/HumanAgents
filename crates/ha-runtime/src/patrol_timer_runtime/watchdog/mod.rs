@@ -102,11 +102,9 @@ impl KernelRuntime {
         if tokio::runtime::Handle::try_current().is_err() {
             return;
         }
-        let threshold_secs = std::env::var("HA_SUBAGENT_STALL_SECS")
-            .ok()
-            .and_then(|v| v.parse::<u64>().ok())
-            .unwrap_or(420)
-            .max(30);
+        let threshold_secs = ha_config::env_tuning_table::env_tuning_u64_or_default(
+            "HA_SUBAGENT_STALL_SECS",
+        );
         let rt = Arc::clone(self);
         tokio::spawn(async move {
             // Fast initial post-boot pass (3s settle): reconcile dead-process ghost states only.
@@ -116,10 +114,11 @@ impl KernelRuntime {
             if !rt.read_state().startup_inference_gate.paused {
                 let _ = rt.inspect_task_anomalies();
             }
-            let mut interval = tokio::time::interval(std::time::Duration::from_secs(30));
-            interval.tick().await;
             loop {
-                interval.tick().await;
+                let low_power = rt.power_mode_config().enabled;
+                let has_active = !rt.read_state().active.is_empty();
+                let wait_secs = if low_power && !has_active { 120 } else { 30 };
+                tokio::time::sleep(std::time::Duration::from_secs(wait_secs)).await;
                 let _ = rt.detect_stalled_active_tasks(threshold_secs);
                 let _ = rt.detect_zombie_lifecycle_tasks(threshold_secs);
                 let _ = rt.inspect_task_anomalies();

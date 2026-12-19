@@ -2,7 +2,7 @@
 <html lang="zh-CN" data-api-version="1.1.0" data-api-range=">=1.0.0 <2.0.0">
 <head>
   <meta charset="utf-8" />
-  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
+  <meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, minimum-scale=1, user-scalable=no, viewport-fit=cover" />
   <meta name="apple-mobile-web-app-capable" content="yes" />
   <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent" />
   <meta name="theme-color" content="#111113" />
@@ -159,9 +159,14 @@
                       <button type="button" class="composer-plus-item" id="plus-menu-paths" role="menuitem">授权目录（免审批访问）</button>
                     </div>
                   </div>
-                  <label class="composer-select-wrap" title="选择执行 Provider / 模型">
-                    <select id="provider-select" class="composer-select" aria-label="选择 Provider 与模型">
+                  <label class="composer-select-wrap" title="选择执行 Provider">
+                    <select id="provider-select" class="composer-select" aria-label="选择 Provider">
                       <option value="">默认 Provider</option>
+                    </select>
+                  </label>
+                  <label class="composer-select-wrap" id="model-select-wrap" title="选择执行模型">
+                    <select id="model-select" class="composer-select composer-model-select" aria-label="选择模型">
+                      <option value="">默认模型</option>
                     </select>
                   </label>
                   <button type="button" id="provider-quota-pill" class="composer-ctx-pill hidden" title="当前选中订阅模型额度（点击刷新）" style="cursor:pointer;font-size:11px;padding:3px 9px;"></button>
@@ -188,6 +193,9 @@
               <button type="button" class="subtle-btn" id="jump-back-explicit-btn">前往交互 Agent 对话</button>
             </div>
           </div>
+
+          <div class="ha-ckpt-backdrop hidden" id="ha-session-ckpt-backdrop" aria-hidden="true"></div>
+          <aside class="ha-ckpt-shell is-collapsed hidden" id="ha-session-ckpt-shell" aria-label="Session Checkpoints 右侧纵向进度抽屉"></aside>
 
           <div class="tab-panel-wrap project-center-pane is-expanded" id="agent-tab-panel" aria-label="项目工作区">
             <div class="tab-panel-head pc-subhead" id="pc-subhead">
@@ -236,8 +244,11 @@
     <button type="button" class="subtle-btn" id="corner-comm-btn">通讯与权限</button>
   </div>
 
+  <div id="ha-ceo-fab-root" class="ceo-fab-root" aria-live="polite"></div>
+
   <div id="changes-modal" class="changes-modal hidden" role="dialog" aria-modal="true" aria-label="文件变更详情"></div>
   <div id="ws-modal" class="changes-modal hidden" role="dialog" aria-modal="true" aria-label="工作区与项目管理"></div>
+  <div id="html-deliverable-modal" class="changes-modal ha-html-modal hidden" role="dialog" aria-modal="true" aria-label="HTML 交付物渲染模态框"></div>
 
   <script>
     (function () {

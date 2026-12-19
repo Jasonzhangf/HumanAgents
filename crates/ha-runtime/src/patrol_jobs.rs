@@ -2,7 +2,7 @@ use crate::CreateTrustLevel;
 use crate::KernelRuntime;
 use chrono::{DateTime, Utc};
 use ha_operators::fsm::patrol_fsm_op::{
-    classify_patrol_task_outcome, is_allowed_patrol_runner_role, is_patrol_task_active_status,
+    classify_patrol_task_outcome, is_patrol_task_active_status,
     is_patrol_task_live_running,
 };
 use ha_operators::fsm::{
@@ -198,7 +198,7 @@ impl KernelRuntime {
         if let Some(parent) = path.parent() {
             std::fs::create_dir_all(parent)?;
         }
-        std::fs::write(&path, content)?;
+        ha_store::write_file_atomic(&path, content)?;
         Ok(path)
     }
 
@@ -317,28 +317,18 @@ impl KernelRuntime {
             None
         };
         let now_str = now.to_rfc3339();
-        let runner_agent_key = params
+        let runner_agent_key = match params
             .runner_agent_key
             .as_deref()
             .map(str::trim)
             .filter(|s| !s.is_empty())
-            .map(|rk| {
-                if ha_types::ConsoleAgentRole::from_agent_key(rk)
-                    == ha_types::ConsoleAgentRole::Patrol
-                {
-                    ha_types::DEFAULT_GLOBAL_PATROL_AGENT_KEY.to_string()
-                } else {
-                    rk.to_string()
-                }
-            });
-        if let Some(ref rk) = runner_agent_key {
-            let role = ha_types::ConsoleAgentRole::from_agent_key(rk);
-            if !is_allowed_patrol_runner_role(role) {
-                return Err(KernelError::Invalid(format!(
-                    "巡检执行体 runnerAgentKey 必须为全局 Patrol (global:patrol) 或 Explicit/CEO 角色，禁止使用：{rk}"
-                )));
-            }
-        }
+        {
+            Some(raw) => Some(
+                ha_operators::subjects::s7_patrol_telemetry::plan_patrol_runner_key(raw)
+                    .map_err(KernelError::Invalid)?,
+            ),
+            None => None,
+        };
         let script_command = params
             .script_command
             .as_deref()
@@ -489,20 +479,10 @@ impl KernelRuntime {
                 .map(|s| s.trim().to_string())
                 .filter(|s| !s.is_empty())
             {
-                let normalized_runner = if ha_types::ConsoleAgentRole::from_agent_key(&runner)
-                    == ha_types::ConsoleAgentRole::Patrol
-                {
-                    ha_types::DEFAULT_GLOBAL_PATROL_AGENT_KEY.to_string()
-                } else {
-                    runner
-                };
-                let role = ha_types::ConsoleAgentRole::from_agent_key(&normalized_runner);
-                if !is_allowed_patrol_runner_role(role) {
-                    return Err(KernelError::Invalid(format!(
-                        "巡检执行体 runnerAgentKey 必须为全局 Patrol (global:patrol) 或 Explicit/CEO 角色，禁止使用：{normalized_runner}"
-                    )));
-                }
-                job.runner_agent_key = Some(normalized_runner);
+                job.runner_agent_key = Some(
+                    ha_operators::subjects::s7_patrol_telemetry::plan_patrol_runner_key(&runner)
+                        .map_err(KernelError::Invalid)?,
+                );
             }
             let mut recompute_next = false;
             if let Some(sched) = params.schedule {
@@ -527,17 +507,15 @@ impl KernelRuntime {
                     None
                 };
             }
-            let mut cs_delta: Option<String> = None;
-            let mut cs_alert = false;
+            let check_plan = ha_operators::subjects::s7_patrol_telemetry::plan_patrol_check_update(
+                params.check_state.as_ref(),
+                delta_summary_arg.as_deref(),
+                params.changed,
+            );
             if let Some(mut cs) = params.check_state {
-                if cs.updated_at.trim().is_empty() {
+                if check_plan.fill_updated_at {
                     cs.updated_at = now_str.clone();
                 }
-                if is_meaningful_delta_text(&cs.last_delta) {
-                    cs_delta = Some(cs.last_delta.trim().to_string());
-                }
-                cs_alert =
-                    matches!(cs.status, PatrolCheckStatus::Degraded | PatrolCheckStatus::Blocked);
                 job.check_state = Some(cs);
             }
             if let Some(items) = params.action_items {
@@ -546,12 +524,10 @@ impl KernelRuntime {
             if let Some(pb_path) = written_playbook_path {
                 job.playbook_path = Some(pb_path);
             }
-            if let Some(delta_txt) = delta_summary_arg.or(cs_delta) {
+            if let Some(delta_txt) = check_plan.last_delta_from_arg_or_cs {
                 job.last_delta = Some(delta_txt);
-            } else if params.changed == Some(false) {
-                job.last_delta = Some("无变化".into());
             }
-            if params.changed == Some(true) || (params.changed.is_none() && cs_alert) {
+            if check_plan.set_last_changed {
                 job.last_changed_at = Some(now_str.clone());
             }
             job.inbox_address = ha_types::DEFAULT_GLOBAL_PATROL_AGENT_KEY.to_string();
@@ -769,7 +745,8 @@ impl KernelRuntime {
             let (code, out, err) = self.run_builtin_host_cluster_health_probe();
             return (false, Some(code), out, err);
         }
-        let mut cmd = std::process::Command::new("/bin/sh");
+        let (_, shell_path) = crate::platform::default_shell();
+        let mut cmd = std::process::Command::new(shell_path);
         cmd.arg("-c")
             .arg(trimmed)
             .stdout(std::process::Stdio::piped())
@@ -833,16 +810,12 @@ impl KernelRuntime {
             .await
             .unwrap_or_else(|e| (false, Some(1), String::new(), e.to_string()));
         }
-        let mut cmd = tokio::process::Command::new("/bin/sh");
-        cmd.arg("-c")
-            .arg(&trimmed)
-            .stdout(std::process::Stdio::piped())
-            .stderr(std::process::Stdio::piped())
-            .kill_on_drop(true);
+        let mut req = crate::platform::ShellRequest::new(trimmed.clone());
+        req.kill_on_drop = true;
         if let Some(dir) = cwd.filter(|d| d.is_dir()) {
-            cmd.current_dir(dir);
+            req.cwd = Some(dir.to_path_buf());
         }
-        let child = match cmd.spawn() {
+        let child = match crate::platform::spawn_shell(&req) {
             Ok(c) => c,
             Err(e) => return (false, Some(127), String::new(), e.to_string()),
         };
@@ -1821,18 +1794,7 @@ impl KernelRuntime {
             .map(ToString::to_string)
             .or_else(|| {
                 let jobs = self.list_patrol_jobs(Some(pid));
-                jobs.iter()
-                    .find(|j| {
-                        j.enabled
-                            && (j.project_id == pid
-                                || j.target_project_ids.iter().any(|t| t == pid))
-                    })
-                    .or_else(|| {
-                        jobs.iter().find(|j| {
-                            j.project_id == pid || j.target_project_ids.iter().any(|t| t == pid)
-                        })
-                    })
-                    .map(|j| j.id.clone())
+                ha_operators::subjects::s7_patrol_telemetry::select_patrol_event_job(&jobs, pid)
             });
         if let Some(jid) = target_job_id {
             return self.trigger_patrol_job_with_payload(&jid, false, Some(payload));
@@ -1948,8 +1910,8 @@ impl KernelRuntime {
         let path = self.patrol_jobs_file();
         let mut restored_jobs: Vec<PatrolJob> = Vec::new();
         let mut migrated_dirty = false;
-        if let Ok(raw) = std::fs::read_to_string(&path) {
-            if let Ok(jobs) = serde_json::from_str::<Vec<PatrolJob>>(&raw) {
+        if let Ok(Some(jobs)) = ha_store::read_json_document::<Vec<PatrolJob>>(&path) {
+            {
                 let now = Utc::now();
                 let mut st = self.state.write().unwrap_or_else(|e| e.into_inner());
                 for mut j in jobs {

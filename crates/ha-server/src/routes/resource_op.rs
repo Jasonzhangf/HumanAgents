@@ -6,6 +6,7 @@
 //! `config`, `fs`, `zterm`), driven by the compile-time checked `RESOURCE_OP_CATALOG_ROWS`
 //! bound once against `ha_ontology()` via `pipeline_runtime::catalog::{Catalog, Operation}`.
 
+use super::api_error;
 use super::api::compact_projected_task;
 use crate::AppState;
 use axum::extract::{Path as AxumPath, State};
@@ -103,7 +104,7 @@ fn wrap_design(s: ha_types::DesignSession) -> Value {
 fn not_found_or_ok(res: Result<Option<Value>, impl std::fmt::Display>, not_found_msg: String) -> Response {
     match res {
         Ok(Some(v)) => (StatusCode::OK, Json(v)).into_response(),
-        Ok(None) => (StatusCode::NOT_FOUND, Json(json!({ "ok": false, "error": not_found_msg }))).into_response(),
+        Ok(None) => api_error(StatusCode::NOT_FOUND, not_found_msg),
         Err(e) => super::json_ok_or_bad_request::<String>(Err(e.to_string())),
     }
 }
@@ -115,11 +116,9 @@ fn op_task_stop((st, id, body): ResourceOpCall) -> ResourceOpOutcome {
         let reason = opt_str(&body, "reason").unwrap_or("operator-stop").to_string();
         match st.runtime.stop_task(&id, &reason).await {
             Ok(t) => Json(json!(t)).into_response(),
-            Err(ha_types::KernelError::UnknownTask(tid)) => (
-                StatusCode::NOT_FOUND,
-                Json(json!({ "ok": false, "error": format!("unknown task: {tid}") })),
-            )
-                .into_response(),
+            Err(ha_types::KernelError::UnknownTask(tid)) => {
+                api_error(StatusCode::NOT_FOUND, format!("unknown task: {tid}"))
+            }
             Err(err) => super::json_ok_or_bad_request::<String>(Err(err.to_string())),
         }
     })
@@ -230,7 +229,7 @@ fn op_task_approve((st, id, body): ResourceOpCall) -> ResourceOpOutcome {
                 "task": res.task,
             }))
             .into_response(),
-            Err(err) => (StatusCode::BAD_REQUEST, Json(json!({ "ok": false, "error": err.to_string() }))).into_response(),
+            Err(err) => api_error(StatusCode::BAD_REQUEST, err.to_string()),
         }
     })
 }
@@ -814,7 +813,7 @@ fn op_node_update_nickname((st, id, body): ResourceOpCall) -> ResourceOpOutcome 
 fn persist_vault_response(root: &std::path::Path, store: &ha_operators::vault_op::MachineVaultStore, payload: Value) -> Response {
     match ha_operators::vault_op::save_machine_vault(root, store) {
         Ok(()) => Json(payload).into_response(),
-        Err(err) => (StatusCode::INTERNAL_SERVER_ERROR, Json(json!({ "ok": false, "error": err }))).into_response(),
+        Err(err) => api_error(StatusCode::INTERNAL_SERVER_ERROR, err),
     }
 }
 
@@ -904,11 +903,11 @@ fn op_qqbot_qr_cancel((st, _, _): ResourceOpCall) -> ResourceOpOutcome {
 fn op_qqbot_pair_code((st, _id, _body): ResourceOpCall) -> ResourceOpOutcome {
     async_op(async move {
         if let Err(err) = st.runtime.qqbot_start_gateway(st.runtime.gateway_port()).await {
-            return (StatusCode::INTERNAL_SERVER_ERROR, Json(json!({ "ok": false, "error": err }))).into_response();
+            return api_error(StatusCode::INTERNAL_SERVER_ERROR, err);
         }
         match st.runtime.qqbot_generate_pair_code() {
             Ok(v) => (StatusCode::OK, Json(v)).into_response(),
-            Err(e) => (StatusCode::INTERNAL_SERVER_ERROR, Json(json!({ "ok": false, "error": e }))).into_response(),
+            Err(e) => api_error(StatusCode::INTERNAL_SERVER_ERROR, e),
         }
     })
 }
@@ -1066,12 +1065,26 @@ fn op_config_set_playground((st, _, body): ResourceOpCall) -> ResourceOpOutcome 
 
 fn op_fs_open((st, _, body): ResourceOpCall) -> ResourceOpOutcome {
     let raw_path = opt_str(&body, "path").unwrap_or("");
+    let reveal = opt_bool(&body, "reveal", false);
     let Some(resolved) = st.runtime.resolve_doc_path_in_workspaces(raw_path, opt_str(&body, "cwd")) else {
         return sync_resp(Json(json!({ "ok": false, "error": format!("未找到文档：{raw_path}") })).into_response());
     };
-    let launcher = if cfg!(target_os = "macos") { "open" } else { "xdg-open" };
-    let resp = match std::process::Command::new(launcher).arg(&resolved).status() {
-        Ok(s) if s.success() => json!({ "ok": true, "path": resolved.display().to_string() }),
+    let status_res = if cfg!(target_os = "macos") {
+        let mut cmd = std::process::Command::new("open");
+        if reveal {
+            cmd.arg("-R");
+        }
+        cmd.arg(&resolved).status()
+    } else {
+        let target = if reveal {
+            resolved.parent().unwrap_or(resolved.as_path())
+        } else {
+            resolved.as_path()
+        };
+        std::process::Command::new("xdg-open").arg(target).status()
+    };
+    let resp = match status_res {
+        Ok(s) if s.success() => json!({ "ok": true, "path": resolved.display().to_string(), "revealed": reveal }),
         Ok(s) => json!({ "ok": false, "error": format!("系统打开返回退出码：{s}") }),
         Err(err) => json!({ "ok": false, "error": format!("无法调用系统程序打开：{err}") }),
     };
@@ -1108,6 +1121,10 @@ fn op_zterm_logout((st, _id, _body): ResourceOpCall) -> ResourceOpOutcome {
 #[derive(serde::Deserialize)]
 #[serde(rename_all = "camelCase")]
 struct ProviderDefaultsReq {
+    #[serde(default)]
+    project_id: Option<String>,
+    #[serde(default)]
+    clear_project_override: bool,
     default_provider: Option<String>,
     default_model: Option<String>,
     #[serde(default)]
@@ -1131,6 +1148,46 @@ fn op_provider_set_defaults((st, _id, body): ResourceOpCall) -> ResourceOpOutcom
             Ok(r) => r,
             Err(e) => return super::json_ok_or_bad_request::<String>(Err(e)),
         };
+        let scoped_pid = req
+            .project_id
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty() && !s.eq_ignore_ascii_case("global"))
+            .map(ToString::to_string);
+        if let Some(pid) = scoped_pid {
+            let warnings = if req.clear_project_override {
+                Vec::new()
+            } else {
+                match st
+                    .runtime
+                    .validate_provider_routing_with_probe(
+                        req.default_provider.as_deref(),
+                        &req.subagent_defaults,
+                    )
+                    .await
+                {
+                    Ok(w) => w,
+                    Err(e) => return super::json_ok_or_bad_request::<String>(Err(e.to_string())),
+                }
+            };
+            return match st.runtime.update_project_provider_overrides(
+                &pid,
+                req.default_provider,
+                req.default_model,
+                req.subagent_defaults,
+                req.clear_project_override,
+            ) {
+                Ok(mut view) => {
+                    if !warnings.is_empty() {
+                        if let Some(obj) = view.as_object_mut() {
+                            obj.insert("warnings".into(), json!(warnings));
+                        }
+                    }
+                    super::json_ok_or_bad_request::<String>(Ok(view))
+                }
+                Err(e) => super::json_ok_or_bad_request::<String>(Err(e.to_string())),
+            };
+        }
         let warnings = match st
             .runtime
             .validate_provider_routing_with_probe(
@@ -1311,6 +1368,101 @@ fn op_qqbot_send_http((st, _id, body): ResourceOpCall) -> ResourceOpOutcome {
     })
 }
 
+fn utc_date_bucket() -> String {
+    let secs = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_secs() as i64)
+        .unwrap_or(0);
+    // Howard Hinnant civil-from-days algorithm for UTC YYYY-MM-DD.
+    let z = secs.div_euclid(86_400) + 719_468;
+    let era = z.div_euclid(146_097);
+    let doe = z - era * 146_097;
+    let yoe = (doe - doe / 1460 + doe / 36524 - doe / 146_096) / 365;
+    let y = yoe + era * 400;
+    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
+    let mp = (5 * doy + 2) / 153;
+    let d = doy - (153 * mp + 2) / 5 + 1;
+    let m = if mp < 10 { mp + 3 } else { mp - 9 };
+    let year = if m <= 2 { y + 1 } else { y };
+    format!("{year:04}-{m:02}-{d:02}")
+}
+
+fn sanitize_inbound_file_name(raw: &str) -> String {
+    let trimmed = raw.trim();
+    let base = trimmed
+        .rsplit(|c| c == '/' || c == '\\')
+        .next()
+        .unwrap_or("");
+    let cleaned: String = base
+        .chars()
+        .map(|c| {
+            if c.is_ascii_alphanumeric() || matches!(c, '.' | '_' | '-') || (!c.is_ascii() && !c.is_control()) {
+                c
+            } else {
+                '_'
+            }
+        })
+        .collect();
+    let stripped = cleaned.trim_matches(|c| c == '.' || c == ' ');
+    let candidate = if stripped.is_empty() { "attachment.bin" } else { stripped };
+    let truncated: String = candidate.chars().take(120).collect();
+    if truncated.is_empty() {
+        "attachment.bin".to_string()
+    } else {
+        truncated
+    }
+}
+
+pub(crate) fn persist_inbound_file(
+    data_root: &std::path::Path,
+    file_name: &str,
+    mime_type: &str,
+    data_base64: &str,
+) -> Result<Value, String> {
+    const MAX_INBOUND_FILE_BYTES: usize = 25 * 1024 * 1024;
+    let raw_b64 = data_base64
+        .trim()
+        .strip_prefix("data:")
+        .and_then(|rest| rest.split_once(";base64,").map(|(_, b)| b))
+        .unwrap_or(data_base64.trim());
+    let bytes = ha_types::base64_decode(raw_b64)
+        .map_err(|err| format!("invalid base64 payload: {err}"))?;
+    if bytes.is_empty() {
+        return Err("file payload is empty".to_string());
+    }
+    if bytes.len() > MAX_INBOUND_FILE_BYTES {
+        return Err(format!("file exceeds 25MB limit ({} bytes)", bytes.len()));
+    }
+    let safe_name = sanitize_inbound_file_name(file_name);
+    let date_dir = data_root
+        .join("artifacts")
+        .join("inbound")
+        .join(utc_date_bucket());
+    std::fs::create_dir_all(&date_dir)
+        .map_err(|err| format!("failed to create inbound directory: {err}"))?;
+    let short_id = &uuid::Uuid::new_v4().simple().to_string()[..8];
+    let target_path = date_dir.join(format!("{short_id}-{safe_name}"));
+    std::fs::write(&target_path, &bytes)
+        .map_err(|err| format!("failed to write inbound file: {err}"))?;
+    let abs_path = std::fs::canonicalize(&target_path).unwrap_or(target_path);
+    Ok(json!({
+        "ok": true,
+        "path": abs_path.to_string_lossy(),
+        "fileName": safe_name,
+        "mimeType": if mime_type.trim().is_empty() { "application/octet-stream" } else { mime_type.trim() },
+        "sizeBytes": bytes.len(),
+    }))
+}
+
+fn op_system_upload_inbound_file((st, _id, body): ResourceOpCall) -> ResourceOpOutcome {
+    sync_ok((|| -> Result<Value, String> {
+        let file_name = req_str(&body, "fileName")?;
+        let mime_type = opt_str(&body, "mimeType").unwrap_or("application/octet-stream");
+        let data_base64 = req_str(&body, "dataBase64")?;
+        persist_inbound_file(st.runtime.data_root(), file_name, mime_type, data_base64)
+    })())
+}
+
 fn op_system_set_power_mode((st, _id, body): ResourceOpCall) -> ResourceOpOutcome {
     sync_ok((|| -> Result<Value, String> {
         let cfg: ha_operators::system_metrics_op::PowerModeConfig = parse_body(&body)?;
@@ -1436,6 +1588,7 @@ pub const RESOURCE_OP_CATALOG_ROWS: &[Operation<ResourceOpCall, ResourceOpOutcom
     op_row("memory.flush_rejection_reflection", "MemoryEntry", None, "human_only_law", op_memory_flush_rejection_reflection),
     op_row("qqbot.send", "Gateway", None, "human_ui_only", op_qqbot_send_http),
     op_row("system.set_power_mode", "PowerAndMetricsState", None, "human_ui_only", op_system_set_power_mode),
+    op_row("system.upload_inbound_file", "RuntimeGovernanceState", None, "human_ui_only", op_system_upload_inbound_file),
 ]);
 
 pub fn resource_op_catalog() -> &'static Catalog<'static, ResourceOpCall, ResourceOpOutcome> {
@@ -1475,6 +1628,52 @@ pub async fn post_resource_op(
     match bound.invoke((st, id, body)) {
         ResourceOpOutcome::Ready(resp) => resp,
         ResourceOpOutcome::Future(fut) => fut.await,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn test_temp_dir(tag: &str) -> std::path::PathBuf {
+        let dir = std::path::PathBuf::from("/Volumes/extension/tmp/humanagent")
+            .join(format!("ha-inbound-test-{tag}-{}", uuid::Uuid::new_v4().simple()));
+        std::fs::create_dir_all(&dir).expect("create test temp dir");
+        dir
+    }
+
+    #[test]
+    fn upload_inbound_file_persists_and_sanitizes_paths() {
+        let root = test_temp_dir("ok");
+        let payload = b"hello harmony share";
+        let b64 = ha_types::base64_encode(payload);
+        let res = persist_inbound_file(&root, "../../etc/passwd\nname.txt", "text/plain", &b64)
+            .expect("upload should succeed");
+        assert_eq!(res["ok"], json!(true));
+        assert_eq!(res["sizeBytes"], json!(payload.len()));
+        assert_eq!(res["mimeType"], json!("text/plain"));
+        let saved_name = res["fileName"].as_str().expect("fileName");
+        assert!(!saved_name.contains(".."));
+        assert!(!saved_name.contains('/'));
+        assert!(!saved_name.contains('\n'));
+        let saved_path = std::path::PathBuf::from(res["path"].as_str().expect("path"));
+        let inbound_root = std::fs::canonicalize(root.join("artifacts/inbound")).unwrap();
+        assert!(saved_path.starts_with(&inbound_root));
+        assert_eq!(std::fs::read(&saved_path).unwrap(), payload);
+        std::fs::remove_dir_all(&root).ok();
+    }
+
+    #[test]
+    fn upload_inbound_file_rejects_invalid_empty_and_oversized() {
+        let root = test_temp_dir("reject");
+        assert!(persist_inbound_file(&root, "a.txt", "text/plain", "!!!invalid!!!").is_err());
+        assert!(persist_inbound_file(&root, "empty.txt", "text/plain", "").is_err());
+        let oversized = vec![b'A'; 25 * 1024 * 1024 + 1];
+        let oversized_b64 = ha_types::base64_encode(&oversized);
+        let err = persist_inbound_file(&root, "big.bin", "application/octet-stream", &oversized_b64)
+            .expect_err("oversized payload must be rejected");
+        assert!(err.contains("25MB"));
+        std::fs::remove_dir_all(&root).ok();
     }
 }
 

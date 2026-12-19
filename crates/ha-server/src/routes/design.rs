@@ -1,8 +1,8 @@
+use super::api_error;
 use crate::AppState;
 use axum::extract::{Path, Query, State};
 use axum::http::{header, StatusCode};
 use axum::response::{IntoResponse, Response};
-use axum::Json;
 use serde::Deserialize;
 use serde_json::{json, Value};
 
@@ -30,7 +30,7 @@ pub async fn get_design_document(
 ) -> Response {
     match state.runtime.read_design_document(&design_id) {
         Ok((filename, _abs_path, content)) => {
-            let as_download = matches!(q.download.as_deref(), Some("1" | "true" | "yes"));
+            let as_download = q.download.as_deref().is_some_and(ha_types::is_truthy_flag);
             let disp = if as_download {
                 format!("attachment; filename=\"{filename}\"")
             } else {
@@ -46,11 +46,7 @@ pub async fn get_design_document(
             )
                 .into_response()
         }
-        Err(err) => (
-            StatusCode::NOT_FOUND,
-            Json(json!({ "ok": false, "error": err.to_string() })),
-        )
-            .into_response(),
+        Err(err) => api_error(StatusCode::NOT_FOUND, err.to_string()),
     }
 }
 

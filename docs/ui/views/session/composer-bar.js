@@ -16,6 +16,111 @@ import {
 
 let lastQuotaPillProviderId = '';
 let lastQuotaPillFetchedAt = 0;
+let lastSyncedScopeKey = '';
+let lastSyncedOverrideJson = '';
+let composerOverrideSaveInFlight = false;
+
+export function setComposerOverrideSaveInFlight(flag) {
+  composerOverrideSaveInFlight = Boolean(flag);
+}
+
+export function getModelsForProvider(providerId) {
+  const pid = String(providerId || '').trim();
+  if (!pid) return [];
+  const out = [];
+  const push = (m) => {
+    const clean = String(m || '').trim();
+    if (clean && !out.includes(clean)) out.push(clean);
+  };
+  const pool = Array.isArray(state.providerPool) ? state.providerPool : [];
+  const poolEntry = pool.find((p) => p && p.id === pid);
+  if (poolEntry) {
+    if (Array.isArray(poolEntry.models)) {
+      for (const m of poolEntry.models) push(m);
+    }
+    if (poolEntry.model) push(poolEntry.model);
+  }
+  const providers = Array.isArray(state.providers) ? state.providers : [];
+  const provEntry = providers.find((p) => p && p.id === pid);
+  if (provEntry) {
+    if (Array.isArray(provEntry.models)) {
+      for (const m of provEntry.models) push(m);
+    }
+    if (provEntry.model) push(provEntry.model);
+  }
+  return out;
+}
+
+export function resolveProjectProviderOverride(projectId) {
+  const sid = String(projectId || '').trim();
+  if (!sid || sid === 'global') return null;
+  const overrides = (state.projectProviderOverrides && typeof state.projectProviderOverrides === 'object')
+    ? state.projectProviderOverrides
+    : {};
+  if (overrides[sid]) return overrides[sid];
+  const lower = sid.toLowerCase();
+  const projects = Array.isArray(state.projects) ? state.projects : [];
+  const pMeta = projects.find((p) => p && p.id === sid);
+  if (pMeta?.name && overrides[pMeta.name]) return overrides[pMeta.name];
+  for (const [k, v] of Object.entries(overrides)) {
+    if (k.toLowerCase() === lower) return v;
+    if (pMeta?.name && k.toLowerCase() === String(pMeta.name).trim().toLowerCase()) return v;
+  }
+  return null;
+}
+
+export function mergePoolModelsIntoProviders(providers, pool) {
+  const list = Array.isArray(providers) ? providers : [];
+  const poolList = Array.isArray(pool) ? pool : [];
+  if (list.length === 0 && poolList.length > 0) {
+    return poolList
+      .filter((p) => p && p.enabled !== false)
+      .map((p) => ({
+        id: p.id,
+        kind: p.kind,
+        label: p.label,
+        model: p.model,
+        models: getModelsForProvider(p.id).length > 0 ? getModelsForProvider(p.id) : (Array.isArray(p.models) ? p.models : []),
+        isDefault: p.id === state.defaultProvider,
+      }));
+  }
+  const byId = new Map(poolList.filter((p) => p && p.id).map((p) => [p.id, p]));
+  return list.map((p) => {
+    const pe = byId.get(p.id);
+    if (!pe) return p;
+    const mergedModels = [];
+    if (Array.isArray(p.models)) {
+      for (const m of p.models) if (m && !mergedModels.includes(m)) mergedModels.push(m);
+    }
+    if (Array.isArray(pe.models)) {
+      for (const m of pe.models) if (m && !mergedModels.includes(m)) mergedModels.push(m);
+    }
+    if (p.model && !mergedModels.includes(p.model)) mergedModels.unshift(p.model);
+    if (pe.model && !mergedModels.includes(pe.model)) mergedModels.push(pe.model);
+    return { ...p, models: mergedModels };
+  });
+}
+
+export function rebuildComposerModelOptions(providerId, selectedModel = '', fallbackDefaultModel = '') {
+  const modelSelEl = document.getElementById('model-select');
+  if (!modelSelEl) return;
+  const models = getModelsForProvider(providerId);
+  const prov = (Array.isArray(state.providerPool) ? state.providerPool : []).find((p) => p && p.id === providerId)
+    || (Array.isArray(state.providers) ? state.providers : []).find((p) => p && p.id === providerId);
+  const defLabel = fallbackDefaultModel || prov?.model || models[0] || '';
+  const optsHtml = [
+    `<option value="">${esc(defLabel ? `默认 (${defLabel})` : '默认模型')}</option>`,
+    ...models.map((m) => `<option value="${esc(m)}">${esc(m)}</option>`),
+    ...(selectedModel && !models.includes(selectedModel)
+      ? [`<option value="${esc(selectedModel)}">${esc(selectedModel)} (自定义)</option>`]
+      : []),
+  ].join('');
+  if (modelSelEl.innerHTML !== optsHtml) {
+    modelSelEl.innerHTML = optsHtml;
+  }
+  modelSelEl.value = (selectedModel && (models.includes(selectedModel) || selectedModel)) ? selectedModel : '';
+  modelSelEl.disabled = models.length === 0 && !selectedModel;
+}
 
 const CONTEXT_RING_CIRCUMFERENCE = 43.98;
 const CONTEXT_RING_LEVEL_TABLE = [
@@ -141,19 +246,31 @@ export async function refreshComposerQuotaPill(providerId, force = false) {
 
 export function syncProviderSelector(rtStatusRes = null) {
   if (rtStatusRes && Array.isArray(rtStatusRes.providers)) {
-    state.providers = rtStatusRes.providers;
-    state.defaultProvider = rtStatusRes.defaultProvider || '';
+    state.providers = mergePoolModelsIntoProviders(rtStatusRes.providers, state.providerPool);
+    state.defaultProvider = rtStatusRes.defaultProvider || state.defaultProvider || '';
+    if (typeof rtStatusRes.defaultModel === 'string' && rtStatusRes.defaultModel) {
+      state.defaultModel = rtStatusRes.defaultModel;
+    }
     state.contextWindowTokens = rtStatusRes.contextWindowTokens || 262144;
+  } else if (Array.isArray(state.providerPool) && state.providerPool.length > 0) {
+    state.providers = mergePoolModelsIntoProviders(state.providers, state.providerPool);
   }
   const providers = Array.isArray(state.providers) ? state.providers : [];
   const selEl = document.getElementById('provider-select');
+  const modelWrapEl = document.getElementById('model-select-wrap');
+  const modelSelEl = document.getElementById('model-select');
   if (!selEl) return;
   // Never mutate `<select>` options while the user has the native dropdown or mobile sheet open.
-  if (document.activeElement === selEl || document.querySelector('.ha-select-sheet-overlay')) {
+  if (
+    document.activeElement === selEl
+    || (modelSelEl && document.activeElement === modelSelEl)
+    || document.querySelector('.ha-select-sheet-overlay')
+  ) {
     return;
   }
-  const { agent } = findCurrentSelection();
+  const { agent, project } = findCurrentSelection();
   const activeRole = agent?.role || '';
+  const activeProjectId = String(project?.id || agent?.projectId || '').trim();
   const routing = state.roleRouting || {};
 
   // Deep Audit Agent (`auditor`) is strictly pinned to its configured independent Auditor model
@@ -172,28 +289,48 @@ export function syncProviderSelector(rtStatusRes = null) {
     selEl.value = slotPid;
     selEl.disabled = true;
     selEl.title = '深度审计 Auditor 固定使用系统设置中配置的独立审计模型，不跟随全局默认 Provider';
+    if (modelWrapEl) modelWrapEl.classList.add('hidden');
     void refreshComposerQuotaPill(slotPid, false);
     return;
   }
 
   selEl.disabled = false;
-  selEl.title = '选择执行 Provider / 模型（留默认则按系统设置中的角色路由执行）';
+  selEl.title = '选择执行 Provider（选定后再从右侧下拉选择模型；留默认则按系统设置中的角色路由执行）';
+  if (modelWrapEl) modelWrapEl.classList.remove('hidden');
   if (providers.length === 0) return;
+
+  const isProjectScoped = Boolean(activeProjectId && activeProjectId !== 'global');
+  const activeProjOverride = isProjectScoped ? resolveProjectProviderOverride(activeProjectId) : null;
+  const scopeKey = `${agent?.key || ''}::${activeProjectId}`;
+  const overrideJson = JSON.stringify({
+    p: activeProjOverride?.defaultProvider || '',
+    m: activeProjOverride?.defaultModel || '',
+  });
+  if (!composerOverrideSaveInFlight && isProjectScoped && (scopeKey !== lastSyncedScopeKey || overrideJson !== lastSyncedOverrideJson)) {
+    state.selectedProviderId = activeProjOverride?.defaultProvider || '';
+    state.selectedModelId = activeProjOverride?.defaultModel || '';
+    lastSyncedScopeKey = scopeKey;
+    lastSyncedOverrideJson = overrideJson;
+  } else if (!isProjectScoped && scopeKey !== lastSyncedScopeKey) {
+    state.selectedProviderId = '';
+    state.selectedModelId = '';
+    lastSyncedScopeKey = scopeKey;
+    lastSyncedOverrideJson = '';
+  }
 
   const roleSlot = isSingleSessionAgent(activeRole) ? routing[activeRole] : null;
   const roleDefaultPid = roleSlot?.provider || state.defaultProvider || '';
   const roleDefaultProv = providers.find((p) => p.id === roleDefaultPid);
   const roleDefaultLabel = roleSlot?.provider
-    ? `按角色路由 (${roleDefaultProv?.label || roleSlot.provider}${roleSlot.model ? ` · ${roleSlot.model}` : ''})`
-    : '按系统角色路由（默认）';
+    ? `按默认 (${roleDefaultProv?.label || roleSlot.provider})`
+    : `按默认 (${roleDefaultProv?.label || roleDefaultPid || '系统角色路由'})`;
   const optsHtml = [
     `<option value="">${esc(roleDefaultLabel)}</option>`,
     ...providers.map((p) => {
       const kindSpec = getProviderKindSpec(p.kind);
       const kindPrefix = kindSpec.kind === 'codex-oauth' ? '[Codex] ' : (kindSpec.kind === 'agy' ? '[AGY] ' : (kindSpec.kind === 'pi' ? '[Pi] ' : ''));
       const title = p.label || p.id;
-      const label = p.model ? `${kindPrefix}${title} · ${p.model}` : `${kindPrefix}${title}`;
-      return `<option value="${esc(p.id)}">${esc(label)}${p.isDefault ? ' (全局默认)' : ''}</option>`;
+      return `<option value="${esc(p.id)}">${esc(`${kindPrefix}${title}`)}${p.isDefault ? ' (全局默认)' : ''}</option>`;
     }),
   ].join('');
   if (selEl.innerHTML !== optsHtml) {
@@ -205,7 +342,12 @@ export function syncProviderSelector(rtStatusRes = null) {
   } else {
     selEl.value = '';
   }
-  void refreshComposerQuotaPill(selEl.value || roleDefaultPid || state.defaultProvider, false);
+  const effectiveProvId = selEl.value || roleDefaultPid || state.defaultProvider;
+  const fallbackModel = selEl.value
+    ? (providers.find((p) => p.id === selEl.value)?.model || '')
+    : (roleSlot?.model || state.defaultModel || providers.find((p) => p.id === effectiveProvId)?.model || '');
+  rebuildComposerModelOptions(effectiveProvId, state.selectedModelId || '', fallbackModel);
+  void refreshComposerQuotaPill(effectiveProvId, false);
   renderComposerContextIndicator(agent);
 }
 export function renderComposerQueueBar(agent) {
@@ -272,7 +414,7 @@ export function renderComposerTargetRef() {
     }
     return;
   }
-  const modeLabel = ref.mode === 'instruct' ? '指示处理' : '询问显式';
+  const modeLabel = ref.mode === 'instruct' ? '指示处理' : '询问交互';
   const modeCls = ref.mode === 'instruct' ? 'is-instruct' : 'is-ask';
   const shortId = String(ref.taskId || '').slice(0, 14);
   const titleText = String(ref.title || shortId || '任务').trim();

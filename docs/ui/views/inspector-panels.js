@@ -13,7 +13,8 @@ import {
   resolveAgentAddress,
   formatInboxBodyMarkdown,
 } from '../operators/task-tree.js';
-import { renderMarkdown } from '../operators/checkpoint-view.js';
+import { classifyDeliverableFileKind, renderMarkdown } from '../operators/checkpoint-view.js';
+import { handleHtmlDeliverableActivation, openFileViaPlatformDeepLink } from '../components/deliverable-renderer.js';
 import { deferIfEditing } from '../operators/render-guard.js';
 import { commitUiStateDelta } from '../operators/ui-state-dag.js';
 import { runUiEffect } from '../operators/ui-effect-table.js';
@@ -56,21 +57,18 @@ import {
   syncSplitShellVisibility,
 } from './session/task-header.js';
 import { withPreservedScroll } from '../operators/scroll-preserve.js';
+import { createIntervalLoopController } from '../operators/panel-lifecycle.js';
 import {
   renderLastActivitySpanHtml,
   renderStallBadgeHtml,
   renderStallDiagnosisBannerHtml,
 } from '../operators/task-activity.js';
 
-let activeTracePollTimer = null;
-function stopTracePollLoop() {
-  if (activeTracePollTimer) { clearInterval(activeTracePollTimer); activeTracePollTimer = null; }
-}
+const tracePollLoop = createIntervalLoopController();
+function stopTracePollLoop() { tracePollLoop.stop(); }
 
-let activeAutoDispatchTimer = null;
-function stopAutoDispatchCountdownLoop() {
-  if (activeAutoDispatchTimer) { clearInterval(activeAutoDispatchTimer); activeAutoDispatchTimer = null; }
-}
+const autoDispatchLoop = createIntervalLoopController();
+function stopAutoDispatchCountdownLoop() { autoDispatchLoop.stop(); }
 
 const _optionalViewModules = new Map();
 async function loadOptionalViewModule(spec) {
@@ -91,6 +89,11 @@ function stopLoadedBrowserStreamLoop() {
   if (!p) return;
   void p.then((m) => m?.stopBrowserStreamLoop?.()).catch(() => {});
 }
+
+const PANEL_RENDERED_CACHE_DATASET_KEYS = Object.freeze([
+  'lastBoardHtml', 'lastOverviewHtml', 'lastMembersHtml', 'lastGraphHtml',
+  'lastTicketsHtml', 'lastBugsSig', 'lastInboxHtml', 'bugAutomationDetail',
+]);
 
 export { syncProjectCenterTabBar, syncSplitShellVisibility };
 
@@ -204,6 +207,17 @@ async function renderDocPanel({ taskId, els: { sidePanelEl, debugPaneEl, panelTi
   const docPath = String(incoming?.path || state.activeDocPreview?.path || '').trim();
   const fallbackCwd = String(findCurrentSelection()?.proj?.cwd || '').trim();
   const docCwd = String(incoming?.cwd || state.activeDocPreview?.cwd || fallbackCwd).trim();
+  if (docPath && !incoming?.forceSidePanel) {
+    const docKind = classifyDeliverableFileKind(docPath);
+    if (docKind === 'html') {
+      await handleHtmlDeliverableActivation({ path: docPath, cwd: docCwd });
+      return;
+    }
+    if (docKind === 'native') {
+      await openFileViaPlatformDeepLink({ path: docPath, cwd: docCwd, reveal: false });
+      return;
+    }
+  }
   sidePanelEl.classList.remove('hidden');
   debugPaneEl?.classList.add('hidden');
   if (!docPath) {
@@ -682,8 +696,8 @@ async function renderBugsPanel({ proj, taskId, isPanelCurrent, targetTitleEl, ta
   };
 
   const ensureAutoDispatchCountdownTicker = () => {
-    if (activeAutoDispatchTimer) return;
-    activeAutoDispatchTimer = setInterval(() => {
+    if (autoDispatchLoop.isRunning()) return;
+    autoDispatchLoop.start(() => {
       if (state.activePanel !== 'bugs') { stopAutoDispatchCountdownLoop(); return; }
       const now = Date.now();
       document.querySelectorAll('[data-auto-dispatch-live="1"][data-next-eligible-ms]').forEach((el) => {
@@ -1870,14 +1884,9 @@ export async function openPanel(kind, taskId, els) {
   if (!openPlan.admitted) return;
 
   if (openPlan.invalidateRenderedCache) {
-    delete targetContentEl.dataset.lastBoardHtml;
-    delete targetContentEl.dataset.lastOverviewHtml;
-    delete targetContentEl.dataset.lastMembersHtml;
-    delete targetContentEl.dataset.lastGraphHtml;
-    delete targetContentEl.dataset.lastTicketsHtml;
-    delete targetContentEl.dataset.lastBugsSig;
-    delete targetContentEl.dataset.lastInboxHtml;
-    delete targetContentEl.dataset.bugAutomationDetail;
+    for (const key of PANEL_RENDERED_CACHE_DATASET_KEYS) {
+      delete targetContentEl.dataset[key];
+    }
     targetContentEl.dataset.renderedPanelKind = kind;
     targetContentEl.dataset.renderedScopeKey = openPlan.scopeKey;
     if (openPlan.showLoadingPlaceholder) {

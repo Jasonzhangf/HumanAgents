@@ -360,20 +360,12 @@ pub async fn put_release_artifact(
     req: Request,
 ) -> Response {
     let (Some(os), Some(arch)) = (sanitize_platform_seg(&os), sanitize_platform_seg(&arch)) else {
-        return (
-            StatusCode::BAD_REQUEST,
-            Json(json!({ "ok": false, "error": "invalid os or arch segment" })),
-        )
-            .into_response();
+        return crate::routes::api_error(StatusCode::BAD_REQUEST, "invalid os or arch segment");
     };
     let bytes = match to_bytes(req.into_body(), 128 * 1024 * 1024).await {
         Ok(b) if !b.is_empty() => b,
         Ok(_) => {
-            return (
-                StatusCode::BAD_REQUEST,
-                Json(json!({ "ok": false, "error": "empty binary payload" })),
-            )
-                .into_response();
+            return crate::routes::api_error(StatusCode::BAD_REQUEST, "empty binary payload");
         }
         Err(err) => {
             return (
@@ -612,14 +604,7 @@ pub async fn post_daemon_update_pull(
     } else {
         let check = get_daemon_update_check(State(st.clone())).await.0;
         let Some(u) = check.get("downloadUrl").and_then(|v| v.as_str()) else {
-            return (
-                StatusCode::BAD_REQUEST,
-                Json(json!({
-                    "ok": false,
-                    "error": "no matching release artifact downloadUrl found; provide `downloadUrl` explicitly",
-                })),
-            )
-                .into_response();
+            return crate::routes::api_error(StatusCode::BAD_REQUEST, "no matching release artifact downloadUrl found; provide `downloadUrl` explicitly",);
         };
         u.to_string()
     };
@@ -932,11 +917,7 @@ pub async fn post_daemon_update_stage(
         let bytes = match resp.bytes().await {
             Ok(b) if !b.is_empty() => b,
             Ok(_) => {
-                return (
-                    StatusCode::BAD_GATEWAY,
-                    Json(json!({ "ok": false, "error": "downloaded binary is empty" })),
-                )
-                    .into_response();
+                return crate::routes::api_error(StatusCode::BAD_GATEWAY, "downloaded binary is empty");
             }
             Err(e) => {
                 return (
@@ -963,11 +944,7 @@ pub async fn post_daemon_update_stage(
         temp_file = Some(tmp.clone());
         tmp
     } else {
-        return (
-            StatusCode::BAD_REQUEST,
-            Json(json!({ "ok": false, "error": "either `binaryPath` or `downloadUrl` is required" })),
-        )
-            .into_response();
+        return crate::routes::api_error(StatusCode::BAD_REQUEST, "either `binaryPath` or `downloadUrl` is required");
     };
 
     let ui_path = body
@@ -1006,11 +983,7 @@ pub async fn post_daemon_update_stage(
             }))
             .into_response()
         }
-        Err(err) => (
-            StatusCode::BAD_REQUEST,
-            Json(json!({ "ok": false, "error": err })),
-        )
-            .into_response(),
+        Err(err) => crate::routes::api_error(StatusCode::BAD_REQUEST, err),
     }
 }
 
@@ -1049,11 +1022,7 @@ pub async fn apply_daemon_update_restart(st: AppState, body: Value) -> Response 
         .filter(|id| !id.trim().is_empty())
         .map(str::to_owned)
     else {
-        return (
-            StatusCode::BAD_REQUEST,
-            Json(json!({ "ok": false, "error": "缺少有效的更新版本标识。刷新页面后，请重新确认更新。" })),
-        )
-            .into_response();
+        return crate::routes::api_error(StatusCode::BAD_REQUEST, "缺少有效的更新版本标识。刷新页面后，请重新确认更新。");
     };
     let data_root = st.runtime.data_root().to_path_buf();
     let ui_root = st.ui_root.clone().unwrap_or_else(|| data_root.join("ui"));
@@ -1064,11 +1033,7 @@ pub async fn apply_daemon_update_restart(st: AppState, body: Value) -> Response 
     {
         Ok(Ok(val)) => val,
         Ok(Err(err)) => {
-            return (
-                StatusCode::BAD_REQUEST,
-                Json(json!({ "ok": false, "error": err })),
-            )
-                .into_response();
+            return crate::routes::api_error(StatusCode::BAD_REQUEST, err);
         }
         Err(err) => {
             return (

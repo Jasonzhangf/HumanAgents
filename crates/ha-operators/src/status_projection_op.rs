@@ -801,6 +801,7 @@ pub struct TaskUiStatusMetaRow {
     pub reopenable: bool,
     pub terminal: bool,
     pub model_switchable: bool,
+    pub cli_active: bool,
 }
 
 // @table:ui object=Task kind=task_ui_status_meta module=status-projection
@@ -830,6 +831,7 @@ pub const TASK_UI_STATUS_META_TABLE: &[TaskUiStatusMetaRow] = &[
         reopenable: false,
         terminal: false,
         model_switchable: false,
+        cli_active: true,
     },
     TaskUiStatusMetaRow {
         key: "queued",
@@ -856,6 +858,7 @@ pub const TASK_UI_STATUS_META_TABLE: &[TaskUiStatusMetaRow] = &[
         reopenable: false,
         terminal: false,
         model_switchable: false,
+        cli_active: true,
     },
     TaskUiStatusMetaRow {
         key: "created",
@@ -882,6 +885,7 @@ pub const TASK_UI_STATUS_META_TABLE: &[TaskUiStatusMetaRow] = &[
         reopenable: false,
         terminal: false,
         model_switchable: true,
+        cli_active: false,
     },
     TaskUiStatusMetaRow {
         key: "waiting",
@@ -908,6 +912,7 @@ pub const TASK_UI_STATUS_META_TABLE: &[TaskUiStatusMetaRow] = &[
         reopenable: false,
         terminal: false,
         model_switchable: true,
+        cli_active: true,
     },
     TaskUiStatusMetaRow {
         key: "blocked",
@@ -934,6 +939,7 @@ pub const TASK_UI_STATUS_META_TABLE: &[TaskUiStatusMetaRow] = &[
         reopenable: false,
         terminal: false,
         model_switchable: true,
+        cli_active: true,
     },
     TaskUiStatusMetaRow {
         key: "ready_for_review",
@@ -960,6 +966,7 @@ pub const TASK_UI_STATUS_META_TABLE: &[TaskUiStatusMetaRow] = &[
         reopenable: false,
         terminal: false,
         model_switchable: false,
+        cli_active: true,
     },
     TaskUiStatusMetaRow {
         key: "succeeded",
@@ -986,6 +993,7 @@ pub const TASK_UI_STATUS_META_TABLE: &[TaskUiStatusMetaRow] = &[
         reopenable: false,
         terminal: true,
         model_switchable: true,
+        cli_active: false,
     },
     TaskUiStatusMetaRow {
         key: "failed",
@@ -1012,6 +1020,7 @@ pub const TASK_UI_STATUS_META_TABLE: &[TaskUiStatusMetaRow] = &[
         reopenable: true,
         terminal: true,
         model_switchable: true,
+        cli_active: false,
     },
     TaskUiStatusMetaRow {
         key: "stopped",
@@ -1038,6 +1047,7 @@ pub const TASK_UI_STATUS_META_TABLE: &[TaskUiStatusMetaRow] = &[
         reopenable: true,
         terminal: true,
         model_switchable: true,
+        cli_active: false,
     },
 ];
 
@@ -1168,6 +1178,59 @@ pub const UI_SLICE_CONTRACTS_TABLE: &[UiSliceContractRow] = &[
 
 /// Single-source compiler exporting canonical UI status metadata and slice contracts
 /// for `GET /api/system/ui-schema`, eliminating duplicate hand-coded JSON in `ha-server`.
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct AgentRoleUiMetaRow {
+    pub key: &'static str,
+    pub short_label: &'static str,
+    pub is_user_facing: bool,
+    pub is_user_facing_session: bool,
+    pub is_single_session: bool,
+    pub pinned_model: bool,
+}
+
+// @table:ui object=AgentRole kind=agent_role_meta module=status-projection
+pub const AGENT_ROLE_UI_META_TABLE: &[AgentRoleUiMetaRow] = &[
+    AgentRoleUiMetaRow { key: "ceo", short_label: "CEO", is_user_facing: true, is_user_facing_session: true, is_single_session: true, pinned_model: false },
+    AgentRoleUiMetaRow { key: "explicit", short_label: "交互", is_user_facing: true, is_user_facing_session: true, is_single_session: true, pinned_model: false },
+    AgentRoleUiMetaRow { key: "implicit", short_label: "隐式", is_user_facing: false, is_user_facing_session: false, is_single_session: false, pinned_model: false },
+    AgentRoleUiMetaRow { key: "auditor", short_label: "审计", is_user_facing: false, is_user_facing_session: true, is_single_session: false, pinned_model: true },
+    AgentRoleUiMetaRow { key: "memory", short_label: "记忆", is_user_facing: false, is_user_facing_session: false, is_single_session: false, pinned_model: false },
+    AgentRoleUiMetaRow { key: "reviewer", short_label: "审查", is_user_facing: false, is_user_facing_session: false, is_single_session: false, pinned_model: false },
+    AgentRoleUiMetaRow { key: "patrol", short_label: "巡检", is_user_facing: false, is_user_facing_session: false, is_single_session: false, pinned_model: false },
+];
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ClusterRoleUiMetaRow {
+    pub key: &'static str,
+    pub is_active_ceo: bool,
+    pub label: &'static str,
+    pub short_label: &'static str,
+}
+
+// @table:ui object=ClusterRole kind=cluster_role_meta module=status-projection
+pub const CLUSTER_ROLE_UI_META_TABLE: &[ClusterRoleUiMetaRow] = &[
+    ClusterRoleUiMetaRow { key: "active_ceo", is_active_ceo: true, label: "全局主节点", short_label: "主节点" },
+    ClusterRoleUiMetaRow { key: "local_president", is_active_ceo: false, label: "本地节点", short_label: "本地节点" },
+];
+
+/// CLI active task statuses derived from `TASK_UI_STATUS_META_TABLE` (`cli_active` column).
+pub fn cli_active_task_status_keys() -> Vec<&'static str> {
+    TASK_UI_STATUS_META_TABLE
+        .iter()
+        .filter(|row| row.cli_active)
+        .map(|row| row.key)
+        .collect()
+}
+
+/// Single-source predicate for CLI active task statuses.
+pub fn is_cli_active_task_status(status: &str) -> bool {
+    appsdk_table_engine::find_rule(TASK_UI_STATUS_META_TABLE, |row| row.key == status)
+        .ok()
+        .flatten()
+        .is_some_and(|row| row.cli_active)
+}
+
 pub fn export_ui_status_schema_json() -> serde_json::Value {
     use serde_json::{json, Map, Value};
 
@@ -1282,12 +1345,41 @@ pub fn export_ui_status_schema_json() -> serde_json::Value {
         slice_contracts.insert(row.key.to_string(), Value::Object(entry));
     }
 
+    let mut agent_roles = Map::new();
+    for row in AGENT_ROLE_UI_META_TABLE {
+        agent_roles.insert(
+            row.key.to_string(),
+            json!({
+                "shortLabel": row.short_label,
+                "isUserFacing": row.is_user_facing,
+                "isUserFacingSession": row.is_user_facing_session,
+                "isSingleSession": row.is_single_session,
+                "pinnedModel": row.pinned_model,
+            }),
+        );
+    }
+
+    let mut cluster_roles = Map::new();
+    for row in CLUSTER_ROLE_UI_META_TABLE {
+        cluster_roles.insert(
+            row.key.to_string(),
+            json!({
+                "isActiveCeo": row.is_active_ceo,
+                "label": row.label,
+                "shortLabel": row.short_label,
+            }),
+        );
+    }
+
     json!({
         "taskStatuses": task_statuses,
         "bugStatuses": bug_statuses,
         "ticketStatuses": ticket_statuses,
         "designStatuses": design_statuses,
         "memoryStatuses": memory_statuses,
+        "agentRoles": agent_roles,
+        "clusterRoles": cluster_roles,
+        "cliActiveTaskStatuses": cli_active_task_status_keys(),
         "sliceContracts": slice_contracts,
     })
 }

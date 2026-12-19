@@ -220,10 +220,10 @@ pub fn s7_watchdog_sweep(
 /// Raw request entering `S7_PATROL_INGEST`.
 #[derive(Debug, Clone)]
 pub struct PatrolEventIngestRequest {
-    pub source: Option<PatrolSourceConfig>,
+    pub source: Option<Box<PatrolSourceConfig>>,
     pub provided_token: Option<String>,
-    pub payload: PatrolEventIngestPayload,
-    pub existing_event: Option<PatrolPoolEvent>,
+    pub payload: Box<PatrolEventIngestPayload>,
+    pub existing_event: Option<Box<PatrolPoolEvent>>,
     pub silenced_until_epoch: Option<i64>,
     pub now_epoch: i64,
 }
@@ -378,8 +378,8 @@ fn validate_patrol_event_input(
         severity,
         summary,
         fingerprint,
-        metrics: req.payload.metrics,
-        existing_event: req.existing_event,
+        metrics: req.payload.metrics.clone(),
+        existing_event: req.existing_event.map(|b| *b),
         silenced_until_epoch: req.silenced_until_epoch,
         now_epoch: req.now_epoch,
     })
@@ -613,9 +613,9 @@ mod tests {
             .run(
                 &DEFAULT_S7_PATROL_INGEST_POLICY_TABLE,
                 PatrolEventIngestRequest {
-                    source: Some(sample_source(true)),
+                    source: Some(Box::new(sample_source(true))),
                     provided_token: Some("secret-patrol-token".into()),
-                    payload: PatrolEventIngestPayload {
+                    payload: Box::new(PatrolEventIngestPayload {
                         source_id: "  ".into(),
                         dedup_key: None,
                         status: None,
@@ -623,7 +623,7 @@ mod tests {
                         summary: None,
                         fingerprint: None,
                         metrics: None,
-                    },
+                    }),
                     existing_event: None,
                     silenced_until_epoch: None,
                     now_epoch: 1_000,
@@ -638,7 +638,7 @@ mod tests {
                 PatrolEventIngestRequest {
                     source: None,
                     provided_token: Some("secret-patrol-token".into()),
-                    payload: sample_payload(Some("alert"), Some("timeout")),
+                    payload: Box::new(sample_payload(Some("alert"), Some("timeout"))),
                     existing_event: None,
                     silenced_until_epoch: None,
                     now_epoch: 1_000,
@@ -651,9 +651,9 @@ mod tests {
             .run(
                 &DEFAULT_S7_PATROL_INGEST_POLICY_TABLE,
                 PatrolEventIngestRequest {
-                    source: Some(sample_source(true)),
+                    source: Some(Box::new(sample_source(true))),
                     provided_token: Some("wrong-token".into()),
-                    payload: sample_payload(Some("alert"), Some("timeout")),
+                    payload: Box::new(sample_payload(Some("alert"), Some("timeout"))),
                     existing_event: None,
                     silenced_until_epoch: None,
                     now_epoch: 1_000,
@@ -666,9 +666,9 @@ mod tests {
             .run(
                 &DEFAULT_S7_PATROL_INGEST_POLICY_TABLE,
                 PatrolEventIngestRequest {
-                    source: Some(sample_source(false)),
+                    source: Some(Box::new(sample_source(false))),
                     provided_token: None,
-                    payload: sample_payload(Some("alert"), Some("timeout")),
+                    payload: Box::new(sample_payload(Some("alert"), Some("timeout"))),
                     existing_event: None,
                     silenced_until_epoch: None,
                     now_epoch: 1_000,
@@ -685,9 +685,9 @@ mod tests {
             .run(
                 &DEFAULT_S7_PATROL_INGEST_POLICY_TABLE,
                 PatrolEventIngestRequest {
-                    source: Some(sample_source(true)),
+                    source: Some(Box::new(sample_source(true))),
                     provided_token: Some("secret-patrol-token".into()),
-                    payload: sample_payload(Some("alert"), Some("  dns   timeout  ")),
+                    payload: Box::new(sample_payload(Some("alert"), Some("  dns   timeout  "))),
                     existing_event: None,
                     silenced_until_epoch: None,
                     now_epoch: 1_000,
@@ -722,10 +722,10 @@ mod tests {
             .run(
                 &DEFAULT_S7_PATROL_INGEST_POLICY_TABLE,
                 PatrolEventIngestRequest {
-                    source: Some(sample_source(true)),
+                    source: Some(Box::new(sample_source(true))),
                     provided_token: Some("secret-patrol-token".into()),
-                    payload: sample_payload(Some("alert"), Some("dns timeout")),
-                    existing_event: Some(existing.clone()),
+                    payload: Box::new(sample_payload(Some("alert"), Some("dns timeout"))),
+                    existing_event: Some(Box::new(existing.clone())),
                     silenced_until_epoch: Some(4_600),
                     now_epoch: 1_200,
                 },
@@ -741,10 +741,10 @@ mod tests {
             .run(
                 &DEFAULT_S7_PATROL_INGEST_POLICY_TABLE,
                 PatrolEventIngestRequest {
-                    source: Some(sample_source(true)),
+                    source: Some(Box::new(sample_source(true))),
                     provided_token: Some("secret-patrol-token".into()),
-                    payload: sample_payload(Some("alert"), Some("wan packet loss 100%")),
-                    existing_event: Some(existing.clone()),
+                    payload: Box::new(sample_payload(Some("alert"), Some("wan packet loss 100%"))),
+                    existing_event: Some(Box::new(existing.clone())),
                     silenced_until_epoch: Some(4_600),
                     now_epoch: 1_200,
                 },
@@ -765,10 +765,10 @@ mod tests {
             .run(
                 &DEFAULT_S7_PATROL_INGEST_POLICY_TABLE,
                 PatrolEventIngestRequest {
-                    source: Some(sample_source(true)),
+                    source: Some(Box::new(sample_source(true))),
                     provided_token: Some("secret-patrol-token".into()),
-                    payload: sample_payload(Some("resolved"), Some("dns recovered")),
-                    existing_event: Some(existing),
+                    payload: Box::new(sample_payload(Some("resolved"), Some("dns recovered"))),
+                    existing_event: Some(Box::new(existing)),
                     silenced_until_epoch: Some(4_600),
                     now_epoch: 1_300,
                 },
@@ -782,3 +782,84 @@ mod tests {
 }
 
 pub use super::s7_watchdog_repair_plan::*;
+
+// ---------------------------------------------------------------------------
+// Patrol job planning helpers (runner normalization, check-state delta, event routing)
+// ---------------------------------------------------------------------------
+
+/// Normalizes a requested patrol runner key and validates its role against the
+/// authoritative patrol runner whitelist. A project-scoped Patrol key collapses to global:patrol.
+pub fn plan_patrol_runner_key(raw: &str) -> Result<String, String> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return Err("巡检执行体 runnerAgentKey 不能为空".to_string());
+    }
+    let normalized = if ha_types::ConsoleAgentRole::from_agent_key(trimmed)
+        == ha_types::ConsoleAgentRole::Patrol
+    {
+        ha_types::DEFAULT_GLOBAL_PATROL_AGENT_KEY.to_string()
+    } else {
+        trimmed.to_string()
+    };
+    let role = ha_types::ConsoleAgentRole::from_agent_key(&normalized);
+    if !crate::fsm::patrol_fsm_op::is_allowed_patrol_runner_role(role) {
+        return Err(format!(
+            "巡检执行体 runnerAgentKey 必须为全局 Patrol (global:patrol) 或 Explicit/CEO 角色，禁止使用：{normalized}"
+        ));
+    }
+    Ok(normalized)
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PatrolCheckUpdatePlan {
+    pub fill_updated_at: bool,
+    pub cs_delta: Option<String>,
+    pub cs_alert: bool,
+    pub last_delta_from_arg_or_cs: Option<String>,
+    pub set_last_changed: bool,
+}
+
+/// Combines an incoming check_state snapshot with optional delta/changed arguments.
+pub fn plan_patrol_check_update(
+    check_state: Option<&ha_types::PatrolCheckState>,
+    delta_summary_arg: Option<&str>,
+    changed: Option<bool>,
+) -> PatrolCheckUpdatePlan {
+    let cs_delta = check_state
+        .filter(|cs| crate::patrol_op::is_meaningful_delta_text(&cs.last_delta))
+        .map(|cs| cs.last_delta.trim().to_string());
+    let cs_alert = check_state.is_some_and(|cs| {
+        matches!(
+            cs.status,
+            ha_types::PatrolCheckStatus::Degraded | ha_types::PatrolCheckStatus::Blocked
+        )
+    });
+    let last_delta_from_arg_or_cs = delta_summary_arg
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(ToString::to_string)
+        .or_else(|| cs_delta.clone())
+        .or_else(|| (changed == Some(false)).then(|| "无变化".to_string()));
+    PatrolCheckUpdatePlan {
+        fill_updated_at: check_state.is_some_and(|cs| cs.updated_at.trim().is_empty()),
+        cs_delta,
+        cs_alert,
+        last_delta_from_arg_or_cs,
+        set_last_changed: changed == Some(true) || (changed.is_none() && cs_alert),
+    }
+}
+
+/// Selects the patrol job targeted by an external project event: enabled project-scoped jobs
+/// take priority over disabled jobs, preserving the caller-provided ordering within each tier.
+pub fn select_patrol_event_job(
+    jobs: &[ha_types::PatrolJob],
+    project_id: &str,
+) -> Option<String> {
+    let in_scope = |j: &ha_types::PatrolJob| {
+        j.project_id == project_id || j.target_project_ids.iter().any(|t| t == project_id)
+    };
+    jobs.iter()
+        .find(|j| j.enabled && in_scope(j))
+        .or_else(|| jobs.iter().find(|j| in_scope(j)))
+        .map(|j| j.id.clone())
+}

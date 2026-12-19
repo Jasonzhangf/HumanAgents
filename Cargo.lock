@@ -697,10 +697,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "ha-compile-gate"
+version = "0.1.0"
+
+[[package]]
 name = "ha-config"
 version = "0.1.0"
 dependencies = [
  "appsdk-table-engine",
+ "ha-compile-gate",
  "ha-types",
  "pipeline_runtime",
  "serde",
@@ -715,6 +720,7 @@ dependencies = [
  "appsdk-table-engine",
  "chrono",
  "futures-util",
+ "ha-compile-gate",
  "ha-config",
  "ha-store",
  "ha-types",
@@ -735,6 +741,7 @@ version = "0.1.0"
 dependencies = [
  "appsdk-table-engine",
  "chrono",
+ "ha-compile-gate",
  "ha-config",
  "ha-operators",
  "ha-store",
@@ -758,6 +765,7 @@ dependencies = [
  "appsdk-table-engine",
  "axum",
  "futures-util",
+ "ha-compile-gate",
  "ha-config",
  "ha-operators",
  "ha-runtime",

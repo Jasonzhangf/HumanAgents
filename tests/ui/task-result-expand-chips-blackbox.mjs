@@ -202,5 +202,17 @@ test('renderInternalUrgentProgressHtml renders live pulse dot and activity timer
   });
   assert.equal(orphan.pillsHtml.includes('pulse-dot'), false);
   assert.equal(orphan.pillsHtml.includes('无活跃父任务 · 等待交互 Agent 核查'), true);
+  assert.equal(orphan.pillsHtml.includes('is-stalled'), false);
+
+  const waitingParent = renderInternalUrgentProgressHtml({
+    internalProgress: {
+      state: 'waiting_parent',
+      label: '已交回 · 等待 Lead 验收',
+      actorLabel: 'proj-a:implicit',
+      lastActivityAt: '2026-12-16T08:00:00Z',
+    },
+  });
+  assert.equal(waitingParent.pillsHtml.includes('is-stalled'), false);
+  assert.equal(waitingParent.pillsHtml.includes('is-waiting'), true);
 });
 

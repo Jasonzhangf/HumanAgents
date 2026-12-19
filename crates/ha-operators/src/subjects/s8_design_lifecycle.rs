@@ -499,11 +499,7 @@ fn synthesize_design_deliverable_plan(
 /// Compile-time wired 2-stage S8 Design Deliverable & Bug Conversion planner (`S8DesignDeliverablePlan`).
 #[compile_chips(typed)]
 pub fn s8_design_deliverable_plan<'a>(
-) -> impl CompositeChip<
-    DesignDeliverableContext<'a>,
-    DesignDeliverablePlanRequest,
-    AdmittedDesignDeliverablePlan,
-> + 'a {
+) -> impl CompositeChip<DesignDeliverableContext<'a>, DesignDeliverablePlanRequest, AdmittedDesignDeliverablePlan, > + 'a {
     StaticChain::bind_chips(
         "S8DesignDeliverablePlan",
         "design_deliverable_plan_request",
@@ -686,11 +682,7 @@ fn adjudicate_design_round_next_step(
 /// Compile-time wired 2-stage S8 Design Round Settlement planner (`S8DesignRoundSettlement`).
 #[compile_chips(typed)]
 pub fn s8_design_round_settlement<'a>(
-) -> impl CompositeChip<
-    DesignRoundSettlementContext<'a>,
-    DesignRoundSettlementRequest,
-    AdmittedDesignRoundOutcome,
-> + 'a {
+) -> impl CompositeChip<DesignRoundSettlementContext<'a>, DesignRoundSettlementRequest, AdmittedDesignRoundOutcome, > + 'a {
     StaticChain::bind_chips(
         "S8DesignRoundSettlement",
         "design_round_settlement_request",
@@ -1269,4 +1261,62 @@ mod tests {
             DesignDocMaterializeAction::Skip
         );
     }
+}
+
+// ---------------------------------------------------------------------------
+// Design participant model-change impact plan
+// ---------------------------------------------------------------------------
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct DesignParticipantImpact {
+    pub participant_id: String,
+    pub provider_changed: bool,
+    pub model_changed: bool,
+    pub reset_conversation: bool,
+    pub reset_agy_session: bool,
+    pub reset_pi_session: bool,
+}
+
+#[derive(Debug, Clone, Copy)]
+struct ParticipantImpactRule {
+    provider_changed: Option<bool>,
+    model_changed: Option<bool>,
+    reset: bool,
+}
+
+// @table:decisions object=DesignParticipantImpact module=s8_design_lifecycle
+const DESIGN_PARTICIPANT_IMPACT_TABLE: &[ParticipantImpactRule] = &[
+    ParticipantImpactRule { provider_changed: Some(false), model_changed: Some(false), reset: false },
+    ParticipantImpactRule { provider_changed: None, model_changed: Some(true), reset: true },
+    ParticipantImpactRule { provider_changed: Some(true), model_changed: None, reset: true },
+];
+
+/// Computes which existing participants require their conversation/backend sessions cleared.
+pub fn plan_design_participant_impacts(
+    existing: &[DesignParticipant],
+    next: &[DesignParticipant],
+) -> Vec<DesignParticipantImpact> {
+    let mut impacts = Vec::new();
+    for participant in next {
+        let Some(previous) = existing.iter().find(|p| p.id == participant.id) else {
+            continue;
+        };
+        let provider_changed = previous.provider_id != participant.provider_id;
+        let model_changed = previous.model != participant.model;
+        let reset = appsdk_table_engine::find_rule(DESIGN_PARTICIPANT_IMPACT_TABLE, |r| {
+            r.provider_changed.is_none_or(|v| v == provider_changed)
+                && r.model_changed.is_none_or(|v| v == model_changed)
+        })
+        .expect("DESIGN_PARTICIPANT_IMPACT_TABLE must be conflict free")
+        .is_some_and(|r| r.reset);
+        impacts.push(DesignParticipantImpact {
+            participant_id: participant.id.clone(),
+            provider_changed,
+            model_changed,
+            reset_conversation: reset,
+            reset_agy_session: reset,
+            reset_pi_session: reset,
+        });
+    }
+    impacts
 }

@@ -1,4 +1,4 @@
-use ha_config::{resolve_kernel_config, ConfigOverrides, KernelRuntimeConfig};
+use ha_config::{resolve_kernel_config, KernelRuntimeConfig};
 use ha_runtime::KernelRuntime;
 use ha_server::auth::AllowAllPolicy;
 use ha_server::build_router_with_options;
@@ -15,54 +15,6 @@ fn read_arg(args: &[String], flag: &str) -> Option<String> {
         .position(|a| a == flag)
         .and_then(|i| args.get(i + 1))
         .cloned()
-}
-
-struct CliConfigFlagSpec {
-    flag: &'static str,
-    takes_value: bool,
-    apply: fn(&mut ConfigOverrides, Option<&str>),
-}
-
-const fn vflag(flag: &'static str, apply: fn(&mut ConfigOverrides, Option<&str>)) -> CliConfigFlagSpec {
-    CliConfigFlagSpec { flag, takes_value: true, apply }
-}
-
-const fn bflag(flag: &'static str, apply: fn(&mut ConfigOverrides, Option<&str>)) -> CliConfigFlagSpec {
-    CliConfigFlagSpec { flag, takes_value: false, apply }
-}
-
-const CLI_CONFIG_FLAG_TABLE: &[CliConfigFlagSpec] = &[
-    vflag("--data-root", |ov, v| ov.data_root = v.map(PathBuf::from)),
-    vflag("--rcc-url", |ov, v| ov.rcc_base_url = v.map(ToString::to_string)),
-    vflag("--model", |ov, v| ov.model = v.map(ToString::to_string)),
-    vflag("--provider", |ov, v| ov.provider = v.map(ToString::to_string)),
-    vflag("--port", |ov, v| ov.port = v.and_then(|s| s.parse::<u16>().ok())),
-    vflag("--host", |ov, v| ov.host = v.map(ToString::to_string)),
-    bflag("--headless", |ov, _| ov.headless = Some(true)),
-    bflag("--low-power", |ov, _| ov.low_power = Some(true)),
-    bflag("--no-low-power", |ov, _| ov.low_power = Some(false)),
-    vflag("--low-power-max-concurrency", |ov, v| ov.low_power_max_concurrency = v.and_then(|s| s.parse::<usize>().ok())),
-    vflag("--low-power-memory-mb", |ov, v| ov.low_power_memory_soft_limit_mb = v.and_then(|s| s.parse::<u64>().ok())),
-    vflag("--ceo-url", |ov, v| ov.ceo_url = v.map(ToString::to_string)),
-    vflag("--advertise-url", |ov, v| ov.advertise_url = v.map(ToString::to_string)),
-    vflag("--max-sessions-mb", |ov, v| ov.max_sessions_mb = v.and_then(|s| s.parse::<u64>().ok())),
-    vflag("--auto-archive-days", |ov, v| ov.auto_archive_after_days = v.and_then(|s| s.parse::<u64>().ok())),
-    vflag("--sessions-backup-dir", |ov, v| ov.sessions_backup_dir = v.map(PathBuf::from)),
-    vflag("--playground-dir", |ov, v| ov.playground_dir = v.map(PathBuf::from)),
-];
-
-fn parse_cli_config_overrides(args: &[String]) -> ConfigOverrides {
-    let mut ov = ConfigOverrides::default();
-    for spec in CLI_CONFIG_FLAG_TABLE {
-        if spec.takes_value {
-            if let Some(val) = read_arg(args, spec.flag) {
-                (spec.apply)(&mut ov, Some(val.as_str()));
-            }
-        } else if args.iter().any(|a| a == spec.flag) {
-            (spec.apply)(&mut ov, None);
-        }
-    }
-    ov
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -194,15 +146,20 @@ extern "C" {
     fn malloc_zone_pressure_relief(zone: *mut std::ffi::c_void, goal: usize) -> usize;
 }
 
-#[cfg(target_os = "macos")]
+extern "C" {
+    fn mi_collect(force: bool);
+}
+
 fn release_unused_allocator_pages() {
+    // SAFETY: `mi_collect(true)` asks the active global mimalloc allocator to purge unused pages.
+    unsafe {
+        mi_collect(true);
+    }
+    #[cfg(target_os = "macos")]
     unsafe {
         let _ = malloc_zone_pressure_relief(std::ptr::null_mut(), 0);
     }
 }
-
-#[cfg(not(target_os = "macos"))]
-fn release_unused_allocator_pages() {}
 
 fn print_json_or_exit(res: Result<serde_json::Value, String>, err_prefix: &str) {
     match res {
@@ -540,10 +497,20 @@ async fn run_serve(cfg: KernelRuntimeConfig, ui_root: PathBuf) {
     let effective_ui_root = if cfg.headless { None } else { Some(ui_root) };
     let app = build_router_with_options(Arc::clone(&runtime), effective_ui_root, Arc::new(AllowAllPolicy));
     let bind_addr = format!("{}:{}", cfg.host, cfg.port);
-    let listener = tokio::net::TcpListener::bind(&bind_addr)
-        .await
-        .expect("failed to bind TCP listener");
-    let local = listener.local_addr().unwrap();
+    let listener = match tokio::net::TcpListener::bind(&bind_addr).await {
+        Ok(l) => l,
+        Err(err) => {
+            eprintln!("humanagent-rs startup failed: failed to bind TCP listener on {bind_addr}: {err}");
+            std::process::exit(1);
+        }
+    };
+    let local = match listener.local_addr() {
+        Ok(l) => l,
+        Err(err) => {
+            eprintln!("humanagent-rs startup failed: failed to get local address: {err}");
+            std::process::exit(1);
+        }
+    };
     // Decide before serving the gate resolution endpoint. Deferring boot_graph
     // checks briefly keeps TCP bind + UI first-paint reconnect contention-free.
     if !runtime.get_startup_inference_gate().paused {
@@ -575,20 +542,69 @@ async fn run_serve(cfg: KernelRuntimeConfig, ui_root: PathBuf) {
         "HumanAgent Rust Daemon listening on http://{local} [mode: {mode_label}, acp: /acp, concurrency: {}, context: {}]",
         cfg.max_concurrent_tasks, cfg.context_window_tokens
     );
-    axum::serve(listener, app).await.expect("axum server failed");
+    if let Err(err) = axum::serve(listener, app).await {
+        eprintln!("humanagent-rs startup failed: axum server failed: {err}");
+        std::process::exit(1);
+    }
+}
+
+fn detect_startup_low_power(args: &[String]) -> bool {
+    if args.iter().any(|a| a == "--no-low-power") {
+        return false;
+    }
+    if args.iter().any(|a| a == "--low-power") {
+        return true;
+    }
+    if let Ok(val) = std::env::var("HUMANAGENT_LOW_POWER") {
+        if let Some(enabled) = ha_types::parse_bool_flag(&val) {
+            return enabled;
+        }
+    }
+    let data_root = read_arg(args, "--data-root")
+        .map(PathBuf::from)
+        .or_else(|| std::env::var_os("HOME").map(|h| PathBuf::from(h).join(".humanagent")));
+    if let Some(root) = data_root {
+        if let Ok(raw) = std::fs::read_to_string(root.join("power-mode.json")) {
+            if let Ok(v) = serde_json::from_str::<serde_json::Value>(&raw) {
+                if let Some(enabled) = v.get("enabled").and_then(|x| x.as_bool()) {
+                    return enabled;
+                }
+            }
+        }
+        if let Ok(raw) = std::fs::read_to_string(root.join("config.toml")) {
+            for line in raw.lines() {
+                let trimmed = line.split('#').next().unwrap_or("").trim();
+                if let Some((k, v)) = trimmed.split_once('=') {
+                    let key = k.trim();
+                    if key == "low_power" || key == "lowPower" {
+                        if v.trim() == "true" {
+                            return true;
+                        }
+                    }
+                }
+            }
+        }
+    }
+    false
 }
 
 fn main() {
     let args: Vec<String> = std::env::args().skip(1).collect();
-    let low_power = args.iter().any(|a| a == "--low-power");
+    let low_power = detect_startup_low_power(&args);
     let (_tier, worker_threads, max_blocking_threads, _cache_cap) =
         ha_runtime::adaptive_host_profile(low_power);
-    let rt = tokio::runtime::Builder::new_multi_thread()
+    let rt = match tokio::runtime::Builder::new_multi_thread()
         .worker_threads(worker_threads)
         .max_blocking_threads(max_blocking_threads)
         .enable_all()
         .build()
-        .expect("failed to build tokio runtime");
+    {
+        Ok(r) => r,
+        Err(err) => {
+            eprintln!("humanagent-rs startup failed: failed to build tokio runtime: {err}");
+            std::process::exit(1);
+        }
+    };
     rt.block_on(async_main(args));
 }
 
@@ -610,7 +626,7 @@ async fn async_main(args: Vec<String>) {
         | ServerCliAction::Daemon
         | ServerCliAction::Acp
         | ServerCliAction::Serve) => {
-            let cfg = resolve_kernel_config(Some(parse_cli_config_overrides(&args)));
+            let cfg = resolve_kernel_config(Some(ha_server::cli_client::parse_cli_config_overrides(&args)));
             if action == ServerCliAction::Doctor {
                 println!("{}", serde_json::to_string_pretty(&cfg).unwrap_or_default());
                 return;

@@ -159,6 +159,7 @@ pub const DEFAULT_CEO_AGENT_KEY: &str = "global:ceo";
 pub const DEFAULT_GLOBAL_PATROL_AGENT_KEY: &str = "global:patrol";
 pub const DEFAULT_GLOBAL_MEMORY_AGENT_KEY: &str = "global:memory";
 pub const LEGACY_GLOBAL_PROJECT_ID: &str = "gp-mvp";
+pub const PENDING_REQUIREMENT_TITLE: &str = "新需求（命名中）";
 
 pub fn is_global_project(project_id: &str) -> bool {
     project_id == DEFAULT_GLOBAL_PROJECT_ID || project_id == LEGACY_GLOBAL_PROJECT_ID

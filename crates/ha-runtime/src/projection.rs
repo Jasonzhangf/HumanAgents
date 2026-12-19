@@ -191,26 +191,7 @@ fn resolve_descendant_summary<'a>(
 
 fn is_human_approval_required_in_state(st: &crate::RuntimeState, snap: &TaskSnapshot) -> bool {
     let eff = KernelRuntime::effective_task_status_in_state(st, snap);
-    if !ha_operators::status_projection_op::is_attention_task_status(eff) {
-        return false;
-    }
-    if snap.archived
-        || matches!(
-            snap.task_category,
-            ha_types::TaskCategory::DesignMember
-                | ha_types::TaskCategory::MemoryAudit
-                | ha_types::TaskCategory::SystemDiagnostic
-        )
-        || matches!(
-            snap.subagent_role,
-            Some(ha_types::SubagentRole::Reviewer | ha_types::SubagentRole::Auditor)
-        )
-    {
-        return false;
-    }
-    snap.pending_approval
-        .as_ref()
-        .is_some_and(|a| a.requires_human && a.current_approver == "human")
+    ha_operators::subjects::s11_runtime_projection_plan::is_human_approval_required_pure(eff, snap)
 }
 
 fn has_rejected_review_receipt(snap: &TaskSnapshot) -> bool {
@@ -236,19 +217,6 @@ fn resolve_projected_execution_phase(
     desc_summary: &DescendantSummary,
     children_by_parent: &HashMap<&str, Vec<&TaskSnapshot>>,
 ) -> &'static str {
-    match snap.subagent_role {
-        Some(ha_types::SubagentRole::Auditor) => return "auditing",
-        Some(ha_types::SubagentRole::Reviewer) => return "reviewing",
-        _ => {}
-    }
-
-    if desc_summary.has_live_auditor {
-        return "auditing";
-    }
-    if desc_summary.has_live_reviewer {
-        return "reviewing";
-    }
-
     let is_worker = snap.subagent_role == Some(ha_types::SubagentRole::Worker);
     let parent_rejected = is_worker
         && snap
@@ -270,15 +238,15 @@ fn resolve_projected_execution_phase(
                             || s.created_at <= snap.created_at)
                 })
             });
-
-    if has_rejected_review_receipt(snap)
-        || parent_rejected
-        || prior_sibling_rejected
-        || desc_summary.has_rejected_reviewer
-    {
-        return "rework";
-    }
-    "executing"
+    ha_operators::subjects::s11_runtime_projection_plan::resolve_projected_execution_phase_pure(
+        snap.subagent_role,
+        desc_summary.has_live_auditor,
+        desc_summary.has_live_reviewer,
+        parent_rejected,
+        prior_sibling_rejected,
+        has_rejected_review_receipt(snap),
+        desc_summary.has_rejected_reviewer,
+    )
 }
 
 impl KernelRuntime {
@@ -457,6 +425,11 @@ impl KernelRuntime {
                         is_hold_state,
                     )
                     .expect("TASK_RUNTIME_STATUS_PROJECTION_TABLE covers all combinations");
+                let (eff_def_prov, eff_def_model, eff_sub_defaults) =
+                    self.effective_provider_routing_for_project_in_state(
+                        &st,
+                        effective.project_id.as_deref(),
+                    );
                 let ctx = CallChainStallPlanContext {
                     tasks: &st.tasks,
                     active: &st.active,
@@ -465,10 +438,10 @@ impl KernelRuntime {
                     timer_task_ids: &timer_task_ids,
                     children_by_parent: &children_by_parent,
                     snap: &effective,
-                    subagent_defaults: &st.subagent_defaults,
+                    subagent_defaults: &eff_sub_defaults,
                     provider_pool: &st.provider_pool,
-                    default_provider_id: st.default_provider_id.as_deref(),
-                    default_model_id: st.default_model_id.as_deref(),
+                    default_provider_id: eff_def_prov.as_deref(),
+                    default_model_id: eff_def_model.as_deref(),
                     fallback_endpoint_model: &self.config.default_endpoint.model,
                 };
                 let stall_out = s11_callchain_stall_and_live_stats_plan()
@@ -545,23 +518,14 @@ impl KernelRuntime {
                 let tree_descendant_count = desc_summary.total;
                 let tree_live_descendant_count = desc_summary.live;
                 let tree_effective_status =
-                    if ha_operators::status_projection_op::is_live_task_status(effective.status)
-                        || tree_live_descendant_count > 0
-                    {
-                        TaskStatus::Running
-                    } else if is_human_approval_required_in_state(&st, &effective)
-                        || desc_summary.has_waiting_human
-                    {
-                        if effective.status == TaskStatus::Blocked
-                            || desc_summary.has_blocked_waiting_human
-                        {
-                            TaskStatus::Blocked
-                        } else {
-                            TaskStatus::Waiting
-                        }
-                    } else {
-                        effective.status
-                    };
+                    ha_operators::subjects::s11_runtime_projection_plan::tree_effective_task_status(
+                        effective.status,
+                        tree_live_descendant_count,
+                        is_human_approval_required_in_state(&st, &effective),
+                        desc_summary.has_waiting_human,
+                        effective.status == TaskStatus::Blocked,
+                        desc_summary.has_blocked_waiting_human,
+                    );
                 let execution_phase = resolve_projected_execution_phase(
                     &st,
                     &effective,
@@ -803,6 +767,8 @@ impl KernelRuntime {
                 children_by_parent.entry(pid).or_default().push(child);
             }
         }
+        let (eff_def_prov, eff_def_model, eff_sub_defaults) = self
+            .effective_provider_routing_for_project_in_state(&st, snap.project_id.as_deref());
         let ctx = CallChainStallPlanContext {
             tasks: &st.tasks,
             active: &st.active,
@@ -811,10 +777,10 @@ impl KernelRuntime {
             timer_task_ids: &timer_task_ids,
             children_by_parent: &children_by_parent,
             snap,
-            subagent_defaults: &st.subagent_defaults,
+            subagent_defaults: &eff_sub_defaults,
             provider_pool: &st.provider_pool,
-            default_provider_id: st.default_provider_id.as_deref(),
-            default_model_id: st.default_model_id.as_deref(),
+            default_provider_id: eff_def_prov.as_deref(),
+            default_model_id: eff_def_model.as_deref(),
             fallback_endpoint_model: &self.config.default_endpoint.model,
         };
         let out = s11_callchain_stall_and_live_stats_plan()
@@ -1284,9 +1250,12 @@ impl KernelRuntime {
                 .chat_cache
                 .write()
                 .unwrap_or_else(|e| e.into_inner());
-            if guard.len() >= DEFAULT_CHAT_FOLD_AND_ROLLBACK_POLICY_TABLE.chat_cache_capacity
-                && !guard.contains_key(&path)
-            {
+            let chat_cache_cap = if self.power_mode_config().enabled {
+                32
+            } else {
+                DEFAULT_CHAT_FOLD_AND_ROLLBACK_POLICY_TABLE.chat_cache_capacity
+            };
+            if guard.len() >= chat_cache_cap && !guard.contains_key(&path) {
                 guard.clear();
             }
             guard.insert(path, (stamp, Arc::clone(&snap)));

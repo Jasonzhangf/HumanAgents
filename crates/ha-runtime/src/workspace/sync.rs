@@ -317,9 +317,9 @@ impl KernelRuntime {
             })
             .unwrap_or(without_hash);
         let expanded = if let Some(rest) = clean.strip_prefix("~/") {
-            std::env::var("HOME")
-                .map(|h| std::path::PathBuf::from(h).join(rest))
-                .unwrap_or_else(|_| std::path::PathBuf::from(clean))
+            ha_types::home_dir()
+                .map(|h| h.join(rest))
+                .unwrap_or_else(|| std::path::PathBuf::from(clean))
         } else {
             std::path::PathBuf::from(clean)
         };
@@ -1070,19 +1070,7 @@ impl KernelRuntime {
     /// Authoritative user FIFO write-off: persists removal to `queued-prompts.json` BEFORE
     /// mutating in-memory `st.queued_prompts`, propagating disk failures to callers.
     pub fn try_ack_queued_prompt_by_id(&self, id: &str) -> Result<bool, KernelError> {
-        let removed_agent = {
-            let mut st = self.state.write().unwrap_or_else(|e| e.into_inner());
-            let Some(pos) = st.queued_prompts.iter().position(|q| q.id == id) else {
-                return Ok(false);
-            };
-            let mut next_prompts = st.queued_prompts.clone();
-            let ak = next_prompts.remove(pos).agent_key;
-            try_save_queued_prompts(&self.config.data_root, &next_prompts)?;
-            st.queued_prompts = next_prompts;
-            ak
-        };
-        self.broadcast_update("chat.queue.updated", serde_json::json!({ "agentKey": removed_agent }));
-        Ok(true)
+        self.delete_queued_prompt(id)
     }
 
     pub(crate) fn clear_queued_prompts_for_agent(&self, agent_key: &str) -> Result<usize, KernelError> {

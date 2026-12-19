@@ -12,6 +12,7 @@
 //! `normalize_approval_options`, `is_inbox_active`) and `appsdk_table_engine::find_rule` tables.
 //! Zero IO, zero wall-clock/RNG side effects, and zero fabricated default options or approvals.
 
+use crate::l0_shared::{L0FsmGuard, l0_fsm_guard};
 use crate::escalation_op::{normalize_approval_options, resolve_escalation_approver_decision};
 use crate::fsm::{
     effective_runtime_slot, enabled_task_operations, evaluate_control_plane_preemption,
@@ -376,16 +377,16 @@ pub struct ExistingInboxMatch {
 /// Raw request entering `S6_INBOX_INTAKE`.
 #[derive(Debug, Clone)]
 pub struct InboxIntakeRequest {
-    pub target_agent_key: String,
-    pub project_id: Option<String>,
+    pub target_agent_key: Box<String>,
+    pub project_id: Option<Box<String>>,
     pub category: InboxCategory,
     pub priority: InboxPriority,
-    pub title: String,
-    pub summary: String,
-    pub source: String,
-    pub dedupe_key: Option<String>,
-    pub ref_task_id: Option<String>,
-    pub ref_ticket_id: Option<String>,
+    pub title: Box<String>,
+    pub summary: Box<String>,
+    pub source: Box<String>,
+    pub dedupe_key: Option<Box<String>>,
+    pub ref_task_id: Option<Box<String>>,
+    pub ref_ticket_id: Option<Box<String>>,
     pub existing_active_match: Option<ExistingInboxMatch>,
 }
 
@@ -493,8 +494,8 @@ fn validate_inbox_target(
     if source.is_empty() {
         return Err("inbox source must not be empty".to_string());
     }
-    let project = ProjectScopeId::parse_optional(req.project_id.as_deref());
-    let trim_opt = |v: Option<String>| {
+    let project = ProjectScopeId::parse_optional(req.project_id.as_ref().map(|b| b.as_str()));
+    let trim_opt = |v: Option<Box<String>>| {
         v.map(|s| s.trim().to_string())
             .filter(|s| !s.is_empty())
     };
@@ -900,16 +901,9 @@ fn adjudicate_chat_intake_dispatch(
             .ok_or_else(|| "CHAT_INTAKE_UNSTEERED_ROUTE_TABLE_NO_MATCH".to_string())?;
 
             match matched.mode {
-                UnsteeredIntakeMode::DirectLocalDispatch => {
-                    let first_line = validated
-                        .text
-                        .lines()
-                        .map(str::trim)
-                        .find(|l| !l.is_empty())
-                        .unwrap_or("New Task");
-                    let title: String = first_line.chars().take(60).collect();
-                    ChatIntakeDispatchKind::DirectLocalDispatch { title }
-                }
+                UnsteeredIntakeMode::DirectLocalDispatch => ChatIntakeDispatchKind::DirectLocalDispatch {
+                    title: ha_types::PENDING_REQUIREMENT_TITLE.to_string(),
+                },
                 UnsteeredIntakeMode::ClassifyViaAuxiliaryModel => {
                     ChatIntakeDispatchKind::ClassifyNewOrSteer
                 }
@@ -1208,7 +1202,7 @@ pub struct ApprovalResolutionRequestBody {
 pub struct ApprovalResolutionRequest(pub Box<ApprovalResolutionRequestBody>);
 
 #[derive(Debug, Clone)]
-struct ValidatedApprovalResolution {
+pub struct ValidatedApprovalResolution {
     body: Box<ApprovalResolutionRequestBody>,
     verb: ApprovalDecisionVerb,
     actor_label: String,
@@ -1263,10 +1257,9 @@ pub enum AdmittedApprovalResolutionPlan {
     },
 }
 
-fn validate_approval_decision_and_fsm(
-    policy: &S6ApprovalResolutionPolicyTable,
-    req: ApprovalResolutionRequest,
-) -> Result<ValidatedApprovalResolution, String> {
+impl L0FsmGuard<S6ApprovalResolutionPolicyTable> for ApprovalResolutionRequest {
+    type Output = ValidatedApprovalResolution;
+    fn guard(policy: &S6ApprovalResolutionPolicyTable, req: Self) -> Result<Self::Output, String> {
     let body = req.0;
     let norm = body.raw_decision.trim().to_ascii_lowercase();
     let actor_label = if body.actor.trim().is_empty() {
@@ -1296,6 +1289,7 @@ fn validate_approval_decision_and_fsm(
         verb: rule.verb,
         actor_label,
     })
+}
 }
 
 fn adjudicate_approval_disposition(
@@ -1579,22 +1573,17 @@ fn synthesize_approval_execution_plan(
 
 /// Single authoritative S6 approval resolution planning chip (`S6ApprovalResolutionPlan`).
 #[compile_chips(typed)]
-pub fn s6_approval_resolution_plan() -> impl CompositeChip<
-    S6ApprovalResolutionPolicyTable,
-    ApprovalResolutionRequest,
-    AdmittedApprovalResolutionPlan,
-> {
+pub fn s6_approval_resolution_plan() -> impl CompositeChip<S6ApprovalResolutionPolicyTable, ApprovalResolutionRequest, AdmittedApprovalResolutionPlan, > {
     StaticChain::bind_chips(
         "S6ApprovalResolutionPlan",
         "approval_resolution_request",
         "admitted_approval_resolution_plan",
         [
-            Chip::new(
-                "ValidateApprovalDecisionAndFsm",
+            Chip::new("L0FsmGuard",
                 "approval_resolution_request",
                 "validated_approval_resolution",
                 Effect::Pure,
-                validate_approval_decision_and_fsm,
+                l0_fsm_guard,
             ),
             Chip::new(
                 "AdjudicateApprovalDisposition",
@@ -1823,15 +1812,15 @@ mod tests {
             .run(
                 &DEFAULT_S6_INBOX_INTAKE_POLICY_TABLE,
                 InboxIntakeRequest {
-                    target_agent_key: " proj-a:explicit ".into(),
-                    project_id: Some(" proj-a ".into()),
+                    target_agent_key: Box::new(" proj-a:explicit ".into()),
+                    project_id: Some(Box::new(" proj-a ".into())),
                     category: InboxCategory::Approval,
                     priority: InboxPriority::P0,
-                    title: " Triage approval ".into(),
-                    summary: " details ".into(),
-                    source: " escalation ".into(),
-                    dedupe_key: Some(" apr:1 ".into()),
-                    ref_task_id: Some(" task-1 ".into()),
+                    title: Box::new(" Triage approval ".into()),
+                    summary: Box::new(" details ".into()),
+                    source: Box::new(" escalation ".into()),
+                    dedupe_key: Some(Box::new(" apr:1 ".into())),
+                    ref_task_id: Some(Box::new(" task-1 ".into())),
                     ref_ticket_id: None,
                     existing_active_match: None,
                 },
@@ -1846,14 +1835,14 @@ mod tests {
             .run(
                 &DEFAULT_S6_INBOX_INTAKE_POLICY_TABLE,
                 InboxIntakeRequest {
-                    target_agent_key: "proj-a:explicit".into(),
-                    project_id: Some("proj-a".into()),
+                    target_agent_key: Box::new("proj-a:explicit".into()),
+                    project_id: Some(Box::new("proj-a".into())),
                     category: InboxCategory::Approval,
                     priority: InboxPriority::P0,
-                    title: "Triage approval".into(),
-                    summary: "urgent".into(),
-                    source: "escalation".into(),
-                    dedupe_key: Some("apr:1".into()),
+                    title: Box::new("Triage approval".into()),
+                    summary: Box::new("urgent".into()),
+                    source: Box::new("escalation".into()),
+                    dedupe_key: Some(Box::new("apr:1".into())),
                     ref_task_id: None,
                     ref_ticket_id: None,
                     existing_active_match: Some(ExistingInboxMatch {
@@ -1877,14 +1866,14 @@ mod tests {
             .run(
                 &DEFAULT_S6_INBOX_INTAKE_POLICY_TABLE,
                 InboxIntakeRequest {
-                    target_agent_key: "proj-a:explicit".into(),
-                    project_id: Some("proj-a".into()),
+                    target_agent_key: Box::new("proj-a:explicit".into()),
+                    project_id: Some(Box::new("proj-a".into())),
                     category: InboxCategory::Task,
                     priority: InboxPriority::P1,
-                    title: "New cycle".into(),
-                    summary: "fresh".into(),
-                    source: "swarm".into(),
-                    dedupe_key: Some("apr:1".into()),
+                    title: Box::new("New cycle".into()),
+                    summary: Box::new("fresh".into()),
+                    source: Box::new("swarm".into()),
+                    dedupe_key: Some(Box::new("apr:1".into())),
                     ref_task_id: None,
                     ref_ticket_id: None,
                     existing_active_match: Some(ExistingInboxMatch {
@@ -1902,13 +1891,13 @@ mod tests {
             .run(
                 &DEFAULT_S6_INBOX_INTAKE_POLICY_TABLE,
                 InboxIntakeRequest {
-                    target_agent_key: "human".into(),
+                    target_agent_key: Box::new("human".into()),
                     project_id: None,
                     category: InboxCategory::Approval,
                     priority: InboxPriority::P0,
-                    title: "Invalid".into(),
-                    summary: "human belongs in PendingApproval".into(),
-                    source: "escalation".into(),
+                    title: Box::new("Invalid".into()),
+                    summary: Box::new("human belongs in PendingApproval".into()),
+                    source: Box::new("escalation".into()),
                     dedupe_key: None,
                     ref_task_id: None,
                     ref_ticket_id: None,
@@ -1967,7 +1956,7 @@ mod tests {
         assert_eq!(
             unix_path.dispatch,
             ChatIntakeDispatchKind::DirectLocalDispatch {
-                title: "/Volumes/extension/code/humanagent".into()
+                title: ha_types::PENDING_REQUIREMENT_TITLE.into()
             }
         );
         // Cross-project CEO still routes through ClassifyNewOrSteer even when idle.
@@ -2028,7 +2017,7 @@ mod tests {
         assert_eq!(
             preempted.dispatch,
             ChatIntakeDispatchKind::DirectLocalDispatch {
-                title: "立即处理".into()
+                title: ha_types::PENDING_REQUIREMENT_TITLE.into()
             }
         );
 
@@ -2126,7 +2115,7 @@ mod tests {
         assert_eq!(
             replay_explicit.dispatch,
             ChatIntakeDispatchKind::DirectLocalDispatch {
-                title: "/clear".into()
+                title: ha_types::PENDING_REQUIREMENT_TITLE.into()
             }
         );
 
@@ -2207,7 +2196,7 @@ mod tests {
         assert_eq!(
             insp.execution.iter().map(|s| s.chip.as_str()).collect::<Vec<_>>(),
             [
-                "ValidateApprovalDecisionAndFsm",
+                "L0FsmGuard",
                 "AdjudicateApprovalDisposition",
                 "SynthesizeApprovalExecutionPlan",
             ]
@@ -2248,5 +2237,58 @@ mod tests {
                 }
             }
         }
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Intake retry timeout streak + backoff base plan
+// ---------------------------------------------------------------------------
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct IntakeRetryPlan {
+    pub timeout_streak: usize,
+    pub base_delay_ms: u64,
+}
+
+#[derive(Debug, Clone, Copy)]
+struct IntakeRetryRule {
+    error_code: &'static str,
+    increments_timeout_streak: bool,
+    base_delay_ms: u64,
+}
+
+// @table:decisions object=IntakeRetry module=s6_escalation_intake
+const INTAKE_RETRY_RULE_TABLE: &[IntakeRetryRule] = &[
+    IntakeRetryRule {
+        error_code: "provider.first_response_timeout",
+        increments_timeout_streak: true,
+        base_delay_ms: 2_000,
+    },
+    IntakeRetryRule {
+        error_code: "*",
+        increments_timeout_streak: false,
+        base_delay_ms: 2_000,
+    },
+];
+
+/// Plans the timeout streak increment and base retry backoff for a retryable intake error.
+pub fn plan_intake_retry(error_code: &str, current_timeout_streak: usize) -> IntakeRetryPlan {
+    let rule = appsdk_table_engine::decide(
+        INTAKE_RETRY_RULE_TABLE,
+        appsdk_table_engine::Mode::Ordered,
+        |r| r.error_code == error_code || r.error_code == "*",
+        |r| Ok(*r),
+    )
+    .expect("INTAKE_RETRY_RULE_TABLE must be valid")
+    .into_iter()
+    .next()
+    .expect("INTAKE_RETRY_RULE_TABLE must contain a default row");
+    IntakeRetryPlan {
+        timeout_streak: if rule.increments_timeout_streak {
+            current_timeout_streak.saturating_add(1)
+        } else {
+            0
+        },
+        base_delay_ms: rule.base_delay_ms,
     }
 }

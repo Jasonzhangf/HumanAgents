@@ -1,12 +1,40 @@
 interface PickerCommand {
   action: string;
+  url?: string;
+  baseUrl?: string;
+  enabled?: boolean;
+  stateId?: string;
+  motion?: string;
+  colorToken?: string;
+  badgeCount?: number;
+  statusText?: string;
+  headline?: string;
+  endpoint?: string;
+  authToken?: string;
 }
 
 export class EndpointPickerBridge {
   private readonly openPicker: () => void;
+  private readonly openExternal?: (url: string) => void;
+  private readonly switchEndpoint?: (baseUrl: string) => void;
+  private readonly syncCeoFloatingState?: (payload: Object) => void;
+  private readonly toggleGlobalFloatingWindow?: (enabled: boolean) => void;
+  private readonly takeInboundItem?: () => Object | null;
 
-  constructor(openPicker: () => void) {
+  constructor(
+    openPicker: () => void,
+    openExternal?: (url: string) => void,
+    switchEndpoint?: (baseUrl: string) => void,
+    syncCeoFloatingState?: (payload: Object) => void,
+    toggleGlobalFloatingWindow?: (enabled: boolean) => void,
+    takeInboundItem?: () => Object | null,
+  ) {
     this.openPicker = openPicker;
+    this.openExternal = openExternal;
+    this.switchEndpoint = switchEndpoint;
+    this.syncCeoFloatingState = syncCeoFloatingState;
+    this.toggleGlobalFloatingWindow = toggleGlobalFloatingWindow;
+    this.takeInboundItem = takeInboundItem;
   }
 
   postCommand(json: string): string {
@@ -14,11 +42,57 @@ export class EndpointPickerBridge {
       throw new Error('原生命令必须是 JSON 字符串');
     }
     const command = JSON.parse(json) as PickerCommand | null;
-    if (command?.action !== 'openEndpointPicker') {
-      throw new Error('不支持此原生命令');
+    switch (command?.action) {
+      case 'openEndpointPicker': {
+        this.openPicker();
+        return '{"ok":true}';
+      }
+      case 'openExternal': {
+        const rawUrl = typeof command.url === 'string' ? command.url.trim() : '';
+        if (!/^https?:\/\//i.test(rawUrl)) {
+          throw new Error('外部链接仅支持 HTTP 或 HTTPS');
+        }
+        if (!this.openExternal) {
+          throw new Error('不支持此原生命令');
+        }
+        this.openExternal(rawUrl);
+        return '{"ok":true}';
+      }
+      case 'switchEndpoint': {
+        const rawBaseUrl = typeof command.baseUrl === 'string' ? command.baseUrl.trim() : '';
+        if (!rawBaseUrl) {
+          throw new Error('请输入节点地址');
+        }
+        if (!this.switchEndpoint) {
+          throw new Error('不支持此原生命令');
+        }
+        this.switchEndpoint(rawBaseUrl);
+        return '{"ok":true}';
+      }
+      case 'syncCeoFloatingState': {
+        if (!this.syncCeoFloatingState) {
+          throw new Error('不支持此原生命令');
+        }
+        this.syncCeoFloatingState(command as Object);
+        return '{"ok":true}';
+      }
+      case 'toggleGlobalFloatingWindow': {
+        if (!this.toggleGlobalFloatingWindow) {
+          throw new Error('不支持此原生命令');
+        }
+        this.toggleGlobalFloatingWindow(Boolean(command.enabled));
+        return '{"ok":true}';
+      }
+      case 'takeInboundItem': {
+        if (!this.takeInboundItem) {
+          return '{"ok":true,"item":null}';
+        }
+        const item = this.takeInboundItem();
+        return JSON.stringify({ ok: true, item });
+      }
+      default:
+        throw new Error('不支持此原生命令');
     }
-    this.openPicker();
-    return '{"ok":true}';
   }
 }
 

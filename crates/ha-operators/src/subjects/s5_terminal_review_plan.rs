@@ -13,6 +13,7 @@
 //! 3. `S5CascadeCloseChildrenPlan`:
 //!    `CollectDeepestFirstDescendants -> SimulateBottomUpCascadeSettlement`
 
+use crate::l0_shared::{L0DagCascade, l0_dag_cascade};
 use crate::dag_sched_op::{
     evaluate_parent_close_child_settlement, ParentCloseChildSettlementAction,
     ParentCloseChildSettlementFacts,
@@ -90,18 +91,19 @@ pub fn resolve_root_task_id_pure(
     task_id: &str,
     policy: &TerminalReviewPolicyTable,
 ) -> String {
-    let mut cur = task_id.to_string();
-    for _ in 0..policy.root_chain_max_hops {
-        let Some(parent) = tasks
-            .get(&cur)
-            .and_then(|t| t.parent_task_id.as_deref())
-            .filter(|p| !p.trim().is_empty() && *p != cur.as_str())
-        else {
-            break;
-        };
-        cur = parent.to_string();
-    }
-    cur
+    crate::shared_chips::task_ancestry_walker_chip()
+        .run(
+            &crate::shared_chips::SharedChipPolicyTable,
+            crate::shared_chips::TaskAncestryWalkerRequest {
+                tasks,
+                task_id,
+                snapshot: None,
+                max_hops: policy.root_chain_max_hops,
+                close_mode: crate::shared_chips::AncestryCloseMode::Terminal,
+            },
+        )
+        .map(|out| out.root_id)
+        .unwrap_or_else(|_| task_id.to_string())
 }
 
 /// Pure `DispatchLogEvent` constructor truncating `summary` according to `policy.dispatch_summary_max_chars`.
@@ -263,8 +265,8 @@ pub fn assemble_task_review_acceptance_request_pure(
         has_live_children_or_delegations,
         current_delivery_version: task.delivery_version,
         rejected_rounds: round_summary.valid_rejection_count,
-        latest_receipt,
-        delegated_children,
+        latest_receipt: latest_receipt.map(Box::new),
+        delegated_children: Box::new(delegated_children),
     })
 }
 
@@ -562,11 +564,7 @@ fn synthesize_explicit_conclusion_payload(
 
 /// Compile-time wired S5 explicit/CEO session terminal conclusion purity & payload planner.
 #[compile_chips(typed)]
-pub fn s5_explicit_session_conclusion_plan<'a>() -> impl CompositeChip<
-    ExplicitConclusionPlanContext<'a>,
-    ExplicitConclusionPlanRequest,
-    ExplicitConclusionPlan,
-> {
+pub fn s5_explicit_session_conclusion_plan<'a>() -> impl CompositeChip<ExplicitConclusionPlanContext<'a>, ExplicitConclusionPlanRequest, ExplicitConclusionPlan, > {
     StaticChain::bind_chips(
         "S5ExplicitSessionConclusionPlan",
         "explicit_conclusion_plan_request",
@@ -807,8 +805,8 @@ fn verify_ticket_authoritative_receipts(
             has_live_children_or_delegations,
             current_delivery_version,
             rejected_rounds,
-            latest_receipt,
-            delegated_children: DelegatedChildrenAcceptanceFact::NotApplicable,
+            latest_receipt: latest_receipt.map(Box::new),
+            delegated_children: Box::new(DelegatedChildrenAcceptanceFact::NotApplicable),
         },
     ))
 }
@@ -833,11 +831,7 @@ fn adjudicate_ticket_engineering_acceptance(
 
 /// Compile-time wired S5 ticket delivery acceptance circuit (`S5TicketDeliveryAcceptancePlan`).
 #[compile_chips(typed)]
-pub fn s5_ticket_delivery_acceptance_plan<'a>() -> impl CompositeChip<
-    TicketAcceptancePlanContext<'a>,
-    TicketAcceptancePlanRequest,
-    EngineeringDeliveryAcceptanceVerdict,
-> {
+pub fn s5_ticket_delivery_acceptance_plan<'a>() -> impl CompositeChip<TicketAcceptancePlanContext<'a>, TicketAcceptancePlanRequest, EngineeringDeliveryAcceptanceVerdict, > {
     StaticChain::bind_chips(
         "S5TicketDeliveryAcceptancePlan",
         "ticket_acceptance_plan_request",
@@ -964,10 +958,9 @@ pub struct CascadeClosePlan {
     pub directives: Vec<CascadeChildCloseDirective>,
 }
 
-fn collect_deepest_first_descendants(
-    ctx: &CascadeCloseContext<'_>,
-    req: CascadeCloseRequest,
-) -> Result<DeepestFirstDescendants, String> {
+impl L0DagCascade<CascadeCloseContext<'_>> for CascadeCloseRequest {
+    type Output = DeepestFirstDescendants;
+    fn order(ctx: &CascadeCloseContext<'_>, req: Self) -> Result<Self::Output, String> {
     let mut visited: HashSet<String> = HashSet::from([ctx.parent_task_id.to_string()]);
     let mut bfs: VecDeque<(usize, String)> =
         VecDeque::from([(0usize, ctx.parent_task_id.to_string())]);
@@ -1026,6 +1019,7 @@ fn collect_deepest_first_descendants(
         parent_outcome_succeeded: req.parent_outcome_succeeded,
         ordered_ids: found.into_iter().map(|(_, id)| id).collect(),
     })
+}
 }
 
 fn simulate_bottom_up_cascade_settlement(
@@ -1105,12 +1099,11 @@ pub fn s5_cascade_close_children_plan<'a>(
         "cascade_close_request",
         "cascade_close_plan",
         [
-            Chip::new(
-                "CollectDeepestFirstDescendants",
+            Chip::new("L0DagCascade",
                 "cascade_close_request",
                 "deepest_first_descendants",
                 Effect::Pure,
-                collect_deepest_first_descendants,
+                l0_dag_cascade,
             ),
             Chip::new(
                 "SimulateBottomUpCascadeSettlement",

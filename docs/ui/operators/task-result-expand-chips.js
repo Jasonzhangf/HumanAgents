@@ -1,3 +1,5 @@
+import { bindTypedChips, chip } from './typed-chip.js';
+
 /**
  * Pure table-driven chips for:
  * 1. Expanding/collapsing truncated or long task deliverables (`renderTaskConclusion`).
@@ -310,3 +312,6 @@ export function mergeTaskPreservingFullPayload(prev, next) {
       : next.checkpoints,
   };
 }
+
+// cold: &UiProjectionPolicyTable
+export const UiTaskResultExpandCircuit = bindTypedChips('UiTaskResultExpandCircuit', 'ui_input', 'ui_output', [chip('ValidateUiTaskResultExpand', 'ui_input', 'ui_mid', 'Pure', 'evaluateUiState'), chip('ProjectUiTaskResultExpand', 'ui_mid', 'ui_output', 'Pure', 'evaluateUiState')]);

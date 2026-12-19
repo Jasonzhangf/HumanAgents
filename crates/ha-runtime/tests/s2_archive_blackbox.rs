@@ -459,6 +459,9 @@ async fn zero_write_task_closes_without_fake_review_while_code_edits_stay_gated(
                 vec![
                     ("taskId", json!(zero_task.task_id)),
                     ("outcome", json!("succeeded")),
+                    // A zero-write delivery still has to state its structured result;
+                    // `investigated_only` is the sanctioned outcome without code changes.
+                    ("deliveryOutcome", json!("investigated_only")),
                     ("summary", json!("Confirmed already merged on main with zero local writes")),
                 ],
             ),

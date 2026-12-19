@@ -4,10 +4,29 @@
  * and pure decision circuits in `operators/task-action-chips.js`.
  */
 
+import { openExternalUrlInSystem } from '../../api/bridge.js';
 import { abortInFlightNavigationReads, apiClient } from '../../api/client.js';
 import { state, findCurrentSelection, resolveProjectAgentKey, enforceExclusiveSpacePanel } from '../../state/store.js';
 import { esc } from '../../operators/task-tree.js';
-import { renderMarkdown } from '../../operators/checkpoint-view.js';
+import { classifyDeliverableFileKind, renderMarkdown } from '../../operators/checkpoint-view.js';
+import {
+  closeHtmlDeliverableModal,
+  collapseInlineMarkdownByKey,
+  copyInlineMarkdownByKey,
+  handleHtmlDeliverableActivation,
+  isHtmlDeliverableModalOpen,
+  openFileViaPlatformDeepLink,
+  openHtmlInExternalBrowser,
+  toggleInlineMarkdownDeliverable,
+} from '../../components/deliverable-renderer.js';
+import {
+  bindSessionCheckpointDrawerEvents,
+  focusTaskCheckpointInSessionDrawer,
+  isNarrowCheckpointOverlayViewport,
+  isSessionCheckpointDrawerOpen,
+  setSessionCheckpointDrawerOpen,
+  toggleSessionCheckpointDrawer,
+} from '../../components/session-checkpoint-drawer.js';
 import { renderToolDiffHtml, renderTimingDetailPopoverHtml } from '../../operators/shell-tool.js';
 import { renderStepItem } from '../../components/task-card.js';
 import { applyUiNavTransition, captureNavGuard, isNavGuardCurrent } from '../../operators/ui-route-table.js';
@@ -265,7 +284,14 @@ export function registerPanelControls({ openPanel, closePanel }) {
   for (const [id, fn] of [
     ['close-panel-btn', () => closePanel()],
     ['open-context-btn', () => void openPanel('context')],
-    ['corner-ckpt-btn', () => void openPanel('checkpoints')],
+    ['corner-ckpt-btn', () => {
+      const sessionEl = document.getElementById('agent-session');
+      if (sessionEl && !sessionEl.classList.contains('hidden')) {
+        toggleSessionCheckpointDrawer();
+      } else {
+        void openPanel('checkpoints');
+      }
+    }],
     ['corner-trace-btn', () => void openPanel('trace')],
     ['corner-comm-btn', () => void openPanel('comm')],
   ]) document.getElementById(id)?.addEventListener('click', fn);
@@ -326,6 +352,7 @@ export function createTaskActionEvents(ctx, { autoGrowChatInput }) {
   const { els, refreshAll, renderChat, renderTaskPills, openPanel, closePanel } = ctx;
   const { debugSummaryEl, debugPaneEl, chatInput, panelContentEl } = els;
   const globalProjIdList = () => (state.globalProjects || []).map((gp) => gp.id);
+  bindSessionCheckpointDrawerEvents({ openChangesModal, autoGrowChatInput });
 
   function buildWaitingRouteContext(taskId) {
     const targetTask = findTaskById(taskId);
@@ -710,7 +737,92 @@ export function createTaskActionEvents(ctx, { autoGrowChatInput }) {
       e.preventDefault();
       e.stopPropagation();
       const docPath = btn.getAttribute('data-open-doc-path');
-      if (docPath) void openPanel('doc', { path: docPath, cwd: btn.getAttribute('data-doc-cwd') || '' });
+      if (!docPath) return;
+      const docCwd = btn.getAttribute('data-doc-cwd') || '';
+      const docKind = btn.getAttribute('data-doc-kind') || classifyDeliverableFileKind(docPath);
+      if (docKind === 'native') {
+        void openFileViaPlatformDeepLink({ path: docPath, cwd: docCwd, reveal: false });
+        return;
+      }
+      if (docKind === 'html') {
+        void handleHtmlDeliverableActivation({ path: docPath, cwd: docCwd });
+        return;
+      }
+      if (docKind === 'markdown' && !btn.closest('#side-panel, #debug-pane')) {
+        void toggleInlineMarkdownDeliverable(btn, { path: docPath, cwd: docCwd });
+        return;
+      }
+      void openPanel('doc', { path: docPath, cwd: docCwd });
+    }],
+    ['[data-deeplink-open-doc]', async (btn, e) => {
+      e.preventDefault();
+      e.stopPropagation();
+      const docPath = btn.getAttribute('data-deeplink-open-doc');
+      if (!docPath) return;
+      const docCwd = btn.getAttribute('data-doc-cwd') || '';
+      const reveal = btn.hasAttribute('data-deeplink-reveal');
+      btn.classList.add('is-triggered');
+      await openFileViaPlatformDeepLink({ path: docPath, cwd: docCwd, reveal });
+      setTimeout(() => { btn.classList.remove('is-triggered'); }, 900);
+    }],
+    ['[data-open-html-browser]', async (btn, e) => {
+      e.preventDefault();
+      e.stopPropagation();
+      const docPath = btn.getAttribute('data-open-html-browser');
+      if (!docPath) return;
+      const docCwd = btn.getAttribute('data-doc-cwd') || '';
+      await openHtmlInExternalBrowser({ path: docPath, cwd: docCwd });
+    }],
+    ['[data-ide-deeplink]', (btn, e) => {
+      e.preventDefault();
+      e.stopPropagation();
+      const ideUrl = btn.getAttribute('data-ide-deeplink');
+      if (ideUrl) openExternalUrlInSystem(ideUrl);
+    }],
+    ['[data-inline-md-collapse]', (btn, e) => {
+      e.preventDefault();
+      e.stopPropagation();
+      const key = btn.getAttribute('data-inline-md-collapse');
+      if (key) collapseInlineMarkdownByKey(key);
+    }],
+    ['[data-inline-md-copy]', async (btn, e) => {
+      e.preventDefault();
+      e.stopPropagation();
+      const key = btn.getAttribute('data-inline-md-copy');
+      if (key) await copyInlineMarkdownByKey(key, btn);
+    }],
+    ['[data-inline-md-side]', (btn, e) => {
+      e.preventDefault();
+      e.stopPropagation();
+      const docPath = btn.getAttribute('data-inline-md-side');
+      if (docPath) void openPanel('doc', { path: docPath, cwd: btn.getAttribute('data-doc-cwd') || '', forceSidePanel: true });
+    }],
+    ['[data-open-inline-html]', (btn, e) => {
+      e.preventDefault();
+      e.stopPropagation();
+      const card = btn.closest('.md-html-fence-card');
+      const rawHtml = card?.querySelector('.md-html-fence-source')?.value || '';
+      const title = card?.getAttribute('data-html-title') || '内嵌交互网页预览';
+      if (rawHtml) void handleHtmlDeliverableActivation({ title, rawHtml });
+    }],
+    ['[data-open-inline-html-browser]', (btn, e) => {
+      e.preventDefault();
+      e.stopPropagation();
+      const card = btn.closest('.md-html-fence-card');
+      const rawHtml = card?.querySelector('.md-html-fence-source')?.value || '';
+      const title = card?.getAttribute('data-html-title') || '内嵌交互网页预览';
+      if (rawHtml) void openHtmlInExternalBrowser({ title, rawHtml });
+    }],
+    ['[data-copy-inline-html]', async (btn, e) => {
+      e.preventDefault();
+      e.stopPropagation();
+      const card = btn.closest('.md-html-fence-card');
+      const rawHtml = card?.querySelector('.md-html-fence-source')?.value || '';
+      if (!rawHtml) return;
+      const ok = await copyTextWithFallback(rawHtml);
+      const orig = btn.textContent;
+      btn.textContent = ok ? '已复制' : '复制失败';
+      setTimeout(() => { btn.textContent = orig || '复制源码'; }, 1400);
     }],
     ['[data-copy-doc-preview]', async (btn, e) => {
       e.preventDefault();
@@ -727,7 +839,7 @@ export function createTaskActionEvents(ctx, { autoGrowChatInput }) {
       btn.disabled = true;
       const orig = btn.textContent;
       btn.textContent = '已调用系统打开';
-      await runUiEffect('system.open_file', { path: docPath, cwd: btn.getAttribute('data-doc-cwd') || '' }, ctx);
+      await openFileViaPlatformDeepLink({ path: docPath, cwd: btn.getAttribute('data-doc-cwd') || '', reveal: false });
       setTimeout(() => { btn.disabled = false; btn.textContent = orig; }, 1200);
     }],
   ];
@@ -808,7 +920,15 @@ export function createTaskActionEvents(ctx, { autoGrowChatInput }) {
       await refreshAll();
     }],
     ['button[data-trace-task]', (btn) => openPanel('trace', btn.getAttribute('data-trace-task'))],
-    ['button[data-ckpt-task]', (btn) => openPanel('checkpoints', btn.getAttribute('data-ckpt-task'))],
+    ['button[data-ckpt-task]', (btn) => {
+      const tid = btn.getAttribute('data-ckpt-task');
+      const sessionEl = document.getElementById('agent-session');
+      if (tid && sessionEl && !sessionEl.classList.contains('hidden')) {
+        focusTaskCheckpointInSessionDrawer(tid);
+      } else {
+        void openPanel('checkpoints', tid);
+      }
+    }],
     ['[data-close-changes-modal]', () => closeChangesModal()],
     ['button[data-select-change-path]', (btn) => selectChangesModalFile(btn.getAttribute('data-select-change-path'))],
     ['[data-timing-popover-payload]', (btn, e) => {
@@ -1002,6 +1122,11 @@ export function createTaskActionEvents(ctx, { autoGrowChatInput }) {
       return;
     }
     if (e.key === 'Escape') {
+      if (isHtmlDeliverableModalOpen()) { closeHtmlDeliverableModal(); return; }
+      if (isNarrowCheckpointOverlayViewport() && isSessionCheckpointDrawerOpen()) {
+        setSessionCheckpointDrawerOpen(false);
+        return;
+      }
       const escPlan = UiOverlayAndPopoverChip.evaluateEscape({
         lightboxOpen,
         openPillTaskId: state.openPillTaskId,

@@ -57,10 +57,10 @@ pub struct ToolExecGateRequest {
     pub turn_step: TurnStepRef,
     pub role: ConsoleAgentRole,
     pub project_id: Option<ProjectScopeId>,
-    pub base_sandbox: SandboxConfig,
-    pub policy_overrides: RuntimePolicyTableOverride,
-    pub tool_policy: TurnToolPolicy,
-    pub write_scope: Vec<String>,
+    pub base_sandbox: Box<SandboxConfig>,
+    pub policy_overrides: Box<RuntimePolicyTableOverride>,
+    pub tool_policy: Box<TurnToolPolicy>,
+    pub write_scope: Box<Vec<String>>,
     pub tool_calls: Vec<ToolCall>,
 }
 
@@ -101,7 +101,7 @@ fn assemble_effective_sandbox(
     policy: &S5ToolExecGatePolicyTable,
     req: ToolExecGateRequest,
 ) -> Result<AssembledSandboxContext, String> {
-    let mut effective_sandbox = req.base_sandbox;
+    let mut effective_sandbox = *req.base_sandbox;
     // Preserve explicit `role` override if caller passed a role differing from `snap.agent_key`,
     // without overriding `SandboxMode` to `Unrestricted` (keeps Turbo safety_guard & .ssh locks active).
     if policy.honor_unrestricted_workspace_prompt_exempt
@@ -116,8 +116,8 @@ fn assemble_effective_sandbox(
     Ok(AssembledSandboxContext {
         turn_step: req.turn_step,
         effective_sandbox,
-        tool_policy: req.tool_policy,
-        write_scope: req.write_scope,
+        tool_policy: *req.tool_policy,
+        write_scope: *req.write_scope,
         tool_calls: req.tool_calls,
     })
 }
@@ -636,11 +636,7 @@ fn route_backend_or_model_step(
 /// Compile-time wired S5 live stream step routing chip (`S5StreamStepRoute`).
 #[compile_chips(typed)]
 pub fn s5_stream_step_route(
-) -> impl CompositeChip<
-    S5StreamStepRoutePolicyTable,
-    StreamStepRouteRequest,
-    AdmittedStreamStepRoute,
-> {
+) -> impl CompositeChip<S5StreamStepRoutePolicyTable, StreamStepRouteRequest, AdmittedStreamStepRoute, > {
     StaticChain::bind_chips(
         "S5StreamStepRoute",
         "stream_step_route_request",
@@ -683,8 +679,8 @@ pub struct ReviewAcceptanceRequest {
     pub has_live_children_or_delegations: bool,
     pub current_delivery_version: u64,
     pub rejected_rounds: usize,
-    pub latest_receipt: Option<ReceiptVerificationFact>,
-    pub delegated_children: DelegatedChildrenAcceptanceFact,
+    pub latest_receipt: Option<Box<ReceiptVerificationFact>>,
+    pub delegated_children: Box<DelegatedChildrenAcceptanceFact>,
 }
 
 /// Validated review acceptance facts after single-boundary subject normalization.
@@ -851,8 +847,8 @@ fn validate_review_subject(
         has_live_children_or_delegations: req.has_live_children_or_delegations,
         current_delivery_version: req.current_delivery_version,
         rejected_rounds: req.rejected_rounds,
-        latest_receipt: req.latest_receipt,
-        delegated_children: req.delegated_children,
+        latest_receipt: req.latest_receipt.map(|b| *b),
+        delegated_children: *req.delegated_children,
     })
 }
 
@@ -901,11 +897,7 @@ fn adjudicate_engineering_delivery(
 /// Compile-time wired S5 engineering delivery acceptance chip (`S5ReviewAcceptance`).
 #[compile_chips(typed)]
 pub fn s5_review_acceptance(
-) -> impl CompositeChip<
-    S5ReviewAcceptancePolicyTable,
-    ReviewAcceptanceRequest,
-    AdmittedReviewAcceptance,
-> {
+) -> impl CompositeChip<S5ReviewAcceptancePolicyTable, ReviewAcceptanceRequest, AdmittedReviewAcceptance, > {
     StaticChain::bind_chips(
         "S5ReviewAcceptance",
         "review_acceptance_request",
@@ -1391,11 +1383,7 @@ fn decide_checkpoint_rotation_action(
 /// Compile-time wired S5 checkpoint rotation response chip (`S5CheckpointRotationResponse`).
 #[compile_chips(typed)]
 pub fn s5_checkpoint_rotation_response(
-) -> impl CompositeChip<
-    S5CheckpointRotationPolicyTable,
-    CheckpointRotationResponseRequest,
-    CheckpointRotationAction,
-> {
+) -> impl CompositeChip<S5CheckpointRotationPolicyTable, CheckpointRotationResponseRequest, CheckpointRotationAction, > {
     StaticChain::bind_chips(
         "S5CheckpointRotationResponse",
         "checkpoint_rotation_response_request",
@@ -1579,10 +1567,10 @@ mod tests {
                     turn_step: TurnStepRef::new("task-1", 1).unwrap(),
                     role: ConsoleAgentRole::Implicit,
                     project_id: Some(ProjectScopeId::parse("proj-1").unwrap()),
-                    base_sandbox: SandboxConfig::default(),
-                    policy_overrides: overrides,
-                    tool_policy: policy,
-                    write_scope: vec![],
+                    base_sandbox: Box::new(SandboxConfig::default()),
+                    policy_overrides: Box::new(overrides),
+                    tool_policy: Box::new(policy),
+                    write_scope: Box::new(vec![]),
                     tool_calls: vec![
                         sample_call("c1", "read_file", Some("src/lib.rs")),
                         sample_call("c2", "code.search", Some("src")),
@@ -1635,10 +1623,10 @@ mod tests {
                     turn_step: TurnStepRef::new("task-rev", 0).unwrap(),
                     role: ConsoleAgentRole::Implicit,
                     project_id: None,
-                    base_sandbox: SandboxConfig::default(),
-                    policy_overrides: RuntimePolicyTableOverride::default(),
-                    tool_policy: reviewer_policy.clone(),
-                    write_scope: vec![],
+                    base_sandbox: Box::new(SandboxConfig::default()),
+                    policy_overrides: Box::new(RuntimePolicyTableOverride::default()),
+                    tool_policy: Box::new(reviewer_policy.clone()),
+                    write_scope: Box::new(vec![]),
                     tool_calls: vec![sample_call("c-bad", "ask.user", None)],
                 },
             )
@@ -1656,10 +1644,10 @@ mod tests {
                     turn_step: TurnStepRef::new("task-rev", 0).unwrap(),
                     role: ConsoleAgentRole::Implicit,
                     project_id: None,
-                    base_sandbox: SandboxConfig::default(),
-                    policy_overrides: RuntimePolicyTableOverride::default(),
-                    tool_policy: reviewer_policy,
-                    write_scope: vec![],
+                    base_sandbox: Box::new(SandboxConfig::default()),
+                    policy_overrides: Box::new(RuntimePolicyTableOverride::default()),
+                    tool_policy: Box::new(reviewer_policy),
+                    write_scope: Box::new(vec![]),
                     tool_calls: vec![
                         sample_call("c-ok", "read_file", Some("README.md")),
                         sample_call("c-deny", "write_file", Some("README.md")),
@@ -1883,7 +1871,7 @@ mod tests {
                     current_delivery_version: 1,
                     rejected_rounds: 0,
                     latest_receipt: None,
-                    delegated_children: DelegatedChildrenAcceptanceFact::NotApplicable,
+                    delegated_children: Box::new(DelegatedChildrenAcceptanceFact::NotApplicable),
                 },
             )
             .unwrap_err();
@@ -1905,14 +1893,14 @@ mod tests {
                     has_live_children_or_delegations: false,
                     current_delivery_version: 2,
                     rejected_rounds: 0,
-                    latest_receipt: Some(ReceiptVerificationFact {
+                    latest_receipt: Some(Box::new(ReceiptVerificationFact {
                         receipt: sample_receipt("t-rev", "t-eng", "ok", 0, "/tmp/review.md"),
                         report_fact: ReviewReportFileFact::Valid {
                             path: "/tmp/review.md".into(),
                             bytes: 256,
                         },
-                    }),
-                    delegated_children: DelegatedChildrenAcceptanceFact::NotApplicable,
+                    })),
+                    delegated_children: Box::new(DelegatedChildrenAcceptanceFact::NotApplicable),
                 },
             )
             .unwrap();
@@ -1942,14 +1930,14 @@ mod tests {
                         has_live_children_or_delegations: false,
                         current_delivery_version: 2,
                         rejected_rounds: 0,
-                        latest_receipt: Some(ReceiptVerificationFact {
+                        latest_receipt: Some(Box::new(ReceiptVerificationFact {
                             receipt: sample_receipt("t-rev", "t-eng", "ok", ver, "/tmp/review.md"),
                             report_fact: ReviewReportFileFact::Valid {
                                 path: "/tmp/review.md".into(),
                                 bytes: 256,
                             },
-                        }),
-                        delegated_children: DelegatedChildrenAcceptanceFact::NotApplicable,
+                        })),
+                        delegated_children: Box::new(DelegatedChildrenAcceptanceFact::NotApplicable),
                     },
                 )
                 .unwrap();
@@ -2166,4 +2154,199 @@ mod tests {
     }
 }
 
+
+// ---------------------------------------------------------------------------
+// 5. S5ReviewTierPlanChip: declarative review-tier + delegated-children gate plan
+// ---------------------------------------------------------------------------
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ReviewTierPlanMode {
+    TaskPaths,
+    PendingEdits,
+    RemoteReceipt,
+    TicketLinked,
+    TicketDefault,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub struct ReviewTierDelegationFacts {
+    pub scope_exempt: bool,
+    pub has_live_children_or_delegations: bool,
+    pub pending_edits: bool,
+    pub has_own_edits: bool,
+    pub has_receipts: bool,
+    pub has_direct_eng_children: bool,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ReviewTierPlanRequest {
+    pub mode: ReviewTierPlanMode,
+    pub has_recorded_paths: bool,
+    pub touches_high_risk_surface: bool,
+    pub is_docs_or_config_only: bool,
+    pub changed_file_count_le_3: bool,
+    pub has_mechanical_verification: bool,
+    pub precomputed_tier: ReviewTier,
+    pub delegation: ReviewTierDelegationFacts,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ReviewTierPlanDecision {
+    pub tier: ReviewTier,
+    pub evaluate_delegated_children: bool,
+}
+
+#[derive(Debug, Clone, Copy)]
+struct ReviewTierModeRule {
+    mode: ReviewTierPlanMode,
+    route: ReviewTierModeRoute,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum ReviewTierModeRoute {
+    EvaluateFacts,
+    PendingEdits,
+    RemoteReceipt,
+    Precomputed,
+    DefaultL1,
+}
+
+// @table:decisions object=ReviewTierMode module=s5_turn_verification
+const REVIEW_TIER_MODE_TABLE: &[ReviewTierModeRule] = &[
+    ReviewTierModeRule { mode: ReviewTierPlanMode::TaskPaths, route: ReviewTierModeRoute::EvaluateFacts },
+    ReviewTierModeRule { mode: ReviewTierPlanMode::PendingEdits, route: ReviewTierModeRoute::PendingEdits },
+    ReviewTierModeRule { mode: ReviewTierPlanMode::RemoteReceipt, route: ReviewTierModeRoute::RemoteReceipt },
+    ReviewTierModeRule { mode: ReviewTierPlanMode::TicketLinked, route: ReviewTierModeRoute::Precomputed },
+    ReviewTierModeRule { mode: ReviewTierPlanMode::TicketDefault, route: ReviewTierModeRoute::DefaultL1 },
+];
+
+// @table:decisions object=ReviewDelegationGate module=s5_turn_verification
+const REVIEW_DELEGATION_GATE_TABLE: &[ReviewDelegationGateRule] = &[
+    ReviewDelegationGateRule { required_mask: 0b111111, evaluate: true },
+];
+
+#[derive(Debug, Clone, Copy)]
+struct ReviewDelegationGateRule {
+    required_mask: u8,
+    evaluate: bool,
+}
+
+fn plan_review_tier_step(
+    _policy: &(),
+    req: ReviewTierPlanRequest,
+) -> Result<(ReviewTierPlanRequest, ReviewTier), String> {
+    let rule = appsdk_table_engine::find_rule(REVIEW_TIER_MODE_TABLE, |r| r.mode == req.mode)
+        .map_err(str::to_string)?
+        .ok_or_else(|| "REVIEW_TIER_MODE_TABLE missing mode".to_string())?;
+    let tier = match rule.route {
+        ReviewTierModeRoute::EvaluateFacts => crate::review_op::evaluate_review_tier(
+            crate::review_op::ReviewTierFacts {
+                has_recorded_paths: req.has_recorded_paths,
+                touches_high_risk_surface: req.touches_high_risk_surface,
+                is_docs_or_config_only: req.is_docs_or_config_only,
+                changed_file_count_le_3: req.changed_file_count_le_3,
+                has_mechanical_verification: req.has_mechanical_verification,
+            },
+        )?,
+        ReviewTierModeRoute::PendingEdits => ReviewTier::L1ConsolidatedRoot,
+        ReviewTierModeRoute::RemoteReceipt => ReviewTier::L2MandatoryFull,
+        ReviewTierModeRoute::Precomputed => req.precomputed_tier,
+        ReviewTierModeRoute::DefaultL1 => ReviewTier::L1ConsolidatedRoot,
+    };
+    Ok((req, tier))
+}
+
+fn decide_review_delegation_step(
+    _policy: &(),
+    (req, tier): (ReviewTierPlanRequest, ReviewTier),
+) -> Result<ReviewTierPlanDecision, String> {
+    let d = req.delegation;
+    let mask = (u8::from(!d.scope_exempt))
+        | (u8::from(!d.has_live_children_or_delegations) << 1)
+        | (u8::from(!d.pending_edits) << 2)
+        | (u8::from(!d.has_own_edits) << 3)
+        | (u8::from(!d.has_receipts) << 4)
+        | (u8::from(d.has_direct_eng_children) << 5);
+    let evaluate = appsdk_table_engine::find_rule(REVIEW_DELEGATION_GATE_TABLE, |r| {
+        mask & r.required_mask == r.required_mask
+    })
+    .map_err(str::to_string)?
+    .is_some_and(|r| r.evaluate);
+    Ok(ReviewTierPlanDecision {
+        tier,
+        evaluate_delegated_children: evaluate,
+    })
+}
+
+/// Compile-time wired review-tier + delegation gate chip (`S5ReviewTierPlan`).
+#[compile_chips(typed)]
+pub fn s5_review_tier_plan(
+) -> impl CompositeChip<
+    (),
+    ReviewTierPlanRequest,
+    ReviewTierPlanDecision,
+> {
+    StaticChain::bind_chips(
+        "S5ReviewTierPlan",
+        "review_tier_plan_request",
+        "review_tier_plan_decision",
+        [
+            Chip::new(
+                "PlanReviewTier",
+                "review_tier_plan_request",
+                "planned_review_tier",
+                Effect::Pure,
+                plan_review_tier_step,
+            ),
+            Chip::new(
+                "EvaluateReviewDelegationGate",
+                "planned_review_tier",
+                "review_tier_plan_decision",
+                Effect::Pure,
+                decide_review_delegation_step,
+            ),
+        ],
+    )
+}
+
 pub use super::s5_turn_settlement::*;
+
+#[cfg(test)]
+mod review_tier_plan_tests {
+    use super::*;
+
+    #[test]
+    fn s5_review_tier_plan_delegation_gate_requires_direct_eng_children() {
+        let base_req = |has_direct_eng_children: bool| ReviewTierPlanRequest {
+            mode: ReviewTierPlanMode::TicketDefault,
+            has_recorded_paths: false,
+            touches_high_risk_surface: false,
+            is_docs_or_config_only: false,
+            changed_file_count_le_3: true,
+            has_mechanical_verification: false,
+            precomputed_tier: ReviewTier::L1ConsolidatedRoot,
+            delegation: ReviewTierDelegationFacts {
+                scope_exempt: false,
+                has_live_children_or_delegations: false,
+                pending_edits: false,
+                has_own_edits: false,
+                has_receipts: false,
+                has_direct_eng_children,
+            },
+        };
+        let without_children = s5_review_tier_plan()
+            .run(&(), base_req(false))
+            .expect("plan without children");
+        assert!(
+            !without_children.evaluate_delegated_children,
+            "tasks without direct engineering children must NOT evaluate delegated children"
+        );
+        let with_children = s5_review_tier_plan()
+            .run(&(), base_req(true))
+            .expect("plan with children");
+        assert!(
+            with_children.evaluate_delegated_children,
+            "tasks with direct engineering children and no own edits/receipts must evaluate delegated children"
+        );
+    }
+}

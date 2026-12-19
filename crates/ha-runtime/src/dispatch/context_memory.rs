@@ -590,16 +590,10 @@ pub(super) fn op_checkpoint_load(ctx: KernelToolCtx<'_>) -> BoxToolFuture<'_> {
             .find(|c| c.checkpoint_id == target_id);
         let verdict = {
             use ha_operators::checkpoint_tree_op::{
-                adjudicate_checkpoint_load_plan, CheckpointLoadAdmissionContext,
-                CheckpointLoadAdmissionRequest, MAX_CHECKPOINT_LOADS_PER_TURN,
+                evaluate_checkpoint_load_verdict, CheckpointLoadAdmissionRequest,
+                MAX_CHECKPOINT_LOADS_PER_TURN,
             };
-            use pipeline_runtime::ontology::CompositeChip;
-            adjudicate_checkpoint_load_plan()
-                .run(
-                    &CheckpointLoadAdmissionContext {
-                        target_checkpoint_id: &target_id,
-                    },
-                    CheckpointLoadAdmissionRequest {
+            evaluate_checkpoint_load_verdict(CheckpointLoadAdmissionRequest {
                         task_is_closed: snap.stage == Some(TaskStage::Closed)
                             || snap.status.is_terminal(),
                         target_exists: target_ckpt.is_some(),
@@ -612,8 +606,7 @@ pub(super) fn op_checkpoint_load(ctx: KernelToolCtx<'_>) -> BoxToolFuture<'_> {
                         loads_under_cap: loads_used < MAX_CHECKPOINT_LOADS_PER_TURN,
                         has_live_children: !live_children.is_empty(),
                         reclaim_children,
-                    },
-                )
+                    })
                 .map_err(|e| e)?
         };
 
@@ -934,21 +927,19 @@ fn compute_task_available_ops(
             && !crate::KernelRuntime::effective_task_status_in_state(st, child).is_terminal()
     });
     let holder_policy = ha_operators::fsm::lookup_role_policy_for_key(actor, None, false);
-    ha_operators::fsm::enabled_task_operations(
+    ha_operators::subjects::s11_runtime_projection_plan::compute_enabled_task_ops_pure(
         &eff_snap,
-        &ha_operators::fsm::TaskOpContext {
-            is_paused,
-            is_agent_issued: true,
-            has_live_subtasks: has_live_children,
-            waiting_on_timer: false,
-            waiting_on_managed_exec: st.managed_exec_jobs.values().any(|j| {
-                j.task_id == snap.task_id
-                    && (j.status == ha_types::ManagedExecStatus::Running || !j.delivered)
-            }),
-            caller_role: Some(holder_policy.base_role),
-            approval_channel: Some(ApprovalChannel::Agent),
-            engineering_delivery_blocked_reason,
-        },
+        is_paused,
+        true,
+        has_live_children,
+        false,
+        st.managed_exec_jobs.values().any(|j| {
+            j.task_id == snap.task_id
+                && (j.status == ha_types::ManagedExecStatus::Running || !j.delivered)
+        }),
+        Some(holder_policy.base_role),
+        Some(ApprovalChannel::Agent),
+        engineering_delivery_blocked_reason,
     )
 }
 
@@ -1320,10 +1311,10 @@ pub(super) fn op_workspace_create(ctx: KernelToolCtx<'_>) -> BoxToolFuture<'_> {
                 ceo_agent_key: ha_types::DEFAULT_CEO_AGENT_KEY.to_string(),
                 raw_cwd: raw_cwd.to_string(),
                 name: name.to_string(),
-                project_name,
+                project_name: project_name.map(Box::new),
                 create_if_missing,
-                machine_id,
-                machine_name,
+                machine_id: machine_id.map(Box::new),
+                machine_name: machine_name.map(Box::new),
                 is_inside_data_root,
                 data_root_display: ctx.rt.config.data_root.display().to_string(),
                 path_exists,
@@ -1545,4 +1536,27 @@ pub(super) fn op_swarm_model(ctx: &KernelToolCtx<'_>) -> Result<String, String> 
         .switch_task_model(target_tid, ctx.holder, provider_id, model, reason, resume)
         .map_err(|e| e.to_string())?;
     ok_json(out)
+}
+
+pub(super) fn op_tool_help(ctx: &KernelToolCtx<'_>) -> Result<String, String> {
+    let role = ha_types::ConsoleAgentRole::from_agent_key(ctx.holder);
+    let (_, mask) = ha_operators::fsm::turn_tool_policy_op::resolve_tool_surface(
+        role,
+        ctx.snap.subagent_role,
+        ctx.snap.is_design_member(),
+        !ctx.snap.write_scope.is_empty(),
+    );
+    let group = ctx.args.trimmed("group");
+    let names = ctx.args.str_vec("names");
+    let out = ha_config::render_tool_help_json(
+        mask,
+        ctx.rt.is_active_ceo_node(),
+        group,
+        &names,
+    );
+    ok_json(out)
+}
+
+pub(super) fn op_tool_call_fallback(_ctx: &KernelToolCtx<'_>) -> Result<String, String> {
+    Err("tool.call must be unwrapped before kernel dispatch".to_string())
 }

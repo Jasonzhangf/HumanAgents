@@ -410,13 +410,34 @@ fn segment_targets_protected_or_wildcard(seg: &str, cfg: &ha_types::SafetyGuardC
     None
 }
 
+fn cached_regex(pattern: &str) -> Option<Regex> {
+    use std::collections::HashMap;
+    use std::sync::Mutex;
+    const MAX_CACHED_REGEXES: usize = 256;
+    static REGEX_CACHE: OnceLock<Mutex<HashMap<String, Option<Regex>>>> = OnceLock::new();
+    let cache = REGEX_CACHE.get_or_init(|| Mutex::new(HashMap::new()));
+    if let Ok(guard) = cache.lock() {
+        if let Some(hit) = guard.get(pattern) {
+            return hit.clone();
+        }
+    }
+    let compiled = Regex::new(pattern).ok();
+    if let Ok(mut guard) = cache.lock() {
+        if guard.len() >= MAX_CACHED_REGEXES {
+            guard.clear();
+        }
+        guard.insert(pattern.to_string(), compiled.clone());
+    }
+    compiled
+}
+
 fn segment_matches_flag_rule(seg: &str, rule: &ha_types::BlockedFlagRule) -> bool {
     let trimmed = seg.trim();
     if trimmed.is_empty() {
         return false;
     }
     let cmd_pat = format!(r"(?:^|\s)(?:sudo\s+)?{}\b", regex::escape(rule.command.trim()));
-    let Ok(cmd_re) = Regex::new(&cmd_pat) else {
+    let Some(cmd_re) = cached_regex(&cmd_pat) else {
         return false;
     };
     if !cmd_re.is_match(trimmed) {
@@ -434,14 +455,14 @@ fn segment_matches_flag_rule(seg: &str, rule: &ha_types::BlockedFlagRule) -> boo
         if f.contains(' ') {
             let parts: Vec<String> = f.split_whitespace().map(regex::escape).collect();
             let pat = format!(r"\b{}", parts.join(r"[^\n;|&]*\s+"));
-            if let Ok(re) = Regex::new(&pat) {
+            if let Some(re) = cached_regex(&pat) {
                 if re.is_match(trimmed) {
                     return true;
                 }
             }
             // Also support leading '-' flags like "-R 777" where \b before '-' doesn't match
             let pat_dash = parts.join(r"\s+");
-            if let Ok(re) = Regex::new(&pat_dash) {
+            if let Some(re) = cached_regex(&pat_dash) {
                 if re.is_match(trimmed) {
                     return true;
                 }
@@ -483,14 +504,16 @@ pub fn detect_dangerous_shell_command_with_config(
         if pat.is_empty() {
             continue;
         }
-        if let Ok(re) = Regex::new(pat) {
+        if let Some(re) = cached_regex(pat) {
             if re.is_match(&effective) {
                 return None;
             }
         }
     }
 
-    let seg_splitter = Regex::new(r"(?:\n|&&|\|\||[;|])").unwrap();
+    static SEG_SPLITTER_RE: OnceLock<Regex> = OnceLock::new();
+    let seg_splitter =
+        SEG_SPLITTER_RE.get_or_init(|| Regex::new(r"(?:\n|&&|\|\||[;|])").unwrap());
     let segments: Vec<&str> = seg_splitter.split(&effective).collect();
 
     // 1. Configurable command + flag/argument rules
@@ -530,7 +553,7 @@ pub fn detect_dangerous_shell_command_with_config(
         if !rule.enabled || rule.pattern.trim().is_empty() {
             continue;
         }
-        if let Ok(re) = Regex::new(rule.pattern.trim()) {
+        if let Some(re) = cached_regex(rule.pattern.trim()) {
             if re.is_match(&effective) {
                 return Some(rule.label.clone());
             }

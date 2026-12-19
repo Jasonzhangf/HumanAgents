@@ -653,8 +653,17 @@ async fn blackbox_http_task_and_bug_fsm_tables_enforce_legal_illegal_and_unknown
     }
 
     // ---- Table 3: Unknown Resource / Unknown Op Fail-Closed Matrix ----
+    // Unknown namespaces are refused even earlier by the Actor×Channel×Target permission
+    // matrix (403 route_permission_denied, 6eff379c0); known namespaces with unknown ops
+    // pass the matrix and fail closed in the resource-op catalog with 400.
+    let (code, body) = exec_op(&client, &srv.base, "unknown_resource", "id-1", "stop", json!({})).await;
+    assert_eq!(
+        code,
+        StatusCode::FORBIDDEN,
+        "Unknown namespace must be refused by the permission matrix, got {code}: {body}"
+    );
+    assert_eq!(body["error"], "route_permission_denied", "{body}");
     for (res, id, op) in [
-        ("unknown_resource", "id-1", "stop"),
         ("task", tid.as_str(), "nonexistent_op"),
         ("bug", bid.as_str(), ""),
         ("design", "d-1", "deliver_bug"),
@@ -879,24 +888,27 @@ async fn blackbox_http_task_and_bug_fsm_tables_enforce_legal_illegal_and_unknown
         .unwrap();
     assert!(rt_no_tasks.get("tasks").is_none());
 
-    // Escalation decisions are part of the role policy projection.
-    let mat2: Value = client
-        .get(format!("{}/api/system/approval-matrix", srv.base))
-        .send()
-        .await
-        .unwrap()
-        .json()
-        .await
-        .unwrap();
-    let policies = mat2["swarmRolePolicies"].as_array().unwrap();
-    for (role, human) in [("ceo", true), ("explicit", true), ("implicit", false),
-                          ("worker", false), ("reviewer", false)] {
-        let mut rows = policies.iter().filter(|p| p["id"] == role);
-        let routes = &rows.next().expect("role policy")["approvalRoutes"];
-        assert!(rows.next().is_none(), "duplicate policy for {role}");
-        assert_eq!(routes["escalateSingleHopToHuman"], human, "{role}");
-        assert_eq!(routes["askUser"]["requiresHuman"], human, "{role}");
-        assert_eq!(routes["askUser"]["route"], if human { "human" } else { "forbidden" });
+    // Escalation decisions live in the authoritative SWARM_ROLE_POLICY_TABLE
+    // (`GET /api/system/approval-matrix` was ablated as a duplicate endpoint).
+    for (profile, role, human) in [
+        (ha_operators::fsm::RoleProfileId::Ceo, "ceo", true),
+        (ha_operators::fsm::RoleProfileId::Explicit, "explicit", true),
+        (ha_operators::fsm::RoleProfileId::Implicit, "implicit", false),
+        (ha_operators::fsm::RoleProfileId::Worker, "worker", false),
+        (ha_operators::fsm::RoleProfileId::Reviewer, "reviewer", false),
+    ] {
+        let routes = ha_operators::fsm::lookup_swarm_role_policy(profile).approval_routes;
+        assert_eq!(routes.escalate_single_hop_to_human, human, "{role}");
+        assert_eq!(routes.ask_user.requires_human, human, "{role}");
+        assert_eq!(
+            routes.ask_user.route,
+            if human {
+                ha_operators::fsm::ApprovalRouteTarget::Human
+            } else {
+                ha_operators::fsm::ApprovalRouteTarget::Forbidden
+            },
+            "{role}"
+        );
     }
 
     // =========================================================================

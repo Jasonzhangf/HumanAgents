@@ -6,4 +6,4 @@ pub mod runtime;
 pub mod sse_decode;
 pub mod wire_encode;
 
-pub use runtime::WasmChipError;
+pub use runtime::{set_wasm_pool_low_power, WasmChipError};

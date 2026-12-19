@@ -16,6 +16,7 @@
 //!
 //! All steps are 100% IO-free; persistence and scheduling execute in `ha-runtime`.
 
+use crate::l0_shared::{L0IdempotencyGate, l0_idempotency_gate};
 use crate::dag_sched_op::validate_task_wait_graph_admission;
 use crate::fsm::dispatch_policy_op::resolve_collab_delivery_event_id;
 use crate::fsm::object_coupling_table::TurnEndEffect;
@@ -89,13 +90,13 @@ pub struct BoundTicketFacts {
 /// Raw Task creation admission request entering `S4_TASK_CREATE_ADMISSION`.
 #[derive(Debug, Clone)]
 pub struct TaskCreateAdmissionRequest {
-    pub input: TaskCreateInput,
+    pub input: Box<TaskCreateInput>,
     pub trust: TaskCreateTrust,
     pub auto_dispatch: bool,
     pub pending_cross_ticket: bool,
     pub fallback_task_id: String,
-    pub reviewer_parent_snapshot: Option<TaskSnapshot>,
-    pub bound_ticket: Option<BoundTicketFacts>,
+    pub reviewer_parent_snapshot: Option<Box<TaskSnapshot>>,
+    pub bound_ticket: Option<Box<BoundTicketFacts>>,
 }
 
 /// Intermediate port emitted after verifying caller trust boundary (`External` vs `Internal`).
@@ -169,12 +170,12 @@ fn validate_inbound_trust(
         }
     }
     Ok(Ok(ValidatedTaskCreateTrust {
-        input: req.input,
+        input: *req.input,
         auto_dispatch: req.auto_dispatch,
         pending_cross_ticket: req.pending_cross_ticket,
         fallback_task_id: req.fallback_task_id,
-        reviewer_parent_snapshot: req.reviewer_parent_snapshot,
-        bound_ticket: req.bound_ticket,
+        reviewer_parent_snapshot: req.reviewer_parent_snapshot.map(|b| *b),
+        bound_ticket: req.bound_ticket.map(|b| *b),
     }))
 }
 
@@ -574,11 +575,7 @@ fn resolve_task_create_route(
 
 /// Compile-time wired S4 Task create admission chip (`S4TaskCreateAdmission`).
 #[compile_chips(typed)]
-pub fn s4_task_create_admission() -> impl CompositeChip<
-    HashMap<String, TaskSnapshot>,
-    TaskCreateAdmissionRequest,
-    Result<AdmittedTaskCreate, KernelError>,
-> {
+pub fn s4_task_create_admission() -> impl CompositeChip<HashMap<String, TaskSnapshot>, TaskCreateAdmissionRequest, Result<AdmittedTaskCreate, KernelError>, > {
     StaticChain::bind_chips(
         "S4TaskCreateAdmission",
         "task_create_request",
@@ -644,10 +641,9 @@ pub struct WakeupIdempotencyChecked {
 }
 
 /// Step 1 of `s4_task_wakeup`: validates input source policy and detects duplicate delivery events.
-fn check_wakeup_idempotency<'a>(
-    ctx: &TaskWakeupContext<'a>,
-    req: TaskWakeupRequest<'a>,
-) -> Result<WakeupIdempotencyChecked, String> {
+impl<'a> L0IdempotencyGate<TaskWakeupContext<'a>> for TaskWakeupRequest<'a> {
+    type Output = WakeupIdempotencyChecked;
+    fn decide(ctx: &TaskWakeupContext<'a>, req: Self) -> Result<Self::Output, String> {
     let spec = classify_task_input_source(
         Some(req.source),
         req.source == "steer",
@@ -673,6 +669,7 @@ fn check_wakeup_idempotency<'a>(
         progress_note: req.progress_note.map(ToString::to_string),
         delivery_event_id: clean_ev,
     })
+}
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -791,12 +788,11 @@ pub fn s4_task_wakeup<'a>(
         "task_wakeup_request",
         "admitted_task_wakeup",
         [
-            Chip::new(
-                "CheckWakeupIdempotency",
+            Chip::new("L0IdempotencyGate",
                 "task_wakeup_request",
                 "wakeup_idempotency_checked",
                 Effect::Pure,
-                check_wakeup_idempotency,
+                l0_idempotency_gate,
             ),
             Chip::new(
                 "PlanTaskWakeupRoute",
@@ -2374,11 +2370,7 @@ fn plan_dead_upstream_audit_dispatch(
 /// Authoritative S4 compile-time-typed dead-upstream read-only audit dispatch chip.
 #[compile_chips(typed)]
 pub fn s4_dead_upstream_audit_dispatch<'a>(
-) -> impl CompositeChip<
-    DeadUpstreamAuditDispatchContext<'a>,
-    DeadUpstreamAuditDispatchRequest,
-    AdmittedDeadUpstreamAuditDispatch,
-> {
+) -> impl CompositeChip<DeadUpstreamAuditDispatchContext<'a>, DeadUpstreamAuditDispatchRequest, AdmittedDeadUpstreamAuditDispatch, > {
     StaticChain::bind_chips(
         "S4DeadUpstreamAuditDispatch",
         "dead_upstream_audit_dispatch_request",
@@ -2524,11 +2516,7 @@ fn build_dead_upstream_cleanup_task(
 /// Authoritative S4 compile-time-typed Stage-2 dead-upstream cleanup handoff chip.
 #[compile_chips(typed)]
 pub fn s4_dead_upstream_cleanup_handoff<'a>(
-) -> impl CompositeChip<
-    DeadUpstreamCleanupHandoffContext<'a>,
-    DeadUpstreamCleanupHandoffRequest,
-    AdmittedDeadUpstreamCleanupHandoff,
-> {
+) -> impl CompositeChip<DeadUpstreamCleanupHandoffContext<'a>, DeadUpstreamCleanupHandoffRequest, AdmittedDeadUpstreamCleanupHandoff, > {
     StaticChain::bind_chips(
         "S4DeadUpstreamCleanupHandoff",
         "dead_upstream_cleanup_handoff_request",
@@ -2590,7 +2578,7 @@ mod tests {
         let wakeup_insp = s4_task_wakeup().inspect();
         assert_eq!(
             wakeup_insp.execution.iter().map(|s| s.chip.as_str()).collect::<Vec<_>>(),
-            ["CheckWakeupIdempotency", "PlanTaskWakeupRoute"]
+            ["L0IdempotencyGate", "PlanTaskWakeupRoute"]
         );
         pipeline_runtime::graph_topology(&wakeup_insp.graph).unwrap();
         assert_eq!(wakeup_insp.graph.id, "S4TaskWakeup");
@@ -2627,13 +2615,13 @@ mod tests {
             .run(
                 &tasks,
                 TaskCreateAdmissionRequest {
-                    input: TaskCreateInput {
+                    input: Box::new(TaskCreateInput {
                         title: "External".into(),
                         directive: "bypass".into(),
                         project_id: Some("p1".into()),
                         agent_key: Some("p1:implicit".into()),
                         ..Default::default()
-                    },
+                    }),
                     trust: TaskCreateTrust::External,
                     auto_dispatch: false,
                     pending_cross_ticket: false,
@@ -2657,7 +2645,7 @@ mod tests {
             .run(
                 &tasks_with_parent,
                 TaskCreateAdmissionRequest {
-                    input: TaskCreateInput {
+                    input: Box::new(TaskCreateInput {
                         title: "Review".into(),
                         directive: "review code".into(),
                         project_id: Some("p1".into()),
@@ -2667,12 +2655,12 @@ mod tests {
                         subagent_role: Some(SubagentRole::Reviewer),
                         task_kind: Some(TaskKind::Search),
                         ..Default::default()
-                    },
+                    }),
                     trust: TaskCreateTrust::Internal,
                     auto_dispatch: false,
                     pending_cross_ticket: false,
                     fallback_task_id: "task-rev-1".into(),
-                    reviewer_parent_snapshot: Some(parent),
+                    reviewer_parent_snapshot: Some(Box::new(parent)),
                     bound_ticket: None,
                 },
             )
@@ -2689,13 +2677,13 @@ mod tests {
             .run(
                 &tasks_with_parent,
                 TaskCreateAdmissionRequest {
-                    input: TaskCreateInput {
+                    input: Box::new(TaskCreateInput {
                         task_id: Some("task-cycle".into()),
                         title: "Cycle".into(),
                         directive: "loop".into(),
                         depends_on: vec!["task-cycle".into()],
                         ..Default::default()
-                    },
+                    }),
                     trust: TaskCreateTrust::Internal,
                     auto_dispatch: false,
                     pending_cross_ticket: false,
@@ -3437,3 +3425,109 @@ mod tests {
 }
 
 pub use super::s4_swarm_spawn::*;
+
+// ---------------------------------------------------------------------------
+// Managed execution spawn failure + child exit code planning
+// ---------------------------------------------------------------------------
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ManagedSpawnFailureAction {
+    SurfaceError,
+    RegisterFailedBackgroundJob,
+}
+
+/// Remote managed spawn failure degrades into a failed background job only when the
+/// requested wait mode already detached immediately; all other modes surface the error.
+pub fn plan_managed_spawn_failure(
+    wait_mode: crate::fsm::managed_exec_fsm_op::ExecWaitMode,
+) -> ManagedSpawnFailureAction {
+    match wait_mode {
+        crate::fsm::managed_exec_fsm_op::ExecWaitMode::ImmediateAsyncDetach => {
+            ManagedSpawnFailureAction::RegisterFailedBackgroundJob
+        }
+        _ => ManagedSpawnFailureAction::SurfaceError,
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ManagedChildExitPlan {
+    pub status: ha_types::ManagedExecStatus,
+    pub exit_code: Option<i32>,
+    pub failed: bool,
+}
+
+/// Maps a child process exit success flag and optional exit code into managed exec status.
+pub fn plan_managed_child_exit(
+    success: bool,
+    exit_code: Option<i32>,
+) -> ManagedChildExitPlan {
+    if success {
+        ManagedChildExitPlan {
+            status: ha_types::ManagedExecStatus::Succeeded,
+            exit_code,
+            failed: false,
+        }
+    } else {
+        ManagedChildExitPlan {
+            status: ha_types::ManagedExecStatus::Failed,
+            exit_code: Some(exit_code.unwrap_or(-1)),
+            failed: true,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ManagedPhase1Plan {
+    ExitedSync,
+    GraceElapsedDetach,
+    TurnAborted,
+    TimedOut,
+    WaitError,
+}
+
+/// Maps phase-1 wait outcome to the managed execution state-machine disposition.
+pub fn plan_managed_phase1_outcome(exited: bool, grace_elapsed: bool, aborted: bool) -> ManagedPhase1Plan {
+    if aborted {
+        ManagedPhase1Plan::TurnAborted
+    } else if exited {
+        ManagedPhase1Plan::ExitedSync
+    } else if grace_elapsed {
+        ManagedPhase1Plan::GraceElapsedDetach
+    } else {
+        ManagedPhase1Plan::TimedOut
+    }
+}
+
+/// S4TimerWakeSettlementChip: pure timer-fire admission decision.
+pub fn timer_wake_settlement_action(
+    timer_present: bool,
+    target_inactive_or_delivered: bool,
+    agent_paused: bool,
+    agent_busy: bool,
+    idle_debounce_satisfied: bool,
+) -> Result<crate::fsm::TimerFireAdmissionAction, String> {
+    crate::fsm::evaluate_timer_fire_admission(crate::fsm::TimerFireAdmissionFacts {
+        timer_present,
+        target_inactive_or_delivered,
+        agent_paused,
+        agent_busy,
+        idle_debounce_satisfied,
+    })
+}
+
+/// S4DependencyDependentsSelectorChip: pure dependent candidate filter (queue readiness checked by caller).
+pub fn dependency_dependent_candidate(
+    archived: bool,
+    status: ha_types::TaskStatus,
+    paused: bool,
+    depends_on_task_id: bool,
+    active: bool,
+    queued: bool,
+) -> bool {
+    !archived
+        && matches!(status, ha_types::TaskStatus::Queued | ha_types::TaskStatus::Created)
+        && !paused
+        && depends_on_task_id
+        && !active
+        && !queued
+}

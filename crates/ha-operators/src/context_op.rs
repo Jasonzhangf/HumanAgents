@@ -42,14 +42,6 @@ pub fn render_history(checkpoints: &[CheckpointData], boundary: usize) -> String
     render_references(checkpoints, boundary, false, &[])
 }
 
-/// A rotation replaces the live transcript. Its latest result is working context,
-/// separate from the bounded index of earlier checkpoints.
-pub fn turn_history<'a>(
-    checkpoints: &'a [CheckpointData], boundary: usize, entries: &[ha_types::JournalEntry],
-) -> (Option<String>, Option<&'a CheckpointData>) {
-    turn_history_for_active(checkpoints, None, boundary, entries)
-}
-
 pub fn turn_history_for_active<'a>(
     checkpoints: &'a [CheckpointData],
     active_checkpoint_id: Option<&'a str>,
@@ -155,11 +147,13 @@ fn write_human_timeline_item(out: &mut String, input: &TimelineHumanInput<'_>, c
     write!(out, "\n> - [用户输入 | {ts}] {body}").unwrap();
 }
 
-pub fn render_handoff(
+/// Splits the active checkpoint lineage into an append-only historical reference block
+/// (stable prefix) and a compact tail pointer block (active handoff + abandoned branches).
+pub fn render_handoff_parts(
     checkpoints: &[CheckpointData],
     current: &CheckpointData,
     entries: &[ha_types::JournalEntry],
-) -> String {
+) -> (Option<String>, String) {
     let lineage = crate::checkpoint_tree_op::resolve_active_checkpoint_lineage(
         checkpoints,
         Some(current.checkpoint_id.as_str()),
@@ -173,7 +167,7 @@ pub fn render_handoff(
         .collect();
     let recent_start = ancestors.len().saturating_sub(layers::HISTORY.recent);
     let chronological_recent: Vec<CheckpointData> = ancestors[recent_start..].to_vec();
-    let mut message = wrap_history(render_references(&chronological_recent, 0, true, entries))
+    let mut history = wrap_history(render_references(&chronological_recent, 0, true, entries))
         .unwrap_or_default();
     let (ckpt_seqs, human_inputs) = collect_absorbed_human_inputs(entries);
     if let Some(&current_seq) = ckpt_seqs.get(current.checkpoint_id.as_str()) {
@@ -189,21 +183,81 @@ pub fn render_handoff(
             write_human_timeline_item(&mut between, input, layers::HISTORY.summary_chars);
         }
         if !between.is_empty() {
-            if !message.is_empty() {
-                message.push('\n');
+            if !history.is_empty() {
+                history.push('\n');
             }
-            message.push_str(between.trim_start_matches('\n'));
+            history.push_str(between.trim_start_matches('\n'));
         }
     }
-    if !message.is_empty() {
-        message.push_str("\n\n");
+    let mut pointer = format!(
+        "<checkpoint-pointer active=\"{}\">\n<current-checkpoint-handoff ref=\"{}\">\n本轮交接，沿已查证据和下一步继续。以最新用户指令为准。\n{}\n</current-checkpoint-handoff>",
+        current.checkpoint_id, current.checkpoint_id, current.detail
+    );
+    append_abandoned_branches_tail(&mut pointer, &lineage);
+    pointer.push_str("\n</checkpoint-pointer>");
+    let history_opt = if history.is_empty() { None } else { Some(history) };
+    (history_opt, pointer)
+}
+
+/// Renders only the `<abandoned-branches>` block for the active lineage so it can live
+/// in the tail `CheckpointPointer` layer without mutating `Layer::Checkpoints`.
+pub fn render_abandoned_branches_for_active(
+    checkpoints: &[CheckpointData],
+    active_checkpoint_id: Option<&str>,
+) -> Option<String> {
+    let lineage = crate::checkpoint_tree_op::resolve_active_checkpoint_lineage(
+        checkpoints,
+        active_checkpoint_id,
+    );
+    let mut out = String::new();
+    append_abandoned_branches_tail(&mut out, &lineage);
+    if out.is_empty() {
+        None
+    } else {
+        Some(out)
     }
-    message.push_str(&format!(
-        "<current-checkpoint-handoff ref=\"{}\">\n本轮交接，沿已查证据和下一步继续。以最新用户指令为准。\n{}\n</current-checkpoint-handoff>",
-        current.checkpoint_id, current.detail
-    ));
-    append_abandoned_branches_tail(&mut message, &lineage);
-    message
+}
+
+/// Renders only the append-only active spine history references (no `<abandoned-branches>`).
+pub fn render_history_index_only<'a>(
+    checkpoints: &'a [CheckpointData],
+    active_checkpoint_id: Option<&'a str>,
+    boundary: usize,
+    entries: &[ha_types::JournalEntry],
+) -> (Option<String>, Option<&'a CheckpointData>) {
+    let current = layers::active_handoff(entries)
+        .and_then(|id| checkpoints.iter().rev().find(|c| c.checkpoint_id == id));
+    let Some(current) = current else {
+        let lineage = crate::checkpoint_tree_op::resolve_active_checkpoint_lineage(
+            checkpoints,
+            active_checkpoint_id,
+        );
+        let history = wrap_history(render_references(
+            lineage.active_spine.iter().copied(),
+            boundary,
+            false,
+            entries,
+        ));
+        return (history, None);
+    };
+    let (history, _) = render_handoff_parts(checkpoints, current, entries);
+    (history, Some(current))
+}
+
+pub fn render_handoff(
+    checkpoints: &[CheckpointData],
+    current: &CheckpointData,
+    entries: &[ha_types::JournalEntry],
+) -> String {
+    let (history, pointer) = render_handoff_parts(checkpoints, current, entries);
+    match history {
+        Some(mut msg) => {
+            msg.push_str("\n\n");
+            msg.push_str(&pointer);
+            msg
+        }
+        None => pointer,
+    }
 }
 
 fn append_abandoned_branches_tail(
@@ -684,11 +738,7 @@ fn render_local_browser_env_section_chip(
 /// 2-stage zero-IO compiled pure chip (`S5LocalBrowserStrategyPlan`) adjudicating local browser
 /// capabilities against `LocalBrowserStrategyTable` and rendering the prompt directive.
 #[appsdk_chip_compiler::compile_chips(typed)]
-pub fn s5_local_browser_strategy_plan() -> impl pipeline_runtime::ontology::CompositeChip<
-    LocalBrowserStrategyTable,
-    LocalBrowserCapabilities,
-    LocalBrowserStrategyResolution,
-> {
+pub fn s5_local_browser_strategy_plan() -> impl pipeline_runtime::ontology::CompositeChip<LocalBrowserStrategyTable, LocalBrowserCapabilities, LocalBrowserStrategyResolution, > {
     use pipeline_runtime::ontology::{Chip, Effect, StaticChain};
     StaticChain::bind_chips(
         "S5LocalBrowserStrategyPlan",
@@ -1013,31 +1063,13 @@ pub const ROLE_WORKSPACE_INSTRUCTION_POLICY_TABLE: &[RoleWorkspaceInstructionPol
         role_id: "ceo",
         inject_global_agents_md: false,
         inject_project_agents_md: false,
-        inject_local_browser_env: true,
+        inject_local_browser_env: false,
         agents_md_max_chars: 0,
         filter_global_skills_by_routed: true,
-        max_skills: 12,
+        max_skills: 8,
     },
     RoleWorkspaceInstructionPolicyRow {
         role_id: "explicit",
-        inject_global_agents_md: false,
-        inject_project_agents_md: false,
-        inject_local_browser_env: true,
-        agents_md_max_chars: 0,
-        filter_global_skills_by_routed: true,
-        max_skills: 12,
-    },
-    RoleWorkspaceInstructionPolicyRow {
-        role_id: "implicit",
-        inject_global_agents_md: false,
-        inject_project_agents_md: false,
-        inject_local_browser_env: true,
-        agents_md_max_chars: 0,
-        filter_global_skills_by_routed: true,
-        max_skills: 12,
-    },
-    RoleWorkspaceInstructionPolicyRow {
-        role_id: "memory",
         inject_global_agents_md: false,
         inject_project_agents_md: false,
         inject_local_browser_env: false,
@@ -1046,51 +1078,82 @@ pub const ROLE_WORKSPACE_INSTRUCTION_POLICY_TABLE: &[RoleWorkspaceInstructionPol
         max_skills: 8,
     },
     RoleWorkspaceInstructionPolicyRow {
+        role_id: "implicit",
+        inject_global_agents_md: false,
+        inject_project_agents_md: false,
+        inject_local_browser_env: false,
+        agents_md_max_chars: 0,
+        filter_global_skills_by_routed: true,
+        max_skills: 8,
+    },
+    RoleWorkspaceInstructionPolicyRow {
+        role_id: "memory",
+        inject_global_agents_md: false,
+        inject_project_agents_md: false,
+        inject_local_browser_env: false,
+        agents_md_max_chars: 0,
+        filter_global_skills_by_routed: true,
+        max_skills: 6,
+    },
+    RoleWorkspaceInstructionPolicyRow {
         role_id: "patrol",
-        inject_global_agents_md: true,
+        inject_global_agents_md: false,
         inject_project_agents_md: true,
-        inject_local_browser_env: true,
+        inject_local_browser_env: false,
         agents_md_max_chars: 6_000,
         filter_global_skills_by_routed: true,
-        max_skills: 16,
+        max_skills: 8,
     },
     RoleWorkspaceInstructionPolicyRow {
         role_id: "auditor",
-        inject_global_agents_md: true,
+        inject_global_agents_md: false,
         inject_project_agents_md: true,
         inject_local_browser_env: false,
         agents_md_max_chars: 16_000,
         filter_global_skills_by_routed: true,
-        max_skills: 16,
+        max_skills: 8,
     },
     RoleWorkspaceInstructionPolicyRow {
         role_id: "reviewer",
-        inject_global_agents_md: true,
+        inject_global_agents_md: false,
         inject_project_agents_md: true,
         inject_local_browser_env: false,
         agents_md_max_chars: 16_000,
         filter_global_skills_by_routed: true,
-        max_skills: 16,
+        max_skills: 8,
     },
     RoleWorkspaceInstructionPolicyRow {
         role_id: "worker",
-        inject_global_agents_md: true,
+        inject_global_agents_md: false,
         inject_project_agents_md: true,
-        inject_local_browser_env: true,
+        inject_local_browser_env: false,
         agents_md_max_chars: 16_000,
-        filter_global_skills_by_routed: false,
-        max_skills: 24,
+        filter_global_skills_by_routed: true,
+        max_skills: 12,
     },
     RoleWorkspaceInstructionPolicyRow {
         role_id: "",
-        inject_global_agents_md: true,
+        inject_global_agents_md: false,
         inject_project_agents_md: true,
-        inject_local_browser_env: true,
+        inject_local_browser_env: false,
         agents_md_max_chars: 16_000,
-        filter_global_skills_by_routed: false,
-        max_skills: 24,
+        filter_global_skills_by_routed: true,
+        max_skills: 12,
     },
 ];
+
+// Compile-time invariant: no role may statically inject Global AGENTS.md or host browser env
+// into the byte-0 system prompt prefix.
+const _: () = {
+    let mut i = 0;
+    while i < ROLE_WORKSPACE_INSTRUCTION_POLICY_TABLE.len() {
+        let row = &ROLE_WORKSPACE_INSTRUCTION_POLICY_TABLE[i];
+        if row.inject_global_agents_md || row.inject_local_browser_env {
+            panic!("ROLE_WORKSPACE_INSTRUCTION_POLICY_TABLE must keep inject_global_agents_md=false and inject_local_browser_env=false");
+        }
+        i += 1;
+    }
+};
 
 pub fn lookup_role_workspace_instruction_policy(
     table: &[RoleWorkspaceInstructionPolicyRow],
@@ -1395,7 +1458,7 @@ pub fn load_workspace_instructions(workspace_cwd: Option<&str>) -> String {
         let lines: Vec<String> = bd
             .skills
             .iter()
-            .map(|s| format!("- {}: {}", s.name, s.description))
+            .map(|s| format!("- {}: {} — `{}`", s.name, s.description, s.path))
             .collect();
         sections.push(format!("## Available Skills\n{}", lines.join("\n")));
     }
@@ -1512,10 +1575,13 @@ fn render_static_system_prompt_blocks<'a>(
         .skills
         .iter()
         .filter(|s| s.scope != "workspace")
-        .map(|s| format!("- {}: {}", s.name, s.description))
+        .map(|s| format!("- {}: {} — `{}`", s.name, s.description, s.path))
         .collect();
     if !global_skills.is_empty() {
-        global_parts.push(format!("## Available Skills\n{}", global_skills.join("\n")));
+        global_parts.push(format!(
+            "## Available Skills (load via read_file only when the current step needs them)\n{}",
+            global_skills.join("\n")
+        ));
     }
     if let Some(browser_env) = bd.local_browser_env.filter(|s| !s.trim().is_empty()) {
         global_parts.push(browser_env);
@@ -1525,7 +1591,7 @@ fn render_static_system_prompt_blocks<'a>(
         .skills
         .iter()
         .filter(|s| s.scope == "workspace")
-        .map(|s| format!("- {}: {}", s.name, s.description))
+        .map(|s| format!("- {}: {} — `{}`", s.name, s.description, s.path))
         .collect();
     if !workspace_skills.is_empty() {
         project_parts.push(format!("## Workspace Skills\n{}", workspace_skills.join("\n")));
@@ -1547,11 +1613,7 @@ fn render_static_system_prompt_blocks<'a>(
 
 /// 3-stage compile-time wired static system prompt assembly chip (`S5StaticSystemPromptPlan`).
 #[appsdk_chip_compiler::compile_chips(typed)]
-pub fn s5_static_system_prompt_plan<'a>() -> impl pipeline_runtime::ontology::CompositeChip<
-    WorkspaceInstructionPolicyTable,
-    StaticPromptAssembleRequest<'a>,
-    String,
-> {
+pub fn s5_static_system_prompt_plan<'a>() -> impl pipeline_runtime::ontology::CompositeChip<WorkspaceInstructionPolicyTable, StaticPromptAssembleRequest<'a>, String, > {
     use pipeline_runtime::ontology::{Chip, Effect, StaticChain};
     StaticChain::bind_chips(
         "S5StaticSystemPromptPlan",
@@ -2424,7 +2486,8 @@ mod tests {
         assert!(env_block.contains("iso-search"));
         assert!(env_block.contains(nn_bin.to_str().unwrap()));
 
-        // Verify routed skills are prioritized ahead of alphabetical filler global skills when max_skills=24
+        // Verify worker filters global skills by routed skills, skips Global AGENTS.md & browser env,
+        // and exposes skill paths for lazy read_file loading.
         let mut all_skills = Vec::new();
         for i in 0..40 {
             all_skills.push(SkillSummaryItem {
@@ -2435,10 +2498,10 @@ mod tests {
                 tokens: 5,
             });
         }
-        for name in ["web-search", "nn-browser", "ego-browser"] {
+        for name in ["internal-tools", "web-search", "qqbot-channel"] {
             all_skills.push(SkillSummaryItem {
                 name: name.into(),
-                scope: "global".into(),
+                scope: "humanagent".into(),
                 description: format!("{name} skill"),
                 path: format!("/tmp/{name}/SKILL.md"),
                 tokens: 5,
@@ -2446,7 +2509,7 @@ mod tests {
         }
         let scan = RawWorkspaceInstructionsScan {
             tracked_stamps: vec![],
-            global_agents: None,
+            global_agents: Some(("/tmp/global/AGENTS.md".into(), "GLOBAL_ONLY_MARKER".into())),
             project_agents: None,
             all_skills,
             local_browser_caps: caps,
@@ -2455,15 +2518,23 @@ mod tests {
             ROLE_WORKSPACE_INSTRUCTION_POLICY_TABLE,
             "worker",
             &scan,
-            Some(&["internal-tools", "web-search", "nn-browser", "ego-browser"]),
+            Some(&["internal-tools", "web-search"]),
         )
         .unwrap();
         let names: Vec<&str> = bd.skills.iter().map(|s| s.name.as_str()).collect();
-        assert_eq!(names.len(), 24);
-        assert!(names.contains(&"web-search"));
-        assert!(names.contains(&"nn-browser"));
-        assert!(names.contains(&"ego-browser"));
-        assert!(bd.local_browser_env.as_deref().unwrap().contains("nn_browser_over_ego"));
+        assert_eq!(names, vec!["internal-tools", "web-search"]);
+        assert!(bd.agents_md.is_empty(), "worker must skip Global AGENTS.md");
+        assert!(bd.local_browser_env.is_none(), "worker static context must omit browser env");
+
+        let prompt = assemble_static_system_prompt_from_scan(
+            "worker",
+            "Worker Header",
+            &scan,
+            Some(&["internal-tools", "web-search"]),
+        )
+        .unwrap();
+        assert!(!prompt.contains("GLOBAL_ONLY_MARKER"));
+        assert!(prompt.contains("/tmp/web-search/SKILL.md"));
 
         let _ = std::fs::remove_dir_all(&base);
     }
@@ -2559,6 +2630,25 @@ mod tests {
         assert!(sp_insp.execution.iter().all(|s| s.effect == Some(Effect::Pure)));
         pipeline_runtime::graph_topology(&sp_insp.graph).unwrap();
 
+        for row in ROLE_WORKSPACE_INSTRUCTION_POLICY_TABLE {
+            assert!(
+                !row.inject_global_agents_md && !row.inject_local_browser_env,
+                "role `{}` policy must not statically inject Global AGENTS.md or browser env",
+                row.role_id
+            );
+        }
+
+        static CUSTOM_ROWS_WITH_BROWSER: &[RoleWorkspaceInstructionPolicyRow] = &[
+            RoleWorkspaceInstructionPolicyRow {
+                role_id: "explicit",
+                inject_global_agents_md: false,
+                inject_project_agents_md: false,
+                inject_local_browser_env: true,
+                agents_md_max_chars: 0,
+                filter_global_skills_by_routed: true,
+                max_skills: 8,
+            },
+        ];
         static SWAPPED_RULES: &[LocalWebSearchStrategyRule] = &[LocalWebSearchStrategyRule {
             has_nn_browser: None,
             has_ego_browser: None,
@@ -2568,7 +2658,7 @@ mod tests {
             guidance: "SWAPPED_COLD_SLOT_GUIDANCE_MARKER",
         }];
         let custom_table = WorkspaceInstructionPolicyTable {
-            rows: ROLE_WORKSPACE_INSTRUCTION_POLICY_TABLE,
+            rows: CUSTOM_ROWS_WITH_BROWSER,
             skill_admission_rows: SKILL_SCOPE_ADMISSION_TABLE,
             browser_strategy_table: LocalBrowserStrategyTable {
                 strategy_rows: SWAPPED_RULES,

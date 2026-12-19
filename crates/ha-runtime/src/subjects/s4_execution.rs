@@ -74,13 +74,13 @@ pub fn admit_task_create_via_chip(
 
     let fallback_task_id = format!("task-{}", &uuid::Uuid::new_v4().simple().to_string()[..8]);
     let req = TaskCreateAdmissionRequest {
-        input: input.clone(),
+        input: Box::new(input.clone()),
         trust: trust_port,
         auto_dispatch,
         pending_cross_ticket,
         fallback_task_id,
-        reviewer_parent_snapshot,
-        bound_ticket,
+        reviewer_parent_snapshot: reviewer_parent_snapshot.map(Box::new),
+        bound_ticket: bound_ticket.map(Box::new),
     };
 
     let st = rt.read_state();
@@ -324,14 +324,6 @@ fn map_eng_failure_kind(kind: EngineeringAcceptanceFailureKind) -> ReviewAccepta
     }
 }
 
-fn snapshot_has_own_edits(task: &TaskSnapshot) -> bool {
-    task.checkpoints.iter().any(|c| {
-        c.compressed
-            .as_ref()
-            .is_some_and(|cm| !cm.file_changes.is_empty())
-    })
-}
-
 fn collect_close_turn_delivery_facts(
     rt: &KernelRuntime,
     target_snap: &TaskSnapshot,
@@ -405,7 +397,7 @@ fn collect_close_turn_delivery_facts(
         let delegated_children = if scope != ReviewReceiptGateScope::Exempt
             && !has_live_children_or_delegations
             && !pending_edits
-            && !snapshot_has_own_edits(target_snap)
+            && !ha_operators::subjects::s5_terminal_review_plan::has_own_edits_pure(target_snap)
             && target_snap.review_receipts.is_empty()
             && !direct_eng_children.is_empty()
         {

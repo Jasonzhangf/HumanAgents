@@ -14,6 +14,7 @@
 //! 5. `S5CheckpointRotationCommitPlan`:
 //!    `EvaluatePostRotationFinalBudget -> SplitDisplacedRetainedStepsOrPublish`
 
+use crate::l0_shared::{L0ThresholdFold, l0_threshold_fold};
 use crate::checkpoint_op::CommitCheckpointInput;
 use crate::context_op::budget::{
     estimate, eval_messages_with_cursor, excerpt_work, Action, Budget, BudgetStepPlan, PlanAction,
@@ -26,7 +27,8 @@ use crate::context_op::layers::{
 use crate::context_op::{
     build_compaction_resume_instruction, build_live_turn_compaction_instruction,
     build_memory_reference_message, committed_boundary, extract_clean_human_input_text,
-    folded_history, render_handoff, sanitize_tool_call_pairing, turn_history_for_active,
+    folded_history, render_abandoned_branches_for_active, render_handoff_parts,
+    render_history_index_only, sanitize_tool_call_pairing,
 };
 use crate::dag_sched_op::ManagerScopeDiagnosis;
 use crate::fsm::approval_policy_op::{
@@ -987,12 +989,11 @@ fn compose_frozen_prefix_and_handoff(
             })
             .or(ctx.snap.checkpoint.as_ref())
             .ok_or_else(|| "prepared handoff missing checkpoint".to_string())?;
-        (
-            Some(render_handoff(&ctx.snap.checkpoints, current, ctx.journal_entries)),
-            Some(current.clone()),
-        )
+        let (history, _) =
+            render_handoff_parts(&ctx.snap.checkpoints, current, ctx.journal_entries);
+        (history, Some(current.clone()))
     } else {
-        let (h, c) = turn_history_for_active(
+        let (h, c) = render_history_index_only(
             &ctx.snap.checkpoints,
             ctx.snap.active_checkpoint_id.as_deref(),
             history_boundary,
@@ -1028,18 +1029,41 @@ fn compose_frozen_prefix_and_handoff(
     })
 }
 
+const DYNAMIC_TAIL_WRAPPERS: &[&str] = &[
+    "<runtime-inputs>",
+    "<latest-user-decisions",
+    "<runtime-executor-notice",
+    "<runtime-provider-notice",
+    "<manager-scope-diagnosis",
+    "<manager-delivery-rejection",
+    "<swarm-updates>",
+    "<project-swarm-concurrency",
+    "<step-clock-anchor>",
+];
+
+// Compile-time invariant: warm KV-cache prefix lock must always stop before
+// dynamic concurrency and clock wrappers.
+const _: () = {
+    let mut found_concurrency = false;
+    let mut found_clock = false;
+    let mut i = 0;
+    while i < DYNAMIC_TAIL_WRAPPERS.len() {
+        let b = DYNAMIC_TAIL_WRAPPERS[i].as_bytes();
+        if b.len() == b"<project-swarm-concurrency".len() && b[1] == b'p' {
+            found_concurrency = true;
+        }
+        if b.len() == b"<step-clock-anchor>".len() && b[1] == b's' && b[2] == b't' {
+            found_clock = true;
+        }
+        i += 1;
+    }
+    assert!(found_concurrency && found_clock);
+};
+
 fn is_dynamic_tail_wrapper(content: &str) -> bool {
-    const TAIL_PREFIXES: &[&str] = &[
-        "<runtime-inputs>",
-        "<latest-user-decisions",
-        "<runtime-executor-notice",
-        "<runtime-provider-notice",
-        "<manager-scope-diagnosis",
-        "<manager-delivery-rejection",
-        "<swarm-updates>",
-        "<step-clock-anchor>",
-    ];
-    appsdk_table_engine::find_rule(TAIL_PREFIXES, |prefix| content.starts_with(*prefix)).expect("unique table rule").is_some()
+    appsdk_table_engine::find_rule(DYNAMIC_TAIL_WRAPPERS, |prefix| content.starts_with(*prefix))
+        .expect("unique table rule")
+        .is_some()
 }
 
 fn detect_locked_base_prefix_len(
@@ -1222,11 +1246,7 @@ fn reconcile_cached_live_resume_prefix(
 /// and cached `LiveTurnContext` `Continue` / `Refresh` / `Rebuild` reconciliation.
 #[compile_chips(typed)]
 pub fn s5_turn_context_prefix_and_resume_plan<'a>(
-) -> impl CompositeChip<
-    TurnContextPrefixContext<'a>,
-    TurnContextPrefixRequest,
-    AdmittedTurnContextPrefixPlan,
-> {
+) -> impl CompositeChip<TurnContextPrefixContext<'a>, TurnContextPrefixRequest, AdmittedTurnContextPrefixPlan, > {
     StaticChain::bind_chips(
         "S5TurnContextPrefixAndResumePlan",
         "prefix_req",
@@ -1415,6 +1435,12 @@ fn fold_journal_followup_and_runtime_notices(
                         .unwrap_or("")
                         .trim()
                 };
+                // A human input is always the newest user instruction, whether or not a
+                // checkpoint already absorbed it into the handoff timeline; folding only
+                // decides whether it is also re-appended to the live tail.
+                if spec.is_human_origin && !text.is_empty() {
+                    state.layout.latest_instruction = text.to_string();
+                }
                 if spec.is_human_origin
                     && matches!(
                         evaluate_human_input_timeline_placement(entry.seq <= last_checkpoint_seq)?,
@@ -1423,26 +1449,9 @@ fn fold_journal_followup_and_runtime_notices(
                 {
                     continue;
                 }
-                if spec.is_human_origin && !text.is_empty() {
-                    state.layout.latest_instruction = text.to_string();
-                }
                 let text = if !spec.is_human_origin
                     && legacy_mail_wake_pure(entry, text, recipient, ctx.mail_history)
                 {
-                    let original = format!("[{} @ {}]\n{text}", spec.model_tag_zh, entry.ts);
-                    let replacement = format!(
-                        "[{} @ {}]\n{}",
-                        spec.model_tag_zh, entry.ts, ctx.policy.legacy_wake_notice
-                    );
-                    for msg in &mut state.live {
-                        if msg.role == MessageRole::User
-                            && msg.content.starts_with("<latest-user-decisions count=\"")
-                            && msg.content.ends_with("\n</latest-user-decisions>")
-                            && msg.content.contains(&original)
-                        {
-                            msg.content = msg.content.replace(&original, &replacement);
-                        }
-                    }
                     ctx.policy.legacy_wake_notice
                 } else {
                     text
@@ -1538,6 +1547,37 @@ fn compose_tail_layers_and_diagnosis(
 ) -> Result<AdmittedTurnContextAssembly, String> {
     let (_, tail_rules) = turn_sections();
     let mut layers = Layers::default();
+
+    let pointer_block = if folded.layout.has_handoff {
+        let active_ckpt = ctx
+            .snap
+            .active_checkpoint_id
+            .as_deref()
+            .and_then(|aid| {
+                ctx.snap
+                    .checkpoints
+                    .iter()
+                    .find(|c| c.checkpoint_id == aid)
+            })
+            .or_else(|| {
+                crate::context_op::layers::active_handoff(ctx.journal_entries)
+                    .and_then(|id| ctx.snap.checkpoints.iter().rev().find(|c| c.checkpoint_id == id))
+            })
+            .or(ctx.snap.checkpoint.as_ref());
+        active_ckpt.map(|current| {
+            let (_, pointer) =
+                render_handoff_parts(&ctx.snap.checkpoints, current, ctx.journal_entries);
+            pointer
+        })
+    } else {
+        render_abandoned_branches_for_active(
+            &ctx.snap.checkpoints,
+            ctx.snap.active_checkpoint_id.as_deref(),
+        )
+    };
+    if let Some(pointer) = pointer_block {
+        layers.put(Layer::CheckpointPointer, pointer, vec![]);
+    }
 
     if let Some(reason) = ctx
         .snap
@@ -1744,11 +1784,7 @@ fn compose_tail_layers_and_diagnosis(
 /// and composes ordered `TURN_LAYERS` tail rules.
 #[compile_chips(typed)]
 pub fn s5_turn_context_tail_projection_plan<'a>(
-) -> impl CompositeChip<
-    TurnContextTailContext<'a>,
-    TurnContextTailRequest,
-    AdmittedTurnContextAssembly,
-> {
+) -> impl CompositeChip<TurnContextTailContext<'a>, TurnContextTailRequest, AdmittedTurnContextAssembly, > {
     StaticChain::bind_chips(
         "S5TurnContextTailProjectionPlan",
         "tail_req",
@@ -2210,11 +2246,7 @@ fn fit_auxiliary_compaction_prompt(
 /// folds older checkpoint history when triggered, or slices & excerpts an auxiliary compaction prompt.
 #[compile_chips(typed)]
 pub fn s5_step_context_budget_plan<'a>(
-) -> impl CompositeChip<
-    StepContextBudgetContext<'a>,
-    StepContextBudgetRequest,
-    AdmittedStepContextBudgetOutcome,
-> {
+) -> impl CompositeChip<StepContextBudgetContext<'a>, StepContextBudgetRequest, AdmittedStepContextBudgetOutcome, > {
     StaticChain::bind_chips(
         "S5StepContextBudgetPlan",
         "step_budget_req",
@@ -2616,10 +2648,9 @@ pub enum AdmittedCheckpointRotationDecision {
     Rejected { code: &'static str, message: String },
 }
 
-fn evaluate_post_rotation_final_budget(
-    ctx: &CheckpointRotationCommitContext<'_>,
-    req: CheckpointRotationCommitRequest,
-) -> Result<PostRotationBudgetPort, String> {
+impl L0ThresholdFold<CheckpointRotationCommitContext<'_>> for CheckpointRotationCommitRequest {
+    type Output = PostRotationBudgetPort;
+    fn fold(ctx: &CheckpointRotationCommitContext<'_>, req: Self) -> Result<Self::Output, String> {
     let rejected_with_retained = req.retained_steps > 0
         && ctx.budget.decide(Stage::Final, req.after_tokens) == Action::Reject;
     Ok(PostRotationBudgetPort {
@@ -2628,6 +2659,7 @@ fn evaluate_post_rotation_final_budget(
         retained_steps: req.retained_steps,
         rejected_with_retained,
     })
+}
 }
 
 fn split_displaced_retained_steps_or_publish(
@@ -2681,22 +2713,17 @@ fn split_displaced_retained_steps_or_publish(
 /// Compile-time validated pure circuit #5: adjudicates post-rotation `Stage::Final` token budget
 /// and splits displaced retained assistant/tool steps when the new handoff exceeds the replaced prefix.
 #[compile_chips(typed)]
-pub fn s5_checkpoint_rotation_commit_plan<'a>() -> impl CompositeChip<
-    CheckpointRotationCommitContext<'a>,
-    CheckpointRotationCommitRequest,
-    AdmittedCheckpointRotationDecision,
-> {
+pub fn s5_checkpoint_rotation_commit_plan<'a>() -> impl CompositeChip<CheckpointRotationCommitContext<'a>, CheckpointRotationCommitRequest, AdmittedCheckpointRotationDecision, > {
     StaticChain::bind_chips(
         "S5CheckpointRotationCommitPlan",
         "rotation_commit_req",
         "admitted_rotation_decision",
         [
-            Chip::new(
-                "EvaluatePostRotationFinalBudget",
+            Chip::new("L0ThresholdFold",
                 "rotation_commit_req",
                 "post_rotation_budget",
                 Effect::Pure,
-                evaluate_post_rotation_final_budget,
+                l0_threshold_fold,
             ),
             Chip::new(
                 "SplitDisplacedRetainedStepsOrPublish",
@@ -3690,5 +3717,274 @@ mod tests {
             m.content
                 .contains("<project-swarm-concurrency mode=\"parallel\" maxConcurrency=\"6\" maxParallelFanout=\"5\">")
         }));
+    }
+
+    #[test]
+    fn warm_prefix_lock_stops_before_project_swarm_concurrency_wrapper() {
+        let msgs = vec![
+            ModelMessage {
+                role: MessageRole::System,
+                content: "SYS".into(),
+                images: vec![],
+                tool_calls: vec![],
+                tool_call_id: None,
+            },
+            ModelMessage {
+                role: MessageRole::User,
+                content: "Initial Directive".into(),
+                images: vec![],
+                tool_calls: vec![],
+                tool_call_id: None,
+            },
+            ModelMessage {
+                role: MessageRole::User,
+                content: "<project-swarm-concurrency mode=\"parallel\" maxConcurrency=\"6\" maxParallelFanout=\"5\">\npolicy\n</project-swarm-concurrency>".into(),
+                images: vec![],
+                tool_calls: vec![],
+                tool_call_id: None,
+            },
+            ModelMessage {
+                role: MessageRole::Assistant,
+                content: "working".into(),
+                images: vec![],
+                tool_calls: vec![],
+                tool_call_id: None,
+            },
+        ];
+        assert_eq!(detect_locked_base_prefix_len(&msgs, None), Some(2));
+    }
+
+    #[test]
+    fn warm_resume_preserves_frozen_prefix_when_swarm_concurrency_flips_across_turns() {
+        let snap: TaskSnapshot = serde_json::from_value(json!({
+            "taskId": "task-warm-concurrency",
+            "title": "Warm Concurrency Prefix",
+            "directive": "Coordinate work",
+            "agentKey": "proj:implicit",
+            "projectId": "proj",
+            "ownerEpoch": 1,
+            "status": "running",
+            "stage": "executing",
+            "turnCount": 2,
+            "createdAt": "2026-12-18T00:00:00Z",
+            "updatedAt": "2026-12-18T00:00:00Z",
+        }))
+        .expect("sample TaskSnapshot");
+        let entries = vec![
+            JournalEntry {
+                seq: 1,
+                ts: "2026-12-18T00:00:00Z".into(),
+                kind: "task.created".into(),
+                data: BTreeMap::from([("directive".into(), json!("Coordinate work"))]),
+            },
+            JournalEntry {
+                seq: 2,
+                ts: "2026-12-18T00:00:01Z".into(),
+                kind: "task.started".into(),
+                data: BTreeMap::new(),
+            },
+        ];
+        let turn1_msgs = vec![
+            ModelMessage {
+                role: MessageRole::System,
+                content: "SYS".into(),
+                images: vec![],
+                tool_calls: vec![],
+                tool_call_id: None,
+            },
+            ModelMessage {
+                role: MessageRole::User,
+                content: "Coordinate work".into(),
+                images: vec![],
+                tool_calls: vec![],
+                tool_call_id: None,
+            },
+            ModelMessage {
+                role: MessageRole::User,
+                content: "<project-swarm-concurrency mode=\"parallel\" maxConcurrency=\"6\" maxParallelFanout=\"5\">\nparallel\n</project-swarm-concurrency>".into(),
+                images: vec![],
+                tool_calls: vec![],
+                tool_call_id: None,
+            },
+            ModelMessage {
+                role: MessageRole::Assistant,
+                content: "step 1 done".into(),
+                images: vec![],
+                tool_calls: vec![],
+                tool_call_id: None,
+            },
+        ];
+        let cached = CachedLiveTurnContext {
+            inbox: None,
+            holder: "proj:implicit".into(),
+            role: ConsoleAgentRole::Implicit,
+            workspace_cwd: None,
+            checkpoint_count: 0,
+            seen_journal_len: entries.len(),
+            messages: turn1_msgs.clone(),
+        };
+        let prefix_ctx = TurnContextPrefixContext {
+            policy: &DEFAULT_TURN_CONTEXT_POLICY_TABLE,
+            snap: &snap,
+            holder: "proj:implicit",
+            role: ConsoleAgentRole::Implicit,
+            journal_entries: &entries,
+            static_system_prompt: "SYS".into(),
+            memory_prompt: None,
+            persona_prompt: None,
+            mail_history: &[],
+            cached_live: Some(cached),
+        };
+        let prefix = s5_turn_context_prefix_and_resume_plan()
+            .run(
+                &prefix_ctx,
+                TurnContextPrefixRequest {
+                    has_candidate_tail: false,
+                },
+            )
+            .unwrap();
+        assert!(prefix.resumed_live);
+        assert_eq!(
+            prefix.layout.frozen_len, 2,
+            "warm prefix lock must stop before <project-swarm-concurrency> wrapper"
+        );
+        assert_eq!(prefix.messages, turn1_msgs[..2].to_vec());
+
+        let empty_failed = HashSet::new();
+        let serial_policy = crate::fsm::evaluate_project_swarm_concurrency_policy(
+            &ha_types::ProjectConcurrencyConfig {
+                high_concurrency: false,
+                max_concurrency: 2,
+            },
+        );
+        let tail_ctx = TurnContextTailContext {
+            policy: &DEFAULT_TURN_CONTEXT_POLICY_TABLE,
+            snap: &snap,
+            holder: "proj:implicit",
+            journal_entries: &entries,
+            mail_history: &[],
+            active_failed_provider_children: &empty_failed,
+            manager_diagnosis: None,
+            project_swarm_policy: Some(serial_policy),
+            prefix_plan: prefix,
+            saved_tail: None,
+        };
+        let assembled = s5_turn_context_tail_projection_plan()
+            .run(
+                &tail_ctx,
+                TurnContextTailRequest {
+                    include_manager_diagnosis: false,
+                },
+            )
+            .unwrap();
+        assert!(assembled.messages.starts_with(&turn1_msgs));
+        assert!(assembled.messages.last().unwrap().content.contains("mode=\"serial\""));
+    }
+
+    #[test]
+    fn bug_0028_context_layer_order_and_tail_checkpoint_pointer() {
+        let pos = |layer: Layer| TURN_LAYERS.iter().position(|r| r.layer == layer).unwrap();
+        assert!(
+            pos(Layer::System) < pos(Layer::Persona)
+                && pos(Layer::Persona) < pos(Layer::Directive)
+                && pos(Layer::Directive) < pos(Layer::Memory)
+                && pos(Layer::Memory) < pos(Layer::Checkpoints)
+                && pos(Layer::Checkpoints) < pos(Layer::Active),
+            "prefix order must be System -> Persona -> Directive -> Memory -> Checkpoints -> Active"
+        );
+
+        let ckpt = CheckpointData {
+            checkpoint_id: "ckpt-1".into(),
+            title: "第一步完成".into(),
+            summary: "摘要内容".into(),
+            detail: "交接详情内容".into(),
+            outcome: "continued".into(),
+            created_at: "2026-12-18T10:00:00Z".into(),
+            ..Default::default()
+        };
+        let mut snap: TaskSnapshot = serde_json::from_value(json!({
+            "taskId": "task-bug-0028",
+            "title": "Bug 0028 Context Layout",
+            "directive": "完成任务",
+            "agentKey": "proj:implicit",
+            "projectId": "proj",
+            "ownerEpoch": 1,
+            "status": "running",
+            "stage": "executing",
+            "turnCount": 1,
+            "createdAt": "2026-12-18T10:00:00Z",
+            "updatedAt": "2026-12-18T10:00:00Z",
+        }))
+        .expect("sample TaskSnapshot");
+        snap.checkpoints = vec![ckpt.clone()];
+        snap.active_checkpoint_id = Some("ckpt-1".into());
+        snap.checkpoint = Some(ckpt);
+        let entries = vec![JournalEntry {
+            seq: 1,
+            ts: "2026-12-18T10:00:00Z".into(),
+            kind: "checkpoint".into(),
+            data: BTreeMap::from([
+                ("checkpointId".into(), json!("ckpt-1")),
+                ("outcome".into(), json!("continued")),
+            ]),
+        }];
+        let prefix_ctx = TurnContextPrefixContext {
+            policy: &DEFAULT_TURN_CONTEXT_POLICY_TABLE,
+            snap: &snap,
+            holder: "proj:implicit",
+            role: ConsoleAgentRole::Implicit,
+            static_system_prompt: "SYS".into(),
+            memory_prompt: Some("MEM".into()),
+            persona_prompt: Some("PERSONA".into()),
+            journal_entries: &entries,
+            mail_history: &[],
+            cached_live: None,
+        };
+        let prefix = s5_turn_context_prefix_and_resume_plan()
+            .run(
+                &prefix_ctx,
+                TurnContextPrefixRequest {
+                    has_candidate_tail: false,
+                },
+            )
+            .unwrap();
+        assert!(
+            !prefix
+                .messages
+                .iter()
+                .any(|m| m.content.contains("<current-checkpoint-handoff")),
+            "active handoff must NOT be baked into frozen prefix Layer::Checkpoints"
+        );
+
+        let empty_failed = HashSet::new();
+        let tail_ctx = TurnContextTailContext {
+            policy: &DEFAULT_TURN_CONTEXT_POLICY_TABLE,
+            snap: &snap,
+            holder: "proj:implicit",
+            journal_entries: &entries,
+            mail_history: &[],
+            active_failed_provider_children: &empty_failed,
+            manager_diagnosis: None,
+            project_swarm_policy: None,
+            prefix_plan: prefix,
+            saved_tail: None,
+        };
+        let assembled = s5_turn_context_tail_projection_plan()
+            .run(
+                &tail_ctx,
+                TurnContextTailRequest {
+                    include_manager_diagnosis: false,
+                },
+            )
+            .unwrap();
+        assert!(
+            assembled
+                .messages
+                .iter()
+                .skip(assembled.layout.frozen_len)
+                .any(|m| m.content.contains("<checkpoint-pointer active=\"ckpt-1\">")
+                    && m.content.contains("<current-checkpoint-handoff ref=\"ckpt-1\">")),
+            "active handoff pointer must sit in tail after frozen prefix and Active"
+        );
     }
 }

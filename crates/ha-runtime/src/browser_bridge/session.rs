@@ -202,17 +202,27 @@ impl KernelRuntime {
 
         // Ensure session record exists; normalize cdp_port == 0 as unset so ego-browser is preferred
         // when available and retries with valid cdp_port > 0 update the session cleanly.
-        let valid_cdp_port = req.cdp_port.filter(|&p| p > 0);
+        // Backend/normalization decision is owned by the S9 browser op chip.
+        use ha_operators::subjects::s9_edge_channels::{
+            s9_browser_op_plan, BrowserOpPlanRequest, DEFAULT_S9_BROWSER_OP_POLICY_TABLE,
+        };
+        use pipeline_runtime::ontology::CompositeChip;
+        let op_plan = s9_browser_op_plan()
+            .run(
+                &DEFAULT_S9_BROWSER_OP_POLICY_TABLE,
+                BrowserOpPlanRequest {
+                    cdp_port: req.cdp_port,
+                    ego_browser_available: ego_browser_available(),
+                    session_exists: true,
+                },
+            )
+            .expect("S9_BROWSER_OP_PLAN must plan valid browser requests");
+        let valid_cdp_port = op_plan.normalized_cdp_port;
         let (was_new_session, backend, space_name, cdp_port, cdp_target_id, lease_id, mut stream_target_id) = {
             let mut sessions = self.browser_bridge.sessions.lock().unwrap_or_else(|e| e.into_inner());
             let was_new = !sessions.contains_key(&req.session_id);
             let rec = sessions.entry(req.session_id.clone()).or_insert_with(|| {
-                let backend = ha_operators::browser_bridge_op::select_browser_backend(
-                    valid_cdp_port.is_some(),
-                    ego_browser_available(),
-                )
-                .as_str()
-                .to_string();
+                let backend = op_plan.backend.as_str().to_string();
                 BrowserSessionRecord {
                     session_id: req.session_id.clone(),
                     space_name: req
@@ -237,12 +247,19 @@ impl KernelRuntime {
                     .to_string();
             } else if rec.cdp_port == Some(0) {
                 rec.cdp_port = None;
-                rec.backend = ha_operators::browser_bridge_op::select_browser_backend(
-                    false,
-                    ego_browser_available(),
-                )
-                .as_str()
-                .to_string();
+                rec.backend = s9_browser_op_plan()
+                    .run(
+                        &DEFAULT_S9_BROWSER_OP_POLICY_TABLE,
+                        BrowserOpPlanRequest {
+                            cdp_port: None,
+                            ego_browser_available: ego_browser_available(),
+                            session_exists: true,
+                        },
+                    )
+                    .expect("S9_BROWSER_OP_PLAN must plan normalized browser sessions")
+                    .backend
+                    .as_str()
+                    .to_string();
             }
             if req.requester_device_id.is_some() {
                 rec.requester_device_id = req.requester_device_id.clone();
@@ -270,7 +287,26 @@ impl KernelRuntime {
             }
             let (mode, action, snapshot_rec) = {
                 let mut sessions = self.browser_bridge.sessions.lock().unwrap_or_else(|e| e.into_inner());
-                let rec = sessions.get_mut(&req.session_id).unwrap();
+                let Some(rec) = sessions.get_mut(&req.session_id) else {
+                    return BrowserOpResponse {
+                        request_id: req.request_id,
+                        session_id: req.session_id,
+                        ok: false,
+                        control_mode: BrowserControlMode::AgentActive,
+                        device_id: Some(local_device_id),
+                        stream_target_id,
+                        backend: Some(backend),
+                        url: None,
+                        title: None,
+                        snapshot: None,
+                        text: None,
+                        screenshot_path: None,
+                        takeover_required: false,
+                        reason: req.reason,
+                        lease_revision: None,
+                        error: Some("browser session closed during operation".into()),
+                    };
+                };
                 if rec.stream_target_id.is_none() {
                     rec.stream_target_id = stream_target_id.clone();
                 }
@@ -324,7 +360,26 @@ impl KernelRuntime {
         // Acquire atomic op slot on arbitrator
         let begin_res = {
             let mut sessions = self.browser_bridge.sessions.lock().unwrap_or_else(|e| e.into_inner());
-            let rec = sessions.get_mut(&req.session_id).unwrap();
+            let Some(rec) = sessions.get_mut(&req.session_id) else {
+                return BrowserOpResponse {
+                    request_id: req.request_id,
+                    session_id: req.session_id,
+                    ok: false,
+                    control_mode: BrowserControlMode::AgentActive,
+                    device_id: Some(local_device_id),
+                    stream_target_id,
+                    backend: Some(backend),
+                    url: None,
+                    title: None,
+                    snapshot: None,
+                    text: None,
+                    screenshot_path: None,
+                    takeover_required: false,
+                    reason: None,
+                    lease_revision: None,
+                    error: Some("browser session closed during operation".into()),
+                };
+            };
             match rec.arbitrator.begin_agent_op(&req.request_id) {
                 Ok(action) => Ok((action, rec.arbitrator.control_mode)),
                 Err(msg) => Err((msg, rec.arbitrator.control_mode, rec.arbitrator.takeover_reason.clone())),

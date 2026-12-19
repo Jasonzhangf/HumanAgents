@@ -1125,11 +1125,7 @@ fn attribute_cache_drop_root_causes(
 
 /// Compile-time wired S7 multi-dimensional usage telemetry & cache anomaly circuit.
 #[compile_chips(typed)]
-pub fn s7_usage_telemetry_aggregation<'a>() -> impl CompositeChip<
-    UsageTelemetryPlanContext<'a>,
-    UsageTelemetryPlanRequest,
-    UsageStatsReport,
-> {
+pub fn s7_usage_telemetry_aggregation<'a>() -> impl CompositeChip<UsageTelemetryPlanContext<'a>, UsageTelemetryPlanRequest, UsageStatsReport, > {
     StaticChain::bind_chips(
         "S7UsageTelemetryAggregation",
         "usage_telemetry_plan_request",

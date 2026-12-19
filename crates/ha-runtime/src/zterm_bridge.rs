@@ -302,6 +302,13 @@ impl KernelRuntime {
                     }
                 } else {
                     registered = false;
+                    let idle_secs = if hb_rt.power_mode_config().enabled {
+                        120
+                    } else {
+                        25
+                    };
+                    tokio::time::sleep(std::time::Duration::from_secs(idle_secs)).await;
+                    continue;
                 }
                 tokio::time::sleep(std::time::Duration::from_secs(25)).await;
             }
@@ -312,7 +319,12 @@ impl KernelRuntime {
             let mut backoff_secs = 2u64;
             loop {
                 let Some(zt) = rt_arc.load_scoped_zterm_runtime() else {
-                    tokio::time::sleep(std::time::Duration::from_secs(10)).await;
+                    let idle_secs = if rt_arc.power_mode_config().enabled {
+                        120
+                    } else {
+                        10
+                    };
+                    tokio::time::sleep(std::time::Duration::from_secs(idle_secs)).await;
                     continue;
                 };
                 let stream_url = format!("{}/v1/messages/stream?appId={}", zt.base_url, HUMANAGENT_APP_ID);
@@ -448,6 +460,23 @@ impl KernelRuntime {
         &self,
         req: &ZTermHttpTunnelRequest,
     ) -> ZTermHttpTunnelResponse {
+        // Entry-level matrix consumption (audit R5): a tunneled request is a cluster-envelope
+        // route, and the `Actor × Channel × Target` law must be evaluated here rather than being
+        // assumed by the caller. Denial fails closed with 403 and never reaches the local gateway.
+        // The matrix declares the symbolic route name, exactly like `task.stop` / `bug.create`
+        // do for HTTP ops; the concrete topic string (`ha.http.proxy.req.v1`) is the wire value,
+        // not the permission target.
+        if let Err(reason) =
+            ha_config::authorize_route_permission("cluster_peer", "zterm_envelope", "ZTERM_HTTP_REQ_TOPIC")
+        {
+            return ZTermHttpTunnelResponse {
+                request_id: req.request_id.clone(),
+                status: 403,
+                content_type: "application/json; charset=utf-8".into(),
+                body_utf8: Some(json!({ "ok": false, "error": reason }).to_string()),
+                error: Some("route_permission_denied".into()),
+            };
+        }
         let clean_path = req.path.trim_start_matches('/');
         let query = req
             .query

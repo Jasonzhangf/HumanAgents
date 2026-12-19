@@ -10,6 +10,27 @@
 
 import { hydrateShellGrammarFromSchema } from './shell-tool.js';
 import { hydrateProviderDefaultsFromBackend } from './provider-kind-table.js';
+import { hydrateOperationRegistryFromSchema } from './operation-registry.js';
+export {
+  hydrateOperationRegistryFromSchema,
+  isOperationRegistryHydrated,
+  resolveRegisteredOperationId,
+  lookupRegisteredOperation,
+  listRegisteredOperations,
+  listRegisteredEvents,
+  listRegisteredHttpGatewayRoutes,
+  lookupRegisteredToolLabel,
+  lookupRegisteredFileIoKind,
+  lookupRegisteredToolSummaryKind,
+  listRegisteredCliCommands,
+  listRegisteredCliBugOps,
+} from './operation-registry.js';
+
+export function formatDurationMs(ms) {
+  const n = Number(ms);
+  if (!Number.isFinite(n) || n < 0) return '';
+  return n < 1000 ? `${Math.round(n)}ms` : `${(n / 1000).toFixed(1).replace(/\.0$/, '')}s`;
+}
 
 export function findOpEntry(entity, opName) {
   const ops = entity?.availableOperations;
@@ -148,19 +169,16 @@ const APPROVAL_ITEM_META = {
 
 export function classifyApprovalItemKind(item) {
   const key = String(item?.kind || '').trim().toLowerCase();
-  return APPROVAL_ITEM_META[key]?.category || APPROVAL_ITEM_META.task.category;
+  const row = APPROVAL_ITEM_META[key];
+  // No fallback: an unknown approval kind is a contract violation, not a "task confirmation".
+  // Silently re-labelling it would show the user the wrong authorisation target (audit R4).
+  if (!row) throw new Error(`unknown approval item kind: ${key || '<empty>'}`);
+  return row.category;
 }
 
-// @table:ui object=AgentRole kind=agent_role_meta module=ui
-const AGENT_ROLE_META = {
-  ceo:      { shortLabel: 'CEO',  isUserFacing: true,  isUserFacingSession: true,  isSingleSession: true,  pinnedModel: false },
-  explicit: { shortLabel: '显式', isUserFacing: true,  isUserFacingSession: true,  isSingleSession: true,  pinnedModel: false },
-  implicit: { shortLabel: '隐式', isUserFacing: false, isUserFacingSession: false, isSingleSession: false, pinnedModel: false },
-  auditor:  { shortLabel: '审计', isUserFacing: false, isUserFacingSession: true,  isSingleSession: false, pinnedModel: true },
-  memory:   { shortLabel: '记忆', isUserFacing: false, isUserFacingSession: false, isSingleSession: false, pinnedModel: false },
-  reviewer: { shortLabel: '审查', isUserFacing: false, isUserFacingSession: false, isSingleSession: false, pinnedModel: false },
-  patrol:   { shortLabel: '巡检', isUserFacing: false, isUserFacingSession: false, isSingleSession: false, pinnedModel: false },
-};
+// Agent role rows live in `ha_operators::status_projection_op::AGENT_ROLE_UI_META_TABLE`;
+// hydrated exclusively from `GET /api/system/ui-schema` (zero local copy).
+const AGENT_ROLE_META = {};
 
 function roleKeyOf(agentOrRole) {
   if (!agentOrRole) return '';
@@ -170,7 +188,11 @@ function roleKeyOf(agentOrRole) {
 
 function resolveAgentRoleMeta(agentOrRole) {
   const key = roleKeyOf(agentOrRole);
-  return AGENT_ROLE_META[key] || AGENT_ROLE_META.memory;
+  const row = AGENT_ROLE_META[key];
+  // No fallback to `memory`: an unknown role must surface as an error instead of inheriting a
+  // plausible-looking label that hides a missing role declaration (audit R4).
+  if (!row) throw new Error(`unknown agent role: ${key || '<empty>'}`);
+  return row;
 }
 
 export function isUserFacingAgent(agentOrRole) {
@@ -193,11 +215,9 @@ export function resolveAgentRoleShortLabel(agentOrRole) {
   return resolveAgentRoleMeta(agentOrRole).shortLabel;
 }
 
-// @table:ui object=ClusterRole kind=cluster_role_meta module=ui
-const CLUSTER_ROLE_META = {
-  active_ceo:      { isActiveCeo: true,  label: '全局主节点', shortLabel: '主节点' },
-  local_president: { isActiveCeo: false, label: '本地节点',   shortLabel: '本地节点' },
-};
+// Cluster role rows live in `ha_operators::status_projection_op::CLUSTER_ROLE_UI_META_TABLE`;
+// hydrated exclusively from `GET /api/system/ui-schema` (zero local copy).
+const CLUSTER_ROLE_META = {};
 
 export function resolveClusterRoleMeta(roleOrCluster) {
   const key = typeof roleOrCluster === 'string'
@@ -208,7 +228,7 @@ export function resolveClusterRoleMeta(roleOrCluster) {
 
 export function resolveClusterRoleLabel(roleOrCluster, { short = false, emptyOnUnknown = false } = {}) {
   const meta = resolveClusterRoleMeta(roleOrCluster);
-  if (!meta) return emptyOnUnknown ? '' : CLUSTER_ROLE_META.local_president.label;
+  if (!meta) return emptyOnUnknown ? '' : '未知角色';
   return short ? meta.shortLabel : meta.label;
 }
 
@@ -407,6 +427,8 @@ export function hydrateUiSchemaFromBackend(schema) {
   mergeMap(liveSchemaTables.designStatuses, schema.designStatuses);
   mergeMap(liveSchemaTables.memoryStatuses, schema.memoryStatuses);
   mergeMap(liveSchemaTables.roleVisibility, schema.roleVisibility);
+  mergeMap(AGENT_ROLE_META, schema.agentRoles);
+  mergeMap(CLUSTER_ROLE_META, schema.clusterRoles);
   if (schema.sliceContracts && typeof schema.sliceContracts === 'object') {
     liveSchemaTables.sliceContracts = { ...schema.sliceContracts };
   }
@@ -415,6 +437,9 @@ export function hydrateUiSchemaFromBackend(schema) {
   }
   if (schema.providerDefaults) {
     hydrateProviderDefaultsFromBackend(schema.providerDefaults);
+  }
+  if (schema.operationRegistry) {
+    hydrateOperationRegistryFromSchema(schema.operationRegistry);
   }
   liveSchemaTables.hydrated = true;
   return true;

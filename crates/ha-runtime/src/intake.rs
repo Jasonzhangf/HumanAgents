@@ -8,7 +8,7 @@ use ha_operators::subjects::s6_intake_settlement::{
     build_intake_context_reference_pure, build_intake_system_prompt,
     effective_intake_first_response_timeout_ms, evaluate_fake_intake_parse_result,
     evaluate_intake_repair_need, plan_cross_project_explicit_dispatch, s6_intake_settlement,
-    s6_session_slash_plan, AdmittedIntakeSettlement, IntakeSettlementAction,
+    plan_session_slash, AdmittedIntakeSettlement, IntakeSettlementAction,
     IntakeSettlementContext, IntakeSettlementRequest, IntakeSettlementRequestBody,
     IntakeWorkspaceProjectFact, SessionSlashContext, SessionSlashMutationKind,
     SessionSlashPlanRequest,
@@ -945,8 +945,7 @@ impl KernelRuntime {
             shared_main_tasks: &shared_main_tasks,
             agent_is_busy: self.is_agent_busy_for_user_input(agent_key),
         };
-        let plan = s6_session_slash_plan()
-            .run(
+        let plan = plan_session_slash(
                 &slash_ctx,
                 SessionSlashPlanRequest {
                     agent_key: agent_key.to_string(),
@@ -1850,11 +1849,11 @@ impl KernelRuntime {
                             }
                         }
                         Decision::Retry => {
-                            if err.code == "provider.first_response_timeout" {
-                                timeout_streak += 1;
-                            } else {
-                                timeout_streak = 0;
-                            }
+                            let retry_plan = ha_operators::subjects::s6_escalation_intake::plan_intake_retry(
+                                &err.code,
+                                timeout_streak,
+                            );
+                            timeout_streak = retry_plan.timeout_streak;
                             let attempt = turn.retry_budget.used();
                             if let Some(g) = guard {
                                 g.update_stage("retrying", attempt as u32, None, Some(&err.message));
@@ -1863,7 +1862,7 @@ impl KernelRuntime {
                                 &live_provider_id,
                                 error_kind,
                                 attempt,
-                                2_000,
+                                retry_plan.base_delay_ms,
                                 agent_key,
                             );
                             let aborted_during_sleep = tokio::select! {

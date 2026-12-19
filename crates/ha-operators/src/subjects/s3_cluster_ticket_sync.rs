@@ -13,6 +13,7 @@
 //! 3. `S9ProviderErrorIntakePlan`:
 //!    `DeduplicateOpenCeoMonitorTask -> SynthesizeCeoProviderRepairDirective`
 
+use crate::l0_shared::{L0IdempotencyGate, l0_idempotency_gate};
 use crate::cluster_op::{
     apply_ticket_report, ClusterEnvelope, ClusterNodeRole, ClusterState, ClusterTicketDispatch,
     ClusterTicketReport, CrossMachineTicketRecord, CrossMachineTicketStatus,
@@ -626,11 +627,7 @@ fn resolve_local_ticket_return_payload(
 
 /// Compile-time wired S3 cross-machine terminal ticket recovery circuit (`S3RemoteTicketRecoveryPlan`).
 #[compile_chips(typed)]
-pub fn s3_remote_ticket_recovery_plan<'a>() -> impl CompositeChip<
-    RemoteTicketRecoveryContext<'a>,
-    RemoteTicketRecoveryRequest,
-    RemoteTicketRecoveryPlan,
-> {
+pub fn s3_remote_ticket_recovery_plan<'a>() -> impl CompositeChip<RemoteTicketRecoveryContext<'a>, RemoteTicketRecoveryRequest, RemoteTicketRecoveryPlan, > {
     StaticChain::bind_chips(
         "S3RemoteTicketRecoveryPlan",
         "remote_ticket_recovery_request",
@@ -904,11 +901,7 @@ fn synthesize_ceo_report_notification_plan(
 
 /// Compile-time wired S3 incoming cross-machine ticket report settlement circuit.
 #[compile_chips(typed)]
-pub fn s3_incoming_ticket_report_settlement_plan<'a>() -> impl CompositeChip<
-    IncomingTicketReportContext<'a>,
-    IncomingTicketReportRequest,
-    IncomingTicketReportPlan,
-> {
+pub fn s3_incoming_ticket_report_settlement_plan<'a>() -> impl CompositeChip<IncomingTicketReportContext<'a>, IncomingTicketReportRequest, IncomingTicketReportPlan, > {
     StaticChain::bind_chips(
         "S3IncomingTicketReportSettlementPlan",
         "incoming_ticket_report_request",
@@ -985,10 +978,9 @@ pub enum ProviderErrorIntakePlan {
     },
 }
 
-fn deduplicate_open_ceo_monitor_task(
-    ctx: &ProviderErrorIntakeContext<'_>,
-    req: ProviderErrorIntakeRequest,
-) -> Result<DedupedProviderError, String> {
+impl L0IdempotencyGate<ProviderErrorIntakeContext<'_>> for ProviderErrorIntakeRequest {
+    type Output = DedupedProviderError;
+    fn decide(ctx: &ProviderErrorIntakeContext<'_>, req: Self) -> Result<Self::Output, String> {
     let dedup_tag = format!(
         "[provider-error:{}:{}:{}]",
         ctx.report.source_node_id.trim(),
@@ -1018,6 +1010,7 @@ fn deduplicate_open_ceo_monitor_task(
         }
     }
     Ok(DedupedProviderError::Miss { dedup_tag })
+}
 }
 
 fn synthesize_ceo_provider_repair_directive(
@@ -1096,22 +1089,17 @@ fn synthesize_ceo_provider_repair_directive(
 
 /// Compile-time wired S9 provider error Active CEO intake & deduplication circuit.
 #[compile_chips(typed)]
-pub fn s9_provider_error_intake_plan<'a>() -> impl CompositeChip<
-    ProviderErrorIntakeContext<'a>,
-    ProviderErrorIntakeRequest,
-    ProviderErrorIntakePlan,
-> {
+pub fn s9_provider_error_intake_plan<'a>() -> impl CompositeChip<ProviderErrorIntakeContext<'a>, ProviderErrorIntakeRequest, ProviderErrorIntakePlan, > {
     StaticChain::bind_chips(
         "S9ProviderErrorIntakePlan",
         "provider_error_intake_request",
         "provider_error_intake_plan",
         [
-            Chip::new(
-                "DeduplicateOpenCeoMonitorTask",
+            Chip::new("L0IdempotencyGate",
                 "provider_error_intake_request",
                 "deduped_provider_error",
                 Effect::Pure,
-                deduplicate_open_ceo_monitor_task,
+                l0_idempotency_gate,
             ),
             Chip::new(
                 "SynthesizeCeoProviderRepairDirective",

@@ -1,6 +1,5 @@
 use crate::codec_transport::{
-    decode_json_response, decode_sse_response, emit_codec_result, emit_encode_error,
-    read_http_status_error, send_http_request, SseFrameSignal,
+    emit_encode_error, execute_encoded_http_sse_observed, EncodedHttpObservation, SseFrameSignal,
 };
 use ha_types::{ModelEvent, ModelRequest, ProviderProtocol};
 use reqwest::Client;
@@ -24,7 +23,7 @@ pub(crate) async fn invoke(
     client: &Client,
     req: &ModelRequest,
     first_response: crate::first_response_timeout_op::FirstResponseSignal,
-    mut on_event: impl FnMut(ModelEvent),
+    on_event: impl FnMut(ModelEvent),
 ) {
     let is_codex = req.endpoint.protocol == ProviderProtocol::CodexResponses;
     let sticky_id = req.session_id.clone().or_else(|| req.cache_key.clone());
@@ -66,27 +65,98 @@ pub(crate) async fn invoke(
             return;
         }
     };
-    let wire_to_internal = encoded.wire_to_internal_tools;
-    let url = encoded.url;
-    let raw_json = encoded.body.get();
+    let url = encoded.url.clone();
+    let sent_headers = encoded.headers.clone();
     let sample_body = if crate::model_sample_op::is_sample_capture_enabled() {
-        serde_json::from_str::<Value>(raw_json).ok()
+        serde_json::from_str::<Value>(encoded.body.get()).ok()
     } else {
         None
     };
-    let body_bytes = raw_json.as_bytes().to_vec();
-    let sent_headers = encoded.headers;
     let proto_label = if is_codex {
         "codex-responses"
     } else {
         "responses"
     };
 
-    let resp = match send_http_request(client, req, &url, &sent_headers, body_bytes, "Responses")
-        .await
-    {
-        Ok(r) => r,
-        Err(err) => {
+    execute_encoded_http_sse_observed(
+        client,
+        req,
+        encoded,
+        req.endpoint.protocol,
+        proto_label,
+        &first_response,
+        classify_responses_sse_frame,
+        |observation| {
+            let (status, response_turn_state, error, usage, finish_reason): (
+                u16,
+                Option<String>,
+                Option<String>,
+                Option<ha_types::ModelUsage>,
+                Option<&str>,
+            ) = match observation {
+                EncodedHttpObservation::TransportError { error } => {
+                    (0, None, Some(error.message.clone()), None, None)
+                }
+                EncodedHttpObservation::StatusError {
+                    status,
+                    response_turn_state,
+                    error,
+                } => (
+                    status,
+                    response_turn_state.map(ToString::to_string),
+                    Some(error.message.clone()),
+                    None,
+                    None,
+                ),
+                EncodedHttpObservation::Completed {
+                    status,
+                    response_turn_state,
+                    result,
+                } => {
+                    let (usage, error, finish_reason) = match result {
+                        Ok(events) => match events.last() {
+                            Some(ModelEvent::Completed {
+                                tool_calls, usage, ..
+                            }) => (
+                                usage.clone(),
+                                None,
+                                Some(
+                                    appsdk_table_engine::find_rule(
+                                        RESPONSE_FINISH_REASON,
+                                        |r| r.0 == tool_calls.is_empty(),
+                                    )
+                                    .expect("unique table rule")
+                                    .expect("empty and non-empty tool call sets have finish reasons")
+                                    .1,
+                                ),
+                            ),
+                            _ => unreachable!("validated response ends with Completed"),
+                        },
+                        Err(err) => (None, Some(err.message.clone()), Some("error")),
+                    };
+                    if result.is_ok() {
+                        if let (Some(sid), Some(value)) =
+                            (sticky_id.as_deref(), response_turn_state)
+                        {
+                            session.sticky = Some(TurnState {
+                                url: url.clone(),
+                                protocol: req.endpoint.protocol,
+                                model: req.endpoint.model.clone(),
+                                sid: sid.into(),
+                                explicit_session: req.session_id.is_some(),
+                                value: value.to_string(),
+                            });
+                        }
+                    }
+                    (
+                        status,
+                        response_turn_state.map(ToString::to_string),
+                        error,
+                        usage,
+                        finish_reason,
+                    )
+                }
+            };
             if let Some(ref sample_val) = sample_body {
                 crate::model_sample_op::capture_model_sample_if_enabled(
                     proto_label,
@@ -96,123 +166,18 @@ pub(crate) async fn invoke(
                     &sent_headers,
                     sample_val,
                     crate::model_sample_op::ModelSampleResponse {
-                        status: 0,
-                        response_turn_state: None,
-                        usage: None,
-                        finish_reason: None,
-                        error: Some(err.message.clone()),
+                        status,
+                        response_turn_state,
+                        usage,
+                        finish_reason: finish_reason.map(Into::into),
+                        error,
                     },
                 );
             }
-            crate::emit_error(err, on_event);
-            return;
-        }
-    };
-
-    let response_turn_state = resp
-        .headers()
-        .get("x-codex-turn-state")
-        .and_then(|v| v.to_str().ok())
-        .map(str::trim)
-        .filter(|s| !s.is_empty())
-        .map(ToString::to_string);
-
-    let status = resp.status();
-    if !status.is_success() {
-        let code = status.as_u16();
-        let err = read_http_status_error(resp, "Responses").await;
-        if let Some(ref sample_val) = sample_body {
-            crate::model_sample_op::capture_model_sample_if_enabled(
-                proto_label,
-                &url,
-                &req.endpoint.model,
-                req.cache_key.as_deref(),
-                &sent_headers,
-                sample_val,
-                crate::model_sample_op::ModelSampleResponse {
-                    status: code,
-                    response_turn_state,
-                    usage: None,
-                    finish_reason: None,
-                    error: Some(err.message.clone()),
-                },
-            );
-        }
-        crate::emit_error(err, on_event);
-        return;
-    }
-
-    let json = resp
-        .headers()
-        .get("content-type")
-        .and_then(|v| v.to_str().ok())
-        .is_some_and(|s| s.to_ascii_lowercase().contains("application/json"));
-    let result = if json {
-        decode_json_response(
-            resp,
-            req.endpoint.protocol,
-            &req.endpoint.model,
-            &wire_to_internal,
-        )
-        .await
-    } else {
-        decode_sse_response(
-            resp,
-            req,
-            req.endpoint.protocol,
-            &wire_to_internal,
-            &first_response,
-            classify_responses_sse_frame,
-            &mut on_event,
-        )
-        .await
-    };
-
-    let (finish_reason, usage, error) = match &result {
-        Ok(events) => match events.last() {
-            Some(ModelEvent::Completed {
-                tool_calls, usage, ..
-            }) => (
-                appsdk_table_engine::find_rule(RESPONSE_FINISH_REASON, |r| r.0 == tool_calls.is_empty()).expect("unique table rule")
-                    .expect("empty and non-empty tool call sets have finish reasons")
-                    .1,
-                usage.clone(),
-                None,
-            ),
-            _ => unreachable!("validated response ends with Completed"),
         },
-        Err(err) => ("error", None, Some(err.message.clone())),
-    };
-    if let Some(ref sample_val) = sample_body {
-        crate::model_sample_op::capture_model_sample_if_enabled(
-            proto_label,
-            &url,
-            &req.endpoint.model,
-            req.cache_key.as_deref(),
-            &sent_headers,
-            sample_val,
-            crate::model_sample_op::ModelSampleResponse {
-                status: status.as_u16(),
-                response_turn_state: response_turn_state.clone(),
-                usage,
-                finish_reason: Some(finish_reason.into()),
-                error,
-            },
-        );
-    }
-    if result.is_ok() {
-        if let (Some(sid), Some(value)) = (sticky_id.as_deref(), response_turn_state) {
-            session.sticky = Some(TurnState {
-                url,
-                protocol: req.endpoint.protocol,
-                model: req.endpoint.model.clone(),
-                sid: sid.into(),
-                explicit_session: req.session_id.is_some(),
-                value,
-            });
-        }
-    }
-    emit_codec_result(result, on_event);
+        on_event,
+    )
+    .await;
 }
 
 fn classify_responses_sse_frame(raw: &str) -> SseFrameSignal {

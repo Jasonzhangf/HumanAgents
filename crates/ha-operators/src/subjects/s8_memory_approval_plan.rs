@@ -11,6 +11,7 @@
 //! 2. `S8PendingMemoryProjectionAndReviewPlan`:
 //!    `FilterPendingHumanApprovableMemories -> ProjectPendingMemoryViews`
 
+use crate::l0_shared::{L0FilterProjection, l0_filter_projection};
 use crate::context_op::build_persona_and_user_reference_message;
 use crate::fsm::{
     enabled_memory_approval_operations, evaluate_memory_curation_trigger,
@@ -766,11 +767,7 @@ fn synthesize_memory_audit_inbox_and_task_plan(
 
 /// Compile-time wired S8 closed-task memory curation activation planner.
 #[compile_chips(typed)]
-pub fn s8_memory_curation_activation_plan<'a>() -> impl CompositeChip<
-    MemoryCurationActivationContext<'a>,
-    MemoryCurationActivationRequest,
-    MemoryCurationActivationPlan,
-> {
+pub fn s8_memory_curation_activation_plan<'a>() -> impl CompositeChip<MemoryCurationActivationContext<'a>, MemoryCurationActivationRequest, MemoryCurationActivationPlan, > {
     StaticChain::bind_chips(
         "S8MemoryCurationActivationPlan",
         "memory_curation_activation_request",
@@ -830,23 +827,17 @@ pub enum PendingMemoryProjectionOutput {
     Summary(Value),
 }
 
-fn filter_pending_human_approvable_memories(
-    ctx: &PendingMemoryProjectionContext<'_>,
-    req: PendingMemoryProjectionRequest,
-) -> Result<FilteredPendingMemories, String> {
-    let indices = ctx
-        .active_memories
-        .iter()
-        .enumerate()
-        .filter_map(|(idx, m)| {
-            (!m.approved && is_memory_approval_op_enabled(m.status, MemoryApprovalOp::HumanApprove))
-                .then_some(idx)
-        })
-        .collect();
+impl L0FilterProjection<PendingMemoryProjectionContext<'_>> for PendingMemoryProjectionRequest {
+    type Output = FilteredPendingMemories;
+    fn project(ctx: &PendingMemoryProjectionContext<'_>, req: Self) -> Result<Self::Output, String> {
+    let indices = crate::l0_shared::l0_filter_indices(&ctx.active_memories, |m| {
+        !m.approved && is_memory_approval_op_enabled(m.status, MemoryApprovalOp::HumanApprove)
+    });
     Ok(FilteredPendingMemories {
         mode: req.mode,
         indices,
     })
+}
 }
 
 fn project_pending_memory_views(
@@ -915,22 +906,17 @@ fn project_pending_memory_views(
 
 /// Compile-time wired S8 pending memory projection circuit (`S8PendingMemoryProjectionAndReviewPlan`).
 #[compile_chips(typed)]
-pub fn s8_pending_memory_projection_plan<'a>() -> impl CompositeChip<
-    PendingMemoryProjectionContext<'a>,
-    PendingMemoryProjectionRequest,
-    PendingMemoryProjectionOutput,
-> {
+pub fn s8_pending_memory_projection_plan<'a>() -> impl CompositeChip<PendingMemoryProjectionContext<'a>, PendingMemoryProjectionRequest, PendingMemoryProjectionOutput, > {
     StaticChain::bind_chips(
         "S8PendingMemoryProjectionAndReviewPlan",
         "pending_memory_projection_request",
         "pending_memory_projection_output",
         [
-            Chip::new(
-                "FilterPendingHumanApprovableMemories",
+            Chip::new("L0FilterProjection",
                 "pending_memory_projection_request",
                 "filtered_pending_memories",
                 Effect::Pure,
-                filter_pending_human_approvable_memories,
+                l0_filter_projection,
             ),
             Chip::new(
                 "ProjectPendingMemoryViews",

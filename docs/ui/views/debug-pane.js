@@ -32,8 +32,9 @@ import {
   resolveDebugStatusLabel,
 } from '../operators/op-table.js';
 import { captureNavGuard, isNavGuardCurrent } from '../operators/ui-route-table.js';
+import { UiProjectCenterDataChip } from '../operators/inspector-panel-chips.js';
 
-export function renderRegistryTree(key, value, openByDefault = false, depth = 0) {
+function renderRegistryTree(key, value, openByDefault = false, depth = 0) {
   if (value === null || value === undefined || typeof value === 'number' || typeof value === 'boolean') {
     return `<div class="reg-row"><span class="reg-key">${esc(key)}</span><span class="reg-sep">:</span><span class="reg-val">${esc(String(value))}</span></div>`;
   }
@@ -189,25 +190,18 @@ function buildCallChainPaneHtml(centerTaskId, activeAgentKey) {
     return '<div class="muted" style="font-size:11px;padding:8px 4px;">暂无调用链</div>';
   }
 
-  const ancestors = [];
-  const seenUp = new Set([cur.taskId]);
-  let walk = cur;
-  while (walk?.parentTaskId && pool.has(walk.parentTaskId) && !seenUp.has(walk.parentTaskId)) {
-    const p = pool.get(walk.parentTaskId);
-    ancestors.unshift(p);
-    seenUp.add(p.taskId);
-    walk = p;
-  }
-
+  const graph = UiProjectCenterDataChip.evaluateCallchain({ targetTaskId: cur.taskId, poolMap: pool });
+  const graphList = graph.found ? graph.allList : allList;
+  const ancestors = graph.found ? graph.ancestors : [];
   const sortChrono = (list) => [...list].sort(
     (a, b) => (Date.parse(a.createdAt || '') || 0) - (Date.parse(b.createdAt || '') || 0),
   );
-  const directChildren = (pid) => sortChrono(allList.filter((t) => t.parentTaskId === pid));
-  const downDeps = (pid) => sortChrono(allList.filter((t) => Array.isArray(t.dependsOn) && t.dependsOn.includes(pid)));
+  const directChildren = (pid) => sortChrono((graph.found && graph.childrenByParent.get(pid)) || graphList.filter((t) => t.parentTaskId === pid));
+  const downDeps = (pid) => (pid === cur.taskId && graph.found) ? sortChrono(graph.downDeps) : sortChrono(graphList.filter((t) => Array.isArray(t.dependsOn) && t.dependsOn.includes(pid)));
   const crossSpawns = (tk, seen) => {
     if (!tk?.agentKey) return [];
     const curMs = Date.parse(tk.createdAt || '') || 0;
-    return sortChrono(allList.filter((t) => {
+    return sortChrono(graphList.filter((t) => {
       if (t.taskId === tk.taskId || t.parentTaskId === tk.taskId) return false;
       if (seen.has(t.taskId)) return false;
       if (t.creatorId !== tk.agentKey) return false;

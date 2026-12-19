@@ -45,16 +45,26 @@ pub(crate) fn attach_available_ops<T: Serialize>(mut val: Value, ops: T) -> Valu
     val
 }
 
+/// Single JSON error envelope for every HTTP route: always `{ "ok": false, "error": <message> }`.
+pub(crate) fn error_json(status: StatusCode, msg: impl Into<String>) -> (StatusCode, Json<Value>) {
+    (status, Json(json!({ "ok": false, "error": msg.into() })))
+}
+
+/// Single HTTP error response converter `(StatusCode, message) -> Response`.
+pub(crate) fn api_error(status: StatusCode, msg: impl Into<String>) -> Response {
+    error_json(status, msg).into_response()
+}
+
 pub(crate) fn json_ok_or_bad_request<E: std::fmt::Display>(res: Result<Value, E>) -> Response {
     match res {
         Ok(v) => (StatusCode::OK, Json(v)).into_response(),
-        Err(e) => (StatusCode::BAD_REQUEST, Json(json!({ "ok": false, "error": e.to_string() }))).into_response(),
+        Err(e) => api_error(StatusCode::BAD_REQUEST, e.to_string()),
     }
 }
 
 pub(crate) fn json_created_or_bad_request<E: std::fmt::Display>(res: Result<Value, E>) -> Response {
     match res {
         Ok(v) => (StatusCode::CREATED, Json(v)).into_response(),
-        Err(e) => (StatusCode::BAD_REQUEST, Json(json!({ "ok": false, "error": e.to_string() }))).into_response(),
+        Err(e) => api_error(StatusCode::BAD_REQUEST, e.to_string()),
     }
 }

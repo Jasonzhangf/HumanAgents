@@ -5,6 +5,7 @@
 import {
   esc,
   formatTimelineTimestamp,
+  formatDurationMs,
   isTaskActiveRun,
   isTaskFailed,
   isTaskLiveOrReview,
@@ -13,7 +14,19 @@ import {
   isTaskWaitingOrBlocked,
 } from './op-table.js';
 
-export { esc };
+export { esc, formatDurationMs };
+
+export function formatElapsedSeconds(ms) {
+  const n = Number(ms);
+  if (!Number.isFinite(n) || n <= 0) return '0.0s';
+  if (n < 60_000) return `${(n / 1000).toFixed(1)}s`;
+  const m = Math.floor(n / 60_000);
+  const rem = Math.round((n % 60_000) / 1000);
+  const carry = rem >= 60 ? 1 : 0;
+  const mins = m + carry;
+  const secs = String(carry ? 0 : rem).padStart(2, '0');
+  return `${mins}m${secs}s`;
+}
 
 export function normalizeText(raw) {
   const text = String(raw || '').trim();

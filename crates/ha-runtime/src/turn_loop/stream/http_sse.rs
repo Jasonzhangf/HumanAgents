@@ -52,6 +52,7 @@ impl KernelRuntime {
     ) -> Vec<ModelMessage> {
         let tools = &tool_policy.tools;
         let mut turn_file_changes: Vec<FileChangeRecord> = Vec::new();
+        let mut turn_tool_calls_used: usize = 0;
         let mut turn_tool_trace: Vec<String> = Vec::new();
         let mut tool_progress = Vec::new();
         let mut committed = TurnStepCounters { used_failover, ..Default::default() };
@@ -277,7 +278,7 @@ impl KernelRuntime {
                                                         &mut messages, &mut prompt, &mut endpoint,
                                                         &mut resolved_provider_id, &mut resolved_key_id, turn,
                                                         &mut tried_providers, is_ceo_emergency_pool, &debug_path,
-                                                        role, layout, &mut turn_file_changes, &mut turn_tool_trace,
+                                                        role, layout, &mut turn_file_changes, &mut turn_tool_calls_used, &mut turn_tool_trace,
                                                         &mut tool_progress, &mut last_failed_tool,
                                                         &mut consecutive_tool_failures, &mut pending_rotation,
                                                         &mut rotated_this_step, &stat_project_id, stat_agent_cat,
@@ -405,6 +406,7 @@ impl KernelRuntime {
         role: ConsoleAgentRole,
         layout: &mut super::super::context::TurnLayout,
         turn_file_changes: &mut Vec<FileChangeRecord>,
+        turn_tool_calls_used: &mut usize,
         turn_tool_trace: &mut Vec<String>,
         tool_progress: &mut Vec<ha_operators::fsm::turn_fsm_op::ToolExecution>,
         last_failed_tool: &mut Option<String>,
@@ -670,6 +672,7 @@ impl KernelRuntime {
                         super::super::tool_exec::TurnToolState {
                             messages: std::mem::take(messages),
                             turn_file_changes: std::mem::take(turn_file_changes),
+                            turn_tool_calls_used: *turn_tool_calls_used,
                             turn_tool_trace: std::mem::take(turn_tool_trace),
                             progress: std::mem::take(tool_progress),
                             last_failed_tool: last_failed_tool.take(),
@@ -684,6 +687,7 @@ impl KernelRuntime {
                 *prompt = batch_outcome.prompt;
                 *messages = batch_outcome.state.messages;
                 *turn_file_changes = batch_outcome.state.turn_file_changes;
+                *turn_tool_calls_used = batch_outcome.state.turn_tool_calls_used;
                 *turn_tool_trace = batch_outcome.state.turn_tool_trace;
                 *tool_progress = batch_outcome.state.progress;
                 *last_failed_tool = batch_outcome.state.last_failed_tool;

@@ -5,50 +5,7 @@ use super::*;
 
 /// Detects host total physical memory in MiB without spawning any subprocesses.
 pub fn detect_host_memory_mb() -> u64 {
-    #[cfg(target_os = "macos")]
-    {
-        extern "C" {
-            fn sysctlbyname(
-                name: *const std::ffi::c_char,
-                oldp: *mut std::ffi::c_void,
-                oldlenp: *mut usize,
-                newp: *mut std::ffi::c_void,
-                newlen: usize,
-            ) -> i32;
-        }
-        let mut mem_bytes: u64 = 0;
-        let mut size = std::mem::size_of::<u64>();
-        let name = b"hw.memsize\0";
-        let rc = unsafe {
-            sysctlbyname(
-                name.as_ptr() as *const std::ffi::c_char,
-                &mut mem_bytes as *mut u64 as *mut std::ffi::c_void,
-                &mut size,
-                std::ptr::null_mut(),
-                0,
-            )
-        };
-        if rc == 0 && mem_bytes > 0 {
-            return mem_bytes / (1024 * 1024);
-        }
-    }
-    #[cfg(target_os = "linux")]
-    {
-        if let Ok(raw) = std::fs::read_to_string("/proc/meminfo") {
-            for line in raw.lines() {
-                if let Some(rest) = line.strip_prefix("MemTotal:") {
-                    if let Some(kb) = rest
-                        .split_whitespace()
-                        .next()
-                        .and_then(|s| s.parse::<u64>().ok())
-                    {
-                        return kb / 1024;
-                    }
-                }
-            }
-        }
-    }
-    8_192
+    crate::platform::total_memory_mb()
 }
 
 /// Hardware-adaptive Tokio thread sizing and hot cache limits:
@@ -60,8 +17,8 @@ pub fn adaptive_host_profile(low_power: bool) -> (&'static str, usize, usize, us
         .map(|n| n.get())
         .unwrap_or(4);
     let mem_mb = detect_host_memory_mb();
-    if low_power {
-        ("low-power", 2, 8, 4)
+    if low_power || mem_mb < 1_024 || cores <= 1 {
+        ("low-power", 1, 4, 2)
     } else if mem_mb < 4_096 || cores <= 4 {
         ("compact", cores.clamp(2, 4), 8, 4)
     } else if mem_mb < 24_576 || cores < 16 {
@@ -142,7 +99,7 @@ impl KernelRuntime {
             return Err("playgroundDir 不能为空".to_string());
         }
         let expanded = if let Some(rest) = trimmed.strip_prefix("~/") {
-            let home = std::env::var("HOME").unwrap_or_default();
+            let home = ha_types::home_dir().map(|p| p.to_string_lossy().into_owned()).unwrap_or_default();
             if home.is_empty() {
                 PathBuf::from(trimmed)
             } else {

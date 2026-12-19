@@ -12,7 +12,7 @@ use chrono::Utc;
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use std::collections::{HashMap, HashSet, VecDeque};
-use std::path::{Path, PathBuf};
+use std::path::Path;
 use std::sync::{Arc, Mutex, OnceLock};
 use std::time::{Duration, Instant};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
@@ -133,27 +133,6 @@ fn write_json_0600(path: &Path, val: &Value) -> Result<(), String> {
 fn append_jsonl_0600(path: &Path, val: &Value) {
     if let Err(e) = ha_types::append_jsonl_line_with_mode(path, val, Some(0o600)) {
         eprintln!("[qqbot-rust] append_jsonl_0600 error: {e}");
-    }
-}
-
-pub(crate) fn maybe_migrate_legacy_state(state_dir: &Path) {
-    let _ = std::fs::create_dir_all(state_dir);
-    let Some(home) = std::env::var_os("HOME") else {
-        return;
-    };
-    let legacy = PathBuf::from(home)
-        .join(".local")
-        .join("share")
-        .join("qqbot-channel")
-        .join("state");
-    for name in ["credentials.json", "target.json"] {
-        let dst = state_dir.join(name);
-        let src = legacy.join(name);
-        if !dst.exists() && src.is_file() {
-            if let Ok(raw) = std::fs::read_to_string(&src) {
-                let _ = ha_store::write_file_atomic(&dst, &raw);
-            }
-        }
     }
 }
 
@@ -611,7 +590,6 @@ pub(crate) async fn native_send_media(
 }
 
 pub(crate) async fn native_qqbot_status(client: &reqwest::Client, state_dir: &Path) -> Value {
-    maybe_migrate_legacy_state(state_dir);
     let all_creds = load_all_credentials(state_dir);
     let active_creds = load_active_credentials(state_dir).ok();
     let mut bots = Vec::with_capacity(all_creds.len());
@@ -1072,7 +1050,6 @@ pub(crate) async fn native_start_gateway(
     daemon_port: u16,
 ) -> Result<Value, String> {
     let state_dir = rt.qqbot_state_dir();
-    maybe_migrate_legacy_state(&state_dir);
     let creds = load_active_credentials(&state_dir)?;
     native_stop_gateway(&state_dir);
 
@@ -1125,16 +1102,12 @@ pub(crate) async fn native_start_gateway(
                 let mut seen_ids: VecDeque<String> = VecDeque::with_capacity(512);
         let mut seen_set: HashSet<String> = HashSet::with_capacity(512);
         let batches: Arc<Mutex<HashMap<String, PendingBatch>>> = Arc::new(Mutex::new(HashMap::new()));
-        let window_ms = std::env::var("HA_QQBOT_BATCH_WINDOW_MS")
-            .ok()
-            .and_then(|s| s.parse::<u64>().ok())
-            .filter(|&n| n > 0)
-            .unwrap_or(30_000);
-        let max_wait_ms = std::env::var("HA_QQBOT_BATCH_MAX_WAIT_MS")
-            .ok()
-            .and_then(|s| s.parse::<u64>().ok())
-            .filter(|&n| n > 0)
-            .unwrap_or(60_000);
+        let window_ms = ha_config::env_tuning_table::env_tuning_u64_or_default(
+            "HA_QQBOT_BATCH_WINDOW_MS",
+        );
+        let max_wait_ms = ha_config::env_tuning_table::env_tuning_u64_or_default(
+            "HA_QQBOT_BATCH_MAX_WAIT_MS",
+        );
 
         // Background 1s batch-flush ticker for 30s trailing / 60s max-wait coalescing.
         let batches_flusher = Arc::clone(&batches);

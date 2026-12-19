@@ -11,6 +11,7 @@ import android.net.Network
 import android.net.Uri
 import android.os.Build
 import android.os.Bundle
+import android.provider.Settings
 import android.view.ViewGroup
 import android.webkit.ValueCallback
 import android.webkit.WebChromeClient
@@ -44,6 +45,18 @@ class MainActivity : AppCompatActivity() {
     private var filePathCallback: ValueCallback<Array<Uri>>? = null
     private val failoverInFlight = AtomicBoolean(false)
     private var networkCallback: ConnectivityManager.NetworkCallback? = null
+    private var pendingFocusCeo: Boolean = false
+    private var floatingSnapshot: CeoFloatingSnapshot = CeoFloatingSnapshot()
+
+    private val overlayPermissionLauncher = registerForActivityResult(
+        ActivityResultContracts.StartActivityForResult()
+    ) {
+        if (Settings.canDrawOverlays(this)) {
+            startCeoFloatingService()
+        } else {
+            Toast.makeText(this, "请授予“显示在其他应用上层”权限以启用 CEO 全局悬浮球", Toast.LENGTH_LONG).show()
+        }
+    }
 
     private val fileChooserLauncher = registerForActivityResult(
         ActivityResultContracts.StartActivityForResult()
@@ -66,6 +79,7 @@ class MainActivity : AppCompatActivity() {
     @SuppressLint("SetJavaScriptEnabled")
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        pendingFocusCeo = intent?.getBooleanExtra(CeoFloatingService.EXTRA_FOCUS_CEO, false) == true
         ensureNotificationChannel()
 
         // Standard edge-to-edge system bar protection: dark status/nav bars with light icons,
@@ -116,6 +130,9 @@ class MainActivity : AppCompatActivity() {
             settings.loadWithOverviewMode = true
             settings.cacheMode = android.webkit.WebSettings.LOAD_DEFAULT
             settings.mixedContentMode = android.webkit.WebSettings.MIXED_CONTENT_COMPATIBILITY_MODE
+            settings.setSupportZoom(false)
+            settings.builtInZoomControls = false
+            settings.displayZoomControls = false
         }
 
         val bridge = NativeBridge(
@@ -135,6 +152,16 @@ class MainActivity : AppCompatActivity() {
             onInstallDownloadedUpdate = {
                 runOnUiThread {
                     AppUpdater.installDownloadedUpdate(this@MainActivity)
+                }
+            },
+            onSyncCeoFloatingState = { obj ->
+                val updated = CeoFloatingState.fromBridgeJson(obj, floatingSnapshot.copy(endpoint = floatingSnapshot.endpoint.ifEmpty { activeEndpoint }))
+                floatingSnapshot = updated
+                CeoFloatingService.updateSnapshot(updated)
+            },
+            onToggleGlobalFloatingWindow = { enabled ->
+                runOnUiThread {
+                    if (enabled) enableOrRequestCeoFloating() else stopCeoFloatingService()
                 }
             },
         )
@@ -157,6 +184,10 @@ class MainActivity : AppCompatActivity() {
                     // Re-sync any cached WiFi APK update pill & trigger silent WiFi-only latest check
                     AppUpdater.notifyWebViewUpdateReady(view)
                     AppUpdater.checkForUpdate(this@MainActivity, activeEndpoint, silent = true, webView = view)
+                    if (pendingFocusCeo) {
+                        pendingFocusCeo = false
+                        view?.evaluateJavascript("window.__HA_FOCUS_CEO__ && window.__HA_FOCUS_CEO__()", null)
+                    }
                 }
             }
 
@@ -215,6 +246,15 @@ class MainActivity : AppCompatActivity() {
             connectEndpoint(candidates.first())
         } else {
             showEndpointDialog()
+        }
+    }
+
+    override fun onNewIntent(intent: Intent) {
+        super.onNewIntent(intent)
+        setIntent(intent)
+        if (intent.getBooleanExtra(CeoFloatingService.EXTRA_FOCUS_CEO, false)) {
+            pendingFocusCeo = false
+            webView.evaluateJavascript("window.__HA_FOCUS_CEO__ && window.__HA_FOCUS_CEO__()", null)
         }
     }
 
@@ -417,8 +457,45 @@ class MainActivity : AppCompatActivity() {
                 Toast.makeText(this, "正在并发探测最佳可用地址...", Toast.LENGTH_SHORT).show()
                 probeAndConnectBest(savedList, fallbackUrl = activeEndpoint.ifEmpty { savedList.first() })
             }
+        } else {
+            val floatLabel = if (CeoFloatingService.isRunning) "关闭全局悬浮球" else "开启全局悬浮球"
+            builder.setNeutralButton(floatLabel) { _, _ ->
+                if (CeoFloatingService.isRunning) stopCeoFloatingService() else enableOrRequestCeoFloating()
+            }
         }
         builder.show()
+    }
+
+    private fun enableOrRequestCeoFloating() {
+        if (!Settings.canDrawOverlays(this)) {
+            Toast.makeText(this, "请在系统设置中允许显示在其他应用上层", Toast.LENGTH_SHORT).show()
+            val intent = Intent(
+                Settings.ACTION_MANAGE_OVERLAY_PERMISSION,
+                Uri.parse("package:$packageName"),
+            )
+            overlayPermissionLauncher.launch(intent)
+            return
+        }
+        startCeoFloatingService()
+    }
+
+    private fun startCeoFloatingService() {
+        if (floatingSnapshot.endpoint.isEmpty() && activeEndpoint.isNotEmpty()) {
+            floatingSnapshot = floatingSnapshot.copy(endpoint = activeEndpoint)
+        }
+        CeoFloatingService.updateSnapshot(floatingSnapshot)
+        val intent = Intent(this, CeoFloatingService::class.java)
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+            startForegroundService(intent)
+        } else {
+            startService(intent)
+        }
+        Toast.makeText(this, "已开启 CEO 全局悬浮球", Toast.LENGTH_SHORT).show()
+    }
+
+    private fun stopCeoFloatingService() {
+        stopService(Intent(this, CeoFloatingService::class.java))
+        Toast.makeText(this, "已关闭 CEO 全局悬浮球", Toast.LENGTH_SHORT).show()
     }
 
     private fun ensureNotificationChannel() {

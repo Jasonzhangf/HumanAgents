@@ -940,11 +940,7 @@ fn build_ownership_return_settlement_plan(
 /// Compile-time wired S5 Ownership Return Settlement planner (`S5OwnershipReturnSettlement`).
 #[compile_chips(typed)]
 pub fn s5_ownership_return_settlement<'a>(
-) -> impl CompositeChip<
-    OwnershipReturnContext<'a>,
-    OwnershipReturnSettlementRequest,
-    AdmittedOwnershipReturnSettlement,
-> + 'a {
+) -> impl CompositeChip<OwnershipReturnContext<'a>, OwnershipReturnSettlementRequest, AdmittedOwnershipReturnSettlement, > + 'a {
     StaticChain::bind_chips(
         "S5OwnershipReturnSettlement",
         "ownership_return_settlement_request",
@@ -1052,11 +1048,7 @@ fn build_hybrid_peer_handoff_settlement_plan(
 /// Compile-time wired S5 Hybrid Peer Handoff Settlement planner (`S5HybridPeerHandoffSettlement`).
 #[compile_chips(typed)]
 pub fn s5_hybrid_peer_handoff_settlement<'a>(
-) -> impl CompositeChip<
-    HybridPeerHandoffContext<'a>,
-    HybridPeerHandoffRequest,
-    AdmittedHybridPeerHandoffPlan,
-> + 'a {
+) -> impl CompositeChip<HybridPeerHandoffContext<'a>, HybridPeerHandoffRequest, AdmittedHybridPeerHandoffPlan, > + 'a {
     StaticChain::bind_chips(
         "S5HybridPeerHandoffSettlement",
         "hybrid_peer_handoff_request",
@@ -1240,4 +1232,182 @@ mod tests {
             .expect("6 bounces triggers advisory");
         assert!(adv.contains("连续往返 6 次"));
     }
+}
+
+
+// ---------------------------------------------------------------------------
+// PI RPC turn settlement chip
+// ---------------------------------------------------------------------------
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum PiRpcTurnSettlementRequest {
+    State {
+        committed: bool,
+        has_controller_abort_reason: bool,
+        process_failed_exit: bool,
+        diff_ok: bool,
+        saw_settled: bool,
+        has_last_text: bool,
+        has_streamed_text: bool,
+    },
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum PiRpcTurnSettlementAction {
+    FailDiff,
+    CommittedLastText,
+    CommittedStreamedText,
+    CommittedFallback,
+    FailAbort,
+    FailProcess,
+    FailMissingSettled,
+    SuccessLastText,
+    SuccessStreamedText,
+    FailNoText,
+}
+
+#[derive(Debug, Clone, Copy)]
+struct PiRpcSettlementRule {
+    committed: Option<bool>,
+    abort: Option<bool>,
+    process_failed: Option<bool>,
+    diff_ok: Option<bool>,
+    settled: Option<bool>,
+    last_text: Option<bool>,
+    streamed_text: Option<bool>,
+    action: PiRpcTurnSettlementAction,
+}
+
+// @table:decisions object=PiRpcTurnSettlement module=s5_turn_settlement
+const PI_RPC_TURN_SETTLEMENT_TABLE: &[PiRpcSettlementRule] = &[
+    PiRpcSettlementRule { committed: Some(true), abort: None, process_failed: None, diff_ok: Some(false), settled: None, last_text: None, streamed_text: None, action: PiRpcTurnSettlementAction::FailDiff },
+    PiRpcSettlementRule { committed: Some(true), abort: None, process_failed: None, diff_ok: Some(true), settled: None, last_text: Some(true), streamed_text: None, action: PiRpcTurnSettlementAction::CommittedLastText },
+    PiRpcSettlementRule { committed: Some(true), abort: None, process_failed: None, diff_ok: Some(true), settled: None, last_text: Some(false), streamed_text: Some(true), action: PiRpcTurnSettlementAction::CommittedStreamedText },
+    PiRpcSettlementRule { committed: Some(true), abort: None, process_failed: None, diff_ok: Some(true), settled: None, last_text: Some(false), streamed_text: Some(false), action: PiRpcTurnSettlementAction::CommittedFallback },
+    PiRpcSettlementRule { committed: Some(false), abort: Some(true), process_failed: None, diff_ok: None, settled: None, last_text: None, streamed_text: None, action: PiRpcTurnSettlementAction::FailAbort },
+    PiRpcSettlementRule { committed: Some(false), abort: Some(false), process_failed: Some(true), diff_ok: None, settled: None, last_text: None, streamed_text: None, action: PiRpcTurnSettlementAction::FailProcess },
+    PiRpcSettlementRule { committed: Some(false), abort: Some(false), process_failed: Some(false), diff_ok: Some(false), settled: None, last_text: None, streamed_text: None, action: PiRpcTurnSettlementAction::FailDiff },
+    PiRpcSettlementRule { committed: Some(false), abort: Some(false), process_failed: Some(false), diff_ok: Some(true), settled: Some(false), last_text: None, streamed_text: None, action: PiRpcTurnSettlementAction::FailMissingSettled },
+    PiRpcSettlementRule { committed: Some(false), abort: Some(false), process_failed: Some(false), diff_ok: Some(true), settled: Some(true), last_text: Some(true), streamed_text: None, action: PiRpcTurnSettlementAction::SuccessLastText },
+    PiRpcSettlementRule { committed: Some(false), abort: Some(false), process_failed: Some(false), diff_ok: Some(true), settled: Some(true), last_text: Some(false), streamed_text: Some(true), action: PiRpcTurnSettlementAction::SuccessStreamedText },
+    PiRpcSettlementRule { committed: Some(false), abort: Some(false), process_failed: Some(false), diff_ok: Some(true), settled: Some(true), last_text: Some(false), streamed_text: Some(false), action: PiRpcTurnSettlementAction::FailNoText },
+];
+
+fn match_opt<T: PartialEq>(expected: Option<T>, actual: T) -> bool {
+    expected.is_none_or(|v| v == actual)
+}
+
+fn decide_pi_rpc_turn_settlement_step(
+    _policy: &(),
+    req: PiRpcTurnSettlementRequest,
+) -> Result<PiRpcTurnSettlementRequest, String> {
+    Ok(req)
+}
+
+fn select_pi_rpc_turn_settlement_action(
+    _policy: &(),
+    req: PiRpcTurnSettlementRequest,
+) -> Result<PiRpcTurnSettlementAction, String> {
+    let PiRpcTurnSettlementRequest::State {
+        committed,
+        has_controller_abort_reason,
+        process_failed_exit,
+        diff_ok,
+        saw_settled,
+        has_last_text,
+        has_streamed_text,
+    } = req;
+    let rule = appsdk_table_engine::find_rule(PI_RPC_TURN_SETTLEMENT_TABLE, |r| {
+        match_opt(r.committed, committed)
+            && match_opt(r.abort, has_controller_abort_reason)
+            && match_opt(r.process_failed, process_failed_exit)
+            && match_opt(r.diff_ok, diff_ok)
+            && match_opt(r.settled, saw_settled)
+            && match_opt(r.last_text, has_last_text)
+            && match_opt(r.streamed_text, has_streamed_text)
+    })
+    .map_err(str::to_string)?
+    .ok_or_else(|| "PI_RPC_TURN_SETTLEMENT_TABLE result is incomplete".to_string())?;
+    Ok(rule.action)
+}
+
+/// Compile-time wired Pi RPC turn settlement chip (`S5PiRpcTurnSettlement`).
+#[compile_chips(typed)]
+pub fn s5_pi_rpc_turn_settlement(
+) -> impl CompositeChip<
+    (),
+    PiRpcTurnSettlementRequest,
+    PiRpcTurnSettlementAction,
+> {
+    StaticChain::bind_chips(
+        "S5PiRpcTurnSettlement",
+        "pi_rpc_turn_settlement_request",
+        "pi_rpc_turn_settlement_action",
+        [
+            Chip::new(
+                "ValidatePiRpcTurnSettlement",
+                "pi_rpc_turn_settlement_request",
+                "validated_pi_rpc_turn_settlement",
+                Effect::Pure,
+                decide_pi_rpc_turn_settlement_step,
+            ),
+            Chip::new(
+                "SelectPiRpcTurnSettlementAction",
+                "validated_pi_rpc_turn_settlement",
+                "pi_rpc_turn_settlement_action",
+                Effect::Pure,
+                select_pi_rpc_turn_settlement_action,
+            ),
+        ],
+    )
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum PiRpcStreamEventKind {
+    MessageEnd,
+    AgentSettled,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum PiRpcStreamFailureKind {
+    None,
+    MessageError,
+    Cancelled,
+}
+
+#[derive(Debug, Clone, Copy)]
+struct PiRpcStreamFailureRule {
+    event: PiRpcStreamEventKind,
+    stop_reason: &'static str,
+    requires_aborted: Option<bool>,
+    requires_not_committed: bool,
+    requires_no_existing_error: bool,
+    kind: PiRpcStreamFailureKind,
+}
+
+// @table:decisions object=PiRpcStreamFailure module=s5_turn_settlement
+const PI_RPC_STREAM_FAILURE_TABLE: &[PiRpcStreamFailureRule] = &[
+    PiRpcStreamFailureRule { event: PiRpcStreamEventKind::MessageEnd, stop_reason: "error", requires_aborted: None, requires_not_committed: false, requires_no_existing_error: false, kind: PiRpcStreamFailureKind::MessageError },
+    PiRpcStreamFailureRule { event: PiRpcStreamEventKind::MessageEnd, stop_reason: "aborted", requires_aborted: None, requires_not_committed: true, requires_no_existing_error: true, kind: PiRpcStreamFailureKind::Cancelled },
+    PiRpcStreamFailureRule { event: PiRpcStreamEventKind::AgentSettled, stop_reason: "", requires_aborted: Some(true), requires_not_committed: true, requires_no_existing_error: true, kind: PiRpcStreamFailureKind::Cancelled },
+];
+
+/// Pure stream-event error attribution used by the Pi RPC NDJSON loop.
+pub fn classify_pi_rpc_stream_failure(
+    event: PiRpcStreamEventKind,
+    stop_reason: &str,
+    aborted: bool,
+    committed: bool,
+    has_existing_error: bool,
+) -> PiRpcStreamFailureKind {
+    appsdk_table_engine::find_rule(PI_RPC_STREAM_FAILURE_TABLE, |r| {
+        r.event == event
+            && r.stop_reason == stop_reason
+            && r.requires_aborted.is_none_or(|v| v == aborted)
+            && (!r.requires_not_committed || !committed)
+            && (!r.requires_no_existing_error || !has_existing_error)
+    })
+    .ok()
+    .flatten()
+    .map_or(PiRpcStreamFailureKind::None, |r| r.kind)
 }

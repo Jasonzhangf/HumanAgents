@@ -289,15 +289,29 @@ start_service() {{
     )
 }
 
-/// Continuous uptime threshold (24 hours) for automatic Last-Known-Good (LKG) backup promotion.
-pub const LKG_MIN_UPTIME_SECS: u64 = 86_400;
-/// Successful request count threshold (1,000 OK requests) for automatic LKG backup promotion.
-pub const LKG_MIN_OK_REQUESTS: u64 = 1_000;
-/// Maximum number of verified LKG rollback versions retained on disk.
-pub const LKG_MAX_BACKUPS: usize = 2;
-/// Crash-loop disaster detection window (5 minutes) and threshold (30 starts within window).
-pub const DISASTER_CRASH_WINDOW_SECS: u64 = 300;
-pub const DISASTER_CRASH_THRESHOLD: usize = 30;
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct OtaPolicy {
+    pub lkg_min_uptime_secs: u64,
+    pub lkg_min_ok_requests: u64,
+    pub lkg_max_backups: usize,
+    pub disaster_crash_window_secs: u64,
+    pub disaster_crash_threshold: usize,
+}
+
+// @table:decisions object=OtaPolicy module=ota_op
+pub const OTA_POLICY_TABLE: &[OtaPolicy] = &[OtaPolicy {
+    lkg_min_uptime_secs: 86_400,
+    lkg_min_ok_requests: 1_000,
+    lkg_max_backups: 2,
+    disaster_crash_window_secs: 300,
+    disaster_crash_threshold: 30,
+}];
+
+pub const LKG_MIN_UPTIME_SECS: u64 = OTA_POLICY_TABLE[0].lkg_min_uptime_secs;
+pub const LKG_MIN_OK_REQUESTS: u64 = OTA_POLICY_TABLE[0].lkg_min_ok_requests;
+pub const LKG_MAX_BACKUPS: usize = OTA_POLICY_TABLE[0].lkg_max_backups;
+pub const DISASTER_CRASH_WINDOW_SECS: u64 = OTA_POLICY_TABLE[0].disaster_crash_window_secs;
+pub const DISASTER_CRASH_THRESHOLD: usize = OTA_POLICY_TABLE[0].disaster_crash_threshold;
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]

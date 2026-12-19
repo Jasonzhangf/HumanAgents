@@ -600,6 +600,258 @@ pub fn s9_cluster_route(
     )
 }
 
+
+// ---------------------------------------------------------------------------
+// 3. S9BrowserOpPlanChip: NormalizeBrowserOpRequest -> ResolveBrowserBackend
+// ---------------------------------------------------------------------------
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum BrowserSessionBackend {
+    EgoBrowser,
+    ChromeCdp,
+}
+
+impl BrowserSessionBackend {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::EgoBrowser => "ego-browser",
+            Self::ChromeCdp => "chrome-cdp",
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct BrowserOpPlanRequest {
+    pub cdp_port: Option<u16>,
+    pub ego_browser_available: bool,
+    pub session_exists: bool,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ValidatedBrowserOpRequest {
+    pub normalized_cdp_port: Option<u16>,
+    pub ego_browser_available: bool,
+    pub session_exists: bool,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct BrowserOpPlan {
+    pub normalized_cdp_port: Option<u16>,
+    pub backend: BrowserSessionBackend,
+    pub was_new_session: bool,
+    pub uses_ego_browser: bool,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct BrowserOpBackendRule {
+    pub has_valid_cdp_port: bool,
+    pub ego_browser_available: bool,
+    pub backend: BrowserSessionBackend,
+}
+
+// @table:decisions object=BrowserOpBackendPolicy module=s9_edge_channels
+pub const S9_BROWSER_OP_BACKEND_RULE_TABLE: &[BrowserOpBackendRule] = &[
+    BrowserOpBackendRule {
+        has_valid_cdp_port: true,
+        ego_browser_available: false,
+        backend: BrowserSessionBackend::ChromeCdp,
+    },
+    BrowserOpBackendRule {
+        has_valid_cdp_port: true,
+        ego_browser_available: true,
+        backend: BrowserSessionBackend::ChromeCdp,
+    },
+    BrowserOpBackendRule {
+        has_valid_cdp_port: false,
+        ego_browser_available: true,
+        backend: BrowserSessionBackend::EgoBrowser,
+    },
+    BrowserOpBackendRule {
+        has_valid_cdp_port: false,
+        ego_browser_available: false,
+        backend: BrowserSessionBackend::ChromeCdp,
+    },
+];
+
+#[derive(Debug, Clone, Copy)]
+pub struct S9BrowserOpPolicyTable {
+    pub backend_rules: &'static [BrowserOpBackendRule],
+}
+
+pub const DEFAULT_S9_BROWSER_OP_POLICY_TABLE: S9BrowserOpPolicyTable = S9BrowserOpPolicyTable {
+    backend_rules: S9_BROWSER_OP_BACKEND_RULE_TABLE,
+};
+
+fn normalize_browser_op_request(_policy: &S9BrowserOpPolicyTable, req: BrowserOpPlanRequest) -> Result<ValidatedBrowserOpRequest, String> {
+    Ok(ValidatedBrowserOpRequest {
+        normalized_cdp_port: req.cdp_port.filter(|&port| port > 0),
+        ego_browser_available: req.ego_browser_available,
+        session_exists: req.session_exists,
+    })
+}
+
+fn resolve_browser_backend(
+    policy: &S9BrowserOpPolicyTable,
+    validated: ValidatedBrowserOpRequest,
+) -> Result<BrowserOpPlan, String> {
+    let has_valid_cdp_port = validated.normalized_cdp_port.is_some();
+    let rule = appsdk_table_engine::find_rule(policy.backend_rules, |rule| {
+        rule.has_valid_cdp_port == has_valid_cdp_port
+            && rule.ego_browser_available == validated.ego_browser_available
+    })?
+    .ok_or("S9_BROWSER_OP_BACKEND_RULE_TABLE must be total")?;
+    Ok(BrowserOpPlan {
+        normalized_cdp_port: validated.normalized_cdp_port,
+        backend: rule.backend,
+        was_new_session: !validated.session_exists,
+        uses_ego_browser: rule.backend == BrowserSessionBackend::EgoBrowser,
+    })
+}
+
+/** Compile-time wired S9 browser operation planning chip. */
+#[compile_chips(typed)]
+pub fn s9_browser_op_plan(
+) -> impl CompositeChip<S9BrowserOpPolicyTable, BrowserOpPlanRequest, BrowserOpPlan> {
+    StaticChain::bind_chips(
+        "S9BrowserOpPlan",
+        "browser_op_plan_request",
+        "browser_op_plan",
+        [
+            Chip::new(
+                "NormalizeBrowserOpRequest",
+                "browser_op_plan_request",
+                "validated_browser_op_request",
+                Effect::Pure,
+                normalize_browser_op_request,
+            ),
+            Chip::new(
+                "ResolveBrowserBackend",
+                "validated_browser_op_request",
+                "browser_op_plan",
+                Effect::Pure,
+                resolve_browser_backend,
+            ),
+        ],
+    )
+}
+
+// ---------------------------------------------------------------------------
+// 4. S9BrowserTakeoverPlanChip: ValidateTakeoverIntent -> PlanTakeoverTransition
+// ---------------------------------------------------------------------------
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum BrowserTakeoverPlanAction {
+    RequestTakeover,
+    ReleaseToAgent,
+    Cancel,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum BrowserControlPlanMode {
+    AgentActive,
+    HumanControl,
+    TakeoverPending,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct BrowserTakeoverPlanRequest {
+    pub action: BrowserTakeoverPlanAction,
+    pub in_flight_op: bool,
+    pub current_mode: BrowserControlPlanMode,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ValidatedBrowserTakeover {
+    pub action: BrowserTakeoverPlanAction,
+    pub in_flight_op: bool,
+    pub current_mode: BrowserControlPlanMode,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct BrowserTakeoverPlan {
+    pub next_mode: BrowserControlPlanMode,
+    pub requires_fresh_snapshot: bool,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct BrowserTakeoverRule {
+    pub action: BrowserTakeoverPlanAction,
+    pub in_flight_op: bool,
+    pub next_mode: BrowserControlPlanMode,
+    pub requires_fresh_snapshot: bool,
+}
+
+// @table:decisions object=BrowserTakeoverPolicy module=s9_edge_channels
+pub const S9_BROWSER_TAKEOVER_RULE_TABLE: &[BrowserTakeoverRule] = &[
+    BrowserTakeoverRule { action: BrowserTakeoverPlanAction::RequestTakeover, in_flight_op: true, next_mode: BrowserControlPlanMode::TakeoverPending, requires_fresh_snapshot: false },
+    BrowserTakeoverRule { action: BrowserTakeoverPlanAction::RequestTakeover, in_flight_op: false, next_mode: BrowserControlPlanMode::HumanControl, requires_fresh_snapshot: false },
+    BrowserTakeoverRule { action: BrowserTakeoverPlanAction::ReleaseToAgent, in_flight_op: false, next_mode: BrowserControlPlanMode::AgentActive, requires_fresh_snapshot: true },
+    BrowserTakeoverRule { action: BrowserTakeoverPlanAction::ReleaseToAgent, in_flight_op: true, next_mode: BrowserControlPlanMode::AgentActive, requires_fresh_snapshot: true },
+    BrowserTakeoverRule { action: BrowserTakeoverPlanAction::Cancel, in_flight_op: false, next_mode: BrowserControlPlanMode::AgentActive, requires_fresh_snapshot: true },
+    BrowserTakeoverRule { action: BrowserTakeoverPlanAction::Cancel, in_flight_op: true, next_mode: BrowserControlPlanMode::AgentActive, requires_fresh_snapshot: true },
+];
+
+#[derive(Debug, Clone, Copy)]
+pub struct S9BrowserTakeoverPolicyTable {
+    pub takeover_rules: &'static [BrowserTakeoverRule],
+}
+
+pub const DEFAULT_S9_BROWSER_TAKEOVER_POLICY_TABLE: S9BrowserTakeoverPolicyTable =
+    S9BrowserTakeoverPolicyTable { takeover_rules: S9_BROWSER_TAKEOVER_RULE_TABLE };
+
+fn validate_browser_takeover_intent(
+    _policy: &S9BrowserTakeoverPolicyTable,
+    req: BrowserTakeoverPlanRequest,
+) -> Result<ValidatedBrowserTakeover, String> {
+    Ok(ValidatedBrowserTakeover {
+        action: req.action,
+        in_flight_op: req.in_flight_op,
+        current_mode: req.current_mode,
+    })
+}
+
+fn plan_browser_takeover_transition(
+    policy: &S9BrowserTakeoverPolicyTable,
+    validated: ValidatedBrowserTakeover,
+) -> Result<BrowserTakeoverPlan, String> {
+    let rule = appsdk_table_engine::find_rule(policy.takeover_rules, |rule| {
+        rule.action == validated.action && rule.in_flight_op == validated.in_flight_op
+    })?
+    .ok_or("S9_BROWSER_TAKEOVER_RULE_TABLE must be total")?;
+    Ok(BrowserTakeoverPlan {
+        next_mode: rule.next_mode,
+        requires_fresh_snapshot: rule.requires_fresh_snapshot,
+    })
+}
+
+/** Compile-time wired S9 browser takeover planning chip. */
+#[compile_chips(typed)]
+pub fn s9_browser_takeover_plan(
+) -> impl CompositeChip<S9BrowserTakeoverPolicyTable, BrowserTakeoverPlanRequest, BrowserTakeoverPlan>
+{
+    StaticChain::bind_chips(
+        "S9BrowserTakeoverPlan",
+        "browser_takeover_plan_request",
+        "browser_takeover_plan",
+        [
+            Chip::new(
+                "ValidateBrowserTakeoverIntent",
+                "browser_takeover_plan_request",
+                "validated_browser_takeover",
+                Effect::Pure,
+                validate_browser_takeover_intent,
+            ),
+            Chip::new(
+                "PlanBrowserTakeoverTransition",
+                "validated_browser_takeover",
+                "browser_takeover_plan",
+                Effect::Pure,
+                plan_browser_takeover_transition,
+            ),
+        ],
+    )
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

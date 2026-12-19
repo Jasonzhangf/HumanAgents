@@ -48,12 +48,11 @@ pub enum AcpExec {
 
 pub struct AcpMethodRow {
     pub method: &'static str,
-    pub guard: &'static str,
     pub exec: AcpExec,
 }
 
-const fn acp_row(method: &'static str, guard: &'static str, exec: AcpExec) -> AcpMethodRow {
-    AcpMethodRow { method, guard, exec }
+const fn acp_row(method: &'static str, exec: AcpExec) -> AcpMethodRow {
+    AcpMethodRow { method, exec }
 }
 
 fn cluster_role_label(role: ClusterNodeRole) -> &'static str {
@@ -290,16 +289,16 @@ fn acp_resolve_permission(runtime: Arc<KernelRuntime>, params: Value) -> AcpFutu
 
 // @table:routes protocol=acp_jsonrpc module=acp
 pub static ACP_METHOD_TABLE: &[AcpMethodRow] = &[
-    acp_row("initialize", "acp_readonly_handshake", AcpExec::Sync(acp_initialize)),
-    acp_row("session/new", "acp_session_scope", AcpExec::Sync(acp_session_new)),
-    acp_row("session/load", "acp_session_scope", AcpExec::Sync(acp_session_load)),
-    acp_row("session/prompt", "explicit_only_target_gate", AcpExec::Async(acp_session_prompt)),
-    acp_row("session/cancel", "acp_session_scope", AcpExec::Async(acp_session_cancel)),
-    acp_row("session/permission_response", "external_channel_approval_gate", AcpExec::Async(acp_resolve_permission)),
-    acp_row("ha/approval.resolve", "external_channel_approval_gate", AcpExec::Async(acp_resolve_permission)),
-    acp_row("ha/meta", "acp_readonly_meta", AcpExec::Sync(acp_ha_meta)),
-    acp_row("ha/cluster.status", "acp_readonly_cluster", AcpExec::Sync(acp_cluster_status)),
-    acp_row("ha/tasks.list", "acp_readonly_query", AcpExec::Sync(acp_tasks_list)),
+    acp_row("initialize", AcpExec::Sync(acp_initialize)),
+    acp_row("session/new", AcpExec::Sync(acp_session_new)),
+    acp_row("session/load", AcpExec::Sync(acp_session_load)),
+    acp_row("session/prompt", AcpExec::Async(acp_session_prompt)),
+    acp_row("session/cancel", AcpExec::Async(acp_session_cancel)),
+    acp_row("session/permission_response", AcpExec::Async(acp_resolve_permission)),
+    acp_row("ha/approval.resolve", AcpExec::Async(acp_resolve_permission)),
+    acp_row("ha/meta", AcpExec::Sync(acp_ha_meta)),
+    acp_row("ha/cluster.status", AcpExec::Sync(acp_cluster_status)),
+    acp_row("ha/tasks.list", AcpExec::Sync(acp_tasks_list)),
 ];
 
 /// Single-owner ACP JSON-RPC 2.0 dispatcher shared by HTTP `POST /acp` and local stdio `humanagent-rs acp`.

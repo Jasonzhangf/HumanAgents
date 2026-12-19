@@ -313,6 +313,44 @@ async fn wait_for_abort_watch(rx: &mut watch::Receiver<bool>) {
     }
 }
 
+async fn wait_for_opt_abort_watch(rx: Option<&mut watch::Receiver<bool>>) {
+    match rx {
+        Some(r) => wait_for_abort_watch(r).await,
+        None => std::future::pending::<()>().await,
+    }
+}
+
+async fn await_child_phase1(
+    child: &mut tokio::process::Child,
+    wait_mode: ExecWaitMode,
+    total_timeout_ms: u64,
+    grace_ms: u64,
+    turn_abort_rx: Option<&mut watch::Receiver<bool>>,
+    wait_err_prefix: &str,
+) -> Phase1WaitOutcome {
+    match wait_mode {
+        ExecWaitMode::ImmediateAsyncDetach => Phase1WaitOutcome::GraceElapsed,
+        ExecWaitMode::BoundedSyncOnly => tokio::select! {
+            biased;
+            _ = wait_for_opt_abort_watch(turn_abort_rx) => Phase1WaitOutcome::TurnAborted,
+            _ = tokio::time::sleep(Duration::from_millis(total_timeout_ms)) => Phase1WaitOutcome::TimedOut,
+            st = child.wait() => match st {
+                Ok(s) => Phase1WaitOutcome::Exited(s),
+                Err(e) => Phase1WaitOutcome::WaitError(format!("{wait_err_prefix}: {e}")),
+            },
+        },
+        ExecWaitMode::SyncGraceThenAutoDetach => tokio::select! {
+            biased;
+            _ = wait_for_opt_abort_watch(turn_abort_rx) => Phase1WaitOutcome::TurnAborted,
+            _ = tokio::time::sleep(Duration::from_millis(grace_ms)) => Phase1WaitOutcome::GraceElapsed,
+            st = child.wait() => match st {
+                Ok(s) => Phase1WaitOutcome::Exited(s),
+                Err(e) => Phase1WaitOutcome::WaitError(format!("{wait_err_prefix}: {e}")),
+            },
+        },
+    }
+}
+
 fn failed_local_tool_result(
     call: &ToolCall,
     semantic_meta: AdmittedToolSemanticMeta,
@@ -978,27 +1016,15 @@ impl KernelRuntime {
                     true,
                 ));
 
-                let phase1 = match wait_mode {
-                    ExecWaitMode::ImmediateAsyncDetach => Phase1WaitOutcome::GraceElapsed,
-                    ExecWaitMode::BoundedSyncOnly => tokio::select! {
-                        biased;
-                        _ = wait_for_abort_watch(turn_abort_rx) => Phase1WaitOutcome::TurnAborted,
-                        _ = tokio::time::sleep(Duration::from_millis(total_timeout_ms)) => Phase1WaitOutcome::TimedOut,
-                        st = child.wait() => match st {
-                            Ok(s) => Phase1WaitOutcome::Exited(s),
-                            Err(e) => Phase1WaitOutcome::WaitError(format!("shell wait failed: {e}")),
-                        },
-                    },
-                    ExecWaitMode::SyncGraceThenAutoDetach => tokio::select! {
-                        biased;
-                        _ = wait_for_abort_watch(turn_abort_rx) => Phase1WaitOutcome::TurnAborted,
-                        _ = tokio::time::sleep(Duration::from_millis(grace_ms)) => Phase1WaitOutcome::GraceElapsed,
-                        st = child.wait() => match st {
-                            Ok(s) => Phase1WaitOutcome::Exited(s),
-                            Err(e) => Phase1WaitOutcome::WaitError(format!("shell wait failed: {e}")),
-                        },
-                    },
-                };
+                let phase1 = await_child_phase1(
+                    &mut child,
+                    wait_mode,
+                    total_timeout_ms,
+                    grace_ms,
+                    Some(turn_abort_rx),
+                    "shell wait failed",
+                )
+                .await;
 
                 match phase1 {
                     Phase1WaitOutcome::Exited(status) => {
@@ -1346,7 +1372,10 @@ impl KernelRuntime {
         let mut child = match cmd_builder.spawn() {
             Ok(c) => c,
             Err(e) => {
-                if wait_mode == ExecWaitMode::ImmediateAsyncDetach {
+                let spawn_failure = ha_operators::subjects::s4_execution::plan_managed_spawn_failure(wait_mode);
+                if spawn_failure
+                    == ha_operators::subjects::s4_execution::ManagedSpawnFailureAction::RegisterFailedBackgroundJob
+                {
                     let job_id =
                         format!("exec-{}", &uuid::Uuid::new_v4().simple().to_string()[..8]);
                     let log_path = self.managed_exec_log_path(&job_id);
@@ -1435,25 +1464,16 @@ impl KernelRuntime {
             true,
         ));
 
-        let phase1 = match wait_mode {
-            ExecWaitMode::ImmediateAsyncDetach => Phase1WaitOutcome::GraceElapsed,
-            ExecWaitMode::BoundedSyncOnly => tokio::select! {
-                biased;
-                _ = tokio::time::sleep(Duration::from_millis(total_timeout_ms)) => Phase1WaitOutcome::TimedOut,
-                st = child.wait() => match st {
-                    Ok(s) => Phase1WaitOutcome::Exited(s),
-                    Err(e) => Phase1WaitOutcome::WaitError(format!("zterm wait failed on `{device}`: {e}")),
-                },
-            },
-            ExecWaitMode::SyncGraceThenAutoDetach => tokio::select! {
-                biased;
-                _ = tokio::time::sleep(Duration::from_millis(grace_ms)) => Phase1WaitOutcome::GraceElapsed,
-                st = child.wait() => match st {
-                    Ok(s) => Phase1WaitOutcome::Exited(s),
-                    Err(e) => Phase1WaitOutcome::WaitError(format!("zterm wait failed on `{device}`: {e}")),
-                },
-            },
-        };
+        let wait_err_prefix = format!("zterm wait failed on `{device}`");
+        let phase1 = await_child_phase1(
+            &mut child,
+            wait_mode,
+            total_timeout_ms,
+            grace_ms,
+            None,
+            &wait_err_prefix,
+        )
+        .await;
 
         match phase1 {
             Phase1WaitOutcome::Exited(status) => {
@@ -1559,18 +1579,18 @@ impl KernelRuntime {
                             let _ = out_pump.await;
                             let _ = err_pump.await;
                             let preview = sink.finish_preview().await;
-                            let exit_code = status.code();
-                            let (next_status, err) = if status.success() {
-                                (ManagedExecStatus::Succeeded, None)
-                            } else {
-                                (
-                                    ManagedExecStatus::Failed,
-                                    Some(format!(
-                                        "remote command on `{device_owned}` failed (exit code {})",
-                                        exit_code.unwrap_or(-1)
-                                    )),
+                            let exit_plan = ha_operators::subjects::s4_execution::plan_managed_child_exit(
+                                status.success(),
+                                status.code(),
+                            );
+                            let next_status = exit_plan.status;
+                            let exit_code = exit_plan.exit_code;
+                            let err = exit_plan.failed.then(|| {
+                                format!(
+                                    "remote command on `{device_owned}` failed (exit code {})",
+                                    exit_code.unwrap_or(-1)
                                 )
-                            };
+                            });
                             rt.complete_managed_exec_job(
                                 &job_id_owned,
                                 next_status,
@@ -2404,6 +2424,7 @@ mod tests {
             inbox: Default::default(),
             messages: Vec::new(),
             turn_file_changes: Vec::new(),
+            turn_tool_calls_used: 0,
             turn_tool_trace: Vec::new(),
             progress: Vec::new(),
             last_failed_tool: None,

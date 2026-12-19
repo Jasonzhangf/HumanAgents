@@ -197,3 +197,29 @@ impl<'a, M: JsonFieldMap + ?Sized> JsonOpArgs<'a, M> {
     }
 }
 
+const BOOL_FLAG_TABLE: &[(&str, bool)] = &[
+    ("1", true),
+    ("true", true),
+    ("yes", true),
+    ("on", true),
+    ("0", false),
+    ("false", false),
+    ("no", false),
+    ("off", false),
+];
+
+/// Parses a boolean CLI/env/query flag via the single shared `BOOL_FLAG_TABLE` without heap allocation.
+pub fn parse_bool_flag(raw: &str) -> Option<bool> {
+    let trimmed = raw.trim();
+    appsdk_table_engine::find_rule(BOOL_FLAG_TABLE, |(token, _)| {
+        token.eq_ignore_ascii_case(trimmed)
+    })
+    .expect("BOOL_FLAG_TABLE must be conflict-free")
+    .map(|&(_, value)| value)
+}
+
+/// Returns `true` iff `raw` matches a truthy token in `BOOL_FLAG_TABLE`.
+pub fn is_truthy_flag(raw: &str) -> bool {
+    parse_bool_flag(raw) == Some(true)
+}
+

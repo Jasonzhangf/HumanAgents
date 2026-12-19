@@ -1,3 +1,4 @@
+use super::api_error;
 use crate::AppState;
 use axum::extract::{Path as AxumPath, Query, State};
 use axum::http::StatusCode;
@@ -209,13 +210,37 @@ fn enrich_workspace_agent_scopes(reg: &mut Value) {
 }
 
 pub fn build_system_ui_schema_value() -> Value {
+    let mut operation_registry = ha_config::export_operation_registry_json();
+    if let Some(obj) = operation_registry.as_object_mut() {
+        obj.insert(
+            "httpGatewayRoutes".to_string(),
+            json!(crate::HTTP_PROTOCOL_ROUTE_TABLE.iter().map(|r| json!({
+                "path": r.path,
+                "guard": ha_config::http_gateway_route_guard(r.path),
+            })).collect::<Vec<_>>()),
+        );
+        obj.insert(
+            "cliCommands".to_string(),
+            json!(crate::cli_client::CLI_CLIENT_COMMAND_TABLE.iter().map(|r| json!({
+                "command": r.command,
+                "aliases": r.aliases,
+                "targetEndpoint": r.target_endpoint,
+            })).collect::<Vec<_>>()),
+        );
+        obj.insert(
+            "cliBugOps".to_string(),
+            json!(crate::cli_client::CLI_BUG_OP_ROUTE_TABLE.iter().map(|r| json!({
+                "subcommand": r.subcommand,
+                "aliases": r.aliases,
+                "targetEndpoint": r.target_endpoint,
+            })).collect::<Vec<_>>()),
+        );
+    }
     let mut base = json!({
         "ok": true,
         "schemaVersion": 1,
-        "operationContractCount": ha_config::OPERATION_CONTRACT_TABLE.len(),
-        "resourceOperations": Value::Array(ha_config::HTTP_UI_OP_CONTRACT_TABLE.iter().map(|r| json!({ "route": r.route, "guard": r.guard, "schema": ha_config::compile_param_schema(r.params) })).collect()),
+        "operationRegistry": operation_registry,
         "resourceQueries": super::query_table::export_resource_query_routes_json(),
-        "runtimeEvents": ha_config::export_runtime_events_json(),
         "ontology": ha_config::export_ontology_schema_json(),
         "shellGrammar": ha_operators::tool_ops::export_shell_grammar_schema_json(),
         "roleVisibility": export_role_visibility_schema_json(),
@@ -291,7 +316,7 @@ pub async fn put_safety_guard(
 ) -> Response {
     match st.runtime.set_safety_guard(cfg) {
         Ok(saved) => Json(json!({ "ok": true, "config": saved })).into_response(),
-        Err(e) => (StatusCode::BAD_REQUEST, Json(json!({ "error": e.to_string() }))).into_response(),
+        Err(e) => api_error(StatusCode::BAD_REQUEST, e.to_string()),
     }
 }
 

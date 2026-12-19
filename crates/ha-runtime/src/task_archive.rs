@@ -234,7 +234,8 @@ impl KernelRuntime {
             }
         }
         self.broadcast_update("task.updated", json!({ "taskId": task_id, "archived": archived }));
-        Ok(self.get_task(task_id).unwrap())
+        self.get_task(task_id)
+            .ok_or_else(|| ha_types::KernelError::UnknownTask(task_id.to_string()))
     }
 
     pub fn search_archived_tasks(
@@ -279,7 +280,8 @@ impl KernelRuntime {
         if any_done {
             self.notify_dag_reevaluation(task_id, "checklist_checked");
         }
-        Ok(self.get_task(task_id).unwrap())
+        self.get_task(task_id)
+            .ok_or_else(|| ha_types::KernelError::UnknownTask(task_id.to_string()))
     }
 
     pub(crate) fn reconcile_plan_steps_on_terminal(&self, task_id: &str, outcome: &str) {
@@ -836,7 +838,7 @@ fn check_distinct_mount_devices(
 }
 
 fn ensure_backup_mount_ready(backup_root: &std::path::Path) -> Result<(), String> {
-    let home = std::env::var_os("HOME").map(std::path::PathBuf::from);
+    let home = ha_types::home_dir();
     let Some((container, mount_root)) = resolve_mount_root_for_path(backup_root, home.as_deref())
     else {
         return Ok(());
@@ -882,30 +884,9 @@ fn copy_heavy_blobs_to_backup(
         };
         let target = dest_dir.join(fname);
         if blob.is_dir() {
-            copy_dir_recursive(blob, &target)?;
+            ha_types::atomic_fs::copy_dir_recursive(blob, &target, false, true).map(|_| ())?;
         } else if blob.is_file() {
             copy_file_bytes(blob, &target)?;
-        }
-    }
-    Ok(())
-}
-
-fn copy_dir_recursive(src: &std::path::Path, dst: &std::path::Path) -> std::io::Result<()> {
-    if !src.exists() {
-        return Ok(());
-    }
-    std::fs::create_dir_all(dst)?;
-    for entry in std::fs::read_dir(src)? {
-        let entry = entry?;
-        let file_type = entry.file_type()?;
-        if file_type.is_symlink() {
-            continue;
-        }
-        let target = dst.join(entry.file_name());
-        if file_type.is_dir() {
-            copy_dir_recursive(&entry.path(), &target)?;
-        } else if file_type.is_file() {
-            copy_file_bytes(&entry.path(), &target)?;
         }
     }
     Ok(())

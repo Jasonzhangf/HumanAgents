@@ -13,6 +13,7 @@
 //! 3. `S11GraphCriticalPathPlan`:
 //!    `TopologicalOrderCycleSafeGraph -> RelaxLongestWeightedCriticalPath`
 
+use crate::l0_shared::{L0DagCascade, l0_dag_cascade};
 use crate::dag_sched_op::{
     evaluate_dependency_wait_edge_in_scope, resolve_dependency_recovery_owner, DependencyReadiness,
     DependencyWaitReason,
@@ -259,11 +260,7 @@ fn synthesize_dead_producer_recovery(
 
 /// Compile-time wired S11 upstream dependency readiness & dead-producer recovery chip.
 #[compile_chips(typed)]
-pub fn s11_upstream_dep_readiness_plan<'a>() -> impl CompositeChip<
-    UpstreamDepReadinessContext<'a>,
-    UpstreamDepReadinessRequest,
-    EvaluatedTaskUpstreamDeps,
-> {
+pub fn s11_upstream_dep_readiness_plan<'a>() -> impl CompositeChip<UpstreamDepReadinessContext<'a>, UpstreamDepReadinessRequest, EvaluatedTaskUpstreamDeps, > {
     StaticChain::bind_chips(
         "S11UpstreamDepReadinessPlan",
         "upstream_dep_readiness_request",
@@ -385,7 +382,7 @@ pub fn project_dead_upstream_audit_entry_with_policy(
         if is_global_project(project_id_from_agent_key(key)) {
             "总控 CEO"
         } else {
-            "显式 Agent"
+            "交互 Agent"
         }
     });
 
@@ -612,11 +609,7 @@ fn synthesize_one_line_node_semantic_summary(
 
 /// Compile-time wired S11 graph node semantic title, badge & summary abstraction chip.
 #[compile_chips(typed)]
-pub fn s11_graph_semantic_abstraction_plan<'a>() -> impl CompositeChip<
-    GraphSemanticAbstractionContext<'a>,
-    GraphSemanticAbstractionRequest,
-    GraphSemanticAbstractionOutput,
-> {
+pub fn s11_graph_semantic_abstraction_plan<'a>() -> impl CompositeChip<GraphSemanticAbstractionContext<'a>, GraphSemanticAbstractionRequest, GraphSemanticAbstractionOutput, > {
     StaticChain::bind_chips(
         "S11GraphSemanticAbstractionPlan",
         "graph_semantic_abstraction_request",
@@ -676,7 +669,7 @@ pub struct GraphCriticalPathRequest {
     pub include_bottleneck: bool,
 }
 
-struct TopologicalCycleSafeOrder<'a> {
+pub struct TopologicalCycleSafeOrder<'a> {
     include_bottleneck: bool,
     weight_by_id: BTreeMap<&'a str, u32>,
     finished_by_id: BTreeMap<&'a str, bool>,
@@ -684,10 +677,9 @@ struct TopologicalCycleSafeOrder<'a> {
     topo: Vec<&'a str>,
 }
 
-fn topological_order_cycle_safe_graph<'a>(
-    ctx: &GraphCriticalPathContext<'a>,
-    req: GraphCriticalPathRequest,
-) -> Result<TopologicalCycleSafeOrder<'a>, String> {
+impl<'a> L0DagCascade<GraphCriticalPathContext<'a>> for GraphCriticalPathRequest {
+    type Output = TopologicalCycleSafeOrder<'a>;
+    fn order(ctx: &GraphCriticalPathContext<'a>, req: Self) -> Result<Self::Output, String> {
     let mut weight_by_id: BTreeMap<&'a str, u32> = BTreeMap::new();
     let mut finished_by_id: BTreeMap<&'a str, bool> = BTreeMap::new();
     let mut adj: BTreeMap<&'a str, Vec<&'a str>> = BTreeMap::new();
@@ -746,6 +738,7 @@ fn topological_order_cycle_safe_graph<'a>(
         adj,
         topo,
     })
+}
 }
 
 fn relax_longest_weighted_critical_path<'a>(
@@ -835,22 +828,17 @@ fn relax_longest_weighted_critical_path<'a>(
 
 /// Compile-time wired S11 cycle-safe DAG longest-weighted critical path chip.
 #[compile_chips(typed)]
-pub fn s11_graph_critical_path_plan<'a>() -> impl CompositeChip<
-    GraphCriticalPathContext<'a>,
-    GraphCriticalPathRequest,
-    GraphCriticalPathResult,
-> {
+pub fn s11_graph_critical_path_plan<'a>() -> impl CompositeChip<GraphCriticalPathContext<'a>, GraphCriticalPathRequest, GraphCriticalPathResult, > {
     StaticChain::bind_chips(
         "S11GraphCriticalPathPlan",
         "graph_critical_path_request",
         "graph_critical_path_result",
         [
-            Chip::new(
-                "TopologicalOrderCycleSafeGraph",
+            Chip::new("L0DagCascade",
                 "graph_critical_path_request",
                 "topological_cycle_safe_order",
                 Effect::Pure,
-                topological_order_cycle_safe_graph,
+                l0_dag_cascade,
             ),
             Chip::new(
                 "RelaxLongestWeightedCriticalPath",

@@ -2844,9 +2844,17 @@ async fn round3_1_internal_subagents_never_bind_or_close_parent_inbound_ticket()
     }
 
     // Closing leaf subagents (e.g. Round 1 Reviewer / Worker) MUST leave parent's inbound Ticket untouched (`InProgress`)
-    for (_, ltid) in &leaf_ids {
-        rt.close_task_by_actor_with_outcome(ltid, &b_implicit, Some("第一轮子任务收口"), None)
-            .unwrap();
+    for (_role, ltid) in &leaf_ids {
+        // R1 acceptance contract: an engineering-kind leaf (e.g. Worker/Debug) must declare a
+        // resolving structured deliveryOutcome (`verified_delivered`) to close as succeeded;
+        // review-exempt leaves (Search) accept it as well, and neither touches the parent ticket.
+        rt.close_task_by_actor_with_outcome(
+            ltid,
+            &b_implicit,
+            Some("第一轮子任务收口"),
+            Some(ha_types::DeliveryOutcome::VerifiedDelivered),
+        )
+        .unwrap();
     }
     let tkt_after_leaf_close = rt.list_structured_tickets(Some(&proj_b)).into_iter().find(|t| t.ticket_id == inbound_tkt.ticket_id).unwrap();
     assert_eq!(

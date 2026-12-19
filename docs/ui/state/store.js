@@ -94,8 +94,12 @@ export const UI_STORE_SCHEMA_TABLE = [
   { key: 'roleRouting', group: 'runtime', createDefault: () => null },
   { key: 'ztermInfo', group: 'runtime', createDefault: () => null },
   { key: 'providers', group: 'runtime', createDefault: () => [] },
+  { key: 'providerPool', group: 'runtime', createDefault: () => [] },
+  { key: 'projectProviderOverrides', group: 'runtime', createDefault: () => ({}) },
   { key: 'defaultProvider', group: 'runtime', createDefault: () => '' },
+  { key: 'defaultModel', group: 'runtime', createDefault: () => '' },
   { key: 'selectedProviderId', group: 'runtime', createDefault: () => '' },
+  { key: 'selectedModelId', group: 'runtime', createDefault: () => '' },
   { key: 'contextWindowTokens', group: 'runtime', createDefault: () => 262144 },
 
   // Input queue, approvals & ledger selections

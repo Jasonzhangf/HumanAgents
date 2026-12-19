@@ -379,6 +379,22 @@ pub(crate) async fn decode_sse_response(
     }
 }
 
+pub(crate) enum EncodedHttpObservation<'a> {
+    TransportError {
+        error: &'a RetryError,
+    },
+    StatusError {
+        status: u16,
+        response_turn_state: Option<&'a str>,
+        error: &'a RetryError,
+    },
+    Completed {
+        status: u16,
+        response_turn_state: Option<&'a str>,
+        result: &'a Result<Vec<ModelEvent>, RetryError>,
+    },
+}
+
 pub(crate) async fn execute_encoded_http_sse(
     client: &Client,
     req: &ModelRequest,
@@ -387,6 +403,31 @@ pub(crate) async fn execute_encoded_http_sse(
     protocol_label: &str,
     first_response: &FirstResponseSignal,
     classify_frame: impl FnMut(&str) -> SseFrameSignal,
+    on_event: impl FnMut(ModelEvent),
+) {
+    execute_encoded_http_sse_observed(
+        client,
+        req,
+        encoded,
+        protocol,
+        protocol_label,
+        first_response,
+        classify_frame,
+        |_| {},
+        on_event,
+    )
+    .await;
+}
+
+pub(crate) async fn execute_encoded_http_sse_observed(
+    client: &Client,
+    req: &ModelRequest,
+    encoded: EncodedWireEnvelope,
+    protocol: ProviderProtocol,
+    protocol_label: &str,
+    first_response: &FirstResponseSignal,
+    classify_frame: impl FnMut(&str) -> SseFrameSignal,
+    mut observe: impl FnMut(EncodedHttpObservation<'_>),
     mut on_event: impl FnMut(ModelEvent),
 ) {
     let wire_to_internal = encoded.wire_to_internal_tools;
@@ -403,13 +444,29 @@ pub(crate) async fn execute_encoded_http_sse(
     {
         Ok(r) => r,
         Err(err) => {
+            observe(EncodedHttpObservation::TransportError { error: &err });
             crate::emit_error(err, on_event);
             return;
         }
     };
 
-    if !resp.status().is_success() {
+    let response_turn_state = resp
+        .headers()
+        .get("x-codex-turn-state")
+        .and_then(|v| v.to_str().ok())
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(ToString::to_string);
+
+    let status = resp.status();
+    if !status.is_success() {
+        let code = status.as_u16();
         let err = read_http_status_error(resp, protocol_label).await;
+        observe(EncodedHttpObservation::StatusError {
+            status: code,
+            response_turn_state: response_turn_state.as_deref(),
+            error: &err,
+        });
         crate::emit_error(err, on_event);
         return;
     }
@@ -434,5 +491,10 @@ pub(crate) async fn execute_encoded_http_sse(
         )
         .await
     };
+    observe(EncodedHttpObservation::Completed {
+        status: status.as_u16(),
+        response_turn_state: response_turn_state.as_deref(),
+        result: &result,
+    });
     emit_codec_result(result, on_event);
 }

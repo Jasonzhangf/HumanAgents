@@ -403,32 +403,13 @@ fn build_session_slash_mutation_plan(
     }
 }
 
-/// Compile-time wired S6 session slash command planner (`S6SessionSlashPlan`).
-#[compile_chips(typed)]
-pub fn s6_session_slash_plan<'a>(
-) -> impl CompositeChip<SessionSlashContext<'a>, SessionSlashPlanRequest, AdmittedSessionSlashPlan> + 'a
-{
-    StaticChain::bind_chips(
-        "S6SessionSlashPlan",
-        "session_slash_plan_request",
-        "admitted_session_slash_plan",
-        [
-            Chip::new(
-                "ValidateSessionSlashPreconditions",
-                "session_slash_plan_request",
-                "validated_session_slash",
-                Effect::Pure,
-                validate_session_slash_preconditions,
-            ),
-            Chip::new(
-                "BuildSessionSlashMutationPlan",
-                "validated_session_slash",
-                "admitted_session_slash_plan",
-                Effect::Pure,
-                build_session_slash_mutation_plan,
-            ),
-        ],
-    )
+/// Pure S6 session slash command planner (one-shot Validate -> Build glue folded into a direct call).
+pub fn plan_session_slash<'a>(
+    ctx: &SessionSlashContext<'a>,
+    req: SessionSlashPlanRequest,
+) -> Result<AdmittedSessionSlashPlan, String> {
+    let validated = validate_session_slash_preconditions(ctx, req)?;
+    build_session_slash_mutation_plan(ctx, validated)
 }
 
 // ---------------------------------------------------------------------------
@@ -759,11 +740,19 @@ fn build_intake_settlement_plan(
     .map_err(str::to_string)?
     .ok_or_else(|| "INTAKE_SETTLEMENT_META_TABLE missing rule".to_string())?;
 
+    let is_pending_dispatch_title = matches!(
+        &req.parsed.decision,
+        ExplicitIntakeDecision::Dispatch { title, .. } if title == ha_types::PENDING_REQUIREMENT_TITLE
+    );
     let auto_project_name = if meta_rule.derive_auto_name {
         derive_auto_project_name(
             req.parsed.session_title.as_deref(),
             None,
-            &req.user_text,
+            if req.parsed.session_title.is_none() && is_pending_dispatch_title {
+                ""
+            } else {
+                &req.user_text
+            },
         )
     } else {
         None
@@ -942,7 +931,7 @@ pub fn build_intake_system_prompt(agent_key: &str) -> String {
          PRIORITY RULE: The user's latest message is ALWAYS the top-priority command. Explicit/CEO agents support CONCURRENT multi-request dispatch: whenever the user sends a new or independent request (even while another task is running in the same project, or even if the message starts with \"继续...\"), default to `dispatch` so Explicit handles and dispatches it independently without hijacking unrelated running tasks.\n\
          MID-FLIGHT SWARM / REQUIREMENT CHANGES: If the user adds a constraint, changes a requirement, or corrects ongoing execution (e.g., headless test mode, forbidding focus stealing, scope changes), NEVER emit `route_task` with a `steerable=no` taskId (such as internal implicit orchestrator, `worker`, `planner`, or `reviewer`). Either emit `route_task(action=\"steer\")` targeting THIS agent's own `steerable=yes` task, OR emit `dispatch` to THIS agent so Explicit/CEO immediately wakes up, replies to the user first, and propagates the updated constraint to the Swarm.\n\
          {role_routing_rule}\n\
-         - If request needs execution or routing/dispatch within this agent's own scope (DEFAULT for all actionable user requests) -> {{\"kind\":\"dispatch\",\"title\":\"...\",\"directive\":\"...\",\"sessionTitle\":\"...\"}}\n\
+         - If request needs execution or routing/dispatch within this agent's own scope (DEFAULT for all actionable user requests) -> {{\"kind\":\"dispatch\",\"title\":\"<8-24字纯文本语义需求标题，总结真实意图，严禁直接截断原文或保留Markdown标题符号>\",\"directive\":\"...\",\"sessionTitle\":\"...\"}}\n\
          - Only if user explicitly asks to cancel/correct a specific running task with `steerable=yes` -> {{\"kind\":\"route_task\",\"taskId\":\"<id>\",\"action\":\"steer\",\"directive\":\"...\",\"sessionTitle\":\"...\"}}\n\
          - If pure general Q&A with NO tool/file needed -> {{\"kind\":\"answer\",\"answer\":\"...\",\"sessionTitle\":\"...\"}}\n\
          - Only when human input is required, explicitly request ask.user: {{\"kind\":\"relay\",\"ask.user\":{{\"question\":\"...\",\"options\":[\"...\",\"...\"],{approval_fields}}},\"sessionTitle\":\"...\"}}. Fill every field yourself with 2-4 actionable options."
@@ -1113,21 +1102,6 @@ mod tests {
 
     #[test]
     fn inspect_and_wiring_for_s6_slash_and_settlement_chips() {
-        let slash_insp = s6_session_slash_plan().inspect();
-        assert_eq!(slash_insp.graph.id, "S6SessionSlashPlan");
-        assert_eq!(
-            slash_insp
-                .execution
-                .iter()
-                .map(|s| s.chip.as_str())
-                .collect::<Vec<_>>(),
-            [
-                "ValidateSessionSlashPreconditions",
-                "BuildSessionSlashMutationPlan",
-            ]
-        );
-        pipeline_runtime::graph_topology(&slash_insp.graph).unwrap();
-
         let settle_insp = s6_intake_settlement().inspect();
         assert_eq!(settle_insp.graph.id, "S6IntakeSettlement");
         assert_eq!(
@@ -1161,8 +1135,7 @@ mod tests {
             shared_main_tasks: &[],
             agent_is_busy: true,
         };
-        let err = s6_session_slash_plan()
-            .run(
+        let err = plan_session_slash(
                 &busy_ctx,
                 SessionSlashPlanRequest {
                     agent_key: exp.clone(),
@@ -1182,8 +1155,7 @@ mod tests {
             shared_main_tasks: &shared,
             agent_is_busy: false,
         };
-        let compacted = s6_session_slash_plan()
-            .run(
+        let compacted = plan_session_slash(
                 &idle_ctx,
                 SessionSlashPlanRequest {
                     agent_key: exp.clone(),
@@ -1205,8 +1177,7 @@ mod tests {
         }
 
         // 3. /new builds session boundary entry with title
-        let new_plan = s6_session_slash_plan()
-            .run(
+        let new_plan = plan_session_slash(
                 &idle_ctx,
                 SessionSlashPlanRequest {
                     agent_key: exp,

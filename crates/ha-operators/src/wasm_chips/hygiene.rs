@@ -1,6 +1,6 @@
 //! Typed HumanAgent bridge over `inference-hygiene-chip@0.1.0` (`appsdk-chip-wasm/v1`).
 
-use super::runtime::{SealedChipHost, WasmChipError};
+use super::runtime::{ChipWireRole, SealedChipHost, WasmChipError};
 use ha_types::{ImageAttachment, MessageRole, ModelMessage, ToolCall};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -26,14 +26,7 @@ pub struct HygienePolicyTable {
     pub spin_reason_template: String,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "lowercase")]
-pub enum HygieneRole {
-    System,
-    User,
-    Assistant,
-    Tool,
-}
+pub type HygieneRole = ChipWireRole;
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -178,21 +171,11 @@ fn default_tool_batch_policy_bytes() -> &'static [u8] {
 }
 
 fn hygiene_role(role: MessageRole) -> HygieneRole {
-    match role {
-        MessageRole::System => HygieneRole::System,
-        MessageRole::User => HygieneRole::User,
-        MessageRole::Assistant => HygieneRole::Assistant,
-        MessageRole::Tool => HygieneRole::Tool,
-    }
+    role.into()
 }
 
 fn model_role(role: HygieneRole) -> MessageRole {
-    match role {
-        HygieneRole::System => MessageRole::System,
-        HygieneRole::User => MessageRole::User,
-        HygieneRole::Assistant => MessageRole::Assistant,
-        HygieneRole::Tool => MessageRole::Tool,
-    }
+    role.into()
 }
 
 pub fn to_model_message(msg: HygieneMessage, images: Vec<ImageAttachment>) -> ModelMessage {
