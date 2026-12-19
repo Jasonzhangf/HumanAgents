@@ -33,6 +33,15 @@ const ALLOWED_DROP_TYPES: uniformTypeDescriptor.UniformDataType[] = [
   uniformTypeDescriptor.UniformDataType.HYPERLINK,
 ];
 
+interface MetaOkResponse {
+  ok?: boolean;
+}
+
+interface CandidateRaceHit {
+  winner: string;
+  discovered: string[];
+}
+
 class WebSession {
   readonly id: number;
   readonly endpoint: string;
@@ -284,7 +293,7 @@ struct Index {
       });
       if (res.responseCode === 200 && typeof res.result === 'string') {
         const discovered = extractCandidateEndpointsFromMeta(res.result);
-        const parsed = JSON.parse(res.result) as { ok?: boolean } | null;
+        const parsed = JSON.parse(res.result) as MetaOkResponse | null;
         if (parsed?.ok === true) {
           return discovered;
         }
@@ -301,7 +310,7 @@ struct Index {
     candidates: string[],
     excludeUrl: string | null,
     timeoutMs: number,
-  ): Promise<{ winner: string; discovered: string[] } | null> {
+  ): Promise<CandidateRaceHit | null> {
     const filtered = candidates.filter((item: string) => item.trim().length > 0 && item !== excludeUrl);
     if (filtered.length === 0) {
       return null;
@@ -317,7 +326,8 @@ struct Index {
           }
           if (discovered !== null) {
             settled = true;
-            resolve({ winner: candidate, discovered });
+            const hit: CandidateRaceHit = { winner: candidate, discovered };
+            resolve(hit);
             return;
           }
           remaining -= 1;
