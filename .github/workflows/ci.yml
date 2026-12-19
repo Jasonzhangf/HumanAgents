@@ -37,7 +37,7 @@ jobs:
         with:
           node-version: 22
 
-      - name: Install AppSDK, DAGpipe and Chromium
+      - name: Install AppSDK Table Engine, Sealed WASM Chips and Chromium
         run: bash scripts/install-ci-tools.sh
 
       - name: Run affected-module CI

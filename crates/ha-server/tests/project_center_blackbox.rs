@@ -1944,7 +1944,11 @@ async fn overview_and_dashboard_expose_patrol_cards_and_playbooks_http_blackbox(
 
 #[tokio::test]
 async fn project_swarm_concurrency_update_projection_and_spawn_enforcement() {
-    let ext_tmp = std::path::PathBuf::from("/Volumes/extension/tmp/humanagent");
+    let ext_tmp = if std::path::Path::new("/Volumes/extension/tmp").exists() {
+        std::path::PathBuf::from("/Volumes/extension/tmp/humanagent")
+    } else {
+        std::env::temp_dir().join("humanagent-tests")
+    };
     std::fs::create_dir_all(&ext_tmp).unwrap();
     let root = TestRoot(ext_tmp.join(format!("ha-swarm-conc-{}", uuid::Uuid::new_v4().simple())));
     let ws_dir = root.0.join("workspace");

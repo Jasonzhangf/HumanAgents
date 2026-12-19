@@ -14,8 +14,12 @@ struct TempExtensionFixture {
 
 impl TempExtensionFixture {
     fn new(prefix: &str) -> Self {
-        let root = PathBuf::from("/Volumes/extension/tmp/humanagent")
-            .join(format!("{prefix}-{}", Uuid::new_v4().simple()));
+        let tmp_root = if Path::new("/Volumes/extension/tmp").exists() {
+            PathBuf::from("/Volumes/extension/tmp/humanagent")
+        } else {
+            std::env::temp_dir().join("humanagent-tests")
+        };
+        let root = tmp_root.join(format!("{prefix}-{}", Uuid::new_v4().simple()));
         fs::create_dir_all(&root).unwrap();
         Self { root }
     }

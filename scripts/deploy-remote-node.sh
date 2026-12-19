@@ -11,6 +11,10 @@ PORT="${3:-10086}"
 BIN_PATH="${HUMANAGENT_BIN:-/opt/homebrew/bin/humanagent-rs}"
 UI_DIR="${HUMANAGENT_UI_DIR:-$HOME/.humanagent/ui}"
 
+# Temporary artifacts live on the extension volume only; see scripts/lib/tmp-root.sh.
+# shellcheck source=scripts/lib/tmp-root.sh
+. "$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/lib/tmp-root.sh"
+
 if [[ ! -x "$BIN_PATH" ]]; then
   echo "Error: binary not found or not executable: $BIN_PATH" >&2
   exit 1
@@ -20,11 +24,11 @@ echo "==> Probing remote node: $TARGET"
 REMOTE_INFO="$(zterm exec --device "$TARGET" -- 'uname -sm && echo HOME=$HOME')"
 echo "$REMOTE_INFO"
 
-TMP_TAR="$(mktemp /tmp/ha-deploy-XXXXXX.tar.gz)"
+TMP_TAR="$(ha_mktemp_file ha-deploy)"
 trap 'rm -f "$TMP_TAR"' EXIT
 
 echo "==> Packaging humanagent-rs + ui/"
-STAGE_DIR="$(mktemp -d /tmp/ha-stage-XXXXXX)"
+STAGE_DIR="$(ha_mktemp_dir ha-stage)"
 trap 'rm -rf "$TMP_TAR" "$STAGE_DIR"' EXIT
 mkdir -p "$STAGE_DIR/bin" "$STAGE_DIR/ui"
 cp "$BIN_PATH" "$STAGE_DIR/bin/humanagent-rs"

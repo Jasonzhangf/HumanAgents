@@ -21,14 +21,11 @@ jobs:
         with:
           version: 10.31.0
 
-      - name: Install the pinned AppSDK Table Engine v1 CLI
-        run: python3 scripts/install-appsdk-table-engine.py
-
       - uses: actions/setup-node@v4
         with:
           node-version: 22
 
-      - name: Install AppSDK, DAGpipe and Chromium
+      - name: Install AppSDK Table Engine, Sealed WASM Chips and Chromium
         run: bash scripts/install-ci-tools.sh
 
       - name: Run the Linux release plan

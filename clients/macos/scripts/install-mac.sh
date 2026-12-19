@@ -8,6 +8,12 @@ APP_BUNDLE="$INSTALL_DIR/HumanAgent.app"
 SIGN_ID="${HUMANAGENT_MAC_SIGN_IDENTITY:--}"
 BUNDLE_ID="ai.humanagent.mac"
 
+# Staging lives on the extension volume only; see scripts/lib/tmp-root.sh for
+# the single owner of temporary-directory placement. A missing or unusable root
+# is a hard error (exit 78), never a relocation to a system temp directory.
+# shellcheck source=../../../scripts/lib/tmp-root.sh
+. "$(cd "$SCRIPT_DIR/../../.." && pwd -P)/scripts/lib/tmp-root.sh"
+
 cd "$MAC_DIR"
 swift build -c release
 BIN_PATH="$MAC_DIR/.build/release/HumanAgentMac"
@@ -16,7 +22,9 @@ if [[ ! -x "$BIN_PATH" ]]; then
   exit 1
 fi
 
-STAGE_APP="$(mktemp -d)/HumanAgent.app"
+STAGE_ROOT="$(ha_mktemp_dir ha-mac-stage)"
+trap 'rm -rf "$STAGE_ROOT"' EXIT
+STAGE_APP="$STAGE_ROOT/HumanAgent.app"
 mkdir -p "$STAGE_APP/Contents/MacOS" "$STAGE_APP/Contents/Resources"
 cp "$BIN_PATH" "$STAGE_APP/Contents/MacOS/HumanAgentMac"
 chmod +x "$STAGE_APP/Contents/MacOS/HumanAgentMac"

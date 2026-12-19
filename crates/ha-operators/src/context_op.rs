@@ -2382,8 +2382,12 @@ mod tests {
     fn probe_local_browser_capabilities_and_routed_skill_priority_work_together() {
         use std::os::unix::fs::PermissionsExt;
 
-        let base = std::path::PathBuf::from("/Volumes/extension/tmp/humanagent")
-            .join(format!("ha-probe-unit-{}", uuid::Uuid::new_v4().simple()));
+        let tmp_root = if std::path::Path::new("/Volumes/extension/tmp").exists() {
+            std::path::PathBuf::from("/Volumes/extension/tmp/humanagent")
+        } else {
+            std::env::temp_dir().join("humanagent-tests")
+        };
+        let base = tmp_root.join(format!("ha-probe-unit-{}", uuid::Uuid::new_v4().simple()));
         let home = base.join("home");
         let path_dir = base.join("bin");
         std::fs::create_dir_all(home.join(".local/bin")).unwrap();

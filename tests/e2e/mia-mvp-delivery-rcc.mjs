@@ -1,10 +1,11 @@
 import assert from 'node:assert/strict';
-import { spawn } from 'node:child_process';
+import { execFileSync, spawn } from 'node:child_process';
 import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { homedir, tmpdir } from 'node:os';
 import { join } from 'node:path';
 
-const { chromium } = await import('/opt/homebrew/lib/node_modules/playwright/index.mjs');
+const globalModules = execFileSync('npm', ['root', '-g'], { encoding: 'utf8' }).trim();
+const { chromium } = await import(join(globalModules, 'playwright', 'index.mjs'));
 const evidenceDir = process.env.HA_E2E_EVIDENCE_DIR;
 assert.ok(evidenceDir, 'set HA_E2E_EVIDENCE_DIR to a dedicated evidence directory');
 mkdirSync(evidenceDir, { recursive: true });
@@ -16,6 +17,7 @@ const workspaceRoot = mkdtempSync(join(homedir(), 'ha-real-rcc-workspace-'));
 const binPath = process.env.HUMANAGENT_BIN || join(process.cwd(), 'target', 'release', 'humanagent-rs');
 const env = {
   ...process.env,
+  APPSDK_SEALED_CHIPS_DIR: process.env.APPSDK_SEALED_CHIPS_DIR || join(homedir(), '.local', 'share', 'appsdk', 'chips', 'sealed'),
   HOME: isolatedHome,
   HUMANAGENT_DATA_ROOT: dataRoot,
   ZTERM_DAEMON_RUNTIME_FILE: 'disabled',

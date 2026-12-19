@@ -1,10 +1,11 @@
 import assert from 'node:assert/strict';
-import { spawn } from 'node:child_process';
+import { execFileSync, spawn } from 'node:child_process';
 import { mkdtempSync, readFileSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 
-const { chromium } = await import('/opt/homebrew/lib/node_modules/playwright/index.mjs');
+const globalModules = execFileSync('npm', ['root', '-g'], { encoding: 'utf8' }).trim();
+const { chromium } = await import(join(globalModules, 'playwright', 'index.mjs'));
 
 const dataRoot = mkdtempSync(join(tmpdir(), 'ha-real-rcc-data-'));
 const workspaceRoot = mkdtempSync(join(tmpdir(), 'ha-real-rcc-ws-'));

@@ -40,10 +40,12 @@ test('Rust consumers and CI installation use the single pinned workspace depende
     'crates/ha-runtime/Cargo.toml',
   ].map((p) => execFileSync('cat', [p], { encoding: 'utf8' }));
   const installer = execFileSync('cat', ['scripts/install-appsdk-table-engine.py'], { encoding: 'utf8' });
+  const sealedChipsInstaller = execFileSync('cat', ['scripts/install-appsdk-sealed-chips.py'], { encoding: 'utf8' });
   const releaseWorkflow = execFileSync('cat', ['.github/workflows/release-ci.yml'], { encoding: 'utf8' });
   const ciToolsScript = execFileSync('cat', ['scripts/install-ci-tools.sh'], { encoding: 'utf8' });
 
   assert.equal((rootManifest.match(/^appsdk-table-engine\s*=/gm) || []).length, 1);
+  assert.equal((rootManifest.match(/^pipeline_runtime\s*=/gm) || []).length, 1);
   assert.doesNotMatch(rootManifest, /^appsdk_table_engine\s*=/m);
   assert.doesNotMatch(rootManifest, /^routecodex-v3-fsm\s*=/m);
   for (const manifest of consumerManifests) {
@@ -51,10 +53,13 @@ test('Rust consumers and CI installation use the single pinned workspace depende
     assert.doesNotMatch(manifest, /routecodex-v3-fsm/);
   }
   assert.match(installer, /\["dependencies"\]\["appsdk-table-engine"\]/);
+  assert.match(sealedChipsInstaller, /\["dependencies"\]\["pipeline_runtime"\]/);
   assert.match(releaseWorkflow, /python3 scripts\/install-appsdk-table-engine\.py/);
   assert.doesNotMatch(releaseWorkflow, /install-table-engine\.sh/);
   assert.match(ciToolsScript, /python3 scripts\/install-appsdk-table-engine\.py/);
+  assert.match(ciToolsScript, /python3 scripts\/install-appsdk-sealed-chips\.py/);
   assert.doesNotMatch(ciToolsScript, /install-table-engine\.sh/);
+  assert.doesNotMatch(ciToolsScript, /dagpipe/);
 });
 
 test('a conflicting CI rule declaration rejects without returning a plan', () => {
@@ -107,6 +112,14 @@ test('the public CI selector never skips UI tests, table-engine scripts, or UI v
   const engineInstallerOut = runDry('scripts/install-appsdk-table-engine.py');
   assert.doesNotMatch(engineInstallerOut, /skipping\./);
   assert.match(engineInstallerOut, /test:gates/);
+
+  const sealedChipsInstallerOut = runDry('scripts/install-appsdk-sealed-chips.py');
+  assert.doesNotMatch(sealedChipsInstallerOut, /skipping\./);
+  assert.match(sealedChipsInstallerOut, /test:gates/);
+
+  const chipFreezeGateOut = runDry('scripts/chip-freeze-gate.mjs');
+  assert.doesNotMatch(chipFreezeGateOut, /skipping\./);
+  assert.match(chipFreezeGateOut, /test:gates/);
 
   const designViewOut = runDry('docs/ui/views/design-view.js');
   assert.doesNotMatch(designViewOut, /skipping\./);

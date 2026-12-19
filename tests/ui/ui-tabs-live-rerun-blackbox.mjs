@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import { once } from 'node:events';
 import { execFileSync, spawn } from 'node:child_process';
 import { mkdirSync, mkdtempSync, rmSync } from 'node:fs';
-import { tmpdir } from 'node:os';
+import { homedir, tmpdir } from 'node:os';
 import { join } from 'node:path';
 
 const globalModules = execFileSync('npm', ['root', '-g'], { encoding: 'utf8' }).trim();
@@ -31,6 +31,7 @@ const server = spawn(binary, [
   stdio: ['ignore', 'pipe', 'pipe'],
   env: {
     ...process.env,
+    APPSDK_SEALED_CHIPS_DIR: process.env.APPSDK_SEALED_CHIPS_DIR || join(homedir(), '.local', 'share', 'appsdk', 'chips', 'sealed'),
     HOME: home,
     HUMANAGENT_DATA_ROOT: dataRoot,
     HUMANAGENT_DISABLE_CLUSTER_DISCOVERY: '1',

@@ -27,7 +27,10 @@ fn request(protocol: ProviderProtocol, listener: &TcpListener) -> ModelRequest {
 }
 
 async fn serve(listener: &TcpListener, body: &str, headers: &str) -> String {
-    let (mut socket, _) = listener.accept().await.unwrap();
+    let (mut socket, _) = tokio::time::timeout(std::time::Duration::from_secs(5), listener.accept())
+        .await
+        .expect("client did not connect to mock server within 5s")
+        .unwrap();
     let mut request = vec![0; 8192];
     let mut n = 0;
     while !request[..n].windows(4).any(|s| s == b"\r\n\r\n") {
@@ -317,7 +320,10 @@ async fn only_a_valid_turn_can_refresh_its_header() {
 }
 
 async fn serve_truncated_chunked_sse(listener: &TcpListener, raw_sse: &str) -> String {
-    let (mut socket, _) = listener.accept().await.unwrap();
+    let (mut socket, _) = tokio::time::timeout(std::time::Duration::from_secs(5), listener.accept())
+        .await
+        .expect("client did not connect to mock server within 5s")
+        .unwrap();
     let mut request = vec![0; 8192];
     let mut n = 0;
     while !request[..n].windows(4).any(|s| s == b"\r\n\r\n") {
@@ -344,7 +350,10 @@ async fn serve_truncated_chunked_sse(listener: &TcpListener, raw_sse: &str) -> S
 }
 
 async fn serve_raw_eof_sse(listener: &TcpListener, content_type: &str, body: &str) -> String {
-    let (mut socket, _) = listener.accept().await.unwrap();
+    let (mut socket, _) = tokio::time::timeout(std::time::Duration::from_secs(5), listener.accept())
+        .await
+        .expect("client did not connect to mock server within 5s")
+        .unwrap();
     let mut request = vec![0; 8192];
     let mut n = 0;
     while !request[..n].windows(4).any(|s| s == b"\r\n\r\n") {

@@ -21,8 +21,12 @@ impl TestDirs {
     }
 
     fn alloc(&mut self, prefix: &str) -> PathBuf {
-        let base = PathBuf::from("/Volumes/extension/tmp/humanagent")
-            .join(format!("{prefix}-{}", uuid::Uuid::new_v4().simple()));
+        let tmp_root = if std::path::Path::new("/Volumes/extension/tmp").exists() {
+            PathBuf::from("/Volumes/extension/tmp/humanagent")
+        } else {
+            std::env::temp_dir().join("humanagent-tests")
+        };
+        let base = tmp_root.join(format!("{prefix}-{}", uuid::Uuid::new_v4().simple()));
         std::fs::create_dir_all(&base).unwrap();
         self.0.push(base.clone());
         base

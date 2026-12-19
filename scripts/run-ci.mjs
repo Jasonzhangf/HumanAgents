@@ -203,6 +203,8 @@ export const FILE_RULES = [
   { when: { file: 'scripts/run-ci.mjs' }, plan: ['gates', 'appsdkVerify', 'ui', 'uiBehavior'] },
   { when: { file: 'scripts/table-engine.mjs' }, plan: ['gates'] },
   { when: { file: 'scripts/install-appsdk-table-engine.py' }, plan: ['gates'] },
+  { when: { file: 'scripts/install-appsdk-sealed-chips.py' }, plan: ['gates'] },
+  { when: { file: 'scripts/chip-freeze-gate.mjs' }, plan: ['gates'] },
   { when: { file: 'scripts/install-ci-tools.sh' }, plan: ['gates'] },
   { when: { directory: '.github/workflows' }, plan: ['gates'] },
   { when: {}, plan: [] },
@@ -280,7 +282,7 @@ function runCi() {
     console.log([
       'Usage: node scripts/run-ci.mjs [--full|--release] [--base REF] [--files PATH,...]',
       '       [--platform linux|macos|all] [--with-rcc] [--dry-run]',
-      'Affected plans use changed files; full plans run shared Rust, release, UI, DAGpipe and Mia gates.',
+      'Affected plans use changed files; full plans run shared Rust, release, UI, Sealed WASM Chips and Mia gates.',
       'The AppSDK Table Engine selects each CI plan. --dry-run prints the plan without running steps.',
     ].join('\n'));
     process.exit(0);

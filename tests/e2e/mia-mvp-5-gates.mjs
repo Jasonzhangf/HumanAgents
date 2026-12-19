@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import { setTimeout as delay } from 'node:timers/promises';
 import { execFileSync, spawn } from 'node:child_process';
 import { mkdirSync, mkdtempSync, rmSync } from 'node:fs';
-import { tmpdir } from 'node:os';
+import { homedir, tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { checkWorkspaceActivity } from './workspace-activity.mjs';
 import { checkWorkspaceRuntime } from './workspace-runtime.mjs';
@@ -58,6 +58,7 @@ const spawnArgs = customBin
 // never touches or cross-talks with a live Mia / ZTerm daemon running on the host machine.
 const isolatedEnv = {
   ...process.env,
+  APPSDK_SEALED_CHIPS_DIR: process.env.APPSDK_SEALED_CHIPS_DIR || join(homedir(), '.local', 'share', 'appsdk', 'chips', 'sealed'),
   HOME: isolatedHome,
   HUMANAGENT_DATA_ROOT: dataRoot,
   ZTERM_DAEMON_RUNTIME_FILE: 'disabled',

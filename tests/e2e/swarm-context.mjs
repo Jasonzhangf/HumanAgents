@@ -3,7 +3,7 @@ import { spawn } from 'node:child_process';
 import { once } from 'node:events';
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { createServer } from 'node:http';
-import { tmpdir } from 'node:os';
+import { homedir, tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { createInterface } from 'node:readline';
 import { setTimeout as delay } from 'node:timers/promises';
@@ -98,7 +98,9 @@ try {
     'serve', '--provider', 'rcc', '--model', 'fixture',
     '--rcc-url', 'http://127.0.0.1:' + provider.address().port,
     '--data-root', data, '--workspace', workspace, '--ui-root', join(process.cwd(), 'docs/ui'), '--port', '0',
-  ], { env: { ...process.env, HOME: home, HUMANAGENT_DATA_ROOT: data,
+  ], { env: { ...process.env,
+    APPSDK_SEALED_CHIPS_DIR: process.env.APPSDK_SEALED_CHIPS_DIR || join(homedir(), '.local', 'share', 'appsdk', 'chips', 'sealed'),
+    HOME: home, HUMANAGENT_DATA_ROOT: data,
     HUMANAGENT_DISABLE_CLUSTER_DISCOVERY: '1', ZTERM_DAEMON_RUNTIME_FILE: 'disabled' },
     stdio: ['ignore', 'pipe', 'inherit'] });
   const lines = createInterface({ input: server.stdout });

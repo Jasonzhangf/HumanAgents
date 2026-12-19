@@ -135,9 +135,13 @@ async fn real_host_nn_browser_doctor_succeeds_inside_humanagent_tool_operator_sa
         }
     }
 
+    let tmp_root = if std::path::Path::new("/Volumes/extension/tmp").exists() {
+        PathBuf::from("/Volumes/extension/tmp/humanagent")
+    } else {
+        std::env::temp_dir().join("humanagent-tests")
+    };
     let ws = TempExtensionWs {
-        dir: PathBuf::from("/Volumes/extension/tmp/humanagent")
-            .join(format!("nn-browser-doctor-bb-{}", Uuid::new_v4().simple())),
+        dir: tmp_root.join(format!("nn-browser-doctor-bb-{}", Uuid::new_v4().simple())),
     };
     std::fs::create_dir_all(&ws.dir).unwrap();
 
