@@ -21,6 +21,8 @@ export function getClientBootstrap() {
         supportsClipboardImages: raw.capabilities?.supportsClipboardImages !== false,
         supportsEndpointSwitcher: raw.capabilities?.supportsEndpointSwitcher !== false,
         supportsExternalLinks: Boolean(raw.capabilities?.supportsExternalLinks),
+        supportsGlobalFloatingWindow: Boolean(raw.capabilities?.supportsGlobalFloatingWindow),
+        supportsInboundShare: Boolean(raw.capabilities?.supportsInboundShare),
       },
       activeEndpoint: String(raw.activeEndpoint || ''),
       endpoints: Array.isArray(raw.endpoints) ? raw.endpoints : [],
@@ -37,13 +39,22 @@ export function getClientBootstrap() {
       supportsClipboardImages: true,
       supportsEndpointSwitcher: true,
       supportsExternalLinks: false,
+      supportsGlobalFloatingWindow: false,
+      supportsInboundShare: false,
     },
     activeEndpoint: '',
     endpoints: [],
   };
 }
 
-const HARMONY_SUPPORTED_ACTIONS = new Set(['openEndpointPicker', 'openExternal', 'switchEndpoint']);
+const HARMONY_SUPPORTED_ACTIONS = new Set([
+  'openEndpointPicker',
+  'openExternal',
+  'switchEndpoint',
+  'syncCeoFloatingState',
+  'toggleGlobalFloatingWindow',
+  'takeInboundItem',
+]);
 
 export function postBridgeCommand(command) {
   if (!command || typeof command !== 'object' || !command.action) return false;
@@ -80,6 +91,33 @@ export function isRemoteUiClient() {
 
 export function openNativeEndpointPicker() {
   return postBridgeCommand({ action: 'openEndpointPicker' });
+}
+
+export function syncNativeCeoFloatingState(payload) {
+  if (!getClientBootstrap().capabilities.supportsGlobalFloatingWindow) return false;
+  if (!payload || typeof payload !== 'object') return false;
+  return postBridgeCommand({ action: 'syncCeoFloatingState', ...payload });
+}
+
+export function toggleNativeGlobalFloatingWindow(enabled = true) {
+  if (!getClientBootstrap().capabilities.supportsGlobalFloatingWindow) return false;
+  return postBridgeCommand({ action: 'toggleGlobalFloatingWindow', enabled: Boolean(enabled) });
+}
+
+export function takeNativeInboundItem() {
+  if (!getClientBootstrap().capabilities.supportsInboundShare) return null;
+  if (typeof window === 'undefined' || typeof window.HumanAgentHarmony?.postCommand !== 'function') {
+    return null;
+  }
+  try {
+    const raw = window.HumanAgentHarmony.postCommand(JSON.stringify({ action: 'takeInboundItem' }));
+    if (typeof raw !== 'string' || !raw) return null;
+    const parsed = JSON.parse(raw);
+    return parsed?.item || null;
+  } catch (err) {
+    console.warn('[bridge] takeNativeInboundItem failed:', err);
+    return null;
+  }
 }
 
 function isLoopbackHost(hostname) {

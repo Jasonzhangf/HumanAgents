@@ -10,6 +10,8 @@ class NativeBridge(
     private val onOpenExternal: (url: String) -> Unit,
     private val onCheckUpdate: () -> Unit,
     private val onInstallDownloadedUpdate: () -> Unit = {},
+    private val onSyncCeoFloatingState: (obj: JSONObject) -> Unit = {},
+    private val onToggleGlobalFloatingWindow: (enabled: Boolean) -> Unit = {},
 ) {
     companion object {
         /**
@@ -28,7 +30,9 @@ class NativeBridge(
                     canHostLocalDaemon: false,
                     supportsNativeNotifications: true,
                     supportsClipboardImages: true,
-                    supportsEndpointSwitcher: true
+                    supportsEndpointSwitcher: true,
+                    supportsExternalLinks: true,
+                    supportsGlobalFloatingWindow: true
                   },
                   activeEndpoint: $escaped,
                   endpoints: []
@@ -58,6 +62,8 @@ class NativeBridge(
             }
             "checkUpdate" -> onCheckUpdate()
             "installDownloadedUpdate" -> onInstallDownloadedUpdate()
+            "syncCeoFloatingState" -> onSyncCeoFloatingState(obj)
+            "toggleGlobalFloatingWindow" -> onToggleGlobalFloatingWindow(obj.optBoolean("enabled", true))
         }
     }
 }

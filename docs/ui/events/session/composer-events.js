@@ -15,10 +15,12 @@ import { clearComposerTargetRef, renderComposerTargetRef } from '../../views/ses
 import {
   COMPOSER_ATTACHMENT_POLICY_TABLE,
   evaluateAttachmentCandidate,
+  evaluateFileAttachmentCandidate,
   isImageFileLike,
   planComposerSubmit,
   validateImageDataUrl,
 } from '../../operators/composer-submit-chips.js';
+import { takeNativeInboundItem } from '../../api/bridge.js';
 
 const SESSION_SLASH_COMMANDS = [
   { cmd: '/compact', desc: '手动压缩当前会话记忆与上下文（可附聚焦说明）', acceptsArgs: true },
@@ -184,21 +186,34 @@ export function createComposerEvents(ctx) {
   const attachImageBtn = document.getElementById('attach-image-btn');
   const composerAttachmentsEl = document.getElementById('composer-attachments');
   const getPendingImages = () => (Array.isArray(state.attachments) ? state.attachments : []);
+  const getPendingFiles = () => (Array.isArray(state.pendingFiles) ? state.pendingFiles : []);
   const setPendingImages = (list) => {
     state.attachments = Array.isArray(list) ? list : [];
     renderPendingImages();
   };
+  const setPendingFiles = (list) => {
+    state.pendingFiles = Array.isArray(list) ? list : [];
+    renderPendingImages();
+  };
+
+  function formatAttachmentSize(sizeBytes) {
+    const size = Math.max(0, Number(sizeBytes) || 0);
+    if (size >= 1024 * 1024) return `${(size / (1024 * 1024)).toFixed(1)} MB`;
+    if (size >= 1024) return `${(size / 1024).toFixed(1)} KB`;
+    return `${size} B`;
+  }
 
   function renderPendingImages() {
     if (!composerAttachmentsEl) return;
     const pendingImages = getPendingImages();
-    if (pendingImages.length === 0) {
+    const pendingFiles = getPendingFiles();
+    if (pendingImages.length === 0 && pendingFiles.length === 0) {
       composerAttachmentsEl.classList.add('hidden');
       composerAttachmentsEl.innerHTML = '';
       return;
     }
     composerAttachmentsEl.classList.remove('hidden');
-    composerAttachmentsEl.innerHTML = pendingImages.map((img) => `
+    const imagesHtml = pendingImages.map((img) => `
       <div class="attachment-thumb-card" title="${esc(img.name || 'image')}（点击查看大图）">
         <button type="button" class="attachment-thumb-btn" data-preview-pending-id="${esc(img.id)}" aria-label="预览图片 ${esc(img.name || 'image')}">
           <img src="${esc(img.dataUrl)}" alt="${esc(img.name || 'image')}" />
@@ -206,42 +221,107 @@ export function createComposerEvents(ctx) {
         <button type="button" class="attachment-remove-badge" data-remove-attachment="${esc(img.id)}" aria-label="移除图片">×</button>
       </div>
     `).join('');
+    const filesHtml = pendingFiles.map((f) => `
+      <div class="attachment-file-pill" title="${esc(f.hostPath || f.name || 'file')}">
+        <span class="attachment-file-name">${esc(f.name || '附件文件')}</span>
+        <span class="attachment-file-size">${esc(formatAttachmentSize(f.sizeBytes))}</span>
+        <button type="button" class="attachment-file-remove" data-remove-file-attachment="${esc(f.id)}" aria-label="移除文件">×</button>
+      </div>
+    `).join('');
+    composerAttachmentsEl.innerHTML = `${imagesHtml}${filesHtml}`;
+  }
+
+  async function uploadInboundFilePayload({ fileName, mimeType, dataBase64, sizeBytes }) {
+    const res = await apiClient.uploadInboundFile({
+      fileName: String(fileName || 'attachment.bin'),
+      mimeType: String(mimeType || 'application/octet-stream'),
+      dataBase64: String(dataBase64 || ''),
+    });
+    if (!res?.ok || !res?.path) {
+      throw new Error(res?.error || '服务端未返回已保存路径');
+    }
+    return {
+      id: `file-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`,
+      name: String(res.fileName || fileName || 'attachment.bin'),
+      mimeType: String(res.mimeType || mimeType || 'application/octet-stream'),
+      sizeBytes: Number(res.sizeBytes || sizeBytes || 0),
+      hostPath: String(res.path),
+    };
   }
 
   async function addImageFiles(fileList) {
     const rejections = [];
     const nextImages = getPendingImages().slice();
+    const nextFiles = getPendingFiles().slice();
     for (const file of Array.from(fileList || [])) {
-      const candidate = evaluateAttachmentCandidate({
-        fileName: file?.name,
-        mimeType: file?.type,
-        sizeBytes: file?.size,
-        currentCount: nextImages.length,
-      });
-      if (!candidate.admitted) {
-        rejections.push(candidate.reason);
-        continue;
+      if (isImageFileLike(file)) {
+        const candidate = evaluateAttachmentCandidate({
+          fileName: file?.name,
+          mimeType: file?.type,
+          sizeBytes: file?.size,
+          currentCount: nextImages.length,
+        });
+        if (!candidate.admitted) {
+          rejections.push(candidate.reason);
+          continue;
+        }
+        const dataUrl = await new Promise((resolve) => {
+          const reader = new FileReader();
+          reader.onload = () => resolve(typeof reader.result === 'string' ? reader.result : '');
+          reader.onerror = () => resolve('');
+          reader.readAsDataURL(file);
+        });
+        const checked = validateImageDataUrl(dataUrl, file?.name);
+        if (!checked.admitted) {
+          rejections.push(checked.reason);
+          continue;
+        }
+        nextImages.push({
+          id: `img-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`,
+          name: file.name || `${COMPOSER_ATTACHMENT_POLICY_TABLE.defaultNamePrefix}${nextImages.length + 1}.${COMPOSER_ATTACHMENT_POLICY_TABLE.defaultExt}`,
+          mimeType: file.type || COMPOSER_ATTACHMENT_POLICY_TABLE.defaultMimeType,
+          dataUrl,
+          sizeBytes: file.size,
+        });
+      } else {
+        const candidate = evaluateFileAttachmentCandidate({
+          fileName: file?.name,
+          mimeType: file?.type,
+          sizeBytes: file?.size,
+          currentCount: nextFiles.length,
+        });
+        if (!candidate.admitted) {
+          rejections.push(candidate.reason);
+          continue;
+        }
+        const dataUrl = await new Promise((resolve) => {
+          const reader = new FileReader();
+          reader.onload = () => resolve(typeof reader.result === 'string' ? reader.result : '');
+          reader.onerror = () => resolve('');
+          reader.readAsDataURL(file);
+        });
+        const commaIdx = dataUrl.indexOf(',');
+        const dataBase64 = commaIdx >= 0 ? dataUrl.slice(commaIdx + 1) : '';
+        if (!dataBase64) {
+          rejections.push(`文件「${file?.name || '未命名'}」读取失败`);
+          continue;
+        }
+        try {
+          const uploaded = await uploadInboundFilePayload({
+            fileName: file?.name,
+            mimeType: file?.type || candidate.mimeType,
+            dataBase64,
+            sizeBytes: file?.size,
+          });
+          nextFiles.push(uploaded);
+        } catch (err) {
+          rejections.push(`文件「${file?.name || '未命名'}」上传失败：${err?.message || '未知错误'}`);
+        }
       }
-      const dataUrl = await new Promise((resolve) => {
-        const reader = new FileReader();
-        reader.onload = () => resolve(typeof reader.result === 'string' ? reader.result : '');
-        reader.onerror = () => resolve('');
-        reader.readAsDataURL(file);
-      });
-      const checked = validateImageDataUrl(dataUrl, file?.name);
-      if (!checked.admitted) {
-        rejections.push(checked.reason);
-        continue;
-      }
-      nextImages.push({
-        id: `img-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`,
-        name: file.name || `${COMPOSER_ATTACHMENT_POLICY_TABLE.defaultNamePrefix}${nextImages.length + 1}.${COMPOSER_ATTACHMENT_POLICY_TABLE.defaultExt}`,
-        mimeType: file.type || COMPOSER_ATTACHMENT_POLICY_TABLE.defaultMimeType,
-        dataUrl,
-        sizeBytes: file.size,
-      });
     }
-    setPendingImages(nextImages);
+    state.attachments = nextImages;
+    state.pendingFiles = nextFiles;
+    renderPendingImages();
     if (rejections.length > 0) {
       showComposerError(rejections.join('；'));
     }
@@ -420,6 +500,11 @@ export function createComposerEvents(ctx) {
       const removeId = btn.getAttribute('data-remove-attachment');
       setPendingImages(getPendingImages().filter((img) => img.id !== removeId));
     }],
+    ['button[data-remove-file-attachment]', (btn, e) => {
+      e.stopPropagation();
+      const removeId = btn.getAttribute('data-remove-file-attachment');
+      setPendingFiles(getPendingFiles().filter((f) => f.id !== removeId));
+    }],
     ['button[data-preview-pending-id]', (btn) => {
       const pendingImages = getPendingImages();
       const idx = pendingImages.findIndex((img) => img.id === btn.getAttribute('data-preview-pending-id'));
@@ -466,6 +551,7 @@ export function createComposerEvents(ctx) {
   async function submitComposer(trigger) {
     const input = chatInput.value.trim();
     const imagesToSend = getPendingImages().slice();
+    const filesToSend = getPendingFiles().slice();
     const { agent } = findCurrentSelection();
     const focusedLiveTask = state.selectedTaskId
       ? (state.tasks.find((t) => t.taskId === state.selectedTaskId) || state.allTasks.find((t) => t.taskId === state.selectedTaskId))
@@ -475,6 +561,7 @@ export function createComposerEvents(ctx) {
       trigger,
       rawInput: input,
       images: imagesToSend,
+      pendingFiles: filesToSend,
       agent,
       rerunFromSeq: state.rerunFromSeq,
       rerunAgentKey: state.rerunAgentKey,
@@ -496,7 +583,9 @@ export function createComposerEvents(ctx) {
     }
     chatInput.value = '';
     hideSlashMenu();
-    setPendingImages([]);
+    state.attachments = [];
+    state.pendingFiles = [];
+    renderPendingImages();
     autoGrowChatInput();
 
     if (plan.pendingText) {
@@ -581,6 +670,9 @@ export function createComposerEvents(ctx) {
       if (imagesToSend.length > 0) {
         setPendingImages(imagesToSend);
       }
+      if (filesToSend.length > 0) {
+        setPendingFiles(filesToSend);
+      }
       if (plan.action === 'send' && state.selectedTaskId && !isFocusedLive) {
       state.selectedTaskId = null;
     }
@@ -616,6 +708,92 @@ export function createComposerEvents(ctx) {
     e.preventDefault();
     void submitComposer('submit');
   });
+
+  let inboundPollActive = false;
+  async function pollNativeInboundQueue() {
+    if (inboundPollActive) return;
+    inboundPollActive = true;
+    let receivedCount = 0;
+    const errors = [];
+    try {
+      const nextImages = getPendingImages().slice();
+      const nextFiles = getPendingFiles().slice();
+      while (true) {
+        const item = takeNativeInboundItem();
+        if (!item || typeof item !== 'object') break;
+        if (item.kind === 'image') {
+          const checked = validateImageDataUrl(item.dataUrl, item.name);
+          if (!checked.admitted) {
+            errors.push(checked.reason);
+            continue;
+          }
+          if (nextImages.length >= COMPOSER_ATTACHMENT_POLICY_TABLE.maxCount) {
+            errors.push(`最多只能附加 ${COMPOSER_ATTACHMENT_POLICY_TABLE.maxCount} 张图片（已跳过「${item.name || '图片'}」）`);
+            continue;
+          }
+          nextImages.push({
+            id: `img-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`,
+            name: String(item.name || 'shared-image.png'),
+            mimeType: String(item.mimeType || 'image/png'),
+            dataUrl: String(item.dataUrl),
+            sizeBytes: Number(item.sizeBytes || 0),
+          });
+          receivedCount += 1;
+        } else if (item.kind === 'file') {
+          const candidate = evaluateFileAttachmentCandidate({
+            fileName: item.name,
+            mimeType: item.mimeType,
+            sizeBytes: item.sizeBytes,
+            currentCount: nextFiles.length,
+          });
+          if (!candidate.admitted) {
+            errors.push(candidate.reason);
+            continue;
+          }
+          try {
+            const uploaded = await uploadInboundFilePayload({
+              fileName: item.name,
+              mimeType: item.mimeType,
+              dataBase64: item.dataBase64,
+              sizeBytes: item.sizeBytes,
+            });
+            nextFiles.push(uploaded);
+            receivedCount += 1;
+          } catch (err) {
+            errors.push(`共享文件「${item.name || '未命名'}」上传失败：${err?.message || '未知错误'}`);
+          }
+        } else if (item.kind === 'text') {
+          const pieces = [item.title, item.text, item.url]
+            .map((v) => String(v || '').trim())
+            .filter(Boolean);
+          const merged = Array.from(new Set(pieces)).join('\n');
+          if (merged && chatInput) {
+            chatInput.value = chatInput.value.trim()
+              ? `${chatInput.value.trim()}\n\n${merged}`
+              : merged;
+            autoGrowChatInput();
+            receivedCount += 1;
+          }
+        }
+      }
+      if (receivedCount > 0) {
+        state.attachments = nextImages;
+        state.pendingFiles = nextFiles;
+        window.__HA_ENSURE_COMPOSER_SESSION__?.();
+        renderPendingImages();
+        chatInput?.focus();
+        showComposerError(`已接收来自系统分享/中转站的 ${receivedCount} 项内容${errors.length > 0 ? `；${errors.join('；')}` : ''}`);
+      } else if (errors.length > 0) {
+        showComposerError(errors.join('；'));
+      }
+    } finally {
+      inboundPollActive = false;
+    }
+  }
+  window.__HA_POLL_NATIVE_INBOUND__ = () => {
+    void pollNativeInboundQueue();
+  };
+  void pollNativeInboundQueue();
 
   return { autoGrowChatInput };
 }

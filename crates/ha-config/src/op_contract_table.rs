@@ -1496,6 +1496,15 @@ pub const HTTP_UI_OP_CONTRACT_TABLE: &[HttpUiOpContractRow] = &[
         ],
     ),
     http_op("system.set_power_mode", "human_ui_only", &[]),
+    http_op(
+        "system.upload_inbound_file",
+        "human_ui_only",
+        &[
+            req("fileName", Str, ""),
+            opt("mimeType", Str, ""),
+            req("dataBase64", Str, ""),
+        ],
+    ),
 ];
 
 /// Resolves an operation contract row by canonical `name` OR any registered legacy `aliases`.

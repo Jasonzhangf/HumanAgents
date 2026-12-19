@@ -104,3 +104,62 @@ test('Legacy Harmony without supportsExternalLinks falls back without calling op
     delete globalThis.window;
   }
 });
+
+test('Global floating window and inbound share bridge commands gate on bootstrap capabilities', () => {
+  const sent = [];
+  globalThis.window = {
+    __HA_CLIENT_BOOTSTRAP__: {
+      platform: 'harmony',
+      mode: 'remote-ui-only',
+      capabilities: {
+        remoteUiOnly: true,
+        supportsGlobalFloatingWindow: true,
+        supportsInboundShare: true,
+      },
+    },
+    HumanAgentHarmony: {
+      postCommand: (payload) => {
+        sent.push(payload);
+        const parsed = JSON.parse(payload);
+        if (parsed.action === 'takeInboundItem') {
+          return JSON.stringify({
+            ok: true,
+            item: { kind: 'text', text: 'shared hello', source: 'system_share' },
+          });
+        }
+        return '{"ok":true}';
+      },
+    },
+  };
+  try {
+    assert.equal(bridge.syncNativeCeoFloatingState({ stateId: 'running', badgeCount: 2 }), true);
+    assert.equal(bridge.toggleNativeGlobalFloatingWindow(true), true);
+    assert.deepEqual(bridge.takeNativeInboundItem(), { kind: 'text', text: 'shared hello', source: 'system_share' });
+    assert.equal(sent.length, 3);
+    assert.deepEqual(JSON.parse(sent[0]), { action: 'syncCeoFloatingState', stateId: 'running', badgeCount: 2 });
+    assert.deepEqual(JSON.parse(sent[1]), { action: 'toggleGlobalFloatingWindow', enabled: true });
+    assert.deepEqual(JSON.parse(sent[2]), { action: 'takeInboundItem' });
+  } finally {
+    delete globalThis.window;
+  }
+});
+
+test('Legacy client without floating or inbound capabilities safely no-ops', () => {
+  const sent = [];
+  globalThis.window = {
+    __HA_CLIENT_BOOTSTRAP__: {
+      platform: 'harmony',
+      mode: 'remote-ui-only',
+      capabilities: { remoteUiOnly: true, supportsEndpointSwitcher: true },
+    },
+    HumanAgentHarmony: { postCommand: (payload) => sent.push(payload) },
+  };
+  try {
+    assert.equal(bridge.syncNativeCeoFloatingState({ stateId: 'problem', badgeCount: 1 }), false);
+    assert.equal(bridge.toggleNativeGlobalFloatingWindow(true), false);
+    assert.equal(bridge.takeNativeInboundItem(), null);
+    assert.deepEqual(sent, []);
+  } finally {
+    delete globalThis.window;
+  }
+});

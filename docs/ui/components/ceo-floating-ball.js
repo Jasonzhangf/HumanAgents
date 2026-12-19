@@ -10,6 +10,12 @@
  */
 
 import { evaluateCeoFabState, clampCeoFabPosition } from '../operators/ceo-fab-chips.js';
+import { getDaemonBaseUrl, getDaemonToken } from '../api/client.js';
+import {
+  getClientBootstrap,
+  syncNativeCeoFloatingState,
+  toggleNativeGlobalFloatingWindow,
+} from '../api/bridge.js';
 import { renderTaskCardHtml } from './task-card.js';
 import { renderMarkdown } from '../operators/checkpoint-view.js';
 import {
@@ -120,6 +126,7 @@ export function initCeoFloatingBall({
   let draftText = '';
   let lastRenderedDrawerKey = '';
   let lastPlan = null;
+  let lastNativeSyncKey = '';
 
   // Build persistent shell once so orb animations and drag listeners stay smooth.
   rootEl.innerHTML = `
@@ -313,6 +320,10 @@ export function initCeoFloatingBall({
 
     const messagesBodyHtml = buildMessagesHtml();
 
+    const nativeFloatBtn = getClientBootstrap().capabilities.supportsGlobalFloatingWindow
+      ? '<button type="button" class="subtle-btn ceo-fab-jump-btn" data-ceo-fab-native-float="1" title="打开系统全局浮窗">全局浮窗</button>'
+      : '';
+
     drawerEl.innerHTML = `
       <div class="ceo-fab-drawer-head" data-ceo-state="${esc(plan.stateId)}">
         <span class="ceo-fab-drawer-status">
@@ -321,6 +332,7 @@ export function initCeoFloatingBall({
           <span class="ceo-fab-drawer-status-text">${esc(plan.statusText)}</span>
         </span>
         <span class="ceo-fab-drawer-actions">
+          ${nativeFloatBtn}
           <button type="button" class="subtle-btn ceo-fab-jump-btn" data-ceo-fab-jump="1" title="打开完整 CEO 会话">完整会话 ↗</button>
           <button type="button" class="subtle-btn ceo-fab-close-btn" data-ceo-fab-close="1" aria-label="关闭 CEO 悬浮窗">×</button>
         </span>
@@ -389,6 +401,24 @@ export function initCeoFloatingBall({
     }
 
     applyPosition(savedPos);
+    if (getClientBootstrap().capabilities.supportsGlobalFloatingWindow) {
+      const endpoint = getDaemonBaseUrl();
+      const authToken = getDaemonToken() || '';
+      const syncKey = `${plan.stateId}|${plan.badgeCount}|${plan.statusText}|${plan.latestHeadline}|${endpoint}|${authToken ? '1' : '0'}`;
+      if (syncKey !== lastNativeSyncKey) {
+        lastNativeSyncKey = syncKey;
+        syncNativeCeoFloatingState({
+          stateId: plan.stateId,
+          motion: plan.visualState.motion,
+          colorToken: plan.visualState.colorToken,
+          badgeCount: plan.badgeCount,
+          statusText: plan.statusText,
+          headline: plan.latestHeadline,
+          endpoint,
+          authToken,
+        });
+      }
+    }
     if (drawerOpen) {
       renderDrawer({ allowWhenTyping: false });
       void fetchRecentHistory({ force: false });
@@ -467,6 +497,10 @@ export function initCeoFloatingBall({
   drawerEl.addEventListener('click', (e) => {
     if (e.target.closest('[data-ceo-fab-close]')) {
       close();
+      return;
+    }
+    if (e.target.closest('[data-ceo-fab-native-float]')) {
+      toggleNativeGlobalFloatingWindow(true);
       return;
     }
     if (e.target.closest('[data-ceo-fab-jump]')) {

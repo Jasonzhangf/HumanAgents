@@ -439,6 +439,7 @@ export const API_OP_METHOD_TABLE = [
       return execOp;
     },
   }],
+  ['uploadInboundFile', 'system', 'local', 'upload_inbound_file', (payload) => payload || {}],
 ];
 
 // [methodName, resource, view, queryMapper?, fallbackValue?, anchor?]

@@ -1,11 +1,34 @@
-import { UIAbility } from '@kit.AbilityKit';
+import { AbilityConstant, UIAbility, Want } from '@kit.AbilityKit';
 import { window } from '@kit.ArkUI';
 import { hilog } from '@kit.PerformanceAnalysisKit';
+import { ingestShareWant } from '../client/inbound-reader';
 
 const THEME_BACKGROUND = '#0b0b0c';
 const THEME_FOREGROUND = '#f2f2f3';
 
 export default class EntryAbility extends UIAbility {
+  onCreate(want: Want, _launchParam: AbilityConstant.LaunchParam): void {
+    this.handleIncomingShare(want);
+  }
+
+  onNewWant(want: Want, _launchParam: AbilityConstant.LaunchParam): void {
+    this.handleIncomingShare(want);
+  }
+
+  private handleIncomingShare(want: Want): void {
+    if (want.action !== 'ohos.want.action.sendData') {
+      return;
+    }
+    // Read shared URIs immediately while HarmonyOS temporary grant is valid.
+    void ingestShareWant(want).then((accepted: number) => {
+      if (accepted > 0) {
+        this.context.eventHub.emit('ha:inbound-ready');
+      }
+    }).catch((error: Object) => {
+      hilog.error(0x0000, 'HumanAgent', 'Incoming share handling failed: %{public}s', String(error));
+    });
+  }
+
   onWindowStageCreate(windowStage: window.WindowStage): void {
     windowStage.loadContent('pages/Index', async (error) => {
       if (error.code) {

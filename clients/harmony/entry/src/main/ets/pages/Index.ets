@@ -1,4 +1,5 @@
 import { common } from '@kit.AbilityKit';
+import { uniformTypeDescriptor } from '@kit.ArkData';
 import { url } from '@kit.ArkTS';
 import { webview } from '@kit.ArkWeb';
 import { hilog } from '@kit.PerformanceAnalysisKit';
@@ -6,6 +7,24 @@ import { bootstrapScriptForOrigin } from '../client/bootstrap';
 import { EndpointPickerBridge, pickerProxyPermission } from '../client/bridge';
 import { normalizeEndpoint } from '../client/endpoint';
 import { EndpointStore } from '../client/endpoint-store';
+import {
+  CeoFloatingSnapshot,
+  createIdleCeoFloatingSnapshot,
+  parseCeoFloatingSnapshot,
+} from '../client/floating-state';
+import { GlobalFloatingController } from '../client/global-float';
+import { inboundQueue, ingestDropEvent } from '../client/inbound-reader';
+
+const ALLOWED_DROP_TYPES: uniformTypeDescriptor.UniformDataType[] = [
+  uniformTypeDescriptor.UniformDataType.IMAGE,
+  uniformTypeDescriptor.UniformDataType.FILE,
+  uniformTypeDescriptor.UniformDataType.MEDIA,
+  uniformTypeDescriptor.UniformDataType.TEXT,
+  uniformTypeDescriptor.UniformDataType.ARCHIVE,
+  uniformTypeDescriptor.UniformDataType.PDF,
+  uniformTypeDescriptor.UniformDataType.PLAIN_TEXT,
+  uniformTypeDescriptor.UniformDataType.HYPERLINK,
+];
 
 class WebSession {
   readonly id: number;
@@ -16,6 +35,7 @@ class WebSession {
   readonly bridge: EndpointPickerBridge;
   readonly controller: webview.WebviewController = new webview.WebviewController();
   attached: boolean = false;
+  pageLoaded: boolean = false;
 
   constructor(id: number, address: url.URL, endpoints: string[], bridge: EndpointPickerBridge) {
     this.id = id;
@@ -33,6 +53,14 @@ struct Index {
   private context?: common.UIAbilityContext;
   private store?: EndpointStore;
   private nextSessionId: number = 0;
+  private pipXComponentController: XComponentController = new XComponentController();
+  private floatingController?: GlobalFloatingController;
+  private latestFloatingSnapshot: CeoFloatingSnapshot = createIdleCeoFloatingSnapshot('');
+  private inboundReadyHandler: () => void = () => {
+    this.flushInboundToWeb();
+  };
+  private dropNoticeTimer: number = -1;
+
   @State private sessions: WebSession[] = [];
   @State private endpoints: string[] = [];
   @State private pickerVisible: boolean = true;
@@ -41,18 +69,46 @@ struct Index {
   @State private pageError: string = '';
   @State private loading: boolean = false;
   @State private saving: boolean = false;
+  @State private dragActive: boolean = false;
+  @State private dropNotice: string = '';
+  @State private autoFloatEnabled: boolean = true;
 
   aboutToAppear(): void {
     try {
       this.context = this.getUIContext().getHostContext() as common.UIAbilityContext;
       this.store = new EndpointStore(this.context);
       this.endpoints = this.store.load();
+      this.floatingController = new GlobalFloatingController(
+        this.context,
+        this.getUIContext(),
+        this.pipXComponentController,
+        () => {
+          this.focusCeoInWeb();
+        },
+        false,
+      );
+      this.floatingController.setAutoStart(this.autoFloatEnabled);
+      this.context.eventHub.on('ha:inbound-ready', this.inboundReadyHandler);
       if (this.endpoints.length > 0) {
         this.addressInput = this.endpoints[0];
         this.mount(this.createSession(this.endpoints));
       }
     } catch (error) {
       this.showPickerError(error);
+    }
+  }
+
+  aboutToDisappear(): void {
+    if (this.dropNoticeTimer >= 0) {
+      clearTimeout(this.dropNoticeTimer);
+      this.dropNoticeTimer = -1;
+    }
+    if (this.context) {
+      this.context.eventHub.off('ha:inbound-ready', this.inboundReadyHandler);
+    }
+    if (this.floatingController) {
+      this.floatingController.destroy();
+      this.floatingController = undefined;
     }
   }
 
@@ -113,12 +169,32 @@ struct Index {
         const normalized = normalizeEndpoint(baseUrl);
         void this.connect(normalized);
       },
+      (payload: Object) => {
+        ensureCurrentSession();
+        this.latestFloatingSnapshot = parseCeoFloatingSnapshot(payload, this.latestFloatingSnapshot);
+        this.floatingController?.update(this.latestFloatingSnapshot);
+      },
+      (enabled: boolean) => {
+        ensureCurrentSession();
+        this.autoFloatEnabled = enabled;
+        this.floatingController?.setAutoStart(enabled);
+        if (enabled) {
+          void this.floatingController?.start();
+        } else {
+          void this.floatingController?.stop();
+        }
+      },
+      (): Object | null => {
+        ensureCurrentSession();
+        return inboundQueue.takeNext();
+      },
     );
+    this.latestFloatingSnapshot = createIdleCeoFloatingSnapshot(endpoints[0]);
+    this.floatingController?.update(this.latestFloatingSnapshot);
     return new WebSession(id, address, endpoints, bridge);
   }
 
   private mount(session: WebSession): void {
-    // A fresh identity binds src, controller, document-start script and permissions together.
     this.sessions = [session];
     this.pageError = '';
     this.loading = true;
@@ -171,6 +247,57 @@ struct Index {
     });
   }
 
+  private focusCeoInWeb(): void {
+    const session = this.sessions[0];
+    if (!session || !session.attached || !session.pageLoaded) {
+      return;
+    }
+    this.pickerVisible = false;
+    session.controller.runJavaScript('window.__HA_FOCUS_CEO__ && window.__HA_FOCUS_CEO__()')
+      .catch((error: Object) => {
+        hilog.warn(0x0000, 'HumanAgent', 'Focus CEO JS failed: %{public}s', String(error));
+      });
+  }
+
+  private flushInboundToWeb(): void {
+    const session = this.sessions[0];
+    if (!session || !session.attached || !session.pageLoaded) {
+      return;
+    }
+    session.controller.runJavaScript('window.__HA_POLL_NATIVE_INBOUND__ && window.__HA_POLL_NATIVE_INBOUND__()')
+      .catch((error: Object) => {
+        hilog.warn(0x0000, 'HumanAgent', 'Flush inbound JS failed: %{public}s', String(error));
+      });
+  }
+
+  private showDropNotice(message: string): void {
+    this.dropNotice = message;
+    if (this.dropNoticeTimer >= 0) {
+      clearTimeout(this.dropNoticeTimer);
+    }
+    this.dropNoticeTimer = setTimeout(() => {
+      this.dropNotice = '';
+      this.dropNoticeTimer = -1;
+    }, 3200);
+  }
+
+  private toggleGlobalFloatNow(): void {
+    if (!this.floatingController) {
+      return;
+    }
+    if (this.floatingController.isRunning()) {
+      this.autoFloatEnabled = false;
+      this.floatingController.setAutoStart(false);
+      void this.floatingController.stop();
+      this.showDropNotice('已关闭全局浮窗');
+    } else {
+      this.autoFloatEnabled = true;
+      this.floatingController.setAutoStart(true);
+      void this.floatingController.start();
+      this.showDropNotice('已启动全局浮窗（切到后台可见）');
+    }
+  }
+
   private active(session: WebSession): boolean {
     return this.sessions[0]?.id === session.id;
   }
@@ -210,11 +337,14 @@ struct Index {
       .onPageBegin(() => {
         if (this.active(session) && !this.pageError) {
           this.loading = true;
+          session.pageLoaded = false;
         }
       })
       .onPageEnd(() => {
         if (this.active(session)) {
           this.loading = false;
+          session.pageLoaded = true;
+          this.flushInboundToWeb();
         }
       })
       .onErrorReceive((event) => {
@@ -235,28 +365,99 @@ struct Index {
 
   build() {
     Stack() {
+      // Mounted 1x1 surface handle required by HarmonyOS PiPWindow global floating controller.
+      XComponent({
+        id: 'ha_pip_anchor',
+        type: XComponentType.SURFACE,
+        controller: this.pipXComponentController
+      })
+        .width(1)
+        .height(1)
+        .opacity(0.01)
+        .hitTestBehavior(HitTestMode.None)
+
       ForEach(this.sessions, (session: WebSession) => {
         this.remotePage(session)
       }, (session: WebSession) => session.id.toString())
+
       WithTheme({ colorMode: ThemeColorMode.DARK }) {
-        if (this.pickerVisible) {
-          this.endpointPicker()
-        } else if (this.pageError) {
-          Column({ space: 12 }) {
-            Text(this.pageError).fontSize(20).fontWeight(FontWeight.Medium)
-            Text(this.sessions[0]?.endpoint ?? '').fontSize(14)
-            Row({ space: 12 }) {
-              Button('重试').onClick(() => this.retry())
-              Button('选择节点').onClick(() => this.openPicker())
+        Stack() {
+          if (this.pickerVisible) {
+            this.endpointPicker()
+          } else if (this.pageError) {
+            Column({ space: 12 }) {
+              Text(this.pageError).fontSize(20).fontWeight(FontWeight.Medium)
+              Text(this.sessions[0]?.endpoint ?? '').fontSize(14)
+              Row({ space: 12 }) {
+                Button('重试').onClick(() => this.retry())
+                Button('选择节点').onClick(() => this.openPicker())
+              }
+            }.padding(24).width('100%').height('100%').justifyContent(FlexAlign.Center)
+              .backgroundColor($r('app.color.start_window_background'))
+          } else if (this.loading) {
+            Text('正在连接…').padding(12).borderRadius(8)
+              .backgroundColor($r('sys.color.ohos_id_color_background'))
+          }
+
+          if (this.dragActive) {
+            Column({ space: 8 }) {
+              Text('松手发入当前会话')
+                .fontSize(20)
+                .fontWeight(FontWeight.Medium)
+                .fontColor('#ffffff')
+              Text('支持图片、PDF、文档、压缩包与文本/链接（来自系统中转站）')
+                .fontSize(13)
+                .fontColor('#d4d4d8')
             }
-          }.padding(24).width('100%').height('100%').justifyContent(FlexAlign.Center)
-            .backgroundColor($r('app.color.start_window_background'))
-        } else if (this.loading) {
-          Text('正在连接…').padding(12).borderRadius(8)
-            .backgroundColor($r('sys.color.ohos_id_color_background'))
+            .width('100%')
+            .height('100%')
+            .justifyContent(FlexAlign.Center)
+            .alignItems(HorizontalAlign.Center)
+            .backgroundColor('rgba(15, 23, 42, 0.84)')
+            .border({ width: 2, color: '#3b82f6', style: BorderStyle.Dashed })
+            .hitTestBehavior(HitTestMode.None)
+          }
+
+          if (this.dropNotice) {
+            Text(this.dropNotice)
+              .fontSize(13)
+              .fontColor('#f5f5f7')
+              .padding({ left: 14, right: 14, top: 8, bottom: 8 })
+              .borderRadius(18)
+              .backgroundColor('rgba(24, 24, 27, 0.92)')
+              .border({ width: 1, color: '#3f3f46' })
+              .position({ x: 16, y: 52 })
+              .hitTestBehavior(HitTestMode.None)
+          }
         }
+        .width('100%')
+        .height('100%')
+        .hitTestBehavior(HitTestMode.Transparent)
       }
-    }.width('100%').height('100%')
+    }
+    .width('100%')
+    .height('100%')
+    .allowDrop(ALLOWED_DROP_TYPES)
+    .onDragEnter(() => {
+      this.dragActive = true;
+    })
+    .onDragLeave(() => {
+      this.dragActive = false;
+    })
+    .onDrop((event: DragEvent) => {
+      this.dragActive = false;
+      void ingestDropEvent(event).then((res) => {
+        if (res.accepted > 0) {
+          this.showDropNotice(`已接收 ${res.accepted} 项中转站内容`);
+          this.flushInboundToWeb();
+        } else if (res.rejectedReasons.length > 0) {
+          this.showDropNotice(res.rejectedReasons[0]);
+        }
+      }).catch((error: Object) => {
+        hilog.error(0x0000, 'HumanAgent', 'onDrop ingest failed: %{public}s', String(error));
+        this.showDropNotice('接收中转站内容失败');
+      });
+    })
   }
 
   @Builder
@@ -279,6 +480,10 @@ struct Index {
           Button('连接').layoutWeight(1).enabled(!this.saving)
             .onClick(() => { this.connect(this.addressInput); })
         }.width('100%')
+        Button(this.autoFloatEnabled ? '打开全局浮窗（已开启后台自动弹出）' : '打开全局浮窗')
+          .type(ButtonType.Normal)
+          .width('100%')
+          .onClick(() => { this.toggleGlobalFloatNow(); })
         ForEach(this.endpoints, (endpoint: string) => {
           Button(endpoint).type(ButtonType.Normal).width('100%').enabled(!this.saving)
             .onClick(() => { this.connect(endpoint); })

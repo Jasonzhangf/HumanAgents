@@ -14,7 +14,9 @@ export function bootstrapScript(endpoint: string, endpoints: string[] = [endpoin
         supportsNativeNotifications: false,
         supportsClipboardImages: false,
         supportsEndpointSwitcher: true,
-        supportsExternalLinks: true
+        supportsExternalLinks: true,
+        supportsGlobalFloatingWindow: true,
+        supportsInboundShare: true
       },
       activeEndpoint: ${JSON.stringify(endpoint)},
       endpoints: [${profiles.join(',')}]

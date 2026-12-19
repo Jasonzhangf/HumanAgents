@@ -189,3 +189,36 @@ test('CEO floating ball visibility and viewport clamping', () => {
     { x: 330, y: 740 },
   );
 });
+
+test('File attachment policy and composer submit accept uploaded inbound files', async () => {
+  const {
+    evaluateFileAttachmentCandidate,
+    formatInboundFileContextLines,
+    planComposerSubmit,
+  } = await import('../../docs/ui/operators/composer-submit-chips.js');
+
+  assert.equal(
+    evaluateFileAttachmentCandidate({ fileName: 'spec.pdf', mimeType: 'application/pdf', sizeBytes: 1024, currentCount: 0 }).admitted,
+    true,
+  );
+  assert.equal(
+    evaluateFileAttachmentCandidate({ fileName: 'empty.pdf', mimeType: 'application/pdf', sizeBytes: 0, currentCount: 0 }).admitted,
+    false,
+  );
+  assert.equal(
+    evaluateFileAttachmentCandidate({ fileName: 'huge.zip', mimeType: 'application/zip', sizeBytes: 26 * 1024 * 1024, currentCount: 0 }).admitted,
+    false,
+  );
+
+  const files = [{ name: 'spec.pdf', sizeBytes: 2048, hostPath: '/root/.humanagent/artifacts/inbound/2026-12-18/abcd-spec.pdf' }];
+  assert.ok(formatInboundFileContextLines(files).includes('[附件文档] /root/.humanagent/artifacts/inbound/2026-12-18/abcd-spec.pdf（2.0 KB）'));
+
+  const planned = planComposerSubmit({
+    trigger: 'submit',
+    rawInput: '',
+    pendingFiles: files,
+    agent: { key: 'global:ceo', role: 'ceo' },
+  });
+  assert.equal(planned.action, 'send');
+  assert.ok(planned.payload.input.includes('abcd-spec.pdf'));
+});

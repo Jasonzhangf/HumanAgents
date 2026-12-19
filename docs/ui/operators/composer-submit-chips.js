@@ -21,6 +21,51 @@ export const COMPOSER_ATTACHMENT_POLICY_TABLE = {
   defaultMimeType: 'image/png',
 };
 
+export const COMPOSER_FILE_ATTACHMENT_POLICY_TABLE = {
+  maxCount: 8,
+  maxBytes: 25 * 1024 * 1024,
+};
+
+export function evaluateFileAttachmentCandidate({ fileName = '', mimeType = '', sizeBytes = 0, currentCount = 0 } = {}) {
+  const name = String(fileName || '').trim() || '未命名文件';
+  if (Number(currentCount) >= COMPOSER_FILE_ATTACHMENT_POLICY_TABLE.maxCount) {
+    return {
+      admitted: false,
+      reason: `最多只能附加 ${COMPOSER_FILE_ATTACHMENT_POLICY_TABLE.maxCount} 个文件（已跳过「${name}」）`,
+    };
+  }
+  const size = Number(sizeBytes) || 0;
+  if (size <= 0) {
+    return {
+      admitted: false,
+      reason: `文件「${name}」为空，无法附加`,
+    };
+  }
+  if (size > COMPOSER_FILE_ATTACHMENT_POLICY_TABLE.maxBytes) {
+    const mb = (size / (1024 * 1024)).toFixed(1);
+    return {
+      admitted: false,
+      reason: `文件「${name}」大小为 ${mb}MB，超过单个 25MB 上限`,
+    };
+  }
+  return { admitted: true, reason: null, mimeType: String(mimeType || 'application/octet-stream') };
+}
+
+function formatInboundSizeLabel(sizeBytes) {
+  const size = Math.max(0, Number(sizeBytes) || 0);
+  if (size >= 1024 * 1024) return `${(size / (1024 * 1024)).toFixed(1)} MB`;
+  if (size >= 1024) return `${(size / 1024).toFixed(1)} KB`;
+  return `${size} B`;
+}
+
+export function formatInboundFileContextLines(files = []) {
+  const list = Array.isArray(files) ? files.filter((f) => f && f.hostPath) : [];
+  if (list.length === 0) return '';
+  return list
+    .map((f) => `[附件文档] ${f.hostPath}（${formatInboundSizeLabel(f.sizeBytes)}）\n请使用 file.read 读取上述完整文档并按用户要求处理。`)
+    .join('\n\n');
+}
+
 export function isImageFileLike(file) {
   return Boolean(
     file && (
@@ -70,13 +115,19 @@ export function validateImageDataUrl(dataUrl, fileName = '') {
   return { admitted: true, reason: null };
 }
 
-function buildOutgoingComposerText(trimmedInput, targetRef, isSlashCmd) {
-  if (!trimmedInput) return '';
-  if (!isSlashCmd && targetRef?.taskId && !trimmedInput.includes(targetRef.taskId)) {
+function buildOutgoingComposerText(trimmedInput, targetRef, isSlashCmd, pendingFiles = []) {
+  let out = trimmedInput;
+  if (out && !isSlashCmd && targetRef?.taskId && !out.includes(targetRef.taskId)) {
     const ticketSeg = targetRef.ticketId ? ` · Ticket ${targetRef.ticketId}` : '';
-    return `[针对任务 ${targetRef.taskId}${ticketSeg} · ${targetRef.title}]\n${trimmedInput}`;
+    out = `[针对任务 ${targetRef.taskId}${ticketSeg} · ${targetRef.title}]\n${out}`;
   }
-  return trimmedInput;
+  if (!isSlashCmd) {
+    const fileLines = formatInboundFileContextLines(pendingFiles);
+    if (fileLines) {
+      out = out ? `${out}\n\n${fileLines}` : fileLines;
+    }
+  }
+  return out;
 }
 
 /**
@@ -91,12 +142,12 @@ export const COMPOSER_SUBMIT_ROUTE_TABLE = [
   },
   {
     id: 'reject_empty',
-    when: (ctx) => ctx.isUserFacingAgent && !ctx.trimmedInput && ctx.effectiveImages.length === 0,
+    when: (ctx) => ctx.isUserFacingAgent && !ctx.trimmedInput && ctx.effectiveImages.length === 0 && ctx.effectiveFiles.length === 0,
     build: () => ({ action: 'ignore', reason: 'empty_input_and_attachments' }),
   },
   {
     id: 'rerun',
-    when: (ctx) => ctx.isUserFacingAgent && (ctx.trimmedInput !== '' || ctx.effectiveImages.length > 0) && ctx.trigger === 'submit' && ctx.isRerun,
+    when: (ctx) => ctx.isUserFacingAgent && (ctx.trimmedInput !== '' || ctx.effectiveImages.length > 0 || ctx.effectiveFiles.length > 0) && ctx.trigger === 'submit' && ctx.isRerun,
     build: (ctx) => ({
       action: 'rerun',
       effectId: 'session.rerun',
@@ -114,7 +165,7 @@ export const COMPOSER_SUBMIT_ROUTE_TABLE = [
   },
   {
     id: 'steer_button',
-    when: (ctx) => ctx.isUserFacingAgent && (ctx.trimmedInput !== '' || ctx.imagesToSend.length > 0) && ctx.trigger === 'steer',
+    when: (ctx) => ctx.isUserFacingAgent && (ctx.trimmedInput !== '' || ctx.imagesToSend.length > 0 || ctx.effectiveFiles.length > 0) && ctx.trigger === 'steer',
     build: (ctx) => ({
       action: 'send',
       effectId: 'chat.send',
@@ -133,7 +184,7 @@ export const COMPOSER_SUBMIT_ROUTE_TABLE = [
   },
   {
     id: 'slash_command',
-    when: (ctx) => ctx.isUserFacingAgent && (ctx.trimmedInput !== '' || ctx.imagesToSend.length > 0) && ctx.trigger === 'submit' && !ctx.isRerun && ctx.isSlashCmd,
+    when: (ctx) => ctx.isUserFacingAgent && (ctx.trimmedInput !== '' || ctx.imagesToSend.length > 0 || ctx.effectiveFiles.length > 0) && ctx.trigger === 'submit' && !ctx.isRerun && ctx.isSlashCmd,
     build: (ctx) => ({
       action: 'send',
       effectId: 'chat.send',
@@ -152,7 +203,7 @@ export const COMPOSER_SUBMIT_ROUTE_TABLE = [
   },
   {
     id: 'normal_submit',
-    when: (ctx) => ctx.isUserFacingAgent && (ctx.trimmedInput !== '' || ctx.imagesToSend.length > 0) && ctx.trigger === 'submit' && !ctx.isRerun && !ctx.isSlashCmd,
+    when: (ctx) => ctx.isUserFacingAgent && (ctx.trimmedInput !== '' || ctx.imagesToSend.length > 0 || ctx.effectiveFiles.length > 0) && ctx.trigger === 'submit' && !ctx.isRerun && !ctx.isSlashCmd,
     build: (ctx) => ({
       action: 'send',
       effectId: 'chat.send',
@@ -178,6 +229,7 @@ export function planComposerSubmit({
   trigger = 'submit',
   rawInput = '',
   images = [],
+  pendingFiles = [],
   agent = null,
   rerunFromSeq = null,
   rerunAgentKey = '',
@@ -191,6 +243,7 @@ export function planComposerSubmit({
   const normalizedTrigger = trigger === 'steer' ? 'steer' : 'submit';
   const trimmedInput = String(rawInput || '').trim();
   const imagesToSend = Array.isArray(images) ? images.slice() : [];
+  const effectiveFiles = Array.isArray(pendingFiles) ? pendingFiles.filter((f) => f && f.hostPath) : [];
   const isUserFacing = isUserFacingAgent(agent);
   const hasRerunSeq = rerunFromSeq !== null && rerunFromSeq !== undefined;
   const isRerun = normalizedTrigger === 'submit'
@@ -201,7 +254,7 @@ export function planComposerSubmit({
     : imagesToSend;
   const isSlashCmd = !isRerun && normalizedTrigger === 'submit' && /^\/(compact|clear|new)(\s|$)/i.test(trimmedInput);
   const activeTargetRef = !isSlashCmd && composerTargetRef?.taskId ? composerTargetRef : null;
-  const outgoingInput = buildOutgoingComposerText(trimmedInput, activeTargetRef, isSlashCmd);
+  const outgoingInput = buildOutgoingComposerText(trimmedInput, activeTargetRef, isSlashCmd, effectiveFiles);
   const providerId = isPinnedModelAgent(agent) ? '' : String(selectedProviderId || '');
   const submitMode = busyInputMode === 'queue' ? 'queue' : 'steer';
   const steerTaskId = focusedLiveTaskId || selectedTaskId || null;
@@ -211,6 +264,7 @@ export function planComposerSubmit({
     trimmedInput,
     imagesToSend,
     effectiveImages,
+    effectiveFiles,
     isUserFacingAgent: isUserFacing,
     isRerun,
     rerunSeq: isRerun ? rerunFromSeq : null,

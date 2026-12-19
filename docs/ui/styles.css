@@ -1951,6 +1951,41 @@ pre { margin: 6px 0 0; font-size: 11px; overflow-x: auto; white-space: pre-wrap;
   transition: border-color 0.15s ease;
 }
 .attachment-thumb-card:hover { border-color: rgba(255, 255, 255, 0.32); }
+.attachment-file-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  max-width: 240px;
+  padding: 6px 10px;
+  border-radius: 8px;
+  border: 1px solid var(--divider);
+  background: var(--surface-2);
+  color: var(--text);
+  font-size: 12px;
+}
+.attachment-file-name {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-weight: 500;
+}
+.attachment-file-size {
+  color: var(--muted);
+  font-size: 11px;
+  flex-shrink: 0;
+}
+.attachment-file-remove {
+  appearance: none;
+  border: 0;
+  background: transparent;
+  color: var(--muted);
+  font-size: 14px;
+  line-height: 1;
+  cursor: pointer;
+  padding: 0 2px;
+  flex-shrink: 0;
+}
+.attachment-file-remove:hover { color: var(--text); }
 .attachment-thumb-btn {
   appearance: none;
   border: 0;

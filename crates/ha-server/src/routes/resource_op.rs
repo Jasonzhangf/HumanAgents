@@ -1368,6 +1368,101 @@ fn op_qqbot_send_http((st, _id, body): ResourceOpCall) -> ResourceOpOutcome {
     })
 }
 
+fn utc_date_bucket() -> String {
+    let secs = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_secs() as i64)
+        .unwrap_or(0);
+    // Howard Hinnant civil-from-days algorithm for UTC YYYY-MM-DD.
+    let z = secs.div_euclid(86_400) + 719_468;
+    let era = z.div_euclid(146_097);
+    let doe = z - era * 146_097;
+    let yoe = (doe - doe / 1460 + doe / 36524 - doe / 146_096) / 365;
+    let y = yoe + era * 400;
+    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
+    let mp = (5 * doy + 2) / 153;
+    let d = doy - (153 * mp + 2) / 5 + 1;
+    let m = if mp < 10 { mp + 3 } else { mp - 9 };
+    let year = if m <= 2 { y + 1 } else { y };
+    format!("{year:04}-{m:02}-{d:02}")
+}
+
+fn sanitize_inbound_file_name(raw: &str) -> String {
+    let trimmed = raw.trim();
+    let base = trimmed
+        .rsplit(|c| c == '/' || c == '\\')
+        .next()
+        .unwrap_or("");
+    let cleaned: String = base
+        .chars()
+        .map(|c| {
+            if c.is_ascii_alphanumeric() || matches!(c, '.' | '_' | '-') || (!c.is_ascii() && !c.is_control()) {
+                c
+            } else {
+                '_'
+            }
+        })
+        .collect();
+    let stripped = cleaned.trim_matches(|c| c == '.' || c == ' ');
+    let candidate = if stripped.is_empty() { "attachment.bin" } else { stripped };
+    let truncated: String = candidate.chars().take(120).collect();
+    if truncated.is_empty() {
+        "attachment.bin".to_string()
+    } else {
+        truncated
+    }
+}
+
+pub(crate) fn persist_inbound_file(
+    data_root: &std::path::Path,
+    file_name: &str,
+    mime_type: &str,
+    data_base64: &str,
+) -> Result<Value, String> {
+    const MAX_INBOUND_FILE_BYTES: usize = 25 * 1024 * 1024;
+    let raw_b64 = data_base64
+        .trim()
+        .strip_prefix("data:")
+        .and_then(|rest| rest.split_once(";base64,").map(|(_, b)| b))
+        .unwrap_or(data_base64.trim());
+    let bytes = ha_types::base64_decode(raw_b64)
+        .map_err(|err| format!("invalid base64 payload: {err}"))?;
+    if bytes.is_empty() {
+        return Err("file payload is empty".to_string());
+    }
+    if bytes.len() > MAX_INBOUND_FILE_BYTES {
+        return Err(format!("file exceeds 25MB limit ({} bytes)", bytes.len()));
+    }
+    let safe_name = sanitize_inbound_file_name(file_name);
+    let date_dir = data_root
+        .join("artifacts")
+        .join("inbound")
+        .join(utc_date_bucket());
+    std::fs::create_dir_all(&date_dir)
+        .map_err(|err| format!("failed to create inbound directory: {err}"))?;
+    let short_id = &uuid::Uuid::new_v4().simple().to_string()[..8];
+    let target_path = date_dir.join(format!("{short_id}-{safe_name}"));
+    std::fs::write(&target_path, &bytes)
+        .map_err(|err| format!("failed to write inbound file: {err}"))?;
+    let abs_path = std::fs::canonicalize(&target_path).unwrap_or(target_path);
+    Ok(json!({
+        "ok": true,
+        "path": abs_path.to_string_lossy(),
+        "fileName": safe_name,
+        "mimeType": if mime_type.trim().is_empty() { "application/octet-stream" } else { mime_type.trim() },
+        "sizeBytes": bytes.len(),
+    }))
+}
+
+fn op_system_upload_inbound_file((st, _id, body): ResourceOpCall) -> ResourceOpOutcome {
+    sync_ok((|| -> Result<Value, String> {
+        let file_name = req_str(&body, "fileName")?;
+        let mime_type = opt_str(&body, "mimeType").unwrap_or("application/octet-stream");
+        let data_base64 = req_str(&body, "dataBase64")?;
+        persist_inbound_file(st.runtime.data_root(), file_name, mime_type, data_base64)
+    })())
+}
+
 fn op_system_set_power_mode((st, _id, body): ResourceOpCall) -> ResourceOpOutcome {
     sync_ok((|| -> Result<Value, String> {
         let cfg: ha_operators::system_metrics_op::PowerModeConfig = parse_body(&body)?;
@@ -1493,6 +1588,7 @@ pub const RESOURCE_OP_CATALOG_ROWS: &[Operation<ResourceOpCall, ResourceOpOutcom
     op_row("memory.flush_rejection_reflection", "MemoryEntry", None, "human_only_law", op_memory_flush_rejection_reflection),
     op_row("qqbot.send", "Gateway", None, "human_ui_only", op_qqbot_send_http),
     op_row("system.set_power_mode", "PowerAndMetricsState", None, "human_ui_only", op_system_set_power_mode),
+    op_row("system.upload_inbound_file", "RuntimeGovernanceState", None, "human_ui_only", op_system_upload_inbound_file),
 ]);
 
 pub fn resource_op_catalog() -> &'static Catalog<'static, ResourceOpCall, ResourceOpOutcome> {
@@ -1532,6 +1628,52 @@ pub async fn post_resource_op(
     match bound.invoke((st, id, body)) {
         ResourceOpOutcome::Ready(resp) => resp,
         ResourceOpOutcome::Future(fut) => fut.await,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn test_temp_dir(tag: &str) -> std::path::PathBuf {
+        let dir = std::path::PathBuf::from("/Volumes/extension/tmp/humanagent")
+            .join(format!("ha-inbound-test-{tag}-{}", uuid::Uuid::new_v4().simple()));
+        std::fs::create_dir_all(&dir).expect("create test temp dir");
+        dir
+    }
+
+    #[test]
+    fn upload_inbound_file_persists_and_sanitizes_paths() {
+        let root = test_temp_dir("ok");
+        let payload = b"hello harmony share";
+        let b64 = ha_types::base64_encode(payload);
+        let res = persist_inbound_file(&root, "../../etc/passwd\nname.txt", "text/plain", &b64)
+            .expect("upload should succeed");
+        assert_eq!(res["ok"], json!(true));
+        assert_eq!(res["sizeBytes"], json!(payload.len()));
+        assert_eq!(res["mimeType"], json!("text/plain"));
+        let saved_name = res["fileName"].as_str().expect("fileName");
+        assert!(!saved_name.contains(".."));
+        assert!(!saved_name.contains('/'));
+        assert!(!saved_name.contains('\n'));
+        let saved_path = std::path::PathBuf::from(res["path"].as_str().expect("path"));
+        let inbound_root = std::fs::canonicalize(root.join("artifacts/inbound")).unwrap();
+        assert!(saved_path.starts_with(&inbound_root));
+        assert_eq!(std::fs::read(&saved_path).unwrap(), payload);
+        std::fs::remove_dir_all(&root).ok();
+    }
+
+    #[test]
+    fn upload_inbound_file_rejects_invalid_empty_and_oversized() {
+        let root = test_temp_dir("reject");
+        assert!(persist_inbound_file(&root, "a.txt", "text/plain", "!!!invalid!!!").is_err());
+        assert!(persist_inbound_file(&root, "empty.txt", "text/plain", "").is_err());
+        let oversized = vec![b'A'; 25 * 1024 * 1024 + 1];
+        let oversized_b64 = ha_types::base64_encode(&oversized);
+        let err = persist_inbound_file(&root, "big.bin", "application/octet-stream", &oversized_b64)
+            .expect_err("oversized payload must be rejected");
+        assert!(err.contains("25MB"));
+        std::fs::remove_dir_all(&root).ok();
     }
 }
 

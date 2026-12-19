@@ -303,25 +303,51 @@ document.addEventListener('click', (ev) => {
   }
 });
 
+const focusGlobalCeoSession = () => {
+  const globals = Array.isArray(state.globalProjects) ? state.globalProjects : [];
+  const globalProj = globals.find((p) => p?.id === 'global') || globals[0] || null;
+  const ceoAgent = globalProj?.agents?.find((a) => a?.role === 'ceo') || null;
+  abortInFlightNavigationReads();
+  applyUiNavTransition(state, 'select_agent', {
+    agentKey: ceoAgent?.key || 'global:ceo',
+    projId: globalProj?.id || 'global',
+    scopeType: 'global',
+    keepRemoteNode: Boolean(state.activeNodeId),
+  });
+  void appRenderer.schedule(['sidebar', 'main', 'panel'], { immediate: true });
+  void runtimeSync.refreshAll();
+};
+
+const ensureUserFacingComposerSession = () => {
+  const sel = findCurrentSelection();
+  const curRole = String(sel?.agent?.role || '').toLowerCase();
+  const isUserFacing = curRole === 'ceo' || curRole === 'explicit';
+  if (state.viewMode === 'agent' && isUserFacing && !state.activePanel) return;
+  const targetProj = sel?.project || null;
+  const explicitAgent = targetProj?.agents?.find((a) => String(a?.role || '').toLowerCase() === 'explicit') || null;
+  if (targetProj && explicitAgent) {
+    abortInFlightNavigationReads();
+    applyUiNavTransition(state, 'select_agent', {
+      agentKey: explicitAgent.key,
+      projId: targetProj.id,
+      scopeType: targetProj.scopeType || 'workspace',
+      keepRemoteNode: Boolean(state.activeNodeId),
+    });
+    void appRenderer.schedule(['sidebar', 'main', 'panel'], { immediate: true });
+    return;
+  }
+  focusGlobalCeoSession();
+};
+
+window.__HA_FOCUS_CEO__ = focusGlobalCeoSession;
+window.__HA_ENSURE_COMPOSER_SESSION__ = ensureUserFacingComposerSession;
+
 ceoFab = initCeoFloatingBall({
   rootEl: document.getElementById('ha-ceo-fab-root'),
   state,
   apiClient,
   refreshAll: (...args) => runtimeSync.refreshAll(...args),
-  onJumpToCeoSession: () => {
-    const globals = Array.isArray(state.globalProjects) ? state.globalProjects : [];
-    const globalProj = globals.find((p) => p?.id === 'global') || globals[0] || null;
-    const ceoAgent = globalProj?.agents?.find((a) => a?.role === 'ceo') || null;
-    abortInFlightNavigationReads();
-    applyUiNavTransition(state, 'select_agent', {
-      agentKey: ceoAgent?.key || 'global:ceo',
-      projId: globalProj?.id || 'global',
-      scopeType: 'global',
-      keepRemoteNode: Boolean(state.activeNodeId),
-    });
-    void appRenderer.schedule(['sidebar', 'main', 'panel'], { immediate: true });
-    void runtimeSync.refreshAll();
-  },
+  onJumpToCeoSession: focusGlobalCeoSession,
 });
 
 uiSchemaReady.then(() => runtimeSync.start());
