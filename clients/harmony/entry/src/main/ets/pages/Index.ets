@@ -171,22 +171,42 @@ struct Index {
       },
       (payload: Object) => {
         ensureCurrentSession();
-        this.latestFloatingSnapshot = parseCeoFloatingSnapshot(payload, this.latestFloatingSnapshot);
-        this.floatingController?.update(this.latestFloatingSnapshot);
+        try {
+          const nextSnapshot = parseCeoFloatingSnapshot(payload, this.latestFloatingSnapshot);
+          this.latestFloatingSnapshot = nextSnapshot;
+          setTimeout(() => {
+            try {
+              this.floatingController?.update(nextSnapshot);
+            } catch (err) {
+              hilog.warn(0x0000, 'HumanAgent', 'Update float failed: %{public}s', String(err));
+            }
+          }, 0);
+        } catch (err) {
+          hilog.warn(0x0000, 'HumanAgent', 'syncCeoFloatingState failed: %{public}s', String(err));
+        }
       },
       (enabled: boolean) => {
         ensureCurrentSession();
-        this.autoFloatEnabled = enabled;
-        this.floatingController?.setAutoStart(enabled);
-        if (enabled) {
-          void this.floatingController?.start();
-        } else {
-          void this.floatingController?.stop();
+        try {
+          this.autoFloatEnabled = enabled;
+          this.floatingController?.setAutoStart(enabled);
+          if (enabled) {
+            void this.floatingController?.start();
+          } else {
+            void this.floatingController?.stop();
+          }
+        } catch (err) {
+          hilog.warn(0x0000, 'HumanAgent', 'toggleGlobalFloatingWindow failed: %{public}s', String(err));
         }
       },
       (): Object | null => {
         ensureCurrentSession();
-        return inboundQueue.takeNext();
+        try {
+          return inboundQueue.takeNext();
+        } catch (err) {
+          hilog.warn(0x0000, 'HumanAgent', 'takeInboundItem failed: %{public}s', String(err));
+          return null;
+        }
       },
     );
     this.latestFloatingSnapshot = createIdleCeoFloatingSnapshot(endpoints[0]);
@@ -358,6 +378,14 @@ struct Index {
         }
       })
       .onRenderExited(() => this.failPage(session, '页面已停止'))
+      .onConsole((event) => {
+        const msg = event.message.getMessage();
+        const lvl = event.message.getMessageLevel();
+        if (lvl >= MessageLevel.Warn) {
+          hilog.warn(0x0000, 'HumanAgent', 'WebConsole[%{public}d]: %{public}s', lvl, msg);
+        }
+        return false;
+      })
       .backgroundColor($r('app.color.start_window_background'))
       .width('100%')
       .height('100%')
@@ -380,8 +408,8 @@ struct Index {
         this.remotePage(session)
       }, (session: WebSession) => session.id.toString())
 
-      WithTheme({ colorMode: ThemeColorMode.DARK }) {
-        Stack() {
+      if (this.pickerVisible || Boolean(this.pageError) || this.loading) {
+        WithTheme({ colorMode: ThemeColorMode.DARK }) {
           if (this.pickerVisible) {
             this.endpointPicker()
           } else if (this.pageError) {
@@ -398,41 +426,38 @@ struct Index {
             Text('正在连接…').padding(12).borderRadius(8)
               .backgroundColor($r('sys.color.ohos_id_color_background'))
           }
+        }
+      }
 
-          if (this.dragActive) {
-            Column({ space: 8 }) {
-              Text('松手发入当前会话')
-                .fontSize(20)
-                .fontWeight(FontWeight.Medium)
-                .fontColor('#ffffff')
-              Text('支持图片、PDF、文档、压缩包与文本/链接（来自系统中转站）')
-                .fontSize(13)
-                .fontColor('#d4d4d8')
-            }
-            .width('100%')
-            .height('100%')
-            .justifyContent(FlexAlign.Center)
-            .alignItems(HorizontalAlign.Center)
-            .backgroundColor('rgba(15, 23, 42, 0.84)')
-            .border({ width: 2, color: '#3b82f6', style: BorderStyle.Dashed })
-            .hitTestBehavior(HitTestMode.None)
-          }
-
-          if (this.dropNotice) {
-            Text(this.dropNotice)
-              .fontSize(13)
-              .fontColor('#f5f5f7')
-              .padding({ left: 14, right: 14, top: 8, bottom: 8 })
-              .borderRadius(18)
-              .backgroundColor('rgba(24, 24, 27, 0.92)')
-              .border({ width: 1, color: '#3f3f46' })
-              .position({ x: 16, y: 52 })
-              .hitTestBehavior(HitTestMode.None)
-          }
+      if (this.dragActive) {
+        Column({ space: 8 }) {
+          Text('松手发入当前会话')
+            .fontSize(20)
+            .fontWeight(FontWeight.Medium)
+            .fontColor('#ffffff')
+          Text('支持图片、PDF、文档、压缩包与文本/链接（来自系统中转站）')
+            .fontSize(13)
+            .fontColor('#d4d4d8')
         }
         .width('100%')
         .height('100%')
-        .hitTestBehavior(HitTestMode.Transparent)
+        .justifyContent(FlexAlign.Center)
+        .alignItems(HorizontalAlign.Center)
+        .backgroundColor('rgba(15, 23, 42, 0.84)')
+        .border({ width: 2, color: '#3b82f6', style: BorderStyle.Dashed })
+        .hitTestBehavior(HitTestMode.None)
+      }
+
+      if (this.dropNotice) {
+        Text(this.dropNotice)
+          .fontSize(13)
+          .fontColor('#f5f5f7')
+          .padding({ left: 14, right: 14, top: 8, bottom: 8 })
+          .borderRadius(18)
+          .backgroundColor('rgba(24, 24, 27, 0.92)')
+          .border({ width: 1, color: '#3f3f46' })
+          .position({ x: 16, y: 52 })
+          .hitTestBehavior(HitTestMode.None)
       }
     }
     .width('100%')

@@ -1,5 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import fs from 'node:fs';
 
 const bridgeUrl = new URL('../../clients/shared-bridge/bridge.js', import.meta.url);
 const bridge = await import(bridgeUrl);
@@ -162,4 +163,43 @@ test('Legacy client without floating or inbound capabilities safely no-ops', () 
   } finally {
     delete globalThis.window;
   }
+});
+
+test('Throwing Harmony floating bridge commands return false without breaking UI render', () => {
+  globalThis.window = {
+    __HA_CLIENT_BOOTSTRAP__: {
+      platform: 'harmony',
+      mode: 'remote-ui-only',
+      capabilities: {
+        remoteUiOnly: true,
+        supportsGlobalFloatingWindow: true,
+      },
+    },
+    HumanAgentHarmony: {
+      postCommand: () => {
+        throw new Error('BuilderNode update failed');
+      },
+    },
+  };
+  try {
+    assert.equal(bridge.syncNativeCeoFloatingState({ stateId: 'running', badgeCount: 1 }), false);
+    assert.equal(bridge.toggleNativeGlobalFloatingWindow(true), false);
+  } finally {
+    delete globalThis.window;
+  }
+});
+
+test('Harmony Index.ets mounts WithTheme overlay only when picker, error, or loading is active', () => {
+  const indexPath = new URL('../../clients/harmony/entry/src/main/ets/pages/Index.ets', import.meta.url);
+  const src = fs.readFileSync(indexPath, 'utf8');
+  assert.match(
+    src,
+    /if\s*\(\s*this\.pickerVisible\s*\|\|\s*Boolean\(this\.pageError\)\s*\|\|\s*this\.loading\s*\)\s*\{\s*WithTheme/,
+    'WithTheme must be conditionally mounted so no full-screen overlay intercepts WebView touches when idle',
+  );
+  assert.doesNotMatch(
+    src,
+    /\.hitTestBehavior\(HitTestMode\.Transparent\)/,
+    'Idle root overlay must not rely on a full-screen HitTestMode.Transparent wrapper over WebView',
+  );
 });

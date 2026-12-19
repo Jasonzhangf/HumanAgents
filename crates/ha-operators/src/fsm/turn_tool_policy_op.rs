@@ -5,7 +5,7 @@
 //! combined with `INTERACTION_DYNAMIC_WRITE_GATE_TABLE` for busy/idle adaptive routing on the
 //! Project Interaction Agent (`ConsoleAgentRole::Explicit`).
 
-use crate::tool_ops::{core_tool_definitions_for_mask, denied_result};
+use crate::tool_ops::{core_tool_definitions_for_mask_with_ceo, denied_result};
 use ha_config::{authorized_tools_for_mask, lookup_op_contract, RoleSurfaceMask};
 use ha_types::{ConsoleAgentRole, SubagentRole, ToolCall, ToolDefinition, ToolResult};
 
@@ -68,7 +68,7 @@ pub enum ToolPolicyProfile {
     StandardRole,
 }
 
-fn resolve_tool_surface(
+pub fn resolve_tool_surface(
     role: ConsoleAgentRole,
     subagent_role: Option<SubagentRole>,
     is_design_agent: bool,
@@ -226,16 +226,10 @@ pub fn resolve_turn_tool_policy(input: &TurnToolPolicyInput<'_>) -> TurnToolPoli
     let allowed_names = authorized_tools_for_mask(mask);
     let allow_ask_user = input.is_active_ceo_node && allowed_names.contains(&"ask.user");
 
-    // Keep model-exposed `tools` schema static across idle/busy `Explicit` turns to avoid
-    // busting the byte-0 KV-cache prefix; busy-mode write prohibition (`gate.denied_names`)
-    // is enforced physically by `authorize_turn_tool_calls` (`Action::BusyRouterDenyWrite`).
-    let tools = core_tool_definitions_for_mask(mask)
-        .into_iter()
-        .filter(|t| {
-            input.is_active_ceo_node
-                || !lookup_op_contract(&t.name).is_some_and(|r| r.requires_active_ceo_node)
-        })
-        .collect();
+    // Keep model-exposed Layer-1 hot `tools` schema static across idle/busy `Explicit` turns
+    // to preserve byte-0 KV cache; busy-mode write prohibition (`gate.denied_names`) is enforced
+    // physically by `authorize_turn_tool_calls` (`Action::BusyRouterDenyWrite`).
+    let tools = core_tool_definitions_for_mask_with_ceo(mask, input.is_active_ceo_node);
 
     TurnToolPolicy {
         profile,
@@ -248,6 +242,43 @@ pub fn resolve_turn_tool_policy(input: &TurnToolPolicyInput<'_>) -> TurnToolPoli
         allow_ask_user,
         tools,
     }
+}
+
+/// Unwraps a Layer-2 `tool.call(name, arguments)` invocation into the target `ToolCall`
+/// BEFORE role budget, authorization, and sandbox gates run. Rejects malformed envelopes,
+/// empty targets, recursive `tool.call`, and non-object `arguments`.
+pub fn unwrap_meta_tool_call(call: &ToolCall) -> Result<ToolCall, ToolResult> {
+    if call.name != "tool.call" {
+        return Ok(call.clone());
+    }
+    let target = call
+        .arguments
+        .get("name")
+        .and_then(serde_json::Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .ok_or_else(|| denied_result(call, "tool.call requires a non-empty string `name`"))?;
+    if target == "tool.call" {
+        return Err(denied_result(call, "recursive `tool.call` is forbidden"));
+    }
+    let arguments = match call.arguments.get("arguments") {
+        None | Some(serde_json::Value::Null) => std::collections::BTreeMap::new(),
+        Some(serde_json::Value::Object(obj)) => obj
+            .iter()
+            .map(|(k, v)| (k.clone(), v.clone()))
+            .collect(),
+        Some(_) => {
+            return Err(denied_result(
+                call,
+                "tool.call `arguments` must be a JSON object when provided",
+            ));
+        }
+    };
+    Ok(ToolCall {
+        call_id: call.call_id.clone(),
+        name: target.to_string(),
+        arguments,
+    })
 }
 
 /// Pure runtime tool-call authorization executed BEFORE parallel/sequential batch planning.
@@ -489,8 +520,9 @@ mod tests {
         assert!(matches!(auth_ok[0].1, TurnToolAuthDecision::Allowed(_)));
         assert!(matches!(auth_ok[1].1, TurnToolAuthDecision::Denied(_)));
 
-        // Idle Interaction Agent (`Explicit`, `project_has_inflight_execution == false`) gets direct
-        // low-risk write tools, while high-risk paths are physically blocked.
+        // Idle Interaction Agent (`Explicit`, `project_has_inflight_execution == false`) gets hot
+        // L1 tools directly, while cold tools remain authorized via `allowed_names` / `tool.call`
+        // and indexed inside `tool.help`.
         let explicit_idle = resolve_turn_tool_policy(&TurnToolPolicyInput {
             role: ConsoleAgentRole::Explicit,
             subagent_role: None,
@@ -499,19 +531,37 @@ mod tests {
             is_active_ceo_node: true,
             project_has_inflight_execution: false,
         });
-        for canonical in [
+        for hot in [
+            "tool.help",
+            "tool.call",
             "swarm.spawn",
-            "swarm.send",
             "swarm.list",
             "swarm.read",
-            "comm.inbox",
-            "inbox.list",
             "write_file",
             "edit_file",
         ] {
             assert!(
-                explicit_idle.tools.iter().any(|t| t.name == canonical),
-                "Idle Interaction Agent LLM schema must expose `{canonical}`"
+                explicit_idle.tools.iter().any(|t| t.name == hot),
+                "Idle Interaction Agent L1 schema must expose `{hot}`"
+            );
+        }
+        let explicit_help = explicit_idle
+            .tools
+            .iter()
+            .find(|t| t.name == "tool.help")
+            .expect("tool.help present in L1");
+        for cold in ["swarm.send", "comm.inbox", "inbox.list", "bug.search"] {
+            assert!(
+                !explicit_idle.tools.iter().any(|t| t.name == cold),
+                "Cold tool `{cold}` must stay out of Explicit L1 schema"
+            );
+            assert!(
+                explicit_idle.allowed_names.contains(&cold),
+                "Cold tool `{cold}` must remain authorized for Explicit via tool.call"
+            );
+            assert!(
+                explicit_help.description.contains(cold),
+                "Cold tool `{cold}` must appear in tool.help static cold index"
             );
         }
         let idle_write_decisions = authorize_turn_tool_calls(
@@ -661,5 +711,135 @@ mod tests {
             assert!(te.parameters["properties"].get("verdict").is_none());
             assert!(te.parameters["properties"].get("reportPath").is_none());
         }
+    }
+
+    #[test]
+    fn layer1_tool_budget_and_meta_tool_unwrap_enforced() {
+        let cases: &[(RoleSurfaceMask, ConsoleAgentRole, Option<SubagentRole>, bool, &[String])] = &[
+            (RoleSurfaceMask::CEO, ConsoleAgentRole::Ceo, None, false, &[]),
+            (RoleSurfaceMask::EXPLICIT, ConsoleAgentRole::Explicit, None, false, &[]),
+            (RoleSurfaceMask::PATROL, ConsoleAgentRole::Patrol, None, false, &[]),
+            (RoleSurfaceMask::IMPLICIT, ConsoleAgentRole::Implicit, None, false, &[]),
+            (RoleSurfaceMask::MEMORY, ConsoleAgentRole::Memory, None, false, &[]),
+            (RoleSurfaceMask::AUDITOR, ConsoleAgentRole::Auditor, None, false, &[]),
+            (RoleSurfaceMask::SUB_REVIEWER, ConsoleAgentRole::Implicit, Some(SubagentRole::Reviewer), false, &[]),
+            (RoleSurfaceMask::SUB_AUDITOR, ConsoleAgentRole::Implicit, Some(SubagentRole::Auditor), false, &[]),
+            (RoleSurfaceMask::SUB_WORKER, ConsoleAgentRole::Implicit, Some(SubagentRole::Worker), false, &[]),
+        ];
+        let scope = vec!["docs/design.md".to_string()];
+
+        let mut over_budget = Vec::new();
+        for row in ha_config::ROLE_TOOL_SURFACE_BUDGET_TABLE {
+            let policy = if row.mask == RoleSurfaceMask::DESIGN_AUTHOR {
+                resolve_turn_tool_policy(&TurnToolPolicyInput {
+                    role: ConsoleAgentRole::Implicit,
+                    subagent_role: None,
+                    is_design_agent: true,
+                    write_scope: &scope,
+                    is_active_ceo_node: true,
+                    project_has_inflight_execution: false,
+                })
+            } else if row.mask == RoleSurfaceMask::DESIGN_READONLY {
+                resolve_turn_tool_policy(&TurnToolPolicyInput {
+                    role: ConsoleAgentRole::Implicit,
+                    subagent_role: None,
+                    is_design_agent: true,
+                    write_scope: &[],
+                    is_active_ceo_node: true,
+                    project_has_inflight_execution: false,
+                })
+            } else {
+                let &(_, role, sub, design, ws) = cases
+                    .iter()
+                    .find(|c| c.0 == row.mask)
+                    .expect("budget row mapped to test case");
+                resolve_turn_tool_policy(&TurnToolPolicyInput {
+                    role,
+                    subagent_role: sub,
+                    is_design_agent: design,
+                    write_scope: ws,
+                    is_active_ceo_node: true,
+                    project_has_inflight_execution: false,
+                })
+            };
+            let tokens = crate::wasm_chips::budget::estimate_tools_tokens_wasm(&policy.tools)
+                .expect("token estimator succeeds");
+            println!(
+                "L1 toolsTokens {:15}: {:4} / {} ({} hot tools)",
+                row.name,
+                tokens,
+                row.max_l1_tokens,
+                policy.tools.len()
+            );
+            if tokens > row.max_l1_tokens || tokens > 2_000 {
+                over_budget.push(format!("{}: {}/{}", row.name, tokens, row.max_l1_tokens));
+            }
+            assert!(policy.tools.iter().any(|t| t.name == "tool.help"));
+            assert!(policy.tools.iter().any(|t| t.name == "tool.call"));
+            if row.mask == RoleSurfaceMask::SUB_WORKER || row.mask == RoleSurfaceMask::IMPLICIT {
+                for req_tool in ["read_image", "code.search", "code.query"] {
+                    assert!(
+                        policy.tools.iter().any(|t| t.name == req_tool),
+                        "role `{}` must expose `{req_tool}` in Layer-1 hot tools",
+                        row.name
+                    );
+                }
+            }
+        }
+        assert!(
+            over_budget.is_empty(),
+            "roles exceeded Layer-1 toolsTokens ceiling: {:?}",
+            over_budget
+        );
+
+        // Verify meta-tool unwrapping and error gates.
+        let mut ok_args = BTreeMap::new();
+        ok_args.insert("name".into(), json!("edit_file"));
+        ok_args.insert("arguments".into(), json!({ "path": "docs/ui/app.js" }));
+        let unwrapped = unwrap_meta_tool_call(&ToolCall {
+            call_id: "m1".into(),
+            name: "tool.call".into(),
+            arguments: ok_args,
+        })
+        .expect("valid tool.call unwraps");
+        assert_eq!(unwrapped.name, "edit_file");
+        assert_eq!(unwrapped.arguments.get("path"), Some(&json!("docs/ui/app.js")));
+
+        let explicit_busy = resolve_turn_tool_policy(&TurnToolPolicyInput {
+            role: ConsoleAgentRole::Explicit,
+            subagent_role: None,
+            is_design_agent: false,
+            write_scope: &[],
+            is_active_ceo_node: true,
+            project_has_inflight_execution: true,
+        });
+        let busy_dec = authorize_turn_tool_calls(&[unwrapped], &explicit_busy, &[]);
+        assert!(matches!(busy_dec[0].1, TurnToolAuthDecision::Denied(_)));
+
+        assert!(unwrap_meta_tool_call(&ToolCall {
+            call_id: "m2".into(),
+            name: "tool.call".into(),
+            arguments: BTreeMap::new(),
+        })
+        .is_err());
+
+        let mut rec_args = BTreeMap::new();
+        rec_args.insert("name".into(), json!("tool.call"));
+        assert!(unwrap_meta_tool_call(&ToolCall {
+            call_id: "m3".into(),
+            name: "tool.call".into(),
+            arguments: rec_args,
+        })
+        .is_err());
+
+        let mut bad_args = BTreeMap::new();
+        bad_args.insert("name".into(), json!("bug.search"));
+        bad_args.insert("arguments".into(), json!("not-an-object"));
+        assert!(unwrap_meta_tool_call(&ToolCall {
+            call_id: "m4".into(),
+            name: "tool.call".into(),
+            arguments: bad_args,
+        })
+        .is_err());
     }
 }

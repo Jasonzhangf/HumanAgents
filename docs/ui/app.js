@@ -157,7 +157,7 @@ function renderView() {
       refreshAll: (...a) => runtimeSync.refreshAll(...a),
     });
     void loadChunk(overviewRoute.moduleSpec).then((m) => m[overviewRoute.exportName](...args));
-    ceoFab?.sync();
+    try { ceoFab?.sync(); } catch (err) { console.warn('[ceo-fab] sync failed:', err); }
     return;
   }
 
@@ -223,13 +223,13 @@ function renderView() {
   if (state.debug && agent && window.innerWidth > 960 && !els.debugPaneEl?.classList.contains('hidden')) {
     void lazyRenderDebugPane(els.debugPaneEl, agent, state.selectedTaskId);
   }
-  ceoFab?.sync();
+  try { ceoFab?.sync(); } catch (err) { console.warn('[ceo-fab] sync failed:', err); }
 }
 
 const appRenderer = createSingleExitRenderer({
   renderSidebar: () => {
     renderSidebar(els.globalProjListEl, els.workspaceTreeEl);
-    ceoFab?.sync();
+    try { ceoFab?.sync(); } catch (err) { console.warn('[ceo-fab] sync failed:', err); }
   },
   renderMain: () => renderView(),
   renderPanel: async () => {

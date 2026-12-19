@@ -462,6 +462,13 @@ pub const ROUTE_PERMISSION_MATRIX_TABLE: &[RoutePermissionRow] = &[
     RoutePermissionRow {
         actor: "any",
         channel: "kernel_tool",
+        target: "tool.*",
+        effect: "allow",
+        guard: "operation_contract_permission",
+    },
+    RoutePermissionRow {
+        actor: "any",
+        channel: "kernel_tool",
         target: "turn.*",
         effect: "allow",
         guard: "operation_contract_permission",

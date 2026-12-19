@@ -96,12 +96,22 @@ export function openNativeEndpointPicker() {
 export function syncNativeCeoFloatingState(payload) {
   if (!getClientBootstrap().capabilities.supportsGlobalFloatingWindow) return false;
   if (!payload || typeof payload !== 'object') return false;
-  return postBridgeCommand({ action: 'syncCeoFloatingState', ...payload });
+  try {
+    return postBridgeCommand({ action: 'syncCeoFloatingState', ...payload });
+  } catch (err) {
+    console.warn('[bridge] syncNativeCeoFloatingState failed:', err);
+    return false;
+  }
 }
 
 export function toggleNativeGlobalFloatingWindow(enabled = true) {
   if (!getClientBootstrap().capabilities.supportsGlobalFloatingWindow) return false;
-  return postBridgeCommand({ action: 'toggleGlobalFloatingWindow', enabled: Boolean(enabled) });
+  try {
+    return postBridgeCommand({ action: 'toggleGlobalFloatingWindow', enabled: Boolean(enabled) });
+  } catch (err) {
+    console.warn('[bridge] toggleNativeGlobalFloatingWindow failed:', err);
+    return false;
+  }
 }
 
 export function takeNativeInboundItem() {
