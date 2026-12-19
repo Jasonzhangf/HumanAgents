@@ -216,3 +216,36 @@ pub fn home_dir() -> Option<std::path::PathBuf> {
     combined.push(path);
     Some(combined)
 }
+
+/// Recursively copy directory contents. Optional `.DS_Store` skip and symlink skip.
+pub fn copy_dir_recursive(
+    src: &std::path::Path,
+    dst: &std::path::Path,
+    skip_ds_store: bool,
+    skip_symlinks: bool,
+) -> std::io::Result<usize> {
+    if !src.exists() {
+        return Ok(0);
+    }
+    std::fs::create_dir_all(dst)?;
+    let mut copied = 0usize;
+    for entry in std::fs::read_dir(src)? {
+        let entry = entry?;
+        if skip_ds_store && entry.file_name() == ".DS_Store" {
+            continue;
+        }
+        let file_type = entry.file_type()?;
+        if skip_symlinks && file_type.is_symlink() {
+            continue;
+        }
+        let path = entry.path();
+        let target = dst.join(entry.file_name());
+        if file_type.is_dir() {
+            copied += copy_dir_recursive(&path, &target, skip_ds_store, skip_symlinks)?;
+        } else if file_type.is_file() {
+            std::fs::copy(&path, &target)?;
+            copied += 1;
+        }
+    }
+    Ok(copied)
+}
