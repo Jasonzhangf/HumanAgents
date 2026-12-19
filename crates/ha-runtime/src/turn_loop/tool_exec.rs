@@ -21,6 +21,7 @@ pub(crate) struct TurnToolState {
     pub inbox: crate::inbox::InboxNotices,
     pub messages: Vec<ModelMessage>,
     pub turn_file_changes: Vec<FileChangeRecord>,
+    pub turn_tool_calls_used: usize,
     pub turn_tool_trace: Vec<String>,
     pub progress: Vec<ToolExecution>,
     pub last_failed_tool: Option<String>,
@@ -50,6 +51,65 @@ const MAX_TRACE_TOOL_OUTPUT_CHARS: usize = 64 * 1024;
 pub(crate) const MAX_PERSISTED_FILE_CHANGES: usize = 64;
 const MAX_PERSISTED_FILE_CHANGES_WITH_DIFF: usize = 16;
 const MAX_PERSISTED_FILE_CHANGE_DIFF_CHARS: usize = 4_000;
+
+fn role_budget_write_path(call: &ha_types::ToolCall) -> Option<&str> {
+    if !matches!(
+        call.name.as_str(),
+        "write_file" | "edit_file" | "file.write" | "file.edit"
+    ) {
+        return None;
+    }
+    call.arguments
+        .get("path")
+        .and_then(|v| v.as_str())
+        .map(str::trim)
+        .filter(|p| !p.is_empty())
+}
+
+/// Plan deterministic denials for an already-admitted tool batch against the active role budget.
+/// Returns `(call_budget_consumed, denials[(index, reason)])`.
+fn plan_role_budget_denials(
+    rule: &ha_config::RoleTurnBudgetPolicyRule,
+    used_calls: usize,
+    existing_changes: &[FileChangeRecord],
+    calls: &[ha_types::ToolCall],
+) -> (usize, Vec<(usize, String)>) {
+    if rule.enforcement != ha_config::RoleBudgetEnforcement::Hard {
+        return (calls.len(), Vec::new());
+    }
+    let remaining = rule.max_tool_calls.saturating_sub(used_calls);
+    let call_budget_consumed = calls.len().min(remaining);
+    let mut changed: std::collections::BTreeSet<String> =
+        existing_changes.iter().map(|c| c.path.clone()).collect();
+    let mut denials = Vec::new();
+    for (idx, call) in calls.iter().enumerate() {
+        if idx >= remaining {
+            denials.push((
+                idx,
+                format!(
+                    "[role turn budget denied: max_tool_calls={} already consumed={}]",
+                    rule.max_tool_calls, used_calls
+                ),
+            ));
+            continue;
+        }
+        if let Some(path) = role_budget_write_path(call) {
+            let path = path.to_string();
+            if !changed.contains(&path) && changed.len() >= rule.max_changed_files {
+                denials.push((
+                    idx,
+                    format!(
+                        "[role turn budget denied: max_changed_files={} reached for `{}`]",
+                        rule.max_changed_files, path
+                    ),
+                ));
+                continue;
+            }
+            changed.insert(path);
+        }
+    }
+    (call_budget_consumed, denials)
+}
 
 fn clip_chars(text: &str, max_chars: usize, suffix: &str) -> (String, bool) {
     if text.chars().count() <= max_chars {
@@ -412,16 +472,29 @@ impl KernelRuntime {
             subagent_key.as_deref(),
             task_kind_key.as_deref(),
         );
-        let mut tool_calls = tool_calls;
-        if role_budget.enforcement == ha_config::RoleBudgetEnforcement::Hard
-            && tool_calls.len() > role_budget.max_tool_calls
+        let used_calls_before = state.turn_tool_calls_used;
+        let (call_budget_consumed, budget_denials) = plan_role_budget_denials(
+            &role_budget,
+            used_calls_before,
+            &state.turn_file_changes,
+            &tool_calls,
+        );
+        let used_calls_after = used_calls_before.saturating_add(call_budget_consumed);
+        if role_budget.soft_warn_at != usize::MAX
+            && used_calls_before < role_budget.soft_warn_at
+            && used_calls_after >= role_budget.soft_warn_at
         {
-            tool_calls.truncate(role_budget.max_tool_calls);
+            state.turn_tool_trace.push(format!(
+                "[role_budget] soft warning: role={role_key} used_tool_calls={used_calls_after} max={} changed_files={}",
+                role_budget.max_tool_calls,
+                state.turn_file_changes.len()
+            ));
         }
+        state.turn_tool_calls_used = used_calls_after;
 
         // Execute pre-dispatch gate through S5 Subject `S5_TOOL_EXEC_GATE`
         // (`AssembleEffectiveSandbox -> FilterAuthorizedToolCalls -> PlanToolBatchExecution`).
-        let admitted_batch = admit_tool_exec_gate(
+        let mut admitted_batch = admit_tool_exec_gate(
             self,
             task_id,
             snap.turn_count as usize,
@@ -433,6 +506,13 @@ impl KernelRuntime {
             tool_calls.clone(),
         )
         .expect("S5_TOOL_EXEC_GATE must admit valid tool gate request");
+        if !budget_denials.is_empty() {
+            let denied_indices: std::collections::BTreeSet<usize> =
+                budget_denials.iter().map(|(idx, _)| *idx).collect();
+            admitted_batch
+                .authorized_calls
+                .retain(|(idx, _)| !denied_indices.contains(idx));
+        }
 
         let effective_sandbox = admitted_batch.effective_sandbox;
         let mut results_by_idx: std::collections::HashMap<usize, (ha_types::ToolResult, u128)> =
@@ -441,6 +521,23 @@ impl KernelRuntime {
                 .into_iter()
                 .map(|(idx, tr)| (idx, (tr, 0)))
                 .collect();
+        for (idx, reason) in budget_denials {
+            if let Some(call) = tool_calls.get(idx) {
+                results_by_idx.insert(
+                    idx,
+                    (
+                        ha_types::ToolResult {
+                            call_id: call.call_id.clone(),
+                            name: call.name.clone(),
+                            ok: false,
+                            output: reason,
+                            semantic: None,
+                        },
+                        0,
+                    ),
+                );
+            }
+        }
         let parallel = admitted_batch.mode == ha_types::ToolBatchExecutionMode::ParallelReadonly;
         let parallel_batch = parallel.then_some(admitted_batch.authorized_calls);
         let ws_canon = std::fs::canonicalize(ws_root).unwrap_or_else(|_| ws_root.to_path_buf());
@@ -1087,4 +1184,47 @@ fn plan_tool_sandbox_execution_with_canonical_repo(
         call,
     );
     s5_tool_sandbox_plan().run(&ctx, ToolSandboxRequest { call_index })
+}
+
+#[cfg(test)]
+mod role_budget_tests {
+    use super::*;
+    use std::collections::BTreeMap;
+
+    fn call(name: &str, path: Option<&str>) -> ha_types::ToolCall {
+        let mut arguments = BTreeMap::new();
+        if let Some(p) = path {
+            arguments.insert("path".to_string(), Value::String(p.to_string()));
+        }
+        ha_types::ToolCall {
+            call_id: format!("c-{name}-{}", path.unwrap_or("none")),
+            name: name.to_string(),
+            arguments,
+        }
+    }
+
+    #[test]
+    fn cumulative_tool_call_budget_denies_cross_round_overflow() {
+        let reviewer = ha_config::lookup_role_turn_budget("reviewer", Some("reviewer"), None);
+        let calls: Vec<_> = (0..7).map(|i| call("read_file", Some(&format!("{i}.rs")))).collect();
+        let (consumed, denials) = plan_role_budget_denials(&reviewer, 5, &[], &calls);
+        assert_eq!(consumed, 5, "only remaining 5 calls consume the 10-call budget");
+        assert_eq!(denials.len(), 2);
+        assert!(denials[0].1.contains("max_tool_calls=10"));
+    }
+
+    #[test]
+    fn changed_file_budget_denies_new_third_path_for_micro_edit() {
+        let edit = ha_config::lookup_role_turn_budget("explicit", None, Some("micro_edit"));
+        let calls = vec![
+            call("edit_file", Some("a.rs")),
+            call("write_file", Some("b.rs")),
+            call("edit_file", Some("c.rs")),
+        ];
+        let (consumed, denials) = plan_role_budget_denials(&edit, 0, &[], &calls);
+        assert_eq!(consumed, 3, "call budget still counts all attempted calls within max");
+        assert_eq!(denials.len(), 1);
+        assert_eq!(denials[0].0, 2);
+        assert!(denials[0].1.contains("max_changed_files=2"));
+    }
 }

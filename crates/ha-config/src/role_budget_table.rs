@@ -72,21 +72,24 @@ pub fn lookup_role_turn_budget(
     role: &str,
     subagent_role: Option<&str>,
     task_kind: Option<&str>,
-) -> &'static RoleTurnBudgetPolicyRule {
+) -> RoleTurnBudgetPolicyRule {
     let role = role.trim().to_ascii_lowercase();
     let subagent_role = subagent_role.map(|s| s.trim().to_ascii_lowercase());
     let task_kind = task_kind.map(|s| s.trim().to_ascii_lowercase());
-    ROLE_TURN_BUDGET_POLICY_TABLE
-        .iter()
-        .filter(|rule| {
-            rule.role == role
+    let plan = appsdk_table_engine::decide(
+        ROLE_TURN_BUDGET_POLICY_TABLE,
+        appsdk_table_engine::Mode::Ordered,
+        |rule| {
+            (rule.role == "default" || rule.role == role)
                 && rule.subagent_role.is_none_or(|s| Some(s) == subagent_role.as_deref())
                 && rule.task_kind.is_none_or(|k| Some(k) == task_kind.as_deref())
-        })
-        .max_by_key(|rule| {
-            usize::from(rule.subagent_role.is_some()) + usize::from(rule.task_kind.is_some())
-        })
-        .unwrap_or(&ROLE_TURN_BUDGET_POLICY_TABLE[ROLE_TURN_BUDGET_POLICY_TABLE.len() - 1])
+        },
+        |rule| Ok(*rule),
+    )
+    .expect("ROLE_TURN_BUDGET_POLICY_TABLE must stay conflict-free");
+    *plan
+        .first()
+        .expect("ROLE_TURN_BUDGET_POLICY_TABLE must include a default catch-all row")
 }
 
 #[cfg(test)]
