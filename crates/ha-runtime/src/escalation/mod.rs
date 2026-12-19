@@ -94,37 +94,10 @@ impl KernelRuntime {
     /// `implicit`/`memory`/`reviewer` tasks without an explicit `requires_human == true` approval)
     /// MUST return `false` and never surface in human approval dialogs or the Approval Inbox.
     pub(crate) fn is_human_approval_required(snap: &TaskSnapshot) -> bool {
-        if snap.archived
-            || matches!(
-                snap.subagent_role,
-                Some(ha_types::SubagentRole::Reviewer | ha_types::SubagentRole::Auditor)
-            )
-        {
-            return false;
-        }
-        let is_mem = snap
-            .agent_key
-            .as_deref()
-            .map(|k| {
-                ha_types::ConsoleAgentRole::from_agent_key(k) == ha_types::ConsoleAgentRole::Memory
-            })
-            .unwrap_or(false)
-            || snap.dispatch_purpose.as_ref().is_some_and(|dp| {
-                ha_operators::fsm::lookup_dispatch_purpose_policy(dp.kind).is_memory_background
-            });
-        if is_mem {
-            return false;
-        }
-        if !matches!(snap.status, TaskStatus::Blocked | TaskStatus::Waiting) {
-            return false;
-        }
-        // Passive Framework Invariant: a task requires human approval ONLY when an explicit
-        // `PendingApproval` recorded `requires_human == true`. Never infer or fabricate human
-        // approval from `waiting_question`, `pending_ask`, or `status` alone.
-        snap.pending_approval
-            .as_ref()
-            .map(|ap| ap.requires_human)
-            .unwrap_or(false)
+        ha_operators::subjects::s11_runtime_projection_plan::is_human_approval_required_pure(
+            snap.status,
+            snap,
+        )
     }
 
     /// Unified Email-Style Approval Inbox:

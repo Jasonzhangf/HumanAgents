@@ -79,24 +79,14 @@ fn plan_role_budget_denials(
         .iter()
         .map(|c| role_budget_write_path(c).map(ToString::to_string))
         .collect();
-    let policy = ha_operators::shared_chips::S5ToolBatchPolicyTable {
-        enforcement_hard: rule.enforcement == ha_config::RoleBudgetEnforcement::Hard,
-        max_tool_calls: rule.max_tool_calls,
-        max_changed_files: rule.max_changed_files,
-        ..ha_operators::shared_chips::S5_TOOL_BATCH_POLICY_TABLE
-    };
-    let req = ha_operators::shared_chips::S5ToolBatchBudgetRequest {
+    ha_operators::subjects::s5_tool_sandbox::plan_role_budget_denials_pure(
+        rule.enforcement == ha_config::RoleBudgetEnforcement::Hard,
+        rule.max_tool_calls,
+        rule.max_changed_files,
         used_calls,
-        existing_paths,
-        call_write_paths,
-    };
-    let out = ha_operators::shared_chips::s5_tool_batch_budget_and_file_change_chip()
-        .run(&policy, req)
-        .unwrap_or(ha_operators::shared_chips::S5ToolBatchBudgetOutput {
-            consumed_calls: 0,
-            denials: Vec::new(),
-        });
-    (out.consumed_calls, out.denials)
+        &existing_paths,
+        &call_write_paths,
+    )
 }
 
 fn clip_chars(text: &str, max_chars: usize, suffix: &str) -> (String, bool) {
