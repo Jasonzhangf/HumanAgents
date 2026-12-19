@@ -14,3 +14,62 @@ pub use sse_proxy::{
     post_daemon_update_stage, post_nodes_upgrade_all, proxy_to_node, put_release_artifact,
     run_wifi_ota_auto_download_once,
 };
+
+/// Unified peer HTTP dispatch: direct HTTP first when endpoint is available, then ZTerm tunnel fallback.
+pub(crate) struct PeerDispatchResult {
+    pub transport: &'static str,
+    pub status: u16,
+    pub body: String,
+}
+
+pub(crate) async fn dispatch_peer_http_or_zterm(
+    st: &crate::AppState,
+    node_id: &str,
+    direct_base: Option<&str>,
+    method: &str,
+    path: &str,
+    query: Option<String>,
+    headers: std::collections::BTreeMap<String, String>,
+    body: Option<String>,
+    timeout_secs: u64,
+) -> Result<PeerDispatchResult, String> {
+    if let Some(base) = direct_base
+        .map(str::trim)
+        .map(|s| s.trim_end_matches('/'))
+        .filter(|s| !s.is_empty())
+    {
+        let url = format!("{base}{}{}", path, query.as_deref().map(|q| format!("?{q}")).unwrap_or_default());
+        if let Ok(m) = reqwest::Method::from_bytes(method.as_bytes()) {
+            let mut builder = http_proxy::proxy_http_client()
+                .request(m, &url)
+                .timeout(std::time::Duration::from_secs(timeout_secs));
+            for (k, v) in &headers {
+                builder = builder.header(k.as_str(), v.as_str());
+            }
+            if let Some(b) = &body {
+                builder = builder.body(b.clone());
+            }
+            if let Ok(resp) = builder.send().await {
+                let status = resp.status().as_u16();
+                let text = resp.text().await.unwrap_or_default();
+                return Ok(PeerDispatchResult { transport: "direct-http", status, body: text });
+            }
+        }
+    }
+    let tunnel_req = ha_operators::zterm_bridge_op::ZTermHttpTunnelRequest {
+        request_id: new_short_request_id("hreq"),
+        method: method.to_string(),
+        path: path.to_string(),
+        query,
+        headers,
+        body_utf8: body,
+    };
+    match st.runtime.proxy_http_via_zterm(node_id, tunnel_req).await {
+        Ok(t) => Ok(PeerDispatchResult {
+            transport: "zterm-tunnel",
+            status: t.status,
+            body: t.body_utf8.unwrap_or_default(),
+        }),
+        Err(err) => Err(err.to_string()),
+    }
+}

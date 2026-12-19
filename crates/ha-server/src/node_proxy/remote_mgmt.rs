@@ -198,57 +198,33 @@ pub async fn post_node_upgrade(
         "triggerMode": "remote_force",
     });
 
-    // Try direct HTTP first if peer has endpointUrl, otherwise fall back transparently to ZTerm HTTP tunnel
-    if let Some(ep) = peer
+    let direct_base = peer
         .and_then(|p| p.endpoint_url.as_deref())
         .map(str::trim)
-        .filter(|s| !s.is_empty())
+        .filter(|s| !s.is_empty());
+    let headers = BTreeMap::from([("content-type".to_string(), "application/json".to_string())]);
+    match super::dispatch_peer_http_or_zterm(
+        &st,
+        &node_id,
+        direct_base,
+        "POST",
+        "/api/daemon/upgrade",
+        None,
+        headers,
+        Some(upgrade_payload.to_string()),
+        130,
+    )
+    .await
     {
-        let url = format!("{}/api/daemon/upgrade", ep.trim_end_matches('/'));
-        if let Ok(resp) = proxy_http_client()
-            .post(&url)
-            .timeout(std::time::Duration::from_secs(130))
-            .json(&upgrade_payload)
-            .send()
-            .await
-        {
-            let status =
-                StatusCode::from_u16(resp.status().as_u16()).unwrap_or(StatusCode::BAD_GATEWAY);
-            let val = resp
-                .json::<Value>()
-                .await
-                .unwrap_or_else(|_| json!({ "ok": status.is_success() }));
-            return (status, Json(json!({ "ok": status.is_success(), "transport": "direct-http", "nodeId": node_id, "result": val }))).into_response();
+        Ok(res) => {
+            let status = StatusCode::from_u16(res.status).unwrap_or(StatusCode::BAD_GATEWAY);
+            let val: Value = serde_json::from_str(&res.body).unwrap_or_else(|_| json!({ "ok": status.is_success() }));
+            (status, Json(json!({ "ok": status.is_success(), "transport": res.transport, "nodeId": node_id, "result": val }))).into_response()
         }
-    }
-
-    let tunnel_req = ZTermHttpTunnelRequest {
-        request_id: format!("ota-{}", &uuid::Uuid::new_v4().simple().to_string()[..10]),
-        method: "POST".into(),
-        path: "/api/daemon/upgrade".into(),
-        query: None,
-        headers: BTreeMap::from([("content-type".into(), "application/json".into())]),
-        body_utf8: Some(upgrade_payload.to_string()),
-    };
-    match st.runtime.proxy_http_via_zterm(&node_id, tunnel_req).await {
-        Ok(tresp) => {
-            let status = StatusCode::from_u16(tresp.status).unwrap_or(StatusCode::BAD_GATEWAY);
-            let val: Value = tresp
-                .body_utf8
-                .as_deref()
-                .and_then(|s| serde_json::from_str(s).ok())
-                .unwrap_or_else(|| json!({ "ok": status.is_success() }));
-            (status, Json(json!({ "ok": status.is_success(), "transport": "zterm-tunnel", "nodeId": node_id, "result": val }))).into_response()
-        }
-        Err(err) => (
+        Err(err) => crate::routes::api_error(
             StatusCode::BAD_GATEWAY,
-            Json(json!({
-                "ok": false,
-                "nodeId": node_id,
-                "error": format!("failed to dispatch upgrade to `{node_id}`: {err}"),
-            })),
-        )
-            .into_response(),
+            format!("failed to dispatch upgrade to `{node_id}`: {err}"),
+        ),
     }
 }
 
