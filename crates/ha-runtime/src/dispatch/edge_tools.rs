@@ -316,7 +316,7 @@ pub(super) fn op_file_deliver(ctx: KernelToolCtx<'_>) -> BoxToolFuture<'_> {
             .unwrap_or("send")
             .to_ascii_lowercase();
         match action.as_str() {
-            "list" => ok_json(ctx.rt.zterm_list_deliveries_state().await),
+            "list" => ok_payload(ctx.rt.zterm_list_deliveries_state().await),
             "status" => {
                 let id = ctx
                     .args
@@ -328,7 +328,7 @@ pub(super) fn op_file_deliver(ctx: KernelToolCtx<'_>) -> BoxToolFuture<'_> {
                         )
                     })?;
                 let val = ctx.rt.zterm_delivery_status(id).await?;
-                ok_json(val)
+                ok_payload(val)
             }
             "send" | "" => {
                 let raw_path = ctx.args.trimmed("path").ok_or_else(|| {
@@ -359,7 +359,7 @@ pub(super) fn op_file_deliver(ctx: KernelToolCtx<'_>) -> BoxToolFuture<'_> {
                         Some(ctx.task_id),
                     )
                     .await?;
-                ok_json(receipt)
+                ok_payload(receipt)
             }
             other => Err(ha_operators::fsm::format_agent_error(
                 ha_operators::fsm::AgentErrorCode::InvalidInput,
@@ -393,7 +393,7 @@ pub(super) fn op_file_hub(ctx: KernelToolCtx<'_>) -> BoxToolFuture<'_> {
                 ctx.args.trimmed("note"),
             )
             .await?;
-        ok_json(val)
+        ok_payload(val)
     })
 }
 
@@ -416,7 +416,7 @@ pub(super) fn op_file_sync(ctx: KernelToolCtx<'_>) -> BoxToolFuture<'_> {
                 ctx.args.trimmed("preserve"),
             )
             .await?;
-        ok_json(val)
+        ok_payload(val)
     })
 }
 
@@ -472,6 +472,6 @@ pub(super) fn op_image_generate(ctx: KernelToolCtx<'_>) -> BoxToolFuture<'_> {
             .rt
             .generate_and_deliver_image(ctx.task_id, hint_cwd, req)
             .await?;
-        ok_json(res)
+        ok_payload(res)
     })
 }
