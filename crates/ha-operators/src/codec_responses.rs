@@ -213,6 +213,10 @@ fn responses_item_is_nonempty_first_response(item: &Value) -> bool {
                             .is_some_and(|t| !t.trim().is_empty())
                 })
             }),
+        Some("image_generation_call") => item
+            .get("result")
+            .and_then(Value::as_str)
+            .is_some_and(|r| !r.trim().is_empty()),
         _ => false,
     }
 }

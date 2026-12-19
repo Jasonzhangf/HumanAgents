@@ -2,7 +2,6 @@
 //! `lease` handles persisted cluster state and leadership; `sync` handles exchanges.
 //! Cluster adapters use `KernelRuntime` as the single entry to orchestration;
 //! cluster protocol transformations remain in `ha-operators`.
-use crate::workspace::write_file_atomic;
 use crate::{KernelRuntime};
 use ha_operators::cluster_op::{
     apply_cluster_envelope, apply_ticket_report, enqueue_outbox_item,

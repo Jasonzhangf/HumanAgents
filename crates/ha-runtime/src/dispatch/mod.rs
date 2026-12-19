@@ -7,15 +7,13 @@
 use crate::KernelRuntime;
 use ha_types::{FileChangeRecord, TaskSnapshot, ToolCall, ToolResult, DEFAULT_GLOBAL_PROJECT_ID};
 use pipeline_runtime::catalog::{checked, Catalog, Operation};
-use serde::Serialize;
-use serde_json::Value;
 use std::{
-    collections::BTreeMap,
     future::Future,
     pin::Pin,
     sync::{Arc, OnceLock},
 };
 
+mod args;
 mod context_memory;
 mod edge_tools;
 mod escalation_comm;
@@ -28,7 +26,10 @@ mod task_create;
 mod task_mutate;
 mod ticket_bug;
 
-pub(crate) type ToolArgs<'a> = ha_types::JsonOpArgs<'a, BTreeMap<String, Value>>;
+pub(crate) use args::{
+    err_outcome, err_text, ok_payload, ok_payload as ok_json, ok_text, DispatchArgs,
+    DispatchArgsExt,
+};
 
 #[derive(Clone, Copy)]
 pub(crate) struct KernelToolCtx<'a> {
@@ -37,7 +38,7 @@ pub(crate) struct KernelToolCtx<'a> {
     pub snap: &'a TaskSnapshot,
     pub holder: &'a str,
     pub call: &'a ToolCall,
-    pub args: ToolArgs<'a>,
+    pub args: DispatchArgs<'a>,
     pub turn_file_changes: &'a [FileChangeRecord],
 }
 
@@ -56,10 +57,6 @@ impl<'a> KernelToolCtx<'a> {
                 }
             })
     }
-}
-
-pub(crate) fn ok_json(val: impl Serialize) -> Result<String, String> {
-    Ok(serde_json::to_string(&val).unwrap_or_else(|_| "{}".into()))
 }
 
 pub(super) type BoxToolFuture<'a> =
@@ -88,7 +85,7 @@ macro_rules! sync_tool {
                 snap: &c.snap,
                 holder: &c.holder,
                 call: &c.call,
-                args: ha_types::JsonOpArgs(&c.call.arguments),
+                args: ha_config::JsonOpArgs(&c.call.arguments),
                 turn_file_changes: &c.turn_file_changes,
             };
             KernelToolOutcome::Ready($f(&ctx))
@@ -107,7 +104,7 @@ macro_rules! async_tool {
                     snap: &c.snap,
                     holder: &c.holder,
                     call: &c.call,
-                    args: ha_types::JsonOpArgs(&c.call.arguments),
+                    args: ha_config::JsonOpArgs(&c.call.arguments),
                     turn_file_changes: &c.turn_file_changes,
                 };
                 $f(ctx).await
@@ -215,6 +212,10 @@ pub const KERNEL_TOOL_DISPATCH_TABLE: &[Operation<KernelToolCall, KernelToolOutc
     kt_op("browser.op", "BrowserArbitrator", None, "arbitrator_agent_active", async_tool!(edge_tools::op_browser_op)),
     kt_op("browser.takeover", "BrowserArbitrator", None, "arbitrator_human_handoff", async_tool!(edge_tools::op_browser_takeover)),
     kt_op("vault.request_credential", "MachineVault", None, "explicit_only", sync_tool!(edge_tools::op_vault_request_credential)),
+    kt_op("file.deliver", "ClusterNodeState", None, "zterm_delivery_guard", async_tool!(edge_tools::op_file_deliver)),
+    kt_op("file.hub", "ClusterNodeState", None, "zterm_file_hub_guard", async_tool!(edge_tools::op_file_hub)),
+    kt_op("file.sync", "ClusterNodeState", None, "zterm_sync_guard", async_tool!(edge_tools::op_file_sync)),
+    kt_op("image.generate", "Workspace", None, "provider_image_gen_guard", async_tool!(edge_tools::op_image_generate)),
 ]);
 
 /// Returns the single ontology-bound `Catalog` for all 69 kernel runtime tools.
@@ -279,6 +280,7 @@ impl KernelRuntime {
 mod tests {
     use super::*;
     use ha_config::RoleSurfaceMask;
+    use serde_json::Value;
 
     #[test]
     fn kernel_tool_catalog_binds_meta_tools_and_help_respects_role_isolation() {

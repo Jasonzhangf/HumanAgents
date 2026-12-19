@@ -1,5 +1,6 @@
-use super::{ok_json, BoxToolFuture, KernelToolCtx};
+use super::{err_outcome, err_text, ok_payload, ok_text, BoxToolFuture, DispatchArgsExt, KernelToolCtx};
 use crate::CreateTrustLevel;
+use ha_operators::fsm::AgentErrorCode;
 use ha_operators::task_ops::TaskCreateInput;
 use ha_types::{TaskStage, DEFAULT_CEO_AGENT_KEY};
 use serde_json::json;
@@ -14,13 +15,8 @@ pub(super) fn op_qqbot_send(ctx: KernelToolCtx<'_>) -> BoxToolFuture<'_> {
                 ctx.args.str("fileName"),
             )
             .await
-            .map(|v| v.to_string())
-            .map_err(|e| {
-                ha_operators::fsm::format_agent_error(
-                    ha_operators::fsm::AgentErrorCode::OperationFailed,
-                    &format!("qqbot.send 失败：{e}"),
-                )
-            })
+            .map(|v| ok_text(v.to_string()))
+            .map_err(|e| err_text(AgentErrorCode::OperationFailed, &format!("qqbot.send 失败：{e}")))?
     })
 }
 
@@ -38,7 +34,7 @@ pub(super) fn op_permission_request(ctx: &KernelToolCtx<'_>) -> Result<String, S
             ctx.holder,
         )
         .map_err(|e| e.to_string())?;
-    ok_json(json!({ "escalated": true, "task": t }))
+    ok_payload(json!({ "escalated": true, "task": t }))
 }
 
 pub(super) fn op_approval_decision(ctx: KernelToolCtx<'_>) -> BoxToolFuture<'_> {
@@ -91,7 +87,7 @@ pub(super) fn op_approval_decision(ctx: KernelToolCtx<'_>) -> BoxToolFuture<'_> 
                         }
                     }
                 }
-                ok_json(receipt)
+                ok_payload(receipt)
             }
             Err(e) => Err(json!({
                 "ok": false,
@@ -108,27 +104,19 @@ pub(super) fn op_comm_inbox(ctx: &KernelToolCtx<'_>) -> Result<String, String> {
     let msgs = ctx
         .rt
         .read_agent_inbox_unread(ctx.holder, ctx.args.bool_or("includeRead", false));
-    ok_json(json!({ "agentKey": ctx.holder, "count": msgs.len(), "messages": msgs }))
+    ok_payload(json!({ "agentKey": ctx.holder, "count": msgs.len(), "messages": msgs }))
 }
 
 pub(super) fn op_swarm_send(ctx: KernelToolCtx<'_>) -> BoxToolFuture<'_> {
     Box::pin(async move {
         if let Some(target_tid) = ctx.args.trimmed("taskId") {
             use ha_operators::fsm::object_coupling_table::SWARM_DIRECTED_INPUT;
-            let msg = ctx
-                .args
-                .alias_trimmed(&["message", "directive", "body"])
-                .ok_or_else(|| {
-                    ha_operators::fsm::format_agent_error(
-                        ha_operators::fsm::AgentErrorCode::InvalidInput,
-                        "swarm.send 指定 taskId 时必须提供非空 message（或 directive/body）内容。",
-                    )
-                })?;
+            let msg = ctx.args.req_str_any_with(
+                &["message", "directive", "body"],
+                "swarm.send 指定 taskId 时必须提供非空 message（或 directive/body）内容。",
+            )?;
             let existing = ctx.rt.get_task(target_tid).ok_or_else(|| {
-                ha_operators::fsm::format_agent_error(
-                    ha_operators::fsm::AgentErrorCode::ResourceNotFound,
-                    &format!("unknown task: {target_tid}"),
-                )
+                err_text(AgentErrorCode::ResourceNotFound, &format!("unknown task: {target_tid}"))
             })?;
             let delivery_mode = ctx
                 .args
@@ -145,8 +133,7 @@ pub(super) fn op_swarm_send(ctx: KernelToolCtx<'_>) -> BoxToolFuture<'_> {
             )?;
             let explicit_delivery_id = ctx
                 .args
-                .alias_trimmed(&["deliveryEventId", "deliveryId", "eventId", "correlationId"])
-                .filter(|s| !s.is_empty());
+                .opt_str_any(&["deliveryEventId", "deliveryId", "eventId", "correlationId"]);
             let ev_id = ha_operators::fsm::resolve_collab_delivery_event_id(
                 explicit_delivery_id,
                 SWARM_DIRECTED_INPUT,
@@ -179,7 +166,7 @@ pub(super) fn op_swarm_send(ctx: KernelToolCtx<'_>) -> BoxToolFuture<'_> {
                                 .map_err(|e| e.to_string())?;
                         }
                     }
-                    return ok_json(json!({
+                    return ok_payload(json!({
                         "sent": true,
                         "deduplicated": true,
                         "deliveryEventId": explicit_delivery_id,
@@ -202,7 +189,7 @@ pub(super) fn op_swarm_send(ctx: KernelToolCtx<'_>) -> BoxToolFuture<'_> {
                         )
                         .await
                         .map_err(|e| e.to_string())?;
-                    return ok_json(json!({
+                    return ok_payload(json!({
                         "sent": true,
                         "steered": true,
                         "deliveryMode": "steer",
@@ -235,7 +222,7 @@ pub(super) fn op_swarm_send(ctx: KernelToolCtx<'_>) -> BoxToolFuture<'_> {
                             .ensure_delivery_queued(target_tid)
                             .map_err(|e| e.to_string())?;
                     }
-                    return ok_json(json!({
+                    return ok_payload(json!({
                         "sent": true,
                         "queued": true,
                         "deliveryMode": "queue",
@@ -265,7 +252,7 @@ pub(super) fn op_swarm_send(ctx: KernelToolCtx<'_>) -> BoxToolFuture<'_> {
                             .ensure_delivery_queued(target_tid)
                             .map_err(|e| e.to_string())?;
                     }
-                    return ok_json(json!({
+                    return ok_payload(json!({
                         "sent": true,
                         "queued": true,
                         "taskId": target_tid,
@@ -295,7 +282,7 @@ pub(super) fn op_swarm_send(ctx: KernelToolCtx<'_>) -> BoxToolFuture<'_> {
                             .reopen_task_by_actor(target_tid, ctx.holder)
                             .map_err(|e| e.to_string())?;
                     }
-                    return ok_json(json!({
+                    return ok_payload(json!({
                         "sent": true,
                         "resumed": appended.is_some(),
                         "deduplicated": appended.is_none(),
@@ -320,7 +307,7 @@ pub(super) fn op_swarm_send(ctx: KernelToolCtx<'_>) -> BoxToolFuture<'_> {
                             .resume_task_by_actor(target_tid, ctx.holder)
                             .map_err(|e| e.to_string())?;
                     }
-                    return ok_json(json!({
+                    return ok_payload(json!({
                         "sent": true,
                         "resumed": appended.is_some(),
                         "deduplicated": appended.is_none(),
@@ -345,7 +332,7 @@ pub(super) fn op_swarm_send(ctx: KernelToolCtx<'_>) -> BoxToolFuture<'_> {
                             .tasks
                             .insert(target_tid.to_string(), rebuilt);
                     }
-                    return ok_json(json!({
+                    return ok_payload(json!({
                         "sent": true,
                         "resumed": false,
                         "taskId": target_tid,
@@ -381,7 +368,7 @@ pub(super) fn op_comm_send(ctx: KernelToolCtx<'_>) -> BoxToolFuture<'_> {
                 .send_remote_envelope(&remote_dev_id, "comm.send", payload, "durable_queue")
                 .await
                 .map_err(|e| format!("跨机器消息投递到 {remote_dev_id} 失败：{e}"))?;
-            return ok_json(json!({
+            return ok_payload(json!({
                 "sent": res.ok,
                 "remote": true,
                 "targetMachineId": remote_dev_id,
@@ -399,10 +386,10 @@ pub(super) fn op_comm_send(ctx: KernelToolCtx<'_>) -> BoxToolFuture<'_> {
         let route_rule =
             ha_operators::fsm::evaluate_comm_send_route(is_cross_proj, target_role, auto_fix);
         if is_cross_proj && !ctx.rt.project_exists(target_proj_str) {
-            return Err(ha_operators::fsm::format_agent_error(
-                ha_operators::fsm::AgentErrorCode::ResourceNotFound,
+            return err_outcome(
+                AgentErrorCode::ResourceNotFound,
                 &format!("目标项目不存在：{target_proj_str}，拒绝发送跨项目消息"),
-            ));
+            );
         }
         if route_rule.disposition
             == ha_operators::fsm::CommSendTargetDisposition::DenyCrossProjectImplicit
@@ -411,14 +398,14 @@ pub(super) fn op_comm_send(ctx: KernelToolCtx<'_>) -> BoxToolFuture<'_> {
                 target_proj_str,
                 ha_types::ConsoleAgentRole::Explicit,
             );
-            return Err(ha_operators::fsm::format_agent_error(
+            return err_outcome(
                 route_rule
                     .error_code
-                    .unwrap_or(ha_operators::fsm::AgentErrorCode::CrossProjectAccessDenied),
+                    .unwrap_or(AgentErrorCode::CrossProjectAccessDenied),
                 &format!(
                     "跨项目封装红线：外部禁止直接向其他项目的隐式 Agent（{to}）发消息，请发送给目标项目的交互 Agent（{explicit_key}）。"
                 ),
-            ));
+            );
         }
         if let Some((remote_dev_id, remote_dev_name)) =
             ctx.rt.remote_machine_for_project(target_proj_str)
@@ -434,7 +421,7 @@ pub(super) fn op_comm_send(ctx: KernelToolCtx<'_>) -> BoxToolFuture<'_> {
                 .send_remote_envelope(&remote_dev_id, "comm.send", payload, "durable_queue")
                 .await
                 .map_err(|e| format!("跨机器消息投递到 {remote_dev_id} 失败：{e}"))?;
-            return ok_json(json!({
+            return ok_payload(json!({
                 "sent": res.ok,
                 "remote": true,
                 "targetMachineId": remote_dev_id,
@@ -489,8 +476,7 @@ pub(super) fn op_comm_send(ctx: KernelToolCtx<'_>) -> BoxToolFuture<'_> {
             };
             let explicit_delivery_id = ctx
                 .args
-                .alias_trimmed(&["deliveryEventId", "deliveryId", "eventId", "correlationId"])
-                .filter(|s| !s.is_empty());
+                .opt_str_any(&["deliveryEventId", "deliveryId", "eventId", "correlationId"]);
             let resolved_delivery_id = ha_operators::fsm::resolve_collab_delivery_event_id(
                 explicit_delivery_id,
                 "comm_send",
@@ -648,7 +634,7 @@ pub(super) fn op_comm_send(ctx: KernelToolCtx<'_>) -> BoxToolFuture<'_> {
                 }
             }
         }
-        ok_json(json!({
+        ok_payload(json!({
             "sent": true,
             "to": to,
             "wokenTaskId": dispatched_task_id,
@@ -665,17 +651,14 @@ pub(super) fn op_user_reply(ctx: &KernelToolCtx<'_>) -> Result<String, String> {
     )
     .can_emit_user_chat
     {
-        return Err(ha_operators::fsm::format_agent_error(
-            ha_operators::fsm::AgentErrorCode::RoleToolNotAllowed,
+        return err_outcome(
+            AgentErrorCode::RoleToolNotAllowed,
             "user.reply 仅允许交互 Agent 或全局 CEO 在面向用户的会话中调用。",
-        ));
+        );
     }
-    let message = ctx.args.trimmed("message").ok_or_else(|| {
-        ha_operators::fsm::format_agent_error(
-            ha_operators::fsm::AgentErrorCode::InvalidInput,
-            "user.reply 的 message 不能为空。",
-        )
-    })?;
+    let message = ctx
+        .args
+        .req_str_with("message", "user.reply 的 message 不能为空。")?;
     let kind = ctx.args.str_or("kind", "progress");
     let focus = ctx.args.trimmed("focus");
     if let Some(f) = focus {
@@ -688,7 +671,7 @@ pub(super) fn op_user_reply(ctx: &KernelToolCtx<'_>) -> Result<String, String> {
         Some(ctx.task_id),
         &[],
     );
-    ok_json(json!({
+    ok_payload(json!({
         "replied": true,
         "kind": kind,
         "focus": focus,
@@ -714,7 +697,7 @@ pub(super) fn op_ask_user(ctx: &KernelToolCtx<'_>) -> Result<String, String> {
             q,
             &options,
         );
-        return ok_json(json!({
+        return ok_payload(json!({
             "waiting": true,
             "routedVia": "ask.agent",
             "targetAgent": DEFAULT_CEO_AGENT_KEY,
@@ -746,7 +729,7 @@ pub(super) fn op_ask_user(ctx: &KernelToolCtx<'_>) -> Result<String, String> {
             None,
         )
         .map_err(|e| e.to_string())?;
-    ok_json(json!({
+    ok_payload(json!({
         "waiting": true,
         "question": formatted_q,
         "options": options,
@@ -805,7 +788,7 @@ pub(super) fn op_ask_agent(ctx: &KernelToolCtx<'_>) -> Result<String, String> {
         .as_ref()
         .map(|a| a.origin_initiator.clone())
         .unwrap_or_else(|| issuer.clone());
-    ok_json(json!({
+    ok_payload(json!({
         "waiting": true,
         "targetAgent": issuer,
         "relayExplicitAgent": relay_target,

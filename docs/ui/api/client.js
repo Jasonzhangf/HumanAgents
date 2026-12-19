@@ -332,6 +332,8 @@ export const API_OP_METHOD_TABLE = [
   ['promoteClusterCeo', 'cluster', 'local', 'promote'],
   ['ztermLogin', 'zterm', 'global', 'login', (payload) => payload || {}],
   ['ztermLogout', 'zterm', 'global', 'logout'],
+  ['deliverFileToMobile', 'zterm', 'global', 'deliver', (payload) => ({ target: 'mobile', ...(payload || {}) })],
+  ['pullZtermFileHubItem', 'zterm', 'global', 'hub_pull', (payload) => payload || {}],
   ['createWorkspace', 'workspace', 'new', 'create', (name, cwd, machineId = null, machineName = null) => ({
     name,
     cwd,
@@ -452,6 +454,9 @@ export const API_QUERY_METHOD_TABLE = [
   ['listDirs', 'fs', 'dirs', (dirPath, opts = {}) => ({ ...(dirPath ? { path: dirPath } : {}), ...(opts?.includeFiles ? { includeFiles: 'true' } : {}) }), NO_FALLBACK],
   ['getZTermStatus', 'zterm', 'status', null, NO_FALLBACK],
   ['getZTermMachines', 'zterm', 'machines', null, NO_FALLBACK],
+  ['getZtermTargets', 'zterm', 'targets', null, () => ({ ok: false, daemonAvailable: false, targets: [], mobileTargets: [] })],
+  ['getZtermDeliveries', 'zterm', 'deliveries', null, () => ({ ok: false, deliveries: [] })],
+  ['getZtermFileHub', 'zterm', 'file_hub', null, () => ({ ok: false, items: [] })],
   ['getProjectOverview', 'project', 'overview', (projId) => ({ id: projId }), NO_FALLBACK],
   ['getProjectCenter', 'project', 'center', (projectId, opts = {}) => ({
     id: projectId,

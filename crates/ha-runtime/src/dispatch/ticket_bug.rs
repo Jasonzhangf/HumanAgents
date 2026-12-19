@@ -1,6 +1,6 @@
-use super::{ok_json, BoxToolFuture, KernelToolCtx};
+use super::{err_outcome, err_text, ok_payload, BoxToolFuture, DispatchArgsExt, KernelToolCtx};
 use crate::KernelRuntime;
-use ha_operators::fsm::project_bug_with_ops;
+use ha_operators::fsm::{project_bug_with_ops, AgentErrorCode};
 use ha_types::{BugStatus, TicketStatus, DEFAULT_GLOBAL_PROJECT_ID};
 use serde_json::{json, Value};
 
@@ -72,23 +72,21 @@ pub(super) fn op_ticket_create(ctx: KernelToolCtx<'_>) -> BoxToolFuture<'_> {
             {
                 let explicit_key =
                     ha_types::default_explicit_agent_for_project(target_proj_early);
-                return Err(ha_operators::fsm::format_agent_error(
-                    ha_operators::fsm::AgentErrorCode::CrossProjectAccessDenied,
+                return err_outcome(
+                    AgentErrorCode::CrossProjectAccessDenied,
                     &format!(
                         "跨项目封装红线：跨项目 Ticket 只能挂单到目标项目的交互 Agent（{explicit_key}），禁止直接指派给对方隐式 Agent（{req_assignee}）。"
                     ),
-                ));
+                );
             }
         }
 
-        let Some(title) = ctx.args.trimmed("title").map(String::from) else {
-            return Err(ha_operators::fsm::format_agent_error(
-                ha_operators::fsm::AgentErrorCode::InvalidInput,
-                "派发契约拒绝：ticket.create 缺少必填字段 title。",
-            ));
-        };
+        let title = ctx
+            .args
+            .req_str_with("title", "派发契约拒绝：ticket.create 缺少必填字段 title。")?
+            .to_string();
         let kind_norm = ctx.args.trimmed_or("kind", "").to_ascii_lowercase();
-        let raw_bug_ids = ctx.args.str_vec("bugIds");
+        let raw_bug_ids = ctx.args.opt_str_vec("bugIds");
         let (admission, bug_ids) =
             ctx.rt
                 .admit_ticket_dispatch_and_bugs(&target_proj, &kind_norm, &raw_bug_ids)?;
@@ -147,13 +145,13 @@ pub(super) fn op_ticket_create(ctx: KernelToolCtx<'_>) -> BoxToolFuture<'_> {
                     Some(local_origin_tkt.clone()),
                 )
                 .map_err(|e| {
-                    ha_operators::fsm::format_agent_error(
-                        ha_operators::fsm::AgentErrorCode::OperationFailed,
+                    err_text(
+                        AgentErrorCode::OperationFailed,
                         &format!("跨机器 Ticket 投递到 {remote_dev_id} 失败：{e}"),
                     )
                 })?;
 
-            return ok_json(json!({
+            return ok_payload(json!({
                 "created": res["ok"],
                 "remote": true,
                 "originTicketId": local_origin_tkt,
@@ -181,7 +179,7 @@ pub(super) fn op_ticket_create(ctx: KernelToolCtx<'_>) -> BoxToolFuture<'_> {
             )
             .map_err(|e| e.to_string())?;
 
-        ok_json(json!({
+        ok_payload(json!({
             "created": newly_created,
             "reused": !newly_created,
             "ticket": ctx.rt.project_single_ticket(&rec),
@@ -213,7 +211,7 @@ pub(super) fn op_bug_search(ctx: &KernelToolCtx<'_>) -> Result<String, String> {
             val
         })
         .collect();
-    ok_json(json!({
+    ok_payload(json!({
         "projectId": target_proj,
         "query": query,
         "includeClosed": include_closed,
@@ -241,8 +239,8 @@ pub(super) fn op_bug_create(ctx: &KernelToolCtx<'_>) -> Result<String, String> {
             ctx.args.str_or("description", ""),
             Some(&norm_severity),
             ctx.args.trimmed("source"),
-            ctx.args.str_vec("tags"),
-            ctx.args.str_vec("evidence"),
+            ctx.args.opt_str_vec("tags"),
+            ctx.args.opt_str_vec("evidence"),
             ctx.holder,
         )
         .map_err(|e| e.to_string())?;
@@ -252,7 +250,7 @@ pub(super) fn op_bug_create(ctx: &KernelToolCtx<'_>) -> Result<String, String> {
     } else {
         "该 Bug 为非 P0/P1（不阻断主线），已入账留痕；请立即继续当前主线任务，严禁为该旁支 Bug 中断主线或另开修复子任务。"
     };
-    ok_json(json!({
+    ok_payload(json!({
         "created": true,
         "severity": norm_severity,
         "blocking": is_blocking_bug,
@@ -262,13 +260,7 @@ pub(super) fn op_bug_create(ctx: &KernelToolCtx<'_>) -> Result<String, String> {
 }
 
 pub(super) fn op_bug_reopen(ctx: &KernelToolCtx<'_>) -> Result<String, String> {
-    let bug_id = ctx.args.trimmed_or("bugId", "");
-    if bug_id.is_empty() {
-        return Err(ha_operators::fsm::format_agent_error(
-            ha_operators::fsm::AgentErrorCode::InvalidInput,
-            "bug.reopen 必须提供非空 bugId",
-        ));
-    }
+    let bug_id = ctx.args.req_str_with("bugId", "bug.reopen 必须提供非空 bugId")?;
     let rec = ctx
         .rt
         .reopen_bug(
@@ -279,36 +271,30 @@ pub(super) fn op_bug_reopen(ctx: &KernelToolCtx<'_>) -> Result<String, String> {
             ctx.holder,
         )
         .map_err(|e| e.to_string())?;
-    ok_json(json!({ "reopened": true, "bug": project_bug_with_ops(&rec) }))
+    ok_payload(json!({ "reopened": true, "bug": project_bug_with_ops(&rec) }))
 }
 
 pub(super) fn op_bug_update(ctx: &KernelToolCtx<'_>) -> Result<String, String> {
-    let bug_id = ctx.args.trimmed_or("bugId", "");
-    if bug_id.is_empty() {
-        return Err(ha_operators::fsm::format_agent_error(
-            ha_operators::fsm::AgentErrorCode::InvalidInput,
-            "bug.update 必须提供非空 bugId",
-        ));
-    }
+    let bug_id = ctx.args.req_str_with("bugId", "bug.update 必须提供非空 bugId")?;
     let requested_status = match ctx.args.raw("status") {
         None | Some(Value::Null) => None,
         Some(v) => {
             let Some(raw) = v.as_str().map(str::trim) else {
-                return Err(ha_operators::fsm::format_agent_error(
-                    ha_operators::fsm::AgentErrorCode::InvalidInput,
+                return err_outcome(
+                    AgentErrorCode::InvalidInput,
                     "bug.update 非法 status 参数：必须为合法状态字符串（open | in_progress | resolved | closed | reopened）。",
-                ));
+                );
             };
             if raw.is_empty() {
                 None
             } else {
                 let Some(parsed) = BugStatus::parse_loose(raw) else {
-                    return Err(ha_operators::fsm::format_agent_error(
-                        ha_operators::fsm::AgentErrorCode::InvalidInput,
+                    return err_outcome(
+                        AgentErrorCode::InvalidInput,
                         &format!(
                             "bug.update 拒绝静默忽略未知 status：`{raw}`（允许值：open | in_progress | resolved | closed | reopened）。"
                         ),
-                    ));
+                    );
                 };
                 Some(parsed)
             }
@@ -327,7 +313,7 @@ pub(super) fn op_bug_update(ctx: &KernelToolCtx<'_>) -> Result<String, String> {
             ctx.holder,
         )
         .map_err(|e| e.to_string())?;
-    ok_json(json!({ "updated": true, "bug": project_bug_with_ops(&rec) }))
+    ok_payload(json!({ "updated": true, "bug": project_bug_with_ops(&rec) }))
 }
 
 pub(super) fn op_ticket_list(ctx: &KernelToolCtx<'_>) -> Result<String, String> {
@@ -340,28 +326,24 @@ pub(super) fn op_ticket_list(ctx: &KernelToolCtx<'_>) -> Result<String, String> 
         .iter()
         .map(|t| ctx.rt.project_single_ticket(t))
         .collect();
-    ok_json(json!({
+    ok_payload(json!({
         "projectId": target_proj,
         "tickets": projected_tickets,
     }))
 }
 
 pub(super) fn op_ticket_update(ctx: &KernelToolCtx<'_>) -> Result<String, String> {
-    let ticket_id = ctx.args.trimmed_or("ticketId", "");
-    if ticket_id.is_empty() {
-        return Err(ha_operators::fsm::format_agent_error(
-            ha_operators::fsm::AgentErrorCode::InvalidInput,
-            "ticket.update 必须提供非空 ticketId",
-        ));
-    }
+    let ticket_id = ctx
+        .args
+        .req_str_with("ticketId", "ticket.update 必须提供非空 ticketId")?;
     let requested_status = match ctx.args.raw("status") {
         None | Some(Value::Null) => None,
         Some(v) => {
             let Some(raw) = v.as_str().map(str::trim) else {
-                return Err(ha_operators::fsm::format_agent_error(
-                    ha_operators::fsm::AgentErrorCode::InvalidInput,
+                return err_outcome(
+                    AgentErrorCode::InvalidInput,
                     "ticket.update 非法 status 参数：必须为合法状态字符串（open | triaged | in_progress | resolved | rejected）。",
-                ));
+                );
             };
             if raw.is_empty() {
                 None
@@ -370,12 +352,12 @@ pub(super) fn op_ticket_update(ctx: &KernelToolCtx<'_>) -> Result<String, String
                 {
                     Ok(st) if st != TicketStatus::Unknown => Some(st),
                     _ => {
-                        return Err(ha_operators::fsm::format_agent_error(
-                            ha_operators::fsm::AgentErrorCode::InvalidInput,
+                        return err_outcome(
+                            AgentErrorCode::InvalidInput,
                             &format!(
                                 "ticket.update 拒绝未知 status：`{raw}`（严禁落入 Unknown 静默回退；允许值：open | triaged | in_progress | resolved | rejected）。"
                             ),
-                        ));
+                        );
                     }
                 }
             }
@@ -392,7 +374,7 @@ pub(super) fn op_ticket_update(ctx: &KernelToolCtx<'_>) -> Result<String, String
             ctx.args.str("note"),
         )
         .map_err(|e| e.to_string())?;
-    ok_json(json!({ "updated": true, "ticket": ctx.rt.project_single_ticket(&rec) }))
+    ok_payload(json!({ "updated": true, "ticket": ctx.rt.project_single_ticket(&rec) }))
 }
 
 pub(super) fn op_ticket_resolve(ctx: &KernelToolCtx<'_>) -> Result<String, String> {
@@ -405,12 +387,10 @@ pub(super) fn op_ticket_reject(ctx: &KernelToolCtx<'_>) -> Result<String, String
 
 fn finish_ticket(ctx: &KernelToolCtx<'_>, rejected: bool) -> Result<String, String> {
     let parsed_do = match ctx.args.trimmed("deliveryOutcome") {
-        Some(raw) => Some(ha_types::DeliveryOutcome::parse_loose(raw).ok_or_else(|| {
-            ha_operators::fsm::format_agent_error(
-                ha_operators::fsm::AgentErrorCode::InvalidInput,
-                &format!("非法 deliveryOutcome `{raw}`。"),
-            )
-        })?),
+        Some(raw) => Some(
+            ha_types::DeliveryOutcome::parse_loose(raw)
+                .ok_or_else(|| err_text(AgentErrorCode::InvalidInput, &format!("非法 deliveryOutcome `{raw}`。")))?,
+        ),
         None => None,
     };
     let keys: &[&str] = if rejected {
@@ -418,21 +398,15 @@ fn finish_ticket(ctx: &KernelToolCtx<'_>, rejected: bool) -> Result<String, Stri
     } else {
         &["summary", "resolution", "reason"]
     };
-    let tid = ctx.args.trimmed_or("ticketId", "");
-    let res_text = ctx.args.alias_trimmed(keys).unwrap_or("");
-
-    if tid.is_empty() {
-        return Err(ha_operators::fsm::format_agent_error(
-            ha_operators::fsm::AgentErrorCode::InvalidInput,
-            "交还 Ticket 必须提供非空 ticketId",
-        ));
-    }
-    if res_text.is_empty() {
-        return Err(ha_operators::fsm::format_agent_error(
-            ha_operators::fsm::AgentErrorCode::MissingRequiredSummary,
+    let tid = ctx
+        .args
+        .req_str_with("ticketId", "交还 Ticket 必须提供非空 ticketId")?;
+    let Some(res_text) = ctx.args.opt_str_any(keys) else {
+        return err_outcome(
+            AgentErrorCode::MissingRequiredSummary,
             "交还 Ticket 必须携带非空 summary / resolution 字段，严禁空摘要结案。",
-        ));
-    }
+        );
+    };
 
     let mut ticket_review_receipt_id = None;
     let mut effective_parsed_do = parsed_do;
@@ -480,7 +454,7 @@ fn finish_ticket(ctx: &KernelToolCtx<'_>, rejected: bool) -> Result<String, Stri
         ticket_review_receipt_id.as_deref(),
         Some(res_text),
     );
-    ok_json(json!({
+    ok_payload(json!({
         "ok": true,
         "ticket": ctx.rt.project_single_ticket(&rec),
         "reviewReceiptId": ticket_review_receipt_id,

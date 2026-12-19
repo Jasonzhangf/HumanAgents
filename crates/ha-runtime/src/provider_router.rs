@@ -83,6 +83,14 @@ impl KernelRuntime {
             "pool": pool,
             "subagentDefaults": st.subagent_defaults,
             "projectOverrides": st.project_provider_overrides,
+            "imageGeneration": {
+                "outputDir": st.image_generation.output_dir,
+                "effectiveOutputDir": self.effective_image_output_dir_from_cfg(&st.image_generation),
+                "autoDeliverToMobile": st.image_generation.auto_deliver_to_mobile,
+                "defaultSize": st.image_generation.default_size,
+                "defaultQuality": st.image_generation.default_quality,
+                "providerProtocols": st.image_generation.provider_protocols,
+            },
             "projects": projects_vec,
         })
     }
@@ -217,8 +225,6 @@ impl KernelRuntime {
         Ok(view)
     }
 
-    /// Unified closed-loop terminal failure escalation operator.
-
     pub fn update_project_provider_overrides(
         &self,
         project_id: &str,
@@ -336,6 +342,51 @@ impl KernelRuntime {
             } else {
                 st.project_provider_overrides.insert(clean_pid, next_override);
             }
+        }
+        let view = self.get_provider_pool_config();
+        self.broadcast_update("providers.updated", view.clone());
+        Ok(view)
+    }
+
+    pub fn effective_image_output_dir(&self) -> PathBuf {
+        let cfg = self
+            .state
+            .read()
+            .unwrap_or_else(|e| e.into_inner())
+            .image_generation
+            .clone();
+        self.effective_image_output_dir_from_cfg(&cfg)
+    }
+
+    pub fn effective_image_output_dir_from_cfg(&self, cfg: &ha_config::ImageGenerationConfig) -> PathBuf {
+        if let Some(dir) = cfg.output_dir.as_ref() {
+            let s = dir.to_string_lossy();
+            let trimmed = s.trim();
+            if !trimmed.is_empty() {
+                if let Some(rest) = trimmed.strip_prefix("~/") {
+                    if let Some(home) = ha_types::home_dir() {
+                        return home.join(rest);
+                    }
+                } else if trimmed == "~" {
+                    if let Some(home) = ha_types::home_dir() {
+                        return home;
+                    }
+                }
+                return PathBuf::from(trimmed);
+            }
+        }
+        self.config.effective_image_output_dir()
+    }
+
+    pub fn update_image_generation_config(
+        &self,
+        cfg: ha_config::ImageGenerationConfig,
+    ) -> Result<Value, KernelError> {
+        ha_config::update_image_generation_config_in_config_toml(&self.config.data_root, &cfg)
+            .map_err(KernelError::Invalid)?;
+        {
+            let mut st = self.state.write().unwrap_or_else(|e| e.into_inner());
+            st.image_generation = cfg;
         }
         let view = self.get_provider_pool_config();
         self.broadcast_update("providers.updated", view.clone());

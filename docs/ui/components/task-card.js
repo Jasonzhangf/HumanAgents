@@ -24,6 +24,7 @@ import {
   renderMarkdown,
   renderExpandableMd,
   extractDocPaths,
+  renderInlineImageCardHtml,
 } from '../operators/checkpoint-view.js';
 import {
   buildTaskResultCacheKey,
@@ -92,10 +93,28 @@ export function renderStepItem(s) {
     ? `<details><summary>查看变更 DIFF</summary><div class="diff-block">${renderDiffLines(s.diff)}</div></details>`
     : '';
   const previewText = s.preview || s.output;
+  let generatedImageHtml = '';
+  if (s.action === 'image.generate' && previewText && !isTaskFailed(s)) {
+    try {
+      const parsed = typeof previewText === 'string' ? JSON.parse(previewText) : previewText;
+      if (parsed && parsed.ok && parsed.path) {
+        generatedImageHtml = renderInlineImageCardHtml(parsed.path, {
+          label: parsed.fileName || '',
+          width: parsed.width,
+          height: parsed.height,
+          bytes: parsed.bytes,
+          model: parsed.model,
+          mobileDelivery: parsed.mobileDelivery,
+        });
+      }
+    } catch {
+      // Ignore non-JSON truncated previews and fall back to standard output block.
+    }
+  }
   const outHtml = !s.diff && previewText
     ? `<details><summary>${s.category === 'read' ? '查看读取内容' : '查看输出'}</summary><pre>${esc(previewText)}</pre></details>`
     : '';
-  return `<div class="task-step ${esc(stepCls)}"><div class="task-step-row"><span style="display:flex;align-items:center;gap:6px;">${dot}<span class="step-cat-icon">${catIcon}</span><span>${esc(labelText)}</span></span>${timeHtml}</div>${sumHtml}${diffHtml}${outHtml}</div>`;
+  return `<div class="task-step ${esc(stepCls)}"><div class="task-step-row"><span style="display:flex;align-items:center;gap:6px;">${dot}<span class="step-cat-icon">${catIcon}</span><span>${esc(labelText)}</span></span>${timeHtml}</div>${sumHtml}${generatedImageHtml}${diffHtml}${outHtml}</div>`;
 }
 
 export function renderFailedBranch(taskId, f, opts = {}) {

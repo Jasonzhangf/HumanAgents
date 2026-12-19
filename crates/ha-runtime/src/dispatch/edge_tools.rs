@@ -1,4 +1,5 @@
-use super::{ok_json, BoxToolFuture, KernelToolCtx};
+use super::{err_outcome, err_text, ok_payload, ok_text, BoxToolFuture, DispatchArgsExt, KernelToolCtx};
+use ha_operators::fsm::AgentErrorCode;
 use serde_json::{json, Value};
 
 pub(super) fn op_remote_machines(ctx: KernelToolCtx<'_>) -> BoxToolFuture<'_> {
@@ -6,7 +7,7 @@ pub(super) fn op_remote_machines(ctx: KernelToolCtx<'_>) -> BoxToolFuture<'_> {
         let machines = ctx.rt.zterm_list_machines().await;
         let cluster = ctx.rt.cluster_status();
         let vault = ha_operators::vault_op::load_machine_vault(&ctx.rt.config.data_root);
-        ok_json(json!({
+        ok_payload(json!({
             "ok": true,
             "zterm": machines,
             "clusterPeers": cluster.peers,
@@ -16,29 +17,19 @@ pub(super) fn op_remote_machines(ctx: KernelToolCtx<'_>) -> BoxToolFuture<'_> {
 }
 
 pub(super) fn op_browser_nodes(ctx: KernelToolCtx<'_>) -> BoxToolFuture<'_> {
-    Box::pin(async move { Ok(ctx.rt.browser_list_nodes().await.to_string()) })
+    Box::pin(async move { ok_text(ctx.rt.browser_list_nodes().await.to_string()) })
 }
 
 pub(super) fn op_browser_op(ctx: KernelToolCtx<'_>) -> BoxToolFuture<'_> {
     Box::pin(async move {
-        let device = ctx.args.alias_str(&["device", "deviceId"]);
-        let session_id = ctx
-            .args
-            .alias_trimmed(&["sessionId", "session_id"])
-            .ok_or_else(|| {
-                ha_operators::fsm::format_agent_error(
-                    ha_operators::fsm::AgentErrorCode::InvalidInput,
-                    "browser.op requires non-empty `sessionId`",
-                )
-            })?;
+        let device = ctx.args.opt_str_any(&["device", "deviceId"]);
+        let session_id = ctx.args.req_str_any_with(
+            &["sessionId", "session_id"],
+            "browser.op requires non-empty `sessionId`",
+        )?;
         let op_val = ctx.args.raw("op").cloned().unwrap_or(Value::Null);
         let op: ha_operators::browser_bridge_op::BrowserOpKind = serde_json::from_value(op_val)
-            .map_err(|e| {
-                ha_operators::fsm::format_agent_error(
-                    ha_operators::fsm::AgentErrorCode::InvalidInput,
-                    &format!("invalid browser.op `op`: {e}"),
-                )
-            })?;
+            .map_err(|e| err_text(AgentErrorCode::InvalidInput, &format!("invalid browser.op `op`: {e}")))?;
         let req = ha_operators::browser_bridge_op::BrowserOpRequest {
             request_id: format!("bop-{}", uuid::Uuid::new_v4()),
             session_id: session_id.to_string(),
@@ -69,16 +60,11 @@ pub(super) fn op_browser_op(ctx: KernelToolCtx<'_>) -> BoxToolFuture<'_> {
 
 pub(super) fn op_browser_takeover(ctx: KernelToolCtx<'_>) -> BoxToolFuture<'_> {
     Box::pin(async move {
-        let device = ctx.args.alias_str(&["device", "deviceId"]);
-        let session_id = ctx
-            .args
-            .alias_trimmed(&["sessionId", "session_id"])
-            .ok_or_else(|| {
-                ha_operators::fsm::format_agent_error(
-                    ha_operators::fsm::AgentErrorCode::InvalidInput,
-                    "browser.takeover requires non-empty `sessionId`",
-                )
-            })?;
+        let device = ctx.args.opt_str_any(&["device", "deviceId"]);
+        let session_id = ctx.args.req_str_any_with(
+            &["sessionId", "session_id"],
+            "browser.takeover requires non-empty `sessionId`",
+        )?;
         let reason = ctx.args.trimmed_or("reason", "需要人工接管操作");
         let req = ha_operators::browser_bridge_op::BrowserOpRequest {
             request_id: format!("btk-{}", uuid::Uuid::new_v4()),
@@ -96,7 +82,7 @@ pub(super) fn op_browser_takeover(ctx: KernelToolCtx<'_>) -> BoxToolFuture<'_> {
         };
         let takeover_resp = ctx.rt.browser_exec(device, req).await?;
         if !ctx.args.bool_or("waitForResume", true) {
-            return ok_json(&takeover_resp);
+            return ok_payload(&takeover_resp);
         }
         let timeout_sec = ctx.args.u64_or("timeoutSec", 300);
         match ctx
@@ -104,7 +90,7 @@ pub(super) fn op_browser_takeover(ctx: KernelToolCtx<'_>) -> BoxToolFuture<'_> {
             .browser_wait_takeover_resume(session_id, timeout_sec)
             .await
         {
-            Ok(resumed) => ok_json(json!({
+            Ok(resumed) => ok_payload(json!({
                 "ok": true,
                 "status": "resumed_from_human_takeover",
                 "takeover": takeover_resp,
@@ -123,32 +109,25 @@ pub(super) fn op_browser_takeover(ctx: KernelToolCtx<'_>) -> BoxToolFuture<'_> {
 
 pub(super) fn op_remote_exec(ctx: KernelToolCtx<'_>) -> BoxToolFuture<'_> {
     Box::pin(async move {
-        let device = ctx
-            .args
-            .alias_trimmed(&["device", "deviceId", "nodeId"])
-            .unwrap_or("");
-        let raw_cmd = ctx.args.alias_trimmed(&["command", "cmd"]).unwrap_or("");
-        if device.is_empty() || raw_cmd.is_empty() {
-            return Err(ha_operators::fsm::format_agent_error(
-                ha_operators::fsm::AgentErrorCode::InvalidInput,
+        let (Some(device), Some(raw_cmd)) = (
+            ctx.args.opt_str_any(&["device", "deviceId", "nodeId"]),
+            ctx.args.opt_str_any(&["command", "cmd"]),
+        ) else {
+            return err_outcome(
+                AgentErrorCode::InvalidInput,
                 "remote.exec requires non-empty `device` and `command`",
-            ));
-        }
+            );
+        };
         if let Some(reason) = ha_operators::tool_ops::detect_dangerous_shell_command(raw_cmd) {
-            return Err(ha_operators::fsm::format_agent_error(
-                ha_operators::fsm::AgentErrorCode::SandboxBulkDeleteDenied,
+            return err_outcome(
+                AgentErrorCode::SandboxBulkDeleteDenied,
                 &format!("turbo safety guard blocked remote command: {reason}"),
-            ));
+            );
         }
         let managed = ctx.args.bool_or("managed", false);
-        let wake_policy_raw = ctx.args.alias_trimmed(&["wakePolicy", "wake_policy"]);
+        let wake_policy_raw = ctx.args.opt_str_any(&["wakePolicy", "wake_policy"]);
         let wake_policy = ha_operators::fsm::parse_managed_exec_wake_policy(wake_policy_raw)
-            .map_err(|e| {
-                ha_operators::fsm::format_agent_error(
-                    ha_operators::fsm::AgentErrorCode::InvalidInput,
-                    &e,
-                )
-            })?;
+            .map_err(|e| err_text(AgentErrorCode::InvalidInput, &e))?;
         let use_sudo = ctx.args.alias_bool_or(&["useSudo", "use_sudo"], false);
         let vault = ha_operators::vault_op::load_machine_vault(&ctx.rt.config.data_root);
         let mut secrets: Vec<String> = Vec::new();
@@ -182,12 +161,12 @@ pub(super) fn op_remote_exec(ctx: KernelToolCtx<'_>) -> BoxToolFuture<'_> {
                         "screenshotDataUrl": ctx.args.str("screenshotDataUrl"),
                     }),
                 );
-                return Err(ha_operators::fsm::format_agent_error(
-                    ha_operators::fsm::AgentErrorCode::OperationFailed,
+                return err_outcome(
+                    AgentErrorCode::OperationFailed,
                     &format!(
                         "no sudo password found in local machine vault for `{device}`; UI password vault dialog has been triggered for user input"
                     ),
-                ));
+                );
             }
         } else {
             (raw_cmd.to_string(), false)
@@ -213,15 +192,10 @@ pub(super) fn op_remote_exec(ctx: KernelToolCtx<'_>) -> BoxToolFuture<'_> {
 
 pub(super) fn op_node_upgrade(ctx: KernelToolCtx<'_>) -> BoxToolFuture<'_> {
     Box::pin(async move {
-        let node_id = ctx
-            .args
-            .alias_trimmed(&["nodeId", "node_id"])
-            .ok_or_else(|| {
-                ha_operators::fsm::format_agent_error(
-                    ha_operators::fsm::AgentErrorCode::InvalidInput,
-                    "node.upgrade requires `nodeId` (target nodeId or \"all\")",
-                )
-            })?;
+        let node_id = ctx.args.req_str_any_with(
+            &["nodeId", "node_id"],
+            "node.upgrade requires `nodeId` (target nodeId or \"all\")",
+        )?;
         let force = ctx.args.bool_or("force", true);
         let restart = ctx.args.bool_or("restart", true);
         let only_silent = ctx.args.bool_or("onlySilentPlatforms", true);
@@ -260,15 +234,15 @@ pub(super) fn op_node_upgrade(ctx: KernelToolCtx<'_>) -> BoxToolFuture<'_> {
             .send()
             .await
             .map_err(|e| {
-                ha_operators::fsm::format_agent_error(
-                    ha_operators::fsm::AgentErrorCode::OperationFailed,
+                err_text(
+                    AgentErrorCode::OperationFailed,
                     &format!("node.upgrade request failed: {e}"),
                 )
             })?;
         let status_ok = resp.status().is_success();
         let text = resp.text().await.unwrap_or_default();
         if status_ok {
-            Ok(text)
+            ok_text(text)
         } else {
             Err(text)
         }
@@ -276,15 +250,10 @@ pub(super) fn op_node_upgrade(ctx: KernelToolCtx<'_>) -> BoxToolFuture<'_> {
 }
 
 pub(super) fn op_vault_request_credential(ctx: &KernelToolCtx<'_>) -> Result<String, String> {
-    let device = ctx
-        .args
-        .alias_trimmed(&["device", "deviceKey"])
-        .ok_or_else(|| {
-            ha_operators::fsm::format_agent_error(
-                ha_operators::fsm::AgentErrorCode::InvalidInput,
-                "vault.request_credential requires non-empty `device`",
-            )
-        })?;
+    let device = ctx.args.req_str_any_with(
+        &["device", "deviceKey"],
+        "vault.request_credential requires non-empty `device`",
+    )?;
     let machine_name = ctx.args.trimmed_or("machineName", device);
     let username = ctx.args.trimmed_or("username", "root");
     let cred_kind = ctx.args.str_or("credentialKind", "login");
@@ -328,7 +297,7 @@ pub(super) fn op_vault_request_credential(ctx: &KernelToolCtx<'_>) -> Result<Str
             "screenshotDataUrl": screenshot_data_url,
         }),
     );
-    ok_json(json!({
+    ok_payload(json!({
         "ok": true,
         "prompted": true,
         "deviceKey": device,
@@ -337,4 +306,172 @@ pub(super) fn op_vault_request_credential(ctx: &KernelToolCtx<'_>) -> Result<Str
         "credentialKind": cred_kind,
         "hasScreenshot": screenshot_data_url.is_some(),
     }))
+}
+
+pub(super) fn op_file_deliver(ctx: KernelToolCtx<'_>) -> BoxToolFuture<'_> {
+    Box::pin(async move {
+        let action = ctx
+            .args
+            .trimmed("action")
+            .unwrap_or("send")
+            .to_ascii_lowercase();
+        match action.as_str() {
+            "list" => ok_json(ctx.rt.zterm_list_deliveries_state().await),
+            "status" => {
+                let id = ctx
+                    .args
+                    .alias_trimmed(&["attachmentId", "attachment_id", "id"])
+                    .ok_or_else(|| {
+                        ha_operators::fsm::format_agent_error(
+                            ha_operators::fsm::AgentErrorCode::InvalidInput,
+                            "file.deliver action='status' requires `attachmentId`",
+                        )
+                    })?;
+                let val = ctx.rt.zterm_delivery_status(id).await?;
+                ok_json(val)
+            }
+            "send" | "" => {
+                let raw_path = ctx.args.trimmed("path").ok_or_else(|| {
+                    ha_operators::fsm::format_agent_error(
+                        ha_operators::fsm::AgentErrorCode::InvalidInput,
+                        "file.deliver action='send' requires `path`",
+                    )
+                })?;
+                let hint_cwd = ctx.snap.workspace_cwd.as_deref();
+                let resolved = ctx
+                    .rt
+                    .resolve_doc_path_in_workspaces(raw_path, hint_cwd)
+                    .ok_or_else(|| {
+                        ha_operators::fsm::format_agent_error(
+                            ha_operators::fsm::AgentErrorCode::InvalidInput,
+                            &format!("找不到待投递文件：{raw_path}"),
+                        )
+                    })?;
+                let target = ctx.args.trimmed("target");
+                let message = ctx.args.trimmed("message");
+                let receipt = ctx
+                    .rt
+                    .zterm_deliver_local_file(
+                        &resolved,
+                        target,
+                        message,
+                        Some("HumanAgent"),
+                        Some(ctx.task_id),
+                    )
+                    .await?;
+                ok_json(receipt)
+            }
+            other => Err(ha_operators::fsm::format_agent_error(
+                ha_operators::fsm::AgentErrorCode::InvalidInput,
+                &format!("不支持的 file.deliver action: `{other}`（可选 send|list|status）"),
+            )),
+        }
+    })
+}
+
+pub(super) fn op_file_hub(ctx: KernelToolCtx<'_>) -> BoxToolFuture<'_> {
+    Box::pin(async move {
+        let action = ctx.args.trimmed("action").ok_or_else(|| {
+            ha_operators::fsm::format_agent_error(
+                ha_operators::fsm::AgentErrorCode::InvalidInput,
+                "file.hub requires `action` (config|list|put|pull|delete)",
+            )
+        })?;
+        let hint_cwd = ctx.snap.workspace_cwd.as_deref();
+        let resolved_path = ctx
+            .args
+            .trimmed("path")
+            .and_then(|p| ctx.rt.resolve_doc_path_in_workspaces(p, hint_cwd));
+        let val = ctx
+            .rt
+            .zterm_file_hub_op(
+                action,
+                resolved_path.as_deref(),
+                ctx.args.trimmed("fileName"),
+                ctx.args.alias_trimmed(&["itemId", "item_id", "id"]),
+                ctx.args.alias_trimmed(&["destDir", "dest_dir"]),
+                ctx.args.trimmed("note"),
+            )
+            .await?;
+        ok_json(val)
+    })
+}
+
+pub(super) fn op_file_sync(ctx: KernelToolCtx<'_>) -> BoxToolFuture<'_> {
+    Box::pin(async move {
+        let action = ctx.args.trimmed("action").ok_or_else(|| {
+            ha_operators::fsm::format_agent_error(
+                ha_operators::fsm::AgentErrorCode::InvalidInput,
+                "file.sync requires `action` (publish|pull|status)",
+            )
+        })?;
+        let val = ctx
+            .rt
+            .zterm_sync_op(
+                action,
+                ctx.args.trimmed("source"),
+                ctx.args.trimmed("target"),
+                ctx.args.trimmed("channel"),
+                ctx.args.trimmed("exclude"),
+                ctx.args.trimmed("preserve"),
+            )
+            .await?;
+        ok_json(val)
+    })
+}
+
+pub(super) fn op_image_generate(ctx: KernelToolCtx<'_>) -> BoxToolFuture<'_> {
+    Box::pin(async move {
+        let prompt = ctx.args.trimmed("prompt").ok_or_else(|| {
+            ha_operators::fsm::format_agent_error(
+                ha_operators::fsm::AgentErrorCode::InvalidInput,
+                "image.generate requires non-empty `prompt`",
+            )
+        })?;
+        let reference_images = ctx
+            .args
+            .raw("referenceImages")
+            .and_then(Value::as_array)
+            .map(|arr| {
+                arr.iter()
+                    .filter_map(Value::as_str)
+                    .map(|s| s.trim().to_string())
+                    .filter(|s| !s.is_empty())
+                    .collect()
+            })
+            .unwrap_or_default();
+        let req = crate::image_gen::ImageGenerateArgs {
+            prompt: prompt.to_string(),
+            reference_images,
+            size: ctx.args.trimmed("size").map(ToString::to_string),
+            aspect_ratio: ctx
+                .args
+                .alias_trimmed(&["aspectRatio", "aspect_ratio"])
+                .map(ToString::to_string),
+            quality: ctx.args.trimmed("quality").map(ToString::to_string),
+            transparent_background: ctx
+                .args
+                .alias_bool_or(&["transparentBackground", "transparent_background"], false),
+            output_path: ctx
+                .args
+                .alias_trimmed(&["outputPath", "output_path"])
+                .map(ToString::to_string),
+            provider_id: ctx
+                .args
+                .alias_trimmed(&["providerId", "provider_id"])
+                .map(ToString::to_string),
+            model: ctx.args.trimmed("model").map(ToString::to_string),
+            deliver_to_mobile: ctx
+                .args
+                .raw("deliverToMobile")
+                .or_else(|| ctx.args.raw("deliver_to_mobile"))
+                .and_then(Value::as_bool),
+        };
+        let hint_cwd = ctx.snap.workspace_cwd.as_deref();
+        let res = ctx
+            .rt
+            .generate_and_deliver_image(ctx.task_id, hint_cwd, req)
+            .await?;
+        ok_json(res)
+    })
 }

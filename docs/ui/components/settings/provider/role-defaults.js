@@ -286,6 +286,26 @@ export function createRoleDefaultsBinder(state) {
         subagentDefaults[key] = cleanSlot(state.routingDraft[key]);
       }
       const scopedProjectId = (state.routingScope && state.routingScope !== 'global') ? state.routingScope : undefined;
+      let imageGeneration;
+      if (!scopedProjectId) {
+        const outDirEl = modal.querySelector('#imggen-output-dir');
+        const autoEl = modal.querySelector('#imggen-auto-deliver');
+        const sizeEl = modal.querySelector('#imggen-default-size');
+        const qualEl = modal.querySelector('#imggen-default-quality');
+        const providerProtocols = {};
+        modal.querySelectorAll('[data-imggen-proto]').forEach((sel) => {
+          const pid = sel.getAttribute('data-imggen-proto');
+          const val = String(sel.value || '').trim();
+          if (pid && val && val !== 'auto') providerProtocols[pid] = val;
+        });
+        imageGeneration = {
+          outputDir: outDirEl?.value?.trim() || null,
+          autoDeliverToMobile: autoEl ? Boolean(autoEl.checked) : true,
+          defaultSize: sizeEl?.value?.trim() || null,
+          defaultQuality: qualEl?.value?.trim() || null,
+          providerProtocols,
+        };
+      }
       state.routingSaveBusy = true;
       state.routingFeedback = { kind: 'info', text: scopedProjectId ? '正在保存项目覆盖路由到 config.toml…' : '正在保存默认路由到 config.toml…' };
       await renderModal(result.data);
@@ -295,6 +315,7 @@ export function createRoleDefaultsBinder(state) {
           defaultProvider: state.routingDraft.defaultProvider || '',
           defaultModel: state.routingDraft.defaultModel || '',
           subagentDefaults,
+          ...(imageGeneration ? { imageGeneration } : {}),
         });
         state.routingDraft = null;
         state.routingSaveBusy = false;

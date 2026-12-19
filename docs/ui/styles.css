@@ -8551,6 +8551,124 @@ details.live-step-item.is-running > .live-step-row .live-step-icon { color: #e4e
 }
 
 /* ── Cross-Platform File Deliverable Cards & Deep Links (Matches Session Deliverable Card UI) ── */
+.ha-image-preview-card {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  max-width: 480px;
+  width: 100%;
+  margin: 10px 0 12px;
+  padding: 8px;
+  background: rgba(255, 255, 255, 0.04);
+  border: 1px solid rgba(255, 255, 255, 0.09);
+  border-radius: 14px;
+}
+
+.ha-image-preview-frame {
+  display: block;
+  width: 100%;
+  padding: 0;
+  border: none;
+  background: rgba(0, 0, 0, 0.25);
+  border-radius: 10px;
+  overflow: hidden;
+  cursor: zoom-in;
+}
+
+.ha-image-preview-img {
+  display: block;
+  width: 100%;
+  max-width: 100%;
+  max-height: 360px;
+  object-fit: contain;
+  border-radius: 10px;
+}
+
+.ha-md-inline-image {
+  display: inline-block;
+  max-width: 480px;
+  width: 100%;
+  margin: 6px 0;
+  border-radius: 10px;
+  overflow: hidden;
+  cursor: zoom-in;
+}
+
+.ha-image-preview-footer {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  flex-wrap: wrap;
+  padding: 0 2px;
+}
+
+.ha-image-preview-meta {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+  min-width: 0;
+  flex: 1;
+}
+
+.ha-image-preview-name {
+  font-size: 12px;
+  font-weight: 600;
+  color: rgba(255, 255, 255, 0.92);
+  word-break: break-all;
+}
+
+.ha-image-preview-sub {
+  font-size: 11px;
+  color: rgba(148, 163, 184, 0.85);
+}
+
+.ha-image-delivery-pill {
+  font-size: 10.5px;
+  padding: 1px 7px;
+  border-radius: 999px;
+  border: 1px solid transparent;
+  white-space: nowrap;
+}
+
+.ha-image-delivery-pill.is-ok {
+  background: rgba(34, 197, 94, 0.14);
+  border-color: rgba(74, 222, 128, 0.38);
+  color: #86efac;
+}
+
+.ha-image-delivery-pill.is-queued {
+  background: rgba(245, 158, 11, 0.14);
+  border-color: rgba(251, 191, 36, 0.38);
+  color: #fde68a;
+}
+
+.ha-image-delivery-pill.is-err {
+  background: rgba(239, 68, 68, 0.14);
+  border-color: rgba(248, 113, 113, 0.38);
+  color: #fca5a5;
+}
+
+.ha-deliverable-card-icon-btn.is-phone.is-delivered {
+  color: #86efac;
+  border-color: rgba(74, 222, 128, 0.45);
+}
+
+@media (max-width: 768px) {
+  .ha-image-preview-card,
+  .ha-md-inline-image {
+    max-width: 100%;
+  }
+  .ha-image-preview-img {
+    max-height: 60vh;
+  }
+  .ha-image-preview-footer .ha-deliverable-card-icon-btn {
+    min-height: 36px;
+    padding: 0 10px;
+  }
+}
+
 .ha-deliverable-file-card {
   display: flex;
   align-items: center;

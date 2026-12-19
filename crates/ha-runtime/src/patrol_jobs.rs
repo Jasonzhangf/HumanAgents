@@ -172,6 +172,10 @@ impl KernelRuntime {
         self.config.data_root.join("patrol-jobs.json")
     }
 
+    fn patrol_jobs_table(&self) -> ha_store::TypedStateTable<Vec<PatrolJob>> {
+        ha_store::TypedStateTable::new(self.patrol_jobs_file())
+    }
+
     pub fn patrol_playbook_path(&self, project_id: &str, job_id: &str) -> PathBuf {
         self.config
             .data_root
@@ -226,7 +230,7 @@ impl KernelRuntime {
             .cloned()
             .collect();
         jobs.sort_by(|a, b| a.created_at.cmp(&b.created_at));
-        if let Err(e) = ha_store::write_json_document(&self.patrol_jobs_file(), &jobs) {
+        if let Err(e) = self.patrol_jobs_table().write(&jobs) {
             eprintln!("[ha-runtime] save_patrol_jobs failed: {e}");
         }
     }
@@ -1907,10 +1911,9 @@ impl KernelRuntime {
     }
 
     pub(crate) fn restore_and_spawn_patrol_jobs(self: &Arc<Self>) {
-        let path = self.patrol_jobs_file();
         let mut restored_jobs: Vec<PatrolJob> = Vec::new();
         let mut migrated_dirty = false;
-        if let Ok(Some(jobs)) = ha_store::read_json_document::<Vec<PatrolJob>>(&path) {
+        if let Ok(Some(jobs)) = self.patrol_jobs_table().read_optional() {
             {
                 let now = Utc::now();
                 let mut st = self.state.write().unwrap_or_else(|e| e.into_inner());

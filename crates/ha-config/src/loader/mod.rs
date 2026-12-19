@@ -33,6 +33,7 @@ pub const SUBAGENT_ROLE_KEYS: &[&str] = &[
     "implicit",
     "memory",
     "patrol",
+    "image_gen",
 ];
 
 // @table:protocols object=SandboxModeParse module=loader protocol=sandbox_mode dir=parse
@@ -379,6 +380,7 @@ pub fn resolve_kernel_config(overrides: Option<ConfigOverrides>) -> KernelRuntim
     let mut subagent_defaults = BTreeMap::<String, SubagentDefaultConfig>::new();
     let mut project_provider_overrides =
         BTreeMap::<String, ProjectProviderOverrideConfig>::new();
+    let mut image_generation = ImageGenerationConfig::default();
 
     // Phase 2: TOML sections via `KERNEL_SCALAR_CONFIG_TABLE`
     if let Ok(raw) = fs::read_to_string(data_root.join("config.toml")) {
@@ -394,6 +396,70 @@ pub fn resolve_kernel_config(overrides: Option<ConfigOverrides>) -> KernelRuntim
                         (spec.apply_val)(&mut st, val, &home);
                     }
                     break;
+                }
+            }
+        }
+
+        if let Some(Value::Object(sec)) = toml
+            .get("image_generation")
+            .or_else(|| toml.get("imageGeneration"))
+        {
+            if let Some(raw_dir) = sec
+                .get("outputDir")
+                .or_else(|| sec.get("output_dir"))
+                .and_then(val_as_str)
+            {
+                image_generation.output_dir = Some(expand_home_path(raw_dir, &home));
+            }
+            if let Some(auto) = sec
+                .get("autoDeliverToMobile")
+                .or_else(|| sec.get("auto_deliver_to_mobile"))
+                .and_then(Value::as_bool)
+            {
+                image_generation.auto_deliver_to_mobile = auto;
+            }
+            if let Some(sz) = sec
+                .get("defaultSize")
+                .or_else(|| sec.get("default_size"))
+                .and_then(val_as_str)
+            {
+                image_generation.default_size = Some(sz.to_string());
+            }
+            if let Some(q) = sec
+                .get("defaultQuality")
+                .or_else(|| sec.get("default_quality"))
+                .and_then(val_as_str)
+            {
+                image_generation.default_quality = Some(q.to_string());
+            }
+        }
+        for (sec_name, sec_val) in &toml {
+            if let Some(pid) = sec_name
+                .strip_prefix("image_generation.providers.")
+                .or_else(|| sec_name.strip_prefix("imageGeneration.providers."))
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+            {
+                if let Some(proto) = sec_val
+                    .as_object()
+                    .and_then(|m| m.get("protocol"))
+                    .and_then(val_as_str)
+                {
+                    image_generation
+                        .provider_protocols
+                        .insert(pid.to_string(), proto.to_string());
+                }
+            } else if sec_name == "image_generation.providerProtocols"
+                || sec_name == "image_generation.provider_protocols"
+            {
+                if let Some(map) = sec_val.as_object() {
+                    for (pid, v) in map {
+                        if let Some(proto) = val_as_str(v) {
+                            image_generation
+                                .provider_protocols
+                                .insert(pid.trim().to_string(), proto.to_string());
+                        }
+                    }
                 }
             }
         }
@@ -543,5 +609,6 @@ pub fn resolve_kernel_config(overrides: Option<ConfigOverrides>) -> KernelRuntim
         provider_pool,
         subagent_defaults,
         project_provider_overrides,
+        image_generation,
     }
 }

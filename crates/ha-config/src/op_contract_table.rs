@@ -1064,6 +1064,25 @@ pub const OPERATION_CONTRACT_TABLE: &[OpContractRow] = &[
         "Hand over browser session to human via ZTerm takeover page.",
         &[opt("device", Str, "Target deviceId (default 'local')"), req("sessionId", Str, "Browser session ID"), req("reason", Str, "Reason takeover is needed"), opt("waitForResume", Bool, "Default true"), opt("timeoutSec", Int, "Default 300, max 1800")])
         .with_group(G::Edge).with_hot(R::NONE),
+    kr_mut("file.deliver", R::EXEC_WRITERS, perm("exec_agents", "zterm_delivery_guard", SRC),
+        "Deliver a local file or image to paired mobile/desktop terminal(s) via ZTerm (with 48h offline queue).",
+        &[opt("action", StrEnum(&["send", "list", "status"]), "Default 'send'"), opt("path", Str, "Local file path (required for action='send')"), opt("target", Str, "'mobile' (default), 'all', or deviceId/name"), opt("message", Str, "Optional caption/message"), opt("attachmentId", Str, "Required for action='status'")])
+        .with_group(G::Edge).with_hot(R::NONE)
+        .with_l2("Calls live ZTerm /api/v1/deliveries. Online mobile clients receive immediately in Download/zterm with notification; offline clients receive on reconnect (48h queue)."),
+    kr_mut("file.hub", R::EXEC_WRITERS, perm("exec_agents", "zterm_file_hub_guard", SRC),
+        "Interact with ZTerm shared File Hub (T2S NAS): config, list, put, pull, or delete.",
+        &[req("action", StrEnum(&["config", "list", "put", "pull", "delete"]), ""), opt("path", Str, "Local file path for action='put'"), opt("fileName", Str, "Optional override filename for action='put'"), opt("note", Str, "Optional note for action='put'"), opt("itemId", Str, "Item ID for pull/delete"), opt("destDir", Str, "Optional destination dir for action='pull'")])
+        .with_group(G::Edge).with_hot(R::NONE)
+        .with_l2("Calls live ZTerm /v1/file-hub/* (SHA-256 verified pull, streaming put for large files)."),
+    kr_mut("file.sync", R::EXEC_WRITERS, perm("exec_agents", "zterm_sync_guard", SRC),
+        "Incremental folder sync via `zterm sync` (publish/pull/status --json).",
+        &[req("action", StrEnum(&["publish", "pull", "status"]), ""), opt("source", Str, "Local/remote source dir or URL"), opt("target", Str, "Target dir or URL (--dest for pull)"), opt("channel", Str, "Optional sync channel name"), opt("exclude", Str, "Comma-separated exclude globs for publish"), opt("preserve", Str, "Comma-separated preserve globs for pull")])
+        .with_group(G::Edge).with_hot(R::NONE),
+    kr_mut("image.generate", R::EXEC_WRITERS, perm("exec_agents", "provider_image_gen_guard", SRC),
+        "Generate or edit an image via configured provider_pool image_gen route (OpenAI/Codex Images REST, Responses image_generation, or AGY Nano Banana); saves under ~/Downloads and auto-delivers to mobile by default.",
+        &[req("prompt", Str, "Image description or edit instructions"), opt("referenceImages", StrArray, "Up to 5 local reference image paths for editing"), opt("size", Str, "e.g. '1024x1024', '1536x1024', '1024x1536', 'auto'"), opt("aspectRatio", Str, "e.g. '1:1', '16:9', '9:16', '3:4', '4:3'"), opt("quality", StrEnum(&["low", "medium", "high", "auto"]), ""), opt("transparentBackground", Bool, "Default false"), opt("outputPath", Str, "Optional extra copy destination in workspace"), opt("providerId", Str, "Optional provider_pool override"), opt("model", Str, "Optional model override"), opt("deliverToMobile", Bool, "Override config image_generation.autoDeliverToMobile (default true)")])
+        .with_group(G::Edge).with_hot(R::NONE)
+        .with_l2("Saves magic-byte verified image to ~/Downloads/humanagent-images (configurable), returns lightweight metadata (zero base64 in history), auto-pushes to mobile via ZTerm, and displays inline on desktop/mobile UI."),
 
     // 10. Reviewer Report & Unconditional Turn Yield (2)
     kr_mut("review.write_report", R::SUB_REVIEWER, perm("reviewer", "review_md_contract", SRC),
@@ -1651,6 +1670,21 @@ pub const HTTP_UI_OP_CONTRACT_TABLE: &[HttpUiOpContractRow] = &[
         ],
     ),
     http_op("zterm.logout", "human_ui_only", &[]),
+    http_op(
+        "zterm.deliver",
+        "human_ui_only",
+        &[
+            opt("path", Str, ""),
+            opt("cwd", Str, ""),
+            opt("target", Str, ""),
+            opt("message", Str, ""),
+        ],
+    ),
+    http_op(
+        "zterm.hub_pull",
+        "human_ui_only",
+        &[opt("itemId", Str, ""), opt("destDir", Str, "")],
+    ),
     http_op("daemon.apply_update_restart", "human_ui_only", &[]),
     http_op("provider.upsert", "human_ui_only", &[]),
     http_op("provider.set_defaults", "human_ui_only", &[]),

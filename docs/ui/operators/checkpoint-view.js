@@ -28,6 +28,7 @@ export function formatElapsedChinese(iso, endIso = null) {
 const TEXT_FILE_EXT_GROUP = 'md|markdown|mdx|txt|json|jsonl|ya?ml|toml|rs|ts|tsx|js|jsx|mjs|cjs|py|sh|zsh|bash|css|scss|html?|xml|svg|sql|go|java|kt|swift|c|cc|cpp|h|hpp|ini|conf|cfg|log|csv|diff|patch|lock|proto';
 const NATIVE_FILE_EXT_GROUP = 'pdf|docx?|xlsx?|pptx?|pages|numbers|key|zip|tar|gz|tgz|bz2|xz|7z|dmg|pkg|apk|hap|ipa|png|jpe?g|gif|webp|heic|ico|mp4|mov|webm|mkv|mp3|wav|m4a|flac|ogg|sqlite3?|db|parquet|arrow|psd|ai|fig|sketch|ttf|otf|woff2?';
 const FILE_EXT_GROUP = `${TEXT_FILE_EXT_GROUP}|${NATIVE_FILE_EXT_GROUP}`;
+const IMAGE_FILE_EXT_RE = /\.(?:png|jpe?g|gif|webp|avif)$/i;
 const NATIVE_FILE_EXT_RE = new RegExp(`\\.(?:${NATIVE_FILE_EXT_GROUP})$`, 'i');
 const DOC_PATH_RE = new RegExp(
   `(?:(?:~|\\\/)[A-Za-z0-9._\\-\\/]+|[A-Za-z0-9._\\-]+(?:\\/[A-Za-z0-9._\\-]+)+)\\.(?:${FILE_EXT_GROUP})(?:(?::|#L)\\d+(?:-(?:L)?\\d+)?)?`,
@@ -72,6 +73,7 @@ export function classifyDeliverableFileKind(pathStr) {
   const base = stripDocPathLineSuffix(pathStr).split('?')[0].split('#')[0].trim().toLowerCase();
   if (/\.(md|markdown|mdx)$/.test(base)) return 'markdown';
   if (/\.html?$/.test(base)) return 'html';
+  if (IMAGE_FILE_EXT_RE.test(base)) return 'image';
   if (NATIVE_FILE_EXT_RE.test(base)) return 'native';
   return 'code';
 }
@@ -80,6 +82,7 @@ export function resolveDeliverableBadgeMeta(pathStr, kind = classifyDeliverableF
   const base = stripDocPathLineSuffix(pathStr).split('?')[0].split('#')[0].trim().toLowerCase();
   if (kind === 'markdown') return { glyph: 'M', tone: 'md', subtitle: 'Markdown 文档 · 点击页内渲染' };
   if (kind === 'html') return { glyph: 'H', tone: 'html', subtitle: 'HTML 网页 · 桌面弹窗 / 手机浏览器打开' };
+  if (kind === 'image') return { glyph: 'IMG', tone: 'img', subtitle: '图片 · 点击查看大图 / 推到手机' };
   if (/\.pdf$/.test(base)) return { glyph: 'PDF', tone: 'pdf', subtitle: 'PDF 文档 · 调用系统工具打开' };
   if (/\.(xlsx?|numbers|csv)$/.test(base)) return { glyph: 'XLS', tone: 'sheet', subtitle: '表格文件 · 调用系统工具打开' };
   if (/\.(docx?|pages)$/.test(base)) return { glyph: 'DOC', tone: 'doc', subtitle: '文档文件 · 调用系统工具打开' };
@@ -149,10 +152,85 @@ function renderDocChipHtml(pathStr, labelOverride = null) {
   return `<span class="file-chip-inline-wrap"><a href="#" class="file-preview-link is-kind-${kind}" data-open-doc-path="${esc(cleanTarget)}" data-doc-kind="${kind}" title="${esc(titleHint)}">${fileLinkIconSvg(cleanTarget, kind)}<span class="file-link-text">${esc(labelText)}</span>${kindBadge}</a>${extBrowserBtn}${deepLinkBtn}</span>`;
 }
 
+function buildRawMediaUrl(pathStr, { cwd = '', download = false } = {}) {
+  const clean = normalizeFileTarget(pathStr);
+  const params = [`path=${encodeURIComponent(clean)}`];
+  if (cwd) params.push(`cwd=${encodeURIComponent(cwd)}`);
+  if (download) params.push('download=1');
+  const rel = `/api/query/fs/raw?${params.join('&')}`;
+  const base = (typeof window !== 'undefined' && typeof window.__HA_DAEMON_BASE_URL__ === 'string')
+    ? window.__HA_DAEMON_BASE_URL__.replace(/\/+$/, '')
+    : '';
+  return base ? `${base}${rel}` : rel;
+}
+
+function phoneDeliverSvg() {
+  return '<svg class="ha-dl-phone-ico" width="13" height="13" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.45" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="4" y="1.8" width="8" height="12.4" rx="1.6"/><path d="M7.2 11.8h1.6"/></svg>';
+}
+
+function formatImageBytes(bytes) {
+  const n = Number(bytes || 0);
+  if (!Number.isFinite(n) || n <= 0) return '';
+  if (n < 1024) return `${n} B`;
+  if (n < 1024 * 1024) return `${(n / 1024).toFixed(1)} KB`;
+  return `${(n / (1024 * 1024)).toFixed(2)} MB`;
+}
+
+export function renderInlineImageCardHtml(pathStr, opts = {}) {
+  const cleanTarget = normalizeFileTarget(pathStr);
+  const barePath = stripDocPathLineSuffix(cleanTarget);
+  const baseName = barePath.split('/').filter(Boolean).pop() || barePath;
+  const displayTitle = opts.label && String(opts.label).trim() && String(opts.label).trim() !== cleanTarget
+    ? String(opts.label).trim()
+    : baseName;
+  const cwd = opts.cwd || '';
+  const imgUrl = buildRawMediaUrl(barePath, { cwd });
+  const downloadUrl = buildRawMediaUrl(barePath, { cwd, download: true });
+  const metaParts = [];
+  if (opts.width && opts.height) metaParts.push(`${opts.width}×${opts.height}`);
+  const sizeStr = formatImageBytes(opts.bytes);
+  if (sizeStr) metaParts.push(sizeStr);
+  if (opts.model) metaParts.push(String(opts.model));
+  const metaText = metaParts.join(' · ');
+
+  let deliveryPill = '';
+  const md = opts.mobileDelivery;
+  if (md && typeof md === 'object') {
+    if (md.ok && !md.skipped) {
+      deliveryPill = md.queuedOffline
+        ? '<span class="ha-image-delivery-pill is-queued">手机离线 · 已入48h队列</span>'
+        : `<span class="ha-image-delivery-pill is-ok">已推手机${md.onlineClients ? ` (${md.onlineClients})` : ''}</span>`;
+    } else if (md.ok === false) {
+      deliveryPill = `<span class="ha-image-delivery-pill is-err" title="${esc(md.error || '推送失败')}">待推手机</span>`;
+    }
+  }
+
+  return `<div class="ha-image-preview-card" data-deliverable-card-kind="image">
+    <button type="button" class="ha-image-preview-frame msg-image-btn" title="点击查看大图：${esc(displayTitle)}">
+      <img class="ha-image-preview-img msg-image-thumb" src="${esc(imgUrl)}" alt="${esc(displayTitle)}" loading="lazy" />
+    </button>
+    <div class="ha-image-preview-footer">
+      <div class="ha-image-preview-meta">
+        <span class="ha-image-preview-name">${esc(displayTitle)}</span>
+        ${metaText ? `<span class="ha-image-preview-sub">${esc(metaText)}</span>` : ''}
+        ${deliveryPill}
+      </div>
+      <div class="ha-deliverable-file-actions">
+        <button type="button" class="ha-deliverable-card-icon-btn is-phone" data-deliver-mobile-path="${esc(barePath)}"${cwd ? ` data-doc-cwd="${esc(cwd)}"` : ''} title="通过 ZTerm 推送到手机">${phoneDeliverSvg()}<span>发到手机</span></button>
+        <a class="ha-deliverable-card-icon-btn" href="${esc(downloadUrl)}" download="${esc(baseName)}" title="下载原图">下载</a>
+        <a href="#" role="button" class="ha-deliverable-card-folder-btn" data-deeplink-open-doc="${esc(barePath)}" data-deeplink-reveal="1" title="在系统文件管理器中定位：${esc(barePath)}" aria-label="调用系统文件工具打开">${folderDeepLinkSvg()}</a>
+      </div>
+    </div>
+  </div>`;
+}
+
 export function renderStandaloneDeliverableCardHtml(pathStr, labelOverride = null) {
   const cleanTarget = normalizeFileTarget(pathStr);
   const barePath = stripDocPathLineSuffix(cleanTarget);
   const kind = classifyDeliverableFileKind(cleanTarget);
+  if (kind === 'image') {
+    return renderInlineImageCardHtml(barePath, { label: labelOverride });
+  }
   const badge = resolveDeliverableBadgeMeta(cleanTarget, kind);
   const baseName = barePath.split('/').filter(Boolean).pop() || barePath;
   const displayTitle = labelOverride != null && String(labelOverride).trim() && String(labelOverride).trim() !== cleanTarget
@@ -165,6 +243,7 @@ export function renderStandaloneDeliverableCardHtml(pathStr, labelOverride = nul
   const ideBtn = ideUrl
     ? `<a href="#" role="button" class="ha-deliverable-card-icon-btn" data-ide-deeplink="${esc(ideUrl)}" title="使用 VS Code 深链接打开">IDE</a>`
     : '';
+  const phoneBtn = `<button type="button" class="ha-deliverable-card-icon-btn is-phone" data-deliver-mobile-path="${esc(barePath)}" title="通过 ZTerm 发送到手机">${phoneDeliverSvg()}<span>发手机</span></button>`;
   return `<div class="ha-deliverable-file-card is-tone-${esc(badge.tone)}" data-deliverable-card-kind="${esc(kind)}">
     <a href="#" class="ha-deliverable-file-main file-preview-link is-kind-${esc(kind)}" data-open-doc-path="${esc(cleanTarget)}" data-doc-kind="${esc(kind)}" title="${esc(`${badge.subtitle}：${cleanTarget}`)}">
       <span class="ha-deliverable-file-badge is-tone-${esc(badge.tone)}" aria-hidden="true">${esc(badge.glyph)}</span>
@@ -176,6 +255,7 @@ export function renderStandaloneDeliverableCardHtml(pathStr, labelOverride = nul
     <div class="ha-deliverable-file-actions">
       ${htmlBrowserBtn}
       ${ideBtn}
+      ${phoneBtn}
       <a href="#" role="button" class="ha-deliverable-card-folder-btn" data-deeplink-open-doc="${esc(barePath)}" data-deeplink-reveal="1" title="调用系统文件工具打开 / 在访达中定位：${esc(barePath)}" aria-label="调用系统文件工具打开">${folderDeepLinkSvg()}</a>
     </div>
   </div>`;
@@ -965,8 +1045,21 @@ function formatInlineMd(escapedText) {
     tokens.push(html);
     return `\u0000TOK${idx}\u0000`;
   };
+  // 0. Markdown images: ![alt](target) — rewrite local paths to authenticated /api/query/fs/raw so desktop & mobile display inline.
+  let s = escapedText.replace(/!\[([^\]\n]*)\]\(([^)\s]+)\)/g, (_, rawAlt, rawTarget) => {
+    const target = String(rawTarget || '').replace(/&amp;/g, '&').trim();
+    const alt = String(rawAlt || 'image').trim();
+    if (/^https?:\/\//i.test(target) || target.startsWith('/api/query/fs/raw?')) {
+      return stash(`<span class="ha-md-inline-image"><img class="ha-image-preview-img msg-image-thumb" src="${esc(target)}" alt="${esc(alt)}" loading="lazy" /></span>`);
+    }
+    const norm = normalizeFileTarget(target);
+    if (norm.startsWith('/') || norm.startsWith('~/') || norm.startsWith('./') || norm.startsWith('../') || IMAGE_FILE_EXT_RE.test(norm)) {
+      return stash(`<span class="ha-md-inline-image"><img class="ha-image-preview-img msg-image-thumb" src="${esc(buildRawMediaUrl(norm))}" alt="${esc(alt)}" loading="lazy" /></span>`);
+    }
+    return `![${rawAlt}](${rawTarget})`;
+  });
   // 1. Markdown hyperlinks: [label](target) — local/file:// links open in-app preview; http(s) open externally.
-  let s = escapedText.replace(/\[([^\]\n]+)\]\(([^)\s]+)\)/g, (_, rawLabel, rawTarget) => {
+  s = s.replace(/\[([^\]\n]+)\]\(([^)\s]+)\)/g, (_, rawLabel, rawTarget) => {
     const target = String(rawTarget || '').replace(/&amp;/g, '&').trim();
     const cleanLabel = String(rawLabel || '').replace(/`/g, '').trim();
     if (/^https?:\/\//i.test(target)) {

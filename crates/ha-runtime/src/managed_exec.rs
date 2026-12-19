@@ -408,6 +408,10 @@ impl KernelRuntime {
         self.config.data_root.join("managed-exec-jobs.json")
     }
 
+    fn managed_exec_jobs_table(&self) -> ha_store::TypedStateTable<Vec<ManagedExecJobRecord>> {
+        ha_store::TypedStateTable::new(self.managed_exec_jobs_path())
+    }
+
     fn managed_exec_log_path(&self, job_id: &str) -> PathBuf {
         self.config
             .logs_root
@@ -436,7 +440,7 @@ impl KernelRuntime {
             active_or_pending.sort_by(|a, b| a.started_at.cmp(&b.started_at));
             active_or_pending
         };
-        if let Err(e) = ha_store::write_json_document(&self.managed_exec_jobs_path(), &items) {
+        if let Err(e) = self.managed_exec_jobs_table().write(&items) {
             eprintln!("[ha-runtime] save_managed_exec_jobs failed: {e}");
         }
     }
@@ -2056,11 +2060,7 @@ impl KernelRuntime {
     }
 
     pub(crate) fn restore_managed_exec_jobs_on_boot(&self) -> HashSet<String> {
-        let path = self.managed_exec_jobs_path();
-        let Ok(raw) = std::fs::read_to_string(&path) else {
-            return HashSet::new();
-        };
-        let Ok(items) = serde_json::from_str::<Vec<ManagedExecJobRecord>>(&raw) else {
+        let Ok(Some(items)) = self.managed_exec_jobs_table().read_optional() else {
             return HashSet::new();
         };
         let now_str = chrono::Utc::now().to_rfc3339();

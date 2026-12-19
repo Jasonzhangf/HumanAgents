@@ -266,6 +266,61 @@ pub fn update_provider_defaults_in_config_toml(
     write_config_toml_atomic(data_root, &root)
 }
 
+/// Persists `[image_generation]` settings and optional per-provider protocol overrides in
+/// `<data_root>/config.toml`. When everything matches defaults, removes the section so config stays minimal.
+pub fn update_image_generation_config_in_config_toml(
+    data_root: &Path,
+    cfg: &crate::schema::ImageGenerationConfig,
+) -> Result<(), String> {
+    let mut root = fs::read_to_string(data_root.join("config.toml"))
+        .map(|raw| parse_simple_toml(&raw))
+        .unwrap_or_default();
+
+    root.remove("imageGeneration");
+    let mut map = serde_json::Map::new();
+    if let Some(ref dir) = cfg.output_dir {
+        let s = dir.to_string_lossy();
+        let trimmed = s.trim();
+        if !trimmed.is_empty() {
+            map.insert("outputDir".to_string(), Value::String(trimmed.to_string()));
+        }
+    }
+    if !cfg.auto_deliver_to_mobile {
+        map.insert("autoDeliverToMobile".to_string(), Value::Bool(false));
+    }
+    insert_non_empty_str(&mut map, "defaultSize", cfg.default_size.as_deref());
+    insert_non_empty_str(&mut map, "defaultQuality", cfg.default_quality.as_deref());
+    if map.is_empty() {
+        root.remove("image_generation");
+    } else {
+        root.insert("image_generation".to_string(), Value::Object(map));
+    }
+
+    // Replace per-provider image protocol table cleanly.
+    root.remove("image_generation.providerProtocols");
+    root.remove("image_generation.provider_protocols");
+    if !cfg.provider_protocols.is_empty() {
+        let mut proto_map = serde_json::Map::new();
+        for (pid, proto) in &cfg.provider_protocols {
+            let p_id = pid.trim();
+            let p_val = proto.trim();
+            if !p_id.is_empty() && !p_val.is_empty() && !p_val.eq_ignore_ascii_case("auto") {
+                proto_map.insert(p_id.to_string(), Value::String(p_val.to_string()));
+            }
+        }
+        if proto_map.is_empty() {
+            root.remove("image_generation.providerProtocols");
+        } else {
+            root.insert(
+                "image_generation.providerProtocols".to_string(),
+                Value::Object(proto_map),
+            );
+        }
+    }
+
+    write_config_toml_atomic(data_root, &root)
+}
+
 /// Updates `[projects.<id>]` defaultProvider/defaultModel and `[projects.<id>.subagents.<role>]` in
 /// `<data_root>/config.toml` while preserving non-provider project keys such as concurrency limits.
 pub fn update_project_provider_overrides_in_config_toml(
