@@ -16,7 +16,7 @@ use ha_operators::subjects::s11_projection::{
 use ha_types::{BoardProjectionMode, ProjectedCenterColumnKind};
 use pipeline_runtime::ontology::CompositeChip;
 use std::collections::hash_map::DefaultHasher;
-use std::collections::{HashMap, HashSet};
+use std::collections::HashMap;
 use std::hash::{Hash, Hasher};
 use std::path::Path;
 
@@ -183,10 +183,13 @@ impl KernelRuntime {
             None
         };
 
-        let deliverable_content = from_report
-            .or(from_compressed)
-            .or(from_output)
-            .or(from_model_text);
+        let deliverable_content =
+            ha_operators::project_center_op::select_project_center_deliverable_content(
+                from_report,
+                from_compressed,
+                from_output,
+                from_model_text,
+            );
         let full_content_available = real_report_exists || deliverable_content.is_some();
         {
             let mut guard = self
@@ -296,9 +299,7 @@ impl KernelRuntime {
             .map(ToString::to_string);
         let root_filter = root_filter_str.as_deref();
         let tasks_version = self.tasks_version();
-        let unfinished = |stage: Option<TaskStage>, status: TaskStatus| {
-            stage != Some(TaskStage::Closed) && !status.is_terminal()
-        };
+        let unfinished = ha_operators::project_center_op::project_center_task_is_unfinished;
 
         let is_global_ceo_scope = ha_types::is_global_project(pid) && !boot_check;
 
@@ -321,30 +322,7 @@ impl KernelRuntime {
             let mut project_names_by_id: HashMap<String, String> = HashMap::new();
             project_names_by_id.insert("global".to_string(), "全局 (CEO)".to_string());
             let normalize_short_name =
-                |raw_proj_name: &str, ws_name: &str, single_proj_in_ws: bool| -> String {
-                    let trimmed = raw_proj_name.trim();
-                    let ws_trimmed = ws_name.trim();
-                    if single_proj_in_ws && !ws_trimmed.is_empty() {
-                        return ws_trimmed.to_string();
-                    }
-                    if trimmed.is_empty() {
-                        return ws_trimmed.to_string();
-                    }
-                    if (trimmed == "新项目"
-                        || trimmed.contains('…')
-                        || trimmed.contains('：')
-                        || trimmed.chars().count() > 24)
-                        && !ws_trimmed.is_empty()
-                    {
-                        return ws_trimmed.to_string();
-                    }
-                    trimmed
-                        .strip_suffix(" 项目")
-                        .map(str::trim)
-                        .filter(|s| !s.is_empty())
-                        .unwrap_or(trimmed)
-                        .to_string()
-                };
+                ha_operators::project_center_op::normalize_project_center_short_name;
 
             for p in &st.workspaces.global_projects {
                 for a in &p.agents {
@@ -441,9 +419,6 @@ impl KernelRuntime {
             } else {
                 let mut matched_snaps: Vec<&TaskSnapshot> = matching.collect();
                 matched_snaps.sort_by(|a, b| a.task_id.cmp(&b.task_id));
-                let matched_ids: HashSet<&str> =
-                    matched_snaps.iter().map(|s| s.task_id.as_str()).collect();
-                let mut board_hint: Option<(&TaskSnapshot, bool)> = None;
 
                 for snap in &matched_snaps {
                     snap.task_id.hash(&mut h);
@@ -468,33 +443,15 @@ impl KernelRuntime {
                     snap.leader_agent_key.hash(&mut h);
                     snap.current_owner.hash(&mut h);
                     snap.depends_on.hash(&mut h);
-
-                    if need_board && root_filter.is_none() {
-                        let is_root = snap
-                            .parent_task_id
-                            .as_deref()
-                            .map(str::trim)
-                            .filter(|s| !s.is_empty())
-                            .map(|p| !matched_ids.contains(p))
-                            .unwrap_or(true);
-                        if is_root {
-                            let active = unfinished(snap.stage, snap.status);
-                            let replace = match board_hint {
-                                None => true,
-                                Some((prev, prev_act)) => {
-                                    (active, snap.updated_at.as_str())
-                                        > (prev_act, prev.updated_at.as_str())
-                                }
-                            };
-                            if replace {
-                                board_hint = Some((*snap, active));
-                            }
-                        }
-                    }
                 }
-                let hint_root_id = root_filter
-                    .map(ToString::to_string)
-                    .or_else(|| board_hint.map(|(s, _)| s.task_id.clone()));
+                let hint_root_id = if need_board {
+                    ha_operators::project_center_op::pick_project_center_board_hint_root_id(
+                        &matched_snaps,
+                        root_filter,
+                    )
+                } else {
+                    root_filter.map(ToString::to_string)
+                };
                 (
                     name,
                     cwd,
