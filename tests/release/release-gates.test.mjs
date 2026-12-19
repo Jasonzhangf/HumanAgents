@@ -13,6 +13,7 @@ test('release gate: Rust workspace crates and externalized prompts exist', () =>
     'crates/ha-operators/Cargo.toml',
     'crates/ha-runtime/Cargo.toml',
     'crates/ha-server/Cargo.toml',
+    'crates/ha-ui/Cargo.toml',
   ];
   for (const rel of requiredCrates) {
     assert.equal(fs.existsSync(path.join(ROOT, rel)), true, `missing crate manifest: ${rel}`);
@@ -41,12 +42,12 @@ test('release gate: Rust workspace crates and externalized prompts exist', () =>
   }
 });
 
-test('release gate: UI assets and entrypoint exist without legacy TS build artifacts', () => {
-  for (const rel of ['docs/ui/index.html', 'docs/ui/app.js', 'docs/ui/styles.css', 'docs/ui/api/client.js']) {
-    assert.equal(fs.existsSync(path.join(ROOT, rel)), true, `missing UI asset: ${rel}`);
+test('release gate: pure Rust WASM UI V2 bundle exists without legacy JS or TS artifacts', () => {
+  for (const rel of ['docs/ui/index.html', 'docs/ui/ha_ui.wasm', 'docs/ui/styles.css', 'docs/ui/ui-version.json', 'clients/shared-bridge/bridge.js']) {
+    assert.equal(fs.existsSync(path.join(ROOT, rel)), true, `missing UI V2 asset: ${rel}`);
   }
-  for (const dead of ['tsconfig.json', 'packages/kernel', 'packages/app', 'packages/code-intel', 'scripts/release-build.mjs']) {
-    assert.equal(fs.existsSync(path.join(ROOT, dead)), false, `legacy TS artifact must remain ablated: ${dead}`);
+  for (const dead of ['docs/ui/app.js', 'docs/ui/api/client.js', 'docs/ui/jsconfig.json', 'tsconfig.json', 'packages/kernel', 'packages/app', 'packages/code-intel', 'scripts/release-build.mjs']) {
+    assert.equal(fs.existsSync(path.join(ROOT, dead)), false, `legacy JS/TS artifact must remain ablated: ${dead}`);
   }
 });
 

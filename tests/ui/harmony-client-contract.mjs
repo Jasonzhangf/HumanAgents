@@ -33,8 +33,7 @@ test('Harmony bridge sends the supported picker command as one JSON string', () 
 });
 
 test('Android direct methods work through the same bridge shipped with the UI', async () => {
-  const ui = await import('../../docs/ui/api/bridge.js');
-  assert.equal(ui.postBridgeCommand, bridge.postBridgeCommand);
+  assert.equal(typeof bridge.postBridgeCommand, 'function');
   const sent = [];
   globalThis.window = { HumanAgentAndroid: {
     openEndpointPicker() { sent.push('picker'); },
@@ -280,10 +279,9 @@ test('Harmony global-float.ets uses official floatingBall API (never PiPWindow) 
   assert.doesNotMatch(indexSrc, /ha_pip_anchor|XComponent\(/);
   assert.match(indexSrc, /__HA_OPEN_CEO_DRAWER__/);
 
-  const fabPath = new URL('../../docs/ui/components/ceo-floating-ball.js', import.meta.url);
-  const fabSrc = fs.readFileSync(fabPath, 'utf8');
-  assert.match(fabSrc, /const FAB_SIZE = 44;/);
-  assert.match(fabSrc, /snapLeft/);
-  assert.match(fabSrc, /ha-ceo-fab-file-input/);
-  assert.match(fabSrc, /images:\s*imagesToSend/);
+  const uiIndexPath = new URL('../../docs/ui/index.html', import.meta.url);
+  const uiIndexSrc = fs.readFileSync(uiIndexPath, 'utf8');
+  assert.match(uiIndexSrc, /__HA_OPEN_CEO_DRAWER__/);
+  assert.match(uiIndexSrc, /nav\.ceo_pulse/);
+  assert.match(uiIndexSrc, /ha_ui\.wasm/);
 });

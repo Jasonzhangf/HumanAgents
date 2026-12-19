@@ -808,6 +808,7 @@ dependencies = [
 name = "ha-ui"
 version = "0.1.0"
 dependencies = [
+ "appsdk-chip-compiler",
  "appsdk-table-engine",
  "ha-config",
  "ha-types",

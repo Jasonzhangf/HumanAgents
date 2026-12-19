@@ -16,10 +16,9 @@ use crate::chips::{
 };
 use crate::icons::{render_icon_svg, DotSemantic, IconId};
 use crate::micro_chips::render_status_dot;
-use crate::ops::{
-    escape_html, ChipEffect, DrawerKind, ShellFormFactor, ShellProjection, UiChipStep, UiCircuit3,
-};
+use crate::ops::{escape_html, DrawerKind, ShellFormFactor, ShellProjection};
 use crate::store::UiV2AppStore;
+use pipeline_runtime::ontology::{Chip, CompositeChip, Effect, StaticChain};
 
 pub struct ShellLayoutPlan<'a> {
     pub store: &'a UiV2AppStore,
@@ -193,30 +192,65 @@ fn step_emit_shell_html(slots: AssembledShellSlots) -> Result<String, String> {
     ))
 }
 
-/// Executes the root `C1 AppShellChip` 3-stage typed pipeline (`UiCircuit3`), composing `C2`..`C7`.
-pub fn render_app_shell_chip(store: &UiV2AppStore) -> Result<String, String> {
-    let s1 = UiChipStep::new(
-        "C1.PlanShellLayout",
-        "ui_v2_store_ref",
-        "shell_layout_plan",
-        ChipEffect::Pure,
-        step_plan_shell,
-    );
-    let s2 = UiChipStep::new(
-        "C1.AssembleSurfaceSlots",
-        "shell_layout_plan",
-        "assembled_shell_slots",
-        ChipEffect::Pure,
-        step_assemble_slots,
-    );
-    let s3 = UiChipStep::new(
-        "C1.EmitResponsiveShellHtml",
-        "assembled_shell_slots",
+fn step_shell_plan_pair(
+    store: &UiV2AppStore,
+    _req: (),
+) -> Result<(ShellProjection, &'static str), String> {
+    let plan = step_plan_shell(store)?;
+    Ok((plan.projection, plan.drawer_title))
+}
+
+fn step_shell_slots(
+    store: &UiV2AppStore,
+    pair: (ShellProjection, &'static str),
+) -> Result<AssembledShellSlots, String> {
+    step_assemble_slots(ShellLayoutPlan {
+        store,
+        projection: pair.0,
+        drawer_title: pair.1,
+    })
+}
+
+fn step_shell_html(_store: &UiV2AppStore, slots: AssembledShellSlots) -> Result<String, String> {
+    step_emit_shell_html(slots)
+}
+
+/// Netlist-registered `UiV2AppShellRootCircuit` (`StaticChain::bind_chips`).
+#[appsdk_chip_compiler::compile_chips(typed)]
+pub fn ui_v2_app_shell_root_circuit() -> impl CompositeChip<UiV2AppStore, (), String> {
+    StaticChain::bind_chips(
+        "UiV2AppShellRootCircuit",
+        "shell_render_req",
         "app_shell_html",
-        ChipEffect::DomPatch,
-        step_emit_shell_html,
-    );
-    UiCircuit3::bind("C1.AppShellRootCircuit", s1, s2, s3).execute(store)
+        [
+            Chip::new(
+                "C1PlanShellLayout",
+                "shell_render_req",
+                "shell_layout_plan",
+                Effect::Pure,
+                step_shell_plan_pair,
+            ),
+            Chip::new(
+                "C1AssembleSurfaceSlots",
+                "shell_layout_plan",
+                "assembled_shell_slots",
+                Effect::Pure,
+                step_shell_slots,
+            ),
+            Chip::new(
+                "C1EmitResponsiveShellHtml",
+                "assembled_shell_slots",
+                "app_shell_html",
+                Effect::Pure,
+                step_shell_html,
+            ),
+        ],
+    )
+}
+
+/// Executes the root `C1 AppShellChip` 3-stage compiled circuit, composing `C2`..`C7`.
+pub fn render_app_shell_chip(store: &UiV2AppStore) -> Result<String, String> {
+    ui_v2_app_shell_root_circuit().run(store, ())
 }
 
 #[cfg(test)]
