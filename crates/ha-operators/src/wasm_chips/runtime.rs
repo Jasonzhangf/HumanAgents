@@ -4,12 +4,24 @@
 //! linear memory residency `(table_ptr, table_len)`, reusable input/output buffers, and
 //! strict Fail-Closed error mapping (`-1..-5`).
 
+use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
 use std::fmt;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, OnceLock};
 use wasmtime::{Config, Engine, Instance, Memory, Module, Store, TypedFunc};
+
+/// Shared wire/decode protocol discriminant across sealed WASM inference chips.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum ChipWireProtocol {
+    Anthropic,
+    Responses,
+    CodexResponses,
+    #[serde(rename = "openai-chat")]
+    OpenAiChat,
+}
 
 pub const EXPECTED_ABI_VERSION: u32 = 1;
 pub const ERR_INVALID_POINTER: i64 = -1;

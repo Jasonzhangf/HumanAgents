@@ -1,7 +1,7 @@
 //! Typed HumanAgent bridge over `inference-wire-encode-chip@0.2.0` (`appsdk-chip-wasm/v1`).
 
 use super::hygiene::sanitize_pairing_cow;
-use super::runtime::{SealedChipHost, WasmChipError};
+use super::runtime::{ChipWireProtocol, SealedChipHost, WasmChipError};
 use ha_types::{MessageRole, ModelMessage, ModelRequest, ProviderProtocol};
 use serde::{Deserialize, Serialize};
 use serde_json::value::RawValue;
@@ -15,15 +15,7 @@ pub const WIRE_ENCODE_CHIP_VERSION: &str = "0.2.0";
 pub static WIRE_ENCODE_CHIP_HOST: SealedChipHost =
     SealedChipHost::new(WIRE_ENCODE_CHIP_ID, WIRE_ENCODE_CHIP_VERSION);
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "kebab-case")]
-pub enum WireProtocol {
-    Anthropic,
-    Responses,
-    CodexResponses,
-    #[serde(rename = "openai-chat")]
-    OpenAiChat,
-}
+pub type WireProtocol = ChipWireProtocol;
 
 #[derive(Debug, Clone, Deserialize, Serialize)]
 #[serde(rename_all = "snake_case")]

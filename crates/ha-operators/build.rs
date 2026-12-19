@@ -23,6 +23,8 @@ pub fn check_crate_dir(crate_dir: &Path) -> Result<(), Vec<String>> {
     files.sort();
 
     let mut violations = Vec::new();
+    let mut registry_source = String::new();
+    let mut compiled_chip_defs: Vec<(String, usize, String)> = Vec::new();
     for file in files {
         let rel = file
             .strip_prefix(&src_dir)
@@ -39,6 +41,9 @@ pub fn check_crate_dir(crate_dir: &Path) -> Result<(), Vec<String>> {
                 continue;
             }
         };
+        if rel == "subjects/mod.rs" {
+            registry_source = content.clone();
+        }
         let prod = strip_comments_and_cfg_test(&content);
         let in_subjects = rel.starts_with("subjects/");
         let in_pure_chip_domain = PURE_CHIP_DOMAINS.iter().any(|p| rel.starts_with(p));
@@ -46,6 +51,12 @@ pub fn check_crate_dir(crate_dir: &Path) -> Result<(), Vec<String>> {
 
         for (idx, line) in lines.iter().copied().enumerate() {
             let line_no = idx + 1;
+
+            if line.trim_start().starts_with("#[") && line.contains("compile_chips") {
+                if let Some(chip_fn) = find_following_fn_name(&lines, idx + 1) {
+                    compiled_chip_defs.push((rel.clone(), line_no, chip_fn));
+                }
+            }
 
             // G1: forbid bypassing table engine via manual table iteration or local table_rows/table_select helpers
             if contains_manual_table_scan(&lines, idx)
@@ -103,6 +114,17 @@ pub fn check_crate_dir(crate_dir: &Path) -> Result<(), Vec<String>> {
                     }
                 }
             }
+        }
+    }
+
+    // G9: every #[compile_chips] function must be registered in REGISTERED_CHIPS_TABLE (subjects/mod.rs)
+    for (rel, line_no, chip_fn) in compiled_chip_defs {
+        let needle = format!("\"{}\"", chip_fn);
+        if !registry_source.contains(&needle) {
+            violations.push(format!(
+                "COMPILE_GATE_VIOLATION [G9]: src/{}:{}: `#[compile_chips]` fn `{}` is not registered in `REGISTERED_CHIPS_TABLE` (subjects/mod.rs).",
+                rel, line_no, chip_fn
+            ));
         }
     }
 
@@ -168,6 +190,27 @@ fn collect_statement_window(lines: &[&str], start_idx: usize, max_lines: usize) 
         }
     }
     buf
+}
+
+fn find_following_fn_name(lines: &[&str], start_idx: usize) -> Option<String> {
+    let end = (start_idx + 6).min(lines.len());
+    for line in &lines[start_idx..end] {
+        let trimmed = line.trim();
+        if let Some(rest) = trimmed
+            .strip_prefix("pub fn ")
+            .or_else(|| trimmed.strip_prefix("pub(crate) fn "))
+            .or_else(|| trimmed.strip_prefix("fn "))
+        {
+            let name: String = rest
+                .chars()
+                .take_while(|c| c.is_ascii_alphanumeric() || *c == '_')
+                .collect();
+            if !name.is_empty() {
+                return Some(name);
+            }
+        }
+    }
+    None
 }
 
 fn contains_fn_decl(line: &str, fn_name: &str) -> bool {

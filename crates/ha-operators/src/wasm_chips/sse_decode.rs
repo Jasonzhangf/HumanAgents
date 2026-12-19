@@ -1,6 +1,6 @@
 //! Typed HumanAgent bridge over `inference-sse-decode-chip@0.3.0` (`appsdk-chip-wasm/v1`).
 
-use super::runtime::SealedChipHost;
+use super::runtime::{ChipWireProtocol, SealedChipHost};
 use crate::retry_op::RetryError;
 use ha_types::{ModelEvent, ModelUsage, ProviderProtocol, ToolCall};
 use serde::{Deserialize, Serialize};
@@ -15,15 +15,7 @@ pub const SSE_DECODE_CHIP_VERSION: &str = "0.3.0";
 pub static SSE_DECODE_CHIP_HOST: SealedChipHost =
     SealedChipHost::new(SSE_DECODE_CHIP_ID, SSE_DECODE_CHIP_VERSION);
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "kebab-case")]
-pub enum DecodeProtocol {
-    Anthropic,
-    Responses,
-    CodexResponses,
-    #[serde(rename = "openai-chat")]
-    OpenAiChat,
-}
+pub type DecodeProtocol = ChipWireProtocol;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]

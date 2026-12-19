@@ -1,7 +1,9 @@
 //! First-class Subject operators composed as typed `CompositeChip`s.
 //!
-//! All 59 Subject chips are validated at compile time by
-//! `#[appsdk_chip_compiler::compile_chips(typed)]` and `pipeline_runtime::ontology::StaticChain`.
+//! All 82 compiled Subject/operator chips and 4 sealed WASM chips are registered in
+//! `REGISTERED_CHIPS_TABLE` and validated at compile time by
+//! `#[appsdk_chip_compiler::compile_chips(typed)]`, `pipeline_runtime::ontology::StaticChain`,
+//! and `crates/ha-operators/build.rs` gate `[G9]`.
 //!
 //! A disconnected or mismatched port name fails to compile:
 //! ```compile_fail
@@ -81,6 +83,132 @@ pub mod s11_project_center;
 pub mod s11_projection;
 pub mod s11_runtime_projection_plan;
 pub mod s11_session_live_projection;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ChipKind {
+    Compiled,
+    SealedWasm,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct RegisteredChipEntry {
+    pub id: &'static str,
+    pub domain: &'static str,
+    pub kind: ChipKind,
+}
+
+const fn compiled_chip(id: &'static str, domain: &'static str) -> RegisteredChipEntry {
+    RegisteredChipEntry { id, domain, kind: ChipKind::Compiled }
+}
+
+const fn sealed_chip(id: &'static str, domain: &'static str) -> RegisteredChipEntry {
+    RegisteredChipEntry { id, domain, kind: ChipKind::SealedWasm }
+}
+
+/// Single unified registry of all compiled `#[compile_chips]` operators and sealed WASM chips.
+/// Enforced at compile time by `crates/ha-operators/build.rs` gate `[G9]`.
+pub const REGISTERED_CHIPS_TABLE: &[RegisteredChipEntry] = &[
+    // Non-subjects operator chips (3)
+    compiled_chip("adjudicate_checkpoint_load_plan", "checkpoint_tree_op"),
+    compiled_chip("s5_local_browser_strategy_plan", "context_op"),
+    compiled_chip("s5_static_system_prompt_plan", "context_op"),
+    // s1: governance (2)
+    compiled_chip("s1_policy_governance", "s1_governance"),
+    compiled_chip("s1_workspace_create", "s1_governance"),
+    // s2: archive & bug automation (5)
+    compiled_chip("s2_bug_create", "s2_archive"),
+    compiled_chip("s2_bug_transition", "s2_archive"),
+    compiled_chip("s2_bug_dispatch", "s2_archive"),
+    compiled_chip("s2_bug_auto_dispatch_plan", "s2_bug_automation"),
+    compiled_chip("s2_audit_task_plan", "s2_bug_automation"),
+    compiled_chip("s2_storage_retention_sweep_plan", "s4_archive_dag_settlement"),
+    // s3: commitment & cluster ticket sync (6)
+    compiled_chip("s3_ticket_create_admission", "s3_commitment"),
+    compiled_chip("s3_ticket_dispatch", "s3_commitment"),
+    compiled_chip("s3_ticket_settlement", "s3_commitment"),
+    compiled_chip("s3_remote_ticket_recovery_plan", "s3_cluster_ticket_sync"),
+    compiled_chip("s3_incoming_ticket_report_settlement_plan", "s3_cluster_ticket_sync"),
+    // s4: execution, archive settlement & swarm spawn (8)
+    compiled_chip("s4_task_close_settlement_plan", "s4_archive_dag_settlement"),
+    compiled_chip("s4_task_create_admission", "s4_execution"),
+    compiled_chip("s4_task_wakeup", "s4_execution"),
+    compiled_chip("s4_task_mutation", "s4_execution"),
+    compiled_chip("s4_task_close_turn", "s4_execution"),
+    compiled_chip("s4_dead_upstream_audit_dispatch", "s4_execution"),
+    compiled_chip("s4_dead_upstream_cleanup_handoff", "s4_execution"),
+    compiled_chip("s4_swarm_task_spawn", "s4_swarm_spawn"),
+    // s5: turn context, stream, tool sandbox, verification & settlement (21)
+    compiled_chip("s5_delegated_turn_finish_plan", "s5_close_turn_execution_plan"),
+    compiled_chip("s5_turn_end_journal_mutation_plan", "s5_close_turn_execution_plan"),
+    compiled_chip("s5_delegated_outcome_notice_plan", "s5_close_turn_execution_plan"),
+    compiled_chip("s5_turn_end_post_commit_plan", "s5_close_turn_execution_plan"),
+    compiled_chip("s5_stream_step_output_adjudicator", "s5_stream_step_adjudicator"),
+    compiled_chip("s5_stream_step_error_adjudicator", "s5_stream_step_adjudicator"),
+    compiled_chip("s5_explicit_session_conclusion_plan", "s5_terminal_review_plan"),
+    compiled_chip("s5_ticket_delivery_acceptance_plan", "s5_terminal_review_plan"),
+    compiled_chip("s5_cascade_close_children_plan", "s5_terminal_review_plan"),
+    compiled_chip("s5_tool_sandbox_plan", "s5_tool_sandbox"),
+    compiled_chip("s5_turn_context_prefix_and_resume_plan", "s5_turn_context_plan"),
+    compiled_chip("s5_turn_context_tail_projection_plan", "s5_turn_context_plan"),
+    compiled_chip("s5_step_context_budget_plan", "s5_turn_context_plan"),
+    compiled_chip("s5_agy_context_preparation_plan", "s5_turn_context_plan"),
+    compiled_chip("s5_checkpoint_rotation_commit_plan", "s5_turn_context_plan"),
+    compiled_chip("s5_ownership_return_settlement", "s5_turn_settlement"),
+    compiled_chip("s5_hybrid_peer_handoff_settlement", "s5_turn_settlement"),
+    compiled_chip("s5_tool_exec_gate", "s5_turn_verification"),
+    compiled_chip("s5_stream_step_route", "s5_turn_verification"),
+    compiled_chip("s5_review_acceptance", "s5_turn_verification"),
+    compiled_chip("s5_checkpoint_rotation_response", "s5_turn_verification"),
+    // s6: escalation & intake (6)
+    compiled_chip("s6_escalation_triage", "s6_escalation_intake"),
+    compiled_chip("s6_inbox_intake", "s6_escalation_intake"),
+    compiled_chip("s6_chat_intake_route", "s6_escalation_intake"),
+    compiled_chip("s6_approval_resolution_plan", "s6_escalation_intake"),
+    compiled_chip("s6_session_slash_plan", "s6_intake_settlement"),
+    compiled_chip("s6_intake_settlement", "s6_intake_settlement"),
+    // s7: patrol, stall, usage telemetry & watchdog (6)
+    compiled_chip("s7_watchdog_sweep", "s7_patrol_telemetry"),
+    compiled_chip("s7_patrol_ingest", "s7_patrol_telemetry"),
+    compiled_chip("s7_active_stall_sweep_plan", "s7_stall_deadlock_plan"),
+    compiled_chip("s7_zombie_and_swarm_deadlock_plan", "s7_stall_deadlock_plan"),
+    compiled_chip("s7_usage_telemetry_aggregation", "s7_usage_telemetry_plan"),
+    compiled_chip("s7_watchdog_anomaly_repair_plan", "s7_watchdog_repair_plan"),
+    // s8: design lifecycle, knowledge & memory approval (6)
+    compiled_chip("s8_design_deliverable_plan", "s8_design_lifecycle"),
+    compiled_chip("s8_design_round_settlement", "s8_design_lifecycle"),
+    compiled_chip("s8_memory_settlement", "s8_knowledge_design"),
+    compiled_chip("s8_design_admission", "s8_knowledge_design"),
+    compiled_chip("s8_memory_curation_activation_plan", "s8_memory_approval_plan"),
+    compiled_chip("s8_pending_memory_projection_plan", "s8_memory_approval_plan"),
+    // s9: edge channels & provider error intake (3)
+    compiled_chip("s9_provider_error_intake_plan", "s3_cluster_ticket_sync"),
+    compiled_chip("s9_qqbot_inbound", "s9_edge_channels"),
+    compiled_chip("s9_cluster_route", "s9_edge_channels"),
+    // s10: provider routing (3)
+    compiled_chip("s10_provider_select", "s10_provider_routing"),
+    compiled_chip("s10_provider_failover", "s10_provider_routing"),
+    compiled_chip("s10_provider_congestion_feedback", "s10_provider_routing"),
+    // s11: projections, graphs & live session (14)
+    compiled_chip("s11_upstream_dep_readiness_plan", "s11_graph_semantic_plan"),
+    compiled_chip("s11_graph_semantic_abstraction_plan", "s11_graph_semantic_plan"),
+    compiled_chip("s11_graph_critical_path_plan", "s11_graph_semantic_plan"),
+    compiled_chip("s11_project_overview", "s11_project_center"),
+    compiled_chip("s11_member_dual_status", "s11_project_center"),
+    compiled_chip("s11_execution_graph", "s11_project_center"),
+    compiled_chip("s11_board_projection", "s11_projection"),
+    compiled_chip("s11_bug_view_projection", "s11_projection"),
+    compiled_chip("s11_dead_upstream_audit_projection", "s11_projection"),
+    compiled_chip("s11_callchain_stall_and_live_stats_plan", "s11_runtime_projection_plan"),
+    compiled_chip("s11_chat_journal_fold_and_dedupe_plan", "s11_runtime_projection_plan"),
+    compiled_chip("s11_session_rollback_and_rerun_plan", "s11_runtime_projection_plan"),
+    compiled_chip("s11_live_tool_step_plan", "s11_session_live_projection"),
+    compiled_chip("s11_subagent_milestone_plan", "s11_session_live_projection"),
+    // Sealed WASM chips (4)
+    sealed_chip("inference-hygiene-chip", "wasm_chips::hygiene"),
+    sealed_chip("inference-budget-chip", "wasm_chips::budget"),
+    sealed_chip("inference-wire-encode-chip", "wasm_chips::wire_encode"),
+    sealed_chip("inference-sse-decode-chip", "wasm_chips::sse_decode"),
+];
 
 #[cfg(test)]
 mod tests {
@@ -163,6 +291,18 @@ mod tests {
             assert!(
                 sz <= ceiling,
                 "{name} ({sz} bytes) exceeded compact hot-port ceiling ({ceiling} bytes); move heavy snapshots/collections into &C"
+            );
+        }
+        assert!(
+            !super::REGISTERED_CHIPS_TABLE.is_empty(),
+            "REGISTERED_CHIPS_TABLE must not be empty"
+        );
+        let mut seen = std::collections::HashSet::new();
+        for entry in super::REGISTERED_CHIPS_TABLE {
+            assert!(
+                seen.insert(entry.id),
+                "duplicate chip id `{}` in REGISTERED_CHIPS_TABLE",
+                entry.id
             );
         }
     }
