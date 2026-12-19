@@ -1,0 +1,131 @@
+//! Tier-1 Shared Micro-Chip `MC08 BatchTriageListChip` (`O01 + O02 + O07`).
+//!
+//! Parameterized multi-select batch triage micro-chip shared across 3 distinct surfaces:
+//! 1. CEO Global Approval Inbox (`C5` — grouped by Ticket, multi-check, submit once),
+//! 2. Project Bugs / Features Ledger (`C6` — `P0 -> P3` Top-5 one-tap select & batch dispatch),
+//! 3. Global Memory Center (`C6` — independent `Reviewer` verdict badge + batch approve/reject).
+
+use crate::icons::DotSemantic;
+use crate::micro_chips::status_semantic::render_dot_label;
+use crate::ops::{escape_html, BatchSelection};
+
+#[derive(Debug, Clone)]
+pub struct TriageItemRow {
+    pub id: String,
+    pub tag_prefix: String,
+    pub title: String,
+    pub subtitle: Option<String>,
+    pub right_badge: Option<String>,
+    pub dot: DotSemantic,
+}
+
+#[derive(Debug, Clone)]
+pub struct BatchTriageConfig<'a> {
+    pub domain_key: &'a str,
+    pub empty_ok_message: &'a str,
+    pub primary_submit_label: &'a str,
+    pub secondary_reject_label: Option<&'a str>,
+    pub top_n_shortcut_label: Option<&'a str>,
+}
+
+/// Renders a multi-checkbox triage card group synchronized with `BatchSelection`.
+pub fn render_batch_triage_list(
+    cfg: &BatchTriageConfig<'_>,
+    selection: &BatchSelection,
+    items: &[TriageItemRow],
+) -> String {
+    let dom = escape_html(cfg.domain_key);
+    if items.is_empty() {
+        return format!(
+            r#"<div class="group-box" style="padding:13px;color:#d6d6d6;font-size:13px;">{}</div>"#,
+            render_dot_label(DotSemantic::Normal, cfg.empty_ok_message, true)
+        );
+    }
+
+    let mut out = String::with_capacity(items.len() * 260 + 200);
+    if let Some(top_lbl) = cfg.top_n_shortcut_label {
+        out.push_str(&format!(
+            r#"<div style="display:flex;justify-content:space-between;align-items:center;margin:6px 0 8px;"><button type="button" class="chip-btn" data-triage-top5="{dom}">{}</button><span style="font-size:11.5px;color:var(--text-3);">已选 {} 项</span></div>"#,
+            escape_html(top_lbl),
+            selection.len()
+        ));
+    }
+
+    out.push_str(r#"<div class="group-box">"#);
+    for it in items {
+        let checked_attr = if selection.contains(&it.id) {
+            " checked"
+        } else {
+            ""
+        };
+        let sub_html = match &it.subtitle {
+            Some(s) if !s.trim().is_empty() => format!(
+                r#"<div style="font-size:11.5px;color:#a0a0a0;margin-top:3px;">{}</div>"#,
+                render_dot_label(DotSemantic::Normal, s, false)
+            ),
+            _ => String::new(),
+        };
+        let badge_html = match &it.right_badge {
+            Some(b) if !b.is_empty() => {
+                format!(r#"<span class="kind-micro-tag">{}</span>"#, escape_html(b))
+            }
+            _ => String::new(),
+        };
+        let dot_lead = if it.dot == DotSemantic::None {
+            String::new()
+        } else {
+            format!(r#"<span class="{}" style="margin-right:5px;"></span>"#, it.dot.css_dot_class())
+        };
+        out.push_str(&format!(
+            r#"<label class="group-item"><span style="display:flex;gap:9px;align-items:flex-start;min-width:0;"><input type="checkbox"{checked_attr} data-triage-chk="{dom}:{}" style="margin-top:3px;" /><span style="min-width:0;"><span>{dot_lead}<strong>{}</strong> {}</span>{sub_html}</span></span>{badge_html}</label>"#,
+            escape_html(&it.id),
+            escape_html(&it.tag_prefix),
+            escape_html(&it.title),
+        ));
+    }
+
+    let reject_btn = match cfg.secondary_reject_label {
+        Some(rej) => format!(
+            r#"<button type="button" class="mini-pill-action" data-triage-reject="{dom}" style="height:34px;color:#a0a0a0;">{}</button>"#,
+            escape_html(rej)
+        ),
+        None => String::new(),
+    };
+    out.push_str(&format!(
+        r#"<div style="padding:10px 14px;display:flex;gap:8px;"><button type="button" class="mini-pill-action" data-triage-submit="{dom}" style="flex:1;background:#ffffff;color:#000000;height:34px;font-weight:650;">{}</button>{reject_btn}</div></div>"#,
+        escape_html(cfg.primary_submit_label)
+    ));
+    out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn renders_empty_green_state_and_checked_batch_triage_rows() {
+        let cfg = BatchTriageConfig {
+            domain_key: "approvals",
+            empty_ok_message: "所有待审事项已清零",
+            primary_submit_label: "一次性批准选中项",
+            secondary_reject_label: Some("驳回"),
+            top_n_shortcut_label: Some("选中前 5 项"),
+        };
+        let mut sel = BatchSelection::new();
+        assert!(render_batch_triage_list(&cfg, &sel, &[]).contains("所有待审事项已清零"));
+
+        sel.toggle("ap-1");
+        let rows = vec![TriageItemRow {
+            id: "ap-1".into(),
+            tag_prefix: "[权限申请]".into(),
+            title: "写入 crates/ha-ui".into(),
+            subtitle: Some("Reviewer 建议通过".into()),
+            right_badge: Some("TKT-204".into()),
+            dot: DotSemantic::Abnormal,
+        }];
+        let html = render_batch_triage_list(&cfg, &sel, &rows);
+        assert!(html.contains(r#"checked data-triage-chk="approvals:ap-1""#));
+        assert!(html.contains(r#"data-triage-submit="approvals""#));
+        assert!(html.contains("已选 1 项"));
+    }
+}
