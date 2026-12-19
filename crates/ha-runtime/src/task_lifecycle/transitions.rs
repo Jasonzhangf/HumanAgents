@@ -732,7 +732,8 @@ impl KernelRuntime {
             self.notify_dag_reevaluation(task_id, "task_stopped");
             self.drain_queue();
         }
-        Ok(self.get_task(task_id).unwrap())
+        self.get_task(task_id)
+            .ok_or_else(|| KernelError::UnknownTask(task_id.to_string()))
     }
 
     /// Stop all live/queued tasks belonging to a specific agent (CEO, explicit, or implicit)

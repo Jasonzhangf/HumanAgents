@@ -389,8 +389,17 @@ impl KernelRuntime {
             .reviewed_task_id
             .as_deref()
             .ok_or_else(|| KernelError::Invalid("review handoff missing parent".into()))?;
-        let mut st = self.write_state();
-        let published = self.store.with_task_journal(parent_tid, |journal| {
+        // Phase 1: short read-lock precheck
+        {
+            let st = self.read_state();
+            if let Some(parent) = st.tasks.get(parent_tid) {
+                if parent.review_receipts.contains(receipt) {
+                    return Ok(());
+                }
+            }
+        }
+        // Phase 2: lock-free disk / journal / ticket IO
+        let (rebuilt_parent, published) = self.store.with_task_journal(parent_tid, |journal| {
             let read_parent = || {
                 journal
                     .rebuild_task_snapshot(parent_tid)
@@ -398,8 +407,7 @@ impl KernelRuntime {
             };
             let parent = read_parent()?;
             if parent.review_receipts.contains(receipt) {
-                st.tasks.insert(parent_tid.into(), parent);
-                return Ok::<_, KernelError>(false);
+                return Ok::<_, KernelError>((parent, false));
             }
             if let Some(ticket) = &receipt.review_ticket_id {
                 self.attach_ticket_review_receipt(ticket, receipt)?;
@@ -411,13 +419,20 @@ impl KernelRuntime {
             }
             let data = serde_json::from_value(serde_json::to_value(receipt)?)?;
             journal.append(&journal.journal_path(parent_tid), "review.receipt", data)?;
-            st.tasks.insert(parent_tid.into(), read_parent()?);
-            Ok(true)
+            Ok((read_parent()?, true))
         })??;
-        drop(st);
+        // Phase 3: short write-lock commit + broadcast
+        {
+            let mut st = self.write_state();
+            st.tasks.insert(parent_tid.into(), rebuilt_parent);
+        }
         if !published {
             return Ok(());
         }
+        self.broadcast_update(
+            "task.updated",
+            serde_json::json!({ "taskId": parent_tid, "reviewReceiptId": receipt.receipt_id }),
+        );
         self.record_dispatch_event(
             parent_tid,
             None,

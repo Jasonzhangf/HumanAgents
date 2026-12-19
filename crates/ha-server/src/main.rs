@@ -497,10 +497,20 @@ async fn run_serve(cfg: KernelRuntimeConfig, ui_root: PathBuf) {
     let effective_ui_root = if cfg.headless { None } else { Some(ui_root) };
     let app = build_router_with_options(Arc::clone(&runtime), effective_ui_root, Arc::new(AllowAllPolicy));
     let bind_addr = format!("{}:{}", cfg.host, cfg.port);
-    let listener = tokio::net::TcpListener::bind(&bind_addr)
-        .await
-        .expect("failed to bind TCP listener");
-    let local = listener.local_addr().unwrap();
+    let listener = match tokio::net::TcpListener::bind(&bind_addr).await {
+        Ok(l) => l,
+        Err(err) => {
+            eprintln!("humanagent-rs startup failed: failed to bind TCP listener on {bind_addr}: {err}");
+            std::process::exit(1);
+        }
+    };
+    let local = match listener.local_addr() {
+        Ok(l) => l,
+        Err(err) => {
+            eprintln!("humanagent-rs startup failed: failed to get local address: {err}");
+            std::process::exit(1);
+        }
+    };
     // Decide before serving the gate resolution endpoint. Deferring boot_graph
     // checks briefly keeps TCP bind + UI first-paint reconnect contention-free.
     if !runtime.get_startup_inference_gate().paused {
@@ -532,7 +542,10 @@ async fn run_serve(cfg: KernelRuntimeConfig, ui_root: PathBuf) {
         "HumanAgent Rust Daemon listening on http://{local} [mode: {mode_label}, acp: /acp, concurrency: {}, context: {}]",
         cfg.max_concurrent_tasks, cfg.context_window_tokens
     );
-    axum::serve(listener, app).await.expect("axum server failed");
+    if let Err(err) = axum::serve(listener, app).await {
+        eprintln!("humanagent-rs startup failed: axum server failed: {err}");
+        std::process::exit(1);
+    }
 }
 
 fn detect_startup_low_power(args: &[String]) -> bool {
@@ -580,12 +593,18 @@ fn main() {
     let low_power = detect_startup_low_power(&args);
     let (_tier, worker_threads, max_blocking_threads, _cache_cap) =
         ha_runtime::adaptive_host_profile(low_power);
-    let rt = tokio::runtime::Builder::new_multi_thread()
+    let rt = match tokio::runtime::Builder::new_multi_thread()
         .worker_threads(worker_threads)
         .max_blocking_threads(max_blocking_threads)
         .enable_all()
         .build()
-        .expect("failed to build tokio runtime");
+    {
+        Ok(r) => r,
+        Err(err) => {
+            eprintln!("humanagent-rs startup failed: failed to build tokio runtime: {err}");
+            std::process::exit(1);
+        }
+    };
     rt.block_on(async_main(args));
 }
 

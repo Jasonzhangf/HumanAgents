@@ -339,7 +339,9 @@ pub fn run_daemon_subcommand(
             let mut perm_setup = read_permissions_setup(data_root);
             perm_setup.setup_completed = false;
             perm_setup.updated_at = Some(unix_now_string());
-            let _ = write_permissions_setup(data_root, &perm_setup);
+            if let Err(err) = write_permissions_setup(data_root, &perm_setup) {
+                eprintln!("[ha-daemon] write_permissions_setup failed: {err}");
+            }
             if cfg!(target_os = "macos") {
                 let plist = macos_plist_path();
                 if let Some(parent) = plist.parent() {

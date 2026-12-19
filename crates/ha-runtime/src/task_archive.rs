@@ -234,7 +234,8 @@ impl KernelRuntime {
             }
         }
         self.broadcast_update("task.updated", json!({ "taskId": task_id, "archived": archived }));
-        Ok(self.get_task(task_id).unwrap())
+        self.get_task(task_id)
+            .ok_or_else(|| ha_types::KernelError::UnknownTask(task_id.to_string()))
     }
 
     pub fn search_archived_tasks(
@@ -279,7 +280,8 @@ impl KernelRuntime {
         if any_done {
             self.notify_dag_reevaluation(task_id, "checklist_checked");
         }
-        Ok(self.get_task(task_id).unwrap())
+        self.get_task(task_id)
+            .ok_or_else(|| ha_types::KernelError::UnknownTask(task_id.to_string()))
     }
 
     pub(crate) fn reconcile_plan_steps_on_terminal(&self, task_id: &str, outcome: &str) {

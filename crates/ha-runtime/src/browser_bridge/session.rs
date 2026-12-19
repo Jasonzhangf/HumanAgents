@@ -287,7 +287,26 @@ impl KernelRuntime {
             }
             let (mode, action, snapshot_rec) = {
                 let mut sessions = self.browser_bridge.sessions.lock().unwrap_or_else(|e| e.into_inner());
-                let rec = sessions.get_mut(&req.session_id).unwrap();
+                let Some(rec) = sessions.get_mut(&req.session_id) else {
+                    return BrowserOpResponse {
+                        request_id: req.request_id,
+                        session_id: req.session_id,
+                        ok: false,
+                        control_mode: BrowserControlMode::AgentActive,
+                        device_id: Some(local_device_id),
+                        stream_target_id,
+                        backend: Some(backend),
+                        url: None,
+                        title: None,
+                        snapshot: None,
+                        text: None,
+                        screenshot_path: None,
+                        takeover_required: false,
+                        reason: req.reason,
+                        lease_revision: None,
+                        error: Some("browser session closed during operation".into()),
+                    };
+                };
                 if rec.stream_target_id.is_none() {
                     rec.stream_target_id = stream_target_id.clone();
                 }
@@ -341,7 +360,26 @@ impl KernelRuntime {
         // Acquire atomic op slot on arbitrator
         let begin_res = {
             let mut sessions = self.browser_bridge.sessions.lock().unwrap_or_else(|e| e.into_inner());
-            let rec = sessions.get_mut(&req.session_id).unwrap();
+            let Some(rec) = sessions.get_mut(&req.session_id) else {
+                return BrowserOpResponse {
+                    request_id: req.request_id,
+                    session_id: req.session_id,
+                    ok: false,
+                    control_mode: BrowserControlMode::AgentActive,
+                    device_id: Some(local_device_id),
+                    stream_target_id,
+                    backend: Some(backend),
+                    url: None,
+                    title: None,
+                    snapshot: None,
+                    text: None,
+                    screenshot_path: None,
+                    takeover_required: false,
+                    reason: None,
+                    lease_revision: None,
+                    error: Some("browser session closed during operation".into()),
+                };
+            };
             match rec.arbitrator.begin_agent_op(&req.request_id) {
                 Ok(action) => Ok((action, rec.arbitrator.control_mode)),
                 Err(msg) => Err((msg, rec.arbitrator.control_mode, rec.arbitrator.takeover_reason.clone())),
