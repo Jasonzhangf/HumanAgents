@@ -2281,7 +2281,11 @@ fn decide_review_delegation_step(
 /// Compile-time wired review-tier + delegation gate chip (`S5ReviewTierPlan`).
 #[compile_chips(typed)]
 pub fn s5_review_tier_plan(
-) -> impl CompositeChip<(), ReviewTierPlanRequest, ReviewTierPlanDecision> {
+) -> impl CompositeChip<
+    (),
+    ReviewTierPlanRequest,
+    ReviewTierPlanDecision,
+> {
     StaticChain::bind_chips(
         "S5ReviewTierPlan",
         "review_tier_plan_request",

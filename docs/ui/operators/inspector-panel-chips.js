@@ -1198,3 +1198,28 @@ export const UiProjectCenterDataChip = bindTypedChips('UiProjectCenterDataChip',
   evaluateInbox: evaluateInboxPanelPlan,
   evaluateProjectScope: evaluateProjectScopeSelectionPlan,});
 
+
+export function partitionUrgentItemsPure(items = []) {
+  const isHuman = (item) => {
+    if (item?.handlerKind === 'human') return true;
+    if (item?.handlerKind === 'agent') return false;
+    const k = String(item?.urgentKind || item?.kind || '').trim().toLowerCase();
+    return k === 'ask_user' || k === 'approval' || k === 'design_paused_for_human';
+  };
+  const indexed = items.map((item, idx) => ({ item, idx }));
+  return {
+    human: indexed.filter(({ item }) => isHuman(item)),
+    internal: indexed.filter(({ item }) => !isHuman(item)),
+  };
+}
+
+export function summarizeMemberRuntimeCountsPure(members = [], classifiers = {}) {
+  const alive = classifiers.isAlive || (() => false);
+  const healthy = classifiers.isHealthy || (() => false);
+  const offline = classifiers.isOffline || (() => false);
+  return {
+    running: members.filter((m) => alive(m?.runtimeStatus)).length,
+    healthyRest: members.filter((m) => healthy(m?.businessStatus, m?.runtimeStatus)).length,
+    offline: members.filter((m) => offline(m?.runtimeStatus)).length,
+  };
+}

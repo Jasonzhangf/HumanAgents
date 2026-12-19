@@ -1334,7 +1334,11 @@ fn select_pi_rpc_turn_settlement_action(
 /// Compile-time wired Pi RPC turn settlement chip (`S5PiRpcTurnSettlement`).
 #[compile_chips(typed)]
 pub fn s5_pi_rpc_turn_settlement(
-) -> impl CompositeChip<(), PiRpcTurnSettlementRequest, PiRpcTurnSettlementAction> {
+) -> impl CompositeChip<
+    (),
+    PiRpcTurnSettlementRequest,
+    PiRpcTurnSettlementAction,
+> {
     StaticChain::bind_chips(
         "S5PiRpcTurnSettlement",
         "pi_rpc_turn_settlement_request",

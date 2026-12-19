@@ -4,6 +4,7 @@
  * `Reviewer` / `Patrol` / `Auditor`) groups with explicit dual Business + Runtime status badges.
  */
 
+import * as membersInspectorChips from '../operators/inspector-panel-chips.js';
 import {
   esc,
   formatOwnerLabel,
@@ -145,9 +146,15 @@ export const MEMBERS_GROUP_TAB_TABLE = [
 export function renderMembersViewHtml(membersData, opts = {}) {
   const management = Array.isArray(membersData?.management) ? membersData.management : [];
   const execution = Array.isArray(membersData?.execution) ? membersData.execution : [];
-  const runningCount = [...management, ...execution].filter((m) => resolveMemberRuntimeStatusMeta(m?.runtimeStatus).isAlive).length;
-  const healthyRestCount = [...management, ...execution].filter((m) => isHealthyOnDemandRuntime(m?.businessStatus, m?.runtimeStatus)).length;
-  const offlineCount = [...management, ...execution].filter((m) => resolveMemberRuntimeStatusMeta(m?.runtimeStatus).isOffline).length;
+  const allMembers = [...management, ...execution];
+  const runtimeCounts = membersInspectorChips.summarizeMemberRuntimeCountsPure(allMembers, {
+    isAlive: (st) => resolveMemberRuntimeStatusMeta(st).isAlive,
+    isHealthy: (biz, st) => isHealthyOnDemandRuntime(biz, st),
+    isOffline: (st) => resolveMemberRuntimeStatusMeta(st).isOffline,
+  });
+  const runningCount = runtimeCounts.running;
+  const healthyRestCount = runtimeCounts.healthyRest;
+  const offlineCount = runtimeCounts.offline;
   const activeTab = MEMBERS_GROUP_TAB_TABLE.some((t) => t.id === opts.groupTab) ? opts.groupTab : 'all';
 
   const summaryBarHtml = `
