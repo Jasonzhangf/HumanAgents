@@ -11,6 +11,7 @@ use std::collections::BTreeMap;
 use serde_json::{json, Map, Value};
 
 use crate::ontology_table::{lookup_runtime_window_event, RUNTIME_EVENTS_TABLE};
+use crate::route_permission_table::ROUTE_PERMISSION_MATRIX_TABLE;
 use crate::op_contract_table::{
     AcpOpContractRow, HttpUiOpContractRow, OpBackend, OpContractRow, OpExecClass, TurnExitMode,
     ACP_OP_CONTRACT_TABLE, HTTP_UI_OP_CONTRACT_TABLE, OPERATION_CONTRACT_TABLE,
@@ -159,6 +160,18 @@ fn event_row_json(row: &crate::ontology_table::RuntimeEventRow) -> Value {
 pub fn export_operation_registry_json() -> Value {
     let operations = build_operation_registry();
     let events: Vec<Value> = RUNTIME_EVENTS_TABLE.iter().map(event_row_json).collect();
+    let permissions: Vec<Value> = ROUTE_PERMISSION_MATRIX_TABLE
+        .iter()
+        .map(|r| {
+            json!({
+                "actor": r.actor,
+                "channel": r.channel,
+                "target": r.target,
+                "effect": r.effect,
+                "guard": r.guard,
+            })
+        })
+        .collect();
     json!({
         "schemaVersion": 1,
         "counts": {
@@ -166,9 +179,11 @@ pub fn export_operation_registry_json() -> Value {
             "modelTools": OPERATION_CONTRACT_TABLE.len(),
             "httpUiOps": HTTP_UI_OP_CONTRACT_TABLE.len(),
             "acpMethods": ACP_OP_CONTRACT_TABLE.len(),
+            "permissions": permissions.len(),
             "events": events.len(),
         },
         "operations": operations,
+        "permissions": permissions,
         "events": events,
     })
 }
@@ -184,6 +199,7 @@ mod tests {
         let operations = registry["operations"].as_array().expect("operations array");
         let events = registry["events"].as_array().expect("events array");
         assert_eq!(events.len(), RUNTIME_EVENTS_TABLE.len());
+        assert_eq!(registry["permissions"].as_array().unwrap().len(), ROUTE_PERMISSION_MATRIX_TABLE.len());
 
         let mut ids = BTreeSet::new();
         for op in operations {

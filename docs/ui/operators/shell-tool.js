@@ -5,6 +5,7 @@
  */
 
 import { esc } from './op-table.js';
+import { resolveRegisteredOperationId } from './operation-registry.js';
 const escHtml = esc;
 
 const liveShellGrammar = {
@@ -533,7 +534,8 @@ export function resolveToolDisplay(name, args, extra = {}) {
     };
   }
 
-  const label = TOOL_LABELS[rawName] || rawName;
+  const canonicalName = resolveRegisteredOperationId(rawName) || rawName;
+  const label = TOOL_LABELS[rawName] || TOOL_LABELS[canonicalName] || canonicalName;
   const pathArg = pickStr(
     argsObj,
     'path', 'Path', 'filePath', 'file_path', 'TargetFile', 'AbsolutePath', 'SearchPath', 'DirectoryPath',

@@ -10,6 +10,15 @@
 
 import { hydrateShellGrammarFromSchema } from './shell-tool.js';
 import { hydrateProviderDefaultsFromBackend } from './provider-kind-table.js';
+import { hydrateOperationRegistryFromSchema } from './operation-registry.js';
+export {
+  hydrateOperationRegistryFromSchema,
+  isOperationRegistryHydrated,
+  resolveRegisteredOperationId,
+  lookupRegisteredOperation,
+  listRegisteredOperations,
+  listRegisteredEvents,
+} from './operation-registry.js';
 
 export function findOpEntry(entity, opName) {
   const ops = entity?.availableOperations;
@@ -390,55 +399,6 @@ export function isUiStatusSchemaHydrated() {
  * Hydrate frontend status tables directly from backend `GET /api/system/ui-schema`
  * so backend FSM definitions remain the single source of truth.
  */
-const OPERATION_REGISTRY_TABLE = {
-  hydrated: false,
-  byId: new Map(),
-  aliases: new Map(),
-  events: [],
-};
-
-export function hydrateOperationRegistryFromSchema(registry) {
-  if (!registry || typeof registry !== 'object' || !Array.isArray(registry.operations)) return false;
-  const byId = new Map();
-  const aliases = new Map();
-  for (const op of registry.operations) {
-    if (!op || typeof op.id !== 'string' || !op.id) continue;
-    byId.set(op.id, op);
-    for (const alias of Array.isArray(op.aliases) ? op.aliases : []) {
-      if (typeof alias === 'string' && alias) aliases.set(alias, op.id);
-    }
-  }
-  OPERATION_REGISTRY_TABLE.byId = byId;
-  OPERATION_REGISTRY_TABLE.aliases = aliases;
-  OPERATION_REGISTRY_TABLE.events = Array.isArray(registry.events) ? registry.events : [];
-  OPERATION_REGISTRY_TABLE.hydrated = true;
-  return true;
-}
-
-export function isOperationRegistryHydrated() {
-  return OPERATION_REGISTRY_TABLE.hydrated;
-}
-
-export function resolveRegisteredOperationId(nameOrAlias) {
-  const raw = String(nameOrAlias || '').trim();
-  if (!raw) return '';
-  if (OPERATION_REGISTRY_TABLE.byId.has(raw)) return raw;
-  return OPERATION_REGISTRY_TABLE.aliases.get(raw) || '';
-}
-
-export function lookupRegisteredOperation(nameOrAlias) {
-  const id = resolveRegisteredOperationId(nameOrAlias);
-  return id ? OPERATION_REGISTRY_TABLE.byId.get(id) || null : null;
-}
-
-export function listRegisteredOperations() {
-  return Array.from(OPERATION_REGISTRY_TABLE.byId.values());
-}
-
-export function listRegisteredEvents() {
-  return OPERATION_REGISTRY_TABLE.events.slice();
-}
-
 export function hydrateUiSchemaFromBackend(schema) {
   if (!schema || typeof schema !== 'object') return false;
   const mergeMap = (target, incoming) => {
