@@ -21,6 +21,7 @@ pub struct UserReplyPresentationInput {
     pub message: Option<String>,
     pub table: Option<UserReplyTableSpec>,
     pub html_path: Option<String>,
+    pub markdown_path: Option<String>,
     pub html: Option<String>,
     pub url: Option<String>,
     pub mermaid: Option<String>,
@@ -95,6 +96,32 @@ fn format_file_link_line(path: &str, explicit_label: Option<&str>) -> String {
     format!("[{safe_label}]({clean_path})")
 }
 
+fn is_loopback_preview_url(url: &str) -> bool {
+    let trimmed = url.trim();
+    let Some((_, rest)) = trimmed.split_once("://") else {
+        return false;
+    };
+    let authority = rest
+        .split(['/', '?', '#'])
+        .next()
+        .unwrap_or("")
+        .rsplit('@')
+        .next()
+        .unwrap_or("");
+    let host = if let Some(after_bracket) = authority.strip_prefix('[') {
+        after_bracket.split(']').next().unwrap_or("")
+    } else {
+        authority.split(':').next().unwrap_or("")
+    }
+    .to_ascii_lowercase();
+    host == "localhost"
+        || host == "0.0.0.0"
+        || host == "::1"
+        || host == "127.0.0.1"
+        || host.starts_with("127.")
+        || host.ends_with(".localhost")
+}
+
 /// Formats structured user-facing content into canonical session Markdown.
 /// Returns `Err` when the payload has no text, rich block, file, or image, or when a field is invalid.
 pub fn format_user_reply_markdown(input: &UserReplyPresentationInput) -> Result<String, String> {
@@ -116,6 +143,9 @@ pub fn format_user_reply_markdown(input: &UserReplyPresentationInput) -> Result<
     if let Some(html_path) = non_empty_trimmed(input.html_path.as_deref()) {
         sections.push(format_file_link_line(html_path, title));
     }
+    if let Some(md_path) = non_empty_trimmed(input.markdown_path.as_deref()) {
+        sections.push(format_file_link_line(md_path, title));
+    }
     if let Some(html) = non_empty_trimmed(input.html.as_deref()) {
         sections.push(wrap_fenced_block("html", html));
     }
@@ -123,6 +153,9 @@ pub fn format_user_reply_markdown(input: &UserReplyPresentationInput) -> Result<
         let lower = url.to_ascii_lowercase();
         if !lower.starts_with("http://") && !lower.starts_with("https://") {
             return Err("user.reply 的 url 仅支持 http:// 或 https:// 链接。".to_string());
+        }
+        if is_loopback_preview_url(url) {
+            return Err("user.reply 的 url 禁止使用本机回环地址（localhost / 127.0.0.1 / 0.0.0.0），手机端与远端浏览器无法访问。静态 HTML 请改传 htmlPath（或 html），Markdown 请传 markdownPath / files，框架会自动提供跨端预览；若确需动态服务，请提供局域网或 Tailscale 可达地址。".to_string());
         }
         sections.push(format!("[预览链接]({url})"));
     }
@@ -142,7 +175,7 @@ pub fn format_user_reply_markdown(input: &UserReplyPresentationInput) -> Result<
 
     if sections.is_empty() {
         return Err(
-            "user.reply 至少需要提供 message、table、htmlPath、html、mermaid、url、files 或 images 中的一项。"
+            "user.reply 至少需要提供 message、table、htmlPath、markdownPath、html、mermaid、url、files 或 images 中的一项。"
                 .to_string(),
         );
     }
@@ -218,6 +251,37 @@ mod tests {
             ..Default::default()
         };
         assert!(format_user_reply_markdown(&bad_url).is_err());
+
+        for loopback in [
+            "http://127.0.0.1:8088/demo.html",
+            "http://localhost:3000",
+            "http://0.0.0.0:8080/index.html",
+            "http://[::1]:5173/",
+            "https://sub.localhost/page",
+            "http://127.0.1.1:9000/",
+        ] {
+            let inp = UserReplyPresentationInput {
+                url: Some(loopback.into()),
+                ..Default::default()
+            };
+            let err = format_user_reply_markdown(&inp).unwrap_err();
+            assert!(err.contains("禁止使用本机回环地址"), "expected loopback rejection for {loopback}: {err}");
+        }
+
+        for reachable in [
+            "http://100.66.1.82:8088/demo.html",
+            "http://192.168.0.3:8088/",
+            "https://example.com/preview",
+        ] {
+            let inp = UserReplyPresentationInput {
+                url: Some(reachable.into()),
+                ..Default::default()
+            };
+            assert!(
+                format_user_reply_markdown(&inp).unwrap().contains(reachable),
+                "expected reachable URL to pass: {reachable}"
+            );
+        }
     }
 
     #[test]
@@ -227,6 +291,7 @@ mod tests {
             message: Some("静态页面已生成，无需后台服务。".into()),
             mermaid: Some("flowchart LR\n  A-->B".into()),
             html_path: Some("/Users/fanzhang/Downloads/demo.html".into()),
+            markdown_path: Some("docs/spec.md".into()),
             html: Some("<div>hello</div>".into()),
             url: Some("https://example.com/preview".into()),
             files: vec![
@@ -244,6 +309,7 @@ mod tests {
         let md = format_user_reply_markdown(&input).unwrap();
         assert!(md.contains("```mermaid\nflowchart LR\n  A-->B\n```"));
         assert!(md.contains("\n\n[原型预览](/Users/fanzhang/Downloads/demo.html)\n\n"));
+        assert!(md.contains("\n\n[原型预览](docs/spec.md)\n\n"));
         assert!(md.contains("```html\n<div>hello</div>\n```"));
         assert!(md.contains("[预览链接](https://example.com/preview)"));
         assert!(md.contains("\n\n[完整报告](docs/report.md)\n\n"));

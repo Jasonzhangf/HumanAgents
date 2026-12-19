@@ -1000,6 +1000,11 @@ impl KernelRuntime {
             }
         }
 
+        let images = crate::turn_loop::context::stage_chat_image_attachments(
+            &self.config.data_root,
+            images,
+        );
+
         let admitted = self.admit_chat_intake_route(
             text,
             agent_key,

@@ -751,10 +751,14 @@ fn serialize_chat_entry_preserving_content(entry: &ha_types::JournalEntry) -> Va
         .get("content")
         .and_then(Value::as_str)
         .map(|s| truncate_chars(s, 200_000));
+    let original_images = entry.data.get("images").cloned();
     let mut val = truncate_json_strings(&json!(entry), 4_000);
-    if let Some(content) = original_content {
-        if let Some(data_obj) = val.get_mut("data").and_then(Value::as_object_mut) {
+    if let Some(data_obj) = val.get_mut("data").and_then(Value::as_object_mut) {
+        if let Some(content) = original_content {
             data_obj.insert("content".into(), Value::String(content));
+        }
+        if let Some(images) = original_images {
+            data_obj.insert("images".into(), images);
         }
     }
     val
@@ -1001,5 +1005,43 @@ pub async fn post_chat(State(st): State<AppState>, Json(body): Json<ChatBody>) -
         Err(err) => api_error(StatusCode::BAD_REQUEST, err),
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn serialize_chat_entry_preserves_full_image_data_urls_without_4000_char_truncation() {
+        let long_data_url = format!("data:image/jpeg;base64,{}", "A".repeat(12_000));
+        let mut data = std::collections::BTreeMap::new();
+        data.insert("role".into(), json!("user"));
+        data.insert("content".into(), json!("look at screenshot"));
+        data.insert(
+            "images".into(),
+            json!([
+                {
+                    "id": "img-1",
+                    "name": "shot.jpg",
+                    "mimeType": "image/jpeg",
+                    "dataUrl": long_data_url,
+                    "sizeBytes": 9000
+                }
+            ]),
+        );
+        let entry = ha_types::JournalEntry {
+            seq: 128,
+            ts: "2026-12-19T12:06:06.923Z".into(),
+            kind: "chat.message".into(),
+            data,
+        };
+        let out = serialize_chat_entry_preserving_content(&entry);
+        assert_eq!(
+            out["data"]["images"][0]["dataUrl"].as_str(),
+            Some(long_data_url.as_str())
+        );
+        assert_eq!(out["data"]["content"].as_str(), Some("look at screenshot"));
+    }
+}
+
 
 

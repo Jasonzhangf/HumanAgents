@@ -756,4 +756,98 @@ mod tests {
         assert!(msgs[2]["content"][0].get("cache_control").is_some());
         assert!(msgs[3]["content"][0].get("cache_control").is_none());
     }
+
+    #[test]
+    fn all_protocols_encode_user_images_in_standard_multimodal_format() {
+        let b64 = "AAAA";
+        let data_url = format!("data:image/jpeg;base64,{b64}");
+        let img = ha_types::ImageAttachment {
+            id: Some("img-test".to_string()),
+            name: Some("screen.jpg".to_string()),
+            mime_type: "image/jpeg".to_string(),
+            data_url: data_url.clone(),
+            local_path: None,
+            size_bytes: Some(3),
+        };
+        let mk_req = |protocol: ProviderProtocol, base_url: &str| ModelRequest {
+            endpoint: test_endpoint(protocol, base_url, "test-model", Some("k"), None),
+            messages: vec![
+                test_msg(MessageRole::System, "sys", Vec::new(), None),
+                ModelMessage {
+                    role: MessageRole::User,
+                    content: "Describe this screenshot".to_string(),
+                    images: vec![img.clone()],
+                    tool_calls: Vec::new(),
+                    tool_call_id: None,
+                },
+            ],
+            tools: Vec::new(),
+            stream: true,
+            cache_key: None,
+            session_id: None,
+        };
+
+        // Responses & CodexResponses -> input_image
+        for (proto, base) in [
+            (ProviderProtocol::Responses, "http://127.0.0.1:4444/v1"),
+            (ProviderProtocol::CodexResponses, "http://127.0.0.1:4444"),
+        ] {
+            let env = encode_wire_request_wasm(&mk_req(proto, base), None, Some("You are HA."))
+                .expect("responses encode");
+            let body: Value = serde_json::from_str(env.body.get()).expect("json body");
+            let input = body["input"].as_array().expect("input array");
+            let user_item = input
+                .iter()
+                .find(|it| it["role"] == "user")
+                .expect("user item");
+            let parts = user_item["content"].as_array().expect("user content array");
+            let img_part = parts
+                .iter()
+                .find(|p| p["type"] == "input_image")
+                .unwrap_or_else(|| panic!("{proto:?} missing input_image block: {user_item}"));
+            assert_eq!(img_part["image_url"], data_url, "{proto:?} image_url mismatch");
+        }
+
+        // Anthropic -> image.source.base64
+        {
+            let env = encode_wire_request_wasm(
+                &mk_req(ProviderProtocol::Anthropic, "http://127.0.0.1:4444"),
+                None,
+                None,
+            )
+            .expect("anthropic encode");
+            let body: Value = serde_json::from_str(env.body.get()).expect("json body");
+            let msgs = body["messages"].as_array().expect("messages");
+            let parts = msgs[0]["content"].as_array().expect("user content array");
+            let img_part = parts
+                .iter()
+                .find(|p| p["type"] == "image")
+                .unwrap_or_else(|| panic!("Anthropic missing image block: {}", msgs[0]));
+            assert_eq!(img_part["source"]["type"], "base64");
+            assert_eq!(img_part["source"]["media_type"], "image/jpeg");
+            assert_eq!(img_part["source"]["data"], b64);
+        }
+
+        // OpenAiChat -> image_url.url
+        {
+            let env = encode_wire_request_wasm(
+                &mk_req(ProviderProtocol::OpenAiChat, "http://127.0.0.1:4444/v1"),
+                None,
+                None,
+            )
+            .expect("openai chat encode");
+            let body: Value = serde_json::from_str(env.body.get()).expect("json body");
+            let msgs = body["messages"].as_array().expect("messages");
+            let user_msg = msgs
+                .iter()
+                .find(|m| m["role"] == "user")
+                .expect("user message");
+            let parts = user_msg["content"].as_array().expect("user content array");
+            let img_part = parts
+                .iter()
+                .find(|p| p["type"] == "image_url")
+                .unwrap_or_else(|| panic!("OpenAiChat missing image_url block: {user_msg}"));
+            assert_eq!(img_part["image_url"]["url"], data_url);
+        }
+    }
 }

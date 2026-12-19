@@ -178,7 +178,10 @@ function renderActiveIntakeCardHtml(intake) {
 function renderMessageImagesHtml(images) {
   const msgImages = Array.isArray(images) ? images : [];
   if (msgImages.length === 0) return '';
-  return `<div class="msg-images">${msgImages.map((img) => `<button type="button" class="msg-image-btn" title="点击查看大图"><img class="msg-image-thumb" src="${esc(img.dataUrl || '')}" alt="${esc(img.name || 'image')}" /></button>`).join('')}</div>`;
+  return `<div class="msg-images">${msgImages.map((img) => {
+    const src = img.localPath ? apiClient.getRawFileUrl(img.localPath) : (img.url || img.dataUrl || '');
+    return `<button type="button" class="msg-image-btn" title="点击查看大图"><img class="msg-image-thumb" src="${esc(src)}" alt="${esc(img.name || 'image')}" loading="lazy" /></button>`;
+  }).join('')}</div>`;
 }
 
 function renderTaskConclusionCardHtml(cp, bodyHtml) {

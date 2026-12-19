@@ -879,15 +879,16 @@ pub const OPERATION_CONTRACT_TABLE: &[OpContractRow] = &[
             opt("focus", Str, "Short live status phrase refreshed immediately on the session status pill."),
             opt("kind", StrEnum(&["ack", "progress", "update", "deliverable", "summary"]), "Update kind."),
             opt("table", AnyObj, "Structured table `{ caption?: string, headers: string[], rows: string[][] }` rendered as a GFM table."),
-            opt("htmlPath", Str, "Path to a static .html file on disk; rendered as an interactive HTML preview card (modal on desktop, native browser on mobile)."),
+            opt("htmlPath", Str, "Path to a static .html file on disk; rendered as an interactive HTML preview card (modal on desktop, native browser on mobile via remote /api/query/fs/raw)."),
+            opt("markdownPath", Str, "Path to a .md file on disk; rendered inline inside the chat UI on both desktop and mobile."),
             opt("html", Str, "Inline HTML page/snippet rendered as an interactive HTML preview block."),
-            opt("url", Str, "Optional http/https preview URL rendered as a clickable link."),
+            opt("url", Str, "Optional reachable http/https preview URL (LAN/Tailscale/public only; loopback localhost/127.0.0.1/0.0.0.0 is rejected because remote/mobile users cannot reach it)."),
             opt("mermaid", Str, "Optional Mermaid diagram source rendered directly in the session."),
             opt("files", ObjArray(&[opt("label", Str, "Display label."), req("path", Str, "Deliverable file path.")]), "Deliverable files rendered as cross-platform file cards."),
             opt("images", StrArray, "Local image file paths rendered inline in the session."),
         ])
         .with_group(G::Approval).with_hot(R::MGR)
-        .with_l2("Call user.reply (alias user.update) to push live progress and rich artifacts (table, htmlPath, html, mermaid, files, images) straight into the chat UI. Never start background python http.server just to preview static HTML—write the .html file and call user.reply(htmlPath=...)."),
+        .with_l2("Call user.reply (alias user.update) to push live progress and interactive artifacts (table, htmlPath, markdownPath, html, mermaid, files, images) straight into the chat UI for both desktop and remote/mobile users. Never run background http.server or emit localhost/127.0.0.1 URLs, and never finish silently without presenting what the user asked to see."),
     kr_exit_ceo("ask.user", EndTurnAlways, R::MGR.or(R::AUDITOR), perm("explicit", "active_ceo_node_only", "crates/ha-operators/src/fsm/turn_tool_policy_op.rs:68"),
         "Ask user for spec_confirm/approval_blocker decision (ends turn).",
         &[opt("mode", StrEnum(&["approval_blocker", "spec_confirm"]), "'spec_confirm' or 'approval_blocker' (default)."), opt("specSummary", Str, "Required for spec_confirm."), opt("executionPlan", Str, "Required for spec_confirm."), opt("acceptanceCriteria", Str, "Required for spec_confirm."), opt("openQuestions", Str, "Optional for spec_confirm."), opt("recommended", Str, "Optional for spec_confirm."), opt("approvalItem", Str, "Required for approval_blocker."), opt("background", Str, "Required for approval_blocker."), opt("doneSoFar", Str, "Required for approval_blocker."), opt("blocker", Str, "Required for approval_blocker."), opt("whyHumanRequired", Str, "Required for approval_blocker."), opt("whyAgentCannotDo", Str, "Required for approval_blocker."), req("options", StrArray, "Actionable options."), opt("question", Str, "Summary headline question."), opt("multiSelect", Bool, "Multi-select flag.")])

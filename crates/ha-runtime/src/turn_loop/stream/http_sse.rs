@@ -49,6 +49,7 @@ impl KernelRuntime {
         debug_path: PathBuf,
         role: ConsoleAgentRole,
         layout: &mut super::super::context::TurnLayout,
+        initial_prompt: Option<TransientPrompt>,
     ) -> Vec<ModelMessage> {
         let tools = &tool_policy.tools;
         let mut turn_file_changes: Vec<FileChangeRecord> = Vec::new();
@@ -59,7 +60,7 @@ impl KernelRuntime {
         let mut last_clock_at = std::time::Instant::now();
         let mut last_failed_tool: Option<String> = None;
         let mut consecutive_tool_failures: u8 = 0;
-        let mut prompt: Option<TransientPrompt> = None;
+        let mut prompt: Option<TransientPrompt> = initial_prompt;
         let mut pending_rotation: Option<super::super::context::PendingCheckpointRotation> = None;
 
         let (stat_agent_cat, stat_work_role) =

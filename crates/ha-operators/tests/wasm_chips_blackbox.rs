@@ -350,6 +350,7 @@ fn sse_decode_and_hygiene_chips_operate_end_to_end() {
         name: Some("screen.png".into()),
         mime_type: "image/png".into(),
         data_url: "data:image/png;base64,AAAA".into(),
+        local_path: None,
         size_bytes: Some(4),
     };
     let mut convo = vec![

@@ -2284,6 +2284,7 @@ impl KernelRuntime {
                                 name: Some(att.filename.clone()),
                                 mime_type: mime.clone(),
                                 data_url: format!("data:{mime};base64,{b64}"),
+                                local_path: None,
                                 size_bytes: Some(bytes.len() as u64),
                             });
                         }

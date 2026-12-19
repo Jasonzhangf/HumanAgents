@@ -670,6 +670,7 @@ pub(super) fn op_user_reply(ctx: &KernelToolCtx<'_>) -> Result<String, String> {
     let title = opt_str_field("title");
     let message = opt_str_field("message");
     let html_path = opt_str_field("htmlPath").or_else(|| opt_str_field("html_path"));
+    let markdown_path = opt_str_field("markdownPath").or_else(|| opt_str_field("markdown_path"));
     let html = opt_str_field("html");
     let url = opt_str_field("url");
     let mermaid = opt_str_field("mermaid");
@@ -750,6 +751,7 @@ pub(super) fn op_user_reply(ctx: &KernelToolCtx<'_>) -> Result<String, String> {
     let images = ctx.args.opt_str_vec("images");
     let has_table = table.is_some();
     let has_html = html_path.is_some() || html.is_some();
+    let has_markdown = markdown_path.is_some();
     let file_count = files.len();
     let image_count = images.len();
 
@@ -758,6 +760,7 @@ pub(super) fn op_user_reply(ctx: &KernelToolCtx<'_>) -> Result<String, String> {
         message,
         table,
         html_path,
+        markdown_path,
         html,
         url,
         mermaid,
@@ -785,6 +788,7 @@ pub(super) fn op_user_reply(ctx: &KernelToolCtx<'_>) -> Result<String, String> {
         "focus": focus,
         "hasTable": has_table,
         "hasHtml": has_html,
+        "hasMarkdown": has_markdown,
         "fileCount": file_count,
         "imageCount": image_count,
         "agentKey": ctx.holder,

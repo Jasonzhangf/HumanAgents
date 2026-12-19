@@ -70,13 +70,213 @@ pub(crate) fn stage_agy_message_images(
     stage_images_to_dir(&dir, msg_idx, images, "context.agy_images")
 }
 
+fn format_native_staged_image_line(path_display: &str, mime_type: &str, name: Option<&str>) -> String {
+    let label = name
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(|n| format!("{mime_type}, {n}"))
+        .unwrap_or_else(|| mime_type.to_string());
+    format!(
+        "[用户附带图片：{path_display} ({label})；图片内容已随首轮请求按标准多模态格式直接发送，后续轮次以路径占位保留，如需再次查看可调用 read_image]"
+    )
+}
+
+fn sanitize_image_stem(raw: &str) -> String {
+    let cleaned: String = raw
+        .chars()
+        .filter(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '_'))
+        .take(64)
+        .collect();
+    if cleaned.is_empty() {
+        format!("img-{}", uuid::Uuid::new_v4().simple())
+    } else {
+        cleaned
+    }
+}
+
+/// Stages inbound chat image attachments onto disk under `<data_root>/artifacts/chat-images/<YYYY-MM-DD>/`
+/// and strips their `data_url` payload so chat/task JSONL files only store lightweight `local_path` metadata.
+/// If an attachment cannot be decoded or written, it is preserved intact so no image is silently dropped.
+pub(crate) fn stage_chat_image_attachments(
+    data_root: &std::path::Path,
+    images: Vec<ha_types::ImageAttachment>,
+) -> Vec<ha_types::ImageAttachment> {
+    if images.is_empty() {
+        return images;
+    }
+    let date_dir = chrono::Utc::now().format("%Y-%m-%d").to_string();
+    let dir = data_root.join("artifacts").join("chat-images").join(date_dir);
+    let mut out = Vec::with_capacity(images.len());
+    for img in images {
+        let existing_path = img
+            .local_path
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty() && std::path::Path::new(s).is_file())
+            .map(ToString::to_string);
+        if let Some(trimmed) = existing_path {
+            let mut staged = img;
+            staged.local_path = Some(trimmed);
+            staged.data_url.clear();
+            out.push(staged);
+            continue;
+        }
+        if img.data_url.trim().is_empty() {
+            out.push(img);
+            continue;
+        }
+        let parsed = ha_operators::subjects::s5_turn_verification::parse_agy_image_attachment(
+            &img.mime_type,
+            &img.data_url,
+        );
+        let Ok((ext, b64)) = parsed else {
+            out.push(img);
+            continue;
+        };
+        let Ok(bytes) = ha_types::base64_decode(b64) else {
+            out.push(img);
+            continue;
+        };
+        if std::fs::create_dir_all(&dir).is_err() {
+            out.push(img);
+            continue;
+        }
+        let stem = img
+            .id
+            .as_deref()
+            .map(sanitize_image_stem)
+            .unwrap_or_else(|| format!("img-{}", uuid::Uuid::new_v4().simple()));
+        let mut path = dir.join(format!("{stem}.{ext}"));
+        if path.exists() {
+            let already_same = std::fs::metadata(&path)
+                .map(|m| m.is_file() && m.len() == bytes.len() as u64)
+                .unwrap_or(false);
+            if !already_same {
+                path = dir.join(format!("{stem}-{}.{ext}", uuid::Uuid::new_v4().simple()));
+            }
+        }
+        let write_ok = if path.is_file()
+            && std::fs::metadata(&path)
+                .map(|m| m.len() == bytes.len() as u64)
+                .unwrap_or(false)
+        {
+            true
+        } else {
+            std::fs::write(&path, &bytes).is_ok()
+        };
+        if !write_ok {
+            out.push(img);
+            continue;
+        }
+        let canonical = path.canonicalize().unwrap_or(path);
+        out.push(ha_types::ImageAttachment {
+            id: img.id,
+            name: img.name,
+            mime_type: img.mime_type,
+            data_url: String::new(),
+            local_path: Some(canonical.display().to_string()),
+            size_bytes: Some(bytes.len() as u64),
+        });
+    }
+    out
+}
+
+/// Hydrates `data_url` from `local_path` for one-shot multimodal model delivery.
+pub(crate) fn hydrate_image_attachments(
+    images: &[ha_types::ImageAttachment],
+) -> Result<Vec<ha_types::ImageAttachment>, RetryError> {
+    let mut out = Vec::with_capacity(images.len());
+    for img in images {
+        if !img.data_url.trim().is_empty() {
+            out.push(img.clone());
+            continue;
+        }
+        let Some(ref raw_path) = img.local_path.as_deref().map(str::trim).filter(|s| !s.is_empty()) else {
+            return Err(context_error(
+                "context.task_images",
+                "图片附件缺少 dataUrl 与 localPath，无法发送给模型",
+            ));
+        };
+        let bytes = std::fs::read(raw_path).map_err(|err| {
+            context_error(
+                "context.task_images",
+                format!("无法读取已落盘图片附件 {raw_path}: {err}"),
+            )
+        })?;
+        let mime = if img.mime_type.trim().is_empty() {
+            "image/jpeg"
+        } else {
+            img.mime_type.trim()
+        };
+        let b64 = ha_types::base64_encode(&bytes);
+        out.push(ha_types::ImageAttachment {
+            id: img.id.clone(),
+            name: img.name.clone(),
+            mime_type: mime.to_string(),
+            data_url: format!("data:{mime};base64,{b64}"),
+            local_path: Some((*raw_path).to_string()),
+            size_bytes: Some(bytes.len() as u64),
+        });
+    }
+    Ok(out)
+}
+
 pub(crate) fn stage_task_directive_images(
     data_root: &std::path::Path,
     task_id: &str,
     images: &[ha_types::ImageAttachment],
 ) -> Result<Option<String>, RetryError> {
+    if images.is_empty() {
+        return Ok(None);
+    }
     let dir = data_root.join("artifacts").join("task-images").join(task_id);
-    stage_images_to_dir(&dir, 0, images, "context.task_images")
+    let mut lines = Vec::with_capacity(images.len());
+    for (img_idx, img) in images.iter().enumerate() {
+        if let Some(local) = img.local_path.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+            lines.push(format_native_staged_image_line(
+                local,
+                &img.mime_type,
+                img.name.as_deref(),
+            ));
+            continue;
+        }
+        std::fs::create_dir_all(&dir).map_err(|err| {
+            context_error(
+                "context.task_images",
+                format!("无法创建图片附件目录 {}: {err}", dir.display()),
+            )
+        })?;
+        let decoded = decode_agy_image_attachments_pure(
+            &dir.display().to_string(),
+            0,
+            std::slice::from_ref(img),
+        )?;
+        for (default_name, bytes, _) in decoded {
+            let ext = default_name
+                .rsplit_once('.')
+                .map(|(_, e)| e)
+                .unwrap_or("bin");
+            let file_name = format!("msg-0-img-{img_idx}.{ext}");
+            let path = dir.join(&file_name);
+            let unchanged = std::fs::metadata(&path)
+                .map(|m| m.is_file() && m.len() == bytes.len() as u64)
+                .unwrap_or(false);
+            if !unchanged {
+                std::fs::write(&path, bytes).map_err(|err| {
+                    context_error(
+                        "context.task_images",
+                        format!("无法落盘图片附件 {}: {err}", path.display()),
+                    )
+                })?;
+            }
+            lines.push(format_native_staged_image_line(
+                &path.display().to_string(),
+                &img.mime_type,
+                img.name.as_deref(),
+            ));
+        }
+    }
+    Ok(Some(lines.join("\n")))
 }
 
 const MAX_READ_IMAGE_BYTES: u64 = 10 * 1024 * 1024;
@@ -102,6 +302,7 @@ pub(crate) fn load_local_image_attachment(
         .map_err(|err| format!("无法访问图片文件 {trimmed}: {err}"))?;
     let allowed_roots = [
         ws_root.canonicalize().ok(),
+        data_root.join("artifacts").join("chat-images").canonicalize().ok(),
         data_root.join("artifacts").join("task-images").join(task_id).canonicalize().ok(),
         data_root.join("artifacts").join("agy-images").join(task_id).canonicalize().ok(),
     ];
@@ -160,6 +361,7 @@ pub(crate) fn load_local_image_attachment(
             id: None,
             mime_type: mime_type.to_string(),
             data_url,
+            local_path: Some(display_path.clone()),
             name,
             size_bytes: Some(byte_len as u64),
         },
@@ -305,7 +507,14 @@ impl KernelRuntime {
         snap: &TaskSnapshot,
         holder: &String,
         role: ConsoleAgentRole,
-    ) -> Result<(Vec<ModelMessage>, TurnLayout), ha_types::KernelError> {
+    ) -> Result<
+        (
+            Vec<ModelMessage>,
+            TurnLayout,
+            Option<ha_operators::context_op::layers::TransientPrompt>,
+        ),
+        ha_types::KernelError,
+    > {
         self.assemble_context(task_id, snap, holder, role, None)
     }
 
@@ -316,7 +525,14 @@ impl KernelRuntime {
         holder: &String,
         role: ConsoleAgentRole,
         candidate: Option<ha_store::CheckpointTail>,
-    ) -> Result<(Vec<ModelMessage>, TurnLayout), ha_types::KernelError> {
+    ) -> Result<
+        (
+            Vec<ModelMessage>,
+            TurnLayout,
+            Option<ha_operators::context_op::layers::TransientPrompt>,
+        ),
+        ha_types::KernelError,
+    > {
         let journal_entries = self.store.replay(&self.store.journal_path(task_id));
         let recipient = snap.agent_key.as_deref().unwrap_or(holder);
         let mail_entries = if journal_needs_legacy_mail_history(&snap.directive, recipient, &journal_entries) {
@@ -424,6 +640,7 @@ impl KernelRuntime {
             )
         });
 
+        let resumed_live = prefix_plan.resumed_live;
         let tail_ctx = TurnContextTailContext {
                     policy: &DEFAULT_TURN_CONTEXT_POLICY_TABLE,
                     snap,
@@ -436,11 +653,52 @@ impl KernelRuntime {
                     prefix_plan,
                     saved_tail,
         };
-        let assembled = s5_turn_context_tail_projection_plan()
+        let mut assembled = s5_turn_context_tail_projection_plan()
             .run(&tail_ctx, TurnContextTailRequest { include_manager_diagnosis: include_diag })
             .map_err(KernelError::Invalid)?;
 
-        Ok((assembled.messages, assembled.layout))
+        let mut initial_images: Vec<ha_types::ImageAttachment> = Vec::new();
+        let is_fresh_initial_turn = !resumed_live
+            && snap.turn_count == 0
+            && !journal_entries
+                .iter()
+                .any(|e| matches!(e.kind.as_str(), "model.text" | "model.reasoning" | "tool.call"));
+        if is_fresh_initial_turn && !snap.images.is_empty() {
+            let hydrated = hydrate_image_attachments(&snap.images)
+                .map_err(|err| KernelError::Invalid(err.message))?;
+            initial_images.extend(hydrated);
+        }
+
+        for msg in &mut assembled.messages {
+            if msg.images.is_empty() {
+                continue;
+            }
+            let raw_imgs = std::mem::take(&mut msg.images);
+            let staged_note = stage_task_directive_images(&self.config.data_root, task_id, &raw_imgs)
+                .map_err(|err| KernelError::Invalid(err.message))?;
+            if let Some(lines) = staged_note {
+                if !msg.content.contains("[用户附带图片：") {
+                    if !msg.content.is_empty() {
+                        msg.content.push_str("\n\n");
+                    }
+                    msg.content.push_str(&lines);
+                }
+            }
+            let hydrated = hydrate_image_attachments(&raw_imgs)
+                .map_err(|err| KernelError::Invalid(err.message))?;
+            initial_images.extend(hydrated);
+        }
+
+        let initial_prompt = if !initial_images.is_empty() {
+            Some(ha_operators::context_op::layers::TransientPrompt::Images {
+                text: "[用户随消息附带的图片附件（标准多模态编码直传，仅本次请求附带一次，后续轮次以路径占位保留；如需再次查看可调用 read_image）]".to_string(),
+                images: initial_images,
+            })
+        } else {
+            None
+        };
+
+        Ok((assembled.messages, assembled.layout, initial_prompt))
     }
 
     fn preload_pending_swarm_inputs(
@@ -1037,7 +1295,7 @@ impl KernelRuntime {
             tail: rot.retained.clone(),
             prompt_pending: true,
         };
-        let (mut next_messages, mut next_layout) = self
+        let (mut next_messages, mut next_layout, _) = self
             .assemble_context(task_id, &candidate, holder, role, Some(tail))
             .map_err(|err| context_error("context.assemble", format!("重建上下文失败：{err}")))?;
         let (_, inbox_mask) = ha_operators::fsm::turn_tool_policy_op::resolve_tool_surface(
@@ -1122,7 +1380,7 @@ impl KernelRuntime {
             context_error("context.snapshot", format!("找不到任务快照：{task_id}"))
         })?;
         self.clear_live_turn_context(task_id);
-        let (mut next_messages, mut next_layout) = self
+        let (mut next_messages, mut next_layout, _) = self
             .assemble_context(task_id, &candidate, holder, role, None)
             .map_err(|err| context_error("context.assemble", format!("分支切换重建上下文失败：{err}")))?;
         let (_, inbox_mask) = ha_operators::fsm::turn_tool_policy_op::resolve_tool_surface(
@@ -1179,6 +1437,7 @@ mod image_staging_tests {
             id: None,
             mime_type: "image/png".into(),
             data_url: format!("data:image/png;base64,{png_b64}"),
+            local_path: None,
             name: Some("pixel.png".into()),
             size_bytes: None,
         };
@@ -1234,6 +1493,35 @@ mod image_staging_tests {
         let msg = prompt.message();
         assert_eq!(msg.images.len(), 1);
         assert_eq!(msg.content, "once");
+
+        // stage_chat_image_attachments writes to chat-images dir and strips data_url;
+        // hydrate_image_attachments reloads data_url from local_path.
+        let inbound = ha_types::ImageAttachment {
+            id: Some("img-inbound-1".into()),
+            mime_type: "image/png".into(),
+            data_url: format!("data:image/png;base64,{png_b64}"),
+            local_path: None,
+            name: Some("mobile-shot.png".into()),
+            size_bytes: None,
+        };
+        let staged = stage_chat_image_attachments(&data_root, vec![inbound]);
+        assert_eq!(staged.len(), 1);
+        assert!(staged[0].data_url.is_empty(), "data_url must be stripped after staging");
+        let local_path = staged[0].local_path.as_deref().expect("local_path set");
+        assert!(std::path::Path::new(local_path).is_file());
+        assert!(local_path.contains("chat-images"));
+
+        // Hydrate restores full data_url
+        let hydrated = hydrate_image_attachments(&staged).expect("hydrate from local_path");
+        assert_eq!(hydrated.len(), 1);
+        assert!(hydrated[0].data_url.starts_with("data:image/png;base64,"));
+        assert_eq!(hydrated[0].local_path.as_deref(), Some(local_path));
+
+        // read_image also permits chat-images root
+        let (reloaded, _, _) =
+            load_local_image_attachment(&ws_root, &data_root, "task-img-1", local_path)
+                .expect("read_image must allow chat-images root");
+        assert_eq!(reloaded.local_path.as_deref(), Some(local_path));
 
         let _ = std::fs::remove_dir_all(&root);
     }

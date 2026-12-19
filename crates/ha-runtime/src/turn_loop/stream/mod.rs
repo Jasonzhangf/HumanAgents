@@ -277,7 +277,7 @@ impl KernelRuntime {
         // to upstream LLMs stays byte-stable across steps (preserving Prompt KV Cache!).
         let tool_policy = self.turn_tool_policy(role, Some(snap));
 
-        let (mut messages, mut layout) = match self.assemble_turn_context(task_id, snap, holder, role) {
+        let (mut messages, mut layout, initial_prompt) = match self.assemble_turn_context(task_id, snap, holder, role) {
             Ok(context) => context,
             Err(err) => {
                 self.report_turn_failure(task_id, "context.input_source", &err.to_string());
@@ -482,6 +482,7 @@ impl KernelRuntime {
                 debug_path,
                 role,
                 &mut layout,
+                initial_prompt,
             )
             .await;
         Some(crate::LiveTurnContext {
