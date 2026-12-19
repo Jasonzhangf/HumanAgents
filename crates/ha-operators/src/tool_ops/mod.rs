@@ -672,10 +672,44 @@ mod tests {
     }
 
     #[cfg(target_os = "macos")]
+    fn macos_var_temp_root() -> std::path::PathBuf {
+        let dir = std::env::temp_dir();
+        if dir.starts_with("/var") || dir.starts_with("/private/var") {
+            return dir;
+        }
+        if let Ok(out) = std::process::Command::new("getconf")
+            .arg("DARWIN_USER_TEMP_DIR")
+            .output()
+        {
+            let p = String::from_utf8_lossy(&out.stdout).trim().to_string();
+            if !p.is_empty() {
+                return std::path::PathBuf::from(p);
+            }
+        }
+        std::path::PathBuf::from("/private/var/tmp")
+    }
+
+    #[cfg(target_os = "macos")]
     #[tokio::test]
     async fn absolute_workspace_write_under_var_is_allowed_but_sibling_and_symlink_escape_are_denied() {
-        let id = uuid::Uuid::new_v4().simple().to_string();
         let temp_root = std::env::temp_dir();
+        if !(temp_root.starts_with("/var") || temp_root.starts_with("/private/var")) {
+            let exe = std::env::current_exe().expect("resolve current test binary");
+            let status = std::process::Command::new(exe)
+                .env_remove("TMPDIR")
+                .args([
+                    "--exact",
+                    "tool_ops::tests::absolute_workspace_write_under_var_is_allowed_but_sibling_and_symlink_escape_are_denied",
+                ])
+                .status()
+                .expect("re-exec macOS /var guard test without overridden TMPDIR");
+            assert!(
+                status.success(),
+                "macOS /var guard test failed under default DARWIN TMPDIR"
+            );
+            return;
+        }
+        let id = uuid::Uuid::new_v4().simple().to_string();
         let workspace = temp_root.join(format!("ha-workspace-{id}"));
         let sibling = temp_root.join(format!("ha-sibling-{id}"));
         assert!(
@@ -833,12 +867,15 @@ mod tests {
     /// guards still refuse.
     #[tokio::test]
     async fn bulk_delete_under_real_temp_dir_keeps_human_only_capability() {
+        #[cfg(target_os = "macos")]
+        let tmpdir = macos_var_temp_root();
+        #[cfg(not(target_os = "macos"))]
         let tmpdir = std::env::temp_dir();
         assert!(
             tmpdir.starts_with("/var")
                 || tmpdir.starts_with("/private/var")
                 || !cfg!(target_os = "macos"),
-            "probe assumption: macOS $TMPDIR lives under /var (got {})",
+            "probe assumption: macOS temp fixture must live under /var (got {})",
             tmpdir.display()
         );
         let ws = tmpdir.join(format!("ha-bulk-ws-{}", uuid::Uuid::new_v4().simple()));

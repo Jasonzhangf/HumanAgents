@@ -10,10 +10,13 @@ mod op_contract_table;
 #[allow(dead_code)]
 #[path = "src/prompt_table.rs"]
 mod prompt_table;
+#[allow(dead_code)]
 #[path = "src/role_budget_table.rs"]
 mod role_budget_table;
+#[allow(dead_code)]
 #[path = "src/env_tuning_table.rs"]
 mod env_tuning_table;
+#[allow(dead_code)]
 #[path = "src/prompt_kernel_table.rs"]
 mod prompt_kernel_table;
 
