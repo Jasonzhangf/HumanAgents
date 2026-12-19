@@ -871,10 +871,23 @@ pub const OPERATION_CONTRACT_TABLE: &[OpContractRow] = &[
         .with_l2("Closing your own root Explicit/CEO task (taskId=\"\") commits the terminal checkpoint, publishes the single user-visible Summary card (userReply), cascade-closes delivered children, and ends the turn immediately. Internal roles close without userReply."),
 
     // 5. Escalation & Single-Hop Approval (7)
-    kr_mut("user.reply", R::MGR, perm("explicit", "same_channel_reply", SRC),
-        "Post concise progress update to session chat without ending turn.",
-        &[req("message", Str, "Message for user."), opt("focus", Str, "UI live status phrase."), opt("kind", StrEnum(&["ack", "progress", "update"]), "Message kind.")])
-        .with_group(G::Approval).with_hot(R::MGR),
+    kr_mut_alias("user.reply", &["user.update"], R::MGR, perm("explicit", "same_channel_reply", SRC),
+        "Centralized live UI update & rich presentation tool for the user session: publish progress updates, summaries, structured tables, static HTML previews, Mermaid diagrams, deliverable files, or images directly to the chat UI without ending the turn.",
+        &[
+            opt("message", Str, "Main prose or Markdown update shown directly in the user session."),
+            opt("title", Str, "Optional card/section headline for this update or deliverable."),
+            opt("focus", Str, "Short live status phrase refreshed immediately on the session status pill."),
+            opt("kind", StrEnum(&["ack", "progress", "update", "deliverable", "summary"]), "Update kind."),
+            opt("table", AnyObj, "Structured table `{ caption?: string, headers: string[], rows: string[][] }` rendered as a GFM table."),
+            opt("htmlPath", Str, "Path to a static .html file on disk; rendered as an interactive HTML preview card (modal on desktop, native browser on mobile)."),
+            opt("html", Str, "Inline HTML page/snippet rendered as an interactive HTML preview block."),
+            opt("url", Str, "Optional http/https preview URL rendered as a clickable link."),
+            opt("mermaid", Str, "Optional Mermaid diagram source rendered directly in the session."),
+            opt("files", ObjArray(&[opt("label", Str, "Display label."), req("path", Str, "Deliverable file path.")]), "Deliverable files rendered as cross-platform file cards."),
+            opt("images", StrArray, "Local image file paths rendered inline in the session."),
+        ])
+        .with_group(G::Approval).with_hot(R::MGR)
+        .with_l2("Call user.reply (alias user.update) to push live progress and rich artifacts (table, htmlPath, html, mermaid, files, images) straight into the chat UI. Never start background python http.server just to preview static HTML—write the .html file and call user.reply(htmlPath=...)."),
     kr_exit_ceo("ask.user", EndTurnAlways, R::MGR.or(R::AUDITOR), perm("explicit", "active_ceo_node_only", "crates/ha-operators/src/fsm/turn_tool_policy_op.rs:68"),
         "Ask user for spec_confirm or approval_blocker decision (ends turn).",
         &[opt("mode", StrEnum(&["approval_blocker", "spec_confirm"]), "'spec_confirm' or 'approval_blocker' (default)."), opt("specSummary", Str, "Required for spec_confirm."), opt("executionPlan", Str, "Required for spec_confirm."), opt("acceptanceCriteria", Str, "Required for spec_confirm."), opt("openQuestions", Str, "Optional for spec_confirm."), opt("recommended", Str, "Optional for spec_confirm."), opt("approvalItem", Str, "Required for approval_blocker."), opt("background", Str, "Required for approval_blocker."), opt("doneSoFar", Str, "Required for approval_blocker."), opt("blocker", Str, "Required for approval_blocker."), opt("whyHumanRequired", Str, "Required for approval_blocker."), opt("whyAgentCannotDo", Str, "Required for approval_blocker."), req("options", StrArray, "Actionable options."), opt("question", Str, "Summary headline question."), opt("multiSelect", Bool, "Multi-select flag.")])

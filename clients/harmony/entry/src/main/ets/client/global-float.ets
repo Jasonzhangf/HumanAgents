@@ -1,9 +1,9 @@
 import { common, Want } from '@kit.AbilityKit';
-import { BuilderNode, FrameNode, NodeController, PiPWindow, UIContext } from '@kit.ArkUI';
+import { floatingBall } from '@kit.ArkUI';
+import { BusinessError } from '@kit.BasicServicesKit';
 import { http } from '@kit.NetworkKit';
 import { hilog } from '@kit.PerformanceAnalysisKit';
 import {
-  CEO_PIP_WINDOW_SPEC,
   CeoFloatingSnapshot,
   createIdleCeoFloatingSnapshot,
   parseCeoSnapshotFromDaemonResponse,
@@ -11,162 +11,43 @@ import {
 } from './floating-state';
 
 const POLL_INTERVAL_MS = 6000;
+const ACL_MISSING_MESSAGE = '系统跨应用悬浮球需在 AGC 签名配置中申请 ohos.permission.USE_FLOAT_BALL 权限；当前请使用应用内贴边半透明 CEO 助手球。';
 
-@Component
-struct CeoPipCard {
-  @Prop snapshot: CeoFloatingSnapshot = createIdleCeoFloatingSnapshot('');
-  @State private pulseScale: number = 1.0;
-  @State private haloOpacity: number = 0.72;
-  private lastMotionKey: string = '';
-
-  aboutToAppear(): void {
-    this.syncMotion();
-  }
-
-  private syncMotion(): void {
-    const spec = resolveCeoFloatingVisual(this.snapshot.stateId);
-    const key = `${spec.id}:${spec.durationMs}`;
-    if (key === this.lastMotionKey) {
-      return;
-    }
-    this.lastMotionKey = key;
-    if (spec.durationMs <= 0) {
-      this.pulseScale = 1.0;
-      this.haloOpacity = 0.35;
-      return;
-    }
-    this.pulseScale = 1.0;
-    this.haloOpacity = 0.42;
-    this.getUIContext().animateTo({
-      duration: spec.durationMs,
-      curve: Curve.EaseInOut,
-      iterations: -1,
-      playMode: PlayMode.Alternate,
-    }, () => {
-      this.pulseScale = spec.motion === 'pulse-fast' ? 1.24 : 1.14;
-      this.haloOpacity = 0.92;
-    });
-  }
-
-  private currentSpec() {
-    return resolveCeoFloatingVisual(this.snapshot.stateId);
-  }
-
-  build() {
-    Stack({ alignContent: Alignment.Center }) {
-      Circle()
-        .width('94%')
-        .aspectRatio(1)
-        .fill(this.currentSpec().haloHex)
-        .opacity(this.haloOpacity * 0.42)
-        .scale({ x: this.pulseScale, y: this.pulseScale })
-
-      Column({ space: 2 }) {
-        Text(this.snapshot.badgeCount > 0 ? (this.snapshot.badgeCount > 9 ? '9+' : `${this.snapshot.badgeCount}`) : 'CEO')
-          .fontSize(this.snapshot.badgeCount > 0 ? 28 : 22)
-          .fontWeight(FontWeight.Bold)
-          .fontColor('#ffffff')
-          .maxLines(1)
-        Text(this.currentSpec().shortLabel)
-          .fontSize(15)
-          .fontWeight(FontWeight.Medium)
-          .fontColor(this.currentSpec().textTintHex)
-          .maxLines(1)
-      }
-      .width('84%')
-      .aspectRatio(1)
-      .borderRadius(999)
-      .justifyContent(FlexAlign.Center)
-      .alignItems(HorizontalAlign.Center)
-      .backgroundColor(this.currentSpec().orbBgRgba)
-      .border({ width: 2.5, color: this.currentSpec().accentHex })
-      .opacity(CEO_PIP_WINDOW_SPEC.orbOpacity)
-    }
-    .width('100%')
-    .height('100%')
-    .backgroundColor(Color.Transparent)
-  }
-}
-
-@Builder
-function buildCeoPipCard(snapshot: CeoFloatingSnapshot) {
-  CeoPipCard({ snapshot: snapshot })
-}
-
-export class CeoPipNodeController extends NodeController {
-  private rootNode: BuilderNode<[CeoFloatingSnapshot]> | null = null;
-  private latestSnapshot: CeoFloatingSnapshot = createIdleCeoFloatingSnapshot('');
-
-  makeNode(_uiContext: UIContext): FrameNode | null {
-    if (this.rootNode) {
-      return this.rootNode.getFrameNode();
-    }
-    return null;
-  }
-
-  init(uiContext: UIContext, initial: CeoFloatingSnapshot): void {
-    this.latestSnapshot = initial;
-    if (!this.rootNode) {
-      this.rootNode = new BuilderNode<[CeoFloatingSnapshot]>(uiContext);
-      this.rootNode.build(wrapBuilder(buildCeoPipCard), initial);
-    } else {
-      this.rootNode.update(initial);
-    }
-  }
-
-  updateSnapshot(snapshot: CeoFloatingSnapshot): void {
-    this.latestSnapshot = snapshot;
-    if (this.rootNode) {
-      try {
-        this.rootNode.update(snapshot);
-      } catch (error) {
-        hilog.warn(0x0000, 'HumanAgent', 'PiP rootNode.update failed: %{public}s', String(error));
-      }
-    }
-  }
-
-  dispose(): void {
-    if (this.rootNode) {
-      this.rootNode.dispose();
-      this.rootNode = null;
-    }
-  }
+export interface GlobalFloatStartResult {
+  started: boolean;
+  needsAcl: boolean;
+  reason?: string;
 }
 
 export interface GlobalFloatingAdapter {
-  readonly backendKind: 'pip' | 'floatingBall';
+  readonly backendKind: 'floatingBall';
   isRunning(): boolean;
   setAutoStart(enabled: boolean): void;
   prepareAutoStart(): Promise<void>;
-  start(): Promise<void>;
+  start(): Promise<GlobalFloatStartResult>;
   stop(): Promise<void>;
   update(snapshot: CeoFloatingSnapshot): void;
   destroy(): void;
 }
 
-class PipGlobalFloatingAdapter implements GlobalFloatingAdapter {
-  readonly backendKind: 'pip' | 'floatingBall' = 'pip';
+/**
+ * Official HarmonyOS `@ohos.window.floatingBall` system assistant orb adapter.
+ * Intentionally avoids falling back to oversized video picture-in-picture preview rectangles.
+ * Clicking the orb restores the main window straight into the quick CEO assistant chat drawer.
+ */
+class HarmonyFloatingBallAdapter implements GlobalFloatingAdapter {
+  readonly backendKind: 'floatingBall' = 'floatingBall';
   private readonly context: common.UIAbilityContext;
-  private readonly uiContext: UIContext;
-  private readonly xComponentController: XComponentController;
-  private readonly onRestoreToCeo: () => void;
-  private readonly nodeController: CeoPipNodeController = new CeoPipNodeController();
-  private pipController: PiPWindow.PiPController | null = null;
+  private readonly onOpenQuickCeo: () => void;
+  private controller: floatingBall.FloatingBallController | null = null;
   private running: boolean = false;
-  private autoStartEnabled: boolean = true;
+  private autoStartEnabled: boolean = false;
   private snapshot: CeoFloatingSnapshot = createIdleCeoFloatingSnapshot('');
   private pollTimerId: number = -1;
 
-  constructor(
-    context: common.UIAbilityContext,
-    uiContext: UIContext,
-    xComponentController: XComponentController,
-    onRestoreToCeo: () => void,
-  ) {
+  constructor(context: common.UIAbilityContext, onOpenQuickCeo: () => void) {
     this.context = context;
-    this.uiContext = uiContext;
-    this.xComponentController = xComponentController;
-    this.onRestoreToCeo = onRestoreToCeo;
+    this.onOpenQuickCeo = onOpenQuickCeo;
   }
 
   isRunning(): boolean {
@@ -175,90 +56,103 @@ class PipGlobalFloatingAdapter implements GlobalFloatingAdapter {
 
   setAutoStart(enabled: boolean): void {
     this.autoStartEnabled = enabled;
-    if (this.pipController) {
-      try {
-        this.pipController.setAutoStartEnabled(enabled);
-      } catch (error) {
-        hilog.warn(0x0000, 'HumanAgent', 'PiP setAutoStartEnabled failed: %{public}s', String(error));
-      }
-    } else if (enabled) {
-      void this.prepareAutoStart();
-    }
   }
 
   async prepareAutoStart(): Promise<void> {
-    if (!this.autoStartEnabled) {
-      return;
-    }
-    try {
-      const controller = await this.ensureController();
-      controller?.setAutoStartEnabled(true);
-    } catch (error) {
-      hilog.warn(0x0000, 'HumanAgent', 'PiP prepareAutoStart failed: %{public}s', String(error));
-    }
+    // Official floatingBall does not register a PiP auto-start controller in advance.
   }
 
-  private async ensureController(): Promise<PiPWindow.PiPController | null> {
-    if (this.pipController) {
-      return this.pipController;
+  private buildParams(snapshot: CeoFloatingSnapshot): floatingBall.FloatingBallParams {
+    const spec = resolveCeoFloatingVisual(snapshot.stateId);
+    const countSuffix = snapshot.badgeCount > 0 ? ` ${snapshot.badgeCount > 9 ? '9+' : snapshot.badgeCount}` : '';
+    const title = `CEO ${spec.shortLabel}${countSuffix}`;
+    const content = snapshot.headline || spec.defaultTitle;
+    return {
+      template: floatingBall.FloatingBallTemplate.NORMAL,
+      title,
+      content,
+      backgroundColor: spec.accentHex,
+    };
+  }
+
+  private async ensureController(): Promise<floatingBall.FloatingBallController | null> {
+    if (this.controller) {
+      return this.controller;
     }
-    if (!PiPWindow.isPiPEnabled()) {
-      hilog.warn(0x0000, 'HumanAgent', 'PiPWindow is disabled on current device');
+    if (!floatingBall.isFloatingBallEnabled()) {
+      hilog.warn(0x0000, 'HumanAgent', 'System floatingBall is not enabled on current device');
       return null;
     }
-    this.nodeController.init(this.uiContext, this.snapshot);
-    const config: PiPWindow.PiPConfiguration = {
-      context: this.context,
-      componentController: this.xComponentController,
-      templateType: PiPWindow.PiPTemplateType.VIDEO_LIVE,
-      contentWidth: CEO_PIP_WINDOW_SPEC.contentWidth,
-      contentHeight: CEO_PIP_WINDOW_SPEC.contentHeight,
-      controlGroups: [],
-      customUIController: this.nodeController,
-      defaultWindowSizeType: CEO_PIP_WINDOW_SPEC.defaultWindowSizeType,
-    };
-    const controller = await PiPWindow.create(config);
-    controller.setAutoStartEnabled(this.autoStartEnabled);
-    controller.on('stateChange', (state: PiPWindow.PiPState, reason: string) => {
-      hilog.info(0x0000, 'HumanAgent', 'PiP state=%{public}d reason=%{public}s', state, reason);
-      if (state === PiPWindow.PiPState.STARTED) {
+    const ctrl = await floatingBall.create({ context: this.context });
+    ctrl.on('stateChange', (state: floatingBall.FloatingBallState) => {
+      if (state === floatingBall.FloatingBallState.STARTED) {
         this.running = true;
         this.startPolling();
-      } else if (state === PiPWindow.PiPState.ABOUT_TO_RESTORE) {
-        this.onRestoreToCeo();
-      } else if (state === PiPWindow.PiPState.STOPPED || state === PiPWindow.PiPState.ERROR) {
+      } else if (state === floatingBall.FloatingBallState.STOPPED) {
         this.running = false;
         this.stopPolling();
       }
     });
-    this.pipController = controller;
-    return controller;
+    ctrl.on('click', () => {
+      const want: Want = {
+        bundleName: this.context.abilityInfo.bundleName,
+        abilityName: this.context.abilityInfo.name,
+      };
+      void ctrl.restoreMainWindow(want).then(() => {
+        this.onOpenQuickCeo();
+      }).catch((err: Object) => {
+        hilog.warn(0x0000, 'HumanAgent', 'restoreMainWindow from floatingBall failed: %{public}s', String(err));
+        this.onOpenQuickCeo();
+      });
+    });
+    this.controller = ctrl;
+    return ctrl;
   }
 
-  async start(): Promise<void> {
+  async start(): Promise<GlobalFloatStartResult> {
     try {
-      const controller = await this.ensureController();
-      if (!controller) {
-        return;
+      const ctrl = await this.ensureController();
+      if (!ctrl) {
+        return {
+          started: false,
+          needsAcl: false,
+          reason: '当前设备暂不支持系统悬浮球，请使用应用内贴边 CEO 助手球。',
+        };
       }
-      await controller.startPiP();
+      await ctrl.startFloatingBall(this.buildParams(this.snapshot));
       this.running = true;
       this.startPolling();
+      return { started: true, needsAcl: false };
     } catch (error) {
-      hilog.error(0x0000, 'HumanAgent', 'Start PiP global float failed: %{public}s', String(error));
+      const err = error as BusinessError;
+      const code = err?.code;
+      hilog.warn(0x0000, 'HumanAgent', 'Start floatingBall failed code=%{public}d msg=%{public}s', code ?? -1, String(error));
+      this.running = false;
+      if (code === 201 || code === 801) {
+        return {
+          started: false,
+          needsAcl: code === 201,
+          reason: ACL_MISSING_MESSAGE,
+        };
+      }
+      return {
+        started: false,
+        needsAcl: false,
+        reason: ACL_MISSING_MESSAGE,
+      };
     }
   }
 
   async stop(): Promise<void> {
     this.stopPolling();
-    if (!this.pipController) {
+    if (!this.controller) {
       this.running = false;
       return;
     }
     try {
-      await this.pipController.stopPiP();
+      await this.controller.stopFloatingBall();
     } catch (error) {
-      hilog.warn(0x0000, 'HumanAgent', 'Stop PiP global float failed: %{public}s', String(error));
+      hilog.warn(0x0000, 'HumanAgent', 'Stop floatingBall failed: %{public}s', String(error));
     } finally {
       this.running = false;
     }
@@ -266,7 +160,11 @@ class PipGlobalFloatingAdapter implements GlobalFloatingAdapter {
 
   update(snapshot: CeoFloatingSnapshot): void {
     this.snapshot = snapshot;
-    this.nodeController.updateSnapshot(snapshot);
+    if (this.running && this.controller) {
+      void this.controller.updateFloatingBall(this.buildParams(snapshot)).catch((error: Object) => {
+        hilog.warn(0x0000, 'HumanAgent', 'Update floatingBall failed: %{public}s', String(error));
+      });
+    }
   }
 
   private startPolling(): void {
@@ -308,7 +206,7 @@ class PipGlobalFloatingAdapter implements GlobalFloatingAdapter {
         this.update(next);
       }
     } catch (error) {
-      hilog.warn(0x0000, 'HumanAgent', 'PiP background poll failed: %{public}s', String(error));
+      hilog.warn(0x0000, 'HumanAgent', 'floatingBall background poll failed: %{public}s', String(error));
     } finally {
       client.destroy();
     }
@@ -316,60 +214,15 @@ class PipGlobalFloatingAdapter implements GlobalFloatingAdapter {
 
   destroy(): void {
     this.stopPolling();
-    if (this.pipController) {
+    if (this.controller) {
       try {
-        this.pipController.off('stateChange');
+        this.controller.off('stateChange');
+        this.controller.off('click');
       } catch (error) {
-        hilog.warn(0x0000, 'HumanAgent', 'PiP listener cleanup failed: %{public}s', String(error));
+        hilog.warn(0x0000, 'HumanAgent', 'floatingBall listener cleanup failed: %{public}s', String(error));
       }
-      this.pipController = null;
+      this.controller = null;
     }
-    this.running = false;
-    this.nodeController.dispose();
-  }
-}
-
-/**
- * Reserved adapter slot for official HarmonyOS `@ohos.window.floatingBall` (system flash ball).
- * Activation requires `ohos.permission.USE_FLOAT_BALL` inside an AGC-approved `.p7b` profile.
- * Intentionally avoids invoking restricted APIs while `allowed-acls` is empty.
- */
-class FloatingBallReservedAdapter implements GlobalFloatingAdapter {
-  readonly backendKind: 'pip' | 'floatingBall' = 'floatingBall';
-  private running: boolean = false;
-  private readonly context: common.UIAbilityContext;
-
-  constructor(context: common.UIAbilityContext) {
-    this.context = context;
-  }
-
-  isRunning(): boolean {
-    return this.running;
-  }
-
-  setAutoStart(_enabled: boolean): void {
-  }
-
-  async prepareAutoStart(): Promise<void> {
-  }
-
-  async start(): Promise<void> {
-    const _want: Want = {
-      bundleName: this.context.abilityInfo.bundleName,
-      abilityName: this.context.abilityInfo.name,
-    };
-    hilog.info(0x0000, 'HumanAgent', 'FloatingBall reserved adapter awaiting USE_FLOAT_BALL ACL profile');
-    this.running = false;
-  }
-
-  async stop(): Promise<void> {
-    this.running = false;
-  }
-
-  update(_snapshot: CeoFloatingSnapshot): void {
-  }
-
-  destroy(): void {
     this.running = false;
   }
 }
@@ -380,17 +233,12 @@ export class GlobalFloatingController {
 
   constructor(
     context: common.UIAbilityContext,
-    uiContext: UIContext,
-    xComponentController: XComponentController,
-    onRestoreToCeo: () => void,
-    useReservedFloatingBall: boolean = false,
+    onOpenQuickCeo: () => void,
   ) {
-    this.adapter = useReservedFloatingBall
-      ? new FloatingBallReservedAdapter(context)
-      : new PipGlobalFloatingAdapter(context, uiContext, xComponentController, onRestoreToCeo);
+    this.adapter = new HarmonyFloatingBallAdapter(context, onOpenQuickCeo);
   }
 
-  getBackendKind(): 'pip' | 'floatingBall' {
+  getBackendKind(): 'floatingBall' {
     return this.adapter.backendKind;
   }
 
@@ -406,9 +254,9 @@ export class GlobalFloatingController {
     await this.adapter.prepareAutoStart();
   }
 
-  async start(): Promise<void> {
+  async start(): Promise<GlobalFloatStartResult> {
     this.adapter.update(this.snapshot);
-    await this.adapter.start();
+    return await this.adapter.start();
   }
 
   async stop(): Promise<void> {

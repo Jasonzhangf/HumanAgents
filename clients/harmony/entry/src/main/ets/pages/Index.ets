@@ -75,11 +75,9 @@ struct Index {
   private context?: common.UIAbilityContext;
   private store?: EndpointStore;
   private nextSessionId: number = 0;
-  private pipXComponentController: XComponentController = new XComponentController();
   private floatingController?: GlobalFloatingController;
   private latestFloatingSnapshot: CeoFloatingSnapshot = createIdleCeoFloatingSnapshot('');
   private failoverInFlight: boolean = false;
-  private pipSurfaceReady: boolean = false;
   private inboundReadyHandler: () => void = () => {
     this.flushInboundToWeb();
   };
@@ -105,7 +103,7 @@ struct Index {
   @State private saving: boolean = false;
   @State private dragActive: boolean = false;
   @State private dropNotice: string = '';
-  @State private autoFloatEnabled: boolean = true;
+  @State private autoFloatEnabled: boolean = false;
 
   aboutToAppear(): void {
     try {
@@ -118,12 +116,9 @@ struct Index {
       this.addressInput = candidates[0] ?? '';
       this.floatingController = new GlobalFloatingController(
         this.context,
-        this.getUIContext(),
-        this.pipXComponentController,
         () => {
-          this.focusCeoInWeb();
+          this.openQuickCeoDrawerInWeb();
         },
-        false,
       );
       this.floatingController.setAutoStart(this.autoFloatEnabled);
       this.context.eventHub.on('ha:inbound-ready', this.inboundReadyHandler);
@@ -172,8 +167,12 @@ struct Index {
       }
     }
     if (this.autoFloatEnabled) {
-      void this.floatingController?.start();
       if (this.context) {
+        void this.floatingController?.start().then((res) => {
+          if (!res.started && res.reason) {
+            this.showDropNotice(res.reason);
+          }
+        });
         void this.context.moveAbilityToBackground().catch((error: Object) => {
           hilog.warn(0x0000, 'HumanAgent', 'moveAbilityToBackground failed: %{public}s', String(error));
         });
@@ -238,7 +237,11 @@ struct Index {
         ensureCurrentSession();
         try {
           if (enabled) {
-            void this.floatingController?.start();
+            void this.floatingController?.start().then((res) => {
+              if (!res.started && res.reason) {
+                this.showDropNotice(res.reason);
+              }
+            });
           } else {
             void this.floatingController?.stop();
           }
@@ -271,9 +274,7 @@ struct Index {
       hilog.warn(0x0000, 'HumanAgent', 'saveAutoFloatOnExit failed: %{public}s', String(error));
     });
     this.floatingController?.setAutoStart(enabled);
-    if (enabled && this.pipSurfaceReady) {
-      void this.floatingController?.prepareAutoStart();
-    } else if (!enabled) {
+    if (!enabled) {
       void this.floatingController?.stop();
     }
   }
@@ -472,16 +473,17 @@ struct Index {
     });
   }
 
-  private focusCeoInWeb(): void {
+  private openQuickCeoDrawerInWeb(): void {
     const session = this.sessions[0];
     if (!session || !session.attached || !session.pageLoaded) {
       return;
     }
     this.pickerVisible = false;
-    session.controller.runJavaScript('window.__HA_FOCUS_CEO__ && window.__HA_FOCUS_CEO__()')
-      .catch((error: Object) => {
-        hilog.warn(0x0000, 'HumanAgent', 'Focus CEO JS failed: %{public}s', String(error));
-      });
+    session.controller.runJavaScript(
+      'window.__HA_OPEN_CEO_DRAWER__ ? window.__HA_OPEN_CEO_DRAWER__() : (window.__HA_FOCUS_CEO__ && window.__HA_FOCUS_CEO__())',
+    ).catch((error: Object) => {
+      hilog.warn(0x0000, 'HumanAgent', 'Open CEO drawer JS failed: %{public}s', String(error));
+    });
   }
 
   private flushInboundToWeb(): void {
@@ -512,10 +514,15 @@ struct Index {
     }
     if (this.floatingController.isRunning()) {
       void this.floatingController.stop();
-      this.showDropNotice('已关闭悬浮球');
+      this.showDropNotice('已关闭系统悬浮球');
     } else {
-      void this.floatingController.start();
-      this.showDropNotice('已启动悬浮球（可贴边停靠）');
+      void this.floatingController.start().then((res) => {
+        if (res.started) {
+          this.showDropNotice('已启动系统悬浮球（点击可直达 CEO 快捷会话）');
+        } else {
+          this.showDropNotice(res.reason || '当前使用应用内贴边半透明 CEO 助手球');
+        }
+      });
     }
   }
 
@@ -595,23 +602,6 @@ struct Index {
 
   build() {
     Stack() {
-      // Mounted 1x1 surface handle required by HarmonyOS PiPWindow global floating controller.
-      XComponent({
-        id: 'ha_pip_anchor',
-        type: XComponentType.SURFACE,
-        controller: this.pipXComponentController
-      })
-        .width(1)
-        .height(1)
-        .opacity(0.01)
-        .hitTestBehavior(HitTestMode.None)
-        .onLoad(() => {
-          this.pipSurfaceReady = true;
-          if (this.autoFloatEnabled) {
-            void this.floatingController?.prepareAutoStart();
-          }
-        })
-
       ForEach(this.sessions, (session: WebSession) => {
         this.remotePage(session)
       }, (session: WebSession) => session.id.toString())

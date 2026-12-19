@@ -313,6 +313,17 @@ async fn wait_for_abort_watch(rx: &mut watch::Receiver<bool>) {
     }
 }
 
+const PIPE_DRAIN_AFTER_EXIT_MS: u64 = 500;
+
+async fn drain_pipe_pump(pump: &mut tokio::task::JoinHandle<()>, max_wait_ms: u64) {
+    if tokio::time::timeout(Duration::from_millis(max_wait_ms), &mut *pump)
+        .await
+        .is_err()
+    {
+        pump.abort();
+    }
+}
+
 async fn wait_for_opt_abort_watch(rx: Option<&mut watch::Receiver<bool>>) {
     match rx {
         Some(r) => wait_for_abort_watch(r).await,
@@ -1048,8 +1059,8 @@ impl KernelRuntime {
 
                 match phase1 {
                     Phase1WaitOutcome::Exited(status) => {
-                        let _ = (&mut out_pump).await;
-                        let _ = (&mut err_pump).await;
+                        drain_pipe_pump(&mut out_pump, PIPE_DRAIN_AFTER_EXIT_MS).await;
+                        drain_pipe_pump(&mut err_pump, PIPE_DRAIN_AFTER_EXIT_MS).await;
                         let (stdout_str, stderr_str) = sink.take_sync_streams().await;
                         let combined = format!("{stdout_str}{stderr_str}").trim().to_string();
                         let process_error = (!status.success()).then(|| {
@@ -1183,8 +1194,8 @@ impl KernelRuntime {
                             };
                             match wait_res {
                                 Ok(status) => {
-                                    let _ = out_pump.await;
-                                    let _ = err_pump.await;
+                                    drain_pipe_pump(&mut out_pump, PIPE_DRAIN_AFTER_EXIT_MS).await;
+                                    drain_pipe_pump(&mut err_pump, PIPE_DRAIN_AFTER_EXIT_MS).await;
                                     if concurrent_local {
                                         sink.append_note("\n[note] 同任务存在并发本地命令，跳过自动文件变更归因；请用 git status 核对工作区。\n").await;
                                     }
@@ -1459,8 +1470,8 @@ impl KernelRuntime {
 
         match phase1 {
             Phase1WaitOutcome::Exited(status) => {
-                let _ = (&mut out_pump).await;
-                let _ = (&mut err_pump).await;
+                drain_pipe_pump(&mut out_pump, PIPE_DRAIN_AFTER_EXIT_MS).await;
+                drain_pipe_pump(&mut err_pump, PIPE_DRAIN_AFTER_EXIT_MS).await;
                 let (stdout, stderr) = sink.take_sync_streams().await;
                 let payload = json!({
                     "ok": status.success(),
@@ -1539,8 +1550,8 @@ impl KernelRuntime {
                     let secret_refs: Vec<&str> = secrets.iter().map(String::as_str).collect();
                     match wait_res {
                         Ok(status) => {
-                            let _ = out_pump.await;
-                            let _ = err_pump.await;
+                            drain_pipe_pump(&mut out_pump, PIPE_DRAIN_AFTER_EXIT_MS).await;
+                            drain_pipe_pump(&mut err_pump, PIPE_DRAIN_AFTER_EXIT_MS).await;
                             let preview = sink.finish_preview().await;
                             let exit_plan = ha_operators::subjects::s4_execution::plan_managed_child_exit(
                                 status.success(),
@@ -3108,5 +3119,41 @@ mod tests {
         if let Ok(log_txt) = std::fs::read_to_string(&log_path) {
             assert!(!log_txt.contains(secret), "log file must redact secret");
         }
+    }
+
+    #[tokio::test]
+    async fn drain_pipe_pump_aborts_stuck_background_descendant_pipe() {
+        let mut cmd = Command::new("/bin/bash");
+        cmd.arg("-c")
+            .arg("sleep 30 & echo ready")
+            .stdout(std::process::Stdio::piped())
+            .stderr(std::process::Stdio::piped());
+        #[cfg(unix)]
+        cmd.process_group(0);
+        let mut child = cmd.spawn().unwrap();
+        let pid = child.id();
+        let sink = LiveOutputCapture::new_in_memory(Vec::new());
+        let mut out_pump = tokio::spawn(pump_pipe_to_capture(
+            child.stdout.take(),
+            Arc::clone(&sink),
+            false,
+        ));
+        let mut err_pump = tokio::spawn(pump_pipe_to_capture(
+            child.stderr.take(),
+            Arc::clone(&sink),
+            true,
+        ));
+        let _ = child.wait().await.unwrap();
+        let t0 = std::time::Instant::now();
+        drain_pipe_pump(&mut out_pump, 200).await;
+        drain_pipe_pump(&mut err_pump, 200).await;
+        let elapsed = t0.elapsed();
+        let _ = stop_process_group(&mut child, pid).await;
+        assert!(
+            elapsed < Duration::from_secs(1),
+            "drain_pipe_pump hung for {elapsed:?} on descendant keeping stdout pipe open"
+        );
+        let (stdout, _) = sink.take_sync_streams().await;
+        assert!(stdout.contains("ready"), "stdout should capture output before abort: {stdout:?}");
     }
 }

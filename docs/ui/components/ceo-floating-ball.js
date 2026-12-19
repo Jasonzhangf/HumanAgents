@@ -27,7 +27,8 @@ import {
 
 const POS_STORAGE_KEY = 'ha.ceoFabPos.v1';
 const SEEN_STORAGE_KEY = 'ha.ceoFabSeenTs.v1';
-const FAB_SIZE = 48;
+const FAB_SIZE = 44;
+const FAB_EDGE_MARGIN = 12;
 const DRAG_THRESHOLD_PX = 6;
 
 function readStorage(key) {
@@ -124,6 +125,7 @@ export function initCeoFloatingBall({
   let sendError = '';
   let optimisticUserText = '';
   let draftText = '';
+  let pendingImages = [];
   let lastRenderedDrawerKey = '';
   let lastPlan = null;
   let lastNativeSyncKey = '';
@@ -270,7 +272,8 @@ export function initCeoFloatingBall({
     const runningKey = plan.runningTasks.map((t) => `${t.taskId}:${t.status}:${t.updatedAt || ''}`).join(',');
     const failedKey = plan.failedTasks.map((t) => `${t.taskId}:${t.updatedAt || ''}`).join(',');
     const msgKey = recentMessages.map((m) => `${m.seq}:${m.content.length}`).join(',');
-    const renderKey = `${plan.stateId}|${plan.statusText}|${waitingKey}|${runningKey}|${failedKey}|${msgKey}|${historyLoading}|${historyError}|${sendBusy}|${sendError}|${optimisticUserText}`;
+    const imgKey = pendingImages.map((im) => `${im.name}:${im.dataUrl.length}`).join(',');
+    const renderKey = `${plan.stateId}|${plan.statusText}|${waitingKey}|${runningKey}|${failedKey}|${msgKey}|${imgKey}|${historyLoading}|${historyError}|${sendBusy}|${sendError}|${optimisticUserText}`;
     if (renderKey === lastRenderedDrawerKey && drawerEl.children.length > 0) return;
     lastRenderedDrawerKey = renderKey;
 
@@ -348,8 +351,11 @@ export function initCeoFloatingBall({
       </div>
       <form class="ceo-fab-composer" id="ha-ceo-fab-form">
         ${sendError ? `<div class="ceo-fab-inline-error">${esc(sendError)}</div>` : ''}
+        ${pendingImages.length > 0 ? `<div class="ceo-fab-attachments" aria-label="待发送图片">${pendingImages.map((im, idx) => `<span class="ceo-fab-attach-chip"><img src="${esc(im.dataUrl)}" alt="${esc(im.name || 'image')}" /><button type="button" class="ceo-fab-attach-del" data-ceo-fab-del-img="${idx}" aria-label="移除图片">×</button></span>`).join('')}</div>` : ''}
+        <input type="file" id="ha-ceo-fab-file-input" accept="image/*" multiple hidden />
         <div class="ceo-fab-composer-row">
-          <textarea id="ha-ceo-fab-input" class="ceo-fab-input" rows="2" placeholder="和 CEO 直接对话...（Enter 发送，Shift+Enter 换行）"${sendBusy ? ' disabled' : ''}>${esc(draftText)}</textarea>
+          <button type="button" class="subtle-btn ceo-fab-attach-btn" id="ha-ceo-fab-attach-btn" title="添加图片发给 CEO" aria-label="添加图片"${sendBusy ? ' disabled' : ''}>+</button>
+          <textarea id="ha-ceo-fab-input" class="ceo-fab-input" rows="2" placeholder="直接和 CEO 对话或发图...（Enter 发送）"${sendBusy ? ' disabled' : ''}>${esc(draftText)}</textarea>
           <button type="submit" class="send-btn ceo-fab-send-btn"${sendBusy ? ' disabled' : ''}>${sendBusy ? '发送中' : '发送'}</button>
         </div>
       </form>
@@ -479,6 +485,10 @@ export function initCeoFloatingBall({
     dragState = null;
     fabBtn.classList.remove('is-dragging');
     if (wasMoved && savedPos) {
+      const vw = typeof window !== 'undefined' ? window.innerWidth : 1280;
+      const snapLeft = (savedPos.x + FAB_SIZE / 2) < vw / 2;
+      const snappedX = snapLeft ? FAB_EDGE_MARGIN : Math.max(FAB_EDGE_MARGIN, vw - FAB_SIZE - FAB_EDGE_MARGIN);
+      savedPos = applyPosition({ x: snappedX, y: savedPos.y });
       writeStorage(POS_STORAGE_KEY, JSON.stringify(savedPos));
     } else if (!wasMoved) {
       if (drawerOpen) close();
@@ -499,6 +509,20 @@ export function initCeoFloatingBall({
       close();
       return;
     }
+    const delImgBtn = e.target.closest('[data-ceo-fab-del-img]');
+    if (delImgBtn) {
+      const idx = Number(delImgBtn.getAttribute('data-ceo-fab-del-img'));
+      if (Number.isInteger(idx) && idx >= 0 && idx < pendingImages.length) {
+        pendingImages = pendingImages.filter((_, i) => i !== idx);
+        lastRenderedDrawerKey = '';
+        renderDrawer({ allowWhenTyping: true });
+      }
+      return;
+    }
+    if (e.target.closest('#ha-ceo-fab-attach-btn')) {
+      drawerEl.querySelector('#ha-ceo-fab-file-input')?.click?.();
+      return;
+    }
     if (e.target.closest('[data-ceo-fab-native-float]')) {
       toggleNativeGlobalFloatingWindow(true);
       return;
@@ -506,6 +530,25 @@ export function initCeoFloatingBall({
     if (e.target.closest('[data-ceo-fab-jump]')) {
       close();
       if (typeof onJumpToCeoSession === 'function') onJumpToCeoSession();
+    }
+  });
+
+  drawerEl.addEventListener('change', (e) => {
+    const fileInput = e.target?.closest?.('#ha-ceo-fab-file-input');
+    if (!fileInput || !fileInput.files?.length) return;
+    const files = Array.from(fileInput.files).slice(0, 4);
+    fileInput.value = '';
+    for (const file of files) {
+      if (!file.type || !file.type.startsWith('image/')) continue;
+      const reader = new FileReader();
+      reader.onload = () => {
+        const dataUrl = typeof reader.result === 'string' ? reader.result : '';
+        if (!dataUrl) return;
+        pendingImages = [...pendingImages.slice(-3), { name: file.name || 'image', dataUrl }];
+        lastRenderedDrawerKey = '';
+        if (drawerOpen) renderDrawer({ allowWhenTyping: true });
+      };
+      reader.readAsDataURL(file);
     }
   });
 
@@ -528,16 +571,20 @@ export function initCeoFloatingBall({
     e.preventDefault();
     const inputEl = form.querySelector('#ha-ceo-fab-input');
     const text = String(inputEl?.value || '').trim();
-    if (!text || sendBusy) return;
+    const imagesToSend = pendingImages.map((im) => im.dataUrl).filter(Boolean);
+    if ((!text && imagesToSend.length === 0) || sendBusy) return;
+    const effectiveInput = text || (imagesToSend.length === 1 ? '请查看我发送的图片。' : `请查看我发送的 ${imagesToSend.length} 张图片。`);
+    const prevImages = pendingImages;
     sendBusy = true;
     sendError = '';
-    optimisticUserText = text;
+    optimisticUserText = effectiveInput;
     draftText = '';
+    pendingImages = [];
     lastRenderedDrawerKey = '';
     renderDrawer({ allowWhenTyping: true });
     const { agentKey } = resolveGlobalCeoMeta(state);
     try {
-      await apiClient.sendChat({ input: text, agentKey, mode: 'queue' });
+      await apiClient.sendChat({ input: effectiveInput, agentKey, mode: 'queue', images: imagesToSend });
       sendBusy = false;
       lastRenderedDrawerKey = '';
       renderDrawer({ allowWhenTyping: true });
@@ -547,6 +594,7 @@ export function initCeoFloatingBall({
       sendBusy = false;
       optimisticUserText = '';
       draftText = text;
+      pendingImages = prevImages;
       sendError = `发送失败：${String(err?.message || err)}`;
       lastRenderedDrawerKey = '';
       renderDrawer({ allowWhenTyping: true });

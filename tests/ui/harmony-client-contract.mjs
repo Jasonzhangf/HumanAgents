@@ -264,14 +264,26 @@ test('Harmony autoFloatOnExit preference and bridge command gate on capabilities
   }
 });
 
-test('Harmony global-float.ets renders compact 1:1 translucent circular orb with large legible text', () => {
+test('Harmony global-float.ets uses official floatingBall API (never PiPWindow) and opens CEO quick chat drawer', () => {
   const floatPath = new URL('../../clients/harmony/entry/src/main/ets/client/global-float.ets', import.meta.url);
   const src = fs.readFileSync(floatPath, 'utf8');
-  assert.match(src, /contentWidth:\s*CEO_PIP_WINDOW_SPEC\.contentWidth/);
-  assert.match(src, /contentHeight:\s*CEO_PIP_WINDOW_SPEC\.contentHeight/);
-  assert.match(src, /borderRadius\(999\)/);
-  assert.match(src, /backgroundColor\(Color\.Transparent\)/);
-  assert.match(src, /fontSize\(this\.snapshot\.badgeCount > 0 \? 28 : 22\)/);
-  assert.match(src, /fontSize\(15\)/);
-  assert.match(src, /prepareAutoStart\(\)/);
+  assert.doesNotMatch(src, /PiPWindow|VIDEO_LIVE|startPiP/, 'Must not fall back to oversized PiP video preview window');
+  assert.match(src, /floatingBall\.create/);
+  assert.match(src, /startFloatingBall/);
+  assert.match(src, /restoreMainWindow/);
+  assert.match(src, /onOpenQuickCeo/);
+  assert.match(src, /USE_FLOAT_BALL/);
+  assert.match(src, /code === 201/);
+
+  const indexPath = new URL('../../clients/harmony/entry/src/main/ets/pages/Index.ets', import.meta.url);
+  const indexSrc = fs.readFileSync(indexPath, 'utf8');
+  assert.doesNotMatch(indexSrc, /ha_pip_anchor|XComponent\(/);
+  assert.match(indexSrc, /__HA_OPEN_CEO_DRAWER__/);
+
+  const fabPath = new URL('../../docs/ui/components/ceo-floating-ball.js', import.meta.url);
+  const fabSrc = fs.readFileSync(fabPath, 'utf8');
+  assert.match(fabSrc, /const FAB_SIZE = 44;/);
+  assert.match(fabSrc, /snapLeft/);
+  assert.match(fabSrc, /ha-ceo-fab-file-input/);
+  assert.match(fabSrc, /images:\s*imagesToSend/);
 });

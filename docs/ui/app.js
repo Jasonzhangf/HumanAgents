@@ -340,6 +340,9 @@ const ensureUserFacingComposerSession = () => {
 };
 
 window.__HA_FOCUS_CEO__ = focusGlobalCeoSession;
+window.__HA_OPEN_CEO_DRAWER__ = () => {
+  ceoFab?.open?.();
+};
 window.__HA_ENSURE_COMPOSER_SESSION__ = ensureUserFacingComposerSession;
 
 ceoFab = initCeoFloatingBall({

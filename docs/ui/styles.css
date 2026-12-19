@@ -8963,12 +8963,15 @@ details.live-step-item.is-running > .live-step-row .live-step-icon { color: #e4e
 
 .ceo-fab-btn {
   position: fixed;
-  width: 48px;
-  height: 48px;
+  width: 44px;
+  height: 44px;
   border-radius: 999px;
   padding: 0;
-  border: 1.5px solid rgba(255, 255, 255, 0.22);
-  background: radial-gradient(circle at 32% 28%, rgba(39, 39, 42, 0.96), rgba(15, 15, 18, 0.98));
+  border: 1.5px solid rgba(255, 255, 255, 0.24);
+  background: rgba(24, 24, 28, 0.72);
+  backdrop-filter: blur(12px);
+  -webkit-backdrop-filter: blur(12px);
+  opacity: 0.80;
   color: #f4f4f5;
   cursor: grab;
   pointer-events: auto;
@@ -8977,10 +8980,13 @@ details.live-step-item.is-running > .live-step-row .live-step-icon { color: #e4e
   display: inline-flex;
   align-items: center;
   justify-content: center;
-  box-shadow: 0 8px 24px rgba(0, 0, 0, 0.48), 0 0 0 1px rgba(255, 255, 255, 0.06) inset;
-  transition: transform 150ms cubic-bezier(0.2, 0, 0, 1), border-color 180ms ease, box-shadow 180ms ease;
+  box-shadow: 0 6px 20px rgba(0, 0, 0, 0.42), 0 0 0 1px rgba(255, 255, 255, 0.08) inset;
+  transition: left 220ms cubic-bezier(0.22, 1, 0.36, 1), top 180ms ease, opacity 160ms ease, transform 150ms cubic-bezier(0.2, 0, 0, 1), border-color 180ms ease, box-shadow 180ms ease;
 }
-.ceo-fab-btn:hover {
+.ceo-fab-btn:hover,
+.ceo-fab-btn:focus-visible,
+.ceo-fab-btn[aria-expanded="true"] {
+  opacity: 1;
   transform: scale(1.06);
 }
 .ceo-fab-btn:focus-visible {
@@ -8989,6 +8995,7 @@ details.live-step-item.is-running > .live-step-row .live-step-icon { color: #e4e
 }
 .ceo-fab-btn.is-dragging {
   cursor: grabbing;
+  opacity: 1;
   transform: scale(1.08);
   transition: none;
 }
@@ -9294,6 +9301,53 @@ details.live-step-item.is-running > .live-step-row .live-step-icon { color: #e4e
   display: flex;
   align-items: flex-end;
   gap: 8px;
+}
+.ceo-fab-attach-btn {
+  flex-shrink: 0;
+  width: 32px;
+  height: 32px;
+  padding: 0;
+  border-radius: 999px;
+  font-size: 16px;
+  line-height: 1;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+}
+.ceo-fab-attachments {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  margin-bottom: 6px;
+}
+.ceo-fab-attach-chip {
+  position: relative;
+  display: inline-flex;
+  width: 44px;
+  height: 44px;
+  border-radius: 8px;
+  overflow: hidden;
+  border: 1px solid rgba(255, 255, 255, 0.16);
+}
+.ceo-fab-attach-chip img {
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+}
+.ceo-fab-attach-del {
+  position: absolute;
+  top: 2px;
+  right: 2px;
+  width: 16px;
+  height: 16px;
+  padding: 0;
+  border: none;
+  border-radius: 999px;
+  background: rgba(0, 0, 0, 0.72);
+  color: #f4f4f5;
+  font-size: 11px;
+  line-height: 1;
+  cursor: pointer;
 }
 .ceo-fab-input {
   flex: 1 1 auto;

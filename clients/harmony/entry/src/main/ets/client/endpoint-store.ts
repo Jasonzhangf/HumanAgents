@@ -21,7 +21,7 @@ export class EndpointStore {
   }
 
   loadAutoFloatOnExit(): boolean {
-    return this.prefs.getSync(EndpointStore.AUTO_FLOAT_ON_EXIT, true) as boolean;
+    return this.prefs.getSync(EndpointStore.AUTO_FLOAT_ON_EXIT, false) as boolean;
   }
 
   async saveAutoFloatOnExit(enabled: boolean): Promise<void> {

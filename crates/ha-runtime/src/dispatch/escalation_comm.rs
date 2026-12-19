@@ -656,17 +656,125 @@ pub(super) fn op_user_reply(ctx: &KernelToolCtx<'_>) -> Result<String, String> {
             "user.reply 仅允许交互 Agent 或全局 CEO 在面向用户的会话中调用。",
         );
     }
-    let message = ctx
-        .args
-        .req_str_with("message", "user.reply 的 message 不能为空。")?;
+
+    let raw_args = &ctx.call.arguments;
+    let opt_str_field = |key: &str| -> Option<String> {
+        raw_args
+            .get(key)
+            .and_then(serde_json::Value::as_str)
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(ToString::to_string)
+    };
+
+    let title = opt_str_field("title");
+    let message = opt_str_field("message");
+    let html_path = opt_str_field("htmlPath").or_else(|| opt_str_field("html_path"));
+    let html = opt_str_field("html");
+    let url = opt_str_field("url");
+    let mermaid = opt_str_field("mermaid");
+
+    let table = raw_args
+        .get("table")
+        .and_then(serde_json::Value::as_object)
+        .map(|obj| {
+            let caption = obj
+                .get("caption")
+                .and_then(serde_json::Value::as_str)
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .map(ToString::to_string);
+            let headers = obj
+                .get("headers")
+                .and_then(serde_json::Value::as_array)
+                .map(|arr| {
+                    arr.iter()
+                        .map(|v| match v {
+                            serde_json::Value::String(s) => s.clone(),
+                            other => other.to_string(),
+                        })
+                        .collect::<Vec<String>>()
+                })
+                .unwrap_or_default();
+            let rows = obj
+                .get("rows")
+                .and_then(serde_json::Value::as_array)
+                .map(|arr| {
+                    arr.iter()
+                        .filter_map(serde_json::Value::as_array)
+                        .map(|r| {
+                            r.iter()
+                                .map(|v| match v {
+                                    serde_json::Value::String(s) => s.clone(),
+                                    serde_json::Value::Null => String::new(),
+                                    other => other.to_string(),
+                                })
+                                .collect::<Vec<String>>()
+                        })
+                        .collect::<Vec<Vec<String>>>()
+                })
+                .unwrap_or_default();
+            ha_operators::user_reply_op::UserReplyTableSpec {
+                caption,
+                headers,
+                rows,
+            }
+        });
+
+    let files = raw_args
+        .get("files")
+        .and_then(serde_json::Value::as_array)
+        .map(|arr| {
+            arr.iter()
+                .filter_map(|item| {
+                    let obj = item.as_object()?;
+                    let path = obj.get("path")?.as_str()?.trim();
+                    if path.is_empty() {
+                        return None;
+                    }
+                    let label = obj
+                        .get("label")
+                        .and_then(serde_json::Value::as_str)
+                        .map(str::trim)
+                        .filter(|s| !s.is_empty())
+                        .map(ToString::to_string);
+                    Some(ha_operators::user_reply_op::UserReplyFileSpec {
+                        label,
+                        path: path.to_string(),
+                    })
+                })
+                .collect::<Vec<_>>()
+        })
+        .unwrap_or_default();
+
+    let images = ctx.args.opt_str_vec("images");
+    let has_table = table.is_some();
+    let has_html = html_path.is_some() || html.is_some();
+    let file_count = files.len();
+    let image_count = images.len();
+
+    let input = ha_operators::user_reply_op::UserReplyPresentationInput {
+        title: title.clone(),
+        message,
+        table,
+        html_path,
+        html,
+        url,
+        mermaid,
+        files,
+        images,
+    };
+    let rendered = ha_operators::user_reply_op::format_user_reply_markdown(&input)
+        .map_err(|msg| err_text(AgentErrorCode::InvalidInput, &msg))?;
+
     let kind = ctx.args.str_or("kind", "progress");
-    let focus = ctx.args.trimmed("focus");
+    let focus = ctx.args.trimmed("focus").or(title.as_deref());
     if let Some(f) = focus {
         ctx.rt.set_task_live_focus(ctx.task_id, f);
     }
     ctx.rt.append_chat(
         "assistant",
-        message,
+        &rendered,
         Some(ctx.holder),
         Some(ctx.task_id),
         &[],
@@ -675,6 +783,10 @@ pub(super) fn op_user_reply(ctx: &KernelToolCtx<'_>) -> Result<String, String> {
         "replied": true,
         "kind": kind,
         "focus": focus,
+        "hasTable": has_table,
+        "hasHtml": has_html,
+        "fileCount": file_count,
+        "imageCount": image_count,
         "agentKey": ctx.holder,
     }))
 }

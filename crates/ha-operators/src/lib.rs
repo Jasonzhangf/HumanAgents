@@ -50,6 +50,7 @@ pub mod subjects;
 pub mod system_metrics_op;
 pub mod task_ops;
 pub mod tool_ops;
+pub mod user_reply_op;
 pub mod vault_op;
 pub mod wasm_chips;
 pub mod zterm_bridge_op;
@@ -81,6 +82,7 @@ pub mod pure {
     pub use crate::review_op;
     pub use crate::stream_fold_op;
     pub use crate::system_metrics_op;
+    pub use crate::user_reply_op;
 }
 
 /// Effectful execution operators (storage journal, shell/fs tools, and HTTP model codecs).
