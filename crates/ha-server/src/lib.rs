@@ -239,6 +239,19 @@ mod tests {
     }
 
     #[test]
+    fn acp_method_table_matches_acp_op_contract_methods() {
+        let registered: BTreeSet<&str> = acp::ACP_METHOD_TABLE.iter().map(|r| r.method).collect();
+        let contracted: BTreeSet<&str> = ha_config::ACP_OP_CONTRACT_TABLE
+            .iter()
+            .map(|r| r.method)
+            .collect();
+        assert_eq!(
+            registered, contracted,
+            "ACP_METHOD_TABLE drifted from ACP_OP_CONTRACT_TABLE"
+        );
+    }
+
+    #[test]
     fn http_protocol_route_table_paths_are_unique_and_ablate_legacy_duplicates() {
         let mut seen = BTreeSet::new();
         for row in HTTP_PROTOCOL_ROUTE_TABLE {

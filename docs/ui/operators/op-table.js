@@ -22,6 +22,8 @@ export {
   lookupRegisteredToolLabel,
   lookupRegisteredFileIoKind,
   lookupRegisteredToolSummaryKind,
+  listRegisteredCliCommands,
+  listRegisteredCliBugOps,
 } from './operation-registry.js';
 
 export function findOpEntry(entity, opName) {

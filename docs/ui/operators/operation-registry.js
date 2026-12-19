@@ -12,6 +12,8 @@ const OPERATION_REGISTRY_TABLE = {
   toolLabels: new Map(),
   fileIoKinds: new Map(),
   toolSummaryKinds: new Map(),
+  cliCommands: [],
+  cliBugOps: [],
 };
 
 export function hydrateOperationRegistryFromSchema(registry) {
@@ -29,6 +31,8 @@ export function hydrateOperationRegistryFromSchema(registry) {
   OPERATION_REGISTRY_TABLE.aliases = aliases;
   OPERATION_REGISTRY_TABLE.events = Array.isArray(registry.events) ? registry.events : [];
   OPERATION_REGISTRY_TABLE.httpGatewayRoutes = Array.isArray(registry.httpGatewayRoutes) ? registry.httpGatewayRoutes : [];
+  OPERATION_REGISTRY_TABLE.cliCommands = Array.isArray(registry.cliCommands) ? registry.cliCommands : [];
+  OPERATION_REGISTRY_TABLE.cliBugOps = Array.isArray(registry.cliBugOps) ? registry.cliBugOps : [];
   OPERATION_REGISTRY_TABLE.toolLabels = new Map();
   OPERATION_REGISTRY_TABLE.fileIoKinds = new Map();
   OPERATION_REGISTRY_TABLE.toolSummaryKinds = new Map();
@@ -89,4 +93,12 @@ export function lookupRegisteredToolSummaryKind(nameOrAlias) {
   if (!raw) return '';
   const canonical = resolveRegisteredOperationId(raw) || raw;
   return OPERATION_REGISTRY_TABLE.toolSummaryKinds.get(canonical) || OPERATION_REGISTRY_TABLE.toolSummaryKinds.get(raw) || '';
+}
+
+export function listRegisteredCliCommands() {
+  return OPERATION_REGISTRY_TABLE.cliCommands.slice();
+}
+
+export function listRegisteredCliBugOps() {
+  return OPERATION_REGISTRY_TABLE.cliBugOps.slice();
 }
