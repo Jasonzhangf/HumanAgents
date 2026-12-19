@@ -259,10 +259,13 @@ export function syncProviderSelector(rtStatusRes = null) {
   const selEl = document.getElementById('provider-select');
   const modelWrapEl = document.getElementById('model-select-wrap');
   const modelSelEl = document.getElementById('model-select');
-  if (!selEl) return;
+  const pickerBtnEl = document.getElementById('composer-provider-picker-btn');
+  const pickerLabelEl = document.getElementById('composer-provider-picker-label');
+  const projOverrideBtnEl = document.getElementById('composer-project-override-btn');
+  if (!selEl && !pickerBtnEl) return;
   // Never mutate `<select>` options while the user has the native dropdown or mobile sheet open.
   if (
-    document.activeElement === selEl
+    (selEl && document.activeElement === selEl)
     || (modelSelEl && document.activeElement === modelSelEl)
     || document.querySelector('.ha-select-sheet-overlay')
   ) {
@@ -285,17 +288,32 @@ export function syncProviderSelector(rtStatusRes = null) {
       ? `深度审计固定 · ${provLabel}${slotModel ? ` · ${slotModel}` : ''}`
       : '深度审计固定 · 请在系统设置配置 Auditor 模型';
     const lockedHtml = `<option value="${esc(slotPid)}">${esc(displayText)}</option>`;
-    if (selEl.innerHTML !== lockedHtml) selEl.innerHTML = lockedHtml;
-    selEl.value = slotPid;
-    selEl.disabled = true;
-    selEl.title = '深度审计 Auditor 固定使用系统设置中配置的独立审计模型，不跟随全局默认 Provider';
+    if (selEl) {
+      if (selEl.innerHTML !== lockedHtml) selEl.innerHTML = lockedHtml;
+      selEl.value = slotPid;
+      selEl.disabled = true;
+      selEl.title = '深度审计 Auditor 固定使用系统设置中配置的独立审计模型，不跟随全局默认 Provider';
+    }
+    if (pickerBtnEl) {
+      pickerBtnEl.disabled = true;
+      pickerBtnEl.classList.remove('is-project-override');
+      pickerBtnEl.title = '深度审计 Auditor 固定使用系统设置中配置的独立审计模型，不跟随全局默认 Provider';
+    }
+    if (pickerLabelEl) pickerLabelEl.textContent = displayText;
+    if (projOverrideBtnEl) projOverrideBtnEl.classList.add('hidden');
     if (modelWrapEl) modelWrapEl.classList.add('hidden');
     void refreshComposerQuotaPill(slotPid, false);
     return;
   }
 
-  selEl.disabled = false;
-  selEl.title = '选择执行 Provider（选定后再从右侧下拉选择模型；留默认则按系统设置中的角色路由执行）';
+  if (selEl) {
+    selEl.disabled = false;
+    selEl.title = '选择执行 Provider（选定后再从右侧下拉选择模型；留默认则按系统设置中的角色路由执行）';
+  }
+  if (pickerBtnEl) {
+    pickerBtnEl.disabled = false;
+    pickerBtnEl.title = '点击先选择 Provider，再进入挑选该 Provider 支持的模型';
+  }
   if (modelWrapEl) modelWrapEl.classList.remove('hidden');
   if (providers.length === 0) return;
 
@@ -333,19 +351,46 @@ export function syncProviderSelector(rtStatusRes = null) {
       return `<option value="${esc(p.id)}">${esc(`${kindPrefix}${title}`)}${p.isDefault ? ' (全局默认)' : ''}</option>`;
     }),
   ].join('');
-  if (selEl.innerHTML !== optsHtml) {
-    selEl.innerHTML = optsHtml;
+  if (selEl) {
+    if (selEl.innerHTML !== optsHtml) {
+      selEl.innerHTML = optsHtml;
+    }
+    const currentVal = state.selectedProviderId || '';
+    if (currentVal && providers.some((p) => p.id === currentVal)) {
+      selEl.value = currentVal;
+    } else {
+      selEl.value = '';
+    }
   }
-  const currentVal = state.selectedProviderId || '';
-  if (currentVal && providers.some((p) => p.id === currentVal)) {
-    selEl.value = currentVal;
-  } else {
-    selEl.value = '';
+  const activeSelVal = (state.selectedProviderId && providers.some((p) => p.id === state.selectedProviderId))
+    ? state.selectedProviderId
+    : '';
+  const effectiveProvId = activeSelVal || roleDefaultPid || state.defaultProvider;
+  const effectiveProvObj = providers.find((p) => p.id === effectiveProvId);
+  const fallbackModel = activeSelVal
+    ? (providers.find((p) => p.id === activeSelVal)?.model || '')
+    : (roleSlot?.model || state.defaultModel || effectiveProvObj?.model || '');
+  const hasAnyProjectOverride = Boolean(
+    isProjectScoped && activeProjOverride && (
+      activeProjOverride.defaultProvider
+      || activeProjOverride.defaultModel
+      || (activeProjOverride.subagentDefaults && Object.keys(activeProjOverride.subagentDefaults).length > 0)
+    )
+  );
+  const hasSelectionOverride = Boolean(activeSelVal || state.selectedModelId);
+  if (pickerLabelEl) {
+    const provDisplay = effectiveProvObj ? (effectiveProvObj.label || effectiveProvObj.id) : (effectiveProvId || '默认 Provider');
+    const modelDisplay = state.selectedModelId || fallbackModel || '默认模型';
+    pickerLabelEl.textContent = hasSelectionOverride
+      ? `${provDisplay} · ${modelDisplay}`
+      : `默认 · ${provDisplay} · ${modelDisplay}`;
   }
-  const effectiveProvId = selEl.value || roleDefaultPid || state.defaultProvider;
-  const fallbackModel = selEl.value
-    ? (providers.find((p) => p.id === selEl.value)?.model || '')
-    : (roleSlot?.model || state.defaultModel || providers.find((p) => p.id === effectiveProvId)?.model || '');
+  if (pickerBtnEl) {
+    pickerBtnEl.classList.toggle('is-project-override', hasAnyProjectOverride || hasSelectionOverride);
+  }
+  if (projOverrideBtnEl) {
+    projOverrideBtnEl.classList.toggle('hidden', !hasAnyProjectOverride);
+  }
   rebuildComposerModelOptions(effectiveProvId, state.selectedModelId || '', fallbackModel);
   void refreshComposerQuotaPill(effectiveProvId, false);
   renderComposerContextIndicator(agent);

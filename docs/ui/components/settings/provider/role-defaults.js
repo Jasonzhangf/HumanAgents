@@ -85,6 +85,95 @@ export function createRoleDefaultsBinder(state) {
       });
     });
 
+    const discoverAndPersistForProvider = async (target) => {
+      const res = await apiClient.discoverProviderModels({
+        id: target.id,
+        kind: target.kind,
+        protocol: target.protocol || undefined,
+        baseUrl: target.baseUrl || undefined,
+        persist: true,
+      });
+      const models = Array.isArray(res?.models) ? res.models : [];
+      if (res?.ok !== false && models.length > 0) {
+        return { ok: true, count: models.length, source: res?.source || '', pool: res?.pool || null };
+      }
+      return {
+        ok: false,
+        count: 0,
+        error: res?.error || res?.note || '未拉取到可用模型',
+        pool: null,
+      };
+    };
+
+    modal.querySelectorAll('[data-prov-row-discover]').forEach((btn) => {
+      btn.addEventListener('click', async () => {
+        const id = btn.getAttribute('data-prov-row-discover');
+        const target = pool.find((x) => x.id === id);
+        if (!target || state.rowDiscoverBusy[id] || state.discoverAllBusy) return;
+        state.rowDiscoverBusy[id] = true;
+        state.rowDiscoverResults[id] = null;
+        await renderModal(result.data);
+        let nextData = null;
+        try {
+          const outcome = await discoverAndPersistForProvider(target);
+          state.rowDiscoverResults[id] = outcome;
+          shared.feedbackText = outcome.ok
+            ? `✓ 「${id}」已自动拉取并保存 ${outcome.count} 个支持模型。`
+            : `✗ 「${id}」拉取模型失败：${outcome.error}`;
+          if (outcome.ok && Array.isArray(outcome.pool) && result.data) {
+            nextData = { ...result.data, pool: outcome.pool };
+          }
+        } catch (err) {
+          const msg = err?.message || String(err);
+          state.rowDiscoverResults[id] = { ok: false, count: 0, error: msg };
+          shared.feedbackText = `✗ 「${id}」拉取模型失败：${msg}`;
+        } finally {
+          state.rowDiscoverBusy[id] = false;
+        }
+        await renderModal(nextData);
+        if (nextData) await onChanged?.();
+      });
+    });
+
+    document.getElementById('prov-discover-all-btn')?.addEventListener('click', async () => {
+      const targets = pool.filter((p) => p && p.enabled !== false);
+      if (targets.length === 0 || state.discoverAllBusy) return;
+      state.discoverAllBusy = true;
+      for (const t of targets) state.rowDiscoverBusy[t.id] = true;
+      shared.feedbackText = `正在并发拉取 ${targets.length} 个 Provider 的支持模型…`;
+      await renderModal(result.data);
+      let okCount = 0;
+      let failCount = 0;
+      let latestPool = null;
+      try {
+        const outcomes = await Promise.all(targets.map(async (t) => {
+          try {
+            const out = await discoverAndPersistForProvider(t);
+            return { id: t.id, out };
+          } catch (err) {
+            return { id: t.id, out: { ok: false, count: 0, error: err?.message || String(err), pool: null } };
+          }
+        }));
+        for (const { id, out } of outcomes) {
+          state.rowDiscoverResults[id] = out;
+          state.rowDiscoverBusy[id] = false;
+          if (out.ok) {
+            okCount += 1;
+            if (Array.isArray(out.pool)) latestPool = out.pool;
+          } else {
+            failCount += 1;
+          }
+        }
+        shared.feedbackText = `模型拉取完成：成功 ${okCount} 个，失败 ${failCount} 个${okCount > 0 ? '（已写入 config.toml）' : ''}。`;
+      } finally {
+        state.discoverAllBusy = false;
+        for (const t of targets) state.rowDiscoverBusy[t.id] = false;
+      }
+      const nextData = (latestPool && result.data) ? { ...result.data, pool: latestPool } : null;
+      await renderModal(nextData);
+      if (okCount > 0) await onChanged?.();
+    });
+
     modal.querySelectorAll('[data-prov-edit]').forEach((btn) => {
       btn.addEventListener('click', async () => {
         stopOAuthPolling();
@@ -105,8 +194,11 @@ export function createRoleDefaultsBinder(state) {
         state.saveFeedback = null;
         shared.feedbackText = '';
         await renderModal(result.data);
-        if (spec.supportsOAuth && target.oauthStatus?.authorized) {
-          await state.runDiscoverForDraft?.(false);
+        const shouldAutoDiscover = spec.supportsOAuth
+          ? Boolean(target.oauthStatus?.authorized)
+          : state.draft.models.length <= 1;
+        if (shouldAutoDiscover) {
+          await state.runDiscoverForDraft?.(true);
           await renderModal(result.data);
         }
       });

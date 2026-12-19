@@ -31,6 +31,8 @@ pub struct ProviderDiscoverReq {
     pub api_key: Option<String>,
     #[serde(default)]
     pub headers: BTreeMap<String, String>,
+    #[serde(default)]
+    pub persist: bool,
 }
 
 #[derive(Debug, Clone, Deserialize)]
@@ -338,6 +340,64 @@ impl KernelRuntime {
         Ok(refreshed)
     }
 
+    /// Merges discovered models into an existing provider pool entry and persists to `config.toml`.
+    fn persist_discovered_models(
+        &self,
+        provider_id: &str,
+        models: &[String],
+    ) -> Result<Option<Value>, KernelError> {
+        let clean_id = provider_id.trim();
+        if clean_id.is_empty() || models.is_empty() {
+            return Ok(None);
+        }
+        let existing = {
+            let st = self.state.read().unwrap_or_else(|e| e.into_inner());
+            st.provider_pool.get(clean_id).cloned()
+        };
+        let Some(mut entry) = existing else {
+            return Ok(None);
+        };
+        let mut merged: Vec<String> = Vec::with_capacity(models.len() + entry.models.len());
+        for raw in models.iter().chain(entry.models.iter()) {
+            let t = raw.trim();
+            if !t.is_empty() && !merged.iter().any(|x| x == t) {
+                merged.push(t.to_string());
+            }
+        }
+        if merged.is_empty() {
+            return Ok(None);
+        }
+        entry.models = merged;
+        if entry.model.as_deref().map(str::trim).unwrap_or("").is_empty() {
+            entry.model = entry.models.first().cloned();
+        }
+        let view = self.upsert_provider_pool_entry(entry)?;
+        Ok(Some(view))
+    }
+
+    fn attach_persisted_models(
+        &self,
+        req: &ProviderDiscoverReq,
+        models: &[String],
+        payload: &mut Value,
+    ) -> Result<(), KernelError> {
+        if !req.persist || models.is_empty() {
+            return Ok(());
+        }
+        let Some(pid) = req.id.as_deref().map(str::trim).filter(|s| !s.is_empty()) else {
+            return Ok(());
+        };
+        if let Some(view) = self.persist_discovered_models(pid, models)? {
+            if let Some(obj) = payload.as_object_mut() {
+                obj.insert("persisted".into(), Value::Bool(true));
+                if let Some(pool) = view.get("pool") {
+                    obj.insert("pool".into(), pool.clone());
+                }
+            }
+        }
+        Ok(())
+    }
+
     /// Discovers available models for a provider draft (live `/codex/models` for authorized Codex OAuth, `/v1/models` for HTTP).
     pub async fn discover_provider_models(&self, req: &ProviderDiscoverReq) -> Result<Value, KernelError> {
         let kind = req.kind.trim().to_ascii_lowercase();
@@ -367,14 +427,16 @@ impl KernelRuntime {
                     )
                     .await
                     .map_err(KernelError::Invalid)?;
-                    return Ok(json!({
+                    let mut payload = json!({
                         "ok": true,
                         "source": "codex-live",
                         "clientVersion": ver,
                         "models": live_models,
                         "oauthStatus": self.codex_oauth_status(id),
                         "hasLocalCodexAuth": has_local_codex_auth_file(),
-                    }));
+                    });
+                    self.attach_persisted_models(req, &live_models, &mut payload)?;
+                    return Ok(payload);
                 }
             }
             let models: Vec<String> = CODEX_CATALOG_MODELS.iter().map(|s| (*s).to_string()).collect();
@@ -390,12 +452,14 @@ impl KernelRuntime {
         if kind == "agy" {
             match crate::agy_backend::list_agy_models().await {
                 Ok(models) => {
-                    return Ok(json!({
+                    let mut payload = json!({
                         "ok": true,
                         "source": "agy-cli",
                         "models": models,
                         "note": "已从本机 `agy models` 拉取实时可用模型列表",
-                    }));
+                    });
+                    self.attach_persisted_models(req, &models, &mut payload)?;
+                    return Ok(payload);
                 }
                 Err(e) => {
                     return Ok(json!({
@@ -410,12 +474,14 @@ impl KernelRuntime {
         if kind == "pi" {
             match crate::pi_backend::list_pi_models().await {
                 Ok(models) => {
-                    return Ok(json!({
+                    let mut payload = json!({
                         "ok": true,
                         "source": "pi-cli",
                         "models": models,
                         "note": "已从本机 `pi --list-models` 拉取实时可用模型列表",
-                    }));
+                    });
+                    self.attach_persisted_models(req, &models, &mut payload)?;
+                    return Ok(payload);
                 }
                 Err(e) => {
                     return Ok(json!({
@@ -468,11 +534,13 @@ impl KernelRuntime {
         let models = discover_http_models(&self.client, protocol, base_url, api_key, &headers)
             .await
             .map_err(KernelError::Invalid)?;
-        Ok(json!({
+        let mut payload = json!({
             "ok": true,
             "source": "endpoint",
             "models": models,
-        }))
+        });
+        self.attach_persisted_models(req, &models, &mut payload)?;
+        Ok(payload)
     }
 
     /// Fetches real-time subscription quota & credit balance for a `codex-oauth` provider (60s in-memory cache unless `force_refresh`).
@@ -772,4 +840,95 @@ impl KernelRuntime {
         }
     }
 
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    struct TempDirGuard(PathBuf);
+    impl Drop for TempDirGuard {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(&self.0);
+        }
+    }
+
+    #[tokio::test]
+    async fn discover_provider_models_persists_models_to_pool_and_config_toml() {
+        let base_tmp = PathBuf::from("/Volumes/extension/tmp/humanagent");
+        let _ = std::fs::create_dir_all(&base_tmp);
+        let root = TempDirGuard(base_tmp.join(format!("discover-persist-{}", uuid::Uuid::new_v4())));
+        std::fs::create_dir_all(&root.0).unwrap();
+
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let server = tokio::spawn(async move {
+            if let Ok((mut sock, _)) = listener.accept().await {
+                let mut buf = [0u8; 2048];
+                let _ = sock.read(&mut buf).await;
+                let body = r#"{"data":[{"id":"model-alpha"},{"id":"model-beta"}]}"#;
+                let resp = format!(
+                    "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+                    body.len(),
+                    body
+                );
+                let _ = sock.write_all(resp.as_bytes()).await;
+            }
+        });
+
+        let cfg = ha_config::resolve_kernel_config(Some(ha_config::ConfigOverrides {
+            data_root: Some(root.0.clone()),
+            ..Default::default()
+        }));
+        let rt = KernelRuntime::new(cfg, true);
+        rt.upsert_provider_pool_entry(ha_config::ProviderPoolEntry {
+            id: "mock-http".into(),
+            kind: "http".into(),
+            label: Some("Mock HTTP".into()),
+            enabled: true,
+            protocol: Some("responses".into()),
+            base_url: Some(format!("http://{addr}/v1")),
+            api_key: None,
+            profile: None,
+            model: Some("model-alpha".into()),
+            models: vec!["model-alpha".into()],
+            headers: BTreeMap::new(),
+            effort: None,
+            prompt_mode: None,
+            custom_system_prompt: None,
+            timeout_ms: None,
+            first_response_timeout_ms: ha_config::DEFAULT_FIRST_RESPONSE_TIMEOUT_MS,
+        })
+        .unwrap();
+
+        let res = rt
+            .discover_provider_models(&ProviderDiscoverReq {
+                id: Some("mock-http".into()),
+                kind: "http".into(),
+                protocol: Some("responses".into()),
+                base_url: None,
+                api_key: None,
+                headers: BTreeMap::new(),
+                persist: true,
+            })
+            .await
+            .unwrap();
+        let _ = server.await;
+
+        assert_eq!(res["ok"], json!(true));
+        assert_eq!(res["persisted"], json!(true));
+        assert_eq!(res["models"], json!(["model-alpha", "model-beta"]));
+
+        let view = rt.get_provider_pool_config();
+        let entry = view["pool"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|p| p["id"] == "mock-http")
+            .unwrap();
+        assert_eq!(entry["models"], json!(["model-alpha", "model-beta"]));
+
+        let toml_text = std::fs::read_to_string(root.0.join("config.toml")).unwrap();
+        assert!(toml_text.contains("model-beta"), "config.toml must persist discovered models: {toml_text}");
+    }
 }

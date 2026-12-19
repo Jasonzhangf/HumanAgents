@@ -12,7 +12,10 @@ import {
   resolveProjectProviderOverride,
   rebuildComposerModelOptions,
   setComposerOverrideSaveInFlight,
+  mergePoolModelsIntoProviders,
 } from '../views/session-view.js';
+import { openComposerProviderPicker } from '../components/composer-provider-picker.js';
+import { isSingleSessionAgent } from '../operators/op-table.js';
 import { runUiEffect } from '../operators/ui-effect-table.js';
 import {
   buildPhaseDispatcher,
@@ -67,6 +70,8 @@ export function registerSettingsEvents(ctx) {
 
   const providerSelect = document.getElementById('provider-select');
   const modelSelect = document.getElementById('model-select');
+  const providerPickerBtn = document.getElementById('composer-provider-picker-btn');
+  const projectOverrideBtn = document.getElementById('composer-project-override-btn');
   const persistComposerProjectProviderOverride = async () => {
     const { agent, project } = findCurrentSelection();
     const projectId = String(project?.id || agent?.projectId || '').trim();
@@ -99,6 +104,64 @@ export function registerSettingsEvents(ctx) {
       syncProviderSelector();
     }
   };
+  providerPickerBtn?.addEventListener('click', () => {
+    if (providerPickerBtn.disabled) return;
+    const { agent, project } = findCurrentSelection();
+    const activeProjectId = String(project?.id || agent?.projectId || '').trim();
+    const activeRole = agent?.role || '';
+    const routing = state.roleRouting || {};
+    const roleSlot = isSingleSessionAgent(activeRole) ? routing[activeRole] : null;
+    const effDefaultProvId = roleSlot?.provider || state.defaultProvider || '';
+    const effDefaultModelId = roleSlot?.model || state.defaultModel || '';
+    const activeOverride = (activeProjectId && activeProjectId !== 'global')
+      ? resolveProjectProviderOverride(activeProjectId)
+      : null;
+    openComposerProviderPicker({
+      providers: Array.isArray(state.providers) ? state.providers : [],
+      providerPool: Array.isArray(state.providerPool) ? state.providerPool : [],
+      activeProjectId,
+      activeProjectName: project?.name || activeProjectId,
+      activeOverride,
+      selectedProviderId: state.selectedProviderId || '',
+      selectedModelId: state.selectedModelId || '',
+      effectiveDefaultProviderId: effDefaultProvId,
+      effectiveDefaultModelId: effDefaultModelId,
+      onPoolUpdated: (nextPool) => {
+        if (Array.isArray(nextPool)) {
+          state.providerPool = nextPool;
+          state.providers = mergePoolModelsIntoProviders(state.providers, nextPool);
+        }
+      },
+      onOpenProjectSettings: (pid) => {
+        void openSettingsModal({
+          tab: 'providers',
+          routingScope: pid || 'global',
+          onChanged: refreshAll,
+        });
+      },
+      onSelect: ({ providerId, modelId }) => {
+        const nextProv = providerId || '';
+        const nextModel = modelId || '';
+        state.selectedProviderId = nextProv;
+        state.selectedModelId = nextModel;
+        const effectiveProv = nextProv || effDefaultProvId;
+        const fallbackModel = nextProv ? '' : effDefaultModelId;
+        rebuildComposerModelOptions(effectiveProv, nextModel, fallbackModel);
+        syncProviderSelector();
+        void refreshComposerQuotaPill(effectiveProv, false);
+        void persistComposerProjectProviderOverride();
+      },
+    });
+  });
+  projectOverrideBtn?.addEventListener('click', () => {
+    const { agent, project } = findCurrentSelection();
+    const activeProjectId = String(project?.id || agent?.projectId || '').trim();
+    void openSettingsModal({
+      tab: 'providers',
+      routingScope: (activeProjectId && activeProjectId !== 'global') ? activeProjectId : 'global',
+      onChanged: refreshAll,
+    });
+  });
   providerSelect?.addEventListener('change', () => {
     const nextProv = providerSelect.value || '';
     state.selectedProviderId = nextProv;

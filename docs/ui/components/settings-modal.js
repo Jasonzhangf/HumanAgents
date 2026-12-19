@@ -35,12 +35,13 @@ export function closeSettingsModal() {
   modal.innerHTML = '';
 }
 
-export async function openSettingsModal({ tab = 'providers', initialPerms = null, onChanged = null } = {}) {
+export async function openSettingsModal({ tab = 'providers', routingScope = null, initialPerms = null, onChanged = null } = {}) {
   const modal = document.getElementById('ws-modal');
   if (!modal) return;
   stopPermPolling();
 
   const shared = { ...sharedTimers, activeTab: tab || 'providers', feedbackText: '' };
+  let pendingRoutingScroll = Boolean(routingScope && routingScope !== 'global');
   Object.defineProperties(shared, {
     permPollTimer: { get: () => sharedTimers.permPollTimer, set: (value) => { sharedTimers.permPollTimer = value; } },
     oauthPollTimer: { get: () => sharedTimers.oauthPollTimer, set: (value) => { sharedTimers.oauthPollTimer = value; } },
@@ -64,7 +65,13 @@ export async function openSettingsModal({ tab = 'providers', initialPerms = null
   };
 
 
-  const provider = createProviderTab(shared, { modal, renderModal: (...args) => renderModal(...args), onChanged, stopOAuthPolling });
+  const provider = createProviderTab(shared, {
+    modal,
+    renderModal: (...args) => renderModal(...args),
+    onChanged,
+    stopOAuthPolling,
+    initialRoutingScope: routingScope || 'global',
+  });
   const cluster = createClusterTab(shared, { renderModal: (...args) => renderModal(...args), onChanged });
   const safety = createSafetyTab(shared, { modal, renderModal: (...args) => renderModal(...args), onChanged, closeSettingsModal });
   const { renderProvidersBody } = provider;
@@ -135,7 +142,14 @@ export async function openSettingsModal({ tab = 'providers', initialPerms = null
       });
     });
 
-    if (shared.activeTab === 'providers') provider.bind(result);
+    if (shared.activeTab === 'providers') {
+      provider.bind(result);
+      if (pendingRoutingScroll) {
+        pendingRoutingScroll = false;
+        const routeForm = modal.querySelector('#prov-defaults-form');
+        routeForm?.scrollIntoView?.({ behavior: 'smooth', block: 'start' });
+      }
+    }
     else if (shared.activeTab === 'account') cluster.bindAccount(result);
     else if (shared.activeTab === 'permissions') safety.bindPermissions(result);
     else if (shared.activeTab === 'qqbot') cluster.bindQqbot(result);

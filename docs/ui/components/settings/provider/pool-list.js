@@ -99,6 +99,13 @@ export function createPoolListRenderer(state) {
           const supportsQuota = spec.supportsQuota(p);
           const details = spec.formatDetails(p, mList.length);
           const rowProbe = state.rowProbeResults[p.id] || null;
+          const rowDiscBusy = Boolean(state.rowDiscoverBusy?.[p.id]);
+          const rowDiscRes = state.rowDiscoverResults?.[p.id] || null;
+          const rowDiscHtml = rowDiscRes
+            ? (rowDiscRes.ok
+              ? `<div style="margin-top:6px;padding:4px 8px;border-radius:6px;font-size:11px;background:rgba(59,130,246,0.12);border:1px solid rgba(59,130,246,0.35);color:#93c5fd;">✓ 已拉取并保存 ${esc(rowDiscRes.count)} 个支持模型${rowDiscRes.source ? `（${esc(rowDiscRes.source)}）` : ''}</div>`
+              : `<div style="margin-top:6px;padding:4px 8px;border-radius:6px;font-size:11px;background:rgba(239,68,68,0.12);border:1px solid rgba(248,113,113,0.4);color:#fca5a5;word-break:break-all;">✗ 拉取模型失败：${esc(rowDiscRes.error || '未知错误')}</div>`)
+            : '';
           state.rowProbeModels = state.rowProbeModels || {};
           const selectedProbeModel = state.rowProbeModels[p.id] || p.model || mList[0] || '';
           const probeModelSelectHtml = mList.length > 0
@@ -130,12 +137,14 @@ export function createPoolListRenderer(state) {
                 ${supportsQuota ? `<button type="button" class="subtle-btn" data-prov-row-quota="${esc(p.id)}" ${state.rowQuotaMap[p.id]?.loading ? 'disabled' : ''}>刷新额度</button>` : ''}
                 ${probeModelSelectHtml}
                 <button type="button" class="subtle-btn" data-prov-row-probe="${esc(p.id)}" ${rowProbe?.running ? 'disabled' : ''}>${rowProbe?.running ? '验证中…' : '验证探针'}</button>
+                <button type="button" class="subtle-btn" data-prov-row-discover="${esc(p.id)}" ${rowDiscBusy || state.discoverAllBusy ? 'disabled' : ''}>${rowDiscBusy ? '拉取中…' : '拉取模型'}</button>
                 <button type="button" class="subtle-btn" data-prov-edit="${esc(p.id)}">编辑</button>
                 <button type="button" class="subtle-btn" data-prov-toggle="${esc(p.id)}">${p.enabled !== false ? '停用' : '启用'}</button>
                 <button type="button" class="subtle-btn danger-btn" data-prov-delete="${esc(p.id)}">移除</button>
               </span>
             </div>
             <div data-prov-quota-box="${esc(p.id)}">${supportsQuota ? renderQuotaBarHtml.call(state, state.rowQuotaMap[p.id]) : ''}</div>
+            ${rowDiscHtml}
             ${rowProbeHtml}
           </div>`;
         }).join('')
@@ -422,7 +431,10 @@ export function createPoolListRenderer(state) {
       ${shared.feedbackText ? `<div class="msg system" style="margin:0;padding:7px 10px;font-size:12px;">${esc(shared.feedbackText)}</div>` : ''}
       <div class="acct-section-head" style="display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap;">
         <span>一、Provider 配置池（${pool.length}）</span>
-        ${!state.cardMode ? '<button type="button" class="send-btn" id="prov-open-add" style="font-size:11.5px;padding:4px 10px;">+ 添加 Provider</button>' : ''}
+        <span style="display:inline-flex;gap:6px;flex-wrap:wrap;align-items:center;">
+          ${pool.length > 0 ? `<button type="button" class="subtle-btn" id="prov-discover-all-btn" ${state.discoverAllBusy ? 'disabled' : ''} style="font-size:11.5px;padding:4px 10px;">${state.discoverAllBusy ? '拉取中…' : '拉取全部模型'}</button>` : ''}
+          ${!state.cardMode ? '<button type="button" class="send-btn" id="prov-open-add" style="font-size:11.5px;padding:4px 10px;">+ 添加 Provider</button>' : ''}
+        </span>
       </div>
       <div class="acct-machines-list prov-pool-list">${poolRowsHtml}</div>
       ${renderWizardCard()}

@@ -11,7 +11,9 @@ function isMobilePickerEnv() {
   if (typeof window === 'undefined') return false;
   return window.innerWidth <= 759
     || Boolean(window.HumanAgentAndroid)
-    || window.__HA_CLIENT_BOOTSTRAP__?.platform === 'android';
+    || window.__HA_CLIENT_BOOTSTRAP__?.platform === 'android'
+    || Boolean(window.HumanAgentHarmony)
+    || window.__HA_CLIENT_BOOTSTRAP__?.platform === 'harmony';
 }
 
 function resolveSelectTitle(sel) {

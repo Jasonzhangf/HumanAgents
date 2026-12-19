@@ -11,7 +11,7 @@ import { createPoolListRenderer } from './provider/pool-list.js';
 import { createOAuthPanel } from './provider/oauth-panel.js';
 import { createRoleDefaultsBinder } from './provider/role-defaults.js';
 
-function createProviderState(shared, { modal, renderModal, onChanged, stopOAuthPolling }) {
+function createProviderState(shared, { modal, renderModal, onChanged, stopOAuthPolling, initialRoutingScope = 'global' }) {
   return {
     shared,
     modal,
@@ -31,10 +31,13 @@ function createProviderState(shared, { modal, renderModal, onChanged, stopOAuthP
     runDiscoverForDraft: null,
     rowProbeResults: {},
     rowQuotaMap: {},
+    rowDiscoverBusy: {},
+    rowDiscoverResults: {},
+    discoverAllBusy: false,
     discoverBusy: false,
     discoverNote: '',
     showHeaders: false,
-    routingScope: 'global',
+    routingScope: initialRoutingScope || 'global',
     routingDraft: null,
     saveBusy: false,
     saveFeedback: null,

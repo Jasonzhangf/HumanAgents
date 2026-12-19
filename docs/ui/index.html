@@ -159,16 +159,24 @@
                       <button type="button" class="composer-plus-item" id="plus-menu-paths" role="menuitem">授权目录（免审批访问）</button>
                     </div>
                   </div>
-                  <label class="composer-select-wrap" title="选择执行 Provider">
-                    <select id="provider-select" class="composer-select" aria-label="选择 Provider">
-                      <option value="">默认 Provider</option>
-                    </select>
-                  </label>
-                  <label class="composer-select-wrap" id="model-select-wrap" title="选择执行模型">
-                    <select id="model-select" class="composer-select composer-model-select" aria-label="选择模型">
-                      <option value="">默认模型</option>
-                    </select>
-                  </label>
+                  <button type="button" id="composer-provider-picker-btn" class="composer-select composer-provider-picker-btn" aria-haspopup="dialog" aria-label="选择 Provider 与模型" title="先选择 Provider，再挑选该 Provider 下的模型">
+                    <span class="composer-picker-dot" aria-hidden="true"></span>
+                    <span id="composer-provider-picker-label">按默认 · 模型</span>
+                    <span class="composer-picker-caret" aria-hidden="true">▾</span>
+                  </button>
+                  <button type="button" id="composer-project-override-btn" class="composer-ctx-pill composer-project-override-btn hidden" title="当前项目已在 config.toml 生成独立 Provider 配置，点击细化角色与备用配置">项目配置 ⚙</button>
+                  <div class="hidden" aria-hidden="true">
+                    <label class="composer-select-wrap" title="选择执行 Provider">
+                      <select id="provider-select" class="composer-select" aria-label="选择 Provider" tabindex="-1">
+                        <option value="">默认 Provider</option>
+                      </select>
+                    </label>
+                    <label class="composer-select-wrap" id="model-select-wrap" title="选择执行模型">
+                      <select id="model-select" class="composer-select composer-model-select" aria-label="选择模型" tabindex="-1">
+                        <option value="">默认模型</option>
+                      </select>
+                    </label>
+                  </div>
                   <button type="button" id="provider-quota-pill" class="composer-ctx-pill hidden" title="当前选中订阅模型额度（点击刷新）" style="cursor:pointer;font-size:11px;padding:3px 9px;"></button>
                 </div>
                 <div class="composer-toolbar-right">
