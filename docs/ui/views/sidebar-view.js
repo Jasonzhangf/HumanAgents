@@ -123,7 +123,7 @@ export function renderProjectCard(scopeType, p, statusSnap, wsMeta = null) {
     ? `<span class="proj-row-right">
         <span class="proj-icon-actions">
           <button type="button" class="icon-mini-btn ws-pin-btn${isPinned ? ' is-pinned' : ''}" data-pin-workspace="${esc(pinKey)}" title="${isPinned ? '取消收藏置顶' : '收藏并置顶'}" aria-label="${isPinned ? '取消收藏置顶' : '收藏并置顶'}">${isPinned ? '★' : '☆'}</button>
-          ${canControlLocal && wsMeta?.id ? `<button type="button" class="icon-mini-btn" data-edit-ws="${esc(wsMeta.id)}" title="编辑 Workspace" aria-label="编辑 Workspace">✎</button><button type="button" class="icon-mini-btn" data-delete-ws="${esc(wsMeta.id)}" title="移除 Workspace" aria-label="移除 Workspace">×</button>` : ''}
+          ${wsMeta?.id ? `<button type="button" class="icon-mini-btn" data-edit-ws="${esc(wsMeta.id)}" title="编辑 Workspace" aria-label="编辑 Workspace">✎</button><button type="button" class="icon-mini-btn danger-icon-btn" data-delete-ws="${esc(wsMeta.id)}" title="移除 Workspace" aria-label="移除 Workspace">×</button>` : ''}
         </span>
         ${rowSerialPillHtml}
         ${projStatusPill}
@@ -563,7 +563,10 @@ export function renderSidebar(globalProjListEl, workspaceTreeEl) {
             <div style="margin-top:6px;padding-left:8px;border-left:1px solid var(--border);">
               <div class="ws-head" style="margin-bottom:2px;">
                 <span class="ws-name" style="font-size:11.5px;">${esc(w.name)}</span>
-                <button type="button" class="subtle-btn" data-add-remote-proj="${esc(w.id)}" data-remote-node-id="${esc(n.nodeId)}" style="font-size:10px;padding:0 5px;">+ 项目</button>
+                <span style="display:inline-flex;align-items:center;gap:3px;">
+                  <button type="button" class="subtle-btn" data-add-remote-proj="${esc(w.id)}" data-remote-node-id="${esc(n.nodeId)}" style="font-size:10px;padding:0 5px;">+ 项目</button>
+                  <button type="button" class="subtle-btn danger-btn" data-delete-remote-ws="${esc(w.id)}" data-remote-node-id="${esc(n.nodeId)}" data-remote-ws-name="${esc(w.name)}" data-remote-ws-cwd="${esc(w.cwd || '')}" title="移除该远端 Workspace" style="font-size:10px;padding:0 5px;">移除</button>
+                </span>
               </div>
               <div class="ws-cwd" style="font-size:10px;">${esc(w.cwd)}</div>
               ${(w.projects || []).map((p) => `

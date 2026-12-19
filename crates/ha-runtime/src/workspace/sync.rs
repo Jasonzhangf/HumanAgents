@@ -83,23 +83,87 @@ impl KernelRuntime {
             .find(|w| w.id == ws_id)
             .map(|w| w.projects.iter().map(|p| p.id.clone()).collect())
             .ok_or_else(|| KernelError::Invalid(format!("unknown workspace: {ws_id}")))?;
-        let has_live = st.tasks.values().any(|t| {
-            !t.archived
-                && t.status.is_live()
-                && t.project_id
-                    .as_deref()
-                    .map(|pid| proj_ids.iter().any(|x| x == pid))
-                    .unwrap_or(false)
-        });
-        if has_live {
+        let live_count = st
+            .tasks
+            .values()
+            .filter(|t| {
+                !t.archived
+                    && t.status.is_live()
+                    && t.project_id
+                        .as_deref()
+                        .map(|pid| proj_ids.iter().any(|x| x == pid))
+                        .unwrap_or(false)
+            })
+            .count();
+        if live_count > 0 {
             return Err(KernelError::Invalid(format!(
-                "工作区 {ws_id} 下仍有活跃/等待中的任务，请先停止或关闭后再删除"
+                "工作区 {ws_id} 下仍有 {live_count} 个活跃/等待中的任务，请先停止或选择强制移除"
             )));
         }
         st.workspaces.workspaces.retain(|w| w.id != ws_id);
         let ws_snap = st.workspaces.clone();
         drop(st);
         save_workspaces(&self.config.data_root, &ws_snap);
+        self.broadcast_update(
+            "settings.updated",
+            serde_json::json!({ "deletedWorkspaceId": ws_id }),
+        );
+        Ok(())
+    }
+
+    pub async fn delete_workspace_with_force(
+        self: &Arc<Self>,
+        ws_id: &str,
+        force: bool,
+    ) -> Result<(), KernelError> {
+        let live_task_ids: Vec<String> = {
+            let st = self.state.read().unwrap_or_else(|e| e.into_inner());
+            let proj_ids: Vec<String> = st
+                .workspaces
+                .workspaces
+                .iter()
+                .find(|w| w.id == ws_id)
+                .map(|w| w.projects.iter().map(|p| p.id.clone()).collect())
+                .ok_or_else(|| KernelError::Invalid(format!("unknown workspace: {ws_id}")))?;
+            st.tasks
+                .values()
+                .filter(|t| {
+                    !t.archived
+                        && t.status.is_live()
+                        && t.project_id
+                            .as_deref()
+                            .map(|pid| proj_ids.iter().any(|x| x == pid))
+                            .unwrap_or(false)
+                })
+                .map(|t| t.task_id.clone())
+                .collect()
+        };
+        if !live_task_ids.is_empty() && !force {
+            return Err(KernelError::Invalid(format!(
+                "工作区 {ws_id} 下仍有 {} 个活跃/等待中的任务，请先停止或选择强制移除",
+                live_task_ids.len()
+            )));
+        }
+        if force {
+            for tid in live_task_ids {
+                if let Err(err) = self.stop_task(&tid, "workspace_deleted").await {
+                    eprintln!("force delete workspace {ws_id}: stop_task({tid}) failed: {err}");
+                }
+            }
+        }
+        let mut st = self.state.write().unwrap_or_else(|e| e.into_inner());
+        let existed = st.workspaces.workspaces.iter().any(|w| w.id == ws_id);
+        if !existed {
+            return Err(KernelError::Invalid(format!("unknown workspace: {ws_id}")));
+        }
+        st.workspaces.workspaces.retain(|w| w.id != ws_id);
+        let ws_snap = st.workspaces.clone();
+        drop(st);
+        save_workspaces(&self.config.data_root, &ws_snap);
+        self.broadcast_update(
+            "settings.updated",
+            serde_json::json!({ "deletedWorkspaceId": ws_id, "forced": force }),
+        );
         Ok(())
     }
 
@@ -1269,5 +1333,50 @@ impl KernelRuntime {
             serde_json::json!({ "projectId": project_id }),
         );
         cur
+    }
+}
+
+#[cfg(test)]
+mod delete_workspace_tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn delete_workspace_with_force_blocks_live_tasks_unless_forced() {
+        let root = std::env::temp_dir().join(format!(
+            "ha-ws-del-test-{}",
+            uuid::Uuid::new_v4().simple()
+        ));
+        std::fs::create_dir_all(&root).unwrap();
+        let cfg = ha_config::resolve_kernel_config(Some(ha_config::ConfigOverrides {
+            data_root: Some(root.clone()),
+            ..Default::default()
+        }));
+        let rt = KernelRuntime::new(cfg, true);
+        let ws = rt
+            .create_workspace_with_machine("DemoWS", &root.display().to_string(), None, None);
+        let proj_id = ws.projects[0].id.clone();
+
+        // Create a live task inside the workspace's project.
+        let task = rt
+            .create_task(
+                ha_operators::task_ops::TaskCreateInput {
+                    title: "live task".into(),
+                    directive: "do work".into(),
+                    project_id: Some(proj_id),
+                    ..Default::default()
+                },
+                false,
+                crate::CreateTrustLevel::Internal,
+            )
+            .unwrap();
+        assert!(rt.delete_workspace_with_force(&ws.id, false).await.is_err());
+        assert!(rt.list_workspaces().workspaces.iter().any(|w| w.id == ws.id));
+
+        rt.delete_workspace_with_force(&ws.id, true).await.unwrap();
+        assert!(!rt.list_workspaces().workspaces.iter().any(|w| w.id == ws.id));
+        let after_task = rt.get_task(&task.snapshot.task_id).unwrap();
+        assert!(!after_task.snapshot.status.is_live());
+
+        let _ = std::fs::remove_dir_all(&root);
     }
 }

@@ -20,6 +20,7 @@ import {
 } from '../operators/dom-action-table.js';
 
 const openWorkspaceModal = async (...args) => (await import('../components/workspace-modal.js')).openWorkspaceModal(...args);
+const openDeleteWorkspaceModal = async (...args) => (await import('../components/workspace-modal.js')).openDeleteWorkspaceModal(...args);
 
 const DENSITY_ORDER = ['normal', 'compact', 'tablet'];
 const PHONE_DRAWER_AUTO_CLOSE_SEL = [
@@ -290,6 +291,24 @@ export function registerSidebarEvents(ctx) {
         onSaved: async () => { await refreshAll(); await refreshRemoteNodeSnapshot?.(nodeId); },
       });
     }],
+    ['button[data-delete-remote-ws]', (btn, e) => {
+      e.stopPropagation();
+      const nodeId = nodePool && btn.getAttribute('data-remote-node-id');
+      const wsId = btn.getAttribute('data-delete-remote-ws');
+      if (!nodeId || !wsId) return false;
+      const wsName = btn.getAttribute('data-remote-ws-name') || wsId;
+      const wsCwd = btn.getAttribute('data-remote-ws-cwd') || '';
+      activateRemoteNode(nodeId);
+      state.activeNodeId = nodeId;
+      void openDeleteWorkspaceModal({
+        ws: { id: wsId, name: wsName, cwd: wsCwd },
+        remoteNodeId: nodeId,
+        onDeleted: async () => {
+          await refreshAll();
+          await refreshRemoteNodeSnapshot?.(nodeId);
+        },
+      });
+    }],
     ['button[data-toggle-remote-agent]', (btn) => {
       const toggleKey = btn.getAttribute('data-toggle-remote-agent');
       if (!toggleKey) return;
@@ -453,18 +472,32 @@ export function registerSidebarEvents(ctx) {
     }],
     ['[data-edit-ws]', (btn, e) => {
       e.stopPropagation();
+      if (state.activeNodeId) {
+        activateRemoteNode?.(null);
+        state.activeNodeId = null;
+      }
       const ws = findWorkspaceById(btn.getAttribute('data-edit-ws'));
-      if (ws) openWorkspaceModal({ mode: 'edit-ws', ws, onSaved: async () => { await refreshAll(); } });
+      if (ws) void openWorkspaceModal({ mode: 'edit-ws', ws, onSaved: async () => { await refreshAll(); } });
     }],
-    ['[data-delete-ws]', async (btn, e) => {
+    ['[data-delete-ws]', (btn, e) => {
       e.stopPropagation();
       const wsId = btn.getAttribute('data-delete-ws');
       const ws = findWorkspaceById(wsId);
-      if (ws && window.confirm(`确定移除 Workspace「${ws.name}」及其下项目列表吗？（不会删除磁盘文件）`)) {
-        await apiClient.deleteWorkspace(wsId);
-        if (ws.projects.some((p) => p.id === state.projId)) { state.projId = null; state.agentKey = null; }
-        await refreshAll();
+      if (!ws) return;
+      if (state.activeNodeId) {
+        activateRemoteNode?.(null);
+        state.activeNodeId = null;
       }
+      void openDeleteWorkspaceModal({
+        ws,
+        onDeleted: async () => {
+          if (ws.projects.some((p) => p.id === state.projId)) {
+            state.projId = null;
+            state.agentKey = null;
+          }
+          await refreshAll();
+        },
+      });
     }],
     ['[data-edit-proj]', (btn, e) => {
       e.stopPropagation();

@@ -1707,7 +1707,7 @@ pub const HTTP_UI_OP_CONTRACT_TABLE: &[HttpUiOpContractRow] = &[
         "human_ui_only",
         &[opt("name", Str, ""), opt("cwd", Str, "")],
     ),
-    http_op("workspace.delete", "human_ui_only", &[]),
+    http_op("workspace.delete", "human_ui_only", &[opt("force", Bool, "")]),
     http_op(
         "workspace.create_project",
         "human_ui_only",

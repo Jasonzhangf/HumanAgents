@@ -123,9 +123,12 @@ export function openWorkspaceModal({ mode, ws = null, proj = null, wsId = null, 
       <form id="ws-modal-form" class="ws-modal-form">
         ${fieldsHtml}
         <div id="ws-modal-error" class="modal-error hidden"></div>
-        <div class="ws-modal-footer">
-          <button type="button" class="subtle-btn" data-close-ws-modal="1">取消</button>
-          <button type="submit" class="send-btn">保存</button>
+        <div class="ws-modal-footer"${isEditWs ? ' style="justify-content:space-between;"' : ''}>
+          ${isEditWs ? '<button type="button" class="subtle-btn danger-btn" id="ws-modal-delete-btn">移除 Workspace</button>' : ''}
+          <span style="display:inline-flex;gap:8px;">
+            <button type="button" class="subtle-btn" data-close-ws-modal="1">取消</button>
+            <button type="submit" class="send-btn">保存</button>
+          </span>
         </div>
       </form>`,
   });
@@ -354,4 +357,77 @@ export function openWorkspaceModal({ mode, ws = null, proj = null, wsId = null, 
       }
     }
   });
+
+  if (isEditWs && ws) {
+    document.getElementById('ws-modal-delete-btn')?.addEventListener('click', () => {
+      openDeleteWorkspaceModal({
+        ws,
+        onDeleted: onSaved,
+      });
+    });
+  }
+}
+
+export function openDeleteWorkspaceModal({ ws, remoteNodeId = null, onDeleted = null }) {
+  const modal = document.getElementById('ws-modal');
+  if (!modal || !ws?.id) return;
+  const wsName = ws.name || ws.id;
+  const wsCwd = ws.cwd || '';
+  const targetLabel = remoteNodeId ? `远端节点 @${remoteNodeId}` : '本机';
+
+  modal.innerHTML = renderModalShellHtml({
+    backdropAttrs: 'data-close-ws-modal="1"',
+    dialogCls: 'ws-modal-dialog',
+    title: '移除 Workspace',
+    closeAttrs: 'data-close-ws-modal="1"',
+    bodyHtml: `
+      <div class="ws-modal-form" style="gap:10px;">
+        <div style="font-size:13px;line-height:1.5;">
+          确定从 <strong>${esc(targetLabel)}</strong> 移除 Workspace「<strong>${esc(wsName)}</strong>」及其下的项目列表吗？
+        </div>
+        ${wsCwd ? `<div class="muted mono" style="font-size:11.5px;word-break:break-all;">${esc(wsCwd)}</div>` : ''}
+        <div class="muted" style="font-size:12px;">仅从 HumanAgent 列表中移除，不会删除磁盘上的任何代码或文件。</div>
+        <div id="ws-modal-error" class="modal-error hidden"></div>
+        <div class="ws-modal-footer" style="flex-wrap:wrap;gap:8px;justify-content:space-between;">
+          <button type="button" class="subtle-btn" data-close-ws-modal="1">取消</button>
+          <span style="display:inline-flex;gap:8px;flex-wrap:wrap;">
+            <button type="button" class="subtle-btn danger-btn hidden" id="ws-modal-force-delete-btn">停止活跃任务并强制移除</button>
+            <button type="button" class="subtle-btn danger-btn" id="ws-modal-confirm-delete-btn">确认移除</button>
+          </span>
+        </div>
+      </div>`,
+  });
+  modal.classList.remove('hidden');
+
+  const errEl = document.getElementById('ws-modal-error');
+  const confirmBtn = document.getElementById('ws-modal-confirm-delete-btn');
+  const forceBtn = document.getElementById('ws-modal-force-delete-btn');
+
+  const runDelete = async (force = false) => {
+    if (confirmBtn) confirmBtn.disabled = true;
+    if (forceBtn) forceBtn.disabled = true;
+    if (errEl) {
+      errEl.textContent = '';
+      errEl.classList.add('hidden');
+    }
+    try {
+      await apiClient.deleteWorkspace(ws.id, force ? { force: true } : {});
+      closeWorkspaceModal();
+      if (onDeleted) await onDeleted({ deleted: true, id: ws.id, forced: force });
+    } catch (err) {
+      const msg = err?.message || String(err || '移除 Workspace 失败');
+      if (errEl) {
+        errEl.textContent = msg;
+        errEl.classList.remove('hidden');
+      }
+      if (!force && forceBtn && /活跃|等待|任务|live/i.test(msg)) {
+        forceBtn.classList.remove('hidden');
+      }
+      if (confirmBtn) confirmBtn.disabled = false;
+      if (forceBtn) forceBtn.disabled = false;
+    }
+  };
+
+  confirmBtn?.addEventListener('click', () => { void runDelete(false); });
+  forceBtn?.addEventListener('click', () => { void runDelete(true); });
 }

@@ -3140,7 +3140,14 @@ details.task-live-stream[open] .live-stream-fold-hint::after { content: '收起 
 .proj-busy-badge[data-workspace-live] { min-height: 24px; }
 .proj-busy-badge[data-workspace-live]:hover { background: rgba(251, 191, 36, 0.24); }
 .proj-icon-actions { display: none; align-items: center; gap: 2px; }
-.proj-row:hover .proj-icon-actions, .proj-row:focus-within .proj-icon-actions { display: inline-flex; }
+.proj-row:hover .proj-icon-actions,
+.proj-row:focus-within .proj-icon-actions,
+.proj-node.expanded > .proj-row .proj-icon-actions,
+.proj-node.selected-proj > .proj-row .proj-icon-actions { display: inline-flex; }
+@media (hover: none), (pointer: coarse), (max-width: 760px) {
+  .proj-icon-actions { display: inline-flex; }
+  .icon-mini-btn { min-width: 28px; min-height: 28px; display: inline-flex; align-items: center; justify-content: center; }
+}
 @container (max-width: 246px) {
   .ws-flat-list .proj-row { display: grid; grid-template-columns: minmax(0, 1fr) auto; row-gap: 3px; }
   .ws-flat-list .proj-row-right { display: contents; }
@@ -3164,6 +3171,7 @@ details.task-live-stream[open] .live-stream-fold-hint::after { content: '收起 
   line-height: 1;
 }
 .icon-mini-btn:hover { color: var(--text); background: rgba(255, 255, 255, 0.06); }
+.icon-mini-btn.danger-icon-btn:hover { color: #f87171; background: rgba(239, 68, 68, 0.14); }
 .proj-pause-btn {
   display: inline-flex;
   align-items: center;

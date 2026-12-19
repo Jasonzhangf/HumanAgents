@@ -340,7 +340,7 @@ export const API_OP_METHOD_TABLE = [
     ...(machineId && machineId !== 'local' ? { machineId, machineName: machineName || machineId } : {}),
   })],
   ['updateWorkspace', 'workspace', idArg, 'update', (_wsId, payload) => payload || {}],
-  ['deleteWorkspace', 'workspace', idArg, 'delete'],
+  ['deleteWorkspace', 'workspace', idArg, 'delete', (_id, opts = {}) => (opts?.force ? { force: true } : {})],
   ['createProject', 'workspace', idArg, 'create_project', (_wsId, name) => ({ name })],
   ['updateProject', 'project', idArg, 'update', (_projId, payload) => payload || {}],
   ['deleteProject', 'project', idArg, 'delete'],
