@@ -2266,7 +2266,7 @@ fn decide_review_delegation_step(
         | (u8::from(!d.pending_edits) << 2)
         | (u8::from(!d.has_own_edits) << 3)
         | (u8::from(!d.has_receipts) << 4)
-        | (u8::from(!d.has_direct_eng_children) << 5);
+        | (u8::from(d.has_direct_eng_children) << 5);
     let evaluate = appsdk_table_engine::find_rule(REVIEW_DELEGATION_GATE_TABLE, |r| {
         mask & r.required_mask == r.required_mask
     })
@@ -2310,3 +2310,43 @@ pub fn s5_review_tier_plan(
 }
 
 pub use super::s5_turn_settlement::*;
+
+#[cfg(test)]
+mod review_tier_plan_tests {
+    use super::*;
+
+    #[test]
+    fn s5_review_tier_plan_delegation_gate_requires_direct_eng_children() {
+        let base_req = |has_direct_eng_children: bool| ReviewTierPlanRequest {
+            mode: ReviewTierPlanMode::TicketDefault,
+            has_recorded_paths: false,
+            touches_high_risk_surface: false,
+            is_docs_or_config_only: false,
+            changed_file_count_le_3: true,
+            has_mechanical_verification: false,
+            precomputed_tier: ReviewTier::L1ConsolidatedRoot,
+            delegation: ReviewTierDelegationFacts {
+                scope_exempt: false,
+                has_live_children_or_delegations: false,
+                pending_edits: false,
+                has_own_edits: false,
+                has_receipts: false,
+                has_direct_eng_children,
+            },
+        };
+        let without_children = s5_review_tier_plan()
+            .run(&(), base_req(false))
+            .expect("plan without children");
+        assert!(
+            !without_children.evaluate_delegated_children,
+            "tasks without direct engineering children must NOT evaluate delegated children"
+        );
+        let with_children = s5_review_tier_plan()
+            .run(&(), base_req(true))
+            .expect("plan with children");
+        assert!(
+            with_children.evaluate_delegated_children,
+            "tasks with direct engineering children and no own edits/receipts must evaluate delegated children"
+        );
+    }
+}

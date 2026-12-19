@@ -984,7 +984,12 @@ pub struct SessionTtlSweepPlan {
 }
 
 fn is_shared_main_session_pure(snap: &TaskSnapshot) -> bool {
-    crate::shared_chips::shared_main_session_classifier(snap)
+    crate::shared_chips::shared_main_session_classifier_chip()
+        .run(
+            &crate::shared_chips::SharedChipPolicyTable,
+            crate::shared_chips::SharedMainSessionClassifierRequest { snapshot: snap },
+        )
+        .unwrap_or(false)
 }
 
 fn classify_session_retention_class(snap: &TaskSnapshot) -> SessionRetentionClass {
@@ -1004,9 +1009,19 @@ fn ancestors_and_self_closed_with_depth(
     tasks: &HashMap<String, TaskSnapshot>,
     snap: &TaskSnapshot,
 ) -> (bool, usize) {
-    crate::shared_chips::task_ancestry_all_closed_with_depth(tasks, snap, |t| {
-        t.stage == Some(TaskStage::Closed)
-    })
+    crate::shared_chips::task_ancestry_walker_chip()
+        .run(
+            &crate::shared_chips::SharedChipPolicyTable,
+            crate::shared_chips::TaskAncestryWalkerRequest {
+                tasks,
+                task_id: &snap.task_id,
+                snapshot: Some(snap),
+                max_hops: 16,
+                close_mode: crate::shared_chips::AncestryCloseMode::ClosedOnly,
+            },
+        )
+        .map(|out| (out.all_closed, out.depth))
+        .unwrap_or((false, 0))
 }
 
 /// Plans hierarchical 1-day (subagent/system transient) and 7-day (memory-scanned global/root)

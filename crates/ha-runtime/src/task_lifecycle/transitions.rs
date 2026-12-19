@@ -1,4 +1,5 @@
 use super::*;
+use pipeline_runtime::ontology::CompositeChip;
 
 pub(crate) fn task_input_fields(
     text: &str,
@@ -32,10 +33,7 @@ impl KernelRuntime {
     pub(crate) fn commit_timer_wake(
         &self, id: &str, timer_id: &str, notice: &str,
     ) -> Result<PatrolTickOutcome, KernelError> {
-        use ha_operators::fsm::{
-            evaluate_timer_fire_admission, TimerFireAdmissionAction, TimerFireAdmissionFacts,
-            TIMER_IDLE_DEBOUNCE_SECS,
-        };
+        use ha_operators::fsm::{TimerFireAdmissionAction, TIMER_IDLE_DEBOUNCE_SECS};
         use PatrolTickOutcome::*;
         let mut drop_persist = false;
         let outcome = {
@@ -64,14 +62,18 @@ impl KernelRuntime {
                 if task_active {
                     Self::mark_agent_busy_in_state(&mut st, &holder_agent);
                 }
-                let action = ha_operators::subjects::s4_execution::timer_wake_settlement_action(
-                    true,
-                    target_inactive_or_delivered,
-                    agent_paused,
-                    agent_busy,
-                    idle_secs >= TIMER_IDLE_DEBOUNCE_SECS,
-                )
-                .map_err(KernelError::Invalid)?;
+                let action = ha_operators::shared_chips::s4_timer_wake_settlement_chip()
+                    .run(
+                        &ha_operators::shared_chips::S4_WAKE_POLICY_TABLE,
+                        ha_operators::shared_chips::S4TimerWakeRequest {
+                            timer_present: true,
+                            target_inactive_or_delivered,
+                            agent_paused,
+                            agent_busy,
+                            idle_debounce_satisfied: idle_secs >= TIMER_IDLE_DEBOUNCE_SECS,
+                        },
+                    )
+                    .map_err(KernelError::Invalid)?;
                 match action {
                     TimerFireAdmissionAction::DropInactive => {
                         drop_persist = st.pending_timers.remove(timer_id).is_some();
@@ -108,14 +110,22 @@ impl KernelRuntime {
             st.tasks
                 .values()
                 .filter(|task| {
-                    ha_operators::subjects::s4_execution::dependency_dependent_candidate(
-                        task.archived,
-                        task.status,
-                        Self::is_task_inference_paused_in_state(&st, task),
-                        task.depends_on.iter().any(|dependency| dependency == task_id),
-                        st.active.contains(&task.task_id),
-                        st.queue.iter().any(|q| q == &task.task_id),
-                    )
+                    ha_operators::shared_chips::s4_dependency_dependents_selector_chip()
+                        .run(
+                            &ha_operators::shared_chips::S4_WAKE_POLICY_TABLE,
+                            ha_operators::shared_chips::S4DependencySelectorRequest {
+                                archived: task.archived,
+                                status: task.status,
+                                paused: Self::is_task_inference_paused_in_state(&st, task),
+                                depends_on_task_id: task
+                                    .depends_on
+                                    .iter()
+                                    .any(|dependency| dependency == task_id),
+                                active: st.active.contains(&task.task_id),
+                                queued: st.queue.iter().any(|q| q == &task.task_id),
+                            },
+                        )
+                        .unwrap_or(false)
                         && ha_operators::dag_sched_op::evaluate_dependency_wait_edge_in_scope(
                             upstream,
                             task.dependency_requirements

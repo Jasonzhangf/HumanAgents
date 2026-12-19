@@ -8,7 +8,6 @@ use super::{
 use crate::KernelRuntime;
 use ha_types::{KernelError, TaskSnapshot};
 use serde_json::{json, Value};
-use std::collections::BTreeMap;
 use std::process::Stdio;
 use std::sync::Arc;
 use tokio::io::{AsyncBufReadExt, BufReader};

@@ -91,7 +91,19 @@ pub fn resolve_root_task_id_pure(
     task_id: &str,
     policy: &TerminalReviewPolicyTable,
 ) -> String {
-    crate::shared_chips::task_ancestry_root(tasks, task_id, policy.root_chain_max_hops)
+    crate::shared_chips::task_ancestry_walker_chip()
+        .run(
+            &crate::shared_chips::SharedChipPolicyTable,
+            crate::shared_chips::TaskAncestryWalkerRequest {
+                tasks,
+                task_id,
+                snapshot: None,
+                max_hops: policy.root_chain_max_hops,
+                close_mode: crate::shared_chips::AncestryCloseMode::Terminal,
+            },
+        )
+        .map(|out| out.root_id)
+        .unwrap_or_else(|_| task_id.to_string())
 }
 
 /// Pure `DispatchLogEvent` constructor truncating `summary` according to `policy.dispatch_summary_max_chars`.

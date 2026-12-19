@@ -83,37 +83,52 @@ use pipeline_runtime::ontology::{Chip, CompositeChip, Effect, StaticChain};
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct SharedChipPolicyTable;
 
-#[derive(Debug, Clone)]
-pub struct SharedMainSessionClassifierRequest {
-    pub snapshot: TaskSnapshot,
+#[derive(Debug, Clone, Copy)]
+pub struct SharedMainSessionClassifierRequest<'a> {
+    pub snapshot: &'a TaskSnapshot,
 }
-fn shared_main_validate(_c: &SharedChipPolicyTable, r: SharedMainSessionClassifierRequest) -> Result<SharedMainSessionClassifierRequest, String> { Ok(r) }
-fn shared_main_classify(_c: &SharedChipPolicyTable, r: SharedMainSessionClassifierRequest) -> Result<bool, String> { Ok(shared_main_session_classifier(&r.snapshot)) }
+fn shared_main_validate<'a>(_c: &SharedChipPolicyTable, r: SharedMainSessionClassifierRequest<'a>) -> Result<SharedMainSessionClassifierRequest<'a>, String> { Ok(r) }
+fn shared_main_classify(_c: &SharedChipPolicyTable, r: SharedMainSessionClassifierRequest<'_>) -> Result<bool, String> { Ok(shared_main_session_classifier(r.snapshot)) }
 #[compile_chips(typed)]
-pub fn shared_main_session_classifier_chip() -> impl CompositeChip<SharedChipPolicyTable, SharedMainSessionClassifierRequest, bool> {
+pub fn shared_main_session_classifier_chip<'a>() -> impl CompositeChip<SharedChipPolicyTable, SharedMainSessionClassifierRequest<'a>, bool> {
     StaticChain::bind_chips("SharedMainSessionClassifierChip", "task_snapshot_ref", "shared_main_session_bool", [
         Chip::new("ValidateSharedMainSessionClassifierChip", "task_snapshot_ref", "validated_main_session", Effect::Pure, shared_main_validate),
         Chip::new("SharedMainSessionClassifierChip", "validated_main_session", "shared_main_session_bool", Effect::Pure, shared_main_classify),
     ])
 }
 
-#[derive(Debug, Clone)]
-pub struct TaskAncestryWalkerRequest {
-    pub tasks: HashMap<String, TaskSnapshot>,
-    pub task_id: String,
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum AncestryCloseMode {
+    ClosedOnly,
+    #[default]
+    Terminal,
+}
+
+#[derive(Debug, Clone, Copy)]
+pub struct TaskAncestryWalkerRequest<'a> {
+    pub tasks: &'a HashMap<String, TaskSnapshot>,
+    pub task_id: &'a str,
+    pub snapshot: Option<&'a TaskSnapshot>,
     pub max_hops: usize,
+    pub close_mode: AncestryCloseMode,
 }
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct TaskAncestryWalkerOutput { pub root_id: String, pub all_closed: bool, pub depth: usize }
-fn ancestry_validate(_c: &SharedChipPolicyTable, r: TaskAncestryWalkerRequest) -> Result<TaskAncestryWalkerRequest, String> { Ok(r) }
-fn ancestry_walk(_c: &SharedChipPolicyTable, r: TaskAncestryWalkerRequest) -> Result<TaskAncestryWalkerOutput, String> {
-    let root_id = task_ancestry_root(&r.tasks, &r.task_id, r.max_hops);
-    let snap = r.tasks.get(&r.task_id).ok_or_else(|| "unknown task".to_string())?;
-    let (all_closed, depth) = task_ancestry_all_closed_with_depth(&r.tasks, snap, |t| t.status.is_terminal());
+fn ancestry_validate<'a>(_c: &SharedChipPolicyTable, r: TaskAncestryWalkerRequest<'a>) -> Result<TaskAncestryWalkerRequest<'a>, String> { Ok(r) }
+fn ancestry_walk(_c: &SharedChipPolicyTable, r: TaskAncestryWalkerRequest<'_>) -> Result<TaskAncestryWalkerOutput, String> {
+    let root_id = task_ancestry_root(r.tasks, r.task_id, r.max_hops);
+    let snap_opt = r.snapshot.or_else(|| r.tasks.get(r.task_id));
+    let (all_closed, depth) = match snap_opt {
+        Some(snap) => task_ancestry_all_closed_with_depth(r.tasks, snap, |t| match r.close_mode {
+            AncestryCloseMode::ClosedOnly => t.stage == Some(ha_types::TaskStage::Closed),
+            AncestryCloseMode::Terminal => t.status.is_terminal(),
+        }),
+        None => (false, 0),
+    };
     Ok(TaskAncestryWalkerOutput { root_id, all_closed, depth })
 }
 #[compile_chips(typed)]
-pub fn task_ancestry_walker_chip() -> impl CompositeChip<SharedChipPolicyTable, TaskAncestryWalkerRequest, TaskAncestryWalkerOutput> {
+pub fn task_ancestry_walker_chip<'a>() -> impl CompositeChip<SharedChipPolicyTable, TaskAncestryWalkerRequest<'a>, TaskAncestryWalkerOutput> {
     StaticChain::bind_chips("TaskAncestryWalkerChip", "task_map_and_start_id", "ancestor_walk_result", [
         Chip::new("ValidateTaskAncestryWalkerChip", "task_map_and_start_id", "validated_ancestry_walk", Effect::Pure, ancestry_validate),
         Chip::new("TaskAncestryWalkerChip", "validated_ancestry_walk", "ancestor_walk_result", Effect::Pure, ancestry_walk),
@@ -121,13 +136,13 @@ pub fn task_ancestry_walker_chip() -> impl CompositeChip<SharedChipPolicyTable, 
 }
 
 #[derive(Debug, Clone, Default)]
-pub struct ActorProjectAttributionRequest { pub keys: Vec<Option<String>> }
-fn actor_validate(_c: &SharedChipPolicyTable, r: ActorProjectAttributionRequest) -> Result<ActorProjectAttributionRequest, String> { Ok(r) }
-fn actor_attr(_c: &SharedChipPolicyTable, r: ActorProjectAttributionRequest) -> Result<Option<String>, String> {
-    Ok(actor_project_attribution(r.keys.iter().map(|k| k.as_deref()), |p| p == "global").map(str::to_string))
+pub struct ActorProjectAttributionRequest<'a> { pub keys: Vec<Option<&'a str>> }
+fn actor_validate<'a>(_c: &SharedChipPolicyTable, r: ActorProjectAttributionRequest<'a>) -> Result<ActorProjectAttributionRequest<'a>, String> { Ok(r) }
+fn actor_attr(_c: &SharedChipPolicyTable, r: ActorProjectAttributionRequest<'_>) -> Result<Option<String>, String> {
+    Ok(actor_project_attribution(r.keys.iter().copied(), ha_types::is_global_project).map(str::to_string))
 }
 #[compile_chips(typed)]
-pub fn actor_project_attribution_chip() -> impl CompositeChip<SharedChipPolicyTable, ActorProjectAttributionRequest, Option<String>> {
+pub fn actor_project_attribution_chip<'a>() -> impl CompositeChip<SharedChipPolicyTable, ActorProjectAttributionRequest<'a>, Option<String>> {
     StaticChain::bind_chips("ActorProjectAttributionChip", "actor_keys", "attributed_project_id", [
         Chip::new("ValidateActorProjectAttributionChip", "actor_keys", "validated_actor_attribution", Effect::Pure, actor_validate),
         Chip::new("ActorProjectAttributionChip", "validated_actor_attribution", "attributed_project_id", Effect::Pure, actor_attr),

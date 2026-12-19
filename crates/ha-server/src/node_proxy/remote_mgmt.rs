@@ -4,7 +4,6 @@ use axum::extract::{Path as AxumPath, State};
 use axum::http::StatusCode;
 use axum::response::{IntoResponse, Response};
 use axum::Json;
-use ha_operators::zterm_bridge_op::ZTermHttpTunnelRequest;
 use serde_json::{json, Value};
 use std::collections::BTreeMap;
 

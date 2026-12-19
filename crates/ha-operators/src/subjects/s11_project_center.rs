@@ -275,18 +275,22 @@ fn resolve_task_source_attribution(
     let mut source_project_id = if !raw_pid.is_empty() && !is_global_project(raw_pid) {
         raw_pid.to_string()
     } else {
-        crate::shared_chips::actor_project_attribution(
-            [
-                preferred_actor,
-                snap.creator_id.as_deref(),
-                snap.manager_id.as_deref(),
-                snap.current_owner.as_deref(),
-                snap.agent_key.as_deref(),
-            ],
-            is_global_project,
-        )
-        .unwrap_or(raw_pid)
-        .to_string()
+        crate::shared_chips::actor_project_attribution_chip()
+            .run(
+                &crate::shared_chips::SharedChipPolicyTable,
+                crate::shared_chips::ActorProjectAttributionRequest {
+                    keys: vec![
+                        preferred_actor,
+                        snap.creator_id.as_deref(),
+                        snap.manager_id.as_deref(),
+                        snap.current_owner.as_deref(),
+                        snap.agent_key.as_deref(),
+                    ],
+                },
+            )
+            .ok()
+            .flatten()
+            .unwrap_or_else(|| raw_pid.to_string())
     };
     if source_project_id.trim().is_empty() {
         source_project_id = ctx.project_id.clone();
