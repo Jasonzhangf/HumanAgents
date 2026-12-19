@@ -1,4 +1,6 @@
-use ha_operators::context_op::{assemble_static_system_prompt_for_role_id, build_historical_reference_message};
+use ha_operators::context_op::{
+    assemble_static_system_prompt_for_role_id, build_checkpoints_reference_message,
+};
 use ha_operators::retry_op::{run_with_retry, RetryError};
 use ha_operators::task_ops::{task_close_op, task_create_op, task_handoff_op, TaskCreateInput};
 use ha_store::JsonlStore;
@@ -107,7 +109,10 @@ fn gate_ontology_control_plane_never_leaks_into_model_prompt() {
     )
     .unwrap();
     let mut prompt = assemble_static_system_prompt_for_role_id("", "BASE ROLE", snap.workspace_cwd.as_deref(), None);
-    if let Some(hist) = build_historical_reference_message("MEM", &snap.checkpoints) { prompt.push_str("\n\n"); prompt.push_str(&hist); }
+    if let Some(hist) = build_checkpoints_reference_message(&snap.checkpoints) {
+        prompt.push_str("\n\n");
+        prompt.push_str(&hist);
+    }
     assert!(!prompt.contains("ownerEpoch"));
     assert!(!prompt.contains("activeLease"));
     let _ = std::fs::remove_dir_all(&dir);
@@ -199,9 +204,14 @@ fn gate_ontology_workspace_agents_md_and_skills_loaded() {
         "---\nname: demo-skill\ndescription: Demo skill description\n---\n",
     )
     .unwrap();
-    let loaded = ha_operators::context_op::load_workspace_instructions(Some(&dir.display().to_string()));
-    assert!(loaded.contains("Always use operator pattern."));
-    assert!(loaded.contains("demo-skill: Demo skill description"));
+    let loaded = ha_operators::context_op::inspect_workspace_instructions(Some(&dir.display().to_string()));
+    assert!(loaded
+        .agents_md
+        .iter()
+        .any(|a| a.content.contains("Always use operator pattern.")));
+    assert!(loaded.skills.iter().any(|s| {
+        s.name == "demo-skill" && s.description == "Demo skill description"
+    }));
     let _ = std::fs::remove_dir_all(&dir);
 }
 
@@ -323,8 +333,9 @@ fn gate_dag_rejects_missing_dep_and_cycle() {
         .unwrap();
     tasks.insert(t1.snapshot.task_id.clone(), t1.snapshot.clone());
     tasks.insert(t2.snapshot.task_id.clone(), t2.snapshot.clone());
-    let cycle = ha_operators::dag_sched_op::validate_dag_dependencies(
-        Some(&t1.snapshot.task_id),
+    let cycle = ha_operators::dag_sched_op::validate_task_wait_graph_admission(
+        &t1.snapshot.task_id,
+        None,
         std::slice::from_ref(&t2.snapshot.task_id),
         &tasks,
     );

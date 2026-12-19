@@ -5,7 +5,7 @@ use crate::fsm::{
 use appsdk_table_engine::{decide, find_rule, Mode};
 pub use ha_types::ReviewTier;
 use ha_types::{
-    DeliveryOutcome, JournalEntry, ReviewReceipt, SubagentRole, TaskKind, TaskSnapshot, TaskStage,
+    DeliveryOutcome, ReviewReceipt, SubagentRole, TaskKind, TaskSnapshot, TaskStage,
     MAX_REVIEW_REJECT_ROUNDS,
 };
 use serde::{Deserialize, Serialize};
@@ -1075,90 +1075,6 @@ where
         }
     }
     out
-}
-
-fn command_looks_like_verification(cmd: &str) -> bool {
-    ha_types::command_looks_like_verification(cmd)
-}
-
-/// Scans chronological journal entries and extracts `(ok, summary)` for the latest verification
-/// command executed *after* the most recent file edit. Any subsequent edit clears earlier proof.
-pub fn extract_latest_verification_from_events(events: &[JournalEntry]) -> Option<(bool, String)> {
-    let mut pending_cmds: std::collections::HashMap<String, String> =
-        std::collections::HashMap::new();
-    let mut latest: Option<(bool, String)> = None;
-
-    for ev in events {
-        match ev.kind.as_str() {
-            "tool.call" => {
-                let name = ev.data.get("name").and_then(|v| v.as_str()).unwrap_or("");
-                if matches!(
-                    name,
-                    "exec_command" | "run_command" | "shell" | "remote.exec" | "bash"
-                ) {
-                    let args = ev.data.get("arguments");
-                    let raw_cmd = args
-                        .and_then(|a| {
-                            a.get("cmd")
-                                .or_else(|| a.get("command"))
-                                .or_else(|| a.get("script"))
-                                .and_then(|v| v.as_str())
-                        })
-                        .or_else(|| {
-                            ev.data
-                                .get("shellTool")
-                                .and_then(|s| s.get("rawCommand").or_else(|| s.get("command")))
-                                .and_then(|v| v.as_str())
-                        })
-                        .unwrap_or("");
-                    let purpose = args
-                        .and_then(|a| a.get("purpose").and_then(|v| v.as_str()))
-                        .unwrap_or("");
-                    if command_looks_like_verification(raw_cmd)
-                        || command_looks_like_verification(purpose)
-                    {
-                        if let Some(call_id) = ev.data.get("callId").and_then(|v| v.as_str()) {
-                            let label = if !raw_cmd.trim().is_empty() {
-                                raw_cmd.trim().to_string()
-                            } else {
-                                purpose.trim().to_string()
-                            };
-                            pending_cmds.insert(call_id.to_string(), label);
-                        }
-                    }
-                }
-            }
-            "tool.result" => {
-                let name = ev.data.get("name").and_then(|v| v.as_str()).unwrap_or("");
-                let ok = ev.data.get("ok").and_then(|v| v.as_bool()).unwrap_or(false);
-                let has_file_changes = ev
-                    .data
-                    .get("semantic")
-                    .and_then(|s| s.get("file_changes").or_else(|| s.get("fileChanges")))
-                    .and_then(|v| v.as_array())
-                    .is_some_and(|arr| !arr.is_empty())
-                    || ev.data.get("fileChange").is_some();
-                if has_file_changes
-                    || (ok
-                        && matches!(
-                            name,
-                            "edit_file" | "write_file" | "file.write" | "file.edit" | "apply_patch"
-                        ))
-                {
-                    latest = None;
-                }
-                if let Some(call_id) = ev.data.get("callId").and_then(|v| v.as_str()) {
-                    if let Some(cmd) = pending_cmds.remove(call_id) {
-                        let status = if ok { "通过" } else { "失败" };
-                        let preview: String = cmd.chars().take(180).collect();
-                        latest = Some((ok, format!("{status}: {preview}")));
-                    }
-                }
-            }
-            _ => {}
-        }
-    }
-    latest
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -2919,57 +2835,5 @@ mod tests {
             ));
         }
 
-        // 4) Journal verification extraction: edit -> verify -> checkpoint preserves proof;
-        //    subsequent edit invalidates earlier verification proof.
-        use serde_json::json;
-        use std::collections::BTreeMap;
-        let mk_ev = |seq: u64, kind: &str, pairs: Vec<(&str, serde_json::Value)>| JournalEntry {
-            seq,
-            ts: "2026-12-17T00:00:00Z".into(),
-            kind: kind.into(),
-            data: pairs
-                .into_iter()
-                .map(|(k, v)| (k.to_string(), v))
-                .collect::<BTreeMap<_, _>>(),
-        };
-        let verified_then_ckpt = vec![
-            mk_ev(
-                1,
-                "tool.result",
-                vec![("callId", json!("c1")), ("name", json!("edit_file")), ("ok", json!(true))],
-            ),
-            mk_ev(
-                2,
-                "tool.call",
-                vec![
-                    ("callId", json!("c2")),
-                    ("name", json!("exec_command")),
-                    ("arguments", json!({"command": "cargo check && cargo test -p ha-operators"})),
-                ],
-            ),
-            mk_ev(
-                3,
-                "tool.result",
-                vec![("callId", json!("c2")), ("name", json!("exec_command")), ("ok", json!(true))],
-            ),
-            mk_ev(
-                4,
-                "checkpoint",
-                vec![("compressed", json!({"fileChanges": [{"path": "crates/a.rs"}]}))],
-            ),
-        ];
-        let ext_ok = extract_latest_verification_from_events(&verified_then_ckpt);
-        assert!(matches!(ext_ok, Some((true, ref s)) if s.contains("cargo check")), "{ext_ok:?}");
-
-        let edited_after_verify = vec![
-            verified_then_ckpt[1].clone(),
-            verified_then_ckpt[2].clone(),
-            mk_ev(
-                5,
-                "tool.result",
-                vec![("callId", json!("c3")), ("name", json!("write_file")), ("ok", json!(true))],
-            ),
-        ];
-        assert_eq!(extract_latest_verification_from_events(&edited_after_verify), None);
     }
 }

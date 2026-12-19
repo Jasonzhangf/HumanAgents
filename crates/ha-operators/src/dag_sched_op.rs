@@ -1241,27 +1241,6 @@ pub fn validate_task_wait_graph_admission(
     Ok(())
 }
 
-/// Validates that all `depends_on` references exist and adding `new_task_id -> depends_on`
-/// introduces no cycle in the unified task Wait-For Graph.
-pub fn validate_dag_dependencies(
-    new_task_id: Option<&str>,
-    depends_on: &[String],
-    existing: &HashMap<String, TaskSnapshot>,
-) -> Result<(), String> {
-    if depends_on.is_empty() {
-        return Ok(());
-    }
-    let parent_for_existing = new_task_id
-        .and_then(|tid| existing.get(tid))
-        .and_then(|s| s.parent_task_id.as_deref());
-    validate_task_wait_graph_admission(
-        new_task_id.unwrap_or(""),
-        parent_for_existing,
-        depends_on,
-        existing,
-    )
-}
-
 /// Just-in-time dispatch dependency admission check: every `dependsOn` edge MUST
 /// already satisfy its requirement (`DependencyReadiness::Satisfied`). Both unfinished
 /// (`Waiting`) and dead (`Failed`) upstreams are rejected fail-closed so unstarted agents
