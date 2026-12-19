@@ -582,10 +582,10 @@ impl KernelRuntime {
         auto_dispatch: bool,
         trust: CreateTrustLevel,
     ) -> Result<ProjectedTask, KernelError> {
-        crate::subjects::s4_execution::create_task_via_chip(self, input, auto_dispatch, trust)
+        crate::task_lifecycle::create_task_via_chip(self, input, auto_dispatch, trust)
     }
 
-    /// Single-owner Task creation persistence helper called by `subjects::s4_execution` after
+    /// Single-owner Task creation persistence helper called by `task_lifecycle` after
     /// `S4_TASK_CREATE_ADMISSION` admits and normalizes the request.
     pub(crate) fn persist_admitted_task_create(
         self: &Arc<Self>,

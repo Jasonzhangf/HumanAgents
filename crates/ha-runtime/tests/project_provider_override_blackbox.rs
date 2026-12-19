@@ -1,6 +1,6 @@
 use ha_config::{resolve_kernel_config, ConfigOverrides, SubagentDefaultConfig};
 use ha_operators::task_ops::TaskCreateInput;
-use ha_runtime::subjects::s10_provider_routing::admit_provider_select;
+use ha_runtime::provider_router::admit_provider_select;
 use ha_runtime::{CreateTrustLevel, KernelRuntime};
 use ha_types::{
     default_explicit_agent_for_project, default_implicit_agent_for_project, ProviderSelectMode,

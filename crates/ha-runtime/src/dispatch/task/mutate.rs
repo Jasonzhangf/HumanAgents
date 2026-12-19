@@ -488,7 +488,7 @@ pub(super) fn op_task_update(ctx: KernelToolCtx<'_>) -> BoxToolFuture<'_> {
             .opt_str_any(&["deliveryMode", "delivery_mode"])
             .map(String::from);
 
-        let out = crate::subjects::s4_execution::mutate_task_via_chip(
+        let out = crate::task_lifecycle::mutate_task_via_chip(
             ctx.rt,
             &tid,
             ctx.task_id,
@@ -532,7 +532,7 @@ pub(super) fn op_task_set_title(ctx: KernelToolCtx<'_>) -> BoxToolFuture<'_> {
             .opt_str_any(&["sessionTitle", "session_title"])
             .and_then(|s| ha_operators::intake_op::sanitize_requirement_title(s).ok());
 
-        crate::subjects::s4_execution::mutate_task_via_chip(
+        crate::task_lifecycle::mutate_task_via_chip(
             ctx.rt,
             &tid,
             ctx.task_id,

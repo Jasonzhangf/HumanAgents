@@ -264,7 +264,7 @@ async fn execute_single_swarm_spawn(ctx: KernelToolCtx<'_>) -> Result<Value, Str
             }
             let (bound_ticket_id, newly_minted_cross_ticket, mut created_task) =
                 if plan.mint_cross_project_ticket {
-                    let admitted = crate::subjects::s4_execution::admit_task_create_via_chip(
+                    let admitted = crate::task_lifecycle::admit_task_create_via_chip(
                         ctx.rt,
                         &plan.task_input,
                         plan.auto_dispatch_on_create,
@@ -487,7 +487,7 @@ async fn execute_single_swarm_spawn(ctx: KernelToolCtx<'_>) -> Result<Value, Str
                 if let Ok(synced_title) =
                     ha_operators::intake_op::sanitize_requirement_title(&plan.title)
                 {
-                    if let Err(err) = crate::subjects::s4_execution::mutate_task_via_chip(
+                    if let Err(err) = crate::task_lifecycle::mutate_task_via_chip(
                         ctx.rt,
                         ctx.task_id,
                         ctx.task_id,
