@@ -168,6 +168,7 @@ pub fn export_operation_registry_json() -> Value {
                 "name": r.name,
                 "label": r.label,
                 "fileIoKind": r.file_io_kind,
+                "summaryKind": r.summary_kind,
             })
         })
         .collect();

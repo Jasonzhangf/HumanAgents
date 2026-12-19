@@ -21,6 +21,7 @@ export {
   listRegisteredHttpGatewayRoutes,
   lookupRegisteredToolLabel,
   lookupRegisteredFileIoKind,
+  lookupRegisteredToolSummaryKind,
 } from './operation-registry.js';
 
 export function findOpEntry(entity, opName) {
