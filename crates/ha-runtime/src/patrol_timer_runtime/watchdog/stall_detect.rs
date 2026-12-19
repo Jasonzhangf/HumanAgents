@@ -596,7 +596,7 @@ impl KernelRuntime {
                 )
             });
             let board_exists = board_path.exists();
-            let unseen = if let Some(ref fresh) = fresh_snap.as_ref().filter(|_| {
+            let unseen = if let Some(fresh) = fresh_snap.as_ref().filter(|_| {
                 !live_active_or_queued && !archived_or_closed && status_eligible && board_exists
             }) {
                 self.unseen_matching_board_messages(&root_id, fresh, fresh.last_board_seq.unwrap_or(0))

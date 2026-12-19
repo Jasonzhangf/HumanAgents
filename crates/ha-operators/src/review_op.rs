@@ -105,7 +105,7 @@ pub const REVIEW_GATE_POLICY_TABLE: &[ReviewGatePolicyRule] = &[
 pub fn evaluate_review_gate_requirement(
     facts: ReviewGateFacts,
 ) -> Result<ReviewGateRequirement, String> {
-    let matches_opt = |rule_val: Option<bool>, actual: bool| rule_val.map_or(true, |v| v == actual);
+    let matches_opt = |rule_val: Option<bool>, actual: bool| rule_val.is_none_or(|v| v == actual);
     appsdk_table_engine::decide(&(REVIEW_GATE_POLICY_TABLE).iter().collect::<Vec<_>>(), appsdk_table_engine::Mode::Ordered, |__r| { let r = *__r; {
         matches_opt(r.skips_gate_by_kind, facts.skips_gate_by_kind)
             && matches_opt(r.requires_gate_by_kind, facts.requires_gate_by_kind)
@@ -192,7 +192,7 @@ pub fn resolve_dispatch_review_policy(
     let has_canonical_kind = canonical.is_some();
     let has_ticket_kind = ticket.is_some();
     let has_task_kind = task.is_some();
-    let matches_opt = |expected: Option<bool>, actual: bool| expected.map_or(true, |v| v == actual);
+    let matches_opt = |expected: Option<bool>, actual: bool| expected.is_none_or(|v| v == actual);
     let source = appsdk_table_engine::decide(&(DISPATCH_REVIEW_POLICY_SOURCE_TABLE).iter().collect::<Vec<_>>(), appsdk_table_engine::Mode::Ordered, |__r| { let rule = *__r; {
         matches_opt(rule.has_canonical_kind, has_canonical_kind)
             && matches_opt(rule.has_ticket_kind, has_ticket_kind)
@@ -304,7 +304,7 @@ pub fn classify_non_exempt_engineering_child(
             .unwrap_or(false),
         is_non_subagent_with_file_changes: child_has_file_changes,
     };
-    let m = |opt: Option<bool>, actual: bool| opt.map_or(true, |v| v == actual);
+    let m = |opt: Option<bool>, actual: bool| opt.is_none_or(|v| v == actual);
     appsdk_table_engine::decide(&(ENGINEERING_CHILD_CLASSIFICATION_TABLE).iter().collect::<Vec<_>>(), appsdk_table_engine::Mode::Ordered, |__r| { let r = *__r; {
         m(r.is_archived_or_unrelated, facts.is_archived_or_unrelated)
             && m(r.is_write_scoped_worker, facts.is_write_scoped_worker)
@@ -378,7 +378,7 @@ pub const REVIEW_RECEIPT_GATE_SCOPE_TABLE: &[ReviewReceiptGateScopeRule] = &[
 pub fn evaluate_review_receipt_gate_scope(
     facts: ReviewReceiptGateScopeFacts,
 ) -> Result<ReviewReceiptGateScope, String> {
-    let m = |opt: Option<bool>, actual: bool| opt.map_or(true, |v| v == actual);
+    let m = |opt: Option<bool>, actual: bool| opt.is_none_or(|v| v == actual);
     appsdk_table_engine::decide(&(REVIEW_RECEIPT_GATE_SCOPE_TABLE).iter().collect::<Vec<_>>(), appsdk_table_engine::Mode::Ordered, |__r| { let r = *__r; {
             m(r.requires_plan_and_review, facts.requires_plan_and_review)
                 && m(r.is_leaf_subagent, facts.is_leaf_subagent)
@@ -695,13 +695,13 @@ pub fn evaluate_review_circuit_breaker(
     facts: ReviewCircuitBreakerFacts,
 ) -> Result<ReviewCircuitBreakerAction, String> {
     let rejection_limit_reached = facts.valid_rejection_count >= MAX_REVIEW_REJECT_ROUNDS;
-    let m_bool = |opt: Option<bool>, actual: bool| opt.map_or(true, |v| v == actual);
+    let m_bool = |opt: Option<bool>, actual: bool| opt.is_none_or(|v| v == actual);
     let m_surface = |opt: Option<ReviewCircuitBreakerSurface>,
                      actual: ReviewCircuitBreakerSurface| {
-        opt.map_or(true, |v| v == actual)
+        opt.is_none_or(|v| v == actual)
     };
     let m_verdict =
-        |opt: Option<LatestReviewVerdict>, actual: LatestReviewVerdict| opt.map_or(true, |v| v == actual);
+        |opt: Option<LatestReviewVerdict>, actual: LatestReviewVerdict| opt.is_none_or(|v| v == actual);
     let _ = (facts.current_delivery_version, facts.latest_reviewed_delivery_version);
 
     let row = find_rule(REVIEW_CIRCUIT_BREAKER_TABLE, |r| {
@@ -773,7 +773,9 @@ pub fn format_review_circuit_breaker_error(
 /// Pre-collected acceptance summary of direct engineering child tasks when an orchestrator parent
 /// has no own edits and no own review receipts.
 #[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Default)]
 pub enum DelegatedChildrenAcceptanceFact {
+    #[default]
     NotApplicable,
     AllPassed { verified_receipt: Option<ReviewReceipt> },
     Failed {
@@ -782,11 +784,6 @@ pub enum DelegatedChildrenAcceptanceFact {
     },
 }
 
-impl Default for DelegatedChildrenAcceptanceFact {
-    fn default() -> Self {
-        Self::NotApplicable
-    }
-}
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum DelegatedChildrenState {
@@ -1676,10 +1673,10 @@ pub fn adjudicate_engineering_delivery_acceptance(
         }
     };
 
-    let m = |opt: Option<bool>, actual: bool| opt.map_or(true, |v| v == actual);
+    let m = |opt: Option<bool>, actual: bool| opt.is_none_or(|v| v == actual);
     let m_del =
         |opt: Option<DelegatedChildrenState>, actual: DelegatedChildrenState| {
-            opt.map_or(true, |v| v == actual)
+            opt.is_none_or(|v| v == actual)
         };
     let matched = match decide(
         ENGINEERING_DELIVERY_ACCEPTANCE_TABLE,
@@ -2060,8 +2057,8 @@ pub fn evaluate_ownership_return_disposition(
     let outcome_is_stopped = outcome == "stopped";
     let is_leaf_subagent = subagent_role.is_some();
     let is_reviewer_subagent = subagent_role == Some(SubagentRole::Reviewer);
-    let m = |opt: Option<bool>, actual: bool| opt.map_or(true, |v| v == actual);
-    appsdk_table_engine::decide(&(&OWNERSHIP_RETURN_DISPOSITION_TABLE).iter().collect::<Vec<_>>(), appsdk_table_engine::Mode::Ordered, |__r| { let r = *__r; {
+    let m = |opt: Option<bool>, actual: bool| opt.is_none_or(|v| v == actual);
+    appsdk_table_engine::decide(&OWNERSHIP_RETURN_DISPOSITION_TABLE.iter().collect::<Vec<_>>(), appsdk_table_engine::Mode::Ordered, |__r| { let r = *__r; {
         m(r.outcome_is_failed, outcome_is_failed)
             && m(r.outcome_is_stopped, outcome_is_stopped)
             && m(r.is_leaf_subagent, is_leaf_subagent)

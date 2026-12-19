@@ -171,11 +171,11 @@ pub fn evaluate_stall_candidate_eligibility(
 ) -> StallCandidateDisposition {
     let matches_facts = |rule: &StallCandidateRule| {
         rule.has_inflight_delegations
-            .map_or(true, |v| v == facts.has_inflight_delegations)
+            .is_none_or(|v| v == facts.has_inflight_delegations)
             && rule.is_active_turn_in_memory
-                .map_or(true, |v| v == facts.is_active_turn_in_memory)
+                .is_none_or(|v| v == facts.is_active_turn_in_memory)
             && rule.callchain_stalled_leaf_is_self
-                .map_or(true, |v| v == facts.callchain_stalled_leaf_is_self)
+                .is_none_or(|v| v == facts.callchain_stalled_leaf_is_self)
     };
     appsdk_table_engine::find_rule(STALL_CANDIDATE_ELIGIBILITY_TABLE, matches_facts)
         .expect("STALL_CANDIDATE_ELIGIBILITY_TABLE rules must be disjoint")
@@ -368,10 +368,10 @@ const ZOMBIE_COORD_TABLE: &[ZombieCoordRule] = &[
 
 fn zombie_coord_rule_matches(rule: &ZombieCoordRule, facts: &ZombieCoordFacts) -> bool {
     rule.requires_human
-        .map_or(true, |value| value == facts.requires_human)
+        .is_none_or(|value| value == facts.requires_human)
         && rule
             .has_live_adjudication
-            .map_or(true, |value| value == facts.has_live_adjudication)
+            .is_none_or(|value| value == facts.has_live_adjudication)
         && match rule.attempt_count {
             ZombieCoordAttemptCount::Any => true,
             ZombieCoordAttemptCount::Zero => facts.prev_attempts == 0,
@@ -385,7 +385,7 @@ fn zombie_coord_rule_matches(rule: &ZombieCoordRule, facts: &ZombieCoordFacts) -
         }
         && rule
             .cooldown_elapsed
-            .map_or(true, |value| value == facts.cooldown_elapsed)
+            .is_none_or(|value| value == facts.cooldown_elapsed)
 }
 
 

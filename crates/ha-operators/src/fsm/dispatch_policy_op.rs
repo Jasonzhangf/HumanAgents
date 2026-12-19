@@ -577,7 +577,7 @@ pub const TASK_KIND_SOURCE_TABLE: &[TaskKindSourceRule] = &[
 ];
 
 fn opt_eq<T: Copy + Eq>(rule: Option<T>, actual: T) -> bool {
-    rule.map_or(true, |expected| expected == actual)
+    rule.is_none_or(|expected| expected == actual)
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -1999,12 +1999,12 @@ pub fn validate_dispatch_archive_facts(
     }
 
     let canon_target = canonical_project_id(target_project_id);
-    let target_is_global = is_global_project(&canon_target);
+    let target_is_global = is_global_project(canon_target);
     let mut validated_ids: Vec<String> = Vec::new();
 
     for fact in resolved_facts {
         let canon_bug_proj = canonical_project_id(&fact.project_id);
-        let bug_is_global = is_global_project(&canon_bug_proj);
+        let bug_is_global = is_global_project(canon_bug_proj);
         if target_is_global != bug_is_global || (!target_is_global && canon_bug_proj != canon_target) {
             return Err(format_agent_error(
                 AgentErrorCode::InvalidInput,

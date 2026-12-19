@@ -654,10 +654,10 @@ pub const DEFAULT_LOCAL_BROWSER_STRATEGY_TABLE: LocalBrowserStrategyTable =
         strategy_rows: LOCAL_WEB_SEARCH_STRATEGY_TABLE,
     };
 
-pub fn lookup_local_web_search_strategy_rule_in_table<'a>(
-    table: &'a [LocalWebSearchStrategyRule],
+pub fn lookup_local_web_search_strategy_rule_in_table(
+    table: &[LocalWebSearchStrategyRule],
     facts: LocalWebSearchStrategyFacts,
-) -> Result<&'a LocalWebSearchStrategyRule, String> {
+) -> Result<&LocalWebSearchStrategyRule, String> {
     let m = |opt: Option<bool>, actual: bool| opt.is_none_or(|v| v == actual);
     appsdk_table_engine::find_rule(table, |r| {
         m(r.has_nn_browser, facts.has_nn_browser)
@@ -1378,7 +1378,7 @@ fn select_role_workspace_breakdown_only(
     let mut standard_bucket: Vec<&SkillSummaryItem> = Vec::new();
     for skill in &raw.all_skills {
         let in_routed_skills = routed_skills
-            .map(|allowed| allowed.iter().any(|n| *n == skill.name.as_str()))
+            .map(|allowed| allowed.contains(&skill.name.as_str()))
             .unwrap_or(false);
         let decision = evaluate_skill_scope_admission(
             skill_admission_rows,

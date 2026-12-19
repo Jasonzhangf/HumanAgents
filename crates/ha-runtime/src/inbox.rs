@@ -383,7 +383,7 @@ impl KernelRuntime {
             if let Some(ref tid) = it.ref_task_id {
                 let is_created = {
                     let st = self.read_state();
-                    st.tasks.get(tid).map_or(false, |t| {
+                    st.tasks.get(tid).is_some_and(|t| {
                         !t.archived
                             && t.stage != Some(ha_types::TaskStage::Closed)
                             && t.status == ha_types::TaskStatus::Created

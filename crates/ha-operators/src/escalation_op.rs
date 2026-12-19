@@ -214,7 +214,7 @@ pub fn format_approval_notice(
     reason: &str,
     opts_suffix: &str,
 ) -> String {
-    let row = appsdk_table_engine::find_rule(&APPROVAL_NOTICE_TEMPLATE_TABLE, |r| {
+    let row = appsdk_table_engine::find_rule(APPROVAL_NOTICE_TEMPLATE_TABLE, |r| {
         r.requires_human == requires_human && &r.kind == kind
     }).expect("unique table rule")
         .expect("APPROVAL_NOTICE_TEMPLATE_TABLE must cover all (requires_human, ApprovalKind) pairs");
@@ -326,8 +326,8 @@ pub fn normalize_manager_approver(candidate: &str, project_id: Option<&str>) -> 
         candidate_has_non_global_project,
         has_non_global_fallback_project: fallback_pid.is_some(),
     };
-    let m = |opt: Option<bool>, actual: bool| opt.map_or(true, |v| v == actual);
-    let action = appsdk_table_engine::decide(&(&MANAGER_APPROVER_NORMALIZATION_TABLE).iter().collect::<Vec<_>>(), appsdk_table_engine::Mode::Ordered, |__r| { let r = *__r; {
+    let m = |opt: Option<bool>, actual: bool| opt.is_none_or(|v| v == actual);
+    let action = appsdk_table_engine::decide(&MANAGER_APPROVER_NORMALIZATION_TABLE.iter().collect::<Vec<_>>(), appsdk_table_engine::Mode::Ordered, |__r| { let r = *__r; {
         m(r.is_human_literal, facts.is_human_literal)
             && m(
                 r.is_scoped_non_framework_agent,
@@ -515,7 +515,7 @@ pub fn resolve_origin_initiator_from_facts(
     let task_owner =
         normalize_persisted_task_actor(facts.root_task_current_owner, facts.root_task_project_id);
 
-    let m = |opt: Option<bool>, actual: bool| opt.map_or(true, |v| v == actual);
+    let m = |opt: Option<bool>, actual: bool| opt.is_none_or(|v| v == actual);
     let row = appsdk_table_engine::find_rule(ORIGIN_INITIATOR_RESOLUTION_TABLE, |r| {
         m(r.has_root_ticket_issuer, ticket_issuer.is_some())
             && m(r.has_root_task_creator, task_creator.is_some())
@@ -628,7 +628,7 @@ pub fn resolve_lineage_return_target(
         LineageReturnTierKind::SameProjectExplicitAgent => proj_explicit.as_deref(),
         LineageReturnTierKind::GlobalCeoFallback => None,
     };
-    let row = appsdk_table_engine::decide(&(&LINEAGE_RETURN_TARGET_TABLE).iter().collect::<Vec<_>>(), appsdk_table_engine::Mode::Ordered, |__r| { let row = *__r; {
+    let row = appsdk_table_engine::decide(&LINEAGE_RETURN_TARGET_TABLE.iter().collect::<Vec<_>>(), appsdk_table_engine::Mode::Ordered, |__r| { let row = *__r; {
         if row.tier == LineageReturnTierKind::GlobalCeoFallback {
             return true;
         }
@@ -787,8 +787,8 @@ pub fn resolve_escalation_approver_decision(
         raw_approver_is_self_or_human: raw_approver == requested_by || raw_approver == "human",
         requester_is_explicit: requester_role == ConsoleAgentRole::Explicit,
     };
-    let m = |opt: Option<bool>, actual: bool| opt.map_or(true, |v| v == actual);
-    let rule = appsdk_table_engine::find_rule(&ESCALATION_APPROVER_DECISION_TABLE, |r| {
+    let m = |opt: Option<bool>, actual: bool| opt.is_none_or(|v| v == actual);
+    let rule = appsdk_table_engine::find_rule(ESCALATION_APPROVER_DECISION_TABLE, |r| {
         m(r.agent_only, facts.agent_only)
             && m(
                 r.has_human_only_capability,
@@ -861,8 +861,8 @@ pub fn lookup_sandbox_triage_mode_hint(
     explicit_auto_approves_necessary_ops: bool,
     non_critical_paths_writable: bool,
 ) -> &'static str {
-    let m = |opt: Option<bool>, actual: bool| opt.map_or(true, |v| v == actual);
-    appsdk_table_engine::decide(&(&SANDBOX_TRIAGE_HINT_TABLE).iter().collect::<Vec<_>>(), appsdk_table_engine::Mode::Ordered, |__r| { let r = *__r; {
+    let m = |opt: Option<bool>, actual: bool| opt.is_none_or(|v| v == actual);
+    appsdk_table_engine::decide(&SANDBOX_TRIAGE_HINT_TABLE.iter().collect::<Vec<_>>(), appsdk_table_engine::Mode::Ordered, |__r| { let r = *__r; {
         m(
             r.explicit_auto_approves_necessary_ops,
             explicit_auto_approves_necessary_ops,

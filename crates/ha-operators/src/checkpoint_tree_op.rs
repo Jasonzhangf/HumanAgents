@@ -19,7 +19,9 @@ pub const MAX_CHECKPOINT_LOADS_PER_TURN: u8 = 5;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize)]
 #[serde(rename_all = "snake_case")]
+#[derive(Default)]
 pub enum CheckpointCursorState {
+    #[default]
     Active,
     LoadAdmit,
     ReclaimingChildren,
@@ -27,11 +29,6 @@ pub enum CheckpointCursorState {
     Unknown,
 }
 
-impl Default for CheckpointCursorState {
-    fn default() -> Self {
-        Self::Active
-    }
-}
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize)]
 #[serde(rename_all = "snake_case")]

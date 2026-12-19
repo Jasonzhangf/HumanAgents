@@ -97,7 +97,7 @@ pub fn delivery_path_included(path: &Path) -> bool {
         DELIVERY_PATH_RULES,
         appsdk_table_engine::Mode::Ordered,
         |row| {
-            row.component.map_or(true, |name| {
+            row.component.is_none_or(|name| {
                 path.components()
                     .any(|c| matches!(c, Component::Normal(n) if n == name))
             })

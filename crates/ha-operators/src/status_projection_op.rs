@@ -476,14 +476,14 @@ pub fn resolve_effective_task_status(
     let persisted_is_waiting = persisted == TaskStatus::Waiting;
     let persisted_is_live = classify_task_status(persisted).is_live;
     appsdk_table_engine::decide(&(EFFECTIVE_TASK_STATUS_TABLE).iter().collect::<Vec<_>>(), appsdk_table_engine::Mode::Ordered, |__r| { let rule = *__r; {
-            rule.in_active.map_or(true, |v| v == in_active)
-                && rule.in_queue.map_or(true, |v| v == in_queue)
+            rule.in_active.is_none_or(|v| v == in_active)
+                && rule.in_queue.is_none_or(|v| v == in_queue)
                 && rule
                     .persisted_is_waiting
-                    .map_or(true, |v| v == persisted_is_waiting)
+                    .is_none_or(|v| v == persisted_is_waiting)
                 && rule
                     .persisted_is_live
-                    .map_or(true, |v| v == persisted_is_live)
+                    .is_none_or(|v| v == persisted_is_live)
         } }, |__r| Ok(*__r)).ok().and_then(|__v| __v.into_iter().next())
         .and_then(|rule| rule.resolved)
         .unwrap_or(persisted)
@@ -1439,10 +1439,10 @@ pub fn resolve_project_scoped_explicit_hub(
 
     let route = appsdk_table_engine::decide(&(EXPLICIT_HUB_ROUTING_TABLE).iter().collect::<Vec<_>>(), appsdk_table_engine::Mode::Ordered, |__r| { let rule = *__r; {
             rule.has_registered_non_global_project_explicit
-                .map_or(true, |v| v == has_registered_non_global_project_explicit)
+                .is_none_or(|v| v == has_registered_non_global_project_explicit)
                 && rule
                     .origin_is_registered_user_facing
-                    .map_or(true, |v| v == origin_is_registered_user_facing)
+                    .is_none_or(|v| v == origin_is_registered_user_facing)
         } }, |__r| Ok(*__r)).ok().and_then(|__v| __v.into_iter().next())
         .map(|rule| rule.route)
         .unwrap_or(ExplicitHubRouteSource::DefaultCeo);

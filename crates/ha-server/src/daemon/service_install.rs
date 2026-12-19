@@ -66,7 +66,7 @@ fn probe_macos_full_disk_access() -> bool {
         .join("Application Support")
         .join("com.apple.TCC")
         .join("TCC.db");
-    matches!(std::fs::File::open(&tcc_db), Ok(_))
+    std::fs::File::open(&tcc_db).is_ok()
 }
 
 fn probe_files_and_folders() -> bool {

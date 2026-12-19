@@ -435,10 +435,10 @@ pub fn format_managed_exec_batch_notice(
                 job.file_changes_recorded
             ));
         }
-        if let Some(ref err) = job.error.as_deref().filter(|s| !s.trim().is_empty()) {
+        if let Some(err) = job.error.as_deref().filter(|s| !s.trim().is_empty()) {
             section.push_str(&format!("\n  错误：{}", clip_preview_chars(err, 800)));
         }
-        if let Some(ref preview) = job
+        if let Some(preview) = job
             .output_preview
             .as_deref()
             .filter(|s| !s.trim().is_empty())

@@ -141,12 +141,11 @@ impl KernelRuntime {
             let mut live_or_resuming_task_ids: HashSet<String> = HashSet::new();
 
             for t in st.tasks.values() {
-                if t.archived || t.stage == Some(TaskStage::Closed) || t.status.is_terminal() {
-                    if !resuming_task_ids.contains(&t.task_id) {
+                if (t.archived || t.stage == Some(TaskStage::Closed) || t.status.is_terminal())
+                    && !resuming_task_ids.contains(&t.task_id) {
                         terminal_task_ids.insert(t.task_id.clone());
                         continue;
                     }
-                }
                 reattached_live_tasks += 1;
                 live_or_resuming_task_ids.insert(t.task_id.clone());
                 if t.parent_task_id.is_some() {

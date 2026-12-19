@@ -250,7 +250,7 @@ const KERNEL_SCALAR_CONFIG_TABLE: &[ScalarConfigSpec] = &[
         }, NO_OV),
     cfg_row(&[], &["provider"], &["provider", "mode"],
         |s, v, _| if let Some(m) = val_as_str(v).filter(|&m| m == "fake" || m == "rcc") { s.provider_mode = m.to_string(); },
-        |s, ov| if let Some(ref p) = ov.provider.as_ref().filter(|p| p.as_str() == "fake" || p.as_str() == "rcc") { s.provider_mode = (*p).clone(); }),
+        |s, ov| if let Some(p) = ov.provider.as_ref().filter(|p| p.as_str() == "fake" || p.as_str() == "rcc") { s.provider_mode = p.clone(); }),
     cfg_row(&[], &["provider"], &["defaultProvider", "default_provider"],
         |s, v, _| if let Some(dp) = val_as_str(v) { s.default_provider_id = Some(dp.to_string()); }, NO_OV),
     cfg_row(&[], &["provider"], &["defaultModel", "default_model"],

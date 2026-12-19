@@ -224,7 +224,7 @@ pub fn evaluate_provider_congestion_transition(
         ProviderCongestionSignal::Success => prev.level.saturating_sub(1).min(5),
     };
     let rule = appsdk_table_engine::find_rule(PROVIDER_CONGESTION_POLICY_TABLE, |r| {
-        r.signal == signal && r.target_level.map_or(true, |lvl| lvl == target_level)
+        r.signal == signal && r.target_level.is_none_or(|lvl| lvl == target_level)
     })
     .map_err(|code| format!("PROVIDER_CONGESTION_POLICY_TABLE conflict: {code}"))?
     .ok_or_else(|| {

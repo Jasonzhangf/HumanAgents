@@ -442,7 +442,7 @@ impl KernelRuntime {
                 let title = format!(
                     "[Ontology 核对冲突] {}（{}）",
                     conflict.rule_source.chars().take(60).collect::<String>(),
-                    &conflict.id
+                    conflict.id
                 );
                 let mut desc = format!(
                     "记忆核对发现代码现状与已入库 Ontology/记忆规则存在冲突，用户已裁决【修代码报 Bug】：\n\n                    - 冲突 ID：{}\n                    - 规则来源：{}\n                    - 已入库规则要求：{}\n                    - 当前代码/现状事实：{}",

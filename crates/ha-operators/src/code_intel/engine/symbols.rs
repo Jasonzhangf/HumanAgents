@@ -279,8 +279,7 @@ fn parse_ts_js(rel_path: &str, lines: &[String]) -> (Vec<SymbolDecl>, Vec<(Strin
                     && !method_head[..name.len()].contains('=')
                     && after_name.starts_with('(')
                     && (t.ends_with('{') || (t.contains("):") && !t.contains('?')))
-                {
-                    if !decls.iter().any(|d| d.line == line_no && d.name == name) {
+                    && !decls.iter().any(|d| d.line == line_no && d.name == name) {
                         decls.push(SymbolDecl {
                             name,
                             kind: "method".to_string(),
@@ -291,7 +290,6 @@ fn parse_ts_js(rel_path: &str, lines: &[String]) -> (Vec<SymbolDecl>, Vec<(Strin
                             container: None,
                         });
                     }
-                }
             }
         }
     }
@@ -547,8 +545,8 @@ fn parse_cpp(rel_path: &str, lines: &[String]) -> (Vec<SymbolDecl>, Vec<(String,
                 if let Some(name) =
                     take_ident_after(fn_name.trim_start_matches('*').trim_start_matches('&'))
                 {
-                    if !is_keyword(&name) && head.split_whitespace().count() >= 2 {
-                        if !decls.iter().any(|d| d.line == line_no && d.name == name) {
+                    if !is_keyword(&name) && head.split_whitespace().count() >= 2
+                        && !decls.iter().any(|d| d.line == line_no && d.name == name) {
                             decls.push(SymbolDecl {
                                 name,
                                 kind: if container.is_some() {
@@ -564,7 +562,6 @@ fn parse_cpp(rel_path: &str, lines: &[String]) -> (Vec<SymbolDecl>, Vec<(String,
                                 container,
                             });
                         }
-                    }
                 }
             }
         }

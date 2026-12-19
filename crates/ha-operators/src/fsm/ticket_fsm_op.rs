@@ -308,11 +308,11 @@ pub fn classify_ticket_delegation_identity(
 pub fn evaluate_ticket_reuse_delegation(
     facts: TicketReuseDelegationFacts,
 ) -> Result<TicketReuseDelegationAction, String> {
-    let m_bool = |opt: Option<bool>, actual: bool| opt.map_or(true, |v| v == actual);
+    let m_bool = |opt: Option<bool>, actual: bool| opt.is_none_or(|v| v == actual);
     let m_state = |opt: Option<ExistingTicketCommitmentState>,
-                   actual: ExistingTicketCommitmentState| opt.map_or(true, |v| v == actual);
+                   actual: ExistingTicketCommitmentState| opt.is_none_or(|v| v == actual);
     let m_id = |opt: Option<TicketDelegationIdentity>, actual: TicketDelegationIdentity| {
-        opt.map_or(true, |v| v == actual)
+        opt.is_none_or(|v| v == actual)
     };
     let row = appsdk_table_engine::find_rule(TICKET_REUSE_DELEGATION_TABLE, |r| {
         m_bool(r.is_single_bug_archive, facts.is_single_bug_archive)
@@ -656,17 +656,17 @@ struct TicketOperationDecisionFacts {
 
 fn ticket_operation_plan(facts: TicketOperationDecisionFacts) -> TicketOperationPlan {
     appsdk_table_engine::decide(&(TICKET_OPERATION_DECISION_TABLE).iter().collect::<Vec<_>>(), appsdk_table_engine::Mode::Ordered, |__r| { let rule = *__r; {
-        rule.op.map_or(true, |op| op == facts.op)
+        rule.op.is_none_or(|op| op == facts.op)
             && rule.transition_enabled == facts.transition_enabled
             && rule
                 .has_live_linked_task
-                .map_or(true, |value| value == facts.has_live_linked_task)
+                .is_none_or(|value| value == facts.has_live_linked_task)
             && rule
                 .needs_review
-                .map_or(true, |value| value == facts.needs_review)
+                .is_none_or(|value| value == facts.needs_review)
             && rule
                 .has_valid_ok_review
-                .map_or(true, |value| value == facts.has_valid_ok_review)
+                .is_none_or(|value| value == facts.has_valid_ok_review)
     } }, |__r| Ok(*__r)).ok().and_then(|__v| __v.into_iter().next())
     .map(|rule| rule.plan)
     .expect("Ticket operation decision table must cover enabled and denied operations")
@@ -1398,24 +1398,24 @@ pub const TICKET_RECONCILE_TABLE: &[TicketReconcileRule] = &[
 pub fn evaluate_ticket_reconcile(facts: &TicketReconcileFacts) -> TicketReconcileAction {
     appsdk_table_engine::decide(&(TICKET_RECONCILE_TABLE).iter().collect::<Vec<_>>(), appsdk_table_engine::Mode::Ordered, |__r| { let r = *__r; {
         r.is_active_ticket
-            .map_or(true, |v| v == facts.is_active_ticket)
-            && r.linked_task.map_or(true, |v| v == facts.linked_task)
+            .is_none_or(|v| v == facts.is_active_ticket)
+            && r.linked_task.is_none_or(|v| v == facts.linked_task)
             && r.passes_delivery_acceptance
-                .map_or(true, |v| v == facts.passes_delivery_acceptance)
+                .is_none_or(|v| v == facts.passes_delivery_acceptance)
             && r.is_reconcilable_active
-                .map_or(true, |v| v == facts.is_reconcilable_active)
+                .is_none_or(|v| v == facts.is_reconcilable_active)
             && r.has_existing_resolution
-                .map_or(true, |v| v == facts.has_existing_resolution)
-            && r.has_children.map_or(true, |v| v == facts.has_children)
-            && r.has_live_child.map_or(true, |v| v == facts.has_live_child)
+                .is_none_or(|v| v == facts.has_existing_resolution)
+            && r.has_children.is_none_or(|v| v == facts.has_children)
+            && r.has_live_child.is_none_or(|v| v == facts.has_live_child)
             && r.all_children_terminal_or_dead
-                .map_or(true, |v| v == facts.all_children_terminal_or_dead)
+                .is_none_or(|v| v == facts.all_children_terminal_or_dead)
             && r.any_child_resolved
-                .map_or(true, |v| v == facts.any_child_resolved)
+                .is_none_or(|v| v == facts.any_child_resolved)
             && r.parent_is_terminal
-                .map_or(true, |v| v == facts.parent_is_terminal)
+                .is_none_or(|v| v == facts.parent_is_terminal)
             && r.all_bugs_closed_like
-                .map_or(true, |v| v == facts.all_bugs_closed_like)
+                .is_none_or(|v| v == facts.all_bugs_closed_like)
     } }, |__r| Ok(*__r)).ok().and_then(|__v| __v.into_iter().next())
     .map(|r| r.action)
     .unwrap_or(TicketReconcileAction::NoOp)

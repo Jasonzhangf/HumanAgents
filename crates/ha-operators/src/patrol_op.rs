@@ -65,10 +65,9 @@ fn parse_fixed_offset_secs(raw: &str) -> Option<i32> {
     let s = raw.trim();
     let (sign, rest) = if let Some(r) = s.strip_prefix('+') {
         (1, r)
-    } else if let Some(r) = s.strip_prefix('-') {
-        (-1, r)
     } else {
-        return None;
+        let r = s.strip_prefix('-')?;
+        (-1, r)
     };
     if let Some((h_str, m_str)) = rest.split_once(':') {
         let h: i32 = h_str.parse().ok()?;
@@ -165,7 +164,7 @@ pub fn format_schedule_human(schedule: &PatrolSchedule) -> String {
     match schedule.kind {
         PatrolScheduleKind::Interval => {
             let mins = schedule.interval_minutes.unwrap_or(30);
-            if mins % 60 == 0 && mins >= 60 {
+            if mins.is_multiple_of(60) && mins >= 60 {
                 format!("每 {} 小时", mins / 60)
             } else {
                 format!("每 {mins} 分钟")

@@ -390,11 +390,10 @@ pub fn validate_op_params_value(
     for spec in params {
         match map.get(spec.name) {
             Some(v) if !v.is_null() => validate_single_param_value(op_name, spec, v)?,
-            _ if spec.required => {
-                if !has_alias_satisfied(params, spec.name, |k| map.get(k)) {
+            _ if spec.required
+                && !has_alias_satisfied(params, spec.name, |k| map.get(k)) => {
                     return Err(format!("missing required `{}` field", spec.name));
                 }
-            }
             _ => {}
         }
     }

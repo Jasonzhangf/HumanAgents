@@ -507,7 +507,7 @@ pub fn run_synthetic_cache_dryrun(out_dir: &Path) -> SampleCacheAuditReport {
     ]);
 
     // Turn 1, Step 1
-    let ckpt_t1 = build_checkpoints_reference_message(&[c1.clone()]).unwrap_or_default();
+    let ckpt_t1 = build_checkpoints_reference_message(std::slice::from_ref(&c1)).unwrap_or_default();
     let req1 = json!({
         "model": "gpt-6.2-sol",
         "store": false,

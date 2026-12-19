@@ -1126,7 +1126,7 @@ impl KernelRuntime {
                     && eff_status != TaskStatus::Waiting
                 {
                     let mut norm = snap.clone();
-                    norm.status = eff_status.clone();
+                    norm.status = eff_status;
                     ha_operators::subjects::s11_runtime_projection_plan::normalize_non_waiting_task_owner(&mut norm);
                     Self::is_shared_main_session_task(&norm)
                 } else {

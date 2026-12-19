@@ -223,7 +223,7 @@ pub(super) fn op_patrol_update(ctx: &KernelToolCtx<'_>) -> Result<String, String
     let can_manage_any_patrol =
         caller_policy.can_manage_global_workspace || caller_role == ha_types::ConsoleAgentRole::Patrol;
     if !can_manage_any_patrol {
-        if let Some(ref ej) = existing_job.as_ref().filter(|j| {
+        if let Some(ej) = existing_job.as_ref().filter(|j| {
             j.project_id != caller_pid && !j.target_project_ids.iter().any(|t| t == caller_pid)
         }) {
             return Err(ha_operators::fsm::format_agent_error(

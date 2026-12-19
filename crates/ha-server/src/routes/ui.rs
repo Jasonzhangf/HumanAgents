@@ -322,7 +322,7 @@ pub fn serve_static_with_cache(
 ) -> Response {
     let full = ui_root.join(file);
     let etag = if allow_etag_cache {
-        fs::metadata(&full).ok().and_then(|meta| {
+        fs::metadata(&full).ok().map(|meta| {
             let len = meta.len();
             let mtime = meta
                 .modified()
@@ -330,7 +330,7 @@ pub fn serve_static_with_cache(
                 .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
                 .map(|d| d.as_secs())
                 .unwrap_or(0);
-            Some(format!("W/\"{len:x}-{mtime:x}\""))
+            format!("W/\"{len:x}-{mtime:x}\"")
         })
     } else {
         None

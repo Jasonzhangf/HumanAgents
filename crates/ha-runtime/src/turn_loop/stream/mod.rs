@@ -272,7 +272,7 @@ impl KernelRuntime {
         ws_root: &PathBuf,
         abort_rx: &mut watch::Receiver<bool>,
     ) -> Option<crate::LiveTurnContext> {
-        let role = ConsoleAgentRole::from_agent_key(&holder);
+        let role = ConsoleAgentRole::from_agent_key(holder);
         // Single-owner Turn Tool Policy computed ONCE at turn entry so the `tools` prefix sent
         // to upstream LLMs stays byte-stable across steps (preserving Prompt KV Cache!).
         let tool_policy = self.turn_tool_policy(role, Some(snap));
@@ -316,7 +316,7 @@ impl KernelRuntime {
         }
 
         let is_ceo_emergency_pool = ha_operators::fsm::lookup_role_policy_for_key(
-            &holder,
+            holder,
             snap.subagent_role,
             snap.is_design_member(),
         )
@@ -325,7 +325,7 @@ impl KernelRuntime {
         let used_failover;
         let mut tried_providers: std::collections::HashSet<String> =
             std::collections::HashSet::new();
-        let primary_res = crate::subjects::s10_provider_routing::resolve_live_task_endpoint_via_chip(self, &snap).await;
+        let primary_res = crate::subjects::s10_provider_routing::resolve_live_task_endpoint_via_chip(self, snap).await;
         let entry_action = {
             use ha_operators::subjects::s10_provider_routing::{
                 evaluate_primary_turn_entry_policy, PrimaryTurnEntryRequest,
@@ -351,7 +351,7 @@ impl KernelRuntime {
                 Ok(ha_operators::subjects::s10_provider_routing::PrimaryTurnEntryAction::FallbackOnPrimaryUnavailable),
                 Err(err_msg),
             ) => {
-                if let Ok(Some(fb_meta)) = crate::subjects::s10_provider_routing::resolve_next_fallback_via_chip(self, &snap, &mut tried_providers)
+                if let Ok(Some(fb_meta)) = crate::subjects::s10_provider_routing::resolve_next_fallback_via_chip(self, snap, &mut tried_providers)
                     .await
                 {
                     used_failover = true;
@@ -381,8 +381,8 @@ impl KernelRuntime {
                     );
                     self.escalate_terminal_task_failure(
                         task_id,
-                        &snap,
-                        &holder,
+                        snap,
+                        holder,
                         snap.provider_id.as_deref().unwrap_or("default"),
                         "no-key",
                         "",
@@ -406,8 +406,8 @@ impl KernelRuntime {
                 );
                 self.escalate_terminal_task_failure(
                     task_id,
-                    &snap,
-                    &holder,
+                    snap,
+                    holder,
                     snap.provider_id.as_deref().unwrap_or("default"),
                     "no-key",
                     snap.model_override.as_deref().unwrap_or(""),
@@ -423,8 +423,8 @@ impl KernelRuntime {
                 used_failover = false;
                 self.escalate_terminal_task_failure(
                     task_id,
-                    &snap,
-                    &holder,
+                    snap,
+                    holder,
                     snap.provider_id.as_deref().unwrap_or("default"),
                     "no-key",
                     snap.model_override.as_deref().unwrap_or(""),
@@ -461,7 +461,7 @@ impl KernelRuntime {
             task_cache_scope,
         ));
         let session_id = Some(format!("ha-task-{task_id}"));
-        let debug_path = self.agent_debug_trace_path(&holder);
+        let debug_path = self.agent_debug_trace_path(holder);
         messages = self
             .run_stream_loop(
                 task_id,

@@ -26,7 +26,7 @@ impl KernelRuntime {
         self.bugs_cache.read_or_fold(
             &path,
             std::collections::HashMap::new,
-            |acc, entry| ha_operators::bug_op::apply_bug_journal_entry(acc, entry),
+            ha_operators::bug_op::apply_bug_journal_entry,
             |by_id| ha_operators::bug_op::finalize_bug_ledger_ref(by_id, None, None, true),
         )
     }

@@ -42,7 +42,9 @@ pub enum ProviderPoolHealthTier {
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
+#[derive(Default)]
 pub enum CircuitState {
+    #[default]
     Unknown,
     Healthy,
     Degraded,
@@ -50,11 +52,6 @@ pub enum CircuitState {
     HalfOpen,
 }
 
-impl Default for CircuitState {
-    fn default() -> Self {
-        Self::Unknown
-    }
-}
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Default)]
 #[serde(rename_all = "camelCase")]
@@ -693,9 +690,9 @@ pub fn select_default_provider_with_rules<'a>(
     }
 }
 
-pub fn select_default_provider<'a>(
-    candidates: &'a [DefaultProviderCandidateFact],
-) -> Result<Option<&'a str>, &'static str> {
+pub fn select_default_provider(
+    candidates: &[DefaultProviderCandidateFact],
+) -> Result<Option<&str>, &'static str> {
     select_default_provider_with_rules(DEFAULT_PROVIDER_SELECTION_TABLE, candidates)
 }
 

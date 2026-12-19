@@ -688,7 +688,7 @@ impl KernelRuntime {
                 }
                 self.broadcast_update("task.created", json!({ "taskId": tid }));
                 self.get_task(&tid)
-                    .ok_or_else(|| KernelError::UnknownTask(tid))
+                    .ok_or(KernelError::UnknownTask(tid))
             }
         }
     }

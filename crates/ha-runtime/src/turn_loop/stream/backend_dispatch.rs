@@ -276,7 +276,7 @@ impl KernelRuntime {
         match agy_exec_res {
             Ok(agy_out) => {
                 self.record_provider_outcome(
-                    &resolved_provider_id,
+                    resolved_provider_id,
                     true,
                     agy_started.elapsed().as_millis() as u64,
                     Some(&endpoint.model),
@@ -352,7 +352,7 @@ impl KernelRuntime {
                     snap, holder, effect, &agy_out.response_text,
                     &format!("AGY ({agy_prompt_mode}) 单轮执行完成"), turn_file_changes,
                 );
-                return std::ops::ControlFlow::Break(());
+                std::ops::ControlFlow::Break(())
             }
             Err(err) => std::ops::ControlFlow::Continue(err),
         }

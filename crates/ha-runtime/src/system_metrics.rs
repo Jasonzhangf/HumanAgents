@@ -340,9 +340,9 @@ fn sample_disk_metric_statvfs(target: &Path) -> Option<DiskMetric> {
         }
         let st = unsafe { st.assume_init() };
         let frsize = if st.f_frsize > 0 {
-            st.f_frsize as u64
+            st.f_frsize
         } else {
-            st.f_bsize as u64
+            st.f_bsize
         };
         let total_bytes = (st.f_blocks as u64).saturating_mul(frsize);
         let avail_bytes = (st.f_bavail as u64).saturating_mul(frsize);

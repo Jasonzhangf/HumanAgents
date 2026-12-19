@@ -402,9 +402,9 @@ pub fn adjudicate_bug_close(
     facts: BugCloseAdjudicationFacts,
 ) -> Result<BugCloseAdjudicationAction, String> {
     let m_target = |opt: Option<BugCloseTargetKind>, actual: BugCloseTargetKind| {
-        opt.map_or(true, |v| v == actual)
+        opt.is_none_or(|v| v == actual)
     };
-    let m_bool = |opt: Option<bool>, actual: bool| opt.map_or(true, |v| v == actual);
+    let m_bool = |opt: Option<bool>, actual: bool| opt.is_none_or(|v| v == actual);
     let row = appsdk_table_engine::find_rule(BUG_CLOSE_ADJUDICATION_TABLE, |r| {
         m_target(r.target_kind, facts.target_kind)
             && m_bool(r.discard, facts.discard)
@@ -493,7 +493,7 @@ pub fn evaluate_bug_idle_rollback(
     facts: BugIdleRollbackFacts,
 ) -> Result<BugIdleRollbackAction, String> {
     let is_in_progress = facts.current_status == BugStatus::InProgress;
-    let m = |opt: Option<bool>, actual: bool| opt.map_or(true, |v| v == actual);
+    let m = |opt: Option<bool>, actual: bool| opt.is_none_or(|v| v == actual);
     let _ = facts.trigger;
     let row = appsdk_table_engine::find_rule(BUG_IDLE_ROLLBACK_TABLE, |r| {
         m(r.is_in_progress, is_in_progress)
@@ -567,7 +567,7 @@ pub const BUG_DISPATCH_REUSE_TABLE: &[BugDispatchReuseRule] = &[
 pub fn evaluate_bug_dispatch_reuse(
     facts: BugDispatchReuseFacts,
 ) -> Result<BugDispatchReuseAction, String> {
-    let m = |opt: Option<bool>, actual: bool| opt.map_or(true, |v| v == actual);
+    let m = |opt: Option<bool>, actual: bool| opt.is_none_or(|v| v == actual);
     let row = appsdk_table_engine::find_rule(BUG_DISPATCH_REUSE_TABLE, |r| {
         m(r.to_implicit, facts.to_implicit)
             && m(r.has_active_ticket, facts.has_active_ticket)
@@ -590,7 +590,7 @@ pub fn evaluate_bug_transition(
     from_zombie_ticket_reject: bool,
 ) -> Result<BugTransitionPlan, String> {
     let zombie_reject_block = appsdk_table_engine::find_rule(
-        &BUG_ZOMBIE_TICKET_REJECT_BLOCKED_STATES,
+        BUG_ZOMBIE_TICKET_REJECT_BLOCKED_STATES,
         |status| *status == rec.status,
     )
     .map_err(|error| error.to_string())?
@@ -747,14 +747,14 @@ pub fn evaluate_bug_dispatch_gate(facts: &BugDispatchGateFacts) -> (BugDispatchG
     let has_pending_triage = facts.pending_triage > 0;
     let has_open_candidates = facts.open_count > 0;
     let cooldown_active = facts.cooldown_remaining_secs > 0;
-    let phase = appsdk_table_engine::find_rule(&BUG_DISPATCH_GATE_TABLE, |r| {
-        r.enabled.map_or(true, |v| v == facts.enabled)
-            && r.slots_full.map_or(true, |v| v == slots_full)
+    let phase = appsdk_table_engine::find_rule(BUG_DISPATCH_GATE_TABLE, |r| {
+        r.enabled.is_none_or(|v| v == facts.enabled)
+            && r.slots_full.is_none_or(|v| v == slots_full)
             && r.has_pending_triage
-                .map_or(true, |v| v == has_pending_triage)
+                .is_none_or(|v| v == has_pending_triage)
             && r.has_open_candidates
-                .map_or(true, |v| v == has_open_candidates)
-            && r.cooldown_active.map_or(true, |v| v == cooldown_active)
+                .is_none_or(|v| v == has_open_candidates)
+            && r.cooldown_active.is_none_or(|v| v == cooldown_active)
         })
         .expect("Bug dispatch gate rules must have a unique match")
         .map(|rule| rule.phase)

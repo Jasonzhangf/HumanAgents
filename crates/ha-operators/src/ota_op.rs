@@ -700,7 +700,7 @@ pub fn select_latest_artifact_candidate<'a>(
         && (best_ver == cur_ver
             || cur_rid.is_some_and(|r| r.starts_with(&format!("rel-{best_ver}-"))));
 
-    let m = |opt: Option<bool>, actual: bool| opt.map_or(true, |v| v == actual);
+    let m = |opt: Option<bool>, actual: bool| opt.is_none_or(|v| v == actual);
     let accepted = appsdk_table_engine::find_rule(OTA_CANDIDATE_ELIGIBILITY_TABLE, |r| {
         m(r.version_empty, best_ver.is_empty())
             && m(r.same_running_release_id, same_running_release_id)

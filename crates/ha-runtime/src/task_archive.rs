@@ -371,7 +371,7 @@ impl KernelRuntime {
             ),
         };
 
-        let existing_delivery = precheck_task_close_authority(&snap, actor).map_err(&map_rejection)?;
+        let existing_delivery = precheck_task_close_authority(&snap, actor).map_err(map_rejection)?;
         let has_verified_receipt = if outcome_code == CloseOutcomeCode::Succeeded {
             self.evaluate_task_delivery_acceptance(
                 task_id,
