@@ -1190,14 +1190,14 @@ mod tests {
             "Gate 4: BetaWS project must stay strictly isolated from AlphaWS tasks"
         );
 
-        // Gate 3: 5-layer Context Inspection & Committed Checkpoints
+        // Gate 3: 9-layer Context Inspection & Committed Checkpoints
         let Json(dbg_ctx) = routes::api::get_agent_debug_context(
             State(st.clone()),
             AxumPath(ceo_key),
             Query(Default::default()),
         )
         .await;
-        assert_eq!(dbg_ctx["taskLayers"].as_array().unwrap().len(), 5);
+        assert_eq!(dbg_ctx["taskLayers"].as_array().unwrap().len(), 9);
         assert_eq!(dbg_ctx["view"]["contextBudget"]["windowTokens"], 262_144);
         assert!(!dbg_ctx["view"]["checkpoints"].as_array().unwrap().is_empty());
 
