@@ -309,7 +309,7 @@ pub const TIMER_FIRE_ADMISSION_TABLE: &[TimerFireAdmissionRule] = &[
 pub fn evaluate_timer_fire_admission(
     facts: TimerFireAdmissionFacts,
 ) -> Result<TimerFireAdmissionAction, String> {
-    let m = |opt: Option<bool>, actual: bool| opt.map_or(true, |v| v == actual);
+    let m = |opt: Option<bool>, actual: bool| opt.is_none_or(|v| v == actual);
     let rule = appsdk_table_engine::find_rule(TIMER_FIRE_ADMISSION_TABLE, |r| {
         m(r.timer_present, facts.timer_present)
             && m(
@@ -1196,7 +1196,7 @@ pub const MANAGER_HANDOFF_DECISION_TABLE: &[ManagerHandoffRule] = &[
 ];
 
 fn opt_matches<T: Copy + Eq>(rule: Option<T>, actual: T) -> bool {
-    rule.map_or(true, |expected| expected == actual)
+    rule.is_none_or(|expected| expected == actual)
 }
 
 /// Evaluates Manager `task.accept` / `task.reject` handoff facts strictly through

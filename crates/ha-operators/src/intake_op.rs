@@ -111,15 +111,14 @@ pub fn default_workspace_name_from_cwd(cwd: &str) -> String {
 /// enforces length <= 60 chars, and rejects empty or placeholder strings.
 pub fn sanitize_requirement_title(raw: &str) -> Result<String, String> {
     let collapsed: String = raw
-        .replace('\r', " ")
-        .replace('\n', " ")
+        .replace(['\r', '\n'], " ")
         .split_whitespace()
         .collect::<Vec<_>>()
         .join(" ");
     let stripped = collapsed
         .trim()
-        .trim_start_matches(|c: char| matches!(c, '#' | '-' | '*' | '>' | '`' | ' ' | '•' | '·'))
-        .trim_end_matches(|c: char| matches!(c, '`' | ' ' | '*' | '：' | ':'))
+        .trim_start_matches(['#', '-', '*', '>', '`', ' ', '•', '·'])
+        .trim_end_matches(['`', ' ', '*', '：', ':'])
         .trim()
         .trim_matches(|c: char| matches!(c, '"' | '\'' | '“' | '”' | '‘' | '’' | '「' | '」' | '【' | '】'))
         .trim();
@@ -146,8 +145,8 @@ pub fn derive_auto_project_name(
             .next()
             .unwrap_or("")
             .trim()
-            .trim_start_matches(|c: char| matches!(c, '#' | '-' | '*' | '>' | '`' | ' '))
-            .trim_end_matches(|c: char| matches!(c, '`' | ' ' | '。' | '.' | '!' | '！' | '?' | '？'))
+            .trim_start_matches(['#', '-', '*', '>', '`', ' '])
+            .trim_end_matches(['`', ' ', '。', '.', '!', '！', '?', '？'])
             .split_whitespace()
             .collect::<Vec<_>>()
             .join(" ");
@@ -489,9 +488,9 @@ pub const USER_FIFO_ACK_TABLE: &[UserFifoAckRule] = &[
 /// Evaluates `USER_FIFO_ACK_TABLE` via `appsdk_table_engine::find_rule` (`Mode::Unique`).
 pub fn evaluate_user_fifo_ack(facts: UserFifoAckFacts) -> Result<UserFifoAckAction, String> {
     let m_phase = |opt: Option<UserFifoAckPhase>, actual: UserFifoAckPhase| {
-        opt.map_or(true, |v| v == actual)
+        opt.is_none_or(|v| v == actual)
     };
-    let m_bool = |opt: Option<bool>, actual: bool| opt.map_or(true, |v| v == actual);
+    let m_bool = |opt: Option<bool>, actual: bool| opt.is_none_or(|v| v == actual);
     let row = appsdk_table_engine::find_rule(USER_FIFO_ACK_TABLE, |r| {
         m_phase(r.phase, facts.phase)
             && m_bool(r.has_task_journal_receipt, facts.has_task_journal_receipt)

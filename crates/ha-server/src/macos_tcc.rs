@@ -74,14 +74,14 @@ mod imp {
                 &kCFTypeDictionaryKeyCallBacks as *const c_void,
                 &kCFTypeDictionaryValueCallBacks as *const c_void,
             );
-            let trusted = if dict.is_null() {
+            
+            if dict.is_null() {
                 AXIsProcessTrusted()
             } else {
                 let res = AXIsProcessTrustedWithOptions(dict);
                 CFRelease(dict);
                 res
-            };
-            trusted
+            }
         }
     }
 

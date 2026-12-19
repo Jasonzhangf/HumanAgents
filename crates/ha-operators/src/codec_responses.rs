@@ -14,7 +14,7 @@ pub(crate) struct TurnState {
     value: String,
 }
 
-const RESPONSE_FINISH_REASON: &[(bool, &'static str)] =
+const RESPONSE_FINISH_REASON: &[(bool, &str)] =
     &[(true, "completed"), (false, "tool_calls")];
 
 /// Independent OpenAI Responses API (`/v1/responses`) and Codex OAuth Responses API (`/codex/responses`) codec.

@@ -89,12 +89,12 @@ pub fn evaluate_comm_send_route(
     let target_policy = lookup_role_policy(target_role, None, false);
     appsdk_table_engine::decide(&(COMM_SEND_ROUTE_TABLE).iter().collect::<Vec<_>>(), appsdk_table_engine::Mode::Ordered, |__r| { let r = *__r; {
             r.is_cross_project
-                .map_or(true, |v| v == is_cross_project)
+                .is_none_or(|v| v == is_cross_project)
                 && r.target_external_inbound_allowed
-                    .map_or(true, |v| v == target_policy.external_inbound_allowed)
+                    .is_none_or(|v| v == target_policy.external_inbound_allowed)
                 && r.target_is_control_plane
-                    .map_or(true, |v| v == target_policy.is_control_plane_slot)
-                && r.auto_fix.map_or(true, |v| v == auto_fix)
+                    .is_none_or(|v| v == target_policy.is_control_plane_slot)
+                && r.auto_fix.is_none_or(|v| v == auto_fix)
         } }, |__r| Ok(*__r)).ok().and_then(|__v| __v.into_iter().next())
         .expect("COMM_SEND_ROUTE_TABLE has fallback rule")
 }
@@ -181,7 +181,7 @@ pub enum CrossObjectVerdict {
 }
 
 fn matches_opt(rule: Option<bool>, actual: bool) -> bool {
-    rule.map_or(true, |expected| expected == actual)
+    rule.is_none_or(|expected| expected == actual)
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -818,7 +818,7 @@ pub fn evaluate_task_outcome_notification_table(
                 && matches_opt(r.is_delegated_child, facts.is_delegated_child)
                 && matches_opt(r.is_background_internal, facts.is_background_internal)
                 && r.status_bucket
-                    .map_or(true, |expected| expected == facts.status_bucket)
+                    .is_none_or(|expected| expected == facts.status_bucket)
                 && matches_opt(r.requires_manager_acceptance, facts.requires_manager_acceptance)
                 && matches_opt(r.is_reviewer, facts.is_reviewer)
                 && matches_opt(r.has_automatic_successor, facts.has_automatic_successor)

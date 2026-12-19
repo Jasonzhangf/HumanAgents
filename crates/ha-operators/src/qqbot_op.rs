@@ -801,7 +801,7 @@ pub fn resolve_qqbot_route_pure(
     }
 
     // 3. Fallback via `QQ_TARGET_ROUTE_DECISION_TABLE`
-    let m = |opt: Option<bool>, actual: bool| opt.map_or(true, |v| v == actual);
+    let m = |opt: Option<bool>, actual: bool| opt.is_none_or(|v| v == actual);
     let outcome = appsdk_table_engine::decide(&(QQ_TARGET_ROUTE_DECISION_TABLE).iter().collect::<Vec<_>>(), appsdk_table_engine::Mode::Ordered, |__r| { let r = *__r; {
         m(r.has_candidate_addr, true)
             && m(r.is_ceo_keyword, false)

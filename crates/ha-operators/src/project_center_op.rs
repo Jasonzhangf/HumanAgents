@@ -13,7 +13,7 @@ use serde_json::{json, Map, Value};
 use std::collections::{HashMap, HashSet};
 
 fn opt_eq<T: Copy + Eq>(rule: Option<T>, actual: T) -> bool {
-    rule.map_or(true, |expected| expected == actual)
+    rule.is_none_or(|expected| expected == actual)
 }
 
 // ---------------------------------------------------------------------------

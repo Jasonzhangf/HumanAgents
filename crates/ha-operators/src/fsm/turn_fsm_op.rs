@@ -61,7 +61,9 @@ pub const EXPLICIT_EXIT_NUDGE_TEXT: &str = "执行权守恒约束：当前任务
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
+#[derive(Default)]
 pub enum TurnLoopState {
+    #[default]
     Preparing,
     CallingModel,
     ExecutingTools,
@@ -173,9 +175,6 @@ pub(crate) const ALL_TURN_OPS: &[TurnOp] = &[
     TurnOp::Finalize,
 ];
 
-impl Default for TurnLoopState {
-    fn default() -> Self { Self::Preparing }
-}
 
 // @table:transitions object=TurnLoop module=turn-loop initial=Preparing,Unknown terminal=Done,Failed,Aborted
 pub(crate) const TURN_TRANSITIONS: &[TransitionRule<TurnLoopState, TurnOp>] = &[
@@ -796,7 +795,7 @@ const SPIN_WINDOW: usize = 6;
 pub fn detect_runaway_tool_spin(events: &[ToolExecution]) -> Option<String> {
     let tail = events.get(events.len().checked_sub(SPIN_WINDOW)?..)?;
     let pair = (tail[0].operation, tail[1].operation);
-    (appsdk_table_engine::find_rule(SPIN_PAIRS, |p| *p == pair).expect("unique table rule").is_some() && tail.chunks_exact(2).all(|chunk| chunk == &tail[..2]))
+    (appsdk_table_engine::find_rule(SPIN_PAIRS, |p| *p == pair).expect("unique table rule").is_some() && tail.as_chunks::<2>().0.iter().all(|chunk| chunk == &tail[..2]))
         .then(|| "检测到单轮内连续 3 轮 task.create ↔ task.close 空转死循环，框架已触发熔断并终止本轮执行，防止无限消耗 token。".to_string())
 }
 

@@ -127,8 +127,8 @@ pub fn classify_cli_error_message(
             msg.contains(row.pattern)
         }
     };
-    let has_marker = appsdk_table_engine::decide(&(backend_markers).iter().collect::<Vec<_>>(), appsdk_table_engine::Mode::Ordered, |__r| (matches_row)(*__r), |__r| Ok(*__r)).ok().and_then(|__v| __v.into_iter().next()).is_some()
-        || appsdk_table_engine::decide(&(SHARED_CLI_NON_RETRYABLE_ERROR_MARKER_TABLE).iter().collect::<Vec<_>>(), appsdk_table_engine::Mode::Ordered, |__r| (matches_row)(*__r), |__r| Ok(*__r)).ok().and_then(|__v| __v.into_iter().next()).is_some();
+    let has_marker = appsdk_table_engine::decide(&(backend_markers).iter().collect::<Vec<_>>(), appsdk_table_engine::Mode::Ordered, |__r| (matches_row)(__r), |__r| Ok(*__r)).ok().and_then(|__v| __v.into_iter().next()).is_some()
+        || appsdk_table_engine::decide(&(SHARED_CLI_NON_RETRYABLE_ERROR_MARKER_TABLE).iter().collect::<Vec<_>>(), appsdk_table_engine::Mode::Ordered, |__r| (matches_row)(__r), |__r| Ok(*__r)).ok().and_then(|__v| __v.into_iter().next()).is_some();
     let &(_, _, use_non_retryable, retryable) =
         appsdk_table_engine::find_rule(DISPOSITION_TABLE, |r| r.0 == aborted && r.1 == has_marker).expect("unique table rule")
             .expect("one CLI error disposition per abort and marker state");

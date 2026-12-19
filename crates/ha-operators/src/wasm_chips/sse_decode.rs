@@ -328,7 +328,7 @@ fn classify_sse_error_envelope(
     let row = appsdk_table_engine::find_rule(SSE_ERROR_CLASSIFICATION_TABLE, |r| {
         r.bucket == bucket
             && r.base_retryable
-                .map_or(true, |expected| expected == base_retryable)
+                .is_none_or(|expected| expected == base_retryable)
     })
     .expect("SSE_ERROR_CLASSIFICATION_TABLE has zero rule conflicts")
     .expect("SSE_ERROR_CLASSIFICATION_TABLE covers every SseErrorKindBucket");

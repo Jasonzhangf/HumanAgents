@@ -364,7 +364,7 @@ pub fn resolve_model_for_provider_entry(
     default_model_id: Option<&str>,
     snap_provider_override: Option<&str>,
 ) -> Option<String> {
-    fn clean<'a>(v: Option<&'a str>) -> Option<&'a str> {
+    fn clean(v: Option<&str>) -> Option<&str> {
         v.map(str::trim).filter(|s| !s.is_empty())
     }
 
@@ -383,7 +383,7 @@ pub fn resolve_model_for_provider_entry(
         Source::Provider => clean(entry.model.as_deref()),
         Source::Catalog => entry.models.first().map(String::as_str),
     };
-    ORDER.iter().find_map(|s| value(s)).map(str::to_owned)
+    ORDER.iter().find_map(value).map(str::to_owned)
 }
 
 /// Normalizes a configured thinking effort string into the canonical 1:1 slot set:

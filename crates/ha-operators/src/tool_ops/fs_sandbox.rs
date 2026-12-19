@@ -559,7 +559,7 @@ const WORKSPACE_BOUNDARY_DECISION_TABLE: &[WorkspaceBoundaryRule] = &[
 ];
 
 fn evaluate_workspace_boundary_table(facts: WorkspaceBoundaryFacts) -> WorkspaceBoundaryVerdict {
-    let m = |opt: Option<bool>, actual: bool| opt.map_or(true, |v| v == actual);
+    let m = |opt: Option<bool>, actual: bool| opt.is_none_or(|v| v == actual);
     appsdk_table_engine::decide(&(WORKSPACE_BOUNDARY_DECISION_TABLE).iter().collect::<Vec<_>>(), appsdk_table_engine::Mode::Ordered, |__r| { let r = *__r; {
         m(r.is_unrestricted_mode, facts.is_unrestricted_mode)
             && m(r.is_sensitive_credential, facts.is_sensitive_credential)
@@ -858,7 +858,7 @@ fn matches_destructive_detector(
             }
         }
         DestructiveDetector::FindDeleteOrExecRm => {
-            let has_delete = args.iter().any(|tok| *tok == "-delete");
+            let has_delete = args.contains(&"-delete");
             let has_exec_rm = args.windows(2).any(|w| {
                 matches!(w[0], "-exec" | "-execdir")
                     && Path::new(w[1])
@@ -1327,7 +1327,7 @@ fn is_safe_temp_prefixed_wildcard_target(cleaned: &str, workspace_root: &Path) -
         return false;
     }
     let prefix = file_name
-        .split(|c| matches!(c, '*' | '?' | '['))
+        .split(['*', '?', '['])
         .next()
         .unwrap_or("");
     let concrete_prefix_chars = prefix
@@ -1421,7 +1421,7 @@ pub fn detect_bulk_delete_shell_command_for_sandbox(
                 .all(|p| is_safe_preset_cleanup_target(p, ws, sb))
     };
     let effective = super::safety_guard::strip_heredoc_bodies(cmd);
-    for raw_seg in effective.split(|c: char| matches!(c, ';' | '|' | '&' | '\n')) {
+    for raw_seg in effective.split([';', '|', '&', '\n']) {
         let seg = raw_seg.trim();
         if seg.is_empty() {
             continue;
@@ -1569,7 +1569,7 @@ fn shell_command_may_write(cmd: &str) -> bool {
     if without_devnull.contains('>') {
         return true;
     }
-    for seg in effective.split(|c: char| matches!(c, ';' | '|' | '&' | '\n')) {
+    for seg in effective.split([';', '|', '&', '\n']) {
         let tokens: Vec<&str> = seg.split_whitespace().collect();
         let Some((bin, _)) = strip_shell_command_wrappers(&tokens) else {
             continue;
@@ -1578,7 +1578,7 @@ fn shell_command_may_write(cmd: &str) -> bool {
             row.binaries.contains(&bin.as_str())
                 && row
                     .required_flag_substr
-                    .map_or(true, |flag| seg.contains(flag))
+                    .is_none_or(|flag| seg.contains(flag))
         } }, |__r| Ok(*__r)).ok().and_then(|__v| __v.into_iter().next())
         .is_some();
         if is_write {
@@ -1667,7 +1667,7 @@ fn is_workspace_internal_bulk_delete(seg: &str, workspace_root: &Path) -> bool {
             return false;
         }
         let base_str = cleaned
-            .split(|c| matches!(c, '*' | '?' | '['))
+            .split(['*', '?', '['])
             .next()
             .unwrap_or("");
         let eb = base_str.as_bytes();
@@ -1872,7 +1872,7 @@ pub fn extract_outside_workspace_path(reason: &str) -> Option<String> {
                         )
                 })
                 .collect();
-            let clean = token.trim_end_matches(|c: char| matches!(c, '.' | ':' | '：' | '!'));
+            let clean = token.trim_end_matches(['.', ':', '：', '!']);
             let looks_abs = clean.starts_with('/')
                 || (clean.len() >= 3
                     && clean.as_bytes()[0].is_ascii_alphabetic()

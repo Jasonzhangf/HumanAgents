@@ -120,7 +120,7 @@ pub fn build_agy_turn_args(
         args.push("--conversation".to_string());
         args.push(cid.to_string());
     }
-    let m = |opt: Option<bool>, actual: bool| opt.map_or(true, |v| v == actual);
+    let m = |opt: Option<bool>, actual: bool| opt.is_none_or(|v| v == actual);
     let rule = appsdk_table_engine::find_rule(AGY_PERMISSION_FLAG_TABLE, |r| {
         m(r.is_readonly_role, is_readonly_role) && m(r.is_turbo, is_turbo)
     }).expect("unique table rule")

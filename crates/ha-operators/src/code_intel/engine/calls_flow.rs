@@ -398,8 +398,7 @@ fn classify_value_role(code_only: &str, symbol: &str, pos: usize) -> &'static st
     {
         return "mutate";
     }
-    if after.starts_with('.') {
-        let method_part = &after[1..];
+    if let Some(method_part) = after.strip_prefix('.') {
         for m in [
             "push(", "pop(", "set(", "delete(", "clear(", "insert(", "remove(", "splice(",
             "assign(", "append(", "extend(", "update(",

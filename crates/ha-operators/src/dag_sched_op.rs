@@ -386,7 +386,7 @@ pub const DEPENDENCY_RECOVERY_OWNER_TABLE: &[DependencyRecoveryOwnerRule] = &[
 ];
 
 fn opt_eq<T: Copy + Eq>(rule: Option<T>, actual: T) -> bool {
-    rule.map_or(true, |expected| expected == actual)
+    rule.is_none_or(|expected| expected == actual)
 }
 
 fn classify_dependency_milestone(prerequisite: &TaskSnapshot) -> Result<DependencyMilestone, String> {

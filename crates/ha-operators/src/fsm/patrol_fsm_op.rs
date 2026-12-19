@@ -852,7 +852,7 @@ pub fn is_patrol_active_sweep_round(
         return true;
     }
     // Run zero-token script for (n - 1) rounds, then run active global:patrol sweep on the Nth round.
-    round_cursor.saturating_add(1) % n == 0
+    round_cursor.saturating_add(1).is_multiple_of(n)
 }
 
 pub fn evaluate_patrol_execution_track(

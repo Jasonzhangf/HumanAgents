@@ -770,9 +770,8 @@ fn op_agent_comm((st, id, body): ResourceOpCall) -> ResourceOpOutcome {
 
 fn op_chat_queue_steer((st, id, _body): ResourceOpCall) -> ResourceOpOutcome {
     async_op(async move {
-        super::json_ok_or_bad_request(st.runtime.promote_queued_prompt_to_steer(&id).await.map(|val| {
+        super::json_ok_or_bad_request(st.runtime.promote_queued_prompt_to_steer(&id).await.inspect(|_| {
             let _ = st.runtime.record_successful_request();
-            val
         }))
     })
 }
@@ -1390,7 +1389,7 @@ fn utc_date_bucket() -> String {
 fn sanitize_inbound_file_name(raw: &str) -> String {
     let trimmed = raw.trim();
     let base = trimmed
-        .rsplit(|c| c == '/' || c == '\\')
+        .rsplit(['/', '\\'])
         .next()
         .unwrap_or("");
     let cleaned: String = base
