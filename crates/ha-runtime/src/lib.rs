@@ -257,8 +257,6 @@ pub struct KernelRuntime {
 impl KernelRuntime {
     pub fn new(config: KernelRuntimeConfig, skip_recovery: bool) -> Arc<Self> {
         let store = JsonlStore::new(&config.data_root);
-        let (event_tx, _) = broadcast::channel(512);
-        let (sse_tunnel_tx, _) = broadcast::channel(512);
         let workspaces = load_or_init_workspaces(&config);
         let (
             saved_sandbox,
@@ -293,6 +291,10 @@ impl KernelRuntime {
             config.low_power_gpu_soft_limit_pct,
             config.cli_low_power_override,
         );
+        ha_operators::wasm_chips::set_wasm_pool_low_power(initial_power_mode.enabled);
+        let bcast_cap = if initial_power_mode.enabled { 128 } else { 512 };
+        let (event_tx, _) = broadcast::channel(bcast_cap);
+        let (sse_tunnel_tx, _) = broadcast::channel(bcast_cap);
         let sandbox_mode = saved_sandbox.unwrap_or(config.sandbox.mode);
         let client = Client::builder()
             .connect_timeout(std::time::Duration::from_secs(15))
@@ -452,7 +454,9 @@ impl KernelRuntime {
             runtime.restore_pending_timers();
             runtime.spawn_midnight_memory_consolidator();
             runtime.spawn_zterm_bridge_loop();
-            runtime.spawn_browser_bridge_loop();
+            if !runtime.config.headless {
+                runtime.spawn_browser_bridge_loop();
+            }
             runtime.spawn_cluster_infra_loop();
             runtime.spawn_system_metrics_loop();
             runtime.spawn_subagent_stall_watchdog();

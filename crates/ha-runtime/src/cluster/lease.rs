@@ -444,11 +444,15 @@ impl KernelRuntime {
         }
         let rt = Arc::clone(self);
         tokio::spawn(async move {
-            let mut interval = tokio::time::interval(std::time::Duration::from_millis(
-                DEFAULT_HEARTBEAT_INTERVAL_MS,
-            ));
             loop {
-                interval.tick().await;
+                let low_power = rt.power_mode_config().enabled;
+                let has_ceo = rt.configured_ceo_url().is_some();
+                let wait_ms = if low_power && !has_ceo {
+                    60_000
+                } else {
+                    DEFAULT_HEARTBEAT_INTERVAL_MS
+                };
+                tokio::time::sleep(std::time::Duration::from_millis(wait_ms)).await;
                 if let Some(ref ceo_url) = rt.configured_ceo_url() {
                     if let Err(err) = rt.sync_with_ceo_url(ceo_url).await {
                         eprintln!("[ha-runtime][cluster] ceo sync failed: {err}");

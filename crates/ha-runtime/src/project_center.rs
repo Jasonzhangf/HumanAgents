@@ -194,7 +194,12 @@ impl KernelRuntime {
                 .deliverable_cache
                 .write()
                 .unwrap_or_else(|e| e.into_inner());
-            if guard.len() >= 4_096 && !guard.contains_key(&snap.task_id) {
+            let max_deliverable_cache = if self.power_mode_config().enabled {
+                128
+            } else {
+                4_096
+            };
+            if guard.len() >= max_deliverable_cache && !guard.contains_key(&snap.task_id) {
                 guard.clear();
             }
             guard.insert(

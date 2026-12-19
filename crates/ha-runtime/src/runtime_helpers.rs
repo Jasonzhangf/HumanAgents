@@ -60,8 +60,8 @@ pub fn adaptive_host_profile(low_power: bool) -> (&'static str, usize, usize, us
         .map(|n| n.get())
         .unwrap_or(4);
     let mem_mb = detect_host_memory_mb();
-    if low_power {
-        ("low-power", 2, 8, 4)
+    if low_power || mem_mb < 1_024 || cores <= 1 {
+        ("low-power", 1, 4, 2)
     } else if mem_mb < 4_096 || cores <= 4 {
         ("compact", cores.clamp(2, 4), 8, 4)
     } else if mem_mb < 24_576 || cores < 16 {

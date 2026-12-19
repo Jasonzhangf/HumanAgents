@@ -1284,9 +1284,12 @@ impl KernelRuntime {
                 .chat_cache
                 .write()
                 .unwrap_or_else(|e| e.into_inner());
-            if guard.len() >= DEFAULT_CHAT_FOLD_AND_ROLLBACK_POLICY_TABLE.chat_cache_capacity
-                && !guard.contains_key(&path)
-            {
+            let chat_cache_cap = if self.power_mode_config().enabled {
+                32
+            } else {
+                DEFAULT_CHAT_FOLD_AND_ROLLBACK_POLICY_TABLE.chat_cache_capacity
+            };
+            if guard.len() >= chat_cache_cap && !guard.contains_key(&path) {
                 guard.clear();
             }
             guard.insert(path, (stamp, Arc::clone(&snap)));

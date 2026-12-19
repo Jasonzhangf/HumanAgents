@@ -1,25 +1,31 @@
+use regex::Regex;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use std::path::{Path, PathBuf};
+use std::sync::OnceLock;
 
 pub const MAX_ERROR_SAMPLE_INDEX_ENTRIES: usize = 500;
 
 /// Redacts Bearer tokens, JWTs (`eyJ...`), and `sk-*` API keys from any error log or request sample.
 pub fn redact_secret_text(raw: &str) -> String {
-    let mut out = raw.to_string();
-    // Redact "Bearer <token>"
-    if let Ok(re) = regex::Regex::new(r"(?i)(Bearer\s+)[A-Za-z0-9._\-]{12,}") {
-        out = re.replace_all(&out, "${1}[REDACTED]").into_owned();
-    }
-    // Redact JWTs (three base64url segments starting with eyJ)
-    if let Ok(re) = regex::Regex::new(r"eyJ[A-Za-z0-9_\-]{10,}\.[A-Za-z0-9_\-]{10,}\.[A-Za-z0-9_\-]{6,}") {
-        out = re.replace_all(&out, "[REDACTED_JWT]").into_owned();
-    }
-    // Redact OpenAI/Anthropic sk-* keys
-    if let Ok(re) = regex::Regex::new(r"\bsk-[A-Za-z0-9_\-]{12,}\b") {
-        out = re.replace_all(&out, "sk-[REDACTED]").into_owned();
-    }
-    out
+    static BEARER_RE: OnceLock<Regex> = OnceLock::new();
+    static JWT_RE: OnceLock<Regex> = OnceLock::new();
+    static SK_RE: OnceLock<Regex> = OnceLock::new();
+
+    let bearer_re = BEARER_RE.get_or_init(|| {
+        Regex::new(r"(?i)(Bearer\s+)[A-Za-z0-9._\-]{12,}").expect("valid bearer regex")
+    });
+    let jwt_re = JWT_RE.get_or_init(|| {
+        Regex::new(r"eyJ[A-Za-z0-9_\-]{10,}\.[A-Za-z0-9_\-]{10,}\.[A-Za-z0-9_\-]{6,}")
+            .expect("valid jwt regex")
+    });
+    let sk_re = SK_RE.get_or_init(|| {
+        Regex::new(r"\bsk-[A-Za-z0-9_\-]{12,}\b").expect("valid sk regex")
+    });
+
+    let out = bearer_re.replace_all(raw, "${1}[REDACTED]");
+    let out = jwt_re.replace_all(&out, "[REDACTED_JWT]");
+    sk_re.replace_all(&out, "sk-[REDACTED]").into_owned()
 }
 
 /// Full reproducible error sample persisted under `~/.humanagent/logs/errors/YYYY-MM-DD/<id>.json`.

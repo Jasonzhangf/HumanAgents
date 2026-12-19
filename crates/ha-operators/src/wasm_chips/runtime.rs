@@ -7,6 +7,7 @@
 use std::collections::HashMap;
 use std::fmt;
 use std::path::PathBuf;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, OnceLock};
 use wasmtime::{Config, Engine, Instance, Memory, Module, Store, TypedFunc};
 
@@ -19,10 +20,57 @@ pub const ERR_RULE_REFUSED: i64 = -5;
 
 const INITIAL_INPUT_CAP: u32 = 64 * 1024;
 const INITIAL_OUTPUT_CAP: u32 = 256 * 1024;
+const LOW_POWER_INITIAL_INPUT_CAP: u32 = 16 * 1024;
+const LOW_POWER_INITIAL_OUTPUT_CAP: u32 = 64 * 1024;
 const MAX_OUTPUT_CAP: u32 = 64 * 1024 * 1024;
 const MAX_CACHED_TABLES: usize = 32;
 const MAX_POOL_PER_TABLE: usize = 4;
 const MAX_POOLED_LINEAR_CAP: usize = 4 * 1024 * 1024;
+const LOW_POWER_MAX_CACHED_TABLES: usize = 8;
+const LOW_POWER_MAX_POOL_PER_TABLE: usize = 1;
+const LOW_POWER_MAX_POOLED_LINEAR_CAP: usize = 1024 * 1024;
+
+static WASM_POOL_LOW_POWER: AtomicBool = AtomicBool::new(false);
+
+/// Configures sealed WASM instance pool bounds for low-resource hosts.
+pub fn set_wasm_pool_low_power(enabled: bool) {
+    WASM_POOL_LOW_POWER.store(enabled, Ordering::Relaxed);
+}
+
+fn initial_buffer_caps() -> (u32, u32) {
+    if WASM_POOL_LOW_POWER.load(Ordering::Relaxed) {
+        (LOW_POWER_INITIAL_INPUT_CAP, LOW_POWER_INITIAL_OUTPUT_CAP)
+    } else {
+        (INITIAL_INPUT_CAP, INITIAL_OUTPUT_CAP)
+    }
+}
+
+fn current_pool_limits() -> (usize, usize, usize) {
+    if WASM_POOL_LOW_POWER.load(Ordering::Relaxed) {
+        (
+            LOW_POWER_MAX_CACHED_TABLES,
+            LOW_POWER_MAX_POOL_PER_TABLE,
+            LOW_POWER_MAX_POOLED_LINEAR_CAP,
+        )
+    } else {
+        (
+            MAX_CACHED_TABLES,
+            MAX_POOL_PER_TABLE,
+            MAX_POOLED_LINEAR_CAP,
+        )
+    }
+}
+
+fn shared_wasm_engine() -> Result<Engine, String> {
+    static SHARED_ENGINE: OnceLock<Result<Engine, String>> = OnceLock::new();
+    SHARED_ENGINE
+        .get_or_init(|| {
+            let mut cfg = Config::new();
+            cfg.signals_based_traps(false);
+            Engine::new(&cfg).map_err(|e| e.to_string())
+        })
+        .clone()
+}
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum WasmChipError {
@@ -147,12 +195,10 @@ impl SealedChipModule {
             version: version.to_string(),
             message: format!("{}: {e}", wasm_path.display()),
         })?;
-        let mut cfg = Config::new();
-        cfg.signals_based_traps(false);
-        let engine = Engine::new(&cfg).map_err(|e| WasmChipError::LoadModule {
+        let engine = shared_wasm_engine().map_err(|message| WasmChipError::LoadModule {
             chip_id: chip_id.to_string(),
             version: version.to_string(),
-            message: e.to_string(),
+            message,
         })?;
         let module = Module::from_binary(&engine, &wasm_bytes).map_err(|e| WasmChipError::LoadModule {
             chip_id: chip_id.to_string(),
@@ -333,9 +379,8 @@ impl ResidentChipInstance {
             raw.write(p, table_bytes)?;
             p
         };
-        let in_cap = INITIAL_INPUT_CAP;
+        let (in_cap, out_cap) = initial_buffer_caps();
         let in_ptr = raw.alloc(in_cap)?;
-        let out_cap = INITIAL_OUTPUT_CAP;
         let out_ptr = raw.alloc(out_cap)?;
         Ok(Self {
             raw,
@@ -454,13 +499,14 @@ impl SealedChipHost {
             None => ResidentChipInstance::new(&module, table_bytes)?,
         };
         let eval_res = inst.eval(input_bytes);
-        if should_pool_instance(eval_res.is_ok(), inst.linear_memory_bytes()) {
+        let (max_cached_tables, max_pool_per_table, max_linear_cap) = current_pool_limits();
+        if eval_res.is_ok() && inst.linear_memory_bytes() <= max_linear_cap {
             if let Ok(mut guard) = cache.lock() {
-                if !guard.contains_key(table_bytes) && guard.len() >= MAX_CACHED_TABLES {
+                if !guard.contains_key(table_bytes) && guard.len() >= max_cached_tables {
                     guard.clear();
                 }
                 let bucket = guard.entry(table_bytes.to_vec()).or_default();
-                if bucket.len() < MAX_POOL_PER_TABLE {
+                if bucket.len() < max_pool_per_table {
                     bucket.push(inst);
                 }
             }
@@ -483,8 +529,10 @@ impl SealedChipHost {
     }
 }
 
+#[cfg(test)]
 fn should_pool_instance(eval_ok: bool, linear_memory_bytes: usize) -> bool {
-    eval_ok && linear_memory_bytes <= MAX_POOLED_LINEAR_CAP
+    let (_, _, max_linear_cap) = current_pool_limits();
+    eval_ok && linear_memory_bytes <= max_linear_cap
 }
 
 #[cfg(test)]

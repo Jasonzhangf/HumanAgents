@@ -302,6 +302,13 @@ impl KernelRuntime {
                     }
                 } else {
                     registered = false;
+                    let idle_secs = if hb_rt.power_mode_config().enabled {
+                        120
+                    } else {
+                        25
+                    };
+                    tokio::time::sleep(std::time::Duration::from_secs(idle_secs)).await;
+                    continue;
                 }
                 tokio::time::sleep(std::time::Duration::from_secs(25)).await;
             }
@@ -312,7 +319,12 @@ impl KernelRuntime {
             let mut backoff_secs = 2u64;
             loop {
                 let Some(zt) = rt_arc.load_scoped_zterm_runtime() else {
-                    tokio::time::sleep(std::time::Duration::from_secs(10)).await;
+                    let idle_secs = if rt_arc.power_mode_config().enabled {
+                        120
+                    } else {
+                        10
+                    };
+                    tokio::time::sleep(std::time::Duration::from_secs(idle_secs)).await;
                     continue;
                 };
                 let stream_url = format!("{}/v1/messages/stream?appId={}", zt.base_url, HUMANAGENT_APP_ID);

@@ -33,6 +33,17 @@ axum = { version = "0.8", features = ["json"] }
 tokio-stream = { version = "0.1", features = ["sync"] }
 mimalloc = { version = "0.1", default-features = false }
 
+[profile.release]
+lto = "thin"
+codegen-units = 1
+strip = true
+panic = "abort"
+
+[profile.release-tiny]
+inherits = "release"
+opt-level = "z"
+lto = "fat"
+
 [profile.dev.package.serde]
 opt-level = 3
 

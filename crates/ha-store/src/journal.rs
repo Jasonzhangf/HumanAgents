@@ -459,6 +459,9 @@ impl JsonlStore {
                 if let Ok(meta) = file.metadata() {
                     let current_meta = crate::FileMeta::from_metadata(&meta);
                     let mut meta_map = self.file_meta_cache.lock().unwrap_or_else(|e| e.into_inner());
+                    if meta_map.len() >= MAX_SEQ_CACHE_ENTRIES && !meta_map.contains_key(path) {
+                        meta_map.clear();
+                    }
                     meta_map.insert(path.to_path_buf(), current_meta);
                 }
             }

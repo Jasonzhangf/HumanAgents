@@ -194,15 +194,20 @@ extern "C" {
     fn malloc_zone_pressure_relief(zone: *mut std::ffi::c_void, goal: usize) -> usize;
 }
 
-#[cfg(target_os = "macos")]
+extern "C" {
+    fn mi_collect(force: bool);
+}
+
 fn release_unused_allocator_pages() {
+    // SAFETY: `mi_collect(true)` asks the active global mimalloc allocator to purge unused pages.
+    unsafe {
+        mi_collect(true);
+    }
+    #[cfg(target_os = "macos")]
     unsafe {
         let _ = malloc_zone_pressure_relief(std::ptr::null_mut(), 0);
     }
 }
-
-#[cfg(not(target_os = "macos"))]
-fn release_unused_allocator_pages() {}
 
 fn print_json_or_exit(res: Result<serde_json::Value, String>, err_prefix: &str) {
     match res {
@@ -578,9 +583,53 @@ async fn run_serve(cfg: KernelRuntimeConfig, ui_root: PathBuf) {
     axum::serve(listener, app).await.expect("axum server failed");
 }
 
+fn detect_startup_low_power(args: &[String]) -> bool {
+    if args.iter().any(|a| a == "--no-low-power") {
+        return false;
+    }
+    if args.iter().any(|a| a == "--low-power") {
+        return true;
+    }
+    if let Ok(val) = std::env::var("HUMANAGENT_LOW_POWER") {
+        let v = val.trim().to_ascii_lowercase();
+        if matches!(v.as_str(), "1" | "true" | "yes" | "on") {
+            return true;
+        }
+        if matches!(v.as_str(), "0" | "false" | "no" | "off") {
+            return false;
+        }
+    }
+    let data_root = read_arg(args, "--data-root")
+        .map(PathBuf::from)
+        .or_else(|| std::env::var_os("HOME").map(|h| PathBuf::from(h).join(".humanagent")));
+    if let Some(root) = data_root {
+        if let Ok(raw) = std::fs::read_to_string(root.join("power-mode.json")) {
+            if let Ok(v) = serde_json::from_str::<serde_json::Value>(&raw) {
+                if let Some(enabled) = v.get("enabled").and_then(|x| x.as_bool()) {
+                    return enabled;
+                }
+            }
+        }
+        if let Ok(raw) = std::fs::read_to_string(root.join("config.toml")) {
+            for line in raw.lines() {
+                let trimmed = line.split('#').next().unwrap_or("").trim();
+                if let Some((k, v)) = trimmed.split_once('=') {
+                    let key = k.trim();
+                    if key == "low_power" || key == "lowPower" {
+                        if v.trim() == "true" {
+                            return true;
+                        }
+                    }
+                }
+            }
+        }
+    }
+    false
+}
+
 fn main() {
     let args: Vec<String> = std::env::args().skip(1).collect();
-    let low_power = args.iter().any(|a| a == "--low-power");
+    let low_power = detect_startup_low_power(&args);
     let (_tier, worker_threads, max_blocking_threads, _cache_cap) =
         ha_runtime::adaptive_host_profile(low_power);
     let rt = tokio::runtime::Builder::new_multi_thread()
