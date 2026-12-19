@@ -6,18 +6,24 @@ pub enum TransientPrompt {
     ExitContract(&'static str),
     EmptyResponse(&'static str),
     ToolFailure(String),
+    /// Single-step image delivery (e.g. `read_image`): sent once, never persisted in history.
+    Images {
+        text: String,
+        images: Vec<ha_types::ImageAttachment>,
+    },
 }
 
 impl TransientPrompt {
     pub fn message(&self) -> ModelMessage {
-        let text = match self {
-            Self::ExitContract(text) | Self::EmptyResponse(text) => *text,
-            Self::ToolFailure(text) => text.as_str(),
+        let (text, images) = match self {
+            Self::ExitContract(text) | Self::EmptyResponse(text) => (*text, Vec::new()),
+            Self::ToolFailure(text) => (text.as_str(), Vec::new()),
+            Self::Images { text, images } => (text.as_str(), images.clone()),
         };
         ModelMessage {
             role: MessageRole::User,
             content: text.to_owned(),
-            images: vec![],
+            images,
             tool_calls: vec![],
             tool_call_id: None,
         }

@@ -31,30 +31,141 @@ pub(in crate::turn_loop) fn context_error(code: &str, message: impl Into<String>
     context_retry_error(code, message)
 }
 
+fn stage_images_to_dir(
+    dir: &std::path::Path,
+    msg_idx: usize,
+    images: &[ha_types::ImageAttachment],
+    err_code: &str,
+) -> Result<Option<String>, RetryError> {
+    if images.is_empty() {
+        return Ok(None);
+    }
+    std::fs::create_dir_all(dir).map_err(|err| {
+        context_error(err_code, format!("无法创建图片附件目录 {}: {err}", dir.display()))
+    })?;
+    let decoded = decode_agy_image_attachments_pure(&dir.display().to_string(), msg_idx, images)?;
+    let mut lines = Vec::with_capacity(decoded.len());
+    for (file_name, bytes, line) in decoded {
+        let path = dir.join(file_name);
+        let unchanged = std::fs::metadata(&path)
+            .map(|m| m.is_file() && m.len() == bytes.len() as u64)
+            .unwrap_or(false);
+        if !unchanged {
+            std::fs::write(&path, bytes).map_err(|err| {
+                context_error(err_code, format!("无法落盘图片附件 {}: {err}", path.display()))
+            })?;
+        }
+        lines.push(line);
+    }
+    Ok(Some(lines.join("\n")))
+}
+
 pub(crate) fn stage_agy_message_images(
     data_root: &std::path::Path,
     task_id: &str,
     msg_idx: usize,
     images: &[ha_types::ImageAttachment],
 ) -> Result<Option<String>, RetryError> {
-    if images.is_empty() {
-        return Ok(None);
-    }
     let dir = data_root.join("artifacts").join("agy-images").join(task_id);
-    std::fs::create_dir_all(&dir).map_err(|err| {
-        context_error("context.agy_images", format!("无法创建 AGY 图片附件目录 {}: {err}", dir.display()))
-    })?;
-    let decoded = decode_agy_image_attachments_pure(&dir.display().to_string(), msg_idx, images)?;
-    let mut lines = Vec::with_capacity(decoded.len());
-    for (file_name, bytes, line) in decoded {
-        let path = dir.join(file_name);
-        std::fs::write(&path, bytes).map_err(|err| {
-            context_error("context.agy_images", format!("无法落盘 AGY 图片附件 {}: {err}", path.display()))
-        })?;
-        lines.push(line);
+    stage_images_to_dir(&dir, msg_idx, images, "context.agy_images")
+}
+
+pub(crate) fn stage_task_directive_images(
+    data_root: &std::path::Path,
+    task_id: &str,
+    images: &[ha_types::ImageAttachment],
+) -> Result<Option<String>, RetryError> {
+    let dir = data_root.join("artifacts").join("task-images").join(task_id);
+    stage_images_to_dir(&dir, 0, images, "context.task_images")
+}
+
+const MAX_READ_IMAGE_BYTES: u64 = 10 * 1024 * 1024;
+
+pub(crate) fn load_local_image_attachment(
+    ws_root: &std::path::Path,
+    data_root: &std::path::Path,
+    task_id: &str,
+    raw_path: &str,
+) -> Result<(ha_types::ImageAttachment, String, usize), String> {
+    let trimmed = raw_path.trim();
+    if trimmed.is_empty() {
+        return Err("path is required for read_image".to_string());
     }
-    Ok(Some(lines.join("
-")))
+    let candidate = std::path::Path::new(trimmed);
+    let joined = if candidate.is_absolute() {
+        candidate.to_path_buf()
+    } else {
+        ws_root.join(candidate)
+    };
+    let canonical = joined
+        .canonicalize()
+        .map_err(|err| format!("无法访问图片文件 {trimmed}: {err}"))?;
+    let allowed_roots = [
+        ws_root.canonicalize().ok(),
+        data_root.join("artifacts").join("task-images").join(task_id).canonicalize().ok(),
+        data_root.join("artifacts").join("agy-images").join(task_id).canonicalize().ok(),
+    ];
+    let allowed = allowed_roots
+        .iter()
+        .flatten()
+        .any(|root| canonical.starts_with(root));
+    if !allowed {
+        return Err(format!(
+            "read_image 拒绝越界路径：{}（仅允许工作区或本任务图片附件目录）",
+            canonical.display()
+        ));
+    }
+    let meta = std::fs::metadata(&canonical)
+        .map_err(|err| format!("无法读取图片文件元数据 {}: {err}", canonical.display()))?;
+    if !meta.is_file() {
+        return Err(format!("目标路径不是普通文件：{}", canonical.display()));
+    }
+    if meta.len() > MAX_READ_IMAGE_BYTES {
+        return Err(format!(
+            "图片文件过大（{} bytes > {} bytes 上限）：{}",
+            meta.len(),
+            MAX_READ_IMAGE_BYTES,
+            canonical.display()
+        ));
+    }
+    let ext = canonical
+        .extension()
+        .and_then(|e| e.to_str())
+        .map(|s| s.to_ascii_lowercase())
+        .unwrap_or_default();
+    let mime_type = match ext.as_str() {
+        "png" => "image/png",
+        "jpg" | "jpeg" => "image/jpeg",
+        "webp" => "image/webp",
+        "gif" => "image/gif",
+        _ => {
+            return Err(format!(
+                "不支持的图片格式 '.{ext}'（支持 png/jpg/jpeg/webp/gif）：{}",
+                canonical.display()
+            ));
+        }
+    };
+    let bytes = std::fs::read(&canonical)
+        .map_err(|err| format!("读取图片文件失败 {}: {err}", canonical.display()))?;
+    let byte_len = bytes.len();
+    let b64 = ha_types::base64_encode(&bytes);
+    let data_url = format!("data:{mime_type};base64,{b64}");
+    let display_path = canonical.display().to_string();
+    let name = canonical
+        .file_name()
+        .and_then(|n| n.to_str())
+        .map(ToString::to_string);
+    Ok((
+        ha_types::ImageAttachment {
+            id: None,
+            mime_type: mime_type.to_string(),
+            data_url,
+            name,
+            size_bytes: Some(byte_len as u64),
+        },
+        display_path,
+        byte_len,
+    ))
 }
 
 #[derive(Debug, Clone)]
@@ -240,9 +351,25 @@ impl KernelRuntime {
                 messages: ctx.messages,
             });
 
+        let staged_snap_owned = if !snap.images.is_empty() {
+            let note = stage_task_directive_images(&self.config.data_root, task_id, &snap.images)
+                .map_err(|err| KernelError::Invalid(err.message))?;
+            let mut next = snap.clone();
+            next.images.clear();
+            if let Some(lines) = note {
+                if !next.directive.is_empty() {
+                    next.directive.push_str("\n\n");
+                }
+                next.directive.push_str(&lines);
+            }
+            Some(next)
+        } else {
+            None
+        };
+        let effective_snap = staged_snap_owned.as_ref().unwrap_or(snap);
         let prefix_ctx = TurnContextPrefixContext {
                     policy: &DEFAULT_TURN_CONTEXT_POLICY_TABLE,
-                    snap,
+                    snap: effective_snap,
                     holder,
                     role,
                     journal_entries: &journal_entries,
@@ -1016,6 +1143,85 @@ impl KernelRuntime {
 
     pub(crate) fn has_unconsumed_immediate_input(&self, task_id: &str) -> bool {
         has_unconsumed_midturn_input_pure(&self.store.replay(&self.store.journal_path(task_id)), true)
+    }
+}
+
+#[cfg(test)]
+mod image_staging_tests {
+    use super::*;
+
+    #[test]
+    fn stage_and_read_image_roundtrip_and_rejects_escape() {
+        let root = std::path::PathBuf::from("/Volumes/extension/tmp/humanagent")
+            .join(format!("test-read-image-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        let data_root = root.join("data");
+        let ws_root = root.join("ws");
+        std::fs::create_dir_all(&ws_root).unwrap();
+
+        // Minimal 1x1 PNG bytes
+        let png_b64 = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==";
+        let img = ha_types::ImageAttachment {
+            id: None,
+            mime_type: "image/png".into(),
+            data_url: format!("data:image/png;base64,{png_b64}"),
+            name: Some("pixel.png".into()),
+            size_bytes: None,
+        };
+
+        let note = stage_task_directive_images(&data_root, "task-img-1", &[img])
+            .unwrap()
+            .expect("staged note");
+        let staged_path = data_root
+            .join("artifacts")
+            .join("task-images")
+            .join("task-img-1")
+            .join("msg-0-img-0.png");
+        assert!(staged_path.is_file());
+        assert!(note.contains("msg-0-img-0.png"));
+
+        // Re-load from task-images dir
+        let (loaded, display_path, byte_len) = load_local_image_attachment(
+            &ws_root,
+            &data_root,
+            "task-img-1",
+            &staged_path.display().to_string(),
+        )
+        .expect("should load staged task image");
+        assert_eq!(loaded.mime_type, "image/png");
+        assert!(loaded.data_url.starts_with("data:image/png;base64,"));
+        assert!(display_path.ends_with("msg-0-img-0.png"));
+        assert!(byte_len > 0);
+
+        // Reject out-of-sandbox path
+        let outside = root.join("secret.png");
+        std::fs::write(&outside, b"fake").unwrap();
+        let err = load_local_image_attachment(
+            &ws_root,
+            &data_root,
+            "task-img-1",
+            &outside.display().to_string(),
+        )
+        .unwrap_err();
+        assert!(err.contains("越界"), "unexpected error: {err}");
+
+        // Reject unsupported extension inside workspace
+        let txt = ws_root.join("notes.txt");
+        std::fs::write(&txt, b"hello").unwrap();
+        let err = load_local_image_attachment(&ws_root, &data_root, "task-img-1", "notes.txt")
+            .unwrap_err();
+        assert!(err.contains("不支持的图片格式"), "unexpected error: {err}");
+
+        // TransientPrompt::Images carries images once into message()
+        let prompt = ha_operators::context_op::layers::TransientPrompt::Images {
+            text: "once".into(),
+            images: vec![loaded],
+        };
+        let msg = prompt.message();
+        assert_eq!(msg.images.len(), 1);
+        assert_eq!(msg.content, "once");
+
+        let _ = std::fs::remove_dir_all(&root);
     }
 }
 

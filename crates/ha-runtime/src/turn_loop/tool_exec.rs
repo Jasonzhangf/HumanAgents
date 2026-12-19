@@ -591,6 +591,8 @@ impl KernelRuntime {
             }
         }
         let mut turn_ended = false;
+        let mut transient_images: Vec<ha_types::ImageAttachment> = Vec::new();
+        let mut transient_image_notes: Vec<String> = Vec::new();
 
         if let Some(batch) = parallel_batch {
             for call in &tool_calls {
@@ -609,6 +611,21 @@ impl KernelRuntime {
             } else {
                 let mut set = tokio::task::JoinSet::new();
                 for (idx, call) in batch.iter().cloned() {
+                    if call.name == "read_image" {
+                        let t0 = std::time::Instant::now();
+                        let (res, img_opt) = exec_read_image_tool(
+                            ws_root,
+                            &self.config.data_root,
+                            task_id,
+                            &call,
+                        );
+                        if let Some((img, note)) = img_opt {
+                            transient_images.push(img);
+                            transient_image_notes.push(note);
+                        }
+                        results_by_idx.insert(idx, (res, t0.elapsed().as_millis()));
+                        continue;
+                    }
                     let admitted = match plan_tool_sandbox_execution_with_canonical_repo(
                         ws_root,
                         ws_canon_str.clone(),
@@ -758,7 +775,19 @@ impl KernelRuntime {
             } else {
                 assert!(!parallel, "every parallel call must have a result");
                 let t0 = std::time::Instant::now();
-                let tr = if let Some(kernel_tr) = self
+                let tr = if call.name == "read_image" {
+                    let (res, img_opt) = exec_read_image_tool(
+                        ws_root,
+                        &self.config.data_root,
+                        task_id,
+                        call,
+                    );
+                    if let Some((img, note)) = img_opt {
+                        transient_images.push(img);
+                        transient_image_notes.push(note);
+                    }
+                    res
+                } else if let Some(kernel_tr) = self
                     .handle_kernel_tool(task_id, snap, holder, call, &state.turn_file_changes)
                     .await
                 {
@@ -1094,6 +1123,14 @@ impl KernelRuntime {
             if let Some(nudge_text) = tool_failure_nudge {
                 state.consecutive_tool_failures = 0;
                 Some(TransientPrompt::ToolFailure(nudge_text))
+            } else if !transient_images.is_empty() {
+                Some(TransientPrompt::Images {
+                    text: format!(
+                        "[按需读取图片（仅本次请求附带一次，后续轮次以占位文本保留）：{}]",
+                        transient_image_notes.join("、")
+                    ),
+                    images: transient_images,
+                })
             } else {
                 None
             }
@@ -1123,6 +1160,48 @@ impl KernelRuntime {
     }
 }
 
+
+fn exec_read_image_tool(
+    ws_root: &std::path::Path,
+    data_root: &std::path::Path,
+    task_id: &str,
+    call: &ha_types::ToolCall,
+) -> (ha_types::ToolResult, Option<(ha_types::ImageAttachment, String)>) {
+    let raw_path = call
+        .arguments
+        .get("path")
+        .and_then(|v| v.as_str())
+        .unwrap_or("");
+    match super::context::load_local_image_attachment(ws_root, data_root, task_id, raw_path) {
+        Ok((img, display_path, byte_len)) => {
+            let mime = img.mime_type.clone();
+            let note = format!("{display_path} ({mime}, {byte_len} bytes)");
+            let output = format!(
+                "[已读取图片：{note}。图片内容仅在本次请求附带一次，后续轮次以占位文本保留；如需再次查看请重新调用 read_image。]"
+            );
+            (
+                ha_types::ToolResult {
+                    call_id: call.call_id.clone(),
+                    name: call.name.clone(),
+                    ok: true,
+                    output,
+                    semantic: None,
+                },
+                Some((img, note)),
+            )
+        }
+        Err(err) => (
+            ha_types::ToolResult {
+                call_id: call.call_id.clone(),
+                name: call.name.clone(),
+                ok: false,
+                output: err,
+                semantic: None,
+            },
+            None,
+        ),
+    }
+}
 
 #[allow(clippy::too_many_arguments)]
 fn admit_tool_exec_gate(
