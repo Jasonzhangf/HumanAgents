@@ -269,10 +269,40 @@ impl KernelRuntime {
                 })
                 .collect()
         };
-        let next_override = ha_config::ProjectProviderOverrideConfig {
+        let (global_def_prov, global_def_model, global_roles) = {
+            let st = self.state.read().unwrap_or_else(|e| e.into_inner());
+            let def_prov = st
+                .default_provider_id
+                .as_deref()
+                .map(ha_config::canonical_provider_id)
+                .map(ToString::to_string)
+                .or_else(|| {
+                    Some(
+                        fallback_provider_meta_for_protocol(self.config.default_endpoint.protocol)
+                            .0
+                            .to_string(),
+                    )
+                });
+            let def_model = st
+                .default_model_id
+                .clone()
+                .or_else(|| Some(self.config.default_endpoint.model.clone()));
+            (def_prov, def_model, st.subagent_defaults.clone())
+        };
+        let raw_override = ha_config::ProjectProviderOverrideConfig {
             default_provider: if clear { None } else { norm_opt(default_provider) },
             default_model: if clear { None } else { norm_opt(default_model) },
             subagent_defaults: normalized_roles,
+        };
+        let next_override = if clear {
+            ha_config::ProjectProviderOverrideConfig::default()
+        } else {
+            ha_operators::provider_routing_op::prune_redundant_project_provider_override(
+                global_def_prov.as_deref(),
+                global_def_model.as_deref(),
+                &global_roles,
+                raw_override,
+            )
         };
         let persist_arg = if clear || next_override.is_empty() {
             None

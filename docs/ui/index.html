@@ -159,9 +159,14 @@
                       <button type="button" class="composer-plus-item" id="plus-menu-paths" role="menuitem">授权目录（免审批访问）</button>
                     </div>
                   </div>
-                  <label class="composer-select-wrap" title="选择执行 Provider / 模型">
-                    <select id="provider-select" class="composer-select" aria-label="选择 Provider 与模型">
+                  <label class="composer-select-wrap" title="选择执行 Provider">
+                    <select id="provider-select" class="composer-select" aria-label="选择 Provider">
                       <option value="">默认 Provider</option>
+                    </select>
+                  </label>
+                  <label class="composer-select-wrap" id="model-select-wrap" title="选择执行模型">
+                    <select id="model-select" class="composer-select composer-model-select" aria-label="选择模型">
+                      <option value="">默认模型</option>
                     </select>
                   </label>
                   <button type="button" id="provider-quota-pill" class="composer-ctx-pill hidden" title="当前选中订阅模型额度（点击刷新）" style="cursor:pointer;font-size:11px;padding:3px 9px;"></button>

@@ -4,8 +4,15 @@
  */
 
 import { apiClient } from '../api/client.js';
-import { state } from '../state/store.js';
-import { refreshComposerQuotaPill } from '../views/session-view.js';
+import { state, findCurrentSelection } from '../state/store.js';
+import {
+  refreshComposerQuotaPill,
+  syncProviderSelector,
+  getModelsForProvider,
+  resolveProjectProviderOverride,
+  rebuildComposerModelOptions,
+  setComposerOverrideSaveInFlight,
+} from '../views/session-view.js';
 import { runUiEffect } from '../operators/ui-effect-table.js';
 import {
   buildPhaseDispatcher,
@@ -59,9 +66,61 @@ export function registerSettingsEvents(ctx) {
   };
 
   const providerSelect = document.getElementById('provider-select');
+  const modelSelect = document.getElementById('model-select');
+  const persistComposerProjectProviderOverride = async () => {
+    const { agent, project } = findCurrentSelection();
+    const projectId = String(project?.id || agent?.projectId || '').trim();
+    if (!projectId || projectId === 'global') return;
+    const existing = resolveProjectProviderOverride(projectId);
+    const subagentDefaults = (existing?.subagentDefaults && typeof existing.subagentDefaults === 'object')
+      ? existing.subagentDefaults
+      : {};
+    setComposerOverrideSaveInFlight(true);
+    try {
+      const res = await apiClient.updateProviderDefaults({
+        projectId,
+        defaultProvider: state.selectedProviderId || '',
+        defaultModel: state.selectedModelId || '',
+        subagentDefaults,
+      });
+      if (res && !res.aborted) {
+        if (res.projectOverrides && typeof res.projectOverrides === 'object') {
+          state.projectProviderOverrides = res.projectOverrides;
+        }
+        if (Array.isArray(res.pool)) {
+          state.providerPool = res.pool;
+        }
+        const pruned = resolveProjectProviderOverride(projectId);
+        state.selectedProviderId = pruned?.defaultProvider || '';
+        state.selectedModelId = pruned?.defaultModel || '';
+      }
+    } finally {
+      setComposerOverrideSaveInFlight(false);
+      syncProviderSelector();
+    }
+  };
   providerSelect?.addEventListener('change', () => {
-    state.selectedProviderId = providerSelect.value || '';
-    void refreshComposerQuotaPill(state.selectedProviderId || state.defaultProvider, false);
+    const nextProv = providerSelect.value || '';
+    state.selectedProviderId = nextProv;
+    const { agent } = findCurrentSelection();
+    const roleSlot = agent?.role && state.roleRouting ? state.roleRouting[agent.role] : null;
+    const effectiveProv = nextProv || roleSlot?.provider || state.defaultProvider || '';
+    const avail = getModelsForProvider(effectiveProv);
+    if (!nextProv) {
+      state.selectedModelId = '';
+    } else if (state.selectedModelId && !avail.includes(state.selectedModelId)) {
+      state.selectedModelId = '';
+    }
+    const fallbackModel = nextProv
+      ? ''
+      : (roleSlot?.model || state.defaultModel || '');
+    rebuildComposerModelOptions(effectiveProv, state.selectedModelId, fallbackModel);
+    void refreshComposerQuotaPill(effectiveProv, false);
+    void persistComposerProjectProviderOverride();
+  });
+  modelSelect?.addEventListener('change', () => {
+    state.selectedModelId = modelSelect.value || '';
+    void persistComposerProjectProviderOverride();
   });
   document.getElementById('provider-quota-pill')?.addEventListener('click', () => {
     const pid = state.selectedProviderId || providerSelect?.value || state.defaultProvider || '';

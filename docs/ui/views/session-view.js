@@ -6,6 +6,10 @@
 export {
   refreshComposerQuotaPill,
   syncProviderSelector,
+  getModelsForProvider,
+  resolveProjectProviderOverride,
+  rebuildComposerModelOptions,
+  setComposerOverrideSaveInFlight,
   renderComposerQueueBar,
   renderComposerContextIndicator,
   captureWaitingInputFocus,

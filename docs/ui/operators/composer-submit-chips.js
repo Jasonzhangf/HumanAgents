@@ -161,6 +161,7 @@ export const COMPOSER_SUBMIT_ROUTE_TABLE = [
         seq: ctx.rerunSeq,
         input: ctx.outgoingInput,
         ...(ctx.providerId ? { providerId: ctx.providerId } : {}),
+        ...(ctx.modelOverride ? { modelOverride: ctx.modelOverride } : {}),
         ...(ctx.effectiveImages.length > 0 ? { images: ctx.effectiveImages } : {}),
       },
     }),
@@ -181,6 +182,7 @@ export const COMPOSER_SUBMIT_ROUTE_TABLE = [
         mode: 'steer',
         ...(ctx.steerTaskId ? { taskId: ctx.steerTaskId } : {}),
         ...(ctx.providerId ? { providerId: ctx.providerId } : {}),
+        ...(ctx.modelOverride ? { modelOverride: ctx.modelOverride } : {}),
       },
     }),
   },
@@ -200,6 +202,7 @@ export const COMPOSER_SUBMIT_ROUTE_TABLE = [
         mode: ctx.submitMode,
         ...(ctx.focusedLiveTaskId ? { taskId: ctx.focusedLiveTaskId } : {}),
         ...(ctx.providerId ? { providerId: ctx.providerId } : {}),
+        ...(ctx.modelOverride ? { modelOverride: ctx.modelOverride } : {}),
       },
     }),
   },
@@ -219,6 +222,7 @@ export const COMPOSER_SUBMIT_ROUTE_TABLE = [
         mode: ctx.submitMode,
         ...(ctx.focusedLiveTaskId ? { taskId: ctx.focusedLiveTaskId } : {}),
         ...(ctx.providerId ? { providerId: ctx.providerId } : {}),
+        ...(ctx.modelOverride ? { modelOverride: ctx.modelOverride } : {}),
       },
     }),
   },
@@ -237,6 +241,7 @@ export function planComposerSubmit({
   rerunAgentKey = '',
   rerunImages = [],
   selectedProviderId = '',
+  selectedModelId = '',
   busyInputMode = 'steer',
   focusedLiveTaskId = null,
   selectedTaskId = null,
@@ -258,6 +263,7 @@ export function planComposerSubmit({
   const activeTargetRef = !isSlashCmd && composerTargetRef?.taskId ? composerTargetRef : null;
   const outgoingInput = buildOutgoingComposerText(trimmedInput, activeTargetRef, isSlashCmd, effectiveFiles);
   const providerId = isPinnedModelAgent(agent) ? '' : String(selectedProviderId || '');
+  const modelOverride = isPinnedModelAgent(agent) ? '' : String(selectedModelId || '');
   const submitMode = busyInputMode === 'queue' ? 'queue' : 'steer';
   const steerTaskId = focusedLiveTaskId || selectedTaskId || null;
 
@@ -274,6 +280,7 @@ export function planComposerSubmit({
     activeTargetRef,
     outgoingInput,
     providerId,
+    modelOverride,
     submitMode,
     focusedLiveTaskId,
     steerTaskId,

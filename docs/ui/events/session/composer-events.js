@@ -567,6 +567,7 @@ export function createComposerEvents(ctx) {
       rerunAgentKey: state.rerunAgentKey,
       rerunImages: state.rerunImages,
       selectedProviderId: state.selectedProviderId,
+      selectedModelId: state.selectedModelId,
       busyInputMode: state.busyInputMode,
       focusedLiveTaskId: isFocusedLive ? focusedLiveTask.taskId : null,
       selectedTaskId: state.selectedTaskId || null,

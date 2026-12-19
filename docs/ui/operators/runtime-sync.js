@@ -484,8 +484,22 @@ export function createRuntimeSyncController({
       apiClient.getProviders().catch(() => null),
     ]).then(([rtStatusRes, providersRes]) => {
       if (!isNavGuardCurrent(state, guard)) return;
-      if (providersRes && !providersRes.aborted && providersRes.subagentDefaults && typeof providersRes.subagentDefaults === 'object') {
-        state.roleRouting = providersRes.subagentDefaults;
+      if (providersRes && !providersRes.aborted) {
+        if (providersRes.subagentDefaults && typeof providersRes.subagentDefaults === 'object') {
+          state.roleRouting = providersRes.subagentDefaults;
+        }
+        if (Array.isArray(providersRes.pool)) {
+          state.providerPool = providersRes.pool;
+        }
+        if (providersRes.defaultProvider) {
+          state.defaultProvider = providersRes.defaultProvider;
+        }
+        if (typeof providersRes.defaultModel === 'string') {
+          state.defaultModel = providersRes.defaultModel;
+        }
+        if (providersRes.projectOverrides && typeof providersRes.projectOverrides === 'object') {
+          state.projectProviderOverrides = providersRes.projectOverrides;
+        }
       }
       if (rtStatusRes && !rtStatusRes.aborted) syncProviderSelector(rtStatusRes);
       else if (providersRes && !providersRes.aborted) syncProviderSelector();

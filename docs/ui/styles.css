@@ -1034,6 +1034,7 @@ button[data-set-button-style][aria-pressed="true"] {
   background-size: 5px 5px, 5px 5px;
   background-repeat: no-repeat;
 }
+.composer-model-select { max-width: 190px; }
 .composer-select:hover, .composer-select:focus { border-color: #5a657d; color: var(--text); }
 .composer-ctx-pill {
   display: inline-flex;
