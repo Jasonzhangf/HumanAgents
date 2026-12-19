@@ -612,12 +612,6 @@ pub fn lookup_local_web_search_strategy_rule(
     lookup_local_web_search_strategy_rule_in_table(LOCAL_WEB_SEARCH_STRATEGY_TABLE, facts)
 }
 
-pub fn evaluate_local_web_search_strategy(
-    facts: LocalWebSearchStrategyFacts,
-) -> Result<LocalWebSearchStrategy, String> {
-    Ok(lookup_local_web_search_strategy_rule(facts)?.strategy)
-}
-
 struct AdjudicatedLocalBrowserPort {
     caps: LocalBrowserCapabilities,
     rule: &'static LocalWebSearchStrategyRule,
@@ -1090,9 +1084,10 @@ const _: () = {
     let mut i = 0;
     while i < ROLE_WORKSPACE_INSTRUCTION_POLICY_TABLE.len() {
         let row = &ROLE_WORKSPACE_INSTRUCTION_POLICY_TABLE[i];
-        if row.inject_global_agents_md || row.inject_local_browser_env {
-            panic!("ROLE_WORKSPACE_INSTRUCTION_POLICY_TABLE must keep inject_global_agents_md=false and inject_local_browser_env=false");
-        }
+        assert!(
+            !row.inject_global_agents_md && !row.inject_local_browser_env,
+            "ROLE_WORKSPACE_INSTRUCTION_POLICY_TABLE must keep inject_global_agents_md=false and inject_local_browser_env=false"
+        );
         i += 1;
     }
 };
@@ -1734,29 +1729,6 @@ pub fn wrap_history(ckpt_ctx: String) -> Option<String> {
     }
 }
 
-/// Pure historical reference message builder (Memory + Checkpoints) kept for compatibility.
-pub fn build_historical_reference_message(
-    memory_context: &str,
-    checkpoints: &[CheckpointData],
-) -> Option<String> {
-    let ckpt_ctx = build_checkpoints_context_prompt(checkpoints);
-    let mut parts = Vec::new();
-    if !memory_context.trim().is_empty() {
-        parts.push(memory_context.trim().to_string());
-    }
-    if !ckpt_ctx.is_empty() {
-        parts.push(ckpt_ctx);
-    }
-    if parts.is_empty() {
-        None
-    } else {
-        Some(format!(
-            "<historical-context-reference>\n{}\n</historical-context-reference>",
-            parts.join("\n\n")
-        ))
-    }
-}
-
 /// Lightweight step/clock anchor injected at turn start or when elapsed >= 10 minutes.
 pub fn build_step_clock_anchor(turn: u64, step: usize, now_iso: &str, elapsed_secs: Option<u64>) -> String {
     let ts = if now_iso.len() >= 16 {
@@ -2359,31 +2331,6 @@ mod tests {
         let err = lookup_role_workspace_instruction_policy(conflict_table, "worker")
             .expect_err("duplicate role_id rows must fail closed");
         assert!(err.contains("conflict"), "unexpected error: {err}");
-    }
-
-    #[test]
-    fn local_web_search_strategy_table_covers_all_8_combinations_uniquely() {
-        for nn in [false, true] {
-            for ego in [false, true] {
-                for chrome in [false, true] {
-                    let strat = evaluate_local_web_search_strategy(LocalWebSearchStrategyFacts {
-                        has_nn_browser: nn,
-                        has_ego_browser: ego,
-                        has_system_chrome: chrome,
-                    })
-                    .expect("unique match required for every boolean combination");
-                    let expected = match (nn, ego, chrome) {
-                        (true, true, _) => LocalWebSearchStrategy::NnBrowserOverEgo,
-                        (true, false, true) => LocalWebSearchStrategy::NnBrowserOverSystemChrome,
-                        (true, false, false) => LocalWebSearchStrategy::NnBrowserMissingBackend,
-                        (false, true, _) => LocalWebSearchStrategy::EgoBrowserDirect,
-                        (false, false, true) => LocalWebSearchStrategy::SystemChromeOrBrowserBridge,
-                        (false, false, false) => LocalWebSearchStrategy::NoLocalBrowserFallback,
-                    };
-                    assert_eq!(strat, expected);
-                }
-            }
-        }
     }
 
     #[test]

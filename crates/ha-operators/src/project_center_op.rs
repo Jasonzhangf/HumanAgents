@@ -178,50 +178,20 @@ pub const MEMBER_RUNTIME_STATUS_UI_TABLE: &[MemberStatusUiMetaRow] = &[
     },
 ];
 
-pub fn export_project_center_tabs_json() -> Value {
-    Value::Array(
-        PROJECT_CENTER_TABS_TABLE
-            .iter()
-            .map(|row| {
-                json!({
-                    "id": row.id,
-                    "label": row.label,
-                    "group": row.group,
-                    "mobilePrimary": row.mobile_primary,
-                    "default": row.is_default,
-                })
-            })
-            .collect(),
-    )
-}
-
 pub fn export_project_center_ui_schema_json() -> Value {
-    let mut business = Map::new();
-    for row in MEMBER_BUSINESS_STATUS_UI_TABLE {
-        business.insert(
-            row.key.to_string(),
-            json!({
-                "label": row.label,
-                "badgeCls": row.badge_cls,
-                "healthy": row.healthy,
-            }),
-        );
-    }
-    let mut runtime = Map::new();
-    for row in MEMBER_RUNTIME_STATUS_UI_TABLE {
-        runtime.insert(
-            row.key.to_string(),
-            json!({
-                "label": row.label,
-                "badgeCls": row.badge_cls,
-                "healthy": row.healthy,
-            }),
-        );
-    }
+    let to_status_map = |rows: &[MemberStatusUiMetaRow]| -> Map<String, Value> {
+        rows.iter()
+            .map(|r| (r.key.to_string(), json!({ "label": r.label, "badgeCls": r.badge_cls, "healthy": r.healthy })))
+            .collect()
+    };
+    let tabs: Vec<Value> = PROJECT_CENTER_TABS_TABLE
+        .iter()
+        .map(|row| json!({ "id": row.id, "label": row.label, "group": row.group, "mobilePrimary": row.mobile_primary, "default": row.is_default }))
+        .collect();
     json!({
-        "projectCenterTabs": export_project_center_tabs_json(),
-        "memberBusinessStatuses": business,
-        "memberRuntimeStatuses": runtime,
+        "projectCenterTabs": tabs,
+        "memberBusinessStatuses": to_status_map(MEMBER_BUSINESS_STATUS_UI_TABLE),
+        "memberRuntimeStatuses": to_status_map(MEMBER_RUNTIME_STATUS_UI_TABLE),
     })
 }
 
@@ -609,11 +579,10 @@ pub const MEMBER_BUSINESS_STATUS_TABLE: &[MemberBusinessStatusRule] = &[
     },
 ];
 
-pub fn evaluate_member_business_status_with_table(
+pub fn evaluate_member_business_status(
     facts: MemberBusinessStatusFacts,
-    rules: &[MemberBusinessStatusRule],
 ) -> Result<MemberBusinessStatus, String> {
-    let row = appsdk_table_engine::find_rule(rules, |r| {
+    let row = appsdk_table_engine::find_rule(MEMBER_BUSINESS_STATUS_TABLE, |r| {
         r.has_task == facts.has_task
             && opt_eq(r.is_closed, facts.is_closed)
             && opt_eq(r.status, facts.status)
@@ -624,12 +593,6 @@ pub fn evaluate_member_business_status_with_table(
     .map_err(|code| format!("MEMBER_BUSINESS_STATUS_TABLE conflict: {code}"))?
     .ok_or_else(|| format!("MEMBER_BUSINESS_STATUS_TABLE missing rule for {:?}", facts))?;
     Ok(row.business_status)
-}
-
-pub fn evaluate_member_business_status(
-    facts: MemberBusinessStatusFacts,
-) -> Result<MemberBusinessStatus, String> {
-    evaluate_member_business_status_with_table(facts, MEMBER_BUSINESS_STATUS_TABLE)
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
@@ -685,11 +648,10 @@ pub const MEMBER_RUNTIME_STATUS_TABLE: &[MemberRuntimeStatusRule] = &[
     },
 ];
 
-pub fn evaluate_member_runtime_status_with_table(
+pub fn evaluate_member_runtime_status(
     facts: MemberRuntimeStatusFacts,
-    rules: &[MemberRuntimeStatusRule],
 ) -> Result<MemberRuntimeStatus, String> {
-    let row = appsdk_table_engine::find_rule(rules, |r| {
+    let row = appsdk_table_engine::find_rule(MEMBER_RUNTIME_STATUS_TABLE, |r| {
         r.agent_offline == facts.agent_offline
             && opt_eq(r.in_active_pool, facts.in_active_pool)
             && opt_eq(r.has_ever_run, facts.has_ever_run)
@@ -697,12 +659,6 @@ pub fn evaluate_member_runtime_status_with_table(
     .map_err(|code| format!("MEMBER_RUNTIME_STATUS_TABLE conflict: {code}"))?
     .ok_or_else(|| format!("MEMBER_RUNTIME_STATUS_TABLE missing rule for {:?}", facts))?;
     Ok(row.runtime_status)
-}
-
-pub fn evaluate_member_runtime_status(
-    facts: MemberRuntimeStatusFacts,
-) -> Result<MemberRuntimeStatus, String> {
-    evaluate_member_runtime_status_with_table(facts, MEMBER_RUNTIME_STATUS_TABLE)
 }
 
 // ---------------------------------------------------------------------------
@@ -999,19 +955,6 @@ pub enum UrgentItemKind {
     Failed,
 }
 
-impl UrgentItemKind {
-    pub fn from_str_loose(raw: &str) -> Option<Self> {
-        match raw.trim().to_ascii_lowercase().as_str() {
-            "ask_user" => Some(Self::AskUser),
-            "approval" => Some(Self::Approval),
-            "design_paused_for_human" => Some(Self::DesignPausedForHuman),
-            "dead_upstream" => Some(Self::DeadUpstream),
-            "pending_review" => Some(Self::PendingReview),
-            "failed" => Some(Self::Failed),
-            _ => None,
-        }
-    }
-}
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -2025,31 +1968,24 @@ pub fn is_upstream_dependency_failure_error_code(code: &str) -> bool {
     )
 }
 
-fn build_downstream_awaits_facts(
-    s: &ha_types::TaskSnapshot,
-    ancestor_closed_or_terminal: bool,
-) -> DownstreamAwaitsUpstreamFacts {
-    let is_upstream_dep_failure = s.status == TaskStatus::Failed
-        && s.error
-            .as_ref()
-            .is_some_and(|e| is_upstream_dependency_failure_error_code(&e.code));
-    DownstreamAwaitsUpstreamFacts {
-        archived: s.archived,
-        is_closed: s.stage == Some(TaskStage::Closed),
-        is_terminal: s.status.is_terminal(),
-        is_upstream_dep_failure,
-        ancestor_closed_or_terminal,
-    }
-}
-
 /// Scope-aware single-source evaluator: already-failed children under a closed, archived,
 /// failed, or stopped ancestor tree no longer surface as live dead-producer bottlenecks.
 pub fn downstream_awaits_upstream_in_scope(
     s: &ha_types::TaskSnapshot,
     snaps_by_id: &HashMap<String, ha_types::TaskSnapshot>,
 ) -> bool {
-    let anc_done = has_terminated_ancestor(s, snaps_by_id);
-    evaluate_downstream_awaits_upstream(build_downstream_awaits_facts(s, anc_done)).unwrap_or(false)
+    let is_upstream_dep_failure = s.status == TaskStatus::Failed
+        && s.error
+            .as_ref()
+            .is_some_and(|e| is_upstream_dependency_failure_error_code(&e.code));
+    evaluate_downstream_awaits_upstream(DownstreamAwaitsUpstreamFacts {
+        archived: s.archived,
+        is_closed: s.stage == Some(TaskStage::Closed),
+        is_terminal: s.status.is_terminal(),
+        is_upstream_dep_failure,
+        ancestor_closed_or_terminal: has_terminated_ancestor(s, snaps_by_id),
+    })
+    .unwrap_or(false)
 }
 
 pub fn task_in_project_scope(task: &ha_types::TaskSnapshot, project_id: &str) -> bool {
@@ -2067,7 +2003,7 @@ pub fn task_in_project_scope(task: &ha_types::TaskSnapshot, project_id: &str) ->
             .is_some_and(|k| k.starts_with(&prefix))
 }
 
-pub use crate::subjects::s11_graph_semantic_plan::{
+pub use crate::subjects::s11_projection::{
     find_cleanup_task_for_dead_audit, format_dead_upstream_cleanup_event_id,
     summarize_dead_upstream_task_text, EvaluatedTaskUpstreamDeps, GraphCriticalEdgeInput,
     GraphCriticalNodeInput, GraphCriticalPathResult,
@@ -2082,7 +2018,7 @@ pub fn evaluate_task_upstream_deps_shared(
     has_live_non_reviewer_child: bool,
     boot_check: bool,
 ) -> EvaluatedTaskUpstreamDeps {
-    use crate::subjects::s11_graph_semantic_plan::{
+    use crate::subjects::s11_projection::{
         s11_upstream_dep_readiness_plan, UpstreamDepReadinessContext, UpstreamDepReadinessRequest,
     };
     use pipeline_runtime::ontology::CompositeChip;
@@ -2456,12 +2392,12 @@ pub fn project_dead_upstream_audit_entry(
     active_ids: &HashSet<String>,
     covered_task_ids: &[String],
 ) -> Result<DeadUpstreamAuditProjection, String> {
-    crate::subjects::s11_graph_semantic_plan::project_dead_upstream_audit_entry_with_policy(
+    crate::subjects::s11_projection::project_dead_upstream_audit_entry_with_policy(
         audit_snap,
         cleanup_snap,
         active_ids,
         covered_task_ids,
-        &crate::subjects::s11_graph_semantic_plan::DEFAULT_GRAPH_SEMANTIC_POLICY_TABLE,
+        &crate::subjects::s11_projection::DEFAULT_GRAPH_SEMANTIC_POLICY_TABLE,
     )
 }
 
@@ -2684,7 +2620,7 @@ pub fn compute_graph_critical_path(
     nodes: &[GraphCriticalNodeInput],
     edges: &[GraphCriticalEdgeInput],
 ) -> GraphCriticalPathResult {
-    use crate::subjects::s11_graph_semantic_plan::{
+    use crate::subjects::s11_projection::{
         s11_graph_critical_path_plan, GraphCriticalPathContext, GraphCriticalPathRequest,
     };
     use pipeline_runtime::ontology::CompositeChip;
@@ -2910,6 +2846,96 @@ pub fn extract_requirements_goal_from_doc(
         RequirementsDocFormat::AppSdkJson => extract_requirements_goal_from_json(raw),
         RequirementsDocFormat::MarkdownHeading => extract_requirements_goal_from_markdown(raw),
     }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum FailedTaskOverviewVisibility {
+    Hide,
+    HideSuperseded,
+    ShowWithLiveHandling,
+    ShowNeedsInternalRecovery,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct FailedTaskOverviewVisibilityFacts {
+    pub is_failed_or_stopped_unclosed: bool,
+    pub has_dead_ancestor: bool,
+    pub superseded_by_newer_sibling: bool,
+    pub parent_is_actively_handling: bool,
+}
+
+#[derive(Debug, Clone, Copy)]
+pub struct FailedTaskOverviewVisibilityRule {
+    pub is_failed_or_stopped_unclosed: Option<bool>,
+    pub has_dead_ancestor: Option<bool>,
+    pub superseded_by_newer_sibling: Option<bool>,
+    pub parent_is_actively_handling: Option<bool>,
+    pub visibility: FailedTaskOverviewVisibility,
+}
+
+/// @table:decisions object=FailedTaskOverviewVisibility module=project_center_op
+/// Retires superseded failed attempts once a newer sibling (same parent & role) is active or
+/// succeeded, preventing repeated historical retries from lingering in Overview's urgent list.
+pub const FAILED_TASK_OVERVIEW_VISIBILITY_TABLE: &[FailedTaskOverviewVisibilityRule] = &[
+    FailedTaskOverviewVisibilityRule {
+        is_failed_or_stopped_unclosed: Some(false),
+        has_dead_ancestor: None,
+        superseded_by_newer_sibling: None,
+        parent_is_actively_handling: None,
+        visibility: FailedTaskOverviewVisibility::Hide,
+    },
+    FailedTaskOverviewVisibilityRule {
+        is_failed_or_stopped_unclosed: Some(true),
+        has_dead_ancestor: Some(true),
+        superseded_by_newer_sibling: None,
+        parent_is_actively_handling: None,
+        visibility: FailedTaskOverviewVisibility::Hide,
+    },
+    FailedTaskOverviewVisibilityRule {
+        is_failed_or_stopped_unclosed: Some(true),
+        has_dead_ancestor: Some(false),
+        superseded_by_newer_sibling: Some(true),
+        parent_is_actively_handling: None,
+        visibility: FailedTaskOverviewVisibility::HideSuperseded,
+    },
+    FailedTaskOverviewVisibilityRule {
+        is_failed_or_stopped_unclosed: Some(true),
+        has_dead_ancestor: Some(false),
+        superseded_by_newer_sibling: Some(false),
+        parent_is_actively_handling: Some(true),
+        visibility: FailedTaskOverviewVisibility::ShowWithLiveHandling,
+    },
+    FailedTaskOverviewVisibilityRule {
+        is_failed_or_stopped_unclosed: Some(true),
+        has_dead_ancestor: Some(false),
+        superseded_by_newer_sibling: Some(false),
+        parent_is_actively_handling: Some(false),
+        visibility: FailedTaskOverviewVisibility::ShowNeedsInternalRecovery,
+    },
+];
+
+pub fn evaluate_failed_task_overview_visibility(
+    facts: FailedTaskOverviewVisibilityFacts,
+) -> Result<FailedTaskOverviewVisibility, String> {
+    let m = |opt: Option<bool>, actual: bool| opt.is_none_or(|v| v == actual);
+    appsdk_table_engine::find_rule(FAILED_TASK_OVERVIEW_VISIBILITY_TABLE, |r| {
+        m(
+            r.is_failed_or_stopped_unclosed,
+            facts.is_failed_or_stopped_unclosed,
+        ) && m(r.has_dead_ancestor, facts.has_dead_ancestor)
+            && m(
+                r.superseded_by_newer_sibling,
+                facts.superseded_by_newer_sibling,
+            )
+            && m(
+                r.parent_is_actively_handling,
+                facts.parent_is_actively_handling,
+            )
+    })
+    .map_err(|code| format!("FAILED_TASK_OVERVIEW_VISIBILITY_TABLE conflict: {code}"))?
+    .map(|r| r.visibility)
+    .ok_or_else(|| "FAILED_TASK_OVERVIEW_VISIBILITY_TABLE non-exhaustive".to_string())
 }
 
 #[cfg(test)]
@@ -3481,17 +3507,17 @@ mod tests {
         let bug_ids = ["BUG-proj-787818a8-0018".to_string()];
         let sem_out = {
             use pipeline_runtime::ontology::CompositeChip;
-            crate::subjects::s11_graph_semantic_plan::s11_graph_semantic_abstraction_plan()
+            crate::subjects::s11_projection::s11_graph_semantic_abstraction_plan()
                 .run(
-                    &crate::subjects::s11_graph_semantic_plan::GraphSemanticAbstractionContext {
+                    &crate::subjects::s11_projection::GraphSemanticAbstractionContext {
                         raw_title: "Ticket [tkt-proj-787818a8-0206] [BUG-proj-787818a8-0018] [P0][State-CAS] 修复状态跃迁静默吞错",
                         bug_ids: &bug_ids,
                         waiting_reason: None,
                         checkpoint_summary: None,
                         directive: "",
-                        policy: &crate::subjects::s11_graph_semantic_plan::DEFAULT_GRAPH_SEMANTIC_POLICY_TABLE,
+                        policy: &crate::subjects::s11_projection::DEFAULT_GRAPH_SEMANTIC_POLICY_TABLE,
                     },
-                    crate::subjects::s11_graph_semantic_plan::GraphSemanticAbstractionRequest { delivery_outcome: None },
+                    crate::subjects::s11_projection::GraphSemanticAbstractionRequest { delivery_outcome: None },
                 )
                 .unwrap()
         };
@@ -3742,96 +3768,6 @@ mod tests {
             "IdleYielded leader must NOT suppress unclosed failed child deadProducer alert"
         );
     }
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum FailedTaskOverviewVisibility {
-    Hide,
-    HideSuperseded,
-    ShowWithLiveHandling,
-    ShowNeedsInternalRecovery,
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct FailedTaskOverviewVisibilityFacts {
-    pub is_failed_or_stopped_unclosed: bool,
-    pub has_dead_ancestor: bool,
-    pub superseded_by_newer_sibling: bool,
-    pub parent_is_actively_handling: bool,
-}
-
-#[derive(Debug, Clone, Copy)]
-pub struct FailedTaskOverviewVisibilityRule {
-    pub is_failed_or_stopped_unclosed: Option<bool>,
-    pub has_dead_ancestor: Option<bool>,
-    pub superseded_by_newer_sibling: Option<bool>,
-    pub parent_is_actively_handling: Option<bool>,
-    pub visibility: FailedTaskOverviewVisibility,
-}
-
-/// @table:decisions object=FailedTaskOverviewVisibility module=project_center_op
-/// Retires superseded failed attempts once a newer sibling (same parent & role) is active or
-/// succeeded, preventing repeated historical retries from lingering in Overview's urgent list.
-pub const FAILED_TASK_OVERVIEW_VISIBILITY_TABLE: &[FailedTaskOverviewVisibilityRule] = &[
-    FailedTaskOverviewVisibilityRule {
-        is_failed_or_stopped_unclosed: Some(false),
-        has_dead_ancestor: None,
-        superseded_by_newer_sibling: None,
-        parent_is_actively_handling: None,
-        visibility: FailedTaskOverviewVisibility::Hide,
-    },
-    FailedTaskOverviewVisibilityRule {
-        is_failed_or_stopped_unclosed: Some(true),
-        has_dead_ancestor: Some(true),
-        superseded_by_newer_sibling: None,
-        parent_is_actively_handling: None,
-        visibility: FailedTaskOverviewVisibility::Hide,
-    },
-    FailedTaskOverviewVisibilityRule {
-        is_failed_or_stopped_unclosed: Some(true),
-        has_dead_ancestor: Some(false),
-        superseded_by_newer_sibling: Some(true),
-        parent_is_actively_handling: None,
-        visibility: FailedTaskOverviewVisibility::HideSuperseded,
-    },
-    FailedTaskOverviewVisibilityRule {
-        is_failed_or_stopped_unclosed: Some(true),
-        has_dead_ancestor: Some(false),
-        superseded_by_newer_sibling: Some(false),
-        parent_is_actively_handling: Some(true),
-        visibility: FailedTaskOverviewVisibility::ShowWithLiveHandling,
-    },
-    FailedTaskOverviewVisibilityRule {
-        is_failed_or_stopped_unclosed: Some(true),
-        has_dead_ancestor: Some(false),
-        superseded_by_newer_sibling: Some(false),
-        parent_is_actively_handling: Some(false),
-        visibility: FailedTaskOverviewVisibility::ShowNeedsInternalRecovery,
-    },
-];
-
-pub fn evaluate_failed_task_overview_visibility(
-    facts: FailedTaskOverviewVisibilityFacts,
-) -> Result<FailedTaskOverviewVisibility, String> {
-    let m = |opt: Option<bool>, actual: bool| opt.is_none_or(|v| v == actual);
-    appsdk_table_engine::find_rule(FAILED_TASK_OVERVIEW_VISIBILITY_TABLE, |r| {
-        m(
-            r.is_failed_or_stopped_unclosed,
-            facts.is_failed_or_stopped_unclosed,
-        ) && m(r.has_dead_ancestor, facts.has_dead_ancestor)
-            && m(
-                r.superseded_by_newer_sibling,
-                facts.superseded_by_newer_sibling,
-            )
-            && m(
-                r.parent_is_actively_handling,
-                facts.parent_is_actively_handling,
-            )
-    })
-    .map_err(|code| format!("FAILED_TASK_OVERVIEW_VISIBILITY_TABLE conflict: {code}"))?
-    .map(|r| r.visibility)
-    .ok_or_else(|| "FAILED_TASK_OVERVIEW_VISIBILITY_TABLE non-exhaustive".to_string())
 }
 
 #[cfg(test)]

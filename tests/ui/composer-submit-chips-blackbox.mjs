@@ -11,6 +11,7 @@ import {
   planComposerSubmit,
   validateImageDataUrl,
 } from '../../docs/ui/operators/composer-submit-chips.js';
+import './hydrate-ui-schema.mjs';
 
 const UI_SCHEMA_FIXTURE = JSON.parse(await readFile(new URL('../fixtures/ui-schema.json', import.meta.url), 'utf8'));
 hydrateUiSchemaFromBackend(UI_SCHEMA_FIXTURE);

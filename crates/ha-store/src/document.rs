@@ -86,6 +86,45 @@ pub fn file_stamp(path: &Path) -> Option<(u64, u128)> {
     Some((meta.len(), modified_nanos))
 }
 
+/// Reads UTF-8 text from `path`, returning `Some(trimmed)` when the file exists and is non-empty.
+pub fn read_trimmed_text_file(path: &Path) -> Option<String> {
+    if !path.is_file() {
+        return None;
+    }
+    std::fs::read_to_string(path)
+        .ok()
+        .map(|s| s.trim().to_string())
+        .filter(|s| !s.is_empty())
+}
+
+/// Resolves an existing deliverable report file path across absolute path, task cwd, project cwd, and data root.
+pub fn resolve_existing_report_file(
+    rp: &str,
+    task_cwd: Option<&str>,
+    project_cwd: &str,
+    data_root: &Path,
+) -> Option<std::path::PathBuf> {
+    let trimmed = rp.trim();
+    if trimmed.is_empty() {
+        return None;
+    }
+    let direct = Path::new(trimmed);
+    if direct.is_absolute() {
+        return direct.is_file().then(|| direct.to_path_buf());
+    }
+    for base in [task_cwd.unwrap_or(""), project_cwd] {
+        let b = base.trim();
+        if !b.is_empty() {
+            let cand = Path::new(b).join(trimmed);
+            if cand.is_file() {
+                return Some(cand);
+            }
+        }
+    }
+    let data_cand = data_root.join(trimmed);
+    data_cand.is_file().then_some(data_cand)
+}
+
 /// Shared `(byte_len, modified_unix_nanos)` stamped file projection cache (`bugs.jsonl`, `tickets.jsonl`, etc.).
 pub struct StampedFileCache<T> {
     inner: RwLock<Option<((u64, u128), T)>>,
@@ -108,28 +147,6 @@ impl<T> StampedFileCache<T> {
         *self.inner.write().unwrap_or_else(|e| e.into_inner()) = None;
     }
 
-    /// Returns `project(&cached)` on a stamp hit, or reloads via `loader()`, stores the fresh
-    /// `(stamp, value)`, and returns `project(&fresh)`. Returns `None` when `path` does not exist.
-    pub fn read_or_load_map<R>(
-        &self,
-        path: &Path,
-        loader: impl FnOnce(&Path) -> T,
-        project: impl FnOnce(&T) -> R,
-    ) -> Option<R> {
-        let stamp = file_stamp(path)?;
-        {
-            let guard = self.inner.read().unwrap_or_else(|e| e.into_inner());
-            if let Some((cached_stamp, cached)) = guard.as_ref() {
-                if *cached_stamp == stamp {
-                    return Some(project(cached));
-                }
-            }
-        }
-        let loaded = loader(path);
-        let out = project(&loaded);
-        *self.inner.write().unwrap_or_else(|e| e.into_inner()) = Some((stamp, loaded));
-        Some(out)
-    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

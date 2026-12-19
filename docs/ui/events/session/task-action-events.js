@@ -6,7 +6,7 @@
 
 import { openExternalUrlInSystem } from '../../api/bridge.js';
 import { abortInFlightNavigationReads, apiClient } from '../../api/client.js';
-import { state, findCurrentSelection, resolveProjectAgentKey, enforceExclusiveSpacePanel } from '../../state/store.js';
+import { state, findCurrentSelection, findTaskById, resolveProjectAgentKey, enforceExclusiveSpacePanel } from '../../state/store.js';
 import { esc } from '../../operators/task-tree.js';
 import { classifyDeliverableFileKind, renderMarkdown } from '../../operators/checkpoint-view.js';
 import {
@@ -276,9 +276,7 @@ function findAgentByKey(agentKey) {
   return null;
 }
 
-function findTaskById(tid) {
-  return tid ? (state.tasks.find((t) => t.taskId === tid) || state.allTasks.find((t) => t.taskId === tid) || null) : null;
-}
+
 
 export function registerPanelControls({ openPanel, closePanel }) {
   for (const [id, fn] of [

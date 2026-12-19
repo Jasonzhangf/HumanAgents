@@ -327,16 +327,6 @@ impl KernelRuntime {
     }
 
 
-    pub fn close_task_by_actor_with_outcome(
-        self: &std::sync::Arc<Self>,
-        task_id: &str,
-        actor: &str,
-        note: Option<&str>,
-        outcome: Option<ha_types::DeliveryOutcome>,
-    ) -> Result<ProjectedTask, KernelError> {
-        self.close_task_by_actor_with_result(task_id, actor, "succeeded", note, outcome)
-    }
-
     pub fn close_task_by_actor_with_result(
         self: &std::sync::Arc<Self>,
         task_id: &str,
@@ -882,30 +872,9 @@ fn copy_heavy_blobs_to_backup(
         };
         let target = dest_dir.join(fname);
         if blob.is_dir() {
-            copy_dir_recursive(blob, &target)?;
+            ha_types::copy_dir_recursive(blob, &target)?;
         } else if blob.is_file() {
             copy_file_bytes(blob, &target)?;
-        }
-    }
-    Ok(())
-}
-
-fn copy_dir_recursive(src: &std::path::Path, dst: &std::path::Path) -> std::io::Result<()> {
-    if !src.exists() {
-        return Ok(());
-    }
-    std::fs::create_dir_all(dst)?;
-    for entry in std::fs::read_dir(src)? {
-        let entry = entry?;
-        let file_type = entry.file_type()?;
-        if file_type.is_symlink() {
-            continue;
-        }
-        let target = dst.join(entry.file_name());
-        if file_type.is_dir() {
-            copy_dir_recursive(&entry.path(), &target)?;
-        } else if file_type.is_file() {
-            copy_file_bytes(&entry.path(), &target)?;
         }
     }
     Ok(())

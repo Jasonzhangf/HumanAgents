@@ -40,9 +40,9 @@ export const REMOTE_AUTH_ISSUE_TABLE = {
   },
 };
 
-function isLoopbackHost(hostname) {
+export function isLoopbackHost(hostname) {
   const h = String(hostname || '').trim().toLowerCase();
-  return !h || h === 'localhost' || h === '127.0.0.1' || h === '::1' || h === '[::1]';
+  return h === 'localhost' || h === '127.0.0.1' || h === '::1' || h === '[::1]';
 }
 
 export function isRemoteTargetUrl(url, pageOrigin = '') {
@@ -53,8 +53,8 @@ export function isRemoteTargetUrl(url, pageOrigin = '') {
   try {
     const parsedPage = baseOrigin ? new URL(baseOrigin) : null;
     const parsedTarget = new URL(rawUrl, parsedPage || 'http://127.0.0.1');
-    const targetIsRemote = !isLoopbackHost(parsedTarget.hostname);
-    const pageIsRemote = parsedPage ? !isLoopbackHost(parsedPage.hostname) : false;
+    const targetIsRemote = Boolean(parsedTarget.hostname) && !isLoopbackHost(parsedTarget.hostname);
+    const pageIsRemote = parsedPage && parsedPage.hostname ? !isLoopbackHost(parsedPage.hostname) : false;
     const crossOrigin = parsedPage ? parsedTarget.origin !== parsedPage.origin : false;
     return targetIsRemote || pageIsRemote || crossOrigin;
   } catch {

@@ -745,7 +745,7 @@
           "search"
         ],
         "subcommand": "list",
-        "targetEndpoint": "GET /api/bugs"
+        "targetEndpoint": "GET /api/query/bug/list"
       },
       {
         "aliases": [
@@ -813,10 +813,10 @@
     "counts": {
       "acpMethods": 10,
       "events": 73,
-      "httpUiOps": 111,
+      "httpUiOps": 112,
       "modelTools": 78,
-      "operations": 185,
-      "permissions": 153,
+      "operations": 186,
+      "permissions": 145,
       "toolDisplay": 85
     },
     "events": [
@@ -1901,23 +1901,7 @@
       },
       {
         "guard": "auth_middleware_readonly",
-        "path": "/api/runtime/status"
-      },
-      {
-        "guard": "auth_middleware_readonly",
         "path": "/api/events"
-      },
-      {
-        "guard": "auth_middleware_readonly",
-        "path": "/api/providers"
-      },
-      {
-        "guard": "auth_middleware_readonly",
-        "path": "/api/providers/health"
-      },
-      {
-        "guard": "auth_middleware_readonly",
-        "path": "/api/stats/usage"
       },
       {
         "guard": "auth_middleware_readonly",
@@ -1928,44 +1912,12 @@
         "path": "/api/system/ui-schema"
       },
       {
-        "guard": "auth_middleware_readonly",
-        "path": "/api/projects/{project_id}/swarm-board"
-      },
-      {
         "guard": "human_only_law",
         "path": "/api/safety-guard"
       },
       {
         "guard": "workspace_registry_gate",
         "path": "/api/workspaces"
-      },
-      {
-        "guard": "auth_middleware_readonly",
-        "path": "/api/agents/{key}/state"
-      },
-      {
-        "guard": "auth_middleware_readonly",
-        "path": "/api/agents/{key}/debug-context"
-      },
-      {
-        "guard": "auth_middleware_readonly",
-        "path": "/api/agents/{key}/paths"
-      },
-      {
-        "guard": "auth_middleware_readonly",
-        "path": "/api/approvals/inbox"
-      },
-      {
-        "guard": "auth_middleware_readonly",
-        "path": "/api/memory/pending"
-      },
-      {
-        "guard": "project_scoped",
-        "path": "/api/bugs"
-      },
-      {
-        "guard": "auth_middleware_readonly",
-        "path": "/api/designs/{design_id}/document"
       },
       {
         "guard": "external_explicit_target_gate",
@@ -7642,6 +7594,40 @@
       {
         "acp": [],
         "aliases": [],
+        "httpUi": [
+          {
+            "guard": "human_ui_only",
+            "params": {
+              "properties": {
+                "dataBase64": {
+                  "type": "string"
+                },
+                "fileName": {
+                  "type": "string"
+                },
+                "mimeType": {
+                  "type": "string"
+                }
+              },
+              "required": [
+                "fileName",
+                "dataBase64"
+              ],
+              "type": "object"
+            },
+            "route": "system.upload_inbound_file",
+            "source": "crates/ha-server/src/routes/resource_op.rs:1"
+          }
+        ],
+        "id": "system.upload_inbound_file",
+        "modelTool": null,
+        "surfaces": [
+          "httpUi"
+        ]
+      },
+      {
+        "acp": [],
+        "aliases": [],
         "httpUi": [],
         "id": "task.accept",
         "modelTool": {
@@ -9538,6 +9524,34 @@
         "channel": "http_query",
         "effect": "allow",
         "guard": "http_query_readonly_gate",
+        "target": "agent.*"
+      },
+      {
+        "actor": "human",
+        "channel": "http_query",
+        "effect": "allow",
+        "guard": "http_query_readonly_gate",
+        "target": "approval.*"
+      },
+      {
+        "actor": "human",
+        "channel": "http_query",
+        "effect": "allow",
+        "guard": "http_query_readonly_gate",
+        "target": "bug.*"
+      },
+      {
+        "actor": "human",
+        "channel": "http_query",
+        "effect": "allow",
+        "guard": "http_query_readonly_gate",
+        "target": "stats.*"
+      },
+      {
+        "actor": "human",
+        "channel": "http_query",
+        "effect": "allow",
+        "guard": "http_query_readonly_gate",
         "target": "chat.*"
       },
       {
@@ -10063,35 +10077,7 @@
         "channel": "http_gateway",
         "effect": "allow",
         "guard": "auth_middleware_readonly",
-        "target": "/api/runtime/status"
-      },
-      {
-        "actor": "http_client",
-        "channel": "http_gateway",
-        "effect": "allow",
-        "guard": "auth_middleware_readonly",
         "target": "/api/events"
-      },
-      {
-        "actor": "http_client",
-        "channel": "http_gateway",
-        "effect": "allow",
-        "guard": "auth_middleware_readonly",
-        "target": "/api/providers"
-      },
-      {
-        "actor": "http_client",
-        "channel": "http_gateway",
-        "effect": "allow",
-        "guard": "auth_middleware_readonly",
-        "target": "/api/providers/health"
-      },
-      {
-        "actor": "http_client",
-        "channel": "http_gateway",
-        "effect": "allow",
-        "guard": "auth_middleware_readonly",
-        "target": "/api/stats/usage"
       },
       {
         "actor": "http_client",
@@ -10111,13 +10097,6 @@
         "actor": "http_client",
         "channel": "http_gateway",
         "effect": "allow",
-        "guard": "auth_middleware_readonly",
-        "target": "/api/projects/{project_id}/swarm-board"
-      },
-      {
-        "actor": "http_client",
-        "channel": "http_gateway",
-        "effect": "allow",
         "guard": "human_only_law",
         "target": "/api/safety-guard"
       },
@@ -10127,55 +10106,6 @@
         "effect": "allow",
         "guard": "workspace_registry_gate",
         "target": "/api/workspaces"
-      },
-      {
-        "actor": "http_client",
-        "channel": "http_gateway",
-        "effect": "allow",
-        "guard": "auth_middleware_readonly",
-        "target": "/api/agents/{key}/state"
-      },
-      {
-        "actor": "http_client",
-        "channel": "http_gateway",
-        "effect": "allow",
-        "guard": "auth_middleware_readonly",
-        "target": "/api/agents/{key}/debug-context"
-      },
-      {
-        "actor": "http_client",
-        "channel": "http_gateway",
-        "effect": "allow",
-        "guard": "auth_middleware_readonly",
-        "target": "/api/agents/{key}/paths"
-      },
-      {
-        "actor": "http_client",
-        "channel": "http_gateway",
-        "effect": "allow",
-        "guard": "auth_middleware_readonly",
-        "target": "/api/approvals/inbox"
-      },
-      {
-        "actor": "http_client",
-        "channel": "http_gateway",
-        "effect": "allow",
-        "guard": "auth_middleware_readonly",
-        "target": "/api/memory/pending"
-      },
-      {
-        "actor": "http_client",
-        "channel": "http_gateway",
-        "effect": "allow",
-        "guard": "project_scoped",
-        "target": "/api/bugs"
-      },
-      {
-        "actor": "http_client",
-        "channel": "http_gateway",
-        "effect": "allow",
-        "guard": "auth_middleware_readonly",
-        "target": "/api/designs/{design_id}/document"
       },
       {
         "actor": "http_client",
@@ -11049,6 +10979,135 @@
     },
     {
       "guard": "readonly_query",
+      "object": "KernelTomlConfig",
+      "params": [],
+      "route": "provider.list"
+    },
+    {
+      "guard": "readonly_query",
+      "object": "KernelTomlConfig",
+      "params": [],
+      "route": "provider.health"
+    },
+    {
+      "guard": "readonly_query",
+      "object": "PowerAndMetricsState",
+      "params": [
+        "range",
+        "from",
+        "to",
+        "providerId",
+        "model",
+        "projectId",
+        "agentCategory",
+        "workRole",
+        "timezone",
+        "saveTimezone"
+      ],
+      "route": "stats.usage"
+    },
+    {
+      "guard": "readonly_query",
+      "object": "RuntimeGovernanceState",
+      "params": [
+        "includeTasks",
+        "statusGroup",
+        "limit",
+        "offset"
+      ],
+      "route": "runtime.status"
+    },
+    {
+      "guard": "readonly_query",
+      "object": "Workspace",
+      "params": [
+        "projectId",
+        "id",
+        "rootTaskId",
+        "since",
+        "seqs",
+        "limit",
+        "includeRoster"
+      ],
+      "route": "project.swarm_board"
+    },
+    {
+      "guard": "readonly_query",
+      "object": "Approval",
+      "params": [],
+      "route": "approval.inbox"
+    },
+    {
+      "guard": "readonly_query",
+      "object": "MemoryEntry",
+      "params": [
+        "projectId",
+        "summaryOnly"
+      ],
+      "route": "memory.pending"
+    },
+    {
+      "guard": "readonly_query",
+      "object": "DesignSession",
+      "params": [
+        "id",
+        "designId",
+        "download"
+      ],
+      "route": "design.document"
+    },
+    {
+      "guard": "project_scoped",
+      "object": "Bug",
+      "params": [
+        "projectId",
+        "q",
+        "kind",
+        "includeClosed",
+        "statusGroup",
+        "limit",
+        "offset"
+      ],
+      "route": "bug.list"
+    },
+    {
+      "guard": "readonly_query",
+      "object": "Task",
+      "params": [
+        "agentKey",
+        "key",
+        "completedLimit",
+        "sinceVersion",
+        "ticketsLimit",
+        "ticketsOffset",
+        "includeClosedTickets",
+        "includeInbox",
+        "includeTickets"
+      ],
+      "route": "agent.state"
+    },
+    {
+      "guard": "readonly_query",
+      "object": "Turn",
+      "params": [
+        "agentKey",
+        "key",
+        "taskId",
+        "reqIndex"
+      ],
+      "route": "agent.debug_context"
+    },
+    {
+      "guard": "readonly_query",
+      "object": "AgentAllowedPathsAndNicknames",
+      "params": [
+        "agentKey",
+        "key"
+      ],
+      "route": "agent.paths"
+    },
+    {
+      "guard": "readonly_query",
       "object": "PauseAndGateState",
       "params": [],
       "route": "runtime.startup_gate"
@@ -11344,15 +11403,15 @@
     "bugs": {
       "defaultLimit": 40,
       "defaultStatusGroup": "all",
-      "endpoint": "/api/bugs"
+      "endpoint": "/api/query/bug/list"
     },
     "dashboard": {
       "defaultLimit": 150,
       "defaultStatusGroup": "active",
-      "endpoint": "/api/runtime/status"
+      "endpoint": "/api/query/runtime/status"
     },
     "runtimeStatus": {
-      "endpoint": "/api/runtime/status?includeTasks=false"
+      "endpoint": "/api/query/runtime/status?includeTasks=false"
     },
     "tasks": {
       "compactSingle": "/api/tasks/{id}?view=compact",

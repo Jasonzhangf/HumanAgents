@@ -10,7 +10,8 @@ pub use checkpoint::CheckpointTail;
 
 pub use document::{
     cleanup_stale_atomic_tmp_files, file_stamp, mutate_json_document, read_json_document,
-    write_file_atomic, write_json_document, IncrementalJsonlFoldCache, StampedFileCache,
+    read_trimmed_text_file, resolve_existing_report_file, write_file_atomic, write_json_document,
+    IncrementalJsonlFoldCache, StampedFileCache,
 };
 pub use snapshot::{snapshot_after_checkpoint, TaskJournalReducerRow, TASK_JOURNAL_REDUCER_TABLE};
 

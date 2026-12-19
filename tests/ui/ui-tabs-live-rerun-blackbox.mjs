@@ -356,7 +356,7 @@ try {
 
   // Also emit tool.call (`tool.started`) + `model.text` on the live CEO task via real kernel-tool / task journal check
   const liveTaskId = await page.evaluate(async () => {
-    const r = await fetch('/api/agents/global%3Aceo/state');
+    const r = await fetch('/api/query/agent/state?agentKey=global%3Aceo');
     const j = await r.json();
     const live = (j.tasks || []).find((t) => t.title && t.title.includes('build live zone feature'));
     if (!live) return null;

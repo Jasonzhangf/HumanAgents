@@ -5,7 +5,9 @@
  * and Harmony (ArkWeb).
  */
 
-export const CLIENT_BRIDGE_PROTOCOL_VERSION = 1;
+import { isLoopbackHost } from '../operators/remote-auth-guard.js';
+
+const CLIENT_BRIDGE_PROTOCOL_VERSION = 1;
 
 export function getClientBootstrap() {
   const raw = typeof window !== 'undefined' ? window.__HA_CLIENT_BOOTSTRAP__ : null;
@@ -118,11 +120,6 @@ export function takeNativeInboundItem() {
     console.warn('[bridge] takeNativeInboundItem failed:', err);
     return null;
   }
-}
-
-function isLoopbackHost(hostname) {
-  const h = String(hostname || '').trim().toLowerCase();
-  return h === '127.0.0.1' || h === 'localhost' || h === '::1' || h === '[::1]';
 }
 
 /**

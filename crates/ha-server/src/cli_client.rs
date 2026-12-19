@@ -431,7 +431,7 @@ fn bug_list_handler<'a>(ctx: CliExecCtx<'a>) -> CliFuture<'a> {
         }
         let include_closed = has_flag(ctx.args, "--include-closed") || has_flag(ctx.args, "--all");
         qs.push(("includeClosed".into(), if include_closed { "true" } else { "false" }.into()));
-        let val = cli_get_json(ctx.client, &format!("{}/api/bugs", ctx.base_url), Some(&qs), "查询 Bug").await?;
+        let val = cli_get_json(ctx.client, &format!("{}/api/query/bug/list", ctx.base_url), Some(&qs), "查询 Bug").await?;
         if ctx.as_json {
             print_json(&val);
         } else {
@@ -565,7 +565,7 @@ pub static CLI_BUG_OP_ROUTE_TABLE: &[CliBugOpRouteRow] = &[
     CliBugOpRouteRow {
         subcommand: "list",
         aliases: &["ls", "search"],
-        target_endpoint: "GET /api/bugs",
+        target_endpoint: "GET /api/query/bug/list",
         handler: bug_list_handler,
     },
     CliBugOpRouteRow {

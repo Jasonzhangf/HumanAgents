@@ -98,7 +98,7 @@ fn wrap_bug(bug: ha_types::BugRecord) -> Value {
 }
 
 fn wrap_design(s: ha_types::DesignSession) -> Value {
-    json!({ "ok": true, "design": super::design::enrich_design_json(&s) })
+    json!({ "ok": true, "design": super::enrich_design_json(&s) })
 }
 
 fn not_found_or_ok(res: Result<Option<Value>, impl std::fmt::Display>, not_found_msg: String) -> Response {

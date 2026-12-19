@@ -912,9 +912,10 @@ async fn succeeded_awaiting_verified_waits_without_runtime_and_dead_producer_fai
 
     // 2. Upstream formally closes WITHOUT VerifiedDelivered (InvestigatedOnly) and has NO live Reviewer producer ->
     //    `drain_queue` MUST fail downstream explicitly with recoveryOwner!
-    rt.close_task_by_actor_with_outcome(
+    rt.close_task_by_actor_with_result(
         &upstream_unverified.task_id,
         &mgr_key,
+        "succeeded",
         Some("closed as investigated only, no verified delivery"),
         Some(DeliveryOutcome::InvestigatedOnly),
     )
@@ -2195,9 +2196,10 @@ async fn stop_task_on_parent_transitively_closes_failed_children() {
         )
         .unwrap()
         .snapshot;
-    rt.close_task_by_actor_with_outcome(
+    rt.close_task_by_actor_with_result(
         &unverified_dep_d.task_id,
         &imp_key,
+        "succeeded",
         Some("investigated only d"),
         Some(DeliveryOutcome::InvestigatedOnly),
     )

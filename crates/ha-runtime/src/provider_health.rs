@@ -2,24 +2,17 @@ use crate::cluster::now_epoch_ms;
 use crate::codex_oauth::ProviderProbeReq;
 use crate::KernelRuntime;
 use ha_config::canonical_provider_id;
-use ha_operators::fsm::ErrorKind;
 use ha_operators::provider_health_op::{
     effective_circuit_state, evaluate_pool_health_tier, evaluate_role_health_tier,
     is_provider_routable, record_probe_failure, record_probe_success,
     resolve_ordered_fallback_chain, rolling_10m_latency_stats, try_is_provider_routable,
     ProviderHealthState, ProviderPoolHealthTier,
 };
-use ha_operators::subjects::s10_provider_routing::{
-    evaluate_provider_congestion_gate, s10_provider_congestion_feedback,
-    AdmittedProviderCongestionGate, ProviderCongestionFeedbackRequest,
-    ProviderCongestionGateRequest, DEFAULT_S10_PROVIDER_CONGESTION_POLICY_TABLE,
-};
-use pipeline_runtime::ontology::CompositeChip;
+use ha_operators::retry_op::{compute_backoff_delay_ms, DEFAULT_MAX_BACKOFF_MS};
 use ha_types::{ModelEndpointConfig, TaskSnapshot};
 use serde_json::{json, Value};
 use std::collections::BTreeMap;
 use std::sync::Arc;
-use std::time::Duration;
 
 fn is_non_chat_probe_model(m: &str) -> bool {
     let low = m.trim().to_ascii_lowercase();
@@ -69,275 +62,16 @@ pub(crate) fn task_jitter_seed(task_id: &str) -> u64 {
     nanos ^ hash
 }
 
-pub(crate) struct ProviderInflightGuard<'a> {
-    rt: &'a KernelRuntime,
-    provider_id: String,
-}
-
-impl Drop for ProviderInflightGuard<'_> {
-    fn drop(&mut self) {
-        {
-            let mut st = self.rt.write_state();
-            let cur = st
-                .provider_inflight
-                .entry(self.provider_id.clone())
-                .or_insert(0);
-            *cur = cur.saturating_sub(1);
-        }
-        self.rt.provider_gate_notify.notify_waiters();
-    }
-}
-
-struct ProviderWaitTicketGuard<'a> {
-    rt: &'a KernelRuntime,
-    provider_id: String,
-    ticket: u64,
-    active: bool,
-}
-
-impl Drop for ProviderWaitTicketGuard<'_> {
-    fn drop(&mut self) {
-        if !self.active {
-            return;
-        }
-        {
-            let mut st = self.rt.write_state();
-            if let Some(q) = st.provider_wait_queues.get_mut(&self.provider_id) {
-                q.retain(|&t| t != self.ticket);
-                if q.is_empty() {
-                    st.provider_wait_queues.remove(&self.provider_id);
-                }
-            }
-        }
-        self.rt.provider_gate_notify.notify_waiters();
-    }
+pub(crate) fn compute_task_retry_backoff_ms(attempt: usize, base_delay_ms: u64, task_id: &str) -> u64 {
+    compute_backoff_delay_ms(
+        attempt.max(1),
+        base_delay_ms,
+        DEFAULT_MAX_BACKOFF_MS,
+        task_jitter_seed(task_id),
+    )
 }
 
 impl KernelRuntime {
-    fn congestion_clock_ms(&self) -> u64 {
-        if tokio::runtime::Handle::try_current().is_ok() {
-            let origin = self
-                .congestion_clock_origin
-                .get_or_init(tokio::time::Instant::now);
-            tokio::time::Instant::now()
-                .saturating_duration_since(*origin)
-                .as_millis() as u64
-                + 1
-        } else {
-            now_epoch_ms()
-        }
-    }
-
-    pub(crate) fn record_provider_congestion_retry_feedback(
-        &self,
-        provider_id: &str,
-        error_kind: ErrorKind,
-        attempt: usize,
-        base_delay_ms: u64,
-        task_id: &str,
-    ) -> u64 {
-        let canon = canonical_provider_id(provider_id).to_string();
-        let now_ms = self.congestion_clock_ms();
-        let seed = task_jitter_seed(task_id);
-        let feedback_chip = s10_provider_congestion_feedback();
-        let (effective_delay_ms, notify_waiters) = {
-            let mut st = self.write_state();
-            let prev = st.provider_congestion.get(&canon).copied().unwrap_or_default();
-            match feedback_chip.run(
-                &DEFAULT_S10_PROVIDER_CONGESTION_POLICY_TABLE,
-                ProviderCongestionFeedbackRequest {
-                    prev_state: prev,
-                    is_success: false,
-                    error_kind,
-                    attempt,
-                    base_delay_ms,
-                    now_ms,
-                    jitter_seed: seed,
-                },
-            ) {
-                Ok(out) => {
-                    st.provider_congestion.insert(canon, out.next_state);
-                    (out.effective_retry_delay_ms, out.notify_waiters)
-                }
-                Err(_) => (base_delay_ms, false),
-            }
-        };
-        if notify_waiters {
-            self.provider_gate_notify.notify_waiters();
-        }
-        effective_delay_ms
-    }
-
-    pub(crate) fn record_provider_congestion_success(&self, provider_id: &str) {
-        let canon = canonical_provider_id(provider_id).to_string();
-        let now_ms = self.congestion_clock_ms();
-        let feedback_chip = s10_provider_congestion_feedback();
-        let notify = {
-            let mut st = self.write_state();
-            let prev = st.provider_congestion.get(&canon).copied().unwrap_or_default();
-            if prev.level == 0 && prev.cooldown_until_ms == 0 && prev.max_inflight_cap == 0 {
-                false
-            } else {
-                match feedback_chip.run(
-                    &DEFAULT_S10_PROVIDER_CONGESTION_POLICY_TABLE,
-                    ProviderCongestionFeedbackRequest {
-                        prev_state: prev,
-                        is_success: true,
-                        error_kind: ErrorKind::Unknown,
-                        attempt: 0,
-                        base_delay_ms: 0,
-                        now_ms,
-                        jitter_seed: 0,
-                    },
-                ) {
-                    Ok(out) => {
-                        st.provider_congestion.insert(canon, out.next_state);
-                        out.notify_waiters
-                    }
-                    Err(_) => false,
-                }
-            }
-        };
-        if notify {
-            self.provider_gate_notify.notify_waiters();
-        }
-    }
-
-    pub(crate) async fn acquire_provider_congestion_permit(
-        &self,
-        provider_id: &str,
-        task_id: &str,
-        abort_rx: &mut tokio::sync::watch::Receiver<bool>,
-    ) -> Option<ProviderInflightGuard<'_>> {
-        if *abort_rx.borrow() {
-            return None;
-        }
-        let canon = canonical_provider_id(provider_id).to_string();
-        let stagger_ms = 250 + (task_id
-            .bytes()
-            .fold(0u64, |acc, b| acc.wrapping_mul(131).wrapping_add(b as u64))
-            % 1_250);
-        let ticket = {
-            let mut st = self.write_state();
-            st.next_provider_wait_ticket = st.next_provider_wait_ticket.wrapping_add(1).max(1);
-            let ticket = st.next_provider_wait_ticket;
-            st.provider_wait_queues
-                .entry(canon.clone())
-                .or_default()
-                .push_back(ticket);
-            ticket
-        };
-        let mut wait_guard = ProviderWaitTicketGuard {
-            rt: self,
-            provider_id: canon.clone(),
-            ticket,
-            active: true,
-        };
-        let mut noted_wait_state: u8 = 0;
-        loop {
-            if *abort_rx.borrow() {
-                return None;
-            }
-            let notified = self.provider_gate_notify.notified();
-            tokio::pin!(notified);
-            let (decision, notify_more_waiters) = {
-                let now_ms = self.congestion_clock_ms();
-                let mut st = self.write_state();
-                let is_head = st
-                    .provider_wait_queues
-                    .get(&canon)
-                    .and_then(|q| q.front())
-                    .copied()
-                    == Some(ticket);
-                if !is_head {
-                    let _ = notified.as_mut().enable();
-                    (AdmittedProviderCongestionGate::WaitInflightSlot, false)
-                } else {
-                    let congestion = st.provider_congestion.get(&canon).copied().unwrap_or_default();
-                    let inflight = st.provider_inflight.get(&canon).copied().unwrap_or(0);
-                    let res = evaluate_provider_congestion_gate(ProviderCongestionGateRequest {
-                        congestion,
-                        inflight,
-                        now_ms,
-                        stagger_ms,
-                    })
-                    .unwrap_or(AdmittedProviderCongestionGate::Admit);
-                    match res {
-                        AdmittedProviderCongestionGate::Admit => {
-                            if let Some(q) = st.provider_wait_queues.get_mut(&canon) {
-                                q.pop_front();
-                                if q.is_empty() {
-                                    st.provider_wait_queues.remove(&canon);
-                                }
-                            }
-                            let new_inflight = {
-                                let slot = st.provider_inflight.entry(canon.clone()).or_insert(0);
-                                *slot += 1;
-                                *slot
-                            };
-                            let cap = congestion.max_inflight_cap;
-                            let has_more_waiters = st
-                                .provider_wait_queues
-                                .get(&canon)
-                                .is_some_and(|q| !q.is_empty());
-                            let notify_more =
-                                has_more_waiters && (cap == 0 || new_inflight < cap);
-                            (AdmittedProviderCongestionGate::Admit, notify_more)
-                        }
-                        AdmittedProviderCongestionGate::WaitInflightSlot => {
-                            let _ = notified.as_mut().enable();
-                            (AdmittedProviderCongestionGate::WaitInflightSlot, false)
-                        }
-                        AdmittedProviderCongestionGate::WaitCooldown { wait_ms } => {
-                            (AdmittedProviderCongestionGate::WaitCooldown { wait_ms }, false)
-                        }
-                    }
-                }
-            };
-            match decision {
-                AdmittedProviderCongestionGate::Admit => {
-                    wait_guard.active = false;
-                    if notify_more_waiters {
-                        self.provider_gate_notify.notify_waiters();
-                    }
-                    return Some(ProviderInflightGuard {
-                        rt: self,
-                        provider_id: canon,
-                    });
-                }
-                AdmittedProviderCongestionGate::WaitCooldown { wait_ms } => {
-                    if noted_wait_state != 1 {
-                        noted_wait_state = 1;
-                        self.note_task_live_step_label(
-                            task_id,
-                            &format!("等待模型退避冷却（{canon}）"),
-                        );
-                    }
-                    tokio::select! {
-                        biased;
-                        _ = abort_rx.wait_for(|a| *a) => return None,
-                        _ = tokio::time::sleep(Duration::from_millis(wait_ms)) => {}
-                    }
-                }
-                AdmittedProviderCongestionGate::WaitInflightSlot => {
-                    if noted_wait_state != 2 {
-                        noted_wait_state = 2;
-                        self.note_task_live_step_label(
-                            task_id,
-                            &format!("排队等待模型槽位（{canon}）"),
-                        );
-                    }
-                    tokio::select! {
-                        biased;
-                        _ = abort_rx.wait_for(|a| *a) => return None,
-                        _ = &mut notified => {}
-                        _ = tokio::time::sleep(Duration::from_secs(2)) => {}
-                    }
-                }
-            }
-        }
-    }
-
     pub fn record_provider_outcome(
         &self,
         provider_id: &str,

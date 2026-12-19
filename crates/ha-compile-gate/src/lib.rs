@@ -36,9 +36,12 @@ pub fn contains_manual_table_scan(lines: &[&str], start_idx: usize) -> bool {
     }
     let window = collect_statement_window(lines, start_idx, 4);
     let compact: String = window.chars().filter(|c| !c.is_whitespace()).collect();
-    compact.contains("_TABLE.iter().find(")
-        || compact.contains("_TABLE.iter().find_map(")
-        || compact.contains("_TABLE.iter().any(")
+    compact
+        .match_indices("_TABLE.iter().")
+        .any(|(idx, pat)| {
+            let rest = &compact[idx + pat.len()..];
+            rest.starts_with("find(") || rest.starts_with("find_map(") || rest.starts_with("any(")
+        })
 }
 
 pub fn extract_table_decl_name(line: &str) -> Option<&str> {

@@ -19,7 +19,7 @@ use std::sync::Arc;
 mod approval;
 pub(crate) mod escalate_flow;
 
-/// Narrow read-only query handle for the Approval Inbox (`GET /api/approvals/inbox`).
+/// Narrow read-only query handle for the Approval Inbox (`GET /api/query/approval/inbox`).
 /// Does not expose `KernelRuntime` or any write/ledger methods to edge adapters.
 ///
 /// Direct cross-crate calls to `KernelRuntime::list_approval_inbox` must fail to compile:

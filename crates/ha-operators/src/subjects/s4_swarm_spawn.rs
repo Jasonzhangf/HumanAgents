@@ -171,19 +171,6 @@ pub fn evaluate_swarm_fanout_admission(
     .decision
 }
 
-/// Pure shard expander for `task.create` / `swarm.spawn` (`shards` batch fan-out, capped by project Swarm policy).
-pub fn expand_swarm_spawn_shards(call: &ToolCall) -> Result<Option<Vec<ToolCall>>, String> {
-    let default_policy = ProjectSwarmConcurrencyPolicy {
-        high_concurrency: true,
-        max_concurrency: 17,
-        mode: crate::fsm::ProjectSwarmMode::Parallel,
-        effective_worker_queue_cap: 16,
-        max_parallel_fanout: 16,
-        allow_multi_worker_fanout: true,
-    };
-    expand_swarm_spawn_shards_with_policy(call, &default_policy)
-}
-
 /// Pure shard expander enforcing per-project `ProjectSwarmConcurrencyPolicy` for Worker batches.
 pub fn expand_swarm_spawn_shards_with_policy(
     call: &ToolCall,
@@ -1827,36 +1814,6 @@ mod tests {
         assert!(std::mem::size_of::<ResolvedSwarmRoutePort>() <= 64);
         assert!(std::mem::size_of::<AdjudicatedSwarmArchivePort>() <= 64);
         assert!(std::mem::size_of::<EnrichedSwarmDirectivePort>() <= 64);
-    }
-
-    #[test]
-    fn expand_swarm_spawn_shards_caps_at_16_and_fills_numbered_titles() {
-        let call = ToolCall {
-            call_id: "c-1".into(),
-            name: "swarm.spawn".into(),
-            arguments: BTreeMap::from([
-                ("title".into(), json!("模块审计")),
-                (
-                    "shards".into(),
-                    json!([{"directive": "part A"}, {"title": "自定义 B", "directive": "part B"}]),
-                ),
-            ]),
-        };
-        let expanded = expand_swarm_spawn_shards(&call).unwrap().unwrap();
-        assert_eq!(expanded.len(), 2);
-        assert_eq!(expanded[0].call_id, "c-1:shard:0");
-        assert_eq!(expanded[0].arguments["title"], json!("模块审计 #1"));
-        assert_eq!(expanded[1].arguments["title"], json!("自定义 B"));
-
-        let too_many = ToolCall {
-            call_id: "c-big".into(),
-            name: "swarm.spawn".into(),
-            arguments: BTreeMap::from([(
-                "shards".into(),
-                Value::Array(vec![json!({"directive": "x"}); 17]),
-            )]),
-        };
-        assert!(expand_swarm_spawn_shards(&too_many).is_err());
     }
 
     #[test]

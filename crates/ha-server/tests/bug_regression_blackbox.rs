@@ -339,9 +339,9 @@ async fn blackbox_bug_cli_http_lifecycle_create_list_close_reopen() {
     assert_eq!(created["ok"], true);
     let bug_id = created["bug"]["bugId"].as_str().unwrap().to_string();
 
-    // 2. List open bugs via GET /api/bugs?includeClosed=false
+    // 2. List open bugs via GET /api/query/bug/list?includeClosed=false
     let listed: Value = client
-        .get(format!("{base}/api/bugs?includeClosed=false"))
+        .get(format!("{base}/api/query/bug/list?includeClosed=false"))
         .send()
         .await
         .unwrap()
@@ -369,7 +369,7 @@ async fn blackbox_bug_cli_http_lifecycle_create_list_close_reopen() {
         .await
         .expect("CLI discard must use the live HTTP resource operation");
     let closed: Value = client
-        .get(format!("{base}/api/bugs?includeClosed=true"))
+        .get(format!("{base}/api/query/bug/list?includeClosed=true"))
         .send()
         .await
         .unwrap()
@@ -395,7 +395,7 @@ async fn blackbox_bug_cli_http_lifecycle_create_list_close_reopen() {
         .await
         .expect("CLI reopen must use the live HTTP resource operation");
     let reopened: Value = client
-        .get(format!("{base}/api/bugs?includeClosed=true"))
+        .get(format!("{base}/api/query/bug/list?includeClosed=true"))
         .send()
         .await
         .unwrap()
@@ -483,7 +483,7 @@ async fn blackbox_bug_0024_debug_context_matches_runtime_role_tools_and_prompt()
         ("proj-demo:implicit", ha_types::ConsoleAgentRole::Implicit),
     ] {
         let resp: Value = client
-            .get(format!("{base}/api/agents/{agent_key}/debug-context"))
+            .get(format!("{base}/api/query/agent/debug_context?agentKey={agent_key}"))
             .send()
             .await
             .unwrap()
@@ -651,7 +651,7 @@ async fn blackbox_bug_0019_ha_store_atomic_json_persistence_and_error_visibility
     assert_eq!(add_resp.status(), reqwest::StatusCode::OK);
 
     let list_resp: Value = client
-        .get(format!("{base}/api/agents/proj-demo:explicit/paths"))
+        .get(format!("{base}/api/query/agent/paths?agentKey=proj-demo:explicit"))
         .send()
         .await
         .unwrap()
@@ -706,7 +706,7 @@ async fn blackbox_bug_0022_orchestration_gateway_http_surface() {
     assert_eq!(meta["service"], "humanagent-daemon");
 
     let debug_ctx: Value = client
-        .get(format!("{base}/api/agents/gp-mvp:ceo/debug-context"))
+        .get(format!("{base}/api/query/agent/debug_context?agentKey=gp-mvp:ceo"))
         .send()
         .await
         .unwrap()
@@ -748,7 +748,7 @@ async fn blackbox_task_review_and_memory_review_provider_defaults_roundtrip() {
     assert_eq!(put_resp.status(), reqwest::StatusCode::OK);
 
     let listed: Value = client
-        .get(format!("{base}/api/providers"))
+        .get(format!("{base}/api/query/provider/list"))
         .send()
         .await
         .unwrap()
@@ -1101,7 +1101,7 @@ async fn blackbox_bug_0025_resume_refuses_closed_task_without_journal_or_requeue
     // (b) not requeued and not active — observed through the single projection that exposes both
     //     queue lengths, so this asserts real scheduler state rather than a derived task field.
     let status: Value = client
-        .get(format!("{base}/api/runtime/status"))
+        .get(format!("{base}/api/query/runtime/status"))
         .send()
         .await
         .unwrap()
@@ -1518,7 +1518,7 @@ async fn blackbox_approval_independent_audit_dispatches_reviewer_and_exposes_adv
     assert!(recipient.is_none(), "independent audit closes itself");
 
     let inbox: Value = client
-        .get(format!("{base}/api/approvals/inbox"))
+        .get(format!("{base}/api/query/approval/inbox"))
         .send()
         .await
         .unwrap()
@@ -1588,7 +1588,7 @@ async fn blackbox_approval_independent_audit_dispatches_reviewer_and_exposes_adv
         )
         .unwrap();
     let inbox_after: Value = client
-        .get(format!("{base}/api/approvals/inbox"))
+        .get(format!("{base}/api/query/approval/inbox"))
         .send()
         .await
         .unwrap()
@@ -1717,7 +1717,7 @@ async fn blackbox_stage2a_approval_inbox_narrow_port_ticket_issuer_and_auth() {
     let size_before = fs::metadata(&tickets_path).unwrap().len();
 
     let resp_ok = client
-        .get(format!("http://{addr_ok}/api/approvals/inbox"))
+        .get(format!("http://{addr_ok}/api/query/approval/inbox"))
         .send()
         .await
         .unwrap();
@@ -1754,7 +1754,7 @@ async fn blackbox_stage2a_approval_inbox_narrow_port_ticket_issuer_and_auth() {
         let _ = axum::serve(listener_deny, app_denied).await;
     });
     let resp_deny = client
-        .get(format!("http://{addr_deny}/api/approvals/inbox"))
+        .get(format!("http://{addr_deny}/api/query/approval/inbox"))
         .send()
         .await
         .unwrap();
@@ -2063,7 +2063,7 @@ async fn blackbox_daily_memory_audit_queues_serially_on_global_memory_agent() {
 
     let client = reqwest::Client::new();
     let global_mem_state: Value = client
-        .get(format!("{base}/api/agents/global:memory/state"))
+        .get(format!("{base}/api/query/agent/state?agentKey=global:memory"))
         .send()
         .await
         .unwrap()

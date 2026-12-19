@@ -193,3 +193,34 @@ pub fn atomic_write_str(path: &Path, content: &str) -> std::io::Result<()> {
     atomic_write_bytes_with_mode(path, content.as_bytes(), None)
 }
 
+/// Recursively copies regular files and subdirectories from `src` to `dst`, skipping symlinks
+/// and macOS `.DS_Store` metadata files, and returning the number of copied files.
+/// If `src` does not exist, returns `Ok(0)` without creating `dst`.
+pub fn copy_dir_recursive(src: &Path, dst: &Path) -> std::io::Result<usize> {
+    if !src.exists() {
+        return Ok(0);
+    }
+    std::fs::create_dir_all(dst)?;
+    let mut copied = 0usize;
+    for entry in std::fs::read_dir(src)? {
+        let entry = entry?;
+        let file_type = entry.file_type()?;
+        if file_type.is_symlink() {
+            continue;
+        }
+        let name = entry.file_name();
+        if name.to_string_lossy() == ".DS_Store" {
+            continue;
+        }
+        let target = dst.join(&name);
+        if file_type.is_dir() {
+            copied += copy_dir_recursive(&entry.path(), &target)?;
+        } else if file_type.is_file() {
+            std::fs::copy(entry.path(), &target)?;
+            copied += 1;
+        }
+    }
+    Ok(copied)
+}
+
+

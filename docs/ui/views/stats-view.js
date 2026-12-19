@@ -6,7 +6,7 @@
 import { apiClient } from '../api/client.js';
 import { state } from '../state/store.js';
 import { esc } from '../operators/task-tree.js';
-import { resolveHealthReportMeta, resolveCircuitStatusMeta, fmtBytesGB, renderGaugeBar as gaugeBar } from '../operators/op-table.js';
+import { resolveHealthReportMeta, resolveCircuitStatusMeta, fmtBytesGB, fmtPct as opFmtPct, renderGaugeBar as gaugeBar } from '../operators/op-table.js';
 
 const STATS_TIMEZONE_OPTIONS = [
   ['Asia/Shanghai', '北京时间 (UTC+8)'],
@@ -176,10 +176,7 @@ function fmtExact(n) {
   return Number(n || 0).toLocaleString('en-US');
 }
 
-function fmtPct(v) {
-  const num = Number(v || 0);
-  return `${Number.isFinite(num) ? num.toFixed(1) : '0.0'}%`;
-}
+const fmtPct = (v) => opFmtPct(Number.isFinite(Number(v)) ? Number(v) : 0);
 
 function buildQueryParams() {
   const params = { range: uiState.range };

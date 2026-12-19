@@ -1,6 +1,6 @@
 use super::api_error;
 use crate::AppState;
-use axum::extract::{Path as AxumPath, Query, State};
+use axum::extract::{Path as Query, State};
 use axum::http::StatusCode;
 use axum::response::{IntoResponse, Response};
 use axum::Json;
@@ -23,17 +23,6 @@ pub async fn health(State(st): State<AppState>) -> Json<Value> {
     }))
 }
 
-
-pub async fn get_usage_stats(
-    State(st): State<AppState>,
-    Query(q): Query<ha_runtime::stats::UsageStatsQuery>,
-) -> Json<Value> {
-    let rt = std::sync::Arc::clone(&st.runtime);
-    let res = tokio::task::spawn_blocking(move || rt.query_usage_stats(&q))
-        .await
-        .unwrap_or_else(|_| json!({ "ok": false, "error": "usage stats worker failed" }));
-    Json(res)
-}
 
 pub async fn liveness(State(st): State<AppState>) -> Json<Value> {
     let rt = std::sync::Arc::clone(&st.runtime);
@@ -93,48 +82,6 @@ pub async fn get_state_snapshot(
     })
     .await
     .unwrap_or_else(|_| json!({ "ok": false, "error": "state snapshot failed" }));
-    Json(body)
-}
-
-#[derive(Deserialize, Default)]
-pub struct RuntimeStatusQuery {
-    #[serde(rename = "includeTasks")]
-    include_tasks: Option<bool>,
-    #[serde(rename = "statusGroup")]
-    status_group: Option<String>,
-    limit: Option<usize>,
-    offset: Option<usize>,
-}
-
-pub async fn runtime_status(
-    State(st): State<AppState>,
-    Query(q): Query<RuntimeStatusQuery>,
-) -> Json<Value> {
-    let include_tasks = q.include_tasks.unwrap_or(true);
-    let rt = std::sync::Arc::clone(&st.runtime);
-    let status_group = q.status_group;
-    let offset = q.offset.unwrap_or(0);
-    let limit = q.limit;
-    let body = tokio::task::spawn_blocking(move || {
-        let mut v = rt.runtime_status_without_tasks();
-        let tasks_version = rt.tasks_version();
-        if let Some(obj) = v.as_object_mut() {
-            obj.insert("tasksVersion".into(), json!(tasks_version));
-            if include_tasks {
-                let (sliced, total, has_more) =
-                    rt.list_tasks_sliced(None, status_group.as_deref(), offset, limit);
-                let compact: Vec<Value> = sliced.into_iter().map(compact_projected_task).collect();
-                obj.insert("tasks".into(), Value::Array(compact));
-                obj.insert("tasksTotal".into(), json!(total));
-                obj.insert("tasksHasMore".into(), json!(has_more));
-            } else {
-                obj.remove("tasks");
-            }
-        }
-        v
-    })
-    .await
-    .unwrap_or_else(|_| json!({ "ok": false, "error": "runtime status failed" }));
     Json(body)
 }
 
@@ -276,30 +223,6 @@ pub async fn get_workspaces(State(st): State<AppState>) -> Json<Value> {
     let mut payload = json!(st.runtime.list_workspaces());
     enrich_workspace_agent_scopes(&mut payload);
     Json(payload)
-}
-
-pub async fn get_agent_paths(
-    State(st): State<AppState>,
-    AxumPath(key): AxumPath<String>,
-) -> Json<Value> {
-    let view = st.runtime.resolve_effective_permission_view(
-        Some(&key),
-        None,
-        None,
-        None,
-        false,
-        &[],
-        &[],
-    );
-    Json(json!({
-        "ok": true,
-        "primaryPath": view.primary_path,
-        "allowedPaths": view.registered_allowed_paths,
-        "linkedGitWorktrees": view.linked_git_worktrees,
-        "effectiveAllowedPaths": view.effective_allowed_paths,
-        "sandboxMode": view.sandbox_mode,
-        "turboOutsideWorkspaceWriteAllowed": view.turbo_outside_workspace_write_allowed,
-    }))
 }
 
 pub async fn get_safety_guard(State(st): State<AppState>) -> Json<Value> {

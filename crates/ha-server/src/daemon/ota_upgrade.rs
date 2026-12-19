@@ -303,19 +303,9 @@ fn stage_and_activate_release_inner(
 fn copy_dir_recursive(src: &Path, dst: &Path) -> Result<(), String> {
     std::fs::create_dir_all(dst)
         .map_err(|e| format!("failed to create dir {}: {e}", dst.display()))?;
-    let entries = std::fs::read_dir(src)
-        .map_err(|e| format!("failed to read dir {}: {e}", src.display()))?;
-    for ent in entries.flatten() {
-        let from = ent.path();
-        let to = dst.join(ent.file_name());
-        if from.is_dir() {
-            copy_dir_recursive(&from, &to)?;
-        } else if from.is_file() {
-            std::fs::copy(&from, &to)
-                .map_err(|e| format!("failed to copy {} -> {}: {e}", from.display(), to.display()))?;
-        }
-    }
-    Ok(())
+    ha_types::copy_dir_recursive(src, dst)
+        .map(|_| ())
+        .map_err(|e| format!("failed to copy dir {} -> {}: {e}", src.display(), dst.display()))
 }
 
 /// Detects the active default network transport so background OTA downloads only run on
@@ -710,10 +700,6 @@ pub fn maybe_auto_promote_lkg(
     let reason = elig.reason.unwrap_or("uptime_24h");
     promote_current_to_lkg(data_root, reason, uptime_secs, ok_requests).ok()
 }
-
-/// Atomically rolls `current` back to a verified LKG backup (newest LKG differing from current,
-/// or an explicit `target_release_id`). Preserves `from_release_id` and `from_binary_path` in
-/// `rollback_state` so the rollback is 100% reversible via `reverse_rollback_release`.
 
 pub fn read_node_identity(data_root: &Path) -> Option<NodeIdentity> {
     let raw = std::fs::read_to_string(node_identity_path(data_root)).ok()?;

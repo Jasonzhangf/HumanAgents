@@ -76,36 +76,8 @@ fn is_valid_date_slug(date: &str) -> bool {
 }
 
 fn copy_dir_recursive(src: &Path, dst: &Path) -> Result<usize, String> {
-    if !src.exists() {
-        return Ok(0);
-    }
-    fs::create_dir_all(dst)
-        .map_err(|e| format!("failed to create dir {}: {e}", dst.display()))?;
-    let mut copied = 0usize;
-    let entries = fs::read_dir(src)
-        .map_err(|e| format!("failed to read dir {}: {e}", src.display()))?;
-    for entry in entries.flatten() {
-        let path = entry.path();
-        let name = entry.file_name();
-        let name_str = name.to_string_lossy();
-        if name_str == ".DS_Store" {
-            continue;
-        }
-        let target = dst.join(&name);
-        if path.is_dir() {
-            copied += copy_dir_recursive(&path, &target)?;
-        } else if path.is_file() {
-            fs::copy(&path, &target).map_err(|e| {
-                format!(
-                    "failed to copy {} -> {}: {e}",
-                    path.display(),
-                    target.display()
-                )
-            })?;
-            copied += 1;
-        }
-    }
-    Ok(copied)
+    ha_types::copy_dir_recursive(src, dst)
+        .map_err(|e| format!("failed to copy dir {} -> {}: {e}", src.display(), dst.display()))
 }
 
 impl KernelRuntime {

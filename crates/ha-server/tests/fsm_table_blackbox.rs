@@ -553,7 +553,7 @@ async fn blackbox_http_task_and_bug_fsm_tables_enforce_legal_illegal_and_unknown
         )
         .unwrap();
     let bid = bug.bug_id.clone();
-    let open_bugs: Value = client.get(format!("{}/api/bugs", srv.base))
+    let open_bugs: Value = client.get(format!("{}/api/query/bug/list", srv.base))
         .send().await.unwrap().json().await.unwrap();
     let open = open_bugs["bugs"].as_array().unwrap().iter()
         .find(|b| b["bugId"] == bid).expect("new bug in HTTP projection");
@@ -633,7 +633,7 @@ async fn blackbox_http_task_and_bug_fsm_tables_enforce_legal_illegal_and_unknown
             assert_eq!(body["bug"]["reopenCount"], 1, "{body}");
             assert_eq!(body["bug"]["discarded"], false, "{body}");
             let listed: Value = client
-                .get(format!("{}/api/bugs?includeClosed=true", srv.base))
+                .get(format!("{}/api/query/bug/list?includeClosed=true", srv.base))
                 .send().await.unwrap().json().await.unwrap();
             let projected = listed["bugs"]
                 .as_array()
@@ -700,7 +700,7 @@ async fn blackbox_http_task_and_bug_fsm_tables_enforce_legal_illegal_and_unknown
         .unwrap();
 
     let list_resp: Value = client
-        .get(format!("{}/api/bugs?includeClosed=true", srv.base))
+        .get(format!("{}/api/query/bug/list?includeClosed=true", srv.base))
         .send()
         .await
         .unwrap()
@@ -783,7 +783,7 @@ async fn blackbox_http_task_and_bug_fsm_tables_enforce_legal_illegal_and_unknown
     // Agent state with completedLimit must return completedTotal & hasMoreCompleted
     let agent_state_body: Value = client
         .get(format!(
-            "{}/api/agents/{}/state?completedLimit=1",
+            "{}/api/query/agent/state?agentKey={}&completedLimit=1",
             srv.base,
             ha_types::DEFAULT_CEO_AGENT_KEY
         ))
@@ -851,7 +851,7 @@ async fn blackbox_http_task_and_bug_fsm_tables_enforce_legal_illegal_and_unknown
     }
 
     let bugs_slice: Value = client
-        .get(format!("{}/api/bugs?limit=1&offset=0", srv.base))
+        .get(format!("{}/api/query/bug/list?limit=1&offset=0", srv.base))
         .send()
         .await
         .unwrap()
@@ -865,7 +865,7 @@ async fn blackbox_http_task_and_bug_fsm_tables_enforce_legal_illegal_and_unknown
 
     let dash_slice: Value = client
         .get(format!(
-            "{}/api/runtime/status?statusGroup=active&limit=10",
+            "{}/api/query/runtime/status?statusGroup=active&limit=10",
             srv.base
         ))
         .send()
@@ -879,7 +879,7 @@ async fn blackbox_http_task_and_bug_fsm_tables_enforce_legal_illegal_and_unknown
     assert!(dash_slice["tasksHasMore"].is_boolean());
 
     let rt_no_tasks: Value = client
-        .get(format!("{}/api/runtime/status?includeTasks=false", srv.base))
+        .get(format!("{}/api/query/runtime/status?includeTasks=false", srv.base))
         .send()
         .await
         .unwrap()
@@ -914,6 +914,12 @@ async fn blackbox_http_task_and_bug_fsm_tables_enforce_legal_illegal_and_unknown
     // =========================================================================
     // Table 10: Single-Exit Authoritative State Snapshot (`GET /api/state/snapshot`)
     // =========================================================================
+    for _ in 0..40 {
+        if srv.rt.get_task(&tid).is_none_or(|t| t.snapshot.status.is_terminal()) {
+            break;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+    }
     let snap_body: Value = client
         .get(format!("{}/api/state/snapshot?activeLimit=20", srv.base))
         .send()

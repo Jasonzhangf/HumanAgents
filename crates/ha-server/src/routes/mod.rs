@@ -1,25 +1,17 @@
 //! Owns domain HTTP handlers and static-UI responses for the server router.
 //! `resource_op` and `query_table` provide unified declarative command/query dispatch tables.
-mod design;
-mod memory;
 mod patrol_cluster;
-mod providers;
 mod query_table;
 mod resource_op;
 mod system;
 mod tasks;
-mod tickets_bugs;
 pub mod ui;
 
-pub use design::*;
-pub use memory::*;
 pub use patrol_cluster::*;
-pub use providers::*;
 pub use query_table::*;
 pub use resource_op::*;
 pub use system::*;
 pub use tasks::*;
-pub use tickets_bugs::*;
 
 pub mod api {
     pub use super::*;
@@ -67,4 +59,14 @@ pub(crate) fn json_created_or_bad_request<E: std::fmt::Display>(res: Result<Valu
         Ok(v) => (StatusCode::CREATED, Json(v)).into_response(),
         Err(e) => api_error(StatusCode::BAD_REQUEST, e.to_string()),
     }
+}
+
+pub(crate) fn enrich_design_json(session: &ha_types::DesignSession) -> Value {
+    let ops = ha_runtime::KernelRuntime::design_available_operations(session);
+    let control = ha_operators::subjects::s8_design_lifecycle::project_design_control(session, &ops);
+    let mut val = attach_available_ops(json!(session), ops);
+    if let Some(obj) = val.as_object_mut() {
+        obj.insert("controlProjection".into(), control);
+    }
+    val
 }

@@ -387,17 +387,8 @@ enum Phase1WaitOutcome {
 }
 
 impl KernelRuntime {
-    pub fn set_exec_sync_grace_ms(&self, ms: u64) {
-        self.exec_sync_grace_ms.store(ms, Ordering::Relaxed);
-    }
-
     pub fn exec_sync_grace_ms(&self) -> u64 {
         self.exec_sync_grace_ms.load(Ordering::Relaxed)
-    }
-
-    pub fn set_managed_exec_coalesce_window_ms(&self, ms: u64) {
-        self.managed_exec_coalesce_window_ms
-            .store(ms, Ordering::Relaxed);
     }
 
     pub fn managed_exec_coalesce_window_ms(&self) -> u64 {
@@ -2286,6 +2277,16 @@ pub(crate) fn op_exec_cancel(ctx: &KernelToolCtx<'_>) -> Result<String, String> 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    impl KernelRuntime {
+        fn set_exec_sync_grace_ms(&self, ms: u64) {
+            self.exec_sync_grace_ms.store(ms, Ordering::Relaxed);
+        }
+
+        fn set_managed_exec_coalesce_window_ms(&self, ms: u64) {
+            self.managed_exec_coalesce_window_ms.store(ms, Ordering::Relaxed);
+        }
+    }
     use crate::task_lifecycle::CreateTrustLevel;
     use crate::turn_loop::tool_exec::TurnToolState;
     use ha_operators::fsm::{

@@ -230,3 +230,14 @@ export function resolveProjectName(projectId, fallbackName = null) {
   const found = allProjects.find((p) => p.id === projectId);
   return found?.name || fallbackName || projectId || '项目';
 }
+
+export function findTaskById(taskId) {
+  if (!taskId) return null;
+  for (const list of [state.allTasks, state.tasks]) {
+    if (!Array.isArray(list)) continue;
+    const hit = list.find((t) => t && t.taskId === taskId);
+    if (hit) return hit;
+  }
+  return null;
+}
+

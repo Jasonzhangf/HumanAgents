@@ -31,35 +31,16 @@ pub struct AppState {
 
 
 
-#[derive(Clone, Copy)]
-pub enum HttpRouteMount {
-    App(fn() -> axum::routing::MethodRouter<AppState>),
-    Narrow(fn(&'static str, &AppState) -> Router),
-}
-
 pub struct HttpRouteRow {
     pub path: &'static str,
-    pub mount: HttpRouteMount,
+    pub build: fn() -> axum::routing::MethodRouter<AppState>,
 }
 
 const fn http_route(
     path: &'static str,
-    router: fn() -> axum::routing::MethodRouter<AppState>,
+    build: fn() -> axum::routing::MethodRouter<AppState>,
 ) -> HttpRouteRow {
-    HttpRouteRow {
-        path,
-        mount: HttpRouteMount::App(router),
-    }
-}
-
-const fn http_narrow_route(
-    path: &'static str,
-    mount: fn(&'static str, &AppState) -> Router,
-) -> HttpRouteRow {
-    HttpRouteRow {
-        path,
-        mount: HttpRouteMount::Narrow(mount),
-    }
+    HttpRouteRow { path, build }
 }
 
 // @table:routes protocol=http_gateway module=ha_server
@@ -96,32 +77,16 @@ pub static HTTP_PROTOCOL_ROUTE_TABLE: &[HttpRouteRow] = &[
     http_route("/api/browser/frame", || get(routes::api::get_browser_frame)),
     http_route("/api/browser/input", || post(routes::api::post_browser_input)),
     http_route("/api/browser/takeover-intent", || post(routes::api::post_browser_takeover_intent)),
-    // System, Governance, Providers & Workspaces external/blackbox endpoints
+    // System, Governance & Workspaces external/blackbox endpoints
     http_route("/api/health", || get(routes::api::health)),
     http_route("/api/liveness", || get(routes::api::liveness)),
     http_route("/api/state/snapshot", || get(routes::api::get_state_snapshot)),
-    http_route("/api/runtime/status", || get(routes::api::runtime_status)),
     http_route("/api/events", || get(routes::api::sse_events)),
-    http_route("/api/providers", || get(routes::api::get_providers)),
-    http_route("/api/providers/health", || get(routes::api::get_providers_health)),
-    http_route("/api/stats/usage", || get(routes::api::get_usage_stats)),
     http_route("/api/system/metrics", || get(routes::api::get_system_metrics)),
     http_route("/api/system/ui-schema", || get(routes::api::get_system_ui_schema)),
-    http_route("/api/projects/{project_id}/swarm-board", || get(routes::api::get_project_swarm_board)),
     http_route("/api/safety-guard", || get(routes::api::get_safety_guard).put(routes::api::put_safety_guard)),
     http_route("/api/workspaces", || get(routes::api::get_workspaces)),
-    // Agents, Memory, Bugs, Designs & Tasks core contract endpoints
-    http_route("/api/agents/{key}/state", || get(routes::api::get_agent_state)),
-    http_route("/api/agents/{key}/debug-context", || get(routes::api::get_agent_debug_context)),
-    http_route("/api/agents/{key}/paths", || get(routes::api::get_agent_paths)),
-    http_narrow_route("/api/approvals/inbox", |path, st| {
-        Router::new()
-            .route(path, get(routes::api::get_approvals_inbox))
-            .with_state(st.runtime.approval_inbox_query_handle())
-    }),
-    http_route("/api/memory/pending", || get(routes::api::get_memory_pending)),
-    http_route("/api/bugs", || get(routes::api::get_bugs)),
-    http_route("/api/designs/{design_id}/document", || get(routes::api::get_design_document)),
+    // Tasks & Chat core contract endpoints
     http_route("/api/tasks", || get(routes::api::list_tasks).post(routes::api::create_task)),
     http_route("/api/tasks/{id}", || get(routes::api::get_task)),
     http_route("/api/tasks/{id}/kernel-tool", || post(routes::api::post_task_kernel_tool)),
@@ -148,19 +113,12 @@ pub fn build_router_with_options(
         ui_cache: Arc::new(routes::ui::UiStaticCache::default()),
     };
     let mut app_router = Router::new();
-    let mut narrow_router = Router::new();
     for row in HTTP_PROTOCOL_ROUTE_TABLE {
-        match row.mount {
-            HttpRouteMount::App(build) => app_router = app_router.route(row.path, build()),
-            HttpRouteMount::Narrow(mount) => {
-                narrow_router = narrow_router.merge(mount(row.path, &state));
-            }
-        }
+        app_router = app_router.route(row.path, (row.build)());
     }
     app_router
         .fallback(routes::ui::serve_ui_fallback)
         .with_state(state.clone())
-        .merge(narrow_router)
         .layer(axum::extract::DefaultBodyLimit::max(64 * 1024 * 1024))
         .layer(
             tower_http::compression::CompressionLayer::new()
@@ -277,6 +235,18 @@ mod tests {
             "/api/tasks/{id}/stop",
             "/api/tasks/{id}/resume",
             "/api/tasks/{id}/reopen",
+            "/api/runtime/status",
+            "/api/providers",
+            "/api/providers/health",
+            "/api/stats/usage",
+            "/api/projects/{project_id}/swarm-board",
+            "/api/agents/{key}/state",
+            "/api/agents/{key}/debug-context",
+            "/api/agents/{key}/paths",
+            "/api/approvals/inbox",
+            "/api/memory/pending",
+            "/api/bugs",
+            "/api/designs/{design_id}/document",
         ] {
             assert!(
                 !seen.contains(ablated),
@@ -312,7 +282,7 @@ mod tests {
         let html = client.get(format!("{base}/")).send().await.unwrap().text().await.unwrap();
         assert!(html.contains("HumanAgent"));
 
-        let status: Value = client.get(format!("{base}/api/runtime/status")).send().await.unwrap().json().await.unwrap();
+        let status: Value = client.get(format!("{base}/api/query/runtime/status")).send().await.unwrap().json().await.unwrap();
         assert_eq!(status["engine"], "rust");
         assert_eq!(status["contextWindowTokens"], 262_144);
         assert_eq!(status["maxConcurrent"], 32);
@@ -644,7 +614,7 @@ mod tests {
 
         // 4. Provider health report exposes provider pool & multi-level fallback chains
         let health: Value = client
-            .get(format!("{base}/api/providers/health"))
+            .get(format!("{base}/api/query/provider/health"))
             .send()
             .await
             .unwrap()
@@ -777,7 +747,7 @@ mod tests {
             .unwrap();
         assert_eq!(b1["ok"], true);
         let bugs_list: Value = client
-            .get(format!("{base}/api/bugs"))
+            .get(format!("{base}/api/query/bug/list"))
             .send()
             .await
             .unwrap()
@@ -1169,9 +1139,13 @@ mod tests {
             }
             tokio::time::sleep(std::time::Duration::from_millis(15)).await;
         }
-        let Json(p1_paths) = routes::api::get_agent_paths(
-            State(st.clone()),
-            AxumPath(proj1_exp.clone()),
+        let (_, p1_paths) = resp_json(
+            routes::api::get_resource_query(
+                State(st.clone()),
+                AxumPath(("agent".into(), "paths".into())),
+                Query([("agentKey".to_string(), proj1_exp.clone())].into()),
+            )
+            .await,
         )
         .await;
         assert_eq!(
@@ -1179,10 +1153,13 @@ mod tests {
             Some(ws1_dir.to_string_lossy().as_ref())
         );
 
-        let Json(p2_state) = routes::api::get_agent_state(
-            State(st.clone()),
-            AxumPath(proj2_exp),
-            Query(Default::default()),
+        let (_, p2_state) = resp_json(
+            routes::api::get_resource_query(
+                State(st.clone()),
+                AxumPath(("agent".into(), "state".into())),
+                Query([("agentKey".to_string(), proj2_exp)].into()),
+            )
+            .await,
         )
         .await;
         assert!(
@@ -1191,10 +1168,13 @@ mod tests {
         );
 
         // Gate 3: 5-layer Context Inspection & Committed Checkpoints
-        let Json(dbg_ctx) = routes::api::get_agent_debug_context(
-            State(st.clone()),
-            AxumPath(ceo_key),
-            Query(Default::default()),
+        let (_, dbg_ctx) = resp_json(
+            routes::api::get_resource_query(
+                State(st.clone()),
+                AxumPath(("agent".into(), "debug_context".into())),
+                Query([("agentKey".to_string(), ceo_key)].into()),
+            )
+            .await,
         )
         .await;
         assert_eq!(dbg_ctx["taskLayers"].as_array().unwrap().len(), 5);
@@ -1202,9 +1182,13 @@ mod tests {
         assert!(!dbg_ctx["view"]["checkpoints"].as_array().unwrap().is_empty());
 
         // Gate 4 Dashboard & Gate 5 Read-only Trace Journal
-        let Json(rt_status) = routes::api::runtime_status(
-            State(st.clone()),
-            Query(Default::default()),
+        let (_, rt_status) = resp_json(
+            routes::api::get_resource_query(
+                State(st.clone()),
+                AxumPath(("runtime".into(), "status".into())),
+                Query(Default::default()),
+            )
+            .await,
         )
         .await;
         assert_eq!(rt_status["engine"], "rust");
@@ -1225,8 +1209,12 @@ mod tests {
 
     #[tokio::test]
     async fn debug_context_projects_task_scoped_usage_without_trace_and_live_tool_policy() {
+        use axum::body::to_bytes;
         use axum::extract::{Path as AxumPath, Query, State};
-        use axum::Json;
+        async fn q_json(resp: axum::response::Response) -> Value {
+            let bytes = to_bytes(resp.into_body(), usize::MAX).await.unwrap();
+            serde_json::from_slice(&bytes).unwrap()
+        }
 
         let dir = std::env::temp_dir().join(format!("ha-debug-context-{}", uuid::Uuid::new_v4().simple()));
         fs::create_dir_all(&dir).unwrap();
@@ -1263,9 +1251,11 @@ mod tests {
         };
         rt.record_model_usage(&rec);
         let st = AppState { runtime: Arc::clone(&rt), ui_root: None, auth: Arc::new(auth::AllowAllPolicy), ui_cache: Arc::new(routes::ui::UiStaticCache::default()) };
-        let Json(body) = routes::api::get_agent_debug_context(
-            State(st.clone()), AxumPath(agent_key.into()), Query(Default::default()),
-        ).await;
+        let body = q_json(routes::api::get_resource_query(
+            State(st.clone()),
+            AxumPath(("agent".into(), "debug_context".into())),
+            Query([("agentKey".to_string(), agent_key.to_string())].into()),
+        ).await).await;
         assert_eq!(body["view"]["contextBudget"]["liveTurnTokens"], 300_000);
         assert_eq!(body["view"]["contextBudget"]["usageSource"], "task_usage_ledger");
         assert!(body["view"]["contextBudget"]["usedPercent"].as_f64().unwrap() > 100.0);
@@ -1283,24 +1273,831 @@ mod tests {
         );
         let expected_tools: Vec<_> = expected_policy.tools.iter().map(|tool| tool.name.as_str()).collect();
         assert_eq!(projected_tools, expected_tools);
-        let inspect = |index: usize| routes::api::get_agent_debug_context(
-            State(st.clone()), AxumPath(agent_key.into()),
-            Query(serde_json::from_value(json!({"taskId":task_id,"reqIndex":index})).unwrap()),
-        );
-        assert_eq!(inspect(0).await.0["view"]["contextBudget"]["usageSource"], "unavailable");
+        let inspect = |index: usize| {
+            let st_c = st.clone();
+            async move {
+                q_json(routes::api::get_resource_query(
+                    State(st_c),
+                    AxumPath(("agent".into(), "debug_context".into())),
+                    Query([
+                        ("agentKey".to_string(), agent_key.to_string()),
+                        ("taskId".to_string(), task_id.to_string()),
+                        ("reqIndex".to_string(), index.to_string()),
+                    ].into()),
+                ).await).await
+            }
+        };
+        assert_eq!(inspect(0).await["view"]["contextBudget"]["usageSource"], "unavailable");
         rt.store.append(&rt.agent_debug_trace_path(agent_key), "model.request", [
             ("taskId".into(), json!(task_id)),
             ("response".into(), json!({"usage":{"inputTokens":1234}})),
         ].into()).unwrap();
-        assert_eq!(inspect(0).await.0["view"]["contextBudget"]["usedTokens"], 1234);
-        let stale = inspect(1).await.0;
+        assert_eq!(inspect(0).await["view"]["contextBudget"]["usedTokens"], 1234);
+        let stale = inspect(1).await;
         assert_eq!(stale["view"]["contextBudget"]["usageSource"], "unavailable");
         assert!(stale["activeRequest"].is_null());
-        let other = routes::api::get_agent_debug_context(
-            State(st), AxumPath("proj-other:explicit".into()), Query(Default::default()),
-        ).await;
-        assert_eq!(other.0["view"]["contextBudget"]["liveTurnTokens"], 0);
-        assert_eq!(other.0["view"]["contextBudget"]["usageSource"], "unavailable");
+        let other = q_json(routes::api::get_resource_query(
+            State(st),
+            AxumPath(("agent".into(), "debug_context".into())),
+            Query([("agentKey".to_string(), "proj-other:explicit".to_string())].into()),
+        ).await).await;
+        assert_eq!(other["view"]["contextBudget"]["liveTurnTokens"], 0);
+        assert_eq!(other["view"]["contextBudget"]["usageSource"], "unavailable");
         let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[tokio::test]
+    async fn wave2_query_bus_and_wave3_project_center_in_memory_end_to_end() {
+        use axum::body::to_bytes;
+        use axum::extract::{Path as AxumPath, Query, State};
+        use axum::http::StatusCode;
+        use axum::Json;
+        use ha_operators::task_ops::TaskCreateInput;
+        use ha_runtime::CreateTrustLevel;
+        use ha_types::{
+            ApprovalKind, DeliveryOutcome, DesignSession, DesignSessionStatus, SubagentRole,
+            TaskKind,
+        };
+        use std::collections::BTreeMap;
+
+        async fn resp_json(resp: axum::response::Response) -> (StatusCode, Value) {
+            let status = resp.status();
+            let bytes = to_bytes(resp.into_body(), usize::MAX).await.unwrap();
+            let val: Value = serde_json::from_slice(&bytes).unwrap();
+            (status, val)
+        }
+
+        let dir = std::env::temp_dir().join(format!(
+            "ha-wave23-inmem-{}",
+            uuid::Uuid::new_v4().simple()
+        ));
+        let ws_dir = dir.join("workspace");
+        let beta_dir = dir.join("beta");
+        fs::create_dir_all(ws_dir.join(".appsdk")).unwrap();
+        fs::create_dir_all(&beta_dir).unwrap();
+        fs::write(
+            ws_dir.join(".appsdk/requirements.json"),
+            json!({
+                "changes": [{
+                    "request": {
+                        "project_id": "humanagent",
+                        "requirement_id": "pc-wave3-goal",
+                        "text": "HumanAgent Project Center V1\n4 core views"
+                    },
+                    "result": {
+                        "requirement_id": "pc-wave3-goal",
+                        "status": "active",
+                        "text": "HumanAgent Project Center V1\n4 core views",
+                        "version": 1
+                    }
+                }]
+            })
+            .to_string(),
+        )
+        .unwrap();
+
+        let cfg = resolve_kernel_config(Some(ConfigOverrides {
+            data_root: Some(dir.clone()),
+            provider: Some("fake".into()),
+            ..Default::default()
+        }));
+        let rt = KernelRuntime::new(cfg, false);
+        let ws = rt.create_workspace_with_machine("CenterDemo", &ws_dir.display().to_string(), None, None);
+        let proj_id = ws.projects[0].id.clone();
+        rt.update_project(&proj_id, Some("CenterDemo"), None).unwrap();
+        let ws_beta = rt.create_workspace_with_machine("BetaService", &beta_dir.display().to_string(), None, None);
+        let beta_id = ws_beta.projects[0].id.clone();
+        let explicit = ha_types::default_explicit_agent_for_project(&proj_id);
+        let implicit = ha_types::default_implicit_agent_for_project(&proj_id);
+        let beta_implicit = ha_types::default_implicit_agent_for_project(&beta_id);
+
+        // Seed Project Center task hierarchy (active root + leader + workers + reviewer + dead upstream + historical root)
+        let root_task = rt
+            .create_task(
+                TaskCreateInput {
+                    title: "重构项目中心".into(),
+                    directive: "实现 Overview/Board/Members/Graph".into(),
+                    project_id: Some(proj_id.clone()),
+                    creator_id: Some("user".into()),
+                    agent_key: Some(explicit.clone()),
+                    initial_owner: Some(explicit.clone()),
+                    ..Default::default()
+                },
+                false,
+                CreateTrustLevel::Internal,
+            )
+            .unwrap()
+            .snapshot;
+        let leader_task = rt
+            .create_task(
+                TaskCreateInput {
+                    title: "执行项目中心后端与前端".into(),
+                    directive: "拆解并推进交付".into(),
+                    project_id: Some(proj_id.clone()),
+                    parent_task_id: Some(root_task.task_id.clone()),
+                    creator_id: Some(explicit.clone()),
+                    agent_key: Some(implicit.clone()),
+                    initial_owner: Some(implicit.clone()),
+                    task_kind: Some(TaskKind::Work),
+                    ..Default::default()
+                },
+                false,
+                CreateTrustLevel::Internal,
+            )
+            .unwrap()
+            .snapshot;
+        let worker_running = rt
+            .create_task(
+                TaskCreateInput {
+                    title: "实现后端 Projection API".into(),
+                    directive: "编写 s11_projection".into(),
+                    project_id: Some(proj_id.clone()),
+                    parent_task_id: Some(leader_task.task_id.clone()),
+                    creator_id: Some(implicit.clone()),
+                    agent_key: Some(implicit.clone()),
+                    initial_owner: Some(implicit.clone()),
+                    subagent_role: Some(SubagentRole::Worker),
+                    task_kind: Some(TaskKind::Work),
+                    write_scope: vec!["crates/ha-runtime/src/projection.rs".into()],
+                    ..Default::default()
+                },
+                false,
+                CreateTrustLevel::Internal,
+            )
+            .unwrap()
+            .snapshot;
+        let worker_pending_review = rt
+            .create_task(
+                TaskCreateInput {
+                    title: "表驱动规则收口".into(),
+                    directive: "提交审查".into(),
+                    project_id: Some(proj_id.clone()),
+                    parent_task_id: Some(leader_task.task_id.clone()),
+                    creator_id: Some(implicit.clone()),
+                    agent_key: Some(implicit.clone()),
+                    initial_owner: Some(implicit.clone()),
+                    subagent_role: Some(SubagentRole::Worker),
+                    task_kind: Some(TaskKind::Work),
+                    write_scope: vec!["crates/ha-operators/src/project_center_op.rs".into()],
+                    ..Default::default()
+                },
+                false,
+                CreateTrustLevel::Internal,
+            )
+            .unwrap()
+            .snapshot;
+        rt.store
+            .append(
+                &rt.store.journal_path(&worker_pending_review.task_id),
+                "task.updated",
+                BTreeMap::from([(
+                    "deliveryOutcome".into(),
+                    Value::String(DeliveryOutcome::ExecutedPendingReview.as_str().into()),
+                )]),
+            )
+            .unwrap();
+        rt.store
+            .append(
+                &rt.store.journal_path(&worker_pending_review.task_id),
+                "task.handoff",
+                BTreeMap::from([
+                    ("fromOwner".into(), json!(implicit)),
+                    ("toOwner".into(), json!(implicit)),
+                    ("stage".into(), json!("ready_for_review")),
+                    ("ownerEpoch".into(), json!(1)),
+                ]),
+            )
+            .unwrap();
+        let reviewer_waiting = rt
+            .create_task(
+                TaskCreateInput {
+                    title: "独立审查等待上游".into(),
+                    directive: "等待后端 API".into(),
+                    project_id: Some(proj_id.clone()),
+                    parent_task_id: Some(leader_task.task_id.clone()),
+                    creator_id: Some(implicit.clone()),
+                    agent_key: Some(implicit.clone()),
+                    initial_owner: Some(implicit.clone()),
+                    subagent_role: Some(SubagentRole::Reviewer),
+                    task_kind: Some(TaskKind::Fast),
+                    depends_on: vec![worker_running.task_id.clone()],
+                    ..Default::default()
+                },
+                false,
+                CreateTrustLevel::Internal,
+            )
+            .unwrap()
+            .snapshot;
+        let worker_rich = rt
+            .create_task(
+                TaskCreateInput {
+                    title: "完整产出交付物".into(),
+                    directive: "输出完整设计文档".into(),
+                    project_id: Some(proj_id.clone()),
+                    parent_task_id: Some(leader_task.task_id.clone()),
+                    creator_id: Some(implicit.clone()),
+                    agent_key: Some(implicit.clone()),
+                    initial_owner: Some(implicit.clone()),
+                    subagent_role: Some(SubagentRole::Worker),
+                    task_kind: Some(TaskKind::Fast),
+                    ..Default::default()
+                },
+                false,
+                CreateTrustLevel::Internal,
+            )
+            .unwrap()
+            .snapshot;
+        let rich_md = "# Wave 3 Single-Pass Deliverable\n\nVerified single-pass assembly.";
+        rt.store
+            .append(
+                &rt.store.journal_path(&worker_rich.task_id),
+                "model.text",
+                BTreeMap::from([("text".into(), json!(rich_md))]),
+            )
+            .unwrap();
+        rt.store
+            .append(
+                &rt.store.journal_path(&worker_rich.task_id),
+                "checkpoint",
+                BTreeMap::from([
+                    ("checkpointId".into(), json!("ckpt-w3-1")),
+                    ("outcome".into(), json!("succeeded")),
+                    ("summary".into(), json!("已输出完整架构文档")),
+                    ("turnCount".into(), json!(1)),
+                ]),
+            )
+            .unwrap();
+        rt.store
+            .append(
+                &rt.store.journal_path(&worker_rich.task_id),
+                "task.closed",
+                BTreeMap::from([
+                    ("outcome".into(), json!("succeeded")),
+                    ("closedBy".into(), json!(implicit)),
+                    ("deliveryOutcome".into(), json!("verified_delivered")),
+                ]),
+            )
+            .unwrap();
+        let failed_upstream = rt
+            .create_task(
+                TaskCreateInput {
+                    title: "上游构建失败任务".into(),
+                    directive: "模拟失败".into(),
+                    project_id: Some(proj_id.clone()),
+                    parent_task_id: Some(leader_task.task_id.clone()),
+                    creator_id: Some(implicit.clone()),
+                    agent_key: Some(implicit.clone()),
+                    initial_owner: Some(implicit.clone()),
+                    subagent_role: Some(SubagentRole::Worker),
+                    task_kind: Some(TaskKind::Fast),
+                    ..Default::default()
+                },
+                false,
+                CreateTrustLevel::Internal,
+            )
+            .unwrap()
+            .snapshot;
+        rt.store
+            .append(
+                &rt.store.journal_path(&failed_upstream.task_id),
+                "task.failed",
+                BTreeMap::from([
+                    ("code".into(), json!("build.failed")),
+                    ("message".into(), json!("compile failed")),
+                ]),
+            )
+            .unwrap();
+        let blocked_by_dead = rt
+            .create_task(
+                TaskCreateInput {
+                    title: "下游集成验证".into(),
+                    directive: "等待上游构建".into(),
+                    project_id: Some(proj_id.clone()),
+                    parent_task_id: Some(leader_task.task_id.clone()),
+                    creator_id: Some(implicit.clone()),
+                    agent_key: Some(implicit.clone()),
+                    initial_owner: Some(implicit.clone()),
+                    subagent_role: Some(SubagentRole::Worker),
+                    task_kind: Some(TaskKind::Fast),
+                    depends_on: vec![failed_upstream.task_id.clone()],
+                    ..Default::default()
+                },
+                false,
+                CreateTrustLevel::Internal,
+            )
+            .unwrap()
+            .snapshot;
+        let historical_root = rt
+            .create_task(
+                TaskCreateInput {
+                    title: "历史已结案根目标".into(),
+                    directive: "历史结案".into(),
+                    project_id: Some(proj_id.clone()),
+                    creator_id: Some("user".into()),
+                    agent_key: Some(explicit.clone()),
+                    initial_owner: Some(explicit.clone()),
+                    ..Default::default()
+                },
+                false,
+                CreateTrustLevel::Internal,
+            )
+            .unwrap()
+            .snapshot;
+        rt.store
+            .append(
+                &rt.store.journal_path(&historical_root.task_id),
+                "task.closed",
+                BTreeMap::from([
+                    ("outcome".into(), json!("succeeded")),
+                    ("closedBy".into(), json!("user")),
+                    ("deliveryOutcome".into(), json!("verified_delivered")),
+                ]),
+            )
+            .unwrap();
+        let explicit_ask = rt
+            .create_task(
+                TaskCreateInput {
+                    title: "确认发布策略".into(),
+                    directive: "询问用户".into(),
+                    project_id: Some(proj_id.clone()),
+                    creator_id: Some("user".into()),
+                    agent_key: Some(explicit.clone()),
+                    initial_owner: Some(explicit.clone()),
+                    ..Default::default()
+                },
+                false,
+                CreateTrustLevel::Internal,
+            )
+            .unwrap()
+            .snapshot;
+        rt.escalate_task_blocked_with_options_ex(
+            &explicit_ask.task_id,
+            ApprovalKind::Feedback,
+            "请确认是否启用增量发布？",
+            &["立即启用".into(), "暂缓".into()],
+            &explicit,
+            false,
+            None,
+        )
+        .unwrap();
+
+        // Seed beta running task for global CEO tieredOverview
+        let beta_running = rt
+            .create_task(
+                TaskCreateInput {
+                    title: "构建并发调度引擎".into(),
+                    directive: "实现调度核心".into(),
+                    project_id: Some(beta_id.clone()),
+                    creator_id: Some(ha_types::default_explicit_agent_for_project(&beta_id)),
+                    agent_key: Some(beta_implicit.clone()),
+                    initial_owner: Some(beta_implicit.clone()),
+                    workspace_cwd: Some(beta_dir.display().to_string()),
+                    task_kind: Some(TaskKind::Work),
+                    ..Default::default()
+                },
+                false,
+                CreateTrustLevel::Internal,
+            )
+            .unwrap()
+            .snapshot;
+        rt.store
+            .append(
+                &rt.store.journal_path(&beta_running.task_id),
+                "task.updated",
+                BTreeMap::from([("status".into(), json!(ha_types::TaskStatus::Running))]),
+            )
+            .unwrap();
+
+        // Seed design session with final markdown document
+        let designs_dir = dir.join("designs");
+        fs::create_dir_all(&designs_dir).unwrap();
+        let design = DesignSession {
+            design_id: "design-w23-test".into(),
+            project_id: proj_id.clone(),
+            workspace_cwd: Some(ws_dir.display().to_string()),
+            title: "Wave 2+3 架构方案".into(),
+            goal: "验证 query bus 与单遍投影".into(),
+            status: DesignSessionStatus::PausedForHuman,
+            participants: Vec::new(),
+            round_budget: 3,
+            current_round: 1,
+            active_ticket_holder_id: None,
+            active_task_id: None,
+            status_message: Some("等待确认方案".into()),
+            doc_path: None,
+            seed_docs: Vec::new(),
+            rounds: Vec::new(),
+            human_messages: Vec::new(),
+            final_design_markdown: Some("# Final Wave 2+3 Design\nUnified bus.".into()),
+            final_design_path: None,
+            delivered_ticket_id: None,
+            delivered_bug_id: None,
+            delivered_bug_kind: None,
+            participant_conversations: BTreeMap::new(),
+            created_at: "2026-12-18T00:00:00Z".into(),
+            updated_at: "2026-12-18T00:00:00Z".into(),
+        };
+        fs::write(
+            designs_dir.join("design-w23-test.json"),
+            serde_json::to_string_pretty(&design).unwrap(),
+        )
+        .unwrap();
+
+        // Seed bug, pending memory, usage ledger, and swarm board post
+        let bug = rt
+            .create_bug(
+                Some(&proj_id),
+                ha_types::BugKind::Bug,
+                "Wave 2 query bug check",
+                "verify bug/list route",
+                Some("p1"),
+                Some("test"),
+                vec![],
+                vec![],
+                "user",
+            )
+            .unwrap();
+
+        drop(rt);
+        let rt = KernelRuntime::new(
+            resolve_kernel_config(Some(ConfigOverrides {
+                data_root: Some(dir.clone()),
+                provider: Some("fake".into()),
+                ..Default::default()
+            })),
+            true,
+        );
+        rt.propose_memory_for_approval_with_skill(
+            ha_types::MemoryTargetScope::ProjectMemory,
+            Some(&proj_id),
+            None,
+            "单遍投影经验",
+            "避免二次扫描任务快照",
+            None,
+        );
+        let now_ms = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_millis() as i64
+            - 1_000;
+        rt.record_model_usage(&ha_operators::stats_op::UsageLedgerRecord {
+            ts: "2026-12-18T00:00:00Z".into(),
+            ts_ms: now_ms,
+            provider_id: "fake".into(),
+            key_id: "no-key".into(),
+            model: "fake-model".into(),
+            project_id: proj_id.clone(),
+            agent_key: explicit.clone(),
+            agent_category: "explicit".into(),
+            work_role: "interaction".into(),
+            task_id: Some(root_task.task_id.clone()),
+            ok: true,
+            error_code: None,
+            input_tokens: 1200,
+            output_tokens: 300,
+            cached_input_tokens: 0,
+            total_tokens: 1500,
+            latency_ms: 12,
+        });
+
+        let st = AppState {
+            runtime: Arc::clone(&rt),
+            ui_root: None,
+            auth: Arc::new(auth::AllowAllPolicy),
+            ui_cache: Arc::new(routes::ui::UiStaticCache::default()),
+        };
+
+        // Post swarm board message via unified op bus
+        let (st_sw_post, sw_post) = resp_json(
+            routes::api::post_resource_op(
+                State(st.clone()),
+                AxumPath(("project".into(), proj_id.clone())),
+                Json(json!({
+                    "op": "swarm_post",
+                    "rootTaskId": root_task.task_id,
+                    "text": "Visual check ok.\nScreenshot: /tmp/w3-shot.png | Board verified"
+                })),
+            )
+            .await,
+        )
+        .await;
+        assert_eq!(st_sw_post, StatusCode::OK, "{sw_post}");
+
+        // ---- Wave 2 Verification: All 11 consolidated `/api/query/{resource}/{view}` routes ----
+        let query = |res: &str, view: &str, params: Vec<(&str, String)>| {
+            let st_c = st.clone();
+            let res_s = res.to_string();
+            let view_s = view.to_string();
+            let map: BTreeMap<String, String> = params
+                .into_iter()
+                .map(|(k, v)| (k.to_string(), v))
+                .collect();
+            async move {
+                resp_json(
+                    routes::api::get_resource_query(
+                        State(st_c),
+                        AxumPath((res_s, view_s)),
+                        Query(map),
+                    )
+                    .await,
+                )
+                .await
+            }
+        };
+
+        // 1. provider/list
+        let (c_plist, plist) = query("provider", "list", vec![]).await;
+        assert_eq!(c_plist, StatusCode::OK, "{plist}");
+        assert_eq!(plist["ok"], true, "{plist}");
+        assert!(plist["pool"].is_array(), "{plist}");
+        assert!(plist["defaultProvider"].is_string(), "{plist}");
+
+        // 2. provider/health (with ProviderCongestion* ablated cleanly)
+        let (c_phealth, phealth) = query("provider", "health", vec![]).await;
+        assert_eq!(c_phealth, StatusCode::OK, "{phealth}");
+        assert_eq!(phealth["ok"], true);
+        assert!(phealth["providers"].is_array(), "{phealth}");
+        assert_eq!(phealth["poolHealthTier"], "healthy", "{phealth}");
+        assert!(phealth["roleFallbackChains"].is_object(), "{phealth}");
+
+        // 3. stats/usage
+        let (c_usage, usage) = query(
+            "stats",
+            "usage",
+            vec![("range", "last_week".into()), ("saveTimezone", "false".into())],
+        )
+        .await;
+        assert_eq!(c_usage, StatusCode::OK, "{usage}");
+        assert_eq!(usage["ok"], true, "{usage}");
+        assert_eq!(usage["summary"]["totalTokens"], 1500, "{usage}");
+
+        // 4. runtime/status
+        let (c_rt, rt_body) = query(
+            "runtime",
+            "status",
+            vec![("statusGroup", "active".into()), ("limit", "20".into())],
+        )
+        .await;
+        assert_eq!(c_rt, StatusCode::OK, "{rt_body}");
+        assert_eq!(rt_body["engine"], "rust");
+        assert!(rt_body["tasks"].is_array());
+
+        // 5. project/swarm_board
+        let (c_sw, sw_body) = query(
+            "project",
+            "swarm_board",
+            vec![
+                ("projectId", proj_id.clone()),
+                ("rootTaskId", root_task.task_id.clone()),
+            ],
+        )
+        .await;
+        assert_eq!(c_sw, StatusCode::OK, "{sw_body}");
+        assert_eq!(sw_body["headSeq"], 1);
+        assert_eq!(sw_body["screenshots"].as_array().unwrap().len(), 1);
+
+        // 6. memory/pending (summaryOnly & full)
+        let (c_msum, msum) = query(
+            "memory",
+            "pending",
+            vec![("summaryOnly", "true".into())],
+        )
+        .await;
+        assert_eq!(c_msum, StatusCode::OK, "{msum}");
+        assert_eq!(msum["summaryOnly"], true);
+        assert_eq!(msum["byProject"][&proj_id], 1);
+
+        let (c_mlist, mlist) = query(
+            "memory",
+            "pending",
+            vec![("projectId", proj_id.clone())],
+        )
+        .await;
+        assert_eq!(c_mlist, StatusCode::OK, "{mlist}");
+        assert_eq!(mlist["items"].as_array().unwrap().len(), 1, "{mlist}");
+
+        // 7. design/document (inline markdown view + attachment download markdown view)
+        let ddoc_inline_resp = routes::api::get_resource_query(
+            State(st.clone()),
+            AxumPath(("design".into(), "document".into())),
+            Query(BTreeMap::from([("designId".to_string(), design.design_id.clone())])),
+        )
+        .await;
+        assert_eq!(ddoc_inline_resp.status(), StatusCode::OK);
+        let inline_text = String::from_utf8(
+            to_bytes(ddoc_inline_resp.into_body(), usize::MAX).await.unwrap().to_vec(),
+        )
+        .unwrap();
+        assert!(inline_text.contains("# Final Wave 2+3 Design"));
+
+        let ddoc_dl_resp = routes::api::get_resource_query(
+            State(st.clone()),
+            AxumPath(("design".into(), "document".into())),
+            Query(BTreeMap::from([
+                ("designId".to_string(), design.design_id.clone()),
+                ("download".to_string(), "true".to_string()),
+            ])),
+        )
+        .await;
+        assert_eq!(ddoc_dl_resp.status(), StatusCode::OK);
+        let dl_text = String::from_utf8(
+            to_bytes(ddoc_dl_resp.into_body(), usize::MAX)
+                .await
+                .unwrap()
+                .to_vec(),
+        )
+        .unwrap();
+        assert!(dl_text.contains("# Final Wave 2+3 Design"));
+
+        // 8. bug/list
+        let (c_bugs, bugs_body) = query(
+            "bug",
+            "list",
+            vec![("projectId", proj_id.clone()), ("limit", "10".into())],
+        )
+        .await;
+        assert_eq!(c_bugs, StatusCode::OK, "{bugs_body}");
+        assert!(bugs_body["bugs"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|b| b["bugId"] == bug.bug_id));
+
+        // 9. agent/state
+        let (c_astate, astate) = query(
+            "agent",
+            "state",
+            vec![
+                ("agentKey", explicit.clone()),
+                ("completedLimit", "5".into()),
+            ],
+        )
+        .await;
+        assert_eq!(c_astate, StatusCode::OK, "{astate}");
+        assert!(astate["tasks"].is_array());
+        assert!(astate["tasksVersion"].as_u64().unwrap_or(0) > 0);
+
+        // 10. agent/debug_context
+        let (c_adbg, adbg) = query(
+            "agent",
+            "debug_context",
+            vec![("agentKey", explicit.clone())],
+        )
+        .await;
+        assert_eq!(c_adbg, StatusCode::OK, "{adbg}");
+        assert_eq!(adbg["taskLayers"].as_array().unwrap().len(), 5);
+
+        // 11. agent/paths
+        let (c_apaths, apaths) = query(
+            "agent",
+            "paths",
+            vec![("agentKey", explicit.clone())],
+        )
+        .await;
+        assert_eq!(c_apaths, StatusCode::OK, "{apaths}");
+        assert_eq!(
+            apaths["primaryPath"].as_str(),
+            Some(ws_dir.to_string_lossy().as_ref())
+        );
+
+        // 12. approval/inbox (consolidated from legacy Narrow router /api/approvals/inbox)
+        let (c_ainbox, ainbox) = query("approval", "inbox", vec![]).await;
+        assert_eq!(c_ainbox, StatusCode::OK, "{ainbox}");
+        assert!(ainbox["totalItems"].as_u64().unwrap_or(0) >= 1, "{ainbox}");
+        assert!(ainbox["tickets"].is_array(), "{ainbox}");
+
+        // ---- Wave 3 Verification: Single-Pass Project Center (`project/center`) ----
+        let (c_pc, center) = query("project", "center", vec![("id", proj_id.clone())]).await;
+        assert_eq!(c_pc, StatusCode::OK, "{center}");
+        assert_eq!(center["ok"], true);
+        assert_eq!(center["projectId"], proj_id);
+        assert_eq!(center["projectName"], "CenterDemo");
+        assert_eq!(
+            center["overview"]["goal"]["title"],
+            "HumanAgent Project Center V1"
+        );
+        assert_eq!(center["overview"]["goal"]["source"], "requirements_file");
+
+        // Strict needsAttention: ask_user + design_paused_for_human
+        let attention = center["overview"]["needsAttention"].as_array().unwrap();
+        assert_eq!(attention.len(), 2, "{attention:?}");
+        assert!(attention
+            .iter()
+            .any(|a| a["kind"] == "ask_user" && a["sourceTaskId"] == explicit_ask.task_id));
+        assert!(attention
+            .iter()
+            .any(|a| a["kind"] == "design_paused_for_human" && a["id"] == design.design_id));
+
+        // Active workGoals vs historicalGoals + deliverables
+        assert!(center["overview"]["workGoals"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|g| g["rootTaskId"] == root_task.task_id && g["leader"] == implicit));
+        assert!(center["overview"]["historicalGoals"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|g| g["rootTaskId"] == historical_root.task_id && g["isActive"] == false));
+        assert!(center["overview"]["recentDeliverables"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|d| d["taskId"] == worker_rich.task_id
+                && d["fullContentAvailable"] == true
+                && d["deliverableContent"] == rich_md));
+
+        // Board 4 columns + deadProducer
+        let board_dead = center["board"]["columns"]["pending"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|t| t["taskId"] == blocked_by_dead.task_id)
+            .expect("blocked_by_dead in board.columns.pending");
+        assert_eq!(board_dead["deadProducer"], true);
+        assert!(center["board"]["columns"]["pending_review"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|t| t["taskId"] == worker_pending_review.task_id));
+
+        // Members dual status deduplication
+        let exec_members = center["members"]["execution"].as_array().unwrap();
+        let worker_member = exec_members
+            .iter()
+            .find(|m| m["agentKey"] == implicit && m["role"] == "worker")
+            .expect("deduplicated worker member");
+        assert_eq!(worker_member["businessStatus"], "pending_review");
+        assert_eq!(worker_member["runtimeStatus"], "released");
+        let reviewer_member = exec_members
+            .iter()
+            .find(|m| m["agentKey"] == implicit && m["role"] == "reviewer")
+            .expect("waiting reviewer member");
+        assert_eq!(reviewer_member["currentTaskId"], reviewer_waiting.task_id);
+        assert_eq!(reviewer_member["businessStatus"], "waiting_dependency");
+        assert_eq!(reviewer_member["runtimeStatus"], "not_started");
+
+        // Graph decomposition vs dependency edges, critical path & deadUpstreamAudit
+        let edges = center["graph"]["edges"].as_array().unwrap();
+        assert!(edges.iter().any(|e| {
+            e["kind"] == "decomposition"
+                && e["from"] == leader_task.task_id
+                && e["to"] == worker_running.task_id
+        }));
+        assert!(edges.iter().any(|e| {
+            e["kind"] == "dependency"
+                && e["from"] == worker_running.task_id
+                && e["to"] == reviewer_waiting.task_id
+        }));
+        assert_eq!(
+            center["graph"]["globalSummary"]["globalStatus"],
+            "critical_blocked"
+        );
+        assert!(center["graph"]["trees"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|t| t["rootTaskId"] == root_task.task_id
+                && !t["criticalPathNodeIds"].as_array().unwrap().is_empty()));
+
+        // Incremental section & sinceVersion short-circuit
+        let (_, ov_only) = query(
+            "project",
+            "center",
+            vec![
+                ("id", proj_id.clone()),
+                ("section", "overview".into()),
+            ],
+        )
+        .await;
+        assert_eq!(ov_only["section"], "overview");
+        assert!(ov_only.get("board").is_none());
+        let proj_ver = ov_only["projectVersion"].as_str().unwrap().to_string();
+        let (_, ov_unchanged) = query(
+            "project",
+            "center",
+            vec![
+                ("id", proj_id.clone()),
+                ("section", "overview".into()),
+                ("sinceVersion", proj_ver),
+            ],
+        )
+        .await;
+        assert_eq!(ov_unchanged["unchanged"], true);
+
+        // Global CEO scope tieredOverview
+        let (_, global_center) = query("project", "center", vec![("id", "global".into())]).await;
+        assert_eq!(global_center["ok"], true);
+        assert_eq!(
+            global_center["overview"]["tieredOverview"]["isGlobalCeoScope"],
+            true
+        );
+        assert!(global_center["overview"]["tieredOverview"]["runningByProject"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|g| g["projectId"] == beta_id));
+
+        fs::remove_dir_all(&dir).unwrap();
     }
 }

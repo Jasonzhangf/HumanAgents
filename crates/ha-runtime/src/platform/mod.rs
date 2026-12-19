@@ -90,7 +90,7 @@ mod tests {
     #[test]
     fn kill_process_tree_is_idempotent_for_nonexistent_pid() {
         // PID 999_999 is not expected to own a process group matching our test.
-        let _ = kill_process_tree(999_999);
+        assert!(kill_process_tree(999_999).is_ok());
     }
 
     #[test]

@@ -475,6 +475,51 @@ export const API_QUERY_METHOD_TABLE = [
   ['listPatrolJobs', 'patrol', 'jobs', (projectId) => (projectId ? { projectId } : {}), NO_FALLBACK],
   ['getQqbotStatus', 'qqbot', 'status', null, NO_FALLBACK],
   ['listDesigns', 'design', 'list', (projectId = '') => (projectId ? { projectId } : {}), NO_FALLBACK],
+  ['getRuntimeStatus', 'runtime', 'status', () => ({ includeTasks: 'false' }), NO_FALLBACK],
+  ['getProviders', 'provider', 'list', null, () => ({ pool: [], subagentDefaults: {} })],
+  ['getProvidersHealth', 'provider', 'health', null, NO_FALLBACK],
+  ['getUsageStats', 'stats', 'usage', (params = {}) => params, NO_FALLBACK],
+  ['getProjectSwarmBoard', 'project', 'swarm_board', (projectId, opts = {}) => ({
+    projectId,
+    ...(opts?.rootTaskId ? { rootTaskId: opts.rootTaskId } : {}),
+    ...(opts?.since ? { since: opts.since } : {}),
+    ...(opts?.limit ? { limit: opts.limit } : {}),
+  }), NO_FALLBACK],
+  ['getAgentState', 'agent', 'state', (agentKey, opts = {}) => ({
+    agentKey,
+    ...(Number.isFinite(Number(opts?.completedLimit)) ? { completedLimit: Number(opts.completedLimit) } : {}),
+    ...(opts?.sinceVersion ? { sinceVersion: opts.sinceVersion } : {}),
+    ...(Number.isFinite(Number(opts?.ticketsLimit)) ? { ticketsLimit: Number(opts.ticketsLimit) } : {}),
+    ...(Number.isFinite(Number(opts?.ticketsOffset)) && Number(opts.ticketsOffset) > 0 ? { ticketsOffset: Number(opts.ticketsOffset) } : {}),
+    ...(opts?.includeClosedTickets !== undefined ? { includeClosedTickets: opts.includeClosedTickets ? 'true' : 'false' } : {}),
+    ...(opts?.includeInbox === false ? { includeInbox: 'false' } : {}),
+    ...(opts?.includeTickets === false ? { includeTickets: 'false' } : {}),
+  }), NO_FALLBACK],
+  ['getAgentDebugContext', 'agent', 'debug_context', (agentKey, taskId, reqIndex = null) => ({
+    agentKey,
+    ...(taskId ? { taskId } : {}),
+    ...(reqIndex !== null && reqIndex !== undefined && Number.isInteger(Number(reqIndex)) ? { reqIndex: Number(reqIndex) } : {}),
+  }), NO_FALLBACK],
+  ['getAgentPaths', 'agent', 'paths', (agentKey) => ({ agentKey }), () => ({ ok: false, primaryPath: '', allowedPaths: [] })],
+  ['getMemoryPending', 'memory', 'pending', (projOrOpts) => {
+    if (projOrOpts && typeof projOrOpts === 'object') {
+      return {
+        ...(projOrOpts.projectId ? { projectId: projOrOpts.projectId } : {}),
+        ...(projOrOpts.summaryOnly ? { summaryOnly: 'true' } : {}),
+      };
+    }
+    return projOrOpts ? { projectId: projOrOpts } : {};
+  }, () => ({ total: 0, items: [], grouped: [] })],
+  ['listBugs', 'bug', 'list', ({ projectId = '', q = '', kind = '', includeClosed = true, statusGroup = '', limit = 40, offset = 0 } = {}) => ({
+    ...(projectId ? { projectId } : {}),
+    ...(q ? { q } : {}),
+    ...(kind ? { kind } : {}),
+    includeClosed: includeClosed ? 'true' : 'false',
+    ...(statusGroup ? { statusGroup } : {}),
+    ...(Number.isFinite(Number(limit)) && limit > 0 ? { limit: Number(limit) } : {}),
+    ...(Number.isFinite(Number(offset)) && offset > 0 ? { offset: Number(offset) } : {}),
+  }), NO_FALLBACK],
+  ['getApprovalInbox', 'approval', 'inbox', null, () => ({ totalTickets: 0, totalItems: 0, projects: [], tickets: [] })],
 ];
 
 // Read views + conversational chat turn intake ONLY (zero domain mutations; all domain mutations live in API_OP_METHOD_TABLE).
@@ -486,60 +531,18 @@ export const API_REST_METHOD_TABLE = [
   ['getAnchorSnapshot', 'GET', '/api/state/snapshot', ({ sinceVersion } = {}) => ({ sinceVersion }), NO_FALLBACK, { anchor: true }],
   ['getDaemonUpdateStatus', 'GET', '/api/daemon/update/status', null, null, { ota: true, fetchOpts: { persistentRead: true, cache: 'no-store' } }],
   ['getUiSchema', 'GET', '/api/system/ui-schema', null, null, { fetchOpts: { persistentRead: true } }],
-  ['getRuntimeStatus', 'GET', '/api/runtime/status?includeTasks=false'],
-  ['getProviders', 'GET', '/api/providers', null, () => ({ pool: [], subagentDefaults: {} }), { fetchOpts: { persistentRead: true } }],
-  ['getUsageStats', 'GET', '/api/stats/usage', (params = {}) => params],
   ['getWorkspaces', 'GET', '/api/workspaces'],
-  ['getProjectSwarmBoard', 'GET', (projectId) => `/api/projects/${encodeURIComponent(projectId)}/swarm-board`, (_projectId, opts = {}) => ({
-    ...(opts?.rootTaskId ? { rootTaskId: opts.rootTaskId } : {}),
-    ...(opts?.since ? { since: opts.since } : {}),
-    ...(opts?.limit ? { limit: opts.limit } : {}),
-  })],
   ['getLiveness', 'GET', '/api/liveness', null, NO_FALLBACK, { ota: true }],
   ['getStateSnapshot', 'GET', '/api/state/snapshot', ({ sinceVersion = null, activeLimit = 150 } = {}) => ({
     ...(Number(sinceVersion) > 0 ? { sinceVersion: Number(sinceVersion) } : {}),
     ...(Number(activeLimit) > 0 ? { activeLimit: Number(activeLimit) } : {}),
   }), null],
   ['getTaskCompact', 'GET', (taskId) => `/api/tasks/${encodeURIComponent(taskId)}?view=compact`],
-  ['getApprovalInbox', 'GET', '/api/approvals/inbox', null, () => ({ totalTickets: 0, totalItems: 0, projects: [], tickets: [] })],
-  ['getAgentState', 'GET', (agentKey) => `/api/agents/${encodeURIComponent(agentKey)}/state`, (_k, opts = {}) => ({
-    ...(Number.isFinite(Number(opts?.completedLimit)) ? { completedLimit: Number(opts.completedLimit) } : {}),
-    ...(opts?.sinceVersion ? { sinceVersion: opts.sinceVersion } : {}),
-    ...(Number.isFinite(Number(opts?.ticketsLimit)) ? { ticketsLimit: Number(opts.ticketsLimit) } : {}),
-    ...(Number.isFinite(Number(opts?.ticketsOffset)) && Number(opts.ticketsOffset) > 0 ? { ticketsOffset: Number(opts.ticketsOffset) } : {}),
-    ...(opts?.includeClosedTickets !== undefined ? { includeClosedTickets: opts.includeClosedTickets ? 'true' : 'false' } : {}),
-    ...(opts?.includeInbox === false ? { includeInbox: 'false' } : {}),
-    ...(opts?.includeTickets === false ? { includeTickets: 'false' } : {}),
-  })],
-  ['getAgentDebugContext', 'GET', (agentKey) => `/api/agents/${encodeURIComponent(agentKey)}/debug-context`, (_k, taskId, reqIndex = null) => ({
-    ...(taskId ? { taskId } : {}),
-    ...(reqIndex !== null && reqIndex !== undefined && Number.isInteger(Number(reqIndex)) ? { reqIndex: Number(reqIndex) } : {}),
-  })],
   ['getTask', 'GET', (taskId) => `/api/tasks/${encodeURIComponent(taskId)}`],
   ['getTaskJournal', 'GET', (taskId) => `/api/tasks/${encodeURIComponent(taskId)}/journal`],
-  ['getAgentPaths', 'GET', (agentKey) => `/api/agents/${encodeURIComponent(agentKey)}/paths`, null, () => ({ ok: false, primaryPath: null, allowedPaths: [] })],
-  ['getMemoryPending', 'GET', '/api/memory/pending', (projOrOpts) => {
-    if (projOrOpts && typeof projOrOpts === 'object') {
-      return {
-        ...(projOrOpts.projectId ? { projectId: projOrOpts.projectId } : {}),
-        ...(projOrOpts.summaryOnly ? { summaryOnly: 'true' } : {}),
-      };
-    }
-    return projOrOpts ? { projectId: projOrOpts } : {};
-  }, () => ({ items: [], grouped: [] })],
-  ['listBugs', 'GET', '/api/bugs', ({ projectId = '', q = '', kind = '', includeClosed = true, statusGroup = '', limit = 40, offset = 0 } = {}) => ({
-    ...(projectId ? { projectId } : {}),
-    ...(q ? { q } : {}),
-    ...(kind ? { kind } : {}),
-    includeClosed: includeClosed ? 'true' : 'false',
-    ...(statusGroup ? { statusGroup } : {}),
-    ...(Number(limit) > 0 ? { limit: Number(limit) } : {}),
-    ...(Number(offset) > 0 ? { offset: Number(offset) } : {}),
-  }), (err) => ({ ok: false, error: err?.message || 'failed', count: 0, total: 0, hasMore: false, bugs: [] })],
   ['sendChat', 'POST', '/api/chat', (payload) => payload],
   ['getSystemMetrics', 'GET', '/api/system/metrics'],
   ['getNodesMetrics', 'GET', '/api/nodes/metrics', null, NO_FALLBACK, { anchor: true }],
-  ['getProvidersHealth', 'GET', '/api/providers/health'],
 ];
 
 export const API_ETAG_QUERY_TABLE = [
@@ -819,7 +822,7 @@ export const apiClient = {
   },
   openEventStream: (path = '/api/events') => new EventSource(buildDaemonUrl(path)),
   getDesignDocumentUrl: (designId, download = false) => buildDaemonUrl(
-    `/api/designs/${encodeURIComponent(designId)}/document${download ? '?download=1' : ''}`,
+    `/api/query/design/document?id=${encodeURIComponent(designId)}${download ? '&download=1' : ''}`,
   ),
   getRawFileUrl: (filePath, { cwd = '', download = false } = {}) => {
     const qs = encodeQueryString({

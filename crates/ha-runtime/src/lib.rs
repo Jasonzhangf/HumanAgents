@@ -174,10 +174,6 @@ pub(crate) struct RuntimeState {
     pub(crate) inference_pause: pause_control::InferencePauseState,
     pub(crate) runtime_topology: topology::RuntimeTopologySnapshot,
     pub(crate) task_error_backoff: HashMap<String, (u32, Instant)>,
-    pub(crate) provider_congestion: HashMap<String, ha_operators::retry_op::ProviderCongestionState>,
-    pub(crate) provider_inflight: HashMap<String, usize>,
-    pub(crate) provider_wait_queues: HashMap<String, VecDeque<u64>>,
-    pub(crate) next_provider_wait_ticket: u64,
     pub(crate) approval_audits: HashMap<String, ApprovalAuditAdvice>,
     pub(crate) active_intakes: HashMap<String, ActiveIntakeRecord>,
     pub(crate) active_intake_aborts: HashMap<String, watch::Sender<bool>>,
@@ -252,8 +248,6 @@ pub struct KernelRuntime {
     pub(crate) notification_coalesce_window_ms: std::sync::atomic::AtomicU64,
     pub(crate) exec_sync_grace_ms: std::sync::atomic::AtomicU64,
     pub(crate) managed_exec_coalesce_window_ms: std::sync::atomic::AtomicU64,
-    pub(crate) provider_gate_notify: Arc<tokio::sync::Notify>,
-    pub(crate) congestion_clock_origin: std::sync::OnceLock<tokio::time::Instant>,
     pub(crate) post_close_anomaly_sweep_scheduled: std::sync::atomic::AtomicBool,
 }
 
@@ -369,10 +363,6 @@ impl KernelRuntime {
                 inference_pause: initial_inference_pause,
                 runtime_topology: topology::RuntimeTopologySnapshot::default(),
                 task_error_backoff: HashMap::new(),
-                provider_congestion: HashMap::new(),
-                provider_inflight: HashMap::new(),
-                provider_wait_queues: HashMap::new(),
-                next_provider_wait_ticket: 0,
                 approval_audits: HashMap::new(),
                 active_intakes: HashMap::new(),
                 active_intake_aborts: HashMap::new(),
@@ -422,8 +412,6 @@ impl KernelRuntime {
             managed_exec_coalesce_window_ms: std::sync::atomic::AtomicU64::new(
                 ha_operators::fsm::DEFAULT_MANAGED_EXEC_COALESCE_WINDOW_MS,
             ),
-            provider_gate_notify: Arc::new(tokio::sync::Notify::new()),
-            congestion_clock_origin: std::sync::OnceLock::new(),
             post_close_anomaly_sweep_scheduled: std::sync::atomic::AtomicBool::new(false),
         });
         runtime.load_and_recover(skip_recovery);

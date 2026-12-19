@@ -9,7 +9,7 @@
  *   (`data-open-agent-session`) which transitions to pure `state.viewMode = 'agent'`.
  */
 
-import { state } from '../state/store.js';
+import { state, findTaskById } from '../state/store.js';
 import { esc, formatOwnerLabel, formatTimelineTime } from '../operators/task-tree.js';
 import {
   TASK_STATUS_META,
@@ -30,15 +30,7 @@ const PLAN_STEP_LABEL = {
   removed: '已移除',
 };
 
-function findTaskById(taskId) {
-  if (!taskId) return null;
-  for (const list of [state.allTasks, state.tasks]) {
-    if (!Array.isArray(list)) continue;
-    const hit = list.find((t) => t && t.taskId === taskId);
-    if (hit) return hit;
-  }
-  return null;
-}
+
 
 function buildChildrenIndex(allTasks) {
   const byParent = new Map();

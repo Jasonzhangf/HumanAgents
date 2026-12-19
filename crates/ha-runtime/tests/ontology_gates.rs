@@ -1,4 +1,4 @@
-use ha_operators::context_op::{assemble_static_system_prompt_for_role_id, build_historical_reference_message};
+use ha_operators::context_op::{assemble_static_system_prompt_for_role_id, build_checkpoints_reference_message, build_memory_reference_message};
 use ha_operators::retry_op::{run_with_retry, RetryError};
 use ha_operators::task_ops::{task_close_op, task_create_op, task_handoff_op, TaskCreateInput};
 use ha_store::JsonlStore;
@@ -107,7 +107,7 @@ fn gate_ontology_control_plane_never_leaks_into_model_prompt() {
     )
     .unwrap();
     let mut prompt = assemble_static_system_prompt_for_role_id("", "BASE ROLE", snap.workspace_cwd.as_deref(), None);
-    if let Some(hist) = build_historical_reference_message("MEM", &snap.checkpoints) { prompt.push_str("\n\n"); prompt.push_str(&hist); }
+    for hist in [build_memory_reference_message("MEM"), build_checkpoints_reference_message(&snap.checkpoints)].into_iter().flatten() { prompt.push_str("\n\n"); prompt.push_str(&hist); }
     assert!(!prompt.contains("ownerEpoch"));
     assert!(!prompt.contains("activeLease"));
     let _ = std::fs::remove_dir_all(&dir);
@@ -323,8 +323,9 @@ fn gate_dag_rejects_missing_dep_and_cycle() {
         .unwrap();
     tasks.insert(t1.snapshot.task_id.clone(), t1.snapshot.clone());
     tasks.insert(t2.snapshot.task_id.clone(), t2.snapshot.clone());
-    let cycle = ha_operators::dag_sched_op::validate_dag_dependencies(
-        Some(&t1.snapshot.task_id),
+    let cycle = ha_operators::dag_sched_op::validate_task_wait_graph_admission(
+        &t1.snapshot.task_id,
+        t1.snapshot.parent_task_id.as_deref(),
         std::slice::from_ref(&t2.snapshot.task_id),
         &tasks,
     );
@@ -864,7 +865,10 @@ async fn gate_cross_project_explicit_encapsulation_and_ticket_lifecycle() {
     let _ = rt.stop_task(&live_in_b.snapshot.task_id, "cleanup").await;
 
     // 5. Patrol subscription persistence + runtime settings persistence across restart
-    rt.set_project_concurrency(&proj_b, Some(false), Some(2));
+    rt.update_project_with_automation(
+        &proj_b, None, None, None, None, None, None, None, Some(false), Some(2),
+    )
+    .unwrap();
     let sub = rt.subscribe_patrol("gp-mvp:ceo", 60, vec![], "watch");
     let rt2 = ha_runtime::KernelRuntime::new(cfg, false);
     assert_eq!(rt2.get_project_concurrency(Some(&proj_b)).max_concurrency, 2);
@@ -4973,7 +4977,7 @@ async fn gate_bug_reopen_clears_stale_resolution_and_zombie_reject_never_reverts
         .snapshot;
     let journal = rt.store.journal_path(&task.task_id);
     let before = std::fs::read(&journal).unwrap();
-    assert!(rt.close_task_by_actor_with_outcome(&task.task_id, "user", Some("accepted"), None).is_err());
+    assert!(rt.close_task_by_actor_with_result(&task.task_id, "user", "succeeded", Some("accepted"), None).is_err());
     assert_eq!(std::fs::read(&journal).unwrap(), before);
     let receipt = serde_json::json!({
         "receiptId":"receipt-reopen", "reviewerTaskId":"reviewer-reopen",
@@ -4990,7 +4994,7 @@ async fn gate_bug_reopen_clears_stale_resolution_and_zombie_reject_never_reverts
         .unwrap();
     rt.commit_task_state_and_broadcast(&task.task_id, "task.updated", serde_json::json!({}))
         .unwrap();
-    rt.close_task_by_actor_with_outcome(&task.task_id, "user", Some("accepted"), None)
+    rt.close_task_by_actor_with_result(&task.task_id, "user", "succeeded", Some("accepted"), None)
         .unwrap();
     // Resolve with closure note
     let resolved = ha_runtime::subjects::s2_archive::update_bug_via_chip(&rt, &bug.bug_id, Some(ha_types::BugStatus::Resolved), Some("fixed in commit 1"), None, Some("旧结案说明"), None, false, None, "gp-mvp:explicit")
@@ -5063,9 +5067,10 @@ async fn gate_bug_reopen_clears_stale_resolution_and_zombie_reject_never_reverts
         .unwrap();
     rt.commit_task_state_and_broadcast(&new_task.task_id, "task.updated", serde_json::json!({}))
         .unwrap();
-    rt.close_task_by_actor_with_outcome(
+    rt.close_task_by_actor_with_result(
         &new_task.task_id,
         "user",
+        "succeeded",
         Some("accepted after reopen"),
         Some(ha_types::DeliveryOutcome::VerifiedDelivered),
     )
@@ -5910,7 +5915,7 @@ async fn p1_deterministic_user_fifo_write_failure_restart_concurrent_flush_and_l
             .await
             .unwrap();
         assert!(leaf_end.ok, "leaf {role:?} turn.end failed: {}", leaf_end.output);
-        let _ = rt2.close_task_by_actor_with_outcome(&leaf.task_id, &implicit_key, Some("leaf closed"), None);
+        let _ = rt2.close_task_by_actor_with_result(&leaf.task_id, &implicit_key, "succeeded", Some("leaf closed"), None);
 
         let cur_tkt = rt2
             .list_structured_tickets(Some(&proj_id))

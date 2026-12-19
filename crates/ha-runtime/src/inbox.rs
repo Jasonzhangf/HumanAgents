@@ -172,7 +172,7 @@ pub(crate) fn rehydrate_boot_inbox_items(
     (inbox_auto_completed, inbox_requeued_orphan_claims, dirty)
 }
 
-use ha_operators::inbox_op::sort_inbox_items;
+use ha_operators::subjects::s6_escalation_intake::sort_inbox_items;
 
 impl KernelRuntime {
     /// Single authoritative inbox write entry: adjudicates target & dedupe policy through

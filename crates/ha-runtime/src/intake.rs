@@ -1707,17 +1707,14 @@ impl KernelRuntime {
                     cache_key: intake_cache_key.clone(),
                     session_id: intake_session_id.clone(),
                 };
-                let Some(congestion_permit) = self
-                    .acquire_provider_congestion_permit(&live_provider_id, agent_key, intake_abort_rx)
-                    .await
-                else {
+                if *intake_abort_rx.borrow() {
                     let _ = turn.transition(TurnOp::Abort);
                     break Err(RetryError {
                         code: "task.aborted".into(),
                         message: "用户已停止接入处理".into(),
                         retryable: false,
                     });
-                };
+                }
                 let t0 = std::time::Instant::now();
                     let call_res = self
                         .invoke_model_single_turn_cancellable(
@@ -1732,11 +1729,9 @@ impl KernelRuntime {
                             &mut |_| {},
                         )
                         .await;
-                    drop(congestion_permit);
                     let elapsed_ms = t0.elapsed().as_millis() as u64;
                     let err = match call_res {
                         Ok((final_text, usage)) => {
-                            self.record_provider_congestion_success(&live_provider_id);
                             self.record_provider_outcome(
                                 &live_provider_id,
                                 true,
@@ -1807,7 +1802,6 @@ impl KernelRuntime {
                                 Some(&err.message),
                             );
                             self.record_provider_failover_event(&live_provider_id);
-                            let failed_provider_id = live_provider_id.clone();
                             let (fb_ep, fb_pid, fb_key) = fb_candidate.expect("checked Some");
                             let prev_err = err.message.clone();
                             live_endpoint = fb_ep;
@@ -1827,9 +1821,7 @@ impl KernelRuntime {
                                 );
                             }
                             if delay_secs > 0 {
-                                let delay_ms = self.record_provider_congestion_retry_feedback(
-                                    &failed_provider_id,
-                                    error_kind,
+                                let delay_ms = crate::provider_health::compute_task_retry_backoff_ms(
                                     attempt,
                                     delay_secs.saturating_mul(1_000),
                                     agent_key,
@@ -1859,9 +1851,7 @@ impl KernelRuntime {
                             if let Some(g) = guard {
                                 g.update_stage("retrying", attempt as u32, None, Some(&err.message));
                             }
-                            let delay_ms = self.record_provider_congestion_retry_feedback(
-                                &live_provider_id,
-                                error_kind,
+                            let delay_ms = crate::provider_health::compute_task_retry_backoff_ms(
                                 attempt,
                                 2_000,
                                 agent_key,

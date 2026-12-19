@@ -17,13 +17,11 @@ use ha_types::DEFAULT_CEO_AGENT_KEY;
 use pipeline_runtime::ontology::CompositeChip;
 use std::path::PathBuf;
 
-#[path = "project_center.rs"]
-mod project_center;
+pub use ha_operators::subjects::s11_projection::ProjectCenterOptions;
 pub use ha_types::{
     AgentNode, CallChainStallDiagnosis, FoldedChatSnapshot, ProjectNode, TaskConclusionMeta,
     TaskLiveStats, WorkspaceNode, WorkspaceRegistry,
 };
-pub use project_center::ProjectCenterOptions;
 
 pub const DEFAULT_STALL_SUSPECT_SECS: u64 =
     DEFAULT_CALLCHAIN_PROJECTION_POLICY_TABLE.default_stall_suspect_secs;
@@ -907,8 +905,6 @@ impl KernelRuntime {
             ha_types::BoardProjectionMode::ScopeStatus,
             effective_caller,
             project_id,
-            None,
-            false,
             false,
         );
         let admitted = pipeline_runtime::ontology::CompositeChip::run(&ha_operators::subjects::s11_projection::s11_board_projection(), &ctx, req)
@@ -1013,9 +1009,7 @@ impl KernelRuntime {
             ha_types::BoardProjectionMode::UnifiedStateSnapshot,
             effective_caller,
             project_id,
-            None,
             include_tickets,
-            false,
         );
         let admitted = pipeline_runtime::ontology::CompositeChip::run(&ha_operators::subjects::s11_projection::s11_board_projection(), &ctx, req)
             .expect("UnifiedStateSnapshot projection admission must succeed");
@@ -1666,8 +1660,6 @@ impl KernelRuntime {
             ha_types::BoardProjectionMode::AuthoritativeStatus,
             "",
             None,
-            None,
-            false,
             false,
         );
         pipeline_runtime::ontology::CompositeChip::run(
@@ -1681,181 +1673,831 @@ impl KernelRuntime {
 }
 
 
+fn probe_project_requirements_goal(project_cwd: Option<&str>) -> Option<(String, String)> {
+    let cwd = project_cwd.map(str::trim).filter(|s| !s.is_empty())?;
+    let base = std::path::Path::new(cwd);
+    for priority in 1..=ha_operators::project_center_op::requirements_doc_candidate_count() {
+        let Some(cand_row) = ha_operators::project_center_op::requirements_doc_candidate(priority) else {
+            continue;
+        };
+        let cand_path = base.join(cand_row.rel_path);
+        if let Some(raw) = ha_store::read_trimmed_text_file(&cand_path) {
+            if let Some(goal) =
+                ha_operators::project_center_op::extract_requirements_goal_from_doc(cand_row.format, &raw)
+            {
+                return Some((goal, cand_path.display().to_string()));
+            }
+        }
+    }
+    None
+}
+
 impl KernelRuntime {
     pub(crate) fn build_board_projection_inputs(
         &self,
-    mode: ha_types::BoardProjectionMode,
-    caller_agent_key: &str,
-    project_id: Option<&str>,
-    opts: Option<&ProjectCenterOptions<'_>>,
-    include_tickets: bool,
-    boot_check: bool,
-) -> (ha_types::BoardProjectionContext, ha_types::BoardProjectionRequest) {
-    use ha_types::{ActiveIntakeProjectionInput, BoardProjectionContext, BoardProjectionMode, BoardProjectionRequest, DesignSessionStatus, TaskSnapshot};
+        mode: ha_types::BoardProjectionMode,
+        caller_agent_key: &str,
+        project_id: Option<&str>,
+        include_tickets: bool,
+    ) -> (ha_types::BoardProjectionContext, ha_types::BoardProjectionRequest) {
+        use ha_types::{
+            ActiveIntakeProjectionInput, BoardProjectionContext, BoardProjectionRequest,
+        };
         let tasks_version = self.tasks_version();
-    let (
-        known_project_ids,
-        known_agent_keys,
-        active_task_ids,
-        queued_task_ids,
-        pending_timer_task_ids,
-        pending_managed_exec_task_counts,
-        active_intakes,
-        tasks,
-    ) = {
-        let st = self.read_state();
-        let mut known_projects = Vec::new();
-        let mut known_agents = Vec::new();
-        let mut scoped_proj_cwd: Option<String> = None;
-        let target_pid = project_id.map(str::trim).filter(|s| !s.is_empty());
-
-        for p in &st.workspaces.global_projects {
-            if Some(p.id.as_str()) == target_pid {
-                scoped_proj_cwd = Some(p.cwd.clone());
-            }
-            known_projects.push(p.id.clone());
-            for a in &p.agents {
-                known_agents.push(a.key.clone());
-            }
-        }
-        for w in &st.workspaces.workspaces {
-            for p in &w.projects {
-                if Some(p.id.as_str()) == target_pid {
-                    let cwd = if p.cwd.trim().is_empty() {
-                        w.cwd.clone()
-                    } else {
-                        p.cwd.clone()
-                    };
-                    scoped_proj_cwd = Some(cwd);
-                }
+        let (
+            known_project_ids,
+            known_agent_keys,
+            active_task_ids,
+            queued_task_ids,
+            pending_timer_task_ids,
+            pending_managed_exec_task_counts,
+            active_intakes,
+            tasks,
+        ) = {
+            let st = self.read_state();
+            let mut known_projects = Vec::new();
+            let mut known_agents = Vec::new();
+            for p in st
+                .workspaces
+                .global_projects
+                .iter()
+                .chain(st.workspaces.workspaces.iter().flat_map(|w| w.projects.iter()))
+            {
                 known_projects.push(p.id.clone());
                 for a in &p.agents {
                     known_agents.push(a.key.clone());
                 }
             }
+            (
+                known_projects,
+                known_agents,
+                st.active.iter().cloned().collect(),
+                st.queue.iter().cloned().collect(),
+                st.pending_timers.values().filter_map(|t| t.task_id.clone()).collect(),
+                Self::pending_managed_exec_task_counts_in_state(&st),
+                st.active_intakes
+                    .values()
+                    .map(|i| ActiveIntakeProjectionInput {
+                        project_id: i.project_id.clone(),
+                        agent_key: i.agent_key.clone(),
+                    })
+                    .collect(),
+                st.tasks.values().cloned().collect(),
+            )
+        };
+        let tickets = if include_tickets {
+            self.list_structured_tickets(project_id)
+        } else {
+            Vec::new()
+        };
+        let ctx = BoardProjectionContext {
+            tasks_version,
+            known_project_ids,
+            known_agent_keys,
+            active_task_ids,
+            queued_task_ids,
+            pending_timer_task_ids,
+            pending_managed_exec_task_counts,
+            active_intakes,
+            tasks,
+            tickets,
+            design_paused_count: 0,
+            caller_agent_key: caller_agent_key.to_string(),
+            project_id: project_id.map(ToString::to_string),
+            root_task_id: None,
+            viewer_agent_key: None,
+            section: None,
+        };
+        let req = BoardProjectionRequest {
+            mode,
+            boot_check: false,
+            include_tickets,
+            history_limit: None,
+            history_offset: 0,
+            done_limit: None,
+            done_offset: 0,
+            deliverables_limit: None,
+        };
+        (ctx, req)
+    }
+
+    fn resolve_deliverable_content_and_availability(
+        &self,
+        snap: &TaskSnapshot,
+        report_path: Option<&str>,
+        project_cwd: &str,
+    ) -> (Option<String>, bool) {
+        let real_report_file = report_path.and_then(|rp| {
+            ha_store::resolve_existing_report_file(
+                rp,
+                snap.workspace_cwd.as_deref(),
+                project_cwd,
+                &self.config.data_root,
+            )
+        });
+        let real_report_exists = real_report_file.is_some();
+        let report_stamp = real_report_file.as_deref().and_then(ha_store::file_stamp);
+        let journal_path = self.store.journal_path(&snap.task_id);
+        let eligible_for_journal_fallback = matches!(
+            snap.status,
+            TaskStatus::Succeeded | TaskStatus::ReadyForReview
+        ) || snap.delivery_outcome == Some(ha_types::DeliveryOutcome::VerifiedDelivered);
+        let journal_stamp = eligible_for_journal_fallback
+            .then(|| ha_store::file_stamp(&journal_path))
+            .flatten();
+
+        if let Some(hit) = self
+            .projection_caches
+            .deliverable_cache
+            .read()
+            .unwrap_or_else(|e| e.into_inner())
+            .get(&snap.task_id)
+        {
+            if hit.updated_at == snap.updated_at
+                && hit.owner_epoch == snap.owner_epoch
+                && hit.report_stamp == report_stamp
+                && hit.journal_stamp == journal_stamp
+            {
+                return (hit.deliverable_content.clone(), hit.full_content_available);
+            }
         }
 
-        let active_ids: Vec<String> = st.active.iter().cloned().collect();
-        let queued_ids: Vec<String> = st.queue.iter().cloned().collect();
-        let timer_ids: Vec<String> = st
-            .pending_timers
-            .values()
-            .filter_map(|t| t.task_id.clone())
-            .collect();
-        let pending_managed_exec_task_counts =
-            Self::pending_managed_exec_task_counts_in_state(&st);
-        let intakes: Vec<ActiveIntakeProjectionInput> = st
-            .active_intakes
-            .values()
-            .map(|intake| ActiveIntakeProjectionInput {
-                project_id: intake.project_id.clone(),
-                agent_key: intake.agent_key.clone(),
-            })
-            .collect();
-
-        let is_global_project_center = mode == BoardProjectionMode::ProjectCenter
-            && !boot_check
-            && target_pid.is_some_and(ha_types::is_global_project);
-
-        let snaps: Vec<TaskSnapshot> = if mode == BoardProjectionMode::ProjectCenter {
-            if is_global_project_center {
-                st.tasks.values().cloned().collect()
-            } else if let Some(pid) = target_pid {
-                let prefix = format!("{pid}:");
-                let cwd_opt = scoped_proj_cwd
-                    .as_deref()
+        let deliverable_content = real_report_file
+            .as_deref()
+            .and_then(ha_store::read_trimmed_text_file)
+            .or_else(|| {
+                snap.checkpoint
+                    .as_ref()
+                    .and_then(|c| c.compressed.as_ref())
+                    .and_then(|cm| cm.result.as_deref())
                     .map(str::trim)
-                    .filter(|s| !s.is_empty());
-                st.tasks
-                    .values()
-                    .filter(|snap| {
-                        KernelRuntime::task_matches_project_in_state(
-                            snap,
-                            Some(pid),
-                            Some(prefix.as_str()),
-                            cwd_opt,
-                        )
+                    .filter(|s| !s.is_empty())
+                    .map(ToString::to_string)
+            })
+            .or_else(|| {
+                let out = snap.output.trim();
+                (!out.is_empty()).then(|| out.to_string())
+            })
+            .or_else(|| {
+                if !eligible_for_journal_fallback {
+                    return None;
+                }
+                self.store
+                    .replay_fold(&journal_path, None::<String>, |latest, e| {
+                        if e.kind == "model.text" {
+                            if let Some(txt) = e
+                                .data
+                                .get("text")
+                                .and_then(Value::as_str)
+                                .map(str::trim)
+                                .filter(|s| !s.is_empty())
+                            {
+                                *latest = Some(txt.to_string());
+                            }
+                        }
                     })
-                    .cloned()
-                    .collect()
-            } else {
-                st.tasks.values().cloned().collect()
-            }
+            });
+
+        let full_content_available = real_report_exists || deliverable_content.is_some();
+        let mut guard = self
+            .projection_caches
+            .deliverable_cache
+            .write()
+            .unwrap_or_else(|e| e.into_inner());
+        let max_deliverable_cache = if self.power_mode_config().enabled {
+            128
         } else {
-            st.tasks.values().cloned().collect()
+            4_096
+        };
+        if guard.len() >= max_deliverable_cache && !guard.contains_key(&snap.task_id) {
+            guard.clear();
+        }
+        guard.insert(
+            snap.task_id.clone(),
+            DeliverableMemoEntry {
+                updated_at: snap.updated_at.clone(),
+                owner_epoch: snap.owner_epoch,
+                journal_stamp,
+                report_stamp,
+                deliverable_content: deliverable_content.clone(),
+                full_content_available,
+            },
+        );
+        (deliverable_content, full_content_available)
+    }
+
+    /// Single authoritative projection for the Project Center (`Overview`, `Board`, `Members`, `Graph`).
+    pub fn project_center_projection(
+        &self,
+        project_id: &str,
+        root_task_id: Option<&str>,
+        viewer_agent_key: Option<&str>,
+    ) -> Value {
+        self.project_center_projection_with_options(
+            project_id,
+            ProjectCenterOptions {
+                root_task_id,
+                viewer_agent_key,
+                ..Default::default()
+            },
+        )
+    }
+
+    pub fn project_center_projection_with_options(
+        &self,
+        project_id: &str,
+        opts: ProjectCenterOptions<'_>,
+    ) -> Value {
+        self.project_center_data(project_id, opts, false)
+    }
+
+    pub(crate) fn boot_graph_inputs(&self) -> Vec<(String, Value)> {
+        let local = self.local_node_id();
+        let projects: std::collections::BTreeSet<String> = self
+            .read_state()
+            .workspaces
+            .workspaces
+            .iter()
+            .filter(|w| w.machine_id.as_ref().is_none_or(|id| id == &local))
+            .flat_map(|w| &w.projects)
+            .filter(|p| {
+                let explicit = ha_types::default_explicit_agent_for_project(&p.id);
+                !ha_types::is_global_project(&p.id)
+                    && p.agents.iter().any(|a| a.live && a.key == explicit)
+            })
+            .map(|p| p.id.clone())
+            .collect();
+        projects
+            .into_iter()
+            .filter_map(|id| {
+                let opts = ProjectCenterOptions {
+                    section: Some("graph"),
+                    ..Default::default()
+                };
+                let facts = self.project_center_data(&id, opts, true);
+                (!facts.is_null()).then_some((id, facts))
+            })
+            .collect()
+    }
+
+    fn project_center_data(
+        &self,
+        project_id: &str,
+        opts: ProjectCenterOptions<'_>,
+        boot_check: bool,
+    ) -> Value {
+        use ha_operators::project_center_op::{
+            evaluate_project_center_board_column, task_awaits_review, ProjectCenterBoardColumn,
+            ProjectCenterBoardColumnFacts,
+        };
+        use ha_operators::subjects::s11_projection::{
+            resolve_section_routing, resolve_workspace_project_center_scope, s11_execution_graph,
+            s11_member_dual_status, s11_project_overview, ProjectCenterReadContext,
+            ProjectCenterScopeParams, ProjectCenterTaskEntry, ProjectExecutionGraphRequest,
+            ProjectMemberStatusRequest, ProjectOverviewRequest,
+        };
+        use std::collections::hash_map::DefaultHasher;
+        use std::hash::{Hash, Hasher};
+
+        let trimmed_pid = project_id.trim();
+        let pid = if trimmed_pid.is_empty() {
+            ha_types::DEFAULT_GLOBAL_PROJECT_ID
+        } else {
+            trimmed_pid
+        };
+        let routing = resolve_section_routing(opts.section).expect("BOARD_SECTION_ROUTING_TABLE");
+        let section_key = routing.section.as_str();
+        let need_overview = routing.need_overview;
+        let need_board = routing.need_board;
+        let need_members = routing.need_members;
+        let need_graph = routing.need_graph;
+        let scope_params = ProjectCenterScopeParams::from_options(pid, String::new(), &opts, boot_check);
+        let root_filter = scope_params.root_filter.as_deref();
+        let tasks_version = self.tasks_version();
+        let unfinished = |stage: Option<TaskStage>, status: TaskStatus| {
+            stage != Some(TaskStage::Closed) && !status.is_terminal()
+        };
+        let is_global_ceo_scope = ha_types::is_global_project(pid) && !boot_check;
+
+        // Phase 1: Single-lock zero-clone fingerprint & idle `boot_check` short-circuit.
+        let (ws_scope, active_set, mut project_hasher, board_hint_root_id, matched_task_ids) = {
+            let st = self.read_state();
+            let ws_scope = resolve_workspace_project_center_scope(&st.workspaces, pid);
+            let mut h = DefaultHasher::new();
+            pid.hash(&mut h);
+            is_global_ceo_scope.hash(&mut h);
+            ws_scope.total_managed_projects.hash(&mut h);
+            section_key.hash(&mut h);
+            root_filter.hash(&mut h);
+            opts.history_limit.hash(&mut h);
+            opts.history_offset.hash(&mut h);
+            opts.done_limit.hash(&mut h);
+            opts.done_offset.hash(&mut h);
+            opts.deliverables_limit.hash(&mut h);
+            for a in &ws_scope.registered_agents {
+                a.key.hash(&mut h);
+                a.live.hash(&mut h);
+            }
+
+            let prefix = format!("{pid}:");
+            let cwd_opt = (!ws_scope.project_cwd.trim().is_empty()).then_some(ws_scope.project_cwd.as_str());
+            let matching = st.tasks.values().filter(|snap| {
+                let scope_match = is_global_ceo_scope
+                    || Self::task_matches_project_in_state(snap, Some(pid), Some(prefix.as_str()), cwd_opt);
+                scope_match
+                    && !snap.archived
+                    && !snap.is_design_member()
+                    && !snap.is_memory_background()
+                    && !snap.is_system_wakeup_or_diagnostic()
+            });
+
+            if boot_check {
+                let matched_snaps: Vec<&TaskSnapshot> = matching.collect();
+                if !matched_snaps
+                    .iter()
+                    .any(|s| unfinished(s.stage, Self::effective_task_status_in_state(&st, s)))
+                {
+                    return Value::Null;
+                }
+                let ids: Vec<String> = matched_snaps.into_iter().map(|s| s.task_id.clone()).collect();
+                (ws_scope, st.active.clone(), h, None, ids)
+            } else {
+                let mut matched_snaps: Vec<&TaskSnapshot> = matching.collect();
+                matched_snaps.sort_by(|a, b| a.task_id.cmp(&b.task_id));
+                let matched_ids_set: HashSet<&str> = matched_snaps.iter().map(|s| s.task_id.as_str()).collect();
+                let mut board_hint: Option<(&TaskSnapshot, bool)> = None;
+
+                for snap in &matched_snaps {
+                    snap.task_id.hash(&mut h);
+                    snap.updated_at.hash(&mut h);
+                    snap.closed_at.hash(&mut h);
+                    std::mem::discriminant(&snap.status).hash(&mut h);
+                    snap.stage.as_ref().map(std::mem::discriminant).hash(&mut h);
+                    st.active.contains(&snap.task_id).hash(&mut h);
+                    snap.turn_count.hash(&mut h);
+                    snap.delivery_version.hash(&mut h);
+                    snap.pending_approval
+                        .as_ref()
+                        .map(|a| (&a.approval_id, &a.reason, a.requires_human))
+                        .hash(&mut h);
+                    snap.pending_ask.as_ref().map(|a| &a.question).hash(&mut h);
+                    snap.review_receipts.len().hash(&mut h);
+                    snap.checkpoint.as_ref().map(|c| c.checkpoint_id.as_str()).hash(&mut h);
+                    snap.progress_note.hash(&mut h);
+                    snap.leader_agent_key.hash(&mut h);
+                    snap.current_owner.hash(&mut h);
+                    snap.depends_on.hash(&mut h);
+
+                    if need_board && root_filter.is_none() {
+                        let is_root = snap
+                            .parent_task_id
+                            .as_deref()
+                            .map(str::trim)
+                            .filter(|s| !s.is_empty())
+                            .map(|p| !matched_ids_set.contains(p))
+                            .unwrap_or(true);
+                        if is_root {
+                            let active = unfinished(snap.stage, snap.status);
+                            if board_hint.is_none_or(|(prev, prev_act)| {
+                                (active, snap.updated_at.as_str()) > (prev_act, prev.updated_at.as_str())
+                            }) {
+                                board_hint = Some((*snap, active));
+                            }
+                        }
+                    }
+                }
+                let hint_root_id = root_filter
+                    .map(ToString::to_string)
+                    .or_else(|| board_hint.map(|(s, _)| s.task_id.clone()));
+                let ids: Vec<String> = matched_snaps.into_iter().map(|s| s.task_id.clone()).collect();
+                (ws_scope, st.active.clone(), h, hint_root_id, ids)
+            }
         };
 
-        (
-            known_projects,
-            known_agents,
-            active_ids,
-            queued_ids,
-            timer_ids,
-            pending_managed_exec_task_counts,
-            intakes,
-            snaps,
-        )
-    };
+        let cluster_state = (!boot_check).then(|| {
+            let cs = self.cluster_status();
+            if is_global_ceo_scope {
+                cs.local_node_id.hash(&mut project_hasher);
+                cs.sync_version.hash(&mut project_hasher);
+                for peer in cs.peers.values() {
+                    peer.node_id.hash(&mut project_hasher);
+                    peer.online.hash(&mut project_hasher);
+                    peer.live_tasks.hash(&mut project_hasher);
+                    peer.waiting_tasks.hash(&mut project_hasher);
+                    peer.open_tickets.hash(&mut project_hasher);
+                }
+            }
+            cs
+        });
 
-    let tickets = if include_tickets {
-        self.list_structured_tickets(project_id)
-    } else {
-        Vec::new()
-    };
-    let design_paused_count = if mode == BoardProjectionMode::ProjectCenter && !boot_check {
-        project_id
-            .map(|pid| {
-                let filter_pid = (!ha_types::is_global_project(pid)).then_some(pid);
-                self.list_design_sessions(filter_pid)
-                    .into_iter()
-                    .filter(|d| d.status == DesignSessionStatus::PausedForHuman)
-                    .count()
+        let patrol_cards = if need_overview && !boot_check {
+            let cards = self.project_patrol_jobs_for_overview((!is_global_ceo_scope).then_some(pid));
+            for card in &cards {
+                for key in ["id", "updatedAt", "lastStatus", "lastRunAt", "nextRunAt", "lastChangedAt", "lastDelta"] {
+                    card.get(key).and_then(Value::as_str).hash(&mut project_hasher);
+                }
+                for key in ["enabled", "isLiveRunning"] {
+                    card.get(key).and_then(Value::as_bool).hash(&mut project_hasher);
+                }
+                for key in ["deltaLog", "actionItems"] {
+                    card.get(key).and_then(Value::as_array).map(Vec::len).hash(&mut project_hasher);
+                }
+            }
+            cards
+        } else {
+            Vec::new()
+        };
+
+        let design_sessions = if need_overview && !boot_check {
+            let sessions = self.list_design_sessions((!is_global_ceo_scope).then_some(pid));
+            for d in &sessions {
+                d.design_id.hash(&mut project_hasher);
+                d.updated_at.hash(&mut project_hasher);
+                std::mem::discriminant(&d.status).hash(&mut project_hasher);
+                d.status_message.hash(&mut project_hasher);
+                d.active_task_id.hash(&mut project_hasher);
+            }
+            sessions
+        } else {
+            Vec::new()
+        };
+
+        if need_board && !boot_check {
+            if let Some(rid) = board_hint_root_id.as_deref() {
+                ha_store::file_stamp(&self.swarm_board_path(rid))
+                    .unwrap_or((0, 0))
+                    .hash(&mut project_hasher);
+            }
+        }
+
+        let swarm_concurrency_val = self.project_swarm_concurrency_json(Some(pid));
+        swarm_concurrency_val.get("highConcurrency").and_then(Value::as_bool).hash(&mut project_hasher);
+        swarm_concurrency_val.get("maxConcurrency").and_then(Value::as_u64).hash(&mut project_hasher);
+        swarm_concurrency_val.get("globalMaxConcurrency").and_then(Value::as_u64).hash(&mut project_hasher);
+
+        let project_version = format!("{pid}:{section_key}:{:016x}", project_hasher.finish());
+        if !boot_check
+            && opts.history_offset == 0
+            && opts.done_offset == 0
+            && opts
+                .since_version
+                .map(str::trim)
+                .is_some_and(|sv| !sv.is_empty() && sv == project_version)
+        {
+            return json!({
+                "ok": true,
+                "unchanged": true,
+                "projectId": pid,
+                "projectName": ws_scope.project_name,
+                "rootTaskId": root_filter,
+                "section": section_key,
+                "tasksVersion": tasks_version,
+                "projectVersion": project_version,
+            });
+        }
+
+        // Phase 2: Single-pass batch task projection (eliminating redundant S11BoardProjection double-pass).
+        let agent_live_map: HashMap<String, bool> = ws_scope
+            .registered_agents
+            .iter()
+            .map(|a| (a.key.clone(), a.live))
+            .collect();
+
+        let mut raw_snaps: Vec<TaskSnapshot> = {
+            let st = self.read_state();
+            matched_task_ids
+                .iter()
+                .filter_map(|id| st.tasks.get(id).cloned())
+                .collect()
+        };
+        raw_snaps.sort_by(|a, b| {
+            b.updated_at
+                .cmp(&a.updated_at)
+                .then_with(|| a.task_id.cmp(&b.task_id))
+        });
+        let projected_tasks: Vec<ProjectedTask> = self.project_tasks_batch(raw_snaps);
+        let live_reviewer_parents: HashSet<String> = projected_tasks
+            .iter()
+            .filter(|pt| {
+                pt.snapshot.subagent_role == Some(ha_types::SubagentRole::Reviewer)
+                    && matches!(
+                        pt.snapshot.status,
+                        TaskStatus::Created
+                            | TaskStatus::Queued
+                            | TaskStatus::Running
+                            | TaskStatus::Waiting
+                            | TaskStatus::Blocked
+                    )
             })
-            .unwrap_or(0)
-    } else {
-        0
-    };
+            .filter_map(|pt| pt.snapshot.parent_task_id.clone())
+            .collect();
 
-    let ctx = BoardProjectionContext {
-        tasks_version,
-        known_project_ids,
-        known_agent_keys,
-        active_task_ids,
-        queued_task_ids,
-        pending_timer_task_ids,
-        pending_managed_exec_task_counts,
-        active_intakes,
-        tasks,
-        tickets,
-        design_paused_count,
-        caller_agent_key: caller_agent_key.to_string(),
-        project_id: project_id.map(ToString::to_string),
-        root_task_id: opts.and_then(|o| o.root_task_id.map(ToString::to_string)),
-        viewer_agent_key: opts.and_then(|o| o.viewer_agent_key.map(ToString::to_string)),
-        section: opts.and_then(|o| o.section.map(ToString::to_string)),
-    };
-    let req = BoardProjectionRequest {
-        mode,
-        boot_check,
-        include_tickets,
-        history_limit: opts
-            .and_then(|o| o.history_limit)
-            .map(|n| n.min(u32::MAX as usize) as u32),
-        history_offset: opts
-            .map(|o| o.history_offset.min(u32::MAX as usize) as u32)
-            .unwrap_or(0),
-        done_limit: opts
-            .and_then(|o| o.done_limit)
-            .map(|n| n.min(u32::MAX as usize) as u32),
-        done_offset: opts
-            .map(|o| o.done_offset.min(u32::MAX as usize) as u32)
-            .unwrap_or(0),
-        deliverables_limit: opts
-            .and_then(|o| o.deliverables_limit)
-            .map(|n| n.min(u32::MAX as usize) as u32),
-    };
-    (ctx, req)
-}
+        let entries: Vec<ProjectCenterTaskEntry> = {
+            let st = self.read_state();
+            projected_tasks
+                .into_iter()
+                .map(|pt| {
+                    let has_live_rev = live_reviewer_parents.contains(&pt.snapshot.task_id);
+                    let awaits_review = task_awaits_review(&pt.snapshot, has_live_rev);
+                    let center_column = evaluate_project_center_board_column(
+                        ProjectCenterBoardColumnFacts {
+                            is_closed: pt.snapshot.stage == Some(TaskStage::Closed),
+                            status: pt.snapshot.status,
+                            awaits_review,
+                        },
+                    )
+                    .unwrap_or(ProjectCenterBoardColumn::Pending);
+                    let (inference_paused, approver_live, approver_paused) = if boot_check {
+                        let paused = Self::is_task_inference_paused_in_state(&st, &pt.snapshot);
+                        let (ap_live, ap_paused) = pt
+                            .snapshot
+                            .pending_approval
+                            .as_ref()
+                            .map(|ap| {
+                                let key = ap.current_approver.as_str();
+                                let live = ws_scope
+                                    .global_agent_live_map
+                                    .get(key)
+                                    .copied()
+                                    .or_else(|| agent_live_map.get(key).copied());
+                                (live, st.inference_pause.paused_agents.contains_key(key))
+                            })
+                            .unwrap_or((None, false));
+                        (paused, ap_live, ap_paused)
+                    } else {
+                        (false, None, false)
+                    };
+                    ProjectCenterTaskEntry {
+                        snapshot: pt.snapshot,
+                        runtime_status: pt.runtime_status,
+                        semantic_stage: pt.semantic_stage,
+                        waiting_on_timer: pt.waiting_on_timer,
+                        waiting_on_managed_exec: pt.waiting_on_managed_exec,
+                        running_managed_exec_count: pt.running_managed_exec_count,
+                        provider_id: pt.live_stats.provider_id,
+                        model: pt.live_stats.model,
+                        total_tokens: pt.live_stats.total_tokens,
+                        last_step_label: pt.live_stats.last_step_label,
+                        last_activity_at: if !pt.last_execution_at.is_empty() {
+                            pt.last_execution_at
+                        } else {
+                            pt.last_activity_at
+                        },
+                        available_operations: pt.available_operations,
+                        awaits_review,
+                        center_column,
+                        inference_paused,
+                        approver_live,
+                        approver_paused,
+                    }
+                })
+                .collect()
+        };
 
+        let req_goal_probe = (need_overview && !boot_check)
+            .then(|| probe_project_requirements_goal(Some(&ws_scope.project_cwd)))
+            .flatten();
 
+        let (local_node_id, cluster_nodes) = if let Some(cs) = cluster_state {
+            let mut nodes = Vec::with_capacity(1 + cs.peers.len());
+            nodes.push(json!({
+                "nodeId": cs.local_node_id,
+                "role": cs.role,
+                "online": true,
+                "liveTasks": active_set.len(),
+                "projectCount": ws_scope.total_managed_projects,
+                "isLocal": true,
+            }));
+            for peer in cs.peers.values() {
+                nodes.push(json!({
+                    "nodeId": peer.node_id,
+                    "role": peer.role,
+                    "online": peer.online,
+                    "liveTasks": peer.live_tasks,
+                    "waitingTasks": peer.waiting_tasks,
+                    "openTickets": peer.open_tickets,
+                    "projectCount": peer.projects.len(),
+                    "isLocal": false,
+                }));
+            }
+            (cs.local_node_id, nodes)
+        } else {
+            ("local".to_string(), Vec::new())
+        };
+
+        let mut params = scope_params;
+        params.project_name = ws_scope.project_name.clone();
+        let root_task_id_out = params.root_filter.clone();
+        let mut read_ctx = ProjectCenterReadContext::new(
+            params,
+            active_set,
+            agent_live_map,
+            entries,
+            design_sessions,
+            req_goal_probe,
+        )
+        .with_scope_metadata(
+            local_node_id,
+            ws_scope.project_names_by_id,
+            cluster_nodes,
+            ws_scope.total_managed_projects,
+        );
+
+        if boot_check {
+            return s11_execution_graph()
+                .run(
+                    &read_ctx,
+                    ProjectExecutionGraphRequest {
+                        include_full_graph: false,
+                        boot_check: true,
+                    },
+                )
+                .expect("S11ExecutionGraph boot_check")
+                .boot_graph
+                .unwrap_or(Value::Null);
+        }
+
+        if need_overview || need_board {
+            for (tid, report_path) in read_ctx.visible_deliverable_targets(need_overview, need_board) {
+                if let Some(snap) = read_ctx.snaps_by_id.get(&tid) {
+                    let task_cwd = snap
+                        .workspace_cwd
+                        .as_deref()
+                        .map(str::trim)
+                        .filter(|s| !s.is_empty())
+                        .unwrap_or(&ws_scope.project_cwd);
+                    let resolved = self.resolve_deliverable_content_and_availability(
+                        snap,
+                        report_path.as_deref(),
+                        task_cwd,
+                    );
+                    read_ctx.deliverables_by_task_id.insert(tid, resolved);
+                }
+            }
+        }
+
+        let (overview_val, board_val, leaders) = if need_overview || need_board {
+            let out = s11_project_overview()
+                .run(
+                    &read_ctx,
+                    ProjectOverviewRequest {
+                        include_overview: need_overview,
+                        include_board: need_board,
+                    },
+                )
+                .expect("S11ProjectOverview");
+            (out.overview, out.board, out.leaders)
+        } else {
+            (None, None, read_ctx.indexed_topology().leaders_json.clone())
+        };
+
+        let swarm_board_val = need_board.then(|| {
+            let topo = read_ctx.indexed_topology();
+            let swarm_board_root_id = root_task_id_out
+                .clone()
+                .or_else(|| topo.active_root_indices.first().map(|&i| read_ctx.tasks[i].snapshot.task_id.clone()))
+                .or_else(|| topo.root_indices.first().map(|&i| read_ctx.tasks[i].snapshot.task_id.clone()));
+            match swarm_board_root_id.as_deref() {
+                Some(rid) => self.read_swarm_board(rid, None, None, 100, true),
+                None => json!({
+                    "ok": true,
+                    "rootTaskId": Value::Null,
+                    "headSeq": 0,
+                    "totalMessages": 0,
+                    "messages": [],
+                    "screenshots": [],
+                    "roster": [],
+                }),
+            }
+        });
+
+        let members_val = need_members.then(|| {
+            s11_member_dual_status()
+                .run(&read_ctx, ProjectMemberStatusRequest::default())
+                .expect("S11MemberDualStatus")
+                .members
+        });
+
+        let graph_val = if need_graph {
+            s11_execution_graph()
+                .run(
+                    &read_ctx,
+                    ProjectExecutionGraphRequest {
+                        include_full_graph: true,
+                        boot_check: false,
+                    },
+                )
+                .expect("S11ExecutionGraph")
+                .graph
+        } else if need_board {
+            Some(json!({ "leaders": leaders }))
+        } else {
+            None
+        };
+
+        let mut resp = serde_json::Map::new();
+        resp.insert("ok".into(), Value::Bool(true));
+        resp.insert("unchanged".into(), Value::Bool(false));
+        resp.insert("projectId".into(), json!(pid));
+        resp.insert("projectName".into(), json!(ws_scope.project_name));
+        resp.insert("rootTaskId".into(), json!(root_task_id_out));
+        resp.insert("section".into(), json!(section_key));
+        resp.insert("tasksVersion".into(), json!(tasks_version));
+        resp.insert("projectVersion".into(), json!(project_version));
+        resp.insert("swarmConcurrency".into(), swarm_concurrency_val);
+        if let Some(mut ov) = overview_val {
+            if let Some(obj) = ov.as_object_mut() {
+                obj.insert("patrols".into(), json!(patrol_cards));
+            }
+            resp.insert("overview".into(), ov);
+        }
+        if let Some(bd) = board_val {
+            resp.insert("board".into(), bd);
+        }
+        if let Some(sb) = swarm_board_val {
+            resp.insert("swarmBoard".into(), sb);
+        }
+        if let Some(mb) = members_val {
+            resp.insert("members".into(), mb);
+        }
+        if let Some(gr) = graph_val {
+            resp.insert("graph".into(), gr);
+        }
+        Value::Object(resp)
+    }
+
+    /// Dispatches or reuses a dedicated read-only Auditor task (`S4_DEAD_UPSTREAM_AUDIT_DISPATCH`)
+    /// inspecting dead-upstream blocked nodes in `project_id`.
+    pub fn dispatch_dead_upstream_audit(
+        self: &Arc<Self>,
+        project_id: &str,
+        task_ids: &[String],
+        focus: Option<&str>,
+    ) -> Result<Value, ha_types::KernelError> {
+        use ha_operators::subjects::s11_projection::build_dead_upstream_dispatch_response;
+        let pid = ha_types::canonical_project_id(project_id).trim().to_string();
+        let plan = crate::subjects::s4_execution::admit_dead_upstream_audit_dispatch(
+            self,
+            &pid,
+            task_ids,
+            focus,
+        )?;
+        match plan {
+            ha_types::AdmittedDeadUpstreamAuditDispatch::ReuseExisting(plan) => {
+                let existing_proj = self
+                    .get_task(&plan.existing_task_id)
+                    .ok_or_else(|| ha_types::KernelError::UnknownTask(plan.existing_task_id.clone()))?;
+                Ok(build_dead_upstream_dispatch_response(
+                    true,
+                    &pid,
+                    &plan.audited_task_ids,
+                    &plan.dead_upstream_ids,
+                    &plan.projection,
+                    json!(existing_proj),
+                ))
+            }
+            ha_types::AdmittedDeadUpstreamAuditDispatch::SpawnAudit(plan) => {
+                let cwd = self.find_project_cwd(&plan.project_id);
+                let created = self.spawn_deep_audit_task(
+                    Some(Self::new_audit_task_id()),
+                    plan.title,
+                    plan.directive,
+                    Some(plan.project_id.clone()),
+                    None,
+                    cwd,
+                    plan.auditor_key,
+                    Some(plan.dispatch_purpose),
+                )?;
+                self.broadcast_update(
+                    "task.updated",
+                    json!({
+                        "projectId": plan.project_id,
+                        "deadUpstreamAuditTaskId": created.snapshot.task_id,
+                    }),
+                );
+                let projection = {
+                    let st = self.read_state();
+                    let cleanup_snap = ha_operators::project_center_op::find_cleanup_task_for_dead_audit(
+                        &st.tasks,
+                        &created.snapshot.task_id,
+                    );
+                    ha_operators::project_center_op::project_dead_upstream_audit_entry(
+                        &created.snapshot,
+                        cleanup_snap,
+                        &st.active,
+                        &plan.audited_task_ids,
+                    )
+                    .map_err(ha_types::KernelError::Invalid)?
+                };
+                Ok(build_dead_upstream_dispatch_response(
+                    false,
+                    &plan.project_id,
+                    &plan.audited_task_ids,
+                    &plan.dead_upstream_ids,
+                    &projection,
+                    json!(created),
+                ))
+            }
+        }
+    }
 }

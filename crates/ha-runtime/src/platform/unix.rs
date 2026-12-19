@@ -43,7 +43,9 @@ impl PlatformAdapter for UnixAdapter {
         // Create a dedicated process group so `kill_process_tree` reaps descendants together.
         unsafe {
             cmd.pre_exec(|| {
-                let _ = setpgid(0, 0);
+                if setpgid(0, 0) != 0 {
+                    return Err(std::io::Error::last_os_error());
+                }
                 Ok(())
             });
         }

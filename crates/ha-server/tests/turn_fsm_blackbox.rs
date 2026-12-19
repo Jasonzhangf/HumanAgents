@@ -765,11 +765,11 @@ async fn blackbox_ticket_holder_watchdog_wakes_idle_holder_and_reports_provider_
         "watchdog must wake idle holder for unhanded ticket: {report}"
     );
 
-    // Wait via public HTTP `GET /api/agents/global:ceo/state` until the woken holder actually resolves the ticket!
+    // Wait via public HTTP `GET /api/query/agent/state?agentKey=global:ceo` until the woken holder actually resolves the ticket!
     let deadline = tokio::time::Instant::now() + Duration::from_secs(10);
     loop {
         let body: Value = client
-            .get(format!("{base}/api/agents/global:ceo/state"))
+            .get(format!("{base}/api/query/agent/state?agentKey=global:ceo"))
             .send()
             .await
             .unwrap()

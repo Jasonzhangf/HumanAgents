@@ -251,10 +251,7 @@ impl KernelRuntime {
                                     }
                                     StreamStepRoute::ModelCall => {
                                         turn.transition(TurnOp::CallModel)?;
-                                        if let Some(permit) = self
-                                            .acquire_provider_congestion_permit(&resolved_provider_id, task_id, abort_rx)
-                                            .await
-                                        {
+                                        if !*abort_rx.borrow() {
                                             let req_ts = chrono::Utc::now().to_rfc3339_opts(chrono::SecondsFormat::Millis, true);
                                             self.record_task_execution_activity(
                                                 task_id,
@@ -264,7 +261,6 @@ impl KernelRuntime {
                                             );
                                             let call_started = std::time::Instant::now();
                                             let attempt_res = self.invoke_stream_attempt(&mut codec, req, abort_rx).await;
-                                            drop(permit);
                                             let call_latency_ms = call_started.elapsed().as_millis() as u64;
                                             match attempt_res {
                                                 None => {
@@ -516,7 +512,6 @@ impl KernelRuntime {
                     .map_err(|err| err.to_string())?;
             }
             self.clear_task_error_backoff(task_id);
-            self.record_provider_congestion_success(resolved_provider_id);
             self.record_provider_outcome(resolved_provider_id, true, call_latency_ms, Some(&endpoint.model), None);
         }
         self.record_model_usage(&out_plan.usage_record);
@@ -933,8 +928,8 @@ impl KernelRuntime {
         *turn = err_plan.next_counters;
 
         if let Some((attempt, base_delay_ms)) = err_plan.retry_backoff_attempt_and_base_ms {
-            let delay_ms = self.record_provider_congestion_retry_feedback(
-                resolved_provider_id, err_plan.error_kind, attempt, base_delay_ms, task_id,
+            let delay_ms = crate::provider_health::compute_task_retry_backoff_ms(
+                attempt, base_delay_ms, task_id,
             );
             self.record_turn_retry(task_id, attempt, delay_ms, &err)
                 .map_err(|e| e.to_string())?;

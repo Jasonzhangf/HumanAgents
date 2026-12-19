@@ -1,6 +1,6 @@
 //! First-class Subject operators composed as typed `CompositeChip`s.
 //!
-//! All 82 compiled Subject/operator chips and 4 sealed WASM chips are registered in
+//! All 81 compiled Subject/operator chips and 4 sealed WASM chips are registered in
 //! `REGISTERED_CHIPS_TABLE` and validated at compile time by
 //! `#[appsdk_chip_compiler::compile_chips(typed)]`, `pipeline_runtime::ontology::StaticChain`,
 //! and `crates/ha-operators/build.rs` gate `[G9]`.
@@ -79,8 +79,6 @@ pub mod s8_knowledge_design;
 pub mod s8_memory_approval_plan;
 pub mod s9_edge_channels;
 pub mod s10_provider_routing;
-pub mod s11_graph_semantic_plan;
-pub mod s11_project_center;
 pub mod s11_projection;
 pub mod s11_runtime_projection_plan;
 pub mod s11_session_live_projection;
@@ -188,17 +186,16 @@ pub const REGISTERED_CHIPS_TABLE: &[RegisteredChipEntry] = &[
     compiled_chip("s9_cluster_route", "s9_edge_channels"),
     compiled_chip("s9_browser_op_plan", "s9_edge_channels"),
     compiled_chip("s9_browser_takeover_plan", "s9_edge_channels"),
-    // s10: provider routing (3)
+    // s10: provider routing (2)
     compiled_chip("s10_provider_select", "s10_provider_routing"),
     compiled_chip("s10_provider_failover", "s10_provider_routing"),
-    compiled_chip("s10_provider_congestion_feedback", "s10_provider_routing"),
     // s11: projections, graphs & live session (14)
-    compiled_chip("s11_upstream_dep_readiness_plan", "s11_graph_semantic_plan"),
-    compiled_chip("s11_graph_semantic_abstraction_plan", "s11_graph_semantic_plan"),
-    compiled_chip("s11_graph_critical_path_plan", "s11_graph_semantic_plan"),
-    compiled_chip("s11_project_overview", "s11_project_center"),
-    compiled_chip("s11_member_dual_status", "s11_project_center"),
-    compiled_chip("s11_execution_graph", "s11_project_center"),
+    compiled_chip("s11_upstream_dep_readiness_plan", "s11_projection"),
+    compiled_chip("s11_graph_semantic_abstraction_plan", "s11_projection"),
+    compiled_chip("s11_graph_critical_path_plan", "s11_projection"),
+    compiled_chip("s11_project_overview", "s11_projection"),
+    compiled_chip("s11_member_dual_status", "s11_projection"),
+    compiled_chip("s11_execution_graph", "s11_projection"),
     compiled_chip("s11_board_projection", "s11_projection"),
     compiled_chip("s11_bug_view_projection", "s11_projection"),
     compiled_chip("s11_dead_upstream_audit_projection", "s11_projection"),
@@ -276,12 +273,12 @@ mod tests {
             ("ProviderFailoverRequest", size_of::<ProviderFailoverRequest<'static>>(), 64),
             ("BoardProjectionRequest", size_of::<BoardProjectionRequest>(), 64),
             ("BugViewProjectionRequest", size_of::<BugViewProjectionRequest<'static>>(), 64),
-            ("ProjectOverviewRequest", size_of::<super::s11_project_center::ProjectOverviewRequest>(), 64),
-            ("ProjectMemberStatusRequest", size_of::<super::s11_project_center::ProjectMemberStatusRequest>(), 64),
-            ("ProjectExecutionGraphRequest", size_of::<super::s11_project_center::ProjectExecutionGraphRequest>(), 64),
-            ("UpstreamDepReadinessRequest", size_of::<super::s11_graph_semantic_plan::UpstreamDepReadinessRequest>(), 64),
-            ("GraphSemanticAbstractionRequest", size_of::<super::s11_graph_semantic_plan::GraphSemanticAbstractionRequest>(), 64),
-            ("GraphCriticalPathRequest", size_of::<super::s11_graph_semantic_plan::GraphCriticalPathRequest>(), 64),
+            ("ProjectOverviewRequest", size_of::<super::s11_projection::ProjectOverviewRequest>(), 64),
+            ("ProjectMemberStatusRequest", size_of::<super::s11_projection::ProjectMemberStatusRequest>(), 64),
+            ("ProjectExecutionGraphRequest", size_of::<super::s11_projection::ProjectExecutionGraphRequest>(), 64),
+            ("UpstreamDepReadinessRequest", size_of::<super::s11_projection::UpstreamDepReadinessRequest>(), 64),
+            ("GraphSemanticAbstractionRequest", size_of::<super::s11_projection::GraphSemanticAbstractionRequest>(), 64),
+            ("GraphCriticalPathRequest", size_of::<super::s11_projection::GraphCriticalPathRequest>(), 64),
             ("CallChainStallPlanRequest", size_of::<super::s11_runtime_projection_plan::CallChainStallPlanRequest>(), 64),
             ("ChatJournalFoldPlanRequest", size_of::<super::s11_runtime_projection_plan::ChatJournalFoldPlanRequest>(), 64),
             ("SessionRollbackPlanRequest", size_of::<super::s11_runtime_projection_plan::SessionRollbackPlanRequest>(), 64),
@@ -304,7 +301,6 @@ mod tests {
             ("PatrolEventIngestRequest", size_of::<super::s7_patrol_telemetry::PatrolEventIngestRequest>(), 128),
             ("MemorySettlementRequest", size_of::<super::s8_knowledge_design::MemorySettlementRequest>(), 128),
             ("CheckpointLoadAdmissionRequest", size_of::<crate::checkpoint_tree_op::CheckpointLoadAdmissionRequest>(), 64),
-            ("ProviderCongestionFeedbackRequest", size_of::<super::s10_provider_routing::ProviderCongestionFeedbackRequest>(), 64),
             ("DeadUpstreamAuditProjectionRequest", size_of::<ha_types::DeadUpstreamAuditProjectionRequest>(), 64),
             ("DeadUpstreamCleanupHandoffRequest", size_of::<ha_types::DeadUpstreamCleanupHandoffRequest>(), 64),
             ("ApprovalResolutionRequest", size_of::<super::s6_escalation_intake::ApprovalResolutionRequest>(), 64),

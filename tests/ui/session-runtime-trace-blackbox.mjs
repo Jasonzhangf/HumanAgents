@@ -86,7 +86,7 @@ try {
   await page.locator('details.live-zone .task-card', { hasText: 'queued runtime check' }).waitFor({ timeout: 8000 });
 
   const queuedLiveTaskId = await page.evaluate(async () => {
-    const r = await fetch('/api/agents/global%3Aceo/state');
+    const r = await fetch('/api/query/agent/state?agentKey=global%3Aceo');
     const j = await r.json();
     const live = (j.tasks || []).find((t) => t.title && t.title.includes('queued runtime check'));
     if (!live) return null;

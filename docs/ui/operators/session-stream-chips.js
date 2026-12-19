@@ -540,13 +540,14 @@ function buildHistoryDeliveryPreview(content, policyOverride = null) {
   return `${cut.trimEnd()}…`;
 }
 
+const pad2 = (n) => String(n).padStart(2, '0');
+
 function formatTimeGapLabel(prevMs, curMs, policyOverride = null) {
   if (!curMs || curMs <= 0) return '';
   const policy = policyOverride || UI_SESSION_STREAM_POLICY_TABLE;
   const minGap = policy.timeGapSameDayMinMinutes ?? 10;
   const d = new Date(curMs);
-  const pad = (n) => String(n).padStart(2, '0');
-  const stamp = `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())} ${pad(d.getHours())}:${pad(d.getMinutes())}`;
+  const stamp = `${d.getFullYear()}-${pad2(d.getMonth() + 1)}-${pad2(d.getDate())} ${pad2(d.getHours())}:${pad2(d.getMinutes())}`;
   if (!prevMs || prevMs <= 0) return stamp;
   const diffMin = Math.round((curMs - prevMs) / 60000);
   if (diffMin < minGap && new Date(prevMs).toDateString() === d.toDateString()) return '';
@@ -626,9 +627,8 @@ function formatMonthDayMinute(rawTs, withSeconds = false) {
   if (!rawTs) return '';
   const d = new Date(rawTs);
   if (Number.isNaN(d.getTime())) return '';
-  const pad = (n) => String(n).padStart(2, '0');
-  const base = `${pad(d.getMonth() + 1)}-${pad(d.getDate())} ${pad(d.getHours())}:${pad(d.getMinutes())}`;
-  return withSeconds ? `${base}:${pad(d.getSeconds())}` : base;
+  const base = `${pad2(d.getMonth() + 1)}-${pad2(d.getDate())} ${pad2(d.getHours())}:${pad2(d.getMinutes())}`;
+  return withSeconds ? `${base}:${pad2(d.getSeconds())}` : base;
 }
 
 function evaluateMessagePresentationPlan(input = {}, tablesOverride = null) {

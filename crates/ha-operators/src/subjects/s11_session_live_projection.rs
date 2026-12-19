@@ -15,11 +15,10 @@
 //!    Unifies Static / Stable / Dynamic zone membership, parent child-outcome progress labels, and
 //!    conclusion-deduplicated settled prose updates.
 
-use crate::status_projection_op::{resolve_task_semantic_stage, WaitingSemanticFacts};
 use appsdk_chip_compiler::compile_chips;
 use ha_types::{
     CallChainStallDiagnosis, DeliveryOutcome, LiveToolPhase, LiveToolStep, MilestoneKind,
-    ParsedShellTool, SubagentRole, TaskLiveStats, TaskMilestoneProjection, TaskProseUpdate,
+    ParsedShellTool, SubagentRole, TaskLiveStats, TaskMilestoneProjection,
     TaskSnapshot, TaskStage, TaskStatus, ToolCall, ToolSemantic,
 };
 use pipeline_runtime::ontology::{Chip, CompositeChip, Effect, StaticChain};
@@ -1018,15 +1017,6 @@ pub const SESSION_ZONE_SETTLEMENT_TABLE: &[SessionZoneSettlementRow] = &[
     SessionZoneSettlementRow { event_kind: None, zone: SessionZoneKind::Dynamic, persist_to_chat: false },
 ];
 
-pub fn classify_session_zone(event_kind: &str) -> SessionZoneKind {
-    let key = event_kind.trim();
-    appsdk_table_engine::find_rule(SESSION_ZONE_SETTLEMENT_TABLE, |r| r.event_kind == Some(key))
-        .ok()
-        .flatten()
-        .map(|r| r.zone)
-        .unwrap_or(SessionZoneKind::Dynamic)
-}
-
 /// Formats parent task's `progressNote` when a child returns an outcome, carrying the child's
 /// human-readable title and summary instead of opaque `子任务 task-xxxx 已完成`.
 pub fn build_parent_child_outcome_progress_note(
@@ -1048,34 +1038,6 @@ pub fn build_parent_child_outcome_progress_note(
         base = format!("{base}（{hl}）");
     }
     clip_clean_line(&base, 140)
-}
-
-/// Selects settled `model.text` prose updates for stable zone display without repeating the final
-/// conclusion verbatim.
-pub fn select_settled_prose_updates(
-    prose_updates: &[TaskProseUpdate],
-    conclusion_body: Option<&str>,
-    max_items: usize,
-) -> Vec<TaskProseUpdate> {
-    let conclusion_trimmed = conclusion_body.map(str::trim).unwrap_or("");
-    let filtered: Vec<TaskProseUpdate> = prose_updates
-        .iter()
-        .filter(|u| {
-            let txt = u.text.trim();
-            !txt.is_empty() && (conclusion_trimmed.is_empty() || txt != conclusion_trimmed)
-        })
-        .cloned()
-        .collect();
-    if filtered.len() <= max_items {
-        filtered
-    } else {
-        filtered[filtered.len() - max_items..].to_vec()
-    }
-}
-
-pub fn derive_milestone_waiting_facts(snap: &TaskSnapshot) -> WaitingSemanticFacts {
-    let _ = resolve_task_semantic_stage(snap.status, snap.stage);
-    WaitingSemanticFacts::default()
 }
 
 #[cfg(test)]
@@ -1250,33 +1212,4 @@ mod tests {
         assert_eq!(milestone.handoff_to.as_deref(), Some("已交回发起方并验收"));
     }
 
-    #[test]
-    fn settled_prose_updates_filter_out_exact_duplicate_conclusion() {
-        let updates = vec![
-            TaskProseUpdate {
-                seq: 2,
-                ts: "2026-12-18T00:00:10Z".into(),
-                text: "我先排查 liveStats 的写入点与前端过滤条件。".into(),
-                turn_count: 1,
-            },
-            TaskProseUpdate {
-                seq: 8,
-                ts: "2026-12-18T00:01:00Z".into(),
-                text: "全部修复已完成并验证通过。".into(),
-                turn_count: 2,
-            },
-        ];
-        let picked = select_settled_prose_updates(&updates, Some("全部修复已完成并验证通过。"), 8);
-        assert_eq!(picked.len(), 1);
-        assert!(picked[0].text.contains("我先排查 liveStats"));
-
-        let note = build_parent_child_outcome_progress_note(
-            "修复工具意图投影",
-            "已完成",
-            "已写入 currentTool 与 recentTools",
-            Some("已交回 Lead"),
-        );
-        assert!(note.contains("修复工具意图投影"));
-        assert!(!note.contains("子任务 task-"));
-    }
 }

@@ -29,7 +29,7 @@ impl TempDirGuard {
 
 impl Drop for TempDirGuard {
     fn drop(&mut self) {
-        let _ = std::fs::remove_dir_all(&self.0);
+        std::fs::remove_dir_all(&self.0).ok();
     }
 }
 
@@ -177,8 +177,8 @@ async fn spawn_mock_model_server(
                     sse.len(),
                     sse
                 );
-                let _ = socket.write_all(resp.as_bytes()).await;
-                let _ = socket.shutdown().await;
+                socket.write_all(resp.as_bytes()).await.ok();
+                socket.shutdown().await.ok();
             });
         }
     });

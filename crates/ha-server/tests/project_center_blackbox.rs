@@ -1085,7 +1085,7 @@ async fn project_center_swarm_board_endpoints_and_task_switch_model_work_end_to_
 
     // 3. GET /api/projects/{id}/swarm-board and GET /api/projects/{id}/center expose swarmBoard
     let board_res: Value = client
-        .get(format!("http://{addr}/api/projects/{proj_id}/swarm-board"))
+        .get(format!("http://{addr}/api/query/project/swarm_board?projectId={proj_id}"))
         .send()
         .await
         .unwrap()
@@ -1197,7 +1197,7 @@ async fn memory_audit_tasks_remain_isolated_from_explicit_state_and_project_cent
 
     let client = reqwest::Client::new();
     let exp_state: Value = client
-        .get(format!("http://{addr}/api/agents/{explicit}/state"))
+        .get(format!("http://{addr}/api/query/agent/state?agentKey={explicit}"))
         .send()
         .await
         .unwrap()
@@ -1216,7 +1216,7 @@ async fn memory_audit_tasks_remain_isolated_from_explicit_state_and_project_cent
     );
 
     let mem_state: Value = client
-        .get(format!("http://{addr}/api/agents/{memory_agent}/state"))
+        .get(format!("http://{addr}/api/query/agent/state?agentKey={memory_agent}"))
         .send()
         .await
         .unwrap()
@@ -1595,7 +1595,7 @@ async fn project_center_incremental_sections_pagination_wakeup_filter_and_memory
 
     // D. Lightweight pending memory summary endpoint.
     let mem_sum: Value = client
-        .get(format!("{base}/api/memory/pending?summaryOnly=true"))
+        .get(format!("{base}/api/query/memory/pending?summaryOnly=true"))
         .send()
         .await
         .unwrap()
@@ -1929,7 +1929,7 @@ async fn overview_and_dashboard_expose_patrol_cards_and_playbooks_http_blackbox(
         .any(|p| p["id"] == job.id && p["projectName"] == alpha_name));
 
     let dash: Value = client
-        .get(format!("{base}/api/runtime/status?includeTasks=false"))
+        .get(format!("{base}/api/query/runtime/status?includeTasks=false"))
         .send()
         .await
         .unwrap()
@@ -1944,7 +1944,7 @@ async fn overview_and_dashboard_expose_patrol_cards_and_playbooks_http_blackbox(
 
 #[tokio::test]
 async fn project_swarm_concurrency_update_projection_and_spawn_enforcement() {
-    let ext_tmp = std::path::PathBuf::from("/Volumes/extension/tmp/humanagent");
+    let ext_tmp = std::env::temp_dir().join("humanagent");
     std::fs::create_dir_all(&ext_tmp).unwrap();
     let root = TestRoot(ext_tmp.join(format!("ha-swarm-conc-{}", uuid::Uuid::new_v4().simple())));
     let ws_dir = root.0.join("workspace");

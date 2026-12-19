@@ -12,8 +12,6 @@ mod op_contract_table;
 mod prompt_table;
 #[path = "src/role_budget_table.rs"]
 mod role_budget_table;
-#[path = "src/env_tuning_table.rs"]
-mod env_tuning_table;
 #[path = "src/prompt_kernel_table.rs"]
 mod prompt_kernel_table;
 
@@ -36,7 +34,6 @@ fn main() {
     println!("cargo:rerun-if-changed=src/prompt_table.rs");
     println!("cargo:rerun-if-changed=src/op_contract_table.rs");
     println!("cargo:rerun-if-changed=src/role_budget_table.rs");
-    println!("cargo:rerun-if-changed=src/env_tuning_table.rs");
     println!("cargo:rerun-if-changed=src/prompt_kernel_table.rs");
 
     check_compile_gates(&manifest_dir);

@@ -314,7 +314,7 @@ fn render_ui_mismatch_html(check: &UiBundleCheck) -> String {
 }
 
 pub fn serve_static_with_cache(
-    ui_root: &PathBuf,
+    ui_root: &StdPath,
     file: &str,
     content_type: &'static str,
     req_headers: Option<&HeaderMap>,
@@ -322,7 +322,7 @@ pub fn serve_static_with_cache(
 ) -> Response {
     let full = ui_root.join(file);
     let etag = if allow_etag_cache {
-        fs::metadata(&full).ok().and_then(|meta| {
+        fs::metadata(&full).ok().map(|meta| {
             let len = meta.len();
             let mtime = meta
                 .modified()
@@ -330,7 +330,7 @@ pub fn serve_static_with_cache(
                 .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
                 .map(|d| d.as_secs())
                 .unwrap_or(0);
-            Some(format!("W/\"{len:x}-{mtime:x}\""))
+            format!("W/\"{len:x}-{mtime:x}\"")
         })
     } else {
         None
@@ -459,8 +459,7 @@ impl UiStaticCache {
             return (StatusCode::NOT_FOUND, "not found").into_response();
         };
         if stamp.0 > MAX_IN_MEM_ASSET_BYTES {
-            let root_buf = ui_root.to_path_buf();
-            return serve_static_with_cache(&root_buf, file, content_type, req_headers, allow_etag_cache);
+            return serve_static_with_cache(ui_root, file, content_type, req_headers, allow_etag_cache);
         }
         let mtime_secs = (stamp.1 / 1_000_000_000) as u64;
         let computed_etag = format!("W/\"{:x}-{:x}\"", stamp.0, mtime_secs);

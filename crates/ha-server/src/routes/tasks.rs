@@ -46,7 +46,7 @@ pub struct ListTasksQuery {
     limit: Option<usize>,
     offset: Option<usize>,
     #[serde(rename = "sinceVersion")]
-    since_version: Option<u64>,
+    pub(super) since_version: Option<u64>,
 }
 
 use ha_operators::fsm::board_fsm_op::task_matches_status_group;
@@ -256,21 +256,14 @@ pub async fn get_task(
 
 
 #[derive(Deserialize, Default)]
-pub struct AgentStateQuery {
-    #[serde(rename = "completedLimit")]
-    completed_limit: Option<usize>,
-    #[serde(rename = "sinceVersion")]
-    since_version: Option<u64>,
-    #[serde(rename = "ticketsLimit")]
-    tickets_limit: Option<usize>,
-    #[serde(rename = "ticketsOffset")]
-    tickets_offset: Option<usize>,
-    #[serde(rename = "includeClosedTickets")]
-    include_closed_tickets: Option<bool>,
-    #[serde(rename = "includeInbox")]
-    include_inbox: Option<bool>,
-    #[serde(rename = "includeTickets")]
-    include_tickets: Option<bool>,
+pub(super) struct AgentStateQuery {
+    pub(super) completed_limit: Option<usize>,
+    pub(super) since_version: Option<u64>,
+    pub(super) tickets_limit: Option<usize>,
+    pub(super) tickets_offset: Option<usize>,
+    pub(super) include_closed_tickets: Option<bool>,
+    pub(super) include_inbox: Option<bool>,
+    pub(super) include_tickets: Option<bool>,
 }
 
 fn is_closed_ticket_json(v: &Value) -> bool {
@@ -386,10 +379,10 @@ fn compute_agent_context_budget(
     }
 }
 
-pub async fn get_agent_state(
-    State(st): State<AppState>,
-    AxumPath(key): AxumPath<String>,
-    Query(q): Query<AgentStateQuery>,
+pub(super) async fn query_agent_state_value(
+    st: AppState,
+    key: String,
+    q: AgentStateQuery,
 ) -> Json<Value> {
     let tasks_version = st.runtime.tasks_version();
     let tickets_offset = q.tickets_offset.unwrap_or(0);
@@ -511,17 +504,17 @@ pub async fn get_agent_state(
 }
 
 #[derive(Deserialize, Default)]
-pub struct DebugContextQuery {
+pub(super) struct DebugContextQuery {
     #[serde(rename = "taskId")]
-    task_id: Option<String>,
+    pub(super) task_id: Option<String>,
     #[serde(rename = "reqIndex")]
-    req_index: Option<usize>,
+    pub(super) req_index: Option<usize>,
 }
 
-pub async fn get_agent_debug_context(
-    State(st): State<AppState>,
-    AxumPath(key): AxumPath<String>,
-    Query(q): Query<DebugContextQuery>,
+pub(super) async fn query_agent_debug_context_value(
+    st: AppState,
+    key: String,
+    q: DebugContextQuery,
 ) -> Json<Value> {
     let tasks = st.runtime.list_tasks_for_agent(Some(&key));
     let latest = if let Some(tid) = q.task_id.as_deref().filter(|s| !s.trim().is_empty()) {

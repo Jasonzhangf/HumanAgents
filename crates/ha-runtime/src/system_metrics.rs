@@ -109,7 +109,7 @@ fn sample_load_avg_1m() -> Option<f64> {
 fn sample_cpu_usage_pct(cores: usize) -> f64 {
     #[cfg(target_os = "linux")]
     {
-        let _ = cores;
+        let _cores = cores;
         if let Ok(raw) = std::fs::read_to_string("/proc/stat") {
             if let Some(first) = raw.lines().next() {
                 if let Some(curr) = parse_proc_stat_totals(first) {
@@ -142,7 +142,7 @@ fn sample_cpu_usage_pct(cores: usize) -> f64 {
     }
     #[cfg(not(any(target_os = "linux", target_os = "macos")))]
     {
-        let _ = cores;
+        let _cores = cores;
         0.0
     }
 }

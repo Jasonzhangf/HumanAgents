@@ -27,9 +27,9 @@ to justify why the write does not belong to a store/IO shell instead.
 | `crates/ha-runtime/src/qqbot_native.rs` | 4 |
 | `crates/ha-runtime/src/qqbot.rs` | 4 |
 | `crates/ha-runtime/src/runtime_helpers.rs` | 3 |
-| `crates/ha-runtime/src/storage.rs` | 13 |
+| `crates/ha-runtime/src/storage.rs` | 11 |
 | `crates/ha-runtime/src/system_metrics.rs` | 1 |
-| `crates/ha-runtime/src/task_archive.rs` | 10 |
+| `crates/ha-runtime/src/task_archive.rs` | 9 |
 | `crates/ha-runtime/src/task_lifecycle/mod.rs` | 2 |
 | `crates/ha-runtime/src/task_lifecycle/transitions.rs` | 3 |
 | `crates/ha-runtime/src/turn_loop/context.rs` | 2 |

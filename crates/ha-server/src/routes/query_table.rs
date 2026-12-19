@@ -339,37 +339,89 @@ fn q_project_center((st, q): ResourceQueryCall) -> QueryFuture {
     })
 }
 
-#[derive(serde::Deserialize, Default)]
-pub struct SwarmBoardQuery {
-    #[serde(rename = "rootTaskId")]
-    pub root_task_id: Option<String>,
-    pub since: Option<u64>,
-    pub seqs: Option<String>,
-    pub limit: Option<usize>,
-    #[serde(rename = "includeRoster")]
-    pub include_roster: Option<bool>,
+fn usize_q(q: &BTreeMap<String, String>, key: &str) -> Option<usize> {
+    opt_q(q, key).and_then(|v| v.parse::<usize>().ok())
 }
 
-/// Shared Swarm Board read API (`GET /api/projects/{project_id}/swarm-board`).
-pub async fn get_project_swarm_board(
-    State(st): State<AppState>,
-    AxumPath(project_id): AxumPath<String>,
-    Query(q): Query<SwarmBoardQuery>,
-) -> Json<Value> {
+fn u64_q(q: &BTreeMap<String, String>, key: &str) -> Option<u64> {
+    opt_q(q, key).and_then(|v| v.parse::<u64>().ok())
+}
+
+fn opt_bool_q(q: &BTreeMap<String, String>, key: &str) -> Option<bool> {
+    opt_q(q, key).and_then(ha_types::parse_bool_flag)
+}
+
+fn q_approval_inbox((st, _q): ResourceQueryCall) -> QueryFuture {
+    sync_json(|| st.runtime.approval_inbox_query_handle().list_approval_inbox())
+}
+
+fn q_provider_list((st, _q): ResourceQueryCall) -> QueryFuture {
+    sync_json(|| st.runtime.get_provider_pool_config())
+}
+
+fn q_provider_health((st, _q): ResourceQueryCall) -> QueryFuture {
+    sync_json(|| st.runtime.get_provider_health_report())
+}
+
+fn q_stats_usage((st, q): ResourceQueryCall) -> QueryFuture {
+    let parsed = ha_runtime::stats::UsageStatsQuery {
+        range: opt_q(&q, "range").map(ToString::to_string),
+        from: opt_q(&q, "from").map(ToString::to_string),
+        to: opt_q(&q, "to").map(ToString::to_string),
+        provider_id: opt_q(&q, "providerId").map(ToString::to_string),
+        model: opt_q(&q, "model").map(ToString::to_string),
+        project_id: opt_q(&q, "projectId").map(ToString::to_string),
+        agent_category: opt_q(&q, "agentCategory").map(ToString::to_string),
+        work_role: opt_q(&q, "workRole").map(ToString::to_string),
+        timezone: opt_q(&q, "timezone").map(ToString::to_string),
+        save_timezone: opt_bool_q(&q, "saveTimezone"),
+    };
     let rt = std::sync::Arc::clone(&st.runtime);
-    let root_tid = q
-        .root_task_id
-        .map(|s| s.trim().to_string())
-        .filter(|s| !s.is_empty());
-    let since = q.since;
-    let parsed_seqs: Option<Vec<u64>> = q.seqs.as_deref().map(|raw| {
+    blocking_json(move || rt.query_usage_stats(&parsed))
+}
+
+fn q_runtime_status((st, q): ResourceQueryCall) -> QueryFuture {
+    let include_tasks = opt_bool_q(&q, "includeTasks").unwrap_or(true);
+    let status_group = opt_q(&q, "statusGroup").map(ToString::to_string);
+    let offset = usize_q(&q, "offset").unwrap_or(0);
+    let limit = usize_q(&q, "limit");
+    let rt = std::sync::Arc::clone(&st.runtime);
+    blocking_json(move || {
+        let mut v = rt.runtime_status_without_tasks();
+        let tasks_version = rt.tasks_version();
+        if let Some(obj) = v.as_object_mut() {
+            obj.insert("tasksVersion".into(), json!(tasks_version));
+            if include_tasks {
+                let (sliced, total, has_more) =
+                    rt.list_tasks_sliced(None, status_group.as_deref(), offset, limit);
+                let compact: Vec<Value> = sliced.into_iter().map(compact_projected_task).collect();
+                obj.insert("tasks".into(), Value::Array(compact));
+                obj.insert("tasksTotal".into(), json!(total));
+                obj.insert("tasksHasMore".into(), json!(has_more));
+            } else {
+                obj.remove("tasks");
+            }
+        }
+        v
+    })
+}
+
+fn q_project_swarm_board((st, q): ResourceQueryCall) -> QueryFuture {
+    let project_id = opt_q(&q, "projectId")
+        .or_else(|| opt_q(&q, "id"))
+        .unwrap_or("")
+        .to_string();
+    let root_tid = opt_q(&q, "rootTaskId").map(ToString::to_string);
+    let since = u64_q(&q, "since");
+    let parsed_seqs: Option<Vec<u64>> = opt_q(&q, "seqs").map(|raw| {
         raw.split(',')
             .filter_map(|p| p.trim().parse::<u64>().ok())
             .collect()
     });
-    let limit = q.limit.unwrap_or(100);
-    let include_roster = q.include_roster.unwrap_or(true);
-    let payload = tokio::task::spawn_blocking(move || {
+    let limit = usize_q(&q, "limit").unwrap_or(100);
+    let include_roster = opt_bool_q(&q, "includeRoster").unwrap_or(true);
+    let rt = std::sync::Arc::clone(&st.runtime);
+    blocking_json(move || {
         let resolved_root = root_tid.or_else(|| rt.resolve_project_swarm_root_task_id(&project_id));
         match resolved_root.as_deref() {
             Some(rid) => rt.read_swarm_board(
@@ -390,9 +442,151 @@ pub async fn get_project_swarm_board(
             }),
         }
     })
-    .await
-    .unwrap_or_else(|_| json!({ "ok": false, "error": "swarm board read failed" }));
-    Json(payload)
+}
+
+fn q_memory_pending((st, q): ResourceQueryCall) -> QueryFuture {
+    let pid = opt_q(&q, "projectId").map(ToString::to_string);
+    let summary_only = bool_q(&q, "summaryOnly");
+    let rt = std::sync::Arc::clone(&st.runtime);
+    blocking_json(move || {
+        if summary_only {
+            rt.list_pending_memories_summary(pid.as_deref())
+        } else {
+            rt.list_pending_memories_grouped(pid.as_deref())
+        }
+    })
+}
+
+fn q_design_document((st, q): ResourceQueryCall) -> QueryFuture {
+    Box::pin(async move {
+        let Some(design_id) = opt_q(&q, "id").or_else(|| opt_q(&q, "designId")) else {
+            return super::json_ok_or_bad_request::<&str>(Err("missing required `id` query param"));
+        };
+        match st.runtime.read_design_document(design_id) {
+            Ok((filename, _abs_path, content)) => {
+                let disp = if bool_q(&q, "download") {
+                    format!("attachment; filename=\"{filename}\"")
+                } else {
+                    format!("inline; filename=\"{filename}\"")
+                };
+                (
+                    [
+                        (axum::http::header::CONTENT_TYPE, "text/markdown; charset=utf-8".to_string()),
+                        (axum::http::header::CONTENT_DISPOSITION, disp),
+                        (axum::http::header::CACHE_CONTROL, "no-store".to_string()),
+                    ],
+                    content,
+                )
+                    .into_response()
+            }
+            Err(err) => super::api_error(axum::http::StatusCode::NOT_FOUND, err.to_string()),
+        }
+    })
+}
+
+fn q_bug_list((st, q): ResourceQueryCall) -> QueryFuture {
+    let pid = opt_q(&q, "projectId").map(ToString::to_string);
+    let kind = opt_q(&q, "kind").map(ha_types::BugKind::parse_loose);
+    let include_closed = opt_bool_q(&q, "includeClosed").unwrap_or(true);
+    let status_group = opt_q(&q, "statusGroup").map(|s| s.to_ascii_lowercase());
+    let limit = usize_q(&q, "limit");
+    let offset = usize_q(&q, "offset").unwrap_or(0);
+    let query = opt_q(&q, "q").unwrap_or_default().to_string();
+    let rt = std::sync::Arc::clone(&st.runtime);
+    blocking_json(move || {
+        let view = rt
+            .project_bug_view(
+                pid.as_deref(),
+                kind,
+                include_closed,
+                status_group.as_deref(),
+                &query,
+                limit,
+                offset,
+            )
+            .ok();
+        let (bugs, total, has_more) = match view {
+            Some(admitted) => {
+                let bugs: Vec<Value> = admitted
+                    .items
+                    .into_iter()
+                    .map(|item| super::attach_available_ops(json!(item.bug), item.operations))
+                    .collect();
+                (bugs, admitted.total_matched, admitted.has_more)
+            }
+            None => (Vec::new(), 0, false),
+        };
+        let status = rt.get_auto_dispatch_status_map();
+        json!({
+            "ok": true,
+            "count": bugs.len(),
+            "total": total,
+            "offset": offset,
+            "limit": limit,
+            "hasMore": has_more,
+            "bugs": bugs,
+            "autoDispatchStatus": status,
+        })
+    })
+}
+
+fn q_agent_state((st, q): ResourceQueryCall) -> QueryFuture {
+    Box::pin(async move {
+        let Some(key) = opt_q(&q, "agentKey").or_else(|| opt_q(&q, "key")).map(ToString::to_string) else {
+            return super::json_ok_or_bad_request::<&str>(Err("missing required `agentKey` query param"));
+        };
+        let parsed = super::tasks::AgentStateQuery {
+            completed_limit: usize_q(&q, "completedLimit"),
+            since_version: u64_q(&q, "sinceVersion"),
+            tickets_limit: usize_q(&q, "ticketsLimit"),
+            tickets_offset: usize_q(&q, "ticketsOffset"),
+            include_closed_tickets: opt_bool_q(&q, "includeClosedTickets"),
+            include_inbox: opt_bool_q(&q, "includeInbox"),
+            include_tickets: opt_bool_q(&q, "includeTickets"),
+        };
+        super::tasks::query_agent_state_value(st, key, parsed).await.into_response()
+    })
+}
+
+fn q_agent_debug_context((st, q): ResourceQueryCall) -> QueryFuture {
+    Box::pin(async move {
+        let Some(key) = opt_q(&q, "agentKey").or_else(|| opt_q(&q, "key")).map(ToString::to_string) else {
+            return super::json_ok_or_bad_request::<&str>(Err("missing required `agentKey` query param"));
+        };
+        let parsed = super::tasks::DebugContextQuery {
+            task_id: opt_q(&q, "taskId").map(ToString::to_string),
+            req_index: usize_q(&q, "reqIndex"),
+        };
+        super::tasks::query_agent_debug_context_value(st, key, parsed).await.into_response()
+    })
+}
+
+fn q_agent_paths((st, q): ResourceQueryCall) -> QueryFuture {
+    let Some(key) = opt_q(&q, "agentKey").or_else(|| opt_q(&q, "key")).map(ToString::to_string) else {
+        return Box::pin(async move {
+            super::json_ok_or_bad_request::<&str>(Err("missing required `agentKey` query param"))
+        });
+    };
+    sync_json(move || {
+        let view = st.runtime.resolve_effective_permission_view(
+            Some(&key),
+            None,
+            None,
+            None,
+            false,
+            &[],
+            &[],
+        );
+        json!({
+            "ok": true,
+            "primaryPath": view.primary_path,
+            "allowedPaths": view.registered_allowed_paths,
+            "linkedGitWorktrees": view.linked_git_worktrees,
+            "effectiveAllowedPaths": view.effective_allowed_paths,
+            "sandboxMode": view.sandbox_mode,
+            "turboOutsideWorkspaceWriteAllowed": view.turbo_outside_workspace_write_allowed,
+        })
+    })
 }
 
 fn q_memory_stored((st, q): ResourceQueryCall) -> QueryFuture {
@@ -416,7 +610,7 @@ fn q_design_list((st, q): ResourceQueryCall) -> QueryFuture {
             .runtime
             .list_design_sessions(opt_q(&q, "projectId"))
             .iter()
-            .map(super::design::enrich_design_json)
+            .map(super::enrich_design_json)
             .collect();
         json!({ "ok": true, "designs": sessions })
     })
@@ -503,6 +697,18 @@ pub const RESOURCE_QUERY_ROUTES: &[ResourceQueryRouteRow] = &[
     q_row("cluster.status", "ClusterNodeState", None, "readonly_query", &[], q_cluster_status),
     q_row("qqbot.status", "Gateway", None, "readonly_query", &[], q_qqbot_status),
     q_row("provider.quota", "KernelTomlConfig", None, "readonly_query", &["id", "refresh"], q_provider_quota),
+    q_row("provider.list", "KernelTomlConfig", None, "readonly_query", &[], q_provider_list),
+    q_row("provider.health", "KernelTomlConfig", None, "readonly_query", &[], q_provider_health),
+    q_row("stats.usage", "PowerAndMetricsState", None, "readonly_query", &["range", "from", "to", "providerId", "model", "projectId", "agentCategory", "workRole", "timezone", "saveTimezone"], q_stats_usage),
+    q_row("runtime.status", "RuntimeGovernanceState", None, "readonly_query", &["includeTasks", "statusGroup", "limit", "offset"], q_runtime_status),
+    q_row("project.swarm_board", "Workspace", None, "readonly_query", &["projectId", "id", "rootTaskId", "since", "seqs", "limit", "includeRoster"], q_project_swarm_board),
+    q_row("approval.inbox", "Approval", None, "readonly_query", &[], q_approval_inbox),
+    q_row("memory.pending", "MemoryEntry", None, "readonly_query", &["projectId", "summaryOnly"], q_memory_pending),
+    q_row("design.document", "DesignSession", None, "readonly_query", &["id", "designId", "download"], q_design_document),
+    q_row("bug.list", "Bug", None, "project_scoped", &["projectId", "q", "kind", "includeClosed", "statusGroup", "limit", "offset"], q_bug_list),
+    q_row("agent.state", "Task", None, "readonly_query", &["agentKey", "key", "completedLimit", "sinceVersion", "ticketsLimit", "ticketsOffset", "includeClosedTickets", "includeInbox", "includeTickets"], q_agent_state),
+    q_row("agent.debug_context", "Turn", None, "readonly_query", &["agentKey", "key", "taskId", "reqIndex"], q_agent_debug_context),
+    q_row("agent.paths", "AgentAllowedPathsAndNicknames", None, "readonly_query", &["agentKey", "key"], q_agent_paths),
     q_row("runtime.startup_gate", "PauseAndGateState", None, "readonly_query", &[], q_runtime_startup_gate),
     q_row("fs.dirs", "Workspace", None, "readonly_fs_browse", &["path", "includeFiles"], q_fs_dirs),
     q_row("fs.read", "Workspace", None, "workspace_doc_scope", &["path", "cwd"], q_fs_read),

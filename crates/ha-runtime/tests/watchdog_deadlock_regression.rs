@@ -25,8 +25,14 @@ struct ExtensionTempGuard(PathBuf);
 
 impl ExtensionTempGuard {
     fn new(prefix: &str) -> Self {
-        let base = PathBuf::from("/Volumes/extension/tmp/humanagent");
-        std::fs::create_dir_all(&base).expect("create extension scratch root");
+        let ext_base = PathBuf::from("/Volumes/extension/tmp/humanagent");
+        let base = if std::fs::create_dir_all(&ext_base).is_ok() {
+            ext_base
+        } else {
+            let fallback = std::env::temp_dir().join("humanagent");
+            std::fs::create_dir_all(&fallback).expect("create temp scratch root");
+            fallback
+        };
         let dir = base.join(format!("{prefix}-{}", uuid::Uuid::new_v4().simple()));
         std::fs::create_dir_all(&dir).expect("create test scratch dir");
         Self(dir)
