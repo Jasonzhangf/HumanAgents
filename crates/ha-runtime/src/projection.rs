@@ -191,26 +191,7 @@ fn resolve_descendant_summary<'a>(
 
 fn is_human_approval_required_in_state(st: &crate::RuntimeState, snap: &TaskSnapshot) -> bool {
     let eff = KernelRuntime::effective_task_status_in_state(st, snap);
-    if !ha_operators::status_projection_op::is_attention_task_status(eff) {
-        return false;
-    }
-    if snap.archived
-        || matches!(
-            snap.task_category,
-            ha_types::TaskCategory::DesignMember
-                | ha_types::TaskCategory::MemoryAudit
-                | ha_types::TaskCategory::SystemDiagnostic
-        )
-        || matches!(
-            snap.subagent_role,
-            Some(ha_types::SubagentRole::Reviewer | ha_types::SubagentRole::Auditor)
-        )
-    {
-        return false;
-    }
-    snap.pending_approval
-        .as_ref()
-        .is_some_and(|a| a.requires_human && a.current_approver == "human")
+    ha_operators::subjects::s11_runtime_projection_plan::is_human_approval_required_pure(eff, snap)
 }
 
 fn has_rejected_review_receipt(snap: &TaskSnapshot) -> bool {
@@ -550,23 +531,14 @@ impl KernelRuntime {
                 let tree_descendant_count = desc_summary.total;
                 let tree_live_descendant_count = desc_summary.live;
                 let tree_effective_status =
-                    if ha_operators::status_projection_op::is_live_task_status(effective.status)
-                        || tree_live_descendant_count > 0
-                    {
-                        TaskStatus::Running
-                    } else if is_human_approval_required_in_state(&st, &effective)
-                        || desc_summary.has_waiting_human
-                    {
-                        if effective.status == TaskStatus::Blocked
-                            || desc_summary.has_blocked_waiting_human
-                        {
-                            TaskStatus::Blocked
-                        } else {
-                            TaskStatus::Waiting
-                        }
-                    } else {
-                        effective.status
-                    };
+                    ha_operators::subjects::s11_runtime_projection_plan::tree_effective_task_status(
+                        effective.status,
+                        tree_live_descendant_count,
+                        is_human_approval_required_in_state(&st, &effective),
+                        desc_summary.has_waiting_human,
+                        effective.status == TaskStatus::Blocked,
+                        desc_summary.has_blocked_waiting_human,
+                    );
                 let execution_phase = resolve_projected_execution_phase(
                     &st,
                     &effective,

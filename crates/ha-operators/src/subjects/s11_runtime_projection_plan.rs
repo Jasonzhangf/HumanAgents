@@ -1884,3 +1884,56 @@ mod tests {
         assert_eq!(v["recentTools"][0]["target"].as_str(), Some("src/projection.rs"));
     }
 }
+
+// ---- Shared TGS tree/phase/approval pure helpers (S11TaskTreeStatusAndPhaseChip) ----
+
+pub fn tree_effective_task_status(
+    effective_status: ha_types::TaskStatus,
+    tree_live_descendant_count: usize,
+    human_approval_required: bool,
+    desc_waiting_human: bool,
+    effective_blocked: bool,
+    desc_blocked_waiting_human: bool,
+) -> ha_types::TaskStatus {
+    use ha_types::TaskStatus;
+    if crate::status_projection_op::is_live_task_status(effective_status)
+        || tree_live_descendant_count > 0
+    {
+        TaskStatus::Running
+    } else if human_approval_required || desc_waiting_human {
+        if effective_blocked || desc_blocked_waiting_human {
+            TaskStatus::Blocked
+        } else {
+            TaskStatus::Waiting
+        }
+    } else {
+        effective_status
+    }
+}
+
+/// Pure human-approval-required predicate reused by projection and dispatch.
+pub fn is_human_approval_required_pure(
+    eff_status: ha_types::TaskStatus,
+    snap: &ha_types::TaskSnapshot,
+) -> bool {
+    if !crate::status_projection_op::is_attention_task_status(eff_status) {
+        return false;
+    }
+    if snap.archived
+        || matches!(
+            snap.task_category,
+            ha_types::TaskCategory::DesignMember
+                | ha_types::TaskCategory::MemoryAudit
+                | ha_types::TaskCategory::SystemDiagnostic
+        )
+        || matches!(
+            snap.subagent_role,
+            Some(ha_types::SubagentRole::Reviewer | ha_types::SubagentRole::Auditor)
+        )
+    {
+        return false;
+    }
+    snap.pending_approval
+        .as_ref()
+        .is_some_and(|a| a.requires_human && a.current_approver == "human")
+}
