@@ -8,6 +8,7 @@ const OPERATION_REGISTRY_TABLE = {
   byId: new Map(),
   aliases: new Map(),
   events: [],
+  httpGatewayRoutes: [],
 };
 
 export function hydrateOperationRegistryFromSchema(registry) {
@@ -24,6 +25,7 @@ export function hydrateOperationRegistryFromSchema(registry) {
   OPERATION_REGISTRY_TABLE.byId = byId;
   OPERATION_REGISTRY_TABLE.aliases = aliases;
   OPERATION_REGISTRY_TABLE.events = Array.isArray(registry.events) ? registry.events : [];
+  OPERATION_REGISTRY_TABLE.httpGatewayRoutes = Array.isArray(registry.httpGatewayRoutes) ? registry.httpGatewayRoutes : [];
   OPERATION_REGISTRY_TABLE.hydrated = true;
   return true;
 }
@@ -50,4 +52,8 @@ export function listRegisteredOperations() {
 
 export function listRegisteredEvents() {
   return OPERATION_REGISTRY_TABLE.events.slice();
+}
+
+export function listRegisteredHttpGatewayRoutes() {
+  return OPERATION_REGISTRY_TABLE.httpGatewayRoutes.slice();
 }

@@ -570,7 +570,8 @@ export function resolveToolDisplay(name, args, extra = {}) {
     };
   }
 
-  const rule = NON_SHELL_TARGET_SUMMARY_TABLE.find((r) => r.match(rawName));
+  const summaryName = resolveRegisteredOperationId(rawName) || rawName;
+  const rule = NON_SHELL_TARGET_SUMMARY_TABLE.find((r) => r.match(rawName) || (summaryName !== rawName && r.match(summaryName)));
   const targetLabel = (rule ? rule.format(argsObj, shortPath) : '') || shortPath || summarizeGenericArgPairs(argsObj);
   return {
     isShell: false, kind: 'other', rawName, parsed: null, displayName: label, targetLabel, argsPreview: targetLabel,

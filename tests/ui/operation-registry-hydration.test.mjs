@@ -5,6 +5,7 @@ import {
   isOperationRegistryHydrated,
   lookupRegisteredOperation,
   resolveRegisteredOperationId,
+  listRegisteredHttpGatewayRoutes,
 } from '../../docs/ui/operators/op-table.js';
 
 test('operation registry hydrates from ui-schema and resolves canonical ids and aliases', () => {
@@ -17,6 +18,7 @@ test('operation registry hydrates from ui-schema and resolves canonical ids and 
         { id: 'task.close', aliases: [], surfaces: ['model', 'httpUi'] },
       ],
       events: [{ event: 'task.updated', mode: 'sse' }],
+      httpGatewayRoutes: [{ path: '/api/meta', guard: 'auth_middleware_readonly' }],
     },
   });
   assert.equal(ok, true);
@@ -25,4 +27,5 @@ test('operation registry hydrates from ui-schema and resolves canonical ids and 
   assert.equal(resolveRegisteredOperationId('task.close'), 'task.close');
   assert.equal(lookupRegisteredOperation('task.create').id, 'swarm.spawn');
   assert.equal(lookupRegisteredOperation('missing'), null);
+  assert.deepEqual(listRegisteredHttpGatewayRoutes(), [{ path: '/api/meta', guard: 'auth_middleware_readonly' }]);
 });
