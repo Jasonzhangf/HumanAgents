@@ -19,6 +19,7 @@ mod design;
 mod intake;
 pub mod inbox;
 pub mod pause_control;
+pub mod platform;
 pub mod topology;
 mod dispatch;
 mod memory;

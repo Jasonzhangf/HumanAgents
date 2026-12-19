@@ -833,16 +833,12 @@ impl KernelRuntime {
             .await
             .unwrap_or_else(|e| (false, Some(1), String::new(), e.to_string()));
         }
-        let mut cmd = tokio::process::Command::new("/bin/sh");
-        cmd.arg("-c")
-            .arg(&trimmed)
-            .stdout(std::process::Stdio::piped())
-            .stderr(std::process::Stdio::piped())
-            .kill_on_drop(true);
+        let mut req = crate::platform::ShellRequest::new(trimmed.clone());
+        req.kill_on_drop = true;
         if let Some(dir) = cwd.filter(|d| d.is_dir()) {
-            cmd.current_dir(dir);
+            req.cwd = Some(dir.to_path_buf());
         }
-        let child = match cmd.spawn() {
+        let child = match crate::platform::spawn_shell(&req) {
             Ok(c) => c,
             Err(e) => return (false, Some(127), String::new(), e.to_string()),
         };
