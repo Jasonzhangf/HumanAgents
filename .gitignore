@@ -30,3 +30,6 @@ clients/android/local.properties
 
 # Git worktree container (per-task parallel worktrees; never committed)
 .worktrees/
+
+# Runtime team state (never committed)
+/.crew/
