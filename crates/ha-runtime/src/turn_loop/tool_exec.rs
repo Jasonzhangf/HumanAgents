@@ -1106,7 +1106,7 @@ impl KernelRuntime {
             None
         };
         if !turn_ended {
-            self.append_inbox_notices(holder, &tool_policy.tools, &mut state.inbox, &mut state.messages);
+            self.append_inbox_notices(holder, tool_policy.allowed_names, &mut state.inbox, &mut state.messages);
         }
         let seen_journal_len =
             self.compute_next_seen_journal_len(task_id, state.consumed_journal_len);

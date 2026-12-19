@@ -444,7 +444,7 @@ impl KernelRuntime {
         };
 
         self.note_task_live_endpoint(task_id, &resolved_provider_id, &endpoint.model);
-        self.append_inbox_notices(holder, &tool_policy.tools, &mut layout.inbox, &mut messages);
+        self.append_inbox_notices(holder, tool_policy.allowed_names, &mut layout.inbox, &mut messages);
         self.broadcast_update("task.updated", json!({ "taskId": task_id }));
 
         // Stateless read-only subagents (Planner / Reviewer / Auditor) share a project+role

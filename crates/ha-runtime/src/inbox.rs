@@ -677,7 +677,7 @@ impl KernelRuntime {
     pub(crate) fn append_inbox_notices(
         &self,
         holder: &str,
-        tools: &[ha_types::ToolDefinition],
+        allowed_names: &[&str],
         seen: &mut InboxNotices,
         messages: &mut Vec<ha_types::ModelMessage>,
     ) {
@@ -707,10 +707,10 @@ impl KernelRuntime {
                 lines.push(format!("- {quoted}"));
             }
         };
-        if tools.iter().any(|t| t.name == "comm.inbox") {
+        if allowed_names.contains(&"comm.inbox") {
             add("comm.inbox", self.new_comm_titles(holder, &mut seen.comm_seq));
         }
-        if tools.iter().any(|t| t.name == "inbox.list") {
+        if allowed_names.contains(&"inbox.list") {
             let mut current = std::collections::BTreeMap::new();
             let mut entries = Vec::new();
             for item in self.list_inbox_items(Some(holder), None, false)

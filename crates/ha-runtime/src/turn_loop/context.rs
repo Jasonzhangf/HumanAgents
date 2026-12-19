@@ -213,7 +213,7 @@ impl KernelRuntime {
         })
     }
 
-    pub(super) fn turn_tool_policy(
+    pub(crate) fn turn_tool_policy(
         &self,
         role: ConsoleAgentRole,
         task: Option<&TaskSnapshot>,
@@ -1040,7 +1040,14 @@ impl KernelRuntime {
         let (mut next_messages, mut next_layout) = self
             .assemble_context(task_id, &candidate, holder, role, Some(tail))
             .map_err(|err| context_error("context.assemble", format!("重建上下文失败：{err}")))?;
-        self.append_inbox_notices(holder, tools, &mut next_layout.inbox, &mut next_messages);
+        let (_, inbox_mask) = ha_operators::fsm::turn_tool_policy_op::resolve_tool_surface(
+            role,
+            snap.subagent_role,
+            snap.is_design_member(),
+            !snap.write_scope.is_empty(),
+        );
+        let inbox_allowed = ha_config::authorized_tools_for_mask(inbox_mask);
+        self.append_inbox_notices(holder, inbox_allowed, &mut next_layout.inbox, &mut next_messages);
         let reminder = prompt.map(|p| p.message());
         let after = next_layout.request_tokens(&budget, &next_messages, reminder.as_ref());
 
@@ -1118,7 +1125,14 @@ impl KernelRuntime {
         let (mut next_messages, mut next_layout) = self
             .assemble_context(task_id, &candidate, holder, role, None)
             .map_err(|err| context_error("context.assemble", format!("分支切换重建上下文失败：{err}")))?;
-        self.append_inbox_notices(holder, tools, &mut next_layout.inbox, &mut next_messages);
+        let (_, inbox_mask) = ha_operators::fsm::turn_tool_policy_op::resolve_tool_surface(
+            role,
+            candidate.subagent_role,
+            candidate.is_design_member(),
+            !candidate.write_scope.is_empty(),
+        );
+        let inbox_allowed = ha_config::authorized_tools_for_mask(inbox_mask);
+        self.append_inbox_notices(holder, inbox_allowed, &mut next_layout.inbox, &mut next_messages);
         if let Some(ref reminder) = reset.reminder_message {
             if !reminder.trim().is_empty() {
                 next_messages.push(ha_types::ModelMessage {
