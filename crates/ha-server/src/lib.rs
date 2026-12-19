@@ -39,30 +39,25 @@ pub enum HttpRouteMount {
 
 pub struct HttpRouteRow {
     pub path: &'static str,
-    pub guard: &'static str,
     pub mount: HttpRouteMount,
 }
 
 const fn http_route(
     path: &'static str,
-    guard: &'static str,
     router: fn() -> axum::routing::MethodRouter<AppState>,
 ) -> HttpRouteRow {
     HttpRouteRow {
         path,
-        guard,
         mount: HttpRouteMount::App(router),
     }
 }
 
 const fn http_narrow_route(
     path: &'static str,
-    guard: &'static str,
     mount: fn(&'static str, &AppState) -> Router,
 ) -> HttpRouteRow {
     HttpRouteRow {
         path,
-        guard,
         mount: HttpRouteMount::Narrow(mount),
     }
 }
@@ -70,75 +65,75 @@ const fn http_narrow_route(
 // @table:routes protocol=http_gateway module=ha_server
 pub static HTTP_PROTOCOL_ROUTE_TABLE: &[HttpRouteRow] = &[
     // Unified declarative Command & Query tables
-    http_route("/api/op/{resource}/{id}", "http_op_contract_gate", || post(routes::api::post_resource_op)),
-    http_route("/api/query/{resource}/{view}", "http_query_readonly_gate", || get(routes::api::get_resource_query)),
+    http_route("/api/op/{resource}/{id}", || post(routes::api::post_resource_op)),
+    http_route("/api/query/{resource}/{view}", || get(routes::api::get_resource_query)),
     // ACP, Node Proxy & OTA protocol endpoints
-    http_route("/acp", "acp_jsonrpc_contract_gate", || post(acp::post_acp_rpc)),
-    http_route("/acp/events", "auth_middleware_readonly", || get(acp::get_acp_events)),
-    http_route("/api/meta", "auth_middleware_readonly", || get(acp::get_meta)),
-    http_route("/api/nodes", "auth_middleware_readonly", || get(node_proxy::get_nodes)),
-    http_route("/api/nodes/metrics", "auth_middleware_readonly", || get(node_proxy::get_nodes_metrics)),
-    http_route("/api/nodes/{node_id}/proxy/{*rest}", "cluster_node_proxy_gate", || any(node_proxy::proxy_to_node)),
-    http_route("/api/nodes/{node_id}/upgrade", "cluster_ota_only", || post(node_proxy::post_node_upgrade)),
-    http_route("/api/nodes/upgrade-all", "cluster_ota_only", || post(node_proxy::post_nodes_upgrade_all)),
-    http_route("/api/daemon/releases/artifacts", "auth_middleware_readonly", || get(node_proxy::list_release_artifacts)),
-    http_route("/api/daemon/releases/artifacts/{os}/{arch}", "daemon_ota_stage_gate", || put(node_proxy::put_release_artifact)),
-    http_route("/api/daemon/releases/download/{os}/{arch}", "auth_middleware_readonly", || get(node_proxy::download_release_artifact)),
-    http_route("/api/daemon/releases/ui-bundle", "auth_middleware_readonly", || get(node_proxy::get_ui_bundle)),
-    http_route("/api/daemon/update/status", "auth_middleware_readonly", || get(node_proxy::get_daemon_update_status)),
-    http_route("/api/daemon/update/stage", "daemon_ota_stage_gate", || post(node_proxy::post_daemon_update_stage)),
-    http_route("/api/daemon/update/notify", "daemon_ota_stage_gate", || post(node_proxy::post_daemon_update_notify)),
-    http_route("/api/daemon/update/pull", "daemon_ota_stage_gate", || post(node_proxy::post_daemon_update_pull)),
-    http_route("/api/daemon/upgrade", "daemon_ota_stage_gate", || post(node_proxy::post_daemon_upgrade)),
+    http_route("/acp", || post(acp::post_acp_rpc)),
+    http_route("/acp/events", || get(acp::get_acp_events)),
+    http_route("/api/meta", || get(acp::get_meta)),
+    http_route("/api/nodes", || get(node_proxy::get_nodes)),
+    http_route("/api/nodes/metrics", || get(node_proxy::get_nodes_metrics)),
+    http_route("/api/nodes/{node_id}/proxy/{*rest}", || any(node_proxy::proxy_to_node)),
+    http_route("/api/nodes/{node_id}/upgrade", || post(node_proxy::post_node_upgrade)),
+    http_route("/api/nodes/upgrade-all", || post(node_proxy::post_nodes_upgrade_all)),
+    http_route("/api/daemon/releases/artifacts", || get(node_proxy::list_release_artifacts)),
+    http_route("/api/daemon/releases/artifacts/{os}/{arch}", || put(node_proxy::put_release_artifact)),
+    http_route("/api/daemon/releases/download/{os}/{arch}", || get(node_proxy::download_release_artifact)),
+    http_route("/api/daemon/releases/ui-bundle", || get(node_proxy::get_ui_bundle)),
+    http_route("/api/daemon/update/status", || get(node_proxy::get_daemon_update_status)),
+    http_route("/api/daemon/update/stage", || post(node_proxy::post_daemon_update_stage)),
+    http_route("/api/daemon/update/notify", || post(node_proxy::post_daemon_update_notify)),
+    http_route("/api/daemon/update/pull", || post(node_proxy::post_daemon_update_pull)),
+    http_route("/api/daemon/upgrade", || post(node_proxy::post_daemon_upgrade)),
     // Cluster, QQBot, Patrol & Browser external/canvas endpoints
-    http_route("/api/cluster/envelope", "cluster_lease_fence", || post(routes::api::post_cluster_envelope)),
-    http_route("/api/cluster/provider-error", "cluster_peer_gate", || post(routes::api::post_cluster_provider_error)),
-    http_route("/api/qqbot/inbound", "qqbot_pairing_gate", || post(routes::api::post_qqbot_inbound)),
-    http_route("/api/patrol/{project_id}/receive", "project_scoped", || post(routes::api::post_patrol_project_receive)),
-    http_route("/api/patrol/events", "patrol_pool_gate", || get(routes::api::get_patrol_events).post(routes::api::post_patrol_event)),
-    http_route("/api/browser/nodes", "auth_middleware_readonly", || get(routes::api::get_browser_nodes)),
-    http_route("/api/browser/op", "browser_arbitrator_gate", || post(routes::api::post_browser_op)),
-    http_route("/api/browser/frame", "auth_middleware_readonly", || get(routes::api::get_browser_frame)),
-    http_route("/api/browser/input", "browser_human_takeover_gate", || post(routes::api::post_browser_input)),
-    http_route("/api/browser/takeover-intent", "browser_human_takeover_gate", || post(routes::api::post_browser_takeover_intent)),
+    http_route("/api/cluster/envelope", || post(routes::api::post_cluster_envelope)),
+    http_route("/api/cluster/provider-error", || post(routes::api::post_cluster_provider_error)),
+    http_route("/api/qqbot/inbound", || post(routes::api::post_qqbot_inbound)),
+    http_route("/api/patrol/{project_id}/receive", || post(routes::api::post_patrol_project_receive)),
+    http_route("/api/patrol/events", || get(routes::api::get_patrol_events).post(routes::api::post_patrol_event)),
+    http_route("/api/browser/nodes", || get(routes::api::get_browser_nodes)),
+    http_route("/api/browser/op", || post(routes::api::post_browser_op)),
+    http_route("/api/browser/frame", || get(routes::api::get_browser_frame)),
+    http_route("/api/browser/input", || post(routes::api::post_browser_input)),
+    http_route("/api/browser/takeover-intent", || post(routes::api::post_browser_takeover_intent)),
     // System, Governance, Providers & Workspaces external/blackbox endpoints
-    http_route("/api/health", "public_health_probe", || get(routes::api::health)),
-    http_route("/api/liveness", "public_health_probe", || get(routes::api::liveness)),
-    http_route("/api/state/snapshot", "auth_middleware_readonly", || get(routes::api::get_state_snapshot)),
-    http_route("/api/runtime/status", "auth_middleware_readonly", || get(routes::api::runtime_status)),
-    http_route("/api/events", "auth_middleware_readonly", || get(routes::api::sse_events)),
-    http_route("/api/providers", "auth_middleware_readonly", || get(routes::api::get_providers)),
-    http_route("/api/providers/health", "auth_middleware_readonly", || get(routes::api::get_providers_health)),
-    http_route("/api/stats/usage", "auth_middleware_readonly", || get(routes::api::get_usage_stats)),
-    http_route("/api/system/metrics", "auth_middleware_readonly", || get(routes::api::get_system_metrics)),
-    http_route("/api/system/ui-schema", "auth_middleware_readonly", || get(routes::api::get_system_ui_schema)),
-    http_route("/api/projects/{project_id}/swarm-board", "auth_middleware_readonly", || get(routes::api::get_project_swarm_board)),
-    http_route("/api/safety-guard", "human_only_law", || get(routes::api::get_safety_guard).put(routes::api::put_safety_guard)),
-    http_route("/api/workspaces", "workspace_registry_gate", || get(routes::api::get_workspaces)),
+    http_route("/api/health", || get(routes::api::health)),
+    http_route("/api/liveness", || get(routes::api::liveness)),
+    http_route("/api/state/snapshot", || get(routes::api::get_state_snapshot)),
+    http_route("/api/runtime/status", || get(routes::api::runtime_status)),
+    http_route("/api/events", || get(routes::api::sse_events)),
+    http_route("/api/providers", || get(routes::api::get_providers)),
+    http_route("/api/providers/health", || get(routes::api::get_providers_health)),
+    http_route("/api/stats/usage", || get(routes::api::get_usage_stats)),
+    http_route("/api/system/metrics", || get(routes::api::get_system_metrics)),
+    http_route("/api/system/ui-schema", || get(routes::api::get_system_ui_schema)),
+    http_route("/api/projects/{project_id}/swarm-board", || get(routes::api::get_project_swarm_board)),
+    http_route("/api/safety-guard", || get(routes::api::get_safety_guard).put(routes::api::put_safety_guard)),
+    http_route("/api/workspaces", || get(routes::api::get_workspaces)),
     // Agents, Memory, Bugs, Designs & Tasks core contract endpoints
-    http_route("/api/agents/{key}/state", "auth_middleware_readonly", || get(routes::api::get_agent_state)),
-    http_route("/api/agents/{key}/debug-context", "auth_middleware_readonly", || get(routes::api::get_agent_debug_context)),
-    http_route("/api/agents/{key}/paths", "auth_middleware_readonly", || get(routes::api::get_agent_paths)),
-    http_narrow_route("/api/approvals/inbox", "auth_middleware_readonly", |path, st| {
+    http_route("/api/agents/{key}/state", || get(routes::api::get_agent_state)),
+    http_route("/api/agents/{key}/debug-context", || get(routes::api::get_agent_debug_context)),
+    http_route("/api/agents/{key}/paths", || get(routes::api::get_agent_paths)),
+    http_narrow_route("/api/approvals/inbox", |path, st| {
         Router::new()
             .route(path, get(routes::api::get_approvals_inbox))
             .with_state(st.runtime.approval_inbox_query_handle())
     }),
-    http_route("/api/memory/pending", "auth_middleware_readonly", || get(routes::api::get_memory_pending)),
-    http_route("/api/bugs", "project_scoped", || get(routes::api::get_bugs)),
-    http_route("/api/designs/{design_id}/document", "auth_middleware_readonly", || get(routes::api::get_design_document)),
-    http_route("/api/tasks", "external_explicit_target_gate", || get(routes::api::list_tasks).post(routes::api::create_task)),
-    http_route("/api/tasks/{id}", "auth_middleware_readonly", || get(routes::api::get_task)),
-    http_route("/api/tasks/{id}/kernel-tool", "kernel_tool_contract_gate", || post(routes::api::post_task_kernel_tool)),
-    http_route("/api/tasks/{id}/steer", "explicit_or_ceo_target_only", || post(routes::api::steer_task)),
-    http_route("/api/tasks/{id}/journal", "auth_middleware_readonly", || get(routes::api::get_journal)),
-    http_route("/api/chat", "explicit_or_ceo_intake_gate", || post(routes::api::post_chat)),
-    http_route("/api/chat/history", "auth_middleware_readonly", || get(routes::api::get_chat_history)),
+    http_route("/api/memory/pending", || get(routes::api::get_memory_pending)),
+    http_route("/api/bugs", || get(routes::api::get_bugs)),
+    http_route("/api/designs/{design_id}/document", || get(routes::api::get_design_document)),
+    http_route("/api/tasks", || get(routes::api::list_tasks).post(routes::api::create_task)),
+    http_route("/api/tasks/{id}", || get(routes::api::get_task)),
+    http_route("/api/tasks/{id}/kernel-tool", || post(routes::api::post_task_kernel_tool)),
+    http_route("/api/tasks/{id}/steer", || post(routes::api::steer_task)),
+    http_route("/api/tasks/{id}/journal", || get(routes::api::get_journal)),
+    http_route("/api/chat", || post(routes::api::post_chat)),
+    http_route("/api/chat/history", || get(routes::api::get_chat_history)),
     // Static UI bundle
-    http_route("/", "static_ui_public", || get(routes::ui::serve_index)),
-    http_route("/app.js", "static_ui_public", || get(routes::ui::serve_app_js)),
-    http_route("/styles.css", "static_ui_public", || get(routes::ui::serve_styles_css)),
-    http_route("/updates/{file}", "static_ui_public", || get(routes::ui::serve_update_artifact)),
+    http_route("/", || get(routes::ui::serve_index)),
+    http_route("/app.js", || get(routes::ui::serve_app_js)),
+    http_route("/styles.css", || get(routes::ui::serve_styles_css)),
+    http_route("/updates/{file}", || get(routes::ui::serve_update_artifact)),
 ];
 
 pub fn build_router_with_options(
@@ -212,15 +207,16 @@ mod tests {
                 "HTTP gateway route `{}` has no RoutePermissionMatrix coverage",
                 row.path
             );
+            let guard = ha_config::http_gateway_route_guard(row.path);
             assert!(
                 ha_config::ROUTE_PERMISSION_MATRIX_TABLE.iter().any(|perm| {
                     perm.channel == "http_gateway"
                         && perm.target == row.path
-                        && perm.guard == row.guard
+                        && perm.guard == guard
                 }),
                 "HTTP gateway route `{}` permission guard `{}` drifted from ROUTE_PERMISSION_MATRIX_TABLE",
                 row.path,
-                row.guard
+                guard
             );
         }
         for row in ha_config::ACP_OP_CONTRACT_TABLE {
@@ -252,7 +248,7 @@ mod tests {
                 row.path
             );
             assert!(
-                !row.guard.is_empty(),
+                !ha_config::http_gateway_route_guard(row.path).is_empty(),
                 "empty guard on HTTP route `{}` in HTTP_PROTOCOL_ROUTE_TABLE",
                 row.path
             );

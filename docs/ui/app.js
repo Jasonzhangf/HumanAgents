@@ -40,6 +40,7 @@ import { installMobileSelectSheet } from './components/mobile-select-sheet.js';
 import { syncStartupGateModal } from './components/startup-gate-modal.js';
 import { initOtaUpdater } from './operators/ota-updater.js';
 import { applyButtonStyle } from './operators/button-style.js';
+import { initCeoFloatingBall } from './components/ceo-floating-ball.js';
 import {
   isTaskActiveRun,
   isTaskWaiting,
@@ -113,6 +114,7 @@ function showOverviewShell(hideAgentControls = true, toggleBtnLabel = null) {
 }
 
 let runtimeSync = null;
+let ceoFab = null;
 
 function renderView() {
   // Fail-visible status-table state: never let a missing/!ok `ui-schema` hide behind silent defaults.
@@ -155,6 +157,7 @@ function renderView() {
       refreshAll: (...a) => runtimeSync.refreshAll(...a),
     });
     void loadChunk(overviewRoute.moduleSpec).then((m) => m[overviewRoute.exportName](...args));
+    ceoFab?.sync();
     return;
   }
 
@@ -220,10 +223,14 @@ function renderView() {
   if (state.debug && agent && window.innerWidth > 960 && !els.debugPaneEl?.classList.contains('hidden')) {
     void lazyRenderDebugPane(els.debugPaneEl, agent, state.selectedTaskId);
   }
+  ceoFab?.sync();
 }
 
 const appRenderer = createSingleExitRenderer({
-  renderSidebar: () => renderSidebar(els.globalProjListEl, els.workspaceTreeEl),
+  renderSidebar: () => {
+    renderSidebar(els.globalProjListEl, els.workspaceTreeEl);
+    ceoFab?.sync();
+  },
   renderMain: () => renderView(),
   renderPanel: async () => {
     if (state.viewMode === 'agent' && UiPanelOpenTransitionChip.shouldRefreshOnSync(state.activePanel)) {
@@ -294,6 +301,27 @@ document.addEventListener('click', (ev) => {
   if (clampEl && !ev.target?.closest?.('a, button, input, textarea, select')) {
     clampEl.classList.toggle('is-expanded');
   }
+});
+
+ceoFab = initCeoFloatingBall({
+  rootEl: document.getElementById('ha-ceo-fab-root'),
+  state,
+  apiClient,
+  refreshAll: (...args) => runtimeSync.refreshAll(...args),
+  onJumpToCeoSession: () => {
+    const globals = Array.isArray(state.globalProjects) ? state.globalProjects : [];
+    const globalProj = globals.find((p) => p?.id === 'global') || globals[0] || null;
+    const ceoAgent = globalProj?.agents?.find((a) => a?.role === 'ceo') || null;
+    abortInFlightNavigationReads();
+    applyUiNavTransition(state, 'select_agent', {
+      agentKey: ceoAgent?.key || 'global:ceo',
+      projId: globalProj?.id || 'global',
+      scopeType: 'global',
+      keepRemoteNode: Boolean(state.activeNodeId),
+    });
+    void appRenderer.schedule(['sidebar', 'main', 'panel'], { immediate: true });
+    void runtimeSync.refreshAll();
+  },
 });
 
 uiSchemaReady.then(() => runtimeSync.start());

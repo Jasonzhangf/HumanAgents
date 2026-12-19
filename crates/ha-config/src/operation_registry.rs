@@ -12,6 +12,7 @@ use serde_json::{json, Map, Value};
 
 use crate::ontology_table::{lookup_runtime_window_event, RUNTIME_EVENTS_TABLE};
 use crate::route_permission_table::ROUTE_PERMISSION_MATRIX_TABLE;
+use crate::tool_display_table::TOOL_DISPLAY_TABLE;
 use crate::op_contract_table::{
     AcpOpContractRow, HttpUiOpContractRow, OpBackend, OpContractRow, OpExecClass, TurnExitMode,
     ACP_OP_CONTRACT_TABLE, HTTP_UI_OP_CONTRACT_TABLE, OPERATION_CONTRACT_TABLE,
@@ -160,6 +161,16 @@ fn event_row_json(row: &crate::ontology_table::RuntimeEventRow) -> Value {
 pub fn export_operation_registry_json() -> Value {
     let operations = build_operation_registry();
     let events: Vec<Value> = RUNTIME_EVENTS_TABLE.iter().map(event_row_json).collect();
+    let tool_display: Vec<Value> = TOOL_DISPLAY_TABLE
+        .iter()
+        .map(|r| {
+            json!({
+                "name": r.name,
+                "label": r.label,
+                "fileIoKind": r.file_io_kind,
+            })
+        })
+        .collect();
     let permissions: Vec<Value> = ROUTE_PERMISSION_MATRIX_TABLE
         .iter()
         .map(|r| {
@@ -180,10 +191,12 @@ pub fn export_operation_registry_json() -> Value {
             "httpUiOps": HTTP_UI_OP_CONTRACT_TABLE.len(),
             "acpMethods": ACP_OP_CONTRACT_TABLE.len(),
             "permissions": permissions.len(),
+            "toolDisplay": tool_display.len(),
             "events": events.len(),
         },
         "operations": operations,
         "permissions": permissions,
+        "toolDisplay": tool_display,
         "events": events,
     })
 }
