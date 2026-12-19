@@ -304,6 +304,60 @@ flowchart LR
         CIRC_S5StaticSystemPromptPlan_ResolveLocalBrowserEnv -->|"resolved_role_instruction_port"| CIRC_S5StaticSystemPromptPlan_RenderStaticSystemPromptBlocks
         CIRC_S5StaticSystemPromptPlan_RenderStaticSystemPromptBlocks -->|"assembled_static_system_prompt"| CIRC_S5StaticSystemPromptPlan_OUT_assembled_static_system_prompt
     end
+    subgraph CIRC_SharedMainSessionClassifierChip["SharedMainSessionClassifierChip (cold: SharedChipCold)"]
+        CIRC_SharedMainSessionClassifierChip_IN_task_snapshot_ref(["task_snapshot_ref"])
+        CIRC_SharedMainSessionClassifierChip_ValidateSharedMainSessionCl["ValidateSharedMainSessionClassifierChip [Pure]"]
+        CIRC_SharedMainSessionClassifierChip_SharedMainSessionClassifier["SharedMainSessionClassifierChip [Pure]"]
+        CIRC_SharedMainSessionClassifierChip_OUT_shared_main_session_boo(["shared_main_session_bool"])
+        CIRC_SharedMainSessionClassifierChip_IN_task_snapshot_ref -->|"task_snapshot_ref"| CIRC_SharedMainSessionClassifierChip_ValidateSharedMainSessionCl
+        CIRC_SharedMainSessionClassifierChip_ValidateSharedMainSessionCl -->|"validated_main_session"| CIRC_SharedMainSessionClassifierChip_SharedMainSessionClassifier
+        CIRC_SharedMainSessionClassifierChip_SharedMainSessionClassifier -->|"shared_main_session_bool"| CIRC_SharedMainSessionClassifierChip_OUT_shared_main_session_boo
+    end
+    subgraph CIRC_TaskAncestryWalkerChip["TaskAncestryWalkerChip (cold: SharedChipCold)"]
+        CIRC_TaskAncestryWalkerChip_IN_task_map_and_start_id(["task_map_and_start_id"])
+        CIRC_TaskAncestryWalkerChip_ValidateTaskAncestryWalkerChip["ValidateTaskAncestryWalkerChip [Pure]"]
+        CIRC_TaskAncestryWalkerChip_TaskAncestryWalkerChip["TaskAncestryWalkerChip [Pure]"]
+        CIRC_TaskAncestryWalkerChip_OUT_ancestor_walk_result(["ancestor_walk_result"])
+        CIRC_TaskAncestryWalkerChip_IN_task_map_and_start_id -->|"task_map_and_start_id"| CIRC_TaskAncestryWalkerChip_ValidateTaskAncestryWalkerChip
+        CIRC_TaskAncestryWalkerChip_ValidateTaskAncestryWalkerChip -->|"validated_ancestry_walk"| CIRC_TaskAncestryWalkerChip_TaskAncestryWalkerChip
+        CIRC_TaskAncestryWalkerChip_TaskAncestryWalkerChip -->|"ancestor_walk_result"| CIRC_TaskAncestryWalkerChip_OUT_ancestor_walk_result
+    end
+    subgraph CIRC_ActorProjectAttributionChip["ActorProjectAttributionChip (cold: SharedChipCold)"]
+        CIRC_ActorProjectAttributionChip_IN_actor_keys(["actor_keys"])
+        CIRC_ActorProjectAttributionChip_ValidateActorProjectAttribution["ValidateActorProjectAttributionChip [Pure]"]
+        CIRC_ActorProjectAttributionChip_ActorProjectAttributionChip["ActorProjectAttributionChip [Pure]"]
+        CIRC_ActorProjectAttributionChip_OUT_attributed_project_id(["attributed_project_id"])
+        CIRC_ActorProjectAttributionChip_IN_actor_keys -->|"actor_keys"| CIRC_ActorProjectAttributionChip_ValidateActorProjectAttribution
+        CIRC_ActorProjectAttributionChip_ValidateActorProjectAttribution -->|"validated_actor_attribution"| CIRC_ActorProjectAttributionChip_ActorProjectAttributionChip
+        CIRC_ActorProjectAttributionChip_ActorProjectAttributionChip -->|"attributed_project_id"| CIRC_ActorProjectAttributionChip_OUT_attributed_project_id
+    end
+    subgraph CIRC_S5ToolBatchBudgetAndFileChangeChip["S5ToolBatchBudgetAndFileChangeChip (cold: SharedChipCold)"]
+        CIRC_S5ToolBatchBudgetAndFileChangeChip_IN_tool_batch_and_edits(["tool_batch_and_edits"])
+        CIRC_S5ToolBatchBudgetAndFileChangeChip_ValidateS5ToolBatchBudge["ValidateS5ToolBatchBudgetAndFileChangeChip [Pure]"]
+        CIRC_S5ToolBatchBudgetAndFileChangeChip_S5ToolBatchBudgetAndFile["S5ToolBatchBudgetAndFileChangeChip [Pure]"]
+        CIRC_S5ToolBatchBudgetAndFileChangeChip_OUT_budget_denials_and_b(["budget_denials_and_bound_changes"])
+        CIRC_S5ToolBatchBudgetAndFileChangeChip_IN_tool_batch_and_edits -->|"tool_batch_and_edits"| CIRC_S5ToolBatchBudgetAndFileChangeChip_ValidateS5ToolBatchBudge
+        CIRC_S5ToolBatchBudgetAndFileChangeChip_ValidateS5ToolBatchBudge -->|"validated_tool_batch"| CIRC_S5ToolBatchBudgetAndFileChangeChip_S5ToolBatchBudgetAndFile
+        CIRC_S5ToolBatchBudgetAndFileChangeChip_S5ToolBatchBudgetAndFile -->|"budget_denials_and_bound_changes"| CIRC_S5ToolBatchBudgetAndFileChangeChip_OUT_budget_denials_and_b
+    end
+    subgraph CIRC_S4TimerWakeSettlementChip["S4TimerWakeSettlementChip (cold: SharedChipCold)"]
+        CIRC_S4TimerWakeSettlementChip_IN_timer_wake_request(["timer_wake_request"])
+        CIRC_S4TimerWakeSettlementChip_ValidateS4TimerWakeSettlementChip["ValidateS4TimerWakeSettlementChip [Pure]"]
+        CIRC_S4TimerWakeSettlementChip_S4TimerWakeSettlementChip["S4TimerWakeSettlementChip [Pure]"]
+        CIRC_S4TimerWakeSettlementChip_OUT_timer_wake_settlement(["timer_wake_settlement"])
+        CIRC_S4TimerWakeSettlementChip_IN_timer_wake_request -->|"timer_wake_request"| CIRC_S4TimerWakeSettlementChip_ValidateS4TimerWakeSettlementChip
+        CIRC_S4TimerWakeSettlementChip_ValidateS4TimerWakeSettlementChip -->|"validated_timer_wake"| CIRC_S4TimerWakeSettlementChip_S4TimerWakeSettlementChip
+        CIRC_S4TimerWakeSettlementChip_S4TimerWakeSettlementChip -->|"timer_wake_settlement"| CIRC_S4TimerWakeSettlementChip_OUT_timer_wake_settlement
+    end
+    subgraph CIRC_S4DependencyDependentsSelectorChip["S4DependencyDependentsSelectorChip (cold: SharedChipCold)"]
+        CIRC_S4DependencyDependentsSelectorChip_IN_completed_task_and_gr(["completed_task_and_graph"])
+        CIRC_S4DependencyDependentsSelectorChip_ValidateS4DependencyDepe["ValidateS4DependencyDependentsSelectorChip [Pure]"]
+        CIRC_S4DependencyDependentsSelectorChip_S4DependencyDependentsSe["S4DependencyDependentsSelectorChip [Pure]"]
+        CIRC_S4DependencyDependentsSelectorChip_OUT_dependent_tasks(["dependent_tasks"])
+        CIRC_S4DependencyDependentsSelectorChip_IN_completed_task_and_gr -->|"completed_task_and_graph"| CIRC_S4DependencyDependentsSelectorChip_ValidateS4DependencyDepe
+        CIRC_S4DependencyDependentsSelectorChip_ValidateS4DependencyDepe -->|"validated_dependents"| CIRC_S4DependencyDependentsSelectorChip_S4DependencyDependentsSe
+        CIRC_S4DependencyDependentsSelectorChip_S4DependencyDependentsSe -->|"dependent_tasks"| CIRC_S4DependencyDependentsSelectorChip_OUT_dependent_tasks
+    end
     subgraph CIRC_S10ProviderSelect["S10ProviderSelect (cold: ProviderRoutingContext)"]
         CIRC_S10ProviderSelect_IN_provider_select_request(["provider_select_request"])
         CIRC_S10ProviderSelect_ValidateProviderSelectInput["ValidateProviderSelectInput [Pure]"]
@@ -1362,6 +1416,17 @@ flowchart TD
     OBJ_cluster_node_routes_ticket -->|"ClusterNodeState"| OBJ_routes
     FLOW_C_S5LocalBrowserStrategyPlan["Circuit: S5LocalBrowserStrategyPlan"]
     FLOW_C_S5StaticSystemPromptPlan["Circuit: S5StaticSystemPromptPlan"]
+    FLOW_C_SharedMainSessionClassifierChip["Circuit: SharedMainSessionClassifierChip"]
+    FLOW_C_TaskAncestryWalkerChip["Circuit: TaskAncestryWalkerChip"]
+    FLOW_C_TaskAncestryWalkerChip --> OBJ_Task
+    FLOW_C_ActorProjectAttributionChip["Circuit: ActorProjectAttributionChip"]
+    FLOW_C_S5ToolBatchBudgetAndFileChangeChip["Circuit: S5ToolBatchBudgetAndFileChangeChip"]
+    WASM_inference_budget_chip[["Sealed WASM: inference-budget-chip"]]
+    FLOW_C_S5ToolBatchBudgetAndFileChangeChip --> WASM_inference_budget_chip
+    WASM_inference_budget_chip_0_1_0[["Sealed WASM: inference-budget-chip@0.1.0"]]
+    FLOW_C_S5ToolBatchBudgetAndFileChangeChip --> WASM_inference_budget_chip_0_1_0
+    FLOW_C_S4TimerWakeSettlementChip["Circuit: S4TimerWakeSettlementChip"]
+    FLOW_C_S4DependencyDependentsSelectorChip["Circuit: S4DependencyDependentsSelectorChip"]
     FLOW_C_S10ProviderSelect["Circuit: S10ProviderSelect"]
     FLOW_C_S10ProviderFailover["Circuit: S10ProviderFailover"]
     FLOW_C_S10ProviderCongestionFeedback["Circuit: S10ProviderCongestionFeedback"]
@@ -2519,6 +2584,46 @@ flowchart LR
     TGT_Target[("Target")]
     ACT_Actor -->|"*"| PERM____deny
     PERM____deny -->|"deny"| TGT_Target
+    PCIRC_TaskAncestryWalkerChip["TaskAncestryWalkerChip (Pure)"]
+    PERM_any_kernel_tool__task__ -->|allows| PCIRC_TaskAncestryWalkerChip
+    PERM_external_acp_acp_jsonrpc__ha_tasks_list -->|allows| PCIRC_TaskAncestryWalkerChip
+    PERM_http_client_http_gateway___api_tasks -->|allows| PCIRC_TaskAncestryWalkerChip
+    PERM_http_client_http_gateway___api_tasks__id_ -->|allows| PCIRC_TaskAncestryWalkerChip
+    PERM_http_client_http_gateway___api_tasks__id__journal -->|allows| PCIRC_TaskAncestryWalkerChip
+    PERM_http_client_http_gateway___api_tasks__id__kernel_tool -->|allows| PCIRC_TaskAncestryWalkerChip
+    PERM_http_client_http_gateway___api_tasks__id__steer -->|allows| PCIRC_TaskAncestryWalkerChip
+    PERM_human_http_api__task__ -->|allows| PCIRC_TaskAncestryWalkerChip
+    PERM_human_http_query__task__ -->|allows| PCIRC_TaskAncestryWalkerChip
+    PCIRC_S5ToolBatchBudgetAndFileChangeChip["S5ToolBatchBudgetAndFileChangeChip (Pure)"]
+    PERM____deny -->|allows| PCIRC_S5ToolBatchBudgetAndFileChangeChip
+    PERM_any_kernel_tool__approval__ -->|allows| PCIRC_S5ToolBatchBudgetAndFileChangeChip
+    PERM_any_kernel_tool__ask__ -->|allows| PCIRC_S5ToolBatchBudgetAndFileChangeChip
+    PERM_any_kernel_tool__board__ -->|allows| PCIRC_S5ToolBatchBudgetAndFileChangeChip
+    PERM_any_kernel_tool__browser__ -->|allows| PCIRC_S5ToolBatchBudgetAndFileChangeChip
+    PERM_any_kernel_tool__bug__ -->|allows| PCIRC_S5ToolBatchBudgetAndFileChangeChip
+    PERM_any_kernel_tool__checkpoint__ -->|allows| PCIRC_S5ToolBatchBudgetAndFileChangeChip
+    PERM_any_kernel_tool__comm__ -->|allows| PCIRC_S5ToolBatchBudgetAndFileChangeChip
+    PERM_any_kernel_tool__exec__ -->|allows| PCIRC_S5ToolBatchBudgetAndFileChangeChip
+    PERM_any_kernel_tool__inbox__ -->|allows| PCIRC_S5ToolBatchBudgetAndFileChangeChip
+    PERM_any_kernel_tool__memory__ -->|allows| PCIRC_S5ToolBatchBudgetAndFileChangeChip
+    PERM_any_kernel_tool__node__ -->|allows| PCIRC_S5ToolBatchBudgetAndFileChangeChip
+    PERM_any_kernel_tool__patrol__ -->|allows| PCIRC_S5ToolBatchBudgetAndFileChangeChip
+    PERM_any_kernel_tool__permission__ -->|allows| PCIRC_S5ToolBatchBudgetAndFileChangeChip
+    PERM_any_kernel_tool__plan__ -->|allows| PCIRC_S5ToolBatchBudgetAndFileChangeChip
+    PERM_any_kernel_tool__policy__ -->|allows| PCIRC_S5ToolBatchBudgetAndFileChangeChip
+    PERM_any_kernel_tool__qqbot__ -->|allows| PCIRC_S5ToolBatchBudgetAndFileChangeChip
+    PERM_any_kernel_tool__remote__ -->|allows| PCIRC_S5ToolBatchBudgetAndFileChangeChip
+    PERM_any_kernel_tool__review__ -->|allows| PCIRC_S5ToolBatchBudgetAndFileChangeChip
+    PERM_any_kernel_tool__scope__ -->|allows| PCIRC_S5ToolBatchBudgetAndFileChangeChip
+    PERM_any_kernel_tool__session__ -->|allows| PCIRC_S5ToolBatchBudgetAndFileChangeChip
+    PERM_any_kernel_tool__swarm__ -->|allows| PCIRC_S5ToolBatchBudgetAndFileChangeChip
+    PERM_any_kernel_tool__task__ -->|allows| PCIRC_S5ToolBatchBudgetAndFileChangeChip
+    PERM_any_kernel_tool__ticket__ -->|allows| PCIRC_S5ToolBatchBudgetAndFileChangeChip
+    PERM_any_kernel_tool__timer__ -->|allows| PCIRC_S5ToolBatchBudgetAndFileChangeChip
+    PERM_any_kernel_tool__turn__ -->|allows| PCIRC_S5ToolBatchBudgetAndFileChangeChip
+    PERM_any_kernel_tool__user__ -->|allows| PCIRC_S5ToolBatchBudgetAndFileChangeChip
+    PERM_any_kernel_tool__vault__ -->|allows| PCIRC_S5ToolBatchBudgetAndFileChangeChip
+    PERM_any_kernel_tool__workspace__ -->|allows| PCIRC_S5ToolBatchBudgetAndFileChangeChip
     PCIRC_S11BugViewProjection["S11BugViewProjection (Pure)"]
     PERM_any_kernel_tool__bug__ -->|allows| PCIRC_S11BugViewProjection
     PERM_http_client_http_gateway___api_agents__key__debug_context -->|allows| PCIRC_S11BugViewProjection
