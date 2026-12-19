@@ -129,7 +129,11 @@ export class CeoPipNodeController extends NodeController {
   updateSnapshot(snapshot: CeoFloatingSnapshot): void {
     this.latestSnapshot = snapshot;
     if (this.rootNode) {
-      this.rootNode.update(snapshot);
+      try {
+        this.rootNode.update(snapshot);
+      } catch (error) {
+        hilog.warn(0x0000, 'HumanAgent', 'PiP rootNode.update failed: %{public}s', String(error));
+      }
     }
   }
 
@@ -174,7 +178,6 @@ class PipGlobalFloatingAdapter implements GlobalFloatingAdapter {
     this.uiContext = uiContext;
     this.xComponentController = xComponentController;
     this.onRestoreToCeo = onRestoreToCeo;
-    this.nodeController.init(this.uiContext, this.snapshot);
   }
 
   isRunning(): boolean {
