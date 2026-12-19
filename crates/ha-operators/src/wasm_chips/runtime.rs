@@ -242,25 +242,53 @@ pub struct SealedChipModule {
 impl SealedChipModule {
     pub fn load(chip_id: &str, version: &str) -> Result<Arc<Self>, WasmChipError> {
         let root = sealed_chips_root()?;
-        let wasm_path = root
-            .join(chip_id)
-            .join(version)
-            .join(format!("{chip_id}.wasm"));
-        let wasm_bytes = std::fs::read(&wasm_path).map_err(|e| WasmChipError::LoadModule {
-            chip_id: chip_id.to_string(),
-            version: version.to_string(),
-            message: format!("{}: {e}", wasm_path.display()),
-        })?;
+        let chip_dir = root.join(chip_id).join(version);
+        let cwasm_path = chip_dir.join(format!("{chip_id}.cwasm"));
+        let wasm_path = chip_dir.join(format!("{chip_id}.wasm"));
         let engine = shared_wasm_engine().map_err(|message| WasmChipError::LoadModule {
             chip_id: chip_id.to_string(),
             version: version.to_string(),
             message,
         })?;
-        let module = Module::from_binary(&engine, &wasm_bytes).map_err(|e| WasmChipError::LoadModule {
-            chip_id: chip_id.to_string(),
-            version: version.to_string(),
-            message: e.to_string(),
-        })?;
+        let module = if cwasm_path.is_file() {
+            // SAFETY: `.cwasm` artifacts are precompiled ahead-of-time inside the trusted sealed chip store.
+            unsafe { Module::deserialize_file(&engine, &cwasm_path) }.map_err(|e| {
+                WasmChipError::LoadModule {
+                    chip_id: chip_id.to_string(),
+                    version: version.to_string(),
+                    message: format!("{}: {e}", cwasm_path.display()),
+                }
+            })?
+        } else {
+            #[cfg(feature = "wasm-jit")]
+            {
+                let wasm_bytes =
+                    std::fs::read(&wasm_path).map_err(|e| WasmChipError::LoadModule {
+                        chip_id: chip_id.to_string(),
+                        version: version.to_string(),
+                        message: format!("{}: {e}", wasm_path.display()),
+                    })?;
+                Module::from_binary(&engine, &wasm_bytes).map_err(|e| {
+                    WasmChipError::LoadModule {
+                        chip_id: chip_id.to_string(),
+                        version: version.to_string(),
+                        message: e.to_string(),
+                    }
+                })?
+            }
+            #[cfg(not(feature = "wasm-jit"))]
+            {
+                return Err(WasmChipError::LoadModule {
+                    chip_id: chip_id.to_string(),
+                    version: version.to_string(),
+                    message: format!(
+                        "precompiled AOT chip missing at {} (and `wasm-jit` feature is disabled); checked {}",
+                        cwasm_path.display(),
+                        wasm_path.display()
+                    ),
+                });
+            }
+        };
         if module.imports().next().is_some() {
             return Err(WasmChipError::ImpureImports {
                 chip_id: chip_id.to_string(),

@@ -3,6 +3,10 @@ name = "ha-operators"
 version.workspace = true
 edition.workspace = true
 
+[features]
+default = ["wasm-jit"]
+wasm-jit = ["wasmtime/cranelift"]
+
 [dependencies]
 appsdk-table-engine.workspace = true
 pipeline_runtime.workspace = true
