@@ -304,7 +304,7 @@ flowchart LR
         CIRC_S5StaticSystemPromptPlan_ResolveLocalBrowserEnv -->|"resolved_role_instruction_port"| CIRC_S5StaticSystemPromptPlan_RenderStaticSystemPromptBlocks
         CIRC_S5StaticSystemPromptPlan_RenderStaticSystemPromptBlocks -->|"assembled_static_system_prompt"| CIRC_S5StaticSystemPromptPlan_OUT_assembled_static_system_prompt
     end
-    subgraph CIRC_SharedMainSessionClassifierChip["SharedMainSessionClassifierChip (cold: SharedChipCold)"]
+    subgraph CIRC_SharedMainSessionClassifierChip["SharedMainSessionClassifierChip (cold: SharedChipPolicyTable)"]
         CIRC_SharedMainSessionClassifierChip_IN_task_snapshot_ref(["task_snapshot_ref"])
         CIRC_SharedMainSessionClassifierChip_ValidateSharedMainSessionCl["ValidateSharedMainSessionClassifierChip [Pure]"]
         CIRC_SharedMainSessionClassifierChip_SharedMainSessionClassifier["SharedMainSessionClassifierChip [Pure]"]
@@ -313,7 +313,7 @@ flowchart LR
         CIRC_SharedMainSessionClassifierChip_ValidateSharedMainSessionCl -->|"validated_main_session"| CIRC_SharedMainSessionClassifierChip_SharedMainSessionClassifier
         CIRC_SharedMainSessionClassifierChip_SharedMainSessionClassifier -->|"shared_main_session_bool"| CIRC_SharedMainSessionClassifierChip_OUT_shared_main_session_boo
     end
-    subgraph CIRC_TaskAncestryWalkerChip["TaskAncestryWalkerChip (cold: SharedChipCold)"]
+    subgraph CIRC_TaskAncestryWalkerChip["TaskAncestryWalkerChip (cold: SharedChipPolicyTable)"]
         CIRC_TaskAncestryWalkerChip_IN_task_map_and_start_id(["task_map_and_start_id"])
         CIRC_TaskAncestryWalkerChip_ValidateTaskAncestryWalkerChip["ValidateTaskAncestryWalkerChip [Pure]"]
         CIRC_TaskAncestryWalkerChip_TaskAncestryWalkerChip["TaskAncestryWalkerChip [Pure]"]
@@ -322,7 +322,7 @@ flowchart LR
         CIRC_TaskAncestryWalkerChip_ValidateTaskAncestryWalkerChip -->|"validated_ancestry_walk"| CIRC_TaskAncestryWalkerChip_TaskAncestryWalkerChip
         CIRC_TaskAncestryWalkerChip_TaskAncestryWalkerChip -->|"ancestor_walk_result"| CIRC_TaskAncestryWalkerChip_OUT_ancestor_walk_result
     end
-    subgraph CIRC_ActorProjectAttributionChip["ActorProjectAttributionChip (cold: SharedChipCold)"]
+    subgraph CIRC_ActorProjectAttributionChip["ActorProjectAttributionChip (cold: SharedChipPolicyTable)"]
         CIRC_ActorProjectAttributionChip_IN_actor_keys(["actor_keys"])
         CIRC_ActorProjectAttributionChip_ValidateActorProjectAttribution["ValidateActorProjectAttributionChip [Pure]"]
         CIRC_ActorProjectAttributionChip_ActorProjectAttributionChip["ActorProjectAttributionChip [Pure]"]
@@ -331,7 +331,7 @@ flowchart LR
         CIRC_ActorProjectAttributionChip_ValidateActorProjectAttribution -->|"validated_actor_attribution"| CIRC_ActorProjectAttributionChip_ActorProjectAttributionChip
         CIRC_ActorProjectAttributionChip_ActorProjectAttributionChip -->|"attributed_project_id"| CIRC_ActorProjectAttributionChip_OUT_attributed_project_id
     end
-    subgraph CIRC_S5ToolBatchBudgetAndFileChangeChip["S5ToolBatchBudgetAndFileChangeChip (cold: SharedChipCold)"]
+    subgraph CIRC_S5ToolBatchBudgetAndFileChangeChip["S5ToolBatchBudgetAndFileChangeChip (cold: S5ToolBatchPolicyTable)"]
         CIRC_S5ToolBatchBudgetAndFileChangeChip_IN_tool_batch_and_edits(["tool_batch_and_edits"])
         CIRC_S5ToolBatchBudgetAndFileChangeChip_ValidateS5ToolBatchBudge["ValidateS5ToolBatchBudgetAndFileChangeChip [Pure]"]
         CIRC_S5ToolBatchBudgetAndFileChangeChip_S5ToolBatchBudgetAndFile["S5ToolBatchBudgetAndFileChangeChip [Pure]"]
@@ -340,7 +340,7 @@ flowchart LR
         CIRC_S5ToolBatchBudgetAndFileChangeChip_ValidateS5ToolBatchBudge -->|"validated_tool_batch"| CIRC_S5ToolBatchBudgetAndFileChangeChip_S5ToolBatchBudgetAndFile
         CIRC_S5ToolBatchBudgetAndFileChangeChip_S5ToolBatchBudgetAndFile -->|"budget_denials_and_bound_changes"| CIRC_S5ToolBatchBudgetAndFileChangeChip_OUT_budget_denials_and_b
     end
-    subgraph CIRC_S4TimerWakeSettlementChip["S4TimerWakeSettlementChip (cold: SharedChipCold)"]
+    subgraph CIRC_S4TimerWakeSettlementChip["S4TimerWakeSettlementChip (cold: S4WakePolicyTable)"]
         CIRC_S4TimerWakeSettlementChip_IN_timer_wake_request(["timer_wake_request"])
         CIRC_S4TimerWakeSettlementChip_ValidateS4TimerWakeSettlementChip["ValidateS4TimerWakeSettlementChip [Pure]"]
         CIRC_S4TimerWakeSettlementChip_S4TimerWakeSettlementChip["S4TimerWakeSettlementChip [Pure]"]
@@ -349,7 +349,7 @@ flowchart LR
         CIRC_S4TimerWakeSettlementChip_ValidateS4TimerWakeSettlementChip -->|"validated_timer_wake"| CIRC_S4TimerWakeSettlementChip_S4TimerWakeSettlementChip
         CIRC_S4TimerWakeSettlementChip_S4TimerWakeSettlementChip -->|"timer_wake_settlement"| CIRC_S4TimerWakeSettlementChip_OUT_timer_wake_settlement
     end
-    subgraph CIRC_S4DependencyDependentsSelectorChip["S4DependencyDependentsSelectorChip (cold: SharedChipCold)"]
+    subgraph CIRC_S4DependencyDependentsSelectorChip["S4DependencyDependentsSelectorChip (cold: S4WakePolicyTable)"]
         CIRC_S4DependencyDependentsSelectorChip_IN_completed_task_and_gr(["completed_task_and_graph"])
         CIRC_S4DependencyDependentsSelectorChip_ValidateS4DependencyDepe["ValidateS4DependencyDependentsSelectorChip [Pure]"]
         CIRC_S4DependencyDependentsSelectorChip_S4DependencyDependentsSe["S4DependencyDependentsSelectorChip [Pure]"]
