@@ -423,7 +423,7 @@ pub(super) fn op_task_handoff(ctx: &KernelToolCtx<'_>) -> Result<String, String>
             ctx.rt.enqueue(tid).map_err(|e| e.to_string())?;
         }
     } else if stage == TaskStage::ReadyForReview {
-        let _ = ctx.rt.inspect_task_anomalies();
+        drop(ctx.rt.inspect_task_anomalies());
     }
     match manager_advisory {
         Some(adv) => ok_payload(json!({ "task": s, "managerAdvisory": adv })),
@@ -442,9 +442,10 @@ pub(super) fn op_task_resume(ctx: &KernelToolCtx<'_>) -> Result<String, String> 
         .can_force_reopen_or_resume;
     if is_manager {
         if let Some(ref target_proj) = existing.snapshot.project_id {
-            let _ = ctx
-                .rt
-                .clear_project_internal_subrole_pauses(target_proj, true);
+            drop(
+                ctx.rt
+                    .clear_project_internal_subrole_pauses(target_proj, true),
+            );
         }
     }
     let resume_res = if is_manager
@@ -552,7 +553,7 @@ pub(super) fn op_task_set_title(ctx: KernelToolCtx<'_>) -> BoxToolFuture<'_> {
             .filter(|pid| !pid.trim().is_empty() && !ha_types::is_global_project(pid))
         {
             let preferred = session_title.as_deref().unwrap_or(&clean_title);
-            let _ = ctx.rt.auto_rename_project_if_unlocked(&proj_id, preferred);
+            let _ignored = ctx.rt.auto_rename_project_if_unlocked(&proj_id, preferred);
         }
 
         ok_payload(json!({

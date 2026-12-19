@@ -147,7 +147,14 @@ impl KernelRuntime {
                 let modified = meta.modified().unwrap_or(now);
                 let age = now.duration_since(modified).map(|d| d.as_secs()).unwrap_or(0);
                 if age > TTL_SECS {
-                    let _ = std::fs::remove_file(&path);
+                    if let Err(err) = std::fs::remove_file(&path) {
+                        if err.kind() != std::io::ErrorKind::NotFound {
+                            eprintln!(
+                                "[ha-runtime][runtime_helpers] remove_file {} failed: {err}",
+                                path.display()
+                            );
+                        }
+                    }
                 } else {
                     remaining.push((path, modified, meta.len()));
                 }

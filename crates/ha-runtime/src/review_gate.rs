@@ -1536,7 +1536,7 @@ impl KernelRuntime {
             }
         }
         for tx in cancelled_exec_txs {
-            let _ = tx.send(true);
+            if let Err(_ignored) = tx.send(true) {}
         }
         if removed_any_timer {
             self.save_pending_timers();

@@ -165,7 +165,7 @@ impl KernelRuntime {
         if !is_patrol_job_task {
             // Memory Agent post-task scan: record Layer 1 stream memory for normal tasks
             // (patrol job tasks commit memory strictly on delta/change via on_patrol_task_turn_finalized).
-            let _ = self.scan_completed_task_for_memory(task_id);
+            drop(self.scan_completed_task_for_memory(task_id));
         }
         if let Some(snap) = final_snap_for_notify {
             if snap.stage == Some(ha_types::TaskStage::Closed)

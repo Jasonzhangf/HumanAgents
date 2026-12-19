@@ -1861,14 +1861,13 @@ pub fn settle_ticket_via_chip(
                 ha_operators::review_op::EngineeringDeliveryAcceptanceVerdict::Allow {
                     verified_receipt,
                 },
-                res,
+                _res,
             ) if explicit_outcome != Some(DeliveryOutcome::Rejected)
                 && (verified_receipt.is_some()
                     || ha_operators::fsm::lookup_admission_by_wire_kind(&existing.kind).is_some_and(
                         |r| r.review_policy == ha_operators::fsm::DispatchReviewPolicy::Exempt,
                     )) =>
             {
-                let _ = res;
                 Ok(DeliveryOutcome::VerifiedDelivered)
             }
             (_, res) => res,

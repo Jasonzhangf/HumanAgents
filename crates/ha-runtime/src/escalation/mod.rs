@@ -25,7 +25,7 @@ pub(crate) mod escalate_flow;
 /// Direct cross-crate calls to `KernelRuntime::list_approval_inbox` must fail to compile:
 /// ```compile_fail
 /// fn bypass(rt: &ha_runtime::KernelRuntime) {
-///     let _ = rt.list_approval_inbox();
+///     let _inbox = rt.list_approval_inbox();
 /// }
 /// ```
 #[derive(Clone)]

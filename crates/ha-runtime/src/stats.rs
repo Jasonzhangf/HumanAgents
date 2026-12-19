@@ -215,7 +215,7 @@ impl KernelRuntime {
 
     pub fn record_model_usage(&self, rec: &UsageLedgerRecord) {
         if rec.ok {
-            let _ = self.record_successful_request();
+            let _ignored = self.record_successful_request();
         }
         if let Some(tid) = rec.task_id.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
             if rec.ok && rec.input_tokens > 0 {

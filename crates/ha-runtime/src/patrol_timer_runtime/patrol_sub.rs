@@ -72,12 +72,14 @@ impl KernelRuntime {
             "[主动巡航订阅 {} 报告] 监控原因：{}；当前状态检查结果：{}",
             active_sub.subscription_id, active_sub.reason, report
         );
-        let _ = self.send_agent_comm(
+        if let Err(err) = self.send_agent_comm(
             "patrol-subscription",
             &active_sub.subscriber_agent,
             "巡航订阅状态报告",
             &summary,
-        );
+        ) {
+            eprintln!("[ha-runtime][patrol_sub] send_agent_comm failed: {err}");
+        }
         PatrolTickOutcome::Sent
     }
 

@@ -452,7 +452,9 @@ impl KernelRuntime {
         // Prepare screenshot path if requested (stored under playground/.ha-tmp/browser with TTL cleanup)
         let shot_path = if req.op == BrowserOpKind::Screenshot {
             let dir = self.playground_dir().join(".ha-tmp").join("browser");
-            let _ = std::fs::create_dir_all(&dir);
+            if let Err(err) = std::fs::create_dir_all(&dir) {
+                eprintln!("[ha-runtime][browser_bridge] create screenshot dir failed: {err}");
+            }
             Some(
                 dir.join(format!("{}-{}.png", req.session_id, Uuid::new_v4()))
                     .to_string_lossy()
@@ -526,17 +528,20 @@ impl KernelRuntime {
 
         if req.op == BrowserOpKind::Close {
             if let (Some(ref rt), Some(ref tid)) = (&zt, &stream_target_id) {
-                let _ = zterm_delete_remote_window_input_gate(
+                if let Err(err) = zterm_delete_remote_window_input_gate(
                     &self.client,
                     rt,
                     tid,
                     BROWSER_BRIDGE_APP_ID,
                     &lease_id,
                 )
-                .await;
+                .await
+                {
+                    eprintln!("[ha-runtime][browser_bridge] delete remote window input gate failed: {err}");
+                }
             }
         } else if post_action == GateAction::UnlockOpen {
-            let _ = self
+            let _ignored = self
                 .apply_gate_action(
                     zt.as_ref(),
                     stream_target_id.as_deref(),
@@ -644,7 +649,7 @@ impl KernelRuntime {
                     })
                     .collect();
                 for (tid, lid) in active_leases {
-                    let _ = zterm_set_remote_window_input_gate(
+                    if let Err(err) = zterm_set_remote_window_input_gate(
                         &rt_hb.client,
                         &zt,
                         &tid,
@@ -654,7 +659,10 @@ impl KernelRuntime {
                         DEFAULT_INPUT_GATE_TTL_MS,
                         Some("Agent 正在自动操作浏览器"),
                     )
-                    .await;
+                    .await
+                    {
+                        eprintln!("[ha-runtime][browser_bridge] renew remote window input gate failed: {err}");
+                    }
                 }
             }
         });

@@ -523,7 +523,9 @@ impl KernelRuntime {
         self.record_model_usage(&out_plan.usage_record);
 
         if let Some(dbg_data) = out_plan.debug_exchange_data {
-            let _ = self.store.append(debug_path, "debug.exchange", dbg_data);
+            if let Err(err) = self.store.append(debug_path, "debug.exchange", dbg_data) {
+                eprintln!("[ha-runtime][turn_loop] append debug.exchange failed: {err}");
+            }
         }
 
         let mut wrote_live_output = false;

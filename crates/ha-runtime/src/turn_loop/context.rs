@@ -1426,7 +1426,11 @@ mod image_staging_tests {
     fn stage_and_read_image_roundtrip_and_rejects_escape() {
         let root = std::path::PathBuf::from("/Volumes/extension/tmp/humanagent")
             .join(format!("test-read-image-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&root);
+        if let Err(err) = std::fs::remove_dir_all(&root) {
+            if err.kind() != std::io::ErrorKind::NotFound {
+                eprintln!("[ha-runtime][turn_loop] remove test dir {} failed: {err}", root.display());
+            }
+        }
         let data_root = root.join("data");
         let ws_root = root.join("ws");
         std::fs::create_dir_all(&ws_root).unwrap();
@@ -1523,7 +1527,11 @@ mod image_staging_tests {
                 .expect("read_image must allow chat-images root");
         assert_eq!(reloaded.local_path.as_deref(), Some(local_path));
 
-        let _ = std::fs::remove_dir_all(&root);
+        if let Err(err) = std::fs::remove_dir_all(&root) {
+            if err.kind() != std::io::ErrorKind::NotFound {
+                eprintln!("[ha-runtime][turn_loop] remove test dir {} failed: {err}", root.display());
+            }
+        }
     }
 }
 

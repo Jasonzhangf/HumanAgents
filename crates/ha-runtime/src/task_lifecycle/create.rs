@@ -626,7 +626,11 @@ impl KernelRuntime {
                 if let (Some(proj), Some(wt_cwd)) =
                     (admitted.task.project(), admitted.worktree_path.as_deref())
                 {
-                    let _ = self.register_project_worktree_path(proj.as_str(), wt_cwd);
+                    if let Err(err) = self.register_project_worktree_path(proj.as_str(), wt_cwd) {
+                        eprintln!(
+                            "[ha-runtime][task_lifecycle] register_project_worktree_path failed: {err}"
+                        );
+                    }
                 }
 
                 let snap = {

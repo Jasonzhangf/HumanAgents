@@ -471,7 +471,7 @@ impl KernelRuntime {
                 if rt.is_restarting_freeze() {
                     continue;
                 }
-                let _ = rt.evaluate_patrol_event_pool();
+                drop(rt.evaluate_patrol_event_pool());
             }
         });
     }

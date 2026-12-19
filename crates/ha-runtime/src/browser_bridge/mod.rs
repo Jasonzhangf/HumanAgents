@@ -188,7 +188,9 @@ async fn run_ego_raw_script(script: &str, timeout_ms: u64) -> Result<Value, Stri
             .write_all(script.as_bytes())
             .await
             .map_err(|e| format!("failed to write ego-browser script: {e}"))?;
-        let _ = stdin.shutdown().await;
+        if let Err(err) = stdin.shutdown().await {
+            eprintln!("[ha-runtime][browser_bridge] shutdown ego-browser stdin failed: {err}");
+        }
     }
 
     let output = tokio::time::timeout(

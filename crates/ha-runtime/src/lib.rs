@@ -441,11 +441,14 @@ impl KernelRuntime {
                     if rt_bg.is_restarting_freeze() {
                         return;
                     }
-                    let _ = tokio::task::spawn_blocking(move || {
+                    if let Err(err) = tokio::task::spawn_blocking(move || {
                         rt_bg.cleanup_expired_playground_tmp();
                         rt_bg.ensure_today_daily_backup();
                     })
-                    .await;
+                    .await
+                    {
+                        eprintln!("[ha-runtime][lib] startup cleanup/backup task failed: {err}");
+                    }
                 });
             } else {
                 runtime.cleanup_expired_playground_tmp();

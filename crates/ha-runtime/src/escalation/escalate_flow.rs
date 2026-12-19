@@ -336,7 +336,9 @@ impl KernelRuntime {
             st.abort_txs.remove(task_id)
         };
         if let Some(tx) = tx_opt {
-            let _ = tx.send(true);
+            if let Err(_err) = tx.send(true) {
+                // receiver already dropped
+            }
         }
         if let Some(rebuilt) = self.store.rebuild_task_snapshot(task_id) {
             self.write_state().tasks.insert(task_id.to_string(), rebuilt);
@@ -365,12 +367,14 @@ impl KernelRuntime {
         );
         let mut outcome_override: Option<Result<ProjectedTask, KernelError>> = None;
         if admitted.notify_internal_approver {
-            let _ = self.send_agent_comm(
+            if let Err(err) = self.send_agent_comm(
                 &admitted.approval.requested_by,
                 &admitted.current_approver,
                 "下游请示待显式自主裁决",
                 &notice,
-            );
+            ) {
+                eprintln!("[ha-runtime][escalation] send_agent_comm failed for {task_id}: {err}");
+            }
             if let Err(err) = self.wake_manager_for_approval_triage(
                 &snap,
                 &admitted.current_approver,
@@ -382,12 +386,14 @@ impl KernelRuntime {
             }
         }
         if admitted.notify_human_permission_owner {
-            let _ = self.send_agent_comm(
+            if let Err(err) = self.send_agent_comm(
                 &admitted.approval.requested_by,
                 &admitted.current_approver,
                 "任务受阻交回待确认",
                 &notice,
-            );
+            ) {
+                eprintln!("[ha-runtime][escalation] send_agent_comm failed for {task_id}: {err}");
+            }
         }
         self.broadcast_update(
             "task.escalation",

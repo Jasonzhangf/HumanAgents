@@ -519,12 +519,16 @@ pub(crate) fn load_or_init_workspaces(cfg: &KernelRuntimeConfig) -> WorkspaceReg
                             let old_chat = cfg.data_root.join("chat").join(format!("{}_{role_suffix}.jsonl", ha_types::LEGACY_GLOBAL_PROJECT_ID));
                             let new_chat = cfg.data_root.join("chat").join(format!("{DEFAULT_GLOBAL_PROJECT_ID}_{role_suffix}.jsonl"));
                             if old_chat.exists() && !new_chat.exists() {
-                                let _ = std::fs::rename(&old_chat, &new_chat);
+                                if let Err(err) = std::fs::rename(&old_chat, &new_chat) {
+                                    eprintln!("[ha-runtime][workspace] migrate legacy chat {} -> {} failed: {err}", old_chat.display(), new_chat.display());
+                                }
                             }
                             let old_agent_dir = cfg.data_root.join("agents").join(format!("{}_{role_suffix}", ha_types::LEGACY_GLOBAL_PROJECT_ID));
                             let new_agent_dir = cfg.data_root.join("agents").join(format!("{DEFAULT_GLOBAL_PROJECT_ID}_{role_suffix}"));
                             if old_agent_dir.exists() && !new_agent_dir.exists() {
-                                let _ = std::fs::rename(&old_agent_dir, &new_agent_dir);
+                                if let Err(err) = std::fs::rename(&old_agent_dir, &new_agent_dir) {
+                                    eprintln!("[ha-runtime][workspace] migrate legacy agent dir {} -> {} failed: {err}", old_agent_dir.display(), new_agent_dir.display());
+                                }
                             }
                         }
                         migrated = true;
@@ -640,11 +644,17 @@ pub(crate) fn load_or_init_workspaces(cfg: &KernelRuntimeConfig) -> WorkspaceReg
                     "workspaces.json.corrupt-{}",
                     chrono::Utc::now().timestamp()
                 ));
-                let _ = std::fs::copy(path, &backup);
-                eprintln!(
-                    "[ha-runtime] workspaces.json failed to parse; preserved corrupt copy at {}",
-                    backup.display()
-                );
+                if let Err(err) = std::fs::copy(path, &backup) {
+                    eprintln!(
+                        "[ha-runtime][workspace] failed to back up corrupt workspaces.json to {}: {err}",
+                        backup.display()
+                    );
+                } else {
+                    eprintln!(
+                        "[ha-runtime] workspaces.json failed to parse; preserved corrupt copy at {}",
+                        backup.display()
+                    );
+                }
             }
         }
         Ok(None) => {}

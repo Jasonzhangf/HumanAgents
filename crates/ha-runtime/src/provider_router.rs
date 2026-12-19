@@ -170,8 +170,9 @@ impl KernelRuntime {
     }
 
     pub fn delete_provider_pool_entry(&self, provider_id: &str) -> Result<Value, KernelError> {
-        let _ = ha_config::delete_provider_from_config_toml(&self.config.data_root, provider_id)
-            .map_err(KernelError::Invalid)?;
+        let _ignored =
+            ha_config::delete_provider_from_config_toml(&self.config.data_root, provider_id)
+                .map_err(KernelError::Invalid)?;
         {
             let mut st = self.state.write().unwrap_or_else(|e| e.into_inner());
             st.provider_pool.remove(provider_id.trim());

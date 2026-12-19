@@ -537,7 +537,9 @@ impl KernelRuntime {
                     st.abort_txs.remove(task_id)
                 };
                 if let Some(tx) = tx_opt {
-                    let _ = tx.send(true);
+                    if let Err(_err) = tx.send(true) {
+                        // receiver already dropped
+                    }
                 }
                 self.cache_task_snapshot(task_id, closed);
                 let origin = match snap.pending_approval.as_ref() {

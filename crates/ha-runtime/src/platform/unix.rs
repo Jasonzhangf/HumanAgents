@@ -43,7 +43,7 @@ impl PlatformAdapter for UnixAdapter {
         // Create a dedicated process group so `kill_process_tree` reaps descendants together.
         unsafe {
             cmd.pre_exec(|| {
-                let _ = setpgid(0, 0);
+                let _ignored = setpgid(0, 0);
                 Ok(())
             });
         }

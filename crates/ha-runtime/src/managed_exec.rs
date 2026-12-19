@@ -3198,12 +3198,14 @@ mod tests {
             Arc::clone(&sink),
             true,
         ));
-        let _ = child.wait().await.unwrap();
+        let _ignored = child.wait().await.unwrap();
         let t0 = std::time::Instant::now();
         drain_pipe_pump(&mut out_pump, 200).await;
         drain_pipe_pump(&mut err_pump, 200).await;
         let elapsed = t0.elapsed();
-        let _ = stop_process_group(&mut child, pid).await;
+        if let Err(err) = stop_process_group(&mut child, pid).await {
+            eprintln!("[ha-runtime][managed_exec] test cleanup stop_process_group failed: {err}");
+        }
         assert!(
             elapsed < Duration::from_secs(1),
             "drain_pipe_pump hung for {elapsed:?} on descendant keeping stdout pipe open"

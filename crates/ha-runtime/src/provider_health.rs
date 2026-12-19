@@ -250,7 +250,7 @@ impl KernelRuntime {
                     .copied()
                     == Some(ticket);
                 if !is_head {
-                    let _ = notified.as_mut().enable();
+                    let _ignored = notified.as_mut().enable();
                     (AdmittedProviderCongestionGate::WaitInflightSlot, false)
                 } else {
                     let congestion = st.provider_congestion.get(&canon).copied().unwrap_or_default();
@@ -285,7 +285,7 @@ impl KernelRuntime {
                             (AdmittedProviderCongestionGate::Admit, notify_more)
                         }
                         AdmittedProviderCongestionGate::WaitInflightSlot => {
-                            let _ = notified.as_mut().enable();
+                            let _ignored = notified.as_mut().enable();
                             (AdmittedProviderCongestionGate::WaitInflightSlot, false)
                         }
                         AdmittedProviderCongestionGate::WaitCooldown { wait_ms } => {
