@@ -307,11 +307,7 @@ fn evaluate_bug_fsm_transition_with_plan(
 }
 
 #[compile_chips(typed)]
-pub fn s2_bug_transition<'a>() -> impl CompositeChip<
-    S2BugPolicyTable,
-    BugTransitionRequest<'a>,
-    (AdmittedBugTransition, BugTransitionExecutionPlan),
-> {
+pub fn s2_bug_transition<'a>() -> impl CompositeChip<S2BugPolicyTable, BugTransitionRequest<'a>, (AdmittedBugTransition, BugTransitionExecutionPlan), > {
     StaticChain::bind_chips(
         "S2BugTransition",
         "bug_transition_request",
@@ -433,11 +429,7 @@ fn adjudicate_bug_dispatch_reuse_with_plan(
 }
 
 #[compile_chips(typed)]
-pub fn s2_bug_dispatch<'a>() -> impl CompositeChip<
-    S2BugPolicyTable,
-    BugDispatchRequest<'a>,
-    (AdmittedBugDispatch, BugDispatchExecutionPlan),
-> {
+pub fn s2_bug_dispatch<'a>() -> impl CompositeChip<S2BugPolicyTable, BugDispatchRequest<'a>, (AdmittedBugDispatch, BugDispatchExecutionPlan), > {
     StaticChain::bind_chips(
         "S2BugDispatch",
         "bug_dispatch_request",

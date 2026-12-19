@@ -1185,6 +1185,7 @@ function evaluateDesignApprovedResultPlan(session, policyOverride = null) {
   };
 }
 
+// cold: &UiProjectionPolicyTable
 export const UiGraphSubgraphAndTreeChip = bindTypedChips('UiGraphSubgraphAndTreeChip', 'ui_input', 'ui_output', [chip('ValidateUiGraphSubgraphAndTreeChip', 'ui_input', 'ui_mid', 'Pure', 'evaluateGraphOverviewPlan'), chip('ProjectUiGraphSubgraphAndTreeChip', 'ui_mid', 'ui_output', 'Pure', 'evaluateGraphOverviewPlan')], {
   id: 'UiGraphSubgraphAndTreeChip',
   consumes: ['ProjectCenterGraphPayload', 'GraphFilterOptions'],
@@ -1198,6 +1199,7 @@ export const UiGraphSubgraphAndTreeChip = bindTypedChips('UiGraphSubgraphAndTree
   filterByLeader: filterGraphByLeader,
   buildFallbackTrees: buildFallbackTreesFromGraph,});
 
+// cold: &UiProjectionPolicyTable
 export const UiGraphDagLayoutAndStyleChip = bindTypedChips('UiGraphDagLayoutAndStyleChip', 'ui_input', 'ui_output', [chip('ValidateUiGraphDagLayoutAndStyleChip', 'ui_input', 'ui_mid', 'Pure', 'computeDagLayout'), chip('ProjectUiGraphDagLayoutAndStyleChip', 'ui_mid', 'ui_output', 'Pure', 'computeDagLayout')], {
   id: 'UiGraphDagLayoutAndStyleChip',
   consumes: ['SubgraphNodes', 'SubgraphEdges', 'MemberStatusSchemas'],
@@ -1218,6 +1220,7 @@ export const UiGraphDagLayoutAndStyleChip = bindTypedChips('UiGraphDagLayoutAndS
   resolveSocketStyle: resolveGraphSocketStyle,
   resolveFocusTab: resolveGraphNodeFocusTab,});
 
+// cold: &UiProjectionPolicyTable
 export const UiDesignSessionControlChip = bindTypedChips('UiDesignSessionControlChip', 'ui_input', 'ui_output', [chip('ValidateUiDesignSessionControlChip', 'ui_input', 'ui_mid', 'Pure', 'evaluateDesignControlBarPlan'), chip('ProjectUiDesignSessionControlChip', 'ui_mid', 'ui_output', 'Pure', 'evaluateDesignControlBarPlan')], {
   id: 'UiDesignSessionControlChip',
   consumes: ['DesignSessionSnapshot', 'ProvidersPoolConfig', 'DesignNavFilter'],
@@ -1240,6 +1243,7 @@ export const UiDesignSessionControlChip = bindTypedChips('UiDesignSessionControl
   buildNextParticipant: buildNextDraftParticipant,
   resolveTraceTaskId: resolveParticipantLatestTraceTaskId,});
 
+// cold: &UiProjectionPolicyTable
 export const UiDesignRoundFeedAndResultChip = bindTypedChips('UiDesignRoundFeedAndResultChip', 'ui_input', 'ui_output', [chip('ValidateUiDesignRoundFeedAndResultChip', 'ui_input', 'ui_mid', 'Pure', 'evaluateDesignGroupChatFeedPlan'), chip('ProjectUiDesignRoundFeedAndResultChip', 'ui_mid', 'ui_output', 'Pure', 'evaluateDesignGroupChatFeedPlan')], {
   id: 'UiDesignRoundFeedAndResultChip',
   consumes: ['DesignSessionSnapshot'],

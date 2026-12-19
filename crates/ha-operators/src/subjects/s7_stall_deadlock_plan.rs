@@ -387,11 +387,7 @@ fn adjudicate_stall_restart_candidates(
 }
 
 #[compile_chips(typed)]
-pub fn s7_active_stall_sweep_plan<'a>() -> impl CompositeChip<
-    ActiveStallSweepContext<'a>,
-    ActiveStallSweepRequest,
-    Vec<StallRestartCandidatePlan>,
-> {
+pub fn s7_active_stall_sweep_plan<'a>() -> impl CompositeChip<ActiveStallSweepContext<'a>, ActiveStallSweepRequest, Vec<StallRestartCandidatePlan>, > {
     StaticChain::bind_chips(
         "S7ActiveStallSweepPlan",
         "stall_sweep_req",
@@ -976,11 +972,7 @@ fn fold_swarm_root_deadlock_plans(
 }
 
 #[compile_chips(typed)]
-pub fn s7_zombie_and_swarm_deadlock_plan<'a>() -> impl CompositeChip<
-    ZombieDeadlockContext<'a>,
-    ZombieDeadlockPlanRequest,
-    ZombieDeadlockPlanOutput,
-> {
+pub fn s7_zombie_and_swarm_deadlock_plan<'a>() -> impl CompositeChip<ZombieDeadlockContext<'a>, ZombieDeadlockPlanRequest, ZombieDeadlockPlanOutput, > {
     StaticChain::bind_chips(
         "S7ZombieAndSwarmDeadlockPlan",
         "zombie_deadlock_req",

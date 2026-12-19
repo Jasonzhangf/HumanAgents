@@ -1136,6 +1136,7 @@ function shouldRefreshPanelOnSync(activePanel, coldOverride = null) {
   return Boolean(policy && !policy.standaloneOverlay);
 }
 
+// cold: &UiProjectionPolicyTable
 export const UiPanelOpenTransitionChip = bindTypedChips('UiPanelOpenTransitionChip', 'ui_input', 'ui_output', [chip('ValidateUiPanelOpenTransitionChip', 'ui_input', 'ui_mid', 'Pure', 'evaluatePanelOpenPlan'), chip('ProjectUiPanelOpenTransitionChip', 'ui_mid', 'ui_output', 'Pure', 'evaluatePanelOpenPlan')], {
   id: 'UiPanelOpenTransitionChip',
   consumes: ['PanelOpenRequest', 'ActiveSelectionContext', 'RenderedScopeMetadata'],
@@ -1151,6 +1152,7 @@ export const UiPanelOpenTransitionChip = bindTypedChips('UiPanelOpenTransitionCh
   evaluateTrace: evaluateTraceSemantic,
   parseDocRange: parseDocPathLineRange,});
 
+// cold: &UiProjectionPolicyTable
 export const UiTicketsLedgerChip = bindTypedChips('UiTicketsLedgerChip', 'ui_input', 'ui_output', [chip('ValidateUiTicketsLedgerChip', 'ui_input', 'ui_mid', 'Pure', 'evaluateTicketsLedgerPlan'), chip('ProjectUiTicketsLedgerChip', 'ui_mid', 'ui_output', 'Pure', 'evaluateTicketsLedgerPlan')], {
   id: 'UiTicketsLedgerChip',
   consumes: ['AgentTicketsSlicePage', 'TicketFilterSelection', 'AllTasksSnapshot'],
@@ -1163,6 +1165,7 @@ export const UiTicketsLedgerChip = bindTypedChips('UiTicketsLedgerChip', 'ui_inp
   },
   evaluate: evaluateTicketsLedgerPlan,});
 
+// cold: &UiProjectionPolicyTable
 export const UiBugsLedgerChip = bindTypedChips('UiBugsLedgerChip', 'ui_input', 'ui_output', [chip('ValidateUiBugsLedgerChip', 'ui_input', 'ui_mid', 'Pure', 'evaluateBugsLedgerPlan'), chip('ProjectUiBugsLedgerChip', 'ui_mid', 'ui_output', 'Pure', 'evaluateBugsLedgerPlan')], {
   id: 'UiBugsLedgerChip',
   consumes: ['BugsLedgerSnapshot', 'AutoDispatchStatusMap', 'BugFilterSelection'],
@@ -1178,6 +1181,7 @@ export const UiBugsLedgerChip = bindTypedChips('UiBugsLedgerChip', 'ui_input', '
   normalizeAutomation: normalizeBugAutomationPayload,
   formatCountdown: formatAutoDispatchCountdownText,});
 
+// cold: &UiProjectionPolicyTable
 export const UiProjectCenterDataChip = bindTypedChips('UiProjectCenterDataChip', 'ui_input', 'ui_output', [chip('ValidateUiProjectCenterDataChip', 'ui_input', 'ui_mid', 'Pure', 'evaluateProjectCenterCacheDecision'), chip('ProjectUiProjectCenterDataChip', 'ui_mid', 'ui_output', 'Pure', 'evaluateProjectCenterCacheDecision')], {
   id: 'UiProjectCenterDataChip',
   consumes: ['ProjectCenterCacheState', 'PaginationCursor', 'WorkspaceTopology'],

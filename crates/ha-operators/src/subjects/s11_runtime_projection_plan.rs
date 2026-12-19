@@ -557,11 +557,7 @@ fn diagnose_subtree_call_chain_stall(
 
 /// Compile-time wired S11 callchain activity, stall diagnosis & task live-stats chip.
 #[compile_chips(typed)]
-pub fn s11_callchain_stall_and_live_stats_plan<'a>() -> impl CompositeChip<
-    CallChainStallPlanContext<'a>,
-    CallChainStallPlanRequest,
-    CallChainStallAndStatsOutput,
-> {
+pub fn s11_callchain_stall_and_live_stats_plan<'a>() -> impl CompositeChip<CallChainStallPlanContext<'a>, CallChainStallPlanRequest, CallChainStallAndStatsOutput, > {
     StaticChain::bind_chips(
         "S11CallChainStallAndLiveStatsPlan",
         "callchain_stall_plan_request",
@@ -1178,11 +1174,7 @@ fn fold_effective_window_and_fingerprint(
 
 /// Compile-time wired S11 chat journal boundary, rollback & window fingerprint folding chip.
 #[compile_chips(typed)]
-pub fn s11_chat_journal_fold_and_dedupe_plan<'a>() -> impl CompositeChip<
-    ChatJournalFoldPlanContext<'a>,
-    ChatJournalFoldPlanRequest,
-    FoldedChatSnapshot,
-> {
+pub fn s11_chat_journal_fold_and_dedupe_plan<'a>() -> impl CompositeChip<ChatJournalFoldPlanContext<'a>, ChatJournalFoldPlanRequest, FoldedChatSnapshot, > {
     StaticChain::bind_chips(
         "S11ChatJournalFoldAndDedupePlan",
         "chat_journal_fold_plan_request",
@@ -1609,11 +1601,7 @@ fn classify_rollback_archive_and_rewind_targets(
 
 /// Compile-time wired S11 session rollback target validation, inheritance & task partitioning chip.
 #[compile_chips(typed)]
-pub fn s11_session_rollback_and_rerun_plan<'a>() -> impl CompositeChip<
-    SessionRollbackPlanContext<'a>,
-    SessionRollbackPlanRequest,
-    SessionRollbackExecutionPlan,
-> {
+pub fn s11_session_rollback_and_rerun_plan<'a>() -> impl CompositeChip<SessionRollbackPlanContext<'a>, SessionRollbackPlanRequest, SessionRollbackExecutionPlan, > {
     StaticChain::bind_chips(
         "S11SessionRollbackAndRerunPlan",
         "session_rollback_plan_request",

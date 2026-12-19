@@ -940,11 +940,7 @@ fn build_ownership_return_settlement_plan(
 /// Compile-time wired S5 Ownership Return Settlement planner (`S5OwnershipReturnSettlement`).
 #[compile_chips(typed)]
 pub fn s5_ownership_return_settlement<'a>(
-) -> impl CompositeChip<
-    OwnershipReturnContext<'a>,
-    OwnershipReturnSettlementRequest,
-    AdmittedOwnershipReturnSettlement,
-> + 'a {
+) -> impl CompositeChip<OwnershipReturnContext<'a>, OwnershipReturnSettlementRequest, AdmittedOwnershipReturnSettlement, > + 'a {
     StaticChain::bind_chips(
         "S5OwnershipReturnSettlement",
         "ownership_return_settlement_request",
@@ -1052,11 +1048,7 @@ fn build_hybrid_peer_handoff_settlement_plan(
 /// Compile-time wired S5 Hybrid Peer Handoff Settlement planner (`S5HybridPeerHandoffSettlement`).
 #[compile_chips(typed)]
 pub fn s5_hybrid_peer_handoff_settlement<'a>(
-) -> impl CompositeChip<
-    HybridPeerHandoffContext<'a>,
-    HybridPeerHandoffRequest,
-    AdmittedHybridPeerHandoffPlan,
-> + 'a {
+) -> impl CompositeChip<HybridPeerHandoffContext<'a>, HybridPeerHandoffRequest, AdmittedHybridPeerHandoffPlan, > + 'a {
     StaticChain::bind_chips(
         "S5HybridPeerHandoffSettlement",
         "hybrid_peer_handoff_request",

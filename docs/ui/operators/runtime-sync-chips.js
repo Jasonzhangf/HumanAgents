@@ -861,6 +861,7 @@ function evaluateSseFlushBatch(hotInput = {}, coldOverride = null) {
   };
 }
 
+// cold: &UiProjectionPolicyTable
 export const UiBootTierPlanChip = bindTypedChips('UiBootTierPlanChip', 'ui_input', 'ui_output', [chip('ValidateUiBootTierPlanChip', 'ui_input', 'ui_mid', 'Pure', 'evaluateBootTierPlan'), chip('ProjectUiBootTierPlanChip', 'ui_mid', 'ui_output', 'Pure', 'evaluateBootTierPlan')], {
   id: 'UiBootTierPlanChip',
   consumes: ['NavEpochState', 'ModuleLoadSpec', 'SessionVisibility'],
@@ -874,6 +875,7 @@ export const UiBootTierPlanChip = bindTypedChips('UiBootTierPlanChip', 'ui_input
   evaluate: evaluateBootTierPlan,
   evaluateTrailing: evaluatePostRefreshTrailing,});
 
+// cold: &UiProjectionPolicyTable
 export const UiSseIntakeChip = bindTypedChips('UiSseIntakeChip', 'ui_input', 'ui_output', [chip('ValidateUiSseIntakeChip', 'ui_input', 'ui_mid', 'Pure', 'evaluateSseDeltaIntake'), chip('ProjectUiSseIntakeChip', 'ui_mid', 'ui_output', 'Pure', 'evaluateSseDeltaIntake')], {
   id: 'UiSseIntakeChip',
   consumes: ['SseRawDeltaSignal', 'ActiveViewContext', 'LifecycleWatchdogSignal'],
@@ -887,6 +889,7 @@ export const UiSseIntakeChip = bindTypedChips('UiSseIntakeChip', 'ui_input', 'ui
   evaluate: evaluateSseDeltaIntake,
   evaluateLifecycle: evaluateSseLifecycleIntake,});
 
+// cold: &UiProjectionPolicyTable
 export const UiSseFlushBatchChip = bindTypedChips('UiSseFlushBatchChip', 'ui_input', 'ui_output', [chip('ValidateUiSseFlushBatchChip', 'ui_input', 'ui_mid', 'Pure', 'evaluateSseFlushBatch'), chip('ProjectUiSseFlushBatchChip', 'ui_mid', 'ui_output', 'Pure', 'evaluateSseFlushBatch')], {
   id: 'UiSseFlushBatchChip',
   consumes: ['PendingSseLedgerSnapshot', 'NavEpochState', 'ModuleLoadSpec'],

@@ -738,11 +738,7 @@ fn render_local_browser_env_section_chip(
 /// 2-stage zero-IO compiled pure chip (`S5LocalBrowserStrategyPlan`) adjudicating local browser
 /// capabilities against `LocalBrowserStrategyTable` and rendering the prompt directive.
 #[appsdk_chip_compiler::compile_chips(typed)]
-pub fn s5_local_browser_strategy_plan() -> impl pipeline_runtime::ontology::CompositeChip<
-    LocalBrowserStrategyTable,
-    LocalBrowserCapabilities,
-    LocalBrowserStrategyResolution,
-> {
+pub fn s5_local_browser_strategy_plan() -> impl pipeline_runtime::ontology::CompositeChip<LocalBrowserStrategyTable, LocalBrowserCapabilities, LocalBrowserStrategyResolution, > {
     use pipeline_runtime::ontology::{Chip, Effect, StaticChain};
     StaticChain::bind_chips(
         "S5LocalBrowserStrategyPlan",
@@ -1617,11 +1613,7 @@ fn render_static_system_prompt_blocks<'a>(
 
 /// 3-stage compile-time wired static system prompt assembly chip (`S5StaticSystemPromptPlan`).
 #[appsdk_chip_compiler::compile_chips(typed)]
-pub fn s5_static_system_prompt_plan<'a>() -> impl pipeline_runtime::ontology::CompositeChip<
-    WorkspaceInstructionPolicyTable,
-    StaticPromptAssembleRequest<'a>,
-    String,
-> {
+pub fn s5_static_system_prompt_plan<'a>() -> impl pipeline_runtime::ontology::CompositeChip<WorkspaceInstructionPolicyTable, StaticPromptAssembleRequest<'a>, String, > {
     use pipeline_runtime::ontology::{Chip, Effect, StaticChain};
     StaticChain::bind_chips(
         "S5StaticSystemPromptPlan",

@@ -577,11 +577,7 @@ fn synthesize_post_decision_output_plan(
 
 /// Compile-time wired S5 model output telemetry & step execution planner.
 #[compile_chips(typed)]
-pub fn s5_stream_step_output_adjudicator<'a>() -> impl CompositeChip<
-    StreamStepOutputContext<'a>,
-    StreamStepOutputRequest,
-    StreamStepOutputPlan,
-> {
+pub fn s5_stream_step_output_adjudicator<'a>() -> impl CompositeChip<StreamStepOutputContext<'a>, StreamStepOutputRequest, StreamStepOutputPlan, > {
     StaticChain::bind_chips(
         "S5StreamStepOutputAdjudicator",
         "stream_step_output_request",
@@ -842,11 +838,7 @@ fn synthesize_stream_error_settlement_plan(
 
 /// Compile-time wired S5 stream step error classification & failover/escalation planner.
 #[compile_chips(typed)]
-pub fn s5_stream_step_error_adjudicator<'a>() -> impl CompositeChip<
-    StreamStepErrorContext<'a>,
-    StreamStepErrorRequest,
-    StreamStepErrorPlan,
-> {
+pub fn s5_stream_step_error_adjudicator<'a>() -> impl CompositeChip<StreamStepErrorContext<'a>, StreamStepErrorRequest, StreamStepErrorPlan, > {
     StaticChain::bind_chips(
         "S5StreamStepErrorAdjudicator",
         "stream_step_error_request",

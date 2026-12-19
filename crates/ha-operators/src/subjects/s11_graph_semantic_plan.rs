@@ -260,11 +260,7 @@ fn synthesize_dead_producer_recovery(
 
 /// Compile-time wired S11 upstream dependency readiness & dead-producer recovery chip.
 #[compile_chips(typed)]
-pub fn s11_upstream_dep_readiness_plan<'a>() -> impl CompositeChip<
-    UpstreamDepReadinessContext<'a>,
-    UpstreamDepReadinessRequest,
-    EvaluatedTaskUpstreamDeps,
-> {
+pub fn s11_upstream_dep_readiness_plan<'a>() -> impl CompositeChip<UpstreamDepReadinessContext<'a>, UpstreamDepReadinessRequest, EvaluatedTaskUpstreamDeps, > {
     StaticChain::bind_chips(
         "S11UpstreamDepReadinessPlan",
         "upstream_dep_readiness_request",
@@ -613,11 +609,7 @@ fn synthesize_one_line_node_semantic_summary(
 
 /// Compile-time wired S11 graph node semantic title, badge & summary abstraction chip.
 #[compile_chips(typed)]
-pub fn s11_graph_semantic_abstraction_plan<'a>() -> impl CompositeChip<
-    GraphSemanticAbstractionContext<'a>,
-    GraphSemanticAbstractionRequest,
-    GraphSemanticAbstractionOutput,
-> {
+pub fn s11_graph_semantic_abstraction_plan<'a>() -> impl CompositeChip<GraphSemanticAbstractionContext<'a>, GraphSemanticAbstractionRequest, GraphSemanticAbstractionOutput, > {
     StaticChain::bind_chips(
         "S11GraphSemanticAbstractionPlan",
         "graph_semantic_abstraction_request",
@@ -836,11 +828,7 @@ fn relax_longest_weighted_critical_path<'a>(
 
 /// Compile-time wired S11 cycle-safe DAG longest-weighted critical path chip.
 #[compile_chips(typed)]
-pub fn s11_graph_critical_path_plan<'a>() -> impl CompositeChip<
-    GraphCriticalPathContext<'a>,
-    GraphCriticalPathRequest,
-    GraphCriticalPathResult,
-> {
+pub fn s11_graph_critical_path_plan<'a>() -> impl CompositeChip<GraphCriticalPathContext<'a>, GraphCriticalPathRequest, GraphCriticalPathResult, > {
     StaticChain::bind_chips(
         "S11GraphCriticalPathPlan",
         "graph_critical_path_request",

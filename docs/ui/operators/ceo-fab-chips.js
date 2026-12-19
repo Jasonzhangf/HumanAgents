@@ -242,6 +242,7 @@ export function clampCeoFabPosition({
   return { x: clampedX, y: clampedY };
 }
 
+// cold: &UiProjectionPolicyTable
 export const UiCeoFabStateChip = bindTypedChips('UiCeoFabStateChip', 'ui_input', 'ui_output', [chip('ValidateUiCeoFabStateChip', 'ui_input', 'ui_mid', 'Pure', 'evaluateCeoFabState'), chip('ProjectUiCeoFabStateChip', 'ui_mid', 'ui_output', 'Pure', 'evaluateCeoFabState')], {
   id: 'UiCeoFabStateChip',
   consumes: ['AllTasksSnapshot', 'GlobalProjects', 'AuthoritativeProjection', 'ActiveIntakes', 'ViewRoute'],

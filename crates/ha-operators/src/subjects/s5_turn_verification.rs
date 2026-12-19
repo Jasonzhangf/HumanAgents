@@ -636,11 +636,7 @@ fn route_backend_or_model_step(
 /// Compile-time wired S5 live stream step routing chip (`S5StreamStepRoute`).
 #[compile_chips(typed)]
 pub fn s5_stream_step_route(
-) -> impl CompositeChip<
-    S5StreamStepRoutePolicyTable,
-    StreamStepRouteRequest,
-    AdmittedStreamStepRoute,
-> {
+) -> impl CompositeChip<S5StreamStepRoutePolicyTable, StreamStepRouteRequest, AdmittedStreamStepRoute, > {
     StaticChain::bind_chips(
         "S5StreamStepRoute",
         "stream_step_route_request",
@@ -901,11 +897,7 @@ fn adjudicate_engineering_delivery(
 /// Compile-time wired S5 engineering delivery acceptance chip (`S5ReviewAcceptance`).
 #[compile_chips(typed)]
 pub fn s5_review_acceptance(
-) -> impl CompositeChip<
-    S5ReviewAcceptancePolicyTable,
-    ReviewAcceptanceRequest,
-    AdmittedReviewAcceptance,
-> {
+) -> impl CompositeChip<S5ReviewAcceptancePolicyTable, ReviewAcceptanceRequest, AdmittedReviewAcceptance, > {
     StaticChain::bind_chips(
         "S5ReviewAcceptance",
         "review_acceptance_request",
@@ -1391,11 +1383,7 @@ fn decide_checkpoint_rotation_action(
 /// Compile-time wired S5 checkpoint rotation response chip (`S5CheckpointRotationResponse`).
 #[compile_chips(typed)]
 pub fn s5_checkpoint_rotation_response(
-) -> impl CompositeChip<
-    S5CheckpointRotationPolicyTable,
-    CheckpointRotationResponseRequest,
-    CheckpointRotationAction,
-> {
+) -> impl CompositeChip<S5CheckpointRotationPolicyTable, CheckpointRotationResponseRequest, CheckpointRotationAction, > {
     StaticChain::bind_chips(
         "S5CheckpointRotationResponse",
         "checkpoint_rotation_response_request",

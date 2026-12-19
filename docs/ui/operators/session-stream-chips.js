@@ -2156,6 +2156,7 @@ function evaluateSessionTimelineAndLiveZonePlan(input = {}, tablesOverride = nul
   };
 }
 
+// cold: &UiProjectionPolicyTable
 export const UiSessionChannelAndDispatchChip = bindTypedChips('UiSessionChannelAndDispatchChip', 'ui_input', 'ui_output', [chip('ValidateUiSessionChannelAndDispatchChip', 'ui_input', 'ui_mid', 'Pure', 'evaluateMessagePresentationPlan'), chip('ProjectUiSessionChannelAndDispatchChip', 'ui_mid', 'ui_output', 'Pure', 'evaluateMessagePresentationPlan')], {
   id: 'UiSessionChannelAndDispatchChip',
   consumes: ['SessionMessageRecord', 'WorkspaceTopology', 'TaskDispatchSnapshot'],
@@ -2182,6 +2183,7 @@ export const UiSessionChannelAndDispatchChip = bindTypedChips('UiSessionChannelA
   buildHistoryPreview: buildHistoryDeliveryPreview,
   formatTimeGap: formatTimeGapLabel,});
 
+// cold: &UiProjectionPolicyTable
 export const UiTaskPillAndTopDockChip = bindTypedChips('UiTaskPillAndTopDockChip', 'ui_input', 'ui_output', [chip('ValidateUiTaskPillAndTopDockChip', 'ui_input', 'ui_mid', 'Pure', 'evaluateTaskPillBarPlan'), chip('ProjectUiTaskPillAndTopDockChip', 'ui_mid', 'ui_output', 'Pure', 'evaluateTaskPillBarPlan')], {
   id: 'UiTaskPillAndTopDockChip',
   consumes: ['AgentSelection', 'AllTasksSnapshot', 'TopDockTabState'],
@@ -2195,6 +2197,7 @@ export const UiTaskPillAndTopDockChip = bindTypedChips('UiTaskPillAndTopDockChip
   evaluateTopDock: evaluateTopDockPlan,
   collectScopedTasks: collectUserFacingScopedTasksPure,});
 
+// cold: &UiProjectionPolicyTable
 export const UiJournalStreamFoldChip = bindTypedChips('UiJournalStreamFoldChip', 'ui_input', 'ui_output', [chip('ValidateUiJournalStreamFoldChip', 'ui_input', 'ui_mid', 'Pure', 'evaluateJournalStreamFoldPlan'), chip('ProjectUiJournalStreamFoldChip', 'ui_mid', 'ui_output', 'Pure', 'evaluateJournalStreamFoldPlan')], {
   id: 'UiJournalStreamFoldChip',
   consumes: ['FocusedTaskSnapshot', 'RawJournalEntryStream'],
@@ -2214,6 +2217,7 @@ export const UiJournalStreamFoldChip = bindTypedChips('UiJournalStreamFoldChip',
   resolveStepDisplayMeta: resolveLiveStepDisplayMeta,
   deriveLiveSummary: deriveLiveStepSummaryPure,});
 
+// cold: &UiProjectionPolicyTable
 export const UiSessionLiveZoneAndTimelineChip = bindTypedChips('UiSessionLiveZoneAndTimelineChip', 'ui_input', 'ui_output', [chip('ValidateUiSessionLiveZoneAndTimelineChip', 'ui_input', 'ui_mid', 'Pure', 'evaluateSessionTimelineAndLiveZonePlan'), chip('ProjectUiSessionLiveZoneAndTimelineChip', 'ui_mid', 'ui_output', 'Pure', 'evaluateSessionTimelineAndLiveZonePlan')], {
   id: 'UiSessionLiveZoneAndTimelineChip',
   consumes: ['SessionMessagesWindow', 'ScopedTasksSnapshot', 'ActiveIntakesList', 'DesignRunSnapshot'],

@@ -1029,11 +1029,7 @@ fn project_dead_upstream_audit_phases(
 /// (`S11_DEAD_UPSTREAM_AUDIT_PROJECTION`).
 #[compile_chips(typed)]
 pub fn s11_dead_upstream_audit_projection<'a>(
-) -> impl CompositeChip<
-    DeadUpstreamAuditProjectionContext<'a>,
-    DeadUpstreamAuditProjectionRequest,
-    DeadUpstreamGraphAuditView,
-> {
+) -> impl CompositeChip<DeadUpstreamAuditProjectionContext<'a>, DeadUpstreamAuditProjectionRequest, DeadUpstreamGraphAuditView, > {
     StaticChain::bind_chips(
         "S11DeadUpstreamAuditProjection",
         "dead_upstream_audit_projection_request",

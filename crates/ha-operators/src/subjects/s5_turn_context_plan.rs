@@ -1246,11 +1246,7 @@ fn reconcile_cached_live_resume_prefix(
 /// and cached `LiveTurnContext` `Continue` / `Refresh` / `Rebuild` reconciliation.
 #[compile_chips(typed)]
 pub fn s5_turn_context_prefix_and_resume_plan<'a>(
-) -> impl CompositeChip<
-    TurnContextPrefixContext<'a>,
-    TurnContextPrefixRequest,
-    AdmittedTurnContextPrefixPlan,
-> {
+) -> impl CompositeChip<TurnContextPrefixContext<'a>, TurnContextPrefixRequest, AdmittedTurnContextPrefixPlan, > {
     StaticChain::bind_chips(
         "S5TurnContextPrefixAndResumePlan",
         "prefix_req",
@@ -1788,11 +1784,7 @@ fn compose_tail_layers_and_diagnosis(
 /// and composes ordered `TURN_LAYERS` tail rules.
 #[compile_chips(typed)]
 pub fn s5_turn_context_tail_projection_plan<'a>(
-) -> impl CompositeChip<
-    TurnContextTailContext<'a>,
-    TurnContextTailRequest,
-    AdmittedTurnContextAssembly,
-> {
+) -> impl CompositeChip<TurnContextTailContext<'a>, TurnContextTailRequest, AdmittedTurnContextAssembly, > {
     StaticChain::bind_chips(
         "S5TurnContextTailProjectionPlan",
         "tail_req",
@@ -2254,11 +2246,7 @@ fn fit_auxiliary_compaction_prompt(
 /// folds older checkpoint history when triggered, or slices & excerpts an auxiliary compaction prompt.
 #[compile_chips(typed)]
 pub fn s5_step_context_budget_plan<'a>(
-) -> impl CompositeChip<
-    StepContextBudgetContext<'a>,
-    StepContextBudgetRequest,
-    AdmittedStepContextBudgetOutcome,
-> {
+) -> impl CompositeChip<StepContextBudgetContext<'a>, StepContextBudgetRequest, AdmittedStepContextBudgetOutcome, > {
     StaticChain::bind_chips(
         "S5StepContextBudgetPlan",
         "step_budget_req",
@@ -2725,11 +2713,7 @@ fn split_displaced_retained_steps_or_publish(
 /// Compile-time validated pure circuit #5: adjudicates post-rotation `Stage::Final` token budget
 /// and splits displaced retained assistant/tool steps when the new handoff exceeds the replaced prefix.
 #[compile_chips(typed)]
-pub fn s5_checkpoint_rotation_commit_plan<'a>() -> impl CompositeChip<
-    CheckpointRotationCommitContext<'a>,
-    CheckpointRotationCommitRequest,
-    AdmittedCheckpointRotationDecision,
-> {
+pub fn s5_checkpoint_rotation_commit_plan<'a>() -> impl CompositeChip<CheckpointRotationCommitContext<'a>, CheckpointRotationCommitRequest, AdmittedCheckpointRotationDecision, > {
     StaticChain::bind_chips(
         "S5CheckpointRotationCommitPlan",
         "rotation_commit_req",

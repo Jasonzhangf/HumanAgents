@@ -563,11 +563,7 @@ fn synthesize_explicit_conclusion_payload(
 
 /// Compile-time wired S5 explicit/CEO session terminal conclusion purity & payload planner.
 #[compile_chips(typed)]
-pub fn s5_explicit_session_conclusion_plan<'a>() -> impl CompositeChip<
-    ExplicitConclusionPlanContext<'a>,
-    ExplicitConclusionPlanRequest,
-    ExplicitConclusionPlan,
-> {
+pub fn s5_explicit_session_conclusion_plan<'a>() -> impl CompositeChip<ExplicitConclusionPlanContext<'a>, ExplicitConclusionPlanRequest, ExplicitConclusionPlan, > {
     StaticChain::bind_chips(
         "S5ExplicitSessionConclusionPlan",
         "explicit_conclusion_plan_request",
@@ -834,11 +830,7 @@ fn adjudicate_ticket_engineering_acceptance(
 
 /// Compile-time wired S5 ticket delivery acceptance circuit (`S5TicketDeliveryAcceptancePlan`).
 #[compile_chips(typed)]
-pub fn s5_ticket_delivery_acceptance_plan<'a>() -> impl CompositeChip<
-    TicketAcceptancePlanContext<'a>,
-    TicketAcceptancePlanRequest,
-    EngineeringDeliveryAcceptanceVerdict,
-> {
+pub fn s5_ticket_delivery_acceptance_plan<'a>() -> impl CompositeChip<TicketAcceptancePlanContext<'a>, TicketAcceptancePlanRequest, EngineeringDeliveryAcceptanceVerdict, > {
     StaticChain::bind_chips(
         "S5TicketDeliveryAcceptancePlan",
         "ticket_acceptance_plan_request",

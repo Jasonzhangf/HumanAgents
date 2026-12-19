@@ -60,6 +60,7 @@ pub struct ToolSurfaceRouteRule {
 // @table:decisions object=ToolSurfaceRoute module=s5_tool_sandbox
 pub const TOOL_SURFACE_ROUTE_TABLE: &[ToolSurfaceRouteRule] = &[
     ToolSurfaceRouteRule { wire_name: "read_file", surface: ToolSurfaceKind::ReadFile },
+    ToolSurfaceRouteRule { wire_name: "read_image", surface: ToolSurfaceKind::ReadFile },
     ToolSurfaceRouteRule { wire_name: "file.read", surface: ToolSurfaceKind::ReadFile },
     ToolSurfaceRouteRule { wire_name: "write_file", surface: ToolSurfaceKind::WriteFile },
     ToolSurfaceRouteRule { wire_name: "file.write", surface: ToolSurfaceKind::WriteFile },

@@ -287,4 +287,5 @@ export function planComposerSubmit({
   return matched[0].build(ctx);
 }
 
+// cold: &UiProjectionPolicyTable
 export const UiComposerSubmitCircuit = bindTypedChips('UiComposerSubmitCircuit', 'ui_input', 'ui_output', [chip('ValidateUiComposerSubmit', 'ui_input', 'ui_mid', 'Pure', 'evaluateUiState'), chip('ProjectUiComposerSubmit', 'ui_mid', 'ui_output', 'Pure', 'evaluateUiState')]);

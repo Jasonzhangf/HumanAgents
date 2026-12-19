@@ -499,11 +499,7 @@ fn synthesize_design_deliverable_plan(
 /// Compile-time wired 2-stage S8 Design Deliverable & Bug Conversion planner (`S8DesignDeliverablePlan`).
 #[compile_chips(typed)]
 pub fn s8_design_deliverable_plan<'a>(
-) -> impl CompositeChip<
-    DesignDeliverableContext<'a>,
-    DesignDeliverablePlanRequest,
-    AdmittedDesignDeliverablePlan,
-> + 'a {
+) -> impl CompositeChip<DesignDeliverableContext<'a>, DesignDeliverablePlanRequest, AdmittedDesignDeliverablePlan, > + 'a {
     StaticChain::bind_chips(
         "S8DesignDeliverablePlan",
         "design_deliverable_plan_request",
@@ -686,11 +682,7 @@ fn adjudicate_design_round_next_step(
 /// Compile-time wired 2-stage S8 Design Round Settlement planner (`S8DesignRoundSettlement`).
 #[compile_chips(typed)]
 pub fn s8_design_round_settlement<'a>(
-) -> impl CompositeChip<
-    DesignRoundSettlementContext<'a>,
-    DesignRoundSettlementRequest,
-    AdmittedDesignRoundOutcome,
-> + 'a {
+) -> impl CompositeChip<DesignRoundSettlementContext<'a>, DesignRoundSettlementRequest, AdmittedDesignRoundOutcome, > + 'a {
     StaticChain::bind_chips(
         "S8DesignRoundSettlement",
         "design_round_settlement_request",

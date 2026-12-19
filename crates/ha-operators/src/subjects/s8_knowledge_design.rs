@@ -213,11 +213,7 @@ fn resolve_memory_settlement_plan(
 /// Single authoritative S8 memory approval settlement chip.
 #[compile_chips(typed)]
 pub fn s8_memory_settlement(
-) -> impl CompositeChip<
-    S8MemorySettlementPolicyTable,
-    MemorySettlementRequest,
-    AdmittedMemorySettlement,
-> {
+) -> impl CompositeChip<S8MemorySettlementPolicyTable, MemorySettlementRequest, AdmittedMemorySettlement, > {
     StaticChain::bind_chips(
         "S8MemorySettlement",
         "memory_settlement_request",
@@ -342,11 +338,7 @@ fn adjudicate_design_transition(
 /// Single authoritative S8 collaborative design admission chip.
 #[compile_chips(typed)]
 pub fn s8_design_admission(
-) -> impl CompositeChip<
-    S8DesignAdmissionPolicyTable,
-    DesignAdmissionRequest,
-    AdmittedDesignTransition,
-> {
+) -> impl CompositeChip<S8DesignAdmissionPolicyTable, DesignAdmissionRequest, AdmittedDesignTransition, > {
     StaticChain::bind_chips(
         "S8DesignAdmission",
         "design_admission_request",

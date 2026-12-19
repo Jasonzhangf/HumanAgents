@@ -313,4 +313,5 @@ export function mergeTaskPreservingFullPayload(prev, next) {
   };
 }
 
+// cold: &UiProjectionPolicyTable
 export const UiTaskResultExpandCircuit = bindTypedChips('UiTaskResultExpandCircuit', 'ui_input', 'ui_output', [chip('ValidateUiTaskResultExpand', 'ui_input', 'ui_mid', 'Pure', 'evaluateUiState'), chip('ProjectUiTaskResultExpand', 'ui_mid', 'ui_output', 'Pure', 'evaluateUiState')]);

@@ -3724,11 +3724,7 @@ fn compute_critical_path_and_audit_overlay(
 
 /// Compile-time wired S11 Project Center execution DAG, critical-path & dead-upstream audit chip (`S11ExecutionGraph`).
 #[compile_chips(typed)]
-pub fn s11_execution_graph() -> impl CompositeChip<
-    ProjectCenterReadContext,
-    ProjectExecutionGraphRequest,
-    AdmittedProjectExecutionGraph,
-> {
+pub fn s11_execution_graph() -> impl CompositeChip<ProjectCenterReadContext, ProjectExecutionGraphRequest, AdmittedProjectExecutionGraph, > {
     StaticChain::bind_chips(
         "S11ExecutionGraph",
         "project_execution_graph_request",

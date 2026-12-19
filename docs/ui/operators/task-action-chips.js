@@ -611,6 +611,7 @@ function evaluateRerunBannerPlan({ seq = 0, message = null, currentAgentKey = ''
   };
 }
 
+// cold: &UiProjectionPolicyTable
 export const UiWaitingAnswerRouteChip = bindTypedChips('UiWaitingAnswerRouteChip', 'ui_input', 'ui_output', [chip('ValidateUiWaitingAnswerRouteChip', 'ui_input', 'ui_mid', 'Pure', 'evaluateWaitingAnswerPlan'), chip('ProjectUiWaitingAnswerRouteChip', 'ui_mid', 'ui_output', 'Pure', 'evaluateWaitingAnswerPlan')], {
   id: 'UiWaitingAnswerRouteChip',
   consumes: ['WaitingFormSubmission', 'MultiChoiceSelectionSet', 'ProjectAgentDirectory'],
@@ -622,6 +623,7 @@ export const UiWaitingAnswerRouteChip = bindTypedChips('UiWaitingAnswerRouteChip
   evaluate: evaluateWaitingAnswerPlan,
   evaluateOptionToggle: evaluateAskOptionTogglePlan,});
 
+// cold: &UiProjectionPolicyTable
 export const UiOverlayAndPopoverChip = bindTypedChips('UiOverlayAndPopoverChip', 'ui_input', 'ui_output', [chip('ValidateUiOverlayAndPopoverChip', 'ui_input', 'ui_mid', 'Pure', 'evaluateDiffPopoverPlacement'), chip('ProjectUiOverlayAndPopoverChip', 'ui_mid', 'ui_output', 'Pure', 'evaluateDiffPopoverPlacement')], {
   id: 'UiOverlayAndPopoverChip',
   consumes: ['AnchorAndViewportRects', 'EncodedDiffAttributes', 'LightboxGalleryState', 'TopDockAndPillState'],
@@ -638,6 +640,7 @@ export const UiOverlayAndPopoverChip = bindTypedChips('UiOverlayAndPopoverChip',
   evaluateTopDockPill: evaluateTopDockAndPillPlan,
   evaluateEscape: evaluateEscapeDismissPlan,});
 
+// cold: &UiProjectionPolicyTable
 export const UiSessionCardFocusAndBatchChip = bindTypedChips('UiSessionCardFocusAndBatchChip', 'ui_input', 'ui_output', [chip('ValidateUiSessionCardFocusAndBatchChip', 'ui_input', 'ui_mid', 'Pure', 'evaluateSessionCardClickPlan'), chip('ProjectUiSessionCardFocusAndBatchChip', 'ui_mid', 'ui_output', 'Pure', 'evaluateSessionCardClickPlan')], {
   id: 'UiSessionCardFocusAndBatchChip',
   consumes: ['BoardBatchSelectionTokens', 'SessionFeedClickFacts', 'ChatMessageSnapshot', 'AuditCreatedTask'],

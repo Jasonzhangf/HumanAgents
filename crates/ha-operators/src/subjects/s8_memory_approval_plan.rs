@@ -767,11 +767,7 @@ fn synthesize_memory_audit_inbox_and_task_plan(
 
 /// Compile-time wired S8 closed-task memory curation activation planner.
 #[compile_chips(typed)]
-pub fn s8_memory_curation_activation_plan<'a>() -> impl CompositeChip<
-    MemoryCurationActivationContext<'a>,
-    MemoryCurationActivationRequest,
-    MemoryCurationActivationPlan,
-> {
+pub fn s8_memory_curation_activation_plan<'a>() -> impl CompositeChip<MemoryCurationActivationContext<'a>, MemoryCurationActivationRequest, MemoryCurationActivationPlan, > {
     StaticChain::bind_chips(
         "S8MemoryCurationActivationPlan",
         "memory_curation_activation_request",
@@ -916,11 +912,7 @@ fn project_pending_memory_views(
 
 /// Compile-time wired S8 pending memory projection circuit (`S8PendingMemoryProjectionAndReviewPlan`).
 #[compile_chips(typed)]
-pub fn s8_pending_memory_projection_plan<'a>() -> impl CompositeChip<
-    PendingMemoryProjectionContext<'a>,
-    PendingMemoryProjectionRequest,
-    PendingMemoryProjectionOutput,
-> {
+pub fn s8_pending_memory_projection_plan<'a>() -> impl CompositeChip<PendingMemoryProjectionContext<'a>, PendingMemoryProjectionRequest, PendingMemoryProjectionOutput, > {
     StaticChain::bind_chips(
         "S8PendingMemoryProjectionAndReviewPlan",
         "pending_memory_projection_request",

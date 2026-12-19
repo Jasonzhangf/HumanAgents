@@ -65,3 +65,4 @@ pub trait L0FilterProjection<C>: Sized {
 pub fn l0_filter_projection<C, R: L0FilterProjection<C>>(cold: &C, req: R) -> Result<R::Output, String> {
     R::project(cold, req)
 }
+

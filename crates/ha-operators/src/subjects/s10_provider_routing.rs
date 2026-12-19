@@ -1321,11 +1321,7 @@ fn transition_provider_congestion_and_delay(
 /// Pure compile-time-typed S10 congestion feedback & backoff-delay chip.
 #[compile_chips(typed)]
 pub fn s10_provider_congestion_feedback(
-) -> impl CompositeChip<
-    S10ProviderCongestionPolicyTable,
-    ProviderCongestionFeedbackRequest,
-    AdmittedProviderCongestionFeedback,
->
+) -> impl CompositeChip<S10ProviderCongestionPolicyTable, ProviderCongestionFeedbackRequest, AdmittedProviderCongestionFeedback, >
 {
     StaticChain::bind_chips(
         "S10ProviderCongestionFeedback",

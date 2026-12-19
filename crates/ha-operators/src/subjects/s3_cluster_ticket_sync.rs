@@ -627,11 +627,7 @@ fn resolve_local_ticket_return_payload(
 
 /// Compile-time wired S3 cross-machine terminal ticket recovery circuit (`S3RemoteTicketRecoveryPlan`).
 #[compile_chips(typed)]
-pub fn s3_remote_ticket_recovery_plan<'a>() -> impl CompositeChip<
-    RemoteTicketRecoveryContext<'a>,
-    RemoteTicketRecoveryRequest,
-    RemoteTicketRecoveryPlan,
-> {
+pub fn s3_remote_ticket_recovery_plan<'a>() -> impl CompositeChip<RemoteTicketRecoveryContext<'a>, RemoteTicketRecoveryRequest, RemoteTicketRecoveryPlan, > {
     StaticChain::bind_chips(
         "S3RemoteTicketRecoveryPlan",
         "remote_ticket_recovery_request",
@@ -905,11 +901,7 @@ fn synthesize_ceo_report_notification_plan(
 
 /// Compile-time wired S3 incoming cross-machine ticket report settlement circuit.
 #[compile_chips(typed)]
-pub fn s3_incoming_ticket_report_settlement_plan<'a>() -> impl CompositeChip<
-    IncomingTicketReportContext<'a>,
-    IncomingTicketReportRequest,
-    IncomingTicketReportPlan,
-> {
+pub fn s3_incoming_ticket_report_settlement_plan<'a>() -> impl CompositeChip<IncomingTicketReportContext<'a>, IncomingTicketReportRequest, IncomingTicketReportPlan, > {
     StaticChain::bind_chips(
         "S3IncomingTicketReportSettlementPlan",
         "incoming_ticket_report_request",
@@ -1097,11 +1089,7 @@ fn synthesize_ceo_provider_repair_directive(
 
 /// Compile-time wired S9 provider error Active CEO intake & deduplication circuit.
 #[compile_chips(typed)]
-pub fn s9_provider_error_intake_plan<'a>() -> impl CompositeChip<
-    ProviderErrorIntakeContext<'a>,
-    ProviderErrorIntakeRequest,
-    ProviderErrorIntakePlan,
-> {
+pub fn s9_provider_error_intake_plan<'a>() -> impl CompositeChip<ProviderErrorIntakeContext<'a>, ProviderErrorIntakeRequest, ProviderErrorIntakePlan, > {
     StaticChain::bind_chips(
         "S9ProviderErrorIntakePlan",
         "provider_error_intake_request",

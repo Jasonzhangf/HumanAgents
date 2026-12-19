@@ -575,11 +575,7 @@ fn resolve_task_create_route(
 
 /// Compile-time wired S4 Task create admission chip (`S4TaskCreateAdmission`).
 #[compile_chips(typed)]
-pub fn s4_task_create_admission() -> impl CompositeChip<
-    HashMap<String, TaskSnapshot>,
-    TaskCreateAdmissionRequest,
-    Result<AdmittedTaskCreate, KernelError>,
-> {
+pub fn s4_task_create_admission() -> impl CompositeChip<HashMap<String, TaskSnapshot>, TaskCreateAdmissionRequest, Result<AdmittedTaskCreate, KernelError>, > {
     StaticChain::bind_chips(
         "S4TaskCreateAdmission",
         "task_create_request",
@@ -2374,11 +2370,7 @@ fn plan_dead_upstream_audit_dispatch(
 /// Authoritative S4 compile-time-typed dead-upstream read-only audit dispatch chip.
 #[compile_chips(typed)]
 pub fn s4_dead_upstream_audit_dispatch<'a>(
-) -> impl CompositeChip<
-    DeadUpstreamAuditDispatchContext<'a>,
-    DeadUpstreamAuditDispatchRequest,
-    AdmittedDeadUpstreamAuditDispatch,
-> {
+) -> impl CompositeChip<DeadUpstreamAuditDispatchContext<'a>, DeadUpstreamAuditDispatchRequest, AdmittedDeadUpstreamAuditDispatch, > {
     StaticChain::bind_chips(
         "S4DeadUpstreamAuditDispatch",
         "dead_upstream_audit_dispatch_request",
@@ -2524,11 +2516,7 @@ fn build_dead_upstream_cleanup_task(
 /// Authoritative S4 compile-time-typed Stage-2 dead-upstream cleanup handoff chip.
 #[compile_chips(typed)]
 pub fn s4_dead_upstream_cleanup_handoff<'a>(
-) -> impl CompositeChip<
-    DeadUpstreamCleanupHandoffContext<'a>,
-    DeadUpstreamCleanupHandoffRequest,
-    AdmittedDeadUpstreamCleanupHandoff,
-> {
+) -> impl CompositeChip<DeadUpstreamCleanupHandoffContext<'a>, DeadUpstreamCleanupHandoffRequest, AdmittedDeadUpstreamCleanupHandoff, > {
     StaticChain::bind_chips(
         "S4DeadUpstreamCleanupHandoff",
         "dead_upstream_cleanup_handoff_request",

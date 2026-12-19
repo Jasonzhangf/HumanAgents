@@ -1573,11 +1573,7 @@ fn synthesize_approval_execution_plan(
 
 /// Single authoritative S6 approval resolution planning chip (`S6ApprovalResolutionPlan`).
 #[compile_chips(typed)]
-pub fn s6_approval_resolution_plan() -> impl CompositeChip<
-    S6ApprovalResolutionPolicyTable,
-    ApprovalResolutionRequest,
-    AdmittedApprovalResolutionPlan,
-> {
+pub fn s6_approval_resolution_plan() -> impl CompositeChip<S6ApprovalResolutionPolicyTable, ApprovalResolutionRequest, AdmittedApprovalResolutionPlan, > {
     StaticChain::bind_chips(
         "S6ApprovalResolutionPlan",
         "approval_resolution_request",

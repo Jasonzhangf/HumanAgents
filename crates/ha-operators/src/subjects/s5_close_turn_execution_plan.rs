@@ -398,11 +398,7 @@ fn synthesize_delegated_close_tool_calls(
 /// `review.write_report -> turn.end` execution contract.
 #[compile_chips(typed)]
 pub fn s5_delegated_turn_finish_plan<'a>(
-) -> impl CompositeChip<
-    DelegatedTurnFinishContext<'a>,
-    DelegatedTurnFinishRequest,
-    AdmittedDelegatedTurnFinishPlan,
-> {
+) -> impl CompositeChip<DelegatedTurnFinishContext<'a>, DelegatedTurnFinishRequest, AdmittedDelegatedTurnFinishPlan, > {
     StaticChain::bind_chips(
         "S5DelegatedTurnFinishPlan",
         "delegated_finish_req",
@@ -571,11 +567,7 @@ fn build_turn_end_checkpoint_mutation_spec(
 /// inside `op_turn_end`.
 #[compile_chips(typed)]
 pub fn s5_turn_end_journal_mutation_plan<'a>(
-) -> impl CompositeChip<
-    TurnEndJournalMutationContext<'a>,
-    TurnEndJournalMutationRequest,
-    AdmittedTurnEndJournalMutationPlan,
-> {
+) -> impl CompositeChip<TurnEndJournalMutationContext<'a>, TurnEndJournalMutationRequest, AdmittedTurnEndJournalMutationPlan, > {
     StaticChain::bind_chips(
         "S5TurnEndJournalMutationPlan",
         "journal_mutation_req",
@@ -969,11 +961,7 @@ pub fn s5_delegated_outcome_notice_plan<'a>(
 /// `[review ok]` Swarm Board digest, project auto-rename, and chat emission).
 #[compile_chips(typed)]
 pub fn s5_turn_end_post_commit_plan<'a>(
-) -> impl CompositeChip<
-    TurnEndPostCommitContext<'a>,
-    TurnEndPostCommitRequest,
-    AdmittedTurnEndPostCommitPlan,
-> {
+) -> impl CompositeChip<TurnEndPostCommitContext<'a>, TurnEndPostCommitRequest, AdmittedTurnEndPostCommitPlan, > {
     StaticChain::bind_chips(
         "S5TurnEndPostCommitPlan",
         "post_commit_req",

@@ -593,11 +593,7 @@ fn select_auto_dispatch_candidates(
 /// Compile-time wired 2-stage S2 Bug Auto-Dispatch & Auto-Audit planner (`S2BugAutoDispatchPlan`).
 #[compile_chips(typed)]
 pub fn s2_bug_auto_dispatch_plan<'a>(
-) -> impl CompositeChip<
-    BugAutoDispatchContext<'a>,
-    BugAutoDispatchPlanRequest,
-    AdmittedBugAutoDispatchPlan,
-> + 'a {
+) -> impl CompositeChip<BugAutoDispatchContext<'a>, BugAutoDispatchPlanRequest, AdmittedBugAutoDispatchPlan, > + 'a {
     StaticChain::bind_chips(
         "S2BugAutoDispatchPlan",
         "bug_auto_dispatch_plan_request",

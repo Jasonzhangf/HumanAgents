@@ -517,11 +517,7 @@ fn reconcile_close_terminal_plan_steps(
 }
 
 #[compile_chips(typed)]
-pub fn s4_task_close_settlement_plan<'a>() -> impl CompositeChip<
-    TaskCloseSettlementContext<'a>,
-    TaskCloseSettlementRequest,
-    TaskCloseSettlementOutput,
-> {
+pub fn s4_task_close_settlement_plan<'a>() -> impl CompositeChip<TaskCloseSettlementContext<'a>, TaskCloseSettlementRequest, TaskCloseSettlementOutput, > {
     StaticChain::bind_chips(
         "S4TaskCloseSettlementPlan",
         "close_settlement_req",
@@ -843,11 +839,7 @@ fn rank_tier2_heavy_blob_candidates(
 }
 
 #[compile_chips(typed)]
-pub fn s2_storage_retention_sweep_plan<'a>() -> impl CompositeChip<
-    StorageRetentionContext<'a>,
-    StorageRetentionSweepRequest,
-    StorageRetentionSweepOutput,
-> {
+pub fn s2_storage_retention_sweep_plan<'a>() -> impl CompositeChip<StorageRetentionContext<'a>, StorageRetentionSweepRequest, StorageRetentionSweepOutput, > {
     StaticChain::bind_chips(
         "S2StorageRetentionSweepPlan",
         "retention_sweep_req",
