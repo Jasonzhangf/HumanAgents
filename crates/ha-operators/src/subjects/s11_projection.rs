@@ -939,16 +939,9 @@ impl L0FilterProjection<DeadUpstreamAuditProjectionContext<'_>> for DeadUpstream
         return Err("projectId must not be empty".into());
     }
     let dead_set: HashSet<&str> = req.dead_node_ids.iter().map(String::as_str).collect();
-    let mut ranked: Vec<(&TaskSnapshot, Vec<String>)> = ctx
+    let candidates: Vec<(&TaskSnapshot, Vec<String>)> = ctx
         .tasks
         .values()
-        .filter(|s| {
-            !s.archived
-                && !s.is_design_member()
-                && !s.is_memory_background()
-                && !s.is_system_wakeup_or_diagnostic()
-                && task_in_project_scope(s, &pid)
-        })
         .filter_map(|s| {
             let dp = s.dispatch_purpose.as_ref()?;
             (dp.kind == DispatchPurposeKind::DeadUpstreamAudit
@@ -957,15 +950,25 @@ impl L0FilterProjection<DeadUpstreamAuditProjectionContext<'_>> for DeadUpstream
             .then(|| (s, dp.scope_ids.clone()))
         })
         .collect();
-
-    ranked.sort_by(|(a_snap, a_cov), (b_snap, b_cov)| {
-        let is_live = |s: &TaskSnapshot| s.stage != Some(TaskStage::Closed) && !s.status.is_terminal();
-        let overlaps_dead = |cov: &[String]| cov.iter().any(|id| dead_set.contains(id.as_str()));
-        is_live(b_snap)
-            .cmp(&is_live(a_snap))
-            .then_with(|| overlaps_dead(b_cov).cmp(&overlaps_dead(a_cov)))
-            .then_with(|| b_snap.updated_at.cmp(&a_snap.updated_at))
-    });
+    let order = crate::l0_shared::l0_filter_sort_indices(
+        &candidates,
+        |(s, _)| {
+            !s.archived
+                && !s.is_design_member()
+                && !s.is_memory_background()
+                && !s.is_system_wakeup_or_diagnostic()
+                && task_in_project_scope(s, &pid)
+        },
+        |(s, cov)| {
+            let is_live = s.stage != Some(TaskStage::Closed) && !s.status.is_terminal();
+            let overlaps_dead = cov.iter().any(|id| dead_set.contains(id.as_str()));
+            (!is_live, !overlaps_dead, std::cmp::Reverse(s.updated_at.clone()))
+        },
+    );
+    let ranked: Vec<(&TaskSnapshot, Vec<String>)> = order
+        .into_iter()
+        .map(|i| candidates[i].clone())
+        .collect();
 
     Ok(SelectedDeadUpstreamAudits {
         project_id: pid,

@@ -166,7 +166,6 @@ pub const REGISTERED_CHIPS_TABLE: &[RegisteredChipEntry] = &[
     compiled_chip("s6_inbox_intake", "s6_escalation_intake"),
     compiled_chip("s6_chat_intake_route", "s6_escalation_intake"),
     compiled_chip("s6_approval_resolution_plan", "s6_escalation_intake"),
-    compiled_chip("s6_session_slash_plan", "s6_intake_settlement"),
     compiled_chip("s6_intake_settlement", "s6_intake_settlement"),
     // s7: patrol, stall, usage telemetry & watchdog (6)
     compiled_chip("s7_watchdog_sweep", "s7_patrol_telemetry"),

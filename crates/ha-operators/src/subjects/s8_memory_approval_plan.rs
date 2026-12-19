@@ -830,15 +830,9 @@ pub enum PendingMemoryProjectionOutput {
 impl L0FilterProjection<PendingMemoryProjectionContext<'_>> for PendingMemoryProjectionRequest {
     type Output = FilteredPendingMemories;
     fn project(ctx: &PendingMemoryProjectionContext<'_>, req: Self) -> Result<Self::Output, String> {
-    let indices = ctx
-        .active_memories
-        .iter()
-        .enumerate()
-        .filter_map(|(idx, m)| {
-            (!m.approved && is_memory_approval_op_enabled(m.status, MemoryApprovalOp::HumanApprove))
-                .then_some(idx)
-        })
-        .collect();
+    let indices = crate::l0_shared::l0_filter_indices(&ctx.active_memories, |m| {
+        !m.approved && is_memory_approval_op_enabled(m.status, MemoryApprovalOp::HumanApprove)
+    });
     Ok(FilteredPendingMemories {
         mode: req.mode,
         indices,

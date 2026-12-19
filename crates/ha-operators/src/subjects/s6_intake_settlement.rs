@@ -403,32 +403,13 @@ fn build_session_slash_mutation_plan(
     }
 }
 
-/// Compile-time wired S6 session slash command planner (`S6SessionSlashPlan`).
-#[compile_chips(typed)]
-pub fn s6_session_slash_plan<'a>(
-) -> impl CompositeChip<SessionSlashContext<'a>, SessionSlashPlanRequest, AdmittedSessionSlashPlan> + 'a
-{
-    StaticChain::bind_chips(
-        "S6SessionSlashPlan",
-        "session_slash_plan_request",
-        "admitted_session_slash_plan",
-        [
-            Chip::new(
-                "ValidateSessionSlashPreconditions",
-                "session_slash_plan_request",
-                "validated_session_slash",
-                Effect::Pure,
-                validate_session_slash_preconditions,
-            ),
-            Chip::new(
-                "BuildSessionSlashMutationPlan",
-                "validated_session_slash",
-                "admitted_session_slash_plan",
-                Effect::Pure,
-                build_session_slash_mutation_plan,
-            ),
-        ],
-    )
+/// Pure S6 session slash command planner (one-shot Validate -> Build glue folded into a direct call).
+pub fn plan_session_slash<'a>(
+    ctx: &SessionSlashContext<'a>,
+    req: SessionSlashPlanRequest,
+) -> Result<AdmittedSessionSlashPlan, String> {
+    let validated = validate_session_slash_preconditions(ctx, req)?;
+    build_session_slash_mutation_plan(ctx, validated)
 }
 
 // ---------------------------------------------------------------------------
@@ -1121,21 +1102,6 @@ mod tests {
 
     #[test]
     fn inspect_and_wiring_for_s6_slash_and_settlement_chips() {
-        let slash_insp = s6_session_slash_plan().inspect();
-        assert_eq!(slash_insp.graph.id, "S6SessionSlashPlan");
-        assert_eq!(
-            slash_insp
-                .execution
-                .iter()
-                .map(|s| s.chip.as_str())
-                .collect::<Vec<_>>(),
-            [
-                "ValidateSessionSlashPreconditions",
-                "BuildSessionSlashMutationPlan",
-            ]
-        );
-        pipeline_runtime::graph_topology(&slash_insp.graph).unwrap();
-
         let settle_insp = s6_intake_settlement().inspect();
         assert_eq!(settle_insp.graph.id, "S6IntakeSettlement");
         assert_eq!(
@@ -1169,8 +1135,7 @@ mod tests {
             shared_main_tasks: &[],
             agent_is_busy: true,
         };
-        let err = s6_session_slash_plan()
-            .run(
+        let err = plan_session_slash(
                 &busy_ctx,
                 SessionSlashPlanRequest {
                     agent_key: exp.clone(),
@@ -1190,8 +1155,7 @@ mod tests {
             shared_main_tasks: &shared,
             agent_is_busy: false,
         };
-        let compacted = s6_session_slash_plan()
-            .run(
+        let compacted = plan_session_slash(
                 &idle_ctx,
                 SessionSlashPlanRequest {
                     agent_key: exp.clone(),
@@ -1213,8 +1177,7 @@ mod tests {
         }
 
         // 3. /new builds session boundary entry with title
-        let new_plan = s6_session_slash_plan()
-            .run(
+        let new_plan = plan_session_slash(
                 &idle_ctx,
                 SessionSlashPlanRequest {
                     agent_key: exp,
