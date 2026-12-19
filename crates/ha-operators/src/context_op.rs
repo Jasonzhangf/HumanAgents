@@ -147,11 +147,13 @@ fn write_human_timeline_item(out: &mut String, input: &TimelineHumanInput<'_>, c
     write!(out, "\n> - [用户输入 | {ts}] {body}").unwrap();
 }
 
-pub fn render_handoff(
+/// Splits the active checkpoint lineage into an append-only historical reference block
+/// (stable prefix) and a compact tail pointer block (active handoff + abandoned branches).
+pub fn render_handoff_parts(
     checkpoints: &[CheckpointData],
     current: &CheckpointData,
     entries: &[ha_types::JournalEntry],
-) -> String {
+) -> (Option<String>, String) {
     let lineage = crate::checkpoint_tree_op::resolve_active_checkpoint_lineage(
         checkpoints,
         Some(current.checkpoint_id.as_str()),
@@ -165,7 +167,7 @@ pub fn render_handoff(
         .collect();
     let recent_start = ancestors.len().saturating_sub(layers::HISTORY.recent);
     let chronological_recent: Vec<CheckpointData> = ancestors[recent_start..].to_vec();
-    let mut message = wrap_history(render_references(&chronological_recent, 0, true, entries))
+    let mut history = wrap_history(render_references(&chronological_recent, 0, true, entries))
         .unwrap_or_default();
     let (ckpt_seqs, human_inputs) = collect_absorbed_human_inputs(entries);
     if let Some(&current_seq) = ckpt_seqs.get(current.checkpoint_id.as_str()) {
@@ -181,21 +183,81 @@ pub fn render_handoff(
             write_human_timeline_item(&mut between, input, layers::HISTORY.summary_chars);
         }
         if !between.is_empty() {
-            if !message.is_empty() {
-                message.push('\n');
+            if !history.is_empty() {
+                history.push('\n');
             }
-            message.push_str(between.trim_start_matches('\n'));
+            history.push_str(between.trim_start_matches('\n'));
         }
     }
-    if !message.is_empty() {
-        message.push_str("\n\n");
+    let mut pointer = format!(
+        "<checkpoint-pointer active=\"{}\">\n<current-checkpoint-handoff ref=\"{}\">\n本轮交接，沿已查证据和下一步继续。以最新用户指令为准。\n{}\n</current-checkpoint-handoff>",
+        current.checkpoint_id, current.checkpoint_id, current.detail
+    );
+    append_abandoned_branches_tail(&mut pointer, &lineage);
+    pointer.push_str("\n</checkpoint-pointer>");
+    let history_opt = if history.is_empty() { None } else { Some(history) };
+    (history_opt, pointer)
+}
+
+/// Renders only the `<abandoned-branches>` block for the active lineage so it can live
+/// in the tail `CheckpointPointer` layer without mutating `Layer::Checkpoints`.
+pub fn render_abandoned_branches_for_active(
+    checkpoints: &[CheckpointData],
+    active_checkpoint_id: Option<&str>,
+) -> Option<String> {
+    let lineage = crate::checkpoint_tree_op::resolve_active_checkpoint_lineage(
+        checkpoints,
+        active_checkpoint_id,
+    );
+    let mut out = String::new();
+    append_abandoned_branches_tail(&mut out, &lineage);
+    if out.is_empty() {
+        None
+    } else {
+        Some(out)
     }
-    message.push_str(&format!(
-        "<current-checkpoint-handoff ref=\"{}\">\n本轮交接，沿已查证据和下一步继续。以最新用户指令为准。\n{}\n</current-checkpoint-handoff>",
-        current.checkpoint_id, current.detail
-    ));
-    append_abandoned_branches_tail(&mut message, &lineage);
-    message
+}
+
+/// Renders only the append-only active spine history references (no `<abandoned-branches>`).
+pub fn render_history_index_only<'a>(
+    checkpoints: &'a [CheckpointData],
+    active_checkpoint_id: Option<&'a str>,
+    boundary: usize,
+    entries: &[ha_types::JournalEntry],
+) -> (Option<String>, Option<&'a CheckpointData>) {
+    let current = layers::active_handoff(entries)
+        .and_then(|id| checkpoints.iter().rev().find(|c| c.checkpoint_id == id));
+    let Some(current) = current else {
+        let lineage = crate::checkpoint_tree_op::resolve_active_checkpoint_lineage(
+            checkpoints,
+            active_checkpoint_id,
+        );
+        let history = wrap_history(render_references(
+            lineage.active_spine.iter().copied(),
+            boundary,
+            false,
+            entries,
+        ));
+        return (history, None);
+    };
+    let (history, _) = render_handoff_parts(checkpoints, current, entries);
+    (history, Some(current))
+}
+
+pub fn render_handoff(
+    checkpoints: &[CheckpointData],
+    current: &CheckpointData,
+    entries: &[ha_types::JournalEntry],
+) -> String {
+    let (history, pointer) = render_handoff_parts(checkpoints, current, entries);
+    match history {
+        Some(mut msg) => {
+            msg.push_str("\n\n");
+            msg.push_str(&pointer);
+            msg
+        }
+        None => pointer,
+    }
 }
 
 fn append_abandoned_branches_tail(

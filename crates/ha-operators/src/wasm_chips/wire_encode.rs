@@ -214,6 +214,7 @@ const VOLATILE_PREFIX_MARKER_LIST: &[&str] = &[
     "<checkpoint-resume",
     "<intake-context-reference",
     "<historical-checkpoints-reference>",
+    "<checkpoint-pointer",
     "<current-checkpoint-handoff",
 ];
 

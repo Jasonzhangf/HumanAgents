@@ -142,6 +142,7 @@ pub enum Layer {
     Directive,
     Checkpoints,
     Active,
+    CheckpointPointer,
     Internal,
     Followup,
     Executor,
@@ -353,11 +354,12 @@ const SYSTEM: LayerRule = LayerRule {
 // @table:decisions object=ContextLayer module=context kind=assembly
 pub const TURN_LAYERS: &[LayerRule] = &[
     SYSTEM,
-    user(Memory, 0),
     user(Persona, 0),
     user(Directive, 0),
+    user(Memory, 0),
     user(Checkpoints, 0),
     user(Active, 0),
+    user(CheckpointPointer, 0),
     user(Internal, 0),
     user(Followup, 0),
     user(Executor, 8),

@@ -26,7 +26,8 @@ use crate::context_op::layers::{
 use crate::context_op::{
     build_compaction_resume_instruction, build_live_turn_compaction_instruction,
     build_memory_reference_message, committed_boundary, extract_clean_human_input_text,
-    folded_history, render_handoff, sanitize_tool_call_pairing, turn_history_for_active,
+    folded_history, render_abandoned_branches_for_active, render_handoff_parts,
+    render_history_index_only, sanitize_tool_call_pairing,
 };
 use crate::dag_sched_op::ManagerScopeDiagnosis;
 use crate::fsm::approval_policy_op::{
@@ -987,12 +988,11 @@ fn compose_frozen_prefix_and_handoff(
             })
             .or(ctx.snap.checkpoint.as_ref())
             .ok_or_else(|| "prepared handoff missing checkpoint".to_string())?;
-        (
-            Some(render_handoff(&ctx.snap.checkpoints, current, ctx.journal_entries)),
-            Some(current.clone()),
-        )
+        let (history, _) =
+            render_handoff_parts(&ctx.snap.checkpoints, current, ctx.journal_entries);
+        (history, Some(current.clone()))
     } else {
-        let (h, c) = turn_history_for_active(
+        let (h, c) = render_history_index_only(
             &ctx.snap.checkpoints,
             ctx.snap.active_checkpoint_id.as_deref(),
             history_boundary,
@@ -1455,20 +1455,6 @@ fn fold_journal_followup_and_runtime_notices(
                 let text = if !spec.is_human_origin
                     && legacy_mail_wake_pure(entry, text, recipient, ctx.mail_history)
                 {
-                    let original = format!("[{} @ {}]\n{text}", spec.model_tag_zh, entry.ts);
-                    let replacement = format!(
-                        "[{} @ {}]\n{}",
-                        spec.model_tag_zh, entry.ts, ctx.policy.legacy_wake_notice
-                    );
-                    for msg in &mut state.live {
-                        if msg.role == MessageRole::User
-                            && msg.content.starts_with("<latest-user-decisions count=\"")
-                            && msg.content.ends_with("\n</latest-user-decisions>")
-                            && msg.content.contains(&original)
-                        {
-                            msg.content = msg.content.replace(&original, &replacement);
-                        }
-                    }
                     ctx.policy.legacy_wake_notice
                 } else {
                     text
@@ -1564,6 +1550,37 @@ fn compose_tail_layers_and_diagnosis(
 ) -> Result<AdmittedTurnContextAssembly, String> {
     let (_, tail_rules) = turn_sections();
     let mut layers = Layers::default();
+
+    let pointer_block = if folded.layout.has_handoff {
+        let active_ckpt = ctx
+            .snap
+            .active_checkpoint_id
+            .as_deref()
+            .and_then(|aid| {
+                ctx.snap
+                    .checkpoints
+                    .iter()
+                    .find(|c| c.checkpoint_id == aid)
+            })
+            .or_else(|| {
+                crate::context_op::layers::active_handoff(ctx.journal_entries)
+                    .and_then(|id| ctx.snap.checkpoints.iter().rev().find(|c| c.checkpoint_id == id))
+            })
+            .or(ctx.snap.checkpoint.as_ref());
+        active_ckpt.map(|current| {
+            let (_, pointer) =
+                render_handoff_parts(&ctx.snap.checkpoints, current, ctx.journal_entries);
+            pointer
+        })
+    } else {
+        render_abandoned_branches_for_active(
+            &ctx.snap.checkpoints,
+            ctx.snap.active_checkpoint_id.as_deref(),
+        )
+    };
+    if let Some(pointer) = pointer_block {
+        layers.put(Layer::CheckpointPointer, pointer, vec![]);
+    }
 
     if let Some(reason) = ctx
         .snap
@@ -3878,5 +3895,112 @@ mod tests {
             .unwrap();
         assert!(assembled.messages.starts_with(&turn1_msgs));
         assert!(assembled.messages.last().unwrap().content.contains("mode=\"serial\""));
+    }
+
+    #[test]
+    fn bug_0028_context_layer_order_and_tail_checkpoint_pointer() {
+        let pos = |layer: Layer| TURN_LAYERS.iter().position(|r| r.layer == layer).unwrap();
+        assert!(
+            pos(Layer::System) < pos(Layer::Persona)
+                && pos(Layer::Persona) < pos(Layer::Directive)
+                && pos(Layer::Directive) < pos(Layer::Memory)
+                && pos(Layer::Memory) < pos(Layer::Checkpoints)
+                && pos(Layer::Checkpoints) < pos(Layer::Active),
+            "prefix order must be System -> Persona -> Directive -> Memory -> Checkpoints -> Active"
+        );
+
+        let ckpt = CheckpointData {
+            checkpoint_id: "ckpt-1".into(),
+            title: "第一步完成".into(),
+            summary: "摘要内容".into(),
+            detail: "交接详情内容".into(),
+            outcome: "continued".into(),
+            created_at: "2026-12-18T10:00:00Z".into(),
+            ..Default::default()
+        };
+        let mut snap: TaskSnapshot = serde_json::from_value(json!({
+            "taskId": "task-bug-0028",
+            "title": "Bug 0028 Context Layout",
+            "directive": "完成任务",
+            "agentKey": "proj:implicit",
+            "projectId": "proj",
+            "ownerEpoch": 1,
+            "status": "running",
+            "stage": "executing",
+            "turnCount": 1,
+            "createdAt": "2026-12-18T10:00:00Z",
+            "updatedAt": "2026-12-18T10:00:00Z",
+        }))
+        .expect("sample TaskSnapshot");
+        snap.checkpoints = vec![ckpt.clone()];
+        snap.active_checkpoint_id = Some("ckpt-1".into());
+        snap.checkpoint = Some(ckpt);
+        let entries = vec![JournalEntry {
+            seq: 1,
+            ts: "2026-12-18T10:00:00Z".into(),
+            kind: "checkpoint".into(),
+            data: BTreeMap::from([
+                ("checkpointId".into(), json!("ckpt-1")),
+                ("outcome".into(), json!("continued")),
+            ]),
+        }];
+        let prefix_ctx = TurnContextPrefixContext {
+            policy: &DEFAULT_TURN_CONTEXT_POLICY_TABLE,
+            snap: &snap,
+            holder: "proj:implicit",
+            role: ConsoleAgentRole::Implicit,
+            static_system_prompt: "SYS".into(),
+            memory_prompt: Some("MEM".into()),
+            persona_prompt: Some("PERSONA".into()),
+            journal_entries: &entries,
+            mail_history: &[],
+            cached_live: None,
+        };
+        let prefix = s5_turn_context_prefix_and_resume_plan()
+            .run(
+                &prefix_ctx,
+                TurnContextPrefixRequest {
+                    has_candidate_tail: false,
+                },
+            )
+            .unwrap();
+        assert!(
+            !prefix
+                .messages
+                .iter()
+                .any(|m| m.content.contains("<current-checkpoint-handoff")),
+            "active handoff must NOT be baked into frozen prefix Layer::Checkpoints"
+        );
+
+        let empty_failed = HashSet::new();
+        let tail_ctx = TurnContextTailContext {
+            policy: &DEFAULT_TURN_CONTEXT_POLICY_TABLE,
+            snap: &snap,
+            holder: "proj:implicit",
+            journal_entries: &entries,
+            mail_history: &[],
+            active_failed_provider_children: &empty_failed,
+            manager_diagnosis: None,
+            project_swarm_policy: None,
+            prefix_plan: prefix,
+            saved_tail: None,
+        };
+        let assembled = s5_turn_context_tail_projection_plan()
+            .run(
+                &tail_ctx,
+                TurnContextTailRequest {
+                    include_manager_diagnosis: false,
+                },
+            )
+            .unwrap();
+        assert!(
+            assembled
+                .messages
+                .iter()
+                .skip(assembled.layout.frozen_len)
+                .any(|m| m.content.contains("<checkpoint-pointer active=\"ckpt-1\">")
+                    && m.content.contains("<current-checkpoint-handoff ref=\"ckpt-1\">")),
+            "active handoff pointer must sit in tail after frozen prefix and Active"
+        );
     }
 }
