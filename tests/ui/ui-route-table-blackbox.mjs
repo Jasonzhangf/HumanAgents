@@ -345,7 +345,7 @@ assert.equal(SSE_WINDOW_EVENT_TABLE['providers.updated'], 'ha:providers-updated'
 assert.equal(SSE_WINDOW_EVENT_TABLE['daemon.update_ready'], 'ha:daemon-update-ready');
 
 assert.equal(Object.keys(PROVIDER_KIND_TABLE).length, 4);
-assert.equal(PROVIDER_ROLE_SLOT_TABLE.length, 8);
+assert.equal(PROVIDER_ROLE_SLOT_TABLE.length, 9);
 const piDraft = makeEmptyProviderDraft('pi');
 assert.equal(piDraft.kind, 'pi');
 assert.equal(piDraft.promptMode, 'humanagent');

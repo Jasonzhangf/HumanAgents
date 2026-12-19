@@ -6,6 +6,7 @@
 export {
   refreshComposerQuotaPill,
   syncProviderSelector,
+  mergePoolModelsIntoProviders,
   getModelsForProvider,
   resolveProjectProviderOverride,
   rebuildComposerModelOptions,
