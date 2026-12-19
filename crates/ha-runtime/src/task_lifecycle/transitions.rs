@@ -64,13 +64,13 @@ impl KernelRuntime {
                 if task_active {
                     Self::mark_agent_busy_in_state(&mut st, &holder_agent);
                 }
-                let action = evaluate_timer_fire_admission(TimerFireAdmissionFacts {
-                    timer_present: true,
+                let action = ha_operators::subjects::s4_execution::timer_wake_settlement_action(
+                    true,
                     target_inactive_or_delivered,
                     agent_paused,
                     agent_busy,
-                    idle_debounce_satisfied: idle_secs >= TIMER_IDLE_DEBOUNCE_SECS,
-                })
+                    idle_secs >= TIMER_IDLE_DEBOUNCE_SECS,
+                )
                 .map_err(KernelError::Invalid)?;
                 match action {
                     TimerFireAdmissionAction::DropInactive => {
@@ -108,12 +108,14 @@ impl KernelRuntime {
             st.tasks
                 .values()
                 .filter(|task| {
-                    !task.archived
-                        && matches!(task.status, TaskStatus::Queued | TaskStatus::Created)
-                        && !Self::is_task_inference_paused_in_state(&st, task)
-                        && task.depends_on.iter().any(|dependency| dependency == task_id)
-                        && !st.active.contains(&task.task_id)
-                        && !st.queue.iter().any(|q| q == &task.task_id)
+                    ha_operators::subjects::s4_execution::dependency_dependent_candidate(
+                        task.archived,
+                        task.status,
+                        Self::is_task_inference_paused_in_state(&st, task),
+                        task.depends_on.iter().any(|dependency| dependency == task_id),
+                        st.active.contains(&task.task_id),
+                        st.queue.iter().any(|q| q == &task.task_id),
+                    )
                         && ha_operators::dag_sched_op::evaluate_dependency_wait_edge_in_scope(
                             upstream,
                             task.dependency_requirements

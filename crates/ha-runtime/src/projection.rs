@@ -217,19 +217,6 @@ fn resolve_projected_execution_phase(
     desc_summary: &DescendantSummary,
     children_by_parent: &HashMap<&str, Vec<&TaskSnapshot>>,
 ) -> &'static str {
-    match snap.subagent_role {
-        Some(ha_types::SubagentRole::Auditor) => return "auditing",
-        Some(ha_types::SubagentRole::Reviewer) => return "reviewing",
-        _ => {}
-    }
-
-    if desc_summary.has_live_auditor {
-        return "auditing";
-    }
-    if desc_summary.has_live_reviewer {
-        return "reviewing";
-    }
-
     let is_worker = snap.subagent_role == Some(ha_types::SubagentRole::Worker);
     let parent_rejected = is_worker
         && snap
@@ -251,15 +238,15 @@ fn resolve_projected_execution_phase(
                             || s.created_at <= snap.created_at)
                 })
             });
-
-    if has_rejected_review_receipt(snap)
-        || parent_rejected
-        || prior_sibling_rejected
-        || desc_summary.has_rejected_reviewer
-    {
-        return "rework";
-    }
-    "executing"
+    ha_operators::subjects::s11_runtime_projection_plan::resolve_projected_execution_phase_pure(
+        snap.subagent_role,
+        desc_summary.has_live_auditor,
+        desc_summary.has_live_reviewer,
+        parent_rejected,
+        prior_sibling_rejected,
+        has_rejected_review_receipt(snap),
+        desc_summary.has_rejected_reviewer,
+    )
 }
 
 impl KernelRuntime {

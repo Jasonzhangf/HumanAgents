@@ -1964,3 +1964,31 @@ pub fn compute_enabled_task_ops_pure(
         },
     )
 }
+
+/// Shared projected execution-phase resolution (S11TaskTreeStatusAndPhaseChip).
+#[allow(clippy::too_many_arguments)]
+pub fn resolve_projected_execution_phase_pure(
+    subagent_role: Option<ha_types::SubagentRole>,
+    has_live_auditor: bool,
+    has_live_reviewer: bool,
+    parent_rejected: bool,
+    prior_sibling_rejected: bool,
+    self_rejected: bool,
+    desc_has_rejected_reviewer: bool,
+) -> &'static str {
+    match subagent_role {
+        Some(ha_types::SubagentRole::Auditor) => return "auditing",
+        Some(ha_types::SubagentRole::Reviewer) => return "reviewing",
+        _ => {}
+    }
+    if has_live_auditor {
+        return "auditing";
+    }
+    if has_live_reviewer {
+        return "reviewing";
+    }
+    if self_rejected || parent_rejected || prior_sibling_rejected || desc_has_rejected_reviewer {
+        return "rework";
+    }
+    "executing"
+}

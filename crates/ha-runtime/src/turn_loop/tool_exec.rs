@@ -74,41 +74,19 @@ fn plan_role_budget_denials(
     existing_changes: &[FileChangeRecord],
     calls: &[ha_types::ToolCall],
 ) -> (usize, Vec<(usize, String)>) {
-    if rule.enforcement != ha_config::RoleBudgetEnforcement::Hard {
-        return (calls.len(), Vec::new());
-    }
-    let remaining = rule.max_tool_calls.saturating_sub(used_calls);
-    let call_budget_consumed = calls.len().min(remaining);
-    let mut changed: std::collections::BTreeSet<String> =
-        existing_changes.iter().map(|c| c.path.clone()).collect();
-    let mut denials = Vec::new();
-    for (idx, call) in calls.iter().enumerate() {
-        if idx >= remaining {
-            denials.push((
-                idx,
-                format!(
-                    "[role turn budget denied: max_tool_calls={} already consumed={}]",
-                    rule.max_tool_calls, used_calls
-                ),
-            ));
-            continue;
-        }
-        if let Some(path) = role_budget_write_path(call) {
-            let path = path.to_string();
-            if !changed.contains(&path) && changed.len() >= rule.max_changed_files {
-                denials.push((
-                    idx,
-                    format!(
-                        "[role turn budget denied: max_changed_files={} reached for `{}`]",
-                        rule.max_changed_files, path
-                    ),
-                ));
-                continue;
-            }
-            changed.insert(path);
-        }
-    }
-    (call_budget_consumed, denials)
+    let existing_paths: Vec<String> = existing_changes.iter().map(|c| c.path.clone()).collect();
+    let call_write_paths: Vec<Option<String>> = calls
+        .iter()
+        .map(|c| role_budget_write_path(c).map(ToString::to_string))
+        .collect();
+    ha_operators::subjects::s5_tool_sandbox::plan_role_budget_denials_pure(
+        rule.enforcement == ha_config::RoleBudgetEnforcement::Hard,
+        rule.max_tool_calls,
+        rule.max_changed_files,
+        used_calls,
+        &existing_paths,
+        &call_write_paths,
+    )
 }
 
 fn clip_chars(text: &str, max_chars: usize, suffix: &str) -> (String, bool) {
@@ -127,57 +105,12 @@ fn clip_diff_chars(diff: Option<&str>, max_chars: usize) -> Option<String> {
 pub(crate) fn bound_file_changes_for_persistence(
     changes: &[FileChangeRecord],
 ) -> Vec<FileChangeRecord> {
-    if changes.is_empty() {
-        return Vec::new();
-    }
-    let mut by_path: BTreeMap<String, FileChangeRecord> = BTreeMap::new();
-    let mut order: Vec<String> = Vec::new();
-    for rec in changes {
-        if let Some(existing) = by_path.get_mut(&rec.path) {
-            let proved_before = existing
-                .byte_evidence
-                .as_ref()
-                .is_some_and(|e| e.proves_change());
-            let mut next = rec.clone();
-            if proved_before && !next.byte_evidence.as_ref().is_some_and(|e| e.proves_change()) {
-                next.byte_evidence = existing.byte_evidence.clone();
-            }
-            *existing = next;
-        } else {
-            order.push(rec.path.clone());
-            by_path.insert(rec.path.clone(), rec.clone());
-        }
-    }
-    let mut proving = Vec::new();
-    let mut others = Vec::new();
-    for path in order {
-        if let Some(rec) = by_path.remove(&path) {
-            let is_proving = ha_types::file_changes_prove_delivery(
-                std::slice::from_ref(&rec),
-                ha_types::DeliveryPolicyVersion::Current,
-            );
-            if is_proving {
-                proving.push(rec);
-            } else {
-                others.push(rec);
-            }
-        }
-    }
-    let mut out = Vec::with_capacity((proving.len() + others.len()).min(MAX_PERSISTED_FILE_CHANGES));
-    for (idx, mut rec) in proving
-        .into_iter()
-        .chain(others)
-        .take(MAX_PERSISTED_FILE_CHANGES)
-        .enumerate()
-    {
-        rec.diff = if idx < MAX_PERSISTED_FILE_CHANGES_WITH_DIFF {
-            clip_diff_chars(rec.diff.as_deref(), MAX_PERSISTED_FILE_CHANGE_DIFF_CHARS)
-        } else {
-            None
-        };
-        out.push(rec);
-    }
-    out
+    ha_operators::subjects::s5_tool_sandbox::bound_file_changes_for_persistence_pure(
+        changes,
+        MAX_PERSISTED_FILE_CHANGES,
+        MAX_PERSISTED_FILE_CHANGES_WITH_DIFF,
+        MAX_PERSISTED_FILE_CHANGE_DIFF_CHARS,
+    )
 }
 
 pub(crate) fn merge_bounded_turn_file_changes(

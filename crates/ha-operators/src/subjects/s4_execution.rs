@@ -3497,3 +3497,37 @@ pub fn plan_managed_phase1_outcome(exited: bool, grace_elapsed: bool, aborted: b
         ManagedPhase1Plan::TimedOut
     }
 }
+
+/// S4TimerWakeSettlementChip: pure timer-fire admission decision.
+pub fn timer_wake_settlement_action(
+    timer_present: bool,
+    target_inactive_or_delivered: bool,
+    agent_paused: bool,
+    agent_busy: bool,
+    idle_debounce_satisfied: bool,
+) -> Result<crate::fsm::TimerFireAdmissionAction, String> {
+    crate::fsm::evaluate_timer_fire_admission(crate::fsm::TimerFireAdmissionFacts {
+        timer_present,
+        target_inactive_or_delivered,
+        agent_paused,
+        agent_busy,
+        idle_debounce_satisfied,
+    })
+}
+
+/// S4DependencyDependentsSelectorChip: pure dependent candidate filter (queue readiness checked by caller).
+pub fn dependency_dependent_candidate(
+    archived: bool,
+    status: ha_types::TaskStatus,
+    paused: bool,
+    depends_on_task_id: bool,
+    active: bool,
+    queued: bool,
+) -> bool {
+    !archived
+        && matches!(status, ha_types::TaskStatus::Queued | ha_types::TaskStatus::Created)
+        && !paused
+        && depends_on_task_id
+        && !active
+        && !queued
+}
