@@ -1106,6 +1106,15 @@ flowchart LR
         CIRC_S9BrowserTakeoverPlan_ValidateBrowserTakeoverIntent -->|"validated_browser_takeover"| CIRC_S9BrowserTakeoverPlan_PlanBrowserTakeoverTransition
         CIRC_S9BrowserTakeoverPlan_PlanBrowserTakeoverTransition -->|"browser_takeover_plan"| CIRC_S9BrowserTakeoverPlan_OUT_browser_takeover_plan
     end
+    subgraph CIRC_UiBoardProjectionChip["UiBoardProjectionChip (cold: UiProjectionPolicyTable)"]
+        CIRC_UiBoardProjectionChip_IN_ui_input(["ui_input"])
+        CIRC_UiBoardProjectionChip_ValidateUiBoardProjectionChip["ValidateUiBoardProjectionChip [Pure]"]
+        CIRC_UiBoardProjectionChip_ProjectUiBoardProjectionChip["ProjectUiBoardProjectionChip [Pure]"]
+        CIRC_UiBoardProjectionChip_OUT_ui_output(["ui_output"])
+        CIRC_UiBoardProjectionChip_IN_ui_input -->|"ui_input"| CIRC_UiBoardProjectionChip_ValidateUiBoardProjectionChip
+        CIRC_UiBoardProjectionChip_ValidateUiBoardProjectionChip -->|"ui_mid"| CIRC_UiBoardProjectionChip_ProjectUiBoardProjectionChip
+        CIRC_UiBoardProjectionChip_ProjectUiBoardProjectionChip -->|"ui_output"| CIRC_UiBoardProjectionChip_OUT_ui_output
+    end
     subgraph CIRC_UiCeoFabStateChip["UiCeoFabStateChip (cold: UiProjectionPolicyTable)"]
         CIRC_UiCeoFabStateChip_IN_ui_input(["ui_input"])
         CIRC_UiCeoFabStateChip_ValidateUiCeoFabStateChip["ValidateUiCeoFabStateChip [Pure]"]
@@ -1483,6 +1492,7 @@ flowchart TD
     FLOW_C_S9ClusterRoute["Circuit: S9ClusterRoute"]
     FLOW_C_S9BrowserOpPlan["Circuit: S9BrowserOpPlan"]
     FLOW_C_S9BrowserTakeoverPlan["Circuit: S9BrowserTakeoverPlan"]
+    FLOW_C_UiBoardProjectionChip["Circuit: UiBoardProjectionChip"]
     FLOW_C_UiCeoFabStateChip["Circuit: UiCeoFabStateChip"]
     FLOW_C_UiComposerSubmitCircuit["Circuit: UiComposerSubmitCircuit"]
     FLOW_C_UiGraphSubgraphAndTreeChip["Circuit: UiGraphSubgraphAndTreeChip"]
