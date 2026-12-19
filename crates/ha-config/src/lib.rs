@@ -39,7 +39,7 @@ mod tests {
     #[test]
     fn builtin_skills_have_valid_frontmatter_and_no_legacy_gp_mvp() {
         let entries = builtin_skill_entries();
-        assert_eq!(entries.len(), 10);
+        assert_eq!(entries.len(), 12);
         assert!(
             entries.iter().any(|(name, _)| *name == "fsm-operator-architecture"),
             "builtin skills must bundle `fsm-operator-architecture`"
@@ -578,6 +578,8 @@ model = "claude-sonnet-4-6"
         assert!(dir.join("skills/internal-tools/SKILL.md").is_file());
         assert!(dir.join("skills/web-search/SKILL.md").is_file());
         assert!(dir.join("skills/qqbot-channel/SKILL.md").is_file());
+        assert!(dir.join("skills/image-generation/SKILL.md").is_file());
+        assert!(dir.join("skills/zterm-file-delivery/SKILL.md").is_file());
         assert!(!dir.join("skills/ceo-explicit-routing").exists());
         assert!(!dir.join("skills/concurrent-dag-scheduling").exists());
         assert!(!dir.join("skills/internal-collaboration-ticket/explicit.md").exists());
@@ -595,11 +597,33 @@ model = "claude-sonnet-4-6"
         assert!(imp_tools.contains(&"permission.request") && !imp_tools.contains(&"task.close"));
         let worker_tools = authorized_tools_for_mask(RoleSurfaceMask::SUB_WORKER);
         assert!(worker_tools.contains(&"permission.request"));
+        assert!(worker_tools.contains(&"image.generate"));
+        assert!(worker_tools.contains(&"file.deliver"));
         assert!(!worker_tools.contains(&"bug.create") && !worker_tools.contains(&"bug.update"));
+        let worker_hot = model_exposed_tools_for_mask(RoleSurfaceMask::SUB_WORKER);
+        assert!(worker_hot.contains(&"image.generate"));
+        let reviewer_hot = model_exposed_tools_for_mask(RoleSurfaceMask::SUB_REVIEWER);
+        assert!(!reviewer_hot.contains(&"image.generate"));
+        assert!(!reviewer_hot.contains(&"file.deliver"));
         assert_eq!(
             routed_skills_for_agent(ha_types::ConsoleAgentRole::Implicit, Some(SubagentRole::Worker)),
-            Some(&["internal-tools", "web-search"][..])
+            Some(&["internal-tools", "web-search", "image-generation", "zterm-file-delivery"][..])
         );
+        for (role, sub) in [
+            (ha_types::ConsoleAgentRole::Ceo, None),
+            (ha_types::ConsoleAgentRole::Explicit, None),
+            (ha_types::ConsoleAgentRole::Implicit, None),
+            (ha_types::ConsoleAgentRole::Implicit, Some(SubagentRole::Worker)),
+        ] {
+            let routed = routed_skills_for_agent(role, sub).unwrap();
+            assert!(routed.contains(&"image-generation"));
+            assert!(routed.contains(&"zterm-file-delivery"));
+        }
+        let rev_routed =
+            routed_skills_for_agent(ha_types::ConsoleAgentRole::Implicit, Some(SubagentRole::Reviewer))
+                .unwrap();
+        assert!(!rev_routed.contains(&"image-generation"));
+        assert!(!rev_routed.contains(&"zterm-file-delivery"));
         for role in [
             ha_types::ConsoleAgentRole::Ceo,
             ha_types::ConsoleAgentRole::Explicit,

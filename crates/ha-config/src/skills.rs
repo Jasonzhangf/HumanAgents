@@ -17,6 +17,7 @@ pub fn builtin_skill_entries() -> &'static [(&'static str, &'static str)] {
             BUILTIN_SKILL_FSM_OPERATOR_ARCHITECTURE,
         ),
         ("humanagent-cli", BUILTIN_SKILL_HUMANAGENT_CLI),
+        ("image-generation", BUILTIN_SKILL_IMAGE_GENERATION),
         (
             "internal-collaboration-ticket",
             BUILTIN_SKILL_INTERNAL_COLLABORATION_TICKET,
@@ -28,6 +29,7 @@ pub fn builtin_skill_entries() -> &'static [(&'static str, &'static str)] {
         ("skill-creator", BUILTIN_SKILL_SKILL_CREATOR),
         ("user-presentation", BUILTIN_SKILL_USER_PRESENTATION),
         ("web-search", BUILTIN_SKILL_WEB_SEARCH),
+        ("zterm-file-delivery", BUILTIN_SKILL_ZTERM_FILE_DELIVERY),
     ]
 }
 
@@ -196,6 +198,8 @@ const COMPILED_PROMPT_REVIEWER: &str =
 const BUILTIN_SKILL_FSM_OPERATOR_ARCHITECTURE: &str =
     include_str!("../skills/fsm-operator-architecture/SKILL.md");
 const BUILTIN_SKILL_HUMANAGENT_CLI: &str = include_str!("../skills/humanagent-cli/SKILL.md");
+const BUILTIN_SKILL_IMAGE_GENERATION: &str =
+    include_str!("../skills/image-generation/SKILL.md");
 const BUILTIN_SKILL_INTERNAL_COLLABORATION_TICKET: &str =
     include_str!("../skills/internal-collaboration-ticket/SKILL.md");
 const BUILTIN_SKILL_INTERNAL_TOOLS: &str = include_str!("../skills/internal-tools/SKILL.md");
@@ -205,6 +209,8 @@ const BUILTIN_SKILL_QQBOT_CHANNEL: &str = include_str!("../skills/qqbot-channel/
 const BUILTIN_SKILL_SKILL_CREATOR: &str = include_str!("../skills/skill-creator/SKILL.md");
 const BUILTIN_SKILL_USER_PRESENTATION: &str = include_str!("../skills/user-presentation/SKILL.md");
 const BUILTIN_SKILL_WEB_SEARCH: &str = include_str!("../skills/web-search/SKILL.md");
+const BUILTIN_SKILL_ZTERM_FILE_DELIVERY: &str =
+    include_str!("../skills/zterm-file-delivery/SKILL.md");
 pub fn role_system_prompt(role: ConsoleAgentRole) -> String {
     prompt_profile(role, None).prompt.trim().to_owned()
 }

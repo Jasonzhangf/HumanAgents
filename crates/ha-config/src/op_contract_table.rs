@@ -142,7 +142,7 @@ pub const TOOL_GROUP_TABLE: &[ToolGroupRow] = &[
     ToolGroupRow { id: ToolGroupId::BugTicket, code: "ledger", summary: "Bug/Feature & collaboration tickets" },
     ToolGroupRow { id: ToolGroupId::Checkpoint, code: "checkpoint", summary: "Save, load, tree, search, prune" },
     ToolGroupRow { id: ToolGroupId::Patrol, code: "patrol", summary: "Timers & periodic global patrol jobs" },
-    ToolGroupRow { id: ToolGroupId::Edge, code: "edge", summary: "Remote ZTerm exec, OTA, browser, vault" },
+    ToolGroupRow { id: ToolGroupId::Edge, code: "edge", summary: "Remote ZTerm exec, mobile deliver/hub/sync, OTA, browser, vault" },
     ToolGroupRow { id: ToolGroupId::Admin, code: "admin", summary: "Workspace registration, policy, QQ bot" },
     ToolGroupRow { id: ToolGroupId::Memory, code: "memory", summary: "Stream & curated memory proposals" },
 ];
@@ -1067,7 +1067,7 @@ pub const OPERATION_CONTRACT_TABLE: &[OpContractRow] = &[
     kr_mut("file.deliver", R::EXEC_WRITERS, perm("exec_agents", "zterm_delivery_guard", SRC),
         "Deliver a local file or image to paired mobile/desktop terminal(s) via ZTerm (with 48h offline queue).",
         &[opt("action", StrEnum(&["send", "list", "status"]), "Default 'send'"), opt("path", Str, "Local file path (required for action='send')"), opt("target", Str, "'mobile' (default), 'all', or deviceId/name"), opt("message", Str, "Optional caption/message"), opt("attachmentId", Str, "Required for action='status'")])
-        .with_group(G::Edge).with_hot(R::NONE)
+        .with_group(G::Edge).with_hot(R::MGR)
         .with_l2("Calls live ZTerm /api/v1/deliveries. Online mobile clients receive immediately in Download/zterm with notification; offline clients receive on reconnect (48h queue)."),
     kr_mut("file.hub", R::EXEC_WRITERS, perm("exec_agents", "zterm_file_hub_guard", SRC),
         "Interact with ZTerm shared File Hub (T2S NAS): config, list, put, pull, or delete.",
@@ -1079,10 +1079,10 @@ pub const OPERATION_CONTRACT_TABLE: &[OpContractRow] = &[
         &[req("action", StrEnum(&["publish", "pull", "status"]), ""), opt("source", Str, "Local/remote source dir or URL"), opt("target", Str, "Target dir or URL (--dest for pull)"), opt("channel", Str, "Optional sync channel name"), opt("exclude", Str, "Comma-separated exclude globs for publish"), opt("preserve", Str, "Comma-separated preserve globs for pull")])
         .with_group(G::Edge).with_hot(R::NONE),
     kr_mut("image.generate", R::EXEC_WRITERS, perm("exec_agents", "provider_image_gen_guard", SRC),
-        "Generate or edit an image via configured provider_pool image_gen route (OpenAI/Codex Images REST, Responses image_generation, or AGY Nano Banana); saves under ~/Downloads and auto-delivers to mobile by default.",
-        &[req("prompt", Str, "Image description or edit instructions"), opt("referenceImages", StrArray, "Up to 5 local reference image paths for editing"), opt("size", Str, "e.g. '1024x1024', '1536x1024', '1024x1536', 'auto'"), opt("aspectRatio", Str, "e.g. '1:1', '16:9', '9:16', '3:4', '4:3'"), opt("quality", StrEnum(&["low", "medium", "high", "auto"]), ""), opt("transparentBackground", Bool, "Default false"), opt("outputPath", Str, "Optional extra copy destination in workspace"), opt("providerId", Str, "Optional provider_pool override"), opt("model", Str, "Optional model override"), opt("deliverToMobile", Bool, "Override config image_generation.autoDeliverToMobile (default true)")])
-        .with_group(G::Edge).with_hot(R::NONE)
-        .with_l2("Saves magic-byte verified image to ~/Downloads/humanagent-images (configurable), returns lightweight metadata (zero base64 in history), auto-pushes to mobile via ZTerm, and displays inline on desktop/mobile UI."),
+        "Generate or edit an image via configured image_gen provider route.",
+        &[req("prompt", Str, "Image prompt or edit instructions"), opt("referenceImages", StrArray, "Up to 5 local reference image paths"), opt("size", Str, "e.g. '1024x1024', '1536x1024', 'auto'"), opt("aspectRatio", Str, "e.g. '1:1', '16:9', '9:16', '3:4'"), opt("quality", StrEnum(&["low", "medium", "high", "auto"]), ""), opt("transparentBackground", Bool, "Default false"), opt("outputPath", Str, "Optional workspace copy path"), opt("providerId", Str, "Optional provider override"), opt("model", Str, "Optional model override"), opt("deliverToMobile", Bool, "Default true (override config)")])
+        .with_group(G::Workspace).with_hot(R::EXEC_WRITERS)
+        .with_l2("Saves magic-byte verified image to ~/Downloads/humanagent-images (configurable), returns lightweight metadata (zero base64 in history), auto-pushes to mobile via ZTerm (pass deliverToMobile=false for intermediate drafts), and displays inline on desktop/mobile UI. Inspect once via read_image(path)."),
 
     // 10. Reviewer Report & Unconditional Turn Yield (2)
     kr_mut("review.write_report", R::SUB_REVIEWER, perm("reviewer", "review_md_contract", SRC),
