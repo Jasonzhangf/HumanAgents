@@ -31,6 +31,7 @@ import {
   renderSwarmBoardPanelHtml,
   bindSwarmBoardHandlers,
 } from '../components/swarm-board-panel.js';
+import { UiBoardProjectionChip, UI_BOARD_TERMINAL_OUTCOME_TABLE, resolveBoardTaskTerminalKey, summarizeBoardTerminalBreakdown, normalizeBoardCountsPure } from '../operators/board-projection-chips.js';
 import {
   isBoardLaneInProgress,
   isBoardLanePending,
@@ -64,34 +65,9 @@ export const BOARD_FILTER_SPECS = [
   { id: 'done',          label: '已结束',   countKey: 'ended' },
 ];
 
-const TERMINAL_OUTCOME_BADGE_TABLE = {
-  failed: { label: '失败', cls: 'pc-biz-failed' },
-  stopped: { label: '已停止', cls: 'pc-biz-waiting' },
-};
-
-function resolveTaskTerminalKey(task) {
-  if (!task) return '';
-  const outcome = String(task.terminalOutcome || '').trim().toLowerCase();
-  if (outcome === 'failed' || outcome === 'stopped') return outcome;
-  const st = String(task.status || '').trim().toLowerCase();
-  if (st === 'failed' || st === 'stopped') return st;
-  const biz = String(task.businessStatus || '').trim().toLowerCase();
-  if (biz === 'failed' || biz === 'stopped') return biz;
-  return '';
-}
-
-function summarizeTerminalBreakdown(items = []) {
-  let done = 0;
-  let failed = 0;
-  let stopped = 0;
-  for (const t of items) {
-    const key = resolveTaskTerminalKey(t);
-    if (key === 'failed') failed += 1;
-    else if (key === 'stopped') stopped += 1;
-    else done += 1;
-  }
-  return { done, failed, stopped, ended: items.length };
-}
+const TERMINAL_OUTCOME_BADGE_TABLE = UI_BOARD_TERMINAL_OUTCOME_TABLE;
+const resolveTaskTerminalKey = resolveBoardTaskTerminalKey;
+const summarizeTerminalBreakdown = (items) => summarizeBoardTerminalBreakdown(items);
 
 function renderBoardKanbanCardWithTerminalBadge(task, opts) {
   const html = renderBoardKanbanCardHtml(task, opts);
@@ -145,27 +121,13 @@ export function normalizeBoardProjection(boardData, fallbackTasks = [], opts = {
     };
     const allItems = [...columns.pending, ...columns.in_progress, ...columns.pending_review, ...columns.done];
     const doneBreakdown = summarizeTerminalBreakdown(columns.done);
-    const counts = {
-      all: Number.isFinite(Number(boardData.counts?.all)) ? Number(boardData.counts.all) : allItems.length,
-      mine: Number.isFinite(Number(boardData.counts?.mine))
-        ? Number(boardData.counts.mine)
-        : (viewerAgentKey ? allItems.filter((t) => isMyTask(t, viewerAgentKey)).length : 0),
-      pendingReview: Number.isFinite(Number(boardData.counts?.pendingReview))
-        ? Number(boardData.counts.pendingReview)
-        : columns.pending_review.length,
-      done: Number.isFinite(Number(boardData.counts?.done))
-        ? Number(boardData.counts.done)
-        : doneBreakdown.done,
-      failed: Number.isFinite(Number(boardData.counts?.failed))
-        ? Number(boardData.counts.failed)
-        : doneBreakdown.failed,
-      stopped: Number.isFinite(Number(boardData.counts?.stopped))
-        ? Number(boardData.counts.stopped)
-        : doneBreakdown.stopped,
-      ended: Number.isFinite(Number(boardData.counts?.ended))
-        ? Number(boardData.counts.ended)
-        : doneBreakdown.ended,
-    };
+    const counts = UiBoardProjectionChip.evaluateBoardProjectionPlan({
+      backendCounts: boardData.counts,
+      allTotal: allItems.length,
+      mineCount: viewerAgentKey ? allItems.filter((t) => isMyTask(t, viewerAgentKey)).length : 0,
+      pendingReview: columns.pending_review.length,
+      doneBreakdown,
+    });
     const rootTaskId = boardData.rootTaskId || opts.rootTaskId || null;
     return {
       scope: boardData.scope === 'task' || Boolean(rootTaskId) ? 'task' : 'project',
