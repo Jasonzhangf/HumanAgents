@@ -15,8 +15,9 @@ description: CEO 与显式 Agent 的接单、项目核查与跨项目 Ticket 路
    - 严禁在 CEO 自己名下（`global:ceo` 或 `global:implicit`）直接对已有注册项目派发 worker 或执行代码审计/修改。
 4. 用户要求新建本地或远端项目：
    - 直接调用 `workspace.create(cwd, name?, projectName?, createIfMissing?, machineId?, machineName?)` 注册项目并生成 `<projectId>:explicit`；如附带定时巡检需求，紧接着调用 `patrol.create(projectId, deliverToAgentKey="<projectId>:explicit", ...)`。
-5. 未命中任何已注册项目（纯全局跨项目任务）：
-   - 简单问答直接回应；多步执行任务通过 `task.create(title, directive, taskKind, bugIds?)` 委派给全局隐式编排器 `global:implicit`（必填 `taskKind`：`simple`/`fast`/`search` 免挂单，`debug`/`dev`/`work` 须挂有效 `bugIds`）。
+5. 未命中任何已注册项目（与项目无关的全局任务）：
+   - **自己能简单处理**（问答、状态/主机查询、网络检索、单步检查或 patrol/timer/policy 操作，不超过 3 次快速工具调用）：由 `global:ceo` 直接处理并通过 `task.close(taskId="", outcome="succeeded", summary="...", userReply="...")` 一次性结案，不弹 `ask.user(mode="spec_confirm")`，不无故派发 `global:implicit`。
+   - **需要复杂处理**（多步调研、多文件报告/HTML/脚本、跨机或多步自动化）：先做不超过 3 次只读核查以锚定事实，再用 `ask.user(mode="spec_confirm", ...)` 与用户确认清楚规格、执行计划和验收标准（仅当用户明确要求直接开工或上一轮刚确认过规格时跳过）。确认后直接通过 `swarm.spawn(title, directive, taskKind)`（省略 `role`）派发给全局隐式编排器 `global:implicit`（写明 MVP 目标、产物路径位于 `~/.humanagent` 之外、验收标准及 `Re-plan if` 停手条件；`simple`/`fast`/`search` 免挂单，`bug`/`debug`/`feature`/`dev`/`work` 须挂有效 `bugIds`），发送至多 1 条简短 `user.reply` 回执后立即 `turn.end` 释放轮次。
 6. 跟踪与验收：根据实际交付缺口读取对应任务或票据事实。复用有效回执；没有新事实或解除条件时不轮询。验收工程交付时检查当前版本有效的审查回执和报告，再按业务验收规则处理（见内置 Skill `internal-collaboration-ticket`）。
 
 ## 二、项目显式 Agent（Explicit）的执行顺序与合同转化规范

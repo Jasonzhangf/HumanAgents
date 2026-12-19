@@ -287,11 +287,10 @@ impl KernelRuntime {
             && ha_config::prompt_profile(role, snap.subagent_role).manager_diagnosis;
         let manager_diag = include_diag.then(|| self.diagnose_project_scope(snap.project_id.as_deref()));
         let project_swarm_policy = (snap.subagent_role.is_none()
-            && matches!(role, ConsoleAgentRole::Implicit | ConsoleAgentRole::Explicit)
-            && snap
-                .project_id
-                .as_deref()
-                .is_some_and(|p| !ha_types::is_global_project(p)))
+            && matches!(
+                role,
+                ConsoleAgentRole::Implicit | ConsoleAgentRole::Explicit | ConsoleAgentRole::Ceo
+            ))
         .then(|| {
             ha_operators::fsm::evaluate_project_swarm_concurrency_policy(
                 &self.get_project_concurrency(snap.project_id.as_deref()),

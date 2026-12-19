@@ -584,6 +584,11 @@ model = "claude-sonnet-4-6"
         // Role tool parity checks
         let ceo_tools = default_allowed_tools(ha_types::ConsoleAgentRole::Ceo);
         assert!(ceo_tools.contains(&"remote.exec") && ceo_tools.contains(&"node.upgrade"));
+        let ceo_prompt = prompt_profile(ha_types::ConsoleAgentRole::Ceo, None).prompt;
+        assert!(ceo_prompt.contains("global:implicit"));
+        assert!(ceo_prompt.contains("ask.user(mode=\"spec_confirm\""));
+        assert!(ceo_prompt.contains("swarm.spawn("));
+        assert!(ceo_prompt.contains("code.search"));
         let imp_tools = default_allowed_tools(ha_types::ConsoleAgentRole::Implicit);
         assert!(imp_tools.contains(&"permission.request") && !imp_tools.contains(&"task.close"));
         let worker_tools = authorized_tools_for_mask(RoleSurfaceMask::SUB_WORKER);

@@ -1,0 +1,540 @@
+/**
+ * Interactive CEO Floating Ball & Quick Drawer (`ceo-floating-ball.js`).
+ *
+ * Cross-platform floating orb (Web / macOS / Android / HarmonyOS) driven purely by
+ * `evaluateCeoFabState` (`../operators/ceo-fab-chips.js`):
+ *   - `problem`: red fast breathing/blinking pulse (human approval/spec confirm or failed task)
+ *   - `running`: blue slow smooth breathing (active CEO or `global:implicit` execution)
+ *   - `result`:  green steady bright glow (new completed result since last open)
+ *   - `idle`:    clean dark glass orb ready for direct CEO interaction
+ */
+
+import { evaluateCeoFabState, clampCeoFabPosition } from '../operators/ceo-fab-chips.js';
+import { renderTaskCardHtml } from './task-card.js';
+import { renderMarkdown } from '../operators/checkpoint-view.js';
+import {
+  cleanTaskDisplayTitle,
+  esc,
+  formatTimelineTime,
+  renderRoleChipHtml,
+} from '../operators/task-tree.js';
+
+const POS_STORAGE_KEY = 'ha.ceoFabPos.v1';
+const SEEN_STORAGE_KEY = 'ha.ceoFabSeenTs.v1';
+const FAB_SIZE = 48;
+const DRAG_THRESHOLD_PX = 6;
+
+function readStorage(key) {
+  try {
+    return typeof localStorage !== 'undefined' ? localStorage.getItem(key) : null;
+  } catch (err) {
+    console.warn('[ceo-fab] localStorage read failed:', key, err);
+    return null;
+  }
+}
+
+function writeStorage(key, value) {
+  try {
+    if (typeof localStorage !== 'undefined') localStorage.setItem(key, value);
+  } catch (err) {
+    console.warn('[ceo-fab] localStorage write failed:', key, err);
+  }
+}
+
+function loadSavedPos() {
+  const raw = readStorage(POS_STORAGE_KEY);
+  if (!raw) return null;
+  try {
+    const parsed = JSON.parse(raw);
+    if (Number.isFinite(parsed?.x) && Number.isFinite(parsed?.y)) {
+      return { x: parsed.x, y: parsed.y };
+    }
+  } catch (err) {
+    console.warn('[ceo-fab] invalid saved position:', err);
+  }
+  return null;
+}
+
+function loadSeenTs() {
+  const raw = readStorage(SEEN_STORAGE_KEY);
+  const num = Number(raw || 0);
+  return Number.isFinite(num) && num > 0 ? num : 0;
+}
+
+function resolveGlobalCeoMeta(state) {
+  const globals = Array.isArray(state?.globalProjects) ? state.globalProjects : [];
+  const globalProj = globals.find((p) => p?.id === 'global') || globals[0] || null;
+  const ceoAgent = globalProj?.agents?.find((a) => a?.role === 'ceo') || null;
+  return {
+    projId: globalProj?.id || 'global',
+    agentKey: ceoAgent?.key || 'global:ceo',
+  };
+}
+
+function isTypingInDrawer(drawerEl) {
+  const active = typeof document !== 'undefined' ? document.activeElement : null;
+  if (!drawerEl || !active || !drawerEl.contains(active)) return false;
+  const tag = String(active.tagName || '').toLowerCase();
+  return tag === 'textarea' || tag === 'input';
+}
+
+function normalizeRecentMessages(messages) {
+  const out = [];
+  for (const m of Array.isArray(messages) ? messages : []) {
+    if (!m || !m.data) continue;
+    const role = String(m.data.role || '').trim();
+    if (role !== 'user' && role !== 'assistant') continue;
+    const content = String(m.data.content || m.data.conclusionSummary || '').trim();
+    if (!content) continue;
+    out.push({
+      seq: Number(m.seq || 0),
+      ts: m.ts || '',
+      role,
+      content,
+    });
+  }
+  return out.slice(-10);
+}
+
+export function initCeoFloatingBall({
+  rootEl,
+  state,
+  apiClient,
+  onJumpToCeoSession,
+  refreshAll,
+}) {
+  if (!rootEl) {
+    return { sync() {}, open() {}, close() {}, isOpen: () => false };
+  }
+
+  let drawerOpen = false;
+  let seenResultTs = loadSeenTs();
+  let savedPos = loadSavedPos();
+  let recentMessages = [];
+  let historyLoading = false;
+  let historyError = '';
+  let lastHistoryFetchAt = 0;
+  let sendBusy = false;
+  let sendError = '';
+  let optimisticUserText = '';
+  let draftText = '';
+  let lastRenderedDrawerKey = '';
+  let lastPlan = null;
+
+  // Build persistent shell once so orb animations and drag listeners stay smooth.
+  rootEl.innerHTML = `
+    <div id="ha-ceo-fab-drawer" class="ceo-fab-drawer hidden" role="dialog" aria-modal="false" aria-label="CEO 快捷交互"></div>
+    <button type="button" id="ha-ceo-fab" class="ceo-fab-btn" data-ceo-state="idle" data-ceo-motion="steady" aria-expanded="false" aria-controls="ha-ceo-fab-drawer" title="CEO 就绪">
+      <span class="ceo-fab-ring" aria-hidden="true"></span>
+      <span class="ceo-fab-core">
+        <span class="ceo-fab-dot" aria-hidden="true"></span>
+        <span class="ceo-fab-label">CEO</span>
+      </span>
+      <span class="ceo-fab-badge hidden" aria-hidden="true"></span>
+    </button>
+  `;
+
+  const fabBtn = rootEl.querySelector('#ha-ceo-fab');
+  const drawerEl = rootEl.querySelector('#ha-ceo-fab-drawer');
+  const badgeEl = rootEl.querySelector('.ceo-fab-badge');
+
+  function applyPosition(pos) {
+    const vw = typeof window !== 'undefined' ? window.innerWidth : 1280;
+    const vh = typeof window !== 'undefined' ? window.innerHeight : 800;
+    const raw = pos || { x: vw - FAB_SIZE - 20, y: vh - FAB_SIZE - 76 };
+    const clamped = clampCeoFabPosition({
+      x: raw.x,
+      y: raw.y,
+      viewportWidth: vw,
+      viewportHeight: vh,
+      fabSize: FAB_SIZE,
+      margin: 12,
+      topInset: 56,
+      bottomInset: 56,
+    });
+    fabBtn.style.left = `${clamped.x}px`;
+    fabBtn.style.top = `${clamped.y}px`;
+    fabBtn.style.right = 'auto';
+    fabBtn.style.bottom = 'auto';
+
+    // Anchor desktop drawer cleanly above-left or below-right based on orb quadrant.
+    if (vw > 768) {
+      const openRight = clamped.x + FAB_SIZE / 2 < vw / 2;
+      const openDown = clamped.y + FAB_SIZE / 2 < vh / 2;
+      drawerEl.style.left = openRight ? `${clamped.x}px` : 'auto';
+      drawerEl.style.right = openRight ? 'auto' : `${Math.max(12, vw - (clamped.x + FAB_SIZE))}px`;
+      drawerEl.style.top = openDown ? `${clamped.y + FAB_SIZE + 10}px` : 'auto';
+      drawerEl.style.bottom = openDown ? 'auto' : `${Math.max(12, vh - clamped.y + 10)}px`;
+    } else {
+      drawerEl.style.left = '';
+      drawerEl.style.right = '';
+      drawerEl.style.top = '';
+      drawerEl.style.bottom = '';
+    }
+    return clamped;
+  }
+
+  function markSeen(msCandidate) {
+    const targetMs = Math.max(Date.now(), Number(msCandidate || 0));
+    if (targetMs > seenResultTs) {
+      seenResultTs = targetMs;
+      writeStorage(SEEN_STORAGE_KEY, String(seenResultTs));
+    }
+  }
+
+  function buildMessagesHtml() {
+    const msgsToRender = recentMessages.slice(-8);
+    const messagesInnerHtml = msgsToRender.map((m) => {
+      const tsLabel = m.ts ? formatTimelineTime(m.ts) : '';
+      const cls = m.role === 'user' ? 'ceo-fab-msg is-user' : 'ceo-fab-msg is-assistant';
+      return `<div class="${cls}">
+        ${tsLabel ? `<div class="ceo-fab-msg-time">${esc(tsLabel)}</div>` : ''}
+        <div class="ceo-fab-msg-body md-body">${renderMarkdown(m.content)}</div>
+      </div>`;
+    }).join('');
+    const optimisticHtml = optimisticUserText
+      ? `<div class="ceo-fab-msg is-user is-pending"><div class="ceo-fab-msg-time">发送中…</div><div class="ceo-fab-msg-body md-body">${renderMarkdown(optimisticUserText)}</div></div>`
+      : '';
+    const messagesFallback = historyLoading && msgsToRender.length === 0
+      ? '<div class="muted ceo-fab-empty">加载 CEO 对话中…</div>'
+      : (historyError
+        ? `<div class="ceo-fab-inline-error">${esc(historyError)}</div>`
+        : (!optimisticHtml ? '<div class="muted ceo-fab-empty">暂无最近消息，直接输入即可与 CEO 沟通。</div>' : ''));
+    return `${messagesInnerHtml || messagesFallback}${optimisticHtml}`;
+  }
+
+  function updateMessagesDom() {
+    if (!drawerOpen) return;
+    const msgContainer = drawerEl.querySelector('.ceo-fab-messages');
+    if (!msgContainer) {
+      renderDrawer({ allowWhenTyping: false });
+      return;
+    }
+    msgContainer.innerHTML = buildMessagesHtml();
+    msgContainer.scrollTop = msgContainer.scrollHeight;
+  }
+
+  async function fetchRecentHistory({ force = false } = {}) {
+    if (!apiClient?.getChatHistory) return;
+    const now = Date.now();
+    if (historyLoading) return;
+    if (!force && now - lastHistoryFetchAt < 1800) return;
+    historyLoading = true;
+    historyError = '';
+    const { agentKey } = resolveGlobalCeoMeta(state);
+    try {
+      const res = await apiClient.getChatHistory(agentKey, { limit: 12 });
+      const normalized = normalizeRecentMessages(res?.messages || []);
+      recentMessages = normalized;
+      lastHistoryFetchAt = Date.now();
+      if (optimisticUserText && normalized.some((m) => m.role === 'user' && m.content === optimisticUserText)) {
+        optimisticUserText = '';
+      }
+    } catch (err) {
+      historyError = `读取 CEO 对话失败：${String(err?.message || err)}`;
+    } finally {
+      historyLoading = false;
+      updateMessagesDom();
+    }
+  }
+
+  function renderDrawer({ allowWhenTyping = false } = {}) {
+    if (!drawerOpen) {
+      drawerEl.classList.add('hidden');
+      return;
+    }
+    drawerEl.classList.remove('hidden');
+    if (!allowWhenTyping && isTypingInDrawer(drawerEl)) return;
+
+    const plan = lastPlan || evaluateCeoFabState({
+      allTasks: state?.allTasks || [],
+      globalProjects: state?.globalProjects || [],
+      workspaces: state?.workspaces || [],
+      authoritativeProjection: state?.authoritativeProjection || null,
+      activeIntakes: state?.activeIntakes || [],
+      currentViewMode: state?.viewMode || '',
+      currentAgentKey: state?.agentKey || '',
+      currentActivePanel: state?.activePanel || '',
+      drawerOpen,
+      seenResultTs,
+    });
+
+    const waitingKey = plan.waitingApprovals.map((t) => `${t.taskId}:${t.updatedAt || ''}`).join(',');
+    const runningKey = plan.runningTasks.map((t) => `${t.taskId}:${t.status}:${t.updatedAt || ''}`).join(',');
+    const failedKey = plan.failedTasks.map((t) => `${t.taskId}:${t.updatedAt || ''}`).join(',');
+    const msgKey = recentMessages.map((m) => `${m.seq}:${m.content.length}`).join(',');
+    const renderKey = `${plan.stateId}|${plan.statusText}|${waitingKey}|${runningKey}|${failedKey}|${msgKey}|${historyLoading}|${historyError}|${sendBusy}|${sendError}|${optimisticUserText}`;
+    if (renderKey === lastRenderedDrawerKey && drawerEl.children.length > 0) return;
+    lastRenderedDrawerKey = renderKey;
+
+    const approvalsHtml = plan.waitingApprovals.length > 0
+      ? `<section class="ceo-fab-section ceo-fab-approvals" aria-label="待你确认事项">
+          <div class="ceo-fab-section-title">待你确认 (${plan.waitingApprovals.length})</div>
+          <div class="ceo-fab-approval-list">
+            ${plan.waitingApprovals.map((t) => renderTaskCardHtml(t, false, { expandLatestSummary: true, allowUserAction: true })).join('')}
+          </div>
+        </section>`
+      : '';
+
+    const runningHtml = plan.runningTasks.length > 0
+      ? `<section class="ceo-fab-section ceo-fab-running" aria-label="执行中任务">
+          <div class="ceo-fab-section-title">执行中 (${plan.runningTasks.length})</div>
+          <div class="ceo-fab-run-list">
+            ${plan.runningTasks.map((t) => {
+              const title = cleanTaskDisplayTitle(t);
+              const stageLabel = t.semanticStage || t.status || '执行中';
+              return `<div class="ceo-fab-run-row">
+                <span class="ceo-fab-run-main">
+                  ${renderRoleChipHtml(t, { fallbackRole: 'lead' })}
+                  <span class="ceo-fab-run-title" title="${esc(title)}">${esc(title)}</span>
+                  <span class="muted ceo-fab-run-stage">${esc(stageLabel)}</span>
+                </span>
+                <button type="button" class="rt-stop-btn" data-stop-task="${esc(t.taskId)}" title="停止该任务">停止</button>
+              </div>`;
+            }).join('')}
+          </div>
+        </section>`
+      : '';
+
+    const failedHtml = (plan.failedTasks.length > 0 && plan.waitingApprovals.length === 0)
+      ? `<section class="ceo-fab-section ceo-fab-failed" aria-label="异常任务">
+          <div class="ceo-fab-section-title">异常提醒 (${plan.failedTasks.length})</div>
+          <div class="ceo-fab-run-list">
+            ${plan.failedTasks.slice(0, 3).map((t) => `<div class="ceo-fab-run-row is-error">
+              <span class="ceo-fab-run-main">
+                ${renderRoleChipHtml(t, { fallbackRole: 'lead' })}
+                <span class="ceo-fab-run-title" title="${esc(cleanTaskDisplayTitle(t))}">${esc(cleanTaskDisplayTitle(t))}</span>
+              </span>
+              <span class="muted ceo-fab-run-stage">${esc(t.semanticStage || '失败')}</span>
+            </div>`).join('')}
+          </div>
+        </section>`
+      : '';
+
+    const messagesBodyHtml = buildMessagesHtml();
+
+    drawerEl.innerHTML = `
+      <div class="ceo-fab-drawer-head" data-ceo-state="${esc(plan.stateId)}">
+        <span class="ceo-fab-drawer-status">
+          <span class="ceo-fab-dot" aria-hidden="true"></span>
+          <strong>CEO</strong>
+          <span class="ceo-fab-drawer-status-text">${esc(plan.statusText)}</span>
+        </span>
+        <span class="ceo-fab-drawer-actions">
+          <button type="button" class="subtle-btn ceo-fab-jump-btn" data-ceo-fab-jump="1" title="打开完整 CEO 会话">完整会话 ↗</button>
+          <button type="button" class="subtle-btn ceo-fab-close-btn" data-ceo-fab-close="1" aria-label="关闭 CEO 悬浮窗">×</button>
+        </span>
+      </div>
+      <div class="ceo-fab-drawer-body">
+        ${approvalsHtml}
+        ${runningHtml}
+        ${failedHtml}
+        <section class="ceo-fab-section ceo-fab-messages-section" aria-label="最近 CEO 对话">
+          <div class="ceo-fab-section-title">最近对话</div>
+          <div class="ceo-fab-messages">${messagesBodyHtml}</div>
+        </section>
+      </div>
+      <form class="ceo-fab-composer" id="ha-ceo-fab-form">
+        ${sendError ? `<div class="ceo-fab-inline-error">${esc(sendError)}</div>` : ''}
+        <div class="ceo-fab-composer-row">
+          <textarea id="ha-ceo-fab-input" class="ceo-fab-input" rows="2" placeholder="和 CEO 直接对话...（Enter 发送，Shift+Enter 换行）"${sendBusy ? ' disabled' : ''}>${esc(draftText)}</textarea>
+          <button type="submit" class="send-btn ceo-fab-send-btn"${sendBusy ? ' disabled' : ''}>${sendBusy ? '发送中' : '发送'}</button>
+        </div>
+      </form>
+    `;
+
+    const msgScroll = drawerEl.querySelector('.ceo-fab-messages');
+    if (msgScroll) msgScroll.scrollTop = msgScroll.scrollHeight;
+  }
+
+  function sync() {
+    const plan = evaluateCeoFabState({
+      allTasks: state?.allTasks || [],
+      globalProjects: state?.globalProjects || [],
+      workspaces: state?.workspaces || [],
+      authoritativeProjection: state?.authoritativeProjection || null,
+      activeIntakes: state?.activeIntakes || [],
+      currentViewMode: state?.viewMode || '',
+      currentAgentKey: state?.agentKey || '',
+      currentActivePanel: state?.activePanel || '',
+      drawerOpen,
+      seenResultTs,
+    });
+    lastPlan = plan;
+
+    // When the user is already inside the full CEO session view, treat results as seen automatically.
+    const viewingFullCeo = state?.viewMode === 'agent' && state?.agentKey === 'global:ceo' && !state?.activePanel;
+    if (viewingFullCeo && plan.latestResultMs > seenResultTs) {
+      markSeen(plan.latestResultMs);
+    }
+
+    rootEl.classList.toggle('is-hidden', plan.shouldHideFab);
+    fabBtn.setAttribute('data-ceo-state', plan.stateId);
+    fabBtn.setAttribute('data-ceo-motion', plan.visualState.motion);
+    fabBtn.setAttribute('aria-expanded', drawerOpen ? 'true' : 'false');
+    const titleParts = [plan.statusText];
+    if (plan.latestHeadline) titleParts.push(plan.latestHeadline);
+    const ariaTitle = titleParts.join(' · ');
+    fabBtn.setAttribute('title', ariaTitle);
+    fabBtn.setAttribute('aria-label', ariaTitle);
+
+    if (badgeEl) {
+      if (plan.badgeCount > 0) {
+        badgeEl.textContent = plan.badgeCount > 9 ? '9+' : String(plan.badgeCount);
+        badgeEl.classList.remove('hidden');
+      } else {
+        badgeEl.textContent = '';
+        badgeEl.classList.add('hidden');
+      }
+    }
+
+    applyPosition(savedPos);
+    if (drawerOpen) {
+      renderDrawer({ allowWhenTyping: false });
+      void fetchRecentHistory({ force: false });
+    }
+  }
+
+  function open() {
+    drawerOpen = true;
+    markSeen(lastPlan?.latestResultMs || 0);
+    lastRenderedDrawerKey = '';
+    sync();
+    renderDrawer({ allowWhenTyping: true });
+    void fetchRecentHistory({ force: true });
+    const ta = drawerEl.querySelector('#ha-ceo-fab-input');
+    if (ta) ta.focus();
+  }
+
+  function close() {
+    if (!drawerOpen) return;
+    drawerOpen = false;
+    lastRenderedDrawerKey = '';
+    drawerEl.classList.add('hidden');
+    sync();
+  }
+
+  // Pointer drag vs tap discrimination (supports both mouse and touch).
+  let dragState = null;
+  fabBtn.addEventListener('pointerdown', (e) => {
+    if (e.button !== undefined && e.button !== 0 && e.pointerType === 'mouse') return;
+    const rect = fabBtn.getBoundingClientRect();
+    dragState = {
+      pointerId: e.pointerId,
+      startX: e.clientX,
+      startY: e.clientY,
+      originX: rect.left,
+      originY: rect.top,
+      moved: false,
+    };
+    fabBtn.setPointerCapture?.(e.pointerId);
+  });
+
+  fabBtn.addEventListener('pointermove', (e) => {
+    if (!dragState || e.pointerId !== dragState.pointerId) return;
+    const dx = e.clientX - dragState.startX;
+    const dy = e.clientY - dragState.startY;
+    if (!dragState.moved && Math.hypot(dx, dy) > DRAG_THRESHOLD_PX) {
+      dragState.moved = true;
+      fabBtn.classList.add('is-dragging');
+    }
+    if (dragState.moved) {
+      savedPos = applyPosition({ x: dragState.originX + dx, y: dragState.originY + dy });
+    }
+  });
+
+  const endDrag = (e) => {
+    if (!dragState || e.pointerId !== dragState.pointerId) return;
+    const wasMoved = dragState.moved;
+    dragState = null;
+    fabBtn.classList.remove('is-dragging');
+    if (wasMoved && savedPos) {
+      writeStorage(POS_STORAGE_KEY, JSON.stringify(savedPos));
+    } else if (!wasMoved) {
+      if (drawerOpen) close();
+      else open();
+    }
+  };
+  fabBtn.addEventListener('pointerup', endDrag);
+  fabBtn.addEventListener('pointercancel', endDrag);
+  fabBtn.addEventListener('click', (e) => {
+    if (e.detail === 0) {
+      if (drawerOpen) close();
+      else open();
+    }
+  });
+
+  drawerEl.addEventListener('click', (e) => {
+    if (e.target.closest('[data-ceo-fab-close]')) {
+      close();
+      return;
+    }
+    if (e.target.closest('[data-ceo-fab-jump]')) {
+      close();
+      if (typeof onJumpToCeoSession === 'function') onJumpToCeoSession();
+    }
+  });
+
+  drawerEl.addEventListener('input', (e) => {
+    if (e.target?.id === 'ha-ceo-fab-input') {
+      draftText = e.target.value;
+    }
+  });
+
+  drawerEl.addEventListener('keydown', (e) => {
+    if (e.target?.id === 'ha-ceo-fab-input' && e.key === 'Enter' && !e.shiftKey) {
+      e.preventDefault();
+      drawerEl.querySelector('#ha-ceo-fab-form')?.requestSubmit?.();
+    }
+  });
+
+  drawerEl.addEventListener('submit', async (e) => {
+    const form = e.target?.closest?.('#ha-ceo-fab-form');
+    if (!form) return;
+    e.preventDefault();
+    const inputEl = form.querySelector('#ha-ceo-fab-input');
+    const text = String(inputEl?.value || '').trim();
+    if (!text || sendBusy) return;
+    sendBusy = true;
+    sendError = '';
+    optimisticUserText = text;
+    draftText = '';
+    lastRenderedDrawerKey = '';
+    renderDrawer({ allowWhenTyping: true });
+    const { agentKey } = resolveGlobalCeoMeta(state);
+    try {
+      await apiClient.sendChat({ input: text, agentKey, mode: 'queue' });
+      sendBusy = false;
+      lastRenderedDrawerKey = '';
+      renderDrawer({ allowWhenTyping: true });
+      if (typeof refreshAll === 'function') await refreshAll({ includeBackgroundShards: false });
+      await fetchRecentHistory({ force: true });
+    } catch (err) {
+      sendBusy = false;
+      optimisticUserText = '';
+      draftText = text;
+      sendError = `发送失败：${String(err?.message || err)}`;
+      lastRenderedDrawerKey = '';
+      renderDrawer({ allowWhenTyping: true });
+    }
+  });
+
+  if (typeof window !== 'undefined') {
+    window.addEventListener('resize', () => {
+      applyPosition(savedPos);
+    }, { passive: true });
+    window.addEventListener('keydown', (e) => {
+      if (e.key === 'Escape' && drawerOpen) {
+        close();
+      }
+    });
+  }
+
+  sync();
+  return {
+    sync,
+    open,
+    close,
+    isOpen: () => drawerOpen,
+  };
+}
