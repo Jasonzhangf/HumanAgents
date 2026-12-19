@@ -88,7 +88,11 @@ struct Index {
   };
   private appBackgroundHandler: () => void = () => {
     if (this.autoFloatEnabled && !this.floatingController?.isRunning()) {
-      void this.floatingController?.prepareAutoStart();
+      void this.floatingController?.start().then((res) => {
+        if (!res.started && res.reason) {
+          this.showDropNotice(res.reason);
+        }
+      });
     }
   };
   private dropNoticeTimer: number = -1;

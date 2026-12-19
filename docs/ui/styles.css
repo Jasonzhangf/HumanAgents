@@ -9619,3 +9619,26 @@ details.live-step-item.is-running > .live-step-row .live-step-icon { color: #e4e
   color: var(--muted, #a1a1aa);
   font-size: 14px;
 }
+
+/* CEO orb history pagination & inline image thumbnails */
+.ceo-fab-load-more-wrap {
+  display: flex;
+  justify-content: center;
+  padding: 2px 0 6px;
+}
+.ceo-fab-load-more {
+  font-size: 11.5px;
+  padding: 3px 10px;
+}
+.ceo-fab-msg-images {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  margin-bottom: 4px;
+}
+.ceo-fab-msg-thumb {
+  max-width: 140px;
+  max-height: 110px;
+  border-radius: 6px;
+  object-fit: cover;
+}

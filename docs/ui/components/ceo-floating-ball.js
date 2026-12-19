@@ -17,6 +17,7 @@ import {
   toggleNativeGlobalFloatingWindow,
 } from '../api/bridge.js';
 import { renderTaskCardHtml } from './task-card.js';
+import { renderPresentationsHtml } from './present-renderer.js';
 import { renderMarkdown } from '../operators/checkpoint-view.js';
 import {
   cleanTaskDisplayTitle,
@@ -92,15 +93,38 @@ function normalizeRecentMessages(messages) {
     const role = String(m.data.role || '').trim();
     if (role !== 'user' && role !== 'assistant') continue;
     const content = String(m.data.content || m.data.conclusionSummary || '').trim();
-    if (!content) continue;
+    const images = Array.isArray(m.data.images) ? m.data.images : [];
+    const presentations = Array.isArray(m.data.presentations) ? m.data.presentations : [];
+    const hideFallbackContent = Boolean(m.data.hideFallbackContent);
+    if (!content && images.length === 0 && presentations.length === 0) continue;
     out.push({
       seq: Number(m.seq || 0),
       ts: m.ts || '',
       role,
       content,
+      images,
+      presentations,
+      hideFallbackContent,
     });
   }
-  return out.slice(-10);
+  return out;
+}
+
+function buildPendingImageAttachment(file, dataUrl) {
+  const mimeType = String(file?.type || '').split(';')[0].trim() || 'image/jpeg';
+  const ext = mimeType.split('/')[1] || 'jpg';
+  const name = String(file?.name || `ceo-image-${Date.now()}.${ext}`).trim();
+  const id = `img-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`;
+  const sizeBytes = Number.isFinite(Number(file?.size)) && Number(file.size) > 0
+    ? Number(file.size)
+    : undefined;
+  return {
+    id,
+    name,
+    mimeType,
+    dataUrl,
+    ...(sizeBytes != null ? { sizeBytes } : {}),
+  };
 }
 
 export function initCeoFloatingBall({
@@ -118,12 +142,16 @@ export function initCeoFloatingBall({
   let seenResultTs = loadSeenTs();
   let savedPos = loadSavedPos();
   let recentMessages = [];
+  let hasMoreBefore = false;
+  let oldestSeq = 0;
+  let loadingOlder = false;
   let historyLoading = false;
   let historyError = '';
   let lastHistoryFetchAt = 0;
   let sendBusy = false;
   let sendError = '';
   let optimisticUserText = '';
+  let optimisticUserImages = [];
   let draftText = '';
   let pendingImages = [];
   let lastRenderedDrawerKey = '';
@@ -191,36 +219,71 @@ export function initCeoFloatingBall({
     }
   }
 
+  function renderInlineCeoImages(images) {
+    const list = Array.isArray(images) ? images : [];
+    if (list.length === 0) return '';
+    return `<div class="ceo-fab-msg-images">${list.map((img) => {
+      const src = img?.localPath && apiClient?.getRawFileUrl
+        ? apiClient.getRawFileUrl(img.localPath)
+        : (img?.url || img?.dataUrl || '');
+      if (!src) return '';
+      return `<button type="button" class="msg-image-btn" title="点击查看大图"><img class="msg-image-thumb ceo-fab-msg-thumb" src="${esc(src)}" alt="${esc(img?.name || 'image')}" loading="lazy" /></button>`;
+    }).join('')}</div>`;
+  }
+
   function buildMessagesHtml() {
-    const msgsToRender = recentMessages.slice(-8);
-    const messagesInnerHtml = msgsToRender.map((m) => {
+    const loadMoreHtml = (hasMoreBefore && oldestSeq > 0)
+      ? `<div class="ceo-fab-load-more-wrap"><button type="button" class="subtle-btn ceo-fab-load-more" data-ceo-fab-load-older="1"${loadingOlder ? ' disabled' : ''}>${loadingOlder ? '加载中…' : '加载更早记录'}</button></div>`
+      : '';
+    const messagesInnerHtml = recentMessages.map((m) => {
       const tsLabel = m.ts ? formatTimelineTime(m.ts) : '';
       const cls = m.role === 'user' ? 'ceo-fab-msg is-user' : 'ceo-fab-msg is-assistant';
+      const imgsHtml = renderInlineCeoImages(m.images);
+      const presentationsHtml = renderPresentationsHtml(m.presentations);
+      const hideBody = Boolean(m.hideFallbackContent && presentationsHtml);
+      const bodyHtml = (!hideBody && m.content)
+        ? `<div class="ceo-fab-msg-body md-body">${renderMarkdown(m.content)}</div>`
+        : '';
       return `<div class="${cls}">
         ${tsLabel ? `<div class="ceo-fab-msg-time">${esc(tsLabel)}</div>` : ''}
-        <div class="ceo-fab-msg-body md-body">${renderMarkdown(m.content)}</div>
+        ${imgsHtml}${bodyHtml}${presentationsHtml}
       </div>`;
     }).join('');
-    const optimisticHtml = optimisticUserText
-      ? `<div class="ceo-fab-msg is-user is-pending"><div class="ceo-fab-msg-time">发送中…</div><div class="ceo-fab-msg-body md-body">${renderMarkdown(optimisticUserText)}</div></div>`
+    const optimisticHtml = (optimisticUserText || optimisticUserImages.length > 0)
+      ? `<div class="ceo-fab-msg is-user is-pending"><div class="ceo-fab-msg-time">发送中…</div>${renderInlineCeoImages(optimisticUserImages)}${optimisticUserText ? `<div class="ceo-fab-msg-body md-body">${renderMarkdown(optimisticUserText)}</div>` : ''}</div>`
       : '';
-    const messagesFallback = historyLoading && msgsToRender.length === 0
+    const messagesFallback = historyLoading && recentMessages.length === 0
       ? '<div class="muted ceo-fab-empty">加载 CEO 对话中…</div>'
       : (historyError
         ? `<div class="ceo-fab-inline-error">${esc(historyError)}</div>`
         : (!optimisticHtml ? '<div class="muted ceo-fab-empty">暂无最近消息，直接输入即可与 CEO 沟通。</div>' : ''));
-    return `${messagesInnerHtml || messagesFallback}${optimisticHtml}`;
+    return `${loadMoreHtml}${messagesInnerHtml || messagesFallback}${optimisticHtml}`;
   }
 
-  function updateMessagesDom() {
+  function updateMessagesDom({ preserveScrollBottom = false } = {}) {
     if (!drawerOpen) return;
     const msgContainer = drawerEl.querySelector('.ceo-fab-messages');
     if (!msgContainer) {
       renderDrawer({ allowWhenTyping: false });
       return;
     }
+    const prevHeight = msgContainer.scrollHeight;
+    const prevTop = msgContainer.scrollTop;
     msgContainer.innerHTML = buildMessagesHtml();
-    msgContainer.scrollTop = msgContainer.scrollHeight;
+    if (preserveScrollBottom) {
+      msgContainer.scrollTop = Math.max(0, msgContainer.scrollHeight - prevHeight + prevTop);
+    } else {
+      msgContainer.scrollTop = msgContainer.scrollHeight;
+    }
+  }
+
+  function mergeMessagesBySeq(olderList, currentList) {
+    const map = new Map();
+    for (const item of [...olderList, ...currentList]) {
+      const key = item.seq > 0 ? `s:${item.seq}` : `t:${item.ts}:${item.role}:${item.content.slice(0, 32)}`;
+      map.set(key, item);
+    }
+    return Array.from(map.values()).sort((a, b) => Number(a.seq || 0) - Number(b.seq || 0));
   }
 
   async function fetchRecentHistory({ force = false } = {}) {
@@ -232,18 +295,44 @@ export function initCeoFloatingBall({
     historyError = '';
     const { agentKey } = resolveGlobalCeoMeta(state);
     try {
-      const res = await apiClient.getChatHistory(agentKey, { limit: 12 });
+      const res = await apiClient.getChatHistory(agentKey, { limit: 25 });
       const normalized = normalizeRecentMessages(res?.messages || []);
-      recentMessages = normalized;
+      recentMessages = recentMessages.length > normalized.length
+        ? mergeMessagesBySeq(recentMessages, normalized)
+        : normalized;
+      if (oldestSeq === 0 || recentMessages.length <= normalized.length) {
+        hasMoreBefore = Boolean(res?.hasMoreBefore);
+        oldestSeq = Number(res?.oldestSeq || recentMessages[0]?.seq || 0);
+      }
       lastHistoryFetchAt = Date.now();
       if (optimisticUserText && normalized.some((m) => m.role === 'user' && m.content === optimisticUserText)) {
         optimisticUserText = '';
+        optimisticUserImages = [];
       }
     } catch (err) {
       historyError = `读取 CEO 对话失败：${String(err?.message || err)}`;
     } finally {
       historyLoading = false;
       updateMessagesDom();
+    }
+  }
+
+  async function fetchOlderHistory() {
+    if (!apiClient?.getChatHistory || loadingOlder || !hasMoreBefore || oldestSeq <= 0) return;
+    loadingOlder = true;
+    updateMessagesDom({ preserveScrollBottom: true });
+    const { agentKey } = resolveGlobalCeoMeta(state);
+    try {
+      const res = await apiClient.getChatHistory(agentKey, { limit: 25, beforeSeq: oldestSeq });
+      const older = normalizeRecentMessages(res?.messages || []);
+      recentMessages = mergeMessagesBySeq(older, recentMessages);
+      hasMoreBefore = Boolean(res?.hasMoreBefore);
+      oldestSeq = Number(res?.oldestSeq || recentMessages[0]?.seq || oldestSeq);
+    } catch (err) {
+      historyError = `加载更早对话失败：${String(err?.message || err)}`;
+    } finally {
+      loadingOlder = false;
+      updateMessagesDom({ preserveScrollBottom: true });
     }
   }
 
@@ -271,9 +360,9 @@ export function initCeoFloatingBall({
     const waitingKey = plan.waitingApprovals.map((t) => `${t.taskId}:${t.updatedAt || ''}`).join(',');
     const runningKey = plan.runningTasks.map((t) => `${t.taskId}:${t.status}:${t.updatedAt || ''}`).join(',');
     const failedKey = plan.failedTasks.map((t) => `${t.taskId}:${t.updatedAt || ''}`).join(',');
-    const msgKey = recentMessages.map((m) => `${m.seq}:${m.content.length}`).join(',');
+    const msgKey = recentMessages.map((m) => `${m.seq}:${m.content.length}:${m.images.length}:${m.presentations.length}`).join(',');
     const imgKey = pendingImages.map((im) => `${im.name}:${im.dataUrl.length}`).join(',');
-    const renderKey = `${plan.stateId}|${plan.statusText}|${waitingKey}|${runningKey}|${failedKey}|${msgKey}|${imgKey}|${historyLoading}|${historyError}|${sendBusy}|${sendError}|${optimisticUserText}`;
+    const renderKey = `${plan.stateId}|${plan.statusText}|${waitingKey}|${runningKey}|${failedKey}|${msgKey}|${hasMoreBefore}|${loadingOlder}|${imgKey}|${historyLoading}|${historyError}|${sendBusy}|${sendError}|${optimisticUserText}|${optimisticUserImages.length}`;
     if (renderKey === lastRenderedDrawerKey && drawerEl.children.length > 0) return;
     lastRenderedDrawerKey = renderKey;
 
@@ -519,6 +608,10 @@ export function initCeoFloatingBall({
       }
       return;
     }
+    if (e.target.closest('[data-ceo-fab-load-older]')) {
+      void fetchOlderHistory();
+      return;
+    }
     if (e.target.closest('#ha-ceo-fab-attach-btn')) {
       drawerEl.querySelector('#ha-ceo-fab-file-input')?.click?.();
       return;
@@ -533,22 +626,42 @@ export function initCeoFloatingBall({
     }
   });
 
-  drawerEl.addEventListener('change', (e) => {
-    const fileInput = e.target?.closest?.('#ha-ceo-fab-file-input');
-    if (!fileInput || !fileInput.files?.length) return;
-    const files = Array.from(fileInput.files).slice(0, 4);
-    fileInput.value = '';
+  function enqueueImageFiles(fileList) {
+    const files = Array.from(fileList || []).slice(0, 4);
     for (const file of files) {
-      if (!file.type || !file.type.startsWith('image/')) continue;
+      if (!file?.type || !file.type.startsWith('image/')) continue;
       const reader = new FileReader();
       reader.onload = () => {
         const dataUrl = typeof reader.result === 'string' ? reader.result : '';
         if (!dataUrl) return;
-        pendingImages = [...pendingImages.slice(-3), { name: file.name || 'image', dataUrl }];
+        const att = buildPendingImageAttachment(file, dataUrl);
+        pendingImages = [...pendingImages.slice(-3), att];
         lastRenderedDrawerKey = '';
         if (drawerOpen) renderDrawer({ allowWhenTyping: true });
       };
       reader.readAsDataURL(file);
+    }
+  }
+
+  drawerEl.addEventListener('change', (e) => {
+    const fileInput = e.target?.closest?.('#ha-ceo-fab-file-input');
+    if (!fileInput || !fileInput.files?.length) return;
+    enqueueImageFiles(fileInput.files);
+    fileInput.value = '';
+  });
+
+  drawerEl.addEventListener('paste', (e) => {
+    const items = e.clipboardData?.items;
+    if (!items) return;
+    const files = [];
+    for (const item of Array.from(items)) {
+      if (item.kind === 'file' && item.type.startsWith('image/')) {
+        const f = item.getAsFile?.();
+        if (f) files.push(f);
+      }
+    }
+    if (files.length > 0) {
+      enqueueImageFiles(files);
     }
   });
 
@@ -571,13 +684,14 @@ export function initCeoFloatingBall({
     e.preventDefault();
     const inputEl = form.querySelector('#ha-ceo-fab-input');
     const text = String(inputEl?.value || '').trim();
-    const imagesToSend = pendingImages.map((im) => im.dataUrl).filter(Boolean);
+    const imagesToSend = pendingImages.filter((im) => im && typeof im.dataUrl === 'string' && im.dataUrl.length > 0);
     if ((!text && imagesToSend.length === 0) || sendBusy) return;
     const effectiveInput = text || (imagesToSend.length === 1 ? '请查看我发送的图片。' : `请查看我发送的 ${imagesToSend.length} 张图片。`);
     const prevImages = pendingImages;
     sendBusy = true;
     sendError = '';
     optimisticUserText = effectiveInput;
+    optimisticUserImages = imagesToSend;
     draftText = '';
     pendingImages = [];
     lastRenderedDrawerKey = '';
@@ -593,6 +707,7 @@ export function initCeoFloatingBall({
     } catch (err) {
       sendBusy = false;
       optimisticUserText = '';
+      optimisticUserImages = [];
       draftText = text;
       pendingImages = prevImages;
       sendError = `发送失败：${String(err?.message || err)}`;
