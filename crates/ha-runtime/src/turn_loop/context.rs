@@ -1115,7 +1115,7 @@ impl KernelRuntime {
         task_id: &str,
         holder: &String,
         role: ConsoleAgentRole,
-        tools: &[ToolDefinition],
+        _tools: &[ToolDefinition],
         reset: &crate::PendingContextReset,
     ) -> Result<(Vec<ModelMessage>, TurnLayout), RetryError> {
         let candidate = self.store.rebuild_task_snapshot(task_id).ok_or_else(|| {

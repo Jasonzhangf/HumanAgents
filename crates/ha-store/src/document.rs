@@ -9,7 +9,7 @@ use std::time::UNIX_EPOCH;
 
 pub use ha_types::{cleanup_stale_atomic_tmp_files, with_path_lock};
 
-fn write_file_atomic_unlocked(path: &Path, content: &str) -> std::io::Result<()> {
+pub(crate) fn write_file_atomic_unlocked(path: &Path, content: &str) -> std::io::Result<()> {
     ha_types::atomic_write_str(path, content)
 }
 
@@ -29,7 +29,7 @@ pub fn write_json_document<T: serde::Serialize + ?Sized>(
     write_file_atomic(path, &raw)
 }
 
-fn read_json_document_unlocked<T: serde::de::DeserializeOwned>(
+pub(crate) fn read_json_document_unlocked<T: serde::de::DeserializeOwned>(
     path: &Path,
 ) -> std::io::Result<Option<T>> {
     match std::fs::read_to_string(path) {

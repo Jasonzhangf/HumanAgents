@@ -20,7 +20,7 @@ use ha_operators::subjects::s8_design_lifecycle::{
 use pipeline_runtime::ontology::CompositeChip;
 use ha_operators::task_ops::task_create_op;
 use ha_operators::tool_ops::build_line_diff;
-use ha_store::write_file_atomic;
+use ha_store::{write_file_atomic, TypedStateTable};
 use ha_types::{
     BugArchiveRef, DesignCreateInput, DesignHumanMessage, DesignParticipant, DesignReviewEntry,
     DesignRound, DesignRoundStatus, DesignSession, DesignSessionRef, DesignSessionStatus,
@@ -107,8 +107,9 @@ fn save_design_session_to_disk_by_ref(
     session: &DesignSession,
 ) -> Result<(), KernelError> {
     let path = design_session_path_by_ref(data_root, session_ref);
-    ha_store::write_json_document(&path, session)
-        .map_err(|e| KernelError::Invalid(format!("write design: {e}")))
+    TypedStateTable::new(path)
+        .write(session)
+        .map_err(KernelError::Invalid)
 }
 
 fn write_prepared_design_deliverable_by_ref(
@@ -164,7 +165,7 @@ impl KernelRuntime {
             if path.extension().and_then(|s| s.to_str()) != Some("json") {
                 continue;
             }
-            let Ok(Some(sess)) = ha_store::read_json_document::<DesignSession>(&path) else {
+            let Ok(Some(sess)) = TypedStateTable::<DesignSession>::new(&path).read_optional() else {
                 continue;
             };
             if let Some(pf) = proj_filter {
@@ -180,7 +181,8 @@ impl KernelRuntime {
 
     pub fn get_design_session(&self, design_id: &str) -> Result<DesignSession, KernelError> {
         let path = design_session_path(&self.config.data_root, design_id)?;
-        ha_store::read_json_document::<DesignSession>(&path)
+        TypedStateTable::<DesignSession>::new(path)
+            .read_optional()
             .map_err(|e| KernelError::Invalid(format!("解析 Design 会话失败: {e}")))?
             .ok_or_else(|| KernelError::Invalid(format!("Design 会话 '{}' 不存在", design_id)))
     }

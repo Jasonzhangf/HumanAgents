@@ -483,11 +483,27 @@ pub(crate) fn make_project(id: &str, name: &str, cwd: &str, is_global: bool) -> 
     }
 }
 
+fn workspaces_table(data_root: &std::path::Path) -> ha_store::TypedStateTable<WorkspaceRegistry> {
+    ha_store::TypedStateTable::new(data_root.join("workspaces.json"))
+}
+
+fn runtime_settings_table(
+    data_root: &std::path::Path,
+) -> ha_store::TypedStateTable<serde_json::Value> {
+    ha_store::TypedStateTable::new(data_root.join("runtime-settings.json"))
+}
+
+fn queued_prompts_table(
+    data_root: &std::path::Path,
+) -> ha_store::TypedStateTable<Vec<ha_types::QueuedPromptItem>> {
+    ha_store::TypedStateTable::new(data_root.join("queued-prompts.json"))
+}
+
 pub(crate) fn load_or_init_workspaces(cfg: &KernelRuntimeConfig) -> WorkspaceRegistry {
-    let path = cfg.data_root.join("workspaces.json");
-    match std::fs::read_to_string(&path) {
-        Ok(raw) => match serde_json::from_str::<WorkspaceRegistry>(&raw) {
-            Ok(mut reg) if !reg.global_projects.is_empty() => {
+    let table = workspaces_table(&cfg.data_root);
+    let path = table.path();
+    match table.read_optional() {
+        Ok(Some(mut reg)) if !reg.global_projects.is_empty() => {
                 let mut migrated = false;
                 for p in &mut reg.global_projects {
                     if p.id == ha_types::LEGACY_GLOBAL_PROJECT_ID {
@@ -616,24 +632,22 @@ pub(crate) fn load_or_init_workspaces(cfg: &KernelRuntimeConfig) -> WorkspaceReg
                     save_workspaces(&cfg.data_root, &reg);
                 }
                 return reg;
-            }
-            Ok(_) | Err(_) => {
+        }
+        Ok(Some(_)) | Err(_) => {
+            if path.exists() {
                 // NEVER silently overwrite a corrupt workspaces.json; preserve backup first!
                 let backup = cfg.data_root.join(format!(
                     "workspaces.json.corrupt-{}",
                     chrono::Utc::now().timestamp()
                 ));
-                let _ = std::fs::copy(&path, &backup);
+                let _ = std::fs::copy(path, &backup);
                 eprintln!(
                     "[ha-runtime] workspaces.json failed to parse; preserved corrupt copy at {}",
                     backup.display()
                 );
             }
-        },
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
-        Err(e) => {
-            eprintln!("[ha-runtime] failed to read {}: {e}", path.display());
         }
+        Ok(None) => {}
     }
     let reg = WorkspaceRegistry {
         global_projects: vec![make_project(
@@ -653,7 +667,7 @@ pub(crate) fn load_or_init_workspaces(cfg: &KernelRuntimeConfig) -> WorkspaceReg
 pub(crate) use ha_store::write_file_atomic;
 
 pub(crate) fn save_workspaces(data_root: &std::path::Path, reg: &WorkspaceRegistry) {
-    if let Err(e) = ha_store::write_json_document(&data_root.join("workspaces.json"), reg) {
+    if let Err(e) = workspaces_table(data_root).write(reg) {
         eprintln!("[ha-runtime] save_workspaces failed: {e}");
     }
 }
@@ -669,11 +683,7 @@ pub(crate) fn load_runtime_settings(
     Option<ha_types::MemoryAuditTriggerMode>,
 ) {
     let default_tz = ha_operators::stats_op::DEFAULT_STATS_TIMEZONE.to_string();
-    let path = data_root.join("runtime-settings.json");
-    let Ok(raw) = std::fs::read_to_string(&path) else {
-        return (None, std::collections::HashMap::new(), false, ha_types::BusyInputMode::Steer, default_tz, None);
-    };
-    let Ok(val) = serde_json::from_str::<serde_json::Value>(&raw) else {
+    let Ok(Some(val)) = runtime_settings_table(data_root).read_optional() else {
         return (None, std::collections::HashMap::new(), false, ha_types::BusyInputMode::Steer, default_tz, None);
     };
     let mode = val
@@ -721,16 +731,14 @@ pub(crate) fn save_runtime_settings(
         "statsTimezone": stats_timezone,
         "memoryAuditTriggerMode": memory_audit_trigger_mode,
     });
-    if let Err(e) = ha_store::write_json_document(&data_root.join("runtime-settings.json"), &payload) {
+    if let Err(e) = runtime_settings_table(data_root).write(&payload) {
         eprintln!("[ha-runtime] save_runtime_settings failed: {e}");
     }
 }
 
 pub(crate) fn load_queued_prompts(data_root: &std::path::Path) -> Vec<ha_types::QueuedPromptItem> {
-    let path = data_root.join("queued-prompts.json");
-    std::fs::read_to_string(&path)
-        .ok()
-        .and_then(|raw| serde_json::from_str::<Vec<ha_types::QueuedPromptItem>>(&raw).ok())
+    queued_prompts_table(data_root)
+        .read_or_default()
         .unwrap_or_default()
 }
 
@@ -738,11 +746,12 @@ pub(crate) fn try_save_queued_prompts(
     data_root: &std::path::Path,
     items: &[ha_types::QueuedPromptItem],
 ) -> Result<(), ha_types::KernelError> {
-    let path = data_root.join("queued-prompts.json");
-    ha_store::write_json_document(&path, items).map_err(|err| {
+    let table = queued_prompts_table(data_root);
+    let owned = items.to_vec();
+    table.write(&owned).map_err(|err| {
         ha_types::KernelError::Io(std::io::Error::other(format!(
             "failed to persist queued prompts {}: {err}",
-            path.display()
+            table.path().display()
         )))
     })
 }

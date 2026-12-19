@@ -12,7 +12,6 @@ mod bugs;
 mod checkpoint_mgmt;
 pub mod cluster;
 pub mod qqbot;
-mod qqbot_native;
 pub mod codex_oauth;
 mod escalation;
 mod design;

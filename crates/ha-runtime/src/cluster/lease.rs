@@ -10,19 +10,24 @@ pub(crate) fn cluster_state_path(data_root: &Path) -> PathBuf {
     data_root.join("cluster-state.json")
 }
 
+fn cluster_state_table(data_root: &Path) -> ha_store::TypedStateTable<ClusterState> {
+    ha_store::TypedStateTable::new(cluster_state_path(data_root))
+}
+
+fn node_config_table(data_root: &Path) -> ha_store::TypedStateTable<Value> {
+    ha_store::TypedStateTable::new(data_root.join("node.json"))
+}
+
 pub(crate) fn load_initial_cluster_state(data_root: &Path) -> ClusterState {
     let now = now_epoch_ms();
-    if let Ok(raw) = std::fs::read_to_string(cluster_state_path(data_root)) {
-        if let Ok(mut parsed) = serde_json::from_str::<ClusterState>(&raw) {
-            if parsed.last_ceo_heartbeat_ms == 0 {
-                parsed.last_ceo_heartbeat_ms = now;
-            }
-            return parsed;
+    if let Ok(Some(mut parsed)) = cluster_state_table(data_root).read_optional() {
+        if parsed.last_ceo_heartbeat_ms == 0 {
+            parsed.last_ceo_heartbeat_ms = now;
         }
+        return parsed;
     }
     // Fallback to persisted node.json written by `humanagent-rs daemon install`
-    if let Ok(raw) = std::fs::read_to_string(data_root.join("node.json")) {
-        if let Ok(v) = serde_json::from_str::<Value>(&raw) {
+    if let Ok(Some(v)) = node_config_table(data_root).read_optional() {
             let node_id = v
                 .get("nodeId")
                 .and_then(|x| x.as_str())
@@ -53,7 +58,6 @@ pub(crate) fn load_initial_cluster_state(data_root: &Path) -> ClusterState {
                 remote_tickets: BTreeMap::new(),
                 pending_outbox: Vec::new(),
             };
-        }
     }
     ClusterState {
         local_node_id: "local-node".to_string(),
@@ -80,11 +84,12 @@ impl KernelRuntime {
         let snap = {
             self.read_cluster().clone()
         };
-        let state_path = cluster_state_path(self.data_root());
-        ha_store::write_json_document(&state_path, &snap)?;
+        cluster_state_table(self.data_root())
+            .write(&snap)
+            .map_err(|e| KernelError::Io(std::io::Error::other(e)))?;
         // Keep node.json role & leaseEpoch in sync when present so /api/health always reflects live state
-        let node_path = self.data_root().join("node.json");
-        match ha_store::read_json_document::<Value>(&node_path) {
+        let node_table = node_config_table(self.data_root());
+        match node_table.read_optional() {
             Ok(Some(mut v)) => {
                 if let Some(obj) = v.as_object_mut() {
                     obj.insert(
@@ -95,11 +100,13 @@ impl KernelRuntime {
                         }),
                     );
                     obj.insert("leaseEpoch".into(), Value::Number(snap.lease_epoch.into()));
-                    ha_store::write_json_document(&node_path, &v)?;
+                    node_table
+                        .write(&v)
+                        .map_err(|e| KernelError::Io(std::io::Error::other(e)))?;
                 }
             }
             Ok(None) => {}
-            Err(e) => return Err(e.into()),
+            Err(e) => return Err(KernelError::Io(std::io::Error::other(e))),
         }
         Ok(())
     }
@@ -115,10 +122,13 @@ impl KernelRuntime {
         self.data_root().join("node-nicknames.json")
     }
 
+    fn node_nicknames_table(&self) -> ha_store::TypedStateTable<BTreeMap<String, String>> {
+        ha_store::TypedStateTable::new(self.node_nicknames_path())
+    }
+
     pub fn load_node_nicknames(&self) -> BTreeMap<String, String> {
-        std::fs::read_to_string(self.node_nicknames_path())
-            .ok()
-            .and_then(|raw| serde_json::from_str::<BTreeMap<String, String>>(&raw).ok())
+        self.node_nicknames_table()
+            .read_or_default()
             .unwrap_or_default()
     }
 
@@ -127,17 +137,15 @@ impl KernelRuntime {
         if nid.is_empty() {
             return Err("nodeId is required".into());
         }
-        let mut map = self.load_node_nicknames();
         let clean = nickname.trim();
-        if clean.is_empty() {
-            map.remove(nid);
-        } else {
-            map.insert(nid.to_string(), clean.to_string());
-        }
-        let body = serde_json::to_string_pretty(&map)
-            .map_err(|e| format!("failed to serialize node-nicknames.json: {e}"))?;
-        write_file_atomic(&self.node_nicknames_path(), &body).map_err(|e| e.to_string())?;
-        Ok(map)
+        self.node_nicknames_table().update(|map| {
+            if clean.is_empty() {
+                map.remove(nid);
+            } else {
+                map.insert(nid.to_string(), clean.to_string());
+            }
+            Ok(map.clone())
+        })
     }
 
     /// Resolves `machine.workspace` / `nickname.workspace` / `machine.ceo` addressing into

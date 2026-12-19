@@ -5,8 +5,10 @@ mod checkpoint;
 mod document;
 mod journal;
 mod snapshot;
+pub mod state_table;
 
 pub use checkpoint::CheckpointTail;
+pub use state_table::TypedStateTable;
 
 pub use document::{
     cleanup_stale_atomic_tmp_files, file_stamp, mutate_json_document, read_json_document,

@@ -1,4 +1,5 @@
-use super::{ok_json, BoxToolFuture, KernelToolCtx};
+use super::{err_outcome, err_text, ok_payload, BoxToolFuture, DispatchArgsExt, KernelToolCtx};
+use ha_operators::fsm::AgentErrorCode;
 use ha_operators::task_ops::task_handoff_op;
 use ha_types::{JournalSink, TaskStage, DEFAULT_CEO_AGENT_KEY};
 use serde_json::{json, Value};
@@ -149,7 +150,7 @@ fn op_task_manager_decision(ctx: &KernelToolCtx<'_>, accept: bool) -> Result<Str
             if let Some(fresh) = fresh_opt {
                 ctx.rt.cache_task_snapshot(tid, fresh);
             }
-            ok_json(json!({"taskId": tid, "decision": op.label(), "replayed": true}))
+            ok_payload(json!({"taskId": tid, "decision": op.label(), "replayed": true}))
         }
         ManagerHandoffVerdict::ReplayWakeDependents => {
             if let Some(fresh) = fresh_opt {
@@ -158,14 +159,14 @@ fn op_task_manager_decision(ctx: &KernelToolCtx<'_>, accept: bool) -> Result<Str
             ctx.rt
                 .wake_dependency_dependents(tid)
                 .map_err(|e| e.to_string())?;
-            ok_json(json!({"taskId": tid, "decision": op.label(), "replayed": true}))
+            ok_payload(json!({"taskId": tid, "decision": op.label(), "replayed": true}))
         }
         ManagerHandoffVerdict::ReplayRequeueRejected => {
             if let Some(fresh) = fresh_opt {
                 ctx.rt.cache_task_snapshot(tid, fresh);
             }
             ctx.rt.enqueue(tid).map_err(|e| e.to_string())?;
-            ok_json(json!({"taskId": tid, "decision": op.label(), "replayed": true}))
+            ok_payload(json!({"taskId": tid, "decision": op.label(), "replayed": true}))
         }
         ManagerHandoffVerdict::AcceptAndWakeDependents => {
             let mut data = BTreeMap::new();
@@ -193,7 +194,7 @@ fn op_task_manager_decision(ctx: &KernelToolCtx<'_>, accept: bool) -> Result<Str
                 "task.updated",
                 json!({"taskId": tid, "managerDecision": op.label()}),
             );
-            ok_json(json!({
+            ok_payload(json!({
                 "taskId": tid,
                 "decision": op.label(),
                 "deliveryEventId": event_id,
@@ -229,7 +230,7 @@ fn op_task_manager_decision(ctx: &KernelToolCtx<'_>, accept: bool) -> Result<Str
                 "task.updated",
                 json!({"taskId": tid, "managerDecision": op.label()}),
             );
-            ok_json(json!({
+            ok_payload(json!({
                 "taskId": tid,
                 "decision": op.label(),
                 "deliveryEventId": event_id,
@@ -251,10 +252,7 @@ pub(super) fn op_task_reject(ctx: &KernelToolCtx<'_>) -> Result<String, String> 
 pub(super) fn op_task_inspect(ctx: &KernelToolCtx<'_>) -> Result<String, String> {
     let tid = ctx.args.trimmed_or("taskId", ctx.task_id);
     let t = ctx.rt.get_task(tid).ok_or_else(|| {
-        ha_operators::fsm::format_agent_error(
-            ha_operators::fsm::AgentErrorCode::ResourceNotFound,
-            &format!("unknown task: {tid}"),
-        )
+        err_text(AgentErrorCode::ResourceNotFound, &format!("unknown task: {tid}"))
     })?;
     let now = chrono::Utc::now();
     let calc_idle_secs = |ts_str: &str| -> i64 {
@@ -373,16 +371,13 @@ pub(super) fn op_task_inspect(ctx: &KernelToolCtx<'_>) -> Result<String, String>
             }),
         );
     }
-    ok_json(out)
+    ok_payload(out)
 }
 
 pub(super) fn op_task_handoff(ctx: &KernelToolCtx<'_>) -> Result<String, String> {
     let tid = ctx.args.trimmed_or("taskId", ctx.task_id);
     let existing = ctx.rt.get_task(tid).ok_or_else(|| {
-        ha_operators::fsm::format_agent_error(
-            ha_operators::fsm::AgentErrorCode::ResourceNotFound,
-            &format!("unknown task: {tid}"),
-        )
+        err_text(AgentErrorCode::ResourceNotFound, &format!("unknown task: {tid}"))
     })?;
     let to = ctx.args.trimmed_or("toOwner", DEFAULT_CEO_AGENT_KEY);
     let stage: TaskStage = ctx.args.parse("stage").unwrap_or(TaskStage::ReadyForReview);
@@ -431,8 +426,8 @@ pub(super) fn op_task_handoff(ctx: &KernelToolCtx<'_>) -> Result<String, String>
         let _ = ctx.rt.inspect_task_anomalies();
     }
     match manager_advisory {
-        Some(adv) => ok_json(json!({ "task": s, "managerAdvisory": adv })),
-        None => ok_json(s),
+        Some(adv) => ok_payload(json!({ "task": s, "managerAdvisory": adv })),
+        None => ok_payload(s),
     }
 }
 
@@ -440,10 +435,7 @@ pub(super) fn op_task_resume(ctx: &KernelToolCtx<'_>) -> Result<String, String> 
     let tid = ctx.args.trimmed_or("taskId", ctx.task_id);
     let new_dir = ctx.args.trimmed("directive");
     let existing = ctx.rt.get_task(tid).ok_or_else(|| {
-        ha_operators::fsm::format_agent_error(
-            ha_operators::fsm::AgentErrorCode::ResourceNotFound,
-            &format!("unknown task: {tid}"),
-        )
+        err_text(AgentErrorCode::ResourceNotFound, &format!("unknown task: {tid}"))
     })?;
     let previous_status = existing.snapshot.status;
     let is_manager = ha_operators::fsm::lookup_role_policy_for_key(ctx.holder, None, false)
@@ -475,13 +467,13 @@ pub(super) fn op_task_resume(ctx: &KernelToolCtx<'_>) -> Result<String, String> 
         upd.insert("directive".into(), Value::String(d.to_string()));
         upd.insert("stage".into(), Value::String("executing".into()));
         ctx.rt.persist_task_update(tid, upd).map_err(|e| {
-            ha_operators::fsm::format_agent_error(
-                ha_operators::fsm::AgentErrorCode::OperationFailed,
+            err_text(
+                AgentErrorCode::OperationFailed,
                 &format!("task.resume 更新指令失败：{e}"),
             )
         })?;
     }
-    ok_json(json!({ "resumed": true, "taskId": tid, "previousStatus": previous_status }))
+    ok_payload(json!({ "resumed": true, "taskId": tid, "previousStatus": previous_status }))
 }
 
 pub(super) fn op_task_update(ctx: KernelToolCtx<'_>) -> BoxToolFuture<'_> {
@@ -493,7 +485,7 @@ pub(super) fn op_task_update(ctx: KernelToolCtx<'_>) -> BoxToolFuture<'_> {
         let stage = ctx.args.trimmed("stage").map(String::from);
         let delivery_mode = ctx
             .args
-            .alias_trimmed(&["deliveryMode", "delivery_mode"])
+            .opt_str_any(&["deliveryMode", "delivery_mode"])
             .map(String::from);
 
         let out = crate::subjects::s4_execution::mutate_task_via_chip(
@@ -508,7 +500,7 @@ pub(super) fn op_task_update(ctx: KernelToolCtx<'_>) -> BoxToolFuture<'_> {
             delivery_mode.as_deref(),
         )
         .await?;
-        ok_json(out)
+        ok_payload(out)
     })
 }
 
@@ -521,10 +513,10 @@ pub(super) fn op_task_set_title(ctx: KernelToolCtx<'_>) -> BoxToolFuture<'_> {
         )
         .can_emit_user_chat
         {
-            return Err(ha_operators::fsm::format_agent_error(
-                ha_operators::fsm::AgentErrorCode::RoleToolNotAllowed,
+            return err_outcome(
+                AgentErrorCode::RoleToolNotAllowed,
                 "task.set_title 仅允许交互 Agent 或全局 CEO 调用。",
-            ));
+            );
         }
         let tid = ctx
             .args
@@ -534,15 +526,10 @@ pub(super) fn op_task_set_title(ctx: KernelToolCtx<'_>) -> BoxToolFuture<'_> {
             .to_string();
         let raw_title = ctx.args.trimmed("title").unwrap_or("");
         let clean_title = ha_operators::intake_op::sanitize_requirement_title(raw_title)
-            .map_err(|msg| {
-                ha_operators::fsm::format_agent_error(
-                    ha_operators::fsm::AgentErrorCode::InvalidInput,
-                    &msg,
-                )
-            })?;
+            .map_err(|msg| err_text(AgentErrorCode::InvalidInput, &msg))?;
         let session_title = ctx
             .args
-            .alias_trimmed(&["sessionTitle", "session_title"])
+            .opt_str_any(&["sessionTitle", "session_title"])
             .and_then(|s| ha_operators::intake_op::sanitize_requirement_title(s).ok());
 
         crate::subjects::s4_execution::mutate_task_via_chip(
@@ -568,7 +555,7 @@ pub(super) fn op_task_set_title(ctx: KernelToolCtx<'_>) -> BoxToolFuture<'_> {
             let _ = ctx.rt.auto_rename_project_if_unlocked(&proj_id, preferred);
         }
 
-        ok_json(json!({
+        ok_payload(json!({
             "ok": true,
             "taskId": tid,
             "title": clean_title,
@@ -590,15 +577,14 @@ pub(super) fn op_plan_update(ctx: &KernelToolCtx<'_>) -> Result<String, String> 
             arr.iter()
                 .enumerate()
                 .filter_map(|(i, item)| {
-                    let title = item.get("title")?.as_str()?.to_string();
-                    let id = item
-                        .get("id")
-                        .and_then(Value::as_str)
+                    let step = ha_config::JsonOpArgs(item);
+                    let title = step.opt_str("title")?.to_string();
+                    let id = step
+                        .opt_str("id")
                         .map(String::from)
                         .unwrap_or_else(|| format!("step-{}", i + 1));
-                    let status = item
-                        .get("status")
-                        .and_then(|v| serde_json::from_value(v.clone()).ok())
+                    let status = step
+                        .parse("status")
                         .unwrap_or(ha_types::PlanStepStatus::Pending);
                     Some(ha_types::PlanStep {
                         id,
@@ -618,6 +604,6 @@ pub(super) fn op_plan_update(ctx: &KernelToolCtx<'_>) -> Result<String, String> 
         .rt
         .update_task_plan_steps(target_tid, parsed)
         .map_err(|e| e.to_string())?;
-    ok_json(json!({ "ok": true, "focus": focus, "planSteps": t.snapshot.plan_steps }))
+    ok_payload(json!({ "ok": true, "focus": focus, "planSteps": t.snapshot.plan_steps }))
 }
 
