@@ -42,14 +42,6 @@ pub fn render_history(checkpoints: &[CheckpointData], boundary: usize) -> String
     render_references(checkpoints, boundary, false, &[])
 }
 
-/// A rotation replaces the live transcript. Its latest result is working context,
-/// separate from the bounded index of earlier checkpoints.
-pub fn turn_history<'a>(
-    checkpoints: &'a [CheckpointData], boundary: usize, entries: &[ha_types::JournalEntry],
-) -> (Option<String>, Option<&'a CheckpointData>) {
-    turn_history_for_active(checkpoints, None, boundary, entries)
-}
-
 pub fn turn_history_for_active<'a>(
     checkpoints: &'a [CheckpointData],
     active_checkpoint_id: Option<&'a str>,

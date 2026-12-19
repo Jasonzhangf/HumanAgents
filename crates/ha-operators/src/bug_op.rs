@@ -192,19 +192,6 @@ pub fn finalize_bug_ledger(
     out
 }
 
-pub fn fold_bug_journal(
-    entries: Vec<JournalEntry>,
-    project_id: Option<&str>,
-    kind: Option<BugKind>,
-    include_closed: bool,
-) -> Vec<BugRecord> {
-    let mut by_id: HashMap<String, BugRecord> = HashMap::new();
-    for e in entries {
-        apply_bug_journal_entry(&mut by_id, e);
-    }
-    finalize_bug_ledger(by_id, project_id, kind, include_closed)
-}
-
 pub fn search_bugs_scored(all: Vec<BugRecord>, query: &str) -> Vec<BugRecord> {
     let q = query.trim().to_lowercase();
     if q.is_empty() {
