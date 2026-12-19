@@ -152,6 +152,22 @@ impl SseDeltaStore {
         self.tasks.insert(incoming.task_id.clone(), incoming);
         SseMergeOutcome::Applied
     }
+
+    /// Mutates a task's status and epoch/turn watermarks in-place without cloning `TaskSnapshot`.
+    pub fn set_task_status_in_place(
+        &mut self,
+        task_id: &str,
+        next_status: ha_types::TaskStatus,
+    ) -> bool {
+        let Some(task) = self.tasks.get_mut(task_id) else {
+            return false;
+        };
+        self.last_applied_seq = self.last_applied_seq.saturating_add(1);
+        task.owner_epoch = task.owner_epoch.saturating_add(1);
+        task.turn_count = task.turn_count.saturating_add(1);
+        task.status = next_status;
+        true
+    }
 }
 
 #[cfg(test)]

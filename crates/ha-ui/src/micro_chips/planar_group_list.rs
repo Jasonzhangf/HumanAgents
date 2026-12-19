@@ -1,0 +1,141 @@
+//! Tier-1 Shared Micro-Chip `MC02 PlanarGroupListChip` (`O01 + O02 + MC01`).
+//!
+//! Renders Codex-style matte dark rounded `.group-box` lists of `.group-item` rows.
+//! Reused across Left Space Index (`C2`), Composer Injection (`C4`), CEO Pulse (`C5`),
+//! Members / Patrol / Overview / Stats (`C6`), and Dual-Layer System Settings (`C7`).
+
+use crate::icons::{render_icon_svg, DotSemantic, IconId};
+use crate::micro_chips::status_semantic::render_dot_label;
+use crate::ops::escape_html;
+
+#[derive(Debug, Clone)]
+pub struct PlanarGroupRow {
+    pub leading_icon: Option<(IconId, DotSemantic)>,
+    pub title: String,
+    pub subtitle: Option<String>,
+    pub trailing_text: Option<String>,
+    pub trailing_dot: DotSemantic,
+    /// Optional DOM action attribute `(attr_name, attr_value)` — when `Some`, renders `<button class="group-item">`;
+    /// when `None`, renders `<div class="group-item is-static">`.
+    pub action_attr: Option<(String, String)>,
+    pub highlighted: bool,
+}
+
+impl PlanarGroupRow {
+    pub fn static_kv(title: impl Into<String>, trailing: impl Into<String>, dot: DotSemantic) -> Self {
+        Self {
+            leading_icon: None,
+            title: title.into(),
+            subtitle: None,
+            trailing_text: Some(trailing.into()),
+            trailing_dot: dot,
+            action_attr: None,
+            highlighted: false,
+        }
+    }
+
+    pub fn interactive(
+        icon: Option<(IconId, DotSemantic)>,
+        title: impl Into<String>,
+        subtitle: Option<String>,
+        trailing: impl Into<String>,
+        attr_name: impl Into<String>,
+        attr_val: impl Into<String>,
+    ) -> Self {
+        Self {
+            leading_icon: icon,
+            title: title.into(),
+            subtitle,
+            trailing_text: Some(trailing.into()),
+            trailing_dot: DotSemantic::None,
+            action_attr: Some((attr_name.into(), attr_val.into())),
+            highlighted: false,
+        }
+    }
+}
+
+/// Renders a `.group-box` rounded container holding one or more `PlanarGroupRow` items.
+pub fn render_planar_group_box(rows: &[PlanarGroupRow]) -> String {
+    if rows.is_empty() {
+        return String::new();
+    }
+    let mut out = String::with_capacity(rows.len() * 220 + 48);
+    out.push_str(r#"<div class="group-box">"#);
+    for row in rows {
+        out.push_str(&render_single_group_row(row));
+    }
+    out.push_str("</div>");
+    out
+}
+
+fn render_single_group_row(row: &PlanarGroupRow) -> String {
+    let icon_part = match row.leading_icon {
+        Some((ic, dot)) => render_icon_svg(ic, 18, dot),
+        None => String::new(),
+    };
+    let title_html = escape_html(&row.title);
+    let sub_html = match &row.subtitle {
+        Some(sub) if !sub.trim().is_empty() => format!(
+            r#"<div style="font-size:11.5px;color:var(--text-3);margin-top:2px;">{}</div>"#,
+            escape_html(sub)
+        ),
+        _ => String::new(),
+    };
+
+    let left_block = if icon_part.is_empty() {
+        format!(r#"<div style="min-width:0;"><div style="font-weight:550;">{title_html}</div>{sub_html}</div>"#)
+    } else {
+        format!(
+            r#"<div style="display:flex;align-items:center;gap:10px;min-width:0;">{icon_part}<div style="min-width:0;"><div style="font-weight:600;color:#ffffff;">{title_html}</div>{sub_html}</div></div>"#
+        )
+    };
+
+    let right_block = match &row.trailing_text {
+        Some(tr) if !tr.is_empty() => {
+            let inner = render_dot_label(row.trailing_dot, tr, false);
+            format!(r#"<span style="font-size:12px;color:#d6d6d6;flex-shrink:0;">{inner}</span>"#)
+        }
+        _ => String::new(),
+    };
+
+    let bg_style = if row.highlighted {
+        r#" style="background:#242424;""#
+    } else {
+        ""
+    };
+
+    if let Some((attr_k, attr_v)) = &row.action_attr {
+        let k = escape_html(attr_k);
+        let v = escape_html(attr_v);
+        format!(
+            r#"<button type="button" class="group-item"{bg_style} {k}="{v}">{left_block}{right_block}</button>"#
+        )
+    } else {
+        format!(r#"<div class="group-item is-static"{bg_style}>{left_block}{right_block}</div>"#)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn renders_static_and_interactive_planar_group_rows() {
+        let rows = vec![
+            PlanarGroupRow::static_kv("完全磁盘访问 (TCC)", "已授权", DotSemantic::Normal),
+            PlanarGroupRow::interactive(
+                Some((IconId::SysAccount, DotSemantic::Normal)),
+                "登录账号：fanzhang",
+                Some("ZTerm 统一认证正常".into()),
+                "切换 ›",
+                "data-ui-act",
+                "switch-account",
+            ),
+        ];
+        let html = render_planar_group_box(&rows);
+        assert!(html.contains(r#"class="group-box""#));
+        assert!(html.contains("group-item is-static"));
+        assert!(html.contains(r#"data-ui-act="switch-account""#));
+        assert!(html.contains("status-dot is-ok"));
+    }
+}
