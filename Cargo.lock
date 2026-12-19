@@ -805,6 +805,19 @@ dependencies = [
 ]
 
 [[package]]
+name = "ha-ui"
+version = "0.1.0"
+dependencies = [
+ "appsdk-table-engine",
+ "ha-config",
+ "ha-types",
+ "pipeline_runtime",
+ "serde",
+ "serde_json",
+ "thiserror",
+]
+
+[[package]]
 name = "hashbrown"
 version = "0.16.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"

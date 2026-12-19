@@ -1,0 +1,16 @@
+[package]
+name = "ha-ui"
+version.workspace = true
+edition.workspace = true
+
+[lib]
+crate-type = ["cdylib", "rlib"]
+
+[dependencies]
+appsdk-table-engine.workspace = true
+pipeline_runtime.workspace = true
+ha-types = { path = "../ha-types" }
+ha-config = { path = "../ha-config" }
+serde.workspace = true
+serde_json.workspace = true
+thiserror.workspace = true
