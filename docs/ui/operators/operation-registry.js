@@ -11,6 +11,7 @@ const OPERATION_REGISTRY_TABLE = {
   httpGatewayRoutes: [],
   toolLabels: new Map(),
   fileIoKinds: new Map(),
+  toolSummaryKinds: new Map(),
 };
 
 export function hydrateOperationRegistryFromSchema(registry) {
@@ -30,10 +31,12 @@ export function hydrateOperationRegistryFromSchema(registry) {
   OPERATION_REGISTRY_TABLE.httpGatewayRoutes = Array.isArray(registry.httpGatewayRoutes) ? registry.httpGatewayRoutes : [];
   OPERATION_REGISTRY_TABLE.toolLabels = new Map();
   OPERATION_REGISTRY_TABLE.fileIoKinds = new Map();
+  OPERATION_REGISTRY_TABLE.toolSummaryKinds = new Map();
   for (const row of Array.isArray(registry.toolDisplay) ? registry.toolDisplay : []) {
     if (!row || typeof row.name !== 'string' || !row.name) continue;
     if (typeof row.label === 'string' && row.label) OPERATION_REGISTRY_TABLE.toolLabels.set(row.name, row.label);
     if (typeof row.fileIoKind === 'string' && row.fileIoKind) OPERATION_REGISTRY_TABLE.fileIoKinds.set(row.name, row.fileIoKind);
+    if (typeof row.summaryKind === 'string' && row.summaryKind) OPERATION_REGISTRY_TABLE.toolSummaryKinds.set(row.name, row.summaryKind);
   }
   OPERATION_REGISTRY_TABLE.hydrated = true;
   return true;
@@ -79,4 +82,11 @@ export function lookupRegisteredFileIoKind(nameOrAlias) {
   if (!raw) return '';
   const canonical = resolveRegisteredOperationId(raw) || raw;
   return OPERATION_REGISTRY_TABLE.fileIoKinds.get(canonical) || OPERATION_REGISTRY_TABLE.fileIoKinds.get(raw) || '';
+}
+
+export function lookupRegisteredToolSummaryKind(nameOrAlias) {
+  const raw = String(nameOrAlias || '').trim();
+  if (!raw) return '';
+  const canonical = resolveRegisteredOperationId(raw) || raw;
+  return OPERATION_REGISTRY_TABLE.toolSummaryKinds.get(canonical) || OPERATION_REGISTRY_TABLE.toolSummaryKinds.get(raw) || '';
 }

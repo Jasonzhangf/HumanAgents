@@ -5,7 +5,7 @@
  */
 
 import { esc } from './op-table.js';
-import { resolveRegisteredOperationId, lookupRegisteredToolLabel, lookupRegisteredFileIoKind } from './operation-registry.js';
+import { resolveRegisteredOperationId, lookupRegisteredToolLabel, lookupRegisteredFileIoKind, lookupRegisteredToolSummaryKind } from './operation-registry.js';
 const escHtml = esc;
 
 const liveShellGrammar = {
@@ -378,22 +378,22 @@ const GENERIC_SKIP_KEYS = new Set([
 
 const NON_SHELL_TARGET_SUMMARY_TABLE = [
   {
-    match: (n) => n.startsWith('code.') || ['grep_search', 'find_by_name', 'search_web', 'list_dir'].includes(n),
+    kind: 'search_query',
     format: (a, sp) => {
       const q = pickStr(a, 'pattern', 'Pattern', 'query', 'Query', 'symbol', 'name', 'entrySymbol', 'anchorSymbol');
       return q && sp ? `「${q}」· ${sp}` : (q ? `「${q}」` : sp);
     },
   },
   {
-    match: (n) => n === 'task.create' || n === 'ticket.create' || n === 'swarm.spawn',
+    kind: 'spawn_task',
     format: (a) => [pickStr(a, 'subagentRole'), pickStr(a, 'taskKind', 'kind') ? `[${pickStr(a, 'taskKind', 'kind')}]` : '', pickStr(a, 'title')].filter(Boolean).join(' · '),
   },
   {
-    match: (n) => n === 'task.set_title',
+    kind: 'set_title',
     format: (a) => pickStr(a, 'title', 'sessionTitle'),
   },
   {
-    match: (n) => ['swarm.list', 'scope.status', 'board.read', 'session.list', 'ticket.list', 'inbox.list', 'comm.inbox'].includes(n),
+    kind: 'scope_list',
     format: (a) => [
       pickStr(a, 'projectId', 'project_id', 'taskId', 'status'),
       a.onlySubagents ? '仅子任务' : '',
@@ -401,30 +401,30 @@ const NON_SHELL_TARGET_SUMMARY_TABLE = [
     ].filter(Boolean).join(' · '),
   },
   {
-    match: (n) => ['swarm.read', 'task.inspect', 'task.close', 'checkpoint.read', 'checkpoint.tree', 'checkpoint.load', 'checkpoint.save'].includes(n),
+    kind: 'task_ref',
     format: (a) => [
       pickStr(a, 'taskId', 'task_id', 'ticketId', 'ticket_id'),
       pickStr(a, 'checkpointId', 'checkpoint_id', 'label', 'summary'),
     ].filter(Boolean).join(' · '),
   },
   {
-    match: (n) => n === 'comm.send' || n === 'swarm.send' || n === 'swarm.post',
+    kind: 'message_send',
     format: (a) => [pickStr(a, 'toAgentKey', 'to'), pickStr(a, 'subject', 'message').slice(0, 48)].filter(Boolean).join(' · '),
   },
   {
-    match: (n) => n === 'bug.search' || n === 'checkpoint.search',
+    kind: 'search_text',
     format: (a) => pickStr(a, 'query', 'keyword', 'status', 'projectId'),
   },
   {
-    match: (n) => n === 'memory.propose_approval',
+    kind: 'memory_title',
     format: (a) => pickStr(a, 'title'),
   },
   {
-    match: (n) => n === 'plan.update',
+    kind: 'plan_focus',
     format: (a) => pickStr(a, 'focus') || (Array.isArray(a.steps) && a.steps.length > 0 ? `共 ${a.steps.length} 个步骤` : '刷新步骤'),
   },
   {
-    match: (n) => n === 'user.reply',
+    kind: 'user_reply',
     format: (a) => {
       const f = pickStr(a, 'focus');
       const m = pickStr(a, 'message');
@@ -432,11 +432,11 @@ const NON_SHELL_TARGET_SUMMARY_TABLE = [
     },
   },
   {
-    match: (n) => n === 'turn.end',
+    kind: 'turn_outcome',
     format: (a) => pickStr(a, 'outcome'),
   },
   {
-    match: (n) => n.startsWith('task.') || n.startsWith('ticket.') || n.startsWith('comm.') || n === 'ask.user',
+    kind: 'task_generic',
     format: (a) => [
       pickStr(a, 'subagentRole'),
       pickStr(a, 'taskKind', 'kind') ? `[${pickStr(a, 'taskKind', 'kind')}]` : '',
@@ -529,8 +529,8 @@ export function resolveToolDisplay(name, args, extra = {}) {
     };
   }
 
-  const summaryName = resolveRegisteredOperationId(rawName) || rawName;
-  const rule = NON_SHELL_TARGET_SUMMARY_TABLE.find((r) => r.match(rawName) || (summaryName !== rawName && r.match(summaryName)));
+  const summaryKind = lookupRegisteredToolSummaryKind(rawName);
+  const rule = summaryKind ? NON_SHELL_TARGET_SUMMARY_TABLE.find((r) => r.kind === summaryKind) : null;
   const targetLabel = (rule ? rule.format(argsObj, shortPath) : '') || shortPath || summarizeGenericArgPairs(argsObj);
   return {
     isShell: false, kind: 'other', rawName, parsed: null, displayName: label, targetLabel, argsPreview: targetLabel,

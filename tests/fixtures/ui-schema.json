@@ -10370,427 +10370,512 @@
       {
         "fileIoKind": "read",
         "label": "读取文件",
-        "name": "file.read"
+        "name": "file.read",
+        "summaryKind": ""
       },
       {
         "fileIoKind": "read",
         "label": "读取文件",
-        "name": "read_file"
+        "name": "read_file",
+        "summaryKind": ""
       },
       {
         "fileIoKind": "read",
         "label": "读取文件",
-        "name": "view_file"
+        "name": "view_file",
+        "summaryKind": ""
       },
       {
         "fileIoKind": "write",
         "label": "写入文件",
-        "name": "file.write"
+        "name": "file.write",
+        "summaryKind": ""
       },
       {
         "fileIoKind": "write",
         "label": "写入文件",
-        "name": "write_file"
+        "name": "write_file",
+        "summaryKind": ""
       },
       {
         "fileIoKind": "edit",
         "label": "编辑文件",
-        "name": "file.edit"
+        "name": "file.edit",
+        "summaryKind": ""
       },
       {
         "fileIoKind": "edit",
         "label": "编辑文件",
-        "name": "edit_file"
+        "name": "edit_file",
+        "summaryKind": ""
       },
       {
         "fileIoKind": "",
         "label": "代码搜索",
-        "name": "code.search"
+        "name": "code.search",
+        "summaryKind": "search_query"
       },
       {
         "fileIoKind": "",
         "label": "代码搜索",
-        "name": "grep_search"
+        "name": "grep_search",
+        "summaryKind": "search_query"
       },
       {
         "fileIoKind": "",
         "label": "文件查找",
-        "name": "find_by_name"
+        "name": "find_by_name",
+        "summaryKind": "search_query"
       },
       {
         "fileIoKind": "",
         "label": "列出目录",
-        "name": "list_dir"
+        "name": "list_dir",
+        "summaryKind": "search_query"
       },
       {
         "fileIoKind": "",
         "label": "网络搜索",
-        "name": "search_web"
+        "name": "search_web",
+        "summaryKind": "search_query"
       },
       {
         "fileIoKind": "",
         "label": "代码查询",
-        "name": "code.query"
+        "name": "code.query",
+        "summaryKind": "search_query"
       },
       {
         "fileIoKind": "",
         "label": "符号检索",
-        "name": "code.symbols"
+        "name": "code.symbols",
+        "summaryKind": "search_query"
       },
       {
         "fileIoKind": "",
         "label": "调用链",
-        "name": "code.calls"
+        "name": "code.calls",
+        "summaryKind": "search_query"
       },
       {
         "fileIoKind": "",
         "label": "值流分析",
-        "name": "code.value_flow"
+        "name": "code.value_flow",
+        "summaryKind": "search_query"
       },
       {
         "fileIoKind": "",
         "label": "创建任务",
-        "name": "task.create"
+        "name": "task.create",
+        "summaryKind": "spawn_task"
       },
       {
         "fileIoKind": "",
         "label": "检查任务",
-        "name": "task.inspect"
+        "name": "task.inspect",
+        "summaryKind": "task_ref"
       },
       {
         "fileIoKind": "",
         "label": "关闭任务",
-        "name": "task.close"
+        "name": "task.close",
+        "summaryKind": "task_ref"
       },
       {
         "fileIoKind": "",
         "label": "设置任务标题",
-        "name": "task.set_title"
+        "name": "task.set_title",
+        "summaryKind": "set_title"
       },
       {
         "fileIoKind": "",
         "label": "移交任务",
-        "name": "task.handoff"
+        "name": "task.handoff",
+        "summaryKind": "task_generic"
       },
       {
         "fileIoKind": "",
         "label": "恢复任务",
-        "name": "task.resume"
+        "name": "task.resume",
+        "summaryKind": "task_generic"
       },
       {
         "fileIoKind": "",
         "label": "更新任务",
-        "name": "task.update"
+        "name": "task.update",
+        "summaryKind": "task_generic"
       },
       {
         "fileIoKind": "",
         "label": "验收交付",
-        "name": "task.accept"
+        "name": "task.accept",
+        "summaryKind": "task_generic"
       },
       {
         "fileIoKind": "",
         "label": "退回重做",
-        "name": "task.reject"
+        "name": "task.reject",
+        "summaryKind": "task_generic"
       },
       {
         "fileIoKind": "",
         "label": "查看任务列表",
-        "name": "swarm.list"
+        "name": "swarm.list",
+        "summaryKind": "scope_list"
       },
       {
         "fileIoKind": "",
         "label": "查看项目状态",
-        "name": "scope.status"
+        "name": "scope.status",
+        "summaryKind": "scope_list"
       },
       {
         "fileIoKind": "",
         "label": "查看看板",
-        "name": "board.read"
+        "name": "board.read",
+        "summaryKind": "scope_list"
       },
       {
         "fileIoKind": "",
         "label": "读取任务详情",
-        "name": "swarm.read"
+        "name": "swarm.read",
+        "summaryKind": "task_ref"
       },
       {
         "fileIoKind": "",
         "label": "派发子任务",
-        "name": "swarm.spawn"
+        "name": "swarm.spawn",
+        "summaryKind": "spawn_task"
       },
       {
         "fileIoKind": "",
         "label": "发送消息",
-        "name": "swarm.send"
+        "name": "swarm.send",
+        "summaryKind": "message_send"
       },
       {
         "fileIoKind": "",
         "label": "发布进展",
-        "name": "swarm.post"
+        "name": "swarm.post",
+        "summaryKind": "message_send"
       },
       {
         "fileIoKind": "",
         "label": "查看协作板",
-        "name": "swarm.board"
+        "name": "swarm.board",
+        "summaryKind": ""
       },
       {
         "fileIoKind": "",
         "label": "切换模型",
-        "name": "swarm.model"
+        "name": "swarm.model",
+        "summaryKind": ""
       },
       {
         "fileIoKind": "",
         "label": "读取检查点",
-        "name": "checkpoint.read"
+        "name": "checkpoint.read",
+        "summaryKind": "task_ref"
       },
       {
         "fileIoKind": "",
         "label": "查看存档树",
-        "name": "checkpoint.tree"
+        "name": "checkpoint.tree",
+        "summaryKind": "task_ref"
       },
       {
         "fileIoKind": "",
         "label": "保存存档",
-        "name": "checkpoint.save"
+        "name": "checkpoint.save",
+        "summaryKind": "task_ref"
       },
       {
         "fileIoKind": "",
         "label": "恢复存档",
-        "name": "checkpoint.load"
+        "name": "checkpoint.load",
+        "summaryKind": "task_ref"
       },
       {
         "fileIoKind": "",
         "label": "检索存档",
-        "name": "checkpoint.search"
+        "name": "checkpoint.search",
+        "summaryKind": "search_text"
       },
       {
         "fileIoKind": "",
         "label": "编辑存档",
-        "name": "checkpoint.edit"
+        "name": "checkpoint.edit",
+        "summaryKind": ""
       },
       {
         "fileIoKind": "",
         "label": "清理存档",
-        "name": "checkpoint.prune"
+        "name": "checkpoint.prune",
+        "summaryKind": ""
       },
       {
         "fileIoKind": "",
         "label": "查询缺陷",
-        "name": "bug.search"
+        "name": "bug.search",
+        "summaryKind": "search_text"
       },
       {
         "fileIoKind": "",
         "label": "创建缺陷",
-        "name": "bug.create"
+        "name": "bug.create",
+        "summaryKind": ""
       },
       {
         "fileIoKind": "",
         "label": "重开缺陷",
-        "name": "bug.reopen"
+        "name": "bug.reopen",
+        "summaryKind": ""
       },
       {
         "fileIoKind": "",
         "label": "更新缺陷",
-        "name": "bug.update"
+        "name": "bug.update",
+        "summaryKind": ""
       },
       {
         "fileIoKind": "",
         "label": "查看协作单",
-        "name": "ticket.list"
+        "name": "ticket.list",
+        "summaryKind": "scope_list"
       },
       {
         "fileIoKind": "",
         "label": "驳回协作单",
-        "name": "ticket.reject"
+        "name": "ticket.reject",
+        "summaryKind": "task_generic"
       },
       {
         "fileIoKind": "",
         "label": "查看收件箱",
-        "name": "inbox.list"
+        "name": "inbox.list",
+        "summaryKind": "scope_list"
       },
       {
         "fileIoKind": "",
         "label": "认领消息",
-        "name": "inbox.claim"
+        "name": "inbox.claim",
+        "summaryKind": ""
       },
       {
         "fileIoKind": "",
         "label": "完成消息",
-        "name": "inbox.complete"
+        "name": "inbox.complete",
+        "summaryKind": ""
       },
       {
         "fileIoKind": "",
         "label": "查看收件箱",
-        "name": "comm.inbox"
+        "name": "comm.inbox",
+        "summaryKind": "scope_list"
       },
       {
         "fileIoKind": "",
         "label": "查看会话列表",
-        "name": "session.list"
+        "name": "session.list",
+        "summaryKind": "scope_list"
       },
       {
         "fileIoKind": "",
         "label": "查看命令状态",
-        "name": "exec.status"
+        "name": "exec.status",
+        "summaryKind": ""
       },
       {
         "fileIoKind": "",
         "label": "取消后台命令",
-        "name": "exec.cancel"
+        "name": "exec.cancel",
+        "summaryKind": ""
       },
       {
         "fileIoKind": "",
         "label": "设置定时唤醒",
-        "name": "timer.schedule"
+        "name": "timer.schedule",
+        "summaryKind": ""
       },
       {
         "fileIoKind": "",
         "label": "查看巡检状态",
-        "name": "patrol.status"
+        "name": "patrol.status",
+        "summaryKind": ""
       },
       {
         "fileIoKind": "",
         "label": "查看巡检列表",
-        "name": "patrol.list"
+        "name": "patrol.list",
+        "summaryKind": ""
       },
       {
         "fileIoKind": "",
         "label": "触发巡检",
-        "name": "patrol.trigger"
+        "name": "patrol.trigger",
+        "summaryKind": ""
       },
       {
         "fileIoKind": "",
         "label": "静默巡检",
-        "name": "patrol.silence"
+        "name": "patrol.silence",
+        "summaryKind": ""
       },
       {
         "fileIoKind": "",
         "label": "创建巡检",
-        "name": "patrol.create"
+        "name": "patrol.create",
+        "summaryKind": ""
       },
       {
         "fileIoKind": "",
         "label": "更新巡检",
-        "name": "patrol.update"
+        "name": "patrol.update",
+        "summaryKind": ""
       },
       {
         "fileIoKind": "",
         "label": "订阅巡检",
-        "name": "patrol.subscribe"
+        "name": "patrol.subscribe",
+        "summaryKind": ""
       },
       {
         "fileIoKind": "",
         "label": "取消订阅巡检",
-        "name": "patrol.unsubscribe"
+        "name": "patrol.unsubscribe",
+        "summaryKind": ""
       },
       {
         "fileIoKind": "",
         "label": "删除巡检",
-        "name": "patrol.delete"
+        "name": "patrol.delete",
+        "summaryKind": ""
       },
       {
         "fileIoKind": "",
         "label": "向上级请示",
-        "name": "ask.agent"
+        "name": "ask.agent",
+        "summaryKind": ""
       },
       {
         "fileIoKind": "",
         "label": "申请权限",
-        "name": "permission.request"
+        "name": "permission.request",
+        "summaryKind": ""
       },
       {
         "fileIoKind": "",
         "label": "批准审批",
-        "name": "approval.approve"
+        "name": "approval.approve",
+        "summaryKind": ""
       },
       {
         "fileIoKind": "",
         "label": "拒绝审批",
-        "name": "approval.reject"
+        "name": "approval.reject",
+        "summaryKind": ""
       },
       {
         "fileIoKind": "",
         "label": "升级审批",
-        "name": "approval.escalate"
+        "name": "approval.escalate",
+        "summaryKind": ""
       },
       {
         "fileIoKind": "",
         "label": "写入审查报告",
-        "name": "review.write_report"
+        "name": "review.write_report",
+        "summaryKind": ""
       },
       {
         "fileIoKind": "",
         "label": "写入记忆",
-        "name": "memory.commit_default"
+        "name": "memory.commit_default",
+        "summaryKind": ""
       },
       {
         "fileIoKind": "",
         "label": "查看远端机器",
-        "name": "remote.machines"
+        "name": "remote.machines",
+        "summaryKind": ""
       },
       {
         "fileIoKind": "",
         "label": "远端执行命令",
-        "name": "remote.exec"
+        "name": "remote.exec",
+        "summaryKind": ""
       },
       {
         "fileIoKind": "",
         "label": "查看浏览器节点",
-        "name": "browser.nodes"
+        "name": "browser.nodes",
+        "summaryKind": ""
       },
       {
         "fileIoKind": "",
         "label": "操作浏览器",
-        "name": "browser.op"
+        "name": "browser.op",
+        "summaryKind": ""
       },
       {
         "fileIoKind": "",
         "label": "移交浏览器",
-        "name": "browser.takeover"
+        "name": "browser.takeover",
+        "summaryKind": ""
       },
       {
         "fileIoKind": "",
         "label": "更新计划",
-        "name": "plan.update"
+        "name": "plan.update",
+        "summaryKind": "plan_focus"
       },
       {
         "fileIoKind": "",
         "label": "回复用户",
-        "name": "user.reply"
+        "name": "user.reply",
+        "summaryKind": "user_reply"
       },
       {
         "fileIoKind": "",
         "label": "安排协作",
-        "name": "ticket.create"
+        "name": "ticket.create",
+        "summaryKind": "spawn_task"
       },
       {
         "fileIoKind": "",
         "label": "同步协作进展",
-        "name": "ticket.update"
+        "name": "ticket.update",
+        "summaryKind": "task_generic"
       },
       {
         "fileIoKind": "",
         "label": "确认交付",
-        "name": "ticket.resolve"
+        "name": "ticket.resolve",
+        "summaryKind": "task_generic"
       },
       {
         "fileIoKind": "",
         "label": "同步消息",
-        "name": "comm.send"
+        "name": "comm.send",
+        "summaryKind": "message_send"
       },
       {
         "fileIoKind": "",
         "label": "记忆提案",
-        "name": "memory.propose_approval"
+        "name": "memory.propose_approval",
+        "summaryKind": "memory_title"
       },
       {
         "fileIoKind": "",
         "label": "结束本轮",
-        "name": "turn.end"
+        "name": "turn.end",
+        "summaryKind": "turn_outcome"
       },
       {
         "fileIoKind": "",
         "label": "询问用户",
-        "name": "ask.user"
+        "name": "ask.user",
+        "summaryKind": "task_generic"
       }
     ]
   },
