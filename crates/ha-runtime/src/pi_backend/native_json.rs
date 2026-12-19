@@ -136,44 +136,19 @@ impl KernelRuntime {
                                     }
                                 }
                                 Some("tool_execution_start") => {
-                                    self.flush_pi_step_text(task_id, &mut step_text_buf, &mut pending_model_timing);
-                                    let call_id = v.get("toolCallId").and_then(Value::as_str).unwrap_or("").to_string();
-                                    let tool_name = v.get("toolName").and_then(Value::as_str).unwrap_or("tool").to_string();
-                                    let args_val = v.get("args").cloned().unwrap_or(Value::Object(Default::default()));
-                                    let mut cm = BTreeMap::new();
-                                    cm.insert("callId".into(), Value::String(call_id));
-                                    cm.insert("name".into(), Value::String(tool_name.clone()));
-                                    cm.insert("arguments".into(), args_val);
-                                    cm.insert("backend".into(), Value::String("pi".into()));
-                                    if let Err(e) = self.store.append(&self.store.journal_path(task_id), "tool.call", cm) {
-                                        result_error = Some(format!("写入 tool.call 日志失败：{e}"));
+                                    if let Err(e) = self.record_pi_tool_start(task_id, "pi", &v) {
+                                        result_error = Some(e);
                                         let _ = child.kill().await;
                                         break;
                                     }
-                                    self.broadcast_update("tool.started", json!({ "taskId": task_id, "name": tool_name }));
                                 }
                                 Some("tool_execution_end") => {
-                                    let call_id = v.get("toolCallId").and_then(Value::as_str).unwrap_or("").to_string();
-                                    let tool_name = v.get("toolName").and_then(Value::as_str).unwrap_or("tool").to_string();
-                                    let ok = !v.get("isError").and_then(Value::as_bool).unwrap_or(false);
-                                    let duration_ms = v.get("durationMs").and_then(Value::as_u64).unwrap_or(0);
-                                    let output_preview = super::extract_pi_tool_result_preview(v.get("result"));
-                                    let mut rm = BTreeMap::new();
-                                    rm.insert("callId".into(), Value::String(call_id));
-                                    rm.insert("name".into(), Value::String(tool_name.clone()));
-                                    rm.insert("ok".into(), Value::Bool(ok));
-                                    rm.insert("durationMs".into(), Value::from(duration_ms));
-                                    rm.insert("output".into(), Value::String(output_preview));
-                                    rm.insert("backend".into(), Value::String("pi".into()));
-                                    if let Some(mt) = pending_model_timing.take() {
-                                        rm.insert("modelTiming".into(), mt);
-                                    }
-                                    if let Err(e) = self.store.append(&self.store.journal_path(task_id), "tool.result", rm) {
-                                        result_error = Some(format!("写入 tool.result 日志失败：{e}"));
+                                    let mt = pending_model_timing.take();
+                                    if let Err(e) = self.record_pi_tool_end(task_id, "pi", &v, mt) {
+                                        result_error = Some(e);
                                         let _ = child.kill().await;
                                         break;
                                     }
-                                    self.broadcast_update("tool.completed", json!({ "taskId": task_id, "name": tool_name }));
                                 }
                                 Some("message_end") => {
                                     if let Some(msg) = v.get("message") {
