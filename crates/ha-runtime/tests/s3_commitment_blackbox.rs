@@ -7,7 +7,7 @@
 
 use ha_config::{resolve_kernel_config, ConfigOverrides};
 use ha_operators::task_ops::TaskCreateInput;
-use ha_runtime::subjects::s3_commitment::{create_ticket_via_chip, settle_ticket_via_chip};
+use ha_runtime::tickets::{create_ticket_via_chip, settle_ticket_via_chip};
 use ha_runtime::{CreateTrustLevel, KernelRuntime};
 use ha_types::{
     default_explicit_agent_for_project, default_implicit_agent_for_project, BugKind, BugStatus,

@@ -383,7 +383,7 @@ impl KernelRuntime {
             })
     }
 
-    /// Single-owner Task wakeup persistence helper called by `subjects::s4_execution` after
+    /// Single-owner Task wakeup persistence helper called by `task_lifecycle` after
     /// `S4_TASK_WAKEUP` adjudicates the route.
     pub(crate) fn apply_admitted_task_wakeup(
         self: &Arc<Self>,

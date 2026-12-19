@@ -284,7 +284,7 @@ fn op_ticket_update((st, id, body): ResourceOpCall) -> ResourceOpOutcome {
 
 fn finish_ticket_http(st: &AppState, id: &str, body: &Value, rejected: bool, keys: &[&str], err_msg: &str) -> Result<Value, String> {
     let text = keys.iter().find_map(|k| opt_trimmed(body, k)).ok_or_else(|| err_msg.to_string())?;
-    ha_runtime::subjects::s3_commitment::settle_ticket_via_chip(
+    ha_runtime::tickets::settle_ticket_via_chip(
         &st.runtime,
         id,
         "user",
@@ -737,7 +737,7 @@ fn op_agent_add_ticket((st, id, body): ResourceOpCall) -> ResourceOpOutcome {
         let description = opt_trimmed(&body, "description").unwrap_or(title);
         let raw_kind = opt_trimmed(&body, "kind").ok_or("必须明确指定工单类型 kind")?;
         let bug_ids = str_vec(&body, "bugIds");
-        ha_runtime::subjects::s3_commitment::create_ticket_via_chip(
+        ha_runtime::tickets::create_ticket_via_chip(
             &st.runtime,
             target_proj,
             raw_kind,

@@ -457,7 +457,7 @@ impl KernelRuntime {
                     );
                     let (dec, cand) = match initial_plan {
                         TurnStepDecision::TryFailoverOnEmptyResponse => {
-                            let cand = crate::subjects::s10_provider_routing::resolve_next_fallback_via_chip(self, snap, tried_providers)
+                            let cand = crate::provider_router::resolve_next_fallback_via_chip(self, snap, tried_providers)
                                 .await?;
                             let tried = cand.as_ref().map(|(_, pid, _)| tried_providers.contains(pid));
                             (TurnStepDecision::empty_lookup_result(turn, tried), cand)
@@ -763,7 +763,7 @@ impl KernelRuntime {
         )?;
         let mut failover_candidate = None;
         if action == CheckpointRotationAction::TryFailoverEmptySummary {
-            let candidate = crate::subjects::s10_provider_routing::resolve_next_fallback_via_chip(self, snap, tried_providers)
+            let candidate = crate::provider_router::resolve_next_fallback_via_chip(self, snap, tried_providers)
                 .await?;
             let already_tried = candidate.as_ref().map(|(_, pid, _)| tried_providers.contains(pid));
             action = resolve_checkpoint_rotation_empty_lookup(turn, already_tried);

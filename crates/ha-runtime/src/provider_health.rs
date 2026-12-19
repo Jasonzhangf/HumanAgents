@@ -438,7 +438,7 @@ impl KernelRuntime {
         default_provider: Option<&str>,
         subagent_defaults: &BTreeMap<String, ha_config::SubagentDefaultConfig>,
     ) -> Result<Vec<String>, crate::KernelError> {
-        crate::subjects::s10_provider_routing::validate_provider_routing_via_chip(
+        crate::provider_router::validate_provider_routing_via_chip(
             self,
             default_provider,
             subagent_defaults,
@@ -632,7 +632,7 @@ impl KernelRuntime {
         snap: &TaskSnapshot,
         exclude_providers: &[String],
     ) -> Result<Option<(ModelEndpointConfig, String, String)>, String> {
-        crate::subjects::s10_provider_routing::resolve_next_healthy_task_fallback_via_chip(
+        crate::provider_router::resolve_next_healthy_task_fallback_via_chip(
             self,
             snap,
             exclude_providers,

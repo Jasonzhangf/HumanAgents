@@ -28,7 +28,7 @@ pub(super) fn op_task_close(ctx: &KernelToolCtx<'_>) -> Result<String, String> {
     let outcome = ctx.args.trimmed_or("outcome", "succeeded");
     let user_reply = ctx.args.alias_trimmed(&["userReply", "user_reply", "report"]);
     let pending_edits = tid == ctx.task_id && !ctx.turn_file_changes.is_empty();
-    let (target_snap, admitted) = crate::subjects::s4_execution::admit_task_close_tool_via_chip(
+    let (target_snap, admitted) = crate::task_lifecycle::admit_task_close_tool_via_chip(
         ctx.rt, tid, ctx.task_id, ctx.holder, outcome, ctx.args.trimmed("summary"),
         user_reply, ctx.args.trimmed("deliveryOutcome"), pending_edits,
     )
@@ -89,7 +89,7 @@ impl crate::KernelRuntime {
         delivery: Option<ha_types::DeliveryOutcome>,
         pending_edits: bool,
     ) -> Result<Option<String>, String> {
-        crate::subjects::s4_execution::admit_task_close_via_chip(
+        crate::task_lifecycle::admit_task_close_via_chip(
             self, target_snap, closing_self, outcome, delivery, pending_edits,
         )
         .map(|admitted| admitted.verified_review_receipt_id)
@@ -186,7 +186,7 @@ pub(super) fn op_review_write_report(ctx: &KernelToolCtx<'_>) -> Result<String, 
 
 pub(super) fn op_turn_end(ctx: &KernelToolCtx<'_>) -> Result<String, String> {
     let explicit_verdict = ctx.args.trimmed("verdict").map(str::to_ascii_lowercase);
-    let admitted = crate::subjects::s4_execution::admit_turn_end_via_chip(
+    let admitted = crate::task_lifecycle::admit_turn_end_via_chip(
         ctx.rt, ctx.snap, ctx.task_id, ctx.holder,
         ctx.args.trimmed_or("outcome", "succeeded"),
         ctx.args.trimmed("summary"), ctx.args.trimmed("userSummary"),

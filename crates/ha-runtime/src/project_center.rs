@@ -956,7 +956,7 @@ impl KernelRuntime {
         focus: Option<&str>,
     ) -> Result<Value, ha_types::KernelError> {
         let pid = ha_types::canonical_project_id(project_id).trim().to_string();
-        let plan = crate::subjects::s4_execution::admit_dead_upstream_audit_dispatch(
+        let plan = crate::task_lifecycle::admit_dead_upstream_audit_dispatch(
             self,
             &pid,
             task_ids,

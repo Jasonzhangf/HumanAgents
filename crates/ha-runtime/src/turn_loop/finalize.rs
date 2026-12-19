@@ -194,7 +194,7 @@ impl KernelRuntime {
 
     /// Stage-2 handoff orchestrated through `S4_DEAD_UPSTREAM_CLEANUP_HANDOFF` (`DEAD_UPSTREAM_CLEANUP_HANDOFF_TABLE`).
     fn maybe_handoff_dead_upstream_audit_cleanup(self: &Arc<Self>, snap: &TaskSnapshot) {
-        let plan = match crate::subjects::s4_execution::admit_dead_upstream_cleanup_handoff(
+        let plan = match crate::task_lifecycle::admit_dead_upstream_cleanup_handoff(
             self,
             &snap.task_id,
         ) {

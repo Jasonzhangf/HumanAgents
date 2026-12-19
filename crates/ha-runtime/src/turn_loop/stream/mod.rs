@@ -325,7 +325,7 @@ impl KernelRuntime {
         let used_failover;
         let mut tried_providers: std::collections::HashSet<String> =
             std::collections::HashSet::new();
-        let primary_res = crate::subjects::s10_provider_routing::resolve_live_task_endpoint_via_chip(self, snap).await;
+        let primary_res = crate::provider_router::resolve_live_task_endpoint_via_chip(self, snap).await;
         let entry_action = {
             use ha_operators::subjects::s10_provider_routing::{
                 evaluate_primary_turn_entry_policy, PrimaryTurnEntryRequest,
@@ -351,7 +351,7 @@ impl KernelRuntime {
                 Ok(ha_operators::subjects::s10_provider_routing::PrimaryTurnEntryAction::FallbackOnPrimaryUnavailable),
                 Err(err_msg),
             ) => {
-                if let Ok(Some(fb_meta)) = crate::subjects::s10_provider_routing::resolve_next_fallback_via_chip(self, snap, &mut tried_providers)
+                if let Ok(Some(fb_meta)) = crate::provider_router::resolve_next_fallback_via_chip(self, snap, &mut tried_providers)
                     .await
                 {
                     used_failover = true;

@@ -1,4 +1,4 @@
-//! End-to-end blackbox tests for S4 Execution (`subjects::s4_execution` & `task_lifecycle`).
+//! End-to-end blackbox tests for S4 Execution (`task_lifecycle` & `task_lifecycle`).
 //!
 //! Verifies real runtime behavior across:
 //! 1. `S4_TASK_CREATE_ADMISSION`: external trust boundaries, `:role` normalization, Reviewer
@@ -11,7 +11,7 @@
 
 use ha_config::{resolve_kernel_config, ConfigOverrides};
 use ha_operators::task_ops::TaskCreateInput;
-use ha_runtime::subjects::s4_execution::{
+use ha_runtime::task_lifecycle::{
     create_task_via_chip, mutate_task_via_chip,
 };
 use ha_runtime::{CreateTrustLevel, KernelRuntime};
