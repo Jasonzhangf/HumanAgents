@@ -14,6 +14,7 @@
 //! 5. `S5CheckpointRotationCommitPlan`:
 //!    `EvaluatePostRotationFinalBudget -> SplitDisplacedRetainedStepsOrPublish`
 
+use crate::l0_shared::{L0ThresholdFold, l0_threshold_fold};
 use crate::checkpoint_op::CommitCheckpointInput;
 use crate::context_op::budget::{
     estimate, eval_messages_with_cursor, excerpt_work, Action, Budget, BudgetStepPlan, PlanAction,
@@ -2659,10 +2660,9 @@ pub enum AdmittedCheckpointRotationDecision {
     Rejected { code: &'static str, message: String },
 }
 
-fn evaluate_post_rotation_final_budget(
-    ctx: &CheckpointRotationCommitContext<'_>,
-    req: CheckpointRotationCommitRequest,
-) -> Result<PostRotationBudgetPort, String> {
+impl L0ThresholdFold<CheckpointRotationCommitContext<'_>> for CheckpointRotationCommitRequest {
+    type Output = PostRotationBudgetPort;
+    fn fold(ctx: &CheckpointRotationCommitContext<'_>, req: Self) -> Result<Self::Output, String> {
     let rejected_with_retained = req.retained_steps > 0
         && ctx.budget.decide(Stage::Final, req.after_tokens) == Action::Reject;
     Ok(PostRotationBudgetPort {
@@ -2671,6 +2671,7 @@ fn evaluate_post_rotation_final_budget(
         retained_steps: req.retained_steps,
         rejected_with_retained,
     })
+}
 }
 
 fn split_displaced_retained_steps_or_publish(
@@ -2734,12 +2735,11 @@ pub fn s5_checkpoint_rotation_commit_plan<'a>() -> impl CompositeChip<
         "rotation_commit_req",
         "admitted_rotation_decision",
         [
-            Chip::new(
-                "EvaluatePostRotationFinalBudget",
+            Chip::new("L0ThresholdFold",
                 "rotation_commit_req",
                 "post_rotation_budget",
                 Effect::Pure,
-                evaluate_post_rotation_final_budget,
+                l0_threshold_fold,
             ),
             Chip::new(
                 "SplitDisplacedRetainedStepsOrPublish",

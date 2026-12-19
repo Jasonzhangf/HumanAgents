@@ -16,6 +16,7 @@
 //!
 //! All steps are 100% IO-free; persistence and scheduling execute in `ha-runtime`.
 
+use crate::l0_shared::{L0IdempotencyGate, l0_idempotency_gate};
 use crate::dag_sched_op::validate_task_wait_graph_admission;
 use crate::fsm::dispatch_policy_op::resolve_collab_delivery_event_id;
 use crate::fsm::object_coupling_table::TurnEndEffect;
@@ -644,10 +645,9 @@ pub struct WakeupIdempotencyChecked {
 }
 
 /// Step 1 of `s4_task_wakeup`: validates input source policy and detects duplicate delivery events.
-fn check_wakeup_idempotency<'a>(
-    ctx: &TaskWakeupContext<'a>,
-    req: TaskWakeupRequest<'a>,
-) -> Result<WakeupIdempotencyChecked, String> {
+impl<'a> L0IdempotencyGate<TaskWakeupContext<'a>> for TaskWakeupRequest<'a> {
+    type Output = WakeupIdempotencyChecked;
+    fn decide(ctx: &TaskWakeupContext<'a>, req: Self) -> Result<Self::Output, String> {
     let spec = classify_task_input_source(
         Some(req.source),
         req.source == "steer",
@@ -673,6 +673,7 @@ fn check_wakeup_idempotency<'a>(
         progress_note: req.progress_note.map(ToString::to_string),
         delivery_event_id: clean_ev,
     })
+}
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -791,12 +792,11 @@ pub fn s4_task_wakeup<'a>(
         "task_wakeup_request",
         "admitted_task_wakeup",
         [
-            Chip::new(
-                "CheckWakeupIdempotency",
+            Chip::new("L0IdempotencyGate",
                 "task_wakeup_request",
                 "wakeup_idempotency_checked",
                 Effect::Pure,
-                check_wakeup_idempotency,
+                l0_idempotency_gate,
             ),
             Chip::new(
                 "PlanTaskWakeupRoute",

@@ -13,6 +13,7 @@
 //! 3. `S11GraphCriticalPathPlan`:
 //!    `TopologicalOrderCycleSafeGraph -> RelaxLongestWeightedCriticalPath`
 
+use crate::l0_shared::{L0DagCascade, l0_dag_cascade};
 use crate::dag_sched_op::{
     evaluate_dependency_wait_edge_in_scope, resolve_dependency_recovery_owner, DependencyReadiness,
     DependencyWaitReason,
@@ -676,7 +677,7 @@ pub struct GraphCriticalPathRequest {
     pub include_bottleneck: bool,
 }
 
-struct TopologicalCycleSafeOrder<'a> {
+pub struct TopologicalCycleSafeOrder<'a> {
     include_bottleneck: bool,
     weight_by_id: BTreeMap<&'a str, u32>,
     finished_by_id: BTreeMap<&'a str, bool>,
@@ -684,10 +685,9 @@ struct TopologicalCycleSafeOrder<'a> {
     topo: Vec<&'a str>,
 }
 
-fn topological_order_cycle_safe_graph<'a>(
-    ctx: &GraphCriticalPathContext<'a>,
-    req: GraphCriticalPathRequest,
-) -> Result<TopologicalCycleSafeOrder<'a>, String> {
+impl<'a> L0DagCascade<GraphCriticalPathContext<'a>> for GraphCriticalPathRequest {
+    type Output = TopologicalCycleSafeOrder<'a>;
+    fn order(ctx: &GraphCriticalPathContext<'a>, req: Self) -> Result<Self::Output, String> {
     let mut weight_by_id: BTreeMap<&'a str, u32> = BTreeMap::new();
     let mut finished_by_id: BTreeMap<&'a str, bool> = BTreeMap::new();
     let mut adj: BTreeMap<&'a str, Vec<&'a str>> = BTreeMap::new();
@@ -746,6 +746,7 @@ fn topological_order_cycle_safe_graph<'a>(
         adj,
         topo,
     })
+}
 }
 
 fn relax_longest_weighted_critical_path<'a>(
@@ -845,12 +846,11 @@ pub fn s11_graph_critical_path_plan<'a>() -> impl CompositeChip<
         "graph_critical_path_request",
         "graph_critical_path_result",
         [
-            Chip::new(
-                "TopologicalOrderCycleSafeGraph",
+            Chip::new("L0DagCascade",
                 "graph_critical_path_request",
                 "topological_cycle_safe_order",
                 Effect::Pure,
-                topological_order_cycle_safe_graph,
+                l0_dag_cascade,
             ),
             Chip::new(
                 "RelaxLongestWeightedCriticalPath",

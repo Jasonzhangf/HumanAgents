@@ -13,6 +13,7 @@
 //! 3. `S9ProviderErrorIntakePlan`:
 //!    `DeduplicateOpenCeoMonitorTask -> SynthesizeCeoProviderRepairDirective`
 
+use crate::l0_shared::{L0IdempotencyGate, l0_idempotency_gate};
 use crate::cluster_op::{
     apply_ticket_report, ClusterEnvelope, ClusterNodeRole, ClusterState, ClusterTicketDispatch,
     ClusterTicketReport, CrossMachineTicketRecord, CrossMachineTicketStatus,
@@ -985,10 +986,9 @@ pub enum ProviderErrorIntakePlan {
     },
 }
 
-fn deduplicate_open_ceo_monitor_task(
-    ctx: &ProviderErrorIntakeContext<'_>,
-    req: ProviderErrorIntakeRequest,
-) -> Result<DedupedProviderError, String> {
+impl L0IdempotencyGate<ProviderErrorIntakeContext<'_>> for ProviderErrorIntakeRequest {
+    type Output = DedupedProviderError;
+    fn decide(ctx: &ProviderErrorIntakeContext<'_>, req: Self) -> Result<Self::Output, String> {
     let dedup_tag = format!(
         "[provider-error:{}:{}:{}]",
         ctx.report.source_node_id.trim(),
@@ -1018,6 +1018,7 @@ fn deduplicate_open_ceo_monitor_task(
         }
     }
     Ok(DedupedProviderError::Miss { dedup_tag })
+}
 }
 
 fn synthesize_ceo_provider_repair_directive(
@@ -1106,12 +1107,11 @@ pub fn s9_provider_error_intake_plan<'a>() -> impl CompositeChip<
         "provider_error_intake_request",
         "provider_error_intake_plan",
         [
-            Chip::new(
-                "DeduplicateOpenCeoMonitorTask",
+            Chip::new("L0IdempotencyGate",
                 "provider_error_intake_request",
                 "deduped_provider_error",
                 Effect::Pure,
-                deduplicate_open_ceo_monitor_task,
+                l0_idempotency_gate,
             ),
             Chip::new(
                 "SynthesizeCeoProviderRepairDirective",

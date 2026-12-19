@@ -10,6 +10,7 @@
 //! 2. `S7ZombieAndSwarmDeadlockPlan`:
 //!    `FoldBlockedZombieCoordPlans -> FoldNonBlockedZombieRecoveryPlans -> FoldSwarmRootDeadlockPlans`
 
+use crate::l0_shared::{L0ThresholdFold, l0_threshold_fold};
 use crate::escalation_op::normalize_manager_approver;
 use crate::fsm::task_fsm_op::task_waits_for_approval;
 use crate::fsm::{
@@ -324,15 +325,14 @@ pub struct StallRestartCandidatePlan {
     pub inflight_key: String,
 }
 
-struct ActiveStallEligibleCarry {
+pub struct ActiveStallEligibleCarry {
     req: ActiveStallSweepRequest,
     eligible_indices: Vec<usize>,
 }
 
-fn filter_delegated_standby_samples(
-    ctx: &ActiveStallSweepContext<'_>,
-    req: ActiveStallSweepRequest,
-) -> Result<ActiveStallEligibleCarry, String> {
+impl L0ThresholdFold<ActiveStallSweepContext<'_>> for ActiveStallSweepRequest {
+    type Output = ActiveStallEligibleCarry;
+    fn fold(ctx: &ActiveStallSweepContext<'_>, req: Self) -> Result<Self::Output, String> {
     let mut eligible_indices = Vec::with_capacity(ctx.samples.len());
     for (idx, sample) in ctx.samples.iter().enumerate() {
         if evaluate_stall_candidate_eligibility(StallCandidateFacts {
@@ -348,6 +348,7 @@ fn filter_delegated_standby_samples(
         req,
         eligible_indices,
     })
+}
 }
 
 fn adjudicate_stall_restart_candidates(
@@ -396,12 +397,11 @@ pub fn s7_active_stall_sweep_plan<'a>() -> impl CompositeChip<
         "stall_sweep_req",
         "stall_restart_plans",
         [
-            Chip::new(
-                "FilterDelegatedStandbySamples",
+            Chip::new("L0ThresholdFold",
                 "stall_sweep_req",
                 "eligible_samples",
                 Effect::Pure,
-                filter_delegated_standby_samples,
+                l0_threshold_fold,
             ),
             Chip::new(
                 "AdjudicateStallRestartCandidates",

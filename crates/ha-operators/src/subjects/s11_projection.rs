@@ -15,6 +15,7 @@
 //! `search_bugs_scored`, `bug_severity_rank`, and `appsdk_table_engine::find_rule`.
 //! Zero filesystem/network IO, zero wall-clock/RNG side effects, zero Envelope/Observation wrappers.
 
+use crate::l0_shared::{L0ScopeGuard, L0FilterProjection, l0_scope_guard, l0_filter_projection};
 use crate::bug_op::{bug_severity_rank, normalize_bug_severity, search_bugs_scored};
 use crate::fsm::{
     classify_board_lane, enabled_bug_operations, evaluate_bug_dispatch_gate, is_bug_op_enabled,
@@ -293,10 +294,9 @@ pub fn resolve_section_routing(raw: Option<&str>) -> Result<BoardSectionRoutingR
 
 /// Step 1 (`s11_board_projection`): validates caller scope, enforces cross-project
 /// visibility via `lookup_scope_visibility`, and resolves section + pagination bounds.
-fn validate_board_projection_scope(
-    ctx: &BoardProjectionContext,
-    req: BoardProjectionRequest,
-) -> Result<ValidatedBoardProjectionScope, String> {
+impl L0ScopeGuard<BoardProjectionContext> for BoardProjectionRequest {
+    type Output = ValidatedBoardProjectionScope;
+    fn guard(ctx: &BoardProjectionContext, req: Self) -> Result<Self::Output, String> {
     let requested_project = ProjectScopeId::parse_optional(ctx.project_id.as_deref());
     let caller_raw = match req.mode {
         BoardProjectionMode::AuthoritativeStatus | BoardProjectionMode::ProjectCenter => {
@@ -378,6 +378,7 @@ fn validate_board_projection_scope(
         done_offset: req.done_offset as usize,
         deliverables_limit: (req.deliverables_limit.unwrap_or(12) as usize).min(100),
     })
+}
 }
 
 /// Step 2 (`s11_board_projection`): computes authoritative effective status, semantic stage,
@@ -630,12 +631,11 @@ pub fn s11_board_projection(
         "board_projection_request",
         "admitted_board_projection",
         [
-            Chip::new(
-                "ValidateBoardProjectionScope",
+            Chip::new("L0ScopeGuard",
                 "board_projection_request",
                 "validated_board_projection_scope",
                 Effect::Pure,
-                validate_board_projection_scope,
+                l0_scope_guard,
             ),
             Chip::new(
                 "EvaluateBoardProjection",
@@ -732,10 +732,9 @@ const BUG_VIEW_FILTER_POLICY_TABLE: &[BugViewFilterPolicyRow] = &[
 
 /// Step 1 (`s11_bug_view_projection`): validates project filter, normalizes query, and bounds pagination.
 /// Persisted `BugStatus` on every input `BugRecord` is preserved untouched.
-fn validate_bug_view_inputs<'a>(
-    _: &BugViewProjectionContext,
-    req: BugViewProjectionRequest<'a>,
-) -> Result<ValidatedBugViewInputs, String> {
+impl<'a> L0ScopeGuard<BugViewProjectionContext> for BugViewProjectionRequest<'a> {
+    type Output = ValidatedBugViewInputs;
+    fn guard(_: &BugViewProjectionContext, req: Self) -> Result<Self::Output, String> {
     let project = ProjectScopeId::parse_optional(req.project_id);
     let query = req.query.trim().to_string();
     let status_group = req
@@ -754,6 +753,7 @@ fn validate_bug_view_inputs<'a>(
         limit,
         offset: req.offset as usize,
     })
+}
 }
 
 /// Step 2 (`s11_bug_view_projection`): filters/ranks bugs, derives `BugFSM` capabilities,
@@ -907,12 +907,11 @@ pub fn s11_bug_view_projection<'a>(
         "bug_view_projection_request",
         "admitted_bug_view_projection",
         [
-            Chip::new(
-                "ValidateBugViewInputs",
+            Chip::new("L0ScopeGuard",
                 "bug_view_projection_request",
                 "validated_bug_view_inputs",
                 Effect::Pure,
-                validate_bug_view_inputs,
+                l0_scope_guard,
             ),
             Chip::new(
                 "EvaluateBugViewProjection",
@@ -932,10 +931,9 @@ pub struct SelectedDeadUpstreamAudits {
     pub ranked_audit_ids: Vec<(String, Vec<String>)>,
 }
 
-fn select_dead_upstream_audits(
-    ctx: &DeadUpstreamAuditProjectionContext<'_>,
-    req: DeadUpstreamAuditProjectionRequest,
-) -> Result<SelectedDeadUpstreamAudits, String> {
+impl L0FilterProjection<DeadUpstreamAuditProjectionContext<'_>> for DeadUpstreamAuditProjectionRequest {
+    type Output = SelectedDeadUpstreamAudits;
+    fn project(ctx: &DeadUpstreamAuditProjectionContext<'_>, req: Self) -> Result<Self::Output, String> {
     let pid = canonical_project_id(&req.project_id).trim().to_string();
     if pid.is_empty() {
         return Err("projectId must not be empty".into());
@@ -977,6 +975,7 @@ fn select_dead_upstream_audits(
             .map(|(s, cov)| (s.task_id.clone(), cov))
             .collect(),
     })
+}
 }
 
 fn project_dead_upstream_audit_phases(
@@ -1040,12 +1039,11 @@ pub fn s11_dead_upstream_audit_projection<'a>(
         "dead_upstream_audit_projection_request",
         "dead_upstream_graph_audit_view",
         [
-            Chip::new(
-                "SelectDeadUpstreamAudits",
+            Chip::new("L0FilterProjection",
                 "dead_upstream_audit_projection_request",
                 "selected_dead_upstream_audits",
                 Effect::Pure,
-                select_dead_upstream_audits,
+                l0_filter_projection,
             ),
             Chip::new(
                 "ProjectDeadUpstreamAuditPhases",

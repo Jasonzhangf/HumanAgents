@@ -11,6 +11,7 @@
 //! 2. `S8PendingMemoryProjectionAndReviewPlan`:
 //!    `FilterPendingHumanApprovableMemories -> ProjectPendingMemoryViews`
 
+use crate::l0_shared::{L0FilterProjection, l0_filter_projection};
 use crate::context_op::build_persona_and_user_reference_message;
 use crate::fsm::{
     enabled_memory_approval_operations, evaluate_memory_curation_trigger,
@@ -830,10 +831,9 @@ pub enum PendingMemoryProjectionOutput {
     Summary(Value),
 }
 
-fn filter_pending_human_approvable_memories(
-    ctx: &PendingMemoryProjectionContext<'_>,
-    req: PendingMemoryProjectionRequest,
-) -> Result<FilteredPendingMemories, String> {
+impl L0FilterProjection<PendingMemoryProjectionContext<'_>> for PendingMemoryProjectionRequest {
+    type Output = FilteredPendingMemories;
+    fn project(ctx: &PendingMemoryProjectionContext<'_>, req: Self) -> Result<Self::Output, String> {
     let indices = ctx
         .active_memories
         .iter()
@@ -847,6 +847,7 @@ fn filter_pending_human_approvable_memories(
         mode: req.mode,
         indices,
     })
+}
 }
 
 fn project_pending_memory_views(
@@ -925,12 +926,11 @@ pub fn s8_pending_memory_projection_plan<'a>() -> impl CompositeChip<
         "pending_memory_projection_request",
         "pending_memory_projection_output",
         [
-            Chip::new(
-                "FilterPendingHumanApprovableMemories",
+            Chip::new("L0FilterProjection",
                 "pending_memory_projection_request",
                 "filtered_pending_memories",
                 Effect::Pure,
-                filter_pending_human_approvable_memories,
+                l0_filter_projection,
             ),
             Chip::new(
                 "ProjectPendingMemoryViews",

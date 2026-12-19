@@ -10,6 +10,7 @@
 //! `appsdk_table_engine::find_rule` (`Mode::Unique`). Runtime persistence lives solely in
 //! `ha_runtime::subjects::s2_archive`.
 
+use crate::l0_shared::{L0FsmGuard, l0_fsm_guard};
 use crate::bug_op::normalize_bug_severity;
 use crate::fsm::bug_fsm_op::{
     adjudicate_bug_close, evaluate_bug_dispatch_reuse, evaluate_bug_transition, is_bug_op_enabled,
@@ -205,10 +206,9 @@ pub struct BugTransitionExecutionPlan {
     pub increment_reopen_count: bool,
 }
 
-fn check_bug_close_guard<'a>(
-    policy: &S2BugPolicyTable,
-    request: BugTransitionRequest<'a>,
-) -> Result<BugCloseChecked<'a>, String> {
+impl<'a> L0FsmGuard<S2BugPolicyTable> for BugTransitionRequest<'a> {
+    type Output = BugCloseChecked<'a>;
+    fn guard(policy: &S2BugPolicyTable, request: Self) -> Result<Self::Output, String> {
     let existing = request.existing;
     let project = ProjectScopeId::parse(&existing.project_id)?;
     let bug_ref = BugArchiveRef::new(&existing.bug_id, project)?;
@@ -281,6 +281,7 @@ fn check_bug_close_guard<'a>(
         from_zombie_ticket_reject: request.from_zombie_ticket_reject,
     })
 }
+}
 
 fn evaluate_bug_fsm_transition_with_plan(
     _policy: &S2BugPolicyTable,
@@ -316,7 +317,7 @@ pub fn s2_bug_transition<'a>() -> impl CompositeChip<
         "bug_transition_request",
         "admitted_bug_transition",
         [
-            Chip::new("CheckBugCloseGuard", "bug_transition_request", "bug_close_checked", Effect::Pure, check_bug_close_guard),
+            Chip::new("L0FsmGuard", "bug_transition_request", "bug_close_checked", Effect::Pure, l0_fsm_guard),
             Chip::new("EvaluateBugFsmTransition", "bug_close_checked", "admitted_bug_transition", Effect::Pure, evaluate_bug_fsm_transition_with_plan),
         ],
     )

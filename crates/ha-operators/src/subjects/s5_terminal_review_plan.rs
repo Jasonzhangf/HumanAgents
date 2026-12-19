@@ -13,6 +13,7 @@
 //! 3. `S5CascadeCloseChildrenPlan`:
 //!    `CollectDeepestFirstDescendants -> SimulateBottomUpCascadeSettlement`
 
+use crate::l0_shared::{L0DagCascade, l0_dag_cascade};
 use crate::dag_sched_op::{
     evaluate_parent_close_child_settlement, ParentCloseChildSettlementAction,
     ParentCloseChildSettlementFacts,
@@ -964,10 +965,9 @@ pub struct CascadeClosePlan {
     pub directives: Vec<CascadeChildCloseDirective>,
 }
 
-fn collect_deepest_first_descendants(
-    ctx: &CascadeCloseContext<'_>,
-    req: CascadeCloseRequest,
-) -> Result<DeepestFirstDescendants, String> {
+impl L0DagCascade<CascadeCloseContext<'_>> for CascadeCloseRequest {
+    type Output = DeepestFirstDescendants;
+    fn order(ctx: &CascadeCloseContext<'_>, req: Self) -> Result<Self::Output, String> {
     let mut visited: HashSet<String> = HashSet::from([ctx.parent_task_id.to_string()]);
     let mut bfs: VecDeque<(usize, String)> =
         VecDeque::from([(0usize, ctx.parent_task_id.to_string())]);
@@ -1026,6 +1026,7 @@ fn collect_deepest_first_descendants(
         parent_outcome_succeeded: req.parent_outcome_succeeded,
         ordered_ids: found.into_iter().map(|(_, id)| id).collect(),
     })
+}
 }
 
 fn simulate_bottom_up_cascade_settlement(
@@ -1105,12 +1106,11 @@ pub fn s5_cascade_close_children_plan<'a>(
         "cascade_close_request",
         "cascade_close_plan",
         [
-            Chip::new(
-                "CollectDeepestFirstDescendants",
+            Chip::new("L0DagCascade",
                 "cascade_close_request",
                 "deepest_first_descendants",
                 Effect::Pure,
-                collect_deepest_first_descendants,
+                l0_dag_cascade,
             ),
             Chip::new(
                 "SimulateBottomUpCascadeSettlement",

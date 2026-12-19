@@ -18,6 +18,12 @@ pub struct ChipRegistryRow {
 
 // @table:chips module=chip_registry
 pub const CHIP_REGISTRY: &[ChipRegistryRow] = &[
+    ChipRegistryRow { chip_id: "l0_scope_guard", tier: "L0", cold_policy: "L0ScopeColdPolicy", in_port: "l0_cold_plus_hot_request", out_port: "l0_output", effect: "Pure", owner: "ha_operators::l0_shared", sealed_ref: "" },
+    ChipRegistryRow { chip_id: "l0_fsm_guard", tier: "L0", cold_policy: "L0FsmColdPolicy", in_port: "l0_cold_plus_hot_request", out_port: "l0_output", effect: "Pure", owner: "ha_operators::l0_shared", sealed_ref: "" },
+    ChipRegistryRow { chip_id: "l0_idempotency_gate", tier: "L0", cold_policy: "L0IdempotencyColdPolicy", in_port: "l0_cold_plus_hot_request", out_port: "l0_output", effect: "Pure", owner: "ha_operators::l0_shared", sealed_ref: "" },
+    ChipRegistryRow { chip_id: "l0_dag_cascade", tier: "L0", cold_policy: "L0DagColdPolicy", in_port: "l0_cold_plus_hot_request", out_port: "l0_output", effect: "Pure", owner: "ha_operators::l0_shared", sealed_ref: "" },
+    ChipRegistryRow { chip_id: "l0_threshold_fold", tier: "L0", cold_policy: "L0ThresholdColdPolicy", in_port: "l0_cold_plus_hot_request", out_port: "l0_output", effect: "Pure", owner: "ha_operators::l0_shared", sealed_ref: "" },
+    ChipRegistryRow { chip_id: "l0_filter_projection", tier: "L0", cold_policy: "L0FilterColdPolicy", in_port: "l0_cold_plus_hot_request", out_port: "l0_output", effect: "Pure", owner: "ha_operators::l0_shared", sealed_ref: "" },
     ChipRegistryRow { chip_id: "AdjudicateCheckpointLoadPlan", tier: "L2", cold_policy: "CheckpointLoadAdmissionContext<'a>", in_port: "checkpoint_load_req", out_port: "checkpoint_load_verdict", effect: "Pure", owner: "crates/ha-operators/src/checkpoint_tree_op.rs", sealed_ref: "" },
     ChipRegistryRow { chip_id: "S10ProviderCongestionFeedback", tier: "L2", cold_policy: "Stateless", in_port: "provider_congestion_feedback_request", out_port: "admitted_provider_congestion_feedback", effect: "Pure", owner: "crates/ha-operators/src/subjects/s10_provider_routing.rs", sealed_ref: "" },
     ChipRegistryRow { chip_id: "S10ProviderFailover", tier: "L2", cold_policy: "ProviderRoutingContext", in_port: "provider_failover_request", out_port: "admitted_provider_failover", effect: "Pure", owner: "crates/ha-operators/src/subjects/s10_provider_routing.rs", sealed_ref: "" },
