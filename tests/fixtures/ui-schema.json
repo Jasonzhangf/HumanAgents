@@ -738,6 +738,78 @@
     ]
   },
   "operationRegistry": {
+    "cliBugOps": [
+      {
+        "aliases": [
+          "ls",
+          "search"
+        ],
+        "subcommand": "list",
+        "targetEndpoint": "GET /api/bugs"
+      },
+      {
+        "aliases": [
+          "report",
+          "new"
+        ],
+        "subcommand": "create",
+        "targetEndpoint": "POST /api/op/bug/new"
+      },
+      {
+        "aliases": [],
+        "subcommand": "update",
+        "targetEndpoint": "POST /api/op/bug/{id}"
+      },
+      {
+        "aliases": [],
+        "subcommand": "close",
+        "targetEndpoint": "POST /api/op/bug/{id}"
+      },
+      {
+        "aliases": [],
+        "subcommand": "discard",
+        "targetEndpoint": "POST /api/op/bug/{id}"
+      },
+      {
+        "aliases": [],
+        "subcommand": "resolve",
+        "targetEndpoint": "POST /api/op/bug/{id}"
+      },
+      {
+        "aliases": [],
+        "subcommand": "reopen",
+        "targetEndpoint": "POST /api/op/bug/{id}"
+      }
+    ],
+    "cliCommands": [
+      {
+        "aliases": [],
+        "command": "projects",
+        "targetEndpoint": "GET /api/workspaces"
+      },
+      {
+        "aliases": [],
+        "command": "status",
+        "targetEndpoint": "GET /api/chat/history"
+      },
+      {
+        "aliases": [],
+        "command": "history",
+        "targetEndpoint": "GET /api/chat/history"
+      },
+      {
+        "aliases": [],
+        "command": "send",
+        "targetEndpoint": "POST /api/chat"
+      },
+      {
+        "aliases": [
+          "bugs"
+        ],
+        "command": "bug",
+        "targetEndpoint": "CLI_BUG_OP_ROUTE_TABLE"
+      }
+    ],
     "counts": {
       "acpMethods": 10,
       "events": 73,

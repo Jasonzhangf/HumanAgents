@@ -1,4 +1,6 @@
 import test from 'node:test';
+import { readFile } from 'node:fs/promises';
+import { hydrateUiSchemaFromBackend } from '../../docs/ui/operators/op-table.js';
 import assert from 'node:assert/strict';
 
 import {
@@ -9,6 +11,9 @@ import {
   planComposerSubmit,
   validateImageDataUrl,
 } from '../../docs/ui/operators/composer-submit-chips.js';
+
+const UI_SCHEMA_FIXTURE = JSON.parse(await readFile(new URL('../fixtures/ui-schema.json', import.meta.url), 'utf8'));
+hydrateUiSchemaFromBackend(UI_SCHEMA_FIXTURE);
 
 const explicitAgent = { key: 'proj-1:explicit', role: 'explicit' };
 const ceoAgent = { key: 'global:ceo', role: 'ceo' };

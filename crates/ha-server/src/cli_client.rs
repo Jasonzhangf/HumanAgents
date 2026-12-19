@@ -783,9 +783,12 @@ fn cli_bug_dispatch_handler(ctx: CliExecCtx<'_>) -> CliFuture<'_> {
             ctx.args.get(1).map(String::as_str).unwrap_or("list")
         };
         let Some(route) = lookup_cli_bug_route(sub) else {
-            return Err(format!(
-                "未知 bug 子命令：{sub}（支持：list | create | update | close | discard | resolve | reopen）"
-            ));
+            let supported = CLI_BUG_OP_ROUTE_TABLE
+                .iter()
+                .map(|r| r.subcommand)
+                .collect::<Vec<_>>()
+                .join(" | ");
+            return Err(format!("未知 bug 子命令：{sub}（支持：{supported}）"));
         };
         (route.handler)(ctx).await
     })

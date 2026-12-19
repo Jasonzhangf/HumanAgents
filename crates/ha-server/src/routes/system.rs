@@ -219,6 +219,22 @@ pub fn build_system_ui_schema_value() -> Value {
                 "guard": ha_config::http_gateway_route_guard(r.path),
             })).collect::<Vec<_>>()),
         );
+        obj.insert(
+            "cliCommands".to_string(),
+            json!(crate::cli_client::CLI_CLIENT_COMMAND_TABLE.iter().map(|r| json!({
+                "command": r.command,
+                "aliases": r.aliases,
+                "targetEndpoint": r.target_endpoint,
+            })).collect::<Vec<_>>()),
+        );
+        obj.insert(
+            "cliBugOps".to_string(),
+            json!(crate::cli_client::CLI_BUG_OP_ROUTE_TABLE.iter().map(|r| json!({
+                "subcommand": r.subcommand,
+                "aliases": r.aliases,
+                "targetEndpoint": r.target_endpoint,
+            })).collect::<Vec<_>>()),
+        );
     }
     let mut base = json!({
         "ok": true,
