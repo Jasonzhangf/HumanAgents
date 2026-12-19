@@ -6,6 +6,8 @@ import {
   lookupRegisteredOperation,
   resolveRegisteredOperationId,
   listRegisteredHttpGatewayRoutes,
+  lookupRegisteredToolLabel,
+  lookupRegisteredFileIoKind,
 } from '../../docs/ui/operators/op-table.js';
 
 test('operation registry hydrates from ui-schema and resolves canonical ids and aliases', () => {
@@ -19,6 +21,7 @@ test('operation registry hydrates from ui-schema and resolves canonical ids and 
       ],
       events: [{ event: 'task.updated', mode: 'sse' }],
       httpGatewayRoutes: [{ path: '/api/meta', guard: 'auth_middleware_readonly' }],
+      toolDisplay: [{ name: 'swarm.spawn', label: '派发子任务', fileIoKind: '' }, { name: 'read_file', label: '读取文件', fileIoKind: 'read' }],
     },
   });
   assert.equal(ok, true);
@@ -28,4 +31,6 @@ test('operation registry hydrates from ui-schema and resolves canonical ids and 
   assert.equal(lookupRegisteredOperation('task.create').id, 'swarm.spawn');
   assert.equal(lookupRegisteredOperation('missing'), null);
   assert.deepEqual(listRegisteredHttpGatewayRoutes(), [{ path: '/api/meta', guard: 'auth_middleware_readonly' }]);
+  assert.equal(lookupRegisteredToolLabel('task.create'), '派发子任务');
+  assert.equal(lookupRegisteredFileIoKind('read_file'), 'read');
 });
