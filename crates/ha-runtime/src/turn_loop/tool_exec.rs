@@ -381,11 +381,12 @@ impl KernelRuntime {
         }
     }
 
+    #[allow(clippy::too_many_arguments)]
     pub(crate) async fn execute_turn_tools(
         self: &Arc<Self>,
         task_id: &str,
         snap: &TaskSnapshot,
-        holder: &String,
+        holder: &str,
         role: ConsoleAgentRole,
         ws_root: &PathBuf,
         tool_policy: &TurnToolPolicy,

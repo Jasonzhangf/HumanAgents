@@ -154,7 +154,8 @@ fn commit_with_outcomes(
             same_summary: bool,
             task_outcome: bool,
         }
-        const COMMIT: &[(fn(&Facts, &str) -> bool, Action)] = &[
+        type CommitGuard = fn(&Facts, &str) -> bool;
+        const COMMIT: &[(CommitGuard, Action)] = &[
             (|f, _| f.existing && (f.closed || f.same_summary), Action::Reuse),
             (|f, _| f.existing, Action::Edit),
             (|f, outcome| (f.closed || f.terminal.is_some()) && f.task_outcome

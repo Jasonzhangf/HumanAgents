@@ -76,6 +76,7 @@ fn parse_subagent_default_section(
     }
 }
 
+#[allow(clippy::too_many_arguments)]
 pub(super) fn load_provider_sections(
     toml: &BTreeMap<String, Value>,
     protocol: ProviderProtocol,

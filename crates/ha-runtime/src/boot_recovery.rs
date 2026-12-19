@@ -325,13 +325,14 @@ impl KernelRuntime {
         };
         let mut shared_main_with_unfinished_turn: std::collections::HashSet<String> =
             std::collections::HashSet::new();
-        let mut hydrated_batch: Vec<(
+        type HydratedBatchItem = (
             String,
             TaskSnapshot,
             Option<String>,
             Option<String>,
             bool,
-        )> = Vec::with_capacity(loaded_tasks.len());
+        );
+        let mut hydrated_batch: Vec<HydratedBatchItem> = Vec::with_capacity(loaded_tasks.len());
 
         for mut item in loaded_tasks {
             let is_unsettled_review = !skip_recovery

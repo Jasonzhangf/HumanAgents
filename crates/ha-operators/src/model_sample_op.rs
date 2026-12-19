@@ -129,6 +129,7 @@ fn set_owner_only(path: &Path) {
 }
 
 /// Persists a redacted request/response sample to `base_dir/YYYY-MM-DD/<ts_ms>-<seq>-<key>.json`.
+#[allow(clippy::too_many_arguments)]
 pub fn write_model_sample(
     base_dir: &Path,
     protocol: &str,

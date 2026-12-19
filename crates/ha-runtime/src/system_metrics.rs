@@ -38,8 +38,10 @@ pub(crate) fn load_initial_power_mode(
         .ok()
         .and_then(|raw| serde_json::from_str::<PowerModeConfig>(&raw).ok())
         .unwrap_or_else(|| {
-            let mut d = PowerModeConfig::default();
-            d.enabled = cfg_default_enabled;
+            let mut d = PowerModeConfig {
+                enabled: cfg_default_enabled,
+                ..Default::default()
+            };
             if let Some(m) = cfg_max_concurrency {
                 d.max_concurrent_tasks = m;
             }

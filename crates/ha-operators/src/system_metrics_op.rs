@@ -166,8 +166,8 @@ pub fn evaluate_power_throttle(
         };
     }
 
-    let cap_ceil = normal.min(4).max(1);
-    let min_floor = cap_ceil.min(2).max(1);
+    let cap_ceil = normal.clamp(1, 4);
+    let min_floor = cap_ceil.clamp(1, 2);
     let capped = power.max_concurrent_tasks.clamp(min_floor, cap_ceil);
     let mut reasons = Vec::new();
 

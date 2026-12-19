@@ -316,6 +316,7 @@ pub enum ReviewAcceptanceFailureKind {
 
 /// Decision emitted by `S5_REVIEW_ACCEPTANCE`.
 #[derive(Debug, Clone, PartialEq, Eq)]
+#[allow(clippy::large_enum_variant)]
 pub enum ReviewAcceptanceDecision {
     Allowed {
         verified_receipt: Option<ReviewReceipt>,

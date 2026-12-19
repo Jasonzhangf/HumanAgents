@@ -47,7 +47,8 @@ pub fn write_permissions_setup(
     data_root: &Path,
     state: &PermissionsSetupState,
 ) -> Result<(), String> {
-    let _ = std::fs::create_dir_all(data_root);
+    std::fs::create_dir_all(data_root)
+        .map_err(|e| format!("failed to create {}: {e}", data_root.display()))?;
     let body = serde_json::to_string_pretty(state)
         .map_err(|e| format!("failed to serialize permissions-setup.json: {e}"))?;
     std::fs::write(permissions_setup_path(data_root), body)
@@ -146,13 +147,15 @@ pub fn ensure_macos_app_bundle(src_bin: &Path) -> Result<PathBuf, String> {
         #[cfg(unix)]
         {
             use std::os::unix::fs::PermissionsExt;
-            let _ = std::fs::set_permissions(&tmp_bin, std::fs::Permissions::from_mode(0o755));
+            if let Err(err) = std::fs::set_permissions(&tmp_bin, std::fs::Permissions::from_mode(0o755)) {
+                eprintln!("[ha-server][daemon] set_permissions {} failed: {err}", tmp_bin.display());
+            }
         }
         std::fs::rename(&tmp_bin, &dest_bin)
             .map_err(|e| format!("failed to place bundled binary: {e}"))?;
     }
     let req = format!("-r=designated => identifier \"{LAUNCHD_LABEL}\"");
-    let _ = Command::new("codesign")
+    if let Err(err) = Command::new("codesign")
         .args([
             "--force",
             "--sign",
@@ -162,7 +165,10 @@ pub fn ensure_macos_app_bundle(src_bin: &Path) -> Result<PathBuf, String> {
             &req,
             &app_dir.display().to_string(),
         ])
-        .output();
+        .output()
+    {
+        eprintln!("[ha-server][daemon] codesign {} failed: {err}", app_dir.display());
+    }
     Ok(dest_bin)
 }
 
@@ -395,7 +401,9 @@ pub fn activate_daemon_permission(data_root: &Path, id: &str) -> Result<Value, S
 
     if id == "reveal_binary" {
         if cfg!(target_os = "macos") {
-            let _ = Command::new("open").args(["-R", &reveal_target]).output();
+            if let Err(err) = Command::new("open").args(["-R", &reveal_target]).output() {
+                eprintln!("[ha-server][daemon] open -R {reveal_target} failed: {err}");
+            }
         }
         return Ok(json!({
             "ok": true,
@@ -410,9 +418,12 @@ pub fn activate_daemon_permission(data_root: &Path, id: &str) -> Result<Value, S
             if cfg!(target_os = "macos") {
                 let already = crate::macos_tcc::request_accessibility();
                 if !already {
-                    let _ = Command::new("open")
+                    if let Err(err) = Command::new("open")
                         .arg("x-apple.systempreferences:com.apple.preference.security?Privacy_Accessibility")
-                        .output();
+                        .output()
+                    {
+                        eprintln!("[ha-server][daemon] open Privacy_Accessibility failed: {err}");
+                    }
                 }
             }
             "已向 macOS 注册 HumanAgent 到「辅助功能」列表并触发系统授权提示，请开启开关（本面板将自动实时检测生效）。".to_string()
@@ -421,9 +432,12 @@ pub fn activate_daemon_permission(data_root: &Path, id: &str) -> Result<Value, S
             if cfg!(target_os = "macos") {
                 let already = crate::macos_tcc::request_screen_recording();
                 if !already {
-                    let _ = Command::new("open")
+                    if let Err(err) = Command::new("open")
                         .arg("x-apple.systempreferences:com.apple.preference.security?Privacy_ScreenCapture")
-                        .output();
+                        .output()
+                    {
+                        eprintln!("[ha-server][daemon] open Privacy_ScreenCapture failed: {err}");
+                    }
                 }
             }
             "已向 macOS 注册 HumanAgent 到「录屏与系统录音」列表并弹出系统提示；开启开关后点击「重启守护进程生效」。".to_string()
@@ -431,11 +445,14 @@ pub fn activate_daemon_permission(data_root: &Path, id: &str) -> Result<Value, S
         "automation" => {
             if cfg!(target_os = "macos") {
                 std::thread::spawn(|| {
-                    let _ = crate::macos_tcc::request_automation();
+                    let _ignored = crate::macos_tcc::request_automation();
                 });
-                let _ = Command::new("open")
+                if let Err(err) = Command::new("open")
                     .arg("x-apple.systempreferences:com.apple.preference.security?Privacy_Automation")
-                    .output();
+                    .output()
+                {
+                    eprintln!("[ha-server][daemon] open Privacy_Automation failed: {err}");
+                }
             }
             "已触发 macOS「自动化」系统授权弹窗并打开设置页，请在弹窗中点击「允许」（本面板将自动实时检测生效）。".to_string()
         }
@@ -443,18 +460,26 @@ pub fn activate_daemon_permission(data_root: &Path, id: &str) -> Result<Value, S
             if cfg!(target_os = "macos") {
                 // Only open Privacy_FilesAndFolders settings without proactively reading
                 // Desktop/Documents/Downloads so macOS never prompts for unneeded folders.
-                let _ = Command::new("open")
+                if let Err(err) = Command::new("open")
                     .arg("x-apple.systempreferences:com.apple.preference.security?Privacy_FilesAndFolders")
-                    .output();
+                    .output()
+                {
+                    eprintln!("[ha-server][daemon] open Privacy_FilesAndFolders failed: {err}");
+                }
             }
             "已打开 macOS「文件和文件夹」设置页，可按需为实际工作区所在目录开启权限（不再主动探测无关系统目录）。".to_string()
         }
         "full_disk_access" => {
             if cfg!(target_os = "macos") {
-                let _ = Command::new("open")
+                if let Err(err) = Command::new("open")
                     .arg("x-apple.systempreferences:com.apple.preference.security?Privacy_AllFiles")
-                    .output();
-                let _ = Command::new("open").args(["-R", &reveal_target]).output();
+                    .output()
+                {
+                    eprintln!("[ha-server][daemon] open Privacy_AllFiles failed: {err}");
+                }
+                if let Err(err) = Command::new("open").args(["-R", &reveal_target]).output() {
+                    eprintln!("[ha-server][daemon] open -R {reveal_target} failed: {err}");
+                }
             }
             format!("已打开「完全磁盘访问权限」并定位 {reveal_target}（苹果限制应用无法自动加入该项，请直接将 HumanAgent 拖入列表并开启开关，随后点击「重启守护进程生效」）。")
         }
@@ -507,12 +532,16 @@ pub fn reconcile_auto_permissions(data_root: &Path) -> Value {
     }
     for sub in ["releases", "logs", "tasks", "workspace", "security"] {
         let p = data_root.join(sub);
-        let _ = std::fs::create_dir_all(&p);
+        if let Err(err) = std::fs::create_dir_all(&p) {
+            eprintln!("[ha-server][daemon] create_dir_all {} failed: {err}", p.display());
+        }
         #[cfg(unix)]
         {
             use std::os::unix::fs::PermissionsExt;
             let mode = if sub == "security" { 0o700 } else { 0o755 };
-            let _ = std::fs::set_permissions(&p, std::fs::Permissions::from_mode(mode));
+            if let Err(err) = std::fs::set_permissions(&p, std::fs::Permissions::from_mode(mode)) {
+                eprintln!("[ha-server][daemon] set_permissions {} failed: {err}", p.display());
+            }
         }
     }
     let current_bin = releases_dir(data_root).join("current");
@@ -520,14 +549,18 @@ pub fn reconcile_auto_permissions(data_root: &Path) -> Value {
         #[cfg(unix)]
         {
             use std::os::unix::fs::PermissionsExt;
-            let _ = std::fs::set_permissions(&current_bin, std::fs::Permissions::from_mode(0o755));
+            if let Err(err) = std::fs::set_permissions(&current_bin, std::fs::Permissions::from_mode(0o755)) {
+                eprintln!("[ha-server][daemon] set_permissions {} failed: {err}", current_bin.display());
+            }
         }
     }
     let mut setup = read_permissions_setup(data_root);
     if !setup.setup_completed {
         setup.setup_completed = true;
         setup.updated_at = Some(unix_now_string());
-        let _ = write_permissions_setup(data_root, &setup);
+        if let Err(err) = write_permissions_setup(data_root, &setup) {
+            eprintln!("[ha-server][daemon] write_permissions_setup failed: {err}");
+        }
     }
     json!({
         "ok": true,
@@ -542,9 +575,12 @@ pub fn trigger_daemon_self_restart() -> Value {
         let target = format!("gui/{uid}/{LAUNCHD_LABEL}");
         std::thread::spawn(move || {
             std::thread::sleep(std::time::Duration::from_millis(120));
-            let _ = Command::new("launchctl")
+            if let Err(err) = Command::new("launchctl")
                 .args(["kickstart", "-k", &target])
-                .output();
+                .output()
+            {
+                eprintln!("[ha-server][daemon] launchctl kickstart -k {target} failed: {err}");
+            }
         });
         return json!({ "ok": true, "restarting": true, "platform": "macos-launchd" });
     }
@@ -567,12 +603,15 @@ pub fn trigger_daemon_self_restart() -> Value {
                     "if command -v setsid >/dev/null 2>&1; then setsid sh -c '{script}' </dev/null >/dev/null 2>&1 & else (trap '' HUP TERM; {script}) </dev/null >/dev/null 2>&1 & fi"
                 );
                 let (_, shell_path) = ha_runtime::platform::default_shell();
-                let _ = Command::new(shell_path)
+                if let Err(err) = Command::new(shell_path)
                     .args(["-c", &detached_cmd])
                     .stdin(std::process::Stdio::null())
                     .stdout(std::process::Stdio::null())
                     .stderr(std::process::Stdio::null())
-                    .spawn();
+                    .spawn()
+                {
+                    eprintln!("[ha-server][daemon] openwrt detached restart spawn failed: {err}");
+                }
                 return json!({ "ok": true, "restarting": true, "platform": "openwrt-procd" });
             }
         }
@@ -580,10 +619,13 @@ pub fn trigger_daemon_self_restart() -> Value {
         std::thread::spawn(move || {
             std::thread::sleep(std::time::Duration::from_millis(250));
             let sys_args: &[&str] = if is_root { &[] } else { &["--user"] };
-            let _ = Command::new("systemctl")
+            if let Err(err) = Command::new("systemctl")
                 .args(sys_args)
                 .args(["restart", SYSTEMD_SERVICE])
-                .output();
+                .output()
+            {
+                eprintln!("[ha-server][daemon] systemctl restart {SYSTEMD_SERVICE} failed: {err}");
+            }
         });
         return json!({
             "ok": true,

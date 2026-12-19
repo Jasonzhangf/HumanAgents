@@ -215,13 +215,15 @@ pub async fn post_node_upgrade(
     match super::dispatch_peer_http_or_zterm(
         &st,
         &node_id,
-        direct_base,
-        "POST",
-        "/api/daemon/upgrade",
-        None,
-        headers,
-        Some(upgrade_payload.to_string()),
-        130,
+        super::PeerDispatchRequest {
+            direct_base,
+            method: "POST",
+            path: "/api/daemon/upgrade",
+            query: None,
+            headers,
+            body: Some(upgrade_payload.to_string()),
+            timeout_secs: 130,
+        },
     )
     .await
     {

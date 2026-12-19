@@ -209,38 +209,42 @@ impl KernelRuntime {
         channel: ApprovalChannel,
         delivery_event_id: Option<&str>,
     ) -> Result<ApprovalResolution, KernelError> {
+        struct EscalateChainEffect {
+            snap: TaskSnapshot,
+            rebuilt: Option<TaskSnapshot>,
+            next_approval: ha_types::PendingApproval,
+            reason: String,
+            actor_label: String,
+            requires_human: bool,
+            wake_internal_approver: bool,
+        }
+        struct RejectPermissionResumeEffect {
+            snap: TaskSnapshot,
+            input_entry: Option<(ha_types::JournalEntry, bool)>,
+            deny_note: String,
+        }
+        struct RejectAndCloseTaskEffect {
+            snap: TaskSnapshot,
+            closed: TaskSnapshot,
+            reject_reason: String,
+        }
+        struct ApproveExecutionEffect {
+            snap: TaskSnapshot,
+            rebuilt: Option<TaskSnapshot>,
+            input_entry: Option<(ha_types::JournalEntry, bool)>,
+            approve_note: String,
+            human_raw_note: Option<String>,
+            granted_outside_path: Option<String>,
+            auto_completed_closed: Option<TaskSnapshot>,
+        }
         enum JournalCommitEffect {
-            EscalateChain {
-                snap: TaskSnapshot,
-                rebuilt: Option<TaskSnapshot>,
-                next_approval: ha_types::PendingApproval,
-                reason: String,
-                actor_label: String,
-                requires_human: bool,
-                wake_internal_approver: bool,
-            },
-            RejectPermissionResume {
-                snap: TaskSnapshot,
-                input_entry: Option<(ha_types::JournalEntry, bool)>,
-                deny_note: String,
-            },
-            RejectAndCloseTask {
-                snap: TaskSnapshot,
-                closed: TaskSnapshot,
-                reject_reason: String,
-            },
+            EscalateChain(Box<EscalateChainEffect>),
+            RejectPermissionResume(Box<RejectPermissionResumeEffect>),
+            RejectAndCloseTask(Box<RejectAndCloseTaskEffect>),
             RefuseAgentCapabilityHandoverToHuman {
                 capability: ha_types::BlockedCapability,
             },
-            ApproveExecution {
-                snap: TaskSnapshot,
-                rebuilt: Option<TaskSnapshot>,
-                input_entry: Option<(ha_types::JournalEntry, bool)>,
-                approve_note: String,
-                human_raw_note: Option<String>,
-                granted_outside_path: Option<String>,
-                auto_completed_closed: Option<TaskSnapshot>,
-            },
+            ApproveExecution(Box<ApproveExecutionEffect>),
         }
 
         let initial_snap = self
@@ -303,7 +307,7 @@ impl KernelRuntime {
                 } => {
                     journal.append(&journal_path, "task.blocked", blocked_event_data)?;
                     let rebuilt = journal.rebuild_task_snapshot(task_id);
-                    Ok(JournalCommitEffect::EscalateChain {
+                    Ok(JournalCommitEffect::EscalateChain(Box::new(EscalateChainEffect {
                         snap,
                         rebuilt,
                         next_approval,
@@ -311,7 +315,7 @@ impl KernelRuntime {
                         actor_label,
                         requires_human,
                         wake_internal_approver,
-                    })
+                    })))
                 }
                 AdmittedApprovalResolutionPlan::RejectPermissionResume {
                     deny_note,
@@ -336,11 +340,13 @@ impl KernelRuntime {
                         snap.owner_epoch,
                         executor_handoff.as_ref(),
                     )?;
-                    Ok(JournalCommitEffect::RejectPermissionResume {
-                        snap,
-                        input_entry,
-                        deny_note,
-                    })
+                    Ok(JournalCommitEffect::RejectPermissionResume(Box::new(
+                        RejectPermissionResumeEffect {
+                            snap,
+                            input_entry,
+                            deny_note,
+                        },
+                    )))
                 }
                 AdmittedApprovalResolutionPlan::RejectAndCloseTask {
                     reject_reason,
@@ -374,11 +380,13 @@ impl KernelRuntime {
                         "failed",
                         Some(&reject_reason),
                     )?;
-                    Ok(JournalCommitEffect::RejectAndCloseTask {
-                        snap,
-                        closed,
-                        reject_reason,
-                    })
+                    Ok(JournalCommitEffect::RejectAndCloseTask(Box::new(
+                        RejectAndCloseTaskEffect {
+                            snap,
+                            closed,
+                            reject_reason,
+                        },
+                    )))
                 }
                 AdmittedApprovalResolutionPlan::RefuseAgentCapabilityHandoverToHuman {
                     capability,
@@ -438,15 +446,17 @@ impl KernelRuntime {
                             "succeeded",
                             Some(&summary),
                         )?;
-                        Ok(JournalCommitEffect::ApproveExecution {
-                            snap,
-                            rebuilt: None,
-                            input_entry,
-                            approve_note,
-                            human_raw_note,
-                            granted_outside_path,
-                            auto_completed_closed: Some(closed),
-                        })
+                        Ok(JournalCommitEffect::ApproveExecution(Box::new(
+                            ApproveExecutionEffect {
+                                snap,
+                                rebuilt: None,
+                                input_entry,
+                                approve_note,
+                                human_raw_note,
+                                granted_outside_path,
+                                auto_completed_closed: Some(closed),
+                            },
+                        )))
                     } else {
                         Self::apply_approval_executor_handoff(
                             journal,
@@ -455,30 +465,33 @@ impl KernelRuntime {
                             executor_handoff.as_ref(),
                         )?;
                         let rebuilt = journal.rebuild_task_snapshot(task_id);
-                        Ok(JournalCommitEffect::ApproveExecution {
-                            snap,
-                            rebuilt,
-                            input_entry,
-                            approve_note,
-                            human_raw_note,
-                            granted_outside_path,
-                            auto_completed_closed: None,
-                        })
+                        Ok(JournalCommitEffect::ApproveExecution(Box::new(
+                            ApproveExecutionEffect {
+                                snap,
+                                rebuilt,
+                                input_entry,
+                                approve_note,
+                                human_raw_note,
+                                granted_outside_path,
+                                auto_completed_closed: None,
+                            },
+                        )))
                     }
                 }
             }
         })??;
 
         let outcome = match effect {
-            JournalCommitEffect::EscalateChain {
-                snap,
-                rebuilt,
-                next_approval,
-                reason,
-                actor_label,
-                requires_human,
-                wake_internal_approver,
-            } => {
+            JournalCommitEffect::EscalateChain(eff) => {
+                let EscalateChainEffect {
+                    snap,
+                    rebuilt,
+                    next_approval,
+                    reason,
+                    actor_label,
+                    requires_human,
+                    wake_internal_approver,
+                } = *eff;
                 if let Some(rebuilt) = rebuilt {
                     self.write_state().tasks.insert(task_id.to_string(), rebuilt);
                 }
@@ -506,11 +519,12 @@ impl KernelRuntime {
                 self.broadcast_update("task.escalation", json!({ "taskId": task_id }));
                 ApprovalOutcome::Escalated
             }
-            JournalCommitEffect::RejectPermissionResume {
-                snap,
-                input_entry,
-                deny_note,
-            } => {
+            JournalCommitEffect::RejectPermissionResume(eff) => {
+                let RejectPermissionResumeEffect {
+                    snap,
+                    input_entry,
+                    deny_note,
+                } = *eff;
                 if let Some((entry, mirror_to_chat)) = input_entry {
                     self.record_task_real_progress(task_id, "task.input", None, &entry.ts, None);
                     if mirror_to_chat {
@@ -525,11 +539,12 @@ impl KernelRuntime {
                 self.enqueue(task_id)?;
                 ApprovalOutcome::Rejected
             }
-            JournalCommitEffect::RejectAndCloseTask {
-                snap,
-                closed,
-                reject_reason,
-            } => {
+            JournalCommitEffect::RejectAndCloseTask(eff) => {
+                let RejectAndCloseTaskEffect {
+                    snap,
+                    closed,
+                    reject_reason,
+                } = *eff;
                 let tx_opt = {
                     let mut st = self.write_state();
                     st.active.remove(task_id);
@@ -570,15 +585,16 @@ impl KernelRuntime {
                 );
                 ApprovalOutcome::ApproveRefusedCapability(capability)
             }
-            JournalCommitEffect::ApproveExecution {
-                snap,
-                rebuilt,
-                input_entry,
-                approve_note,
-                human_raw_note,
-                granted_outside_path,
-                auto_completed_closed,
-            } => {
+            JournalCommitEffect::ApproveExecution(eff) => {
+                let ApproveExecutionEffect {
+                    snap,
+                    rebuilt,
+                    input_entry,
+                    approve_note,
+                    human_raw_note,
+                    granted_outside_path,
+                    auto_completed_closed,
+                } = *eff;
                 if let (Some(pid), Some(gp)) =
                     (snap.project_id.as_deref(), granted_outside_path.as_deref())
                 {

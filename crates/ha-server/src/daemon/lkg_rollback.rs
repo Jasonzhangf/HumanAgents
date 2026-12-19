@@ -58,7 +58,9 @@ pub fn rollback_to_lkg_release(
     let old_cur_id = manifest.current_release_id.clone();
     atomic_replace_symlink(&current_link, &target_path)?;
     if let Some(ref old_cur) = old_current_target {
-        let _ = atomic_replace_symlink(&previous_link, old_cur);
+        if let Err(err) = atomic_replace_symlink(&previous_link, old_cur) {
+            eprintln!("[ha-server][daemon] update previous symlink failed: {err}");
+        }
     }
 
     let ts = unix_now_string();
@@ -117,7 +119,9 @@ pub fn reverse_rollback_release(data_root: &Path) -> Result<Value, String> {
     let cur_lkg_target = std::fs::read_link(&current_link).ok();
     atomic_replace_symlink(&current_link, &restore_path)?;
     if let Some(ref lkg_t) = cur_lkg_target {
-        let _ = atomic_replace_symlink(&previous_link, lkg_t);
+        if let Err(err) = atomic_replace_symlink(&previous_link, lkg_t) {
+            eprintln!("[ha-server][daemon] update previous symlink failed: {err}");
+        }
     }
 
     let ts = unix_now_string();
@@ -156,7 +160,9 @@ pub fn check_and_trigger_startup_disaster_recovery_with_mode(
     dry_run: bool,
 ) -> Option<Value> {
     let dir = releases_dir(data_root);
-    let _ = std::fs::create_dir_all(&dir);
+    if let Err(err) = std::fs::create_dir_all(&dir) {
+        eprintln!("[ha-server][daemon] create_dir_all {} failed: {err}", dir.display());
+    }
     let hist_path = dir.join("startup-history.json");
     let now_secs = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
@@ -220,14 +226,17 @@ pub fn check_and_trigger_startup_disaster_recovery_with_mode(
             unix_now_string(),
             report
         );
-        let _ = std::fs::OpenOptions::new()
+        if let Err(err) = std::fs::OpenOptions::new()
             .create(true)
             .append(true)
             .open(dir.join("disaster-recovery.log"))
             .and_then(|mut f| {
                 use std::io::Write;
                 f.write_all(log_line.as_bytes())
-            });
+            })
+        {
+            eprintln!("[ha-server][daemon] write disaster-recovery.log failed: {err}");
+        }
         return Some(report);
     }
 
@@ -244,14 +253,17 @@ pub fn check_and_trigger_startup_disaster_recovery_with_mode(
                 unix_now_string(),
                 res
             );
-            let _ = std::fs::OpenOptions::new()
+            if let Err(err) = std::fs::OpenOptions::new()
                 .create(true)
                 .append(true)
                 .open(dir.join("disaster-recovery.log"))
                 .and_then(|mut f| {
                     use std::io::Write;
                     f.write_all(log_line.as_bytes())
-                });
+                })
+            {
+                eprintln!("[ha-server][daemon] write disaster-recovery.log failed: {err}");
+            }
             Some(res)
         }
         Err(_) => None,
@@ -289,7 +301,9 @@ pub fn rollback_daemon_release(data_root: &Path) -> Result<Value, String> {
     let old_current_target = std::fs::read_link(&current_link).ok();
     atomic_replace_symlink(&current_link, &prev_target)?;
     if let Some(ref old_cur) = old_current_target {
-        let _ = atomic_replace_symlink(&previous_link, old_cur);
+        if let Err(err) = atomic_replace_symlink(&previous_link, old_cur) {
+            eprintln!("[ha-server][daemon] update previous symlink failed: {err}");
+        }
     }
 
     let mut manifest = read_release_manifest(data_root);
@@ -345,7 +359,8 @@ pub fn run_daemon_subcommand(
             if cfg!(target_os = "macos") {
                 let plist = macos_plist_path();
                 if let Some(parent) = plist.parent() {
-                    let _ = std::fs::create_dir_all(parent);
+                    std::fs::create_dir_all(parent)
+                        .map_err(|e| format!("failed to create {}: {e}", parent.display()))?;
                 }
                 let bundled_exe = ensure_macos_app_bundle(&exe)?;
                 let content = render_macos_plist(&bundled_exe, data_root, ui_root, port);
@@ -354,9 +369,12 @@ pub fn run_daemon_subcommand(
                 let uid = current_uid();
                 let domain = format!("gui/{uid}");
                 let target = format!("{domain}/{LAUNCHD_LABEL}");
-                let _ = Command::new("launchctl")
+                if let Err(err) = Command::new("launchctl")
                     .args(["bootout", &target])
-                    .output();
+                    .output()
+                {
+                    eprintln!("[ha-server][daemon] launchctl bootout {target} failed: {err}");
+                }
                 // launchctl bootout tears down asynchronously; wait briefly before bootstrap
                 std::thread::sleep(std::time::Duration::from_millis(600));
                 let mut boot = Command::new("launchctl")
@@ -371,13 +389,19 @@ pub fn run_daemon_subcommand(
                         .map_err(|e| format!("launchctl bootstrap retry failed: {e}"))?;
                 }
                 if !boot.status.success() {
-                    let _ = Command::new("launchctl")
+                    if let Err(err) = Command::new("launchctl")
                         .args(["load", "-w", &plist.display().to_string()])
-                        .output();
+                        .output()
+                    {
+                        eprintln!("[ha-server][daemon] launchctl load -w {} failed: {err}", plist.display());
+                    }
                 }
-                let _ = Command::new("launchctl")
+                if let Err(err) = Command::new("launchctl")
                     .args(["kickstart", "-k", &target])
-                    .output();
+                    .output()
+                {
+                    eprintln!("[ha-server][daemon] launchctl kickstart -k {target} failed: {err}");
+                }
                 std::thread::sleep(std::time::Duration::from_millis(1200));
                 let health = probe_health(port);
                 let perms = probe_daemon_permissions(data_root);
@@ -385,7 +409,9 @@ pub fn run_daemon_subcommand(
                 if std::env::var("SSH_CONNECTION").is_err()
                     && std::env::var("HA_NO_OPEN_UI").is_err()
                 {
-                    let _ = Command::new("open").arg(&setup_url).output();
+                    if let Err(err) = Command::new("open").arg(&setup_url).output() {
+                        eprintln!("[ha-server][daemon] open {setup_url} failed: {err}");
+                    }
                 }
                 Ok(json!({
                     "ok": true,
@@ -418,10 +444,16 @@ pub fn run_daemon_subcommand(
                     #[cfg(unix)]
                     {
                         use std::os::unix::fs::PermissionsExt;
-                        let _ = std::fs::set_permissions(&init_path, std::fs::Permissions::from_mode(0o755));
+                        if let Err(err) = std::fs::set_permissions(&init_path, std::fs::Permissions::from_mode(0o755)) {
+                            eprintln!("[ha-server][daemon] set_permissions {} failed: {err}", init_path.display());
+                        }
                     }
-                    let _ = Command::new(&init_path).arg("enable").output();
-                    let _ = Command::new(&init_path).arg("restart").output();
+                    if let Err(err) = Command::new(&init_path).arg("enable").output() {
+                        eprintln!("[ha-server][daemon] {} enable failed: {err}", init_path.display());
+                    }
+                    if let Err(err) = Command::new(&init_path).arg("restart").output() {
+                        eprintln!("[ha-server][daemon] {} restart failed: {err}", init_path.display());
+                    }
                     std::thread::sleep(std::time::Duration::from_millis(1200));
                     let health = probe_health(port);
                     Ok(json!({
@@ -436,20 +468,27 @@ pub fn run_daemon_subcommand(
                 } else {
                     let unit = linux_service_path();
                     if let Some(parent) = unit.parent() {
-                        let _ = std::fs::create_dir_all(parent);
+                        std::fs::create_dir_all(parent)
+                            .map_err(|e| format!("failed to create {}: {e}", parent.display()))?;
                     }
                     let content = render_linux_systemd_unit(&effective_bin, data_root, ui_root, port);
                     std::fs::write(&unit, content)
                         .map_err(|e| format!("failed to write {}: {e}", unit.display()))?;
                     let sys_args: &[&str] = if linux_is_root() { &[] } else { &["--user"] };
-                    let _ = Command::new("systemctl")
+                    if let Err(err) = Command::new("systemctl")
                         .args(sys_args)
                         .arg("daemon-reload")
-                        .output();
-                    let _ = Command::new("systemctl")
+                        .output()
+                    {
+                        eprintln!("[ha-server][daemon] systemctl daemon-reload failed: {err}");
+                    }
+                    if let Err(err) = Command::new("systemctl")
                         .args(sys_args)
                         .args(["enable", "--now", SYSTEMD_SERVICE])
-                        .output();
+                        .output()
+                    {
+                        eprintln!("[ha-server][daemon] systemctl enable --now {SYSTEMD_SERVICE} failed: {err}");
+                    }
                     std::thread::sleep(std::time::Duration::from_millis(1200));
                     let health = probe_health(port);
                     Ok(json!({
@@ -473,9 +512,12 @@ pub fn run_daemon_subcommand(
                     .args(["/Create", "/TN", "HumanAgentDaemon", "/TR", &task_cmd, "/SC", "ONLOGON", "/F"])
                     .output()
                     .map_err(|e| format!("schtasks create failed: {e}"))?;
-                let _ = Command::new("schtasks")
+                if let Err(err) = Command::new("schtasks")
                     .args(["/Run", "/TN", "HumanAgentDaemon"])
-                    .output();
+                    .output()
+                {
+                    eprintln!("[ha-server][daemon] schtasks /Run failed: {err}");
+                }
                 std::thread::sleep(std::time::Duration::from_millis(1200));
                 Ok(json!({
                     "ok": out.status.success(),
@@ -501,13 +543,19 @@ pub fn run_daemon_subcommand(
                     .and_then(|s| s.lines().next()?.trim().parse::<u32>().ok());
                 let is_external_cli = daemon_pid != Some(std::process::id());
                 if plist_upgraded && is_external_cli && plist.is_file() {
-                    let _ = Command::new("launchctl")
+                    if let Err(err) = Command::new("launchctl")
                         .args(["bootout", &target])
-                        .output();
+                        .output()
+                    {
+                        eprintln!("[ha-server][daemon] launchctl bootout {target} failed: {err}");
+                    }
                     std::thread::sleep(std::time::Duration::from_millis(450));
-                    let _ = Command::new("launchctl")
+                    if let Err(err) = Command::new("launchctl")
                         .args(["bootstrap", &domain, &plist.display().to_string()])
-                        .output();
+                        .output()
+                    {
+                        eprintln!("[ha-server][daemon] launchctl bootstrap {} failed: {err}", plist.display());
+                    }
                 }
                 let out = Command::new("launchctl")
                     .args(["kickstart", "-k", &target])
@@ -521,7 +569,7 @@ pub fn run_daemon_subcommand(
                     "health": probe_health(port),
                 }))
             } else if cfg!(target_os = "linux") {
-                let _ = reconcile_auto_permissions(data_root);
+                drop(reconcile_auto_permissions(data_root));
                 let openwrt_init = if Path::new("/etc/init.d/humanagent-rs").exists() {
                     Some("/etc/init.d/humanagent-rs")
                 } else if Path::new("/etc/init.d/humanagent").exists() {
@@ -529,9 +577,10 @@ pub fn run_daemon_subcommand(
                 } else {
                     None
                 };
-                if is_openwrt_host() && openwrt_init.is_some() {
-                    let init_script = openwrt_init.unwrap();
-                    let _ = Command::new(init_script).arg("stop").output();
+                if let Some(init_script) = openwrt_init.filter(|_| is_openwrt_host()) {
+                    if let Err(err) = Command::new(init_script).arg("stop").output() {
+                        eprintln!("[ha-server][daemon] {init_script} stop failed: {err}");
+                    }
                     std::thread::sleep(std::time::Duration::from_millis(400));
                     let out = Command::new(init_script)
                         .arg("start")
@@ -558,9 +607,12 @@ pub fn run_daemon_subcommand(
                     }))
                 }
             } else if cfg!(target_os = "windows") {
-                let _ = Command::new("schtasks")
+                if let Err(err) = Command::new("schtasks")
                     .args(["/End", "/TN", "HumanAgentDaemon"])
-                    .output();
+                    .output()
+                {
+                    eprintln!("[ha-server][daemon] schtasks /End failed: {err}");
+                }
                 let out = Command::new("schtasks")
                     .args(["/Run", "/TN", "HumanAgentDaemon"])
                     .output()
@@ -580,20 +632,37 @@ pub fn run_daemon_subcommand(
                 let plist = macos_plist_path();
                 let uid = current_uid();
                 let target = format!("gui/{uid}/{LAUNCHD_LABEL}");
-                let _ = Command::new("launchctl")
+                if let Err(err) = Command::new("launchctl")
                     .args(["bootout", &target])
-                    .output();
-                let _ = std::fs::remove_file(&plist);
+                    .output()
+                {
+                    eprintln!("[ha-server][daemon] launchctl bootout {target} failed: {err}");
+                }
+                if let Err(err) = std::fs::remove_file(&plist) {
+                    if err.kind() != std::io::ErrorKind::NotFound {
+                        eprintln!("[ha-server][daemon] remove_file {} failed: {err}", plist.display());
+                    }
+                }
                 Ok(json!({ "ok": true, "removed": plist.display().to_string() }))
             } else if cfg!(target_os = "linux") {
                 let unit = linux_service_path();
-                let _ = Command::new("systemctl")
+                if let Err(err) = Command::new("systemctl")
                     .args(["--user", "disable", "--now", SYSTEMD_SERVICE])
-                    .output();
-                let _ = std::fs::remove_file(&unit);
-                let _ = Command::new("systemctl")
+                    .output()
+                {
+                    eprintln!("[ha-server][daemon] systemctl disable --now {SYSTEMD_SERVICE} failed: {err}");
+                }
+                if let Err(err) = std::fs::remove_file(&unit) {
+                    if err.kind() != std::io::ErrorKind::NotFound {
+                        eprintln!("[ha-server][daemon] remove_file {} failed: {err}", unit.display());
+                    }
+                }
+                if let Err(err) = Command::new("systemctl")
                     .args(["--user", "daemon-reload"])
-                    .output();
+                    .output()
+                {
+                    eprintln!("[ha-server][daemon] systemctl daemon-reload failed: {err}");
+                }
                 Ok(json!({ "ok": true, "removed": unit.display().to_string() }))
             } else {
                 Err("unsupported OS".into())

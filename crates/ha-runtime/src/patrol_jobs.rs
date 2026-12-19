@@ -28,6 +28,8 @@ use serde_json::{json, Value};
 use std::path::PathBuf;
 use std::sync::Arc;
 
+type PrecomputedScriptResult = (bool, Option<i32>, String, String);
+
 const MAX_PATROL_DELTA_LOG: usize = 30;
 const DEFAULT_PATROL_SCRIPT_TIMEOUT_SECS: u64 = 120;
 pub const BUILTIN_HOST_CLUSTER_HEALTH_SCRIPT: &str = "builtin:host-cluster-health";
@@ -1136,7 +1138,7 @@ impl KernelRuntime {
         id: &str,
         manual: bool,
         mut payload: Option<PatrolTriggerPayload>,
-        precomputed_script: Option<(&str, (bool, Option<i32>, String, String))>,
+        precomputed_script: Option<(&str, PrecomputedScriptResult)>,
     ) -> Result<Value, KernelError> {
         let now = Utc::now();
         let now_str = now.to_rfc3339();
@@ -1507,7 +1509,7 @@ impl KernelRuntime {
 
         enum FinalizeAction {
             Updated {
-                job: PatrolJob,
+                job: Box<PatrolJob>,
                 old_ephemeral_to_prune: Option<String>,
                 auto_memory: Option<(String, String, String)>,
             },
@@ -1628,7 +1630,7 @@ impl KernelRuntime {
                 };
 
                 FinalizeAction::Updated {
-                    job: job.clone(),
+                    job: Box::new(job.clone()),
                     old_ephemeral_to_prune,
                     auto_memory,
                 }

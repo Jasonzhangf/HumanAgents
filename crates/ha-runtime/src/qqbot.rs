@@ -617,6 +617,7 @@ async fn native_send_text(
     Ok(out)
 }
 
+#[allow(clippy::too_many_arguments)]
 async fn native_send_media(
     client: &reqwest::Client,
     creds: &QqCredentials,

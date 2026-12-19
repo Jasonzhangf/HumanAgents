@@ -112,12 +112,15 @@ impl KernelRuntime {
                                 }
                             }
                         }
-                        if agy_request.is_some() && turn.phase != ha_operators::fsm::TurnLoopState::Failed {
+                        if let Some(req) = agy_request
+                            .as_ref()
+                            .filter(|_| turn.phase != ha_operators::fsm::TurnLoopState::Failed)
+                        {
                             turn.transition(TurnOp::CallModel)?;
                             let started = std::time::Instant::now();
                             match self.run_agy_stream_branch(
                                 task_id, snap, holder, &endpoint, &resolved_provider_id,
-                                &mut turn_file_changes, agy_request.as_ref().expect("admitted AGY request"),
+                                &mut turn_file_changes, req,
                                 agy_prompt_mode, agy_effort, abort_rx,
                             ).await {
                                 ControlFlow::Break(()) => {
@@ -160,12 +163,15 @@ impl KernelRuntime {
                                 }
                             }
                         }
-                        if pi_request.is_some() && turn.phase != ha_operators::fsm::TurnLoopState::Failed {
+                        if let Some(req) = pi_request
+                            .as_ref()
+                            .filter(|_| turn.phase != ha_operators::fsm::TurnLoopState::Failed)
+                        {
                             turn.transition(TurnOp::CallModel)?;
                             let started = std::time::Instant::now();
                             match self.run_pi_stream_branch(
                                 task_id, snap, holder, &endpoint, &resolved_provider_id,
-                                &mut turn_file_changes, pi_request.as_ref().expect("admitted Pi request"),
+                                &mut turn_file_changes, req,
                                 pi_prompt_mode, pi_effort, abort_rx,
                             ).await {
                                 ControlFlow::Break(()) => {
@@ -403,7 +409,7 @@ impl KernelRuntime {
         turn: &mut TurnStepCounters,
         tried_providers: &mut std::collections::HashSet<String>,
         is_ceo_emergency_pool: bool,
-        debug_path: &PathBuf,
+        debug_path: &std::path::Path,
         role: ConsoleAgentRole,
         layout: &mut super::super::context::TurnLayout,
         turn_file_changes: &mut Vec<FileChangeRecord>,
@@ -746,7 +752,7 @@ impl KernelRuntime {
         is_ceo_emergency_pool: bool,
         role: ConsoleAgentRole,
         layout: &mut super::super::context::TurnLayout,
-        turn_file_changes: &mut Vec<FileChangeRecord>,
+        turn_file_changes: &mut [FileChangeRecord],
         pending_rotation: &mut Option<super::super::context::PendingCheckpointRotation>,
         rotated_this_step: &mut bool,
         text: &str,

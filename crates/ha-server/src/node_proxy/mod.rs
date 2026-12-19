@@ -22,17 +22,30 @@ pub(crate) struct PeerDispatchResult {
     pub body: String,
 }
 
+pub(crate) struct PeerDispatchRequest<'a> {
+    pub direct_base: Option<&'a str>,
+    pub method: &'a str,
+    pub path: &'a str,
+    pub query: Option<String>,
+    pub headers: std::collections::BTreeMap<String, String>,
+    pub body: Option<String>,
+    pub timeout_secs: u64,
+}
+
 pub(crate) async fn dispatch_peer_http_or_zterm(
     st: &crate::AppState,
     node_id: &str,
-    direct_base: Option<&str>,
-    method: &str,
-    path: &str,
-    query: Option<String>,
-    headers: std::collections::BTreeMap<String, String>,
-    body: Option<String>,
-    timeout_secs: u64,
+    req: PeerDispatchRequest<'_>,
 ) -> Result<PeerDispatchResult, String> {
+    let PeerDispatchRequest {
+        direct_base,
+        method,
+        path,
+        query,
+        headers,
+        body,
+        timeout_secs,
+    } = req;
     if let Some(base) = direct_base
         .map(str::trim)
         .map(|s| s.trim_end_matches('/'))

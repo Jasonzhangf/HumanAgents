@@ -174,7 +174,9 @@ impl JsonlStore {
         let file_len = file.metadata().map(|m| m.len()).unwrap_or(0);
         let skip_first_partial = file_len > max_tail_bytes;
         if skip_first_partial {
-            let _ = file.seek(SeekFrom::Start(file_len - max_tail_bytes));
+            if let Err(e) = file.seek(SeekFrom::Start(file_len - max_tail_bytes)) {
+                eprintln!("Warning: failed to seek journal tail: {e}");
+            }
         }
         let mut buf = Vec::with_capacity(file_len.min(max_tail_bytes) as usize);
         if file.read_to_end(&mut buf).is_err() {
@@ -183,7 +185,7 @@ impl JsonlStore {
         let raw = String::from_utf8_lossy(&buf);
         let mut lines = raw.lines();
         if skip_first_partial {
-            let _ = lines.next();
+            let _next = lines.next();
         }
         let mut ring = std::collections::VecDeque::with_capacity(max_entries.min(256));
         for line in lines {

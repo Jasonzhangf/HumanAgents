@@ -10,9 +10,9 @@
 //!    on a fixed cadence and applies four strict gates before delivering to the Priority Inbox:
 //!    (a) Change/Diff check (`fingerprint` vs `last_evaluated_fingerprint`, plus `ok` auto-clear);
 //!    (b) Persisted Post-Wakeup Silence window (`patrol-silence.json`, default 3600s, min 300s,
-//!        survives daemon restarts);
+//!    survives daemon restarts);
 //!    (c) Priority × Busy-Aware policy (`P0` can wake even when busy; `P1` waits if busy; `P2`/`P3`
-//!        never preempt busy agents);
+//!    never preempt busy agents);
 //!    (d) Global per-cycle wakeup cap (`MAX_EXTERNAL_WAKEUPS_PER_CYCLE = 3`).
 //! 3. Agents CANNOT author external trigger configs or shorten silence windows; they may only
 //!    call `patrol.silence(sourceId, durationSecs, reason)` to extend silence after handling.

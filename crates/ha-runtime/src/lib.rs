@@ -186,13 +186,14 @@ pub(crate) struct RuntimeState {
     pub(crate) checkpoint_loads_by_task: HashMap<String, u8>,
 }
 
+pub(crate) type ChatCacheEntry = ((u64, u128), Arc<projection::FoldedChatSnapshot>);
+pub(crate) type CandidateEndpointsCacheEntry = (Instant, Option<String>, u16, Vec<String>);
+
 /// Subject S11 read-model caches owned by `KernelRuntime`.
 pub(crate) struct ProjectionCaches {
-    pub(crate) chat_cache:
-        RwLock<HashMap<PathBuf, ((u64, u128), Arc<projection::FoldedChatSnapshot>)>>,
+    pub(crate) chat_cache: RwLock<HashMap<PathBuf, ChatCacheEntry>>,
     pub(crate) deliverable_cache: RwLock<HashMap<String, projection::DeliverableMemoEntry>>,
-    pub(crate) candidate_endpoints_cache:
-        RwLock<Option<(Instant, Option<String>, u16, Vec<String>)>>,
+    pub(crate) candidate_endpoints_cache: RwLock<Option<CandidateEndpointsCacheEntry>>,
     pub(crate) workspace_instructions_cache:
         RwLock<HashMap<(String, String), ha_operators::context_op::RawWorkspaceInstructionsScan>>,
 }

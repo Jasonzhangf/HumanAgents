@@ -133,7 +133,11 @@ pub(super) fn atomic_replace_symlink(link_path: &Path, target: &Path) -> Result<
             .map_err(|e| format!("failed to create symlink parent: {e}"))?;
     }
     let tmp = link_path.with_extension(format!("tmp.{}", std::process::id()));
-    let _ = std::fs::remove_file(&tmp);
+    if let Err(err) = std::fs::remove_file(&tmp) {
+        if err.kind() != std::io::ErrorKind::NotFound {
+            eprintln!("[ha-server][daemon] remove_file {} failed: {err}", tmp.display());
+        }
+    }
     #[cfg(unix)]
     std::os::unix::fs::symlink(target, &tmp)
         .map_err(|e| format!("failed to create temp symlink {}: {e}", tmp.display()))?;
@@ -142,8 +146,14 @@ pub(super) fn atomic_replace_symlink(link_path: &Path, target: &Path) -> Result<
         // Windows cannot overwrite a running .exe in-place; rename existing to .old first.
         if link_path.exists() {
             let old = link_path.with_extension("old");
-            let _ = std::fs::remove_file(&old);
-            let _ = std::fs::rename(link_path, &old);
+            if let Err(err) = std::fs::remove_file(&old) {
+                if err.kind() != std::io::ErrorKind::NotFound {
+                    eprintln!("[ha-server][daemon] remove_file {} failed: {err}", old.display());
+                }
+            }
+            if let Err(err) = std::fs::rename(link_path, &old) {
+                eprintln!("[ha-server][daemon] rename {} -> {} failed: {err}", link_path.display(), old.display());
+            }
         }
         std::fs::copy(target, &tmp)
             .map_err(|e| format!("failed to copy target {}: {e}", tmp.display()))?;
@@ -263,7 +273,9 @@ fn stage_and_activate_release_inner(
     #[cfg(unix)]
     {
         use std::os::unix::fs::PermissionsExt;
-        let _ = std::fs::set_permissions(&dest_bin, std::fs::Permissions::from_mode(0o755));
+        if let Err(err) = std::fs::set_permissions(&dest_bin, std::fs::Permissions::from_mode(0o755)) {
+            eprintln!("[ha-server][daemon] set_permissions {} failed: {err}", dest_bin.display());
+        }
     }
 
     let current_link = dir.join("current");
@@ -486,7 +498,9 @@ pub fn stage_pending_release(
     #[cfg(unix)]
     {
         use std::os::unix::fs::PermissionsExt;
-        let _ = std::fs::set_permissions(&dest_bin, std::fs::Permissions::from_mode(0o755));
+        if let Err(err) = std::fs::set_permissions(&dest_bin, std::fs::Permissions::from_mode(0o755)) {
+            eprintln!("[ha-server][daemon] set_permissions {} failed: {err}", dest_bin.display());
+        }
     }
 
     let staged_ui_dir = if let Some(ui_src) = source_ui_dir.filter(|p| p.is_dir()) {
@@ -519,7 +533,11 @@ pub fn stage_pending_release(
         for ent in entries.flatten() {
             let p = ent.path();
             if p.is_dir() && p.file_name().and_then(|n| n.to_str()) != Some(release_id.as_str()) {
-                let _ = std::fs::remove_dir_all(&p);
+                if let Err(err) = std::fs::remove_dir_all(&p) {
+                    if err.kind() != std::io::ErrorKind::NotFound {
+                        eprintln!("[ha-server][daemon] remove_dir_all {} failed: {err}", p.display());
+                    }
+                }
             }
         }
     }
@@ -577,21 +595,39 @@ pub fn apply_pending_release(
         let src_ui = Path::new(staged_ui);
         if src_ui.is_dir() {
             let tmp_ui = ui_root.with_extension(format!("ota-new.{}", std::process::id()));
-            let _ = std::fs::remove_dir_all(&tmp_ui);
+            if let Err(err) = std::fs::remove_dir_all(&tmp_ui) {
+                if err.kind() != std::io::ErrorKind::NotFound {
+                    eprintln!("[ha-server][daemon] remove_dir_all {} failed: {err}", tmp_ui.display());
+                }
+            }
             copy_dir_recursive(src_ui, &tmp_ui)?;
             let old_ui = ui_root.with_extension(format!("ota-old.{}", std::process::id()));
-            let _ = std::fs::remove_dir_all(&old_ui);
+            if let Err(err) = std::fs::remove_dir_all(&old_ui) {
+                if err.kind() != std::io::ErrorKind::NotFound {
+                    eprintln!("[ha-server][daemon] remove_dir_all {} failed: {err}", old_ui.display());
+                }
+            }
             if ui_root.exists() {
                 std::fs::rename(ui_root, &old_ui)
                     .map_err(|e| format!("failed to rotate existing ui dir: {e}"))?;
             }
             if let Err(e) = std::fs::rename(&tmp_ui, ui_root) {
                 if old_ui.exists() {
-                    let _ = std::fs::rename(&old_ui, ui_root);
+                    if let Err(restore_err) = std::fs::rename(&old_ui, ui_root) {
+                        eprintln!(
+                            "[ha-server][daemon] restore {} -> {} failed: {restore_err}",
+                            old_ui.display(),
+                            ui_root.display()
+                        );
+                    }
                 }
                 return Err(format!("failed to activate new ui dir: {e}"));
             }
-            let _ = std::fs::remove_dir_all(&old_ui);
+            if let Err(err) = std::fs::remove_dir_all(&old_ui) {
+                if err.kind() != std::io::ErrorKind::NotFound {
+                    eprintln!("[ha-server][daemon] remove_dir_all {} failed: {err}", old_ui.display());
+                }
+            }
             ui_synced = true;
         }
     }
@@ -603,7 +639,14 @@ pub fn apply_pending_release(
 
     if let Some(pending_dir) = pending_bin.parent() {
         if pending_dir.starts_with(releases_dir(data_root).join("pending")) {
-            let _ = std::fs::remove_dir_all(pending_dir);
+            if let Err(err) = std::fs::remove_dir_all(pending_dir) {
+                if err.kind() != std::io::ErrorKind::NotFound {
+                    eprintln!(
+                        "[ha-server][daemon] remove_dir_all {} failed: {err}",
+                        pending_dir.display()
+                    );
+                }
+            }
         }
     }
 
@@ -657,7 +700,9 @@ pub fn promote_current_to_lkg(
         #[cfg(unix)]
         {
             use std::os::unix::fs::PermissionsExt;
-            let _ = std::fs::set_permissions(&tmp, std::fs::Permissions::from_mode(0o755));
+            if let Err(err) = std::fs::set_permissions(&tmp, std::fs::Permissions::from_mode(0o755)) {
+                eprintln!("[ha-server][daemon] set_permissions {} failed: {err}", tmp.display());
+            }
         }
         std::fs::rename(&tmp, &dest_bin)
             .map_err(|e| format!("failed to commit LKG binary: {e}"))?;
@@ -677,7 +722,14 @@ pub fn promote_current_to_lkg(
     for old in &evicted {
         if let Some(parent) = Path::new(&old.binary_path).parent() {
             if parent.starts_with(dir.join("lkg")) {
-                let _ = std::fs::remove_dir_all(parent);
+                if let Err(err) = std::fs::remove_dir_all(parent) {
+                    if err.kind() != std::io::ErrorKind::NotFound {
+                        eprintln!(
+                            "[ha-server][daemon] remove_dir_all {} failed: {err}",
+                            parent.display()
+                        );
+                    }
+                }
             }
         }
     }
@@ -714,10 +766,6 @@ pub fn maybe_auto_promote_lkg(
     let reason = elig.reason.unwrap_or("uptime_24h");
     promote_current_to_lkg(data_root, reason, uptime_secs, ok_requests).ok()
 }
-
-/// Atomically rolls `current` back to a verified LKG backup (newest LKG differing from current,
-/// or an explicit `target_release_id`). Preserves `from_release_id` and `from_binary_path` in
-/// `rollback_state` so the rollback is 100% reversible via `reverse_rollback_release`.
 
 pub fn read_node_identity(data_root: &Path) -> Option<NodeIdentity> {
     let raw = std::fs::read_to_string(node_identity_path(data_root)).ok()?;
@@ -781,7 +829,8 @@ pub fn ensure_node_identity(
     role_override: Option<&str>,
     port: u16,
 ) -> Result<NodeIdentity, String> {
-    let _ = std::fs::create_dir_all(data_root);
+    std::fs::create_dir_all(data_root)
+        .map_err(|e| format!("failed to create {}: {e}", data_root.display()))?;
     let existing = read_node_identity(data_root);
     let has_valid_existing_id = existing
         .as_ref()
@@ -896,7 +945,8 @@ pub fn set_headless_in_config_toml(data_root: &Path, headless: bool) -> Result<(
             lines.push(format!("headless = {headless}"));
         }
     }
-    let _ = std::fs::create_dir_all(data_root);
+    std::fs::create_dir_all(data_root)
+        .map_err(|e| format!("failed to create {}: {e}", data_root.display()))?;
     let mut out = lines.join("\n");
     out.push('\n');
     std::fs::write(&cfg_path, out)

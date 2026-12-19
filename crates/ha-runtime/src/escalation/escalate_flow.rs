@@ -243,6 +243,7 @@ impl KernelRuntime {
         )
     }
 
+    #[allow(clippy::too_many_arguments)]
     pub fn escalate_task_blocked_with_options_ex(
         self: &Arc<Self>,
         task_id: &str,

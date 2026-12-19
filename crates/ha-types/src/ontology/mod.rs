@@ -514,6 +514,7 @@ pub struct CloseTurnReviewReportEvent {
 
 /// Pre-evaluated child delegation acceptance fact passed into `adjudicate_engineering_delivery_acceptance`.
 #[derive(Debug, Clone, PartialEq, Eq)]
+#[allow(clippy::large_enum_variant)]
 pub enum CloseTurnDelegatedChildrenFact {
     NotApplicable,
     AllPassed {

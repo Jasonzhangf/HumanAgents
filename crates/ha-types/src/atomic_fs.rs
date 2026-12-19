@@ -79,7 +79,7 @@ pub fn append_jsonl_line_with_mode<T: serde::Serialize + ?Sized>(
         #[cfg(unix)]
         if let Some(mode) = unix_mode {
             use std::os::unix::fs::PermissionsExt;
-            let _ = std::fs::set_permissions(path, std::fs::Permissions::from_mode(mode));
+            std::fs::set_permissions(path, std::fs::Permissions::from_mode(mode))?;
         }
         #[cfg(not(unix))]
         let _ = unix_mode;
@@ -167,19 +167,23 @@ pub fn atomic_write_bytes_with_mode(
     let tmp = path.with_file_name(format!("{file_name}.tmp-{pid}-{nanos:x}-{seq:x}"));
     let mut f = std::fs::File::create(&tmp)?;
     if let Err(e) = f.write_all(bytes).and_then(|_| f.sync_all()) {
-        let _ = std::fs::remove_file(&tmp);
+        if let Err(rm_err) = std::fs::remove_file(&tmp) {
+            eprintln!("Warning: failed to remove temp file {}: {rm_err}", tmp.display());
+        }
         return Err(e);
     }
     drop(f);
     #[cfg(unix)]
     if let Some(mode) = unix_mode {
         use std::os::unix::fs::PermissionsExt;
-        let _ = std::fs::set_permissions(&tmp, std::fs::Permissions::from_mode(mode));
+        std::fs::set_permissions(&tmp, std::fs::Permissions::from_mode(mode))?;
     }
     #[cfg(not(unix))]
     let _ = unix_mode;
     if let Err(e) = std::fs::rename(&tmp, path) {
-        let _ = std::fs::remove_file(&tmp);
+        if let Err(rm_err) = std::fs::remove_file(&tmp) {
+            eprintln!("Warning: failed to remove temp file {}: {rm_err}", tmp.display());
+        }
         return Err(e);
     }
     Ok(())

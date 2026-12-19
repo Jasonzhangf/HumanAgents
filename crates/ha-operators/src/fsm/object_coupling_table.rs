@@ -422,7 +422,8 @@ pub enum TurnEndEffect {
 
 impl TurnEndEffect {
     pub fn resolve(rollback: bool, inflight: bool, self_closes: bool, shared: bool) -> Self {
-        const EFFECTS: &[(fn(bool, bool, bool, bool) -> bool, TurnEndEffect)] = &[
+        type TurnEndGuard = fn(bool, bool, bool, bool) -> bool;
+        const EFFECTS: &[(TurnEndGuard, TurnEndEffect)] = &[
             (|rollback, _, _, _| rollback, TurnEndEffect::Rollback),
             (|_, inflight, _, _| inflight, TurnEndEffect::Wait),
             (|_, _, self_closes, _| self_closes, TurnEndEffect::Close),
@@ -480,7 +481,8 @@ pub fn output_disposition(
     use OutputDisposition::*;
     let changed = snap.current_owner.as_deref().map(str::trim)
         .is_some_and(|owner| !owner.is_empty() && owner != holder);
-    const DISPOSITION: &[(fn(&ha_types::TaskSnapshot, bool, bool) -> bool, OutputDisposition)] = &[
+    type DispositionGuard = fn(&ha_types::TaskSnapshot, bool, bool) -> bool;
+    const DISPOSITION: &[(DispositionGuard, OutputDisposition)] = &[
         (|s, _, _| s.stage == Some(TaskStage::Closed) || s.status.is_terminal(), Preserve),
         (|s, _, _| matches!(s.status, TaskStatus::Waiting | TaskStatus::Blocked | TaskStatus::ReadyForReview), Preserve),
         (|_, changed, _| changed, Preserve),
@@ -522,7 +524,8 @@ impl OutputFacts {
             self_closes: bool,
         }
         // A stale reply cannot release a lease. A live delegation precedes close grants.
-        const EFFECTS: &[(fn(&Facts) -> bool, OutputEffect)] = &[
+        type OutputEffectGuard = fn(&Facts) -> bool;
+        const EFFECTS: &[(OutputEffectGuard, OutputEffect)] = &[
             (|f| f.task.disposition == Preserve, RecordOnly),
             (|f| f.task.disposition == FinishDelegated && f.display, WaitForDelegations { display: true }),
             (|f| f.task.disposition == FinishDelegated, WaitForDelegations { display: false }),
@@ -560,7 +563,8 @@ pub fn evaluate_backend_auto_close_table(facts: BackendAutoCloseFacts) -> CrossO
     let can_self_close = lookup_approval_policy(facts.role, ApprovalTrigger::TaskCloseSelfOrChild)
         .is_some_and(|r| r.route == ApprovalRouteTarget::SelfDecideNoApproval);
     use CrossObjectVerdict::{Allow, ReturnToCreator};
-    const CLOSE: &[(fn(BackendAutoCloseFacts, bool) -> bool, CrossObjectVerdict)] = &[
+    type BackendCloseGuard = fn(BackendAutoCloseFacts, bool) -> bool;
+    const CLOSE: &[(BackendCloseGuard, CrossObjectVerdict)] = &[
         (|f, _| f.has_parent_task, ReturnToCreator),
         (|f, _| f.role == ConsoleAgentRole::Implicit, ReturnToCreator),
         (|_, granted| granted, Allow),
@@ -1074,7 +1078,8 @@ pub fn classify_task_conclusion_chat_source(
     is_internal_ticket_task: bool,
 ) -> SessionChatSource {
     use SessionChatSource::*;
-    const SOURCES: &[(fn(ConsoleAgentRole, bool, bool, bool) -> bool, SessionChatSource)] = &[
+    type ChatSourceGuard = fn(ConsoleAgentRole, bool, bool, bool) -> bool;
+    const SOURCES: &[(ChatSourceGuard, SessionChatSource)] = &[
         (|role, _, _, _| role == ConsoleAgentRole::Memory, MemoryAgentConclusion),
         (|role, child, parent, internal| child || parent || internal
             || !matches!(role, ConsoleAgentRole::Explicit | ConsoleAgentRole::Ceo), InternalTicketOrSubtaskConclusion),

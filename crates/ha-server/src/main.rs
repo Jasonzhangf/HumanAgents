@@ -594,10 +594,8 @@ fn detect_startup_low_power(args: &[String]) -> bool {
                 let trimmed = line.split('#').next().unwrap_or("").trim();
                 if let Some((k, v)) = trimmed.split_once('=') {
                     let key = k.trim();
-                    if key == "low_power" || key == "lowPower" {
-                        if v.trim() == "true" {
-                            return true;
-                        }
+                    if (key == "low_power" || key == "lowPower") && v.trim() == "true" {
+                        return true;
                     }
                 }
             }

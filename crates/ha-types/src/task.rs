@@ -937,6 +937,9 @@ impl TaskSnapshot {
     }
 }
 
+pub type TaskSnapshotBuilder<'a> =
+    Box<dyn FnOnce(Option<&TaskSnapshot>, u64) -> BTreeMap<String, Value> + 'a>;
+
 pub trait JournalSink: Send + Sync {
     fn journal_path(&self, task_id: &str) -> std::path::PathBuf;
     fn append(
@@ -951,7 +954,7 @@ pub trait JournalSink: Send + Sync {
         task_id: &str,
         expected_epoch: u64,
         kind: &str,
-        build_data: Box<dyn FnOnce(Option<&TaskSnapshot>, u64) -> BTreeMap<String, Value> + '_>,
+        build_data: TaskSnapshotBuilder<'_>,
     ) -> Result<(JournalEntry, TaskSnapshot), KernelError>;
 }
 

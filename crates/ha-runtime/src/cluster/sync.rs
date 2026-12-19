@@ -16,18 +16,17 @@ pub use ha_operators::subjects::s3_cluster_ticket_sync::ProviderErrorReport;
 use lease::now_epoch_ms;
 use pipeline_runtime::ontology::CompositeChip;
 
+type ClusterTicketDeliveryFacts = (
+    Option<ha_types::DeliveryOutcome>,
+    Option<ha_types::ReviewReceipt>,
+    Option<ha_types::RemoteDeliveryProof>,
+);
+
 fn cluster_ticket_delivery_facts(
     rt: &KernelRuntime,
     remote: &CrossMachineTicketRecord,
     status: &str,
-) -> Result<
-    (
-        Option<ha_types::DeliveryOutcome>,
-        Option<ha_types::ReviewReceipt>,
-        Option<ha_types::RemoteDeliveryProof>,
-    ),
-    KernelError,
-> {
+) -> Result<ClusterTicketDeliveryFacts, KernelError> {
     let local_ticket = rt.get_structured_ticket(remote.local_task_id.as_deref().unwrap_or(""));
     let exec_task = local_ticket
         .as_ref()

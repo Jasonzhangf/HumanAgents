@@ -1702,7 +1702,7 @@ pub fn admit_turn_end_via_chip(
                 .any(|e| {
                     e.kind == "task.handoff"
                         && e.data.get("ownerEpoch").and_then(Value::as_u64) == Some(cur.owner_epoch)
-                        && e.data.get("reviewReceipt").is_some()
+                        && e.data.contains_key("reviewReceipt")
                 })
         });
     let (report_event, probed_report_file) = if is_reviewer_turn && outcome == "succeeded" {

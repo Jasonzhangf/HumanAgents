@@ -69,7 +69,9 @@ pub struct JsonlStore {
 impl JsonlStore {
     pub fn new(root_dir: impl Into<PathBuf>) -> Self {
         let root_dir = root_dir.into();
-        let _ = fs::create_dir_all(&root_dir);
+        if let Err(e) = fs::create_dir_all(&root_dir) {
+            eprintln!("Warning: failed to create store root dir {}: {e}", root_dir.display());
+        }
         Self {
             root_dir,
             path_locks: ha_types::WeakPathLockMap::new(),

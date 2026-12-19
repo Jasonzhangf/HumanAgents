@@ -533,6 +533,7 @@ impl KernelRuntime {
         format!("audit-{}", &uuid::Uuid::new_v4().simple().to_string()[..8])
     }
 
+    #[allow(clippy::too_many_arguments)]
     pub(crate) fn spawn_deep_audit_task(
         self: &std::sync::Arc<Self>,
         task_id: Option<String>,

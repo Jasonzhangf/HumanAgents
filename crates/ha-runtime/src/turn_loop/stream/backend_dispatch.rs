@@ -214,11 +214,12 @@ impl KernelRuntime {
         }
     }
 
+    #[allow(clippy::too_many_arguments)]
     pub(super) async fn run_agy_stream_branch(
         self: &Arc<Self>,
         task_id: &str,
         snap: &TaskSnapshot,
-        holder: &String,
+        holder: &str,
         endpoint: &ha_types::ModelEndpointConfig,
         resolved_provider_id: &str,
         turn_file_changes: &mut Vec<FileChangeRecord>,
@@ -358,11 +359,12 @@ impl KernelRuntime {
         }
     }
 
+    #[allow(clippy::too_many_arguments)]
     pub(super) async fn run_pi_stream_branch(
         self: &Arc<Self>,
         task_id: &str,
         snap: &TaskSnapshot,
-        holder: &String,
+        holder: &str,
         endpoint: &ha_types::ModelEndpointConfig,
         resolved_provider_id: &str,
         turn_file_changes: &mut Vec<FileChangeRecord>,

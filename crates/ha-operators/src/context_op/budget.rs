@@ -37,8 +37,10 @@ pub fn usage_observation(
     trace: Option<usize>,
     ledger: Option<usize>,
 ) -> (&'static str, Option<usize>) {
+    type Pred = fn(bool, Option<usize>, Option<usize>) -> bool;
     type Guard = fn(bool, Option<usize>, Option<usize>) -> Option<usize>;
-    const SOURCES: &[(&str, fn(bool, Option<usize>, Option<usize>) -> bool, Guard)] = &[
+    type UsageSource = (&'static str, Pred, Guard);
+    const SOURCES: &[UsageSource] = &[
         (
             "task_usage_ledger",
             |selected, _, ledger| !selected && ledger.is_some_and(|n| n > 0),
@@ -254,6 +256,7 @@ impl Budget {
     }
 }
 
+#[allow(clippy::too_many_arguments)]
 pub fn eval_messages_with_cursor(
     policy: &BudgetPolicyTable,
     stage: Stage,

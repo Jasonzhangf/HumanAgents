@@ -1,7 +1,7 @@
-/// Declarative Tool-Category, Prompt-Item, Role-Composition & Skill-Variant Tables.
-///
-/// Single source of truth shared between `build.rs` (compile-time `.md` compilation) and
-/// `ha-config` runtime queries.
+//! Declarative Tool-Category, Prompt-Item, Role-Composition & Skill-Variant Tables.
+//!
+//! Single source of truth shared between `build.rs` (compile-time `.md` compilation) and
+//! `ha-config` runtime queries.
 
 use appsdk_table_engine::find_rule as try_select;
 

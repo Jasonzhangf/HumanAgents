@@ -817,6 +817,7 @@ impl KernelRuntime {
         Ok(())
     }
 
+    #[allow(clippy::too_many_arguments)]
     pub(super) fn prepare_agy_context(
         &self,
         task_id: &str,

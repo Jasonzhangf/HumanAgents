@@ -55,9 +55,7 @@ impl KernelRuntime {
                 let single = w.projects.len() == 1 && !w.name.trim().is_empty();
                 let wname = w.name.trim().to_string();
                 w.projects.iter().map(move |p| {
-                    let display = if single {
-                        wname.clone()
-                    } else if p.name.trim().is_empty() || p.name.trim() == "新项目" {
+                    let display = if single || p.name.trim().is_empty() || p.name.trim() == "新项目" {
                         wname.clone()
                     } else {
                         p.name.trim().to_string()
@@ -402,6 +400,7 @@ impl KernelRuntime {
     /// 2. Wakes parent task (`parent_task_id`) with explicit 3-tier recovery instructions (backup provider -> role fallback -> self-execute).
     /// 3. Returns execution ownership to creator (`return_ownership_to_creator(..., "failed", ...)`).
     /// 4. Notifies `holder` and `creator_id` (and sends `comm` when top-level Implicit fails back to Explicit/CEO).
+    #[allow(clippy::too_many_arguments)]
     pub(crate) fn escalate_terminal_task_failure(
         self: &Arc<Self>,
         task_id: &str,

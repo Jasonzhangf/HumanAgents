@@ -314,7 +314,7 @@ fn render_ui_mismatch_html(check: &UiBundleCheck) -> String {
 }
 
 pub fn serve_static_with_cache(
-    ui_root: &PathBuf,
+    ui_root: &StdPath,
     file: &str,
     content_type: &'static str,
     req_headers: Option<&HeaderMap>,

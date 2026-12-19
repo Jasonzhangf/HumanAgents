@@ -556,6 +556,7 @@ impl KernelRuntime {
             .tier
     }
 
+    #[allow(clippy::too_many_arguments)]
     pub(crate) fn evaluate_snapshot_delivery_indexed(
         &self,
         st: &crate::RuntimeState,
@@ -726,13 +727,13 @@ impl KernelRuntime {
             use ha_operators::review_op::{EngineeringAcceptanceFailureKind, EngineeringDeliveryAcceptanceVerdict};
             use ha_operators::subjects::s5_turn_verification::{admitted_review_to_verdict, s5_review_acceptance, DEFAULT_S5_REVIEW_ACCEPTANCE_POLICY_TABLE};
             use pipeline_runtime::ontology::CompositeChip;
-            (|req| match s5_review_acceptance().run(&DEFAULT_S5_REVIEW_ACCEPTANCE_POLICY_TABLE, req) {
+            match s5_review_acceptance().run(&DEFAULT_S5_REVIEW_ACCEPTANCE_POLICY_TABLE, req) {
                 Ok(admitted) => admitted_review_to_verdict(&admitted),
                 Err(reason) => EngineeringDeliveryAcceptanceVerdict::Deny {
                     kind: EngineeringAcceptanceFailureKind::MissingReviewGateFacts,
                     reason,
                 },
-            })( req) },
+            } },
             Err(verdict) => verdict,
         }
     }

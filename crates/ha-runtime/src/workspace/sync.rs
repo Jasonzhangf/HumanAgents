@@ -645,6 +645,7 @@ impl KernelRuntime {
     /// `APPROVAL_AUTHORITY_TABLE`, ephemeral `RuntimePolicyTableOverride`, and live `sandbox_mode`.
     /// Consumed identically by `S5_TOOL_EXEC_GATE`, `policy.manage(inspect)`,
     /// `GET /api/agents/{key}/paths`, and `GET /api/agents/{key}/console`.
+    #[allow(clippy::too_many_arguments)]
     pub fn resolve_effective_permission_view(
         &self,
         agent_key: Option<&str>,

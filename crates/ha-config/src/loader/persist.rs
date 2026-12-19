@@ -14,7 +14,10 @@ const PROVIDER_KIND_CANONICAL_TABLE: &[(&[&str], &str)] = &[
     (&["http", "rcc"], "http"),
 ];
 
-const PROVIDER_OPT_STR_FIELD_TABLE: &[(&str, fn(&ProviderPoolEntry) -> Option<&str>)] = &[
+type ProviderFieldAccessor = fn(&ProviderPoolEntry) -> Option<&str>;
+type SubagentFieldAccessor = fn(&SubagentDefaultConfig) -> Option<&str>;
+
+const PROVIDER_OPT_STR_FIELD_TABLE: &[(&str, ProviderFieldAccessor)] = &[
     ("label", |e| e.label.as_deref()),
     ("profile", |e| e.profile.as_deref()),
     ("model", |e| e.model.as_deref()),
@@ -22,7 +25,7 @@ const PROVIDER_OPT_STR_FIELD_TABLE: &[(&str, fn(&ProviderPoolEntry) -> Option<&s
     ("promptMode", |e| e.prompt_mode.as_deref()),
 ];
 
-const SUBAGENT_OPT_STR_FIELD_TABLE: &[(&str, fn(&SubagentDefaultConfig) -> Option<&str>)] = &[
+const SUBAGENT_OPT_STR_FIELD_TABLE: &[(&str, SubagentFieldAccessor)] = &[
     ("provider", |c| c.provider.as_deref()),
     ("model", |c| c.model.as_deref()),
     ("effort", |c| c.effort.as_deref()),

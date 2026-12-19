@@ -405,8 +405,8 @@ fn parse_python(rel_path: &str, lines: &[String]) -> (Vec<SymbolDecl>, Vec<(Stri
                 cur_class = None;
             }
         }
-        if t.starts_with("import ") {
-            for part in t[7..].split(',') {
+        if let Some(rest) = t.strip_prefix("import ") {
+            for part in rest.split(',') {
                 if let Some(sym) = take_ident_after(part.trim()) {
                     imports.push((sym.clone(), sym));
                 }
