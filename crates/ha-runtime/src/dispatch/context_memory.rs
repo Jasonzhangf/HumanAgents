@@ -927,21 +927,19 @@ fn compute_task_available_ops(
             && !crate::KernelRuntime::effective_task_status_in_state(st, child).is_terminal()
     });
     let holder_policy = ha_operators::fsm::lookup_role_policy_for_key(actor, None, false);
-    ha_operators::fsm::enabled_task_operations(
+    ha_operators::subjects::s11_runtime_projection_plan::compute_enabled_task_ops_pure(
         &eff_snap,
-        &ha_operators::fsm::TaskOpContext {
-            is_paused,
-            is_agent_issued: true,
-            has_live_subtasks: has_live_children,
-            waiting_on_timer: false,
-            waiting_on_managed_exec: st.managed_exec_jobs.values().any(|j| {
-                j.task_id == snap.task_id
-                    && (j.status == ha_types::ManagedExecStatus::Running || !j.delivered)
-            }),
-            caller_role: Some(holder_policy.base_role),
-            approval_channel: Some(ApprovalChannel::Agent),
-            engineering_delivery_blocked_reason,
-        },
+        is_paused,
+        true,
+        has_live_children,
+        false,
+        st.managed_exec_jobs.values().any(|j| {
+            j.task_id == snap.task_id
+                && (j.status == ha_types::ManagedExecStatus::Running || !j.delivered)
+        }),
+        Some(holder_policy.base_role),
+        Some(ApprovalChannel::Agent),
+        engineering_delivery_blocked_reason,
     )
 }
 

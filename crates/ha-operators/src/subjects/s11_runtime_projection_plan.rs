@@ -1937,3 +1937,30 @@ pub fn is_human_approval_required_pure(
         .as_ref()
         .is_some_and(|a| a.requires_human && a.current_approver == "human")
 }
+
+/// Shared TaskOpContext builder + enabled-op computation for runtime callers.
+pub fn compute_enabled_task_ops_pure(
+    effective: &ha_types::TaskSnapshot,
+    is_paused: bool,
+    is_agent_issued: bool,
+    has_live_subtasks: bool,
+    waiting_on_timer: bool,
+    waiting_on_managed_exec: bool,
+    caller_role: Option<ha_types::ConsoleAgentRole>,
+    approval_channel: Option<ha_types::ApprovalChannel>,
+    engineering_delivery_blocked_reason: Option<String>,
+) -> Vec<crate::fsm::EnabledOp<crate::fsm::TaskOp>> {
+    crate::fsm::enabled_task_operations(
+        effective,
+        &crate::fsm::TaskOpContext {
+            is_agent_issued,
+            has_live_subtasks,
+            waiting_on_timer,
+            waiting_on_managed_exec,
+            is_paused,
+            caller_role,
+            approval_channel,
+            engineering_delivery_blocked_reason,
+        },
+    )
+}
