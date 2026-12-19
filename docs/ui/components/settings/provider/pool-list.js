@@ -42,17 +42,23 @@ export function createPoolListRenderer(state) {
       return null;
     };
     const scopeValid = state.routingScope === 'global'
+      || state.routingScope === 'ceo'
       || projects.some((p) => p.id === state.routingScope)
       || Boolean(projectOverrides[state.routingScope]);
     const routingScope = (state.routingScope && scopeValid) ? state.routingScope : 'global';
     state.routingScope = routingScope;
-    const isProjectScope = routingScope !== 'global';
+    const isCeoScope = routingScope === 'ceo';
+    const isProjectScope = routingScope !== 'global' && !isCeoScope;
     const activeProjectMeta = isProjectScope ? projects.find((p) => p.id === routingScope) : null;
     const activeProjectLabel = activeProjectMeta?.name || routingScope;
     const activeOverride = isProjectScope ? resolveOverrideForScope(routingScope) : null;
     const configPath = data?.configPath || '~/.humanagent/config.toml';
     const hasLocalCodexAuth = Boolean(data?.hasLocalCodexAuth);
     const enabledPool = pool.filter((p) => p.enabled !== false);
+    const activeSection = state.activeSection === 'routing' ? 'routing' : 'pool';
+    state.activeSection = activeSection;
+    const routingZone = state.routingZone === 'projects' ? 'projects' : 'global';
+    state.routingZone = routingZone;
 
     if (!state.routingDraft) {
       const srcDefaultProv = isProjectScope ? (activeOverride?.defaultProvider || '') : defaultProvider;
@@ -71,16 +77,20 @@ export function createPoolListRenderer(state) {
       };
       for (const slot of PROVIDER_ROLE_SLOT_TABLE) {
         const primary = srcSubMap[slot.key];
-        const src = (primary && (primary.provider || primary.model || primary.effort))
+        const src = (primary && (primary.provider || primary.model || primary.effort || primary.fallbackProvider || primary.failoverStrategy))
           ? primary
           : (slot.fallbackKey ? srcSubMap[slot.fallbackKey] : null);
+        const rawFbProv = src?.fallbackProvider || '';
+        const rawStrategy = src?.failoverStrategy
+          ? String(src.failoverStrategy).trim().toLowerCase()
+          : (rawFbProv ? 'on_failure' : (isProjectScope ? 'disabled' : 'on_failure'));
         draftSlots[slot.key] = {
           provider: src?.provider || '',
           model: src?.model || '',
           effort: src?.effort || '',
-          fallbackProvider: src?.fallbackProvider || '',
+          fallbackProvider: rawFbProv,
           fallbackModel: src?.fallbackModel || '',
-          failoverStrategy: src?.failoverStrategy || 'on_failure',
+          failoverStrategy: rawStrategy === 'none' ? 'disabled' : rawStrategy,
         };
       }
       state.routingDraft = draftSlots;
@@ -358,13 +368,15 @@ export function createPoolListRenderer(state) {
         : '<span class="muted" style="font-size:11px;text-align:center;">按角色</span>';
       const fbRow = allowFollowDefault && slotObj ? (() => {
         const fbProv = slotObj.fallbackProvider || '';
+        const fbStrat = (slotObj.failoverStrategy === 'disabled' || slotObj.failoverStrategy === 'none') ? 'disabled' : 'on_failure';
+        const isDisabled = fbStrat === 'disabled';
         const fbModels = modelsForProvider.call(state, pool, fbProv);
         const fbProvOpts = ['<option value="">（无备用）</option>', ...enabledPool.map((p) => `<option value="${esc(p.id)}" ${fbProv === p.id ? 'selected' : ''}>[${esc(p.id)}] ${esc(p.label || p.id)}</option>`)].join('');
         return `<div class="prov-route-fb-row">
-          <span class="prov-route-fb-label">↳ 失效备用</span>
-          <label class="prov-route-cell"><span class="prov-route-field-label">备用 Provider</span><select class="ws-modal-input prov-route-select prov-route-fb-select" data-route-fb-prov="${slotKey}">${fbProvOpts}</select></label>
-          <label class="prov-route-cell"><span class="prov-route-field-label">备用模型</span><select class="ws-modal-input prov-route-select prov-route-fb-select" data-route-fb-model="${slotKey}">${renderModelOpts(fbModels, slotObj.fallbackModel || '', '（自动）')}</select></label>
-          <span class="prov-route-fb-spacer"></span>
+          <span class="prov-route-fb-label">↳ 回退策略</span>
+          <label class="prov-route-cell"><span class="prov-route-field-label">失败回退</span><select class="ws-modal-input prov-route-select prov-route-fb-select" data-route-fb-strategy="${slotKey}"><option value="disabled" ${isDisabled ? 'selected' : ''}>禁止回退（报错即停）</option><option value="on_failure" ${!isDisabled ? 'selected' : ''}>失败时回退备用</option></select></label>
+          <label class="prov-route-cell"><span class="prov-route-field-label">备用 Provider</span><select class="ws-modal-input prov-route-select prov-route-fb-select" data-route-fb-prov="${slotKey}" ${isDisabled ? 'disabled' : ''}>${fbProvOpts}</select></label>
+          <label class="prov-route-cell"><span class="prov-route-field-label">备用模型</span><select class="ws-modal-input prov-route-select prov-route-fb-select" data-route-fb-model="${slotKey}" ${isDisabled ? 'disabled' : ''}>${renderModelOpts(fbModels, slotObj.fallbackModel || '', '（自动）')}</select></label>
         </div>`;
       })() : '';
       return `<div class="prov-route-card">
@@ -378,30 +390,69 @@ export function createPoolListRenderer(state) {
       </div>`;
     };
 
-    const roleRowsHtml = PROVIDER_ROLE_SLOT_TABLE.map((slot) => {
+    const globalRoleSlots = PROVIDER_ROLE_SLOT_TABLE.filter((s) => s.key !== 'ceo');
+    const roleRowsHtml = (isProjectScope ? PROVIDER_ROLE_SLOT_TABLE.filter((s) => s.key !== 'ceo') : globalRoleSlots).map((slot) => {
       const slotObj = state.routingDraft[slot.key];
       return renderRouteRow(slot.key, slot.title, slotObj.provider, slotObj.model, true, slotObj, slot.builtInEffort, true);
     }).join('');
 
-    const scopeOptionsHtml = [
-      `<option value="global" ${!isProjectScope ? 'selected' : ''}>全局默认（所有未单独覆盖的项目）</option>`,
-      ...projects.map((p) => {
-        const hasOv = Boolean(resolveOverrideForScope(p.id));
-        const suffix = hasOv ? '（已覆盖）' : '';
-        return `<option value="${esc(p.id)}" ${routingScope === p.id ? 'selected' : ''}>项目：${esc(p.name || p.id)}${suffix}</option>`;
-      }),
-    ].join('');
-    const scopeHintHtml = isProjectScope
-      ? `<div class="muted" style="font-size:11px;display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap;">
-          <span>${activeOverride ? `当前项目「${esc(activeProjectLabel)}」已启用独立 Provider 覆盖（留空的条目继承全局默认）。` : `当前项目「${esc(activeProjectLabel)}」未单独配置，默认继承全局配置；修改并保存后将仅覆盖该项目。`}</span>
-          ${activeOverride ? `<button type="button" class="subtle-btn danger-btn" id="prov-clear-project-override-btn" style="font-size:11px;padding:2px 8px;" ${state.routingSaveBusy ? 'disabled' : ''}>恢复继承全局默认</button>` : ''}
-        </div>`
-      : '';
+    const ceoSlotMeta = PROVIDER_ROLE_SLOT_TABLE.find((s) => s.key === 'ceo') || { key: 'ceo', title: 'CEO 交互总控', builtInEffort: '默认' };
+    const ceoDraftObj = state.routingDraft.ceo || { provider: '', model: '', effort: '', fallbackProvider: '', fallbackModel: '', failoverStrategy: 'on_failure' };
+    const ceoEffectiveCfg = subDefaults.ceo || {};
+    const formatFallbackBadge = (cfg, isOverridden = false) => {
+      const strat = String(cfg?.failoverStrategy || '').trim().toLowerCase();
+      if (strat === 'disabled' || strat === 'none') {
+        return '<span class="prov-zone-badge is-disabled">禁止回退</span>';
+      }
+      if (cfg?.fallbackProvider) {
+        return `<span class="prov-zone-badge is-fallback">备用：${esc(cfg.fallbackProvider)}${cfg.fallbackModel ? ` / ${esc(cfg.fallbackModel)}` : ''}</span>`;
+      }
+      if (isOverridden) {
+        return '<span class="prov-zone-badge is-disabled">禁止回退（已覆盖）</span>';
+      }
+      return '<span class="prov-zone-badge is-inherit">无备用</span>';
+    };
+
+    const projectEntries = (() => {
+      const seenKeys = new Set();
+      const rows = projects.map((p) => {
+        const ov = resolveOverrideForScope(p.id);
+        if (ov) {
+          seenKeys.add(p.id);
+          if (p.name) seenKeys.add(p.name);
+        }
+        return {
+          id: p.id,
+          label: p.name || p.id,
+          override: ov,
+          isOrphan: false,
+        };
+      });
+      for (const [k, v] of Object.entries(projectOverrides)) {
+        const lower = k.toLowerCase();
+        const alreadyCovered = rows.some((r) => r.id.toLowerCase() === lower || r.label.toLowerCase() === lower) || seenKeys.has(k);
+        if (!alreadyCovered && v) {
+          rows.push({
+            id: k,
+            label: k,
+            override: v,
+            isOrphan: true,
+          });
+        }
+      }
+      return rows;
+    })();
+    const overriddenCount = projectEntries.filter((e) => Boolean(e.override)).length;
+
     const saveRoutingBtnLabel = state.routingSaveBusy
       ? '保存中…'
-      : (isProjectScope ? `确认保存项目「${activeProjectLabel}」覆盖路由到 config.toml` : '确认保存全局默认路由到 config.toml');
+      : (isCeoScope
+        ? '确认保存 CEO 路由到 config.toml'
+        : (isProjectScope
+          ? `确认保存项目「${activeProjectLabel}」覆盖路由到 config.toml`
+          : '确认保存全局默认路由到 config.toml'));
 
-    const imageGenSettingsHtml = !isProjectScope
+    const imageGenSettingsHtml = (routingZone === 'global' && !isProjectScope && !isCeoScope)
       ? (() => {
           const ig = state.routingDraft.imageGeneration || {};
           const protoMap = ig.providerProtocols || {};
@@ -426,11 +477,14 @@ export function createPoolListRenderer(state) {
         })()
       : '';
 
-    const bodyHtml = `
-      <div class="muted" style="font-size:11.5px;">配置文件真源：${esc(configPath)} · Provider 只管理连接凭据与可用模型目录，具体选用模型在下方「默认与角色路由」中配置。</div>
-      ${shared.feedbackText ? `<div class="msg system" style="margin:0;padding:7px 10px;font-size:12px;">${esc(shared.feedbackText)}</div>` : ''}
+    const sectionTabsHtml = `<div class="prov-top-tabs" role="tablist" aria-label="Provider 设置分区">
+      <button type="button" role="tab" aria-selected="${activeSection === 'pool'}" class="prov-top-tab ${activeSection === 'pool' ? 'is-active' : ''}" data-prov-section="pool">Provider 池（${pool.length}）</button>
+      <button type="button" role="tab" aria-selected="${activeSection === 'routing'}" class="prov-top-tab ${activeSection === 'routing' ? 'is-active' : ''}" data-prov-section="routing">路由配置${overriddenCount > 0 ? ` · ${overriddenCount} 个项目覆盖` : ''}</button>
+    </div>`;
+
+    const poolSectionHtml = `
       <div class="acct-section-head" style="display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap;">
-        <span>一、Provider 配置池（${pool.length}）</span>
+        <span>Provider 连接池（仅管理凭据、地址与可用模型目录）</span>
         <span style="display:inline-flex;gap:6px;flex-wrap:wrap;align-items:center;">
           ${pool.length > 0 ? `<button type="button" class="subtle-btn" id="prov-discover-all-btn" ${state.discoverAllBusy ? 'disabled' : ''} style="font-size:11.5px;padding:4px 10px;">${state.discoverAllBusy ? '拉取中…' : '拉取全部模型'}</button>` : ''}
           ${!state.cardMode ? '<button type="button" class="send-btn" id="prov-open-add" style="font-size:11.5px;padding:4px 10px;">+ 添加 Provider</button>' : ''}
@@ -438,22 +492,111 @@ export function createPoolListRenderer(state) {
       </div>
       <div class="acct-machines-list prov-pool-list">${poolRowsHtml}</div>
       ${renderWizardCard()}
-      <form id="prov-defaults-form" class="ws-modal-form prov-route-form">
-        <div class="prov-route-head" style="gap:8px;flex-wrap:wrap;">
-          <strong style="font-size:12.5px;">二、默认选择与子 Agent 角色路由（Provider + 模型）</strong>
-          <label style="display:inline-flex;align-items:center;gap:6px;font-size:11.5px;">
-            <span class="muted">配置作用域</span>
-            <select id="prov-route-scope" data-route-scope="1" class="ws-modal-input" style="width:auto;min-width:210px;padding:3px 8px;font-size:11.5px;">${scopeOptionsHtml}</select>
-          </label>
+    `;
+
+    const routingSubTabsHtml = `<div class="prov-zone-tabs" role="tablist" aria-label="路由分区">
+      <button type="button" role="tab" aria-selected="${routingZone === 'global'}" class="prov-zone-tab ${routingZone === 'global' ? 'is-active' : ''}" data-prov-routing-zone="global">常规（全局默认）</button>
+      <button type="button" role="tab" aria-selected="${routingZone === 'projects'}" class="prov-zone-tab ${routingZone === 'projects' ? 'is-active' : ''}" data-prov-routing-zone="projects">分项目（CEO 与各项目 · ${overriddenCount > 0 ? `${overriddenCount} 已覆盖` : '全继承'}）</button>
+    </div>`;
+
+    const ceoCardSummaryHtml = (() => {
+      const pId = ceoEffectiveCfg.provider || defaultProvider || '未配置';
+      const mId = ceoEffectiveCfg.model || defaultModel || '自动';
+      const hasCustom = Boolean(ceoEffectiveCfg.provider || ceoEffectiveCfg.model || ceoEffectiveCfg.effort);
+      return `<div class="prov-scope-card ${hasCustom ? 'is-overridden' : ''}">
+        <div class="prov-scope-card-head">
+          <div class="prov-scope-card-title">
+            <strong>CEO 交互总控</strong>
+            <code class="prov-scope-id">global:ceo</code>
+            <span class="prov-zone-badge ${hasCustom ? 'is-override' : 'is-inherit'}">${hasCustom ? '独立配置' : '继承全局'}</span>
+            ${formatFallbackBadge(ceoEffectiveCfg, false)}
+          </div>
+          <div class="prov-scope-card-actions">
+            <button type="button" class="subtle-btn" data-open-routing-scope="ceo">编辑 CEO 路由</button>
+          </div>
         </div>
-        ${scopeHintHtml}
-        <div class="prov-route-col-header muted"><span>作用域 / 角色</span><span>Provider ID</span><span>选用模型</span><span>思考档位</span></div>
-        ${renderRouteRow('global', isProjectScope ? '项目默认' : '全局默认', state.routingDraft.defaultProvider, state.routingDraft.defaultModel, false, null, '默认', isProjectScope)}
-        ${roleRowsHtml}
-        ${imageGenSettingsHtml}
-        ${renderInlineFeedback(state.routingFeedback)}
-        <div class="ws-modal-footer" style="margin-top:2px;"><button type="submit" id="prov-defaults-save-btn" class="send-btn" ${state.routingSaveBusy ? 'disabled' : ''}>${esc(saveRoutingBtnLabel)}</button></div>
-      </form>
+        <div class="prov-scope-card-meta">主路由：<code>${esc(pId)}</code> / <code>${esc(mId)}</code>${ceoEffectiveCfg.effort ? ` · 思考档位：${esc(ceoEffectiveCfg.effort)}` : ''}</div>
+      </div>`;
+    })();
+
+    const projectCardsHtml = projectEntries.length > 0
+      ? projectEntries.map((entry) => {
+          const ov = entry.override;
+          const hasOv = Boolean(ov);
+          const effP = ov?.defaultProvider || defaultProvider || '未配置';
+          const effM = ov?.defaultModel || defaultModel || '自动';
+          const roleCount = ov?.subagentDefaults ? Object.keys(ov.subagentDefaults).length : 0;
+          const roleSummary = roleCount > 0 ? ` · ${roleCount} 个角色覆盖` : '';
+          return `<div class="prov-scope-card ${hasOv ? 'is-overridden' : ''}">
+            <div class="prov-scope-card-head">
+              <div class="prov-scope-card-title">
+                <strong>${esc(entry.label)}</strong>
+                <code class="prov-scope-id">${esc(entry.id)}</code>
+                <span class="prov-zone-badge ${hasOv ? 'is-override' : 'is-inherit'}">${hasOv ? (entry.isOrphan ? '已覆盖（仅配置）' : '已覆盖') : '继承全局'}</span>
+                ${hasOv ? '<span class="prov-zone-badge is-disabled">覆盖项默认禁止回退</span>' : ''}
+              </div>
+              <div class="prov-scope-card-actions">
+                <button type="button" class="subtle-btn" data-open-routing-scope="${esc(entry.id)}">${hasOv ? '编辑覆盖' : '配置覆盖'}</button>
+                ${hasOv ? `<button type="button" class="subtle-btn danger-btn" data-quick-clear-scope="${esc(entry.id)}" ${state.routingSaveBusy ? 'disabled' : ''}>恢复继承</button>` : ''}
+              </div>
+            </div>
+            <div class="prov-scope-card-meta">生效默认：<code>${esc(effP)}</code> / <code>${esc(effM)}</code>${roleSummary}</div>
+          </div>`;
+        }).join('')
+      : '<div class="muted" style="font-size:12px;padding:8px 0;">暂无已登记项目；在项目会话中选择不同 Provider/模型后，也会自动出现在这里。</div>';
+
+    const projectsZoneHtml = (isProjectScope || isCeoScope)
+      ? `<form id="prov-defaults-form" class="ws-modal-form prov-route-form">
+          <div class="prov-route-head" style="gap:8px;flex-wrap:wrap;">
+            <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;">
+              <button type="button" class="subtle-btn" id="prov-back-projects-btn" style="font-size:11px;padding:3px 9px;">← 返回分项目总览</button>
+              <strong style="font-size:12.5px;">${isCeoScope ? '编辑 CEO 交互总控路由（global:ceo）' : `编辑项目覆盖路由：${esc(activeProjectLabel)}`}</strong>
+            </div>
+            ${isProjectScope && activeOverride ? `<button type="button" class="subtle-btn danger-btn" id="prov-clear-project-override-btn" style="font-size:11px;padding:3px 9px;" ${state.routingSaveBusy ? 'disabled' : ''}>恢复继承全局默认</button>` : ''}
+          </div>
+          <div class="muted" style="font-size:11px;">${isCeoScope
+            ? 'CEO 为全局总控入口，独立于各项目配置；如需禁止出错时自动切换模型，请将回退策略设为「禁止回退」。'
+            : (activeOverride
+              ? `当前项目已启用独立覆盖。项目覆盖项优先级高于全局默认，且默认禁止继承全局回退；如需备用模型，请在对应角色中显式选择「失败时回退备用」。`
+              : `当前项目未单独覆盖，修改并保存后将仅对该项目生效，并自动禁止继承全局回退。`)}</div>
+          <div class="prov-route-col-header muted"><span>作用域 / 角色</span><span>Provider ID</span><span>选用模型</span><span>思考档位</span></div>
+          ${isCeoScope
+            ? renderRouteRow(ceoSlotMeta.key, ceoSlotMeta.title, ceoDraftObj.provider, ceoDraftObj.model, true, ceoDraftObj, ceoSlotMeta.builtInEffort, true)
+            : `${renderRouteRow('global', '项目默认', state.routingDraft.defaultProvider, state.routingDraft.defaultModel, false, null, '默认', true)}${roleRowsHtml}`}
+          ${renderInlineFeedback(state.routingFeedback)}
+          <div class="ws-modal-footer" style="margin-top:2px;"><button type="submit" id="prov-defaults-save-btn" class="send-btn" ${state.routingSaveBusy ? 'disabled' : ''}>${esc(saveRoutingBtnLabel)}</button></div>
+        </form>`
+      : `<div class="prov-projects-overview">
+          ${renderInlineFeedback(state.routingFeedback)}
+          <div class="prov-zone-section">
+            <div class="prov-zone-section-head">CEO（全局总控）</div>
+            ${ceoCardSummaryHtml}
+          </div>
+          <div class="prov-zone-section">
+            <div class="prov-zone-section-head">各项目独立路由（${projectEntries.length} 个项目 · ${overriddenCount} 个已覆盖）</div>
+            <div class="prov-scope-cards-list">${projectCardsHtml}</div>
+          </div>
+        </div>`;
+
+    const globalZoneHtml = `<form id="prov-defaults-form" class="ws-modal-form prov-route-form">
+      <div class="prov-route-head" style="gap:8px;flex-wrap:wrap;">
+        <strong style="font-size:12.5px;">常规全局默认路由（所有未单独覆盖的项目继承此配置）</strong>
+        <button type="button" class="subtle-btn" data-open-routing-scope="ceo" style="font-size:11px;padding:3px 9px;">前往 CEO 路由 →</button>
+      </div>
+      <div class="muted" style="font-size:11px;">全局默认仅对未在「分项目」中单独覆盖的项目生效；若某角色不希望出错时自动切换模型，请将该角色回退策略设为「禁止回退」。</div>
+      <div class="prov-route-col-header muted"><span>作用域 / 角色</span><span>Provider ID</span><span>选用模型</span><span>思考档位</span></div>
+      ${renderRouteRow('global', '全局默认', state.routingDraft.defaultProvider, state.routingDraft.defaultModel, false, null, '默认', false)}
+      ${roleRowsHtml}
+      ${imageGenSettingsHtml}
+      ${renderInlineFeedback(state.routingFeedback)}
+      <div class="ws-modal-footer" style="margin-top:2px;"><button type="submit" id="prov-defaults-save-btn" class="send-btn" ${state.routingSaveBusy ? 'disabled' : ''}>${esc(saveRoutingBtnLabel)}</button></div>
+    </form>`;
+
+    const bodyHtml = `
+      <div class="muted" style="font-size:11.5px;">配置文件真源：${esc(configPath)} · 「Provider 池」管理连接与可用模型；「路由配置」区分常规全局默认与分项目（CEO / 各项目）独立覆盖。</div>
+      ${shared.feedbackText ? `<div class="msg system" style="margin:0;padding:7px 10px;font-size:12px;">${esc(shared.feedbackText)}</div>` : ''}
+      ${sectionTabsHtml}
+      ${activeSection === 'pool' ? poolSectionHtml : `${routingSubTabsHtml}${routingZone === 'projects' ? projectsZoneHtml : globalZoneHtml}`}
     `;
     return { bodyHtml, data, pool };
   };

@@ -135,10 +135,15 @@ pub fn merge_project_provider_routing(
     let (eff_default_provider, eff_default_model) = if let Some(ref pid) = proj_def_prov {
         // When a project explicitly overrides defaultProvider, replace the provider on inherited global
         // role slots so global [subagents.<role>] never silently shadows the project's chosen provider,
-        // and avoid leaking an incompatible global model ID onto the new provider.
+        // avoid leaking an incompatible global model ID onto the new provider, and disable inherited
+        // global failover so an explicitly overridden project never silently falls back.
         for cfg in eff_roles.values_mut() {
             cfg.provider = Some(pid.clone());
             cfg.model = proj_def_model.clone();
+            cfg.fallback_provider = None;
+            cfg.fallback_model = None;
+            cfg.fallback_providers.clear();
+            cfg.failover_strategy = Some("disabled".to_string());
         }
         (Some(pid.clone()), proj_def_model.clone())
     } else {
@@ -154,6 +159,10 @@ pub fn merge_project_provider_routing(
                 };
                 if inherits_global_prov {
                     cfg.model = Some(model_override.clone());
+                    cfg.fallback_provider = None;
+                    cfg.fallback_model = None;
+                    cfg.fallback_providers.clear();
+                    cfg.failover_strategy = Some("disabled".to_string());
                 }
             }
         }
@@ -168,29 +177,52 @@ pub fn merge_project_provider_routing(
             continue;
         }
         let mut merged = eff_roles.get(role).cloned().unwrap_or_default();
-        if let Some(p_prov) = norm(p_cfg.provider.as_deref()) {
+        let overrides_primary = if let Some(p_prov) = norm(p_cfg.provider.as_deref()) {
             merged.provider = Some(p_prov);
             merged.model = norm(p_cfg.model.as_deref());
+            true
         } else if let Some(p_model) = norm(p_cfg.model.as_deref()) {
             merged.model = Some(p_model);
-        }
+            true
+        } else {
+            false
+        };
         if let Some(p_effort) = norm(p_cfg.effort.as_deref()) {
             merged.effort = Some(p_effort);
         }
-        if let Some(fb_prov) = norm(p_cfg.fallback_provider.as_deref()) {
-            merged.fallback_provider = Some(fb_prov);
-            merged.fallback_model = norm(p_cfg.fallback_model.as_deref());
-            merged.failover_strategy = norm(p_cfg.failover_strategy.as_deref())
-                .or_else(|| Some("on_failure".to_string()));
-        }
-        if !p_cfg.fallback_providers.is_empty() {
-            merged.fallback_providers = p_cfg
-                .fallback_providers
-                .iter()
-                .map(|s| s.trim())
-                .filter(|s| !s.is_empty())
-                .map(ToString::to_string)
-                .collect();
+        let has_explicit_fb = norm(p_cfg.fallback_provider.as_deref()).is_some()
+            || !p_cfg.fallback_providers.is_empty();
+        let explicit_strategy = norm(p_cfg.failover_strategy.as_deref());
+        if overrides_primary && !has_explicit_fb {
+            merged.fallback_provider = None;
+            merged.fallback_model = None;
+            merged.fallback_providers.clear();
+            merged.failover_strategy = explicit_strategy.or_else(|| Some("disabled".to_string()));
+        } else {
+            if let Some(fb_prov) = norm(p_cfg.fallback_provider.as_deref()) {
+                merged.fallback_provider = Some(fb_prov);
+                merged.fallback_model = norm(p_cfg.fallback_model.as_deref());
+                merged.failover_strategy =
+                    explicit_strategy.or_else(|| Some("on_failure".to_string()));
+            } else if let Some(strat) = explicit_strategy {
+                let disable_fb = strat.eq_ignore_ascii_case("disabled")
+                    || strat.eq_ignore_ascii_case("none");
+                merged.failover_strategy = Some(strat);
+                if disable_fb {
+                    merged.fallback_provider = None;
+                    merged.fallback_model = None;
+                    merged.fallback_providers.clear();
+                }
+            }
+            if !p_cfg.fallback_providers.is_empty() {
+                merged.fallback_providers = p_cfg
+                    .fallback_providers
+                    .iter()
+                    .map(|s| s.trim())
+                    .filter(|s| !s.is_empty())
+                    .map(ToString::to_string)
+                    .collect();
+            }
         }
         eff_roles.insert(role.clone(), merged);
     }
@@ -899,5 +931,125 @@ mod tests {
         assert_eq!(w.fallback_provider, None);
         assert_eq!(w.fallback_model, None);
         assert_eq!(w.failover_strategy, None);
+    }
+
+    #[test]
+    fn project_override_disables_inherited_global_failover_unless_explicit() {
+        let mut global_roles = BTreeMap::new();
+        global_roles.insert(
+            "explicit".into(),
+            SubagentDefaultConfig {
+                provider: Some("rcc-responses".into()),
+                model: Some("auto".into()),
+                fallback_provider: Some("agy-native".into()),
+                fallback_model: Some("gemini-4-hydrogen-medium".into()),
+                failover_strategy: Some("on_failure".into()),
+                ..Default::default()
+            },
+        );
+        global_roles.insert(
+            "worker".into(),
+            SubagentDefaultConfig {
+                provider: Some("rcc-responses".into()),
+                model: Some("auto".into()),
+                fallback_providers: vec!["agy-native/gemini-4-hydrogen-medium".into()],
+                failover_strategy: Some("on_failure".into()),
+                ..Default::default()
+            },
+        );
+
+        // 1. Overriding project defaultProvider disables inherited global failover on all roles.
+        let ov_prov = ProjectProviderOverrideConfig {
+            default_provider: Some("codex-oauth".into()),
+            default_model: Some("gpt-5.4".into()),
+            subagent_defaults: BTreeMap::new(),
+        };
+        let (_, _, eff_roles) = merge_project_provider_routing(
+            Some("rcc-responses"),
+            Some("auto"),
+            &global_roles,
+            Some(&ov_prov),
+        );
+        assert_eq!(eff_roles["explicit"].fallback_provider, None);
+        assert_eq!(eff_roles["explicit"].fallback_model, None);
+        assert_eq!(eff_roles["explicit"].failover_strategy.as_deref(), Some("disabled"));
+        assert!(eff_roles["worker"].fallback_providers.is_empty());
+        assert_eq!(eff_roles["worker"].failover_strategy.as_deref(), Some("disabled"));
+
+        let mut pool = BTreeMap::new();
+        pool.insert(
+            "agy-native".into(),
+            make_entry(
+                "agy-native",
+                "agy",
+                Some("gemini-4-hydrogen-medium"),
+                &["gemini-4-hydrogen-medium"],
+            ),
+        );
+        let mut tried = HashSet::new();
+        tried.insert("codex-oauth".into());
+        assert_eq!(
+            resolve_next_fallback_provider_spec("explicit", &tried, &eff_roles, &pool, None, None),
+            None
+        );
+
+        // 2. Overriding a single role's model disables inherited fallback unless explicitly set.
+        let mut role_ov_map = BTreeMap::new();
+        role_ov_map.insert(
+            "explicit".into(),
+            SubagentDefaultConfig {
+                model: Some("gpt-5.5".into()),
+                ..Default::default()
+            },
+        );
+        role_ov_map.insert(
+            "worker".into(),
+            SubagentDefaultConfig {
+                provider: Some("codex-oauth".into()),
+                model: Some("gpt-5.4".into()),
+                fallback_provider: Some("agy-native".into()),
+                fallback_model: Some("gemini-4-hydrogen-medium".into()),
+                ..Default::default()
+            },
+        );
+        let ov_roles = ProjectProviderOverrideConfig {
+            default_provider: None,
+            default_model: None,
+            subagent_defaults: role_ov_map,
+        };
+        let (_, _, eff_roles2) = merge_project_provider_routing(
+            Some("rcc-responses"),
+            Some("auto"),
+            &global_roles,
+            Some(&ov_roles),
+        );
+        assert_eq!(eff_roles2["explicit"].fallback_provider, None);
+        assert_eq!(eff_roles2["explicit"].failover_strategy.as_deref(), Some("disabled"));
+        assert_eq!(eff_roles2["worker"].fallback_provider.as_deref(), Some("agy-native"));
+        assert_eq!(eff_roles2["worker"].failover_strategy.as_deref(), Some("on_failure"));
+
+        // 3. Explicit failover_strategy = "disabled" survives prune_redundant_project_provider_override.
+        let mut cand_roles = BTreeMap::new();
+        cand_roles.insert(
+            "explicit".into(),
+            SubagentDefaultConfig {
+                failover_strategy: Some("disabled".into()),
+                ..Default::default()
+            },
+        );
+        let pruned = prune_redundant_project_provider_override(
+            Some("rcc-responses"),
+            Some("auto"),
+            &global_roles,
+            ProjectProviderOverrideConfig {
+                default_provider: None,
+                default_model: None,
+                subagent_defaults: cand_roles,
+            },
+        );
+        assert_eq!(
+            pruned.subagent_defaults["explicit"].failover_strategy.as_deref(),
+            Some("disabled")
+        );
     }
 }
