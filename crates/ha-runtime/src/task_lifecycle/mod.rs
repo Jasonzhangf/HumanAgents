@@ -7,6 +7,7 @@ use ha_operators::fsm::task_fsm_op::{pending_wake_plan, StartFailure};
 use ha_operators::fsm::{evaluate_task_transition, TaskOp, TaskOpContext};
 
 mod create;
+mod dead_upstream;
 mod queries;
 mod transitions;
 

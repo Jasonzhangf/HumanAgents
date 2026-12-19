@@ -1,0 +1,62 @@
+{
+  "schema": "appsdk-chip-change-receipt/v1",
+  "repo_root": "/Volumes/extension/worktrees/humanagent/wave1-repro-base",
+  "phase": "verified_green",
+  "bug_id": "BUG-2026-1219-SWARM-ROLE-SCHEMA-DRIFT",
+  "root_cause_layer": "cold_table",
+  "covered_files": [
+    "crates/ha-config/src/ontology_table.rs",
+    "crates/ha-config/src/op_contract_table.rs",
+    "crates/ha-operators/src/project_center_op.rs"
+  ],
+  "whitebox_repro": {
+    "cmd": "CARGO_TARGET_DIR=/Volumes/extension/tmp/humanagent/target cargo test -p ha-config --test lean_role_contract swarm_spawn_unified_schema_exposes_role_surface_params_for_every_role -- --exact",
+    "exit_code": 101,
+    "stdout_tail": "\nrunning 1 test\ntest swarm_spawn_unified_schema_exposes_role_surface_params_for_every_role ... FAILED\n\nfailures:\n\n---- swarm_spawn_unified_schema_exposes_role_surface_params_for_every_role stdout ----\n\nthread 'swarm_spawn_unified_schema_exposes_role_surface_params_for_every_role' (17073022) panicked at crates/ha-config/tests/lean_role_contract.rs:156:13:\nExplicit unified swarm.spawn schema must expose role\nnote: run with `RUST_BACKTRACE=1` environment variable to display a backtrace\n\n\nfailures:\n    swarm_spawn_unified_schema_exposes_role_surface_params_for_every_role\n\ntest result: FAILED. 0 passed; 1 failed; 0 ignored; 0 measured; 2 filtered out; finished in 0.00s\n\n",
+    "stderr_tail": "    Finished `test` profile [unoptimized + debuginfo] target(s) in 0.07s\n     Running tests/lean_role_contract.rs (/Volumes/extension/tmp/humanagent/target/debug/deps/lean_role_contract-602c7815fe8ea870)\nerror: test failed, to rerun pass `-p ha-config --test lean_role_contract`\n",
+    "ran_at": "2026-12-19T10:48:40Z"
+  },
+  "blackbox_repro": {
+    "cmd": "CARGO_TARGET_DIR=/Volumes/extension/tmp/humanagent/target cargo test -p ha-runtime --test ontology_gates gate_explicit_forbids_write_tools_and_subagent_spawn -- --exact",
+    "exit_code": 101,
+    "stdout_tail": "\nrunning 1 test\ntest gate_explicit_forbids_write_tools_and_subagent_spawn ... FAILED\n\nfailures:\n\n---- gate_explicit_forbids_write_tools_and_subagent_spawn stdout ----\n\nthread 'gate_explicit_forbids_write_tools_and_subagent_spawn' (17073082) panicked at crates/ha-runtime/tests/ontology_gates.rs:1667:13:\nExplicit unified swarm.spawn schema must expose role\nnote: run with `RUST_BACKTRACE=1` environment variable to display a backtrace\n\n\nfailures:\n    gate_explicit_forbids_write_tools_and_subagent_spawn\n\ntest result: FAILED. 0 passed; 1 failed; 0 ignored; 0 measured; 64 filtered out; finished in 0.00s\n\n",
+    "stderr_tail": "    Finished `test` profile [unoptimized + debuginfo] target(s) in 0.13s\n     Running tests/ontology_gates.rs (/Volumes/extension/tmp/humanagent/target/debug/deps/ontology_gates-295883c58db390e2)\nerror: test failed, to rerun pass `-p ha-runtime --test ontology_gates`\n",
+    "ran_at": "2026-12-19T10:48:40Z"
+  },
+  "whitebox_green": {
+    "cmd": "CARGO_TARGET_DIR=/Volumes/extension/tmp/humanagent/target cargo test -p ha-config --test lean_role_contract swarm_spawn_unified_schema_exposes_role_surface_params_for_every_role -- --exact",
+    "exit_code": 0,
+    "stdout_tail": "\nrunning 1 test\ntest swarm_spawn_unified_schema_exposes_role_surface_params_for_every_role ... ok\n\ntest result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 2 filtered out; finished in 0.00s\n\n",
+    "stderr_tail": "   Compiling ha-config v0.1.0 (/Volumes/extension/worktrees/humanagent/wave1-dual-track-full-2-20261219/crates/ha-config)\n    Finished `test` profile [unoptimized + debuginfo] target(s) in 0.37s\n     Running tests/lean_role_contract.rs (/Volumes/extension/tmp/humanagent/target/debug/deps/lean_role_contract-602c7815fe8ea870)\n",
+    "ran_at": "2026-12-19T10:53:57Z"
+  },
+  "blackbox_green": {
+    "cmd": "CARGO_TARGET_DIR=/Volumes/extension/tmp/humanagent/target cargo test -p ha-runtime --test ontology_gates gate_explicit_forbids_write_tools_and_subagent_spawn -- --exact",
+    "exit_code": 0,
+    "stdout_tail": "\nrunning 1 test\ntest gate_explicit_forbids_write_tools_and_subagent_spawn ... ok\n\ntest result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 64 filtered out; finished in 0.06s\n\n",
+    "stderr_tail": "   Compiling ha-operators v0.1.0 (/Volumes/extension/worktrees/humanagent/wave1-dual-track-full-2-20261219/crates/ha-operators)\n   Compiling ha-runtime v0.1.0 (/Volumes/extension/worktrees/humanagent/wave1-dual-track-full-2-20261219/crates/ha-runtime)\n    Finished `test` profile [unoptimized + debuginfo] target(s) in 11.16s\n     Running tests/ontology_gates.rs (/Volumes/extension/tmp/humanagent/target/debug/deps/ontology_gates-295883c58db390e2)\n",
+    "ran_at": "2026-12-19T10:54:10Z"
+  },
+  "netlist_summary": {
+    "files_scanned": 402,
+    "circuits": 114,
+    "chips": 252,
+    "registered_chips": 124,
+    "objects": 29,
+    "relations": 21,
+    "transitions": 234,
+    "permissions": 200,
+    "sealed_refs": 8,
+    "indexed_files": 141,
+    "reused_step_fns": 7,
+    "single_chip_circuits": 0,
+    "empty_cold_circuits": 2,
+    "topology_errors": 0,
+    "registry_errors": 0,
+    "reuse_errors": 0,
+    "spec_warnings": 0
+  },
+  "updated_at": "2026-12-19T10:54:12Z",
+  "bug_bound_at": "2026-12-19T10:48:40Z",
+  "verified_at": "2026-12-19T10:54:12Z"
+}
