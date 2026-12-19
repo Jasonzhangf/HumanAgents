@@ -259,7 +259,9 @@ impl KernelRuntime {
         let workspace_cwd = self.resolve_project_workspace_cwd(&project_id);
         let doc_path = design_shared_doc_path(&self.config.data_root, &design_id)?;
         if let Some(parent) = doc_path.parent() {
-            let _ = std::fs::create_dir_all(parent.join("revisions"));
+            if let Err(err) = std::fs::create_dir_all(parent.join("revisions")) {
+                eprintln!("[ha-runtime][design] create_dir_all revisions failed: {err}");
+            }
         }
         let home = ha_types::home_dir().map(|p| p.to_string_lossy().into_owned()).unwrap_or_default();
         let seed_docs: Vec<String> = input
@@ -356,7 +358,9 @@ impl KernelRuntime {
             )
             .is_err()
             {
-                let _ = self.stop_design_session(design_id);
+                if let Err(err) = self.stop_design_session(design_id) {
+                    eprintln!("[ha-runtime][design] stop_design_session before delete failed: {err}");
+                }
             }
         }
         let active_tid = self
@@ -366,21 +370,37 @@ impl KernelRuntime {
         {
             let mut st = self.state.write().unwrap_or_else(|e| e.into_inner());
             if let Some(tx) = st.design_abort_txs.remove(design_id) {
-                let _ = tx.send(true);
+                if let Err(_err) = tx.send(true) {
+                    // receiver already dropped
+                }
             }
             if let Some(tid) = active_tid {
                 if let Some(tx) = st.abort_txs.remove(&tid) {
-                    let _ = tx.send(true);
+                    if let Err(_err) = tx.send(true) {
+                        // receiver already dropped
+                    }
                 }
             }
         }
         let path = design_session_path(&self.config.data_root, design_id)?;
-        let _ = std::fs::remove_file(&path);
+        if let Err(err) = std::fs::remove_file(&path) {
+            if err.kind() != std::io::ErrorKind::NotFound {
+                eprintln!("[ha-runtime][design] remove_file session failed: {err}");
+            }
+        }
         if let Ok(doc_path) = design_final_doc_path(&self.config.data_root, design_id) {
-            let _ = std::fs::remove_file(&doc_path);
+            if let Err(err) = std::fs::remove_file(&doc_path) {
+                if err.kind() != std::io::ErrorKind::NotFound {
+                    eprintln!("[ha-runtime][design] remove_file final doc failed: {err}");
+                }
+            }
         }
         if let Ok(ws_dir) = design_workspace_dir(&self.config.data_root, design_id) {
-            let _ = std::fs::remove_dir_all(&ws_dir);
+            if let Err(err) = std::fs::remove_dir_all(&ws_dir) {
+                if err.kind() != std::io::ErrorKind::NotFound {
+                    eprintln!("[ha-runtime][design] remove_dir_all workspace failed: {err}");
+                }
+            }
         }
         self.broadcast_update(
             "design.updated",
@@ -496,11 +516,15 @@ impl KernelRuntime {
         {
             let mut st = self.state.write().unwrap_or_else(|e| e.into_inner());
             if let Some(tx) = st.design_abort_txs.remove(design_id) {
-                let _ = tx.send(true);
+                if let Err(_err) = tx.send(true) {
+                    // receiver already dropped
+                }
             }
             if let Some(tid) = active_tid {
                 if let Some(tx) = st.abort_txs.remove(&tid) {
-                    let _ = tx.send(true);
+                    if let Err(_err) = tx.send(true) {
+                        // receiver already dropped
+                    }
                 }
             }
         }
@@ -518,7 +542,9 @@ impl KernelRuntime {
     }
 
     pub fn finalize_design_session(&self, design_id: &str) -> Result<DesignSession, KernelError> {
-        let _ = self.stop_design_session(design_id);
+        if let Err(err) = self.stop_design_session(design_id) {
+            eprintln!("[ha-runtime][design] stop_design_session before finalize failed: {err}");
+        }
         let mut session = self.get_design_session(design_id)?;
         let shared_doc_body = session
             .doc_path
@@ -576,7 +602,9 @@ impl KernelRuntime {
                 .delivered_bug_kind
                 .clone()
                 .unwrap_or_else(|| "feature".to_string());
-            let _ = self.deliver_design_to_bug(&session.design_id, &sync_kind, None);
+            if let Err(err) = self.deliver_design_to_bug(&session.design_id, &sync_kind, None) {
+                eprintln!("[ha-runtime][design] deliver_design_to_bug on finalize failed: {err}");
+            }
             if let Ok(refreshed) = self.get_design_session(&session.design_id) {
                 return Ok(refreshed);
             }
@@ -654,12 +682,14 @@ impl KernelRuntime {
                     Some(&doc_path),
                     "design-council",
                 )?;
-                let _ = self.send_agent_comm(
+                if let Err(err) = self.send_agent_comm(
                     "design-council",
                     &explicit_agent_key,
                     comm_subject,
                     &comm_body,
-                );
+                ) {
+                    eprintln!("[ha-runtime][design] send_agent_comm failed: {err}");
+                }
                 session.updated_at = chrono::Utc::now().to_rfc3339();
                 self.persist_and_broadcast_design(&body.session_ref, &session, "design.updated");
                 Ok(json!({
@@ -788,7 +818,9 @@ impl KernelRuntime {
         {
             let mut st = self.state.write().unwrap_or_else(|e| e.into_inner());
             if let Some(prev) = st.design_abort_txs.insert(design_id.clone(), abort_tx) {
-                let _ = prev.send(true);
+                if let Err(_err) = prev.send(true) {
+                    // previous receiver already dropped
+                }
             }
         }
         let rt = Arc::clone(self);
@@ -923,9 +955,13 @@ impl KernelRuntime {
             _ = abort_rx.changed() => {
                 if *abort_rx.borrow() {
                     if let Some(tx) = self.write_state().abort_txs.remove(&task_id) {
-                        let _ = tx.send(true);
+                        if let Err(_err) = tx.send(true) {
+                            // receiver already dropped
+                        }
                     }
-                    let _ = tokio::time::timeout(std::time::Duration::from_secs(3), handle).await;
+                    if let Err(err) = tokio::time::timeout(std::time::Duration::from_secs(3), handle).await {
+                        eprintln!("[ha-runtime][design] timeout waiting for aborted member turn failed: {err}");
+                    }
                     return Err("已由用户手动取消".to_string());
                 }
             }
@@ -1439,7 +1475,9 @@ impl KernelRuntime {
                             .delivered_bug_kind
                             .clone()
                             .unwrap_or_else(|| "feature".to_string());
-                        let _ = self.deliver_design_to_bug(&session.design_id, &sync_kind, None);
+                        if let Err(err) = self.deliver_design_to_bug(&session.design_id, &sync_kind, None) {
+                            eprintln!("[ha-runtime][design] deliver_design_to_bug on approval failed: {err}");
+                        }
                     }
                     return;
                 }

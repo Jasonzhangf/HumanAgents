@@ -113,14 +113,19 @@ impl AttachedLogFile {
         }
         if self.written_bytes < MAX_MANAGED_LOG_BYTES {
             let allow = (MAX_MANAGED_LOG_BYTES - self.written_bytes).min(bytes.len());
-            let _ = self.file.write_all(&bytes[..allow]).await;
+            if let Err(err) = self.file.write_all(&bytes[..allow]).await {
+                eprintln!("[ha-runtime][managed_exec] log write_all failed: {err}");
+            }
             self.written_bytes += allow;
         } else if !self.truncated_noted {
             self.truncated_noted = true;
-            let _ = self
+            if let Err(err) = self
                 .file
                 .write_all(b"\n... [managed exec log truncated at 16 MiB]\n")
-                .await;
+                .await
+            {
+                eprintln!("[ha-runtime][managed_exec] log write truncation notice failed: {err}");
+            }
         }
     }
 }
@@ -262,7 +267,9 @@ impl LiveOutputCapture {
         {
             let log_guard = self.log_file.lock().await;
             if let Some(ref lf) = *log_guard {
-                let _ = lf.file.sync_data().await;
+                if let Err(err) = lf.file.sync_data().await {
+                    eprintln!("[ha-runtime][managed_exec] log sync_data failed: {err}");
+                }
             }
         }
         self.current_preview().await
@@ -527,8 +534,11 @@ impl KernelRuntime {
             }
             if let Some(job) = st.managed_exec_jobs.get_mut(&jid) {
                 if job.status == ManagedExecStatus::Running {
-                    let _ =
-                        evaluate_managed_exec_transition(job.status, ManagedExecStatus::Cancelled);
+                    if let Err(err) =
+                        evaluate_managed_exec_transition(job.status, ManagedExecStatus::Cancelled)
+                    {
+                        eprintln!("[ha-runtime][managed_exec] cancel transition failed: {err}");
+                    }
                     job.status = ManagedExecStatus::Cancelled;
                     job.finished_at = Some(now_str.clone());
                     job.error = Some(reason.to_string());
@@ -546,7 +556,9 @@ impl KernelRuntime {
             Self::cancel_managed_exec_for_task_in_state(&mut st, task_id, reason)
         };
         for tx in txs {
-            let _ = tx.send(true);
+            if let Err(_err) = tx.send(true) {
+                // receiver already dropped
+            }
         }
         if changed {
             self.save_managed_exec_jobs();
@@ -826,8 +838,12 @@ impl KernelRuntime {
                     tokio::select! {
                         biased;
                         _ = wait_for_abort_watch(turn_abort_rx) => {
-                            let _ = job_abort_tx.send(true);
-                            let _ = plan_task.await;
+                            if let Err(_err) = job_abort_tx.send(true) {
+                                // receiver already dropped
+                            }
+                            if let Err(err) = plan_task.await {
+                                eprintln!("[ha-runtime][managed_exec] aborted readonly plan join failed: {err}");
+                            }
                             return failed_local_tool_result(
                                 call,
                                 semantic_meta,
@@ -864,8 +880,12 @@ impl KernelRuntime {
                         Vec::new(),
                     ),
                     Err(true) => {
-                        let _ = job_abort_tx.send(true);
-                        let _ = plan_task.await;
+                        if let Err(_err) = job_abort_tx.send(true) {
+                            // receiver already dropped
+                        }
+                        if let Err(err) = plan_task.await {
+                            eprintln!("[ha-runtime][managed_exec] aborted phase1 plan join failed: {err}");
+                        }
                         failed_local_tool_result(
                             call,
                             semantic_meta,
@@ -1118,7 +1138,9 @@ impl KernelRuntime {
                     Phase1WaitOutcome::TurnAborted => {
                         out_pump.abort();
                         err_pump.abort();
-                        let _ = stop_process_group(&mut child, child_pid).await;
+                        if let Err(err) = stop_process_group(&mut child, child_pid).await {
+                            eprintln!("[ha-runtime][managed_exec] stop_process_group on turn abort failed: {err}");
+                        }
                         failed_local_tool_result(
                             call,
                             semantic_meta,
@@ -1154,7 +1176,9 @@ impl KernelRuntime {
                         if let Err(err) = sink.attach_log_file(&log_path).await {
                             out_pump.abort();
                             err_pump.abort();
-                            let _ = stop_process_group(&mut child, child_pid).await;
+                            if let Err(stop_err) = stop_process_group(&mut child, child_pid).await {
+                                eprintln!("[ha-runtime][managed_exec] stop_process_group after attach_log_file error failed: {stop_err}");
+                            }
                             return failed_local_tool_result(call, semantic_meta, err, Vec::new());
                         }
                         let initial_preview = sink.current_preview().await;
@@ -1275,7 +1299,11 @@ impl KernelRuntime {
                                 Err((next_status, reason)) => {
                                     out_pump.abort();
                                     err_pump.abort();
-                                    let _ = stop_process_group(&mut child, child_pid).await;
+                                    if let Err(err) = stop_process_group(&mut child, child_pid).await {
+                                        if !err.contains("No such process") {
+                                            eprintln!("[ha-runtime][managed_exec] detached local stop_process_group failed: {err}");
+                                        }
+                                    }
                                     sink.append_note(&format!("\n[terminated] {reason}\n"))
                                         .await;
                                     let preview = sink.finish_preview().await;
@@ -1491,7 +1519,9 @@ impl KernelRuntime {
             Phase1WaitOutcome::TimedOut | Phase1WaitOutcome::TurnAborted | Phase1WaitOutcome::WaitError(_) => {
                 out_pump.abort();
                 err_pump.abort();
-                let _ = stop_process_group(&mut child, child_pid).await;
+                if let Err(err) = stop_process_group(&mut child, child_pid).await {
+                    eprintln!("[ha-runtime][managed_exec] remote phase1 stop_process_group failed: {err}");
+                }
                 let msg = match phase1 {
                     Phase1WaitOutcome::TimedOut => {
                         format!("remote.exec on `{device}` timed out after {}s", total_timeout_ms / 1000)
@@ -1510,7 +1540,9 @@ impl KernelRuntime {
                 if let Err(err) = sink.attach_log_file(&log_path).await {
                     out_pump.abort();
                     err_pump.abort();
-                    let _ = stop_process_group(&mut child, child_pid).await;
+                    if let Err(stop_err) = stop_process_group(&mut child, child_pid).await {
+                        eprintln!("[ha-runtime][managed_exec] remote stop_process_group after attach_log_file error failed: {stop_err}");
+                    }
                     return Err(ha_operators::fsm::format_agent_error(
                         AgentErrorCode::OperationFailed,
                         &err,
@@ -1578,7 +1610,11 @@ impl KernelRuntime {
                         Err((next_status, reason)) => {
                             out_pump.abort();
                             err_pump.abort();
-                            let _ = stop_process_group(&mut child, child_pid).await;
+                            if let Err(err) = stop_process_group(&mut child, child_pid).await {
+                                if !err.contains("No such process") {
+                                    eprintln!("[ha-runtime][managed_exec] detached remote stop_process_group failed: {err}");
+                                }
+                            }
                             let safe_reason = ha_operators::vault_op::redact_secrets_from_output(
                                 &reason,
                                 &secret_refs,
@@ -2040,10 +2076,12 @@ impl KernelRuntime {
             let mut st = self.write_state();
             for mut rec in items {
                 if rec.status == ManagedExecStatus::Running {
-                    let _ = evaluate_managed_exec_transition(
+                    if let Err(err) = evaluate_managed_exec_transition(
                         rec.status,
                         ManagedExecStatus::InterruptedByRestart,
-                    );
+                    ) {
+                        eprintln!("[ha-runtime][managed_exec] restart recovery transition failed: {err}");
+                    }
                     rec.status = ManagedExecStatus::InterruptedByRestart;
                     rec.finished_at = Some(now_str.clone());
                     rec.error = Some(
@@ -2236,7 +2274,9 @@ pub(crate) fn op_exec_cancel(ctx: &KernelToolCtx<'_>) -> Result<String, String> 
         st.managed_exec_abort_txs.get(jid).cloned()
     };
     if let Some(tx) = abort_tx {
-        let _ = tx.send(true);
+        if let Err(_err) = tx.send(true) {
+            // receiver already dropped
+        }
     } else {
         ctx.rt.complete_managed_exec_job(
             jid,
@@ -2283,14 +2323,22 @@ mod tests {
                 &uuid::Uuid::new_v4().simple().to_string()[..10]
             );
             let preferred = PathBuf::from("/Volumes/extension/tmp/humanagent").join(&suffix);
-            let _ = std::fs::remove_dir_all(&preferred);
+            if let Err(err) = std::fs::remove_dir_all(&preferred) {
+                if err.kind() != std::io::ErrorKind::NotFound {
+                    eprintln!("[ha-runtime][managed_exec] remove preferred test dir failed: {err}");
+                }
+            }
             let path = if std::fs::create_dir_all(&preferred).is_ok() {
                 preferred
             } else {
                 let fallback = std::env::temp_dir()
                     .join("humanagent-managed-exec-tests")
                     .join(&suffix);
-                let _ = std::fs::remove_dir_all(&fallback);
+                if let Err(err) = std::fs::remove_dir_all(&fallback) {
+                    if err.kind() != std::io::ErrorKind::NotFound {
+                        eprintln!("[ha-runtime][managed_exec] remove fallback test dir failed: {err}");
+                    }
+                }
                 std::fs::create_dir_all(&fallback).expect("create temp test dir");
                 fallback
             };
@@ -2300,7 +2348,11 @@ mod tests {
 
     impl Drop for TempExtDir {
         fn drop(&mut self) {
-            let _ = std::fs::remove_dir_all(&self.path);
+            if let Err(err) = std::fs::remove_dir_all(&self.path) {
+                if err.kind() != std::io::ErrorKind::NotFound {
+                    eprintln!("[ha-runtime][managed_exec] cleanup temp dir failed: {err}");
+                }
+            }
         }
     }
 
@@ -2813,8 +2865,8 @@ mod tests {
                 ]),
             ),
         ];
-        let _ = rt
-            .execute_turn_tools(
+        drop(
+            rt.execute_turn_tools(
                 &tid,
                 &snap,
                 &agent_key,
@@ -2826,7 +2878,8 @@ mod tests {
                 &mut abort_rx,
                 mk_turn_state(),
             )
-            .await;
+            .await,
+        );
 
         tokio::time::sleep(Duration::from_millis(250)).await;
         let early_inputs = rt
@@ -2893,8 +2946,8 @@ mod tests {
                 ]),
             ),
         ];
-        let _ = rt
-            .execute_turn_tools(
+        drop(
+            rt.execute_turn_tools(
                 &tid,
                 &snap,
                 &agent_key,
@@ -2906,7 +2959,8 @@ mod tests {
                 &mut abort_rx,
                 mk_turn_state(),
             )
-            .await;
+            .await,
+        );
 
         assert!(rt.has_pending_managed_exec(&tid));
         let status_res = rt
@@ -2978,8 +3032,8 @@ mod tests {
                 ]),
             ),
         ];
-        let _ = rt
-            .execute_turn_tools(
+        drop(
+            rt.execute_turn_tools(
                 &tid,
                 &snap,
                 &agent_key,
@@ -2991,7 +3045,8 @@ mod tests {
                 &mut abort_rx,
                 mk_turn_state(),
             )
-            .await;
+            .await,
+        );
         assert!(data_tmp.path.join("managed-exec-jobs.json").exists());
         let job_id = rt.list_managed_exec_jobs(Some(&tid))[0].job_id.clone();
         drop(rt);

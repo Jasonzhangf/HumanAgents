@@ -601,7 +601,7 @@ impl KernelRuntime {
                     &reason,
                     schedule,
                 )?;
-                let _ = self.delete_patrol_job(id)?;
+                self.delete_patrol_job(id)?;
                 Ok(json!({
                     "ok": true,
                     "reclassifiedAs": "project_timer",
@@ -779,8 +779,12 @@ impl KernelRuntime {
                 }
                 Ok(None) => {
                     if std::time::Instant::now() >= deadline {
-                        let _ = child.kill();
-                        let _ = child.wait();
+                        if let Err(err) = child.kill() {
+                            eprintln!("[ha-runtime][patrol_jobs] child kill failed: {err}");
+                        }
+                        if let Err(err) = child.wait() {
+                            eprintln!("[ha-runtime][patrol_jobs] child wait failed: {err}");
+                        }
                         return (
                             true,
                             None,
@@ -1064,7 +1068,7 @@ impl KernelRuntime {
             }
             PatrolScheduleGateDecision::RecoverStaleAndRun => {
                 if let Some(ref stale_tid) = prev_active_tid {
-                    let _ = self.remove_task_entry(stale_tid);
+                    let _removed = self.remove_task_entry(stale_tid);
                     let mut st = self.state.write().unwrap_or_else(|e| e.into_inner());
                     if let Some(j) = st.patrol_jobs.get_mut(id) {
                         j.delta_log.push(PatrolDeltaEntry {
@@ -1251,18 +1255,20 @@ impl KernelRuntime {
 
         // Only external-event wakeups extend the event silence window; normal periodic ticks stay on schedule.
         if is_external_event && !manual {
-            let _ = self.silence_patrol_source(
+            if let Err(err) = self.silence_patrol_source(
                 &silence_key,
                 crate::patrol_pool::DEFAULT_PATROL_SILENCE_SECS,
                 "auto_post_wakeup_silence_external_event",
                 "patrol-trigger-guard",
                 false,
-            );
+            ) {
+                eprintln!("[ha-runtime][patrol_jobs] silence_patrol_source failed: {err}");
+            }
         }
 
         // Prune previous ephemeral no-change patrol task so periodic runs stay O(1) on disk.
         if let Some(ref old_ephemeral_tid) = prev_ephemeral_tid {
-            let _ = self.remove_task_entry(old_ephemeral_tid);
+            let _removed = self.remove_task_entry(old_ephemeral_tid);
         }
 
         let job = {
@@ -1646,7 +1652,7 @@ impl KernelRuntime {
                     );
                 }
                 if let Some(old_tid) = old_ephemeral_to_prune {
-                    let _ = self.remove_task_entry(&old_tid);
+                    let _removed = self.remove_task_entry(&old_tid);
                 }
                 self.save_patrol_jobs();
                 self.broadcast_update(
@@ -1886,7 +1892,7 @@ impl KernelRuntime {
             untriaged.len(),
             item_lines.join("\n")
         );
-        let _ = self.enqueue_inbox_item(crate::inbox::InboxEnqueueInput {
+        if let Err(err) = self.enqueue_inbox_item(crate::inbox::InboxEnqueueInput {
             target_agent_key: ha_types::DEFAULT_CEO_AGENT_KEY.to_string(),
             project_id: Some(ha_types::DEFAULT_GLOBAL_PROJECT_ID.to_string()),
             category: ha_types::InboxCategory::Watchdog,
@@ -1900,13 +1906,17 @@ impl KernelRuntime {
             dedupe_key: Some("legacy_project_patrol_triage".to_string()),
             ref_task_id: None,
             ref_ticket_id: None,
-        });
-        let _ = self.send_agent_comm(
+        }) {
+            eprintln!("[ha-runtime][patrol_jobs] enqueue_inbox_item failed: {err}");
+        }
+        if let Err(err) = self.send_agent_comm(
             "framework-patrol-governance",
             ha_types::DEFAULT_CEO_AGENT_KEY,
             "[启动巡检归口分流] 发现历史项目级巡检任务待归口",
             &summary,
-        );
+        ) {
+            eprintln!("[ha-runtime][patrol_jobs] send_agent_comm failed: {err}");
+        }
         untriaged.len()
     }
 
@@ -1972,7 +1982,7 @@ impl KernelRuntime {
         if migrated_dirty {
             self.save_patrol_jobs();
         }
-        let _ = self.enqueue_legacy_project_patrol_triage_for_ceo();
+        let _triaged_count = self.enqueue_legacy_project_patrol_triage_for_ceo();
 
         if tokio::runtime::Handle::try_current().is_err() {
             return;
@@ -2008,7 +2018,9 @@ impl KernelRuntime {
                     continue;
                 }
                 for jid in due_ids {
-                    let _ = rt.trigger_patrol_job_async(&jid, false).await;
+                    if let Err(err) = rt.trigger_patrol_job_async(&jid, false).await {
+                        eprintln!("[ha-runtime][patrol_jobs] trigger_patrol_job_async failed: {err}");
+                    }
                 }
             }
         });

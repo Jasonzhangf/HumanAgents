@@ -65,13 +65,17 @@ impl KernelRuntime {
             (existed, abort_tx, exec_txs, exec_changed)
         };
         for tx in exec_txs {
-            let _ = tx.send(true);
+            if let Err(_err) = tx.send(true) {
+                // receiver already dropped
+            }
         }
         if exec_changed {
             self.save_managed_exec_jobs();
         }
         if let Some(tx) = abort_tx {
-            let _ = tx.send(true);
+            if let Err(_err) = tx.send(true) {
+                // receiver already dropped
+            }
         }
         if existed {
             self.prune_external_task_caches(task_id);
@@ -224,7 +228,9 @@ impl KernelRuntime {
                 }
             };
             for tx in exec_txs {
-                let _ = tx.send(true);
+                if let Err(_err) = tx.send(true) {
+                    // receiver already dropped
+                }
             }
             if exec_changed {
                 self.save_managed_exec_jobs();
@@ -455,13 +461,17 @@ impl KernelRuntime {
             (st.abort_txs.remove(task_id), exec_txs, exec_changed)
         };
         for tx in exec_txs {
-            let _ = tx.send(true);
+            if let Err(_err) = tx.send(true) {
+                // receiver already dropped
+            }
         }
         if exec_changed {
             self.save_managed_exec_jobs();
         }
         if let Some(tx) = abort_tx {
-            let _ = tx.send(true);
+            if let Err(_err) = tx.send(true) {
+                // receiver already dropped
+            }
         }
         self.prune_external_task_caches(task_id);
         self.cascade_close_reviewed_children(task_id, normalized_outcome);
@@ -472,7 +482,7 @@ impl KernelRuntime {
         );
         self.notify_dag_reevaluation(task_id, "task_closed");
         self.drain_queue();
-        let _ = self.inspect_task_anomalies();
+        drop(self.inspect_task_anomalies());
         self.get_task(task_id)
             .ok_or_else(|| KernelError::UnknownTask(task_id.to_string()))
     }
@@ -594,7 +604,9 @@ impl KernelRuntime {
         if sweep_plan.can_reclaim_heavy_blobs {
             let summaries_path = self.evicted_summaries_path();
             if let Some(parent) = summaries_path.parent() {
-                let _ = std::fs::create_dir_all(parent);
+                if let Err(err) = std::fs::create_dir_all(parent) {
+                    eprintln!("[ha-runtime][task_archive] create_dir_all evicted summaries parent failed: {err}");
+                }
             }
             let backup_mount_ok = match self.config.sessions_backup_dir.as_ref() {
                 Some(backup_root) => match ensure_backup_mount_ready(backup_root) {
@@ -713,12 +725,14 @@ impl KernelRuntime {
         self.last_storage_alert_epoch.store(now_secs, Ordering::Relaxed);
 
         let full_text = format!("[{subject}] {body}");
-        let _ = self.send_agent_comm(
+        if let Err(err) = self.send_agent_comm(
             "system:storage-retention",
             ha_types::DEFAULT_CEO_AGENT_KEY,
             subject,
             body,
-        );
+        ) {
+            eprintln!("[ha-runtime][task_archive] send_agent_comm storage alert failed: {err}");
+        }
         self.append_chat(
             "system",
             &full_text,
@@ -744,12 +758,15 @@ impl KernelRuntime {
                     body,
                 );
                 handle.spawn(async move {
-                    let _ = client
+                    if let Err(err) = client
                         .post(&url)
                         .timeout(std::time::Duration::from_secs(10))
                         .json(&payload)
                         .send()
-                        .await;
+                        .await
+                    {
+                        eprintln!("[ha-runtime][task_archive] remote storage alert post failed: {err}");
+                    }
                 });
             }
         }
@@ -764,10 +781,13 @@ impl KernelRuntime {
             tokio::time::sleep(std::time::Duration::from_secs(60)).await;
             loop {
                 let rt_bg = std::sync::Arc::clone(&rt);
-                let _ = tokio::task::spawn_blocking(move || {
-                    let _ = rt_bg.run_storage_retention_sweep();
+                if let Err(err) = tokio::task::spawn_blocking(move || {
+                    drop(rt_bg.run_storage_retention_sweep());
                 })
-                .await;
+                .await
+                {
+                    eprintln!("[ha-runtime][task_archive] storage retention sweep task join failed: {err}");
+                }
                 tokio::time::sleep(std::time::Duration::from_secs(3600)).await;
             }
         });
@@ -849,7 +869,7 @@ fn ensure_backup_mount_ready(backup_root: &std::path::Path) -> Result<(), String
     }
     #[cfg(not(unix))]
     {
-        let _ = (container, mount_root);
+        drop((container, mount_root));
         Ok(())
     }
 }
@@ -863,7 +883,11 @@ fn copy_file_bytes(src: &std::path::Path, dst: &std::path::Path) -> std::io::Res
         Ok(bytes)
     });
     if res.is_err() {
-        let _ = std::fs::remove_file(dst);
+        if let Err(err) = std::fs::remove_file(dst) {
+            if err.kind() != std::io::ErrorKind::NotFound {
+                eprintln!("[ha-runtime][task_archive] cleanup partial copy dst failed: {err}");
+            }
+        }
     }
     res
 }

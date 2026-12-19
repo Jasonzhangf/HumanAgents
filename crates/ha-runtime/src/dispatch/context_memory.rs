@@ -1,4 +1,7 @@
-use super::{ok_json, BoxToolFuture, KernelToolCtx};
+use super::{
+    err_outcome, err_text, ok_payload, ok_text, BoxToolFuture, DispatchArgsExt, KernelToolCtx,
+};
+use ha_operators::fsm::AgentErrorCode;
 use ha_types::{ApprovalChannel, TaskStage, DEFAULT_GLOBAL_PROJECT_ID};
 use serde_json::{json, Value};
 use std::collections::HashSet;
@@ -12,7 +15,7 @@ pub(super) fn op_scope_status(ctx: &KernelToolCtx<'_>) -> Result<String, String>
     } else {
         ctx.snap.project_id.as_deref()
     };
-    Ok(ctx.rt.scope_status(ctx.holder, pid).to_string())
+    ok_text(ctx.rt.scope_status(ctx.holder, pid).to_string())
 }
 
 pub(super) fn op_policy_manage(ctx: &KernelToolCtx<'_>) -> Result<String, String> {
@@ -43,7 +46,7 @@ pub(super) fn op_policy_manage(ctx: &KernelToolCtx<'_>) -> Result<String, String
             &ctx.snap.write_scope,
             &ctx.snap.approved_extra_paths,
         );
-        return ok_json(json!({
+        return ok_payload(json!({
             "ok": true,
             "actor": ctx.holder,
             "actorRole": actor_role,
@@ -74,7 +77,7 @@ pub(super) fn op_policy_manage(ctx: &KernelToolCtx<'_>) -> Result<String, String
                 .rt
                 .register_project_worktree_path(pid, path)
                 .map_err(|e| e.to_string())?;
-            ok_json(json!({ "ok": true, "action": action, "projectId": pid, "allowedPaths": paths }))
+            ok_payload(json!({ "ok": true, "action": action, "projectId": pid, "allowedPaths": paths }))
         }
         ha_types::PolicyActionKind::RemoveAllowedPath => {
             let pid = plan_pid.ok_or("remove_allowed_path 仅支持绑定到具体 projectId")?;
@@ -84,7 +87,7 @@ pub(super) fn op_policy_manage(ctx: &KernelToolCtx<'_>) -> Result<String, String
                 .rt
                 .remove_agent_allowed_path(&explicit_key, path)
                 .map_err(|e| e.to_string())?;
-            ok_json(json!({ "ok": true, "action": action, "projectId": pid, "allowedPaths": paths }))
+            ok_payload(json!({ "ok": true, "action": action, "projectId": pid, "allowedPaths": paths }))
         }
         ha_types::PolicyActionKind::UpdatePolicy => match &plan.scope {
             ha_types::PolicyScope::Global => {
@@ -102,7 +105,7 @@ pub(super) fn op_policy_manage(ctx: &KernelToolCtx<'_>) -> Result<String, String
                     .rt
                     .set_runtime_policy_overrides(cur, Some(ctx.holder))
                     .map_err(|e| e.to_string())?;
-                ok_json(json!({
+                ok_payload(json!({
                     "ok": true,
                     "scope": "global",
                     "policyTable": ha_operators::fsm::export_effective_policy_table_json(&saved),
@@ -125,7 +128,7 @@ pub(super) fn op_policy_manage(ctx: &KernelToolCtx<'_>) -> Result<String, String
                     .rt
                     .set_project_policy_override(pid, pov, Some(ctx.holder))
                     .map_err(|e| e.to_string())?;
-                ok_json(json!({
+                ok_payload(json!({
                     "ok": true,
                     "scope": "project",
                     "projectId": pid,
@@ -146,7 +149,7 @@ pub(super) fn op_inbox_list(ctx: &KernelToolCtx<'_>) -> Result<String, String> {
         category,
         ctx.args.bool_or("includeDone", false),
     );
-    ok_json(json!({ "ok": true, "agentKey": ctx.holder, "count": items.len(), "items": items }))
+    ok_payload(json!({ "ok": true, "agentKey": ctx.holder, "count": items.len(), "items": items }))
 }
 
 pub(super) fn op_inbox_claim(ctx: &KernelToolCtx<'_>) -> Result<String, String> {
@@ -155,7 +158,7 @@ pub(super) fn op_inbox_claim(ctx: &KernelToolCtx<'_>) -> Result<String, String> 
         .rt
         .claim_inbox_items(Some(ctx.holder), &ids, Some(ctx.task_id))
         .map_err(|e| e.to_string())?;
-    ok_json(json!({ "ok": true, "claimedCount": claimed.len(), "claimed": claimed }))
+    ok_payload(json!({ "ok": true, "claimedCount": claimed.len(), "claimed": claimed }))
 }
 
 pub(super) fn op_inbox_complete(ctx: &KernelToolCtx<'_>) -> Result<String, String> {
@@ -164,7 +167,7 @@ pub(super) fn op_inbox_complete(ctx: &KernelToolCtx<'_>) -> Result<String, Strin
         .rt
         .complete_inbox_items(ctx.holder, &ids, ctx.args.bool_or("dismiss", false))
         .map_err(|e| e.to_string())?;
-    ok_json(json!({ "ok": true, "updatedCount": updated.len(), "items": updated }))
+    ok_payload(json!({ "ok": true, "updatedCount": updated.len(), "items": updated }))
 }
 
 pub(super) fn op_board_read(ctx: &KernelToolCtx<'_>) -> Result<String, String> {
@@ -179,15 +182,16 @@ pub(super) fn op_board_read(ctx: &KernelToolCtx<'_>) -> Result<String, String> {
                 .project_center_projection(center_pid, root_scope, Some(ctx.holder)),
         );
     }
-    Ok(out.to_string())
+    ok_text(out.to_string())
 }
 
 pub(super) fn op_session_list(ctx: &KernelToolCtx<'_>) -> Result<String, String> {
     let pid = ctx.args.str("projectId").or(ctx.snap.project_id.as_deref());
-    Ok(ctx
-        .rt
-        .list_agent_sessions_summary(ctx.holder, pid)
-        .to_string())
+    ok_text(
+        ctx.rt
+            .list_agent_sessions_summary(ctx.holder, pid)
+            .to_string(),
+    )
 }
 
 pub(super) fn op_checkpoint_search(ctx: &KernelToolCtx<'_>) -> Result<String, String> {
@@ -198,7 +202,7 @@ pub(super) fn op_checkpoint_search(ctx: &KernelToolCtx<'_>) -> Result<String, St
         ctx.args.str("onDate"),
         ctx.args.str("sort") == Some("asc"),
     );
-    ok_json(json!({ "count": results.len(), "checkpoints": results }))
+    ok_payload(json!({ "count": results.len(), "checkpoints": results }))
 }
 
 pub(super) fn op_checkpoint_edit(ctx: &KernelToolCtx<'_>) -> Result<String, String> {
@@ -214,7 +218,7 @@ pub(super) fn op_checkpoint_edit(ctx: &KernelToolCtx<'_>) -> Result<String, Stri
             ctx.args.str("detail"),
         )
         .map_err(|e| e.to_string())?;
-    ok_json(json!({ "edited": true, "taskId": t.snapshot.task_id }))
+    ok_payload(json!({ "edited": true, "taskId": t.snapshot.task_id }))
 }
 
 pub(super) fn op_checkpoint_prune(ctx: &KernelToolCtx<'_>) -> Result<String, String> {
@@ -227,7 +231,7 @@ pub(super) fn op_checkpoint_prune(ctx: &KernelToolCtx<'_>) -> Result<String, Str
         ctx.args.str("onDate"),
         ctx.args.bool_or("dryRun", false),
     );
-    Ok(res.to_string())
+    ok_text(res.to_string())
 }
 
 fn load_full_task_snapshot(rt: &crate::KernelRuntime, tid: &str) -> Option<ha_types::TaskSnapshot> {
@@ -298,17 +302,22 @@ pub(super) fn op_checkpoint_read(ctx: &KernelToolCtx<'_>) -> Result<String, Stri
         if let Some(obj) = resp.as_object_mut() {
             obj.insert(
                 "traceCheckpointId".into(),
-                json!(selected.map(|c| c.checkpoint_id.clone())),
+                selected
+                    .map(|c| Value::from(c.checkpoint_id.as_str()))
+                    .unwrap_or(Value::Null),
             );
-            obj.insert("traceFromSeq".into(), json!(from_seq));
-            obj.insert("traceToSeq".into(), json!(to_seq));
-            obj.insert("traceTotal".into(), json!(total));
-            obj.insert("traceHasMore".into(), json!(has_more));
+            obj.insert("traceFromSeq".into(), Value::from(from_seq));
+            obj.insert(
+                "traceToSeq".into(),
+                to_seq.map(Value::from).unwrap_or(Value::Null),
+            );
+            obj.insert("traceTotal".into(), Value::from(total));
+            obj.insert("traceHasMore".into(), Value::from(has_more));
             obj.insert("traceEntries".into(), Value::Array(page));
         }
     }
 
-    ok_json(resp)
+    ok_payload(resp)
 }
 
 fn collect_live_branch_child_ids(
@@ -421,7 +430,7 @@ pub(super) fn op_checkpoint_tree(ctx: &KernelToolCtx<'_>) -> Result<String, Stri
     let abandoned_branches =
         ha_operators::checkpoint_tree_op::project_abandoned_branches_json(&snap.checkpoints);
 
-    ok_json(json!({
+    ok_payload(json!({
         "taskId": tid,
         "activeCheckpointId": lineage.active_checkpoint_id,
         "branchEpoch": snap.branch_epoch,
@@ -535,7 +544,7 @@ pub(super) fn op_checkpoint_save(ctx: &KernelToolCtx<'_>) -> Result<String, Stri
         }),
     );
 
-    ok_json(json!({
+    ok_payload(json!({
         "saved": true,
         "checkpointId": saved_ckpt.checkpoint_id,
         "parentCheckpointId": saved_ckpt.parent_checkpoint_id,
@@ -742,7 +751,7 @@ pub(super) fn op_checkpoint_load(ctx: KernelToolCtx<'_>) -> BoxToolFuture<'_> {
                 ),
             );
         }
-        branched_data.insert("cancelledExecJobs".into(), json!(cancelled_exec_jobs));
+        branched_data.insert("cancelledExecJobs".into(), Value::from(cancelled_exec_jobs));
 
         let mut synthetic_abandoned_id: Option<String> = None;
         let mut abandoned_seq_range: Option<(u64, u64)> = None;
@@ -753,8 +762,8 @@ pub(super) fn op_checkpoint_load(ctx: KernelToolCtx<'_>) -> BoxToolFuture<'_> {
                 "abandonedBranchCheckpointId".into(),
                 Value::String(branch_cid.clone()),
             );
-            branched_data.insert("abandonedTailFromSeq".into(), json!(tail_from));
-            branched_data.insert("abandonedTailToSeq".into(), json!(max_seq));
+            branched_data.insert("abandonedTailFromSeq".into(), Value::from(tail_from));
+            branched_data.insert("abandonedTailToSeq".into(), Value::from(max_seq));
             synthetic_abandoned_id = Some(branch_cid);
             abandoned_seq_range = Some((tail_from, max_seq));
         } else if let Some(first_abandoned_id) = abandoned_ids.first() {
@@ -869,7 +878,7 @@ pub(super) fn op_checkpoint_load(ctx: KernelToolCtx<'_>) -> BoxToolFuture<'_> {
             }),
         );
 
-        ok_json(json!({
+        ok_payload(json!({
             "loaded": true,
             "targetCheckpointId": target_id,
             "branchEpoch": new_branch_epoch,
@@ -1049,7 +1058,7 @@ pub(super) fn op_swarm_list(ctx: &KernelToolCtx<'_>) -> Result<String, String> {
             if let Some(obj) = v.as_object_mut() {
                 obj.insert(
                     "bugIds".into(),
-                    json!(resolve_projected_task_bug_ids(ctx.rt, &tid)),
+                    Value::from(resolve_projected_task_bug_ids(ctx.rt, &tid)),
                 );
             }
             v
@@ -1099,17 +1108,22 @@ pub(super) fn op_swarm_list(ctx: &KernelToolCtx<'_>) -> Result<String, String> {
                     view.items
                         .into_iter()
                         .map(|item| {
-                            let mut bv = json!(item.bug);
+                            let mut bv =
+                                serde_json::to_value(&item.bug).unwrap_or(Value::Null);
                             if let Some(bobj) = bv.as_object_mut() {
-                                bobj.insert("availableOperations".into(), json!(item.operations));
+                                bobj.insert(
+                                    "availableOperations".into(),
+                                    serde_json::to_value(&item.operations)
+                                        .unwrap_or(Value::Null),
+                                );
                             }
                             bv
                         })
                         .collect()
                 })
                 .unwrap_or_default();
-            obj.insert("tickets".into(), json!(tickets));
-            obj.insert("openBugs".into(), json!(bugs));
+            obj.insert("tickets".into(), Value::Array(tickets));
+            obj.insert("openBugs".into(), Value::Array(bugs));
         }
         if include_history {
             obj.insert(
@@ -1118,20 +1132,20 @@ pub(super) fn op_swarm_list(ctx: &KernelToolCtx<'_>) -> Result<String, String> {
             );
         }
     }
-    ok_json(out)
+    ok_payload(out)
 }
 
 pub(super) fn op_swarm_read(ctx: &KernelToolCtx<'_>) -> Result<String, String> {
     let explicit_task_id = ctx.args.trimmed("taskId");
     let ticket_id_arg = ctx.args.trimmed("ticketId");
-    let ckpt_filter = ctx.args.alias_trimmed(&["checkpointId", "indexId"]);
+    let ckpt_filter = ctx.args.opt_str_any(&["checkpointId", "indexId"]);
     let include_transcript = ctx.args.bool_or("includeTranscript", true);
 
     if explicit_task_id.is_none() {
         if let Some(tkt_id) = ticket_id_arg {
             let ticket = ctx.rt.get_structured_ticket(tkt_id).ok_or_else(|| {
-                ha_operators::fsm::format_agent_error(
-                    ha_operators::fsm::AgentErrorCode::ResourceNotFound,
+                err_text(
+                    AgentErrorCode::ResourceNotFound,
                     &format!("unknown ticket: {tkt_id}"),
                 )
             })?;
@@ -1139,7 +1153,7 @@ pub(super) fn op_swarm_read(ctx: &KernelToolCtx<'_>) -> Result<String, String> {
                 .linked_task_id
                 .as_deref()
                 .and_then(|ltid| ctx.rt.get_task_full(ltid));
-            return ok_json(json!({
+            return ok_payload(json!({
                 "ok": true,
                 "ticket": ctx.rt.project_single_ticket(&ticket),
                 "linkedTask": linked_task,
@@ -1149,7 +1163,8 @@ pub(super) fn op_swarm_read(ctx: &KernelToolCtx<'_>) -> Result<String, String> {
 
     let tid = explicit_task_id.unwrap_or(ctx.task_id);
     let inspect_raw = super::task_mutate::op_task_inspect(ctx)?;
-    let mut inspect_val: Value = serde_json::from_str(&inspect_raw).unwrap_or_else(|_| json!({}));
+    let mut inspect_val: Value =
+        serde_json::from_str(&inspect_raw).unwrap_or_else(|_| Value::Object(serde_json::Map::new()));
     let full_snap_opt = load_full_task_snapshot(ctx.rt, tid);
     let layers = ctx.rt.store.get_checkpoint_index_layers(tid);
     let mut ckpts = full_snap_opt
@@ -1216,24 +1231,36 @@ pub(super) fn op_swarm_read(ctx: &KernelToolCtx<'_>) -> Result<String, String> {
 
     if let Some(obj) = inspect_val.as_object_mut() {
         if let Some(ref s) = full_snap_opt {
-            obj.insert("swarmRole".into(), json!(classify_swarm_role_label(s)));
+            obj.insert("swarmRole".into(), Value::from(classify_swarm_role_label(s)));
             if obj.get("checkpoint").is_none() || obj.get("checkpoint") == Some(&Value::Null) {
-                obj.insert("checkpoint".into(), json!(s.checkpoint));
+                obj.insert(
+                    "checkpoint".into(),
+                    serde_json::to_value(&s.checkpoint).unwrap_or(Value::Null),
+                );
             }
         }
         if let Some(es) = eff_status_opt {
-            obj.insert("status".into(), json!(es));
+            obj.insert("status".into(), serde_json::to_value(es).unwrap_or(Value::Null));
         }
         if let Some(ops) = avail_ops_opt {
-            obj.insert("availableOperations".into(), json!(ops));
+            obj.insert(
+                "availableOperations".into(),
+                serde_json::to_value(ops).unwrap_or(Value::Null),
+            );
         }
         obj.insert(
             "bugIds".into(),
-            json!(resolve_projected_task_bug_ids(ctx.rt, tid)),
+            Value::from(resolve_projected_task_bug_ids(ctx.rt, tid)),
         );
-        obj.insert("children".into(), json!(sorted_children));
-        obj.insert("indexLayers".into(), json!(layers));
-        obj.insert("checkpoints".into(), json!(ckpts));
+        obj.insert("children".into(), Value::Array(sorted_children));
+        obj.insert(
+            "indexLayers".into(),
+            serde_json::to_value(layers).unwrap_or(Value::Null),
+        );
+        obj.insert(
+            "checkpoints".into(),
+            serde_json::to_value(ckpts).unwrap_or(Value::Null),
+        );
         if let Some(tkt) = linked_ticket {
             obj.insert("ticket".into(), ctx.rt.project_single_ticket(&tkt));
         }
@@ -1270,10 +1297,10 @@ pub(super) fn op_swarm_read(ctx: &KernelToolCtx<'_>) -> Result<String, String> {
                     })
                 })
                 .collect();
-            obj.insert("recentTranscript".into(), json!(transcript));
+            obj.insert("recentTranscript".into(), Value::Array(transcript));
         }
     }
-    ok_json(inspect_val)
+    ok_payload(inspect_val)
 }
 
 pub(super) fn op_workspace_create(ctx: KernelToolCtx<'_>) -> BoxToolFuture<'_> {
@@ -1281,7 +1308,7 @@ pub(super) fn op_workspace_create(ctx: KernelToolCtx<'_>) -> BoxToolFuture<'_> {
         let can_manage_global_workspace =
             ha_operators::fsm::lookup_role_policy_for_key(ctx.holder, None, false)
                 .can_manage_global_workspace;
-        let raw_cwd = ctx.args.alias_trimmed(&["cwd", "rootPath"]).unwrap_or("");
+        let raw_cwd = ctx.args.opt_str_any(&["cwd", "rootPath"]).unwrap_or("");
         let name = ctx.args.trimmed_or("name", "");
         let project_name = ctx.args.trimmed("projectName").map(String::from);
         let create_if_missing = ctx.args.bool_or("createIfMissing", false);
@@ -1323,8 +1350,8 @@ pub(super) fn op_workspace_create(ctx: KernelToolCtx<'_>) -> BoxToolFuture<'_> {
 
         if admitted.need_mkdir_local {
             std::fs::create_dir_all(std::path::Path::new(&admitted.raw_cwd)).map_err(|e| {
-                ha_operators::fsm::format_agent_error(
-                    ha_operators::fsm::AgentErrorCode::OperationFailed,
+                err_text(
+                    AgentErrorCode::OperationFailed,
                     &format!("创建本地目录失败（{}）：{e}", admitted.raw_cwd),
                 )
             })?;
@@ -1393,7 +1420,7 @@ pub(super) fn op_workspace_create(ctx: KernelToolCtx<'_>) -> BoxToolFuture<'_> {
         let explicit_key = proj_id
             .as_deref()
             .map(|pid| ha_types::agent_key_for_project(pid, ha_types::ConsoleAgentRole::Explicit));
-        ok_json(json!({
+        ok_payload(json!({
             "ok": true,
             "alreadyExists": already_exists,
             "workspace": ws,
@@ -1422,7 +1449,7 @@ pub(super) fn op_memory_commit_default(ctx: &KernelToolCtx<'_>) -> Result<String
         title,
         content,
     );
-    ok_json(json!({ "committed": true, "projectId": pid, "layer": "stream" }))
+    ok_payload(json!({ "committed": true, "projectId": pid, "layer": "stream" }))
 }
 
 pub(super) fn op_memory_propose_approval(ctx: &KernelToolCtx<'_>) -> Result<String, String> {
@@ -1456,7 +1483,7 @@ pub(super) fn op_memory_propose_approval(ctx: &KernelToolCtx<'_>) -> Result<Stri
         &full_content,
         target_skill.as_deref(),
     );
-    ok_json(json!({ "proposed": true, "entry": entry }))
+    ok_payload(json!({ "proposed": true, "entry": entry }))
 }
 
 pub(super) fn op_swarm_post(ctx: &KernelToolCtx<'_>) -> Result<String, String> {
@@ -1484,15 +1511,14 @@ pub(super) fn op_swarm_post(ctx: &KernelToolCtx<'_>) -> Result<String, String> {
             &mentions,
         )
         .map_err(|e| e.to_string())?;
-    ok_json(out)
+    ok_payload(out)
 }
 
 pub(super) fn op_swarm_board(ctx: &KernelToolCtx<'_>) -> Result<String, String> {
-    let since = ctx.call.arguments.get("since").and_then(Value::as_u64);
+    let since = ctx.args.opt_u64("since");
     let seqs: Option<Vec<u64>> = ctx
-        .call
-        .arguments
-        .get("seqs")
+        .args
+        .raw("seqs")
         .and_then(Value::as_array)
         .map(|arr| arr.iter().filter_map(Value::as_u64).collect());
     let limit = ctx.args.u64_or("limit", 20).clamp(1, 100) as usize;
@@ -1505,7 +1531,7 @@ pub(super) fn op_swarm_board(ctx: &KernelToolCtx<'_>) -> Result<String, String> 
         limit,
         include_roster,
     );
-    ok_json(out)
+    ok_payload(out)
 }
 
 pub(super) fn op_swarm_model(ctx: &KernelToolCtx<'_>) -> Result<String, String> {
@@ -1521,20 +1547,20 @@ pub(super) fn op_swarm_model(ctx: &KernelToolCtx<'_>) -> Result<String, String> 
     if !ha_types::is_global_project(caller_proj)
         && !ctx.rt.task_belongs_to_project(&target.snapshot, caller_proj)
     {
-        return Err(ha_operators::fsm::format_agent_error(
-            ha_operators::fsm::AgentErrorCode::CrossProjectAccessDenied,
+        return err_outcome(
+            AgentErrorCode::CrossProjectAccessDenied,
             "跨项目封装红线：禁止切换其他项目任务的模型配置",
-        ));
+        );
     }
     let provider_id = ctx.args.trimmed("providerId");
-    let model = ctx.args.alias_trimmed(&["model", "modelOverride"]);
+    let model = ctx.args.opt_str_any(&["model", "modelOverride"]);
     let reason = ctx.args.trimmed("reason");
     let resume = ctx.args.bool_or("resume", false);
     let out = ctx
         .rt
         .switch_task_model(target_tid, ctx.holder, provider_id, model, reason, resume)
         .map_err(|e| e.to_string())?;
-    ok_json(out)
+    ok_payload(out)
 }
 
 pub(super) fn op_tool_help(ctx: &KernelToolCtx<'_>) -> Result<String, String> {
@@ -1553,7 +1579,7 @@ pub(super) fn op_tool_help(ctx: &KernelToolCtx<'_>) -> Result<String, String> {
         group,
         &names,
     );
-    ok_json(out)
+    ok_payload(out)
 }
 
 pub(super) fn op_tool_call_fallback(_ctx: &KernelToolCtx<'_>) -> Result<String, String> {

@@ -1,19 +1,84 @@
-use super::{ok_json, BoxToolFuture, KernelToolCtx};
-use crate::CreateTrustLevel;
-use ha_operators::fsm::{format_agent_error, AgentErrorCode};
+use super::{err_outcome, err_text, ok_payload, BoxToolFuture, DispatchArgsExt, KernelToolCtx};
+use crate::{CreateTrustLevel, ProjectedTask};
+use ha_operators::fsm::AgentErrorCode;
 use ha_operators::subjects::s4_swarm_spawn::{
     expand_swarm_spawn_shards_with_policy, format_swarm_spawn_board_brief, s4_swarm_task_spawn,
     AdmittedSwarmSpawnPlan, SwarmSpawnContext, SwarmTaskSpawnRequest, SwarmTaskSpawnRequestBody,
 };
-use ha_types::TicketStatus;
+use ha_types::{TaskSnapshot, TicketStatus};
 use pipeline_runtime::ontology::CompositeChip;
-use serde_json::{json, Value};
+use serde::Serialize;
+use serde_json::Value;
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct ShardedSpawnPayload {
+    ok: bool,
+    sharded: bool,
+    count: usize,
+    tasks: Vec<SwarmSpawnPayload>,
+}
+
+#[derive(Serialize)]
+#[serde(untagged)]
+enum SwarmSpawnPayload {
+    Replayed(Box<ReplayedSpawnPayload>),
+    Steered(Box<SteeredSpawnPayload>),
+    Coalesced(CoalescedSpawnPayload),
+    Created(Box<CreatedSpawnPayload>),
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct ReplayedSpawnPayload {
+    #[serde(flatten)]
+    task: ProjectedTask,
+    snapshot: TaskSnapshot,
+    swarm_role: &'static str,
+    reused: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    next_action_hint: Option<&'static str>,
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct SteeredSpawnPayload {
+    steered: bool,
+    delivery_mode: &'static str,
+    task_id: String,
+    task: ProjectedTask,
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct CoalescedSpawnPayload {
+    ok: bool,
+    reused: bool,
+    task_id: String,
+    conflict_bug_id: String,
+    agent_key: String,
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct CreatedSpawnPayload {
+    #[serde(flatten)]
+    task: ProjectedTask,
+    snapshot: TaskSnapshot,
+    swarm_role: &'static str,
+    canonical_dispatch_kind: &'static str,
+    inherited_bug_ids: Vec<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    write_scope_stripped_for_readonly_role: Option<bool>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    next_action_hint: Option<&'static str>,
+}
 
 pub(super) fn op_task_create(ctx: KernelToolCtx<'_>) -> BoxToolFuture<'_> {
     Box::pin(async move {
         let target_pid = ctx
             .args
-            .alias_trimmed(&["projectId", "project_id"])
+            .opt_str_any(&["projectId", "project_id"])
             .or(ctx.snap.project_id.as_deref())
             .unwrap_or(ha_types::DEFAULT_GLOBAL_PROJECT_ID);
         let shard_policy = ha_operators::fsm::evaluate_project_swarm_concurrency_policy(
@@ -35,19 +100,19 @@ pub(super) fn op_task_create(ctx: KernelToolCtx<'_>) -> BoxToolFuture<'_> {
                 };
                 results.push(execute_single_swarm_spawn(shard_ctx).await?);
             }
-            return ok_json(json!({
-                "ok": true,
-                "sharded": true,
-                "count": results.len(),
-                "tasks": results,
-            }));
+            return ok_payload(ShardedSpawnPayload {
+                ok: true,
+                sharded: true,
+                count: results.len(),
+                tasks: results,
+            });
         }
         let val = execute_single_swarm_spawn(ctx).await?;
-        ok_json(val)
+        ok_payload(val)
     })
 }
 
-async fn execute_single_swarm_spawn(ctx: KernelToolCtx<'_>) -> Result<Value, String> {
+async fn execute_single_swarm_spawn(ctx: KernelToolCtx<'_>) -> Result<SwarmSpawnPayload, String> {
     let candidate_new_tid = format!("task-{}", &uuid::Uuid::new_v4().simple().to_string()[..8]);
     let admitted_plan = {
         let tasks_snap: std::collections::HashMap<String, ha_types::TaskSnapshot> = {
@@ -75,21 +140,17 @@ async fn execute_single_swarm_spawn(ctx: KernelToolCtx<'_>) -> Result<Value, Str
                 "targetTaskId",
                 "target_task_id",
             ] {
-                if let Some(id) = ctx.call.arguments.get(key).and_then(Value::as_str) {
+                if let Some(id) = ctx.args.opt_str(key) {
                     include_id(id);
                 }
             }
             for key in ["dependsOn", "depends_on"] {
-                if let Some(arr) = ctx.call.arguments.get(key).and_then(Value::as_array) {
-                    for item in arr {
-                        if let Some(id) = item.as_str() {
-                            include_id(id);
-                        }
-                    }
+                for id in ctx.args.opt_str_vec(key) {
+                    include_id(&id);
                 }
             }
             for key in ["dependencyRequirements", "dependency_requirements"] {
-                if let Some(arr) = ctx.call.arguments.get(key).and_then(Value::as_array) {
+                if let Some(arr) = ctx.args.raw(key).and_then(Value::as_array) {
                     for item in arr {
                         if let Some(obj) = item.as_object() {
                             for id_key in ["taskId", "task_id"] {
@@ -174,21 +235,19 @@ async fn execute_single_swarm_spawn(ctx: KernelToolCtx<'_>) -> Result<Value, Str
             next_action_hint,
         } => {
             let existing_task = ctx.rt.get_task(&existing_task_id).ok_or_else(|| {
-                format_agent_error(
+                err_text(
                     AgentErrorCode::ResourceNotFound,
                     &format!("重放目标任务不存在：{existing_task_id}"),
                 )
             })?;
-            let mut out_val = json!(existing_task);
-            if let Some(obj) = out_val.as_object_mut() {
-                obj.insert("snapshot".into(), json!(existing_task.snapshot));
-                obj.insert("swarmRole".into(), Value::String(swarm_role_label.into()));
-                obj.insert("reused".into(), Value::Bool(true));
-                if let Some(hint) = next_action_hint {
-                    obj.insert("nextActionHint".into(), Value::String(hint.into()));
-                }
-            }
-            Ok(out_val)
+            let snapshot = existing_task.snapshot.clone();
+            Ok(SwarmSpawnPayload::Replayed(Box::new(ReplayedSpawnPayload {
+                task: existing_task,
+                snapshot,
+                swarm_role: swarm_role_label,
+                reused: true,
+                next_action_hint,
+            })))
         }
         AdmittedSwarmSpawnPlan::SteerExisting {
             target_task_id,
@@ -199,12 +258,12 @@ async fn execute_single_swarm_spawn(ctx: KernelToolCtx<'_>) -> Result<Value, Str
                 .steer_task(&target_task_id, &directive, Vec::new())
                 .await
                 .map_err(|e| e.to_string())?;
-            Ok(json!({
-                "steered": true,
-                "deliveryMode": "steer",
-                "taskId": target_task_id,
-                "task": steered,
-            }))
+            Ok(SwarmSpawnPayload::Steered(Box::new(SteeredSpawnPayload {
+                steered: true,
+                delivery_mode: "steer",
+                task_id: target_task_id,
+                task: steered,
+            })))
         }
         AdmittedSwarmSpawnPlan::CoalesceIntoLiveLeader(plan) => {
             for bid in &plan.auto_reopen_bug_ids {
@@ -242,12 +301,12 @@ async fn execute_single_swarm_spawn(ctx: KernelToolCtx<'_>) -> Result<Value, Str
                     },
                 })
                 .map_err(|e| e.to_string())?;
-            Ok(json!({
-                "ok": true,
-                "reused": true,
-                "taskId": plan.live_task_id,
-                "conflictBugId": plan.conflict_bug_id,
-                "agentKey": plan.assignee_agent_key,
+            Ok(SwarmSpawnPayload::Coalesced(CoalescedSpawnPayload {
+                ok: true,
+                reused: true,
+                task_id: plan.live_task_id,
+                conflict_bug_id: plan.conflict_bug_id,
+                agent_key: plan.assignee_agent_key,
             }))
         }
         AdmittedSwarmSpawnPlan::CreateTask(mut plan) => {
@@ -300,12 +359,12 @@ async fn execute_single_swarm_spawn(ctx: KernelToolCtx<'_>) -> Result<Value, Str
                                     true,
                                     &format!("跨项目任务投递失败，自动回滚新建工单：{e}"),
                                 ) {
-                                    return Err(format_agent_error(
+                                    return err_outcome(
                                         AgentErrorCode::OperationFailed,
                                         &format!(
                                             "跨项目任务投递失败（{e}），且新建工单 `{minted_tid}` 回滚补偿失败（{comp_err}）；工单 `{minted_tid}` 仍未回滚关闭，保留恢复责任，严禁视为已回滚。"
                                         ),
-                                    ));
+                                    );
                                 }
                             }
                             return Err(e.to_string());
@@ -313,8 +372,7 @@ async fn execute_single_swarm_spawn(ctx: KernelToolCtx<'_>) -> Result<Value, Str
                     }
                 } else {
                     if let Some(ref target_proj) = plan.task_input.project_id {
-                        let _ = ctx
-                            .rt
+                        ctx.rt
                             .clear_project_internal_subrole_pauses(target_proj, true);
                     }
                     let created = ctx
@@ -350,13 +408,13 @@ async fn execute_single_swarm_spawn(ctx: KernelToolCtx<'_>) -> Result<Value, Str
                                     "dispatch_ticket_bind_failed",
                                     &reason,
                                 ) {
-                                    return Err(format_agent_error(
+                                    return err_outcome(
                                         AgentErrorCode::OperationFailed,
                                         &format!(
                                             "入站工单 `{tid_str}` 绑定失败（{bind_err}），且任务 `{}` 终态失败落盘亦失败（{abort_err}）；任务 `{}` 仍以 Created 保留在磁盘与内存快照中待恢复，严禁视为已回滚。",
                                             plan.candidate_new_tid, plan.candidate_new_tid
                                         ),
-                                    ));
+                                    );
                                 }
                             }
                             return Err(bind_err.to_string());
@@ -381,12 +439,12 @@ async fn execute_single_swarm_spawn(ctx: KernelToolCtx<'_>) -> Result<Value, Str
                                 created_task.snapshot.task_id
                             )),
                         ) {
-                            return Err(format_agent_error(
+                            return err_outcome(
                                 AgentErrorCode::OperationFailed,
                                 &format!(
                                     "{enq_err}；且入站工单 `{tid_str}` 状态回退失败（{rb_err}），保留恢复责任。"
                                 ),
-                            ));
+                            );
                         }
                     }
                     return Err(enq_err.to_string());
@@ -455,10 +513,10 @@ async fn execute_single_swarm_spawn(ctx: KernelToolCtx<'_>) -> Result<Value, Str
                                 }
                             }
                         }
-                        return Err(format_agent_error(
+                        return err_outcome(
                             AgentErrorCode::OperationFailed,
                             &format!("{reason}{extra_err}"),
-                        ));
+                        );
                     }
                 }
             }
@@ -508,50 +566,40 @@ async fn execute_single_swarm_spawn(ctx: KernelToolCtx<'_>) -> Result<Value, Str
                 }
             }
 
-            let mut out_val = json!(created_task);
-            if let Some(obj) = out_val.as_object_mut() {
-                obj.insert("snapshot".into(), json!(created_task.snapshot));
-                obj.insert(
-                    "swarmRole".into(),
-                    Value::String(plan.swarm_role_label.into()),
+            if plan.post_swarm_board_brief {
+                let swarm_root = ctx
+                    .rt
+                    .resolve_swarm_root_task_id(&created_task.snapshot.task_id);
+                let mirror_text = format_swarm_spawn_board_brief(
+                    plan.swarm_role_label,
+                    &created_task.snapshot,
+                    &plan.effective_directive,
                 );
-                obj.insert(
-                    "canonicalDispatchKind".into(),
-                    Value::String(plan.admission.wire_name.into()),
-                );
-                if plan.post_swarm_board_brief {
-                    let swarm_root = ctx
-                        .rt
-                        .resolve_swarm_root_task_id(&created_task.snapshot.task_id);
-                    let mirror_text = format_swarm_spawn_board_brief(
-                        plan.swarm_role_label,
-                        &created_task.snapshot,
-                        &plan.effective_directive,
-                    );
-                    if let Err(err) = ctx.rt.post_swarm_board_message(
-                        &swarm_root,
-                        Some(ctx.task_id),
-                        &ctx.snap.title,
-                        plan.caller_board_author_role,
-                        "brief",
-                        &mirror_text,
-                        &[],
-                    ) {
-                        eprintln!("[swarm-board] post spawn brief {swarm_root}: {err}");
-                    }
-                }
-                obj.insert("inheritedBugIds".into(), json!(plan.bug_ids));
-                if plan.write_scope_stripped_for_readonly {
-                    obj.insert(
-                        "writeScopeStrippedForReadonlyRole".into(),
-                        Value::Bool(true),
-                    );
-                }
-                if let Some(hint) = plan.next_action_hint {
-                    obj.insert("nextActionHint".into(), Value::String(hint.into()));
+                if let Err(err) = ctx.rt.post_swarm_board_message(
+                    &swarm_root,
+                    Some(ctx.task_id),
+                    &ctx.snap.title,
+                    plan.caller_board_author_role,
+                    "brief",
+                    &mirror_text,
+                    &[],
+                ) {
+                    eprintln!("[swarm-board] post spawn brief {swarm_root}: {err}");
                 }
             }
-            Ok(out_val)
+            let snapshot = created_task.snapshot.clone();
+            created_task.snapshot.canonical_dispatch_kind = None;
+            Ok(SwarmSpawnPayload::Created(Box::new(CreatedSpawnPayload {
+                task: created_task,
+                snapshot,
+                swarm_role: plan.swarm_role_label,
+                canonical_dispatch_kind: plan.admission.wire_name,
+                inherited_bug_ids: plan.bug_ids,
+                write_scope_stripped_for_readonly_role: plan
+                    .write_scope_stripped_for_readonly
+                    .then_some(true),
+                next_action_hint: plan.next_action_hint,
+            })))
         }
     }
 }

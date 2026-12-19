@@ -55,7 +55,7 @@ impl KernelRuntime {
         };
         let body_val = serde_json::to_value(&body).unwrap_or_else(|_| json!({}));
         // Notify local zterm client
-        let _ = zterm_send_browser_envelope(
+        if let Err(err) = zterm_send_browser_envelope(
             &self.client,
             rt,
             &rt.device_id,
@@ -66,11 +66,14 @@ impl KernelRuntime {
             "durable_queue",
             Some(300_000),
         )
-        .await;
+        .await
+        {
+            eprintln!("[ha-runtime][takeover] zterm_send_browser_envelope local failed: {err}");
+        }
         // Also notify remote requester device if different
         if let Some(ref requester) = session.requester_device_id {
             if !requester.is_empty() && requester != &rt.device_id {
-                let _ = zterm_send_browser_envelope(
+                if let Err(err) = zterm_send_browser_envelope(
                     &self.client,
                     rt,
                     requester,
@@ -81,7 +84,10 @@ impl KernelRuntime {
                     "durable_queue",
                     Some(300_000),
                 )
-                .await;
+                .await
+                {
+                    eprintln!("[ha-runtime][takeover] zterm_send_browser_envelope requester failed: {err}");
+                }
             }
         }
     }
@@ -408,14 +414,16 @@ impl KernelRuntime {
                 .remove(&session_snap.session_id)
             {
                 for tx in waiters {
-                    let _ = tx.send(resumed.clone());
+                    if let Err(_err) = tx.send(resumed.clone()) {
+                        // waiter dropped
+                    }
                 }
             }
 
             // Notify remote calling Agent if session was opened from another device
             if let (Some(rt), Some(ref requester)) = (zt, &session_snap.requester_device_id) {
                 if !requester.is_empty() && requester != &rt.device_id {
-                    let _ = zterm_send_browser_envelope(
+                    if let Err(err) = zterm_send_browser_envelope(
                         &self.client,
                         rt,
                         requester,
@@ -426,7 +434,10 @@ impl KernelRuntime {
                         "durable_queue",
                         Some(120_000),
                     )
-                    .await;
+                    .await
+                    {
+                        eprintln!("[ha-runtime][takeover] zterm_send_browser_envelope requester resumed failed: {err}");
+                    }
                 }
             }
         }
@@ -449,7 +460,7 @@ impl KernelRuntime {
             let reply_dev = sender_dev.clone();
             tokio::spawn(async move {
                 let (corr, payload) = fut.await;
-                let _ = zterm_send_browser_envelope(
+                if let Err(err) = zterm_send_browser_envelope(
                     &client,
                     &zt_clone,
                     &reply_dev,
@@ -460,7 +471,10 @@ impl KernelRuntime {
                     "fail_fast",
                     Some(ttl_ms),
                 )
-                .await;
+                .await
+                {
+                    eprintln!("[ha-runtime][takeover] zterm_send_browser_envelope spawn_reply failed: {err}");
+                }
             });
         };
 
@@ -480,7 +494,9 @@ impl KernelRuntime {
             BROWSER_OP_RESP_TOPIC => {
                 if let Ok(resp) = serde_json::from_value::<BrowserOpResponse>(body.clone()) {
                     if let Some(tx) = self.browser_bridge.pending_remote_ops.lock().unwrap_or_else(|e| e.into_inner()).remove(&resp.request_id) {
-                        let _ = tx.send(resp);
+                        if let Err(_err) = tx.send(resp) {
+                            // requester timed out or dropped
+                        }
                     }
                 }
             }
@@ -496,7 +512,9 @@ impl KernelRuntime {
             BROWSER_FRAME_RESP_TOPIC => {
                 if let Ok(resp) = serde_json::from_value::<BrowserFrameResponse>(body.clone()) {
                     if let Some(tx) = self.browser_bridge.pending_remote_frames.lock().unwrap_or_else(|e| e.into_inner()).remove(&resp.request_id) {
-                        let _ = tx.send(resp);
+                        if let Err(_err) = tx.send(resp) {
+                            // requester timed out or dropped
+                        }
                     }
                 }
             }
@@ -512,7 +530,9 @@ impl KernelRuntime {
             BROWSER_INPUT_RESP_TOPIC => {
                 if let Ok(resp) = serde_json::from_value::<BrowserHumanInputResponse>(body.clone()) {
                     if let Some(tx) = self.browser_bridge.pending_remote_inputs.lock().unwrap_or_else(|e| e.into_inner()).remove(&resp.request_id) {
-                        let _ = tx.send(resp);
+                        if let Err(_err) = tx.send(resp) {
+                            // requester timed out or dropped
+                        }
                     }
                 }
             }
@@ -521,9 +541,12 @@ impl KernelRuntime {
                     let rt_clone = Arc::clone(self);
                     let zt_clone = zt.clone();
                     tokio::spawn(async move {
-                        let _ = rt_clone
+                        if let Err(err) = rt_clone
                             .handle_browser_takeover_intent(Some(&zt_clone), intent)
-                            .await;
+                            .await
+                        {
+                            eprintln!("[ha-runtime][takeover] handle_browser_takeover_intent failed: {err}");
+                        }
                     });
                 }
             }
@@ -537,14 +560,18 @@ impl KernelRuntime {
                         .remove(&resumed.session_id)
                     {
                         for tx in waiters {
-                            let _ = tx.send(resumed.clone());
+                            if let Err(_err) = tx.send(resumed.clone()) {
+                                // waiter dropped
+                            }
                         }
                     }
                 }
             }
             _ => {}
         }
-        let _ = zterm_consume_message(&self.client, zt, &rec.message_id).await;
+        if let Err(err) = zterm_consume_message(&self.client, zt, &rec.message_id).await {
+            eprintln!("[ha-runtime][takeover] zterm_consume_message failed: {err}");
+        }
     }
 
 }

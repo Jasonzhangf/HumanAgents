@@ -994,7 +994,9 @@ fn zterm_str<'a>(body: &'a Value, key: &str) -> Option<&'a str> {
 
 fn zterm_on_cluster_envelope(rt: &Arc<KernelRuntime>, _: &str, body: &Value) {
     if let Ok(env) = serde_json::from_value::<ha_operators::cluster_op::ClusterEnvelope>(body.clone()) {
-        let _ = rt.receive_cluster_envelope(env);
+        if let Err(err) = rt.receive_cluster_envelope(env) {
+            eprintln!("[ha-runtime][zterm_bridge] receive_cluster_envelope failed: {err}");
+        }
     }
 }
 
@@ -1023,9 +1025,12 @@ fn zterm_on_qqbot_send(rt: &Arc<KernelRuntime>, _: &str, body: &Value) {
     let file_name = zterm_str(body, "fileName").map(ToString::to_string);
     let rt_clone = Arc::clone(rt);
     tokio::spawn(async move {
-        let _ = rt_clone
+        if let Err(err) = rt_clone
             .qqbot_send(text.as_deref(), image_path.as_deref(), file_path.as_deref(), file_name.as_deref())
-            .await;
+            .await
+        {
+            eprintln!("[ha-runtime][zterm_bridge] qqbot_send failed: {err}");
+        }
     });
 }
 
@@ -1033,7 +1038,9 @@ fn zterm_on_qqbot_inbound(rt: &Arc<KernelRuntime>, _: &str, body: &Value) {
     if let Ok(payload) = serde_json::from_value::<crate::qqbot::QqbotInboundPayload>(body.clone()) {
         let rt_clone = Arc::clone(rt);
         tokio::spawn(async move {
-            let _ = rt_clone.qqbot_receive_inbound(payload).await;
+            if let Err(err) = rt_clone.qqbot_receive_inbound(payload).await {
+                eprintln!("[ha-runtime][zterm_bridge] qqbot_receive_inbound failed: {err}");
+            }
         });
     }
 }
@@ -1043,21 +1050,25 @@ fn zterm_on_provider_error(rt: &Arc<KernelRuntime>, sender_dev: &str, body: &Val
         if report.source_node_id.trim().is_empty() {
             report.source_node_id = sender_dev.to_string();
         }
-        let _ = rt.receive_provider_error_report(report);
+        if let Err(err) = rt.receive_provider_error_report(report) {
+            eprintln!("[ha-runtime][zterm_bridge] receive_provider_error_report failed: {err}");
+        }
     }
 }
 
 fn zterm_on_workspace_sync(rt: &Arc<KernelRuntime>, _: &str, body: &Value) {
     let cwd = zterm_str(body, "cwd").unwrap_or("");
     if !cwd.trim().is_empty() {
-        let _ = rt.upsert_synced_workspace(
+        if let Err(err) = rt.upsert_synced_workspace(
             zterm_str(body, "workspaceId"),
             zterm_str(body, "name").unwrap_or(""),
             cwd,
             zterm_str(body, "projectId"),
             zterm_str(body, "projectName"),
             body.get("createIfMissing").and_then(Value::as_bool).unwrap_or(true),
-        );
+        ) {
+            eprintln!("[ha-runtime][zterm_bridge] upsert_synced_workspace failed: {err}");
+        }
     }
 }
 
@@ -1153,7 +1164,9 @@ fn zterm_on_comm_send(rt: &Arc<KernelRuntime>, sender_dev: &str, body: &Value) {
         .or_else(|| zterm_str(body, "question"))
         .unwrap_or("");
     let remote_from = format!("remote:{sender_dev}:{from_agent}");
-    let _ = rt.send_agent_comm(&remote_from, &safe_target, subject, text);
+    if let Err(err) = rt.send_agent_comm(&remote_from, &safe_target, subject, text) {
+        eprintln!("[ha-runtime][zterm_bridge] send_agent_comm failed: {err}");
+    }
     rt.append_chat(
         "user",
         &format!("[来自机器 {sender_dev} · {from_agent} · {subject}]\n{text}"),
@@ -1170,9 +1183,12 @@ fn zterm_on_http_tunnel_req(rt: &Arc<KernelRuntime>, sender_dev: &str, body: &Va
         tokio::spawn(async move {
             let resp = rt_clone.execute_local_http_tunnel_request(&req).await;
             let payload = serde_json::to_value(&resp).unwrap_or_else(|_| json!({}));
-            let _ = rt_clone
+            if let Err(err) = rt_clone
                 .send_remote_envelope(&reply_dev, ZTERM_HTTP_RESP_TOPIC, payload, "best_effort")
-                .await;
+                .await
+            {
+                eprintln!("[ha-runtime][zterm_bridge] send_remote_envelope failed: {err}");
+            }
         });
     }
 }
@@ -1185,7 +1201,9 @@ fn zterm_on_http_tunnel_resp(rt: &Arc<KernelRuntime>, _: &str, body: &Value) {
             .unwrap_or_else(|e| e.into_inner())
             .remove(&resp.request_id);
         if let Some(tx) = tx {
-            let _ = tx.send(resp);
+            if let Err(_err) = tx.send(resp) {
+                // waiter dropped
+            }
         }
     }
 }
@@ -1198,7 +1216,9 @@ fn zterm_on_sse_subscribe(rt: &Arc<KernelRuntime>, sender_dev: &str, body: &Valu
 
 fn zterm_on_sse_event(rt: &Arc<KernelRuntime>, _: &str, body: &Value) {
     if let Ok(ev) = serde_json::from_value::<ZTermSseTunnelEvent>(body.clone()) {
-        let _ = rt.sse_tunnel_tx.send(ev);
+        if let Err(_err) = rt.sse_tunnel_tx.send(ev) {
+            // no active SSE subscribers
+        }
     }
 }
 

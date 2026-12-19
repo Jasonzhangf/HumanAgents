@@ -1,7 +1,7 @@
-use super::{ok_json, KernelToolCtx};
+use super::{err_text, ok_payload, DispatchArgsExt, KernelToolCtx};
 use ha_operators::{
     checkpoint_op::commit_checkpoint_with_task_status,
-    fsm::{format_agent_error, AgentErrorCode},
+    fsm::AgentErrorCode,
     subjects::s5_close_turn_execution_plan::{
         build_board_lost_wakeup_catchup_spec_pure, build_idempotent_review_return_ack_json_pure,
         build_review_report_written_event_and_ack_pure, build_task_closed_broadcast_json_pure,
@@ -26,7 +26,7 @@ use serde_json::Value;
 pub(super) fn op_task_close(ctx: &KernelToolCtx<'_>) -> Result<String, String> {
     let tid = ctx.args.trimmed_or("taskId", ctx.task_id);
     let outcome = ctx.args.trimmed_or("outcome", "succeeded");
-    let user_reply = ctx.args.alias_trimmed(&["userReply", "user_reply", "report"]);
+    let user_reply = ctx.args.opt_str_any(&["userReply", "user_reply", "report"]);
     let pending_edits = tid == ctx.task_id && !ctx.turn_file_changes.is_empty();
     let (target_snap, admitted) = crate::task_lifecycle::admit_task_close_tool_via_chip(
         ctx.rt, tid, ctx.task_id, ctx.holder, outcome, ctx.args.trimmed("summary"),
@@ -156,7 +156,7 @@ fn close_task(
             ctx.rt.broadcast_update("task.updated", build_task_closed_broadcast_json_pure(tid, outcome));
             ctx.rt.notify_dag_reevaluation(tid, "task_closed");
             ctx.rt.drain_queue();
-            ok_json(s)
+            ok_payload(s)
         }
         Err(e) => Err(format_close_turn_kernel_error_pure(e)),
     }
@@ -171,17 +171,17 @@ pub(super) fn op_review_write_report(ctx: &KernelToolCtx<'_>) -> Result<String, 
     )?;
     let reviews_dir = ctx.rt.config.data_root.join("reviews");
     std::fs::create_dir_all(&reviews_dir).map_err(|e| {
-        format_agent_error(AgentErrorCode::OperationFailed, &format!("创建审查报告目录失败：{e}"))
+        err_text(AgentErrorCode::OperationFailed, &format!("创建审查报告目录失败：{e}"))
     })?;
     let report_path = reviews_dir.join(&plan.file_name);
     std::fs::write(&report_path, &plan.full_markdown).map_err(|e| {
-        format_agent_error(AgentErrorCode::OperationFailed, &format!("写入独立审查报告失败：{e}"))
+        err_text(AgentErrorCode::OperationFailed, &format!("写入独立审查报告失败：{e}"))
     })?;
     let (ev_data, ack) = build_review_report_written_event_and_ack_pure(&report_path.display().to_string(), &plan);
     ctx.rt.store.append(&ctx.rt.store.journal_path(ctx.task_id), "review.report_written", ev_data).map_err(|e| {
-        format_agent_error(AgentErrorCode::OperationFailed, &format!("review.report_written 落盘失败：{e}"))
+        err_text(AgentErrorCode::OperationFailed, &format!("review.report_written 落盘失败：{e}"))
     })?;
-    ok_json(ack)
+    ok_payload(ack)
 }
 
 pub(super) fn op_turn_end(ctx: &KernelToolCtx<'_>) -> Result<String, String> {
@@ -192,9 +192,9 @@ pub(super) fn op_turn_end(ctx: &KernelToolCtx<'_>) -> Result<String, String> {
         ctx.args.trimmed("summary"), ctx.args.trimmed("userSummary"),
         ctx.args.trimmed("deliveryOutcome"), ctx.args.trimmed("title"),
         ctx.args.bool_or("shouldRollback", false), explicit_verdict.as_deref(),
-        ctx.args.alias_trimmed(&["reportPath", "reviewReportPath"]),
+        ctx.args.opt_str_any(&["reportPath", "reviewReportPath"]),
         ctx.args.alias_u64(&["waitSinceBoardSeq", "wait_since_board_seq"]),
-        ctx.args.alias_trimmed(&["wakeOn", "wake_on"]),
+        ctx.args.opt_str_any(&["wakeOn", "wake_on"]),
     )
     .map_err(format_close_turn_kernel_error_pure)?;
 
@@ -203,7 +203,7 @@ pub(super) fn op_turn_end(ctx: &KernelToolCtx<'_>) -> Result<String, String> {
             ctx.snap, ctx.holder, &admitted.outcome, admitted.explicit_verdict.as_deref(),
             admitted.verified_review_report_path.as_deref(), admitted.reviewed_delivery_version,
         ).map_err(format_close_turn_operation_error_pure)? {
-            return ok_json(build_idempotent_review_return_ack_json_pure(
+            return ok_payload(build_idempotent_review_return_ack_json_pure(
                 &admitted.outcome, admitted.review_breaker_escalated, &target,
             ));
         }
@@ -231,7 +231,7 @@ pub(super) fn op_turn_end(ctx: &KernelToolCtx<'_>) -> Result<String, String> {
         match mutation_plan {
             AdmittedTurnEndJournalMutationPlan::Rollback { rollback_event } => {
                 journal.append(&journal.journal_path(ctx.task_id), "checkpoint.rollback", rollback_event).map_err(|e| {
-                    format_agent_error(AgentErrorCode::OperationFailed, &format!("checkpoint.rollback 落盘失败：{e}"))
+                    err_text(AgentErrorCode::OperationFailed, &format!("checkpoint.rollback 落盘失败：{e}"))
                 })?;
                 Ok::<_, String>((authorized, false, false))
             }
@@ -240,11 +240,11 @@ pub(super) fn op_turn_end(ctx: &KernelToolCtx<'_>) -> Result<String, String> {
             } => {
                 for (label, upd) in pre_updates {
                     journal.append(&journal.journal_path(ctx.task_id), "task.updated", upd).map_err(|e| {
-                        format_agent_error(AgentErrorCode::OperationFailed, &format!("{label} 落盘失败：{e}"))
+                        err_text(AgentErrorCode::OperationFailed, &format!("{label} 落盘失败：{e}"))
                     })?;
                 }
                 commit_checkpoint_with_task_status(journal, ctx.task_id, checkpoint_input, turn_end_task_status).map_err(|e| {
-                    format_agent_error(AgentErrorCode::OperationFailed, &format!("checkpoint 落盘失败：{e}"))
+                    err_text(AgentErrorCode::OperationFailed, &format!("checkpoint 落盘失败：{e}"))
                 })?;
                 let committed = journal.rebuild_task_snapshot(ctx.task_id).ok_or_else(|| {
                     format_close_turn_operation_error_pure(KernelError::UnknownTask(ctx.task_id.into()))
@@ -343,9 +343,9 @@ pub(super) fn op_turn_end(ctx: &KernelToolCtx<'_>) -> Result<String, String> {
                 &admitted.user_summary, admitted.verified_review_report_path.as_deref(),
                 admitted.reviewed_delivery_version,
             ).map_err(|e| {
-                format_agent_error(AgentErrorCode::OperationFailed, &format!("任务交回或审查权威写入失败：{e}"))
+                err_text(AgentErrorCode::OperationFailed, &format!("任务交回或审查权威写入失败：{e}"))
             })?.ok_or_else(|| {
-                format_agent_error(AgentErrorCode::OperationFailed, "任务交回未产生实际接收回执。")
+                err_text(AgentErrorCode::OperationFailed, "任务交回未产生实际接收回执。")
             })?;
             actual_returned_to = Some(returned_to);
             ctx.rt.reconcile_plan_steps_on_terminal(ctx.task_id, &admitted.outcome);
@@ -394,7 +394,7 @@ pub(super) fn op_turn_end(ctx: &KernelToolCtx<'_>) -> Result<String, String> {
         ctx.rt
             .cancel_managed_exec_for_task(ctx.task_id, "任务轮次已交回/进入验收/终态，终止托管命令");
     }
-    ok_json(build_turn_end_ack_json_pure(
+    ok_payload(build_turn_end_ack_json_pure(
         &admitted, actual_returned_to.as_deref(), submitted_delivery.as_ref(), peer_handoff_receipt,
     ))
 }
