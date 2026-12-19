@@ -1546,3 +1546,26 @@ pub(super) fn op_swarm_model(ctx: &KernelToolCtx<'_>) -> Result<String, String> 
         .map_err(|e| e.to_string())?;
     ok_json(out)
 }
+
+pub(super) fn op_tool_help(ctx: &KernelToolCtx<'_>) -> Result<String, String> {
+    let role = ha_types::ConsoleAgentRole::from_agent_key(ctx.holder);
+    let (_, mask) = ha_operators::fsm::turn_tool_policy_op::resolve_tool_surface(
+        role,
+        ctx.snap.subagent_role,
+        ctx.snap.is_design_member(),
+        !ctx.snap.write_scope.is_empty(),
+    );
+    let group = ctx.args.trimmed("group");
+    let names = ctx.args.str_vec("names");
+    let out = ha_config::render_tool_help_json(
+        mask,
+        ctx.rt.is_active_ceo_node(),
+        group,
+        &names,
+    );
+    ok_json(out)
+}
+
+pub(super) fn op_tool_call_fallback(_ctx: &KernelToolCtx<'_>) -> Result<String, String> {
+    Err("tool.call must be unwrapped before kernel dispatch".to_string())
+}

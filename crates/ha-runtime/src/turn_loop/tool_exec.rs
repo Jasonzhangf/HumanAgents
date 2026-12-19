@@ -463,6 +463,21 @@ impl KernelRuntime {
     ) -> ToolBatchOutcome {
         let save_success_logs = self.save_success_logs_enabled();
 
+        // Unwrap any Layer-2 `tool.call(name, arguments)` envelopes BEFORE role budget,
+        // authorization, and sandbox gates run so cold tools share 100% identical enforcement.
+        let mut meta_denials: Vec<(usize, ha_types::ToolResult)> = Vec::new();
+        let tool_calls: Vec<ToolCall> = tool_calls
+            .into_iter()
+            .enumerate()
+            .map(|(idx, call)| match ha_operators::fsm::turn_tool_policy_op::unwrap_meta_tool_call(&call) {
+                Ok(unwrapped) => unwrapped,
+                Err(denied) => {
+                    meta_denials.push((idx, denied));
+                    call
+                }
+            })
+            .collect();
+
         // Enforce kernel role turn budget (`ROLE_TURN_BUDGET_POLICY_TABLE`) before admission.
         let role_key = format!("{role:?}").to_ascii_lowercase();
         let subagent_key = snap.subagent_role.map(|r| format!("{r:?}").to_ascii_lowercase());
@@ -537,6 +552,16 @@ impl KernelRuntime {
                     ),
                 );
             }
+        }
+        if !meta_denials.is_empty() {
+            let meta_denied_indices: std::collections::BTreeSet<usize> =
+                meta_denials.iter().map(|(idx, _)| *idx).collect();
+            admitted_batch
+                .authorized_calls
+                .retain(|(idx, _)| !meta_denied_indices.contains(idx));
+        }
+        for (idx, tr) in meta_denials {
+            results_by_idx.insert(idx, (tr, 0));
         }
         let parallel = admitted_batch.mode == ha_types::ToolBatchExecutionMode::ParallelReadonly;
         let parallel_batch = parallel.then_some(admitted_batch.authorized_calls);

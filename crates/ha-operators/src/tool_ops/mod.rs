@@ -22,7 +22,8 @@ use ha_types::{FileChangeRecord, SandboxConfig, ToolCall, ToolResult};
 use pipeline_runtime::ontology::CompositeChip;
 pub use readonly_plan::{plan_readonly_exec, run_readonly_plan, ReadonlyExecPlan};
 pub use registry::{
-    core_tool_definitions_for_mask, core_tool_definitions_for_role, core_tool_definitions_slice,
+    core_tool_definitions_for_mask, core_tool_definitions_for_mask_with_ceo,
+    core_tool_definitions_for_role, core_tool_definitions_slice,
     is_permission_block_error, is_pure_readonly_tool,
 };
 pub use safety_guard::{

@@ -129,6 +129,9 @@ const fn kt_op(
 
 // @table:routes protocol=kernel_tool module=dispatch
 pub const KERNEL_TOOL_DISPATCH_TABLE: &[Operation<KernelToolCall, KernelToolOutcome>] = checked(&[
+    // Layer-1 / Layer-2 Meta-Tool Bridge (2)
+    kt_op("tool.help", "RuntimeGovernanceState", None, "readonly_query", sync_tool!(context_memory::op_tool_help)),
+    kt_op("tool.call", "RuntimeGovernanceState", None, "meta_tool_unwrap", sync_tool!(context_memory::op_tool_call_fallback)),
     // Unified Swarm orchestration primitives (9)
     kt_op("swarm.spawn", "Task", Some(("Task", "spawns", "downward")), "explicit_or_ceo_target_only", async_tool!(task_create::op_task_create)),
     kt_op("swarm.send", "InboxItem", None, "explicit_coalesce_only", async_tool!(escalation_comm::op_swarm_send)),
@@ -234,11 +237,15 @@ impl KernelRuntime {
     ) -> Option<ToolResult> {
         let bound = kernel_tool_catalog().resolve(call.name.as_str())?;
         if let Err(msg) = ha_config::validate_kernel_tool_args(&call.name, &call.arguments) {
+            let hint = ha_config::lookup_op_contract(&call.name)
+                .filter(|r| !r.l2_guide.is_empty())
+                .map(|r| format!(" Hint: {} (see tool.help(names=[\"{}\"])).", r.l2_guide, call.name))
+                .unwrap_or_else(|| format!(" Hint: call tool.help(names=[\"{}\"]) for schema.", call.name));
             return Some(ToolResult {
                 call_id: call.call_id.clone(),
                 name: call.name.clone(),
                 ok: false,
-                output: msg,
+                output: format!("{msg}{hint}"),
                 semantic: None,
             });
         }
@@ -265,6 +272,66 @@ impl KernelRuntime {
             output,
             semantic: None,
         })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use ha_config::RoleSurfaceMask;
+
+    #[test]
+    fn kernel_tool_catalog_binds_meta_tools_and_help_respects_role_isolation() {
+        let catalog = kernel_tool_catalog();
+        assert!(catalog.resolve("tool.help").is_some());
+        assert!(catalog.resolve("tool.call").is_some());
+
+        // Group lookup returns full parameter schemas + l2Guide for authorized role.
+        let ledger = ha_config::render_tool_help_json(
+            RoleSurfaceMask::EXPLICIT,
+            true,
+            Some("ledger"),
+            &[],
+        );
+        assert_eq!(ledger["ok"], true);
+        let ledger_tools = ledger["tools"].as_array().expect("ledger tools array");
+        let bug_search = ledger_tools
+            .iter()
+            .find(|t| t["name"] == "bug.search")
+            .expect("bug.search in ledger group");
+        assert_eq!(bug_search["tier"], "cold");
+        assert!(bug_search.get("l2Guide").and_then(Value::as_str).is_some_and(|s| !s.is_empty()));
+        assert!(bug_search["parameters"]["properties"]["query"]["description"].is_string());
+
+        // Reviewer cannot inspect unauthorized tools (`write_file`, `patrol.create`).
+        let rev = ha_config::render_tool_help_json(
+            RoleSurfaceMask::SUB_REVIEWER,
+            true,
+            None,
+            &["bug.search".to_string(), "write_file".to_string(), "patrol.create".to_string()],
+        );
+        let rev_tools = rev["tools"].as_array().expect("reviewer tools array");
+        assert_eq!(rev_tools.len(), 1);
+        assert_eq!(rev_tools[0]["name"], "bug.search");
+        let missing = rev["notFoundOrUnauthorized"]
+            .as_array()
+            .expect("missing list present");
+        assert!(missing.iter().any(|v| v == "write_file"));
+        assert!(missing.iter().any(|v| v == "patrol.create"));
+
+        // Non-active-CEO node excludes `ask.user` from tool.help lookup.
+        let remote = ha_config::render_tool_help_json(
+            RoleSurfaceMask::EXPLICIT,
+            false,
+            None,
+            &["ask.user".to_string()],
+        );
+        assert_eq!(remote["tools"].as_array().expect("tools").len(), 0);
+        assert!(remote["notFoundOrUnauthorized"]
+            .as_array()
+            .expect("missing")
+            .iter()
+            .any(|v| v == "ask.user"));
     }
 }
 

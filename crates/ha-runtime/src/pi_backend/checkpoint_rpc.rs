@@ -301,22 +301,18 @@ impl KernelRuntime {
                     .map(|m| m.iter().map(|(k, v)| (k.clone(), v.clone())).collect())
                     .unwrap_or_default();
 
-                let (task_id, holder, kernel_name_opt, diff_res) = {
+                let (task_id, holder, role, cwd, effective_sandbox, before_snapshot, kernel_name_opt) = {
                     let st = state.lock().await;
                     let resolved_opt = st.wire_to_kernel_tool.get(&wire_name).cloned();
-                    let diff_res = if resolved_opt.as_deref() == Some("turn.end") {
-                        ha_operators::tool_ops::snapshot_workspace(
-                            &st.cwd,
-                            &st.effective_sandbox,
-                        )
-                        .and_then(|after| {
-                            ha_operators::tool_ops::diff_snapshots(&st.before_snapshot, &after)
-                        })
-                        .map(Some)
-                    } else {
-                        Ok(None)
-                    };
-                    (st.task_id.clone(), st.holder.clone(), resolved_opt, diff_res)
+                    (
+                        st.task_id.clone(),
+                        st.holder.clone(),
+                        st.role,
+                        st.cwd.clone(),
+                        st.effective_sandbox.clone(),
+                        st.before_snapshot.clone(),
+                        resolved_opt,
+                    )
                 };
 
                 let Some(kernel_name) = kernel_name_opt else {
@@ -327,6 +323,66 @@ impl KernelRuntime {
                     });
                     let _ = write_http_json_response(&mut stream, "200 OK", &resp).await;
                     return;
+                };
+
+                let Some(latest_snap) = self.store.rebuild_task_snapshot(&task_id) else {
+                    let _ = write_http_json_response(
+                        &mut stream,
+                        "200 OK",
+                        &json!({ "ok": false, "output": format!("找不到任务快照：{task_id}"), "shouldStop": false }),
+                    )
+                    .await;
+                    return;
+                };
+
+                let raw_call = ToolCall {
+                    call_id,
+                    name: kernel_name.clone(),
+                    arguments,
+                };
+                let is_meta_call = kernel_name == "tool.call";
+                let call = match ha_operators::fsm::turn_tool_policy_op::unwrap_meta_tool_call(&raw_call) {
+                    Ok(c) => c,
+                    Err(denied) => {
+                        let resp = json!({
+                            "ok": false,
+                            "output": denied.output,
+                            "shouldStop": false,
+                        });
+                        let _ = write_http_json_response(&mut stream, "200 OK", &resp).await;
+                        return;
+                    }
+                };
+                if is_meta_call {
+                    let (_, mask) = ha_operators::fsm::turn_tool_policy_op::resolve_tool_surface(
+                        role,
+                        latest_snap.subagent_role,
+                        latest_snap.is_design_member(),
+                        !latest_snap.write_scope.is_empty(),
+                    );
+                    let allowed = ha_config::authorized_tools_for_mask(mask);
+                    let requires_ceo = ha_config::lookup_op_contract(&call.name)
+                        .is_some_and(|r| r.requires_active_ceo_node);
+                    if !allowed.contains(&call.name.as_str())
+                        || (requires_ceo && !self.is_active_ceo_node())
+                    {
+                        let resp = json!({
+                            "ok": false,
+                            "output": format!("工具白名单拒绝：当前角色不允许调用 `{}`", call.name),
+                            "shouldStop": false,
+                        });
+                        let _ = write_http_json_response(&mut stream, "200 OK", &resp).await;
+                        return;
+                    }
+                }
+                let effective_kernel_name = call.name.clone();
+                let diff_res = if effective_kernel_name == "turn.end" {
+                    ha_operators::tool_ops::snapshot_workspace(&cwd, &effective_sandbox).and_then(
+                        |after| ha_operators::tool_ops::diff_snapshots(&before_snapshot, &after),
+                    )
+                    .map(Some)
+                } else {
+                    Ok(None)
                 };
                 let changes = match diff_res {
                     Ok(Some(c)) => c,
@@ -341,34 +397,23 @@ impl KernelRuntime {
                         return;
                     }
                 };
-
-                let Some(latest_snap) = self.store.rebuild_task_snapshot(&task_id) else {
-                    let _ = write_http_json_response(
-                        &mut stream,
-                        "200 OK",
-                        &json!({ "ok": false, "output": format!("找不到任务快照：{task_id}"), "shouldStop": false }),
-                    )
-                    .await;
-                    return;
-                };
-                let target_is_self = arguments
+                let target_is_self = call
+                    .arguments
                     .get("taskId")
                     .and_then(Value::as_str)
                     .map(str::trim)
                     .filter(|s| !s.is_empty())
                     .is_none_or(|tid| tid == task_id);
-                let call = ToolCall {
-                    call_id,
-                    name: kernel_name.clone(),
-                    arguments,
-                };
                 let resp = match self
                     .handle_kernel_tool(&task_id, &latest_snap, &holder, &call, &changes)
                     .await
                 {
                     Some(res) => {
-                        let is_terminal_tool =
-                            res.ok && ha_config::should_tool_end_turn(&kernel_name, target_is_self);
+                        let is_terminal_tool = res.ok
+                            && ha_config::should_tool_end_turn(
+                                &effective_kernel_name,
+                                target_is_self,
+                            );
                         if is_terminal_tool {
                             let mut st = state.lock().await;
                             st.terminal_outcome_committed = true;
@@ -384,7 +429,7 @@ impl KernelRuntime {
                     }
                     None => json!({
                         "ok": false,
-                        "output": format!("未知内核工具：{kernel_name}"),
+                        "output": format!("未知内核工具：{effective_kernel_name}"),
                         "shouldStop": false,
                     }),
                 };

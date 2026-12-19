@@ -14,6 +14,7 @@ fn task_reject_documents_first_decision_and_replay_reason_rules() {
     assert!(!reason.required);
     assert!(reason.desc.contains("Required for a first rejection"));
     assert!(reason.desc.contains("idempotently replaying the same recorded rejection tuple"));
-    assert!(contract.description.contains("A first decision requires a reason"));
-    assert!(contract.description.contains("reason may be omitted on that replay"));
+    let full_doc = format!("{} {}", contract.description, contract.l2_guide);
+    assert!(full_doc.contains("A first decision requires a reason"));
+    assert!(full_doc.contains("reason may be omitted on that replay"));
 }
