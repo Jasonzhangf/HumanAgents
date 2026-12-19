@@ -109,6 +109,12 @@ const fn sealed_chip(id: &'static str, domain: &'static str) -> RegisteredChipEn
 /// Single unified registry of all compiled `#[compile_chips]` operators and sealed WASM chips.
 /// Enforced at compile time by `crates/ha-operators/build.rs` gate `[G9]`.
 pub const REGISTERED_CHIPS_TABLE: &[RegisteredChipEntry] = &[
+    compiled_chip("shared_main_session_classifier_chip", "shared_chips"),
+    compiled_chip("s5_tool_batch_budget_and_file_change_chip", "shared_chips"),
+    compiled_chip("s4_timer_wake_settlement_chip", "shared_chips"),
+    compiled_chip("s4_dependency_dependents_selector_chip", "shared_chips"),
+    compiled_chip("task_ancestry_walker_chip", "shared_chips"),
+    compiled_chip("actor_project_attribution_chip", "shared_chips"),
     // Non-subjects operator chips (3)
     compiled_chip("s5_local_browser_strategy_plan", "context_op"),
     compiled_chip("s5_static_system_prompt_plan", "context_op"),

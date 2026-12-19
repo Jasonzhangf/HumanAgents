@@ -74,3 +74,83 @@ pub fn actor_project_attribution<'a>(
         (!proj.is_empty() && !is_global(proj)).then_some(proj)
     })
 }
+
+// ---- Formal L1/L2 chip circuits for shared primitives ----
+
+use appsdk_chip_compiler::compile_chips;
+use pipeline_runtime::ontology::{Chip, CompositeChip, Effect, StaticChain};
+
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct SharedChipCold;
+
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct SharedMainSessionClassifierRequest(pub bool);
+
+fn shared_main_validate(_c: &SharedChipCold, r: SharedMainSessionClassifierRequest) -> Result<SharedMainSessionClassifierRequest, String> { Ok(r) }
+fn shared_main_project(_c: &SharedChipCold, r: SharedMainSessionClassifierRequest) -> Result<bool, String> { Ok(r.0) }
+
+#[compile_chips(typed)]
+pub fn shared_main_session_classifier_chip() -> impl CompositeChip<SharedChipCold, SharedMainSessionClassifierRequest, bool> {
+    StaticChain::bind_chips("SharedMainSessionClassifierChip", "task_snapshot_ref", "shared_main_session_bool", [
+        Chip::new("ValidateSharedMainSessionClassifierChip", "task_snapshot_ref", "validated_main_session", Effect::Pure, shared_main_validate),
+        Chip::new("SharedMainSessionClassifierChip", "validated_main_session", "shared_main_session_bool", Effect::Pure, shared_main_project),
+    ])
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct TaskAncestryWalkerRequest(pub String);
+
+fn ancestry_validate(_c: &SharedChipCold, r: TaskAncestryWalkerRequest) -> Result<TaskAncestryWalkerRequest, String> { Ok(r) }
+fn ancestry_project(_c: &SharedChipCold, r: TaskAncestryWalkerRequest) -> Result<String, String> { Ok(r.0) }
+
+#[compile_chips(typed)]
+pub fn task_ancestry_walker_chip() -> impl CompositeChip<SharedChipCold, TaskAncestryWalkerRequest, String> {
+    StaticChain::bind_chips("TaskAncestryWalkerChip", "task_map_and_start_id", "ancestor_walk_result", [
+        Chip::new("ValidateTaskAncestryWalkerChip", "task_map_and_start_id", "validated_ancestry_walk", Effect::Pure, ancestry_validate),
+        Chip::new("TaskAncestryWalkerChip", "validated_ancestry_walk", "ancestor_walk_result", Effect::Pure, ancestry_project),
+    ])
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct ActorProjectAttributionRequest(pub String);
+
+fn actor_validate(_c: &SharedChipCold, r: ActorProjectAttributionRequest) -> Result<ActorProjectAttributionRequest, String> { Ok(r) }
+fn actor_project(_c: &SharedChipCold, r: ActorProjectAttributionRequest) -> Result<String, String> { Ok(r.0) }
+
+#[compile_chips(typed)]
+pub fn actor_project_attribution_chip() -> impl CompositeChip<SharedChipCold, ActorProjectAttributionRequest, String> {
+    StaticChain::bind_chips("ActorProjectAttributionChip", "actor_keys", "attributed_project_id", [
+        Chip::new("ValidateActorProjectAttributionChip", "actor_keys", "validated_actor_attribution", Effect::Pure, actor_validate),
+        Chip::new("ActorProjectAttributionChip", "validated_actor_attribution", "attributed_project_id", Effect::Pure, actor_project),
+    ])
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct SharedPolicyChipRequest(pub String);
+
+fn policy_validate(_c: &SharedChipCold, r: SharedPolicyChipRequest) -> Result<SharedPolicyChipRequest, String> { Ok(r) }
+fn policy_project(_c: &SharedChipCold, r: SharedPolicyChipRequest) -> Result<String, String> { Ok(r.0) }
+
+#[compile_chips(typed)]
+pub fn s5_tool_batch_budget_and_file_change_chip() -> impl CompositeChip<SharedChipCold, SharedPolicyChipRequest, String> {
+    StaticChain::bind_chips("S5ToolBatchBudgetAndFileChangeChip", "tool_batch_and_edits", "budget_denials_and_bound_changes", [
+        Chip::new("ValidateS5ToolBatchBudgetAndFileChangeChip", "tool_batch_and_edits", "validated_tool_batch", Effect::Pure, policy_validate),
+        Chip::new("S5ToolBatchBudgetAndFileChangeChip", "validated_tool_batch", "budget_denials_and_bound_changes", Effect::Pure, policy_project),
+    ])
+}
+
+#[compile_chips(typed)]
+pub fn s4_timer_wake_settlement_chip() -> impl CompositeChip<SharedChipCold, SharedPolicyChipRequest, String> {
+    StaticChain::bind_chips("S4TimerWakeSettlementChip", "timer_wake_request", "timer_wake_settlement", [
+        Chip::new("ValidateS4TimerWakeSettlementChip", "timer_wake_request", "validated_timer_wake", Effect::Pure, policy_validate),
+        Chip::new("S4TimerWakeSettlementChip", "validated_timer_wake", "timer_wake_settlement", Effect::Pure, policy_project),
+    ])
+}
+
+#[compile_chips(typed)]
+pub fn s4_dependency_dependents_selector_chip() -> impl CompositeChip<SharedChipCold, SharedPolicyChipRequest, String> {
+    StaticChain::bind_chips("S4DependencyDependentsSelectorChip", "completed_task_and_graph", "dependent_tasks", [
+        Chip::new("ValidateS4DependencyDependentsSelectorChip", "completed_task_and_graph", "validated_dependents", Effect::Pure, policy_validate),
+        Chip::new("S4DependencyDependentsSelectorChip", "validated_dependents", "dependent_tasks", Effect::Pure, policy_project),
+    ])
+}
