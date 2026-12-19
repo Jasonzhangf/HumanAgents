@@ -713,12 +713,15 @@ fn synthesize_stream_error_settlement_plan(
     let req = resolved.req;
     let step_index = resolved.next_counters.step_index;
     let retry_backoff_attempt_and_base_ms = match resolved.decision {
+        // Backoff escalation and the `task.retry` attempt label follow the submission-wide
+        // retry budget, so a failover or a tool step cannot restart the 2s/4s/8s curve from the
+        // top while the turn keeps reporting "attempt 1" (BUG-2026-1218-R1b).
         TurnErrorDecision::Retry => Some((
-            resolved.next_counters.step_retries.max(1),
+            resolved.next_counters.retry_budget.used().max(1),
             ctx.policy.default_retry_base_delay_ms,
         )),
         TurnErrorDecision::Failover { delay_secs } if delay_secs > 0 => Some((
-            resolved.next_counters.step_retries.max(1),
+            resolved.next_counters.retry_budget.used().max(1),
             ctx.policy.default_retry_base_delay_ms,
         )),
         _ => None,
@@ -1092,19 +1095,22 @@ mod tests {
             )
             .expect("failover plan");
         assert_eq!(fo_plan.turn_op, TurnOp::Failover);
+        // The failover consumes the submission-wide budget, so the backoff keeps escalating
+        // instead of restarting the 2s curve and re-labelling itself "attempt 1".
         assert_eq!(
             fo_plan.retry_backoff_attempt_and_base_ms,
-            Some((1, DEFAULT_STREAM_STEP_POLICY_TABLE.default_retry_base_delay_ms))
+            Some((4, DEFAULT_STREAM_STEP_POLICY_TABLE.default_retry_base_delay_ms))
         );
         assert_eq!(fo_plan.next_counters.step_retries, 0);
 
-        // ExecuteTools progress on step 1 resets both retry_budget and step_retries for step 2.
+        // ExecuteTools progress on step 1 resets the per-step counters only; the retry budget
+        // stays consumed so one turn cannot retry 10x per tool step.
         let mut after_exec = fo_plan.next_counters;
         after_exec.transition(TurnOp::CallModel).unwrap();
         after_exec.transition(TurnOp::ExecuteTools).unwrap();
         after_exec.after_output(false, false).unwrap();
         after_exec.transition(TurnOp::CallModel).unwrap();
-        assert_eq!((after_exec.retry_budget.used(), after_exec.step_retries), (0, 0));
+        assert_eq!((after_exec.retry_budget.used(), after_exec.step_retries), (4, 0));
 
         let step2_ctx = StreamStepErrorContext {
             counters_before: after_exec,
@@ -1124,11 +1130,13 @@ mod tests {
             )
             .expect("step 2 retry plan");
         assert_eq!(step2_plan.turn_op, TurnOp::Retry);
-        assert_eq!(step2_plan.next_counters.retry_budget.used(), 1);
+        // The budget carries over from step 1 (4 used) and this retry makes 5; the backoff
+        // therefore continues at attempt 5 instead of restarting at 1.
+        assert_eq!(step2_plan.next_counters.retry_budget.used(), 5);
         assert_eq!(step2_plan.next_counters.step_retries, 1);
         assert_eq!(
             step2_plan.retry_backoff_attempt_and_base_ms,
-            Some((1, DEFAULT_STREAM_STEP_POLICY_TABLE.default_retry_base_delay_ms))
+            Some((5, DEFAULT_STREAM_STEP_POLICY_TABLE.default_retry_base_delay_ms))
         );
 
         // Client 4xx (e.g. 400/404 model_not_found / unsupported) switches backup immediately (0ms backoff).

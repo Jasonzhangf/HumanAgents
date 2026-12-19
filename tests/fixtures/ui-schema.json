@@ -667,7 +667,7 @@
       }
     ]
   },
-  "operationContractCount": 77,
+  "operationContractCount": 78,
   "projectCenterTabs": [
     {
       "default": true,
@@ -2034,6 +2034,9 @@
           },
           "path": {
             "type": "string"
+          },
+          "reveal": {
+            "type": "boolean"
           }
         },
         "type": "object"
@@ -2332,6 +2335,16 @@
         "cwd"
       ],
       "route": "fs.read"
+    },
+    {
+      "guard": "workspace_doc_scope",
+      "object": "Workspace",
+      "params": [
+        "path",
+        "cwd",
+        "download"
+      ],
+      "route": "fs.raw"
     },
     {
       "guard": "readonly_query",

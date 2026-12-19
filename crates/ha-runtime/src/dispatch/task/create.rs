@@ -477,6 +477,37 @@ async fn execute_single_swarm_spawn(ctx: KernelToolCtx<'_>) -> Result<Value, Str
                 Some(&created_task.snapshot.title),
             );
 
+            if (ctx.snap.title.trim().is_empty()
+                || ctx.snap.title.trim() == ha_types::PENDING_REQUIREMENT_TITLE)
+                && matches!(
+                    ha_types::ConsoleAgentRole::from_agent_key(ctx.holder),
+                    ha_types::ConsoleAgentRole::Ceo | ha_types::ConsoleAgentRole::Explicit
+                )
+            {
+                if let Ok(synced_title) =
+                    ha_operators::intake_op::sanitize_requirement_title(&plan.title)
+                {
+                    if let Err(err) = crate::subjects::s4_execution::mutate_task_via_chip(
+                        ctx.rt,
+                        ctx.task_id,
+                        ctx.task_id,
+                        ctx.holder,
+                        Some(&synced_title),
+                        None,
+                        None,
+                        None,
+                        None,
+                    )
+                    .await
+                    {
+                        eprintln!(
+                            "[task.create] sync clean title onto {} skipped: {err}",
+                            ctx.task_id
+                        );
+                    }
+                }
+            }
+
             let mut out_val = json!(created_task);
             if let Some(obj) = out_val.as_object_mut() {
                 obj.insert("snapshot".into(), json!(created_task.snapshot));

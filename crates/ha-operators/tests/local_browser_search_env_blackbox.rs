@@ -31,44 +31,30 @@ fn web_search_and_fetch_tool_contracts_are_ablated_and_browser_skills_are_routed
         (ConsoleAgentRole::Implicit, Some(SubagentRole::Worker)),
     ] {
         let routed = routed_skills_for_agent(role, sub).expect("role must have routed skills");
-        for expected in ["web-search", "nn-browser", "ego-browser"] {
-            assert!(
-                routed.contains(&expected),
-                "role=({role:?}, {sub:?}) missing routed skill `{expected}`: {routed:?}"
-            );
-        }
+        assert!(
+            routed.contains(&"web-search"),
+            "role=({role:?}, {sub:?}) missing routed skill `web-search`: {routed:?}"
+        );
+        assert!(
+            !routed.contains(&"nn-browser") && !routed.contains(&"ego-browser"),
+            "role=({role:?}, {sub:?}) should load nn-browser/ego-browser via `web-search` on demand"
+        );
     }
 }
 
 #[test]
-fn static_system_prompt_injects_local_browser_env_for_search_roles_only() {
+fn static_system_prompt_omits_browser_env_and_web_search_skill_carries_it() {
     let scan = RawWorkspaceInstructionsScan {
         tracked_stamps: vec![],
         global_agents: None,
         project_agents: None,
-        all_skills: vec![
-            SkillSummaryItem {
-                name: "web-search".into(),
-                scope: "humanagent".into(),
-                description: "local browser web search".into(),
-                path: "/tmp/web-search/SKILL.md".into(),
-                tokens: 8,
-            },
-            SkillSummaryItem {
-                name: "nn-browser".into(),
-                scope: "global".into(),
-                description: "pure viewport browser".into(),
-                path: "/tmp/nn-browser/SKILL.md".into(),
-                tokens: 8,
-            },
-            SkillSummaryItem {
-                name: "ego-browser".into(),
-                scope: "global".into(),
-                description: "ego browser".into(),
-                path: "/tmp/ego-browser/SKILL.md".into(),
-                tokens: 8,
-            },
-        ],
+        all_skills: vec![SkillSummaryItem {
+            name: "web-search".into(),
+            scope: "humanagent".into(),
+            description: "local browser web search".into(),
+            path: "/Users/demo/.humanagent/skills/web-search/SKILL.md".into(),
+            tokens: 8,
+        }],
         local_browser_caps: LocalBrowserCapabilities {
             nn_browser_bin: Some("/Users/demo/.local/bin/nn-browser".into()),
             ego_browser_bin: Some("/Users/demo/.local/bin/ego-browser".into()),
@@ -77,34 +63,23 @@ fn static_system_prompt_injects_local_browser_env_for_search_roles_only() {
         },
     };
 
-    for role_id in ["ceo", "explicit", "implicit", "patrol", "worker"] {
+    for role_id in [
+        "ceo", "explicit", "implicit", "patrol", "worker", "memory", "auditor", "reviewer",
+    ] {
         let prompt = assemble_static_system_prompt_from_scan(
             role_id,
             "Role Header",
             &scan,
-            Some(&["web-search", "nn-browser", "ego-browser"]),
-        )
-        .unwrap();
-        assert!(
-            prompt.contains("## Local Browser & Web Search Environment"),
-            "search-capable role `{role_id}` must receive local browser environment"
-        );
-        assert!(prompt.contains("nn_browser_over_ego"));
-        assert!(prompt.contains("/Users/demo/.local/bin/nn-browser"));
-        assert!(prompt.contains("iso-search"));
-    }
-
-    for role_id in ["memory", "auditor", "reviewer"] {
-        let prompt = assemble_static_system_prompt_from_scan(
-            role_id,
-            "Role Header",
-            &scan,
-            Some(&["internal-tools"]),
+            Some(&["web-search"]),
         )
         .unwrap();
         assert!(
             !prompt.contains("## Local Browser & Web Search Environment"),
-            "isolated audit/memory role `{role_id}` should not inject local browser environment"
+            "static system prompt for `{role_id}` must omit browser env (on-demand via web-search skill)"
+        );
+        assert!(
+            prompt.contains("/Users/demo/.humanagent/skills/web-search/SKILL.md"),
+            "role `{role_id}` must expose web-search SKILL.md path for lazy read_file"
         );
     }
 
@@ -112,6 +87,14 @@ fn static_system_prompt_injects_local_browser_env_for_search_roles_only() {
     assert_eq!(resolved.strategy, LocalWebSearchStrategy::NnBrowserOverEgo);
     assert_eq!(resolved.strategy_id, "nn_browser_over_ego");
     assert!(resolved.rendered_section.contains("iso-search"));
+
+    let updated_skill = ha_config::upsert_local_browser_env_section(
+        include_str!("../../ha-config/skills/web-search/SKILL.md"),
+        &resolved.rendered_section,
+    );
+    assert!(updated_skill.contains("nn_browser_over_ego"));
+    assert!(updated_skill.contains("/Users/demo/.local/bin/nn-browser"));
+    assert!(updated_skill.contains("iso-search"));
 }
 
 #[cfg(target_os = "macos")]

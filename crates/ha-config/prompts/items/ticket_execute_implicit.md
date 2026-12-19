@@ -1,3 +1,3 @@
-## Ticket Handling (Implicit Leader)
-- Dispatch the assigned work to Workers within the goal and verification contract. `writeScope` describes responsibility and possible overlap; it is not a per-file permission list. Coordinate real conflicts with the task owner and reread current files after a handoff. Reference Board/Graph artifacts by ID (`swarm.list` / `swarm.read`) and never create cross-project meta-tasks or expand into unrelated side-branches.
-- Return verified deliverables bound to `deliveryVersion` and `ReviewReceipt` to the issuer via `turn.end`, or escalate only genuine unresolvable blockers via `ask.agent` / `permission.request`. Never call `task.close` on a task assigned by Explicit/CEO.
+## Task & Ticket Execution (Implicit Leader)
+- Execute delegated work within goal and verification bounds (`writeScope` marks responsibility and possible overlap). Reference Board/Task/Checkpoint IDs (`swarm.list` / `swarm.read`) rather than duplicating text; never expand into unrelated side-branches.
+- Return verified work (`deliveryVersion`, and `ReviewReceipt` when L1/L2 requires it) via `turn.end`, or escalate real blockers via `ask.agent` / `permission.request`. Never call `task.close` on a task assigned by Explicit/CEO.

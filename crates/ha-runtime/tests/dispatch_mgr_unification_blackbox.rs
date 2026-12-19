@@ -1424,7 +1424,18 @@ async fn task_ablation_same_title_workers_implicit_replay_parallel_reviewers_lim
         deep_worker_res.output
     );
 
-    for idx in 1..=34 {
+    // Per-project Swarm concurrency policy (c8fa3fba2) replaces the ablated legacy 32-child
+    // hard cap: with the default project concurrency (8, parallel on) unblocked parallel
+    // Workers fan out up to `max_parallel_fanout` (7), and the next one is refused explicitly
+    // with a zero-write error instead of silently exceeding the declared policy.
+    let fanout_cap = ha_operators::fsm::evaluate_project_swarm_concurrency_policy(
+        &rt.get_project_concurrency(Some(&proj_id)),
+    )
+    .max_parallel_fanout;
+    let mut admitted_fanout = 0usize;
+    let mut cap_rejection: Option<String> = None;
+    for idx in 1..=40 {
+        let before = rt.list_tasks(None).len();
         let child_res = rt
             .handle_kernel_tool(
                 &leader.task_id,
@@ -1444,8 +1455,27 @@ async fn task_ablation_same_title_workers_implicit_replay_parallel_reviewers_lim
             )
             .await
             .unwrap();
-        assert!(child_res.ok, "active child #{idx} (>32) must not be blocked: {}", child_res.output);
+        if child_res.ok {
+            admitted_fanout += 1;
+            continue;
+        }
+        assert_eq!(
+            rt.list_tasks(None).len(),
+            before,
+            "rejected fan-out Worker must write no task: {}",
+            child_res.output
+        );
+        cap_rejection = Some(child_res.output);
+        break;
     }
+    assert!(admitted_fanout > 0, "at least one parallel Worker must be admitted");
+    assert!(admitted_fanout <= fanout_cap, "admitted {admitted_fanout} exceeded cap {fanout_cap}");
+    let rejected = cap_rejection.expect("project Swarm fanout cap must stop the fan-out");
+    assert!(
+        rejected.contains("项目 Swarm 并发受限")
+            && rejected.contains(&format!("并发扇出上限 {fanout_cap}")),
+        "fan-out refusal must state the declared project cap: {rejected}"
+    );
 
     // Wait-graph cycle via swarm.spawn (`dependsOn` pointing to ancestor `leader.task_id`!)
     // plus self-parent loop via direct `rt.create_task` MUST still be rejected with zero writes.

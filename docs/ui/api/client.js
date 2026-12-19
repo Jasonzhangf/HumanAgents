@@ -376,7 +376,7 @@ export const API_OP_METHOD_TABLE = [
   ['updateBug', 'bug', idArg, 'update', (_id, payload) => payload || {}],
   ['dispatchBugOp', 'bug', idArg, 'dispatch_ticket'],
   ['dispatchBugs', 'bug', 'batch', 'dispatch_batch', (bugIds) => ({ bugIds: Array.isArray(bugIds) ? bugIds : [bugIds] })],
-  ['openFileInSystem', 'fs', 'local', 'open', (path, cwd = '') => ({ path, cwd })],
+  ['openFileInSystem', 'fs', 'local', 'open', (path, cwd = '', reveal = false) => ({ path, cwd, ...(reveal ? { reveal: true } : {}) })],
   ['inspectStalledTask', 'task', idArg, 'inspect_stall', (_id, target = 'superior') => ({ target })],
   ['editCheckpoint', 'task', idArg, 'checkpoint_edit', (_tid, ckptId, payload) => ({ ckptId, ...(payload || {}) })],
   ['removeCheckpoint', 'task', idArg, 'checkpoint_remove', (_tid, ckptId) => ({ ckptId })],
@@ -820,4 +820,16 @@ export const apiClient = {
   getDesignDocumentUrl: (designId, download = false) => buildDaemonUrl(
     `/api/designs/${encodeURIComponent(designId)}/document${download ? '?download=1' : ''}`,
   ),
+  getRawFileUrl: (filePath, { cwd = '', download = false } = {}) => {
+    const qs = encodeQueryString({
+      path: filePath,
+      ...(cwd ? { cwd } : {}),
+      ...(download ? { download: '1' } : {}),
+    });
+    const relOrAbs = buildDaemonUrl(`/api/query/fs/raw${qs ? `?${qs}` : ''}`);
+    if (relOrAbs.startsWith('/') && typeof window !== 'undefined' && /^https?:\/\//i.test(String(window.location?.origin || ''))) {
+      return `${window.location.origin}${relOrAbs}`;
+    }
+    return relOrAbs;
+  },
 };

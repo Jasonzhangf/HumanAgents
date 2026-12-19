@@ -274,7 +274,10 @@ async fn intake_rejects_invalid_model_output_before_any_task_or_answer() {
         };
         let (provider, requests, mock) = spawn_mock_llm(replies).await;
         let (base, rt, dir, server) = spawn_live_test_server(&provider).await;
-        let agent = "local:explicit";
+        // Only the cross-project CEO role classifies unsteered chat through the auxiliary
+        // Intake model (CHAT_INTAKE_UNSTEERED_ROUTE_TABLE); the project Interaction Agent
+        // dispatches locally in 0ms without consulting a model (65b9dce9d).
+        let agent = "global:ceo";
         if name == "dispatch" {
             rt.pause_agent(agent).await;
         }

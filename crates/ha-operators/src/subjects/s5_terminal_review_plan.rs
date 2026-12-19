@@ -263,8 +263,8 @@ pub fn assemble_task_review_acceptance_request_pure(
         has_live_children_or_delegations,
         current_delivery_version: task.delivery_version,
         rejected_rounds: round_summary.valid_rejection_count,
-        latest_receipt,
-        delegated_children,
+        latest_receipt: latest_receipt.map(Box::new),
+        delegated_children: Box::new(delegated_children),
     })
 }
 
@@ -807,8 +807,8 @@ fn verify_ticket_authoritative_receipts(
             has_live_children_or_delegations,
             current_delivery_version,
             rejected_rounds,
-            latest_receipt,
-            delegated_children: DelegatedChildrenAcceptanceFact::NotApplicable,
+            latest_receipt: latest_receipt.map(Box::new),
+            delegated_children: Box::new(DelegatedChildrenAcceptanceFact::NotApplicable),
         },
     ))
 }

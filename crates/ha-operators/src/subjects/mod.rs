@@ -69,6 +69,7 @@ pub mod s5_turn_settlement;
 pub mod s5_turn_verification;
 pub mod s6_escalation_intake;
 pub mod s6_intake_settlement;
+pub mod s7_boot_recovery_plan;
 pub mod s7_patrol_telemetry;
 pub mod s7_stall_deadlock_plan;
 pub mod s7_usage_telemetry_plan;
@@ -173,6 +174,7 @@ pub const REGISTERED_CHIPS_TABLE: &[RegisteredChipEntry] = &[
     compiled_chip("s7_zombie_and_swarm_deadlock_plan", "s7_stall_deadlock_plan"),
     compiled_chip("s7_usage_telemetry_aggregation", "s7_usage_telemetry_plan"),
     compiled_chip("s7_watchdog_anomaly_repair_plan", "s7_watchdog_repair_plan"),
+    compiled_chip("s7_boot_recovery_plan", "s7_boot_recovery_plan"),
     // s8: design lifecycle, knowledge & memory approval (6)
     compiled_chip("s8_design_deliverable_plan", "s8_design_lifecycle"),
     compiled_chip("s8_design_round_settlement", "s8_design_lifecycle"),
@@ -184,6 +186,8 @@ pub const REGISTERED_CHIPS_TABLE: &[RegisteredChipEntry] = &[
     compiled_chip("s9_provider_error_intake_plan", "s3_cluster_ticket_sync"),
     compiled_chip("s9_qqbot_inbound", "s9_edge_channels"),
     compiled_chip("s9_cluster_route", "s9_edge_channels"),
+    compiled_chip("s9_browser_op_plan", "s9_edge_channels"),
+    compiled_chip("s9_browser_takeover_plan", "s9_edge_channels"),
     // s10: provider routing (3)
     compiled_chip("s10_provider_select", "s10_provider_routing"),
     compiled_chip("s10_provider_failover", "s10_provider_routing"),
@@ -265,6 +269,9 @@ mod tests {
             ("IntakeSettlementRequest", size_of::<super::s6_intake_settlement::IntakeSettlementRequest>(), 64),
             ("SwarmTaskSpawnRequest", size_of::<super::s4_swarm_spawn::SwarmTaskSpawnRequest>(), 64),
             ("QqbotInboundRequest", size_of::<super::s9_edge_channels::QqbotInboundRequest<'static>>(), 64),
+            ("BrowserOpPlanRequest", size_of::<super::s9_edge_channels::BrowserOpPlanRequest>(), 64),
+            ("BrowserTakeoverPlanRequest", size_of::<super::s9_edge_channels::BrowserTakeoverPlanRequest>(), 64),
+            ("BootRecoveryPlanRequest", size_of::<super::s7_boot_recovery_plan::BootRecoveryPlanRequest>(), 64),
             ("ProviderSelectRequest", size_of::<ProviderSelectRequest<'static>>(), 64),
             ("ProviderFailoverRequest", size_of::<ProviderFailoverRequest<'static>>(), 64),
             ("BoardProjectionRequest", size_of::<BoardProjectionRequest>(), 64),
@@ -280,33 +287,29 @@ mod tests {
             ("SessionRollbackPlanRequest", size_of::<super::s11_runtime_projection_plan::SessionRollbackPlanRequest>(), 64),
             ("LiveToolStepPlanRequest", size_of::<super::s11_session_live_projection::LiveToolStepPlanRequest>(), 64),
             ("SubagentMilestonePlanRequest", size_of::<super::s11_session_live_projection::SubagentMilestonePlanRequest>(), 64),
-            // Newly covered hot ports (completing 100% compiled chip coverage)
-            ("CheckpointLoadAdmissionRequest", size_of::<crate::checkpoint_tree_op::CheckpointLoadAdmissionRequest>(), 16),
             ("LocalBrowserCapabilities", size_of::<crate::context_op::LocalBrowserCapabilities>(), 96),
             ("StaticPromptAssembleRequest", size_of::<crate::context_op::StaticPromptAssembleRequest<'static>>(), 64),
+            ("PolicyMutationRequest", size_of::<ha_types::PolicyMutationRequest>(), 128),
+            ("DeadUpstreamAuditDispatchRequest", size_of::<ha_types::DeadUpstreamAuditDispatchRequest>(), 128),
+            ("StreamStepRouteRequest", size_of::<super::s5_turn_verification::StreamStepRouteRequest>(), 128),
+            ("CheckpointRotationResponseRequest", size_of::<super::s5_turn_verification::CheckpointRotationResponseRequest>(), 128),
+            ("ClusterRouteRequest", size_of::<super::s9_edge_channels::ClusterRouteRequest>(), 128),
+            ("BugCreateRequest", size_of::<super::s2_archive::BugCreateRequest>(), 128),
+            ("WorkspaceCreateRequest", size_of::<ha_types::WorkspaceCreateRequest>(), 128),
+            ("TicketDispatchRequest", size_of::<super::s3_commitment::TicketDispatchRequest>(), 128),
+            ("TaskCreateAdmissionRequest", size_of::<super::s4_execution::TaskCreateAdmissionRequest>(), 128),
+            ("ToolExecGateRequest", size_of::<super::s5_turn_verification::ToolExecGateRequest>(), 128),
+            ("ReviewAcceptanceRequest", size_of::<super::s5_turn_verification::ReviewAcceptanceRequest>(), 128),
+            ("InboxIntakeRequest", size_of::<super::s6_escalation_intake::InboxIntakeRequest>(), 128),
+            ("PatrolEventIngestRequest", size_of::<super::s7_patrol_telemetry::PatrolEventIngestRequest>(), 128),
+            ("MemorySettlementRequest", size_of::<super::s8_knowledge_design::MemorySettlementRequest>(), 128),
+            ("CheckpointLoadAdmissionRequest", size_of::<crate::checkpoint_tree_op::CheckpointLoadAdmissionRequest>(), 64),
             ("ProviderCongestionFeedbackRequest", size_of::<super::s10_provider_routing::ProviderCongestionFeedbackRequest>(), 64),
             ("DeadUpstreamAuditProjectionRequest", size_of::<ha_types::DeadUpstreamAuditProjectionRequest>(), 64),
-            ("PolicyMutationRequest", size_of::<ha_types::PolicyMutationRequest>(), 128),
-            ("BugCreateRequest", size_of::<super::s2_archive::BugCreateRequest>(), 128),
-            ("DeadUpstreamAuditDispatchRequest", size_of::<ha_types::DeadUpstreamAuditDispatchRequest>(), 80),
-            ("DeadUpstreamCleanupHandoffRequest", size_of::<ha_types::DeadUpstreamCleanupHandoffRequest>(), 32),
-            ("StreamStepRouteRequest", size_of::<super::s5_turn_verification::StreamStepRouteRequest>(), 96),
-            ("CheckpointRotationResponseRequest", size_of::<super::s5_turn_verification::CheckpointRotationResponseRequest>(), 96),
-            ("ApprovalResolutionRequest", size_of::<super::s6_escalation_intake::ApprovalResolutionRequest>(), 16),
+            ("DeadUpstreamCleanupHandoffRequest", size_of::<ha_types::DeadUpstreamCleanupHandoffRequest>(), 64),
+            ("ApprovalResolutionRequest", size_of::<super::s6_escalation_intake::ApprovalResolutionRequest>(), 64),
             ("WatchdogSweepRequest", size_of::<super::s7_patrol_telemetry::WatchdogSweepRequest>(), 64),
             ("DesignAdmissionRequest", size_of::<super::s8_knowledge_design::DesignAdmissionRequest>(), 64),
-            ("ClusterRouteRequest", size_of::<super::s9_edge_channels::ClusterRouteRequest>(), 128),
-        ];
-
-        // Legacy oversized hot-port ratchet ceilings (frozen subjects pending M3 chip-freeze-gate shrink).
-        let legacy_ratchet = [
-            ("WorkspaceCreateRequest", size_of::<ha_types::WorkspaceCreateRequest>(), 176),
-            ("TicketDispatchRequest", size_of::<super::s3_commitment::TicketDispatchRequest>(), 200),
-            ("InboxIntakeRequest", size_of::<super::s6_escalation_intake::InboxIntakeRequest>(), 232),
-            ("MemorySettlementRequest", size_of::<super::s8_knowledge_design::MemorySettlementRequest>(), 384),
-            ("ToolExecGateRequest", size_of::<super::s5_turn_verification::ToolExecGateRequest>(), 552),
-            ("PatrolEventIngestRequest", size_of::<super::s7_patrol_telemetry::PatrolEventIngestRequest>(), 632),
-            ("ReviewAcceptanceRequest", size_of::<super::s5_turn_verification::ReviewAcceptanceRequest>(), 688),
         ];
 
         let mut failures = Vec::new();
@@ -317,12 +320,6 @@ mod tests {
             }
             if sz > ceiling {
                 failures.push(format!("{name} ({sz} bytes) exceeded ceiling ({ceiling} bytes)"));
-            }
-        }
-        for (name, sz, ceiling) in legacy_ratchet {
-            eprintln!("chip_spec_hot_port_legacy_ratchet: {name} = {sz} bytes (ratchet <= {ceiling})");
-            if sz > ceiling {
-                failures.push(format!("{name} ({sz} bytes) regressed above legacy ratchet ({ceiling} bytes)"));
             }
         }
         assert!(

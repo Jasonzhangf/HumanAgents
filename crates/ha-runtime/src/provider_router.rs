@@ -47,6 +47,32 @@ impl KernelRuntime {
             .default_model_id
             .clone()
             .unwrap_or_else(|| self.config.default_endpoint.model.clone());
+        let mut projects_vec: Vec<Value> = st
+            .workspaces
+            .workspaces
+            .iter()
+            .flat_map(|w| {
+                let single = w.projects.len() == 1 && !w.name.trim().is_empty();
+                let wname = w.name.trim().to_string();
+                w.projects.iter().map(move |p| {
+                    let display = if single {
+                        wname.clone()
+                    } else if p.name.trim().is_empty() || p.name.trim() == "新项目" {
+                        wname.clone()
+                    } else {
+                        p.name.trim().to_string()
+                    };
+                    (p.id.clone(), display)
+                })
+            })
+            .filter(|(pid, _)| !ha_types::is_global_project(pid))
+            .map(|(id, name)| json!({ "id": id, "name": name }))
+            .collect();
+        projects_vec.sort_by(|a, b| {
+            let na = a.get("name").and_then(|v| v.as_str()).unwrap_or("");
+            let nb = b.get("name").and_then(|v| v.as_str()).unwrap_or("");
+            na.to_ascii_lowercase().cmp(&nb.to_ascii_lowercase())
+        });
         json!({
             "ok": true,
             "configPath": self.config.data_root.join("config.toml").display().to_string(),
@@ -56,7 +82,68 @@ impl KernelRuntime {
             "hasLocalCodexAuth": codex_oauth::has_local_codex_auth_file(),
             "pool": pool,
             "subagentDefaults": st.subagent_defaults,
+            "projectOverrides": st.project_provider_overrides,
+            "projects": projects_vec,
         })
+    }
+
+    pub(crate) fn resolve_project_provider_override_in_state<'a>(
+        &self,
+        st: &'a RuntimeState,
+        project_id: Option<&str>,
+    ) -> Option<&'a ha_config::ProjectProviderOverrideConfig> {
+        let pid = project_id.map(str::trim).filter(|s| !s.is_empty())?;
+        if ha_types::is_global_project(pid) {
+            return None;
+        }
+        if let Some(ov) = st.project_provider_overrides.get(pid) {
+            return Some(ov);
+        }
+        let canon = ha_types::canonical_project_id(pid);
+        if canon != pid {
+            if let Some(ov) = st.project_provider_overrides.get(canon) {
+                return Some(ov);
+            }
+        }
+        let ws_and_proj_names = st
+            .workspaces
+            .workspaces
+            .iter()
+            .find_map(|w| {
+                w.projects
+                    .iter()
+                    .find(|p| p.id == pid || ha_types::canonical_project_id(&p.id) == canon)
+                    .map(|p| (w.name.as_str(), p.name.as_str()))
+            });
+        for (k, ov) in &st.project_provider_overrides {
+            if k.eq_ignore_ascii_case(pid) || k.eq_ignore_ascii_case(canon) {
+                return Some(ov);
+            }
+            if let Some((wname, pname)) = ws_and_proj_names {
+                if k.eq_ignore_ascii_case(pname.trim()) || k.eq_ignore_ascii_case(wname.trim()) {
+                    return Some(ov);
+                }
+            }
+        }
+        None
+    }
+
+    pub(crate) fn effective_provider_routing_for_project_in_state(
+        &self,
+        st: &RuntimeState,
+        project_id: Option<&str>,
+    ) -> (
+        Option<String>,
+        Option<String>,
+        BTreeMap<String, ha_config::SubagentDefaultConfig>,
+    ) {
+        let project_override = self.resolve_project_provider_override_in_state(st, project_id);
+        ha_operators::provider_routing_op::merge_project_provider_routing(
+            st.default_provider_id.as_deref(),
+            st.default_model_id.as_deref(),
+            &st.subagent_defaults,
+            project_override,
+        )
     }
 
     pub fn upsert_provider_pool_entry(
@@ -123,6 +210,101 @@ impl KernelRuntime {
                 } else {
                     st.subagent_defaults.insert(role, cfg);
                 }
+            }
+        }
+        let view = self.get_provider_pool_config();
+        self.broadcast_update("providers.updated", view.clone());
+        Ok(view)
+    }
+
+    /// Unified closed-loop terminal failure escalation operator.
+
+    pub fn update_project_provider_overrides(
+        &self,
+        project_id: &str,
+        default_provider: Option<String>,
+        default_model: Option<String>,
+        subagent_defaults: BTreeMap<String, ha_config::SubagentDefaultConfig>,
+        clear: bool,
+    ) -> Result<Value, KernelError> {
+        let clean_pid = ha_config::sanitize_project_config_key(project_id).map_err(KernelError::Invalid)?;
+        let canon = ha_types::canonical_project_id(&clean_pid).to_string();
+        let alias_keys: Vec<String> = {
+            let st = self.state.read().unwrap_or_else(|e| e.into_inner());
+            let ws_and_proj_names = st.workspaces.workspaces.iter().find_map(|w| {
+                w.projects
+                    .iter()
+                    .find(|p| p.id == clean_pid || ha_types::canonical_project_id(&p.id) == canon)
+                    .map(|p| (w.name.clone(), p.name.clone()))
+            });
+            st.project_provider_overrides
+                .keys()
+                .filter(|k| {
+                    k.eq_ignore_ascii_case(&clean_pid)
+                        || k.eq_ignore_ascii_case(&canon)
+                        || ws_and_proj_names.as_ref().is_some_and(|(wname, pname)| {
+                            k.eq_ignore_ascii_case(pname.trim())
+                                || k.eq_ignore_ascii_case(wname.trim())
+                        })
+                })
+                .cloned()
+                .collect()
+        };
+        let norm_opt = |opt: Option<String>| {
+            opt.map(|s| s.trim().to_string())
+                .filter(|s| !s.is_empty())
+        };
+        let normalized_roles: BTreeMap<String, ha_config::SubagentDefaultConfig> = if clear {
+            BTreeMap::new()
+        } else {
+            subagent_defaults
+                .into_iter()
+                .filter_map(|(role, cfg)| {
+                    let rk = role.trim().to_string();
+                    if !ha_config::SUBAGENT_ROLE_KEYS.contains(&rk.as_str()) || cfg.is_empty() {
+                        None
+                    } else {
+                        Some((rk, cfg))
+                    }
+                })
+                .collect()
+        };
+        let next_override = ha_config::ProjectProviderOverrideConfig {
+            default_provider: if clear { None } else { norm_opt(default_provider) },
+            default_model: if clear { None } else { norm_opt(default_model) },
+            subagent_defaults: normalized_roles,
+        };
+        let persist_arg = if clear || next_override.is_empty() {
+            None
+        } else {
+            Some(&next_override)
+        };
+        for old_key in &alias_keys {
+            if persist_arg.is_none() || old_key != &clean_pid {
+                ha_config::update_project_provider_overrides_in_config_toml(
+                    &self.config.data_root,
+                    old_key,
+                    None,
+                )
+                .map_err(KernelError::Invalid)?;
+            }
+        }
+        ha_config::update_project_provider_overrides_in_config_toml(
+            &self.config.data_root,
+            &clean_pid,
+            persist_arg,
+        )
+        .map_err(KernelError::Invalid)?;
+
+        {
+            let mut st = self.state.write().unwrap_or_else(|e| e.into_inner());
+            for old_key in &alias_keys {
+                st.project_provider_overrides.remove(old_key);
+            }
+            if persist_arg.is_none() {
+                st.project_provider_overrides.remove(&clean_pid);
+            } else {
+                st.project_provider_overrides.insert(clean_pid, next_override);
             }
         }
         let view = self.get_provider_pool_config();

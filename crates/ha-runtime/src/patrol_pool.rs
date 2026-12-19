@@ -164,10 +164,10 @@ impl KernelRuntime {
                 .run(
                     &DEFAULT_S7_PATROL_INGEST_POLICY_TABLE,
                     PatrolEventIngestRequest {
-                        source: source,
+                        source: source.map(Box::new),
                         provided_token: (token).map(ToString::to_string),
-                        payload: payload,
-                        existing_event: existing_event,
+                        payload: Box::new(payload),
+                        existing_event: existing_event.map(Box::new),
                         silenced_until_epoch: silenced_until_epoch,
                         now_epoch: now,
                     },

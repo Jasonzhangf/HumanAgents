@@ -54,14 +54,14 @@ pub enum TicketKindArchiveFacts {
 /// Raw request entering S3 cross-project Ticket admission.
 #[derive(Debug, Clone)]
 pub struct TicketDispatchRequest {
-    pub target_project_id: String,
-    pub from_agent_key: String,
+    pub target_project_id: Box<String>,
+    pub from_agent_key: Box<String>,
     pub requested_assignee: Option<String>,
     pub title: String,
     pub description: String,
     /// Remote machine routing in `op_ticket_create` may target `remote:<dev>` instead of `<proj>:explicit`.
     pub allow_remote_explicit_assignee: bool,
-    pub kind_archive: TicketKindArchiveFacts,
+    pub kind_archive: Box<TicketKindArchiveFacts>,
 }
 
 impl TicketDispatchRequest {
@@ -75,8 +75,8 @@ impl TicketDispatchRequest {
         kind_archive: TicketKindArchiveFacts,
     ) -> Self {
         Self {
-            target_project_id: target_project_id.trim().to_string(),
-            from_agent_key: from_agent_key.trim().to_string(),
+            target_project_id: Box::new(target_project_id.trim().to_string()),
+            from_agent_key: Box::new(from_agent_key.trim().to_string()),
             requested_assignee: requested_assignee
                 .map(str::trim)
                 .filter(|s| !s.is_empty())
@@ -84,7 +84,7 @@ impl TicketDispatchRequest {
             title: title.trim().to_string(),
             description: description.trim().to_string(),
             allow_remote_explicit_assignee: false,
-            kind_archive,
+            kind_archive: Box::new(kind_archive),
         }
     }
 }
@@ -210,7 +210,7 @@ fn validate_cross_project_scope(
         assignee_agent_key,
         title,
         description: req.description,
-        kind_archive: req.kind_archive,
+        kind_archive: *req.kind_archive,
     })
 }
 

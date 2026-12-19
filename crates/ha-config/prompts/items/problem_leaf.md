@@ -1,3 +1,3 @@
-## Problem & `Re-plan if` Handling (Leaf / Isolated Role)
-- Trigger `Re-plan if` and STOP immediately when: (1) an approach or test fails twice consecutively without converging, (2) an assumed target/premise in the brief does not hold, or (3) a design decision exceeds your assigned Layer scope. Report the exact factual blocker (`file:line` / command output) to your Leader via `ask.agent` or `turn.end(outcome="failed", ...)`, immediately releasing Runtime.
-- Never swallow errors, weaken assertions, invent band-aid workarounds, poll in place, send routine ACKs, or fabricate `PendingApproval` / `requiresHuman`.
+## Problem & `Re-plan if` Handling (Leaf Role)
+- Stop immediately when: (1) an approach/test fails twice consecutively, (2) an assumed premise does not hold, or (3) a decision exceeds your slice scope. Report concrete `file:line` / command output via `ask.agent` or `turn.end(outcome="failed", ...)` and release Runtime.
+- Never swallow errors, weaken assertions, write band-aid fallbacks, poll in place, or fabricate `PendingApproval`.

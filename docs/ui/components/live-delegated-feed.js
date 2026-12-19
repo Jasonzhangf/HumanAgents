@@ -8,6 +8,7 @@
  */
 
 import { LIVE_DELEGATED_ACTION_TABLE } from '../operators/ui-route-table.js';
+import { formatDurationMs } from '../operators/task-tree.js';
 import {
   cleanTaskDisplayTitle,
   esc,
@@ -33,6 +34,7 @@ import {
 } from '../operators/status-selector.js';
 import {
   renderLastActivityIsoSpanHtml,
+  resolveActivityTimerMode,
   resolveOwnTaskLastActivityAt,
   resolveTaskLastActivityAt,
 } from '../operators/task-activity.js';
@@ -111,12 +113,6 @@ function resolveFallbackMilestone(task) {
   };
 }
 
-function formatDurationBadge(ms) {
-  const n = Number(ms);
-  if (!Number.isFinite(n) || n <= 0) return '';
-  return n < 1000 ? `${Math.round(n)}ms` : `${(n / 1000).toFixed(1).replace(/\.0$/, '')}s`;
-}
-
 function renderLiveToolTrailHtml(task, milestoneKind) {
   if (milestoneKind === 'problem') return '';
   const ls = task?.liveStats || {};
@@ -137,7 +133,7 @@ function renderLiveToolTrailHtml(task, milestoneKind) {
       const intent = String(st.intent || '').trim();
       const target = String(st.target || '').trim();
       const delta = String(st.fileDelta || '').trim();
-      const dur = formatDurationBadge(st.durationMs);
+      const dur = formatDurationMs(st.durationMs);
       const metaParts = [delta, dur].filter(Boolean).join(' · ');
       return `<div class="live-tool-step-row ${rowCls}" data-live-tool-row="1">
         <span class="live-tool-status-icon">${icon}</span>
@@ -221,12 +217,13 @@ function renderChildCardHtml(child, rootId, fallbackProjId) {
   const roleChip = renderRoleChipHtml(child, { compact: true });
   const ownerLabel = formatOwnerLabel(child.currentOwner || child.agentKey || '');
   const activityIso = resolveOwnTaskLastActivityAt(child);
+  const timerMode = resolveActivityTimerMode(child, { milestoneKind: kind });
   const timerHtml = activityIso
     ? renderLastActivityIsoSpanHtml(activityIso, {
         taskId: child.taskId,
-        prefix: '最近执行 ',
+        mode: timerMode,
         compact: true,
-        liveGreen: true,
+        liveGreen: timerMode === 'executing',
         waitingOnTimer: Boolean(child.waitingOnTimer),
       })
     : '';
@@ -397,16 +394,17 @@ export function renderLiveDelegatedFeedHtml(delegatedTasks = [], allTasks = [], 
       ? `进行中 ${g.activeCount} · 已结 ${doneSub}/${totalSub}`
       : (resolveTaskStatusMeta(root.status || 'running')?.label || '推进中');
     const activityIso = resolveTaskLastActivityAt(root, allTasks) || resolveOwnTaskLastActivityAt(root);
+    const rootMilestone = resolveFallbackMilestone(root);
+    const rootTimerMode = resolveActivityTimerMode(root, { milestoneKind: rootMilestone?.kind || '', forceBusy: anyBusy });
     const timerHtml = activityIso
       ? renderLastActivityIsoSpanHtml(activityIso, {
           taskId: root.taskId,
-          prefix: '最近执行 ',
+          mode: rootTimerMode,
           compact: true,
-          liveGreen: true,
+          liveGreen: rootTimerMode === 'executing',
           waitingOnTimer: Boolean(root.waitingOnTimer),
         })
       : '';
-    const rootMilestone = resolveFallbackMilestone(root);
     const rootSummary = rootMilestone?.summary || '';
     const rootToolsHtml = renderLiveToolTrailHtml(root, rootMilestone?.kind || 'active');
     const ticketBadge = root.ticketId

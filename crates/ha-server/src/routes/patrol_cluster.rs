@@ -1,3 +1,4 @@
+use super::api_error;
 use crate::AppState;
 use axum::extract::{Path as AxumPath, Query, State};
 use axum::http::StatusCode;
@@ -12,7 +13,7 @@ pub async fn post_cluster_envelope(
 ) -> Response {
     match st.runtime.receive_cluster_envelope(env) {
         Ok(v) => (StatusCode::OK, Json(v)).into_response(),
-        Err(e) => (StatusCode::CONFLICT, Json(json!({ "ok": false, "error": e.to_string() }))).into_response(),
+        Err(e) => api_error(StatusCode::CONFLICT, e.to_string()),
     }
 }
 
@@ -23,9 +24,9 @@ pub async fn post_cluster_provider_error(
     match serde_json::from_value::<ha_runtime::cluster::ProviderErrorReport>(body) {
         Ok(report) => match st.runtime.receive_provider_error_report(report) {
             Ok(v) => (StatusCode::OK, Json(v)).into_response(),
-            Err(e) => (StatusCode::INTERNAL_SERVER_ERROR, Json(json!({ "ok": false, "error": e.to_string() }))).into_response(),
+            Err(e) => api_error(StatusCode::INTERNAL_SERVER_ERROR, e.to_string()),
         },
-        Err(e) => (StatusCode::BAD_REQUEST, Json(json!({ "ok": false, "error": e.to_string() }))).into_response(),
+        Err(e) => api_error(StatusCode::BAD_REQUEST, e.to_string()),
     }
 }
 
@@ -33,9 +34,9 @@ pub async fn post_qqbot_inbound(State(st): State<AppState>, Json(body): Json<Val
     match serde_json::from_value::<ha_runtime::qqbot::QqbotInboundPayload>(body) {
         Ok(payload) => match st.runtime.qqbot_receive_inbound(payload).await {
             Ok(v) => (StatusCode::OK, Json(v)).into_response(),
-            Err(e) => (StatusCode::INTERNAL_SERVER_ERROR, Json(json!({ "ok": false, "error": e.to_string() }))).into_response(),
+            Err(e) => api_error(StatusCode::INTERNAL_SERVER_ERROR, e.to_string()),
         },
-        Err(e) => (StatusCode::BAD_REQUEST, Json(json!({ "ok": false, "error": e.to_string() }))).into_response(),
+        Err(e) => api_error(StatusCode::BAD_REQUEST, e.to_string()),
     }
 }
 
@@ -58,7 +59,7 @@ pub async fn post_browser_op(
 ) -> Response {
     match st.runtime.browser_exec(body.device.as_deref(), body.req).await {
         Ok(resp) => Json(resp).into_response(),
-        Err(err) => (StatusCode::BAD_GATEWAY, Json(json!({ "ok": false, "error": err }))).into_response(),
+        Err(err) => api_error(StatusCode::BAD_GATEWAY, err),
     }
 }
 
@@ -84,11 +85,7 @@ pub async fn post_browser_takeover_intent(
             let _ = st.runtime.record_successful_request();
             Json(val).into_response()
         }
-        Err(err) => (
-            StatusCode::BAD_REQUEST,
-            Json(json!({ "ok": false, "error": err })),
-        )
-            .into_response(),
+        Err(err) => api_error(StatusCode::BAD_REQUEST, err),
     }
 }
 
@@ -113,11 +110,7 @@ pub async fn get_browser_frame(
     };
     match st.runtime.browser_capture_frame(q.device.as_deref(), req).await {
         Ok(resp) => Json(resp).into_response(),
-        Err(err) => (
-            StatusCode::BAD_GATEWAY,
-            Json(json!({ "ok": false, "error": err })),
-        )
-            .into_response(),
+        Err(err) => api_error(StatusCode::BAD_GATEWAY, err),
     }
 }
 
@@ -146,11 +139,7 @@ pub async fn post_browser_input(
     {
         Ok(resp) if resp.locked => (StatusCode::LOCKED, Json(resp)).into_response(),
         Ok(resp) => Json(resp).into_response(),
-        Err(err) => (
-            StatusCode::BAD_GATEWAY,
-            Json(json!({ "ok": false, "error": err })),
-        )
-            .into_response(),
+        Err(err) => api_error(StatusCode::BAD_GATEWAY, err),
     }
 }
 
@@ -167,7 +156,7 @@ pub async fn post_patrol_project_receive(
         .receive_project_patrol_event(&project_id, job_id.as_deref(), payload)
     {
         Ok(v) => Json(v).into_response(),
-        Err(e) => (StatusCode::BAD_REQUEST, Json(json!({ "error": e.to_string() }))).into_response(),
+        Err(e) => api_error(StatusCode::BAD_REQUEST, e.to_string()),
     }
 }
 
@@ -202,7 +191,7 @@ pub async fn post_patrol_event(
             } else {
                 StatusCode::BAD_REQUEST
             };
-            (code, Json(json!({ "ok": false, "error": msg }))).into_response()
+            api_error(code, msg)
         }
     }
 }

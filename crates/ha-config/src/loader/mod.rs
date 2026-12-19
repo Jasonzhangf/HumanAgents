@@ -377,6 +377,8 @@ pub fn resolve_kernel_config(overrides: Option<ConfigOverrides>) -> KernelRuntim
     let mut named_providers = BTreeMap::<String, ModelEndpointConfig>::new();
     let mut provider_pool = BTreeMap::<String, ProviderPoolEntry>::new();
     let mut subagent_defaults = BTreeMap::<String, SubagentDefaultConfig>::new();
+    let mut project_provider_overrides =
+        BTreeMap::<String, ProjectProviderOverrideConfig>::new();
 
     // Phase 2: TOML sections via `KERNEL_SCALAR_CONFIG_TABLE`
     if let Ok(raw) = fs::read_to_string(data_root.join("config.toml")) {
@@ -409,6 +411,7 @@ pub fn resolve_kernel_config(overrides: Option<ConfigOverrides>) -> KernelRuntim
             &mut provider_pool,
             &mut subagent_defaults,
             &mut project_concurrency,
+            &mut project_provider_overrides,
         );
     }
 
@@ -539,5 +542,6 @@ pub fn resolve_kernel_config(overrides: Option<ConfigOverrides>) -> KernelRuntim
         providers,
         provider_pool,
         subagent_defaults,
+        project_provider_overrides,
     }
 }

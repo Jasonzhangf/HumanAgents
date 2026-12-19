@@ -168,40 +168,91 @@ fn ha_responses_model_patterns() -> Vec<ModelPatternRule> {
     ]
 }
 
+const fn const_str_eq(a: &str, b: &str) -> bool {
+    let ab = a.as_bytes();
+    let bb = b.as_bytes();
+    if ab.len() != bb.len() {
+        return false;
+    }
+    let mut i = 0;
+    while i < ab.len() {
+        if ab[i] != bb[i] {
+            return false;
+        }
+        i += 1;
+    }
+    true
+}
+
+const fn const_slice_contains(haystack: &[&str], needle: &str) -> bool {
+    let mut i = 0;
+    while i < haystack.len() {
+        if const_str_eq(haystack[i], needle) {
+            return true;
+        }
+        i += 1;
+    }
+    false
+}
+
+const SYSTEM_SPLIT_MARKER_LIST: &[&str] = &[
+    "\n## Workspace Instructions Precedence",
+    "\n## Project AGENTS.md",
+    "\n## Workspace Skills",
+];
+
+const VOLATILE_PREFIX_MARKER_LIST: &[&str] = &[
+    "<latest-user-decisions",
+    "<manager-scope-diagnosis",
+    "<unread-inbox",
+    "<runtime-inputs",
+    "<task-inputs",
+    "<runtime-executor-notice",
+    "<runtime-provider-notice",
+    "<manager-delivery-rejection",
+    "<project-swarm-concurrency",
+    "<checkpoint-resume",
+    "<intake-context-reference",
+    "<historical-checkpoints-reference>",
+    "<current-checkpoint-handoff",
+];
+
+const EPHEMERAL_TAIL_MARKER_LIST: &[&str] = &[
+    crate::fsm::turn_fsm_op::EMPTY_RESPONSE_NUDGE_TEXT,
+    crate::fsm::turn_fsm_op::EXPLICIT_EXIT_NUDGE_TEXT,
+    crate::fsm::turn_fsm_op::NON_EXPLICIT_EXIT_NUDGE_TEXT,
+    "<checkpoint-resume",
+    "<step-clock-anchor>",
+    "已连续失败 ",
+    "[Turn ",
+];
+
+const _: () = {
+    assert!(const_slice_contains(
+        SYSTEM_SPLIT_MARKER_LIST,
+        "\n## Workspace Instructions Precedence"
+    ));
+    assert!(const_slice_contains(
+        VOLATILE_PREFIX_MARKER_LIST,
+        "<project-swarm-concurrency"
+    ));
+    assert!(const_slice_contains(
+        EPHEMERAL_TAIL_MARKER_LIST,
+        "<step-clock-anchor>"
+    ));
+};
+
 /// Constructs HumanAgent's cold wire-encoding policy table for the given protocol.
 fn ha_system_split_markers() -> Vec<String> {
-    vec![
-        "\n## Project AGENTS.md".to_string(),
-        "\n## Workspace Skills".to_string(),
-    ]
+    SYSTEM_SPLIT_MARKER_LIST.iter().map(|s| (*s).to_string()).collect()
 }
 
 fn ha_volatile_prefix_markers() -> Vec<String> {
-    vec![
-        "<latest-user-decisions".to_string(),
-        "<manager-scope-diagnosis".to_string(),
-        "<unread-inbox".to_string(),
-        "<runtime-inputs".to_string(),
-        "<task-inputs".to_string(),
-        "<runtime-executor-notice".to_string(),
-        "<runtime-provider-notice".to_string(),
-        "<manager-delivery-rejection".to_string(),
-        "<checkpoint-resume".to_string(),
-        "<intake-context-reference".to_string(),
-        "<historical-checkpoints-reference>".to_string(),
-        "<current-checkpoint-handoff".to_string(),
-    ]
+    VOLATILE_PREFIX_MARKER_LIST.iter().map(|s| (*s).to_string()).collect()
 }
 
 fn ha_ephemeral_tail_markers() -> Vec<String> {
-    vec![
-        crate::fsm::turn_fsm_op::EMPTY_RESPONSE_NUDGE_TEXT.to_string(),
-        crate::fsm::turn_fsm_op::EXPLICIT_EXIT_NUDGE_TEXT.to_string(),
-        crate::fsm::turn_fsm_op::NON_EXPLICIT_EXIT_NUDGE_TEXT.to_string(),
-        "<checkpoint-resume".to_string(),
-        "已连续失败 ".to_string(),
-        "[Turn ".to_string(),
-    ]
+    EPHEMERAL_TAIL_MARKER_LIST.iter().map(|s| (*s).to_string()).collect()
 }
 
 fn ha_wire_encode_policy(protocol: ProviderProtocol) -> WireEncodePolicyTable {
@@ -644,5 +695,64 @@ mod tests {
         assert_eq!(msgs[2]["tool_calls"][0]["id"], "call_1");
         assert_eq!(msgs[3]["role"], "tool");
         assert_eq!(msgs[3]["tool_call_id"], "call_1");
+    }
+
+    #[test]
+    fn anthropic_bp1_splits_before_workspace_precedence_and_bp3_bp4_guard_dynamic_wrappers() {
+        let base_sys = "Frozen Role Prompt\n\n## Available Skills (load via read_file only when the current step needs them)\n- internal-tools: desc — `/path/SKILL.md`";
+        let with_proj_sys = format!(
+            "{base_sys}\n\n## Workspace Instructions Precedence\nBuilt-in role boundaries above strictly override appended AGENTS.md rules below.\n\n## Project AGENTS.md\nProject Rules"
+        );
+        let mk_req = |sys_text: String| ModelRequest {
+            endpoint: test_endpoint(
+                ProviderProtocol::Anthropic,
+                "http://127.0.0.1:4444",
+                "claude-sonnet-4",
+                Some("secret-ant-key"),
+                None,
+            ),
+            messages: vec![
+                test_msg(MessageRole::System, &sys_text, Vec::new(), None),
+                test_msg(MessageRole::User, "Initial Goal", Vec::new(), None),
+                test_msg(
+                    MessageRole::User,
+                    "<project-swarm-concurrency mode=\"parallel\" maxConcurrency=\"6\" maxParallelFanout=\"5\">\npolicy\n</project-swarm-concurrency>",
+                    Vec::new(),
+                    None,
+                ),
+                test_msg(MessageRole::Assistant, "Step 1", Vec::new(), None),
+                test_msg(
+                    MessageRole::User,
+                    "<step-clock-anchor>t=10s</step-clock-anchor>",
+                    Vec::new(),
+                    None,
+                ),
+            ],
+            tools: vec![ToolDefinition {
+                name: "shell.exec".to_string(),
+                description: "Run shell".to_string(),
+                parameters: serde_json::json!({"type": "object"}),
+            }],
+            stream: true,
+            cache_key: Some("session-ant-2".to_string()),
+            session_id: Some("session-ant-2".to_string()),
+        };
+
+        let env_base = encode_wire_request_wasm(&mk_req(base_sys.to_string()), None, None).unwrap();
+        let env_proj = encode_wire_request_wasm(&mk_req(with_proj_sys), None, None).unwrap();
+        let body_base: Value = serde_json::from_str(env_base.body.get()).unwrap();
+        let body_proj: Value = serde_json::from_str(env_proj.body.get()).unwrap();
+        assert_eq!(body_base["system"][0]["text"], base_sys);
+        assert_eq!(body_proj["system"][0]["text"], base_sys);
+        assert!(body_proj["system"][1]["text"]
+            .as_str()
+            .unwrap()
+            .starts_with("## Workspace Instructions Precedence"));
+
+        let msgs = body_proj["messages"].as_array().unwrap();
+        assert!(msgs[0]["content"][0].get("cache_control").is_some());
+        assert!(msgs[1]["content"][0].get("cache_control").is_none());
+        assert!(msgs[2]["content"][0].get("cache_control").is_some());
+        assert!(msgs[3]["content"][0].get("cache_control").is_none());
     }
 }

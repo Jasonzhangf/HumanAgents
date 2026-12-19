@@ -916,7 +916,7 @@ export const UI_SESSION_SURFACE_TABLE = {
  */
 export const LIVE_DELEGATED_ACTION_TABLE = {
   primary: [
-    { id: 'ask_explicit', label: '询问显式', cls: 'subtle-btn live-delegated-action-btn' },
+    { id: 'ask_explicit', label: '询问交互', cls: 'subtle-btn live-delegated-action-btn' },
     { id: 'instruct_explicit', label: '指示处理', cls: 'subtle-btn live-delegated-action-btn' },
     { id: 'enter_session', label: '查看会话', cls: 'subtle-btn live-delegated-action-btn' },
   ],

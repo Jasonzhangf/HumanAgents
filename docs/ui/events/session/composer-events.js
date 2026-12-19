@@ -9,6 +9,7 @@ import { esc } from '../../operators/task-tree.js';
 import { bindActionTable } from '../../operators/dom-action-table.js';
 import { openImageLightbox } from './task-action-events.js';
 import { isTaskLive, isUserFacingAgent } from '../../operators/op-table.js';
+import { commitUiStateDelta } from '../../operators/ui-state-dag.js';
 import { runUiEffect } from '../../operators/ui-effect-table.js';
 import { clearComposerTargetRef, renderComposerTargetRef } from '../../views/session/composer-bar.js';
 import {
@@ -505,6 +506,9 @@ export function createComposerEvents(ctx) {
       state.pendingIntakeStartedAt = null;
       state.pendingText = null;
     }
+    if (plan.action === 'send' && state.selectedTaskId && !isFocusedLive) {
+      state.selectedTaskId = null;
+    }
     if (plan.action === 'rerun') {
       state.pendingRerunSeq = plan.payload.seq;
       state.pendingRerunAgentKey = agent.key;
@@ -518,7 +522,10 @@ export function createComposerEvents(ctx) {
     }
     renderChat(agent);
     try {
-      if (plan.action === 'rerun') {
+      if (plan.action === 'send' && state.selectedTaskId && !isFocusedLive) {
+      state.selectedTaskId = null;
+    }
+    if (plan.action === 'rerun') {
         await runUiEffect(plan.effectId, plan.payload, {
           ...ctx,
           refreshAll: async (...args) => {
@@ -536,6 +543,10 @@ export function createComposerEvents(ctx) {
         return;
       }
       const sendRes = await runUiEffect(plan.effectId, plan.payload, ctx);
+      if (sendRes?.task?.taskId) {
+        state.focusedJournalHtmlByTask?.delete?.(sendRes.task.taskId);
+        commitUiStateDelta(state, 'task_patch', { tasks: [sendRes.task] });
+      }
       if (sendRes?.decision?.kind === 'slash_command') {
         apiClient.invalidateChatCache?.(agent.key);
         const cmd = sendRes.decision.command;
@@ -570,7 +581,10 @@ export function createComposerEvents(ctx) {
       if (imagesToSend.length > 0) {
         setPendingImages(imagesToSend);
       }
-      if (plan.action === 'rerun') {
+      if (plan.action === 'send' && state.selectedTaskId && !isFocusedLive) {
+      state.selectedTaskId = null;
+    }
+    if (plan.action === 'rerun') {
         const bannerText = document.getElementById('rerun-banner-text');
         if (bannerText) {
           bannerText.textContent = `从 #${plan.payload.seq} 重跑失败（已停止旧任务并回退，可修改后重新发送）`;

@@ -74,13 +74,13 @@ pub fn admit_task_create_via_chip(
 
     let fallback_task_id = format!("task-{}", &uuid::Uuid::new_v4().simple().to_string()[..8]);
     let req = TaskCreateAdmissionRequest {
-        input: input.clone(),
+        input: Box::new(input.clone()),
         trust: trust_port,
         auto_dispatch,
         pending_cross_ticket,
         fallback_task_id,
-        reviewer_parent_snapshot,
-        bound_ticket,
+        reviewer_parent_snapshot: reviewer_parent_snapshot.map(Box::new),
+        bound_ticket: bound_ticket.map(Box::new),
     };
 
     let st = rt.read_state();

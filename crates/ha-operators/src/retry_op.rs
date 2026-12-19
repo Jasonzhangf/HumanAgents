@@ -18,7 +18,7 @@ impl std::fmt::Display for RetryError {
 impl std::error::Error for RetryError {}
 
 pub const DEFAULT_MAX_BACKOFF_MS: u64 = 60_000;
-pub const MAX_TRANSIENT_RETRIES: usize = 10;
+pub const MAX_TRANSIENT_RETRIES: usize = ha_config::prompt_kernel_table::RETRY_MAX_ATTEMPTS;
 pub const TRANSIENT_RETRIES_BEFORE_FAILOVER: usize = 3;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

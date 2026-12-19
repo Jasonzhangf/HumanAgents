@@ -5,7 +5,12 @@
 
 import { apiClient } from '../api/client.js';
 import { state, resolveProjectAgentKey } from '../state/store.js';
-import { buildPhaseDispatcher, withBusyButton } from '../operators/dom-action-table.js';
+import {
+  bindLongPressPauseGuard,
+  buildPhaseDispatcher,
+  requiresLongPressPause,
+  withBusyButton,
+} from '../operators/dom-action-table.js';
 import { runUiEffect } from '../operators/ui-effect-table.js';
 import { applyUiNavTransition } from '../operators/ui-route-table.js';
 
@@ -235,14 +240,37 @@ export function registerPermissionsEvents(ctx) {
     ['data-stop-runtime-task', () => '…', (_b, v) => apiClient.stopTask(v)],
   ];
 
+  const executeSafetyButton = async (btn, attr, getLabel, runApi) => {
+    const val = btn.getAttribute(attr);
+    if (attr !== 'data-emergency-stop-all' && attr !== 'data-resume-all' && !val) return;
+    await withBusyButton(btn, getLabel(btn), () => runApi(btn, val), { finallyFn: refreshAll });
+  };
+
+  const longPressGuard = bindLongPressPauseGuard(typeof document !== 'undefined' ? document : null, {
+    onTrigger: async (btn) => {
+      for (const [attr, getLabel, runApi] of SAFETY_BUTTON_SPECS) {
+        if (btn.hasAttribute(attr)) {
+          await executeSafetyButton(btn, attr, getLabel, runApi);
+          return;
+        }
+      }
+    },
+  });
+
   const SAFETY_ACTION_TABLE = SAFETY_BUTTON_SPECS.map(([attr, getLabel, runApi]) => [
     `button[${attr}]`,
     async (btn, e) => {
       e.preventDefault();
       e.stopPropagation();
-      const val = btn.getAttribute(attr);
-      if (attr !== 'data-emergency-stop-all' && attr !== 'data-resume-all' && !val) return;
-      await withBusyButton(btn, getLabel(btn), () => runApi(btn, val), { finallyFn: refreshAll });
+      if (requiresLongPressPause(btn)) {
+        if (btn.dataset?.longPressFired === '1') {
+          delete btn.dataset.longPressFired;
+          return;
+        }
+        longPressGuard.flashHint(btn);
+        return;
+      }
+      await executeSafetyButton(btn, attr, getLabel, runApi);
     },
   ]);
 

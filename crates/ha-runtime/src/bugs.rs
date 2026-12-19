@@ -243,14 +243,11 @@ impl KernelRuntime {
                     created_at: now.clone(),
                     updated_at: now,
                 };
-                let obj = serde_json::to_value(&rec)?;
-                let data: BTreeMap<String, Value> = obj
-                    .as_object()
-                    .cloned()
-                    .map(|m| m.into_iter().collect())
-                    .unwrap_or_default();
-                self.store
-                    .append(&self.bugs_journal_path(), "bug.created", data)?;
+                self.store.append_serialized(
+                    &self.bugs_journal_path(),
+                    "bug.created",
+                    &rec,
+                )?;
                 Ok(rec)
             })?;
         self.broadcast_update("bug.created", json!({ "bug": rec }));
@@ -992,9 +989,9 @@ impl KernelRuntime {
 
     pub fn get_auto_dispatch_status_map(&self) -> Value {
         let pool_tier = self.effective_dispatch_pool_health_tier();
-        let dispatch_cooldown_env = std::env::var("HA_AUTO_DISPATCH_COOLDOWN_SECS")
-            .ok()
-            .and_then(|s| s.parse::<u64>().ok());
+        let dispatch_cooldown_env = ha_config::env_tuning_table::env_tuning_u64(
+            "HA_AUTO_DISPATCH_COOLDOWN_SECS",
+        );
         let projects = self.collect_auto_dispatch_project_specs(false, 0);
         let active_bugs = self.list_bugs(None, None, false);
         let ticket_idx = self.load_ticket_ledger_index();
@@ -1032,13 +1029,12 @@ impl KernelRuntime {
         }
         use std::time::Instant;
 
-        let audit_cooldown_secs = std::env::var("HA_AUTO_AUDIT_COOLDOWN_SECS")
-            .ok()
-            .and_then(|s| s.parse::<u64>().ok())
-            .unwrap_or(1800);
-        let dispatch_cooldown_env = std::env::var("HA_AUTO_DISPATCH_COOLDOWN_SECS")
-            .ok()
-            .and_then(|s| s.parse::<u64>().ok());
+        let audit_cooldown_secs = ha_config::env_tuning_table::env_tuning_u64_or_default(
+            "HA_AUTO_AUDIT_COOLDOWN_SECS",
+        );
+        let dispatch_cooldown_env = ha_config::env_tuning_table::env_tuning_u64(
+            "HA_AUTO_DISPATCH_COOLDOWN_SECS",
+        );
 
         let projects = self.collect_auto_dispatch_project_specs(true, audit_cooldown_secs);
         if projects.is_empty() {

@@ -376,16 +376,16 @@ pub struct ExistingInboxMatch {
 /// Raw request entering `S6_INBOX_INTAKE`.
 #[derive(Debug, Clone)]
 pub struct InboxIntakeRequest {
-    pub target_agent_key: String,
-    pub project_id: Option<String>,
+    pub target_agent_key: Box<String>,
+    pub project_id: Option<Box<String>>,
     pub category: InboxCategory,
     pub priority: InboxPriority,
-    pub title: String,
-    pub summary: String,
-    pub source: String,
-    pub dedupe_key: Option<String>,
-    pub ref_task_id: Option<String>,
-    pub ref_ticket_id: Option<String>,
+    pub title: Box<String>,
+    pub summary: Box<String>,
+    pub source: Box<String>,
+    pub dedupe_key: Option<Box<String>>,
+    pub ref_task_id: Option<Box<String>>,
+    pub ref_ticket_id: Option<Box<String>>,
     pub existing_active_match: Option<ExistingInboxMatch>,
 }
 
@@ -493,8 +493,8 @@ fn validate_inbox_target(
     if source.is_empty() {
         return Err("inbox source must not be empty".to_string());
     }
-    let project = ProjectScopeId::parse_optional(req.project_id.as_deref());
-    let trim_opt = |v: Option<String>| {
+    let project = ProjectScopeId::parse_optional(req.project_id.as_ref().map(|b| b.as_str()));
+    let trim_opt = |v: Option<Box<String>>| {
         v.map(|s| s.trim().to_string())
             .filter(|s| !s.is_empty())
     };
@@ -900,16 +900,9 @@ fn adjudicate_chat_intake_dispatch(
             .ok_or_else(|| "CHAT_INTAKE_UNSTEERED_ROUTE_TABLE_NO_MATCH".to_string())?;
 
             match matched.mode {
-                UnsteeredIntakeMode::DirectLocalDispatch => {
-                    let first_line = validated
-                        .text
-                        .lines()
-                        .map(str::trim)
-                        .find(|l| !l.is_empty())
-                        .unwrap_or("New Task");
-                    let title: String = first_line.chars().take(60).collect();
-                    ChatIntakeDispatchKind::DirectLocalDispatch { title }
-                }
+                UnsteeredIntakeMode::DirectLocalDispatch => ChatIntakeDispatchKind::DirectLocalDispatch {
+                    title: ha_types::PENDING_REQUIREMENT_TITLE.to_string(),
+                },
                 UnsteeredIntakeMode::ClassifyViaAuxiliaryModel => {
                     ChatIntakeDispatchKind::ClassifyNewOrSteer
                 }
@@ -1823,15 +1816,15 @@ mod tests {
             .run(
                 &DEFAULT_S6_INBOX_INTAKE_POLICY_TABLE,
                 InboxIntakeRequest {
-                    target_agent_key: " proj-a:explicit ".into(),
-                    project_id: Some(" proj-a ".into()),
+                    target_agent_key: Box::new(" proj-a:explicit ".into()),
+                    project_id: Some(Box::new(" proj-a ".into())),
                     category: InboxCategory::Approval,
                     priority: InboxPriority::P0,
-                    title: " Triage approval ".into(),
-                    summary: " details ".into(),
-                    source: " escalation ".into(),
-                    dedupe_key: Some(" apr:1 ".into()),
-                    ref_task_id: Some(" task-1 ".into()),
+                    title: Box::new(" Triage approval ".into()),
+                    summary: Box::new(" details ".into()),
+                    source: Box::new(" escalation ".into()),
+                    dedupe_key: Some(Box::new(" apr:1 ".into())),
+                    ref_task_id: Some(Box::new(" task-1 ".into())),
                     ref_ticket_id: None,
                     existing_active_match: None,
                 },
@@ -1846,14 +1839,14 @@ mod tests {
             .run(
                 &DEFAULT_S6_INBOX_INTAKE_POLICY_TABLE,
                 InboxIntakeRequest {
-                    target_agent_key: "proj-a:explicit".into(),
-                    project_id: Some("proj-a".into()),
+                    target_agent_key: Box::new("proj-a:explicit".into()),
+                    project_id: Some(Box::new("proj-a".into())),
                     category: InboxCategory::Approval,
                     priority: InboxPriority::P0,
-                    title: "Triage approval".into(),
-                    summary: "urgent".into(),
-                    source: "escalation".into(),
-                    dedupe_key: Some("apr:1".into()),
+                    title: Box::new("Triage approval".into()),
+                    summary: Box::new("urgent".into()),
+                    source: Box::new("escalation".into()),
+                    dedupe_key: Some(Box::new("apr:1".into())),
                     ref_task_id: None,
                     ref_ticket_id: None,
                     existing_active_match: Some(ExistingInboxMatch {
@@ -1877,14 +1870,14 @@ mod tests {
             .run(
                 &DEFAULT_S6_INBOX_INTAKE_POLICY_TABLE,
                 InboxIntakeRequest {
-                    target_agent_key: "proj-a:explicit".into(),
-                    project_id: Some("proj-a".into()),
+                    target_agent_key: Box::new("proj-a:explicit".into()),
+                    project_id: Some(Box::new("proj-a".into())),
                     category: InboxCategory::Task,
                     priority: InboxPriority::P1,
-                    title: "New cycle".into(),
-                    summary: "fresh".into(),
-                    source: "swarm".into(),
-                    dedupe_key: Some("apr:1".into()),
+                    title: Box::new("New cycle".into()),
+                    summary: Box::new("fresh".into()),
+                    source: Box::new("swarm".into()),
+                    dedupe_key: Some(Box::new("apr:1".into())),
                     ref_task_id: None,
                     ref_ticket_id: None,
                     existing_active_match: Some(ExistingInboxMatch {
@@ -1902,13 +1895,13 @@ mod tests {
             .run(
                 &DEFAULT_S6_INBOX_INTAKE_POLICY_TABLE,
                 InboxIntakeRequest {
-                    target_agent_key: "human".into(),
+                    target_agent_key: Box::new("human".into()),
                     project_id: None,
                     category: InboxCategory::Approval,
                     priority: InboxPriority::P0,
-                    title: "Invalid".into(),
-                    summary: "human belongs in PendingApproval".into(),
-                    source: "escalation".into(),
+                    title: Box::new("Invalid".into()),
+                    summary: Box::new("human belongs in PendingApproval".into()),
+                    source: Box::new("escalation".into()),
                     dedupe_key: None,
                     ref_task_id: None,
                     ref_ticket_id: None,
@@ -1967,7 +1960,7 @@ mod tests {
         assert_eq!(
             unix_path.dispatch,
             ChatIntakeDispatchKind::DirectLocalDispatch {
-                title: "/Volumes/extension/code/humanagent".into()
+                title: ha_types::PENDING_REQUIREMENT_TITLE.into()
             }
         );
         // Cross-project CEO still routes through ClassifyNewOrSteer even when idle.
@@ -2028,7 +2021,7 @@ mod tests {
         assert_eq!(
             preempted.dispatch,
             ChatIntakeDispatchKind::DirectLocalDispatch {
-                title: "立即处理".into()
+                title: ha_types::PENDING_REQUIREMENT_TITLE.into()
             }
         );
 
@@ -2126,7 +2119,7 @@ mod tests {
         assert_eq!(
             replay_explicit.dispatch,
             ChatIntakeDispatchKind::DirectLocalDispatch {
-                title: "/clear".into()
+                title: ha_types::PENDING_REQUIREMENT_TITLE.into()
             }
         );
 

@@ -24,17 +24,44 @@ export function createPoolListRenderer(state) {
     const defaultProvider = data?.defaultProvider || '';
     const defaultModel = data?.defaultModel || '';
     const subDefaults = data?.subagentDefaults || {};
+    const projectOverrides = data?.projectOverrides || {};
+    const projects = Array.isArray(data?.projects) ? data.projects : [];
+    const resolveOverrideForScope = (sid) => {
+      if (!sid || sid === 'global') return null;
+      if (projectOverrides[sid]) return projectOverrides[sid];
+      const pMeta = projects.find((p) => p.id === sid);
+      if (pMeta?.name && projectOverrides[pMeta.name]) return projectOverrides[pMeta.name];
+      const lower = String(sid).toLowerCase();
+      for (const [k, v] of Object.entries(projectOverrides)) {
+        if (k.toLowerCase() === lower || (pMeta?.name && k.toLowerCase() === String(pMeta.name).toLowerCase())) {
+          return v;
+        }
+      }
+      return null;
+    };
+    const scopeValid = state.routingScope === 'global'
+      || projects.some((p) => p.id === state.routingScope)
+      || Boolean(projectOverrides[state.routingScope]);
+    const routingScope = (state.routingScope && scopeValid) ? state.routingScope : 'global';
+    state.routingScope = routingScope;
+    const isProjectScope = routingScope !== 'global';
+    const activeProjectMeta = isProjectScope ? projects.find((p) => p.id === routingScope) : null;
+    const activeProjectLabel = activeProjectMeta?.name || routingScope;
+    const activeOverride = isProjectScope ? resolveOverrideForScope(routingScope) : null;
     const configPath = data?.configPath || '~/.humanagent/config.toml';
     const hasLocalCodexAuth = Boolean(data?.hasLocalCodexAuth);
     const enabledPool = pool.filter((p) => p.enabled !== false);
 
     if (!state.routingDraft) {
-      const draftSlots = { defaultProvider, defaultModel };
+      const srcDefaultProv = isProjectScope ? (activeOverride?.defaultProvider || '') : defaultProvider;
+      const srcDefaultModel = isProjectScope ? (activeOverride?.defaultModel || '') : defaultModel;
+      const srcSubMap = isProjectScope ? (activeOverride?.subagentDefaults || {}) : subDefaults;
+      const draftSlots = { defaultProvider: srcDefaultProv, defaultModel: srcDefaultModel };
       for (const slot of PROVIDER_ROLE_SLOT_TABLE) {
-        const primary = subDefaults[slot.key];
+        const primary = srcSubMap[slot.key];
         const src = (primary && (primary.provider || primary.model || primary.effort))
           ? primary
-          : (slot.fallbackKey ? subDefaults[slot.fallbackKey] : null);
+          : (slot.fallbackKey ? srcSubMap[slot.fallbackKey] : null);
         draftSlots[slot.key] = {
           provider: src?.provider || '',
           model: src?.model || '',
@@ -294,11 +321,15 @@ export function createPoolListRenderer(state) {
       ...(selected && !models.includes(selected) ? [`<option value="${esc(selected)}" selected>${esc(selected)} (自定义)</option>`] : []),
     ].join('');
 
-    const renderRouteRow = (slotKey, title, selectedProv, selectedModel, allowFollowDefault, slotObj = null, builtInEffort = '默认') => {
-      const effectiveProv = selectedProv || (allowFollowDefault ? state.routingDraft.defaultProvider : '');
+    const renderRouteRow = (slotKey, title, selectedProv, selectedModel, allowFollowDefault, slotObj = null, builtInEffort = '默认', allowEmptyProv = allowFollowDefault) => {
+      const provFallbackChain = selectedProv
+        || (allowFollowDefault ? state.routingDraft.defaultProvider : '')
+        || (isProjectScope ? defaultProvider : '');
+      const effectiveProv = provFallbackChain;
       const availModels = modelsForProvider.call(state, pool, effectiveProv);
+      const blankLabel = isProjectScope ? '（继承全局默认）' : '（跟随全局默认）';
       const provOptions = [
-        ...(allowFollowDefault ? ['<option value="">（跟随全局默认）</option>'] : []),
+        ...(allowEmptyProv ? [`<option value="">${blankLabel}</option>`] : []),
         ...enabledPool.map((p) => `<option value="${esc(p.id)}" ${selectedProv === p.id ? 'selected' : ''}>[${esc(p.id)}] ${esc(p.label || p.id)}</option>`),
       ].join('');
       const effortSelectHtml = allowFollowDefault && slotObj
@@ -319,7 +350,7 @@ export function createPoolListRenderer(state) {
         <div class="prov-route-main-row">
           <span class="prov-route-role-title">${esc(title)}</span>
           <label class="prov-route-cell"><span class="prov-route-field-label">Provider ID</span><select class="ws-modal-input prov-route-select" data-route-prov="${slotKey}">${provOptions}</select></label>
-          <label class="prov-route-cell"><span class="prov-route-field-label">选用模型</span><select class="ws-modal-input prov-route-select" data-route-model="${slotKey}">${renderModelOpts(availModels, selectedModel, '（跟随默认）')}</select></label>
+          <label class="prov-route-cell"><span class="prov-route-field-label">选用模型</span><select class="ws-modal-input prov-route-select" data-route-model="${slotKey}">${renderModelOpts(availModels, selectedModel, isProjectScope ? '（继承全局/默认）' : '（跟随默认）')}</select></label>
           <label class="prov-route-cell prov-route-effort-cell"><span class="prov-route-field-label">思考档位</span>${effortSelectHtml}</label>
         </div>
         ${renderInlineRouteQuota(effectiveProv)}${fbRow}
@@ -328,8 +359,26 @@ export function createPoolListRenderer(state) {
 
     const roleRowsHtml = PROVIDER_ROLE_SLOT_TABLE.map((slot) => {
       const slotObj = state.routingDraft[slot.key];
-      return renderRouteRow(slot.key, slot.title, slotObj.provider, slotObj.model, true, slotObj, slot.builtInEffort);
+      return renderRouteRow(slot.key, slot.title, slotObj.provider, slotObj.model, true, slotObj, slot.builtInEffort, true);
     }).join('');
+
+    const scopeOptionsHtml = [
+      `<option value="global" ${!isProjectScope ? 'selected' : ''}>全局默认（所有未单独覆盖的项目）</option>`,
+      ...projects.map((p) => {
+        const hasOv = Boolean(resolveOverrideForScope(p.id));
+        const suffix = hasOv ? '（已覆盖）' : '';
+        return `<option value="${esc(p.id)}" ${routingScope === p.id ? 'selected' : ''}>项目：${esc(p.name || p.id)}${suffix}</option>`;
+      }),
+    ].join('');
+    const scopeHintHtml = isProjectScope
+      ? `<div class="muted" style="font-size:11px;display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap;">
+          <span>${activeOverride ? `当前项目「${esc(activeProjectLabel)}」已启用独立 Provider 覆盖（留空的条目继承全局默认）。` : `当前项目「${esc(activeProjectLabel)}」未单独配置，默认继承全局配置；修改并保存后将仅覆盖该项目。`}</span>
+          ${activeOverride ? `<button type="button" class="subtle-btn danger-btn" id="prov-clear-project-override-btn" style="font-size:11px;padding:2px 8px;" ${state.routingSaveBusy ? 'disabled' : ''}>恢复继承全局默认</button>` : ''}
+        </div>`
+      : '';
+    const saveRoutingBtnLabel = state.routingSaveBusy
+      ? '保存中…'
+      : (isProjectScope ? `确认保存项目「${activeProjectLabel}」覆盖路由到 config.toml` : '确认保存全局默认路由到 config.toml');
 
     const bodyHtml = `
       <div class="muted" style="font-size:11.5px;">配置文件真源：${esc(configPath)} · Provider 只管理连接凭据与可用模型目录，具体选用模型在下方「默认与角色路由」中配置。</div>
@@ -341,15 +390,19 @@ export function createPoolListRenderer(state) {
       <div class="acct-machines-list prov-pool-list">${poolRowsHtml}</div>
       ${renderWizardCard()}
       <form id="prov-defaults-form" class="ws-modal-form prov-route-form">
-        <div class="prov-route-head">
+        <div class="prov-route-head" style="gap:8px;flex-wrap:wrap;">
           <strong style="font-size:12.5px;">二、默认选择与子 Agent 角色路由（Provider + 模型）</strong>
-          <span class="muted" style="font-size:11px;">先选 Provider ID，再从该 Provider 的模型列表选择模型</span>
+          <label style="display:inline-flex;align-items:center;gap:6px;font-size:11.5px;">
+            <span class="muted">配置作用域</span>
+            <select id="prov-route-scope" data-route-scope="1" class="ws-modal-input" style="width:auto;min-width:210px;padding:3px 8px;font-size:11.5px;">${scopeOptionsHtml}</select>
+          </label>
         </div>
+        ${scopeHintHtml}
         <div class="prov-route-col-header muted"><span>作用域 / 角色</span><span>Provider ID</span><span>选用模型</span><span>思考档位</span></div>
-        ${renderRouteRow('global', '全局默认', state.routingDraft.defaultProvider, state.routingDraft.defaultModel, false)}
+        ${renderRouteRow('global', isProjectScope ? '项目默认' : '全局默认', state.routingDraft.defaultProvider, state.routingDraft.defaultModel, false, null, '默认', isProjectScope)}
         ${roleRowsHtml}
         ${renderInlineFeedback(state.routingFeedback)}
-        <div class="ws-modal-footer" style="margin-top:2px;"><button type="submit" id="prov-defaults-save-btn" class="send-btn" ${state.routingSaveBusy ? 'disabled' : ''}>${state.routingSaveBusy ? '保存中…' : '确认保存默认路由到 config.toml'}</button></div>
+        <div class="ws-modal-footer" style="margin-top:2px;"><button type="submit" id="prov-defaults-save-btn" class="send-btn" ${state.routingSaveBusy ? 'disabled' : ''}>${esc(saveRoutingBtnLabel)}</button></div>
       </form>
     `;
     return { bodyHtml, data, pool };

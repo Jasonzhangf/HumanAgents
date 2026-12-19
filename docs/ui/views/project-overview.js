@@ -46,10 +46,10 @@ export const ATTENTION_KIND_META_TABLE = {
 
 // @table:ui object=OverviewInternalProgressMeta kind=overview_internal_progress module=project_overview
 export const INTERNAL_PROGRESS_STATE_META_TABLE = {
-  in_progress: { pulse: true, prefix: '最近活动 ', badgeCls: 'pc-biz-running' },
-  waiting_parent: { pulse: false, prefix: '更新于 ', badgeCls: 'pc-biz-waiting' },
-  awaiting_handler: { pulse: false, prefix: '更新于 ', badgeCls: 'pc-biz-review' },
-  orphan_pending: { pulse: false, prefix: '更新于 ', badgeCls: 'pc-biz-failed' },
+  in_progress: { pulse: true, prefix: '最近活动 ', timerMode: 'executing', badgeCls: 'pc-biz-running' },
+  waiting_parent: { pulse: false, prefix: '更新于 ', timerMode: 'waiting', badgeCls: 'pc-biz-waiting' },
+  awaiting_handler: { pulse: false, prefix: '更新于 ', timerMode: 'waiting', badgeCls: 'pc-biz-review' },
+  orphan_pending: { pulse: false, prefix: '更新于 ', timerMode: 'problem', badgeCls: 'pc-biz-failed' },
 };
 
 export function renderInternalUrgentProgressHtml(item) {
@@ -61,10 +61,14 @@ export function renderInternalUrgentProgressHtml(item) {
   const meta = INTERNAL_PROGRESS_STATE_META_TABLE[st] || INTERNAL_PROGRESS_STATE_META_TABLE.awaiting_handler;
   const dotHtml = meta.pulse ? '<span class="pulse-dot"></span>' : '';
   const timerHtml = prog.lastActivityAt
-    ? renderLastActivityIsoSpanHtml(prog.lastActivityAt, { prefix: meta.prefix, compact: true })
+    ? renderLastActivityIsoSpanHtml(prog.lastActivityAt, { mode: meta.timerMode, prefix: meta.prefix, compact: true })
     : '';
   const pillsHtml = `<span class="pc-status-badge ${esc(meta.badgeCls)}" style="display:inline-flex;align-items:center;gap:5px;">${dotHtml}${esc(prog.label)}</span>${timerHtml}`;
-  const guidanceText = prog.actorLabel ? `${prog.label}（${prog.actorLabel}）` : String(prog.label || '');
+  const rawActor = prog.actorLabel ? String(prog.actorLabel).trim() : '';
+  const actorDisplay = rawActor
+    ? (/:(?:explicit|implicit|ceo|memory|patrol|auditor)$/i.test(rawActor) ? formatOwnerLabel(rawActor) : rawActor)
+    : '';
+  const guidanceText = actorDisplay ? `${prog.label}（${actorDisplay}）` : String(prog.label || '');
   return { pillsHtml, guidanceText };
 }
 
@@ -87,7 +91,7 @@ export const DELIVERY_OUTCOME_LABEL_TABLE = {
 
 // @table:ui object=SwarmConcurrencyPreset kind=swarm_concurrency_presets module=project_overview
 export const SWARM_CONCURRENCY_PRESET_TABLE = [
-  { value: 2, label: '2', hint: '仅显式+隐式（禁扇出）' },
+  { value: 2, label: '2', hint: '仅交互+隐式（禁扇出）' },
   { value: 4, label: '4', hint: '最多 3 路 Worker' },
   { value: 6, label: '6', hint: '最多 5 路 Worker' },
   { value: 8, label: '8', hint: '最多 7 路 Worker' },
@@ -289,9 +293,9 @@ function renderWorkGoalCardHtml(wg, { isHistorical = false } = {}) {
   const goalTimerHtml = goalActivityIso
     ? renderLastActivityIsoSpanHtml(goalActivityIso, {
         taskId: wg.rootTaskId || '',
-        prefix: '最近执行 ',
+        mode: isLiveGoal ? 'executing' : 'waiting',
         compact: true,
-        liveGreen: true,
+        liveGreen: isLiveGoal,
       })
     : '';
   return `
@@ -480,7 +484,7 @@ export function renderProjectCenterOverview(containerEl, data = {}, callbacks = 
     <section class="pc-swarm-bar" data-pc-section="swarm-concurrency" data-swarm-mode="${esc(swarmState.mode)}">
       <div class="pc-swarm-main">
         <button type="button" class="pc-swarm-toggle ${swarmState.highConcurrency ? 'is-on' : 'is-off'}" data-pc-swarm-toggle="1" title="切换 Swarm 多路并行扇出开关">
-          ${swarmState.highConcurrency ? 'Swarm 并发：开' : 'Swarm 并发：关（仅显式+隐式）'}
+          ${swarmState.highConcurrency ? 'Swarm 并发：开' : 'Swarm 并发：关（仅交互+隐式）'}
         </button>
         <div class="pc-swarm-presets" role="group" aria-label="项目并发档位">
           ${swarmPresets.map((preset) => {
@@ -556,13 +560,27 @@ export function renderProjectCenterOverview(containerEl, data = {}, callbacks = 
   `;
 
   // Tier 1a: Human-Only Decisions
+  const stripMdTitleNoise = (raw) => String(raw || '')
+    .trim()
+    .replace(/\*\*|__|`/g, '')
+    .replace(/^[#*\s_]+/, '')
+    .replace(/[*_\s]+$/, '')
+    .replace(/[：:]\s*$/, '')
+    .trim();
+
   const renderUrgentMetaCard = ({ item, idx }, isHuman) => {
     const kind = String(item.urgentKind || item.kind || (isHuman ? 'ask_user' : 'pending_review')).trim().toLowerCase();
     const meta = resolveAttentionKindMeta(kind);
-    const sourceLabel = item.sourceActorLabel || (item.sourceProjectName ? `${item.sourceProjectName} · ${formatOwnerLabel(item.initiator || item.owner)}` : formatOwnerLabel(item.initiator || item.owner));
-    const displayTitle = item.displayTitle || cleanTaskDisplayTitle(item.title || item.id || '待处理事项');
-    const updatedLabel = formatTimelineTime(item.updatedAt);
     const targetPid = item.sourceProjectId || '';
+    const projectLabel = item.sourceProjectName || (targetPid && targetPid !== 'global' ? targetPid : '全局 (CEO)');
+    const actorRoleLabel = formatOwnerLabel(item.owner || item.initiator || '');
+    const sourceLabel = item.sourceActorLabel || (item.sourceProjectName ? `${item.sourceProjectName} · ${actorRoleLabel}` : actorRoleLabel);
+    const rawDispTitle = item.displayTitle || cleanTaskDisplayTitle(item.title || item.id || '待处理事项');
+    const displayTitle = stripMdTitleNoise(rawDispTitle) || rawDispTitle;
+    const rawRootTitle = item.rootTaskTitle ? cleanTaskDisplayTitle(item.rootTaskTitle) : '';
+    const rootTitle = stripMdTitleNoise(rawRootTitle) || rawRootTitle;
+    const showRootCrumb = Boolean(rootTitle && rootTitle !== displayTitle);
+    const updatedLabel = formatTimelineTime(item.updatedAt);
     const showEnterProject = Boolean(isGlobalCeoScope && targetPid && targetPid !== 'global');
     const guidance = item.actionGuidance || {};
     const handlerText = guidance.handlerLabel || (isHuman ? '由你处理' : '系统内部自动裁决');
@@ -571,9 +589,20 @@ export function renderProjectCenterOverview(containerEl, data = {}, callbacks = 
     const routeAgentKey = guidance.routeTargetAgentKey || item.initiator || '';
     const canInlineReply = isHuman && kind === 'ask_user' && Boolean(routeAgentKey);
     const hasSessionTarget = Boolean(item.owner || item.initiator || item.sourceTaskId || item.id);
+    const hierarchyHtml = `
+      <div class="pc-urgent-hierarchy">
+        <span class="pc-hier-proj">${esc(projectLabel)}</span>
+        <span class="pc-hier-sep" aria-hidden="true">›</span>
+        ${showRootCrumb
+          ? `<span class="pc-hier-root" title="${esc(rootTitle)}">${rootTitle.startsWith('主任务') ? esc(rootTitle) : `主任务：${esc(rootTitle)}`}</span>`
+          : `<span class="pc-hier-role">${esc(actorRoleLabel)}</span>`}
+      </div>
+    `;
     if (isHuman) {
       return `
         <article class="pc-urgent-card is-human-gate" data-pc-urgent-idx="${idx}" data-pc-source-task="${esc(item.sourceTaskId || '')}" data-pc-attention-idx="${idx}">
+          ${hierarchyHtml}
+          <div class="pc-item-title" title="${esc(item.title || '')}">${esc(displayTitle)}</div>
           <div class="pc-item-row">
             <span class="pc-item-meta">
               <span class="pc-status-badge ${esc(meta.badgeCls || 'pc-biz-waiting')}">${esc(guidance.statusLabel || meta.label)}</span>
@@ -581,7 +610,6 @@ export function renderProjectCenterOverview(containerEl, data = {}, callbacks = 
             </span>
             ${updatedLabel ? `<span class="timeline-time-pill">${esc(updatedLabel)}</span>` : ''}
           </div>
-          <div class="pc-item-title" title="${esc(item.title || '')}">${esc(displayTitle)}</div>
           ${item.question ? `<div class="pc-urgent-reason">${esc(item.question)}</div>` : ''}
           <div class="pc-guidance-box">
             <div class="pc-guidance-row"><span class="pc-guidance-key">处理方</span><span>${esc(handlerText)}</span></div>
@@ -607,6 +635,8 @@ export function renderProjectCenterOverview(containerEl, data = {}, callbacks = 
     const liveExpectedText = internalProg.guidanceText || expectedText;
     return `
       <article class="pc-urgent-card is-internal-ro" data-pc-urgent-idx="${idx}" data-pc-source-task="${esc(item.sourceTaskId || '')}">
+        ${hierarchyHtml}
+        <div class="pc-item-title" title="${esc(item.title || '')}">${esc(displayTitle)}</div>
         <div class="pc-item-row">
           <span class="pc-item-meta">
             <span class="pc-status-badge ${esc(meta.badgeCls || 'pc-biz-review')}">${esc(guidance.statusLabel || meta.label)}</span>
@@ -615,7 +645,6 @@ export function renderProjectCenterOverview(containerEl, data = {}, callbacks = 
           </span>
           ${updatedLabel ? `<span class="timeline-time-pill">${esc(updatedLabel)}</span>` : ''}
         </div>
-        <div class="pc-item-title" title="${esc(item.title || '')}">${esc(displayTitle)}</div>
         ${item.question ? `<div class="pc-urgent-reason">${esc(item.question)}</div>` : ''}
         <div class="pc-guidance-box">
           <div class="pc-guidance-row"><span class="pc-guidance-key">处理方</span><span>${esc(handlerText)}</span></div>
@@ -630,15 +659,49 @@ export function renderProjectCenterOverview(containerEl, data = {}, callbacks = 
     `;
   };
 
+  const renderGroupedUrgentCardsHtml = (entries, isHuman) => {
+    if (!isGlobalCeoScope) {
+      return `<div class="pc-list ha-card-grid">${entries.map((entry) => renderUrgentMetaCard(entry, isHuman)).join('')}</div>`;
+    }
+    const groups = new Map();
+    for (const entry of entries) {
+      const it = entry.item || {};
+      const pid = it.sourceProjectId || 'global';
+      const pname = it.sourceProjectName || (pid !== 'global' ? pid : '全局 (CEO)');
+      if (!groups.has(pid)) {
+        groups.set(pid, { projectId: pid, projectName: pname, items: [] });
+      }
+      groups.get(pid).items.push(entry);
+    }
+    return `
+      <div class="pc-list">
+        ${Array.from(groups.values()).map((grp) => `
+          <details class="pc-project-group" data-pc-urgent-project="${esc(grp.projectId)}" open>
+            <summary class="pc-project-group-summary">
+              <span class="pc-project-group-title">${esc(grp.projectName)}</span>
+              <span class="pc-item-meta">
+                <span class="pc-status-badge ${isHuman ? 'pc-biz-waiting' : 'pc-biz-review'}">${esc(grp.items.length)} 项</span>
+              </span>
+            </summary>
+            <div class="pc-project-group-body pc-project-group-body-grid">
+              ${grp.items.map((entry) => renderUrgentMetaCard(entry, isHuman)).join('')}
+              ${grp.projectId && grp.projectId !== 'global' ? `<div class="pc-project-group-foot">
+                <button type="button" class="subtle-btn pc-touch-btn" data-pc-open-project="${esc(grp.projectId)}">进入项目 →</button>
+              </div>` : ''}
+            </div>
+          </details>
+        `).join('')}
+      </div>
+    `;
+  };
+
   const humanUrgentHtml = humanUrgentEntries.length > 0
     ? `
       <section class="pc-section pc-tier-section is-urgent-tier" id="pc-overview-attention" data-pc-tier="urgent" data-pc-urgent-role="human"${needsAttention.length > 0 ? ' data-pc-section="needs-attention"' : ''}>
         <div class="pc-section-head">
           <h4 class="pc-section-title">需要你裁决 <span class="pc-section-count">${humanUrgentEntries.length}</span></h4>
         </div>
-        <div class="pc-list ha-card-grid">
-          ${humanUrgentEntries.map((entry) => renderUrgentMetaCard(entry, true)).join('')}
-        </div>
+        ${renderGroupedUrgentCardsHtml(humanUrgentEntries, true)}
       </section>
     `
     : ((isGlobalCeoScope && internalUrgentEntries.length === 0) || activeOverviewTab === 'human'
@@ -651,9 +714,7 @@ export function renderProjectCenterOverview(containerEl, data = {}, callbacks = 
         <div class="pc-section-head">
           <h4 class="pc-section-title">内部自动裁决 · 只读观测 <span class="pc-section-count">${internalUrgentEntries.length}</span></h4>
         </div>
-        <div class="pc-list ha-card-grid">
-          ${internalUrgentEntries.map((entry) => renderUrgentMetaCard(entry, false)).join('')}
-        </div>
+        ${renderGroupedUrgentCardsHtml(internalUrgentEntries, false)}
       </section>
     `
     : '';
@@ -708,9 +769,9 @@ export function renderProjectCenterOverview(containerEl, data = {}, callbacks = 
             const grpPulseHtml = grpIsLive ? '<span class="pulse-dot"></span>' : '';
             const grpTimerHtml = grpActivityIso
               ? renderLastActivityIsoSpanHtml(grpActivityIso, {
-                  prefix: '最近执行 ',
+                  mode: grpIsLive ? 'executing' : 'waiting',
                   compact: true,
-                  liveGreen: true,
+                  liveGreen: grpIsLive,
                 })
               : '';
             const openByDefault = gIdx < 3 ? ' open' : '';
@@ -735,9 +796,9 @@ export function renderProjectCenterOverview(containerEl, data = {}, callbacks = 
                     const rowTimerHtml = rowActivityIso
                       ? renderLastActivityIsoSpanHtml(rowActivityIso, {
                           taskId: tk.taskId || '',
-                          prefix: '最近执行 ',
+                          mode: rowLive ? 'executing' : 'waiting',
                           compact: true,
-                          liveGreen: true,
+                          liveGreen: rowLive,
                           waitingOnTimer: Boolean(tk.waitingOnTimer),
                         })
                       : '';
@@ -774,7 +835,7 @@ export function renderProjectCenterOverview(containerEl, data = {}, callbacks = 
           const timerHtml = activityIso
             ? renderLastActivityIsoSpanHtml(activityIso, {
                 taskId: tk.taskId || '',
-                prefix: '最近执行 ',
+                mode: 'executing',
                 compact: true,
                 liveGreen: true,
                 waitingOnTimer: Boolean(tk.waitingOnTimer),

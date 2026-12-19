@@ -199,6 +199,13 @@ export function createRuntimeSyncController({
 
   function enactIntakePlan(plan, { parsed = null } = {}) {
     if (!plan || plan.matchedRule === 'none') return;
+    if (
+      plan.addJournalTaskId
+      && plan.addJournalTaskId !== '*'
+      && (parsed?.kind === 'task.started' || parsed?.kind === 'task.reopened')
+    ) {
+      state.focusedJournalHtmlByTask?.delete?.(plan.addJournalTaskId);
+    }
     applySseIntakePlanToLedger(ledger, plan);
     if (plan.dirtyProjectId) {
       if (!(state.dirtyProjectCenterIds instanceof Set)) {
@@ -358,13 +365,23 @@ export function createRuntimeSyncController({
         }
       }
 
+      const restorePendingOnRefreshPreempt = () => {
+        for (const tid of taskIds) ledger.pending.taskIds.add(tid);
+        if (plan.loadWorkspaces) ledger.pending.workspaces = true;
+        if (plan.dirtyPanelOnModule) ledger.pending.activeModule = true;
+        if (plan.mode === 'full_slice_snapshot') ledger.pending.activeSlice = true;
+      };
       const sinceVersion = state.authoritativeProjection?.tasksVersion;
       if (plan.loadCompactTasks) {
         const [results, snapRes] = await Promise.all([
           Promise.all(taskIds.map((tid) => apiClient.getTaskCompact(tid).catch(() => null))),
           apiClient.getStateSnapshot({ sinceVersion, activeLimit: 150 }).catch(() => null),
         ]);
-        if (refreshAtStart !== ledger.refresh.runSeq || !isNavGuardCurrent(state, guard)) return;
+        if (!isNavGuardCurrent(state, guard)) return;
+        if (refreshAtStart !== ledger.refresh.runSeq) {
+          restorePendingOnRefreshPreempt();
+          return;
+        }
         const patched = [];
         let maxVer = Number(state.tasksVersion || 0);
         for (const r of results) {
@@ -382,7 +399,11 @@ export function createRuntimeSyncController({
         }
       } else if (plan.loadStateSnapshot) {
         const snapRes = await apiClient.getStateSnapshot({ sinceVersion, activeLimit: 150 }).catch(() => null);
-        if (refreshAtStart !== ledger.refresh.runSeq || !isNavGuardCurrent(state, guard)) return;
+        if (!isNavGuardCurrent(state, guard)) return;
+        if (refreshAtStart !== ledger.refresh.runSeq) {
+          restorePendingOnRefreshPreempt();
+          return;
+        }
         if (snapRes?.ok && !snapRes.unchanged) {
           const res = commitUiStateDelta(state, 'state_snapshot', {
             activeTasks: snapRes.activeTasks || [],
@@ -679,13 +700,27 @@ export function createRuntimeSyncController({
       sessionVisible: false,
     });
     if (!admission.admit) {
-      if (admission.queueTrailing) ledger.refresh.queued = true;
+      if (admission.queueTrailing) {
+        ledger.refresh.queued = true;
+        const activePromise = ledger.refresh.inFlightPromise;
+        if (activePromise) {
+          await activePromise;
+          if (Number(state.navEpoch || 0) === currentEpoch && !ledger.refresh.inFlight) {
+            cancelLaneTimer('backgroundRefresh');
+            return refreshAll({ includeBackgroundShards });
+          }
+        }
+      }
       return;
     }
 
     const runId = ++ledger.refresh.runSeq;
     ledger.refresh.inFlight = true;
     ledger.refresh.inFlightEpoch = currentEpoch;
+    let resolveInFlightPromise = null;
+    ledger.refresh.inFlightPromise = new Promise((resolve) => {
+      resolveInFlightPromise = resolve;
+    });
     let usedSavedHint = false;
     if (!state.agentKey && !state.projId && !state.activeNodeId) {
       const savedSel = readLastLocalSelection();
@@ -866,9 +901,13 @@ export function createRuntimeSyncController({
         });
         if (trailingPlan.clearInFlight) ledger.refresh.inFlight = false;
         if (trailingPlan.clearQueued) ledger.refresh.queued = false;
+        ledger.refresh.inFlightPromise = null;
+        resolveInFlightPromise?.();
         for (const s of trailingPlan.schedules) {
           scheduleLane(s.lane, s.delayMs);
         }
+      } else {
+        resolveInFlightPromise?.();
       }
     }
   }

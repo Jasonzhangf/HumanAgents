@@ -10,6 +10,8 @@ import { commitUiStateDelta } from '../../operators/ui-state-dag.js';
 import { isHumanApprovalRequired } from '../../operators/status-selector.js';
 import { esc, renderRoleChipHtml } from '../../operators/task-tree.js';
 import { formatElapsed, formatElapsedChinese, renderMarkdown } from '../../operators/checkpoint-view.js';
+import { rehydrateInlineMarkdownDeliverables } from '../../components/deliverable-renderer.js';
+import { syncSessionCheckpointDrawer } from '../../components/session-checkpoint-drawer.js';
 import {
   formatLastActivityText,
   renderLastActivityIsoSpanHtml,
@@ -232,7 +234,7 @@ export function renderMessageHtml(m, { isLatestAssistant = true } = {}) {
       debugLocked: state.debugLocked,
       selectedRequestId: state.selectedRequestId,
       selectedUserSeq: state.selectedUserSeq,
-      selectedTaskId: state.selectedTaskId,
+      selectedTaskId: state.debugSelectedTaskId || state.selectedTaskId,
     },
     fallbackProjectId: state.projId || '',
   });
@@ -263,17 +265,19 @@ export function renderMessageHtml(m, { isLatestAssistant = true } = {}) {
     const jumpAttrs = inc.targetKey
       ? ` data-select-agent="${esc(inc.targetKey)}" data-proj-id="${esc(inc.meta.projId)}" data-scope-type="${esc(inc.meta.scopeType || 'workspace')}" data-nav-push="1"`
       : '';
-    const liveBadgeHtml = inc.isRunning
-      ? `<button type="button" class="msg-source-live is-running"${jumpAttrs} title="点击跳转到 ${esc(inc.cleanWs)} 交互 Agent 查看推进进度"><span class="pulse-dot"></span><span>推进中 · ${inc.liveCount} ›</span></button>`
-      : `<button type="button" class="msg-source-live is-idle"${jumpAttrs} title="点击跳转到 ${esc(inc.cleanWs)} 交互 Agent"><span>空闲 ›</span></button>`;
     const copyBtnHtml = typeof plan.seq === 'number'
-      ? `<button type="button" class="subtle-btn msg-source-copy" data-copy-seq="${plan.seq}">复制</button>`
+      ? `<div class="msg-actions"><button type="button" class="subtle-btn" data-copy-seq="${plan.seq}">复制</button></div>`
       : '';
-    const progressRail = inc.isRunning ? '<div class="msg-source-progress-rail" aria-hidden="true"><div class="msg-source-progress-bar"></div></div>' : '';
+    const sourceDotHtml = inc.isRunning ? '<span class="pulse-dot"></span>' : '';
+    const sourceTitle = `点击跳转到 ${esc(inc.cleanWs || inc.meta.agentName)} 交互 Agent${inc.isRunning ? `（推进中 · ${inc.liveCount}）` : ''}`;
+    const sourceBtnHtml = `<button type="button" class="msg-user-source-quiet is-external msg-source-origin-quiet${inc.isRunning ? ' is-running' : ''}"${jumpAttrs} title="${sourceTitle}">${sourceDotHtml}<span>${esc(inc.sourceLabel || `外部派发 · ${inc.meta.agentName}`)}</span></button>`;
     const incTimeHtml = inc.formattedTime
-      ? `<span class="msg-channel-time" title="${esc(inc.rawIncomingTs)}">${esc(inc.formattedTime)}</span>`
+      ? `<span class="msg-quiet-time" title="${esc(inc.rawIncomingTs)}">${esc(inc.formattedTime)}</span>`
       : '';
-    return `<div class="msg ${esc(plan.role)} formal-report from-agent-msg msg-side-right${inc.isRunning ? ' is-source-running' : ''}${focusClass}"${commonAttrs}><div class="msg-source-bar"><div class="msg-source-left"><span class="msg-channel-pill">Agent 通讯</span><button type="button" class="msg-source-origin"${jumpAttrs} title="点击跳转到 ${esc(inc.cleanWs)} 交互 Agent"><span class="msg-source-ws">${esc(inc.cleanWs)}</span><span class="msg-source-sep">/</span><span class="msg-source-agent">${esc(inc.meta.agentName)}</span></button>${inc.subject ? `<span class="msg-source-subject" title="${esc(inc.subject)}">${esc(inc.subject)}</span>` : ''}${incTimeHtml}</div><div class="msg-source-right">${liveBadgeHtml}${copyBtnHtml}</div></div>${progressRail}<div class="msg-source-body md-body">${renderMarkdown(inc.body)}</div></div>`;
+    const subjectHtml = inc.subject
+      ? `<div class="msg-user-subject-line">${esc(inc.subject)}</div>`
+      : '';
+    return `<div class="msg user is-user-clean from-agent-msg msg-side-right${inc.isRunning ? ' is-source-running' : ''}${focusClass}"${commonAttrs}><div class="msg-user-top">${copyBtnHtml}${sourceBtnHtml}${incTimeHtml}</div><div class="msg-user-bubble">${subjectHtml}<div class="md-body">${renderMarkdown(inc.body)}</div></div></div>`;
   }
 
   const actionsHtml = plan.canAct
@@ -316,14 +320,15 @@ export function renderMessageHtml(m, { isLatestAssistant = true } = {}) {
   const contentBlockHtml = conclusionCard ? conclusionCard.innerHtml : bodyHtml;
   const conclusionClass = conclusionCard ? conclusionCard.extraClass : '';
   if (plan.role === 'user') {
-    const channelBadgeHtml = (!plan.isPlainWebUser && plan.showChannelHeader)
-      ? `<span class="msg-channel-pill${chMeta.isBugCenter ? ' is-bug-center' : ''}">${esc(chMeta.channel)}</span>`
+    const sourceLabel = plan.userSourceLabel || chMeta.channel;
+    const sourceQuietHtml = sourceLabel
+      ? `<span class="msg-user-source-quiet${chMeta.isBugCenter ? ' is-bug-center' : ''}${plan.isExternalDispatch ? ' is-external' : ''}">${esc(sourceLabel)}</span>`
       : '';
     const topTimeHtml = plan.formattedTs
       ? `<span class="msg-quiet-time" title="${esc(plan.rawTs)}">${esc(plan.formattedTs)}</span>`
       : '';
-    const userTopHtml = (actionsHtml || channelBadgeHtml || topTimeHtml)
-      ? `<div class="msg-user-top">${actionsHtml}${channelBadgeHtml}${topTimeHtml}</div>`
+    const userTopHtml = (actionsHtml || sourceQuietHtml || topTimeHtml)
+      ? `<div class="msg-user-top">${actionsHtml}${sourceQuietHtml}${topTimeHtml}</div>`
       : '';
     return `<div class="msg ${esc(plan.role)} is-user-clean${formalClass}${plainClass}${conclusionClass}${sideClass}${focusClass}"${taskAttr}${conclusionAttr}${seqAttr}${userSeqAttr}${reqIdAttr}>${userTopHtml}<div class="msg-user-bubble">${imagesHtml}${contentBlockHtml}</div></div>`;
   }
@@ -500,6 +505,7 @@ export function buildTaskJournalStreamView(focusedTask, entries = [], opts = {})
     iconKey = 'tool',
     spinning = false,
     conciseTitle = '',
+    conciseTitleHtml = '',
     metaSideHtml = '',
     kindLabel = 'step',
     secondaryTarget = '',
@@ -510,7 +516,7 @@ export function buildTaskJournalStreamView(focusedTask, entries = [], opts = {})
   }) => `<details class="live-step-item ${rowCls} is-${esc(statusCls)}" data-fold-key="${esc(foldKey)}"${openFolds.has(foldKey) ? ' open' : ''}>
     <summary class="live-step-row">
       <span class="live-step-icon">${renderLiveStepIconSvg(iconKey, { spinning })}</span>
-      <span class="live-step-title" title="${esc(conciseTitle)}">${esc(conciseTitle)}</span>
+      <span class="live-step-title" title="${esc(conciseTitle)}">${conciseTitleHtml || esc(conciseTitle)}</span>
       ${metaSideHtml}
       <span class="live-step-chevron" aria-hidden="true"></span>
     </summary>
@@ -535,6 +541,7 @@ export function buildTaskJournalStreamView(focusedTask, entries = [], opts = {})
         rowCls: 'is-reasoning',
         iconKey: r.iconKey || 'thinking',
         conciseTitle: r.conciseTitle || r.preview || '思考中',
+        conciseTitleHtml: r.conciseTitleHtml || r.previewHtml || '',
         kindLabel: r.kindLabel || 'thinking',
         bodyInnerHtml: `<div class="live-reasoning-body md-body">${renderMarkdown(r.reasonText)}</div>`,
         statusCls: 'ok',
@@ -616,6 +623,7 @@ export function buildTaskJournalStreamView(focusedTask, entries = [], opts = {})
   const liveActivityHtml = (streamState.activityMode === 'live' && effectiveActivityIso)
     ? renderLastActivityIsoSpanHtml(effectiveActivityIso, {
         taskId: focusedTask?.taskId || '',
+        mode: 'executing',
         prefix: '最近活动 ',
         showClock: false,
         compact: false,
@@ -711,8 +719,10 @@ export function renderChat(agent, { chatFeedEl, activeTasksEl }) {
     state.selectedTaskId = plan.focusedTask.taskId;
   }
   if (plan.isEmptySession) {
+    delete chatFeedEl.dataset.lastHtml;
     chatFeedEl.innerHTML = `${renderNavBreadcrumbBar()}<div class="msg system">${esc(plan.emptyMsg)}</div>`;
     if (activeTasksEl) activeTasksEl.innerHTML = '';
+    syncSessionCheckpointDrawer({ agent, proj });
     return;
   }
 
@@ -745,9 +755,7 @@ export function renderChat(agent, { chatFeedEl, activeTasksEl }) {
       : (cb.isTruncated
         ? `<div style="margin-top:6px;"><button type="button" class="subtle-btn" data-toggle-full-directive="${esc(t.taskId)}" style="font-size:11.5px;padding:2px 8px;">展开全文 ▾</button></div>`
         : '');
-    const sourceBadgeHtml = cb.dispatchSource.isBugCenter
-      ? `<span class="msg-channel-pill is-bug-center">${esc(cb.dispatchSource.label)}</span>`
-      : `<span class="msg-user-source-quiet">${esc(cb.dispatchSource.label)}</span>`;
+    const sourceBadgeHtml = `<span class="msg-user-source-quiet${cb.dispatchSource.isBugCenter ? ' is-bug-center' : ''} is-external">${esc(cb.dispatchSource.label)}</span>`;
     const html = `<div class="msg user caller-input is-user-clean msg-side-right" data-task-id="${esc(t.taskId)}">
       <div class="msg-user-top">
         <div class="msg-actions">${upstreamJump}</div>
@@ -835,7 +843,7 @@ export function renderChat(agent, { chatFeedEl, activeTasksEl }) {
     ? `<div class="msg system rerun-pending-banner"><span class="pulse-dot"></span><span>已按 #${plan.activePendingRerunSeq} 截断后续 ${plan.rolledBackPreviewCount} 条历史，正在回退上下文并重新提交…</span></div>`
     : '';
   const pendingHtml = state.pendingIntakeStartedAt
-    ? `${rerunPreviewHtml}${state.pendingText && !plan.alreadyPersisted ? `<div class="msg user is-user-clean is-plain-user msg-side-right"><div class="msg-user-top"><span class="msg-quiet-time">${esc(formatTimelineTimestamp(new Date(state.pendingIntakeStartedAt), 'time24'))}</span></div><div class="msg-user-bubble"><div class="md-body">${esc(state.pendingText)}</div></div></div>` : ''}${!plan.useUnifiedLiveZone ? `<div class="msg system" style="display:flex;align-items:center;gap:6px;"><span class="pulse-dot"></span><span>正在解析并路由请求...</span><span class="live-timer" data-started-at="${new Date(state.pendingIntakeStartedAt).toISOString()}">0.0s</span></div>` : ''}`
+    ? `${rerunPreviewHtml}${state.pendingText && !plan.alreadyPersisted ? `<div class="msg user is-user-clean is-plain-user msg-side-right"><div class="msg-user-top"><span class="msg-user-source-quiet">用户发送</span><span class="msg-quiet-time">${esc(formatTimelineTimestamp(new Date(state.pendingIntakeStartedAt), 'time24'))}</span></div><div class="msg-user-bubble"><div class="md-body">${esc(state.pendingText)}</div></div></div>` : ''}${!plan.useUnifiedLiveZone ? `<div class="msg system" style="display:flex;align-items:center;gap:6px;"><span class="pulse-dot"></span><span>正在解析并路由请求...</span><span class="live-timer" data-started-at="${new Date(state.pendingIntakeStartedAt).toISOString()}">0.0s</span></div>` : ''}`
     : '';
 
   const liveIntakesHtml = plan.liveIntakesList.map(renderActiveIntakeCardHtml).join('');
@@ -1108,6 +1116,7 @@ export function renderChat(agent, { chatFeedEl, activeTasksEl }) {
     const shouldPreserveRootTop = !(enteredNewSession || state.sessionStickyBottom || state.pendingPrependScroll);
     const chatScroll = captureScrollState(chatFeedEl);
     chatFeedEl.innerHTML = itemsHtml;
+    rehydrateInlineMarkdownDeliverables(chatFeedEl);
     restoreFoldState(chatFeedEl, chatFolds);
     restoreScrollState(chatFeedEl, chatScroll, { restoreRootTop: shouldPreserveRootTop });
     restoreWaitingInputFocus(chatFeedEl, chatFocus);
@@ -1294,4 +1303,5 @@ export function renderChat(agent, { chatFeedEl, activeTasksEl }) {
   renderComposerQueueBar(agent);
   renderComposerContextIndicator(agent);
   renderComposerTargetRef();
+  syncSessionCheckpointDrawer({ agent, proj });
 }

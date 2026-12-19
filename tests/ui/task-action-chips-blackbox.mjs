@@ -290,6 +290,8 @@ test('UiSessionCardFocusAndBatchChip: batch review tokens, 6-row card click prec
   assert.equal(lockDebug.decision, 'lock_debug_selection');
   assert.equal(lockDebug.debugSummaryText, 'Debug · 已锁定请求 #14 (t-exp-1)');
   assert.equal(lockDebug.statePatch.selectedUserSeq, 14);
+  assert.equal(lockDebug.statePatch.debugSelectedTaskId, 't-exp-1');
+  assert.equal('selectedTaskId' in lockDebug.statePatch, false);
 
   // Rerun banner, composer target ref, and audit/agent drill navigation
   const rerun = UiSessionCardFocusAndBatchChip.evaluateRerun({

@@ -102,11 +102,9 @@ impl KernelRuntime {
         if tokio::runtime::Handle::try_current().is_err() {
             return;
         }
-        let threshold_secs = std::env::var("HA_SUBAGENT_STALL_SECS")
-            .ok()
-            .and_then(|v| v.parse::<u64>().ok())
-            .unwrap_or(420)
-            .max(30);
+        let threshold_secs = ha_config::env_tuning_table::env_tuning_u64_or_default(
+            "HA_SUBAGENT_STALL_SECS",
+        );
         let rt = Arc::clone(self);
         tokio::spawn(async move {
             // Fast initial post-boot pass (3s settle): reconcile dead-process ghost states only.

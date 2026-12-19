@@ -687,6 +687,9 @@ pub const OPERATION_CONTRACT_TABLE: &[OpContractRow] = &[
     kr_mut_compat("task.update", R::ORCH, perm("explicit", "non_closed_only", "crates/ha-operators/src/fsm/task_fsm_op.rs:413"),
         "Compat: swarm.send / plan.update.",
         &[req("taskId", Str, ""), opt("title", Str, ""), opt("progressNote", Str, ""), opt("directive", Str, ""), opt("deliveryMode", StrEnum(&["steer", "queue"]), ""), opt("stage", Str, "")]),
+    kr_mut("task.set_title", R::MGR, perm("explicit", "non_closed_only", "crates/ha-operators/src/fsm/task_fsm_op.rs:413"),
+        "Set a concise, intent-accurate requirement title (8-24 chars, plain text) for the user's current task—never copy or truncate raw user input or markdown headings. Emit this in your very first structured tool batch on every new natural-language user request (can run in parallel with read_file/swarm.list/ask.user/swarm.spawn/task.close).",
+        &[req("title", Str, "Concise plain-text title (8-24 chars) summarizing the user's actual requirement intent."), opt("taskId", Str, "Optional target taskId; omit or pass \"\" to name your current root requirement/session task."), opt("sessionTitle", Str, "Optional short project/session name when auto-naming an unlocked workspace.")]),
     kr_mut("task.accept", R::MGR.or(R::IMPLICIT), perm_with_additional_actors("explicit", &["implicit"], "manager_current_delivery_only", "crates/ha-runtime/src/dispatch/task/mutate.rs"),
         "Accept the currently submitted task result as an internal Manager decision. This does not resolve a Bug or Ticket and does not create human approval or formal engineering verification.",
         &[req("taskId", Str, ""), opt("deliveryEventId", Str, "Optional submitted checkpoint ID (defaults to target task's latest submitted checkpoint)."), opt("deliveryVersion", Num, "Optional submitted delivery version (defaults to target task's current deliveryVersion).")]),
@@ -732,7 +735,7 @@ pub const OPERATION_CONTRACT_TABLE: &[OpContractRow] = &[
         "Commit a non-conflicting factual observation or patrol delta/pattern into Layer 1 stream memory.",
         &[opt("projectId", Str, ""), req("title", Str, ""), req("content", Str, "")]),
     kr_mut("memory.propose_approval", R::MEMORY, perm("memory", "human_approve_required", "crates/ha-operators/src/fsm/memory_approval_fsm_op.rs:27"),
-        "Propose a curated memory, Ontology conflict resolution, or ERP workflow Skill improvement for user approval (`user_preference`, `global_memory`, `project_memory`, or `erp_skill`).",
+        "Propose a curated memory, Ontology conflict resolution, or workflow Skill improvement for user approval (`user_preference`, `global_memory`, `project_memory`, or `erp_skill`).",
         &[req("scope", StrEnum(&["user_preference", "global_memory", "project_memory", "erp_skill"]), ""), opt("projectId", Str, ""), opt("targetSkill", Str, "Required when scope=\"erp_skill\": target Skill slug to update on approval."), req("title", Str, ""), req("content", Str, ""), opt("conflict", Str, "")]),
 
     // 7. Post-Hoc Bug & Ticket Ledger (8 model-exposed; ticket.resolve is the sole formal Review exit gate)
@@ -1411,7 +1414,7 @@ pub const HTTP_UI_OP_CONTRACT_TABLE: &[HttpUiOpContractRow] = &[
     http_op(
         "fs.open",
         "human_ui_only",
-        &[opt("path", Str, ""), opt("cwd", Str, "")],
+        &[opt("path", Str, ""), opt("cwd", Str, ""), opt("reveal", Bool, "")],
     ),
     http_op(
         "zterm.login",

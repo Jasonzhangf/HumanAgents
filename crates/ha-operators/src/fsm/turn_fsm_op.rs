@@ -19,10 +19,26 @@ use crate::retry_op::{MAX_TRANSIENT_RETRIES, TRANSIENT_RETRIES_BEFORE_FAILOVER};
 use serde::{Deserialize, Serialize};
 use std::collections::VecDeque;
 
-pub const ANTI_SPIN_WINDOW_MS: i64 = 120_000;
-pub const ANTI_SPIN_MAX_STARTS: usize = 6;
-pub const MAX_EMPTY_RESPONSE_RETRIES: u8 = 5;
-pub const MAX_AUTHORITY_NUDGES: u8 = 2;
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct TurnFsmPolicy {
+    pub anti_spin_window_ms: i64,
+    pub anti_spin_max_starts: usize,
+    pub max_empty_response_retries: u8,
+    pub max_authority_nudges: u8,
+}
+
+// @table:decisions object=TurnFsmPolicy module=turn_fsm_op
+pub const TURN_FSM_POLICY_TABLE: &[TurnFsmPolicy] = &[TurnFsmPolicy {
+    anti_spin_window_ms: 120_000,
+    anti_spin_max_starts: 6,
+    max_empty_response_retries: 5,
+    max_authority_nudges: 2,
+}];
+
+pub const ANTI_SPIN_WINDOW_MS: i64 = TURN_FSM_POLICY_TABLE[0].anti_spin_window_ms;
+pub const ANTI_SPIN_MAX_STARTS: usize = TURN_FSM_POLICY_TABLE[0].anti_spin_max_starts;
+pub const MAX_EMPTY_RESPONSE_RETRIES: u8 = TURN_FSM_POLICY_TABLE[0].max_empty_response_retries;
+pub const MAX_AUTHORITY_NUDGES: u8 = TURN_FSM_POLICY_TABLE[0].max_authority_nudges;
 
 #[derive(Clone, Copy)]
 struct EmptyRetryRule {
@@ -400,7 +416,6 @@ impl TurnErrorPlan {
 enum RetryBudgetEffect {
     Keep,
     Consume,
-    Reset,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -460,7 +475,9 @@ pub const TURN_OP_COUNTER_EFFECT_TABLE: &[TurnOpCounterEffectRule] = &[
     },
     TurnOpCounterEffectRule {
         op: TurnOp::RotateCheckpoint,
-        retry_budget: RetryBudgetEffect::Reset,
+        // A mid-turn compaction rotates the window but does not start a new delivery:
+        // refilling the budget here let one turn retry 10x per compaction.
+        retry_budget: RetryBudgetEffect::Keep,
         step_retries: StepCounterEffect::Reset,
         empty_nudge: StepCounterEffect::Reset,
         authority_nudge: StepCounterEffect::Keep,
@@ -469,7 +486,10 @@ pub const TURN_OP_COUNTER_EFFECT_TABLE: &[TurnOpCounterEffectRule] = &[
     },
     TurnOpCounterEffectRule {
         op: TurnOp::ExecuteTools,
-        retry_budget: RetryBudgetEffect::Reset,
+        // The transient-retry budget is per submitted delivery, not per tool step: a tool call
+        // must not refill it, otherwise one turn can retry 10x per step and still claim "at most
+        // 10 backoff retries" (BUG-2026-1218-R1b).
+        retry_budget: RetryBudgetEffect::Keep,
         step_retries: StepCounterEffect::Reset,
         empty_nudge: StepCounterEffect::Reset,
         authority_nudge: StepCounterEffect::Reset,
@@ -648,7 +668,6 @@ impl TurnStepCounters {
                     return Err("本次提交的暂态重试额度已用完".to_string());
                 }
             }
-            RetryBudgetEffect::Reset => self.retry_budget.reset(),
             RetryBudgetEffect::Keep => {}
         }
         match rule.step_retries {
@@ -958,7 +977,8 @@ mod tests {
             assert!(row.is_some(), "missing TURN_OP_COUNTER_EFFECT_TABLE row for {op:?}");
         }
 
-        // ExecuteTools and RotateCheckpoint reset retry_budget and step_retries.
+        // ExecuteTools resets the per-step counters only: the transient retry budget is
+        // per submitted delivery (BUG-2026-1218-R1b), so a tool call never refills it.
         let mut c = TurnStepCounters::default();
         c.transition(TurnOp::CallModel).unwrap();
         c.transition(TurnOp::Retry).unwrap();
@@ -966,7 +986,7 @@ mod tests {
         c.transition(TurnOp::Retry).unwrap();
         assert_eq!((c.retry_budget.used(), c.step_retries), (2, 2));
         c.transition(TurnOp::ExecuteTools).unwrap();
-        assert_eq!((c.retry_budget.used(), c.step_retries), (0, 0));
+        assert_eq!((c.retry_budget.used(), c.step_retries), (2, 0));
 
         c.after_output(false, false).unwrap();
         c.transition(TurnOp::CallModel).unwrap();
@@ -974,23 +994,24 @@ mod tests {
         c.transition(TurnOp::CompactContext).unwrap();
         c.transition(TurnOp::CallModel).unwrap();
         c.transition(TurnOp::RotateCheckpoint).unwrap();
-        assert_eq!((c.retry_budget.used(), c.step_retries), (0, 0));
+        assert_eq!((c.retry_budget.used(), c.step_retries), (3, 0));
 
-        // Failover, Empty, Nudge, Finish must NOT reset retry_budget.
+        // RotateCheckpoint, Failover, Empty, Nudge and Finish must NOT reset retry_budget:
+        // only a new turn does, so compaction cannot refill the ten-retry budget.
         c.transition(TurnOp::CallModel).unwrap();
         c.transition(TurnOp::Retry).unwrap();
         c.transition(TurnOp::CallModel).unwrap();
         c.transition(TurnOp::Failover).unwrap();
-        assert_eq!((c.retry_budget.used(), c.step_retries), (2, 0));
+        assert_eq!((c.retry_budget.used(), c.step_retries), (5, 0));
         c.transition(TurnOp::CallModel).unwrap();
         c.transition(TurnOp::Empty).unwrap();
-        assert_eq!(c.retry_budget.used(), 2);
+        assert_eq!(c.retry_budget.used(), 5);
         c.transition(TurnOp::CallModel).unwrap();
         c.transition(TurnOp::Nudge).unwrap();
-        assert_eq!(c.retry_budget.used(), 2);
+        assert_eq!(c.retry_budget.used(), 5);
         c.transition(TurnOp::CallModel).unwrap();
         c.transition(TurnOp::Finish).unwrap();
-        assert_eq!(c.retry_budget.used(), 2);
+        assert_eq!(c.retry_budget.used(), 5);
     }
 
     #[test]

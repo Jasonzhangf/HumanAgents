@@ -38,6 +38,7 @@ test('document start publishes the active and saved addresses only on the select
       supportsNativeNotifications: false,
       supportsClipboardImages: false,
       supportsEndpointSwitcher: true,
+      supportsExternalLinks: true,
     },
     activeEndpoint: next + '/ui',
     endpoints: [
@@ -62,13 +63,35 @@ for (const scheme of ['http', 'https']) {
   });
 }
 
-test('the native proxy opens the picker once and rejects other input', () => {
+test('the native proxy handles picker, openExternal, and switchEndpoint while rejecting unsupported input', () => {
   let opened = 0;
-  const bridge = new EndpointPickerBridge(() => { opened += 1; });
+  const externalUrls = [];
+  const switchedEndpoints = [];
+  const bridge = new EndpointPickerBridge(
+    () => { opened += 1; },
+    (targetUrl) => { externalUrls.push(targetUrl); },
+    (baseUrl) => { switchedEndpoints.push(normalizeEndpoint(baseUrl)); },
+  );
   assert.equal(bridge.postCommand('{"action":"openEndpointPicker"}'), '{"ok":true}');
+  assert.equal(bridge.postCommand('{"action":"openExternal","url":" https://example.com/report.html "}'), '{"ok":true}');
+  assert.equal(bridge.postCommand('{"action":"openExternal","url":"http://192.168.1.10:10086/api/query/fs/raw?path=a.pdf"}'), '{"ok":true}');
+  assert.equal(bridge.postCommand('{"action":"switchEndpoint","baseUrl":"100.64.1.8"}'), '{"ok":true}');
+  assert.throws(() => bridge.postCommand('{"action":"openExternal","url":"javascript:alert(1)"}'), /仅支持 HTTP 或 HTTPS/);
+  assert.throws(() => bridge.postCommand('{"action":"openExternal","url":"file:///etc/passwd"}'), /仅支持 HTTP 或 HTTPS/);
+  assert.throws(() => bridge.postCommand('{"action":"openExternal","url":"   "}'), /仅支持 HTTP 或 HTTPS/);
   assert.throws(() => bridge.postCommand('{"action":"checkUpdate"}'), /不支持/);
   assert.throws(() => bridge.postCommand('null'), /不支持/);
   assert.throws(() => bridge.postCommand('{'), SyntaxError);
   assert.throws(() => bridge.postCommand({ action: 'openEndpointPicker' }), /JSON 字符串/);
   assert.equal(opened, 1);
+  assert.deepEqual(externalUrls, [
+    'https://example.com/report.html',
+    'http://192.168.1.10:10086/api/query/fs/raw?path=a.pdf',
+  ]);
+  assert.deepEqual(switchedEndpoints, ['http://100.64.1.8:10086']);
+
+  const pickerOnlyBridge = new EndpointPickerBridge(() => { opened += 1; });
+  assert.equal(pickerOnlyBridge.postCommand('{"action":"openEndpointPicker"}'), '{"ok":true}');
+  assert.throws(() => pickerOnlyBridge.postCommand('{"action":"openExternal","url":"https://example.com"}'), /不支持/);
+  assert.throws(() => pickerOnlyBridge.postCommand('{"action":"switchEndpoint","baseUrl":"127.0.0.1"}'), /不支持/);
 });

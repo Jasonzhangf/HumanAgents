@@ -3,7 +3,12 @@
 //! Builds on ha-types and local configuration resources, without runtime orchestration.
 mod loader;
 pub mod ontology_table;
+pub mod env_tuning_table;
+pub mod prompt_kernel_table;
+pub mod role_budget_table;
+pub use role_budget_table::{lookup_role_turn_budget, RoleBudgetEnforcement, RoleTurnBudgetPolicyRule, ROLE_TURN_BUDGET_POLICY_TABLE};
 pub mod op_contract_table;
+pub mod operation_registry;
 pub mod prompt_table;
 pub mod route_permission_table;
 mod schema;
@@ -13,6 +18,7 @@ mod tools;
 pub use loader::*;
 pub use ontology_table::*;
 pub use op_contract_table::*;
+pub use operation_registry::*;
 pub use prompt_table::*;
 pub use route_permission_table::*;
 pub use schema::*;
@@ -29,7 +35,7 @@ mod tests {
     #[test]
     fn builtin_skills_have_valid_frontmatter_and_no_legacy_gp_mvp() {
         let entries = builtin_skill_entries();
-        assert_eq!(entries.len(), 11);
+        assert_eq!(entries.len(), 10);
         assert!(
             entries.iter().any(|(name, _)| *name == "fsm-operator-architecture"),
             "builtin skills must bundle `fsm-operator-architecture`"
@@ -257,6 +263,29 @@ mod tests {
             assert!(
                 crate::tools::model_exposed_tools_for_mask(mask).contains(&"plan.update"),
                 "surface {mask:?} must expose `plan.update` to model"
+            );
+        }
+        // task.set_title must be model-exposed strictly to Interaction Agents (Ceo | Explicit)
+        for mgr_mask in [
+            crate::op_contract_table::RoleSurfaceMask::CEO,
+            crate::op_contract_table::RoleSurfaceMask::EXPLICIT,
+        ] {
+            assert!(
+                crate::tools::model_exposed_tools_for_mask(mgr_mask).contains(&"task.set_title"),
+                "surface {mgr_mask:?} must expose `task.set_title` to model"
+            );
+        }
+        for non_mgr_mask in [
+            crate::op_contract_table::RoleSurfaceMask::IMPLICIT,
+            crate::op_contract_table::RoleSurfaceMask::SUB_WORKER,
+            crate::op_contract_table::RoleSurfaceMask::SUB_REVIEWER,
+            crate::op_contract_table::RoleSurfaceMask::MEMORY,
+            crate::op_contract_table::RoleSurfaceMask::PATROL,
+            crate::op_contract_table::RoleSurfaceMask::AUDITOR,
+        ] {
+            assert!(
+                !crate::tools::model_exposed_tools_for_mask(non_mgr_mask).contains(&"task.set_title"),
+                "surface {non_mgr_mask:?} must NOT expose `task.set_title` to model"
             );
         }
     }
@@ -535,17 +564,20 @@ model = "claude-sonnet-4-6"
     }
 
     #[test]
-    fn install_builtin_skills_persists_role_variants_and_tool_allowlists_align() {
+    fn install_builtin_skills_persists_lean_skills_and_tool_allowlists_align() {
         let dir = std::env::temp_dir().join(format!("ha-skill-variants-{}", std::process::id()));
         let _ = fs::remove_dir_all(&dir);
         fs::create_dir_all(&dir).unwrap();
         install_builtin_skills(&dir);
 
         assert!(dir.join("skills/internal-collaboration-ticket/SKILL.md").is_file());
-        assert!(dir.join("skills/internal-collaboration-ticket/explicit.md").is_file());
-        assert!(dir.join("skills/internal-collaboration-ticket/implicit.md").is_file());
-        assert!(dir.join("skills/internal-tools/explicit.md").is_file());
-        assert!(dir.join("skills/internal-tools/implicit.md").is_file());
+        assert!(dir.join("skills/internal-tools/SKILL.md").is_file());
+        assert!(dir.join("skills/web-search/SKILL.md").is_file());
+        assert!(dir.join("skills/qqbot-channel/SKILL.md").is_file());
+        assert!(!dir.join("skills/ceo-explicit-routing").exists());
+        assert!(!dir.join("skills/concurrent-dag-scheduling").exists());
+        assert!(!dir.join("skills/internal-collaboration-ticket/explicit.md").exists());
+        assert!(!dir.join("skills/internal-tools/implicit.md").exists());
 
         // Role tool parity checks
         let ceo_tools = default_allowed_tools(ha_types::ConsoleAgentRole::Ceo);
@@ -557,9 +589,42 @@ model = "claude-sonnet-4-6"
         assert!(!worker_tools.contains(&"bug.create") && !worker_tools.contains(&"bug.update"));
         assert_eq!(
             routed_skills_for_agent(ha_types::ConsoleAgentRole::Implicit, Some(SubagentRole::Worker)),
-            Some(&["internal-tools", "web-search", "nn-browser", "ego-browser"][..])
+            Some(&["internal-tools", "web-search"][..])
+        );
+        for role in [
+            ha_types::ConsoleAgentRole::Ceo,
+            ha_types::ConsoleAgentRole::Explicit,
+            ha_types::ConsoleAgentRole::Patrol,
+        ] {
+            let routed = routed_skills_for_agent(role, None).unwrap();
+            assert!(!routed.contains(&"qqbot-channel"));
+        }
+        assert!(
+            !prompt_profile(ha_types::ConsoleAgentRole::Implicit, Some(SubagentRole::Worker))
+                .shared_subagent_cache,
+            "parallel execution Workers must not share prompt_cache_key across concurrent slices"
+        );
+        assert!(
+            prompt_profile(ha_types::ConsoleAgentRole::Implicit, Some(SubagentRole::Reviewer))
+                .shared_subagent_cache
+        );
+        assert!(
+            prompt_profile(ha_types::ConsoleAgentRole::Implicit, Some(SubagentRole::Auditor))
+                .shared_subagent_cache
         );
         let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn upsert_local_browser_env_section_preserves_approved_updates() {
+        let base = "head\n\n<!-- ha:local-browser-env:start -->\nold\n<!-- ha:local-browser-env:end -->\n\n<!-- ha:approved-erp-updates -->\n- keep-me\n";
+        let updated = upsert_local_browser_env_section(
+            base,
+            "## Local Browser & Web Search Environment\n- nn-browser: /bin/nn-browser",
+        );
+        assert!(updated.contains("- nn-browser: /bin/nn-browser"));
+        assert!(!updated.contains("\nold\n"));
+        assert!(updated.contains("<!-- ha:approved-erp-updates -->\n- keep-me"));
     }
 
     #[test]
@@ -671,5 +736,76 @@ model = "claude-sonnet-4-6"
                 );
             }
         }
+    }
+
+    #[test]
+    fn round_trips_per_project_provider_overrides_preserving_concurrency() {
+        let dir = std::env::temp_dir().join(format!("ha-cfg-proj-prov-test-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).unwrap();
+        fs::write(
+            dir.join("config.toml"),
+            r#"
+[projects.alpha]
+high_concurrency = true
+max_concurrency = 6
+"#,
+        )
+        .unwrap();
+
+        let mut role_map = BTreeMap::new();
+        role_map.insert(
+            "worker".into(),
+            SubagentDefaultConfig {
+                provider: Some("pi-humanagent".into()),
+                model: Some("claude-sonnet-4-6".into()),
+                effort: Some("high".into()),
+                ..Default::default()
+            },
+        );
+        let ov = ProjectProviderOverrideConfig {
+            default_provider: Some("rcc-anthropic".into()),
+            default_model: Some("claude-opus-4-6".into()),
+            subagent_defaults: role_map,
+        };
+        update_project_provider_overrides_in_config_toml(&dir, "alpha", Some(&ov)).unwrap();
+
+        let cfg = resolve_kernel_config(Some(ConfigOverrides {
+            data_root: Some(dir.clone()),
+            ..Default::default()
+        }));
+        assert_eq!(
+            cfg.project_concurrency.get("alpha"),
+            Some(&ProjectConcurrencyConfig {
+                high_concurrency: true,
+                max_concurrency: 6,
+            })
+        );
+        let loaded = cfg
+            .project_provider_overrides
+            .get("alpha")
+            .expect("alpha project provider override must load from TOML");
+        assert_eq!(loaded.default_provider.as_deref(), Some("rcc-anthropic"));
+        assert_eq!(loaded.default_model.as_deref(), Some("claude-opus-4-6"));
+        assert_eq!(
+            loaded.subagent_defaults.get("worker").and_then(|c| c.provider.as_deref()),
+            Some("pi-humanagent")
+        );
+
+        // Clear provider override while keeping concurrency intact
+        update_project_provider_overrides_in_config_toml(&dir, "alpha", None).unwrap();
+        let cfg_cleared = resolve_kernel_config(Some(ConfigOverrides {
+            data_root: Some(dir.clone()),
+            ..Default::default()
+        }));
+        assert!(cfg_cleared.project_provider_overrides.get("alpha").is_none());
+        assert_eq!(
+            cfg_cleared.project_concurrency.get("alpha"),
+            Some(&ProjectConcurrencyConfig {
+                high_concurrency: true,
+                max_concurrency: 6,
+            })
+        );
+        let _ = fs::remove_dir_all(&dir);
     }
 }

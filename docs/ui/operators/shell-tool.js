@@ -5,6 +5,7 @@
  */
 
 import { esc } from './op-table.js';
+import { resolveRegisteredOperationId } from './operation-registry.js';
 const escHtml = esc;
 
 const liveShellGrammar = {
@@ -379,7 +380,28 @@ const TOOL_LABELS = {
   search_web: '网络搜索', 'code.query': '代码查询', 'code.symbols': '符号检索',
   'code.calls': '调用链', 'code.value_flow': '值流分析',
   'task.create': '创建任务', 'task.inspect': '检查任务', 'task.close': '关闭任务',
-  'checkpoint.read': '读取检查点', 'plan.update': '更新计划', 'user.reply': '回复用户',
+  'task.set_title': '设置任务标题', 'task.handoff': '移交任务', 'task.resume': '恢复任务',
+  'task.update': '更新任务', 'task.accept': '验收交付', 'task.reject': '退回重做',
+  'swarm.list': '查看任务列表', 'scope.status': '查看项目状态', 'board.read': '查看看板',
+  'swarm.read': '读取任务详情', 'swarm.spawn': '派发子任务', 'swarm.send': '发送消息',
+  'swarm.post': '发布进展', 'swarm.board': '查看协作板', 'swarm.model': '切换模型',
+  'checkpoint.read': '读取检查点', 'checkpoint.tree': '查看存档树', 'checkpoint.save': '保存存档',
+  'checkpoint.load': '恢复存档', 'checkpoint.search': '检索存档', 'checkpoint.edit': '编辑存档',
+  'checkpoint.prune': '清理存档',
+  'bug.search': '查询缺陷', 'bug.create': '创建缺陷', 'bug.reopen': '重开缺陷', 'bug.update': '更新缺陷',
+  'ticket.list': '查看协作单', 'ticket.reject': '驳回协作单',
+  'inbox.list': '查看收件箱', 'inbox.claim': '认领消息', 'inbox.complete': '完成消息',
+  'comm.inbox': '查看收件箱', 'session.list': '查看会话列表',
+  'exec.status': '查看命令状态', 'exec.cancel': '取消后台命令', 'timer.schedule': '设置定时唤醒',
+  'patrol.status': '查看巡检状态', 'patrol.list': '查看巡检列表', 'patrol.trigger': '触发巡检',
+  'patrol.silence': '静默巡检', 'patrol.create': '创建巡检', 'patrol.update': '更新巡检',
+  'patrol.subscribe': '订阅巡检', 'patrol.unsubscribe': '取消订阅巡检', 'patrol.delete': '删除巡检',
+  'ask.agent': '向上级请示', 'permission.request': '申请权限',
+  'approval.approve': '批准审批', 'approval.reject': '拒绝审批', 'approval.escalate': '升级审批',
+  'review.write_report': '写入审查报告', 'memory.commit_default': '写入记忆',
+  'remote.machines': '查看远端机器', 'remote.exec': '远端执行命令',
+  'browser.nodes': '查看浏览器节点', 'browser.op': '操作浏览器', 'browser.takeover': '移交浏览器',
+  'plan.update': '更新计划', 'user.reply': '回复用户',
   'ticket.create': '安排协作', 'ticket.update': '同步协作进展', 'ticket.resolve': '确认交付',
   'comm.send': '同步消息', 'memory.propose_approval': '记忆提案', 'turn.end': '结束本轮', 'ask.user': '询问用户',
 };
@@ -400,20 +422,39 @@ const NON_SHELL_TARGET_SUMMARY_TABLE = [
     match: (n) => n.startsWith('code.') || ['grep_search', 'find_by_name', 'search_web', 'list_dir'].includes(n),
     format: (a, sp) => {
       const q = pickStr(a, 'pattern', 'Pattern', 'query', 'Query', 'symbol', 'name', 'entrySymbol', 'anchorSymbol');
-      return q && sp ? `${q} · ${sp}` : (q || sp);
+      return q && sp ? `「${q}」· ${sp}` : (q ? `「${q}」` : sp);
     },
   },
   {
-    match: (n) => n === 'task.create' || n === 'ticket.create',
+    match: (n) => n === 'task.create' || n === 'ticket.create' || n === 'swarm.spawn',
     format: (a) => [pickStr(a, 'subagentRole'), pickStr(a, 'taskKind', 'kind') ? `[${pickStr(a, 'taskKind', 'kind')}]` : '', pickStr(a, 'title')].filter(Boolean).join(' · '),
   },
   {
-    match: (n) => ['task.inspect', 'task.close', 'checkpoint.read'].includes(n),
-    format: (a) => pickStr(a, 'taskId', 'task_id'),
+    match: (n) => n === 'task.set_title',
+    format: (a) => pickStr(a, 'title', 'sessionTitle'),
   },
   {
-    match: (n) => n === 'comm.send',
-    format: (a) => [pickStr(a, 'toAgentKey', 'to'), pickStr(a, 'subject')].filter(Boolean).join(' · '),
+    match: (n) => ['swarm.list', 'scope.status', 'board.read', 'session.list', 'ticket.list', 'inbox.list', 'comm.inbox'].includes(n),
+    format: (a) => [
+      pickStr(a, 'projectId', 'project_id', 'taskId', 'status'),
+      a.onlySubagents ? '仅子任务' : '',
+      a.includeHistory ? '含历史' : '',
+    ].filter(Boolean).join(' · '),
+  },
+  {
+    match: (n) => ['swarm.read', 'task.inspect', 'task.close', 'checkpoint.read', 'checkpoint.tree', 'checkpoint.load', 'checkpoint.save'].includes(n),
+    format: (a) => [
+      pickStr(a, 'taskId', 'task_id', 'ticketId', 'ticket_id'),
+      pickStr(a, 'checkpointId', 'checkpoint_id', 'label', 'summary'),
+    ].filter(Boolean).join(' · '),
+  },
+  {
+    match: (n) => n === 'comm.send' || n === 'swarm.send' || n === 'swarm.post',
+    format: (a) => [pickStr(a, 'toAgentKey', 'to'), pickStr(a, 'subject', 'message').slice(0, 48)].filter(Boolean).join(' · '),
+  },
+  {
+    match: (n) => n === 'bug.search' || n === 'checkpoint.search',
+    format: (a) => pickStr(a, 'query', 'keyword', 'status', 'projectId'),
   },
   {
     match: (n) => n === 'memory.propose_approval',
@@ -449,11 +490,11 @@ const NON_SHELL_TARGET_SUMMARY_TABLE = [
 function summarizeGenericArgPairs(argsObj) {
   const pairs = [];
   for (const [k, v] of Object.entries(argsObj)) {
-    if (GENERIC_SKIP_KEYS.has(k) || v === null || v === undefined) continue;
+    if (GENERIC_SKIP_KEYS.has(k) || v === null || v === undefined || v === false) continue;
     if (typeof v === 'string' && v.trim()) {
       const val = /path|file/i.test(k) ? shortenFilePath(v) : v.trim().slice(0, 40);
       pairs.push(`${k}=${val}`);
-    } else if (typeof v === 'number' || typeof v === 'boolean') {
+    } else if (typeof v === 'number' || v === true) {
       pairs.push(`${k}=${v}`);
     } else if (Array.isArray(v) && v.length > 0) {
       const preview = v.slice(0, 3).map((x) => (typeof x === 'string' ? shortenFilePath(x) : String(x))).join(',');
@@ -480,6 +521,7 @@ export function resolveToolDisplay(name, args, extra = {}) {
     return {
       isShell: true,
       kind: 'shell',
+      rawName,
       parsed,
       displayName,
       targetLabel: argsPreview,
@@ -492,10 +534,12 @@ export function resolveToolDisplay(name, args, extra = {}) {
     };
   }
 
-  const label = TOOL_LABELS[rawName] || rawName;
+  const canonicalName = resolveRegisteredOperationId(rawName) || rawName;
+  const label = TOOL_LABELS[rawName] || TOOL_LABELS[canonicalName] || canonicalName;
   const pathArg = pickStr(
     argsObj,
     'path', 'Path', 'filePath', 'file_path', 'TargetFile', 'AbsolutePath', 'SearchPath', 'DirectoryPath',
+    'scope', 'Scope', 'anchorFile', 'anchor_file',
   ) || String(extra?.fileChange?.path || extra?.readInfo?.path || '').trim();
   const shortPath = shortenFilePath(pathArg);
   const ioKind = FILE_IO_KIND_TABLE[rawName];
@@ -512,7 +556,7 @@ export function resolveToolDisplay(name, args, extra = {}) {
       ? { path: pathArg, lines: extra.output.split(/\r?\n/).length, bytes: extra.output.length }
       : null);
     return {
-      isShell: false, kind: 'read', parsed: null, displayName: label, targetLabel, argsPreview: targetLabel,
+      isShell: false, kind: 'read', rawName, parsed: null, displayName: label, targetLabel, argsPreview: targetLabel,
       displayCommand: targetLabel ? `${label} ${targetLabel}` : label, rawCommand: '', filePath: pathArg, fileChange: null, readInfo,
     };
   }
@@ -521,15 +565,16 @@ export function resolveToolDisplay(name, args, extra = {}) {
     const fc = extra?.fileChange
       || (ioKind === 'edit' ? synthesizeEditDiff(pathArg || 'file', argsObj) : synthesizeWriteDiff(pathArg || 'file', argsObj));
     return {
-      isShell: false, kind: ioKind, parsed: null, displayName: label, targetLabel: shortPath, argsPreview: shortPath,
+      isShell: false, kind: ioKind, rawName, parsed: null, displayName: label, targetLabel: shortPath, argsPreview: shortPath,
       displayCommand: shortPath ? `${label} ${shortPath}` : label, rawCommand: '', filePath: pathArg, fileChange: fc, readInfo: null,
     };
   }
 
-  const rule = NON_SHELL_TARGET_SUMMARY_TABLE.find((r) => r.match(rawName));
+  const summaryName = resolveRegisteredOperationId(rawName) || rawName;
+  const rule = NON_SHELL_TARGET_SUMMARY_TABLE.find((r) => r.match(rawName) || (summaryName !== rawName && r.match(summaryName)));
   const targetLabel = (rule ? rule.format(argsObj, shortPath) : '') || shortPath || summarizeGenericArgPairs(argsObj);
   return {
-    isShell: false, kind: 'other', parsed: null, displayName: label, targetLabel, argsPreview: targetLabel,
+    isShell: false, kind: 'other', rawName, parsed: null, displayName: label, targetLabel, argsPreview: targetLabel,
     displayCommand: targetLabel ? `${label} ${targetLabel}` : label, rawCommand: '', filePath: pathArg,
     fileChange: extra?.fileChange || null, readInfo: null,
   };

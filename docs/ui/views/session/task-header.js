@@ -8,6 +8,7 @@ import { MAIN_TAB_PANELS, state, findCurrentSelection } from '../../state/store.
 import { isHumanApprovalRequired } from '../../operators/status-selector.js';
 import { esc, renderRoleChipHtml } from '../../operators/task-tree.js';
 import { formatElapsed, renderMarkdown } from '../../operators/checkpoint-view.js';
+import { syncSessionCheckpointDrawer } from '../../components/session-checkpoint-drawer.js';
 import {
   renderLastActivitySpanHtml,
   renderStallBadgeHtml,
@@ -467,7 +468,7 @@ export function syncProjectCenterTabBar(activePanel = state.activePanel) {
 
 export function syncSplitShellVisibility(els) {
   if (!els) return null;
-  const { agent } = findCurrentSelection();
+  const { agent, proj } = findCurrentSelection();
   const shell = resolveUiViewShell({
     viewMode: state.viewMode,
     activePanel: state.activePanel,
@@ -497,6 +498,12 @@ export function syncSplitShellVisibility(els) {
   document.getElementById('debug-bar')?.classList.toggle('hidden', !state.debug || !showSessionChrome);
   for (const el of document.querySelectorAll('.corner-bottom')) {
     el.classList.toggle('hidden', !showSessionChrome);
+  }
+  if (showSessionChrome) {
+    syncSessionCheckpointDrawer({ agent, proj });
+  } else {
+    document.getElementById('ha-session-ckpt-shell')?.classList.add('hidden');
+    document.getElementById('ha-session-ckpt-backdrop')?.classList.add('hidden');
   }
   const hideDebugForTab = Boolean(shell.showTabPanel);
   const hideDebugForSideOverlay = Boolean(els.sidePanelEl && !els.sidePanelEl.classList.contains('hidden'));

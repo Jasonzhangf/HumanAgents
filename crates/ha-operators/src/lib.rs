@@ -29,6 +29,7 @@ pub mod intake_op;
 pub mod memory_lifecycle_op;
 pub mod model_sample_op;
 pub mod ota_op;
+pub mod runtime_policy_tables;
 pub mod patrol_op;
 pub mod patrol_pool_op;
 pub mod pi_cli_op;

@@ -116,6 +116,9 @@ class MainActivity : AppCompatActivity() {
             settings.loadWithOverviewMode = true
             settings.cacheMode = android.webkit.WebSettings.LOAD_DEFAULT
             settings.mixedContentMode = android.webkit.WebSettings.MIXED_CONTENT_COMPATIBILITY_MODE
+            settings.setSupportZoom(false)
+            settings.builtInZoomControls = false
+            settings.displayZoomControls = false
         }
 
         val bridge = NativeBridge(

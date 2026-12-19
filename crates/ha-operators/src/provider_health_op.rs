@@ -2,13 +2,35 @@ use ha_config::{canonical_provider_id, ProviderPoolEntry, SubagentDefaultConfig}
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, HashSet};
 
-pub const FAILURE_THRESHOLD_OPEN: u32 = 3;
-pub const BASE_COOLDOWN_MS: u64 = 60_000;
-pub const MAX_COOLDOWN_MS: u64 = 600_000;
-pub const DEGRADED_LATENCY_MS: u64 = 45_000;
-pub const LATENCY_WINDOW_MS: u64 = 600_000; // 10-minute rolling window
-pub const MIN_LATENCY_SAMPLES_FOR_DEGRADE: usize = 3;
-pub const MAX_LATENCY_SAMPLES: usize = 128;
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ProviderHealthPolicy {
+    pub failure_threshold_open: u32,
+    pub base_cooldown_ms: u64,
+    pub max_cooldown_ms: u64,
+    pub degraded_latency_ms: u64,
+    pub latency_window_ms: u64,
+    pub min_latency_samples_for_degrade: usize,
+    pub max_latency_samples: usize,
+}
+
+// @table:decisions object=ProviderHealthPolicy module=provider_health_op
+pub const PROVIDER_HEALTH_POLICY_TABLE: &[ProviderHealthPolicy] = &[ProviderHealthPolicy {
+    failure_threshold_open: 3,
+    base_cooldown_ms: 60_000,
+    max_cooldown_ms: 600_000,
+    degraded_latency_ms: 45_000,
+    latency_window_ms: 600_000,
+    min_latency_samples_for_degrade: 3,
+    max_latency_samples: 128,
+}];
+
+pub const FAILURE_THRESHOLD_OPEN: u32 = PROVIDER_HEALTH_POLICY_TABLE[0].failure_threshold_open;
+pub const BASE_COOLDOWN_MS: u64 = PROVIDER_HEALTH_POLICY_TABLE[0].base_cooldown_ms;
+pub const MAX_COOLDOWN_MS: u64 = PROVIDER_HEALTH_POLICY_TABLE[0].max_cooldown_ms;
+pub const DEGRADED_LATENCY_MS: u64 = PROVIDER_HEALTH_POLICY_TABLE[0].degraded_latency_ms;
+pub const LATENCY_WINDOW_MS: u64 = PROVIDER_HEALTH_POLICY_TABLE[0].latency_window_ms;
+pub const MIN_LATENCY_SAMPLES_FOR_DEGRADE: usize = PROVIDER_HEALTH_POLICY_TABLE[0].min_latency_samples_for_degrade;
+pub const MAX_LATENCY_SAMPLES: usize = PROVIDER_HEALTH_POLICY_TABLE[0].max_latency_samples;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]

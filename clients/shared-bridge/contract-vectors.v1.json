@@ -1,0 +1,16 @@
+{
+  "protocolVersion": 1,
+  "endpointNormalization": [
+    { "input": "  100.64.1.5/ ", "expected": "http://100.64.1.5:10086" },
+    { "input": "192.168.1.8:10087/", "expected": "http://192.168.1.8:10087" },
+    { "input": "https://ha.example.com/", "expected": "https://ha.example.com" },
+    { "input": "http://127.0.0.1:10086", "expected": "http://127.0.0.1:10086" },
+    { "input": "  ", "expectedError": "empty" },
+    { "input": "ftp://bad", "expectedError": "scheme" }
+  ],
+  "bootstrapV1": {
+    "requiredKeys": ["protocolVersion", "platform", "mode", "capabilities", "activeEndpoint", "endpoints"],
+    "capabilities": ["remoteUiOnly", "canHostLocalDaemon", "supportsNativeNotifications", "supportsClipboardImages", "supportsEndpointSwitcher", "supportsExternalLinks"],
+    "platforms": ["web", "macos", "android", "harmony"]
+  }
+}

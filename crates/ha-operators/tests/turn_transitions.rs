@@ -49,17 +49,18 @@ fn alternating_backends_and_empty_results_do_not_refill_the_request() {
     assert_eq!(state.error_decision(ErrorKind::Upstream5xx, true, true, true), TurnErrorDecision::FailTerminal);
     assert!(state.transition(TurnOp::Retry).is_err());
     assert!(state.transition(TurnOp::Failover).is_err());
-    // Real forward progress (ExecuteTools) resets both retry_budget and step_retries for the next step.
+    // Real forward progress (ExecuteTools) resets the per-step counters only: the ten
+    // transient retries are per submitted delivery, so a new step cannot refill them.
     state.transition(TurnOp::ExecuteTools).unwrap();
     assert_eq!(state.authority_nudge_count, 0);
-    assert_eq!(state.retry_budget.used(), 0);
+    assert_eq!(state.retry_budget.used(), 10);
     assert_eq!(state.step_retries, 0);
     state.after_output(false, false).unwrap();
     state.transition(TurnOp::CallModel).unwrap();
-    assert_eq!((state.retry_budget.used(), state.empty_nudge_count, state.step_index), (0, 0, 3));
-    assert_eq!(state.error_decision(ErrorKind::Upstream5xx, true, false, true), TurnErrorDecision::Retry);
-    state.transition(TurnOp::Retry).unwrap();
-    assert_eq!((state.retry_budget.used(), state.step_retries), (1, 1));
+    assert_eq!((state.retry_budget.used(), state.empty_nudge_count, state.step_index), (10, 0, 3));
+    assert_eq!(state.error_decision(ErrorKind::Upstream5xx, true, false, true), TurnErrorDecision::FailTerminal);
+    assert!(state.transition(TurnOp::Retry).is_err());
+    assert!(state.transition(TurnOp::Failover).is_err());
     state.transition(TurnOp::ExecuteTools).unwrap();
     state.after_output(true, true).unwrap();
     state.transition(TurnOp::Finalize).unwrap();

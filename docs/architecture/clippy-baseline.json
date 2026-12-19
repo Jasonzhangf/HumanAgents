@@ -1,0 +1,11 @@
+{
+  "generatedAt": "2026-12-18",
+  "counts": {
+    "ha-config": 14,
+    "ha-types": 10,
+    "ha-store": 2,
+    "ha-operators": 447,
+    "ha-runtime": 170,
+    "ha-server": 14
+  }
+}

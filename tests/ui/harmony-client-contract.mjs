@@ -56,3 +56,51 @@ test('Harmony without native bridge does not report picker command success', () 
     delete globalThis.window;
   }
 });
+
+test('Harmony 0.1.5+ routes external links via native openExternal when supportsExternalLinks is enabled', () => {
+  const sent = [];
+  globalThis.window = {
+    __HA_CLIENT_BOOTSTRAP__: {
+      platform: 'harmony',
+      mode: 'remote-ui-only',
+      capabilities: {
+        remoteUiOnly: true,
+        supportsExternalLinks: true,
+      },
+    },
+    HumanAgentHarmony: { postCommand: (payload) => sent.push(payload) },
+  };
+  try {
+    assert.equal(bridge.openExternalUrlInSystem('https://example.com/report.html'), true);
+    assert.deepEqual(sent, ['{"action":"openExternal","url":"https://example.com/report.html"}']);
+  } finally {
+    delete globalThis.window;
+  }
+});
+
+test('Legacy Harmony without supportsExternalLinks falls back without calling openExternal', () => {
+  const sent = [];
+  let openedUrl = null;
+  globalThis.window = {
+    __HA_CLIENT_BOOTSTRAP__: {
+      platform: 'harmony',
+      mode: 'remote-ui-only',
+      capabilities: {
+        remoteUiOnly: true,
+        supportsEndpointSwitcher: true,
+      },
+    },
+    HumanAgentHarmony: { postCommand: (payload) => sent.push(payload) },
+    open: (url) => {
+      openedUrl = url;
+      return {};
+    },
+  };
+  try {
+    assert.equal(bridge.openExternalUrlInSystem('https://example.com/report.html'), true);
+    assert.deepEqual(sent, []);
+    assert.equal(openedUrl, 'https://example.com/report.html');
+  } finally {
+    delete globalThis.window;
+  }
+});

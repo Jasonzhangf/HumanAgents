@@ -220,10 +220,10 @@ pub fn s7_watchdog_sweep(
 /// Raw request entering `S7_PATROL_INGEST`.
 #[derive(Debug, Clone)]
 pub struct PatrolEventIngestRequest {
-    pub source: Option<PatrolSourceConfig>,
+    pub source: Option<Box<PatrolSourceConfig>>,
     pub provided_token: Option<String>,
-    pub payload: PatrolEventIngestPayload,
-    pub existing_event: Option<PatrolPoolEvent>,
+    pub payload: Box<PatrolEventIngestPayload>,
+    pub existing_event: Option<Box<PatrolPoolEvent>>,
     pub silenced_until_epoch: Option<i64>,
     pub now_epoch: i64,
 }
@@ -378,8 +378,8 @@ fn validate_patrol_event_input(
         severity,
         summary,
         fingerprint,
-        metrics: req.payload.metrics,
-        existing_event: req.existing_event,
+        metrics: req.payload.metrics.clone(),
+        existing_event: req.existing_event.map(|b| *b),
         silenced_until_epoch: req.silenced_until_epoch,
         now_epoch: req.now_epoch,
     })
@@ -613,9 +613,9 @@ mod tests {
             .run(
                 &DEFAULT_S7_PATROL_INGEST_POLICY_TABLE,
                 PatrolEventIngestRequest {
-                    source: Some(sample_source(true)),
+                    source: Some(Box::new(sample_source(true))),
                     provided_token: Some("secret-patrol-token".into()),
-                    payload: PatrolEventIngestPayload {
+                    payload: Box::new(PatrolEventIngestPayload {
                         source_id: "  ".into(),
                         dedup_key: None,
                         status: None,
@@ -623,7 +623,7 @@ mod tests {
                         summary: None,
                         fingerprint: None,
                         metrics: None,
-                    },
+                    }),
                     existing_event: None,
                     silenced_until_epoch: None,
                     now_epoch: 1_000,
@@ -638,7 +638,7 @@ mod tests {
                 PatrolEventIngestRequest {
                     source: None,
                     provided_token: Some("secret-patrol-token".into()),
-                    payload: sample_payload(Some("alert"), Some("timeout")),
+                    payload: Box::new(sample_payload(Some("alert"), Some("timeout"))),
                     existing_event: None,
                     silenced_until_epoch: None,
                     now_epoch: 1_000,
@@ -651,9 +651,9 @@ mod tests {
             .run(
                 &DEFAULT_S7_PATROL_INGEST_POLICY_TABLE,
                 PatrolEventIngestRequest {
-                    source: Some(sample_source(true)),
+                    source: Some(Box::new(sample_source(true))),
                     provided_token: Some("wrong-token".into()),
-                    payload: sample_payload(Some("alert"), Some("timeout")),
+                    payload: Box::new(sample_payload(Some("alert"), Some("timeout"))),
                     existing_event: None,
                     silenced_until_epoch: None,
                     now_epoch: 1_000,
@@ -666,9 +666,9 @@ mod tests {
             .run(
                 &DEFAULT_S7_PATROL_INGEST_POLICY_TABLE,
                 PatrolEventIngestRequest {
-                    source: Some(sample_source(false)),
+                    source: Some(Box::new(sample_source(false))),
                     provided_token: None,
-                    payload: sample_payload(Some("alert"), Some("timeout")),
+                    payload: Box::new(sample_payload(Some("alert"), Some("timeout"))),
                     existing_event: None,
                     silenced_until_epoch: None,
                     now_epoch: 1_000,
@@ -685,9 +685,9 @@ mod tests {
             .run(
                 &DEFAULT_S7_PATROL_INGEST_POLICY_TABLE,
                 PatrolEventIngestRequest {
-                    source: Some(sample_source(true)),
+                    source: Some(Box::new(sample_source(true))),
                     provided_token: Some("secret-patrol-token".into()),
-                    payload: sample_payload(Some("alert"), Some("  dns   timeout  ")),
+                    payload: Box::new(sample_payload(Some("alert"), Some("  dns   timeout  "))),
                     existing_event: None,
                     silenced_until_epoch: None,
                     now_epoch: 1_000,
@@ -722,10 +722,10 @@ mod tests {
             .run(
                 &DEFAULT_S7_PATROL_INGEST_POLICY_TABLE,
                 PatrolEventIngestRequest {
-                    source: Some(sample_source(true)),
+                    source: Some(Box::new(sample_source(true))),
                     provided_token: Some("secret-patrol-token".into()),
-                    payload: sample_payload(Some("alert"), Some("dns timeout")),
-                    existing_event: Some(existing.clone()),
+                    payload: Box::new(sample_payload(Some("alert"), Some("dns timeout"))),
+                    existing_event: Some(Box::new(existing.clone())),
                     silenced_until_epoch: Some(4_600),
                     now_epoch: 1_200,
                 },
@@ -741,10 +741,10 @@ mod tests {
             .run(
                 &DEFAULT_S7_PATROL_INGEST_POLICY_TABLE,
                 PatrolEventIngestRequest {
-                    source: Some(sample_source(true)),
+                    source: Some(Box::new(sample_source(true))),
                     provided_token: Some("secret-patrol-token".into()),
-                    payload: sample_payload(Some("alert"), Some("wan packet loss 100%")),
-                    existing_event: Some(existing.clone()),
+                    payload: Box::new(sample_payload(Some("alert"), Some("wan packet loss 100%"))),
+                    existing_event: Some(Box::new(existing.clone())),
                     silenced_until_epoch: Some(4_600),
                     now_epoch: 1_200,
                 },
@@ -765,10 +765,10 @@ mod tests {
             .run(
                 &DEFAULT_S7_PATROL_INGEST_POLICY_TABLE,
                 PatrolEventIngestRequest {
-                    source: Some(sample_source(true)),
+                    source: Some(Box::new(sample_source(true))),
                     provided_token: Some("secret-patrol-token".into()),
-                    payload: sample_payload(Some("resolved"), Some("dns recovered")),
-                    existing_event: Some(existing),
+                    payload: Box::new(sample_payload(Some("resolved"), Some("dns recovered"))),
+                    existing_event: Some(Box::new(existing)),
                     silenced_until_epoch: Some(4_600),
                     now_epoch: 1_300,
                 },

@@ -164,16 +164,51 @@ export function createRoleDefaultsBinder(state) {
       selEl.value = selectedModel || '';
     };
 
+    modal.querySelector('[data-route-scope]')?.addEventListener('change', async (ev) => {
+      state.routingScope = ev.target.value || 'global';
+      state.routingDraft = null;
+      state.routingFeedback = null;
+      await renderModal(result.data);
+    });
+
+    document.getElementById('prov-clear-project-override-btn')?.addEventListener('click', async () => {
+      const pid = state.routingScope;
+      if (!pid || pid === 'global' || state.routingSaveBusy) return;
+      state.routingSaveBusy = true;
+      state.routingFeedback = { kind: 'info', text: '正在清除项目独立覆盖并恢复继承全局默认…' };
+      await renderModal(result.data);
+      try {
+        const next = await apiClient.updateProviderDefaults({
+          projectId: pid,
+          clearProjectOverride: true,
+        });
+        state.routingDraft = null;
+        state.routingSaveBusy = false;
+        const msg = '✓ 已清除该项目独立配置，恢复继承全局默认路由。';
+        state.routingFeedback = { kind: 'ok', text: msg };
+        shared.feedbackText = msg;
+        await renderModal(next);
+        await onChanged?.();
+      } catch (err) {
+        state.routingSaveBusy = false;
+        const msg = `恢复全局默认失败：${err?.message || err}`;
+        state.routingFeedback = { kind: 'err', text: msg };
+        shared.feedbackText = msg;
+        await renderModal(result.data);
+      }
+    });
+
     modal.querySelectorAll('[data-route-prov]').forEach((sel) => {
       sel.addEventListener('change', () => {
         state.routingFeedback = null;
         const slot = sel.getAttribute('data-route-prov');
         const val = sel.value;
         if (!state.routingDraft) return;
+        const fallbackBaseProv = (state.routingScope && state.routingScope !== 'global') ? (result.data?.defaultProvider || '') : '';
         if (slot === 'global') {
           state.routingDraft.defaultProvider = val;
-          const avail = modelsForProvider.call(state, pool, val);
-          state.routingDraft.defaultModel = avail[0] || '';
+          const avail = modelsForProvider.call(state, pool, val || fallbackBaseProv);
+          state.routingDraft.defaultModel = val ? (avail[0] || '') : '';
           rebuildModelSelectInPlace(modal.querySelector('select[data-route-model="global"]'), avail, state.routingDraft.defaultModel, '（跟随默认）');
           for (const { key } of PROVIDER_ROLE_SLOT_TABLE) {
             if (state.routingDraft[key] && !state.routingDraft[key].provider) {
@@ -182,8 +217,8 @@ export function createRoleDefaultsBinder(state) {
           }
         } else if (state.routingDraft[slot]) {
           state.routingDraft[slot].provider = val;
-          const avail = modelsForProvider.call(state, pool, val || state.routingDraft.defaultProvider);
-          state.routingDraft[slot].model = avail[0] || '';
+          const avail = modelsForProvider.call(state, pool, val || state.routingDraft.defaultProvider || fallbackBaseProv);
+          state.routingDraft[slot].model = val ? (avail[0] || '') : '';
           rebuildModelSelectInPlace(modal.querySelector(`select[data-route-model="${slot}"]`), avail, state.routingDraft[slot].model, '（跟随默认）');
         }
       });
@@ -250,11 +285,13 @@ export function createRoleDefaultsBinder(state) {
       for (const { key } of PROVIDER_ROLE_SLOT_TABLE) {
         subagentDefaults[key] = cleanSlot(state.routingDraft[key]);
       }
+      const scopedProjectId = (state.routingScope && state.routingScope !== 'global') ? state.routingScope : undefined;
       state.routingSaveBusy = true;
-      state.routingFeedback = { kind: 'info', text: '正在保存默认路由到 config.toml…' };
+      state.routingFeedback = { kind: 'info', text: scopedProjectId ? '正在保存项目覆盖路由到 config.toml…' : '正在保存默认路由到 config.toml…' };
       await renderModal(result.data);
       try {
         const next = await apiClient.updateProviderDefaults({
+          ...(scopedProjectId ? { projectId: scopedProjectId } : {}),
           defaultProvider: state.routingDraft.defaultProvider || '',
           defaultModel: state.routingDraft.defaultModel || '',
           subagentDefaults,
@@ -263,11 +300,13 @@ export function createRoleDefaultsBinder(state) {
         state.routingSaveBusy = false;
         const warnings = Array.isArray(next?.warnings) ? next.warnings.filter(Boolean) : [];
         if (warnings.length > 0) {
-          const msg = `✓ 已保存默认与角色路由到 config.toml（提示：${warnings.join('；')}）`;
+          const msg = `✓ 已保存${scopedProjectId ? '项目覆盖' : '默认与角色'}路由到 config.toml（提示：${warnings.join('；')}）`;
           state.routingFeedback = { kind: 'warn', text: msg };
           shared.feedbackText = msg;
         } else {
-          const msg = '✓ 已保存全局默认与子 Agent 角色路由（Provider + 模型）到 config.toml。';
+          const msg = scopedProjectId
+            ? '✓ 已保存项目独立 Provider 覆盖路由到 config.toml（未填写项继续继承全局默认）。'
+            : '✓ 已保存全局默认与子 Agent 角色路由（Provider + 模型）到 config.toml。';
           state.routingFeedback = { kind: 'ok', text: msg };
           shared.feedbackText = msg;
         }

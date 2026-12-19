@@ -5,11 +5,29 @@ use ha_types::InboxPriority;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
-pub const DEFAULT_PATROL_SILENCE_SECS: u64 = 3600;
-pub const MIN_PATROL_SILENCE_SECS: u64 = 300;
-pub const MAX_PATROL_SILENCE_SECS: u64 = 7 * 24 * 3600;
-pub const COMPARATOR_TICK_SECS: u64 = 60;
-pub const MAX_EXTERNAL_WAKEUPS_PER_CYCLE: usize = 3;
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct PatrolPoolPolicy {
+    pub default_patrol_silence_secs: u64,
+    pub min_patrol_silence_secs: u64,
+    pub max_patrol_silence_secs: u64,
+    pub comparator_tick_secs: u64,
+    pub max_external_wakeups_per_cycle: usize,
+}
+
+// @table:decisions object=PatrolPoolPolicy module=patrol_pool_op
+pub const PATROL_POOL_POLICY_TABLE: &[PatrolPoolPolicy] = &[PatrolPoolPolicy {
+    default_patrol_silence_secs: 3600,
+    min_patrol_silence_secs: 300,
+    max_patrol_silence_secs: 7 * 24 * 3600,
+    comparator_tick_secs: 60,
+    max_external_wakeups_per_cycle: 3,
+}];
+
+pub const DEFAULT_PATROL_SILENCE_SECS: u64 = PATROL_POOL_POLICY_TABLE[0].default_patrol_silence_secs;
+pub const MIN_PATROL_SILENCE_SECS: u64 = PATROL_POOL_POLICY_TABLE[0].min_patrol_silence_secs;
+pub const MAX_PATROL_SILENCE_SECS: u64 = PATROL_POOL_POLICY_TABLE[0].max_patrol_silence_secs;
+pub const COMPARATOR_TICK_SECS: u64 = PATROL_POOL_POLICY_TABLE[0].comparator_tick_secs;
+pub const MAX_EXTERNAL_WAKEUPS_PER_CYCLE: usize = PATROL_POOL_POLICY_TABLE[0].max_external_wakeups_per_cycle;
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]

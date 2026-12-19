@@ -385,7 +385,7 @@ pub fn project_dead_upstream_audit_entry_with_policy(
         if is_global_project(project_id_from_agent_key(key)) {
             "总控 CEO"
         } else {
-            "显式 Agent"
+            "交互 Agent"
         }
     });
 

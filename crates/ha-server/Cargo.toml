@@ -8,6 +8,7 @@ name = "humanagent-rs"
 path = "src/main.rs"
 
 [dependencies]
+ha-compile-gate = { path = "../ha-compile-gate" }
 appsdk-table-engine.workspace = true
 pipeline_runtime.workspace = true
 ha-types = { path = "../ha-types" }
@@ -24,3 +25,6 @@ tower-http = { version = "0.6", features = ["compression-gzip"] }
 reqwest.workspace = true
 uuid.workspace = true
 mimalloc.workspace = true
+
+[build-dependencies]
+ha-compile-gate = { path = "../ha-compile-gate" }

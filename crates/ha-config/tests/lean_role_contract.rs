@@ -100,9 +100,7 @@ fn builtin_prompts_and_skills_enforce_single_track_exec_closeout_review_and_spec
         "prompts/items/role_explicit.md",
         "prompts/items/user_relation_explicit_ceo.md",
         "skills/internal-tools/SKILL.md",
-        "skills/internal-tools/explicit.md",
-        "skills/internal-collaboration-ticket/explicit.md",
-        "skills/ceo-explicit-routing/SKILL.md",
+        "skills/internal-collaboration-ticket/SKILL.md",
     ] {
         let content = std::fs::read_to_string(manifest_dir.join(rel))
             .unwrap_or_else(|err| panic!("failed to read {rel}: {err}"));
@@ -110,5 +108,36 @@ fn builtin_prompts_and_skills_enforce_single_track_exec_closeout_review_and_spec
             content.contains("spec_confirm"),
             "`{rel}` must document single-track `ask.user(mode=\"spec_confirm\")` requirement dichotomy"
         );
+    }
+
+    for item in PROMPT_ITEM_TABLE {
+        let content = std::fs::read_to_string(manifest_dir.join(item.rel_path)).unwrap();
+        assert!(
+            !content.contains("skill.load"),
+            "prompt item `{}` must not reference non-existent `skill.load`",
+            item.id
+        );
+        assert!(
+            !content.contains("ERP"),
+            "prompt item `{}` must not leak internal ERP jargon",
+            item.id
+        );
+    }
+
+    for role in ha_config::PROMPT_ROLE_COMPOSITION_TABLE {
+        for removed in [
+            "ceo-explicit-routing",
+            "concurrent-dag-scheduling",
+            "user-presentation",
+            "qqbot-channel",
+            "nn-browser",
+            "ego-browser",
+        ] {
+            assert!(
+                !role.routed_skills.contains(&removed),
+                "role `{}` must not statically route ablated/on-demand skill `{removed}`",
+                role.role_id
+            );
+        }
     }
 }

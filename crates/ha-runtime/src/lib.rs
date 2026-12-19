@@ -160,6 +160,8 @@ pub(crate) struct RuntimeState {
     pub(crate) provider_pool: BTreeMap<String, ha_config::ProviderPoolEntry>,
     pub(crate) provider_health: BTreeMap<String, ha_operators::provider_health_op::ProviderHealthState>,
     pub(crate) subagent_defaults: BTreeMap<String, ha_config::SubagentDefaultConfig>,
+    pub(crate) project_provider_overrides:
+        BTreeMap<String, ha_config::ProjectProviderOverrideConfig>,
     pub(crate) default_provider_id: Option<String>,
     pub(crate) default_model_id: Option<String>,
     pub(crate) quota_cache: HashMap<String, (Instant, Value)>,
@@ -256,6 +258,7 @@ pub struct KernelRuntime {
 
 impl KernelRuntime {
     pub fn new(config: KernelRuntimeConfig, skip_recovery: bool) -> Arc<Self> {
+        sync_local_browser_env_into_web_search_skill(&config.data_root);
         let store = JsonlStore::new(&config.data_root);
         let workspaces = load_or_init_workspaces(&config);
         let (
@@ -301,6 +304,7 @@ impl KernelRuntime {
         let initial_playground_dir = config.playground_dir.clone();
         let initial_provider_pool = config.provider_pool.clone();
         let initial_subagent_defaults = config.subagent_defaults.clone();
+        let initial_project_provider_overrides = config.project_provider_overrides.clone();
         let initial_default_provider_id = config.default_provider_id.clone();
         let initial_default_model_id = config.default_model_id.clone();
         let initial_safety_guard =
@@ -352,6 +356,7 @@ impl KernelRuntime {
                 provider_pool: initial_provider_pool,
                 provider_health: BTreeMap::new(),
                 subagent_defaults: initial_subagent_defaults,
+                project_provider_overrides: initial_project_provider_overrides,
                 default_provider_id: initial_default_provider_id,
                 default_model_id: initial_default_model_id,
                 quota_cache: HashMap::new(),
@@ -469,6 +474,40 @@ impl KernelRuntime {
         self.state.write().unwrap_or_else(|e| e.into_inner())
     }
 
+}
+
+fn sync_local_browser_env_into_web_search_skill(data_root: &std::path::Path) {
+    let skill_path = data_root.join("skills").join("web-search").join("SKILL.md");
+    if !skill_path.is_file() {
+        return;
+    }
+    let existing = match std::fs::read_to_string(&skill_path) {
+        Ok(content) => content,
+        Err(err) => {
+            eprintln!(
+                "[ha-runtime] failed to read {} for browser env sync: {err}",
+                skill_path.display()
+            );
+            return;
+        }
+    };
+    let caps = ha_operators::context_op::probe_local_browser_capabilities();
+    let rendered = match ha_operators::context_op::render_local_browser_env_section(&caps) {
+        Ok(section) => section,
+        Err(err) => {
+            eprintln!("[ha-runtime] local browser strategy table lookup failed: {err}");
+            return;
+        }
+    };
+    let updated = ha_config::upsert_local_browser_env_section(&existing, &rendered);
+    if updated != existing {
+        if let Err(err) = std::fs::write(&skill_path, updated) {
+            eprintln!(
+                "[ha-runtime] failed to update {} with browser env: {err}",
+                skill_path.display()
+            );
+        }
+    }
 }
 
 

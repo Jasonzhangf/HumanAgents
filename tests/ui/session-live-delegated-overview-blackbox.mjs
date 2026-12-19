@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict';
+import './hydrate-ui-schema.mjs';
 import { renderLiveDelegatedFeedHtml } from '../../docs/ui/components/live-delegated-feed.js';
 import { buildAskExplicitDraft } from '../../docs/ui/views/session/composer-bar.js';
 import { renderProjectCenterOverview } from '../../docs/ui/views/project-overview.js';
@@ -200,6 +201,79 @@ assert.match(askDraft, /TKT-99/);
 // Empty dynamic feed when all tasks are finished
 assert.equal(renderLiveDelegatedFeedHtml([completedRoot], [completedRoot], {}), '');
 
+// 2b. Waiting/handoff (>= 5m old) and settled/completed children must NOT render red timeout pill (`is-stalled`)
+{
+  const fifteenMinsAgoIso = new Date(Date.now() - 15 * 60 * 1000).toISOString();
+  const twentyMinsAgoIso = new Date(Date.now() - 20 * 60 * 1000).toISOString();
+  const handoffWorker = {
+    taskId: 'worker-handoff-1',
+    rootTaskId: 'root-live-1',
+    parentTaskId: 'root-live-1',
+    projectId: 'humanagent',
+    title: 'Worker B2: 门户分页检索',
+    status: 'waiting_review',
+    stage: 'ready_for_review',
+    runtimeStatus: 'idle',
+    subagentRole: 'worker',
+    agentKey: 'humanagent:explicit',
+    currentOwner: 'humanagent:explicit',
+    lastActivityAt: fifteenMinsAgoIso,
+    updatedAt: fifteenMinsAgoIso,
+    deliveryOutcome: 'executed_pending_review',
+    milestone: {
+      kind: 'handoff',
+      priority: 2,
+      headline: '已执行待审查',
+      summary: '等待独立 Reviewer 或 Lead 验收',
+      handoffTo: '等待独立 Reviewer 或 Lead 验收',
+      hasFullResult: false,
+      updatedAt: fifteenMinsAgoIso,
+    },
+    availableOperations: [],
+  };
+  const oldCompletedWorker = {
+    ...completedChildOfLiveRoot,
+    taskId: 'worker-done-old-1',
+    lastActivityAt: twentyMinsAgoIso,
+    updatedAt: twentyMinsAgoIso,
+    milestone: {
+      ...completedChildOfLiveRoot.milestone,
+      updatedAt: twentyMinsAgoIso,
+    },
+  };
+  const waitFeedHtml = renderLiveDelegatedFeedHtml(
+    [liveRoot, liveWorker, handoffWorker, oldCompletedWorker],
+    [liveRoot, liveWorker, handoffWorker, oldCompletedWorker],
+    { proj: { id: 'humanagent' } },
+  );
+  const handoffCardIdx = waitFeedHtml.indexOf('data-live-delegated-task="worker-handoff-1"');
+  const doneOldCardIdx = waitFeedHtml.indexOf('data-live-delegated-task="worker-done-old-1"');
+  assert.ok(handoffCardIdx >= 0 && doneOldCardIdx >= 0, 'handoff and old completed workers must render');
+
+  const handoffCardSlice = waitFeedHtml.slice(handoffCardIdx, doneOldCardIdx);
+  assert.match(handoffCardSlice, /live-activity-timer is-compact is-waiting/, 'handoff waiting worker must use calm .is-waiting timer');
+  assert.match(handoffCardSlice, /data-activity-mode="waiting"/);
+  assert.match(handoffCardSlice, /data-allow-stall="0"/);
+  assert.match(handoffCardSlice, /已等待 /);
+  assert.doesNotMatch(handoffCardSlice, /is-stalled/, 'waiting/handoff worker must never look timed out');
+  assert.doesNotMatch(handoffCardSlice, /最近执行 /, 'waiting/handoff worker must not claim 最近执行');
+  assert.doesNotMatch(handoffCardSlice, /疑似卡滞/, 'waiting/handoff worker tooltip must not warn 疑似卡滞');
+
+  const doneOldCardSlice = waitFeedHtml.slice(doneOldCardIdx);
+  assert.match(doneOldCardSlice, /live-activity-timer is-compact is-settled/, 'completed worker must use calm .is-settled timer');
+  assert.match(doneOldCardSlice, /data-activity-mode="completed"/);
+  assert.match(doneOldCardSlice, /data-allow-stall="0"/);
+  assert.match(doneOldCardSlice, /完成于 /);
+  assert.doesNotMatch(doneOldCardSlice, /data-last-activity-at=/, 'completed static timer must not carry live tick timestamp');
+  assert.doesNotMatch(doneOldCardSlice, /is-stalled/, 'completed worker must never turn red');
+
+  const liveCardIdx = waitFeedHtml.indexOf('data-live-delegated-task="worker-live-1"');
+  const liveCardSlice = waitFeedHtml.slice(liveCardIdx, handoffCardIdx);
+  assert.match(liveCardSlice, /live-activity-timer is-compact is-live-green/, 'active executing worker keeps green timer');
+  assert.match(liveCardSlice, /最近执行 /);
+  assert.match(liveCardSlice, /data-allow-stall="1"/);
+}
+
 // 3. Overview renders breathing pulse dot & green live-activity timer on single-project and CEO scopes
 function mkOverviewContainer() {
   return {
@@ -298,5 +372,121 @@ renderProjectCenterOverview(ceoContainer, {
 assert.match(ceoContainer.innerHTML, /pc-project-task-row is-clickable is-live-running/);
 assert.match(ceoContainer.innerHTML, /class="pulse-dot"/);
 assert.match(ceoContainer.innerHTML, /live-activity-timer is-compact is-live-green/);
+
+// 4. CEO Overview groups human & internal urgent items by Project, renders Project > Task hierarchy first,
+//    standardizes `交互 Agent` naming, and never leaks raw `proj-xxxx:explicit`.
+const ceoHierContainer = mkOverviewContainer();
+renderProjectCenterOverview(ceoHierContainer, {
+  proj: { id: 'global', name: '全局总控' },
+  center: {
+    projectId: 'global',
+    overview: {
+      goal: { title: 'Global', currentStage: '执行中', source: 'project_workspace' },
+      kpis: { inProgress: 0, pendingReview: 2, waiting: 1, needsAttention: 3 },
+      tieredOverview: {
+        isGlobalCeoScope: true,
+        counts: { humanUrgent: 1, internalUrgent: 2, running: 0, completed: 0, projects: 2 },
+        urgent: [
+          {
+            kind: 'ask_user',
+            urgentKind: 'ask_user',
+            id: 't-human-1',
+            sourceTaskId: 't-human-1',
+            sourceProjectId: 'proj-jetson-1',
+            sourceProjectName: 'Jetson',
+            sourceActorLabel: 'Jetson · 交互 Agent',
+            owner: 'proj-jetson-1:explicit',
+            initiator: 'proj-jetson-1:explicit',
+            rootTaskId: 't-root-j',
+            rootTaskTitle: '主任务：单入口门户构建',
+            displayTitle: '是否保留旧版兼容入口',
+            question: '请确认是否继续保留旧入口？',
+            handlerKind: 'human',
+            actionGuidance: {
+              handlerKind: 'human',
+              handlerLabel: '由你处理',
+              statusLabel: '待你决定',
+              expectedInput: '请选择是否保留',
+              routeTargetAgentKey: 'proj-jetson-1:explicit',
+              routeTargetLabel: 'Jetson · 交互 Agent',
+            },
+            updatedAt: nowIso,
+          },
+          {
+            kind: 'pending_review',
+            urgentKind: 'pending_review',
+            id: 't-rev-1',
+            sourceTaskId: 't-rev-1',
+            sourceProjectId: 'proj-jetson-1',
+            sourceProjectName: 'Jetson',
+            sourceActorLabel: 'Jetson · 交互 Agent',
+            owner: 'proj-jetson-1:explicit',
+            rootTaskId: 't-root-j',
+            rootTaskTitle: '主任务：单入口门户构建',
+            displayTitle: '等待最终验收日志完整落盘',
+            question: '单入口与八图产物已验证可用',
+            handlerKind: 'agent',
+            actionGuidance: {
+              handlerKind: 'agent',
+              handlerLabel: '由 Jetson · 交互 Agent / 隐式 Agent 内部自动裁决',
+              statusLabel: '内部待审',
+              expectedInput: '系统内部自动裁决',
+            },
+            internalProgress: {
+              state: 'awaiting_handler',
+              label: '等待接收方验收',
+              actorLabel: 'Jetson · 交互 Agent',
+              lastActivityAt: new Date(Date.now() - 12 * 60 * 1000).toISOString(),
+            },
+            updatedAt: nowIso,
+          },
+          {
+            kind: 'pending_review',
+            urgentKind: 'pending_review',
+            id: 't-rev-2',
+            sourceTaskId: 't-rev-2',
+            sourceProjectId: 'proj-xingchi-1',
+            sourceProjectName: 'xingchi-auto',
+            sourceActorLabel: 'xingchi-auto · 交互 Agent',
+            owner: 'proj-xingchi-1:explicit',
+            displayTitle: '离线落定最终签到分类与顺序回执',
+            question: 'Offline integration verified',
+            handlerKind: 'agent',
+            actionGuidance: {
+              handlerKind: 'agent',
+              handlerLabel: '由 xingchi-auto · 交互 Agent / 隐式 Agent 内部自动裁决',
+              statusLabel: '内部待审',
+            },
+            internalProgress: {
+              state: 'awaiting_handler',
+              label: '等待接收方验收',
+              actorLabel: 'proj-xingchi-1:explicit',
+              lastActivityAt: new Date(Date.now() - 8 * 60 * 1000).toISOString(),
+            },
+            updatedAt: nowIso,
+          },
+        ],
+        completed: [],
+        runningByProject: [],
+      },
+    },
+  },
+});
+
+const ceoHtml = ceoHierContainer.innerHTML;
+assert.match(ceoHtml, /data-pc-urgent-project="proj-jetson-1"/, 'CEO Overview must group urgent/internal items by project');
+assert.match(ceoHtml, /data-pc-urgent-project="proj-xingchi-1"/);
+assert.match(ceoHtml, /class="pc-urgent-hierarchy"/, 'each card must render Project > Task hierarchy header');
+assert.match(ceoHtml, /主任务：单入口门户构建/);
+assert.doesNotMatch(ceoHtml, /主任务：主任务：/);
+const jCardStart = ceoHtml.indexOf('data-pc-source-task="t-rev-1"');
+assert.ok(jCardStart > 0);
+assert.ok(
+  ceoHtml.indexOf('pc-urgent-hierarchy', jCardStart) < ceoHtml.indexOf('pc-status-badge', jCardStart),
+  'Project > Task hierarchy must appear BEFORE status badges inside urgent card',
+);
+assert.match(ceoHtml, /交互 Agent/);
+assert.doesNotMatch(ceoHtml, /显式 Agent/, 'CEO Overview must not display legacy 显式 Agent');
+assert.doesNotMatch(ceoHtml, /等待接收方验收（proj-xingchi-1:explicit）/, 'raw agent key must be formatted to 交互 Agent');
 
 console.log('session-live-delegated-overview-blackbox OK');

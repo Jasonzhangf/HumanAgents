@@ -107,9 +107,8 @@ fn save_design_session_to_disk_by_ref(
     session: &DesignSession,
 ) -> Result<(), KernelError> {
     let path = design_session_path_by_ref(data_root, session_ref);
-    let body = serde_json::to_string_pretty(session)
-        .map_err(|e| KernelError::Invalid(format!("serialize design session: {e}")))?;
-    write_file_atomic(&path, &body).map_err(|e| KernelError::Invalid(format!("write design: {e}")))
+    ha_store::write_json_document(&path, session)
+        .map_err(|e| KernelError::Invalid(format!("write design: {e}")))
 }
 
 fn write_prepared_design_deliverable_by_ref(

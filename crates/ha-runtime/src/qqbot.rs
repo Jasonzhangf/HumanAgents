@@ -185,7 +185,6 @@ impl KernelRuntime {
             return Err("appId is required".to_string());
         }
         let state_dir = self.qqbot_state_dir();
-        crate::qqbot_native::maybe_migrate_legacy_state(&state_dir);
         let all = crate::qqbot_native::load_all_credentials(&state_dir);
         let found = all
             .into_iter()
@@ -220,7 +219,6 @@ impl KernelRuntime {
             return Err("appId is required".to_string());
         }
         let state_dir = self.qqbot_state_dir();
-        crate::qqbot_native::maybe_migrate_legacy_state(&state_dir);
         let all = crate::qqbot_native::load_all_credentials(&state_dir);
         let remaining: Vec<_> = all.into_iter().filter(|c| c.app_id != app_id).collect();
         let creds_json = serde_json::to_string_pretty(&remaining)
@@ -323,7 +321,6 @@ impl KernelRuntime {
             return Err("no local QQBot credentials and Active CEO is unreachable".to_string());
         }
 
-        crate::qqbot_native::maybe_migrate_legacy_state(&state_dir);
         let creds = crate::qqbot_native::load_active_credentials(&state_dir)?;
         let target = crate::qqbot_native::read_target(&state_dir).ok_or_else(|| {
             "no bound QQ target yet (send a C2C message or scan QR first)".to_string()

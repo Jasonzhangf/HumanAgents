@@ -403,6 +403,22 @@ impl KernelRuntime {
     ) -> ToolBatchOutcome {
         let save_success_logs = self.save_success_logs_enabled();
 
+        // Enforce kernel role turn budget (`ROLE_TURN_BUDGET_POLICY_TABLE`) before admission.
+        let role_key = format!("{role:?}").to_ascii_lowercase();
+        let subagent_key = snap.subagent_role.map(|r| format!("{r:?}").to_ascii_lowercase());
+        let task_kind_key = snap.task_kind.map(|k| format!("{k:?}").to_ascii_lowercase());
+        let role_budget = ha_config::lookup_role_turn_budget(
+            &role_key,
+            subagent_key.as_deref(),
+            task_kind_key.as_deref(),
+        );
+        let mut tool_calls = tool_calls;
+        if role_budget.enforcement == ha_config::RoleBudgetEnforcement::Hard
+            && tool_calls.len() > role_budget.max_tool_calls
+        {
+            tool_calls.truncate(role_budget.max_tool_calls);
+        }
+
         // Execute pre-dispatch gate through S5 Subject `S5_TOOL_EXEC_GATE`
         // (`AssembleEffectiveSandbox -> FilterAuthorizedToolCalls -> PlanToolBatchExecution`).
         let admitted_batch = admit_tool_exec_gate(
@@ -1042,10 +1058,10 @@ fn admit_tool_exec_gate(
             turn_step: ha_types::TurnStepRef::new(task_id, step_index)?,
             role,
             project_id: ha_types::ProjectScopeId::parse_optional(snap.project_id.as_deref()),
-            base_sandbox: view.effective_sandbox,
-            policy_overrides: rt.get_runtime_policy_overrides(),
-            tool_policy: tool_policy.clone(),
-            write_scope: snap.write_scope.clone(),
+            base_sandbox: Box::new(view.effective_sandbox),
+            policy_overrides: Box::new(rt.get_runtime_policy_overrides()),
+            tool_policy: Box::new(tool_policy.clone()),
+            write_scope: Box::new(snap.write_scope.clone()),
             tool_calls,
         },
     )

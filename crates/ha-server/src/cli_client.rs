@@ -22,10 +22,6 @@ const CLI_VALUE_FLAGS: &[&str] = &[
     "--file", "-f", "--timeout", "--provider", "--limit",
 ];
 
-const CLI_ACTIVE_TASK_STATUSES: &[&str] = &[
-    "running", "queued", "waiting", "blocked", "ready_for_review",
-];
-
 fn read_flag(args: &[String], flag: &str) -> Option<String> {
     args.iter().position(|a| a == flag).and_then(|i| args.get(i + 1)).cloned()
 }
@@ -672,7 +668,7 @@ fn cli_status_or_history_handler(ctx: CliExecCtx<'_>) -> CliFuture<'_> {
             .and_then(Value::as_array)
             .into_iter()
             .flatten()
-            .filter(|t| CLI_ACTIVE_TASK_STATUSES.contains(&t.get("status").and_then(Value::as_str).unwrap_or("")))
+            .filter(|t| ha_operators::status_projection_op::is_cli_active_task_status(t.get("status").and_then(Value::as_str).unwrap_or("")))
             .map(|t| json!({ "taskId": t.get("taskId"), "title": t.get("title"), "status": t.get("status"), "stage": t.get("stage"), "updatedAt": t.get("updatedAt") }))
             .collect();
         let latest_msg = all_msgs.last().cloned();
