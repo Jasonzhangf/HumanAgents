@@ -7826,6 +7826,196 @@ details.live-step-item.is-running > .live-step-row .live-step-icon { color: #e4e
   border-bottom: 1px solid rgba(255, 255, 255, 0.06);
   flex-shrink: 0;
 }
+
+/* Mobile-first Context Usage & Cache Hit Rate Panel inside Checkpoint Drawer */
+.ha-ckpt-ctx-panel {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding: 8px 12px;
+  border-bottom: 1px solid rgba(255, 255, 255, 0.07);
+  background: #12141a;
+  flex-shrink: 0;
+}
+.ha-ckpt-ctx-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+}
+.ha-ckpt-ctx-toggle {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+  background: none;
+  border: 0;
+  padding: 0;
+  color: inherit;
+  cursor: pointer;
+  text-align: left;
+}
+.ha-ckpt-ctx-title {
+  font-size: 11.5px;
+  font-weight: 600;
+  color: #d4d4d8;
+  white-space: nowrap;
+}
+.ha-ckpt-ctx-usage {
+  font-size: 11px;
+  font-variant-numeric: tabular-nums;
+  color: #f4f4f6;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.ha-ckpt-ctx-head-right {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  flex-shrink: 0;
+}
+.ha-ckpt-ctx-hit {
+  font-size: 10.5px;
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+  padding: 1px 6px;
+  border-radius: 999px;
+  background: rgba(255, 255, 255, 0.08);
+  color: #d4d4d8;
+  white-space: nowrap;
+}
+.ha-ckpt-ctx-hit.is-high {
+  background: rgba(52, 211, 153, 0.16);
+  color: #6ee7b7;
+}
+.ha-ckpt-ctx-hit.is-mid {
+  background: rgba(251, 191, 36, 0.16);
+  color: #fcd34d;
+}
+.ha-ckpt-ctx-hit.is-low {
+  background: rgba(248, 113, 113, 0.16);
+  color: #fca5a5;
+}
+.ha-ckpt-ctx-refresh {
+  padding: 1px 6px;
+  font-size: 11px;
+  line-height: 1.4;
+}
+.ha-ckpt-ctx-bar {
+  display: flex;
+  width: 100%;
+  height: 6px;
+  border-radius: 999px;
+  overflow: hidden;
+  background: rgba(255, 255, 255, 0.08);
+  gap: 1px;
+}
+.ha-ckpt-ctx-seg {
+  height: 100%;
+  min-width: 2px;
+  transition: width 160ms ease;
+}
+.ha-ckpt-ctx-io,
+.ha-ckpt-ctx-loading,
+.ha-ckpt-ctx-error {
+  font-size: 10.5px;
+  font-variant-numeric: tabular-nums;
+}
+.ha-ckpt-ctx-chips {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px;
+}
+.ha-ckpt-ctx-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 3px 7px;
+  border-radius: 7px;
+  border: 1px solid rgba(255, 255, 255, 0.08);
+  background: rgba(255, 255, 255, 0.03);
+  color: #e4e4e7;
+  font-size: 10.5px;
+  line-height: 1.3;
+  cursor: pointer;
+}
+.ha-ckpt-ctx-chip.is-selected {
+  border-color: rgba(96, 165, 250, 0.6);
+  background: rgba(96, 165, 250, 0.14);
+}
+.ha-ckpt-ctx-dot {
+  width: 7px;
+  height: 7px;
+  border-radius: 999px;
+  flex-shrink: 0;
+}
+.ha-ckpt-ctx-chip-name {
+  color: #d4d4d8;
+}
+.ha-ckpt-ctx-chip-val {
+  color: #9ca3af;
+  font-variant-numeric: tabular-nums;
+}
+.ha-ckpt-ctx-detail {
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+  padding: 7px 8px;
+  border-radius: 9px;
+  border: 1px solid rgba(255, 255, 255, 0.1);
+  background: #0b0d11;
+  max-height: 190px;
+  overflow: auto;
+}
+.ha-ckpt-ctx-detail-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+}
+.ha-ckpt-ctx-detail-title {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+  font-size: 11px;
+  color: #f4f4f6;
+}
+.ha-ckpt-ctx-detail-close {
+  padding: 0 5px;
+  font-size: 12px;
+  line-height: 1.3;
+}
+.ha-ckpt-ctx-detail-summary,
+.ha-ckpt-ctx-submeta {
+  font-size: 10.5px;
+}
+.ha-ckpt-ctx-detail-pre {
+  margin: 0;
+  font-size: 10.5px;
+  line-height: 1.45;
+  white-space: pre-wrap;
+  word-break: break-word;
+  color: #cbd5e1;
+}
+.ha-ckpt-ctx-tool-list {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+}
+.ha-ckpt-ctx-tool-row {
+  display: flex;
+  flex-direction: column;
+  gap: 1px;
+  font-size: 10.5px;
+  padding: 2px 0;
+  border-bottom: 1px dashed rgba(255, 255, 255, 0.06);
+}
+.ha-ckpt-ctx-tool-row code {
+  color: #6ee7b7;
+  font-size: 10.5px;
+}
 .ha-ckpt-nav-row {
   display: flex;
   align-items: center;

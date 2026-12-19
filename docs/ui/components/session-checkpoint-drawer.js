@@ -13,6 +13,17 @@ import { projectCheckpoint3Layers, renderMarkdown } from '../operators/checkpoin
 
 const MOBILE_OVERLAY_MAX_WIDTH = 639;
 
+const CONTEXT_CACHE_TTL_MS = 15_000;
+
+const CONTEXT_LAYER_PALETTE = [
+  '#60a5fa', // 系统骨架提示词
+  '#a78bfa', // 角色提示词与规则
+  '#34d399', // 工具与能力清单
+  '#fbbf24', // 已提交 Checkpoints
+  '#fb7185', // 当前活动轮次
+  '#94a3b8', // 兜底色
+];
+
 const drawerUiState = {
   openBySessionKey: new Map(),
   wide: false,
@@ -22,6 +33,9 @@ const drawerUiState = {
   activeIdBySession: new Map(),
   layerByNodeId: new Map(), // 0 | 1 | 2
   hydratedDetailByRef: new Map(), // `${taskId}::${detailRef}` -> { loading, detailMd, stepsCount, error }
+  ctxBySessionKey: new Map(), // scopeKey -> { loading, fetchedAt, data, error }
+  selectedCtxLayerKey: '', // '' | layer order key
+  ctxExpanded: true,
   lastRenderedSignature: '',
 };
 
@@ -387,6 +401,187 @@ function renderTimelineNodeHtml(node, { isActive, layer, hydratedEntry }) {
   </article>`;
 }
 
+function formatCtxTokens(n) {
+  const num = Number(n);
+  if (!Number.isFinite(num) || num <= 0) return '0';
+  if (num >= 1000) return `${(num / 1000).toFixed(num >= 10000 ? 0 : 1).replace(/\.0$/, '')}k`;
+  return String(Math.round(num));
+}
+
+function formatCtxBytes(bytes) {
+  const num = Number(bytes);
+  if (!Number.isFinite(num) || num <= 0) return '0 B';
+  if (num >= 1024 * 1024) return `${(num / (1024 * 1024)).toFixed(2)} MB`;
+  if (num >= 1024) return `${(num / 1024).toFixed(num >= 10240 ? 0 : 1).replace(/\.0$/, '')} KB`;
+  return `${Math.round(num)} B`;
+}
+
+function normalizeContextBreakdown(debugData) {
+  if (!debugData || typeof debugData !== 'object') return null;
+  const view = debugData.view || {};
+  const budget = view.contextBudget || null;
+  const staticSections = view.staticSections || {};
+  const resp = debugData.activeRequest?.data?.response || null;
+  const usage = (resp && typeof resp === 'object' && resp.usage) ? resp.usage : null;
+  const cacheHitRate = (resp && typeof resp === 'object' && typeof resp.cacheHitRate === 'number')
+    ? resp.cacheHitRate
+    : null;
+
+  const rawLayers = Array.isArray(debugData.taskLayers) ? debugData.taskLayers : [];
+  const totalBytes = rawLayers.reduce((acc, item) => acc + Math.max(0, Number(item?.bytes) || 0), 0);
+  const layers = rawLayers.map((item, idx) => {
+    const bytes = Math.max(0, Number(item?.bytes) || 0);
+    const pct = totalBytes > 0 ? Math.round((bytes / totalBytes) * 1000) / 10 : 0;
+    const key = String(item?.order ?? idx + 1);
+    const color = CONTEXT_LAYER_PALETTE[idx % CONTEXT_LAYER_PALETTE.length];
+    return {
+      key,
+      order: item?.order ?? (idx + 1),
+      layer: String(item?.layer || `部分 ${idx + 1}`),
+      role: String(item?.role || ''),
+      bytes,
+      estTokens: Math.round(bytes / 4),
+      pct,
+      color,
+      summary: String(item?.summary || ''),
+      content: typeof item?.content === 'string' ? item.content : '',
+    };
+  });
+
+  return {
+    model: String(debugData.activeRequest?.data?.model || ''),
+    budget,
+    usage,
+    cacheHitRate,
+    totalBytes,
+    layers,
+    staticSections,
+    totalRequests: Number(debugData.totalRequests) || 0,
+  };
+}
+
+function renderContextLayerDetailHtml(layerItem, staticSections = {}) {
+  if (!layerItem) return '';
+  let extraHtml = '';
+  if (layerItem.role === 'tools' && Array.isArray(staticSections.tools) && staticSections.tools.length > 0) {
+    const rows = staticSections.tools.map((t) => {
+      const desc = String(t?.description || '').trim();
+      return `<div class="ha-ckpt-ctx-tool-row"><code>${esc(t?.name || '')}</code>${desc ? `<span class="muted">${esc(desc.slice(0, 120))}</span>` : ''}</div>`;
+    }).join('');
+    extraHtml = `<div class="ha-ckpt-ctx-tool-list">${rows}</div>`;
+  } else if (layerItem.role === 'system') {
+    const subParts = [];
+    if (staticSections.agentsMd && typeof staticSections.agentsMd === 'object') {
+      const items = Array.isArray(staticSections.agentsMd) ? staticSections.agentsMd : [staticSections.agentsMd];
+      for (const it of items) {
+        if (it?.path || it?.bytes) {
+          subParts.push(`AGENTS: ${it.path || ''} (${formatCtxBytes(it.bytes || String(it.content || '').length)})`);
+        }
+      }
+    }
+    if (Array.isArray(staticSections.skills) && staticSections.skills.length > 0) {
+      subParts.push(`Skills: ${staticSections.skills.length} 项`);
+    }
+    if (subParts.length > 0) {
+      extraHtml = `<div class="ha-ckpt-ctx-submeta muted">${subParts.map((s) => esc(s)).join(' · ')}</div>`;
+    }
+  }
+  const previewText = layerItem.content
+    ? (layerItem.content.length > 4000 ? `${layerItem.content.slice(0, 4000)}\n…(已截断，共 ${layerItem.content.length} 字符)` : layerItem.content)
+    : '';
+  return `<div class="ha-ckpt-ctx-detail" data-ha-ckpt-ctx-detail="${esc(layerItem.key)}">
+    <div class="ha-ckpt-ctx-detail-head">
+      <div class="ha-ckpt-ctx-detail-title">
+        <span class="ha-ckpt-ctx-dot" style="background:${esc(layerItem.color)};"></span>
+        <strong>${esc(layerItem.layer)}</strong>
+        <span class="muted">${esc(formatCtxBytes(layerItem.bytes))} · ~${esc(formatCtxTokens(layerItem.estTokens))} tok (${esc(layerItem.pct)}%)</span>
+      </div>
+      <button type="button" class="subtle-btn ha-ckpt-ctx-detail-close" data-ha-ckpt-ctx-select="" aria-label="收起详情">×</button>
+    </div>
+    ${layerItem.summary ? `<div class="ha-ckpt-ctx-detail-summary muted">${esc(layerItem.summary)}</div>` : ''}
+    ${extraHtml}
+    ${(layerItem.role !== 'tools' && previewText) ? `<pre class="ha-ckpt-ctx-detail-pre">${esc(previewText)}</pre>` : ''}
+  </div>`;
+}
+
+function renderCheckpointContextPanelHtml(ctxEntry, { selectedLayerKey = '', expanded = true } = {}) {
+  if (!ctxEntry || (ctxEntry.loading && !ctxEntry.data)) {
+    return `<section class="ha-ckpt-ctx-panel" aria-label="上下文占用与缓存命中率">
+      <div class="ha-ckpt-ctx-head">
+        <span class="ha-ckpt-ctx-title">上下文占用</span>
+        <span class="muted ha-ckpt-ctx-loading">加载中…</span>
+      </div>
+    </section>`;
+  }
+  if (ctxEntry.error && !ctxEntry.data) {
+    return `<section class="ha-ckpt-ctx-panel" aria-label="上下文占用与缓存命中率">
+      <div class="ha-ckpt-ctx-head">
+        <span class="ha-ckpt-ctx-title">上下文占用</span>
+        <button type="button" class="subtle-btn ha-ckpt-ctx-refresh" data-ha-ckpt-ctx-refresh="1" title="重试加载上下文占用">重试 ↻</button>
+      </div>
+      <div class="ha-ckpt-ctx-error muted">${esc(ctxEntry.error)}</div>
+    </section>`;
+  }
+  const info = normalizeContextBreakdown(ctxEntry.data);
+  if (!info) return '';
+
+  const budget = info.budget;
+  const usedPct = budget && Number.isFinite(Number(budget.usedPercent)) ? Math.min(100, Math.max(0, Number(budget.usedPercent))) : null;
+  const usageLabel = budget
+    ? `${formatCtxTokens(budget.usedTokens)} / ${formatCtxTokens(budget.windowTokens)}${usedPct !== null ? ` (${usedPct}%)` : ''}${budget.isEstimated ? '·估' : ''}`
+    : formatCtxBytes(info.totalBytes);
+
+  const hit = info.cacheHitRate;
+  const hitClass = hit === null ? 'is-none' : (hit >= 50 ? 'is-high' : (hit >= 20 ? 'is-mid' : 'is-low'));
+  const hitLabel = hit !== null ? `缓存 ${hit.toFixed(1).replace(/\.0$/, '')}%` : '缓存 —';
+
+  const ioText = info.usage
+    ? `入 ${formatCtxTokens(info.usage.inputTokens)} / 出 ${formatCtxTokens(info.usage.outputTokens)}${info.usage.cachedTokens ? ` · 命中 ${formatCtxTokens(info.usage.cachedTokens)}` : ''}`
+    : '';
+
+  const barSegmentsHtml = info.layers.length > 0
+    ? info.layers.map((l) => {
+        const widthPct = Math.max(l.bytes > 0 ? 2 : 0, l.pct);
+        return `<span class="ha-ckpt-ctx-seg" style="width:${widthPct}%;background:${esc(l.color)};" title="${esc(`${l.layer}: ${formatCtxBytes(l.bytes)} (${l.pct}%)`)}"></span>`;
+      }).join('')
+    : (usedPct !== null ? `<span class="ha-ckpt-ctx-seg" style="width:${usedPct}%;background:#60a5fa;"></span>` : '');
+
+  const chipsHtml = expanded && info.layers.length > 0
+    ? `<div class="ha-ckpt-ctx-chips">${info.layers.map((l) => {
+        const isSel = selectedLayerKey && selectedLayerKey === l.key;
+        return `<button type="button" class="ha-ckpt-ctx-chip${isSel ? ' is-selected' : ''}" data-ha-ckpt-ctx-select="${esc(l.key)}" title="点击查看 ${esc(l.layer)} 详情">
+          <span class="ha-ckpt-ctx-dot" style="background:${esc(l.color)};"></span>
+          <span class="ha-ckpt-ctx-chip-name">${esc(l.layer)}</span>
+          <span class="ha-ckpt-ctx-chip-val">${esc(formatCtxBytes(l.bytes))} · ${esc(l.pct)}%</span>
+        </button>`;
+      }).join('')}</div>`
+    : '';
+
+  const selectedLayer = expanded && selectedLayerKey
+    ? info.layers.find((l) => l.key === selectedLayerKey) || null
+    : null;
+  const detailHtml = selectedLayer
+    ? renderContextLayerDetailHtml(selectedLayer, info.staticSections)
+    : '';
+
+  return `<section class="ha-ckpt-ctx-panel" aria-label="上下文占用与缓存命中率">
+    <div class="ha-ckpt-ctx-head">
+      <button type="button" class="ha-ckpt-ctx-toggle" data-ha-ckpt-ctx-toggle="1" title="展开/收起上下文分段详情">
+        <span class="ha-ckpt-ctx-title">上下文</span>
+        <span class="ha-ckpt-ctx-usage">${esc(usageLabel)}</span>
+      </button>
+      <div class="ha-ckpt-ctx-head-right">
+        <span class="ha-ckpt-ctx-hit ${hitClass}">${esc(hitLabel)}</span>
+        <button type="button" class="subtle-btn ha-ckpt-ctx-refresh" data-ha-ckpt-ctx-refresh="1" title="刷新上下文占用"${ctxEntry.loading ? ' disabled' : ''}>↻</button>
+      </div>
+    </div>
+    ${barSegmentsHtml ? `<div class="ha-ckpt-ctx-bar" role="presentation">${barSegmentsHtml}</div>` : ''}
+    ${ioText ? `<div class="ha-ckpt-ctx-io muted">${esc(ioText)}${info.model ? ` · ${esc(info.model)}` : ''}</div>` : ''}
+    ${chipsHtml}
+    ${detailHtml}
+  </section>`;
+}
+
 export function renderSessionCheckpointShellHtml(projection, uiOpts = {}) {
   const {
     open = false,
@@ -397,6 +592,9 @@ export function renderSessionCheckpointShellHtml(projection, uiOpts = {}) {
     activeNodeId = '',
     layerByNodeId = new Map(),
     hydratedDetailByRef = new Map(),
+    ctxEntry = null,
+    selectedCtxLayerKey = '',
+    ctxExpanded = true,
   } = uiOpts;
 
   const tickPool = projection.nodes.filter((n) => showRollbacks || !n.isRollback);
@@ -445,6 +643,7 @@ export function renderSessionCheckpointShellHtml(projection, uiOpts = {}) {
         <button type="button" class="subtle-btn" data-ha-ckpt-close="1">收起 ▸</button>
       </div>
     </header>
+    ${renderCheckpointContextPanelHtml(ctxEntry, { selectedLayerKey: selectedCtxLayerKey, expanded: ctxExpanded })}
     <div class="ha-ckpt-toolbar">
       <div class="ha-ckpt-nav-row">
         <div class="ha-ckpt-step-group">
@@ -546,6 +745,43 @@ export function focusTaskCheckpointInSessionDrawer(taskId) {
   }
 }
 
+async function ensureContextUsageLoaded(agent, selectedTaskId = '', { force = false } = {}) {
+  if (!agent?.key) return;
+  const scopeKey = resolveSessionScopeKey(agent, selectedTaskId);
+  const existing = drawerUiState.ctxBySessionKey.get(scopeKey);
+  if (!force && existing) {
+    if (existing.loading) return;
+    if (existing.fetchedAt && (Date.now() - existing.fetchedAt) < CONTEXT_CACHE_TTL_MS) return;
+  }
+  drawerUiState.ctxBySessionKey.set(scopeKey, {
+    loading: true,
+    fetchedAt: existing?.fetchedAt || 0,
+    data: existing?.data || null,
+    error: null,
+  });
+  try {
+    const res = await apiClient.getAgentDebugContext(agent.key, selectedTaskId || '');
+    drawerUiState.ctxBySessionKey.set(scopeKey, {
+      loading: false,
+      fetchedAt: Date.now(),
+      data: res || null,
+      error: null,
+    });
+  } catch (err) {
+    drawerUiState.ctxBySessionKey.set(scopeKey, {
+      loading: false,
+      fetchedAt: Date.now(),
+      data: existing?.data || null,
+      error: err?.message || '上下文读取失败',
+    });
+  }
+  const cur = findCurrentSelection();
+  const curScope = resolveSessionScopeKey(cur.agent, state.selectedTaskId || '');
+  if (curScope === scopeKey && drawerUiState.openBySessionKey.get(curScope)) {
+    syncSessionCheckpointDrawer({ agent: cur.agent, proj: cur.proj, force: true });
+  }
+}
+
 export function syncSessionCheckpointDrawer({ agent = null, proj = null, force = false } = {}) {
   if (typeof document === 'undefined') return;
   const shellEl = document.getElementById('ha-session-ckpt-shell');
@@ -610,7 +846,13 @@ export function syncSessionCheckpointDrawer({ agent = null, proj = null, force =
     activeNodeId,
     layerByNodeId: drawerUiState.layerByNodeId,
     hydratedDetailByRef: drawerUiState.hydratedDetailByRef,
+    ctxEntry: open ? (drawerUiState.ctxBySessionKey.get(scopeKey) || null) : null,
+    selectedCtxLayerKey: drawerUiState.selectedCtxLayerKey,
+    ctxExpanded: drawerUiState.ctxExpanded,
   });
+  if (open) {
+    ensureContextUsageLoaded(agent, state.selectedTaskId || '');
+  }
 
   if (!force && drawerUiState.lastRenderedSignature === nextHtml) return;
   drawerUiState.lastRenderedSignature = nextHtml;
@@ -718,6 +960,32 @@ export function bindSessionCheckpointDrawerEvents({ openChangesModal, autoGrowCh
     const { agent, proj } = findCurrentSelection();
     const scopeKey = resolveSessionScopeKey(agent, state.selectedTaskId || '');
     const rerender = () => syncSessionCheckpointDrawer({ agent, proj, force: true });
+
+    if (ev.target.closest('[data-ha-ckpt-ctx-refresh]')) {
+      ev.preventDefault();
+      if (agent) {
+        ensureContextUsageLoaded(agent, state.selectedTaskId || '', { force: true });
+      }
+      rerender();
+      return;
+    }
+
+    if (ev.target.closest('[data-ha-ckpt-ctx-toggle]')) {
+      ev.preventDefault();
+      drawerUiState.ctxExpanded = !drawerUiState.ctxExpanded;
+      rerender();
+      return;
+    }
+
+    const ctxSelectEl = ev.target.closest('[data-ha-ckpt-ctx-select]');
+    if (ctxSelectEl) {
+      ev.preventDefault();
+      const nextKey = ctxSelectEl.getAttribute('data-ha-ckpt-ctx-select') || '';
+      drawerUiState.selectedCtxLayerKey = (nextKey && drawerUiState.selectedCtxLayerKey === nextKey) ? '' : nextKey;
+      drawerUiState.ctxExpanded = true;
+      rerender();
+      return;
+    }
 
     if (ev.target.closest('[data-ha-ckpt-open]')) {
       ev.preventDefault();
