@@ -28,6 +28,9 @@ pub trait PlatformAdapter: Send + Sync {
 
     /// 4. Return the platform default shell name and executable path.
     fn default_shell(&self) -> (&'static str, PathBuf);
+
+    /// 5. Return total physical host memory in MiB without spawning subprocesses.
+    fn total_memory_mb(&self) -> u64;
 }
 
 /// Returns the singleton adapter for the current compilation target.
@@ -56,6 +59,10 @@ pub fn kill_process_tree(pid: u32) -> PlatformResult<()> {
 
 pub fn default_shell() -> (&'static str, PathBuf) {
     current().default_shell()
+}
+
+pub fn total_memory_mb() -> u64 {
+    current().total_memory_mb()
 }
 
 #[cfg(test)]
@@ -91,5 +98,6 @@ mod tests {
         let (name, path) = default_shell();
         assert!(!name.is_empty());
         assert!(!path.as_os_str().is_empty());
+        assert!(total_memory_mb() > 0);
     }
 }

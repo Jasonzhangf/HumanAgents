@@ -769,7 +769,8 @@ impl KernelRuntime {
             let (code, out, err) = self.run_builtin_host_cluster_health_probe();
             return (false, Some(code), out, err);
         }
-        let mut cmd = std::process::Command::new("/bin/sh");
+        let (_, shell_path) = crate::platform::default_shell();
+        let mut cmd = std::process::Command::new(shell_path);
         cmd.arg("-c")
             .arg(trimmed)
             .stdout(std::process::Stdio::piped())

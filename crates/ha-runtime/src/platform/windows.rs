@@ -70,4 +70,8 @@ impl PlatformAdapter for WindowsAdapter {
     fn default_shell(&self) -> (&'static str, PathBuf) {
         ("cmd", PathBuf::from("cmd.exe"))
     }
+
+    fn total_memory_mb(&self) -> u64 {
+        8_192
+    }
 }

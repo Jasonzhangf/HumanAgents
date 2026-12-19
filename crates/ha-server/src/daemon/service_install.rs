@@ -566,7 +566,8 @@ pub fn trigger_daemon_self_restart() -> Value {
                 let detached_cmd = format!(
                     "if command -v setsid >/dev/null 2>&1; then setsid sh -c '{script}' </dev/null >/dev/null 2>&1 & else (trap '' HUP TERM; {script}) </dev/null >/dev/null 2>&1 & fi"
                 );
-                let _ = Command::new("sh")
+                let (_, shell_path) = ha_runtime::platform::default_shell();
+                let _ = Command::new(shell_path)
                     .args(["-c", &detached_cmd])
                     .stdin(std::process::Stdio::null())
                     .stdout(std::process::Stdio::null())
