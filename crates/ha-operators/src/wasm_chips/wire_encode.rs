@@ -1,7 +1,7 @@
 //! Typed HumanAgent bridge over `inference-wire-encode-chip@0.2.0` (`appsdk-chip-wasm/v1`).
 
 use super::hygiene::sanitize_pairing_cow;
-use super::runtime::{ChipWireProtocol, SealedChipHost, WasmChipError};
+use super::runtime::{ChipWireProtocol, ChipWireRole, SealedChipHost, WasmChipError};
 use ha_types::{MessageRole, ModelMessage, ModelRequest, ProviderProtocol};
 use serde::{Deserialize, Serialize};
 use serde_json::value::RawValue;
@@ -62,14 +62,7 @@ pub struct WireEncodePolicyTable {
     pub encode_wire_tool_names: bool,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "lowercase")]
-pub enum WireRole {
-    System,
-    User,
-    Assistant,
-    Tool,
-}
+pub type WireRole = ChipWireRole;
 
 /// Zero-allocation map view streaming `&BTreeMap<String, String>` plus optional
 /// `x-routecodex-session-id` header without cloning `req.endpoint.extra_headers`.
@@ -372,12 +365,7 @@ struct WireEncodeRequestRef<'a> {
 }
 
 fn wire_role(role: MessageRole) -> WireRole {
-    match role {
-        MessageRole::System => WireRole::System,
-        MessageRole::User => WireRole::User,
-        MessageRole::Assistant => WireRole::Assistant,
-        MessageRole::Tool => WireRole::Tool,
-    }
+    role.into()
 }
 
 fn to_wire_message_ref(msg: &ModelMessage) -> WireMessageRef<'_> {

@@ -4,6 +4,7 @@
 //! linear memory residency `(table_ptr, table_len)`, reusable input/output buffers, and
 //! strict Fail-Closed error mapping (`-1..-5`).
 
+use ha_types::{MessageRole, ProviderProtocol};
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
 use std::fmt;
@@ -21,6 +22,49 @@ pub enum ChipWireProtocol {
     CodexResponses,
     #[serde(rename = "openai-chat")]
     OpenAiChat,
+}
+
+impl From<ProviderProtocol> for ChipWireProtocol {
+    fn from(proto: ProviderProtocol) -> Self {
+        match proto {
+            ProviderProtocol::Anthropic => Self::Anthropic,
+            ProviderProtocol::Responses => Self::Responses,
+            ProviderProtocol::CodexResponses => Self::CodexResponses,
+            ProviderProtocol::OpenAiChat => Self::OpenAiChat,
+        }
+    }
+}
+
+/// Shared lowercase message role discriminant across sealed WASM inference chips.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum ChipWireRole {
+    System,
+    User,
+    Assistant,
+    Tool,
+}
+
+impl From<MessageRole> for ChipWireRole {
+    fn from(role: MessageRole) -> Self {
+        match role {
+            MessageRole::System => Self::System,
+            MessageRole::User => Self::User,
+            MessageRole::Assistant => Self::Assistant,
+            MessageRole::Tool => Self::Tool,
+        }
+    }
+}
+
+impl From<ChipWireRole> for MessageRole {
+    fn from(role: ChipWireRole) -> Self {
+        match role {
+            ChipWireRole::System => Self::System,
+            ChipWireRole::User => Self::User,
+            ChipWireRole::Assistant => Self::Assistant,
+            ChipWireRole::Tool => Self::Tool,
+        }
+    }
 }
 
 pub const EXPECTED_ABI_VERSION: u32 = 1;

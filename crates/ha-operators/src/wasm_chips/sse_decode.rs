@@ -130,12 +130,7 @@ pub enum DecodeOutcome {
 }
 
 fn to_decode_protocol(proto: ProviderProtocol) -> DecodeProtocol {
-    match proto {
-        ProviderProtocol::Anthropic => DecodeProtocol::Anthropic,
-        ProviderProtocol::Responses => DecodeProtocol::Responses,
-        ProviderProtocol::CodexResponses => DecodeProtocol::CodexResponses,
-        ProviderProtocol::OpenAiChat => DecodeProtocol::OpenAiChat,
-    }
+    proto.into()
 }
 
 const TRANSIENT_ERROR_KINDS: &[&str] = &[
