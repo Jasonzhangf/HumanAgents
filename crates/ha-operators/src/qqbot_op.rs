@@ -3,7 +3,7 @@
 //! Centralizes all pure protocol constants, RFC 6455 WebSocket frame/close rules, QQ Bot Gateway
 //! opcodes & dispatch events, pairing/binding decision tables, `[address]` / `[machine.project]`
 //! target routing tables, outbound relay/media rules, and attachment MIME normalization for
-//! `ha-runtime::{qqbot, qqbot_native}`.
+//! `ha-runtime::qqbot`.
 
 use ha_types::{ConsoleAgentRole, DEFAULT_CEO_AGENT_KEY};
 use serde_json::Value;
@@ -476,38 +476,7 @@ pub fn lookup_qq_media_upload_kind(kind: &str) -> &'static QqMediaUploadKindRow 
 }
 
 // ---------------------------------------------------------------------------
-// 9. QR Session Poll Status & Node Binary Candidate Tables
-// ---------------------------------------------------------------------------
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct QqQrSessionPollRule {
-    pub status: &'static str,
-    pub is_ready_to_return: bool,
-    pub is_ok: bool,
-}
-
-// @table:decisions object=QqQrSessionPollRule module=qqbot_op
-pub const QQ_QR_SESSION_TERMINAL_TABLE: &[QqQrSessionPollRule] = &[
-    QqQrSessionPollRule {
-        status: "waiting_scan",
-        is_ready_to_return: true,
-        is_ok: true,
-    },
-    QqQrSessionPollRule {
-        status: "scanned",
-        is_ready_to_return: true,
-        is_ok: true,
-    },
-    QqQrSessionPollRule {
-        status: "error",
-        is_ready_to_return: true,
-        is_ok: false,
-    },
-];
-
-
-// ---------------------------------------------------------------------------
-// 10. Outbound Delivery Routing Decision Table (`QQ_OUTBOUND_DELIVERY_DECISION_TABLE`)
+// 9. Outbound Delivery Routing Decision Table (`QQ_OUTBOUND_DELIVERY_DECISION_TABLE`)
 // ---------------------------------------------------------------------------
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

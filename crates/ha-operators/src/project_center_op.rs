@@ -178,8 +178,8 @@ pub const MEMBER_RUNTIME_STATUS_UI_TABLE: &[MemberStatusUiMetaRow] = &[
     },
 ];
 
-pub fn export_project_center_tabs_json() -> Value {
-    Value::Array(
+pub fn export_project_center_ui_schema_json() -> Value {
+    let tabs = Value::Array(
         PROJECT_CENTER_TABS_TABLE
             .iter()
             .map(|row| {
@@ -192,10 +192,7 @@ pub fn export_project_center_tabs_json() -> Value {
                 })
             })
             .collect(),
-    )
-}
-
-pub fn export_project_center_ui_schema_json() -> Value {
+    );
     let mut business = Map::new();
     for row in MEMBER_BUSINESS_STATUS_UI_TABLE {
         business.insert(
@@ -219,7 +216,7 @@ pub fn export_project_center_ui_schema_json() -> Value {
         );
     }
     json!({
-        "projectCenterTabs": export_project_center_tabs_json(),
+        "projectCenterTabs": tabs,
         "memberBusinessStatuses": business,
         "memberRuntimeStatuses": runtime,
     })
@@ -335,7 +332,7 @@ pub const PROJECT_CENTER_BOARD_COLUMN_TABLE: &[ProjectCenterBoardColumnRule] = &
     },
 ];
 
-pub fn evaluate_project_center_board_column_with_table(
+fn evaluate_project_center_board_column_with_table(
     facts: ProjectCenterBoardColumnFacts,
     rules: &[ProjectCenterBoardColumnRule],
 ) -> Result<ProjectCenterBoardColumn, String> {
@@ -609,11 +606,10 @@ pub const MEMBER_BUSINESS_STATUS_TABLE: &[MemberBusinessStatusRule] = &[
     },
 ];
 
-pub fn evaluate_member_business_status_with_table(
+pub fn evaluate_member_business_status(
     facts: MemberBusinessStatusFacts,
-    rules: &[MemberBusinessStatusRule],
 ) -> Result<MemberBusinessStatus, String> {
-    let row = appsdk_table_engine::find_rule(rules, |r| {
+    let row = appsdk_table_engine::find_rule(MEMBER_BUSINESS_STATUS_TABLE, |r| {
         r.has_task == facts.has_task
             && opt_eq(r.is_closed, facts.is_closed)
             && opt_eq(r.status, facts.status)
@@ -624,12 +620,6 @@ pub fn evaluate_member_business_status_with_table(
     .map_err(|code| format!("MEMBER_BUSINESS_STATUS_TABLE conflict: {code}"))?
     .ok_or_else(|| format!("MEMBER_BUSINESS_STATUS_TABLE missing rule for {:?}", facts))?;
     Ok(row.business_status)
-}
-
-pub fn evaluate_member_business_status(
-    facts: MemberBusinessStatusFacts,
-) -> Result<MemberBusinessStatus, String> {
-    evaluate_member_business_status_with_table(facts, MEMBER_BUSINESS_STATUS_TABLE)
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
@@ -685,11 +675,10 @@ pub const MEMBER_RUNTIME_STATUS_TABLE: &[MemberRuntimeStatusRule] = &[
     },
 ];
 
-pub fn evaluate_member_runtime_status_with_table(
+pub fn evaluate_member_runtime_status(
     facts: MemberRuntimeStatusFacts,
-    rules: &[MemberRuntimeStatusRule],
 ) -> Result<MemberRuntimeStatus, String> {
-    let row = appsdk_table_engine::find_rule(rules, |r| {
+    let row = appsdk_table_engine::find_rule(MEMBER_RUNTIME_STATUS_TABLE, |r| {
         r.agent_offline == facts.agent_offline
             && opt_eq(r.in_active_pool, facts.in_active_pool)
             && opt_eq(r.has_ever_run, facts.has_ever_run)
@@ -697,12 +686,6 @@ pub fn evaluate_member_runtime_status_with_table(
     .map_err(|code| format!("MEMBER_RUNTIME_STATUS_TABLE conflict: {code}"))?
     .ok_or_else(|| format!("MEMBER_RUNTIME_STATUS_TABLE missing rule for {:?}", facts))?;
     Ok(row.runtime_status)
-}
-
-pub fn evaluate_member_runtime_status(
-    facts: MemberRuntimeStatusFacts,
-) -> Result<MemberRuntimeStatus, String> {
-    evaluate_member_runtime_status_with_table(facts, MEMBER_RUNTIME_STATUS_TABLE)
 }
 
 // ---------------------------------------------------------------------------
@@ -1202,7 +1185,7 @@ pub const HYBRID_BOARD_HANDOFF_TABLE: &[HybridBoardHandoffRule] = &[
     },
 ];
 
-pub fn evaluate_hybrid_board_handoff_with_table(
+fn evaluate_hybrid_board_handoff_with_table(
     facts: HybridBoardHandoffFacts,
     rules: &[HybridBoardHandoffRule],
 ) -> Result<HybridBoardHandoffAction, String> {
@@ -1970,7 +1953,7 @@ pub const DOWNSTREAM_AWAITS_UPSTREAM_TABLE: &[DownstreamAwaitsUpstreamRule] = &[
     },
 ];
 
-pub fn evaluate_downstream_awaits_upstream(
+fn evaluate_downstream_awaits_upstream(
     facts: DownstreamAwaitsUpstreamFacts,
 ) -> Result<bool, String> {
     let row = appsdk_table_engine::find_rule(DOWNSTREAM_AWAITS_UPSTREAM_TABLE, |r| {
@@ -2876,7 +2859,7 @@ fn eval_json_goal_extractor(val: &Value, kind: RequirementsJsonExtractorKind) ->
     }
 }
 
-pub fn extract_requirements_goal_from_json(raw: &str) -> Option<String> {
+fn extract_requirements_goal_from_json(raw: &str) -> Option<String> {
     let val = serde_json::from_str::<Value>(raw).ok()?;
     for priority in 1..=REQUIREMENTS_GOAL_JSON_FIELD_PRIORITY_TABLE.len() as u8 {
         if let Some(row) = appsdk_table_engine::find_rule(
@@ -2893,7 +2876,7 @@ pub fn extract_requirements_goal_from_json(raw: &str) -> Option<String> {
     None
 }
 
-pub fn extract_requirements_goal_from_markdown(raw: &str) -> Option<String> {
+fn extract_requirements_goal_from_markdown(raw: &str) -> Option<String> {
     raw.lines()
         .map(str::trim)
         .find(|l| !l.is_empty())
