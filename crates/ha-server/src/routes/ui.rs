@@ -580,7 +580,8 @@ pub async fn serve_ui_fallback(
         || raw_path.ends_with(".html")
         || raw_path.ends_with(".json")
         || raw_path.ends_with(".svg")
-        || raw_path.ends_with(".png");
+        || raw_path.ends_with(".png")
+        || raw_path.ends_with(".wasm");
     if raw_path.is_empty()
         || (!is_static_ext && raw_path.starts_with("api/"))
         || raw_path.contains("..")
@@ -599,6 +600,8 @@ pub async fn serve_ui_fallback(
         "image/svg+xml"
     } else if raw_path.ends_with(".png") {
         "image/png"
+    } else if raw_path.ends_with(".wasm") {
+        "application/wasm"
     } else {
         "application/octet-stream"
     };
