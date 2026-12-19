@@ -22,13 +22,8 @@ impl KernelRuntime {
         self.list_tasks_raw(project_id, false)
     }
 
-    /// Zero-clone ETag fingerprint for `GET /api/tasks`: hashes live task state directly
-    /// under a single read lock without cloning any `TaskSnapshot` or `CheckpointData`.
-    pub fn tasks_etag(&self, project_id: Option<&str>) -> String {
-        use std::collections::hash_map::DefaultHasher;
-        use std::hash::{Hash, Hasher};
-        let st = self.read_state();
-        let proj_cwd = project_id.and_then(|pid| {
+    fn find_project_cwd_in_state<'a>(st: &'a RuntimeState, project_id: Option<&str>) -> Option<&'a str> {
+        project_id.and_then(|pid| {
             st.workspaces
                 .global_projects
                 .iter()
@@ -36,7 +31,59 @@ impl KernelRuntime {
                 .find(|p| p.id == pid)
                 .map(|p| p.cwd.as_str())
                 .filter(|c| !c.is_empty())
+        })
+    }
+
+    fn resolve_agent_task_scope(key_opt: Option<&str>) -> (bool, Option<String>) {
+        let is_ctrl = key_opt.is_some_and(|key| {
+            ha_operators::fsm::lookup_role_policy_for_key(
+                key,
+                None,
+                ha_types::is_design_agent_key(key),
+            )
+            .is_control_plane_slot
         });
+        let scoped_pid = key_opt.and_then(|key| {
+            let role = ha_types::ConsoleAgentRole::from_agent_key(key);
+            let is_global_singleton = ha_types::is_global_singleton_role(role);
+            let is_global_memory = role == ha_types::ConsoleAgentRole::Memory
+                && ha_types::is_global_project(ha_types::project_id_from_agent_key(key));
+            if is_global_singleton || is_global_memory {
+                None
+            } else if is_ctrl {
+                Some(ha_types::project_id_from_agent_key(key).to_string())
+            } else {
+                key.split_once(':').map(|(p, _)| p.to_string())
+            }
+        });
+        (is_ctrl, scoped_pid)
+    }
+
+    fn task_matches_agent_filter(t: &TaskSnapshot, key_opt: Option<&str>, is_ctrl: bool) -> bool {
+        let Some(key) = key_opt else {
+            return true;
+        };
+        if is_ctrl {
+            let owned_by_global_patrol = t.agent_key.as_deref().is_some_and(|ak| {
+                ha_types::ConsoleAgentRole::from_agent_key(ak)
+                    == ha_types::ConsoleAgentRole::Patrol
+            });
+            !t.is_design_member()
+                && !t.is_memory_background()
+                && !t.is_system_diagnostic()
+                && !owned_by_global_patrol
+        } else {
+            t.agent_key.as_deref() == Some(key) || t.current_owner.as_deref() == Some(key)
+        }
+    }
+
+    /// Zero-clone ETag fingerprint for `GET /api/tasks`: hashes live task state directly
+    /// under a single read lock without cloning any `TaskSnapshot` or `CheckpointData`.
+    pub fn tasks_etag(&self, project_id: Option<&str>) -> String {
+        use std::collections::hash_map::DefaultHasher;
+        use std::hash::{Hash, Hasher};
+        let st = self.read_state();
+        let proj_cwd = Self::find_project_cwd_in_state(&st, project_id);
         let prefix = project_id.map(|pid| format!("{pid}:"));
         let mut refs: Vec<&TaskSnapshot> = st
             .tasks
@@ -155,15 +202,7 @@ impl KernelRuntime {
             .filter(|s| !s.is_empty());
         let (snaps, total, has_more): (Vec<TaskSnapshot>, usize, bool) = {
             let st = self.state.read().unwrap_or_else(|e| e.into_inner());
-            let proj_cwd = project_id.and_then(|pid| {
-                st.workspaces
-                    .global_projects
-                    .iter()
-                    .chain(st.workspaces.workspaces.iter().flat_map(|w| w.projects.iter()))
-                    .find(|p| p.id == pid)
-                    .map(|p| p.cwd.as_str())
-                    .filter(|c| !c.is_empty())
-            });
+            let proj_cwd = Self::find_project_cwd_in_state(&st, project_id);
             let prefix = project_id.map(|pid| format!("{pid}:"));
             let mut matched: Vec<&TaskSnapshot> = st
                 .tasks
@@ -209,39 +248,10 @@ impl KernelRuntime {
         task_limit: Option<usize>,
     ) -> (Vec<ProjectedTask>, usize, bool) {
         let key_opt = agent_key.map(str::trim).filter(|k| !k.is_empty());
+        let (is_ctrl, scoped_pid) = Self::resolve_agent_task_scope(key_opt);
         let (snaps, completed_total, has_more_completed): (Vec<TaskSnapshot>, usize, bool) = {
             let st = self.state.read().unwrap_or_else(|e| e.into_inner());
-            let is_ctrl = key_opt.is_some_and(|key| {
-                ha_operators::fsm::lookup_role_policy_for_key(
-                    key,
-                    None,
-                    ha_types::is_design_agent_key(key),
-                )
-                .is_control_plane_slot
-            });
-            let is_global_singleton = key_opt.is_some_and(|key| {
-                ha_types::is_global_singleton_role(ha_types::ConsoleAgentRole::from_agent_key(key))
-            });
-            let scoped_pid: Option<String> = if let Some(key) = key_opt {
-                if is_global_singleton {
-                    None
-                } else if is_ctrl {
-                    Some(ha_types::project_id_from_agent_key(key).to_string())
-                } else {
-                    key.split_once(':').map(|(p, _)| p.to_string())
-                }
-            } else {
-                None
-            };
-            let proj_cwd = scoped_pid.as_deref().and_then(|pid| {
-                st.workspaces
-                    .global_projects
-                    .iter()
-                    .chain(st.workspaces.workspaces.iter().flat_map(|w| w.projects.iter()))
-                    .find(|p| p.id == pid)
-                    .map(|p| p.cwd.as_str())
-                    .filter(|c| !c.is_empty())
-            });
+            let proj_cwd = Self::find_project_cwd_in_state(&st, scoped_pid.as_deref());
             let prefix = scoped_pid.as_deref().map(|pid| format!("{pid}:"));
             let mut active_refs: Vec<&TaskSnapshot> = Vec::new();
             let mut completed_refs: Vec<&TaskSnapshot> = Vec::new();
@@ -254,28 +264,9 @@ impl KernelRuntime {
                     scoped_pid.as_deref(),
                     prefix.as_deref(),
                     proj_cwd,
-                ) {
+                ) || !Self::task_matches_agent_filter(t, key_opt, is_ctrl)
+                {
                     continue;
-                }
-                if let Some(key) = key_opt {
-                    if is_ctrl {
-                        let owned_by_global_patrol = t
-                            .agent_key
-                            .as_deref()
-                            .is_some_and(|ak| {
-                                ha_types::ConsoleAgentRole::from_agent_key(ak)
-                                    == ha_types::ConsoleAgentRole::Patrol
-                            });
-                        if t.is_design_member()
-                            || t.is_memory_background()
-                            || t.is_system_diagnostic()
-                            || owned_by_global_patrol
-                        {
-                            continue;
-                        }
-                    } else if t.agent_key.as_deref() != Some(key) && t.current_owner.as_deref() != Some(key) {
-                        continue;
-                    }
                 }
                 let eff = Self::effective_task_status_in_state(&st, t);
                 if Self::status_group_matches_effective(t, eff, Some("completed")) {
@@ -313,15 +304,7 @@ impl KernelRuntime {
     ) -> Vec<ProjectedTask> {
         let snaps: Vec<TaskSnapshot> = {
             let st = self.read_state();
-            let proj_cwd = project_id.and_then(|pid| {
-                st.workspaces
-                    .global_projects
-                    .iter()
-                    .chain(st.workspaces.workspaces.iter().flat_map(|w| w.projects.iter()))
-                    .find(|p| p.id == pid)
-                    .map(|p| p.cwd.as_str())
-                    .filter(|c| !c.is_empty())
-            });
+            let proj_cwd = Self::find_project_cwd_in_state(&st, project_id);
             let prefix = project_id.map(|pid| format!("{pid}:"));
             let mut refs: Vec<&TaskSnapshot> = st
                 .tasks
@@ -348,12 +331,6 @@ impl KernelRuntime {
         out
     }
 
-    /// Agent-scoped task list (excludes archived tasks by default):
-    /// - CEO (`<proj>:ceo`, e.g. `global:ceo`): strictly scoped to CEO's own global control center (`global`),
-    ///   parallel to workspace projects (cross-project aggregation lives in Global Dashboard `/api/dashboard`).
-    /// - Project Explicit parent agent (`<proj>:explicit`): all tasks strictly belonging to `<proj>`.
-    /// - Global Patrol / Memory (`global:patrol` / `global:memory`): all tasks across projects owned by that global agent.
-    /// - Project Implicit agent (`<proj>:implicit`): only tasks in `<proj>` owned by that agent.
     pub fn list_tasks_for_agent(&self, agent_key: Option<&str>) -> Vec<ProjectedTask> {
         self.list_tasks_for_agent_raw(agent_key, false)
     }
@@ -363,69 +340,11 @@ impl KernelRuntime {
         agent_key: Option<&str>,
         include_archived: bool,
     ) -> Vec<ProjectedTask> {
-        let Some(key) = agent_key.filter(|k| !k.trim().is_empty()) else {
-            return self.list_tasks_raw(None, include_archived);
-        };
-        if ha_operators::fsm::lookup_role_policy_for_key(
-            key,
-            None,
-            ha_types::is_design_agent_key(key),
-        )
-        .is_control_plane_slot
-        {
-            return self
-                .list_tasks_raw(
-                    Some(ha_types::project_id_from_agent_key(key)),
-                    include_archived,
-                )
-                .into_iter()
-                .filter(|t| {
-                    let owned_by_global_patrol = t
-                        .snapshot
-                        .agent_key
-                        .as_deref()
-                        .is_some_and(|ak| {
-                            ha_types::ConsoleAgentRole::from_agent_key(ak)
-                                == ha_types::ConsoleAgentRole::Patrol
-                        });
-                    !t.snapshot.is_design_member()
-                        && !t.snapshot.is_memory_background()
-                        && !t.snapshot.is_system_diagnostic()
-                        && !owned_by_global_patrol
-                })
-                .collect();
-        }
-        if ha_types::is_global_singleton_role(ha_types::ConsoleAgentRole::from_agent_key(key)) {
-            return self
-                .list_tasks_raw(None, include_archived)
-                .into_iter()
-                .filter(|t| {
-                    t.snapshot.agent_key.as_deref() == Some(key)
-                        || t.snapshot.current_owner.as_deref() == Some(key)
-                })
-                .collect();
-        }
-        let is_global_memory = ha_types::ConsoleAgentRole::from_agent_key(key)
-            == ha_types::ConsoleAgentRole::Memory
-            && ha_types::is_global_project(ha_types::project_id_from_agent_key(key));
-        if !is_global_memory {
-            if let Some((proj_id, _role)) = key.split_once(':') {
-                return self
-                    .list_tasks_raw(Some(proj_id), include_archived)
-                    .into_iter()
-                    .filter(|t| {
-                        t.snapshot.agent_key.as_deref() == Some(key)
-                            || t.snapshot.current_owner.as_deref() == Some(key)
-                    })
-                    .collect();
-            }
-        }
-        self.list_tasks_raw(None, include_archived)
+        let key_opt = agent_key.filter(|k| !k.trim().is_empty());
+        let (is_ctrl, scoped_pid) = Self::resolve_agent_task_scope(key_opt);
+        self.list_tasks_raw(scoped_pid.as_deref(), include_archived)
             .into_iter()
-            .filter(|t| {
-                t.snapshot.agent_key.as_deref() == Some(key)
-                    || t.snapshot.current_owner.as_deref() == Some(key)
-            })
+            .filter(|t| Self::task_matches_agent_filter(&t.snapshot, key_opt, is_ctrl))
             .collect()
     }
 

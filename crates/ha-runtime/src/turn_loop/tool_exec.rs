@@ -1129,7 +1129,7 @@ impl KernelRuntime {
 }
 
 
-fn exec_read_image_tool(
+pub(crate) fn exec_read_image_tool(
     ws_root: &std::path::Path,
     data_root: &std::path::Path,
     task_id: &str,

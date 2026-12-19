@@ -155,19 +155,20 @@ impl ActiveIntakeGuard {
         }
     }
 
-    pub(crate) fn fail(mut self, err_msg: &str) {
+    fn finish_failed(&mut self, err_msg: &str) {
         {
             let mut st = self.rt.write_state();
             st.active_intakes.remove(&self.request_id);
             st.active_intake_aborts.remove(&self.request_id);
             KernelRuntime::refresh_agent_idle_since_in_state(&mut st, &self.agent_key, None);
         }
-        let mut entry = BTreeMap::new();
-        entry.insert("requestId".into(), Value::String(self.request_id.clone()));
-        entry.insert("agentKey".into(), Value::String(self.agent_key.clone()));
-        entry.insert("projectId".into(), Value::String(self.project_id.clone()));
-        entry.insert("stage".into(), Value::String("failed".into()));
-        entry.insert("error".into(), Value::String(err_msg.to_string()));
+        let entry = BTreeMap::from([
+            ("requestId".into(), Value::String(self.request_id.clone())),
+            ("agentKey".into(), Value::String(self.agent_key.clone())),
+            ("projectId".into(), Value::String(self.project_id.clone())),
+            ("stage".into(), Value::String("failed".into())),
+            ("error".into(), Value::String(err_msg.to_string())),
+        ]);
         if let Err(err) = self
             .rt
             .store
@@ -191,46 +192,17 @@ impl ActiveIntakeGuard {
         );
         self.settled = true;
     }
+
+    pub(crate) fn fail(mut self, err_msg: &str) {
+        self.finish_failed(err_msg);
+    }
 }
 
 impl Drop for ActiveIntakeGuard {
     fn drop(&mut self) {
-        if self.settled {
-            return;
+        if !self.settled {
+            self.finish_failed("aborted");
         }
-        {
-            let mut st = self.rt.write_state();
-            st.active_intakes.remove(&self.request_id);
-            st.active_intake_aborts.remove(&self.request_id);
-            KernelRuntime::refresh_agent_idle_since_in_state(&mut st, &self.agent_key, None);
-        }
-        let mut entry = BTreeMap::new();
-        entry.insert("requestId".into(), Value::String(self.request_id.clone()));
-        entry.insert("agentKey".into(), Value::String(self.agent_key.clone()));
-        entry.insert("projectId".into(), Value::String(self.project_id.clone()));
-        entry.insert("stage".into(), Value::String("failed".into()));
-        entry.insert("error".into(), Value::String("aborted".into()));
-        if let Err(err) = self
-            .rt
-            .store
-            .append(&self.rt.intake_log_path(), "intake.failed", entry)
-        {
-            eprintln!(
-                "[ha-runtime][intake] failed to append intake.failed on guard drop for {}: {err}",
-                self.request_id
-            );
-        }
-        self.rt.bump_tasks_version();
-        self.rt.broadcast_update(
-            "intake.updated",
-            json!({
-                "requestId": self.request_id,
-                "agentKey": self.agent_key,
-                "projectId": self.project_id,
-                "stage": "failed",
-                "error": "aborted",
-            }),
-        );
     }
 }
 
@@ -301,6 +273,29 @@ impl KernelRuntime {
         signalled
     }
 
+    fn broadcast_cancelled_intakes(
+        &self,
+        signalled: Vec<(String, String, String)>,
+        reason: &str,
+    ) -> Vec<String> {
+        if !signalled.is_empty() {
+            self.bump_tasks_version();
+            for (id, ak, project_id) in &signalled {
+                self.broadcast_update(
+                    "intake.updated",
+                    json!({
+                        "requestId": id,
+                        "agentKey": ak,
+                        "projectId": project_id,
+                        "stage": "stopping",
+                        "error": reason,
+                    }),
+                );
+            }
+        }
+        signalled.into_iter().map(|(id, _, _)| id).collect()
+    }
+
     pub fn cancel_active_intake_by_id(&self, request_id: &str, reason: &str) -> bool {
         let req_id = request_id.trim();
         if req_id.is_empty() {
@@ -310,23 +305,7 @@ impl KernelRuntime {
             let mut st = self.write_state();
             Self::signal_abort_in_state(&mut st, &[req_id.to_string()], reason)
         };
-        if signalled.is_empty() {
-            return false;
-        }
-        self.bump_tasks_version();
-        for (id, agent_key, project_id) in signalled {
-            self.broadcast_update(
-                "intake.updated",
-                json!({
-                    "requestId": id,
-                    "agentKey": agent_key,
-                    "projectId": project_id,
-                    "stage": "stopping",
-                    "error": reason,
-                }),
-            );
-        }
-        true
+        !self.broadcast_cancelled_intakes(signalled, reason).is_empty()
     }
 
     pub fn cancel_active_intakes_for_agent(&self, agent_key: &str, reason: &str) -> Vec<String> {
@@ -340,22 +319,7 @@ impl KernelRuntime {
                 .collect();
             Self::signal_abort_in_state(&mut st, &ids, reason)
         };
-        if !signalled.is_empty() {
-            self.bump_tasks_version();
-            for (id, ak, project_id) in &signalled {
-                self.broadcast_update(
-                    "intake.updated",
-                    json!({
-                        "requestId": id,
-                        "agentKey": ak,
-                        "projectId": project_id,
-                        "stage": "stopping",
-                        "error": reason,
-                    }),
-                );
-            }
-        }
-        signalled.into_iter().map(|(id, _, _)| id).collect()
+        self.broadcast_cancelled_intakes(signalled, reason)
     }
 
     pub fn cancel_all_active_intakes(&self, reason: &str) -> Vec<String> {
@@ -364,22 +328,7 @@ impl KernelRuntime {
             let ids: Vec<String> = st.active_intakes.keys().cloned().collect();
             Self::signal_abort_in_state(&mut st, &ids, reason)
         };
-        if !signalled.is_empty() {
-            self.bump_tasks_version();
-            for (id, ak, project_id) in &signalled {
-                self.broadcast_update(
-                    "intake.updated",
-                    json!({
-                        "requestId": id,
-                        "agentKey": ak,
-                        "projectId": project_id,
-                        "stage": "stopping",
-                        "error": reason,
-                    }),
-                );
-            }
-        }
-        signalled.into_iter().map(|(id, _, _)| id).collect()
+        self.broadcast_cancelled_intakes(signalled, reason)
     }
 
     fn admit_and_begin_active_intake(

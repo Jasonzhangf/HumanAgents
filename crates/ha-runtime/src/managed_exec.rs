@@ -386,6 +386,21 @@ enum Phase1WaitOutcome {
     WaitError(String),
 }
 
+struct ManagedJobSeed<'a> {
+    task_id: &'a str, holder: &'a str, kind: ManagedExecKind, command: String,
+    device: Option<String>, cwd: String, purpose: Option<String>,
+    timeout_secs: u64, wake_policy: ManagedExecWakePolicy,
+}
+
+impl<'a> ManagedJobSeed<'a> {
+    fn local(task_id: &'a str, holder: &'a str, command: String, ws_root: &std::path::Path, purpose: Option<String>, timeout_secs: u64, wake_policy: ManagedExecWakePolicy) -> Self {
+        Self { task_id, holder, kind: ManagedExecKind::LocalShell, command, device: None, cwd: ws_root.display().to_string(), purpose, timeout_secs, wake_policy }
+    }
+    fn remote(task_id: &'a str, holder: &'a str, raw_cmd: &str, device: &str, purpose: Option<String>, timeout_secs: u64, wake_policy: ManagedExecWakePolicy) -> Self {
+        Self { task_id, holder, kind: ManagedExecKind::RemoteExec, command: raw_cmd.trim().to_string(), device: Some(device.to_string()), cwd: format!("remote:{device}"), purpose, timeout_secs, wake_policy }
+    }
+}
+
 impl KernelRuntime {
     pub fn set_exec_sync_grace_ms(&self, ms: u64) {
         self.exec_sync_grace_ms.store(ms, Ordering::Relaxed);
@@ -527,6 +542,47 @@ impl KernelRuntime {
         }
     }
 
+    fn alloc_managed_job_id_and_log_path(&self) -> (String, PathBuf) {
+        let job_id = format!("exec-{}", &uuid::Uuid::new_v4().simple().to_string()[..8]);
+        let log_path = self.managed_exec_log_path(&job_id);
+        (job_id, log_path)
+    }
+
+    fn build_and_register_managed_job(
+        &self,
+        job_id: &str,
+        log_path: &std::path::Path,
+        seed: ManagedJobSeed<'_>,
+        output_preview: Option<String>,
+        abort_tx: watch::Sender<bool>,
+    ) -> ManagedExecJobRecord {
+        let rec = ManagedExecJobRecord {
+            job_id: job_id.to_string(),
+            task_id: seed.task_id.to_string(),
+            holder_agent: seed.holder.to_string(),
+            kind: seed.kind,
+            command: seed.command,
+            device: seed.device,
+            cwd: seed.cwd,
+            purpose: seed.purpose,
+            timeout_secs: seed.timeout_secs,
+            wake_policy: seed.wake_policy,
+            status: ManagedExecStatus::Running,
+            started_at: chrono::Utc::now().to_rfc3339(),
+            finished_at: None,
+            duration_ms: None,
+            exit_code: None,
+            log_path: log_path.display().to_string(),
+            output_preview,
+            error: None,
+            delivered: false,
+            delivery_event_id: None,
+            file_changes_recorded: 0,
+        };
+        self.register_running_managed_job(&rec, abort_tx);
+        rec
+    }
+
     fn register_running_managed_job(
         &self,
         rec: &ManagedExecJobRecord,
@@ -656,35 +712,15 @@ impl KernelRuntime {
         match action {
             AdmittedToolAction::ExecReadonlyPlan { plan, .. } => {
                 if wait_mode == ExecWaitMode::ImmediateAsyncDetach {
-                    let job_id =
-                        format!("exec-{}", &uuid::Uuid::new_v4().simple().to_string()[..8]);
-                    let log_path = self.managed_exec_log_path(&job_id);
-                    let log_path_str = log_path.display().to_string();
-                    let rec = ManagedExecJobRecord {
-                        job_id: job_id.clone(),
-                        task_id: task_id.to_string(),
-                        holder_agent: holder.to_string(),
-                        kind: ManagedExecKind::LocalShell,
-                        command: raw_cmd,
-                        device: None,
-                        cwd: ws_root.display().to_string(),
-                        purpose,
-                        timeout_secs: timeout_secs_for_record,
-                        wake_policy,
-                        status: ManagedExecStatus::Running,
-                        started_at: chrono::Utc::now().to_rfc3339(),
-                        finished_at: None,
-                        duration_ms: None,
-                        exit_code: None,
-                        log_path: log_path_str,
-                        output_preview: None,
-                        error: None,
-                        delivered: false,
-                        delivery_event_id: None,
-                        file_changes_recorded: 0,
-                    };
+                    let (job_id, log_path) = self.alloc_managed_job_id_and_log_path();
                     let (job_abort_tx, mut job_abort_rx) = watch::channel(false);
-                    self.register_running_managed_job(&rec, job_abort_tx);
+                    let rec = self.build_and_register_managed_job(
+                        &job_id,
+                        &log_path,
+                        ManagedJobSeed::local(task_id, holder, raw_cmd, ws_root, purpose, timeout_secs_for_record, wake_policy),
+                        None,
+                        job_abort_tx,
+                    );
                     let rt = Arc::clone(self);
                     tokio::spawn(async move {
                         let t0 = std::time::Instant::now();
@@ -828,34 +864,14 @@ impl KernelRuntime {
                     }
                     Err(false) => {
                         let elapsed_ms = t0.elapsed().as_millis() as u64;
-                        let job_id =
-                            format!("exec-{}", &uuid::Uuid::new_v4().simple().to_string()[..8]);
-                        let log_path = self.managed_exec_log_path(&job_id);
-                        let log_path_str = log_path.display().to_string();
-                        let rec = ManagedExecJobRecord {
-                            job_id: job_id.clone(),
-                            task_id: task_id.to_string(),
-                            holder_agent: holder.to_string(),
-                            kind: ManagedExecKind::LocalShell,
-                            command: raw_cmd,
-                            device: None,
-                            cwd: ws_root.display().to_string(),
-                            purpose,
-                            timeout_secs: timeout_secs_for_record,
-                            wake_policy,
-                            status: ManagedExecStatus::Running,
-                            started_at: chrono::Utc::now().to_rfc3339(),
-                            finished_at: None,
-                            duration_ms: None,
-                            exit_code: None,
-                            log_path: log_path_str,
-                            output_preview: None,
-                            error: None,
-                            delivered: false,
-                            delivery_event_id: None,
-                            file_changes_recorded: 0,
-                        };
-                        self.register_running_managed_job(&rec, job_abort_tx);
+                        let (job_id, log_path) = self.alloc_managed_job_id_and_log_path();
+                        let rec = self.build_and_register_managed_job(
+                            &job_id,
+                            &log_path,
+                            ManagedJobSeed::local(task_id, holder, raw_cmd, ws_root, purpose, timeout_secs_for_record, wake_policy),
+                            None,
+                            job_abort_tx,
+                        );
                         let rt = Arc::clone(self);
                         tokio::spawn(async move {
                             let sink =
@@ -1123,9 +1139,7 @@ impl KernelRuntime {
                     }
                     Phase1WaitOutcome::GraceElapsed => {
                         let elapsed_ms = t0.elapsed().as_millis() as u64;
-                        let job_id =
-                            format!("exec-{}", &uuid::Uuid::new_v4().simple().to_string()[..8]);
-                        let log_path = self.managed_exec_log_path(&job_id);
+                        let (job_id, log_path) = self.alloc_managed_job_id_and_log_path();
                         if let Err(err) = sink.attach_log_file(&log_path).await {
                             out_pump.abort();
                             err_pump.abort();
@@ -1133,31 +1147,14 @@ impl KernelRuntime {
                             return failed_local_tool_result(call, semantic_meta, err, Vec::new());
                         }
                         let initial_preview = sink.current_preview().await;
-                        let rec = ManagedExecJobRecord {
-                            job_id: job_id.clone(),
-                            task_id: task_id.to_string(),
-                            holder_agent: holder.to_string(),
-                            kind: ManagedExecKind::LocalShell,
-                            command: raw_cmd,
-                            device: None,
-                            cwd: ws_root.display().to_string(),
-                            purpose,
-                            timeout_secs: timeout_secs_for_record,
-                            wake_policy,
-                            status: ManagedExecStatus::Running,
-                            started_at: chrono::Utc::now().to_rfc3339(),
-                            finished_at: None,
-                            duration_ms: None,
-                            exit_code: None,
-                            log_path: log_path.display().to_string(),
-                            output_preview: initial_preview.clone(),
-                            error: None,
-                            delivered: false,
-                            delivery_event_id: None,
-                            file_changes_recorded: 0,
-                        };
                         let (job_abort_tx, mut job_abort_rx) = watch::channel(false);
-                        self.register_running_managed_job(&rec, job_abort_tx);
+                        let rec = self.build_and_register_managed_job(
+                            &job_id,
+                            &log_path,
+                            ManagedJobSeed::local(task_id, holder, raw_cmd, ws_root, purpose, timeout_secs_for_record, wake_policy),
+                            initial_preview.clone(),
+                            job_abort_tx,
+                        );
 
                         let remaining_ms = total_timeout_ms.saturating_sub(elapsed_ms).max(1);
                         let rt = Arc::clone(self);
@@ -1380,34 +1377,15 @@ impl KernelRuntime {
                 if spawn_failure
                     == ha_operators::subjects::s4_execution::ManagedSpawnFailureAction::RegisterFailedBackgroundJob
                 {
-                    let job_id =
-                        format!("exec-{}", &uuid::Uuid::new_v4().simple().to_string()[..8]);
-                    let log_path = self.managed_exec_log_path(&job_id);
-                    let rec = ManagedExecJobRecord {
-                        job_id: job_id.clone(),
-                        task_id: task_id.to_string(),
-                        holder_agent: holder.to_string(),
-                        kind: ManagedExecKind::RemoteExec,
-                        command: raw_cmd.trim().to_string(),
-                        device: Some(device.to_string()),
-                        cwd: format!("remote:{device}"),
-                        purpose,
-                        timeout_secs: timeout_secs_for_record,
-                        wake_policy,
-                        status: ManagedExecStatus::Running,
-                        started_at: chrono::Utc::now().to_rfc3339(),
-                        finished_at: None,
-                        duration_ms: None,
-                        exit_code: None,
-                        log_path: log_path.display().to_string(),
-                        output_preview: None,
-                        error: None,
-                        delivered: false,
-                        delivery_event_id: None,
-                        file_changes_recorded: 0,
-                    };
+                    let (job_id, log_path) = self.alloc_managed_job_id_and_log_path();
                     let (job_abort_tx, _) = watch::channel(false);
-                    self.register_running_managed_job(&rec, job_abort_tx);
+                    let rec = self.build_and_register_managed_job(
+                        &job_id,
+                        &log_path,
+                        ManagedJobSeed::remote(task_id, holder, raw_cmd, device, purpose, timeout_secs_for_record, wake_policy),
+                        None,
+                        job_abort_tx,
+                    );
                     let err_msg = format!("failed to invoke zterm exec on `{device}`: {e}");
                     let rt = Arc::clone(self);
                     let jid = job_id.clone();
@@ -1517,9 +1495,7 @@ impl KernelRuntime {
             }
             Phase1WaitOutcome::GraceElapsed => {
                 let elapsed_ms = t0.elapsed().as_millis() as u64;
-                let job_id =
-                    format!("exec-{}", &uuid::Uuid::new_v4().simple().to_string()[..8]);
-                let log_path = self.managed_exec_log_path(&job_id);
+                let (job_id, log_path) = self.alloc_managed_job_id_and_log_path();
                 if let Err(err) = sink.attach_log_file(&log_path).await {
                     out_pump.abort();
                     err_pump.abort();
@@ -1530,31 +1506,14 @@ impl KernelRuntime {
                     ));
                 }
                 let initial_preview = sink.current_preview().await;
-                let rec = ManagedExecJobRecord {
-                    job_id: job_id.clone(),
-                    task_id: task_id.to_string(),
-                    holder_agent: holder.to_string(),
-                    kind: ManagedExecKind::RemoteExec,
-                    command: raw_cmd.trim().to_string(),
-                    device: Some(device.to_string()),
-                    cwd: format!("remote:{device}"),
-                    purpose,
-                    timeout_secs: timeout_secs_for_record,
-                    wake_policy,
-                    status: ManagedExecStatus::Running,
-                    started_at: chrono::Utc::now().to_rfc3339(),
-                    finished_at: None,
-                    duration_ms: None,
-                    exit_code: None,
-                    log_path: log_path.display().to_string(),
-                    output_preview: initial_preview.clone(),
-                    error: None,
-                    delivered: false,
-                    delivery_event_id: None,
-                    file_changes_recorded: 0,
-                };
                 let (job_abort_tx, mut job_abort_rx) = watch::channel(false);
-                self.register_running_managed_job(&rec, job_abort_tx);
+                let rec = self.build_and_register_managed_job(
+                    &job_id,
+                    &log_path,
+                    ManagedJobSeed::remote(task_id, holder, raw_cmd, device, purpose, timeout_secs_for_record, wake_policy),
+                    initial_preview.clone(),
+                    job_abort_tx,
+                );
 
                 let remaining_ms = total_timeout_ms.saturating_sub(elapsed_ms).max(1);
                 let rt = Arc::clone(self);

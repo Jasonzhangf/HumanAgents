@@ -162,18 +162,10 @@ impl KernelRuntime {
         target_device_id: Option<&str>,
         req: BrowserHumanInputRequest,
     ) -> Result<BrowserHumanInputResponse, String> {
-        let zt = load_zterm_daemon_runtime();
-        let target = target_device_id.map(str::trim).unwrap_or("");
-        let is_local = target.is_empty()
-            || target.eq_ignore_ascii_case("local")
-            || zt
-                .as_ref()
-                .map(|r| r.device_id.eq_ignore_ascii_case(target))
-                .unwrap_or(false);
+        let (zt, target, is_local) = resolve_browser_target_routing(target_device_id);
         if is_local {
             return Ok(self.execute_local_browser_human_input(req).await);
         }
-        // Fast path: direct Tailscale/LAN Cluster HTTP input delivery (~100ms).
         if let Some(base_url) = self.resolve_browser_peer_http_url(target) {
             let url = format!("{base_url}/api/browser/input");
             let payload = json!({
@@ -199,60 +191,21 @@ impl KernelRuntime {
             return Err("zterm-daemon is not available locally".into());
         };
         let req_id = req.request_id.clone();
-        let (tx, rx) = oneshot::channel();
-        {
-            self.browser_bridge
-                .pending_remote_inputs
-                .lock()
-                .unwrap_or_else(|e| e.into_inner())
-                .insert(req_id.clone(), tx);
-        }
-        let send_res = zterm_send_browser_envelope(
-            &self.client,
-            &rt,
-            target,
-            BROWSER_BRIDGE_APP_ID,
-            BROWSER_INPUT_REQ_TOPIC,
-            serde_json::to_value(&req).unwrap_or_else(|_| json!({})),
-            Some(req_id.clone()),
-            "fail_fast",
-            Some(20_000),
+        let body = serde_json::to_value(&req).unwrap_or_else(|_| json!({}));
+        self.zterm_browser_rpc_roundtrip(
+            &self.browser_bridge.pending_remote_inputs,
+            ZtermBrowserRpcSpec {
+                rt: &rt,
+                target,
+                topic: BROWSER_INPUT_REQ_TOPIC,
+                body,
+                req_id,
+                ttl_ms: 20_000,
+                wait_ms: 35_000,
+                label: "input",
+            },
         )
-        .await;
-        match send_res {
-            Err(err) => {
-                self.browser_bridge
-                    .pending_remote_inputs
-                    .lock()
-                    .unwrap_or_else(|e| e.into_inner())
-                    .remove(&req_id);
-                return Err(format!("failed to send input to {target}: {err}"));
-            }
-            Ok(res) if !res.ok => {
-                self.browser_bridge
-                    .pending_remote_inputs
-                    .lock()
-                    .unwrap_or_else(|e| e.into_inner())
-                    .remove(&req_id);
-                return Err(format!(
-                    "zterm input delivery to {target} failed: status={}",
-                    res.status
-                ));
-            }
-            Ok(_) => {}
-        }
-        match tokio::time::timeout(std::time::Duration::from_secs(35), rx).await {
-            Ok(Ok(resp)) => Ok(resp),
-            Ok(Err(_)) => Err("remote browser input channel closed".into()),
-            Err(_) => {
-                self.browser_bridge
-                    .pending_remote_inputs
-                    .lock()
-                    .unwrap_or_else(|e| e.into_inner())
-                    .remove(&req_id);
-                Err(format!("remote browser input timed out on {target}"))
-            }
-        }
+        .await
     }
 
     pub async fn browser_send_takeover_intent(
@@ -260,14 +213,7 @@ impl KernelRuntime {
         target_device_id: Option<&str>,
         intent: BrowserTakeoverIntentBody,
     ) -> Result<Value, String> {
-        let zt = load_zterm_daemon_runtime();
-        let target = target_device_id.map(str::trim).unwrap_or("");
-        let is_local = target.is_empty()
-            || target.eq_ignore_ascii_case("local")
-            || zt
-                .as_ref()
-                .map(|r| r.device_id.eq_ignore_ascii_case(target))
-                .unwrap_or(false);
+        let (zt, target, is_local) = resolve_browser_target_routing(target_device_id);
         if is_local {
             let mode = self.handle_browser_takeover_intent(zt.as_ref(), intent).await?;
             return Ok(json!({ "ok": true, "controlMode": mode, "routed": "local" }));
@@ -497,6 +443,27 @@ impl KernelRuntime {
         let body = &rec.envelope.body;
         let sender_dev = rec.sender_device_id.clone();
 
+        let spawn_reply = |resp_topic: &'static str, ttl_ms: u64, fut: std::pin::Pin<Box<dyn std::future::Future<Output = (String, Value)> + Send>>| {
+            let client = self.client.clone();
+            let zt_clone = zt.clone();
+            let reply_dev = sender_dev.clone();
+            tokio::spawn(async move {
+                let (corr, payload) = fut.await;
+                let _ = zterm_send_browser_envelope(
+                    &client,
+                    &zt_clone,
+                    &reply_dev,
+                    BROWSER_BRIDGE_APP_ID,
+                    resp_topic,
+                    payload,
+                    Some(corr),
+                    "fail_fast",
+                    Some(ttl_ms),
+                )
+                .await;
+            });
+        };
+
         match topic {
             BROWSER_OP_REQ_TOPIC => {
                 if let Ok(mut req) = serde_json::from_value::<BrowserOpRequest>(body.clone()) {
@@ -504,36 +471,15 @@ impl KernelRuntime {
                         req.requester_device_id = Some(sender_dev.clone());
                     }
                     let rt_clone = Arc::clone(self);
-                    let zt_clone = zt.clone();
-                    let reply_dev = sender_dev.clone();
-                    tokio::spawn(async move {
+                    spawn_reply(BROWSER_OP_RESP_TOPIC, 30_000, Box::pin(async move {
                         let resp = rt_clone.execute_local_browser_op(req).await;
-                        let corr = resp.request_id.clone();
-                        let payload = serde_json::to_value(&resp).unwrap_or_else(|_| json!({}));
-                        let _ = zterm_send_browser_envelope(
-                            &rt_clone.client,
-                            &zt_clone,
-                            &reply_dev,
-                            BROWSER_BRIDGE_APP_ID,
-                            BROWSER_OP_RESP_TOPIC,
-                            payload,
-                            Some(corr),
-                            "fail_fast",
-                            Some(30_000),
-                        )
-                        .await;
-                    });
+                        (resp.request_id.clone(), serde_json::to_value(&resp).unwrap_or_else(|_| json!({})))
+                    }));
                 }
             }
             BROWSER_OP_RESP_TOPIC => {
                 if let Ok(resp) = serde_json::from_value::<BrowserOpResponse>(body.clone()) {
-                    let tx = self
-                        .browser_bridge
-                        .pending_remote_ops
-                        .lock()
-                        .unwrap_or_else(|e| e.into_inner())
-                        .remove(&resp.request_id);
-                    if let Some(tx) = tx {
+                    if let Some(tx) = self.browser_bridge.pending_remote_ops.lock().unwrap_or_else(|e| e.into_inner()).remove(&resp.request_id) {
                         let _ = tx.send(resp);
                     }
                 }
@@ -541,36 +487,15 @@ impl KernelRuntime {
             BROWSER_FRAME_REQ_TOPIC => {
                 if let Ok(req) = serde_json::from_value::<BrowserFrameRequest>(body.clone()) {
                     let rt_clone = Arc::clone(self);
-                    let zt_clone = zt.clone();
-                    let reply_dev = sender_dev.clone();
-                    tokio::spawn(async move {
+                    spawn_reply(BROWSER_FRAME_RESP_TOPIC, 20_000, Box::pin(async move {
                         let resp = rt_clone.execute_local_browser_frame(req).await;
-                        let corr = resp.request_id.clone();
-                        let payload = serde_json::to_value(&resp).unwrap_or_else(|_| json!({}));
-                        let _ = zterm_send_browser_envelope(
-                            &rt_clone.client,
-                            &zt_clone,
-                            &reply_dev,
-                            BROWSER_BRIDGE_APP_ID,
-                            BROWSER_FRAME_RESP_TOPIC,
-                            payload,
-                            Some(corr),
-                            "fail_fast",
-                            Some(20_000),
-                        )
-                        .await;
-                    });
+                        (resp.request_id.clone(), serde_json::to_value(&resp).unwrap_or_else(|_| json!({})))
+                    }));
                 }
             }
             BROWSER_FRAME_RESP_TOPIC => {
                 if let Ok(resp) = serde_json::from_value::<BrowserFrameResponse>(body.clone()) {
-                    let tx = self
-                        .browser_bridge
-                        .pending_remote_frames
-                        .lock()
-                        .unwrap_or_else(|e| e.into_inner())
-                        .remove(&resp.request_id);
-                    if let Some(tx) = tx {
+                    if let Some(tx) = self.browser_bridge.pending_remote_frames.lock().unwrap_or_else(|e| e.into_inner()).remove(&resp.request_id) {
                         let _ = tx.send(resp);
                     }
                 }
@@ -578,36 +503,15 @@ impl KernelRuntime {
             BROWSER_INPUT_REQ_TOPIC => {
                 if let Ok(req) = serde_json::from_value::<BrowserHumanInputRequest>(body.clone()) {
                     let rt_clone = Arc::clone(self);
-                    let zt_clone = zt.clone();
-                    let reply_dev = sender_dev.clone();
-                    tokio::spawn(async move {
+                    spawn_reply(BROWSER_INPUT_RESP_TOPIC, 15_000, Box::pin(async move {
                         let resp = rt_clone.execute_local_browser_human_input(req).await;
-                        let corr = resp.request_id.clone();
-                        let payload = serde_json::to_value(&resp).unwrap_or_else(|_| json!({}));
-                        let _ = zterm_send_browser_envelope(
-                            &rt_clone.client,
-                            &zt_clone,
-                            &reply_dev,
-                            BROWSER_BRIDGE_APP_ID,
-                            BROWSER_INPUT_RESP_TOPIC,
-                            payload,
-                            Some(corr),
-                            "fail_fast",
-                            Some(15_000),
-                        )
-                        .await;
-                    });
+                        (resp.request_id.clone(), serde_json::to_value(&resp).unwrap_or_else(|_| json!({})))
+                    }));
                 }
             }
             BROWSER_INPUT_RESP_TOPIC => {
                 if let Ok(resp) = serde_json::from_value::<BrowserHumanInputResponse>(body.clone()) {
-                    let tx = self
-                        .browser_bridge
-                        .pending_remote_inputs
-                        .lock()
-                        .unwrap_or_else(|e| e.into_inner())
-                        .remove(&resp.request_id);
-                    if let Some(tx) = tx {
+                    if let Some(tx) = self.browser_bridge.pending_remote_inputs.lock().unwrap_or_else(|e| e.into_inner()).remove(&resp.request_id) {
                         let _ = tx.send(resp);
                     }
                 }

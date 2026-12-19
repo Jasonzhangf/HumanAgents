@@ -17,28 +17,10 @@ pub struct ApprovalResolution {
 }
 
 impl KernelRuntime {
-    /// Resolve a pending approval or escalation:
+    /// Resolve a pending approval or escalation and return the structured decision outcome:
     /// - `approve`: grant permission / feedback and resume execution on the same taskId.
     /// - `reject`: mark task as `failed` and close it (`stage = closed`), releasing any lease.
     /// - `escalate`: bump `current_approver` to the next layer in `escalation_chain` (up to `human`).
-    ///
-    /// `channel` is the ingress the decision arrived on and is the only source of human capability
-    /// authority; `actor` is a descriptive label that never elevates it.
-    pub async fn resolve_task_approval(
-        self: &Arc<Self>,
-        task_id: &str,
-        decision: &str,
-        actor: &str,
-        note: Option<&str>,
-        channel: ApprovalChannel,
-    ) -> Result<ProjectedTask, KernelError> {
-        Ok(self
-            .resolve_task_approval_decision(task_id, decision, actor, note, channel)
-            .await?
-            .task)
-    }
-
-    /// Same as [`Self::resolve_task_approval`] but also returns what the decision actually did.
     pub async fn resolve_task_approval_decision(
         self: &Arc<Self>,
         task_id: &str,

@@ -107,29 +107,6 @@ impl<T> StampedFileCache<T> {
     pub fn clear(&self) {
         *self.inner.write().unwrap_or_else(|e| e.into_inner()) = None;
     }
-
-    /// Returns `project(&cached)` on a stamp hit, or reloads via `loader()`, stores the fresh
-    /// `(stamp, value)`, and returns `project(&fresh)`. Returns `None` when `path` does not exist.
-    pub fn read_or_load_map<R>(
-        &self,
-        path: &Path,
-        loader: impl FnOnce(&Path) -> T,
-        project: impl FnOnce(&T) -> R,
-    ) -> Option<R> {
-        let stamp = file_stamp(path)?;
-        {
-            let guard = self.inner.read().unwrap_or_else(|e| e.into_inner());
-            if let Some((cached_stamp, cached)) = guard.as_ref() {
-                if *cached_stamp == stamp {
-                    return Some(project(cached));
-                }
-            }
-        }
-        let loaded = loader(path);
-        let out = project(&loaded);
-        *self.inner.write().unwrap_or_else(|e| e.into_inner()) = Some((stamp, loaded));
-        Some(out)
-    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
