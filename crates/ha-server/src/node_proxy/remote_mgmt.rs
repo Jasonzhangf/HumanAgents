@@ -36,11 +36,7 @@ pub async fn post_daemon_upgrade(
 ) -> Response {
     let url = body.download_url.trim();
     if url.is_empty() || (!url.starts_with("http://") && !url.starts_with("https://")) {
-        return (
-            StatusCode::BAD_REQUEST,
-            Json(json!({ "ok": false, "error": "valid http(s) downloadUrl is required" })),
-        )
-            .into_response();
+        return crate::routes::api_error(StatusCode::BAD_REQUEST, "valid http(s) downloadUrl is required");
     }
     let bytes = match proxy_http_client()
         .get(url)
@@ -51,11 +47,7 @@ pub async fn post_daemon_upgrade(
         Ok(resp) if resp.status().is_success() => match resp.bytes().await {
             Ok(b) if !b.is_empty() => b,
             Ok(_) => {
-                return (
-                    StatusCode::BAD_GATEWAY,
-                    Json(json!({ "ok": false, "error": "downloaded binary is empty" })),
-                )
-                    .into_response();
+                return crate::routes::api_error(StatusCode::BAD_GATEWAY, "downloaded binary is empty");
             }
             Err(e) => {
                 return (
@@ -144,11 +136,7 @@ pub async fn post_daemon_upgrade(
             }))
             .into_response()
         }
-        Err(err) => (
-            StatusCode::INTERNAL_SERVER_ERROR,
-            Json(json!({ "ok": false, "error": err })),
-        )
-            .into_response(),
+        Err(err) => crate::routes::api_error(StatusCode::INTERNAL_SERVER_ERROR, err),
     }
 }
 
@@ -192,14 +180,7 @@ pub async fn post_node_upgrade(
             .map(str::trim)
             .filter(|s| !s.is_empty())
         else {
-            return (
-                StatusCode::BAD_REQUEST,
-                Json(json!({
-                    "ok": false,
-                    "error": "downloadUrl is required when primary node has no --advertise-url configured",
-                })),
-            )
-                .into_response();
+            return crate::routes::api_error(StatusCode::BAD_REQUEST, "downloadUrl is required when primary node has no --advertise-url configured",);
         };
         let os = peer.map(|p| p.os.as_str()).unwrap_or("linux");
         let arch = peer.map(|p| p.arch.as_str()).unwrap_or("x86_64");
