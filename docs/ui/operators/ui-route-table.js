@@ -1262,10 +1262,13 @@ export function resolveProjectCenterTabBar({
 export function hydrateUiRoutesFromBackend(schema) {
   if (!schema || typeof schema !== 'object') return false;
   let hydratedAny = false;
-  if (Array.isArray(schema.runtimeEvents)) {
+  const registryEvents = schema.operationRegistry && Array.isArray(schema.operationRegistry.events)
+    ? schema.operationRegistry.events
+    : null;
+  if (registryEvents) {
     const nextDelta = { ...SSE_DELTA_ACTION_TABLE };
     const nextWin = { ...SSE_WINDOW_EVENT_TABLE };
-    for (const row of schema.runtimeEvents) {
+    for (const row of registryEvents) {
       if (!row || typeof row.event !== 'string') continue;
       if (typeof row.uiDeltaAction === 'string' && row.uiDeltaAction) {
         nextDelta[row.event] = row.uiDeltaAction;

@@ -607,9 +607,11 @@ for (const [actionId, rule] of Object.entries(UI_NAV_ACTION_TABLE)) {
   assert.equal(resolveSseWindowEvent('design.updated'), 'ha:design-updated');
   assert.equal(
     hydrateUiRoutesFromBackend({
-      runtimeEvents: [
-        { event: 'custom.synthetic_event', uiDeltaAction: 'refresh_chat', uiWindowEvent: 'ha:custom-evt' },
-      ],
+      operationRegistry: {
+        events: [
+          { event: 'custom.synthetic_event', uiDeltaAction: 'refresh_chat', uiWindowEvent: 'ha:custom-evt' },
+        ],
+      },
       projectCenterTabs: [
         { id: 'overview', label: 'Overview', group: 'primary', mobilePrimary: true, default: true },
         { id: 'board', label: 'Board', group: 'primary', mobilePrimary: true, default: false },
