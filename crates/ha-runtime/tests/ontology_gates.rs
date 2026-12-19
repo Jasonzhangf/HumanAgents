@@ -6647,6 +6647,10 @@ fn gate_no_table_engine_bypass_via_iter_find_or_any() {
 
     let mut rs_files = Vec::new();
     for crate_dir in crate_dirs {
+        // `ha-compile-gate` contains the literal detector strings for the bypass patterns.
+        if crate_dir.file_name().and_then(|n| n.to_str()) == Some("ha-compile-gate") {
+            continue;
+        }
         let src_dir = crate_dir.join("src");
         if src_dir.is_dir() {
             collect_rs_files(&src_dir, &mut rs_files);
