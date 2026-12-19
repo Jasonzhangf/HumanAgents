@@ -1,11 +1,15 @@
 use crate::{KernelRuntime};
 use ha_operators::acp_op::project_runtime_event_to_acp_notification;
 use ha_operators::zterm_bridge_op::{
-    zterm_auth_login, zterm_auth_logout, zterm_auth_status, zterm_consume_message, zterm_directory,
-    zterm_health, zterm_heartbeat_app, zterm_register_app, zterm_send_message, ZTermEnvelope,
+    extract_delivery_targets_from_directory, resolve_mobile_delivery_target_ids,
+    zterm_auth_login, zterm_auth_logout, zterm_auth_status, zterm_consume_message,
+    zterm_deliver_file, zterm_directory, zterm_file_hub_config, zterm_file_hub_delete,
+    zterm_file_hub_list, zterm_file_hub_pull, zterm_file_hub_put_file, zterm_get_delivery_status,
+    zterm_health, zterm_heartbeat_app, zterm_is_loopback_base_url, zterm_list_deliveries,
+    zterm_register_app, zterm_send_message, ZTermDeliverRequest, ZTermEnvelope,
     ZTermHttpTunnelRequest, ZTermHttpTunnelResponse, ZTermInboundRecord, ZTermSendResult,
     ZTermSseTunnelEvent, ZTermSseTunnelSubscribe, HUMANAGENT_APP_ID, ZTERM_HTTP_REQ_TOPIC,
-    ZTERM_HTTP_RESP_TOPIC, ZTERM_SSE_EVENT_TOPIC, ZTERM_SSE_SUB_TOPIC,
+    ZTERM_HTTP_RESP_TOPIC, ZTERM_MAX_DELIVERY_BYTES, ZTERM_SSE_EVENT_TOPIC, ZTERM_SSE_SUB_TOPIC,
 };
 use ha_types::{ConsoleAgentRole, KernelError};
 use serde_json::{json, Value};
@@ -365,6 +369,21 @@ impl KernelRuntime {
                             if let Ok(rec) = serde_json::from_str::<ZTermInboundRecord>(&joined) {
                                 rt_arc.handle_zterm_inbound_record(&zt, rec).await;
                             }
+                        } else if matches!(
+                            event_name.as_str(),
+                            "file_hub_item" | "file_hub_item_removed"
+                        ) && !data_lines.is_empty()
+                        {
+                            let joined = data_lines.join("\n");
+                            let payload = serde_json::from_str::<Value>(&joined)
+                                .unwrap_or_else(|_| json!({ "raw": joined }));
+                            rt_arc.broadcast_update(
+                                "zterm.file_hub_updated",
+                                json!({
+                                    "event": event_name,
+                                    "item": payload,
+                                }),
+                            );
                         }
                     }
                 }
@@ -679,6 +698,291 @@ impl KernelRuntime {
             .await
             .map(|_| ())
             .map_err(|e| e.to_string())
+    }
+
+    pub async fn zterm_delivery_targets(&self) -> Value {
+        let Some(rt) = self.load_scoped_zterm_runtime() else {
+            return json!({
+                "ok": true,
+                "daemonAvailable": false,
+                "fileHubConfigured": false,
+                "targets": [],
+                "mobileTargets": [],
+            });
+        };
+        let (health_res, dir_res) = tokio::join!(
+            zterm_health(&self.client, &rt),
+            zterm_directory(&self.client, &rt, None),
+        );
+        let health = health_res.ok();
+        let file_hub_configured = health
+            .as_ref()
+            .and_then(|h| h.get("fileHubConfigured"))
+            .and_then(Value::as_bool)
+            .unwrap_or(false);
+        let targets = dir_res
+            .as_ref()
+            .map(extract_delivery_targets_from_directory)
+            .unwrap_or_default();
+        let mobile_targets: Vec<_> = targets
+            .iter()
+            .filter(|t| t.kind == "mobile")
+            .cloned()
+            .collect();
+        json!({
+            "ok": true,
+            "daemonAvailable": health.is_some(),
+            "fileHubConfigured": file_hub_configured,
+            "deviceId": rt.device_id,
+            "targets": targets,
+            "mobileTargets": mobile_targets,
+        })
+    }
+
+    pub async fn zterm_deliver_local_file(
+        &self,
+        file_path: &std::path::Path,
+        target: Option<&str>,
+        message: Option<&str>,
+        sender_name: Option<&str>,
+        source_session: Option<&str>,
+    ) -> Result<Value, String> {
+        let rt = self
+            .load_scoped_zterm_runtime()
+            .ok_or_else(|| "ZTerm daemon 不可用（未找到 daemon-runtime.json）".to_string())?;
+        let canonical = std::fs::canonicalize(file_path)
+            .map_err(|e| format!("无法访问待投递文件 {}: {e}", file_path.display()))?;
+        let meta = std::fs::metadata(&canonical)
+            .map_err(|e| format!("无法读取文件元数据 {}: {e}", canonical.display()))?;
+        if !meta.is_file() {
+            return Err(format!("待投递目标不是文件：{}", canonical.display()));
+        }
+        if meta.len() > ZTERM_MAX_DELIVERY_BYTES {
+            return Err(format!(
+                "文件超过 ZTerm 投递上限（64 MiB）：{} bytes，建议改用 file.hub 上传",
+                meta.len()
+            ));
+        }
+        let file_name = canonical
+            .file_name()
+            .map(|n| n.to_string_lossy().to_string())
+            .ok_or_else(|| "无法解析文件名".to_string())?;
+        let dir_json = zterm_directory(&self.client, &rt, None).await.ok();
+        let targets = dir_json
+            .as_ref()
+            .map(extract_delivery_targets_from_directory)
+            .unwrap_or_default();
+        let target_device_ids = resolve_mobile_delivery_target_ids(&targets, target);
+        let is_local = zterm_is_loopback_base_url(&rt.base_url);
+        let (file_path_opt, data_base64_opt) = if is_local {
+            (Some(canonical.to_string_lossy().to_string()), None)
+        } else {
+            let bytes = std::fs::read(&canonical)
+                .map_err(|e| format!("读取待投递文件失败 {}: {e}", canonical.display()))?;
+            (None, Some(ha_types::base64_encode(&bytes)))
+        };
+        let req = ZTermDeliverRequest {
+            file_name: file_name.clone(),
+            target_device_ids: target_device_ids.clone(),
+            sender_agent_id: "humanagent".to_string(),
+            sender_name: sender_name
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .unwrap_or("HumanAgent")
+                .to_string(),
+            source_session: source_session.map(ToString::to_string),
+            message: message
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .map(ToString::to_string),
+            client_request_id: Some(format!("ha-del-{}", Uuid::new_v4().simple())),
+            file_path: file_path_opt,
+            data_base64: data_base64_opt,
+        };
+        let resp = zterm_deliver_file(&self.client, &rt, &req).await?;
+        let online_clients = resp
+            .get("onlineClients")
+            .and_then(Value::as_u64)
+            .unwrap_or(0);
+        let attachment_id = resp
+            .get("attachmentId")
+            .and_then(Value::as_str)
+            .unwrap_or("")
+            .to_string();
+        let queued_offline = online_clients == 0;
+        Ok(json!({
+            "ok": true,
+            "attachmentId": attachment_id,
+            "fileName": file_name,
+            "bytes": meta.len(),
+            "targetDeviceIds": target_device_ids,
+            "onlineClients": online_clients,
+            "queuedOffline": queued_offline,
+            "delivery": resp.get("delivery").cloned().unwrap_or(resp),
+        }))
+    }
+
+    pub async fn zterm_list_deliveries_state(&self) -> Value {
+        let Some(rt) = self.load_scoped_zterm_runtime() else {
+            return json!({
+                "ok": true,
+                "daemonAvailable": false,
+                "count": 0,
+                "deliveries": [],
+            });
+        };
+        match zterm_list_deliveries(&self.client, &rt).await {
+            Ok(val) => val,
+            Err(err) => json!({
+                "ok": false,
+                "daemonAvailable": true,
+                "error": err,
+                "deliveries": [],
+            }),
+        }
+    }
+
+    pub async fn zterm_delivery_status(&self, attachment_id: &str) -> Result<Value, String> {
+        let rt = self
+            .load_scoped_zterm_runtime()
+            .ok_or_else(|| "ZTerm daemon 不可用".to_string())?;
+        zterm_get_delivery_status(&self.client, &rt, attachment_id).await
+    }
+
+    pub async fn zterm_file_hub_state(&self) -> Value {
+        let Some(rt) = self.load_scoped_zterm_runtime() else {
+            return json!({
+                "ok": true,
+                "daemonAvailable": false,
+                "configured": false,
+                "items": [],
+            });
+        };
+        let (cfg_res, list_res) = tokio::join!(
+            zterm_file_hub_config(&self.client, &rt),
+            zterm_file_hub_list(&self.client, &rt),
+        );
+        json!({
+            "ok": cfg_res.is_ok() || list_res.is_ok(),
+            "daemonAvailable": true,
+            "config": cfg_res.ok(),
+            "items": list_res.as_ref().ok().and_then(|v| v.get("items")).cloned().unwrap_or_else(|| json!([])),
+            "storage": list_res.as_ref().ok().and_then(|v| v.get("storage")).cloned(),
+            "error": list_res.err(),
+        })
+    }
+
+    pub async fn zterm_file_hub_op(
+        &self,
+        action: &str,
+        file_path: Option<&std::path::Path>,
+        file_name: Option<&str>,
+        item_id: Option<&str>,
+        dest_dir: Option<&str>,
+        note: Option<&str>,
+    ) -> Result<Value, String> {
+        let rt = self
+            .load_scoped_zterm_runtime()
+            .ok_or_else(|| "ZTerm daemon 不可用（未找到 daemon-runtime.json）".to_string())?;
+        match action.trim().to_ascii_lowercase().as_str() {
+            "config" => zterm_file_hub_config(&self.client, &rt).await,
+            "list" => zterm_file_hub_list(&self.client, &rt).await,
+            "put" | "upload" => {
+                let p = file_path.ok_or_else(|| "file.hub put requires `path`".to_string())?;
+                zterm_file_hub_put_file(&self.client, &rt, p, file_name, note).await
+            }
+            "pull" | "download" => {
+                let id = item_id.ok_or_else(|| "file.hub pull requires `itemId`".to_string())?;
+                zterm_file_hub_pull(&self.client, &rt, id, dest_dir).await
+            }
+            "delete" | "rm" | "remove" => {
+                let id = item_id.ok_or_else(|| "file.hub delete requires `itemId`".to_string())?;
+                zterm_file_hub_delete(&self.client, &rt, id).await
+            }
+            other => Err(format!(
+                "不支持的 file.hub action: `{other}`（可选 config|list|put|pull|delete）"
+            )),
+        }
+    }
+
+    pub async fn zterm_sync_op(
+        &self,
+        action: &str,
+        source: Option<&str>,
+        target: Option<&str>,
+        channel: Option<&str>,
+        exclude: Option<&str>,
+        preserve: Option<&str>,
+    ) -> Result<Value, String> {
+        let act = action.trim().to_ascii_lowercase();
+        let mut args: Vec<String> = vec!["sync".to_string()];
+        match act.as_str() {
+            "publish" => {
+                let src = source
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                    .ok_or_else(|| "file.sync publish requires `source`".to_string())?;
+                let dst = target
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                    .ok_or_else(|| "file.sync publish requires `target`".to_string())?;
+                args.extend(["publish".into(), "--source".into(), src.into(), "--target".into(), dst.into()]);
+                if let Some(ch) = channel.map(str::trim).filter(|s| !s.is_empty()) {
+                    args.extend(["--name".into(), ch.into()]);
+                }
+                if let Some(ex) = exclude.map(str::trim).filter(|s| !s.is_empty()) {
+                    args.extend(["--exclude".into(), ex.into()]);
+                }
+            }
+            "pull" => {
+                let src = source
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                    .ok_or_else(|| "file.sync pull requires `source`".to_string())?;
+                let dst = target
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                    .ok_or_else(|| "file.sync pull requires `target` (`--dest`)".to_string())?;
+                args.extend(["pull".into(), "--source".into(), src.into(), "--dest".into(), dst.into()]);
+                if let Some(ch) = channel.map(str::trim).filter(|s| !s.is_empty()) {
+                    args.extend(["--name".into(), ch.into()]);
+                }
+                if let Some(pr) = preserve.map(str::trim).filter(|s| !s.is_empty()) {
+                    args.extend(["--preserve".into(), pr.into()]);
+                }
+            }
+            "status" => {
+                args.push("status".into());
+                if let Some(dst) = target.or(source).map(str::trim).filter(|s| !s.is_empty()) {
+                    args.extend(["--dest".into(), dst.into()]);
+                }
+            }
+            other => {
+                return Err(format!(
+                    "不支持的 file.sync action: `{other}`（可选 publish|pull|status）"
+                ));
+            }
+        }
+        args.push("--json".into());
+        let output = tokio::process::Command::new("zterm")
+            .args(&args)
+            .output()
+            .await
+            .map_err(|e| format!("执行 zterm sync 失败：{e}"))?;
+        let stdout = String::from_utf8_lossy(&output.stdout).trim().to_string();
+        let stderr = String::from_utf8_lossy(&output.stderr).trim().to_string();
+        if !output.status.success() {
+            let detail = if !stderr.is_empty() { stderr } else { stdout };
+            return Err(format!(
+                "zterm sync {act} failed (exit {:?}): {detail}",
+                output.status.code()
+            ));
+        }
+        if stdout.is_empty() {
+            return Ok(json!({ "ok": true, "action": act }));
+        }
+        serde_json::from_str::<Value>(&stdout)
+            .map_err(|e| format!("解析 zterm sync JSON 输出失败: {e}; raw={stdout}"))
     }
 }
 

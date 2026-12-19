@@ -773,6 +773,35 @@ export function createTaskActionEvents(ctx, { autoGrowChatInput }) {
       const docCwd = btn.getAttribute('data-doc-cwd') || '';
       await openHtmlInExternalBrowser({ path: docPath, cwd: docCwd });
     }],
+    ['[data-deliver-mobile-path]', async (btn, e) => {
+      e.preventDefault();
+      e.stopPropagation();
+      const filePath = btn.getAttribute('data-deliver-mobile-path');
+      if (!filePath || btn.disabled) return;
+      const docCwd = btn.getAttribute('data-doc-cwd') || '';
+      const labelEl = btn.querySelector('span');
+      const prevText = labelEl ? labelEl.textContent : '';
+      btn.disabled = true;
+      if (labelEl) labelEl.textContent = '发送中…';
+      try {
+        const res = await apiClient.deliverFileToMobile({ path: filePath, cwd: docCwd, target: 'mobile' });
+        if (res && res.ok) {
+          if (labelEl) labelEl.textContent = res.queuedOffline ? '已入离线队列' : '已推手机';
+          btn.classList.add('is-delivered');
+        } else {
+          if (labelEl) labelEl.textContent = '推送失败';
+          btn.title = res?.error || '推送失败';
+        }
+      } catch (err) {
+        if (labelEl) labelEl.textContent = '推送失败';
+        btn.title = err?.message || String(err);
+      } finally {
+        setTimeout(() => {
+          btn.disabled = false;
+          if (labelEl && prevText) labelEl.textContent = prevText;
+        }, 2800);
+      }
+    }],
     ['[data-ide-deeplink]', (btn, e) => {
       e.preventDefault();
       e.stopPropagation();

@@ -817,6 +817,85 @@ max_concurrency = 6
         );
         let _ = fs::remove_dir_all(&dir);
     }
+
+    #[test]
+    fn round_trips_image_generation_config_and_role_in_config_toml() {
+        let dir = std::env::temp_dir().join(format!("ha-cfg-imagegen-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).unwrap();
+
+        let mut protocols = BTreeMap::new();
+        protocols.insert("codex-oauth-main".to_string(), "openai-images".to_string());
+        protocols.insert("agy-nano".to_string(), "agy-image".to_string());
+        let img_cfg = ImageGenerationConfig {
+            output_dir: Some(std::path::PathBuf::from("~/Downloads/my-ha-images")),
+            auto_deliver_to_mobile: false,
+            default_size: Some("1536x1024".to_string()),
+            default_quality: Some("high".to_string()),
+            provider_protocols: protocols,
+        };
+        update_image_generation_config_in_config_toml(&dir, &img_cfg).unwrap();
+
+        let mut defaults = BTreeMap::new();
+        defaults.insert(
+            "image_gen".to_string(),
+            SubagentDefaultConfig {
+                provider: Some("codex-oauth-main".to_string()),
+                model: Some("gpt-image-2".to_string()),
+                fallback_provider: Some("agy-nano".to_string()),
+                fallback_model: Some("nano-banana".to_string()),
+                ..Default::default()
+            },
+        );
+        update_provider_defaults_in_config_toml(&dir, None, None, &defaults).unwrap();
+
+        let loaded = resolve_kernel_config(Some(ConfigOverrides {
+            data_root: Some(dir.clone()),
+            ..Default::default()
+        }));
+        assert_eq!(loaded.image_generation.auto_deliver_to_mobile, false);
+        assert_eq!(
+            loaded.image_generation.default_size.as_deref(),
+            Some("1536x1024")
+        );
+        assert_eq!(
+            loaded.image_generation.default_quality.as_deref(),
+            Some("high")
+        );
+        assert_eq!(
+            loaded
+                .image_generation
+                .provider_protocols
+                .get("codex-oauth-main")
+                .map(String::as_str),
+            Some("openai-images")
+        );
+        assert_eq!(
+            loaded
+                .subagent_defaults
+                .get("image_gen")
+                .and_then(|c| c.provider.as_deref()),
+            Some("codex-oauth-main")
+        );
+        assert!(loaded
+            .effective_image_output_dir()
+            .ends_with("Downloads/my-ha-images"));
+
+        // Reset to default removes the section and restores Downloads/humanagent-images + auto deliver.
+        update_image_generation_config_in_config_toml(&dir, &ImageGenerationConfig::default())
+            .unwrap();
+        let reset = resolve_kernel_config(Some(ConfigOverrides {
+            data_root: Some(dir.clone()),
+            ..Default::default()
+        }));
+        assert!(reset.image_generation.auto_deliver_to_mobile);
+        assert!(reset.image_generation.output_dir.is_none());
+        assert!(reset
+            .effective_image_output_dir()
+            .ends_with("Downloads/humanagent-images"));
+
+        let _ = fs::remove_dir_all(&dir);
+    }
 }
 
 pub use cli_flag_table::*;

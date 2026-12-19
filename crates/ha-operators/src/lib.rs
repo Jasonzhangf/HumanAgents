@@ -24,6 +24,7 @@ pub mod error_sample_op;
 pub mod escalation_op;
 mod first_response_timeout_op;
 pub mod fsm;
+pub mod image_gen_op;
 pub mod inbox_op;
 pub mod intake_op;
 pub mod l0_shared;
@@ -62,6 +63,7 @@ pub mod pure {
     pub use crate::design_op;
     pub use crate::escalation_op;
     pub use crate::fsm;
+    pub use crate::image_gen_op;
     pub use crate::inbox_op;
     pub use crate::intake_op;
     pub use crate::l0_shared;

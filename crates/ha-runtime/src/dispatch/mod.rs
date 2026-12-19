@@ -212,6 +212,10 @@ pub const KERNEL_TOOL_DISPATCH_TABLE: &[Operation<KernelToolCall, KernelToolOutc
     kt_op("browser.op", "BrowserArbitrator", None, "arbitrator_agent_active", async_tool!(edge_tools::op_browser_op)),
     kt_op("browser.takeover", "BrowserArbitrator", None, "arbitrator_human_handoff", async_tool!(edge_tools::op_browser_takeover)),
     kt_op("vault.request_credential", "MachineVault", None, "explicit_only", sync_tool!(edge_tools::op_vault_request_credential)),
+    kt_op("file.deliver", "ClusterNodeState", None, "zterm_delivery_guard", async_tool!(edge_tools::op_file_deliver)),
+    kt_op("file.hub", "ClusterNodeState", None, "zterm_file_hub_guard", async_tool!(edge_tools::op_file_hub)),
+    kt_op("file.sync", "ClusterNodeState", None, "zterm_sync_guard", async_tool!(edge_tools::op_file_sync)),
+    kt_op("image.generate", "Workspace", None, "provider_image_gen_guard", async_tool!(edge_tools::op_image_generate)),
 ]);
 
 /// Returns the single ontology-bound `Catalog` for all 69 kernel runtime tools.

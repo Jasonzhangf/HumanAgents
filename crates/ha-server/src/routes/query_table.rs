@@ -269,22 +269,30 @@ fn q_fs_raw((st, q): ResourceQueryCall) -> QueryFuture {
                 .chars()
                 .map(|c| if c == '"' || c == '\r' || c == '\n' { '_' } else { c })
                 .collect();
-            Ok::<_, (axum::http::StatusCode, String)>((bytes, infer_file_mime_type(&ext), safe_name))
+            let mime = ha_operators::image_gen_op::detect_image_magic(&bytes)
+                .map(|(m, _)| m)
+                .unwrap_or_else(|| infer_file_mime_type(&ext));
+            Ok::<_, (axum::http::StatusCode, String)>((bytes, mime, safe_name))
         })
         .await;
         match outcome {
             Ok(Ok((bytes, mime, safe_name))) => {
                 let disp_kind = if as_download { "attachment" } else { "inline" };
                 let disp = format!("{disp_kind}; filename=\"{safe_name}\"");
-                (
-                    axum::http::StatusCode::OK,
-                    [
-                        (axum::http::header::CONTENT_TYPE, mime.to_string()),
-                        (axum::http::header::CONTENT_DISPOSITION, disp),
-                    ],
-                    bytes,
-                )
-                    .into_response()
+                let mut builder = axum::response::Response::builder()
+                    .status(axum::http::StatusCode::OK)
+                    .header(axum::http::header::CONTENT_TYPE, mime)
+                    .header(axum::http::header::CONTENT_DISPOSITION, disp)
+                    .header(axum::http::header::X_CONTENT_TYPE_OPTIONS, "nosniff");
+                if mime.starts_with("image/") {
+                    builder = builder.header(
+                        axum::http::header::CACHE_CONTROL,
+                        "private, max-age=3600",
+                    );
+                }
+                builder
+                    .body(axum::body::Body::from(bytes))
+                    .unwrap_or_else(|_| axum::http::StatusCode::INTERNAL_SERVER_ERROR.into_response())
             }
             Ok(Err((code, msg))) => api_error(code, msg),
             Err(e) => (
@@ -464,6 +472,18 @@ fn q_zterm_machines((st, _q): ResourceQueryCall) -> QueryFuture {
     Box::pin(async move { Json(st.runtime.zterm_list_machines().await).into_response() })
 }
 
+fn q_zterm_targets((st, _q): ResourceQueryCall) -> QueryFuture {
+    Box::pin(async move { Json(st.runtime.zterm_delivery_targets().await).into_response() })
+}
+
+fn q_zterm_deliveries((st, _q): ResourceQueryCall) -> QueryFuture {
+    Box::pin(async move { Json(st.runtime.zterm_list_deliveries_state().await).into_response() })
+}
+
+fn q_zterm_file_hub((st, _q): ResourceQueryCall) -> QueryFuture {
+    Box::pin(async move { Json(st.runtime.zterm_file_hub_state().await).into_response() })
+}
+
 fn q_chat_queue((st, q): ResourceQueryCall) -> QueryFuture {
     sync_json(|| {
         let items = st.runtime.list_queued_prompts(opt_q(&q, "agentKey"));
@@ -535,6 +555,9 @@ pub const RESOURCE_QUERY_ROUTES: &[ResourceQueryRouteRow] = &[
     q_row("task.detail", "Task", None, "readonly_query", &["taskId", "detailId"], q_task_detail),
     q_row("zterm.status", "ClusterNodeState", None, "readonly_query", &[], q_zterm_status),
     q_row("zterm.machines", "ClusterNodeState", None, "readonly_query", &[], q_zterm_machines),
+    q_row("zterm.targets", "ClusterNodeState", None, "readonly_query", &[], q_zterm_targets),
+    q_row("zterm.deliveries", "ClusterNodeState", None, "readonly_query", &[], q_zterm_deliveries),
+    q_row("zterm.file_hub", "ClusterNodeState", None, "readonly_query", &[], q_zterm_file_hub),
     q_row("chat.queue", "QueuedPrompt", None, "readonly_query", &["agentKey"], q_chat_queue),
     q_row("patrol.jobs", "PatrolJob", None, "readonly_query", &["projectId"], q_patrol_jobs),
     q_row("vault.list", "MachineVault", None, "redacted_vault_readonly", &[], q_vault_list),

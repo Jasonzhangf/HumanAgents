@@ -6,6 +6,7 @@
 import {
   PROVIDER_KIND_TABLE,
   PROVIDER_ROLE_SLOT_TABLE,
+  IMAGE_PROTOCOL_OPTIONS,
   getProviderKindSpec,
   hydrateProviderDefaultsFromBackend,
   renderEffortOptionsHtml,
@@ -25,6 +26,7 @@ export function createPoolListRenderer(state) {
     const defaultModel = data?.defaultModel || '';
     const subDefaults = data?.subagentDefaults || {};
     const projectOverrides = data?.projectOverrides || {};
+    const imageGenCfg = data?.imageGeneration || { autoDeliverToMobile: true, providerProtocols: {} };
     const projects = Array.isArray(data?.projects) ? data.projects : [];
     const resolveOverrideForScope = (sid) => {
       if (!sid || sid === 'global') return null;
@@ -56,7 +58,17 @@ export function createPoolListRenderer(state) {
       const srcDefaultProv = isProjectScope ? (activeOverride?.defaultProvider || '') : defaultProvider;
       const srcDefaultModel = isProjectScope ? (activeOverride?.defaultModel || '') : defaultModel;
       const srcSubMap = isProjectScope ? (activeOverride?.subagentDefaults || {}) : subDefaults;
-      const draftSlots = { defaultProvider: srcDefaultProv, defaultModel: srcDefaultModel };
+      const draftSlots = {
+        defaultProvider: srcDefaultProv,
+        defaultModel: srcDefaultModel,
+        imageGeneration: {
+          outputDir: imageGenCfg.outputDir || '',
+          autoDeliverToMobile: imageGenCfg.autoDeliverToMobile !== false,
+          defaultSize: imageGenCfg.defaultSize || '',
+          defaultQuality: imageGenCfg.defaultQuality || '',
+          providerProtocols: { ...(imageGenCfg.providerProtocols || {}) },
+        },
+      };
       for (const slot of PROVIDER_ROLE_SLOT_TABLE) {
         const primary = srcSubMap[slot.key];
         const src = (primary && (primary.provider || primary.model || primary.effort))
@@ -380,6 +392,31 @@ export function createPoolListRenderer(state) {
       ? '保存中…'
       : (isProjectScope ? `确认保存项目「${activeProjectLabel}」覆盖路由到 config.toml` : '确认保存全局默认路由到 config.toml');
 
+    const imageGenSettingsHtml = !isProjectScope
+      ? (() => {
+          const ig = state.routingDraft.imageGeneration || {};
+          const protoMap = ig.providerProtocols || {};
+          const protoRows = pool.map((p) => {
+            const cur = protoMap[p.id] || 'auto';
+            const opts = IMAGE_PROTOCOL_OPTIONS.map((o) => `<option value="${esc(o.value)}" ${cur === o.value ? 'selected' : ''}>${esc(o.label)}</option>`).join('');
+            return `<label class="prov-route-cell" style="min-width:190px;"><span class="prov-route-field-label">${esc(p.id)}</span><select class="ws-modal-input prov-route-select" data-imggen-proto="${esc(p.id)}">${opts}</select></label>`;
+          }).join('');
+          return `<div class="prov-route-card" style="display:flex;flex-direction:column;gap:8px;margin-top:4px;">
+            <strong style="font-size:12px;">生图存储、手机自动推送与协议覆盖</strong>
+            <div style="display:grid;grid-template-columns:1.6fr 0.7fr 0.7fr;gap:8px;align-items:end;flex-wrap:wrap;">
+              <label class="prov-route-cell"><span class="prov-route-field-label">默认保存目录（留空为 ~/Downloads/humanagent-images）</span><input type="text" class="ws-modal-input" id="imggen-output-dir" value="${esc(ig.outputDir || '')}" placeholder="~/Downloads/humanagent-images" /></label>
+              <label class="prov-route-cell"><span class="prov-route-field-label">默认尺寸</span><input type="text" class="ws-modal-input" id="imggen-default-size" value="${esc(ig.defaultSize || '')}" placeholder="auto / 1024x1024" /></label>
+              <label class="prov-route-cell"><span class="prov-route-field-label">默认质量</span><select class="ws-modal-input" id="imggen-default-quality"><option value="" ${!ig.defaultQuality ? 'selected' : ''}>默认</option><option value="low" ${ig.defaultQuality === 'low' ? 'selected' : ''}>low</option><option value="medium" ${ig.defaultQuality === 'medium' ? 'selected' : ''}>medium</option><option value="high" ${ig.defaultQuality === 'high' ? 'selected' : ''}>high</option><option value="auto" ${ig.defaultQuality === 'auto' ? 'selected' : ''}>auto</option></select></label>
+            </div>
+            <label style="display:inline-flex;align-items:center;gap:6px;font-size:11.5px;cursor:pointer;">
+              <input type="checkbox" id="imggen-auto-deliver" ${ig.autoDeliverToMobile !== false ? 'checked' : ''} />
+              <span>生成图片后默认通过 ZTerm 自动推送到手机并在移动端展示</span>
+            </label>
+            ${protoRows ? `<div style="display:flex;flex-wrap:wrap;gap:8px;">${protoRows}</div>` : ''}
+          </div>`;
+        })()
+      : '';
+
     const bodyHtml = `
       <div class="muted" style="font-size:11.5px;">配置文件真源：${esc(configPath)} · Provider 只管理连接凭据与可用模型目录，具体选用模型在下方「默认与角色路由」中配置。</div>
       ${shared.feedbackText ? `<div class="msg system" style="margin:0;padding:7px 10px;font-size:12px;">${esc(shared.feedbackText)}</div>` : ''}
@@ -401,6 +438,7 @@ export function createPoolListRenderer(state) {
         <div class="prov-route-col-header muted"><span>作用域 / 角色</span><span>Provider ID</span><span>选用模型</span><span>思考档位</span></div>
         ${renderRouteRow('global', isProjectScope ? '项目默认' : '全局默认', state.routingDraft.defaultProvider, state.routingDraft.defaultModel, false, null, '默认', isProjectScope)}
         ${roleRowsHtml}
+        ${imageGenSettingsHtml}
         ${renderInlineFeedback(state.routingFeedback)}
         <div class="ws-modal-footer" style="margin-top:2px;"><button type="submit" id="prov-defaults-save-btn" class="send-btn" ${state.routingSaveBusy ? 'disabled' : ''}>${esc(saveRoutingBtnLabel)}</button></div>
       </form>

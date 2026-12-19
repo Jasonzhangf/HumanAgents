@@ -30,6 +30,15 @@ export const PROVIDER_ROLE_SLOT_TABLE = [
   { key: 'memory_review', title: 'Memory Review（记忆审查）', builtInEffort: '默认: medium' },
   { key: 'auditor', title: '深度审计 Auditor（独立模型）', builtInEffort: '默认: medium' },
   { key: 'patrol', title: '巡检 Patrol（专用模型）', builtInEffort: '默认' },
+  { key: 'image_gen', title: '生图模型 ImageGen（统一生图）', builtInEffort: '默认' },
+];
+
+export const IMAGE_PROTOCOL_OPTIONS = [
+  { value: 'auto', label: '自动识别' },
+  { value: 'openai-images', label: 'OpenAI / Codex Images REST' },
+  { value: 'responses-image', label: 'Responses image_generation' },
+  { value: 'agy-image', label: 'AGY Nano Banana' },
+  { value: 'none', label: '不支持生图' },
 ];
 
 function canonicalProviderKind(kind) {

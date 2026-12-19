@@ -350,3 +350,15 @@ test('projectSessionCheckpointSpine and renderSessionCheckpointShellHtml render 
   assert.match(expandedHtml, /定位对话/);
   assert.match(expandedHtml, /回溯分叉/);
 });
+
+test('image deliverables render inline preview cards with lightbox class, raw URL, and ZTerm mobile delivery action', () => {
+  assert.equal(classifyDeliverableFileKind('/Users/fanzhang/Downloads/humanagent-images/demo.png'), 'image');
+  assert.equal(classifyDeliverableFileKind('assets/banner.webp'), 'image');
+  const card = renderStandaloneDeliverableCardHtml('/Users/fanzhang/Downloads/humanagent-images/demo.png');
+  assert.match(card, /class="ha-image-preview-card"/);
+  assert.match(card, /class="ha-image-preview-img msg-image-thumb"/);
+  assert.match(card, /\/api\/query\/fs\/raw\?path=/);
+  assert.match(card, /data-deliver-mobile-path="\/Users\/fanzhang\/Downloads\/humanagent-images\/demo\.png"/);
+  const md = renderMarkdown('![预览图](/Users/fanzhang/Downloads/humanagent-images/demo.png)');
+  assert.match(md, /<img class="ha-image-preview-img msg-image-thumb" src="\/api\/query\/fs\/raw\?path=/);
+});

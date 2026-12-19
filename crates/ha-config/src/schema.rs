@@ -138,6 +138,50 @@ impl ProjectProviderOverrideConfig {
     }
 }
 
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ImageGenerationConfig {
+    /// Default directory for generated images (defaults to `~/Downloads/humanagent-images`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub output_dir: Option<PathBuf>,
+    /// Automatically push generated images to paired mobile device(s) via ZTerm (default true).
+    #[serde(default = "default_true")]
+    pub auto_deliver_to_mobile: bool,
+    /// Optional default image size (e.g. `"1024x1024"`, `"1536x1024"`, `"1024x1536"`, `"auto"`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub default_size: Option<String>,
+    /// Optional default quality (`"low" | "medium" | "high" | "auto"`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub default_quality: Option<String>,
+    /// Optional per-provider wire protocol override keyed by `providerId`:
+    /// `"openai-images" | "responses-image" | "agy-image" | "none"`.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub provider_protocols: BTreeMap<String, String>,
+}
+
+impl Default for ImageGenerationConfig {
+    fn default() -> Self {
+        Self {
+            output_dir: None,
+            auto_deliver_to_mobile: true,
+            default_size: None,
+            default_quality: None,
+            provider_protocols: BTreeMap::new(),
+        }
+    }
+}
+
+impl ImageGenerationConfig {
+    pub fn is_default(&self) -> bool {
+        let blank = |s: &Option<String>| s.as_deref().map(str::trim).unwrap_or("").is_empty();
+        self.output_dir.is_none()
+            && self.auto_deliver_to_mobile
+            && blank(&self.default_size)
+            && blank(&self.default_quality)
+            && self.provider_protocols.is_empty()
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct KernelRuntimeConfig {
@@ -213,6 +257,34 @@ pub struct KernelRuntimeConfig {
     pub subagent_defaults: BTreeMap<String, SubagentDefaultConfig>,
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub project_provider_overrides: BTreeMap<String, ProjectProviderOverrideConfig>,
+    #[serde(default)]
+    pub image_generation: ImageGenerationConfig,
+}
+
+impl KernelRuntimeConfig {
+    /// Resolves the configured image generation output directory, defaulting to
+    /// `~/Downloads/humanagent-images` (or `<data_root>/downloads/humanagent-images` if HOME is unset).
+    pub fn effective_image_output_dir(&self) -> PathBuf {
+        if let Some(dir) = self.image_generation.output_dir.as_ref() {
+            let s = dir.to_string_lossy();
+            let trimmed = s.trim();
+            if !trimmed.is_empty() {
+                if let Some(rest) = trimmed.strip_prefix("~/") {
+                    if let Some(home) = ha_types::home_dir() {
+                        return home.join(rest);
+                    }
+                } else if trimmed == "~" {
+                    if let Some(home) = ha_types::home_dir() {
+                        return home;
+                    }
+                }
+                return PathBuf::from(trimmed);
+            }
+        }
+        ha_types::home_dir()
+            .map(|h| h.join("Downloads").join("humanagent-images"))
+            .unwrap_or_else(|| self.data_root.join("downloads").join("humanagent-images"))
+    }
 }
 
 fn default_provider_probe_interval_secs() -> u64 {

@@ -1118,6 +1118,50 @@ fn op_zterm_logout((st, _id, _body): ResourceOpCall) -> ResourceOpOutcome {
     })
 }
 
+fn op_zterm_deliver((st, _id, body): ResourceOpCall) -> ResourceOpOutcome {
+    async_op(async move {
+        let raw_path = opt_str(&body, "path").unwrap_or("").trim().to_string();
+        if raw_path.is_empty() {
+            return super::json_ok_or_bad_request::<String>(Err("zterm.deliver requires `path`".into()));
+        }
+        let hint_cwd = opt_str(&body, "cwd").map(String::from);
+        let Some(resolved) = st
+            .runtime
+            .resolve_doc_path_in_workspaces(&raw_path, hint_cwd.as_deref())
+        else {
+            return super::json_ok_or_bad_request::<String>(Err(format!("未找到待投递文件：{raw_path}")));
+        };
+        let target = opt_str(&body, "target").map(String::from);
+        let message = opt_str(&body, "message").map(String::from);
+        let res = st
+            .runtime
+            .zterm_deliver_local_file(
+                &resolved,
+                target.as_deref(),
+                message.as_deref(),
+                Some("HumanAgent"),
+                None,
+            )
+            .await;
+        super::json_ok_or_bad_request(res)
+    })
+}
+
+fn op_zterm_hub_pull((st, _id, body): ResourceOpCall) -> ResourceOpOutcome {
+    async_op(async move {
+        let item_id = opt_str(&body, "itemId").unwrap_or("").trim().to_string();
+        if item_id.is_empty() {
+            return super::json_ok_or_bad_request::<String>(Err("zterm.hub_pull requires `itemId`".into()));
+        }
+        let dest_dir = opt_str(&body, "destDir").map(String::from);
+        let res = st
+            .runtime
+            .zterm_file_hub_op("pull", None, None, Some(&item_id), dest_dir.as_deref(), None)
+            .await;
+        super::json_ok_or_bad_request(res)
+    })
+}
+
 #[derive(serde::Deserialize)]
 #[serde(rename_all = "camelCase")]
 struct ProviderDefaultsReq {
@@ -1129,6 +1173,8 @@ struct ProviderDefaultsReq {
     default_model: Option<String>,
     #[serde(default)]
     subagent_defaults: std::collections::BTreeMap<String, ha_config::SubagentDefaultConfig>,
+    #[serde(default)]
+    image_generation: Option<ha_config::ImageGenerationConfig>,
 }
 
 fn op_daemon_apply_update_restart((st, _id, body): ResourceOpCall) -> ResourceOpOutcome {
@@ -1199,6 +1245,11 @@ fn op_provider_set_defaults((st, _id, body): ResourceOpCall) -> ResourceOpOutcom
             Ok(w) => w,
             Err(e) => return super::json_ok_or_bad_request::<String>(Err(e.to_string())),
         };
+        if let Some(img_cfg) = req.image_generation {
+            if let Err(e) = st.runtime.update_image_generation_config(img_cfg) {
+                return super::json_ok_or_bad_request::<String>(Err(e.to_string()));
+            }
+        }
         match st.runtime.update_provider_defaults(
             req.default_provider,
             req.default_model,
@@ -1575,6 +1626,8 @@ pub const RESOURCE_OP_CATALOG_ROWS: &[Operation<ResourceOpCall, ResourceOpOutcom
     op_row("fs.open", "Workspace", None, "human_ui_only", op_fs_open),
     op_row("zterm.login", "ClusterNodeState", None, "human_ui_only", op_zterm_login),
     op_row("zterm.logout", "ClusterNodeState", None, "human_ui_only", op_zterm_logout),
+    op_row("zterm.deliver", "ClusterNodeState", None, "human_ui_only", op_zterm_deliver),
+    op_row("zterm.hub_pull", "ClusterNodeState", None, "human_ui_only", op_zterm_hub_pull),
     op_row("daemon.apply_update_restart", "DaemonReleaseManifest", None, "human_ui_only", op_daemon_apply_update_restart),
     op_row("provider.upsert", "KernelTomlConfig", None, "human_ui_only", op_provider_upsert),
     op_row("provider.set_defaults", "KernelTomlConfig", None, "human_ui_only", op_provider_set_defaults),

@@ -357,6 +357,12 @@ impl KernelRuntime {
                 }
             }
         }
+        if !expanded.is_absolute() {
+            let img_cand = self.effective_image_output_dir().join(&expanded);
+            if img_cand.is_file() {
+                return Some(img_cand);
+            }
+        }
         None
     }
 

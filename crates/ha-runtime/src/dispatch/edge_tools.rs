@@ -307,3 +307,171 @@ pub(super) fn op_vault_request_credential(ctx: &KernelToolCtx<'_>) -> Result<Str
         "hasScreenshot": screenshot_data_url.is_some(),
     }))
 }
+
+pub(super) fn op_file_deliver(ctx: KernelToolCtx<'_>) -> BoxToolFuture<'_> {
+    Box::pin(async move {
+        let action = ctx
+            .args
+            .trimmed("action")
+            .unwrap_or("send")
+            .to_ascii_lowercase();
+        match action.as_str() {
+            "list" => ok_json(ctx.rt.zterm_list_deliveries_state().await),
+            "status" => {
+                let id = ctx
+                    .args
+                    .alias_trimmed(&["attachmentId", "attachment_id", "id"])
+                    .ok_or_else(|| {
+                        ha_operators::fsm::format_agent_error(
+                            ha_operators::fsm::AgentErrorCode::InvalidInput,
+                            "file.deliver action='status' requires `attachmentId`",
+                        )
+                    })?;
+                let val = ctx.rt.zterm_delivery_status(id).await?;
+                ok_json(val)
+            }
+            "send" | "" => {
+                let raw_path = ctx.args.trimmed("path").ok_or_else(|| {
+                    ha_operators::fsm::format_agent_error(
+                        ha_operators::fsm::AgentErrorCode::InvalidInput,
+                        "file.deliver action='send' requires `path`",
+                    )
+                })?;
+                let hint_cwd = ctx.snap.workspace_cwd.as_deref();
+                let resolved = ctx
+                    .rt
+                    .resolve_doc_path_in_workspaces(raw_path, hint_cwd)
+                    .ok_or_else(|| {
+                        ha_operators::fsm::format_agent_error(
+                            ha_operators::fsm::AgentErrorCode::InvalidInput,
+                            &format!("找不到待投递文件：{raw_path}"),
+                        )
+                    })?;
+                let target = ctx.args.trimmed("target");
+                let message = ctx.args.trimmed("message");
+                let receipt = ctx
+                    .rt
+                    .zterm_deliver_local_file(
+                        &resolved,
+                        target,
+                        message,
+                        Some("HumanAgent"),
+                        Some(ctx.task_id),
+                    )
+                    .await?;
+                ok_json(receipt)
+            }
+            other => Err(ha_operators::fsm::format_agent_error(
+                ha_operators::fsm::AgentErrorCode::InvalidInput,
+                &format!("不支持的 file.deliver action: `{other}`（可选 send|list|status）"),
+            )),
+        }
+    })
+}
+
+pub(super) fn op_file_hub(ctx: KernelToolCtx<'_>) -> BoxToolFuture<'_> {
+    Box::pin(async move {
+        let action = ctx.args.trimmed("action").ok_or_else(|| {
+            ha_operators::fsm::format_agent_error(
+                ha_operators::fsm::AgentErrorCode::InvalidInput,
+                "file.hub requires `action` (config|list|put|pull|delete)",
+            )
+        })?;
+        let hint_cwd = ctx.snap.workspace_cwd.as_deref();
+        let resolved_path = ctx
+            .args
+            .trimmed("path")
+            .and_then(|p| ctx.rt.resolve_doc_path_in_workspaces(p, hint_cwd));
+        let val = ctx
+            .rt
+            .zterm_file_hub_op(
+                action,
+                resolved_path.as_deref(),
+                ctx.args.trimmed("fileName"),
+                ctx.args.alias_trimmed(&["itemId", "item_id", "id"]),
+                ctx.args.alias_trimmed(&["destDir", "dest_dir"]),
+                ctx.args.trimmed("note"),
+            )
+            .await?;
+        ok_json(val)
+    })
+}
+
+pub(super) fn op_file_sync(ctx: KernelToolCtx<'_>) -> BoxToolFuture<'_> {
+    Box::pin(async move {
+        let action = ctx.args.trimmed("action").ok_or_else(|| {
+            ha_operators::fsm::format_agent_error(
+                ha_operators::fsm::AgentErrorCode::InvalidInput,
+                "file.sync requires `action` (publish|pull|status)",
+            )
+        })?;
+        let val = ctx
+            .rt
+            .zterm_sync_op(
+                action,
+                ctx.args.trimmed("source"),
+                ctx.args.trimmed("target"),
+                ctx.args.trimmed("channel"),
+                ctx.args.trimmed("exclude"),
+                ctx.args.trimmed("preserve"),
+            )
+            .await?;
+        ok_json(val)
+    })
+}
+
+pub(super) fn op_image_generate(ctx: KernelToolCtx<'_>) -> BoxToolFuture<'_> {
+    Box::pin(async move {
+        let prompt = ctx.args.trimmed("prompt").ok_or_else(|| {
+            ha_operators::fsm::format_agent_error(
+                ha_operators::fsm::AgentErrorCode::InvalidInput,
+                "image.generate requires non-empty `prompt`",
+            )
+        })?;
+        let reference_images = ctx
+            .args
+            .raw("referenceImages")
+            .and_then(Value::as_array)
+            .map(|arr| {
+                arr.iter()
+                    .filter_map(Value::as_str)
+                    .map(|s| s.trim().to_string())
+                    .filter(|s| !s.is_empty())
+                    .collect()
+            })
+            .unwrap_or_default();
+        let req = crate::image_gen::ImageGenerateArgs {
+            prompt: prompt.to_string(),
+            reference_images,
+            size: ctx.args.trimmed("size").map(ToString::to_string),
+            aspect_ratio: ctx
+                .args
+                .alias_trimmed(&["aspectRatio", "aspect_ratio"])
+                .map(ToString::to_string),
+            quality: ctx.args.trimmed("quality").map(ToString::to_string),
+            transparent_background: ctx
+                .args
+                .alias_bool_or(&["transparentBackground", "transparent_background"], false),
+            output_path: ctx
+                .args
+                .alias_trimmed(&["outputPath", "output_path"])
+                .map(ToString::to_string),
+            provider_id: ctx
+                .args
+                .alias_trimmed(&["providerId", "provider_id"])
+                .map(ToString::to_string),
+            model: ctx.args.trimmed("model").map(ToString::to_string),
+            deliver_to_mobile: ctx
+                .args
+                .raw("deliverToMobile")
+                .or_else(|| ctx.args.raw("deliver_to_mobile"))
+                .and_then(Value::as_bool),
+        };
+        let hint_cwd = ctx.snap.workspace_cwd.as_deref();
+        let res = ctx
+            .rt
+            .generate_and_deliver_image(ctx.task_id, hint_cwd, req)
+            .await?;
+        ok_json(res)
+    })
+}
