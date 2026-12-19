@@ -2912,6 +2912,90 @@ pub fn extract_requirements_goal_from_doc(
     }
 }
 
+/// Pure display-name normalization for Project Center scopes.
+/// Single owner for workspace/project short-name rules; runtime only reads raw names.
+pub fn normalize_project_center_short_name(
+    raw_proj_name: &str,
+    ws_name: &str,
+    single_proj_in_ws: bool,
+) -> String {
+    let trimmed = raw_proj_name.trim();
+    let ws_trimmed = ws_name.trim();
+    if single_proj_in_ws && !ws_trimmed.is_empty() {
+        return ws_trimmed.to_string();
+    }
+    if trimmed.is_empty() {
+        return ws_trimmed.to_string();
+    }
+    if (trimmed == "新项目"
+        || trimmed.contains('…')
+        || trimmed.contains('：')
+        || trimmed.chars().count() > 24)
+        && !ws_trimmed.is_empty()
+    {
+        return ws_trimmed.to_string();
+    }
+    trimmed
+        .strip_suffix(" 项目")
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .unwrap_or(trimmed)
+        .to_string()
+}
+
+/// Pure unfinished-task predicate shared by Project Center read-model assembly.
+pub fn project_center_task_is_unfinished(stage: Option<TaskStage>, status: TaskStatus) -> bool {
+    stage != Some(TaskStage::Closed) && !status.is_terminal()
+}
+
+/// Pure root filter / default board-hint root selection over matched tasks.
+pub fn pick_project_center_board_hint_root_id(
+    matched_snaps: &[&TaskSnapshot],
+    root_filter: Option<&str>,
+) -> Option<String> {
+    if let Some(root) = root_filter {
+        return Some(root.to_string());
+    }
+    let matched_ids: HashSet<&str> = matched_snaps.iter().map(|s| s.task_id.as_str()).collect();
+    let mut best: Option<(&TaskSnapshot, bool)> = None;
+    for snap in matched_snaps {
+        let is_root = snap
+            .parent_task_id
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(|p| !matched_ids.contains(p))
+            .unwrap_or(true);
+        if !is_root {
+            continue;
+        }
+        let active = project_center_task_is_unfinished(snap.stage, snap.status);
+        let replace = match best {
+            None => true,
+            Some((prev, prev_act)) => {
+                (active, snap.updated_at.as_str()) > (prev_act, prev.updated_at.as_str())
+            }
+        };
+        if replace {
+            best = Some((snap, active));
+        }
+    }
+    best.map(|(s, _)| s.task_id.clone())
+}
+
+/// Pure deliverable source precedence after runtime IO has loaded each candidate.
+pub fn select_project_center_deliverable_content(
+    from_report: Option<String>,
+    from_compressed: Option<String>,
+    from_output: Option<String>,
+    from_model_text: Option<String>,
+) -> Option<String> {
+    from_report
+        .or(from_compressed)
+        .or(from_output)
+        .or(from_model_text)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
