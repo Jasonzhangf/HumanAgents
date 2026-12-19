@@ -91,18 +91,7 @@ pub fn resolve_root_task_id_pure(
     task_id: &str,
     policy: &TerminalReviewPolicyTable,
 ) -> String {
-    let mut cur = task_id.to_string();
-    for _ in 0..policy.root_chain_max_hops {
-        let Some(parent) = tasks
-            .get(&cur)
-            .and_then(|t| t.parent_task_id.as_deref())
-            .filter(|p| !p.trim().is_empty() && *p != cur.as_str())
-        else {
-            break;
-        };
-        cur = parent.to_string();
-    }
-    cur
+    crate::shared_chips::task_ancestry_root(tasks, task_id, policy.root_chain_max_hops)
 }
 
 /// Pure `DispatchLogEvent` constructor truncating `summary` according to `policy.dispatch_summary_max_chars`.

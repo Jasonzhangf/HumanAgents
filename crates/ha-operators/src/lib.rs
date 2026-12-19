@@ -27,6 +27,7 @@ pub mod fsm;
 pub mod inbox_op;
 pub mod intake_op;
 pub mod l0_shared;
+pub mod shared_chips;
 pub mod memory_lifecycle_op;
 pub mod model_sample_op;
 pub mod ota_op;

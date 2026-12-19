@@ -984,13 +984,7 @@ pub struct SessionTtlSweepPlan {
 }
 
 fn is_shared_main_session_pure(snap: &TaskSnapshot) -> bool {
-    snap.parent_task_id.is_none()
-        && crate::fsm::lookup_role_policy_for_key(
-            crate::fsm::effective_runtime_slot(snap),
-            snap.subagent_role,
-            snap.is_design_member(),
-        )
-        .is_control_plane_slot
+    crate::shared_chips::shared_main_session_classifier(snap)
 }
 
 fn classify_session_retention_class(snap: &TaskSnapshot) -> SessionRetentionClass {
@@ -1010,27 +1004,9 @@ fn ancestors_and_self_closed_with_depth(
     tasks: &HashMap<String, TaskSnapshot>,
     snap: &TaskSnapshot,
 ) -> (bool, usize) {
-    if snap.stage != Some(TaskStage::Closed) {
-        return (false, 0);
-    }
-    let mut depth = 0usize;
-    let mut cursor = snap.parent_task_id.as_deref();
-    let mut seen = HashSet::new();
-    seen.insert(snap.task_id.as_str());
-    while let Some(pid) = cursor {
-        if !seen.insert(pid) {
-            return (false, depth);
-        }
-        depth += 1;
-        match tasks.get(pid) {
-            Some(parent) if parent.stage == Some(TaskStage::Closed) => {
-                cursor = parent.parent_task_id.as_deref();
-            }
-            Some(_) => return (false, depth),
-            None => return (true, depth),
-        }
-    }
-    (true, depth)
+    crate::shared_chips::task_ancestry_all_closed_with_depth(tasks, snap, |t| {
+        t.stage == Some(TaskStage::Closed)
+    })
 }
 
 /// Plans hierarchical 1-day (subagent/system transient) and 7-day (memory-scanned global/root)
