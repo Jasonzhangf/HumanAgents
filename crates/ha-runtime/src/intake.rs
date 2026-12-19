@@ -8,7 +8,7 @@ use ha_operators::subjects::s6_intake_settlement::{
     build_intake_context_reference_pure, build_intake_system_prompt,
     effective_intake_first_response_timeout_ms, evaluate_fake_intake_parse_result,
     evaluate_intake_repair_need, plan_cross_project_explicit_dispatch, s6_intake_settlement,
-    s6_session_slash_plan, AdmittedIntakeSettlement, IntakeSettlementAction,
+    plan_session_slash, AdmittedIntakeSettlement, IntakeSettlementAction,
     IntakeSettlementContext, IntakeSettlementRequest, IntakeSettlementRequestBody,
     IntakeWorkspaceProjectFact, SessionSlashContext, SessionSlashMutationKind,
     SessionSlashPlanRequest,
@@ -945,8 +945,7 @@ impl KernelRuntime {
             shared_main_tasks: &shared_main_tasks,
             agent_is_busy: self.is_agent_busy_for_user_input(agent_key),
         };
-        let plan = s6_session_slash_plan()
-            .run(
+        let plan = plan_session_slash(
                 &slash_ctx,
                 SessionSlashPlanRequest {
                     agent_key: agent_key.to_string(),

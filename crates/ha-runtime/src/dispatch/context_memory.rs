@@ -590,16 +590,10 @@ pub(super) fn op_checkpoint_load(ctx: KernelToolCtx<'_>) -> BoxToolFuture<'_> {
             .find(|c| c.checkpoint_id == target_id);
         let verdict = {
             use ha_operators::checkpoint_tree_op::{
-                adjudicate_checkpoint_load_plan, CheckpointLoadAdmissionContext,
-                CheckpointLoadAdmissionRequest, MAX_CHECKPOINT_LOADS_PER_TURN,
+                evaluate_checkpoint_load_verdict, CheckpointLoadAdmissionRequest,
+                MAX_CHECKPOINT_LOADS_PER_TURN,
             };
-            use pipeline_runtime::ontology::CompositeChip;
-            adjudicate_checkpoint_load_plan()
-                .run(
-                    &CheckpointLoadAdmissionContext {
-                        target_checkpoint_id: &target_id,
-                    },
-                    CheckpointLoadAdmissionRequest {
+            evaluate_checkpoint_load_verdict(CheckpointLoadAdmissionRequest {
                         task_is_closed: snap.stage == Some(TaskStage::Closed)
                             || snap.status.is_terminal(),
                         target_exists: target_ckpt.is_some(),
@@ -612,8 +606,7 @@ pub(super) fn op_checkpoint_load(ctx: KernelToolCtx<'_>) -> BoxToolFuture<'_> {
                         loads_under_cap: loads_used < MAX_CHECKPOINT_LOADS_PER_TURN,
                         has_live_children: !live_children.is_empty(),
                         reclaim_children,
-                    },
-                )
+                    })
                 .map_err(|e| e)?
         };
 
@@ -934,21 +927,19 @@ fn compute_task_available_ops(
             && !crate::KernelRuntime::effective_task_status_in_state(st, child).is_terminal()
     });
     let holder_policy = ha_operators::fsm::lookup_role_policy_for_key(actor, None, false);
-    ha_operators::fsm::enabled_task_operations(
+    ha_operators::subjects::s11_runtime_projection_plan::compute_enabled_task_ops_pure(
         &eff_snap,
-        &ha_operators::fsm::TaskOpContext {
-            is_paused,
-            is_agent_issued: true,
-            has_live_subtasks: has_live_children,
-            waiting_on_timer: false,
-            waiting_on_managed_exec: st.managed_exec_jobs.values().any(|j| {
-                j.task_id == snap.task_id
-                    && (j.status == ha_types::ManagedExecStatus::Running || !j.delivered)
-            }),
-            caller_role: Some(holder_policy.base_role),
-            approval_channel: Some(ApprovalChannel::Agent),
-            engineering_delivery_blocked_reason,
-        },
+        is_paused,
+        true,
+        has_live_children,
+        false,
+        st.managed_exec_jobs.values().any(|j| {
+            j.task_id == snap.task_id
+                && (j.status == ha_types::ManagedExecStatus::Running || !j.delivered)
+        }),
+        Some(holder_policy.base_role),
+        Some(ApprovalChannel::Agent),
+        engineering_delivery_blocked_reason,
     )
 }
 

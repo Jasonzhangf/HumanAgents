@@ -14,6 +14,7 @@
 //! 5. `S5CheckpointRotationCommitPlan`:
 //!    `EvaluatePostRotationFinalBudget -> SplitDisplacedRetainedStepsOrPublish`
 
+use crate::l0_shared::{L0ThresholdFold, l0_threshold_fold};
 use crate::checkpoint_op::CommitCheckpointInput;
 use crate::context_op::budget::{
     estimate, eval_messages_with_cursor, excerpt_work, Action, Budget, BudgetStepPlan, PlanAction,
@@ -1245,11 +1246,7 @@ fn reconcile_cached_live_resume_prefix(
 /// and cached `LiveTurnContext` `Continue` / `Refresh` / `Rebuild` reconciliation.
 #[compile_chips(typed)]
 pub fn s5_turn_context_prefix_and_resume_plan<'a>(
-) -> impl CompositeChip<
-    TurnContextPrefixContext<'a>,
-    TurnContextPrefixRequest,
-    AdmittedTurnContextPrefixPlan,
-> {
+) -> impl CompositeChip<TurnContextPrefixContext<'a>, TurnContextPrefixRequest, AdmittedTurnContextPrefixPlan, > {
     StaticChain::bind_chips(
         "S5TurnContextPrefixAndResumePlan",
         "prefix_req",
@@ -1787,11 +1784,7 @@ fn compose_tail_layers_and_diagnosis(
 /// and composes ordered `TURN_LAYERS` tail rules.
 #[compile_chips(typed)]
 pub fn s5_turn_context_tail_projection_plan<'a>(
-) -> impl CompositeChip<
-    TurnContextTailContext<'a>,
-    TurnContextTailRequest,
-    AdmittedTurnContextAssembly,
-> {
+) -> impl CompositeChip<TurnContextTailContext<'a>, TurnContextTailRequest, AdmittedTurnContextAssembly, > {
     StaticChain::bind_chips(
         "S5TurnContextTailProjectionPlan",
         "tail_req",
@@ -2253,11 +2246,7 @@ fn fit_auxiliary_compaction_prompt(
 /// folds older checkpoint history when triggered, or slices & excerpts an auxiliary compaction prompt.
 #[compile_chips(typed)]
 pub fn s5_step_context_budget_plan<'a>(
-) -> impl CompositeChip<
-    StepContextBudgetContext<'a>,
-    StepContextBudgetRequest,
-    AdmittedStepContextBudgetOutcome,
-> {
+) -> impl CompositeChip<StepContextBudgetContext<'a>, StepContextBudgetRequest, AdmittedStepContextBudgetOutcome, > {
     StaticChain::bind_chips(
         "S5StepContextBudgetPlan",
         "step_budget_req",
@@ -2659,10 +2648,9 @@ pub enum AdmittedCheckpointRotationDecision {
     Rejected { code: &'static str, message: String },
 }
 
-fn evaluate_post_rotation_final_budget(
-    ctx: &CheckpointRotationCommitContext<'_>,
-    req: CheckpointRotationCommitRequest,
-) -> Result<PostRotationBudgetPort, String> {
+impl L0ThresholdFold<CheckpointRotationCommitContext<'_>> for CheckpointRotationCommitRequest {
+    type Output = PostRotationBudgetPort;
+    fn fold(ctx: &CheckpointRotationCommitContext<'_>, req: Self) -> Result<Self::Output, String> {
     let rejected_with_retained = req.retained_steps > 0
         && ctx.budget.decide(Stage::Final, req.after_tokens) == Action::Reject;
     Ok(PostRotationBudgetPort {
@@ -2671,6 +2659,7 @@ fn evaluate_post_rotation_final_budget(
         retained_steps: req.retained_steps,
         rejected_with_retained,
     })
+}
 }
 
 fn split_displaced_retained_steps_or_publish(
@@ -2724,22 +2713,17 @@ fn split_displaced_retained_steps_or_publish(
 /// Compile-time validated pure circuit #5: adjudicates post-rotation `Stage::Final` token budget
 /// and splits displaced retained assistant/tool steps when the new handoff exceeds the replaced prefix.
 #[compile_chips(typed)]
-pub fn s5_checkpoint_rotation_commit_plan<'a>() -> impl CompositeChip<
-    CheckpointRotationCommitContext<'a>,
-    CheckpointRotationCommitRequest,
-    AdmittedCheckpointRotationDecision,
-> {
+pub fn s5_checkpoint_rotation_commit_plan<'a>() -> impl CompositeChip<CheckpointRotationCommitContext<'a>, CheckpointRotationCommitRequest, AdmittedCheckpointRotationDecision, > {
     StaticChain::bind_chips(
         "S5CheckpointRotationCommitPlan",
         "rotation_commit_req",
         "admitted_rotation_decision",
         [
-            Chip::new(
-                "EvaluatePostRotationFinalBudget",
+            Chip::new("L0ThresholdFold",
                 "rotation_commit_req",
                 "post_rotation_budget",
                 Effect::Pure,
-                evaluate_post_rotation_final_budget,
+                l0_threshold_fold,
             ),
             Chip::new(
                 "SplitDisplacedRetainedStepsOrPublish",

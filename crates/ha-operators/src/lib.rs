@@ -26,6 +26,8 @@ mod first_response_timeout_op;
 pub mod fsm;
 pub mod inbox_op;
 pub mod intake_op;
+pub mod l0_shared;
+pub mod shared_chips;
 pub mod memory_lifecycle_op;
 pub mod model_sample_op;
 pub mod ota_op;
@@ -62,6 +64,7 @@ pub mod pure {
     pub use crate::fsm;
     pub use crate::inbox_op;
     pub use crate::intake_op;
+    pub use crate::l0_shared;
     pub use crate::memory_lifecycle_op;
     pub use crate::ota_op;
     pub use crate::patrol_op;

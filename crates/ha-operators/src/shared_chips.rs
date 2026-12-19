@@ -1,0 +1,232 @@
+//! Cross-subject shared classifier / walker primitives (pure, zero IO).
+//! Consolidated from duplicated Subject-local loops (SharedMainSessionClassifierChip,
+//! TaskAncestryWalkerChip, ActorProjectAttributionChip).
+
+use ha_types::TaskSnapshot;
+use std::collections::{HashMap, HashSet};
+
+/// SharedMainSessionClassifierChip: root control-plane task (no parent, control-plane runtime slot).
+pub fn shared_main_session_classifier(snap: &TaskSnapshot) -> bool {
+    snap.parent_task_id.is_none()
+        && crate::fsm::lookup_role_policy_for_key(
+            crate::fsm::effective_runtime_slot(snap),
+            snap.subagent_role,
+            snap.is_design_member(),
+        )
+        .is_control_plane_slot
+}
+
+/// TaskAncestryWalkerChip: walk `parent_task_id` chain up to `max_hops` (cycle-safe).
+pub fn task_ancestry_root(
+    tasks: &HashMap<String, TaskSnapshot>,
+    task_id: &str,
+    max_hops: usize,
+) -> String {
+    let mut cur = task_id.to_string();
+    for _ in 0..max_hops {
+        let Some(parent) = tasks
+            .get(&cur)
+            .and_then(|t| t.parent_task_id.as_deref())
+            .filter(|p| !p.trim().is_empty() && *p != cur.as_str())
+        else {
+            break;
+        };
+        cur = parent.to_string();
+    }
+    cur
+}
+
+/// TaskAncestryWalkerChip: whether snapshot and all ancestors are Closed, with depth walked.
+pub fn task_ancestry_all_closed_with_depth(
+    tasks: &HashMap<String, TaskSnapshot>,
+    snap: &TaskSnapshot,
+    closed: impl Fn(&TaskSnapshot) -> bool,
+) -> (bool, usize) {
+    if !closed(snap) {
+        return (false, 0);
+    }
+    let mut depth = 0usize;
+    let mut cursor = snap.parent_task_id.as_deref();
+    let mut seen = HashSet::new();
+    seen.insert(snap.task_id.as_str());
+    while let Some(pid) = cursor {
+        if !seen.insert(pid) {
+            return (false, depth);
+        }
+        depth += 1;
+        match tasks.get(pid) {
+            Some(parent) if closed(parent) => cursor = parent.parent_task_id.as_deref(),
+            Some(_) => return (false, depth),
+            None => return (true, depth),
+        }
+    }
+    (true, depth)
+}
+
+/// ActorProjectAttributionChip: first non-global project id from an actor key list.
+pub fn actor_project_attribution<'a>(
+    keys: impl IntoIterator<Item = Option<&'a str>>,
+    is_global: impl Fn(&str) -> bool,
+) -> Option<&'a str> {
+    keys.into_iter().flatten().find_map(|key| {
+        let trimmed = key.trim();
+        let (proj, _) = trimmed.split_once(':')?;
+        (!proj.is_empty() && !is_global(proj)).then_some(proj)
+    })
+}
+
+// ---- Formal chip circuits for shared primitives (real pure functions, not passthrough) ----
+
+use appsdk_chip_compiler::compile_chips;
+use pipeline_runtime::ontology::{Chip, CompositeChip, Effect, StaticChain};
+
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct SharedChipPolicyTable;
+
+#[derive(Debug, Clone, Copy)]
+pub struct SharedMainSessionClassifierRequest<'a> {
+    pub snapshot: &'a TaskSnapshot,
+}
+fn shared_main_validate<'a>(_c: &SharedChipPolicyTable, r: SharedMainSessionClassifierRequest<'a>) -> Result<SharedMainSessionClassifierRequest<'a>, String> { Ok(r) }
+fn shared_main_classify(_c: &SharedChipPolicyTable, r: SharedMainSessionClassifierRequest<'_>) -> Result<bool, String> { Ok(shared_main_session_classifier(r.snapshot)) }
+#[compile_chips(typed)]
+pub fn shared_main_session_classifier_chip<'a>() -> impl CompositeChip<SharedChipPolicyTable, SharedMainSessionClassifierRequest<'a>, bool> {
+    StaticChain::bind_chips("SharedMainSessionClassifierChip", "task_snapshot_ref", "shared_main_session_bool", [
+        Chip::new("ValidateSharedMainSessionClassifierChip", "task_snapshot_ref", "validated_main_session", Effect::Pure, shared_main_validate),
+        Chip::new("SharedMainSessionClassifierChip", "validated_main_session", "shared_main_session_bool", Effect::Pure, shared_main_classify),
+    ])
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum AncestryCloseMode {
+    ClosedOnly,
+    #[default]
+    Terminal,
+}
+
+#[derive(Debug, Clone, Copy)]
+pub struct TaskAncestryWalkerRequest<'a> {
+    pub tasks: &'a HashMap<String, TaskSnapshot>,
+    pub task_id: &'a str,
+    pub snapshot: Option<&'a TaskSnapshot>,
+    pub max_hops: usize,
+    pub close_mode: AncestryCloseMode,
+}
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct TaskAncestryWalkerOutput { pub root_id: String, pub all_closed: bool, pub depth: usize }
+fn ancestry_validate<'a>(_c: &SharedChipPolicyTable, r: TaskAncestryWalkerRequest<'a>) -> Result<TaskAncestryWalkerRequest<'a>, String> { Ok(r) }
+fn ancestry_walk(_c: &SharedChipPolicyTable, r: TaskAncestryWalkerRequest<'_>) -> Result<TaskAncestryWalkerOutput, String> {
+    let root_id = task_ancestry_root(r.tasks, r.task_id, r.max_hops);
+    let snap_opt = r.snapshot.or_else(|| r.tasks.get(r.task_id));
+    let (all_closed, depth) = match snap_opt {
+        Some(snap) => task_ancestry_all_closed_with_depth(r.tasks, snap, |t| match r.close_mode {
+            AncestryCloseMode::ClosedOnly => t.stage == Some(ha_types::TaskStage::Closed),
+            AncestryCloseMode::Terminal => t.status.is_terminal(),
+        }),
+        None => (false, 0),
+    };
+    Ok(TaskAncestryWalkerOutput { root_id, all_closed, depth })
+}
+#[compile_chips(typed)]
+pub fn task_ancestry_walker_chip<'a>() -> impl CompositeChip<SharedChipPolicyTable, TaskAncestryWalkerRequest<'a>, TaskAncestryWalkerOutput> {
+    StaticChain::bind_chips("TaskAncestryWalkerChip", "task_map_and_start_id", "ancestor_walk_result", [
+        Chip::new("ValidateTaskAncestryWalkerChip", "task_map_and_start_id", "validated_ancestry_walk", Effect::Pure, ancestry_validate),
+        Chip::new("TaskAncestryWalkerChip", "validated_ancestry_walk", "ancestor_walk_result", Effect::Pure, ancestry_walk),
+    ])
+}
+
+#[derive(Debug, Clone, Default)]
+pub struct ActorProjectAttributionRequest<'a> { pub keys: Vec<Option<&'a str>> }
+fn actor_validate<'a>(_c: &SharedChipPolicyTable, r: ActorProjectAttributionRequest<'a>) -> Result<ActorProjectAttributionRequest<'a>, String> { Ok(r) }
+fn actor_attr(_c: &SharedChipPolicyTable, r: ActorProjectAttributionRequest<'_>) -> Result<Option<String>, String> {
+    Ok(actor_project_attribution(r.keys.iter().copied(), ha_types::is_global_project).map(str::to_string))
+}
+#[compile_chips(typed)]
+pub fn actor_project_attribution_chip<'a>() -> impl CompositeChip<SharedChipPolicyTable, ActorProjectAttributionRequest<'a>, Option<String>> {
+    StaticChain::bind_chips("ActorProjectAttributionChip", "actor_keys", "attributed_project_id", [
+        Chip::new("ValidateActorProjectAttributionChip", "actor_keys", "validated_actor_attribution", Effect::Pure, actor_validate),
+        Chip::new("ActorProjectAttributionChip", "validated_actor_attribution", "attributed_project_id", Effect::Pure, actor_attr),
+    ])
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct S5ToolBatchPolicyTable { pub enforcement_hard: bool, pub max_tool_calls: usize, pub max_changed_files: usize, pub max_changes: usize, pub with_diff: usize, pub max_diff_chars: usize }
+pub const S5_TOOL_BATCH_POLICY_TABLE: S5ToolBatchPolicyTable = S5ToolBatchPolicyTable { enforcement_hard: true, max_tool_calls: 32, max_changed_files: 64, max_changes: 64, with_diff: 8, max_diff_chars: 12000 };
+
+#[derive(Debug, Clone, Default)]
+pub struct S5ToolBatchBudgetRequest { pub used_calls: usize, pub existing_paths: Vec<String>, pub call_write_paths: Vec<Option<String>> }
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct S5ToolBatchBudgetOutput { pub consumed_calls: usize, pub denials: Vec<(usize, String)> }
+fn s5_budget_validate(_c: &S5ToolBatchPolicyTable, r: S5ToolBatchBudgetRequest) -> Result<S5ToolBatchBudgetRequest, String> { Ok(r) }
+fn s5_budget_decide(c: &S5ToolBatchPolicyTable, r: S5ToolBatchBudgetRequest) -> Result<S5ToolBatchBudgetOutput, String> {
+    let (consumed_calls, denials) = crate::subjects::s5_tool_sandbox::plan_role_budget_denials_pure(c.enforcement_hard, c.max_tool_calls, c.max_changed_files, r.used_calls, &r.existing_paths, &r.call_write_paths);
+    Ok(S5ToolBatchBudgetOutput { consumed_calls, denials })
+}
+#[compile_chips(typed)]
+pub fn s5_tool_batch_budget_and_file_change_chip() -> impl CompositeChip<S5ToolBatchPolicyTable, S5ToolBatchBudgetRequest, S5ToolBatchBudgetOutput> {
+    StaticChain::bind_chips("S5ToolBatchBudgetAndFileChangeChip", "tool_batch_and_edits", "budget_denials_and_bound_changes", [
+        Chip::new("ValidateS5ToolBatchBudgetAndFileChangeChip", "tool_batch_and_edits", "validated_tool_batch", Effect::Pure, s5_budget_validate),
+        Chip::new("S5ToolBatchBudgetAndFileChangeChip", "validated_tool_batch", "budget_denials_and_bound_changes", Effect::Pure, s5_budget_decide),
+    ])
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct S4WakePolicyTable { pub idle_debounce_ms: u64 }
+pub const S4_WAKE_POLICY_TABLE: S4WakePolicyTable = S4WakePolicyTable { idle_debounce_ms: 25 };
+
+#[derive(Debug, Clone, Copy, Default)]
+pub struct S4TimerWakeRequest { pub timer_present: bool, pub target_inactive_or_delivered: bool, pub agent_paused: bool, pub agent_busy: bool, pub idle_debounce_satisfied: bool }
+fn s4_wake_validate(_c: &S4WakePolicyTable, r: S4TimerWakeRequest) -> Result<S4TimerWakeRequest, String> { Ok(r) }
+fn s4_wake_decide(_c: &S4WakePolicyTable, r: S4TimerWakeRequest) -> Result<crate::fsm::TimerFireAdmissionAction, String> {
+    crate::subjects::s4_execution::timer_wake_settlement_action(r.timer_present, r.target_inactive_or_delivered, r.agent_paused, r.agent_busy, r.idle_debounce_satisfied)
+}
+#[compile_chips(typed)]
+pub fn s4_timer_wake_settlement_chip() -> impl CompositeChip<S4WakePolicyTable, S4TimerWakeRequest, crate::fsm::TimerFireAdmissionAction> {
+    StaticChain::bind_chips("S4TimerWakeSettlementChip", "timer_wake_request", "timer_wake_settlement", [
+        Chip::new("ValidateS4TimerWakeSettlementChip", "timer_wake_request", "validated_timer_wake", Effect::Pure, s4_wake_validate),
+        Chip::new("S4TimerWakeSettlementChip", "validated_timer_wake", "timer_wake_settlement", Effect::Pure, s4_wake_decide),
+    ])
+}
+
+#[derive(Debug, Clone, Copy)]
+pub struct S4DependencySelectorRequest { pub archived: bool, pub status: ha_types::TaskStatus, pub paused: bool, pub depends_on_task_id: bool, pub active: bool, pub queued: bool }
+fn s4_dep_validate(_c: &S4WakePolicyTable, r: S4DependencySelectorRequest) -> Result<S4DependencySelectorRequest, String> { Ok(r) }
+fn s4_dep_select(_c: &S4WakePolicyTable, r: S4DependencySelectorRequest) -> Result<bool, String> {
+    Ok(crate::subjects::s4_execution::dependency_dependent_candidate(r.archived, r.status, r.paused, r.depends_on_task_id, r.active, r.queued))
+}
+#[compile_chips(typed)]
+pub fn s4_dependency_dependents_selector_chip() -> impl CompositeChip<S4WakePolicyTable, S4DependencySelectorRequest, bool> {
+    StaticChain::bind_chips("S4DependencyDependentsSelectorChip", "completed_task_and_graph", "dependent_tasks", [
+        Chip::new("ValidateS4DependencyDependentsSelectorChip", "completed_task_and_graph", "validated_dependents", Effect::Pure, s4_dep_validate),
+        Chip::new("S4DependencyDependentsSelectorChip", "validated_dependents", "dependent_tasks", Effect::Pure, s4_dep_select),
+    ])
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn actor_attribution_skips_global_and_missing() {
+        let keys = vec![Some("global:ceo".to_string()), None, Some("proj-1:explicit".to_string())];
+        assert_eq!(actor_project_attribution(keys.iter().map(|k| k.as_deref()), |p| p == "global"), Some("proj-1"));
+    }
+    #[test]
+    fn budget_denies_over_call_limit() {
+        let c = S5ToolBatchPolicyTable { enforcement_hard: true, max_tool_calls: 2, max_changed_files: 10, max_changes: 10, with_diff: 1, max_diff_chars: 100 };
+        let req = S5ToolBatchBudgetRequest { used_calls: 1, existing_paths: vec![], call_write_paths: vec![Some("a".into()), Some("b".into())] };
+        let out = s5_budget_decide(&c, req).unwrap();
+        assert_eq!(out.consumed_calls, 1);
+        assert_eq!(out.denials.len(), 1);
+        assert_eq!(out.denials[0].0, 1);
+    }
+    #[test]
+    fn timer_wake_and_dependency_selector_real_decisions() {
+        let c = S4_WAKE_POLICY_TABLE;
+        let fire = s4_wake_decide(&c, S4TimerWakeRequest { timer_present: true, target_inactive_or_delivered: true, agent_paused: false, agent_busy: false, idle_debounce_satisfied: true });
+        assert!(fire.is_ok());
+        let sel = s4_dep_select(&c, S4DependencySelectorRequest { archived: false, status: ha_types::TaskStatus::Queued, paused: false, depends_on_task_id: true, active: false, queued: false }).unwrap();
+        assert!(sel);
+        let sel_archived = s4_dep_select(&c, S4DependencySelectorRequest { archived: true, status: ha_types::TaskStatus::Queued, paused: false, depends_on_task_id: true, active: false, queued: false }).unwrap();
+        assert!(!sel_archived);
+    }
+}

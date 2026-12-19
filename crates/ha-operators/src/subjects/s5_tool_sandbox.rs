@@ -60,6 +60,7 @@ pub struct ToolSurfaceRouteRule {
 // @table:decisions object=ToolSurfaceRoute module=s5_tool_sandbox
 pub const TOOL_SURFACE_ROUTE_TABLE: &[ToolSurfaceRouteRule] = &[
     ToolSurfaceRouteRule { wire_name: "read_file", surface: ToolSurfaceKind::ReadFile },
+    ToolSurfaceRouteRule { wire_name: "read_image", surface: ToolSurfaceKind::ReadFile },
     ToolSurfaceRouteRule { wire_name: "file.read", surface: ToolSurfaceKind::ReadFile },
     ToolSurfaceRouteRule { wire_name: "write_file", surface: ToolSurfaceKind::WriteFile },
     ToolSurfaceRouteRule { wire_name: "file.write", surface: ToolSurfaceKind::WriteFile },
@@ -1499,4 +1500,111 @@ mod tool_surface_contract_parity_tests {
             "TOOL_SURFACE_ROUTE_TABLE must stay 1:1 with OPERATION_CONTRACT_TABLE WorkspaceToolOp + PI_GUARD_TOOL_MAPPING_TABLE"
         );
     }
+}
+
+/// S5ToolBatchBudgetAndFileChangeChip: role budget denial planner (pure).
+pub fn plan_role_budget_denials_pure(
+    enforcement_hard: bool,
+    max_tool_calls: usize,
+    max_changed_files: usize,
+    used_calls: usize,
+    existing_paths: &[String],
+    call_write_paths: &[Option<String>],
+) -> (usize, Vec<(usize, String)>) {
+    if !enforcement_hard {
+        return (call_write_paths.len(), Vec::new());
+    }
+    let remaining = max_tool_calls.saturating_sub(used_calls);
+    let consumed = call_write_paths.len().min(remaining);
+    let mut changed: std::collections::BTreeSet<String> = existing_paths.iter().cloned().collect();
+    let mut denials = Vec::new();
+    for (idx, path_opt) in call_write_paths.iter().enumerate() {
+        if idx >= remaining {
+            denials.push((
+                idx,
+                format!(
+                    "[role turn budget denied: max_tool_calls={} already consumed={}]",
+                    max_tool_calls, used_calls
+                ),
+            ));
+            continue;
+        }
+        if let Some(path) = path_opt {
+            if !changed.contains(path) && changed.len() >= max_changed_files {
+                denials.push((
+                    idx,
+                    format!(
+                        "[role turn budget denied: max_changed_files={} reached for `{}`]",
+                        max_changed_files, path
+                    ),
+                ));
+                continue;
+            }
+            changed.insert(path.clone());
+        }
+    }
+    (consumed, denials)
+}
+
+fn clip_chars_pure(text: &str, max_chars: usize, suffix: &str) -> (String, bool) {
+    if text.chars().count() <= max_chars {
+        return (text.to_string(), false);
+    }
+    let mut cut: String = text.chars().take(max_chars).collect();
+    cut.push_str(suffix);
+    (cut, true)
+}
+
+/// S5ToolBatchBudgetAndFileChangeChip: dedupe/prove/bound file changes for persistence.
+pub fn bound_file_changes_for_persistence_pure(
+    changes: &[ha_types::FileChangeRecord],
+    max_changes: usize,
+    with_diff: usize,
+    max_diff_chars: usize,
+) -> Vec<ha_types::FileChangeRecord> {
+    if changes.is_empty() {
+        return Vec::new();
+    }
+    let mut by_path: std::collections::BTreeMap<String, ha_types::FileChangeRecord> =
+        std::collections::BTreeMap::new();
+    let mut order = Vec::new();
+    for rec in changes {
+        if let Some(existing) = by_path.get_mut(&rec.path) {
+            let proved_before = existing.byte_evidence.as_ref().is_some_and(|e| e.proves_change());
+            let mut next = rec.clone();
+            if proved_before && !next.byte_evidence.as_ref().is_some_and(|e| e.proves_change()) {
+                next.byte_evidence = existing.byte_evidence.clone();
+            }
+            *existing = next;
+        } else {
+            order.push(rec.path.clone());
+            by_path.insert(rec.path.clone(), rec.clone());
+        }
+    }
+    let mut proving = Vec::new();
+    let mut others = Vec::new();
+    for path in order {
+        if let Some(rec) = by_path.remove(&path) {
+            if ha_types::file_changes_prove_delivery(
+                std::slice::from_ref(&rec),
+                ha_types::DeliveryPolicyVersion::Current,
+            ) {
+                proving.push(rec);
+            } else {
+                others.push(rec);
+            }
+        }
+    }
+    let mut out = Vec::with_capacity((proving.len() + others.len()).min(max_changes));
+    for (idx, mut rec) in proving.into_iter().chain(others).take(max_changes).enumerate() {
+        rec.diff = if idx < with_diff {
+            rec.diff
+                .as_deref()
+                .map(|d| clip_chars_pure(d, max_diff_chars, "\n... (diff truncated)").0)
+        } else {
+            None
+        };
+        out.push(rec);
+    }
+    out
 }

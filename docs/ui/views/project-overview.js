@@ -5,6 +5,7 @@
  */
 
 import { apiClient } from '../api/client.js';
+import * as projectOverviewInspectorChips from '../operators/inspector-panel-chips.js';
 import { state } from '../state/store.js';
 import {
   esc,
@@ -436,15 +437,10 @@ export function renderProjectCenterOverview(containerEl, data = {}, callbacks = 
     : (Array.isArray(overview.recentDeliverables) ? overview.recentDeliverables : []);
 
   const urgentItems = Array.isArray(tiered?.urgent) ? tiered.urgent : needsAttention;
-  const isHumanUrgentItem = (item) => {
-    if (item?.handlerKind === 'human') return true;
-    if (item?.handlerKind === 'agent') return false;
-    const k = String(item?.urgentKind || item?.kind || '').trim().toLowerCase();
-    return k === 'ask_user' || k === 'approval' || k === 'design_paused_for_human';
-  };
-  const urgentIndexed = urgentItems.map((item, idx) => ({ item, idx }));
-  const humanUrgentEntries = urgentIndexed.filter(({ item }) => isHumanUrgentItem(item));
-  const internalUrgentEntries = urgentIndexed.filter(({ item }) => !isHumanUrgentItem(item));
+  const { partitionUrgentItemsPure } = projectOverviewInspectorChips;
+  const urgentPartition = partitionUrgentItemsPure(urgentItems);
+  const humanUrgentEntries = urgentPartition.human;
+  const internalUrgentEntries = urgentPartition.internal;
   const runningByProject = Array.isArray(tiered?.runningByProject) ? tiered.runningByProject : [];
   const summaryCounts = tiered?.counts || {
     urgent: urgentItems.length,

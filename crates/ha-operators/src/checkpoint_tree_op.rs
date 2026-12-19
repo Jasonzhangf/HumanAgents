@@ -3,17 +3,14 @@
 //! Models checkpoints as a single unified branching tree stored inside `TaskSnapshot.checkpoints`
 //! (zero redundant `failed_attempts` or `sessions/error-slots` shadow lists):
 //! - `CHECKPOINT_CURSOR_TRANSITIONS` (`TransitionRule`) governs cursor state evolution.
-//! - `CHECKPOINT_LOAD_ADMISSION_TABLE` (`appsdk_table_engine::find_rule`, Mode::Unique) and the
-//!   `#[compile_chips(typed)]` circuit `adjudicate_checkpoint_load_plan` adjudicate `checkpoint.load`.
+//! - `CHECKPOINT_LOAD_ADMISSION_TABLE` (`appsdk_table_engine::find_rule`, Mode::Unique) adjudicates `checkpoint.load` via the direct pure function `evaluate_checkpoint_load_verdict`.
 //! - `resolve_active_checkpoint_lineage` walks `root -> ... -> activeCheckpointId` strictly append-only.
 //! - `diff_workspace_fingerprints` compares saved vs current workspace fingerprints respecting `writeScope`.
 
 use crate::fsm::table_engine::{declare_ontology_transitions, TransitionRule};
-use appsdk_chip_compiler::compile_chips;
 use ha_types::{
     normalize_review_path, CheckpointBranchStatus, CheckpointData, WorkspaceFingerprint,
 };
-use pipeline_runtime::ontology::{Chip, CompositeChip, Effect, StaticChain};
 use serde::Serialize;
 use serde_json::{json, Value};
 use std::collections::{BTreeMap, HashMap, HashSet};
@@ -267,31 +264,6 @@ pub fn evaluate_checkpoint_load_verdict(
     .map_err(|e| format!("CHECKPOINT_LOAD_ADMISSION_TABLE conflict: {e}"))?
     .ok_or_else(|| "CHECKPOINT_LOAD_ADMISSION_TABLE missing matching rule".to_string())?;
     Ok(rule.verdict)
-}
-
-fn evaluate_checkpoint_load_verdict_stage(
-    _ctx: &CheckpointLoadAdmissionContext<'_>,
-    req: CheckpointLoadAdmissionRequest,
-) -> Result<CheckpointLoadVerdict, String> {
-    evaluate_checkpoint_load_verdict(req)
-}
-
-#[compile_chips(typed)]
-pub fn adjudicate_checkpoint_load_plan<'a>(
-) -> impl CompositeChip<CheckpointLoadAdmissionContext<'a>, CheckpointLoadAdmissionRequest, CheckpointLoadVerdict>
-{
-    StaticChain::bind_chips(
-        "AdjudicateCheckpointLoadPlan",
-        "checkpoint_load_req",
-        "checkpoint_load_verdict",
-        [Chip::new(
-            "EvaluateCheckpointLoadVerdict",
-            "checkpoint_load_req",
-            "checkpoint_load_verdict",
-            Effect::Pure,
-            evaluate_checkpoint_load_verdict_stage,
-        )],
-    )
 }
 
 #[derive(Debug, Clone)]
@@ -697,10 +669,7 @@ mod tests {
     #[test]
     fn admission_table_and_chip_cover_all_verdicts_uniquely() {
         assert!(std::mem::size_of::<CheckpointLoadAdmissionRequest>() <= 64);
-        let ctx = CheckpointLoadAdmissionContext {
-            target_checkpoint_id: "ckpt-1",
-        };
-        let run = |req| adjudicate_checkpoint_load_plan().run(&ctx, req).unwrap();
+        let run = |req| evaluate_checkpoint_load_verdict(req).unwrap();
 
         assert_eq!(
             run(CheckpointLoadAdmissionRequest {

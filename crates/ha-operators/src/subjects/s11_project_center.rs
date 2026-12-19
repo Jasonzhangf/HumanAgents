@@ -275,18 +275,22 @@ fn resolve_task_source_attribution(
     let mut source_project_id = if !raw_pid.is_empty() && !is_global_project(raw_pid) {
         raw_pid.to_string()
     } else {
-        preferred_actor
-            .and_then(extract_non_global_project_from_actor)
-            .or_else(|| snap.creator_id.as_deref().and_then(extract_non_global_project_from_actor))
-            .or_else(|| snap.manager_id.as_deref().and_then(extract_non_global_project_from_actor))
-            .or_else(|| {
-                snap.current_owner
-                    .as_deref()
-                    .and_then(extract_non_global_project_from_actor)
-            })
-            .or_else(|| snap.agent_key.as_deref().and_then(extract_non_global_project_from_actor))
-            .unwrap_or(raw_pid)
-            .to_string()
+        crate::shared_chips::actor_project_attribution_chip()
+            .run(
+                &crate::shared_chips::SharedChipPolicyTable,
+                crate::shared_chips::ActorProjectAttributionRequest {
+                    keys: vec![
+                        preferred_actor,
+                        snap.creator_id.as_deref(),
+                        snap.manager_id.as_deref(),
+                        snap.current_owner.as_deref(),
+                        snap.agent_key.as_deref(),
+                    ],
+                },
+            )
+            .ok()
+            .flatten()
+            .unwrap_or_else(|| raw_pid.to_string())
     };
     if source_project_id.trim().is_empty() {
         source_project_id = ctx.project_id.clone();
@@ -3724,11 +3728,7 @@ fn compute_critical_path_and_audit_overlay(
 
 /// Compile-time wired S11 Project Center execution DAG, critical-path & dead-upstream audit chip (`S11ExecutionGraph`).
 #[compile_chips(typed)]
-pub fn s11_execution_graph() -> impl CompositeChip<
-    ProjectCenterReadContext,
-    ProjectExecutionGraphRequest,
-    AdmittedProjectExecutionGraph,
-> {
+pub fn s11_execution_graph() -> impl CompositeChip<ProjectCenterReadContext, ProjectExecutionGraphRequest, AdmittedProjectExecutionGraph, > {
     StaticChain::bind_chips(
         "S11ExecutionGraph",
         "project_execution_graph_request",

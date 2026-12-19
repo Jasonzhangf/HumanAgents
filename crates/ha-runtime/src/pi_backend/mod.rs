@@ -350,3 +350,55 @@ impl KernelRuntime {
         Ok((final_text, usage))
     }
 }
+
+impl KernelRuntime {
+    pub(super) fn record_pi_tool_start(
+        &self,
+        task_id: &str,
+        backend: &str,
+        v: &Value,
+    ) -> Result<String, String> {
+        let call_id = v.get("toolCallId").and_then(Value::as_str).unwrap_or("").to_string();
+        let tool_name = v.get("toolName").and_then(Value::as_str).unwrap_or("tool").to_string();
+        let args_val = v.get("args").cloned().unwrap_or(Value::Object(Default::default()));
+        let mut cm = std::collections::BTreeMap::new();
+        cm.insert("callId".into(), Value::String(call_id));
+        cm.insert("name".into(), Value::String(tool_name.clone()));
+        cm.insert("arguments".into(), args_val);
+        cm.insert("backend".into(), Value::String(backend.into()));
+        self.store
+            .append(&self.store.journal_path(task_id), "tool.call", cm)
+            .map_err(|e| format!("写入 tool.call 日志失败：{e}"))?;
+        self.broadcast_update("tool.started", serde_json::json!({ "taskId": task_id, "name": tool_name }));
+        Ok(tool_name)
+    }
+
+    pub(super) fn record_pi_tool_end(
+        &self,
+        task_id: &str,
+        backend: &str,
+        v: &Value,
+        model_timing: Option<Value>,
+    ) -> Result<String, String> {
+        let call_id = v.get("toolCallId").and_then(Value::as_str).unwrap_or("").to_string();
+        let tool_name = v.get("toolName").and_then(Value::as_str).unwrap_or("tool").to_string();
+        let ok = !v.get("isError").and_then(Value::as_bool).unwrap_or(false);
+        let duration_ms = v.get("durationMs").and_then(Value::as_u64).unwrap_or(0);
+        let output_preview = extract_pi_tool_result_preview(v.get("result"));
+        let mut rm = std::collections::BTreeMap::new();
+        rm.insert("callId".into(), Value::String(call_id));
+        rm.insert("name".into(), Value::String(tool_name.clone()));
+        rm.insert("ok".into(), Value::Bool(ok));
+        rm.insert("durationMs".into(), Value::from(duration_ms));
+        rm.insert("output".into(), Value::String(output_preview));
+        rm.insert("backend".into(), Value::String(backend.into()));
+        if let Some(mt) = model_timing {
+            rm.insert("modelTiming".into(), mt);
+        }
+        self.store
+            .append(&self.store.journal_path(task_id), "tool.result", rm)
+            .map_err(|e| format!("写入 tool.result 日志失败：{e}"))?;
+        self.broadcast_update("tool.completed", serde_json::json!({ "taskId": task_id, "name": tool_name }));
+        Ok(tool_name)
+    }
+}

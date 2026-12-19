@@ -1,3 +1,5 @@
+import { bindTypedChips, chip } from './typed-chip.js';
+
 /**
  * AppSDK Four-Slot Pure Decision Circuit for UI Inspector & Project Center Panels (`inspector-panel-chips.js`).
  *
@@ -1134,7 +1136,8 @@ function shouldRefreshPanelOnSync(activePanel, coldOverride = null) {
   return Boolean(policy && !policy.standaloneOverlay);
 }
 
-export const UiPanelOpenTransitionChip = {
+// cold: &UiProjectionPolicyTable
+export const UiPanelOpenTransitionChip = bindTypedChips('UiPanelOpenTransitionChip', 'ui_input', 'ui_output', [chip('ValidateUiPanelOpenTransitionChip', 'ui_input', 'ui_mid', 'Pure', 'evaluatePanelOpenPlan'), chip('ProjectUiPanelOpenTransitionChip', 'ui_mid', 'ui_output', 'Pure', 'evaluatePanelOpenPlan')], {
   id: 'UiPanelOpenTransitionChip',
   consumes: ['PanelOpenRequest', 'ActiveSelectionContext', 'RenderedScopeMetadata'],
   produces: ['PanelOpenExecutionPlan', 'PanelClosePlan', 'TraceEntrySemantic'],
@@ -1147,10 +1150,10 @@ export const UiPanelOpenTransitionChip = {
   evaluateClose: evaluatePanelClosePlan,
   shouldRefreshOnSync: shouldRefreshPanelOnSync,
   evaluateTrace: evaluateTraceSemantic,
-  parseDocRange: parseDocPathLineRange,
-};
+  parseDocRange: parseDocPathLineRange,});
 
-export const UiTicketsLedgerChip = {
+// cold: &UiProjectionPolicyTable
+export const UiTicketsLedgerChip = bindTypedChips('UiTicketsLedgerChip', 'ui_input', 'ui_output', [chip('ValidateUiTicketsLedgerChip', 'ui_input', 'ui_mid', 'Pure', 'evaluateTicketsLedgerPlan'), chip('ProjectUiTicketsLedgerChip', 'ui_mid', 'ui_output', 'Pure', 'evaluateTicketsLedgerPlan')], {
   id: 'UiTicketsLedgerChip',
   consumes: ['AgentTicketsSlicePage', 'TicketFilterSelection', 'AllTasksSnapshot'],
   produces: ['TicketsLedgerViewPlan'],
@@ -1160,10 +1163,10 @@ export const UiTicketsLedgerChip = {
     UI_TICKET_KIND_LABEL_TABLE,
     UI_REVIEW_VERDICT_BADGE_TABLE,
   },
-  evaluate: evaluateTicketsLedgerPlan,
-};
+  evaluate: evaluateTicketsLedgerPlan,});
 
-export const UiBugsLedgerChip = {
+// cold: &UiProjectionPolicyTable
+export const UiBugsLedgerChip = bindTypedChips('UiBugsLedgerChip', 'ui_input', 'ui_output', [chip('ValidateUiBugsLedgerChip', 'ui_input', 'ui_mid', 'Pure', 'evaluateBugsLedgerPlan'), chip('ProjectUiBugsLedgerChip', 'ui_mid', 'ui_output', 'Pure', 'evaluateBugsLedgerPlan')], {
   id: 'UiBugsLedgerChip',
   consumes: ['BugsLedgerSnapshot', 'AutoDispatchStatusMap', 'BugFilterSelection'],
   produces: ['BugsLedgerViewPlan', 'NormalizedBugAutomationPayload'],
@@ -1176,10 +1179,10 @@ export const UiBugsLedgerChip = {
   evaluate: evaluateBugsLedgerPlan,
   evaluateBatchSelection: evaluateBugBatchSelectionState,
   normalizeAutomation: normalizeBugAutomationPayload,
-  formatCountdown: formatAutoDispatchCountdownText,
-};
+  formatCountdown: formatAutoDispatchCountdownText,});
 
-export const UiProjectCenterDataChip = {
+// cold: &UiProjectionPolicyTable
+export const UiProjectCenterDataChip = bindTypedChips('UiProjectCenterDataChip', 'ui_input', 'ui_output', [chip('ValidateUiProjectCenterDataChip', 'ui_input', 'ui_mid', 'Pure', 'evaluateProjectCenterCacheDecision'), chip('ProjectUiProjectCenterDataChip', 'ui_mid', 'ui_output', 'Pure', 'evaluateProjectCenterCacheDecision')], {
   id: 'UiProjectCenterDataChip',
   consumes: ['ProjectCenterCacheState', 'PaginationCursor', 'WorkspaceTopology'],
   produces: ['ProjectCenterFetchPlan', 'MergedProjectCenterPage', 'CallchainGraphPlan', 'PatrolPanelPlan'],
@@ -1193,6 +1196,30 @@ export const UiProjectCenterDataChip = {
   evaluateCallchain: evaluateCallchainGraphPlan,
   evaluatePatrol: evaluatePatrolPanelPlan,
   evaluateInbox: evaluateInboxPanelPlan,
-  evaluateProjectScope: evaluateProjectScopeSelectionPlan,
-};
+  evaluateProjectScope: evaluateProjectScopeSelectionPlan,});
 
+
+export function partitionUrgentItemsPure(items = []) {
+  const isHuman = (item) => {
+    if (item?.handlerKind === 'human') return true;
+    if (item?.handlerKind === 'agent') return false;
+    const k = String(item?.urgentKind || item?.kind || '').trim().toLowerCase();
+    return k === 'ask_user' || k === 'approval' || k === 'design_paused_for_human';
+  };
+  const indexed = items.map((item, idx) => ({ item, idx }));
+  return {
+    human: indexed.filter(({ item }) => isHuman(item)),
+    internal: indexed.filter(({ item }) => !isHuman(item)),
+  };
+}
+
+export function summarizeMemberRuntimeCountsPure(members = [], classifiers = {}) {
+  const alive = classifiers.isAlive || (() => false);
+  const healthy = classifiers.isHealthy || (() => false);
+  const offline = classifiers.isOffline || (() => false);
+  return {
+    running: members.filter((m) => alive(m?.runtimeStatus)).length,
+    healthyRest: members.filter((m) => healthy(m?.businessStatus, m?.runtimeStatus)).length,
+    offline: members.filter((m) => offline(m?.runtimeStatus)).length,
+  };
+}

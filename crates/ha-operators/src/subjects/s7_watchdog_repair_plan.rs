@@ -1391,11 +1391,7 @@ fn fold_ticket_holder_watchdog_plans(
 /// Compile-time wired 4-stage S7 Watchdog Anomaly Repair planner (`S7WatchdogAnomalyRepairPlan`).
 #[compile_chips(typed)]
 pub fn s7_watchdog_anomaly_repair_plan<'a>(
-) -> impl CompositeChip<
-    WatchdogRepairContext<'a>,
-    WatchdogRepairPlanRequest,
-    AdmittedWatchdogRepairPlan,
-> + 'a {
+) -> impl CompositeChip<WatchdogRepairContext<'a>, WatchdogRepairPlanRequest, AdmittedWatchdogRepairPlan, > + 'a {
     StaticChain::bind_chips(
         "S7WatchdogAnomalyRepairPlan",
         "watchdog_repair_plan_request",

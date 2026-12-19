@@ -12,6 +12,7 @@
 //! `normalize_approval_options`, `is_inbox_active`) and `appsdk_table_engine::find_rule` tables.
 //! Zero IO, zero wall-clock/RNG side effects, and zero fabricated default options or approvals.
 
+use crate::l0_shared::{L0FsmGuard, l0_fsm_guard};
 use crate::escalation_op::{normalize_approval_options, resolve_escalation_approver_decision};
 use crate::fsm::{
     effective_runtime_slot, enabled_task_operations, evaluate_control_plane_preemption,
@@ -1201,7 +1202,7 @@ pub struct ApprovalResolutionRequestBody {
 pub struct ApprovalResolutionRequest(pub Box<ApprovalResolutionRequestBody>);
 
 #[derive(Debug, Clone)]
-struct ValidatedApprovalResolution {
+pub struct ValidatedApprovalResolution {
     body: Box<ApprovalResolutionRequestBody>,
     verb: ApprovalDecisionVerb,
     actor_label: String,
@@ -1256,10 +1257,9 @@ pub enum AdmittedApprovalResolutionPlan {
     },
 }
 
-fn validate_approval_decision_and_fsm(
-    policy: &S6ApprovalResolutionPolicyTable,
-    req: ApprovalResolutionRequest,
-) -> Result<ValidatedApprovalResolution, String> {
+impl L0FsmGuard<S6ApprovalResolutionPolicyTable> for ApprovalResolutionRequest {
+    type Output = ValidatedApprovalResolution;
+    fn guard(policy: &S6ApprovalResolutionPolicyTable, req: Self) -> Result<Self::Output, String> {
     let body = req.0;
     let norm = body.raw_decision.trim().to_ascii_lowercase();
     let actor_label = if body.actor.trim().is_empty() {
@@ -1289,6 +1289,7 @@ fn validate_approval_decision_and_fsm(
         verb: rule.verb,
         actor_label,
     })
+}
 }
 
 fn adjudicate_approval_disposition(
@@ -1572,22 +1573,17 @@ fn synthesize_approval_execution_plan(
 
 /// Single authoritative S6 approval resolution planning chip (`S6ApprovalResolutionPlan`).
 #[compile_chips(typed)]
-pub fn s6_approval_resolution_plan() -> impl CompositeChip<
-    S6ApprovalResolutionPolicyTable,
-    ApprovalResolutionRequest,
-    AdmittedApprovalResolutionPlan,
-> {
+pub fn s6_approval_resolution_plan() -> impl CompositeChip<S6ApprovalResolutionPolicyTable, ApprovalResolutionRequest, AdmittedApprovalResolutionPlan, > {
     StaticChain::bind_chips(
         "S6ApprovalResolutionPlan",
         "approval_resolution_request",
         "admitted_approval_resolution_plan",
         [
-            Chip::new(
-                "ValidateApprovalDecisionAndFsm",
+            Chip::new("L0FsmGuard",
                 "approval_resolution_request",
                 "validated_approval_resolution",
                 Effect::Pure,
-                validate_approval_decision_and_fsm,
+                l0_fsm_guard,
             ),
             Chip::new(
                 "AdjudicateApprovalDisposition",
@@ -2200,7 +2196,7 @@ mod tests {
         assert_eq!(
             insp.execution.iter().map(|s| s.chip.as_str()).collect::<Vec<_>>(),
             [
-                "ValidateApprovalDecisionAndFsm",
+                "L0FsmGuard",
                 "AdjudicateApprovalDisposition",
                 "SynthesizeApprovalExecutionPlan",
             ]

@@ -1,3 +1,5 @@
+import { bindTypedChips, chip } from './typed-chip.js';
+
 /**
  * AppSDK Pure Decision Chip for the Interactive CEO Floating Ball (`ceo-fab-chips.js`).
  *
@@ -240,7 +242,8 @@ export function clampCeoFabPosition({
   return { x: clampedX, y: clampedY };
 }
 
-export const UiCeoFabStateChip = {
+// cold: &UiProjectionPolicyTable
+export const UiCeoFabStateChip = bindTypedChips('UiCeoFabStateChip', 'ui_input', 'ui_output', [chip('ValidateUiCeoFabStateChip', 'ui_input', 'ui_mid', 'Pure', 'evaluateCeoFabState'), chip('ProjectUiCeoFabStateChip', 'ui_mid', 'ui_output', 'Pure', 'evaluateCeoFabState')], {
   id: 'UiCeoFabStateChip',
   consumes: ['AllTasksSnapshot', 'GlobalProjects', 'AuthoritativeProjection', 'ActiveIntakes', 'ViewRoute'],
   produces: ['CeoFabViewPlan', 'ClampedFabPosition'],
@@ -249,5 +252,4 @@ export const UiCeoFabStateChip = {
     CEO_FAB_VISUAL_STATE_TABLE,
   },
   evaluate: evaluateCeoFabState,
-  clampPosition: clampCeoFabPosition,
-};
+  clampPosition: clampCeoFabPosition,});

@@ -16,6 +16,7 @@
 //!
 //! All steps are 100% IO-free; persistence and scheduling execute in `ha-runtime`.
 
+use crate::l0_shared::{L0IdempotencyGate, l0_idempotency_gate};
 use crate::dag_sched_op::validate_task_wait_graph_admission;
 use crate::fsm::dispatch_policy_op::resolve_collab_delivery_event_id;
 use crate::fsm::object_coupling_table::TurnEndEffect;
@@ -574,11 +575,7 @@ fn resolve_task_create_route(
 
 /// Compile-time wired S4 Task create admission chip (`S4TaskCreateAdmission`).
 #[compile_chips(typed)]
-pub fn s4_task_create_admission() -> impl CompositeChip<
-    HashMap<String, TaskSnapshot>,
-    TaskCreateAdmissionRequest,
-    Result<AdmittedTaskCreate, KernelError>,
-> {
+pub fn s4_task_create_admission() -> impl CompositeChip<HashMap<String, TaskSnapshot>, TaskCreateAdmissionRequest, Result<AdmittedTaskCreate, KernelError>, > {
     StaticChain::bind_chips(
         "S4TaskCreateAdmission",
         "task_create_request",
@@ -644,10 +641,9 @@ pub struct WakeupIdempotencyChecked {
 }
 
 /// Step 1 of `s4_task_wakeup`: validates input source policy and detects duplicate delivery events.
-fn check_wakeup_idempotency<'a>(
-    ctx: &TaskWakeupContext<'a>,
-    req: TaskWakeupRequest<'a>,
-) -> Result<WakeupIdempotencyChecked, String> {
+impl<'a> L0IdempotencyGate<TaskWakeupContext<'a>> for TaskWakeupRequest<'a> {
+    type Output = WakeupIdempotencyChecked;
+    fn decide(ctx: &TaskWakeupContext<'a>, req: Self) -> Result<Self::Output, String> {
     let spec = classify_task_input_source(
         Some(req.source),
         req.source == "steer",
@@ -673,6 +669,7 @@ fn check_wakeup_idempotency<'a>(
         progress_note: req.progress_note.map(ToString::to_string),
         delivery_event_id: clean_ev,
     })
+}
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -791,12 +788,11 @@ pub fn s4_task_wakeup<'a>(
         "task_wakeup_request",
         "admitted_task_wakeup",
         [
-            Chip::new(
-                "CheckWakeupIdempotency",
+            Chip::new("L0IdempotencyGate",
                 "task_wakeup_request",
                 "wakeup_idempotency_checked",
                 Effect::Pure,
-                check_wakeup_idempotency,
+                l0_idempotency_gate,
             ),
             Chip::new(
                 "PlanTaskWakeupRoute",
@@ -2374,11 +2370,7 @@ fn plan_dead_upstream_audit_dispatch(
 /// Authoritative S4 compile-time-typed dead-upstream read-only audit dispatch chip.
 #[compile_chips(typed)]
 pub fn s4_dead_upstream_audit_dispatch<'a>(
-) -> impl CompositeChip<
-    DeadUpstreamAuditDispatchContext<'a>,
-    DeadUpstreamAuditDispatchRequest,
-    AdmittedDeadUpstreamAuditDispatch,
-> {
+) -> impl CompositeChip<DeadUpstreamAuditDispatchContext<'a>, DeadUpstreamAuditDispatchRequest, AdmittedDeadUpstreamAuditDispatch, > {
     StaticChain::bind_chips(
         "S4DeadUpstreamAuditDispatch",
         "dead_upstream_audit_dispatch_request",
@@ -2524,11 +2516,7 @@ fn build_dead_upstream_cleanup_task(
 /// Authoritative S4 compile-time-typed Stage-2 dead-upstream cleanup handoff chip.
 #[compile_chips(typed)]
 pub fn s4_dead_upstream_cleanup_handoff<'a>(
-) -> impl CompositeChip<
-    DeadUpstreamCleanupHandoffContext<'a>,
-    DeadUpstreamCleanupHandoffRequest,
-    AdmittedDeadUpstreamCleanupHandoff,
-> {
+) -> impl CompositeChip<DeadUpstreamCleanupHandoffContext<'a>, DeadUpstreamCleanupHandoffRequest, AdmittedDeadUpstreamCleanupHandoff, > {
     StaticChain::bind_chips(
         "S4DeadUpstreamCleanupHandoff",
         "dead_upstream_cleanup_handoff_request",
@@ -2590,7 +2578,7 @@ mod tests {
         let wakeup_insp = s4_task_wakeup().inspect();
         assert_eq!(
             wakeup_insp.execution.iter().map(|s| s.chip.as_str()).collect::<Vec<_>>(),
-            ["CheckWakeupIdempotency", "PlanTaskWakeupRoute"]
+            ["L0IdempotencyGate", "PlanTaskWakeupRoute"]
         );
         pipeline_runtime::graph_topology(&wakeup_insp.graph).unwrap();
         assert_eq!(wakeup_insp.graph.id, "S4TaskWakeup");
@@ -3508,4 +3496,38 @@ pub fn plan_managed_phase1_outcome(exited: bool, grace_elapsed: bool, aborted: b
     } else {
         ManagedPhase1Plan::TimedOut
     }
+}
+
+/// S4TimerWakeSettlementChip: pure timer-fire admission decision.
+pub fn timer_wake_settlement_action(
+    timer_present: bool,
+    target_inactive_or_delivered: bool,
+    agent_paused: bool,
+    agent_busy: bool,
+    idle_debounce_satisfied: bool,
+) -> Result<crate::fsm::TimerFireAdmissionAction, String> {
+    crate::fsm::evaluate_timer_fire_admission(crate::fsm::TimerFireAdmissionFacts {
+        timer_present,
+        target_inactive_or_delivered,
+        agent_paused,
+        agent_busy,
+        idle_debounce_satisfied,
+    })
+}
+
+/// S4DependencyDependentsSelectorChip: pure dependent candidate filter (queue readiness checked by caller).
+pub fn dependency_dependent_candidate(
+    archived: bool,
+    status: ha_types::TaskStatus,
+    paused: bool,
+    depends_on_task_id: bool,
+    active: bool,
+    queued: bool,
+) -> bool {
+    !archived
+        && matches!(status, ha_types::TaskStatus::Queued | ha_types::TaskStatus::Created)
+        && !paused
+        && depends_on_task_id
+        && !active
+        && !queued
 }

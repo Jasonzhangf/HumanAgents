@@ -189,7 +189,7 @@ pub static ONTOLOGY_SUBJECTS_TABLE: &[OntologySubjectRow] = &[
     subject("S11_PROJECTION", OntologyLayer::L3Peripheral, "crates/ha-operators/src/subjects/s11_projection.rs", "read-model projection for board lanes, project center summaries and bug views"),
 ];
 
-// @table:decisions module=objects object=OntologyObject
+// @table:objects module=objects object=OntologyObject
 pub static ONTOLOGY_OBJECTS_TABLE: &[OntologyObjectRow] = &[
     obj("Bug", S2, "bugId", "~/.humanagent/bugs.jsonl", "ProjectedBug, Board, API /api/bugs (invalidate on bug.*)", "crates/ha-runtime/src/bugs.rs", true),
     obj("Ticket", S3, "ticketId", "~/.humanagent/tickets.jsonl", "AgentState.tickets, Board (invalidate on ticket.*)", "crates/ha-runtime/src/tickets.rs", true),
