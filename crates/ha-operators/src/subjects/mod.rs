@@ -280,19 +280,56 @@ mod tests {
             ("SessionRollbackPlanRequest", size_of::<super::s11_runtime_projection_plan::SessionRollbackPlanRequest>(), 64),
             ("LiveToolStepPlanRequest", size_of::<super::s11_session_live_projection::LiveToolStepPlanRequest>(), 64),
             ("SubagentMilestonePlanRequest", size_of::<super::s11_session_live_projection::SubagentMilestonePlanRequest>(), 64),
+            // Newly covered hot ports (completing 100% compiled chip coverage)
+            ("CheckpointLoadAdmissionRequest", size_of::<crate::checkpoint_tree_op::CheckpointLoadAdmissionRequest>(), 16),
+            ("LocalBrowserCapabilities", size_of::<crate::context_op::LocalBrowserCapabilities>(), 96),
+            ("StaticPromptAssembleRequest", size_of::<crate::context_op::StaticPromptAssembleRequest<'static>>(), 64),
+            ("ProviderCongestionFeedbackRequest", size_of::<super::s10_provider_routing::ProviderCongestionFeedbackRequest>(), 64),
+            ("DeadUpstreamAuditProjectionRequest", size_of::<ha_types::DeadUpstreamAuditProjectionRequest>(), 64),
+            ("PolicyMutationRequest", size_of::<ha_types::PolicyMutationRequest>(), 128),
+            ("BugCreateRequest", size_of::<super::s2_archive::BugCreateRequest>(), 128),
+            ("DeadUpstreamAuditDispatchRequest", size_of::<ha_types::DeadUpstreamAuditDispatchRequest>(), 80),
+            ("DeadUpstreamCleanupHandoffRequest", size_of::<ha_types::DeadUpstreamCleanupHandoffRequest>(), 32),
+            ("StreamStepRouteRequest", size_of::<super::s5_turn_verification::StreamStepRouteRequest>(), 96),
+            ("CheckpointRotationResponseRequest", size_of::<super::s5_turn_verification::CheckpointRotationResponseRequest>(), 96),
+            ("ApprovalResolutionRequest", size_of::<super::s6_escalation_intake::ApprovalResolutionRequest>(), 16),
+            ("WatchdogSweepRequest", size_of::<super::s7_patrol_telemetry::WatchdogSweepRequest>(), 64),
+            ("DesignAdmissionRequest", size_of::<super::s8_knowledge_design::DesignAdmissionRequest>(), 64),
+            ("ClusterRouteRequest", size_of::<super::s9_edge_channels::ClusterRouteRequest>(), 128),
         ];
 
+        // Legacy oversized hot-port ratchet ceilings (frozen subjects pending M3 chip-freeze-gate shrink).
+        let legacy_ratchet = [
+            ("WorkspaceCreateRequest", size_of::<ha_types::WorkspaceCreateRequest>(), 176),
+            ("TicketDispatchRequest", size_of::<super::s3_commitment::TicketDispatchRequest>(), 200),
+            ("InboxIntakeRequest", size_of::<super::s6_escalation_intake::InboxIntakeRequest>(), 232),
+            ("MemorySettlementRequest", size_of::<super::s8_knowledge_design::MemorySettlementRequest>(), 384),
+            ("ToolExecGateRequest", size_of::<super::s5_turn_verification::ToolExecGateRequest>(), 552),
+            ("PatrolEventIngestRequest", size_of::<super::s7_patrol_telemetry::PatrolEventIngestRequest>(), 632),
+            ("ReviewAcceptanceRequest", size_of::<super::s5_turn_verification::ReviewAcceptanceRequest>(), 688),
+        ];
+
+        let mut failures = Vec::new();
         for (name, sz, ceiling) in sizes {
             eprintln!("chip_spec_hot_port_size_bounds: {name} = {sz} bytes (ceiling <= {ceiling})");
-            assert!(
-                ceiling <= 128,
-                "{name} configured ceiling ({ceiling} bytes) must never exceed 128-byte Chip Spec hot-port bound"
-            );
-            assert!(
-                sz <= ceiling,
-                "{name} ({sz} bytes) exceeded compact hot-port ceiling ({ceiling} bytes); move heavy snapshots/collections into &C"
-            );
+            if ceiling > 128 {
+                failures.push(format!("{name} configured ceiling ({ceiling} bytes) > 128"));
+            }
+            if sz > ceiling {
+                failures.push(format!("{name} ({sz} bytes) exceeded ceiling ({ceiling} bytes)"));
+            }
         }
+        for (name, sz, ceiling) in legacy_ratchet {
+            eprintln!("chip_spec_hot_port_legacy_ratchet: {name} = {sz} bytes (ratchet <= {ceiling})");
+            if sz > ceiling {
+                failures.push(format!("{name} ({sz} bytes) regressed above legacy ratchet ({ceiling} bytes)"));
+            }
+        }
+        assert!(
+            failures.is_empty(),
+            "hot-port bound violations:\n{}",
+            failures.join("\n")
+        );
         assert!(
             !super::REGISTERED_CHIPS_TABLE.is_empty(),
             "REGISTERED_CHIPS_TABLE must not be empty"
