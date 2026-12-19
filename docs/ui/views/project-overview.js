@@ -72,13 +72,6 @@ export function renderInternalUrgentProgressHtml(item) {
   return { pillsHtml, guidanceText };
 }
 
-// @table:ui object=OverviewGoalSource kind=overview_goal_sources module=project_overview
-export const GOAL_SOURCE_LABEL_TABLE = {
-  requirements_file: '项目需求文档',
-  active_root_task: '当前活跃目标',
-  project_workspace: '项目工作区',
-};
-
 // @table:ui object=OverviewDeliveryOutcome kind=overview_delivery_outcomes module=project_overview
 export const DELIVERY_OUTCOME_LABEL_TABLE = {
   verified_delivered: '已审查交付',
@@ -427,7 +420,6 @@ export function renderProjectCenterOverview(containerEl, data = {}, callbacks = 
     return;
   }
 
-  const goal = overview.goal || {};
   const kpis = overview.kpis || {};
   const tiered = overview.tieredOverview || null;
   const isGlobalCeoScope = Boolean(tiered ? tiered.isGlobalCeoScope : projectId === 'global');
@@ -468,12 +460,6 @@ export function renderProjectCenterOverview(containerEl, data = {}, callbacks = 
   const humanUrgentCount = Number(summaryCounts.humanUrgent ?? humanUrgentEntries.length);
   const internalUrgentCount = Number(summaryCounts.internalUrgent ?? internalUrgentEntries.length);
 
-  // Goal banner only shown for single-project scopes with requirements file or legacy mock without tieredOverview
-  const goalTitle = goal.title || center?.projectName || proj?.name || projectId || '项目目标';
-  const goalStage = goal.currentStage || '';
-  const goalSourceLabel = GOAL_SOURCE_LABEL_TABLE[goal.source] || '';
-  const reqPath = goal.requirementsPath || '';
-  const showGoalCard = !isGlobalCeoScope && (goal.source === 'requirements_file' || !tiered);
   const swarmState = !isGlobalCeoScope && projectId && projectId !== 'global'
     ? resolveProjectSwarmConcurrency(center, proj)
     : null;
@@ -502,22 +488,6 @@ export function renderProjectCenterOverview(containerEl, data = {}, callbacks = 
       <div class="pc-swarm-hint" data-pc-swarm-hint="1">${swarmState.highConcurrency
         ? `总并发 ${esc(swarmState.maxConcurrency)} · 交互 Agent + 最多 ${esc(swarmState.maxParallelFanout)} 路并行 Worker`
         : `总并发 ${esc(swarmState.maxConcurrency)} · 仅交互 Agent + 隐式 Agent 串行推进，禁止多路 Worker 扇出`}</div>
-    </section>
-  ` : '';
-  const goalCardHtml = showGoalCard ? `
-    <section class="pc-goal-card" data-pc-section="goal">
-      <div class="pc-goal-head">
-        <div>
-          <div class="pc-goal-kicker">项目目标${goalSourceLabel ? ` · ${esc(goalSourceLabel)}` : ''}</div>
-          <h4 class="pc-goal-title">${esc(goalTitle)}</h4>
-        </div>
-        ${reqPath ? `<button type="button" class="subtle-btn pc-touch-btn" data-pc-open-req="${esc(reqPath)}" title="${esc(reqPath)}">查看项目需求 →</button>` : ''}
-      </div>
-      <div class="pc-goal-meta">
-        ${goalStage ? `<span class="pc-stage-pill">当前阶段：${esc(goalStage)}</span>` : ''}
-        ${loading ? '<span class="muted">同步中…</span>' : ''}
-        ${error ? `<span class="pc-err-inline">刷新失败：${esc(error)}</span>` : ''}
-      </div>
     </section>
   ` : '';
 
@@ -930,7 +900,6 @@ export function renderProjectCenterOverview(containerEl, data = {}, callbacks = 
 
   const nextHtml = `
     <div class="pc-overview" data-pc-overview-proj="${esc(projectId)}" data-pc-overview-tab-active="${esc(activeOverviewTab)}">
-      ${goalCardHtml}
       ${swarmBarHtml}
       ${summaryStripHtml}
       ${urgentHtml}
@@ -961,11 +930,6 @@ export function renderProjectCenterOverview(containerEl, data = {}, callbacks = 
   });
 
   // Bind interactive targets cleanly
-  containerEl.querySelector('[data-pc-open-req]')?.addEventListener('click', (ev) => {
-    const req = ev.currentTarget.getAttribute('data-pc-open-req');
-    if (req) openDoc?.(req, projectCwd);
-  });
-
   if (swarmState) {
     const applySwarmUpdate = async (action) => {
       const payload = buildSwarmConcurrencyUpdate(swarmState, action);

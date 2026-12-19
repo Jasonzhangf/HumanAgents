@@ -99,8 +99,12 @@ function normalizeStoredMemoryGroups(data, query = '') {
   return groupMemoryItemsByScope(filtered);
 }
 
-export function computeMemoryRenderSignature(scopeKey, activeTab, searchQuery, pendingGroups, storedGroups, autoReject, reconcileData, checkedIds = []) {
-  const parts = [scopeKey, `tab:${activeTab}`, `chk:${checkedIds.join(',')}`, `q:${searchQuery || ''}`, autoReject ? 'auto:1' : 'auto:0'];
+export function computeMemoryRenderSignature(scopeKey, activeTab, searchQuery, pendingGroups, storedGroups, autoReject, reconcileData, checkedIds = [], projectRequirements = null) {
+  const reqEntries = Array.isArray(projectRequirements?.entries) ? projectRequirements.entries : [];
+  const reqSig = projectRequirements?.path
+    ? `REQ:${projectRequirements.path}|${reqEntries.length}|${projectRequirements.markdown ? projectRequirements.markdown.length : 0}`
+    : 'REQ:none';
+  const parts = [scopeKey, `tab:${activeTab}`, `chk:${checkedIds.join(',')}`, `q:${searchQuery || ''}`, autoReject ? 'auto:1' : 'auto:0', reqSig];
   const run = reconcileData?.latestRun || null;
   if (run) {
     parts.push(['R', run.runId || '', run.status || '', run.summary || '', String(run.checkedCount ?? 0), String(run.conflictCount ?? 0), run.finishedAt || ''].join('\u001f'));
@@ -346,6 +350,42 @@ function renderMemoryStreamHtml(groups, activeTab, searchQuery, checkedSet = new
   return `${toolbarHtml}<div class="mem-stream">${groupsHtml}</div>`;
 }
 
+function renderProjectRequirementsSectionHtml(projectRequirements) {
+  if (!projectRequirements || !projectRequirements.path) return '';
+  const entries = Array.isArray(projectRequirements.entries) ? projectRequirements.entries : [];
+  const relPath = String(projectRequirements.relPath || projectRequirements.path || '');
+  const countLabel = projectRequirements.format === 'appsdk_json'
+    ? `${entries.length} 条生效需求`
+    : 'Markdown 文档';
+  const bodyHtml = projectRequirements.format === 'appsdk_json'
+    ? (entries.length > 0
+      ? entries.map((entry) => `
+          <div class="mem-req-entry">
+            <div class="mem-req-entry-meta">
+              <span class="mem-meta-chip is-mono">${esc(entry.id || 'req')}</span>
+              ${entry.version ? `<span class="mem-meta-chip">v${esc(entry.version)}</span>` : ''}
+            </div>
+            <div class="md-body">${renderMarkdown(String(entry.text || ''))}</div>
+          </div>
+        `).join('')
+      : '<div class="muted" style="font-size:12px;">当前需求文件无生效条目。</div>')
+    : `<div class="md-body">${renderMarkdown(String(projectRequirements.markdown || ''))}</div>`;
+
+  return `
+    <details class="mem-req-collapsible" data-mem-section="project-requirements">
+      <summary class="mem-req-summary">
+        <span class="mem-req-summary-left">
+          <span class="mem-req-title">项目需求文档</span>
+          <span class="mem-count-pill">${esc(countLabel)}</span>
+          <span class="mem-meta-chip is-mono">${esc(relPath)}</span>
+        </span>
+        <button type="button" class="subtle-btn mem-btn" data-mem-open-doc="${esc(projectRequirements.path)}" data-mem-doc-cwd="${esc(projectRequirements.cwd || '')}" title="${esc(projectRequirements.path)}">查看原文 →</button>
+      </summary>
+      <div class="mem-req-body">${bodyHtml}</div>
+    </details>
+  `;
+}
+
 export function renderMemoryApprovalsFromData(containerEl, projectId, bundle, { forceRedraw = false } = {}) {
   const scopeKey = projectId ? `proj:${projectId}` : 'global';
   const pendingData = bundle?.pendingData || null;
@@ -375,6 +415,7 @@ export function renderMemoryApprovalsFromData(containerEl, projectId, bundle, { 
   state.lastMemoryCenterFlatIds = pendingFlat.map((it) => it.id || it.candidateId || '').filter(Boolean);
 
   const autoReject = isMemoryAutoRejectEnabled();
+  const projectRequirements = storedData?.projectRequirements || null;
   const nextSig = computeMemoryRenderSignature(
     scopeKey,
     activeTab,
@@ -384,6 +425,7 @@ export function renderMemoryApprovalsFromData(containerEl, projectId, bundle, { 
     autoReject,
     reconcileData,
     checkedIds,
+    projectRequirements,
   );
   const stillSameScope = Boolean(containerEl.querySelector('.mem-approvals-root')) && containerEl.dataset.memViewScope === scopeKey;
 
@@ -423,6 +465,7 @@ export function renderMemoryApprovalsFromData(containerEl, projectId, bundle, { 
     ${headerHtml}
     ${renderMemoryReconcileSectionHtml(reconcileData)}
     ${renderMemoryStreamHtml(activeGroups, activeTab, searchQuery, state.selectedMemoryReviewIds, state.memoryDraftNotes)}
+    ${activeTab === 'stored' ? renderProjectRequirementsSectionHtml(projectRequirements) : ''}
   </div>`;
 
   const doRender = () => { containerEl.innerHTML = html; };

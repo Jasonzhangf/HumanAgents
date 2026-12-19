@@ -679,8 +679,8 @@ for (const [actionId, rule] of Object.entries(UI_NAV_ACTION_TABLE)) {
       },
     },
   });
-  assert.match(emptyAttnEl.innerHTML, /交付项目中心/);
-  assert.match(emptyAttnEl.innerHTML, /查看项目需求 →/);
+  assert.doesNotMatch(emptyAttnEl.innerHTML, /data-pc-section="goal"/, 'Overview must not pin requirements goal banner at top');
+  assert.doesNotMatch(emptyAttnEl.innerHTML, /查看项目需求 →/);
   assert.match(emptyAttnEl.innerHTML, /3 \/ 5/);
   assert.match(emptyAttnEl.innerHTML, /data-pc-open-goal-board="root-1"/);
   assert.doesNotMatch(emptyAttnEl.innerHTML, /data-pc-section="needs-attention"/, 'empty needsAttention must not render Needs Attention section');
@@ -888,6 +888,78 @@ for (const [actionId, rule] of Object.entries(UI_NAV_ACTION_TABLE)) {
   assert.match(swarmOverviewEl.innerHTML, /\/tmp\/swarm-shot\.png/);
   assert.match(swarmOverviewEl.innerHTML, /已验证视觉排版/);
   assert.match(swarmOverviewEl.innerHTML, /Worker A/);
+
+  // Single-project Overview suppresses top requirements goal banner (moved to Memory Center)
+  const reqOverviewEl = makeFakeContainer();
+  renderProjectCenterOverview(reqOverviewEl, {
+    proj: { id: 'proj-req', name: 'ReqDemo' },
+    center: {
+      projectId: 'proj-req',
+      projectName: 'ReqDemo',
+      overview: {
+        goal: {
+          title: '不应出现在总览顶部',
+          currentStage: '执行中',
+          source: 'requirements_file',
+          requirementsPath: '/repo/.appsdk/requirements.json',
+        },
+        kpis: { inProgress: 0, pendingReview: 0, waiting: 0, needsAttention: 0 },
+        executingNow: [],
+        workGoals: [],
+        historicalGoals: [],
+        needsAttention: [],
+        recentDeliverables: [],
+      },
+    },
+  });
+  assert.doesNotMatch(reqOverviewEl.innerHTML, /data-pc-section="goal"/, 'Overview must not pin requirements banner at top');
+  assert.doesNotMatch(reqOverviewEl.innerHTML, /不应出现在总览顶部/);
+
+  // Memory Center renders project requirements as a default-collapsed <details> below stored memories
+  const { renderMemoryApprovalsFromData } = await import('../../docs/ui/views/memory-approvals.js');
+  const { state: uiState } = await import('../../docs/ui/state/store.js');
+  const prevTab = uiState.memoryCenterTab;
+  const prevDoc = globalThis.document;
+  if (!globalThis.document) {
+    globalThis.document = { activeElement: null };
+  }
+  try {
+    const reqBundle = {
+      pendingData: { items: [] },
+      reconcileData: { openCount: 0, conflicts: [] },
+      storedData: {
+        total: 1,
+        items: [{ id: 'm1', title: '已入库规则', content: '正文', scope: 'project_memory', projectId: 'proj-req', sourceFile: 'memory/projects/proj-req.md' }],
+        projectRequirements: {
+          projectId: 'proj-req',
+          relPath: '.appsdk/requirements.json',
+          path: '/repo/.appsdk/requirements.json',
+          cwd: '/repo',
+          format: 'appsdk_json',
+          title: '项目需求',
+          entries: [{ id: 'r1', version: 2, text: '只做核心功能' }],
+          markdown: null,
+        },
+      },
+    };
+    const memStoredEl = makeFakeContainer();
+    uiState.memoryCenterTab = 'stored';
+    renderMemoryApprovalsFromData(memStoredEl, 'proj-req', reqBundle, { forceRedraw: true });
+    const streamIdx = memStoredEl.innerHTML.indexOf('class="mem-stream"');
+    const reqIdx = memStoredEl.innerHTML.indexOf('data-mem-section="project-requirements"');
+    assert.ok(streamIdx >= 0 && reqIdx > streamIdx, 'project requirements must render below stored memory stream');
+    assert.match(memStoredEl.innerHTML, /<details class="mem-req-collapsible" data-mem-section="project-requirements">/);
+    assert.doesNotMatch(memStoredEl.innerHTML, /<details[^>]*data-mem-section="project-requirements"[^>]*\bopen\b/);
+
+    const memPendingEl = makeFakeContainer();
+    uiState.memoryCenterTab = 'pending';
+    renderMemoryApprovalsFromData(memPendingEl, 'proj-req', reqBundle, { forceRedraw: true });
+    assert.doesNotMatch(memPendingEl.innerHTML, /data-mem-section="project-requirements"/);
+  } finally {
+    uiState.memoryCenterTab = prevTab;
+    if (prevDoc === undefined) delete globalThis.document;
+    else globalThis.document = prevDoc;
+  }
 }
 
 // Verify narrow-screen Live Zone opens automatically when an active intake/rerun is present
