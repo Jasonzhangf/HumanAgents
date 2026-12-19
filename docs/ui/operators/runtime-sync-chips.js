@@ -1,3 +1,5 @@
+import { bindTypedChips, chip } from './typed-chip.js';
+
 /**
  * AppSDK Four-Slot Pure Decision Circuit for UI Runtime Synchronization (`runtime-sync-chips.js`).
  *
@@ -859,7 +861,7 @@ function evaluateSseFlushBatch(hotInput = {}, coldOverride = null) {
   };
 }
 
-export const UiBootTierPlanChip = {
+export const UiBootTierPlanChip = bindTypedChips('UiBootTierPlanChip', 'ui_input', 'ui_output', [chip('ValidateUiBootTierPlanChip', 'ui_input', 'ui_mid', 'Pure', 'evaluateBootTierPlan'), chip('ProjectUiBootTierPlanChip', 'ui_mid', 'ui_output', 'Pure', 'evaluateBootTierPlan')], {
   id: 'UiBootTierPlanChip',
   consumes: ['NavEpochState', 'ModuleLoadSpec', 'SessionVisibility'],
   produces: ['BootRefreshAdmissionPlan', 'Tier1PreloadPlan', 'PostRefreshTrailingPlan'],
@@ -870,10 +872,9 @@ export const UiBootTierPlanChip = {
     UI_POST_REFRESH_TRAILING_TABLE,
   },
   evaluate: evaluateBootTierPlan,
-  evaluateTrailing: evaluatePostRefreshTrailing,
-};
+  evaluateTrailing: evaluatePostRefreshTrailing,});
 
-export const UiSseIntakeChip = {
+export const UiSseIntakeChip = bindTypedChips('UiSseIntakeChip', 'ui_input', 'ui_output', [chip('ValidateUiSseIntakeChip', 'ui_input', 'ui_mid', 'Pure', 'evaluateSseDeltaIntake'), chip('ProjectUiSseIntakeChip', 'ui_mid', 'ui_output', 'Pure', 'evaluateSseDeltaIntake')], {
   id: 'UiSseIntakeChip',
   consumes: ['SseRawDeltaSignal', 'ActiveViewContext', 'LifecycleWatchdogSignal'],
   produces: ['SseIntakePlan'],
@@ -884,10 +885,9 @@ export const UiSseIntakeChip = {
     UI_SSE_LIFECYCLE_INTAKE_TABLE,
   },
   evaluate: evaluateSseDeltaIntake,
-  evaluateLifecycle: evaluateSseLifecycleIntake,
-};
+  evaluateLifecycle: evaluateSseLifecycleIntake,});
 
-export const UiSseFlushBatchChip = {
+export const UiSseFlushBatchChip = bindTypedChips('UiSseFlushBatchChip', 'ui_input', 'ui_output', [chip('ValidateUiSseFlushBatchChip', 'ui_input', 'ui_mid', 'Pure', 'evaluateSseFlushBatch'), chip('ProjectUiSseFlushBatchChip', 'ui_mid', 'ui_output', 'Pure', 'evaluateSseFlushBatch')], {
   id: 'UiSseFlushBatchChip',
   consumes: ['PendingSseLedgerSnapshot', 'NavEpochState', 'ModuleLoadSpec'],
   produces: ['SseFlushBatchPlan'],
@@ -896,6 +896,5 @@ export const UiSseFlushBatchChip = {
     UI_SSE_FLUSH_CONFIG_TABLE,
     UI_SSE_FLUSH_MODE_TABLE,
   },
-  evaluate: evaluateSseFlushBatch,
-};
+  evaluate: evaluateSseFlushBatch,});
 

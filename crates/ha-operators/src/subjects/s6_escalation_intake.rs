@@ -2200,7 +2200,7 @@ mod tests {
         assert_eq!(
             insp.execution.iter().map(|s| s.chip.as_str()).collect::<Vec<_>>(),
             [
-                "ValidateApprovalDecisionAndFsm",
+                "L0FsmGuard",
                 "AdjudicateApprovalDisposition",
                 "SynthesizeApprovalExecutionPlan",
             ]

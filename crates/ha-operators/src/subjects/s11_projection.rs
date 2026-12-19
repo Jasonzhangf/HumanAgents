@@ -1185,7 +1185,7 @@ mod tests {
                 .iter()
                 .map(|s| s.chip.as_str())
                 .collect::<Vec<_>>(),
-            ["ValidateBoardProjectionScope", "EvaluateBoardProjection"]
+            ["L0ScopeGuard", "EvaluateBoardProjection"]
         );
         pipeline_runtime::graph_topology(&board_insp.graph).unwrap();
         assert_eq!(board_insp.graph.id, "S11BoardProjection");
@@ -1197,7 +1197,7 @@ mod tests {
                 .iter()
                 .map(|s| s.chip.as_str())
                 .collect::<Vec<_>>(),
-            ["ValidateBugViewInputs", "EvaluateBugViewProjection"]
+            ["L0ScopeGuard", "EvaluateBugViewProjection"]
         );
         pipeline_runtime::graph_topology(&bug_insp.graph).unwrap();
         assert_eq!(bug_insp.graph.id, "S11BugViewProjection");
@@ -1209,7 +1209,7 @@ mod tests {
                 .iter()
                 .map(|s| s.chip.as_str())
                 .collect::<Vec<_>>(),
-            ["SelectDeadUpstreamAudits", "ProjectDeadUpstreamAuditPhases"]
+            ["L0FilterProjection", "ProjectDeadUpstreamAuditPhases"]
         );
         pipeline_runtime::graph_topology(&dead_insp.graph).unwrap();
         assert_eq!(dead_insp.graph.id, "S11DeadUpstreamAuditProjection");

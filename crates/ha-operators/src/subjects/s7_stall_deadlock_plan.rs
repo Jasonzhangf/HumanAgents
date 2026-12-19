@@ -1039,7 +1039,7 @@ mod tests {
         assert_eq!(insp_a.graph.id, "S7ActiveStallSweepPlan");
         assert_eq!(
             insp_a.execution.iter().map(|s| s.chip.as_str()).collect::<Vec<_>>(),
-            ["FilterDelegatedStandbySamples", "AdjudicateStallRestartCandidates"]
+            ["L0ThresholdFold", "AdjudicateStallRestartCandidates"]
         );
         pipeline_runtime::graph_topology(&insp_a.graph).unwrap();
 

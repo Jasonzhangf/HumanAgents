@@ -1,3 +1,5 @@
+import { bindTypedChips, chip } from './typed-chip.js';
+
 /**
  * AppSDK Four-Slot Pure Decision Circuit for Project Graph DAG & Multi-Model Design Mode (`graph-design-chips.js`).
  *
@@ -1183,7 +1185,7 @@ function evaluateDesignApprovedResultPlan(session, policyOverride = null) {
   };
 }
 
-export const UiGraphSubgraphAndTreeChip = {
+export const UiGraphSubgraphAndTreeChip = bindTypedChips('UiGraphSubgraphAndTreeChip', 'ui_input', 'ui_output', [chip('ValidateUiGraphSubgraphAndTreeChip', 'ui_input', 'ui_mid', 'Pure', 'evaluateGraphOverviewPlan'), chip('ProjectUiGraphSubgraphAndTreeChip', 'ui_mid', 'ui_output', 'Pure', 'evaluateGraphOverviewPlan')], {
   id: 'UiGraphSubgraphAndTreeChip',
   consumes: ['ProjectCenterGraphPayload', 'GraphFilterOptions'],
   produces: ['FilteredSubgraph', 'FallbackDecompositionTrees', 'GraphOverviewPlan'],
@@ -1194,10 +1196,9 @@ export const UiGraphSubgraphAndTreeChip = {
   },
   evaluate: evaluateGraphOverviewPlan,
   filterByLeader: filterGraphByLeader,
-  buildFallbackTrees: buildFallbackTreesFromGraph,
-};
+  buildFallbackTrees: buildFallbackTreesFromGraph,});
 
-export const UiGraphDagLayoutAndStyleChip = {
+export const UiGraphDagLayoutAndStyleChip = bindTypedChips('UiGraphDagLayoutAndStyleChip', 'ui_input', 'ui_output', [chip('ValidateUiGraphDagLayoutAndStyleChip', 'ui_input', 'ui_mid', 'Pure', 'computeDagLayout'), chip('ProjectUiGraphDagLayoutAndStyleChip', 'ui_mid', 'ui_output', 'Pure', 'computeDagLayout')], {
   id: 'UiGraphDagLayoutAndStyleChip',
   consumes: ['SubgraphNodes', 'SubgraphEdges', 'MemberStatusSchemas'],
   produces: ['PositionedDagLayout', 'SvgBezierEdgeRoutes', 'GraphNodeCardPlan'],
@@ -1215,10 +1216,9 @@ export const UiGraphDagLayoutAndStyleChip = {
   estimateHeight: estimateGraphNodeHeight,
   resolveEdgeStyle: resolveGraphEdgeStyle,
   resolveSocketStyle: resolveGraphSocketStyle,
-  resolveFocusTab: resolveGraphNodeFocusTab,
-};
+  resolveFocusTab: resolveGraphNodeFocusTab,});
 
-export const UiDesignSessionControlChip = {
+export const UiDesignSessionControlChip = bindTypedChips('UiDesignSessionControlChip', 'ui_input', 'ui_output', [chip('ValidateUiDesignSessionControlChip', 'ui_input', 'ui_mid', 'Pure', 'evaluateDesignControlBarPlan'), chip('ProjectUiDesignSessionControlChip', 'ui_mid', 'ui_output', 'Pure', 'evaluateDesignControlBarPlan')], {
   id: 'UiDesignSessionControlChip',
   consumes: ['DesignSessionSnapshot', 'ProvidersPoolConfig', 'DesignNavFilter'],
   produces: ['DesignSelectionState', 'DesignControlBarPlan', 'DesignMessageSubmitPlan'],
@@ -1238,10 +1238,9 @@ export const UiDesignSessionControlChip = {
   getProviderModels,
   buildDefaultParticipants,
   buildNextParticipant: buildNextDraftParticipant,
-  resolveTraceTaskId: resolveParticipantLatestTraceTaskId,
-};
+  resolveTraceTaskId: resolveParticipantLatestTraceTaskId,});
 
-export const UiDesignRoundFeedAndResultChip = {
+export const UiDesignRoundFeedAndResultChip = bindTypedChips('UiDesignRoundFeedAndResultChip', 'ui_input', 'ui_output', [chip('ValidateUiDesignRoundFeedAndResultChip', 'ui_input', 'ui_mid', 'Pure', 'evaluateDesignGroupChatFeedPlan'), chip('ProjectUiDesignRoundFeedAndResultChip', 'ui_mid', 'ui_output', 'Pure', 'evaluateDesignGroupChatFeedPlan')], {
   id: 'UiDesignRoundFeedAndResultChip',
   consumes: ['DesignSessionSnapshot'],
   produces: ['DesignMemberBarPlan', 'DesignGroupChatFeedPlan', 'DesignApprovedResultPlan'],
@@ -1255,6 +1254,5 @@ export const UiDesignRoundFeedAndResultChip = {
   evaluateMemberBar: evaluateDesignMemberBarPlan,
   evaluateApprovedResult: evaluateDesignApprovedResultPlan,
   isLongMarkdown,
-  formatElapsedSince: formatDesignElapsedSince,
-};
+  formatElapsedSince: formatDesignElapsedSince,});
 

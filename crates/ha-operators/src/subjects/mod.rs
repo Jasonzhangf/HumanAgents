@@ -110,7 +110,6 @@ const fn sealed_chip(id: &'static str, domain: &'static str) -> RegisteredChipEn
 /// Enforced at compile time by `crates/ha-operators/build.rs` gate `[G9]`.
 pub const REGISTERED_CHIPS_TABLE: &[RegisteredChipEntry] = &[
     // Non-subjects operator chips (3)
-    compiled_chip("adjudicate_checkpoint_load_plan", "checkpoint_tree_op"),
     compiled_chip("s5_local_browser_strategy_plan", "context_op"),
     compiled_chip("s5_static_system_prompt_plan", "context_op"),
     // s1: governance (2)

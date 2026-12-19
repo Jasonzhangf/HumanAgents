@@ -1,3 +1,5 @@
+import { bindTypedChips, chip } from './typed-chip.js';
+
 /**
  * AppSDK Four-Slot Pure Decision Circuit for Session Task Actions & Overlays (`task-action-chips.js`).
  *
@@ -609,7 +611,7 @@ function evaluateRerunBannerPlan({ seq = 0, message = null, currentAgentKey = ''
   };
 }
 
-export const UiWaitingAnswerRouteChip = {
+export const UiWaitingAnswerRouteChip = bindTypedChips('UiWaitingAnswerRouteChip', 'ui_input', 'ui_output', [chip('ValidateUiWaitingAnswerRouteChip', 'ui_input', 'ui_mid', 'Pure', 'evaluateWaitingAnswerPlan'), chip('ProjectUiWaitingAnswerRouteChip', 'ui_mid', 'ui_output', 'Pure', 'evaluateWaitingAnswerPlan')], {
   id: 'UiWaitingAnswerRouteChip',
   consumes: ['WaitingFormSubmission', 'MultiChoiceSelectionSet', 'ProjectAgentDirectory'],
   produces: ['WaitingAnswerSendPlan', 'MultiChoiceToggleViewPlan'],
@@ -618,10 +620,9 @@ export const UiWaitingAnswerRouteChip = {
     UI_WAITING_ANSWER_ROUTE_TABLE,
   },
   evaluate: evaluateWaitingAnswerPlan,
-  evaluateOptionToggle: evaluateAskOptionTogglePlan,
-};
+  evaluateOptionToggle: evaluateAskOptionTogglePlan,});
 
-export const UiOverlayAndPopoverChip = {
+export const UiOverlayAndPopoverChip = bindTypedChips('UiOverlayAndPopoverChip', 'ui_input', 'ui_output', [chip('ValidateUiOverlayAndPopoverChip', 'ui_input', 'ui_mid', 'Pure', 'evaluateDiffPopoverPlacement'), chip('ProjectUiOverlayAndPopoverChip', 'ui_mid', 'ui_output', 'Pure', 'evaluateDiffPopoverPlacement')], {
   id: 'UiOverlayAndPopoverChip',
   consumes: ['AnchorAndViewportRects', 'EncodedDiffAttributes', 'LightboxGalleryState', 'TopDockAndPillState'],
   produces: ['PopoverPlacementPlan', 'ParsedFileChanges', 'LightboxStepPlan', 'TopDockPillStatePlan', 'EscapeDismissPlan'],
@@ -635,10 +636,9 @@ export const UiOverlayAndPopoverChip = {
   parseCardFiles: parseEditedCardFilesAttrs,
   evaluateLightbox: evaluateLightboxStepPlan,
   evaluateTopDockPill: evaluateTopDockAndPillPlan,
-  evaluateEscape: evaluateEscapeDismissPlan,
-};
+  evaluateEscape: evaluateEscapeDismissPlan,});
 
-export const UiSessionCardFocusAndBatchChip = {
+export const UiSessionCardFocusAndBatchChip = bindTypedChips('UiSessionCardFocusAndBatchChip', 'ui_input', 'ui_output', [chip('ValidateUiSessionCardFocusAndBatchChip', 'ui_input', 'ui_mid', 'Pure', 'evaluateSessionCardClickPlan'), chip('ProjectUiSessionCardFocusAndBatchChip', 'ui_mid', 'ui_output', 'Pure', 'evaluateSessionCardClickPlan')], {
   id: 'UiSessionCardFocusAndBatchChip',
   consumes: ['BoardBatchSelectionTokens', 'SessionFeedClickFacts', 'ChatMessageSnapshot', 'AuditCreatedTask'],
   produces: ['BoardBatchAuditPlan', 'SessionCardClickPlan', 'RerunBannerPlan', 'TaskNavigationPayload', 'ComposerTargetRef'],
@@ -654,6 +654,5 @@ export const UiSessionCardFocusAndBatchChip = {
   evaluateRerun: evaluateRerunBannerPlan,
   evaluateNav: evaluateTaskNavPayload,
   evaluateAuditNav: evaluateAuditCreatedTaskNav,
-  evaluateAgentDrillNav: evaluateCallchainAgentDrillNav,
-};
+  evaluateAgentDrillNav: evaluateCallchainAgentDrillNav,});
 

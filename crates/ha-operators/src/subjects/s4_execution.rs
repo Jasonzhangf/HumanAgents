@@ -2590,7 +2590,7 @@ mod tests {
         let wakeup_insp = s4_task_wakeup().inspect();
         assert_eq!(
             wakeup_insp.execution.iter().map(|s| s.chip.as_str()).collect::<Vec<_>>(),
-            ["CheckWakeupIdempotency", "PlanTaskWakeupRoute"]
+            ["L0IdempotencyGate", "PlanTaskWakeupRoute"]
         );
         pipeline_runtime::graph_topology(&wakeup_insp.graph).unwrap();
         assert_eq!(wakeup_insp.graph.id, "S4TaskWakeup");

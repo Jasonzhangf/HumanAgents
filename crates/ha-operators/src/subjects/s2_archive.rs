@@ -489,7 +489,7 @@ mod tests {
         let transition_names: Vec<_> = transition_insp.execution.iter().map(|s| s.chip.as_str()).collect();
         assert_eq!(
             transition_names,
-            ["CheckBugCloseGuard", "EvaluateBugFsmTransition"]
+            ["L0FsmGuard", "EvaluateBugFsmTransition"]
         );
         pipeline_runtime::graph_topology(&transition_insp.graph).unwrap();
         assert_eq!(transition_insp.graph.id, "S2BugTransition");

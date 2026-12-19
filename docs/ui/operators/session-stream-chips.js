@@ -1,3 +1,5 @@
+import { bindTypedChips, chip } from './typed-chip.js';
+
 /**
  * AppSDK Four-Slot Pure Decision Circuit for Session Stream, Task Pills & Top Dock (`session-stream-chips.js`).
  *
@@ -2154,7 +2156,7 @@ function evaluateSessionTimelineAndLiveZonePlan(input = {}, tablesOverride = nul
   };
 }
 
-export const UiSessionChannelAndDispatchChip = {
+export const UiSessionChannelAndDispatchChip = bindTypedChips('UiSessionChannelAndDispatchChip', 'ui_input', 'ui_output', [chip('ValidateUiSessionChannelAndDispatchChip', 'ui_input', 'ui_mid', 'Pure', 'evaluateMessagePresentationPlan'), chip('ProjectUiSessionChannelAndDispatchChip', 'ui_mid', 'ui_output', 'Pure', 'evaluateMessagePresentationPlan')], {
   id: 'UiSessionChannelAndDispatchChip',
   consumes: ['SessionMessageRecord', 'WorkspaceTopology', 'TaskDispatchSnapshot'],
   produces: ['MessagePresentationPlan', 'ChannelMeta', 'DispatchSourceMeta', 'ActiveIntakePlan'],
@@ -2178,10 +2180,9 @@ export const UiSessionChannelAndDispatchChip = {
   isInternalSystem: isInternalAgentSystemMessage,
   isBlankMessage: isBlankVisualMessage,
   buildHistoryPreview: buildHistoryDeliveryPreview,
-  formatTimeGap: formatTimeGapLabel,
-};
+  formatTimeGap: formatTimeGapLabel,});
 
-export const UiTaskPillAndTopDockChip = {
+export const UiTaskPillAndTopDockChip = bindTypedChips('UiTaskPillAndTopDockChip', 'ui_input', 'ui_output', [chip('ValidateUiTaskPillAndTopDockChip', 'ui_input', 'ui_mid', 'Pure', 'evaluateTaskPillBarPlan'), chip('ProjectUiTaskPillAndTopDockChip', 'ui_mid', 'ui_output', 'Pure', 'evaluateTaskPillBarPlan')], {
   id: 'UiTaskPillAndTopDockChip',
   consumes: ['AgentSelection', 'AllTasksSnapshot', 'TopDockTabState'],
   produces: ['UserFacingScopedTasks', 'TopDockViewPlan', 'TaskPillBarViewPlan'],
@@ -2192,10 +2193,9 @@ export const UiTaskPillAndTopDockChip = {
   },
   evaluate: evaluateTaskPillBarPlan,
   evaluateTopDock: evaluateTopDockPlan,
-  collectScopedTasks: collectUserFacingScopedTasksPure,
-};
+  collectScopedTasks: collectUserFacingScopedTasksPure,});
 
-export const UiJournalStreamFoldChip = {
+export const UiJournalStreamFoldChip = bindTypedChips('UiJournalStreamFoldChip', 'ui_input', 'ui_output', [chip('ValidateUiJournalStreamFoldChip', 'ui_input', 'ui_mid', 'Pure', 'evaluateJournalStreamFoldPlan'), chip('ProjectUiJournalStreamFoldChip', 'ui_mid', 'ui_output', 'Pure', 'evaluateJournalStreamFoldPlan')], {
   id: 'UiJournalStreamFoldChip',
   consumes: ['FocusedTaskSnapshot', 'RawJournalEntryStream'],
   produces: ['CoalescedJournalRowPlan', 'LiveTelemetrySummary'],
@@ -2212,10 +2212,9 @@ export const UiJournalStreamFoldChip = {
   compactShellBadge: compactShellToolBadge,
   formatTokens: formatCompactTokenCount,
   resolveStepDisplayMeta: resolveLiveStepDisplayMeta,
-  deriveLiveSummary: deriveLiveStepSummaryPure,
-};
+  deriveLiveSummary: deriveLiveStepSummaryPure,});
 
-export const UiSessionLiveZoneAndTimelineChip = {
+export const UiSessionLiveZoneAndTimelineChip = bindTypedChips('UiSessionLiveZoneAndTimelineChip', 'ui_input', 'ui_output', [chip('ValidateUiSessionLiveZoneAndTimelineChip', 'ui_input', 'ui_mid', 'Pure', 'evaluateSessionTimelineAndLiveZonePlan'), chip('ProjectUiSessionLiveZoneAndTimelineChip', 'ui_mid', 'ui_output', 'Pure', 'evaluateSessionTimelineAndLiveZonePlan')], {
   id: 'UiSessionLiveZoneAndTimelineChip',
   consumes: ['SessionMessagesWindow', 'ScopedTasksSnapshot', 'ActiveIntakesList', 'DesignRunSnapshot'],
   produces: ['SessionTimelineAndLiveZonePlan'],
@@ -2226,6 +2225,5 @@ export const UiSessionLiveZoneAndTimelineChip = {
     UI_INTERNAL_SYSTEM_PREFIX_TABLE,
     UI_DISPATCH_SOURCE_RULE_TABLE,
   },
-  evaluate: evaluateSessionTimelineAndLiveZonePlan,
-};
+  evaluate: evaluateSessionTimelineAndLiveZonePlan,});
 
