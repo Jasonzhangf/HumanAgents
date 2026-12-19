@@ -11,6 +11,7 @@ import { isHumanApprovalRequired } from '../../operators/status-selector.js';
 import { esc, renderRoleChipHtml } from '../../operators/task-tree.js';
 import { formatElapsed, formatElapsedChinese, renderMarkdown } from '../../operators/checkpoint-view.js';
 import { rehydrateInlineMarkdownDeliverables } from '../../components/deliverable-renderer.js';
+import { renderPresentationsHtml } from '../../components/present-renderer.js';
 import { syncSessionCheckpointDrawer } from '../../components/session-checkpoint-drawer.js';
 import {
   formatLastActivityText,
@@ -293,6 +294,8 @@ export function renderMessageHtml(m, { isLatestAssistant = true } = {}) {
     : '';
   const conclusionAttr = plan.isTaskConclusion && m.data?.taskId ? ` data-conclusion-task="${esc(m.data.taskId)}"` : '';
   const imagesHtml = renderMessageImagesHtml(m.data?.images);
+  const presentationsHtml = renderPresentationsHtml(m.data?.presentations);
+  const hideFallback = Boolean(m.data?.hideFallbackContent && presentationsHtml);
   const formalClass = plan.isFormalReport ? ' formal-report' : '';
   const plainClass = plan.isPlainAssistant ? ' is-plain-assistant' : (plan.isPlainWebUser ? ' is-plain-user' : '');
   const chMeta = plan.channelMeta;
@@ -322,6 +325,7 @@ export function renderMessageHtml(m, { isLatestAssistant = true } = {}) {
   const conclusionCard = plan.conclusionPlan ? renderTaskConclusionCardHtml(plan.conclusionPlan, bodyHtml) : null;
   const contentBlockHtml = conclusionCard ? conclusionCard.innerHtml : bodyHtml;
   const conclusionClass = conclusionCard ? conclusionCard.extraClass : '';
+  const effectiveBodyHtml = hideFallback ? '' : contentBlockHtml;
   if (plan.role === 'user') {
     const sourceLabel = plan.userSourceLabel || chMeta.channel;
     const sourceQuietHtml = sourceLabel
@@ -333,9 +337,9 @@ export function renderMessageHtml(m, { isLatestAssistant = true } = {}) {
     const userTopHtml = (actionsHtml || sourceQuietHtml || topTimeHtml)
       ? `<div class="msg-user-top">${actionsHtml}${sourceQuietHtml}${topTimeHtml}</div>`
       : '';
-    return `<div class="msg ${esc(plan.role)} is-user-clean${formalClass}${plainClass}${conclusionClass}${sideClass}${focusClass}"${taskAttr}${conclusionAttr}${seqAttr}${userSeqAttr}${reqIdAttr}>${userTopHtml}<div class="msg-user-bubble">${imagesHtml}${contentBlockHtml}</div></div>`;
+    return `<div class="msg ${esc(plan.role)} is-user-clean${formalClass}${plainClass}${conclusionClass}${sideClass}${focusClass}"${taskAttr}${conclusionAttr}${seqAttr}${userSeqAttr}${reqIdAttr}>${userTopHtml}<div class="msg-user-bubble">${imagesHtml}${effectiveBodyHtml}${presentationsHtml}</div></div>`;
   }
-  return `<div class="msg ${esc(plan.role)}${formalClass}${plainClass}${conclusionClass}${sideClass}${focusClass}"${taskAttr}${conclusionAttr}${seqAttr}${userSeqAttr}${reqIdAttr}>${channelHeaderHtml}${imagesHtml}${contentBlockHtml}${footerHtml}</div>`;
+  return `<div class="msg ${esc(plan.role)}${formalClass}${plainClass}${conclusionClass}${sideClass}${focusClass}"${taskAttr}${conclusionAttr}${seqAttr}${userSeqAttr}${reqIdAttr}>${channelHeaderHtml}${imagesHtml}${effectiveBodyHtml}${presentationsHtml}${footerHtml}</div>`;
 }
 
 const fullDirectiveCache = new Map();

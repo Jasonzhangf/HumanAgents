@@ -1009,12 +1009,14 @@ function renderMermaidBlockHtml(rawMermaid) {
   </div>`;
 }
 
-function renderInlineHtmlFenceCard(rawHtml) {
+export function renderInlineHtmlFenceCard(rawHtml, titleOverride = null) {
   const src = String(rawHtml || '').trim();
   const titleMatch = src.match(/<title[^>]*>([\s\S]*?)<\/title>/i) || src.match(/<h1[^>]*>([\s\S]*?)<\/h1>/i);
-  const rawTitle = titleMatch
-    ? titleMatch[1].replace(/<[^>]+>/g, '').replace(/\s+/g, ' ').trim()
-    : '';
+  const rawTitle = titleOverride != null && String(titleOverride).trim()
+    ? String(titleOverride).trim()
+    : (titleMatch
+      ? titleMatch[1].replace(/<[^>]+>/g, '').replace(/\s+/g, ' ').trim()
+      : '');
   const cardTitle = rawTitle ? rawTitle.slice(0, 48) : '内嵌交互网页预览';
   const lineCount = src ? src.split('\n').length : 0;
   return `<div class="md-html-fence-card" data-html-title="${esc(cardTitle)}">

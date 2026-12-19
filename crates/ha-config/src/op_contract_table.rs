@@ -889,6 +889,33 @@ pub const OPERATION_CONTRACT_TABLE: &[OpContractRow] = &[
         ])
         .with_group(G::Approval).with_hot(R::MGR)
         .with_l2("Call user.reply (alias user.update) to push live progress and interactive artifacts (table, htmlPath, markdownPath, html, mermaid, files, images) straight into the chat UI for both desktop and remote/mobile users. Never run background http.server or emit localhost/127.0.0.1 URLs, and never finish silently without presenting what the user asked to see."),
+    kr_mut_alias("user.present", &["present"], R::MGR, perm("explicit", "same_channel_reply", SRC),
+        "First-class structured presentation tool (DSH-style): declare artifacts and rich content (`html_file`, `html`, `markdown_file`, `markdown`, `image`, `table`, `mermaid`, `file`, `link`) via `items` or `files` shorthand so the session UI renders each supported kind natively across desktop and mobile/remote clients. Validates local file existence and rejects loopback URLs.",
+        &[
+            opt("title", Str, "Optional headline for this presentation batch."),
+            opt("message", Str, "Optional natural-language prose accompanying the presented items."),
+            opt("focus", Str, "Short live status phrase refreshed immediately on the session status pill."),
+            opt("items", ObjArray(&[
+                opt("kind", StrEnum(&["html_file", "html", "markdown_file", "markdown", "image", "table", "mermaid", "file", "link"]), "Presentation kind (optional when inferred from path extension or payload fields)."),
+                opt("title", Str, "Optional display title."),
+                opt("label", Str, "Optional link/file label."),
+                opt("description", Str, "Optional brief description shown under the card."),
+                opt("caption", Str, "Optional caption for tables or images."),
+                opt("path", Str, "Existing local file path for html_file, markdown_file, image, or file."),
+                opt("html", Str, "Inline HTML markup for kind='html'."),
+                opt("content", Str, "Inline Markdown body for kind='markdown'."),
+                opt("code", Str, "Mermaid source code for kind='mermaid'."),
+                opt("url", Str, "Reachable http/https URL for kind='link' or remote 'image' (no localhost/127.0.0.1)."),
+                opt("table", AnyObj, "Structured table `{ caption?: string, headers: string[], rows: string[][] }` for kind='table'."),
+            ]), "Structured presentation items rendered natively by the session UI capability table."),
+            opt("files", ObjArray(&[
+                req("path", Str, "Existing local file path."),
+                opt("label", Str, "Optional display label."),
+                opt("description", Str, "Optional brief description for the user."),
+            ]), "DSH-style shorthand to present existing local files; kind is inferred automatically from extension."),
+        ])
+        .with_group(G::Approval).with_hot(R::MGR)
+        .with_l2("Prefer user.present (alias present) whenever showing HTML pages, Markdown docs, images, tables, Mermaid diagrams, files, or reachable links to the user. Pass `files=[{path, description}]` or `items=[{kind, ...}]`; missing files and loopback URLs (localhost/127.0.0.1) are rejected explicitly."),
     kr_exit_ceo("ask.user", EndTurnAlways, R::MGR.or(R::AUDITOR), perm("explicit", "active_ceo_node_only", "crates/ha-operators/src/fsm/turn_tool_policy_op.rs:68"),
         "Ask user for spec_confirm/approval_blocker decision (ends turn).",
         &[opt("mode", StrEnum(&["approval_blocker", "spec_confirm"]), "'spec_confirm' or 'approval_blocker' (default)."), opt("specSummary", Str, "Required for spec_confirm."), opt("executionPlan", Str, "Required for spec_confirm."), opt("acceptanceCriteria", Str, "Required for spec_confirm."), opt("openQuestions", Str, "Optional for spec_confirm."), opt("recommended", Str, "Optional for spec_confirm."), opt("approvalItem", Str, "Required for approval_blocker."), opt("background", Str, "Required for approval_blocker."), opt("doneSoFar", Str, "Required for approval_blocker."), opt("blocker", Str, "Required for approval_blocker."), opt("whyHumanRequired", Str, "Required for approval_blocker."), opt("whyAgentCannotDo", Str, "Required for approval_blocker."), req("options", StrArray, "Actionable options."), opt("question", Str, "Summary headline question."), opt("multiSelect", Bool, "Multi-select flag.")])

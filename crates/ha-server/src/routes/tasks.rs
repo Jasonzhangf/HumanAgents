@@ -752,6 +752,7 @@ fn serialize_chat_entry_preserving_content(entry: &ha_types::JournalEntry) -> Va
         .and_then(Value::as_str)
         .map(|s| truncate_chars(s, 200_000));
     let original_images = entry.data.get("images").cloned();
+    let original_presentations = entry.data.get("presentations").cloned();
     let mut val = truncate_json_strings(&json!(entry), 4_000);
     if let Some(data_obj) = val.get_mut("data").and_then(Value::as_object_mut) {
         if let Some(content) = original_content {
@@ -759,6 +760,9 @@ fn serialize_chat_entry_preserving_content(entry: &ha_types::JournalEntry) -> Va
         }
         if let Some(images) = original_images {
             data_obj.insert("images".into(), images);
+        }
+        if let Some(presentations) = original_presentations {
+            data_obj.insert("presentations".into(), presentations);
         }
     }
     val
@@ -1040,6 +1044,37 @@ mod tests {
             Some(long_data_url.as_str())
         );
         assert_eq!(out["data"]["content"].as_str(), Some("look at screenshot"));
+    }
+
+    #[test]
+    fn serialize_chat_entry_preserves_large_presentations_without_4000_char_truncation() {
+        let large_html = format!("<div>{}</div>", "X".repeat(10_000));
+        let mut data = std::collections::BTreeMap::new();
+        data.insert("role".into(), json!("assistant"));
+        data.insert("content".into(), json!(" "));
+        data.insert("hideFallbackContent".into(), json!(true));
+        data.insert(
+            "presentations".into(),
+            json!([
+                {
+                    "kind": "html",
+                    "title": "Large Demo",
+                    "html": large_html
+                }
+            ]),
+        );
+        let entry = ha_types::JournalEntry {
+            seq: 200,
+            ts: "2026-12-19T13:00:00.000Z".into(),
+            kind: "chat.message".into(),
+            data,
+        };
+        let out = serialize_chat_entry_preserving_content(&entry);
+        assert_eq!(
+            out["data"]["presentations"][0]["html"].as_str(),
+            Some(large_html.as_str())
+        );
+        assert_eq!(out["data"]["hideFallbackContent"], json!(true));
     }
 }
 

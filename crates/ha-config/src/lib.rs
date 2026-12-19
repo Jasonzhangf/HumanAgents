@@ -688,11 +688,13 @@ model = "claude-sonnet-4-6"
             RoleSurfaceMask::DESIGN_READONLY,
         ];
         for mask in non_user_facing {
-            assert!(
-                !authorized_tools_for_mask(mask).contains(&"user.reply")
-                    && !model_exposed_tools_for_mask(mask).contains(&"user.reply"),
-                "non-user-facing mask {mask:?} must not expose `user.reply`"
-            );
+            for tool in ["user.reply", "user.present"] {
+                assert!(
+                    !authorized_tools_for_mask(mask).contains(&tool)
+                        && !model_exposed_tools_for_mask(mask).contains(&tool),
+                    "non-user-facing mask {mask:?} must not expose `{tool}`"
+                );
+            }
         }
 
         let turn_end = lookup_op_contract("turn.end").expect("turn.end row");

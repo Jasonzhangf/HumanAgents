@@ -295,7 +295,7 @@ fn compile_and_verify_op_contract_lists(out_dir: &Path) {
             | RoleSurfaceMask::SUB_AUDITOR.0
             | RoleSurfaceMask::SUB_WORKER.0,
     );
-    for human_tool in ["ask.user", "user.reply", "browser.takeover", "vault.request_credential"] {
+    for human_tool in ["ask.user", "user.reply", "user.present", "browser.takeover", "vault.request_credential"] {
         let r = seen.get(human_tool).expect("human-only tool exists");
         assert_eq!(
             r.roles.0 & non_human.0,
@@ -303,12 +303,14 @@ fn compile_and_verify_op_contract_lists(out_dir: &Path) {
             "human-only tool `{human_tool}` leaked into non-human role mask"
         );
     }
-    let user_reply_tool = seen.get("user.reply").expect("user.reply tool exists");
-    assert_eq!(
-        user_reply_tool.roles,
-        RoleSurfaceMask::MGR,
-        "`user.reply` must be restricted strictly to RoleSurfaceMask::MGR (CEO | EXPLICIT)"
-    );
+    for mgr_tool in ["user.reply", "user.present"] {
+        let tool_row = seen.get(mgr_tool).expect("user-facing tool exists");
+        assert_eq!(
+            tool_row.roles,
+            RoleSurfaceMask::MGR,
+            "`{mgr_tool}` must be restricted strictly to RoleSurfaceMask::MGR (CEO | EXPLICIT)"
+        );
+    }
     let task_close_row = seen.get("task.close").expect("task.close tool exists");
     let user_reply_param = task_close_row
         .params

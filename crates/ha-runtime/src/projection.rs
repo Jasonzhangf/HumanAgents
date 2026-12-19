@@ -1087,6 +1087,54 @@ impl KernelRuntime {
         strip_zero_width_and_trim_pure(content)
     }
 
+    #[allow(clippy::too_many_arguments)]
+    pub fn append_chat_with_presentations(
+        &self,
+        role: &str,
+        content: &str,
+        agent_key: Option<&str>,
+        task_id: Option<&str>,
+        images: &[ImageAttachment],
+        presentations: Option<Value>,
+        hide_fallback_content: bool,
+    ) {
+        let has_presentations = presentations
+            .as_ref()
+            .and_then(Value::as_array)
+            .is_some_and(|a| !a.is_empty());
+        let seed_content = if has_presentations && content.trim().is_empty() {
+            " "
+        } else {
+            content
+        };
+        let Some(mut m) = build_chat_message_record(
+            role,
+            seed_content,
+            task_id,
+            images,
+            None,
+            None,
+        ) else {
+            return;
+        };
+        if has_presentations {
+            if let Some(p) = presentations {
+                m.insert("presentations".into(), p);
+            }
+            if hide_fallback_content {
+                m.insert("hideFallbackContent".into(), Value::Bool(true));
+            }
+        }
+        if let Err(err) = self.store.append(&self.chat_path(agent_key), "chat.message", m) {
+            eprintln!("[ha-runtime][chat] failed to append presentation message: {err}");
+            return;
+        }
+        self.broadcast_update(
+            "chat.message",
+            json!({ "role": role, "agentKey": agent_key, "taskId": task_id }),
+        );
+    }
+
     pub fn append_chat(
         &self,
         role: &str,

@@ -93,6 +93,8 @@ pub static TOOL_DISPLAY_TABLE: &[ToolDisplayRow] = &[
     ToolDisplayRow { name: "plan.update", label: "更新计划", file_io_kind: "", summary_kind: "plan_focus" },
     ToolDisplayRow { name: "user.reply", label: "更新用户界面", file_io_kind: "", summary_kind: "user_reply" },
     ToolDisplayRow { name: "user.update", label: "更新用户界面", file_io_kind: "", summary_kind: "user_reply" },
+    ToolDisplayRow { name: "user.present", label: "呈现交付物", file_io_kind: "", summary_kind: "user_reply" },
+    ToolDisplayRow { name: "present", label: "呈现交付物", file_io_kind: "", summary_kind: "user_reply" },
     ToolDisplayRow { name: "ticket.create", label: "安排协作", file_io_kind: "", summary_kind: "spawn_task" },
     ToolDisplayRow { name: "ticket.update", label: "同步协作进展", file_io_kind: "", summary_kind: "task_generic" },
     ToolDisplayRow { name: "ticket.resolve", label: "确认交付", file_io_kind: "", summary_kind: "task_generic" },

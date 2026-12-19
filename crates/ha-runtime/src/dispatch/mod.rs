@@ -184,6 +184,7 @@ pub const KERNEL_TOOL_DISPATCH_TABLE: &[Operation<KernelToolCall, KernelToolOutc
     kt_op("comm.inbox", "InboxItem", None, "readonly_query", sync_tool!(escalation_comm::op_comm_inbox)),
     kt_op("comm.send", "InboxItem", None, "explicit_coalesce_only", async_tool!(escalation_comm::op_comm_send)),
     kt_op("user.reply", "Task", None, "same_channel_reply", sync_tool!(escalation_comm::op_user_reply)),
+    kt_op("user.present", "Task", None, "same_channel_reply", sync_tool!(escalation_comm::op_user_present)),
     kt_op("ask.user", "Approval", Some(("Task", "requests", "upward")), "active_ceo_node_only", sync_tool!(escalation_comm::op_ask_user)),
     kt_op("ask.agent", "Approval", Some(("Task", "requests", "upward")), "routes_to_creator_only", sync_tool!(escalation_comm::op_ask_agent)),
     // Context, checkpoints, inbox, workspace, policy & memory (14)

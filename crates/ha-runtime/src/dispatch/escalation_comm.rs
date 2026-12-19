@@ -643,6 +643,209 @@ pub(super) fn op_comm_send(ctx: KernelToolCtx<'_>) -> BoxToolFuture<'_> {
     })
 }
 
+fn parse_table_spec_json(
+    obj: &serde_json::Map<String, serde_json::Value>,
+) -> ha_operators::user_reply_op::UserReplyTableSpec {
+    let caption = obj
+        .get("caption")
+        .and_then(serde_json::Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(ToString::to_string);
+    let headers = obj
+        .get("headers")
+        .and_then(serde_json::Value::as_array)
+        .map(|arr| {
+            arr.iter()
+                .map(|v| match v {
+                    serde_json::Value::String(s) => s.clone(),
+                    other => other.to_string(),
+                })
+                .collect::<Vec<String>>()
+        })
+        .unwrap_or_default();
+    let rows = obj
+        .get("rows")
+        .and_then(serde_json::Value::as_array)
+        .map(|arr| {
+            arr.iter()
+                .filter_map(serde_json::Value::as_array)
+                .map(|r| {
+                    r.iter()
+                        .map(|v| match v {
+                            serde_json::Value::String(s) => s.clone(),
+                            serde_json::Value::Null => String::new(),
+                            other => other.to_string(),
+                        })
+                        .collect::<Vec<String>>()
+                })
+                .collect::<Vec<Vec<String>>>()
+        })
+        .unwrap_or_default();
+    ha_operators::user_reply_op::UserReplyTableSpec {
+        caption,
+        headers,
+        rows,
+    }
+}
+
+fn validate_and_resolve_presented_items(
+    ctx: &KernelToolCtx<'_>,
+    items: &mut [ha_operators::user_reply_op::PresentedItem],
+) -> Result<(), String> {
+    let hint_cwd = ctx.snap.workspace_cwd.as_deref();
+    for item in items.iter_mut() {
+        if !ha_operators::user_reply_op::present_kind_requires_existing_file(&item.kind) {
+            continue;
+        }
+        let Some(raw_path) = item.path.as_deref().map(str::trim).filter(|s| !s.is_empty()) else {
+            continue;
+        };
+        let Some(resolved) = ctx.rt.resolve_doc_path_in_workspaces(raw_path, hint_cwd) else {
+            return Err(err_text(
+                AgentErrorCode::InvalidInput,
+                &format!("无法呈现不存在的文件：{raw_path}，请先确认文件已落盘"),
+            ));
+        };
+        if !resolved.is_file() {
+            return Err(err_text(
+                AgentErrorCode::InvalidInput,
+                &format!("呈现路径不是普通文件：{raw_path}"),
+            ));
+        }
+        let canonical = resolved.canonicalize().unwrap_or(resolved);
+        item.path = Some(canonical.display().to_string());
+    }
+    Ok(())
+}
+
+pub(super) fn op_user_present(ctx: &KernelToolCtx<'_>) -> Result<String, String> {
+    if !ha_operators::fsm::lookup_role_policy_for_key(
+        ctx.holder,
+        ctx.snap.subagent_role,
+        ctx.snap.is_design_member(),
+    )
+    .can_emit_user_chat
+    {
+        return err_outcome(
+            AgentErrorCode::RoleToolNotAllowed,
+            "user.present 仅允许交互 Agent 或全局 CEO 在面向用户的会话中调用。",
+        );
+    }
+
+    let raw_args = &ctx.call.arguments;
+    let opt_str = |map: &std::collections::BTreeMap<String, serde_json::Value>, key: &str| {
+        map.get(key)
+            .and_then(serde_json::Value::as_str)
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(ToString::to_string)
+    };
+    let opt_obj_str = |obj: &serde_json::Map<String, serde_json::Value>, key: &str| {
+        obj.get(key)
+            .and_then(serde_json::Value::as_str)
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(ToString::to_string)
+    };
+
+    let title = opt_str(raw_args, "title");
+    let message = opt_str(raw_args, "message");
+    let mut raw_items: Vec<ha_operators::user_reply_op::RawPresentItemInput> = Vec::new();
+
+    if let Some(arr) = raw_args.get("items").and_then(serde_json::Value::as_array) {
+        for entry in arr {
+            let Some(obj) = entry.as_object() else {
+                continue;
+            };
+            let table = obj
+                .get("table")
+                .and_then(serde_json::Value::as_object)
+                .map(parse_table_spec_json)
+                .or_else(|| {
+                    if obj.contains_key("headers") {
+                        Some(parse_table_spec_json(obj))
+                    } else {
+                        None
+                    }
+                });
+            raw_items.push(ha_operators::user_reply_op::RawPresentItemInput {
+                kind: opt_obj_str(obj, "kind"),
+                title: opt_obj_str(obj, "title"),
+                label: opt_obj_str(obj, "label"),
+                description: opt_obj_str(obj, "description"),
+                caption: opt_obj_str(obj, "caption"),
+                path: opt_obj_str(obj, "path"),
+                html: opt_obj_str(obj, "html"),
+                content: opt_obj_str(obj, "content"),
+                code: opt_obj_str(obj, "code"),
+                url: opt_obj_str(obj, "url"),
+                table,
+            });
+        }
+    }
+
+    if let Some(arr) = raw_args.get("files").and_then(serde_json::Value::as_array) {
+        for entry in arr {
+            let Some(obj) = entry.as_object() else {
+                continue;
+            };
+            let Some(path) = opt_obj_str(obj, "path") else {
+                continue;
+            };
+            raw_items.push(ha_operators::user_reply_op::RawPresentItemInput {
+                label: opt_obj_str(obj, "label"),
+                description: opt_obj_str(obj, "description"),
+                path: Some(path),
+                ..Default::default()
+            });
+        }
+    }
+
+    let mut batch = ha_operators::user_reply_op::normalize_present_batch(
+        title.as_deref(),
+        message.as_deref(),
+        &raw_items,
+    )
+    .map_err(|msg| err_text(AgentErrorCode::InvalidInput, &msg))?;
+
+    validate_and_resolve_presented_items(ctx, &mut batch.items)?;
+
+    let focus = ctx.args.trimmed("focus").or(title.as_deref());
+    if let Some(f) = focus {
+        ctx.rt.set_task_live_focus(ctx.task_id, f);
+    }
+
+    let kinds: Vec<String> = batch.items.iter().map(|i| i.kind.clone()).collect();
+    let count = batch.items.len();
+    let presentations_json = (!batch.items.is_empty())
+        .then(|| serde_json::to_value(&batch.items).ok())
+        .flatten();
+    let content_for_chat = if batch.hide_fallback_content {
+        batch.fallback_text.as_str()
+    } else {
+        batch.prose_text.as_str()
+    };
+    ctx.rt.append_chat_with_presentations(
+        "assistant",
+        content_for_chat,
+        Some(ctx.holder),
+        Some(ctx.task_id),
+        &[],
+        presentations_json,
+        batch.hide_fallback_content,
+    );
+
+    ok_payload(json!({
+        "presented": true,
+        "count": count,
+        "kinds": kinds,
+        "focus": focus,
+        "agentKey": ctx.holder,
+        "items": batch.items,
+    }))
+}
+
 pub(super) fn op_user_reply(ctx: &KernelToolCtx<'_>) -> Result<String, String> {
     if !ha_operators::fsm::lookup_role_policy_for_key(
         ctx.holder,
@@ -678,49 +881,7 @@ pub(super) fn op_user_reply(ctx: &KernelToolCtx<'_>) -> Result<String, String> {
     let table = raw_args
         .get("table")
         .and_then(serde_json::Value::as_object)
-        .map(|obj| {
-            let caption = obj
-                .get("caption")
-                .and_then(serde_json::Value::as_str)
-                .map(str::trim)
-                .filter(|s| !s.is_empty())
-                .map(ToString::to_string);
-            let headers = obj
-                .get("headers")
-                .and_then(serde_json::Value::as_array)
-                .map(|arr| {
-                    arr.iter()
-                        .map(|v| match v {
-                            serde_json::Value::String(s) => s.clone(),
-                            other => other.to_string(),
-                        })
-                        .collect::<Vec<String>>()
-                })
-                .unwrap_or_default();
-            let rows = obj
-                .get("rows")
-                .and_then(serde_json::Value::as_array)
-                .map(|arr| {
-                    arr.iter()
-                        .filter_map(serde_json::Value::as_array)
-                        .map(|r| {
-                            r.iter()
-                                .map(|v| match v {
-                                    serde_json::Value::String(s) => s.clone(),
-                                    serde_json::Value::Null => String::new(),
-                                    other => other.to_string(),
-                                })
-                                .collect::<Vec<String>>()
-                        })
-                        .collect::<Vec<Vec<String>>>()
-                })
-                .unwrap_or_default();
-            ha_operators::user_reply_op::UserReplyTableSpec {
-                caption,
-                headers,
-                rows,
-            }
-        });
+        .map(parse_table_spec_json);
 
     let files = raw_args
         .get("files")
@@ -767,20 +928,34 @@ pub(super) fn op_user_reply(ctx: &KernelToolCtx<'_>) -> Result<String, String> {
         files,
         images,
     };
-    let rendered = ha_operators::user_reply_op::format_user_reply_markdown(&input)
+    let mut batch = ha_operators::user_reply_op::build_present_batch_from_user_reply(&input)
         .map_err(|msg| err_text(AgentErrorCode::InvalidInput, &msg))?;
+
+    if !batch.items.is_empty() {
+        validate_and_resolve_presented_items(ctx, &mut batch.items)?;
+    }
 
     let kind = ctx.args.str_or("kind", "progress");
     let focus = ctx.args.trimmed("focus").or(title.as_deref());
     if let Some(f) = focus {
         ctx.rt.set_task_live_focus(ctx.task_id, f);
     }
-    ctx.rt.append_chat(
+    let presentations_json = (!batch.items.is_empty())
+        .then(|| serde_json::to_value(&batch.items).ok())
+        .flatten();
+    let content_for_chat = if batch.items.is_empty() || !batch.hide_fallback_content {
+        batch.prose_text.as_str()
+    } else {
+        batch.fallback_text.as_str()
+    };
+    ctx.rt.append_chat_with_presentations(
         "assistant",
-        &rendered,
+        content_for_chat,
         Some(ctx.holder),
         Some(ctx.task_id),
         &[],
+        presentations_json,
+        batch.hide_fallback_content,
     );
     ok_payload(json!({
         "replied": true,
@@ -791,6 +966,7 @@ pub(super) fn op_user_reply(ctx: &KernelToolCtx<'_>) -> Result<String, String> {
         "hasMarkdown": has_markdown,
         "fileCount": file_count,
         "imageCount": image_count,
+        "presentedCount": batch.items.len(),
         "agentKey": ctx.holder,
     }))
 }
