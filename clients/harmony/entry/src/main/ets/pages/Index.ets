@@ -2,10 +2,17 @@ import { common } from '@kit.AbilityKit';
 import { uniformTypeDescriptor } from '@kit.ArkData';
 import { url } from '@kit.ArkTS';
 import { webview } from '@kit.ArkWeb';
+import { http } from '@kit.NetworkKit';
 import { hilog } from '@kit.PerformanceAnalysisKit';
 import { bootstrapScriptForOrigin } from '../client/bootstrap';
 import { EndpointPickerBridge, pickerProxyPermission } from '../client/bridge';
-import { normalizeEndpoint } from '../client/endpoint';
+import {
+  DEFAULT_PRESET_ENDPOINTS,
+  extractCandidateEndpointsFromMeta,
+  mergeCandidateEndpoints,
+  normalizeEndpoint,
+  shouldOpenEndpointPickerOnBoot,
+} from '../client/endpoint';
 import { EndpointStore } from '../client/endpoint-store';
 import {
   CeoFloatingSnapshot,
@@ -37,11 +44,17 @@ class WebSession {
   attached: boolean = false;
   pageLoaded: boolean = false;
 
-  constructor(id: number, address: url.URL, endpoints: string[], bridge: EndpointPickerBridge) {
+  constructor(
+    id: number,
+    address: url.URL,
+    endpoints: string[],
+    bridge: EndpointPickerBridge,
+    autoFloatOnExit: boolean,
+  ) {
     this.id = id;
     this.endpoint = endpoints[0];
     this.origin = address.origin;
-    this.script = bootstrapScriptForOrigin(this.endpoint, this.origin, endpoints);
+    this.script = bootstrapScriptForOrigin(this.endpoint, this.origin, endpoints, { autoFloatOnExit });
     this.permission = pickerProxyPermission(address.protocol.slice(0, -1), address.hostname, address.port);
     this.bridge = bridge;
   }
@@ -56,18 +69,30 @@ struct Index {
   private pipXComponentController: XComponentController = new XComponentController();
   private floatingController?: GlobalFloatingController;
   private latestFloatingSnapshot: CeoFloatingSnapshot = createIdleCeoFloatingSnapshot('');
+  private failoverInFlight: boolean = false;
+  private pipSurfaceReady: boolean = false;
   private inboundReadyHandler: () => void = () => {
     this.flushInboundToWeb();
+  };
+  private appForegroundHandler: () => void = () => {
+    if (this.floatingController?.isRunning()) {
+      void this.floatingController.stop();
+    }
+  };
+  private appBackgroundHandler: () => void = () => {
+    if (this.autoFloatEnabled && !this.floatingController?.isRunning()) {
+      void this.floatingController?.prepareAutoStart();
+    }
   };
   private dropNoticeTimer: number = -1;
 
   @State private sessions: WebSession[] = [];
   @State private endpoints: string[] = [];
-  @State private pickerVisible: boolean = true;
+  @State private pickerVisible: boolean = false;
   @State private addressInput: string = '';
   @State private pickerError: string = '';
   @State private pageError: string = '';
-  @State private loading: boolean = false;
+  @State private loading: boolean = true;
   @State private saving: boolean = false;
   @State private dragActive: boolean = false;
   @State private dropNotice: string = '';
@@ -77,7 +102,11 @@ struct Index {
     try {
       this.context = this.getUIContext().getHostContext() as common.UIAbilityContext;
       this.store = new EndpointStore(this.context);
-      this.endpoints = this.store.load();
+      const saved = this.store.load();
+      this.autoFloatEnabled = this.store.loadAutoFloatOnExit();
+      const candidates = mergeCandidateEndpoints(saved, DEFAULT_PRESET_ENDPOINTS);
+      this.endpoints = candidates;
+      this.addressInput = candidates[0] ?? '';
       this.floatingController = new GlobalFloatingController(
         this.context,
         this.getUIContext(),
@@ -89,10 +118,9 @@ struct Index {
       );
       this.floatingController.setAutoStart(this.autoFloatEnabled);
       this.context.eventHub.on('ha:inbound-ready', this.inboundReadyHandler);
-      if (this.endpoints.length > 0) {
-        this.addressInput = this.endpoints[0];
-        this.mount(this.createSession(this.endpoints));
-      }
+      this.context.eventHub.on('ha:app-foreground', this.appForegroundHandler);
+      this.context.eventHub.on('ha:app-background', this.appBackgroundHandler);
+      void this.bootConnect(candidates);
     } catch (error) {
       this.showPickerError(error);
     }
@@ -105,6 +133,8 @@ struct Index {
     }
     if (this.context) {
       this.context.eventHub.off('ha:inbound-ready', this.inboundReadyHandler);
+      this.context.eventHub.off('ha:app-foreground', this.appForegroundHandler);
+      this.context.eventHub.off('ha:app-background', this.appBackgroundHandler);
     }
     if (this.floatingController) {
       this.floatingController.destroy();
@@ -116,25 +146,35 @@ struct Index {
     if (this.saving) {
       return true;
     }
-    const session = this.sessions[0];
-    if (!session) {
-      return false;
-    }
-    if (this.pickerVisible) {
+    if (this.pickerVisible && this.sessions.length > 0) {
       this.pickerVisible = false;
       return true;
     }
-    try {
-      if (!this.pageError && session.attached && session.controller.accessBackward()) {
-        session.controller.backward();
+    const session = this.sessions[0];
+    if (session) {
+      try {
+        if (!this.pageError && session.attached && session.controller.accessBackward()) {
+          session.controller.backward();
+          return true;
+        }
+      } catch (error) {
+        hilog.error(0, 'HumanAgent', 'Web back failed: %{public}s', String(error));
+        this.pageError = '无法返回上一页';
+      }
+    }
+    if (this.autoFloatEnabled) {
+      void this.floatingController?.start();
+      if (this.context) {
+        void this.context.moveAbilityToBackground().catch((error: Object) => {
+          hilog.warn(0x0000, 'HumanAgent', 'moveAbilityToBackground failed: %{public}s', String(error));
+        });
         return true;
       }
-    } catch (error) {
-      hilog.error(0, 'HumanAgent', 'Web back failed: %{public}s', String(error));
-      this.pageError = '无法返回上一页';
+      return false;
     }
-    this.openPicker();
-    return true;
+    this.floatingController?.setAutoStart(false);
+    void this.floatingController?.stop();
+    return false;
   }
 
   private createSession(endpoints: string[]): WebSession {
@@ -188,8 +228,6 @@ struct Index {
       (enabled: boolean) => {
         ensureCurrentSession();
         try {
-          this.autoFloatEnabled = enabled;
-          this.floatingController?.setAutoStart(enabled);
           if (enabled) {
             void this.floatingController?.start();
           } else {
@@ -208,10 +246,167 @@ struct Index {
           return null;
         }
       },
+      (enabled: boolean) => {
+        ensureCurrentSession();
+        this.applyAutoFloatOnExit(enabled);
+      },
     );
     this.latestFloatingSnapshot = createIdleCeoFloatingSnapshot(endpoints[0]);
     this.floatingController?.update(this.latestFloatingSnapshot);
-    return new WebSession(id, address, endpoints, bridge);
+    return new WebSession(id, address, endpoints, bridge, this.autoFloatEnabled);
+  }
+
+  private applyAutoFloatOnExit(enabled: boolean): void {
+    this.autoFloatEnabled = enabled;
+    void this.store?.saveAutoFloatOnExit(enabled).catch((error: Object) => {
+      hilog.warn(0x0000, 'HumanAgent', 'saveAutoFloatOnExit failed: %{public}s', String(error));
+    });
+    this.floatingController?.setAutoStart(enabled);
+    if (enabled && this.pipSurfaceReady) {
+      void this.floatingController?.prepareAutoStart();
+    } else if (!enabled) {
+      void this.floatingController?.stop();
+    }
+  }
+
+  private async probeEndpointMeta(baseUrl: string, timeoutMs: number): Promise<string[] | null> {
+    const clean = baseUrl.trim().replace(/\/+$/, '');
+    if (!clean) {
+      return null;
+    }
+    const client = http.createHttp();
+    try {
+      const res = await client.request(`${clean}/api/meta`, {
+        method: http.RequestMethod.GET,
+        connectTimeout: timeoutMs,
+        readTimeout: timeoutMs,
+        expectDataType: http.HttpDataType.STRING,
+      });
+      if (res.responseCode === 200 && typeof res.result === 'string') {
+        const discovered = extractCandidateEndpointsFromMeta(res.result);
+        const parsed = JSON.parse(res.result) as { ok?: boolean } | null;
+        if (parsed?.ok === true) {
+          return discovered;
+        }
+      }
+      return null;
+    } catch {
+      return null;
+    } finally {
+      client.destroy();
+    }
+  }
+
+  private async raceCandidates(
+    candidates: string[],
+    excludeUrl: string | null,
+    timeoutMs: number,
+  ): Promise<{ winner: string; discovered: string[] } | null> {
+    const filtered = candidates.filter((item: string) => item.trim().length > 0 && item !== excludeUrl);
+    if (filtered.length === 0) {
+      return null;
+    }
+    return new Promise((resolve) => {
+      let settled = false;
+      let remaining = filtered.length;
+      for (let i = 0; i < filtered.length; i++) {
+        const candidate = filtered[i];
+        void this.probeEndpointMeta(candidate, timeoutMs).then((discovered) => {
+          if (settled) {
+            return;
+          }
+          if (discovered !== null) {
+            settled = true;
+            resolve({ winner: candidate, discovered });
+            return;
+          }
+          remaining -= 1;
+          if (remaining === 0) {
+            settled = true;
+            resolve(null);
+          }
+        });
+      }
+    });
+  }
+
+  private async bootConnect(candidates: string[]): Promise<void> {
+    if (candidates.length === 0) {
+      this.loading = false;
+      this.pickerError = '未配置任何节点 IP，请填写节点地址';
+      this.pickerVisible = true;
+      return;
+    }
+    this.loading = true;
+    this.pickerVisible = false;
+    const hit = await this.raceCandidates(candidates, null, 2500);
+    if (shouldOpenEndpointPickerOnBoot(hit?.winner ?? null) || !hit) {
+      this.loading = false;
+      this.pickerError = '已配置的节点均无法连接，请检查网络或配置节点 IP';
+      this.pickerVisible = true;
+      return;
+    }
+    const merged = mergeCandidateEndpoints([hit.winner, ...hit.discovered, ...candidates], DEFAULT_PRESET_ENDPOINTS);
+    this.endpoints = merged;
+    this.addressInput = hit.winner;
+    try {
+      await this.store?.save(merged);
+    } catch (error) {
+      hilog.warn(0x0000, 'HumanAgent', 'Persist booted endpoints failed: %{public}s', String(error));
+    }
+    try {
+      this.mount(this.createSession(merged));
+    } catch (error) {
+      this.showPickerError(error);
+    }
+  }
+
+  private async refreshCandidateEndpoints(activeEndpoint: string): Promise<void> {
+    const discovered = await this.probeEndpointMeta(activeEndpoint, 2500);
+    if (!discovered || discovered.length === 0) {
+      return;
+    }
+    const merged = mergeCandidateEndpoints([activeEndpoint, ...this.endpoints, ...discovered], DEFAULT_PRESET_ENDPOINTS);
+    this.endpoints = merged;
+    try {
+      await this.store?.save(merged);
+    } catch (error) {
+      hilog.warn(0x0000, 'HumanAgent', 'Refresh candidate endpoints failed: %{public}s', String(error));
+    }
+  }
+
+  private async tryAutoFailover(session: WebSession, message: string): Promise<void> {
+    if (!this.active(session)) {
+      return;
+    }
+    if (this.failoverInFlight) {
+      return;
+    }
+    this.failoverInFlight = true;
+    try {
+      const hit = await this.raceCandidates(this.endpoints, session.endpoint, 2400);
+      if (!this.active(session)) {
+        return;
+      }
+      if (hit) {
+        const merged = mergeCandidateEndpoints([hit.winner, ...hit.discovered, ...this.endpoints], DEFAULT_PRESET_ENDPOINTS);
+        this.endpoints = merged;
+        this.addressInput = hit.winner;
+        try {
+          await this.store?.save(merged);
+        } catch (error) {
+          hilog.warn(0x0000, 'HumanAgent', 'Save failover endpoints failed: %{public}s', String(error));
+        }
+        this.showDropNotice('已自动切换至可用节点');
+        this.mount(this.createSession(merged));
+        return;
+      }
+      this.failPage(session, message);
+      this.pickerError = '所有节点均无法连接，请检查网络或重新配置 IP';
+      this.pickerVisible = true;
+    } finally {
+      this.failoverInFlight = false;
+    }
   }
 
   private mount(session: WebSession): void {
@@ -306,15 +501,11 @@ struct Index {
       return;
     }
     if (this.floatingController.isRunning()) {
-      this.autoFloatEnabled = false;
-      this.floatingController.setAutoStart(false);
       void this.floatingController.stop();
-      this.showDropNotice('已关闭全局浮窗');
+      this.showDropNotice('已关闭悬浮球');
     } else {
-      this.autoFloatEnabled = true;
-      this.floatingController.setAutoStart(true);
       void this.floatingController.start();
-      this.showDropNotice('已启动全局浮窗（切到后台可见）');
+      this.showDropNotice('已启动悬浮球（可贴边停靠）');
     }
   }
 
@@ -365,16 +556,17 @@ struct Index {
           this.loading = false;
           session.pageLoaded = true;
           this.flushInboundToWeb();
+          void this.refreshCandidateEndpoints(session.endpoint);
         }
       })
       .onErrorReceive((event) => {
         if (event.request.isMainFrame()) {
-          this.failPage(session, `无法连接（${event.error.getErrorCode()}）`);
+          void this.tryAutoFailover(session, `无法连接（${event.error.getErrorCode()}）`);
         }
       })
       .onHttpErrorReceive((event) => {
         if (event.request.isMainFrame()) {
-          this.failPage(session, `页面加载失败（HTTP ${event.response.getResponseCode()}）`);
+          void this.tryAutoFailover(session, `页面加载失败（HTTP ${event.response.getResponseCode()}）`);
         }
       })
       .onRenderExited(() => this.failPage(session, '页面已停止'))
@@ -403,6 +595,12 @@ struct Index {
         .height(1)
         .opacity(0.01)
         .hitTestBehavior(HitTestMode.None)
+        .onLoad(() => {
+          this.pipSurfaceReady = true;
+          if (this.autoFloatEnabled) {
+            void this.floatingController?.prepareAutoStart();
+          }
+        })
 
       ForEach(this.sessions, (session: WebSession) => {
         this.remotePage(session)
@@ -505,7 +703,20 @@ struct Index {
           Button('连接').layoutWeight(1).enabled(!this.saving)
             .onClick(() => { this.connect(this.addressInput); })
         }.width('100%')
-        Button(this.autoFloatEnabled ? '打开全局浮窗（已开启后台自动弹出）' : '打开全局浮窗')
+        Row() {
+          Text('退出后自动变为悬浮球')
+            .fontSize(15)
+            .fontColor('#f5f5f7')
+            .layoutWeight(1)
+          Toggle({ type: ToggleType.Switch, isOn: this.autoFloatEnabled })
+            .onChange((isOn: boolean) => {
+              this.applyAutoFloatOnExit(isOn);
+            })
+        }
+        .width('100%')
+        .alignItems(VerticalAlign.Center)
+        .padding({ top: 4, bottom: 4 })
+        Button('立即打开悬浮球')
           .type(ButtonType.Normal)
           .width('100%')
           .onClick(() => { this.toggleGlobalFloatNow(); })

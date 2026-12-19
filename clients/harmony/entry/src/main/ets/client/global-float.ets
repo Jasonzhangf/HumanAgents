@@ -3,6 +3,7 @@ import { BuilderNode, FrameNode, NodeController, PiPWindow, UIContext } from '@k
 import { http } from '@kit.NetworkKit';
 import { hilog } from '@kit.PerformanceAnalysisKit';
 import {
+  CEO_PIP_WINDOW_SPEC,
   CeoFloatingSnapshot,
   createIdleCeoFloatingSnapshot,
   parseCeoSnapshotFromDaemonResponse,
@@ -52,51 +53,38 @@ struct CeoPipCard {
   }
 
   build() {
-    Column({ space: 6 }) {
-      Row({ space: 10 }) {
-        Stack() {
-          Circle()
-            .width(34)
-            .height(34)
-            .fill(this.currentSpec().haloHex)
-            .opacity(this.haloOpacity)
-            .scale({ x: this.pulseScale, y: this.pulseScale })
-          Circle()
-            .width(26)
-            .height(26)
-            .fill(this.currentSpec().accentHex)
-          Text(this.snapshot.badgeCount > 0 ? (this.snapshot.badgeCount > 9 ? '9+' : `${this.snapshot.badgeCount}`) : 'C')
-            .fontSize(12)
-            .fontWeight(FontWeight.Bold)
-            .fontColor('#ffffff')
-        }
-        .width(38)
-        .height(38)
+    Stack({ alignContent: Alignment.Center }) {
+      Circle()
+        .width('94%')
+        .aspectRatio(1)
+        .fill(this.currentSpec().haloHex)
+        .opacity(this.haloOpacity * 0.42)
+        .scale({ x: this.pulseScale, y: this.pulseScale })
 
-        Column({ space: 2 }) {
-          Text(this.snapshot.statusText || this.currentSpec().defaultTitle)
-            .fontSize(14)
-            .fontWeight(FontWeight.Medium)
-            .fontColor('#f5f5f7')
-            .maxLines(1)
-            .textOverflow({ overflow: TextOverflow.Ellipsis })
-          Text(this.snapshot.headline || '点击进入 CEO 交互')
-            .fontSize(11)
-            .fontColor('#c9c9d1')
-            .maxLines(1)
-            .textOverflow({ overflow: TextOverflow.Ellipsis })
-        }
-        .layoutWeight(1)
-        .alignItems(HorizontalAlign.Start)
+      Column({ space: 2 }) {
+        Text(this.snapshot.badgeCount > 0 ? (this.snapshot.badgeCount > 9 ? '9+' : `${this.snapshot.badgeCount}`) : 'CEO')
+          .fontSize(this.snapshot.badgeCount > 0 ? 28 : 22)
+          .fontWeight(FontWeight.Bold)
+          .fontColor('#ffffff')
+          .maxLines(1)
+        Text(this.currentSpec().shortLabel)
+          .fontSize(15)
+          .fontWeight(FontWeight.Medium)
+          .fontColor(this.currentSpec().textTintHex)
+          .maxLines(1)
       }
-      .width('100%')
-      .alignItems(VerticalAlign.Center)
+      .width('84%')
+      .aspectRatio(1)
+      .borderRadius(999)
+      .justifyContent(FlexAlign.Center)
+      .alignItems(HorizontalAlign.Center)
+      .backgroundColor(this.currentSpec().orbBgRgba)
+      .border({ width: 2.5, color: this.currentSpec().accentHex })
+      .opacity(CEO_PIP_WINDOW_SPEC.orbOpacity)
     }
     .width('100%')
     .height('100%')
-    .padding({ left: 12, right: 12, top: 8, bottom: 8 })
-    .justifyContent(FlexAlign.Center)
-    .backgroundColor(this.currentSpec().bgHex)
+    .backgroundColor(Color.Transparent)
   }
 }
 
@@ -149,6 +137,7 @@ export interface GlobalFloatingAdapter {
   readonly backendKind: 'pip' | 'floatingBall';
   isRunning(): boolean;
   setAutoStart(enabled: boolean): void;
+  prepareAutoStart(): Promise<void>;
   start(): Promise<void>;
   stop(): Promise<void>;
   update(snapshot: CeoFloatingSnapshot): void;
@@ -192,6 +181,20 @@ class PipGlobalFloatingAdapter implements GlobalFloatingAdapter {
       } catch (error) {
         hilog.warn(0x0000, 'HumanAgent', 'PiP setAutoStartEnabled failed: %{public}s', String(error));
       }
+    } else if (enabled) {
+      void this.prepareAutoStart();
+    }
+  }
+
+  async prepareAutoStart(): Promise<void> {
+    if (!this.autoStartEnabled) {
+      return;
+    }
+    try {
+      const controller = await this.ensureController();
+      controller?.setAutoStartEnabled(true);
+    } catch (error) {
+      hilog.warn(0x0000, 'HumanAgent', 'PiP prepareAutoStart failed: %{public}s', String(error));
     }
   }
 
@@ -208,11 +211,11 @@ class PipGlobalFloatingAdapter implements GlobalFloatingAdapter {
       context: this.context,
       componentController: this.xComponentController,
       templateType: PiPWindow.PiPTemplateType.VIDEO_LIVE,
-      contentWidth: 360,
-      contentHeight: 190,
+      contentWidth: CEO_PIP_WINDOW_SPEC.contentWidth,
+      contentHeight: CEO_PIP_WINDOW_SPEC.contentHeight,
       controlGroups: [],
       customUIController: this.nodeController,
-      defaultWindowSizeType: 1,
+      defaultWindowSizeType: CEO_PIP_WINDOW_SPEC.defaultWindowSizeType,
     };
     const controller = await PiPWindow.create(config);
     controller.setAutoStartEnabled(this.autoStartEnabled);
@@ -347,6 +350,9 @@ class FloatingBallReservedAdapter implements GlobalFloatingAdapter {
   setAutoStart(_enabled: boolean): void {
   }
 
+  async prepareAutoStart(): Promise<void> {
+  }
+
   async start(): Promise<void> {
     const _want: Want = {
       bundleName: this.context.abilityInfo.bundleName,
@@ -394,6 +400,10 @@ export class GlobalFloatingController {
 
   setAutoStart(enabled: boolean): void {
     this.adapter.setAutoStart(enabled);
+  }
+
+  async prepareAutoStart(): Promise<void> {
+    await this.adapter.prepareAutoStart();
   }
 
   async start(): Promise<void> {

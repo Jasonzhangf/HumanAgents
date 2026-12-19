@@ -20,6 +20,7 @@ export class EndpointPickerBridge {
   private readonly syncCeoFloatingState?: (payload: Object) => void;
   private readonly toggleGlobalFloatingWindow?: (enabled: boolean) => void;
   private readonly takeInboundItem?: () => Object | null;
+  private readonly setAutoFloatOnExit?: (enabled: boolean) => void;
 
   constructor(
     openPicker: () => void,
@@ -28,6 +29,7 @@ export class EndpointPickerBridge {
     syncCeoFloatingState?: (payload: Object) => void,
     toggleGlobalFloatingWindow?: (enabled: boolean) => void,
     takeInboundItem?: () => Object | null,
+    setAutoFloatOnExit?: (enabled: boolean) => void,
   ) {
     this.openPicker = openPicker;
     this.openExternal = openExternal;
@@ -35,6 +37,7 @@ export class EndpointPickerBridge {
     this.syncCeoFloatingState = syncCeoFloatingState;
     this.toggleGlobalFloatingWindow = toggleGlobalFloatingWindow;
     this.takeInboundItem = takeInboundItem;
+    this.setAutoFloatOnExit = setAutoFloatOnExit;
   }
 
   postCommand(json: string): string {
@@ -89,6 +92,13 @@ export class EndpointPickerBridge {
         }
         const item = this.takeInboundItem();
         return JSON.stringify({ ok: true, item });
+      }
+      case 'setAutoFloatOnExit': {
+        if (!this.setAutoFloatOnExit) {
+          throw new Error('不支持此原生命令');
+        }
+        this.setAutoFloatOnExit(Boolean(command.enabled));
+        return '{"ok":true}';
       }
       default:
         throw new Error('不支持此原生命令');

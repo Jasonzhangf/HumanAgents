@@ -3,9 +3,16 @@ import test from 'node:test';
 import vm from 'node:vm';
 import { bootstrapScript, bootstrapScriptForOrigin } from '../entry/src/main/ets/client/bootstrap.ts';
 import { EndpointPickerBridge, pickerProxyPermission } from '../entry/src/main/ets/client/bridge.ts';
-import { normalizeEndpoint } from '../entry/src/main/ets/client/endpoint.ts';
+import {
+  DEFAULT_PRESET_ENDPOINTS,
+  extractCandidateEndpointsFromMeta,
+  mergeCandidateEndpoints,
+  normalizeEndpoint,
+  shouldOpenEndpointPickerOnBoot,
+} from '../entry/src/main/ets/client/endpoint.ts';
 import {
   CEO_FLOATING_VISUAL_TABLE,
+  CEO_PIP_WINDOW_SPEC,
   parseCeoFloatingSnapshot,
   parseCeoSnapshotFromDaemonResponse,
   resolveCeoFloatingVisual,
@@ -53,12 +60,21 @@ test('document start publishes the active and saved addresses only on the select
       supportsGlobalFloatingWindow: true,
       supportsInboundShare: true,
     },
+    preferences: {
+      autoFloatOnExit: true,
+    },
     activeEndpoint: next + '/ui',
     endpoints: [
       { id: next + '/ui', label: next + '/ui', baseUrl: next + '/ui', isDefault: true },
       { id: first, label: first, baseUrl: first, isDefault: false },
     ],
   });
+  const disabledWindow = { location: { origin: next } };
+  vm.runInNewContext(
+    bootstrapScriptForOrigin(next + '/ui', next, [next + '/ui', first], { autoFloatOnExit: false }),
+    { window: disabledWindow },
+  );
+  assert.equal(disabledWindow.__HA_CLIENT_BOOTSTRAP__.preferences.autoFloatOnExit, false);
   assert.deepEqual(JSON.parse(pickerProxyPermission('http', '192.0.2.10', '10086')), {
     javascriptProxyPermission: {
       urlPermissionList: [{ scheme: 'http', host: '192.0.2.10', port: '10086', path: '/*' }],
@@ -115,6 +131,16 @@ test('global floating state table and daemon snapshot parser prioritize problem 
   assert.equal(resolveCeoFloatingVisual('problem').accentHex, '#ef4444');
   assert.equal(resolveCeoFloatingVisual('running').motion, 'breathe-slow');
   assert.equal(resolveCeoFloatingVisual('unknown').id, 'idle');
+  assert.equal(CEO_PIP_WINDOW_SPEC.contentWidth, CEO_PIP_WINDOW_SPEC.contentHeight);
+  assert.ok(CEO_PIP_WINDOW_SPEC.contentWidth <= 120);
+  assert.equal(CEO_PIP_WINDOW_SPEC.defaultWindowSizeType, 1);
+  assert.ok(CEO_PIP_WINDOW_SPEC.orbOpacity < 1 && CEO_PIP_WINDOW_SPEC.orbOpacity > 0.5);
+  assert.equal(CEO_PIP_WINDOW_SPEC.edgeSnapEnabled, true);
+  for (const row of CEO_FLOATING_VISUAL_TABLE) {
+    assert.ok(row.shortLabel.length >= 2 && row.shortLabel.length <= 2);
+    assert.match(row.orbBgRgba, /^rgba\(/);
+    assert.match(row.textTintHex, /^#[0-9a-f]{6}$/i);
+  }
 
   const parsed = parseCeoFloatingSnapshot({ stateId: 'running', badgeCount: 3, headline: '处理中', endpoint: 'http://127.0.0.1:10086' });
   assert.equal(parsed.stateId, 'running');
@@ -135,6 +161,7 @@ test('global floating state table and daemon snapshot parser prioritize problem 
 
   const synced = [];
   const toggles = [];
+  const autoFloatPrefs = [];
   const q = new InboundItemQueue(2);
   q.enqueue({ id: '1', source: 'superhub', kind: 'text', name: 'a', mimeType: 'text/plain', sizeBytes: 1, text: 'hi' });
   const extendedBridge = new EndpointPickerBridge(
@@ -144,13 +171,43 @@ test('global floating state table and daemon snapshot parser prioritize problem 
     (payload) => { synced.push(payload); },
     (enabled) => { toggles.push(enabled); },
     () => q.takeNext(),
+    (enabled) => { autoFloatPrefs.push(enabled); },
   );
   assert.equal(extendedBridge.postCommand('{"action":"syncCeoFloatingState","stateId":"result","badgeCount":1}'), '{"ok":true}');
   assert.equal(extendedBridge.postCommand('{"action":"toggleGlobalFloatingWindow","enabled":true}'), '{"ok":true}');
+  assert.equal(extendedBridge.postCommand('{"action":"setAutoFloatOnExit","enabled":false}'), '{"ok":true}');
   assert.equal(JSON.parse(extendedBridge.postCommand('{"action":"takeInboundItem"}')).item.text, 'hi');
   assert.equal(JSON.parse(extendedBridge.postCommand('{"action":"takeInboundItem"}')).item, null);
   assert.equal(synced.length, 1);
   assert.deepEqual(toggles, [true]);
+  assert.deepEqual(autoFloatPrefs, [false]);
+});
+
+test('preset endpoint merging, meta discovery, and boot picker policy work cleanly', () => {
+  assert.ok(DEFAULT_PRESET_ENDPOINTS.length >= 2);
+  const merged = mergeCandidateEndpoints(
+    ['192.168.0.3:10086/', 'ftp://invalid', '  ', 'http://10.0.0.5:10086'],
+    DEFAULT_PRESET_ENDPOINTS,
+  );
+  assert.deepEqual(merged, [
+    'http://192.168.0.3:10086',
+    'http://10.0.0.5:10086',
+    'http://100.66.1.82:10086',
+  ]);
+  const discovered = extractCandidateEndpointsFromMeta(JSON.stringify({
+    ok: true,
+    advertiseUrl: 'http://100.66.1.82:10086/',
+    candidateEndpoints: ['192.168.0.3', 'http://192.168.64.1:10086', 'ftp://bad'],
+  }));
+  assert.deepEqual(discovered, [
+    'http://100.66.1.82:10086',
+    'http://192.168.0.3:10086',
+    'http://192.168.64.1:10086',
+  ]);
+  assert.deepEqual(extractCandidateEndpointsFromMeta('{"ok":false,"candidateEndpoints":["10.0.0.1"]}'), []);
+  assert.deepEqual(extractCandidateEndpointsFromMeta('{bad json'), []);
+  assert.equal(shouldOpenEndpointPickerOnBoot('http://100.66.1.82:10086'), false);
+  assert.equal(shouldOpenEndpointPickerOnBoot(null), true);
 });
 
 test('inbound share classifier, URI name decoder, and bounded FIFO queue work accurately', () => {

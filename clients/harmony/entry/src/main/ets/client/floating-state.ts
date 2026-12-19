@@ -18,10 +18,29 @@ export interface CeoFloatingVisualSpec {
   accentHex: string;
   haloHex: string;
   bgHex: string;
+  orbBgRgba: string;
+  textTintHex: string;
+  shortLabel: string;
   motion: CeoFloatingMotion;
   durationMs: number;
   defaultTitle: string;
 }
+
+export interface CeoPipWindowSpec {
+  contentWidth: number;
+  contentHeight: number;
+  defaultWindowSizeType: number;
+  orbOpacity: number;
+  edgeSnapEnabled: boolean;
+}
+
+export const CEO_PIP_WINDOW_SPEC: CeoPipWindowSpec = {
+  contentWidth: 120,
+  contentHeight: 120,
+  defaultWindowSizeType: 1,
+  orbOpacity: 0.84,
+  edgeSnapEnabled: true,
+};
 
 export const CEO_FLOATING_VISUAL_TABLE: CeoFloatingVisualSpec[] = [
   {
@@ -29,6 +48,9 @@ export const CEO_FLOATING_VISUAL_TABLE: CeoFloatingVisualSpec[] = [
     accentHex: '#ef4444',
     haloHex: '#ff6b6b',
     bgHex: '#1f1012',
+    orbBgRgba: 'rgba(42, 16, 20, 0.74)',
+    textTintHex: '#fecaca',
+    shortLabel: '待办',
     motion: 'pulse-fast',
     durationMs: 480,
     defaultTitle: 'CEO 有问题',
@@ -38,6 +60,9 @@ export const CEO_FLOATING_VISUAL_TABLE: CeoFloatingVisualSpec[] = [
     accentHex: '#3b82f6',
     haloHex: '#60a5fa',
     bgHex: '#0f172a',
+    orbBgRgba: 'rgba(15, 28, 54, 0.74)',
+    textTintHex: '#bfdbfe',
+    shortLabel: '运行',
     motion: 'breathe-slow',
     durationMs: 1600,
     defaultTitle: 'CEO 执行中',
@@ -47,6 +72,9 @@ export const CEO_FLOATING_VISUAL_TABLE: CeoFloatingVisualSpec[] = [
     accentHex: '#22c55e',
     haloHex: '#4ade80',
     bgHex: '#0d1f16',
+    orbBgRgba: 'rgba(14, 40, 26, 0.74)',
+    textTintHex: '#bbf7d0',
+    shortLabel: '完成',
     motion: 'steady-glow',
     durationMs: 2200,
     defaultTitle: 'CEO 有结果',
@@ -56,6 +84,9 @@ export const CEO_FLOATING_VISUAL_TABLE: CeoFloatingVisualSpec[] = [
     accentHex: '#6b7280',
     haloHex: '#9ca3af',
     bgHex: '#141418',
+    orbBgRgba: 'rgba(24, 24, 30, 0.70)',
+    textTintHex: '#e4e4e7',
+    shortLabel: '就绪',
     motion: 'steady',
     durationMs: 0,
     defaultTitle: 'CEO 就绪',

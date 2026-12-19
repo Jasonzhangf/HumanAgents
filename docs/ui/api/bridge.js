@@ -24,6 +24,9 @@ export function getClientBootstrap() {
         supportsGlobalFloatingWindow: Boolean(raw.capabilities?.supportsGlobalFloatingWindow),
         supportsInboundShare: Boolean(raw.capabilities?.supportsInboundShare),
       },
+      preferences: {
+        autoFloatOnExit: raw.preferences?.autoFloatOnExit !== false,
+      },
       activeEndpoint: String(raw.activeEndpoint || ''),
       endpoints: Array.isArray(raw.endpoints) ? raw.endpoints : [],
     };
@@ -42,6 +45,9 @@ export function getClientBootstrap() {
       supportsGlobalFloatingWindow: false,
       supportsInboundShare: false,
     },
+    preferences: {
+      autoFloatOnExit: true,
+    },
     activeEndpoint: '',
     endpoints: [],
   };
@@ -53,6 +59,7 @@ const HARMONY_SUPPORTED_ACTIONS = new Set([
   'switchEndpoint',
   'syncCeoFloatingState',
   'toggleGlobalFloatingWindow',
+  'setAutoFloatOnExit',
   'takeInboundItem',
 ]);
 
@@ -110,6 +117,16 @@ export function toggleNativeGlobalFloatingWindow(enabled = true) {
     return postBridgeCommand({ action: 'toggleGlobalFloatingWindow', enabled: Boolean(enabled) });
   } catch (err) {
     console.warn('[bridge] toggleNativeGlobalFloatingWindow failed:', err);
+    return false;
+  }
+}
+
+export function setNativeAutoFloatOnExit(enabled = true) {
+  if (!getClientBootstrap().capabilities.supportsGlobalFloatingWindow) return false;
+  try {
+    return postBridgeCommand({ action: 'setAutoFloatOnExit', enabled: Boolean(enabled) });
+  } catch (err) {
+    console.warn('[bridge] setNativeAutoFloatOnExit failed:', err);
     return false;
   }
 }

@@ -202,4 +202,76 @@ test('Harmony Index.ets mounts WithTheme overlay only when picker, error, or loa
     /\.hitTestBehavior\(HitTestMode\.Transparent\)/,
     'Idle root overlay must not rely on a full-screen HitTestMode.Transparent wrapper over WebView',
   );
+  assert.match(
+    src,
+    /@State private pickerVisible:\s*boolean\s*=\s*false;/,
+    'Harmony Index.ets must not pop up the endpoint picker by default on launch',
+  );
+  const backPressMatch = src.match(/onBackPress\(\):\s*boolean\s*\{[\s\S]*?\n  \}/);
+  assert.ok(backPressMatch, 'onBackPress method must exist in Index.ets');
+  assert.doesNotMatch(
+    backPressMatch[0],
+    /this\.openPicker\(/,
+    'onBackPress must not pop up the endpoint picker when exiting the app',
+  );
+});
+
+test('Harmony autoFloatOnExit preference and bridge command gate on capabilities', () => {
+  const sent = [];
+  globalThis.window = {
+    __HA_CLIENT_BOOTSTRAP__: {
+      platform: 'harmony',
+      mode: 'remote-ui-only',
+      capabilities: {
+        remoteUiOnly: true,
+        supportsGlobalFloatingWindow: true,
+      },
+      preferences: {
+        autoFloatOnExit: false,
+      },
+    },
+    HumanAgentHarmony: {
+      postCommand: (payload) => {
+        sent.push(payload);
+        return '{"ok":true}';
+      },
+    },
+  };
+  try {
+    assert.equal(bridge.getClientBootstrap().preferences.autoFloatOnExit, false);
+    assert.equal(bridge.setNativeAutoFloatOnExit(false), true);
+    assert.deepEqual(JSON.parse(sent[0]), { action: 'setAutoFloatOnExit', enabled: false });
+  } finally {
+    delete globalThis.window;
+  }
+
+  globalThis.window = {
+    __HA_CLIENT_BOOTSTRAP__: {
+      platform: 'harmony',
+      mode: 'remote-ui-only',
+      capabilities: { remoteUiOnly: true },
+    },
+    HumanAgentHarmony: {
+      postCommand: (payload) => sent.push(payload),
+    },
+  };
+  try {
+    assert.equal(bridge.getClientBootstrap().preferences.autoFloatOnExit, true);
+    assert.equal(bridge.setNativeAutoFloatOnExit(true), false);
+    assert.equal(sent.length, 1);
+  } finally {
+    delete globalThis.window;
+  }
+});
+
+test('Harmony global-float.ets renders compact 1:1 translucent circular orb with large legible text', () => {
+  const floatPath = new URL('../../clients/harmony/entry/src/main/ets/client/global-float.ets', import.meta.url);
+  const src = fs.readFileSync(floatPath, 'utf8');
+  assert.match(src, /contentWidth:\s*CEO_PIP_WINDOW_SPEC\.contentWidth/);
+  assert.match(src, /contentHeight:\s*CEO_PIP_WINDOW_SPEC\.contentHeight/);
+  assert.match(src, /borderRadius\(999\)/);
+  assert.match(src, /backgroundColor\(Color\.Transparent\)/);
+  assert.match(src, /fontSize\(this\.snapshot\.badgeCount > 0 \? 28 : 22\)/);
+  assert.match(src, /fontSize\(15\)/);
+  assert.match(src, /prepareAutoStart\(\)/);
 });

@@ -3,6 +3,7 @@ import { preferences } from '@kit.ArkData';
 
 export class EndpointStore {
   private static readonly ENDPOINTS = 'endpoints';
+  private static readonly AUTO_FLOAT_ON_EXIT = 'auto_float_on_exit';
   private readonly prefs: preferences.Preferences;
 
   constructor(context: common.UIAbilityContext) {
@@ -16,6 +17,15 @@ export class EndpointStore {
 
   async save(endpoints: string[]): Promise<void> {
     this.prefs.putSync(EndpointStore.ENDPOINTS, endpoints);
+    await this.prefs.flush();
+  }
+
+  loadAutoFloatOnExit(): boolean {
+    return this.prefs.getSync(EndpointStore.AUTO_FLOAT_ON_EXIT, true) as boolean;
+  }
+
+  async saveAutoFloatOnExit(enabled: boolean): Promise<void> {
+    this.prefs.putSync(EndpointStore.AUTO_FLOAT_ON_EXIT, Boolean(enabled));
     await this.prefs.flush();
   }
 }

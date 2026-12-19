@@ -4,6 +4,12 @@
  */
 
 import { apiClient } from '../../api/client.js';
+import {
+  getClientBootstrap,
+  openNativeEndpointPicker,
+  setNativeAutoFloatOnExit,
+  toggleNativeGlobalFloatingWindow,
+} from '../../api/bridge.js';
 import { state } from '../../state/store.js';
 import { esc } from '../../operators/task-tree.js';
 import {
@@ -101,6 +107,35 @@ export function createSafetyTab(shared, { modal, renderModal, onChanged, closeSe
       const savedDensity = localStorage.getItem('ha.uiDensity');
       if (savedDensity === 'compact' || savedDensity === 'tablet') currentUiDensity = savedDensity;
     } catch {}
+    const bootstrap = getClientBootstrap();
+    let autoFloatOnExit = bootstrap.preferences?.autoFloatOnExit !== false;
+    try {
+      const savedAutoFloat = localStorage.getItem('ha.autoFloatOnExit');
+      if (savedAutoFloat === 'true') autoFloatOnExit = true;
+      else if (savedAutoFloat === 'false') autoFloatOnExit = false;
+    } catch {}
+    const activeEndpointText = bootstrap.activeEndpoint || (typeof window !== 'undefined' ? window.location?.origin || '' : '');
+    const clientFloatRowHtml = bootstrap.capabilities.supportsGlobalFloatingWindow
+      ? `
+        <div class="acct-machine-row">
+          <span>退出应用后自动变为悬浮球</span>
+          <span style="display:inline-flex;gap:6px;flex-wrap:wrap;">
+            <button type="button" class="subtle-btn ${autoFloatOnExit ? 'active-approve' : ''}" data-set-auto-float-on-exit="true" aria-pressed="${autoFloatOnExit}">开启</button>
+            <button type="button" class="subtle-btn ${!autoFloatOnExit ? 'active-approve' : ''}" data-set-auto-float-on-exit="false" aria-pressed="${!autoFloatOnExit}">关闭</button>
+            <button type="button" class="subtle-btn" id="rt-trigger-global-float-btn">立即悬浮</button>
+          </span>
+        </div>`
+      : '';
+    const clientEndpointRowHtml = (bootstrap.capabilities.supportsEndpointSwitcher && bootstrap.capabilities.remoteUiOnly)
+      ? `
+        <div class="acct-machine-row">
+          <div style="min-width:0;">
+            <div>客户端节点 IP 配置</div>
+            <div class="muted" style="font-size:11px;margin-top:2px;word-break:break-all;">当前：${esc(activeEndpointText)} · 预设/已保存 ${esc(bootstrap.endpoints.length)} 个候选</div>
+          </div>
+          <button type="button" class="subtle-btn" id="rt-open-node-picker-btn" style="white-space:nowrap;">配置 / 切换节点 IP</button>
+        </div>`
+      : '';
     const bodyHtml = `
       <div class="muted" style="font-size:12px;">配置文件路径：${esc(provCfg?.configPath || '~/.humanagent/config.toml')}</div>
       ${shared.feedbackText ? `<div class="msg system" style="margin:0;padding:7px 10px;font-size:12px;">${esc(shared.feedbackText)}</div>` : ''}
@@ -145,6 +180,8 @@ export function createSafetyTab(shared, { modal, renderModal, onChanged, closeSe
             <button type="button" class="subtle-btn ${currentUiDensity === 'tablet' ? 'active-approve' : ''}" data-set-ui-density="tablet" aria-pressed="${currentUiDensity === 'tablet'}">极小</button>
           </span>
         </div>
+        ${clientFloatRowHtml}
+        ${clientEndpointRowHtml}
         <div class="acct-machine-row" style="flex-direction:column;align-items:stretch;gap:6px;">
           <div style="display:flex;justify-content:space-between;align-items:center;">
             <span>Playground 临时工作目录（默认免审批可写，建议设到扩展盘）</span>
@@ -235,6 +272,21 @@ export function createSafetyTab(shared, { modal, renderModal, onChanged, closeSe
           shared.feedbackText = `已切换为${valid === 'tablet' ? '极小' : (valid === 'compact' ? '紧凑' : '标准')}界面密度。`;
           await renderModal(null);
         });
+      });
+      modal.querySelectorAll('[data-set-auto-float-on-exit]').forEach((btn) => {
+        btn.addEventListener('click', async () => {
+          const enabled = btn.getAttribute('data-set-auto-float-on-exit') === 'true';
+          try { localStorage.setItem('ha.autoFloatOnExit', String(enabled)); } catch {}
+          setNativeAutoFloatOnExit(enabled);
+          shared.feedbackText = enabled ? '已开启退出应用后自动变为悬浮球。' : '已关闭退出应用后自动变为悬浮球。';
+          await renderModal(null);
+        });
+      });
+      document.getElementById('rt-trigger-global-float-btn')?.addEventListener('click', () => {
+        toggleNativeGlobalFloatingWindow(true);
+      });
+      document.getElementById('rt-open-node-picker-btn')?.addEventListener('click', () => {
+        openNativeEndpointPicker();
       });
       modal.querySelectorAll('[data-set-rt-mode]').forEach((btn) => {
         btn.addEventListener('click', async () => {

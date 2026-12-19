@@ -15,6 +15,14 @@ export default class EntryAbility extends UIAbility {
     this.handleIncomingShare(want);
   }
 
+  onForeground(): void {
+    this.context.eventHub.emit('ha:app-foreground');
+  }
+
+  onBackground(): void {
+    this.context.eventHub.emit('ha:app-background');
+  }
+
   private handleIncomingShare(want: Want): void {
     if (want.action !== 'ohos.want.action.sendData') {
       return;
