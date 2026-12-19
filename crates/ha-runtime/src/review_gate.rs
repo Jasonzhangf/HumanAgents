@@ -527,7 +527,7 @@ impl KernelRuntime {
         let changed_paths = collect_task_changed_paths_pure(task, descendants.iter().copied());
         let mut has_pass = false;
         let mut has_fail = false;
-        for snap in std::iter::once(task).chain(descendants.into_iter()) {
+        for snap in std::iter::once(task).chain(descendants) {
             match snap.latest_verification.as_ref() {
                 Some((true, _)) => has_pass = true,
                 Some((false, _)) => has_fail = true,

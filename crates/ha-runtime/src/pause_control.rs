@@ -368,7 +368,7 @@ impl KernelRuntime {
         for tid in frozen_ids {
             let can_resume = {
                 let st = self.read_state();
-                st.tasks.get(&tid).map_or(false, |t| {
+                st.tasks.get(&tid).is_some_and(|t| {
                     !t.archived
                         && t.stage != Some(TaskStage::Closed)
                         && !Self::is_task_inference_paused_in_state(&st, t)

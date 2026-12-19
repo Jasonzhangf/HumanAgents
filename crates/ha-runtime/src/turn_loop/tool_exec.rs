@@ -519,7 +519,7 @@ impl KernelRuntime {
         let tctx = ToolContext {
             task_id,
             agent_key: snap.agent_key.as_deref(),
-            workspace_root: &ws_root,
+            workspace_root: ws_root,
             logs_root: if save_success_logs {
                 Some(&self.config.logs_root)
             } else {

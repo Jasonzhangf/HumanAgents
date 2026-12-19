@@ -437,14 +437,14 @@ impl KernelRuntime {
                     );
                     st.active_intakes.insert(request_id.clone(), rec);
                     st.active_intake_aborts.insert(request_id.clone(), abort_tx);
-                    Self::mark_agent_busy_in_state(&mut st, &agent_key);
+                    Self::mark_agent_busy_in_state(&mut st, agent_key);
                     aborted
                 }
                 IntakeConcurrencyAction::AllowWithoutIntakeSlot
                 | IntakeConcurrencyAction::AcquireExclusiveIntakeSlot => {
                     st.active_intakes.insert(request_id.clone(), rec);
                     st.active_intake_aborts.insert(request_id.clone(), abort_tx);
-                    Self::mark_agent_busy_in_state(&mut st, &agent_key);
+                    Self::mark_agent_busy_in_state(&mut st, agent_key);
                     Vec::new()
                 }
             }

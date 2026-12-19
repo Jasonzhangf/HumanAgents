@@ -72,11 +72,10 @@ impl KernelRuntime {
                         *last_in = e.seq;
                     }
                 }
-                "turn.end" | "task.closed" | "task.completed" | "task.failed" | "task.stopped" => {
-                    if e.seq > *last_fin {
+                "turn.end" | "task.closed" | "task.completed" | "task.failed" | "task.stopped"
+                    if e.seq > *last_fin => {
                         *last_fin = e.seq;
                     }
-                }
                 _ => {}
             },
         );

@@ -359,7 +359,7 @@ impl KernelRuntime {
                     .map(|e| e.message.trim())
                     .filter(|s| !s.is_empty())
             })
-            .or_else(|| compressed_result_full.as_deref())
+            .or(compressed_result_full.as_deref())
             .or_else(|| {
                 snap.checkpoint
                     .as_ref()
@@ -428,7 +428,7 @@ impl KernelRuntime {
                 let recipient_agent_key = parent_snap
                     .as_ref()
                     .and_then(|p| p.agent_key.as_deref().or(p.current_owner.as_deref()))
-                    .or_else(|| snap.creator_id.as_deref())
+                    .or(snap.creator_id.as_deref())
                     .unwrap_or("");
                 let recipient_is_user_facing = matches!(
                     ConsoleAgentRole::from_agent_key(recipient_agent_key),

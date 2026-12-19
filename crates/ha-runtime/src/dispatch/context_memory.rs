@@ -606,8 +606,7 @@ pub(super) fn op_checkpoint_load(ctx: KernelToolCtx<'_>) -> BoxToolFuture<'_> {
                         loads_under_cap: loads_used < MAX_CHECKPOINT_LOADS_PER_TURN,
                         has_live_children: !live_children.is_empty(),
                         reclaim_children,
-                    })
-                .map_err(|e| e)?
+                    })?
         };
 
         use ha_operators::checkpoint_tree_op::CheckpointLoadVerdict;

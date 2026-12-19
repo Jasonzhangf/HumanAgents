@@ -37,13 +37,11 @@ fn cluster_ticket_delivery_facts(
         (Some(lt), Some(et)) => lt
             .review_receipts
             .iter()
-            .chain(et.review_receipts.iter())
-            .filter(|r| {
+            .chain(et.review_receipts.iter()).rfind(|r| {
                 r.verdict == "ok"
                     && r.reviewed_task_id.as_deref() == Some(et.task_id.as_str())
                     && r.reviewed_delivery_version == Some(et.delivery_version)
             })
-            .last()
             .and_then(|r| r.report_path.clone()),
         _ => None,
     };

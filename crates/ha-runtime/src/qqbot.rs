@@ -145,7 +145,7 @@ impl KernelRuntime {
         let _ = std::fs::create_dir_all(&state_dir);
         let code = format!(
             "HA{}",
-            &uuid::Uuid::new_v4().simple().to_string()[..6].to_uppercase()
+            uuid::Uuid::new_v4().simple().to_string()[..6].to_uppercase()
         );
         let expires_at = (chrono::Utc::now() + chrono::Duration::minutes(10))
             .to_rfc3339_opts(chrono::SecondsFormat::Secs, true);

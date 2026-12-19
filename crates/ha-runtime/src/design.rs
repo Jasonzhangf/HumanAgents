@@ -337,7 +337,7 @@ impl KernelRuntime {
                 .doc_path
                 .as_deref()
                 .and_then(|p| std::fs::read_to_string(p).ok())
-                .map_or(false, |s| !s.trim().is_empty())
+                .is_some_and(|s| !s.trim().is_empty())
             || session
                 .rounds
                 .iter()

@@ -69,7 +69,7 @@ impl KernelRuntime {
         let filter = source_id.map(str::trim).filter(|s| !s.is_empty());
         load_json_map::<PatrolPoolEvent>(&self.patrol_event_pool_path())
             .into_values()
-            .filter(|e| filter.map_or(true, |sid| e.source_id == sid))
+            .filter(|e| filter.is_none_or(|sid| e.source_id == sid))
             .collect()
     }
 
@@ -168,7 +168,7 @@ impl KernelRuntime {
                         provided_token: (token).map(ToString::to_string),
                         payload: Box::new(payload),
                         existing_event: existing_event.map(Box::new),
-                        silenced_until_epoch: silenced_until_epoch,
+                        silenced_until_epoch,
                         now_epoch: now,
                     },
                 )
@@ -240,7 +240,7 @@ impl KernelRuntime {
         let ak = agent_key.trim();
         let st = self.read_state();
         st.active.iter().any(|tid| {
-            st.tasks.get(tid).map_or(false, |t| {
+            st.tasks.get(tid).is_some_and(|t| {
                 !t.archived
                     && t.stage != Some(TaskStage::Closed)
                     && matches!(t.status, TaskStatus::Running | TaskStatus::Waiting)
