@@ -119,6 +119,8 @@ pub const REGISTERED_CHIPS_TABLE: &[RegisteredChipEntry] = &[
     compiled_chip("shared_time_window_chip", "shared_chips"),
     compiled_chip("shared_actor_role_chip", "shared_chips"),
     compiled_chip("shared_task_lifecycle_chip", "shared_chips"),
+    compiled_chip("shared_project_scope_chip", "shared_chips"),
+    compiled_chip("shared_review_receipt_chip", "shared_chips"),
     // Non-subjects operator chips (3)
     compiled_chip("s5_local_browser_strategy_plan", "context_op"),
     compiled_chip("s5_static_system_prompt_plan", "context_op"),

@@ -191,7 +191,7 @@ fn normalize_task_identity_and_lineage(
     };
     Ok((|| -> Result<NormalizedTaskCreate, KernelError> {
         let inp = &mut validated.input;
-        if inp.subagent_role == Some(SubagentRole::Reviewer) {
+        if crate::shared_chips::shared_actor_role_identity("", inp.subagent_role, false).is_reviewer {
             if let Some(parent_id) = inp.parent_task_id.as_deref() {
                 let parent = validated.reviewer_parent_snapshot.as_ref().ok_or_else(|| {
                     KernelError::Invalid(format!("Reviewer parent task `{parent_id}` is unavailable"))
@@ -330,7 +330,7 @@ fn adjudicate_wait_graph_admission(
             if let Some(parent) = existing_tasks.get(pid) {
                 if parent.archived
                     || parent.stage == Some(TaskStage::Closed)
-                    || parent.status.is_terminal()
+                    || crate::shared_chips::shared_task_lifecycle_flags(parent.status).is_terminal
                 {
                     return Err(KernelError::Invalid(format_agent_error(
                         AgentErrorCode::TaskTerminalMutationForbidden,
@@ -402,7 +402,7 @@ fn resolve_task_create_route(
             (!p.is_empty()).then_some(p)
         });
 
-        if target_policy.is_control_plane_slot {
+        if crate::shared_chips::shared_actor_role_identity(target_key, inp.subagent_role, false).is_control_plane {
             let is_for_target = |t: &&TaskSnapshot| {
                 !t.archived
                     && !t.is_design_member()
@@ -750,7 +750,9 @@ fn plan_task_wakeup_route<'a>(
     let is_archived_or_closed = ctx
         .snapshot
         .is_some_and(|s| s.archived || s.stage == Some(TaskStage::Closed));
-    let is_terminal = ctx.snapshot.is_some_and(|s| s.status.is_terminal());
+    let is_terminal = ctx
+        .snapshot
+        .is_some_and(|s| crate::shared_chips::shared_task_lifecycle_flags(s.status).is_terminal);
     let m = |opt: Option<bool>, actual: bool| opt.is_none_or(|v| v == actual);
     let route = appsdk_table_engine::find_rule(TASK_WAKEUP_ROUTE_DECISION_TABLE, |r| {
         m(r.is_duplicate, checked.is_duplicate)
@@ -1190,7 +1192,7 @@ fn validate_close_turn_ownership<'a>(
         if req.mode == CloseTurnMode::TurnEnd {
             let allow_review_handoff_resume = ctx.has_committed_review_handoff
                 && closing_self
-                && target.subagent_role == Some(SubagentRole::Reviewer);
+                && crate::shared_chips::shared_actor_role_identity("", target.subagent_role, false).is_reviewer;
             if let Some(ref expected) = ctx.expected_turn_snapshot {
                 if expected.task_id != target.task_id {
                     return Err(KernelError::Invalid(
@@ -1349,7 +1351,9 @@ fn validate_close_turn_ownership<'a>(
                     .map(str::trim)
                     .filter(|s| !s.is_empty())
                     .map(str::to_ascii_lowercase);
-                let is_reviewer_turn = target.subagent_role == Some(SubagentRole::Reviewer);
+                let is_reviewer_turn =
+                    crate::shared_chips::shared_actor_role_identity("", target.subagent_role, false)
+                        .is_reviewer;
                 let requires_review_report = target
                     .dispatch_purpose
                     .as_ref()
@@ -2176,7 +2180,7 @@ fn resolve_dead_upstream_audit_scope(
         .filter(|t| {
             !t.archived
                 && t.stage != Some(TaskStage::Closed)
-                && !t.status.is_terminal()
+                && crate::shared_chips::shared_task_lifecycle_flags(t.status).is_live
                 && !t.is_design_member()
                 && !t.is_memory_background()
                 && !t.is_system_wakeup_or_diagnostic()
@@ -2423,7 +2427,8 @@ fn evaluate_dead_upstream_cleanup_gate(
             });
         }
     };
-    let audit_succeeded = audit_snap.status == TaskStatus::Succeeded;
+    let audit_succeeded =
+        crate::shared_chips::shared_task_lifecycle_flags(audit_snap.status).is_closed_success;
     let dead_purpose = audit_snap
         .dispatch_purpose
         .as_ref()

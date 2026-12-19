@@ -234,7 +234,9 @@ pub fn expand_swarm_spawn_shards_with_policy(
         let is_worker_shard = match shard_role_raw
             .and_then(|raw| parse_swarm_spawn_role_strict(Some(raw)).ok().flatten())
         {
-            Some(RequestedSwarmRole::Subagent(SubagentRole::Worker)) => true,
+            Some(RequestedSwarmRole::Subagent(role)) => {
+                crate::shared_chips::shared_actor_role_identity("", Some(role), false).is_worker
+            }
             Some(_) => false,
             None => shard_helper.trimmed("toAgentKey").is_none(),
         };
@@ -283,7 +285,8 @@ pub fn format_reviewer_worker_evidence_from_tasks<'a>(
     for task in snapshots {
         if task.archived
             || task.parent_task_id.as_deref() != Some(parent_task_id)
-            || task.subagent_role != Some(SubagentRole::Worker)
+            || !crate::shared_chips::shared_actor_role_identity("", task.subagent_role, false)
+                .is_worker
             || (!depends_on.is_empty() && !depends_on.contains(&task.task_id))
             || !matches!(task.status, TaskStatus::Succeeded | TaskStatus::ReadyForReview)
         {
@@ -991,7 +994,8 @@ fn adjudicate_swarm_classification_and_archive(
                     && t.subagent_role.is_none()
                     && t.agent_key.as_deref() == Some(assignee_agent_key.as_str())
                     && t.stage != Some(TaskStage::Closed)
-                    && !matches!(t.status, TaskStatus::Waiting | TaskStatus::Blocked)
+                    && !crate::shared_chips::shared_task_lifecycle_flags(t.status)
+                        .is_waiting_or_paused
                     && t.ticket_id.as_deref() == Some(tkt)
             })
         });
@@ -1276,7 +1280,7 @@ fn enforce_breaker_lineage_and_directive(
         if !bug_ids.is_empty() {
             effective_directive.push_str(&format!("\nBug/Feature IDs: {}", bug_ids.join(", ")));
         }
-        if sub_role == SubagentRole::Reviewer {
+        if crate::shared_chips::shared_actor_role_identity("", Some(sub_role), false).is_reviewer {
             let reviewed_version = (ctx.load_reviewer_parent_delivery_version)().ok_or_else(|| {
                 format_agent_error(
                     AgentErrorCode::OperationFailed,
@@ -1561,7 +1565,8 @@ fn build_admitted_swarm_spawn_plan(
     validate_dependency_edges_for_dispatch(&depends_on, &dependency_requirements, ctx.tasks)
         .map_err(|msg| format_agent_error(AgentErrorCode::InvalidInput, &msg))?;
 
-    let is_worker_role = parsed_subagent_role == Some(SubagentRole::Worker);
+    let is_worker_role =
+        crate::shared_chips::shared_actor_role_identity("", parsed_subagent_role, false).is_worker;
     let has_unsatisfied_live_dep = depends_on.iter().any(|dep_id| {
         ctx.tasks
             .get(dep_id)
@@ -1576,7 +1581,8 @@ fn build_admitted_swarm_spawn_plan(
             .values()
             .filter(|t| {
                 !t.archived
-                    && t.subagent_role == Some(SubagentRole::Worker)
+                    && crate::shared_chips::shared_actor_role_identity("", t.subagent_role, false)
+                        .is_worker
                     && canonical_project_id(
                         t.project_id.as_deref().unwrap_or(DEFAULT_GLOBAL_PROJECT_ID),
                     ) == canon_target

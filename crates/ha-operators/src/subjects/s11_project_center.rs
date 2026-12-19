@@ -10,6 +10,7 @@
 //! `IndexedProjectTopology` is memoized once via `OnceLock`, eliminating multi-pass full-table
 //! clones and scans across `Overview`, `Board`, `Members`, and `Graph`.
 
+use crate::shared_chips::{shared_actor_role_identity, shared_task_lifecycle_flags};
 use crate::dag_sched_op::evaluate_dependency_wait_edge_in_scope;
 use crate::fsm::{lookup_dispatch_purpose_policy, EnabledOp, TaskOp};
 use crate::subjects::s11_projection::s11_dead_upstream_audit_projection;
@@ -42,24 +43,32 @@ use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
 use std::sync::OnceLock;
 
 pub fn role_label_for_task(snap: &TaskSnapshot) -> &'static str {
-    match snap.subagent_role {
-        Some(SubagentRole::Worker) => "worker",
-        Some(SubagentRole::Reviewer) => "reviewer",
-        Some(SubagentRole::Auditor) => "auditor",
-        None => {
-            let key = snap
-                .current_owner
-                .as_deref()
-                .or(snap.agent_key.as_deref())
-                .unwrap_or("");
-            match ConsoleAgentRole::from_agent_key(key) {
-                ConsoleAgentRole::Ceo => "ceo",
-                ConsoleAgentRole::Explicit => "explicit",
-                ConsoleAgentRole::Implicit => "implicit",
-                ConsoleAgentRole::Patrol => "patrol",
-                ConsoleAgentRole::Memory => "memory",
-                ConsoleAgentRole::Auditor => "auditor",
-            }
+    let key = snap
+        .current_owner
+        .as_deref()
+        .or(snap.agent_key.as_deref())
+        .unwrap_or("");
+    let id = shared_actor_role_identity(key, snap.subagent_role, snap.is_design_member());
+    if id.is_worker {
+        "worker"
+    } else if id.is_reviewer {
+        "reviewer"
+    } else if matches!(snap.subagent_role, Some(SubagentRole::Auditor)) {
+        "auditor"
+    } else if id.is_ceo {
+        "ceo"
+    } else if id.is_explicit {
+        "explicit"
+    } else if id.is_implicit {
+        "implicit"
+    } else {
+        match ConsoleAgentRole::from_agent_key(key) {
+            ConsoleAgentRole::Ceo => "ceo",
+            ConsoleAgentRole::Explicit => "explicit",
+            ConsoleAgentRole::Implicit => "implicit",
+            ConsoleAgentRole::Patrol => "patrol",
+            ConsoleAgentRole::Memory => "memory",
+            ConsoleAgentRole::Auditor => "auditor",
         }
     }
 }
@@ -136,26 +145,35 @@ fn role_display_name(role_code: &str) -> &'static str {
 }
 
 fn role_code_for_actor(actor_key: &str, subagent_role: Option<SubagentRole>) -> &'static str {
-    match subagent_role {
-        Some(SubagentRole::Worker) => "worker",
-        Some(SubagentRole::Reviewer) => "reviewer",
-        Some(SubagentRole::Auditor) => "auditor",
-        None => {
-            let trimmed = actor_key.trim();
-            if trimmed == "user" {
-                "user"
-            } else if trimmed.starts_with("system:") {
-                "system"
-            } else {
-                match ConsoleAgentRole::from_agent_key(trimmed) {
-                    ConsoleAgentRole::Ceo => "ceo",
-                    ConsoleAgentRole::Explicit => "explicit",
-                    ConsoleAgentRole::Implicit => "implicit",
-                    ConsoleAgentRole::Patrol => "patrol",
-                    ConsoleAgentRole::Memory => "memory",
-                    ConsoleAgentRole::Auditor => "auditor",
-                }
-            }
+    let trimmed = actor_key.trim();
+    if subagent_role.is_none() {
+        if trimmed == "user" {
+            return "user";
+        } else if trimmed.starts_with("system:") {
+            return "system";
+        }
+    }
+    let id = shared_actor_role_identity(trimmed, subagent_role, false);
+    if id.is_worker {
+        "worker"
+    } else if id.is_reviewer {
+        "reviewer"
+    } else if matches!(subagent_role, Some(SubagentRole::Auditor)) {
+        "auditor"
+    } else if id.is_ceo {
+        "ceo"
+    } else if id.is_explicit {
+        "explicit"
+    } else if id.is_implicit {
+        "implicit"
+    } else {
+        match ConsoleAgentRole::from_agent_key(trimmed) {
+            ConsoleAgentRole::Ceo => "ceo",
+            ConsoleAgentRole::Explicit => "explicit",
+            ConsoleAgentRole::Implicit => "implicit",
+            ConsoleAgentRole::Patrol => "patrol",
+            ConsoleAgentRole::Memory => "memory",
+            ConsoleAgentRole::Auditor => "auditor",
         }
     }
 }
@@ -695,7 +713,7 @@ impl ProjectCenterReadContext {
 }
 
 fn is_unfinished_task(s: &TaskSnapshot) -> bool {
-    s.stage != Some(TaskStage::Closed) && !s.status.is_terminal()
+    s.stage != Some(TaskStage::Closed) && !shared_task_lifecycle_flags(s.status).is_terminal
 }
 
 fn collect_subtree_ids_from_map(
@@ -787,8 +805,8 @@ fn resolve_leader_in_context(
                 .filter(|s| !s.is_empty() && *s != "user")
         })
         .unwrap_or(default_explicit);
-    let root_role = ConsoleAgentRole::from_agent_key(root_owner);
-    if matches!(root_role, ConsoleAgentRole::Explicit | ConsoleAgentRole::Ceo) {
+    let root_id = shared_actor_role_identity(root_owner, None, false);
+    if root_id.is_explicit || root_id.is_ceo {
         if let Some(kids) = children_by_parent.get(&root.task_id) {
             for kid_id in kids {
                 if let Some(&idx) = index_by_id.get(kid_id) {
@@ -798,7 +816,7 @@ fn resolve_leader_in_context(
                         .as_deref()
                         .or(kid.current_owner.as_deref())
                         .unwrap_or("");
-                    if ConsoleAgentRole::from_agent_key(kid_key) == ConsoleAgentRole::Implicit {
+                    if shared_actor_role_identity(kid_key, None, false).is_implicit {
                         return kid_key.to_string();
                     }
                 }
@@ -1363,7 +1381,7 @@ fn collect_overview_needs_attention(
         for pt in &ctx.tasks {
             let s = &pt.snapshot;
             let is_eligible_wait_state =
-                matches!(s.status, TaskStatus::Waiting | TaskStatus::Blocked)
+                shared_task_lifecycle_flags(s.status).is_waiting_or_paused
                     && s.stage != Some(TaskStage::Closed);
             let is_mem = s
                 .agent_key
@@ -1896,16 +1914,11 @@ fn build_project_overview_json(
                     cids.iter().any(|cid| {
                         topo.index_by_id.get(cid).is_some_and(|&cidx| {
                             let cs = &ctx.tasks[cidx].snapshot;
+                            let flags = shared_task_lifecycle_flags(cs.status);
                             !cs.archived
                                 && cs.stage != Some(TaskStage::Closed)
-                                && matches!(
-                                    cs.status,
-                                    TaskStatus::Running
-                                        | TaskStatus::Queued
-                                        | TaskStatus::Created
-                                        | TaskStatus::Waiting
-                                        | TaskStatus::Blocked
-                                )
+                                && flags.is_live
+                                && cs.status != TaskStatus::ReadyForReview
                         })
                     })
                 });
@@ -1913,7 +1926,7 @@ fn build_project_overview_json(
             let is_pending_review = cf.board_col == ProjectCenterBoardColumn::PendingReview
                 && !has_live_children
                 && !has_dead_ancestor;
-            let raw_failed_unclosed = matches!(s.status, TaskStatus::Failed | TaskStatus::Stopped)
+            let raw_failed_unclosed = shared_task_lifecycle_flags(s.status).is_failed_or_cancelled
                 && s.stage != Some(TaskStage::Closed);
             let superseded_by_newer_sibling = raw_failed_unclosed
                 && s.parent_task_id.as_deref().is_some_and(|pid| {
@@ -1967,7 +1980,7 @@ fn build_project_overview_json(
                     | FailedTaskOverviewVisibility::ShowNeedsInternalRecovery
             );
             let is_completed = cf.board_col == ProjectCenterBoardColumn::Done
-                && !matches!(s.status, TaskStatus::Failed | TaskStatus::Stopped);
+                && !shared_task_lifecycle_flags(s.status).is_failed_or_cancelled;
             let tier = evaluate_overview_priority_tier(OverviewPriorityTierFacts {
                 needs_attention: needs_att,
                 dead_upstream_blocked: cf.dead_producer,
@@ -2416,10 +2429,10 @@ fn build_project_board_json(
             let attr = resolve_task_source_attribution(ctx, s, Some(owner));
             let display_title = clean_display_title(&s.title);
             let is_pending_review = cf.board_col == ProjectCenterBoardColumn::PendingReview;
-            let is_failed_unclosed = matches!(s.status, TaskStatus::Failed | TaskStatus::Stopped)
+            let is_failed_unclosed = shared_task_lifecycle_flags(s.status).is_failed_or_cancelled
                 && s.stage != Some(TaskStage::Closed);
             let is_completed = cf.board_col == ProjectCenterBoardColumn::Done
-                && !matches!(s.status, TaskStatus::Failed | TaskStatus::Stopped);
+                && !shared_task_lifecycle_flags(s.status).is_failed_or_cancelled;
             let priority_tier = evaluate_overview_priority_tier(OverviewPriorityTierFacts {
                 needs_attention: false,
                 dead_upstream_blocked: cf.dead_producer,
@@ -3371,7 +3384,8 @@ fn compute_critical_path_and_audit_overlay(
             let weight =
                 evaluate_graph_critical_node_weight(cf.dead_producer, cf.business_status)
                     .unwrap_or(10);
-            let finished = s.stage == Some(TaskStage::Closed) || s.status.is_terminal();
+            let finished = s.stage == Some(TaskStage::Closed)
+                || shared_task_lifecycle_flags(s.status).is_terminal;
             crit_nodes.push(GraphCriticalNodeInput {
                 task_id: s.task_id.clone(),
                 weight,

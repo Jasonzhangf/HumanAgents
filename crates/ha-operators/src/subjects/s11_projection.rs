@@ -15,6 +15,7 @@
 //! `search_bugs_scored`, `bug_severity_rank`, and `appsdk_table_engine::find_rule`.
 //! Zero filesystem/network IO, zero wall-clock/RNG side effects, zero Envelope/Observation wrappers.
 
+use crate::shared_chips::{shared_task_in_project_scope, shared_task_lifecycle_flags};
 use crate::l0_shared::{L0ScopeGuard, L0FilterProjection, l0_scope_guard, l0_filter_projection};
 use crate::bug_op::{bug_severity_rank, normalize_bug_severity, search_bugs_scored};
 use crate::fsm::{
@@ -24,7 +25,7 @@ use crate::fsm::{
 use crate::project_center_op::{
     evaluate_project_center_board_column, evaluate_project_goal_stage,
     find_cleanup_task_for_dead_audit, project_dead_upstream_audit_entry, task_awaits_review,
-    task_has_ever_run, task_in_project_scope, ProjectCenterBoardColumn,
+    task_has_ever_run, ProjectCenterBoardColumn,
     ProjectCenterBoardColumnFacts, ProjectGoalStageFacts,
 };
 use crate::status_projection_op::{
@@ -407,14 +408,8 @@ fn evaluate_board_projection(
             active_set.contains(&child.task_id),
             queued_set.contains(&child.task_id),
         );
-        if matches!(
-            eff,
-            TaskStatus::Created
-                | TaskStatus::Queued
-                | TaskStatus::Running
-                | TaskStatus::Waiting
-                | TaskStatus::Blocked
-        ) {
+        let eff_flags = shared_task_lifecycle_flags(eff);
+        if eff_flags.is_live && eff != TaskStatus::ReadyForReview {
             let entry = live_children_flags.entry(pid).or_insert((false, false));
             entry.0 = true;
             entry.1 |= child.subagent_role == Some(SubagentRole::Reviewer);
@@ -451,10 +446,8 @@ fn evaluate_board_projection(
             .unwrap_or(0);
         let waiting_on_timer = !is_active && timer_set.contains(&eff_snap.task_id);
         let waiting_on_managed_exec = !is_active && managed_exec_count > 0;
-        let is_hold_state = matches!(
-            eff,
-            TaskStatus::Waiting | TaskStatus::ReadyForReview | TaskStatus::Blocked
-        );
+        let is_hold_state =
+            shared_task_lifecycle_flags(eff).is_waiting_or_paused || eff == TaskStatus::ReadyForReview;
         let runtime_status = project_task_runtime_status(
             is_active,
             waiting_on_timer || waiting_on_managed_exec,
@@ -529,7 +522,7 @@ fn evaluate_board_projection(
 
     let non_terminal_snaps: Vec<TaskSnapshot> = effective_snaps
         .into_iter()
-        .filter(|s| !s.archived && !s.status.is_terminal())
+        .filter(|s| !s.archived && !shared_task_lifecycle_flags(s.status).is_terminal)
         .collect();
     let mut auth_status = project_authoritative_status_snapshot_with_active(
         &non_terminal_snaps,
@@ -957,10 +950,11 @@ impl L0FilterProjection<DeadUpstreamAuditProjectionContext<'_>> for DeadUpstream
                 && !s.is_design_member()
                 && !s.is_memory_background()
                 && !s.is_system_wakeup_or_diagnostic()
-                && task_in_project_scope(s, &pid)
+                && shared_task_in_project_scope(s, &pid)
         },
         |(s, cov)| {
-            let is_live = s.stage != Some(TaskStage::Closed) && !s.status.is_terminal();
+            let is_live = s.stage != Some(TaskStage::Closed)
+                && !shared_task_lifecycle_flags(s.status).is_terminal;
             let overlaps_dead = cov.iter().any(|id| dead_set.contains(id.as_str()));
             (!is_live, !overlaps_dead, std::cmp::Reverse(s.updated_at.clone()))
         },

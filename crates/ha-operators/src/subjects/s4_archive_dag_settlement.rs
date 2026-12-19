@@ -363,7 +363,15 @@ pub fn should_emit_storage_ceo_alert(
     prev_alert_secs: i64,
     policy: &StorageRetentionPolicyTable,
 ) -> bool {
-    !(prev_alert_secs > 0 && now_secs - prev_alert_secs < policy.ceo_alert_cooldown_secs)
+    if prev_alert_secs <= 0 {
+        return true;
+    }
+    crate::shared_chips::eval_shared_time_window(
+        now_secs.max(0) as u64,
+        prev_alert_secs as u64,
+        policy.ceo_alert_cooldown_secs.max(0) as u64,
+    )
+    .expired
 }
 
 // ---------------------------------------------------------------------------
@@ -637,7 +645,9 @@ pub fn plan_tier1_auto_archive_candidates(
 
     let mut out: Vec<Tier1AutoArchiveCandidate> = tasks
         .values()
-        .filter(|t| !t.archived && t.status.is_terminal())
+        .filter(|t| {
+            !t.archived && crate::shared_chips::shared_task_lifecycle_flags(t.status).is_terminal
+        })
         .filter(|t| {
             DateTime::parse_from_rfc3339(terminal_activity_timestamp(t))
                 .is_ok_and(|dt| dt.with_timezone(&Utc) <= cutoff)
@@ -795,7 +805,7 @@ fn rank_tier2_heavy_blob_candidates(
         let mut raw_list: Vec<(bool, String, String, String)> = ctx
             .tasks
             .values()
-            .filter(|t| t.status.is_terminal())
+            .filter(|t| crate::shared_chips::shared_task_lifecycle_flags(t.status).is_terminal)
             .filter(|t| {
                 let Some(cutoff) = carry.protect_recent_cutoff else {
                     return true;

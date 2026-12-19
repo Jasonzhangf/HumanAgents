@@ -10,6 +10,7 @@
 //!     -> `FoldReadyForReviewWakePlans`
 //!     -> `FoldTicketHolderWatchdogPlans`
 
+use crate::shared_chips::{eval_shared_time_window, shared_task_lifecycle_flags};
 use crate::dag_sched_op::{
     dependency_edge_readiness, evaluate_dead_node_disposition, evaluate_orphan_terminal_cleanup,
     DeadNodeDispositionAction, DeadNodeDispositionFacts, DependencyReadiness,
@@ -318,11 +319,14 @@ fn fold_orphan_and_abnormal_child_alerts(
         .timestamp_opt(req.now_epoch_secs, 0)
         .single()
         .unwrap_or_else(Utc::now);
+    let now_ms = now_utc.timestamp_millis().max(0) as u64;
+    let orphan_grace_ms = (ORPHAN_ROOT_TERMINAL_GRACE_SECS.max(0) as u64).saturating_mul(1000);
     let is_past_grace = |ts_str: &str| {
         DateTime::parse_from_rfc3339(ts_str)
             .ok()
             .is_some_and(|ts| {
-                (now_utc - ts.with_timezone(&Utc)).num_seconds() >= ORPHAN_ROOT_TERMINAL_GRACE_SECS
+                let anchor_ms = ts.with_timezone(&Utc).timestamp_millis().max(0) as u64;
+                eval_shared_time_window(now_ms, anchor_ms, orphan_grace_ms).expired
             })
     };
 
@@ -355,7 +359,7 @@ fn fold_orphan_and_abnormal_child_alerts(
         let parent_is_terminal_or_closed = parent_opt.is_some_and(|p| {
             p.archived
                 || p.stage == Some(TaskStage::Closed)
-                || matches!(p.status, TaskStatus::Failed | TaskStatus::Stopped)
+                || shared_task_lifecycle_flags(p.status).is_failed_or_cancelled
                 || has_terminated_ancestor(p, ctx.tasks)
         });
         let child_is_unsettled_execution = t.stage != Some(TaskStage::Closed)
@@ -369,7 +373,7 @@ fn fold_orphan_and_abnormal_child_alerts(
             );
         let child_is_zero_turn_prespawned_dead = t.turn_count == 0
             && !t.depends_on.is_empty()
-            && matches!(t.status, TaskStatus::Failed | TaskStatus::Stopped);
+            && shared_task_lifecycle_flags(t.status).is_failed_or_cancelled;
         match evaluate_watchdog_orphan_child_prune(WatchdogOrphanChildPruneFacts {
             is_child_task: parent_id.is_some(),
             parent_missing_or_archived,
@@ -483,7 +487,7 @@ fn fold_orphan_and_abnormal_child_alerts(
             .filter(|p| {
                 !p.archived
                     && p.stage != Some(TaskStage::Closed)
-                    && !matches!(p.status, TaskStatus::Failed | TaskStatus::Stopped)
+                    && !shared_task_lifecycle_flags(p.status).is_failed_or_cancelled
                     && !has_terminated_ancestor(p, ctx.tasks)
             });
         let has_live_parent = live_parent.is_some();
@@ -543,7 +547,7 @@ fn fold_orphan_and_abnormal_child_alerts(
                     task_id: t.task_id.clone(),
                     title: t.title.clone(),
                     turn_count: t.turn_count,
-                    needs_stopped_checkpoint: !t.status.is_terminal(),
+                    needs_stopped_checkpoint: !shared_task_lifecycle_flags(t.status).is_terminal,
                     close_outcome,
                     summary: "死节点父任务不存在或已终结，框架强制终止并收口",
                     process_label: "死节点父任务不存在，强制收口",
@@ -592,7 +596,7 @@ fn fold_orphan_and_abnormal_child_alerts(
                 live_parents_with_live_children.insert(pid.to_string());
             }
         }
-        if !matches!(t.status, TaskStatus::Failed | TaskStatus::Stopped)
+        if !shared_task_lifecycle_flags(t.status).is_failed_or_cancelled
             && !has_terminated_ancestor(t, effective_tasks)
         {
             for dep_id in &t.depends_on {
@@ -616,17 +620,15 @@ fn fold_orphan_and_abnormal_child_alerts(
             .is_some_and(|p| {
                 !p.archived
                     && p.stage != Some(TaskStage::Closed)
-                    && !matches!(p.status, TaskStatus::Failed | TaskStatus::Stopped)
+                    && !shared_task_lifecycle_flags(p.status).is_failed_or_cancelled
                     && !has_terminated_ancestor(p, effective_tasks)
                     && (p.status != TaskStatus::Succeeded
                         || live_parents_with_live_children.contains(&p.task_id)
                         || !is_past_grace(&p.updated_at))
             });
         let facts = OrphanTerminalCleanupFacts {
-            is_unclosed_failed_or_stopped: matches!(
-                t.status,
-                TaskStatus::Failed | TaskStatus::Stopped
-            ),
+            is_unclosed_failed_or_stopped: shared_task_lifecycle_flags(t.status)
+                .is_failed_or_cancelled,
             is_unclosed_ready_for_review_child: has_parent_id
                 && matches!(t.status, TaskStatus::ReadyForReview | TaskStatus::Succeeded),
             has_parent_id,
@@ -650,7 +652,7 @@ fn fold_orphan_and_abnormal_child_alerts(
                 task_id: t.task_id.clone(),
                 title: t.title.clone(),
                 turn_count: t.turn_count,
-                needs_stopped_checkpoint: !t.status.is_terminal(),
+                needs_stopped_checkpoint: !shared_task_lifecycle_flags(t.status).is_terminal,
                 close_outcome,
                 summary: "无存活父任务且无下游依赖的孤儿终态任务，看门狗自动收口",
                 process_label: "孤儿终态任务自动收口",
@@ -743,10 +745,12 @@ fn fold_settled_child_wave_plans(
             .map(|k| k.updated_at.as_str())
             .max()
             .unwrap_or("");
+        let now_ms = now_utc.timestamp_millis().max(0) as u64;
+        let freshness_window_ms = ((ANOMALY_WAVE_FRESHNESS_SECS.max(0) as u64) + 1).saturating_mul(1000);
         let within_freshness_window = DateTime::parse_from_rfc3339(newest_child_ts)
             .map(|parsed_ts| {
-                (now_utc - parsed_ts.with_timezone(&Utc)).num_seconds()
-                    <= ANOMALY_WAVE_FRESHNESS_SECS
+                let anchor_ms = parsed_ts.with_timezone(&Utc).timestamp_millis().max(0) as u64;
+                !eval_shared_time_window(now_ms, anchor_ms, freshness_window_ms).expired
             })
             .unwrap_or(true);
         kids.sort_by(|a, b| a.task_id.cmp(&b.task_id));
@@ -809,7 +813,7 @@ fn fold_settled_child_wave_plans(
                 let token = format!("{}:{:?}:{}", k.task_id, k.status, k.owner_epoch);
                 evaluate_child_wave_continuation_item(ChildWaveContinuationItemFacts {
                     is_zero_turn_dead: k.turn_count == 0
-                        && matches!(k.status, TaskStatus::Failed | TaskStatus::Stopped),
+                        && shared_task_lifecycle_flags(k.status).is_failed_or_cancelled,
                     already_reported_in_prev_wave: prev_tokens.contains(token.as_str()),
                     delivery_consumed_by_parent: child_delivery_consumed(k),
                 }) == ChildWaveContinuationItemAction::Include
@@ -1004,10 +1008,12 @@ fn fold_ready_for_review_wake_plans(
         let in_active_or_queue = (ctx.active.contains(&t.task_id)
             && !body.planned_closed_outcomes.contains_key(&t.task_id))
             || queue_set.contains(t.task_id.as_str());
+        let now_ms = now_utc.timestamp_millis().max(0) as u64;
+        let freshness_window_ms = ((ANOMALY_WAVE_FRESHNESS_SECS.max(0) as u64) + 1).saturating_mul(1000);
         let within_freshness_window = DateTime::parse_from_rfc3339(&t.updated_at)
             .map(|parsed_ts| {
-                (now_utc - parsed_ts.with_timezone(&Utc)).num_seconds()
-                    <= ANOMALY_WAVE_FRESHNESS_SECS
+                let anchor_ms = parsed_ts.with_timezone(&Utc).timestamp_millis().max(0) as u64;
+                !eval_shared_time_window(now_ms, anchor_ms, freshness_window_ms).expired
             })
             .unwrap_or(true);
         let sig = format!("review:{}:{}", t.task_id, t.owner_epoch);
@@ -1035,7 +1041,12 @@ fn fold_ready_for_review_wake_plans(
         let (attempt_count, last_ts) =
             parse_review_wakeup_marker(ctx.patrol_woken_parents.get(&sig).map(String::as_str));
         let cooldown_elapsed = attempt_count == 0
-            || (body.now_epoch_secs - last_ts) >= REVIEW_WAKEUP_RETRY_COOLDOWN_SECS;
+            || eval_shared_time_window(
+                (body.now_epoch_secs.max(0) as u64).saturating_mul(1000),
+                (last_ts.max(0) as u64).saturating_mul(1000),
+                (REVIEW_WAKEUP_RETRY_COOLDOWN_SECS.max(0) as u64).saturating_mul(1000),
+            )
+            .expired;
         let retry_action = evaluate_review_wakeup_retry_policy(ReviewWakeupRetryFacts {
             target_owner_is_busy,
             target_owner_waits_for_human,
@@ -1148,7 +1159,7 @@ fn fold_ticket_holder_watchdog_plans(
             continue;
         }
         if t.stage != Some(TaskStage::Closed)
-            && matches!(t.status, TaskStatus::Waiting | TaskStatus::Blocked)
+            && shared_task_lifecycle_flags(t.status).is_waiting_or_paused
             && (ctx.is_shared_main_session)(t)
         {
             if let Some(ak) = t.agent_key.as_deref() {
@@ -1171,7 +1182,7 @@ fn fold_ticket_holder_watchdog_plans(
                 !snap.archived
                     && snap.stage != Some(TaskStage::Closed)
                     && !(ctx.is_shared_main_session)(snap)
-                    && snap.status.is_live()
+                    && shared_task_lifecycle_flags(snap.status).is_live
             })
         });
         let eligibility = appsdk_table_engine::find_rule(
@@ -1210,8 +1221,12 @@ fn fold_ticket_holder_watchdog_plans(
         } else {
             tkt.created_at.as_str()
         };
+        let now_ms = now_utc.timestamp_millis().max(0) as u64;
         let age_secs = DateTime::parse_from_rfc3339(ref_ts_str)
-            .map(|dt| (now_utc - dt.with_timezone(&Utc)).num_seconds())
+            .map(|dt| {
+                let anchor_ms = dt.with_timezone(&Utc).timestamp_millis().max(0) as u64;
+                (eval_shared_time_window(now_ms, anchor_ms, 0).elapsed_ms / 1000) as i64
+            })
             .unwrap_or(HOLDER_WATCHDOG_GRACE_SECS);
 
         let effective_wake_holder = if ConsoleAgentRole::from_agent_key(&holder)

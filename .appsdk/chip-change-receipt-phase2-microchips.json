@@ -1,0 +1,73 @@
+{
+  "schema": "appsdk-chip-change-receipt/v1",
+  "repo_root": "/Volumes/extension/playground/humanagent/phase2-microchips-subject-ablation-20261219",
+  "phase": "verified_green",
+  "bug_id": "BUG-2026-1219-PHASE2-SUBJECT-ABLATION",
+  "root_cause_layer": "chip_operator",
+  "covered_files": [
+    "crates/ha-config/src/chip_registry.rs",
+    "crates/ha-operators/src/review_op.rs",
+    "crates/ha-operators/src/shared_chips.rs",
+    "crates/ha-operators/src/subjects/mod.rs",
+    "crates/ha-operators/src/subjects/s11_project_center.rs",
+    "crates/ha-operators/src/subjects/s11_projection.rs",
+    "crates/ha-operators/src/subjects/s4_archive_dag_settlement.rs",
+    "crates/ha-operators/src/subjects/s4_execution.rs",
+    "crates/ha-operators/src/subjects/s4_swarm_spawn.rs",
+    "crates/ha-operators/src/subjects/s5_terminal_review_plan.rs",
+    "crates/ha-operators/src/subjects/s5_turn_settlement.rs",
+    "crates/ha-operators/src/subjects/s5_turn_verification.rs",
+    "crates/ha-operators/src/subjects/s7_stall_deadlock_plan.rs",
+    "crates/ha-operators/src/subjects/s7_watchdog_repair_plan.rs"
+  ],
+  "whitebox_repro": {
+    "cmd": "cargo test -p ha-operators --test phase2_shared_microchips_whitebox",
+    "exit_code": 101,
+    "stdout_tail": "",
+    "stderr_tail": "rators::shared_chips::SharedReviewReceiptRequest`, `ha_operators::shared_chips::SHARED_REVIEW_RECEIPT_POLICY_TABLE`\n --> crates/ha-operators/tests/phase2_shared_microchips_whitebox.rs:2:5\n  |\n2 |     shared_project_scope_chip, shared_review_receipt_chip, SharedChipPolicyTable,\n  |     ^^^^^^^^^^^^^^^^^^^^^^^^^  ^^^^^^^^^^^^^^^^^^^^^^^^^^ no `shared_review_receipt_chip` in `shared_chips`\n  |     |\n  |     no `shared_project_scope_chip` in `shared_chips`\n3 |     SharedProjectScopeRequest, SharedReviewReceiptPolicyTable, SharedReviewReceiptRequest,\n  |     ^^^^^^^^^^^^^^^^^^^^^^^^^  ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^  ^^^^^^^^^^^^^^^^^^^^^^^^^^ no `SharedReviewReceiptRequest` in `shared_chips`\n  |     |                          |\n  |     |                          no `SharedReviewReceiptPolicyTable` in `shared_chips`\n  |     no `SharedProjectScopeRequest` in `shared_chips`\n4 |     SHARED_REVIEW_RECEIPT_POLICY_TABLE,\n  |     ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^ no `SHARED_REVIEW_RECEIPT_POLICY_TABLE` in `shared_chips`\n\nFor more information about this error, try `rustc --explain E0432`.\nerror: could not compile `ha-operators` (test \"phase2_shared_microchips_whitebox\") due to 1 previous error\n",
+    "ran_at": "2026-12-19T15:55:55Z"
+  },
+  "blackbox_repro": {
+    "cmd": "cargo test -p ha-runtime --test phase2_shared_microchips_blackbox",
+    "exit_code": 101,
+    "stdout_tail": "\nrunning 1 test\ntest blackbox_phase2_shared_microchips_registered_in_chip_registry ... FAILED\n\nfailures:\n\n---- blackbox_phase2_shared_microchips_registered_in_chip_registry stdout ----\n\nthread 'blackbox_phase2_shared_microchips_registered_in_chip_registry' (20314365) panicked at crates/ha-runtime/tests/phase2_shared_microchips_blackbox.rs:18:9:\nPhase 2 shared microchip `SharedProjectScopeChip` must be registered in ha_config::CHIP_REGISTRY\nnote: run with `RUST_BACKTRACE=1` environment variable to display a backtrace\n\n\nfailures:\n    blackbox_phase2_shared_microchips_registered_in_chip_registry\n\ntest result: FAILED. 0 passed; 1 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s\n\n",
+    "stderr_tail": "   Compiling ha-operators v0.1.0 (/Volumes/extension/playground/humanagent/phase2-microchips-subject-ablation-20261219/crates/ha-operators)\n   Compiling ha-runtime v0.1.0 (/Volumes/extension/playground/humanagent/phase2-microchips-subject-ablation-20261219/crates/ha-runtime)\n    Finished `test` profile [unoptimized + debuginfo] target(s) in 32.51s\n     Running tests/phase2_shared_microchips_blackbox.rs (/Volumes/Intel/cargo-target/debug/deps/phase2_shared_microchips_blackbox-35287a27c2efcd62)\nerror: test failed, to rerun pass `-p ha-runtime --test phase2_shared_microchips_blackbox`\n",
+    "ran_at": "2026-12-19T15:56:29Z"
+  },
+  "whitebox_green": {
+    "cmd": "cargo test -p ha-operators --test phase2_shared_microchips_whitebox",
+    "exit_code": 0,
+    "stdout_tail": "\nrunning 2 tests\ntest whitebox_shared_project_scope_chip_matches_project_and_rejects_global ... ok\ntest whitebox_shared_review_receipt_chip_enforces_independent_version_and_verdict ... ok\n\ntest result: ok. 2 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s\n\n",
+    "stderr_tail": "   Compiling ha-operators v0.1.0 (/Volumes/extension/playground/humanagent/phase2-microchips-subject-ablation-20261219/crates/ha-operators)\nwarning: unused import: `SubagentRole`\n  --> crates/ha-operators/src/subjects/s4_execution.rs:67:63\n   |\n67 |     KernelError, ProjectScopeId, ReviewAcceptanceFailureKind, SubagentRole, TaskAuthorityRole,\n   |                                                               ^^^^^^^^^^^^\n   |\n   = note: `#[warn(unused_imports)]` (part of `#[warn(unused)]`) on by default\n\nwarning: `ha-operators` (lib) generated 1 warning (run `cargo fix --lib -p ha-operators` to apply 1 suggestion)\n    Finished `test` profile [unoptimized + debuginfo] target(s) in 28.09s\n     Running tests/phase2_shared_microchips_whitebox.rs (/Volumes/Intel/cargo-target/debug/deps/phase2_shared_microchips_whitebox-d7c6b3e47d8e625e)\n",
+    "ran_at": "2026-12-19T16:34:23Z"
+  },
+  "blackbox_green": {
+    "cmd": "cargo test -p ha-runtime --test phase2_shared_microchips_blackbox",
+    "exit_code": 0,
+    "stdout_tail": "\nrunning 1 test\ntest blackbox_phase2_shared_microchips_registered_in_chip_registry ... ok\n\ntest result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s\n\n",
+    "stderr_tail": "   Compiling ha-operators v0.1.0 (/Volumes/extension/playground/humanagent/phase2-microchips-subject-ablation-20261219/crates/ha-operators)\nwarning: unused import: `SubagentRole`\n  --> crates/ha-operators/src/subjects/s4_execution.rs:67:63\n   |\n67 |     KernelError, ProjectScopeId, ReviewAcceptanceFailureKind, SubagentRole, TaskAuthorityRole,\n   |                                                               ^^^^^^^^^^^^\n   |\n   = note: `#[warn(unused_imports)]` (part of `#[warn(unused)]`) on by default\n\n   Compiling ha-runtime v0.1.0 (/Volumes/extension/playground/humanagent/phase2-microchips-subject-ablation-20261219/crates/ha-runtime)\nwarning: `ha-operators` (lib) generated 1 warning (run `cargo fix --lib -p ha-operators` to apply 1 suggestion)\n    Finished `test` profile [unoptimized + debuginfo] target(s) in 14.24s\n     Running tests/phase2_shared_microchips_blackbox.rs (/Volumes/Intel/cargo-target/debug/deps/phase2_shared_microchips_blackbox-35287a27c2efcd62)\n",
+    "ran_at": "2026-12-19T16:34:39Z"
+  },
+  "netlist_summary": {
+    "files_scanned": 439,
+    "circuits": 120,
+    "chips": 264,
+    "registered_chips": 130,
+    "objects": 29,
+    "relations": 21,
+    "transitions": 234,
+    "permissions": 200,
+    "sealed_refs": 8,
+    "indexed_files": 141,
+    "reused_step_fns": 7,
+    "single_chip_circuits": 0,
+    "empty_cold_circuits": 3,
+    "topology_errors": 0,
+    "registry_errors": 0,
+    "reuse_errors": 0,
+    "spec_warnings": 0
+  },
+  "updated_at": "2026-12-19T16:34:41Z",
+  "bug_bound_at": "2026-12-19T15:56:29Z",
+  "verified_at": "2026-12-19T16:34:41Z"
+}

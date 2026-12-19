@@ -626,6 +626,218 @@ pub fn shared_task_lifecycle_chip(
     )
 }
 
+// ============================================================================
+// Phase 2 Solid Shared L1 Micro-Chips (ProjectScope & ReviewReceipt)
+// ============================================================================
+
+/// L1-3: Unified project-scope attribution & target matching chip.
+#[derive(Debug, Clone, Default)]
+pub struct SharedProjectScopeRequest<'a> {
+    pub target_project_id: &'a str,
+    pub task_project_id: Option<&'a str>,
+    pub actor_keys: Vec<Option<&'a str>>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct SharedProjectScopeOutcome {
+    pub effective_project_id: Option<String>,
+    pub matches_target: bool,
+    pub is_global_only: bool,
+}
+
+pub fn shared_task_in_project_scope(task: &TaskSnapshot, target_project_id: &str) -> bool {
+    shared_project_scope_chip()
+        .run(
+            &SharedChipPolicyTable,
+            SharedProjectScopeRequest {
+                target_project_id,
+                task_project_id: task.project_id.as_deref(),
+                actor_keys: vec![
+                    task.agent_key.as_deref(),
+                    task.current_owner.as_deref(),
+                    task.creator_id.as_deref(),
+                ],
+            },
+        )
+        .map(|out| out.matches_target)
+        .unwrap_or(false)
+}
+
+fn shared_project_scope_validate<'a>(
+    _c: &SharedChipPolicyTable,
+    r: SharedProjectScopeRequest<'a>,
+) -> Result<SharedProjectScopeRequest<'a>, String> {
+    Ok(r)
+}
+
+fn shared_project_scope_eval(
+    _c: &SharedChipPolicyTable,
+    r: SharedProjectScopeRequest<'_>,
+) -> Result<SharedProjectScopeOutcome, String> {
+    let direct = r
+        .task_project_id
+        .map(str::trim)
+        .filter(|p| !p.is_empty() && !ha_types::is_global_project(p));
+    let attributed = direct.or_else(|| {
+        actor_project_attribution(r.actor_keys.iter().copied(), ha_types::is_global_project)
+    });
+    let target = r.target_project_id.trim();
+    let matches_target = attributed
+        .map(|p| !target.is_empty() && p.eq_ignore_ascii_case(target))
+        .unwrap_or(false);
+    Ok(SharedProjectScopeOutcome {
+        effective_project_id: attributed.map(str::to_string),
+        matches_target,
+        is_global_only: attributed.is_none(),
+    })
+}
+
+#[compile_chips(typed)]
+pub fn shared_project_scope_chip<'a>(
+) -> impl CompositeChip<SharedChipPolicyTable, SharedProjectScopeRequest<'a>, SharedProjectScopeOutcome>
+{
+    StaticChain::bind_chips(
+        "SharedProjectScopeChip",
+        "project_scope_request",
+        "project_scope_outcome",
+        [
+            Chip::new(
+                "ValidateSharedProjectScopeChip",
+                "project_scope_request",
+                "validated_project_scope",
+                Effect::Pure,
+                shared_project_scope_validate,
+            ),
+            Chip::new(
+                "SharedProjectScopeChip",
+                "validated_project_scope",
+                "project_scope_outcome",
+                Effect::Pure,
+                shared_project_scope_eval,
+            ),
+        ],
+    )
+}
+
+/// L1-4: Unified independent review receipt & delivery-version verification chip.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct SharedReviewReceiptPolicyTable {
+    pub require_independent_reviewer: bool,
+    pub require_matching_delivery_version: bool,
+    pub require_report_path: bool,
+}
+
+pub const SHARED_REVIEW_RECEIPT_POLICY_TABLE: SharedReviewReceiptPolicyTable =
+    SharedReviewReceiptPolicyTable {
+        require_independent_reviewer: true,
+        require_matching_delivery_version: true,
+        require_report_path: true,
+    };
+
+#[derive(Debug, Clone, Copy)]
+pub struct SharedReviewReceiptRequest<'a> {
+    pub receipt: &'a ha_types::ReviewReceipt,
+    pub expected_task_id: &'a str,
+    pub current_delivery_version: u64,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub struct SharedReviewReceiptOutcome {
+    pub is_approved_verdict: bool,
+    pub is_self_signed: bool,
+    pub is_stale_version: bool,
+    pub has_report_path: bool,
+    pub is_valid_approval: bool,
+}
+
+pub fn shared_evaluate_review_receipt(
+    receipt: &ha_types::ReviewReceipt,
+    expected_task_id: &str,
+    current_delivery_version: u64,
+) -> SharedReviewReceiptOutcome {
+    shared_review_receipt_chip()
+        .run(
+            &SHARED_REVIEW_RECEIPT_POLICY_TABLE,
+            SharedReviewReceiptRequest {
+                receipt,
+                expected_task_id,
+                current_delivery_version,
+            },
+        )
+        .expect("SharedReviewReceiptChip is infallible")
+}
+
+fn shared_review_receipt_validate<'a>(
+    _c: &SharedReviewReceiptPolicyTable,
+    r: SharedReviewReceiptRequest<'a>,
+) -> Result<SharedReviewReceiptRequest<'a>, String> {
+    Ok(r)
+}
+
+fn shared_review_receipt_eval(
+    c: &SharedReviewReceiptPolicyTable,
+    r: SharedReviewReceiptRequest<'_>,
+) -> Result<SharedReviewReceiptOutcome, String> {
+    let expected = r.expected_task_id.trim();
+    let reviewer = r.receipt.reviewer_task_id.trim();
+    let reviewed = r.receipt.reviewed_task_id.as_deref().map(str::trim);
+    let is_approved_verdict = r.receipt.verdict.trim().eq_ignore_ascii_case("approved");
+    let is_self_signed = !expected.is_empty() && reviewer == expected;
+    let target_matches = reviewed.map(|id| id == expected).unwrap_or(true);
+    let is_stale_version = match r.receipt.reviewed_delivery_version {
+        Some(v) => v != r.current_delivery_version,
+        None => c.require_matching_delivery_version && r.current_delivery_version > 0,
+    };
+    let has_report_path = r
+        .receipt
+        .report_path
+        .as_deref()
+        .map(|p| !p.trim().is_empty())
+        .unwrap_or(false);
+    let is_valid_approval = is_approved_verdict
+        && target_matches
+        && (!c.require_independent_reviewer || !is_self_signed)
+        && (!c.require_matching_delivery_version || !is_stale_version)
+        && (!c.require_report_path || has_report_path);
+    Ok(SharedReviewReceiptOutcome {
+        is_approved_verdict,
+        is_self_signed,
+        is_stale_version,
+        has_report_path,
+        is_valid_approval,
+    })
+}
+
+#[compile_chips(typed)]
+pub fn shared_review_receipt_chip<'a>(
+) -> impl CompositeChip<
+    SharedReviewReceiptPolicyTable,
+    SharedReviewReceiptRequest<'a>,
+    SharedReviewReceiptOutcome,
+> {
+    StaticChain::bind_chips(
+        "SharedReviewReceiptChip",
+        "review_receipt_request",
+        "review_receipt_outcome",
+        [
+            Chip::new(
+                "ValidateSharedReviewReceiptChip",
+                "review_receipt_request",
+                "validated_review_receipt",
+                Effect::Pure,
+                shared_review_receipt_validate,
+            ),
+            Chip::new(
+                "SharedReviewReceiptChip",
+                "validated_review_receipt",
+                "review_receipt_outcome",
+                Effect::Pure,
+                shared_review_receipt_eval,
+            ),
+        ],
+    )
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

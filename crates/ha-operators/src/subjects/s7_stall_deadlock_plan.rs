@@ -10,6 +10,7 @@
 //! 2. `S7ZombieAndSwarmDeadlockPlan`:
 //!    `FoldBlockedZombieCoordPlans -> FoldNonBlockedZombieRecoveryPlans -> FoldSwarmRootDeadlockPlans`
 
+use crate::shared_chips::{eval_shared_time_window, shared_task_lifecycle_flags};
 use crate::l0_shared::{L0ThresholdFold, l0_threshold_fold};
 use crate::escalation_op::normalize_manager_approver;
 use crate::fsm::task_fsm_op::task_waits_for_approval;
@@ -73,6 +74,7 @@ pub fn fold_stall_progress_entry(
     entry: &JournalEntry,
     now: DateTime<Utc>,
 ) {
+    let now_ms = now.timestamp_millis().max(0) as u64;
     st.retry_backoff_pending = if entry.kind == "task.retry" {
         entry
             .data
@@ -82,10 +84,8 @@ pub fn fold_stall_progress_entry(
                 DateTime::parse_from_rfc3339(&entry.ts)
                     .ok()
                     .is_some_and(|at| {
-                        i128::from(
-                            now.signed_duration_since(at.with_timezone(&Utc))
-                                .num_milliseconds(),
-                        ) < i128::from(delay_ms)
+                        let anchor_ms = at.with_timezone(&Utc).timestamp_millis().max(0) as u64;
+                        !eval_shared_time_window(now_ms, anchor_ms, delay_ms).expired
                     })
             })
     } else {
@@ -467,12 +467,13 @@ pub fn plan_explicit_hub_lifecycle_wake(
                     && t.agent_key.as_deref() == Some(canonical_hub.as_str())
                     && is_shared_main_session(t)
                     && !(t.stage != Some(TaskStage::Closed)
-                        && matches!(t.status, TaskStatus::Waiting | TaskStatus::Blocked))
+                        && shared_task_lifecycle_flags(t.status).is_waiting_or_paused)
             })
             .max_by(|a, b| a.updated_at.cmp(&b.updated_at))
             .map(|t| ExplicitHubIdleMainWake {
                 task_id: t.task_id.clone(),
-                needs_reopen: t.stage == Some(TaskStage::Closed) || t.status.is_terminal(),
+                needs_reopen: t.stage == Some(TaskStage::Closed)
+                    || shared_task_lifecycle_flags(t.status).is_terminal,
                 input_text: format!("[生命周期守护唤醒]\n{notice}"),
             })
     };
@@ -585,9 +586,20 @@ struct ZombieDeadlockCarry {
     out: ZombieDeadlockPlanOutput,
 }
 
-fn task_idle_secs_at(snap: &TaskSnapshot, now: DateTime<Utc>) -> Option<i64> {
+fn task_idle_window_at(
+    snap: &TaskSnapshot,
+    now: DateTime<Utc>,
+    threshold_secs: u64,
+) -> Option<(i64, bool)> {
     let dt = DateTime::parse_from_rfc3339(&snap.updated_at).ok()?;
-    Some(now.signed_duration_since(dt.with_timezone(&Utc)).num_seconds())
+    let now_ms = now.timestamp_millis().max(0) as u64;
+    let anchor_ms = dt.with_timezone(&Utc).timestamp_millis().max(0) as u64;
+    let outcome = eval_shared_time_window(
+        now_ms,
+        anchor_ms,
+        threshold_secs.saturating_mul(1000),
+    );
+    Some(((outcome.elapsed_ms / 1000) as i64, outcome.expired))
 }
 
 fn fold_blocked_zombie_coord_plans(
@@ -605,7 +617,7 @@ fn fold_blocked_zombie_coord_plans(
     let now_unix = req.now_epoch_secs;
     let retry_cooldown_secs = req
         .zombie_threshold_secs
-        .max(ctx.policy.min_retry_cooldown_secs) as i64;
+        .max(ctx.policy.min_retry_cooldown_secs);
 
     let mut blocked_candidates: Vec<&TaskSnapshot> = ctx
         .tasks
@@ -620,10 +632,12 @@ fn fold_blocked_zombie_coord_plans(
     blocked_candidates.sort_by(|a, b| a.task_id.cmp(&b.task_id));
 
     for snap in blocked_candidates {
-        let Some(idle_secs) = task_idle_secs_at(snap, now) else {
+        let Some((idle_secs, expired)) =
+            task_idle_window_at(snap, now, req.zombie_threshold_secs)
+        else {
             continue;
         };
-        if idle_secs < req.zombie_threshold_secs as i64 {
+        if !expired {
             continue;
         }
         let tid = &snap.task_id;
@@ -655,7 +669,12 @@ fn fold_blocked_zombie_coord_plans(
             requires_human,
             has_live_adjudication,
             prev_attempts,
-            cooldown_elapsed: (now_unix - last_wake_unix) >= retry_cooldown_secs,
+            cooldown_elapsed: eval_shared_time_window(
+                (now_unix.max(0) as u64).saturating_mul(1000),
+                (last_wake_unix.max(0) as u64).saturating_mul(1000),
+                retry_cooldown_secs.saturating_mul(1000),
+            )
+            .expired,
         });
         let base_owner = normalize_manager_approver(
             snap.pending_approval
@@ -732,10 +751,12 @@ fn fold_non_blocked_zombie_recovery_plans(
     candidates.sort_by(|a, b| a.task_id.cmp(&b.task_id));
 
     for snap in candidates {
-        let Some(idle_secs) = task_idle_secs_at(snap, now) else {
+        let Some((idle_secs, expired)) =
+            task_idle_window_at(snap, now, carry.req.zombie_threshold_secs)
+        else {
             continue;
         };
-        if idle_secs < carry.req.zombie_threshold_secs as i64 {
+        if !expired {
             continue;
         }
         let tid = &snap.task_id;
@@ -750,23 +771,15 @@ fn fold_non_blocked_zombie_recovery_plans(
                 child.parent_task_id.as_deref() == Some(tid.as_str())
                     && !child.archived
                     && child.stage != Some(TaskStage::Closed)
-                    && matches!(
-                        child.status,
-                        TaskStatus::Created
-                            | TaskStatus::Queued
-                            | TaskStatus::Running
-                            | TaskStatus::Waiting
-                            | TaskStatus::Blocked
-                            | TaskStatus::ReadyForReview
-                    )
+                    && shared_task_lifecycle_flags(child.status).is_live
             });
         let parent_alive = if is_rfr {
             snap.parent_task_id.as_deref().and_then(|pid| {
                 ctx.tasks.get(pid).and_then(|p| {
                     (!p.archived
                         && p.stage != Some(TaskStage::Closed)
-                        && !matches!(p.status, TaskStatus::Waiting | TaskStatus::Blocked))
-                    .then(|| pid.to_string())
+                        && !shared_task_lifecycle_flags(p.status).is_waiting_or_paused)
+                        .then(|| pid.to_string())
                 })
             })
         } else {
@@ -776,9 +789,9 @@ fn fold_non_blocked_zombie_recovery_plans(
             snap.depends_on
                 .iter()
                 .filter(|dep| {
-                    ctx.tasks
-                        .get(*dep)
-                        .is_some_and(|d| matches!(d.status, TaskStatus::Failed | TaskStatus::Stopped))
+                    ctx.tasks.get(*dep).is_some_and(|d| {
+                        shared_task_lifecycle_flags(d.status).is_failed_or_cancelled
+                    })
                 })
                 .cloned()
                 .collect()
@@ -949,10 +962,12 @@ fn fold_swarm_root_deadlock_plans(
     root_leaders.sort_by(|a, b| a.task_id.cmp(&b.task_id));
 
     for snap in root_leaders {
-        let Some(idle_secs) = task_idle_secs_at(snap, now) else {
+        let Some((_, expired)) =
+            task_idle_window_at(snap, now, carry.req.swarm_leader_min_idle_secs)
+        else {
             continue;
         };
-        if idle_secs < carry.req.swarm_leader_min_idle_secs as i64 {
+        if !expired {
             continue;
         }
         if let Some(plan) = evaluate_swarm_root_leader_deadlock(
