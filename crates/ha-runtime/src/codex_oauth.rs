@@ -67,9 +67,7 @@ pub fn detect_codex_client_version() -> String {
 }
 
 pub fn has_local_codex_auth_file() -> bool {
-    let home = std::env::var_os("HOME")
-        .map(PathBuf::from)
-        .unwrap_or_else(|| PathBuf::from("."));
+    let home = ha_types::home_dir().unwrap_or_else(|| PathBuf::from("."));
     home.join(".codex").join("auth.json").is_file()
 }
 
@@ -183,9 +181,7 @@ impl KernelRuntime {
     /// Imports existing local `~/.codex/auth.json` tokens into `~/.humanagent/oauth/codex-<id>.json`.
     pub fn import_local_codex_oauth(&self, provider_id: &str) -> Result<Value, KernelError> {
         let clean_id = ha_config::sanitize_provider_id(provider_id).map_err(KernelError::Invalid)?;
-        let home = std::env::var_os("HOME")
-            .map(PathBuf::from)
-            .unwrap_or_else(|| PathBuf::from("."));
+        let home = ha_types::home_dir().unwrap_or_else(|| PathBuf::from("."));
         let local_auth = home.join(".codex").join("auth.json");
         let raw = std::fs::read_to_string(&local_auth).map_err(|e| {
             KernelError::Invalid(format!(

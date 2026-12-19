@@ -153,6 +153,29 @@ pub fn enabled_error_operations(state: ErrorHandlingState) -> Vec<EnabledOp<Erro
     ontology_enabled_operations(error_transitions(), state, ALL_ERROR_OPS, &(), error_deny_reason)
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum ErrorFamilyMatchKind {
+    ToolPrefix,
+    StatusExact(u16),
+    StatusRange(u16, u16),
+    Any,
+}
+
+#[derive(Debug, Clone, Copy)]
+struct ErrorFamilyRule {
+    match_kind: ErrorFamilyMatchKind,
+    error_kind: ErrorKind,
+}
+
+// @table:decisions object=ErrorFamily module=error_fsm_op
+const ERROR_FAMILY_TABLE: &[ErrorFamilyRule] = &[
+    ErrorFamilyRule { match_kind: ErrorFamilyMatchKind::ToolPrefix, error_kind: ErrorKind::ToolFailure },
+    ErrorFamilyRule { match_kind: ErrorFamilyMatchKind::StatusExact(429), error_kind: ErrorKind::RateLimited },
+    ErrorFamilyRule { match_kind: ErrorFamilyMatchKind::StatusRange(400, 499), error_kind: ErrorKind::Client4xx },
+    ErrorFamilyRule { match_kind: ErrorFamilyMatchKind::StatusRange(500, 599), error_kind: ErrorKind::Upstream5xx },
+    ErrorFamilyRule { match_kind: ErrorFamilyMatchKind::Any, error_kind: ErrorKind::Unknown },
+];
+
 /// Pure deterministic error classifier mapping any provider/runtime/design/tool error
 /// into a canonical `ErrorKind`. Unrecognized codes/messages explicitly map to `ErrorKind::Unknown`.
 pub fn classify_error_kind(code: &str, _message: &str) -> ErrorKind {
@@ -179,17 +202,30 @@ pub fn classify_error_kind(code: &str, _message: &str) -> ErrorKind {
         ("provider.design_pinned_unavailable", NonRetryableConfig),
         ("agy.non_retryable", NonRetryableConfig),
     ];
-    const FAMILIES: &[(fn(&str, Option<u16>) -> bool, ErrorKind)] = &[
-        (|c, _| c.starts_with("tool."), ToolFailure),
-        (|_, s| s == Some(429), RateLimited),
-        (|_, s| matches!(s, Some(400..=499)), Client4xx),
-        (|_, s| matches!(s, Some(500..=599)), Upstream5xx),
-        (|_, _| true, Unknown),
-    ];
-    let status = code.strip_prefix("provider.").and_then(|s| s.parse().ok());
-    appsdk_table_engine::find_rule(CODES, |(c, _)| *c == code).expect("unique table rule").map(|row| row.1).unwrap_or_else(|| {
-        appsdk_table_engine::decide(&(FAMILIES).iter().collect::<Vec<_>>(), appsdk_table_engine::Mode::Ordered, |__r| { let (guard, _) = *__r; guard(&code, status) }, |__r| Ok(*__r)).ok().and_then(|__v| __v.into_iter().next()).expect("error families").1
-    })
+    let status = code.strip_prefix("provider.").and_then(|s| s.parse::<u16>().ok());
+    appsdk_table_engine::find_rule(CODES, |(c, _)| *c == code)
+        .expect("unique table rule")
+        .map(|row| row.1)
+        .unwrap_or_else(|| {
+            let family = appsdk_table_engine::decide(
+                ERROR_FAMILY_TABLE,
+                appsdk_table_engine::Mode::Ordered,
+                |row| match row.match_kind {
+                    ErrorFamilyMatchKind::ToolPrefix => code.starts_with("tool."),
+                    ErrorFamilyMatchKind::StatusExact(expected) => status == Some(expected),
+                    ErrorFamilyMatchKind::StatusRange(start, end) => {
+                        status.is_some_and(|value| (start..=end).contains(&value))
+                    }
+                    ErrorFamilyMatchKind::Any => true,
+                },
+                |row| Ok(*row),
+            )
+            .expect("ERROR_FAMILY_TABLE must be valid")
+            .into_iter()
+            .next()
+            .expect("ERROR_FAMILY_TABLE must contain a default row");
+            family.error_kind
+        })
 }
 
 /// Single authoritative predicate determining whether an error `(code, message)` is a

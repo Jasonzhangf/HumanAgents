@@ -17,10 +17,7 @@ pub struct ExternalProjectInfo {
     pub live_task_count: u64,
 }
 
-const CLI_VALUE_FLAGS: &[&str] = &[
-    "--url", "--port", "--project", "-p", "--message", "-m",
-    "--file", "-f", "--timeout", "--provider", "--limit",
-];
+pub use ha_config::{parse_cli_config_overrides, CliConfigField, CliFlagSpec, CLI_FLAG_TABLE};
 
 fn read_flag(args: &[String], flag: &str) -> Option<String> {
     args.iter().position(|a| a == flag).and_then(|i| args.get(i + 1)).cloned()
@@ -43,7 +40,7 @@ fn collect_positional_args(args: &[String]) -> Vec<String> {
     let mut i = usize::from(args.first().map(String::as_str) == Some("send"));
     while i < args.len() {
         let a = args[i].as_str();
-        if CLI_VALUE_FLAGS.contains(&a) {
+        if ha_config::cli_flag_spec(a).is_some_and(|spec| spec.takes_value) {
             i += 2;
         } else if a.starts_with('-') {
             i += 1;

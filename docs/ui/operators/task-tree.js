@@ -5,6 +5,7 @@
 import {
   esc,
   formatTimelineTimestamp,
+  formatDurationMs,
   isTaskActiveRun,
   isTaskFailed,
   isTaskLiveOrReview,
@@ -13,13 +14,7 @@ import {
   isTaskWaitingOrBlocked,
 } from './op-table.js';
 
-export { esc };
-
-export function formatDurationMs(ms) {
-  const n = Number(ms);
-  if (!Number.isFinite(n) || n <= 0) return '';
-  return n < 1000 ? `${Math.round(n)}ms` : `${(n / 1000).toFixed(1).replace(/\.0$/, '')}s`;
-}
+export { esc, formatDurationMs };
 
 export function formatElapsedSeconds(ms) {
   const n = Number(ms);

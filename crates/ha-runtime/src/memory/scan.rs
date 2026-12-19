@@ -32,7 +32,7 @@ impl KernelRuntime {
             .join("skills")
             .join(skill_slug)
             .join("SKILL.md")];
-        if let Some(home) = std::env::var_os("HOME").map(PathBuf::from) {
+        if let Some(home) = ha_types::home_dir() {
             if self.config.data_root == home.join(".humanagent") {
                 let home_skill = home
                     .join(".agents")

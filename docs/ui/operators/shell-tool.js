@@ -4,7 +4,8 @@
  * (`shellGrammar`) and verified 1:1 against Rust `shell_semantic.rs` in `arch-gates`.
  */
 
-import { esc } from './op-table.js';
+import { esc, formatDurationMs } from './op-table.js';
+export { formatDurationMs };
 import { resolveRegisteredOperationId, lookupRegisteredToolLabel, lookupRegisteredFileIoKind, lookupRegisteredToolSummaryKind } from './operation-registry.js';
 const escHtml = esc;
 
@@ -643,12 +644,6 @@ export function formatParsedShellPayload(parsed, rawCommand = '') {
     if (val) lines.push(`${label}: ${val}`);
   }
   return lines.join('\n') || rawCommand || '(无参数)';
-}
-
-export function formatDurationMs(ms) {
-  const n = Number(ms);
-  if (!Number.isFinite(n) || n < 0) return '';
-  return n < 1000 ? `${Math.round(n)}ms` : `${(n / 1000).toFixed(1)}s`;
 }
 
 export function formatModelTimingSummary(timing) {

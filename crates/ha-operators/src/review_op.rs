@@ -901,6 +901,8 @@ pub enum ReviewSurfacePathMatchKind {
     PathSubstring,
     ExactFileName,
     FileNameSuffix,
+    ExcludedDocsFileName,
+    AllowedDocsExtension,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -925,6 +927,17 @@ pub const REVIEW_SURFACE_PATH_PATTERN_TABLE: &[ReviewSurfacePathPatternRule] = &
     ReviewSurfacePathPatternRule { pattern: "_table.rs", match_kind: ReviewSurfacePathMatchKind::FileNameSuffix },
     ReviewSurfacePathPatternRule { pattern: "cargo.toml", match_kind: ReviewSurfacePathMatchKind::ExactFileName },
     ReviewSurfacePathPatternRule { pattern: "cargo.lock", match_kind: ReviewSurfacePathMatchKind::ExactFileName },
+    ReviewSurfacePathPatternRule { pattern: "cargo.toml", match_kind: ReviewSurfacePathMatchKind::ExcludedDocsFileName },
+    ReviewSurfacePathPatternRule { pattern: "package.json", match_kind: ReviewSurfacePathMatchKind::ExcludedDocsFileName },
+    ReviewSurfacePathPatternRule { pattern: "package-lock.json", match_kind: ReviewSurfacePathMatchKind::ExcludedDocsFileName },
+    ReviewSurfacePathPatternRule { pattern: "md", match_kind: ReviewSurfacePathMatchKind::AllowedDocsExtension },
+    ReviewSurfacePathPatternRule { pattern: "txt", match_kind: ReviewSurfacePathMatchKind::AllowedDocsExtension },
+    ReviewSurfacePathPatternRule { pattern: "rst", match_kind: ReviewSurfacePathMatchKind::AllowedDocsExtension },
+    ReviewSurfacePathPatternRule { pattern: "yaml", match_kind: ReviewSurfacePathMatchKind::AllowedDocsExtension },
+    ReviewSurfacePathPatternRule { pattern: "yml", match_kind: ReviewSurfacePathMatchKind::AllowedDocsExtension },
+    ReviewSurfacePathPatternRule { pattern: "css", match_kind: ReviewSurfacePathMatchKind::AllowedDocsExtension },
+    ReviewSurfacePathPatternRule { pattern: "toml", match_kind: ReviewSurfacePathMatchKind::AllowedDocsExtension },
+    ReviewSurfacePathPatternRule { pattern: "json", match_kind: ReviewSurfacePathMatchKind::AllowedDocsExtension },
 ];
 
 /// Returns `true` when `path` touches chips, declarative rule tables, persistence store,
@@ -939,6 +952,8 @@ pub fn path_is_high_risk_review_surface(path: &str) -> bool {
         ReviewSurfacePathMatchKind::PathSubstring => norm.contains(rule.pattern),
         ReviewSurfacePathMatchKind::ExactFileName => file_name == rule.pattern,
         ReviewSurfacePathMatchKind::FileNameSuffix => file_name.ends_with(rule.pattern),
+        ReviewSurfacePathMatchKind::ExcludedDocsFileName
+        | ReviewSurfacePathMatchKind::AllowedDocsExtension => false,
     })
     .ok()
     .flatten()
@@ -955,16 +970,24 @@ pub fn path_is_docs_or_minor_config(path: &str) -> bool {
         return false;
     }
     let file_name = norm.rsplit('/').next().unwrap_or(norm.as_str());
-    if matches!(file_name, "cargo.toml" | "package.json" | "package-lock.json") {
+    if find_rule(REVIEW_SURFACE_PATH_PATTERN_TABLE, |rule| {
+        rule.match_kind == ReviewSurfacePathMatchKind::ExcludedDocsFileName
+            && file_name == rule.pattern
+    })
+    .expect("REVIEW_SURFACE_PATH_PATTERN_TABLE must be conflict free")
+    .is_some()
+    {
         return false;
     }
     let Some((_, ext)) = file_name.rsplit_once('.') else {
         return false;
     };
-    matches!(
-        ext,
-        "md" | "txt" | "rst" | "yaml" | "yml" | "css" | "toml" | "json"
-    )
+    find_rule(REVIEW_SURFACE_PATH_PATTERN_TABLE, |rule| {
+        rule.match_kind == ReviewSurfacePathMatchKind::AllowedDocsExtension
+            && ext == rule.pattern
+    })
+    .expect("REVIEW_SURFACE_PATH_PATTERN_TABLE must be conflict free")
+    .is_some()
 }
 
 pub fn evaluate_review_tier(facts: ReviewTierFacts) -> Result<ReviewTier, String> {

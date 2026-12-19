@@ -90,6 +90,11 @@ function stopLoadedBrowserStreamLoop() {
   void p.then((m) => m?.stopBrowserStreamLoop?.()).catch(() => {});
 }
 
+const PANEL_RENDERED_CACHE_DATASET_KEYS = Object.freeze([
+  'lastBoardHtml', 'lastOverviewHtml', 'lastMembersHtml', 'lastGraphHtml',
+  'lastTicketsHtml', 'lastBugsSig', 'lastInboxHtml', 'bugAutomationDetail',
+]);
+
 export { syncProjectCenterTabBar, syncSplitShellVisibility };
 
 function syncHeaderTitleForActivePanel() {
@@ -1879,14 +1884,9 @@ export async function openPanel(kind, taskId, els) {
   if (!openPlan.admitted) return;
 
   if (openPlan.invalidateRenderedCache) {
-    delete targetContentEl.dataset.lastBoardHtml;
-    delete targetContentEl.dataset.lastOverviewHtml;
-    delete targetContentEl.dataset.lastMembersHtml;
-    delete targetContentEl.dataset.lastGraphHtml;
-    delete targetContentEl.dataset.lastTicketsHtml;
-    delete targetContentEl.dataset.lastBugsSig;
-    delete targetContentEl.dataset.lastInboxHtml;
-    delete targetContentEl.dataset.bugAutomationDetail;
+    for (const key of PANEL_RENDERED_CACHE_DATASET_KEYS) {
+      delete targetContentEl.dataset[key];
+    }
     targetContentEl.dataset.renderedPanelKind = kind;
     targetContentEl.dataset.renderedScopeKey = openPlan.scopeKey;
     if (openPlan.showLoadingPlaceholder) {

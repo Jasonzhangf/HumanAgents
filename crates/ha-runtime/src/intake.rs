@@ -1850,11 +1850,11 @@ impl KernelRuntime {
                             }
                         }
                         Decision::Retry => {
-                            if err.code == "provider.first_response_timeout" {
-                                timeout_streak += 1;
-                            } else {
-                                timeout_streak = 0;
-                            }
+                            let retry_plan = ha_operators::subjects::s6_escalation_intake::plan_intake_retry(
+                                &err.code,
+                                timeout_streak,
+                            );
+                            timeout_streak = retry_plan.timeout_streak;
                             let attempt = turn.retry_budget.used();
                             if let Some(g) = guard {
                                 g.update_stage("retrying", attempt as u32, None, Some(&err.message));
@@ -1863,7 +1863,7 @@ impl KernelRuntime {
                                 &live_provider_id,
                                 error_kind,
                                 attempt,
-                                2_000,
+                                retry_plan.base_delay_ms,
                                 agent_key,
                             );
                             let aborted_during_sleep = tokio::select! {

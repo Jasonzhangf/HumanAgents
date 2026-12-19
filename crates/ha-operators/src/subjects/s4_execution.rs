@@ -3437,3 +3437,75 @@ mod tests {
 }
 
 pub use super::s4_swarm_spawn::*;
+
+// ---------------------------------------------------------------------------
+// Managed execution spawn failure + child exit code planning
+// ---------------------------------------------------------------------------
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ManagedSpawnFailureAction {
+    SurfaceError,
+    RegisterFailedBackgroundJob,
+}
+
+/// Remote managed spawn failure degrades into a failed background job only when the
+/// requested wait mode already detached immediately; all other modes surface the error.
+pub fn plan_managed_spawn_failure(
+    wait_mode: crate::fsm::managed_exec_fsm_op::ExecWaitMode,
+) -> ManagedSpawnFailureAction {
+    match wait_mode {
+        crate::fsm::managed_exec_fsm_op::ExecWaitMode::ImmediateAsyncDetach => {
+            ManagedSpawnFailureAction::RegisterFailedBackgroundJob
+        }
+        _ => ManagedSpawnFailureAction::SurfaceError,
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ManagedChildExitPlan {
+    pub status: ha_types::ManagedExecStatus,
+    pub exit_code: Option<i32>,
+    pub failed: bool,
+}
+
+/// Maps a child process exit success flag and optional exit code into managed exec status.
+pub fn plan_managed_child_exit(
+    success: bool,
+    exit_code: Option<i32>,
+) -> ManagedChildExitPlan {
+    if success {
+        ManagedChildExitPlan {
+            status: ha_types::ManagedExecStatus::Succeeded,
+            exit_code,
+            failed: false,
+        }
+    } else {
+        ManagedChildExitPlan {
+            status: ha_types::ManagedExecStatus::Failed,
+            exit_code: Some(exit_code.unwrap_or(-1)),
+            failed: true,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ManagedPhase1Plan {
+    ExitedSync,
+    GraceElapsedDetach,
+    TurnAborted,
+    TimedOut,
+    WaitError,
+}
+
+/// Maps phase-1 wait outcome to the managed execution state-machine disposition.
+pub fn plan_managed_phase1_outcome(exited: bool, grace_elapsed: bool, aborted: bool) -> ManagedPhase1Plan {
+    if aborted {
+        ManagedPhase1Plan::TurnAborted
+    } else if exited {
+        ManagedPhase1Plan::ExitedSync
+    } else if grace_elapsed {
+        ManagedPhase1Plan::GraceElapsedDetach
+    } else {
+        ManagedPhase1Plan::TimedOut
+    }
+}

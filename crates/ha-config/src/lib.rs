@@ -1,6 +1,7 @@
 //! Owns configuration schemas, resolution, bundled skills, prompts, and tool allowlists.
 //! Re-exports the loader, schema, skills, and tools modules through the crate root.
 //! Builds on ha-types and local configuration resources, without runtime orchestration.
+mod cli_flag_table;
 mod loader;
 pub mod ontology_table;
 pub mod env_tuning_table;
@@ -816,3 +817,5 @@ max_concurrency = 6
         let _ = fs::remove_dir_all(&dir);
     }
 }
+
+pub use cli_flag_table::*;

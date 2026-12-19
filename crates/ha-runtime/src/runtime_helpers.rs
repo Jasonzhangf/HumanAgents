@@ -99,7 +99,7 @@ impl KernelRuntime {
             return Err("playgroundDir 不能为空".to_string());
         }
         let expanded = if let Some(rest) = trimmed.strip_prefix("~/") {
-            let home = std::env::var("HOME").unwrap_or_default();
+            let home = ha_types::home_dir().map(|p| p.to_string_lossy().into_owned()).unwrap_or_default();
             if home.is_empty() {
                 PathBuf::from(trimmed)
             } else {

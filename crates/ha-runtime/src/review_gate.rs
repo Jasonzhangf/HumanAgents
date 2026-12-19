@@ -484,8 +484,12 @@ impl KernelRuntime {
         task: &TaskSnapshot,
     ) -> ha_operators::review_op::ReviewTier {
         use ha_operators::review_op::{
-            classify_review_tier_from_paths, collect_task_changed_paths_pure,
-            path_is_docs_or_minor_config, path_is_high_risk_review_surface, ReviewTier,
+            collect_task_changed_paths_pure, path_is_docs_or_minor_config,
+            path_is_high_risk_review_surface, ReviewTier,
+        };
+        use ha_operators::subjects::s5_turn_verification::{
+            s5_review_tier_plan, ReviewTierDelegationFacts, ReviewTierPlanMode,
+            ReviewTierPlanRequest,
         };
         let mut descendants: Vec<&TaskSnapshot> = Vec::new();
         let mut visited: std::collections::HashSet<&str> =
@@ -506,24 +510,6 @@ impl KernelRuntime {
             }
         }
         let changed_paths = collect_task_changed_paths_pure(task, descendants.iter().copied());
-        if changed_paths.is_empty() {
-            return ReviewTier::L1ConsolidatedRoot;
-        }
-        if changed_paths
-            .iter()
-            .any(|p| path_is_high_risk_review_surface(p))
-        {
-            return ReviewTier::L2MandatoryFull;
-        }
-        if changed_paths.len() > 3 {
-            return ReviewTier::L1ConsolidatedRoot;
-        }
-        if changed_paths
-            .iter()
-            .all(|p| path_is_docs_or_minor_config(p))
-        {
-            return ReviewTier::L0MechanicalExempt;
-        }
         let mut has_pass = false;
         let mut has_fail = false;
         for snap in std::iter::once(task).chain(descendants.into_iter()) {
@@ -533,9 +519,26 @@ impl KernelRuntime {
                 None => {}
             }
         }
-        let has_mechanical_verification = has_pass && !has_fail;
-        classify_review_tier_from_paths(&changed_paths, has_mechanical_verification)
-            .unwrap_or(ReviewTier::L1ConsolidatedRoot)
+        let request = ReviewTierPlanRequest {
+            mode: ReviewTierPlanMode::TaskPaths,
+            has_recorded_paths: !changed_paths.is_empty(),
+            touches_high_risk_surface: changed_paths
+                .iter()
+                .any(|p| path_is_high_risk_review_surface(p)),
+            is_docs_or_config_only: !changed_paths.is_empty()
+                && changed_paths
+                    .iter()
+                    .all(|p| path_is_docs_or_minor_config(p)),
+            changed_file_count_le_3: changed_paths.len()
+                <= ha_config::prompt_kernel_table::REVIEW_TIER_L0_MAX_FILES,
+            has_mechanical_verification: has_pass && !has_fail,
+            precomputed_tier: ReviewTier::L1ConsolidatedRoot,
+            delegation: ReviewTierDelegationFacts::default(),
+        };
+        s5_review_tier_plan()
+            .run(&(), request)
+            .expect("s5_review_tier_plan must decide every valid task-path request")
+            .tier
     }
 
     pub(crate) fn evaluate_snapshot_delivery_indexed(
@@ -615,13 +618,29 @@ impl KernelRuntime {
                 };
             }
         };
-        let delegated_children = if scope != ReviewReceiptGateScope::Exempt
-            && !has_live_children_or_delegations
-            && !pending_edits
-            && !has_own_edits_pure(task)
-            && task.review_receipts.is_empty()
-            && !direct_eng_children.is_empty()
-        {
+        let delegation_decision = ha_operators::subjects::s5_turn_verification::s5_review_tier_plan()
+            .run(
+                &(),
+                ha_operators::subjects::s5_turn_verification::ReviewTierPlanRequest {
+                    mode: ha_operators::subjects::s5_turn_verification::ReviewTierPlanMode::TicketDefault,
+                    has_recorded_paths: false,
+                    touches_high_risk_surface: false,
+                    is_docs_or_config_only: false,
+                    changed_file_count_le_3: true,
+                    has_mechanical_verification: false,
+                    precomputed_tier: ha_operators::review_op::ReviewTier::L1ConsolidatedRoot,
+                    delegation: ha_operators::subjects::s5_turn_verification::ReviewTierDelegationFacts {
+                        scope_exempt: scope == ReviewReceiptGateScope::Exempt,
+                        has_live_children_or_delegations,
+                        pending_edits,
+                        has_own_edits: has_own_edits_pure(task),
+                        has_receipts: !task.review_receipts.is_empty(),
+                        has_direct_eng_children: !direct_eng_children.is_empty(),
+                    },
+                },
+            )
+            .expect("s5_review_tier_plan must decide every valid delegation-gate request");
+        let delegated_children = if delegation_decision.evaluate_delegated_children {
             let mut last_verified = None;
             let mut failed = None;
             for (child_snap, child_delivery_outcome) in &direct_eng_children {
@@ -823,8 +842,26 @@ impl KernelRuntime {
             }
         }
 
+        let ticket_tier_request =
+            |mode, precomputed_tier| ha_operators::subjects::s5_turn_verification::ReviewTierPlanRequest {
+                mode,
+                has_recorded_paths: false,
+                touches_high_risk_surface: false,
+                is_docs_or_config_only: false,
+                changed_file_count_le_3: true,
+                has_mechanical_verification: false,
+                precomputed_tier,
+                delegation: ha_operators::subjects::s5_turn_verification::ReviewTierDelegationFacts::default(),
+            };
         let review_tier = if remote_receipt {
-            ha_operators::review_op::ReviewTier::L2MandatoryFull
+            let request = ticket_tier_request(
+                ha_operators::subjects::s5_turn_verification::ReviewTierPlanMode::RemoteReceipt,
+                ha_operators::review_op::ReviewTier::L1ConsolidatedRoot,
+            );
+            ha_operators::subjects::s5_turn_verification::s5_review_tier_plan()
+                .run(&(), request)
+                .expect("review tier chip must handle remote receipt")
+                .tier
         } else if let Some(linked) = local_linked_snap.as_ref() {
             let st = self.read_state();
             let mut children_by_parent: HashMap<&str, Vec<&TaskSnapshot>> = HashMap::new();
@@ -833,9 +870,24 @@ impl KernelRuntime {
                     children_by_parent.entry(pid).or_default().push(c);
                 }
             }
-            self.compute_task_review_tier_in_state(&children_by_parent, linked)
+            let computed = self.compute_task_review_tier_in_state(&children_by_parent, linked);
+            let request = ticket_tier_request(
+                ha_operators::subjects::s5_turn_verification::ReviewTierPlanMode::TicketLinked,
+                computed,
+            );
+            ha_operators::subjects::s5_turn_verification::s5_review_tier_plan()
+                .run(&(), request)
+                .expect("review tier chip must handle linked ticket")
+                .tier
         } else {
-            ha_operators::review_op::ReviewTier::L1ConsolidatedRoot
+            let request = ticket_tier_request(
+                ha_operators::subjects::s5_turn_verification::ReviewTierPlanMode::TicketDefault,
+                ha_operators::review_op::ReviewTier::L1ConsolidatedRoot,
+            );
+            ha_operators::subjects::s5_turn_verification::s5_review_tier_plan()
+                .run(&(), request)
+                .expect("review tier chip must handle default ticket")
+                .tier
         };
         let ctx = TicketAcceptancePlanContext {
             rec,

@@ -317,9 +317,9 @@ impl KernelRuntime {
             })
             .unwrap_or(without_hash);
         let expanded = if let Some(rest) = clean.strip_prefix("~/") {
-            std::env::var("HOME")
-                .map(|h| std::path::PathBuf::from(h).join(rest))
-                .unwrap_or_else(|_| std::path::PathBuf::from(clean))
+            ha_types::home_dir()
+                .map(|h| h.join(rest))
+                .unwrap_or_else(|| std::path::PathBuf::from(clean))
         } else {
             std::path::PathBuf::from(clean)
         };

@@ -782,3 +782,84 @@ mod tests {
 }
 
 pub use super::s7_watchdog_repair_plan::*;
+
+// ---------------------------------------------------------------------------
+// Patrol job planning helpers (runner normalization, check-state delta, event routing)
+// ---------------------------------------------------------------------------
+
+/// Normalizes a requested patrol runner key and validates its role against the
+/// authoritative patrol runner whitelist. A project-scoped Patrol key collapses to global:patrol.
+pub fn plan_patrol_runner_key(raw: &str) -> Result<String, String> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return Err("巡检执行体 runnerAgentKey 不能为空".to_string());
+    }
+    let normalized = if ha_types::ConsoleAgentRole::from_agent_key(trimmed)
+        == ha_types::ConsoleAgentRole::Patrol
+    {
+        ha_types::DEFAULT_GLOBAL_PATROL_AGENT_KEY.to_string()
+    } else {
+        trimmed.to_string()
+    };
+    let role = ha_types::ConsoleAgentRole::from_agent_key(&normalized);
+    if !crate::fsm::patrol_fsm_op::is_allowed_patrol_runner_role(role) {
+        return Err(format!(
+            "巡检执行体 runnerAgentKey 必须为全局 Patrol (global:patrol) 或 Explicit/CEO 角色，禁止使用：{normalized}"
+        ));
+    }
+    Ok(normalized)
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PatrolCheckUpdatePlan {
+    pub fill_updated_at: bool,
+    pub cs_delta: Option<String>,
+    pub cs_alert: bool,
+    pub last_delta_from_arg_or_cs: Option<String>,
+    pub set_last_changed: bool,
+}
+
+/// Combines an incoming check_state snapshot with optional delta/changed arguments.
+pub fn plan_patrol_check_update(
+    check_state: Option<&ha_types::PatrolCheckState>,
+    delta_summary_arg: Option<&str>,
+    changed: Option<bool>,
+) -> PatrolCheckUpdatePlan {
+    let cs_delta = check_state
+        .filter(|cs| crate::patrol_op::is_meaningful_delta_text(&cs.last_delta))
+        .map(|cs| cs.last_delta.trim().to_string());
+    let cs_alert = check_state.is_some_and(|cs| {
+        matches!(
+            cs.status,
+            ha_types::PatrolCheckStatus::Degraded | ha_types::PatrolCheckStatus::Blocked
+        )
+    });
+    let last_delta_from_arg_or_cs = delta_summary_arg
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(ToString::to_string)
+        .or_else(|| cs_delta.clone())
+        .or_else(|| (changed == Some(false)).then(|| "无变化".to_string()));
+    PatrolCheckUpdatePlan {
+        fill_updated_at: check_state.is_some_and(|cs| cs.updated_at.trim().is_empty()),
+        cs_delta,
+        cs_alert,
+        last_delta_from_arg_or_cs,
+        set_last_changed: changed == Some(true) || (changed.is_none() && cs_alert),
+    }
+}
+
+/// Selects the patrol job targeted by an external project event: enabled project-scoped jobs
+/// take priority over disabled jobs, preserving the caller-provided ordering within each tier.
+pub fn select_patrol_event_job(
+    jobs: &[ha_types::PatrolJob],
+    project_id: &str,
+) -> Option<String> {
+    let in_scope = |j: &ha_types::PatrolJob| {
+        j.project_id == project_id || j.target_project_ids.iter().any(|t| t == project_id)
+    };
+    jobs.iter()
+        .find(|j| j.enabled && in_scope(j))
+        .or_else(|| jobs.iter().find(|j| in_scope(j)))
+        .map(|j| j.id.clone())
+}

@@ -1,5 +1,5 @@
 import { execFileSync } from 'node:child_process';
-import { existsSync, realpathSync } from 'node:fs';
+import { existsSync, readFileSync, readdirSync, realpathSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -173,15 +173,44 @@ function buildChipFreezeGateStep(projectRoot, baseRef) {
   };
 }
 
-const CRATE_REVERSE_DEPS = {
-  'ha-types': ['ha-types', 'ha-config', 'ha-store', 'ha-operators', 'ha-runtime', 'ha-server'],
-  'ha-config': ['ha-config', 'ha-operators', 'ha-runtime', 'ha-server'],
-  'ha-store': ['ha-store', 'ha-operators', 'ha-runtime', 'ha-server'],
-  'ha-operators': ['ha-operators', 'ha-runtime', 'ha-server'],
-  'ha-runtime': ['ha-runtime', 'ha-server'],
-  'ha-server': ['ha-server'],
-};
+function deriveCrateReverseDeps() {
+  const cratesDir = resolve(fileURLToPath(new URL('..', import.meta.url)), 'crates');
+  const manifests = new Map();
+  for (const entry of readdirSync(cratesDir, { withFileTypes: true })) {
+    if (!entry.isDirectory()) continue;
+    const manifest = join(cratesDir, entry.name, 'Cargo.toml');
+    if (!existsSync(manifest)) continue;
+    const text = readFileSync(manifest, 'utf8');
+    const deps = new Set();
+    for (const line of text.split(/\r?\n/)) {
+      const match = line.match(/^\s*(ha-[a-z0-9-]+)\s*=/);
+      if (match && match[1] !== entry.name) deps.add(match[1]);
+    }
+    manifests.set(entry.name, deps);
+  }
+  const reverse = {};
+  for (const name of manifests.keys()) {
+    const affected = new Set([name]);
+    let grew = true;
+    while (grew) {
+      grew = false;
+      for (const [crate, deps] of manifests) {
+        if (!affected.has(crate) && [...affected].some((dep) => deps.has(dep))) {
+          affected.add(crate);
+          grew = true;
+        }
+      }
+    }
+    reverse[name] = [...affected].sort((a, b) => {
+        const order = ['ha-types', 'ha-config', 'ha-store', 'ha-compile-gate', 'ha-operators', 'ha-runtime', 'ha-server'];
+        const ai = order.indexOf(a); const bi = order.indexOf(b);
+        return (ai === -1 ? 999 : ai) - (bi === -1 ? 999 : bi);
+    });
+  }
+  return reverse;
+}
 
+const CRATE_REVERSE_DEPS = deriveCrateReverseDeps();
 export const FILE_RULES = [
   { when: { file: 'Cargo.toml' }, plan: ['rust', 'gates'] },
   { when: { file: 'Cargo.lock' }, plan: ['rust', 'gates'] },

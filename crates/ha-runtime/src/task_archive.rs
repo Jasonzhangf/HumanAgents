@@ -836,7 +836,7 @@ fn check_distinct_mount_devices(
 }
 
 fn ensure_backup_mount_ready(backup_root: &std::path::Path) -> Result<(), String> {
-    let home = std::env::var_os("HOME").map(std::path::PathBuf::from);
+    let home = ha_types::home_dir();
     let Some((container, mount_root)) = resolve_mount_root_for_path(backup_root, home.as_deref())
     else {
         return Ok(());

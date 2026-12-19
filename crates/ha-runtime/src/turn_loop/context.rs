@@ -125,7 +125,7 @@ impl KernelRuntime {
         &self,
         workspace_cwd: Option<&str>,
     ) -> ha_operators::context_op::RawWorkspaceInstructionsScan {
-        let home_str = std::env::var("HOME").unwrap_or_default();
+        let home_str = ha_types::home_dir().map(|p| p.to_string_lossy().into_owned()).unwrap_or_default();
         let cwd_str = workspace_cwd.map(str::trim).unwrap_or("").to_string();
         let cache_key = (home_str, cwd_str);
         if let Some(hit) = self

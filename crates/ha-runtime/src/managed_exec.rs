@@ -1372,7 +1372,10 @@ impl KernelRuntime {
         let mut child = match cmd_builder.spawn() {
             Ok(c) => c,
             Err(e) => {
-                if wait_mode == ExecWaitMode::ImmediateAsyncDetach {
+                let spawn_failure = ha_operators::subjects::s4_execution::plan_managed_spawn_failure(wait_mode);
+                if spawn_failure
+                    == ha_operators::subjects::s4_execution::ManagedSpawnFailureAction::RegisterFailedBackgroundJob
+                {
                     let job_id =
                         format!("exec-{}", &uuid::Uuid::new_v4().simple().to_string()[..8]);
                     let log_path = self.managed_exec_log_path(&job_id);
@@ -1576,18 +1579,18 @@ impl KernelRuntime {
                             let _ = out_pump.await;
                             let _ = err_pump.await;
                             let preview = sink.finish_preview().await;
-                            let exit_code = status.code();
-                            let (next_status, err) = if status.success() {
-                                (ManagedExecStatus::Succeeded, None)
-                            } else {
-                                (
-                                    ManagedExecStatus::Failed,
-                                    Some(format!(
-                                        "remote command on `{device_owned}` failed (exit code {})",
-                                        exit_code.unwrap_or(-1)
-                                    )),
+                            let exit_plan = ha_operators::subjects::s4_execution::plan_managed_child_exit(
+                                status.success(),
+                                status.code(),
+                            );
+                            let next_status = exit_plan.status;
+                            let exit_code = exit_plan.exit_code;
+                            let err = exit_plan.failed.then(|| {
+                                format!(
+                                    "remote command on `{device_owned}` failed (exit code {})",
+                                    exit_code.unwrap_or(-1)
                                 )
-                            };
+                            });
                             rt.complete_managed_exec_job(
                                 &job_id_owned,
                                 next_status,

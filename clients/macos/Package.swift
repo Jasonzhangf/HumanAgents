@@ -13,6 +13,11 @@ let package = Package(
         .executableTarget(
             name: "HumanAgentMac",
             path: "Sources/HumanAgentMac"
+        ),
+        .testTarget(
+            name: "HumanAgentMacTests",
+            dependencies: ["HumanAgentMac"],
+            path: "Tests/HumanAgentMacTests"
         )
     ]
 )

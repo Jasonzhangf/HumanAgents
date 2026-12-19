@@ -35,6 +35,7 @@ flowchart TD
 | Crate | Sole responsibility | Single entry | Allowed dependency direction | Forbidden direction |
 |---|---|---|---|---|
 | `ha-types` | 领域值类型、身份常量、生命周期值、错误契约 | `ha_types::*`，由 `src/lib.rs` re-export 私有类型模块 | 只依赖通用序列化库 | 不得依赖任何 `ha-*` crate；不得含 IO 或运行时编排 |
+| `ha-compile-gate` | 编译期门禁共享扫描原语，供各 crate `build.rs` 复用 | `ha_compile_gate::*` | 仅标准库与 Go/JS 编译门无关的纯扫描工具 | 不得依赖任何 `ha-*` 领域 crate |
 | `ha-config` | 配置 schema、加载/持久化、角色 prompt 和工具白名单 | `ha_config::*`，由 `src/lib.rs` 导出 loader、schema、skills、tools | `ha-types` 与外部配置库 | 不得依赖 runtime、server、operators 或 store |
 | `ha-store` | 权威 Journal 追加、Checkpoint 索引和 snapshot 重建 | `JsonlStore` | `ha-types` | 不得依赖 runtime、operators、config、server；不得包含控制决策 |
 | `ha-operators` | 纯算子、源码分析算子（`code_intel/`）和显式副作用算子，服务 runtime 的领域动作 | `lib.rs` 模块导出；协议模型统一经 `invoke_model_codec`，工具执行经 `tool_ops`，源码分析经 `code_intel` | `ha-types`、`ha-config`；仅 dev-dependency 使用 `ha-store` | production 代码不得依赖 runtime/server；不得持有 runtime state 或 HTTP 路由 |

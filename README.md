@@ -59,6 +59,7 @@ stop 收拢；`56840b3d62d1d9db943e4d5376ff3febe99d979c` 已通过独立 review
 ```text
 crates/
   ha-types/        领域值、身份、状态与错误契约
+  ha-compile-gate/ 编译期门禁共享扫描原语
   ha-config/       配置 schema、loader、prompt 与工具白名单
   ha-store/        Organ Journal、checkpoint 与 snapshot 持久化
   ha-operators/    runtime 调用的纯算子、code_intel/ 与显式副作用算子
@@ -75,7 +76,7 @@ docs/ui/
   dom-events.js    DOM event registration facade
   app.js           顶层组合根与启动入口
 
-clients/           macOS、Android 原生外壳与共享 native bridge
+clients/           macOS、Android、HarmonyOS 原生外壳与共享 native bridge
 contracts/         跨层协议资源
 docs/              架构、目标、验收与证据
 scripts/           构建、DAG 校验、CI 与部署脚本

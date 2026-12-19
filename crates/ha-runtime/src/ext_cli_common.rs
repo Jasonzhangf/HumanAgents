@@ -48,8 +48,8 @@ pub(crate) fn resolve_ext_cli_binary(
             return Ok(p);
         }
     }
-    if let Ok(home) = std::env::var("HOME") {
-        let home_path = PathBuf::from(home);
+    if let Some(home_path) = ha_types::home_dir() {
+        let home_path = home_path;
         for segs in home_rel_candidates {
             let mut p = home_path.clone();
             for s in *segs {

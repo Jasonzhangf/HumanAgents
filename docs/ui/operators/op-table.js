@@ -26,6 +26,12 @@ export {
   listRegisteredCliBugOps,
 } from './operation-registry.js';
 
+export function formatDurationMs(ms) {
+  const n = Number(ms);
+  if (!Number.isFinite(n) || n < 0) return '';
+  return n < 1000 ? `${Math.round(n)}ms` : `${(n / 1000).toFixed(1).replace(/\.0$/, '')}s`;
+}
+
 export function findOpEntry(entity, opName) {
   const ops = entity?.availableOperations;
   if (!Array.isArray(ops)) return null;
@@ -222,7 +228,7 @@ export function resolveClusterRoleMeta(roleOrCluster) {
 
 export function resolveClusterRoleLabel(roleOrCluster, { short = false, emptyOnUnknown = false } = {}) {
   const meta = resolveClusterRoleMeta(roleOrCluster);
-  if (!meta) return emptyOnUnknown ? '' : CLUSTER_ROLE_META.local_president.label;
+  if (!meta) return emptyOnUnknown ? '' : '未知角色';
   return short ? meta.shortLabel : meta.label;
 }
 

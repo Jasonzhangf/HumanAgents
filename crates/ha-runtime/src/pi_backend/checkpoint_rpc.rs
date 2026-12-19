@@ -1099,17 +1099,25 @@ impl KernelRuntime {
                                     if let Some(msg) = v.get("message") {
                                         if msg.get("role").and_then(Value::as_str) == Some("assistant") {
                                             let stop = msg.get("stopReason").and_then(Value::as_str).unwrap_or("");
-                                            if stop == "error" {
-                                                result_error = msg
-                                                    .get("errorMessage")
-                                                    .and_then(Value::as_str)
-                                                    .map(ToString::to_string)
-                                                    .or_else(|| Some("Pi RPC 模型返回 error 状态".into()));
-                                            } else if stop == "aborted" {
-                                                let committed = ctrl_state.lock().await.terminal_outcome_committed;
-                                                if !committed && result_error.is_none() {
+                                            let committed = ctrl_state.lock().await.terminal_outcome_committed;
+                                            match ha_operators::subjects::s5_turn_settlement::classify_pi_rpc_stream_failure(
+                                                ha_operators::subjects::s5_turn_settlement::PiRpcStreamEventKind::MessageEnd,
+                                                stop,
+                                                false,
+                                                committed,
+                                                result_error.is_some(),
+                                            ) {
+                                                ha_operators::subjects::s5_turn_settlement::PiRpcStreamFailureKind::MessageError => {
+                                                    result_error = msg
+                                                        .get("errorMessage")
+                                                        .and_then(Value::as_str)
+                                                        .map(ToString::to_string)
+                                                        .or_else(|| Some("Pi RPC 模型返回 error 状态".into()));
+                                                }
+                                                ha_operators::subjects::s5_turn_settlement::PiRpcStreamFailureKind::Cancelled => {
                                                     result_error = Some(CANCELLED_REASON.into());
                                                 }
+                                                ha_operators::subjects::s5_turn_settlement::PiRpcStreamFailureKind::None => {}
                                             }
                                         }
                                     }
@@ -1118,7 +1126,16 @@ impl KernelRuntime {
                                     saw_settled = true;
                                     let aborted = v.get("aborted").and_then(Value::as_bool).unwrap_or(false);
                                     let committed = ctrl_state.lock().await.terminal_outcome_committed;
-                                    if aborted && !committed && result_error.is_none() {
+                                    if matches!(
+                                        ha_operators::subjects::s5_turn_settlement::classify_pi_rpc_stream_failure(
+                                            ha_operators::subjects::s5_turn_settlement::PiRpcStreamEventKind::AgentSettled,
+                                            "",
+                                            aborted,
+                                            committed,
+                                            result_error.is_some(),
+                                        ),
+                                        ha_operators::subjects::s5_turn_settlement::PiRpcStreamFailureKind::Cancelled
+                                    ) {
                                         result_error = Some(CANCELLED_REASON.into());
                                     }
                                     break;
@@ -1178,60 +1195,92 @@ impl KernelRuntime {
         let last_assistant_text = st_guard.last_assistant_text.clone();
         drop(st_guard);
 
-        let result_error = if terminal_outcome_committed {
-            None
-        } else {
-            controller_abort_reason.or(result_error)
-        };
-
         let observe = || {
             ha_operators::tool_ops::snapshot_workspace(cwd, &effective_sandbox)
                 .and_then(|after| ha_operators::tool_ops::diff_snapshots(&before_snapshot, &after))
         };
-        let process_error = result_error.or_else(|| {
-            (!status.success() && !terminal_outcome_committed).then(|| {
-                format!(
-                    "Pi RPC 进程异常退出（{}）{}",
-                    status,
-                    stderr_text.trim()
-                )
-            })
-        });
         let observed = observe();
-        let changes = match (process_error, observed) {
-            (Some(reason), observed) => {
+        let action = ha_operators::subjects::s5_turn_settlement::s5_pi_rpc_turn_settlement()
+            .run(
+                &(),
+                ha_operators::subjects::s5_turn_settlement::PiRpcTurnSettlementRequest::State {
+                    committed: terminal_outcome_committed,
+                    has_controller_abort_reason: controller_abort_reason.is_some()
+                        || result_error.is_some(),
+                    process_failed_exit: !terminal_outcome_committed && !status.success(),
+                    diff_ok: observed.is_ok(),
+                    saw_settled,
+                    has_last_text: !last_assistant_text.trim().is_empty(),
+                    has_streamed_text: !streamed_text.trim().is_empty(),
+                },
+            )
+            .expect("s5_pi_rpc_turn_settlement must decide every Pi RPC settlement state");
+        use ha_operators::subjects::s5_turn_settlement::PiRpcTurnSettlementAction as PiAction;
+        let observed_note = |observed: &Result<Vec<_>, String>| unregistered_changes_note(observed);
+        let changes = match action {
+            PiAction::FailAbort => {
+                let reason = controller_abort_reason
+                    .or(result_error)
+                    .unwrap_or_else(|| CANCELLED_REASON.to_string());
                 return Err(unsettled_difference_error(
                     &reason,
-                    &unregistered_changes_note(&observed),
-                ))
+                    &observed_note(&observed),
+                ));
             }
-            (None, Err(e)) => {
+            PiAction::FailProcess => {
+                let reason = if let Some(reason) = result_error {
+                    reason
+                } else {
+                    format!(
+                        "Pi RPC 进程异常退出（{}）{}",
+                        status,
+                        stderr_text.trim()
+                    )
+                };
+                return Err(unsettled_difference_error(
+                    &reason,
+                    &observed_note(&observed),
+                ));
+            }
+            PiAction::FailDiff => {
+                let detail = match &observed {
+                    Err(e) => format!("observation failed: {e}"),
+                    Ok(_) => "observation failed".to_string(),
+                };
                 return Err(unsettled_difference_error(
                     "Pi RPC 轮次已完成，但差异采集失败",
-                    &format!("observation failed: {e}"),
-                ))
+                    &detail,
+                ));
             }
-            (None, Ok(changes)) => changes,
+            _ => match observed {
+                Ok(changes) => changes,
+                Err(e) => {
+                    return Err(unsettled_difference_error(
+                        "Pi RPC 轮次已完成，但差异采集失败",
+                        &format!("observation failed: {e}"),
+                    ))
+                }
+            },
         };
         let unregistered = format!("{} changed path(s) left unregistered", changes.len());
-        if !saw_settled && !terminal_outcome_committed {
+        if matches!(action, PiAction::FailMissingSettled) {
             return Err(unsettled_difference_error(
                 "Pi RPC 输出流缺少 agent_settled 结束事件",
                 &unregistered,
             ));
         }
 
-        let response_text = if !last_assistant_text.trim().is_empty() {
-            last_assistant_text
-        } else if !streamed_text.trim().is_empty() {
-            streamed_text
-        } else if terminal_outcome_committed {
-            "任务已通过内核工具完成交付。".to_string()
-        } else {
-            return Err(unsettled_difference_error(
-                "Pi RPC 未返回有效正文结果",
-                &unregistered,
-            ));
+        let response_text = match action {
+            PiAction::CommittedLastText | PiAction::SuccessLastText => last_assistant_text,
+            PiAction::CommittedStreamedText | PiAction::SuccessStreamedText => streamed_text,
+            PiAction::CommittedFallback => "任务已通过内核工具完成交付。".to_string(),
+            PiAction::FailNoText => {
+                return Err(unsettled_difference_error(
+                    "Pi RPC 未返回有效正文结果",
+                    &unregistered,
+                ))
+            }
+            _ => unreachable!("failure and committed-fallback-like actions are handled above"),
         };
 
         Ok((

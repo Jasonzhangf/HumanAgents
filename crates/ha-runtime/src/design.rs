@@ -164,10 +164,7 @@ impl KernelRuntime {
             if path.extension().and_then(|s| s.to_str()) != Some("json") {
                 continue;
             }
-            let Ok(raw) = std::fs::read_to_string(&path) else {
-                continue;
-            };
-            let Ok(sess) = serde_json::from_str::<DesignSession>(&raw) else {
+            let Ok(Some(sess)) = ha_store::read_json_document::<DesignSession>(&path) else {
                 continue;
             };
             if let Some(pf) = proj_filter {
@@ -183,10 +180,9 @@ impl KernelRuntime {
 
     pub fn get_design_session(&self, design_id: &str) -> Result<DesignSession, KernelError> {
         let path = design_session_path(&self.config.data_root, design_id)?;
-        let raw = std::fs::read_to_string(&path)
-            .map_err(|_| KernelError::Invalid(format!("Design 会话 '{}' 不存在", design_id)))?;
-        serde_json::from_str::<DesignSession>(&raw)
-            .map_err(|e| KernelError::Invalid(format!("解析 Design 会话失败: {e}")))
+        ha_store::read_json_document::<DesignSession>(&path)
+            .map_err(|e| KernelError::Invalid(format!("解析 Design 会话失败: {e}")))?
+            .ok_or_else(|| KernelError::Invalid(format!("Design 会话 '{}' 不存在", design_id)))
     }
 
     pub(crate) fn persist_and_broadcast_design(
@@ -263,7 +259,7 @@ impl KernelRuntime {
         if let Some(parent) = doc_path.parent() {
             let _ = std::fs::create_dir_all(parent.join("revisions"));
         }
-        let home = std::env::var("HOME").unwrap_or_default();
+        let home = ha_types::home_dir().map(|p| p.to_string_lossy().into_owned()).unwrap_or_default();
         let seed_docs: Vec<String> = input
             .seed_docs
             .into_iter()
@@ -407,25 +403,26 @@ impl KernelRuntime {
         }
         let normalized = validate_and_normalize_participants(&raw_participants)
             .map_err(KernelError::Invalid)?;
-        let prev_map: HashMap<String, (String, String)> = session
-            .participants
-            .iter()
-            .map(|p| (p.id.clone(), (p.provider_id.clone(), p.model.clone())))
-            .collect();
-        for p in &normalized {
-            if let Some((old_prov, old_model)) = prev_map.get(&p.id) {
-                if old_prov != &p.provider_id || old_model != &p.model {
-                    session.participant_conversations.remove(&p.id);
-                    let holder = format!("design:{}:{}", session.design_id, p.id);
-                    agy_backend::clear_agy_session(
-                        &self.config.data_root,
-                        agy_backend::AgySessionScope::Agent(&holder),
-                    );
-                    pi_backend::clear_pi_session(
-                        &self.config.data_root,
-                        pi_backend::PiSessionScope::Agent(&holder),
-                    );
-                }
+        let impacts = ha_operators::subjects::s8_design_lifecycle::plan_design_participant_impacts(
+            &session.participants,
+            &normalized,
+        );
+        for impact in impacts {
+            if impact.reset_conversation {
+                session.participant_conversations.remove(&impact.participant_id);
+            }
+            let holder = format!("design:{}:{}", session.design_id, impact.participant_id);
+            if impact.reset_agy_session {
+                agy_backend::clear_agy_session(
+                    &self.config.data_root,
+                    agy_backend::AgySessionScope::Agent(&holder),
+                );
+            }
+            if impact.reset_pi_session {
+                pi_backend::clear_pi_session(
+                    &self.config.data_root,
+                    pi_backend::PiSessionScope::Agent(&holder),
+                );
             }
         }
         session.participants = normalized;
