@@ -936,15 +936,6 @@ flowchart LR
         CIRC_S6ApprovalResolutionPlan_AdjudicateApprovalDisposition -->|"adjudicated_approval_resolution"| CIRC_S6ApprovalResolutionPlan_SynthesizeApprovalExecutionPlan
         CIRC_S6ApprovalResolutionPlan_SynthesizeApprovalExecutionPlan -->|"admitted_approval_resolution_plan"| CIRC_S6ApprovalResolutionPlan_OUT_admitted_approval_resolution_p
     end
-    subgraph CIRC_S6SessionSlashPlan["S6SessionSlashPlan (cold: SessionSlashContext<'a>)"]
-        CIRC_S6SessionSlashPlan_IN_session_slash_plan_request(["session_slash_plan_request"])
-        CIRC_S6SessionSlashPlan_ValidateSessionSlashPreconditions["ValidateSessionSlashPreconditions [Pure]"]
-        CIRC_S6SessionSlashPlan_BuildSessionSlashMutationPlan["BuildSessionSlashMutationPlan [Pure]"]
-        CIRC_S6SessionSlashPlan_OUT_admitted_session_slash_plan(["admitted_session_slash_plan"])
-        CIRC_S6SessionSlashPlan_IN_session_slash_plan_request -->|"session_slash_plan_request"| CIRC_S6SessionSlashPlan_ValidateSessionSlashPreconditions
-        CIRC_S6SessionSlashPlan_ValidateSessionSlashPreconditions -->|"validated_session_slash"| CIRC_S6SessionSlashPlan_BuildSessionSlashMutationPlan
-        CIRC_S6SessionSlashPlan_BuildSessionSlashMutationPlan -->|"admitted_session_slash_plan"| CIRC_S6SessionSlashPlan_OUT_admitted_session_slash_plan
-    end
     subgraph CIRC_S6IntakeSettlement["S6IntakeSettlement (cold: IntakeSettlementContext<'a>)"]
         CIRC_S6IntakeSettlement_IN_intake_settlement_request(["intake_settlement_request"])
         CIRC_S6IntakeSettlement_AuthorizeIntakeSettlement["AuthorizeIntakeSettlement [Pure]"]
@@ -1472,7 +1463,6 @@ flowchart TD
     FLOW_C_S6ChatIntakeRoute["Circuit: S6ChatIntakeRoute"]
     FLOW_C_S6ApprovalResolutionPlan["Circuit: S6ApprovalResolutionPlan"]
     FLOW_C_S6ApprovalResolutionPlan --> OBJ_Approval
-    FLOW_C_S6SessionSlashPlan["Circuit: S6SessionSlashPlan"]
     FLOW_C_S6IntakeSettlement["Circuit: S6IntakeSettlement"]
     FLOW_C_S7BootRecoveryPlan["Circuit: S7BootRecoveryPlan"]
     FLOW_C_S7WatchdogSweep["Circuit: S7WatchdogSweep"]
