@@ -2,6 +2,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::env;
 use std::fs;
 use std::path::{Path, PathBuf};
+use ha_compile_gate::{collect_rs_files, contains_fn_decl, contains_manual_table_scan, strip_comments_and_cfg_test};
 
 #[allow(dead_code)]
 #[path = "src/op_contract_table.rs"]
@@ -38,6 +39,7 @@ fn main() {
     println!("cargo:rerun-if-changed=src/env_tuning_table.rs");
     println!("cargo:rerun-if-changed=src/prompt_kernel_table.rs");
 
+    check_compile_gates(&manifest_dir);
     compile_and_verify_op_contract_lists(&out_dir);
 
     let mut item_map = BTreeMap::new();
@@ -121,6 +123,45 @@ fn main() {
         let compiled_md = parts.join("\n\n") + "\n";
         write_if_changed(&compiled_dir.join(role.compiled_filename), &compiled_md);
     }
+}
+
+
+fn check_compile_gates(crate_dir: &Path) -> Vec<String> {
+    let mut violations = Vec::new();
+    let src_dir = crate_dir.join("src");
+    let mut files = Vec::new();
+    collect_rs_files(&src_dir, &mut files);
+    files.sort();
+    for file in files {
+        let rel = file
+            .strip_prefix(&src_dir)
+            .unwrap_or(&file)
+            .to_string_lossy()
+            .replace('\\', "/");
+        let Ok(content) = fs::read_to_string(&file) else { continue };
+        let prod = strip_comments_and_cfg_test(&content);
+        let lines: Vec<&str> = prod.lines().collect();
+        for (idx, line) in lines.iter().copied().enumerate() {
+            if contains_manual_table_scan(&lines, idx)
+                || contains_fn_decl(line, "table_rows")
+                || contains_fn_decl(line, "table_select")
+            {
+                violations.push(format!(
+                    "COMPILE_GATE_VIOLATION [G1]: src/{}:{}: manual table scan or table_rows/table_select helper is forbidden; use appsdk_table_engine.",
+                    rel,
+                    idx + 1
+                ));
+            }
+        }
+    }
+    if !violations.is_empty() {
+        panic!(
+            "COMPILE_GATE_VIOLATION [ha-config]: {} violation(s) detected:\n{}",
+            violations.len(),
+            violations.join("\n")
+        );
+    }
+    violations
 }
 
 fn render_role_budget_tokens(content: &str) -> String {

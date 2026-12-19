@@ -12,3 +12,4 @@ serde_json.workspace = true
 
 [build-dependencies]
 appsdk-table-engine.workspace = true
+ha-compile-gate = { path = "../ha-compile-gate" }

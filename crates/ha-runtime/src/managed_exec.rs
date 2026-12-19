@@ -2421,6 +2421,7 @@ mod tests {
             inbox: Default::default(),
             messages: Vec::new(),
             turn_file_changes: Vec::new(),
+            turn_tool_calls_used: 0,
             turn_tool_trace: Vec::new(),
             progress: Vec::new(),
             last_failed_tool: None,
