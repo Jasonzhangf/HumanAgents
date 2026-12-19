@@ -882,16 +882,12 @@ fn copy_heavy_blobs_to_backup(
         };
         let target = dest_dir.join(fname);
         if blob.is_dir() {
-            copy_dir_recursive(blob, &target)?;
+            ha_types::atomic_fs::copy_dir_recursive(blob, &target, false, true).map(|_| ())?;
         } else if blob.is_file() {
             copy_file_bytes(blob, &target)?;
         }
     }
     Ok(())
-}
-
-fn copy_dir_recursive(src: &std::path::Path, dst: &std::path::Path) -> std::io::Result<()> {
-    ha_types::atomic_fs::copy_dir_recursive(src, dst, false, true).map(|_| ())
 }
 
 fn dir_size_bytes(path: &std::path::Path) -> u64 {

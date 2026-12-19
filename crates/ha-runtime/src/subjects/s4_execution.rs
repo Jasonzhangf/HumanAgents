@@ -324,14 +324,6 @@ fn map_eng_failure_kind(kind: EngineeringAcceptanceFailureKind) -> ReviewAccepta
     }
 }
 
-fn snapshot_has_own_edits(task: &TaskSnapshot) -> bool {
-    task.checkpoints.iter().any(|c| {
-        c.compressed
-            .as_ref()
-            .is_some_and(|cm| !cm.file_changes.is_empty())
-    })
-}
-
 fn collect_close_turn_delivery_facts(
     rt: &KernelRuntime,
     target_snap: &TaskSnapshot,
@@ -405,7 +397,7 @@ fn collect_close_turn_delivery_facts(
         let delegated_children = if scope != ReviewReceiptGateScope::Exempt
             && !has_live_children_or_delegations
             && !pending_edits
-            && !snapshot_has_own_edits(target_snap)
+            && !ha_operators::subjects::s5_terminal_review_plan::has_own_edits_pure(target_snap)
             && target_snap.review_receipts.is_empty()
             && !direct_eng_children.is_empty()
         {
