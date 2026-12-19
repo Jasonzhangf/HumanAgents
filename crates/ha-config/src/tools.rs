@@ -43,23 +43,6 @@ pub fn model_exposed_tools_for_mask(bit: RoleSurfaceMask) -> &'static [&'static 
     }
 }
 
-pub fn hot_tools_for_mask(bit: RoleSurfaceMask) -> &'static [&'static str] {
-    match bit {
-        RoleSurfaceMask::CEO => HOT_TOOLS_CEO,
-        RoleSurfaceMask::EXPLICIT => HOT_TOOLS_EXPLICIT,
-        RoleSurfaceMask::PATROL => HOT_TOOLS_PATROL,
-        RoleSurfaceMask::IMPLICIT => HOT_TOOLS_IMPLICIT,
-        RoleSurfaceMask::MEMORY => HOT_TOOLS_MEMORY,
-        RoleSurfaceMask::AUDITOR => HOT_TOOLS_AUDITOR,
-        RoleSurfaceMask::SUB_REVIEWER => HOT_TOOLS_SUB_REVIEWER,
-        RoleSurfaceMask::SUB_AUDITOR => HOT_TOOLS_SUB_AUDITOR,
-        RoleSurfaceMask::SUB_WORKER => HOT_TOOLS_SUB_WORKER,
-        RoleSurfaceMask::DESIGN_AUTHOR => HOT_TOOLS_DESIGN_AUTHOR,
-        RoleSurfaceMask::DESIGN_READONLY => HOT_TOOLS_DESIGN_READONLY,
-        _ => &[],
-    }
-}
-
 pub fn default_allowed_tools(role: ConsoleAgentRole) -> &'static [&'static str] {
     match role {
         ConsoleAgentRole::Ceo => TOOLS_CEO,

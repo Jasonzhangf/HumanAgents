@@ -28,20 +28,6 @@ impl ShellRequest {
     }
 }
 
-#[derive(Debug, Clone)]
-pub struct ShellOutput {
-    pub exit_code: i32,
-    pub stdout: String,
-    pub stderr: String,
-    pub timed_out: bool,
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct PtySize {
-    pub cols: u16,
-    pub rows: u16,
-}
-
 #[derive(Debug)]
 pub enum PlatformError {
     Io(std::io::Error),

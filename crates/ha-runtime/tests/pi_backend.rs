@@ -102,6 +102,8 @@ async function runRpc() {
     guardDeny: null,
     readSshDeny: null,
     unregisteredKernelReply: null,
+    readImageReply: null,
+    metaWriteReply: null,
     unknownRouteStatus: null,
     step1Reply: null,
     step2Reply: null,
@@ -130,6 +132,18 @@ async function runRpc() {
         wireName: 'ha_unregistered_tool',
         kernelName: 'turn.end',
         arguments: {},
+      });
+      trace.readImageReply = await postCtrl('/kernel-tool', {
+        callId: 'kc-img',
+        wireName: 'ha_read_image',
+        kernelName: 'read_image',
+        arguments: { path: 'shot.png' },
+      });
+      trace.metaWriteReply = await postCtrl('/kernel-tool', {
+        callId: 'kc-meta-write',
+        wireName: 'ha_tool_call',
+        kernelName: 'tool.call',
+        arguments: { name: 'write_file', arguments: { path: 'meta-note.txt', content: 'hello via meta tool\n' } },
       });
       const unkResp = await fetch(`${ctrlUrl}/unknown-route`, {
         method: 'POST',
@@ -245,6 +259,11 @@ async function runRpc() {
 
     let ws_dir = root.0.join("ws");
     fs::create_dir_all(&ws_dir).unwrap();
+    fs::write(
+        ws_dir.join("shot.png"),
+        b"\x89PNG\r\n\x1a\n\x00\x00\x00\rIHDR\x00\x00\x00\x01\x00\x00\x00\x01\x08\x02\x00\x00\x00\x90wS\xde",
+    )
+    .unwrap();
     let mut cfg = resolve_kernel_config(Some(ConfigOverrides {
         data_root: Some(root.0.join("data")),
         provider: Some("rcc".into()),
@@ -343,6 +362,10 @@ async function runRpc() {
     assert_eq!(trace["readSshDeny"]["allow"], false);
     assert_eq!(trace["unregisteredKernelReply"]["ok"], false);
     assert_eq!(trace["unregisteredKernelReply"]["shouldStop"], false);
+    assert_eq!(trace["readImageReply"]["ok"], true, "binary PNG read_image failed: {trace}");
+    assert!(trace["readImageReply"]["output"].as_str().unwrap().contains("image/png"));
+    assert_eq!(trace["metaWriteReply"]["ok"], true, "tool.call(write_file) failed: {trace}");
+    assert_eq!(fs::read_to_string(ws_dir.join("meta-note.txt")).unwrap(), "hello via meta tool\n");
     assert_eq!(trace["unknownRouteStatus"], 404);
     assert_eq!(trace["step1Reply"]["entries"].as_array().unwrap().len(), 0);
 

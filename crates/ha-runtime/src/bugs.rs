@@ -987,40 +987,48 @@ impl KernelRuntime {
             .collect()
     }
 
-    pub fn get_auto_dispatch_status_map(&self) -> Value {
+    fn run_auto_dispatch_plan(
+        &self,
+        projects: &[AutoDispatchProjectSpec],
+        now_ms: i64,
+        dispatch_cooldown_env: Option<u64>,
+        evaluate_automations: bool,
+    ) -> ha_operators::subjects::s2_bug_automation::AdmittedBugAutoDispatchPlan {
         let pool_tier = self.effective_dispatch_pool_health_tier();
-        let dispatch_cooldown_env = ha_config::env_tuning_table::env_tuning_u64(
-            "HA_AUTO_DISPATCH_COOLDOWN_SECS",
-        );
-        let projects = self.collect_auto_dispatch_project_specs(false, 0);
         let active_bugs = self.list_bugs(None, None, false);
         let ticket_idx = self.load_ticket_ledger_index();
         let in_flight_ticket_ids = self.compute_in_flight_ticket_ids(&ticket_idx.all);
         let persisted_states = self.load_auto_dispatch_state();
-        let now_ms = chrono::Utc::now().timestamp_millis();
-
-        let plan = {
-            let ctx = BugAutoDispatchContext {
-                projects: &projects,
-                active_bugs: &active_bugs,
-                tickets: &ticket_idx.all,
-                in_flight_ticket_ids: &in_flight_ticket_ids,
-                persisted_states: &persisted_states,
-            };
-            let res = s2_bug_auto_dispatch_plan()
-                .run(
-                    &ctx,
-                    BugAutoDispatchPlanRequest {
-                        now_ms,
-                        pool_tier,
-                        dispatch_cooldown_env,
-                        evaluate_automations: false,
-                    },
-                )
-                .expect("S2BugAutoDispatchPlan status projection is infallible");
-            res
+        let ctx = BugAutoDispatchContext {
+            projects,
+            active_bugs: &active_bugs,
+            tickets: &ticket_idx.all,
+            in_flight_ticket_ids: &in_flight_ticket_ids,
+            persisted_states: &persisted_states,
         };
-        plan.0.status_map
+        let res = s2_bug_auto_dispatch_plan()
+            .run(
+                &ctx,
+                BugAutoDispatchPlanRequest {
+                    now_ms,
+                    pool_tier,
+                    dispatch_cooldown_env,
+                    evaluate_automations,
+                },
+            )
+            .expect("S2BugAutoDispatchPlan evaluation is infallible");
+        res
+    }
+
+    pub fn get_auto_dispatch_status_map(&self) -> Value {
+        let dispatch_cooldown_env = ha_config::env_tuning_table::env_tuning_u64(
+            "HA_AUTO_DISPATCH_COOLDOWN_SECS",
+        );
+        let projects = self.collect_auto_dispatch_project_specs(false, 0);
+        let now_ms = chrono::Utc::now().timestamp_millis();
+        self.run_auto_dispatch_plan(&projects, now_ms, dispatch_cooldown_env, false)
+            .0
+            .status_map
     }
 
     pub fn evaluate_project_automations(self: &std::sync::Arc<Self>) -> Value {
@@ -1040,35 +1048,8 @@ impl KernelRuntime {
         if projects.is_empty() {
             return json!({ "ok": true, "evaluated": 0, "auditsTriggered": [], "bugsDispatched": [] });
         }
-
-        let pool_tier = self.effective_dispatch_pool_health_tier();
-        let active_bugs = self.list_bugs(None, None, false);
-        let ticket_idx = self.load_ticket_ledger_index();
-        let in_flight_ticket_ids = self.compute_in_flight_ticket_ids(&ticket_idx.all);
-        let persisted_states = self.load_auto_dispatch_state();
         let now_ms = chrono::Utc::now().timestamp_millis();
-
-        let plan = {
-            let ctx = BugAutoDispatchContext {
-                projects: &projects,
-                active_bugs: &active_bugs,
-                tickets: &ticket_idx.all,
-                in_flight_ticket_ids: &in_flight_ticket_ids,
-                persisted_states: &persisted_states,
-            };
-            let res = s2_bug_auto_dispatch_plan()
-                .run(
-                    &ctx,
-                    BugAutoDispatchPlanRequest {
-                        now_ms,
-                        pool_tier,
-                        dispatch_cooldown_env,
-                        evaluate_automations: true,
-                    },
-                )
-                .expect("S2BugAutoDispatchPlan automation evaluation is infallible");
-            res
-        };
+        let plan = self.run_auto_dispatch_plan(&projects, now_ms, dispatch_cooldown_env, true);
 
         let mut audits_triggered: Vec<Value> = Vec::new();
         let mut bugs_dispatched: Vec<Value> = Vec::new();

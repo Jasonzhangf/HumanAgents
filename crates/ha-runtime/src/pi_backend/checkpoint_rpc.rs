@@ -337,10 +337,9 @@ impl KernelRuntime {
 
                 let raw_call = ToolCall {
                     call_id,
-                    name: kernel_name.clone(),
+                    name: kernel_name,
                     arguments,
                 };
-                let _is_meta_call = kernel_name == "tool.call";
                 let call = match ha_operators::fsm::turn_tool_policy_op::unwrap_meta_tool_call(&raw_call) {
                     Ok(c) => c,
                     Err(denied) => {
@@ -425,13 +424,19 @@ impl KernelRuntime {
                             .execute_pi_workspace_tool(
                                 &task_id,
                                 &latest_snap,
-                                &holder,
                                 &cwd,
                                 &effective_sandbox,
                                 &call,
                             )
                             .await
                         {
+                            if let Some(sem) = ws_res.semantic.as_ref() {
+                                let mut st = state.lock().await;
+                                crate::turn_loop::tool_exec::merge_bounded_turn_file_changes(
+                                    &mut st.turn_file_changes,
+                                    &sem.file_changes,
+                                );
+                            }
                             json!({
                                 "ok": ws_res.ok,
                                 "output": ws_res.output,
@@ -462,7 +467,6 @@ impl KernelRuntime {
         &self,
         task_id: &str,
         snap: &TaskSnapshot,
-        _holder: &str,
         cwd: &Path,
         sandbox: &SandboxConfig,
         call: &ToolCall,
@@ -477,29 +481,17 @@ impl KernelRuntime {
             .map(PathBuf::from)
             .filter(|p| !p.as_os_str().is_empty())
             .unwrap_or_else(|| cwd.to_path_buf());
-        let ws_canon = std::fs::canonicalize(&ws_root)
-            .unwrap_or_else(|_| ws_root.clone())
-            .display()
-            .to_string();
-        let ctx = ToolSandboxContext::from_runtime_with_canonical_repo(
-            &ws_root,
-            ws_canon,
-            sandbox,
-            None,
-            call,
-        );
-        let admitted = match s5_tool_sandbox_plan().run(&ctx, ToolSandboxRequest { call_index: 0 }) {
-            Ok(admitted) => admitted,
-            Err(err) => {
-                return Some(ha_types::ToolResult {
-                    call_id: call.call_id.clone(),
-                    name: call.name.clone(),
-                    ok: false,
-                    output: err,
-                    semantic: None,
-                })
-            }
-        };
+        if call.name == "read_image" {
+            return Some(
+                crate::turn_loop::tool_exec::exec_read_image_tool(
+                    &ws_root,
+                    &self.config.data_root,
+                    task_id,
+                    call,
+                )
+                .0,
+            );
+        }
         let data_canon = std::fs::canonicalize(&self.config.data_root)
             .unwrap_or_else(|_| self.config.data_root.clone());
         let is_runtime_data_root = std::fs::canonicalize(&ws_root)
@@ -513,12 +505,7 @@ impl KernelRuntime {
             sandbox,
             is_runtime_data_root,
         };
-        Some(
-            ha_operators::tool_ops::execute_admitted_tool_operator_with_cancel(
-                &tctx, call, admitted, None,
-            )
-            .await,
-        )
+        Some(ha_operators::tool_ops::run_tool_operator_with_cancel(&tctx, call, None, None).await)
     }
 
     async fn handle_pi_step_end(

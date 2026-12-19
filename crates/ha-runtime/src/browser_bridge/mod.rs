@@ -329,16 +329,39 @@ async fn run_chrome_cdp_op(
     chrome_cdp_exec_op(client, cdp_port, cdp_target_id, req, screenshot_path).await
 }
 
+fn resolve_browser_target_routing(
+    target_device_id: Option<&str>,
+) -> (Option<ZTermDaemonRuntime>, &str, bool) {
+    let zt = load_zterm_daemon_runtime();
+    let target = target_device_id.map(str::trim).unwrap_or("");
+    let is_local = target.is_empty()
+        || target.eq_ignore_ascii_case("local")
+        || zt
+            .as_ref()
+            .is_some_and(|r| r.device_id.eq_ignore_ascii_case(target));
+    (zt, target, is_local)
+}
+
+pub(super) struct ZtermBrowserRpcSpec<'a> {
+    pub rt: &'a ZTermDaemonRuntime,
+    pub target: &'a str,
+    pub topic: &'a str,
+    pub body: Value,
+    pub req_id: String,
+    pub ttl_ms: u64,
+    pub wait_ms: u64,
+    pub label: &'a str,
+}
+
 impl KernelRuntime {
-    pub(crate) fn build_browser_bridge_metadata(&self) -> Value {
-        let sessions: Vec<Value> = self
-            .browser_bridge
+    fn project_browser_sessions_json(&self, include_details: bool) -> Vec<Value> {
+        self.browser_bridge
             .sessions
             .lock()
             .unwrap_or_else(|e| e.into_inner())
             .values()
             .map(|s| {
-                json!({
+                let mut v = json!({
                     "sessionId": s.session_id,
                     "backend": s.backend,
                     "controlMode": s.arbitrator.control_mode,
@@ -346,42 +369,97 @@ impl KernelRuntime {
                     "url": s.last_url,
                     "title": s.last_title,
                     "leaseRevision": s.arbitrator.lease_revision,
-                })
+                });
+                if include_details {
+                    if let Some(obj) = v.as_object_mut() {
+                        obj.insert("spaceName".into(), json!(s.space_name));
+                        obj.insert("takeoverReason".into(), json!(s.arbitrator.takeover_reason));
+                    }
+                }
+                v
             })
-            .collect();
+            .collect()
+    }
+
+    pub(crate) fn build_browser_bridge_metadata(&self) -> Value {
         json!({
-            "sessions": sessions,
+            "sessions": self.project_browser_sessions_json(false),
             "egoBrowserAvailable": ego_browser_available(),
             "port": self.gateway_port(),
         })
     }
 
     pub fn browser_list_local_sessions(&self) -> Value {
-        let sessions: Vec<Value> = self
-            .browser_bridge
-            .sessions
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .values()
-            .map(|s| {
-                json!({
-                    "sessionId": s.session_id,
-                    "spaceName": s.space_name,
-                    "backend": s.backend,
-                    "controlMode": s.arbitrator.control_mode,
-                    "streamTargetId": s.stream_target_id,
-                    "url": s.last_url,
-                    "title": s.last_title,
-                    "takeoverReason": s.arbitrator.takeover_reason,
-                    "leaseRevision": s.arbitrator.lease_revision,
-                })
-            })
-            .collect();
         json!({
             "ok": true,
             "egoBrowserAvailable": ego_browser_available(),
-            "sessions": sessions,
+            "sessions": self.project_browser_sessions_json(true),
         })
+    }
+
+    pub(super) async fn zterm_browser_rpc_roundtrip<TResp>(
+        &self,
+        pending_map: &Mutex<HashMap<String, oneshot::Sender<TResp>>>,
+        spec: ZtermBrowserRpcSpec<'_>,
+    ) -> Result<TResp, String> {
+        let ZtermBrowserRpcSpec {
+            rt,
+            target,
+            topic,
+            body,
+            req_id,
+            ttl_ms,
+            wait_ms,
+            label,
+        } = spec;
+        let (tx, rx) = oneshot::channel();
+        pending_map
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .insert(req_id.clone(), tx);
+        match zterm_send_browser_envelope(
+            &self.client,
+            rt,
+            target,
+            BROWSER_BRIDGE_APP_ID,
+            topic,
+            body,
+            Some(req_id.clone()),
+            "fail_fast",
+            Some(ttl_ms),
+        )
+        .await
+        {
+            Err(err) => {
+                pending_map
+                    .lock()
+                    .unwrap_or_else(|e| e.into_inner())
+                    .remove(&req_id);
+                return Err(format!("failed to send {label} to {target}: {err}"));
+            }
+            Ok(res) if !res.ok => {
+                pending_map
+                    .lock()
+                    .unwrap_or_else(|e| e.into_inner())
+                    .remove(&req_id);
+                return Err(format!(
+                    "zterm {label} delivery to {target} failed: status={} stage={:?} route={:?}",
+                    res.status, res.stage, res.route_kind
+                ));
+            }
+            Ok(_) => {}
+        }
+        match tokio::time::timeout(std::time::Duration::from_millis(wait_ms), rx).await {
+            Ok(Ok(resp)) => Ok(resp),
+            Ok(Err(_)) => Err(format!("remote browser {label} channel closed")),
+            Err(_) => {
+                pending_map
+                    .lock()
+                    .unwrap_or_else(|e| e.into_inner())
+                    .remove(&req_id);
+                Err(format!("remote browser {label} timed out after {wait_ms}ms on {target}"))
+            }
+        }
     }
 }
 
